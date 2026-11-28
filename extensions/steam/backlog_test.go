@@ -447,5 +447,5 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 	// Verify overview library row badge updated to 暂停.
 	overview = act(t, h, nav, detail, "back", nil)
 	raw, _ = json.Marshal(overview)
-	contains(t, string(raw), `"badge":{"text":"暂停"}`)
+	contains(t, string(raw), `"badge":{"text":"暂停","tone":"caution"}`)
 }

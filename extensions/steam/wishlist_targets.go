@@ -282,6 +282,9 @@ func wishlistTargetCurrency(item *wishItem, saved *WishlistTarget, country strin
 	if saved != nil && validCurrencyCode(saved.Currency) {
 		return saved.Currency
 	}
+	if !validCountryCode(country) {
+		country = defaultCountry
+	}
 	return storeCurrency(country)
 }
 
@@ -338,7 +341,7 @@ func (d *steamData) legacyWishlistTarget(appID uint32, preferredCurrency string)
 	return WishlistTarget{AppID: appID, Currency: currency, MaxUnits: legacy[wishlistTargetKey{AppID: appID, Currency: currency}]}, true
 }
 
-func (d *steamData) effectiveWishlistTarget(steamID string, item *wishItem) (target WishlistTarget, ok, isLocal bool, err error) {
+func (d *steamData) effectiveWishlistTarget(steamID, country string, item *wishItem) (target WishlistTarget, ok, isLocal bool, err error) {
 	if item == nil || item.AppID == 0 {
 		return WishlistTarget{}, false, false, nil
 	}
@@ -351,14 +354,14 @@ func (d *steamData) effectiveWishlistTarget(steamID string, item *wishItem) (tar
 			return local, true, true, nil
 		}
 	}
-	preferred := wishlistTargetCurrency(item, nil, d.config.CountryCode)
+	preferred := wishlistTargetCurrency(item, nil, country)
 	if legacy, found := d.legacyWishlistTarget(item.AppID, preferred); found {
 		return legacy, true, false, nil
 	}
 	return WishlistTarget{}, false, false, nil
 }
 
-func (d *steamData) effectiveWishlistTargetsForView(steamID string, items []wishItem) (map[uint32]WishlistTarget, problem) {
+func (d *steamData) effectiveWishlistTargetsForView(steamID, country string, items []wishItem) (map[uint32]WishlistTarget, problem) {
 	out := make(map[uint32]WishlistTarget)
 	var local map[uint32]WishlistTarget
 	if d.stores.targets != nil && validSteamID(steamID) {
@@ -374,7 +377,7 @@ func (d *steamData) effectiveWishlistTargetsForView(steamID string, items []wish
 			out[item.AppID] = target
 			continue
 		}
-		preferred := wishlistTargetCurrency(item, nil, d.config.CountryCode)
+		preferred := wishlistTargetCurrency(item, nil, country)
 		if legacy, ok := d.legacyWishlistTarget(item.AppID, preferred); ok {
 			out[item.AppID] = legacy
 		}

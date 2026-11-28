@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/color"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -297,11 +300,12 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	raw, _ = json.Marshal(detail)
 	contains(t, string(raw), `"value":"80.00"`, `"id":"wishlist-target-clear"`)
 
-	// Verify back to overview shows target hint without losing discount badge.
+	// Verify back to overview shows target hint without losing discount badge and retains wide thumbnail.
 	overview = act(t, h, nav, detail, "back", nil)
 	row0 := overview.Sections[3].Items[0]
-	if row0.Badge == nil || row0.Badge.Text != "优惠 40%" || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥80.00") {
-		t.Fatalf("unmet target row should keep discount badge and show target subtitle: %+v", row0)
+	if row0.Badge == nil || row0.Badge.Text != "-40%" || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥80.00") ||
+		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Thumbnail.Aspect != wire.ThumbnailAspectWide || row0.Icon != "" {
+		t.Fatalf("unmet target row should keep -40%% badge, wide thumbnail, and target subtitle: %+v", row0)
 	}
 
 	// Save a target price that IS met (¥100.50 >= ¥99.00).
@@ -313,8 +317,9 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	overview = act(t, h, nav, detail, "back", nil)
 	row0 = overview.Sections[3].Items[0]
 	if row0.Badge == nil || row0.Badge.Text != "已达目标价" || row0.Badge.Tone != wire.TonePositive ||
-		!strings.Contains(row0.Subtitle, "优惠 40%") || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥100.50") {
-		t.Fatalf("met target row should highlight positive badge and retain discount + target info: %+v", row0)
+		!strings.Contains(row0.Subtitle, "优惠 40%") || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥100.50") ||
+		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Icon != "" {
+		t.Fatalf("met target row should highlight positive badge, keep wide thumbnail, and retain discount + target info: %+v", row0)
 	}
 
 	// Account-change protection rejects stale state from another SteamID.
@@ -348,4 +353,121 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	if err != nil || !ok || got.Currency != "CNY" || got.MaxUnits != 12800 {
 		t.Fatalf("upcoming target was not saved with regional currency: %+v, ok=%t, err=%v", got, ok, err)
 	}
+}
+
+func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
+	if got := wishlistTargetCurrency(nil, nil, ""); got != "USD" {
+		t.Fatalf("wishlistTargetCurrency empty country fallback = %q, want USD", got)
+	}
+
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	// Seed JP price history so auto-resolved region reads observed local low under JP.
+	requireStoreOK(t, NewPriceHistoryStore(dir).Observe(fixtureID, "JP", at, map[uint32]PriceQuote{
+		firstApp: {Currency: "JPY", Final: 120000, DiscountPercent: 50},
+	}))
+
+	f := newFakeSteam(t, 2*time.Second)
+	f.reply(playerPath, http.StatusOK, fmt.Sprintf(
+		`{"response":{"players":[{"steamid":%q,"personaname":"Auto Region Pilot","personastate":1,"communityvisibilitystate":3,"loccountrycode":"JP"}]}}`,
+		fixtureID,
+	))
+	const hashedHeader = "abc123def456/header.jpg"
+	const hashedCapsule = "abc123def456/capsule_231x87.jpg"
+	seedInboxWishlist(t, f,
+		inboxFixtureGame{firstApp, 198000, 20, fmt.Sprintf(
+			`{"name":"Tokyo Drift","best_purchase_option":{"original_price_in_cents":"247500","formatted_final_price":"¥ 1,980"},"assets":{"asset_url_format":"steam/apps/%d/${FILENAME}","header":%q,"small_capsule":%q}}`,
+			firstApp, hashedHeader, hashedCapsule,
+		)},
+		inboxFixtureGame{secondApp, -1, 0, `{"name":"Upcoming JP Title","release":{"is_coming_soon":true}}`},
+	)
+
+	headerBytes := syntheticJPEG(t, 46, 22, color.RGBA{R: 30, G: 110, B: 190, A: 255})
+	capsuleBytes := syntheticPNG(t, 23, 9, color.RGBA{R: 80, G: 170, B: 110, A: 255})
+	cdn := newFakeCDN(t, 2*time.Second, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "capsule") {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(capsuleBytes)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(headerBytes)
+	})
+	apiTransport := f.http.Transport
+	combined := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == assetCDNHost || req.URL.Host == avatarCDNHost {
+				return cdn.client.Transport.RoundTrip(req)
+			}
+			return apiTransport.RoundTrip(req)
+		}),
+	}
+
+	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
+	// Leave country_code empty to activate Slice 2 automatic Store region resolution.
+	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(combined, time.Now)), func(p *wire.InitializeParams) {
+		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,"wishlist_target_prices":"%d:JPY:150000,%d:USD:999"}`, fixtureID, firstApp, firstApp))
+		p.Secrets = map[string]string{keyName: f.key}
+		p.Hub.Locale = "zh-Hans"
+	})
+
+	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
+	overview := viewAnswer(t, h, nav)
+	requireStoreOK(t, wire.CheckView(&overview))
+
+	// Wishlist row in auto-region mode should pick the JP/JPY legacy target and carry wide thumbnail + click action.
+	wishRows := overview.Sections[3].Items
+	if len(wishRows) != 2 || wishRows[0].Thumbnail == nil || wishRows[0].Thumbnail.Ref != appCapsuleRef(firstApp) ||
+		wishRows[0].Thumbnail.Aspect != wire.ThumbnailAspectWide || wishRows[0].Action == nil || wishRows[0].Action.ID != "wish-game-"+appIDText(firstApp) {
+		t.Fatalf("wishlist row missing Slice 3 thumbnail or Slice 4 action: %+v", wishRows)
+	}
+	contains(t, wishRows[0].Subtitle, "JPY 1500.00")
+
+	// Open wishlist detail for priced game in auto-resolved JP region.
+	detail := act(t, h, nav, overview, wishRows[0].Action.ID, nil)
+	requireStoreOK(t, wire.CheckView(&detail))
+	if len(detail.Sections) < 2 || len(detail.Sections[0].Items) < 2 ||
+		detail.Sections[0].Items[0].Type != wire.ComponentButton ||
+		detail.Sections[0].Items[1].Type != wire.ComponentImage ||
+		detail.Sections[0].Items[1].Src == nil || detail.Sections[0].Items[1].Src.Ref != appHeaderRef(firstApp) {
+		t.Fatalf("wishlist detail did not place hero banner directly below back button: %+v", detail.Sections[0].Items)
+	}
+	raw, err := json.Marshal(detail)
+	requireStoreOK(t, err)
+	contains(t, string(raw), "JP · JPY", "JPY 1200.00", "目标提醒价格（JPY）", `"value":"1500.00"`)
+	assertHidden(t, string(raw), " · USD")
+
+	// Verify ui.image serves the wishlist hero image using the recorded hashed StoreBrowse artwork path.
+	var img wire.UIImage
+	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: appHeaderRef(firstApp), Width: 460}, &img))
+	if _, err := wire.CheckImage(&img); err != nil {
+		t.Fatalf("wishlist detail hero image failed wire.CheckImage: %v", err)
+	}
+	if hits := cdn.hit(assetCDNHost, fmt.Sprintf("/store_item_assets/steam/apps/%d/%s", firstApp, hashedHeader)); hits != 1 {
+		t.Fatalf("wishlist detail did not record StoreBrowse hashed artwork path (hits=%d)", hits)
+	}
+
+	// Open upcoming unpriced wishlist item under auto-resolved JP region and save a target price in JPY.
+	upcoming := act(t, h, nav, overview, "wish-game-"+appIDText(secondApp), nil)
+	requireStoreOK(t, wire.CheckView(&upcoming))
+	raw, _ = json.Marshal(upcoming)
+	contains(t, string(raw), "JP · JPY", "目标提醒价格（JPY）")
+	assertHidden(t, string(raw), " · USD")
+	upcoming = act(t, h, nav, upcoming, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "3500"})
+	requireStoreOK(t, wire.CheckView(&upcoming))
+	saved, ok, err := NewWishlistTargetStore(dir).Get(fixtureID, secondApp)
+	if err != nil || !ok || saved.Currency != "JPY" || saved.MaxUnits != 350000 {
+		t.Fatalf("auto-region upcoming target saved as %+v (ok=%t err=%v), want JPY 350000", saved, ok, err)
+	}
+
+	// Verify owned game detail simultaneously retains Slice 3 hero banner and Slice 4 in-page note/tag editing.
+	ownedDetail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+	requireStoreOK(t, wire.CheckView(&ownedDetail))
+	if len(ownedDetail.Sections) < 3 || ownedDetail.Sections[0].Items[0].Type != wire.ComponentImage ||
+		ownedDetail.Sections[0].Items[0].Src == nil || ownedDetail.Sections[0].Items[0].Src.Ref != appHeaderRef(firstApp) {
+		t.Fatalf("owned game detail missing Slice 3 hero banner: %+v", ownedDetail.Sections[0].Items)
+	}
+	ownedRaw, _ := json.Marshal(ownedDetail)
+	contains(t, string(ownedRaw), `"name":"backlog_note"`, `"kind":"multiline"`, `"name":"backlog_tags"`, communityLink(firstApp))
 }

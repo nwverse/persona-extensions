@@ -20,11 +20,11 @@ const (
 func wishlistRow(t *text, item wishItem, target WishlistTarget, hasTarget bool) wire.Component {
 	id := appIDText(item.AppID)
 	row := wire.Component{
-		Type:   wire.ComponentRow,
-		Key:    "wish-" + id,
-		Title:  t.gameName(item.AppID, item.Name),
-		Icon:   wire.NavIconStar,
-		Action: &wire.Action{ID: "wish-game-" + id},
+		Type:      wire.ComponentRow,
+		Key:       "wish-" + id,
+		Title:     t.gameName(item.AppID, item.Name),
+		Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(item.AppID), Aspect: wire.ThumbnailAspectWide},
+		Action:    &wire.Action{ID: "wish-game-" + id},
 	}
 	switch {
 	case item.Price != nil:
@@ -33,34 +33,32 @@ func wishlistRow(t *text, item wishItem, target WishlistTarget, hasTarget bool) 
 			row.Value = formatCurrencyAmount(item.Price.Currency, item.Price.Final)
 		}
 		if discount := item.Price.DiscountPercent; discount > 0 {
-			row.Badge = &wire.Badge{Text: fmt.Sprintf(t.discount, discount), Tone: wire.TonePositive}
+			row.Badge = &wire.Badge{Text: fmt.Sprintf("-%d%%", discount), Tone: wire.TonePositive}
 		}
 	case item.IsFree:
 		row.Value = t.freeToPlay
+		row.Badge = &wire.Badge{Text: t.freeBadge, Tone: wire.TonePositive}
 	case item.PriceChecked:
 		row.Subtitle = t.noPrice
+		row.Badge = &wire.Badge{Text: t.unpricedBadge}
 	default:
 		row.Subtitle = t.priceUnchecked
+		row.Badge = &wire.Badge{Text: t.pricePendingBadge, Tone: wire.ToneCaution}
 	}
 
 	if hasTarget {
 		targetHint := fmt.Sprintf(t.wishTarget.rowHint, formatCurrencyAmount(target.Currency, target.MaxUnits))
 		if wishlistTargetMet(item.Price, target, true) {
-			row.Icon = wire.NavIconBell
-			row.IconColor = "green"
 			row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
 			if item.Price.DiscountPercent > 0 {
 				row.Subtitle = fmt.Sprintf(t.discount, item.Price.DiscountPercent) + " · " + targetHint
 			} else {
 				row.Subtitle = targetHint
 			}
+		} else if row.Subtitle == "" {
+			row.Subtitle = targetHint
 		} else {
-			row.Icon = wire.NavIconBell
-			if row.Subtitle == "" {
-				row.Subtitle = targetHint
-			} else {
-				row.Subtitle += " · " + targetHint
-			}
+			row.Subtitle += " · " + targetHint
 		}
 	}
 	return row
@@ -74,7 +72,13 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	if d.session == nil {
 		p = d.account(ctx, profileTTL, false)
 	}
-	wishes := d.wishlist(ctx, p, t.storeLanguage, false)
+	wishes, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
+	if !validCountryCode(country) {
+		country = defaultCountry
+	}
+	if wishes.Data != nil && a.images != nil {
+		a.images.recordArtwork(wishes.Data.Artwork)
+	}
 	if wishes.Data == nil {
 		overview.Items = append(overview.Items, emptyWithIcon(t.message(wishes.Issue, wishes.Stale), wire.NavIconInfo))
 		view.Sections = []wire.Section{overview}
@@ -96,13 +100,22 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	st.TargetAccount = steamID
 	view.State = ext.EncodeState(st)
 
-	target, hasTarget, isLocal, targetErr := d.effectiveWishlistTarget(steamID, &item)
+	target, hasTarget, isLocal, targetErr := d.effectiveWishlistTarget(steamID, country, &item)
 	var savedPtr *WishlistTarget
 	if hasTarget {
 		savedPtr = &target
 	}
-	currency := wishlistTargetCurrency(&item, savedPtr, d.config.CountryCode)
+	currency := wishlistTargetCurrency(&item, savedPtr, country)
 	met := hasTarget && wishlistTargetMet(item.Price, target, true)
+
+	overview.Items = append(overview.Items, wire.Component{
+		Type:   wire.ComponentImage,
+		Key:    "hero-" + appIDText(item.AppID),
+		Src:    &wire.ImageSource{Ref: appHeaderRef(item.AppID), Width: 460, Height: 215},
+		Alt:    truncateRunes(view.Title, 200),
+		Aspect: wire.ImageAspectAuto,
+		Fit:    wire.ImageFitFill,
+	})
 
 	if met {
 		overview.Items = append(overview.Items, wire.Component{
@@ -155,10 +168,10 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 		}
 	}
 
-	// Read locally observed lowest price from PriceHistoryStore.
+	// Read locally observed lowest price from PriceHistoryStore in the effective Store country.
 	lowStat := wire.Stat{Label: t.wishTarget.observedLow, Value: t.wishTarget.noHistory}
 	if validSteamID(steamID) && d.stores.prices != nil {
-		if histories, err := d.stores.prices.Histories(steamID, d.config.CountryCode, item.AppID); err == nil {
+		if histories, err := d.stores.prices.Histories(steamID, country, item.AppID); err == nil {
 			if hist, ok := histories[item.AppID]; ok && !hist.ObservedLowestAt.IsZero() &&
 				(item.Price == nil || hist.Latest.Currency == currency) {
 				lowStat.Value = formatCurrencyAmount(hist.Latest.Currency, hist.ObservedLowestFinal)
@@ -173,7 +186,7 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 
 	regionStat := wire.Stat{
 		Label: t.wishTarget.regionCurrency,
-		Value: d.config.CountryCode + " · " + currency,
+		Value: country + " · " + currency,
 	}
 
 	overview.Items = append(overview.Items,
@@ -264,23 +277,30 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 		return nil, invalid(t.wishTarget.invalidPrice)
 	}
 
-	// Resolve currency from the current wishlist item if available, then existing target, then Store country.
+	// Resolve currency from the current wishlist item if available, then existing target, then effective Store country.
 	var itemPtr *wishItem
 	var p reading[player]
 	if d.session == nil {
 		p = d.account(ctx, profileTTL, false)
 	}
-	if wishes := d.wishlist(ctx, p, t.storeLanguage, false); wishes.Data != nil {
+	wishes, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
+	if !validCountryCode(country) {
+		country = defaultCountry
+	}
+	if wishes.Data != nil {
+		if a.images != nil {
+			a.images.recordArtwork(wishes.Data.Artwork)
+		}
 		if idx := slices.IndexFunc(wishes.Data.Items, func(item wishItem) bool { return item.AppID == st.AppID }); idx >= 0 {
 			item := wishes.Data.Items[idx]
 			itemPtr = &item
 		}
 	}
 	var savedPtr *WishlistTarget
-	if existing, found, _, err := d.effectiveWishlistTarget(id, &wishItem{AppID: st.AppID}); err == nil && found {
+	if existing, found, _, err := d.effectiveWishlistTarget(id, country, &wishItem{AppID: st.AppID}); err == nil && found {
 		savedPtr = &existing
 	}
-	currency := wishlistTargetCurrency(itemPtr, savedPtr, d.config.CountryCode)
+	currency := wishlistTargetCurrency(itemPtr, savedPtr, country)
 
 	now := time.Now().UTC()
 	if d.wishes != nil && d.wishes.now != nil {

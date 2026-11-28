@@ -43,10 +43,11 @@ type pageState struct {
 }
 
 type snapshot struct {
-	player   reading[player]
-	recent   reading[gameList]
-	library  reading[gameList]
-	wishlist reading[wishList]
+	player      reading[player]
+	recent      reading[gameList]
+	library     reading[gameList]
+	wishlist    reading[wishList]
+	wishCountry string
 }
 
 func (d *steamData) snapshot(ctx context.Context, storeLanguage string, refresh, includeLibrary bool) snapshot {
@@ -64,7 +65,7 @@ func (d *steamData) snapshot(ctx context.Context, storeLanguage string, refresh,
 		}
 	}
 	reads.Go(func() { s.recent = d.recentGames(ctx, profile, refresh) })
-	reads.Go(func() { s.wishlist = d.wishlist(ctx, profile, storeLanguage, refresh) })
+	reads.Go(func() { s.wishlist, s.wishCountry = d.wishlistWithCountry(ctx, profile, storeLanguage, refresh) })
 	if includeLibrary {
 		reads.Go(func() { s.library = d.ownedGames(ctx, profile, refresh) })
 	}
@@ -287,7 +288,7 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 	var wishTargets map[uint32]WishlistTarget
 	if s.wishlist.Data != nil {
 		if steamID, issue := d.readID(s.player); issue == "" {
-			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, s.wishlist.Data.Items)
+			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, s.wishCountry, s.wishlist.Data.Items)
 		}
 	}
 	view.Sections = []wire.Section{

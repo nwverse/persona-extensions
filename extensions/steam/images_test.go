@@ -564,7 +564,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 		},
 	}
 	for _, loc := range []*text{&english, &chinese} {
-		sec := wishlistSection(loc, reading[wishList]{Data: wl}, &pageState{})
+		sec := wishlistSection(loc, reading[wishList]{Data: wl}, &pageState{}, nil)
 		if err := wire.CheckView(&wire.View{Title: "Steam", Sections: []wire.Section{sec}}); err != nil {
 			t.Fatalf("wishlist states failed wire.CheckView: %v", err)
 		}

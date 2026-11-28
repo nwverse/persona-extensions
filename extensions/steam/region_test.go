@@ -23,7 +23,7 @@ func regionQRApp(t *testing.T, f *fakeSteam, cfg config, now func() time.Time) *
 	_, ctx, hub := testSecretHub(t)
 	cfg.AuthMode = modeQR
 	d := newSteamData(cfg, "", "", f.http, now)
-	q := newQRAuth(ctx, hub, f.http, now, d.config, "en")
+	q := newQRAuth(ctx, hub, f.http, now, d.config, "en", nil)
 	if !q.waitLoaded(t.Context()) {
 		t.Fatal("QR startup did not complete")
 	}
