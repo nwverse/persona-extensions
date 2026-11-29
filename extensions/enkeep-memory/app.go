@@ -124,6 +124,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
+	a.c.OnPublish = a.onPublish
 	st.Lock()              // nothing runs yet: the health page's first snapshot
 	a.recalls = store.OpenRecall(st.Dir, st.S.Recall)
 	st.S.Recall = nil // moved to recall.json; dropped from state.json at its next save

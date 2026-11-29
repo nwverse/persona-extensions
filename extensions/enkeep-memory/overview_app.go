@@ -58,8 +58,14 @@ func (a *app) openOverview(dir string) {
 		return
 	}
 	a.ov = h
-	a.c.OnPublish = a.overviewRefresh
+	a.c.OnPublish = a.onPublish
 	a.c.ProfileInput = overview.OverviewBackedProvider{Snapshot: h.Snapshot}
+}
+
+// onPublish runs L3 light refresh (when overview is open) and asynchronously warms the memory.entries sorted pool.
+func (a *app) onPublish(st *store.State) {
+	a.overviewRefresh(st)
+	a.warmMemoryPoolAsync()
 }
 
 // overviewRefresh is L3 on a published snapshot.

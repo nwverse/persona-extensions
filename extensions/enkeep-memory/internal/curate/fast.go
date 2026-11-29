@@ -43,13 +43,20 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if c.St.S.FastSeen == nil {
 		c.St.S.FastSeen = map[string]int{}
 	}
+	dirty := false
 	for k := range c.St.S.FastSeen {
 		if !strings.HasSuffix(k, "@"+day) {
 			delete(c.St.S.FastSeen, k) // a past day is the daily pass's
+			dirty = true
 		}
 	}
 	reads := c.fastReads(day)
 	if reads >= fastMost {
+		if dirty {
+			if err := c.St.Save(); err != nil {
+				return 0, err
+			}
+		}
 		return 0, nil
 	}
 	c.collectBegin(day) // the sources read today; nothing is committed (no collectEnd)
@@ -81,7 +88,10 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				hit = true
 			}
 		}
-		c.St.S.FastSeen[key] = top
+		if top != last {
+			c.St.S.FastSeen[key] = top
+			dirty = true
+		}
 		if !hit || reads+n >= fastMost {
 			continue
 		}
@@ -115,16 +125,19 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		}
 		n++
 	}
-	c.St.S.FastSeen["@reads@"+day] = reads + n
 	if n > 0 {
+		c.St.S.FastSeen["@reads@"+day] = reads + n
 		run.Counts["fast_units"] = n
 		run.Counts["model_calls"] = metered.Calls
 		run.Finished = c.now().UTC().Format(time.RFC3339)
 		c.St.S.Runs = append(c.St.S.Runs, run)
 		c.logf("fast path %s: read %d conversation(s) with a correction, %d call(s)", day, n, metered.Calls)
+		dirty = true
 	}
-	if err := c.St.Save(); err != nil {
-		return n, err
+	if dirty {
+		if err := c.St.Save(); err != nil {
+			return n, err
+		}
 	}
 	if n > 0 {
 		c.Publish()

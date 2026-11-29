@@ -50,6 +50,30 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 	return memsrc.PageWith(snap.State, snap.Profile, a.overviewExtras(), p)
 }
 
+// warmMemoryPoolAsync pre-builds the sorted memory.entries pool for the current snapshot in a background goroutine
+// so the first memory.entries RPC after startup or a curation pass hits the warm cache instead of paying cold-build CPU.
+func (a *app) warmMemoryPoolAsync() {
+	if a == nil || a.c == nil || a.c.Live == nil {
+		return
+	}
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		return
+	}
+	residentBytes := a.c.Cfg.ResidentBytes
+	extras := a.overviewExtras()
+	go func() {
+		if a.c.Live.Snapshot() != snap {
+			return
+		}
+		_, _, _ = memsrc.PageWith(snap.State, snap.Profile, extras, memsrc.Params{
+			Contribution:  memorySourceID,
+			Limit:         1,
+			ResidentBytes: residentBytes,
+		})
+	}()
+}
+
 // memoryReading reads every page as the hub would (200 a page, at most 5 pages) and says what came back, for
 // enkeep_rerun_status: entries, active, standing, tagged, and how long it took.
 func (a *app) memoryReading() string {

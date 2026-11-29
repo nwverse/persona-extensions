@@ -842,10 +842,18 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 // HotSlotCandidate returns e as a Bucket 0 (Hot Slot) candidate when it is either genuinely user-owned Pinned or
 // an active Fast-Path temporary hard contract within HotSlotTTLDays (v0.4.0 §1.7), enforcing all hard bans.
 func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now time.Time) (Candidate, bool) {
+	if e == nil {
+		return Candidate{}, false
+	}
+	// Cheap O(1) eligibility pre-check before standingForbidden (which runs regexes and tag/runbook checks).
+	pinnedOwned := e.Pinned && entry.IsTrueUserOwned(e)
+	if !pinnedOwned && !entry.IsFastHot(e, now, HotSlotTTLDays) {
+		return Candidate{}, false
+	}
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
-	if e.Pinned && entry.IsTrueUserOwned(e) {
+	if pinnedOwned {
 		k := entry.KindOf(e)
 		if k == "" {
 			if k = entry.KindOfFacet(string(e.Facet)); k == "" {
@@ -863,9 +871,6 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 			Score:     entry.Score(e),
 			Last:      e.Last,
 		}, true
-	}
-	if !entry.IsFastHot(e, now, HotSlotTTLDays) {
-		return Candidate{}, false
 	}
 	if entry.TemplateOnly(e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
@@ -886,21 +891,17 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 // Count >= 3) first seen strictly after the latest L1 build day (l1LatestDay, YYYY-MM-DD) into Bucket 0 (Hot Slot)
 // within HotSlotTTLDays of now, excluding all ops_runbook, assistant_note, ephemeral, and sensitive entries.
 func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, l1LatestDay string, now time.Time) (Candidate, bool) {
-	if e == nil || l1LatestDay == "" || standingForbidden(st, e) {
-		return Candidate{}, false
-	}
-	if e.First == "" || e.First <= l1LatestDay {
+	// Cheap date/eligibility pre-checks before standingForbidden.
+	if e == nil || l1LatestDay == "" || e.First == "" || e.First <= l1LatestDay {
 		return Candidate{}, false
 	}
 	if firstTime, err := time.Parse("2006-01-02", e.First); err != nil || now.Sub(firstTime) > time.Duration(HotSlotTTLDays)*24*time.Hour {
 		return Candidate{}, false
 	}
-	if !export.Usable(st, e) || entry.TemplateOnly(e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
-		return Candidate{}, false
-	}
 	isUserOwned := entry.IsTrueUserOwned(e)
 	highAbstract := e.Grain == entry.Abstract && e.Count >= 3 && e.Facet == entry.Interaction
-	if !isUserOwned && !entry.Hard(e) && !highAbstract {
+	hard := entry.Hard(e)
+	if !isUserOwned && !hard && !highAbstract {
 		return Candidate{}, false
 	}
 	k := entry.KindOf(e)
@@ -910,6 +911,12 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 	if k != entry.KindRules {
 		return Candidate{}, false
 	}
+	if standingForbidden(st, e) {
+		return Candidate{}, false
+	}
+	if !export.Usable(st, e) || entry.TemplateOnly(e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
+		return Candidate{}, false
+	}
 	return Candidate{
 		ID:        e.ID,
 		Text:      ResidentText(e),
@@ -917,7 +924,7 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 		Bucket:    BucketHot,
 		Facet:     string(e.Facet),
 		UserOwned: isUserOwned,
-		Hard:      entry.Hard(e),
+		Hard:      hard,
 		Score:     entry.Score(e),
 		Last:      e.Last,
 	}, true

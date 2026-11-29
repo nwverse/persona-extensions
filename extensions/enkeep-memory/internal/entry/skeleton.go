@@ -242,10 +242,11 @@ func ShouldDormantEphemeral(e *Entry, today string) bool {
 	return ok && age >= EphemeralDormantDays
 }
 
-// OpsRunbookWeight returns the ranking multiplier for an ops_runbook entry as of today:
-// 1.0 within 45 days (or if pinned / not an ops runbook), 0.5 between 45 and 59 days, and 0.25 at >= 60 days.
-func OpsRunbookWeight(e *Entry, today string) float64 {
-	if e == nil || e.Pinned || !IsOpsRunbookEntry(e) || today == "" {
+// OpsRunbookWeightForKnown returns the ranking multiplier for an entry already known to be an ops_runbook
+// as of today (1.0 within 45 days or if pinned, 0.5 between 45 and 59 days, 0.25 at >= 60 days),
+// avoiding a redundant IsOpsRunbookEntry check on hot paths.
+func OpsRunbookWeightForKnown(e *Entry, today string) float64 {
+	if e == nil || e.Pinned || today == "" {
 		return 1.0
 	}
 	age, ok := AgeDays(entryLastDay(e), today)
@@ -260,6 +261,15 @@ func OpsRunbookWeight(e *Entry, today string) float64 {
 	default:
 		return 1.0
 	}
+}
+
+// OpsRunbookWeight returns the ranking multiplier for an ops_runbook entry as of today:
+// 1.0 within 45 days (or if pinned / not an ops runbook), 0.5 between 45 and 59 days, and 0.25 at >= 60 days.
+func OpsRunbookWeight(e *Entry, today string) float64 {
+	if e == nil || e.Pinned || !IsOpsRunbookEntry(e) || today == "" {
+		return 1.0
+	}
+	return OpsRunbookWeightForKnown(e, today)
 }
 
 // ShouldDormantOpsRunbook reports whether an ops_runbook entry has had no new evidence for >= 60 days.

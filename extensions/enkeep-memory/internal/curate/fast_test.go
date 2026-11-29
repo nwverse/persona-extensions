@@ -96,3 +96,75 @@ func TestHardRule(t *testing.T) {
 		t.Error("two days seven weeks apart")
 	}
 }
+
+func TestRunFastSkipsSaveWhenUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/sample")); err != nil {
+		t.Fatal(err)
+	}
+	conv := filepath.Join(dir, "chats", "persona-1")
+	if err := os.MkdirAll(filepath.Join(conv, "messages"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(conv, "meta.json"), `{"source":"persona","kind":"assistant","name":"助手","id":"persona-1"}`)
+	day := filepath.Join(conv, "messages", "2026-11-09.md")
+	write(day, "# 2026-11-09\n\n- 09:00 我: 看看日志\n- 09:01 助手: 好的\n")
+
+	fx, err := kbsrc.LoadFixture(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeDir := t.TempDir()
+	st, err := store.Open(storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &stub.Model{}
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	c := &Curator{Src: fx, Model: m, St: st, Cfg: Defaults(), Loc: time.UTC, Now: func() time.Time { return now }}
+	ctx := context.Background()
+
+	// First call advances FastSeen and saves state.json.
+	if n, err := c.RunFast(ctx); err != nil || n != 0 {
+		t.Fatalf("first RunFast: n=%d err=%v", n, err)
+	}
+	statePath := filepath.Join(storeDir, "state.json")
+	past := time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(statePath, past, past); err != nil {
+		t.Fatalf("chtimes state.json: %v", err)
+	}
+
+	// Second call with no new lines must NOT rewrite state.json.
+	if n, err := c.RunFast(ctx); err != nil || n != 0 {
+		t.Fatalf("second RunFast: n=%d err=%v", n, err)
+	}
+	fi, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("stat state.json: %v", err)
+	}
+	if !fi.ModTime().Equal(past) {
+		t.Fatalf("state.json was unexpectedly rewritten when nothing changed: got mtime %v, want %v", fi.ModTime(), past)
+	}
+
+	// Appending a new line advances FastSeen and DOES persist state.json.
+	write(day, "# 2026-11-09\n\n- 09:00 我: 看看日志\n- 09:01 助手: 好的\n- 09:02 我: 知道了\n")
+	if fx, err = kbsrc.LoadFixture(dir); err != nil {
+		t.Fatal(err)
+	}
+	c.Src = fx
+	if n, err := c.RunFast(ctx); err != nil || n != 0 {
+		t.Fatalf("third RunFast: n=%d err=%v", n, err)
+	}
+	fi, err = os.Stat(statePath)
+	if err != nil {
+		t.Fatalf("stat state.json after new line: %v", err)
+	}
+	if fi.ModTime().Equal(past) {
+		t.Fatalf("state.json was not saved after FastSeen advanced")
+	}
+}
