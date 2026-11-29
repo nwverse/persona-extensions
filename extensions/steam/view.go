@@ -262,21 +262,21 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	epoch := d.cache.disk.generation()
 	s := d.snapshot(ctx, t.storeLanguage, refresh, true)
+	var artworkIDs []uint32
 	if a.images != nil {
-		var ids []uint32
+		defer func() { a.images.prewarmArtwork(artworkIDs, epoch) }()
 		if list := s.recent.Data; list != nil && st.RecentPage > 0 {
 			start, end := window(len(list.Games), &st.RecentPage)
 			for _, game := range list.Games[start:end] {
-				ids = append(ids, game.AppID)
+				artworkIDs = append(artworkIDs, game.AppID)
 			}
 		}
 		if list := s.wishlist.Data; list != nil && st.WishPage > 0 {
 			start, end := window(len(list.Items), &st.WishPage)
 			for _, item := range list.Items[start:end] {
-				ids = append(ids, item.AppID)
+				artworkIDs = append(artworkIDs, item.AppID)
 			}
 		}
-		a.images.prewarmArtwork(ids, epoch)
 	}
 	view := &wire.View{Title: "Steam"}
 	profile := wire.Section{Title: t.overview}
@@ -341,10 +341,16 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 		entries, backlogIssue = a.backlogEntries(d, s.player)
 	}
 	libraryShowsPrivacy := s.library.Data == nil && s.library.Issue == problemGameDetails
+	library, visibleGames := gamesSection(t, librarySection, s.library, &st, entries)
+	if a.images != nil {
+		for _, game := range visibleGames {
+			artworkIDs = append(artworkIDs, game.AppID)
+		}
+	}
 	view.Sections = []wire.Section{
 		profile,
 		recentGallerySection(t, s.recent, &st, entries, p.PlayApp, libraryShowsPrivacy),
-		gamesSection(t, librarySection, s.library, &st, entries),
+		library,
 		wishlist,
 	}
 	if s.library.Data != nil {
@@ -657,7 +663,7 @@ func libraryEmptyMessage(t *text, st *pageState) string {
 	}
 }
 
-func gamesSection(t *text, kind string, r reading[gameList], st *pageState, entries map[uint32]BacklogEntry) wire.Section {
+func gamesSection(t *text, kind string, r reading[gameList], st *pageState, entries map[uint32]BacklogEntry) (wire.Section, []game) {
 	title, emptyMessage, sectionIcon := t.recent, t.noRecent, wire.NavIconClock
 	index := &st.RecentPage
 	if kind == librarySection {
@@ -667,10 +673,10 @@ func gamesSection(t *text, kind string, r reading[gameList], st *pageState, entr
 	if r.Data == nil {
 		if r.Issue == problemGameDetails {
 			section.Items = privacyChecklistItems(t, kind+"-privacy")
-			return section
+			return section, nil
 		}
 		section.Items, section.Footer = []wire.Component{emptyWithIcon(section.Footer, wire.NavIconInfo)}, ""
-		return section
+		return section, nil
 	}
 	games := r.Data.Games
 	if kind == librarySection {
@@ -694,7 +700,8 @@ func gamesSection(t *text, kind string, r reading[gameList], st *pageState, entr
 		section.Items = append(section.Items, emptyWithIcon(emptyMessage, sectionIcon))
 	}
 	start, end := window(len(games), index)
-	for _, game := range games[start:end] {
+	visible := games[start:end]
+	for _, game := range visible {
 		subtitle := t.totalTime + " · " + t.playtime(uint64(game.PlaytimeForever))
 		if kind == recentSection {
 			subtitle = t.recentTime + " · " + t.playtime(uint64(game.Playtime2Weeks)) + "  /  " + subtitle
@@ -725,7 +732,7 @@ func gamesSection(t *text, kind string, r reading[gameList], st *pageState, entr
 	if r.Data.Truncated {
 		section.Footer = joinText(section.Footer, fmt.Sprintf(t.capped, len(r.Data.Games), r.Data.Total))
 	}
-	return section
+	return section, visible
 }
 
 func wishlistSection(t *text, r reading[wishList], st *pageState, targets map[uint32]WishlistTarget) wire.Section {

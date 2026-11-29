@@ -898,6 +898,12 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 	f.reply(ownedPath, http.StatusOK, string(payload))
 	f.reply(recentPath, http.StatusOK, `{"response":{"total_count":0}}`)
 	f.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		if !isArtworkLookup(r) {
+			t.Error("an empty wishlist requested Store pricing")
+		}
+		_, _ = fmt.Fprint(w, `{"response":{"store_items":[]}}`)
+	})
 	h := startTestHost(t, f, fixtureID, "", "")
 	p := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, Locale: "en", UIVersion: 12}
 	v := viewAnswer(t, h, p)
@@ -913,8 +919,8 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 		t.Fatal("expected only the remaining games on the last page")
 	}
 	v = act(t, h, p, v, "library-previous", nil)
-	if v.Sections[2].Items[1].Title != "Fixture 13" || f.hit(ownedPath) != 1 || f.hit(storeBrowsePath) != 0 {
-		t.Fatal("paging should reuse the local library, with no Store reads for an empty wishlist")
+	if v.Sections[2].Items[1].Title != "Fixture 13" || f.hit(ownedPath) != 1 {
+		t.Fatal("paging should reuse the local library")
 	}
 	contains(t, toolAnswer(t, h, "steam_wishlist", "{}"), `"wishlist_count":0`, `"items":[]`, `"discounted_count":0`)
 }

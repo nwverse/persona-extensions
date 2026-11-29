@@ -22,17 +22,15 @@ const (
 	artworkFile    = "artwork_index.json"
 	artworkMaxSize = 2 << 20
 	imageCacheDir  = "images"
-	imageDiskItems = 512
-	imageDiskBytes = 64 << 20
+	imageDiskItems = 8192
 	gameCacheSize  = 16
 	storeCacheSize = 64
 )
 
 type cacheKind struct {
-	group  string
-	files  int
-	size   int64
-	budget int64
+	group string
+	files int
+	size  int64
 }
 
 const (
@@ -45,31 +43,31 @@ const (
 )
 
 var cacheKinds = map[string]cacheKind{
-	"vanity.json":         {accountCacheGroup, 1, cacheMaxSize, 0},
-	"profile.json":        {accountCacheGroup, 1, cacheMaxSize, 0},
-	"library.json":        {accountCacheGroup, 1, cacheMaxSize, 0},
-	"recent.json":         {accountCacheGroup, 1, cacheMaxSize, 0},
-	"wishlist.json":       {wishlistCacheGroup, 1, cacheMaxSize, 0},
-	"wish_ids.json":       {wishlistCacheGroup, 1, cacheMaxSize, 0},
-	"friend_list.json":    {friendsCacheGroup, 1, cacheMaxSize, 0},
-	"friend_state.json":   {friendsCacheGroup, 1, cacheMaxSize, 0},
-	"achievements":        {gameCacheGroup, gameCacheSize, keyedFileLimit, 0},
-	"achievement_history": {gameCacheGroup, gameCacheSize, cacheMaxSize, 0},
-	"achievement_rates":   {gameCacheGroup, gameCacheSize, cacheMaxSize, 0},
-	"achievement_schema":  {gameCacheGroup, gameCacheSize, cacheMaxSize, 0},
-	"news":                {gameCacheGroup, gameCacheSize, keyedFileLimit, 0},
-	"news_names":          {gameCacheGroup, gameCacheSize, keyedFileLimit, 0},
-	"store_highlights":    {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"store_search":        {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"store_details":       {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"store_tags":          {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"store_categories":    {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"discovery_search":    {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"discovery_details":   {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"store_browse":        {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	"store_reviews":       {publicCacheGroup, storeCacheSize, keyedFileLimit, 0},
-	artworkFile:           {artworkCacheGroup, 1, artworkMaxSize, 0},
-	imageCacheDir:         {imageCacheDir, imageDiskItems, maxImageBytes + 8, imageDiskBytes},
+	"vanity.json":         {accountCacheGroup, 1, cacheMaxSize},
+	"profile.json":        {accountCacheGroup, 1, cacheMaxSize},
+	"library.json":        {accountCacheGroup, 1, cacheMaxSize},
+	"recent.json":         {accountCacheGroup, 1, cacheMaxSize},
+	"wishlist.json":       {wishlistCacheGroup, 1, cacheMaxSize},
+	"wish_ids.json":       {wishlistCacheGroup, 1, cacheMaxSize},
+	"friend_list.json":    {friendsCacheGroup, 1, cacheMaxSize},
+	"friend_state.json":   {friendsCacheGroup, 1, cacheMaxSize},
+	"achievements":        {gameCacheGroup, gameCacheSize, keyedFileLimit},
+	"achievement_history": {gameCacheGroup, gameCacheSize, cacheMaxSize},
+	"achievement_rates":   {gameCacheGroup, gameCacheSize, cacheMaxSize},
+	"achievement_schema":  {gameCacheGroup, gameCacheSize, cacheMaxSize},
+	"news":                {gameCacheGroup, gameCacheSize, keyedFileLimit},
+	"news_names":          {gameCacheGroup, gameCacheSize, keyedFileLimit},
+	"store_highlights":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_search":        {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_details":       {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_tags":          {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_categories":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"discovery_search":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"discovery_details":   {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_browse":        {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_reviews":       {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	artworkFile:           {artworkCacheGroup, 1, artworkMaxSize},
+	imageCacheDir:         {imageCacheDir, imageDiskItems, maxImageBytes + 8},
 }
 
 func cacheKindName(name string) string {
@@ -268,23 +266,18 @@ func writeCacheFile(path string, raw []byte) error {
 // makeRoom evicts the oldest files of an overflowing kind and then the oldest
 // files across all kinds until the shared byte budget can fit the new record.
 func (d *cacheDisk) makeRoom(kind, name string, size int64) bool {
-	spec := cacheKinds[kind]
+	maxFiles := cacheKinds[kind].files
 	count := 0
 	if name != "" {
 		count++
 	}
-	var kindSize int64
-	for other, entry := range d.files {
+	for other := range d.files {
 		if other != name && cacheKindName(other) == kind {
 			count++
-			kindSize += entry.size
 		}
 	}
 	oldSize := d.files[name].size
-	kindFits := func() bool {
-		return count <= spec.files && (spec.budget == 0 || kindSize+size <= spec.budget)
-	}
-	if kindFits() && d.size-oldSize+size <= d.limit {
+	if count <= maxFiles && d.size-oldSize+size <= d.limit {
 		return true
 	}
 	var oldest []diskEntry
@@ -300,12 +293,11 @@ func (d *cacheDisk) makeRoom(kind, name string, size int64) bool {
 		return cmp.Compare(a.name, b.name)
 	})
 	for _, entry := range oldest {
-		if kindFits() {
+		if count <= maxFiles {
 			break
 		}
 		if cacheKindName(entry.name) == kind && d.removeLocked(entry.name) {
 			count--
-			kindSize -= entry.size
 		}
 	}
 	for _, entry := range oldest {
@@ -314,7 +306,7 @@ func (d *cacheDisk) makeRoom(kind, name string, size int64) bool {
 		}
 		d.removeLocked(entry.name)
 	}
-	return kindFits() && d.size-oldSize+size <= d.limit
+	return count <= maxFiles && d.size-oldSize+size <= d.limit
 }
 
 func (d *cacheDisk) remove(name string, epoch uint64) {

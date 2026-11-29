@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -216,6 +217,9 @@ func TestStorageBreakdownAndClearPreserveEssentialData(t *testing.T) {
 		reported.Essential["wishlist_targets"].Items != 1 || reported.Essential["inbox"].Items != 1 || f.hit(playerPath) != 1 {
 		t.Fatalf("incorrect or network-backed storage breakdown: %+v", reported)
 	}
+	if part, ok := reported.Cache["friends_radar"]; !ok || part != (storagePart{}) {
+		t.Fatalf("disabled radar should report an empty cache group: %+v", reported.Cache)
+	}
 
 	started, release := make(chan struct{}), make(chan struct{})
 	defer syncClose(release)()
@@ -235,8 +239,19 @@ func TestStorageBreakdownAndClearPreserveEssentialData(t *testing.T) {
 	}
 	close(release)
 	receiveCache(t, inFlight)
-	if got := a.storageBreakdown(); got.CacheBytes != 0 || got.EssentialBytes != reported.EssentialBytes {
+	var got storageStats
+	if err := json.Unmarshal([]byte(toolAnswer(t, h, storageStatsName, "{}")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.CacheBytes != 0 || got.EssentialBytes != reported.EssentialBytes {
 		t.Fatalf("clear removed essential data or an old fetch repopulated the cache: %+v", got)
+	}
+	wantGroups := map[string]storagePart{
+		"images": {}, "artwork_index": {}, "account_library": {}, "wishlist_prices": {},
+		"achievements_news": {}, "public_store": {}, "friends_radar": {},
+	}
+	if !maps.Equal(got.Cache, wantGroups) {
+		t.Fatalf("cleared cache should report all seven groups with zero usage: %+v", got.Cache)
 	}
 	for name, want := range essential {
 		got, err := os.ReadFile(filepath.Join(dir, storeDirectory, name))

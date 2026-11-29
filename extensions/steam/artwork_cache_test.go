@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -131,13 +132,82 @@ func TestArtworkPrewarmBatchesTheRecentAndWishlistAndSurvivesRestart(t *testing.
 	}
 }
 
-func TestDiskImageCacheEvictsLeastRecentlyUsedAndKeepsSeparateByteCap(t *testing.T) {
+func TestArtworkPrewarmUsesVisibleLibraryPage(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	now, _ := syntheticClock()
+	var games []game
+	for i := pageSize + 2; i >= 0; i-- {
+		games = append(games, game{AppID: firstApp + uint32(i), Name: fmt.Sprintf("Fixture %02d", i), PlaytimeForever: 10})
+	}
+	games = append(games,
+		game{AppID: firstApp + 100, Name: "Excluded", PlaytimeForever: 10},
+		game{AppID: firstApp + 101, Name: "Fixture 00 unplayed"},
+	)
+	library, err := json.Marshal(map[string]any{"response": map[string]any{"game_count": len(games), "games": games}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.reply(ownedPath, http.StatusOK, string(library))
+	f.reply(recentPath, http.StatusOK, `{"response":{"total_count":0}}`)
+	f.reply(wishlistPath, http.StatusOK, `{"response":{"items":[]}}`)
+
+	requests := make(chan []uint32, 2)
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		if !isArtworkLookup(r) {
+			t.Error("expected an artwork-only StoreBrowse request")
+		}
+		input := fixtureBrowseInput(t, r)
+		var ids []uint32
+		var items []map[string]any
+		for _, app := range input.IDs {
+			ids = append(ids, app.AppID)
+			items = append(items, map[string]any{
+				"appid": app.AppID, "success": 1,
+				"assets": storeAssets{
+					URLFormat: "steam/apps/" + appIDText(app.AppID) + "/${FILENAME}",
+					Header:    "fixturehash/header.jpg", SmallCapsule: "fixturehash/capsule_231x87.jpg",
+				},
+			})
+		}
+		requests <- ids
+		_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"store_items": items}})
+	})
+
+	a := &app{}
+	h := startCacheHost(t, a, f.http, f.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), now)
+	known := firstApp + pageSize + 2
+	a.images.recordArtwork(map[uint32]appArtwork{
+		known: {HeaderPath: standardHeaderPath(known), CapsulePath: standardCapsulePath(known)},
+	})
+	nav := wire.UIParams{
+		Contribution: extensionID, Locale: "en", UIVersion: 12, Placement: wire.PlacementNavPage, Size: wire.SizeFull,
+		State: ext.EncodeState(pageState{Query: "fixture", Sort: sortName, PlayStatus: playStatusPlayed, LibraryPage: 1}),
+	}
+	visible := firstApp + pageSize
+	view := viewAnswer(t, h, nav)
+	if !slices.Contains(wire.ImageRefs(&view), appCapsuleRef(visible)) {
+		t.Fatal("the filtered library's second page did not render")
+	}
+	if ids := receiveCache(t, requests); !slices.Equal(ids, []uint32{visible, visible + 1}) {
+		t.Fatalf("prewarm requested %v, want only missing artwork from the visible page", ids)
+	}
+	waitForCache(t, func() bool { return slices.Contains(invalidatedIDs(h), extensionID) })
+	view = viewAnswer(t, h, nav)
+	if !slices.ContainsFunc(wire.ImageRefs(&view), func(ref string) bool {
+		return strings.HasPrefix(ref, appCapsuleRef(visible)+":")
+	}) {
+		t.Fatal("the updated library row did not request its resolved cover")
+	}
+}
+
+func TestDiskImageCacheEvictsLeastRecentlyUsedAtEntryLimit(t *testing.T) {
+	const entryLimit = 8192
 	dir := t.TempDir()
 	now, _ := syntheticClock()
 	p := newImageProxy(nil, now)
 	p.disk = newCacheDisk(dir, config{}.cacheLimit())
 	image := cachedImage{data: syntheticPNG(t, 8, 8, color.RGBA{A: 255}), mime: "image/png", fetchedAt: now()}
-	for i := range imageDiskItems {
+	for i := range entryLimit {
 		p.saveImage(fmt.Sprint(i), 0, image)
 	}
 	first := keyedCacheName(imageCacheDir, "0")
@@ -147,17 +217,33 @@ func TestDiskImageCacheEvictsLeastRecentlyUsedAndKeepsSeparateByteCap(t *testing
 	}
 	p.disk = newCacheDisk(dir, config{}.cacheLimit())
 	p.saveImage("new", 0, image)
-	if part := p.disk.breakdown()[imageCacheDir]; part.Files != imageDiskItems ||
+	if part := p.disk.breakdown()[imageCacheDir]; part.Files != entryLimit ||
 		p.disk.read(first, 0) == nil || p.disk.read(second, 0) != nil {
 		t.Fatalf("disk LRU did not survive restart: %+v", part)
 	}
+}
 
-	big := make([]byte, maxImageBytes+8)
-	for i := range 65 {
-		p.disk.write(keyedCacheName(imageCacheDir, fmt.Sprintf("large-%d", i)), 0, big)
+func TestDiskImagesShareGlobalByteBudget(t *testing.T) {
+	dir := t.TempDir()
+	limit := (config{CacheMaxMB: 68}).cacheLimit()
+	disk := newCacheDisk(dir, limit)
+	payload := make([]byte, 1<<20)
+	for i := range 66 {
+		disk.write(keyedCacheName(imageCacheDir, fmt.Sprint(i)), 0, payload)
 	}
-	if part := p.disk.breakdown()[imageCacheDir]; part.Bytes > imageDiskBytes || part.Files != 63 {
-		t.Fatalf("image byte budget was not enforced: %+v", part)
+	disk.write("profile.json", 0, make([]byte, 2<<20))
+	if part := disk.breakdown()[imageCacheDir]; part.Bytes != 66<<20 || part.Files != 66 {
+		t.Fatalf("images should be able to use more than 64 MiB of the shared budget: %+v", part)
+	}
+
+	first := keyedCacheName(imageCacheDir, "0")
+	second := keyedCacheName(imageCacheDir, "1")
+	disk.touch(first, 0)
+	disk = newCacheDisk(dir, limit)
+	disk.write("wishlist.json", 0, payload)
+	if disk.size != limit || disk.read(second, 0) != nil || len(disk.read(first, 0)) != len(payload) ||
+		len(disk.read("profile.json", 0)) != 2<<20 || len(disk.read("wishlist.json", 0)) != len(payload) {
+		t.Fatal("wishlist data should share the budget and evict the oldest image")
 	}
 }
 

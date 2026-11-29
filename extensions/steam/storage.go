@@ -76,6 +76,7 @@ func (d *cacheDisk) breakdown() map[string]storagePart {
 	parts := map[string]storagePart{
 		imageCacheDir: {}, artworkCacheGroup: {}, accountCacheGroup: {},
 		wishlistCacheGroup: {}, gameCacheGroup: {}, publicCacheGroup: {},
+		friendsCacheGroup: {},
 	}
 	for name, file := range d.files {
 		group := cacheKinds[cacheKindName(name)].group
