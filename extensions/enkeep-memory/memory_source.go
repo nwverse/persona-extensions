@@ -38,7 +38,9 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	return res, err
 }
 
-// memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot.
+// memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot. It is the hub's
+// read (memsrc.HubPageWith, 0.4.3): only the entries the hub uses, at most memsrc.HubPoolMost, so a complete read
+// never passes the hub's page bound.
 func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State == nil {
@@ -47,7 +49,7 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 	if p.ResidentBytes == 0 && a.c != nil {
 		p.ResidentBytes = a.c.Cfg.ResidentBytes
 	}
-	return memsrc.PageWith(snap.State, snap.Profile, a.overviewExtras(), p)
+	return memsrc.HubPageWith(snap.State, snap.Profile, a.overviewExtras(), p)
 }
 
 // warmMemoryPoolAsync pre-builds the sorted memory.entries pool for the current snapshot in a background goroutine
@@ -66,7 +68,7 @@ func (a *app) warmMemoryPoolAsync() {
 		if a.c.Live.Snapshot() != snap {
 			return
 		}
-		_, _, _ = memsrc.PageWith(snap.State, snap.Profile, extras, memsrc.Params{
+		_, _, _ = memsrc.HubPageWith(snap.State, snap.Profile, extras, memsrc.Params{
 			Contribution:  memorySourceID,
 			Limit:         1,
 			ResidentBytes: residentBytes,
@@ -105,6 +107,8 @@ func (a *app) memoryReading() string {
 		p.After = res.After
 	}
 	return fmt.Sprintf("memory.entries: %d entr(ies) in %d page(s) of %d in the pool (%d active, %d standing), tagged %t "+
-		"(%d of the pool read before the 0.2.0-beta.40 tagging rules, tagged by them on reading), in %d ms",
-		got, pages, n.Entries, active, standing, tagged, n.Backfilled, time.Since(t0).Milliseconds())
+		"(%d of the pool read before the 0.2.0-beta.40 tagging rules, tagged by them on reading), in %d ms; "+
+		"left out for the hub: %d candidate or dormant (the hub takes active entries only), %d past the %d-entry bound",
+		got, pages, n.Entries, active, standing, tagged, n.Backfilled, time.Since(t0).Milliseconds(),
+		n.Withheld, n.Capped, memsrc.HubPoolMost)
 }

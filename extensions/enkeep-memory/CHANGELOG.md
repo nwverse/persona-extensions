@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.4.3
+
+- **The hub reads the memory again.** `memory.entries` answers the hub only what it uses: the standing set and the
+  active entries (candidate and dormant ones are dropped by the hub anyway), at most 25,000, cut in the page order past
+  that. With 50,192 entries the pool needed 251 pages of 200; the hub reads at most 250 and threw the whole read away,
+  so no entry of this extension reached a conversation's standing memory or a recall. The standing set, its order and
+  every answered entry are unchanged; `enkeep_rerun_status` reports how many entries were left out and why.
+
 ## 0.4.2
 
 - **Faster `memory.entries` paging.** The sorted page pool and its counts are cached per published state snapshot and

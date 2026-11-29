@@ -621,8 +621,21 @@ var momentWords = map[string][]string{
 var genericTypes = map[string]bool{"": true, "correction": true, "preference": true, "纠正": true}
 
 // Counts summarises a source's pool: entries, active, standing, and Backfilled: read before the 0.2.0-beta.40 tagging
-// rules and tagged by them now (Tags).
-type Counts struct{ Entries, Active, Standing, Backfilled int }
+// rules and tagged by them now (Tags). For the hub's read (HubPageWith), Withheld counts the candidate and dormant
+// entries left out because the hub takes only active ones, and Capped the active ones past HubPoolMost; neither is
+// in Entries.
+type Counts struct{ Entries, Active, Standing, Backfilled, Withheld, Capped int }
+
+// HubPoolMost bounds the entries the hub's read is answered (HubPageWith). The hub follows at most 250 pages of 200
+// entries (50,000) and throws the whole read away past that (nwverse/persona server/internal/assistant
+// memory_extension_wire.go memoryExtensionMaxPages, extmgr/memory_sources.go): no entry at all then reaches a standing
+// channel or a recall. 25,000 is 125 pages, half of that bound, and about 1.5 times the active entries of the largest
+// production state when it was set (16,408 curated, 0.4.3); past it the lowest in the page order (standing first,
+// then rank, then newest) are left out, so the read always completes.
+const HubPoolMost = 25000
+
+// hubPoolMost is the bound hubPool applies: HubPoolMost, smaller in tests.
+var hubPoolMost = HubPoolMost
 
 // Page answers one memory.entries page of st. The order is standing first, then rank, then newest; after is the
 // last answered entry's place, so pages stay consistent while entries come and go between them.
@@ -637,6 +650,18 @@ func PageWithProfile(st *store.State, sum *profile.Summary, p Params) (Result, C
 // id, facet or space the protocol would refuse, or whose text is empty or taken, is left out; its text, categories and
 // subjects are cut to the protocol's bounds.
 func PageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (Result, Counts, error) {
+	return pageWith(st, sum, extras, p, false)
+}
+
+// HubPageWith is PageWith as the hub's memory.entries is answered: only what the hub uses. The hub keeps only entries
+// whose status is active (memoryExtensionEntryOf drops the others before the standing channel, the recall and the
+// Inbox see any of them), so candidate and dormant entries are left out unless they are in the standing set, and the
+// pool is cut to HubPoolMost in the page order. Everything else (order, standing set, texts, cursors) is PageWith's.
+func HubPageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (Result, Counts, error) {
+	return pageWith(st, sum, extras, p, true)
+}
+
+func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, hub bool) (Result, Counts, error) {
 	var from *key
 	if p.After != "" {
 		b, err := base64.RawURLEncoding.DecodeString(p.After)
@@ -647,7 +672,7 @@ func PageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (
 		from = &k
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
-	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes))
+	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub)
 	start := 0
 	if from != nil {
 		start = sort.Search(len(all), func(i int) bool { return before(*from, all[i].key()) })
@@ -686,6 +711,8 @@ type poolCacheKey struct {
 	entriesLen int
 	smallHash  uint64
 	room       int
+	hub        bool
+	hubMost    int
 	today      string
 	hasSum     bool
 	sumHash    [16]byte
@@ -710,8 +737,11 @@ var pagePoolCache struct {
 	entries []poolCacheEntry
 }
 
-func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int) ([]item, Counts) {
+func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool) ([]item, Counts) {
 	key := makePoolCacheKey(st, sum, extras, room)
+	if hub {
+		key.hub, key.hubMost = true, hubPoolMost
+	}
 
 	pagePoolCache.mu.RLock()
 	if pagePoolCache.st == st {
@@ -735,6 +765,9 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int) (
 		}
 	}
 	all, counts := buildPagePool(st, sum, extras, room)
+	if hub {
+		all, counts = hubPool(st, all)
+	}
 	if pagePoolCache.st != st {
 		pagePoolCache.st = st
 		pagePoolCache.entries = pagePoolCache.entries[:0]
@@ -825,6 +858,47 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 	}
 	sort.Slice(all, func(i, j int) bool { return before(all[i].key(), all[j].key()) })
 	return all, n
+}
+
+// hubPool is the sorted pool all cut to what the hub uses (HubPageWith): standing entries, then the active ones, at most
+// HubPoolMost in all's order; the counts are those of what is kept. all is not changed (it may be cached).
+func hubPool(st *store.State, all []item) ([]item, Counts) {
+	out := make([]item, 0, min(len(all), hubPoolMost))
+	var n Counts
+	for _, it := range all {
+		if !it.standing && it.status() != "active" {
+			n.Withheld++
+			continue
+		}
+		if len(out) == hubPoolMost {
+			n.Capped++
+			continue
+		}
+		out = append(out, it)
+		n.Entries++
+		if it.status() == "active" {
+			n.Active++
+		}
+		if it.standing {
+			n.Standing++
+		}
+		if it.e != nil && !Tagged(st, it.e) {
+			n.Backfilled++
+		}
+	}
+	return out, n
+}
+
+// status is the protocol status the item is answered with (entryOf: Status for a curated entry, its own for one made
+// elsewhere, active when unset).
+func (it item) status() string {
+	if it.e != nil {
+		return Status(it.e)
+	}
+	if it.x.Status == "" {
+		return "active"
+	}
+	return it.x.Status
 }
 
 func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int) poolCacheKey {
