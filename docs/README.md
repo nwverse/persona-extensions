@@ -21,7 +21,7 @@
 - [Study](extensions/study.md): flashcards from knowledge-base topics, Notion, an Obsidian vault, a Logseq graph and NotebookLM (through the community `notebooklm` command line), reviewed on an FSRS schedule on the 学习 page, with per-topic mastery and weak points, guided tutor practice (four exercise kinds, Socratic hints, automatic grading with mistake diagnosis and reinforcement cards), a due-count widget, a daily reminder and 考考我 and 深度辅导 for the assistant.
 - [Weather](extensions/weather.md): Open-Meteo's current weather, next-24-hours line, 7-day forecast and air quality on the main navigation, with assistant tools, no key needed.
 - [Markets](extensions/markets.md): cryptocurrency (OKX) and A-share, Hong Kong and US stock (Tencent) watchlist on the main navigation, price and volume charts, assistant tools and rate limits.
-- [Steam](extensions/steam.md) researches Store games by tags, price, compatibility and reviews. Steam Mobile QR sign-in or a read-only Web API key provides the library, recent playtime, achievements and wishlist prices.
+- [Steam](extensions/steam.md) researches Store games by tags, price, compatibility and reviews. A SteamID64 enables public wishlist prices, and a personal Web API key adds read-only library, playtime and achievements.
 - [Telegram](extensions/telegram.md): login, inbox, archives, network requirements, tools and the `tg` CLI.
 - [Telegram Bot](extensions/telegram-bot.md): personal BotFather bot channel (`telegrambot`) with 6-digit private-DM pairing, images/files, typing, pushes and optional HTTP(S) proxy.
 - [Discord](extensions/discord.md): your own bot as a read-only source: setting it up, what goes into the knowledge base and how nothing is skipped, the assistant tools, status, network and the sandbox.

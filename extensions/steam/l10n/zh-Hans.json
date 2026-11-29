@@ -1,16 +1,16 @@
 {
   "name": "Steam",
-  "description": "在 Persona 中调研 Steam 商店游戏，查看游戏库、成就、更新、愿望单价格和游玩复盘，在本机标注游戏进度。可选用好友开黑雷达、愿望单提醒和个人游玩画像。支持 Steam 手机 App 扫码和只读 Web API 密钥。",
+  "description": "调研 Steam 商店游戏、查看公开愿望单价格并在本机设置目标价。添加个人 Steam Web API 密钥后可只读查看游戏库、近期游玩和成就，也可启用好友开黑雷达和游玩画像。",
   "configuration": {
     "steam_id": {
-      "title": "Steam 玩家标识",
-      "description": "仅用于 Web API 密钥模式。填写 17 位 SteamID64，或 Steam 个人资料自定义链接中的名称。"
+      "title": "Steam 个人主页链接或 SteamID64",
+      "description": "粘贴 Steam 社区个人主页链接，或填写 17 位 SteamID64。/id/ 自定义主页链接和自定义名称需要个人 Steam Web API 密钥。"
     },
     "country_code": {
       "title": "商店国家或地区（可选）",
-      "description": "留空自动跟随当前登录账号的商店区域，无法识别时使用 US。选择其他国家或地区可跨区查价和调研。",
+      "description": "留空时，若已配置 Web API 密钥且 Steam 共享公开资料中的地区，则使用该地区，否则默认使用 US。可选择其他国家或地区查价和调研。",
       "choices": {
-        "": "自动跟随账号 (Automatic)",
+        "": "自动 (Automatic)",
         "CN": "中国大陆 (CN · China)",
         "HK": "中国香港 (HK · Hong Kong)",
         "TW": "中国台湾 (TW · Taiwan)",
@@ -325,8 +325,8 @@
   },
   "secrets": {
     "steam_api_key": {
-      "title": "Steam Web API 密钥",
-      "description": "仅用于 Web API 密钥模式。Hub 会加密保存密钥，扩展仅将其发送给 api.steampowered.com。"
+      "title": "个人 Steam Web API 密钥（可选）",
+      "description": "在 steamcommunity.com/dev/apikey 获取个人密钥。扩展仅用它读取账号数据。只查看公开愿望单时可填写 SteamID64，将密钥留空。"
     }
   },
   "ui": {

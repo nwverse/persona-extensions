@@ -35,7 +35,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.7"
+	const release = "0.3.8"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -75,6 +75,13 @@ func TestManifestAndTranslations(t *testing.T) {
 	}
 	if _, exists := cfg.Properties["auth_mode"]; exists {
 		t.Fatal("configuration still declares a login mode")
+	}
+	var playerID struct {
+		Type      string `json:"type"`
+		MaxLength int    `json:"maxLength"`
+	}
+	if json.Unmarshal(cfg.Properties["steam_id"], &playerID) != nil || playerID.Type != "string" || playerID.MaxLength != 128 {
+		t.Fatal("the Steam ID setting must accept profile URLs up to 128 characters")
 	}
 	var country struct {
 		Type    string          `json:"type"`

@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "icon": "assets/icon.png",
-  "description": "在 Persona 中调研 Steam 商店游戏，查看游戏库、成就、更新、愿望单价格和游玩复盘，在本机标注游戏进度。可选用好友开黑雷达、愿望单提醒和个人游玩画像。支持 Steam 手机 App 扫码和只读 Web API 密钥。",
+  "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/steam.md",
   "tags": ["Steam", "游戏", "成就", "愿望单"],
@@ -58,14 +58,14 @@
     "properties": {
       "steam_id": {
         "type": "string",
-        "title": "Steam 玩家标识",
-        "description": "仅用于 Web API 密钥模式。填写 17 位 SteamID64，或 Steam 个人资料自定义链接中的名称。",
-        "maxLength": 32
+        "title": "Steam profile URL or SteamID64",
+        "description": "Paste your Steam Community profile URL or 17-digit SteamID64. Custom /id/ URLs and vanity names require a personal Steam Web API key.",
+        "maxLength": 128
       },
       "country_code": {
         "type": "string",
-        "title": "商店国家或地区（可选）",
-        "description": "留空自动跟随当前登录账号的商店区域，无法识别时使用 US。选择其他国家或地区可跨区查价和调研。",
+        "title": "Store country or region override",
+        "description": "Leave blank to use the public profile country when a Web API key is configured and Steam shares a country. The default is US. Choose a country or region to compare prices or research games there.",
         "enum": [
           "", "CN", "HK", "TW", "MO", "JP", "KR", "SG", "US", "CA", "GB", "AU", "NZ", "IN",
           "ID", "MY", "PH", "TH", "VN", "AT", "BE", "CH", "CZ", "DE", "DK", "ES", "FI", "FR",
@@ -183,8 +183,8 @@
   },
   "secrets": [{
     "name": "steam_api_key",
-    "title": "Steam Web API 密钥",
-    "description": "仅用于 Web API 密钥模式。Hub 会加密保存密钥，扩展仅将其发送给 api.steampowered.com。"
+    "title": "Personal Steam Web API key (optional)",
+    "description": "Get your personal key at steamcommunity.com/dev/apikey. The extension uses it to read account data. Leave it blank to use a SteamID64 with a public wishlist."
   }],
   "permissions": {
     "network": [
