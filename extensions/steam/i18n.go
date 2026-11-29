@@ -10,8 +10,12 @@ type text struct {
 	invalidPage, invalidAction                                          string
 	overview, status, refresh, back, details, store                     string
 	recent, recentTime, totalTime, owned, library, wishlist, discounted string
-	search, sort, byPlaytime, byName, previous, next, showing, capped   string
-	noRecent, noGames, noMatches, missingGame, noWishes                 string
+	search, sort, byPlaytime, byLastPlayed, byName, previous, next      string
+	showing, capped                                                     string
+	playStatusAll, playStatusPlayed, playStatusUnplayed                 string
+	noRecent, noGames, noMatches, noFilteredMatches                     string
+	noPlayedGames, noUnplayedGames, missingGame, noWishes               string
+	lastPlayedRow                                                       string
 	noPrice, priceUnchecked, freeToPlay                                 string
 	inGameBadge, freeBadge, unpricedBadge, pricePendingBadge            string
 	achievements, noAchievements, unlocked, game, playing, unknown      string
@@ -215,10 +219,15 @@ var english = text{
 	details: "Game details", store: "Open in Steam Store",
 	recent: "Recently played", recentTime: "Last 2 weeks", totalTime: "Total playtime", owned: "Owned games",
 	library: "Game library", wishlist: "Wishlist", discounted: "Wishlist discounts",
-	search: "Search your library by name or AppID", sort: "Sort library", byPlaytime: "Playtime", byName: "Name",
+	search: "Search your library by name or AppID", sort: "Sort library",
+	byPlaytime: "Playtime", byLastPlayed: "Last played", byName: "Name",
+	playStatusAll: "All", playStatusPlayed: "Played", playStatusUnplayed: "Unplayed 0m",
 	previous: "Previous", next: "Next", showing: "%d–%d of %d", capped: "This snapshot includes %d of %d titles.",
-	noRecent: "No games played in the last two weeks.", noGames: "No owned games are visible.", noMatches: "No games match this search.",
-	missingGame: "This game is unavailable in the current list.",
+	noRecent: "No games played in the last two weeks.", noGames: "No owned games are visible.",
+	noMatches: "No games match this search.", noFilteredMatches: "No games match this search and filter.",
+	noPlayedGames: "No played games in your library yet.", noUnplayedGames: "No unplayed (0 min) games in your library.",
+	lastPlayedRow: "Last played %s",
+	missingGame:   "This game is unavailable in the current list.",
 	noWishes:    "The wishlist is empty.", noPrice: "No price listed in this region.", priceUnchecked: "Price unavailable.", freeToPlay: "Free to play",
 	inGameBadge: "In game", freeBadge: "Free", unpricedBadge: "Unpriced", pricePendingBadge: "Pending",
 	achievements: "Achievements", noAchievements: "Steam lists no achievements for this game.", unlocked: "%d of %d unlocked",
@@ -492,10 +501,15 @@ var chinese = text{
 	details: "游戏详情", store: "打开 Steam 商店",
 	recent: "最近游玩", recentTime: "近两周", totalTime: "总游玩时长", owned: "拥有游戏",
 	library: "游戏库", wishlist: "愿望单", discounted: "愿望单打折",
-	search: "按名称或 AppID 搜索游戏库", sort: "游戏库排序", byPlaytime: "游玩时长", byName: "名称",
+	search: "按名称或 AppID 搜索游戏库", sort: "游戏库排序",
+	byPlaytime: "游玩时长", byLastPlayed: "最近玩过", byName: "名称",
+	playStatusAll: "全部", playStatusPlayed: "已玩过", playStatusUnplayed: "吃灰未玩（0 分钟）",
 	previous: "上一页", next: "下一页", showing: "第 %d–%d 项，共 %d 项", capped: "此快照包含 %d 款游戏，共 %d 款。",
-	noRecent: "近两周没有游玩记录。", noGames: "没有可见的游戏。", noMatches: "没有符合搜索条件的游戏。",
-	missingGame: "当前列表中没有这款游戏。",
+	noRecent: "近两周没有游玩记录。", noGames: "没有可见的游戏。",
+	noMatches: "没有符合搜索条件的游戏。", noFilteredMatches: "没有符合当前搜索和筛选条件的游戏。",
+	noPlayedGames: "游戏库里还没有已玩过的游戏。", noUnplayedGames: "游戏库里没有 0 分钟未玩的游戏。",
+	lastPlayedRow: "上次游玩 %s",
+	missingGame:   "当前列表中没有这款游戏。",
 	noWishes:    "愿望单为空。", noPrice: "此地区没有挂牌价格。", priceUnchecked: "暂时无法获取价格。", freeToPlay: "免费游玩",
 	inGameBadge: "正在游玩", freeBadge: "免费", unpricedBadge: "未定价", pricePendingBadge: "待查价",
 	achievements: "成就", noAchievements: "Steam 没有列出这款游戏的成就。", unlocked: "已解锁 %d / %d",
