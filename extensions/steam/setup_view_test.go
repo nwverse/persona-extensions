@@ -1,0 +1,387 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+func collectLinks(v wire.View) []wire.Component {
+	var links []wire.Component
+	for _, s := range v.Sections {
+		for _, item := range s.Items {
+			if item.Type == wire.ComponentLink {
+				links = append(links, item)
+			}
+		}
+	}
+	return links
+}
+
+func hasLink(v wire.View, url string) bool {
+	return slices.ContainsFunc(collectLinks(v), func(c wire.Component) bool { return c.URL == url })
+}
+
+func hasActionButton(v wire.View, actionID string) bool {
+	for _, s := range v.Sections {
+		for _, item := range s.Items {
+			if item.Type == wire.ComponentButton && item.Action != nil && item.Action.ID == actionID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func assertNoFields(t *testing.T, v wire.View) {
+	t.Helper()
+	for si, s := range v.Sections {
+		for ii, item := range s.Items {
+			if item.Type == wire.ComponentField {
+				t.Fatalf("section %d item %d unexpectedly contains a config/input field (%s)", si, ii, item.Name)
+			}
+		}
+	}
+}
+
+func assertCompactSummaryCard(t *testing.T, card wire.View) {
+	t.Helper()
+	if len(card.Sections) != 1 {
+		t.Fatalf("compact summary card has %d sections, want 1", len(card.Sections))
+	}
+	if len(card.Sections[0].Items) == 0 || len(card.Sections[0].Items) > 2 {
+		t.Fatalf("compact summary card has %d items, want 1–2", len(card.Sections[0].Items))
+	}
+	assertNoFields(t, card)
+}
+
+func TestSetupOnboardingGuideBilingual(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	h := startPublicSteamHost(t, f, &app{}, t.TempDir(), `{}`)
+
+	cases := []struct {
+		locale       string
+		settingsPath string
+		playtimeHint string
+		linkProfile  string
+		linkAPIKey   string
+		linkPrivacy  string
+		securityNote string
+	}{
+		{
+			locale:       "en-US",
+			settingsPath: "Settings › Extensions › Steam",
+			playtimeHint: "Always keep my total playtime private even if users can see my game details",
+			linkProfile:  "Open my Steam profile",
+			linkAPIKey:   "Get Steam Web API Key",
+			linkPrivacy:  "Open Steam Privacy Settings",
+			securityNote: "zero-session read-only",
+		},
+		{
+			locale:       "zh-Hans-CN",
+			settingsPath: "设置 › 扩展 › Steam",
+			playtimeHint: "即使在我公开游戏详情时，仍将我的总游戏时间设为私密",
+			linkProfile:  "打开我的 Steam 个人主页",
+			linkAPIKey:   "前往申请 Steam Web API 密钥",
+			linkPrivacy:  "打开 Steam 隐私设置",
+			securityNote: "零会话只读",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			view := viewAnswer(t, h, nav)
+			assertNoFields(t, view)
+			if len(view.Sections) != 5 {
+				t.Fatalf("onboarding guide has %d sections, want 5", len(view.Sections))
+			}
+			if view.Sections[0].Items[0].Type != wire.ComponentHeader {
+				t.Fatalf("first onboarding item type = %q, want header", view.Sections[0].Items[0].Type)
+			}
+			if !hasActionButton(view, "refresh") {
+				t.Fatal("onboarding guide is missing a Refresh button")
+			}
+			for _, u := range []string{steamProfileSelfURL, steamAPIKeyURL, steamPrivacyURL} {
+				if !hasLink(view, u) {
+					t.Errorf("onboarding guide is missing official link %s", u)
+				}
+			}
+			raw, _ := json.Marshal(view)
+			contains(t, string(raw),
+				tc.securityNote,
+				tc.settingsPath,
+				tc.playtimeHint,
+				tc.linkProfile,
+				tc.linkAPIKey,
+				tc.linkPrivacy,
+				"localhost",
+				"https://steamcommunity.com/profiles/7656119.../",
+				"https://steamcommunity.com/id/yourname/",
+			)
+
+			// Refresh action must keep returning a valid view without calling Steam.
+			refreshed := act(t, h, nav, view, "refresh", nil)
+			assertNoFields(t, refreshed)
+			if !hasLink(refreshed, steamPrivacyURL) {
+				t.Fatal("refreshed onboarding view lost privacy link")
+			}
+
+			// Compact overview card stays ultra-compact (1 row).
+			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: tc.locale})
+			assertCompactSummaryCard(t, card)
+			if len(card.Sections[0].Items) != 1 || card.Sections[0].Items[0].Type != wire.ComponentRow {
+				t.Fatalf("unconfigured summary card should be a single compact row, got %+v", card.Sections[0].Items)
+			}
+		})
+	}
+
+	if f.hit(playerPath) != 0 || f.hit(wishlistPath) != 0 || f.hit(ownedPath) != 0 {
+		t.Fatal("unconfigured onboarding guide triggered upstream Steam requests")
+	}
+}
+
+func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	h := startPublicSteamHost(t, f, &app{}, dir, fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID))
+
+	for _, tc := range []struct {
+		locale       string
+		modeTitle    string
+		settingsPath string
+		playtimeHint string
+	}{
+		{
+			locale:       "en-US",
+			modeTitle:    "Public read-only mode",
+			settingsPath: "Settings › Extensions › Steam",
+			playtimeHint: "Always keep my total playtime private even if users can see my game details",
+		},
+		{
+			locale:       "zh-Hans-CN",
+			modeTitle:    "公开只读模式",
+			settingsPath: "设置 › 扩展 › Steam",
+			playtimeHint: "即使在我公开游戏详情时，仍将我的总游戏时间设为私密",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			view := viewAnswer(t, h, nav)
+			assertNoFields(t, view)
+			if len(view.Sections) != 2 {
+				t.Fatalf("public mode overview has %d sections, want 2 (public card + wishlist)", len(view.Sections))
+			}
+			if view.Sections[0].Items[0].Type != wire.ComponentHeader {
+				t.Fatalf("public mode top section should start with header, got %q", view.Sections[0].Items[0].Type)
+			}
+			if !hasLink(view, steamAPIKeyURL) || !hasLink(view, steamPrivacyURL) {
+				t.Fatal("public mode overview is missing API key or privacy official link")
+			}
+			if !hasActionButton(view, "refresh") {
+				t.Fatal("public mode overview is missing Refresh button")
+			}
+			raw, _ := json.Marshal(view)
+			contains(t, string(raw), tc.modeTitle, tc.settingsPath, tc.playtimeHint, "localhost", "Synthetic Adventure", "-40%")
+
+			// Wishlist remains interactive and opens target-price detail view.
+			wishRow := view.Sections[1].Items[0]
+			if wishRow.Thumbnail == nil || wishRow.Action == nil {
+				t.Fatal("public mode wishlist row is missing thumbnail or tap action")
+			}
+			detail := act(t, h, nav, view, wishRow.Action.ID, nil)
+			detailRaw, _ := json.Marshal(detail)
+			contains(t, string(detailRaw), "Synthetic Adventure", wishlistTargetSaveAction)
+
+			// Compact summary card preserves discount stat and adds concise public footer.
+			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: tc.locale})
+			assertCompactSummaryCard(t, card)
+			if card.Sections[0].Items[0].Type != wire.ComponentStatGrid || len(card.Sections[0].Items[0].Stats) != 1 || card.Sections[0].Items[0].Stats[0].Value != "1" {
+				t.Fatalf("public summary card missing wishlist discount stat: %+v", card.Sections[0])
+			}
+			contains(t, card.Sections[0].Footer, tc.modeTitle, tc.settingsPath)
+		})
+	}
+
+	for _, path := range []string{vanityPath, playerPath, ownedPath, recentPath, achievementsPath, friendListPath} {
+		if f.hit(path) != 0 {
+			t.Errorf("public mode unexpectedly called keyed endpoint %s", path)
+		}
+	}
+}
+
+func TestRecoveryViewsBilingual(t *testing.T) {
+	locales := []struct {
+		code         string
+		settingsPath string
+		playtimeHint string
+		myProfile    string
+		gameDetails  string
+	}{
+		{
+			code:         "en-US",
+			settingsPath: "Settings › Extensions › Steam",
+			playtimeHint: "Always keep my total playtime private even if users can see my game details",
+			myProfile:    "My profile → Public",
+			gameDetails:  "Game details → Public",
+		},
+		{
+			code:         "zh-Hans-CN",
+			settingsPath: "设置 › 扩展 › Steam",
+			playtimeHint: "即使在我公开游戏详情时，仍将我的总游戏时间设为私密",
+			myProfile:    "我的个人资料 → 公开",
+			gameDetails:  "游戏详情 → 公开",
+		},
+	}
+
+	t.Run("problemKeyRequiredForVanity", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		h := startPublicSteamHost(t, f, &app{}, t.TempDir(), fmt.Sprintf(`{"steam_id":%q}`, "https://steamcommunity.com/id/"+fixtureVanity+"/"))
+		for _, loc := range locales {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
+			view := viewAnswer(t, h, nav)
+			assertNoFields(t, view)
+			if !hasLink(view, steamProfileSelfURL) || !hasLink(view, steamAPIKeyURL) {
+				t.Fatalf("%s vanity recovery missing official links", loc.code)
+			}
+			if !hasActionButton(view, "refresh") {
+				t.Fatalf("%s vanity recovery missing Refresh button", loc.code)
+			}
+			raw, _ := json.Marshal(view)
+			contains(t, string(raw), loc.settingsPath, "SteamID64", "/profiles/", "localhost")
+
+			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: loc.code})
+			assertCompactSummaryCard(t, card)
+			if len(card.Sections[0].Items) != 1 || card.Sections[0].Items[0].Type != wire.ComponentRow {
+				t.Fatalf("%s vanity summary card should be a single compact row", loc.code)
+			}
+		}
+	})
+
+	t.Run("problemPrivate", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		f.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"personaname":"Fixture Pilot","communityvisibilitystate":1,"gameextrainfo":"Hidden Game"}]}}`, fixtureID))
+		h := startTestHost(t, f, fixtureID, "", t.TempDir())
+		for _, loc := range locales {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
+			view := viewAnswer(t, h, nav)
+			assertNoFields(t, view)
+			if !hasLink(view, steamPrivacyURL) {
+				t.Fatalf("%s private recovery missing privacy link", loc.code)
+			}
+			if !hasActionButton(view, "refresh") {
+				t.Fatalf("%s private recovery missing Refresh button", loc.code)
+			}
+			raw, _ := json.Marshal(view)
+			if strings.Contains(string(raw), "Hidden Game") {
+				t.Fatalf("%s private view exposed hidden gameplay", loc.code)
+			}
+			contains(t, string(raw), "Fixture Pilot", loc.myProfile, loc.gameDetails, loc.playtimeHint)
+
+			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: loc.code})
+			assertCompactSummaryCard(t, card)
+			if len(card.Sections[0].Items) != 1 || card.Sections[0].Items[0].Type != wire.ComponentRow {
+				t.Fatalf("%s private summary card should be a single identity row without empty stats", loc.code)
+			}
+			if strings.Contains(card.Sections[0].Footer, "Hidden Game") {
+				t.Fatalf("%s private summary card leaked hidden gameplay", loc.code)
+			}
+		}
+		if f.hit(ownedPath) != 0 || f.hit(wishlistPath) != 0 {
+			t.Fatal("private profile should not query owned library or wishlist")
+		}
+	})
+
+	t.Run("problemGameDetails", func(t *testing.T) {
+		for _, recentHidden := range []bool{false, true} {
+			name := "library-only"
+			if recentHidden {
+				name = "recent-and-library"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newFakeSteam(t, time.Second)
+				f.reply(ownedPath, http.StatusOK, `{"response":{}}`)
+				if recentHidden {
+					f.reply(recentPath, http.StatusOK, `{"response":{}}`)
+				}
+				h := startTestHost(t, f, fixtureID, "", t.TempDir())
+				for _, loc := range locales {
+					nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
+					view := viewAnswer(t, h, nav)
+					assertNoFields(t, view)
+					if !hasLink(view, steamPrivacyURL) {
+						t.Fatalf("%s game-details recovery missing privacy link", loc.code)
+					}
+					raw, _ := json.Marshal(view)
+					contains(t, string(raw), loc.myProfile, loc.gameDetails, loc.playtimeHint, "Synthetic Adventure")
+				}
+			})
+		}
+
+		// Direct standalone problemGameDetails view must also conform to wire.CheckView.
+		for _, loc := range locales {
+			view := unavailablePage(textFor(loc.code), problemGameDetails)
+			if err := wire.CheckView(view); err != nil {
+				t.Fatalf("%s standalone game-details recovery failed CheckView: %v", loc.code, err)
+			}
+			if !hasLink(*view, steamPrivacyURL) || !hasActionButton(*view, "refresh") {
+				t.Fatalf("%s standalone game-details recovery missing privacy link or refresh", loc.code)
+			}
+		}
+	})
+
+	t.Run("problemKey", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		f.reply(playerPath, http.StatusForbidden, "forbidden")
+		h := startTestHost(t, f, fixtureID, "", t.TempDir())
+		for _, loc := range locales {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
+			view := viewAnswer(t, h, nav)
+			assertNoFields(t, view)
+			if !hasLink(view, steamAPIKeyURL) || !hasActionButton(view, "refresh") {
+				t.Fatalf("%s key recovery missing API key link or Refresh button", loc.code)
+			}
+			raw, _ := json.Marshal(view)
+			contains(t, string(raw), loc.settingsPath, textFor(loc.code).message(problemKey, false))
+			assertHidden(t, string(raw), f.key)
+
+			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: loc.code})
+			assertCompactSummaryCard(t, card)
+			if len(card.Sections[0].Items) != 1 || card.Sections[0].Items[0].Type != wire.ComponentRow {
+				t.Fatalf("%s key-rejected summary card should be a single compact row", loc.code)
+			}
+		}
+	})
+
+	t.Run("problemInvalidID", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		h := startPublicSteamHost(t, f, &app{}, t.TempDir(), `{"steam_id":"https://example.com/not-steam"}`)
+		for _, loc := range locales {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
+			view := viewAnswer(t, h, nav)
+			assertNoFields(t, view)
+			if !hasLink(view, steamProfileSelfURL) || !hasActionButton(view, "refresh") {
+				t.Fatalf("%s invalid-ID recovery missing profile link or Refresh button", loc.code)
+			}
+			raw, _ := json.Marshal(view)
+			contains(t, string(raw),
+				loc.settingsPath,
+				"https://steamcommunity.com/profiles/7656119.../",
+				"https://steamcommunity.com/id/yourname/",
+				"SteamID64",
+			)
+
+			card := viewAnswer(t, h, wire.UIParams{Contribution: summaryID, Size: wire.SizeCompact, Placement: wire.PlacementOverviewCard, UIVersion: 12, Locale: loc.code})
+			assertCompactSummaryCard(t, card)
+			if len(card.Sections[0].Items) != 1 || card.Sections[0].Items[0].Type != wire.ComponentRow {
+				t.Fatalf("%s invalid-ID summary card should be a single compact row", loc.code)
+			}
+		}
+	})
+}

@@ -214,11 +214,6 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 }
 
-func unavailablePage(t *text, issue problem) *wire.View {
-	return &wire.View{Title: "Steam", Sections: []wire.Section{{Title: t.overview, Icon: wire.NavIconPlay,
-		Items: []wire.Component{emptyWithIcon(t.message(issue, false), wire.NavIconInfo), button(t.refresh, "refresh")}}}}
-}
-
 func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	s := d.snapshot(ctx, t.storeLanguage, refresh, true)
 	if s.wishlist.Data != nil {
@@ -238,10 +233,7 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 	}
 	wishlist := wishlistSection(t, s.wishlist, &st, wishTargets)
 	if p == nil {
-		profile.Items = []wire.Component{
-			emptyWithIcon(t.message(problemKeyRequired, false), wire.NavIconInfo), button(t.refresh, "refresh"),
-		}
-		view.Sections = []wire.Section{profile, wishlist}
+		view.Sections = []wire.Section{publicOverviewSection(t), wishlist}
 		view.State = ext.EncodeState(st)
 		view.RefreshAfter = int(wishlistTTL.Seconds())
 		return view
@@ -257,17 +249,18 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 		Subtitle: t.presence(p),
 		Avatar:   playerAvatar(p, name),
 	}
+	if !p.Public {
+		header.Badges = []wire.Badge{{Text: t.guide.privateBadge, Tone: wire.ToneCaution}}
+		profile.Items = []wire.Component{header}
+		profile.Footer = t.message(s.player.Issue, s.player.Stale)
+		view.Sections = []wire.Section{profile, privacyRecoverySection(t, problemPrivate, "private-overview", true)}
+		return view
+	}
 	if p.Playing != "" || p.PlayApp != 0 {
 		header.Badges = []wire.Badge{{Text: t.inGameBadge, Tone: wire.TonePositive}}
 	}
 	profile.Items = []wire.Component{header}
 	profile.Footer = t.message(s.player.Issue, s.player.Stale)
-	if !p.Public {
-		profile.Footer = joinText(profile.Footer, t.message(problemPrivate, false))
-		profile.Items = append(profile.Items, button(t.refresh, "refresh"))
-		view.Sections = []wire.Section{profile}
-		return view
-	}
 
 	profile.Items = append(profile.Items, wire.Component{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
 		{Label: t.recentTime, Value: recentValue(t, s.recent)},
@@ -284,9 +277,10 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 	if s.library.Data != nil {
 		entries, backlogIssue = a.backlogEntries(d, s.player)
 	}
+	libraryShowsPrivacy := s.library.Data == nil && s.library.Issue == problemGameDetails
 	view.Sections = []wire.Section{
 		profile,
-		recentGallerySection(t, s.recent, &st, entries, p.PlayApp),
+		recentGallerySection(t, s.recent, &st, entries, p.PlayApp, libraryShowsPrivacy),
 		gamesSection(t, librarySection, s.library, &st, entries),
 		wishlist,
 	}
@@ -422,12 +416,15 @@ func (a *app) card(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	}
 	if issue == problemKeyRequired {
 		section := wire.Section{
-			Footer: t.message(issue, false),
+			Footer: t.guide.cardPublicFooter,
 			Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
 				{Label: t.discounted, Value: discountValue(t, s.wishlist), Detail: t.message(s.wishlist.Issue, s.wishlist.Stale)},
 			}}},
 		}
 		return &wire.View{Title: t.overview, Sections: []wire.Section{section}, RefreshAfter: int(wishlistTTL.Seconds())}, nil
+	}
+	if card := compactIssueCard(t, issue, s.player.Data); card != nil {
+		return card, nil
 	}
 	identity := wire.Component{Type: wire.ComponentText, Text: t.presence(s.player.Data)}
 	if p := s.player.Data; p != nil {
@@ -497,9 +494,24 @@ func backlogBadge(t *text, status BacklogStatus) *wire.Badge {
 	return badge
 }
 
-func recentGallerySection(t *text, r reading[gameList], st *pageState, entries map[uint32]BacklogEntry, playingApp uint32) wire.Section {
+func recentGallerySection(t *text, r reading[gameList], st *pageState, entries map[uint32]BacklogEntry, playingApp uint32, libraryShowsPrivacy bool) wire.Section {
 	section := wire.Section{Title: t.recent, Footer: t.message(r.Issue, r.Stale)}
 	if r.Data == nil {
+		if r.Issue == problemGameDetails {
+			if libraryShowsPrivacy {
+				section.Items, section.Footer = []wire.Component{{
+					Type:      wire.ComponentEmpty,
+					Key:       "recent-privacy-hint",
+					Title:     section.Footer,
+					Detail:    t.guide.gameDetailsCompactHint,
+					Icon:      wire.NavIconLock,
+					IconColor: "amber",
+				}}, ""
+			} else {
+				section.Items = privacyChecklistItems(t, "recent-privacy")
+			}
+			return section
+		}
 		section.Items, section.Footer = []wire.Component{empty(section.Footer)}, ""
 		return section
 	}
@@ -555,6 +567,10 @@ func gamesSection(t *text, kind string, r reading[gameList], st *pageState, entr
 	}
 	section := wire.Section{Title: title, Icon: sectionIcon, Footer: t.message(r.Issue, r.Stale)}
 	if r.Data == nil {
+		if r.Issue == problemGameDetails {
+			section.Items = privacyChecklistItems(t, kind+"-privacy")
+			return section
+		}
 		section.Items, section.Footer = []wire.Component{emptyWithIcon(section.Footer, wire.NavIconInfo)}, ""
 		return section
 	}
@@ -624,6 +640,18 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 		games = d.ownedGames(ctx, p, false)
 	}
 	if games.Data == nil {
+		if games.Issue == problemGameDetails {
+			items := append([]wire.Component{button(t.back, "back")}, privacyChecklistItems(t, "detail-privacy")...)
+			items = append(items, button(t.refresh, "refresh"))
+			view.Sections = []wire.Section{{
+				Title:     t.guide.privacySectionTitle,
+				Icon:      wire.NavIconLock,
+				IconColor: "amber",
+				Footer:    t.message(games.Issue, games.Stale),
+				Items:     items,
+			}}
+			return view
+		}
 		section := wire.Section{Items: []wire.Component{button(t.back, "back"), empty(t.message(games.Issue, games.Stale))}}
 		view.Sections = []wire.Section{section}
 		return view
