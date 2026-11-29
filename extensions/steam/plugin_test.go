@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -735,7 +736,13 @@ func TestWishlistRowShowsOnlyPositiveDiscount(t *testing.T) {
 func TestWishlistNamesFollowLocaleAndCacheScope(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	seedWishlistIDs(t, f, []wishItem{{AppID: firstApp}})
+	var lookups atomic.Int32
 	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		if isArtworkLookup(r) {
+			_, _ = fmt.Fprint(w, `{"response":{"store_items":[]}}`)
+			return
+		}
+		lookups.Add(1)
 		var query struct {
 			Context struct {
 				Language    string `json:"language"`
@@ -768,18 +775,18 @@ func TestWishlistNamesFollowLocaleAndCacheScope(t *testing.T) {
 		v := viewAnswer(t, h, wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: locale})
 		return v.Sections[3].Items[0].Title
 	}
-	if title := firstTitle(h, "ja-JP"); title != "Fixture Adventure" || f.hit(storeBrowsePath) != 1 {
-		t.Fatalf("non-Chinese locale should reuse the English snapshot, got %q after %d requests", title, f.hit(storeBrowsePath))
+	if title := firstTitle(h, "ja-JP"); title != "Fixture Adventure" || lookups.Load() != 1 {
+		t.Fatalf("non-Chinese locale should reuse the English snapshot, got %q after %d requests", title, lookups.Load())
 	}
-	if title := firstTitle(h, "zh-Hans"); title != "示例冒险" || f.hit(storeBrowsePath) != 2 {
-		t.Fatalf("Chinese locale should fetch a localized snapshot, got %q after %d requests", title, f.hit(storeBrowsePath))
+	if title := firstTitle(h, "zh-Hans"); title != "示例冒险" || lookups.Load() != 2 {
+		t.Fatalf("Chinese locale should fetch a localized snapshot, got %q after %d requests", title, lookups.Load())
 	}
 	h = startTestHost(t, f, fixtureID, "GB", dir)
-	if title := firstTitle(h, "zh_CN"); title != "示例冒险" || f.hit(storeBrowsePath) != 2 {
-		t.Fatalf("Chinese locale variants should reuse the persisted snapshot, got %q after %d requests", title, f.hit(storeBrowsePath))
+	if title := firstTitle(h, "zh_CN"); title != "示例冒险" || lookups.Load() != 2 {
+		t.Fatalf("Chinese locale variants should reuse the persisted snapshot, got %q after %d requests", title, lookups.Load())
 	}
 	contains(t, toolAnswer(t, h, "steam_wishlist", `{"limit":1}`), "Fixture Adventure")
-	if hits := f.hit(storeBrowsePath); hits != 3 {
+	if hits := lookups.Load(); hits != 3 {
 		t.Fatalf("switching back to English should read the English name, got %d requests", hits)
 	}
 	f.reply(wishlistPath, http.StatusForbidden, "hidden")

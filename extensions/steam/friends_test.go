@@ -51,7 +51,9 @@ func TestFriendsRadarOptIn(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			var requests atomic.Int32
 			client := steamHTTP(roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				requests.Add(1)
+				if !isArtworkLookup(r) {
+					requests.Add(1)
+				}
 				return f.http.Transport.RoundTrip(r)
 			}), time.Second)
 			h := startFriendsHost(t, client, f.key, tc.locale, fmt.Sprintf(`{"steam_id":%q%s}`, fixtureID, tc.config), t.TempDir(), time.Now)
@@ -87,7 +89,7 @@ func TestFriendsRadarOptIn(t *testing.T) {
 				}) || f.hit(playerPath) != 1 {
 					t.Fatal("disabled radar changed the Steam navigation page")
 				}
-				// The synthetic transport rejects all routes outside the original navigation reads.
+				// Artwork prewarming is independent of the five account and wishlist reads.
 				if n := requests.Load(); n != 5 {
 					t.Fatalf("disabled navigation made %d Steam requests, want the five baseline reads", n)
 				}

@@ -130,6 +130,15 @@ func (f *fakeSteam) hit(path string) int {
 	return f.hits[path]
 }
 
+func isArtworkLookup(r *http.Request) bool {
+	var input struct {
+		Request storeDataRequest `json:"data_request"`
+	}
+	return r.URL.Path == storeBrowsePath &&
+		json.Unmarshal([]byte(r.URL.Query().Get("input_json")), &input) == nil &&
+		input.Request.Assets && !input.Request.BestPurchase
+}
+
 func (f *fakeSteam) data(dir, id, cc string, now func() time.Time) *steamData {
 	return newSteamData(config{SteamID: id, CountryCode: cc}, f.key, dir, f.http, cacheEnv{disk: newCacheDisk(dir, config{}.cacheLimit()), now: now})
 }
