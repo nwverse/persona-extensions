@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.4.2
+
+- **Faster `memory.entries` paging.** The sorted page pool and its counts are cached per published state snapshot and
+  warmed in the background after each publish, so later pages no longer rescan, re-rank and re-sort the whole store;
+  quotes are formatted only for the entries on the returned page. Cheap eligibility checks now run before the
+  hot-slot and ops-runbook regexes, the cold-start path is skipped once profile, principle and contract sections are
+  all present, and the fast pass saves `state.json` only when something changed. Output, ordering and memory
+  semantics are unchanged.
+
 ## 0.4.1
 
 - **Profile isolation.** Sensitive `profile:cat:*` sections hold only the user's own records; people-facet records stay
