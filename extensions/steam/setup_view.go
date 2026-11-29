@@ -5,6 +5,8 @@ import (
 )
 
 const (
+	openSettingsAction  = "open_settings"
+	steamSettingsURL    = "persona://settings/extensions/" + extensionID
 	steamProfileSelfURL = "https://steamcommunity.com/my/"
 	steamAPIKeyURL      = "https://steamcommunity.com/dev/apikey"
 	steamPrivacyURL     = "https://steamcommunity.com/my/edit/settings"
@@ -32,26 +34,40 @@ func unavailablePage(t *text, issue problem) *wire.View {
 }
 
 func setupGuidePage(t *text) *wire.View {
+	return setupGuideView(t, "", false)
+}
+
+func setupGuideView(t *text, state string, withBack bool) *wire.View {
 	g := t.guide
+	introItems := make([]wire.Component, 0, 2)
+	if withBack {
+		introItems = append(introItems, wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "setup-back",
+			Title:  t.back,
+			Action: &wire.Action{ID: "back"},
+		})
+	}
+	introItems = append(introItems, wire.Component{
+		Type:     wire.ComponentHeader,
+		Key:      "setup-header",
+		Title:    g.introTitle,
+		Subtitle: g.introSubtitle,
+		Badges: []wire.Badge{
+			{Text: g.zeroSession, Tone: wire.TonePositive},
+			{Text: g.readOnly, Color: "blue"},
+		},
+		Facts: []wire.Fact{
+			{Label: g.tierNoKeyLabel, Value: g.tierNoKeyValue, Icon: wire.NavIconStar},
+			{Label: g.tierWithKeyLabel, Value: g.tierWithKeyValue, Icon: wire.NavIconUnlock},
+		},
+	})
 	intro := wire.Section{
 		Title:     g.introSection,
 		Icon:      wire.NavIconShield,
 		IconColor: "green",
 		Link:      &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
-		Items: []wire.Component{{
-			Type:     wire.ComponentHeader,
-			Key:      "setup-header",
-			Title:    g.introTitle,
-			Subtitle: g.introSubtitle,
-			Badges: []wire.Badge{
-				{Text: g.zeroSession, Tone: wire.TonePositive},
-				{Text: g.readOnly, Color: "blue"},
-			},
-			Facts: []wire.Fact{
-				{Label: g.tierNoKeyLabel, Value: g.tierNoKeyValue, Icon: wire.NavIconStar},
-				{Label: g.tierWithKeyLabel, Value: g.tierWithKeyValue, Icon: wire.NavIconUnlock},
-			},
-		}},
+		Items:     introItems,
 	}
 
 	step1 := wire.Section{
@@ -156,6 +172,12 @@ func setupGuidePage(t *text) *wire.View {
 			},
 			{
 				Type:   wire.ComponentButton,
+				Key:    "setup-open-settings",
+				Title:  g.openSettings,
+				Action: &wire.Action{ID: openSettingsAction},
+			},
+			{
+				Type:   wire.ComponentButton,
 				Key:    "setup-refresh",
 				Title:  t.refresh,
 				Action: &wire.Action{ID: "refresh"},
@@ -165,6 +187,7 @@ func setupGuidePage(t *text) *wire.View {
 
 	return &wire.View{
 		Title:    "Steam",
+		State:    state,
 		Sections: []wire.Section{intro, step1, step2, step3, step4},
 	}
 }
@@ -205,6 +228,12 @@ func publicOverviewSection(t *text) wire.Section {
 				Key:   "public-link-privacy",
 				Title: g.linkPrivacy,
 				URL:   steamPrivacyURL,
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "public-open-settings",
+				Title:  g.openSettings,
+				Action: &wire.Action{ID: openSettingsAction},
 			},
 			{
 				Type:   wire.ComponentButton,
@@ -260,6 +289,12 @@ func vanityRecoveryPage(t *text) *wire.View {
 				Key:   "recovery-vanity-apikey",
 				Title: g.linkAPIKey,
 				URL:   steamAPIKeyURL,
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "recovery-vanity-open-settings",
+				Title:  g.openSettings,
+				Action: &wire.Action{ID: openSettingsAction},
 			},
 			{
 				Type:   wire.ComponentButton,
@@ -376,6 +411,12 @@ func keyRejectedPage(t *text) *wire.View {
 			},
 			{
 				Type:   wire.ComponentButton,
+				Key:    "recovery-key-open-settings",
+				Title:  g.openSettings,
+				Action: &wire.Action{ID: openSettingsAction},
+			},
+			{
+				Type:   wire.ComponentButton,
 				Key:    "recovery-key-refresh",
 				Title:  t.refresh,
 				Action: &wire.Action{ID: "refresh"},
@@ -421,6 +462,12 @@ func invalidIDPage(t *text) *wire.View {
 				Key:   "recovery-id-link",
 				Title: g.linkProfile,
 				URL:   steamProfileSelfURL,
+			},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "recovery-id-open-settings",
+				Title:  g.openSettings,
+				Action: &wire.Action{ID: openSettingsAction},
 			},
 			{
 				Type:   wire.ComponentButton,

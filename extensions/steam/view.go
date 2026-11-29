@@ -37,6 +37,7 @@ type pageState struct {
 	AppID          uint32      `json:"appid,omitempty"`
 	From           string      `json:"from,omitempty"`
 	News           bool        `json:"news,omitempty"`
+	SetupGuide     bool        `json:"setup_guide,omitempty"`
 	BacklogAccount string      `json:"backlog_account,omitempty"`
 	TargetAccount  string      `json:"target_account,omitempty"`
 	Recap          recapPeriod `json:"recap,omitempty"`
@@ -87,8 +88,9 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.RecentPage < 0 || st.RecentPage > maxGames/pageSize ||
 		st.LibraryPage < 0 || st.LibraryPage > maxGames/pageSize ||
 		st.WishPage < 0 || st.WishPage > maxWishlistItems/pageSize ||
+		(st.SetupGuide && (st.News || st.AppID != 0 || st.Recap != "")) ||
 		(st.Recap != "" && (!slices.Contains(recapPeriods[:], st.Recap) || st.News || st.AppID != 0)) ||
-		(st.AppID != 0 && (st.News || (st.From != recentSection && st.From != librarySection && st.From != wishSection))) {
+		(st.AppID != 0 && (st.News || (st.From != recentSection && st.From != librarySection && st.From != wishSection && st.From != storeSection))) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.Sort == "" {
@@ -121,11 +123,17 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	}
 	refresh := false
 	switch r.Action {
+	case openSettingsAction:
+		return &wire.ActionResult{OpenURL: steamSettingsURL}, nil
 	case "refresh":
 		refresh = true
-		st.AppID, st.From, st.News = 0, "", false
+		st.AppID, st.From, st.News, st.SetupGuide = 0, "", false, false
 	case "search":
-		st.Query, st.LibraryPage = a.viewQuery(r.Values["q"]), 0
+		st.Query, st.LibraryPage, st.AppID, st.From, st.SetupGuide = a.viewQuery(r.Values["q"]), 0, 0, "", false
+	case storeClearSearchAction:
+		st.Query, st.AppID, st.From, st.SetupGuide = "", 0, "", false
+	case setupGuideAction:
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", false, "", true
 	case "sort":
 		order := r.Values["order"]
 		if order != sortPlaytime && order != sortName {
@@ -136,11 +144,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		}
 		st.Sort, st.LibraryPage = order, 0
 	case "back":
-		st.AppID, st.From, st.News, st.Recap = 0, "", false, ""
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", false, "", false
 	case gameNewsAction:
-		st.AppID, st.From, st.News, st.Recap = 0, "", true, ""
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", true, "", false
 	case recapAction:
-		st.AppID, st.From, st.News, st.Recap = 0, "", false, recapMonth
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", false, recapMonth, false
 	case recapPeriodAction:
 		period := recapPeriod(r.Values["period"])
 		if st.Recap == "" || !slices.Contains(recapPeriods[:], period) {
@@ -162,6 +170,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	case "backlog-save", "backlog-clear":
 		return a.backlogAction(ctx, r, t, st)
 	case wishlistTargetSaveAction, wishlistTargetClearAction:
+		if st.From == storeSection {
+			return a.storeTargetAction(ctx, r, t, st)
+		}
 		return a.wishlistTargetAction(ctx, r, t, st)
 	default:
 		from, rawID, ok := strings.Cut(r.Action, "-game-")
@@ -169,10 +180,10 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			from = wishSection
 		}
 		id, parseErr := strconv.ParseUint(rawID, 10, 32)
-		if !ok || parseErr != nil || id == 0 || (from != recentSection && from != librarySection && from != wishSection) {
+		if !ok || parseErr != nil || id == 0 || (from != recentSection && from != librarySection && from != wishSection && from != storeSection) {
 			return nil, invalid(t.invalidAction)
 		}
-		st.AppID, st.From, st.News, st.Recap = uint32(id), from, false, ""
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = uint32(id), from, false, "", false
 	}
 	view := a.page(ctx, t, st, refresh)
 	if refresh && r.Hub != nil {
@@ -189,7 +200,14 @@ func (a *app) page(ctx context.Context, t *text, st pageState, refresh bool) *wi
 
 func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	if d.setup != "" {
+		if d.setup == problemSetup {
+			return a.publicStorePage(ctx, d, t, st, refresh)
+		}
 		return unavailablePage(t, d.setup)
+	}
+	st.SetupGuide = false
+	if st.From == storeSection {
+		st.AppID, st.From = 0, ""
 	}
 	st.BacklogAccount, st.TargetAccount = "", ""
 	switch {

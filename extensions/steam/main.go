@@ -28,6 +28,7 @@ var manifest = pluginkit.PackagedManifest(authorManifest)
 type app struct {
 	*steamData
 	publicData  *steamPublicData
+	publicStore *publicStoreService
 	backlog     *BacklogStore
 	discovery   *steamDiscovery
 	images      *imageProxy
@@ -68,6 +69,7 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			}
 			a.steamData = newSteamData(cfg, in.Secrets[keyName], dir, client, now)
 			a.publicData = &steamPublicData{client: steamClient{http: client, key: a.client.key}, now: now}
+			a.publicStore = newPublicStoreService(client, now)
 			a.backlog = NewBacklogStore(dir)
 			a.images = newImageProxy(client, now)
 			a.locale = in.Hub.Locale

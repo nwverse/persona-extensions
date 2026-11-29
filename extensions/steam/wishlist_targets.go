@@ -15,6 +15,7 @@ import (
 const (
 	maxWishlistTargetsPerAccount = 200
 	maxWishlistTargetsTotal      = 2_000
+	publicTargetScope            = "public"
 
 	problemWishlistTargetStore problem = "wishlist_target_store_unavailable"
 )
@@ -36,9 +37,13 @@ func NewWishlistTargetStore(dataDir string) *WishlistTargetStore {
 	return &WishlistTargetStore{file: newSnapshotFile[WishlistTarget](dataDir, "wishlist-targets")}
 }
 
+func validTargetScope(scope string) bool {
+	return validSteamID(scope) || scope == publicTargetScope
+}
+
 func wishlistTargetStoreKey(steamID string, appID uint32) (string, error) {
-	if !validSteamID(steamID) || appID == 0 {
-		return "", errors.New("wishlist target requires a SteamID64 and AppID")
+	if !validTargetScope(steamID) || appID == 0 {
+		return "", errors.New("wishlist target requires a SteamID64 or public scope and AppID")
 	}
 	return steamID + "/" + appIDText(appID), nil
 }
@@ -94,8 +99,8 @@ func (s *WishlistTargetStore) Get(steamID string, appID uint32) (WishlistTarget,
 }
 
 func (s *WishlistTargetStore) List(steamID string) (map[uint32]WishlistTarget, error) {
-	if !validSteamID(steamID) {
-		return nil, errors.New("wishlist targets require a SteamID64")
+	if !validTargetScope(steamID) {
+		return nil, errors.New("wishlist targets require a SteamID64 or public scope")
 	}
 	prefix := steamID + "/"
 	out := make(map[uint32]WishlistTarget)
@@ -147,8 +152,8 @@ func (s *WishlistTargetStore) Delete(steamID string, appID uint32) error {
 }
 
 func (s *WishlistTargetStore) ClearAccount(steamID string) error {
-	if !validSteamID(steamID) {
-		return errors.New("wishlist targets require a SteamID64")
+	if !validTargetScope(steamID) {
+		return errors.New("wishlist targets require a SteamID64 or public scope")
 	}
 	prefix := steamID + "/"
 	return s.file.update(func(entries map[string]WishlistTarget) (bool, error) {

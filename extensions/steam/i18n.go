@@ -27,6 +27,7 @@ type text struct {
 	recap                                  recapText
 	memory                                 memoryText
 	guide                                  setupGuideText
+	storeUI                                publicStoreText
 
 	inboxPrice, inboxGiveaway, inboxRelease, inboxDemo, inboxRoundup string
 	inboxGiveawayHint, inboxReleaseHint, inboxDemoHint               string
@@ -36,6 +37,7 @@ type text struct {
 type setupGuideText struct {
 	// Shared links, badges, and settings path.
 	settingsPath string
+	openSettings string
 	linkProfile  string
 	linkAPIKey   string
 	linkPrivacy  string
@@ -137,6 +139,32 @@ type setupGuideText struct {
 	cardCountryTitle    string
 	cardCountryDetail   string
 	cardCountryBadge    string
+}
+
+type publicStoreText struct {
+	connectSection     string
+	connectTitle       string
+	connectSubtitle    string
+	publicStoreBadge   string
+	setupSteps         string
+	searchPlaceholder  string
+	searchSection      string
+	searchSectionQuery string
+	noSearchResults    string
+	clearSearch        string
+	searchUnavailable  string
+	specialsSection    string
+	topSellersSection  string
+	highlightsSection  string
+	highlightsEmpty    string
+	retry              string
+	detailTitle        string
+	aboutSection       string
+	releaseDate        string
+	platforms          string
+	targetDesc         string
+	confirmClearTarget string
+	detailFallbackNote string
 }
 
 type recapText struct {
@@ -244,6 +272,7 @@ var english = text{
 	},
 	guide: setupGuideText{
 		settingsPath: "Settings › Extensions › Steam",
+		openSettings: "Open Settings",
 		linkProfile:  "Open my Steam profile",
 		linkAPIKey:   "Get Steam Web API Key",
 		linkPrivacy:  "Open Steam Privacy Settings",
@@ -338,6 +367,31 @@ var english = text{
 		cardCountryTitle:    "Invalid Store region",
 		cardCountryDetail:   "Choose Automatic or a valid ISO country code in Settings.",
 		cardCountryBadge:    "Settings",
+	},
+	storeUI: publicStoreText{
+		connectSection:     "Public Store mode",
+		connectTitle:       "Browse Steam Store · No account needed",
+		connectSubtitle:    "Zero-account public Store mode — no Steam login session, zero ban risk. Paste your Steam profile URL or SteamID64 (and optional read-only Web API key) in Settings › Extensions › Steam to unlock Wishlist, Library, Playtime, and Achievements.",
+		publicStoreBadge:   "Public Store",
+		setupSteps:         "Setup steps",
+		searchPlaceholder:  "Search Steam Store games",
+		searchSection:      "Store search results",
+		searchSectionQuery: "Search · %s",
+		noSearchResults:    "No Steam Store games matched this search.",
+		clearSearch:        "Clear search",
+		searchUnavailable:  "Steam Store search is temporarily unavailable.",
+		specialsSection:    "Featured specials",
+		topSellersSection:  "Top sellers",
+		highlightsSection:  "Public Store highlights",
+		highlightsEmpty:    "Steam Store highlights are temporarily unavailable. You can still search games above or tap Refresh to retry.",
+		retry:              "Retry",
+		detailTitle:        "Store game",
+		aboutSection:       "About this game",
+		releaseDate:        "Release date",
+		platforms:          "Platforms",
+		targetDesc:         "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
+		confirmClearTarget: "Remove the local price target for this game?",
+		detailFallbackNote: "Showing basic Store info. Open the official Steam Store page for complete details.",
 	},
 	inboxPrice: "Wishlist price alert", inboxGiveaway: "100% off", inboxRelease: "Released on Steam", inboxDemo: "Demo available",
 	inboxRoundup: "Top wishlist deals", inboxGiveawayHint: "Check the Steam Store page to claim this limited-time offer.",
@@ -492,6 +546,7 @@ var chinese = text{
 	},
 	guide: setupGuideText{
 		settingsPath: "设置 › 扩展 › Steam",
+		openSettings: "前往设置",
 		linkProfile:  "打开我的 Steam 个人主页",
 		linkAPIKey:   "前往申请 Steam Web API 密钥",
 		linkPrivacy:  "打开 Steam 隐私设置",
@@ -586,6 +641,31 @@ var chinese = text{
 		cardCountryTitle:    "商店区域设置无效",
 		cardCountryDetail:   "请在设置中选择自动识别或有效的两位国家代码。",
 		cardCountryBadge:    "需核对",
+	},
+	storeUI: publicStoreText{
+		connectSection:     "公开商店模式",
+		connectTitle:       "免账号浏览 Steam 商店",
+		connectSubtitle:    "当前处于零账号公开商店模式 —— 无需登录 Steam、零风控风险。前往「设置 › 扩展 › Steam」粘贴个人主页链接或 SteamID64（及可选只读 Web API 密钥），即可解锁愿望单、游戏库、游玩时长与成就。",
+		publicStoreBadge:   "公开商店",
+		setupSteps:         "查看获取步骤",
+		searchPlaceholder:  "搜索 Steam 商店游戏",
+		searchSection:      "商店搜索结果",
+		searchSectionQuery: "搜索 · %s",
+		noSearchResults:    "未找到匹配的 Steam 商店游戏。",
+		clearSearch:        "清除搜索",
+		searchUnavailable:  "Steam 商店搜索暂不可用。",
+		specialsSection:    "精选特惠",
+		topSellersSection:  "热销商品",
+		highlightsSection:  "公开商店精选",
+		highlightsEmpty:    "Steam 商店精选暂不可用，你仍可在上方搜索游戏或点击刷新重试。",
+		retry:              "重试",
+		detailTitle:        "商店游戏详情",
+		aboutSection:       "游戏简介",
+		releaseDate:        "发售日期",
+		platforms:          "支持平台",
+		targetDesc:         "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
+		confirmClearTarget: "确认清除这款游戏的本机目标价监控？",
+		detailFallbackNote: "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
 	},
 	inboxPrice: "愿望单价格提醒", inboxGiveaway: "喜加一", inboxRelease: "Steam 已发售", inboxDemo: "免费试玩已开放",
 	inboxRoundup: "愿望单大促精选", inboxGiveawayHint: "前往 Steam 商店页面查看并领取限时免费优惠。",
