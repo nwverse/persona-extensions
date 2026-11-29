@@ -337,10 +337,7 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 	if profile != nil && profile.Public && profile.SteamID == id {
 		owned, recent = d.library.peek(id, maxStaleAge), d.recent.peek(id, maxStaleAge)
 	}
-	var marks map[uint32]BacklogEntry
-	if d.config.exportsMemoryDimension(memoryActiveGames) || d.config.exportsMemoryDimension(memoryBacklog) || d.config.exportsMemoryDimension(memoryMilestones) {
-		marks, _ = a.backlog.List(id)
-	}
+	marks, _ := a.backlog.List(id)
 	entries := d.gamingProfile(id, textFor(a.locale), owned, recent, marks, limit)
 	if len(entries) == 0 {
 		return result, nil
@@ -471,7 +468,7 @@ func (d *steamData) gamingProfile(id string, t *text, owned, recent *gameList, m
 	if recent != nil {
 		for _, g := range recent.Games {
 			if !seen[g.AppID] {
-				games = append(games, backlogGame{game: g, Status: marks[g.AppID].Status})
+				games = append(games, annotatedGame(g, marks[g.AppID]))
 			}
 		}
 	}
@@ -481,18 +478,64 @@ func (d *steamData) gamingProfile(id string, t *text, owned, recent *gameList, m
 	games = slices.DeleteFunc(games, func(g backlogGame) bool { return g.Name == "" })
 	entries := make([]wire.MemoryEntry, 0)
 	if d.config.exportsMemoryDimension(memoryPlaystyle) {
+		entries = append(entries, ratingMemoryEntries(t, games)...)
 		entries = append(entries, d.playstyleEntries(t, games)...)
 	}
-	if d.config.exportsMemoryDimension(memoryBacklog) && marks != nil && (owned != nil && len(owned.Games) > 0 || len(marks) > 0) {
-		entries = append(entries, backlogMemoryEntry(t, owned, marks))
+	if d.config.exportsMemoryDimension(memoryBacklog) && marks != nil {
+		if entry, ok := backlogMemoryEntry(t, owned, marks); ok {
+			entries = append(entries, entry)
+		}
 	}
 	if d.config.exportsMemoryDimension(memoryActiveGames) {
-		entries = append(entries, activeMemoryEntries(t, games, limit)...)
+		entries = append(entries, activeMemoryEntries(t, games, d.library.now(), limit)...)
 	}
 	if d.config.exportsMemoryDimension(memoryMilestones) {
 		entries = append(entries, d.milestoneEntries(id, t, games, limit)...)
 	}
 	return boundMemoryEntries(entries, limit)
+}
+
+func ratingMemoryEntries(t *text, games []backlogGame) []wire.MemoryEntry {
+	var top, low []backlogGame
+	for _, g := range games {
+		switch {
+		case g.Status == BacklogDropped || g.Rating == 1 || g.Rating == 2:
+			low = append(low, g)
+		case g.Rating >= 4 && g.Rating <= maxBacklogRating:
+			top = append(top, g)
+		}
+	}
+	var entries []wire.MemoryEntry
+	if len(top) > 0 {
+		slices.SortFunc(top, func(a, b backlogGame) int {
+			if byRating := cmp.Compare(b.Rating, a.Rating); byRating != 0 {
+				return byRating
+			}
+			return compareLastPlayed(a.game, b.game)
+		})
+		entries = append(entries, ratingMemoryEntry(t, top, "top_rated", t.memory.topRated, 970))
+	}
+	if len(low) > 0 {
+		slices.SortFunc(low, func(a, b backlogGame) int { return compareLastPlayed(a.game, b.game) })
+		entries = append(entries, ratingMemoryEntry(t, low, "low_rated_or_dropped", t.memory.lowRated, 950))
+	}
+	return entries
+}
+
+func ratingMemoryEntry(t *text, games []backlogGame, key, format string, rank int) wire.MemoryEntry {
+	var names, labels []string
+	for _, g := range games[:min(3, len(games))] {
+		label := g.Name
+		if g.Rating >= 1 && g.Rating <= maxBacklogRating {
+			label = fmt.Sprintf("%s (%d/5)", label, g.Rating)
+		}
+		if g.Status == BacklogDropped {
+			label = fmt.Sprintf("%s [%s]", label, t.memory.dropped)
+		}
+		names = append(names, g.Name)
+		labels = append(labels, label)
+	}
+	return gamingMemoryEntry(memoryPlaystyle, key, fmt.Sprintf(format, strings.Join(labels, t.memory.separator)), rank, true, names...)
 }
 
 func (d *steamData) playstyleEntries(t *text, games []backlogGame) []wire.MemoryEntry {
@@ -539,24 +582,32 @@ func (d *steamData) playstyleEntries(t *text, games []backlogGame) []wire.Memory
 	return entries
 }
 
-func backlogMemoryEntry(t *text, owned *gameList, marks map[uint32]BacklogEntry) wire.MemoryEntry {
+func backlogMemoryEntry(t *text, owned *gameList, marks map[uint32]BacklogEntry) (wire.MemoryEntry, bool) {
 	counts := make(map[string]int, len(recapBuckets))
 	format := t.memory.backlog
 	if owned == nil {
 		format = t.memory.annotations
 		for _, mark := range marks {
-			counts[recapBucket(mark.Status, 0)]++
+			if mark.Status != "" {
+				counts[recapBucket(mark.Status, 0)]++
+			}
+		}
+		if len(counts) == 0 {
+			return wire.MemoryEntry{}, false
 		}
 	} else {
+		if len(owned.Games) == 0 && len(marks) == 0 {
+			return wire.MemoryEntry{}, false
+		}
 		for _, g := range owned.Games {
 			counts[recapBucket(marks[g.AppID].Status, g.PlaytimeForever)]++
 		}
 	}
 	text := fmt.Sprintf(format, counts[recapBacklog], counts[string(BacklogPlaying)], counts[string(BacklogCompleted)], counts[string(BacklogDropped)])
-	return gamingMemoryEntry(memoryBacklog, "summary", text, 850, false)
+	return gamingMemoryEntry(memoryBacklog, "summary", text, 850, false), true
 }
 
-func activeMemoryEntries(t *text, games []backlogGame, limit int) []wire.MemoryEntry {
+func activeMemoryEntries(t *text, games []backlogGame, now time.Time, limit int) []wire.MemoryEntry {
 	slices.SortFunc(games, func(a, b backlogGame) int {
 		if (a.Status == BacklogPlaying) != (b.Status == BacklogPlaying) {
 			if a.Status == BacklogPlaying {
@@ -564,18 +615,32 @@ func activeMemoryEntries(t *text, games []backlogGame, limit int) []wire.MemoryE
 			}
 			return 1
 		}
-		return compareRecent(a.game, b.game)
+		if byTime := cmp.Compare(b.Playtime2Weeks, a.Playtime2Weeks); byTime != 0 {
+			return byTime
+		}
+		if byDate := cmp.Compare(b.RtimeLastPlayed, a.RtimeLastPlayed); byDate != 0 {
+			return byDate
+		}
+		return compareName(a.game, b.game)
 	})
 	var entries []wire.MemoryEntry
 	for _, g := range games {
-		if g.Status == BacklogCompleted || g.Status == BacklogDropped || (g.Status != BacklogPlaying && g.Playtime2Weeks == 0) {
+		playedAt := g.lastPlayedAt()
+		knownPlay := !playedAt.IsZero() && g.PlaytimeForever > 0
+		age := now.Sub(playedAt)
+		recent := g.Playtime2Weeks > 0 || (knownPlay && age >= 0 && age <= 14*24*time.Hour)
+		if g.Status == BacklogCompleted || g.Status == BacklogDropped || (g.Status != BacklogPlaying && !recent) {
 			continue
 		}
 		format := t.memory.recent
 		if g.Status == BacklogPlaying {
 			format = t.memory.playing
 		}
-		entries = append(entries, gamingMemoryEntry(memoryActiveGames, appIDText(g.AppID), fmt.Sprintf(format, g.Name), max(100, 820-10*len(entries)), false, g.Name))
+		text := fmt.Sprintf(format, g.Name)
+		if knownPlay {
+			text += fmt.Sprintf(t.memory.lastPlayed, playedAt.Format(time.DateOnly))
+		}
+		entries = append(entries, gamingMemoryEntry(memoryActiveGames, appIDText(g.AppID), text, max(100, 820-10*len(entries)), false, g.Name))
 		if len(entries) == limit {
 			break
 		}

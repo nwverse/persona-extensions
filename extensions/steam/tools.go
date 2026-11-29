@@ -65,16 +65,21 @@ func (p listArgs) valid() bool {
 }
 
 type toolGame struct {
-	AppID           uint32    `json:"appid"`
-	Name            string    `json:"name,omitempty"`
-	Playtime2Weeks  uint32    `json:"playtime_2weeks"`
-	PlaytimeForever uint32    `json:"playtime_forever"`
-	LastPlayedAt    time.Time `json:"last_played_at,omitzero"`
+	AppID           uint32        `json:"appid"`
+	Name            string        `json:"name,omitempty"`
+	Playtime2Weeks  uint32        `json:"playtime_2weeks"`
+	PlaytimeForever uint32        `json:"playtime_forever"`
+	LastPlayedAt    time.Time     `json:"last_played_at,omitzero"`
+	Status          BacklogStatus `json:"status,omitempty"`
+	Rating          int           `json:"rating,omitempty"`
 }
 
-func gameForTool(g game) toolGame {
+func gameForTool(g game, rating int) toolGame {
+	if rating < 1 || rating > maxBacklogRating {
+		rating = 0
+	}
 	return toolGame{AppID: g.AppID, Name: g.Name, Playtime2Weeks: g.Playtime2Weeks,
-		PlaytimeForever: g.PlaytimeForever, LastPlayedAt: g.lastPlayedAt()}
+		PlaytimeForever: g.PlaytimeForever, LastPlayedAt: g.lastPlayedAt(), Rating: rating}
 }
 
 type toolWarning struct {
@@ -275,11 +280,13 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 		describeReading(out, "library", r, t)
 		if r.Data != nil {
 			out["available"], out["owned_game_count"], out["truncated"] = true, r.Data.Total, r.Data.Truncated
+			entries, issue := a.backlogEntries(d, p)
+			describeReading(out, "backlog", reading[BacklogEntry]{Issue: issue}, t)
 			matches := queryLibraryGames(r.Data.Games, args.Query, args.Sort, args.PlayStatus)
 			page := listPage(out, matches, args.listArgs)
 			games := make([]toolGame, 0, len(page))
 			for _, g := range page {
-				games = append(games, gameForTool(g))
+				games = append(games, gameForTool(g, entries[g.AppID].Rating))
 			}
 			out["games"] = games
 		}
@@ -311,7 +318,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 			out["truncated"] = r.Data.Total > len(r.Data.Items)
 			setPage(out, "items", r.Data.Items, args)
 		}
-	case backlogSummaryTool, backlogMarkTool, tonightPickTool:
+	case backlogSummaryTool, backlogMarkTool, tonightPickTool, pickGameTool:
 		if err := a.callBacklogTool(ctx, d, t, name, raw, out); err != nil {
 			return wire.ConnectorCallResult{}, err
 		}

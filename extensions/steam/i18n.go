@@ -148,6 +148,7 @@ type recapText struct {
 
 type memoryText struct {
 	favorites, genres, backlog, annotations, playing, recent string
+	topRated, lowRated, dropped, lastPlayed                  string
 	milestone, completed, achievements, hours, separator     string
 }
 
@@ -234,10 +235,12 @@ var english = text{
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
+		topRated: "Top-rated Steam games include %s.", lowRated: "Low-rated or dropped Steam games include %s.", dropped: "dropped",
 		backlog:     "Visible Steam library has %d waiting or paused, %d marked playing, %d completed, and %d dropped.",
 		annotations: "Local Steam annotations mark %d waiting or paused, %d playing, %d completed, and %d dropped.",
 		playing:     "Currently working through %s on Steam.", recent: "Recently played %s on Steam.",
-		milestone: "Steam milestone for %s (%s).", completed: "marked completed", achievements: "%d/%d achievements unlocked", hours: "%d h played", separator: ", ",
+		lastPlayed: " Last played on %s (UTC).",
+		milestone:  "Steam milestone for %s (%s).", completed: "marked completed", achievements: "%d/%d achievements unlocked", hours: "%d h played", separator: ", ",
 	},
 	guide: setupGuideText{
 		settingsPath: "Settings › Extensions › Steam",
@@ -480,10 +483,12 @@ var chinese = text{
 	},
 	memory: memoryText{
 		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",
+		topRated: "Steam 个人高分游戏包括 %s。", lowRated: "Steam 个人低分或已搁置的游戏包括 %s。", dropped: "已搁置",
 		backlog:     "可见 Steam 游戏库中有 %d 款待玩或暂停、%d 款标注为正在推进、%d 款已通关、%d 款已搁置。",
 		annotations: "Steam 本机标注中有 %d 款待玩或暂停、%d 款正在推进、%d 款已通关、%d 款已搁置。",
 		playing:     "正在推进 Steam 游戏《%s》。", recent: "近两周玩过 Steam 游戏《%s》。",
-		milestone: "Steam 游戏《%s》的里程碑（%s）。", completed: "已标注通关", achievements: "已解锁 %d/%d 项成就", hours: "已玩 %d 小时", separator: "、",
+		lastPlayed: "上次游玩日期为 %s（UTC）。",
+		milestone:  "Steam 游戏《%s》的里程碑（%s）。", completed: "已标注通关", achievements: "已解锁 %d/%d 项成就", hours: "已玩 %d 小时", separator: "、",
 	},
 	guide: setupGuideText{
 		settingsPath: "设置 › 扩展 › Steam",

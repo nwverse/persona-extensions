@@ -71,6 +71,59 @@ func TestBacklogKeyPersistence(t *testing.T) {
 	}
 }
 
+func TestBacklogRatingToolsAndLibrarySync(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	a := &app{}
+	h := startInboxTestHost(t, f, a, time.Now, dir, "en", `"inbox_events_enabled":false`)
+	contains(t, markAnswer(t, h, firstApp, `"status":"queued","rating":4,"note":"Play next","tags":["solo"]`),
+		`"status":"queued"`, `"rating":4`, `"note":"Play next"`, `"tags":["solo"]`)
+	contains(t, markAnswer(t, h, firstApp, `"rating":5`), `"rating":5`, `"status":"queued"`, `"note":"Play next"`, `"tags":["solo"]`)
+	contains(t, markAnswer(t, h, secondApp, `"rating":1`), `"annotation":{"rating":1}`)
+	contains(t, markAnswer(t, h, thirdApp, `"note":"Try with a controller"`), `"annotation":{"note":"Try with a controller"}`)
+	if steamRequests(f) != 0 {
+		t.Fatal("marking with a numeric SteamID contacted Steam")
+	}
+	query := fmt.Sprintf(`{"query":%q}`, appIDText(firstApp))
+	library := toolAnswer(t, h, "steam_library", query)
+	contains(t, library, `"rating":5`)
+	assertHidden(t, library, "last_played_at", "Play next", "solo")
+	seedBacklogGames(t, f, []game{
+		{AppID: firstApp, Name: "Synthetic Adventure", PlaytimeForever: 210, RtimeLastPlayed: 1735776000},
+		{AppID: secondApp, Name: "Zeta Rally", PlaytimeForever: 600},
+	}, []game{}, 2)
+	ctx := t.Context()
+	p := a.account(ctx, profileTTL, false)
+	if r := a.ownedGames(ctx, p, true); r.Issue != "" || r.Data == nil || f.hit(ownedPath) != 2 {
+		t.Fatalf("could not refresh the owned games fixture: %+v", r)
+	}
+	if got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || !ok || !reflect.DeepEqual(got,
+		BacklogEntry{Status: BacklogQueued, Rating: 5, Note: "Play next", Tags: []string{"solo"}}) {
+		t.Fatalf("library refresh changed a manual annotation: %+v, %t, %v", got, ok, err)
+	}
+	for _, tc := range []struct{ tool, args string }{
+		{"steam_library", query},
+		{"steam_backlog_summary", `{"status":"queued"}`},
+		{"steam_pick_game", `{"tag":"solo"}`},
+		{"steam_tonight_pick", `{"tag":"solo"}`},
+	} {
+		contains(t, toolAnswer(t, h, tc.tool, tc.args), `"rating":5`, `"last_played_at":"2025-01-02T00:00:00Z"`)
+	}
+	contains(t, toolAnswer(t, h, "steam_backlog_summary", `{"limit":20}`), `"rating":1`)
+	contains(t, markAnswer(t, h, firstApp, `"status":"playing"`), `"rating":5`, `"status":"playing"`)
+	cleared := markAnswer(t, h, firstApp, `"rating":0`)
+	contains(t, cleared, `"status":"playing"`, `"note":"Play next"`, `"tags":["solo"]`)
+	assertHidden(t, cleared, `"rating"`)
+	assertHidden(t, toolAnswer(t, h, "steam_library", query), `"rating"`)
+	contains(t, markAnswer(t, h, firstApp, `"rating":5`), `"rating":5`)
+	contains(t, markAnswer(t, h, firstApp, `"clear":true`), `"annotation":null`)
+	contains(t, markAnswer(t, h, secondApp, `"rating":0`), `"annotation":null`)
+	contains(t, markAnswer(t, h, thirdApp, `"note":""`), `"annotation":null`)
+	if marks, err := NewBacklogStore(dir).List(fixtureID); err != nil || len(marks) != 0 {
+		t.Fatalf("empty annotations were retained: %+v, %v", marks, err)
+	}
+}
+
 func seedBacklogGames(t *testing.T, f *fakeSteam, owned, recent []game, ownedCount int) {
 	t.Helper()
 	for _, fixture := range []struct {
@@ -227,6 +280,12 @@ func TestBacklogRejectsInvalidArgumentsBeforeRequestsOrWrites(t *testing.T) {
 		{"steam_backlog_mark", `{"appid":4294967296,"status":"playing"}`},
 		{"steam_backlog_mark", `{"appid":42}`},
 		{"steam_backlog_mark", `{"appid":42,"status":"unknown"}`},
+		{"steam_backlog_mark", `{"appid":42,"status":""}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":-1}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":6}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":2.5}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":"3"}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":0,"clear":true}`},
 		{"steam_backlog_mark", `{"appid":42,"status":"playing","clear":true}`},
 		{"steam_backlog_mark", `{"appid":42,"note":"x","clear":true}`},
 		{"steam_backlog_mark", `{"appid":42,"status":"playing","tags":[" "]}`},
