@@ -31,7 +31,7 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 		Entries: make(map[string]*entry.Entry, n),
 		Types:   map[entry.Facet][]entry.TypeDef{},
 		Contacts: map[string]*entry.Contact{
-			"person:alice": {ID: "person:alice", Name: "Alice"},
+			"person:alice": {Person: "person:alice", Name: "Alice"},
 		},
 	}
 	facets := []entry.Facet{
@@ -45,16 +45,16 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 		f := facets[i%len(facets)]
 		s := statuses[i%len(statuses)]
 		e := &entry.Entry{
-			ID:        id,
-			Facet:     f,
-			Status:    s,
-			Type:      "preference",
-			Statement: fmt.Sprintf("Entry %d statement about workflow and tool usage", i),
-			First:     "2026-10-01",
-			Last:      day,
-			Updated:   day,
-			Count:     1 + (i % 5),
-			Tagged:    i%3 != 0,
+			ID:      id,
+			Facet:   f,
+			Status:  s,
+			Type:    "preference",
+			Text:    fmt.Sprintf("Entry %d statement about workflow and tool usage", i),
+			First:   "2026-10-01",
+			Last:    day,
+			Updated: day,
+			Count:   1 + (i % 5),
+			Tagged:  i%3 != 0,
 		}
 		if i%10 == 0 {
 			e.Evidence = []entry.Evidence{{Who: entry.WhoSelf, Day: day, Quote: fmt.Sprintf("原话内容第 %d 条", i)}}
@@ -75,7 +75,7 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 			e.Origin = entry.SelfReport
 			e.Facet = entry.Interaction
 			e.Status = entry.Stable
-			e.Statement = "Always reply concisely with bullet points"
+			e.Text = "Always reply concisely with bullet points"
 		}
 		st.Entries[id] = e
 	}
