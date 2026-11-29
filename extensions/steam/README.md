@@ -1,6 +1,6 @@
 # Steam
 
-Steam 0.3.6 researches Store games and reads player status, two weeks of playtime, the searchable game library, achievements, official game updates and wishlist prices. Open **Personal › Steam** to browse your player header, recently played cover gallery, wide-artwork library and wishlist, game hero banners, set per-game wishlist target price alerts, edit local game progress, notes and tags, and open a playtime recap. The Overview card opens the same page. Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.7 researches Store games and reads player status, two weeks of playtime, the searchable game library, achievements, official game updates and wishlist prices. Open **Personal › Steam** to browse your player header, recently played cover gallery, wide-artwork library and wishlist, game hero banners, set per-game wishlist target price alerts, edit local game progress, notes and tags, and open a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a monochrome template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
 
 The wishlist loads regional prices, titles and release information together through Steam StoreBrowse. A slow batch leaves the other results visible. When Steam temporarily fails, the page labels any usable cached snapshot. [Network and cache behavior](../../docs/extensions/steam.md#refresh-and-storage)
 
