@@ -1221,6 +1221,8 @@ func TestViewsOmitPlayIcon(t *testing.T) {
 			t.Fatalf("locale %s overview section[0] icon = %q, want empty", locale, v.Sections[0].Icon)
 		}
 		assertNoPlayIconInView(t, "configured-overview-"+locale, &v)
+		storage := act(t, h, nav, v, storageAction, nil)
+		assertNoPlayIconInView(t, "storage-view-"+locale, &storage)
 	}
 
 	// Public no-key overview (SteamID64 without Web API key).

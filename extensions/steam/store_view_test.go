@@ -86,14 +86,14 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			if len(home.Sections) != 3 {
 				t.Fatalf("landing sections = %d, want 3", len(home.Sections))
 			}
-			if len(home.Sections[0].Items) != 4 {
-				t.Fatalf("connect card items = %d, want 4 (header + open settings + setup + refresh)", len(home.Sections[0].Items))
+			if len(home.Sections[0].Items) != 5 {
+				t.Fatalf("connect card items = %d, want 5 (header + open settings + setup + storage + refresh)", len(home.Sections[0].Items))
 			}
 			if home.Search == nil || home.Search.Action.ID != "search" {
 				t.Fatalf("missing Store search bar: %+v", home.Search)
 			}
-			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || !hasActionButton(home, "refresh") {
-				t.Fatal("connect card missing Open Settings, Setup steps, or Refresh button")
+			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || !hasActionButton(home, storageAction) || !hasActionButton(home, "refresh") {
+				t.Fatal("connect card missing Open Settings, Setup steps, Storage & cache, or Refresh button")
 			}
 			homeRaw, _ := json.Marshal(home)
 			contains(t, string(homeRaw), tc.connectTitle, tc.settingsPath, tc.openSettings, tc.setupBtn, tc.specialsSec, tc.topSellers, "Synthetic Adventure", "-40%", "$3.99", "Zeta Rally", "$6.99")
