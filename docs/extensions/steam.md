@@ -2,11 +2,11 @@
 
 [Documentation](../README.md) · [Source](../../extensions/steam/README.md)
 
-Steam 0.3.9 researches Store games, reads public game updates, and tracks public wishlist prices. Open **Personal › Steam** for an in-page bilingual setup guide and actionable recovery cards, or to browse wishlist artwork and manage per-game target prices. Adding a personal Web API key enables the player avatar, recently played gallery, searchable library, achievement progress, local backlog status, notes and tags, and **Playtime recap**. **Recent official updates** shows up to five dated announcements for played games in the Web API key tier. The Overview card opens the main page. The extension package ships the full-color Steam mark at `assets/icon.png` for Settings and Market surfaces and a transparent 256×256 monochrome template mark at `assets/nav-icon.png` for Persona navigation surfaces, while keeping `play` as the fallback icon for older Hubs. Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.10 researches Store games, reads public game updates, and tracks public wishlist prices. Open **Personal › Steam** for an in-page bilingual setup guide and actionable recovery cards, or to browse wishlist artwork and manage per-game target prices. Adding a personal Web API key enables the player avatar, recently played gallery, searchable library, achievement progress, local game annotations, and **Playtime recap**. **Recent official updates** shows up to five dated announcements for played games in the Web API key tier. The Overview card opens the main page. The extension package ships the full-color Steam mark at `assets/icon.png` for Settings and Market surfaces and a transparent 256×256 monochrome template mark at `assets/nav-icon.png` for Persona navigation surfaces, while keeping `play` as the fallback icon for older Hubs. Friends Radar, wishlist alerts and gaming profile memory are optional.
 
 ## Setup
 
-Steam 0.3.9 builds on the zero-session read-only architecture (which retired server-side QR sign-in in 0.3.8 because remote hosts or proxies could trigger Steam's unusual sign-in alerts) with an in-page bilingual onboarding guide, a compact public-mode unlock card, and targeted recovery cards for custom URLs, private profiles, hidden game details, rejected API keys, and invalid IDs. The extension uses only read-only requests and creates no Steam login sessions. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
+Steam 0.3.10 runs on zero-session read-only access, introduced when 0.3.8 retired server-side QR sign-in after remote hosts or proxies could trigger Steam's unusual sign-in alerts. The extension provides an in-page bilingual onboarding guide, a compact public-mode unlock card, and recovery cards for custom URLs, private profiles, hidden game details, rejected API keys, and invalid IDs. The extension uses only read-only requests and creates no Steam login sessions. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
 
 Use Persona Hub build `202611130452` or later for game research skill delivery. The onboarding guide and recovery views are available under **Personal › Steam**, and account settings are managed under **Settings › Extensions › Steam**. [Install a local package](../installation.md#install-a-local-package) · [Persona v0.4.0](https://github.com/nwverse/persona/releases/tag/v0.4.0)
 
@@ -36,7 +36,7 @@ The extension advertises these tools through its Steam connector, including to c
 | --- | --- |
 | `steam_profile` | Player name, presence and current game, with the owned game count when Steam shares it. |
 | `steam_recent_games` | Games played in the last two weeks, lifetime minutes per game and total minutes played in the last two weeks. |
-| `steam_library` | Owned games filtered by an optional `query` for title or AppID. Set `sort` to `playtime` (default, highest first) or `name`. |
+| `steam_library` | Owned games filtered by an optional `query` for title or AppID and `play_status` (`all`, `played`, or `unplayed`). Set `sort` to `playtime` (default), `last_played`, or `name`. |
 | `steam_achievements` | Achievement progress for a single numeric `appid`, including unlocked and total counts. |
 | `steam_wishlist` | Wishlist titles with current prices and discounts in the selected Store region. |
 | `steam_achievement_hunter` | Locked achievements sorted by global unlock rate and a timeline of dated personal unlocks for one numeric `appid`. |
@@ -44,7 +44,7 @@ The extension advertises these tools through its Steam connector, including to c
 | `steam_wishlist_deals` | Current wishlist discounts, target prices met, locally observed lows and limited-time giveaways, with Steam Store links. |
 | `steam_backlog_summary` | Library counts by playtime, activity and local status, with optional paged titles. |
 | `steam_backlog_mark` | Saves or clears one game's local annotation and returns the current annotation. |
-| `steam_tonight_pick` | Ranked owned games with a short reason for each pick. |
+| `steam_tonight_pick`, `steam_pick_game` | Ranked owned games with a short reason for each pick. |
 | `steam_playtime_recap` | Period playtime, top games, new library entries and local progress changes. |
 | `steam_store_tags` | Localized Store tags and IDs when game research is enabled. |
 | `steam_store_search` | Store games filtered by tags, price, language or platform when game research is enabled. |
@@ -54,6 +54,8 @@ The extension advertises these tools through its Steam connector, including to c
 
 The recent games, library, wishlist and backlog list results accept an `offset` from 0 through 20,000 and a `limit` from 1 through 50, with 20 items by default. Continue with `next_offset` using the same filters and sort. Playtime is returned in minutes. Account reads can report `not_configured`, `api_key_required`, or `api_key_required_for_vanity` with setup guidance. A partial or cached result carries a warning when a request fails.
 
+`steam_library` defaults to `play_status: all`. `played` requires positive lifetime minutes, and `unplayed` includes exactly zero lifetime minutes. `last_played` sorts by Steam's timestamp from newest to oldest, then lifetime minutes from highest to lowest, case-insensitive title and AppID. `last_played_at` is an RFC 3339 UTC timestamp from the existing `GetOwnedGames` response. A missing or zero Steam timestamp omits the field. Local annotation edits and library refresh times have no effect on it. [Steamworks GetOwnedGames](https://partner.steamgames.com/doc/webapi/IPlayerService#GetOwnedGames)
+
 `steam_achievement_hunter` applies the same `offset` and `limit` to each list and provides `next_offset` when another page is available. The personal timeline uses Unix timestamps in seconds and starts with the most recent unlock. Hidden achievements carry `hidden: true`. Their names, API identifiers and descriptions appear only after a dated unlock. Missing achievement metadata yields `hidden: null` and hides those fields. When Steam withholds individual progress, use `global_easiest` and `global_rarest` as reference lists. Personal progress counts reflect what Steam supplies, with `unlocked: null` if it withholds the unlocked count.
 
 `steam_game_news` accepts a `limit` from 1 through 20, with 10 updates by default. Pass an `appid` to read that game's news without a key. With a key, omit `appid` to check up to `games_limit` games (default 4, range 1–5) ranked by minutes played over the past two weeks. If the recent list is empty or unavailable, Steam ranks played library games by lifetime minutes. The default `official_only: true` uses Steam's official announcements feed and selects updates, patches and DLC using tags and headlines from up to 40 recent posts per game. This can miss posts without recognized tags or headlines. Set `official_only: false` to include other announcements and third-party media. Publication dates are Unix timestamps in seconds. [Steamworks news API](https://partner.steamgames.com/doc/webapi/ISteamNews)
@@ -62,7 +64,7 @@ The recent games, library, wishlist and backlog list results accept an `offset` 
 
 ## Backlog and tonight's picks
 
-**Backlog & local progress** shows the counts for the visible library. Annotated games have status badges. Open a game from **Recently played** or **Game library** to choose a status, edit your personal note (up to 240 characters) and enter custom tags (separated by commas or spaces, auto-trimmed and deduplicated, up to eight tags of 32 characters each), then select **Save annotation**. In game details, **Clear annotation** asks you to confirm removal of the status, note and tags.
+**Backlog & local progress** shows the counts for the visible library. Games with a status display a badge. Open a game from **Recently played** or **Game library** to choose a status, edit your personal note (up to 240 characters) and enter custom tags (separated by commas or spaces, auto-trimmed and deduplicated, up to eight tags of 32 characters each), then select **Save annotation**. In game details, **Clear annotation** asks you to confirm removal of all local fields, including any rating.
 
 `steam_backlog_summary` returns counts by default. Pass a `bucket`, `status`, `limit` or `offset` to get a page of titles sorted by name. The `status` filter matches your exact local annotation, including `unplayed`. If you supply both filters, they apply together. Counts cover the analyzed games in the visible library and can overlap.
 
@@ -74,11 +76,13 @@ The recent games, library, wishlist and backlog list results accept an `offset` 
 | `long_term` | At least 1,200 lifetime minutes. |
 | `queued`, `paused`, `completed`, `dropped` | Games with the corresponding local status. |
 
-`steam_backlog_mark` takes a positive numeric `appid` and one of six statuses, `unplayed`, `playing`, `queued`, `paused`, `completed` or `dropped`. Omit `note` or `tags` to keep its current value. Send an empty string or array to clear that field. Send only `appid` and `clear: true` to remove the whole annotation. Select **Refresh** on the Steam page to see edits made through the assistant.
+`steam_backlog_mark` takes a positive numeric `appid` and at least one of `status`, `rating`, `note` or `tags`. Valid statuses are `unplayed`, `playing`, `queued`, `paused`, `completed` and `dropped`. Use an integer from 1 to 5 for a personal star rating and `0` to clear it. Use an empty string to clear the note and an empty array to clear tags. Omitted fields keep their values. Send only `appid` and `clear: true` to remove the annotation. An annotation lasts while it has at least one populated field. Library refreshes preserve all four fields.
 
-`steam_tonight_pick` accepts `available_minutes` from 1 to 1,440 (default 60) and a `mood` of `quick_session`, `continue_playing`, `clear_backlog`, `hidden_gem` or `any` (default). Quick picks favor games with recorded playtime within your budget. Continuing favors manually marked or recently active games. Clearing the backlog favors queued and unopened titles. Hidden gems favor games you tried briefly and haven't played in the last two weeks. The ranking uses aggregate playtime as a heuristic for time fit.
+`steam_tonight_pick` and its alias `steam_pick_game` accept `available_minutes` from 1 to 1,440 (default 60) and a `mood` of `quick_session`, `continue_playing`, `clear_backlog`, `hidden_gem` or `any` (default). Quick picks favor games with recorded playtime within your budget. Continuing favors manually marked or recently active games. Clearing the backlog favors queued and unopened titles. Hidden gems favor games you tried briefly and haven't played in the last two weeks. The ranking uses aggregate playtime as a heuristic for time fit.
 
 Filter tonight's candidates by an exact local `tag` or a title substring in `query`. Both ignore case and surrounding whitespace. The result defaults to five candidates, with a `limit` of 1 to 20. Set `include_completed: true` to consider completed games. Dropped games stay excluded.
+
+Library, backlog and pick results include `rating` and `last_played_at` for each game when the corresponding data is available. Use the tools to set ratings and filter or sort by play history in 0.3.10. The in-page controls and display are planned for Slice 2. [Issue #1470](https://github.com/nwverse/persona-extensions/issues/1470)
 
 ## Playtime recap
 
@@ -92,12 +96,12 @@ Until there is a detailed baseline from an earlier UTC day, you see the current 
 
 ## Gaming profile memory
 
-With a personal Web API key configured, enable **Export gaming profile to assistant memory** in **Settings › Extensions › Steam** and select the dimensions Persona may read. The `steam-gaming-profile` memory source makes zero outbound calls. It uses already observed games from the account's bounded local cache and backlog statuses saved for that account. Genres and achievement milestones require data already collected by other Steam reads in the running extension.
+With a personal Web API key configured, enable **Export gaming profile to assistant memory** in **Settings › Extensions › Steam** and select the dimensions Persona may read. The `steam-gaming-profile` memory source makes zero outbound calls. It uses already observed games from the account's bounded local cache and the local ratings and statuses saved for that account. Genres and achievement milestones require data already collected by other Steam reads in the running extension.
 
 | Dimension | Entries |
 | --- | --- |
-| `playstyle` | Up to three most-played titles, with common genres when Store game details are already available. These short summaries are eligible for standing context. |
-| `active_games` | Games marked playing and games played in the last two weeks, with completed and dropped games left out. |
+| `playstyle` | Most-played titles and known genres, plus up to three examples of 4–5 star games and up to three examples of 1–2 star or dropped games. These short summaries are eligible for standing context. |
+| `active_games` | Games marked playing and games played in the last two weeks, with official UTC last-played dates when available. Completed and dropped games are omitted. |
 | `backlog_progress` | Aggregate counts for games waiting or paused, playing, completed and dropped. |
 | `milestones` | Representative titles with at least 20 hours of play, at least 90% of achievements unlocked when progress is known, or a local completion mark. |
 
@@ -207,7 +211,7 @@ Wishlist targets are saved in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/wishlis
 | Wishlist targets | Up to 200 per-game target prices per SteamID64 (2,000 total), storing the currency, threshold in Steam minor units and update timestamp. Target edits apply to local storage only and override any legacy `wishlist_target_prices` config rules. |
 | Playtime | A complete library read records lifetime minutes, the two-week minutes supplied by the library, and counts of owned and unplayed games. The aggregate store keeps the latest snapshot on each UTC day for up to 400 days through the most recent observation, across up to 16 accounts. |
 | Playtime recap | On-demand observations use per-AppID minutes and status for visible library games. The store keeps the first observation of each month and the latest observation overall. Retention is up to 400 days and up to 16 accounts, within the snapshot file budget. |
-| Backlog | Up to 2,000 local annotations, each with a status, a note of up to 240 characters and up to eight tags of 32 characters each. Annotation edits apply to local storage only. |
+| Backlog | Up to 2,000 local annotations with optional status, personal 1–5 star rating, note of up to 240 characters and up to eight tags of 32 characters each. An existing entry without a rating is unrated. |
 | Event cursors | The store records the account, region, kind, deduplication key and sale window or version, along with the last observed sale and release states. Up to 5,000 records are retained. Cursors expire after 90 days without a matching observation. |
 
 ## Network and credentials
@@ -216,6 +220,8 @@ The extension's network permissions are limited to `api.steampowered.com`, `stor
 
 Game artwork and player avatars are served through Persona UI v6 `ui.image` using controlled internal references (`app-header:<appid>`, `app-capsule:<appid>`, `avatar:<sha>`). Arbitrary URLs and redirects are refused, no credentials are sent to CDN hosts, each fetch uses an independent concurrency pool with a 6-second timeout and 1 MiB cap, and validated images are cached in memory for up to 24 hours (`MaxAge: 86400`). Missing or slow images degrade gracefully without blocking page rendering.
 
+After HTTP 404 from the default game artwork candidates, the image proxy can request StoreBrowse assets for that exact AppID using the public US/English artwork context. It coalesces concurrent metadata requests by AppID and accepts only matching app paths served by `shared.fastly.steamstatic.com`. The lookup and one alternate image fetch share a 1.5-second budget inside the image request. The proxy caches resolved paths and suppresses repeat misses for 30 seconds.
+
 The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowered.com`. It reads the public wishlist, Store data and game news anonymously in both tiers. The client refuses redirects and reports fixed diagnostic messages. Backlog analysis and tonight's picks reuse the owned library and recent playtime reads. [Steamworks Web API key usage](https://partner.steamgames.com/doc/webapi_overview/auth)
 
 | Read | Steam endpoint | Key |
@@ -223,7 +229,7 @@ The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowere
 | Vanity resolution | `ISteamUser/ResolveVanityURL/v1` | Required |
 | Player name, avatar, presence, current game and profile country | `ISteamUser/GetPlayerSummaries/v2` | Required |
 | Recent playtime | `IPlayerService/GetRecentlyPlayedGames/v1` | Required |
-| Owned games, lifetime playtime and shared libraries | `IPlayerService/GetOwnedGames/v1` | Required |
+| Owned games, lifetime playtime, last-played timestamps and shared libraries | `IPlayerService/GetOwnedGames/v1` | Required |
 | Personal achievement progress and unlock times | `ISteamUserStats/GetPlayerAchievements/v1` | Required |
 | Game achievement schema | `ISteamUserStats/GetSchemaForGame/v2` with public `IPlayerService/GetGameAchievements/v1` fallback | Optional |
 | Global achievement percentages | `ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2` | None |

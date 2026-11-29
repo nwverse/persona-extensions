@@ -1,12 +1,12 @@
 # Steam
 
-Steam 0.3.9 researches Store games and checks public wishlist prices. Open **Personal › Steam** for a step-by-step bilingual onboarding guide when unconfigured, or to browse the wishlist with game artwork and set per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable library, achievements, local game progress, notes and tags, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a monochrome template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.10 researches Store games and checks public wishlist prices. Open **Personal › Steam** for a step-by-step bilingual onboarding guide when unconfigured, or to browse the wishlist with game artwork and set per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable library, achievements, local game annotations, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a monochrome template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
 
-The wishlist loads regional prices, titles and release information together through Steam StoreBrowse. A slow batch leaves the other results visible. When Steam temporarily fails, the page labels any usable cached snapshot. [Network and cache behavior](../../docs/extensions/steam.md#refresh-and-storage)
+The wishlist loads regional prices, titles and release information together through Steam StoreBrowse. A slow batch leaves the other results visible. When a default game cover returns HTTP 404, the image proxy can look up official artwork for that AppID. When Steam temporarily fails, the page labels any usable cached snapshot. [Network and cache behavior](../../docs/extensions/steam.md#network-and-credentials)
 
 ## Setup
 
-Steam 0.3.9 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies) and provides an in-page bilingual setup guide and actionable recovery cards under **Personal › Steam**. The extension makes read-only requests and creates no Steam login sessions. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
+Steam 0.3.10 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies) and provides an in-page bilingual setup guide and actionable recovery cards under **Personal › Steam**. The extension makes read-only requests and creates no Steam login sessions. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
 
 - **Store research and public news** work before you configure an account. Pass an AppID to `steam_game_news` for one game's updates.
 - **Public access** uses a 17-digit SteamID64 or a `steamcommunity.com/profiles/<SteamID64>` URL in **Settings › Extensions › Steam**. Leave the key blank and set **My profile** and **Game details** to **Public** (and uncheck **Always keep my total playtime private even if users can see my game details**) so Steam can share the wishlist and playtime. You can browse prices, save local targets, and opt in to Inbox alerts, while a compact top banner explains how to unlock the full library later. [Your Steam profile](https://steamcommunity.com/my/) · [Steam privacy settings](https://steamcommunity.com/my/edit/settings)
@@ -21,13 +21,14 @@ Leave **Store country or region override** blank or select **Automatic** to use 
 
 ## Backlog and tonight's picks
 
-Open a game from the library or recently played list to edit and save its local status, personal note (up to 240 characters) and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts, and annotated games display their status on their rows. Use **Clear annotation** in game details to remove the status, note and tags.
+Open a game from the library or recently played list to edit and save its local status, personal note (up to 240 characters) and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts, and annotated games display their status on their rows. Use **Clear annotation** in game details to remove all local fields, including any rating saved through the tool.
 
-- `steam_backlog_summary` counts games by lifetime minutes, recent activity and local status. Pass `bucket` or `status` to list matching games in pages of up to 50. Counts can overlap.
-- `steam_backlog_mark` sets `status` for one `appid`, with an optional `note` and `tags`. Omitted fields retain their values. Use `clear: true` with the AppID to clear the annotation.
-- `steam_tonight_pick` ranks games from your library by `available_minutes` and `mood` and gives a reason for each pick. Filter by local `tag` or title `query`. It returns five candidates by default, up to 20.
+- `steam_library` lists or searches owned games. Sort by `playtime` (default), `last_played`, or `name` and use `play_status` to choose `all` (default), `played`, or `unplayed`. Steam supplies the optional `last_played_at` in UTC. Use lifetime minutes to identify zero-minute titles.
+- `steam_backlog_summary` counts games by lifetime minutes, recent activity and local status. Pass `bucket`, `status`, or a page size to list games. Counts can overlap.
+- `steam_backlog_mark` updates any of `status`, `rating`, `note`, and `tags` for one `appid`. Use 1–5 stars for `rating`, `0` to clear the rating, or `clear: true` with the AppID to remove the entire annotation. Omitted fields retain their values.
+- `steam_tonight_pick` and its alias `steam_pick_game` rank games from your library by `available_minutes` and `mood` and give a reason for each pick. Filter by local `tag` or title `query`. The result contains five candidates by default, up to 20.
 
-Backlog annotations require the Web API key tier and are saved locally by SteamID64 in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/backlog.json`. Steam account access stays read-only. [Tool arguments and storage details](../../docs/extensions/steam.md#backlog-and-tonights-picks)
+The library, backlog title lists and picks include local ratings and Steam last-played timestamps when available. Backlog annotations require the Web API key tier and are saved locally by SteamID64 in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/backlog.json`. The in-page last-played and rating controls are planned for Slice 2. [Tool arguments and storage details](../../docs/extensions/steam.md#backlog-and-tonights-picks) · [Issue #1470](https://github.com/nwverse/persona-extensions/issues/1470)
 
 ## Playtime recap
 
@@ -35,7 +36,7 @@ Open **Personal › Steam › Playtime recap** or call `steam_playtime_recap`. C
 
 ## Gaming profile memory
 
-With a personal Web API key, enable **Export gaming profile to assistant memory** to let Persona use a compact profile built from data already available locally. The four selectable dimensions are game and genre preferences, active games, backlog progress, and milestones. Genre data comes from previous Store game details reads, and achievement milestones use progress already read. The profile contains game titles and aggregate progress. Account identifiers, credentials, friends, personal notes and tags stay out of the export. Turning off export or clearing all dimensions returns zero entries, makes zero Steam requests, and uses zero extra context tokens. [Profile limits and Hub routing](../../docs/extensions/steam.md#gaming-profile-memory)
+With a personal Web API key, enable **Export gaming profile to assistant memory** to let Persona use a compact profile built from data already available locally. The four selectable dimensions are game and genre preferences, active games, backlog progress, and milestones. Preferences include examples of high-rated and low-rated or dropped games. Active games include official last-played dates when available. Genre data comes from previous Store game details reads, and achievement milestones use progress already read. Account identifiers, credentials, friends, personal notes and tags stay out of the export. Turning off export or clearing all dimensions returns zero entries, makes zero Steam requests, and uses zero extra context tokens. [Profile limits and Hub routing](../../docs/extensions/steam.md#gaming-profile-memory)
 
 ## Game research
 
@@ -57,15 +58,15 @@ The connector advertises these tools to coding Agents. The Hub's `memory_sources
 | --- | --- |
 | `steam_profile` | Reads visible player presence, current game and library count. |
 | `steam_recent_games` | Reads playtime from the last two weeks. |
-| `steam_library` | Lists, searches and sorts owned games. |
+| `steam_library` | Lists, searches, sorts and filters owned games, with last-played times and personal ratings when available. |
 | `steam_achievements` | Reads unlocked and total achievements for one game. |
 | `steam_achievement_hunter` | Ranks locked achievements and lists dated unlocks. |
 | `steam_game_news` | Reads recent official game updates, with optional plain-text excerpts. |
 | `steam_wishlist` | Lists wishlist titles and regional prices. |
 | `steam_wishlist_deals` | Checks deals, target prices, local lows and giveaways on demand. |
 | `steam_backlog_summary` | Counts and filters games by progress and activity. |
-| `steam_backlog_mark` | Saves or clears a local status, note and tags. |
-| `steam_tonight_pick` | Ranks games for a time budget and mood. |
+| `steam_backlog_mark` | Saves or clears a local status, rating, note and tags. |
+| `steam_tonight_pick`, `steam_pick_game` | Rank games for a time budget and mood. |
 | `steam_playtime_recap` | Compares sampled playtime and local progress by period. |
 | `steam_store_tags` | Finds localized Store tags when research is enabled. |
 | `steam_store_search` | Finds Store games by tags, budget and platform when research is enabled. |
