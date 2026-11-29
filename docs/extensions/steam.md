@@ -197,7 +197,7 @@ Token settings use the documented default when a numeric limit is missing or out
 
 ## Refresh and storage
 
-Steam saves network snapshots in `steam-cache-v1` under the extension data directory. A normal view displays a matching snapshot up to seven days old immediately. Past its freshness window, one background request refreshes the snapshot. Changes and recovery from a prior error redraw the open Steam page and Overview card through Persona UI invalidation. A confirmed denial removes the affected cached data. Automatic retries wait 30 seconds after a failure. **Refresh** requests updated data in the foreground.
+Steam saves network snapshots in `steam-cache-v1` under the extension data directory. A normal view displays a matching snapshot up to seven days old immediately. Past its freshness window, one background request refreshes the snapshot. Views label stale data, and tool warnings include the snapshot's `as_of` time. Updates and recovery from stale data or an error redraw the open Steam page and Overview card through Persona UI invalidation. A confirmed denial removes the affected cached data. Automatic retries wait 30 seconds after a failure. **Refresh** requests updated data in the foreground.
 
 | Dataset | Freshness |
 | --- | --- |

@@ -673,7 +673,7 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 	defer cancel()
 	p := d.account(ctx, profileTTL, false)
 	if p.Stale {
-		describeReading(out, "account", reading[player]{Issue: p.Issue}, t)
+		describeReading(out, "account", p, t)
 		return games
 	}
 	id, issue := d.wishlistID(p)
@@ -687,8 +687,8 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 	reads.Go(func() { library = d.ownedGames(ctx, p, false) })
 	reads.Go(func() { wishes = d.discoveryWishIDs(ctx, id) })
 	reads.Wait()
-	describeReading(out, "library", reading[gameList]{Issue: library.Issue}, t)
-	describeReading(out, "wishlist", reading[map[uint32]struct{}]{Issue: wishes.Issue}, t)
+	describeReading(out, "library", library, t)
+	describeReading(out, "wishlist", wishes, t)
 	var owned map[uint32]struct{}
 	complete := false
 	if library.Data != nil && !library.Stale {
@@ -910,28 +910,26 @@ func (d *steamDiscovery) gameDetails(ctx context.Context, raw json.RawMessage, a
 		older := legacy[i]
 		if g.Details == nil {
 			g.Details = older.value.Data
-			g.warn("details", older.issue, older.value.Stale, t)
+			g.warn(t, "details", older.issue, older.value.Stale, older.value.At)
 		} else {
 			if older.value.Data != nil {
 				g.Details.Genres = older.value.Data.Genres
 			}
-			g.warn("genres", older.issue, older.value.Stale, t)
-			g.warn("price", priceIssue, false, t)
+			g.warn(t, "genres", older.issue, older.value.Stale, older.value.At)
+			g.warn(t, "price", priceIssue, false, time.Time{})
 		}
 		overall, recent := reviews[2*i], reviews[2*i+1]
 		g.Overall, g.Recent = overall.value.Data, recent.value.Data
-		g.warn("overall_reviews", overall.issue, overall.value.Stale, t)
-		g.warn("recent_30_days", recent.issue, recent.value.Stale, t)
+		g.warn(t, "overall_reviews", overall.issue, overall.value.Stale, overall.value.At)
+		g.warn(t, "recent_30_days", recent.issue, recent.value.Stale, recent.value.At)
 		available = available || g.Details != nil || g.SteamDeck != "" || g.Overall != nil || g.Recent != nil
 	}
 	out["available"], out["games"], out["country_code"], out["language"] = available, games, country, language
 	return nil
 }
 
-func (g *discoveryGame) warn(dataset string, issue problem, stale bool, t *text) {
-	if issue != "" {
-		g.Warnings = append(g.Warnings, toolWarning{Dataset: dataset, Code: issue, Message: t.message(issue, stale), Stale: stale})
-	}
+func (g *discoveryGame) warn(t *text, dataset string, issue problem, stale bool, at time.Time) {
+	g.Warnings = appendReadWarning(g.Warnings, dataset, issue, stale, at, t)
 }
 
 func (d *steamDiscovery) categoryLabels(ctx context.Context, language string) reading[map[uint32]string] {

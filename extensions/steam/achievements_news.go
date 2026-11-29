@@ -676,10 +676,8 @@ func newGameNewsResult(summary bool) gameNewsResult {
 	return gameNewsResult{SummaryEnabled: summary, Updates: []gameNewsItem{}}
 }
 
-func (r *gameNewsResult) warn(t *text, dataset string, issue problem, stale bool) {
-	if issue != "" {
-		r.Warnings = append(r.Warnings, toolWarning{dataset, issue, t.message(issue, stale), stale})
-	}
+func (r *gameNewsResult) warn(t *text, dataset string, issue problem, stale bool, at time.Time) {
+	r.Warnings = appendReadWarning(r.Warnings, dataset, issue, stale, at, t)
 }
 
 func (a *app) gameNews(parent context.Context, raw json.RawMessage) (gameNewsResult, error) {
@@ -722,22 +720,22 @@ func (a *app) accountGameNews(ctx context.Context, d *steamData, t *text, option
 	result := newGameNewsResult(options.summary)
 	account := d.account(ctx, profileTTL, false)
 	if account.Stale {
-		result.warn(t, "profile", account.Issue, true)
+		result.warn(t, "profile", account.Issue, true, account.At)
 	}
 	id, issue := d.readID(account)
 	if issue != "" {
-		result.warn(t, "game_news", issue, false)
+		result.warn(t, "game_news", issue, false, time.Time{})
 		return result
 	}
 	recent := d.recentGames(ctx, account, false)
-	result.warn(t, "recent_games", recent.Issue, recent.Stale)
+	result.warn(t, "recent_games", recent.Issue, recent.Stale, recent.At)
 	var games []game
 	if recent.Data != nil {
 		games = recent.Data.Games[:min(len(recent.Data.Games), options.gamesLimit)]
 	}
 	if len(games) == 0 {
 		library := d.ownedGames(ctx, account, false)
-		result.warn(t, "library", library.Issue, library.Stale)
+		result.warn(t, "library", library.Issue, library.Stale, library.At)
 		if library.Data != nil {
 			for _, g := range libraryGames(library.Data.Games, "", sortPlaytime) {
 				if len(games) == options.gamesLimit || g.PlaytimeForever == 0 {
@@ -780,7 +778,7 @@ func (p *steamPublicData) collectGameNews(ctx context.Context, games []game, opt
 	})
 	for i, batch := range replies {
 		reply := batch.value
-		result.warn(t, "game_news/"+appIDText(games[i].AppID), batch.issue, reply.Stale)
+		result.warn(t, "game_news/"+appIDText(games[i].AppID), batch.issue, reply.Stale, reply.At)
 		if reply.Data == nil {
 			continue
 		}

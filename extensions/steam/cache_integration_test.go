@@ -135,7 +135,7 @@ func TestSteamProtocolRendersPersistedStateBeforeAsyncInvalidation(t *testing.T)
 	startCacheHost(t, first, f.http, f.key, dir, cfg, now)
 	first.snapshot(t.Context(), "english", false, true)
 	first.work.close()
-	advance(2 * 24 * time.Hour)
+	advance(presenceTTL)
 
 	started, release := make(chan struct{}), make(chan struct{})
 	defer syncClose(release)()
@@ -166,7 +166,7 @@ func TestSteamProtocolRendersPersistedStateBeforeAsyncInvalidation(t *testing.T)
 		t.Fatal(draw.err)
 	}
 	raw, _ := json.Marshal(draw.view)
-	contains(t, string(raw), "Fixture Pilot", "Synthetic Adventure")
+	contains(t, string(raw), "Fixture Pilot", "Synthetic Adventure", english.stale)
 	drawAgain := viewAnswer(t, h, nav)
 	raw, _ = json.Marshal(drawAgain)
 	contains(t, string(raw), "Fixture Pilot")
@@ -180,6 +180,67 @@ func TestSteamProtocolRendersPersistedStateBeforeAsyncInvalidation(t *testing.T)
 	updated := viewAnswer(t, h, nav)
 	raw, _ = json.Marshal(updated)
 	contains(t, string(raw), "Refreshed Pilot")
+	assertHidden(t, string(raw), english.stale)
+}
+
+func TestSteamLibraryMarksStaleSnapshotUntilRefreshCompletes(t *testing.T) {
+	f := newFakeSteam(t, 10*time.Second)
+	now, advance := syntheticClock()
+	fetchedAt := now()
+	a := &app{}
+	h := startCacheHost(t, a, f.http, f.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID), now)
+	const title = "Cached Library Game"
+	body := fmt.Sprintf(`{"response":{"game_count":1,"games":[{"appid":%d,"name":%q}]}}`, firstApp, title)
+	f.reply(ownedPath, http.StatusOK, body)
+	readLibrary := func() string { return toolAnswer(t, h, "steam_library", "{}") }
+	fresh := readLibrary()
+	contains(t, fresh, title)
+	assertHidden(t, fresh, `"warnings"`)
+
+	advance(libraryTTL)
+	checkCached(t, "profile", a.readPlayer(t.Context(), fixtureID, profileTTL, true))
+	started, release := make(chan struct{}), make(chan struct{})
+	defer syncClose(release)()
+	f.handle(ownedPath, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			_, _ = fmt.Fprint(w, body)
+		case <-r.Context().Done():
+		}
+	})
+	stale := readLibrary()
+	receiveCache(t, started)
+	contains(t, stale, title, `"dataset":"library"`, `"code":"stale_cache"`, `"stale":true`,
+		fmt.Sprintf(`"as_of":%q`, fetchedAt.Format(time.RFC3339)), english.stale)
+
+	nav := wire.UIParams{Contribution: extensionID, Locale: "en", Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12}
+	libraryFooter := func() string {
+		for _, section := range viewAnswer(t, h, nav).Sections {
+			if section.Title == english.library {
+				return section.Footer
+			}
+		}
+		t.Fatal("the Steam page has no library section")
+		return ""
+	}
+	if got := libraryFooter(); got != english.stale {
+		t.Fatalf("stale library footer = %q, want %q", got, english.stale)
+	}
+	if f.hit(ownedPath) != 2 {
+		t.Fatal("rendering a stale library started another refresh")
+	}
+
+	close(release)
+	waitForCache(t, func() bool {
+		return slices.Contains(invalidatedIDs(h), extensionID) && slices.Contains(invalidatedIDs(h), summaryID)
+	})
+	if got := libraryFooter(); got != "" {
+		t.Fatalf("the cache label survived an unchanged successful refresh: %q", got)
+	}
+	if got := readLibrary(); got != fresh {
+		t.Fatalf("a fresh library changed after an equal refresh: %s", got)
+	}
 }
 
 func TestStorageBreakdownAndClearPreserveEssentialData(t *testing.T) {

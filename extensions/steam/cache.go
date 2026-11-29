@@ -123,7 +123,7 @@ func (s *cacheSlot[T]) refresh(scope string, ttl time.Duration, epoch uint64, fe
 		ctx, cancel := context.WithTimeout(ctx, readBudget)
 		defer cancel()
 		data, issue := fetch(ctx)
-		if _, changed := s.update(scope, epoch, data, issue, maxStaleAge, true); changed {
+		if _, invalidate := s.update(scope, epoch, data, issue, maxStaleAge, true); invalidate {
 			s.work.invalidate(invalidatePage | invalidateSummary)
 		}
 	}) {
@@ -235,8 +235,11 @@ func (s *cacheSlot[T]) update(scope string, epoch uint64, data *T, issue problem
 		if raw, err := json.Marshal(record); err == nil {
 			s.disk.write(s.name, epoch, raw)
 		}
-		changed := background && (recovered || prior.Scope != scope || !reflect.DeepEqual(prior.Data, data))
-		return reading[T]{Data: data, At: record.At}, changed && epoch == s.disk.generation()
+		// Revalidation started from a stale reading. A fresh record clears
+		// its visible cache warning even when the payload is unchanged.
+		fresh := s.isFresh == nil || s.isFresh(data)
+		invalidate := background && (fresh || recovered || prior.Scope != scope || !reflect.DeepEqual(prior.Data, data))
+		return reading[T]{Data: data, At: record.At}, invalidate && epoch == s.disk.generation()
 	}
 	s.retryScope, s.retryAt, s.failedRead = scope, s.now().Add(retryDelay), out
 	if issue.temporary() {

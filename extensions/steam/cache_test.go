@@ -150,8 +150,19 @@ func TestCacheSlotBackoffManualRefreshAndUnchangedData(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(cacheDebounce)
 		synctest.Wait()
-		if calls != 4 || len(notices) != 2 {
-			t.Fatalf("an unchanged successful refresh should not invalidate, calls=%d events=%v", calls, notices)
+		if calls != 4 || len(notices) != 4 {
+			t.Fatalf("an unchanged successful refresh must clear the stale label once, calls=%d events=%v", calls, notices)
+		}
+		for range 4 {
+			if got := s.read(t.Context(), "a", profileTTL, false, fetch); got.Stale || got.Issue != "" {
+				t.Fatalf("fresh reading after background refresh: %+v", got)
+			}
+		}
+		synctest.Wait()
+		time.Sleep(cacheDebounce)
+		synctest.Wait()
+		if calls != 4 || len(notices) != 4 {
+			t.Fatalf("fresh reads must not start more refreshes or invalidations, calls=%d events=%v", calls, notices)
 		}
 
 		failure = problemNetwork

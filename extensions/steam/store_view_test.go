@@ -324,11 +324,11 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 		v3 := viewAnswer(t, h, nav)
 		checkPublicStoreView(t, v3)
 		raw3, _ := json.Marshal(v3)
-		contains(t, string(raw3), "Special Game 00")
+		contains(t, string(raw3), "Special Game 00", english.stale)
 		waitForCache(t, func() bool {
 			v := viewAnswer(t, h, nav)
 			raw, _ := json.Marshal(v)
-			return strings.Contains(string(raw), english.stale)
+			return strings.Contains(string(raw), english.message(problemNetwork, true))
 		})
 		if f.hit(featuredCategoriesPath) != 2 {
 			t.Fatalf("hits after TTL expiry = %d, want 2", f.hit(featuredCategoriesPath))

@@ -84,10 +84,11 @@ func gameForTool(g game, rating int) toolGame {
 }
 
 type toolWarning struct {
-	Dataset string  `json:"dataset"`
-	Code    problem `json:"code"`
-	Message string  `json:"message"`
-	Stale   bool    `json:"stale,omitempty"`
+	Dataset string    `json:"dataset"`
+	Code    problem   `json:"code"`
+	Message string    `json:"message"`
+	Stale   bool      `json:"stale,omitempty"`
+	AsOf    time.Time `json:"as_of,omitzero"`
 }
 
 func invalid(message string) error {
@@ -107,10 +108,24 @@ func decodeArgs(raw json.RawMessage, dest any) bool {
 	return decoder.Decode(dest) == nil
 }
 
-func describeReading[T any](out map[string]any, dataset string, reading reading[T], t *text) {
-	if reading.Issue != "" {
-		warnings, _ := out["warnings"].([]toolWarning)
-		out["warnings"] = append(warnings, toolWarning{dataset, reading.Issue, t.message(reading.Issue, reading.Stale), reading.Stale})
+func appendReadWarning(warnings []toolWarning, dataset string, issue problem, stale bool, at time.Time, t *text) []toolWarning {
+	if issue == "" && !stale {
+		return warnings
+	}
+	warning := toolWarning{Dataset: dataset, Code: issue, Stale: stale, Message: t.message(issue, stale)}
+	if stale {
+		warning.AsOf = at
+		if issue == "" {
+			warning.Code = "stale_cache"
+		}
+	}
+	return append(warnings, warning)
+}
+
+func describeReading[T any](out map[string]any, dataset string, r reading[T], t *text) {
+	warnings, _ := out["warnings"].([]toolWarning)
+	if warnings = appendReadWarning(warnings, dataset, r.Issue, r.Stale, r.At, t); len(warnings) > 0 {
+		out["warnings"] = warnings
 	}
 }
 

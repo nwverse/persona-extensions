@@ -799,6 +799,9 @@ func textFor(locale string) *text {
 
 func (t *text) message(issue problem, stale bool) string {
 	if issue == "" {
+		if stale {
+			return t.stale
+		}
 		return ""
 	}
 	message := t.problems[issue]

@@ -73,7 +73,7 @@ func TestDiscoveryLocalizedTagCatalogAndFallback(t *testing.T) {
 	contains(t, read(), "虚构解谜")
 	waitForCache(t, func() bool {
 		cached = read()
-		return strings.Contains(cached, `"stale":true`)
+		return strings.Contains(cached, `"stale":true`) && strings.Contains(cached, `"code":"steam_unavailable"`)
 	})
 	contains(t, cached, "虚构解谜", "当前显示缓存数据")
 	assertHidden(t, cached, f.key)
@@ -226,7 +226,8 @@ func TestDiscoverySearchDegradesWithinBudget(t *testing.T) {
 
 func TestDiscoveryGameDetailsBatchAndReviewWindows(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
-	now, _ := syntheticClock()
+	now, advance := syntheticClock()
+	fetchedAt := now()
 	h := startDiscoveryHost(t, f, `{"country_code":"GB","discovery_max_results":2}`, "zh-Hans", now)
 	f.reply(tagCatalogPath+"schinese", http.StatusOK, `[{"tagid":1664,"name":"解谜"}]`)
 	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +293,8 @@ func TestDiscoveryGameDetailsBatchAndReviewWindows(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"response":{"total_matching":9,"query_summary":{"total_reviews":9,"total_positive":7,"review_score_desc":"多半好评"},
 			"reviews":[{"review":"unrequested new review body"}]}}`)
 	})
-	raw := toolAnswer(t, h, gameDetailsTool, fmt.Sprintf(`{"appids":[%d,%d],"language":"zh-CN"}`, firstApp, secondApp))
+	args := fmt.Sprintf(`{"appids":[%d,%d],"language":"zh-CN"}`, firstApp, secondApp)
+	raw := toolAnswer(t, h, gameDetailsTool, args)
 	contains(t, raw, `"available":true`, `"country_code":"GB"`, `"steam_deck":"verified"`, `"positive_percent":91`, `"positive_percent":77.8`,
 		`"recent_30_days":{"count":0}`, `"positive_percent":75`, `"online_coop":true`, `"local_coop":true`, `"controller_support":"full"`,
 		`"platforms":["windows","macos"]`, `"currency":"GBP"`, `"discount_percent":75`, "模拟", "联机 探索", "解谜", "特别好评", "在线合作", "冒险", "Steam 未返回")
@@ -316,6 +318,27 @@ func TestDiscoveryGameDetailsBatchAndReviewWindows(t *testing.T) {
 		t.Fatal("invalid inputs or public details touched unnecessary endpoints")
 	}
 	contains(t, toolAnswer(t, h, gameDetailsTool, fmt.Sprintf(`{"appid":%d}`, firstApp)), `"name":"合成冒险"`)
+
+	advance(newsTTL)
+	raw = toolAnswer(t, h, gameDetailsTool, args)
+	contains(t, raw, `"currency":"GBP"`, `"discount_percent":75`, chinese.stale)
+	var stale struct {
+		Games    []discoveryGame
+		Warnings []toolWarning
+	}
+	if err := json.Unmarshal([]byte(raw), &stale); err != nil || len(stale.Games) != 2 {
+		t.Fatalf("invalid stale Store response: %v: %s", err, raw)
+	}
+	checkWarning := func(warnings []toolWarning, dataset string) {
+		t.Helper()
+		if !slices.ContainsFunc(warnings, func(w toolWarning) bool {
+			return w.Dataset == dataset && w.Stale && w.Code == "stale_cache" && w.AsOf.Equal(fetchedAt)
+		}) {
+			t.Errorf("missing %s warning with the cached timestamp: %+v", dataset, warnings)
+		}
+	}
+	checkWarning(stale.Warnings, "store_browse")
+	checkWarning(stale.Games[0].Warnings, "overall_reviews")
 }
 
 func TestDiscoveryLegacyDetailDeadlineKeepsWebAPIResults(t *testing.T) {

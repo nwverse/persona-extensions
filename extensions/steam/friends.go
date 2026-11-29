@@ -70,6 +70,7 @@ type friendActivity struct {
 	players []player
 	issue   problem
 	stale   bool
+	at      time.Time
 }
 
 func (d *steamData) readFriendRoster(ctx context.Context, ui, refresh bool) (string, reading[friendRoster]) {
@@ -262,7 +263,10 @@ func (d *steamData) readFriendActivity(ctx context.Context, ui, refresh bool) fr
 		return friendActivity{issue: roster.Issue}
 	}
 	presence := d.readFriendPresence(ctx, id, roster.Data, ui, refresh)
-	activity := friendActivity{roster: roster.Data, issue: presence.Issue, stale: presence.Stale || roster.Stale}
+	activity := friendActivity{roster: roster.Data, issue: presence.Issue, stale: presence.Stale, at: presence.At}
+	if roster.Stale && (!presence.Stale || roster.At.Before(presence.At)) {
+		activity.stale, activity.at = true, roster.At
+	}
 	if activity.issue == "" {
 		activity.issue = roster.Issue
 	}
@@ -274,7 +278,7 @@ func (d *steamData) readFriendActivity(ctx context.Context, ui, refresh bool) fr
 
 func (d *steamData) friendsRadar(ctx context.Context, out map[string]any, t *text, args friendsRadarArgs) {
 	a := d.readFriendActivity(ctx, false, false)
-	describeReading(out, "friends_radar", reading[friendActivity]{Issue: a.issue, Stale: a.stale}, t)
+	describeReading(out, "friends_radar", reading[friendActivity]{Issue: a.issue, Stale: a.stale, At: a.at}, t)
 	if a.roster != nil {
 		out["friend_count"] = len(a.roster.IDs)
 		if a.roster.Truncated {

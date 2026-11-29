@@ -638,10 +638,12 @@ func TestFriendsPresenceReusesStaleDataForTheSameRoster(t *testing.T) {
 	})
 	client.Timeout = 250 * time.Millisecond
 	h := startFriendsHost(t, client, key, "en", fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), t.TempDir(), now)
+	fetchedAt := now()
 	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), "Fixture Friend")
 	advance(friendStateTTL + time.Second)
 	stage.Store(1)
-	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), `"available":true`, "Fixture Friend", `"stale":true`, `"code":"timeout"`)
+	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), `"available":true`, "Fixture Friend", `"stale":true`, `"code":"timeout"`,
+		fmt.Sprintf(`"as_of":%q`, fetchedAt.Format(time.RFC3339)))
 	advance(friendListTTL + time.Second)
 	stage.Store(2)
 	got := toolAnswer(t, h, friendsRadarTool, `{}`)
