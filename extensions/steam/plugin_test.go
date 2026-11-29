@@ -35,7 +35,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.10"
+	const release = "0.3.11"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -160,6 +160,78 @@ func TestManifestAndTranslations(t *testing.T) {
 		if f := translation.Secrets[keyName]; f.Title == "" || f.Description == "" {
 			t.Errorf("missing %s secret translation", lang)
 		}
+	}
+}
+
+func TestManifestSettingsLayout(t *testing.T) {
+	var m struct {
+		Engines       wire.Engines `json:"engines"`
+		Configuration struct {
+			Properties map[string]struct {
+				Section json.RawMessage `json:"section"`
+			} `json:"properties"`
+		} `json:"configuration"`
+		Secrets []struct {
+			Name     string          `json:"name"`
+			Required json.RawMessage `json:"required"`
+		} `json:"secrets"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatal(err)
+	}
+	if want := ">=202611250000"; m.Engines.Persona != want {
+		t.Errorf("engines.persona = %q, want %q", m.Engines.Persona, want)
+	}
+	wantSections := map[string]string{
+		"steam_id":                    "connection",
+		"inbox_events_enabled":        "inbox",
+		"sale_roundup_enabled":        "inbox",
+		"wishlist_event_triggers":     "inbox",
+		"wishlist_discount_threshold": "inbox",
+		"inbox_max_events_per_day":    "inbox",
+		"triage_rules":                "inbox",
+		"friends_radar_enabled":       "",
+		"patch_notes_summary_enabled": "",
+		"memory_export_enabled":       "",
+		"discovery_tools_enabled":     "",
+		"country_code":                "advanced",
+		"memory_export_dimensions":    "advanced",
+		"memory_max_items":            "advanced",
+		"discovery_max_results":       "advanced",
+	}
+	properties := m.Configuration.Properties
+	if len(properties) != len(wantSections) {
+		t.Errorf("configuration has %d properties, want %d", len(properties), len(wantSections))
+	}
+	generalCount := 0
+	for name, want := range wantSections {
+		property, ok := properties[name]
+		if !ok {
+			t.Errorf("missing configuration property %q", name)
+			continue
+		}
+		if property.Section == nil {
+			generalCount++
+		}
+		if want == "" {
+			if property.Section != nil {
+				t.Errorf("%s section = %s, want omitted for general settings", name, property.Section)
+			}
+			continue
+		}
+		var section string
+		if err := json.Unmarshal(property.Section, &section); err != nil || section != want {
+			t.Errorf("%s section = %q, want %q", name, section, want)
+		}
+	}
+	if generalCount > 6 {
+		t.Errorf("%d general settings exceed the six-field limit", generalCount)
+	}
+	if len(m.Secrets) != 1 || m.Secrets[0].Name != keyName {
+		t.Fatalf("secrets = %+v, want only %s", m.Secrets, keyName)
+	}
+	if required := m.Secrets[0].Required; required != nil {
+		t.Errorf("%s required = %s, want omitted to keep the key visible in Account & connection", keyName, required)
 	}
 }
 

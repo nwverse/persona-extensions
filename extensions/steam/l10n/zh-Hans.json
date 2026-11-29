@@ -326,7 +326,7 @@
   "secrets": {
     "steam_api_key": {
       "title": "个人 Steam Web API 密钥（可选）",
-      "description": "在 steamcommunity.com/dev/apikey 获取个人密钥。扩展仅用它读取账号数据。只查看公开愿望单时可填写 SteamID64，将密钥留空。"
+      "description": "在 steamcommunity.com/dev/apikey 获取个人密钥。填写后可只读访问游戏库、游玩时间和成就。只查看公开愿望单时，填写 SteamID64 或数字主页链接即可，密钥可留空。"
     }
   },
   "ui": {

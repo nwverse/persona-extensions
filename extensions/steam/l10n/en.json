@@ -326,7 +326,7 @@
   "secrets": {
     "steam_api_key": {
       "title": "Personal Steam Web API key (optional)",
-      "description": "Get your personal key at steamcommunity.com/dev/apikey. The extension uses it to read account data. Leave it blank to use a SteamID64 with a public wishlist."
+      "description": "Get your personal key at steamcommunity.com/dev/apikey. Add it for read-only access to your library, playtime, and achievements. Leave it blank for public wishlist access with a SteamID64 or numeric profile URL."
     }
   },
   "ui": {"steam": "Steam", "steam-summary": "Steam overview"},
