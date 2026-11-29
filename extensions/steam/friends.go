@@ -30,15 +30,12 @@ const (
 
 	problemFriendsDisabled  problem = "friends_radar_disabled"
 	problemFriendList       problem = "friends_list_unavailable"
-	problemFriendListQR     problem = "qr_friends_list_unavailable"
 	problemFriendState      problem = "friends_presence_unavailable"
-	problemFriendStateQR    problem = "qr_friends_presence_unavailable"
 	problemFriendListCap    problem = "friends_list_truncated"
 	problemFriendUnverified problem = "friend_not_verified"
 	problemFriendName       problem = "friend_name_not_found"
 	problemFriendNameDup    problem = "friend_name_ambiguous"
 	problemFriendLibrary    problem = "friend_game_details_unavailable"
-	problemFriendLibraryQR  problem = "qr_game_details_unavailable"
 	problemFriendLibraryCap problem = "shared_library_truncated"
 	problemCoopStore        problem = "store_categories_unavailable"
 )
@@ -88,11 +85,7 @@ func (d *steamData) readFriendRoster(ctx context.Context) (string, reading[frien
 		id = *r.Data
 	}
 	return id, d.friendList.read(ctx, id, friendTTL, false, func(ctx context.Context) (*friendRoster, problem) {
-		client, issue := d.readClient(ctx)
-		if issue != "" {
-			return nil, issue
-		}
-		return client.friendsList(ctx, id)
+		return d.client.friendsList(ctx, id)
 	})
 }
 
@@ -105,20 +98,16 @@ func (c steamClient) friendsList(ctx context.Context, id string) (*friendRoster,
 			} `json:"friends"`
 		} `json:"friendslist"`
 	}
-	unavailable := problemFriendList
-	if c.access != "" {
-		unavailable = problemFriendListQR
-	}
 	params := url.Values{"steamid": {id}, "relationship": {"friend"}}
 	switch issue := c.get(ctx, apiBase+friendListPath, params, true, &reply); issue {
 	case "":
 	case problemBadCall, problemDenied, problemMissing:
-		return nil, unavailable
+		return nil, problemFriendList
 	default:
 		return nil, issue
 	}
 	if reply.List == nil || reply.List.Friends == nil {
-		return nil, unavailable
+		return nil, problemFriendList
 	}
 	roster := &friendRoster{ids: make([]string, 0, min(len(reply.List.Friends), maxFriends))}
 	seen := make(map[string]bool, cap(roster.ids))
@@ -145,24 +134,16 @@ func (d *steamData) readFriendPresence(ctx context.Context, id string, roster *f
 			empty := []player{}
 			return &empty, ""
 		}
-		client, issue := d.readClient(ctx)
-		if issue != "" {
-			return nil, issue
-		}
-		return client.friendsPresence(ctx, roster.ids)
+		return d.client.friendsPresence(ctx, roster.ids)
 	})
 }
 
 func (c steamClient) friendsPresence(ctx context.Context, ids []string) (*[]player, problem) {
 	players := make([]player, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
-	fetch := c.friendSummaries
-	if c.access != "" {
-		fetch = c.friendLinks
-	}
 	var issue problem
 	available := len(ids) == 0
-	for _, batch := range runBatches(ctx, ids, friendBatchSize, batchTimeout, fetch) {
+	for _, batch := range runBatches(ctx, ids, friendBatchSize, batchTimeout, c.friendSummaries) {
 		if issue == "" {
 			issue = batch.issue
 		}
@@ -233,63 +214,6 @@ func (c steamClient) friendSummaries(ctx context.Context, ids []string) ([]playe
 		}
 		if p.Public {
 			c.setPresence(&p, item.State, item.GameID, item.Game)
-		}
-		players = append(players, p)
-	}
-	return players, ""
-}
-
-func (c steamClient) friendLinks(ctx context.Context, ids []string) ([]player, problem) {
-	var reply struct {
-		Response *struct {
-			Accounts []struct {
-				Public *struct {
-					SteamID      json.Number `json:"steamid"`
-					Name         string      `json:"persona_name"`
-					Visibility   int         `json:"visibility_state"`
-					AvatarDigest string      `json:"sha_digest_avatar"`
-				} `json:"public_data"`
-				Private *struct {
-					State       *int        `json:"persona_state"`
-					GameID      json.Number `json:"game_id"`
-					Game        string      `json:"game_extra_info"`
-					GamePrivate bool        `json:"game_is_private"`
-				} `json:"private_data"`
-			} `json:"accounts"`
-		} `json:"response"`
-	}
-	params := make(url.Values, len(ids))
-	for i, id := range ids {
-		params.Set(fmt.Sprintf("steamids[%d]", i), id)
-	}
-	switch issue := c.get(ctx, apiBase+playerLinkPath, params, true, &reply); issue {
-	case "":
-	case problemBadCall, problemDenied, problemMissing:
-		return nil, problemFriendStateQR
-	default:
-		return nil, issue
-	}
-	if reply.Response == nil {
-		return nil, problemResponse
-	}
-	players := make([]player, 0, len(ids))
-	for _, item := range reply.Response.Accounts {
-		if item.Public == nil || !slices.Contains(ids, item.Public.SteamID.String()) {
-			continue
-		}
-		p := player{
-			SteamID:    item.Public.SteamID.String(),
-			Name:       c.text(item.Public.Name),
-			Public:     item.Public.Visibility == 3,
-			State:      "unknown",
-			AvatarHash: parseAvatarDigest(item.Public.AvatarDigest),
-		}
-		if details := item.Private; details != nil {
-			if details.GamePrivate {
-				c.setPresence(&p, details.State, "", "")
-			} else {
-				c.setPresence(&p, details.State, details.GameID.String(), details.Game)
-			}
 		}
 		players = append(players, p)
 	}
@@ -541,12 +465,7 @@ func (d *steamData) coopOverlap(ctx context.Context, out map[string]any, t *text
 	if verified == 0 {
 		return
 	}
-	client, issue := d.readClient(ctx)
-	if issue != "" {
-		describeReading(out, "coop_overlap", reading[gameList]{Issue: issue}, t)
-		return
-	}
-	own, peers := client.overlapLibraries(ctx, account, friends)
+	own, peers := d.client.overlapLibraries(ctx, account, friends)
 	if own.Data == nil && own.Issue.temporary() {
 		own = d.library.interruptedRead(account, own.Issue)
 	}
@@ -560,7 +479,7 @@ func (d *steamData) coopOverlap(ctx context.Context, out map[string]any, t *text
 			visible = append(visible, read.Data)
 			truncated = truncated || read.Data.Truncated
 		}
-		if read.Issue == problemFriendLibrary || read.Issue == problemFriendLibraryQR {
+		if read.Issue == problemFriendLibrary {
 			friends[i].Visibility = libraryHidden
 		}
 		if read.Issue != "" && !reported[read.Issue] {
@@ -581,7 +500,7 @@ func (d *steamData) coopOverlap(ctx context.Context, out map[string]any, t *text
 	if args.Offset < len(shared) {
 		country = d.storeCountry(ctx, account)
 	}
-	page, next, categoryIssue := client.coopPage(ctx, shared, args, country, t.storeLanguage)
+	page, next, categoryIssue := d.client.coopPage(ctx, shared, args, country, t.storeLanguage)
 	if categoryIssue != "" {
 		out["partial"] = true
 		describeReading(out, "store_categories", reading[gameList]{Issue: problemCoopStore}, t)
@@ -607,13 +526,8 @@ func (c steamClient) overlapLibraries(ctx context.Context, account string, frien
 	reads := runBatches(ctx, queries, 1, batchTimeout, func(ctx context.Context, batch []libraryQuery) (*gameList, problem) {
 		q := batch[0]
 		list, issue := c.games(ctx, q.id, false)
-		if issue == problemGameDetails || issue == problemBadCall {
-			switch {
-			case c.access != "":
-				issue = problemFriendLibraryQR
-			case q.index >= 0:
-				issue = problemFriendLibrary
-			}
+		if q.index >= 0 && (issue == problemGameDetails || issue == problemBadCall) {
+			issue = problemFriendLibrary
 		}
 		return list, issue
 	})

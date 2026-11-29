@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -47,17 +46,13 @@ type cacheSlot[T any] struct {
 	staleLimit time.Duration
 	mergeStale func(current, previous *T) *T
 	isFresh    func(*T) bool
-	// QR slots belong to exactly one account and generation. The session lock
-	// guards their records against logout while the gate serializes fetches.
-	session *qrSession
-
 	retryScope string
 	retryAt    time.Time
 	failedRead reading[T]
 }
 
-func newSlot[T any](dir, name string, now func() time.Time, session *qrSession) *cacheSlot[T] {
-	s := &cacheSlot[T]{gate: make(chan struct{}, 1), now: now, session: session, staleLimit: maxStaleAge}
+func newSlot[T any](dir, name string, now func() time.Time) *cacheSlot[T] {
+	s := &cacheSlot[T]{gate: make(chan struct{}, 1), now: now, staleLimit: maxStaleAge}
 	if dir != "" {
 		s.path = filepath.Join(dir, name+".json")
 	}
@@ -82,15 +77,6 @@ func (s *cacheSlot[T]) read(ctx context.Context, scope string, ttl time.Duration
 	return s.update(scope, data, issue)
 }
 
-func (s *cacheSlot[T]) lockRecord() func() {
-	if s.session != nil {
-		s.session.auth.mu.Lock()
-		return s.session.auth.mu.Unlock
-	}
-	s.mu.Lock()
-	return s.mu.Unlock
-}
-
 func (s *cacheSlot[T]) loadRecordLocked() {
 	if !s.loaded {
 		s.record = readRecord[T](s.path)
@@ -99,11 +85,8 @@ func (s *cacheSlot[T]) loadRecordLocked() {
 }
 
 func (s *cacheSlot[T]) cached(scope string, ttl time.Duration, refresh bool) (reading[T], bool) {
-	unlock := s.lockRecord()
-	defer unlock()
-	if s.session != nil && !s.ownsScopeLocked(scope) {
-		return reading[T]{Issue: problemCanceled}, true
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.loadRecordLocked()
 	now := s.now()
 	age := now.Sub(s.record.At)
@@ -127,11 +110,8 @@ func (s *cacheSlot[T]) interruptedRead(scope string, issue problem) reading[T] {
 	if !issue.temporary() || s.staleLimit <= 0 {
 		return reading[T]{Issue: issue}
 	}
-	unlock := s.lockRecord()
-	defer unlock()
-	if s.session != nil && !s.ownsScopeLocked(scope) {
-		return reading[T]{Issue: problemCanceled}
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.loadRecordLocked()
 	return s.withStaleLocked(scope, reading[T]{Issue: issue})
 }
@@ -155,11 +135,8 @@ func (s *cacheSlot[T]) withStaleLocked(scope string, out reading[T]) reading[T] 
 }
 
 func (s *cacheSlot[T]) update(scope string, data *T, issue problem) reading[T] {
-	unlock := s.lockRecord()
-	defer unlock()
-	if s.session != nil && !s.ownsScopeLocked(scope) {
-		return reading[T]{Issue: problemCanceled}
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if issue == "" && data != nil {
 		s.record = cacheRecord[T]{Scope: scope, At: s.now(), Data: data}
 		s.retryAt, s.failedRead = time.Time{}, reading[T]{}
@@ -188,11 +165,6 @@ func (s *cacheSlot[T]) update(scope string, data *T, issue problem) reading[T] {
 	return out
 }
 
-func (s *cacheSlot[T]) clear() {
-	s.record, s.failedRead = cacheRecord[T]{}, reading[T]{}
-	s.retryScope, s.retryAt = "", time.Time{}
-}
-
 // peek reads an already observed value without modifying cache state or waiting
 // for a foreground fetch. It can also read a previous Web API key run's record.
 func (s *cacheSlot[T]) peek(scope string, maxAge time.Duration) *T {
@@ -202,11 +174,8 @@ func (s *cacheSlot[T]) peek(scope string, maxAge time.Duration) *T {
 	default:
 		return nil
 	}
-	unlock := s.lockRecord()
-	defer unlock()
-	if s.session != nil && !s.ownsScopeLocked(scope) {
-		return nil
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	record := s.record
 	if !s.loaded {
 		record = readRecord[T](s.path)
@@ -216,11 +185,6 @@ func (s *cacheSlot[T]) peek(scope string, maxAge time.Duration) *T {
 		return record.Data
 	}
 	return nil
-}
-
-func (s *cacheSlot[T]) ownsScopeLocked(scope string) bool {
-	id, _, _ := strings.Cut(scope, "/") // Wishlist scopes also include country and language.
-	return s.session.currentLocked() && s.session.reads.config.AuthMode == modeQR && s.session.tokens.secret.SteamID == id
 }
 
 func readRecord[T any](path string) cacheRecord[T] {

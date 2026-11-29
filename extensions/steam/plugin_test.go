@@ -63,21 +63,18 @@ func TestManifestAndTranslations(t *testing.T) {
 		card.ID != summaryID || card.Placement != wire.PlacementOverviewCard || card.Opens != page.ID {
 		t.Fatal("navigation and card declarations do not match")
 	}
-	if m.Auth == nil || m.Auth.Title == "" || len(m.Secrets) != 1 || m.Secrets[0].Name != keyName || m.Secrets[0].Required {
-		t.Fatal("the Hub must offer sign-in with an optional API key")
+	if m.Auth != nil || len(m.Secrets) != 1 || m.Secrets[0].Name != keyName || m.Secrets[0].Required {
+		t.Fatal("Steam must declare only the optional Web API key")
 	}
 	var cfg struct {
 		Required   []string                   `json:"required"`
 		Properties map[string]json.RawMessage `json:"properties"`
 	}
-	var mode struct {
-		Type    string          `json:"type"`
-		Enum    []string        `json:"enum"`
-		Default json.RawMessage `json:"default"`
+	if json.Unmarshal(m.Configuration, &cfg) != nil || len(cfg.Required) != 0 {
+		t.Fatal("configuration must allow startup without account settings")
 	}
-	if json.Unmarshal(m.Configuration, &cfg) != nil || json.Unmarshal(cfg.Properties["auth_mode"], &mode) != nil ||
-		len(cfg.Required) != 0 || mode.Type != "string" || !slices.Equal(mode.Enum, []string{modeQR, modeWebAPIKey}) || mode.Default != nil {
-		t.Fatal("mode selection must preserve the runtime default and let both modes start")
+	if _, exists := cfg.Properties["auth_mode"]; exists {
+		t.Fatal("configuration still declares a login mode")
 	}
 	var country struct {
 		Type    string          `json:"type"`
@@ -125,7 +122,10 @@ func TestManifestAndTranslations(t *testing.T) {
 			translation.UI[card.ID] == "" || translation.Groups[page.Group.ID] == "" {
 			t.Errorf("incomplete %s manifest translations", lang)
 		}
-		for _, key := range []string{"auth_mode", "steam_id", "country_code", "friends_radar_enabled", "discovery_tools_enabled", "discovery_max_results", pluginkit.TriageRulesSetting,
+		if _, exists := translation.Configuration["auth_mode"]; exists {
+			t.Errorf("%s translations still include a login mode", lang)
+		}
+		for _, key := range []string{"steam_id", "country_code", "friends_radar_enabled", "discovery_tools_enabled", "discovery_max_results", pluginkit.TriageRulesSetting,
 			"inbox_events_enabled", "inbox_max_events_per_day", "sale_roundup_enabled", "wishlist_event_triggers", "wishlist_discount_threshold"} {
 			if f := translation.Configuration[key]; f.Title == "" || f.Description == "" {
 				t.Errorf("missing %s translation for %s", lang, key)
@@ -170,6 +170,24 @@ func TestSetupAndProtocolConformance(t *testing.T) {
 	exttest.Check(t, manifest, exttest.Serve(t, program(f.http, time.Now)), json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, fixtureID)))
 	if f.hit(playerPath) != 0 {
 		t.Fatal("missing credentials still triggered a request")
+	}
+}
+
+func TestLegacyAuthModeIsIgnored(t *testing.T) {
+	for _, mode := range []string{"qr", "web_api_key"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeSteam(t, time.Second)
+			t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
+			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+				p.Config = json.RawMessage(fmt.Sprintf(`{"auth_mode":%q,"steam_id":%q}`, mode, fixtureID))
+				p.Secrets = map[string]string{keyName: f.key}
+			})
+			contains(t, toolAnswer(t, h, "steam_profile", "{}"), `"available":true`, `"owned_game_count":3`)
+			var issue *ext.Error
+			if err := h.Call("auth.status", ext.Empty{}, nil); !errors.As(err, &issue) || issue.Code != wire.ErrorCodeUnknownMethod {
+				t.Fatalf("retired sign-in handler returned %v", err)
+			}
+		})
 	}
 }
 
@@ -305,6 +323,15 @@ func contains(t *testing.T, haystack string, wants ...string) {
 	for _, want := range wants {
 		if !strings.Contains(haystack, want) {
 			t.Errorf("missing %q in the response", want)
+		}
+	}
+}
+
+func assertHidden(t *testing.T, output string, privateValues ...string) {
+	t.Helper()
+	for _, value := range privateValues {
+		if value != "" && strings.Contains(output, value) {
+			t.Fatal("the response included a value that should have been withheld")
 		}
 	}
 }
@@ -587,7 +614,7 @@ func TestInvalidSteamConfiguration(t *testing.T) {
 		{fixtureID, "US", "US", ""},
 		{fixtureID, "CN", "CN", ""},
 	} {
-		c, issue := (config{AuthMode: modeWebAPIKey, SteamID: test.id, CountryCode: test.country}).normalized("synthetic-key")
+		c, issue := (config{SteamID: test.id, CountryCode: test.country}).normalized("synthetic-key")
 		if issue != test.issue || (issue == "" && c.CountryCode != test.want) {
 			t.Errorf("country %q: got %q, %q; want %q, %q", test.country, c.CountryCode, issue, test.want, test.issue)
 		}

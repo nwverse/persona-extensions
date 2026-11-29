@@ -194,42 +194,10 @@ func TestDiscoverySearchSortLimitAndUnknownMembership(t *testing.T) {
 	}
 }
 
-func TestDiscoverySearchQRAccountAndSignOut(t *testing.T) {
-	now, _ := syntheticClock()
-	access := fixtureJWT(t, fixtureID, now().Add(time.Hour), "discovery-access")
-	f := newFakeSteamMode(t, time.Second, access)
-	f.handle(storeSearchPath, func(w http.ResponseWriter, _ *http.Request) {
-		writeSyntheticSearch(w, syntheticSearchRow(firstApp, "Fixture app", "", "0", "Free", 0), 1)
-	})
-	a := &app{}
-	h := exttest.Start(t, manifest, exttest.Serve(t, a.program(f.http, now)))
-	if !a.qr.waitLoaded(t.Context()) {
-		t.Fatal("synthetic QR state did not initialize")
-	}
-	a.qr.mu.Lock()
-	a.qr.installLocked(steamTokens{secret: fixtureSecret(t, fixtureID, now()), refreshExpiry: now().Add(time.Hour),
-		access: access, accessExpiry: now().Add(time.Hour)})
-	a.qr.mu.Unlock()
-
-	const args = `{"query":"fixture","max_price":0}`
-	raw := toolAnswer(t, h, storeSearchTool, args)
-	contains(t, raw, `"owned":true`, `"in_wishlist":true`, `"final":0`)
-	assertHidden(t, raw, access, fixtureID)
-	var state wire.AuthStatus
-	if err := h.Call("auth.logout", ext.Empty{}, &state); err != nil || state.State != wire.AuthStateSignedOut {
-		t.Fatalf("failed to sign out of the synthetic account: %+v, %v", state, err)
-	}
-	raw = toolAnswer(t, h, storeSearchTool, args)
-	contains(t, raw, `"available":true`, `"owned":null`, `"in_wishlist":null`, `"code":"steam_sign_in_required"`)
-	if f.hit(storeSearchPath) != 1 || f.hit(wishlistPath) != 1 || f.hit(ownedPath) != 1 {
-		t.Fatal("sign-out failed to clear private memberships independently of the public search cache")
-	}
-}
-
 func TestDiscoverySearchDegradesWithinBudget(t *testing.T) {
 	f := newFakeSteam(t, 300*time.Millisecond)
 	now, advance := syntheticClock()
-	h := startDiscoveryHost(t, f, `{"auth_mode":"web_api_key"}`, "en", now)
+	h := startDiscoveryHost(t, f, `{}`, "en", now)
 	f.handle(storeSearchPath, func(w http.ResponseWriter, _ *http.Request) {
 		writeSyntheticSearch(w, syntheticSearchRow(firstApp, "Fixture result", "", "0", "Free", 0), 1)
 	})
@@ -403,7 +371,7 @@ func TestDiscoverySkillFollowsBothSwitches(t *testing.T) {
 		{true, false, false},
 	} {
 		exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
-			p.Config = json.RawMessage(fmt.Sprintf(`{"auth_mode":"web_api_key","discovery_tools_enabled":%t}`, step.configEnabled))
+			p.Config = json.RawMessage(fmt.Sprintf(`{"discovery_tools_enabled":%t}`, step.configEnabled))
 			if !step.contributionEnabled {
 				delete(p.Active, "skills")
 			}

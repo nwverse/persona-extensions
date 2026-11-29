@@ -173,7 +173,7 @@ func (c *discoveryCache[T]) slot(key string, now func() time.Time) *cacheSlot[T]
 		delete(c.slots, c.order[0])
 		c.order = c.order[1:]
 	}
-	s := newSlot[T]("", "", now, nil)
+	s := newSlot[T]("", "", now)
 	c.slots[key] = s
 	c.order = append(c.order, key)
 	return s
@@ -182,7 +182,7 @@ func (c *discoveryCache[T]) slot(key string, now func() time.Time) *cacheSlot[T]
 func (d *steamDiscovery) get(ctx context.Context, budget time.Duration, maxBytes int64, target string, params url.Values, out any) problem {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	return d.client.readBoundedJSON(ctx, target, params, nil, false, maxBytes, out)
+	return d.client.readBoundedJSON(ctx, target, params, false, maxBytes, out)
 }
 
 type discoveryOptions struct {
@@ -242,7 +242,7 @@ func (a *app) callDiscoveryTool(ctx context.Context, name string, raw json.RawMe
 		if country := a.config.CountryCode; country != "" && !validCountryCode(country) {
 			return wire.ConnectorCallResult{}, invalid(t.message(problemCountry, false))
 		}
-		account = a.storeAccount()
+		account = a.steamData
 	}
 	limit := a.config.DiscoveryResultLimit()
 	out := map[string]any{"available": false}
@@ -261,12 +261,6 @@ func (a *app) callDiscoveryTool(ctx context.Context, name string, raw json.RawMe
 	}
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
-	}
-	if account != nil && a.config.CountryCode == "" {
-		if issue := account.sessionIssue(); issue != "" {
-			out = map[string]any{"available": false}
-			describeReading(out, "account", reading[player]{Issue: issue}, t)
-		}
 	}
 	return encodeSteamTool(out, nil)
 }
@@ -324,7 +318,7 @@ func (d *steamDiscovery) catalog(ctx context.Context, language string) reading[[
 		tags := make([]discoveryTag, 0, len(reply))
 		seen := make(map[uint32]struct{}, len(reply))
 		for _, tag := range reply {
-			tag.Name = cleanText(redactCredentials(tag.Name), tagNameRunes)
+			tag.Name = cleanText(tag.Name, tagNameRunes)
 			if _, ok := seen[tag.ID]; tag.ID == 0 || tag.Name == "" || ok {
 				continue
 			}
@@ -640,7 +634,7 @@ func parseSearchRow(row *html.Node, id uint32, deckFilter bool) discoveryCandida
 		}
 		switch {
 		case hasStoreClass(node, "title"):
-			game.Name = cleanText(redactCredentials(storeNodeText(node)), nameRunes)
+			game.Name = cleanText(storeNodeText(node), nameRunes)
 		case hasStoreClass(node, "platform_img"):
 			for _, platform := range []struct{ class, name string }{{"win", "windows"}, {"mac", "macos"}, {"linux", "linux"}} {
 				if hasStoreClass(node, platform.class) && !slices.Contains(game.Platforms, platform.name) {
@@ -656,7 +650,7 @@ func parseSearchRow(row *html.Node, id uint32, deckFilter bool) discoveryCandida
 				price.DiscountPercent = percent
 			}
 		case hasStoreClass(node, "discount_final_price"):
-			price.FinalFormatted = cleanText(redactCredentials(storeNodeText(node)), 40)
+			price.FinalFormatted = cleanText(storeNodeText(node), 40)
 		}
 	}
 	// Steam also sends a zero cents attribute for rows without a price quote.
@@ -699,11 +693,8 @@ func storeNodeText(node *html.Node) string {
 
 func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCandidate, excludeOwned bool, t *text, out map[string]any) []discoveryCandidate {
 	ctx, cancel := context.WithTimeout(ctx, accountLookupTimeout)
-	defer d.cancelOnSessionEnd(cancel)()
-	var p reading[player]
-	if d.session == nil {
-		p = d.account(ctx, profileTTL, false)
-	}
+	defer cancel()
+	p := d.account(ctx, profileTTL, false)
 	if p.Stale {
 		describeReading(out, "account", reading[player]{Issue: p.Issue}, t)
 		return games
@@ -719,10 +710,6 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 	reads.Go(func() { library = d.ownedGames(ctx, p, false) })
 	reads.Go(func() { wishes = d.discoveryWishIDs(ctx, id) })
 	reads.Wait()
-	if issue := d.sessionIssue(); issue != "" {
-		describeReading(out, "account", reading[player]{Issue: issue}, t)
-		return games
-	}
 	describeReading(out, "library", reading[gameList]{Issue: library.Issue}, t)
 	describeReading(out, "wishlist", reading[map[uint32]struct{}]{Issue: wishes.Issue}, t)
 	var owned map[uint32]struct{}
@@ -757,11 +744,7 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 
 func (d *steamData) discoveryWishIDs(ctx context.Context, id string) reading[map[uint32]struct{}] {
 	return d.wishIDs.read(ctx, id, wishlistTTL, false, func(ctx context.Context) (*map[uint32]struct{}, problem) {
-		client, issue := d.readClient(ctx)
-		if issue != "" {
-			return nil, issue
-		}
-		items, issue := client.wishlistItems(ctx, id)
+		items, issue := d.client.wishlistItems(ctx, id)
 		if issue != "" {
 			return nil, issue
 		}
@@ -976,7 +959,7 @@ func (d *steamDiscovery) categoryLabels(ctx context.Context, language string) re
 		}
 		names := make(map[uint32]string, len(reply.Response.Categories))
 		for _, category := range reply.Response.Categories {
-			if name := cleanText(redactCredentials(category.Name), tagNameRunes); category.ID != 0 && name != "" && !strings.HasPrefix(name, "#") {
+			if name := cleanText(category.Name, tagNameRunes); category.ID != 0 && name != "" && !strings.HasPrefix(name, "#") {
 				names[category.ID] = name
 			}
 		}
@@ -1004,7 +987,7 @@ func (d *steamDiscovery) storeMetadata(item storeBrowseItem, country string, lab
 			if label == "" && meta.ReleaseDate.ComingSoon {
 				label = release.ComingSoonDisplay
 			}
-			meta.ReleaseDate.Date = cleanText(redactCredentials(label), 40)
+			meta.ReleaseDate.Date = cleanText(label, 40)
 		}
 		if meta.ReleaseDate.Date == "" && date != 0 {
 			meta.ReleaseDate.Date = time.Unix(int64(date), 0).UTC().Format(time.DateOnly)
@@ -1080,14 +1063,14 @@ func (d *steamDiscovery) legacyGameMetadata(ctx context.Context, id uint32, coun
 		return nil, problemResponse
 	}
 	game := &discoveryMetadata{
-		Name: d.client.text(data.Name), Type: cleanText(redactCredentials(data.Type), 20), IsFree: data.IsFree,
+		Name: d.client.text(data.Name), Type: cleanText(data.Type, 20), IsFree: data.IsFree,
 		ShortDescription: shortStoreDescription(data.ShortDescription), ReleaseDate: data.ReleaseDate,
 	}
 	if game.ReleaseDate != nil {
-		game.ReleaseDate.Date = cleanText(redactCredentials(game.ReleaseDate.Date), 40)
+		game.ReleaseDate.Date = cleanText(game.ReleaseDate.Date, 40)
 	}
 	for _, genre := range data.Genres[:min(8, len(data.Genres))] {
-		if name := cleanText(redactCredentials(genre.Name), tagNameRunes); name != "" {
+		if name := cleanText(genre.Name, tagNameRunes); name != "" {
 			game.Genres = append(game.Genres, name)
 		}
 	}
@@ -1095,7 +1078,7 @@ func (d *steamDiscovery) legacyGameMetadata(ctx context.Context, id uint32, coun
 		return game, ""
 	}
 	for _, category := range data.Categories[:min(24, len(data.Categories))] {
-		if category.Name = cleanText(redactCredentials(category.Name), tagNameRunes); category.ID != 0 && category.Name != "" {
+		if category.Name = cleanText(category.Name, tagNameRunes); category.ID != 0 && category.Name != "" {
 			game.Categories = append(game.Categories, category)
 		}
 	}
@@ -1160,7 +1143,7 @@ func shortStoreDescription(raw string) string {
 			text.WriteByte(' ')
 		}
 	}
-	return cleanText(redactCredentials(strings.Join(strings.Fields(text.String()), " ")), 500)
+	return cleanText(strings.Join(strings.Fields(text.String()), " "), 500)
 }
 
 func storeFeatures(categories []discoveryCategory, controller string) *discoveryFeatures {
@@ -1229,7 +1212,7 @@ func (s steamReviewSummary) stats() *discoveryReviews {
 	if s.Total == nil || s.Positive == nil && *s.Total > 0 || s.Positive != nil && *s.Positive > *s.Total {
 		return nil
 	}
-	out := &discoveryReviews{Count: *s.Total, Summary: cleanText(redactCredentials(s.Label), 80)}
+	out := &discoveryReviews{Count: *s.Total, Summary: cleanText(s.Label, 80)}
 	if out.Count > 0 {
 		percent := math.Round(1000*float64(*s.Positive)/float64(out.Count)) / 10
 		out.PositivePercent = &percent

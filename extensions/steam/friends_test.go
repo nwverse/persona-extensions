@@ -105,7 +105,7 @@ func startFriendsHost(t *testing.T, client *http.Client, key, locale, configJSON
 	})
 }
 
-func newFriendsClient(t *testing.T, key, access string, handler http.HandlerFunc) *http.Client {
+func newFriendsClient(t *testing.T, key string, handler http.HandlerFunc) *http.Client {
 	t.Helper()
 	server := httptest.NewTLSServer(handler)
 	t.Cleanup(server.Close)
@@ -118,16 +118,13 @@ func newFriendsClient(t *testing.T, key, access string, handler http.HandlerFunc
 			t.Error("friends read used an unexpected method or host")
 			return nil, fmt.Errorf("unexpected Steam route")
 		}
-		wantKey, wantAccess := key, access
-		if req.URL.Path == storeBrowsePath || (req.URL.Path == wishlistPath && access == "") {
-			wantKey, wantAccess = "", ""
-		} else if access != "" {
+		wantKey := key
+		if req.URL.Path == storeBrowsePath || req.URL.Path == wishlistPath {
 			wantKey = ""
 		}
-		q := req.URL.Query()
-		if q.Get("access_token") != wantAccess || req.Header.Get("X-WebAPI-Key") != wantKey ||
-			q.Has("key") || q.Has("refresh_token") || req.Header.Get("Authorization") != "" ||
-			(wantAccess == "" && q.Has("access_token")) || (key != "" && strings.Contains(req.URL.String(), key)) {
+		if req.Header.Get("X-WebAPI-Key") != wantKey || req.URL.Query().Has("key") ||
+			req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" ||
+			(key != "" && strings.Contains(req.URL.String(), key)) {
 			t.Error("friends read used an unexpected credential")
 			return nil, fmt.Errorf("unexpected Steam credential placement")
 		}
@@ -164,7 +161,7 @@ func TestFriendsRadarPresence(t *testing.T) {
 	}
 	var listHits, presenceHits atomic.Int32
 	var failList atomic.Bool
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case vanityPath:
 			if r.URL.Query().Get("vanityurl") != fixtureVanity {
@@ -297,7 +294,7 @@ func TestFriendsRadarPresence(t *testing.T) {
 
 func TestFriendsRadarPrivateList(t *testing.T) {
 	key := rand.Text()
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != friendListPath {
 			t.Error("a private list triggered another upstream read")
 		}
@@ -312,21 +309,6 @@ func TestFriendsRadarPrivateList(t *testing.T) {
 	assertHidden(t, got, key, syntheticFriendID(0))
 }
 
-func newFriendsQRApp(t *testing.T, client *http.Client, key, access string, saved steamSecret, now time.Time, locale string) (*app, *qrSession) {
-	t.Helper()
-	h, root, hub := testSecretHub(t)
-	answerSaved(t, h, saved)
-	cfg := config{AuthMode: modeQR, CountryCode: "US", FriendsRadarEnabled: true}
-	q := newQRAuth(root, hub, client, func() time.Time { return now }, cfg, locale, nil)
-	if !q.waitLoaded(t.Context()) {
-		t.Fatal("could not initialize the synthetic QR session")
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.installLocked(steamTokens{secret: saved, refreshExpiry: now.Add(time.Hour), access: access, accessExpiry: now.Add(time.Hour)})
-	return &app{steamData: newSteamData(cfg, key, "", client, q.now), qr: q, locale: locale}, q.session
-}
-
 func callFriendsFixture(t *testing.T, a *app, name, args string) string {
 	t.Helper()
 	result, err := a.callTool(t.Context(), name, json.RawMessage(args))
@@ -334,86 +316,6 @@ func callFriendsFixture(t *testing.T, a *app, name, args string) string {
 		t.Fatalf("%s did not yield a structured result: %v", name, err)
 	}
 	return result.Text
-}
-
-func TestFriendsRadarQRPresenceAndLogout(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
-	access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "friends-access")
-	saved := fixtureSecret(t, fixtureID, now)
-	key := rand.Text()
-	ids := []string{syntheticFriendID(1), syntheticFriendID(0)}
-	var hits atomic.Int32
-	client := newFriendsClient(t, key, access, func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		switch r.URL.Path {
-		case friendListPath:
-			sendFriendList(t, w, r, ids)
-		case playerLinkPath:
-			q := r.URL.Query()
-			if q.Get("steamids[0]") != ids[0] || q.Get("steamids[1]") != ids[1] {
-				t.Error("QR friend presence did not send one indexed batch")
-			}
-			_, _ = fmt.Fprintf(w, `{"response":{"accounts":[
-				{"public_data":{"steamid":%s,"persona_name":%q},"private_data":{"persona_state":2,"game_id":%d,"game_extra_info":%q}},
-				{"public_data":{"steamid":%q,"persona_name":"Private Game Fixture"},"private_data":{"persona_state":1,"game_id":%d,"game_is_private":true,"game_extra_info":"Hidden Game Fixture"}}
-			]}}`, ids[0], "QR Playing "+access, firstApp, "Fixture Space "+saved.RefreshToken, ids[1], secondApp)
-		default:
-			t.Error("QR presence attempted an unexpected read")
-			http.NotFound(w, r)
-		}
-	})
-	a, session := newFriendsQRApp(t, client, key, access, saved, now, "en")
-	got := callFriendsFixture(t, a, friendsRadarTool, `{}`)
-	contains(t, got, `"in_game_count":1`, "QR Playing [redacted]", "Fixture Space [redacted]", "Private Game Fixture")
-	assertHidden(t, got, access, saved.RefreshToken, "Hidden Game Fixture", appIDText(secondApp))
-	if hits.Load() != 2 {
-		t.Fatal("QR presence should use just the friend list and an indexed presence batch")
-	}
-	if st, err := a.Logout(t.Context()); err != nil || st.State != wire.AuthStateSignedOut {
-		t.Fatal("synthetic QR logout failed")
-	}
-	if session.reads.friendList.record.Data != nil || session.reads.friendState.record.Data != nil {
-		t.Fatal("QR log-out retained friend data")
-	}
-	signedOut := callFriendsFixture(t, a, friendsRadarTool, `{}`)
-	contains(t, signedOut, `"available":false`, `"steam_sign_in_required"`)
-	assertHidden(t, signedOut, "QR Playing", ids[0], access)
-	if hits.Load() != 2 {
-		t.Fatal("signed-out friends radar made a Steam request")
-	}
-}
-
-func TestFriendsRadarQRPermission(t *testing.T) {
-	for _, path := range []string{friendListPath, playerLinkPath} {
-		for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
-			t.Run(fmt.Sprintf("%s%d", path, status), func(t *testing.T) {
-				now := time.Now().Truncate(time.Second)
-				access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "friends-denied")
-				saved := fixtureSecret(t, fixtureID, now)
-				key, friend := rand.Text(), syntheticFriendID(0)
-				client := newFriendsClient(t, key, access, func(w http.ResponseWriter, r *http.Request) {
-					switch {
-					case r.URL.Path == path:
-						http.Error(w, r.URL.String()+key+friend, status)
-					case r.URL.Path == friendListPath && path == playerLinkPath:
-						sendFriendList(t, w, r, []string{friend})
-					default:
-						t.Error("QR friends path fell back to an unexpected endpoint")
-						http.NotFound(w, r)
-					}
-				})
-				a, _ := newFriendsQRApp(t, client, key, access, saved, now, "zh-Hans")
-				got := callFriendsFixture(t, a, friendsRadarTool, `{}`)
-				if path == friendListPath {
-					contains(t, got, `"qr_friends_list_unavailable"`, "好友列表隐私设置")
-				} else {
-					contains(t, got, `"qr_friends_presence_unavailable"`, "未授权此次手机扫码会话读取好友状态")
-				}
-				contains(t, got, `"available":false`, "Web API 密钥模式")
-				assertHidden(t, got, key, access, saved.RefreshToken, friend)
-			})
-		}
-	}
 }
 
 func sendFriendGames(w http.ResponseWriter, games []game) {
@@ -458,7 +360,7 @@ func TestCoopOverlapMultiFriend(t *testing.T) {
 	anna, boris, private, stranger := syntheticFriendID(0), syntheticFriendID(1), syntheticFriendID(2), syntheticFriendID(3)
 	const ownOnly, subsetOnly = thirdApp + 1, thirdApp + 2
 	var listHits, libraryHits, storeHits atomic.Int32
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case friendListPath:
 			listHits.Add(1)
@@ -521,7 +423,7 @@ func TestCoopOverlapFriendSelection(t *testing.T) {
 	key := rand.Text()
 	match, sameA, sameB := syntheticFriendID(0), syntheticFriendID(1), syntheticFriendID(2)
 	var hits, libraryHits atomic.Int32
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		switch r.URL.Path {
 		case friendListPath:
@@ -565,55 +467,6 @@ func TestCoopOverlapFriendSelection(t *testing.T) {
 	}
 }
 
-func TestCoopOverlapQRPartial(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
-	access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "overlap-access")
-	saved := fixtureSecret(t, fixtureID, now)
-	key, visible, hidden := rand.Text(), syntheticFriendID(0), syntheticFriendID(1)
-	var reads atomic.Int32
-	client := newFriendsClient(t, key, access, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case friendListPath:
-			sendFriendList(t, w, r, []string{visible, hidden})
-		case playerLinkPath:
-			http.Error(w, r.URL.String(), http.StatusForbidden)
-		case ownedPath:
-			reads.Add(1)
-			switch r.URL.Query().Get("steamid") {
-			case fixtureID, visible:
-				sendFriendGames(w, []game{{AppID: firstApp, Name: "QR shared fixture", PlaytimeForever: 12}})
-			case hidden:
-				http.Error(w, r.URL.String()+key+saved.RefreshToken, http.StatusBadRequest)
-			default:
-				t.Error("QR overlap requested an unexpected SteamID")
-				http.NotFound(w, r)
-			}
-		case storeBrowsePath:
-			if ids := readCategoryBatch(t, r, "US", "schinese"); !slices.Equal(ids, []uint32{firstApp}) {
-				t.Error("unexpected QR Store category request")
-			}
-			http.Error(w, "Store fixture unavailable", http.StatusServiceUnavailable)
-		default:
-			t.Error("QR overlap attempted an unexpected endpoint")
-			http.NotFound(w, r)
-		}
-	})
-	a, _ := newFriendsQRApp(t, client, key, access, saved, now, "zh-Hans")
-	byName := callFriendsFixture(t, a, coopOverlapTool, `{"friend_query":"QR Friend Fixture"}`)
-	contains(t, byName, `"available":false`, `"qr_friends_presence_unavailable"`)
-	assertHidden(t, byName, access, saved.RefreshToken, "QR Friend Fixture")
-	if reads.Load() != 0 {
-		t.Fatal("unavailable QR nickname lookup made a library request")
-	}
-	got := callFriendsFixture(t, a, coopOverlapTool, fmt.Sprintf(`{"friend_steam_ids":[%q,%q]}`, visible, hidden))
-	contains(t, got, `"available":true`, `"partial":true`, `"included_friend_count":1`, `"private_or_unavailable"`,
-		`"qr_game_details_unavailable"`, "手机扫码会话", `"store_categories_unavailable"`, `"coop_support":"unknown"`, `"total_playtime":24`, "QR shared fixture")
-	assertHidden(t, got, access, saved.RefreshToken, key, "Store fixture unavailable")
-	if reads.Load() != 3 {
-		t.Fatal("verified QR IDs should read separate account libraries without requiring friend presence")
-	}
-}
-
 func TestCoopOverlapStoreScanLimit(t *testing.T) {
 	key, friend := rand.Text(), syntheticFriendID(0)
 	var storeHits, profileHits atomic.Int32
@@ -622,7 +475,7 @@ func TestCoopOverlapStoreScanLimit(t *testing.T) {
 	for i := range games {
 		games[i] = game{AppID: lastApp - uint32(len(games)-1-i)}
 	}
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case friendListPath:
 			sendFriendList(t, w, r, []string{friend})
@@ -672,7 +525,7 @@ func TestFriendsPresenceSlowBatchRetainsOtherSummaries(t *testing.T) {
 	}
 	started := make(chan struct{}, steamConcurrency+1)
 	release := make(chan struct{})
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		apps := strings.Split(r.URL.Query().Get("steamids"), ",")
 		if r.URL.Path != playerPath || len(apps) != friendBatchSize {
 			t.Error("friends presence did not use bounded GetPlayerSummaries batches")
@@ -722,7 +575,7 @@ func TestCoopOverlapSlowLibraryKeepsOtherFriendsAndStoreNames(t *testing.T) {
 	for i := range friends {
 		friends[i] = syntheticFriendID(i)
 	}
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case friendListPath:
 			sendFriendList(t, w, r, friends)
@@ -760,7 +613,7 @@ func TestFriendsPresenceReusesStaleDataForTheSameRoster(t *testing.T) {
 	friend, replacement := syntheticFriendID(0), syntheticFriendID(1)
 	var stage atomic.Int32
 	now, advance := syntheticClock()
-	client := newFriendsClient(t, key, "", func(w http.ResponseWriter, r *http.Request) {
+	client := newFriendsClient(t, key, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case friendListPath:
 			id := friend

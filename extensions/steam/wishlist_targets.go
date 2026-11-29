@@ -385,19 +385,13 @@ func (d *steamData) effectiveWishlistTargetsForView(steamID, country string, ite
 	return out, ""
 }
 
-func (a *app) saveWishlistTarget(ctx context.Context, d *steamData, steamID string, target WishlistTarget) problem {
+func (d *steamData) saveWishlistTarget(ctx context.Context, steamID string, target WishlistTarget) problem {
 	store := d.stores.targets
-	if store == nil {
-		store = a.targets
-	}
 	if store == nil {
 		return problemWishlistTargetStore
 	}
 	var issue problem
 	err := store.edit(steamID, target.AppID, func(WishlistTarget) (*WishlistTarget, error) {
-		if issue = d.sessionIssue(); issue != "" {
-			return nil, context.Canceled
-		}
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err
@@ -414,19 +408,13 @@ func (a *app) saveWishlistTarget(ctx context.Context, d *steamData, steamID stri
 	return ""
 }
 
-func (a *app) clearWishlistTarget(ctx context.Context, d *steamData, steamID string, appID uint32) problem {
+func (d *steamData) clearWishlistTarget(ctx context.Context, steamID string, appID uint32) problem {
 	store := d.stores.targets
-	if store == nil {
-		store = a.targets
-	}
 	if store == nil {
 		return problemWishlistTargetStore
 	}
 	var issue problem
 	err := store.edit(steamID, appID, func(WishlistTarget) (*WishlistTarget, error) {
-		if issue = d.sessionIssue(); issue != "" {
-			return nil, context.Canceled
-		}
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err

@@ -15,7 +15,7 @@ func (c steamClient) wishlistItems(ctx context.Context, id string) ([]wishItem, 
 			Items []wishItem `json:"items"`
 		} `json:"response"`
 	}
-	switch p := c.get(ctx, apiBase+wishlistPath, url.Values{"steamid": {id}}, c.access != "", &reply); p {
+	switch p := c.get(ctx, apiBase+wishlistPath, url.Values{"steamid": {id}}, false, &reply); p {
 	case "":
 	case problemDenied, problemMissing, problemBadCall:
 		return nil, problemWishlist

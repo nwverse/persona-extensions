@@ -37,6 +37,30 @@ func collectWishlistInbox(t *testing.T, h *exttest.Host) []wire.ConnectorInboxTh
 	return out.Things
 }
 
+func await(t *testing.T, limit time.Duration, condition func() bool) {
+	t.Helper()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for !condition() {
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatal("timed out waiting for the Steam extension")
+		}
+	}
+}
+
+func hasEvent(h *exttest.Host, name string) bool {
+	for _, event := range h.Events() {
+		if event.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWishlistInboxDisabled(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
@@ -524,83 +548,6 @@ func TestWishlistInboxCursorWriteFailure(t *testing.T) {
 	requireStoreOK(t, os.Remove(path))
 	if got, changed := scanTestInbox(t, a, &english); len(got) != 1 || !changed {
 		t.Fatalf("the same scan should retry after repair: %+v", got)
-	}
-}
-
-func TestWishlistInboxQRLogoutDuringScan(t *testing.T) {
-	now := time.Now()
-	refresh := fixtureSecret(t, fixtureID, now).RefreshToken
-	access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "inbox-access")
-	f := newFakeSteamMode(t, 2*time.Second, access)
-	f.handle(authBasePath+beginQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) { authFixture(w, "1", beginFixture()) })
-	f.handle(authBasePath+pollQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", grantFixture(refresh, access))
-	})
-	seedInboxWishlist(t, f, inboxFixtureGame{firstApp, 200, 50, ""})
-	dir := t.TempDir()
-	a := &app{}
-	h := startInboxTestHost(t, f, a, time.Now, dir, "en", `"auth_mode":"qr","inbox_events_enabled":true`)
-	if got := collectWishlistInbox(t, h); len(got) != 0 || f.hit(wishlistPath) != 0 {
-		t.Fatal("a signed-out account started the wishlist scanner")
-	}
-	authStep(t, h, "")
-	await(t, 6*time.Second, func() bool { return hasEvent(h, "connector.changed") })
-	if got := collectWishlistInbox(t, h); len(got) != 1 || got[0].Kind != wishlistPriceKind {
-		t.Fatalf("QR sign-in did not activate the scanner: %+v", got)
-	}
-	a.qr.mu.Lock()
-	session := a.qr.session
-	a.qr.mu.Unlock()
-	blocked := make(chan struct{})
-	f.handle(storeBrowsePath, func(_ http.ResponseWriter, r *http.Request) {
-		close(blocked)
-		<-r.Context().Done()
-	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		session.reads.scanWishlistInbox(session.ctx, &english, func() { t.Error("canceled QR scan notified the Inbox") })
-	}()
-	select {
-	case <-blocked:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the concurrent scan did not reach Steam")
-	}
-	var group sync.WaitGroup
-	for range 4 {
-		group.Go(func() {
-			var out wire.ConnectorCollectResult
-			if err := h.Call("connector.inbox.collect", wire.ConnectorParams{Contribution: extensionID}, &out); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", struct{}{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %v, %s", err, status.State)
-	}
-	group.Wait()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("logout did not cancel the in-flight scan")
-	}
-	if got := collectWishlistInbox(t, h); len(got) != 0 || session.reads.inbox.Load() != nil || len(h.Secret(extensionID)) != 0 {
-		t.Fatal("the signed-out QR generation kept its Inbox or credentials")
-	}
-	history, err := session.reads.stores.prices.Histories(fixtureID, "US", firstApp)
-	if err != nil || len(history) != 0 {
-		t.Fatal("the signed-out QR generation kept its price history")
-	}
-	requireStoreOK(t, session.reads.stores.cursors.file.view(func(entries map[string]eventCursorRecord) {
-		if len(entries) != 0 {
-			t.Fatal("the signed-out QR generation kept its event cursors")
-		}
-	}))
-	for _, snapshotDir := range []string{"steam-cache-v1", storeDirectory} {
-		if _, err := os.Lstat(filepath.Join(dir, snapshotDir)); !os.IsNotExist(err) {
-			t.Fatalf("QR sign-in created %s on disk: %v", snapshotDir, err)
-		}
 	}
 }
 

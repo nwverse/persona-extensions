@@ -68,10 +68,7 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	view := &wire.View{Title: t.wishTarget.detailTitle, State: ext.EncodeState(st)}
 	overview := wire.Section{Title: t.wishTarget.marketOverview, Icon: wire.NavIconStar, Items: []wire.Component{button(t.back, "back")}}
 
-	var p reading[player]
-	if d.session == nil {
-		p = d.account(ctx, profileTTL, false)
-	}
+	p := d.account(ctx, profileTTL, false)
 	wishes, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
 	if !validCountryCode(country) {
 		country = defaultCountry
@@ -254,8 +251,9 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 	if st.AppID == 0 || st.From != wishSection || !validSteamID(st.TargetAccount) {
 		return nil, invalid(t.invalidAction)
 	}
-	d, ctx, cancel := a.readContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
+	d := a.steamData
 
 	id, issue := d.backlogMarkID(ctx)
 	if issue != "" {
@@ -266,7 +264,7 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 	}
 
 	if r.Action == wishlistTargetClearAction {
-		if issue := a.clearWishlistTarget(ctx, d, id, st.AppID); issue != "" {
+		if issue := d.clearWishlistTarget(ctx, id, st.AppID); issue != "" {
 			return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
 		}
 		return &wire.ActionResult{View: a.accountPage(ctx, d, t, st, false), Toast: t.wishTarget.cleared}, nil
@@ -279,10 +277,7 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 
 	// Resolve currency from the current wishlist item if available, then existing target, then effective Store country.
 	var itemPtr *wishItem
-	var p reading[player]
-	if d.session == nil {
-		p = d.account(ctx, profileTTL, false)
-	}
+	p := d.account(ctx, profileTTL, false)
 	wishes, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
 	if !validCountryCode(country) {
 		country = defaultCountry
@@ -307,7 +302,7 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 		now = d.wishes.now().UTC()
 	}
 	target := WishlistTarget{AppID: st.AppID, Currency: currency, MaxUnits: units, UpdatedAt: now}
-	if issue := a.saveWishlistTarget(ctx, d, id, target); issue != "" {
+	if issue := d.saveWishlistTarget(ctx, id, target); issue != "" {
 		return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
 	}
 	toast := fmt.Sprintf(t.wishTarget.savedToast, formatCurrencyAmount(currency, units))

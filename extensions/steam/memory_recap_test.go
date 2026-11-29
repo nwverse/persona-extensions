@@ -4,13 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,68 +144,6 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	}
 }
 
-func TestPlaytimeRecapQRHistoryIsSessionOnly(t *testing.T) {
-	dir := t.TempDir()
-	var clock atomic.Int64
-	start := time.Date(2026, time.November, 27, 23, 58, 0, 0, time.UTC)
-	clock.Store(start.Unix())
-	now := func() time.Time { return time.Unix(clock.Load(), 0).UTC() }
-	a := &app{}
-	f, h := startRecapQRHost(t, a, dir, now, `{"auth_mode":"qr","discovery_tools_enabled":false}`)
-	signIn := func() {
-		authStep(t, h, "")
-		await(t, 5*time.Second, func() bool { return authStep(t, h, qrStep).Done })
-	}
-	signIn()
-	answer := toolAnswer(t, h, playtimeRecapName, `{}`)
-	contains(t, answer, `"available":true`, `"hint":`)
-	clock.Add(3 * 60)
-	f.reply(ownedPath, http.StatusOK, fmt.Sprintf(`{"response":{"game_count":1,"games":[{"appid":%d,"name":"Fixture Quest","playtime_forever":240}]}}`, firstApp))
-	answer = toolAnswer(t, h, playtimeRecapName, `{}`)
-	contains(t, answer, `"playtime_minutes":40`, `"new_games":0`)
-	if f.hit(ownedPath) != 2 {
-		t.Fatal("recap should refresh an overnight library cache on demand")
-	}
-	for _, name := range []string{storeDirectory, "steam-cache-v1"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			t.Fatalf("QR recap wrote remote account data under %s: %v", name, err)
-		}
-	}
-	a.qr.mu.Lock()
-	previous := a.qr.session.reads
-	a.qr.mu.Unlock()
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", ext.Empty{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %s, %v", status.State, err)
-	}
-	requireStoreOK(t, previous.stores.playtime.recaps.view(func(entries map[string][]recapSnapshot) {
-		if len(entries) != 0 {
-			t.Error("the signed-out session retained recap history")
-		}
-	}))
-	answer = toolAnswer(t, h, playtimeRecapName, `{}`)
-	contains(t, answer, `"available":false`, string(problemAuthRequired))
-	assertHidden(t, answer, `"library":`, `"delta":`)
-}
-
-func startRecapQRHost(t *testing.T, a *app, dir string, now func() time.Time, cfg string) (*fakeSteam, *exttest.Host) {
-	t.Helper()
-	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	access := fixtureJWT(t, fixtureID, now().Add(time.Hour), "recap-access")
-	refresh := fixtureSecret(t, fixtureID, now()).RefreshToken
-	f := newFakeSteamMode(t, time.Second, access)
-	f.handle(authBasePath+beginQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", beginFixture())
-	})
-	f.handle(authBasePath+pollQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", grantFixture(refresh, access))
-	})
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, a.program(f.http, now)), func(p *wire.InitializeParams) {
-		p.Config, p.Hub.Locale = json.RawMessage(cfg), "en"
-	})
-	return f, h
-}
-
 func TestPlaytimeRecapRejectsInvalidArgsWithoutReading(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	h := startTestHost(t, f, fixtureID, "GB", t.TempDir())
@@ -264,8 +200,7 @@ func TestMemoryEntriesOptOutAndUnconfiguredDoNoWork(t *testing.T) {
 	for _, tc := range []struct{ name, fields string }{
 		{"default off", `"memory_max_items":100`},
 		{"empty dimensions", `"memory_export_enabled":true,"memory_export_dimensions":[]`},
-		{"missing key setup", `"auth_mode":"web_api_key","memory_export_enabled":true`},
-		{"signed out QR", `"auth_mode":"qr","memory_export_enabled":true`},
+		{"missing key setup", `"memory_export_enabled":true`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
@@ -414,63 +349,5 @@ func TestMemoryEntriesTextBudgetBoundsNonASCII(t *testing.T) {
 	}
 	if bytes == 0 || bytes > got.StandingBytes || got.StandingBytes != 2048 || len(got.Entries) >= 100 || got.HasMore {
 		t.Fatalf("export budget was bypassed or empty: %d bytes in %d entries", bytes, len(got.Entries))
-	}
-}
-
-func TestMemoryEntriesQRSessionDoesNotReadKeyCacheAndClearsOnLogout(t *testing.T) {
-	dir := t.TempDir()
-	keys := newFakeSteam(t, time.Second)
-	keys.reply(ownedPath, 200, fmt.Sprintf(`{"response":{"games":[{"appid":%d,"name":"Old key-mode title","playtime_forever":2888}]}}`, firstApp))
-	keyHost := startInboxTestHost(t, keys, &app{}, time.Now, dir, "en", `"memory_export_enabled":true`)
-	toolAnswer(t, keyHost, "steam_library", `{}`)
-	keyFile := filepath.Join(dir, "steam-cache-v1", "library.json")
-	keyCache, err := os.ReadFile(keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	local := NewBacklogStore(dir)
-	requireStoreOK(t, local.Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Note: "QR test note"}))
-	a := &app{}
-	f, h := startRecapQRHost(t, a, dir, time.Now, `{"auth_mode":"qr","memory_export_enabled":true}`)
-	assertEmptyMemory(t, memoryAnswer(t, h, 500, ""))
-	authStep(t, h, "")
-	await(t, 5*time.Second, func() bool { return authStep(t, h, qrStep).Done })
-	requests := steamRequests(f)
-	got := memoryAnswer(t, h, 500, "")
-	if len(got.Entries) != 1 || got.Entries[0].Facet != string(memoryBacklog) || steamRequests(f) != requests {
-		t.Fatalf("only local annotations should be usable before QR library reads: %+v", got)
-	}
-	f.reply(progressPath, 200, fmt.Sprintf(`{"response":{"achievement_progress":[{"appid":%d,"unlocked":9,"total":10}]}}`, firstApp))
-	toolAnswer(t, h, playtimeRecapName, `{}`)
-	toolAnswer(t, h, "steam_achievements", fmt.Sprintf(`{"appid":%d}`, firstApp))
-	requests = steamRequests(f)
-	got = memoryAnswer(t, h, 500, "")
-	raw, _ := json.Marshal(got)
-	contains(t, string(raw), "Synthetic Adventure", "9/10")
-	assertHidden(t, string(raw), "Old key-mode title", "QR test note", fixtureID)
-	if steamRequests(f) != requests {
-		t.Fatal("QR memory export contacted Steam")
-	}
-	a.qr.mu.Lock()
-	previous := a.qr.session.reads
-	a.qr.mu.Unlock()
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", ext.Empty{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %s, %v", status.State, err)
-	}
-	assertEmptyMemory(t, memoryAnswer(t, h, 500, ""))
-	requireStoreOK(t, previous.memory.achievements.view(func(entries map[string]observedAchievement) {
-		if len(entries) != 0 {
-			t.Error("QR sign-out left personal achievements in memory")
-		}
-	}))
-	if got, ok, err := local.Get(fixtureID, firstApp); err != nil || !ok || got.Status != BacklogPlaying {
-		t.Fatalf("QR sign-out lost the user's local annotation: %v", err)
-	}
-	if data, err := os.ReadFile(keyFile); err != nil || string(data) != string(keyCache) {
-		t.Fatalf("QR changed an existing key-mode cache: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, storeDirectory, "playtime-recap.json")); !os.IsNotExist(err) {
-		t.Fatalf("QR wrote a playtime recap to disk: %v", err)
 	}
 }

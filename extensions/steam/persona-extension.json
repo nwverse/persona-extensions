@@ -18,7 +18,6 @@
     }
   },
   "activation_events": ["on_startup"],
-  "auth": {"title": "Steam"},
   "off_by_default": ["skills/steam-game-discovery"],
   "contributes": {
     "connectors": [{
@@ -57,12 +56,6 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "auth_mode": {
-        "type": "string",
-        "title": "登录方式",
-        "description": "默认使用 Steam 手机 App 扫码。已配置玩家标识和 Web API 密钥的安装会沿用密钥模式。",
-        "enum": ["qr", "web_api_key"]
-      },
       "steam_id": {
         "type": "string",
         "title": "Steam 玩家标识",

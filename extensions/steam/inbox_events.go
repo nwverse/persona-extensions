@@ -501,10 +501,7 @@ func (d *steamData) startWishlistInbox(ctx context.Context, hub *ext.Hub, t *tex
 }
 
 func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, country string, list *wishList, issue problem) {
-	var p reading[player]
-	if d.session == nil {
-		p = d.account(ctx, profileTTL, true)
-	}
+	p := d.account(ctx, profileTTL, true)
 	id, issue = d.readID(p)
 	country = d.storeCountry(ctx, id)
 	if p.Stale {
@@ -513,11 +510,7 @@ func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, count
 	if issue != "" {
 		return id, country, nil, issue
 	}
-	c, issue := d.readClient(ctx)
-	if issue != "" {
-		return id, country, nil, issue
-	}
-	list, issue = c.wishlist(ctx, id, country, t.storeLanguage)
+	list, issue = d.client.wishlist(ctx, id, country, t.storeLanguage)
 	if list != nil {
 		for i := range list.Items {
 			item := &list.Items[i]
@@ -537,48 +530,37 @@ func (d *steamData) scanWishlistInbox(ctx context.Context, t *text, notify func(
 	readCtx, cancel := context.WithTimeout(ctx, readBudget)
 	id, country, list, issue := d.readWishlistSignals(readCtx, t)
 	cancel()
-	d.recordSnapshot(func() {
-		if ctx.Err() != nil {
-			return
-		}
-		scope := id + "/" + country
-		if list == nil {
-			previous := d.inbox.Load()
-			if !issue.temporary() || id != "" && previous != nil && previous.scope != scope {
-				d.inbox.Store(nil)
-			}
-			return
-		}
-		at := d.wishes.now().UTC()
-		quotes := wishlistQuotes(list)
-		history, _ := d.stores.prices.Histories(id, country, slices.Collect(maps.Keys(quotes))...)
-		targets := d.resolvedWishlistTargets(id)
-		deliveries, created, err := d.stores.cursors.observeWishlist(id, country, d.config, t, at, list, issue == "" && list.Total == len(list.Items), history, targets)
-		if err != nil {
+	if ctx.Err() != nil {
+		return
+	}
+	scope := id + "/" + country
+	if list == nil {
+		previous := d.inbox.Load()
+		if !issue.temporary() || id != "" && previous != nil && previous.scope != scope {
 			d.inbox.Store(nil)
-			return
 		}
-		_ = d.stores.prices.Observe(id, country, at, quotes)
-		d.inbox.Store(&wishlistInbox{scope: scope, deliveries: deliveries})
-		if created != 0 && ctx.Err() == nil {
-			notify()
-		}
-	})
+		return
+	}
+	at := d.wishes.now().UTC()
+	quotes := wishlistQuotes(list)
+	history, _ := d.stores.prices.Histories(id, country, slices.Collect(maps.Keys(quotes))...)
+	targets := d.resolvedWishlistTargets(id)
+	deliveries, created, err := d.stores.cursors.observeWishlist(id, country, d.config, t, at, list, issue == "" && list.Total == len(list.Items), history, targets)
+	if err != nil {
+		d.inbox.Store(nil)
+		return
+	}
+	_ = d.stores.prices.Observe(id, country, at, quotes)
+	d.inbox.Store(&wishlistInbox{scope: scope, deliveries: deliveries})
+	if created != 0 && ctx.Err() == nil {
+		notify()
+	}
 }
 
 func (a *app) collectWishlistInbox() wire.ConnectorCollectResult {
 	d := a.steamData
 	if !d.config.AllowsInboxEvents() {
 		return wire.ConnectorCollectResult{}
-	}
-	if a.qr != nil {
-		a.qr.mu.Lock()
-		defer a.qr.mu.Unlock()
-		s := a.qr.session
-		if s == nil || !s.currentLocked() || !s.tokens.refreshExpiry.After(a.qr.now()) {
-			return wire.ConnectorCollectResult{}
-		}
-		d = s.reads
 	}
 	var out wire.ConnectorCollectResult
 	if inbox := d.inbox.Load(); inbox != nil {
@@ -601,14 +583,12 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 	if !decodeArgs(raw, &args) || args.Limit < 1 || args.Limit > maxToolLimit {
 		return nil, invalid("Use a limit from 1 to 50.")
 	}
-	d, ctx, cancel := a.readContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
+	d := a.steamData
 	t := textFor(a.locale)
 	id, country, list, issue := d.readWishlistSignals(ctx, t)
 	out := map[string]any{"available": false, "country_code": country}
-	if sessionIssue := d.sessionIssue(); sessionIssue != "" {
-		list, issue = nil, sessionIssue
-	}
 	describeReading(out, "wishlist", reading[wishList]{Issue: issue}, t)
 	if list == nil {
 		return out, nil
@@ -631,12 +611,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 		}
 	}
 	if ctx.Err() == nil {
-		d.recordSnapshot(func() { _ = d.stores.prices.Observe(id, country, at, quotes) })
-	}
-	if issue := d.sessionIssue(); issue != "" {
-		out = map[string]any{"available": false}
-		describeReading(out, "wishlist", reading[wishList]{Issue: issue}, t)
-		return out, nil
+		_ = d.stores.prices.Observe(id, country, at, quotes)
 	}
 	slices.SortFunc(deals, compareWishlistDeals)
 	out["available"], out["wishlist_count"], out["prices_checked"] = true, list.Total, list.Checked

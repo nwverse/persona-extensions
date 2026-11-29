@@ -10,8 +10,6 @@ const (
 	steamIDBase    = 76561197960265728
 	defaultCountry = "US"
 	keyName        = "steam_api_key"
-	modeQR         = "qr"
-	modeWebAPIKey  = "web_api_key"
 )
 
 var (
@@ -19,8 +17,8 @@ var (
 	vanityName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 )
 
+// Init's JSON decoder ignores the retired auth_mode field in saved settings.
 type config struct {
-	AuthMode                  string   `json:"auth_mode"`
 	SteamID                   string   `json:"steam_id"`
 	CountryCode               string   `json:"country_code"`
 	FriendsRadarEnabled       bool     `json:"friends_radar_enabled"`
@@ -33,34 +31,20 @@ type config struct {
 func (c config) normalized(key string) (config, problem) {
 	c.SteamID = strings.TrimSpace(c.SteamID)
 	c.CountryCode = strings.ToUpper(strings.TrimSpace(c.CountryCode))
-	if c.AuthMode == "" {
-		c.AuthMode = modeQR
-		if c.SteamID != "" && key != "" {
-			c.AuthMode = modeWebAPIKey
-		}
-	}
-	switch c.AuthMode {
-	case modeQR:
-	case modeWebAPIKey:
-		switch {
-		case c.SteamID == "":
-			return c, problemSetup
-		case digits.MatchString(c.SteamID) && !validSteamID(c.SteamID), !vanityName.MatchString(c.SteamID):
-			return c, problemInvalidID
-		}
-	default:
-		return c, problemMode
+	switch {
+	case c.SteamID == "":
+		return c, problemSetup
+	case digits.MatchString(c.SteamID) && !validSteamID(c.SteamID), !vanityName.MatchString(c.SteamID):
+		return c, problemInvalidID
 	}
 	if c.CountryCode != "" && !validCountryCode(c.CountryCode) {
 		return c, problemCountry
 	}
-	if c.AuthMode == modeWebAPIKey {
-		switch {
-		case key == "":
-			return c, problemSetup
-		case c.SteamID == key || strings.ContainsAny(key, "\r\n\x00"):
-			return c, problemKey
-		}
+	switch {
+	case key == "":
+		return c, problemKeyRequired
+	case c.SteamID == key || strings.ContainsAny(key, "\r\n\x00"):
+		return c, problemKey
 	}
 	return c, ""
 }

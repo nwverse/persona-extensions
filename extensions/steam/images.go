@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -127,29 +125,6 @@ func isOfficialAvatarHost(host string) bool {
 	default:
 		return false
 	}
-}
-
-// parseAvatarDigest parses public_data.sha_digest_avatar from GetPlayerLinkDetails,
-// supporting both Valve's standard base64-encoded 20-byte SHA-1 and 40-char hex strings.
-func parseAvatarDigest(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	if validAvatarHash(raw) {
-		return strings.ToLower(raw)
-	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
-		decoded, err := enc.DecodeString(raw)
-		if err == nil && len(decoded) == 20 {
-			h := hex.EncodeToString(decoded)
-			if validAvatarHash(h) {
-				return h
-			}
-			return ""
-		}
-	}
-	return ""
 }
 
 // resolveStoreArtwork extracts verified Steam CDN asset paths from StoreBrowse storeAssets.

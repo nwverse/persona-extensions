@@ -2,11 +2,6 @@
   "name": "Steam",
   "description": "Research Steam Store games in Persona. Read your library, achievements, updates, wishlist prices and playtime recaps, and track progress locally. Opt in to Friends Radar, wishlist alerts or gaming profile memory. Use Steam Mobile QR or a read-only Web API key.",
   "configuration": {
-    "auth_mode": {
-      "title": "Sign-in method",
-      "description": "Defaults to Steam Mobile QR. Existing settings with a player ID and Web API key continue to use the key.",
-      "choices": {"qr": "Steam Mobile QR", "web_api_key": "Web API key"}
-    },
     "steam_id": {
       "title": "Steam player ID",
       "description": "For Web API key mode. Enter your 17-digit SteamID64 or the vanity name from your Steam profile URL."

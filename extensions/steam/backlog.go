@@ -256,14 +256,10 @@ func (d *steamData) backlogMarkID(ctx context.Context) (string, problem) {
 	return *r.Data, ""
 }
 
-func (a *app) markBacklog(ctx context.Context, d *steamData, id string, args backlogMarkArgs) (*BacklogEntry, problem) {
+func (a *app) markBacklog(ctx context.Context, id string, args backlogMarkArgs) (*BacklogEntry, problem) {
 	var result *BacklogEntry
 	var issue problem
 	err := a.backlog.edit(id, args.AppID, func(entry BacklogEntry) (*BacklogEntry, error) {
-		// Check after acquiring the writer lock to reject edits delayed past QR sign-out.
-		if issue = d.sessionIssue(); issue != "" {
-			return nil, context.Canceled
-		}
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err
@@ -351,7 +347,7 @@ func (a *app) callBacklogTool(ctx context.Context, d *steamData, t *text, name s
 		id, issue := d.backlogMarkID(ctx)
 		var entry *BacklogEntry
 		if issue == "" {
-			entry, issue = a.markBacklog(ctx, d, id, args)
+			entry, issue = a.markBacklog(ctx, id, args)
 		}
 		if issue != "" {
 			describeReading(out, "backlog", reading[BacklogEntry]{Issue: issue}, t)

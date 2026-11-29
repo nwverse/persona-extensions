@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,7 +91,7 @@ func newFakeCDN(t *testing.T, timeout time.Duration, handler func(http.ResponseW
 			return nil, fmt.Errorf("unexpected cdn origin")
 		}
 		if req.Header.Get("X-WebAPI-Key") != "" || req.Header.Get("Authorization") != "" ||
-			req.Header.Get("Cookie") != "" || req.URL.Query().Has("access_token") {
+			req.Header.Get("Cookie") != "" {
 			t.Error("image proxy sent credentials to a public CDN")
 			return nil, fmt.Errorf("unexpected credential")
 		}
@@ -407,7 +405,7 @@ func TestImageProxyDoesNotShareAPISlots(t *testing.T) {
 	}
 }
 
-func TestAvatarParsingBothAuthModes(t *testing.T) {
+func TestWebAPIAvatarParsing(t *testing.T) {
 	// Key mode URL parsing
 	if got := parseAvatarURL("https://avatars.steamstatic.com/" + fixtureAvatarHex + "_full.jpg"); got != fixtureAvatarHex {
 		t.Fatalf("avatarfull parse = %q", got)
@@ -419,22 +417,6 @@ func TestAvatarParsingBothAuthModes(t *testing.T) {
 		t.Fatalf("non-HTTPS avatar URL was accepted: %q", got)
 	}
 
-	// QR mode sha_digest_avatar parsing (base64 20-byte SHA-1 and 40-char hex)
-	rawBytes, err := hex.DecodeString(fixtureAvatarHex)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b64 := base64.StdEncoding.EncodeToString(rawBytes)
-	if got := parseAvatarDigest(b64); got != fixtureAvatarHex {
-		t.Fatalf("base64 sha_digest_avatar parse = %q, want %q", got, fixtureAvatarHex)
-	}
-	if got := parseAvatarDigest(strings.ToUpper(fixtureAvatarHex2)); got != fixtureAvatarHex2 {
-		t.Fatalf("hex sha_digest_avatar parse = %q, want %q", got, fixtureAvatarHex2)
-	}
-	if got := parseAvatarDigest(base64.StdEncoding.EncodeToString(make([]byte, 20))); got != "" {
-		t.Fatalf("all-zero sha_digest_avatar was accepted: %q", got)
-	}
-
 	// End-to-end profile parsing in Web API key mode
 	f := newFakeSteam(t, time.Second)
 	f.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"personaname":"Fixture Pilot","personastate":1,"communityvisibilitystate":3,"avatarfull":"https://avatars.steamstatic.com/%s_full.jpg"}]}}`, fixtureID, fixtureAvatarHex))
@@ -443,13 +425,6 @@ func TestAvatarParsingBothAuthModes(t *testing.T) {
 		t.Fatalf("GetPlayerSummaries avatar hash = %+v, issue=%s", p, issue)
 	}
 
-	// End-to-end playerLink parsing in QR mode
-	qrFake := newFakeSteamMode(t, time.Second, "synthetic-access")
-	qrFake.reply(playerLinkPath, http.StatusOK, fmt.Sprintf(`{"response":{"accounts":[{"public_data":{"steamid":%q,"persona_name":"QR Pilot","visibility_state":3,"sha_digest_avatar":%q}}]}}`, fixtureID, b64))
-	qp, issue := (steamClient{http: qrFake.http, access: "synthetic-access"}).playerLink(t.Context(), fixtureID)
-	if issue != "" || qp == nil || qp.AvatarHash != fixtureAvatarHex {
-		t.Fatalf("GetPlayerLinkDetails avatar hash = %+v, issue=%s", qp, issue)
-	}
 }
 
 func TestFullVisualViewsAndUIImageConformance(t *testing.T) {

@@ -127,23 +127,15 @@ func (a *app) callPlaytimeRecap(ctx context.Context, raw json.RawMessage) (playt
 	if args.Top != nil {
 		top = *args.Top
 	}
-	d, ctx, cancel := a.readContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
-	result := a.readPlaytimeRecap(ctx, d, t, period, top, false)
-	if issue := d.sessionIssue(); issue != "" {
-		result = playtimeRecap{Period: period}
-		result.warn(t, "playtime_recap", issue, false)
-	}
-	return result, nil
+	return a.readPlaytimeRecap(ctx, a.steamData, t, period, top, false), nil
 }
 
 func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, period recapPeriod, top int, refresh bool) playtimeRecap {
 	result := playtimeRecap{Period: period}
-	var account reading[player]
-	if d.session == nil {
-		account = d.account(ctx, profileTTL, refresh)
-		result.warn(t, "profile", account.Issue, account.Stale)
-	}
+	account := d.account(ctx, profileTTL, refresh)
+	result.warn(t, "profile", account.Issue, account.Stale)
 	id, issue := d.readID(account)
 	if issue != "" {
 		if issue != account.Issue {
@@ -200,9 +192,7 @@ func (a *app) readPlaytimeRecap(ctx context.Context, d *steamData, t *text, peri
 	if result.Truncated || owned.Issue != "" || account.Stale || !validSnapshotTime(current.At) || ctx.Err() != nil {
 		return result
 	}
-	var history []recapSnapshot
-	var historyErr error
-	d.recordSnapshot(func() { history, historyErr = d.stores.playtime.observeRecap(id, current) })
+	history, historyErr := d.stores.playtime.observeRecap(id, current)
 	if historyErr != nil {
 		result.warn(t, "playtime_history", problemRecapStore, false)
 	}
@@ -342,12 +332,8 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 		id = *resolved
 	}
 	var owned, recent *gameList
-	profileVisible := d.session != nil
-	if !profileVisible {
-		profile := d.profile.peek(id, maxStaleAge)
-		profileVisible = profile != nil && profile.Public && profile.SteamID == id
-	}
-	if profileVisible {
+	profile := d.profile.peek(id, maxStaleAge)
+	if profile != nil && profile.Public && profile.SteamID == id {
 		owned, recent = d.library.peek(id, maxStaleAge), d.recent.peek(id, maxStaleAge)
 	}
 	var marks map[uint32]BacklogEntry
@@ -359,25 +345,18 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 		return result, nil
 	}
 	page, err := pageGamingProfile(entries, p, result)
-	if ctx.Err() != nil || (d.session != nil && a.memoryData() != d) {
+	if ctx.Err() != nil {
 		return result, nil
 	}
 	return page, err
 }
 
-// The Hub's memory read must not wait for secret restoration, check Steam,
-// refresh credentials, or expire a login as a side effect of inspecting it.
+// Memory uses local observations, so the Hub's memory read never calls Steam.
 func (a *app) memoryData() *steamData {
-	if a.setup != "" && a.setup != problemAuthRequired {
-		return nil
+	if a.keyStatusIssue() == "" {
+		return a.steamData
 	}
-	if a.qr == nil {
-		if a.config.AuthMode == modeWebAPIKey && a.keyStatusIssue() == "" {
-			return a.steamData
-		}
-		return nil
-	}
-	return a.currentQRData()
+	return nil
 }
 
 func pageGamingProfile(entries []wire.MemoryEntry, p wire.MemoryEntriesParams, result wire.MemoryEntriesResult) (wire.MemoryEntriesResult, error) {
@@ -421,7 +400,7 @@ func (p observedAchievement) nearComplete(now time.Time) bool {
 }
 
 // Only compact signals from foreground tool calls are retained. These stores
-// have no disk path and are cleared with the owning QR session's other caches.
+// live in memory for the lifetime of this extension process.
 type memoryObservations struct {
 	genres       snapshotFile[observedGenres]
 	achievements snapshotFile[observedAchievement]
@@ -431,36 +410,32 @@ func (d *steamData) rememberAchievement(id string, p *achievementProgress) {
 	if !d.config.exportsMemoryDimension(memoryMilestones) || p == nil || p.Total <= 0 || p.Total > maxGames || p.Unlocked < 0 || p.Unlocked > p.Total {
 		return
 	}
-	d.recordSnapshot(func() {
-		_ = d.memory.achievements.update(func(entries map[string]observedAchievement) (bool, error) {
-			entries[id+"/"+appIDText(p.AppID)] = observedAchievement{d.library.now(), p.Unlocked, p.Total}
-			trimOldest(entries, memoryEvidenceLimit, func(p observedAchievement) time.Time { return p.at })
-			return true, nil
-		})
+	_ = d.memory.achievements.update(func(entries map[string]observedAchievement) (bool, error) {
+		entries[id+"/"+appIDText(p.AppID)] = observedAchievement{d.library.now(), p.Unlocked, p.Total}
+		trimOldest(entries, memoryEvidenceLimit, func(p observedAchievement) time.Time { return p.at })
+		return true, nil
 	})
 }
 
 func (d *steamData) rememberGenres(games []discoveryGame) {
-	d.recordSnapshot(func() {
-		_ = d.memory.genres.update(func(entries map[string]observedGenres) (bool, error) {
-			now := d.library.now()
-			for _, game := range games {
-				if game.Details == nil || len(game.Details.Genres) == 0 || slices.ContainsFunc(game.Warnings, func(w toolWarning) bool {
-					return w.Stale && (w.Dataset == "genres" || w.Dataset == "details")
-				}) {
-					continue
-				}
-				var names []string
-				for _, genre := range game.Details.Genres {
-					if label := d.memoryLabel(genre); label != "" && !slices.Contains(names, label) {
-						names = append(names, label)
-					}
-				}
-				entries[appIDText(game.AppID)] = observedGenres{now, names}
+	_ = d.memory.genres.update(func(entries map[string]observedGenres) (bool, error) {
+		now := d.library.now()
+		for _, game := range games {
+			if game.Details == nil || len(game.Details.Genres) == 0 || slices.ContainsFunc(game.Warnings, func(w toolWarning) bool {
+				return w.Stale && (w.Dataset == "genres" || w.Dataset == "details")
+			}) {
+				continue
 			}
-			trimOldest(entries, memoryEvidenceLimit, func(g observedGenres) time.Time { return g.at })
-			return true, nil
-		})
+			var names []string
+			for _, genre := range game.Details.Genres {
+				if label := d.memoryLabel(genre); label != "" && !slices.Contains(names, label) {
+					names = append(names, label)
+				}
+			}
+			entries[appIDText(game.AppID)] = observedGenres{now, names}
+		}
+		trimOldest(entries, memoryEvidenceLimit, func(g observedGenres) time.Time { return g.at })
+		return true, nil
 	})
 }
 
