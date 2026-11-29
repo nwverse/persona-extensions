@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -109,6 +111,181 @@ func (c *fakeCDN) hit(host, path string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.hits[host+path]
+}
+
+func steamImageClient(f *fakeSteam, cdn *fakeCDN) *http.Client {
+	return &http.Client{
+		Timeout: cdn.client.Timeout,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == assetCDNHost || req.URL.Host == avatarCDNHost {
+				return cdn.client.Transport.RoundTrip(req)
+			}
+			return f.http.Transport.RoundTrip(req)
+		}),
+	}
+}
+
+func TestImageProxyCoalescesExactCoverFallback(t *testing.T) {
+	f := newFakeSteam(t, 3*time.Second)
+	header := "/store_item_assets/steam/apps/" + appIDText(firstApp) + "/hash/header.jpg"
+	capsule := "/store_item_assets/steam/apps/" + appIDText(firstApp) + "/hash/capsule_231x87.jpg"
+	cover := syntheticJPEG(t, 12, 8, color.RGBA{R: 32, G: 120, B: 220, A: 255})
+	var defaultHits atomic.Int32
+	bothRefs := make(chan struct{})
+	cdn := newFakeCDN(t, 3*time.Second, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case header, capsule:
+			_, _ = w.Write(cover)
+		case "/" + standardHeaderPath(firstApp):
+			if defaultHits.Add(1) == 2 {
+				close(bothRefs)
+			}
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		input := fixtureBrowseInput(t, r)
+		if len(input.IDs) != 1 || input.IDs[0].AppID != firstApp || input.DataRequest["include_assets"] != true || input.DataRequest["include_best_purchase_option"] != false {
+			t.Error("cover fallback must request only exact AppID artwork")
+		}
+		select {
+		case <-bothRefs:
+		case <-r.Context().Done():
+			t.Error("the second image reference did not reach the missing standard header")
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"response":{"store_items":[
+			{"appid":%d,"success":1,"name":"Synthetic Cover","assets":{"asset_url_format":%q,"header":"hash/header.jpg","small_capsule":"hash/capsule_231x87.jpg"}},
+			{"appid":%d,"success":1,"name":"Synthetic Cover","assets":{"asset_url_format":%q,"header":"other.jpg"}}
+		]}}`, firstApp, "steam/apps/"+appIDText(firstApp)+"/${FILENAME}?t=123", secondApp, "steam/apps/"+appIDText(secondApp)+"/${FILENAME}")
+	})
+	now := fixtureObservationAt
+	proxy := newImageProxy(steamImageClient(f, cdn), func() time.Time { return now })
+	var calls sync.WaitGroup
+	for range 8 {
+		for _, ref := range []string{appHeaderRef(firstApp), appCapsuleRef(firstApp)} {
+			calls.Go(func() {
+				img, err := proxy.serve(t.Context(), ref)
+				if err != nil {
+					t.Errorf("%s did not load the official cover: %v", ref, err)
+					return
+				}
+				if checked, err := wire.CheckImage(img); err != nil || !bytes.Equal(checked.Data, cover) {
+					t.Errorf("%s returned incorrect cover bytes: %v", ref, err)
+				}
+			})
+		}
+	}
+	calls.Wait()
+	if f.hit(storeBrowsePath) != 1 || cdn.hit(assetCDNHost, header) != 1 || cdn.hit(assetCDNHost, capsule) != 1 {
+		t.Fatal("cover requests did not coalesce by AppID for metadata and by reference for images")
+	}
+	if defaultHits.Load() != 2 || cdn.hit(assetCDNHost, "/"+standardCapsulePath(firstApp)) != 1 {
+		t.Fatal("cover fallback bypassed or retried a standard candidate")
+	}
+	now = now.Add(imageCacheTTL)
+	if _, err := proxy.serve(t.Context(), appHeaderRef(firstApp)); err != nil || f.hit(storeBrowsePath) != 1 || defaultHits.Load() != 2 {
+		t.Fatalf("official artwork metadata was not reused after image cache expiry: %v", err)
+	}
+}
+
+func TestImageProxyCachesExactCoverMisses(t *testing.T) {
+	format := "steam/apps/" + appIDText(firstApp) + "/${FILENAME}"
+	for _, tc := range []struct {
+		name string
+		id   uint32
+		path string
+		file string
+	}{
+		{"different AppID", secondApp, format, "hash/header.jpg"},
+		{"different CDN app", firstApp, "steam/apps/" + appIDText(secondApp) + "/${FILENAME}", "hash/header.jpg"},
+		{"untrusted host", firstApp, "https://invalid.example/${FILENAME}", "header.jpg"},
+		{"already tried", firstApp, format, "header.jpg"},
+		{"official cover missing", firstApp, format, "hash/header.jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeSteam(t, time.Second)
+			f.reply(storeBrowsePath, http.StatusOK, fmt.Sprintf(`{"response":{"store_items":[{"appid":%d,"success":1,"assets":{"asset_url_format":%q,"header":%q}}]}}`, tc.id, tc.path, tc.file))
+			var attempts atomic.Int32
+			cdn := newFakeCDN(t, time.Second, func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				http.NotFound(w, r)
+			})
+			now := fixtureObservationAt
+			proxy := newImageProxy(steamImageClient(f, cdn), func() time.Time { return now })
+			ref := appHeaderRef(firstApp)
+			for range 3 {
+				var e *ext.Error
+				if _, err := proxy.serve(t.Context(), ref); !errors.As(err, &e) || e.Code != "not_found" {
+					t.Fatalf("invalid or missing cover did not return not_found: %v", err)
+				}
+			}
+			want := int32(1)
+			if tc.name == "official cover missing" {
+				want++
+			}
+			if attempts.Load() != want || f.hit(storeBrowsePath) != 1 {
+				t.Fatalf("miss was not cached, or a duplicate or invalid path was fetched: %d CDN requests, %d lookups", attempts.Load(), f.hit(storeBrowsePath))
+			}
+			if _, err := proxy.serve(t.Context(), appCapsuleRef(firstApp)); err == nil || f.hit(storeBrowsePath) != 1 {
+				t.Fatalf("capsule did not reuse the AppID's cached lookup: %v", err)
+			}
+			if tc.name == "different AppID" {
+				now = now.Add(coverMissTTL)
+				if _, err := proxy.serve(t.Context(), ref); err == nil || f.hit(storeBrowsePath) != 2 {
+					t.Fatalf("a negative metadata lookup did not expire: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestImageProxyFallbackSharesTimeout(t *testing.T) {
+	for _, waitForCover := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			var lookupDeadline time.Time
+			var requests int
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				status, body := http.StatusNotFound, ""
+				switch r.URL.Path {
+				case storeBrowsePath:
+					lookupDeadline, _ = r.Context().Deadline()
+					if !waitForCover {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					status = http.StatusOK
+					body = `{"response":{"store_items":[{"appid":400,"success":1,"assets":{"asset_url_format":"steam/apps/400/${FILENAME}","header":"hash/header.jpg"}}]}}`
+					time.Sleep(coverFallbackTimeout / 2)
+				case "/store_item_assets/steam/apps/400/hash/header.jpg":
+					if deadline, _ := r.Context().Deadline(); !deadline.Equal(lookupDeadline) {
+						t.Error("the cover fetch started a new timeout budget")
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			proxy := newImageProxy(client, time.Now)
+			start := time.Now()
+			for range 2 {
+				var e *ext.Error
+				if _, err := proxy.serve(t.Context(), appHeaderRef(400)); !errors.As(err, &e) || e.Code != "not_found" {
+					t.Fatalf("cover timeout should return the original miss: %v", err)
+				}
+			}
+			wantRequests := 2
+			if waitForCover {
+				wantRequests++
+			}
+			if time.Since(start) != coverFallbackTimeout || requests != wantRequests {
+				t.Fatalf("cover fallback took %s and made %d requests", time.Since(start), requests)
+			}
+		})
+	}
 }
 
 func TestImageProxyArtworkAndAvatars(t *testing.T) {
@@ -252,6 +429,8 @@ func TestImageProxySecurityAndSSRFRejection(t *testing.T) {
 }
 
 func TestImageProxyValidationLimitsAndDegradation(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	f.reply(storeBrowsePath, http.StatusOK, `{"response":{"store_items":[]}}`)
 	cdn := newFakeCDN(t, 250*time.Millisecond, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/" + standardHeaderPath(firstApp):
@@ -265,11 +444,16 @@ func TestImageProxyValidationLimitsAndDegradation(t *testing.T) {
 		case "/" + standardHeaderPath(thirdApp):
 			// Slow response exceeding client timeout.
 			<-r.Context().Done()
+		case "/" + standardHeaderPath(thirdApp+2):
+			w.WriteHeader(http.StatusGone)
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	proxy := newImageProxy(cdn.client, time.Now)
+	proxy := newImageProxy(steamImageClient(f, cdn), time.Now)
+	proxy.recordArtwork(map[uint32]appArtwork{
+		thirdApp + 3: {HeaderPath: "store_item_assets/steam/apps/" + appIDText(thirdApp+3) + "/hash/header.jpg"},
+	})
 
 	for _, tc := range []struct {
 		name string
@@ -280,6 +464,8 @@ func TestImageProxyValidationLimitsAndDegradation(t *testing.T) {
 		{"svg", appHeaderRef(secondApp), "invalid_image"},
 		{"timeout", appHeaderRef(thirdApp), string(problemTimeout)},
 		{"not found", appHeaderRef(thirdApp + 1), "not_found"},
+		{"gone", appHeaderRef(thirdApp + 2), "not_found"},
+		{"recorded artwork missing", appHeaderRef(thirdApp + 3), "not_found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var extErr *ext.Error
@@ -291,6 +477,9 @@ func TestImageProxyValidationLimitsAndDegradation(t *testing.T) {
 				t.Fatalf("error leaked upstream URL: %q", extErr.Message)
 			}
 		})
+	}
+	if f.hit(storeBrowsePath) != 1 {
+		t.Fatal("only an HTTP 404 with no existing StoreBrowse path should trigger the lookup")
 	}
 }
 
@@ -367,7 +556,7 @@ func TestImageProxyCacheTTLEvictionAndCoalescing(t *testing.T) {
 
 	// Bounded cache eviction keeps count <= imageCacheMaxItems.
 	for i := range imageCacheMaxItems + 10 {
-		proxy.putCached(fmt.Sprintf("app-header:%d", i+1), "image/png", pngBytes)
+		proxy.putCached(fmt.Sprintf("app-header:%d", i+1), cachedImage{data: pngBytes, mime: "image/png"})
 	}
 	proxy.mu.Lock()
 	count := len(proxy.cache)
@@ -437,7 +626,6 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 	f.reply(playerPath, http.StatusOK, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"personaname":"Fixture Pilot","personastate":1,"communityvisibilitystate":3,"gameextrainfo":%q,"gameid":%q,"avatarfull":"https://avatars.steamstatic.com/%s_full.jpg"}]}}`, fixtureID, longName, appIDText(firstApp), fixtureAvatarHex))
 	f.reply(recentPath, http.StatusOK, fmt.Sprintf(`{"response":{"total_count":2,"games":[{"appid":%d,"name":%q,"playtime_2weeks":95,"playtime_forever":320},{"appid":%d,"name":"Zeta Rally","playtime_2weeks":30,"playtime_forever":600}]}}`, firstApp, longName, secondApp))
 
-	// Combine fakeSteam API transport with synthetic CDN server for assetCDNHost & avatarCDNHost.
 	cdn := newFakeCDN(t, 2*time.Second, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get("X-Test-Original-Host") {
 		case avatarCDNHost:
@@ -455,16 +643,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	apiTransport := f.http.Transport
-	combined := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Host == assetCDNHost || req.URL.Host == avatarCDNHost {
-				return cdn.client.Transport.RoundTrip(req)
-			}
-			return apiTransport.RoundTrip(req)
-		}),
-	}
+	combined := steamImageClient(f, cdn)
 
 	dir := t.TempDir()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
@@ -564,7 +743,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 			if req.URL.Host == assetCDNHost || req.URL.Host == avatarCDNHost {
 				return nil, fmt.Errorf("simulated cdn failure")
 			}
-			return apiTransport.RoundTrip(req)
+			return f.http.Transport.RoundTrip(req)
 		}),
 	}
 	hBroken := exttest.StartWith(t, manifest, exttest.Serve(t, program(brokenCDN, time.Now)), func(p *wire.InitializeParams) {
