@@ -77,10 +77,18 @@ func TestBacklogRatingToolsAndLibrarySync(t *testing.T) {
 	a := &app{}
 	h := startInboxTestHost(t, f, a, time.Now, dir, "en", `"inbox_events_enabled":false`)
 	contains(t, markAnswer(t, h, firstApp, `"status":"queued","rating":4,"note":"Play next","tags":["solo"]`),
-		`"status":"queued"`, `"rating":4`, `"note":"Play next"`, `"tags":["solo"]`)
+		`"status":"queued"`, `"rating":4`, `"note":"Play next"`, `"tags":["solo"]`, `"updated_at":"`)
 	contains(t, markAnswer(t, h, firstApp, `"rating":5`), `"rating":5`, `"status":"queued"`, `"note":"Play next"`, `"tags":["solo"]`)
-	contains(t, markAnswer(t, h, secondApp, `"rating":1`), `"annotation":{"rating":1}`)
-	contains(t, markAnswer(t, h, thirdApp, `"note":"Try with a controller"`), `"annotation":{"note":"Try with a controller"}`)
+	ratingOnly := markAnswer(t, h, secondApp, `"rating":1`)
+	contains(t, ratingOnly, `"rating":1`, `"updated_at":"`)
+	assertHidden(t, ratingOnly, `"status"`, `"note"`, `"tags"`)
+	noteOnly := markAnswer(t, h, thirdApp, `"note":"Try with a controller"`)
+	contains(t, noteOnly, `"note":"Try with a controller"`, `"updated_at":"`)
+	assertHidden(t, noteOnly, `"status"`, `"rating"`, `"tags"`)
+	beforeRefresh, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+	if err != nil || !ok || beforeRefresh.UpdatedAt.IsZero() {
+		t.Fatalf("expected saved annotation with updated_at: %+v, %t, %v", beforeRefresh, ok, err)
+	}
 	if steamRequests(f) != 0 {
 		t.Fatal("marking with a numeric SteamID contacted Steam")
 	}
@@ -98,7 +106,7 @@ func TestBacklogRatingToolsAndLibrarySync(t *testing.T) {
 		t.Fatalf("could not refresh the owned games fixture: %+v", r)
 	}
 	if got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || !ok || !reflect.DeepEqual(got,
-		BacklogEntry{Status: BacklogQueued, Rating: 5, Note: "Play next", Tags: []string{"solo"}}) {
+		BacklogEntry{Status: BacklogQueued, Rating: 5, Note: "Play next", Tags: []string{"solo"}, UpdatedAt: beforeRefresh.UpdatedAt}) {
 		t.Fatalf("library refresh changed a manual annotation: %+v, %t, %v", got, ok, err)
 	}
 	for _, tc := range []struct{ tool, args string }{
@@ -436,4 +444,171 @@ func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
 	overview = act(t, h, nav, detail, "back", nil)
 	raw, _ = json.Marshal(overview)
 	contains(t, string(raw), `"badge":{"text":"暂停","tone":"caution"}`)
+}
+
+func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	seedBacklogGames(t, f, []game{
+		{AppID: firstApp, Name: "Played Dated", PlaytimeForever: 210, Playtime2Weeks: 40, RtimeLastPlayed: 1735776000}, // 2025-01-02
+		{AppID: secondApp, Name: "Played Unknown Date", PlaytimeForever: 60, RtimeLastPlayed: 0},
+		{AppID: thirdApp, Name: "Never Opened", PlaytimeForever: 0, RtimeLastPlayed: 0},
+	}, []game{
+		{AppID: firstApp, Name: "Played Dated", PlaytimeForever: 210, Playtime2Weeks: 40},
+	}, 3)
+
+	fixedNow := time.Date(2026, 11, 29, 14, 30, 0, 0, time.UTC)
+	dir := t.TempDir()
+	// Pre-seed a legacy annotation without UpdatedAt on secondApp.
+	requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, secondApp, BacklogEntry{Status: BacklogQueued}))
+
+	a := &app{}
+	h := startInboxTestHost(t, f, a, func() time.Time { return fixedNow }, dir, "zh-Hans", `"inbox_events_enabled":false`)
+
+	for _, tc := range []struct {
+		locale            string
+		wantLastPlayed    string
+		wantSteamDetail   string
+		wantNever         string
+		wantUnknown       string
+		wantUpdated       string
+		wantUpdatedLegacy string
+		wantRatingLabel   string
+		wantUnrated       string
+	}{
+		{
+			locale:            "zh-Hans",
+			wantLastPlayed:    "上次游玩",
+			wantSteamDetail:   "Steam 官方（UTC）",
+			wantNever:         "未玩过",
+			wantUnknown:       "暂无记录",
+			wantUpdated:       "标注更新时间 · 2026-11-29（本机）",
+			wantUpdatedLegacy: "标注更新时间 · 暂无记录（本机）",
+			wantRatingLabel:   "个人评分",
+			wantUnrated:       "未评分",
+		},
+		{
+			locale:            "en-US",
+			wantLastPlayed:    "Last played",
+			wantSteamDetail:   "Steam (UTC)",
+			wantNever:         "Never played",
+			wantUnknown:       "Not recorded",
+			wantUpdated:       "Annotation updated · 2026-11-29 (local)",
+			wantUpdatedLegacy: "Annotation updated · Not recorded (local)",
+			wantRatingLabel:   "Personal rating",
+			wantUnrated:       "Unrated",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			overview := viewAnswer(t, h, nav)
+
+			// 1. Played game with official Steam RtimeLastPlayed: verify rating-only save & distinct timestamps.
+			detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+			raw, _ := json.Marshal(detail)
+			if err := exttest.CheckView(raw, false); err != nil {
+				t.Fatalf("detail view failed exttest.CheckView: %v", err)
+			}
+			contains(t, string(raw),
+				`"label":"`+tc.wantLastPlayed+`"`, `"value":"2025-01-02"`, `"detail":"`+tc.wantSteamDetail+`"`,
+				`"name":"backlog_rating"`, `"label":"`+tc.wantRatingLabel+`"`, `"title":"`+tc.wantUnrated+`"`, `"title":"5 ★"`, `"title":"1 ★"`,
+			)
+
+			// Rating-only save (status left unset "").
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogStatusField: "",
+				backlogRatingField: "5",
+				backlogNoteField:   "",
+				backlogTagsField:   "",
+			})
+			got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+			if err != nil || !ok || got.Status != "" || got.Rating != 5 || !got.UpdatedAt.Equal(fixedNow) {
+				t.Fatalf("rating-only save mismatch: %+v, ok=%t, err=%v", got, ok, err)
+			}
+			raw, _ = json.Marshal(detail)
+			if err := exttest.CheckView(raw, false); err != nil {
+				t.Fatalf("detail view after rating-only save failed exttest.CheckView: %v", err)
+			}
+			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in section 2.
+			sec0, _ := json.Marshal(detail.Sections[0])
+			sec2, _ := json.Marshal(detail.Sections[2])
+			contains(t, string(sec0), "2025-01-02")
+			assertHidden(t, string(sec0), "2026-11-29")
+			contains(t, string(sec2), tc.wantUpdated, `"value":"5"`)
+			assertHidden(t, string(sec2), "2025-01-02")
+
+			// Verify library row shows positive ★ 5 badge for rating-only entry.
+			back := act(t, h, nav, detail, "back", nil)
+			libRaw, _ := json.Marshal(back.Sections[2])
+			contains(t, string(libRaw), `"badge":{"text":"★ 5","tone":"positive"}`)
+
+			// Opening from recentSection also displays the official Steam Last played date from owned cache.
+			fromRecent := act(t, h, nav, back, "recent-game-"+appIDText(firstApp), nil)
+			recentSec0, _ := json.Marshal(fromRecent.Sections[0])
+			contains(t, string(recentSec0), "2025-01-02")
+
+			// Update status + rating + note + tags together, then update rating alone, then reset rating to 0.
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogStatusField: string(BacklogPlaying),
+				backlogRatingField: "4",
+				backlogNoteField:   "Great combat",
+				backlogTagsField:   "action, solo",
+			})
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogRatingField: "2",
+			})
+			got, ok, err = NewBacklogStore(dir).Get(fixtureID, firstApp)
+			if err != nil || !ok || got.Status != BacklogPlaying || got.Rating != 2 || got.Note != "Great combat" {
+				t.Fatalf("rating update lost sibling fields: %+v, ok=%t, err=%v", got, ok, err)
+			}
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogRatingField: "0",
+			})
+			got, ok, err = NewBacklogStore(dir).Get(fixtureID, firstApp)
+			if err != nil || !ok || got.Status != BacklogPlaying || got.Rating != 0 {
+				t.Fatalf("resetting rating to 0 should preserve status: %+v, ok=%t, err=%v", got, ok, err)
+			}
+
+			// Invalid rating values are rejected.
+			for _, badVal := range []string{"-1", "6", "five"} {
+				badReq := nav
+				badReq.Action, badReq.State = "backlog-save", detail.State
+				badReq.Values = map[string]string{backlogRatingField: badVal}
+				var extErr *ext.Error
+				if err := h.Call("ui.action", badReq, nil); !errors.As(err, &extErr) || extErr.Code != "invalid" {
+					t.Fatalf("backlog-save accepted invalid rating %q: %v", badVal, err)
+				}
+			}
+
+			// Re-set rating then clear everything with backlog-clear.
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{backlogRatingField: "5"})
+			detail = act(t, h, nav, detail, "backlog-clear", nil)
+			if _, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || ok {
+				t.Fatalf("backlog-clear did not remove rated entry: ok=%t, err=%v", ok, err)
+			}
+
+			// Clearing a rating-only entry by setting rating back to "0" deletes the entry cleanly.
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{backlogStatusField: "", backlogRatingField: "3"})
+			clearReq := nav
+			clearReq.Action, clearReq.State = "backlog-save", detail.State
+			clearReq.Values = map[string]string{backlogStatusField: "", backlogRatingField: "0", backlogNoteField: "", backlogTagsField: ""}
+			var clearRes wire.ActionResult
+			requireStoreOK(t, h.Call("ui.action", clearReq, &clearRes))
+			requireStoreOK(t, wire.CheckView(clearRes.View))
+			if _, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || ok {
+				t.Fatalf("clearing last field via form save did not delete entry: ok=%t, err=%v", ok, err)
+			}
+
+			// 2. Played game with RtimeLastPlayed == 0 + legacy annotation (no UpdatedAt).
+			detail2 := act(t, h, nav, overview, "library-game-"+appIDText(secondApp), nil)
+			sec0Unknown, _ := json.Marshal(detail2.Sections[0])
+			sec2Legacy, _ := json.Marshal(detail2.Sections[2])
+			contains(t, string(sec0Unknown), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantUnknown+`"`)
+			contains(t, string(sec2Legacy), tc.wantUpdatedLegacy)
+
+			// 3. Unplayed (0 min) game with RtimeLastPlayed == 0 displays explicit "Never played" / "未玩过".
+			detail3 := act(t, h, nav, overview, "library-game-"+appIDText(thirdApp), nil)
+			sec0Never, _ := json.Marshal(detail3.Sections[0])
+			contains(t, string(sec0Never), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantNever+`"`)
+		})
+	}
 }

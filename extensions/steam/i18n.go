@@ -15,7 +15,8 @@ type text struct {
 	playStatusAll, playStatusPlayed, playStatusUnplayed                 string
 	noRecent, noGames, noMatches, noFilteredMatches                     string
 	noPlayedGames, noUnplayedGames, missingGame, noWishes               string
-	lastPlayedRow                                                       string
+	lastPlayedRow, lastPlayedLabel, lastPlayedSteamDetail               string
+	lastPlayedNever, lastPlayedUnknown                                  string
 	noPrice, priceUnchecked, freeToPlay                                 string
 	inGameBadge, freeBadge, unpricedBadge, pricePendingBadge            string
 	achievements, noAchievements, unlocked, game, playing, unknown      string
@@ -186,9 +187,11 @@ type memoryText struct {
 }
 
 type backlogText struct {
-	title, annotation, status, note, tags, unmarked, overlap         string
+	title, annotation, status, statusUnset, rating, unrated          string
+	note, tags, unmarked, overlap                                    string
+	updatedAt, updatedAtUnknown                                      string
 	notePlaceholder, noteDetail, tagsPlaceholder, tagsDetail         string
-	invalidNote, invalidTags                                         string
+	invalidNote, invalidTags, invalidRating                          string
 	save, clear, confirmClear, saved, cleared, accountChanged        string
 	activity                                                         map[string]string
 	statuses                                                         map[BacklogStatus]string
@@ -226,7 +229,8 @@ var english = text{
 	noRecent: "No games played in the last two weeks.", noGames: "No owned games are visible.",
 	noMatches: "No games match this search.", noFilteredMatches: "No games match this search and filter.",
 	noPlayedGames: "No played games in your library yet.", noUnplayedGames: "No unplayed (0 min) games in your library.",
-	lastPlayedRow: "Last played %s",
+	lastPlayedRow: "Last played %s", lastPlayedLabel: "Last played", lastPlayedSteamDetail: "Steam (UTC)",
+	lastPlayedNever: "Never played", lastPlayedUnknown: "Not recorded",
 	missingGame:   "This game is unavailable in the current list.",
 	noWishes:    "The wishlist is empty.", noPrice: "No price listed in this region.", priceUnchecked: "Price unavailable.", freeToPlay: "Free to play",
 	inGameBadge: "In game", freeBadge: "Free", unpricedBadge: "Unpriced", pricePendingBadge: "Pending",
@@ -467,15 +471,19 @@ var english = text{
 		problemCoopStore:        "Some Store categories could not be checked. Games with unknown multiplayer support are included.",
 	},
 	backlog: backlogText{
-		title: "Backlog & local progress", annotation: "Local backlog annotation", status: "Status",
+		title: "Backlog & local progress", annotation: "Local backlog annotation", status: "Status", statusUnset: "Not set",
+		rating: "Personal rating", unrated: "Unrated",
 		note: "Note", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
-		notePlaceholder: "Write your progress notes or thoughts (up to 240 characters)",
-		noteDetail:      "Saved locally on this device (up to 240 characters).",
-		tagsPlaceholder: "e.g. solo, co-op, weekend",
-		tagsDetail:      "Separate multiple tags with commas or spaces (up to 8 tags, 32 characters each).",
-		invalidNote:     "Notes must be valid text of at most 240 characters.",
-		invalidTags:     "Use at most 8 tags, each up to 32 characters, separated by commas or spaces.",
-		save:            "Save annotation", clear: "Clear annotation", confirmClear: "Clear this game's local status, note and tags?",
+		updatedAt:        "Annotation updated · %s (local)",
+		updatedAtUnknown: "Annotation updated · Not recorded (local)",
+		notePlaceholder:  "Write your progress notes or thoughts (up to 240 characters)",
+		noteDetail:       "Saved locally on this device (up to 240 characters).",
+		tagsPlaceholder:  "e.g. solo, co-op, weekend",
+		tagsDetail:       "Separate multiple tags with commas or spaces (up to 8 tags, 32 characters each).",
+		invalidNote:      "Notes must be valid text of at most 240 characters.",
+		invalidTags:      "Use at most 8 tags, each up to 32 characters, separated by commas or spaces.",
+		invalidRating:    "Choose a personal rating from 1 to 5 stars, or Unrated.",
+		save:             "Save annotation", clear: "Clear annotation", confirmClear: "Clear this game's local status, rating, note and tags?",
 		saved: "Local Steam annotation saved.", cleared: "Local Steam annotation cleared.",
 		accountChanged: "Your Steam account changed. Reopen this game to edit its annotation.",
 		activity: map[string]string{
@@ -508,7 +516,8 @@ var chinese = text{
 	noRecent: "近两周没有游玩记录。", noGames: "没有可见的游戏。",
 	noMatches: "没有符合搜索条件的游戏。", noFilteredMatches: "没有符合当前搜索和筛选条件的游戏。",
 	noPlayedGames: "游戏库里还没有已玩过的游戏。", noUnplayedGames: "游戏库里没有 0 分钟未玩的游戏。",
-	lastPlayedRow: "上次游玩 %s",
+	lastPlayedRow: "上次游玩 %s", lastPlayedLabel: "上次游玩", lastPlayedSteamDetail: "Steam 官方（UTC）",
+	lastPlayedNever: "未玩过", lastPlayedUnknown: "暂无记录",
 	missingGame:   "当前列表中没有这款游戏。",
 	noWishes:    "愿望单为空。", noPrice: "此地区没有挂牌价格。", priceUnchecked: "暂时无法获取价格。", freeToPlay: "免费游玩",
 	inGameBadge: "正在游玩", freeBadge: "免费", unpricedBadge: "未定价", pricePendingBadge: "待查价",
@@ -749,15 +758,19 @@ var chinese = text{
 		problemCoopStore:        "暂时无法确认部分商店类别，结果保留联机支持情况未知的游戏。",
 	},
 	backlog: backlogText{
-		title: "吃灰盘点与标注", annotation: "本机游戏标注", status: "游玩状态",
+		title: "吃灰盘点与标注", annotation: "本机游戏标注", status: "游玩状态", statusUnset: "未设置",
+		rating: "个人评分", unrated: "未评分",
 		note: "个人备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
-		notePlaceholder: "记录游玩进度、攻略心得或下次打开提醒（最多 240 字）",
-		noteDetail:      "仅保存在本机，最多 240 字。",
-		tagsPlaceholder: "例如：RPG, 联机, 周末短局",
-		tagsDetail:      "支持中英文逗号或空格分隔多个标签，最多 8 个、每个最多 32 字，保存时自动去重。",
-		invalidNote:     "个人备注需为有效文本且不超过 240 字。",
-		invalidTags:     "最多填写 8 个标签，每个不超过 32 字（用逗号或空格分隔）。",
-		save:            "保存标注", clear: "清除标注", confirmClear: "清除这款游戏的本机状态、备注和标签？",
+		updatedAt:        "标注更新时间 · %s（本机）",
+		updatedAtUnknown: "标注更新时间 · 暂无记录（本机）",
+		notePlaceholder:  "记录游玩进度、攻略心得或下次打开提醒（最多 240 字）",
+		noteDetail:       "仅保存在本机，最多 240 字。",
+		tagsPlaceholder:  "例如：RPG, 联机, 周末短局",
+		tagsDetail:       "支持中英文逗号或空格分隔多个标签，最多 8 个、每个最多 32 字，保存时自动去重。",
+		invalidNote:      "个人备注需为有效文本且不超过 240 字。",
+		invalidTags:      "最多填写 8 个标签，每个不超过 32 字（用逗号或空格分隔）。",
+		invalidRating:    "个人评分请选择 1–5 星或未评分。",
+		save:             "保存标注", clear: "清除标注", confirmClear: "清除这款游戏的本机状态、评分、备注和标签？",
 		saved: "已保存本机 Steam 游戏标注。", cleared: "已清除本机 Steam 游戏标注。",
 		accountChanged: "Steam 账号已切换，请重新打开游戏详情再编辑标注。",
 		activity: map[string]string{

@@ -187,9 +187,9 @@ func TestBacklogRatingReadsLegacySnapshot(t *testing.T) {
 	if err != nil || !ok || !reflect.DeepEqual(got, BacklogEntry{Status: BacklogPlaying, Note: "Legacy note", Tags: []string{"solo"}}) {
 		t.Fatalf("could not read an unrated legacy annotation: %+v, %t, %v", got, ok, err)
 	}
-	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{Rating: 5}))
+	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{Rating: 5, UpdatedAt: fixtureObservationAt}))
 	got, ok, err = NewBacklogStore(dir).Get(fixtureID, secondApp)
-	if err != nil || !ok || got.Rating != 5 || got.Status != "" {
+	if err != nil || !ok || got.Rating != 5 || got.Status != "" || !got.UpdatedAt.Equal(fixtureObservationAt) {
 		t.Fatalf("rating-only annotation did not survive reopening: %+v, %t, %v", got, ok, err)
 	}
 	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{}))

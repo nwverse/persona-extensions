@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -169,12 +170,13 @@ func (args backlogSummaryArgs) matches(games []backlogGame) []backlogGame {
 }
 
 type backlogMarkArgs struct {
-	AppID  uint32         `json:"appid"`
-	Status *BacklogStatus `json:"status"`
-	Rating *int           `json:"rating"`
-	Note   *string        `json:"note"`
-	Tags   *[]string      `json:"tags"`
-	Clear  bool           `json:"clear"`
+	AppID            uint32         `json:"appid"`
+	Status           *BacklogStatus `json:"status"`
+	Rating           *int           `json:"rating"`
+	Note             *string        `json:"note"`
+	Tags             *[]string      `json:"tags"`
+	Clear            bool           `json:"clear"`
+	allowEmptyStatus bool
 }
 
 func (args backlogMarkArgs) apply(entry BacklogEntry) BacklogEntry {
@@ -207,13 +209,25 @@ func (args backlogMarkArgs) validate() error {
 	if !hasFields {
 		return invalid("Provide a status, rating, note, tags, or clear:true.")
 	}
-	if args.Status != nil && *args.Status == "" {
+	if args.Status != nil && *args.Status == "" && !args.allowEmptyStatus {
 		return invalid("Provide a valid Steam backlog status.")
 	}
 	if err := validateBacklogEntry(args.apply(BacklogEntry{})); err != nil {
 		return invalid(err.Error())
 	}
 	return nil
+}
+
+func parseBacklogRatingInput(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0" {
+		return 0, nil
+	}
+	rating, err := strconv.Atoi(raw)
+	if err != nil || rating < 1 || rating > maxBacklogRating {
+		return 0, errors.New("invalid Steam backlog rating")
+	}
+	return rating, nil
 }
 
 func cleanBacklogNoteInput(raw string) (string, error) {
@@ -288,6 +302,7 @@ func (a *app) markBacklog(ctx context.Context, id string, args backlogMarkArgs) 
 		if !args.Clear {
 			next := args.apply(entry)
 			if !next.empty() {
+				next.UpdatedAt = a.clock().UTC()
 				result = &next
 			}
 		}

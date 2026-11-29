@@ -559,10 +559,11 @@ var backlogStatuses = [...]BacklogStatus{
 }
 
 type BacklogEntry struct {
-	Status BacklogStatus `json:"status,omitempty"`
-	Rating int           `json:"rating,omitempty"`
-	Note   string        `json:"note,omitempty"`
-	Tags   []string      `json:"tags,omitempty"`
+	Status    BacklogStatus `json:"status,omitempty"`
+	Rating    int           `json:"rating,omitempty"`
+	Note      string        `json:"note,omitempty"`
+	Tags      []string      `json:"tags,omitempty"`
+	UpdatedAt time.Time     `json:"updated_at,omitzero"`
 }
 
 func (e BacklogEntry) empty() bool {
@@ -601,6 +602,9 @@ func validateBacklogEntry(entry BacklogEntry) error {
 			return fmt.Errorf("backlog tags must be nonblank UTF-8 strings up to %d characters", maxBacklogTagRunes)
 		}
 	}
+	if !entry.UpdatedAt.IsZero() && !validSnapshotTime(entry.UpdatedAt) {
+		return errors.New("backlog updated timestamp must be valid")
+	}
 	return nil
 }
 
@@ -636,6 +640,9 @@ func (s *BacklogStore) edit(steamID string, appID uint32, change func(BacklogEnt
 		}
 		entry := *next
 		entry.Tags = slices.Clone(entry.Tags)
+		if !entry.UpdatedAt.IsZero() {
+			entry.UpdatedAt = entry.UpdatedAt.UTC()
+		}
 		entries[key] = entry
 		return true, nil
 	})

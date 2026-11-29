@@ -32,8 +32,16 @@ type app struct {
 	backlog     *BacklogStore
 	discovery   *steamDiscovery
 	images      *imageProxy
+	now         func() time.Time
 	locale      string
 	triageRules string
+}
+
+func (a *app) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 func main() {
@@ -45,6 +53,9 @@ func program(client *http.Client, now func() time.Time) ext.Program {
 }
 
 func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
+	if now == nil {
+		now = time.Now
+	}
 	if client == nil {
 		client = steamHTTP(nil, httpTimeout)
 	} else {
@@ -72,6 +83,7 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			a.publicStore = newPublicStoreService(client, now)
 			a.backlog = NewBacklogStore(dir)
 			a.images = newImageProxy(client, now)
+			a.now = now
 			a.locale = in.Hub.Locale
 			a.triageRules = pluginkit.TriageRules(in.InitializeParams.Config)
 			a.discovery = nil
