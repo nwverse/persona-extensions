@@ -385,6 +385,7 @@ func TestProtocolTools(t *testing.T) {
 	for _, tc := range []struct{ name, args string }{
 		{"steam_profile", `{"steam_id":"another_account"}`},
 		{"steam_library", `{"sort":"currency"}`},
+		{"steam_library", `{"play_status":"queued"}`},
 		{"steam_library", `{"limit":51}`},
 		{"steam_recent_games", `{"offset":-1}`},
 		{"steam_wishlist", `{"country_code":"JP"}`},
@@ -407,6 +408,52 @@ func TestProtocolTools(t *testing.T) {
 	var e *ext.Error
 	if err := h.Call("connector.actions.list", wire.ConnectorParams{Contribution: extensionID}, nil); !errors.As(err, &e) || e.Code != wire.ErrorCodeUnknownMethod {
 		t.Fatalf("write namespace was enabled: %v", err)
+	}
+}
+
+func TestLibraryPlayHistory(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	f.reply(ownedPath, http.StatusOK, `{"response":{"game_count":7,"games":[
+		{"appid":5,"name":"Older","playtime_forever":200,"rtime_last_played":1735689600},
+		{"appid":4,"name":"Later Time","playtime_forever":10,"rtime_last_played":1735776000},
+		{"appid":3,"name":"Same Name","playtime_forever":20,"rtime_last_played":1735776000},
+		{"appid":2,"name":"same name","playtime_forever":20,"rtime_last_played":1735776000},
+		{"appid":1,"name":"First Name","playtime_forever":20,"rtime_last_played":1735776000},
+		{"appid":6,"name":"Unplayed","playtime_forever":0,"rtime_last_played":1735862400},
+		{"appid":7,"name":"Unknown Last Play","playtime_forever":100,"rtime_last_played":0}]}}`)
+	h := startTestHost(t, f, fixtureID, "", t.TempDir())
+	read := func(args string, wantIDs ...uint32) []json.RawMessage {
+		t.Helper()
+		var out struct {
+			Games []json.RawMessage `json:"games"`
+		}
+		if err := json.Unmarshal([]byte(toolAnswer(t, h, "steam_library", args)), &out); err != nil {
+			t.Fatal(err)
+		}
+		var ids []uint32
+		for _, row := range out.Games {
+			var g struct {
+				AppID uint32 `json:"appid"`
+			}
+			if err := json.Unmarshal(row, &g); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, g.AppID)
+		}
+		if !slices.Equal(ids, wantIDs) {
+			t.Fatalf("%s returned AppIDs %v, want %v", args, ids, wantIDs)
+		}
+		return out.Games
+	}
+	read(`{}`, 5, 7, 1, 2, 3, 4, 6)
+	played := read(`{"sort":"last_played","play_status":"played"}`, 1, 2, 3, 4, 5, 7)
+	contains(t, string(played[0]), `"last_played_at":"2025-01-02T00:00:00Z"`)
+	assertHidden(t, string(played[len(played)-1]), "last_played_at")
+	read(`{"play_status":"unplayed"}`, 6)
+	read(`{"sort":"last_played","play_status":"all","offset":1,"limit":2}`, 1, 2)
+	read(`{"play_status":"played","query":"UNPLAYED"}`)
+	if steamRequests(f) != 2 || f.hit(ownedPath) != 1 || f.hit(playerPath) != 1 {
+		t.Fatal("library queries must reuse the owned games read without extra Steam requests")
 	}
 }
 

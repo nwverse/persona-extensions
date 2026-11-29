@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 type problem string
 
 const (
@@ -50,6 +52,14 @@ type game struct {
 	Name            string `json:"name,omitempty"`
 	Playtime2Weeks  uint32 `json:"playtime_2weeks"`
 	PlaytimeForever uint32 `json:"playtime_forever"`
+	RtimeLastPlayed int64  `json:"rtime_last_played,omitempty"`
+}
+
+func (g game) lastPlayedAt() time.Time {
+	if g.RtimeLastPlayed == 0 {
+		return time.Time{}
+	}
+	return time.Unix(g.RtimeLastPlayed, 0).UTC()
 }
 
 type gameList struct {

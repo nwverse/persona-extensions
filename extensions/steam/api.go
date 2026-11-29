@@ -332,6 +332,7 @@ func (c steamClient) games(ctx context.Context, id string, recent bool) (*gameLi
 		params.Set("include_appinfo", "1")
 		params.Set("include_played_free_games", "1")
 	}
+	// GetOwnedGames includes rtime_last_played in each game when Steam records it.
 	var reply struct {
 		Response *struct {
 			GameCount  *int   `json:"game_count"`

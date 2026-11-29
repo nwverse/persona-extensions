@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -27,8 +28,11 @@ var tools = append([]wire.ConnectorTool{
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `}}`),
 	},
 	{
-		Name: "steam_library", Description: "List owned Steam games or search by title or AppID. Sort by lifetime playtime (descending) or name. Use next_offset to read more.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `,"query":{"type":"string","description":"Title or AppID, up to 100 characters."},"sort":{"type":"string","enum":["playtime","name"],"default":"playtime"}}}`),
+		Name: "steam_library", Description: "List owned Steam games or search by title or AppID. Sort by lifetime playtime, last played, or name. Filter by whether Steam recorded any lifetime playtime. Use next_offset to read more.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `,
+			"query":{"type":"string","description":"Title or AppID, up to 100 characters."},
+			"sort":{"type":"string","enum":["playtime","last_played","name"],"default":"playtime"},
+			"play_status":{"type":"string","enum":["all","played","unplayed"],"default":"all"}}}`),
 	},
 	{
 		Name: "steam_achievements", Description: "Read unlocked and total Steam achievements for one AppID, when Steam shares them.",
@@ -58,6 +62,19 @@ func (p listArgs) limit() int {
 
 func (p listArgs) valid() bool {
 	return p.Offset >= 0 && p.Offset <= maxGames && p.limit() >= 1 && p.limit() <= maxToolLimit
+}
+
+type toolGame struct {
+	AppID           uint32    `json:"appid"`
+	Name            string    `json:"name,omitempty"`
+	Playtime2Weeks  uint32    `json:"playtime_2weeks"`
+	PlaytimeForever uint32    `json:"playtime_forever"`
+	LastPlayedAt    time.Time `json:"last_played_at,omitzero"`
+}
+
+func gameForTool(g game) toolGame {
+	return toolGame{AppID: g.AppID, Name: g.Name, Playtime2Weeks: g.Playtime2Weeks,
+		PlaytimeForever: g.PlaytimeForever, LastPlayedAt: g.lastPlayedAt()}
 }
 
 type toolWarning struct {
@@ -92,9 +109,14 @@ func describeReading[T any](out map[string]any, dataset string, reading reading[
 }
 
 func setPage[T any](out map[string]any, key string, items []T, p listArgs) []T {
+	page := listPage(out, items, p)
+	out[key] = page
+	return page
+}
+
+func listPage[T any](out map[string]any, items []T, p listArgs) []T {
 	start := min(len(items), p.Offset)
 	end := min(len(items), start+p.limit())
-	out[key] = items[start:end]
 	out["offset"], out["limit"], out["matched_count"] = p.Offset, p.limit(), len(items)
 	if end < len(items) {
 		out["next_offset"] = end
@@ -227,24 +249,39 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 	case "steam_library":
 		var args struct {
 			listArgs
-			Query string `json:"query"`
-			Sort  string `json:"sort"`
+			Query      string `json:"query"`
+			Sort       string `json:"sort"`
+			PlayStatus string `json:"play_status"`
 		}
-		if !decodeArgs(raw, &args) || !args.valid() {
-			return wire.ConnectorCallResult{}, invalid("Use a query of at most 100 characters, sort by playtime or name, and specify bounded pagination.")
+		if !decodeArgs(raw, &args) || !args.valid() || utf8.RuneCountInString(args.Query) > maxQueryRunes {
+			return wire.ConnectorCallResult{}, invalid("Use a query of at most 100 characters and bounded pagination.")
 		}
-		if args.Sort == "" {
+		switch args.Sort {
+		case "":
 			args.Sort = sortPlaytime
+		case sortPlaytime, sortLastPlayed, sortName:
+		default:
+			return wire.ConnectorCallResult{}, invalid("Sort the library by playtime, last_played, or name.")
 		}
-		if utf8.RuneCountInString(args.Query) > maxQueryRunes || (args.Sort != sortName && args.Sort != sortPlaytime) {
-			return wire.ConnectorCallResult{}, invalid("Use a query of at most 100 characters and sort by playtime or name.")
+		switch args.PlayStatus {
+		case "":
+			args.PlayStatus = playStatusAll
+		case playStatusAll, playStatusPlayed, playStatusUnplayed:
+		default:
+			return wire.ConnectorCallResult{}, invalid("Use a play_status of all, played, or unplayed.")
 		}
 		p := d.toolAccount(ctx, out, t)
 		r := d.ownedGames(ctx, p, false)
 		describeReading(out, "library", r, t)
 		if r.Data != nil {
 			out["available"], out["owned_game_count"], out["truncated"] = true, r.Data.Total, r.Data.Truncated
-			setPage(out, "games", libraryGames(r.Data.Games, args.Query, args.Sort), args.listArgs)
+			matches := queryLibraryGames(r.Data.Games, args.Query, args.Sort, args.PlayStatus)
+			page := listPage(out, matches, args.listArgs)
+			games := make([]toolGame, 0, len(page))
+			for _, g := range page {
+				games = append(games, gameForTool(g))
+			}
+			out["games"] = games
 		}
 	case "steam_achievements":
 		var args struct {

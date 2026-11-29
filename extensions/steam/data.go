@@ -12,8 +12,13 @@ import (
 )
 
 const (
-	sortPlaytime  = "playtime"
-	sortName      = "name"
+	sortPlaytime       = "playtime"
+	sortLastPlayed     = "last_played"
+	sortName           = "name"
+	playStatusAll      = "all"
+	playStatusPlayed   = "played"
+	playStatusUnplayed = "unplayed"
+
 	maxQueryRunes = 100
 	readBudget    = 18 * time.Second
 	httpTimeout   = 12 * time.Second
@@ -237,19 +242,52 @@ func compareRecent(a, b game) int {
 	return compareName(a, b)
 }
 
+func comparePlaytime(a, b game) int {
+	if byTime := cmp.Compare(b.PlaytimeForever, a.PlaytimeForever); byTime != 0 {
+		return byTime
+	}
+	return compareName(a, b)
+}
+
+func compareLastPlayed(a, b game) int {
+	if byTime := cmp.Compare(b.RtimeLastPlayed, a.RtimeLastPlayed); byTime != 0 {
+		return byTime
+	}
+	return comparePlaytime(a, b)
+}
+
+func matchesPlayStatus(g game, status string) bool {
+	switch status {
+	case playStatusAll:
+		return true
+	case playStatusPlayed:
+		return g.PlaytimeForever > 0
+	case playStatusUnplayed:
+		return g.PlaytimeForever == 0
+	default:
+		return false
+	}
+}
+
 func libraryGames(list []game, query, sort string) []game {
+	return queryLibraryGames(list, query, sort, playStatusAll)
+}
+
+func queryLibraryGames(list []game, query, sort, playStatus string) []game {
 	query = strings.ToLower(strings.TrimSpace(query))
 	matches := make([]game, 0, len(list))
 	for _, g := range list {
-		if query == "" || strings.Contains(strings.ToLower(g.Name), query) || appIDText(g.AppID) == query {
+		if matchesPlayStatus(g, playStatus) && (query == "" || strings.Contains(strings.ToLower(g.Name), query) || appIDText(g.AppID) == query) {
 			matches = append(matches, g)
 		}
 	}
-	slices.SortFunc(matches, func(a, b game) int {
-		if sort == sortPlaytime && a.PlaytimeForever != b.PlaytimeForever {
-			return cmp.Compare(b.PlaytimeForever, a.PlaytimeForever)
-		}
-		return compareName(a, b)
-	})
+	compare := compareName
+	switch sort {
+	case sortPlaytime:
+		compare = comparePlaytime
+	case sortLastPlayed:
+		compare = compareLastPlayed
+	}
+	slices.SortFunc(matches, compare)
 	return matches
 }
