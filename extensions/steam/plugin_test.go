@@ -35,7 +35,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.12"
+	const release = "0.3.13"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -893,12 +893,12 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	games := []game{
-		{AppID: 101, Name: "Alpha Veteran", PlaytimeForever: 900, RtimeLastPlayed: 1735689600},  // 2025-01-01
-		{AppID: 102, Name: "Beta Recent", PlaytimeForever: 120, RtimeLastPlayed: 1764288000},    // 2025-11-28
-		{AppID: 103, Name: "Gamma NoTimestamp", PlaytimeForever: 45, RtimeLastPlayed: 0},        // played, no rtime
-		{AppID: 104, Name: "Delta Unplayed", PlaytimeForever: 0, RtimeLastPlayed: 1764374400},   // unplayed (0 min)
-		{AppID: 105, Name: "Epsilon RatingOnly", PlaytimeForever: 30, RtimeLastPlayed: 0},       // rating-only 3★
-		{AppID: 106, Name: "Zeta LowRating", PlaytimeForever: 15, RtimeLastPlayed: 0},           // rating-only 2★
+		{AppID: 101, Name: "Alpha Veteran", PlaytimeForever: 900, RtimeLastPlayed: 1735689600}, // 2025-01-01
+		{AppID: 102, Name: "Beta Recent", PlaytimeForever: 120, RtimeLastPlayed: 1764288000},   // 2025-11-28
+		{AppID: 103, Name: "Gamma NoTimestamp", PlaytimeForever: 45, RtimeLastPlayed: 0},       // played, no rtime
+		{AppID: 104, Name: "Delta Unplayed", PlaytimeForever: 0, RtimeLastPlayed: 1764374400},  // unplayed (0 min)
+		{AppID: 105, Name: "Epsilon RatingOnly", PlaytimeForever: 30, RtimeLastPlayed: 0},      // rating-only 3★
+		{AppID: 106, Name: "Zeta LowRating", PlaytimeForever: 15, RtimeLastPlayed: 0},          // rating-only 2★
 	}
 	for i := range 10 {
 		games = append(games, game{
