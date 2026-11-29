@@ -1,16 +1,27 @@
 # Steam
 
-Steam 0.3.10 researches Store games and checks public wishlist prices. Open **Personal › Steam** for a step-by-step bilingual onboarding guide when unconfigured, or to browse the wishlist with game artwork and set per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable library, achievements, local game annotations, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a monochrome template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.11 researches Store games and checks public wishlist prices. Open **Personal › Steam** for a step-by-step bilingual onboarding guide when unconfigured, or to browse the wishlist with game artwork and set per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable library, achievements, local game annotations, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a monochrome template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
 
 The wishlist loads regional prices, titles and release information together through Steam StoreBrowse. A slow batch leaves the other results visible. When a default game cover returns HTTP 404, the image proxy can look up official artwork for that AppID. When Steam temporarily fails, the page labels any usable cached snapshot. [Network and cache behavior](../../docs/extensions/steam.md#network-and-credentials)
 
 ## Setup
 
-Steam 0.3.10 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies) and provides an in-page bilingual setup guide and actionable recovery cards under **Personal › Steam**. The extension makes read-only requests and creates no Steam login sessions. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
+Steam 0.3.11 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies) and provides an in-page bilingual setup guide and actionable recovery cards under **Personal › Steam**. The extension makes read-only requests and creates no Steam login sessions. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467)
 
 - **Store research and public news** work before you configure an account. Pass an AppID to `steam_game_news` for one game's updates.
 - **Public access** uses a 17-digit SteamID64 or a `steamcommunity.com/profiles/<SteamID64>` URL in **Settings › Extensions › Steam**. Leave the key blank and set **My profile** and **Game details** to **Public** (and uncheck **Always keep my total playtime private even if users can see my game details**) so Steam can share the wishlist and playtime. You can browse prices, save local targets, and opt in to Inbox alerts, while a compact top banner explains how to unlock the full library later. [Your Steam profile](https://steamcommunity.com/my/) · [Steam privacy settings](https://steamcommunity.com/my/edit/settings)
 - **Personal Web API key access** also accepts `steamcommunity.com/id/<vanity>` URLs or plain vanity names. Register a personal key (any domain label such as `localhost` works; requires a non-limited Steam account) and paste it into **Personal Steam Web API key (optional)**. The Hub stores it as an encrypted secret. The extension uses it only for reads and follows Steam's privacy settings. Set **Friends List** to **Public** if you enable Friends Radar. [Steam Web API key registration](https://steamcommunity.com/dev/apikey) · [Full Steam setup](../../docs/extensions/steam.md#setup)
+
+## Settings layout
+
+Steam 0.3.11 requires Persona Hub build `202611250000` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
+
+Open **Settings › Extensions › Steam** for four groups of controls.
+
+- **Account & connection** shows the Steam profile URL or SteamID64 and the optional personal Web API key together before setup.
+- **Inbox & sync** groups Steam Inbox events, sale roundups, wishlist event types, the discount threshold, the daily event cap, and triage rules.
+- The main settings form keeps all four feature toggles visible. These control Friends Radar, patch notes summaries, gaming profile memory export, and game discovery.
+- **More configuration & advanced settings** holds the Store country or region override, memory export dimensions and item limit, and the discovery result limit.
 
 Leave **Store country or region override** blank or select **Automatic** to use the public profile location when a key is configured and Steam shares it. Prices and searches default to `US` when that location is unavailable or the key is blank. Choose a region to compare prices or research games there. [Store country resolution](../../docs/extensions/steam.md#store-country-or-region)
 
