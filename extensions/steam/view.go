@@ -122,10 +122,17 @@ func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 	if err != nil {
 		return nil, err
 	}
-	return a.page(ctx, t, st, false), nil
+	view := a.page(ctx, t, st, false)
+	a.images.applyArtwork(view)
+	return view, nil
 }
 
-func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.ActionResult, err error) {
+	defer func() {
+		if result != nil {
+			a.images.applyArtwork(result.View)
+		}
+	}()
 	t := a.viewText(r)
 	st, err := a.readState(r, t)
 	if err != nil {
@@ -224,6 +231,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 		return unavailablePage(t, d.setup)
 	}
+	ctx = context.WithValue(ctx, coverPrewarmKey{}, true)
 	st.SetupGuide = false
 	if st.From == storeSection {
 		st.AppID, st.From = 0, ""
@@ -252,9 +260,23 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 }
 
 func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	epoch := d.cache.disk.generation()
 	s := d.snapshot(ctx, t.storeLanguage, refresh, true)
-	if s.wishlist.Data != nil {
-		a.images.recordArtwork(s.wishlist.Data.Artwork)
+	if a.images != nil {
+		var ids []uint32
+		if list := s.recent.Data; list != nil && st.RecentPage > 0 {
+			start, end := window(len(list.Games), &st.RecentPage)
+			for _, game := range list.Games[start:end] {
+				ids = append(ids, game.AppID)
+			}
+		}
+		if list := s.wishlist.Data; list != nil && st.WishPage > 0 {
+			start, end := window(len(list.Items), &st.WishPage)
+			for _, item := range list.Items[start:end] {
+				ids = append(ids, item.AppID)
+			}
+		}
+		a.images.prewarmArtwork(ids, epoch)
 	}
 	view := &wire.View{Title: "Steam"}
 	profile := wire.Section{Title: t.overview}
@@ -443,14 +465,13 @@ func addRecapGames(section *wire.Section, t *text, games []recapGame) {
 	}
 }
 
-func (a *app) card(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
+func (a *app) card(ctx context.Context, r *ext.UIRequest) (view *wire.View, err error) {
+	defer func() { a.images.applyArtwork(view) }()
 	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
+	ctx = context.WithValue(ctx, coverPrewarmKey{}, true)
 	t := a.viewText(r)
 	s := a.snapshot(ctx, t.storeLanguage, false, false)
-	if s.wishlist.Data != nil {
-		a.images.recordArtwork(s.wishlist.Data.Artwork)
-	}
 	issue := s.player.Issue
 	if issue == "" && s.player.Data != nil && !s.player.Data.Public {
 		issue = problemPrivate

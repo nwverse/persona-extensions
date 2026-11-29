@@ -39,12 +39,14 @@ type steamData struct {
 	hunter      keyedCache[legacyAchievements]
 	storeBrowse keyedCache[map[uint32]storeBrowseItem]
 	cache       cacheEnv
-
+	images      *imageProxy
 	stores      steamStores
 	memory      memoryObservations
 	lastAccount atomic.Pointer[reading[player]]
 	inbox       atomic.Pointer[wishlistInbox]
 }
+
+type coverPrewarmKey struct{}
 
 func newSteamData(cfg config, key, dir string, httpClient *http.Client, cache cacheEnv) *steamData {
 	key = strings.TrimSpace(key)
@@ -187,7 +189,12 @@ func (d *steamData) ownedGames(ctx context.Context, p reading[player], refresh b
 }
 
 func (d *steamData) recentGames(ctx context.Context, p reading[player], refresh bool) reading[gameList] {
-	return d.readGames(ctx, p, d.recent, recentTTL, refresh, true)
+	epoch := d.cache.disk.generation()
+	result := d.readGames(ctx, p, d.recent, recentTTL, refresh, true)
+	if ctx.Value(coverPrewarmKey{}) == true {
+		d.prewarmRecent(result.Data, epoch)
+	}
+	return result
 }
 
 func (d *steamData) readGames(ctx context.Context, p reading[player], slot *cacheSlot[gameList], ttl time.Duration, refresh, recent bool) reading[gameList] {
@@ -195,8 +202,13 @@ func (d *steamData) readGames(ctx context.Context, p reading[player], slot *cach
 	if issue != "" {
 		return reading[gameList]{Issue: issue}
 	}
+	epoch := d.cache.disk.generation()
+	prewarm := recent && ctx.Value(coverPrewarmKey{}) == true
 	return slot.read(ctx, id, ttl, refresh, func(ctx context.Context) (*gameList, problem) {
 		list, issue := d.client.games(ctx, id, recent)
+		if prewarm && issue == "" {
+			d.prewarmRecent(list, epoch)
+		}
 		if !recent && issue == "" && list != nil && !list.Truncated && d.canObserve(id, p) {
 			snapshot := snapshotPlaytime(list, slot.now())
 			_ = d.stores.playtime.Record(id, snapshot)
@@ -227,14 +239,46 @@ func (d *steamData) wishlistWithCountry(ctx context.Context, p reading[player], 
 	if issue != "" {
 		return reading[wishList]{Issue: issue}, country
 	}
-	return d.wishes.read(ctx, id+"/"+country+"/"+language, wishlistTTL, refresh, func(ctx context.Context) (*wishList, problem) {
+	epoch := d.cache.disk.generation()
+	prewarm := ctx.Value(coverPrewarmKey{}) == true
+	r := d.wishes.read(ctx, id+"/"+country+"/"+language, wishlistTTL, refresh, func(ctx context.Context) (*wishList, problem) {
 		list, issue := d.client.wishlist(ctx, id, country, language)
+		if prewarm {
+			d.prewarmWishlist(list, epoch)
+		}
 		if list != nil && issue != problemCanceled && d.canObserve(id, p) {
 			at, quotes := d.wishes.now(), wishlistQuotes(list)
 			_ = d.stores.prices.Observe(id, country, at, quotes)
 		}
 		return list, issue
-	}), country
+	})
+	if prewarm {
+		d.prewarmWishlist(r.Data, epoch)
+	}
+	return r, country
+}
+
+func (d *steamData) prewarmRecent(list *gameList, epoch uint64) {
+	if list == nil || d.images == nil {
+		return
+	}
+	ids := make([]uint32, 0, pageSize)
+	for _, game := range list.Games[:min(len(list.Games), pageSize)] {
+		ids = append(ids, game.AppID)
+	}
+	d.images.prewarmArtwork(ids, epoch)
+}
+
+func (d *steamData) prewarmWishlist(list *wishList, epoch uint64) {
+	if list == nil || d.images == nil {
+		return
+	}
+	d.images.recordArtworkAt(list.Artwork, epoch)
+	ids := make([]uint32, 0, pageSize)
+	for _, item := range list.Items[:min(len(list.Items), pageSize)] {
+		ids = append(ids, item.AppID)
+	}
+	d.images.prewarmArtwork(ids, epoch)
 }
 
 func (d *steamData) achievements(ctx context.Context, p reading[player], appID uint32, refresh bool) reading[achievementProgress] {

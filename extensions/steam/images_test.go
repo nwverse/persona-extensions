@@ -281,7 +281,7 @@ func TestImageProxyFallbackSharesTimeout(t *testing.T) {
 			if waitForCover {
 				wantRequests++
 			}
-			if time.Since(start) != coverFallbackTimeout || requests != wantRequests {
+			if time.Since(start) != 4*time.Second || requests != wantRequests {
 				t.Fatalf("cover fallback took %s and made %d requests", time.Since(start), requests)
 			}
 		})
@@ -536,8 +536,8 @@ func TestImageProxyCacheTTLEvictionAndCoalescing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if img.MaxAge == nil || *img.MaxAge != int((imageCacheTTL-time.Hour).Seconds()) {
-		t.Fatalf("cached image max_age = %v, want %d", img.MaxAge, int((imageCacheTTL - time.Hour).Seconds()))
+	if img.MaxAge == nil || *img.MaxAge != imageMaxAge {
+		t.Fatalf("cached image max_age = %v, want %d", img.MaxAge, imageMaxAge)
 	}
 	if hits := cdn.hit(assetCDNHost, "/"+standardHeaderPath(firstApp)); hits != 1 {
 		t.Fatalf("cache hit refetched upstream (%d hits)", hits)
@@ -556,7 +556,7 @@ func TestImageProxyCacheTTLEvictionAndCoalescing(t *testing.T) {
 
 	// Bounded cache eviction keeps count <= imageCacheMaxItems.
 	for i := range imageCacheMaxItems + 10 {
-		proxy.putCached(fmt.Sprintf("app-header:%d", i+1), cachedImage{data: pngBytes, mime: "image/png"})
+		proxy.putCachedLocked(fmt.Sprintf("app-header:%d", i+1), cachedImage{data: pngBytes, mime: "image/png"})
 	}
 	proxy.mu.Lock()
 	count := len(proxy.cache)
@@ -746,6 +746,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 			return f.http.Transport.RoundTrip(req)
 		}),
 	}
+	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
 	hBroken := exttest.StartWith(t, manifest, serveSteam(t, &app{}, brokenCDN, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, fixtureID))
 		p.Secrets = map[string]string{keyName: f.key}

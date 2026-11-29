@@ -418,7 +418,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 
 	// Wishlist row in auto-region mode should pick the JP/JPY legacy target and carry wide thumbnail + click action.
 	wishRows := overview.Sections[3].Items
-	if len(wishRows) != 2 || wishRows[0].Thumbnail == nil || wishRows[0].Thumbnail.Ref != appCapsuleRef(firstApp) ||
+	if len(wishRows) != 2 || wishRows[0].Thumbnail == nil || !strings.HasPrefix(wishRows[0].Thumbnail.Ref, appCapsuleRef(firstApp)+":") ||
 		wishRows[0].Thumbnail.Aspect != wire.ThumbnailAspectWide || wishRows[0].Action == nil || wishRows[0].Action.ID != "wish-game-"+appIDText(firstApp) {
 		t.Fatalf("wishlist row missing Slice 3 thumbnail or Slice 4 action: %+v", wishRows)
 	}
@@ -430,7 +430,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	if len(detail.Sections) < 2 || len(detail.Sections[0].Items) < 2 ||
 		detail.Sections[0].Items[0].Type != wire.ComponentButton ||
 		detail.Sections[0].Items[1].Type != wire.ComponentImage ||
-		detail.Sections[0].Items[1].Src == nil || detail.Sections[0].Items[1].Src.Ref != appHeaderRef(firstApp) {
+		detail.Sections[0].Items[1].Src == nil || !strings.HasPrefix(detail.Sections[0].Items[1].Src.Ref, appHeaderRef(firstApp)+":") {
 		t.Fatalf("wishlist detail did not place hero banner directly below back button: %+v", detail.Sections[0].Items)
 	}
 	raw, err := json.Marshal(detail)
@@ -440,7 +440,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 
 	// Verify ui.image serves the wishlist hero image using the recorded hashed StoreBrowse artwork path.
 	var img wire.UIImage
-	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: appHeaderRef(firstApp), Width: 460}, &img))
+	requireStoreOK(t, h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: detail.Sections[0].Items[1].Src.Ref, Width: 460}, &img))
 	if _, err := wire.CheckImage(&img); err != nil {
 		t.Fatalf("wishlist detail hero image failed wire.CheckImage: %v", err)
 	}
@@ -465,7 +465,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	ownedDetail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
 	requireStoreOK(t, wire.CheckView(&ownedDetail))
 	if len(ownedDetail.Sections) < 3 || ownedDetail.Sections[0].Items[0].Type != wire.ComponentImage ||
-		ownedDetail.Sections[0].Items[0].Src == nil || ownedDetail.Sections[0].Items[0].Src.Ref != appHeaderRef(firstApp) {
+		ownedDetail.Sections[0].Items[0].Src == nil || ownedDetail.Sections[0].Items[0].Src.Ref != detail.Sections[0].Items[1].Src.Ref {
 		t.Fatalf("owned game detail missing Slice 3 hero banner: %+v", ownedDetail.Sections[0].Items)
 	}
 	ownedRaw, _ := json.Marshal(ownedDetail)

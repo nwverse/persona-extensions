@@ -580,6 +580,7 @@ func compactConnectSection(t *text) wire.Section {
 }
 
 func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	epoch := d.cache.disk.generation()
 	country := d.publicStoreCountry()
 	view := &wire.View{
 		Title: "Steam",
@@ -606,7 +607,7 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 			searchRes = reading[publicStoreSearchResult]{Issue: problemNetwork}
 		}
 		if searchRes.Data != nil && a.images != nil {
-			a.images.recordArtwork(searchRes.Data.Artwork)
+			a.images.recordArtworkAt(searchRes.Data.Artwork, epoch)
 		}
 		sections = append(sections, storeSearchSection(t, st.Query, searchRes, targets))
 		view.Sections = sections
@@ -620,7 +621,7 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 		highlights = reading[publicStoreHighlights]{Issue: problemNetwork}
 	}
 	if highlights.Data != nil && a.images != nil {
-		a.images.recordArtwork(highlights.Data.Artwork)
+		a.images.recordArtworkAt(highlights.Data.Artwork, epoch)
 	}
 	if highlights.Data != nil && (len(highlights.Data.Specials) > 0 || len(highlights.Data.TopSellers) > 0) {
 		staleNote := t.message(highlights.Issue, highlights.Stale)
@@ -791,6 +792,7 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 }
 
 func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	epoch := d.cache.disk.generation()
 	country := d.publicStoreCountry()
 	view := &wire.View{Title: t.storeUI.detailTitle, State: ext.EncodeState(st)}
 	overview := wire.Section{
@@ -830,7 +832,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 	}
 
 	if a.images != nil && (detail.Artwork.HeaderPath != "" || detail.Artwork.CapsulePath != "") {
-		a.images.recordArtwork(map[uint32]appArtwork{st.AppID: detail.Artwork})
+		a.images.recordArtworkAt(map[uint32]appArtwork{st.AppID: detail.Artwork}, epoch)
 	}
 
 	view.Title = t.gameName(st.AppID, detail.Name)

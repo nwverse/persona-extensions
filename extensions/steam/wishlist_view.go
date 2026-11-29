@@ -73,9 +73,6 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	if !validCountryCode(country) {
 		country = defaultCountry
 	}
-	if wishes.Data != nil && a.images != nil {
-		a.images.recordArtwork(wishes.Data.Artwork)
-	}
 	if wishes.Data == nil {
 		overview.Items = append(overview.Items, emptyWithIcon(t.message(wishes.Issue, wishes.Stale), wire.NavIconInfo))
 		view.Sections = []wire.Section{overview}
@@ -283,9 +280,6 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 		country = defaultCountry
 	}
 	if wishes.Data != nil {
-		if a.images != nil {
-			a.images.recordArtwork(wishes.Data.Artwork)
-		}
 		if idx := slices.IndexFunc(wishes.Data.Items, func(item wishItem) bool { return item.AppID == st.AppID }); idx >= 0 {
 			item := wishes.Data.Items[idx]
 			itemPtr = &item

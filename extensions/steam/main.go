@@ -86,7 +86,8 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			a.publicStore = newPublicStoreService(client, cache)
 			a.backlog = NewBacklogStore(dir)
 			a.images = newImageProxy(client, now)
-
+			a.images.disk, a.images.work = cache.disk, cache.work
+			a.steamData.images = a.images
 			a.now = now
 			a.locale = in.Hub.Locale
 			a.triageRules = pluginkit.TriageRules(in.InitializeParams.Config)

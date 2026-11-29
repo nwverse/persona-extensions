@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,10 +29,10 @@ const (
 	maxImageBytes        = 1 << 20 // 1 MiB, well below wire.ImageBytesMost (4 MiB)
 	imageCacheMaxItems   = 256
 	imageCacheMaxBytes   = 16 << 20 // 16 MiB in-memory cache ceiling
-	imageCacheTTL        = 24 * time.Hour
+	imageCacheTTL        = 30 * 24 * time.Hour
 	imageMaxAge          = wire.ImageMaxAgeMost // 86400s for Hub persistence
 	artworkRegistryCap   = 2048
-	coverFallbackTimeout = 1500 * time.Millisecond
+	coverFallbackTimeout = 4 * time.Second
 	coverMissTTL         = 30 * time.Second
 	avatarHashHexLength  = 40
 
@@ -226,11 +227,18 @@ type imageProxy struct {
 	http  *http.Client
 	slots chan struct{}
 	now   func() time.Time
+	disk  *cacheDisk
+	work  *cacheWork
 
 	mu              sync.Mutex
+	epoch           uint64
+	artLoaded       bool
 	artwork         map[uint32]cachedArtwork
 	artOrder        []uint32
 	artworkInFlight map[uint32]*artworkFlight
+	artPending      map[uint32]struct{}
+	artPrewarm      cacheBatch
+	artSave         cacheBatch
 	cache           map[string]cachedImage
 	order           []string // oldest first for LRU eviction
 	bytes           int
@@ -252,6 +260,7 @@ type cachedImage struct {
 	mime      string
 	fetchedAt time.Time
 	miss      error
+	retryAt   time.Time
 }
 
 type imageFlight struct {
@@ -294,124 +303,18 @@ func newImageProxy(baseClient *http.Client, now func() time.Time) *imageProxy {
 		now:             now,
 		artwork:         make(map[uint32]cachedArtwork),
 		artworkInFlight: make(map[uint32]*artworkFlight),
+		artPending:      make(map[uint32]struct{}),
 		cache:           make(map[string]cachedImage),
 		inFlight:        make(map[string]*imageFlight),
 	}
 }
 
-func (p *imageProxy) recordArtwork(items map[uint32]appArtwork) {
-	if p == nil || len(items) == 0 {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for appID, art := range items {
-		if appID == 0 || (art.HeaderPath == "" && art.CapsulePath == "") {
-			continue
-		}
-		if art.HeaderPath != "" && !validStoreAssetPath(art.HeaderPath) {
-			art.HeaderPath = ""
-		}
-		if art.CapsulePath != "" && !validStoreAssetPath(art.CapsulePath) {
-			art.CapsulePath = ""
-		}
-		if art.HeaderPath == "" && art.CapsulePath == "" {
-			continue
-		}
-		p.putArtworkLocked(appID, cachedArtwork{art: art})
-	}
-}
-
-func (p *imageProxy) putArtworkLocked(appID uint32, entry cachedArtwork) {
-	prior, exists := p.artwork[appID]
-	if !exists {
-		if len(p.artOrder) >= artworkRegistryCap {
-			evict := p.artOrder[0]
-			p.artOrder = p.artOrder[1:]
-			delete(p.artwork, evict)
-		}
-		p.artOrder = append(p.artOrder, appID)
-	}
-	if entry.art != (appArtwork{}) && entry.art != prior.art {
-		for _, ref := range []string{appHeaderRef(appID), appCapsuleRef(appID)} {
-			if p.cache[ref].miss != nil {
-				p.removeLocked(ref)
-			}
-		}
-	}
-	p.artwork[appID] = entry
-}
-
-func (p *imageProxy) fallbackArtwork(ctx context.Context, appID uint32) appArtwork {
-	p.mu.Lock()
-	if cached, ok := p.artwork[appID]; ok && (cached.retryAt.IsZero() || p.now().Before(cached.retryAt)) {
-		p.mu.Unlock()
-		return cached.art
-	}
-	if flight, running := p.artworkInFlight[appID]; running {
-		p.mu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.art
-		case <-ctx.Done():
-			return appArtwork{}
-		}
-	}
-	flight := &artworkFlight{done: make(chan struct{})}
-	p.artworkInFlight[appID] = flight
-	p.mu.Unlock()
-
-	art := p.fetchStoreArtwork(ctx, appID)
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if recorded := p.artwork[appID].art; recorded != (appArtwork{}) {
-		art = recorded // A Store read registered newer metadata during the lookup.
-	} else if ctx.Err() != context.Canceled {
-		entry := cachedArtwork{art: art}
-		if art == (appArtwork{}) {
-			entry.retryAt = p.now().Add(coverMissTTL)
-		}
-		p.putArtworkLocked(appID, entry)
-	}
-	flight.art = art
-	delete(p.artworkInFlight, appID)
-	close(flight.done)
-	return art
-}
-
-func (p *imageProxy) fetchStoreArtwork(ctx context.Context, appID uint32) appArtwork {
-	select {
-	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
-	case <-ctx.Done():
-		return appArtwork{}
-	}
-	client := steamClient{http: p.http}
-	items, _ := client.browseStoreBatch(ctx, []uint32{appID}, defaultCountry, "english", storeDataRequest{Assets: true})
-	item := items[appID]
-	if item.Success != 1 {
-		return appArtwork{}
-	}
-	art := resolveStoreArtwork(item.Assets)
-	if art == nil {
-		return appArtwork{}
-	}
-	prefix := "store_item_assets/steam/apps/" + appIDText(appID) + "/"
-	if !strings.HasPrefix(art.HeaderPath, prefix) {
-		art.HeaderPath = ""
-	}
-	if !strings.HasPrefix(art.CapsulePath, prefix) {
-		art.CapsulePath = ""
-	}
-	return *art
-}
-
 type imageCandidates struct {
-	urls         []string
-	appID        uint32
-	capsule      bool
-	hasStorePath bool
+	urls    []string
+	appID   uint32
+	capsule bool
+	ref     string
+	epoch   uint64
 }
 
 func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
@@ -421,16 +324,24 @@ func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
 	kind, value, _ := strings.Cut(ref, ":")
 	switch kind {
 	case refAppHeader, refAppCapsule:
-		appID, ok := parseStrictAppID(value)
+		id, revision, versioned := strings.Cut(value, ":")
+		if versioned {
+			if hash, err := hex.DecodeString(revision); err != nil || len(hash) != 8 {
+				return imageCandidates{}, false
+			}
+		}
+		appID, ok := parseStrictAppID(id)
 		if !ok {
 			return imageCandidates{}, false
 		}
 		capsule := kind == refAppCapsule
 		p.mu.Lock()
-		storePath := p.artwork[appID].art.path(capsule)
+		p.syncLocked()
+		storePath, epoch := p.artwork[appID].art.path(capsule), p.epoch
 		p.mu.Unlock()
-		candidates := imageCandidates{appID: appID, capsule: capsule, hasStorePath: storePath != ""}
+		candidates := imageCandidates{appID: appID, capsule: capsule, ref: kind + ":" + id, epoch: epoch}
 		if storePath != "" {
+			p.disk.touch(artworkFile, epoch)
 			candidates.urls = append(candidates.urls, assetCDNBase+"/"+storePath)
 		}
 		if path := standardCapsulePath(appID); capsule && path != storePath {
@@ -445,7 +356,7 @@ func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
 		if !validAvatarHash(value) || value != strings.ToLower(value) {
 			return imageCandidates{}, false
 		}
-		return imageCandidates{urls: []string{
+		return imageCandidates{ref: ref, epoch: p.disk.generation(), urls: []string{
 			avatarCDNBase + "/" + value + "_full.jpg",
 			avatarCDNBase + "/" + value + "_medium.jpg",
 		}}, true
@@ -471,124 +382,18 @@ func parseStrictAppID(raw string) (uint32, bool) {
 	return uint32(n), true
 }
 
-func (p *imageProxy) serve(ctx context.Context, ref string) (*wire.UIImage, error) {
-	candidates, ok := p.resolveCandidates(ref)
-	if !ok {
-		return nil, invalid("Invalid Steam image reference.")
-	}
-	p.mu.Lock()
-	if img, err, ok := p.getCachedLocked(ref); ok {
-		p.mu.Unlock()
-		return img, err
-	}
-	if flight, running := p.inFlight[ref]; running {
-		p.mu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.img, flight.err
-		case <-ctx.Done():
-			return nil, &ext.Error{Code: string(sanitizeError(ctx.Err())), Message: "Steam artwork request was canceled."}
-		}
-	}
-	flight := &imageFlight{done: make(chan struct{})}
-	p.inFlight[ref] = flight
-	p.mu.Unlock()
-
-	fetchCtx, cancel := context.WithTimeout(ctx, imageReadTimeout)
-	defer cancel()
-
-	img, err := p.fetchCandidates(fetchCtx, ref, candidates)
-
-	p.mu.Lock()
-	flight.img, flight.err = img, err
-	delete(p.inFlight, ref)
-	close(flight.done)
-	p.mu.Unlock()
-
-	return img, err
+func (c imageCandidates) cacheKey(target string) string {
+	return c.ref + "/" + target
 }
 
-func (p *imageProxy) getCachedLocked(ref string) (*wire.UIImage, error, bool) {
-	entry, ok := p.cache[ref]
-	if !ok {
-		return nil, nil, false
-	}
-	ttl := imageCacheTTL
-	if entry.miss != nil {
-		ttl = coverMissTTL
-	}
-	age := p.now().Sub(entry.fetchedAt)
-	if age < 0 || age >= ttl {
-		p.removeLocked(ref)
-		return nil, nil, false
-	}
-	p.touchLocked(ref)
-	if entry.miss != nil {
-		return nil, entry.miss, true
-	}
-	remaining := int((imageCacheTTL - age).Seconds())
-	if remaining < 1 {
-		remaining = 1
-	}
-	if remaining > imageMaxAge {
-		remaining = imageMaxAge
-	}
-	return ext.Image(entry.mime, entry.data, remaining), nil, true
-}
-
-func (p *imageProxy) putCached(ref string, entry cachedImage) {
-	if len(entry.data) > maxImageBytes || (len(entry.data) == 0 && entry.miss == nil) {
-		return
-	}
-	entry.data = slices.Clone(entry.data)
-	entry.fetchedAt = p.now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if _, exists := p.cache[ref]; exists {
-		p.removeLocked(ref)
-	}
-	for len(p.order) > 0 && (len(p.cache) >= imageCacheMaxItems || p.bytes+len(entry.data) > imageCacheMaxBytes) {
-		p.removeLocked(p.order[0])
-	}
-	p.cache[ref] = entry
-	p.order = append(p.order, ref)
-	p.bytes += len(entry.data)
-}
-
-func (p *imageProxy) removeLocked(ref string) {
-	if entry, ok := p.cache[ref]; ok {
-		p.bytes -= len(entry.data)
-		delete(p.cache, ref)
-	}
-	for i, k := range p.order {
-		if k == ref {
-			p.order = append(p.order[:i], p.order[i+1:]...)
-			break
-		}
-	}
-}
-
-func (p *imageProxy) touchLocked(ref string) {
-	for i, k := range p.order {
-		if k == ref {
-			if i == len(p.order)-1 {
-				return
-			}
-			p.order = append(p.order[:i], p.order[i+1:]...)
-			p.order = append(p.order, ref)
-			return
-		}
-	}
-}
-
-func (p *imageProxy) fetchCandidates(ctx context.Context, ref string, candidates imageCandidates) (*wire.UIImage, error) {
+func (p *imageProxy) fetchCandidates(ctx context.Context, candidates imageCandidates) (cachedImage, string) {
 	var lastErr error
 	var saw404 bool
+	key := candidates.cacheKey(candidates.urls[0])
 	for _, target := range candidates.urls {
 		data, mime, status, err := p.fetchOne(ctx, target)
 		if err == nil {
-			p.putCached(ref, cachedImage{data: data, mime: mime})
-			return ext.Image(mime, data, imageMaxAge), nil
+			return cachedImage{data: data, mime: mime}, key
 		}
 		lastErr = err
 		switch status {
@@ -596,38 +401,26 @@ func (p *imageProxy) fetchCandidates(ctx context.Context, ref string, candidates
 			saw404 = true
 		case http.StatusGone:
 		default:
-			return nil, err
+			return cachedImage{miss: err}, ""
+		}
+	}
+	if saw404 && candidates.appID != 0 && ctx.Err() == nil && !hashedCoverTarget(candidates.urls[0], candidates.appID) {
+		fallbackCtx, cancel := context.WithTimeout(ctx, coverFallbackTimeout)
+		defer cancel()
+		art := p.fallbackArtwork(fallbackCtx, candidates)
+		path := art.path(candidates.capsule)
+		target := assetCDNBase + "/" + path
+		if path != "" && !slices.Contains(candidates.urls, target) {
+			key = candidates.cacheKey(target)
+			if data, mime, _, err := p.fetchOne(fallbackCtx, target); err == nil {
+				return cachedImage{data: data, mime: mime}, key
+			}
 		}
 	}
 	if candidates.appID == 0 || ctx.Err() != nil {
-		return nil, lastErr
+		key = ""
 	}
-	if saw404 && !candidates.hasStorePath {
-		if data, mime := p.fetchFallbackCover(ctx, candidates); data != nil {
-			p.putCached(ref, cachedImage{data: data, mime: mime})
-			return ext.Image(mime, data, imageMaxAge), nil
-		}
-	}
-	if ctx.Err() == nil {
-		p.putCached(ref, cachedImage{miss: lastErr})
-	}
-	return nil, lastErr
-}
-
-func (p *imageProxy) fetchFallbackCover(ctx context.Context, candidates imageCandidates) ([]byte, string) {
-	ctx, cancel := context.WithTimeout(ctx, coverFallbackTimeout)
-	defer cancel()
-	art := p.fallbackArtwork(ctx, candidates.appID)
-	path := art.path(candidates.capsule)
-	target := assetCDNBase + "/" + path
-	if path == "" || slices.Contains(candidates.urls, target) {
-		return nil, ""
-	}
-	data, mime, _, err := p.fetchOne(ctx, target)
-	if err != nil {
-		return nil, ""
-	}
-	return data, mime
+	return cachedImage{miss: lastErr}, key
 }
 
 func (p *imageProxy) fetchOne(ctx context.Context, target string) ([]byte, string, int, error) {
