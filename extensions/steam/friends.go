@@ -89,7 +89,7 @@ func (d *steamData) readFriendRoster(ctx context.Context, ui, refresh bool) (str
 			id = *r.Data
 		} else {
 			var issue problem
-			id, issue = d.confirmedAccountID(ctx, false)
+			id, issue = d.confirmedAccountID(ctx, refresh)
 			if issue != "" {
 				return "", reading[friendRoster]{Issue: issue}
 			}

@@ -648,3 +648,33 @@ func TestFriendsPresenceReusesStaleDataForTheSameRoster(t *testing.T) {
 	contains(t, got, `"available":false`, `"code":"timeout"`)
 	assertHidden(t, got, "Fixture Friend", friend, `"stale":true`)
 }
+
+func TestFriendsRadarRefreshConfirmsVanityOwner(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	now, _ := syntheticClock()
+	a := &app{}
+	startCacheHost(t, a, f.http, f.key, t.TempDir(), fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureVanity), now)
+	oldFriend, newFriend := syntheticFriendID(0), syntheticFriendID(1)
+	f.handle(friendListPath, func(w http.ResponseWriter, r *http.Request) {
+		friend := oldFriend
+		if r.URL.Query().Get("steamid") == fixtureID2 {
+			friend = newFriend
+		}
+		_, _ = fmt.Fprintf(w, `{"friendslist":{"friends":[{"steamid":%q,"relationship":"friend"}]}}`, friend)
+	})
+	checkRoster := func(refresh bool, wantOwner, wantFriend string) {
+		t.Helper()
+		id, roster := a.readFriendRoster(t.Context(), true, refresh)
+		list := checkCached(t, "friend list", roster)
+		if id != wantOwner || !slices.Equal(list.IDs, []string{wantFriend}) {
+			t.Fatalf("refresh=%t: owner %q and roster %v, want %q and [%s]", refresh, id, list.IDs, wantOwner, wantFriend)
+		}
+	}
+	checkRoster(false, fixtureID, oldFriend)
+	f.reply(vanityPath, http.StatusOK, fmt.Sprintf(`{"response":{"success":1,"steamid":%q}}`, fixtureID2))
+	checkRoster(false, fixtureID, oldFriend)
+	checkRoster(true, fixtureID2, newFriend)
+	if f.hit(vanityPath) != 2 || f.hit(friendListPath) != 2 {
+		t.Fatal("manual refresh did not fetch the new vanity mapping and roster once")
+	}
+}
