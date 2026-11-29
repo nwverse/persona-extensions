@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "icon": "assets/icon.png",
   "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
