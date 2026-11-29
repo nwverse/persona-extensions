@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -632,4 +634,65 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 		t.Fatal("paging should reuse the local library, with no Store reads for an empty wishlist")
 	}
 	contains(t, toolAnswer(t, h, "steam_wishlist", "{}"), `"wishlist_count":0`, `"items":[]`, `"discounted_count":0`)
+}
+
+func TestNavIconAsset(t *testing.T) {
+	const (
+		navIconPath = "assets/nav-icon.png"
+		maxBytes    = 256 << 10
+		minDim      = 32
+		maxDim      = 1024
+		wantDim     = 256
+	)
+	info, err := os.Lstat(navIconPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", navIconPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s must be a regular file, got mode %v", navIconPath, info.Mode())
+	}
+	data, err := os.ReadFile(navIconPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", navIconPath, err)
+	}
+	if len(data) == 0 || len(data) > maxBytes {
+		t.Fatalf("%s size = %d bytes, want 1..%d", navIconPath, len(data), maxBytes)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode %s config: %v", navIconPath, err)
+	}
+	if cfg.Width != cfg.Height || cfg.Width < minDim || cfg.Width > maxDim || cfg.Width != wantDim {
+		t.Fatalf("%s dimensions = %dx%d, want %dx%d (within %d..%d)", navIconPath, cfg.Width, cfg.Height, wantDim, wantDim, minDim, maxDim)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode %s: %v", navIconPath, err)
+	}
+	b := img.Bounds()
+	var hasTransparent, hasOpaque bool
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			_, _, _, a := img.At(x, y).RGBA()
+			if a == 0 {
+				hasTransparent = true
+			}
+			if a > 0 {
+				hasOpaque = true
+			}
+		}
+	}
+	if !hasTransparent || !hasOpaque {
+		t.Fatalf("%s alpha mask invalid: hasTransparent=%v hasOpaque=%v", navIconPath, hasTransparent, hasOpaque)
+	}
+	for _, corner := range [][2]int{
+		{b.Min.X, b.Min.Y},
+		{b.Max.X - 1, b.Min.Y},
+		{b.Min.X, b.Max.Y - 1},
+		{b.Max.X - 1, b.Max.Y - 1},
+	} {
+		if _, _, _, a := img.At(corner[0], corner[1]).RGBA(); a != 0 {
+			t.Fatalf("%s corner (%d,%d) alpha = %d, want 0 (transparent padding)", navIconPath, corner[0], corner[1], a)
+		}
+	}
 }
