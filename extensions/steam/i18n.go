@@ -18,6 +18,7 @@ type text struct {
 	minutes, hoursMinutes, discount, atLeast, stale                     string
 	friendsPlaying, noFriendsPlaying, moreFriendsPlaying, unknownFriend string
 	invalidFriendSelection                                              string
+	statusViaUnconfigured, statusViaPublic, statusViaWebAPIKey          string
 	states                                                              map[string]string
 	problems                                                            map[problem]string
 
@@ -402,6 +403,9 @@ var english = text{
 	friendsPlaying: "Friends in game", noFriendsPlaying: "No friends with visible in-game activity.",
 	moreFriendsPlaying: "More friends are playing.", unknownFriend: "Steam friend",
 	invalidFriendSelection: "Select a friend by 17-digit SteamID64 or exact nickname, or provide 1–5 distinct SteamID64s.",
+	statusViaUnconfigured:  "Public Store research (account not configured)",
+	statusViaPublic:        "Public read-only (no sign-in session · wishlist & research)",
+	statusViaWebAPIKey:     "Web API key (read-only · no sign-in session)",
 	states: map[string]string{
 		"offline": "Offline", "online": "Online", "busy": "Busy", "away": "Away",
 		"snooze": "Snoozing", "looking_to_trade": "Looking to trade", "looking_to_play": "Looking to play", "invisible": "Invisible",
@@ -676,6 +680,9 @@ var chinese = text{
 	friendsPlaying: "好友在玩", noFriendsPlaying: "当前没有好友公开显示正在游玩。",
 	moreFriendsPlaying: "还有其他好友正在游玩。", unknownFriend: "Steam 好友",
 	invalidFriendSelection: "请用单个 17 位 SteamID64 或完整昵称指定好友，也可提供 1–5 个不重复的 SteamID64。",
+	statusViaUnconfigured:  "公开商店调研（未配置账号）",
+	statusViaPublic:        "公开只读（无登录会话 · 愿望单与调研）",
+	statusViaWebAPIKey:     "Web API 密钥（只读 · 无登录会话）",
 	states: map[string]string{
 		"offline": "离线", "online": "在线", "busy": "忙碌", "away": "离开",
 		"snooze": "暂离", "looking_to_trade": "想交易", "looking_to_play": "想玩游戏", "invisible": "隐身",

@@ -420,7 +420,8 @@ func TestProtocolTools(t *testing.T) {
 	h := startTestHost(t, f, "https://www.steamcommunity.com/id/"+fixtureVanity+"/games?tab=all", "GB", "")
 	var status wire.ConnectorStatus
 	if err := h.Call("connector.status", wire.ConnectorParams{Contribution: extensionID}, &status); err != nil ||
-		status.State != wire.ConnectorStateOk || f.hit(vanityPath) != 0 || f.hit(playerPath) != 0 {
+		status.State != wire.ConnectorStateOk || status.Via != english.statusViaWebAPIKey ||
+		f.hit(vanityPath) != 0 || f.hit(playerPath) != 0 {
 		t.Fatalf("status must be readable without an upstream request: %+v, %v", status, err)
 	}
 	var list wire.ConnectorTools
@@ -480,6 +481,91 @@ func TestProtocolTools(t *testing.T) {
 	var e *ext.Error
 	if err := h.Call("connector.actions.list", wire.ConnectorParams{Contribution: extensionID}, nil); !errors.As(err, &e) || e.Code != wire.ErrorCodeUnknownMethod {
 		t.Fatalf("write namespace was enabled: %v", err)
+	}
+}
+
+func TestConnectorStatusViaModes(t *testing.T) {
+	cases := []struct {
+		name    string
+		steamID string
+		apiKey  string
+		locale  string
+		wantVia string
+	}{
+		{
+			name:    "unconfigured zh-Hans",
+			locale:  "zh-Hans",
+			wantVia: "公开商店调研（未配置账号）",
+		},
+		{
+			name:    "unconfigured en",
+			locale:  "en",
+			wantVia: "Public Store research (account not configured)",
+		},
+		{
+			name:    "vanity without key zh-Hans",
+			steamID: "https://steamcommunity.com/id/" + fixtureVanity,
+			locale:  "zh-Hans",
+			wantVia: "公开商店调研（未配置账号）",
+		},
+		{
+			name:    "invalid steam id en",
+			steamID: "https://example.com/id/invalid",
+			locale:  "en-US",
+			wantVia: "Public Store research (account not configured)",
+		},
+		{
+			name:    "public no key zh-Hans",
+			steamID: fixtureID,
+			locale:  "zh-Hans",
+			wantVia: "公开只读（无登录会话 · 愿望单与调研）",
+		},
+		{
+			name:    "public no key en",
+			steamID: "https://steamcommunity.com/profiles/" + fixtureID + "/",
+			locale:  "en",
+			wantVia: "Public read-only (no sign-in session · wishlist & research)",
+		},
+		{
+			name:    "web api key zh-Hans",
+			steamID: fixtureID,
+			apiKey:  "synthetic-key",
+			locale:  "zh-Hans",
+			wantVia: "Web API 密钥（只读 · 无登录会话）",
+		},
+		{
+			name:    "web api key en",
+			steamID: fixtureVanity,
+			apiKey:  "synthetic-key",
+			locale:  "en",
+			wantVia: "Web API key (read-only · no sign-in session)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeSteam(t, time.Second)
+			t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
+			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+				p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, tc.steamID))
+				if tc.apiKey != "" {
+					p.Secrets = map[string]string{keyName: tc.apiKey}
+				}
+				p.Hub.Locale = tc.locale
+			})
+			var status wire.ConnectorStatus
+			if err := h.Call("connector.status", wire.ConnectorParams{Contribution: extensionID}, &status); err != nil {
+				t.Fatalf("connector.status failed: %v", err)
+			}
+			if status.State != wire.ConnectorStateOk {
+				t.Fatalf("status.State = %q, want %q", status.State, wire.ConnectorStateOk)
+			}
+			if status.Via != tc.wantVia {
+				t.Fatalf("status.Via = %q, want %q", status.Via, tc.wantVia)
+			}
+			if steamRequests(f) != 0 {
+				t.Fatalf("connector.status made %d upstream requests", steamRequests(f))
+			}
+		})
 	}
 }
 

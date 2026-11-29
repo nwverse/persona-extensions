@@ -158,10 +158,22 @@ func (a *app) connector(ctx context.Context, method string, params json.RawMessa
 	}
 }
 
+func (a *app) statusVia(t *text) string {
+	switch {
+	case a.steamData == nil || a.steamData.setup != "":
+		return t.statusViaUnconfigured
+	case a.steamData.hasKey():
+		return t.statusViaWebAPIKey
+	default:
+		return t.statusViaPublic
+	}
+}
+
 func (a *app) status() wire.ConnectorStatus {
 	// The Hub only lists tools for an OK connector. Public news and Store
 	// research remain available while account tools report setup problems.
-	out := wire.ConnectorStatus{State: wire.ConnectorStateOk, Via: extensionID}
+	t := textFor(a.locale)
+	out := wire.ConnectorStatus{State: wire.ConnectorStateOk, Via: a.statusVia(t)}
 	if p := a.lastAccount.Load(); p != nil {
 		out.LastSync = p.At
 		if p.Data != nil {
