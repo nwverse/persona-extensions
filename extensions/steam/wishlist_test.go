@@ -78,12 +78,12 @@ func TestWishlistPricesUseOnlyStoreBrowse(t *testing.T) {
 	if price := list.Items[3].Price; price == nil || price.Final != 0 || price.DiscountPercent != 100 {
 		t.Fatalf("a zero final price was lost: %+v", price)
 	}
-	meta := list.store[firstApp]
-	if meta.Assets == nil || *meta.Assets != (storeAssets{"steam/apps/fixture/${FILENAME}", "header.jpg", "small.jpg", "main.jpg"}) ||
+	meta := list.Store[firstApp]
+	if list.Artwork[firstApp].HeaderPath != "store_item_assets/steam/apps/fixture/header.jpg" ||
 		meta.BestPurchase.Original.String() != "280000" || meta.Release == nil || meta.Release.SteamDate != 1700000000 {
 		t.Fatalf("the wishlist discarded StoreBrowse metadata: %+v", meta)
 	}
-	if giveaway, end := list.store[thirdApp].promotion(list.Items[3].Price, fixtureObservationAt); !giveaway || end != 2100000000 {
+	if giveaway, end := list.Store[thirdApp].promotion(list.Items[3].Price, fixtureObservationAt); !giveaway || end != 2100000000 {
 		t.Fatalf("the Inbox lost the promotion or its expiry: %t, %d", giveaway, end)
 	}
 	for _, locale := range []*text{&english, &chinese} {

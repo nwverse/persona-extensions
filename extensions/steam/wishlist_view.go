@@ -89,7 +89,7 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	}
 
 	item := wishes.Data.Items[idx]
-	meta := wishes.Data.store[item.AppID]
+	meta := wishes.Data.Store[item.AppID]
 	view.Title = t.gameName(item.AppID, item.Name)
 	overview.Footer = t.message(wishes.Issue, wishes.Stale)
 

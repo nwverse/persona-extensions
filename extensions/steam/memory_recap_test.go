@@ -206,7 +206,7 @@ func TestMemoryEntriesOptOutDoesNoWork(t *testing.T) {
 			dir := t.TempDir()
 			requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Rating: 5}))
 			t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+			h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 				p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,%s}`, fixtureID, tc.fields))
 				p.Secrets = map[string]string{keyName: f.key}
 			})

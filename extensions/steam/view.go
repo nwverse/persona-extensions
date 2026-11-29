@@ -241,7 +241,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	case d.config.FriendsRadarEnabled && d.hasKey():
 		var friends wire.Section
 		var reads sync.WaitGroup
-		reads.Go(func() { friends = d.friendsSection(ctx, t) })
+		reads.Go(func() { friends = d.friendsSection(ctx, t, refresh) })
 		view := a.overview(ctx, d, t, st, refresh)
 		reads.Wait()
 		view.Sections = append(view.Sections, friends)
@@ -806,7 +806,7 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 			button(t.back, "back"),
 		},
 	}
-	progress := d.achievements(ctx, p, item.AppID)
+	progress := d.achievements(ctx, p, item.AppID, false)
 	achievement := wire.Section{Title: t.achievements, Icon: wire.NavIconStar}
 	if progress.Data != nil {
 		achievement.Footer = t.message(progress.Issue, progress.Stale)

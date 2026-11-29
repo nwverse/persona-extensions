@@ -647,7 +647,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 
 	dir := t.TempDir()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(combined, time.Now)), func(p *wire.InitializeParams) {
+	h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, combined, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, fixtureID))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = "zh-Hans"
@@ -746,7 +746,7 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 			return f.http.Transport.RoundTrip(req)
 		}),
 	}
-	hBroken := exttest.StartWith(t, manifest, exttest.Serve(t, program(brokenCDN, time.Now)), func(p *wire.InitializeParams) {
+	hBroken := exttest.StartWith(t, manifest, serveSteam(t, &app{}, brokenCDN, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, fixtureID))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = "zh-Hans"

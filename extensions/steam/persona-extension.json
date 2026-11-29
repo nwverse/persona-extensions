@@ -181,6 +181,15 @@
         "minimum": 1,
         "maximum": 100
       },
+      "cache_max_mb": {
+        "type": "integer",
+        "title": "Steam disk cache limit (MiB)",
+        "section": "advanced",
+        "description": "Limit disk space for Steam snapshots and images. The oldest cached files are evicted first. Local annotations, price targets and history are kept separately.",
+        "default": 256,
+        "minimum": 32,
+        "maximum": 2048
+      },
       "discovery_max_results": {
         "type": "integer",
         "title": "单次游戏调研候选上限",

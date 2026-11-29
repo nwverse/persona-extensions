@@ -56,13 +56,30 @@ func (c steamClient) wishlist(ctx context.Context, id, country, language string)
 		ids[i] = item.AppID
 	}
 
-	list.store, issue = c.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})
+	store, issue := c.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})
+	list.Store = make(map[uint32]storeBrowseItem, len(store))
 	for i := range list.Items {
 		item := &list.Items[i]
-		meta, found := list.store[item.AppID]
+		meta, found := store[item.AppID]
 		if !found {
 			continue
 		}
+		// Keep only the metadata used by details and promotion checks.
+		snapshot := storeBrowseItem{
+			AppID: meta.AppID, Success: meta.Success, IsFree: meta.IsFree,
+			ComingSoon: meta.ComingSoon, Related: meta.Related, FreeWeekend: meta.FreeWeekend,
+		}
+		if meta.Release != nil {
+			release := *meta.Release
+			release.CustomDate, release.ComingSoonDisplay = "", ""
+			snapshot.Release = &release
+		}
+		if meta.BestPurchase != nil {
+			purchase := *meta.BestPurchase
+			purchase.Formatted = ""
+			snapshot.BestPurchase = &purchase
+		}
+		list.Store[item.AppID] = snapshot
 		item.Name = meta.Name
 		item.IsFree = meta.IsFree && !meta.Restricted && (meta.ComingSoon == nil || !*meta.ComingSoon)
 		if art := resolveStoreArtwork(meta.Assets); art != nil {
@@ -121,7 +138,7 @@ func mergeStaleWishlist(current, previous *wishList) *wishList {
 		}
 		if !item.PriceChecked && prior.PriceChecked {
 			item.Price, item.PriceChecked = prior.Price, true
-			if current.store[item.AppID].Success == 0 {
+			if current.Store[item.AppID].Success == 0 {
 				item.IsFree = prior.IsFree
 			}
 			merged.Checked++

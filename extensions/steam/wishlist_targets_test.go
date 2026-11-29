@@ -406,7 +406,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
 	// Leave country_code empty to activate Slice 2 automatic Store region resolution.
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(combined, time.Now)), func(p *wire.InitializeParams) {
+	h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, combined, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,"wishlist_target_prices":"%d:JPY:150000,%d:USD:999"}`, fixtureID, firstApp, firstApp))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = "zh-Hans"

@@ -25,7 +25,7 @@ const appReviewsPath = "/appreviews/"
 func startDiscoveryHost(t *testing.T, f *fakeSteam, cfg, locale string, now func() time.Time) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-	return exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(cfg)
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = locale
@@ -69,8 +69,13 @@ func TestDiscoveryLocalizedTagCatalogAndFallback(t *testing.T) {
 	}
 	advance(tagCatalogTTL)
 	f.reply(zhPath, http.StatusServiceUnavailable, f.key)
-	cached = toolAnswer(t, h, storeTagsTool, `{"query":"虚构"}`)
-	contains(t, cached, "虚构解谜", `"stale":true`, "当前显示缓存数据")
+	read := func() string { return toolAnswer(t, h, storeTagsTool, `{"query":"虚构"}`) }
+	contains(t, read(), "虚构解谜")
+	waitForCache(t, func() bool {
+		cached = read()
+		return strings.Contains(cached, `"stale":true`)
+	})
+	contains(t, cached, "虚构解谜", "当前显示缓存数据")
 	assertHidden(t, cached, f.key)
 
 	dePath := tagCatalogPath + "german"
@@ -206,9 +211,13 @@ func TestDiscoverySearchDegradesWithinBudget(t *testing.T) {
 	f.handle(storeSearchPath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, strings.Repeat(" ", searchResponseBytes)+`{"success":1,"total_count":0,"results_html":""}`)
 	})
-	stale := toolAnswer(t, h, storeSearchTool, `{"query":"fixture"}`)
-	contains(t, stale, "Fixture result", `"code":"unexpected_steam_response"`, `"stale":true`, `"as_of"`)
-	advance(searchMaxStaleAge)
+	read := func() string { return toolAnswer(t, h, storeSearchTool, `{"query":"fixture"}`) }
+	contains(t, read(), "Fixture result", `"as_of"`)
+	waitForCache(t, func() bool {
+		stale := read()
+		return strings.Contains(stale, `"code":"unexpected_steam_response"`) && strings.Contains(stale, `"stale":true`)
+	})
+	advance(maxStaleAge)
 	f.handle(storeSearchPath, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	unavailable := toolAnswer(t, h, storeSearchTool, `{"query":"fixture"}`)
 	contains(t, unavailable, `"available":false`, `"games":[]`, `"code":"timeout"`, `"code":"store_search_unavailable"`)
@@ -370,7 +379,7 @@ func TestDiscoverySkillFollowsBothSwitches(t *testing.T) {
 		{true, true, true},
 		{true, false, false},
 	} {
-		exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+		exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 			p.Config = json.RawMessage(fmt.Sprintf(`{"discovery_tools_enabled":%t}`, step.configEnabled))
 			if !step.contributionEnabled {
 				delete(p.Active, "skills")

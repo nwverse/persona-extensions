@@ -188,7 +188,7 @@ func TestGameNewsSummaryCleansAndBoundsExcerpts(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, "]}}")
 	})
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+	h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(`{"patch_notes_summary_enabled":true}`)
 		p.Hub.Locale = "en"
 	})

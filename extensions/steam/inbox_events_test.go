@@ -21,7 +21,7 @@ import (
 func startInboxTestHost(t *testing.T, f *fakeSteam, a *app, now func() time.Time, dir, locale, settings string) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	return exttest.StartWith(t, manifest, exttest.Serve(t, a.program(f.http, now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, a, f.http, now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,%s}`, fixtureID, settings))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = locale
@@ -122,7 +122,7 @@ func seedInboxWishlist(t *testing.T, f *fakeSteam, games ...inboxFixtureGame) {
 
 func newInboxTestApp(f *fakeSteam, dir string, now func() time.Time, cfg config) *app {
 	cfg.SteamID = fixtureID
-	return &app{steamData: newSteamData(cfg, f.key, dir, f.http, now)}
+	return &app{steamData: newSteamData(cfg, f.key, dir, f.http, cacheEnv{disk: newCacheDisk(dir, cfg.cacheLimit()), now: now})}
 }
 
 func scanTestInbox(t *testing.T, a *app, locale *text) (things []wire.ConnectorInboxThing, changed bool) {

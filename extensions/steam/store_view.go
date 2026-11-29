@@ -23,14 +23,11 @@ const (
 	storeSearchAPIPath     = "/api/storesearch"
 	featuredCategoriesPath = "/api/featuredcategories"
 
-	publicStoreTimeout         = 4 * time.Second
-	publicStoreMaxBytes        = 512 << 10
-	featuredHighlightsTTL      = 20 * time.Minute
-	featuredHighlightsMaxStale = 2 * time.Hour
-	storeSearchCacheTTL        = 5 * time.Minute
-	storeSearchMaxStale        = 30 * time.Minute
-	publicStoreDetailTTL       = 15 * time.Minute
-	publicStoreDetailMaxStale  = 2 * time.Hour
+	publicStoreTimeout    = 4 * time.Second
+	publicStoreMaxBytes   = 512 << 10
+	featuredHighlightsTTL = time.Hour
+	storeSearchCacheTTL   = 30 * time.Minute
+	publicStoreDetailTTL  = 24 * time.Hour
 
 	featuredCategoryLimit = 6
 	storeSearchLimit      = 12
@@ -75,51 +72,34 @@ type publicStoreGameDetail struct {
 // publicStoreService handles zero-account, zero-key public Steam Store reads
 // for the unconfigured Steam page (store.steampowered.com only).
 type publicStoreService struct {
-	client     steamClient
-	now        func() time.Time
-	highlights publicStoreCache[publicStoreHighlights]
-	searches   publicStoreCache[publicStoreSearchResult]
-	details    publicStoreCache[publicStoreGameDetail]
+	client steamClient
+	cacheEnv
+	highlights keyedCache[publicStoreHighlights]
+	searches   keyedCache[publicStoreSearchResult]
+	details    keyedCache[publicStoreGameDetail]
 
 	mu         sync.Mutex
 	known      map[uint32]publicStoreItem
 	knownOrder []uint32
+	knownEpoch uint64
 }
 
-type publicStoreCache[T any] struct {
-	mu    sync.Mutex
-	slots map[string]*cacheSlot[T]
-	order []string
-}
-
-func (c *publicStoreCache[T]) slot(key string, now func() time.Time, staleLimit time.Duration) *cacheSlot[T] {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if s := c.slots[key]; s != nil {
-		return s
-	}
-	if c.slots == nil {
-		c.slots = make(map[string]*cacheSlot[T])
-	}
-	if len(c.order) == discoveryCacheSize {
-		delete(c.slots, c.order[0])
-		c.order = c.order[1:]
-	}
-	s := newSlot[T]("", "", now)
-	s.staleLimit = staleLimit
-	c.slots[key] = s
-	c.order = append(c.order, key)
-	return s
-}
-
-func newPublicStoreService(client *http.Client, now func() time.Time) *publicStoreService {
-	if now == nil {
-		now = time.Now
-	}
+func newPublicStoreService(client *http.Client, env cacheEnv) *publicStoreService {
 	return &publicStoreService{
-		client: steamClient{http: client},
-		now:    now,
-		known:  make(map[uint32]publicStoreItem),
+		client:     steamClient{http: client},
+		cacheEnv:   env,
+		highlights: newKeyedCache[publicStoreHighlights](env, "store_highlights"),
+		searches:   newKeyedCache[publicStoreSearchResult](env, "store_search"),
+		details:    newKeyedCache[publicStoreGameDetail](env, "store_details"),
+		known:      make(map[uint32]publicStoreItem),
+	}
+}
+
+func (s *publicStoreService) syncKnownLocked() {
+	if epoch := s.disk.generation(); epoch != s.knownEpoch {
+		clear(s.known)
+		s.knownOrder = nil
+		s.knownEpoch = epoch
 	}
 }
 
@@ -129,12 +109,16 @@ func (s *publicStoreService) get(ctx context.Context, target string, params url.
 	return s.client.readBoundedJSON(ctx, target, params, false, publicStoreMaxBytes, out)
 }
 
-func (s *publicStoreService) rememberItems(items []publicStoreItem) {
+func (s *publicStoreService) rememberItems(items []publicStoreItem, epoch uint64) {
 	if s == nil || len(items) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncKnownLocked()
+	if epoch != s.knownEpoch {
+		return
+	}
 	for _, item := range items {
 		if item.AppID == 0 {
 			continue
@@ -157,19 +141,20 @@ func (s *publicStoreService) lookupKnown(appID uint32) (publicStoreItem, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.syncKnownLocked()
 	item, ok := s.known[appID]
 	return item, ok
 }
 
 func (s *publicStoreService) fetchHighlights(ctx context.Context, country, language string, refresh bool) reading[publicStoreHighlights] {
 	scope := country + "/" + language
-	slot := s.highlights.slot(scope, s.now, featuredHighlightsMaxStale)
-	r := slot.read(ctx, scope, featuredHighlightsTTL, refresh, func(ctx context.Context) (*publicStoreHighlights, problem) {
+	epoch := s.disk.generation()
+	r := s.highlights.read(ctx, scope, featuredHighlightsTTL, refresh, func(ctx context.Context) (*publicStoreHighlights, problem) {
 		return s.loadFeaturedCategories(ctx, country, language)
 	})
 	if r.Data != nil {
-		s.rememberItems(r.Data.Specials)
-		s.rememberItems(r.Data.TopSellers)
+		s.rememberItems(r.Data.Specials, epoch)
+		s.rememberItems(r.Data.TopSellers, epoch)
 	}
 	return r
 }
@@ -266,12 +251,12 @@ func (s *publicStoreService) loadFeaturedCategories(ctx context.Context, country
 func (s *publicStoreService) fetchSearch(ctx context.Context, query, country, language string, refresh bool) reading[publicStoreSearchResult] {
 	trimmed := strings.TrimSpace(query)
 	scope := country + "/" + language + "/" + strings.ToLower(trimmed)
-	slot := s.searches.slot(scope, s.now, storeSearchMaxStale)
-	r := slot.read(ctx, scope, storeSearchCacheTTL, refresh, func(ctx context.Context) (*publicStoreSearchResult, problem) {
+	epoch := s.disk.generation()
+	r := s.searches.read(ctx, scope, storeSearchCacheTTL, refresh, func(ctx context.Context) (*publicStoreSearchResult, problem) {
 		return s.loadStoreSearch(ctx, trimmed, country, language)
 	})
 	if r.Data != nil {
-		s.rememberItems(r.Data.Items)
+		s.rememberItems(r.Data.Items, epoch)
 	}
 	return r
 }
@@ -377,8 +362,7 @@ func parseStoreSearchPrice(raw json.RawMessage, country string, client steamClie
 
 func (s *publicStoreService) fetchGameDetail(ctx context.Context, appID uint32, country, language string, refresh bool) reading[publicStoreGameDetail] {
 	scope := country + "/" + language + "/" + appIDText(appID)
-	slot := s.details.slot(scope, s.now, publicStoreDetailMaxStale)
-	return slot.read(ctx, scope, publicStoreDetailTTL, refresh, func(ctx context.Context) (*publicStoreGameDetail, problem) {
+	return s.details.read(ctx, scope, publicStoreDetailTTL, refresh, func(ctx context.Context) (*publicStoreGameDetail, problem) {
 		return s.loadAppDetail(ctx, appID, country, language)
 	})
 }

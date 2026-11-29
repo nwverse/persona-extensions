@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,7 +99,7 @@ func TestFriendsRadarOptIn(t *testing.T) {
 func startFriendsHost(t *testing.T, client *http.Client, key, locale, configJSON, dir string, now func() time.Time) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	return exttest.StartWith(t, manifest, exttest.Serve(t, program(client, now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, &app{}, client, now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(configJSON)
 		p.Secrets = map[string]string{keyName: key}
 		p.Hub.Locale = locale
@@ -253,10 +254,12 @@ func TestFriendsRadarPresence(t *testing.T) {
 	if listHits.Load() != 1 || presenceHits.Load() != 2 {
 		t.Fatal("friends reads were not batched and shared across tool calls")
 	}
-	// The vanity mapping may be cached, but no friend data belongs on disk.
-	files, err := os.ReadDir(dir + "/steam-cache-v1")
-	if err != nil || len(files) != 1 || files[0].Name() != "vanity.json" {
-		t.Fatal("friends tool wrote more than the existing account vanity mapping")
+	// The enabled radar persists only the scoped roster and presence.
+	for _, name := range []string{"vanity.json", "friend_list.json", "friend_state.json"} {
+		info, err := os.Stat(filepath.Join(dir, cacheDirName, name))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("missing private cache file %s: %v", name, err)
+		}
 	}
 	nav := wire.UIParams{Contribution: extensionID, Locale: "zh-Hans"}
 	view := viewAnswer(t, h, nav)
@@ -269,7 +272,7 @@ func TestFriendsRadarPresence(t *testing.T) {
 	}) {
 		t.Fatal("the enabled radar hid the official updates entry")
 	}
-	clock.Add(int64(friendTTL/time.Second) + 1)
+	clock.Add(int64(friendListTTL/time.Second) + 1)
 	news := act(t, h, nav, view, gameNewsAction, nil)
 	if news.Title != "近期官方更新" || listHits.Load() != 1 || presenceHits.Load() != 2 {
 		t.Fatal("the official updates page did not open independently of expired friend data")
@@ -282,7 +285,7 @@ func TestFriendsRadarPresence(t *testing.T) {
 	if listHits.Load() != 2 || presenceHits.Load() != 4 {
 		t.Fatal("the roster and presence did not refresh after their freshness window")
 	}
-	clock.Add(int64(friendTTL/time.Second) + 1)
+	clock.Add(int64(friendListTTL/time.Second) + 1)
 	failList.Store(true)
 	failed := toolAnswer(t, h, friendsRadarTool, `{}`)
 	contains(t, failed, `"available":false`, `"steam_unavailable"`)
@@ -414,8 +417,8 @@ func TestCoopOverlapMultiFriend(t *testing.T) {
 	if listHits.Load() != 1 || libraryHits.Load() != 12 || storeHits.Load() != 3 {
 		t.Fatal("overlap should reuse the roster and read only one library per verified account per call")
 	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
-		t.Fatal("the overlap tool wrote friend data or snapshots to disk")
+	if files, err := os.ReadDir(filepath.Join(dir, cacheDirName)); err != nil || len(files) != 2 || files[0].Name() != "friend_list.json" || files[1].Name() != "store_browse" {
+		t.Fatal("only the verified roster and public Store categories should persist across overlap calls")
 	}
 }
 
@@ -634,10 +637,10 @@ func TestFriendsPresenceReusesStaleDataForTheSameRoster(t *testing.T) {
 	client.Timeout = 250 * time.Millisecond
 	h := startFriendsHost(t, client, key, "en", fmt.Sprintf(`{"steam_id":%q,"friends_radar_enabled":true}`, fixtureID), t.TempDir(), now)
 	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), "Fixture Friend")
-	advance(friendTTL + time.Second)
+	advance(friendStateTTL + time.Second)
 	stage.Store(1)
 	contains(t, toolAnswer(t, h, friendsRadarTool, `{}`), `"available":true`, "Fixture Friend", `"stale":true`, `"code":"timeout"`)
-	advance(friendTTL + time.Second)
+	advance(friendListTTL + time.Second)
 	stage.Store(2)
 	got := toolAnswer(t, h, friendsRadarTool, `{}`)
 	contains(t, got, `"available":false`, `"code":"timeout"`)

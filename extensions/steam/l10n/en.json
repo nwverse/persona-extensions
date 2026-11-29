@@ -318,6 +318,10 @@
       "title": "Steam game research tools and skill",
       "description": "Game research tools are on by default. The skill has a separate switch under Contributions and follows Hub delivery rules. Turning this setting off disables both."
     },
+    "cache_max_mb": {
+      "title": "Steam disk cache limit (MiB)",
+      "description": "Set aside 32 to 2,048 MiB for Steam snapshots and images. The default is 256 MiB. Steam evicts the least recently used cache files first and preserves local annotations, price targets and history."
+    },
     "discovery_max_results": {
       "title": "Game research result limit",
       "description": "Maximum number of results per research call. Range 1–50, default 15. A game details batch is also capped at 10 games."

@@ -21,6 +21,13 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+func serveSteam(t testing.TB, a *app, client *http.Client, now func() time.Time) exttest.Run {
+	t.Helper()
+	run := exttest.Serve(t, a.program(client, now))
+	t.Cleanup(a.work.close)
+	return run
+}
+
 func TestManifestAndTranslations(t *testing.T) {
 	if err := wire.ValidateJSON("Manifest", manifest); err != nil {
 		t.Fatal(err)
@@ -132,7 +139,7 @@ func TestManifestAndTranslations(t *testing.T) {
 		if _, exists := translation.Configuration["auth_mode"]; exists {
 			t.Errorf("%s translations still include a login mode", lang)
 		}
-		for _, key := range []string{"steam_id", "country_code", "friends_radar_enabled", "discovery_tools_enabled", "discovery_max_results", pluginkit.TriageRulesSetting,
+		for _, key := range []string{"steam_id", "country_code", "friends_radar_enabled", "discovery_tools_enabled", "discovery_max_results", "cache_max_mb", pluginkit.TriageRulesSetting,
 			"inbox_events_enabled", "inbox_max_events_per_day", "sale_roundup_enabled", "wishlist_event_triggers", "wishlist_discount_threshold"} {
 			if f := translation.Configuration[key]; f.Title == "" || f.Description == "" {
 				t.Errorf("missing %s translation for %s", lang, key)
@@ -198,10 +205,25 @@ func TestManifestSettingsLayout(t *testing.T) {
 		"memory_export_dimensions":    "advanced",
 		"memory_max_items":            "advanced",
 		"discovery_max_results":       "advanced",
+		"cache_max_mb":                "advanced",
 	}
 	properties := m.Configuration.Properties
 	if len(properties) != len(wantSections) {
 		t.Errorf("configuration has %d properties, want %d", len(properties), len(wantSections))
+	}
+	var raw struct {
+		Configuration struct {
+			Properties map[string]json.RawMessage
+		}
+	}
+	var cacheLimit struct {
+		Type                      string
+		Default, Minimum, Maximum int
+	}
+	if json.Unmarshal(manifest, &raw) != nil ||
+		json.Unmarshal(raw.Configuration.Properties["cache_max_mb"], &cacheLimit) != nil ||
+		cacheLimit.Type != "integer" || cacheLimit.Default != 256 || cacheLimit.Minimum != 32 || cacheLimit.Maximum != 2048 {
+		t.Fatalf("invalid cache size setting: %+v", cacheLimit)
 	}
 	generalCount := 0
 	for name, want := range wantSections {
@@ -246,7 +268,7 @@ func bilingualCountryLabel(first, second string, chineseFirst bool) bool {
 func TestSetupAndProtocolConformance(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-	exttest.Check(t, manifest, exttest.Serve(t, program(f.http, time.Now)), json.RawMessage(`{}`))
+	exttest.Check(t, manifest, serveSteam(t, &app{}, f.http, time.Now), json.RawMessage(`{}`))
 	if f.hit(playerPath) != 0 || f.hit(wishlistPath) != 0 {
 		t.Fatal("an unconfigured account still triggered a request")
 	}
@@ -257,7 +279,7 @@ func TestLegacyAuthModeIsIgnored(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+			h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 				p.Config = json.RawMessage(fmt.Sprintf(`{"auth_mode":%q,"steam_id":%q}`, mode, fixtureID))
 				p.Secrets = map[string]string{keyName: f.key}
 			})
@@ -344,7 +366,7 @@ func TestSteamToolFeatureGateMatrix(t *testing.T) {
 func startTestHost(t *testing.T, f *fakeSteam, id, country, dataDir string) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dataDir)
-	return exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,"country_code":%q}`, id, country))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = "en"
@@ -545,7 +567,7 @@ func TestConnectorStatusViaModes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+			h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 				p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, tc.steamID))
 				if tc.apiKey != "" {
 					p.Secrets = map[string]string{keyName: tc.apiKey}

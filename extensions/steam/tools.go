@@ -310,7 +310,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 			return wire.ConnectorCallResult{}, invalid("Provide a positive integer Steam AppID.")
 		}
 		p := d.toolAccount(ctx, out, t)
-		r := d.achievements(ctx, p, args.AppID)
+		r := d.achievements(ctx, p, args.AppID, true)
 		describeReading(out, "achievements", r, t)
 		if r.Data != nil {
 			out["available"], out["progress"] = true, r.Data

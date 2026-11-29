@@ -12,6 +12,9 @@ const (
 	steamIDBase    = 76561197960265728
 	defaultCountry = "US"
 	keyName        = "steam_api_key"
+	defaultCacheMB = 256
+	minCacheMB     = 32
+	maxCacheMB     = 2048
 )
 
 var (
@@ -27,8 +30,17 @@ type config struct {
 	WishlistDiscountThreshold int      `json:"wishlist_discount_threshold"`
 	WishlistTargetPrices      string   `json:"wishlist_target_prices"`
 	WishlistEventTriggers     []string `json:"wishlist_event_triggers"`
+	CacheMaxMB                int      `json:"cache_max_mb"`
 	TokenConfig
 	steamIDIsVanity bool
+}
+
+func (c config) cacheLimit() int64 {
+	mb := c.CacheMaxMB
+	if mb == 0 {
+		mb = defaultCacheMB
+	}
+	return int64(min(max(mb, minCacheMB), maxCacheMB)) << 20
 }
 
 func (c config) normalized(key string) (config, problem) {

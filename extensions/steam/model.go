@@ -93,10 +93,10 @@ type wishItem struct {
 }
 
 type wishList struct {
-	Items      []wishItem            `json:"items"`
-	Total      int                   `json:"total"`
-	Checked    int                   `json:"prices_checked"`
-	Discounted int                   `json:"discounted_count"`
-	Artwork    map[uint32]appArtwork `json:"artwork,omitempty"`
-	store      map[uint32]storeBrowseItem
+	Items      []wishItem                 `json:"items"`
+	Total      int                        `json:"total"`
+	Checked    int                        `json:"prices_checked"`
+	Discounted int                        `json:"discounted_count"`
+	Artwork    map[uint32]appArtwork      `json:"artwork,omitempty"`
+	Store      map[uint32]storeBrowseItem `json:"store,omitempty"`
 }
