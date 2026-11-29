@@ -2,7 +2,7 @@
 
 Steam 0.3.14 provides immediate zero-account public Steam Store search, featured specials and top sellers, and Store game details with local price targets right on **Personal › Steam** before you configure an account—paired with a compact Connect card and an on-demand bilingual setup guide sub-view. Configuring a SteamID64 unlocks public wishlist browsing with game artwork and per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable and filterable library with last-played sorting and star ratings, achievements, local game annotations, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a thin-line monochrome outline template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
 
-The wishlist loads regional prices, titles and release information together through Steam StoreBrowse. A slow batch leaves the other results visible. When a default game cover returns HTTP 404, the image proxy can look up official artwork for that AppID. When Steam temporarily fails, the page labels any usable cached snapshot. [Network and cache behavior](../../docs/extensions/steam.md#network-and-credentials)
+Steam displays saved snapshots immediately and refreshes expired entries in the background. Updates redraw the Steam page and Overview card automatically. Cover paths and image bytes survive restarts, including hashed artwork paths for modern Steam titles. The shared disk cache defaults to 256 MiB and can be set to 32–2,048 MiB under **Advanced**. [Refresh and storage behavior](../../docs/extensions/steam.md#refresh-and-storage) · [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
 
 ## Setup
 
@@ -59,7 +59,7 @@ The **Steam game discovery** skill is an optional contribution. Enable it under 
 
 **Friends Radar** is off by default. Enable it in **Settings › Extensions › Steam** to show **Friends in game** on the Steam page and expose `steam_friends_radar` and `steam_coop_overlap`. While it is off, the extension sends zero friend requests and adds zero friend tool definitions to assistant context.
 
-Friends Radar requires a personal Web API key and a public Steam Friends List. Steam privacy settings govern which friends' presence and game details are visible. Friend lists and presence stay in memory for a 90-second freshness window, and shared library reads use request-local data. [Friends Radar inputs, paging and privacy](../../docs/extensions/steam.md#friends-radar)
+Friends Radar requires a personal Web API key and a public Steam Friends List. Steam privacy settings govern which friends' presence and game details are visible. The enabled radar saves friend rosters for six hours and presence for two minutes before revalidating them. Shared libraries are read for the current overlap request. [Friends Radar inputs, paging and privacy](../../docs/extensions/steam.md#friends-radar)
 
 ## Tools
 
@@ -79,6 +79,7 @@ The connector advertises these tools to coding Agents. The Hub's `memory_sources
 | `steam_backlog_mark` | Saves or clears a local status, rating, note and tags. |
 | `steam_tonight_pick`, `steam_pick_game` | Rank games for a time budget and mood. |
 | `steam_playtime_recap` | Compares sampled playtime and local progress by period. |
+| `steam_storage_stats` | Reports essential data and rebuildable cache sizes, counts and the configured cache limit. |
 | `steam_store_tags` | Finds localized Store tags when research is enabled. |
 | `steam_store_search` | Finds Store games by tags, budget and platform when research is enabled. |
 | `steam_game_details` | Compares genres, features, prices, Deck status and reviews when research is enabled. |

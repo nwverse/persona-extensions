@@ -55,6 +55,7 @@ The extension advertises these tools through its Steam connector, including to c
 | `steam_backlog_mark` | Saves or clears one game's local annotation and returns the current annotation. |
 | `steam_tonight_pick`, `steam_pick_game` | Ranked owned games with a short reason for each pick. |
 | `steam_playtime_recap` | Period playtime, top games, new library entries and local progress changes. |
+| `steam_storage_stats` | Bytes, file counts, item counts and the disk budget for local Steam data. |
 | `steam_store_tags` | Localized Store tags and IDs when game research is enabled. |
 | `steam_store_search` | Store games filtered by tags, price, language or platform when game research is enabled. |
 | `steam_game_details` | Store details, Deck compatibility, prices and review summaries when game research is enabled. |
@@ -128,7 +129,7 @@ The Store's display language defaults to the Hub locale where supported. Prices 
 
 Search uses a bounded first page from the Steam storefront and verifies its returned prices against the exact budget. A result marked `truncated` is a shortlist from a larger set. When the library or wishlist is unavailable, the corresponding `owned` or `in_wishlist` flag is null. With `exclude_owned` enabled the tool filters confirmed owned titles and preserves candidates whose status is unknown. [Steam storefront search](https://store.steampowered.com/search/?category1=998&deck_compatibility=3%2C2)
 
-The tag directory has an eight-hour fresh cache and built-in common labels in English and Simplified Chinese for outages. Search has a three-second Store request budget and a 512 KiB response cap. Search results are fresh for five minutes. A temporary failure can reuse the same filters' results up to 30 minutes old with a warning and an `as_of` timestamp. An uncached failure reports that search is unavailable. [Steam tag directory](https://store.steampowered.com/tagdata/populartags/english)
+The tag directory has an eight-hour fresh cache and built-in common labels in English and Simplified Chinese for outages. Search has a three-second Store request budget and a 512 KiB response cap. Search results are fresh for 30 minutes. A cached result can display during background refresh for up to seven days from the last successful fetch. Results include an `as_of` timestamp. An uncached failure reports that search is unavailable. [Steam tag directory](https://store.steampowered.com/tagdata/populartags/english)
 
 Details use StoreBrowse for app metadata, regional prices, supported platforms, categories and tags. A short storefront request can supply the separate genre taxonomy or fill missing app details. The review fields contain all-language Steam-purchase counts and percentages for the overall and rolling 30-day windows, with the Store's sentiment label when available. Percentages are absent for zero reviews. A failed data source can leave partial results with a warning. [Valve reviews API](https://partner.steamgames.com/doc/webapi/IUserReviewsService)
 
@@ -151,7 +152,7 @@ With `coop_only` enabled by default, the tool keeps Steam Store multiplayer and 
 
 Friends Radar requires a personal Web API key and a public **Friends List** to verify membership. Each friend's own privacy settings control their presence and **Game details**. You can select a verified SteamID directly when nickname lookup or presence is unavailable and Steam still shares the library. [Steam profile privacy](https://help.steampowered.com/en/faqs/view/588C-C67D-0251-C276) · [Steamworks friend list and player summaries](https://partner.steamgames.com/doc/webapi/ISteamUser#GetFriendList) · [Steamworks owned games](https://partner.steamgames.com/doc/webapi/IPlayerService#GetOwnedGames)
 
-The extension caches friends lists and presence in memory for a 90-second freshness window. If a presence refresh fails temporarily, the radar can show labeled presence up to five minutes old for the same verified roster. A current friends list is required to verify membership. The overlap tool keeps friend libraries in memory for the current request only.
+Friends Radar saves the roster and its presence snapshot while enabled. The roster is fresh for six hours and presence for two minutes. The Steam page can display cached activity while it refreshes. The friend tools verify membership with a current roster and can reuse presence up to five minutes old for the same roster after a temporary failure. Shared friend libraries are read for the current overlap request. Disabling Friends Radar removes the roster and presence files.
 
 ## Wishlist Inbox alerts
 
@@ -196,11 +197,22 @@ Token settings use the documented default when a numeric limit is missing or out
 
 ## Refresh and storage
 
-Profile metadata, vanity resolution and the owned library are cached for eight hours. The account's presence, recent games and wishlist prices use ten-minute freshness windows. Select **Refresh** to request new Steam data and reload local annotations. The optional friends section uses its own freshness window. Game details fetch achievement progress when opened.
+Steam saves network snapshots in `steam-cache-v1` under the extension data directory. A normal view displays a matching snapshot up to seven days old immediately. Past its freshness window, one background request refreshes the snapshot. Changes and recovery from a prior error redraw the open Steam page and Overview card through Persona UI invalidation. A confirmed denial removes the affected cached data. Automatic retries wait 30 seconds after a failure. **Refresh** requests updated data in the foreground.
 
-The global unlock rates, achievement schema and news are cached in memory by AppID, with freshness windows of one hour, eight hours and ten minutes respectively. If a personal achievement request fails temporarily, the page can show the last successful in-memory progress for that SteamID64 and AppID with a warning. The news page and tool share cached headline results when summary mode is off.
+| Dataset | Freshness |
+| --- | --- |
+| Vanity resolution | 7 days |
+| Store game details | 24 hours |
+| Profile metadata and owned library | 8 hours |
+| Personal achievement progress, official news and review summaries | 6 hours |
+| Public Store highlights | 1 hour |
+| Store search, wishlist and wishlist membership | 30 minutes |
+| Recently played | 15 minutes |
+| Player presence | 10 minutes |
+| Friends Radar roster and presence | 6 hours and 2 minutes, respectively |
+| Achievement schema and global rates | 8 hours and 1 hour, respectively |
 
-The extension persists public wishlist snapshots and Web API key account snapshots in `steam-cache-v1` under the extension data directory (`PERSONA_EXTENSION_DATA_DIR`, or the data directory sent by the Hub). A temporary request failure can reuse a labeled snapshot up to 24 hours old. A definitive denial for a dataset discards its cached record. Automatic retries for a failing dataset wait 30 seconds, and Refresh can retry immediately.
+**Advanced › Steam disk cache limit (MiB)** controls the combined rebuildable cache budget. It defaults to 256 MiB and accepts 32–2,048 MiB. Steam evicts the least recently used files to stay within the limit. Images also have a 64 MiB, 512-file cap. The `steam_storage_stats` tool reports byte, file and item counts for essential data and caches, along with the configured limit. Local annotations, price targets, Inbox deduplication and observation histories live in a separate directory and survive cache eviction and clearing. [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
 
 Automatic region resolution with a key has a 2.5-second budget and reuses the profile cache. A temporary failure can reuse a cached public profile location within its stale window. Wishlist prices, price history, alert deduplication and regional research caches use the selected country as part of their scope.
 
@@ -227,9 +239,9 @@ Wishlist targets are saved in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/wishlis
 
 The extension's network permissions are limited to `api.steampowered.com`, `store.steampowered.com`, `shared.fastly.steamstatic.com` (game artwork), and `avatars.steamstatic.com` (player avatars). The extension parses configured profile URLs locally and sends only the extracted ID or vanity name to Steam's API.
 
-Game artwork and player avatars are served through Persona UI v6 `ui.image` using controlled internal references (`app-header:<appid>`, `app-capsule:<appid>`, `avatar:<sha>`). Arbitrary URLs and redirects are refused, no credentials are sent to CDN hosts, each fetch uses an independent concurrency pool with a 6-second timeout and 1 MiB cap, and validated images are cached in memory for up to 24 hours (`MaxAge: 86400`). Missing or slow images degrade gracefully without blocking page rendering.
+Game artwork and player avatars are served through Persona UI v6 `ui.image`. Images use internal references derived from an AppID or avatar hash. Each download uses an independent concurrency pool, a six-second timeout and a 1 MiB cap. Validated images are fresh for 30 days in the disk cache and can be served for seven further days during a background refresh. Steam sends CDN requests without credentials and refuses redirects.
 
-After HTTP 404 from the default game artwork candidates, the image proxy can request StoreBrowse assets for that exact AppID using the public US/English artwork context. It coalesces concurrent metadata requests by AppID and accepts only matching app paths served by `shared.fastly.steamstatic.com`. The lookup and one alternate image fetch share a 1.5-second budget inside the image request. The proxy caches resolved paths and suppresses repeat misses for 30 seconds.
+Steam batches missing cover paths for visible recently played and wishlist games through StoreBrowse and saves verified paths in `artwork_index.json` (up to 2,048 AppIDs). When newly resolved artwork changes a cover reference, the open Steam page redraws and requests the new reference. After an HTTP 404 on a legacy cover, the metadata lookup and alternate download share a four-second budget. Lookup uses the exact AppID and serves only matching paths on `shared.fastly.steamstatic.com`. Repeat misses wait 30 seconds.
 
 The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowered.com`. It reads the public wishlist, Store data and game news anonymously in both tiers. The client refuses redirects and reports fixed diagnostic messages. Backlog analysis and tonight's picks reuse the owned library and recent playtime reads. [Steamworks Web API key usage](https://partner.steamgames.com/doc/webapi_overview/auth)
 
@@ -248,4 +260,4 @@ The extension uses `X-WebAPI-Key` only for keyed HTTPS reads to `api.steampowere
 
 `IStoreBrowseService/GetItems/v1` is the wishlist's sole source for display names, prices, release and demo signals, and artwork paths. It receives the selected Store country and language. Prices use Steam's integer hundredths and its formatted display string. The same API supplies multiplayer categories and fallback names for shared games. Inbox price observations and alerts use newly fetched quotes. [StoreBrowse message definitions](https://github.com/SteamDatabase/Protobufs/blob/master/webui/common.proto) · [Steam currency units](https://partner.steamgames.com/doc/store/pricing/currencies) · [Steamworks IPlayerService](https://partner.steamgames.com/doc/webapi/IPlayerService)
 
-Store catalog, search and review requests use anonymous HTTPS GET. When no account is configured, the in-page public Store view uses `store.steampowered.com/api/storesearch` (5-minute memory cache), `store.steampowered.com/api/featuredcategories` (20-minute memory cache with bounded timeout and graceful fallback), and `store.steampowered.com/api/appdetails` (15-minute memory cache). Game research reads both review windows through `IUserReviewsService/GetAppReviews/v1` and passes explicit start and end dates for the recent window. StoreBrowse provides game details and localized category labels. The legacy `/api/appdetails` route has a 1.25-second budget for genres or missing discovery metadata. The Store tag directory and filtered search have individual budgets and cached fallback. Ownership and wishlist membership use account reads, with an IDs-only wishlist lookup. [Valve reviews API](https://partner.steamgames.com/doc/webapi/IUserReviewsService)
+Store catalog, search and review requests use anonymous HTTPS GET. When no account is configured, the in-page public Store view uses `store.steampowered.com/api/storesearch`, `store.steampowered.com/api/featuredcategories`, and `store.steampowered.com/api/appdetails` with persistent, region- and language-scoped caches. Game research reads both review windows through `IUserReviewsService/GetAppReviews/v1` and passes explicit start and end dates for the recent window. StoreBrowse provides game details and localized category labels. The legacy `/api/appdetails` route has a 1.25-second budget for genres or missing discovery metadata. The Store tag directory and filtered search have individual budgets and cached fallback. Ownership and wishlist membership use account reads, with an IDs-only wishlist lookup. [Valve reviews API](https://partner.steamgames.com/doc/webapi/IUserReviewsService)
