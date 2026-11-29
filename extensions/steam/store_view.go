@@ -532,6 +532,7 @@ func (a *app) publicStorePage(ctx context.Context, d *steamData, t *text, st pag
 	if st.SetupGuide {
 		return setupGuideView(t, ext.EncodeState(st), true)
 	}
+	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	if st.AppID != 0 && st.From == storeSection {
 		return a.publicStoreGameDetailView(ctx, d, t, st, refresh)
 	}

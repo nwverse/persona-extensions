@@ -46,8 +46,6 @@ type steamData struct {
 	inbox       atomic.Pointer[wishlistInbox]
 }
 
-type coverPrewarmKey struct{}
-
 func newSteamData(cfg config, key, dir string, httpClient *http.Client, cache cacheEnv) *steamData {
 	key = strings.TrimSpace(key)
 	cfg, setup := cfg.normalized(key)
@@ -191,7 +189,7 @@ func (d *steamData) ownedGames(ctx context.Context, p reading[player], refresh b
 func (d *steamData) recentGames(ctx context.Context, p reading[player], refresh bool) reading[gameList] {
 	epoch := d.cache.disk.generation()
 	result := d.readGames(ctx, p, d.recent, recentTTL, refresh, true)
-	if ctx.Value(coverPrewarmKey{}) == true {
+	if ctx.Value(viewReadKey{}) == true {
 		d.prewarmRecent(result.Data, epoch)
 	}
 	return result
@@ -203,7 +201,7 @@ func (d *steamData) readGames(ctx context.Context, p reading[player], slot *cach
 		return reading[gameList]{Issue: issue}
 	}
 	epoch := d.cache.disk.generation()
-	prewarm := recent && ctx.Value(coverPrewarmKey{}) == true
+	prewarm := recent && ctx.Value(viewReadKey{}) == true
 	return slot.read(ctx, id, ttl, refresh, func(ctx context.Context) (*gameList, problem) {
 		list, issue := d.client.games(ctx, id, recent)
 		if prewarm && issue == "" {
@@ -240,7 +238,7 @@ func (d *steamData) wishlistWithCountry(ctx context.Context, p reading[player], 
 		return reading[wishList]{Issue: issue}, country
 	}
 	epoch := d.cache.disk.generation()
-	prewarm := ctx.Value(coverPrewarmKey{}) == true
+	prewarm := ctx.Value(viewReadKey{}) == true
 	r := d.wishes.read(ctx, id+"/"+country+"/"+language, wishlistTTL, refresh, func(ctx context.Context) (*wishList, problem) {
 		list, issue := d.client.wishlist(ctx, id, country, language)
 		if prewarm {

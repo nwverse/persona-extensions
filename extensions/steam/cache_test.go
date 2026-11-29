@@ -146,22 +146,24 @@ func TestCacheSlotBackoffManualRefreshAndUnchangedData(t *testing.T) {
 		}
 
 		advance(profileTTL)
-		s.read(t.Context(), "a", profileTTL, false, fetch)
+		if got := s.read(t.Context(), "a", profileTTL, false, fetch); !got.Stale || got.Issue != "" {
+			t.Fatalf("non-view read should still get the stale snapshot: %+v", got)
+		}
 		synctest.Wait()
 		time.Sleep(cacheDebounce)
 		synctest.Wait()
-		if calls != 4 || len(notices) != 4 {
-			t.Fatalf("an unchanged successful refresh must clear the stale label once, calls=%d events=%v", calls, notices)
+		if calls != 4 || len(notices) != 2 {
+			t.Fatalf("an equal refresh without a stale view should only renew the cache, calls=%d events=%v", calls, notices)
 		}
 		for range 4 {
-			if got := s.read(t.Context(), "a", profileTTL, false, fetch); got.Stale || got.Issue != "" {
+			if got := s.read(t.Context(), "a", profileTTL, false, fetch); got.Stale || got.Issue != "" || !got.At.Equal(now()) {
 				t.Fatalf("fresh reading after background refresh: %+v", got)
 			}
 		}
 		synctest.Wait()
 		time.Sleep(cacheDebounce)
 		synctest.Wait()
-		if calls != 4 || len(notices) != 4 {
+		if calls != 4 || len(notices) != 2 {
 			t.Fatalf("fresh reads must not start more refreshes or invalidations, calls=%d events=%v", calls, notices)
 		}
 

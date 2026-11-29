@@ -231,7 +231,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		}
 		return unavailablePage(t, d.setup)
 	}
-	ctx = context.WithValue(ctx, coverPrewarmKey{}, true)
+	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	st.SetupGuide = false
 	if st.From == storeSection {
 		st.AppID, st.From = 0, ""
@@ -475,7 +475,7 @@ func (a *app) card(ctx context.Context, r *ext.UIRequest) (view *wire.View, err 
 	defer func() { a.images.applyArtwork(view) }()
 	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
-	ctx = context.WithValue(ctx, coverPrewarmKey{}, true)
+	ctx = context.WithValue(ctx, viewReadKey{}, true)
 	t := a.viewText(r)
 	s := a.snapshot(ctx, t.storeLanguage, false, false)
 	issue := s.player.Issue

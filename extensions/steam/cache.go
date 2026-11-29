@@ -32,7 +32,11 @@ type cacheRecord[T any] struct {
 	Scope string    `json:"scope"`
 	At    time.Time `json:"at"`
 	Data  *T        `json:"data"`
+
+	staleShown bool
 }
+
+type viewReadKey struct{}
 
 type cacheEnv struct {
 	disk *cacheDisk
@@ -74,8 +78,9 @@ func (s *cacheSlot[T]) readThrough(ctx context.Context, scope string, ttl time.D
 
 func (s *cacheSlot[T]) readWith(ctx context.Context, scope string, ttl time.Duration, refresh bool, staleLimit time.Duration,
 	swr bool, fetch func(context.Context) (*T, problem)) reading[T] {
+	viewRead := ctx.Value(viewReadKey{}) == true
 	if !refresh {
-		if out, epoch, ready, revalidate := s.cached(scope, ttl, staleLimit, swr); ready {
+		if out, epoch, ready, revalidate := s.cached(scope, ttl, staleLimit, swr, viewRead); ready {
 			if out.Data != nil {
 				s.disk.touch(s.name, epoch)
 			}
@@ -90,10 +95,10 @@ func (s *cacheSlot[T]) readWith(ctx context.Context, scope string, ttl time.Dura
 	case s.gate <- struct{}{}:
 		defer func() { <-s.gate }()
 	case <-ctx.Done():
-		return s.interrupted(scope, staleLimit, sanitizeError(ctx.Err()))
+		return s.interrupted(scope, staleLimit, sanitizeError(ctx.Err()), viewRead)
 	}
 	if !refresh {
-		if out, epoch, ready, _ := s.cached(scope, ttl, staleLimit, false); ready {
+		if out, epoch, ready, _ := s.cached(scope, ttl, staleLimit, false, viewRead); ready {
 			if out.Data != nil {
 				s.disk.touch(s.name, epoch)
 			}
@@ -101,7 +106,7 @@ func (s *cacheSlot[T]) readWith(ctx context.Context, scope string, ttl time.Dura
 		}
 	}
 	if ctx.Err() != nil {
-		return s.interrupted(scope, staleLimit, sanitizeError(ctx.Err()))
+		return s.interrupted(scope, staleLimit, sanitizeError(ctx.Err()), viewRead)
 	}
 	epoch := s.disk.generation()
 	data, issue := fetch(ctx)
@@ -117,7 +122,7 @@ func (s *cacheSlot[T]) refresh(scope string, ttl time.Duration, epoch uint64, fe
 	}
 	if !s.work.start(func(ctx context.Context) {
 		defer func() { <-s.gate }()
-		if _, current, _, revalidate := s.cached(scope, ttl, maxStaleAge, true); current != epoch || !revalidate {
+		if _, current, _, revalidate := s.cached(scope, ttl, maxStaleAge, true, false); current != epoch || !revalidate {
 			return
 		}
 		ctx, cancel := context.WithTimeout(ctx, readBudget)
@@ -147,7 +152,7 @@ func (s *cacheSlot[T]) loadLocked() {
 	s.loaded, s.epoch = true, epoch
 }
 
-func (s *cacheSlot[T]) cached(scope string, ttl, staleLimit time.Duration, swr bool) (out reading[T], epoch uint64, ready, revalidate bool) {
+func (s *cacheSlot[T]) cached(scope string, ttl, staleLimit time.Duration, swr, viewRead bool) (out reading[T], epoch uint64, ready, revalidate bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
@@ -156,7 +161,7 @@ func (s *cacheSlot[T]) cached(scope string, ttl, staleLimit time.Duration, swr b
 		if now.Before(s.retryAt) {
 			out = s.failedRead
 			if out.Issue.temporary() {
-				out = s.withStaleLocked(scope, staleLimit, out)
+				out = s.withStaleLocked(scope, staleLimit, out, viewRead)
 			}
 			return out, s.epoch, true, false
 		}
@@ -165,7 +170,7 @@ func (s *cacheSlot[T]) cached(scope string, ttl, staleLimit time.Duration, swr b
 		return reading[T]{Data: s.record.Data, At: s.record.At}, s.epoch, true, false
 	}
 	if swr {
-		out = s.withStaleLocked(scope, staleLimit, s.failedForScope(scope))
+		out = s.withStaleLocked(scope, staleLimit, s.failedForScope(scope), viewRead)
 		if out.Stale {
 			return out, s.epoch, true, true
 		}
@@ -182,10 +187,10 @@ func (s *cacheSlot[T]) failedForScope(scope string) reading[T] {
 }
 
 func (s *cacheSlot[T]) interruptedRead(scope string, issue problem) reading[T] {
-	return s.interrupted(scope, maxStaleAge, issue)
+	return s.interrupted(scope, maxStaleAge, issue, false)
 }
 
-func (s *cacheSlot[T]) interrupted(scope string, staleLimit time.Duration, issue problem) reading[T] {
+func (s *cacheSlot[T]) interrupted(scope string, staleLimit time.Duration, issue problem, viewRead bool) reading[T] {
 	out := reading[T]{Issue: issue}
 	if !issue.temporary() {
 		return out
@@ -193,10 +198,10 @@ func (s *cacheSlot[T]) interrupted(scope string, staleLimit time.Duration, issue
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
-	return s.withStaleLocked(scope, staleLimit, out)
+	return s.withStaleLocked(scope, staleLimit, out, viewRead)
 }
 
-func (s *cacheSlot[T]) withStaleLocked(scope string, staleLimit time.Duration, out reading[T]) reading[T] {
+func (s *cacheSlot[T]) withStaleLocked(scope string, staleLimit time.Duration, out reading[T], viewRead bool) reading[T] {
 	age := s.now().Sub(s.record.At)
 	if staleLimit <= 0 || s.record.Scope != scope || s.record.Data == nil || age < 0 || age > staleLimit {
 		return out
@@ -210,6 +215,9 @@ func (s *cacheSlot[T]) withStaleLocked(scope string, staleLimit time.Duration, o
 		if snapshot == nil {
 			return out
 		}
+	}
+	if viewRead {
+		s.record.staleShown = true
 	}
 	return reading[T]{Data: snapshot, Issue: out.Issue, Stale: true, At: s.record.At}
 }
@@ -235,15 +243,13 @@ func (s *cacheSlot[T]) update(scope string, epoch uint64, data *T, issue problem
 		if raw, err := json.Marshal(record); err == nil {
 			s.disk.write(s.name, epoch, raw)
 		}
-		// Revalidation started from a stale reading. A fresh record clears
-		// its visible cache warning even when the payload is unchanged.
-		fresh := s.isFresh == nil || s.isFresh(data)
-		invalidate := background && (fresh || recovered || prior.Scope != scope || !reflect.DeepEqual(prior.Data, data))
+		clearLabel := prior.staleShown && (s.isFresh == nil || s.isFresh(data))
+		invalidate := background && (clearLabel || recovered || prior.Scope != scope || !reflect.DeepEqual(prior.Data, data))
 		return reading[T]{Data: data, At: record.At}, invalidate && epoch == s.disk.generation()
 	}
 	s.retryScope, s.retryAt, s.failedRead = scope, s.now().Add(retryDelay), out
 	if issue.temporary() {
-		out = s.withStaleLocked(scope, staleLimit, out)
+		out = s.withStaleLocked(scope, staleLimit, out, false)
 		s.mu.Unlock()
 		return out, false
 	}
