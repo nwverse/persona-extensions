@@ -255,7 +255,7 @@ func (a *app) callDiscoveryTool(ctx context.Context, name string, raw json.RawMe
 	case gameDetailsTool:
 		err = a.discovery.gameDetails(ctx, raw, account, fallbackLanguage, min(limit, detailBatchLimit), t, out)
 		if games, ok := out["games"].([]discoveryGame); err == nil && ok &&
-			a.config.exportsMemoryDimension(memoryPlaystyle) && a.memoryData() == account {
+			a.config.exportsMemoryDimension(memoryPlaystyle) && account.memoryReadIssue() == "" {
 			account.rememberGenres(games)
 		}
 	}
@@ -699,7 +699,7 @@ func (d *steamData) annotateCandidates(ctx context.Context, games []discoveryCan
 		describeReading(out, "account", reading[player]{Issue: p.Issue}, t)
 		return games
 	}
-	id, issue := d.readID(p)
+	id, issue := d.wishlistID(p)
 	if issue != "" {
 		describeReading(out, "account", reading[player]{Issue: issue}, t)
 		return games

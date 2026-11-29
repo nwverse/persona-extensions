@@ -15,7 +15,7 @@ func (d *steamData) storeCountry(ctx context.Context, id string) string {
 	if country := d.config.CountryCode; validCountryCode(country) {
 		return country
 	}
-	if d.setup != "" {
+	if d.keyReadIssue() != "" {
 		return defaultCountry
 	}
 

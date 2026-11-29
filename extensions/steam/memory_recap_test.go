@@ -196,11 +196,10 @@ func steamRequests(f *fakeSteam) int {
 	return total
 }
 
-func TestMemoryEntriesOptOutAndUnconfiguredDoNoWork(t *testing.T) {
+func TestMemoryEntriesOptOutDoesNoWork(t *testing.T) {
 	for _, tc := range []struct{ name, fields string }{
 		{"default off", `"memory_max_items":100`},
 		{"empty dimensions", `"memory_export_enabled":true,"memory_export_dimensions":[]`},
-		{"missing key setup", `"memory_export_enabled":true`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
@@ -209,9 +208,7 @@ func TestMemoryEntriesOptOutAndUnconfiguredDoNoWork(t *testing.T) {
 			t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
 			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
 				p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,%s}`, fixtureID, tc.fields))
-				if tc.name == "default off" || tc.name == "empty dimensions" {
-					p.Secrets = map[string]string{keyName: f.key}
-				}
+				p.Secrets = map[string]string{keyName: f.key}
 			})
 			h.Answer("model.complete", func(json.RawMessage) (any, error) {
 				t.Error("an empty memory read called a model")

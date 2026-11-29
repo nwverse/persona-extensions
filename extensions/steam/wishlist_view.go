@@ -93,7 +93,7 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 	view.Title = t.gameName(item.AppID, item.Name)
 	overview.Footer = t.message(wishes.Issue, wishes.Stale)
 
-	steamID, _ := d.readID(p)
+	steamID, _ := d.wishlistID(p)
 	st.TargetAccount = steamID
 	view.State = ext.EncodeState(st)
 
@@ -255,7 +255,7 @@ func (a *app) wishlistTargetAction(ctx context.Context, r *ext.UIRequest, t *tex
 	defer cancel()
 	d := a.steamData
 
-	id, issue := d.backlogMarkID(ctx)
+	id, issue := d.confirmedAccountID(ctx, true)
 	if issue != "" {
 		return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
 	}

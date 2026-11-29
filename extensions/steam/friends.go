@@ -72,17 +72,12 @@ type friendActivity struct {
 }
 
 func (d *steamData) readFriendRoster(ctx context.Context) (string, reading[friendRoster]) {
-	if d.setup != "" {
-		return "", reading[friendRoster]{Issue: d.setup}
+	if issue := d.keyReadIssue(); issue != "" {
+		return "", reading[friendRoster]{Issue: issue}
 	}
-	id := d.config.SteamID
-	if !validSteamID(id) {
-		r := d.resolveVanity(ctx, false)
-		// A stale vanity mapping could belong to a different account.
-		if r.Issue != "" {
-			return "", reading[friendRoster]{Issue: r.Issue}
-		}
-		id = *r.Data
+	id, issue := d.confirmedAccountID(ctx, false)
+	if issue != "" {
+		return "", reading[friendRoster]{Issue: issue}
 	}
 	return id, d.friendList.read(ctx, id, friendTTL, false, func(ctx context.Context) (*friendRoster, problem) {
 		return d.client.friendsList(ctx, id)

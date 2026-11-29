@@ -136,7 +136,7 @@ func (a *app) hunterSchema(ctx context.Context, key achievementSchemaKey) readin
 	p := a.publicData
 	return p.schemas.slot(key, p.now).read(ctx, "", profileTTL, false, func(ctx context.Context) (*achievementSchema, problem) {
 		var legacyIssue problem
-		if a.setup == "" && a.client.key != "" {
+		if a.keyReadIssue() == "" {
 			attempt, stop := context.WithTimeout(ctx, batchTimeout)
 			schema, issue := a.client.legacyAchievementSchema(attempt, key)
 			stop()

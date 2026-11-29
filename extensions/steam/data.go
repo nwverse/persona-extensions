@@ -71,9 +71,21 @@ func newSteamData(cfg config, key, dir string, httpClient *http.Client, now func
 	return d
 }
 
-func (d *steamData) account(ctx context.Context, ttl time.Duration, refresh bool) (out reading[player]) {
+func (d *steamData) hasKey() bool { return d.client.key != "" }
+
+func (d *steamData) keyReadIssue() problem {
 	if d.setup != "" {
-		return reading[player]{Issue: d.setup}
+		return d.setup
+	}
+	if !d.hasKey() {
+		return problemKeyRequired
+	}
+	return ""
+}
+
+func (d *steamData) account(ctx context.Context, ttl time.Duration, refresh bool) (out reading[player]) {
+	if issue := d.keyReadIssue(); issue != "" {
+		return reading[player]{Issue: issue}
 	}
 	defer func() {
 		if out.Issue != problemCanceled {
@@ -81,7 +93,7 @@ func (d *steamData) account(ctx context.Context, ttl time.Duration, refresh bool
 		}
 	}()
 	id := d.config.SteamID
-	if !validSteamID(id) {
+	if d.config.steamIDIsVanity {
 		r := d.resolveVanity(ctx, refresh)
 		if r.Data == nil {
 			return reading[player]{Issue: r.Issue}
@@ -104,6 +116,22 @@ func (d *steamData) resolveVanity(ctx context.Context, refresh bool) reading[str
 	})
 }
 
+// A vanity name can change owners. The caller can request a fresh lookup and
+// this method only returns a mapping when Steam has confirmed it.
+func (d *steamData) confirmedAccountID(ctx context.Context, refresh bool) (string, problem) {
+	if d.setup != "" {
+		return "", d.setup
+	}
+	if !d.config.steamIDIsVanity {
+		return d.config.SteamID, ""
+	}
+	r := d.resolveVanity(ctx, refresh)
+	if r.Issue != "" {
+		return "", r.Issue
+	}
+	return *r.Data, ""
+}
+
 func (d *steamData) readPlayer(ctx context.Context, id string, ttl time.Duration, refresh bool) reading[player] {
 	return d.profile.read(ctx, id, ttl, refresh, func(ctx context.Context) (*player, problem) {
 		return d.client.profile(ctx, id)
@@ -124,13 +152,21 @@ func publicProfile(p reading[player]) problem {
 }
 
 func (d *steamData) readID(p reading[player]) (string, problem) {
-	if d.setup != "" {
-		return "", d.setup
+	if issue := d.keyReadIssue(); issue != "" {
+		return "", issue
 	}
 	if issue := publicProfile(p); issue != "" {
 		return "", issue
 	}
 	return p.Data.SteamID, ""
+}
+
+func (d *steamData) wishlistID(p reading[player]) (string, problem) {
+	if d.setup == "" && !d.hasKey() {
+		// In the public tier, Steam checks wishlist visibility on the wishlist request.
+		return d.config.SteamID, ""
+	}
+	return d.readID(p)
 }
 
 func (d *steamData) ownedGames(ctx context.Context, p reading[player], refresh bool) reading[gameList] {
@@ -162,7 +198,7 @@ func (d *steamData) wishlist(ctx context.Context, p reading[player], language st
 }
 
 func (d *steamData) wishlistWithCountry(ctx context.Context, p reading[player], language string, refresh bool) (reading[wishList], string) {
-	id, issue := d.readID(p)
+	id, issue := d.wishlistID(p)
 	country := d.storeCountry(ctx, id)
 	if issue != "" {
 		return reading[wishList]{Issue: issue}, country

@@ -54,7 +54,7 @@ func (d *steamData) snapshot(ctx context.Context, storeLanguage string, refresh,
 	var s snapshot
 	profile := d.account(ctx, presenceTTL, refresh)
 	s.player = profile
-	if _, issue := d.readID(profile); issue != "" {
+	if _, issue := d.wishlistID(profile); issue != "" {
 		return s
 	}
 	var reads sync.WaitGroup
@@ -201,7 +201,7 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		return a.wishlistDetail(ctx, d, t, st)
 	case st.AppID != 0:
 		return a.gameDetail(ctx, d, t, st)
-	case d.config.FriendsRadarEnabled:
+	case d.config.FriendsRadarEnabled && d.hasKey():
 		var friends wire.Section
 		var reads sync.WaitGroup
 		reads.Go(func() { friends = d.friendsSection(ctx, t) })
@@ -226,32 +226,47 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 	}
 	view := &wire.View{Title: "Steam"}
 	profile := wire.Section{Title: t.overview, Icon: wire.NavIconPlay}
-	var playingApp uint32
-	if p := s.player.Data; p == nil {
+	p := s.player.Data
+	if p == nil && s.player.Issue != problemKeyRequired {
 		return unavailablePage(t, s.player.Issue)
-	} else {
-		playingApp = p.PlayApp
-		name := p.Name
-		if name == "" {
-			name = t.status
+	}
+	var wishTargets map[uint32]WishlistTarget
+	if s.wishlist.Data != nil {
+		if steamID, issue := d.wishlistID(s.player); issue == "" {
+			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, s.wishCountry, s.wishlist.Data.Items)
 		}
-		header := wire.Component{
-			Type:     wire.ComponentHeader,
-			Title:    name,
-			Subtitle: t.presence(p),
-			Avatar:   playerAvatar(p, name),
+	}
+	wishlist := wishlistSection(t, s.wishlist, &st, wishTargets)
+	if p == nil {
+		profile.Items = []wire.Component{
+			emptyWithIcon(t.message(problemKeyRequired, false), wire.NavIconInfo), button(t.refresh, "refresh"),
 		}
-		if p.Playing != "" || p.PlayApp != 0 {
-			header.Badges = []wire.Badge{{Text: t.inGameBadge, Tone: wire.TonePositive}}
-		}
-		profile.Items = []wire.Component{header}
-		profile.Footer = t.message(s.player.Issue, s.player.Stale)
-		if !p.Public {
-			profile.Footer = joinText(profile.Footer, t.message(problemPrivate, false))
-			profile.Items = append(profile.Items, button(t.refresh, "refresh"))
-			view.Sections = []wire.Section{profile}
-			return view
-		}
+		view.Sections = []wire.Section{profile, wishlist}
+		view.State = ext.EncodeState(st)
+		view.RefreshAfter = int(wishlistTTL.Seconds())
+		return view
+	}
+
+	name := p.Name
+	if name == "" {
+		name = t.status
+	}
+	header := wire.Component{
+		Type:     wire.ComponentHeader,
+		Title:    name,
+		Subtitle: t.presence(p),
+		Avatar:   playerAvatar(p, name),
+	}
+	if p.Playing != "" || p.PlayApp != 0 {
+		header.Badges = []wire.Badge{{Text: t.inGameBadge, Tone: wire.TonePositive}}
+	}
+	profile.Items = []wire.Component{header}
+	profile.Footer = t.message(s.player.Issue, s.player.Stale)
+	if !p.Public {
+		profile.Footer = joinText(profile.Footer, t.message(problemPrivate, false))
+		profile.Items = append(profile.Items, button(t.refresh, "refresh"))
+		view.Sections = []wire.Section{profile}
+		return view
 	}
 
 	profile.Items = append(profile.Items, wire.Component{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
@@ -269,17 +284,11 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 	if s.library.Data != nil {
 		entries, backlogIssue = a.backlogEntries(d, s.player)
 	}
-	var wishTargets map[uint32]WishlistTarget
-	if s.wishlist.Data != nil {
-		if steamID, issue := d.readID(s.player); issue == "" {
-			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, s.wishCountry, s.wishlist.Data.Items)
-		}
-	}
 	view.Sections = []wire.Section{
 		profile,
-		recentGallerySection(t, s.recent, &st, entries, playingApp),
+		recentGallerySection(t, s.recent, &st, entries, p.PlayApp),
 		gamesSection(t, librarySection, s.library, &st, entries),
-		wishlistSection(t, s.wishlist, &st, wishTargets),
+		wishlist,
 	}
 	if s.library.Data != nil {
 		view.Sections = append(view.Sections, backlogSection(t, s.library.Data, s.recent, entries, backlogIssue))
@@ -410,6 +419,15 @@ func (a *app) card(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	issue := s.player.Issue
 	if issue == "" && s.player.Data != nil && !s.player.Data.Public {
 		issue = problemPrivate
+	}
+	if issue == problemKeyRequired {
+		section := wire.Section{
+			Footer: t.message(issue, false),
+			Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
+				{Label: t.discounted, Value: discountValue(t, s.wishlist), Detail: t.message(s.wishlist.Issue, s.wishlist.Stale)},
+			}}},
+		}
+		return &wire.View{Title: t.overview, Sections: []wire.Section{section}, RefreshAfter: int(wishlistTTL.Seconds())}, nil
 	}
 	identity := wire.Component{Type: wire.ComponentText, Text: t.presence(s.player.Data)}
 	if p := s.player.Data; p != nil {

@@ -167,9 +167,9 @@ func bilingualCountryLabel(first, second string, chineseFirst bool) bool {
 func TestSetupAndProtocolConformance(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-	exttest.Check(t, manifest, exttest.Serve(t, program(f.http, time.Now)), json.RawMessage(fmt.Sprintf(`{"steam_id":%q}`, fixtureID)))
-	if f.hit(playerPath) != 0 {
-		t.Fatal("missing credentials still triggered a request")
+	exttest.Check(t, manifest, exttest.Serve(t, program(f.http, time.Now)), json.RawMessage(`{}`))
+	if f.hit(playerPath) != 0 || f.hit(wishlistPath) != 0 {
+		t.Fatal("an unconfigured account still triggered a request")
 	}
 }
 
@@ -338,7 +338,7 @@ func assertHidden(t *testing.T, output string, privateValues ...string) {
 
 func TestProtocolTools(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
-	h := startTestHost(t, f, fixtureVanity, "GB", "")
+	h := startTestHost(t, f, "https://www.steamcommunity.com/id/"+fixtureVanity+"/games?tab=all", "GB", "")
 	var status wire.ConnectorStatus
 	if err := h.Call("connector.status", wire.ConnectorParams{Contribution: extensionID}, &status); err != nil ||
 		status.State != wire.ConnectorStateOk || f.hit(vanityPath) != 0 || f.hit(playerPath) != 0 {
@@ -555,6 +555,20 @@ func TestWishlistNamesFollowLocaleAndCacheScope(t *testing.T) {
 }
 
 func TestHiddenAndPartialReads(t *testing.T) {
+	t.Run("invalid API key", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		f.reply(playerPath, http.StatusForbidden, "forbidden")
+		h := startTestHost(t, f, fixtureID, "", t.TempDir())
+		contains(t, toolAnswer(t, h, "steam_profile", "{}"), `"available":false`, `"code":"api_key_rejected"`)
+		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12}
+		raw, _ := json.Marshal(viewAnswer(t, h, nav))
+		contains(t, string(raw), english.message(problemKey, false))
+		assertHidden(t, string(raw), f.key)
+		if f.hit(ownedPath) != 0 || f.hit(recentPath) != 0 {
+			t.Fatal("a rejected key triggered downstream library or recent game reads")
+		}
+	})
+
 	t.Run("private profile", func(t *testing.T) {
 		f := newFakeSteam(t, time.Second)
 		f.reply(playerPath, 200, fmt.Sprintf(`{"response":{"players":[{"steamid":%q,"personaname":"Fixture Pilot","communityvisibilitystate":1,"gameextrainfo":"Hidden Game"}]}}`, fixtureID))

@@ -242,18 +242,10 @@ func parseBacklogTagsInput(raw string) ([]string, error) {
 }
 
 func (d *steamData) backlogMarkID(ctx context.Context) (string, problem) {
-	if d.setup != "" {
-		return "", d.setup
+	if issue := d.keyReadIssue(); issue != "" {
+		return "", issue
 	}
-	if id := d.config.SteamID; validSteamID(id) {
-		return id, ""
-	}
-	// A vanity name can change owners. Resolve it when writing to a SteamID.
-	r := d.resolveVanity(ctx, true)
-	if r.Issue != "" {
-		return "", r.Issue
-	}
-	return *r.Data, ""
+	return d.confirmedAccountID(ctx, true)
 }
 
 func (a *app) markBacklog(ctx context.Context, id string, args backlogMarkArgs) (*BacklogEntry, problem) {

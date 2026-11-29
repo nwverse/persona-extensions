@@ -502,7 +502,7 @@ func (d *steamData) startWishlistInbox(ctx context.Context, hub *ext.Hub, t *tex
 
 func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, country string, list *wishList, issue problem) {
 	p := d.account(ctx, profileTTL, true)
-	id, issue = d.readID(p)
+	id, issue = d.wishlistID(p)
 	country = d.storeCountry(ctx, id)
 	if p.Stale {
 		return id, country, nil, p.Issue

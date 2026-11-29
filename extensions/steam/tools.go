@@ -131,16 +131,6 @@ func (a *app) connector(ctx context.Context, method string, params json.RawMessa
 	}
 }
 
-func (a *app) keyStatusIssue() problem {
-	if p := a.lastAccount.Load(); p != nil {
-		// Keep the read tools callable during outages and for private profiles.
-		if p.Issue == problemInvalidID || p.Issue == problemKey {
-			return p.Issue
-		}
-	}
-	return a.setup
-}
-
 func (a *app) status() wire.ConnectorStatus {
 	// The Hub only lists tools for an OK connector. Public news and Store
 	// research remain available while account tools report setup problems.

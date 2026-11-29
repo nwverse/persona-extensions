@@ -303,6 +303,7 @@ const (
 
 var memoryDimensions = [...]memoryDimension{memoryPlaystyle, memoryActiveGames, memoryBacklog, memoryMilestones}
 
+// Memory uses local observations, so the Hub's memory read never calls Steam.
 func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if method != "entries" {
 		return nil, ext.UnknownMethod("memory." + method)
@@ -319,12 +320,12 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 	if limit == 0 || ctx.Err() != nil {
 		return result, nil
 	}
-	d := a.memoryData()
-	if d == nil {
-		return result, nil
+	d := a.steamData
+	if issue := d.memoryReadIssue(); issue != "" {
+		return nil, &ext.Error{Code: string(issue), Message: textFor(a.locale).message(issue, false)}
 	}
 	id := d.config.SteamID
-	if !validSteamID(id) {
+	if d.config.steamIDIsVanity {
 		resolved := d.vanity.peek(id, profileTTL)
 		if resolved == nil || !validSteamID(*resolved) {
 			return result, nil
@@ -351,12 +352,14 @@ func (a *app) memoryEntries(ctx context.Context, method string, raw json.RawMess
 	return page, err
 }
 
-// Memory uses local observations, so the Hub's memory read never calls Steam.
-func (a *app) memoryData() *steamData {
-	if a.keyStatusIssue() == "" {
-		return a.steamData
+func (d *steamData) memoryReadIssue() problem {
+	if issue := d.keyReadIssue(); issue != "" {
+		return issue
 	}
-	return nil
+	if p := d.lastAccount.Load(); p != nil && (p.Issue == problemInvalidID || p.Issue == problemKey) {
+		return p.Issue
+	}
+	return ""
 }
 
 func pageGamingProfile(entries []wire.MemoryEntry, p wire.MemoryEntriesParams, result wire.MemoryEntriesResult) (wire.MemoryEntriesResult, error) {
