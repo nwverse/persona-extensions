@@ -46,6 +46,7 @@ var tools = append([]wire.ConnectorTool{
 	gameNewsTool,
 	wishlistDealsTool,
 	playtimeRecapTool,
+	storageStatsTool,
 }, backlogTools...)
 
 type listArgs struct {
@@ -194,6 +195,11 @@ func (d *steamData) toolAccount(ctx context.Context, out map[string]any, t *text
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (wire.ConnectorCallResult, error) {
 	const badPaging = "Use an offset from 0 to 20000 and a limit from 1 to 50."
 	switch name {
+	case storageStatsName:
+		if !decodeArgs(raw, &struct{}{}) {
+			return wire.ConnectorCallResult{}, invalid("steam_storage_stats takes no arguments.")
+		}
+		return encodeSteamTool(a.storageBreakdown(), nil)
 	case achievementHunterName:
 		return encodeSteamTool(a.achievementHunter(ctx, raw))
 	case gameNewsName:

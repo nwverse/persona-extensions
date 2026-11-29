@@ -451,7 +451,7 @@ func TestProtocolTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"steam_profile", "steam_recent_games", "steam_library", "steam_achievements", "steam_wishlist",
-		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName,
+		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName, storageStatsName,
 		"steam_backlog_summary", "steam_backlog_mark", "steam_tonight_pick", "steam_pick_game",
 		"steam_store_tags", "steam_store_search", "steam_game_details"}
 	var names []string
