@@ -97,23 +97,38 @@ func TestSetupOnboardingGuideBilingual(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
-			view := viewAnswer(t, h, nav)
-			assertNoFields(t, view)
-			if len(view.Sections) != 5 {
-				t.Fatalf("onboarding guide has %d sections, want 5", len(view.Sections))
+			home := viewAnswer(t, h, nav)
+			assertNoFields(t, home)
+			if len(home.Sections) != 3 {
+				t.Fatalf("unconfigured Store home has %d sections, want 3 (connect card + specials + top sellers)", len(home.Sections))
 			}
-			if view.Sections[0].Items[0].Type != wire.ComponentHeader {
-				t.Fatalf("first onboarding item type = %q, want header", view.Sections[0].Items[0].Type)
+			if home.Search == nil || home.Search.Action.ID != "search" {
+				t.Fatalf("unconfigured Store home is missing in-page Store search: %+v", home.Search)
 			}
-			if !hasActionButton(view, "refresh") {
-				t.Fatal("onboarding guide is missing a Refresh button")
+			if home.Sections[0].Items[0].Type != wire.ComponentHeader {
+				t.Fatalf("first connect card item type = %q, want header", home.Sections[0].Items[0].Type)
+			}
+			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || !hasActionButton(home, "refresh") {
+				t.Fatal("unconfigured Store home is missing Open Settings, Setup steps, or Refresh button")
+			}
+			homeRaw, _ := json.Marshal(home)
+			contains(t, string(homeRaw), tc.settingsPath, "Synthetic Adventure", "Zeta Rally")
+
+			// Open on-demand Setup Guide sub-view.
+			guide := act(t, h, nav, home, setupGuideAction, nil)
+			assertNoFields(t, guide)
+			if len(guide.Sections) != 5 {
+				t.Fatalf("onboarding guide sub-view has %d sections, want 5", len(guide.Sections))
+			}
+			if !hasActionButton(guide, "back") || !hasActionButton(guide, openSettingsAction) || !hasActionButton(guide, "refresh") {
+				t.Fatal("onboarding guide sub-view is missing Back, Open Settings, or Refresh button")
 			}
 			for _, u := range []string{steamProfileSelfURL, steamAPIKeyURL, steamPrivacyURL} {
-				if !hasLink(view, u) {
-					t.Errorf("onboarding guide is missing official link %s", u)
+				if !hasLink(guide, u) {
+					t.Errorf("onboarding guide sub-view is missing official link %s", u)
 				}
 			}
-			raw, _ := json.Marshal(view)
+			raw, _ := json.Marshal(guide)
 			contains(t, string(raw),
 				tc.securityNote,
 				tc.settingsPath,
@@ -126,11 +141,18 @@ func TestSetupOnboardingGuideBilingual(t *testing.T) {
 				"https://steamcommunity.com/id/yourname/",
 			)
 
-			// Refresh action must keep returning a valid view without calling Steam.
-			refreshed := act(t, h, nav, view, "refresh", nil)
+			// Back action returns to the public Store home.
+			returned := act(t, h, nav, guide, "back", nil)
+			assertNoFields(t, returned)
+			if len(returned.Sections) != 3 || returned.Search == nil {
+				t.Fatalf("back from setup guide did not return to public Store home: sections=%d search=%v", len(returned.Sections), returned.Search)
+			}
+
+			// Refresh action must keep returning a valid view without calling account endpoints.
+			refreshed := act(t, h, nav, returned, "refresh", nil)
 			assertNoFields(t, refreshed)
-			if !hasLink(refreshed, steamPrivacyURL) {
-				t.Fatal("refreshed onboarding view lost privacy link")
+			if !hasActionButton(refreshed, setupGuideAction) {
+				t.Fatal("refreshed Store home lost Setup steps button")
 			}
 
 			// Compact overview card stays ultra-compact (1 row).
@@ -184,8 +206,8 @@ func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
 			if !hasLink(view, steamAPIKeyURL) || !hasLink(view, steamPrivacyURL) {
 				t.Fatal("public mode overview is missing API key or privacy official link")
 			}
-			if !hasActionButton(view, "refresh") {
-				t.Fatal("public mode overview is missing Refresh button")
+			if !hasActionButton(view, openSettingsAction) || !hasActionButton(view, "refresh") {
+				t.Fatal("public mode overview is missing Open Settings or Refresh button")
 			}
 			raw, _ := json.Marshal(view)
 			contains(t, string(raw), tc.modeTitle, tc.settingsPath, tc.playtimeHint, "localhost", "Synthetic Adventure", "-40%")
@@ -250,8 +272,8 @@ func TestRecoveryViewsBilingual(t *testing.T) {
 			if !hasLink(view, steamProfileSelfURL) || !hasLink(view, steamAPIKeyURL) {
 				t.Fatalf("%s vanity recovery missing official links", loc.code)
 			}
-			if !hasActionButton(view, "refresh") {
-				t.Fatalf("%s vanity recovery missing Refresh button", loc.code)
+			if !hasActionButton(view, openSettingsAction) || !hasActionButton(view, "refresh") {
+				t.Fatalf("%s vanity recovery missing Open Settings or Refresh button", loc.code)
 			}
 			raw, _ := json.Marshal(view)
 			contains(t, string(raw), loc.settingsPath, "SteamID64", "/profiles/", "localhost")
@@ -344,8 +366,8 @@ func TestRecoveryViewsBilingual(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
 			view := viewAnswer(t, h, nav)
 			assertNoFields(t, view)
-			if !hasLink(view, steamAPIKeyURL) || !hasActionButton(view, "refresh") {
-				t.Fatalf("%s key recovery missing API key link or Refresh button", loc.code)
+			if !hasLink(view, steamAPIKeyURL) || !hasActionButton(view, openSettingsAction) || !hasActionButton(view, "refresh") {
+				t.Fatalf("%s key recovery missing API key link, Open Settings, or Refresh button", loc.code)
 			}
 			raw, _ := json.Marshal(view)
 			contains(t, string(raw), loc.settingsPath, textFor(loc.code).message(problemKey, false))
@@ -366,8 +388,8 @@ func TestRecoveryViewsBilingual(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: loc.code}
 			view := viewAnswer(t, h, nav)
 			assertNoFields(t, view)
-			if !hasLink(view, steamProfileSelfURL) || !hasActionButton(view, "refresh") {
-				t.Fatalf("%s invalid-ID recovery missing profile link or Refresh button", loc.code)
+			if !hasLink(view, steamProfileSelfURL) || !hasActionButton(view, openSettingsAction) || !hasActionButton(view, "refresh") {
+				t.Fatalf("%s invalid-ID recovery missing profile link, Open Settings, or Refresh button", loc.code)
 			}
 			raw, _ := json.Marshal(view)
 			contains(t, string(raw),

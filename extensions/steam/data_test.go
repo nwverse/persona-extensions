@@ -55,6 +55,10 @@ func newFakeSteam(t *testing.T, timeout time.Duration) *fakeSteam {
 		f.hits[r.URL.Path]++
 		f.mu.Unlock()
 		if handler == nil {
+			if strings.HasPrefix(r.URL.Path, "/store_item_assets/steam/apps/") {
+				http.NotFound(w, r)
+				return
+			}
 			t.Error("unexpected request at the synthetic Steam server")
 			http.NotFound(w, r)
 			return
@@ -73,14 +77,17 @@ func newFakeSteam(t *testing.T, timeout time.Duration) *fakeSteam {
 		case vanityPath, playerPath, achievementsPath, keyAchievementSchema, ownedPath, recentPath:
 			wantKey = true
 		case wishlistPath, globalAchievementsPath, gameAchievementsPath, newsForAppPath, storeBrowsePath, reviewsAPIPath, storeCategoriesPath:
-		case appDetailsPath, storeSearchPath:
+		case appDetailsPath, storeSearchPath, storeSearchAPIPath, featuredCategoriesPath:
 			wantHost = storeHost
 		default:
-			if !strings.HasPrefix(req.URL.Path, tagCatalogPath) && !strings.HasPrefix(req.URL.Path, appReviewsPath) {
+			if strings.HasPrefix(req.URL.Path, "/store_item_assets/steam/apps/") {
+				wantHost = assetCDNHost
+			} else if strings.HasPrefix(req.URL.Path, tagCatalogPath) || strings.HasPrefix(req.URL.Path, appReviewsPath) {
+				wantHost = storeHost
+			} else {
 				t.Error("attempted an unexpected outbound request or followed a redirect")
 				return nil, fmt.Errorf("unexpected outbound request")
 			}
-			wantHost = storeHost
 		}
 		if req.Method != http.MethodGet || req.URL.Scheme != "https" || req.URL.Host != wantHost {
 			t.Error("wrong method or origin for a Steam read")
@@ -173,6 +180,81 @@ func (f *fakeSteam) seed() {
 			rows = append(rows, row)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"store_items": rows}})
+	})
+	f.handle(featuredCategoriesPath, func(w http.ResponseWriter, r *http.Request) {
+		currency := storeCurrency(strings.ToUpper(r.URL.Query().Get("cc")))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"specials": map[string]any{
+				"id":   "cat_specials",
+				"name": "Specials",
+				"items": []map[string]any{
+					{
+						"id":                  firstApp,
+						"type":                0,
+						"name":                "Synthetic Adventure",
+						"discounted":          true,
+						"discount_percent":    40,
+						"original_price":      699,
+						"final_price":         399,
+						"currency":            currency,
+						"header_image":        fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/header.jpg", assetCDNHost, firstApp),
+						"small_capsule_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, firstApp),
+					},
+				},
+			},
+			"top_sellers": map[string]any{
+				"id":   "cat_top_sellers",
+				"name": "Top Sellers",
+				"items": []map[string]any{
+					{
+						"id":                  secondApp,
+						"type":                0,
+						"name":                "Zeta Rally",
+						"discounted":          false,
+						"discount_percent":    0,
+						"original_price":      699,
+						"final_price":         699,
+						"currency":            currency,
+						"header_image":        fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/header.jpg", assetCDNHost, secondApp),
+						"small_capsule_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, secondApp),
+					},
+				},
+			},
+		})
+	})
+	f.handle(storeSearchAPIPath, func(w http.ResponseWriter, r *http.Request) {
+		term := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("term")))
+		currency := storeCurrency(strings.ToUpper(r.URL.Query().Get("cc")))
+		catalog := []map[string]any{
+			{
+				"type":       "app",
+				"id":         firstApp,
+				"name":       "Synthetic Adventure",
+				"tiny_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, firstApp),
+				"price":      map[string]any{"currency": currency, "initial": 699, "final": 399},
+			},
+			{
+				"type":       "app",
+				"id":         secondApp,
+				"name":       "Zeta Rally",
+				"tiny_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, secondApp),
+				"price":      map[string]any{"currency": currency, "initial": 699, "final": 699},
+			},
+			{
+				"type":       "app",
+				"id":         thirdApp,
+				"name":       "Alpha Café",
+				"tiny_image": fmt.Sprintf("https://%s/store_item_assets/steam/apps/%d/capsule_231x87.jpg", assetCDNHost, thirdApp),
+				"price":      map[string]any{"currency": currency, "initial": 0, "final": 0},
+			},
+		}
+		var matches []map[string]any
+		for _, item := range catalog {
+			if term == "" || strings.Contains(strings.ToLower(item["name"].(string)), term) {
+				matches = append(matches, item)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total": len(matches), "items": matches})
 	})
 }
 
