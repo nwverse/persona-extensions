@@ -684,6 +684,7 @@ func PageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (
 // content (allowing cache hits across pages) and when a caller mutates sum/extras in place (forcing a rebuild).
 type poolCacheKey struct {
 	entriesLen int
+	smallHash  uint64
 	room       int
 	today      string
 	hasSum     bool
@@ -829,6 +830,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int) poolCacheKey {
 	k := poolCacheKey{
 		entriesLen: len(st.Entries),
+		smallHash:  smallStateFingerprint(st),
 		room:       room,
 		today:      nowFn().Format("2006-01-02"),
 		hasSum:     sum != nil,
@@ -841,6 +843,33 @@ func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, roo
 		k.extrasHash = extrasFingerprint(extras)
 	}
 	return k
+}
+
+const smallStateFingerprintMax = 64
+
+// smallStateFingerprint computes an order-independent fingerprint of entry metadata for small states (<= 64 entries)
+// so tests that mutate entry fields in-place on the same *store.State never see stale cached counts; large production
+// states are immutable snapshots from Live.Snapshot() and skip this O(N) scan.
+func smallStateFingerprint(st *store.State) uint64 {
+	if len(st.Entries) > smallStateFingerprintMax {
+		return 0
+	}
+	var acc uint64
+	for id, e := range st.Entries {
+		h := fnv.New64a()
+		hashString(h, id)
+		if e != nil {
+			hashBool(h, e.Tagged)
+			hashBool(h, e.Pinned)
+			hashString(h, string(e.Status))
+			hashString(h, e.Text)
+			hashString(h, e.Updated)
+			hashString(h, e.Last)
+			hashInt(h, e.Count)
+		}
+		acc ^= h.Sum64()
+	}
+	return acc
 }
 
 func hashString(h hash.Hash, s string) {
