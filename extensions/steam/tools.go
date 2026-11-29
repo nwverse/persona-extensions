@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -20,7 +19,7 @@ const (
 
 var tools = append([]wire.ConnectorTool{
 	{
-		Name: "steam_profile", Description: "Read the signed-in or configured Steam player's profile, online or in-game state, and visible owned game count.",
+		Name: "steam_profile", Description: "Read the configured Steam player's profile, visible presence, and visible owned game count with a Web API key.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
 	},
 	{
@@ -36,11 +35,13 @@ var tools = append([]wire.ConnectorTool{
 		InputSchema: json.RawMessage(`{"type":"object","required":["appid"],"properties":{"appid":{"type":"integer","minimum":1,"maximum":4294967295}}}`),
 	},
 	{
-		Name: "steam_wishlist", Description: "Read the visible Steam wishlist with Store price and discount in the configured country. Use next_offset to read more; check prices_checked before interpreting the discount count.",
+		Name: "steam_wishlist", Description: "Read the visible Steam wishlist with prices and discounts in the selected Store region. Use next_offset to read more. Check prices_checked before interpreting the discount count.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` + pageProperties + `}}`),
 	},
 	achievementHunterTool,
 	gameNewsTool,
+	wishlistDealsTool,
+	playtimeRecapTool,
 }, backlogTools...)
 
 type listArgs struct {
@@ -90,7 +91,7 @@ func describeReading[T any](out map[string]any, dataset string, reading reading[
 	}
 }
 
-func setPage[T any](out map[string]any, key string, items []T, p listArgs) {
+func setPage[T any](out map[string]any, key string, items []T, p listArgs) []T {
 	start := min(len(items), p.Offset)
 	end := min(len(items), start+p.limit())
 	out[key] = items[start:end]
@@ -98,6 +99,7 @@ func setPage[T any](out map[string]any, key string, items []T, p listArgs) {
 	if end < len(items) {
 		out["next_offset"] = end
 	}
+	return items[start:end]
 }
 
 func (a *app) connector(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -110,66 +112,39 @@ func (a *app) connector(ctx context.Context, method string, params json.RawMessa
 	}
 	switch method {
 	case "status":
-		return a.status(ctx), nil
+		return a.status(), nil
 	case "tools.list":
-		if !a.config.AllowsDiscoveryTools() {
-			return wire.ConnectorTools{Tools: tools}, nil
+		listed := tools
+		if a.config.AllowsDiscoveryTools() {
+			listed = slices.Concat(listed, discoveryTools(a.config.DiscoveryResultLimit()))
 		}
-		return wire.ConnectorTools{Tools: slices.Concat(tools, discoveryTools(a.config.DiscoveryResultLimit()))}, nil
+		if a.config.FriendsRadarEnabled {
+			listed = slices.Concat(listed, friendsTools)
+		}
+		return wire.ConnectorTools{Tools: listed}, nil
 	case "tools.call":
 		return a.callTool(ctx, call.Name, call.Args)
+	case "inbox.collect":
+		return a.collectWishlistInbox(), nil
 	default:
 		return nil, ext.UnknownMethod("connector")
 	}
 }
 
-func (a *app) keyStatusIssue() problem {
-	if p := a.lastAccount.Load(); p != nil {
-		// Keep the read tools callable during outages and for private profiles.
-		if p.Issue == problemInvalidID || p.Issue == problemKey {
-			return p.Issue
-		}
-	}
-	return a.setup
-}
-
-func (a *app) status(ctx context.Context) wire.ConnectorStatus {
+func (a *app) status() wire.ConnectorStatus {
+	// The Hub only lists tools for an OK connector. Public news and Store
+	// research remain available while account tools report setup problems.
 	out := wire.ConnectorStatus{State: wire.ConnectorStateOk, Via: extensionID}
-	if a.qr != nil {
-		st, _ := a.Status(ctx)
-		if st.State != wire.AuthStateSignedIn {
-			out.State, out.Error = wire.ConnectorStateNotSignedIn, st.Message
-			if st.State == wire.AuthStatePending {
-				out.Error = textFor(a.locale).message(problemAuthPending, false)
-			}
-		}
-		out.Account = st.Account
-		return out
-	}
-	issue := a.keyStatusIssue()
 	if p := a.lastAccount.Load(); p != nil {
 		out.LastSync = p.At
 		if p.Data != nil {
 			out.Account = p.Data.Name
 		}
 	}
-	switch issue {
-	case "":
-	case problemSetup, problemInvalidID, problemCountry, problemMode:
-		out.State = wire.ConnectorStateNotConfigured
-	case problemKey:
-		out.State = wire.ConnectorStateNotSignedIn
-	default:
-		out.State = wire.ConnectorStateError
-	}
-	out.Error = textFor(a.locale).message(issue, false)
 	return out
 }
 
 func (d *steamData) toolAccount(ctx context.Context, out map[string]any, t *text) reading[player] {
-	if d.session != nil {
-		return reading[player]{}
-	}
 	p := d.account(ctx, profileTTL, false)
 	if p.Stale {
 		describeReading(out, "profile", p, t)
@@ -184,6 +159,10 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 		return encodeSteamTool(a.achievementHunter(ctx, raw))
 	case gameNewsName:
 		return encodeSteamTool(a.gameNews(ctx, raw))
+	case wishlistDealsName:
+		return encodeSteamTool(a.wishlistDeals(ctx, raw))
+	case playtimeRecapName:
+		return encodeSteamTool(a.callPlaytimeRecap(ctx, raw))
 	case storeTagsTool, storeSearchTool, gameDetailsTool:
 		if !a.config.AllowsDiscoveryTools() {
 			return wire.ConnectorCallResult{}, &ext.Error{
@@ -192,11 +171,30 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 		}
 		return a.callDiscoveryTool(ctx, name, raw)
 	}
-	d, ctx, cancel := a.readContext(ctx)
-	defer cancel()
-	out := map[string]any{"available": false}
 	t := textFor(a.locale)
+	if (name == friendsRadarTool || name == coopOverlapTool) && !a.config.FriendsRadarEnabled {
+		return wire.ConnectorCallResult{}, &ext.Error{Code: string(problemFriendsDisabled), Message: t.message(problemFriendsDisabled, false)}
+	}
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
+	defer cancel()
+	d := a.steamData
+	out := map[string]any{"available": false}
 	switch name {
+	case friendsRadarTool:
+		var args friendsRadarArgs
+		if !decodeArgs(raw, &args) || !args.valid() {
+			return wire.ConnectorCallResult{}, invalid(badPaging)
+		}
+		d.friendsRadar(ctx, out, t, args)
+	case coopOverlapTool:
+		var args coopOverlapArgs
+		if !decodeArgs(raw, &args) || !args.normalizeSelection() {
+			return wire.ConnectorCallResult{}, invalid(t.invalidFriendSelection)
+		}
+		if !args.valid() {
+			return wire.ConnectorCallResult{}, invalid(badPaging)
+		}
+		d.coopOverlap(ctx, out, t, args)
 	case "steam_profile":
 		var args struct{}
 		if !decodeArgs(raw, &args) {
@@ -205,7 +203,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 		p := d.account(ctx, presenceTTL, false)
 		describeReading(out, "profile", p, t)
 		if p.Data != nil {
-			out["available"], out["profile"] = true, p.Data
+			profile := *p.Data
+			profile.ProfileCountry = nil
+			out["available"], out["profile"] = true, profile
 			games := d.ownedGames(ctx, p, false)
 			describeReading(out, "library", games, t)
 			if games.Data != nil {
@@ -254,7 +254,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 			return wire.ConnectorCallResult{}, invalid("Provide a positive integer Steam AppID.")
 		}
 		p := d.toolAccount(ctx, out, t)
-		r := d.achievements(ctx, p, args.AppID, t.storeLanguage)
+		r := d.achievements(ctx, p, args.AppID)
 		describeReading(out, "achievements", r, t)
 		if r.Data != nil {
 			out["available"], out["progress"] = true, r.Data
@@ -265,9 +265,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 			return wire.ConnectorCallResult{}, invalid(badPaging)
 		}
 		p := d.toolAccount(ctx, out, t)
-		r := d.wishlist(ctx, p, t.storeLanguage, false)
+		r, country := d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
 		describeReading(out, "wishlist", r, t)
-		out["country_code"] = d.config.CountryCode
+		out["country_code"] = country
 		if r.Data != nil {
 			out["available"], out["wishlist_count"] = true, r.Data.Total
 			out["discounted_count"], out["prices_checked"] = r.Data.Discounted, r.Data.Checked
@@ -280,10 +280,6 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (w
 		}
 	default:
 		return wire.ConnectorCallResult{}, invalid("Unknown Steam tool.")
-	}
-	if issue := d.sessionIssue(); issue != "" {
-		out = map[string]any{"available": false}
-		describeReading(out, strings.TrimPrefix(name, "steam_"), reading[player]{Issue: issue}, t)
 	}
 	return encodeSteamTool(out, nil)
 }

@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -185,29 +187,71 @@ func (args backlogMarkArgs) validate() error {
 	return nil
 }
 
-func (d *steamData) backlogMarkID(ctx context.Context) (string, problem) {
-	if d.setup != "" {
-		return "", d.setup
+func cleanBacklogNoteInput(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", errors.New("invalid UTF-8 in backlog note")
 	}
-	if id := d.config.SteamID; validSteamID(id) {
-		return id, ""
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return ' '
+		}
+		return r
+	}, normalized)
+	cleaned = strings.TrimSpace(cleaned)
+	if utf8.RuneCountInString(cleaned) > maxBacklogNoteRunes {
+		return "", errors.New("backlog note exceeds length limit")
 	}
-	// A vanity name can change owners. Resolve it when writing to a SteamID.
-	r := d.resolveVanity(ctx, true)
-	if r.Issue != "" {
-		return "", r.Issue
-	}
-	return *r.Data, ""
+	return cleaned, nil
 }
 
-func (a *app) markBacklog(ctx context.Context, d *steamData, id string, args backlogMarkArgs) (*BacklogEntry, problem) {
+func parseBacklogTagsInput(raw string) ([]string, error) {
+	if !utf8.ValidString(raw) {
+		return nil, errors.New("invalid UTF-8 in backlog tags")
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
+	})
+	tags := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		tag := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, strings.TrimSpace(part))
+		if tag == "" {
+			continue
+		}
+		if utf8.RuneCountInString(tag) > maxBacklogTagRunes {
+			return nil, errors.New("backlog tag exceeds length limit")
+		}
+		key := strings.ToLower(tag)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		tags = append(tags, tag)
+		if len(tags) > maxBacklogTags {
+			return nil, errors.New("backlog tag count exceeds limit")
+		}
+	}
+	return tags, nil
+}
+
+func (d *steamData) backlogMarkID(ctx context.Context) (string, problem) {
+	if issue := d.keyReadIssue(); issue != "" {
+		return "", issue
+	}
+	return d.confirmedAccountID(ctx, true)
+}
+
+func (a *app) markBacklog(ctx context.Context, id string, args backlogMarkArgs) (*BacklogEntry, problem) {
 	var result *BacklogEntry
 	var issue problem
 	err := a.backlog.edit(id, args.AppID, func(entry BacklogEntry) (*BacklogEntry, error) {
-		// Check after acquiring the writer lock to reject edits delayed past QR sign-out.
-		if issue = d.sessionIssue(); issue != "" {
-			return nil, context.Canceled
-		}
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err
@@ -295,7 +339,7 @@ func (a *app) callBacklogTool(ctx context.Context, d *steamData, t *text, name s
 		id, issue := d.backlogMarkID(ctx)
 		var entry *BacklogEntry
 		if issue == "" {
-			entry, issue = a.markBacklog(ctx, d, id, args)
+			entry, issue = a.markBacklog(ctx, id, args)
 		}
 		if issue != "" {
 			describeReading(out, "backlog", reading[BacklogEntry]{Issue: issue}, t)

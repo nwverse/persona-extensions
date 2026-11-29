@@ -1,20 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"net/url"
 	"slices"
-	"strings"
-	"sync"
 )
 
-const (
-	maxWishlistItems = 1_000
-	storeBatchSize   = 50
-)
+const maxWishlistItems = 1_000
 
 func (c steamClient) wishlistItems(ctx context.Context, id string) ([]wishItem, problem) {
 	var reply struct {
@@ -22,7 +15,7 @@ func (c steamClient) wishlistItems(ctx context.Context, id string) ([]wishItem, 
 			Items []wishItem `json:"items"`
 		} `json:"response"`
 	}
-	switch p := c.get(ctx, apiBase+wishlistPath, url.Values{"steamid": {id}}, c.access != "", &reply); p {
+	switch p := c.get(ctx, apiBase+wishlistPath, url.Values{"steamid": {id}}, false, &reply); p {
 	case "":
 	case problemDenied, problemMissing, problemBadCall:
 		return nil, problemWishlist
@@ -63,124 +56,83 @@ func (c steamClient) wishlist(ctx context.Context, id, country, language string)
 		ids[i] = item.AppID
 	}
 
-	var names map[uint32]string
-	var prices map[uint32]*storePrice
-	var priceProblem problem
-	var reads sync.WaitGroup
-	reads.Go(func() { names = c.storeNames(ctx, ids, country, language) })
-	reads.Go(func() { prices, priceProblem = c.storePrices(ctx, ids, country) })
-	reads.Wait()
-
-	list.Checked = len(prices)
+	list.store, issue = c.browseStore(ctx, ids, country, language, storeDataRequest{BestPurchase: true, Release: true, Assets: true})
 	for i := range list.Items {
 		item := &list.Items[i]
-		item.Name = names[item.AppID]
-		item.Price, item.PriceChecked = prices[item.AppID]
-		if item.Price != nil && item.Price.DiscountPercent > 0 {
+		meta, found := list.store[item.AppID]
+		if !found {
+			continue
+		}
+		item.Name = meta.Name
+		item.IsFree = meta.IsFree && !meta.Restricted && (meta.ComingSoon == nil || !*meta.ComingSoon)
+		if art := resolveStoreArtwork(meta.Assets); art != nil {
+			if list.Artwork == nil {
+				list.Artwork = make(map[uint32]appArtwork)
+			}
+			list.Artwork[item.AppID] = *art
+		}
+		price, priceIssue := c.browsePrice(meta, country)
+		if priceIssue != "" {
+			if issue == "" {
+				issue = priceIssue
+			}
+			continue
+		}
+		item.Price, item.PriceChecked = price, true
+		list.Checked++
+		if price != nil && price.DiscountPercent > 0 {
 			list.Discounted++
 		}
 	}
-	return list, priceProblem
+	return list, issue
 }
 
-// StoreBrowse provides display names in batches. App IDs still identify unlisted or unavailable games.
-func (c steamClient) storeNames(ctx context.Context, ids []uint32, country, language string) map[uint32]string {
-	names := make(map[uint32]string, len(ids))
-	type storeID struct {
-		AppID uint32 `json:"appid"`
+// Reuse prior names and quotes only for missing fields in the current wishlist.
+// Price history and alerts only see the fresh upstream results.
+func mergeStaleWishlist(current, previous *wishList) *wishList {
+	old := make(map[uint32]wishItem, len(previous.Items))
+	for _, item := range previous.Items {
+		old[item.AppID] = item
 	}
-	for batch := range slices.Chunk(ids, storeBatchSize) {
-		apps := make([]storeID, 0, len(batch))
-		for _, id := range batch {
-			apps = append(apps, storeID{AppID: id})
+	merged := *current
+	merged.Items = slices.Clone(current.Items)
+	if len(current.Artwork) > 0 {
+		merged.Artwork = make(map[uint32]appArtwork, len(current.Artwork))
+		for k, v := range current.Artwork {
+			merged.Artwork[k] = v
 		}
-		query, _ := json.Marshal(map[string]any{
-			"ids":     apps,
-			"context": map[string]string{"country_code": country, "language": language},
-		})
-		var reply struct {
-			Response struct {
-				Items []struct {
-					AppID   uint32 `json:"appid"`
-					Name    string `json:"name"`
-					Success int    `json:"success"`
-				} `json:"store_items"`
-			} `json:"response"`
+	}
+	used := false
+	for i := range merged.Items {
+		item := &merged.Items[i]
+		prior := old[item.AppID]
+		if item.Name == "" && prior.Name != "" {
+			item.Name = prior.Name
+			used = true
 		}
-		if c.get(ctx, apiBase+storeNamesPath, url.Values{"input_json": {string(query)}}, false, &reply) != "" {
-			break
-		}
-		for _, item := range reply.Response.Items {
-			if item.Success == 1 && slices.Contains(batch, item.AppID) {
-				names[item.AppID] = c.text(item.Name)
+		if _, hasArt := merged.Artwork[item.AppID]; !hasArt {
+			if priorArt, ok := previous.Artwork[item.AppID]; ok {
+				if merged.Artwork == nil {
+					merged.Artwork = make(map[uint32]appArtwork)
+				}
+				merged.Artwork[item.AppID] = priorArt
+				used = true
 			}
 		}
-	}
-	return names
-}
-
-// AppDetails supports multiple app IDs when asking for price_overview alone. A nil quote in the map means
-// the Store replied for that app but did not list a price in the selected country.
-func (c steamClient) storePrices(ctx context.Context, ids []uint32, country string) (map[uint32]*storePrice, problem) {
-	prices := make(map[uint32]*storePrice, len(ids))
-	var incomplete problem
-	for batch := range slices.Chunk(ids, storeBatchSize) {
-		apps := make([]string, 0, len(batch))
-		for _, id := range batch {
-			apps = append(apps, appIDText(id))
-		}
-		var reply map[string]struct {
-			Success *bool           `json:"success"`
-			Data    json.RawMessage `json:"data"`
-		}
-		params := url.Values{"appids": {strings.Join(apps, ",")}, "cc": {country}, "filters": {"price_overview"}}
-		if p := c.get(ctx, storeBase+storePricesPath, params, false, &reply); p != "" {
-			return prices, p
-		}
-		for _, id := range batch {
-			item := reply[appIDText(id)]
-			if item.Success == nil {
-				incomplete = problemResponse
-				continue
+		if !item.PriceChecked && prior.PriceChecked {
+			item.Price, item.PriceChecked = prior.Price, true
+			if current.store[item.AppID].Success == 0 {
+				item.IsFree = prior.IsFree
 			}
-			if !*item.Success {
-				prices[id] = nil
-				continue
+			merged.Checked++
+			if item.Price != nil && item.Price.DiscountPercent > 0 {
+				merged.Discounted++
 			}
-			price, valid := c.parsePrice(item.Data)
-			if !valid {
-				incomplete = problemResponse
-				continue
-			}
-			prices[id] = price
+			used = true
 		}
 	}
-	return prices, incomplete
-}
-
-func (c steamClient) parsePrice(data json.RawMessage) (*storePrice, bool) {
-	if bytes.Equal(bytes.TrimSpace(data), []byte("[]")) {
-		return nil, true
+	if !used {
+		return nil
 	}
-	var reply *struct {
-		Price *struct {
-			Currency  string  `json:"currency"`
-			Final     *uint32 `json:"final"`
-			Formatted string  `json:"final_formatted"`
-			Discount  int     `json:"discount_percent"`
-		} `json:"price_overview"`
-	}
-	if json.Unmarshal(data, &reply) != nil || reply == nil {
-		return nil, false
-	}
-	if reply.Price == nil {
-		return nil, true
-	}
-	p := reply.Price
-	if p.Final == nil || len(p.Currency) != 3 || strings.IndexFunc(p.Currency, func(r rune) bool {
-		return r < 'A' || r > 'Z'
-	}) >= 0 || p.Discount < 0 || p.Discount > 100 {
-		return nil, false
-	}
-	return &storePrice{Currency: p.Currency, Final: *p.Final, FinalFormatted: c.text(p.Formatted), DiscountPercent: p.Discount}, true
+	return &merged
 }
