@@ -1,0 +1,301 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+func startCacheHost(t *testing.T, a *app, client *http.Client, key, dir, cfg string, now func() time.Time) *exttest.Host {
+	t.Helper()
+	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
+	return exttest.StartWith(t, manifest, serveSteam(t, a, client, now), func(p *wire.InitializeParams) {
+		p.Config = json.RawMessage(cfg)
+		p.Secrets = map[string]string{keyName: key}
+		p.Hub.Locale = "en"
+	})
+}
+
+func checkCached[T any](t *testing.T, name string, r reading[T]) *T {
+	t.Helper()
+	if r.Data == nil || r.Issue != "" || r.Stale {
+		t.Fatalf("%s snapshot not available as fresh data: %+v", name, r)
+	}
+	return r.Data
+}
+
+func TestSteamNetworkResourcesSurviveRestart(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	now, _ := syntheticClock()
+	cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US","friends_radar_enabled":true}`, fixtureVanity)
+	f.reply(friendListPath, http.StatusOK, fmt.Sprintf(`{"friendslist":{"friends":[{"steamid":%q,"relationship":"friend"}]}}`, fixtureID2))
+	f.handle(newsForAppPath, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"appnews":{"appid":%s,"newsitems":[{"gid":"11","title":"Patch Notes: Cached Update","date":17,"feedname":%q}]}}`, r.URL.Query().Get("appid"), officialNewsFeed)
+	})
+	f.reply(appDetailsPath, http.StatusOK, fmt.Sprintf(`{%q:{"success":true,"data":{"steam_appid":%d,"name":"Persisted Store Detail"}}}`, appIDText(firstApp), firstApp))
+
+	readAll := func(a *app, h *exttest.Host) {
+		t.Helper()
+		ctx := t.Context()
+		user := a.account(ctx, presenceTTL, false)
+		if profile := checkCached(t, "vanity/profile", user); profile.SteamID != fixtureID || profile.Name != "Fixture Pilot" {
+			t.Fatalf("wrong persisted profile: %+v", profile)
+		}
+		checkCached(t, "library", a.ownedGames(ctx, user, false))
+		checkCached(t, "recent", a.recentGames(ctx, user, false))
+		checkCached(t, "wishlist", a.wishlist(ctx, user, "english", false))
+		if ids := checkCached(t, "wishlist IDs", a.discoveryWishIDs(ctx, fixtureID)); len(*ids) != 3 {
+			t.Fatalf("wrong wishlist membership: %v", *ids)
+		}
+		id, roster := a.readFriendRoster(ctx, true, false)
+		list := checkCached(t, "friend list", roster)
+		if !slices.Equal(list.IDs, []string{fixtureID2}) {
+			t.Fatalf("wrong friend roster: %v", list.IDs)
+		}
+		if players := checkCached(t, "friend presence", a.readFriendPresence(ctx, id, list, true, false)); len(*players) != 1 || (*players)[0].SteamID != fixtureID2 {
+			t.Fatalf("wrong friend presence: %+v", players)
+		}
+		if progress := checkCached(t, "achievements", a.achievements(ctx, user, firstApp, false)); progress.Unlocked != 2 {
+			t.Fatalf("wrong achievement progress: %+v", progress)
+		}
+		contains(t, toolAnswer(t, h, gameNewsName, fmt.Sprintf(`{"appid":%d}`, firstApp)), "Cached Update", "Synthetic Adventure")
+		checkCached(t, "public highlights", a.publicStore.fetchHighlights(ctx, "US", "english", false))
+		checkCached(t, "public search", a.publicStore.fetchSearch(ctx, "adventure", "US", "english", false))
+		if detail := checkCached(t, "public appdetails", a.publicStore.fetchGameDetail(ctx, firstApp, "US", "english", false)); detail.Name != "Persisted Store Detail" {
+			t.Fatalf("wrong appdetails: %+v", detail)
+		}
+	}
+	first := &app{}
+	h := startCacheHost(t, first, f.http, f.key, dir, cfg, now)
+	readAll(first, h)
+	first.work.close()
+	paths := []string{vanityPath, playerPath, ownedPath, recentPath, wishlistPath, storeBrowsePath, friendListPath,
+		achievementsPath, newsForAppPath, featuredCategoriesPath, storeSearchAPIPath, appDetailsPath}
+	hits := make(map[string]int)
+	for _, path := range paths {
+		hits[path] = f.hit(path)
+		f.reply(path, http.StatusServiceUnavailable, "offline")
+	}
+
+	second := &app{}
+	h = startCacheHost(t, second, f.http, f.key, dir, cfg, now)
+	readAll(second, h)
+	for _, path := range paths {
+		if f.hit(path) != hits[path] {
+			t.Errorf("fresh restart read %s from Steam", path)
+		}
+	}
+	if friends := second.storageBreakdown().Cache[friendsCacheGroup]; friends.Files != 2 {
+		t.Fatalf("friends cache was not accounted for: %+v", friends)
+	}
+	second.work.close()
+
+	disabled := &app{}
+	startCacheHost(t, disabled, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q}`, fixtureVanity), now)
+	if disabled.friendList != nil || disabled.friendState != nil {
+		t.Fatal("disabled radar installed friend slots")
+	}
+	for _, name := range []string{"friend_list.json", "friend_state.json"} {
+		if _, err := os.Stat(filepath.Join(dir, cacheDirName, name)); !os.IsNotExist(err) {
+			t.Fatalf("radar opt-out left %s on disk: %v", name, err)
+		}
+	}
+}
+
+func invalidatedIDs(h *exttest.Host) []string {
+	var ids []string
+	for _, event := range h.Events() {
+		if event.Name == "ui.invalidate" {
+			var params struct{ Contribution string }
+			_ = json.Unmarshal(event.Params, &params)
+			ids = append(ids, params.Contribution)
+		}
+	}
+	return ids
+}
+
+func TestSteamProtocolRendersPersistedStateBeforeAsyncInvalidation(t *testing.T) {
+	f := newFakeSteam(t, 10*time.Second)
+	dir := t.TempDir()
+	now, advance := syntheticClock()
+	cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID)
+	first := &app{}
+	startCacheHost(t, first, f.http, f.key, dir, cfg, now)
+	first.snapshot(t.Context(), "english", false, true)
+	first.work.close()
+	advance(2 * 24 * time.Hour)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	defer syncClose(release)()
+	f.handle(playerPath, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"Refreshed Pilot","communityvisibilitystate":3}]}}`, fixtureID)
+		case <-r.Context().Done():
+		}
+	})
+	second := &app{}
+	h := startCacheHost(t, second, f.http, f.key, dir, cfg, now)
+	nav := wire.UIParams{Contribution: extensionID, Locale: "en", Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12}
+	type renderResult struct {
+		view wire.View
+		err  error
+	}
+	result := make(chan renderResult, 1)
+	go func() {
+		var view wire.View
+		err := h.Call("ui.render", nav, &view)
+		result <- renderResult{view, err}
+	}()
+	receiveCache(t, started)
+	draw := receiveCache(t, result)
+	if draw.err != nil {
+		t.Fatal(draw.err)
+	}
+	raw, _ := json.Marshal(draw.view)
+	contains(t, string(raw), "Fixture Pilot", "Synthetic Adventure")
+	drawAgain := viewAnswer(t, h, nav)
+	raw, _ = json.Marshal(drawAgain)
+	contains(t, string(raw), "Fixture Pilot")
+	if f.hit(playerPath) != 2 {
+		t.Fatal("overlapping renders started another profile request")
+	}
+	close(release)
+	waitForCache(t, func() bool {
+		return slices.Contains(invalidatedIDs(h), extensionID) && slices.Contains(invalidatedIDs(h), summaryID)
+	})
+	updated := viewAnswer(t, h, nav)
+	raw, _ = json.Marshal(updated)
+	contains(t, string(raw), "Refreshed Pilot")
+}
+
+func TestStorageBreakdownAndClearPreserveEssentialData(t *testing.T) {
+	f := newFakeSteam(t, 10*time.Second)
+	dir := t.TempDir()
+	now, _ := syntheticClock()
+	a := &app{}
+	h := startCacheHost(t, a, f.http, f.key, dir, fmt.Sprintf(`{"steam_id":%q,"cache_max_mb":32}`, fixtureID), now)
+	for _, err := range []error{
+		a.backlog.Set(fixtureID, firstApp, BacklogEntry{Rating: 5, Note: "A local note"}),
+		a.stores.targets.Set(fixtureID, WishlistTarget{AppID: firstApp, Currency: "USD", MaxUnits: 450, UpdatedAt: now()}),
+		a.stores.cursors.MarkSent(fixtureID, wishlistPriceKind, "local-event", EventCursor{Window: "local-window", SentAt: now()}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	essential := map[string][]byte{}
+	for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json"} {
+		raw, err := os.ReadFile(filepath.Join(dir, storeDirectory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		essential[name] = raw
+	}
+
+	baseline := checkCached(t, "profile", a.readPlayer(t.Context(), fixtureID, profileTTL, false))
+	var reported storageStats
+	if err := json.Unmarshal([]byte(toolAnswer(t, h, storageStatsName, "{}")), &reported); err != nil {
+		t.Fatal(err)
+	}
+	if reported.CacheLimitBytes != 32<<20 || reported.CacheBytes <= 0 ||
+		reported.TotalBytes != reported.CacheBytes+reported.EssentialBytes ||
+		reported.Cache[accountCacheGroup].Files != 1 || reported.Essential["backlog"].Items != 1 ||
+		reported.Essential["wishlist_targets"].Items != 1 || reported.Essential["inbox"].Items != 1 || f.hit(playerPath) != 1 {
+		t.Fatalf("incorrect or network-backed storage breakdown: %+v", reported)
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+	defer syncClose(release)()
+	f.handle(playerPath, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"Pre-clear Response","communityvisibilitystate":3}]}}`, fixtureID)
+		case <-r.Context().Done():
+		}
+	})
+	inFlight := make(chan reading[player], 1)
+	go func() { inFlight <- a.readPlayer(t.Context(), fixtureID, profileTTL, true) }()
+	receiveCache(t, started)
+	if err := a.clearCache(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	receiveCache(t, inFlight)
+	if got := a.storageBreakdown(); got.CacheBytes != 0 || got.EssentialBytes != reported.EssentialBytes {
+		t.Fatalf("clear removed essential data or an old fetch repopulated the cache: %+v", got)
+	}
+	for name, want := range essential {
+		got, err := os.ReadFile(filepath.Join(dir, storeDirectory, name))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("clear modified %s: %v", name, err)
+		}
+	}
+	waitForCache(t, func() bool { return slices.Equal(invalidatedIDs(h), []string{""}) })
+
+	f.handle(playerPath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"response":{"players":[{"steamid":%q,"personaname":"Post-clear Response","communityvisibilitystate":3}]}}`, fixtureID)
+	})
+	if newData := checkCached(t, "post-clear profile", a.readPlayer(t.Context(), fixtureID, profileTTL, false)); newData.Name == baseline.Name || !strings.HasPrefix(newData.Name, "Post-clear") {
+		t.Fatalf("clear reused an in-memory profile: %+v", newData)
+	}
+}
+
+// Release the test server even when an assertion fails before the intended release.
+func syncClose(ch chan struct{}) func() {
+	return func() {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+	}
+}
+
+func TestCacheDiskGlobalAndPerKindLRUEviction(t *testing.T) {
+	dir := t.TempDir()
+	d := newCacheDisk(dir, 24)
+	a, b, c := "profile.json", "wishlist.json", keyedCacheName("news", "a")
+	for _, key := range []string{a, b} {
+		d.write(key, 0, []byte("0123456789"))
+	}
+	d.touch(a, 0)
+	d = newCacheDisk(dir, 24)
+	d.write(c, 0, []byte("0123456789"))
+	if d.read(b, 0) != nil || d.read(a, 0) == nil || d.read(c, 0) == nil || d.size != 20 {
+		t.Fatal("the shared disk budget did not evict the least-recent file across resource types")
+	}
+	d = newCacheDisk(dir, 1<<20)
+	var first, second string
+	for i := range gameCacheSize {
+		path := keyedCacheName("news", fmt.Sprint(i))
+		if i == 0 {
+			first = path
+		} else if i == 1 {
+			second = path
+		}
+		d.write(path, 0, []byte("fixture"))
+	}
+	d.touch(first, 0)
+	d.write(keyedCacheName("news", "new"), 0, []byte("fixture"))
+	if d.read(second, 0) != nil || d.read(first, 0) == nil || d.breakdown()[gameCacheGroup].Files != gameCacheSize {
+		t.Fatal("the per-kind bound did not retain the recently used game record")
+	}
+	if (config{}).cacheLimit() != 256<<20 || (config{CacheMaxMB: 2}).cacheLimit() != 32<<20 ||
+		(config{CacheMaxMB: 2049}).cacheLimit() != 2048<<20 {
+		t.Fatal("cache configuration bounds differ from the settings contract")
+	}
+}
