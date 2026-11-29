@@ -34,6 +34,7 @@ type text struct {
 	memory                                 memoryText
 	guide                                  setupGuideText
 	storeUI                                publicStoreText
+	storage                                storageText
 
 	inboxPrice, inboxGiveaway, inboxRelease, inboxDemo, inboxRoundup string
 	inboxGiveawayHint, inboxReleaseHint, inboxDemoHint               string
@@ -206,6 +207,51 @@ type wishlistTargetText struct {
 	priceLabel, placeholder, inputDetail, save, clear, confirmClear   string
 	savedToast, cleared, invalidPrice, accountChanged                 string
 	rowHint, metBadge, metBannerTitle, metBannerDetail                string
+}
+
+type storageGroupText struct {
+	title    string
+	subtitle string
+}
+
+type storageText struct {
+	title            string
+	subtitle         string
+	totalLocal       string
+	essentialData    string
+	protectedDetail  string
+	cacheUsed        string
+	cacheUsageLabel  string
+	ofLimitFmt       string
+	clearCache       string
+	confirmClear     string
+	clearedNotice    string
+	clearFailed      string
+	adjustLimit      string
+	essentialSection string
+	essentialFooter  string
+	cacheSection     string
+	cacheFooter      string
+	entryOne         string
+	entryMany        string
+	fileOne          string
+	fileMany         string
+	essentialGroups  map[string]storageGroupText
+	cacheGroups      map[string]storageGroupText
+}
+
+func (s *storageText) entryCount(n int) string {
+	if n == 1 && s.entryOne != "" {
+		return fmt.Sprintf(s.entryOne, n)
+	}
+	return fmt.Sprintf(s.entryMany, n)
+}
+
+func (s *storageText) fileCount(n int) string {
+	if n == 1 && s.fileOne != "" {
+		return fmt.Sprintf(s.fileOne, n)
+	}
+	return fmt.Sprintf(s.fileMany, n)
 }
 
 func (t *backlogText) bucketTitle(bucket string) string {
@@ -406,6 +452,44 @@ var english = text{
 		targetDesc:         "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
 		confirmClearTarget: "Remove the local price target for this game?",
 		detailFallbackNote: "Showing basic Store info. Open the official Steam Store page for complete details.",
+	},
+	storage: storageText{
+		title:            "Storage & cache",
+		subtitle:         "Essential local data is protected. Rebuildable snapshots and cover images stay within your disk cache limit.",
+		totalLocal:       "Total local data",
+		essentialData:    "Essential data",
+		protectedDetail:  "Protected",
+		cacheUsed:        "Cache used",
+		cacheUsageLabel:  "Cache limit",
+		ofLimitFmt:       "of %s (%s)",
+		clearCache:       "Clear cache",
+		confirmClear:     "Clear rebuildable Steam snapshots and cached images? Your ratings, notes, price targets, and history will be kept.",
+		clearedNotice:    "Rebuildable cache cleared. Essential data was kept.",
+		clearFailed:      "Could not clear the Steam cache.",
+		adjustLimit:      "Adjust cache limit",
+		essentialSection: "Essential data",
+		essentialFooter:  "These protected local files store your personal ratings, notes, price targets, and history. They are never removed when clearing cache or reaching the cache limit.",
+		cacheSection:     "Rebuildable cache",
+		cacheFooter:      "Steam serves cached snapshots first and refreshes in the background, automatically evicting the least recently used files when usage exceeds the configured limit.",
+		entryOne:         "%d entry",
+		entryMany:        "%d entries",
+		fileOne:          "%d file",
+		fileMany:         "%d files",
+		essentialGroups: map[string]storageGroupText{
+			"backlog":          {title: "Game statuses, ratings & notes", subtitle: "Personal backlog progress and annotations"},
+			"wishlist_targets": {title: "Wishlist price targets", subtitle: "Per-game local price alert thresholds"},
+			"inbox":            {title: "Inbox alert state", subtitle: "Deduplication cursors and daily alert caps"},
+			"history":          {title: "Price & playtime history", subtitle: "Observed local lows and playtime recap baselines"},
+		},
+		cacheGroups: map[string]storageGroupText{
+			imageCacheDir:      {title: "Covers & avatars", subtitle: "Cached game artwork and player avatars"},
+			artworkCacheGroup:  {title: "Official cover path index", subtitle: "Verified StoreBrowse artwork paths"},
+			accountCacheGroup:  {title: "Account, library & recent games", subtitle: "Profile, owned library, and recent playtime snapshots"},
+			wishlistCacheGroup: {title: "Wishlist & prices", subtitle: "Wishlist items and regional Store price quotes"},
+			gameCacheGroup:     {title: "Achievements & official updates", subtitle: "Achievement schemas, unlock rates, and game news"},
+			publicCacheGroup:   {title: "Public Store browse & search", subtitle: "Featured highlights, search results, and Store metadata"},
+			friendsCacheGroup:  {title: "Friends Radar", subtitle: "Opt-in friend roster and presence snapshots"},
+		},
 	},
 	inboxPrice: "Wishlist price alert", inboxGiveaway: "100% off", inboxRelease: "Released on Steam", inboxDemo: "Demo available",
 	inboxRoundup: "Top wishlist deals", inboxGiveawayHint: "Check the Steam Store page to claim this limited-time offer.",
@@ -693,6 +777,44 @@ var chinese = text{
 		targetDesc:         "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
 		confirmClearTarget: "确认清除这款游戏的本机目标价监控？",
 		detailFallbackNote: "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
+	},
+	storage: storageText{
+		title:            "存储与缓存",
+		subtitle:         "必要数据受保护，清理缓存不会删除；可重建快照与封面图片会自动控制在缓存上限内。",
+		totalLocal:       "总本地占用",
+		essentialData:    "必要数据",
+		protectedDetail:  "受保护",
+		cacheUsed:        "缓存已用",
+		cacheUsageLabel:  "缓存上限",
+		ofLimitFmt:       "上限 %s（%s）",
+		clearCache:       "清理缓存",
+		confirmClear:     "清理可重建的 Steam 快照与图片缓存？你的评分、备注、目标价与历史记录都会完整保留。",
+		clearedNotice:    "已清理可重建缓存，必要数据已完整保留。",
+		clearFailed:      "暂时无法清理 Steam 缓存。",
+		adjustLimit:      "调整缓存上限",
+		essentialSection: "必要数据",
+		essentialFooter:  "这些受保护的本机文件保存你的个人评分、备注、愿望单目标价与历史记录，清理缓存或达到缓存上限时绝不会被删除。",
+		cacheSection:     "缓存数据",
+		cacheFooter:      "Steam 会优先展示已缓存的快照并在后台自动刷新；当缓存超出配置的上限时，会自动淘汰最久未使用的文件。",
+		entryOne:         "%d 条",
+		entryMany:        "%d 条",
+		fileOne:          "%d 个文件",
+		fileMany:         "%d 个文件",
+		essentialGroups: map[string]storageGroupText{
+			"backlog":          {title: "游戏状态、评分与备注", subtitle: "本机游玩进度、个人评分、备注与标签"},
+			"wishlist_targets": {title: "愿望单目标价", subtitle: "每款游戏的本机降价目标提醒"},
+			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日上限去重游标"},
+			"history":          {title: "价格与游玩历史", subtitle: "本机观测最低价与游玩复盘基线"},
+		},
+		cacheGroups: map[string]storageGroupText{
+			imageCacheDir:      {title: "封面与头像图片", subtitle: "本地缓存的游戏封面与玩家头像"},
+			artworkCacheGroup:  {title: "官方封面路径索引", subtitle: "经校验的 StoreBrowse 官方封面路径"},
+			accountCacheGroup:  {title: "账号、游戏库与最近游玩", subtitle: "个人资料、拥有游戏库与近期游玩快照"},
+			wishlistCacheGroup: {title: "愿望单与价格快照", subtitle: "愿望单条目与区域商店报价快照"},
+			gameCacheGroup:     {title: "成就与官方更新", subtitle: "成就架构、达成率与官方更新公告"},
+			publicCacheGroup:   {title: "公开商店浏览与搜索", subtitle: "精选特惠、热销榜单、搜索与商店详情"},
+			friendsCacheGroup:  {title: "好友开黑雷达", subtitle: "可选开启的好友名单与在线状态快照"},
+		},
 	},
 	inboxPrice: "愿望单价格提醒", inboxGiveaway: "喜加一", inboxRelease: "Steam 已发售", inboxDemo: "免费试玩已开放",
 	inboxRoundup: "愿望单大促精选", inboxGiveawayHint: "前往 Steam 商店页面查看并领取限时免费优惠。",

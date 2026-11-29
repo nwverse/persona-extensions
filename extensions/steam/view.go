@@ -42,6 +42,7 @@ type pageState struct {
 	From           string      `json:"from,omitempty"`
 	News           bool        `json:"news,omitempty"`
 	SetupGuide     bool        `json:"setup_guide,omitempty"`
+	Storage        bool        `json:"storage,omitempty"`
 	BacklogAccount string      `json:"backlog_account,omitempty"`
 	TargetAccount  string      `json:"target_account,omitempty"`
 	Recap          recapPeriod `json:"recap,omitempty"`
@@ -93,6 +94,7 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.LibraryPage < 0 || st.LibraryPage > maxGames/pageSize ||
 		st.WishPage < 0 || st.WishPage > maxWishlistItems/pageSize ||
 		(st.SetupGuide && (st.News || st.AppID != 0 || st.Recap != "")) ||
+		(st.Storage && (st.News || st.SetupGuide || st.AppID != 0 || st.Recap != "")) ||
 		(st.Recap != "" && (!slices.Contains(recapPeriods[:], st.Recap) || st.News || st.AppID != 0)) ||
 		(st.AppID != 0 && (st.News || (st.From != recentSection && st.From != librarySection && st.From != wishSection && st.From != storeSection))) {
 		return pageState{}, invalid(t.invalidPage)
@@ -146,11 +148,24 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		refresh = true
 		st.AppID, st.From, st.News, st.SetupGuide = 0, "", false, false
 	case "search":
-		st.Query, st.LibraryPage, st.AppID, st.From, st.SetupGuide = a.viewQuery(r.Values["q"]), 0, 0, "", false
+		st.Query, st.LibraryPage, st.AppID, st.From, st.SetupGuide, st.Storage = a.viewQuery(r.Values["q"]), 0, 0, "", false, false
 	case storeClearSearchAction:
-		st.Query, st.AppID, st.From, st.SetupGuide = "", 0, "", false
+		st.Query, st.AppID, st.From, st.SetupGuide, st.Storage = "", 0, "", false, false
 	case setupGuideAction:
-		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", false, "", true
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide, st.Storage = 0, "", false, "", true, false
+	case storageAction:
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide, st.Storage = 0, "", false, "", false, true
+	case clearCacheAction:
+		if !st.Storage {
+			return nil, invalid(t.invalidAction)
+		}
+		if err := a.clearCache(); err != nil {
+			return nil, &ext.Error{Code: "cache_clear_failed", Message: t.storage.clearFailed}
+		}
+		return &wire.ActionResult{
+			View:  a.storagePage(t, st, t.storage.clearedNotice),
+			Toast: t.storage.clearedNotice,
+		}, nil
 	case "sort":
 		order := r.Values["order"]
 		if order != sortPlaytime && order != sortLastPlayed && order != sortName {
@@ -170,11 +185,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		}
 		st.PlayStatus, st.LibraryPage = status, 0
 	case "back":
-		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", false, "", false
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide, st.Storage = 0, "", false, "", false, false
 	case gameNewsAction:
-		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", true, "", false
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide, st.Storage = 0, "", true, "", false, false
 	case recapAction:
-		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = 0, "", false, recapMonth, false
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide, st.Storage = 0, "", false, recapMonth, false, false
 	case recapPeriodAction:
 		period := recapPeriod(r.Values["period"])
 		if st.Recap == "" || !slices.Contains(recapPeriods[:], period) {
@@ -209,7 +224,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		if !ok || parseErr != nil || id == 0 || (from != recentSection && from != librarySection && from != wishSection && from != storeSection) {
 			return nil, invalid(t.invalidAction)
 		}
-		st.AppID, st.From, st.News, st.Recap, st.SetupGuide = uint32(id), from, false, "", false
+		st.AppID, st.From, st.News, st.Recap, st.SetupGuide, st.Storage = uint32(id), from, false, "", false, false
 	}
 	view := a.page(ctx, t, st, refresh)
 	if refresh && r.Hub != nil {
@@ -225,6 +240,9 @@ func (a *app) page(ctx context.Context, t *text, st pageState, refresh bool) *wi
 }
 
 func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	if st.Storage {
+		return a.storagePage(t, st, "")
+	}
 	if d.setup != "" {
 		if d.setup == problemSetup {
 			return a.publicStorePage(ctx, d, t, st, refresh)
@@ -325,7 +343,7 @@ func (a *app) overview(ctx context.Context, d *steamData, t *text, st pageState,
 		{Label: t.recentTime, Value: recentValue(t, s.recent)},
 		{Label: t.owned, Value: countValue(s.library.Data)},
 		{Label: t.discounted, Value: discountValue(t, s.wishlist)},
-	}}, button(t.refresh, "refresh"), button(t.recentNews, gameNewsAction), button(t.recap.title, recapAction))
+	}}, button(t.refresh, "refresh"), button(t.recentNews, gameNewsAction), button(t.recap.title, recapAction), button(t.storage.title, storageAction))
 	view.Search = &wire.Search{Placeholder: t.search, Value: st.Query, Action: wire.Action{ID: "search"}}
 	view.Filter = &wire.Filter{
 		Name: "order", Title: t.sort, Value: st.Sort, Action: wire.Action{ID: "sort"},
