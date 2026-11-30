@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -85,9 +86,9 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 		run.Counts = map[string]int{}
 	}
 	var touched []string
-	// Stage 0: deterministic proper-noun / ops-runbook diversion before calling the model.
+	// Stage 0: deterministic proper-noun / ops-runbook diversion before calling the model (guardrails stay exempt).
 	for _, p := range s.Sorted(func(p *Pattern) bool { return p.Used() && (p.IsPrinciple() || p.IsContract()) }) {
-		if patternIsOpsRunbook(p) {
+		if !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 			p.Reason = "ops_runbook: proper-noun/tool guard"
@@ -180,7 +181,11 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 			continue
 		}
 		if t := strings.TrimSpace(g.Text); t != "" {
-			keep.Text = t
+			if norm.HasScriptContamination(t, r.lang()) {
+				run.Counts["script_contaminated"]++
+			} else {
+				keep.Text = t
+			}
 		}
 		if ex := strings.TrimSpace(g.Exception); ex != "" {
 			keep.Exception = ex
@@ -188,7 +193,7 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 		if rsn := strings.TrimSpace(g.Reason); rsn != "" {
 			keep.Reason = rsn
 		}
-		if patternIsOpsRunbook(keep) {
+		if !patternIsGuardrailExempt(st, keep) && patternIsOpsRunbook(keep) {
 			keep.Kind = KindOpsRunbook
 			keep.Hard = false
 		}
@@ -225,14 +230,18 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 			mergeInto(keep, x, "reconciled: tension resolved into "+keep.ID)
 		}
 		if t := strings.TrimSpace(g.Text); t != "" {
-			keep.Text = t
+			if norm.HasScriptContamination(t, r.lang()) {
+				run.Counts["script_contaminated"]++
+			} else {
+				keep.Text = t
+			}
 		}
 		keep.Poles = poles
 		keep.Exception = "" // Poles replace one-sided exception
 		if rsn := strings.TrimSpace(g.Reason); rsn != "" {
 			keep.Reason = rsn
 		}
-		if patternIsOpsRunbook(keep) {
+		if !patternIsGuardrailExempt(st, keep) && patternIsOpsRunbook(keep) {
 			keep.Kind = KindOpsRunbook
 			keep.Hard = false
 		}
@@ -253,10 +262,13 @@ func (r *Runner) Reconcile(ctx context.Context, st *store.State, s *State, run *
 		}
 		switch rc.TargetKind {
 		case KindOpsRunbook:
+			if patternIsGuardrailExempt(st, p) {
+				continue
+			}
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 		case KindContract:
-			if patternIsOpsRunbook(p) {
+			if !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
 				p.Kind = KindOpsRunbook
 				p.Hard = false
 			} else {

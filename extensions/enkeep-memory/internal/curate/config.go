@@ -41,7 +41,7 @@ type Config struct {
 	CustomTypes      []string `json:"custom_types"`
 	CustomPredicates []string `json:"custom_predicates"`
 
-	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // none
+	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // default ["person_card"] (v0.5 Tier 1 safe writeback)
 	AutoApplyMinPrecision float64  `json:"auto_apply_min_precision"` // 0.95
 	ProposalExpiryDays    int      `json:"proposal_expiry_days"`     // 14
 	BackfillDays          int      `json:"backfill_days"`            // the first-run replay's reach in days (4.1); 0: none
@@ -83,7 +83,7 @@ func Defaults() Config {
 		Mode: "auto", ShadowDays: 14, DailyAt: "03:30", WeeklyAt: "05:30",
 		DailyTier: "small", WeeklyTier: "medium",
 		ActivityDays: 3, Tiers: true, EngagedDays: 30, NoiseMembers: 200, MentionWindow: 15, AdmitAllBelowTokens: 20000, AIMinRelevance: 60,
-		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14, StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
+		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyKinds: []string{"person_card"}, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14, StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
 	}

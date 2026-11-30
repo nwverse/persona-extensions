@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
@@ -176,10 +178,15 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 			continue
 		}
 		live.progress(func(p *Progress) { p.Done, p.Unit = p.Done+1, u.Meta.Name })
+		var recTrack *recordingDigestTrack
+		if isRecordingUnit(u) {
+			recTrack = c.beginRecordingDigest(ctx, u)
+		}
+		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
 		for _, p := range dailyParts(u, d) {
 			err = c.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
-				return c.digest(ctx, m, b, u, d, part, owner, known, run)
+				return c.digestWithTrack(ctx, m, b, u, d, part, owner, known, run, recTrack)
 			})
 			if err != nil {
 				break
@@ -201,6 +208,9 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 				run.Counts["digest_errors"]++
 			}
 			continue
+		}
+		if recTrack != nil && run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore {
+			c.finishRecordingDigest(recTrack, u.Day, run, dry)
 		}
 		live.progress(func(p *Progress) { p.Refused = len(run.Refusals) })
 		if !dry {
@@ -510,16 +520,23 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 		}
 	}
 	key := hash("daily", u.Ref, u.Day, sig.String(), schema.DailyPrompt, lang)[:20]
+	userJSON := schema.Must(in)
+	if digest := c.loadLedger().Digest(ledger.DefaultDigestMaxRules); digest != "" {
+		userJSON = schema.Must(dailyInputWithLedger{DailyInput: in, LedgerDigest: digest})
+	}
 	return model.Request{Step: "daily", Tier: tier(c.Cfg.DailyTier), System: prompts.Daily,
-		User: schema.Must(in), MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
+		User: userJSON, MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
 }
 
-// digest is the daily call for one unit.
 // digest is the daily call for one unit (or one part of a unit the model refused whole).
 func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run) error {
+	return c.digestWithTrack(ctx, m, b, u, d, part, owner, k, run, nil)
+}
+
+func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack) error {
 	req, key := c.digestRequest(b, u, d, owner, k)
 	if done := c.St.S.Done[key]; done != nil {
-		if c.replayForced(b, u, d, owner, k, done, run) {
+		if c.replayForcedWithTrack(b, u, d, owner, k, done, run, recTrack) {
 			return nil
 		}
 		run.Counts["digest_unchanged"]++
@@ -553,7 +570,7 @@ func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u
 		}
 		return out, true
 	}
-	c.ingest(b, u, d, owner, k, resp.Text, done, run, fix)
+	c.ingestWithTrack(b, u, d, owner, k, resp.Text, done, run, fix, recTrack)
 	c.St.S.Done[key] = done
 	run.Counts["digested"]++
 	return nil
@@ -565,6 +582,10 @@ func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u
 // kept before is found again and not counted twice (a sighting counts once per session and day). False when the day
 // is not forced or the stored answer is gone.
 func (c *Curator) replayForced(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, done *store.Done, run *store.Run) bool {
+	return c.replayForcedWithTrack(b, u, d, owner, k, done, run, nil)
+}
+
+func (c *Curator) replayForcedWithTrack(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, done *store.Done, run *store.Run, recTrack *recordingDigestTrack) bool {
 	if done.Step != "daily" || !slices.Contains(c.St.S.ForceReruns, u.Day) {
 		return false
 	}
@@ -573,7 +594,7 @@ func (c *Curator) replayForced(b *graph.Builder, u *Unit, d triage.Decision, own
 		return false
 	}
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool { return r.Key == done.Key })
-	c.ingest(b, u, d, owner, k, string(raw), done, run, c.storedRewrite(done))
+	c.ingestWithTrack(b, u, d, owner, k, string(raw), done, run, c.storedRewrite(done), recTrack)
 	done.Ruleset = schema.Ruleset
 	run.Counts["digest_replayed"]++
 	return true
@@ -581,6 +602,10 @@ func (c *Curator) replayForced(b *graph.Builder, u *Unit, d triage.Decision, own
 
 // ingest checks an answer and keeps what passes. It is also what Revalidate replays over stored raw answers.
 func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, text string, done *store.Done, run *store.Run, fix rewriter) {
+	c.ingestWithTrack(b, u, d, owner, k, text, done, run, fix, nil)
+}
+
+func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, text string, done *store.Done, run *store.Run, fix rewriter, recTrack *recordingDigestTrack) {
 	var out schema.DailyOutput
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		c.reject(done, "answer", verify.Schema, "", u.Day)
@@ -588,6 +613,17 @@ func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []s
 		run.Counts["answer_unparsed"]++
 		return
 	}
+	var hints dailyLedgerHints
+	_ = json.Unmarshal([]byte(text), &hints)
+
+	standaloneRec := false
+	if recTrack == nil && isRecordingUnit(u) {
+		recTrack = c.beginRecordingDigest(context.Background(), u)
+		standaloneRec = true
+	}
+	prevEntries := snapshotEntries(c.St.S.Entries)
+	touched := map[string]bool{}
+
 	current := schema.DailyAtLeast(done.Prompt, 8) // daily/8: observations, impact, language and K13 checks
 	var rewritten map[string]bool
 	if current {
@@ -652,12 +688,16 @@ func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []s
 					flags = append(flags, flagRewritten)
 				}
 			}
+			if rej == "" && class == store.Fact {
+				sens = ensureFinancePayloadCategory(it, sens)
+			}
+			allowFinanceMail := class == store.Fact && slices.Contains(sens, entry.CatFinance) && isFinanceTriagedMail(c.St.S, u, d)
 			if rej == "" {
 				if class == store.Fact && done.Prompt == schema.DailyPrompt && slices.Contains(schema.WorldKinds, it.Kind) &&
 					(tier == "" || tier == triage.TierOwn || tier == triage.TierEngaged) && aboutKnown(k, it.About) {
-					rej = worldGate(w, it, ev, k) // a fact about the user's world (5.4)
+					rej = worldGateWithOptions(w, it, ev, k, allowFinanceMail) // a fact about the user's world (5.4)
 				} else {
-					rej = itemGate(w, class, it, ev, k)
+					rej = itemGateWithOptions(w, class, it, ev, k, allowFinanceMail)
 				}
 			}
 			if rej == "" && (tier == triage.TierEngaged || tier == triage.TierCode) && class != store.Fact && !ownLine(w, ev) {
@@ -691,11 +731,13 @@ func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []s
 			for i := range ev {
 				ev[i].Quote = verify.Redact(ev[i].Quote)
 			}
-			id := c.keepItem(class, it, sourced(ev), flags, u.Day)
+			evKept := factEvidence(ev, allowFinanceMail)
+			id := c.keepItem(class, it, evKept, flags, u.Day)
 			dg.Items = append(dg.Items, id)
 			if current && class == store.Fact {
-				if eid := c.Observe(c.worldEntry(u, k, w, it, sourced(ev), flags, sens), run.ID); eid != "" {
+				if eid := c.Observe(c.worldEntry(u, k, w, it, evKept, flags, sens), run.ID); eid != "" {
 					run.Counts["obs:world"]++
+					touched[eid] = true
 				}
 			}
 			if len(flags) > 0 {
@@ -717,6 +759,18 @@ func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []s
 	if c.Cfg.Graph {
 		c.ingestGraph(b, w, u, out, k, done, run)
 	}
+
+	collectTouchedEntries(c.St.S.Entries, prevEntries, u, k, out.Observations, c.language(), touched)
+	if current {
+		c.recordLedgerObservations(u, out.Observations, hints.Observations, touched, run)
+	}
+	if recTrack != nil {
+		c.stampAndTrackRecordingEntries(recTrack, touched, run.ID)
+		if standaloneRec {
+			c.finishRecordingDigest(recTrack, u.Day, run, run != nil && run.DryRun)
+		}
+	}
+
 	at := u.Ref + "@" + u.Day
 	if done.Part != "" {
 		at += "#" + done.Part
@@ -728,30 +782,28 @@ func (c *Curator) ingest(b *graph.Builder, u *Unit, d triage.Decision, owner []s
 // mentions there (5.0): ③④⑥ are not taken from it until the user adds their accounts and aliases.
 const selfUnverified = "SELF_UNVERIFIED"
 
-// itemGate is what an item may be about, once its citations check out. A money notice (a bank, payroll or broker
-// message, or a claim about someone's money) is never an item, whoever wrote it. Otherwise an item is kept when at
-// least one of its lines is
+// itemGate is what an item may be about, once its citations check out. Legacy PRIVATE_FINANCE hard rejection is
+// removed in v0.5: financial facts are tagged CatFinance via Payload-First and controlled at scene-gated exits
+// (K22.finance defaults off). An item is kept when at least one of its lines is:
 //   - the user's own words (speaker norm.Me after relabelling: ghost-written lines are not), saying something of
 //     their own; a practice (④) not from a group or mail while kb.owner is weak (5.0);
 //   - another person naming the user (an @-mention or the real name; generic words never count);
 //   - for a fact or a piece of knowledge about the user's world (5.4, K7): the other side of a direct chat (said to
 //     the user), or a line of a group, mail or thread whose content names one of the user's projects or its alias
-//     (K7.group).
+//     (K7.group);
+//   - for a structured mail billing/finance fact that passed finance triage and carries CatFinance: a non-quoted
+//     sender line of the mail (never assistant or agent-draft).
 //
 // Being in the knowledge base is not a reason: with many contacts everyone in a group is there. A line of an older
 // mail quoted inside a message is nobody's here: it is not the outer sender's words, nor the user's.
 func itemGate(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known) string {
-	if voice.Finance(it.Claim) {
-		return verify.PrivateFinance
-	}
-	for _, e := range ev {
-		if voice.Finance(w.All[e.N].Body) || voice.Finance(e.Quote) {
-			return verify.PrivateFinance
-		}
-	}
+	return itemGateWithOptions(w, class, it, ev, k, false)
+}
+
+func itemGateWithOptions(w *verify.Window, class string, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool) string {
 	// What it rests on: the user's own words, saying something of their own (not only "好" to what was said), or a
 	// person addressing the user by name. The assistant, an agent's draft or a bot is never the source, even when it
-	// names the user or the user agreed to it.
+	// names the user or the user agreed to it (except automated billing/bank mail senders for triaged CatFinance facts).
 	assistant, weakSelf := false, false
 	for _, e := range ev {
 		l := w.All[e.N]
@@ -768,6 +820,9 @@ func itemGate(w *verify.Window, class string, it schema.Item, ev []store.Evidenc
 		case role == voice.RoleOther && voice.Mentions(l.Body, w.Owner):
 			return ""
 		case role == voice.RoleOther && class != store.Practice && k.release(w, it, l, e):
+			return ""
+		case allowFinanceMail && w.Kind == "mail" && class == store.Fact &&
+			(role == voice.RoleOther || role == voice.RoleBot) && !voice.Agreement(e.Quote):
 			return ""
 		case !voice.Source(role) || role == voice.RoleUser:
 			assistant = true
@@ -829,9 +884,14 @@ func aboutKnown(k *known, about string) bool {
 // worldGate is the gate for a fact about the user's world (5.4). It used to take anyone's word when the fact was
 // about someone in the knowledge base; with many contacts that let a group's noise back in (verification 2: 17
 // released, 3 noise). It now releases by the same rules as itemGate: the user's words, a line naming the user, the
-// other side of a direct chat, or a group line naming one of the user's projects.
+// other side of a direct chat, a group line naming one of the user's projects, or a finance-triaged mail carrying
+// CatFinance.
 func worldGate(w *verify.Window, it schema.Item, ev []store.Evidence, k *known) string {
-	return itemGate(w, store.Fact, it, ev, k)
+	return worldGateWithOptions(w, it, ev, k, false)
+}
+
+func worldGateWithOptions(w *verify.Window, it schema.Item, ev []store.Evidence, k *known, allowFinanceMail bool) string {
+	return itemGateWithOptions(w, store.Fact, it, ev, k, allowFinanceMail)
 }
 
 // sourced keeps the evidence an entry rests on: the user's and other people's lines. The assistant's, agents' and
@@ -840,6 +900,21 @@ func sourced(ev []store.Evidence) []store.Evidence {
 	var out []store.Evidence
 	for _, e := range ev {
 		if voice.Source(e.Role) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// factEvidence returns the evidence lines backing a kept fact: sourced() normally, plus non-AI automated mail sender
+// lines (RoleBot) when a finance-triaged mail billing fact carrying CatFinance was admitted.
+func factEvidence(ev []store.Evidence, allowFinanceMail bool) []store.Evidence {
+	out := sourced(ev)
+	if len(out) > 0 || !allowFinanceMail {
+		return out
+	}
+	for _, e := range ev {
+		if e.Role == voice.RoleBot {
 			out = append(out, e)
 		}
 	}
@@ -1232,4 +1307,608 @@ func dayRead(metered *model.Metered, run *store.Run) bool {
 		return true
 	}
 	return run.Counts["digested"]+run.Counts["digest_unchanged"]+run.Counts["digest_replayed"] > 0
+}
+
+// dailyInputWithLedger extends schema.DailyInput with an optional compact rule ledger digest (v0.5 §2.3)
+// so empty-ledger requests stay byte-identical while populated ledgers prevent rule fragmentation.
+type dailyInputWithLedger struct {
+	schema.DailyInput
+	LedgerDigest string `json:"ledger_digest,omitempty"`
+}
+
+// dailyLedgerObsHint extracts optional ledger_ref / ledger_rel hints emitted by daily extraction models.
+type dailyLedgerObsHint struct {
+	Facet     string `json:"facet"`
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	Choice    string `json:"choice"`
+	LedgerRef string `json:"ledger_ref"`
+	LedgerRel string `json:"ledger_rel"`
+}
+
+type dailyLedgerHints struct {
+	Observations []dailyLedgerObsHint `json:"observations"`
+}
+
+func (c *Curator) loadLedger() *ledger.State {
+	if c == nil || c.St == nil || c.St.Dir == "" {
+		return ledger.NewState()
+	}
+	ls, err := ledger.LoadState(c.St.Dir)
+	if err != nil {
+		c.logf("ledger load: %v", err)
+		return ledger.NewState()
+	}
+	return ls
+}
+
+func (c *Curator) saveLedger(ls *ledger.State, dry bool) {
+	if dry || c == nil || c.St == nil || c.St.Dir == "" || c.St.NoEvents || ls == nil {
+		return
+	}
+	if err := ledger.SaveState(c.St.Dir, ls); err != nil {
+		c.logf("ledger save: %v", err)
+	}
+}
+
+type entrySnap struct {
+	exists  bool
+	updated string
+	evCount int
+	count   int
+}
+
+func snapshotEntries(entries map[string]*entry.Entry) map[string]entrySnap {
+	out := make(map[string]entrySnap, len(entries))
+	for id, e := range entries {
+		if e == nil {
+			continue
+		}
+		out[id] = entrySnap{exists: true, updated: e.Updated, evCount: len(e.Evidence), count: e.Count}
+	}
+	return out
+}
+
+func collectTouchedEntries(entries map[string]*entry.Entry, prev map[string]entrySnap, u *Unit, k *known, obs []schema.Observation, lang string, touched map[string]bool) {
+	for id, e := range entries {
+		if e == nil {
+			continue
+		}
+		s := prev[id]
+		if !s.exists || e.Updated != s.updated || len(e.Evidence) != s.evCount || e.Count != s.count {
+			touched[id] = true
+		}
+	}
+	// Also capture identical re-observations under a fixed test clock where Updated/Count/len(Evidence) stayed equal.
+	for _, o := range obs {
+		f := entry.Facet(strings.TrimSpace(o.Facet))
+		if !f.Valid() || f == entry.World {
+			continue
+		}
+		person := ""
+		if f == entry.People {
+			person = personOf(u, k, o.Person)
+		}
+		candidates := []string{strings.TrimSpace(o.Text)}
+		if syn := textFromFields(f, o, lang); syn != "" && syn != candidates[0] {
+			candidates = append(candidates, syn)
+		}
+		for _, txt := range candidates {
+			if txt == "" {
+				continue
+			}
+			id := EntryID(f, entry.Action, txt, person)
+			if e := entries[id]; e != nil && e.Live() && hasEvidenceAt(e, u.Ref, u.Day) {
+				touched[id] = true
+			}
+		}
+	}
+}
+
+func hasEvidenceAt(e *entry.Entry, ref, day string) bool {
+	for _, ev := range e.Evidence {
+		if ev.Ref == ref && (day == "" || ev.Day == day) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDailyLedgerEligible(e *entry.Entry, hasRef bool) bool {
+	if e == nil || !e.Live() || e.Deleted || entry.IsEphemeral(e) {
+		return false
+	}
+	// S6 assistant notes only backflow into the ledger via corroborated ledger.Map, never single daily sightings.
+	if entry.IsAssistantNote(e.Origin) {
+		return false
+	}
+	if hasRef {
+		return true
+	}
+	if entry.IsGuardrailExempt(e) {
+		return true
+	}
+	if e.Facet == entry.Interaction && e.Predicate == "" && !entry.IsOpsRunbookEntry(e) && !entry.ClassifyOpsRunbook(e) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Type)) {
+	case "guardrail", "boundary", "anti_misread", "cognitive_pattern", "communication_pattern":
+		return true
+	}
+	return false
+}
+
+func matchLedgerHint(e *entry.Entry, obs []schema.Observation, hints []dailyLedgerObsHint, lang string) (ref, rel string) {
+	if e == nil || len(hints) == 0 {
+		return "", ""
+	}
+	eq := norm.Q(e.Text)
+	cq := norm.Q(e.Choice)
+	for i, h := range hints {
+		href := strings.TrimSpace(h.LedgerRef)
+		hrel := ledger.NormalizeRel(h.LedgerRel)
+		if href == "" && hrel == "" {
+			continue
+		}
+		if hf := strings.TrimSpace(h.Facet); hf != "" && entry.Facet(hf) != e.Facet {
+			continue
+		}
+		if hq := norm.Q(h.Text); hq != "" && hq == eq {
+			return href, hrel
+		}
+		if hcq := norm.Q(h.Choice); hcq != "" && (hcq == cq || hcq == eq) {
+			return href, hrel
+		}
+		if i < len(obs) {
+			if oq := norm.Q(obs[i].Text); oq != "" && oq == eq {
+				return href, hrel
+			}
+			if sq := norm.Q(textFromFields(e.Facet, obs[i], lang)); sq != "" && sq == eq {
+				return href, hrel
+			}
+		}
+	}
+	return "", ""
+}
+
+// recordLedgerObservations feeds newly observed/updated rule and guardrail entries into ledger-state.json,
+// backfills e.LedgerRef, and enqueues any deterministic rule proposals (e.g. rule_promote_hard).
+func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hints []dailyLedgerObsHint, touched map[string]bool, run *store.Run) {
+	if len(touched) == 0 || c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	var ls *ledger.State
+	changed := false
+	lang := c.language()
+	ids := make([]string, 0, len(touched))
+	for id := range touched {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	for _, id := range ids {
+		e := c.St.S.Entries[id]
+		href, hrel := matchLedgerHint(e, obs, hints, lang)
+		if !isDailyLedgerEligible(e, href != "") {
+			continue
+		}
+		if ls == nil {
+			ls = c.loadLedger()
+		}
+		if href != "" && e.LedgerRef == "" {
+			e.LedgerRef = href
+		}
+		// Distinct sightings of the same normalized entry across multiple units/days carry a unit+day sighting ID
+		// while preserving e.ID on the first sighting so ledger.Map tracks coverage cleanly.
+		sightingID := e.ID
+		if e.Count > 1 && u != nil && u.Ref != "" && u.Day != "" {
+			sightingID = e.ID + "@" + u.Ref + "@" + u.Day
+		}
+		quote := latestEntryQuote(e, u.Ref, u.Day)
+		isViol := e.Facet == entry.Interaction &&
+			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
+		origin := ledger.OriginExtracted
+		userConfirmed := entry.IsTrueUserOwned(e)
+		switch e.Origin {
+		case entry.SelfReport, entry.FromOnboarding:
+			origin = ledger.OriginUserAuthored
+			userConfirmed = true
+		case entry.Seed:
+			if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustHypothesis) {
+				origin = ledger.OriginSeedHypothesis
+				userConfirmed = false
+			} else {
+				origin = ledger.OriginSeedConfirmed
+				userConfirmed = true
+			}
+		}
+		scope := "global"
+		for _, sc := range e.Scopes {
+			if sc.Kind == entry.ScopeGlobal {
+				scope = "global"
+				break
+			}
+			if sc.Kind != "" && strings.TrimSpace(sc.Name) != "" {
+				scope = sc.Kind + ":" + strings.TrimSpace(sc.Name)
+				break
+			}
+		}
+		ar := ledger.Record(ls, ledger.ObservationEvent{
+			EntryID:         sightingID,
+			LedgerRef:       e.LedgerRef,
+			Rel:             hrel,
+			Kind:            ledger.RuleKindOfEntry(e),
+			Scope:           scope,
+			Text:            e.Shown(),
+			Exception:       e.Exception,
+			Day:             u.Day,
+			Scene:           u.Ref,
+			Quote:           quote,
+			Origin:          origin,
+			Hard:            e.Pinned || (e.Seed != nil && e.Seed.Hard && origin == ledger.OriginSeedConfirmed),
+			GuardrailExempt: entry.IsGuardrailExempt(e),
+			Categories:      e.Cats(),
+			OriginSpace:     e.OriginSpace,
+			IsViolation:     isViol,
+			UserConfirmed:   userConfirmed,
+		}, u.Day)
+		if ar.RuleID == "" {
+			continue
+		}
+		changed = true
+		if e.LedgerRef != ar.RuleID || e.Clock == "" {
+			e.LedgerRef = ar.RuleID
+			e.Clock = entry.ClockGuardrail
+			c.commit(entry.EvObserve, e, ar.RuleID, "ledger_ref", run.ID)
+		}
+		if run != nil && run.Counts != nil {
+			run.Counts["ledger_recorded"]++
+			if ar.Created {
+				run.Counts["ledger_created"]++
+			} else if ar.Matched {
+				run.Counts["ledger_matched"]++
+			}
+		}
+		for _, rp := range ar.Proposals {
+			if pid := c.proposeLedgerAction(rp, e); pid != "" && run != nil && run.Counts != nil {
+				run.Counts["ledger_proposals"]++
+			}
+		}
+	}
+	if changed {
+		c.saveLedger(ls, run != nil && run.DryRun)
+	}
+}
+
+func latestEntryQuote(e *entry.Entry, ref, day string) string {
+	for i := len(e.Evidence) - 1; i >= 0; i-- {
+		ev := e.Evidence[i]
+		if ev.Ref == ref && (day == "" || ev.Day == day) && strings.TrimSpace(ev.Quote) != "" {
+			return ev.Quote
+		}
+	}
+	for i := len(e.Evidence) - 1; i >= 0; i-- {
+		if q := strings.TrimSpace(e.Evidence[i].Quote); q != "" {
+			return q
+		}
+	}
+	return ""
+}
+
+// ensureFinancePayloadCategory guarantees Payload-First CatFinance tagging on financial facts even when the model
+// left it.Sensitive blank (undoing legacy observe.go PRIVATE_FINANCE stripping so K22.finance scene-gating applies).
+func ensureFinancePayloadCategory(it schema.Item, sens []string) []string {
+	if slices.Contains(sens, entry.CatFinance) {
+		return sens
+	}
+	payload := entry.PayloadCategories(entry.World, it.Claim, it.Impact)
+	if slices.Contains(payload, entry.CatFinance) || voice.Finance(it.Claim) || voice.Finance(it.Impact) {
+		return append(slices.Clone(sens), entry.CatFinance)
+	}
+	return sens
+}
+
+// isFinanceTriagedMail reports whether u is a mail unit admitted through financial/billing/transactional triage
+// (never marketing, newsletter, or bulk-dropped mail), eligible for relaxed NOT_ABOUT_OWNER gating on CatFinance facts.
+func isFinanceTriagedMail(st *store.State, u *Unit, d triage.Decision) bool {
+	if u == nil || u.Meta.Kind != "mail" {
+		return false
+	}
+	if d.Rule == triage.MBulk || d.Action == triage.Drop {
+		return false
+	}
+	if st != nil {
+		if tag := st.Triage[u.Ref]; tag != nil {
+			cat := strings.ToLower(strings.TrimSpace(tag.Category))
+			if cat == "marketing" || cat == "newsletter" || tag.Admit == "drop" {
+				return false
+			}
+			if tag.Admit == "include" && isFinanceMailCategory(cat) {
+				return true
+			}
+		}
+	}
+	if isFinanceMailRuleOrReason(d.Rule) || isFinanceMailRuleOrReason(d.Reason) {
+		return true
+	}
+	for _, tag := range u.Meta.Tags {
+		if isFinanceMailCategory(strings.ToLower(strings.TrimSpace(tag))) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFinanceMailCategory(cat string) bool {
+	switch cat {
+	case "transactional", "finance", "financial", "billing", "bill", "statement", "invoice", "receipt", "财务", "账单":
+		return true
+	}
+	return strings.Contains(cat, "finance") || strings.Contains(cat, "bill") || strings.Contains(cat, "transact")
+}
+
+func isFinanceMailRuleOrReason(s string) bool {
+	l := strings.ToLower(strings.TrimSpace(s))
+	if l == "" {
+		return false
+	}
+	for _, kw := range []string{"finance", "billing", "bill", "transactional", "invoice", "statement", "财务", "账单", "银行"} {
+		if strings.Contains(l, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// Recording version-upgrade tracking and old-entry retirement (source coverage audit §4 B).
+
+type recordingVersionInfo struct {
+	SourceRev      string
+	MinutesVersion int
+}
+
+type recordingDigestTrack struct {
+	ref         string
+	recID       string
+	ver         recordingVersionInfo
+	prior       []*entry.Entry
+	observed    []*entry.Entry
+	observedIDs map[string]bool
+}
+
+func isRecordingUnit(u *Unit) bool {
+	return u != nil && (u.Entity == "recordings" || strings.HasPrefix(u.Ref, "recordings/"))
+}
+
+func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingDigestTrack {
+	recID := strings.TrimPrefix(u.Ref, "recordings/")
+	ver := c.recordingVersion(ctx, u, recID)
+	dirty := c.St != nil && c.St.S != nil && c.St.S.DirtyRecordings[recID] != ""
+	hasPriorDone := false
+	if c.St != nil && c.St.S != nil {
+		for _, dn := range c.St.S.Done {
+			if dn != nil && dn.Step == "daily" && dn.Chat == u.Ref {
+				hasPriorDone = true
+				break
+			}
+		}
+	}
+	prior := c.soleRecordingCandidates(u.Ref, ver, dirty, hasPriorDone)
+	return &recordingDigestTrack{
+		ref:         u.Ref,
+		recID:       recID,
+		ver:         ver,
+		prior:       prior,
+		observedIDs: map[string]bool{},
+	}
+}
+
+func (c *Curator) recordingVersion(ctx context.Context, u *Unit, recID string) recordingVersionInfo {
+	var ver recordingVersionInfo
+	if c.Src != nil && recID != "" {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if detail, err := c.Src.Get(ctx, "recordings", recID); err == nil && len(detail.Meta) > 0 {
+			var rm struct {
+				Revision       int64  `json:"revision"`
+				MinutesVersion int    `json:"minutes_version"`
+				SourceRev      string `json:"source_rev"`
+				Writer         struct {
+					Sum string `json:"sum"`
+				} `json:"writer"`
+			}
+			if json.Unmarshal(detail.Meta, &rm) == nil {
+				ver.MinutesVersion = rm.MinutesVersion
+				if s := strings.TrimSpace(rm.SourceRev); s != "" {
+					ver.SourceRev = s
+				} else if rm.Revision > 0 || rm.MinutesVersion > 0 || strings.TrimSpace(rm.Writer.Sum) != "" {
+					ver.SourceRev = fmt.Sprintf("%d|%d|%s", rm.Revision, rm.MinutesVersion, strings.TrimSpace(rm.Writer.Sum))
+				}
+			}
+		}
+	}
+	if ver.SourceRev == "" && c.St != nil && c.St.S != nil {
+		if cur := strings.TrimSpace(c.St.S.Cursors["S11/"+recID]); cur != "" {
+			ver.SourceRev = cur
+		}
+	}
+	if ver.MinutesVersion == 0 && ver.SourceRev != "" {
+		ver.MinutesVersion = parseMinutesVersionFromRev(ver.SourceRev)
+	}
+	return ver
+}
+
+func parseMinutesVersionFromRev(rev string) int {
+	parts := strings.Split(strings.TrimSpace(rev), "|")
+	if len(parts) < 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// soleRecordingCandidates returns pre-existing live world/people Candidate entries backed solely by older versions
+// of recRef. Multi-source, Stable, Pinned, Seed, or user-owned entries are never eligible for auto-retirement.
+func (c *Curator) soleRecordingCandidates(recRef string, ver recordingVersionInfo, dirty, hasPriorDone bool) []*entry.Entry {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return nil
+	}
+	var out []*entry.Entry
+	for _, id := range sortedKeys(c.St.S.Entries) {
+		e := c.St.S.Entries[id]
+		if e == nil || e.Deleted || e.Status != entry.Candidate {
+			continue
+		}
+		if e.Facet != entry.World && e.Facet != entry.People {
+			continue
+		}
+		if entry.IsTrueUserOwned(e) || e.Pinned || e.Origin == entry.Seed || len(e.Evidence) == 0 {
+			continue
+		}
+		soleAndOlder := true
+		for _, ev := range e.Evidence {
+			if ev.Ref != recRef {
+				soleAndOlder = false
+				break
+			}
+			switch {
+			case ver.MinutesVersion > 0:
+				if ev.MinutesVersion >= ver.MinutesVersion {
+					soleAndOlder = false
+				}
+			case ver.SourceRev != "":
+				if ev.SourceRev == ver.SourceRev {
+					soleAndOlder = false
+				}
+			case dirty || hasPriorDone:
+				// Recording flagged dirty or previously digested with different content.
+			default:
+				soleAndOlder = false
+			}
+			if !soleAndOlder {
+				break
+			}
+		}
+		if soleAndOlder {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (c *Curator) stampAndTrackRecordingEntries(tr *recordingDigestTrack, touched map[string]bool, runID string) {
+	if tr == nil || len(touched) == 0 || c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	ids := make([]string, 0, len(touched))
+	for id := range touched {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		e := c.St.S.Entries[id]
+		if e == nil || e.Deleted {
+			continue
+		}
+		fromRec := false
+		stamped := false
+		for i := range e.Evidence {
+			if e.Evidence[i].Ref != tr.ref {
+				continue
+			}
+			fromRec = true
+			if tr.ver.SourceRev != "" && e.Evidence[i].SourceRev != tr.ver.SourceRev {
+				e.Evidence[i].SourceRev = tr.ver.SourceRev
+				stamped = true
+			}
+			if tr.ver.MinutesVersion > 0 && e.Evidence[i].MinutesVersion != tr.ver.MinutesVersion {
+				e.Evidence[i].MinutesVersion = tr.ver.MinutesVersion
+				stamped = true
+			}
+		}
+		if !fromRec {
+			continue
+		}
+		if stamped {
+			e.Updated = c.stamp()
+			c.commit(entry.EvObserve, e, "", "recording version stamp", runID)
+		}
+		if !tr.observedIDs[e.ID] {
+			tr.observedIDs[e.ID] = true
+			tr.observed = append(tr.observed, e)
+		}
+	}
+}
+
+func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, run *store.Run, dry bool) {
+	if tr == nil || c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	for _, old := range tr.prior {
+		if old == nil || old.Deleted || old.Status != entry.Candidate {
+			continue
+		}
+		if isCoveredByRecordingEntries(old, tr.observed, tr.observedIDs) {
+			continue
+		}
+		old.Status = entry.Retired
+		old.StatusAt = day
+		if old.ValidTo == "" {
+			old.ValidTo = day
+		}
+		old.Updated = c.stamp()
+		detail := "recording upgraded"
+		switch {
+		case tr.ver.MinutesVersion > 0:
+			detail = fmt.Sprintf("recording upgraded to minutes_version=%d", tr.ver.MinutesVersion)
+		case tr.ver.SourceRev != "":
+			detail = "recording upgraded to source_rev=" + tr.ver.SourceRev
+		}
+		runID := ""
+		if run != nil {
+			runID = run.ID
+		}
+		c.commit(entry.EvInvalid, old, "", detail, runID)
+		if old.Parent != "" {
+			if parent := c.St.S.Entries[old.Parent]; parent != nil && !parent.Deleted {
+				recount(c.St.S, parent)
+				c.commit(entry.EvObserve, parent, old.ID, "member retired on recording upgrade", runID)
+			}
+		}
+		if run != nil && run.Counts != nil {
+			run.Counts["recording_old_entries_retired"]++
+		}
+	}
+	if !dry {
+		if tr.ver.SourceRev != "" {
+			if c.St.S.Cursors == nil {
+				c.St.S.Cursors = map[string]string{}
+			}
+			c.St.S.Cursors["S11/"+tr.recID] = tr.ver.SourceRev
+		}
+		delete(c.St.S.DirtyRecordings, tr.recID)
+	}
+}
+
+func isCoveredByRecordingEntries(old *entry.Entry, observed []*entry.Entry, observedIDs map[string]bool) bool {
+	if observedIDs[old.ID] {
+		return true
+	}
+	oq := norm.Q(old.Text)
+	for _, nw := range observed {
+		if nw == nil || nw.Facet != old.Facet || nw.Person != old.Person {
+			continue
+		}
+		if oq != "" && norm.Q(nw.Text) == oq {
+			return true
+		}
+		if norm.Jaccard(nw.Text, old.Text) >= 0.70 {
+			return true
+		}
+	}
+	return false
 }

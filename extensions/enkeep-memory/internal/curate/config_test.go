@@ -57,3 +57,18 @@ func TestConfigRoute(t *testing.T) {
 		t.Fatalf("no models: %+v %v", c.Route(), err)
 	}
 }
+
+// v0.5 Option A: Tier 1 person_card safe auto-writeback is enabled by default while explicit [] still opts out.
+func TestConfigDefaultAutoApplyKinds(t *testing.T) {
+	if got := Defaults().AutoApplyKinds; !slices.Equal(got, []string{"person_card"}) {
+		t.Fatalf("Defaults().AutoApplyKinds = %v, want [person_card]", got)
+	}
+	c, err := ParseConfig([]byte(`{}`))
+	if err != nil || !slices.Equal(c.AutoApplyKinds, []string{"person_card"}) {
+		t.Fatalf("omitted auto_apply_kinds: %v %v", c.AutoApplyKinds, err)
+	}
+	c, err = ParseConfig([]byte(`{"auto_apply_kinds": []}`))
+	if err != nil || len(c.AutoApplyKinds) != 0 {
+		t.Fatalf("explicit empty opt-out should disable auto_apply_kinds, got %v %v", c.AutoApplyKinds, err)
+	}
+}

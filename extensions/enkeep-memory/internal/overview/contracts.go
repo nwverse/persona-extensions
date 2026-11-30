@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -107,7 +108,9 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 		}
 		fastHot := entry.FastHotDay(e) != ""
 		owned := isUserOwned(e)
-		if !usable(st, e) && !owned && !fastHot {
+		guardrail := entry.IsGuardrailExempt(e)
+		confirmedSeed := isConfirmedSeed(e)
+		if !usable(st, e) && !owned && !fastHot && !guardrail && !confirmedSeed {
 			continue
 		}
 		if cutoff != "" && e.First >= cutoff {
@@ -117,7 +120,7 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 		if e.Facet == entry.Tools && e.Status == entry.Stable {
 			minScore = contractToolsScore
 		}
-		if entry.Score(e) < minScore && !entry.Hard(e) && !owned && !fastHot && e.Grain != entry.Abstract {
+		if entry.Score(e) < minScore && !entry.Hard(e) && !owned && !fastHot && !guardrail && !confirmedSeed && e.Grain != entry.Abstract {
 			continue
 		}
 		if owned {
@@ -310,10 +313,10 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 		return nil, nil
 	}
 
-	// Step 1: Deterministic ops_runbook diversion before any LLM call.
+	// Step 1: Deterministic ops_runbook diversion before any LLM call (guardrail-exempt entries are never diverted).
 	var opsRules, universalRules []*entry.Entry
 	for _, e := range rules {
-		if entry.ClassifyOpsRunbook(e) || hasProperNounOrOps(e.PayloadTexts()...) {
+		if !entry.IsGuardrailExempt(e) && (entry.ClassifyOpsRunbook(e) || hasProperNounOrOps(e.PayloadTexts()...)) {
 			opsRules = append(opsRules, e)
 		} else {
 			universalRules = append(universalRules, e)
@@ -378,7 +381,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 			return touched, err
 		}
 
-		batchTouched := applyContractProposals(st, s, local, localP, out.Contracts, cutoff, now, run)
+		batchTouched := applyContractProposals(st, s, local, localP, out.Contracts, cutoff, now, r.lang(), run)
 		touched = union(touched, batchTouched...)
 	}
 
@@ -392,7 +395,7 @@ func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, r
 // Any proposal whose synthesized text still carries concrete host/tool/incident proper nouns is automatically
 // diverted to KindOpsRunbook with Hard=false (v0.4.0 §1.4).
 func applyContractProposals(st *store.State, s *State, local map[string]*entry.Entry, localP map[string]*Pattern,
-	proposals []contractProposal, cutoff, now string, run *Run) []string {
+	proposals []contractProposal, cutoff, now, lang string, run *Run) []string {
 	used := map[string]bool{}
 	for _, prop := range proposals {
 		for _, cid := range prop.Conflicting {
@@ -415,6 +418,11 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 		}
 		text := strings.TrimSpace(prop.Text)
 		if text == "" || len(members) == 0 {
+			run.Counts["contract_dropped"]++
+			continue
+		}
+		if norm.HasScriptContamination(text, lang) {
+			run.Counts["script_contaminated"]++
 			run.Counts["contract_dropped"]++
 			continue
 		}
@@ -467,8 +475,9 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 		p.Reason = strings.TrimSpace(prop.Reason)
 		p.UpdatedAt = now
 		// Code-level proper-noun / ops guard AFTER de-shelling and aggregation: single-incident shells or
-		// concrete host/tool rules are diverted to KindOpsRunbook and never inherit cross-month Hard status.
-		if patternIsOpsRunbook(p) {
+		// concrete host/tool rules are diverted to KindOpsRunbook and never inherit cross-month Hard status,
+		// while pure anti-misread guardrails remain exempt from diversion.
+		if !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
 			p.Kind = KindOpsRunbook
 			p.Hard = false
 			run.Counts["contracts_diverted_ops"]++
