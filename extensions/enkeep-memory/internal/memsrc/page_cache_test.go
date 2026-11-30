@@ -222,6 +222,136 @@ func TestPagePoolCacheEquivalence(t *testing.T) {
 	assertPagesEqual(t, "new state st2", coldSt2, coldSt2Cnt, warmSt2, warmSt2Cnt)
 }
 
+func makeSyntheticV05Extra(day string) Extra {
+	return Extra{
+		LedgerItems: []entry.ResidentLedgerItem{
+			{
+				ID: "lg-cache-1", Kind: entry.LedgerKindGuardrail, Scope: "global",
+				Text: "不要把简洁直接的回复误解为敷衍", Status: entry.LedgerStatusActive,
+				GuardrailExempt: true, Origin: "seed_confirmed", LastEvidenceAt: day,
+			},
+			{
+				ID: "lr-cache-1", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
+				CompactText: "汇报结论前先核对真实命令输出", Status: entry.LedgerStatusHard,
+				HardReason: "user_confirmed", ViolationCount: 3, LastEvidenceAt: day,
+			},
+			{
+				ID: "lr-cache-prop", Kind: entry.LedgerKindRule, Scope: "global",
+				Text: "待确认的规则提议在 HubPageWith 中应被扣留", Status: entry.LedgerStatusProposed,
+				LastEvidenceAt: day,
+			},
+		},
+		Portrait: &entry.PortraitExportView{
+			GeneratedAt: day + "T08:00:00Z",
+			DataThrough: day,
+			BioOverview: "注重验证闭环与高自主度协作的工程师。",
+			Claims: []entry.PortraitExportClaim{
+				{
+					ID: "pt-cache-id", Dimension: entry.PortraitDimIdentityStage, Status: entry.PortraitStatusConfirmed,
+					Text: "持续构建自动化工作流与知识管理工具。", UpdatedAt: day,
+				},
+				{
+					ID: "pt-cache-emo", Dimension: entry.PortraitDimEmotionStress, Status: entry.PortraitStatusConfirmed,
+					Text: "压力较大时倾向通过运动与独处恢复。", Categories: []string{entry.CatEmotion}, UpdatedAt: day,
+				},
+			},
+		},
+		PersonPortraits: []entry.PersonPortraitExport{
+			{
+				Person:          "person:p-cache-a",
+				Name:            "占位伙伴甲",
+				Aliases:         []string{"PartnerA"},
+				PortraitTier:    entry.PortraitTierFocus,
+				Facts:           []string{"负责星云网关验收"},
+				PortraitSummary: "重视量化指标与边界条件。",
+				Inferred:        []string{"偏好先看测试证据"},
+				UpdatedAt:       day,
+			},
+		},
+	}
+}
+
+// TestHubPageWithV05CacheInvalidationAndBound verifies §6.3 & §7.2 (Block 4 test point 4):
+//   - poolCacheKey hashes LedgerItems, Portrait, and PersonPortraits so in-place mutations invalidate cache immediately.
+//   - HubPageWith strictly honors HubPoolMost and withholds non-active (proposed/candidate) entries.
+func TestHubPageWithV05CacheInvalidationAndBound(t *testing.T) {
+	prevNow := nowFn
+	nowFn = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+	defer func() { nowFn = prevNow }()
+
+	st, sum, baseExtras := makeSyntheticState(80, "2026-11-30")
+	v05Carrier := makeSyntheticV05Extra("2026-11-30")
+	extras := append(append([]Extra(nil), baseExtras...), v05Carrier)
+
+	resetAllCaches()
+	res1, cnt1, err := HubPageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnt1.Entries > HubPoolMost {
+		t.Fatalf("HubPageWith exceeded HubPoolMost: %d", cnt1.Entries)
+	}
+	foundByID := func(r Result, id string) (Entry, bool) {
+		for _, e := range r.Entries {
+			if e.ID == id {
+				return e, true
+			}
+		}
+		return Entry{}, false
+	}
+	if _, ok := foundByID(res1, "lr-cache-prop"); ok {
+		t.Fatal("proposed ledger item must be withheld by HubPageWith")
+	}
+	if _, ok := foundByID(res1, "person:portrait:p-cache-a"); !ok {
+		t.Fatal("missing person:portrait:p-cache-a in HubPageWith")
+	}
+	if _, ok := foundByID(res1, "portrait:cat:emotion:pt-cache-emo"); !ok {
+		t.Fatal("missing portrait:cat:emotion:pt-cache-emo in HubPageWith")
+	}
+
+	// 1. In-place mutation of LedgerItems must invalidate cache.
+	extras[len(extras)-1].LedgerItems[1].CompactText = "原地修改后的硬规则文本：必须附带完整测试链接"
+	resMutLedger, _, err := HubPageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := foundByID(resMutLedger, "lr-cache-1"); !ok || !bytes.Contains([]byte(e.Text), []byte("原地修改后的硬规则文本")) {
+		t.Fatalf("in-place LedgerItems mutation served stale cache: %+v", e)
+	}
+
+	// 2. In-place mutation of Portrait must invalidate cache.
+	extras[len(extras)-1].Portrait.BioOverview = "原地更新后的画像总览描述。"
+	resMutPortrait, _, err := HubPageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := foundByID(resMutPortrait, "portrait:overview"); !ok || !bytes.Contains([]byte(e.Text), []byte("原地更新后的画像总览描述")) {
+		t.Fatalf("in-place Portrait mutation served stale cache: %+v", e)
+	}
+
+	// 3. In-place mutation of PersonPortraits must invalidate cache.
+	extras[len(extras)-1].PersonPortraits[0].PortraitSummary = "原地更新后的人物摘要风格。"
+	resMutPerson, _, err := HubPageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := foundByID(resMutPerson, "person:portrait:p-cache-a"); !ok || !bytes.Contains([]byte(e.Text), []byte("原地更新后的人物摘要风格")) {
+		t.Fatalf("in-place PersonPortraits mutation served stale cache: %+v", e)
+	}
+
+	// 4. HubPoolMost hard cap holds even with v0.5 extras present.
+	oldMost := hubPoolMost
+	hubPoolMost = 15
+	t.Cleanup(func() { hubPoolMost = oldMost })
+	resBound, cntBound, err := HubPageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resBound.Entries) != 15 || cntBound.Entries != 15 || cntBound.Capped == 0 {
+		t.Fatalf("bounded HubPageWith failed: len=%d counts=%+v", len(resBound.Entries), cntBound)
+	}
+}
+
 func TestPagePoolCacheConcurrent(t *testing.T) {
 	prevNow := nowFn
 	nowFn = func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC) }
@@ -332,6 +462,33 @@ func BenchmarkPageWith10K(b *testing.B) {
 			res, _, err := PageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, After: cur, ResidentBytes: 4096})
 			if err != nil || len(res.Entries) == 0 {
 				b.Fatalf("unexpected warm page: len=%d err=%v", len(res.Entries), err)
+			}
+		}
+	})
+
+	b.Run("WarmNextPagesV0516K", func(b *testing.B) {
+		v05Extras := append(append([]Extra(nil), extras...), makeSyntheticV05Extra("2026-11-29"))
+		resetAllCaches()
+		first, _, err := HubPageWith(st, sum, v05Extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
+		if err != nil || !first.HasMore {
+			b.Fatalf("v05 warm setup failed: %v", err)
+		}
+		cursors := []string{first.After}
+		after := first.After
+		for len(cursors) < 10 {
+			r, _, err := HubPageWith(st, sum, v05Extras, Params{Contribution: "memory", Limit: 200, After: after, ResidentBytes: 16384})
+			if err != nil || !r.HasMore {
+				break
+			}
+			after = r.After
+			cursors = append(cursors, after)
+		}
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			cur := cursors[i%len(cursors)]
+			res, _, err := HubPageWith(st, sum, v05Extras, Params{Contribution: "memory", Limit: 200, After: cur, ResidentBytes: 16384})
+			if err != nil || len(res.Entries) == 0 {
+				b.Fatalf("unexpected v05 warm page: len=%d err=%v", len(res.Entries), err)
 			}
 		}
 	})

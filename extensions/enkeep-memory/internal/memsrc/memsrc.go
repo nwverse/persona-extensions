@@ -23,7 +23,6 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -112,6 +111,15 @@ type Extra struct {
 	Body       string   // core statement without prefix/suffix (clipped first when over budget)
 	Suffix     string   // "（例外：…）" or "（两端：…）" (never clipped)
 	CoveredIDs []string // L0 entries covered by this L1 contract (used to retire absorbed hot-slot entries)
+
+	// v0.5 optional read-only views and metadata (zero values remain 100% compatible with 0.4.3 callers).
+	// Callers may pass LedgerItems, Portrait, and/or PersonPortraits on a carrier Extra (even with empty Entry.ID)
+	// so memsrc consumes entry.* read-only views with zero imports of ledger/portrait/people.
+	ViolationCount  int                          // L1 contract cumulative violation count
+	GuardrailExempt bool                         // pure interaction guardrail exempt from sensitive eviction
+	LedgerItems     []entry.ResidentLedgerItem   // active/hard/proposed ledger rules & guardrails
+	Portrait        *entry.PortraitExportView    // 10-dimension user portrait snapshot
+	PersonPortraits []entry.PersonPortraitExport // Focus people dual-channel portrait exports
 }
 
 func (it item) id() string {
@@ -408,6 +416,18 @@ func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfil
 //   - Work-methodology facets (interaction, tools, workflow, judgement) do NOT inherit OriginSpace or member
 //     conversation-topic sensitivity unless their own payload discloses personal privacy or was explicitly tagged ByUser.
 func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
+	if entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e) {
+		var cats []string
+		for _, c := range e.Categories {
+			if c.By != entry.ByUser {
+				continue
+			}
+			if cn := entry.CategoryOf(c.Name); cn != "" && !slices.Contains(cats, cn) && !slices.Contains(e.CatsRemoved, cn) {
+				cats = append(cats, cn)
+			}
+		}
+		return cats, ""
+	}
 	workMethod := entry.IsWorkMethodFacet(e.Facet)
 	var cats []string
 	space := ""
@@ -505,6 +525,9 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 	if st != nil && e.Person != "" {
 		if k := st.Contacts[e.Person]; k != nil && k.Manual != "removed" {
 			addEntity(k.Name)
+			for _, alias := range k.Aliases {
+				add(alias)
+			}
 		}
 	}
 	addEntity(e.Object)
@@ -705,19 +728,26 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 }
 
 // poolCacheKey identifies a built sorted page pool for a given *store.State.
-// Content hashes for sum and extras prevent stale hits both when overview.Exits allocates a fresh slice with identical
-// content (allowing cache hits across pages) and when a caller mutates sum/extras in place (forcing a rebuild).
+// Content hashes for sum, extras, and v0.5 read-only views (LedgerItems, Portrait, PersonPortraits) prevent stale
+// hits both when callers allocate fresh slices with identical content (allowing O(1) cache hits across pages) and
+// when callers mutate slices/structs in place (forcing a rebuild).
 type poolCacheKey struct {
-	entriesLen int
-	smallHash  uint64
-	room       int
-	hub        bool
-	hubMost    int
-	today      string
-	hasSum     bool
-	sumHash    [16]byte
-	extrasLen  int
-	extrasHash [16]byte
+	entriesLen         int
+	smallHash          uint64
+	room               int
+	hub                bool
+	hubMost            int
+	today              string
+	hasSum             bool
+	sumHash            [16]byte
+	extrasLen          int
+	extrasHash         [16]byte
+	ledgerLen          int
+	ledgerHash         [16]byte
+	hasPortrait        bool
+	portraitHash       [16]byte
+	peoplePortraitLen  int
+	peoplePortraitHash [16]byte
 }
 
 type poolCacheEntry struct {
@@ -782,9 +812,26 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 }
 
 func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int) ([]item, Counts) {
-	all := make([]item, 0, len(st.Entries)+len(extras))
+	views := collectV05Views(extras)
+	all := make([]item, 0, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2+16)
 	var n Counts
 	stand := standingSet(st, extras, room)
+	seenIDs := make(map[string]bool, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2)
+	addItem := func(it item) {
+		id := it.id()
+		if id == "" || seenIDs[id] {
+			return
+		}
+		seenIDs[id] = true
+		all = append(all, it)
+		n.Entries++
+		if it.status() == "active" {
+			n.Active++
+		}
+		if it.standing {
+			n.Standing++
+		}
+	}
 	for _, e := range st.Entries {
 		if !Pageable(st, e) || !idRe.MatchString(e.ID) {
 			continue
@@ -797,6 +844,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		if c, ok := stand[e.ID]; ok {
 			it.standing, it.rank, it.text = true, c.rank, c.text
 		}
+		seenIDs[e.ID] = true
 		all = append(all, it)
 		n.Entries++
 		if Status(e) == "active" {
@@ -810,18 +858,11 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		}
 	}
 	for _, pit := range profileItems(sum) {
-		all = append(all, pit)
-		n.Entries++
-		if pit.x.Status == "active" {
-			n.Active++
-		}
-		if pit.standing {
-			n.Standing++
-		}
+		addItem(pit)
 	}
 	for _, x := range extras {
 		e := x.Entry
-		if !idRe.MatchString(e.ID) || strings.TrimSpace(e.Text) == "" || st.Entries[e.ID] != nil || strings.HasPrefix(e.ID, "profile:") {
+		if !idRe.MatchString(e.ID) || strings.TrimSpace(e.Text) == "" || st.Entries[e.ID] != nil || strings.HasPrefix(e.ID, "profile:") || seenIDs[e.ID] {
 			continue
 		}
 		e.Text = clip(strings.TrimSpace(e.Text), MaxText)
@@ -843,18 +884,24 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		e.Standing = false
 		if c, ok := stand[e.ID]; ok {
 			e.Standing, e.Rank, e.Text = true, c.rank, c.text
+			if x.GuardrailExempt {
+				e.Categories = nil
+				e.OriginSpace = ""
+			}
 		}
 		if e.Status == "" {
 			e.Status = "active"
 		}
-		all = append(all, item{x: &e, standing: e.Standing, rank: e.Rank, last: x.Last})
-		n.Entries++
-		if e.Status == "active" {
-			n.Active++
-		}
-		if e.Standing {
-			n.Standing++
-		}
+		addItem(item{x: &e, standing: e.Standing, rank: e.Rank, last: x.Last})
+	}
+	for _, it := range ledgerPoolItems(st, views.ledger, stand, seenIDs) {
+		addItem(it)
+	}
+	for _, it := range portraitPoolItems(st, views.portrait, stand, seenIDs) {
+		addItem(it)
+	}
+	for _, it := range personPortraitPoolItems(views.people, seenIDs) {
+		addItem(it)
 	}
 	sort.Slice(all, func(i, j int) bool { return before(all[i].key(), all[j].key()) })
 	return all, n
@@ -915,6 +962,19 @@ func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, roo
 	}
 	if len(extras) > 0 {
 		k.extrasHash = extrasFingerprint(extras)
+		views := collectV05Views(extras)
+		if len(views.ledger) > 0 {
+			k.ledgerLen = len(views.ledger)
+			k.ledgerHash = ledgerFingerprint(views.ledger)
+		}
+		if len(views.portrait) > 0 {
+			k.hasPortrait = true
+			k.portraitHash = portraitFingerprint(views.portrait)
+		}
+		if len(views.people) > 0 {
+			k.peoplePortraitLen = len(views.people)
+			k.peoplePortraitHash = peoplePortraitFingerprint(views.people)
+		}
 	}
 	return k
 }
@@ -1031,9 +1091,546 @@ func extrasFingerprint(extras []Extra) [16]byte {
 		hashString(h, x.Body)
 		hashString(h, x.Suffix)
 		hashStrings(h, x.CoveredIDs)
+		hashInt(h, x.ViolationCount)
+		hashBool(h, x.GuardrailExempt)
 	}
 	var out [16]byte
 	h.Sum(out[:0])
+	return out
+}
+
+func ledgerFingerprint(items []entry.ResidentLedgerItem) [16]byte {
+	h := fnv.New128a()
+	hashInt(h, len(items))
+	for i := range items {
+		r := &items[i]
+		hashString(h, r.ID)
+		hashString(h, r.Kind)
+		hashString(h, r.Scope)
+		hashString(h, r.Polarity)
+		hashString(h, r.Text)
+		hashString(h, r.CompactText)
+		hashString(h, r.Exception)
+		hashString(h, r.Status)
+		hashString(h, r.Origin)
+		hashString(h, r.HardReason)
+		hashBool(h, r.GuardrailExempt)
+		hashInt(h, r.EvidenceCount)
+		hashInt(h, r.ViolationCount)
+		hashInt(h, r.RecentViol14d)
+		hashInt(h, r.CounterCount)
+		hashStrings(h, r.CoveredIDs)
+		hashStrings(h, r.Categories)
+		hashString(h, r.OriginSpace)
+		hashStrings(h, r.Subjects)
+		hashString(h, r.LastEvidenceAt)
+		hashString(h, r.LastViolationAt)
+		hashBool(h, r.UserEdited)
+	}
+	var out [16]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func portraitFingerprint(views []*entry.PortraitExportView) [16]byte {
+	h := fnv.New128a()
+	hashInt(h, len(views))
+	for _, pv := range views {
+		if pv == nil {
+			hashBool(h, false)
+			continue
+		}
+		hashBool(h, true)
+		hashString(h, pv.GeneratedAt)
+		hashString(h, pv.DataThrough)
+		hashString(h, pv.BioOverview)
+		hashInt(h, len(pv.Claims))
+		for i := range pv.Claims {
+			c := &pv.Claims[i]
+			hashString(h, c.ID)
+			hashString(h, c.Dimension)
+			hashString(h, c.Text)
+			hashString(h, c.Status)
+			hashString(h, c.SourceKind)
+			hashString(h, c.Confidence)
+			hashBool(h, c.GuardrailExempt)
+			hashStrings(h, c.Categories)
+			hashString(h, c.OriginSpace)
+			hashStrings(h, c.EvidenceIDs)
+			hashStrings(h, c.Subjects)
+			hashString(h, c.UpdatedAt)
+		}
+	}
+	var out [16]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func peoplePortraitFingerprint(items []entry.PersonPortraitExport) [16]byte {
+	h := fnv.New128a()
+	hashInt(h, len(items))
+	for i := range items {
+		p := &items[i]
+		hashString(h, p.Person)
+		hashString(h, p.Name)
+		hashStrings(h, p.Aliases)
+		hashString(h, p.PortraitTier)
+		hashBool(h, p.LocalOnly)
+		hashStrings(h, p.Subjects)
+		hashString(h, p.PortraitSummary)
+		hashStrings(h, p.Facts)
+		hashStrings(h, p.Commitments)
+		hashString(h, p.Advice)
+		hashStrings(h, p.Inferred)
+		hashStrings(h, p.UserEvals)
+		hashStrings(h, p.ReportedMentions)
+		hashStrings(h, p.EvidenceIDs)
+		hashString(h, p.OriginSpace)
+		hashString(h, p.UpdatedAt)
+	}
+	var out [16]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func clipDay(ts string) string {
+	ts = strings.TrimSpace(ts)
+	if len(ts) >= 10 {
+		return ts[:10]
+	}
+	return ts
+}
+
+func validSpace(space string) string {
+	space = strings.TrimSpace(space)
+	if spaceRe.MatchString(space) {
+		return space
+	}
+	return ""
+}
+
+func collectBoundedSubjects(raws ...[]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || len(out) >= MaxSubjects {
+			return
+		}
+		k := strings.ToLower(s)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, clip(s, MaxSubject))
+	}
+	for _, list := range raws {
+		for _, s := range list {
+			add(s)
+		}
+	}
+	return out
+}
+
+// ledgerPoolItems converts v0.5 ResidentLedgerItems into memory.entries items, honoring standing winners,
+// guardrail exemption, ops-runbook recall rank, and sensitive scene gating.
+func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool) []item {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]item, 0, len(items))
+	localSeen := map[string]bool{}
+	for _, r := range items {
+		status := strings.ToLower(strings.TrimSpace(r.Status))
+		var wireStatus string
+		switch status {
+		case entry.LedgerStatusActive, entry.LedgerStatusHard:
+			wireStatus = "active"
+		case entry.LedgerStatusProposed:
+			wireStatus = "candidate"
+		default:
+			continue // demoted and retired ledger rules never enter memory.entries
+		}
+		id := ledgerItemID(st, r)
+		if id == "" || seenIDs[id] || localSeen[id] {
+			continue
+		}
+		rawText := r.EffectiveText()
+		if rawText == "" {
+			continue
+		}
+		localSeen[id] = true
+
+		text := rawText + ledgerExceptionSuffix(r.Exception)
+		kind := strings.ToLower(strings.TrimSpace(r.Kind))
+		ops := isLedgerOpsRunbook(r)
+		cats := ledgerEffectiveCategories(r)
+		space := ""
+		if !r.GuardrailExempt {
+			space = validSpace(r.OriginSpace)
+		}
+
+		facet := string(entry.Interaction)
+		switch {
+		case ops:
+			facet = string(entry.Tools)
+		case kind == entry.LedgerKindGuardrail || kind == entry.LedgerKindCognitivePattern:
+			facet = string(entry.Persona)
+		}
+
+		rank := 910
+		switch {
+		case status == entry.LedgerStatusHard:
+			rank = 945
+		case kind == entry.LedgerKindGuardrail:
+			rank = 935
+		case len(cats) > 0 || space != "":
+			rank = 900
+		case ops:
+			rank = 880
+		}
+
+		var scopeTags []string
+		if sc := strings.TrimSpace(r.Scope); sc != "" && !strings.EqualFold(sc, "global") {
+			for _, p := range []string{"project:", "runtime:", "object:"} {
+				sc = strings.TrimPrefix(sc, p)
+			}
+			if sc != "" {
+				scopeTags = append(scopeTags, sc)
+			}
+		}
+		var enriched []string
+		enrichUserOwnedSubjects(rawText+" "+r.Exception, func(s string) { enriched = append(enriched, s) })
+		subjs := collectBoundedSubjects(r.Subjects, scopeTags, enriched)
+
+		e := Entry{
+			ID:          id,
+			Text:        clip(text, MaxText),
+			Facet:       facet,
+			Status:      wireStatus,
+			OriginSpace: space,
+			Categories:  cats[:min(len(cats), MaxCats)],
+			Standing:    false,
+			Rank:        rank,
+			Subjects:    subjs,
+		}
+		if wireStatus == "active" && !ops && (r.GuardrailExempt || (len(cats) == 0 && space == "")) {
+			if c, ok := stand[id]; ok {
+				e.Standing = true
+				e.Rank = c.rank
+				e.Text = clip(c.text, MaxText)
+				e.Categories = nil
+				e.OriginSpace = ""
+			}
+		}
+		lastDay := clipDay(r.LastEvidenceAt)
+		if lv := clipDay(r.LastViolationAt); lv > lastDay {
+			lastDay = lv
+		}
+		out = append(out, item{x: &e, standing: e.Standing, rank: e.Rank, last: lastDay})
+	}
+	return out
+}
+
+var portraitDimMeta = map[string]struct {
+	title    string
+	rank     int
+	subjects []string
+}{
+	entry.PortraitDimGuardrails:             {title: "我的画像·防误读边界", rank: 988, subjects: []string{"我的画像", "防误读边界", "护栏", "边界", "portrait", "guardrails"}},
+	entry.PortraitDimIdentityStage:          {title: "我的画像·身份与转型处境", rank: 985, subjects: []string{"我的画像", "我是谁", "身份", "处境", "关于我", "portrait", "identity"}},
+	entry.PortraitDimValuesBeliefs:          {title: "我的画像·价值观与信念", rank: 975, subjects: []string{"我的画像", "我是谁", "价值观", "信念", "原则", "portrait", "values"}},
+	entry.PortraitDimThinkingDecision:       {title: "我的画像·思维与决策风格", rank: 975, subjects: []string{"我的画像", "思维风格", "决策风格", "判断方式", "portrait", "thinking", "decision"}},
+	entry.PortraitDimCommunicationCognition: {title: "我的画像·沟通与认知模式", rank: 980, subjects: []string{"我的画像", "沟通模式", "认知模式", "表达风格", "portrait", "communication"}},
+	entry.PortraitDimNonWorkInterests:       {title: "我的画像·非工作特质与兴趣", rank: 965, subjects: []string{"我的画像", "兴趣", "爱好", "非工作", "portrait", "interests"}},
+	entry.PortraitDimEmotionStress:          {title: "我的画像·情绪与压力模式", rank: 920, subjects: []string{"我的画像", "情绪", "压力", "心理", "portrait", "emotion"}},
+	entry.PortraitDimRelationshipsFamily:    {title: "我的画像·关系与家庭", rank: 920, subjects: []string{"我的画像", "关系", "家庭", "亲友", "portrait", "relationships"}},
+	entry.PortraitDimHealthLifestyle:        {title: "我的画像·健康与作息", rank: 920, subjects: []string{"我的画像", "健康", "作息", "睡眠", "portrait", "health"}},
+	entry.PortraitDimFinanceLegal:           {title: "我的画像·财务与身份事务", rank: 920, subjects: []string{"我的画像", "财务", "身份事务", "税务", "portrait", "finance"}},
+}
+
+// portraitPoolItems converts v0.5 PortraitExportView snapshots into memory.entries items (§4.5):
+//   - portrait:overview & general portrait:<dim> (Standing=false, Categories=nil, Rank 965-990)
+//   - standing-selected Band 1A guardrails and Band 1B core positioning claims (Standing=true)
+//   - sensitive 4 dimensions -> portrait:cat:<cat>:<id> (100% Standing=false, exact sensitive Categories, Rank 920)
+func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool) []item {
+	if len(views) == 0 {
+		return nil
+	}
+	var out []item
+	localSeen := map[string]bool{}
+	day := ""
+	bioOverview := ""
+	dimClaims := map[string][]entry.PortraitExportClaim{}
+	var sensClaims []entry.PortraitExportClaim
+	seenClaimID := map[string]bool{}
+
+	for _, pv := range views {
+		if pv == nil {
+			continue
+		}
+		if d := clipDay(pv.DataThrough); d > day {
+			day = d
+		}
+		if d := clipDay(pv.GeneratedAt); d > day {
+			day = d
+		}
+		if bio := strings.TrimSpace(pv.BioOverview); bio != "" {
+			bioOverview = bio
+		}
+		for _, cl := range pv.Claims {
+			if !strings.EqualFold(strings.TrimSpace(cl.Status), entry.PortraitStatusConfirmed) {
+				continue
+			}
+			text := strings.TrimSpace(cl.Text)
+			if text == "" {
+				continue
+			}
+			cid := portraitClaimID(st, cl)
+			if cid != "" && seenClaimID[cid] {
+				continue
+			}
+			if cid != "" {
+				seenClaimID[cid] = true
+			}
+			dim := strings.ToLower(strings.TrimSpace(cl.Dimension))
+			cats := portraitClaimCategories(cl)
+			isSens := entry.IsSensitivePortraitDim(dim) || (!cl.GuardrailExempt && (len(cats) > 0 || strings.TrimSpace(cl.OriginSpace) != ""))
+			if isSens {
+				sensClaims = append(sensClaims, cl)
+				continue
+			}
+			// Emit individual standing item if selected in Band 1A or Band 1B.
+			if cid != "" && !seenIDs[cid] && !localSeen[cid] {
+				if c, ok := stand[cid]; ok {
+					localSeen[cid] = true
+					meta := portraitDimMeta[dim]
+					e := Entry{
+						ID:       cid,
+						Text:     clip(c.text, MaxText),
+						Facet:    string(entry.Persona),
+						Status:   "active",
+						Standing: true,
+						Rank:     c.rank,
+						Subjects: collectBoundedSubjects(meta.subjects, cl.Subjects),
+					}
+					last := clipDay(cl.UpdatedAt)
+					if last == "" {
+						last = day
+					}
+					out = append(out, item{x: &e, standing: true, rank: e.Rank, last: last})
+				}
+			}
+			dimClaims[dim] = append(dimClaims[dim], cl)
+		}
+	}
+
+	if bioOverview != "" && !seenIDs["portrait:overview"] && !localSeen["portrait:overview"] {
+		localSeen["portrait:overview"] = true
+		e := Entry{
+			ID:       "portrait:overview",
+			Text:     clip("我的画像总览："+bioOverview, MaxText),
+			Facet:    string(entry.Persona),
+			Status:   "active",
+			Standing: false,
+			Rank:     990,
+			Subjects: []string{"我的画像", "我是谁", "关于我", "portrait", "overview"},
+		}
+		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: day})
+	}
+
+	// Emit one recallable entry per populated general dimension (Standing=false, Categories=nil).
+	generalDims := []string{
+		entry.PortraitDimGuardrails,
+		entry.PortraitDimIdentityStage,
+		entry.PortraitDimValuesBeliefs,
+		entry.PortraitDimThinkingDecision,
+		entry.PortraitDimCommunicationCognition,
+		entry.PortraitDimNonWorkInterests,
+	}
+	for _, dim := range generalDims {
+		cls := dimClaims[dim]
+		if len(cls) == 0 {
+			continue
+		}
+		id := "portrait:" + dim
+		if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
+			continue
+		}
+		meta := portraitDimMeta[dim]
+		var parts []string
+		var extraSubj []string
+		last := day
+		for _, cl := range cls {
+			parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+			extraSubj = append(extraSubj, cl.Subjects...)
+			if d := clipDay(cl.UpdatedAt); d > last {
+				last = d
+			}
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		localSeen[id] = true
+		e := Entry{
+			ID:       id,
+			Text:     clip(meta.title+"："+strings.Join(parts, "；")+"。", MaxText),
+			Facet:    string(entry.Persona),
+			Status:   "active",
+			Standing: false,
+			Rank:     meta.rank,
+			Subjects: collectBoundedSubjects(meta.subjects, extraSubj),
+		}
+		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last})
+	}
+
+	// Emit sensitive portrait claims as portrait:cat:<cat>:<id> — 100% Standing=false with exact sensitive Categories.
+	for i, cl := range sensClaims {
+		dim := strings.ToLower(strings.TrimSpace(cl.Dimension))
+		cats := portraitClaimCategories(cl)
+		cat := "space"
+		if len(cats) > 0 {
+			cat = cats[0]
+		}
+		rawID := sanitizeIDToken(cl.ID)
+		if rawID == "" {
+			rawID = strconv.Itoa(i + 1)
+		}
+		id := "portrait:cat:" + cat + ":" + rawID
+		if !idRe.MatchString(id) || seenIDs[id] || localSeen[id] {
+			continue
+		}
+		localSeen[id] = true
+		meta := portraitDimMeta[dim]
+		title := meta.title
+		if title == "" {
+			title = "我的画像（" + cat + "）"
+		}
+		last := clipDay(cl.UpdatedAt)
+		if last == "" {
+			last = day
+		}
+		e := Entry{
+			ID:          id,
+			Text:        clip(title+"："+strings.TrimSpace(cl.Text), MaxText),
+			Facet:       string(entry.Persona),
+			Status:      "active",
+			OriginSpace: validSpace(cl.OriginSpace),
+			Categories:  cats[:min(len(cats), MaxCats)],
+			Standing:    false, // HARD INVARIANT: sensitive portrait claims NEVER stand
+			Rank:        920,
+			Subjects:    collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects),
+		}
+		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last})
+	}
+	return out
+}
+
+// personPortraitPoolItems converts v0.5 PersonPortraitExports into dual-channel memory.entries items (§5.2 step 5):
+//   - person:fact:<id>:     Standing=false, Categories=nil, Rank=860; strictly objective Facts/Commitments/Advice only
+//     (0 PortraitSummary, 0 Inferred, 0 UserEvals, 0 ReportedMentions).
+//   - person:portrait:<id>: Standing=false, Categories=["relationships"], Rank=890; Focus people deep portrait
+//     (PortraitSummary + Inferred + UserEvals + speaker-attributed ReportedMentions), strictly scene-gated by hub.
+func personPortraitPoolItems(items []entry.PersonPortraitExport, seenIDs map[string]bool) []item {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]item, 0, len(items)*2)
+	localSeen := map[string]bool{}
+
+	for _, pp := range items {
+		tier := strings.ToLower(strings.TrimSpace(pp.PortraitTier))
+		if tier == entry.PortraitTierExcluded {
+			continue
+		}
+		rawID := personExportRawID(pp)
+		if rawID == "" {
+			continue
+		}
+		name := strings.TrimSpace(pp.Name)
+		if name == "" {
+			name = rawID
+		}
+		subjs := collectBoundedSubjects([]string{name}, pp.Aliases, pp.Subjects)
+		space := validSpace(pp.OriginSpace)
+		last := clipDay(pp.UpdatedAt)
+
+		// Channel 1: Objective person:fact:<id> (strictly zero user_eval / inferred / reported_mentions).
+		factID := "person:fact:" + rawID
+		if idRe.MatchString(factID) && !seenIDs[factID] && !localSeen[factID] {
+			var parts []string
+			if fs := trimNonEmpty(pp.Facts); len(fs) > 0 {
+				parts = append(parts, "客观事实："+strings.Join(fs, "；"))
+			}
+			if cs := trimNonEmpty(pp.Commitments); len(cs) > 0 {
+				parts = append(parts, "约定与承诺："+strings.Join(cs, "；"))
+			}
+			if adv := strings.TrimSpace(pp.Advice); adv != "" {
+				parts = append(parts, "沟通建议："+adv)
+			}
+			if len(parts) > 0 {
+				localSeen[factID] = true
+				e := Entry{
+					ID:          factID,
+					Text:        clip("人物客观信息（"+name+"）："+strings.Join(parts, " | "), MaxText),
+					Facet:       string(entry.People),
+					Status:      "active",
+					OriginSpace: space,
+					Categories:  nil,
+					Standing:    false, // HARD INVARIANT: person facts NEVER stand
+					Rank:        860,
+					Subjects:    subjs,
+				}
+				out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last})
+			}
+		}
+
+		// Channel 2: Private person:portrait:<id> (Focus tier or default pre-filtered Focus input).
+		if tier != "" && tier != entry.PortraitTierFocus {
+			continue
+		}
+		portID := "person:portrait:" + rawID
+		if idRe.MatchString(portID) && !seenIDs[portID] && !localSeen[portID] {
+			var parts []string
+			if sum := strings.TrimSpace(pp.PortraitSummary); sum != "" {
+				parts = append(parts, "画像总览："+sum)
+			}
+			if inf := trimNonEmpty(pp.Inferred); len(inf) > 0 {
+				parts = append(parts, "沟通与决策风格（仅供参考）："+strings.Join(inf, "；"))
+			}
+			if evs := trimNonEmpty(pp.UserEvals); len(evs) > 0 {
+				parts = append(parts, "用户原话评价："+strings.Join(evs, "；"))
+			}
+			if reps := trimNonEmpty(pp.ReportedMentions); len(reps) > 0 {
+				parts = append(parts, "他人转述："+strings.Join(reps, "；"))
+			}
+			if len(parts) > 0 {
+				localSeen[portID] = true
+				e := Entry{
+					ID:          portID,
+					Text:        clip("人物画像（"+name+"）："+strings.Join(parts, " | "), MaxText),
+					Facet:       string(entry.People),
+					Status:      "active",
+					OriginSpace: space,
+					Categories:  []string{entry.CatRelationships}, // HARD INVARIANT: always relationships-gated
+					Standing:    false,                            // HARD INVARIANT: person portraits NEVER stand
+					Rank:        890,
+					Subjects:    subjs,
+				}
+				out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last})
+			}
+		}
+	}
+	return out
+}
+
+func trimNonEmpty(xs []string) []string {
+	var out []string
+	for _, s := range xs {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
 	return out
 }
 
@@ -1219,22 +1816,35 @@ var standingCache struct {
 	set map[string]standing
 }
 
-// standingSet is the standing set of st and the overview's extras (Resident), by id.
+// standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
 func standingSet(st *store.State, extras []Extra, room int) map[string]standing {
 	var kb strings.Builder
-	kb.WriteString(strconv.Itoa(room) + "|")
-	kb.WriteString(nowFn().Format("2006-01-02") + "|")
-	for _, x := range extras {
-		kb.WriteString(x.Entry.ID)
-		kb.WriteString(strconv.Itoa(x.Score))
-		kb.WriteString(x.L1Kind)
-		kb.WriteString(x.Polarity)
-		kb.WriteString(x.Dimension)
-		kb.WriteString(x.Entry.Text)
-		kb.WriteString(x.Body)
-		kb.WriteString(x.Suffix)
+	kb.WriteString(strconv.Itoa(room))
+	kb.WriteByte('|')
+	kb.WriteString(nowFn().Format("2006-01-02"))
+	kb.WriteByte('|')
+	kb.WriteString(strconv.Itoa(len(st.Entries)))
+	kb.WriteByte('|')
+	kb.WriteString(strconv.FormatUint(smallStateFingerprint(st), 16))
+	kb.WriteByte('|')
+	if len(extras) > 0 {
+		eh := extrasFingerprint(extras)
+		kb.Write(eh[:])
+		views := collectV05Views(extras)
+		if len(views.ledger) > 0 {
+			lh := ledgerFingerprint(views.ledger)
+			kb.Write(lh[:])
+		}
+		if len(views.portrait) > 0 {
+			ph := portraitFingerprint(views.portrait)
+			kb.Write(ph[:])
+		}
+		if len(views.people) > 0 {
+			pph := peoplePortraitFingerprint(views.people)
+			kb.Write(pph[:])
+		}
 	}
-	key := strconv.Itoa(len(st.Entries)) + "|" + kb.String()
+	key := kb.String()
 	standingCache.Lock()
 	defer standingCache.Unlock()
 	if standingCache.st == st && standingCache.key == key {
@@ -1254,152 +1864,15 @@ func ResidentMostFor(room int) int {
 }
 
 func workStandingSet(st *store.State, extras []Extra, room int) map[string]standing {
-	var l1Cands, hotCands, coldCands []Candidate
-	tpl := entry.TemplateQuotes(st.Entries)
-	now := nowFn()
-
-	// Collect L1 candidates across the three main sections (Profile, Principle, Contract) and track which L0 entries
-	// are absorbed by a live L1 contract.
-	absorbed := map[string]bool{}
-	var contractTexts []string
-	hasMainProfile, hasMainPrinciple, hasMainContract := false, false, false
-	l1LatestDay := ""
-	for _, x := range extras {
-		e := x.Entry
-		if x.Kind == "" || len(e.Categories) > 0 || e.OriginSpace != "" || st.Entries[e.ID] != nil || !idRe.MatchString(e.ID) ||
-			entry.TemplateBacked(st.Entries, x.Evidence, tpl) {
-			continue
-		}
-		if e.Facet == string(entry.Tools) {
-			continue // Class C ops_runbook never enters global 4 KB standing
-		}
-		if x.Last > l1LatestDay {
-			l1LatestDay = x.Last
-		}
-		bucket := BucketPrinciple
-		maxBytes := PrincipleTextMost
-		switch x.L1Kind {
-		case BucketProfile:
-			bucket = BucketProfile
-			maxBytes = ProfileTextMost
-		case BucketContract:
-			bucket = BucketContract
-			maxBytes = ContractTextMost
-		case BucketPrinciple:
-			bucket = BucketPrinciple
-			maxBytes = PrincipleTextMost
-		default:
-			if x.Kind == entry.KindRules {
-				bucket = BucketContract
-				maxBytes = ContractTextMost
-			}
-		}
-		prefix := StandingPrefix(bucket, x.Hard, x.Polarity)
-		text := ""
-		if strings.TrimSpace(x.Body) != "" {
-			text = FormatResidentLine(prefix+strings.TrimSpace(x.Body), x.Suffix, maxBytes)
-		} else {
-			text = FormatResidentLine(prefix+strings.TrimSpace(e.Text), "", maxBytes)
-		}
-		if text == "" {
-			continue
-		}
-		quotes := x.Quotes
-		if quotes <= 0 {
-			quotes = len(x.Evidence)
-		}
-		l1Cands = append(l1Cands, Candidate{
-			ID:        e.ID,
-			Text:      text,
-			Kind:      x.Kind,
-			Bucket:    bucket,
-			Facet:     e.Facet,
-			L1:        true,
-			Hard:      x.Hard,
-			Score:     x.Score,
-			Days:      quotes,
-			Last:      x.Last,
-			Polarity:  x.Polarity,
-			Dimension: x.Dimension,
-			Group:     x.Group,
-		})
-		switch bucket {
-		case BucketProfile:
-			hasMainProfile = true
-		case BucketContract:
-			hasMainContract = true
-			for _, id := range x.Evidence {
-				absorbed[id] = true
-			}
-			for _, id := range x.CoveredIDs {
-				absorbed[id] = true
-			}
-			contractTexts = append(contractTexts, text)
-		default:
-			hasMainPrinciple = true
-		}
-	}
-
-	// Collect Bucket 0 (Hot Slot: genuinely user-owned Pinned + active 7d non-ops Fast-Path) and cold-start L0
-	// fallback candidates per section (0 reliance on S6 assistant notes, 0 ops_runbook, 0 ephemeral, 0 sensitive).
-	needCold := !hasMainProfile || !hasMainPrinciple || !hasMainContract
-	for _, e := range st.Entries {
-		if !idRe.MatchString(e.ID) {
-			continue
-		}
-		hc, ok := HotSlotCandidate(st, e, tpl, now)
-		if !ok && hasMainContract && l1LatestDay != "" {
-			hc, ok = UnabsorbedRuleHotCandidate(st, e, tpl, l1LatestDay, now)
-		}
-		if ok {
-			if !hc.Pinned {
-				if absorbed[e.ID] || slices.ContainsFunc(contractTexts, func(t string) bool { return norm.Jaccard(t, hc.Text) >= sameRule }) {
-					continue // absorbed by L1 contract
-				}
-			}
-			hotCands = append(hotCands, hc)
-			continue
-		}
-		if !needCold {
-			continue
-		}
-		// Cold-start L0 fallback (v0.4.0 §1.7): T0 SelfReport/FromOnboarding or high-confidence T1 stable entries
-		// (Count >= 2 for Persona/Interaction, or entry.ColdStartEligible) for any section lacking L1.
-		coldOK := entry.ColdStartEligible(e) ||
-			(e.Facet == entry.Persona && (entry.IsTrueUserOwned(e) || (e.Status == entry.Stable && e.Count >= 2))) ||
-			(e.Facet == entry.Interaction && (entry.IsTrueUserOwned(e) || (e.Status == entry.Stable && e.Count >= 2)) && !entry.IsOpsRunbookEntry(e))
-		if !coldOK {
-			continue
-		}
-		if c, ok := CuratedCandidate(st, e, tpl); ok {
-			coldCands = append(coldCands, c)
-		}
-	}
-
-	cands := make([]Candidate, 0, len(hotCands)+len(l1Cands)+len(coldCands))
-	cands = append(cands, hotCands...)
-	cands = append(cands, l1Cands...)
-	for _, c := range coldCands {
-		if c.Bucket == BucketProfile && hasMainProfile {
-			continue
-		}
-		if c.Bucket == BucketPrinciple && hasMainPrinciple {
-			continue
-		}
-		if c.Bucket == BucketContract && hasMainContract {
-			continue
-		}
-		cands = append(cands, c)
-	}
-
-	out := map[string]standing{}
+	chosen, _ := compileStanding(st, extras, room, false)
+	out := make(map[string]standing, len(chosen))
 	hotIdx, standIdx := 0, 0
-	for _, c := range ResidentWithin(cands, room, ResidentMostFor(room)) {
+	for _, c := range chosen {
 		if c.Bucket == BucketHot {
 			out[c.ID] = standing{rank: rankHot - hotIdx, text: c.Text}
 			hotIdx++
 		} else {
-			out[c.ID] = standing{rank: rankStand - standIdx, text: c.Text}
+			out[c.ID] = standing{rank: max(1, rankStand-standIdx), text: c.Text}
 			standIdx++
 		}
 	}
