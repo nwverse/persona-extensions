@@ -132,6 +132,15 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	confirmed := e.Pinned || userConfirmed(e)
 	limit := dormantLimit(e, t)
 
+	// Explicit seed expiry windows ("role": 90d review prompt; "recent": 30d dormant) take precedence over the
+	// generic quiet-days fallback so a role declaration asks for review rather than sleeping silently at 90d.
+	if e.Origin == entry.Seed && seedExpired(s, e, today) {
+		if e.Seed != nil && e.Seed.Expiring == "role" {
+			return Decision{e.Status, "clock B role declaration period reached: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
+		}
+		return Decision{entry.Dormant, "a seed that dates (" + e.Seed.Expiring + ") with nothing new for its period"}, false
+	}
+
 	// Clock A (ClockGuardrail) never goes dormant from quiet days alone; Clock B permanent declarations stay awake
 	// unless governed by an explicit Expiring window.
 	if !clock.NeverTimeDormant() {
@@ -150,15 +159,8 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	}
 
 	if e.Origin == entry.Seed {
-		// A seed (design v2 §11.2 / v0.5 §2.4): explicit Expiring="role" triggers a review prompt at 90 active days;
-		// Expiring="recent" transitions to Dormant at 30 active days. User-confirmed trust-level seeds take effect
-		// immediately while legacy seeds (empty TrustLevel) wait for seedMinDays corroboration.
-		if seedExpired(s, e, today) {
-			if e.Seed != nil && e.Seed.Expiring == "role" {
-				return Decision{e.Status, "clock B role declaration period reached: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
-			}
-			return Decision{entry.Dormant, "a seed that dates (" + e.Seed.Expiring + ") with nothing new for its period"}, false
-		}
+		// A seed (design v2 §11.2 / v0.5 §2.4): user-confirmed trust-level seeds take effect immediately while legacy
+		// seeds (empty TrustLevel) wait for seedMinDays corroboration.
 		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) {
 			return Decision{entry.Stable, "user-confirmed seed"}, false
 		}
@@ -230,7 +232,8 @@ func isPermanentDeclaration(e *entry.Entry, confirmed bool) bool {
 	if e == nil {
 		return false
 	}
-	if confirmed || e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
+	if confirmed || e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding ||
+		(e.Origin == entry.Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed)) {
 		return true
 	}
 	if e.MemoryClass == entry.ClassCoreProfile || e.MemoryClass == entry.ClassEntityDossier || entry.IsSkeletonPredicate(e.Predicate) {

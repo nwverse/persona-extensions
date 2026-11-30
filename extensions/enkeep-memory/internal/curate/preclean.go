@@ -362,13 +362,13 @@ func PrecleanUnits(units []Unit, st *store.State) ([]Unit, PrecleanStats) {
 				stats.BoilerplateLines++
 				continue
 			}
+			if IsSupervisorForwardPrompt(clean) {
+				stats.SupervisorForwardLines++
+				continue
+			}
 			if IsCronOrScheduledPrompt(clean) {
 				stats.CronLines++
 				unitCronStripped++
-				continue
-			}
-			if IsSupervisorForwardPrompt(clean) {
-				stats.SupervisorForwardLines++
 				continue
 			}
 			if isS3 && (l.Speaker == srcs.SpeakerPersona || l.Speaker == norm.Me || l.Speaker == srcs.SpeakerTest) {
