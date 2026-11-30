@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -23,6 +24,8 @@ const (
 	newValue = "new"
 	// pickPrefix names the space in a switcher row's action id for apps that send no action values.
 	pickPrefix = "pick:"
+	// startPrefix names the space in a start button's action id for apps that send no action values.
+	startPrefix = "start:"
 	// tabsMost is how many items tabs hold (All and + New space included); more spaces get a drop-down filter.
 	tabsMost = 8
 	// filterMost is how many choices a filter holds.
@@ -37,11 +40,21 @@ const (
 	// excerptLines and excerptRunes bound the SPACE.md excerpt.
 	excerptLines = 8
 	excerptRunes = 600
-	// spaceMDWait bounds reading SPACE.md, which lives on the assistant's computer and can be offline.
-	spaceMDWait = 8 * time.Second
 	// tabTitleMost and tabBadgeMost are the tab's title and badge bounds.
 	tabTitleMost = 40
 	tabBadgeMost = 8
+	// startLabelMost bounds the space name embedded in the quick-start heading and button title.
+	startLabelMost = 24
+)
+
+// Foreground wait budgets for non-critical or fan-out reads so space switching stays responsive
+// and never exceeds the Hub's uiTimeout; tests may shorten these.
+var (
+	spaceMDWait       = 1200 * time.Millisecond
+	launchersWait     = 1200 * time.Millisecond
+	allSpaceMDBudget  = 1500 * time.Millisecond
+	conversationsWait = 4 * time.Second
+	siblingWait       = 1200 * time.Millisecond
 )
 
 // clock is the time relative times are written against; tests set it.
@@ -84,36 +97,106 @@ type spaceInfo struct {
 	mdErr   error
 }
 
-// fetch reads the conversations (and SPACE.md, when withMD) of each space, fetchParallel at a time. A failure is kept
-// on its space and logged; it never fails the page.
-func fetch(ctx context.Context, c *Client, infos []*spaceInfo) {
+// fetchAll reads conversations and SPACE.md for the overview page ("all") concurrently with bounded per-call
+// and aggregate budgets so slow/offline spaces never fail or stall the page.
+func fetchAll(ctx context.Context, c *Client, cache *pageCache, infos []*spaceInfo) {
 	sem := make(chan struct{}, fetchParallel)
+	mdBudgetCtx, cancelMD := context.WithTimeout(ctx, allSpaceMDBudget)
+	defer cancelMD()
 	var wg sync.WaitGroup
 	for _, info := range infos {
 		wg.Add(1)
-		go func() {
+		go func(info *spaceInfo) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			convCtx, cancelConv := context.WithTimeout(ctx, conversationsWait)
 			info.fetched = true
-			info.machine, info.total, info.chats, info.chatErr = c.SpaceConversations(ctx, info.track.Slug, conversationsLimit)
+			info.machine, info.total, info.chats, info.chatErr = c.SpaceConversations(convCtx, info.track.Slug, conversationsLimit)
+			cancelConv()
 			if info.chatErr != nil {
 				log.Printf("空间对话：读取空间 %s 的对话失败：%v", info.track.Slug, info.chatErr)
+			} else {
+				cache.setCount(info.track.Slug, info.total, clock())
 			}
-			if info.withMD {
-				mdCtx, cancel := context.WithTimeout(ctx, spaceMDWait)
-				md, err := c.SpaceMD(mdCtx, info.track.Slug)
-				cancel()
-				info.md, info.mdErr = md.Content, err
-			}
-		}()
+		}(info)
+		if info.withMD {
+			wg.Add(1)
+			go func(info *spaceInfo) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				info.md, info.mdErr = cache.fetchSpaceMDBounded(mdBudgetCtx, c, info.track.Slug, spaceMDWait)
+			}(info)
+		}
 	}
 	wg.Wait()
 }
 
+// fetchSelected reads the chosen space's conversations, SPACE.md (cached / short-timeout), optional launchers
+// (cached / short-timeout), and any uncached sibling space counts needed for tab badges in parallel.
+func fetchSelected(ctx context.Context, c *Client, cache *pageCache, selected *spaceInfo, siblings []*spaceInfo, wantLaunchers bool) TrackLaunchers {
+	var (
+		wg        sync.WaitGroup
+		launchers TrackLaunchers
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		convCtx, cancel := context.WithTimeout(ctx, conversationsWait)
+		defer cancel()
+		selected.fetched = true
+		selected.machine, selected.total, selected.chats, selected.chatErr = c.SpaceConversations(convCtx, selected.track.Slug, conversationsLimit)
+		if selected.chatErr != nil {
+			log.Printf("空间对话：读取空间 %s 的对话失败：%v", selected.track.Slug, selected.chatErr)
+		} else {
+			cache.setCount(selected.track.Slug, selected.total, clock())
+		}
+	}()
+	if selected.withMD {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			selected.md, selected.mdErr = cache.fetchSpaceMDBounded(ctx, c, selected.track.Slug, spaceMDWait)
+		}()
+	}
+	if wantLaunchers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			launchers = cache.fetchLaunchersBounded(ctx, c)
+		}()
+	}
+	if len(siblings) > 0 {
+		sem := make(chan struct{}, fetchParallel)
+		for _, info := range siblings {
+			wg.Add(1)
+			go func(info *spaceInfo) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				sCtx, cancel := context.WithTimeout(ctx, siblingWait)
+				defer cancel()
+				info.fetched = true
+				info.machine, info.total, info.chats, info.chatErr = c.SpaceConversations(sCtx, info.track.Slug, 1)
+				if info.chatErr != nil {
+					log.Printf("空间对话：读取空间 %s 的对话计数失败：%v", info.track.Slug, info.chatErr)
+				} else {
+					cache.setCount(info.track.Slug, info.total, clock())
+				}
+			}(info)
+		}
+	}
+	wg.Wait()
+	return launchers
+}
+
 // pageView draws the space page (home, and space with its state): a switcher of the spaces, then the chosen space
 // (sel), or every space when sel is "" or all, or names a space that is gone.
-func pageView(ctx context.Context, c *Client, e env, sel string) (*wire.View, error) {
+func pageView(ctx context.Context, c *Client, cache *pageCache, e env, sel string) (*wire.View, error) {
+	if cache == nil {
+		cache = &pageCache{}
+	}
 	tracks, err := c.Tracks(ctx)
 	if err != nil {
 		return nil, err
@@ -124,8 +207,11 @@ func pageView(ctx context.Context, c *Client, e env, sel string) (*wire.View, er
 	}
 	var selected *Track
 	for i := range tracks {
-		if sel != "" && tracks[i].Slug == sel && isSpace(tracks[i]) {
-			selected = &tracks[i]
+		slug := strings.TrimSpace(tracks[i].Slug)
+		if sel != "" && slug == sel && isSpace(tracks[i]) {
+			t := tracks[i]
+			t.Slug = slug
+			selected = &t
 			break
 		}
 	}
@@ -134,13 +220,15 @@ func pageView(ctx context.Context, c *Client, e env, sel string) (*wire.View, er
 	var spaces []Track
 	seenSlug := make(map[string]struct{}, len(tracks))
 	for _, t := range tracks {
-		if !isActiveSpace(t) || strings.TrimSpace(t.Slug) == "" {
+		slug := strings.TrimSpace(t.Slug)
+		if !isActiveSpace(t) || slug == "" {
 			continue
 		}
-		if _, dup := seenSlug[t.Slug]; dup {
+		if _, dup := seenSlug[slug]; dup {
 			continue
 		}
-		seenSlug[t.Slug] = struct{}{}
+		seenSlug[slug] = struct{}{}
+		t.Slug = slug
 		spaces = append(spaces, t)
 	}
 	if selected != nil && selected.Archived {
@@ -159,31 +247,41 @@ func pageView(ctx context.Context, c *Client, e env, sel string) (*wire.View, er
 	}
 
 	infos := map[string]*spaceInfo{}
-	var batch []*spaceInfo
-	for i, t := range spaces {
-		if i >= fetchMost && (selected == nil || t.Slug != selected.Slug) {
-			continue
-		}
-		info := &spaceInfo{track: t, withMD: selected == nil || t.Slug == selected.Slug}
-		infos[t.Slug] = info
-		batch = append(batch, info)
-	}
 	var launchers TrackLaunchers
-	if selected != nil && !selected.Archived {
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			lCtx, cancel := context.WithTimeout(ctx, spaceMDWait)
-			defer cancel()
-			if res, err := c.TrackLaunchers(lCtx); err == nil {
-				launchers = res
+	if selected != nil {
+		selInfo := &spaceInfo{track: *selected, withMD: true}
+		infos[selected.Slug] = selInfo
+		// Filter drop-downs (UI >= 3 with >6 spaces, or UI == 3) do not render count badges, so skip sibling fetches there.
+		switcherUsesBadges := (e.atLeast(4) && len(spaces)+2 <= tabsMost) || !e.atLeast(3)
+		var siblings []*spaceInfo
+		if switcherUsesBadges {
+			now := clock()
+			for i, t := range spaces {
+				if t.Slug == selected.Slug || i >= fetchMost {
+					continue
+				}
+				info := &spaceInfo{track: t}
+				infos[t.Slug] = info
+				if total, ok := cache.getCount(t.Slug, now); ok {
+					info.fetched = true
+					info.total = total
+				} else {
+					siblings = append(siblings, info)
+				}
 			}
-		}()
-		fetch(ctx, c, batch)
-		wg.Wait()
+		}
+		launchers = fetchSelected(ctx, c, cache, selInfo, siblings, !selected.Archived)
 	} else {
-		fetch(ctx, c, batch)
+		var batch []*spaceInfo
+		for i, t := range spaces {
+			if i >= fetchMost {
+				continue
+			}
+			info := &spaceInfo{track: t, withMD: true}
+			infos[t.Slug] = info
+			batch = append(batch, info)
+		}
+		fetchAll(ctx, c, cache, batch)
 	}
 
 	value := allValue
@@ -279,6 +377,15 @@ func pickAction(e env, value string) *wire.Action {
 	return action(pickPrefix+value, nil)
 }
 
+// startAction binds the target space slug explicitly on the quick-start button: values {slug} on UI version 4+,
+// or start:<slug> in the action id on older apps that drop action values (falling back to values when >128 bytes).
+func startAction(e env, slug string) *wire.Action {
+	if e.atLeast(4) || len(startPrefix)+len(slug) > 128 {
+		return &wire.Action{ID: "start", Submit: true, Values: map[string]string{"slug": clipRunes(slug, wire.StringMost)}}
+	}
+	return &wire.Action{ID: startPrefix + slug, Submit: true}
+}
+
 // countBadge writes a count for a tab's badge: nothing for none, 99+ above 99.
 func countBadge(n int) string {
 	switch {
@@ -290,16 +397,24 @@ func countBadge(n int) string {
 	return clipRunes(strconv.Itoa(n), tabBadgeMost)
 }
 
-// selectedSections draws one space in conversation-first order: a compact quick-start box (with launcher, model and
-// effort selectors when the hub provides them, unless archived), recent conversations on the first screen, and a folded
-// single-line SPACE.md summary with view/edit and archive below. used is how many items the view already has.
+// selectedSections draws one space in conversation-first order: a compact quick-start box (explicitly naming the
+// current space, with launcher, model and effort selectors when the hub provides them, unless archived), recent
+// conversations on the first screen, and a folded single-line SPACE.md summary with view/edit and archive below.
+// used is how many items the view already has.
 func selectedSections(e env, info *spaceInfo, launchers TrackLaunchers, used int) []wire.Section {
 	t := info.track
 	slug := t.Slug
 	var sections []wire.Section
 	if !t.Archived {
+		label := clipRunes(spaceTitle(t), startLabelMost)
 		startItems := []wire.Component{
-			{Type: wire.ComponentField, Name: "prompt", Label: "消息", Kind: wire.FieldKindText, Placeholder: "输入消息，直接开始新对话…"},
+			{
+				Type:        wire.ComponentField,
+				Name:        "prompt",
+				Label:       "消息",
+				Kind:        wire.FieldKindText,
+				Placeholder: clipRunes(fmt.Sprintf("向「%s」发消息，直接开始新对话…", label), wire.StringMost),
+			},
 		}
 		if len(launchers.Launchers) > 0 {
 			defaultLabel := "跟随默认"
@@ -343,10 +458,13 @@ func selectedSections(e env, info *spaceInfo, launchers TrackLaunchers, used int
 		}
 		startItems = append(startItems, wire.Component{
 			Type:   wire.ComponentButton,
-			Title:  "开始对话",
-			Action: &wire.Action{ID: "start", Submit: true, Values: map[string]string{"slug": slug}},
+			Title:  clipRunes(fmt.Sprintf("在「%s」开始新对话", label), wire.StringMost),
+			Action: startAction(e, slug),
 		})
-		sections = append(sections, wire.Section{Title: "新对话", Items: startItems})
+		sections = append(sections, wire.Section{
+			Title: clipRunes(fmt.Sprintf("在「%s」新对话", label), wire.StringMost),
+			Items: startItems,
+		})
 		used += len(startItems)
 	}
 
@@ -360,7 +478,11 @@ func selectedSections(e env, info *spaceInfo, launchers TrackLaunchers, used int
 		rows = append(rows, chatRow(e, t, info.machine, chat))
 	}
 	if len(rows) == 0 {
-		rows = append(rows, wire.Component{Type: wire.ComponentEmpty, Title: "还没有对话"})
+		if info.chatErr != nil {
+			rows = append(rows, wire.Component{Type: wire.ComponentEmpty, Title: "对话暂时读不到", Detail: "请稍后下拉刷新重试。"})
+		} else {
+			rows = append(rows, wire.Component{Type: wire.ComponentEmpty, Title: "还没有对话"})
+		}
 	}
 	sections = append(sections, wire.Section{Title: "最近对话", Footer: summaryLine(e, info), Items: rows})
 
@@ -385,6 +507,9 @@ func selectedSections(e env, info *spaceInfo, launchers TrackLaunchers, used int
 // spaceSummaryLine folds SPACE.md (or the space description) into a single plain-text line for the compact summary row.
 func spaceSummaryLine(info *spaceInfo) string {
 	if info.mdErr != nil {
+		if errors.Is(info.mdErr, context.DeadlineExceeded) {
+			return "SPACE.md 读取较慢，暂未显示（可点右侧查看 / 编辑）"
+		}
 		return "SPACE.md 暂时读不到（助手所在的电脑可能离线）"
 	}
 	title := spaceTitle(info.track)

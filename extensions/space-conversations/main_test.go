@@ -660,7 +660,7 @@ func TestPickKeepsTheSelectionInState(t *testing.T) {
 			t.Fatalf("picked view state %q tabs %q title %q", res.View.State, res.View.Tabs.Value, res.View.Title)
 		}
 		again := render(t, a, contribution, res.View.State)
-		if again.Tabs.Value != "space-1" || again.Sections[0].Title != "新对话" {
+		if again.Tabs.Value != "space-1" || again.Sections[0].Title != "在「空间 1」新对话" {
 			t.Fatalf("refresh lost the selection: %#v", again)
 		}
 		back, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: contribution, State: "space-1", Action: "pick", Values: map[string]string{"space": "all"}}})
@@ -743,8 +743,12 @@ func TestSelectedSpaceShowsOverviewAndExcerpt(t *testing.T) {
 			"<!-- 作者的备注 -->\n## 目标\n\n- 每月两本\n- 写笔记\n"},
 	}
 	v := render(t, f.start(t), "space", "reading")
-	if v.Sections[0].Title != "新对话" || v.Sections[0].Items[0].Kind != wire.FieldKindText {
+	if v.Sections[0].Title != "在「阅读」新对话" || v.Sections[0].Items[0].Kind != wire.FieldKindText {
 		t.Fatalf("quick start section = %#v", v.Sections[0])
+	}
+	startBtn := v.Sections[0].Items[len(v.Sections[0].Items)-1]
+	if startBtn.Title != "在「阅读」开始新对话" || startBtn.Action.ID != "start" || startBtn.Action.Values["slug"] != "reading" {
+		t.Fatalf("start button = %#v", startBtn)
 	}
 	recent := v.Sections[1]
 	if recent.Title != "最近对话" || recent.Footer != "1 个对话 · 最近 昨天" || recent.Items[0].Badge.Text != "阅读" || recent.Items[0].Value != "昨天" {
@@ -861,7 +865,7 @@ func TestArchivedSelectedSpaceStaysInTheSwitcher(t *testing.T) {
 		t.Fatalf("tabs = %#v", v.Tabs)
 	}
 	for _, s := range v.Sections {
-		if s.Title == "新对话" {
+		if strings.Contains(s.Title, "新对话") {
 			t.Fatal("an archived space offers a new conversation")
 		}
 	}
@@ -896,7 +900,7 @@ func TestStartShowsTheSpaceOnBothPages(t *testing.T) {
 	a := (&fakeHub{tracks: spacesNamed(2)}).start(t)
 	for _, contribution := range []string{"home", "space"} {
 		res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: contribution, State: "all", Action: "start", Values: map[string]string{"slug": "space-1", "prompt": "你好"}}})
-		if err != nil || res.View == nil || res.View.State != "space-1" || res.Toast != "对话已开始" {
+		if err != nil || res.View == nil || res.View.State != "space-1" || res.Toast != "已在「空间 1」开始对话" {
 			t.Fatalf("%s start = %#v, %v", contribution, res, err)
 		}
 	}
@@ -936,7 +940,7 @@ func TestStartWithLauncherModelAndEffort(t *testing.T) {
 			"effort":   "high",
 		},
 	}})
-	if err != nil || res.View == nil || res.Toast != "对话已开始" {
+	if err != nil || res.View == nil || res.Toast != "已在「阅读」开始对话" {
 		t.Fatalf("start with model = %#v, %v", res, err)
 	}
 	if f.startBody["launcher"] != "codex" || f.startBody["model"] != "gpt-5.4" || f.startBody["effort"] != "high" || f.startBody["space"] != "reading" {

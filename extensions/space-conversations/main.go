@@ -38,6 +38,7 @@ func main() { ext.Main(program()) }
 type App struct {
 	mu     sync.RWMutex
 	client *Client
+	cache  pageCache
 }
 
 func program() ext.Program {
@@ -47,6 +48,7 @@ func program() ext.Program {
 		Init: func(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
 			a.mu.Lock()
 			a.client = NewClient(in.Hub.URL, in.Hub.Token)
+			a.cache.reset()
 			a.mu.Unlock()
 			return nil, nil
 		},
@@ -85,7 +87,7 @@ func (a *App) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 		return editView(ctx, c, slug)
 	default:
 		// home and space draw the same page; the state is the space chosen in its switcher ("" or all: every space).
-		return pageView(ctx, c, envOf(r), slug)
+		return pageView(ctx, c, &a.cache, envOf(r), slug)
 	}
 }
 
@@ -219,16 +221,22 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	case "edit":
 		return &wire.ActionResult{Push: &wire.Push{UI: "edit", State: slug}}, nil
 	case "pick":
-		if strings.TrimSpace(r.Values["space"]) == newValue {
+		sel := strings.TrimSpace(r.Values["space"])
+		if sel == newValue {
 			return &wire.ActionResult{Push: &wire.Push{UI: "new"}}, nil
 		}
-		v, err := pageView(ctx, c, envOf(r), r.Values["space"])
+		v, err := pageView(ctx, c, &a.cache, envOf(r), sel)
 		if err != nil {
 			return nil, err
 		}
 		return &wire.ActionResult{View: v}, nil
 	case "chat":
-		return &wire.ActionResult{OpenURL: conversationURL(r.Values["mid"], slug, r.Values["sid"])}, nil
+		mid := strings.TrimSpace(r.Values["mid"])
+		sid := strings.TrimSpace(r.Values["sid"])
+		if !validTrackLinkPart(mid) || !validTrackLinkPart(slug) || !validTrackLinkPart(sid) || slug == "health" {
+			return notice("该对话暂时无法直接打开，请刷新后重试")
+		}
+		return &wire.ActionResult{OpenURL: conversationURL(mid, slug, sid)}, nil
 	case "create":
 		title := strings.TrimSpace(r.Values["title"])
 		if title == "" || utf8.RuneCountInString(title) > 80 {
@@ -248,6 +256,7 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		if err != nil {
 			return nil, err
 		}
+		a.cache.invalidateCount(track.Slug)
 		return &wire.ActionResult{Push: &wire.Push{UI: "space", State: track.Slug}, Toast: "空间已创建"}, nil
 	case "save":
 		if slug == "" {
@@ -256,6 +265,7 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		if err := c.PutSpaceMD(ctx, slug, r.Values["content"], r.Values["digest"]); err != nil {
 			return nil, err
 		}
+		a.cache.setSpaceMD(slug, r.Values["content"], clock())
 		return &wire.ActionResult{Push: &wire.Push{UI: "space", State: slug}, Toast: "SPACE.md 已保存"}, nil
 	case "archive", "unarchive":
 		tracks, err := c.Tracks(ctx)
@@ -264,16 +274,18 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		}
 		archived := r.Action == "archive"
 		for _, track := range tracks {
-			if isSpace(track) && track.Slug == slug {
+			if isSpace(track) && strings.TrimSpace(track.Slug) == slug {
 				if err := c.Archive(ctx, track, archived); err != nil {
 					return nil, err
 				}
+				a.cache.invalidateCount(slug)
+				a.cache.invalidateSpaceMD(slug)
 				// Archiving leaves the space's page for every space; restoring stays on the space, now active again.
 				sel, toast := "", "空间已归档"
 				if !archived {
 					sel, toast = slug, "空间已恢复"
 				}
-				v, err := pageView(ctx, c, envOf(r), sel)
+				v, err := pageView(ctx, c, &a.cache, envOf(r), sel)
 				if err != nil {
 					return nil, err
 				}
@@ -282,42 +294,81 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		}
 		return notice("空间不存在")
 	case "start":
-		prompt := strings.TrimSpace(r.Values["prompt"])
-		if prompt == "" {
-			return notice("先写一条消息")
-		}
-		if slug == "" {
-			return notice("先选择一个空间")
-		}
-		opts := StartOptions{
-			Launcher: strings.TrimSpace(r.Values["launcher"]),
-			Model:    strings.TrimSpace(r.Values["model"]),
-			Effort:   strings.TrimSpace(r.Values["effort"]),
-		}
-		if _, _, err := c.Start(ctx, slug, prompt, opts); err != nil {
-			return nil, err
-		}
-		// The refreshed page lists the new conversation; its row opens it. No persona://tracks link here: hubs before
-		// the handoff was accepted refuse the whole answer, which would fail a conversation that did start.
-		v, err := pageView(ctx, c, envOf(r), slug)
-		if err != nil {
-			return nil, err
-		}
-		return &wire.ActionResult{View: v, Toast: "对话已开始"}, nil
+		return a.handleStart(ctx, c, r, strings.TrimSpace(r.Values["slug"]))
 	default:
-		// Apps before UI version 4 send no action values: a switcher row there names its space in its id.
+		// Apps before UI version 4 send no action values: switcher and start controls name their space in the id.
 		if sel, ok := strings.CutPrefix(r.Action, pickPrefix); ok {
+			sel = strings.TrimSpace(sel)
 			if sel == newValue {
 				return &wire.ActionResult{Push: &wire.Push{UI: "new"}}, nil
 			}
-			v, err := pageView(ctx, c, envOf(r), sel)
+			v, err := pageView(ctx, c, &a.cache, envOf(r), sel)
 			if err != nil {
 				return nil, err
 			}
 			return &wire.ActionResult{View: v}, nil
 		}
+		if explicit, ok := strings.CutPrefix(r.Action, startPrefix); ok {
+			return a.handleStart(ctx, c, r, strings.TrimSpace(explicit))
+		}
 		return nil, fmt.Errorf("未知操作 %q", r.Action)
 	}
+}
+
+func (a *App) handleStart(ctx context.Context, c *Client, r *ext.UIRequest, explicitSlug string) (*wire.ActionResult, error) {
+	prompt := strings.TrimSpace(r.Values["prompt"])
+	if prompt == "" {
+		return notice("先写一条消息")
+	}
+	stateSlug := strings.TrimSpace(r.State)
+	if stateSlug == allValue {
+		stateSlug = ""
+	}
+	// Guard against cross-space drift: if the button explicitly names one space while the page's current
+	// state names a different space, refuse rather than silently creating a conversation in the wrong space.
+	if explicitSlug != "" && stateSlug != "" && explicitSlug != stateSlug {
+		return notice(clipRunes(fmt.Sprintf("当前空间状态已变化（按钮指向「%s」，页面在「%s」），未发送消息，请刷新确认后再试", explicitSlug, stateSlug), wire.StringMost))
+	}
+	targetSlug := cmp.Or(explicitSlug, stateSlug)
+	if targetSlug == "" {
+		return notice("先选择一个空间")
+	}
+	tracks, err := c.Tracks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var target *Track
+	for i := range tracks {
+		if strings.TrimSpace(tracks[i].Slug) == targetSlug && isSpace(tracks[i]) {
+			t := tracks[i]
+			t.Slug = targetSlug
+			target = &t
+			break
+		}
+	}
+	if target == nil {
+		return notice("目标空间不存在，请刷新后再试")
+	}
+	if target.Archived {
+		return notice("该空间已归档，请先恢复后再开始新对话")
+	}
+	opts := StartOptions{
+		Launcher: strings.TrimSpace(r.Values["launcher"]),
+		Model:    strings.TrimSpace(r.Values["model"]),
+		Effort:   strings.TrimSpace(r.Values["effort"]),
+	}
+	if _, _, err := c.Start(ctx, targetSlug, prompt, opts); err != nil {
+		return nil, err
+	}
+	a.cache.invalidateCount(targetSlug)
+	// The refreshed page lists the new conversation; its row opens it. No persona://tracks link here: hubs before
+	// the handoff was accepted refuse the whole answer, which would fail a conversation that did start.
+	v, err := pageView(ctx, c, &a.cache, envOf(r), targetSlug)
+	if err != nil {
+		return nil, err
+	}
+	toast := clipRunes(fmt.Sprintf("已在「%s」开始对话", clipRunes(spaceTitle(*target), startLabelMost)), wire.StringMost)
+	return &wire.ActionResult{View: v, Toast: toast}, nil
 }
 
 func clipRunes(s string, max int) string {
@@ -336,6 +387,20 @@ func clipRunes(s string, max int) string {
 
 func conversationURL(machine, slug, sid string) string {
 	return "persona://tracks/" + url.PathEscape(machine) + "/" + url.PathEscape(slug) + "/" + url.PathEscape(sid)
+}
+
+// validTrackLinkPart mirrors the Hub's spaceConversationLink and clients' ExtensionConversationLink segment check
+// so the extension never returns an open_url that the Hub rejects with 502.
+func validTrackLinkPart(part string) bool {
+	if part == "" || len(part) > 256 {
+		return false
+	}
+	for _, r := range part {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:-", r)) {
+			return false
+		}
+	}
+	return true
 }
 
 func validSlug(slug string) bool {
