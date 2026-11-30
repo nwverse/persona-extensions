@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -132,6 +132,12 @@
         "type": "boolean",
         "title": "群话题各开对话",
         "description": "默认开启。在旧版路由下，群里不在话题里的助手请求（配置的触发前缀，默认 /agent，或 @自己）开一段新的助手对话，之后在它的话题里发的请求接着这段对话；开启实验性功能 integrations_v2 后，由频道的对话路由模式（thread_mode）决定（例如「按群与话题」会把群内非话题消息归并到同一群对话，在回复开启的话题里追问则单独建话题对话；默认模式全部进频道目标），此开关仅用于关闭群与话题分对话。私聊里的请求仍进这个频道的对话（默认主对话）。关闭后群里的也都进那段对话。",
+        "default": true
+      },
+      "agent_reply_in_thread": {
+        "type": "boolean",
+        "title": "/agent 话题回复",
+        "description": "默认开启。回复不在话题里的助手请求（配置的触发前缀，默认 /agent，或 @自己）时，在该消息下开启话题回复（话题群仍按原生话题回复）。关闭后，不在话题里的请求改在主消息流里引用原消息回复，不新开话题；本身已在话题里的请求仍回进原话题。此项只控制飞书里的回复形式，不影响「群话题各开对话」（agent_group_topics）或频道路由模式决定的助手对话归属。",
         "default": true
       },
       "command_hooks": {

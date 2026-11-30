@@ -770,12 +770,13 @@ class RealBackend:
 
         asyncio.run(until_stopped())
 
-    def send(self, chat, text, root, mentions=()):
-        # The locked LarkAgentX sends every word in one TEXT element. Keep that path unless the caller supplied
-        # explicit mention ids; a plain @name is never enough to mention somebody.
-        if not mentions:
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True):
+        # The locked LarkAgentX sends every word in one TEXT element and always sets isReplyInThread=True for non-topic
+        # chats whenever root_id is provided. Keep that path unless explicit mention ids are supplied or the caller
+        # requests an in-chat quoted reply (root set with reply_in_thread=False).
+        if not mentions and (not root or reply_in_thread):
             return self._client.send_msg(text, chat, root_id=root)
-        parts = mention_parts(text, mentions)
+        parts = mention_parts(text, mentions) if mentions else [("text", text)]
         from larkx.proto import builders, ids
         from larkx.proto import lark_all_pb2 as L
         from larkx.proto import proto_pb2 as P
@@ -788,7 +789,10 @@ class RealBackend:
         req.version = 1
         if root:
             req.rootId = req.parentId = str(root)
-            if not self._client.is_thread_chat(chat):
+            # In Feishu's PutMessageRequest protocol, both thread replies and in-chat quoted replies carry rootId and
+            # parentId; omitting isReplyInThread keeps the reply in the main chat stream quoting the target message,
+            # while topic groups reject isReplyInThread altogether ("replyInThread not support chat").
+            if reply_in_thread and not self._client.is_thread_chat(chat):
                 req.isReplyInThread = True
         notified = set()
         for kind, value in parts:
@@ -805,7 +809,7 @@ class RealBackend:
                     notified.add(user_id)
             else:
                 element.tag = 1
-                element.property = P.TextProperty(content=value).SerializeToString()
+                element.property = P.TextProperty(content=str(value)).SerializeToString()
             req.content.richText.elementIds.append(element_id)
         req.content.richText.innerText = text
         content = self._client._gateway_post(builders.wrap_packet(5, req, generate_long_request_id()))

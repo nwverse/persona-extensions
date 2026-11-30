@@ -77,6 +77,7 @@ class Plugin:
             self.connector.inbox_triage_chats = frozenset(config.get("inbox_triage_chats") or ())
             self.connector.mention = config.get("agent_mention", True) is not False
             self.connector.topics = config.get("agent_group_topics", True) is not False
+            self.connector.reply_in_thread = config.get("agent_reply_in_thread", True) is not False
             self.connector.hooks = Hooks.from_config(config, params.get("secrets"), hub.log)
             self.connector.start()
         return {"protocol": PROTOCOL, "id": self.manifest["id"], "version": self.manifest["version"], "contributes": self.manifest["contributes"]}

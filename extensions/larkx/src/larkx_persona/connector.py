@@ -157,6 +157,10 @@ class Connector:
         # A group request carries its topic as the channel message's thread: the hub keeps one conversation per topic
         # (setting agent_group_topics).
         self.topics = True
+        # A non-topic /agent reply opens a thread under the request by default (setting agent_reply_in_thread). When
+        # False, replies to non-topic requests stay in the main chat stream as quoted replies, while requests already
+        # inside a topic still reply in that topic.
+        self.reply_in_thread = True
         # The user's own /commands that go to their own address instead of the assistant (hooks.Hooks), or None.
         self.hooks = None
         self.store = store
@@ -565,10 +569,16 @@ class Connector:
         if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
-        return self._channel_out("channel:" + ref, request["chat"], text, request.get("root") or request["id"],
-                                 lambda: self._context_mentions(request, text))
+        existing_root = (request.get("root") or "").strip()
+        if existing_root == "0":
+            existing_root = ""
+        reply_in_thread = bool(existing_root) or self.reply_in_thread
+        return self._channel_out(
+            "channel:" + ref, request["chat"], text, existing_root or request["id"],
+            lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread,
+        )
 
-    def _channel_out(self, key, chat, text, root, mentions=None):
+    def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True):
         """Sends one channel message once, keyed on its ref: again, it answers what the first send ended with."""
         claimed, result = self.store.claim_send(key)
         if not claimed:
@@ -576,7 +586,11 @@ class Connector:
                 return {"message_id": result}
             raise RpcError(_UNKNOWN_SEND)
         try:
-            msg_id = self.backend.send(chat, text, root, mentions=mentions() if mentions else [])
+            resolved_mentions = mentions() if mentions else []
+            if reply_in_thread:
+                msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions)
+            else:
+                msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions, reply_in_thread=False)
         except Exception:
             msg_id = None
         if not msg_id:
