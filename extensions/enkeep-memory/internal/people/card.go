@@ -338,10 +338,291 @@ func expandAliasGroup(in Input, merges []entry.PersonMerge, person string) (pers
 // Standalone is the consolidation's flag of an action looked at and left alone (a one-off, or dropped).
 const Standalone = "standalone"
 
+type indexedEntry struct {
+	id string
+	e  *entry.Entry
+}
+
+// CardIndex pre-indexes entries, merged person groups, and contact alias tokens in a single O(N) pass
+// so repeated BuildCard calls (ExportPersonPortraits, List, UI tabs, review-bundle) avoid O(N*M) full scans.
+type CardIndex struct {
+	in            Input
+	merges        []entry.PersonMerge
+	groupByWho    map[string]int
+	byPerson      map[string][]indexedEntry
+	byNormRef     map[string][]indexedEntry
+	contactsByTok map[string][]string
+	hasAnyAlias   bool
+}
+
+// NewCardIndex builds a reusable O(N) lookup index for assembling multiple person cards from in.
+func NewCardIndex(in Input) *CardIndex {
+	merges := allMerges(in)
+	groupByWho := make(map[string]int, len(merges)*2)
+	for i, m := range merges {
+		for _, p := range m.Persons {
+			if _, exists := groupByWho[p]; !exists {
+				groupByWho[p] = i
+			}
+		}
+	}
+
+	hasAnyAlias := false
+	for _, ct := range in.Contacts {
+		if ct != nil && len(ct.Aliases) > 0 {
+			hasAnyAlias = true
+			break
+		}
+	}
+
+	var contactsByTok map[string][]string
+	if hasAnyAlias {
+		contactsByTok = make(map[string][]string, len(in.Contacts))
+		for who, other := range in.Contacts {
+			if other == nil || strings.EqualFold(strings.TrimSpace(other.Manual), Removed) {
+				continue
+			}
+			qn := norm.Q(CanonicalName(other.Name))
+			qid := norm.Q(speaker.PersonID(who))
+			if qn != "" {
+				contactsByTok[qn] = append(contactsByTok[qn], who)
+			}
+			if qid != "" && qid != qn {
+				contactsByTok[qid] = append(contactsByTok[qid], who)
+			}
+		}
+		for tok := range contactsByTok {
+			sort.Strings(contactsByTok[tok])
+		}
+	}
+
+	byPerson := make(map[string][]indexedEntry, len(in.Contacts))
+	var byNormRef map[string][]indexedEntry
+	if hasAnyAlias {
+		byNormRef = make(map[string][]indexedEntry, len(in.Contacts))
+	}
+
+	var refsBuf [3]string
+	var toksBuf [3]string
+	for id, e := range in.Entries {
+		if e == nil {
+			continue
+		}
+		nRefs := 0
+		if e.Facet == entry.People && e.Person != "" {
+			refsBuf[nRefs] = e.Person
+			nRefs++
+		}
+		if cm := e.Commitment; cm != nil {
+			if cm.From == entry.WhoSelf && cm.To != "" && (nRefs == 0 || refsBuf[0] != cm.To) {
+				refsBuf[nRefs] = cm.To
+				nRefs++
+			}
+			if cm.To == entry.WhoSelf && cm.From != "" {
+				dup := false
+				for i := 0; i < nRefs; i++ {
+					if refsBuf[i] == cm.From {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					refsBuf[nRefs] = cm.From
+					nRefs++
+				}
+			}
+		}
+		if nRefs == 0 {
+			continue
+		}
+		ie := indexedEntry{id: id, e: e}
+		nToks := 0
+		for i := 0; i < nRefs; i++ {
+			ref := refsBuf[i]
+			byPerson[ref] = append(byPerson[ref], ie)
+			if hasAnyAlias {
+				q := norm.Q(CanonicalName(ref))
+				if q == "" {
+					continue
+				}
+				dup := false
+				for j := 0; j < nToks; j++ {
+					if toksBuf[j] == q {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					toksBuf[nToks] = q
+					nToks++
+					byNormRef[q] = append(byNormRef[q], ie)
+				}
+			}
+		}
+	}
+
+	return &CardIndex{
+		in:            in,
+		merges:        merges,
+		groupByWho:    groupByWho,
+		byPerson:      byPerson,
+		byNormRef:     byNormRef,
+		contactsByTok: contactsByTok,
+		hasAnyAlias:   hasAnyAlias,
+	}
+}
+
+// Group returns the merged person entries and merge ID covering person in O(1).
+func (idx *CardIndex) Group(person string) ([]string, string) {
+	if idx == nil {
+		return []string{person}, ""
+	}
+	if i, ok := idx.groupByWho[person]; ok {
+		m := idx.merges[i]
+		return slices.Clone(m.Persons), m.ID
+	}
+	return []string{person}, ""
+}
+
+// Key returns the canonical card key (first person entry of its merge) in O(1).
+func (idx *CardIndex) Key(person string) string {
+	if idx == nil {
+		return person
+	}
+	if i, ok := idx.groupByWho[person]; ok && len(idx.merges[i].Persons) > 0 {
+		return idx.merges[i].Persons[0]
+	}
+	return person
+}
+
+// ExpandGroup gathers all person refs and bound alias tokens belonging to person's canonical card without scanning all contacts.
+func (idx *CardIndex) ExpandGroup(person string) (persons []string, aliases []string, aliasTokens map[string]bool, mergeID string) {
+	if idx == nil {
+		return []string{person}, nil, nil, ""
+	}
+	resolved := person
+	if _, direct := idx.in.Contacts[resolved]; !direct {
+		if key, ok := ResolveMention(idx.in.Contacts, idx.merges, person); ok {
+			resolved = key
+		}
+	}
+	persons, mergeID = idx.Group(resolved)
+	if !idx.hasAnyAlias {
+		return persons, nil, nil, mergeID
+	}
+	aliasTokens = map[string]bool{}
+	var queue []string
+	addAlias := func(raw string) {
+		clean := CanonicalName(raw)
+		q := norm.Q(clean)
+		if q == "" {
+			return
+		}
+		if !slices.ContainsFunc(aliases, func(x string) bool { return norm.Q(x) == q }) {
+			aliases = append(aliases, clean)
+		}
+		if !aliasTokens[q] {
+			aliasTokens[q] = true
+			queue = append(queue, q)
+		}
+	}
+	for _, p := range persons {
+		if x := idx.in.Contacts[p]; x != nil {
+			for _, al := range x.Aliases {
+				addAlias(al)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		tok := queue[0]
+		queue = queue[1:]
+		for _, who := range idx.contactsByTok[tok] {
+			if slices.Contains(persons, who) {
+				continue
+			}
+			other := idx.in.Contacts[who]
+			if other == nil || strings.EqualFold(strings.TrimSpace(other.Manual), Removed) {
+				continue
+			}
+			persons = append(persons, who)
+			for _, al := range other.Aliases {
+				addAlias(al)
+			}
+		}
+	}
+	return persons, aliases, aliasTokens, mergeID
+}
+
+// DisplayName resolves the canonical display name of person's card in O(1) without scanning entries.
+func (idx *CardIndex) DisplayName(person string) string {
+	if idx == nil {
+		return ""
+	}
+	persons, _, _, mergeID := idx.ExpandGroup(person)
+	if mergeID != "" {
+		if i, ok := idx.groupByWho[persons[0]]; ok && idx.merges[i].ID == mergeID && idx.merges[i].Name != "" {
+			return CanonicalName(idx.merges[i].Name)
+		}
+	}
+	for _, p := range persons {
+		if x := idx.in.Contacts[p]; x != nil {
+			if clean := CanonicalName(x.Name); clean != "" {
+				return clean
+			}
+		}
+	}
+	if idx.in.Names != nil {
+		return CanonicalName(idx.in.Names(persons[0]))
+	}
+	return ""
+}
+
+// BuildCard assembles the card of person using the pre-built O(N) entry index.
+func (idx *CardIndex) BuildCard(person string) *Card {
+	if idx == nil {
+		return nil
+	}
+	persons, aliases, aliasTokens, merge := idx.ExpandGroup(person)
+	var matched []indexedEntry
+	seen := map[string]bool{}
+	for _, p := range persons {
+		for _, ie := range idx.byPerson[p] {
+			if !seen[ie.id] {
+				seen[ie.id] = true
+				matched = append(matched, ie)
+			}
+		}
+	}
+	if len(aliasTokens) > 0 {
+		for tok := range aliasTokens {
+			for _, ie := range idx.byNormRef[tok] {
+				if !seen[ie.id] {
+					seen[ie.id] = true
+					matched = append(matched, ie)
+				}
+			}
+		}
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].id < matched[j].id })
+	return buildCardWithMatched(idx.in, idx.merges, persons, aliases, merge, matched)
+}
+
 // BuildCard assembles the card of a person (and of everyone merged or alias-bound with them).
 func BuildCard(in Input, person string) *Card {
 	merges := allMerges(in)
 	persons, aliases, aliasTokens, merge := expandAliasGroup(in, merges, person)
+	var matched []indexedEntry
+	for id, e := range in.Entries {
+		if e == nil || !OfWithAliases(e, persons, aliasTokens) {
+			continue
+		}
+		matched = append(matched, indexedEntry{id: id, e: e})
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].id < matched[j].id })
+	return buildCardWithMatched(in, merges, persons, aliases, merge, matched)
+}
+
+func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases []string, merge string, matched []indexedEntry) *Card {
 	c := &Card{Person: persons[0], Persons: persons, Merge: merge, Aliases: aliases, Parts: map[string][]Line{}}
 	for _, m := range merges {
 		if m.ID == merge && m.Name != "" {
@@ -409,16 +690,8 @@ func BuildCard(in Input, person string) *Card {
 	if c.Name == "" && in.Names != nil {
 		c.Name = CanonicalName(in.Names(c.Person))
 	}
-	ids := make([]string, 0, len(in.Entries))
-	for id := range in.Entries {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		e := in.Entries[id]
-		if !OfWithAliases(e, persons, aliasTokens) {
-			continue
-		}
+	for _, ie := range matched {
+		e := ie.e
 		if e.Facet == entry.People && e.Grain == entry.Action && e.Commitment == nil {
 			c.Actions++
 		}
@@ -677,16 +950,16 @@ type Summary struct {
 
 // List is the cards in the order of the intersection list (merged groups once, at their best rank).
 func List(in Input) []Summary {
-	merges := allMerges(in)
+	idx := NewCardIndex(in)
 	var out []Summary
 	seen := map[string]bool{}
 	for _, ct := range Ranked(in.Contacts) {
-		key := Key(merges, ct.Person)
+		key := idx.Key(ct.Person)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		c := BuildCard(in, ct.Person)
+		c := idx.BuildCard(ct.Person)
 		s := Summary{
 			Person:          c.Person,
 			Persons:         c.Persons,
@@ -1215,20 +1488,31 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 // ExportPersonPortraits builds dual-channel entry.PersonPortraitExport views for the Focus Roster
 // (deduplicated by merged card key) for downstream consumption by internal/memsrc.
 func ExportPersonPortraits(in Input, focusLimit int, lang string) []entry.PersonPortraitExport {
-	merges := allMerges(in)
 	roster := FocusRoster(in.Contacts, focusLimit, in.Today)
+	if len(roster) == 0 {
+		return nil
+	}
+	return ExportPersonPortraitsWithIndex(NewCardIndex(in), focusLimit, lang)
+}
+
+// ExportPersonPortraitsWithIndex builds dual-channel Focus Roster exports reusing a pre-built CardIndex.
+func ExportPersonPortraitsWithIndex(idx *CardIndex, focusLimit int, lang string) []entry.PersonPortraitExport {
+	if idx == nil {
+		return nil
+	}
+	roster := FocusRoster(idx.in.Contacts, focusLimit, idx.in.Today)
 	if len(roster) == 0 {
 		return nil
 	}
 	var out []entry.PersonPortraitExport
 	seen := map[string]bool{}
 	for _, ct := range roster {
-		key := Key(merges, ct.Person)
+		key := idx.Key(ct.Person)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		card := BuildCard(in, ct.Person)
+		card := idx.BuildCard(ct.Person)
 		if card == nil {
 			continue
 		}

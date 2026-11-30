@@ -799,6 +799,7 @@ func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Se
 	}
 
 	in := a.peopleCardInput(st, today)
+	idx := people.NewCardIndex(in)
 	focusList := people.FocusRoster(st.Contacts, focusLimit, today)
 	allRanked := people.Ranked(st.Contacts)
 
@@ -816,7 +817,7 @@ func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Se
 		if ct == nil {
 			continue
 		}
-		card := people.BuildCard(in, ct.Person)
+		card := idx.BuildCard(ct.Person)
 		if card == nil || focusKeys[card.Person] {
 			continue
 		}
@@ -921,6 +922,8 @@ func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Se
 	})
 
 	// Group 2 · Other intersection contacts (Standard), folded to top 30 + search + one-tap Promote to Focus.
+	// Resolve group keys and display names in O(1) via CardIndex and only assemble full Card views for the
+	// rendered top maxStandardRows contacts, avoiding O(N*M) full-entry scans across hundreds of standard contacts.
 	const maxStandardRows = 30
 	seenStd := map[string]bool{}
 	var stdRows []wire.Component
@@ -929,23 +932,32 @@ func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Se
 		if ct == nil || focusKeys[ct.Person] || seenStd[ct.Person] {
 			continue
 		}
-		card := people.BuildCard(in, ct.Person)
-		if card == nil || focusKeys[card.Person] || seenStd[card.Person] {
+		persons, _, _, _ := idx.ExpandGroup(ct.Person)
+		if len(persons) == 0 {
 			continue
 		}
-		seenStd[card.Person] = true
-		for _, p := range card.Persons {
+		key := persons[0]
+		if focusKeys[key] || seenStd[key] {
+			continue
+		}
+		seenStd[key] = true
+		for _, p := range persons {
 			seenStd[p] = true
 		}
 		stdTotal++
+		dispName := idx.DisplayName(ct.Person)
 		if len(mergeChoices) < 40 && mergeOf(st, ct.Person) == nil {
-			mergeChoices = append(mergeChoices, wire.Choice{Value: ct.Person, Title: card.Name})
+			mergeChoices = append(mergeChoices, wire.Choice{Value: ct.Person, Title: dispName})
 		}
-		if !contactMatchesQuery(st, ct, card.Persons, s.Query) {
+		if !contactMatchesQuery(st, ct, persons, s.Query) {
 			continue
 		}
 		stdMatched++
 		if stdMatched > maxStandardRows {
+			continue
+		}
+		card := idx.BuildCard(ct.Person)
+		if card == nil {
 			continue
 		}
 		var ties []string

@@ -68,6 +68,7 @@ func (a *app) openOverview(dir string) {
 // onPublish reloads the v0.5 ledger sidecar, runs L3 overview & light portrait refresh,
 // and asynchronously warms the memory.entries sorted pool.
 func (a *app) onPublish(st *store.State) {
+	a.invalidateMemoryCaches()
 	a.reloadLedger()
 	a.overviewRefresh(st)
 	a.portraitRefreshLight(st)

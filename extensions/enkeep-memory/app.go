@@ -56,6 +56,8 @@ type app struct {
 	led                    *ledger.Holder      // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
 	portraitMu             sync.RWMutex        // protects portraitSnap
 	portraitSnap           *portrait.Portrait  // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	memCacheMu             sync.RWMutex        // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
+	memCache               memorySourceCache   // immutable snapshot-keyed cache (memory_source.go)
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
 	readOnly               bool                // the page subcommand draws views without changing state
 	pendingShown           map[string]struct{} // proposal ids displayed while the store lock was busy
@@ -953,6 +955,7 @@ func (a *app) reloadLedger() {
 	if err := a.led.Reload(); err != nil {
 		log.Printf("enkeep-memory: ledger reload: %v", err)
 	}
+	a.invalidateMemoryCaches()
 }
 
 func (a *app) ledgerResidentItems() []entry.ResidentLedgerItem {
@@ -994,6 +997,7 @@ func (a *app) setPortrait(pt *portrait.Portrait) {
 	a.portraitMu.Lock()
 	a.portraitSnap = pt
 	a.portraitMu.Unlock()
+	a.invalidateMemoryCaches()
 }
 
 // portraitSnapshot returns the cached portrait.json snapshot or builds a deterministic in-memory view without blocking.

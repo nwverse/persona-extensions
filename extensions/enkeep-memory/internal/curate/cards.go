@@ -1062,14 +1062,15 @@ func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Ru
 	var k *known
 	seen := map[string]bool{}
 	in := c.cardInput(today)
+	idx := people.NewCardIndex(in)
 	inferred := entry.On(s.Switches, entry.K15Inferred)
 	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
-		key := people.Key(s.PersonMerges, ct.Person)
+		key := idx.Key(ct.Person)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		card := people.BuildCard(in, key)
+		card := idx.BuildCard(key)
 		if card.LocalOnly {
 			continue // plugin-local contacts have no KB person page to write back to
 		}

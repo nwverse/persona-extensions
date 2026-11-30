@@ -288,7 +288,20 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	if err != nil {
 		return nil, fmt.Errorf("load portrait: %w", err)
 	}
-	ppExports := exportPersonPortraitsFromState(st, today, people.DefaultFocusLimit, lang, true)
+	peopleIn := people.Input{
+		Entries:     st.Entries,
+		Contacts:    st.Contacts,
+		Merges:      st.PersonMerges,
+		GraphMerges: graph.PersonMergesFromGraph(st),
+		Switches:    st.Switches,
+		Rhythm:      st.Rhythm,
+		Today:       today,
+	}
+	cardIdx := people.NewCardIndex(peopleIn)
+	var ppExports []entry.PersonPortraitExport
+	if len(st.Contacts) > 0 && entry.On(st.Switches, entry.K14People) {
+		ppExports = exportPersonPortraitsWithIndex(cardIdx, people.DefaultFocusLimit, lang, true)
+	}
 
 	v05Extras := overview.Exits(ov)
 	{
@@ -332,7 +345,7 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	// 3. profile-v04.md
 	profileMD := renderProfileV04(st, ov, prof, sum)
 	// 4. entities-v04.md
-	entitiesMD := renderEntitiesV04(st, today, sum)
+	entitiesMD := renderEntitiesV04(st, cardIdx, today, sum)
 	// 5. sensitive-v04.md
 	sensitiveMD := renderSensitiveV04(st, sum)
 	// 6. coldstart-v04.md
@@ -796,7 +809,7 @@ func renderProfileV04(st *store.State, ov *overview.State, prof *profile.Summary
 	return b.String()
 }
 
-func renderEntitiesV04(st *store.State, today string, sum *ReviewBundleSummary) string {
+func renderEntitiesV04(st *store.State, cardIdx *people.CardIndex, today string, sum *ReviewBundleSummary) string {
 	var b strings.Builder
 	b.WriteString("# 合并后的人/事档案与图谱报告（entities-v04）\n\n")
 
@@ -872,14 +885,16 @@ func renderEntitiesV04(st *store.State, today string, sum *ReviewBundleSummary) 
 
 	b.WriteString("## 核心联系人档案抽检（前 20 位）\n\n")
 	ranked := people.Ranked(st.Contacts)
-	in := people.Input{
-		Entries:     st.Entries,
-		Contacts:    st.Contacts,
-		Merges:      st.PersonMerges,
-		GraphMerges: graph.PersonMergesFromGraph(st),
-		Switches:    st.Switches,
-		Rhythm:      st.Rhythm,
-		Today:       today,
+	if cardIdx == nil {
+		cardIdx = people.NewCardIndex(people.Input{
+			Entries:     st.Entries,
+			Contacts:    st.Contacts,
+			Merges:      st.PersonMerges,
+			GraphMerges: graph.PersonMergesFromGraph(st),
+			Switches:    st.Switches,
+			Rhythm:      st.Rhythm,
+			Today:       today,
+		})
 	}
 	seenKey := map[string]bool{}
 	shown := 0
@@ -887,10 +902,15 @@ func renderEntitiesV04(st *store.State, today string, sum *ReviewBundleSummary) 
 		if ct == nil || entry.IsGenericPersonName(ct.Name) {
 			continue
 		}
-		card := people.BuildCard(in, ct.Person)
+		key := cardIdx.Key(ct.Person)
+		if seenKey[key] {
+			continue
+		}
+		card := cardIdx.BuildCard(ct.Person)
 		if card == nil || seenKey[card.Person] {
 			continue
 		}
+		seenKey[key] = true
 		seenKey[card.Person] = true
 		shown++
 		fmt.Fprintf(&b, "### %d. %s (`%s`, score=%d)\n", shown, card.Name, card.Person, ct.Score)
@@ -971,26 +991,22 @@ func renderSensitiveV04(st *store.State, sum *ReviewBundleSummary) string {
 }
 
 func renderColdstartV04(st *store.State, residentBytes int, lang, today string, sum *ReviewBundleSummary) (string, error) {
-	refTime := time.Now()
-	if t, err := time.Parse("2006-01-02", today); err == nil {
-		refTime = t
-	}
-	// Deep-clone state and strip all S6 assistant notes (handwritten / assistant_note), passing ov=nil and prof=nil
-	// to genuinely simulate a blank new user with 0 S6 notes + 0 L1 patterns relying purely on T0/T1 L0 behavior data.
-	clone, err := st.Clone(refTime)
-	if err != nil {
-		return "", err
-	}
+	// Shallow-copy state with a filtered Entries map excluding all S6 assistant notes, passing ov=nil and prof=nil
+	// to genuinely simulate a blank new user with 0 S6 notes + 0 L1 patterns without a 100+ MB JSON deep clone.
+	cloneVal := *st
+	cloneVal.Entries = make(map[string]*entry.Entry, len(st.Entries))
 	strippedS6 := 0
-	for id, e := range clone.Entries {
+	for id, e := range st.Entries {
 		if e == nil {
 			continue
 		}
 		if entry.IsAssistantNote(e.Origin) {
-			delete(clone.Entries, id)
 			strippedS6++
+			continue
 		}
+		cloneVal.Entries[id] = e
 	}
+	clone := &cloneVal
 
 	standing, err := collectStandingEntries(clone, nil, nil, residentBytes)
 	if err != nil {
