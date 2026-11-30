@@ -134,8 +134,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.5.0" {
-		t.Errorf("manifest version = %q, want 0.5.0", m.Version)
+	if m.Version != "0.5.1" {
+		t.Errorf("manifest version = %q, want 0.5.1", m.Version)
 	}
 	for _, k := range []string{"daily_budget_usd", "weekly_budget_usd", "graph_sources"} {
 		if _, ok := m.Configuration.Properties[k]; ok {
