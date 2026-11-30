@@ -219,7 +219,7 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	}
 	calls := 0
 	seen := map[string]bool{}
-	for _, ct := range people.FocusRoster(s.Contacts, people.DefaultFocusLimit, today) {
+	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
@@ -798,6 +798,45 @@ func (c *Curator) BindPersonAlias(person, alias string) error {
 	return nil
 }
 
+// RemovePersonAlias removes an alias from a contact. Call it with the store's lock held.
+func (c *Curator) RemovePersonAlias(person, alias string) error {
+	if speaker.PersonID(person) == "" {
+		return fmt.Errorf("not a person: %s", person)
+	}
+	if c.St.S.Contacts[person] == nil {
+		return fmt.Errorf("unknown contact: %s", person)
+	}
+	if !people.RemoveAlias(c.St.S.Contacts, person, alias) {
+		return nil
+	}
+	data, _ := json.Marshal(map[string]string{"person": person, "alias": people.CanonicalName(alias)})
+	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_alias_remove", Data: data})
+	return nil
+}
+
+// SyncPeopleProfiles refreshes Focus Roster tiers, generates person_card proposals for Focus contacts
+// (excluding LocalOnly), applies Tier 1 auto-writeback when enabled and not tripped, persists state, and publishes.
+// Call without holding the store lock.
+func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (proposed, applied int, err error) {
+	c.CheckProfileCapability(ctx)
+	c.St.Lock()
+	defer c.St.Unlock()
+	if strings.TrimSpace(today) == "" {
+		today = c.today()
+	}
+	if strings.TrimSpace(runID) == "" {
+		runID = fmt.Sprintf("people-sync-%s-%d", today, c.now().Unix())
+	}
+	people.RefreshFocusTiers(c.St.S.Contacts, c.Cfg.FocusLimit(), today)
+	run := &store.Run{ID: runID, Kind: "people_sync", Period: today, Started: c.stamp(), Counts: map[string]int{}}
+	c.proposePeople(ctx, today, run)
+	proposed = run.Counts["proposal_person_card"]
+	applied = c.autoApply(ctx, runID, true)
+	err = c.St.Save()
+	c.Publish()
+	return proposed, applied, err
+}
+
 // CreateLocalPerson creates a plugin-local Focus contact (LocalOnly=true) for someone not yet in the KB.
 // Call it with the store's lock held.
 func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, error) {
@@ -1024,7 +1063,7 @@ func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Ru
 	seen := map[string]bool{}
 	in := c.cardInput(today)
 	inferred := entry.On(s.Switches, entry.K15Inferred)
-	for _, ct := range people.FocusRoster(s.Contacts, people.DefaultFocusLimit, today) {
+	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue

@@ -139,6 +139,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-v05" {
+		if err := migrateV05Cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory migrate-v05:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	ext.Main(program(newApp()))
 }
 

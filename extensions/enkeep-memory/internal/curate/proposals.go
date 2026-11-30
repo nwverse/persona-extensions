@@ -1637,6 +1637,18 @@ func (c *Curator) proposeLedgerAction(rp ledger.RuleProposal, e *entry.Entry) st
 	return p.ID
 }
 
+// ProposeLedgerActions turns a batch of deterministic ledger.RuleProposals into deduplicated Tier 2 proposals.
+// Call with the store lock held.
+func (c *Curator) ProposeLedgerActions(props []ledger.RuleProposal) int {
+	n := 0
+	for _, rp := range props {
+		if c.proposeLedgerAction(rp, nil) != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // proposePortraitFact enqueues a Tier 2 portrait_fact confirmation proposal (e.g. hypothesis seed or single self-statement).
 func (c *Curator) proposePortraitFact(e *entry.Entry, ruleID, title, detail string) string {
 	if c == nil || c.St == nil || c.St.S == nil || e == nil {

@@ -19,9 +19,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -175,6 +177,19 @@ type ReviewBundleSummary struct {
 	ColdstartProfileLines      int            `json:"coldstart_profile_lines"`
 	ColdstartPrincipleLines    int            `json:"coldstart_principle_lines"`
 	ColdstartContractLines     int            `json:"coldstart_contract_lines"`
+	LedgerRulesTotal           int            `json:"ledger_rules_total,omitempty"`
+	LedgerRulesHard            int            `json:"ledger_rules_hard,omitempty"`
+	LedgerRulesActive          int            `json:"ledger_rules_active,omitempty"`
+	LedgerGuardrailsActive     int            `json:"ledger_guardrails_active,omitempty"`
+	PortraitConfirmed          int            `json:"portrait_confirmed,omitempty"`
+	PortraitGuardrails         int            `json:"portrait_guardrails,omitempty"`
+	PortraitProposed           int            `json:"portrait_proposed,omitempty"`
+	PortraitSensitive          int            `json:"portrait_sensitive,omitempty"`
+	FocusPeopleCount           int            `json:"focus_people_count,omitempty"`
+	PersonPortraitsExported    int            `json:"person_portraits_exported,omitempty"`
+	ExitTraceTotal             int            `json:"exit_trace_total,omitempty"`
+	ExitTraceStanding          int            `json:"exit_trace_standing,omitempty"`
+	ExitTraceExcludedTop       int            `json:"exit_trace_excluded_top,omitempty"`
 	Files                      []string       `json:"files"`
 }
 
@@ -205,6 +220,11 @@ func reviewBundleCmd(args []string) error {
 	fmt.Printf("  graph: merges=%d active_nodes=%d/%d tasks_archived=%d about_archived=%d collab_mirrors=%d\n",
 		sum.GraphMerges, sum.GraphNodesActive, sum.GraphNodesTotal, sum.GraphTasksArchived, sum.GraphAboutArchived, sum.GraphCollabMirrors)
 	fmt.Printf("  coldstart: %d lines, %dB\n", sum.ColdstartLines, sum.ColdstartBytes)
+	fmt.Printf("  v0.5: ledger=%d(hard=%d active=%d guardrails=%d) portrait=%d/%d/%d focus_people=%d(exported=%d) exit_trace=%d(standing=%d top_excl=%d)\n",
+		sum.LedgerRulesTotal, sum.LedgerRulesHard, sum.LedgerRulesActive, sum.LedgerGuardrailsActive,
+		sum.PortraitConfirmed, sum.PortraitProposed, sum.PortraitSensitive,
+		sum.FocusPeopleCount, sum.PersonPortraitsExported,
+		sum.ExitTraceTotal, sum.ExitTraceStanding, sum.ExitTraceExcludedTop)
 	return nil
 }
 
@@ -259,6 +279,37 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		prof = profile.BuildWith(st, overview.OverviewBackedProvider{Snapshot: func() *overview.State { return ov }}, refTime, lang)
 	}
 
+	// Load v0.5 sidecars smoothly (missing files never error and preserve exact v0.4 standing output).
+	ledState, err := ledger.LoadState(dir)
+	if err != nil {
+		return nil, fmt.Errorf("load ledger: %w", err)
+	}
+	ptExisting, err := portrait.LoadExisting(dir)
+	if err != nil {
+		return nil, fmt.Errorf("load portrait: %w", err)
+	}
+	ppExports := exportPersonPortraitsFromState(st, today, people.DefaultFocusLimit, lang, true)
+
+	v05Extras := overview.Exits(ov)
+	{
+		var carrier memsrc.Extra
+		if items := ledState.ExportResident(); len(items) > 0 {
+			carrier.LedgerItems = items
+		}
+		if ptExisting != nil {
+			pv := ptExisting.ExportView()
+			if pv.BioOverview != "" || len(pv.Claims) > 0 {
+				carrier.Portrait = &pv
+			}
+		}
+		if len(ppExports) > 0 {
+			carrier.PersonPortraits = ppExports
+		}
+		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+			v05Extras = append(v05Extras, carrier)
+		}
+	}
+
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -272,7 +323,7 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	}
 
 	// 1. resident-v04.md
-	residentMD, err := renderResidentV04(st, ov, prof, residentBytes, sum)
+	residentMD, err := renderResidentV04(st, ov, prof, v05Extras, residentBytes, sum)
 	if err != nil {
 		return nil, fmt.Errorf("render resident-v04.md: %w", err)
 	}
@@ -289,6 +340,8 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	if err != nil {
 		return nil, fmt.Errorf("render coldstart-v04.md: %w", err)
 	}
+	// 7. v05-acceptance.md (Ledger + Portrait + Focus People + ExitTrace Top-20)
+	v05MD := renderV05Acceptance(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, sum)
 
 	artifacts := []struct {
 		name string
@@ -300,6 +353,7 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		{"entities-v04.md", entitiesMD},
 		{"sensitive-v04.md", sensitiveMD},
 		{"coldstart-v04.md", coldstartMD},
+		{"v05-acceptance.md", v05MD},
 	}
 	for _, a := range artifacts {
 		p := filepath.Join(outDir, a.name)
@@ -316,7 +370,10 @@ func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 }
 
 func collectStandingEntries(st *store.State, ov *overview.State, prof *profile.Summary, residentBytes int) ([]memsrc.Entry, error) {
-	extras := overview.Exits(ov)
+	return collectStandingEntriesWithExtras(st, prof, overview.Exits(ov), residentBytes)
+}
+
+func collectStandingEntriesWithExtras(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int) ([]memsrc.Entry, error) {
 	res, _, err := memsrc.PageWith(st, prof, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         memsrc.MaxLimit,
@@ -335,6 +392,12 @@ func collectStandingEntries(st *store.State, ov *overview.State, prof *profile.S
 }
 
 func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
+	if strings.HasPrefix(e.ID, "portrait:") || strings.HasPrefix(e.ID, "lg-") || strings.HasPrefix(e.ID, "lp-") {
+		return memsrc.BucketProfile
+	}
+	if strings.HasPrefix(e.ID, "lr-") {
+		return memsrc.BucketContract
+	}
 	if e.Rank >= 994 {
 		return memsrc.BucketHot
 	}
@@ -367,8 +430,8 @@ func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
 	}
 }
 
-func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summary, residentBytes int, sum *ReviewBundleSummary) (string, error) {
-	standing, err := collectStandingEntries(st, ov, prof, residentBytes)
+func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, sum *ReviewBundleSummary) (string, error) {
+	standing, err := collectStandingEntriesWithExtras(st, prof, extras, residentBytes)
 	if err != nil {
 		return "", err
 	}
@@ -963,4 +1026,151 @@ func renderColdstartV04(st *store.State, residentBytes int, lang, today string, 
 		fmt.Fprintf(&b, "%d. `[%s]` (section=%s, facet=%s, rank=%d) %s\n", i+1, e.ID, sec, e.Facet, e.Rank, e.Text)
 	}
 	return b.String(), nil
+}
+
+func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, sum *ReviewBundleSummary) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# v0.5 全链路验收报告（v05-acceptance · %s）\n\n", residentRoomLabel(residentBytes))
+
+	if ls == nil {
+		ls = ledger.NewState()
+	}
+	allRules := ls.Sorted(func(r *ledger.LedgerRule) bool { return r.MergedInto == "" && r.Status != ledger.StatusRetired })
+	for _, r := range allRules {
+		sum.LedgerRulesTotal++
+		switch r.Status {
+		case ledger.StatusHard:
+			sum.LedgerRulesHard++
+		case ledger.StatusActive:
+			sum.LedgerRulesActive++
+		}
+		if r.Kind == ledger.KindGuardrail && r.Status.StandingEligible() {
+			sum.LedgerGuardrailsActive++
+		}
+	}
+
+	pt := ptExisting
+	if pt == nil {
+		refTime := time.Now()
+		if t, err := time.Parse("2006-01-02", today); err == nil {
+			refTime = t
+		}
+		pt = portrait.Build(st, portrait.BuildOptions{
+			Now:         refTime,
+			Lang:        lang,
+			DataThrough: today,
+			LedgerItems: ls.ExportResident(),
+		})
+	}
+	if pt != nil {
+		sum.PortraitConfirmed = pt.ConfirmedCount
+		sum.PortraitGuardrails = pt.GuardrailCount
+		sum.PortraitProposed = pt.ProposedCount
+		sum.PortraitSensitive = pt.SensitiveCount
+	}
+
+	focus := people.FocusRoster(st.Contacts, people.DefaultFocusLimit, today)
+	sum.FocusPeopleCount = len(focus)
+	sum.PersonPortraitsExported = len(ppExports)
+
+	traceExtras := overview.Exits(ov)
+	{
+		var carrier memsrc.Extra
+		if items := ls.ExportAll(); len(items) > 0 {
+			carrier.LedgerItems = items
+		}
+		if pt != nil {
+			pv := pt.ExportView()
+			if pv.BioOverview != "" || len(pv.Claims) > 0 {
+				carrier.Portrait = &pv
+			}
+		}
+		if len(ppExports) > 0 {
+			carrier.PersonPortraits = ppExports
+		}
+		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+			traceExtras = append(traceExtras, carrier)
+		}
+	}
+	cands, traces := memsrc.CompileResident(st, traceExtras, residentBytes)
+	topExcl := memsrc.TopExcludedTraces(traces, 20)
+	sum.ExitTraceTotal = len(traces)
+	sum.ExitTraceStanding = len(cands)
+	sum.ExitTraceExcludedTop = len(topExcl)
+
+	fmt.Fprintf(&b, "- 规则与边界账本：活跃/候选共 %d 条（硬规则 %d · 生效 %d · 防误读边界生效 %d）\n",
+		sum.LedgerRulesTotal, sum.LedgerRulesHard, sum.LedgerRulesActive, sum.LedgerGuardrailsActive)
+	fmt.Fprintf(&b, "- 我的画像（10 维）：已确认 %d（防误读边界 %d）· 待确认 %d · 私人维度 %d（模式：%s）\n",
+		sum.PortraitConfirmed, sum.PortraitGuardrails, sum.PortraitProposed, sum.PortraitSensitive, pt.Mode)
+	fmt.Fprintf(&b, "- 重点人物（Focus Roster）：%d 人 · 双通道导出 %d 人\n",
+		sum.FocusPeopleCount, sum.PersonPortraitsExported)
+	fmt.Fprintf(&b, "- ExitTrace 审计：追踪 %d 条 · 常驻入选 %d 条 · Top-20 未进常驻重要条目 %d 条\n\n",
+		sum.ExitTraceTotal, sum.ExitTraceStanding, sum.ExitTraceExcludedTop)
+
+	b.WriteString("## 1. 规则与边界账本（ledger-state.json）\n\n")
+	if len(allRules) == 0 {
+		b.WriteString("_（空）_\n\n")
+	} else {
+		for i, r := range allRules {
+			if i >= 40 {
+				fmt.Fprintf(&b, "- …其余 %d 条\n", len(allRules)-i)
+				break
+			}
+			fmt.Fprintf(&b, "%d. `[%s]` (%s / %s / scope=%s) ev=%d viol=%d(14d=%d) ctr=%d — %s\n",
+				i+1, r.ID, r.Kind, r.Status, r.Scope, r.EvidenceCount, r.ViolationCount, r.RecentViol14d, r.CounterCount, r.EffectiveText())
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 2. 我的画像（portrait.json）\n\n")
+	if pt.BioOverview != "" {
+		fmt.Fprintf(&b, "### 我是谁（总览）\n\n%s\n\n", pt.BioOverview)
+	}
+	for _, spec := range portrait.Dimensions {
+		sec, ok := pt.Section(spec.Key)
+		if !ok || len(sec.Claims) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "### %s（%s · %d 条）\n\n", spec.TitleZH, spec.Group, len(sec.Claims))
+		for _, cl := range sec.Claims {
+			if cl.Status == entry.PortraitStatusRejected {
+				continue
+			}
+			fmt.Fprintf(&b, "- `[%s]` (%s/%s) %s\n", cl.ID, cl.Status, cl.SourceKind, cl.Shown())
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 3. 重点人物双通道出口（Focus Roster）\n\n")
+	if len(ppExports) == 0 {
+		b.WriteString("_（无重点人物导出）_\n\n")
+	} else {
+		for i, pp := range ppExports {
+			if i >= 25 {
+				break
+			}
+			fmt.Fprintf(&b, "%d. **%s** (`%s`, tier=%s, local=%t, aliases=%v)\n", i+1, pp.Name, pp.Person, pp.PortraitTier, pp.LocalOnly, pp.Aliases)
+			if pp.PortraitSummary != "" {
+				fmt.Fprintf(&b, "   - 画像总览：%s\n", pp.PortraitSummary)
+			}
+			fmt.Fprintf(&b, "   - 通道1(客观)：facts=%d commitments=%d advice=%t | 通道2(私密/relationships)：inferred=%d evals=%d reported=%d\n",
+				len(pp.Facts), len(pp.Commitments), pp.Advice != "", len(pp.Inferred), len(pp.UserEvals), len(pp.ReportedMentions))
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 4. ExitTrace · Top-20 未进常驻重要条目及原因\n\n")
+	if len(topExcl) == 0 {
+		b.WriteString("_（无未进常驻条目）_\n")
+	} else {
+		for i, tr := range topExcl {
+			cov := ""
+			if tr.CoveredBy != "" {
+				cov = " covered_by=" + tr.CoveredBy
+			}
+			fmt.Fprintf(&b, "%d. `[%s]` (%s | disp=%s | reason=%s%s) %s\n",
+				i+1, tr.ID, tr.Kind, tr.Disposition, tr.ExcludeReason, cov, tr.Text)
+		}
+	}
+	return b.String()
 }

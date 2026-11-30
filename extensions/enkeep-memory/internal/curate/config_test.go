@@ -72,3 +72,32 @@ func TestConfigDefaultAutoApplyKinds(t *testing.T) {
 		t.Fatalf("explicit empty opt-out should disable auto_apply_kinds, got %v %v", c.AutoApplyKinds, err)
 	}
 }
+
+// v0.5 Option A defaults: Focus Roster defaults to Top 25 and dual-channel people portrait export is enabled by default.
+func TestConfigV05PeopleDefaults(t *testing.T) {
+	d := Defaults()
+	if d.FocusPeopleLimit != 25 || d.FocusLimit() != 25 {
+		t.Fatalf("default FocusPeopleLimit = %d (FocusLimit=%d), want 25", d.FocusPeopleLimit, d.FocusLimit())
+	}
+	if !d.PeoplePortraitDualChannel {
+		t.Fatalf("default PeoplePortraitDualChannel = false, want true")
+	}
+	c, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FocusLimit() != 25 || !c.PeoplePortraitDualChannel {
+		t.Fatalf("omitted v0.5 people config = %+v", c)
+	}
+	c, err = ParseConfig([]byte(`{"focus_people_limit": 40, "people_portrait_dual_channel": false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FocusLimit() != 40 || c.PeoplePortraitDualChannel {
+		t.Fatalf("explicit v0.5 people config = %+v", c)
+	}
+	c, err = ParseConfig([]byte(`{"focus_people_limit": 2}`))
+	if err != nil || c.FocusLimit() != 5 {
+		t.Fatalf("clamped min FocusLimit = %d, err=%v, want 5", c.FocusLimit(), err)
+	}
+}

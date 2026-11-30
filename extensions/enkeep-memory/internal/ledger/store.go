@@ -51,6 +51,24 @@ func (h *Holder) Snapshot() *State {
 	return h.snap.s
 }
 
+// Reload refreshes the holder's in-memory snapshot from ledger-state.json on disk.
+// A missing file refreshes cleanly to an empty State without error.
+func (h *Holder) Reload() error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, err := LoadState(h.dir)
+	if err != nil {
+		return err
+	}
+	h.snap.Lock()
+	h.snap.s = s
+	h.snap.Unlock()
+	return nil
+}
+
 // Digest returns the compact rule digest from the holder's current snapshot.
 func (h *Holder) Digest(maxRules int) string {
 	return h.Snapshot().Digest(maxRules)

@@ -7,7 +7,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
@@ -38,8 +42,94 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	return res, err
 }
 
+// exportPersonPortraitsFromState builds Focus Roster dual-channel exports purely from a read-only state snapshot.
+// When dualChannel is false, private Channel 2 fields (PortraitSummary, Inferred, UserEvals, ReportedMentions)
+// are stripped so memsrc emits only objective Channel 1 (person:fact:<id>) items.
+func exportPersonPortraitsFromState(st *store.State, today string, focusLimit int, lang string, dualChannel bool) []entry.PersonPortraitExport {
+	if st == nil || len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
+		return nil
+	}
+	in := people.Input{
+		Entries:     st.Entries,
+		Contacts:    st.Contacts,
+		Merges:      st.PersonMerges,
+		GraphMerges: graph.PersonMergesFromGraph(st),
+		Switches:    st.Switches,
+		Rhythm:      st.Rhythm,
+		Today:       today,
+	}
+	items := people.ExportPersonPortraits(in, focusLimit, lang)
+	if !dualChannel {
+		for i := range items {
+			items[i].PortraitSummary = ""
+			items[i].Inferred = nil
+			items[i].UserEvals = nil
+			items[i].ReportedMentions = nil
+		}
+	}
+	return items
+}
+
+// buildExtras assembles the overview L1 extras plus the v0.5 carrier Extra (ledger rules, 10-dim portrait,
+// and Focus people dual-channel exports). When includeAllLedger is true, proposed/demoted ledger rules are
+// included so ExitTrace can report their exclusion reasons.
+func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra {
+	extras := a.overviewExtras()
+	var carrier memsrc.Extra
+	if includeAllLedger {
+		carrier.LedgerItems = a.ledgerAllItems()
+	} else {
+		carrier.LedgerItems = a.ledgerResidentItems()
+	}
+	if pt := a.portraitLoadedSnapshot(); pt != nil {
+		pv := pt.ExportView()
+		if pv.BioOverview != "" || len(pv.Claims) > 0 {
+			carrier.Portrait = &pv
+		}
+	}
+	if st != nil && len(st.Contacts) > 0 {
+		today := latestActiveDay(st)
+		if today == "" && a.c != nil {
+			today = a.localDay()
+		}
+		focusLimit := people.DefaultFocusLimit
+		dualChannel := true
+		if a.c != nil {
+			focusLimit = a.c.Cfg.FocusLimit()
+			dualChannel = a.c.Cfg.PeoplePortraitDualChannel
+		}
+		carrier.PersonPortraits = exportPersonPortraitsFromState(st, today, focusLimit, a.prefLang(), dualChannel)
+	}
+	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		extras = append(extras, carrier)
+	}
+	return extras
+}
+
+// memoryExtras returns the extras passed into memsrc.HubPageWith for live memory.entries RPCs.
+func (a *app) memoryExtras(st *store.State) []memsrc.Extra {
+	return a.buildExtras(st, false)
+}
+
+// traceExtras returns the extras passed into memsrc.CompileResident / memsrc.TraceExits for ExitTrace audits.
+func (a *app) traceExtras(st *store.State) []memsrc.Extra {
+	return a.buildExtras(st, true)
+}
+
+// exitTraces compiles the current standing set and deterministic ExitTrace without taking the store lock.
+func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTraceItem) {
+	if st == nil {
+		return nil, nil
+	}
+	room := memsrc.ResidentBytes
+	if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
+		room = a.c.Cfg.ResidentBytes
+	}
+	return memsrc.CompileResident(st, a.traceExtras(st), room)
+}
+
 // memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot. It is the hub's
-// read (memsrc.HubPageWith, 0.4.3): only the entries the hub uses, at most memsrc.HubPoolMost, so a complete read
+// read (memsrc.HubPageWith, 0.4.3 / 0.5.0): only the entries the hub uses, at most memsrc.HubPoolMost, so a complete read
 // never passes the hub's page bound.
 func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
 	snap := a.c.Live.Snapshot()
@@ -49,7 +139,7 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 	if p.ResidentBytes == 0 && a.c != nil {
 		p.ResidentBytes = a.c.Cfg.ResidentBytes
 	}
-	return memsrc.HubPageWith(snap.State, snap.Profile, a.overviewExtras(), p)
+	return memsrc.HubPageWith(snap.State, snap.Profile, a.memoryExtras(snap.State), p)
 }
 
 // warmMemoryPoolAsync pre-builds the sorted memory.entries pool for the current snapshot in a background goroutine
@@ -63,7 +153,7 @@ func (a *app) warmMemoryPoolAsync() {
 		return
 	}
 	residentBytes := a.c.Cfg.ResidentBytes
-	extras := a.overviewExtras()
+	extras := a.memoryExtras(snap.State)
 	go func() {
 		if a.c.Live.Snapshot() != snap {
 			return
