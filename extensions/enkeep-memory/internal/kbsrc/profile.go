@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -309,11 +310,10 @@ func CheckProfile(p *PersonProfile) error {
 	return nil
 }
 
-// ProfileBytes is the size of a profile as the hub's summary.md shows it (renderProfile without the heading): the
-// measure of its 8000-byte bound.
-func ProfileBytes(p *PersonProfile) int {
+// RenderProfile renders p in the exact format the hub's summary.md uses (renderProfile without the heading).
+func RenderProfile(p *PersonProfile) string {
 	if p == nil {
-		return 0
+		return ""
 	}
 	var b strings.Builder
 	src := func(sources []string) string { return "（出处：" + strings.Join(sources, "；") + "）" }
@@ -352,7 +352,25 @@ func ProfileBytes(p *PersonProfile) int {
 			fmt.Fprintf(&b, "- [承诺·%s%s] %s%s\n", who, extra, c.Text, src(c.Sources))
 		}
 	}
-	return b.Len()
+	return b.String()
+}
+
+// ProfileBytes is the size of a profile as the hub's summary.md shows it (renderProfile without the heading): the
+// measure of its 8000-byte bound.
+func ProfileBytes(p *PersonProfile) int {
+	return len(RenderProfile(p))
+}
+
+// reportedTagRe matches an embedded [转述 · 来自 <SpeakerName>] attribution tag so FitProfile never truncates it.
+var reportedTagRe = regexp.MustCompile(`\[转述\s*·\s*来自\s+[^\]]+\]`)
+
+// FormatReportedTag returns the canonical third-party attribution tag "[转述 · 来自 <SpeakerName>]".
+func FormatReportedTag(speaker string) string {
+	s := strings.Join(strings.Fields(strings.TrimSpace(speaker)), " ")
+	if s == "" {
+		s = "他人"
+	}
+	return "[转述 · 来自 " + s + "]"
 }
 
 // ---- fitting a profile within the bounds ----------------------------------------------------------------------
@@ -366,11 +384,13 @@ const (
 )
 
 // ProfileCandidate is one item that may go into a profile, with how long it is kept when the profile is over a
-// bound: the lowest Keep is dropped first.
+// bound: the lowest Keep is dropped first. ReportedBy optionally names the third-party speaker(s) so FitProfile
+// guarantees explicit [转述 · 来自 <SpeakerName>] attribution survives shortening.
 type ProfileCandidate struct {
 	Part       string
 	Item       ProfileItem       // facts, views, inferences
 	Commitment ProfileCommitment // commitments
+	ReportedBy string            // optional speaker attribution preserved across shortening (not sent as a separate wire field)
 	Keep       int
 }
 
@@ -398,7 +418,17 @@ func FitProfile(cands []ProfileCandidate) (PersonProfile, FitStats) {
 		if c.Part == PartCommitments {
 			text, srcs, basis = &c.Commitment.Text, &c.Commitment.Sources, nil
 		}
-		if t, cut := shorten(*text); t == "" {
+		tag := ""
+		if strings.TrimSpace(c.ReportedBy) != "" {
+			tag = FormatReportedTag(c.ReportedBy)
+		}
+		textTag, basisTag := "", ""
+		if c.Part == PartInferences {
+			basisTag = tag
+		} else {
+			textTag = tag
+		}
+		if t, cut := shortenPreservingTag(*text, textTag, " "); t == "" {
 			st.Dropped++
 			continue
 		} else {
@@ -408,7 +438,7 @@ func FitProfile(cands []ProfileCandidate) (PersonProfile, FitStats) {
 			}
 		}
 		if basis != nil {
-			b, cut := shorten(*basis)
+			b, cut := shortenPreservingTag(*basis, basisTag, "；")
 			if c.Part == PartInferences && b == "" {
 				st.Dropped++
 				continue
@@ -509,6 +539,50 @@ func shorten(s string) (string, bool) {
 	}
 	r := []rune(s)
 	return strings.TrimSpace(string(r[:ProfileStoredMost-1])) + "…", true
+}
+
+// shortenPreservingTag normalizes s to one line, ensures requiredTag (or any already-embedded [转述 · 来自 ...])
+// is present, and truncates only the non-tag body when over ProfileStoredMost so third-party attribution is never lost.
+func shortenPreservingTag(s, requiredTag, sep string) (string, bool) {
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return "", false
+	}
+	tag := strings.TrimSpace(requiredTag)
+	if tag == "" {
+		if m := reportedTagRe.FindString(s); m != "" {
+			tag = m
+		}
+	}
+	if tag == "" {
+		return shorten(s)
+	}
+	if !strings.Contains(s, tag) {
+		s = s + sep + tag
+	}
+	if utf8.RuneCountInString(s) <= ProfileStoredMost {
+		return s, false
+	}
+	// Strip the tag from body, shorten the body to leave exact room for sep + tag, then re-attach tag intact.
+	body := strings.TrimSpace(strings.ReplaceAll(s, tag, ""))
+	body = strings.TrimRight(body, " ；;")
+	tagRunes := []rune(tag)
+	if len(tagRunes) >= ProfileStoredMost-2 {
+		return string(tagRunes[:ProfileStoredMost]), true
+	}
+	sepRunes := utf8.RuneCountInString(sep)
+	avail := ProfileStoredMost - len(tagRunes) - sepRunes - 1 // reserve 1 rune for ellipsis
+	if avail <= 0 {
+		return tag, true
+	}
+	br := []rune(body)
+	if len(br) > avail {
+		body = strings.TrimSpace(string(br[:avail])) + "…"
+	}
+	if body == "" {
+		return tag, true
+	}
+	return body + sep + tag, true
 }
 
 // cleanSources are the sources a profile item can carry: on one line, distinct, none longer than the hub keeps

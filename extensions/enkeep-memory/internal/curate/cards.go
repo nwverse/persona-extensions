@@ -40,14 +40,15 @@ var cardsPrompt string
 var cardsSchema []byte
 
 // CardsPrompt is the version of the card prompt, recorded with what it made.
-const CardsPrompt = "cards/1"
+const CardsPrompt = "cards/2"
 
 // Limits of the card pass.
 const (
-	cardActions     = 40 // a person's actions per call: the best evidenced and newest first; the rest wait
-	cardCallsPerRun = 60 // people per weekly pass: in the list's order; the rest the next week
-	cardMaxTokens   = 6000
-	rhythmCursor    = "people/rhythm"
+	cardActions              = 40 // a person's actions per call: the best evidenced and newest first; the rest wait
+	cardCallsPerRun          = 60 // people per weekly pass: in the Focus Roster's order; the rest the next week
+	cardMaxTokens            = 6000
+	cardPortraitSummaryMinEl = 3 // minimum live entries/lines on a Focus contact before generating PortraitSummary
+	rhythmCursor             = "people/rhythm"
 )
 
 func init() {
@@ -74,9 +75,11 @@ func (PeopleCards) CardClass(*store.State, *entry.Entry) (string, *entry.Entry, 
 
 type (
 	cardPerson struct {
-		Ties  map[string]int `json:"ties,omitempty"`
-		First string         `json:"first,omitempty"`
-		Last  string         `json:"last,omitempty"`
+		Ties      map[string]int `json:"ties,omitempty"`
+		First     string         `json:"first,omitempty"`
+		Last      string         `json:"last,omitempty"`
+		Focus     bool           `json:"focus,omitempty"`
+		LiveCount int            `json:"live_count,omitempty"`
 	}
 	cardLineIn struct {
 		ID         string `json:"id"`
@@ -87,14 +90,15 @@ type (
 		UserEdited bool   `json:"user_edited,omitempty"`
 	}
 	cardItem struct {
-		ID       string   `json:"id"`
-		Part     string   `json:"part"`
-		Dim      string   `json:"dim,omitempty"`
-		Text     string   `json:"text"`
-		Day      string   `json:"day"`
-		By       string   `json:"by"`
-		Reported bool     `json:"reported,omitempty"`
-		Quotes   []string `json:"quotes,omitempty"`
+		ID         string   `json:"id"`
+		Part       string   `json:"part"`
+		Dim        string   `json:"dim,omitempty"`
+		Text       string   `json:"text"`
+		Day        string   `json:"day"`
+		By         string   `json:"by"`
+		Reported   bool     `json:"reported,omitempty"`
+		ReportedBy string   `json:"reported_by,omitempty"`
+		Quotes     []string `json:"quotes,omitempty"`
 	}
 	cardInput struct {
 		Language        string              `json:"language"`
@@ -126,10 +130,11 @@ type (
 		Situations []cardSituation `json:"situations"`
 	}
 	cardOutput struct {
-		Lines   []cardLineOut `json:"lines"`
-		Skip    []string      `json:"skip"`
-		Advice  string        `json:"advice"`
-		Overall *cardOverall  `json:"overall"`
+		Lines           []cardLineOut `json:"lines"`
+		Skip            []string      `json:"skip"`
+		Advice          string        `json:"advice"`
+		PortraitSummary string        `json:"portrait_summary,omitempty"`
+		Overall         *cardOverall  `json:"overall"`
 	}
 )
 
@@ -139,7 +144,7 @@ func cardItems(s *store.State, persons []string) []*entry.Entry {
 	var out []*entry.Entry
 	for _, e := range s.Entries {
 		if e.Facet != entry.People || e.Grain != entry.Action || !slices.Contains(persons, e.Person) || !e.Live() || e.Parent != "" ||
-			e.Commitment != nil || e.Part == entry.PartCommitment || e.Part == people.PartAdvice || !people.Shows(e, s.Switches) {
+			e.Commitment != nil || e.Part == entry.PartCommitment || e.Part == people.PartAdvice || e.Part == people.PartPortraitSummary || !people.Shows(e, s.Switches) {
 			continue
 		}
 		if slices.ContainsFunc(e.Flags, func(f string) bool { _, counter := cutPrefix(f, flagCounterOf); return f == flagStandalone || counter }) {
@@ -159,12 +164,12 @@ func cardItems(s *store.State, persons []string) []*entry.Entry {
 	return out
 }
 
-// cardLines are a group's live card lines (class and abstract, not the tip, not promises).
+// cardLines are a group's live card lines (class and abstract, not the tip or portrait summary, not promises).
 func cardLines(s *store.State, persons []string) []*entry.Entry {
 	var out []*entry.Entry
 	for _, e := range s.Entries {
 		if e.Facet == entry.People && e.Grain != entry.Action && slices.Contains(persons, e.Person) && e.Live() &&
-			e.Part != people.PartAdvice && e.Commitment == nil && people.Shows(e, s.Switches) {
+			e.Part != people.PartAdvice && e.Part != people.PartPortraitSummary && e.Commitment == nil && people.Shows(e, s.Switches) {
 			out = append(out, e)
 		}
 	}
@@ -204,9 +209,9 @@ func cardTombstoned(s *store.State, persons []string, text string) bool {
 	return false
 }
 
-// RunCards is the card pass: the people on the intersection list in order, each with new actions, folded into their
-// card. Without a model nothing is folded: the actions stay on the card as they are, marked not folded yet. Call it
-// with the store's lock held.
+// RunCards is the card pass: the people on the Focus Roster (Top N + manually added, excluding excluded/removed)
+// in order, each with new actions, folded into their card. Without a model nothing is folded: the actions stay on
+// the card as they are, marked not folded yet. Call it with the store's lock held.
 func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run *store.Run) {
 	s := c.St.S
 	if m == nil {
@@ -214,7 +219,7 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	}
 	calls := 0
 	seen := map[string]bool{}
-	for _, ct := range people.Ranked(s.Contacts) {
+	for _, ct := range people.FocusRoster(s.Contacts, people.DefaultFocusLimit, today) {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
@@ -262,11 +267,20 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 		in.Deleted = []string{}
 	}
 	card := people.BuildCard(c.cardInput(today), key)
+	existingLines := cardLines(s, persons)
 	if ct := card.Contact; ct != nil {
-		in.Person = cardPerson{Ties: ct.Ties, First: ct.First, Last: ct.Last}
+		in.Person = cardPerson{
+			Ties:      ct.Ties,
+			First:     ct.First,
+			Last:      ct.Last,
+			Focus:     entry.IsFocusContact(ct) || ct.PortraitTier == "" || ct.PortraitTier == entry.PortraitTierFocus,
+			LiveCount: len(existingLines) + len(items),
+		}
+	} else {
+		in.Person = cardPerson{Focus: true, LiveCount: len(existingLines) + len(items)}
 	}
 	lineIDs := map[string]string{}
-	for i, e := range cardLines(s, persons) {
+	for i, e := range existingLines {
 		id := fmt.Sprintf("L%d", i+1)
 		lineIDs[id] = e.ID
 		part := e.Part
@@ -280,6 +294,8 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 		id := fmt.Sprintf("a%d", i+1)
 		itemIDs[id] = a.ID
 		by := "other"
+		reported := a.ReportedOnly
+		var reporters []string
 		for _, ev := range a.Evidence {
 			switch {
 			case slices.Contains(persons, ev.Who):
@@ -287,13 +303,20 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 			case ev.Who == entry.WhoSelf && by == "other":
 				by = "user"
 			}
+			if people.IsReportedEvidence(ev, persons) {
+				reported = true
+				sp := c.evidenceSpeakerName(ev)
+				if sp != "" && !slices.Contains(reporters, sp) {
+					reporters = append(reporters, sp)
+				}
+			}
 		}
 		part := a.Part
 		if part == "" {
 			part = entry.PartFact
 		}
 		in.Items = append(in.Items, cardItem{ID: id, Part: part, Dim: a.Type, Text: a.Text, Day: a.First, By: by,
-			Reported: a.ReportedOnly, Quotes: quotesOf(a, 2)})
+			Reported: reported, ReportedBy: strings.Join(reporters, "、"), Quotes: quotesOf(a, 2)})
 	}
 	body, _ := json.Marshal(in)
 	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: string(body),
@@ -320,6 +343,27 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 	}
 	c.applyCard(key, persons, out, lineIDs, itemIDs, today, run)
 	return nil
+}
+
+func (c *Curator) evidenceSpeakerName(ev entry.Evidence) string {
+	if s := people.CanonicalName(ev.ReportedBy); s != "" {
+		return s
+	}
+	if s := people.CanonicalName(ev.Speaker); s != "" {
+		return s
+	}
+	if ev.Who != "" && ev.Who != entry.WhoSelf {
+		if ct := c.St.S.Contacts[ev.Who]; ct != nil {
+			if s := people.CanonicalName(ct.Name); s != "" {
+				return s
+			}
+		}
+		if s := people.CanonicalName(c.personName(speaker.PersonID(ev.Who))); s != "" {
+			return s
+		}
+		return people.CanonicalName(ev.Who)
+	}
+	return ""
 }
 
 // cardPart is the part a line may have given its items: never stronger than what it rests on. A fact rests only on
@@ -360,6 +404,10 @@ func (c *Curator) applyCard(key string, persons []string, out cardOutput, lineID
 			}
 		}
 		text := strings.TrimSpace(ol.Text)
+		if text != "" && norm.HasScriptContamination(text, c.language()) {
+			run.Counts["cards_script_contaminated"]++
+			text = ""
+		}
 		var line *entry.Entry
 		if id := lineIDs[ol.Line]; id != "" {
 			line = s.Entries[id]
@@ -434,9 +482,31 @@ func (c *Curator) applyCard(key string, persons []string, out cardOutput, lineID
 		}
 	}
 	if inferred {
-		c.cardAdvice(key, persons, strings.TrimSpace(out.Advice), run)
+		advice := strings.TrimSpace(out.Advice)
+		if advice != "" && norm.HasScriptContamination(advice, c.language()) {
+			run.Counts["cards_script_contaminated"]++
+			advice = ""
+		}
+		c.cardAdvice(key, persons, advice, run)
+		ps := strings.TrimSpace(out.PortraitSummary)
+		if ps != "" && norm.HasScriptContamination(ps, c.language()) {
+			run.Counts["cards_script_contaminated"]++
+			ps = ""
+		}
+		if ps == "" {
+			// Deterministic fallback for Focus contacts with >=3 live lines so portrait_summary stays populated.
+			rebuilt := people.BuildCard(c.cardInput(today), key)
+			ps = people.BuildPortraitSummary(rebuilt, c.language())
+		}
+		if ps != "" {
+			c.cardPortraitSummary(key, persons, ps, run)
+		}
 		if out.Overall != nil {
-			c.cardOverall(key, persons, *out.Overall, lineIDs, keys, run)
+			if norm.HasScriptContamination(strings.TrimSpace(out.Overall.Text), c.language()) {
+				run.Counts["cards_script_contaminated"]++
+			} else {
+				c.cardOverall(key, persons, *out.Overall, lineIDs, keys, run)
+			}
 		}
 	}
 }
@@ -463,7 +533,17 @@ func (c *Curator) cardDerive(line *entry.Entry) {
 	if len(ms) == 0 {
 		return
 	}
-	line.ReportedOnly = !slices.ContainsFunc(ms, func(m *entry.Entry) bool { return !m.ReportedOnly })
+	persons, _ := people.Group(s.PersonMerges, line.Person)
+	allRep := true
+	for _, m := range ms {
+		if !m.ReportedOnly {
+			if len(m.Evidence) == 0 || slices.ContainsFunc(m.Evidence, func(ev entry.Evidence) bool { return !people.IsReportedEvidence(ev, persons) }) {
+				allRep = false
+				break
+			}
+		}
+	}
+	line.ReportedOnly = allRep
 	line.Domain = entry.Life
 	for _, m := range ms {
 		line.MergeCategories(m)
@@ -566,6 +646,43 @@ func (c *Curator) cardAdvice(key string, persons []string, text string, run *sto
 	run.Counts["cards_advice_new"]++
 }
 
+// cardPortraitSummary keeps a card's 2–4 sentence comprehensive portrait summary (marked "仅供参考" / "for reference only"):
+// one per card, updated in place as lines evolve, never overwriting user edits, never repeating tombstoned text.
+func (c *Curator) cardPortraitSummary(key string, persons []string, text string, run *store.Run) {
+	s := c.St.S
+	text = people.EnsureReferenceOnly(text, c.language())
+	if text == "" || cardTombstoned(s, persons, text) {
+		return
+	}
+	var lines []string
+	for _, e := range cardLines(s, persons) {
+		if !e.IsSensitive() {
+			lines = append(lines, e.ID)
+		}
+	}
+	for _, e := range s.Entries {
+		if e.Facet == entry.People && e.Part == people.PartPortraitSummary && e.Person == key && !e.Deleted && e.MergedInto == "" && e.Status != entry.Retired {
+			if userTouched(e) || e.Text == text {
+				return
+			}
+			e.Text, e.Members, e.Updated = text, lines, c.stamp()
+			recount(s, e)
+			c.commit(entry.EvFile, e, "", "card portrait summary", run.ID)
+			run.Counts["cards_portrait_summary_updated"]++
+			return
+		}
+	}
+	e := c.create(&entry.Entry{
+		Facet: entry.People, Grain: entry.Abstract, Person: key, Part: people.PartPortraitSummary,
+		Type: "portrait_summary", Text: text, Inferred: true, Members: lines,
+		Origin: entry.Behavior, OriginVersion: CardsPrompt, Domain: entry.Work,
+		Impact: entry.Impact{Moment: "kb_lookup", Action: "summarize this person's portrait for private lookup", Object: key},
+		Flags:  []string{people.FlagCard, flagNoAutoMerge},
+	}, run.ID)
+	recount(s, e)
+	run.Counts["cards_portrait_summary_new"]++
+}
+
 // cardOverall keeps the overall way the person and the user get along when it passes the abstract gate (5.3).
 func (c *Curator) cardOverall(key string, persons []string, o cardOverall, lineIDs, keys map[string]string, run *store.Run) {
 	s := c.St.S
@@ -627,7 +744,8 @@ func (c *Curator) cardInput(today string) people.Input {
 	s := c.St.S
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
-		Names: func(p string) string { return c.personName(speaker.PersonID(p)) }, Due: map[string]bool{}, Overdue: map[string]bool{}}
+		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
+		Due: map[string]bool{}, Overdue: map[string]bool{}}
 	for _, e := range due {
 		in.Due[e.ID] = true
 	}
@@ -635,6 +753,61 @@ func (c *Curator) cardInput(today string) people.Input {
 		in.Overdue[e.ID] = true
 	}
 	return in
+}
+
+// ExportPersonPortraits builds Stage-0 dual-channel PersonPortraitExport snapshots for the Focus Roster.
+// Call it with the store's lock held.
+func (c *Curator) ExportPersonPortraits(today string, focusLimit int) []entry.PersonPortraitExport {
+	return people.ExportPersonPortraits(c.cardInput(today), focusLimit, c.language())
+}
+
+// SetPersonFocus promotes a contact into the Focus Roster (focus=true) or explicitly excludes it (focus=false).
+// Call it with the store's lock held.
+func (c *Curator) SetPersonFocus(person, name string, focus bool) error {
+	if speaker.PersonID(person) == "" {
+		return fmt.Errorf("not a person: %s", person)
+	}
+	if focus {
+		people.SetFocus(c.St.S.Contacts, person, name, c.today())
+	} else {
+		people.ExcludeFocus(c.St.S.Contacts, person, name, c.today())
+	}
+	tier := entry.PortraitTierExcluded
+	if focus {
+		tier = entry.PortraitTierFocus
+	}
+	data, _ := json.Marshal(map[string]string{"person": person, "portrait_tier": tier})
+	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_focus", Data: data})
+	return nil
+}
+
+// BindPersonAlias binds an alias (nickname, English name, pinyin, short name) to a contact.
+// Call it with the store's lock held.
+func (c *Curator) BindPersonAlias(person, alias string) error {
+	if speaker.PersonID(person) == "" {
+		return fmt.Errorf("not a person: %s", person)
+	}
+	if c.St.S.Contacts[person] == nil {
+		return fmt.Errorf("unknown contact: %s", person)
+	}
+	if !people.AddAlias(c.St.S.Contacts, person, alias) {
+		return nil
+	}
+	data, _ := json.Marshal(map[string]string{"person": person, "alias": people.CanonicalName(alias)})
+	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_alias", Data: data})
+	return nil
+}
+
+// CreateLocalPerson creates a plugin-local Focus contact (LocalOnly=true) for someone not yet in the KB.
+// Call it with the store's lock held.
+func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, error) {
+	ct := people.CreateLocalContact(c.St.S.Contacts, "", name, aliases, c.today())
+	if ct == nil {
+		return "", errors.New("person name is required")
+	}
+	data, _ := json.Marshal(map[string]any{"person": ct.Person, "name": ct.Name, "aliases": ct.Aliases})
+	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: ct.Person, Detail: "person_create_local", Data: data})
+	return ct.Person, nil
 }
 
 // PersonCards lists the cards in the intersection list's order, merged groups once. Call it with the store's lock
@@ -836,15 +1009,11 @@ func (c *Curator) peopleNotes(today string, run *store.Run) []string {
 
 // ---- the person page (exit C) ------------------------------------------------------------------------------------
 
-// proposePeople proposes writing the cards to their person pages: each fact line pinned on its own with where it
-// comes from (the hub takes that on any build), and the whole card as this extension's person profile (facts, the
-// user's own words, inferences and commitments kept apart, every item with where it comes from; profiles.go),
-// blocked until the hub is released for it (ProfileMinHubBuild). K14 off writes nothing; K15 off leaves the
-// inferences out; a line in a category only when the user let the category into the resident exits (K22, on the card already).
-//
-// A card of several person entries the user merged (kept in the plugin only) is one person to the user: every
-// person entry of the merge gets the merged card's profile, so whichever entry the assistant looks up has all of
-// it.
+// proposePeople proposes writing Focus Roster cards (non-LocalOnly) to their KB person pages as this extension's
+// sectioned person profile (facts, the user's own words, inferences, and commitments kept apart, every item with
+// where it comes from and explicit [转述 · 来自 <SpeakerName>] for third-party reports; profiles.go).
+// Per v0.5 §5.2, per-fact person_fact pin spam is retired because facts are already carried in person_card.Facts.
+// K14 off writes nothing; K15 off leaves inferences out; K22 controls sensitive categories.
 func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Run) {
 	s := c.St.S
 	c.ReleaseProfiles()
@@ -853,21 +1022,22 @@ func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Ru
 	}
 	var k *known
 	seen := map[string]bool{}
-	pins := 0
 	in := c.cardInput(today)
 	inferred := entry.On(s.Switches, entry.K15Inferred)
-	for _, ct := range people.Ranked(s.Contacts) {
+	for _, ct := range people.FocusRoster(s.Contacts, people.DefaultFocusLimit, today) {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
 		card := people.BuildCard(in, key)
+		if card.LocalOnly {
+			continue // plugin-local contacts have no KB person page to write back to
+		}
 		asOf := cardAsOf(card)
 		if asOf == "" && !slices.ContainsFunc(card.Persons, func(p string) bool { return c.profileWritten("people/" + speaker.PersonID(p)) }) {
 			continue // nothing folded yet, and nothing written to take down
 		}
-		page := people.RenderPage(card, people.Options{Inferred: inferred, Today: asOf, Lang: c.language()})
 		prof, st := c.cardProfile(card, inferred)
 		run.Counts["profile_no_source"] += st.NoSource
 		run.Counts["profile_dropped"] += st.Dropped
@@ -882,34 +1052,15 @@ func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Ru
 				}
 			}
 		}
+		if card.PortraitSummaryID != "" {
+			ids = append(ids, card.PortraitSummaryID)
+		}
 		for _, p := range card.Persons {
 			pid := speaker.PersonID(p)
 			if k.people[pid] == "" {
 				continue
 			}
 			target := "people/" + pid
-			for _, f := range page.Facts {
-				if pins >= PinsPerWeek {
-					break
-				}
-				e := s.Entries[f.Entry]
-				var ev []store.Evidence
-				for _, id := range append([]string{f.Entry}, e.Members...) {
-					if x := s.Entries[id]; x != nil {
-						for _, q := range x.Evidence {
-							if len(ev) < 8 {
-								ev = append(ev, store.Evidence{Chat: q.Ref, Day: q.Day, N: q.N, Speaker: q.Speaker, Role: q.Role, Quote: q.Quote})
-							}
-						}
-					}
-				}
-				pr := c.propose("person_fact", "人物页事实："+e.Shown(), fmt.Sprintf("写进「%s」的已确认事实，带出处", target), target,
-					Change{Update: &wire.KBUpdateParams{Kind: "people", ID: pid}, PinLine: f.Line}, []string{f.Entry}, ev, "")
-				if pr.Created == c.today() && pr.Status == "pending" {
-					pins++
-					run.Counts["proposal_person_fact"]++
-				}
-			}
 			if prof.Empty() && !c.profileWritten(target) {
 				continue // nothing to write and nothing written before to take down
 			}
@@ -1027,11 +1178,24 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 		}
 		cands = append(cands, cd)
 	}
+	reportedSpeaker := func(l people.Line) string {
+		if l.Reported == 0 && !l.ReportedOnly && len(l.ReportedBy) == 0 {
+			return ""
+		}
+		if len(l.ReportedBy) > 0 {
+			return strings.Join(l.ReportedBy, "、")
+		}
+		return "他人"
+	}
 	fact := func(l people.Line) {
 		text := l.Text
 		var marks []string
 		if l.ReportedOnly {
 			marks = append(marks, say("只来自别人转述", "only from what others said"))
+		}
+		repBy := reportedSpeaker(l)
+		if repBy != "" {
+			marks = append(marks, people.FormatReportedTag(l.ReportedBy))
 		}
 		if len(l.Conflicts) > 0 {
 			marks = append(marks, say("与另一条说法冲突", "another line disagrees"))
@@ -1043,7 +1207,7 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 		if l.ReportedOnly {
 			keep = tierFact
 		}
-		add(kbsrc.ProfileCandidate{Part: kbsrc.PartFacts, Item: kbsrc.ProfileItem{Text: text}, Keep: keep}, lineSources(s, l.ID))
+		add(kbsrc.ProfileCandidate{Part: kbsrc.PartFacts, Item: kbsrc.ProfileItem{Text: text}, ReportedBy: repBy, Keep: keep}, lineSources(s, l.ID))
 	}
 	guess := func(l people.Line) {
 		var b []string
@@ -1058,6 +1222,10 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 		if l.ReportedOnly {
 			b = append(b, say("只来自转述", "only from what others said"))
 		}
+		repBy := reportedSpeaker(l)
+		if repBy != "" {
+			b = append(b, people.FormatReportedTag(l.ReportedBy))
+		}
 		if len(l.Conflicts) > 0 {
 			b = append(b, say("与另一条说法冲突", "another line disagrees"))
 		}
@@ -1071,7 +1239,7 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 		if !l.ReportedOnly {
 			keep += 5
 		}
-		add(kbsrc.ProfileCandidate{Part: kbsrc.PartInferences, Item: kbsrc.ProfileItem{Text: l.Text, Basis: strings.Join(b, say("；", "; "))}, Keep: keep},
+		add(kbsrc.ProfileCandidate{Part: kbsrc.PartInferences, Item: kbsrc.ProfileItem{Text: l.Text, Basis: strings.Join(b, say("；", "; "))}, ReportedBy: repBy, Keep: keep},
 			lineSources(s, l.ID))
 	}
 	for _, l := range card.Parts[people.SecFacts] {
@@ -1120,6 +1288,19 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 		}
 	}
 	if inferred {
+		if card.PortraitSummaryID != "" && strings.TrimSpace(card.PortraitSummary) != "" {
+			srcs := lineSources(s, card.PortraitSummaryID)
+			if len(srcs) > 0 {
+				add(kbsrc.ProfileCandidate{
+					Part: kbsrc.PartInferences,
+					Item: kbsrc.ProfileItem{
+						Text:  people.EnsureReferenceOnly(card.PortraitSummary, c.language()),
+						Basis: say("综合画像摘要（仅供参考）", "Portrait summary (for reference only)"),
+					},
+					Keep: tierInferred + 500_000,
+				}, srcs)
+			}
+		}
 		for _, l := range card.Parts[people.SecInferred] {
 			if !l.Pending {
 				guess(l)
@@ -1131,6 +1312,7 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 		if cm == nil {
 			continue
 		}
+		repBy := reportedSpeaker(l)
 		owes := ""
 		switch l.Direction {
 		case "user_owes":
@@ -1145,14 +1327,14 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 			if cm.From == "" || cm.To == "" {
 				mark = say("（承诺，没认出另一方是谁）", " (a promise; the other side is not known)")
 			}
-			add(kbsrc.ProfileCandidate{Part: kbsrc.PartFacts, Item: kbsrc.ProfileItem{Text: cm.What + mark}, Keep: tierFact}, lineSources(s, l.ID))
+			add(kbsrc.ProfileCandidate{Part: kbsrc.PartFacts, Item: kbsrc.ProfileItem{Text: cm.What + mark}, ReportedBy: repBy, Keep: tierFact}, lineSources(s, l.ID))
 			continue
 		}
 		keep := tierOpen + l.Evidence
 		if cm.Done != "" {
 			keep = tierDone + l.Evidence
 		}
-		add(kbsrc.ProfileCandidate{Part: kbsrc.PartCommitments, Keep: keep,
+		add(kbsrc.ProfileCandidate{Part: kbsrc.PartCommitments, ReportedBy: repBy, Keep: keep,
 			Commitment: kbsrc.ProfileCommitment{Text: cm.What, Owes: owes, Due: cm.Due, Done: cm.Done != ""}}, lineSources(s, l.ID))
 	}
 	prof, st := kbsrc.FitProfile(cands)

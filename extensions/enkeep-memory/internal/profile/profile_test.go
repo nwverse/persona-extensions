@@ -553,3 +553,151 @@ func TestProfileIsolatesOthersAndMisreads(t *testing.T) {
 		t.Error("the user's own persona entry is missing")
 	}
 }
+
+// v0.5: Day reflects real generation date (GeneratedAt), never a historical rerun window day (recorded in DataThrough).
+func TestV05RefreshDayMatchesGeneratedAtNotRerunWindow(t *testing.T) {
+	dir := t.TempDir()
+	now := func() time.Time { return time.Date(2026, 11, 30, 14, 20, 0, 0, time.UTC) }
+	sum, err := Refresh(context.Background(), sampleState(), dir, Options{
+		Lang:      "zh-Hans",
+		Day:       "2026-06-15", // historical rerun window day
+		Now:       now,
+		SkipModel: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Day != "2026-11-30" {
+		t.Fatalf("sum.Day = %q, want real generation date 2026-11-30", sum.Day)
+	}
+	if sum.DataThrough != "2026-06-15" {
+		t.Fatalf("sum.DataThrough = %q, want rerun window 2026-06-15", sum.DataThrough)
+	}
+	if !strings.HasPrefix(sum.GeneratedAt, "2026-11-30T14:20:00Z") {
+		t.Fatalf("sum.GeneratedAt = %q", sum.GeneratedAt)
+	}
+}
+
+// v0.5: IsWorkMethodFacet items coming from any InputProvider (e.g. OverviewBackedProvider) carrying stale
+// finance/emotion/health tags or unrelated OriginSpace are cleaned back into general sections.
+func TestV05WorkMethodSensitiveCleanupAndDirectHumanRelease(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	prov := mockOverviewProvider{
+		items: []CandidateItem{
+			{
+				ID: "ov-work-fin", Facet: entry.Workflow,
+				Text: "整理财务报表或提交数据前先核实原始事实再输出", Last: "2026-11-28",
+				Categories: []string{entry.CatFinance}, OriginSpace: "finance",
+			},
+			{
+				ID: "ov-tool-health", Facet: entry.Tools,
+				Text: "同步脚本遇到 API 限流时按配额退避重试", Last: "2026-11-28",
+				Categories: []string{entry.CatHealth}, OriginSpace: "health",
+			},
+			{
+				ID: "ov-persona-health", Facet: entry.Persona,
+				Text: "近期体检提示空腹血糖偏高需要复查", Last: "2026-11-28",
+				Categories: []string{entry.CatHealth}, OriginSpace: "health",
+			},
+		},
+	}
+	sum := BuildWith(nil, prov, now, "zh-Hans")
+	if len(sum.Sensitive) != 1 || sum.Sensitive[0].Category != entry.CatHealth || len(sum.Sensitive[0].Points) != 1 || sum.Sensitive[0].Points[0].ID != "ov-persona-health" {
+		t.Fatalf("work-method items leaked into Sensitive: %+v", sum.Sensitive)
+	}
+	wf, ok := sum.SectionByFacet(entry.Workflow)
+	if !ok || len(wf.Points) != 1 || wf.Points[0].ID != "ov-work-fin" {
+		t.Fatalf("cleaned workflow rule missing from general workflow section: %+v", wf)
+	}
+	tools, ok := sum.SectionByFacet(entry.Tools)
+	if !ok || len(tools.Points) != 1 || tools.Points[0].ID != "ov-tool-health" {
+		t.Fatalf("cleaned tools rule missing from general tools section: %+v", tools)
+	}
+
+	// Direct-human S3 self-statement is allowed via entry.IsUntrustedAgentOnly while dispatched task stays blocked.
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"s3-direct-human": {
+			ID: "s3-direct-human", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
+			Text: "用户注重长期架构演进与复盘", Count: 3, Last: "2026-11-28", Tagged: true,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAgent, Ref: "agents/host-a/ses-1", Day: "2026-11-28",
+				Who: entry.WhoSelf, Role: "user", Quote: "我注重长期架构复盘",
+				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+			}},
+		},
+		"s3-dispatched": {
+			ID: "s3-dispatched", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
+			Text: "用户担任平台自动派活总控", Count: 5, Last: "2026-11-28", Tagged: true,
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAgent, Ref: "agents/host-a/ses-2", Day: "2026-11-28",
+				Who: entry.WhoSelf, Role: "user", Quote: "派活模板",
+				SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAutomatedDispatch,
+			}},
+		},
+	}}
+	sum2 := Build(st, now, "zh-Hans")
+	per, _ := sum2.SectionByFacet(entry.Persona)
+	if len(per.Points) != 1 || per.Points[0].ID != "s3-direct-human" {
+		t.Fatalf("expected only direct_human S3 entry in persona section, got %+v", per.Points)
+	}
+}
+
+type seqProfileModel struct {
+	resps []string
+	calls int
+	reqs  []model.Request
+}
+
+func (m *seqProfileModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	idx := m.calls
+	m.calls++
+	m.reqs = append(m.reqs, r)
+	if idx < len(m.resps) {
+		return model.Response{Text: m.resps[idx]}, nil
+	}
+	return model.Response{Text: m.resps[len(m.resps)-1]}, nil
+}
+
+// v0.5: HasScriptContamination catches stray Cyrillic/foreign bleed in profile synthesis, retries once,
+// and falls back to deterministic clean output if contamination persists.
+func TestV05ProfileSynthScriptContaminationRetryAndFallback(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+
+	t.Run("retry succeeds with clean Chinese", func(t *testing.T) {
+		fm := &seqProfileModel{
+			resps: []string{
+				`{"overview":"用户偏好在 host-a 跑测试，不област混用本地环境。","sections":{"tools":"不在本机跑测试。"},"recent":[]}`,
+				`{"overview":"用户偏好结论先行并在远端专用环境运行完整测试。","sections":{"tools":"全量测试统一放到 host-a 执行。"},"recent":[]}`,
+			},
+		}
+		sum, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans", Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fm.calls != 2 || sum.Mode != ModeModel {
+			t.Fatalf("calls=%d mode=%s", fm.calls, sum.Mode)
+		}
+		if strings.Contains(sum.Overview, "област") || !strings.Contains(sum.Overview, "结论先行") {
+			t.Fatalf("unexpected overview after retry: %q", sum.Overview)
+		}
+	})
+
+	t.Run("persistent contamination falls back to deterministic", func(t *testing.T) {
+		fm := &seqProfileModel{
+			resps: []string{
+				`{"overview":"用户偏好不област绕弯。","sections":{"tools":"使用област工具。"},"recent":[]}`,
+				`{"overview":"用户偏好不привет绕弯。","sections":{"tools":"使用привет工具。"},"recent":[]}`,
+			},
+		}
+		sum, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans", Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fm.calls != 2 || sum.Mode != ModeDeterministic {
+			t.Fatalf("expected deterministic fallback after persistent contamination, calls=%d mode=%s", fm.calls, sum.Mode)
+		}
+		if strings.Contains(sum.Overview, "област") || strings.Contains(sum.Overview, "привет") {
+			t.Fatalf("contaminated text leaked into fallback summary: %q", sum.Overview)
+		}
+	})
+}

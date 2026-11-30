@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -39,7 +40,7 @@ import (
 
 const (
 	FileName           = "profile-summary.json"
-	CurrentVersion     = 3 // 3: sensitive sections only the user's own, world led by the user's own facts, no one-off misreads
+	CurrentVersion     = 4 // 4: real generation Day + DataThrough, IsWorkMethodFacet sensitive cleanup, script-contamination guard
 	ModeDeterministic  = "deterministic"
 	ModeModel          = "model"
 	MaxPointsPerFacet  = 8
@@ -66,17 +67,18 @@ var Facets = []entry.Facet{
 // Replacing InputProvider lets the summary switch from raw curated entries to periodic-overview
 // pattern entries later without changing the subpage or memory.entries export.
 type CandidateItem struct {
-	ID          string
-	Facet       entry.Facet
-	Text        string
-	Last        string
-	Pinned      bool
-	Priority    int      // lower is higher priority (e.g. 0=abstract/pattern, 1=self_report, 2=class, 3=action)
-	Weight      int      // higher ranks first within the same priority
-	Categories  []string // non-empty => strictly isolated into Summary.Sensitive
-	OriginSpace string
-	Subjects    []string
-	IsFocus     bool // current_focus / active recent highlight
+	ID                  string
+	Facet               entry.Facet
+	Text                string
+	Last                string
+	Pinned              bool
+	Priority            int      // lower is higher priority (e.g. 0=abstract/pattern, 1=self_report, 2=class, 3=action)
+	Weight              int      // higher ranks first within the same priority
+	Categories          []string // non-empty => strictly isolated into Summary.Sensitive
+	UserTaggedSensitive bool     // true when any sensitive category was explicitly tagged by the user (ByUser)
+	OriginSpace         string
+	Subjects            []string
+	IsFocus             bool // current_focus / active recent highlight
 	// Own: about what the user themself is doing or keeping an eye on (a ⑥ entry, or a ⑤ project line in the user's
 	// own words with no one else's). Only these make the recent highlights: a colleague's meeting or rollout does not.
 	// A pattern is a way of doing things, not news: never Own.
@@ -154,20 +156,21 @@ func (EntriesProvider) Items(st *store.State) []CandidateItem {
 			originSpace = ""
 		}
 		out = append(out, CandidateItem{
-			ID:          e.ID,
-			Facet:       targetFacet,
-			Text:        formatPointText(st, e),
-			Last:        e.Last,
-			Pinned:      e.Pinned,
-			Priority:    grainRank(e),
-			Weight:      weight,
-			Categories:  cats,
-			OriginSpace: originSpace,
-			Subjects:    collectEntrySubjects(st, e),
-			IsFocus:     e.Type == "current_focus",
-			Own:         own(e),
-			Person:      person,
-			Others:      others,
+			ID:                  e.ID,
+			Facet:               targetFacet,
+			Text:                formatPointText(st, e),
+			Last:                e.Last,
+			Pinned:              e.Pinned,
+			Priority:            grainRank(e),
+			Weight:              weight,
+			Categories:          cats,
+			UserTaggedSensitive: hasUserSensitiveCategory(e, cats),
+			OriginSpace:         originSpace,
+			Subjects:            collectEntrySubjects(st, e),
+			IsFocus:             e.Type == "current_focus",
+			Own:                 own(e),
+			Person:              person,
+			Others:              others,
 		})
 	}
 	return out
@@ -177,7 +180,8 @@ func (EntriesProvider) Items(st *store.State) []CandidateItem {
 type Summary struct {
 	Version      int                `json:"version"`
 	GeneratedAt  string             `json:"generated_at"`
-	Day          string             `json:"day,omitempty"`
+	Day          string             `json:"day,omitempty"`          // real generation date (YYYY-MM-DD derived from GeneratedAt)
+	DataThrough  string             `json:"data_through,omitempty"` // latest curated data / rerun window day (YYYY-MM-DD)
 	Lang         string             `json:"lang,omitempty"`
 	Mode         string             `json:"mode"`
 	InputSource  string             `json:"input_source,omitempty"`
@@ -245,15 +249,35 @@ func groupOf(f entry.Facet) string {
 	}
 }
 
+var (
+	// Negative guards for known v0.5 non-private false positives (fiction character descriptions & API quota/sync ops).
+	profileFictionCtxRe = regexp.MustCompile(`(?i)角色|人设|设定|剧本|小说|动画|漫画|剧情|主角|配角|身高\s*\d{3}|世界观|\b(character|fictional|novel|anime|manga|plot|protagonist)\b`)
+	profileAPIQuotaRe   = regexp.MustCompile(`(?i)配额|限流|rate\s*limit|回补|拉取|同步脚本|API|接口|字段|webhook|token`)
+)
+
+func hasUserSensitiveCategory(e *entry.Entry, cats []string) bool {
+	if e == nil || len(cats) == 0 {
+		return false
+	}
+	for _, c := range e.Categories {
+		if c.By == entry.ByUser && slices.Contains(cats, entry.CategoryOf(c.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
 // entryCategories returns the sensitive categories of e using state.json's persisted categories as the single source
-// of truth (v0.4.0 §1.6):
-//   - Ops runbook entries (entry.IsOpsRunbookEntry) NEVER enter profile:cat:* sensitive sections.
+// of truth (v0.4.0 §1.6 + v0.5 §2.5/§4.1):
+//   - Ops runbook entries (entry.IsOpsRunbookEntry) and anti-misread guardrails (entry.IsGuardrailExempt) NEVER enter
+//     profile:cat:* sensitive sections.
 //   - Never re-runs entry.PayloadCategories from scratch to resurrect categories already cleared by Phase 1/2.2.
 //   - Work-methodology facets (interaction, tools, workflow, judgement) accept ONLY persisted ByUser categories or
 //     persisted ByModel categories still corroborated by entry.PayloadCategories (never OriginSpace or zero-tag items).
-//   - Non-work facets (persona, world, people) retain persisted Categories, legacy Sensitive, and SpaceDefaults.
+//   - Non-work facets (persona, world, people) retain persisted Categories, legacy Sensitive, and SpaceDefaults,
+//     suppressing known fiction/API-quota false positives unless explicitly tagged ByUser.
 func entryCategories(e *entry.Entry) []string {
-	if e == nil || entry.IsOpsRunbookEntry(e) {
+	if e == nil || entry.IsOpsRunbookEntry(e) || entry.IsGuardrailExempt(e) {
 		return nil
 	}
 	var cats []string
@@ -265,6 +289,23 @@ func entryCategories(e *entry.Entry) []string {
 	workMethod := entry.IsWorkMethodFacet(e.Facet)
 	var ownPayload []string
 	payloadChecked := false
+	ensurePayload := func() []string {
+		if !payloadChecked {
+			ownPayload = entry.PayloadCategories(e.Facet, e.PayloadTexts()...)
+			payloadChecked = true
+		}
+		return ownPayload
+	}
+	joinedText := strings.Join(e.PayloadTexts(), " ")
+	isFalsePositive := func(cn string) bool {
+		if cn == entry.CatRelationships && profileFictionCtxRe.MatchString(joinedText) {
+			return true
+		}
+		if cn == entry.CatHealth && profileAPIQuotaRe.MatchString(joinedText) && !slices.Contains(ensurePayload(), entry.CatHealth) {
+			return true
+		}
+		return false
+	}
 	for _, c := range e.Categories {
 		cn := entry.CategoryOf(c.Name)
 		if cn == "" {
@@ -273,40 +314,27 @@ func entryCategories(e *entry.Entry) []string {
 		if c.By == entry.ByUser {
 			add(cn)
 		} else if !workMethod {
-			add(cn)
-		} else if c.By == entry.ByModel {
-			if !payloadChecked {
-				ownPayload = entry.PayloadCategories(e.Facet, e.PayloadTexts()...)
-				payloadChecked = true
+			if !isFalsePositive(cn) {
+				add(cn)
 			}
-			if slices.Contains(ownPayload, cn) {
+		} else if c.By == entry.ByModel {
+			if slices.Contains(ensurePayload(), cn) && !isFalsePositive(cn) {
 				add(cn)
 			}
 		}
 	}
 	if !workMethod {
-		if cn := entry.CategoryOf(e.Sensitive); cn != "" {
+		if cn := entry.CategoryOf(e.Sensitive); cn != "" && !isFalsePositive(cn) {
 			add(cn)
 		}
 		for _, c := range entry.SpaceDefaults(e.OriginSpace) {
-			add(c)
+			if !isFalsePositive(c) {
+				add(c)
+			}
 		}
 	}
 	sort.Strings(cats)
 	return cats
-}
-
-// isS3S4Only reports whether e has evidence and every piece comes solely from S3/S4 agent/tool sessions.
-func isS3S4Only(e *entry.Entry) bool {
-	if e == nil || entry.IsTrueUserOwned(e) || len(e.Evidence) == 0 {
-		return false
-	}
-	for _, ev := range e.Evidence {
-		if ev.Source != entry.SrcAgent && ev.Source != entry.SrcTools {
-			return false
-		}
-	}
-	return true
 }
 
 // isPersonRef says whether a relation end is someone else's contact ("person:<id>"), not the user.
@@ -335,7 +363,7 @@ func eligible(st *store.State, e *entry.Entry) bool {
 	if entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) {
 		return false
 	}
-	if e.Facet == entry.Persona && isS3S4Only(e) {
+	if e.Facet == entry.Persona && entry.IsUntrustedAgentOnly(e) {
 		return false
 	}
 	// LOW_CONFIDENCE extractions and single one-off persona sightings (a vent read as a life fact) never describe the
@@ -546,6 +574,7 @@ func BuildWith(st *store.State, src InputProvider, now time.Time, lang string) *
 	sum := &Summary{
 		Version:     CurrentVersion,
 		GeneratedAt: now.UTC().Format(time.RFC3339),
+		Day:         now.UTC().Format("2006-01-02"),
 		Lang:        lang,
 		Mode:        ModeDeterministic,
 		InputSource: src.Name(),
@@ -564,6 +593,7 @@ func BuildWith(st *store.State, src InputProvider, now time.Time, lang string) *
 	generalByFacet := map[entry.Facet][]CandidateItem{}
 	sensitiveByCat := map[string][]CandidateItem{}
 	var allUsed []CandidateItem
+	maxLast := ""
 
 	for _, it := range items {
 		it.Text = clipRunes(cleanLine(it.Text), 160)
@@ -571,13 +601,37 @@ func BuildWith(st *store.State, src InputProvider, now time.Time, lang string) *
 			continue
 		}
 		// Normalize categories: any sensitive category goes strictly to Sensitive, never into general sections or overview.
+		// Work-methodology facets (interaction, tools, workflow, judgement) undergo strict Payload-First re-verification
+		// so mis-tagged rules (e.g. generic fact-verification or ops rules carrying stale finance/emotion tags from
+		// any InputProvider) are cleaned back into general sections and stripped of unrelated sensitive OriginSpace.
 		var cats []string
 		for _, c := range it.Categories {
 			if cn := entry.CategoryOf(c); cn != "" && !slices.Contains(cats, cn) {
 				cats = append(cats, cn)
 			}
 		}
-		if !entry.IsWorkMethodFacet(it.Facet) {
+		if entry.IsWorkMethodFacet(it.Facet) {
+			if !it.UserTaggedSensitive {
+				if it.Facet == entry.Tools {
+					cats = nil
+				} else if len(cats) > 0 {
+					ownPayload := entry.PayloadCategories(it.Facet, it.Text)
+					filtered := cats[:0]
+					for _, cn := range cats {
+						if slices.Contains(ownPayload, cn) {
+							if cn == entry.CatHealth && profileAPIQuotaRe.MatchString(it.Text) {
+								continue
+							}
+							filtered = append(filtered, cn)
+						}
+					}
+					cats = filtered
+				}
+			}
+			if len(cats) == 0 {
+				it.OriginSpace = ""
+			}
+		} else {
 			for _, c := range entry.SpaceDefaults(it.OriginSpace) {
 				if !slices.Contains(cats, c) {
 					cats = append(cats, c)
@@ -586,6 +640,10 @@ func BuildWith(st *store.State, src InputProvider, now time.Time, lang string) *
 		}
 		sort.Strings(cats)
 		it.Categories = cats
+
+		if len(it.Last) >= 10 && it.Last[:10] > maxLast {
+			maxLast = it.Last[:10]
+		}
 
 		if len(cats) > 0 {
 			if it.Person != "" {
@@ -746,6 +804,7 @@ func BuildWith(st *store.State, src InputProvider, now time.Time, lang string) *
 		}
 	}
 
+	sum.DataThrough = maxLast
 	sum.SourceCount = len(allUsed)
 	sum.BasisHash = computeBasisHash(lang, src.Name(), allUsed, sum.Recent)
 	return sum
@@ -825,7 +884,12 @@ func Refresh(ctx context.Context, st *store.State, dir string, o Options) (*Summ
 	}
 	now := nowFn()
 	base := BuildWith(st, o.Provider, now, o.Lang)
-	base.Day = o.Day
+	// Day always reflects the real generation date derived from GeneratedAt, never a historical rerun window day.
+	// When o.Day is supplied (e.g. during a historical rerun), record it in DataThrough so both dates stay unambiguous.
+	base.Day = now.UTC().Format("2006-01-02")
+	if d := strings.TrimSpace(o.Day); d != "" {
+		base.DataThrough = d
+	}
 
 	if !o.Force && dir != "" {
 		if prev, err := Load(dir); err == nil && prev != nil && prev.BasisHash == base.BasisHash {
