@@ -429,6 +429,19 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 		case e.Role == voice.RoleAssistant || e.Role == voice.RoleAgentDraft || e.Role == voice.RoleBot:
 			x.Authority = entry.AuthAIInferred
 		}
+		if u != nil && x.Authority == "" && u.WhoAuthority != nil {
+			if ua := u.WhoAuthority[e.N]; ua.Valid() {
+				x.Authority = ua
+				if ua == entry.AuthReportedByOther {
+					x.Reported = true
+				}
+			}
+		}
+		if u != nil && u.WhoReportedBy != nil && (x.Reported || x.Authority == entry.AuthReportedByOther) {
+			if rb := strings.TrimSpace(u.WhoReportedBy[e.N]); rb != "" {
+				x.ReportedBy = rb
+			}
+		}
 		out = append(out, x)
 	}
 	return out
