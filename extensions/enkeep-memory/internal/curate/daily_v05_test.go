@@ -201,13 +201,15 @@ func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 	}
 	dBill := triage.Decision{Chat: uBill.Ref, Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{1: true}, Reason: "模型：银行账单（transactional）"}
 	billItem := schema.Item{
-		Claim:      "用户的银行信用卡本期账单到期日为 2026-12-05",
-		Kind:       "status",
-		Moment:     "kb_lookup",
-		Impact:     "查询财务账单时提醒 2026-12-05 还款截止日",
-		Domain:     entry.Life,
-		Confidence: "high",
-		Evidence:   []schema.Evidence{{N: 1, Quote: "monthly credit card statement is ready. Payment due 2026-12-05"}},
+		Claim:        "用户的银行信用卡本期账单到期日为 2026-12-05",
+		About:        "银行信用卡账单",
+		Kind:         "status",
+		Moment:       "kb_lookup",
+		Impact:       "查询财务账单时提醒 2026-12-05 还款截止日",
+		ImpactObject: "银行信用卡账单",
+		Domain:       entry.Life,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: 1, Quote: "monthly credit card statement is ready. Payment due 2026-12-05"}},
 	}
 	d8ingest(t, c, uBill, dBill, schema.DailyOutput{Facts: []schema.Item{billItem}}, nil)
 
@@ -247,13 +249,15 @@ func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 	}
 	dMkt := triage.Decision{Chat: uMkt.Ref, Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{1: true}}
 	mktItem := schema.Item{
-		Claim:      "商店会员周满 300 减 50 活动周五截止",
-		Kind:       "status",
-		Moment:     "kb_lookup",
-		Impact:     "查促销时参考",
-		Domain:     entry.Life,
-		Confidence: "high",
-		Evidence:   []schema.Evidence{{N: 1, Quote: "会员周优惠券满 300 减 50"}},
+		Claim:        "商店会员周满 300 减 50 活动周五截止",
+		About:        "商店促销",
+		Kind:         "status",
+		Moment:       "kb_lookup",
+		Impact:       "查促销时参考活动时间",
+		ImpactObject: "商店促销",
+		Domain:       entry.Life,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: 1, Quote: "会员周优惠券满 300 减 50"}},
 	}
 	d8ingest(t, c, uMkt, dMkt, schema.DailyOutput{Facts: []schema.Item{mktItem}}, nil)
 	if code := rejected(c, mktItem.Claim); code != verify.NotAboutOwner {
@@ -273,13 +277,15 @@ func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 	c.St.S.Triage[uDraft.Ref] = &store.TriageTag{Chat: uDraft.Ref, Admit: "include", Category: "transactional", At: "2026-11-18"}
 	dDraft := triage.Decision{Chat: uDraft.Ref, Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{1: true}}
 	draftItem := schema.Item{
-		Claim:      "信用卡账单 12 月 5 日到期",
-		Kind:       "status",
-		Moment:     "kb_lookup",
-		Impact:     "查账单时提醒",
-		Domain:     entry.Life,
-		Confidence: "high",
-		Evidence:   []schema.Evidence{{N: 1, Quote: "信用卡账单到期日是 12 月 5 日"}},
+		Claim:        "信用卡账单 12 月 5 日到期",
+		About:        "信用卡账单",
+		Kind:         "status",
+		Moment:       "kb_lookup",
+		Impact:       "查账单时提醒还款日期",
+		ImpactObject: "信用卡账单",
+		Domain:       entry.Life,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: 1, Quote: "信用卡账单到期日是 12 月 5 日"}},
 	}
 	d8ingest(t, c, uDraft, dDraft, schema.DailyOutput{Facts: []schema.Item{draftItem}}, nil)
 	if code := rejected(c, draftItem.Claim); code != verify.AssistantSource {
@@ -381,24 +387,26 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 	outV2 := schema.DailyOutput{
 		Facts: []schema.Item{
 			{
-				Claim:      "project-x 本周五冻结发布分支",
-				About:      "projects/px",
-				Kind:       "decision",
-				Moment:     "kb_lookup",
-				Impact:     "排期时知道 project-x 周五冻结分支",
-				Domain:     entry.Work,
-				Confidence: "high",
-				Evidence:   []schema.Evidence{{N: 1, Quote: "project-x 本周五冻结发布分支"}},
+				Claim:        "project-x 本周五冻结发布分支",
+				About:        "projects/px",
+				Kind:         "decision",
+				Moment:       "kb_lookup",
+				Impact:       "排期时知道 project-x 周五冻结分支",
+				ImpactObject: "project-x",
+				Domain:       entry.Work,
+				Confidence:   "high",
+				Evidence:     []schema.Evidence{{N: 1, Quote: "project-x 本周五冻结发布分支"}},
 			},
 			{
-				Claim:      "project-x 发布窗口定在周四下午",
-				About:      "projects/px",
-				Kind:       "decision",
-				Moment:     "kb_lookup",
-				Impact:     "安排发布时对齐周四下午窗口",
-				Domain:     entry.Work,
-				Confidence: "high",
-				Evidence:   []schema.Evidence{{N: 1, Quote: "发布窗口定在周四下午"}},
+				Claim:        "project-x 发布窗口定在周四下午",
+				About:        "projects/px",
+				Kind:         "decision",
+				Moment:       "kb_lookup",
+				Impact:       "安排发布时对齐周四下午窗口",
+				ImpactObject: "project-x",
+				Domain:       entry.Work,
+				Confidence:   "high",
+				Evidence:     []schema.Evidence{{N: 1, Quote: "发布窗口定在周四下午"}},
 			},
 		},
 	}

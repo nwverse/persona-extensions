@@ -181,9 +181,9 @@ func TestFinanceItemsDropped(t *testing.T) {
 		"10:02 我: 发布前我都会先跑一遍冒烟测试",     // 5
 	}
 	fSalary := item("用户本月工资比上月增加", 3, "工资到账了")
-	fSalary.Kind, fSalary.Moment, fSalary.Impact, fSalary.Domain = "status", "kb_lookup", "查财务记录时知道本月薪资变化", entry.Life
+	fSalary.About, fSalary.Kind, fSalary.Moment, fSalary.Impact, fSalary.ImpactObject, fSalary.Domain = "个人工资", "status", "kb_lookup", "查财务记录时知道本月薪资变化", "工资记录", entry.Life
 	fCard := item("用户把信用卡设为自动还款", 4, "改成自动还款")
-	fCard.Kind, fCard.Moment, fCard.Impact, fCard.Domain = "decision", "kb_lookup", "查账单时知道该信用卡已开通自动还款", entry.Life
+	fCard.About, fCard.Kind, fCard.Moment, fCard.Impact, fCard.ImpactObject, fCard.Domain = "信用卡", "decision", "kb_lookup", "查账单时知道该信用卡已开通自动还款", "信用卡账单", entry.Life
 	ingestOneAs(t, c, owner, lines, schema.DailyOutput{
 		Facts:     []schema.Item{fSalary, fCard},
 		Practices: []schema.Item{item("用户发布前先跑冒烟测试", 5, "先跑一遍冒烟测试")},

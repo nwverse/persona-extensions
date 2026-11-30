@@ -306,14 +306,6 @@ func initialStatus(kind RuleKind, origin string, hard, userConfirmed bool) RuleS
 
 func applyAuthorityMetadata(r *LedgerRule, origin string, hard, userConfirmed bool, day string) {
 	switch {
-	case origin == OriginUserAuthored || userConfirmed:
-		r.ConfirmedBy = "user"
-		if r.ConfirmedAt == "" {
-			r.ConfirmedAt = day
-		}
-		if hard {
-			r.HardReason = HardUserConfirmed
-		}
 	case origin == OriginSeedConfirmed:
 		if r.ConfirmedBy == "" {
 			r.ConfirmedBy = "seed"
@@ -323,6 +315,14 @@ func applyAuthorityMetadata(r *LedgerRule, origin string, hard, userConfirmed bo
 		}
 		if hard && r.HardReason == "" {
 			r.HardReason = HardSeedHard
+		}
+	case origin == OriginUserAuthored || userConfirmed:
+		r.ConfirmedBy = "user"
+		if r.ConfirmedAt == "" {
+			r.ConfirmedAt = day
+		}
+		if hard {
+			r.HardReason = HardUserConfirmed
 		}
 	}
 }

@@ -933,7 +933,7 @@ func bootstrapShards(st *store.State, end, cutoff string) []timeShard {
 	curEnd := end
 	for curEnd > earliest && len(shards) < maxBootstrapShards {
 		curStart := addDays(curEnd, -bootstrapDays)
-		if curStart <= earliest || len(shards) == maxBootstrapShards-1 {
+		if curStart <= earliest || addDays(curStart, -(bootstrapDays/2)) <= earliest || len(shards) == maxBootstrapShards-1 {
 			curStart = earliest
 		}
 		until := curEnd
