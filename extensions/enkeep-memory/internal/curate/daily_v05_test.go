@@ -149,6 +149,14 @@ func TestDailyLedgerDigestInjectionAndMultiDayFeedback(t *testing.T) {
 		run := &store.Run{ID: "run-" + tc.day, Counts: map[string]int{}}
 		c.ingest(c.builder(u.Day, nil), u, d, []string{"Sam Rivera"}, k, string(raw),
 			&store.Done{Key: "k-" + tc.day, Prompt: schema.DailyPrompt, Day: u.Day}, run, nil)
+		if run.Counts["answer_nonconforming"] != 0 {
+			t.Fatalf("day %s: daily/20 schema should accept ledger_ref/ledger_rel without answer_nonconforming, got %d (rejections=%+v)",
+				tc.day, run.Counts["answer_nonconforming"], c.St.S.Rejections)
+		}
+		eDay := entryWith(c, tc.text)
+		if eDay == nil || eDay.LedgerRef != ruleID || eDay.Clock != entry.ClockGuardrail {
+			t.Fatalf("day %s: expected LedgerRef=%q and ClockGuardrail, got %+v", tc.day, ruleID, eDay)
+		}
 	}
 
 	ls, err = ledger.LoadState(c.St.Dir)
@@ -291,6 +299,41 @@ func TestDailyFinanceMailRelaxationAndNonFinanceBlock(t *testing.T) {
 	if code := rejected(c, draftItem.Claim); code != verify.AssistantSource {
 		t.Fatalf("assistant line in finance mail must be rejected with ASSISTANT_SOURCE, got %q (owner=%v k=%v)", code, owner, k != nil)
 	}
+
+	// 4. Block 1A M4_finance_mail rule (triage.MFinance, TierEngaged) admits CatFinance bill fact directly
+	// without needing a pre-existing AI triage tag in st.Triage, and keeps it out of general resident exits.
+	uM4 := &Unit{
+		Ref:    "chats/mail-bank-m4",
+		Entity: "chats",
+		Day:    "2026-11-19",
+		Meta:   kbsrc.Meta{ID: "mail-bank-m4", Kind: "mail", Name: "Monthly Invoice Ready"},
+		Lines: []norm.Line{
+			voice.Relabel(norm.Parse(1, "08:30 billing@cloud.example: Your monthly billing statement is ready. Auto-pay on 2026-12-01.")),
+		},
+	}
+	dM4 := triage.Decision{Chat: uM4.Ref, Action: triage.Include, Rule: triage.MFinance, Tier: triage.TierEngaged, Shown: map[int]bool{1: true}}
+	m4Item := schema.Item{
+		Claim:        "用户的云服务月度账单将于 2026-12-01 自动扣款",
+		About:        "云服务月度账单",
+		Kind:         "status",
+		Moment:       "kb_lookup",
+		Impact:       "核对财务扣款日时确认 2026-12-01 自动扣款",
+		ImpactObject: "云服务月度账单",
+		Domain:       entry.Life,
+		Confidence:   "high",
+		Evidence:     []schema.Evidence{{N: 1, Quote: "monthly billing statement is ready. Auto-pay on 2026-12-01"}},
+	}
+	d8ingest(t, c, uM4, dM4, schema.DailyOutput{Facts: []schema.Item{m4Item}}, nil)
+	if code := rejected(c, m4Item.Claim); code != "" {
+		t.Fatalf("M4_finance_mail bill fact should be admitted, got %q", code)
+	}
+	eM4 := entryWith(c, m4Item.Claim)
+	if eM4 == nil || !slices.Contains(eM4.Cats(), entry.CatFinance) {
+		t.Fatalf("M4_finance_mail fact must produce a CatFinance entry, got %+v", eM4)
+	}
+	if eM4.Resident(c.St.S.Switches) {
+		t.Fatalf("M4_finance_mail CatFinance entry must stay out of resident when K22.finance is off")
+	}
 }
 
 // Recording version upgrade old-entry retirement (source coverage audit §4 B):
@@ -301,13 +344,15 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 	c, fx := newCurator(t, nil, "shadow")
 	recID := "rec-sync-01"
 	recRef := "recordings/" + recID
+	revV1 := "1|1|sha256:v1|"
+	revV2 := "2|2|sha256:v2|2026-11-20T08:00:00Z"
 	c.Src = &recordingMetaSource{
 		Source: fx,
 		meta: map[string]json.RawMessage{
-			recID: json.RawMessage(`{"id":"rec-sync-01","revision":2,"minutes_version":2,"writer":{"sum":"sha256:v2"}}`),
+			recID: json.RawMessage(`{"id":"rec-sync-01","revision":2,"minutes_version":2,"updated":"2026-11-20T08:00:00Z","writer":{"sum":"sha256:v2"}}`),
 		},
 	}
-	c.St.S.Cursors["S11/"+recID] = "1|1|sha256:v1"
+	c.St.S.Cursors[RecordingCursorKey(recID)] = revV1
 	c.St.S.DirtyRecordings[recID] = "2026-11-20T08:00:00Z|minutes_updated"
 
 	seedOld := func(e *entry.Entry) string {
@@ -323,7 +368,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		Text: "旧纪要误记：发布窗口改到周二凌晨",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 1,
-			SourceRev: "1|1|sha256:v1", MinutesVersion: 1, Quote: "发布窗口改到周二",
+			SourceRev: revV1, MinutesVersion: 1, Quote: "发布窗口改到周二",
 		}},
 	})
 	// 2. Old people Candidate solely backed by v1, NOT covered by v2 -> MUST retire.
@@ -333,7 +378,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		Text: "旧纪要误记：Alex Park 负责财务结算",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 2,
-			SourceRev: "1|1|sha256:v1", MinutesVersion: 1, Quote: "Alex Park 负责财务结算",
+			SourceRev: revV1, MinutesVersion: 1, Quote: "Alex Park 负责财务结算",
 		}},
 	})
 	// 3. Old world Candidate solely backed by v1, COVERED by v2 -> MUST stay live and upgrade to MinutesVersion 2.
@@ -342,7 +387,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		Text: "project-x 本周五冻结发布分支",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 1,
-			SourceRev: "1|1|sha256:v1", MinutesVersion: 1, Quote: "周五冻结发布分支",
+			SourceRev: revV1, MinutesVersion: 1, Quote: "周五冻结发布分支",
 		}},
 	})
 	// 4. Multi-source world Candidate (recording v1 + lark chat) -> MUST stay live.
@@ -350,7 +395,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		Facet: entry.World, Grain: entry.Action, Status: entry.Candidate, Origin: entry.Behavior,
 		Text: "多源确认：数据库迁移安排在下周",
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 3, SourceRev: "1|1|sha256:v1", MinutesVersion: 1},
+			{Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 3, SourceRev: revV1, MinutesVersion: 1},
 			{Source: entry.SrcChat, Ref: "chats/lark-dm-1", Day: "2026-11-11", N: 5},
 		},
 	})
@@ -360,7 +405,7 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		Text: "已稳定结论：核心服务保留双活架构",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 4,
-			SourceRev: "1|1|sha256:v1", MinutesVersion: 1,
+			SourceRev: revV1, MinutesVersion: 1,
 		}},
 	})
 	// 6. Pinned Candidate from v1 -> MUST stay live.
@@ -369,19 +414,25 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 		Pinned: true, Text: "用户置顶条目不受旧版退役影响",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcRecording, Ref: recRef, Day: "2026-11-10", N: 5,
-			SourceRev: "1|1|sha256:v1", MinutesVersion: 1,
+			SourceRev: revV1, MinutesVersion: 1,
 		}},
 	})
 
 	// Digest recording v2 with corrected minutes covering only "project-x 本周五冻结发布分支" + a new decision.
+	// Populates Block 1A PrevRev/CurrRev so IsRecordingUpgrade() is exercised end-to-end.
 	uV2 := &Unit{
-		Ref:    recRef,
-		Entity: "recordings",
-		Day:    "2026-11-20",
-		Meta:   kbsrc.Meta{ID: recID, Name: "Weekly Sync", People: []string{"pa"}, Projects: []string{"px"}},
+		Ref:     recRef,
+		Entity:  "recordings",
+		Day:     "2026-11-20",
+		PrevRev: revV1,
+		CurrRev: revV2,
+		Meta:    kbsrc.Meta{ID: recID, Name: "Weekly Sync", People: []string{"pa"}, Projects: []string{"px"}, MinutesVersion: 2, SourceRev: revV2},
 		Lines: []norm.Line{
 			voice.Relabel(norm.Parse(1, "10:00 我: 确认一下，project-x 本周五冻结发布分支，发布窗口定在周四下午")),
 		},
+	}
+	if !uV2.IsRecordingUpgrade() {
+		t.Fatalf("expected uV2.IsRecordingUpgrade() == true for %q -> %q", uV2.PrevRev, uV2.CurrRev)
 	}
 	dV2 := triage.Decision{Chat: recRef, Action: triage.Include, Tier: triage.TierOwn, Shown: map[int]bool{1: true}}
 	outV2 := schema.DailyOutput{
@@ -442,12 +493,12 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 	} else {
 		hasV2 := false
 		for _, ev := range e.Evidence {
-			if ev.Ref == recRef && ev.MinutesVersion == 2 && ev.SourceRev == "2|2|sha256:v2" {
+			if ev.Ref == recRef && ev.MinutesVersion == 2 && ev.SourceRev == revV2 {
 				hasV2 = true
 			}
 		}
 		if !hasV2 {
-			t.Errorf("covered entry should be stamped with MinutesVersion=2: %+v", e.Evidence)
+			t.Errorf("covered entry should be stamped with MinutesVersion=2 and SourceRev=%q: %+v", revV2, e.Evidence)
 		}
 	}
 	for _, id := range []string{idMulti, idStable, idPinned} {
@@ -455,20 +506,50 @@ func TestDailyRecordingUpgradeRetiresSupersededOldCandidates(t *testing.T) {
 			t.Errorf("protected entry %s must remain live, got %s", id, c.St.S.Entries[id].Status)
 		}
 	}
-	if c.St.S.Cursors["S11/"+recID] != "2|2|sha256:v2" {
-		t.Errorf("cursor not updated to v2: %q", c.St.S.Cursors["S11/"+recID])
+	if got := c.St.S.Cursors[RecordingCursorKey(recID)]; got != revV2 {
+		t.Errorf("cursor not updated to v2 via CommitRecordingUnit: got %q, want %q", got, revV2)
 	}
 	if _, stillDirty := c.St.S.DirtyRecordings[recID]; stillDirty {
 		t.Errorf("DirtyRecordings[%s] should be cleared after upgraded digest", recID)
 	}
 
-	// Re-digesting v2 again (same MinutesVersion=2) MUST NOT retire v2's newly created entry.
+	// Re-digesting v2 again (same MinutesVersion=2 and SourceRev) MUST NOT retire v2's newly created entry.
+	uV2Same := *uV2
+	uV2Same.PrevRev = revV2
 	newID := EntryID(entry.World, entry.Action, "project-x 发布窗口定在周四下午", "")
-	runAgain := d8ingest(t, c, uV2, dV2, schema.DailyOutput{Facts: outV2.Facts[:1]}, nil)
+	runAgain := d8ingest(t, c, &uV2Same, dV2, schema.DailyOutput{Facts: outV2.Facts[:1]}, nil)
 	if runAgain.Counts["recording_old_entries_retired"] != 0 {
 		t.Errorf("same-version re-digest must retire 0 entries, got %d", runAgain.Counts["recording_old_entries_retired"])
 	}
 	if !c.St.S.Entries[newID].Live() {
 		t.Errorf("v2 entry %s must not be retired on same-version re-digest", newID)
+	}
+
+	// Same minutes_version=2 but newer revision/writer_sum resolved via Block 1A RecordingVersionSig
+	// MUST retire uncovered v2 candidate and commit the new cursor via CommitRecordingUnit.
+	revV2b := "3|2|sha256:v2b|2026-11-21T08:00:00Z"
+	c.Src = &recordingMetaSource{
+		Source: fx,
+		meta: map[string]json.RawMessage{
+			recID: json.RawMessage(`{"id":"rec-sync-01","revision":3,"minutes_version":2,"updated":"2026-11-21T08:00:00Z","writer":{"sum":"sha256:v2b"}}`),
+		},
+	}
+	uV2b := &Unit{
+		Ref:     recRef,
+		Entity:  "recordings",
+		Day:     "2026-11-21",
+		PrevRev: revV2,
+		Meta:    kbsrc.Meta{ID: recID, Name: "Weekly Sync", People: []string{"pa"}, Projects: []string{"px"}},
+		Lines:   uV2.Lines,
+	}
+	runV2b := d8ingest(t, c, uV2b, dV2, schema.DailyOutput{Facts: outV2.Facts[:1]}, nil)
+	if runV2b.Counts["recording_old_entries_retired"] != 1 {
+		t.Errorf("in-place SourceRev upgrade must retire 1 uncovered v2 entry, got %d", runV2b.Counts["recording_old_entries_retired"])
+	}
+	if c.St.S.Entries[newID].Status != entry.Retired {
+		t.Errorf("uncovered v2 entry %s should retire on v2b SourceRev upgrade, got %s", newID, c.St.S.Entries[newID].Status)
+	}
+	if got := c.St.S.Cursors[RecordingCursorKey(recID)]; got != revV2b {
+		t.Errorf("cursor after RecordingVersionSig upgrade = %q, want %q", got, revV2b)
 	}
 }

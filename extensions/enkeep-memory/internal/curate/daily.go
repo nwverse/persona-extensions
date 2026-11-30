@@ -209,8 +209,12 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 			}
 			continue
 		}
-		if recTrack != nil && run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore {
-			c.finishRecordingDigest(recTrack, u.Day, run, dry)
+		if recTrack != nil {
+			if run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore {
+				c.finishRecordingDigest(recTrack, u.Day, run, dry)
+			} else if !dry {
+				CommitRecordingUnit(c.St.S, recTrack.unit)
+			}
 		}
 		live.progress(func(p *Progress) { p.Refused = len(run.Refusals) })
 		if !dry {
@@ -1439,11 +1443,31 @@ func isDailyLedgerEligible(e *entry.Entry, hasRef bool) bool {
 }
 
 func matchLedgerHint(e *entry.Entry, obs []schema.Observation, hints []dailyLedgerObsHint, lang string) (ref, rel string) {
-	if e == nil || len(hints) == 0 {
+	if e == nil {
 		return "", ""
 	}
 	eq := norm.Q(e.Text)
 	cq := norm.Q(e.Choice)
+	// Prefer Block 1B's typed schema.Observation.LedgerRef / LedgerRel fields (already synced with fixWording).
+	for _, o := range obs {
+		oref := strings.TrimSpace(o.LedgerRef)
+		orel := ledger.NormalizeRel(o.LedgerRel)
+		if oref == "" && orel == "" {
+			continue
+		}
+		if of := strings.TrimSpace(o.Facet); of != "" && entry.Facet(of) != e.Facet {
+			continue
+		}
+		if oq := norm.Q(o.Text); oq != "" && oq == eq {
+			return oref, orel
+		}
+		if ocq := norm.Q(o.Choice); ocq != "" && (ocq == cq || ocq == eq) {
+			return oref, orel
+		}
+		if sq := norm.Q(textFromFields(e.Facet, o, lang)); sq != "" && sq == eq {
+			return oref, orel
+		}
+	}
 	for i, h := range hints {
 		href := strings.TrimSpace(h.LedgerRef)
 		hrel := ledger.NormalizeRel(h.LedgerRel)
@@ -1489,7 +1513,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 	for _, id := range ids {
 		e := c.St.S.Entries[id]
 		href, hrel := matchLedgerHint(e, obs, hints, lang)
-		if !isDailyLedgerEligible(e, href != "") {
+		if !isDailyLedgerEligible(e, href != "" || strings.TrimSpace(e.LedgerRef) != "") {
 			continue
 		}
 		if ls == nil {
@@ -1556,7 +1580,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			continue
 		}
 		changed = true
-		if e.LedgerRef != ar.RuleID || e.Clock == "" {
+		if e.LedgerRef != ar.RuleID || e.Clock != entry.ClockGuardrail {
 			e.LedgerRef = ar.RuleID
 			e.Clock = entry.ClockGuardrail
 			c.commit(entry.EvObserve, e, ar.RuleID, "ledger_ref", run.ID)
@@ -1609,13 +1633,17 @@ func ensureFinancePayloadCategory(it schema.Item, sens []string) []string {
 }
 
 // isFinanceTriagedMail reports whether u is a mail unit admitted through financial/billing/transactional triage
-// (never marketing, newsletter, or bulk-dropped mail), eligible for relaxed NOT_ABOUT_OWNER gating on CatFinance facts.
+// (including Block 1A's M4_finance_mail rule, never marketing, newsletter, or bulk-dropped mail), eligible for
+// relaxed NOT_ABOUT_OWNER gating on CatFinance facts.
 func isFinanceTriagedMail(st *store.State, u *Unit, d triage.Decision) bool {
 	if u == nil || u.Meta.Kind != "mail" {
 		return false
 	}
 	if d.Rule == triage.MBulk || d.Action == triage.Drop {
 		return false
+	}
+	if d.Rule == triage.MFinance {
+		return true
 	}
 	if st != nil {
 		if tag := st.Triage[u.Ref]; tag != nil {
@@ -1670,6 +1698,7 @@ type recordingVersionInfo struct {
 type recordingDigestTrack struct {
 	ref         string
 	recID       string
+	unit        Unit
 	ver         recordingVersionInfo
 	prior       []*entry.Entry
 	observed    []*entry.Entry
@@ -1683,6 +1712,21 @@ func isRecordingUnit(u *Unit) bool {
 func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingDigestTrack {
 	recID := strings.TrimPrefix(u.Ref, "recordings/")
 	ver := c.recordingVersion(ctx, u, recID)
+	unit := *u
+	if unit.Entity == "" {
+		unit.Entity = "recordings"
+	}
+	if strings.TrimSpace(unit.CurrRev) == "" && ver.SourceRev != "" {
+		unit.CurrRev = ver.SourceRev
+	}
+	if strings.TrimSpace(unit.Meta.SourceRev) == "" && ver.SourceRev != "" {
+		unit.Meta.SourceRev = ver.SourceRev
+	}
+	if unit.Meta.MinutesVersion == 0 && ver.MinutesVersion > 0 {
+		unit.Meta.MinutesVersion = ver.MinutesVersion
+	}
+	upgraded := unit.IsRecordingUpgrade() ||
+		(unit.PrevRev != "" && ver.SourceRev != "" && unit.PrevRev != ver.SourceRev)
 	dirty := c.St != nil && c.St.S != nil && c.St.S.DirtyRecordings[recID] != ""
 	hasPriorDone := false
 	if c.St != nil && c.St.S != nil {
@@ -1693,10 +1737,11 @@ func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingD
 			}
 		}
 	}
-	prior := c.soleRecordingCandidates(u.Ref, ver, dirty, hasPriorDone)
+	prior := c.soleRecordingCandidates(u.Ref, ver, upgraded || dirty, hasPriorDone)
 	return &recordingDigestTrack{
 		ref:         u.Ref,
 		recID:       recID,
+		unit:        unit,
 		ver:         ver,
 		prior:       prior,
 		observedIDs: map[string]bool{},
@@ -1705,31 +1750,36 @@ func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingD
 
 func (c *Curator) recordingVersion(ctx context.Context, u *Unit, recID string) recordingVersionInfo {
 	var ver recordingVersionInfo
-	if c.Src != nil && recID != "" {
+	if u != nil {
+		if s := strings.TrimSpace(u.CurrRev); s != "" {
+			ver.SourceRev = s
+		} else if s := strings.TrimSpace(u.Meta.SourceRev); s != "" {
+			ver.SourceRev = s
+		}
+		if u.Meta.MinutesVersion > 0 {
+			ver.MinutesVersion = u.Meta.MinutesVersion
+		}
+	}
+	if (ver.SourceRev == "" || ver.MinutesVersion == 0) && c.Src != nil && recID != "" {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if detail, err := c.Src.Get(ctx, "recordings", recID); err == nil && len(detail.Meta) > 0 {
-			var rm struct {
-				Revision       int64  `json:"revision"`
-				MinutesVersion int    `json:"minutes_version"`
-				SourceRev      string `json:"source_rev"`
-				Writer         struct {
-					Sum string `json:"sum"`
-				} `json:"writer"`
+		if detail, err := c.Src.Get(ctx, "recordings", recID); err == nil {
+			sig, mv := RecordingVersionSig(detail)
+			if ver.MinutesVersion == 0 && mv > 0 {
+				ver.MinutesVersion = mv
 			}
-			if json.Unmarshal(detail.Meta, &rm) == nil {
-				ver.MinutesVersion = rm.MinutesVersion
-				if s := strings.TrimSpace(rm.SourceRev); s != "" {
-					ver.SourceRev = s
-				} else if rm.Revision > 0 || rm.MinutesVersion > 0 || strings.TrimSpace(rm.Writer.Sum) != "" {
-					ver.SourceRev = fmt.Sprintf("%d|%d|%s", rm.Revision, rm.MinutesVersion, strings.TrimSpace(rm.Writer.Sum))
+			if ver.SourceRev == "" {
+				if sig != "" {
+					ver.SourceRev = sig
+				} else if meta := kbsrc.DecodeMeta(detail); strings.TrimSpace(meta.SourceRev) != "" {
+					ver.SourceRev = strings.TrimSpace(meta.SourceRev)
 				}
 			}
 		}
 	}
 	if ver.SourceRev == "" && c.St != nil && c.St.S != nil {
-		if cur := strings.TrimSpace(c.St.S.Cursors["S11/"+recID]); cur != "" {
+		if cur := strings.TrimSpace(c.St.S.Cursors[RecordingCursorKey(recID)]); cur != "" {
 			ver.SourceRev = cur
 		}
 	}
@@ -1777,7 +1827,10 @@ func (c *Curator) soleRecordingCandidates(recRef string, ver recordingVersionInf
 			}
 			switch {
 			case ver.MinutesVersion > 0:
-				if ev.MinutesVersion >= ver.MinutesVersion {
+				if ev.MinutesVersion > ver.MinutesVersion {
+					soleAndOlder = false
+				} else if ev.MinutesVersion == ver.MinutesVersion &&
+					(ver.SourceRev == "" || ev.SourceRev == "" || ev.SourceRev == ver.SourceRev) {
 					soleAndOlder = false
 				}
 			case ver.SourceRev != "":
@@ -1884,13 +1937,7 @@ func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, ru
 		}
 	}
 	if !dry {
-		if tr.ver.SourceRev != "" {
-			if c.St.S.Cursors == nil {
-				c.St.S.Cursors = map[string]string{}
-			}
-			c.St.S.Cursors["S11/"+tr.recID] = tr.ver.SourceRev
-		}
-		delete(c.St.S.DirtyRecordings, tr.recID)
+		CommitRecordingUnit(c.St.S, tr.unit)
 	}
 }
 
