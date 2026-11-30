@@ -218,8 +218,25 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "tools.call":
 		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		text, err := a.callTool(ctx, in.Name, in.Args)
+		// Metadata tools never trigger a desktop approval prompt (even on a cold cache miss or right after
+		// secret_store clears metadata): when op is locked or authorization lapsed, cached metadata answers if
+		// available, otherwise a clear non-prompting error is returned immediately.
+		text, err := a.callTool(withQuiet(ctx), in.Name, in.Args)
 		if err != nil {
+			a.mu.Lock()
+			onComputer, t := a.machine != "", textsFor(a.locale)
+			a.mu.Unlock()
+			if onComputer && needsUser(err) {
+				code := opCode(err)
+				title, guide, ok := opWords(t, err)
+				if !ok || title == "" {
+					title, guide = t.opLocked, t.opLockedGuide
+				}
+				if code == "" {
+					code = codeLocked
+				}
+				return nil, &ext.Error{Code: code, Message: title + ". " + guide + " (no desktop prompt was triggered)"}
+			}
 			return nil, err
 		}
 		a.mu.Lock()

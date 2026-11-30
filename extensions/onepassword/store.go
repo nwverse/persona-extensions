@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"strings"
@@ -34,6 +35,34 @@ type storeValue struct {
 
 func storeFailure() error {
 	return &ext.Error{Code: codeFailed, Message: "1Password storage failed; inspect item metadata before retrying"}
+}
+
+// storeError maps known non-secret error codes to fixed constant messages so raw op stderr (which could include a
+// value) never leaves the write path, while callers still distinguish locked/not-authorized/offline/not-found failures.
+func storeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case codeLocked:
+			return &ext.Error{Code: codeLocked, Message: "1Password on the resident computer is locked or op is not authorized; unlock 1Password and authorize op before retrying (no desktop prompt was triggered)"}
+		case codeNotSignedIn:
+			return &ext.Error{Code: codeNotSignedIn, Message: "1Password CLI (op) is not signed in on the resident computer"}
+		case codeMissing:
+			return &ext.Error{Code: codeMissing, Message: "op (the 1Password CLI) is not installed on the resident computer"}
+		case "offline":
+			return &ext.Error{Code: "offline", Message: "the configured 1Password computer is offline"}
+		case codeNotFound:
+			return &ext.Error{Code: codeNotFound, Message: "the target 1Password vault or item was not found"}
+		case codeRateLimited:
+			return &ext.Error{Code: codeRateLimited, Message: "1Password rate limit reached; wait before retrying"}
+		case codeRefused:
+			return e
+		}
+	}
+	return storeFailure()
 }
 func storeInfo(key string) []byte { return []byte("persona secret store v1\x00" + key) }
 func storeRandom() string {
@@ -180,8 +209,8 @@ func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, &ext.Error{Code: "refused", Message: "secret writes require the configured resident op node"}
 	}
 	var out wire.SecretStoreResult
-	if call(ctx, machine, "op.store", in, &out) != nil {
-		return nil, storeFailure()
+	if err := call(ctx, machine, "op.store", in, &out); err != nil {
+		return nil, storeError(err)
 	}
 	if in.Phase == "commit" {
 		if err := a.forgetMeta(); err != nil {
@@ -276,13 +305,17 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 	return nil, storeFailure()
 }
 func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire.SecretStoreTarget, string, error) {
+	// Never trigger an unattended desktop prompt during describe: verify desktop authorization first via op whoami.
+	if err := n.authorized(ctx); err != nil {
+		return t, "", storeError(err)
+	}
 	vaults, err := n.vaults(ctx)
 	if err != nil {
-		return t, "", storeFailure()
+		return t, "", storeError(err)
 	}
 	v, ok := pick(vaults, t.Vault, func(v op.VaultOverview) (string, string) { return v.ID, v.Title })
 	if !ok {
-		return t, "", storeFailure()
+		return t, "", &ext.Error{Code: codeNotFound, Message: "the target 1Password vault was not found"}
 	}
 	t.Vault = v.ID
 	if t.Operation == "edit" {
@@ -291,7 +324,7 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 		}
 		it, err := n.item(ctx, t.Vault, t.Item)
 		if err != nil {
-			return t, "", storeFailure()
+			return t, "", storeError(err)
 		}
 		t.Title = it.Title
 	}
@@ -301,6 +334,13 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 // Full templates stay inside the node. Raw JSON preserves unrelated fields, sections, URLs and version.
 // Edits refuse items carrying passkeys or attachments because CLI JSON templates cannot safely preserve them.
 func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals []storeValue) (any, error) {
+	// Verify desktop authorization before running any op read/write so a lock or idle expiry during card approval
+	// fails fast with codeLocked instead of triggering an unattended desktop prompt or waiting 60s to time out.
+	if n.run != nil {
+		if err := n.authorized(ctx); err != nil {
+			return nil, storeError(err)
+		}
+	}
 	item := map[string]json.RawMessage{}
 	put := func(m map[string]json.RawMessage, k string, v any) { m[k], _ = json.Marshal(v) }
 	var fields []map[string]json.RawMessage
@@ -310,7 +350,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	if t.Operation == "edit" {
 		raw, err := n.run(ctx, "item", "get", t.Item, "--vault", t.Vault, "--format", "json", "--reveal")
 		if err != nil {
-			return nil, storeFailure()
+			return nil, storeError(err)
 		}
 		defer clear(raw)
 		if json.Unmarshal(raw, &item) != nil {
@@ -565,7 +605,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	}
 	out, err := run(ctx, template, args...)
 	if err != nil {
-		return nil, storeFailure()
+		return nil, storeError(err)
 	}
 	defer clear(out)
 	n.noteAuthorization(time.Now())
