@@ -760,7 +760,7 @@ func (a *app) toolPlaces(_ context.Context, in args) (string, error) {
 		if !ok {
 			all := a.fixedPlaces()
 			if len(all) == 0 {
-				return fmt.Sprintf("高德地图扩展里还没有配置「%s」或其他常用地点。可以在 设置 › 扩展 › 高德地图 或「高德地图 › 常用地点」页面添加；如果在 Persona 通用常用地点（list_places）里存过，也可以先查 list_places 拿到地址或坐标。", in.Name), nil
+				return fmt.Sprintf("高德地图扩展里还没有配置「%s」或其他常用地点。可以在 设置 › 扩展 › 高德地图 添加；如果在 Persona 通用常用地点（list_places）里存过，也可以先查 list_places 拿到地址或坐标。", in.Name), nil
 			}
 			names := make([]string, len(all))
 			for i, p := range all {
@@ -772,7 +772,7 @@ func (a *app) toolPlaces(_ context.Context, in args) (string, error) {
 	}
 	all := a.fixedPlaces()
 	if len(all) == 0 {
-		return "高德地图扩展里还没有配置常用地点。用户可以在 设置 › 扩展 › 高德地图 填写「家」「公司」「其他常用地点」，或在「高德地图 › 常用地点」页面添加；如果在 Persona 通用常用地点里存过，也可以用 list_places 查看。", nil
+		return "高德地图扩展里还没有配置常用地点。用户可以在 设置 › 扩展 › 高德地图 填写「家」「公司」「其他常用地点」；如果在 Persona 通用常用地点里存过，也可以用 list_places 查看。", nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "高德地图已配置的常用地点（共 %d 个；坐标均为 WGS-84）：", len(all))

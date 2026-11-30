@@ -10,8 +10,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// UI version 12 MapComponent builders and geometry helpers for both in-chat tool_views (compact snapshot cards) and
-// interactive nav_page tabs. All MapComponent coordinates are WGS-84; AMap GCJ-02 polylines are converted on decode.
+// UI version 12 MapComponent builders and geometry helpers for the in-chat tool_views (compact snapshot cards). All
+// MapComponent coordinates are WGS-84; AMap GCJ-02 polylines are converted on decode.
 
 const (
 	routePointsTotalBudget = 1500 // comfortably below wire.MapPointsMost (2000) and 128 KiB ConnectorCallResult limit
@@ -143,17 +143,6 @@ func fitViewport(pts []point, minSpanLat, minSpanLon float64) *wire.MapViewport 
 		SpanLat: floatPtr(spanLat),
 		SpanLon: floatPtr(spanLon),
 	}
-}
-
-// zoomSpan translates an AMap zoom level (3..17) into an approximate viewport span in degrees.
-func zoomSpan(zoom int) (spanLat, spanLon float64) {
-	if zoom <= 0 {
-		return 0.01, 0.012
-	}
-	deg := 720.0 / math.Exp2(float64(zoom))
-	spanLat = max(0.002, min(deg, 180))
-	spanLon = max(0.002, min(deg*1.35, 360))
-	return spanLat, spanLon
 }
 
 func mapTravelMode(amapMode string) string {

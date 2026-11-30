@@ -30,9 +30,9 @@ func TestManifestMatchesTheCode(t *testing.T) {
 		!slices.Equal(c[0].Hosts, []string{"restapi.amap.com"}) {
 		t.Fatalf("connectors %+v", c)
 	}
-	if len(m.Contributes.UI) != 2 ||
-		m.Contributes.UI[0].ID != pageUI || m.Contributes.UI[0].Placement != wire.PlacementNavPage || m.Contributes.UI[0].Icon != "location" ||
-		m.Contributes.UI[1].ID != cardUI || m.Contributes.UI[1].Placement != wire.PlacementOverviewCard || m.Contributes.UI[1].Opens != pageUI {
+	// Only the usage card: the standalone page (nav_page) was removed in 0.5.0, so the card opens nothing.
+	if len(m.Contributes.UI) != 1 ||
+		m.Contributes.UI[0].ID != cardUI || m.Contributes.UI[0].Placement != wire.PlacementOverviewCard || m.Contributes.UI[0].Opens != "" {
 		t.Fatalf("ui %+v", m.Contributes.UI)
 	}
 	if !slices.Equal(m.Permissions.Network, []string{"restapi.amap.com"}) {

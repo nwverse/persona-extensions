@@ -4,13 +4,13 @@
 
 Places, routes and weather in China for the Persona assistant, from the [AMap Web Service API](https://lbs.amap.com/api/webservice/summary) with the user's own key. Design: [#590](https://github.com/nwverse/persona-extensions/issues/590).
 
-Who it serves: everyday assistant users and anyone who wants an in-app map/route/quota workbench. The user fills in a key (and optionally fixed places such as `家`, `公司` and other frequent places) in 设置 › 扩展 › 高德地图, and gets eleven read-only assistant tools plus a dedicated「高德地图」page and overview card.
+Who it serves: everyday assistant users who ask about places, routes and weather in chat. The user fills in a key (and optionally fixed places such as `家`, `公司` and other frequent places) in 设置 › 扩展 › 高德地图, and gets eleven read-only assistant tools plus a card with this month's usage.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
 | `connectors` | `amap`, capabilities `status` and `tools` | `amap_search`, `amap_input_tips`, `amap_nearby`, `amap_geocode`, `amap_reverse_geocode`, `amap_district`, `amap_route`, `amap_distance`, `amap_static_map`, `amap_weather` and `amap_places`, all read-only, with no confirmation card. `amap_route`, `amap_search` and `amap_nearby` also attach compact UI v12 `ComponentMap` cards (`tool_views`, converted to WGS-84 with decoded AMap polylines and transit transfer stops) alongside standalone text answers. |
-| `ui` | `amap` (`nav_page`, icon `location`), `amap-card` (`overview_card`) | Interactive UI v12 `ComponentMap` views across `搜地点`, `算路线` (with real polylines, alternatives, waypoints, transit stops and one-tap commute) and `看地图` (and `ui.image` fallback on UI `< 12` or when live traffic overlay is toggled on), `常用地点` saved-place manager (`places.json`), city/place weather, and a zero-network monthly usage overview card. |
-| `skills` | `amap` | When to use which tool, using fixed/saved places (`amap_places` / direct aliases) or phone location first, and how to treat the quota. |
+| `ui` | `amap-card` (`overview_card`) | This month's request counts per allowance group and any paused group, drawn from memory without asking AMap. The phone apps show it above the list in Settings › Extensions, the web on Overview. It opens nothing: the standalone「高德地图」page (`nav_page`) it used to open was removed in 0.5.0 ([#1518](https://github.com/nwverse/persona-extensions/issues/1518)). |
+| `skills` | `amap` | When to use which tool, using fixed places (`amap_places` / direct aliases) or phone location first, and how to treat the quota. |
 
 ## The key
 
@@ -24,7 +24,7 @@ The key is sent only to `restapi.amap.com`, in the query string AMap requires. I
 
 ## Configuration (fixed places)
 
-Fixed places can be configured in **设置 › 扩展 › 高德地图** and/or managed inside the app on the **高德地图 › 常用地点** tab (`places.json` in the extension's data directory, `0600`).
+Fixed places are configured in **设置 › 扩展 › 高德地图**. Places saved on the **常用地点** tab of the page removed in 0.5.0 (`places.json` in the extension's data directory) are still read, so the tools keep them, but nothing writes that file any more; to change one, add a place with the same name in Settings, which takes precedence.
 
 | Setting | Type | Meaning |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Fixed places can be configured in **设置 › 扩展 › 高德地图** and/or 
 | `places` | `string[]` (max 20) | Additional named places: `名称: 目标` (ASCII `:` or full-width `：`), `名称 纬度,经度`, or a place name directly. Targets support addresses, POI names, or WGS-84 coordinates. |
 
 - **Settings validation**: `settings.check` validates syntax, coordinate ranges (`[-90,90]` / `[-180,180]`, not `0,0`), non-empty names, no bare unnamed coordinates, and duplicate names offline before probing AMap with the API key.
-- **Precedence**: Extension Settings entries take precedence over UI-saved entries in `places.json` on duplicate names or the canonical `home` / `company` slots, so UI state never silently shadows Settings.
+- **Precedence**: Extension Settings entries take precedence over the old page's entries in `places.json` on duplicate names or the canonical `home` / `company` slots, so those never shadow Settings.
 - **No extra quota when pinned with coordinates**: fixed places given with WGS-84 coordinates resolve in memory without querying AMap search or geocoding. Named/address fixed places are resolved globally (without inheriting another route endpoint's city hint) and cached like normal lookups.
 
 ## The tools
@@ -52,9 +52,9 @@ Every coordinate the tools take or give is **WGS-84 `纬度,经度`**, the syste
 | `amap_distance` | `origins` (1–20 fixed places, names, addresses, or WGS-84 `lat,lng`); `destination` or `destination_latitude` + `destination_longitude`; `mode` `driving` (default), `walking` or `straight`; `city`; `sort` `input` (default), `distance` or `duration` | Batch distance and duration from each origin to the destination, optionally sorted by nearest or fastest. |
 | `amap_static_map` | `latitude` + `longitude` or `place` (supports fixed place names); `markers` (up to 10, labelled A–J); `path` (2–20 points connected with a blue polyline); `city`; `zoom` 1–17; `width` / `height` 100–1024 (default 600×400); `traffic` | A standalone text summary plus a PNG map image (`ConnectorToolImage`, auto-falling back from `scale=2` to `scale=1` if over 1 MiB). |
 | `amap_weather` | `city` (name, 6-digit adcode, fixed place name such as `家`/`公司`, or WGS-84 `lat,lng`); `days` 0–4, default 3 | The live report (weather, °C, humidity, wind direction and force in 级, report time) and each day's day and night weather, low~high °C and wind. Data from the China Meteorological Administration through AMap. |
-| `amap_places` | optional `name` (fixed place name or alias such as `家`, `work`) | Read-only (0 AMap quota): lists fixed places configured in Settings or saved in `常用地点`, or details for a matching entry with source and aliases. |
+| `amap_places` | optional `name` (fixed place name or alias such as `家`, `work`) | Read-only (0 AMap quota): lists fixed places configured in Settings (and any the old page saved), or details for a matching entry with source and aliases. |
 
-A place given by name (a route's end, or the centre of a nearby search) is first checked against configured/saved fixed places (`家`, `公司`, custom entries and built-in aliases), which resolve globally without adopting another endpoint's `city` hint. An unconfigured name or address is looked up in one of two ways:
+A place given by name (a route's end, or the centre of a nearby search) is first checked against the fixed places (`家`, `公司`, custom entries and built-in aliases), which resolve globally without adopting another endpoint's `city` hint. An unconfigured name or address is looked up in one of two ways:
 
 - An **address**, meaning text with a number and a road, lane or house word (`阜通东大街6号`), is geocoded, which spends the larger allowance. A match no finer than a district (国家, 省, 市, 区县, 开发区, 乡镇, 未知) is searched for instead.
 - A **name** (`东方明珠`, `人民广场`) costs one keyword search. Geocoding matches bare names poorly: without a city, 东方明珠 went to a shop of that name in another province.
@@ -75,7 +75,7 @@ AMap's free allowances are monthly and shared by everything in a group. For a ve
 - **Pacing**: requests start at most three a second. One that would wait more than 3 seconds for its turn is refused as `rate_limited`.
 - **Too frequent** (`10004`, `10014`–`10016`, `10019`–`10021`): tried once more after a second, then `rate_limited`.
 - **Allowance used up**: `10003` and `10044` (and the overseas `10029`, `10045`) pause that group until midnight Beijing time; `40000` and `40003` until the 1st of next month. While paused, the group's tools answer at once without asking AMap, saying which tools still work. The pause survives a restart (`usage.json`).
-- **Counts**: every request that reached AMap is counted per group and month (Beijing time) in `usage.json` in the extension's data directory (0600), with a 32-bit fingerprint of the key so a new key starts from zero. The connector status shows them: `本月已用：搜索 12 次 · 地址和路线 30 次 · 天气 3 次`, and any paused group with when it resumes.
+- **Counts**: every request that reached AMap is counted per group and month (Beijing time) in `usage.json` in the extension's data directory (0600), with a 32-bit fingerprint of the key so a new key starts from zero. The connector status shows them (`本月已用：搜索 12 次 · 地址和路线 30 次 · 天气 3 次`, and any paused group with when it resumes), and so does the usage card.
 
 ## Status
 
@@ -87,7 +87,7 @@ AMap's free allowances are monthly and shared by everything in a group. For a ve
 
 ## Privacy
 
-Search words, addresses and coordinates (including resolved fixed places and the user's current position when the assistant passes it on) go from the hub machine to `restapi.amap.com`. Nothing else is sent, and `permissions.network` lists only that host. Query results are cached in memory only. On disk in the extension's data directory, `usage.json` (0600) keeps only request counts and quota pauses, and if the user adds places in the in-app `常用地点` tab, those places are stored locally in `places.json` (0600). Places configured in Extension Settings are stored in Persona's own extension configuration and read via `initialize`. Logs carry error codes, counts, and config parse warnings without secrets.
+Search words, addresses and coordinates (including resolved fixed places and the user's current position when the assistant passes it on) go from the hub machine to `restapi.amap.com`. Nothing else is sent, and `permissions.network` lists only that host. Query results are cached in memory only. On disk in the extension's data directory, `usage.json` (0600) keeps only request counts and quota pauses; a `places.json` (0600) left by the old page keeps the places saved there and is only read. Places configured in Extension Settings are stored in Persona's own extension configuration and read via `initialize`. Logs carry error codes, counts, and config parse warnings without secrets.
 
 ## Development
 
