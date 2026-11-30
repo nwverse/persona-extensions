@@ -186,6 +186,14 @@ type Evidence struct {
 	Quote   string `json:"quote"`
 	// Reported: the line talks about the entry's subject (someone else speaking of a person), not by them.
 	Reported bool `json:"reported,omitempty"`
+	// v0.5 source-authority, attribution, space, and revision provenance fields (all optional for 0.4.3 compatibility).
+	SessionClass   SessionClass     `json:"session_class,omitempty"`
+	Authority      SpeakerAuthority `json:"authority,omitempty"`
+	ReportedBy     string           `json:"reported_by,omitempty"`
+	Workspace      string           `json:"workspace,omitempty"`
+	Space          string           `json:"space,omitempty"`
+	SourceRev      string           `json:"source_rev,omitempty"`
+	MinutesVersion int              `json:"minutes_version,omitempty"`
 }
 
 // Impact is the real check that replaced "≥8 characters" (5.0): which assistant action changes, at which moment,
@@ -340,6 +348,12 @@ type Entry struct {
 	// Leverage is how far and how long the entry reaches, and the principle behind it, as the daily pass read them
 	// (daily/17, leverage.go). Absent on entries read before; the score falls back to the other fields then.
 	Leverage *Leverage `json:"leverage,omitempty"`
+
+	// v0.5 lifecycle-clock, guardrail-exemption, ledger-link, and seed-trust fields (all optional for 0.4.3 compatibility).
+	Clock           ClockKind `json:"clock,omitempty"`
+	GuardrailExempt bool      `json:"guardrail_exempt,omitempty"`
+	LedgerRef       string    `json:"ledger_ref,omitempty"`
+	TrustLevel      string    `json:"trust_level,omitempty"`
 }
 
 // Shown is the text the user sees: their own version when they wrote one.

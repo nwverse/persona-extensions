@@ -414,7 +414,10 @@ type State struct {
 	Readings      []entry.Reading                `json:"readings,omitempty"`
 	ActiveDays    []string                       `json:"active_days,omitempty"` // sorted days with any source data
 	Cursors       map[string]string              `json:"cursors,omitempty"`     // per source: where incremental reading resumes
-	Backfill      *Backfill                      `json:"backfill,omitempty"`
+	// DirtyRecordings records recording IDs flagged by kb.changed (recording ID -> changed timestamp/reason)
+	// so Daily passes re-read overwritten minutes or recaps even after process restarts (v0.5).
+	DirtyRecordings map[string]string `json:"dirty_recordings,omitempty"`
+	Backfill        *Backfill         `json:"backfill,omitempty"`
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
@@ -582,6 +585,9 @@ func (s *State) init(now time.Time) {
 	}
 	if s.Cursors == nil {
 		s.Cursors = map[string]string{}
+	}
+	if s.DirtyRecordings == nil {
+		s.DirtyRecordings = map[string]string{}
 	}
 	if s.Exits == nil {
 		s.Exits = &entry.Exits{}
