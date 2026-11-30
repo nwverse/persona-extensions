@@ -187,27 +187,28 @@ func snapshot(t *testing.T, dir string) string {
 	return b.String()
 }
 
-// A transcript is read only when the hub's list says the user opened its conversation: one a task opened (its role=user
-// messages are Persona's prompts) is not, and with no list none is.
+// A transcript is read only when its origin is admissible: plain tasks without a space, lark_agent, and unlisted
+// sessions are skipped, while channel and human-interactive spawned conversations are admitted (v0.5 P0-3).
 func TestTranscriptsOnlyUserOpened(t *testing.T) {
 	_, dir := source(t)
 	loc := time.UTC
 	ctx := context.Background()
 	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for name, origins := range map[string]map[string]string{
-		"task":    {session: "task"},
-		"spawned": {session: "spawned"},
-		"agent":   {session: "lark_agent"},
-		"none":    nil,
+		"task":  {session: "task"},
+		"agent": {session: "lark_agent"},
+		"none":  nil,
 	} {
 		src := FromDir(emptySource{}, dir, origins, loc)
 		if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 0 {
 			t.Errorf("%s: read %+v", name, es)
 		}
 	}
-	src := FromDir(emptySource{}, dir, map[string]string{session: "channel"}, loc)
-	if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 1 {
-		t.Errorf("channel: %+v", es)
+	for _, origin := range []string{"channel", "extension", "spawned"} {
+		src := FromDir(emptySource{}, dir, map[string]string{session: origin}, loc)
+		if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 1 {
+			t.Errorf("%s: %+v", origin, es)
+		}
 	}
 }
 
