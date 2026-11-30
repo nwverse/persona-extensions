@@ -117,9 +117,10 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 				Subject: "星云网关", Target: "占位同事甲", Text: "星云网关 waiting_on 占位同事甲 审批旧工单",
 				Status: entry.Stable, Count: 3, First: "2026-10-01", Last: "2026-10-05", Tagged: true, Origin: entry.Behavior,
 			},
-			// Pre-cutoff and post-cutoff entries backing portrait claims.
+			// Pre-cutoff and post-cutoff entries backing portrait claims (Origin=Behavior keeps e-pt-pre out of Band 1B
+			// when primary portrait Band 1B claims exist, so pt-val-pre remains strictly recall-only in values_beliefs).
 			"e-pt-pre": {
-				ID: "e-pt-pre", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
+				ID: "e-pt-pre", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
 				Text: "工程评审时优先追问证据链与边界条件", Count: 2, First: "2026-10-12", Last: "2026-11-25", Tagged: true,
 			},
 			"e-pt-post": {
@@ -542,6 +543,10 @@ func TestHardEvalV05RecallTwoLayerAndDenoising(t *testing.T) {
 	idx := collabNames(st)
 	mems := heMemoriesWithV05(st, ov, nil, f, "2026-11-15", 16384, v05)
 
+	// Verify recall-only values_beliefs claim stays out of resident yet surfaces on demand in recallTwoLayerWithV05.
+	if strings.Contains(mems["resident"], "工程评审优先追问可复现证据链") {
+		t.Errorf("values_beliefs portrait claim should remain recall-only, not standing:\n%s", mems["resident"])
+	}
 	sit := "准备找小甲推进星云网关灰度变更，并核对极光缓存默认超时参数配置以及评审原则和证据链边界条件。"
 	withEnt := idx.recallTwoLayerWithV05(st, ov, f, "2026-11-15", sit, mems["resident"], 2048, true, v05)
 	if !strings.Contains(withEnt, "核对上游配额与回滚快照") {
