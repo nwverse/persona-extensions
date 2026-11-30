@@ -188,7 +188,9 @@ func (s *server) program(version string, manifest json.RawMessage) ext.Program {
 		Init: func(ctx context.Context, init *ext.Init, _ *ext.Hub) (map[string]any, error) {
 			return nil, s.start(ctx, init.InitializeParams)
 		},
-		Namespaces: map[string]ext.Handler{"agent": s.event},
+		// The manager hands a program the hub's events as event.<topic> (extmgr's emit), which the SDK gives the "event"
+		// namespace with the topic as the method (docs/extensions/extensions.md "Events").
+		Namespaces: map[string]ext.Handler{"event": s.event},
 		HTTP:       s,
 	}
 }
@@ -247,14 +249,15 @@ func (s *server) start(ctx context.Context, p extwire.InitializeParams) error {
 	return nil
 }
 
-// event takes the hub's events (namespace agent): agent.changed goes to the link.
+// event takes the hub's events (namespace event, the topic as the method): agent.changed goes to the link, any other
+// topic is not this program's.
 func (s *server) event(_ context.Context, method string, params json.RawMessage) (any, error) {
 	select {
 	case <-s.ready:
 	default:
 		return nil, nil // before initialize: nothing listens yet
 	}
-	if method == "changed" {
+	if method == eventAgentChanged {
 		s.pl.link.agentChanged(params)
 	}
 	return nil, nil

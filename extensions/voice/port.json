@@ -482,7 +482,7 @@
     {
       "src": "server/internal/modules/voice/fakehub_test.go",
       "dst": "internal/voice/fakehub_test.go",
-      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, /channels or files routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be."
+      "why": "The fake hub sends agent.changed to the plugins' links as nwverse/persona#17894's hub does (a state change, with ended when the conversation leaves working; a turn's end; a card raised or answered; never a line), instead of serving /api/v1/ws. No …/live, /channels or files routes, nor the socket's backlog (lastExchanges): any route the program does not call is answered 403 and noted (otherRoutes), as a scoped token's would be; a Persona node's probe of a new local port (GET /, User-Agent persona-ports) is not noted."
     },
     {
       "src": "server/internal/modules/voice/hub.go",
@@ -527,7 +527,7 @@
     {
       "src": "server/internal/modules/voice/plugin.go",
       "dst": "internal/voice/plugin.go",
-      "why": "Run is the SDK's ext.Main with Program: initialize gives the settings, secrets, hub URL and token, and locale (start); agent.changed goes to the link; the API is served on the hub's socket by the SDK, 503 until initialize. Every call and transcription job ends with initialize's context (callContext), endOpenCalls cancels the calls open, and a socket asked for once it ended is 503 (stopping). No PERSONA_* environment, no socket of its own (osproc, identity), no archive bookkeeping."
+      "why": "Run is the SDK's ext.Main with Program: initialize gives the settings, secrets, hub URL and token, and locale (start); agent.changed goes to the link (as the manager sends it: event.agent.changed, the SDK's event namespace); the API is served on the hub's socket by the SDK, 503 until initialize. Every call and transcription job ends with initialize's context (callContext), endOpenCalls cancels the calls open, and a socket asked for once it ended is 503 (stopping). No PERSONA_* environment, no socket of its own (osproc, identity), no archive bookkeeping."
     },
     {
       "src": "server/internal/modules/voice/runs_test.go",
@@ -631,7 +631,7 @@
     },
     {
       "dst": "internal/voice/program_test.go",
-      "why": "TestCallReconnectsAgainstStandIn and TestProgramBeforeAndAtInitialize: the program as the hub runs it, over the process protocol, against the fake hub and upstream. TestCancellingInitializeEndsOpenCalls and TestCancellingInitializeEndsTranscriptionJobs: initialize's context ending ends every call and job (quiet ones, ones opening meanwhile), their listeners and sockets, and later sockets are 503."
+      "why": "TestCallReconnectsAgainstStandIn, TestProgramHearsAgentChangedAsTheManagerSendsIt and TestProgramBeforeAndAtInitialize: the program as the hub runs it, over the process protocol (the hub's events as the manager sends them, event.agent.changed), against the fake hub and upstream. TestCancellingInitializeEndsOpenCalls and TestCancellingInitializeEndsTranscriptionJobs: initialize's context ending ends every call and job (quiet ones, ones opening meanwhile), their listeners and sockets, and later sockets are 503."
     },
     {
       "dst": "internal/voice/uplink_test.go",

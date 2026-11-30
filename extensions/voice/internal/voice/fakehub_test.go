@@ -323,7 +323,12 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// None of the routes the program calls: the package's token opens no other (TestRoutesClosedToExtensionTokens in
-		// the hub), so it is noted for the tests to fail on.
+		// the hub), so it is noted for the tests to fail on. Not a Persona node's probe of a new local port (GET /,
+		// User-Agent persona-ports, server/internal/node/ports.go) on a machine that runs one: the program sends none.
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.UserAgent() == "persona-ports" {
+			http.NotFound(w, r)
+			return
+		}
 		h.mu.Lock()
 		h.others = append(h.others, r.Method+" "+r.URL.Path)
 		h.mu.Unlock()

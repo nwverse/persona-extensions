@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "voice",
   "name": "实时语音",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "nwverse",
   "icon": "assets/icon.png",
   "description": "在 App 里和 Persona 实时语音对话，语音来自 GPT-Live 兼容的实时服务。填服务地址和 Key 后打开。",

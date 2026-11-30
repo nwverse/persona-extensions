@@ -131,14 +131,17 @@ func TestCallReconnectsAgainstStandIn(t *testing.T) {
 	if prog.pl.link.language() != "en" {
 		t.Fatalf("language %q, initialize said en", prog.pl.link.language())
 	}
+	// A call's first look comes on its tracker's first tick whatever lookEvery says: once it is over, with the look
+	// off, nothing but the event below can read the run again.
+	waitFor(t, "the resumed call's first look", func() bool { return lookedWithRuns(prog.pl) })
 
-	// The turn ends: the hub tells the program over the protocol, as the manager hands an extension its events (the
-	// fake hub has no link of this program's: only this event can wake the run).
+	// The turn ends: the hub tells the program over the protocol, as the manager hands an extension its events
+	// (event.<topic>, extmgr's emit; the fake hub has no link of this program's: only this event can wake the run).
 	hub.status("a1", "working")
 	hub.add("a1", proto.Item{Role: "assistant", Kind: proto.KindText, Text: "All 212 tests passed."})
 	hub.end("a1")
 	ended := time.Now()
-	if err := host.Hear("agent.changed", map[string]any{"machine_id": "m", "session_id": "a1", "ended": true}); err != nil {
+	if err := host.Hear("event.agent.changed", map[string]any{"machine_id": "m", "session_id": "a1", "ended": true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := content(up.nextMatch("the answer, said", func(f map[string]any) bool {
@@ -323,4 +326,59 @@ func TestCallContextEndsWithTheExtension(t *testing.T) {
 	if after.Err() == nil {
 		t.Fatal("a call made after the extension stopped runs")
 	}
+}
+
+// The manager hands a program the hub's events as event.<topic> (extmgr's emit), which the SDK gives the "event"
+// namespace with the topic as the method: agent.changed reaches the link only that way. Another topic, and the bare
+// topic no manager sends, are ignored.
+func TestProgramHearsAgentChangedAsTheManagerSendsIt(t *testing.T) {
+	out := &lockedLog{}
+	s := newServer(log.New(out, "", 0))
+	prog := s.program("1.0.1", json.RawMessage(programManifest))
+	hub := agentHub(t)
+	host := exttest.StartWith(t, []byte(programManifest), exttest.Serve(t, prog), func(p *extwire.InitializeParams) {
+		p.Config = json.RawMessage(`{"url":"ws://127.0.0.1:1/v1/live","dialect":"live","models":["m1"]}`)
+		p.Secrets = map[string]string{"key": "sk-live"}
+		p.Hub.URL, p.Hub.Token, p.Hub.Locale = hub.server(t).URL, "hubtoken", "en"
+	})
+	<-s.ready
+	const heard = "hub link: agent.changed events come"
+	change := map[string]any{"machine_id": "m", "session_id": "a1", "ended": true}
+	for _, ignored := range []string{"event.agent.needs_you", "agent.changed"} {
+		if err := host.Hear(ignored, change); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // events are handed over in their own goroutines
+	if strings.Contains(out.String(), heard) {
+		t.Fatalf("an event other than event.agent.changed reached the link:\n%s", out)
+	}
+	if err := host.Hear("event.agent.changed", change); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "event.agent.changed to reach the link", func() bool { return strings.Contains(out.String(), heard) })
+}
+
+// lookedWithRuns says whether an open call follows runs and its tracker has looked at the hub once (asked on the
+// tracker's own loop, as its ops are).
+func lookedWithRuns(pl *Plugin) bool {
+	looked := false
+	pl.open.Range(func(k, _ any) bool {
+		c := k.(*conversation)
+		if c.runs == nil {
+			return true
+		}
+		answer := make(chan bool, 1)
+		select {
+		case c.runs.ops <- func() { answer <- len(c.runs.runs) > 0 && !c.runs.last.IsZero() }:
+		case <-time.After(time.Second):
+			return true
+		}
+		select {
+		case looked = <-answer:
+		case <-time.After(time.Second):
+		}
+		return !looked
+	})
+	return looked
 }
