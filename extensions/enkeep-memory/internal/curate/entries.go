@@ -83,35 +83,54 @@ func overlapTwin(s *store.State, e *entry.Entry) *entry.Entry {
 // overlapSame: the bigram likeness above which two observations on the same line are one.
 const overlapSame = 0.6
 
-// blockedS3S4Authority enforces the 0.4.0 §1.2 hard gate at storage entry: pure S3/S4 (agent/tool) evidence may
-// never create persona or workflow entries, and may create judgement entries only when backed by direct user
-// (WhoSelf + RoleUser) correction evidence.
-func blockedS3S4Authority(e *entry.Entry) bool {
+// blockedUntrustedAgentAuthority enforces the v0.5 §1.2–1.3 storage-entry gate using entry.IsUntrustedAgentOnly:
+//   - SessionDirectHuman S3 entries with AuthDirectSelfStatement/AuthDirectSelfCorrection are allowed into
+//     Persona/Workflow/Judgement/People;
+//   - SessionDispatchedTask, SessionMetaDev, and SessionScheduled are 100% blocked from Persona/Workflow/People/Judgement;
+//   - SessionCodingAgent and legacy S3/S4-only entries without v0.5 authority are blocked from Persona/Workflow/People
+//     and allowed into Judgement only with direct WhoSelf correction evidence.
+func blockedUntrustedAgentAuthority(e *entry.Entry) bool {
 	if e == nil || len(e.Evidence) == 0 || entry.IsTrueUserOwned(e) {
 		return false
 	}
-	if e.Facet != entry.Persona && e.Facet != entry.Workflow && e.Facet != entry.Judgement {
+	if e.Facet != entry.Persona && e.Facet != entry.Workflow && e.Facet != entry.Judgement && e.Facet != entry.People {
 		return false
 	}
-	allS3S4 := true
-	for _, ev := range e.Evidence {
-		if ev.Source != entry.SrcAgent && ev.Source != entry.SrcTools {
-			allS3S4 = false
-			break
-		}
-	}
-	if !allS3S4 {
-		return false
-	}
-	if e.Facet == entry.Persona || e.Facet == entry.Workflow {
+	if allBlockedAgentSessions(e) {
 		return true
 	}
-	// Judgement from S3/S4 requires explicit direct WhoSelf correction evidence.
+	if !entry.IsUntrustedAgentOnly(e) {
+		return false
+	}
+	if e.Facet == entry.Persona || e.Facet == entry.Workflow || e.Facet == entry.People {
+		return true
+	}
+	// Judgement from coding_agent / legacy S3/S4 requires explicit direct WhoSelf correction evidence.
 	for _, ev := range e.Evidence {
+		if ev.SessionClass == entry.SessionDispatchedTask || ev.SessionClass == entry.SessionMetaDev || ev.SessionClass == entry.SessionScheduled || ev.Authority == entry.AuthAutomatedDispatch {
+			continue
+		}
 		if ev.Who == entry.WhoSelf && (ev.Role == "" || ev.Role == voice.RoleUser) {
-			if strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || fastCue.MatchString(ev.Quote) {
+			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || fastCue.MatchString(ev.Quote) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func allBlockedAgentSessions(e *entry.Entry) bool {
+	if e == nil || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Authority == entry.AuthUserConfirmedSeed {
+			return false
+		}
+		switch ev.SessionClass {
+		case entry.SessionDispatchedTask, entry.SessionMetaDev, entry.SessionScheduled:
+		default:
+			return false
 		}
 	}
 	return true
@@ -122,7 +141,7 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 	if tombstoned(s, e.Facet, e.Text, e.Person) {
 		return ""
 	}
-	if blockedS3S4Authority(e) {
+	if blockedUntrustedAgentAuthority(e) {
 		return ""
 	}
 	if e.Grain == "" {
@@ -131,8 +150,16 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 	if e.Origin == "" {
 		e.Origin = entry.Behavior
 	}
+	if entry.IsGuardrailExempt(e) {
+		e.GuardrailExempt = true
+		e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
+		e.SanitizeGuardrailCategories()
+	}
 	if e.MemoryClass == "" && entry.ClassifyOpsRunbook(e) {
 		e.MemoryClass = entry.ClassOpsRunbook
+	}
+	if e.Clock == "" {
+		e.Clock = entry.ClockOf(e)
 	}
 	id := EntryID(e.Facet, e.Grain, e.Text, e.Person)
 	now := c.stamp()

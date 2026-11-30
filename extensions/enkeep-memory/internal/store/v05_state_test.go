@@ -116,3 +116,73 @@ func TestStateV043CompatibilityAndDirtyRecordingsPersistence(t *testing.T) {
 		t.Errorf("rec-002 dirty marker = %q", got)
 	}
 }
+
+func TestSeenSessionV05DiagnosticsPersistenceAndCompat(t *testing.T) {
+	legacyJSON := `{"title":"work","agent":"claude","last":"2026-11-28","updated":"2026-11-28T10:00:00Z"}`
+	var legacy SeenSession
+	if err := json.Unmarshal([]byte(legacyJSON), &legacy); err != nil {
+		t.Fatalf("unmarshal legacy SeenSession: %v", err)
+	}
+	if legacy.HasReadIssue() || legacy.SessionClass != "" || legacy.ReadErr != "" || legacy.Truncated {
+		t.Fatalf("legacy SeenSession unexpected fields: %+v", legacy)
+	}
+	b, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{"session_class", "read_err", "read_err_at", "items_read", "truncated", "empty_reason"} {
+		if strings.Contains(string(b), `"`+omitted+`"`) {
+			t.Errorf("zero v0.5 field %q should be omitted from JSON: %s", omitted, b)
+		}
+	}
+
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.SeenSessions = map[string]*SeenSession{
+		"m1/s-err": {
+			Title:        "failed-session",
+			Agent:        "codex",
+			Last:         "2026-11-29",
+			SessionClass: entry.SessionCodingAgent,
+			ReadErr:      "hub 504: timeout",
+			ReadErrAt:    "2026-11-29T12:00:00Z",
+		},
+		"m1/s-trunc": {
+			Title:        "long-session",
+			Agent:        "dsh",
+			Last:         "2026-11-29",
+			First:        "2026-03-14",
+			SessionClass: entry.SessionDirectHuman,
+			ItemsRead:    943,
+			Truncated:    true,
+		},
+		"m1/s-empty": {
+			Title:       "archived-empty",
+			Last:        "2026-11-29",
+			EmptyReason: "archived_empty",
+		},
+	}
+	st.S.DirtyRecordings["rec-keep"] = "2026-11-30T10:00:00Z"
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := reopened.S.SeenSessions["m1/s-err"]; s == nil || !s.HasReadIssue() || s.ReadErr != "hub 504: timeout" || s.SessionClass != entry.SessionCodingAgent {
+		t.Fatalf("reopened s-err: %+v", s)
+	}
+	if s := reopened.S.SeenSessions["m1/s-trunc"]; s == nil || !s.HasReadIssue() || !s.Truncated || s.ItemsRead != 943 || s.SessionClass != entry.SessionDirectHuman {
+		t.Fatalf("reopened s-trunc: %+v", s)
+	}
+	if s := reopened.S.SeenSessions["m1/s-empty"]; s == nil || !s.HasReadIssue() || s.EmptyReason != "archived_empty" {
+		t.Fatalf("reopened s-empty: %+v", s)
+	}
+	if reopened.S.DirtyRecordings["rec-keep"] != "2026-11-30T10:00:00Z" {
+		t.Fatalf("DirtyRecordings lost after SeenSession update: %v", reopened.S.DirtyRecordings)
+	}
+}

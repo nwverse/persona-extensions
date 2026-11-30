@@ -428,16 +428,36 @@ var (
 		`|\b(task_plan|agent_start|decisions_query|memory_sources|memory\.entries|kb\.update|kb\.read|` +
 		`ask_user|todo_create|enkeep[-_]memory|persona-extensions|testflight|deriveddata|app\s*store\s*connect)\b`)
 
-	// opsRunbookZHRe detects Chinese environment/deployment/CI/quota/platform-mechanism workflow rules.
+	// opsRunbookZHRe detects Chinese concrete environment/deployment/CI/script/quota/platform-mechanism runbooks.
+	// Generic collaboration rules (progress reporting, authorized execution, PR/milestone governance) are excluded so
+	// they pass cleanly into ClassUniversalContract (v0.5 §2.5).
 	opsRunbookZHRe = regexp.MustCompile(`(?i)` +
-		`部署到|放\s*VPS|跑门禁|CI\s*门禁|门禁脚本|定时脚本|定时任务|端口转发|跳板机|容器镜像|镜像升级|` +
-		`轮换密钥|API\s*限流|额度.{0,8}分流|改配置前.{0,6}备份|工作树|合入\s*main|合并\s*PR|推分支|拉取仓库|环境变量|` +
-		`草稿\s*PR|draft\s*pr|合并脚本|squash\s*merge`)
+		`部署到|部署脚本|放\s*VPS|CI\s*门禁|门禁脚本|定时脚本|端口转发|跳板机|容器镜像|镜像升级|` +
+		`轮换密钥|API\s*限流|额度.{0,8}分流|改配置前.{0,6}备份|工作树|推分支|拉取仓库|环境变量|` +
+		`合并脚本|squash\s*merge`)
+
+	// opsScopeInfraRe identifies concrete machine/host/tool/service object scopes (excluding abstract topics such as
+	// general progress reporting or communication norms).
+	opsScopeInfraRe = regexp.MustCompile(`(?i)` +
+		`\b(host|node|server|box|vm|machine|runner|db|redis|pg|postgres|mysql|proxy|gateway|cli|script|service|api|bot)[-_][a-z0-9._-]+\b` +
+		`|主机|节点|服务器|跳板机|测试机|预发机|构建机|容器|数据库|脚本|网关|端口|仓库|镜像|命令行|终端|代理`)
 )
 
-// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool ops runbook (0.4.0 §1.3):
-// any tools-facet entry, any entry already tagged ClassOpsRunbook, or any entry whose own text/object names concrete
-// hosts, tools, CLI commands, APIs, repositories or platform-specific workflow mechanics.
+func isConcreteInfraScopeName(name string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return false
+	}
+	return opsRunbookCommandRe.MatchString(n) ||
+		opsRunbookInfraRe.MatchString(n) ||
+		opsRunbookZHRe.MatchString(n) ||
+		opsScopeInfraRe.MatchString(n)
+}
+
+// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool ops runbook (v0.5 §2.5):
+// any tools-facet entry, any entry explicitly tagged ClassOpsRunbook, or any non-world/non-people entry whose own
+// text or concrete infra object scope binds to specific hosts, CLI commands, scripts, APIs, or deployment mechanics.
+// Pure guardrails and explicit universal contracts without concrete infra bindings return false.
 func ClassifyOpsRunbook(e *Entry) bool {
 	if e == nil {
 		return false
@@ -448,10 +468,21 @@ func ClassifyOpsRunbook(e *Entry) bool {
 	if e.Facet == World || e.Facet == People {
 		return false
 	}
+	if e.MemoryClass == ClassUniversalContract || IsGuardrailExempt(e) {
+		return false
+	}
+	hasGlobal := false
+	hasConcreteInfraScope := false
 	for _, s := range e.Scopes {
-		if s.Kind == ScopeObject && strings.TrimSpace(s.Name) != "" {
-			return true
+		if s.Kind == ScopeGlobal {
+			hasGlobal = true
 		}
+		if s.Kind == ScopeObject && isConcreteInfraScopeName(s.Name) {
+			hasConcreteInfraScope = true
+		}
+	}
+	if hasConcreteInfraScope && !hasGlobal {
+		return true
 	}
 	for _, txt := range e.PayloadTexts() {
 		if strings.TrimSpace(txt) == "" {

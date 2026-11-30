@@ -13,7 +13,7 @@ import (
 // the same chat-day is digested again only when the prompt actually changed (and raw answers stay comparable).
 const (
 	TriagePrompt = "triage/2"
-	DailyPrompt  = "daily/19"
+	DailyPrompt  = "daily/20"
 	WeeklyPrompt = "weekly/2"
 	MemoryPrompt = "memory/2"
 	SynthPrompt  = "synth/1"
@@ -148,10 +148,17 @@ type Observation struct {
 	Commitment *ObsCommitment `json:"commitment,omitempty"`
 	Inferred   bool           `json:"inferred,omitempty"`
 	Reported   bool           `json:"reported,omitempty"`
+	ReportedBy string         `json:"reported_by,omitempty"`
 	Domain     string         `json:"domain"`              // work | life
 	Sensitive  string         `json:"sensitive,omitempty"` // emotion | finance | health | family, or ""
 	Scope      string         `json:"scope,omitempty"`     // global, or the project, runtime, machine or tool
 	Durable    bool           `json:"durable,omitempty"`   // the user said it holds from now on ("always", "remember this")
+	// v0.5 optional ledger, authority, guardrail-exemption, and software-spec clues (daily/20).
+	GuardrailExempt bool   `json:"guardrail_exempt,omitempty"`
+	IsSoftwareSpec  bool   `json:"is_software_spec,omitempty"`
+	LedgerRef       string `json:"ledger_ref,omitempty"`
+	LedgerRel       string `json:"ledger_rel,omitempty"` // reinforce | violation | counter
+	Authority       string `json:"authority,omitempty"`  // entry.SpeakerAuthority value when clear
 	// daily/17 (and on): how far it reaches and how long it holds, the principle behind it, and for a way of thinking its
 	// dimension and a few words naming the behaviour (entry.Leverage).
 	Reach             string     `json:"reach,omitempty"`
@@ -201,6 +208,8 @@ type Item struct {
 	ImpactObject string     `json:"impact_object,omitempty"`
 	Domain       string     `json:"domain,omitempty"`    // work | life
 	Sensitive    string     `json:"sensitive,omitempty"` // emotion | finance | health | family, or ""
+	Authority    string     `json:"authority,omitempty"`
+	ReportedBy   string     `json:"reported_by,omitempty"`
 	Evidence     []Evidence `json:"evidence"`
 	Confidence   string     `json:"confidence"` // high | medium | low
 }

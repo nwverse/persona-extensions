@@ -436,7 +436,7 @@ type ModelPause struct {
 }
 
 // SeenSession is what a pass knew of an agent session when the hub listed it: enough to name it and read its days
-// again once the list no longer has it.
+// again once the list no longer has it, plus v0.5 session classification and read diagnostics.
 type SeenSession struct {
 	Title     string    `json:"title,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
@@ -451,6 +451,22 @@ type SeenSession struct {
 	// First is the local day of the session's first item, when a pass read it from the start: a day before it has
 	// nothing of the session to read.
 	First string `json:"first,omitempty"`
+	// v0.5 S3 diagnostics and generic session classification (all optional for 0.4.3 JSON compatibility).
+	SessionClass entry.SessionClass `json:"session_class,omitempty"`
+	ReadErr      string             `json:"read_err,omitempty"`
+	ReadErrAt    string             `json:"read_err_at,omitempty"`
+	ItemsRead    int                `json:"items_read,omitempty"`
+	Truncated    bool               `json:"truncated,omitempty"`
+	EmptyReason  string             `json:"empty_reason,omitempty"`
+}
+
+// HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read
+// without any dated items (v0.5 §1.4 observability).
+func (s *SeenSession) HasReadIssue() bool {
+	if s == nil {
+		return false
+	}
+	return s.ReadErr != "" || s.Truncated || (s.First == "" && s.EmptyReason != "")
 }
 
 // HistoryRead is how a day's pass could list the day's agent sessions from the hub's session history.

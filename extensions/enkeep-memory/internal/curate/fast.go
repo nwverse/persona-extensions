@@ -4,25 +4,38 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
+	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
-// The correction fast path (0.2.0-beta.52, design l0-leverage §11 change 3, after the collaboration gap analysis):
-// a correction the user makes in a conversation with the assistant waited for the next night's pass and then stood
-// as a candidate, so the same mistake came back within a day or two. Every few minutes, when nothing else runs, the
-// day's assistant conversations (S1) are looked at past where the last look stopped; a conversation where a line of
-// the user's reads as a correction is read at once with the daily prompt (one call), and the snapshot is published,
-// so the standing set takes the correction in this turn's next page. The source cursors are not moved and the day
-// is not marked read: the night's pass reads the whole day as always, and a sighting counts once per session and day.
+// The correction & decision fast path (0.2.0-beta.52, expanded in v0.5 §6.4):
+// a correction or direct user decision made in today's assistant conversations (S1) or direct-human agent
+// sessions (S3 SessionDirectHuman, plus direct non-relayed user corrections in active coding-agent S3 sessions)
+// is digested within minutes so it reaches the standing hot slot and ledger on the same day. The source cursors
+// are not moved and the day is not marked read: the night's pass reads the whole day as always, and a sighting
+// counts once per session and day.
 
 // fastCue is what a user's correction of the assistant reads like (a cue only: the daily prompt decides).
 var fastCue = regexp.MustCompile(`不是说|说过|说了.{0,6}(遍|次)|又(来|犯|是|这样)|别再|不要再|为什么还|怎么还|怎么又|第[二三四五六]遍|以后(都|一律|别|不要)|一律|直接(做|干|往下)|别(问|来问)我|不用问|搞错|错了|你他妈|脱裤子|(?i)\b(stop|don't|do not) (ask|do that)\b|i (already )?told you|again\?`)
+
+// fastDecisionCue detects explicit direct user decisions and durable directives in SessionDirectHuman turns
+// (v0.5 §6.4: "就按这个定", "切换到", "设为", "记住以后", etc.).
+var fastDecisionCue = regexp.MustCompile(`就按(这个|这样|此)定|就这么定|定下来|切换到|切到|改成|改为|设为|设定为|记住(以后|下次)|从(今天|现在)起|以后都按|统一用|默认用|(?i)\b(let's go with|switch to|set it to|remember (this|from now on)|from now on)\b`)
+
+func matchesFastCue(body string, includeDecisions bool) bool {
+	if fastCue.MatchString(body) {
+		return true
+	}
+	return includeDecisions && fastDecisionCue.MatchString(body)
+}
 
 const (
 	// FastEvery is how often the fast path looks, when nothing else runs.
@@ -60,7 +73,9 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	c.collectBegin(day) // the sources read today; nothing is committed (no collectEnd)
-	units, err := c.unitsWhere(ctx, day, func(kind, id string) bool { return kind == "chats" && strings.HasPrefix(id, "persona-") })
+	units, err := c.unitsWhere(ctx, day, func(kind, id string) bool {
+		return (kind == "chats" && strings.HasPrefix(id, "persona-")) || kind == srcs.KindAgents
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -73,9 +88,19 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	n := 0
 	for i := range units {
 		u := &units[i]
-		if unitCode(u) != entry.SrcAssistant {
+		code := unitCode(u)
+		if code != entry.SrcAssistant && code != entry.SrcAgent {
 			continue
 		}
+		sessionCls := UnitSessionClass(u, c.St.S)
+		if sessionCls == entry.SessionScheduled {
+			continue
+		}
+		if code == entry.SrcAgent && sessionCls == entry.SessionDispatchedTask {
+			continue
+		}
+		setSessionClassTag(u, sessionCls)
+		includeDecisions := sessionCls == entry.SessionDirectHuman
 		key := u.Ref + "@" + day
 		last := c.St.S.FastSeen[key]
 		top, hit := last, false
@@ -84,7 +109,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				continue
 			}
 			top = max(top, l.N)
-			if u.Who[l.N] == entry.WhoSelf && fastCue.MatchString(l.Body) {
+			if u.Who[l.N] == entry.WhoSelf && !strings.HasPrefix(l.Body, relay.RelayedMark) && matchesFastCue(l.Body, includeDecisions) {
 				hit = true
 			}
 		}
@@ -112,13 +137,14 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				break
 			}
 		}
-		// Mark newly observed or updated correction rules from this fast-path pass as temporary hot-slot contracts
-		// (unified design §2.1: TTL 7 days, stands in Bucket 0 until L1 SyncContracts absorbs them).
+		// Mark newly observed or updated correction/durable rules from this fast-path pass as temporary hot-slot contracts
+		// (unified design §2.1 / v0.5 §6.4: TTL 7 days, stands in Bucket 0 until L1/ledger absorbs them).
 		for id, e := range c.St.S.Entries {
 			if prevUpdated[id] == e.Updated || !e.Live() || entry.KindOf(e) != entry.KindRules {
 				continue
 			}
-			if strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || entry.Hard(e) {
+			if strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || entry.Hard(e) ||
+				slices.Contains(e.Flags, flagDurable) || entry.IsGuardrailExempt(e) {
 				entry.SetFastHot(e, day)
 				run.Counts["fast_hot_marked"]++
 			}
