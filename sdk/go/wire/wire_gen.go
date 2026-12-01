@@ -1189,19 +1189,20 @@ type InitializeResult struct {
 
 // UIParams: ui.render's and ui.action's parameters: what to draw, where, for whom.
 type UIParams struct {
-	Contribution string            `json:"contribution"`
-	State        string            `json:"state"`
-	Action       string            `json:"action,omitempty"`
-	Values       map[string]string `json:"values,omitempty"`
-	Placement    string            `json:"placement"`
-	Size         string            `json:"size"`
-	UIVersion    int               `json:"ui_version"`
-	TZ           string            `json:"tz,omitempty"`
-	Locale       string            `json:"locale,omitempty"`
-	Platform     string            `json:"platform,omitempty"`
-	Machine      *UIMachine        `json:"machine,omitempty"`
-	Launcher     *UILauncher       `json:"launcher,omitempty"`
-	Item         *UIInboxItem      `json:"item,omitempty"`
+	Contribution   string            `json:"contribution"`
+	State          string            `json:"state"`
+	Action         string            `json:"action,omitempty"`
+	Values         map[string]string `json:"values,omitempty"`
+	Placement      string            `json:"placement"`
+	Size           string            `json:"size"`
+	UIVersion      int               `json:"ui_version"`
+	TZ             string            `json:"tz,omitempty"`
+	Locale         string            `json:"locale,omitempty"`
+	Platform       string            `json:"platform,omitempty"`
+	ViewerDeviceID ViewerDeviceID    `json:"viewer_device_id,omitempty"` // RFC #19091 compat
+	Machine        *UIMachine        `json:"machine,omitempty"`
+	Launcher       *UILauncher       `json:"launcher,omitempty"`
+	Item           *UIInboxItem      `json:"item,omitempty"`
 }
 
 // UIImageParams: ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for
@@ -6096,8 +6097,9 @@ var ModelErrorCodes = []string{"invalid_params", "assistant_offline", "model_una
 
 // ModelMessage: one turn of the conversation: the user's, or the model's earlier answer.
 type ModelMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string             `json:"role"`
+	Content string             `json:"content,omitempty"` // RFC #19091 compat: optional when Parts is set
+	Parts   []ModelContentPart `json:"parts,omitempty"`   // RFC #19091 compat: multimodal text/image parts
 }
 
 // Values of ModelRole.
@@ -6515,6 +6517,8 @@ type AssistantEventParams struct {
 	State AssistantEventState `json:"state,omitempty"`
 	// false keeps an earlier event with the same key as its own message instead of replacing it. Absent is true.
 	Replace AssistantEventReplace `json:"replace,omitzero"`
+	// Optional target assistant conversation id. Absent delivers to the main conversation (upstream nwverse/persona#18969).
+	ConversationID string `json:"conversation_id,omitempty"`
 }
 
 // AssistantEventDelivery: what happened to the event. delivered: sent into the idle main conversation now. queued:

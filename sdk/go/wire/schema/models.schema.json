@@ -5,125 +5,350 @@
   "description": "Calling a model through the hub (docs/extensions/extensions.md \"Model calls\", #6102): model.complete, with the permission models in the manifest's permissions.hub, granted by the user. The call runs on the extension's own purpose extension.<id> in Settings › Model configuration, which follows \"Knowledge base\" until the user picks another model for it; the extension never sees a key or chooses the connection. There is no budget and no cap: each call's usage comes back in its result, and the hub logs it. A connection held for quota or load (model_paused) sends nothing until it lets go. Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
-    "model.complete": {"from": "program", "params": "ModelCompleteParams", "result": "ModelCompleteResult"}
+    "model.complete": {
+      "from": "program",
+      "params": "ModelCompleteParams",
+      "result": "ModelCompleteResult"
+    }
   },
   "$defs": {
     "ModelErrorCode": {
-      "description": "error.code of model.complete besides permission_denied (data {scope: \"models\"}): invalid_params; assistant_offline (the manager is away: try again); model_unavailable (nothing to call for this extension: the user picks a model for it in Settings › Model configuration); model_paused (the connection is held for quota or load, nothing was sent; data ModelPause: try again after until); model_failed (the upstream failed the request: an error status or a dropped connection); model_refused (the model declined to answer this input, a refusal or a content filter: sending it again unchanged gets the same answer, so split it, drop a part or report it; data ModelRefusal); timeout (past timeout_seconds); invalid_output (with json_schema, the reply was still not JSON matching it after one more try; data ModelInvalidOutput); model_candidates_failed (with two or more candidates, every one failed; data ModelCandidatesFailed names how each did; a single candidate that fails answers with its own code and data).",
+      "description": "error.code of model.complete besides permission_denied (data {scope: \"models\"}): invalid_params; assistant_offline (the manager is away: try again); model_unavailable (nothing to call for this extension: the user picks a model for it in Settings › Model configuration); model_paused (the connection is held for quota or load, nothing was sent; data ModelPause: try again after until); model_failed (the upstream failed the request: an error status or a dropped connection); model_refused (the model declined to answer this input, a refusal or a content filter: sending it again unchanged gets the same answer, so split it, drop a part or report it; data ModelRefusal); timeout (past timeout_seconds); invalid_output (with json_schema, the reply was still not JSON matching it after one more try; data ModelInvalidOutput); image_input_unsupported (the selected model or launcher does not accept image input; data ModelImageInputUnsupported: retry without images or pick a vision-capable model); model_candidates_failed (with two or more candidates, every one failed; data ModelCandidatesFailed names how each did; a single candidate that fails answers with its own code and data).",
       "type": "string",
-      "enum": ["invalid_params", "assistant_offline", "model_unavailable", "model_paused", "model_failed", "model_refused", "timeout", "invalid_output", "model_candidates_failed"]
+      "enum": [
+        "invalid_params",
+        "assistant_offline",
+        "model_unavailable",
+        "model_paused",
+        "model_failed",
+        "model_refused",
+        "timeout",
+        "invalid_output",
+        "model_candidates_failed",
+        "image_input_unsupported"
+      ]
     },
-    "ModelMessage": {
-      "description": "One turn of the conversation: the user's, or the model's earlier answer.",
+    "ModelContentPartType": {
+      "description": "The kind of a structured content block in a ModelMessage: plain text or inline base64 image.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "text",
+        "image"
+      ]
+    },
+    "ModelImageMimeType": {
+      "description": "MIME type of an inline image part in ModelMessage (image/jpeg, image/png, image/webp, or image/gif).",
+      "type": "string",
+      "x-text": "ModelImageMimeType",
+      "pattern": "^image/(jpeg|png|webp|gif)$"
+    },
+    "ModelContentPart": {
+      "description": "One structured content block of a ModelMessage: type \"text\" carries text; type \"image\" carries mime_type and base64-encoded image_base64 (user turns only; decoded bytes bounded by the hub).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "role": {"$ref": "#/$defs/ModelRole"},
-        "content": {"type": "string", "minLength": 1}
+        "type": {
+          "$ref": "#/$defs/ModelContentPartType"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mime_type": {
+          "$ref": "#/$defs/ModelImageMimeType"
+        },
+        "image_base64": {
+          "type": "string",
+          "minLength": 1
+        }
       },
-      "required": ["role", "content"]
+      "required": [
+        "type"
+      ]
+    },
+    "ModelMessage": {
+      "description": "One turn of the conversation: the user's, or the model's earlier answer. Provide content (plain text), parts (structured text/image blocks), or both (content is prepended as a leading text block). Image parts are allowed only on user turns.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/ModelRole"
+        },
+        "content": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/ModelContentPart"
+          }
+        }
+      },
+      "required": [
+        "role"
+      ]
     },
     "ModelRole": {
       "type": "string",
-      "enum": ["user", "assistant"]
+      "enum": [
+        "user",
+        "assistant"
+      ]
     },
     "ModelCompleteParams": {
       "description": "model.complete (models): one answer to a conversation that starts and ends with the user's turn, the turns alternating.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "system": {"type": "string", "description": "The system prompt."},
-        "messages": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ModelMessage"}},
-        "max_tokens": {"type": "integer", "minimum": 0, "maximum": 64000, "description": "Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none."},
-        "json_schema": {"description": "A JSON Schema the answer must match: the hub asks for JSON matching it, checks the reply (type, enum, const, properties, required, additionalProperties, items, prefixItems, lengths, bounds, allOf / anyOf / oneOf, local $ref) and asks once more when it does not match; the result's json has the decoded value. At most 64 KiB."},
-        "timeout_seconds": {"type": "integer", "minimum": 0, "maximum": 600, "description": "Bounds the whole call, a second try included; 0 is 120."},
-        "label": {"type": "string", "maxLength": 64, "description": "What the call is for (daily, weekly…): it goes in the hub's log line with the usage."},
-        "models": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}, "description": "Candidate model ids, tried in order (#10398): one that fails (model_failed, model_refused, model_paused), runs past timeout_seconds, answers with no text (model_failed) or, with json_schema, still does not match it after its second try (invalid_output) hands over to the next. Each runs on a provider the user configured in Settings › Model providers that offers it, the purpose's own provider first (a model none offers is model_unavailable with data {model}, nothing sent). One candidate that fails answers with its own error; when two or more all fail the error is model_candidates_failed. timeout_seconds bounds each candidate; the whole call stops at 600 seconds. The user can switch these lists off (the result then has no candidate) or replace them with a list of their own (candidate names the user's model) on the extension's purpose in Settings › Model configuration. Without models the call runs on the purpose's model, as it always did; a hub older than this field answers invalid_params (unknown field \"models\")."}
+        "system": {
+          "type": "string",
+          "description": "The system prompt."
+        },
+        "messages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ModelMessage"
+          }
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64000,
+          "description": "Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none."
+        },
+        "json_schema": {
+          "description": "A JSON Schema the answer must match: the hub asks for JSON matching it, checks the reply (type, enum, const, properties, required, additionalProperties, items, prefixItems, lengths, bounds, allOf / anyOf / oneOf, local $ref) and asks once more when it does not match; the result's json has the decoded value. At most 64 KiB."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600,
+          "description": "Bounds the whole call, a second try included; 0 is 120."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "What the call is for (daily, weekly…): it goes in the hub's log line with the usage."
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Candidate model ids, tried in order (#10398): one that fails (model_failed, model_refused, model_paused), runs past timeout_seconds, answers with no text (model_failed) or, with json_schema, still does not match it after its second try (invalid_output) hands over to the next. Each runs on a provider the user configured in Settings › Model providers that offers it, the purpose's own provider first (a model none offers is model_unavailable with data {model}, nothing sent). One candidate that fails answers with its own error; when two or more all fail the error is model_candidates_failed. timeout_seconds bounds each candidate; the whole call stops at 600 seconds. The user can switch these lists off (the result then has no candidate) or replace them with a list of their own (candidate names the user's model) on the extension's purpose in Settings › Model configuration. Without models the call runs on the purpose's model, as it always did; a hub older than this field answers invalid_params (unknown field \"models\")."
+        }
       },
-      "required": ["messages"]
+      "required": [
+        "messages"
+      ]
     },
     "ModelUsage": {
       "description": "What the call spent, every request of it together (a second try for json_schema included), as the upstream counted it.",
       "type": "object",
       "properties": {
-        "input_tokens": {"type": "integer"},
-        "output_tokens": {"type": "integer"},
-        "cache_read_input_tokens": {"type": "integer"},
-        "cache_creation_input_tokens": {"type": "integer"},
-        "requests": {"type": "integer"}
+        "input_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "cache_read_input_tokens": {
+          "type": "integer"
+        },
+        "cache_creation_input_tokens": {
+          "type": "integer"
+        },
+        "requests": {
+          "type": "integer"
+        }
       },
-      "required": ["input_tokens", "output_tokens", "requests"]
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "requests"
+      ]
     },
     "ModelCompleteResult": {
       "type": "object",
       "properties": {
-        "text": {"type": "string", "description": "The answer as the model wrote it."},
-        "json": {"description": "With json_schema: the answer decoded, matching it."},
-        "model": {"type": "string", "description": "The model that answered."},
-        "stop_reason": {"type": "string", "description": "end_turn, or max_tokens when the answer was cut off."},
-        "usage": {"$ref": "#/$defs/ModelUsage", "description": "What the call spent; with models, every attempt's requests together."},
-        "candidate": {"type": "string", "description": "With models (or the user's own list): the candidate that answered."},
-        "attempts": {"type": "array", "items": {"$ref": "#/$defs/ModelAttempt"}, "description": "The candidates that failed before it, in order."}
+        "text": {
+          "type": "string",
+          "description": "The answer as the model wrote it."
+        },
+        "json": {
+          "description": "With json_schema: the answer decoded, matching it."
+        },
+        "model": {
+          "type": "string",
+          "description": "The model that answered."
+        },
+        "stop_reason": {
+          "type": "string",
+          "description": "end_turn, or max_tokens when the answer was cut off."
+        },
+        "usage": {
+          "$ref": "#/$defs/ModelUsage",
+          "description": "What the call spent; with models, every attempt's requests together."
+        },
+        "candidate": {
+          "type": "string",
+          "description": "With models (or the user's own list): the candidate that answered."
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelAttempt"
+          },
+          "description": "The candidates that failed before it, in order."
+        }
       },
-      "required": ["text", "model", "stop_reason", "usage"]
+      "required": [
+        "text",
+        "model",
+        "stop_reason",
+        "usage"
+      ]
     },
     "ModelAttempt": {
       "description": "A candidate that did not answer: its model, the error code it failed with (a ModelErrorCode; a reply with no text is model_failed), what happened, how long it took and what it spent.",
       "type": "object",
       "properties": {
-        "model": {"type": "string"},
-        "code": {"type": "string"},
-        "message": {"type": "string"},
-        "until": {"type": "string", "description": "model_paused: when its connection lets go, an RFC 3339 time."},
-        "seconds": {"type": "number"},
-        "usage": {"$ref": "#/$defs/ModelUsage"}
+        "model": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "until": {
+          "type": "string",
+          "description": "model_paused: when its connection lets go, an RFC 3339 time."
+        },
+        "seconds": {
+          "type": "number"
+        },
+        "usage": {
+          "$ref": "#/$defs/ModelUsage"
+        }
       },
-      "required": ["model", "code", "message", "seconds", "usage"]
+      "required": [
+        "model",
+        "code",
+        "message",
+        "seconds",
+        "usage"
+      ]
     },
     "ModelNotOffered": {
       "description": "The data of model_unavailable for a candidate no provider the user configured offers.",
       "type": "object",
       "properties": {
-        "model": {"type": "string"}
+        "model": {
+          "type": "string"
+        }
       },
-      "required": ["model"]
+      "required": [
+        "model"
+      ]
     },
     "ModelCandidatesFailed": {
       "description": "The data of model_candidates_failed: every candidate's failure in order, and what they spent together.",
       "type": "object",
       "properties": {
-        "attempts": {"type": "array", "items": {"$ref": "#/$defs/ModelAttempt"}},
-        "usage": {"$ref": "#/$defs/ModelUsage"}
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelAttempt"
+          }
+        },
+        "usage": {
+          "$ref": "#/$defs/ModelUsage"
+        }
       },
-      "required": ["attempts", "usage"]
+      "required": [
+        "attempts",
+        "usage"
+      ]
     },
     "ModelPause": {
       "description": "The data of model_paused.",
       "type": "object",
       "properties": {
-        "reason": {"type": "string", "description": "quota or busy."},
-        "until": {"type": "string", "description": "An RFC 3339 time."}
+        "reason": {
+          "type": "string",
+          "description": "quota or busy."
+        },
+        "until": {
+          "type": "string",
+          "description": "An RFC 3339 time."
+        }
       },
-      "required": ["reason", "until"]
+      "required": [
+        "reason",
+        "until"
+      ]
     },
     "ModelInvalidOutput": {
       "description": "The data of invalid_output: why the last reply did not match, the reply, and what the call spent.",
       "type": "object",
       "properties": {
-        "problem": {"type": "string"},
-        "text": {"type": "string"},
-        "usage": {"$ref": "#/$defs/ModelUsage"}
+        "problem": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/ModelUsage"
+        }
       },
-      "required": ["problem", "text", "usage"]
+      "required": [
+        "problem",
+        "text",
+        "usage"
+      ]
     },
     "ModelRefusal": {
       "description": "The data of model_refused: what the upstream said and what the declined call spent.",
       "type": "object",
       "properties": {
-        "stop_reason": {"type": "string", "description": "The upstream's reason: refusal (a refusal stop or part) or content_filter."},
-        "usage": {"$ref": "#/$defs/ModelUsage"}
+        "stop_reason": {
+          "type": "string",
+          "description": "The upstream's reason: refusal (a refusal stop or part) or content_filter."
+        },
+        "usage": {
+          "$ref": "#/$defs/ModelUsage"
+        }
       },
-      "required": ["usage"]
+      "required": [
+        "usage"
+      ]
+    },
+    "ModelImageInputUnsupported": {
+      "description": "The data of image_input_unsupported: which model does not accept image input and why.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ]
     }
   }
 }

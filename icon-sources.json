@@ -329,17 +329,6 @@
       "trademark_owner": "Forem / DEV Community",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     },
-    "discord": {
-      "path": "assets/icon.png",
-      "source_id": "raycast",
-      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/discord/assets/command-icon.png",
-      "sha256": "625bca7921d50694859b3b1cc25bc2dd7e4efdee5d542b3f7e31298b588ab540",
-      "format": "png",
-      "width": 512,
-      "height": 512,
-      "trademark_owner": "Discord Inc.",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
-    },
     "dingtalk": {
       "path": "assets/icon.png",
       "source_id": "dify-official-plugins",
@@ -352,6 +341,17 @@
       "usage": "Service icon used solely to identify this integration. The 480x480 PNG embedded in the upstream SVG, extracted byte for byte without changes.",
       "transformation": "The 480x480 PNG embedded in the upstream SVG, extracted byte for byte without changes."
     },
+    "discord": {
+      "path": "assets/icon.png",
+      "source_id": "raycast",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/discord/assets/command-icon.png",
+      "sha256": "625bca7921d50694859b3b1cc25bc2dd7e4efdee5d542b3f7e31298b588ab540",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Discord Inc.",
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
     "disklessly": {
       "path": "assets/icon.png",
       "source_id": "persona",
@@ -363,17 +363,6 @@
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
-    "domains": {
-      "path": "assets/icon.png",
-      "source_id": "raycast",
-      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/whois/assets/extension_icon.png",
-      "sha256": "993f365868b783b2260fcb1d8cfd68ad69f8016906b7ada4e3b7379cc0addca8",
-      "format": "png",
-      "width": 512,
-      "height": 512,
-      "trademark_owner": "Raycast extension contributors (artwork)",
-      "usage": "Exact MIT-licensed domain lookup artwork from the pinned extensions repository, used solely to identify this public RDAP integration. No registry endorsement is implied."
-    },
     "dockerhub": {
       "path": "assets/icon.png",
       "source_id": "raycast",
@@ -384,6 +373,17 @@
       "height": 512,
       "trademark_owner": "Docker, Inc.",
       "usage": "Exact Docker Hub extension icon copied unchanged from the pinned MIT-licensed Raycast extensions repository, used solely to identify Docker Hub. Docker trademarks remain separately owned; no affiliation or endorsement is implied."
+    },
+    "domains": {
+      "path": "assets/icon.png",
+      "source_id": "raycast",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/whois/assets/extension_icon.png",
+      "sha256": "993f365868b783b2260fcb1d8cfd68ad69f8016906b7ada4e3b7379cc0addca8",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Raycast extension contributors (artwork)",
+      "usage": "Exact MIT-licensed domain lookup artwork from the pinned extensions repository, used solely to identify this public RDAP integration. No registry endorsement is implied."
     },
     "enkeep-memory": {
       "path": "assets/icon.png",
@@ -397,17 +397,6 @@
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
     "feishu-sidebar": {
-      "path": "assets/icon.png",
-      "source_id": "raycast",
-      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/lark/assets/logo.png",
-      "sha256": "50fd95485ea08de428ca0c1e61133dbe8a23580f8b09c1ceba721d1d4a26b330",
-      "format": "png",
-      "width": 512,
-      "height": 512,
-      "trademark_owner": "Feishu / Lark",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
-    },
-    "larkx": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/lark/assets/logo.png",
@@ -583,6 +572,17 @@
       "trademark_owner": "Kimai project",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     },
+    "larkx": {
+      "path": "assets/icon.png",
+      "source_id": "raycast",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/lark/assets/logo.png",
+      "sha256": "50fd95485ea08de428ca0c1e61133dbe8a23580f8b09c1ceba721d1d4a26b330",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Feishu / Lark",
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
     "linear": {
       "path": "assets/icon.png",
       "source_id": "raycast",
@@ -638,6 +638,17 @@
       "trademark_owner": "Lunch Money",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     },
+    "magpie-usage": {
+      "path": "assets/icon.png",
+      "source_id": "magpie-usage",
+      "source_url": "https://raw.githubusercontent.com/yetone/magpie/053aa2d188bc66445cde45edfef9896ddbb0a58e/build/windows/icon-256.png",
+      "sha256": "5512c5ce51526ca87731af1e120a0de8e8e6555d108385bd817b5ea084929ed4",
+      "format": "png",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "yetone",
+      "usage": "Official Magpie icon used to identify the integration."
+    },
     "markets": {
       "path": "assets/icon.png",
       "source_id": "persona",
@@ -692,17 +703,6 @@
       "height": 512,
       "trademark_owner": "Miniflux project",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
-    },
-    "magpie-usage": {
-      "path": "assets/icon.png",
-      "source_id": "magpie-usage",
-      "source_url": "https://raw.githubusercontent.com/yetone/magpie/053aa2d188bc66445cde45edfef9896ddbb0a58e/build/windows/icon-256.png",
-      "sha256": "5512c5ce51526ca87731af1e120a0de8e8e6555d108385bd817b5ea084929ed4",
-      "format": "png",
-      "width": 256,
-      "height": 256,
-      "trademark_owner": "yetone",
-      "usage": "Official Magpie icon used to identify the integration."
     },
     "mnemo": {
       "path": "assets/icon.png",
@@ -853,16 +853,16 @@
       "trademark_owner": "Paperless-ngx project",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     },
-    "podcasts": {
+    "persona-phone": {
       "path": "assets/icon.png",
-      "source_id": "raycast-podcasts",
-      "source_url": "https://raw.githubusercontent.com/raycast/extensions/f8fb22d44a8381675ebbe36fd9ec6ab87ddb4292/extensions/podcasts/assets/icon.png",
-      "sha256": "c3fb75ef2bf36c9a74d55d1549fb94997239e035c172dcc88456f35c75b63cf3",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
       "format": "png",
-      "width": 512,
-      "height": 512,
-      "trademark_owner": "Apple Inc.; Raycast extension contributors (artwork)",
-      "usage": "Exact MIT-licensed extension artwork from the pinned source, used solely to identify the public podcast directory integration. Apple trademarks remain separately owned; no affiliation or endorsement is implied."
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
     "pinboard": {
       "path": "assets/icon.png",
@@ -885,6 +885,17 @@
       "height": 512,
       "trademark_owner": "Plane",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
+    "podcasts": {
+      "path": "assets/icon.png",
+      "source_id": "raycast-podcasts",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/f8fb22d44a8381675ebbe36fd9ec6ab87ddb4292/extensions/podcasts/assets/icon.png",
+      "sha256": "c3fb75ef2bf36c9a74d55d1549fb94997239e035c172dcc88456f35c75b63cf3",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Apple Inc.; Raycast extension contributors (artwork)",
+      "usage": "Exact MIT-licensed extension artwork from the pinned source, used solely to identify the public podcast directory integration. Apple trademarks remain separately owned; no affiliation or endorsement is implied."
     },
     "raindrop": {
       "path": "assets/icon.png",
@@ -941,6 +952,17 @@
       "trademark_owner": "Redmine project",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     },
+    "relingo": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
     "rsshub": {
       "path": "assets/icon.png",
       "source_id": "rsshub",
@@ -973,20 +995,6 @@
       "height": 1024,
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
-    },
-    "steam": {
-      "path": "assets/icon.png",
-      "source_id": "simple-icons",
-      "source_url": "https://raw.githubusercontent.com/simple-icons/simple-icons/801eaab5b70f4933137069397ebbd2ce5f9ad56e/icons/steam.svg",
-      "sha256": "2a07ece4f6f99178058bfe35f3215c67360404b7aa4897df219502c4c49d1fb8",
-      "format": "png",
-      "width": 512,
-      "height": 512,
-      "trademark_owner": "Valve Corporation (Steam)",
-      "usage": "Official Steam piston/crank vector mark from Simple Icons (CC0-1.0), used solely to identify the Steam integration. Rasterized with Google Chrome for Testing 149.0.7827.55 as a 512x512 full-bleed square app icon with the white mark over the official vertical Steam blue gradient (#1586B9 to #123C6D to #0A152C) and its left crank arm extended seamlessly to the left edge; trademark rights remain with Valve Corporation.",
-      "source_path": "assets/icon-source.svg",
-      "source_sha256": "5eef8f31106b81956ed908490bcf8c73abe476aa58bb9041acdf70b0d42ebcae",
-      "transformation": "Inverted the official Simple Icons Steam negative-space path to white, extended the lower-left crank arm seamlessly along its exact edges to the left canvas edge, and rasterized with Google Chrome for Testing 149.0.7827.55 onto a 512x512 full-bleed vertical Steam blue gradient (#1586B9 -> #123C6D -> #0A152C)."
     },
     "sentry": {
       "path": "assets/icon.png",
@@ -1079,6 +1087,20 @@
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
+    "steam": {
+      "path": "assets/icon.png",
+      "source_id": "simple-icons",
+      "source_url": "https://raw.githubusercontent.com/simple-icons/simple-icons/801eaab5b70f4933137069397ebbd2ce5f9ad56e/icons/steam.svg",
+      "sha256": "2a07ece4f6f99178058bfe35f3215c67360404b7aa4897df219502c4c49d1fb8",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Valve Corporation (Steam)",
+      "usage": "Official Steam piston/crank vector mark from Simple Icons (CC0-1.0), used solely to identify the Steam integration. Rasterized with Google Chrome for Testing 149.0.7827.55 as a 512x512 full-bleed square app icon with the white mark over the official vertical Steam blue gradient (#1586B9 to #123C6D to #0A152C) and its left crank arm extended seamlessly to the left edge; trademark rights remain with Valve Corporation.",
+      "source_path": "assets/icon-source.svg",
+      "source_sha256": "5eef8f31106b81956ed908490bcf8c73abe476aa58bb9041acdf70b0d42ebcae",
+      "transformation": "Inverted the official Simple Icons Steam negative-space path to white, extended the lower-left crank arm seamlessly along its exact edges to the left canvas edge, and rasterized with Google Chrome for Testing 149.0.7827.55 onto a 512x512 full-bleed vertical Steam blue gradient (#1586B9 -> #123C6D -> #0A152C)."
+    },
     "study": {
       "path": "assets/icon.png",
       "source_id": "persona",
@@ -1112,17 +1134,6 @@
       "trademark_owner": "Telegram",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     },
-    "relingo": {
-      "path": "assets/icon.png",
-      "source_id": "persona",
-      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
-      "format": "png",
-      "width": 1024,
-      "height": 1024,
-      "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
-    },
     "todoist": {
       "path": "assets/icon.png",
       "source_id": "raycast",
@@ -1133,6 +1144,17 @@
       "height": 512,
       "trademark_owner": "Doist",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
+    "token-usage": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
     "v2ex": {
       "path": "assets/icon.png",
@@ -1155,6 +1177,42 @@
       "height": 512,
       "trademark_owner": "Vikunja project",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
+    "voice": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for the Persona-native realtime voice extension (the hub's former built-in voice), not the logo of an external service."
+    },
+    "volc": {
+      "path": "assets/icon.png",
+      "source_id": "dify-official-plugins",
+      "source_url": "https://raw.githubusercontent.com/langgenius/dify-official-plugins/60804e30f6fa41fbe890c02c9849b0bdbe28d13a/models/volcengine/_assets/icon.svg",
+      "sha256": "3ec3c3e916c3c4f7fa6887c784ba72310e597516ef053447a8274b11877c8716",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Beijing Volcano Engine Technology Co., Ltd. (Volcengine)",
+      "usage": "Official Volcengine service mark, used solely to identify the corresponding public speech service. The official Volcengine mark SVG (identical in Dify's volcengine and volcengine_maas model plugins) rasterized with Google Chrome 147.0.7727.137 at 512x512, preserving its artwork, white background and aspect ratio; no paths or colors were changed.",
+      "source_path": "assets/icon-source.svg",
+      "source_sha256": "f15c977e1bfade978a95c318c803d4741ff790fe194c2f839ac767da7f7dd564",
+      "transformation": "The official Volcengine mark SVG (identical in Dify's volcengine and volcengine_maas model plugins) rasterized with Google Chrome 147.0.7727.137 at 512x512, preserving its artwork, white background and aspect ratio; no paths or colors were changed."
+    },
+    "water": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
     "weather": {
       "path": "assets/icon.png",
@@ -1247,53 +1305,6 @@
       "height": 512,
       "trademark_owner": "Zulip project / Kandra Labs, Inc.",
       "usage": "Official published service icon, used solely to identify this integration. The upstream PNG bytes are unchanged."
-    },
-    "token-usage": {
-      "path": "assets/icon.png",
-      "source_id": "persona",
-      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
-      "format": "png",
-      "width": 1024,
-      "height": 1024,
-      "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
-    },
-    "water": {
-      "path": "assets/icon.png",
-      "source_id": "persona",
-      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
-      "format": "png",
-      "width": 1024,
-      "height": 1024,
-      "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
-    },
-    "volc": {
-      "path": "assets/icon.png",
-      "source_id": "dify-official-plugins",
-      "source_url": "https://raw.githubusercontent.com/langgenius/dify-official-plugins/60804e30f6fa41fbe890c02c9849b0bdbe28d13a/models/volcengine/_assets/icon.svg",
-      "sha256": "3ec3c3e916c3c4f7fa6887c784ba72310e597516ef053447a8274b11877c8716",
-      "format": "png",
-      "width": 512,
-      "height": 512,
-      "trademark_owner": "Beijing Volcano Engine Technology Co., Ltd. (Volcengine)",
-      "usage": "Official Volcengine service mark, used solely to identify the corresponding public speech service. The official Volcengine mark SVG (identical in Dify's volcengine and volcengine_maas model plugins) rasterized with Google Chrome 147.0.7727.137 at 512x512, preserving its artwork, white background and aspect ratio; no paths or colors were changed.",
-      "source_path": "assets/icon-source.svg",
-      "source_sha256": "f15c977e1bfade978a95c318c803d4741ff790fe194c2f839ac767da7f7dd564",
-      "transformation": "The official Volcengine mark SVG (identical in Dify's volcengine and volcengine_maas model plugins) rasterized with Google Chrome 147.0.7727.137 at 512x512, preserving its artwork, white background and aspect ratio; no paths or colors were changed."
-    },
-    "voice": {
-      "path": "assets/icon.png",
-      "source_id": "persona",
-      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
-      "format": "png",
-      "width": 1024,
-      "height": 1024,
-      "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native realtime voice extension (the hub's former built-in voice), not the logo of an external service."
     }
   }
 }

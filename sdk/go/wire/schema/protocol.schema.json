@@ -8,449 +8,1096 @@
       "description": "One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.",
       "type": "object",
       "properties": {
-        "id": {"type": "string"},
-        "method": {"type": "string"},
-        "event": {"type": "string"},
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
         "params": {},
         "result": {},
-        "error": {"$ref": "#/$defs/RPCError"}
+        "error": {
+          "$ref": "#/$defs/RPCError"
+        }
       }
     },
     "RPCError": {
       "type": "object",
       "properties": {
-        "message": {"type": "string", "description": "For people; never a secret or a message's body."},
-        "code": {"type": "string", "description": "One of ErrorCode, or an extension point's own (not_found, invalid, conflict…)."},
+        "message": {
+          "type": "string",
+          "description": "For people; never a secret or a message's body."
+        },
+        "code": {
+          "type": "string",
+          "description": "One of ErrorCode, or an extension point's own (not_found, invalid, conflict…)."
+        },
         "data": {}
       },
-      "required": ["message"]
+      "required": [
+        "message"
+      ]
     },
     "ErrorCode": {
       "type": "string",
-      "enum": ["not_initialized", "unknown_method", "wrong_protocol", "no_capability", "no_contribution", "permission_denied", "timeout", "unsupported"]
+      "enum": [
+        "not_initialized",
+        "unknown_method",
+        "wrong_protocol",
+        "no_capability",
+        "no_contribution",
+        "permission_denied",
+        "timeout",
+        "unsupported"
+      ]
     },
     "Method": {
       "description": "Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.",
       "type": "string",
-      "enum": ["initialize", "ping", "manifest"]
+      "enum": [
+        "initialize",
+        "ping",
+        "manifest"
+      ]
     },
-    "AuthState": {"type": "string", "enum": ["signed_out", "pending", "signed_in", "expired", "error"]},
+    "AuthState": {
+      "type": "string",
+      "enum": [
+        "signed_out",
+        "pending",
+        "signed_in",
+        "expired",
+        "error"
+      ]
+    },
     "AuthStatus": {
       "description": "auth.status and auth.logout: the extension's sign-in now (manifest.auth).",
       "type": "object",
       "properties": {
-        "state": {"$ref": "#/$defs/AuthState"},
-        "account": {"type": "string"},
-        "message": {"type": "string", "description": "For people: why it is in error, what is signed in."},
-        "expires_at": {"type": "string", "format": "date-time"}
+        "state": {
+          "$ref": "#/$defs/AuthState"
+        },
+        "account": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "description": "For people: why it is in error, what is signed in."
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["state"]
+      "required": [
+        "state"
+      ]
     },
     "AuthStepParams": {
       "description": "auth.step: step \"\" starts over; values are the fields of the step before.",
       "type": "object",
       "properties": {
-        "step": {"type": "string"},
-        "values": {"type": "object", "additionalProperties": {"type": "string"}}
+        "step": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
       },
-      "required": ["step"]
+      "required": [
+        "step"
+      ]
     },
     "AuthField": {
       "type": "object",
       "properties": {
-        "name": {"type": "string"},
-        "label": {"type": "string"},
-        "secret": {"type": "boolean"},
-        "placeholder": {"type": "string"}
+        "name": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "boolean"
+        },
+        "placeholder": {
+          "type": "string"
+        }
       },
-      "required": ["name", "label"]
+      "required": [
+        "name",
+        "label"
+      ]
     },
     "AuthPrompt": {
       "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter) or a QR code (url, scanned with another app), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.",
       "type": "object",
       "properties": {
-        "step": {"type": "string"},
-        "fields": {"type": "array", "items": {"$ref": "#/$defs/AuthField"}},
-        "kind": {"type": "string", "description": "Empty: fields to fill; device_code; qr."},
-        "url": {"type": "string"},
-        "user_code": {"type": "string"},
-        "interval": {"type": "integer"},
-        "hint": {"type": "string"},
-        "error": {"type": "string"},
-        "done": {"type": "boolean"},
-        "account": {"type": "string"},
-        "expires_at": {"type": "string", "format": "date-time"}
+        "step": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuthField"
+          }
+        },
+        "kind": {
+          "type": "string",
+          "description": "Empty: fields to fill; device_code; qr."
+        },
+        "url": {
+          "type": "string"
+        },
+        "user_code": {
+          "type": "string"
+        },
+        "interval": {
+          "type": "integer"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "account": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
     },
     "SettingsCheckParams": {
       "description": "settings.check (manifest settings_check): the configuration and secrets as a change would leave them, before the hub saves it. The program answers whether they work (SettingsCheckResult) within 10 seconds.",
       "type": "object",
       "properties": {
-        "config": {"description": "The whole configuration as it would be saved, the schema's defaults filled in."},
-        "secrets": {"type": "object", "additionalProperties": {"type": "string"}},
-        "proxy": {"type": "string", "description": "The egress proxy URL for this check only, when the program runs behind the proxy and a config: entry of permissions.network names an address: requests sent through it reach the addresses this configuration names, its ordinary requests only the saved ones. It stops working once the check answers. Absent: use the program's ordinary proxy (an older hub sends none)."}
+        "config": {
+          "description": "The whole configuration as it would be saved, the schema's defaults filled in."
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "proxy": {
+          "type": "string",
+          "description": "The egress proxy URL for this check only, when the program runs behind the proxy and a config: entry of permissions.network names an address: requests sent through it reach the addresses this configuration names, its ordinary requests only the saved ones. It stops working once the check answers. Absent: use the program's ordinary proxy (an older hub sends none)."
+        }
       },
-      "required": ["config", "secrets"]
+      "required": [
+        "config",
+        "secrets"
+      ]
     },
     "SettingsCheckResult": {
       "description": "settings.check's answer: ok, or why not in one sentence for the owner (the hub takes every secret out of it and cuts it to 300 characters).",
       "type": "object",
       "properties": {
-        "ok": {"type": "boolean"},
-        "error": {"type": "string"}
+        "ok": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        }
       },
-      "required": ["ok"]
+      "required": [
+        "ok"
+      ]
     },
-    "HubRole": {"type": "string", "enum": ["center", "member"]},
-    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views"]},
+    "HubRole": {
+      "type": "string",
+      "enum": [
+        "center",
+        "member"
+      ]
+    },
+    "HubCapability": {
+      "type": "string",
+      "enum": [
+        "inbox_group",
+        "inbox_group_state",
+        "tool_images",
+        "tool_views"
+      ]
+    },
     "InitializeParams": {
       "description": "What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.",
       "type": "object",
       "properties": {
-        "protocol": {"type": "integer", "const": 1},
-        "hub": {"$ref": "#/$defs/HubInfo"},
-        "extension": {"$ref": "#/$defs/ExtensionInfo"},
-        "plugin": {"$ref": "#/$defs/ExtensionInfo"},
-        "config": {"description": "The configuration with the schema's defaults filled in."},
-        "inbox_visibility": {"description": "The manager's source-privacy boundary, sent only to an extension contributing a selected connector. Runtime authorization input, not extension settings persisted in the extension registry."},
-        "secrets": {"type": "object", "additionalProperties": {"type": "string"}},
-        "granted": {"$ref": "manifest.schema.json#/$defs/Permissions"},
-        "active": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}},
-          "description": "The contributions this run is for, by extension point."},
-        "contributions_to_me": {"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/ExportedContribution"}},
-          "description": "The contributions of the other extensions that are on to the points it exports, by its point id (event extension.contributions_changed says them again when they change)."}
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "hub": {
+          "$ref": "#/$defs/HubInfo"
+        },
+        "extension": {
+          "$ref": "#/$defs/ExtensionInfo"
+        },
+        "plugin": {
+          "$ref": "#/$defs/ExtensionInfo"
+        },
+        "config": {
+          "description": "The configuration with the schema's defaults filled in."
+        },
+        "inbox_visibility": {
+          "description": "The manager's source-privacy boundary, sent only to an extension contributing a selected connector. Runtime authorization input, not extension settings persisted in the extension registry."
+        },
+        "secrets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "granted": {
+          "$ref": "manifest.schema.json#/$defs/Permissions"
+        },
+        "active": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "The contributions this run is for, by extension point."
+        },
+        "contributions_to_me": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ExportedContribution"
+            }
+          },
+          "description": "The contributions of the other extensions that are on to the points it exports, by its point id (event extension.contributions_changed says them again when they change)."
+        }
       },
-      "required": ["protocol", "hub", "granted"]
+      "required": [
+        "protocol",
+        "hub",
+        "granted"
+      ]
     },
     "ExportedContribution": {
       "type": "object",
       "properties": {
-        "extension": {"type": "string", "description": "The extension it comes from."},
-        "item": {"description": "The contribution, as that extension's manifest wrote it."}
+        "extension": {
+          "type": "string",
+          "description": "The extension it comes from."
+        },
+        "item": {
+          "description": "The contribution, as that extension's manifest wrote it."
+        }
       },
-      "required": ["extension", "item"]
+      "required": [
+        "extension",
+        "item"
+      ]
     },
     "HubInfo": {
       "type": "object",
       "properties": {
-        "build": {"type": "integer", "x-go-type": "int64"},
-        "extension_points": {"type": "object", "additionalProperties": {"type": "integer"}},
-        "role": {"$ref": "#/$defs/HubRole"},
-        "timezone": {"type": "string"},
-        "locale": {"type": "string", "description": "The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans."},
-        "capabilities": {"type": "array", "items": {"type": "string"}},
-        "url": {"type": "string", "description": "The hub's API on this machine, for the token below."},
-        "token": {"type": "string", "description": "A token of the scopes it was granted (permissions.hub): new each start."},
-        "scopes": {"type": "array", "items": {"type": "string"}}
+        "build": {
+          "type": "integer",
+          "x-go-type": "int64"
+        },
+        "extension_points": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "role": {
+          "$ref": "#/$defs/HubRole"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string",
+          "description": "The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "type": "string",
+          "description": "The hub's API on this machine, for the token below."
+        },
+        "token": {
+          "type": "string",
+          "description": "A token of the scopes it was granted (permissions.hub): new each start."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       },
-      "required": ["build", "extension_points"]
+      "required": [
+        "build",
+        "extension_points"
+      ]
     },
     "ExtensionInfo": {
       "type": "object",
       "properties": {
-        "id": {"type": "string"},
-        "version": {"type": "string"},
-        "dir": {"type": "string"},
-        "data_dir": {"type": "string"}
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "data_dir": {
+          "type": "string"
+        }
       },
-      "required": ["id", "version"]
+      "required": [
+        "id",
+        "version"
+      ]
     },
     "InitializeResult": {
       "type": "object",
       "properties": {
-        "protocol": {"type": "integer", "const": 1},
-        "id": {"type": "string"},
-        "version": {"type": "string"},
-        "contributes": {"type": "object", "additionalProperties": {}, "description": "A subset of the manifest's."},
-        "ui_page_cancellation": {"type": "integer", "const": 1, "description": "Request-ID scoped rpc.cancel for mounted page lifecycle calls only."}
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "contributes": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "A subset of the manifest's."
+        },
+        "ui_page_cancellation": {
+          "type": "integer",
+          "const": 1,
+          "description": "Request-ID scoped rpc.cancel for mounted page lifecycle calls only."
+        }
       },
-      "required": ["protocol", "id", "version"]
+      "required": [
+        "protocol",
+        "id",
+        "version"
+      ]
     },
     "UIParams": {
       "description": "ui.render's and ui.action's parameters: what to draw, where, for whom.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "state": {"type": "string"},
-        "action": {"type": "string"},
-        "values": {"type": "object", "additionalProperties": {"type": "string"}},
-        "placement": {"$ref": "view.schema.json#/$defs/Placement"},
-        "size": {"$ref": "view.schema.json#/$defs/Size"},
-        "ui_version": {"type": "integer"},
-        "tz": {"type": "string"},
-        "locale": {"type": "string"},
-        "platform": {"$ref": "view.schema.json#/$defs/Platform"},
-        "machine": {"$ref": "#/$defs/UIMachine"},
-        "launcher": {"$ref": "#/$defs/UILauncher"},
-        "item": {"$ref": "#/$defs/UIInboxItem"}
+        "contribution": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "placement": {
+          "$ref": "view.schema.json#/$defs/Placement"
+        },
+        "size": {
+          "$ref": "view.schema.json#/$defs/Size"
+        },
+        "ui_version": {
+          "type": "integer"
+        },
+        "tz": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "view.schema.json#/$defs/Platform"
+        },
+        "machine": {
+          "$ref": "#/$defs/UIMachine"
+        },
+        "launcher": {
+          "$ref": "#/$defs/UILauncher"
+        },
+        "item": {
+          "$ref": "#/$defs/UIInboxItem"
+        },
+        "viewer_device_id": {
+          "$ref": "#/$defs/ViewerDeviceID"
+        }
       },
-      "required": ["contribution", "state", "placement", "size", "ui_version"]
+      "required": [
+        "contribution",
+        "state",
+        "placement",
+        "size",
+        "ui_version"
+      ]
     },
     "UIImageParams": {
       "description": "ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for the ui contribution that drew it. width is the pixel width the app wants (320, 640, 1280 or 2048; 0 when it says nothing); the extension may ignore it.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "ref": {"type": "string", "minLength": 1, "maxLength": 256},
-        "width": {"type": "integer", "minimum": 0, "maximum": 8192},
-        "placement": {"$ref": "view.schema.json#/$defs/Placement"}
+        "contribution": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8192
+        },
+        "placement": {
+          "$ref": "view.schema.json#/$defs/Placement"
+        }
       },
-      "required": ["contribution", "ref"]
+      "required": [
+        "contribution",
+        "ref"
+      ]
     },
     "UIImage": {
       "description": "What ui.image answers: the picture's bytes in base64 (png, jpeg, webp or gif, at most 4 MB decoded and 8192 pixels a side; the hub reads the type from the bytes, not from mime) and how long the hub may keep it (seconds, 60 when absent; a camera 5 to 10, a still 86400).",
       "type": "object",
       "properties": {
-        "mime": {"type": "string", "maxLength": 64},
-        "data": {"type": "string", "minLength": 1},
-        "max_age": {"type": "integer", "minimum": 0, "maximum": 86400, "x-go-pointer": true}
+        "mime": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1
+        },
+        "max_age": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "x-go-pointer": true
+        }
       },
-      "required": ["mime", "data"]
+      "required": [
+        "mime",
+        "data"
+      ]
     },
     "UIMachine": {
       "type": "object",
       "properties": {
-        "id": {"type": "string"},
-        "name": {"type": "string"},
-        "os": {"type": "string"},
-        "online": {"type": "boolean"}
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "online": {
+          "type": "boolean"
+        }
       },
-      "required": ["id", "name", "online"]
+      "required": [
+        "id",
+        "name",
+        "online"
+      ]
     },
     "UILauncher": {
       "type": "object",
       "properties": {
-        "name": {"type": "string"},
-        "base_url": {"type": "string"},
-        "query_id": {"type": "string"}
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "query_id": {
+          "type": "string"
+        }
       },
-      "required": ["name", "base_url", "query_id"]
+      "required": [
+        "name",
+        "base_url",
+        "query_id"
+      ]
     },
     "UIInboxItem": {
       "type": "object",
       "properties": {
-        "id": {"type": "string"},
-        "title": {"type": "string"},
-        "summary": {"type": "string"},
-        "tier": {"type": "string"},
-        "reason": {"type": "string"},
-        "done": {"type": "boolean"},
-        "meta": {"description": "The connector's own record of what the item gathers, as stored; null when it has none."},
-        "extra": {"type": "object", "additionalProperties": {}},
-        "count": {"type": "integer"},
-        "started_at": {"type": "string", "format": "date-time"}
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "meta": {
+          "description": "The connector's own record of what the item gathers, as stored; null when it has none."
+        },
+        "extra": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "count": {
+          "type": "integer"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["id", "title", "done", "meta"]
+      "required": [
+        "id",
+        "title",
+        "done",
+        "meta"
+      ]
     },
     "BadgeEvent": {
       "description": "ui.badge, sent by an extension: the badge on its nav_page's entry (no text clears it).",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "text": {"type": "string", "maxLength": 8},
-        "tone": {"$ref": "view.schema.json#/$defs/Tone"}
+        "contribution": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "tone": {
+          "$ref": "view.schema.json#/$defs/Tone"
+        }
       },
-      "required": ["contribution"]
+      "required": [
+        "contribution"
+      ]
     },
     "InvalidateEvent": {
       "description": "ui.invalidate, sent by an extension (UI version 3): what it draws changed; the apps on screen draw it again (contribution: one ui; empty: all of the extension's).",
       "type": "object",
-      "properties": {"contribution": {"type": "string"}}
+      "properties": {
+        "contribution": {
+          "type": "string"
+        }
+      }
     },
     "UIContext": {
       "description": "What an app says when it draws a slot: for whom and where (the hub checks it and hands the extension UIParams).",
       "type": "object",
       "properties": {
-        "launcher": {"type": "string"},
-        "machine": {"type": "string"},
-        "item": {"type": "string"},
-        "size": {"$ref": "view.schema.json#/$defs/Size"},
-        "tz": {"type": "string"},
-        "locale": {"type": "string"},
-        "platform": {"$ref": "view.schema.json#/$defs/Platform"},
-        "ui_version": {"type": "integer"},
+        "launcher": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "size": {
+          "$ref": "view.schema.json#/$defs/Size"
+        },
+        "tz": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "view.schema.json#/$defs/Platform"
+        },
+        "ui_version": {
+          "type": "integer"
+        },
         "unsupported": {
           "type": "array",
           "maxItems": 32,
-          "items": {"type": "string", "minLength": 1, "maxLength": 64},
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "description": "Component types this client cannot draw even within ui_version (such as [\"scene\"] while rendering v12 \"map\"). The hub downgrades each listed type in place."
         },
-        "stream": {"$ref": "stream.schema.json#/$defs/UIStreamCapability",
-          "description": "Explicit stream opt-in, independent of ui_version. Absent means snapshot-only. Contract only: no current client or hub advertises it."}
+        "stream": {
+          "$ref": "stream.schema.json#/$defs/UIStreamCapability",
+          "description": "Explicit stream opt-in, independent of ui_version. Absent means snapshot-only. Contract only: no current client or hub advertises it."
+        }
       }
     },
     "UIRequest": {
       "description": "An app's POST …/-/ui/{ui}: without action it draws, with one a control was used.",
       "type": "object",
       "properties": {
-        "context": {"$ref": "#/$defs/UIContext"},
-        "state": {"type": "string"},
-        "action": {"type": "string"},
-        "values": {"type": "object", "additionalProperties": {"type": "string"}}
+        "context": {
+          "$ref": "#/$defs/UIContext"
+        },
+        "state": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
       }
     },
     "UIPlace": {
       "description": "Where an extension draws something, as the hub lists it (GET …/-/ui). The new API names the extension extension / extension_name; the old one plugin / plugin_name.",
       "type": "object",
       "properties": {
-        "extension": {"type": "string"},
-        "extension_name": {"type": "string"},
-        "plugin": {"type": "string"},
-        "plugin_name": {"type": "string"},
-        "id": {"type": "string"},
-        "title": {"type": "string"},
-        "placement": {"$ref": "view.schema.json#/$defs/Placement"},
-        "size": {"$ref": "view.schema.json#/$defs/Size"},
-        "icon": {"$ref": "view.schema.json#/$defs/NavIcon"},
-        "opens": {"type": "string"},
-        "badge": {"$ref": "view.schema.json#/$defs/Badge"},
-        "connector": {"type": "string"},
-        "group": {"$ref": "manifest.schema.json#/$defs/UIGroup", "description": "A nav_page's sidebar group, its title in the request's language (#9071)."},
-        "icon_color": {"$ref": "view.schema.json#/$defs/Color", "description": "A nav_page's icon color as its manifest names it, drawn only with Colored sidebar icons (#10822)."}
+        "extension": {
+          "type": "string"
+        },
+        "extension_name": {
+          "type": "string"
+        },
+        "plugin": {
+          "type": "string"
+        },
+        "plugin_name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "placement": {
+          "$ref": "view.schema.json#/$defs/Placement"
+        },
+        "size": {
+          "$ref": "view.schema.json#/$defs/Size"
+        },
+        "icon": {
+          "$ref": "view.schema.json#/$defs/NavIcon"
+        },
+        "opens": {
+          "type": "string"
+        },
+        "badge": {
+          "$ref": "view.schema.json#/$defs/Badge"
+        },
+        "connector": {
+          "type": "string"
+        },
+        "group": {
+          "$ref": "manifest.schema.json#/$defs/UIGroup",
+          "description": "A nav_page's sidebar group, its title in the request's language (#9071)."
+        },
+        "icon_color": {
+          "$ref": "view.schema.json#/$defs/Color",
+          "description": "A nav_page's icon color as its manifest names it, drawn only with Colored sidebar icons (#10822)."
+        }
       },
-      "required": ["id", "title", "placement"]
+      "required": [
+        "id",
+        "title",
+        "placement"
+      ]
     },
     "UIPlaces": {
       "type": "object",
-      "properties": {"ui": {"type": "array", "items": {"$ref": "#/$defs/UIPlace"}}},
-      "required": ["ui"]
+      "properties": {
+        "ui": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UIPlace"
+          }
+        }
+      },
+      "required": [
+        "ui"
+      ]
     },
     "WidgetPlace": {
       "description": "A widget an extension draws outside the app (GET …/extensions/-/widgets; docs \"System placements\").",
       "type": "object",
       "properties": {
-        "extension": {"type": "string"},
-        "extension_name": {"type": "string"},
-        "id": {"type": "string"},
-        "title": {"type": "string"},
-        "families": {"type": "array", "items": {"$ref": "view.schema.json#/$defs/WidgetFamily"}},
-        "refresh_minutes": {"type": "integer"},
-        "opens": {"type": "string"}
+        "extension": {
+          "type": "string"
+        },
+        "extension_name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "families": {
+          "type": "array",
+          "items": {
+            "$ref": "view.schema.json#/$defs/WidgetFamily"
+          }
+        },
+        "refresh_minutes": {
+          "type": "integer"
+        },
+        "opens": {
+          "type": "string"
+        }
       },
-      "required": ["extension", "id", "title", "families", "refresh_minutes"]
+      "required": [
+        "extension",
+        "id",
+        "title",
+        "families",
+        "refresh_minutes"
+      ]
     },
     "WidgetPlaces": {
       "type": "object",
-      "properties": {"widgets": {"type": "array", "items": {"$ref": "#/$defs/WidgetPlace"}}},
-      "required": ["widgets"]
+      "properties": {
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WidgetPlace"
+          }
+        }
+      },
+      "required": [
+        "widgets"
+      ]
     },
     "WidgetRequest": {
       "description": "An app's POST …/extensions/{id}/-/widget/{ui}: context.size is the family it draws (WidgetFamily).",
       "type": "object",
-      "properties": {"context": {"$ref": "#/$defs/UIContext"}}
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/UIContext"
+        }
+      }
     },
     "WidgetAnswer": {
       "description": "A widget's view, held to what the family draws, and until when the hub keeps it (the app's timeline's next entry).",
       "type": "object",
       "properties": {
-        "view": {"$ref": "view.schema.json#/$defs/View"},
-        "expires_at": {"type": "string", "format": "date-time"}
+        "view": {
+          "$ref": "view.schema.json#/$defs/View"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       },
-      "required": ["view", "expires_at"]
+      "required": [
+        "view",
+        "expires_at"
+      ]
     },
     "DeviceWidget": {
       "description": "A widget a device has on a screen (PUT /api/v1/devices/{id}/widgets): the hub wakes that device when it changes.",
       "type": "object",
       "properties": {
-        "extension": {"type": "string"},
-        "id": {"type": "string"},
-        "family": {"$ref": "view.schema.json#/$defs/WidgetFamily"}
+        "extension": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "family": {
+          "$ref": "view.schema.json#/$defs/WidgetFamily"
+        }
       },
-      "required": ["extension", "id", "family"]
+      "required": [
+        "extension",
+        "id",
+        "family"
+      ]
     },
     "DeviceWidgets": {
       "type": "object",
-      "properties": {"widgets": {"type": "array", "items": {"$ref": "#/$defs/DeviceWidget"}}},
-      "required": ["widgets"]
+      "properties": {
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeviceWidget"
+          }
+        }
+      },
+      "required": [
+        "widgets"
+      ]
     },
     "WidgetPush": {
       "description": "extension_widget in a background push (content-available): a widget the device has changed; the app reloads its timelines.",
       "type": "object",
       "properties": {
-        "extension": {"type": "string"},
-        "id": {"type": "string"}
+        "extension": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
       },
-      "required": ["extension", "id"]
+      "required": [
+        "extension",
+        "id"
+      ]
     },
     "ShortcutPlace": {
       "description": "An extension's action the system runs (GET …/extensions/-/shortcuts).",
       "type": "object",
       "properties": {
-        "extension": {"type": "string"},
-        "extension_name": {"type": "string"},
-        "id": {"type": "string"},
-        "title": {"type": "string"},
-        "description": {"type": "string"},
-        "params": {"type": "array", "items": {"$ref": "manifest.schema.json#/$defs/ShortcutParam"}},
-        "ui": {"type": "string"}
+        "extension": {
+          "type": "string"
+        },
+        "extension_name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "manifest.schema.json#/$defs/ShortcutParam"
+          }
+        },
+        "ui": {
+          "type": "string"
+        }
       },
-      "required": ["extension", "id", "title"]
+      "required": [
+        "extension",
+        "id",
+        "title"
+      ]
     },
     "ShortcutPlaces": {
       "type": "object",
-      "properties": {"shortcuts": {"type": "array", "items": {"$ref": "#/$defs/ShortcutPlace"}}},
-      "required": ["shortcuts"]
+      "properties": {
+        "shortcuts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShortcutPlace"
+          }
+        }
+      },
+      "required": [
+        "shortcuts"
+      ]
     },
     "ShortcutRequest": {
       "description": "An app's POST …/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context (tz, locale, platform, ui_version).",
       "type": "object",
       "properties": {
-        "values": {"type": "object", "additionalProperties": {"type": "string"}},
-        "context": {"$ref": "#/$defs/UIContext"}
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "context": {
+          "$ref": "#/$defs/UIContext"
+        }
       }
     },
     "ShortcutRunParams": {
       "description": "shortcut.run's parameters: which shortcut, its values, for whom.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "values": {"type": "object", "additionalProperties": {"type": "string"}},
-        "ui_version": {"type": "integer"},
-        "tz": {"type": "string"},
-        "locale": {"type": "string"},
-        "platform": {"$ref": "view.schema.json#/$defs/Platform"}
+        "contribution": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "ui_version": {
+          "type": "integer"
+        },
+        "tz": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "view.schema.json#/$defs/Platform"
+        }
       },
-      "required": ["contribution", "values", "ui_version"]
+      "required": [
+        "contribution",
+        "values",
+        "ui_version"
+      ]
     },
     "ShortcutResult": {
       "description": "What shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the large widget's subset (the result card).",
       "type": "object",
       "properties": {
-        "text": {"type": "string", "maxLength": 2000},
-        "view": {"$ref": "view.schema.json#/$defs/View"}
+        "text": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "view": {
+          "$ref": "view.schema.json#/$defs/View"
+        }
       }
     },
     "NotifyAction": {
       "description": "A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the notification's ui with this id; input asks for a line of text first (values.text).",
       "type": "object",
       "properties": {
-        "id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "title": {"type": "string", "minLength": 1, "maxLength": 40},
-        "role": {"$ref": "view.schema.json#/$defs/ButtonRole"},
-        "foreground": {"type": "boolean", "description": "Open the app to run it; otherwise it runs in the background and its toast is shown as a notification."},
-        "input": {"$ref": "#/$defs/NotifyActionInput"}
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "role": {
+          "$ref": "view.schema.json#/$defs/ButtonRole"
+        },
+        "foreground": {
+          "type": "boolean",
+          "description": "Open the app to run it; otherwise it runs in the background and its toast is shown as a notification."
+        },
+        "input": {
+          "$ref": "#/$defs/NotifyActionInput"
+        }
       },
-      "required": ["id", "title"]
+      "required": [
+        "id",
+        "title"
+      ]
     },
     "NotifyActionInput": {
       "type": "object",
-      "properties": {"placeholder": {"type": "string", "maxLength": 80}}
+      "properties": {
+        "placeholder": {
+          "type": "string",
+          "maxLength": 80
+        }
+      }
     },
-    "ErrorSource": {"description": "Which part of Persona an error report comes from.", "type": "string",
-      "enum": ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"]},
-    "ErrorKind": {"description": "What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of a log.", "type": "string",
-      "enum": ["exception", "crash", "anr", "panic", "log"]},
-    "ErrorLevel": {"type": "string", "enum": ["fatal", "error", "warning"]},
+    "ErrorSource": {
+      "description": "Which part of Persona an error report comes from.",
+      "type": "string",
+      "enum": [
+        "hub",
+        "manager",
+        "web",
+        "android",
+        "ios",
+        "mac",
+        "watch",
+        "vision"
+      ]
+    },
+    "ErrorKind": {
+      "description": "What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of a log.",
+      "type": "string",
+      "enum": [
+        "exception",
+        "crash",
+        "anr",
+        "panic",
+        "log"
+      ]
+    },
+    "ErrorLevel": {
+      "type": "string",
+      "enum": [
+        "fatal",
+        "error",
+        "warning"
+      ]
+    },
     "ErrorFrame": {
       "description": "One frame of a stack trace.",
       "type": "object",
       "properties": {
-        "function": {"type": "string", "maxLength": 256},
-        "module": {"type": "string", "maxLength": 256},
-        "file": {"type": "string", "maxLength": 256},
-        "line": {"type": "integer", "minimum": 0},
-        "column": {"type": "integer", "minimum": 0},
-        "in_app": {"type": "boolean", "description": "Persona's own code, not a library's or the system's."}
+        "function": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "module": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "file": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "in_app": {
+          "type": "boolean",
+          "description": "Persona's own code, not a library's or the system's."
+        }
       },
       "required": []
     },
@@ -458,203 +1105,503 @@
       "description": "One exception of a report; frames innermost last (the order Sentry uses).",
       "type": "object",
       "properties": {
-        "type": {"type": "string", "maxLength": 256},
-        "value": {"type": "string", "maxLength": 1024},
-        "frames": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/ErrorFrame"}}
+        "type": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "frames": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/ErrorFrame"
+          }
+        }
       },
-      "required": ["type"]
+      "required": [
+        "type"
+      ]
     },
     "ErrorBreadcrumb": {
       "description": "Something that happened before the error: a screen opened, a request failed. Code-chosen short text, no user content.",
       "type": "object",
       "properties": {
-        "time": {"type": "string"},
-        "category": {"type": "string", "maxLength": 64},
-        "message": {"type": "string", "maxLength": 200},
-        "level": {"type": "string", "maxLength": 16}
+        "time": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "level": {
+          "type": "string",
+          "maxLength": 16
+        }
       },
-      "required": ["category"]
+      "required": [
+        "category"
+      ]
     },
     "ErrorReport": {
       "description": "An error or crash of the hub or a device (docs/extensions/extensions.md \"Error reports\"). Clients send it to POST /api/v1/error-reports; the manager scrubs it and adds fingerprint, count and received_at before an extension gets it.",
       "type": "object",
       "properties": {
-        "id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Made by the sender; the same id again (a retry) is dropped."},
-        "source": {"$ref": "#/$defs/ErrorSource"},
-        "kind": {"$ref": "#/$defs/ErrorKind"},
-        "level": {"$ref": "#/$defs/ErrorLevel"},
-        "time": {"type": "string", "description": "When it happened, RFC 3339."},
-        "release": {"type": "string", "maxLength": 64},
-        "build": {"type": "string", "maxLength": 64},
-        "commit": {"type": "string", "maxLength": 64},
-        "os": {"type": "string", "maxLength": 32},
-        "os_version": {"type": "string", "maxLength": 64},
-        "device_model": {"type": "string", "maxLength": 64, "description": "The model only, never an id of the device."},
-        "message": {"type": "string", "maxLength": 1024},
-        "exceptions": {"type": "array", "maxItems": 5, "items": {"$ref": "#/$defs/ErrorException"}},
-        "breadcrumbs": {"type": "array", "maxItems": 30, "items": {"$ref": "#/$defs/ErrorBreadcrumb"}},
-        "tags": {"type": "object", "maxProperties": 16, "additionalProperties": {"type": "string", "maxLength": 64}},
-        "previous_launch": {"type": "boolean", "description": "It happened in an earlier run of the app and is sent now."},
-        "fingerprint": {"type": "string", "description": "Set by the manager: reports with the same one are the same problem."},
-        "count": {"type": "integer", "minimum": 1, "description": "Set by the manager: how many of this fingerprint it folded into this one (1 or more)."},
-        "received_at": {"type": "string", "description": "Set by the manager, RFC 3339."}
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Made by the sender; the same id again (a retry) is dropped."
+        },
+        "source": {
+          "$ref": "#/$defs/ErrorSource"
+        },
+        "kind": {
+          "$ref": "#/$defs/ErrorKind"
+        },
+        "level": {
+          "$ref": "#/$defs/ErrorLevel"
+        },
+        "time": {
+          "type": "string",
+          "description": "When it happened, RFC 3339."
+        },
+        "release": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "build": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "commit": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "os": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "os_version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "device_model": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "The model only, never an id of the device."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "exceptions": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/ErrorException"
+          }
+        },
+        "breadcrumbs": {
+          "type": "array",
+          "maxItems": 30,
+          "items": {
+            "$ref": "#/$defs/ErrorBreadcrumb"
+          }
+        },
+        "tags": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "previous_launch": {
+          "type": "boolean",
+          "description": "It happened in an earlier run of the app and is sent now."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Set by the manager: reports with the same one are the same problem."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Set by the manager: how many of this fingerprint it folded into this one (1 or more)."
+        },
+        "received_at": {
+          "type": "string",
+          "description": "Set by the manager, RFC 3339."
+        }
       },
-      "required": ["id", "source", "kind", "level", "time"]
+      "required": [
+        "id",
+        "source",
+        "kind",
+        "level",
+        "time"
+      ]
     },
     "ErrorReportsDeliver": {
       "description": "error_reports.deliver, sent to an extension with an error_reports contribution: reports, already scrubbed, deduplicated and rate limited. A notification: no answer, not sent again.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "reports": {"type": "array", "items": {"$ref": "#/$defs/ErrorReport"}}
+        "contribution": {
+          "type": "string"
+        },
+        "reports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ErrorReport"
+          }
+        }
       },
-      "required": ["contribution", "reports"]
+      "required": [
+        "contribution",
+        "reports"
+      ]
     },
     "AuthRelayCompleteParams": {
       "description": "auth_relay.complete's parameters: an authorization link one of the user's Agents stopped at, on a host and path the contribution names. The manager has checked that the Agent's own command printed it on one of the user's computers. The link is a secret while it lives: never log it.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "url": {"type": "string", "maxLength": 4096}
+        "contribution": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4096
+        }
       },
-      "required": ["contribution", "url"]
+      "required": [
+        "contribution",
+        "url"
+      ]
     },
-    "AuthRelayStatus": {"description": "How auth_relay.complete ended: done (authorized, the Agent can go on), manual (not one it completes: the user's), failed (one it completes, but it did not go through).", "type": "string",
-      "enum": ["done", "manual", "failed"]},
-    "AuthRelayReason": {"description": "Why it was not done: not_handled (not a link it completes), not_signed_in (its account is not signed in for the page), new_permissions (the page asks for more than was granted before), app_not_allowed (the extension's own settings leave this app to the user), unknown_page (not the page it knows), unavailable (what it completes them with can't be reached), not_confirmed (it clicked, the page never said it was done), expired (the link is no longer valid).", "type": "string",
-      "enum": ["not_handled", "not_signed_in", "new_permissions", "app_not_allowed", "unknown_page", "unavailable", "not_confirmed", "expired"]},
+    "AuthRelayStatus": {
+      "description": "How auth_relay.complete ended: done (authorized, the Agent can go on), manual (not one it completes: the user's), failed (one it completes, but it did not go through).",
+      "type": "string",
+      "enum": [
+        "done",
+        "manual",
+        "failed"
+      ]
+    },
+    "AuthRelayReason": {
+      "description": "Why it was not done: not_handled (not a link it completes), not_signed_in (its account is not signed in for the page), new_permissions (the page asks for more than was granted before), app_not_allowed (the extension's own settings leave this app to the user), unknown_page (not the page it knows), unavailable (what it completes them with can't be reached), not_confirmed (it clicked, the page never said it was done), expired (the link is no longer valid).",
+      "type": "string",
+      "enum": [
+        "not_handled",
+        "not_signed_in",
+        "new_permissions",
+        "app_not_allowed",
+        "unknown_page",
+        "unavailable",
+        "not_confirmed",
+        "expired"
+      ]
+    },
     "AuthRelayResult": {
       "description": "What auth_relay.complete answers. Never the link, a token or a page's text.",
       "type": "object",
       "properties": {
-        "status": {"$ref": "#/$defs/AuthRelayStatus"},
-        "app": {"type": "string", "maxLength": 80, "description": "The app the page authorized (or asked to), as the page names it."},
-        "reason": {"$ref": "#/$defs/AuthRelayReason"}
+        "status": {
+          "$ref": "#/$defs/AuthRelayStatus"
+        },
+        "app": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "The app the page authorized (or asked to), as the page names it."
+        },
+        "reason": {
+          "$ref": "#/$defs/AuthRelayReason"
+        }
       },
-      "required": ["status"]
+      "required": [
+        "status"
+      ]
     },
     "TextLookupStateParams": {
       "description": "text_lookup.state's parameters: which contribution to ask for the words the user saved and whether saved words are underlined.",
       "type": "object",
-      "properties": {"contribution": {"type": "string"}},
-      "required": ["contribution"]
+      "properties": {
+        "contribution": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contribution"
+      ]
     },
     "TextLookupStateResult": {
       "description": "What text_lookup.state answers. words is capped by the manager at 5000.",
       "type": "object",
       "properties": {
-        "underline_saved": {"type": "boolean"},
-        "words": {"type": "array", "maxItems": 5000, "items": {"type": "string", "maxLength": 64}}
+        "underline_saved": {
+          "type": "boolean"
+        },
+        "words": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
       },
-      "required": ["underline_saved"]
+      "required": [
+        "underline_saved"
+      ]
     },
     "TextLookupLookupParams": {
       "description": "text_lookup.lookup's parameters: the word the user tapped, an optional sentence around it, the word's language and the language of the app.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "word": {"type": "string", "minLength": 1, "maxLength": 64},
-        "context": {"type": "string", "maxLength": 500},
-        "lang": {"type": "string"},
-        "ui_lang": {"type": "string"}
+        "contribution": {
+          "type": "string"
+        },
+        "word": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "context": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lang": {
+          "type": "string"
+        },
+        "ui_lang": {
+          "type": "string"
+        }
       },
-      "required": ["contribution", "word", "lang", "ui_lang"]
+      "required": [
+        "contribution",
+        "word",
+        "lang",
+        "ui_lang"
+      ]
     },
     "TextLookupSense": {
       "description": "One meaning of a looked-up word.",
       "type": "object",
       "properties": {
-        "pos": {"type": "string", "maxLength": 40},
-        "text": {"type": "string", "maxLength": 500}
+        "pos": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 500
+        }
       },
-      "required": ["text"]
+      "required": [
+        "text"
+      ]
     },
     "TextLookupLookupResult": {
       "description": "What text_lookup.lookup answers: found is false when the dictionary has no entry.",
       "type": "object",
       "properties": {
-        "found": {"type": "boolean"},
-        "word": {"type": "string", "maxLength": 64},
-        "lemma": {"type": "string", "maxLength": 64},
-        "phonetic": {"type": "string", "maxLength": 80},
-        "senses": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/TextLookupSense"}},
-        "saved": {"type": "boolean"}
+        "found": {
+          "type": "boolean"
+        },
+        "word": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lemma": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "phonetic": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "senses": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/TextLookupSense"
+          }
+        },
+        "saved": {
+          "type": "boolean"
+        }
       },
-      "required": ["found", "word", "saved"]
+      "required": [
+        "found",
+        "word",
+        "saved"
+      ]
     },
     "TextLookupSaveParams": {
       "description": "text_lookup.save's parameters: the word to remember, an optional sentence around it and where the user saved it from.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "word": {"type": "string", "minLength": 1, "maxLength": 64},
-        "context": {"type": "string", "maxLength": 500},
-        "source": {"type": "string", "maxLength": 200}
+        "contribution": {
+          "type": "string"
+        },
+        "word": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "context": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 200
+        }
       },
-      "required": ["contribution", "word"]
+      "required": [
+        "contribution",
+        "word"
+      ]
     },
     "TextLookupRemoveParams": {
       "description": "text_lookup.remove's parameters: the saved word to forget.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "word": {"type": "string", "minLength": 1, "maxLength": 64}
+        "contribution": {
+          "type": "string"
+        },
+        "word": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       },
-      "required": ["contribution", "word"]
+      "required": [
+        "contribution",
+        "word"
+      ]
     },
     "TextLookupSavedResult": {
       "description": "What text_lookup.save and text_lookup.remove answer: whether the word is saved afterwards.",
       "type": "object",
-      "properties": {"saved": {"type": "boolean"}},
-      "required": ["saved"]
+      "properties": {
+        "saved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "saved"
+      ]
     },
     "SecretPurpose": {
       "description": "What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's).",
       "type": "object",
       "properties": {
-        "kind": {"type": "string", "enum": ["extension", "launcher", "agent_run"]},
-        "id": {"type": "string", "maxLength": 200},
-        "machine": {"type": "string", "maxLength": 200},
-        "session": {"type": "string", "maxLength": 200}
+        "kind": {
+          "type": "string",
+          "enum": [
+            "extension",
+            "launcher",
+            "agent_run"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "machine": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "session": {
+          "type": "string",
+          "maxLength": 200
+        }
       },
-      "required": ["kind", "id"]
+      "required": [
+        "kind",
+        "id"
+      ]
     },
     "SecretsDescribeParams": {
       "description": "secrets.describe's parameters: a reference of one of the contribution's schemes.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "reference": {"type": "string", "maxLength": 1024}
+        "contribution": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 1024
+        }
       },
-      "required": ["contribution", "reference"]
+      "required": [
+        "contribution",
+        "reference"
+      ]
     },
     "SecretsDescribeResult": {
       "description": "What secrets.describe answers: words for people (the item and field), never a value.",
       "type": "object",
       "properties": {
-        "title": {"type": "string", "minLength": 1, "maxLength": 200},
-        "detail": {"type": "string", "maxLength": 200}
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 200
+        }
       },
-      "required": ["title"]
+      "required": [
+        "title"
+      ]
     },
     "SecretsResolveParams": {
       "description": "secrets.resolve's parameters: the reference and what it is resolved for. Only the manager calls it.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "reference": {"type": "string", "maxLength": 1024},
-        "purpose": {"$ref": "#/$defs/SecretPurpose"},
-        "quiet": {"type": "boolean", "description": "The manager still holds an earlier value of the reference and uses it if this fails: the provider must not ask the user (no authorization prompt), and answers not_signed_in at once when it cannot answer without them."}
+        "contribution": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "purpose": {
+          "$ref": "#/$defs/SecretPurpose"
+        },
+        "quiet": {
+          "type": "boolean",
+          "description": "The manager still holds an earlier value of the reference and uses it if this fails: the provider must not ask the user (no authorization prompt), and answers not_signed_in at once when it cannot answer without them."
+        }
       },
-      "required": ["contribution", "reference", "purpose"]
+      "required": [
+        "contribution",
+        "reference",
+        "purpose"
+      ]
     },
     "SecretsResolveResult": {
       "description": "What secrets.resolve answers: the value, at most 16 KB. Errors: not_found, not_signed_in, rate_limited (data.retry_after), refused.",
       "type": "object",
       "properties": {
-        "value": {"type": "string", "minLength": 1, "maxLength": 16384}
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        }
       },
-      "required": ["value"]
+      "required": [
+        "value"
+      ]
     },
     "SecretStoreField": {
       "type": "object",
@@ -807,24 +1754,62 @@
       "description": "secrets.used (an event to the provider, no answer): a reference it resolved was used, for the usage record its own page shows. Never the value.",
       "type": "object",
       "properties": {
-        "contribution": {"type": "string"},
-        "reference": {"type": "string", "maxLength": 1024},
-        "purpose": {"$ref": "#/$defs/SecretPurpose"},
-        "at": {"type": "string", "format": "date-time"},
-        "approved_by": {"type": "string", "description": "settings (a reference saved in Settings), rule (an Always rule) or the approving device's id.", "maxLength": 200}
+        "contribution": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "purpose": {
+          "$ref": "#/$defs/SecretPurpose"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "approved_by": {
+          "type": "string",
+          "description": "settings (a reference saved in Settings), rule (an Always rule) or the approving device's id.",
+          "maxLength": 200
+        }
       },
-      "required": ["contribution", "reference", "purpose", "at"]
+      "required": [
+        "contribution",
+        "reference",
+        "purpose",
+        "at"
+      ]
     },
     "ExtensionNotification": {
       "description": "extension_notification in an extension's alert push: whose it is, the page a tap opens (ui with state) and its buttons (category ext.<extension>.<hash of the action ids>, registered by the app as it meets it).",
       "type": "object",
       "properties": {
-        "extension": {"type": "string"},
-        "ui": {"type": "string"},
-        "state": {"type": "string"},
-        "actions": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/NotifyAction"}}
+        "extension": {
+          "type": "string"
+        },
+        "ui": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/NotifyAction"
+          }
+        }
       },
-      "required": ["extension"]
+      "required": [
+        "extension"
+      ]
+    },
+    "ViewerDeviceID": {
+      "type": "string",
+      "x-id": "ViewerDeviceID",
+      "description": "The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified callers."
     }
   }
 }
