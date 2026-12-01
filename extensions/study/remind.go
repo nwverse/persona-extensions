@@ -84,22 +84,30 @@ func (a *app) tick(ctx context.Context) error {
 	now := a.now()
 	local := now.In(a.loc)
 	today := local.Format(time.DateOnly)
-	if !a.cfg.Remind || a.notify == nil || a.st.LastRemind == today || local.Format("15:04") < a.cfg.RemindAt {
+	if !a.cfg.Remind || a.notify == nil || a.reminding || a.st.LastRemind == today || local.Format("15:04") < a.cfg.RemindAt {
 		a.mu.Unlock()
 		return nil
 	}
 	due := len(queue(a.st, now, a.loc, a.cfg.NewPerDay))
-	err := a.update(func(s *state) error { s.LastRemind = today; return nil })
-	send := a.notify
-	a.mu.Unlock()
-	if err != nil || due == 0 {
-		return err
+	if due == 0 {
+		a.mu.Unlock()
+		return nil
 	}
+	send := a.notify
+	a.reminding = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.reminding = false
+		a.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := send(ctx, notice{Title: "该复习了", Body: fmt.Sprintf("今天有 %d 张卡片要复习，几分钟就好", due),
 		ID: "study-daily", Level: "active", UI: pageID}); err != nil {
 		return errors.Join(errors.New("每日提醒没发出"), err)
 	}
-	return nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.update(func(s *state) error { s.LastRemind = today; return nil })
 }

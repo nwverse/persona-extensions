@@ -74,18 +74,19 @@ type hubAPI interface {
 }
 
 type app struct {
-	done   map[string]map[string]any // actions.do results by action name and request id
-	busy   map[string]chan struct{}  // actions.do requests running now, by the same key
-	mu     sync.Mutex
-	cfg    config
-	st     state
-	path   string
-	sched  scheduler
-	hub    hubAPI
-	notion *notionClient
-	notify func(ctx context.Context, n notice) error
-	now    func() time.Time
-	loc    *time.Location
+	done      map[string]map[string]any // actions.do results by action name and request id
+	busy      map[string]chan struct{}  // actions.do requests running now, by the same key
+	mu        sync.Mutex
+	reminding bool
+	cfg       config
+	st        state
+	path      string
+	sched     scheduler
+	hub       hubAPI
+	notion    *notionClient
+	notify    func(ctx context.Context, n notice) error
+	now       func() time.Time
+	loc       *time.Location
 }
 
 func openApp(dataDir string, cfg config, notionSecret string, hub hubAPI, tz string) (*app, error) {
