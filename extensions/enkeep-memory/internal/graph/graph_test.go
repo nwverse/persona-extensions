@@ -130,7 +130,7 @@ func TestFunctionalValueComesBack(t *testing.T) {
 func TestOwnerGenericNamesNotResolved(t *testing.T) {
 	reg, _ := NewRegistry(nil, nil)
 	g := &store.Graph{Nodes: map[string]*store.Node{}, Assertions: map[string]*store.Assertion{}}
-	b := &Builder{G: g, Reg: reg, Owner: []string{"用户", "owner", "quillmoss"}, Today: "2026-11-05"}
+	b := &Builder{G: g, Reg: reg, Owner: []string{"用户", "owner", "ownerq"}, Today: "2026-11-05"}
 	b.EnsureMe()
 	for _, a := range g.Nodes[Me].Aliases {
 		if a.Name == "用户" || a.Name == "owner" {
@@ -140,7 +140,7 @@ func TestOwnerGenericNamesNotResolved(t *testing.T) {
 	if id := b.find("用户", "person"); id == Me {
 		t.Fatal("\"用户\" resolved to the owner")
 	}
-	if id := b.find("quillmoss", "person"); id != Me {
+	if id := b.find("ownerq", "person"); id != Me {
 		t.Fatalf("the real name resolves to the owner: %q", id)
 	}
 	if id := b.find("我", "person"); id != Me {

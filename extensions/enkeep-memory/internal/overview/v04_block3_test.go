@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
 // Synthetic fixtures only: de-identified projects, sources, and quotes.
@@ -106,7 +107,7 @@ func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 // SyncContracts with 120 candidates (40 ops_runbook + 80 universal interaction rules) must:
 //  1. Deterministically divert all 40 ops_runbook entries to KindOpsRunbook (0 LLM calls for them);
 //  2. Chunk the remaining 80 universal rules into <= contractBatchSize (35) per call with MaxTokens >= 12000;
-//  3. Divert any model output that still retains a single-incident/host proper noun (e.g. OWC/ci-host) to
+//  3. Divert any model output that still retains a single-incident/host proper noun (e.g. a product name or a configured host) to
 //     KindOpsRunbook with Hard=false, preventing it from entering global standing.
 func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 	var all []*entry.Entry
@@ -126,7 +127,7 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 		id := fmt.Sprintf("ops-i-%02d", i)
 		all = append(all, &entry.Entry{
 			ID: id, Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
-			Text:   fmt.Sprintf("涉及 cloudflare 与 docker compose 部署步骤 %02d 先检查端口", i),
+			Text:   fmt.Sprintf("涉及 nginx 与 docker compose 部署步骤 %02d 先检查端口", i),
 			Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 			First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 5,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
@@ -162,18 +163,18 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 		maxTokensSeen = append(maxTokensSeen, r.MaxTokens)
 		// Ensure no ops_runbook leaked into LLM batch.
 		for _, rl := range in.Rules {
-			if rl.Facet == string(entry.Tools) || strings.Contains(rl.Text, "cloudflare") || strings.Contains(rl.Text, "docker") {
+			if rl.Facet == string(entry.Tools) || strings.Contains(rl.Text, "nginx") || strings.Contains(rl.Text, "docker") {
 				t.Errorf("ops_runbook rule leaked into LLM batch: %+v", rl)
 			}
 		}
-		// Emit 1 clean universal contract per batch + on batch 1 also emit one with an OWC proper-noun shell
+		// Emit 1 clean universal contract per batch + on batch 1 also emit one with a product proper-noun shell
 		// to verify post-synthesis code-level diversion + Hard=false.
 		var props []contractProposal
 		if len(batchSizes) == 1 && len(in.Rules) >= 2 {
 			props = append(props, contractProposal{
 				Rules:    []string{in.Rules[0].ID},
 				Polarity: PolarityCheck,
-				Text:     "用户已说明 OWC 外接盘在 Linux 上验证成功时不要再质疑",
+				Text:     "用户确认过 Homebrew 安装步骤后不要再质疑",
 				Reason:   "incident shell test",
 			})
 			var rest []string
@@ -229,21 +230,21 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 			t.Errorf("batch %d MaxTokens = %d, want >= 12000", i, maxTokensSeen[i])
 		}
 	}
-	// Verify OWC shell proposal was diverted to KindOpsRunbook with Hard=false, and Exits keeps it non-standing.
-	owcFound := false
+	// Verify the proper-noun shell proposal was diverted to KindOpsRunbook with Hard=false, and Exits keeps it non-standing.
+	shellFound := false
 	for _, p := range s.Patterns {
-		if strings.Contains(p.Text, "OWC") {
-			owcFound = true
+		if strings.Contains(p.Text, "Homebrew") {
+			shellFound = true
 			if !p.IsOpsRunbook() || p.Hard {
-				t.Fatalf("OWC incident shell must be diverted to KindOpsRunbook with Hard=false, got %+v", p)
+				t.Fatalf("proper-noun shell must be diverted to KindOpsRunbook with Hard=false, got %+v", p)
 			}
 		}
 	}
-	if !owcFound {
-		t.Fatal("expected OWC test pattern to exist as KindOpsRunbook")
+	if !shellFound {
+		t.Fatal("expected proper-noun shell test pattern to exist as KindOpsRunbook")
 	}
 	for _, x := range Exits(s) {
-		if strings.Contains(x.Entry.Text, "OWC") || strings.Contains(x.Entry.Text, "cloudflare") {
+		if strings.Contains(x.Entry.Text, "Homebrew") || strings.Contains(x.Entry.Text, "nginx") {
 			if x.L1Kind != "" || x.Kind != "" {
 				t.Errorf("ops_runbook exit must never be standing-eligible: %+v", x)
 			}
@@ -262,6 +263,9 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 	e3 := action("rc3", entry.Judgement, "gamma", entry.SrcAssistant, "2026-11-18", "model cost")
 	e4 := action("rc4", entry.Judgement, "delta", entry.SrcAsk, "2026-11-19", "model tiering")
 	e5 := action("rc5", entry.Workflow, "alpha", entry.SrcAssistant, "2026-11-15", "backup config")
+	// host-a is this deployment's own host: only the local ops term list makes it an ops runbook.
+	opsterms.Install([]string{"host-a"})
+	t.Cleanup(func() { opsterms.Install(nil) })
 	st := state(e1, e2, e3, e4, e5)
 
 	s := newState()
@@ -287,7 +291,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 	}
 	s.Patterns["ov:ops"] = &Pattern{
 		ID: "ov:ops", Facet: string(entry.Workflow), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "修改线上配置前先在 ci-host 上备份并跑门禁", DefaultContrast: "直接修改",
+		Text: "修改线上配置前先在 host-a 上备份并跑门禁", DefaultContrast: "直接修改",
 		EvidenceIDs: []string{"rc5"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 
@@ -306,7 +310,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 			return ""
 		}
 		// ov:ops must already be diverted by deterministic Stage 0 before calling the model.
-		if idBySub("ci-host") != "" {
+		if idBySub("host-a") != "" {
 			t.Errorf("ops pattern should have been deterministically diverted before LLM call")
 		}
 		return reconcileOutput{

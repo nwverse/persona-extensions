@@ -90,7 +90,7 @@ func CanonicalName(raw, typ string) string {
 }
 
 // nonPersonSuffixRe matches a name that ends in a word saying it is software or a service, not a person
-// ("enkeep-memory 插件", "persona-cli", "AsterGate 网关"). An ASCII suffix needs a separator so a name merely ending in
+// ("enkeep-memory 插件", "persona-cli", "Datastore 网关"). An ASCII suffix needs a separator so a name merely ending in
 // those letters is left alone.
 var nonPersonSuffixRe = regexp.MustCompile(`(?i)^(.*?\S)(?:\s*(插件|扩展|系统|平台|网关|服务|仓库|代码库)|[\s_-]+(plugin|extension|system|platform|gateway|service|server|cli|repo|sdk))$`)
 

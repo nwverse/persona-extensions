@@ -88,7 +88,7 @@ func TestAssertionSpeakerBound(t *testing.T) {
 // only link to the owner is that word does not pass.
 func TestOwnerNamedIgnoresGenericNames(t *testing.T) {
 	w := &Window{Chat: "chats/g", Day: "2026-11-03", Kind: "group", All: map[int]norm.Line{}, Shown: map[int]bool{},
-		Owner: []string{"用户", "我", "owner", "quillmoss"}}
+		Owner: []string{"用户", "我", "owner", "ownerq"}}
 	for _, l := range []norm.Line{
 		norm.Parse(3, "10:00 Avery: 用户反馈登录慢，我来跟进"),
 		norm.Parse(4, "10:01 Blake: the owner of the gateway is out"),
@@ -107,7 +107,7 @@ func TestOwnerNamedIgnoresGenericNames(t *testing.T) {
 	if _, rej, _ := w.Assertion(a, []string{"我", "用户", "owner"}, []string{"Kafka"}, true); rej != EntityNotInEvidence {
 		t.Fatalf("the owner is not in a line that only says 用户: %q", rej)
 	}
-	w.All[5] = norm.Parse(5, "10:02 Casey: @quillmoss 你看下")
+	w.All[5] = norm.Parse(5, "10:02 Casey: @ownerq 你看下")
 	w.Shown[5] = true
 	if !w.OwnerNamed() {
 		t.Fatal("an @-mention names the owner")

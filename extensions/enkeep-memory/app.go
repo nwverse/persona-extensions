@@ -111,6 +111,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 			return nil, err
 		}
 	}
+	installOpsTerms(dir) // before the store loads: classification reads the deployment's own ops terms
 	st, err := store.Open(dir)
 	if err != nil {
 		return nil, err

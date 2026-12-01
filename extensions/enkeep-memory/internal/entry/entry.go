@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
 // Facet is one of the six things the curator is for, plus the people the user deals with (⑤′). They are equal: no
@@ -421,14 +423,15 @@ var (
 		`|\b[A-Z][A-Z0-9_]{2,}_(KEY|TOKEN|URL|HOST|PORT|DIR|PATH|ENV|HOME|CONFIG|SECRET)\b` +
 		`|\borigin/(main|master)\b|\b(worktree|squash[- ]?merge|cherry-pick|dockerfile|makefile|workflow\.yml)\b`)
 
-	// opsRunbookInfraRe detects concrete hostnames, infra services, agent engines, platform tools and API mechanics.
+	// opsRunbookInfraRe detects generic infra services, agent engines, platform tools and API mechanics. It holds no
+	// deployment-specific names: a deployment's own hosts, private services and internal tools come from its local
+	// ops term list (internal/opsterms), consulted beside these patterns.
 	opsRunbookInfraRe = regexp.MustCompile(`(?i)` +
-		`\b[a-z0-9]+-(wsl|vps|nas|mac|linux|server|node|host|box|vm|prod|staging|ci)\b` +
-		`|localhost:\d+|127\.0\.0\.1|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b` +
-		`|\b(wsl2?|vps|nas|ec2|s3|rds|k8s|kubernetes|nginx|caddy|systemd|tailscale|wireguard|cloudflare|` +
+		`localhost:\d+|127\.0\.0\.1|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b` +
+		`|\b(wsl2?|vps|nas|ec2|s3|rds|k8s|kubernetes|nginx|caddy|systemd|vpn|wireguard|cdn|` +
 		`postgres(ql)?|redis|mysql|mongodb|mac\s*mini|ubuntu|debian|centos|alpine|jump[- ]?host|bastion)\b` +
 		`|\b(herdr|orca|tern|paseo|codex|claude\s*code|opencode|cursor|aider|copilot|` +
-		`1password|bitwarden|keychain|email-relay|personad|persona-link|mcp|webhook|oauth|jwt|grpc|websocket|` +
+		`password\s*manager|keychain|personad|persona-link|mcp|webhook|oauth|jwt|grpc|websocket|` +
 		`http\s*[45]\d\d|rate\s*limit|api\s*(key|token|limit|quota|endpoint)|rest\s*api|graphql|cron(tab)?|launchd)\b` +
 		`|\b(task_plan|agent_start|decisions_query|memory_sources|memory\.entries|kb\.update|kb\.read|` +
 		`ask_user|todo_create|enkeep[-_]memory|persona-extensions|testflight|deriveddata|app\s*store\s*connect)\b`)
@@ -455,6 +458,7 @@ func isConcreteInfraScopeName(name string) bool {
 	}
 	return opsRunbookCommandRe.MatchString(n) ||
 		opsRunbookInfraRe.MatchString(n) ||
+		opsterms.Match(n) ||
 		opsRunbookZHRe.MatchString(n) ||
 		opsScopeInfraRe.MatchString(n)
 }
@@ -493,7 +497,8 @@ func ClassifyOpsRunbook(e *Entry) bool {
 		if strings.TrimSpace(txt) == "" {
 			continue
 		}
-		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) || opsRunbookZHRe.MatchString(txt) {
+		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) || opsRunbookZHRe.MatchString(txt) ||
+			opsterms.Match(txt) {
 			return true
 		}
 	}

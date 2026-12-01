@@ -232,6 +232,7 @@ func migrateV04Cmd(args []string) error {
 	if strings.TrimSpace(*dir) == "" {
 		return fmt.Errorf("-state is required")
 	}
+	installOpsTerms(*dir)
 	if *rollbackTS != "" {
 		if *dry || *apply {
 			return fmt.Errorf("-rollback cannot be combined with -dry or -apply")

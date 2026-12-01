@@ -333,7 +333,7 @@ func TestSettleThreeClocks(t *testing.T) {
 		Facet:       entry.Tools,
 		Grain:       entry.Action,
 		MemoryClass: entry.ClassOpsRunbook,
-		Text:        "在 build-wsl 上执行 go test",
+		Text:        "在 host-a 上执行 go test",
 		Status:      entry.Stable,
 		Last:        active400[10],
 	}

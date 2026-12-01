@@ -220,7 +220,7 @@ func contractGroup(p *Pattern) string {
 }
 
 // patternIdent matches high-specificity ASCII tool, command, host, service, or repo names inside an L1 pattern text
-// (e.g. task_plan, agent_start, ci-host, 1Password, Cloudflare, todo_complete) so on-demand recall and decisions_query
+// (e.g. task_plan, agent_start, todo_complete, a host or service name) so on-demand recall and decisions_query
 // can reach non-standing L1 contracts and principles by concrete tool/entity tags (unified design §2.2).
 var patternIdent = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_.-]{2,}`)
 
@@ -241,7 +241,7 @@ var patternOccasions = []patternOccasionRule{
 	{cues: []string{"开工", "执行", "plan mode", "大纲", "框架", "方案"}, tags: []string{"开工", "task"}},
 	{cues: []string{"验收", "核实", "核对", "源头", "门禁", "测试", "编译"}, tags: []string{"验收", "门禁"}},
 	{cues: []string{"排期", "估时间", "工期", "估计交付"}, tags: []string{"排期", "估时间"}},
-	{cues: []string{"密钥", "凭据", "token", "1Password", "op CLI", "secret_env"}, tags: []string{"密钥", "凭据"}},
+	{cues: []string{"密钥", "凭据", "token", "密码管理器", "password manager", "secret_env"}, tags: []string{"密钥", "凭据"}},
 	{cues: []string{"配置", "升级", "回滚", "镜像", "备份"}, tags: []string{"配置", "升级"}},
 	{cues: []string{"待办", "todo_complete", "STATE.md"}, tags: []string{"待办"}},
 	{cues: []string{"飞书", "云文档", "多维表格"}, tags: []string{"飞书"}},

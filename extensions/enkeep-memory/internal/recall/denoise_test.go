@@ -27,24 +27,24 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 			// 1. Three Jaccard >= 0.60 near-duplicates: low-auth older, mid-auth older, high-auth newer user-owned.
 			"dup-ai-old": {
 				ID: "dup-ai-old", Facet: entry.Interaction, Status: entry.Stable, Count: 5, Last: "2026-10-10",
-				Text:   "星云网关发版前必须执行集成回归验证并保留完整日志",
-				Object: "星云网关",
+				Text:   "示例服务发版前必须执行集成回归验证并保留完整日志",
+				Object: "示例服务",
 				Evidence: []entry.Evidence{
 					{Source: entry.SrcAgent, Authority: entry.AuthAIInferred, Day: "2026-10-10", Who: entry.WhoSelf},
 				},
 			},
 			"dup-mid-old": {
 				ID: "dup-mid-old", Facet: entry.Interaction, Status: entry.Stable, Count: 4, Last: "2026-11-01",
-				Text:   "星云网关发版前必须执行集成回归验证并保留日志",
-				Object: "星云网关",
+				Text:   "示例服务发版前必须执行集成回归验证并保留日志",
+				Object: "示例服务",
 				Evidence: []entry.Evidence{
 					{Source: entry.SrcChat, Authority: entry.AuthReportedByOther, Day: "2026-11-01", Who: "other"},
 				},
 			},
 			"dup-user-new": {
 				ID: "dup-user-new", Facet: entry.Interaction, Origin: entry.SelfReport, Status: entry.Stable, Count: 2, Last: "2026-11-28",
-				Text:   "星云网关发版前必须执行集成回归验证并保留完整测试日志",
-				Object: "星云网关",
+				Text:   "示例服务发版前必须执行集成回归验证并保留完整测试日志",
+				Object: "示例服务",
 				Evidence: []entry.Evidence{
 					{Source: entry.SrcAssistant, Authority: entry.AuthDirectSelfStatement, Day: "2026-11-28", Who: entry.WhoSelf},
 				},
@@ -61,15 +61,15 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 			},
 			"weak-stale-wait": {
 				ID: "weak-stale-wait", Facet: entry.World, Predicate: "waiting_on", Status: entry.Stable, Count: 3, Last: "2026-10-01",
-				Subject: "星云网关", Target: "占位同事甲", Text: "星云网关 waiting_on 占位同事甲 审批",
+				Subject: "示例服务", Target: "占位同事甲", Text: "示例服务 waiting_on 占位同事甲 审批",
 			},
 			"weak-about": {
 				ID: "weak-about", Facet: entry.World, Predicate: "about", Status: entry.Stable, Count: 3, Last: "2026-11-28",
-				Subject: "占位同事甲", Target: "星云网关", Text: "占位同事甲 about 星云网关",
+				Subject: "占位同事甲", Target: "示例服务", Text: "占位同事甲 about 示例服务",
 			},
 			"strong-collab": {
 				ID: "strong-collab", Facet: entry.World, Predicate: "collaborates_with", Status: entry.Stable, Count: 3, Last: "2026-11-28",
-				Subject: "占位同事甲", Target: "占位同事乙", Text: "占位同事甲与占位同事乙共同负责星云网关灰度发布与容灾演练",
+				Subject: "占位同事甲", Target: "占位同事乙", Text: "占位同事甲与占位同事乙共同负责示例服务灰度发布与容灾演练",
 			},
 
 			// 3. Same-topic old fact vs newer decision.
@@ -96,7 +96,7 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 				"n-gen-3":  {ID: "n-gen-3", Type: "person", Name: "同事", Status: "active"},
 				"n-hex-1":  {ID: "n-hex-1", Type: "project", Name: "a1b2c3d4", Status: "active"},
 				"n-hex-2":  {ID: "n-hex-2", Type: "project", Name: "deadbeef", Status: "active"},
-				"n-real-1": {ID: "n-real-1", Type: "project", Name: "星云网关", Status: "active"},
+				"n-real-1": {ID: "n-real-1", Type: "project", Name: "示例服务", Status: "active"},
 				"n-real-2": {ID: "n-real-2", Type: "person", Name: "占位同事甲", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{
@@ -111,7 +111,7 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 	}
 
 	// 1. Near-duplicate folding: 3 near-duplicates collapse to 1, selecting higher-authority newer dup-user-new.
-	dupRes := Search(st, Query{Text: "星云网关 发版 集成回归验证"})
+	dupRes := Search(st, Query{Text: "示例服务 发版 集成回归验证"})
 	var dupHits []string
 	for _, h := range dupRes.Hits {
 		if strings.HasPrefix(h.ID, "dup-") {
@@ -123,7 +123,7 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 	}
 
 	// 2. Weak relation triples filtered out, substantive collaboration retained.
-	weakRes := Search(st, Query{Text: "占位同事甲 合作 星云网关"})
+	weakRes := Search(st, Query{Text: "占位同事甲 合作 示例服务"})
 	for _, h := range weakRes.Hits {
 		for _, bad := range []string{"weak-self-collab", "weak-bare-collab", "weak-stale-wait", "weak-about"} {
 			if h.ID == bad {

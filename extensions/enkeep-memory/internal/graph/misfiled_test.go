@@ -12,7 +12,7 @@ func TestMisfiledPersonType(t *testing.T) {
 	for _, tc := range []struct{ name, typ, base string }{
 		{"enkeep-memory 插件", "project", "enkeep-memory"},
 		{"demo-cli", "project", "demo"},
-		{"AsterGate 网关", "system", "AsterGate"},
+		{"Datastore 网关", "system", "Datastore"},
 		{"alpha 平台", "system", "alpha"},
 		{"tools repo", "repo", "tools"},
 		{"陈明", "", ""},
@@ -87,8 +87,8 @@ func TestResolveRoutesMisfiledPersonMention(t *testing.T) {
 	if id, ok := b.Resolve("enkeep-memory 插件", "person", "", nil); !ok || id != "n-project-1" {
 		t.Errorf("resolve = (%q, %v), want the project", id, ok)
 	}
-	id, ok := b.Resolve("AsterGate 网关", "person", "", nil)
+	id, ok := b.Resolve("Datastore 网关", "person", "", nil)
 	if !ok || g.Nodes[id] == nil || g.Nodes[id].Type != "system" {
-		t.Errorf("AsterGate 网关 made as %+v", g.Nodes[id])
+		t.Errorf("Datastore 网关 made as %+v", g.Nodes[id])
 	}
 }

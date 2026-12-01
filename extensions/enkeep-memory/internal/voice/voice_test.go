@@ -32,12 +32,12 @@ func TestGhostWritten(t *testing.T) {
 // The hub's owner can be named "用户" (its default) and have aliases like "我" or "owner": those words are in many
 // messages that have nothing to do with the user. Only an @-mention or a distinctive real name counts.
 func TestMentionsIgnoresGenericNames(t *testing.T) {
-	names := []string{"用户", "我", "owner", "quillmoss", "张三"}
+	names := []string{"用户", "我", "owner", "ownerq", "张三"}
 	no := []string{
 		"这个功能对用户来说太复杂了",
 		"我觉得可以",
 		"the owner of this repo",
-		"quillmossbot 推送",
+		"ownerqbot 推送",
 		"用户反馈说加载慢",
 	}
 	for _, s := range no {
@@ -45,7 +45,7 @@ func TestMentionsIgnoresGenericNames(t *testing.T) {
 			t.Errorf("mentions %q", s)
 		}
 	}
-	yes := []string{"@quillmoss 看下这个", "@张三 你来定", "张三说下周上线", "ping Quillmoss please"}
+	yes := []string{"@ownerq 看下这个", "@张三 你来定", "张三说下周上线", "ping Ownerq please"}
 	for _, s := range yes {
 		if !Mentions(s, names) {
 			t.Errorf("missed %q", s)
@@ -54,7 +54,7 @@ func TestMentionsIgnoresGenericNames(t *testing.T) {
 	if Mentions("@用户 你好", []string{"用户"}) {
 		t.Error("a generic name never counts, not even after @")
 	}
-	if got := Names([]string{"用户", " quillmoss ", "Owner", "我"}); len(got) != 1 || got[0] != "quillmoss" {
+	if got := Names([]string{"用户", " ownerq ", "Owner", "我"}); len(got) != 1 || got[0] != "ownerq" {
 		t.Errorf("Names = %v", got)
 	}
 }

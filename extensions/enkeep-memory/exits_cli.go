@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
@@ -144,7 +145,7 @@ type ReviewBundleSummary struct {
 	ResidentContractLines      int            `json:"resident_contract_lines"`
 	ResidentOpsHits            int            `json:"resident_ops_hits"`
 	ResidentS6Hits             int            `json:"resident_s6_hits"`
-	ResidentOWCHits            int            `json:"resident_owc_hits"`
+	ResidentIncidentHits       int            `json:"resident_incident_hits"`
 	ResidentSensitiveHits      int            `json:"resident_sensitive_hits"`
 	ResidentDuplicates         int            `json:"resident_duplicates"`
 	ResidentTruncatedLines     int            `json:"resident_truncated_lines"`
@@ -201,7 +202,7 @@ func reviewBundleCmd(args []string) error {
 	lang := fs.String("lang", "zh-Hans", "language for rendering")
 	residentBytes := fs.Int("resident-bytes", 4096, "resident budget in bytes (800-16384: the hub's 4, 8 or 16 KB)")
 	today := fs.String("today", "", "reference date YYYY-MM-DD (default: latest active day)")
-	auditOpsTerms := fs.String("audit-ops-terms", "", "optional comma-separated extra ops hostnames/keywords appended to resident ops audit (also reads "+EnvAuditOpsTerms+")")
+	auditOpsTerms := fs.String("audit-ops-terms", "", "optional comma-separated ops terms for the resident audit, merged with "+opsterms.EnvTerms+", "+opsterms.EnvTermsFile+" and <state>/"+opsterms.LocalFileName+" (none by default)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -213,9 +214,9 @@ func reviewBundleCmd(args []string) error {
 		return err
 	}
 	fmt.Printf("review-bundle written to %s (%d files)\n", *outDir, len(sum.Files))
-	fmt.Printf("  resident: %d/%dB, %d lines (ops=%d s6=%d owc=%d sens=%d dup=%d)\n",
+	fmt.Printf("  resident: %d/%dB, %d lines (ops=%d s6=%d incident=%d sens=%d dup=%d)\n",
 		sum.ResidentBytesActual, sum.ResidentBytesLimit, sum.ResidentLines,
-		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentOWCHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates)
+		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentIncidentHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates)
 	fmt.Printf("  principles: used=%d/%d (with_poles=%d), contracts_used=%d\n",
 		sum.PrinciplesUsed, sum.PrinciplesTotal, sum.PrinciplesWithPoles, sum.ContractsUsed)
 	fmt.Printf("  graph: merges=%d active_nodes=%d/%d tasks_archived=%d about_archived=%d collab_mirrors=%d\n",
@@ -229,64 +230,28 @@ func reviewBundleCmd(args []string) error {
 	return nil
 }
 
-// EnvAuditOpsTerms is an optional comma-separated list of custom operational hostnames or keywords
-// (empty by default) appended to auditOpsResidentRe during local review-bundle audits.
-const EnvAuditOpsTerms = "ENKEEP_AUDIT_OPS_TERMS"
-
-const auditOpsResidentBasePattern = `\b(?:[a-z0-9]+-(?:wsl|vps|nas|mac|linux|server|node|host|box|vm|prod|staging|ci)|herdr|task_plan|cloudflare|email-relay)\b`
+// EnvAuditOpsTerms names the environment variable holding extra resident-audit ops terms (see internal/opsterms).
+const EnvAuditOpsTerms = opsterms.EnvTerms
 
 var (
-	auditOpsResidentRe = regexp.MustCompile(`(?i)` + auditOpsResidentBasePattern)
-	auditOWCShellRe    = regexp.MustCompile(`(?i)\bowc\b|在\s*linux\s*上验证成功`)
-	auditProfileSupRe  = regexp.MustCompile(`担任.{0,10}(平台主管|网关主管)|Persona\s*平台主管|AsterGate\s*网关主管`)
+	// auditIncidentShellRe flags a standing line that still carries a one-off "verified on <environment>" incident
+	// shell instead of a reusable rule. Generic wording only; no product, host or service names.
+	auditIncidentShellRe = regexp.MustCompile(`(?i)在\s*\S{0,24}\s*上验证(?:成功|通过)|\bverified\s+(?:working\s+)?on\s+\S+`)
+	// auditProfileSupRe flags an agent role assignment ("担任…主管", "…平台主管") leaking into the user profile.
+	auditProfileSupRe = regexp.MustCompile(`担任.{0,10}主管|(?:平台|网关|方向)主管`)
 )
 
-func isASCIIWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+// activeAuditOpsResidentRe compiles the resident ops-audit matcher from the deployment-local term list: the
+// environment (ENKEEP_AUDIT_OPS_TERMS, ENKEEP_AUDIT_OPS_TERMS_FILE), dataDir's audit-ops-terms.local.txt and
+// extraLists. The extension ships no terms, so with nothing configured it returns nil and nothing is flagged.
+func activeAuditOpsResidentRe(dataDir string, extraLists ...string) (*regexp.Regexp, error) {
+	terms, err := opsterms.Load(dataDir, extraLists...)
+	return opsterms.Compile(terms), err
 }
 
-// buildAuditOpsResidentRe returns auditOpsResidentRe extended with any comma-separated custom operational
-// hostnames or keywords from extraLists (ignoring empty tokens). When no custom terms are supplied, it
-// returns auditOpsResidentRe directly.
-func buildAuditOpsResidentRe(extraLists ...string) *regexp.Regexp {
-	var extras []string
-	seen := map[string]bool{}
-	for _, list := range extraLists {
-		for _, raw := range strings.Split(list, ",") {
-			term := strings.TrimSpace(raw)
-			if term == "" {
-				continue
-			}
-			key := strings.ToLower(term)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			pat := regexp.QuoteMeta(term)
-			if isASCIIWordByte(term[0]) {
-				pat = `\b` + pat
-			}
-			if isASCIIWordByte(term[len(term)-1]) {
-				pat = pat + `\b`
-			}
-			extras = append(extras, pat)
-		}
-	}
-	if len(extras) == 0 {
-		return auditOpsResidentRe
-	}
-	return regexp.MustCompile(`(?i)(?:` + auditOpsResidentBasePattern + `|` + strings.Join(extras, `|`) + `)`)
-}
-
-// activeAuditOpsResidentRe compiles the resident ops-audit matcher using the generic defaults plus any
-// custom terms from ENKEEP_AUDIT_OPS_TERMS and extraLists.
-func activeAuditOpsResidentRe(extraLists ...string) *regexp.Regexp {
-	lists := make([]string, 0, len(extraLists)+1)
-	if env := os.Getenv(EnvAuditOpsTerms); strings.TrimSpace(env) != "" {
-		lists = append(lists, env)
-	}
-	lists = append(lists, extraLists...)
-	return buildAuditOpsResidentRe(lists...)
+// isResidentOpsEntry reports whether a standing line names a configured ops term; a nil matcher never matches.
+func isResidentOpsEntry(re *regexp.Regexp, text string) bool {
+	return re != nil && re.MatchString(text)
 }
 
 // GenerateReviewBundle generates the 6 v0.4.0 human-review Markdown artifacts plus summary-v04.json into outDir.
@@ -395,7 +360,10 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	}
 
 	// 1. resident-v04.md
-	opsRe := activeAuditOpsResidentRe(extraOpsTerms)
+	opsRe, err := activeAuditOpsResidentRe(stateDir, extraOpsTerms)
+	if err != nil {
+		return nil, fmt.Errorf("read audit ops terms: %w", err)
+	}
 	residentMD, err := renderResidentV04(st, ov, prof, v05Extras, residentBytes, opsRe, sum)
 	if err != nil {
 		return nil, fmt.Errorf("render resident-v04.md: %w", err)
@@ -504,9 +472,6 @@ func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
 }
 
 func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, opsRe *regexp.Regexp, sum *ReviewBundleSummary) (string, error) {
-	if opsRe == nil {
-		opsRe = activeAuditOpsResidentRe()
-	}
 	standing, err := collectStandingEntriesWithExtras(st, prof, extras, residentBytes)
 	if err != nil {
 		return "", err
@@ -526,11 +491,11 @@ func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summar
 		grouped[sec] = append(grouped[sec], e)
 		secBytes[sec] += sz
 
-		if opsRe.MatchString(e.Text) {
+		if isResidentOpsEntry(opsRe, e.Text) {
 			sum.ResidentOpsHits++
 		}
-		if auditOWCShellRe.MatchString(e.Text) {
-			sum.ResidentOWCHits++
+		if auditIncidentShellRe.MatchString(e.Text) {
+			sum.ResidentIncidentHits++
 		}
 		if len(e.Categories) > 0 {
 			sum.ResidentSensitiveHits++
@@ -559,8 +524,8 @@ func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summar
 	fmt.Fprintf(&b, "- 总字节数：%d / %d B（超限：%t；热槽 %dB | 画像 %dB | 原则 %dB | 契约 %dB）\n",
 		totalBytes, residentBytes, totalBytes > residentBytes,
 		secBytes[memsrc.BucketHot], secBytes[memsrc.BucketProfile], secBytes[memsrc.BucketPrinciple], secBytes[memsrc.BucketContract])
-	fmt.Fprintf(&b, "- 红线审计：ops_runbook=%d | S6直通=%d | OWC外壳=%d | 敏感条目=%d | 重复=%d | 截断=%d\n\n",
-		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentOWCHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates, sum.ResidentTruncatedLines)
+	fmt.Fprintf(&b, "- 红线审计：ops_runbook=%d | S6直通=%d | 单次事件外壳=%d | 敏感条目=%d | 重复=%d | 截断=%d\n\n",
+		sum.ResidentOpsHits, sum.ResidentS6Hits, sum.ResidentIncidentHits, sum.ResidentSensitiveHits, sum.ResidentDuplicates, sum.ResidentTruncatedLines)
 
 	sections := []struct {
 		key   string
