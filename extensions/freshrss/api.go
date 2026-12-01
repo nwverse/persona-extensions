@@ -34,36 +34,44 @@ func newClient(base, username, password string) *client {
 	}}
 }
 
-func (c *client) login(ctx context.Context) (string, error) {
+func (c *client) invalidateAuth(stale string) {
+	c.mu.Lock()
+	if c.auth == stale {
+		c.auth = ""
+	}
+	c.mu.Unlock()
+}
+
+func (c *client) login(ctx context.Context) (string, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.auth != "" {
-		return c.auth, nil
+		return c.auth, true, nil
 	}
 	if c.username == "" || c.password == "" {
-		return "", errors.New("FreshRSS API username and dedicated API password are required")
+		return "", false, errors.New("FreshRSS API username and dedicated API password are required")
 	}
 	form := url.Values{"Email": {c.username}, "Passwd": {c.password}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/accounts/ClientLogin", strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "text/plain")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", errUnavailable, err)
+		return "", false, fmt.Errorf("%w: %v", errUnavailable, err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 8192))
 	if err != nil {
-		return "", errUnavailable
+		return "", false, errUnavailable
 	}
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return "", errToken
+		return "", false, errToken
 	}
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("FreshRSS login returned HTTP %d", res.StatusCode)
+		return "", false, fmt.Errorf("FreshRSS login returned HTTP %d", res.StatusCode)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.HasPrefix(line, "Auth=") {
@@ -71,11 +79,11 @@ func (c *client) login(ctx context.Context) (string, error) {
 			parts := strings.Split(auth, "/")
 			if len(parts) == 2 && parts[0] == c.username && len(parts[1]) >= 20 && len(parts[1]) <= 256 {
 				c.auth = auth
-				return c.auth, nil
+				return c.auth, false, nil
 			}
 		}
 	}
-	return "", errors.New("FreshRSS returned an invalid login response")
+	return "", false, errors.New("FreshRSS returned an invalid login response")
 }
 
 func (c *client) do(ctx context.Context, method, path string, query, form url.Values, out any) error {
@@ -95,17 +103,52 @@ func (c *client) do(ctx context.Context, method, path string, query, form url.Va
 
 // doBytes performs an authenticated request and returns a successful response body without assuming its format.
 func (c *client) doBytes(ctx context.Context, method, path string, query, form url.Values) ([]byte, error) {
-	auth, err := c.login(ctx)
+	auth, cached, err := c.login(ctx)
 	if err != nil {
 		return nil, err
 	}
+	data, status, err := c.doBytesWithAuth(ctx, auth, method, path, query, form)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		c.invalidateAuth(auth)
+		if cached && method == http.MethodGet {
+			auth, _, err = c.login(ctx)
+			if err != nil {
+				return nil, err
+			}
+			data, status, err = c.doBytesWithAuth(ctx, auth, method, path, query, form)
+			if err != nil {
+				return nil, err
+			}
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				c.invalidateAuth(auth)
+			}
+		}
+	}
+	switch status {
+	case http.StatusOK:
+		return data, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, errToken
+	case http.StatusNotFound:
+		return nil, errNotFound
+	case http.StatusTooManyRequests:
+		return nil, errRateLimited
+	default:
+		return nil, fmt.Errorf("FreshRSS returned HTTP %d", status)
+	}
+}
+
+func (c *client) doBytesWithAuth(ctx context.Context, auth, method, path string, query, form url.Values) ([]byte, int, error) {
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Authorization", "GoogleLogin auth="+auth)
 	req.Header.Set("Accept", "application/json")
@@ -117,28 +160,17 @@ func (c *client) doBytes(ctx context.Context, method, path string, query, form u
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errUnavailable, err)
+		return nil, 0, fmt.Errorf("%w: %v", errUnavailable, err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil {
-		return nil, errUnavailable
+		return nil, 0, errUnavailable
 	}
 	if len(data) > 4<<20 {
-		return nil, errors.New("FreshRSS returned an oversized response")
+		return nil, 0, errors.New("FreshRSS returned an oversized response")
 	}
-	switch res.StatusCode {
-	case http.StatusOK:
-		return data, nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, errToken
-	case http.StatusNotFound:
-		return nil, errNotFound
-	case http.StatusTooManyRequests:
-		return nil, errRateLimited
-	default:
-		return nil, fmt.Errorf("FreshRSS returned HTTP %d", res.StatusCode)
-	}
+	return data, res.StatusCode, nil
 }
 
 func (c *client) articles(ctx context.Context, view, continuation string) (articlePage, error) {
