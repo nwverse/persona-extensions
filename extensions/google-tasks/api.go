@@ -469,7 +469,7 @@ func (c *client) getTask(ctx context.Context, tasklistID, taskID string) (task, 
 	if err := c.do(ctx, http.MethodGet, path, nil, nil, &item); err != nil {
 		return task{}, err
 	}
-	item.TaskListID = tasklistID
+	item.TaskListID = resolveTaskListID(tasklistID, item.SelfLink)
 	return item, nil
 }
 
@@ -489,7 +489,7 @@ func (c *client) createTask(ctx context.Context, tasklistID string, body map[str
 	if err := c.do(ctx, http.MethodPost, path, q, body, &item); err != nil {
 		return task{}, err
 	}
-	item.TaskListID = tasklistID
+	item.TaskListID = resolveTaskListID(tasklistID, item.SelfLink)
 	return item, nil
 }
 
@@ -502,7 +502,7 @@ func (c *client) patchTask(ctx context.Context, tasklistID, taskID string, patch
 	if err := c.do(ctx, http.MethodPatch, path, nil, patch, &item); err != nil {
 		return task{}, err
 	}
-	item.TaskListID = tasklistID
+	item.TaskListID = resolveTaskListID(tasklistID, item.SelfLink)
 	return item, nil
 }
 
@@ -525,11 +525,11 @@ func (c *client) moveTask(ctx context.Context, tasklistID, taskID, parent, previ
 	if err := c.do(ctx, http.MethodPost, path, q, nil, &item); err != nil {
 		return task{}, err
 	}
+	targetList := tasklistID
 	if destinationTasklist != "" {
-		item.TaskListID = destinationTasklist
-	} else {
-		item.TaskListID = tasklistID
+		targetList = destinationTasklist
 	}
+	item.TaskListID = resolveTaskListID(targetList, item.SelfLink)
 	return item, nil
 }
 

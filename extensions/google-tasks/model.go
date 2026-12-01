@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -23,7 +24,30 @@ type task struct {
 	Parent     string `json:"parent,omitempty"`
 	Position   string `json:"position,omitempty"`
 	Updated    string `json:"updated,omitempty"`
+	SelfLink   string `json:"selfLink,omitempty"`
 	TaskListID string `json:"-"`
+}
+
+func resolveTaskListID(requestedListID, selfLink string) string {
+	if requestedListID == "" {
+		requestedListID = "@default"
+	}
+	if requestedListID != "@default" || strings.TrimSpace(selfLink) == "" {
+		return requestedListID
+	}
+	u, err := url.Parse(strings.TrimSpace(selfLink))
+	if err != nil {
+		return requestedListID
+	}
+	parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] == "lists" && parts[i+2] == "tasks" {
+			if lid, uerr := url.PathUnescape(parts[i+1]); uerr == nil && lid != "@default" && validID(lid) == nil {
+				return lid
+			}
+		}
+	}
+	return requestedListID
 }
 
 // dueDate normalizes Google Tasks API v1 RFC 3339 due timestamps to YYYY-MM-DD.

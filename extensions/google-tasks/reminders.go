@@ -426,6 +426,9 @@ func (a *app) pollRemindersOnce(ctx context.Context) pollOutcome {
 		k := reminderTaskKey(item.TaskListID, item.ID)
 		d := dueDate(item.Due)
 		prevKnown, wasKnown := knownSnapshot[k]
+		if !wasKnown && len(lists) > 0 && item.TaskListID == lists[0].ID {
+			prevKnown, wasKnown = knownSnapshot[reminderTaskKey("@default", item.ID)]
+		}
 		seenAt := nowUTC
 		if wasKnown && !prevKnown.SeenAt.IsZero() {
 			seenAt = prevKnown.SeenAt

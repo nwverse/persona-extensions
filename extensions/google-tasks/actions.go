@@ -310,11 +310,17 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 				if merr != nil {
 					a.record(merr)
 					if patched {
+						if item.ID != "" && item.Status != "completed" {
+							a.noteLocallyCreatedTask(item)
+						}
 						return "", fmt.Errorf("partial update: patched Google Task %s (%s), but move failed: %w", item.ID, item.Title, merr)
 					}
 					return "", merr
 				}
 				item = moved
+			}
+			if item.ID != "" && item.Status != "completed" {
+				a.noteLocallyCreatedTask(item)
 			}
 			return fmt.Sprintf("Updated Google Task %s: %s", item.ID, item.Title), nil
 		}
@@ -356,6 +362,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			}
 			if done {
 				return fmt.Sprintf("Completed Google Task %s: %s", item.ID, item.Title), nil
+			}
+			if item.ID != "" && item.Status != "completed" {
+				a.noteLocallyCreatedTask(item)
 			}
 			return fmt.Sprintf("Reopened Google Task %s: %s", item.ID, item.Title), nil
 		}

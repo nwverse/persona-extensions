@@ -1,4 +1,4 @@
-# Google Tasks Extension for Persona (v0.5.2)
+# Google Tasks Extension for Persona (v0.5.3)
 
 Minimal, natively secure Persona extension for Google Tasks (`plugin_protocol v1`) with pure **Google Auth Platform Personal Mode** onboarding, generic **Loopback OAuth** (`auth.flows: ["steps", "loopback_oauth"]`) with 100% graceful fallback to manual callback paste, native **`routine_facts`** briefing integration (`en`/`zh-Hans`/`ja`), and zero-token background **proactive reminders** via native `hub.AssistantEvent`.
 
