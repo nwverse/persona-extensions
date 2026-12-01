@@ -378,12 +378,35 @@ func TestRulebookNavInvariantEntriesAndDeepLinks(t *testing.T) {
 	if startV.Tabs == nil || len(startV.Tabs.Items) != 5 {
 		t.Fatalf("start tab must keep 5 tabs, got %+v", startV.Tabs)
 	}
-	if !strings.Contains(startEN, "Managed rulebooks") || !strings.Contains(startEN, `"open":"rulebooks"`) {
-		t.Fatalf("start page missing rulebooks push entry: %s", startEN)
+	foundStartPush := false
+	for _, act := range wire.Actions(startV) {
+		if act.Push != nil {
+			var pushed page
+			if err := json.Unmarshal([]byte(act.Push.State), &pushed); err == nil && pushed.Open == tabRulebooks {
+				foundStartPush = true
+				break
+			}
+		}
+	}
+	if !strings.Contains(startEN, "Managed rulebooks") || !foundStartPush {
+		t.Fatalf("start page missing rulebooks push entry: foundPush=%v json=%s", foundStartPush, startEN)
 	}
 
 	// 3. Rule & Guardrail Ledger page shows prominent top entry card pushing into rulebooks & quick jumps.
-	_, ledgerEN := renderStrict(t, a, page{Tab: tabStart, Open: "ledger"}, "en")
+	ledgerV, ledgerEN := renderStrict(t, a, page{Tab: tabStart, Open: "ledger"}, "en")
+	foundLedgerPush := false
+	for _, act := range wire.Actions(ledgerV) {
+		if act.Push != nil {
+			var pushed page
+			if err := json.Unmarshal([]byte(act.Push.State), &pushed); err == nil && pushed.Open == tabRulebooks {
+				foundLedgerPush = true
+				break
+			}
+		}
+	}
+	if !foundLedgerPush {
+		t.Fatalf("ledger page missing push action to Open:%s", tabRulebooks)
+	}
 	for _, want := range []string{"Managed rulebooks (Hub ledger)", "Shared Operations Policy", "Project Alpha Rules"} {
 		if !strings.Contains(ledgerEN, want) {
 			t.Errorf("ledger page missing %q", want)
