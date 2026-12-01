@@ -7,6 +7,12 @@
 // See CONTRACT.md next to this file for who writes which field and the file formats of the exits.
 package entry
 
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+)
+
 // Facet is one of the six things the curator is for, plus the people the user deals with (⑤′). They are equal: no
 // facet may be dropped, narrowed or filled with generic text to make room for another.
 type Facet string
@@ -44,18 +50,40 @@ const (
 )
 
 // Origin is where an entry comes from: behaviour (the default), what the user wrote about themself ("about me", the
-// first-run questions), or the assistant's hand-written memory. Self-reported and hand-written entries start stable.
+// first-run questions), or the assistant's own memory notes (T2 clue). Only SelfReport and FromOnboarding start stable.
 type Origin string
 
 const (
 	Behavior       Origin = "behavior"
-	SelfReport     Origin = "self_report" // the "about me" notes
-	FromOnboarding Origin = "onboarding"  // an answer to the first-run questions
-	Handwritten    Origin = "handwritten" // the assistant's memory files (S6): compared and counted, never rewritten
+	SelfReport     Origin = "self_report" // the "about me" notes (T0)
+	FromOnboarding Origin = "onboarding"  // an answer to the first-run questions (T0)
+	// OriginAssistantNote is an assistant-authored memory file note (S6, T2 clue): never UserOwned and never
+	// passed straight into the resident 4 KB block without user corroboration.
+	OriginAssistantNote Origin = "assistant_note"
+	// Handwritten is the legacy pre-0.4.0 S6 origin value kept for reading/migrating older state.json files.
+	// It carries no UserOwned privilege; migrate-v04 rewrites it to OriginAssistantNote.
+	Handwritten Origin = "handwritten"
 	// Seed is the user's own profile or rules confirmed elsewhere (another memory, a notes file), imported
 	// (enkeep_seed_import, unified memory design v2 §11.2). Unlike the others it starts a candidate: it reaches the
 	// exits only once the user's own records bear it out (an action filed under it), and never while K21 is off.
 	Seed Origin = "seed"
+)
+
+// IsAssistantNote reports whether o is an S6 assistant-authored note (current or legacy pre-0.4.0 value).
+func IsAssistantNote(o Origin) bool {
+	return o == OriginAssistantNote || o == Handwritten
+}
+
+// MemoryClass classifies an entry's architectural role, lifecycle and exit routing (0.4.0 §1.3).
+type MemoryClass string
+
+const (
+	ClassCoreProfile       MemoryClass = "core_profile"       // A1: user identity, stage & anti-misread boundaries
+	ClassPrinciple         MemoryClass = "principle"          // A2: cross-scene cognitive & decision principles
+	ClassUniversalContract MemoryClass = "universal_contract" // B: cross-tool universal AI collaboration rules
+	ClassOpsRunbook        MemoryClass = "ops_runbook"        // C: host/tool/command/API/repo/platform runbooks (never global 4 KB)
+	ClassEntityDossier     MemoryClass = "entity_dossier"     // D1: persistent named entity facts & structural relations
+	ClassEphemeral         MemoryClass = "ephemeral"          // D2: short-lived status/meetings/PR progress (14-30d TTL)
 )
 
 // SeedInfo is where a seed entry came from, in the import's general format (internal/seed).
@@ -159,6 +187,14 @@ type Evidence struct {
 	Quote   string `json:"quote"`
 	// Reported: the line talks about the entry's subject (someone else speaking of a person), not by them.
 	Reported bool `json:"reported,omitempty"`
+	// v0.5 source-authority, attribution, space, and revision provenance fields (all optional for 0.4.3 compatibility).
+	SessionClass   SessionClass     `json:"session_class,omitempty"`
+	Authority      SpeakerAuthority `json:"authority,omitempty"`
+	ReportedBy     string           `json:"reported_by,omitempty"`
+	Workspace      string           `json:"workspace,omitempty"`
+	Space          string           `json:"space,omitempty"`
+	SourceRev      string           `json:"source_rev,omitempty"`
+	MinutesVersion int              `json:"minutes_version,omitempty"`
 }
 
 // Impact is the real check that replaced "≥8 characters" (5.0): which assistant action changes, at which moment,
@@ -295,9 +331,10 @@ type Entry struct {
 	ValidFrom string `json:"valid_from,omitempty"`
 	ValidTo   string `json:"valid_to,omitempty"` // set when invalidated; the entry is kept, not deleted
 
-	Origin        Origin    `json:"origin"`
-	OriginVersion string    `json:"origin_version,omitempty"` // prompt@ruleset, or the memory file's hash
-	Seed          *SeedInfo `json:"seed,omitempty"`           // Origin Seed: where it came from
+	Origin        Origin      `json:"origin"`
+	OriginVersion string      `json:"origin_version,omitempty"` // prompt@ruleset, or the memory file's hash
+	MemoryClass   MemoryClass `json:"memory_class,omitempty"`   // 0.4.0 §1.3 architectural class
+	Seed          *SeedInfo   `json:"seed,omitempty"`           // Origin Seed: where it came from
 
 	User       *UserEdit   `json:"user,omitempty"`
 	Pinned     bool        `json:"pinned,omitempty"`
@@ -312,6 +349,16 @@ type Entry struct {
 	// Leverage is how far and how long the entry reaches, and the principle behind it, as the daily pass read them
 	// (daily/17, leverage.go). Absent on entries read before; the score falls back to the other fields then.
 	Leverage *Leverage `json:"leverage,omitempty"`
+
+	// v0.5 lifecycle-clock, guardrail-exemption, ledger-link, and seed-trust fields (all optional for 0.4.3 compatibility).
+	Clock           ClockKind `json:"clock,omitempty"`
+	GuardrailExempt bool      `json:"guardrail_exempt,omitempty"`
+	LedgerRef       string    `json:"ledger_ref,omitempty"`
+	TrustLevel      string    `json:"trust_level,omitempty"`
+
+	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
+	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
+	gen uint64
 }
 
 // Shown is the text the user sees: their own version when they wrote one.
@@ -331,6 +378,126 @@ func (e *Entry) Live() bool {
 		return false
 	}
 	return true
+}
+
+// IsTrueUserOwned is the single source of truth for T0 user-sovereign entries (0.4.0 §1.2):
+// SelfReport ("about me"), FromOnboarding, Pinned, or a non-empty user edit.
+// S6 assistant notes (OriginAssistantNote and legacy Handwritten) are never user-owned.
+func IsTrueUserOwned(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.Pinned || e.Origin == SelfReport || e.Origin == FromOnboarding {
+		return true
+	}
+	return e.User != nil && strings.TrimSpace(e.User.Text) != ""
+}
+
+// PayloadTexts returns the entry's own structured text fields (never raw Evidence quotes and never assistant-authored
+// Impact hints) for Payload-First sensitivity checks and deterministic ops-runbook classification.
+// For work-methodology facets, Rejected and Object are excluded so negative examples or task object names do not
+// trigger false-positive sensitivity labels on general work rules.
+func (e *Entry) PayloadTexts() []string {
+	if e == nil {
+		return nil
+	}
+	if IsWorkMethodFacet(e.Facet) {
+		return []string{e.Shown(), e.Text, e.Situation, e.Choice, e.Exception}
+	}
+	return []string{
+		e.Shown(), e.Text, e.Situation, e.Choice, e.Rejected,
+		e.Why, e.Exception, e.Object, e.Pitfall, e.Fix,
+	}
+}
+
+var (
+	// opsRunbookCommandRe detects concrete CLI tools, shell invocations, file/script paths, env vars and git/CI ops.
+	opsRunbookCommandRe = regexp.MustCompile(`(?i)` +
+		`\b(git|gh|ssh|scp|rsync|docker(\s+compose)?|kubectl|helm|npm|pnpm|yarn|cargo|go\s+(test|vet|build|run|mod|fmt)|` +
+		`python3?|pytest|curl|wget|brew|apt(-get)?|systemctl|launchctl|tmux|xcodebuild|xcrun|simctl|adb|gradle|` +
+		`make|cmake|jq|sed|awk|lsof|pkill|crontab|sqlite3|psql|gofmt|xcodegen)\b` +
+		`|~/[a-z0-9._-]+|/(tmp|etc|usr|var|opt|home|users)/[a-z0-9._/-]+` +
+		`|\b[a-z0-9_-]+\.(sh|py|go|json|yaml|yml|toml|env|plist|service|sql|xcstrings|xcodeproj)\b` +
+		`|\b[A-Z][A-Z0-9_]{2,}_(KEY|TOKEN|URL|HOST|PORT|DIR|PATH|ENV|HOME|CONFIG|SECRET)\b` +
+		`|\borigin/(main|master)\b|\b(worktree|squash[- ]?merge|cherry-pick|dockerfile|makefile|workflow\.yml)\b`)
+
+	// opsRunbookInfraRe detects concrete hostnames, infra services, agent engines, platform tools and API mechanics.
+	opsRunbookInfraRe = regexp.MustCompile(`(?i)` +
+		`\b[a-z0-9]+-(wsl|vps|nas|mac|linux|server|node|host|box|vm|prod|staging|ci)\b` +
+		`|localhost:\d+|127\.0\.0\.1|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b` +
+		`|\b(wsl2?|vps|nas|ec2|s3|rds|k8s|kubernetes|nginx|caddy|systemd|tailscale|wireguard|cloudflare|` +
+		`postgres(ql)?|redis|mysql|mongodb|mac\s*mini|ubuntu|debian|centos|alpine|jump[- ]?host|bastion)\b` +
+		`|\b(herdr|orca|tern|paseo|codex|claude\s*code|opencode|cursor|aider|copilot|` +
+		`1password|bitwarden|keychain|email-relay|personad|persona-link|mcp|webhook|oauth|jwt|grpc|websocket|` +
+		`http\s*[45]\d\d|rate\s*limit|api\s*(key|token|limit|quota|endpoint)|rest\s*api|graphql|cron(tab)?|launchd)\b` +
+		`|\b(task_plan|agent_start|decisions_query|memory_sources|memory\.entries|kb\.update|kb\.read|` +
+		`ask_user|todo_create|enkeep[-_]memory|persona-extensions|testflight|deriveddata|app\s*store\s*connect)\b`)
+
+	// opsRunbookZHRe detects Chinese concrete environment/deployment/CI/script/quota/platform-mechanism runbooks.
+	// Generic collaboration rules (progress reporting, authorized execution, PR/milestone governance) are excluded so
+	// they pass cleanly into ClassUniversalContract (v0.5 §2.5).
+	opsRunbookZHRe = regexp.MustCompile(`(?i)` +
+		`部署到|部署脚本|放\s*VPS|CI\s*门禁|门禁脚本|定时脚本|端口转发|跳板机|容器镜像|镜像升级|` +
+		`轮换密钥|API\s*限流|额度.{0,8}分流|改配置前.{0,6}备份|工作树|推分支|拉取仓库|环境变量|` +
+		`合并脚本|squash\s*merge`)
+
+	// opsScopeInfraRe identifies concrete machine/host/tool/service object scopes (excluding abstract topics such as
+	// general progress reporting or communication norms).
+	opsScopeInfraRe = regexp.MustCompile(`(?i)` +
+		`\b(host|node|server|box|vm|machine|runner|db|redis|pg|postgres|mysql|proxy|gateway|cli|script|service|api|bot)[-_][a-z0-9._-]+\b` +
+		`|主机|节点|服务器|跳板机|测试机|预发机|构建机|容器|数据库|脚本|网关|端口|仓库|镜像|命令行|终端|代理`)
+)
+
+func isConcreteInfraScopeName(name string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return false
+	}
+	return opsRunbookCommandRe.MatchString(n) ||
+		opsRunbookInfraRe.MatchString(n) ||
+		opsRunbookZHRe.MatchString(n) ||
+		opsScopeInfraRe.MatchString(n)
+}
+
+// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool ops runbook (v0.5 §2.5):
+// any tools-facet entry, any entry explicitly tagged ClassOpsRunbook, or any non-world/non-people entry whose own
+// text or concrete infra object scope binds to specific hosts, CLI commands, scripts, APIs, or deployment mechanics.
+// Pure guardrails and explicit universal contracts without concrete infra bindings return false.
+func ClassifyOpsRunbook(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.MemoryClass == ClassOpsRunbook || e.Facet == Tools {
+		return true
+	}
+	if e.Facet == World || e.Facet == People {
+		return false
+	}
+	if e.MemoryClass == ClassUniversalContract || IsGuardrailExempt(e) {
+		return false
+	}
+	hasGlobal := false
+	hasConcreteInfraScope := false
+	for _, s := range e.Scopes {
+		if s.Kind == ScopeGlobal {
+			hasGlobal = true
+		}
+		if s.Kind == ScopeObject && isConcreteInfraScopeName(s.Name) {
+			hasConcreteInfraScope = true
+		}
+	}
+	if hasConcreteInfraScope && !hasGlobal {
+		return true
+	}
+	for _, txt := range e.PayloadTexts() {
+		if strings.TrimSpace(txt) == "" {
+			continue
+		}
+		if opsRunbookCommandRe.MatchString(txt) || opsRunbookInfraRe.MatchString(txt) || opsRunbookZHRe.MatchString(txt) {
+			return true
+		}
+	}
+	return false
 }
 
 // Tombstone keeps what the user deleted so the same content is not made again.
@@ -355,16 +522,20 @@ const (
 )
 
 // Event is one change to an entry.
+// V == 0 (or < 2) denotes legacy v1 events carrying base64-encoded JSON in Data.
+// V == 2 denotes v2 events carrying minimal raw UTF-8 JSON delta/payload in Patch (Data is never written in v2).
 type Event struct {
-	At     string `json:"at"`
-	Run    string `json:"run,omitempty"`
-	Kind   string `json:"kind"`
-	Entry  string `json:"entry"`
-	Other  string `json:"other,omitempty"`
-	From   string `json:"from,omitempty"`
-	To     string `json:"to,omitempty"`
-	Detail string `json:"detail,omitempty"`
-	Data   []byte `json:"data,omitempty"`
+	V      int             `json:"v,omitempty"`
+	At     string          `json:"at"`
+	Run    string          `json:"run,omitempty"`
+	Kind   string          `json:"kind"`
+	Entry  string          `json:"entry"`
+	Other  string          `json:"other,omitempty"`
+	From   string          `json:"from,omitempty"`
+	To     string          `json:"to,omitempty"`
+	Detail string          `json:"detail,omitempty"`
+	Patch  json.RawMessage `json:"patch,omitempty"`
+	Data   []byte          `json:"data,omitempty"`
 }
 
 // TypeDef is one type in a facet's open type table (5.2, 5.4).

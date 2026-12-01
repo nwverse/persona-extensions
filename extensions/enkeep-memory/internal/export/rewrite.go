@@ -150,6 +150,7 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 				if e.Export != nil {
 					user = e.Export.User
 				}
+				e = c.mutateEntry(e.ID)
 				e.Export = &entry.ExportText{Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user, Withheld: true}
 				continue
 			}
@@ -173,6 +174,7 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 			if e.Export != nil {
 				user = e.Export.User
 			}
+			e = c.mutateEntry(e.ID)
 			e.Export = &entry.ExportText{Text: text, Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user}
 		}
 	}
@@ -357,9 +359,8 @@ func (c *compiler) emptiness(ctx context.Context, ws []want, out []string, withh
 	}
 }
 
-// ownWords: what the user said or wrote themself, or pinned: it goes out as the user put it, without the empty-talk
-// question.
+// ownWords delegates to entry.IsTrueUserOwned (0.4.0 §1.2): only genuinely user-authored/pinned entries bypass the
+// empty-talk question; S6 assistant notes do not.
 func ownWords(e *entry.Entry) bool {
-	return e.Origin == entry.FromOnboarding || e.Origin == entry.SelfReport || e.Origin == entry.Handwritten || e.Pinned ||
-		(e.User != nil && e.User.Text != "")
+	return entry.IsTrueUserOwned(e)
 }

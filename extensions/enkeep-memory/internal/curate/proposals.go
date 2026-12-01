@@ -10,14 +10,20 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -27,18 +33,38 @@ var ProposalKinds = map[string]struct {
 	Title string
 	KB    bool
 }{
-	"pin_fact":        {"medium", "记成已确认的事实", true},
-	"pin_practice":    {"medium", "记成做事方式", true},
-	"pin_knowledge":   {"medium", "记成知识", true},
-	"mail_downgrade":  {"low", "营销 / 订阅邮件降级", true},
-	"remove_alias":    {"low", "删掉不像名字的别名", true},
-	"remove_members":  {"medium", "项目成员瘦身", true},
-	"project_pause":   {"high", "项目长期没动静，改成暂停", true},
-	"not_a_person":    {"high", "这不是一个人", true},
-	"owner_as_person": {"high", "这个人其实是你", true},
-	"item_conflict":   {"medium", "两条说法矛盾", false},
-	"graph_conflict":  {"medium", "关系矛盾", false},
-	"graph_merge":     {"medium", "可能是同一个", false},
+	"pin_fact":          {"medium", "记成已确认的事实", true},
+	"pin_practice":      {"medium", "记成做事方式", true},
+	"pin_knowledge":     {"medium", "记成知识", true},
+	"mail_downgrade":    {"low", "营销 / 订阅邮件降级", true},
+	"remove_alias":      {"low", "删掉不像名字的别名", true},
+	"remove_members":    {"medium", "项目成员瘦身", true},
+	"project_pause":     {"high", "项目长期没动静，改成暂停", true},
+	"not_a_person":      {"high", "这不是一个人", true},
+	"owner_as_person":   {"high", "这个人其实是你", true},
+	"item_conflict":     {"medium", "两条说法矛盾", false},
+	"graph_conflict":    {"medium", "关系矛盾", false},
+	"graph_merge":       {"medium", "可能是同一个", false},
+	"portrait_fact":     {"low", "确认画像事实或历史假设", false},
+	"guardrail_new":     {"low", "确认新的防误读边界", false},
+	"rule_promote_hard": {"medium", "规则升级为硬红线", false},
+	"rule_reconcile":    {"medium", "规则合并或反例降级", false},
+}
+
+// HighLeverageWeeklyCap bounds the weekly curated confirmation queue to 4 high-leverage Tier 2 kinds (v0.5 §3.2).
+const HighLeverageWeeklyCap = 5
+
+// HighLeverageProposalKinds are the four Tier 2 confirmation kinds surfaced to the user for quick sign-off.
+var HighLeverageProposalKinds = []string{
+	"portrait_fact",
+	"guardrail_new",
+	"rule_promote_hard",
+	"rule_reconcile",
+}
+
+// IsHighLeverageKind reports whether kind is one of the 4 v0.5 Tier 2 high-leverage confirmation kinds.
+func IsHighLeverageKind(kind string) bool {
+	return slices.Contains(HighLeverageProposalKinds, kind)
 }
 
 // Change is what a proposal does when accepted.
@@ -50,6 +76,12 @@ type Change struct {
 	IDs     []string             `json:"ids,omitempty"` // conflicts: the items or assertions to choose among
 	// Profile is person_card's: the person's profile written with Update's kind and id (profiles.go).
 	Profile *kbsrc.PersonProfile `json:"profile,omitempty"`
+	// v0.5 Tier 2 high-leverage confirmation fields (portrait_fact, guardrail_new, rule_promote_hard, rule_reconcile).
+	RuleID     string   `json:"rule_id,omitempty"`
+	MergeRules []string `json:"merge_rules,omitempty"`
+	TargetText string   `json:"target_text,omitempty"`
+	EntryID    string   `json:"entry_id,omitempty"`
+	Action     string   `json:"action,omitempty"` // confirm | promote_hard | sharpen | merge | demote
 }
 
 func (c *Curator) propose(kind, title, detail, target string, ch Change, items []string, ev []store.Evidence, needs string) *store.Proposal {
@@ -124,11 +156,15 @@ func nodeName(g *store.Graph, id string) string {
 }
 
 // expire: a proposal shown and left alone for proposal_expiry_days lapses, and nothing changes (the clock starts
-// when it was first shown, so nothing lapses unseen).
+// when it was first shown, so nothing lapses unseen). person_card uses in-place replacement when a newer card
+// arrives and never silently expires while no replacement card exists (v0.5 §3.2).
 func (c *Curator) expire() int {
 	n := 0
 	cut := addDays(c.today(), -c.Cfg.ProposalExpiryDays)
 	for _, p := range c.St.S.Proposals {
+		if p.Kind == "person_card" {
+			continue
+		}
 		if (p.Status == "pending" || p.Status == "later") && p.Shown != "" && p.Shown <= cut {
 			p.Status, p.Decided = "expired", c.today()
 			n++
@@ -193,6 +229,9 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 	switch {
 	case action == "right" || action == "wrong":
 		p.Verdict = action
+		if action == "wrong" {
+			c.evaluateAutoApplyBreaker(p.Kind)
+		}
 		msg = "记下了"
 	case action == "later":
 		p.Status = "later"
@@ -202,6 +241,7 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 		if p.Shadow && p.Verdict == "" {
 			p.Verdict = "wrong"
 		}
+		c.rejectHighLeverage(p)
 		msg = "不改"
 	case action == "accept" || action == "edit" || strings.HasPrefix(action, "keep:"):
 		if p.Status != "pending" && p.Status != "later" {
@@ -215,7 +255,11 @@ func (c *Curator) Decide(ctx context.Context, id, action, value string) (string,
 		if action == "edit" {
 			var ch Change
 			_ = json.Unmarshal(p.Change, &ch)
-			ch.PinLine = strings.TrimSpace(value)
+			if IsHighLeverageKind(p.Kind) {
+				ch.TargetText = strings.TrimSpace(value)
+			} else {
+				ch.PinLine = strings.TrimSpace(value)
+			}
 			p.Change, _ = json.Marshal(ch)
 		}
 		var err error
@@ -301,6 +345,10 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 		}
 		if msg != "" {
 			return msg, nil // not kept by the hub: blocked again
+		}
+	case "portrait_fact", "guardrail_new", "rule_promote_hard", "rule_reconcile":
+		if err := c.applyHighLeverage(p, ch, run, durable); err != nil {
+			return "", err
 		}
 	default:
 		if ch.Update == nil {
@@ -601,6 +649,7 @@ func (c *Curator) undo(ctx context.Context, a *store.Applied) error {
 			}
 		}
 	}
+	c.evaluateAutoApplyBreaker(a.Kind)
 	return nil
 }
 
@@ -670,23 +719,106 @@ func (c *Curator) recoverProposal(ctx context.Context, w *store.ProposalWAL) err
 	return c.checkpointProposal(p)
 }
 
-// autoApply applies pending proposals of the kinds the user switched on, once that kind has proven itself (at
-// least 10 judged, precision at or above the threshold), never high-risk ones, never in shadow mode.
+// autoApplySaveBatch controls how many WAL-protected proposals are batched per streaming state.json Save()
+// during autoApply (design §2.3.2: retains per-proposal WriteProposalWAL durability while cutting write amplification 90%).
+const autoApplySaveBatch = 10
+
+// autoApply applies pending proposals of the kinds enabled in AutoApplyKinds, never high-risk ones, never in shadow
+// mode, and never while a kind's negative-feedback circuit breaker is tripped. Tier 1 safe writeback kinds
+// (person_card) bypass the v[1] < 10 cold-start deadlock (v0.5 §3.2) and instead enforce profile schema checks,
+// hub release gating, WAL + readback + Undo, and the 2-undo circuit breaker.
 func (c *Curator) autoApply(ctx context.Context, run string, checkpoint bool) (applied int) {
+	return c.autoApplyWithLock(ctx, run, checkpoint, false)
+}
+
+func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint, lockStore bool) (applied int) {
+	if lockStore {
+		c.St.Lock()
+	}
 	c.ReleaseProfiles()
 	if c.Cfg.Shadow(c.St.S.Installed, c.now()) || len(c.Cfg.AutoApplyKinds) == 0 {
+		if lockStore {
+			c.St.Unlock()
+		}
 		return 0
 	}
 	prec := c.Precision()
+	// Snapshot candidate proposal IDs so releasing c.St.Lock() between proposals is slice-safe.
+	ids := make([]string, 0, len(c.St.S.Proposals))
 	for _, p := range c.St.S.Proposals {
-		if p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+		if p.Status == "pending" && !p.Shadow && p.Risk != "high" && slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+			ids = append(ids, p.ID)
+		}
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+
+	var pendingWALs []string
+	flushWALsLocked := func() {
+		if !checkpoint || len(pendingWALs) == 0 {
+			return
+		}
+		if err := c.St.Save(); err != nil {
+			// Leave WALs intact on disk so Recover() replays cleanly on restart.
+			c.logf("autoApply batch save (%d proposals): %v", len(pendingWALs), err)
+			return
+		}
+		for _, pid := range pendingWALs {
+			if err := c.St.CompleteProposalWAL(pid); err != nil {
+				c.logf("proposal %s complete WAL: %v", pid, err)
+			}
+		}
+		pendingWALs = pendingWALs[:0]
+	}
+
+	for _, pid := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		if lockStore {
+			c.St.Lock()
+		}
+		p := c.St.S.Proposal(pid)
+		if p == nil || p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
 		}
-		v := prec[p.Kind]
-		if v[1] < 10 || float64(v[0])/float64(v[1]) < c.Cfg.AutoApplyMinPrecision {
+		if c.AutoApplyTripped(p.Kind) {
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
+		}
+		if isTier1AutoApplyKind(p.Kind) {
+			var ch Change
+			if json.Unmarshal(p.Change, &ch) != nil || ch.Profile == nil {
+				if lockStore {
+					c.St.Unlock()
+				}
+				continue
+			}
+			if err := kbsrc.CheckProfile(outgoingProfile(ch.Profile)); err != nil {
+				if lockStore {
+					c.St.Unlock()
+				}
+				continue
+			}
+		} else {
+			v := prec[p.Kind]
+			if v[1] < 10 || float64(v[0])/float64(v[1]) < c.Cfg.AutoApplyMinPrecision {
+				if lockStore {
+					c.St.Unlock()
+				}
+				continue
+			}
 		}
 		if flagged(c.St.S, p) {
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
 		}
 		_, err := c.apply(ctx, p, "accept", true, run, checkpoint)
@@ -695,9 +827,22 @@ func (c *Curator) autoApply(ctx context.Context, run string, checkpoint bool) (a
 		}
 		var conflict *kbsrc.Conflict
 		if checkpoint && (err == nil || errors.As(err, &conflict)) {
-			if err := c.checkpointProposal(p); err != nil {
-				c.logf("proposal %s checkpoint: %v", p.ID, err)
+			pendingWALs = append(pendingWALs, p.ID)
+			if len(pendingWALs) >= autoApplySaveBatch {
+				flushWALsLocked()
 			}
+		}
+		if lockStore {
+			c.St.Unlock()
+		}
+	}
+	if len(pendingWALs) > 0 {
+		if lockStore {
+			c.St.Lock()
+		}
+		flushWALsLocked()
+		if lockStore {
+			c.St.Unlock()
 		}
 	}
 	return applied
@@ -729,17 +874,55 @@ func (c *Curator) Unacked() []*store.Proposal {
 // proposals about it. Automatic migration backups are scrubbed with the same predicate. Ids of a source start with
 // "<source>-".
 func (c *Curator) Forget(source string) (removed int, err error) {
+	return c.ForgetSources([]string{source})
+}
+
+// ForgetSources coalesces one or more forgotten source prefixes into a single pass over state, events.jsonl,
+// archived event segments, cold archives, and migration backups, serialized with background curation via runMu.
+func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
+	var clean []string
+	for _, src := range sources {
+		src = strings.TrimSpace(src)
+		if src != "" && !slices.Contains(clean, src) {
+			clean = append(clean, src)
+		}
+	}
+	if len(clean) == 0 {
+		return 0, nil
+	}
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, derr := c.St.AcquireDone()
+	if derr != nil {
+		return 0, derr
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
+	prefixes := make([]string, len(clean))
+	needles := make([][]byte, len(clean))
+	for i, src := range clean {
+		prefixes[i] = src + "-"
+		needles[i] = []byte(src + "-")
+	}
 	from := func(ref string) bool {
 		_, id, _ := strings.Cut(ref, "/")
-		return strings.HasPrefix(id, source+"-")
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(id, pfx) {
+				return true
+			}
+		}
+		return false
 	}
 	removed = c.forget(from)
-	err = errors.Join(c.St.Save(), c.St.EditBackups(func(raw []byte) ([]byte, error) {
+	err = errors.Join(c.St.Save(), c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	}))
 	c.Publish()
+	releaseDone()
+	memguard.Reclaim("forget")
 	return removed, err
 }
 
@@ -760,7 +943,8 @@ func (c *Curator) forgetBackup(raw []byte, from func(ref string) bool) ([]byte, 
 		return nil, err
 	}
 	bc := *c
-	bc.St = &store.Store{Dir: c.St.Dir, S: after, Now: c.St.Now}
+	// Dir: "" and NoEvents: true prevent backup diffing from re-scanning real events.jsonl, raw/, or archive/.
+	bc.St = &store.Store{Dir: "", S: after, Now: c.St.Now, NoEvents: true}
 	bc.forget(from)
 	changed, err := json.Marshal(after)
 	if err != nil {
@@ -1002,22 +1186,137 @@ func marshalBackupArray(array []json.RawMessage) json.RawMessage {
 	return append(out, ']')
 }
 
-// reconcile forgets every entity the curator derived data from that the knowledge base no longer has.
+// reconcileWorkers bounds concurrent kb.get RPCs during S08_reconcile (design §2.3.2).
+const reconcileWorkers = 4
+
+// isReconcilableKBRef reports whether ref names a real knowledge-base entity backed by kb.get.
+// Empty refs and non-KB source prefixes (memory/, ledger/, agents/, asks/, todos/, about/, chats/persona-*)
+// return ok=false so reconcile never issues redundant or bogus kb.get RPCs against them.
+func isReconcilableKBRef(ref string) (kind, id string, ok bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", "", false
+	}
+	kind, id, hasSlash := strings.Cut(ref, "/")
+	if !hasSlash || kind == "" || id == "" {
+		return "", "", false
+	}
+	switch kind {
+	case "chats":
+		if strings.HasPrefix(id, convsrc.Prefix) {
+			return "", "", false
+		}
+		return kind, id, true
+	case "docs", "meetings", "events", "recordings", "people", "projects":
+		return kind, id, true
+	default:
+		return "", "", false
+	}
+}
+
+// reconcile forgets every KB entity the curator derived data from that the knowledge base no longer has
+// (locked-store convenience wrapper).
 func (c *Curator) reconcile(ctx context.Context) int {
-	gone := map[string]bool{}
+	removed, _, _ := c.reconcileExec(ctx, false)
+	return removed
+}
+
+// reconcileExec deduplicates Done refs via checked, filters non-KB prefixes, checks existence with 4-way
+// controlled concurrency WITHOUT holding c.St.Lock() (when lockStore is true), strictly distinguishes
+// kbsrc.ErrNotFound from transient errors (never deleting memory on transient errors), and invokes c.forget
+// once over the collected gone set using streaming RewriteEvents.
+func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, transientErrs int, err error) {
+	if c.Src == nil {
+		return 0, 0, nil
+	}
+	type kbTarget struct {
+		ref  string
+		kind string
+		id   string
+	}
+	if lockStore {
+		c.St.Lock()
+	}
+	releaseDone, derr := c.St.AcquireDone()
+	if derr != nil {
+		if lockStore {
+			c.St.Unlock()
+		}
+		return 0, 0, derr
+	}
+	checked := map[string]bool{}
+	var targets []kbTarget
 	for _, d := range c.St.S.Done {
-		if d.Chat == "" || gone[d.Chat] {
+		if d == nil || d.Chat == "" || checked[d.Chat] {
 			continue
 		}
-		kind, id, _ := strings.Cut(d.Chat, "/")
-		if _, err := c.Src.Get(ctx, kind, id); errors.Is(err, kbsrc.ErrNotFound) {
-			gone[d.Chat] = true
+		checked[d.Chat] = true
+		if kind, id, ok := isReconcilableKBRef(d.Chat); ok {
+			targets = append(targets, kbTarget{ref: d.Chat, kind: kind, id: id})
 		}
 	}
-	if len(gone) == 0 {
-		return 0
+	releaseDone()
+	if lockStore {
+		c.St.Unlock()
 	}
-	return c.forget(func(ref string) bool { return gone[ref] })
+	if len(targets) == 0 {
+		return 0, 0, nil
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].ref < targets[j].ref })
+
+	var mu sync.Mutex
+	gone := map[string]bool{}
+	loggedErrs := 0
+	parallel(ctx, reconcileWorkers, len(targets), func(i int) {
+		if ctx.Err() != nil {
+			return
+		}
+		t := targets[i]
+		_, gerr := c.Src.Get(ctx, t.kind, t.id)
+		if gerr == nil {
+			return
+		}
+		if errors.Is(gerr, kbsrc.ErrNotFound) {
+			mu.Lock()
+			gone[t.ref] = true
+			mu.Unlock()
+			return
+		}
+		// Transient timeout / network / RPC error: NEVER treat as deleted.
+		if ctx.Err() != nil {
+			return
+		}
+		mu.Lock()
+		transientErrs++
+		if loggedErrs < 20 {
+			loggedErrs++
+			c.logf("reconcile: transient error checking %s (kept safely): %v", t.ref, gerr)
+		}
+		mu.Unlock()
+	})
+	if ctx.Err() != nil {
+		return 0, transientErrs, ctx.Err()
+	}
+	if transientErrs > 20 {
+		c.logf("reconcile: %d total transient kb.get errors (all kept safely)", transientErrs)
+	}
+	if len(gone) == 0 {
+		return 0, transientErrs, nil
+	}
+
+	if lockStore {
+		c.St.Lock()
+		defer c.St.Unlock()
+	}
+	releaseDone, derr = c.St.AcquireDone()
+	if derr != nil {
+		return 0, transientErrs, derr
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
+	removed = c.forget(func(ref string) bool { return gone[ref] })
+	return removed, transientErrs, nil
 }
 
 func (c *Curator) forget(from func(ref string) bool) (removed int) {
@@ -1078,9 +1377,13 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 		removed++
 		return true
 	})
+	droppedDoneKeys := map[string]bool{}
 	for k, d := range c.St.S.Done {
 		if from(d.Chat) {
-			_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
+			droppedDoneKeys[k] = true
+			if c.St.Dir != "" && d.Raw != "" {
+				_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
+			}
 			delete(c.St.S.Done, k)
 		}
 	}
@@ -1147,6 +1450,21 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			}
 			return false
 		})
+	}
+	if c.St.Dir != "" && !c.St.NoEvents {
+		scrubLegacy := func(raw []byte) []byte {
+			wrapped := forgetLegacyMemory(marshalBackupObject(map[string]json.RawMessage{"memory": raw}), from)
+			if top, ok := backupObject(wrapped); ok && len(top["memory"]) > 0 {
+				return top["memory"]
+			}
+			return raw
+		}
+		if coldRemoved, extraGone, cerr := c.St.ScrubColdArchives(from, droppedDoneKeys, gone, scrubLegacy); cerr != nil {
+			c.logf("cold archive scrub: %v", cerr)
+		} else {
+			removed += coldRemoved
+			gone = append(gone, extraGone...)
+		}
 	}
 	for _, r := range c.St.S.Runs {
 		r.Report = scrubReport(r.Report, gone)
@@ -1239,10 +1557,14 @@ func worldTarget(e *entry.Entry, k *known) string {
 
 // proposeWorld proposes writing the week's ⑤ facts to their people and projects.
 func (c *Curator) proposeWorld(ctx context.Context, days []string, run *store.Run) {
+	c.proposeWorldWithKnown(days, nil, func() *known { return c.knownEntities(ctx) }, run)
+}
+
+// proposeWorldWithKnown proposes writing the week's ⑤ facts using pre-fetched known entities (zero RPCs when k != nil).
+func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func() *known, run *store.Run) {
 	if !entry.On(c.St.S.Switches, entry.K7WorldFacts) || len(days) == 0 {
 		return
 	}
-	var k *known
 	n := 0
 	for _, e := range EntriesOf(c.St.S, entry.World, nil) {
 		if n >= PinsPerWeek {
@@ -1261,14 +1583,20 @@ func (c *Curator) proposeWorld(ctx context.Context, days []string, run *store.Ru
 		if quoted == nil {
 			continue // no original words: nothing to write
 		}
+		if k == nil && loadKnown != nil {
+			k = loadKnown()
+		}
 		if k == nil {
-			k = c.knownEntities(ctx)
+			continue
 		}
 		target := worldTarget(e, k)
 		if target == "" {
 			continue
 		}
-		e.SingleSource = worldSources(e.Evidence) < 2
+		if ss := worldSources(e.Evidence) < 2; e.SingleSource != ss {
+			e = c.mutateEntryPtr(e)
+			e.SingleSource = ss
+		}
 		text := e.Shown()
 		w := kbWords(c.language())
 		mark := fmt.Sprintf("%s %s #%d", refName(quoted.Ref), quoted.Day, quoted.N)
@@ -1341,19 +1669,529 @@ func (c *Curator) markCommitments(today string, run *store.Run) (due, overdue in
 	for _, e := range o {
 		late[e.ID] = true
 		if !slices.Contains(e.Flags, PossiblyOverdue) {
+			e = c.mutateEntryPtr(e)
 			e.Flags = append(e.Flags, PossiblyOverdue)
 			e.Updated = now
-			c.event(entry.Event{At: now, Run: run.ID, Kind: entry.EvStatus, Entry: e.ID, From: string(e.Status), To: string(e.Status), Detail: PossiblyOverdue})
+			c.event(entry.Event{
+				V:      entry.EventVersionV2,
+				At:     now,
+				Run:    run.ID,
+				Kind:   entry.EvStatus,
+				Entry:  e.ID,
+				From:   string(e.Status),
+				To:     string(e.Status),
+				Detail: PossiblyOverdue,
+				Patch:  entry.MarshalPatch(&entry.EventPatch{FlagsAdd: []string{PossiblyOverdue}}),
+			})
 		}
 	}
-	for _, e := range c.St.S.Entries {
+	for _, id := range sortedKeys(c.St.S.Entries) {
+		e := c.St.S.Entries[id]
 		if !late[e.ID] && slices.Contains(e.Flags, PossiblyOverdue) {
-			e.Flags = slices.DeleteFunc(e.Flags, func(f string) bool { return f == PossiblyOverdue })
+			e = c.mutateEntry(id)
+			e.Flags = deleteFuncNil(e.Flags, func(f string) bool { return f == PossiblyOverdue })
 			e.Updated = now
-			c.event(entry.Event{At: now, Run: run.ID, Kind: entry.EvStatus, Entry: e.ID, From: string(e.Status), To: string(e.Status), Detail: "not_overdue"})
+			c.event(entry.Event{
+				V:      entry.EventVersionV2,
+				At:     now,
+				Run:    run.ID,
+				Kind:   entry.EvStatus,
+				Entry:  e.ID,
+				From:   string(e.Status),
+				To:     string(e.Status),
+				Detail: "not_overdue",
+				Patch:  entry.MarshalPatch(&entry.EventPatch{FlagsDel: []string{PossiblyOverdue}}),
+			})
 		}
 	}
 	run.Counts["commitments_due_soon"] = len(d)
 	run.Counts["commitments_possibly_overdue"] = len(o)
 	return len(d), len(o)
+}
+
+// ---- v0.5 Tier 1 auto-apply circuit breaker & Tier 2 high-leverage confirmations (design §3.2) --------------------
+
+const (
+	autoApplyBreakerPrefix      = "auto_apply.breaker."
+	autoApplyConsecutiveUndoMax = 2
+	autoApplyWindowUndoMax      = 2
+	autoApplyWindowDays         = 30
+)
+
+func isTier1AutoApplyKind(kind string) bool {
+	return kind == "person_card"
+}
+
+func autoApplyBreakerKey(kind string) string {
+	return autoApplyBreakerPrefix + strings.TrimSpace(kind)
+}
+
+func parseBreakerReset(val string) (appliedStart, propStart int) {
+	rest, ok := strings.CutPrefix(val, "reset@")
+	if !ok {
+		return 0, 0
+	}
+	parts := strings.Split(rest, "#")
+	if len(parts) >= 2 {
+		if n, err := strconv.Atoi(parts[1]); err == nil && n > 0 {
+			appliedStart = n
+		}
+	}
+	if len(parts) >= 3 {
+		if n, err := strconv.Atoi(parts[2]); err == nil && n > 0 {
+			propStart = n
+		}
+	}
+	return appliedStart, propStart
+}
+
+// evaluateAutoApplyBreaker checks whether kind crossed the negative-feedback circuit-breaker threshold
+// (>= 2 consecutive Undos, or >= 2 Undos / wrong verdicts within 30 days) and persists the tripped cursor.
+// Call with the store lock held.
+func (c *Curator) evaluateAutoApplyBreaker(kind string) bool {
+	kind = strings.TrimSpace(kind)
+	if kind == "" || c == nil || c.St == nil || c.St.S == nil {
+		return false
+	}
+	key := autoApplyBreakerKey(kind)
+	cur := c.St.S.Cursors[key]
+	if strings.HasPrefix(cur, "tripped@") {
+		return true
+	}
+	appliedStart, propStart := parseBreakerReset(cur)
+	if appliedStart > len(c.St.S.Applied) {
+		appliedStart = len(c.St.S.Applied)
+	}
+	if propStart > len(c.St.S.Proposals) {
+		propStart = len(c.St.S.Proposals)
+	}
+
+	// 1. Consecutive Undos on this kind (newest first).
+	consec := 0
+	for i := len(c.St.S.Applied) - 1; i >= appliedStart; i-- {
+		a := c.St.S.Applied[i]
+		if a == nil || a.Kind != kind {
+			continue
+		}
+		if a.Undone != "" {
+			consec++
+			if consec >= autoApplyConsecutiveUndoMax {
+				c.tripAutoApplyBreaker(kind, fmt.Sprintf("连续撤销 %d 次", consec))
+				return true
+			}
+			continue
+		}
+		break
+	}
+
+	// 2. Rolling 30-day negative feedback (Undos + wrong verdicts on auto-applied proposals).
+	today := c.today()
+	cutoff := addDays(today, -autoApplyWindowDays)
+	neg := map[string]bool{}
+	for i := appliedStart; i < len(c.St.S.Applied); i++ {
+		a := c.St.S.Applied[i]
+		if a == nil || a.Kind != kind || a.Undone == "" || a.Undone < cutoff {
+			continue
+		}
+		ref := a.Proposal
+		if ref == "" {
+			ref = a.ID
+		}
+		neg[ref] = true
+	}
+	for i := propStart; i < len(c.St.S.Proposals); i++ {
+		p := c.St.S.Proposals[i]
+		if p == nil || p.Kind != kind || p.Verdict != "wrong" {
+			continue
+		}
+		if p.Status != "auto" && p.ApplyLog == "" {
+			continue
+		}
+		if p.Decided != "" && p.Decided < cutoff {
+			continue
+		}
+		neg[p.ID] = true
+	}
+	if len(neg) >= autoApplyWindowUndoMax {
+		c.tripAutoApplyBreaker(kind, fmt.Sprintf("近 %d 天撤销/标错 %d 次", autoApplyWindowDays, len(neg)))
+		return true
+	}
+	return false
+}
+
+func (c *Curator) tripAutoApplyBreaker(kind, reason string) {
+	if c.St.S.Cursors == nil {
+		c.St.S.Cursors = map[string]string{}
+	}
+	c.St.S.Cursors[autoApplyBreakerKey(kind)] = fmt.Sprintf("tripped@%s|%s", c.today(), reason)
+	c.logf("auto-apply circuit breaker tripped for %s: %s", kind, reason)
+}
+
+// AutoApplyTripped reports whether automatic application of kind is currently paused by the circuit breaker.
+// Call with the store lock held.
+func (c *Curator) AutoApplyTripped(kind string) bool {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return false
+	}
+	if strings.HasPrefix(c.St.S.Cursors[autoApplyBreakerKey(kind)], "tripped@") {
+		return true
+	}
+	return c.evaluateAutoApplyBreaker(kind)
+}
+
+// AutoApplyBreakerWarning returns a user-facing notice when kind's automatic writeback is paused by the breaker.
+func (c *Curator) AutoApplyBreakerWarning(kind string) string {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return ""
+	}
+	raw := c.St.S.Cursors[autoApplyBreakerKey(kind)]
+	rest, ok := strings.CutPrefix(raw, "tripped@")
+	if !ok {
+		return ""
+	}
+	day, reason, _ := strings.Cut(rest, "|")
+	if reason == "" {
+		reason = "触发负反馈熔断"
+	}
+	return fmt.Sprintf("%s 自动写回已于 %s 暂停（%s），已切回手动确认", kind, day, reason)
+}
+
+// ResetAutoApplyBreaker clears a tripped circuit breaker for kind so future auto-apply runs may resume.
+func (c *Curator) ResetAutoApplyBreaker(kind string) error {
+	c.St.Lock()
+	defer c.St.Unlock()
+	if c.St.S.Cursors == nil {
+		c.St.S.Cursors = map[string]string{}
+	}
+	c.St.S.Cursors[autoApplyBreakerKey(kind)] = fmt.Sprintf("reset@%s#%d#%d",
+		c.today(), len(c.St.S.Applied), len(c.St.S.Proposals))
+	return c.St.Save()
+}
+
+// proposeLedgerAction turns a deterministic ledger.RuleProposal into a deduplicated Tier 2 confirmation proposal.
+// Call with the store lock held.
+func (c *Curator) proposeLedgerAction(rp ledger.RuleProposal, e *entry.Entry) string {
+	if c == nil || c.St == nil || c.St.S == nil || rp.RuleID == "" {
+		return ""
+	}
+	kind := rp.Kind
+	action := "confirm"
+	switch rp.Kind {
+	case ledger.PropRulePromoteHard:
+		kind, action = "rule_promote_hard", "promote_hard"
+	case ledger.PropRuleSharpen:
+		kind, action = "rule_promote_hard", "sharpen"
+	case ledger.PropGuardrailNew:
+		kind, action = "guardrail_new", "confirm"
+	case ledger.PropRuleDemote:
+		kind, action = "rule_reconcile", "demote"
+	case ledger.PropRuleReconcile:
+		kind, action = "rule_reconcile", "demote"
+		if len(rp.OtherIDs) > 0 {
+			action = "merge"
+		}
+	default:
+		return ""
+	}
+	eid := ""
+	var ev []store.Evidence
+	if e != nil {
+		eid = e.ID
+		for _, x := range e.Evidence {
+			if strings.TrimSpace(x.Quote) != "" && len(ev) < 3 {
+				ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Role: x.Role, Quote: x.Quote})
+			}
+		}
+	}
+	if len(ev) == 0 {
+		for _, q := range rp.Quotes {
+			if strings.TrimSpace(q) != "" {
+				ev = append(ev, store.Evidence{Chat: "ledger/" + rp.RuleID, Day: rp.Day, Quote: q})
+			}
+		}
+	}
+	ch := Change{
+		RuleID:     rp.RuleID,
+		MergeRules: slices.Clone(rp.OtherIDs),
+		EntryID:    eid,
+		Action:     action,
+	}
+	title := strings.TrimSpace(rp.Title)
+	if title == "" {
+		title = ProposalKinds[kind].Title
+	}
+	p := c.propose(kind, title, strings.TrimSpace(rp.Detail), "ledger/"+rp.RuleID, ch, nil, ev, "")
+	if p == nil {
+		return ""
+	}
+	return p.ID
+}
+
+// ProposeLedgerActions turns a batch of deterministic ledger.RuleProposals into deduplicated Tier 2 proposals.
+// Call with the store lock held.
+func (c *Curator) ProposeLedgerActions(props []ledger.RuleProposal) int {
+	n := 0
+	for _, rp := range props {
+		if c.proposeLedgerAction(rp, nil) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// proposePortraitFact enqueues a Tier 2 portrait_fact confirmation proposal (e.g. hypothesis seed or single self-statement).
+func (c *Curator) proposePortraitFact(e *entry.Entry, ruleID, title, detail string) string {
+	if c == nil || c.St == nil || c.St.S == nil || e == nil {
+		return ""
+	}
+	if title == "" {
+		title = "确认画像线索：" + e.Shown()
+	}
+	ch := Change{
+		EntryID: e.ID,
+		RuleID:  ruleID,
+		Action:  "confirm",
+	}
+	p := c.propose("portrait_fact", title, detail, "entry/"+e.ID, ch, nil, nil, "")
+	if p == nil {
+		return ""
+	}
+	return p.ID
+}
+
+// HighLeveragePending returns up to limit (default HighLeverageWeeklyCap=5) pending Tier 2 high-leverage
+// confirmation proposals ordered by priority (rule_promote_hard > guardrail_new > rule_reconcile > portrait_fact).
+// Call with the store lock held.
+func (c *Curator) HighLeveragePending(limit int) []*store.Proposal {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return nil
+	}
+	if limit <= 0 {
+		limit = HighLeverageWeeklyCap
+	}
+	var out []*store.Proposal
+	for _, p := range c.St.S.Proposals {
+		if p != nil && (p.Status == "pending" || p.Status == "later") && IsHighLeverageKind(p.Kind) {
+			out = append(out, p)
+		}
+	}
+	rank := func(kind string) int {
+		switch kind {
+		case "rule_promote_hard":
+			return 0
+		case "guardrail_new":
+			return 1
+		case "rule_reconcile":
+			return 2
+		case "portrait_fact":
+			return 3
+		default:
+			return 4
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if ri, rj := rank(out[i].Kind), rank(out[j].Kind); ri != rj {
+			return ri < rj
+		}
+		if out[i].Created != out[j].Created {
+			return out[i].Created > out[j].Created
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+// BatchAcceptHighLeverage confirms multiple Tier 2 high-leverage proposals in one step ("全部按建议放行").
+// When ids is empty, it applies up to HighLeverageWeeklyCap pending Tier 2 proposals.
+func (c *Curator) BatchAcceptHighLeverage(ctx context.Context, ids []string) (applied int, errs []string) {
+	if len(ids) == 0 {
+		c.St.Lock()
+		for _, p := range c.HighLeveragePending(HighLeverageWeeklyCap) {
+			ids = append(ids, p.ID)
+		}
+		c.St.Unlock()
+	}
+	for _, id := range ids {
+		c.St.Lock()
+		p := c.St.S.Proposal(id)
+		eligible := p != nil && IsHighLeverageKind(p.Kind) && (p.Status == "pending" || p.Status == "later")
+		c.St.Unlock()
+		if !eligible {
+			continue
+		}
+		if _, err := c.Decide(ctx, id, "accept", ""); err != nil {
+			errs = append(errs, id+"："+err.Error())
+			continue
+		}
+		applied++
+	}
+	return applied, errs
+}
+
+func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, durable bool) error {
+	today := c.today()
+	now := c.stamp()
+	switch p.Kind {
+	case "portrait_fact":
+		if ch.EntryID != "" {
+			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
+				e = c.mutateEntry(ch.EntryID)
+				if ch.TargetText != "" && e.User == nil {
+					e.User = &entry.UserEdit{Text: ch.TargetText, At: now}
+				}
+				e.Status = entry.Stable
+				e.StatusAt = today
+				e.TrustLevel = entry.SeedTrustUserConfirmed
+				if e.Clock == "" || e.Clock == entry.ClockEphemeral {
+					e.Clock = entry.ClockDeclaration
+				}
+				if len(e.Evidence) == 0 {
+					e.Evidence = append(e.Evidence, entry.Evidence{
+						Source:    "seed",
+						Ref:       "proposal/" + p.ID,
+						Day:       today,
+						Who:       entry.WhoSelf,
+						Role:      voice.RoleUser,
+						Quote:     e.Shown(),
+						Authority: entry.AuthUserConfirmedSeed,
+					})
+				}
+				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
+				recountOwn(e)
+				e.Updated = now
+				c.commitFullAt(entry.EvUser, e, p.ID, "portrait_fact confirmed", run, now)
+			}
+		}
+		if ch.RuleID != "" {
+			ls := c.loadLedger()
+			if ch.TargetText != "" {
+				ls.EditRuleText(ch.RuleID, ch.TargetText, today)
+			}
+			if ls.ConfirmRule(ch.RuleID, "user", today, false) {
+				c.saveLedger(ls, !durable)
+			}
+		}
+	case "guardrail_new":
+		if ch.RuleID != "" {
+			ls := c.loadLedger()
+			if ch.TargetText != "" {
+				ls.EditRuleText(ch.RuleID, ch.TargetText, today)
+			}
+			if ls.ConfirmRule(ch.RuleID, "user", today, false) {
+				if r := ls.Resolve(ch.RuleID); r != nil && r.Kind == ledger.KindGuardrail &&
+					len(r.Categories) == 0 && len(entry.PayloadCategories(entry.Persona, r.Text)) == 0 {
+					r.GuardrailExempt = true
+				}
+				c.saveLedger(ls, !durable)
+			}
+		}
+		if ch.EntryID != "" {
+			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
+				e = c.mutateEntry(ch.EntryID)
+				if ch.TargetText != "" && e.User == nil {
+					e.User = &entry.UserEdit{Text: ch.TargetText, At: now}
+				}
+				e.Status = entry.Stable
+				e.StatusAt = today
+				e.TrustLevel = entry.SeedTrustUserConfirmed
+				e.Clock = entry.ClockGuardrail
+				if len(e.Cats()) == 0 && len(entry.PayloadCategories(entry.Persona, e.Shown())) == 0 {
+					e.GuardrailExempt = true
+					e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
+				}
+				if len(e.Evidence) == 0 {
+					e.Evidence = append(e.Evidence, entry.Evidence{
+						Source:    "seed",
+						Ref:       "proposal/" + p.ID,
+						Day:       today,
+						Who:       entry.WhoSelf,
+						Role:      voice.RoleUser,
+						Quote:     e.Shown(),
+						Authority: entry.AuthUserConfirmedSeed,
+					})
+				}
+				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
+				recountOwn(e)
+				e.Updated = now
+				c.commitFullAt(entry.EvUser, e, p.ID, "guardrail confirmed", run, now)
+			}
+		}
+	case "rule_promote_hard":
+		if ch.RuleID != "" {
+			ls := c.loadLedger()
+			if ch.TargetText != "" {
+				ls.EditRuleText(ch.RuleID, ch.TargetText, today)
+			}
+			if ls.PromoteHard(ch.RuleID, ledger.HardUserConfirmed, today) {
+				c.saveLedger(ls, !durable)
+			}
+		}
+		if ch.EntryID != "" {
+			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
+				e = c.mutateEntry(ch.EntryID)
+				e.Status = entry.Stable
+				e.StatusAt = today
+				e.Pinned = true
+				e.Clock = entry.ClockGuardrail
+				e.TrustLevel = entry.SeedTrustUserConfirmed
+				if e.Seed != nil {
+					e.Seed.Hard = true
+				}
+				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
+				recountOwn(e)
+				e.Updated = now
+				c.commitFullAt(entry.EvUser, e, p.ID, "rule promoted hard", run, now)
+			}
+		}
+	case "rule_reconcile":
+		if ch.RuleID != "" {
+			ls := c.loadLedger()
+			changed := false
+			switch {
+			case ch.Action == "merge" && len(ch.MergeRules) > 0:
+				if err := ls.MergeRules(ch.RuleID, ch.MergeRules, ch.TargetText, "", "", nil, today); err != nil {
+					return err
+				}
+				changed = true
+			default:
+				changed = ls.DemoteRule(ch.RuleID, today)
+			}
+			if changed {
+				c.saveLedger(ls, !durable)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Curator) rejectHighLeverage(p *store.Proposal) {
+	if p == nil || (p.Kind != "portrait_fact" && p.Kind != "guardrail_new") {
+		return
+	}
+	var ch Change
+	if json.Unmarshal(p.Change, &ch) != nil {
+		return
+	}
+	today := c.today()
+	now := c.stamp()
+	if ch.EntryID != "" {
+		if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted && e.Status == entry.Candidate && !entry.IsTrueUserOwned(e) {
+			e = c.mutateEntry(ch.EntryID)
+			e.Status = entry.Retired
+			e.StatusAt = today
+			e.Updated = now
+			c.commitFullAt(entry.EvUser, e, p.ID, "hypothesis rejected", "manual", now)
+		}
+	}
+	if ch.RuleID != "" {
+		ls := c.loadLedger()
+		if r := ls.Resolve(ch.RuleID); r != nil && r.Status == ledger.StatusProposed && !r.UserEdited {
+			if ls.RetireRule(r.ID, today) {
+				c.saveLedger(ls, false)
+			}
+		}
+	}
 }

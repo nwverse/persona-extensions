@@ -347,11 +347,11 @@ func TestEntryActions(t *testing.T) {
 	}
 	act(t, a, s, "act:delete:"+id, nil, "zh-Hans")
 	_, list := render(t, a, page{Tab: tabFacets, Facet: string(entry.Persona)}, "zh-Hans")
-	if !e.Deleted || !strings.Contains(list, "删掉的（可以恢复）") {
+	if !a.c.St.S.Entries[id].Deleted || !strings.Contains(list, "删掉的（可以恢复）") {
 		t.Errorf("delete is not restorable on the page: %s", list)
 	}
 	act(t, a, s, "act:restore:"+id, nil, "zh-Hans")
-	if e.Deleted {
+	if a.c.St.S.Entries[id].Deleted {
 		t.Errorf("not restored")
 	}
 	// People: add, remove, merge and split.

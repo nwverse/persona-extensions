@@ -1,0 +1,197 @@
+package entry
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestEntryCloneDeepIsolation(t *testing.T) {
+	orig := &Entry{
+		ID:         "j-clone-1",
+		Facet:      Judgement,
+		Grain:      Class,
+		Text:       "prefer explicit checklists before release",
+		Situation:  "preparing a service rollout",
+		Situations: []string{"service rollout", "schema migration"},
+		Default:    "ship without a checklist",
+		Choice:     "write a staged checklist",
+		Rejected:   "ad-hoc rollout",
+		Why:        "catches missing migrations early",
+		Exception:  "single-line doc typo",
+		Object:     "deployment pipeline",
+		Pitfall:    "skipping rollback verification",
+		Fix:        "verify rollback script first",
+		Person:     "person:alice",
+		Part:       PartCommitment,
+		Commitment: &Commitment{
+			From: WhoSelf,
+			To:   "person:bob",
+			What: "share migration notes",
+			Due:  "2026-11-20",
+			Done: "",
+		},
+		Subject:         "person:alice",
+		Predicate:       "owns",
+		Target:          "service:alpha",
+		Inferred:        true,
+		Type:            "workflow",
+		Domain:          Work,
+		Categories:      []Category{{Name: "work", By: ByModel}, {Name: "release", By: ByUser}},
+		CatsRemoved:     []string{"personal"},
+		Scopes:          []Scope{{Kind: ScopeProject, Name: "project-alpha"}},
+		Sensitive:       SensFinance,
+		OriginSpace:     "work",
+		Evidence:        []Evidence{{Source: SrcChat, Ref: "chats/team-1", Day: "2026-11-01", N: 12, Seq: 1, Speaker: "user", Who: WhoSelf, Quote: "always checklist first"}},
+		Members:         []string{"j-act-1", "j-act-2"},
+		Counters:        []string{"j-cnt-1"},
+		Parent:          "j-abs-1",
+		First:           "2026-11-01",
+		Last:            "2026-11-10",
+		Count:           3,
+		Chances:         4,
+		Sessions:        2,
+		ActiveDays:      []string{"2026-11-01", "2026-11-10"},
+		Kinds:           []string{SrcChat},
+		SingleSource:    false,
+		Status:          Stable,
+		StatusAt:        "2026-11-10T00:00:00Z",
+		ValidFrom:       "2026-11-01",
+		ValidTo:         "",
+		Effective:       "2026-11-01",
+		Origin:          Behavior,
+		OriginVersion:   "0.5.1",
+		MemoryClass:     ClassPrinciple,
+		Seed:            &SeedInfo{Source: "seed-a.md", ID: "s1", Kind: "rule", Imported: "2026-11-01T00:00:00Z", Confirmed: "2026-11-02", Text: "seed text"},
+		User:            &UserEdit{Text: "tightened wording", At: "2026-11-05T00:00:00Z"},
+		Verdicts:        []Verdict{{Mark: "right", At: "2026-11-06T00:00:00Z", By: "user", Note: "accurate"}},
+		Export:          &ExportText{Text: "Checklist before release.", Basis: "h1", At: "2026-11-07T00:00:00Z"},
+		Flags:           []string{"fast_hot", "pinned_note"},
+		Impact:          Impact{Moment: "task_start", Action: "write checklist first", Object: "release"},
+		Leverage:        &Leverage{Reach: ReachProject, Horizon: HorizonMonths, Principle: "prevent avoidable outages"},
+		Clock:           ClockGuardrail,
+		LedgerRef:       "rule:L-001",
+		Pinned:          true,
+		Deleted:         false,
+		MergedInto:      "",
+		ReportedOnly:    false,
+		Tagged:          true,
+		GuardrailExempt: false,
+		TrustLevel:      "verified",
+		Updated:         "2026-11-10T00:00:00Z",
+	}
+	orig.SetGen(7)
+
+	beforeJSON, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cp := orig.Clone()
+	if cp == orig {
+		t.Fatal("Clone returned the same pointer")
+	}
+	if cp.Gen() != 0 {
+		t.Fatalf("Clone preserved gen=%d, want 0", cp.Gen())
+	}
+
+	// Reflection check: every slice/pointer/map exported field on Entry must be populated and must NOT share backing storage.
+	ov := reflect.ValueOf(orig).Elem()
+	cv := reflect.ValueOf(cp).Elem()
+	et := ov.Type()
+	for i := 0; i < et.NumField(); i++ {
+		sf := et.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		fOrig := ov.Field(i)
+		fCopy := cv.Field(i)
+		switch sf.Type.Kind() {
+		case reflect.Pointer:
+			if fOrig.IsNil() {
+				t.Fatalf("test fixture missed pointer field %s; populate it to guard Clone()", sf.Name)
+			}
+			if fCopy.IsNil() || fOrig.Pointer() == fCopy.Pointer() {
+				t.Errorf("pointer field %s aliases original after Clone()", sf.Name)
+			}
+		case reflect.Slice:
+			if fOrig.Len() == 0 {
+				t.Fatalf("test fixture missed slice field %s; populate it to guard Clone()", sf.Name)
+			}
+			if fCopy.Len() != fOrig.Len() || fOrig.Pointer() == fCopy.Pointer() {
+				t.Errorf("slice field %s aliases original after Clone()", sf.Name)
+			}
+		case reflect.Map:
+			if fOrig.Len() == 0 {
+				t.Fatalf("test fixture missed map field %s; populate it to guard Clone()", sf.Name)
+			}
+			if fCopy.IsNil() || fOrig.Pointer() == fCopy.Pointer() {
+				t.Errorf("map field %s aliases original after Clone()", sf.Name)
+			}
+		}
+	}
+
+	// Mutate every copied slice/pointer on cp and verify orig is byte-identical.
+	cp.Situations[0] = "mutated"
+	cp.Commitment.What = "mutated"
+	cp.Categories[0].Name = "mutated"
+	cp.CatsRemoved[0] = "mutated"
+	cp.Scopes[0].Name = "mutated"
+	cp.Evidence[0].Quote = "mutated"
+	cp.Members[0] = "mutated"
+	cp.Counters[0] = "mutated"
+	cp.ActiveDays[0] = "2099-01-01"
+	cp.Kinds[0] = "mutated"
+	cp.Seed.Source = "mutated"
+	cp.User.Text = "mutated"
+	cp.Verdicts[0].Note = "mutated"
+	cp.Export.Text = "mutated"
+	cp.Flags[0] = "mutated"
+	cp.Leverage.Reach = "mutated"
+	cp.Status = Dormant
+	cp.Text = "mutated"
+
+	afterJSON, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(beforeJSON) != string(afterJSON) {
+		t.Fatalf("mutating Clone corrupted original Entry:\nbefore=%s\nafter=%s", beforeJSON, afterJSON)
+	}
+	if orig.Gen() != 7 {
+		t.Fatalf("orig gen changed to %d", orig.Gen())
+	}
+	if (*Entry)(nil).Clone() != nil {
+		t.Fatal("nil Clone should return nil")
+	}
+}
+
+func TestEventPatchMarshalAndEmpty(t *testing.T) {
+	if raw := MarshalPatch(nil); raw != nil {
+		t.Fatalf("MarshalPatch(nil) = %s, want nil", raw)
+	}
+	if raw := MarshalPatch(&EventPatch{}); raw != nil {
+		t.Fatalf("MarshalPatch(empty) = %s, want nil", raw)
+	}
+	p := &EventPatch{
+		Parent:     StrPtr("j-parent"),
+		MembersAdd: []string{"j-a"},
+		Text:       StrPtr("a < b & c > d"),
+		Recount:    true,
+	}
+	if p.IsEmpty() {
+		t.Fatal("non-empty EventPatch reported empty")
+	}
+	raw := MarshalPatch(p)
+	if strings.Contains(string(raw), `\u003c`) || strings.Contains(string(raw), `\u0026`) {
+		t.Fatalf("MarshalPatch escaped HTML unexpectedly: %s", raw)
+	}
+	var decoded EventPatch
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Parent == nil || *decoded.Parent != "j-parent" || !decoded.Recount || *decoded.Text != "a < b & c > d" {
+		t.Fatalf("unexpected decoded patch: %+v", decoded)
+	}
+}

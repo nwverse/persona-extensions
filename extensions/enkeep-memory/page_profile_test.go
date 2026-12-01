@@ -14,10 +14,10 @@ func TestProfilePageBlankUser(t *testing.T) {
 	a.c.Publish()
 	a.c.St.Unlock()
 
-	// Start page shows the profile entry card with 0/6 facets.
+	// Start page shows both My Portrait Hero and the renamed collaboration & six-facet overview row with 0/6 facets.
 	_, rawStart := render(t, a, page{Tab: tabStart}, "zh-Hans")
-	if !strings.Contains(rawStart, "我是怎样的人") || !strings.Contains(rawStart, "已覆盖 0/6 面") {
-		t.Fatalf("start page missing blank profile card: %s", rawStart)
+	if !strings.Contains(rawStart, "我的画像（我是谁与防误读边界）") || !strings.Contains(rawStart, "协作偏好与六面概览") || !strings.Contains(rawStart, "已覆盖 0/6 面") {
+		t.Fatalf("start page missing hero/profile rows: %s", rawStart)
 	}
 
 	// Subpage renders cleanly in both zh-Hans and en.
@@ -46,7 +46,7 @@ func TestProfilePageSixFacetsSensitiveAndRefresh(t *testing.T) {
 		Facet: entry.Workflow, Grain: entry.Class, Text: "合并前在测试机跑全量门禁", Status: entry.Stable,
 		Count: 3, Last: "2026-11-23", Tagged: true,
 		Impact:   entry.Impact{Moment: "task_start", Action: "run gate"},
-		Evidence: ev(entry.SrcAgent, "2026-11-23", "先跑门禁"),
+		Evidence: ev(entry.SrcAssistant, "2026-11-23", "先跑门禁"),
 	}, "test")
 	a.c.Observe(&entry.Entry{
 		Facet: entry.Persona, Grain: entry.Action, Text: "每晚十一点前休息", Status: entry.Stable,
@@ -60,8 +60,9 @@ func TestProfilePageSixFacetsSensitiveAndRefresh(t *testing.T) {
 
 	_, raw := render(t, a, page{Tab: tabStart, Open: "profile"}, "zh-Hans")
 	for _, want := range []string{
+		"协作偏好与六面概览",
 		"覆盖 6/6 个方面",
-		"我是怎样的人（总览）",
+		"协作偏好总览",
 		"用平台更丝滑",
 		"理解更准",
 		"受控敏感侧写（按场景分级）",
@@ -74,7 +75,7 @@ func TestProfilePageSixFacetsSensitiveAndRefresh(t *testing.T) {
 
 	// Trigger profile:refresh action and verify profile-summary.json is saved.
 	res, _ := act(t, a, page{Tab: tabStart, Open: "profile"}, "profile:refresh", nil, "zh-Hans")
-	if res == nil || !strings.Contains(res.Toast, "已按当前稳定条目刷新侧写汇总") {
+	if res == nil || !strings.Contains(res.Toast, "已按当前稳定条目刷新六面概览") {
 		t.Fatalf("unexpected refresh result: %+v", res)
 	}
 	loaded, err := profile.Load(a.c.St.Dir)

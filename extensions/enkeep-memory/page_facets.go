@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -211,7 +212,7 @@ func (a *app) facetPage(t tr, st *store.State, s page) ([]wire.Section, *wire.Fi
 		switch {
 		case selfReported(e):
 			self = append(self, e)
-		case e.Origin == entry.Handwritten:
+		case entry.IsAssistantNote(e.Origin):
 			hand = append(hand, e)
 		case e.Grain == entry.Abstract:
 			abs = append(abs, e)
@@ -433,8 +434,8 @@ func (a *app) entryPage(t tr, st *store.State, id string) *wire.View {
 		facts = append(facts, t.s("你在首次引导里说的", "from your first-run answers"))
 	case entry.SelfReport:
 		facts = append(facts, t.s("你在「关于我」里写的", "from your \"About me\""))
-	case entry.Handwritten:
-		facts = append(facts, t.s("助手的手写记忆", "the assistant's hand-written memory"))
+	case entry.Handwritten, entry.OriginAssistantNote:
+		facts = append(facts, t.s("助手笔记线索", "assistant note clue"))
 	}
 	info = append(info, secondary(strings.Join(facts, " · ")))
 	var flags []string
@@ -652,12 +653,205 @@ func evidenceCount(es []*entry.Entry) int {
 // fewEvidence: a card or line resting on fewer than this many quotes says so.
 const fewEvidence = 3
 
-func (a *app) peopleTab(t tr, st *store.State) []wire.Section {
+// peopleCardInput builds a read-only people.Input from the current snapshot state.
+func (a *app) peopleCardInput(st *store.State, today string) people.Input {
+	in := people.Input{
+		Entries:     st.Entries,
+		Contacts:    st.Contacts,
+		Merges:      st.PersonMerges,
+		GraphMerges: graph.PersonMergesFromGraph(st),
+		Switches:    st.Switches,
+		Rhythm:      st.Rhythm,
+		Today:       today,
+		Names: func(p string) string {
+			if ct := st.Contacts[p]; ct != nil && ct.Name != "" {
+				return ct.Name
+			}
+			return strings.TrimPrefix(p, "person:")
+		},
+		Due:     map[string]bool{},
+		Overdue: map[string]bool{},
+	}
+	for _, e := range st.Entries {
+		if e == nil || !e.Live() || e.Commitment == nil || e.Commitment.Done != "" {
+			continue
+		}
+		if slices.Contains(e.Flags, curate.PossiblyOverdue) {
+			in.Overdue[e.ID] = true
+		} else if e.Commitment.Due != "" && today != "" && e.Commitment.Due < today {
+			in.Overdue[e.ID] = true
+		}
+	}
+	return in
+}
+
+func contactMatchesQuery(st *store.State, ct *entry.Contact, persons []string, q string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return true
+	}
+	check := func(s string) bool {
+		return s != "" && strings.Contains(strings.ToLower(s), q)
+	}
+	if ct != nil {
+		if check(ct.Person) || check(ct.Name) {
+			return true
+		}
+		for _, al := range ct.Aliases {
+			if check(al) {
+				return true
+			}
+		}
+	}
+	for _, p := range persons {
+		if check(p) {
+			return true
+		}
+		if c2 := st.Contacts[p]; c2 != nil {
+			if check(c2.Name) {
+				return true
+			}
+			for _, al := range c2.Aliases {
+				if check(al) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func firstSentence(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	for _, sep := range []string{"。", "！", "？", ". ", "! ", "? ", "\n"} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			cand := strings.TrimSpace(s[:idx+len(sep)])
+			if len([]rune(cand)) >= 6 {
+				return short(cand, maxRunes)
+			}
+		}
+	}
+	return short(s, maxRunes)
+}
+
+func cardRoleOrRelation(card *people.Card) string {
+	if card == nil {
+		return ""
+	}
+	for _, dim := range []string{"role", "relation", "responsibility"} {
+		for _, l := range card.Parts[people.SecFacts] {
+			if !l.ReportedOnly && strings.EqualFold(l.Dim, dim) && strings.TrimSpace(l.Text) != "" {
+				return short(l.Text, 36)
+			}
+		}
+	}
+	return ""
+}
+
+func cardDeliveryBadge(t tr, st *store.State, card *people.Card) (*wire.Badge, string) {
+	if card == nil || card.LocalOnly {
+		return &wire.Badge{Text: t.s("仅插件可见", "Plugin only"), Tone: wire.ToneNeutral}, "local_only"
+	}
+	best := "none"
+	for _, p := range card.Persons {
+		d := curate.ProfileDeliveryIn(st, people.PersonID(p))
+		switch d.Status {
+		case "written":
+			return &wire.Badge{Text: t.s("已写人物页", "Written to KB"), Tone: wire.TonePositive}, "written"
+		case "readback_failed":
+			best = "readback_failed"
+		case "pending", "shadow":
+			if best != "readback_failed" {
+				best = d.Status
+			}
+		}
+	}
+	switch best {
+	case "readback_failed":
+		return &wire.Badge{Text: t.s("回读异常", "Readback err"), Tone: wire.ToneDanger}, best
+	case "pending", "shadow":
+		return &wire.Badge{Text: t.s("待确认", "Pending"), Tone: wire.ToneCaution}, best
+	default:
+		return &wire.Badge{Text: t.s("仅插件可见", "Plugin only"), Tone: wire.ToneNeutral}, best
+	}
+}
+
+func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Search) {
 	var out []wire.Section
-	head := []wire.Component{secondary(t.s(
-		"画像卡只存在你自己的知识库和这里。起草回复时只用来调语气和重点，评价和推断不会写进发出去的内容；助手读到人物页时，标了「推断」「评价」的只供参考、不对外转述。",
-		"Cards live only in your own knowledge base and here. When a reply is drafted they only tune tone and emphasis; evaluations and inferences never go into what is sent, and the assistant treats lines marked inferred or evaluation as reference only, not to be passed on."))}
-	head = append(head, a.profileNotice(t, st)...)
+	today := latestActiveDay(st)
+	if today == "" && a.c != nil {
+		today = a.localDay()
+	}
+	focusLimit := people.DefaultFocusLimit
+	autoEnabled := false
+	tripped := false
+	breakerWarn := ""
+	if a.c != nil {
+		focusLimit = a.c.Cfg.FocusLimit()
+		autoEnabled = slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+		tripped = a.c.AutoApplyTripped("person_card")
+		if tripped {
+			breakerWarn = a.c.AutoApplyBreakerWarning("person_card")
+		}
+	}
+
+	in := a.peopleCardInput(st, today)
+	idx := people.NewCardIndex(in)
+	focusList := people.FocusRoster(st.Contacts, focusLimit, today)
+	allRanked := people.Ranked(st.Contacts)
+
+	// Deduplicate Focus cards and compute truthful KB writeback counters.
+	focusKeys := map[string]bool{}
+	type focusItem struct {
+		ct   *entry.Contact
+		card *people.Card
+		st   string
+		b    *wire.Badge
+	}
+	var focusItems []focusItem
+	writtenCount, pendingCount := 0, 0
+	for _, ct := range focusList {
+		if ct == nil {
+			continue
+		}
+		card := idx.BuildCard(ct.Person)
+		if card == nil || focusKeys[card.Person] {
+			continue
+		}
+		focusKeys[card.Person] = true
+		for _, p := range card.Persons {
+			focusKeys[p] = true
+		}
+		badge, status := cardDeliveryBadge(t, st, card)
+		switch status {
+		case "written":
+			writtenCount++
+		case "pending", "shadow":
+			pendingCount++
+		}
+		focusItems = append(focusItems, focusItem{ct: ct, card: card, st: status, b: badge})
+	}
+
+	// Top honest status bar & quick actions.
+	autoState := onOff(t, map[bool]string{true: "on", false: "off"}[autoEnabled && !tripped])
+	statusLine := t.f("重点画像 %d 人 · 已写入知识库人物页 %d 人 · 待确认 %d 人 · 自动写回：%s",
+		"%d focus · %d written to KB person pages · %d pending · auto-writeback: %s",
+		len(focusItems), writtenCount, pendingCount, autoState)
+	head := []wire.Component{
+		text(statusLine),
+		secondary(t.s(
+			"客观事实与承诺供通用召回；人物综合画像与原话评价通过 relationships 私密通道严格按场景隔离，绝不外泄到对外草稿、派活或锁屏。",
+			"Objective facts and commitments serve general recall; comprehensive portraits and your words use the relationships scene-gated channel and never leak into outbound drafts, dispatch, or lockscreen.")),
+		button(t.s("立即同步人物页", "Sync person pages now"), "people:sync", ""),
+		{Type: wire.ComponentButton, Title: t.s("添加人物 / 绑定别名", "Add person / bind alias"),
+			Action: ext.Open("open:people:manage", "", page{Tab: tabPeople, Open: "people:manage"}, t.s("添加人物与别名", "People & aliases"))},
+	}
+	if tripped && breakerWarn != "" {
+		head = append(head, toned(breakerWarn, wire.ToneDanger))
+	}
 	if !entry.On(st.Switches, entry.K14People) {
 		head = append(head, toned(t.s("画像卡整块已关（K14）：只留在这里，不写进知识库和收件箱。", "People cards are off as a whole (K14): kept here only, not written to the knowledge base or the inbox."), wire.ToneCaution))
 	}
@@ -666,71 +860,141 @@ func (a *app) peopleTab(t tr, st *store.State) []wire.Section {
 	}
 	out = append(out, wire.Section{Items: head})
 
-	ranked := people.Ranked(st.Contacts)
-	seen := map[string]bool{}
-	var rows []wire.Component
+	// Group 1 · Focus people portraits.
+	const maxFocusRows = 50
+	var focusRows []wire.Component
 	var mergeChoices []wire.Choice
-	for _, c := range ranked {
-		if seen[c.Person] {
+	focusMatched := 0
+	for _, item := range focusItems {
+		card := item.card
+		if len(mergeChoices) < 40 && mergeOf(st, item.ct.Person) == nil {
+			mergeChoices = append(mergeChoices, wire.Choice{Value: item.ct.Person, Title: card.Name})
+		}
+		if !contactMatchesQuery(st, item.ct, card.Persons, s.Query) {
 			continue
 		}
-		persons := []string{c.Person}
-		title := c.Name
-		if title == "" {
-			title = strings.TrimPrefix(c.Person, "person:")
-		}
-		if m := mergeOf(st, c.Person); m != nil {
-			persons = m.Persons
-			var names []string
-			for _, p := range m.Persons {
-				names = append(names, personName(st, p, t))
-				seen[p] = true
-			}
-			title = strings.Join(names, " + ")
-			if m.Name != "" {
-				title = m.Name + "（" + title + "）"
-			}
-		}
-		seen[c.Person] = true
-		if len(mergeChoices) < 40 && mergeOf(st, c.Person) == nil {
-			mergeChoices = append(mergeChoices, wire.Choice{Value: c.Person, Title: title})
-		}
-		if len(rows) >= 160 {
+		focusMatched++
+		if len(focusRows) >= maxFocusRows {
 			continue
 		}
-		lines := cardLines(st, persons)
+		title := card.Name
+		if len(card.Aliases) > 0 {
+			title = fmt.Sprintf("%s（%s）", title, short(strings.Join(card.Aliases, " / "), 24))
+		}
+		var subParts []string
+		if role := cardRoleOrRelation(card); role != "" {
+			subParts = append(subParts, role)
+		}
+		summary := card.PortraitSummary
+		if summary == "" && entry.On(st.Switches, entry.K15Inferred) {
+			summary = people.BuildPortraitSummary(card, t.code())
+		}
+		if sent := firstSentence(summary, 70); sent != "" {
+			subParts = append(subParts, sent)
+		}
+		lineTotal := 0
+		for _, sec := range people.Sections {
+			lineTotal += len(card.Parts[sec])
+		}
+		subParts = append(subParts, t.f("条目 %d", "%d items", lineTotal))
+		focusRows = append(focusRows, row(
+			title,
+			short(strings.Join(subParts, " · "), 300),
+			item.b,
+			ext.Open("open:card:"+hashKey(card.Person), "", page{Tab: tabPeople, Open: "card:" + card.Person}, card.Name),
+		))
+	}
+	if focusMatched > maxFocusRows {
+		focusRows = append(focusRows, secondary(t.f("还有 %d 位重点人物（可用上方搜索框过滤）", "%d more focus contacts (use search above)", focusMatched-maxFocusRows)))
+	}
+	if len(focusRows) == 0 {
+		if strings.TrimSpace(s.Query) != "" {
+			focusRows = append(focusRows, empty(t.s("重点人物里没有匹配的人", "No matching focus contact")))
+		} else {
+			focusRows = append(focusRows, empty(t.s("重点人物名单还是空的：接一个消息来源或点击「添加人物 / 绑定别名」开始", "Focus roster is empty: connect a message source or tap \"Add person / bind alias\"")))
+		}
+	}
+	out = append(out, wire.Section{
+		Title: t.f("重点人物画像 · Focus（%d）", "Focus people portraits (%d)", len(focusItems)),
+		Footer: t.s("按近 60 天互动分自动选入前 25 人（可在扩展设置调整上限），加上你手动加入的重点人物。",
+			"Auto-selected top contacts over the last 60 days (configurable limit) plus people you promoted manually."),
+		Items: focusRows,
+	})
+
+	// Group 2 · Other intersection contacts (Standard), folded to top 30 + search + one-tap Promote to Focus.
+	// Resolve group keys and display names in O(1) via CardIndex and only assemble full Card views for the
+	// rendered top maxStandardRows contacts, avoiding O(N*M) full-entry scans across hundreds of standard contacts.
+	const maxStandardRows = 30
+	seenStd := map[string]bool{}
+	var stdRows []wire.Component
+	stdTotal, stdMatched := 0, 0
+	for _, ct := range allRanked {
+		if ct == nil || focusKeys[ct.Person] || seenStd[ct.Person] {
+			continue
+		}
+		persons, _, _, _ := idx.ExpandGroup(ct.Person)
+		if len(persons) == 0 {
+			continue
+		}
+		key := persons[0]
+		if focusKeys[key] || seenStd[key] {
+			continue
+		}
+		seenStd[key] = true
+		for _, p := range persons {
+			seenStd[p] = true
+		}
+		stdTotal++
+		dispName := idx.DisplayName(ct.Person)
+		if len(mergeChoices) < 40 && mergeOf(st, ct.Person) == nil {
+			mergeChoices = append(mergeChoices, wire.Choice{Value: ct.Person, Title: dispName})
+		}
+		if !contactMatchesQuery(st, ct, persons, s.Query) {
+			continue
+		}
+		stdMatched++
+		if stdMatched > maxStandardRows {
+			continue
+		}
+		card := idx.BuildCard(ct.Person)
+		if card == nil {
+			continue
+		}
 		var ties []string
 		for _, k := range people.Ties {
-			if n := c.Ties[k]; n > 0 {
+			if n := ct.Ties[k]; n > 0 {
 				ties = append(ties, t.tieLabel(k)+fmt.Sprintf(" %d", n))
 			}
 		}
-		parts := map[string]int{}
-		for _, e := range lines {
-			if e.Live() {
-				parts[e.Part]++
-			}
+		lineTotal := 0
+		for _, sec := range people.Sections {
+			lineTotal += len(card.Parts[sec])
 		}
-		sub := strings.Join(ties, " · ")
-		sub2 := t.f("事实 %d · 你的评价 %d · 推断 %d · 承诺 %d", "%d facts · %d of your words · %d inferred · %d commitments",
-			parts[entry.PartFact], parts[entry.PartUserEval], parts[entry.PartInferred], parts[entry.PartCommitment])
-		if c.Manual == people.Added {
-			sub2 += t.s(" · 你加的", " · added by you")
+		subParts := []string{}
+		if len(ties) > 0 {
+			subParts = append(subParts, strings.Join(ties, " · "))
 		}
-		var badge *wire.Badge
-		if n := evidenceCount(lines); n < fewEvidence {
-			badge = &wire.Badge{Text: t.f("证据少（%d 条）", "little evidence (%d)", n), Tone: wire.ToneCaution}
-		}
-		rows = append(rows, row(title, sub, badge, ext.Open("open:card:"+hashKey(c.Person), "", page{Tab: tabPeople, Open: "card:" + c.Person}, title)), caption(sub2))
+		subParts = append(subParts, t.f("条目 %d", "%d items", lineTotal))
+		stdRows = append(stdRows,
+			row(card.Name, short(strings.Join(subParts, " · "), 240), nil,
+				ext.Open("open:card:"+hashKey(card.Person), "", page{Tab: tabPeople, Open: "card:" + card.Person}, card.Name)),
+			button(t.s("加入重点 · ", "Add to Focus · ")+short(card.Name, 16), "people:focus:"+card.Person, ""),
+		)
 	}
-	if len(rows) == 0 {
-		rows = append(rows, empty(t.s("交集名单还是空的：接一个消息来源后，和你有来往的人会列在这里", "The list is empty: once a message source is connected, the people you deal with are listed here")))
+	if stdMatched > maxStandardRows {
+		stdRows = append(stdRows, secondary(t.f("折叠显示前 %d 位，另外还有 %d 位（请使用上方搜索框按姓名或别名查找）",
+			"Showing first %d; %d more folded (use search above by name or alias)", maxStandardRows, stdMatched-maxStandardRows)))
 	}
-	out = append(out, wire.Section{Title: t.f("和你有来往的人（%d）", "People you deal with (%d)", len(ranked)),
-		Footer: t.s("按来往多少排：私聊、群里来回、邮件、同会、承诺。同一个人在不同来源是不同的人物条目，可以在下面合成一个人（只记在插件里，不改知识库，可以拆开）。", "Ordered by dealings: direct chats, group exchanges, mail, meetings, commitments. One person in several sources is several person entries; merge them below (kept in the curator only, never written to the knowledge base, undoable)."),
-		Items:  rows})
+	if len(stdRows) > 0 {
+		out = append(out, wire.Section{
+			Title: t.f("其他交集联系人 · Standard（%d）", "Other contacts · Standard (%d)", stdTotal),
+			Footer: t.s("仅保留基础事实与互动计数；点「加入重点」可立即升为重点人物并生成深度画像。",
+				"Keeps basic facts and interaction counts; tap \"Add to Focus\" to promote for deep portrait curation."),
+			Items: stdRows,
+		})
+	}
 
-	// Merge cards, split merges.
+	// Merge cards, split merges, add removed contacts.
 	var merge []wire.Component
 	if len(mergeChoices) >= 2 {
 		merge = append(merge,
@@ -745,7 +1009,6 @@ func (a *app) peopleTab(t tr, st *store.State) []wire.Section {
 		}
 		merge = append(merge, row(strings.Join(names, " + "), m.At, nil, nil), button(t.s("拆开", "Split"), "people:split:"+m.ID, ""))
 	}
-	// Add someone not on the list: a person the cards know of, or one the user removed.
 	var addChoices []wire.Choice
 	known := map[string]bool{}
 	for _, e := range st.Entries {
@@ -772,16 +1035,146 @@ func (a *app) peopleTab(t tr, st *store.State) []wire.Section {
 	if len(merge) > 0 {
 		out = append(out, wire.Section{Title: t.s("合并、拆开、加人", "Merge, split, add"), Items: merge})
 	}
-	return out
+	search := &wire.Search{
+		Value:       s.Query,
+		Placeholder: t.s("搜索姓名、别名或人物 ID", "Search name, alias, or person ID"),
+		Action:      wire.Action{ID: "people:search"},
+	}
+	return out, search
 }
 
-// cardPage is one person's card (5.7): facts, the user's own words about them, the inferred profile (labelled, with
-// evidence; little evidence and reported-only marked), and commitments either way. Lines resting only on what others
-// said are folded until opened.
+// peopleManagePage renders the subpage for creating plugin-local Focus contacts and binding aliases (Open: "people:manage").
+func (a *app) peopleManagePage(t tr, st *store.State) *wire.View {
+	v := &wire.View{Title: t.s("添加人物 / 绑定别名", "Add person / bind alias")}
+	createItems := []wire.Component{
+		{Type: wire.ComponentField, Name: "local_name", Label: t.s("姓名 / 称呼", "Name"), Kind: wire.FieldKindText, Placeholder: t.s("例如：user-local", "e.g. user-local")},
+		{Type: wire.ComponentField, Name: "local_aliases", Label: t.s("别名（逗号或换行分隔，可选）", "Aliases (comma or newline separated, optional)"), Kind: wire.FieldKindText, Placeholder: t.s("昵称、英文名、拼音", "nickname, handle, pinyin")},
+		{Type: wire.ComponentButton, Title: t.s("新建插件内重点人物", "Create plugin-local Focus contact"), Action: &wire.Action{ID: "people:create_local", Submit: true}},
+	}
+	v.Sections = append(v.Sections, wire.Section{
+		Title: t.s("新建插件内人物（LocalOnly）", "Create plugin-local contact (LocalOnly)"),
+		Footer: t.s("适用于尚未进入知识库但经常提及的人；自动加入重点画像，不写回知识库人物页。",
+			"For people frequently mentioned but not yet in the Knowledge Base; joins Focus roster without writing to KB person pages."),
+		Items: createItems,
+	})
+
+	var choices []wire.Choice
+	for _, ct := range people.Ranked(st.Contacts) {
+		if ct == nil {
+			continue
+		}
+		if len(choices) >= 50 {
+			break
+		}
+		label := ct.Name
+		if label == "" {
+			label = strings.TrimPrefix(ct.Person, "person:")
+		}
+		choices = append(choices, wire.Choice{Value: ct.Person, Title: label})
+	}
+	if len(choices) > 0 {
+		aliasItems := []wire.Component{
+			{Type: wire.ComponentField, Name: "alias_person", Label: t.s("选择人物", "Person"), Kind: wire.FieldKindChoice, Choices: choices, Value: choices[0].Value},
+			{Type: wire.ComponentField, Name: "alias_text", Label: t.s("新增别名", "Alias to add"), Kind: wire.FieldKindText, Placeholder: t.s("例如：老王、Alex", "e.g. Alex, nickname")},
+			{Type: wire.ComponentButton, Title: t.s("绑定别名", "Bind alias"), Action: &wire.Action{ID: "people:alias_form", Submit: true}},
+		}
+		v.Sections = append(v.Sections, wire.Section{
+			Title: t.s("为已有人物绑定别名", "Bind alias to existing contact"),
+			Footer: t.s("绑定后，日常对话、转述识别与按名召回都会把该别名归并到同一人物画像下。",
+				"Once bound, mentions, reported quotes, and retrieval by name all resolve to the same person portrait."),
+			Items: aliasItems,
+		})
+	}
+	return v
+}
+
+// formatReportedAttribution formats the mandatory v0.5 §5.2 attribution tag:
+// "[转述 · 来自 <说话人> · <来源> <日期>]" (EN: "[Reported · from <Speaker> · <Source> <Date>]").
+func formatReportedAttribution(t tr, st *store.State, e *entry.Entry) string {
+	if e == nil {
+		return t.s("[转述 · 来源未知]", "[Reported · unknown source]")
+	}
+	var speakers []string
+	src, day := "", ""
+	for _, ev := range e.Evidence {
+		sp := strings.TrimSpace(ev.ReportedBy)
+		if sp == "" {
+			sp = strings.TrimSpace(ev.Speaker)
+		}
+		if sp == "" && ev.Who != "" && ev.Who != entry.WhoSelf {
+			sp = personName(st, ev.Who, t)
+		}
+		if sp != "" && !slices.Contains(speakers, sp) {
+			speakers = append(speakers, sp)
+		}
+		if src == "" {
+			if strings.TrimSpace(ev.Ref) != "" {
+				src = strings.TrimSpace(ev.Ref)
+			} else if ev.Source != "" {
+				src = t.sourceLabel(ev.Source, "")
+			}
+		}
+		if day == "" && strings.TrimSpace(ev.Day) != "" {
+			day = strings.TrimSpace(ev.Day)
+		}
+	}
+	whoLabel := strings.Join(speakers, t.s("、", ", "))
+	if whoLabel == "" {
+		whoLabel = t.s("他人", "someone else")
+	}
+	srcDay := strings.TrimSpace(strings.Join(nonEmpty(src, day), " "))
+	if srcDay == "" {
+		return t.f("[转述 · 来自 %s]", "[Reported · from %s]", whoLabel)
+	}
+	return t.f("[转述 · 来自 %s · %s]", "[Reported · from %s · %s]", whoLabel, srcDay)
+}
+
+func formatRhythmSummary(t tr, r *people.Rhythm) string {
+	if r == nil || r.Days == 0 {
+		return ""
+	}
+	parts := []string{t.f("私聊 %d 天", "%d DM days", r.Days)}
+	if r.ByUser+r.ByThem > 0 {
+		parts = append(parts, t.f("你先发起 %d / 对方先发起 %d", "you started %d / they started %d", r.ByUser, r.ByThem))
+	}
+	if len(r.UserGaps) > 0 {
+		parts = append(parts, t.f("你中位回复 %d 分钟", "your median reply %dm", medianInt(r.UserGaps)))
+	}
+	if len(r.TheirGaps) > 0 {
+		parts = append(parts, t.f("对方中位回复 %d 分钟", "their median reply %dm", medianInt(r.TheirGaps)))
+	}
+	return t.s("互动节奏：", "Rhythm: ") + strings.Join(parts, " · ")
+}
+
+func medianInt(xs []int) int {
+	if len(xs) == 0 {
+		return 0
+	}
+	cp := slices.Clone(xs)
+	sort.Ints(cp)
+	return cp[len(cp)/2]
+}
+
+// cardPage renders one person's complete v0.5 7-block portrait card (Open: "card:<who>"):
+//  1. Head card (tier, aliases + bind form, interaction ties & rhythm, KB writeback status, Focus/Sync/Undo);
+//  2. Comprehensive 2–4 sentence portrait summary ("for reference only");
+//  3. Facts, identity, relation & shared focus;
+//  4. Communication & decision style (Inferred profile · "for reference only" + communication tip);
+//  5. My own words about them (UserEval);
+//  6. Bidirectional commitments (with overdue highlight);
+//  7. Reported mentions independent section (folded by default; mandatory [转述 · 来自 <说话人> · <来源> <日期>]).
 func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
+	today := latestActiveDay(st)
+	if today == "" && a.c != nil {
+		today = a.localDay()
+	}
+	in := a.peopleCardInput(st, today)
+	card := people.BuildCard(in, who)
 	persons := []string{who}
 	m := mergeOf(st, who)
-	if m != nil {
+	if card != nil && len(card.Persons) > 0 {
+		persons = card.Persons
+	} else if m != nil {
 		persons = m.Persons
 	}
 	var names []string
@@ -789,8 +1182,35 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 		names = append(names, personName(st, p, t))
 	}
 	title := strings.Join(names, " + ")
+	if card != nil && card.Name != "" {
+		title = card.Name
+	}
 	v := &wire.View{Title: title}
+
+	// ---- Block 1: Head card ----
 	var head []wire.Component
+	focusLimit := people.DefaultFocusLimit
+	if a.c != nil {
+		focusLimit = a.c.Cfg.FocusLimit()
+	}
+	isFocus := false
+	for _, ct := range people.FocusRoster(st.Contacts, focusLimit, today) {
+		if ct != nil && slices.Contains(persons, ct.Person) {
+			isFocus = true
+			break
+		}
+	}
+	tierText := t.s("常规联系人（Standard）", "Standard contact")
+	if card != nil && card.LocalOnly {
+		tierText = t.s("重点人物 · 仅插件内（LocalOnly）", "Focus · Plugin-local only")
+	} else if isFocus {
+		tierText = t.s("重点人物画像（Focus）", "Focus portrait")
+	}
+	head = append(head, secondary(tierText))
+
+	if card != nil && len(card.Aliases) > 0 {
+		head = append(head, secondary(t.s("已绑定别名：", "Aliases: ")+strings.Join(card.Aliases, "、")))
+	}
 	if c := st.Contacts[who]; c != nil {
 		var ties []string
 		for _, k := range people.Ties {
@@ -802,6 +1222,31 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 			head = append(head, secondary(strings.Join(ties, " · ")+" · "+c.First+" → "+c.Last))
 		}
 	}
+	if card != nil {
+		if rl := formatRhythmSummary(t, card.Rhythm); rl != "" {
+			head = append(head, secondary(rl))
+		}
+	}
+
+	var undoAppliedID string
+	for _, p := range persons {
+		head = append(head, profileDeliveryLine(t, st, p, len(persons) > 1))
+		if d := curate.ProfileDeliveryIn(st, people.PersonID(p)); d.Status == "written" && d.Applied != "" && undoAppliedID == "" {
+			undoAppliedID = d.Applied
+		}
+	}
+	if isFocus {
+		head = append(head, button(t.s("移出重点画像", "Remove from Focus"), "people:unfocus:"+who, ""))
+	} else {
+		head = append(head, button(t.s("加入重点画像", "Promote to Focus"), "people:focus:"+who, ""))
+	}
+	if card == nil || !card.LocalOnly {
+		head = append(head, button(t.s("立即同步人物页", "Sync person page"), "people:sync:"+who, ""))
+	}
+	if undoAppliedID != "" {
+		head = append(head, button(t.s("撤销本次人物页写回", "Undo KB writeback"), "people:undo:"+undoAppliedID,
+			t.s("撤销最近一次写回该人物页的内容？确定？", "Undo the last writeback to this person page? Sure?")))
+	}
 	if people.On(st.Contacts, who) {
 		head = append(head, button(t.s("移出名单", "Remove from the list"), "people:remove:"+who, t.s("移出后不再给他整理画像；卡上已有的留着。确定？", "Removed, no card is curated for them any more; what is there stays. Sure?")))
 	} else {
@@ -810,27 +1255,56 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 	if m != nil {
 		head = append(head, button(t.s("拆开这几张卡", "Split these cards"), "people:split:"+m.ID, ""))
 	}
-	for _, p := range persons {
-		head = append(head, profileDeliveryLine(t, st, p, len(persons) > 1))
+	head = append(head,
+		wire.Component{Type: wire.ComponentField, Name: "alias_text", Label: t.s("快速绑定别名", "Bind alias"), Kind: wire.FieldKindText, Placeholder: t.s("昵称、英文名或缩写", "nickname, handle, or short name")},
+		wire.Component{Type: wire.ComponentButton, Title: t.s("绑定别名", "Bind alias"), Action: &wire.Action{ID: "people:alias:" + who, Submit: true}},
+	)
+	v.Sections = append(v.Sections, wire.Section{Title: t.s("人物档案与写回状态", "Profile & KB writeback status"), Items: head})
+
+	// ---- Block 2: Comprehensive 2–4 sentence portrait summary ----
+	summary := ""
+	if card != nil {
+		summary = strings.TrimSpace(card.PortraitSummary)
+		if summary == "" && entry.On(st.Switches, entry.K15Inferred) {
+			summary = strings.TrimSpace(people.BuildPortraitSummary(card, t.code()))
+		}
 	}
-	v.Sections = append(v.Sections, wire.Section{Items: head})
+	var sumItems []wire.Component
+	if summary != "" {
+		sumItems = append(sumItems, text(short(summary, 1200)))
+	} else {
+		sumItems = append(sumItems, secondary(t.s("证据仍在积累中，攒够后会生成 2–4 句综合画像总览。",
+			"Evidence is still accumulating; a 2–4 sentence summary will appear once enough facts and signals settle.")))
+	}
+	v.Sections = append(v.Sections, wire.Section{
+		Title: t.s("综合画像总览（仅供参考）", "Portrait summary (for reference only)"),
+		Footer: t.s("仅在插件页与 relationships 私有通道可见，不直接写入对外草稿。",
+			"Visible only here and via the relationships scene-gated channel; never pasted into outbound drafts."),
+		Items: sumItems,
+	})
+
 	all := cardLines(st, persons)
 	exits := exitIndex(a.exitsDir())
 	back := page{Tab: tabPeople, Open: "card:" + who}
-	const maxCardRows = 220
+	const maxCardRows = 180
 	budget := maxCardRows
 	var reported []*entry.Entry
-	for _, part := range []string{entry.PartFact, entry.PartUserEval, entry.PartInferred, entry.PartCommitment} {
+
+	// Helper to collect rows for a slice of parts while separating ReportedOnly entries into Block 7.
+	collectPartRows := func(part string) []wire.Component {
 		var items []wire.Component
 		if part == entry.PartInferred && !entry.On(st.Switches, entry.K15Inferred) {
 			items = append(items, secondary(t.s("推断侧写已关（K15）。", "Inferred profiles are off (K15).")))
+		}
+		if part == entry.PartInferred && card != nil && strings.TrimSpace(card.Advice) != "" && entry.On(st.Switches, entry.K15Inferred) {
+			items = append(items, toned(t.s("沟通建议：", "Communication tip: ")+short(card.Advice, 400), wire.ToneNeutral))
 		}
 		skipped := 0
 		for _, e := range all {
 			if e.Part != part || e.Deleted {
 				continue
 			}
-			if e.ReportedOnly && s.Show != "reported" {
+			if e.ReportedOnly {
 				reported = append(reported, e)
 				continue
 			}
@@ -839,11 +1313,26 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 				continue
 			}
 			r := entryRow(t, e, exits[e.ID], back)
+			if e.Type != "" {
+				if dl := t.peopleDimLabel(e.Type); dl != e.Type {
+					r.Subtitle = dl + " · " + r.Subtitle
+				}
+			}
 			if n := len(e.Evidence); part == entry.PartInferred && n < fewEvidence {
 				r.Subtitle += t.f(" · 证据少（%d 条）", " · little evidence (%d)", n)
 			}
 			if part == entry.PartUserEval {
 				r.Subtitle += t.s(" · 只在你自己的理解里", " · for your own understanding only")
+			}
+			if part == entry.PartCommitment && e.Commitment != nil {
+				dir := t.s("我答应对方", "you owe them")
+				if e.Commitment.To == entry.WhoSelf {
+					dir = t.s("对方答应我", "they owe you")
+				}
+				r.Subtitle = dir + " · " + r.Subtitle
+				if slices.Contains(e.Flags, curate.PossiblyOverdue) || (e.Commitment.Done == "" && e.Commitment.Due != "" && today != "" && e.Commitment.Due < today) {
+					r.Badge = &wire.Badge{Text: t.s("可能逾期", "Possibly overdue"), Tone: wire.ToneDanger}
+				}
 			}
 			items = append(items, r)
 			budget--
@@ -854,21 +1343,80 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 		if len(items) == 0 {
 			items = append(items, secondary(t.s("还没有", "None yet")))
 		}
-		foot := ""
-		switch part {
-		case entry.PartInferred:
-			foot = t.s("一律标「推断」、带证据；只来自转述的单独标出。", "Always marked inferred, with evidence; what rests only on others' words is marked so.")
-		case entry.PartCommitment:
-			foot = t.s("到期前进周报；过期没完成证据的标「可能逾期」，不自动关。", "Due ones go into the weekly report; past due with no sign of being done they are marked possibly overdue, never closed by themselves.")
-		}
-		v.Sections = append(v.Sections, wire.Section{Title: t.partLabel(part), Footer: foot, Items: items})
+		return items
 	}
-	if len(reported) > 0 {
+
+	// ---- Block 3: Facts, identity, relation & shared focus ----
+	v.Sections = append(v.Sections, wire.Section{
+		Title: t.s("事实 · 身份关系与共同事项", "Facts · identity, relation & shared focus"),
+		Items: collectPartRows(entry.PartFact),
+	})
+
+	// ---- Block 4: Communication & decision style (Inferred profile · for reference only) ----
+	v.Sections = append(v.Sections, wire.Section{
+		Title: t.s("推断的侧写 · 沟通与决策风格（仅供参考）", "Inferred profile · communication & decision style (for reference only)"),
+		Footer: t.s("一律标「仅供参考」并附证据数；不构成客观定论，也不直接发给对方。",
+			"Always marked for reference only with evidence counts; never treated as hard fact or sent externally."),
+		Items: collectPartRows(entry.PartInferred),
+	})
+
+	// ---- Block 5: My own words about them ----
+	v.Sections = append(v.Sections, wire.Section{
+		Title: t.s("我的原话评价", "What you said about them (your words)"),
+		Items: collectPartRows(entry.PartUserEval),
+	})
+
+	// ---- Block 6: Bidirectional commitments ----
+	v.Sections = append(v.Sections, wire.Section{
+		Title: t.s("双向承诺", "Commitments"),
+		Footer: t.s("到期前进周报；过期没完成证据的标「可能逾期」，不自动关。",
+			"Due ones go into the weekly report; past due with no sign of being done they are marked possibly overdue, never closed by themselves."),
+		Items: collectPartRows(entry.PartCommitment),
+	})
+
+	// ---- Block 7: Independent reported-mentions section (mandatory speaker/source/date attribution) ----
+	if len(reported) > 0 && s.Show != "reported" {
 		p := s
 		p.Show = "reported"
-		v.Sections = append(v.Sections, wire.Section{Title: t.s("只来自转述（默认折叠）", "Reported by others only (folded)"),
-			Items: []wire.Component{row(t.f("别人说起他的 %d 条：点开看，每条标着是谁说的", "%d lines others said about them: open to see, each with who said it", len(reported)), "", nil, ext.Open("open:reported", "", p, title))}})
+		v.Sections = append(v.Sections, wire.Section{
+			Title: t.s("他人转述线索 · 只来自转述（默认折叠）", "Reported mentions · Reported by others only (folded)"),
+			Footer: t.s("仅来自第三方的转述默认折叠，绝不当作本人客观事实；展开后每条强制标明说话人、来源与日期。",
+				"Third-party reports are folded by default and never treated as direct facts; unfolding shows speaker, source, and date."),
+			Items: []wire.Component{row(
+				t.f("别人说起他的 %d 条线索：点开查看（带说话人出处）", "%d lines others said about them: open to see with speaker attribution", len(reported)),
+				"", nil, ext.Open("open:reported", "", p, title),
+			)},
+		})
+	} else if len(reported) > 0 {
+		var repItems []wire.Component
+		for i, e := range reported {
+			if i >= 40 {
+				repItems = append(repItems, secondary(t.f("还有 %d 条转述线索", "%d more reported clues", len(reported)-i)))
+				break
+			}
+			attr := formatReportedAttribution(t, st, e)
+			r := entryRow(t, e, exits[e.ID], back)
+			r.Title = short(attr+" "+e.Shown(), 130)
+			r.Subtitle = short(attr+" · "+r.Subtitle, 300)
+			r.Badge = &wire.Badge{Text: t.s("他人转述", "Reported"), Tone: wire.ToneCaution}
+			repItems = append(repItems, r)
+		}
+		p := s
+		p.Show = ""
+		repItems = append(repItems, row(t.s("收起转述线索", "Fold reported mentions"), "", nil, ext.Open("open:reported:fold", "", p, title)))
+		v.Sections = append(v.Sections, wire.Section{
+			Title: t.f("他人转述线索（%d · 强制标明来源）", "Reported mentions (%d · attributed)", len(reported)),
+			Footer: t.s("以上内容均来自第三方转述而非本人直接言行，已强制标注 [转述 · 来自 <说话人> · <来源> <日期>]。",
+				"All items above came from third-party reports rather than direct interaction, tagged with speaker, source, and date."),
+			Items: repItems,
+		})
+	} else {
+		v.Sections = append(v.Sections, wire.Section{
+			Title: t.s("他人转述线索", "Reported mentions"),
+			Items: []wire.Component{secondary(t.s("暂无仅来自他人转述的线索。", "No third-party reported mentions."))},
+		})
 	}
+
 	return v
 }
 

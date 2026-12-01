@@ -44,7 +44,7 @@ func (a *app) geocode(ctx context.Context, address, city string) ([]geocode, err
 	if city != "" {
 		q.Set("city", city)
 	}
-	body, err := a.client.get(ctx, groupLBS, "/v3/geocode/geo", q, geoFor)
+	body, err := a.currentClient().get(ctx, groupLBS, "/v3/geocode/geo", q, geoFor)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (a *app) search(ctx context.Context, keywords, city string, cityOnly bool, 
 			q.Set("city_limit", "true")
 		}
 	}
-	body, err := a.client.get(ctx, groupSearch, "/v5/place/text", q, searchFor)
+	body, err := a.currentClient().get(ctx, groupSearch, "/v5/place/text", q, searchFor)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func (a *app) locateBySearch(ctx context.Context, text, city string) (place, err
 	if city != "" {
 		q.Set("region", city)
 	}
-	body, err := a.client.get(ctx, groupSearch, "/v5/place/text", q, geoFor)
+	body, err := a.currentClient().get(ctx, groupSearch, "/v5/place/text", q, geoFor)
 	if err != nil {
 		return place{}, err
 	}
@@ -253,7 +253,7 @@ func (a *app) reverse(ctx context.Context, p point, all bool) (regeocode, error)
 		q.Set("extensions", "all")
 		q.Set("radius", "500")
 	}
-	body, err := a.client.get(ctx, groupLBS, "/v3/geocode/regeo", q, geoFor)
+	body, err := a.currentClient().get(ctx, groupLBS, "/v3/geocode/regeo", q, geoFor)
 	if err != nil {
 		return regeocode{}, err
 	}
@@ -335,7 +335,7 @@ func (a *app) toolNearby(ctx context.Context, in args) (wire.ConnectorCallResult
 	} else {
 		q.Set("sortrule", "distance")
 	}
-	body, err := a.client.get(ctx, groupSearch, "/v5/place/around", q, searchFor)
+	body, err := a.currentClient().get(ctx, groupSearch, "/v5/place/around", q, searchFor)
 	if err != nil {
 		return wire.ConnectorCallResult{}, err
 	}
@@ -705,7 +705,7 @@ func (a *app) toolInputTips(ctx context.Context, in args) (string, error) {
 	if hasPoint {
 		q.Set("location", amapLocation(center))
 	}
-	body, err := a.client.get(ctx, groupSearch, "/v3/assistant/inputtips", q, searchFor)
+	body, err := a.currentClient().get(ctx, groupSearch, "/v3/assistant/inputtips", q, searchFor)
 	if err != nil {
 		return "", err
 	}
@@ -760,7 +760,7 @@ func (a *app) toolPlaces(_ context.Context, in args) (string, error) {
 		if !ok {
 			all := a.fixedPlaces()
 			if len(all) == 0 {
-				return fmt.Sprintf("高德地图扩展里还没有配置「%s」或其他常用地点。可以在 设置 › 扩展 › 高德地图 或「高德地图 › 常用地点」页面添加；如果在 Persona 通用常用地点（list_places）里存过，也可以先查 list_places 拿到地址或坐标。", in.Name), nil
+				return fmt.Sprintf("高德地图扩展里还没有配置「%s」或其他常用地点。可以在 设置 › 扩展 › 高德地图 添加；如果在 Persona 通用常用地点（list_places）里存过，也可以先查 list_places 拿到地址或坐标。", in.Name), nil
 			}
 			names := make([]string, len(all))
 			for i, p := range all {
@@ -772,7 +772,7 @@ func (a *app) toolPlaces(_ context.Context, in args) (string, error) {
 	}
 	all := a.fixedPlaces()
 	if len(all) == 0 {
-		return "高德地图扩展里还没有配置常用地点。用户可以在 设置 › 扩展 › 高德地图 填写「家」「公司」「其他常用地点」，或在「高德地图 › 常用地点」页面添加；如果在 Persona 通用常用地点里存过，也可以用 list_places 查看。", nil
+		return "高德地图扩展里还没有配置常用地点。用户可以在 设置 › 扩展 › 高德地图 填写「家」「公司」「其他常用地点」；如果在 Persona 通用常用地点里存过，也可以用 list_places 查看。", nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "高德地图已配置的常用地点（共 %d 个；坐标均为 WGS-84）：", len(all))

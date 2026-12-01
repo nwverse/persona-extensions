@@ -5,19 +5,23 @@
 // conversation was compacted).
 //
 // The pool is every live entry outside the sensitive categories, candidates and dormant ones too (ranked lower); a
-// people card's evaluation and inferred parts are never returned, whatever K15 says: the hub's privacy filter does
-// not see an extension's own tools, so the curator keeps them back itself. Nothing calls a model; the line is the
-// entry's exit wording when it has one, else its own text. The query is not kept anywhere.
+// people card's evaluation and inferred parts stay withheld by default and are returned only when the caller explicitly
+// opts in with IncludePrivatePeople=true AND names the "relationships" category (v0.5 §5.2). Nothing calls a model;
+// the line is the entry's exit wording when it has one, else its own text. The query is not kept anywhere.
 package recall
 
 import (
 	"fmt"
+	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -27,6 +31,11 @@ const (
 	MostLimit    = 30
 	// MostBytes bounds the answer's lines together.
 	MostBytes = 4000
+
+	// v0.5 recall denoising constants (§6.4):
+	recallNearDupJaccard    = 0.60
+	decisionSupersedeFactor = 0.40
+	weakPassingStaleDays    = 14
 )
 
 // Query is one look-up.
@@ -37,6 +46,12 @@ type Query struct {
 	// Categories are the categories the asker names (scene 3, unified memory design v2 §3.3b): an entry in a category
 	// is given only when every one of its categories is named. Empty: general entries only.
 	Categories []string
+	// Today (optional YYYY-MM-DD) overrides the reference date for ephemeral (14/30d), passing-edge (14d), and
+	// ops_runbook (45/60d) decay. When empty, Search falls back to the latest day in st.ActiveDays.
+	Today string
+	// IncludePrivatePeople opts into returning private people user_eval/inferred entries when Categories also names
+	// entry.CatRelationships (v0.5 §5.2). Default false preserves strict exclusion.
+	IncludePrivatePeople bool
 }
 
 // Hit is one entry line of an answer.
@@ -63,19 +78,138 @@ type Result struct {
 
 var statusWeight = map[entry.Status]float64{entry.Stable: 1, entry.Shifting: 0.8, entry.Candidate: 0.7, entry.Dormant: 0.5}
 
-// usable is the pool's gate: live, its categories all named by the look-up (none: general entries only), not a
-// card's evaluation or inferred part (whatever is named), not life content when the user chose "work only".
-func usable(st *store.State, e *entry.Entry, cats []string) bool {
-	if !e.Live() || !e.Named(cats) {
+var (
+	weakNoisePredicates = map[string]bool{
+		"about":       true,
+		"same_circle": true,
+	}
+	weakPassingPredicates = map[string]bool{
+		"allocated":  true,
+		"blocked_by": true,
+		"serves":     true,
+		"waiting_on": true,
+	}
+	selfEndpointNames = map[string]bool{
+		"self": true, "me": true, "myself": true, "user": true, "用户": true, "我": true, "本人": true, "自己": true,
+	}
+	selfCollabNoiseRe = regexp.MustCompile(`(?i)(?:(?:和|与|跟|同)\s*(?:self|me|用户|本人)\s*(?:合作|协作|共事)|(?:self|me|用户|本人)\s*(?:和|与|跟|同).{1,24}(?:合作|协作|共事)|\bcollaborates?\s+with\s+(?:self|me|user)\b|\bworks?\s+with\s+(?:self|me|user)\b)`)
+	collabFillerRe    = regexp.MustCompile(`(?i)(?:合作关系|一起合作|共同合作|合作|协作|共事|一起工作|一起|工作|和|与|跟|同|有|在|的|进行|\bcollaborates?\b|\bworks?\b|\bworking\b|\bwith\b|\band\b)`)
+	decisionCueRe     = regexp.MustCompile(`(?i)(?:决定|改为|切换为|切换到|定为|设为|调整为|升级为|迁移到|不再使用|已弃用|废弃|采用新|统一用|\b(?:decided\s+to|switched\s+to|changed\s+to|migrated\s+to|deprecated|replaced\s+with|set\s+to)\b)`)
+)
+
+func referenceDay(st *store.State, q Query) string {
+	if q.Today != "" {
+		return q.Today
+	}
+	if st != nil && len(st.ActiveDays) > 0 {
+		return st.ActiveDays[len(st.ActiveDays)-1]
+	}
+	return ""
+}
+
+func contactName(st *store.State, person string) string {
+	if st == nil || person == "" {
+		return ""
+	}
+	if k := st.Contacts[person]; k != nil && k.Manual != "removed" {
+		return graph.CanonicalName(k.Name, "person")
+	}
+	return ""
+}
+
+func userConfirmedRight(e *entry.Entry) bool {
+	for i := len(e.Verdicts) - 1; i >= 0; i-- {
+		if e.Verdicts[i].By == "user" {
+			return e.Verdicts[i].Mark == "right"
+		}
+	}
+	return false
+}
+
+func isSelfEndpoint(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	for _, p := range []string{"person:", "people:", "object:", "project:", "system:"} {
+		s = strings.TrimPrefix(s, p)
+	}
+	return selfEndpointNames[strings.TrimSpace(s)]
+}
+
+// isWeakRelationEntry reports whether e is a noisy or stale relation triple that should be suppressed in recall
+// (v0.5 §6.4: mirrors memsrc.IsWeakRelation plus bare "X 和 Y 合作" / "X 和 self 合作" noise triples).
+func isWeakRelationEntry(st *store.State, e *entry.Entry, today string) bool {
+	if e == nil || e.Facet != entry.World || strings.TrimSpace(e.Predicate) == "" {
+		return false
+	}
+	if e.Pinned || (e.User != nil && strings.TrimSpace(e.User.Text) != "") || userConfirmedRight(e) {
+		return false
+	}
+	p := strings.ToLower(strings.TrimSpace(e.Predicate))
+	if weakNoisePredicates[p] || graph.IsStoppedPredicate(p) {
+		return true
+	}
+	if weakPassingPredicates[p] {
+		if today != "" && e.Last != "" {
+			tNow, err1 := time.Parse("2006-01-02", today)
+			tLast, err2 := time.Parse("2006-01-02", e.Last)
+			if err1 == nil && err2 == nil && tNow.Sub(tLast) > weakPassingStaleDays*24*time.Hour {
+				return true
+			}
+		}
+		return false
+	}
+	if p == "collaborates_with" {
+		if isSelfEndpoint(e.Subject) || isSelfEndpoint(e.Target) {
+			return true
+		}
+		line := strings.TrimSpace(Line(e))
+		if selfCollabNoiseRe.MatchString(line) {
+			return true
+		}
+		// Strip Subject, Target, and generic collaboration filler words; if fewer than 4 substantive runes remain,
+		// the entry is a bare boilerplate triple ("X 和 Y 合作") with no actionable context.
+		rem := line
+		for _, ep := range []string{cleanEntityRef(st, e.Subject), cleanEntityRef(st, e.Target), e.Subject, e.Target} {
+			ep = strings.TrimSpace(ep)
+			if ep != "" {
+				rem = strings.ReplaceAll(rem, ep, " ")
+				rem = strings.ReplaceAll(strings.ToLower(rem), strings.ToLower(ep), " ")
+			}
+		}
+		rem = collabFillerRe.ReplaceAllString(rem, " ")
+		if utf8.RuneCountInString(norm.Q(rem)) < 4 {
+			return true
+		}
+	}
+	return false
+}
+
+// usable is the pool's gate: live, its categories all named by the look-up (none: general entries only),
+// private people eval/inferred gated behind IncludePrivatePeople && relationships, not life content when the user
+// chose "work only", not an expired ephemeral entry (>= 14d), not a weak relation triple, and not generic HR noise.
+func usable(st *store.State, e *entry.Entry, q Query, today string) bool {
+	if !e.Live() || !e.Named(q.Categories) {
 		return false
 	}
 	if _, ok := statusWeight[e.Status]; !ok && !e.Pinned {
 		return false
 	}
 	if e.Facet == entry.People && (e.Part == entry.PartUserEval || e.Part == entry.PartInferred || e.Inferred) {
-		return false
+		if !(q.IncludePrivatePeople && slices.Contains(q.Categories, entry.CatRelationships)) {
+			return false
+		}
 	}
 	if e.Domain == entry.Life && st.Onboarding != nil && st.Onboarding.Use == entry.Work {
+		return false
+	}
+	if !e.Pinned && e.User == nil {
+		if isWeakRelationEntry(st, e, today) {
+			return false
+		}
+		if e.Facet == entry.People && entry.IsGenericPeopleNoise(e, contactName(st, e.Person)) {
+			return false
+		}
+	}
+	if today != "" && entry.EphemeralExpiredRecall(e, today) {
 		return false
 	}
 	return true
@@ -102,9 +236,7 @@ func Head(e *entry.Entry) string {
 const exceptionMost = 60
 
 // Exception is "（例外：<when the rule does not hold>）" for a rule, a way of working or a choice that has one and whose
-// line does not say it already; "" otherwise, and for what the user worded themselves. 0.2.6: the exception was read
-// into its own field and dropped at every exit, so "do not stop to ask" stood without "only when it is live, public
-// or deletes data".
+// line does not say it already; "" otherwise, and for what the user worded themselves.
 func Exception(e *entry.Entry) string {
 	x := strings.TrimSpace(e.Exception)
 	if x == "" || e.User != nil || (e.Export != nil && e.Export.User != "") {
@@ -125,16 +257,31 @@ func Exception(e *entry.Entry) string {
 	return "（例外：" + x + "）"
 }
 
-// names are the names an entry is about: its object, subject, target, scopes and card's person.
+// names are the canonical names an entry is about: its object, subject, target, scopes and card's person (plus aliases),
+// enriched with canonical names of merged graph entities when available.
 func names(st *store.State, e *entry.Entry) []string {
 	var out []string
+	seen := map[string]bool{}
+	idx := getSkeletonIdx(st)
 	add := func(s string) {
-		s = strings.TrimSpace(s)
-		for _, p := range []string{"project:", "person:", "system:", "object:"} {
-			s = strings.TrimPrefix(s, p)
+		clean := graph.CanonicalName(s, "")
+		if clean == "" {
+			return
 		}
-		if s != "" {
-			out = append(out, s)
+		q := norm.Q(clean)
+		if q != "" && !seen[q] {
+			seen[q] = true
+			out = append(out, clean)
+		}
+		if idx != nil && q != "" {
+			for _, id := range idx.byNorm[q] {
+				if cn := graphNodeName(idx.g, id); cn != "" {
+					if cq := norm.Q(cn); cq != "" && !seen[cq] {
+						seen[cq] = true
+						out = append(out, cn)
+					}
+				}
+			}
 		}
 	}
 	add(e.Object)
@@ -144,8 +291,15 @@ func names(st *store.State, e *entry.Entry) []string {
 		add(s.Name)
 	}
 	if e.Person != "" {
-		if k := st.Contacts[e.Person]; k != nil && k.Manual != "removed" && k.Name != "" {
-			out = append(out, k.Name)
+		if cn := contactName(st, e.Person); cn != "" {
+			add(cn)
+		}
+		if st != nil {
+			if k := st.Contacts[e.Person]; k != nil && k.Manual != "removed" {
+				for _, alias := range k.Aliases {
+					add(alias)
+				}
+			}
 		}
 	}
 	return out
@@ -191,15 +345,202 @@ func terms(text string) []string {
 	return out
 }
 
+type searchCand struct {
+	e     *entry.Entry
+	score float64
+	hop   int
+	via   string
+	text  string
+	auth  int
+}
+
+// entryAuthorityWeight ranks an entry's epistemic authority for v0.5 near-duplicate folding (higher wins).
+func entryAuthorityWeight(e *entry.Entry) int {
+	if e == nil {
+		return 0
+	}
+	if e.Pinned || entry.IsTrueUserOwned(e) {
+		return 100
+	}
+	if e.Origin == entry.Seed && entry.NormalizeSeedTrustLevel(e.TrustLevel) == entry.SeedTrustUserConfirmed {
+		return 95
+	}
+	bestEv := -1
+	for _, ev := range e.Evidence {
+		if ev.Authority != "" {
+			if w := ev.Authority.Weight(); w > bestEv {
+				bestEv = w
+			}
+		}
+	}
+	if bestEv >= 0 {
+		return bestEv
+	}
+	if e.Inferred || entry.IsAssistantNote(e.Origin) {
+		return 30
+	}
+	return 60
+}
+
+// isDecisionOrDurable reports whether e represents a decision or durable rule/declaration that should supersede
+// older facts on the same topic (v0.5 §6.4).
+func isDecisionOrDurable(e *entry.Entry, text string) bool {
+	if e == nil {
+		return false
+	}
+	t := strings.ToLower(strings.TrimSpace(e.Type))
+	p := strings.ToLower(strings.TrimSpace(e.Predicate))
+	switch t {
+	case "decision", "decided", "committed", "rule", "correction":
+		return true
+	}
+	switch p {
+	case "decided", "decides", "committed":
+		return true
+	}
+	if slices.Contains(e.Flags, "durable") || e.Clock == entry.ClockGuardrail || e.Clock == entry.ClockDeclaration {
+		return true
+	}
+	if entry.IsTrueUserOwned(e) && e.Facet != entry.World {
+		return true
+	}
+	return decisionCueRe.MatchString(text)
+}
+
+func topicEntityKeys(st *store.State, e *entry.Entry) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range entryEntityNames(st, e) {
+		nq := graph.NormKey(n, "")
+		if utf8.RuneCountInString(nq) >= 2 && !isGenericOrHexEntity(nq) {
+			out[nq] = true
+		}
+	}
+	return out
+}
+
+func shareAnyTopicKey(a, b map[string]bool) bool {
+	for k := range a {
+		if b[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// applyDecisionSupersedeDemotion applies a 0.4x score demotion to older facts when a strictly newer decision/durable
+// entry covers the same entity/topic (v0.5 §6.4: prevents stale parameters from outranking newer decisions).
+func applyDecisionSupersedeDemotion(st *store.State, cs []searchCand) {
+	if len(cs) < 2 {
+		return
+	}
+	isDec := make([]bool, len(cs))
+	topics := make([]map[string]bool, len(cs))
+	for i := range cs {
+		isDec[i] = isDecisionOrDurable(cs[i].e, cs[i].text)
+		topics[i] = topicEntityKeys(st, cs[i].e)
+	}
+	for i := range cs {
+		if cs[i].e.Pinned || cs[i].e.Last == "" {
+			continue
+		}
+		demoted := false
+		for j := range cs {
+			if i == j || !isDec[j] || cs[j].e.Last == "" || cs[j].e.Last <= cs[i].e.Last {
+				continue
+			}
+			sameEntity := shareAnyTopicKey(topics[i], topics[j])
+			sameTopic := false
+			if sameEntity {
+				sameTopic = norm.Shared(cs[i].text, cs[j].text) >= 2 || norm.Overlap(cs[i].text, cs[j].text) >= 0.20
+			} else {
+				sameTopic = norm.Overlap(cs[i].text, cs[j].text) >= 0.35 || norm.Jaccard(cs[i].text, cs[j].text) >= 0.25
+			}
+			if sameTopic {
+				demoted = true
+				break
+			}
+		}
+		if demoted {
+			cs[i].score *= decisionSupersedeFactor
+		}
+	}
+}
+
+func preferDupWinner(a, b searchCand) bool {
+	if math.Abs(a.score-b.score) > 0.25 {
+		return a.score > b.score
+	}
+	if a.auth != b.auth {
+		return a.auth > b.auth
+	}
+	if a.e.Last != b.e.Last {
+		return a.e.Last > b.e.Last
+	}
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	wa, wb := a.e.Count*max(1, len(a.e.Kinds)), b.e.Count*max(1, len(b.e.Kinds))
+	if wa != wb {
+		return wa > wb
+	}
+	return a.e.ID < b.e.ID
+}
+
+// foldNearDuplicates collapses near-duplicate recall candidates (norm.Jaccard >= 0.60), retaining the higher-authority
+// and newer representative within each duplicate cluster (v0.5 §6.4).
+func foldNearDuplicates(cs []searchCand) []searchCand {
+	if len(cs) < 2 {
+		return cs
+	}
+	kept := make([]searchCand, 0, len(cs))
+	for _, c := range cs {
+		merged := false
+		for i := range kept {
+			if kept[i].text == c.text || norm.Jaccard(kept[i].text, c.text) >= recallNearDupJaccard {
+				if preferDupWinner(c, kept[i]) {
+					kept[i] = c
+				}
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+func sortSearchCands(cs []searchCand) {
+	sort.SliceStable(cs, func(i, j int) bool {
+		if cs[i].score != cs[j].score {
+			return cs[i].score > cs[j].score
+		}
+		if cs[i].auth != cs[j].auth {
+			return cs[i].auth > cs[j].auth
+		}
+		wi, wj := cs[i].e.Count*max(1, len(cs[i].e.Kinds)), cs[j].e.Count*max(1, len(cs[j].e.Kinds))
+		if wi != wj {
+			return wi > wj
+		}
+		if cs[i].e.Last != cs[j].e.Last {
+			return cs[i].e.Last > cs[j].e.Last
+		}
+		return cs[i].e.ID < cs[j].e.ID
+	})
+}
+
 // Search ranks the pool for a query: how much of the query the entry's text and names cover, doubled when a query
-// word is one of the names the entry is about, times the status weight; ties by count × source kinds, then last
-// seen. Hits below a fifth of the query covered are left out.
+// word is one of the names the entry is about, times the status weight; demotes stale facts superseded by newer
+// same-topic decisions, folds Jaccard >= 0.60 near-duplicates preferring higher authority and recency, and caps by
+// limit and MostBytes.
 func Search(st *store.State, q Query) Result {
 	var res Result
-	qq := norm.Q(q.Text)
+	qq := graph.NormKey(q.Text, "")
 	if qq == "" {
 		return res
 	}
+	today := referenceDay(st, q)
 	qb := bigrams(qq)
 	words := terms(q.Text)
 	limit := q.Limit
@@ -207,27 +548,23 @@ func Search(st *store.State, q Query) Result {
 		limit = DefaultLimit
 	}
 	limit = min(limit, MostLimit)
-	type cand struct {
-		e     *entry.Entry
-		score float64
-		hop   int
-		via   string
-	}
-	var cs []cand
+
+	var cs []searchCand
 	directIDs := map[string]bool{}
 	for _, e := range st.Entries {
 		if len(q.Facets) > 0 && !slices.Contains(q.Facets, e.Facet) {
 			continue
 		}
-		if !usable(st, e, q.Categories) {
+		if !usable(st, e, q, today) {
 			continue
 		}
 		res.Pool++
 		ns := names(st, e)
-		if o := strings.TrimSpace(e.Impact.Object); o != "" {
+		if o := graph.CanonicalName(e.Impact.Object, ""); o != "" {
 			ns = append(ns, o)
 		}
-		body := norm.Q(Line(e) + " " + e.Situation + " " + e.Choice + " " + strings.Join(ns, " "))
+		line := strings.Join(strings.Fields(Line(e)), " ")
+		body := norm.Q(line + " " + e.Situation + " " + e.Choice + " " + strings.Join(ns, " "))
 		s := cover(qb, bigrams(body))
 		if strings.Contains(body, qq) {
 			s += 0.5
@@ -249,46 +586,37 @@ func Search(st *store.State, q Query) Result {
 		if e.Pinned {
 			w = 1
 		}
+		if today != "" {
+			w *= entry.OpsRunbookWeight(e, today)
+		}
 		directIDs[e.ID] = true
-		cs = append(cs, cand{e: e, score: s * w})
+		cs = append(cs, searchCand{e: e, score: s * w, text: line, auth: entryAuthorityWeight(e)})
 	}
-	entities, hopCands := expandEntities(st, q, qq, words)
+	entities, hopCands := expandEntities(st, q, qq, words, today)
 	res.Entities = entities
 	for id, hc := range hopCands {
 		if directIDs[id] {
 			continue
 		}
-		cs = append(cs, cand{e: hc.e, score: hc.score, hop: 1, via: hc.via})
+		line := strings.Join(strings.Fields(Line(hc.e)), " ")
+		cs = append(cs, searchCand{e: hc.e, score: hc.score, hop: 1, via: hc.via, text: line, auth: entryAuthorityWeight(hc.e)})
 	}
-	sort.SliceStable(cs, func(i, j int) bool {
-		if cs[i].score != cs[j].score {
-			return cs[i].score > cs[j].score
-		}
-		wi, wj := cs[i].e.Count*max(1, len(cs[i].e.Kinds)), cs[j].e.Count*max(1, len(cs[j].e.Kinds))
-		if wi != wj {
-			return wi > wj
-		}
-		if cs[i].e.Last != cs[j].e.Last {
-			return cs[i].e.Last > cs[j].e.Last
-		}
-		return cs[i].e.ID < cs[j].e.ID
-	})
-	seen := map[string]bool{}
+
+	applyDecisionSupersedeDemotion(st, cs)
+	sortSearchCands(cs)
+	cs = foldNearDuplicates(cs)
+	sortSearchCands(cs)
+
 	size := 0
 	for _, c := range cs {
 		if len(res.Hits) == limit {
 			break
 		}
-		t := strings.Join(strings.Fields(Line(c.e)), " ")
-		if seen[t] {
-			continue
-		}
-		h := Hit{ID: c.e.ID, Facet: c.e.Facet, Status: c.e.Status, Last: c.e.Last, Kinds: c.e.Kinds, Text: t, Score: c.score,
+		h := Hit{ID: c.e.ID, Facet: c.e.Facet, Status: c.e.Status, Last: c.e.Last, Kinds: c.e.Kinds, Text: c.text, Score: c.score,
 			Cats: c.e.Cats(), Hop: c.hop, Via: c.via, Quotes: UserQuotes(c.e, quotesPerEntity)}
 		if size+len(Format(h)) > MostBytes {
 			continue
 		}
-		seen[t] = true
 		size += len(Format(h))
 		res.Hits = append(res.Hits, h)
 	}

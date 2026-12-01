@@ -119,14 +119,29 @@ func TestInitDoesNotWaitForProposalRecovery(t *testing.T) {
 // The manifest's configuration defaults are the ones the curator falls back to.
 func TestManifestDefaults(t *testing.T) {
 	var m struct {
+		Version       string `json:"version"`
 		Configuration struct {
 			Properties map[string]struct {
-				Default any `json:"default"`
+				Default any    `json:"default"`
+				Pattern string `json:"pattern"`
 			} `json:"properties"`
 		} `json:"configuration"`
+		Contributes struct {
+			Connectors []struct {
+				AgentTools []string `json:"agent_tools"`
+			} `json:"connectors"`
+		} `json:"contributes"`
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
+	}
+	if m.Version != "0.5.2" {
+		t.Errorf("manifest version = %q, want 0.5.2", m.Version)
+	}
+	for _, k := range []string{"daily_at", "weekly_at"} {
+		if got := m.Configuration.Properties[k].Pattern; got != "^$|^[0-2][0-9]:[0-5][0-9]$" {
+			t.Errorf("%s pattern = %q, want ^$|^[0-2][0-9]:[0-5][0-9]$", k, got)
+		}
 	}
 	for _, k := range []string{"daily_budget_usd", "weekly_budget_usd", "graph_sources"} {
 		if _, ok := m.Configuration.Properties[k]; ok {
@@ -136,11 +151,20 @@ func TestManifestDefaults(t *testing.T) {
 	if d := m.Configuration.Properties["mode"].Default; d != "auto" {
 		t.Errorf("mode default %v", d)
 	}
-	// The model route's defaults (docs/model-routes.md) are the curator's.
+	// The model route's and v0.5 Option A defaults are the curator's.
 	d := curate.Defaults()
-	want := map[string]any{"model_route": d.ModelRoute, "model_primary": []any{}, "model_long": d.ModelLong,
-		"model_short": d.ModelShort, "model_long_above": float64(d.ModelLongAbove),
-		"model_timeout": float64(d.ModelTimeout)}
+	want := map[string]any{
+		"pause_background":             d.PauseBackground,
+		"model_route":                  d.ModelRoute,
+		"model_primary":                []any{},
+		"model_long":                   d.ModelLong,
+		"model_short":                  d.ModelShort,
+		"model_long_above":             float64(d.ModelLongAbove),
+		"model_timeout":                float64(d.ModelTimeout),
+		"auto_apply_kinds":             []any{"person_card"},
+		"focus_people_limit":           float64(d.FocusPeopleLimit),
+		"people_portrait_dual_channel": d.PeoplePortraitDualChannel,
+	}
 	if len(d.ModelPrimary) != 0 {
 		t.Errorf("model_primary default %v", d.ModelPrimary)
 	}
@@ -148,6 +172,19 @@ func TestManifestDefaults(t *testing.T) {
 		if got := m.Configuration.Properties[k].Default; !reflect.DeepEqual(got, v) {
 			t.Errorf("%s default %#v, the curator's %#v", k, got, v)
 		}
+	}
+	if len(m.Contributes.Connectors) == 0 {
+		t.Fatal("missing connector declaration")
+	}
+	foundPeopleTool := false
+	for _, name := range m.Contributes.Connectors[0].AgentTools {
+		if name == "enkeep_people_manage" {
+			foundPeopleTool = true
+			break
+		}
+	}
+	if !foundPeopleTool {
+		t.Errorf("manifest agent_tools missing enkeep_people_manage: %v", m.Contributes.Connectors[0].AgentTools)
 	}
 }
 

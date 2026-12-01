@@ -18,8 +18,8 @@ rm -rf "${out:?}" && mkdir -p "$out/bin"
 # stop writing persona-plugin.json once the compatibility period ends (docs/reference.md, "Compatibility").
 scripts/manifest.py packaged "$id" >"$out/persona-extension.json"
 cp "$out/persona-extension.json" "$out/persona-plugin.json"
-# Package source-owned assets (icons and their licenses) alongside skills, instructions and looks.
-for extra in skills assistant looks assets; do
+# Package source-owned assets (icons and their licenses) alongside skills, instructions, looks and translations.
+for extra in skills assistant looks assets l10n; do
   [ -d "$src/$extra" ] && cp -R "$src/$extra" "$out/"
 done
 # Native TypeScript source packages ship the import-free bundle and its verified digest.
@@ -76,7 +76,11 @@ fi
 python3 -I -c 'import json,sys;c=json.load(open(sys.argv[1])).get("runtime", {}).get("command", {});[print(k, v) for k, v in (c.items() if isinstance(c, dict) else [])]' "$manifest" |
 while read -r plat path; do
   # In the extension's own module (extensions/<id>/go.mod): there is none at the repository root.
-  GOOS=${plat%-*} GOARCH=${plat#*-} CGO_ENABLED=0 go -C "$src" build -trimpath -ldflags "-s -w" -o "$PWD/$out/$path" .
+  build_env=(GOOS="${plat%-*}" GOARCH="${plat#*-}" CGO_ENABLED=0)
+  case "$id:$plat" in
+    agent-bypass-allow:darwin-*|ats:darwin-*) build_env+=(GOTOOLCHAIN=go1.26.11) ;;
+  esac
+  env "${build_env[@]}" go -C "$src" build -trimpath -ldflags "-s -w" -o "$PWD/$out/$path" .
 done
 rmdir "$out/bin" 2>/dev/null || true # nothing built: no empty bin/ in the package
 # No macOS/editor junk in the archive. COPYFILE_DISABLE/--no-xattrs only suppress AppleDouble ._* entries and

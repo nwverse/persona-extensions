@@ -114,6 +114,28 @@ class JunkTests(unittest.TestCase):
         self.assertEqual(manifest.check_junk('junk'), [])
         self.assertTrue(manifest.check())
 
+    def test_section_source_requires_a_signed_compatibility_release(self):
+        root = self.make_ext([])
+        self.with_root(root)
+        path = root / 'extensions' / 'junk' / manifest.NEW
+        prior = json.loads(path.read_text())
+        source = dict(prior, version='0.2.0', configuration={'type': 'object', 'properties': {
+            'example': {'type': 'string', 'section': 'connection'},
+        }})
+        market = {'extensions': [{'manifest': prior}]}
+        with mock.patch.object(manifest.catalog, 'verified', return_value=(b'', market)):
+            path.write_text(json.dumps(source))
+            with redirect_stderr(io.StringIO()) as stderr:
+                self.assertFalse(manifest.check())
+            self.assertIn("top-level", stderr.getvalue())
+            source['engines'] = {'persona': '>=202611250000'}
+            path.write_text(json.dumps(source))
+            self.assertTrue(manifest.check())
+            market['extensions'].clear()
+            with redirect_stderr(io.StringIO()) as stderr:
+                self.assertFalse(manifest.check())
+            self.assertIn("top-level", stderr.getvalue())
+
     def test_junk_outside_packaged_dirs_is_not_scanned(self):
         # package.sh copies only skills/ and assistant/, so junk elsewhere cannot land in the tarball.
         d = self.make_ext(['.DS_Store', '._foo', 'src/.DS_Store'])
@@ -168,6 +190,148 @@ class LooksFileTests(unittest.TestCase):
         bad = manifest.check_files('looks-demo', m)
         self.assertEqual(len(bad), 1, bad)
         self.assertIn('scripts/package.sh would leave it out', bad[0])
+
+
+class ReservedFeatureTests(unittest.TestCase):
+    """A manifest may not declare the hub's module feature names (nwverse/persona#16254): "modules" is the marker
+    and "module.<id>" a module's flag, which only the hub announces. An ordinary feature still passes."""
+
+    def make_ext(self, m):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        ext = d / 'extensions' / 'feat'
+        ext.mkdir(parents=True)
+        (ext / manifest.NEW).write_text(json.dumps(dict({'id': 'feat', 'version': '0.1.0'}, **m)))
+        old = manifest.ROOT
+        manifest.ROOT = str(d)
+        self.addCleanup(setattr, manifest, 'ROOT', old)
+
+    @staticmethod
+    def api(*features):
+        return {'contributes': {'api': [{'id': 'feed', 'prefix': 'feed', 'features': list(features)}]}}
+
+    def test_ordinary_features_pass(self):
+        for features in ([], ['feed_sync'], ['modulesx', 'module', 'module_volc', 'my_modules', 'volc']):
+            m = self.api(*features)
+            self.assertEqual(manifest.check_features('feat', m), [], features)
+            self.make_ext(m)
+            self.assertTrue(manifest.check(), features)
+
+    def test_the_modules_marker_and_module_flags_are_refused(self):
+        for f in ('modules', 'module.volc', 'module.', 'module.lark'):
+            m = self.api('feed_sync', f)
+            bad = manifest.check_features('feat', m)
+            self.assertEqual(len(bad), 1, (f, bad))
+            self.assertIn('contributes.api feed: features declares the reserved feature %r' % f, bad[0])
+            self.make_ext(m)
+            with redirect_stderr(io.StringIO()) as stderr:
+                self.assertFalse(manifest.check(), f)
+            self.assertIn('reserved feature %r' % f, stderr.getvalue())
+
+    def test_every_reserved_name_is_named(self):
+        m = self.api('modules', 'ok', 'module.volc')
+        m['contributes']['api'].append({'id': 'other', 'prefix': 'other', 'features': ['module.screen']})
+        bad = manifest.check_features('feat', m)
+        self.assertEqual([b.split('reserved feature ')[1].split(';')[0] for b in bad],
+                         ["'modules'", "'module.volc'", "'module.screen'"])
+
+    def test_other_places_that_could_carry_features(self):
+        for m, where in (({'features': ['module.volc']}, 'features'),
+                         ({'api': {'features': ['modules']}}, 'api.features'),
+                         ({'contributes': {'transcription': [{'id': 'volc', 'features': ['module.volc']}]}},
+                          'contributes.transcription volc: features')):
+            bad = manifest.check_features('feat', m)
+            self.assertEqual(len(bad), 1, (m, bad))
+            self.assertIn(where + ' declares the reserved feature', bad[0])
+
+    def test_malformed_feature_lists_are_left_to_the_schema(self):
+        for m in ({'contributes': {'api': {'features': 'modules'}}}, {'contributes': {'api': [{'features': 'modules'}]}},
+                  {'contributes': {'api': [{'features': [1, None]}]}}, {'contributes': []}):
+            self.assertEqual(manifest.check_features('feat', m), [], m)
+
+
+class ReservedIdTests(unittest.TestCase):
+    """First-party ids (nwverse/persona#16265): no extension takes one over through "replaces", and .github/CODEOWNERS
+    owns each one's directory, scripts/ and .github/, so a community change to any of them needs code-owner review."""
+
+    def codeowners(self, text):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        f = d / 'CODEOWNERS'
+        f.write_text(text)
+        patcher = mock.patch.object(manifest, 'CODEOWNERS', str(f))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def rules(*dirs):
+        return ''.join('/%s @maintainer\n' % d for d in dirs)
+
+    def test_office_is_reserved_with_the_handed_off_built_ins(self):
+        self.assertEqual(set(manifest.RESERVED_IDS), {'office', 'voice', 'volc'})
+        self.assertIn('extensions/office/', manifest.CODEOWNED)
+
+    def test_the_repository_codeowners_owns_every_reserved_path(self):
+        self.assertEqual(manifest.check_codeowners(), [])
+        owned = dict(manifest.codeowners()[0])
+        for d in manifest.CODEOWNED:
+            self.assertTrue(owned.get(d), d)
+
+    def test_replacing_a_reserved_id_is_refused(self):
+        for r in manifest.RESERVED_IDS:
+            bad = manifest.check_reserved('squat', {'id': 'squat', 'replaces': r})
+            self.assertEqual(len(bad), 1, (r, bad))
+            self.assertIn('replaces the reserved first-party id %r' % r, bad[0])
+
+    def test_ordinary_ids_and_replacements_pass(self):
+        for m in ({'id': 'office-tools'}, {'id': 'docs', 'replaces': 'offices'}, {'id': 'office'}, {'replaces': None}):
+            self.assertEqual(manifest.check_reserved('x', m), [], m)
+
+    def test_replacing_a_reserved_id_fails_the_check(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        ext = d / 'extensions' / 'squat'
+        ext.mkdir(parents=True)
+        (ext / manifest.NEW).write_text(json.dumps({'id': 'squat', 'version': '0.1.0', 'replaces': 'office'}))
+        old = manifest.ROOT
+        manifest.ROOT = str(d)
+        self.addCleanup(setattr, manifest, 'ROOT', old)
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertFalse(manifest.check())
+        self.assertIn("replaces the reserved first-party id 'office'", stderr.getvalue())
+
+    def test_a_missing_reserved_rule_is_named(self):
+        self.codeowners('# owners\n\n' + self.rules('.github/', 'scripts/', 'extensions/voice/', 'extensions/volc/'))
+        bad = manifest.check_codeowners()
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('no rule owns /extensions/office/', bad[0])
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertFalse(manifest.check())
+        self.assertIn('no rule owns /extensions/office/', stderr.getvalue())
+
+    def test_a_missing_file_fails_for_every_path(self):
+        self.codeowners('')
+        os.remove(manifest.CODEOWNERS)
+        bad = manifest.check_codeowners()
+        self.assertEqual(len(bad), 1 + len(manifest.CODEOWNED), bad)
+
+    def test_a_parent_directory_owns_what_is_inside_it(self):
+        self.codeowners(self.rules('.github/', 'scripts/', 'extensions/'))
+        self.assertEqual(manifest.check_codeowners(), [])
+
+    def test_patterns_and_owners_it_cannot_evaluate_are_refused(self):
+        for line in ('* @maintainer', '/extensions/office/** @maintainer', 'extensions/office/ @maintainer',
+                     '/extensions/office @maintainer', '/extensions/../office/ @maintainer', '/extensions/office/',
+                     '/extensions/office/ maintainer', '/extensions/office/ me@example.com'):
+            self.codeowners(self.rules('.github/', 'scripts/', 'extensions/voice/', 'extensions/volc/') + line + '\n')
+            bad = manifest.check_codeowners()
+            self.assertEqual(len(bad), 2, (line, bad))
+            self.assertIn('CODEOWNERS:5:', bad[0])
+            self.assertIn('no rule owns /extensions/office/', bad[1])
+
+    def test_team_owners_are_accepted(self):
+        self.codeowners(self.rules('.github/', 'scripts/') + '/extensions/ @nwverse/maintainers @someone\n')
+        self.assertEqual(manifest.check_codeowners(), [])
 
 
 class GitFailureTests(unittest.TestCase):

@@ -24,14 +24,22 @@
 //	enkeep-memory smoke -agents-dir DIR -from D -to D -state DIR -out DIR
 //	                                       the regression smoke (9.5): questions drawn by position from the user's
 //	                                       answered cards, predicted without and with the curated results
+//	enkeep-memory compact-events -state DIR [-dry] [-keep-orphan-runs=false]
+//	                                       losslessly convert legacy v1 events to v2, separate orphan weekly runs,
+//	                                       and archive events by month/16 MiB gzip segments with backup & verification
+//	enkeep-memory compact-state -state DIR [-dry]
+//	                                       apply hot/cold tiering to state.json (done-index.jsonl + archive/*) with
+//	                                       pre-compaction backup and Live Entries SHA-256 verification
 package main
 
 import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
@@ -57,6 +65,23 @@ func packagedManifest(raw []byte) []byte {
 }
 
 func main() {
+	memguard.Apply(memguard.Config{
+		Logf: func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) },
+	})
+	if len(os.Args) > 1 && os.Args[1] == "compact-events" {
+		if err := compactEventsCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory compact-events:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "compact-state" {
+		if err := compactStateCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory compact-state:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "page" {
 		if err := pageCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory page:", err)
@@ -99,8 +124,12 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "exits" || os.Args[1] == "recall") {
-		cmd := map[string]func([]string) error{"exits": exitsCmd, "recall": recallCmd}[os.Args[1]]
+	if len(os.Args) > 1 && (os.Args[1] == "exits" || os.Args[1] == "recall" || os.Args[1] == "review-bundle") {
+		cmd := map[string]func([]string) error{
+			"exits":         exitsCmd,
+			"recall":        recallCmd,
+			"review-bundle": reviewBundleCmd,
+		}[os.Args[1]]
 		if err := cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
 			os.Exit(1)
@@ -124,6 +153,20 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
 		if err := migrate(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory migrate:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-v04" {
+		if err := migrateV04Cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory migrate-v04:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-v05" {
+		if err := migrateV05Cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory migrate-v05:", err)
 			os.Exit(1)
 		}
 		return

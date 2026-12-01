@@ -21,6 +21,9 @@ func hardevalStanding(args []string) error {
 	fs := flag.NewFlagSet("hardeval standing", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
 	ovPath := fs.String("overview", "", "a copy of overview-state.json (read only)")
+	ledgerPath := fs.String("ledger", "", "optional v0.5 ledger-state.json (read only)")
+	portraitPath := fs.String("portrait", "", "optional v0.5 portrait.json (read only)")
+	includePeopleFlag := fs.Bool("include-people-portraits", false, "include Focus people dual-channel exports in memory.entries pool (defaults to true when -ledger or -portrait is set)")
 	room := fs.Int("room", 4096, "the standing room in bytes (resident_bytes)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -32,16 +35,36 @@ func hardevalStanding(args []string) error {
 	if err != nil {
 		return err
 	}
-	var extras []memsrc.Extra
+	var ov *overview.State
 	if *ovPath != "" {
 		b, err := os.ReadFile(*ovPath)
 		if err != nil {
 			return err
 		}
-		ov := &overview.State{}
+		ov = &overview.State{}
 		if err := json.Unmarshal(b, ov); err != nil {
 			return err
 		}
+	}
+	ls, err := loadLedgerFile(*ledgerPath)
+	if err != nil {
+		return err
+	}
+	pt, err := loadPortraitFile(*portraitPath)
+	if err != nil {
+		return err
+	}
+	v05 := heV05Options{
+		Ledger:                 ls,
+		Portrait:               pt,
+		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
+		SourceState:            st,
+	}
+	var extras []memsrc.Extra
+	if v05.enabled() {
+		bundle := buildHeV05DayBundle(st, ov, heFilter{}, "", v05, false)
+		extras = bundle.extras
+	} else if ov != nil {
 		extras = overview.Exits(ov)
 	}
 	var standing []memsrc.Entry
@@ -63,7 +86,9 @@ func hardevalStanding(args []string) error {
 	}
 	byID := map[string]memsrc.Extra{}
 	for _, x := range extras {
-		byID[x.Entry.ID] = x
+		if x.Entry.ID != "" {
+			byID[x.Entry.ID] = x
+		}
 	}
 	in := map[string]bool{}
 	low := 1000
@@ -92,6 +117,23 @@ func hardevalStanding(args []string) error {
 				tag = "dim=" + x.Dimension
 				dimCount[x.Dimension]++
 			}
+		} else if strings.HasPrefix(e.Text, memsrc.GuardrailTag) {
+			bucket = memsrc.BucketGuardrail
+			tag = "guardrail"
+		} else if strings.HasPrefix(e.Text, memsrc.ProfileTag) {
+			bucket = memsrc.BucketProfile
+			tag = "portrait"
+		} else if strings.HasPrefix(e.ID, "lr-") || strings.HasPrefix(e.ID, "ledger:") {
+			if e.Rank >= 990 {
+				bucket = memsrc.BucketHot
+				tag = "ledger_hot"
+			} else {
+				bucket = memsrc.BucketContract
+				tag = "ledger"
+				if strings.HasPrefix(e.Text, memsrc.HardTag) {
+					tag += ",hard"
+				}
+			}
 		} else if x := st.Entries[e.ID]; x != nil {
 			sc = entry.Score(x)
 			if e.Rank >= 990 {
@@ -110,7 +152,9 @@ func hardevalStanding(args []string) error {
 		if strings.Contains(e.Text, "…") {
 			clippedCount++
 		}
-		low = min(low, sc)
+		if sc >= 0 {
+			low = min(low, sc)
+		}
 		sz := len(e.Text) + 3
 		bytes += sz
 		bucketCount[bucket]++
@@ -118,14 +162,19 @@ func hardevalStanding(args []string) error {
 		fmt.Printf("  %4d  score %3d  %-10s %-18s %3dB  %-22s %s\n", e.Rank, sc, bucket, tag, sz, e.ID, clipRunes(strings.ReplaceAll(e.Text, "\n", " "), 70))
 	}
 	fmt.Printf("  total: %d lines, %d/%d bytes (unused %d B), lowest score %d, clipped %d\n", len(standing), bytes, *room, *room-bytes, low, clippedCount)
-	fmt.Printf("  buckets: hot=%d (%d B), contract=%d (%d B), principle=%d (%d B)\n",
+	fmt.Printf("  buckets: hot=%d (%d B), guardrail=%d (%d B), profile=%d (%d B), principle=%d (%d B), contract=%d (%d B)\n",
 		bucketCount[memsrc.BucketHot], bucketBytes[memsrc.BucketHot],
-		bucketCount[memsrc.BucketContract], bucketBytes[memsrc.BucketContract],
-		bucketCount[memsrc.BucketPrinciple], bucketBytes[memsrc.BucketPrinciple])
+		bucketCount[memsrc.BucketGuardrail], bucketBytes[memsrc.BucketGuardrail],
+		bucketCount[memsrc.BucketProfile], bucketBytes[memsrc.BucketProfile],
+		bucketCount[memsrc.BucketPrinciple], bucketBytes[memsrc.BucketPrinciple],
+		bucketCount[memsrc.BucketContract], bucketBytes[memsrc.BucketContract])
 	fmt.Printf("  contract polarities: %v | principle dimensions: %v\n\npatterns:\n", polCount, dimCount)
 	tpl := entry.TemplateQuotes(st.Entries)
 	sort.Slice(extras, func(i, j int) bool { return extras[i].Score > extras[j].Score })
 	for _, x := range extras {
+		if x.Entry.ID == "" {
+			continue
+		}
 		why := "in"
 		switch {
 		case in[x.Entry.ID]:

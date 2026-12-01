@@ -7,13 +7,18 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
@@ -22,6 +27,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -60,6 +66,58 @@ type Curator struct {
 	who *whoCache
 	// Collect is the sources' ledger (State.Sources, Cursors, ActiveDays); nil: none kept.
 	Collect Collector
+	// PostWeekly supplies S12b (ledger.Map) and S12c (portrait.Refresh) hooks executed inside
+	// RunWeekly's S12_synth_post_weekly stage under weekly-checkpoint.json protection.
+	PostWeekly *PostWeeklyHooks
+	// IsPaused, when set, dynamically reports whether pause_background is active (checked at safe batch/stage
+	// boundaries for graceful checkpointed pause).
+	IsPaused func() bool
+	// WeeklyHook, when set (primarily for tests), is invoked after each stage or batch checkpoint commit;
+	// returning an error aborts RunWeekly cleanly at that boundary without deleting weekly-checkpoint.json.
+	WeeklyHook func(stage string, cp *WeeklyCheckpoint) error
+
+	// runMu strictly serializes background write passes (RunDaily, RunWeekly, RunFast, RunSynth, Forget, Revalidate)
+	// so releasing c.St.Lock() between weekly stages/batches never lets concurrent background writers corrupt state
+	// or race on weekly-checkpoint.json, while foreground reads/UI/tools never contend on runMu.
+	runMu      sync.Mutex
+	pauseBg    atomic.Bool
+	pauseBgSet atomic.Bool
+}
+
+// SetPauseBackground atomically updates the pause_background runtime switch so running background passes
+// notice a hot toggle cleanly at the next safe batch/stage boundary.
+func (c *Curator) SetPauseBackground(paused bool) {
+	if c == nil {
+		return
+	}
+	c.pauseBg.Store(paused)
+	c.pauseBgSet.Store(true)
+}
+
+// BackgroundPaused reports whether pause_background is currently enabled.
+func (c *Curator) BackgroundPaused() bool {
+	if c == nil {
+		return false
+	}
+	if c.IsPaused != nil && c.IsPaused() {
+		return true
+	}
+	if c.pauseBgSet.Load() {
+		return c.pauseBg.Load()
+	}
+	return c.Cfg.PauseBackground
+}
+
+// weeklyWorkers bounds concurrent model calls for weekly parallel stages (mergeClasses, reviewImpact) to [1, 4].
+func (c *Curator) weeklyWorkers() int {
+	w := c.Workers
+	if w < 1 {
+		w = 1
+	}
+	if w > model.LimitConcurrent {
+		w = model.LimitConcurrent
+	}
+	return w
 }
 
 // Kinds of entities the daily pass reads. Every source goes through one pipeline: chats of any source (Lark, mail,
@@ -94,6 +152,84 @@ type Unit struct {
 	// OwnerLast: groups only; how many days before Day the owner last wrote in it, within the lookback (activity_days,
 	// or engaged_days with tiers); 0: not within it.
 	OwnerLast int
+	// v0.5 P0-1 recording revision tracking and speaker epistemic provenance.
+	PrevRev       string                         // previous S11/<id> cursor signature (empty on first read)
+	CurrRev       string                         // current recording version signature (revision|minutes_version|writer_sum|updated)
+	WhoAuthority  map[int]entry.SpeakerAuthority // line number → speaker epistemic authority
+	WhoReportedBy map[int]string                 // line number → attribution source when Authority == AuthReportedByOther
+}
+
+// IsRecordingUpgrade reports whether u is a recording unit whose version signature changed since the last committed
+// cursor (enabling downstream ingest to retire stale claims from the previous revision).
+func (u Unit) IsRecordingUpgrade() bool {
+	return u.Entity == "recordings" && u.PrevRev != "" && u.CurrRev != "" && u.PrevRev != u.CurrRev
+}
+
+const (
+	maxRecordingTextRunes = 16000
+	maxMetaEntityRunes    = 12000
+)
+
+// RecordingCursorKey returns the State.Cursors key for a recording id ("S11/<id>").
+func RecordingCursorKey(id string) string {
+	return entry.SrcRecording + "/" + strings.TrimSpace(id)
+}
+
+// MarkRecordingDirty flags a recording id in st.DirtyRecordings so subsequent daily passes re-read it even when
+// its StartedAt predates the daily window (called on kb.changed events by downstream wiring).
+func MarkRecordingDirty(st *store.State, id, reason string) {
+	if st == nil {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	if st.DirtyRecordings == nil {
+		st.DirtyRecordings = map[string]string{}
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "changed"
+	}
+	st.DirtyRecordings[id] = reason
+}
+
+// CommitRecordingCursor persists the recording's version cursor ("S11/<id>") and clears any DirtyRecordings flag
+// after the recording unit has been successfully digested.
+func CommitRecordingCursor(st *store.State, id, rev string) {
+	if st == nil {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	if rev = strings.TrimSpace(rev); rev != "" {
+		if st.Cursors == nil {
+			st.Cursors = map[string]string{}
+		}
+		st.Cursors[RecordingCursorKey(id)] = rev
+	}
+	if st.DirtyRecordings != nil {
+		delete(st.DirtyRecordings, id)
+	}
+}
+
+// CommitRecordingUnit commits the cursor and clears DirtyRecordings for a digested recording unit.
+func CommitRecordingUnit(st *store.State, u Unit) {
+	if st == nil || u.Entity != "recordings" {
+		return
+	}
+	id := strings.TrimSpace(strings.TrimPrefix(u.Ref, "recordings/"))
+	if id == "" {
+		id = strings.TrimSpace(u.Meta.ID)
+	}
+	rev := strings.TrimSpace(u.CurrRev)
+	if rev == "" {
+		rev = strings.TrimSpace(u.Meta.SourceRev)
+	}
+	CommitRecordingCursor(st, id, rev)
 }
 
 func (c *Curator) logf(format string, args ...any) {
@@ -158,7 +294,7 @@ func (c *Curator) units(ctx context.Context, day string) ([]Unit, error) {
 
 // unitsWhere is units, only those keep (by kind and id) wants read; nil: every one.
 func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id string) bool) ([]Unit, error) {
-	start, err := time.ParseInLocation("2006-01-02", day, c.Loc)
+	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
 	if err != nil {
 		return nil, err
 	}
@@ -169,11 +305,18 @@ func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id
 		return nil, fmt.Errorf("kb.recent: %w", err)
 	}
 	var out []Unit
+	seenRecs := map[string]bool{}
 	for _, e := range entries {
 		kind := e.Kind
 		byDay := kind == "chats" || srcs.DayKind(kind) // read with Day: listed whenever active since the day began
 		if kind == "" || !slices.Contains(unitKinds, kind) || (!byDay && !e.Updated.Before(end)) || (keep != nil && !keep(kind, e.ID)) {
 			continue
+		}
+		if kind == "recordings" {
+			if !c.recordingsEnabled() {
+				continue
+			}
+			seenRecs[e.ID] = true
 		}
 		u, ok, err := c.unit(ctx, kind, e, day)
 		if err != nil {
@@ -183,15 +326,28 @@ func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id
 			out = append(out, u)
 		}
 	}
+	if keep == nil || keep("recordings", "") {
+		extraRecs, err := c.scanRecordingUnits(ctx, day, keep, seenRecs)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extraRecs...)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	c.verifyRelays(ctx, out)
 	return out, nil
 }
 
 func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day string) (u Unit, ok bool, err error) {
+	if kind == "recordings" {
+		return c.recordingUnit(ctx, e, day, true)
+	}
 	defer func() {
 		if ok && err == nil {
 			c.attribute(ctx, &u) // who each line is by (design 3.2)
+			if u.Entity == "meetings" {
+				c.enrichRecordingAttribution(ctx, &u, nil)
+			}
 		}
 	}()
 	d, err := c.Src.Get(ctx, kind, e.ID)
@@ -215,18 +371,21 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 		u.Meta.Source = e.Source
 	}
 	if kind != "chats" && !srcs.DayKind(kind) {
-		// A document, meeting, event or recording: its text, a line at a time, numbered as the knowledge base shows
-		// it (summary first). Anchors are "<kind>/<id>" plus that number.
-		text := strings.TrimSpace(d.Summary)
-		if d.Recent != "" {
-			text += "\n" + d.Recent
-		}
-		for i, l := range strings.Split(text, "\n") {
-			if l = strings.TrimSpace(l); l != "" {
-				u.Lines = append(u.Lines, norm.Line{N: i + 1, Body: l})
-			}
+		// A document, meeting, or event: render its summary/recent plus structured meta.json fields
+		// (title, at, where, url, projects, signals, note, content) so single-file KB items with empty
+		// d.Summary/d.Recent are never silently dropped (v0.5 P0-2).
+		rendered := extractMetaEntityLines(d, c.loc())
+		for i, l := range rendered {
+			u.Lines = append(u.Lines, norm.Line{N: i + 1, Body: l})
 		}
 		return u, len(u.Lines) > 0, nil
+	}
+	if kind == "chats" && strings.HasPrefix(e.ID, convsrc.Prefix) && u.Meta.Space == "" {
+		if sp := conversationSpace(c.Src, e.ID); sp != "" {
+			u.Meta.Space = sp
+		} else if sp := convsrc.InferSpace(e.ID, u.Meta.Name); sp != "" {
+			u.Meta.Space = sp
+		}
 	}
 	chat := e.ID
 	if srcs.DayKind(kind) {
@@ -375,4 +534,781 @@ func (c *Curator) collectEnd(day string, units int) {
 	if c.Collect != nil {
 		c.Collect.End(c.St.S, day, units)
 	}
+}
+
+func (c *Curator) loc() *time.Location {
+	if c.Loc != nil {
+		return c.Loc
+	}
+	return time.UTC
+}
+
+func (c *Curator) recordingsEnabled() bool {
+	return c.St == nil || c.St.S == nil || entry.On(c.St.S.Switches, entry.K11Recordings)
+}
+
+func (c *Curator) recordingCursor(id string) string {
+	if c.St == nil || c.St.S == nil || c.St.S.Cursors == nil {
+		return ""
+	}
+	return c.St.S.Cursors[RecordingCursorKey(id)]
+}
+
+func (c *Curator) isRecordingDirty(id string) bool {
+	if c.St == nil || c.St.S == nil || c.St.S.DirtyRecordings == nil {
+		return false
+	}
+	return strings.TrimSpace(c.St.S.DirtyRecordings[id]) != ""
+}
+
+// scanRecordingUnits scans kb.list("recordings") merged with State.DirtyRecordings and compares each recording's
+// version signature against State.Cursors["S11/<id>"]. Any valid recording with a missing cursor, changed revision
+// signature, or DirtyRecordings flag is admitted under its original StartedAt date (falling back to day), regardless
+// of whether StartedAt falls on day (v0.5 P0-1, covering rewritten historical minutes without waiting for Hub changes).
+func (c *Curator) scanRecordingUnits(ctx context.Context, day string, keep func(kind, id string) bool, seenRecs map[string]bool) ([]Unit, error) {
+	if !c.recordingsEnabled() {
+		return nil, nil
+	}
+	candidates := map[string]wire.KBEntry{}
+	listed, err := c.Src.List(ctx, "recordings")
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.logf("kb.list recordings: %v", err)
+	} else {
+		for _, e := range listed {
+			if e.ID == "" {
+				continue
+			}
+			e.Kind = "recordings"
+			candidates[e.ID] = e
+		}
+	}
+	if c.St != nil && c.St.S != nil {
+		for id := range c.St.S.DirtyRecordings {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, ok := candidates[id]; !ok {
+				candidates[id] = wire.KBEntry{Kind: "recordings", ID: id}
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []Unit
+	for _, id := range ids {
+		if seenRecs[id] {
+			continue
+		}
+		if keep != nil && !keep("recordings", id) {
+			continue
+		}
+		u, ok, err := c.recordingUnit(ctx, candidates[id], day, false)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			c.logf("recording %s: %v", id, err)
+			continue
+		}
+		if ok {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (c *Curator) recordingUnit(ctx context.Context, e wire.KBEntry, fallbackDay string, forceInclude bool) (Unit, bool, error) {
+	if hasPrivateTag(e.Tags) {
+		return Unit{}, false, nil
+	}
+	d, err := c.Src.Get(ctx, "recordings", e.ID)
+	if errors.Is(err, kbsrc.ErrNotFound) {
+		return Unit{}, false, nil
+	}
+	if err != nil {
+		return Unit{}, false, err
+	}
+	if isPrivateMeta(d.Meta) {
+		return Unit{}, false, nil
+	}
+	currRev, minVer := RecordingVersionSig(d)
+	prevRev := c.recordingCursor(e.ID)
+	dirty := c.isRecordingDirty(e.ID)
+	if !forceInclude && !dirty && prevRev != "" && currRev != "" && prevRev == currRev {
+		return Unit{}, false, nil
+	}
+	rendered, attendees, recTitle, minStart := extractRecordingContent(d, c.loc())
+	if len(rendered) == 0 {
+		return Unit{}, false, nil
+	}
+	if currRev == "" {
+		currRev = "content:" + hash(strings.Join(rendered, "\n"))[:12]
+		if !forceInclude && !dirty && prevRev != "" && prevRev == currRev {
+			return Unit{}, false, nil
+		}
+	}
+	meta := kbsrc.DecodeMeta(d)
+	if meta.Name == "" {
+		meta.Name = recTitle
+	}
+	if meta.Name == "" {
+		meta.Name = e.Name
+	}
+	if meta.Relevance == 0 {
+		meta.Relevance = e.Relevance
+	}
+	if meta.Importance == "" {
+		meta.Importance = e.Importance
+	}
+	if meta.Source == "" {
+		meta.Source = e.Source
+	}
+	meta.SourceRev = currRev
+	if minVer > 0 {
+		meta.MinutesVersion = minVer
+	}
+	if len(attendees) > 0 {
+		meta.Attendees = attendees
+		meta.People = c.resolveAttendeePeople(ctx, attendees, meta.People)
+	}
+	recDay := recordingDay(meta, minStart, e, fallbackDay, c.loc())
+	u := Unit{
+		Ref:     "recordings/" + e.ID,
+		Entity:  "recordings",
+		Meta:    meta,
+		Day:     recDay,
+		PrevRev: prevRev,
+		CurrRev: currRev,
+	}
+	for i, l := range rendered {
+		u.Lines = append(u.Lines, norm.Line{N: i + 1, Body: l})
+	}
+	c.attribute(ctx, &u)
+	c.enrichRecordingAttribution(ctx, &u, d.Minutes)
+	return u, true, nil
+}
+
+// RecordingVersionSig parses a recording's meta.json (and minutes.json fallback) into the canonical version
+// signature "revision|minutes_version|writer_sum|updated" plus its integer minutes_version (v0.5 P0-1).
+func RecordingVersionSig(d wire.KBDetail) (sig string, minutesVersion int) {
+	var m struct {
+		Revision       int64           `json:"revision"`
+		MinutesVersion int             `json:"minutes_version"`
+		WriterSum      string          `json:"writer_sum"`
+		Writer         json.RawMessage `json:"writer"`
+		Updated        string          `json:"updated"`
+	}
+	_ = json.Unmarshal(d.Meta, &m)
+
+	rev := m.Revision
+	minutesVersion = m.MinutesVersion
+	writerSum := strings.TrimSpace(m.WriterSum)
+	if writerSum == "" && len(m.Writer) > 0 {
+		var w struct {
+			Sum    string `json:"sum"`
+			Hash   string `json:"hash"`
+			SHA256 string `json:"sha256"`
+		}
+		if json.Unmarshal(m.Writer, &w) == nil {
+			for _, v := range []string{w.Sum, w.Hash, w.SHA256} {
+				if v = strings.TrimSpace(v); v != "" {
+					writerSum = v
+					break
+				}
+			}
+		}
+	}
+	if len(d.Minutes) > 0 {
+		var minMeta struct {
+			Version        int   `json:"version"`
+			MinutesVersion int   `json:"minutes_version"`
+			Revision       int64 `json:"revision"`
+		}
+		if json.Unmarshal(d.Minutes, &minMeta) == nil {
+			if minutesVersion == 0 {
+				if minMeta.MinutesVersion > 0 {
+					minutesVersion = minMeta.MinutesVersion
+				} else if minMeta.Version > 0 {
+					minutesVersion = minMeta.Version
+				}
+			}
+			if rev == 0 && minMeta.Revision > 0 {
+				rev = minMeta.Revision
+			}
+		}
+	}
+	updated := strings.TrimSpace(m.Updated)
+	if updated != "" {
+		if t, err := time.Parse(time.RFC3339Nano, updated); err == nil && !t.IsZero() {
+			updated = t.UTC().Format(time.RFC3339)
+		}
+	}
+	if rev == 0 && minutesVersion == 0 && writerSum == "" && updated == "" {
+		return "", minutesVersion
+	}
+	return fmt.Sprintf("%d|%d|%s|%s", rev, minutesVersion, writerSum, updated), minutesVersion
+}
+
+type recordingMinutesDoc struct {
+	Title     string            `json:"title"`
+	When      string            `json:"when"`
+	Where     string            `json:"where"`
+	Start     string            `json:"start"`
+	End       string            `json:"end"`
+	Summary   string            `json:"summary"`
+	Attendees []json.RawMessage `json:"attendees"`
+	Points    []struct {
+		Text  string `json:"text"`
+		Topic string `json:"topic"`
+		Who   string `json:"who"`
+	} `json:"points"`
+	Decisions []json.RawMessage `json:"decisions"`
+	Actions   []struct {
+		Who     string `json:"who"`
+		Owner   string `json:"owner"`
+		What    string `json:"what"`
+		Text    string `json:"text"`
+		By      string `json:"by"`
+		DueDate string `json:"due_date"`
+		Due     string `json:"due"`
+	} `json:"actions"`
+	Open     []json.RawMessage `json:"open"`
+	Markdown string            `json:"markdown"`
+}
+
+type recordingRecapDoc struct {
+	Day      string            `json:"day"`
+	Title    string            `json:"title"`
+	Summary  string            `json:"summary"`
+	Entries  []json.RawMessage `json:"entries"`
+	Todos    []json.RawMessage `json:"todos"`
+	Markdown string            `json:"markdown"`
+}
+
+// extractRecordingContent extracts recording lines with strict priority:
+//  1. d.Minutes (minutes.json structured fields or markdown)
+//  2. d.Recap (recap.json summary + entries + todos)
+//  3. d.Summary (summary.md)
+//  4. d.Recent (transcript.md, fallback strictly only when 1–3 are all empty)
+func extractRecordingContent(d wire.KBDetail, loc *time.Location) (lines []string, attendees []string, title string, startedAt time.Time) {
+	// 1. Minutes (always parse metadata like attendees/title/start first).
+	if len(d.Minutes) > 0 {
+		var rawStr string
+		if json.Unmarshal(d.Minutes, &rawStr) == nil {
+			if ls := splitNonEmpty(rawStr); len(ls) > 0 {
+				return clipRenderedLines(ls, maxRecordingTextRunes), nil, "", time.Time{}
+			}
+		} else {
+			var doc recordingMinutesDoc
+			if json.Unmarshal(d.Minutes, &doc) == nil {
+				title = strings.TrimSpace(doc.Title)
+				attendees = decodeStringOrNameList(doc.Attendees)
+				startedAt = parseFlexTime(doc.Start, doc.When, loc)
+				if ls := renderMinutesLines(doc, attendees); len(ls) > 0 {
+					return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
+				}
+			}
+		}
+	}
+
+	// 2. Recap (only when Minutes produced no content).
+	if len(d.Recap) > 0 {
+		var rawStr string
+		if json.Unmarshal(d.Recap, &rawStr) == nil {
+			if ls := splitNonEmpty(rawStr); len(ls) > 0 {
+				return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
+			}
+		} else {
+			var rec recordingRecapDoc
+			if json.Unmarshal(d.Recap, &rec) == nil {
+				if title == "" {
+					title = strings.TrimSpace(rec.Title)
+				}
+				if startedAt.IsZero() && strings.TrimSpace(rec.Day) != "" {
+					startedAt = parseFlexTime(rec.Day, "", loc)
+				}
+				if ls := renderRecapLines(rec); len(ls) > 0 {
+					return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
+				}
+			}
+		}
+	}
+
+	// 3. Summary (only when Minutes and Recap are empty).
+	if ls := splitNonEmpty(d.Summary); len(ls) > 0 {
+		return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
+	}
+
+	// 4. Recent transcript.md (strict fallback ONLY when Minutes, Recap, and Summary are all empty).
+	if ls := splitNonEmpty(d.Recent); len(ls) > 0 {
+		return clipRenderedLines(ls, maxRecordingTextRunes), attendees, title, startedAt
+	}
+
+	return nil, attendees, title, startedAt
+}
+
+func renderMinutesLines(doc recordingMinutesDoc, attendees []string) []string {
+	var body []string
+	for _, s := range splitNonEmpty(doc.Summary) {
+		body = append(body, "摘要："+s)
+	}
+	for _, p := range doc.Points {
+		text := strings.TrimSpace(p.Text)
+		if text == "" {
+			text = strings.TrimSpace(p.Topic)
+		} else if topic := strings.TrimSpace(p.Topic); topic != "" && !strings.Contains(text, topic) {
+			text = topic + "：" + text
+		}
+		if text == "" {
+			continue
+		}
+		body = append(body, appendWhoSuffix("要点："+text, p.Who))
+	}
+	for _, raw := range doc.Decisions {
+		if text, who := decodeTextWho(raw); text != "" {
+			body = append(body, appendWhoSuffix("决议："+text, who))
+		}
+	}
+	for _, a := range doc.Actions {
+		what := strings.TrimSpace(a.What)
+		if what == "" {
+			what = strings.TrimSpace(a.Text)
+		}
+		if what == "" {
+			continue
+		}
+		who := strings.TrimSpace(a.Who)
+		if who == "" {
+			who = strings.TrimSpace(a.Owner)
+		}
+		due := firstNonEmptyStr(a.DueDate, a.By, a.Due)
+		line := "行动项：" + what
+		if due != "" {
+			line += " [截止：" + due + "]"
+		}
+		body = append(body, appendWhoSuffix(line, who))
+	}
+	for _, raw := range doc.Open {
+		if text, who := decodeTextWho(raw); text != "" {
+			body = append(body, appendWhoSuffix("待定："+text, who))
+		}
+	}
+
+	var header []string
+	if t := strings.TrimSpace(doc.Title); t != "" {
+		header = append(header, "标题："+t)
+	}
+	if w := firstNonEmptyStr(doc.When, doc.Start); w != "" {
+		header = append(header, "时间："+w)
+	}
+	if w := strings.TrimSpace(doc.Where); w != "" {
+		header = append(header, "地点："+w)
+	}
+	if len(attendees) > 0 {
+		header = append(header, "参会人："+strings.Join(attendees, ", "))
+	}
+
+	if len(body) > 0 {
+		return append(header, body...)
+	}
+	mdLines := splitNonEmpty(doc.Markdown)
+	if len(mdLines) == 0 {
+		return nil
+	}
+	var out []string
+	if len(attendees) > 0 && !containsAttendeeLine(mdLines) {
+		out = append(out, "参会人："+strings.Join(attendees, ", "))
+	}
+	return append(out, mdLines...)
+}
+
+func renderRecapLines(rec recordingRecapDoc) []string {
+	var body []string
+	for _, s := range splitNonEmpty(rec.Summary) {
+		body = append(body, "摘要："+s)
+	}
+	for _, raw := range rec.Entries {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				body = append(body, "记录："+s)
+			}
+			continue
+		}
+		var item struct {
+			Time    string `json:"time"`
+			At      string `json:"at"`
+			Start   string `json:"start"`
+			Title   string `json:"title"`
+			Topic   string `json:"topic"`
+			Text    string `json:"text"`
+			Summary string `json:"summary"`
+			Body    string `json:"body"`
+			Who     string `json:"who"`
+			Speaker string `json:"speaker"`
+		}
+		if json.Unmarshal(raw, &item) == nil {
+			when := firstNonEmptyStr(item.Time, item.At, item.Start)
+			head := firstNonEmptyStr(item.Title, item.Topic)
+			content := firstNonEmptyStr(item.Text, item.Summary, item.Body)
+			if head != "" && content != "" && !strings.Contains(content, head) {
+				content = head + "：" + content
+			} else if content == "" {
+				content = head
+			}
+			if content == "" {
+				continue
+			}
+			prefix := "记录："
+			if when != "" {
+				prefix += "[" + when + "] "
+			}
+			body = append(body, appendWhoSuffix(prefix+content, firstNonEmptyStr(item.Who, item.Speaker)))
+		}
+	}
+	for _, raw := range rec.Todos {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				body = append(body, "待办："+s)
+			}
+			continue
+		}
+		var todo struct {
+			What    string `json:"what"`
+			Text    string `json:"text"`
+			Title   string `json:"title"`
+			Who     string `json:"who"`
+			Owner   string `json:"owner"`
+			DueDate string `json:"due_date"`
+			Due     string `json:"due"`
+			By      string `json:"by"`
+		}
+		if json.Unmarshal(raw, &todo) == nil {
+			what := firstNonEmptyStr(todo.What, todo.Text, todo.Title)
+			if what == "" {
+				continue
+			}
+			line := "待办：" + what
+			if due := firstNonEmptyStr(todo.DueDate, todo.Due, todo.By); due != "" {
+				line += " [截止：" + due + "]"
+			}
+			body = append(body, appendWhoSuffix(line, firstNonEmptyStr(todo.Who, todo.Owner)))
+		}
+	}
+	if len(body) > 0 {
+		var out []string
+		if t := strings.TrimSpace(rec.Title); t != "" {
+			out = append(out, "标题："+t)
+		}
+		return append(out, body...)
+	}
+	return splitNonEmpty(rec.Markdown)
+}
+
+// extractMetaEntityLines renders docs, meetings, and events from d.Summary/d.Recent and/or d.Meta JSON fields
+// (title, at, where, url, projects, signals, note, content) with a 12,000-rune safety cap (v0.5 P0-2).
+func extractMetaEntityLines(d wire.KBDetail, loc *time.Location) []string {
+	var m struct {
+		Title    string   `json:"title"`
+		Name     string   `json:"name"`
+		At       string   `json:"at"`
+		Where    string   `json:"where"`
+		URL      string   `json:"url"`
+		Note     string   `json:"note"`
+		Content  string   `json:"content"`
+		Signals  []string `json:"signals"`
+		Projects []string `json:"projects"`
+	}
+	_ = json.Unmarshal(d.Meta, &m)
+
+	var lines []string
+	hasBase := strings.TrimSpace(d.Summary) != "" || strings.TrimSpace(d.Recent) != ""
+	if hasBase {
+		lines = append(lines, splitNonEmpty(d.Summary)...)
+		lines = append(lines, splitNonEmpty(d.Recent)...)
+		if note := strings.TrimSpace(m.Note); note != "" && !strings.Contains(d.Summary, note) {
+			for _, l := range splitNonEmpty(note) {
+				lines = append(lines, "备注："+l)
+			}
+		}
+		if content := strings.TrimSpace(m.Content); content != "" && !strings.Contains(d.Summary, content) {
+			for _, l := range splitNonEmpty(content) {
+				lines = append(lines, "正文："+l)
+			}
+		}
+		return clipRenderedLines(lines, maxMetaEntityRunes)
+	}
+
+	if title := firstNonEmptyStr(m.Title, m.Name); title != "" {
+		lines = append(lines, "标题："+title)
+	}
+	if at := strings.TrimSpace(m.At); at != "" {
+		if t, err := time.Parse(time.RFC3339Nano, at); err == nil && !t.IsZero() {
+			at = t.In(loc).Format("2006-01-02 15:04")
+		}
+		lines = append(lines, "时间："+at)
+	}
+	if where := strings.TrimSpace(m.Where); where != "" {
+		lines = append(lines, "地点："+where)
+	}
+	if u := strings.TrimSpace(m.URL); u != "" {
+		lines = append(lines, "链接："+u)
+	}
+	if len(m.Projects) > 0 {
+		lines = append(lines, "项目："+strings.Join(m.Projects, ", "))
+	}
+	if len(m.Signals) > 0 {
+		lines = append(lines, "信号："+strings.Join(m.Signals, ", "))
+	}
+	for _, l := range splitNonEmpty(m.Note) {
+		lines = append(lines, "备注："+l)
+	}
+	for _, l := range splitNonEmpty(m.Content) {
+		lines = append(lines, "正文："+l)
+	}
+	return clipRenderedLines(lines, maxMetaEntityRunes)
+}
+
+func (c *Curator) resolveAttendeePeople(ctx context.Context, attendees, existing []string) []string {
+	out := slices.Clone(existing)
+	w := c.whoC()
+	w.mu.Lock()
+	if !w.listed {
+		w.names = map[string]string{}
+		if es, err := c.Src.List(ctx, "people"); err == nil {
+			for _, e := range es {
+				w.names[e.ID] = e.Name
+			}
+		}
+		w.listed = true
+	}
+	byName := map[string][]string{}
+	for id, name := range w.names {
+		if q := norm.Q(name); q != "" {
+			byName[q] = append(byName[q], id)
+		}
+	}
+	w.mu.Unlock()
+
+	for _, raw := range attendees {
+		clean := stripAttendeeTags(raw)
+		if clean == "" {
+			continue
+		}
+		if ids := byName[norm.Q(clean)]; len(ids) == 1 && !slices.Contains(out, ids[0]) {
+			out = append(out, ids[0])
+		}
+	}
+	return out
+}
+
+func (c *Curator) enrichRecordingAttribution(ctx context.Context, u *Unit, minutesRaw json.RawMessage) {
+	o := c.speakerOwner(ctx)
+	su := speakerUnit(u)
+	full := len(u.Meta.People) <= fullMembers
+	su.Members = c.members(ctx, u.Meta.People, full)
+	su.Attendees = u.Meta.Attendees
+	su.Minutes = minutesRaw
+	r := speaker.Resolve(su, o)
+	u.Who, u.WhoWhy = r.Who, r.Why
+	u.WhoAuthority, u.WhoReportedBy = r.Authority, r.ReportedBy
+	u.SelfOff = speaker.SelfOff(su, o)
+}
+
+func conversationSpace(src kbsrc.Source, chatID string) string {
+	cur := src
+	for i := 0; i < 8 && cur != nil; i++ {
+		if sl, ok := cur.(interface{ SpaceOf(string) string }); ok {
+			if sp := strings.TrimSpace(sl.SpaceOf(chatID)); sp != "" {
+				return sp
+			}
+		}
+		switch w := cur.(type) {
+		case *srcs.Source:
+			cur = w.Source
+		case *kbsrc.DryRun:
+			cur = w.Source
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func recordingDay(meta kbsrc.Meta, minutesStarted time.Time, e wire.KBEntry, fallbackDay string, loc *time.Location) string {
+	if !meta.StartedAt.IsZero() {
+		return meta.StartedAt.In(loc).Format("2006-01-02")
+	}
+	if !minutesStarted.IsZero() {
+		return minutesStarted.In(loc).Format("2006-01-02")
+	}
+	if !e.Updated.IsZero() {
+		return e.Updated.In(loc).Format("2006-01-02")
+	}
+	return fallbackDay
+}
+
+func hasPrivateTag(tags []string) bool {
+	return slices.ContainsFunc(tags, func(t string) bool {
+		return strings.EqualFold(strings.TrimSpace(t), "private") || strings.TrimSpace(t) == "私密"
+	})
+}
+
+func isPrivateMeta(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var m struct {
+		Private bool     `json:"private"`
+		Tags    []string `json:"tags"`
+	}
+	_ = json.Unmarshal(raw, &m)
+	return m.Private || hasPrivateTag(m.Tags)
+}
+
+func decodeStringOrNameList(items []json.RawMessage) []string {
+	var out []string
+	for _, raw := range items {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+			continue
+		}
+		var obj struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &obj) == nil {
+			if n := strings.TrimSpace(obj.Name); n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+func decodeTextWho(raw json.RawMessage) (text, who string) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s), ""
+	}
+	var obj struct {
+		Text  string `json:"text"`
+		Who   string `json:"who"`
+		Owner string `json:"owner"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return strings.TrimSpace(obj.Text), firstNonEmptyStr(obj.Who, obj.Owner)
+	}
+	return "", ""
+}
+
+func appendWhoSuffix(line, who string) string {
+	who = strings.TrimSpace(who)
+	if who == "" {
+		return line
+	}
+	return line + " (who: " + who + ")"
+}
+
+func splitNonEmpty(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func clipRenderedLines(lines []string, maxRunes int) []string {
+	if maxRunes <= 0 || len(lines) == 0 {
+		return lines
+	}
+	used := 0
+	var out []string
+	for i, l := range lines {
+		n := utf8.RuneCountInString(l)
+		if i > 0 {
+			n++ // newline separator
+		}
+		if used+n <= maxRunes {
+			out = append(out, l)
+			used += n
+			continue
+		}
+		rem := maxRunes - used
+		if i > 0 {
+			rem--
+		}
+		if rem > 8 {
+			r := []rune(l)
+			if len(r) > rem {
+				out = append(out, string(r[:rem])+"…[已截断]")
+			}
+		}
+		break
+	}
+	return out
+}
+
+func containsAttendeeLine(lines []string) bool {
+	for _, l := range lines {
+		low := strings.ToLower(strings.TrimSpace(l))
+		if strings.HasPrefix(low, "参会人") || strings.HasPrefix(low, "attendees:") || strings.HasPrefix(low, "participants:") {
+			return true
+		}
+	}
+	return false
+}
+
+func stripAttendeeTags(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, tag := range []string{"（本人）", "(本人)", "[本人]", "【本人】", "(self)", "(me)", "（主持人）", "(host)"} {
+		s = strings.ReplaceAll(s, tag, "")
+	}
+	return strings.TrimSpace(s)
+}
+
+func parseFlexTime(primary, secondary string, loc *time.Location) time.Time {
+	for _, s := range []string{primary, secondary} {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil && !t.IsZero() {
+			return t
+		}
+		if len(s) >= 10 {
+			if t, err := time.ParseInLocation("2006-01-02", s[:10], loc); err == nil {
+				return t
+			}
+		}
+	}
+	return time.Time{}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
 }

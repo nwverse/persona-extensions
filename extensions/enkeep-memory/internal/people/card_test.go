@@ -1,6 +1,7 @@
 package people
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,5 +238,195 @@ func TestMergedGroupCard(t *testing.T) {
 	}
 	if l := List(in); len(l) != 1 || l[0].Merge != "M-1" {
 		t.Fatalf("merged group listed once: %+v", l)
+	}
+}
+
+func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
+	in := cardFixture()
+	in.Contacts["person:p1"].Name = "person:陈明"
+	in.Contacts["person:p2"] = &entry.Contact{Person: "person:p2", Name: "明", Ties: map[string]int{TieGroup: 2}, Score: 2}
+	in.Contacts["person:hr"] = &entry.Contact{Person: "person:hr", Name: "HR", Ties: map[string]int{TieDM: 2}, Score: 6}
+	in.GraphMerges = []entry.PersonMerge{{ID: "graph:n-p-1", Persons: []string{"person:p1", "person:p2"}, Name: "陈明"}}
+	in.Entries["ep-call"] = &entry.Entry{
+		ID: "ep-call", Facet: entry.People, Grain: entry.Class, Person: "person:p1", Part: entry.PartFact,
+		Text: "约 11-24 17:30 call 对齐发布", Count: 1, First: "2026-11-24", Last: "2026-11-24",
+	}
+	in.Entries["hr-noise"] = &entry.Entry{
+		ID: "hr-noise", Facet: entry.People, Grain: entry.Class, Person: "person:p1", Part: entry.PartFact,
+		Text: "和 HR 沟通了招聘进度和简历筛选", Count: 1, First: "2026-11-20", Last: "2026-11-20",
+	}
+	in.Entries["p2-fact"] = &entry.Entry{
+		ID: "p2-fact", Facet: entry.People, Grain: entry.Class, Person: "person:p2", Part: entry.PartFact, Type: "role",
+		Text: "负责 Alpha 核心服务架构", Count: 2, First: "2026-11-01", Last: "2026-11-15",
+	}
+
+	c := BuildCard(in, "person:p2")
+	if c.Name != "陈明" {
+		t.Errorf("canonical name = %q, want 陈明", c.Name)
+	}
+	if line(c, "ep-call") != nil {
+		t.Error("ephemeral call schedule should be filtered from durable card")
+	}
+	if line(c, "hr-noise") != nil {
+		t.Error("generic HR chatter should be filtered from durable card")
+	}
+	if line(c, "p2-fact") == nil || line(c, "c1") == nil {
+		t.Errorf("durable facts from merged graph entities should be combined: %+v", c.Parts[SecFacts])
+	}
+	// Generic "HR" contact is filtered from Ranked and List; merged p1+p2 appears once.
+	list := List(in)
+	if len(list) != 1 || list[0].Name != "陈明" {
+		t.Fatalf("List should exclude generic HR and merge p1+p2 once: %+v", list)
+	}
+}
+
+// v0.5 §7.2(2)(3)(4): Alias mentions aggregate onto one primary card, third-party mentions preserve
+// [转述 · 来自 <SpeakerName>] across Card/RenderPage/ExportPersonPortraits, and deep dims + PortraitSummary export cleanly.
+func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
+	contacts := map[string]*entry.Contact{
+		"person:p1": {
+			Person: "person:p1", Name: "person-alpha", Ties: map[string]int{TieDM: 8}, Score: 24,
+			First: "2026-10-01", Last: "2026-11-28", PortraitTier: entry.PortraitTierFocus,
+			Aliases: []string{"AliasAlpha", "甲代号"},
+		},
+		"person:p2": {
+			Person: "person:p2", Name: "person-beta", Ties: map[string]int{TieGroup: 4}, Score: 4,
+			First: "2026-10-10", Last: "2026-11-27",
+		},
+	}
+	entries := map[string]*entry.Entry{
+		// First-hand fact filed under primary ID (spoken by p1 themself, even with AuthReportedByOther from speaker.Resolve).
+		"f-own": {
+			ID: "f-own", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
+			Part: entry.PartFact, Type: "role", Text: "负责 project-x 核心存储链路架构演进", Count: 3,
+			First: "2026-11-01", Last: "2026-11-25",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-25", N: 2,
+				Who: "person:p1", Speaker: "person-alpha", Authority: entry.AuthReportedByOther, ReportedBy: "person-alpha",
+				Quote: "核心存储链路这边我来盯",
+			}},
+		},
+		// Fact filed under bound alias ("甲代号") reported by third party person-beta via AuthReportedByOther + ReportedBy!
+		"f-alias-reported": {
+			ID: "f-alias-reported", Facet: entry.People, Grain: entry.Class, Person: "甲代号",
+			Part: entry.PartFact, Type: "shared_focus", Text: "下季度牵头评测体系升级", Count: 1,
+			First: "2026-11-26", Last: "2026-11-26",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-26", N: 5,
+				Who: "person:p2", Speaker: "person-beta", Authority: entry.AuthReportedByOther, ReportedBy: "person-beta",
+				Quote: "听说甲代号下季度要牵头评测体系升级",
+			}},
+		},
+		// Deep inferred dimension: decision_style (reported by person-beta).
+		"inf-decision": {
+			ID: "inf-decision", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
+			Part: entry.PartInferred, Inferred: true, Type: "decision_style",
+			Text: "审批资源时重点看基线利用率和回滚预案", Count: 2,
+			First: "2026-11-15", Last: "2026-11-27",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcChat, Ref: "chats/g3", Day: "2026-11-27", N: 9,
+				Who: "person:p2", Speaker: "person-beta", Reported: true, ReportedBy: "person-beta",
+				Quote: "person-alpha 拍板前一定会追问利用率和回滚预案",
+			}},
+		},
+		// Deep inferred dimension: how_to_collaborate (first-hand).
+		"inf-collab": {
+			ID: "inf-collab", Facet: entry.People, Grain: entry.Class, Person: "AliasAlpha",
+			Part: entry.PartInferred, Inferred: true, Type: "how_to_collaborate",
+			Text: "提方案时先给问题定义与两套备选方案最容易对齐", Count: 3,
+			First: "2026-11-10", Last: "2026-11-28",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcChat, Ref: "chats/dm1", Day: "2026-11-28", N: 3,
+				Who: "person:p1", Speaker: "person-alpha", Quote: "先说问题定义和两个备选方案吧",
+			}},
+		},
+		// User evaluation.
+		"ue-1": {
+			ID: "ue-1", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
+			Part: entry.PartUserEval, Type: "reliability", Text: "执行稳健可靠", Count: 1,
+			First: "2026-11-20", Last: "2026-11-20",
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-20", N: 4,
+				Who: entry.WhoSelf, Quote: "person-alpha 做事很稳",
+			}},
+		},
+		// Neutral advice.
+		"adv-1": {
+			ID: "adv-1", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
+			Part: PartAdvice, Inferred: true, Text: "对齐评审前先附基线数据与备选方案。",
+		},
+		// Portrait summary.
+		"ps-1": {
+			ID: "ps-1", Facet: entry.People, Grain: entry.Abstract, Person: "person:p1",
+			Part: PartPortraitSummary, Inferred: true, Type: "portrait_summary",
+			Text: "project-x 核心存储链路负责人，与用户在评测体系升级上有共同关注。拍板看重利用率与回滚预案，提方案先给问题定义与备选更容易对齐。",
+		},
+	}
+
+	in := Input{Entries: entries, Contacts: contacts, Today: "2026-11-30"}
+
+	// Looking up by alias "甲代号" resolves to primary card "person:p1" and aggregates all entries.
+	card := BuildCard(in, "甲代号")
+	if card.Person != "person:p1" || card.Name != "person-alpha" {
+		t.Fatalf("alias lookup failed: person=%q name=%q", card.Person, card.Name)
+	}
+	if card.Count(SecFacts) != 2 || card.Count(SecInferred) != 2 {
+		t.Fatalf("expected alias entries aggregated (2 facts, 2 inferred), got facts=%d inferred=%d", card.Count(SecFacts), card.Count(SecInferred))
+	}
+	if !strings.Contains(card.PortraitSummary, "仅供参考") {
+		t.Fatalf("PortraitSummary missing 仅供参考 qualifier: %q", card.PortraitSummary)
+	}
+
+	// Verify first-hand line is NOT flagged reported, while third-party lines carry SpeakerName="person-beta".
+	ownLine := line(card, "f-own")
+	repFact := line(card, "f-alias-reported")
+	repInf := line(card, "inf-decision")
+	if ownLine == nil || ownLine.ReportedOnly || ownLine.Reported != 0 {
+		t.Fatalf("first-hand line falsely marked reported: %+v", ownLine)
+	}
+	if repFact == nil || !repFact.ReportedOnly || len(repFact.ReportedBy) != 1 || repFact.ReportedBy[0] != "person-beta" {
+		t.Fatalf("reported alias fact missing speaker attribution: %+v", repFact)
+	}
+	if len(repFact.Quotes) != 1 || !repFact.Quotes[0].Reported || repFact.Quotes[0].SpeakerName != "person-beta" {
+		t.Fatalf("reported quote missing SpeakerName: %+v", repFact.Quotes)
+	}
+	if repInf == nil || !repInf.ReportedOnly || len(repInf.ReportedBy) != 1 || repInf.ReportedBy[0] != "person-beta" {
+		t.Fatalf("reported inference missing speaker attribution: %+v", repInf)
+	}
+
+	// RenderPage MUST retain [转述 · 来自 person-beta] and PortraitSummary.
+	page := RenderPage(card, Options{Inferred: true, Today: "2026-11-30", Lang: "zh-Hans"})
+	if !strings.Contains(page.Summary, "[转述 · 来自 person-beta]") {
+		t.Fatalf("RenderPage missing [转述 · 来自 person-beta]:\n%s", page.Summary)
+	}
+	if !strings.Contains(page.Summary, "综合画像（仅供参考）") {
+		t.Fatalf("RenderPage missing PortraitSummary section:\n%s", page.Summary)
+	}
+
+	// ExportPersonPortraits dual-channel check.
+	exports := ExportPersonPortraits(in, 1, "zh-Hans")
+	if len(exports) != 1 || exports[0].Person != "person:p1" {
+		t.Fatalf("ExportPersonPortraits = %+v, want 1 Focus export for person:p1", exports)
+	}
+	exp := exports[0]
+	for _, wantSub := range []string{"person-alpha", "AliasAlpha", "甲代号"} {
+		if !slices.Contains(exp.Subjects, wantSub) {
+			t.Errorf("Export.Subjects missing %q: %v", wantSub, exp.Subjects)
+		}
+	}
+	if !strings.Contains(exp.PortraitSummary, "仅供参考") {
+		t.Errorf("Export.PortraitSummary missing 仅供参考: %q", exp.PortraitSummary)
+	}
+	if !strings.Contains(strings.Join(exp.Facts, "\n"), "[转述 · 来自 person-beta]") {
+		t.Errorf("Export.Facts missing [转述 · 来自 person-beta]: %v", exp.Facts)
+	}
+	if !strings.Contains(strings.Join(exp.Inferred, "\n"), "[转述 · 来自 person-beta]") {
+		t.Errorf("Export.Inferred missing [转述 · 来自 person-beta]: %v", exp.Inferred)
+	}
+	if len(exp.ReportedMentions) != 2 || !strings.Contains(exp.ReportedMentions[0], "[转述 · 来自 person-beta]") {
+		t.Errorf("Export.ReportedMentions missing explicit attribution: %v", exp.ReportedMentions)
+	}
+	if len(exp.UserEvals) != 1 || !strings.Contains(exp.UserEvals[0], "person-alpha 做事很稳") {
+		t.Errorf("Export.UserEvals unexpected: %v", exp.UserEvals)
 	}
 }

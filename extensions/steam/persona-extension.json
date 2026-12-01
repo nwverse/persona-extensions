@@ -1,0 +1,217 @@
+{
+  "manifest_version": 1,
+  "id": "steam",
+  "name": "Steam",
+  "version": "0.3.16",
+  "icon": "assets/icon.png",
+  "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/docs/extensions/steam.md",
+  "tags": ["Steam", "游戏", "成就", "愿望单"],
+  "engines": {"persona": ">=202611250000", "plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/steam-linux-amd64",
+      "linux-arm64": "bin/steam-linux-arm64",
+      "darwin-amd64": "bin/steam-darwin-amd64",
+      "darwin-arm64": "bin/steam-darwin-arm64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "off_by_default": ["skills/steam-game-discovery"],
+  "contributes": {
+    "connectors": [{
+      "id": "steam",
+      "name": "Steam",
+      "capabilities": ["status", "tools", "events", "inbox", "fallback"],
+      "hosts": ["store.steampowered.com", "steamcommunity.com"],
+      "agent_tools": ["steam_*"],
+      "kinds": ["wishlist_price", "wishlist_giveaway", "wishlist_release", "wishlist_demo", "wishlist_sale_roundup"]
+    }],
+    "memory_sources": [{
+      "id": "steam-gaming-profile",
+      "name": "Steam 游玩画像"
+    }],
+    "ui": [
+      {
+        "id": "steam",
+        "title": "Steam",
+        "placement": "nav_page",
+        "icon": "play",
+        "group": {"id": "personal", "title": "个人"}
+      },
+      {
+        "id": "steam-summary",
+        "title": "Steam 概况",
+        "placement": "overview_card",
+        "opens": "steam"
+      }
+    ],
+    "skills": [{
+      "id": "steam-game-discovery",
+      "dir": "assistant/steam-discovery-skills",
+      "source": "data"
+    }]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "steam_id": {
+        "type": "string",
+        "title": "Steam profile URL or SteamID64",
+        "section": "connection",
+        "description": "Paste your Steam Community profile URL or 17-digit SteamID64. Custom /id/ URLs and vanity names require a personal Steam Web API key.",
+        "maxLength": 128
+      },
+      "inbox_events_enabled": {
+        "type": "boolean",
+        "title": "Steam 收件箱事件",
+        "section": "inbox",
+        "description": "自动检查愿望单并提醒优惠、发售和试玩。关闭时无需后台检查或额外 AI Token。",
+        "default": false
+      },
+      "sale_roundup_enabled": {
+        "type": "boolean",
+        "title": "愿望单大促汇总",
+        "section": "inbox",
+        "description": "至少 3 款愿望单游戏同时打折时，将单条价格提醒合并为一条精选。需要开启收件箱事件。默认关闭。",
+        "default": false
+      },
+      "wishlist_event_triggers": {
+        "type": "array",
+        "title": "愿望单提醒类型",
+        "section": "inbox",
+        "description": "收件箱开启后，选择要接收的愿望单提醒。同一促销价格或已提醒的发售、试玩版本只提醒一次。",
+        "items": {"type": "string", "enum": ["discount", "local_low", "release", "demo", "giveaway"]},
+        "default": ["discount", "local_low", "release", "demo", "giveaway"],
+        "maxItems": 5,
+        "uniqueItems": true
+      },
+      "wishlist_discount_threshold": {
+        "type": "integer",
+        "title": "愿望单折扣门槛（%）",
+        "section": "inbox",
+        "description": "折扣达到或超过该百分比时提醒。范围 1–100，默认 50。",
+        "default": 50,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "inbox_max_events_per_day": {
+        "type": "integer",
+        "title": "Steam 收件箱每日事件上限",
+        "section": "inbox",
+        "description": "每个 UTC 自然日最多生成的 Steam 收件箱事件数。范围 1–50，默认 5。",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 50
+      },
+      "triage_rules": {
+        "type": "string",
+        "title": "分拣规则",
+        "section": "inbox",
+        "maxLength": 4000,
+        "description": "用你自己的话设置 Steam 愿望单提醒在收件箱中的分拣方式（需要你、知悉即可或噪音）。例如「愿望单降价提醒归为知悉即可」。留空时使用收件箱的全局分拣规则。输入 \\n 可以换行。"
+      },
+      "friends_radar_enabled": {
+        "type": "boolean",
+        "title": "好友开黑雷达",
+        "description": "默认关闭。仅在开启时读取好友在线状态与 Steam 公开分享的游戏库，供 Steam 页面和助手工具使用。",
+        "default": false
+      },
+      "patch_notes_summary_enabled": {
+        "type": "boolean",
+        "title": "重大更新 AI 摘要",
+        "description": "向助手提供简短的更新公告正文片段以生成摘要。默认关闭，此时可查看标题、日期、来源和链接。",
+        "default": false
+      },
+      "memory_export_enabled": {
+        "type": "boolean",
+        "title": "将游玩画像导出到助手记忆",
+        "description": "允许 Persona 使用精简的 Steam 游玩画像。默认关闭，关闭时无导出条目、Steam 请求或额外上下文 Token。",
+        "default": false
+      },
+      "discovery_tools_enabled": {
+        "type": "boolean",
+        "title": "Steam 游戏调研工具和技能",
+        "description": "游戏调研工具默认开启，调研技能可在贡献列表单独开启，投递由 Hub 管理。关闭此设置后同时停用。",
+        "default": true
+      },
+      "country_code": {
+        "type": "string",
+        "title": "Store country or region override",
+        "section": "advanced",
+        "description": "Leave blank to use the public profile country when a Web API key is configured and Steam shares a country. The default is US. Choose a country or region to compare prices or research games there.",
+        "enum": [
+          "", "CN", "HK", "TW", "MO", "JP", "KR", "SG", "US", "CA", "GB", "AU", "NZ", "IN",
+          "ID", "MY", "PH", "TH", "VN", "AT", "BE", "CH", "CZ", "DE", "DK", "ES", "FI", "FR",
+          "GR", "IE", "IT", "NL", "NO", "PL", "PT", "RO", "SE", "AE", "IL", "SA", "TR", "UA",
+          "RU", "KZ", "ZA", "AR", "BR", "CL", "CO", "MX", "PE", "AD", "AF", "AG", "AI", "AL",
+          "AM", "AO", "AQ", "AS", "AW", "AX", "AZ", "BA", "BB", "BD", "BF", "BG", "BH", "BI",
+          "BJ", "BL", "BM", "BN", "BO", "BQ", "BS", "BT", "BV", "BW", "BY", "BZ", "CC", "CD",
+          "CF", "CG", "CI", "CK", "CM", "CR", "CU", "CV", "CW", "CX", "CY", "DJ", "DM", "DO",
+          "DZ", "EC", "EE", "EG", "EH", "ER", "ET", "FJ", "FK", "FM", "FO", "GA", "GD", "GE",
+          "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GS", "GT", "GU", "GW", "GY",
+          "HM", "HN", "HR", "HT", "HU", "IM", "IO", "IQ", "IR", "IS", "JE", "JM", "JO", "KE",
+          "KG", "KH", "KI", "KM", "KN", "KP", "KW", "KY", "LA", "LB", "LC", "LI", "LK", "LR",
+          "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML",
+          "MM", "MN", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MZ", "NA", "NC", "NE",
+          "NF", "NG", "NI", "NP", "NR", "NU", "OM", "PA", "PF", "PG", "PK", "PM", "PN", "PR",
+          "PS", "PW", "PY", "QA", "RE", "RS", "RW", "SB", "SC", "SD", "SH", "SI", "SJ", "SK",
+          "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SY", "SZ", "TC", "TD", "TF",
+          "TG", "TJ", "TK", "TL", "TM", "TN", "TO", "TT", "TV", "TZ", "UG", "UM", "UY", "UZ",
+          "VA", "VC", "VE", "VG", "VI", "VU", "WF", "WS", "YE", "YT", "ZM", "ZW"
+        ]
+      },
+      "memory_export_dimensions": {
+        "type": "array",
+        "title": "导出的游玩画像维度",
+        "section": "advanced",
+        "description": "选择游玩偏好、近期活跃游戏、吃灰进度和里程碑。默认全选，取消全选即停止导出。",
+        "items": {"type": "string", "enum": ["playstyle", "active_games", "backlog_progress", "milestones"]},
+        "default": ["playstyle", "active_games", "backlog_progress", "milestones"],
+        "maxItems": 4,
+        "uniqueItems": true
+      },
+      "memory_max_items": {
+        "type": "integer",
+        "title": "导出的游玩画像条目上限",
+        "section": "advanced",
+        "description": "画像导出的条目上限为 1–100，默认 20。全部条目正文共用 2,048 字节预算。",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "cache_max_mb": {
+        "type": "integer",
+        "title": "Steam disk cache limit (MiB)",
+        "section": "advanced",
+        "description": "Limit disk space for Steam snapshots and images. The oldest cached files are evicted first. Local annotations, price targets and history are kept separately.",
+        "default": 256,
+        "minimum": 32,
+        "maximum": 2048
+      },
+      "discovery_max_results": {
+        "type": "integer",
+        "title": "单次游戏调研候选上限",
+        "section": "advanced",
+        "description": "单次调研工具返回条目数的上限。范围 1–50，默认 15。每批详情还受 10 款上限约束。",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 50
+      }
+    }
+  },
+  "secrets": [{
+    "name": "steam_api_key",
+    "title": "Personal Steam Web API key (optional)",
+    "description": "Get your personal key at steamcommunity.com/dev/apikey. Add it for read-only access to your library, playtime, and achievements. Leave it blank for public wishlist access with a SteamID64 or numeric profile URL."
+  }],
+  "permissions": {
+    "network": [
+      "api.steampowered.com",
+      "store.steampowered.com",
+      "shared.fastly.steamstatic.com",
+      "avatars.steamstatic.com"
+    ]
+  }
+}

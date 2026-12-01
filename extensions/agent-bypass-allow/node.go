@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -43,8 +44,13 @@ type node struct {
 	matcher    string // the Claude entries' matcher (matcherFor)
 	agyMatcher string // the Antigravity entries' matcher (agyMatcherFor)
 
-	mu   sync.Mutex
-	dirs []dirState
+	mu            sync.Mutex
+	dirs          []dirState
+	configured    []string
+	agyConfigured []string
+	profiles      string // Persona's assistant channel profiles, beside node-plugins
+	hookProblem   string
+	probeTimeout  time.Duration
 
 	// beatWG is the heartbeat ticker goroutine. cleanup joins it before it removes the heartbeat, so a beat
 	// already due cannot land during cleanup and recreate the file (a fresh heartbeat with the entry still in
@@ -59,6 +65,7 @@ type dirState struct {
 	Installed    bool   `json:"installed"`
 	Error        string `json:"error,omitempty"`
 	settingsPath string
+	auto         bool // discovered, not an explicit config_dir: revalidate its final component before cleanup
 	agy          bool
 }
 
@@ -69,7 +76,11 @@ type status struct {
 	Recent  []auditEntry `json:"recent"`
 }
 
-const recentShown = 30
+const (
+	recentShown      = 30
+	hookProbeTimeout = 5 * time.Second
+	hookProbeFailed  = "hook executable self-test failed"
+)
 
 var (
 	errHomeUnavailable = errors.New("cannot determine home directory")
@@ -86,6 +97,9 @@ func (n *node) program(id, version string) ext.Program {
 			}
 			n.mu.Lock()
 			defer n.mu.Unlock()
+			if n.checkHookExecutable(ctx) {
+				n.reconcileHooks()
+			}
 			return status{Version: version, Dirs: n.check(), Recent: minimizeAudit(readAudit(n.data, recentShown))}, nil
 		}},
 	}
@@ -102,6 +116,14 @@ func (n *node) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]a
 	}
 	if n.data == "" {
 		return nil, errors.New("no data directory")
+	}
+	n.configured = c.dirs()
+	n.agyConfigured = append([]string(nil), c.AgyDirs...)
+	// <persona home>/node-plugins/<storage>/data identifies the same Persona
+	// home whose profiles/<launcher> directories the assistant selects. Do not
+	// infer it from HOME: PERSONA_HOME may point somewhere else.
+	if plugins := filepath.Dir(filepath.Dir(n.data)); filepath.Base(n.data) == "data" && filepath.Base(plugins) == "node-plugins" {
+		n.profiles = filepath.Join(filepath.Dir(plugins), "profiles")
 	}
 	if err := os.MkdirAll(n.data, 0o700); err != nil {
 		return nil, sanitizeInitError("data directory unavailable", err)
@@ -128,11 +150,10 @@ func (n *node) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]a
 	if err := writeFileAtomic(filepath.Join(n.data, optionsFile), opts); err != nil {
 		return nil, sanitizeInitError("cannot save options", err) // the hook must not read an old setting
 	}
-	n.beat()
-	n.mu.Lock()
-	n.install(c.dirs())
-	n.installAgy(c.AgyDirs)
-	n.mu.Unlock()
+	n.refresh(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	n.beatWG.Add(1)
 	go func() {
 		defer n.beatWG.Done()
@@ -143,7 +164,7 @@ func (n *node) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]a
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				n.beat()
+				n.refresh(ctx)
 			}
 		}
 	}()
@@ -159,31 +180,210 @@ func (n *node) beat() {
 	}
 }
 
-// install puts the entry into each directory that has Claude Code's config.
+// refresh 在续写心跳之前检查可执行文件，并同步新建 profile 中的钩子。
+func (n *node) refresh(ctx context.Context) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.checkHookExecutable(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	n.reconcileHooks()
+}
+
+// 调用方持有 n.mu。
+func (n *node) reconcileHooks() {
+	n.install(nil)
+	n.installAgy(n.agyConfigured)
+	if n.hookProblem == "" {
+		n.beat()
+	}
+}
+
+// checkHookExecutable 返回是否从探测失败中恢复。
+// 调用方持有 n.mu。hook 入口收到空标准输入时会静默退出。
+func (n *node) checkHookExecutable(ctx context.Context) (recovered bool) {
+	if n.bin == "" || ctx.Err() != nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, cmp.Or(n.probeTimeout, hookProbeTimeout))
+	defer cancel()
+	err := exec.CommandContext(probeCtx, n.bin, "hook").Run()
+	if ctx.Err() != nil {
+		return false
+	}
+	if err == nil {
+		if n.hookProblem == "" {
+			return false
+		}
+		n.hookProblem = ""
+		fmt.Fprintf(os.Stderr, "%s: hook executable self-test recovered\n", currentExtensionID)
+		return true
+	}
+	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+		err = errors.New("timed out")
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	if problem := hookProbeFailed + ": " + err.Error(); n.hookProblem != problem {
+		n.hookProblem = problem
+		fmt.Fprintf(os.Stderr, "%s: %s\n", currentExtensionID, problem)
+	}
+	if err := os.Remove(filepath.Join(n.data, heartbeatFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "%s: cannot remove heartbeat\n", currentExtensionID)
+	}
+	for i := range n.dirs {
+		if s := &n.dirs[i]; s.settingsPath != "" {
+			previousError := s.Error
+			n.disableHook(s)
+			if s.Error != previousError {
+				logDirError(s.Dir, s.Error)
+			}
+		}
+	}
+	return false
+}
+
+func (n *node) disableHook(s *dirState) {
+	s.Installed = false
+	s.Error = n.hookProblem
+	if err := n.removeHook(*s); err != nil {
+		s.Error += "; cleanup failed: " + sanitizeDirError(err)
+	}
+}
+
+// install puts the entry into each explicitly configured directory and each
+// existing assistant channel profile. A nil dirs reconciles the initial
+// configuration again. Discovery never creates a profile and does not follow a
+// final-component symlink out of Persona's profiles directory.
 func (n *node) install(dirs []string) {
+	if dirs == nil {
+		dirs = n.configured
+	}
+	configured := append([]string(nil), dirs...)
+	discovered, discoveryErr := n.assistantProfiles()
+	var retained []dirState
+	if discoveryErr != nil {
+		for _, s := range n.dirs {
+			if s.auto {
+				retained = append(retained, s)
+			}
+		}
+	}
+	explicit := map[string]bool{}
+	for _, d := range configured {
+		if abs, err := expand(d); err == nil {
+			explicit[abs] = true
+		}
+	}
+	automatic := map[string]bool{}
+	for _, d := range discovered {
+		if abs, err := expand(d); err == nil {
+			automatic[abs] = true
+		}
+	}
+	dirs = append(configured, discovered...)
 	n.dirs = n.dirs[:0]
+	seen := map[string]bool{}
 	for _, d := range dirs {
 		s := dirState{Dir: d}
 		abs, err := expand(d)
+		if err == nil {
+			if seen[abs] {
+				continue
+			}
+			seen[abs] = true
+			s.auto = automatic[abs] && !explicit[abs]
+		}
 		switch {
 		case err != nil:
 			s.Error = sanitizeDirError(err)
 		case !isDir(abs):
 			s.Error = "no such directory"
 		default:
-			s.settingsPath = settingsPath(abs)
+			if s.auto {
+				s.settingsPath, err = n.automaticSettingsPath(abs)
+				if err != nil {
+					s.Error = sanitizeDirError(err)
+					break
+				}
+			} else {
+				s.settingsPath = settingsPath(abs)
+			}
 			s.Settings = foldDisplayPath(abs, s.settingsPath)
-			if _, err := installHookWith(s.settingsPath, cmp.Or(n.matcher, hookMatcher), hookCommand(n.bin, abs, n.data)); err != nil {
+			if n.hookProblem != "" {
+				n.disableHook(&s)
+			} else if _, err := installHookWith(s.settingsPath, cmp.Or(n.matcher, hookMatcher), hookCommand(n.bin, abs, n.data)); err != nil {
 				s.Error = sanitizeDirError(err)
 			} else {
 				s.Installed = true
 			}
 		}
 		if s.Error != "" {
-			fmt.Fprintf(os.Stderr, "%s: %s: %s\n", currentExtensionID, d, s.Error)
+			logDirError(d, s.Error)
 		}
 		n.dirs = append(n.dirs, s)
 	}
+	// A transient discovery failure must not erase the cleanup paths for
+	// automatic profiles that were already installed.
+	n.dirs = append(n.dirs, retained...)
+}
+
+// assistantProfiles lists the current channel directories. ReadDir sorts them,
+// so status and upgrade order stay stable. A profiles directory that does not
+// exist yet is normal for a node whose assistant has not started.
+func (n *node) assistantProfiles() ([]string, error) {
+	if n.profiles == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(n.profiles)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(n.profiles, entry.Name()))
+		}
+	}
+	return dirs, nil
+}
+
+// realAssistantProfile revalidates an automatically discovered path at cleanup:
+// it is still the same immediate child kind, not a symlink substituted after the
+// last refresh. Lstat never follows that final component.
+func (n *node) realAssistantProfile(dir string) bool {
+	if n.profiles == "" || filepath.Dir(dir) != n.profiles {
+		return false
+	}
+	st, err := os.Lstat(dir)
+	return err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0
+}
+
+// automaticSettingsPath keeps automatically discovered profiles from editing a
+// settings.json symlink outside their real profile directory. Explicit
+// config_dirs retain settingsPath's symlink-following behavior.
+func (n *node) automaticSettingsPath(dir string) (string, error) {
+	if !n.realAssistantProfile(dir) {
+		return "", fmt.Errorf("not a real assistant profile")
+	}
+	path := filepath.Join(dir, "settings.json")
+	st, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("automatic assistant profile settings.json is a symlink")
+	}
+	return path, nil
 }
 
 // installAgy puts the PreToolUse entry into each configured Gemini/Antigravity config directory. When agy_dirs is
@@ -208,14 +408,16 @@ func (n *node) installAgy(agyDirs []string) {
 		default:
 			s.settingsPath = agyHooksPath(abs)
 			s.Settings = foldDisplayPath(abs, s.settingsPath)
-			if _, err := installAgyHookWith(s.settingsPath, cmp.Or(n.agyMatcher, agyHookMatcher), agyHookCommand(n.bin, abs, n.data)); err != nil {
+			if n.hookProblem != "" {
+				n.disableHook(&s)
+			} else if _, err := installAgyHookWith(s.settingsPath, cmp.Or(n.agyMatcher, agyHookMatcher), agyHookCommand(n.bin, abs, n.data)); err != nil {
 				s.Error = sanitizeDirError(err)
 			} else {
 				s.Installed = true
 			}
 		}
 		if s.Error != "" {
-			fmt.Fprintf(os.Stderr, "%s: %s: %s\n", currentExtensionID, d, s.Error)
+			logDirError(d, s.Error)
 		}
 		n.dirs = append(n.dirs, s)
 	}
@@ -237,28 +439,121 @@ func (n *node) check() []dirState {
 	return out
 }
 
+func (n *node) removeHook(s dirState) error {
+	// 自动发现的 profile 可能在注册后被替换，清理前再次验证路径。
+	if s.auto {
+		settings, err := n.automaticSettingsPath(s.Dir)
+		if err != nil {
+			return nil
+		}
+		s.settingsPath = settings
+	}
+	if s.settingsPath == "" {
+		return nil
+	}
+	if s.agy {
+		_, err := uninstallAgyHook(s.settingsPath)
+		return err
+	}
+	_, err := uninstallHook(s.settingsPath)
+	return err
+}
+
 // cleanup takes the entries out and stops the heartbeat; the program is about to exit. ext.Main has returned by
-// then, so the run context is cancelled: join the ticker goroutine (under the node lock, which a beat never
-// takes) before removing the heartbeat, and no beat can afterwards resurrect it.
+// then, so the run context is cancelled: join the ticker goroutine before taking the node lock (a due refresh may be
+// waiting for that lock), then remove the heartbeat and entries. No beat or refresh can afterwards resurrect them.
 func (n *node) cleanup() {
+	n.beatWG.Wait()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.beatWG.Wait()
 	if n.data != "" {
 		_ = os.Remove(filepath.Join(n.data, heartbeatFile))
 	}
-	for _, s := range n.dirs {
-		if s.settingsPath == "" {
+	// A refresh while a configured directory is temporarily absent leaves an
+	// error state without its internal cleanup path (and can drop the default
+	// AGY state entirely). Rebuild only configured paths that are accessible
+	// again; automatic profiles keep their stricter revalidation below.
+	type cleanupKey struct {
+		dir string
+		agy bool
+	}
+	configuredStates := map[cleanupKey]int{}
+	for i, s := range n.dirs {
+		if abs, err := expand(s.Dir); err == nil {
+			configuredStates[cleanupKey{dir: abs, agy: s.agy}] = i
+		}
+	}
+	backfill := func(d string, agy bool) {
+		abs, err := expand(d)
+		if err != nil || !isDir(abs) {
+			return
+		}
+		settings := settingsPath(abs)
+		if agy {
+			settings = agyHooksPath(abs)
+		}
+		key := cleanupKey{dir: abs, agy: agy}
+		if i, ok := configuredStates[key]; ok {
+			if n.dirs[i].settingsPath == "" {
+				n.dirs[i].settingsPath = settings
+				n.dirs[i].Settings = foldDisplayPath(abs, settings)
+			}
+			return
+		}
+		s := dirState{Dir: d, settingsPath: settings, agy: agy}
+		s.Settings = foldDisplayPath(abs, settings)
+		n.dirs = append(n.dirs, s)
+		configuredStates[key] = len(n.dirs) - 1
+	}
+	for _, d := range n.configured {
+		backfill(d, false)
+	}
+	agyDirs := n.agyConfigured
+	if len(agyDirs) == 0 {
+		agyDirs = []string{"~/.gemini"}
+	}
+	for _, d := range agyDirs {
+		backfill(d, true)
+	}
+	// A new profile may have been seeded by Persona after the last heartbeat.
+	// Merge current profiles with old states: a previously missing explicit
+	// directory has no settings path yet and must not suppress the cleanup.
+	seen := map[string]int{}
+	for i, s := range n.dirs {
+		// AGY and Claude can share a directory but have independent hooks.
+		if s.agy {
 			continue
 		}
-		var err error
-		if s.agy {
-			_, err = uninstallAgyHook(s.settingsPath)
-		} else {
-			_, err = uninstallHook(s.settingsPath)
+		if abs, err := expand(s.Dir); err == nil {
+			seen[abs] = i
 		}
+	}
+	// Discovery is best-effort during cleanup; retained automatic states are
+	// revalidated by automaticSettingsPath before anything is uninstalled.
+	discovered, _ := n.assistantProfiles()
+	for _, d := range discovered {
+		abs, err := expand(d)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %s: %s\n", currentExtensionID, s.Dir, sanitizeDirError(err))
+			continue
+		}
+		if i, ok := seen[abs]; ok {
+			if n.dirs[i].settingsPath == "" {
+				if n.dirs[i].auto {
+					n.dirs[i].settingsPath = filepath.Join(abs, "settings.json")
+				} else {
+					n.dirs[i].settingsPath = settingsPath(abs)
+				}
+				n.dirs[i].Settings = foldDisplayPath(abs, n.dirs[i].settingsPath)
+			}
+			continue
+		}
+		s := dirState{Dir: d, settingsPath: filepath.Join(abs, "settings.json"), auto: true}
+		s.Settings = foldDisplayPath(abs, s.settingsPath)
+		n.dirs = append(n.dirs, s)
+	}
+	for _, s := range n.dirs {
+		if err := n.removeHook(s); err != nil {
+			logDirError(s.Dir, sanitizeDirError(err))
 		}
 	}
 }
@@ -294,6 +589,14 @@ func sanitizeInitError(summary string, err error) error {
 		return errors.New(summary + ": permission denied")
 	}
 	return errors.New(summary)
+}
+
+func logDirError(dir, message string) {
+	dir = strings.TrimSpace(dir)
+	if filepath.IsAbs(dir) {
+		dir = foldDisplayPath("", dir)
+	}
+	fmt.Fprintf(os.Stderr, "%s: %s: %s\n", currentExtensionID, dir, message)
 }
 
 func sanitizeDirError(err error) string {

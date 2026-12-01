@@ -49,32 +49,41 @@ const (
 // plugin is the running extension: the sources, the settings, the watchlist and how the last read went.
 type plugin struct {
 	logf func(string, ...any)
-	cfg  Config
-	loc  *time.Location // the configured time zone; nil: the app's
 	srcs sources
+
+	cfgMu sync.RWMutex
+	cfg   Config
+	loc   *time.Location // the configured time zone; nil: the app's
+	rules string         // the user's triage rules for the inbox (triage_rules)
 
 	wmu       sync.Mutex
 	watchPath string // "" before initialize, or when the hub gave no data directory: kept in memory only
 	watch     []Ref
 
 	alerts alerts
-	rules  string // the user's triage rules for the inbox (triage_rules)
 
-	mu        sync.Mutex
-	lastOK    time.Time
-	lastErr   error
-	lastErrAt time.Time
+	mu         sync.Mutex
+	lastOK     time.Time
+	readErrors map[string]error
+	lastOKXLog time.Time
 }
 
 func newPlugin(logf func(string, ...any)) *plugin {
-	return &plugin{logf: logf, srcs: newSources()}
+	return &plugin{logf: logf, srcs: newSources(), readErrors: map[string]error{}}
+}
+
+func (p *plugin) configSnap() (Config, *time.Location, string) {
+	p.cfgMu.RLock()
+	defer p.cfgMu.RUnlock()
+	return p.cfg, p.loc, p.rules
 }
 
 // tone is a change's tone: with 红涨绿跌 (the default) a rise is "danger" (red) and a fall "positive" (green); with
 // green_up the other way round.
 func (p *plugin) tone(c float64) string {
+	cfg, _, _ := p.configSnap()
 	up, down := "danger", "positive"
-	if p.cfg.Colors == "green_up" {
+	if cfg.Colors == "green_up" {
 		up, down = down, up
 	}
 	switch {
@@ -88,8 +97,9 @@ func (p *plugin) tone(c float64) string {
 
 // bar is the configured default bar when src has it, else src's nearest to 1H, else its first.
 func (p *plugin) bar(src Source) string {
+	cfg, _, _ := p.configSnap()
 	bs := src.Bars()
-	for _, b := range []string{p.cfg.Bar, "1H", "1D"} {
+	for _, b := range []string{cfg.Bar, "1H", "1D"} {
 		if slices.Contains(bs, b) {
 			return b
 		}
@@ -108,16 +118,20 @@ func (p *plugin) configure(ip pluginkit.InitParams) error {
 			return fmt.Errorf("config: %w", err)
 		}
 	}
-	p.loc = nil
+	var loc *time.Location
 	if cfg.TZ != "" {
 		l, err := time.LoadLocation(cfg.TZ)
 		if err != nil {
 			return fmt.Errorf("时区 %q 不认识", cfg.TZ)
 		}
-		p.loc = l
+		loc = l
 	}
+	rules := pluginkit.TriageRules(ip.Config)
+	p.cfgMu.Lock()
+	p.loc = loc
 	p.cfg = cfg
-	p.rules = pluginkit.TriageRules(ip.Config)
+	p.rules = rules
+	p.cfgMu.Unlock()
 	p.alerts.load(ip.Plugin.DataDir, p.logf)
 
 	seed := cfg.Watchlist
@@ -170,12 +184,11 @@ func (p *plugin) setWatch(fn func([]Ref) ([]Ref, string, error)) (string, error)
 		for i, r := range next {
 			refs[i] = r.String()
 		}
-		raw, _ := json.Marshal(refs)
-		tmp := p.watchPath + ".tmp"
-		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		raw, err := json.Marshal(refs)
+		if err != nil {
 			return "", fmt.Errorf("自选存不下：%w", err)
 		}
-		if err := os.Rename(tmp, p.watchPath); err != nil {
+		if err := writeAtomic(p.watchPath, raw); err != nil {
 			return "", fmt.Errorf("自选存不下：%w", err)
 		}
 	}
@@ -264,16 +277,30 @@ func group(w []Ref, source string) []Ref {
 }
 
 // note keeps how a read went, for the connector's status.
-func (p *plugin) note(err error) {
+func (p *plugin) note(src Source, err error) {
+	source := src.ID()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
 	case err == nil:
-		p.lastOK, p.lastErr = time.Now().UTC(), nil
-	case errors.Is(err, ErrNotFound), errors.Is(err, context.Canceled):
+		p.lastOK = time.Now().UTC()
+		if o, ok := src.(*okx); ok {
+			if o.hasRetryError() {
+				return
+			}
+			p.lastOKXLog = time.Time{}
+		}
+		delete(p.readErrors, source)
+	case errors.Is(err, ErrNotFound), errors.Is(err, context.Canceled), err == context.DeadlineExceeded:
 		// about one instrument, or the caller gave up: not the connector's state
 	default:
-		p.lastErr, p.lastErrAt = err, time.Now()
+		p.readErrors[source] = err
+		if source == "okx" {
+			if time.Since(p.lastOKXLog) < okxBackoffMax {
+				return
+			}
+			p.lastOKXLog = time.Now()
+		}
 		p.logf("markets: %s", clip(oneLine(err.Error()), 200))
 	}
 }
@@ -299,7 +326,7 @@ func (p *plugin) quotes(ctx context.Context, refs []Ref, refresh bool) (map[Ref]
 			continue
 		}
 		qs, err := src.Quotes(ctx, syms, freshness(quotesFor, refresh))
-		p.note(err)
+		p.note(src, err)
 		if err != nil {
 			return nil, err
 		}
@@ -316,7 +343,7 @@ func (p *plugin) quote(ctx context.Context, r Ref) (Quote, error) {
 		return Quote{}, ErrNotFound
 	}
 	q, err := src.Quote(ctx, r.Symbol, quotesFor)
-	p.note(err)
+	p.note(src, err)
 	return q, err
 }
 
@@ -326,7 +353,7 @@ func (p *plugin) candles(ctx context.Context, r Ref, bar string, n int) ([]Candl
 		return nil, ErrNotFound
 	}
 	c, err := src.Candles(ctx, r.Symbol, bar, n, candlesFor)
-	p.note(err)
+	p.note(src, err)
 	return c, err
 }
 
@@ -344,7 +371,7 @@ func (p *plugin) search(ctx context.Context, q string, n int, refresh bool) ([]h
 	var firstErr error
 	for _, src := range p.srcs {
 		qs, err := src.Search(ctx, q, n, freshness(quotesFor, refresh))
-		p.note(err)
+		p.note(src, err)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -383,7 +410,7 @@ type connectorStatus struct {
 	LastSync *time.Time `json:"last_sync,omitempty"`
 }
 
-// cStatus answers from memory: ok until a read fails; the last failure stands until a read succeeds again.
+// cStatus reports a failing source until a read from that source succeeds again.
 func (p *plugin) cStatus(context.Context, *pluginkit.Hub, json.RawMessage) (any, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -392,11 +419,14 @@ func (p *plugin) cStatus(context.Context, *pluginkit.Hub, json.RawMessage) (any,
 		at := p.lastOK
 		st.LastSync = &at
 	}
-	if p.lastErr != nil && p.lastErrAt.After(p.lastOK) {
-		st.Error = clip(oneLine(p.lastErr.Error()), 200)
-		st.State = "error"
-		if errors.Is(p.lastErr, ErrRateLimited) {
-			st.State = "rate_limited"
+	for _, src := range p.srcs {
+		if err := p.readErrors[src.ID()]; err != nil {
+			st.Error = clip(oneLine(err.Error()), 200)
+			st.State = "error"
+			if errors.Is(err, ErrRateLimited) {
+				st.State = "rate_limited"
+			}
+			break
 		}
 	}
 	return st, nil
@@ -426,6 +456,18 @@ func (p *plugin) handlers() map[string]pluginkit.Handler {
 		}
 	}
 	return h
+}
+
+func writeAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

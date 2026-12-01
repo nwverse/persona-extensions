@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -45,7 +46,10 @@ type skeletonIdx struct {
 	g          *store.Graph
 	nodes      int
 	assertions int
-	// byNorm maps norm.Q(entity name or alias) to its resolved node ids.
+	merges     int
+	undone     int
+	archived   int
+	// byNorm maps graph.NormKey(entity name or alias, including merged-in aliases) to its resolved canonical node ids.
 	byNorm map[string][]string
 	// adj maps resolved node id to its sorted 1-hop skeleton edges (from, predicate, to, validFrom, otherID, otherName).
 	adj map[string][]adjEdge
@@ -62,37 +66,72 @@ var skelCache struct {
 	idx *skeletonIdx
 }
 
+func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, archived int) {
+	nodes = len(g.Nodes)
+	assertions = len(g.Assertions)
+	merges = len(g.Merges)
+	for _, m := range g.Merges {
+		if m != nil && m.Undone != "" {
+			undone++
+		}
+	}
+	for _, n := range g.Nodes {
+		if n != nil && (n.Status == "archived" || n.MergedInto != "") {
+			archived++
+		}
+	}
+	for _, a := range g.Assertions {
+		if a != nil && a.Status == "archived" {
+			archived++
+		}
+	}
+	return
+}
+
 func getSkeletonIdx(st *store.State) *skeletonIdx {
 	if st == nil || st.Graph == nil {
 		return nil
 	}
 	g := st.Graph
-	nNodes, nAsserts := len(g.Nodes), len(g.Assertions)
+	nNodes, nAsserts, nMerges, nUndone, nArch := graphSnapshotCounts(g)
 	skelCache.mu.Lock()
-	if skelCache.idx != nil && skelCache.idx.g == g && skelCache.idx.nodes == nNodes && skelCache.idx.assertions == nAsserts {
+	if skelCache.idx != nil && skelCache.idx.g == g &&
+		skelCache.idx.nodes == nNodes && skelCache.idx.assertions == nAsserts &&
+		skelCache.idx.merges == nMerges && skelCache.idx.undone == nUndone &&
+		skelCache.idx.archived == nArch {
 		idx := skelCache.idx
 		skelCache.mu.Unlock()
 		return idx
 	}
 	skelCache.mu.Unlock()
 
-	idx := buildSkeletonIdx(g)
+	idx := buildSkeletonIdx(g, nNodes, nAsserts, nMerges, nUndone, nArch)
 	skelCache.mu.Lock()
 	skelCache.idx = idx
 	skelCache.mu.Unlock()
 	return idx
 }
 
-func buildSkeletonIdx(g *store.Graph) *skeletonIdx {
+func isActiveGraphNode(n *store.Node) bool {
+	if n == nil || n.MergedInto != "" || n.Status == "not_entity" || n.Status == "archived" {
+		return false
+	}
+	return !graph.IsDisallowedNodeType(n.Type)
+}
+
+func buildSkeletonIdx(g *store.Graph, nNodes, nAsserts, nMerges, nUndone, nArch int) *skeletonIdx {
 	idx := &skeletonIdx{
 		g:          g,
-		nodes:      len(g.Nodes),
-		assertions: len(g.Assertions),
+		nodes:      nNodes,
+		assertions: nAsserts,
+		merges:     nMerges,
+		undone:     nUndone,
+		archived:   nArch,
 		byNorm:     map[string][]string{},
 		adj:        map[string][]adjEdge{},
 	}
-	addName := func(name, id string) {
-		q := norm.Q(name)
+	addName := func(name, typ, id string) {
+		q := graph.NormKey(name, typ)
 		if utf8.RuneCountInString(q) < 2 {
 			return
 		}
@@ -101,30 +140,64 @@ func buildSkeletonIdx(g *store.Graph) *skeletonIdx {
 		}
 	}
 	for id, n := range g.Nodes {
-		if n == nil || n.MergedInto != "" || n.Status == "not_entity" || id == "me" {
+		if n == nil || n.Status == "not_entity" || n.Status == "archived" || id == "me" {
 			continue
 		}
-		addName(n.Name, id)
+		rootID := g.Resolve(id)
+		root := g.Nodes[rootID]
+		if rootID == "me" || !isActiveGraphNode(root) {
+			continue
+		}
+		addName(n.Name, root.Type, rootID)
 		for _, a := range n.Aliases {
-			addName(a.Name, id)
+			addName(a.Name, root.Type, rootID)
 		}
 	}
 	for _, ids := range idx.byNorm {
 		sort.Strings(ids)
 	}
+	seenUndirected := map[string]bool{}
 	for _, a := range g.Assertions {
-		if a == nil || (a.Status != "active" && a.Status != "candidate") || !entry.IsSkeletonPredicate(a.P) {
+		if a == nil || (a.Status != "active" && a.Status != "candidate") {
+			continue
+		}
+		p := strings.ToLower(strings.TrimSpace(a.P))
+		if graph.IsStoppedPredicate(p) || !entry.IsSkeletonPredicate(p) {
 			continue
 		}
 		sid, oid := g.Resolve(a.S), g.Resolve(a.O)
 		if sid == "" || oid == "" || sid == oid {
 			continue
 		}
+		if sid != "me" && !isActiveGraphNode(g.Nodes[sid]) {
+			continue
+		}
+		if oid != "me" && !isActiveGraphNode(g.Nodes[oid]) {
+			continue
+		}
+		if p == "collaborates_with" {
+			if sid == "me" || oid == "me" {
+				continue
+			}
+			u, v := sid, oid
+			if u > v {
+				u, v = v, u
+			}
+			uk := u + "\x00" + v
+			if seenUndirected[uk] {
+				continue
+			}
+			seenUndirected[uk] = true
+			sid, oid = u, v
+		}
 		sn, on := graphNodeName(g, sid), graphNodeName(g, oid)
 		if sn == "" || on == "" {
 			continue
 		}
-		se := SkeletonEdge{From: sn, Predicate: strings.ToLower(strings.TrimSpace(a.P)), To: on, ValidFrom: a.ValidFrom}
+		if p == "collaborates_with" && (isSelfEndpoint(sn) || isSelfEndpoint(on)) {
+			continue
+		}
+		se := SkeletonEdge{From: sn, Predicate: p, To: on, ValidFrom: a.ValidFrom}
 		if sid != "me" {
 			idx.adj[sid] = append(idx.adj[sid], adjEdge{edge: se, otherID: oid, otherName: on})
 		}
@@ -151,8 +224,10 @@ func graphNodeName(g *store.Graph, id string) string {
 	if id == "me" {
 		return "用户"
 	}
-	if n := g.Nodes[id]; n != nil && strings.TrimSpace(n.Name) != "" {
-		return strings.TrimSpace(n.Name)
+	if n := g.Nodes[id]; n != nil {
+		if clean := graph.CanonicalName(n.Name, n.Type); clean != "" {
+			return clean
+		}
 	}
 	return ""
 }
@@ -169,21 +244,24 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 	}
 	selfNorm := map[string]bool{}
 	for _, name := range entityNames {
-		if q := norm.Q(name); q != "" {
+		if q := graph.NormKey(name, ""); q != "" {
 			selfNorm[q] = true
 		}
 	}
 	var out []string
 	seen := map[string]bool{}
 	for _, name := range entityNames {
-		q := norm.Q(name)
+		q := graph.NormKey(name, "")
+		if q == "" || isGenericOrHexEntity(q) {
+			continue
+		}
 		for _, id := range idx.byNorm[q] {
 			for _, ae := range idx.adj[id] {
 				if ae.otherID == "me" || ae.otherName == "" || ae.otherName == "用户" {
 					continue
 				}
-				oq := norm.Q(ae.otherName)
-				if oq == "" || selfNorm[oq] || seen[oq] {
+				oq := graph.NormKey(ae.otherName, "")
+				if oq == "" || isGenericOrHexEntity(oq) || selfNorm[oq] || seen[oq] {
 					continue
 				}
 				seen[oq] = true
@@ -202,19 +280,107 @@ type matchedEntity struct {
 	name   string
 	typ    string
 	nodeID string
-	norms  map[string]bool // norm.Q of canonical name & aliases
+	norms  map[string]bool // graph.NormKey of canonical name & aliases (including merged-in aliases)
 	exact  bool
 }
 
-// genericEntityStop lists generic common nouns and short ASCII tokens that must never trigger 1-hop entity expansion
-// (unified design §2.2: prevents false matches like "ST" inside "astergate", "Launch" inside "launcher", or "文档").
+// genericEntityStop lists generic common nouns, pronouns, broad roles, and short ASCII tokens that must never trigger
+// 1-hop entity expansion (v0.5 §6.4: prevents false fan-out from "记忆插件", "self", "用户", pronouns, or hex IDs).
 var genericEntityStop = map[string]bool{
+	// Generic Chinese nouns, pronouns, and roles.
 	"文档": true, "系统": true, "模型": true, "任务": true, "测试": true, "配置": true, "工具": true,
 	"方案": true, "项目": true, "用户": true, "助手": true, "实验": true, "报告": true, "笔记": true,
 	"推送": true, "代码": true, "文件": true, "目录": true, "接口": true, "服务": true, "机器": true,
+	"自己": true, "本人": true, "我们": true, "你们": true, "他们": true, "她们": true, "它们": true,
+	"大家": true, "别人": true, "他人": true, "对方": true, "某人": true, "有人": true, "同事": true,
+	"同学": true, "朋友": true, "家人": true, "领导": true, "老板": true, "主管": true, "经理": true,
+	"客户": true, "团队": true, "小组": true, "部门": true, "公司": true, "组织": true, "个人": true,
+	"记忆插件": true, "插件": true, "扩展": true, "记忆": true, "知识库": true, "画像": true, "个人画像": true,
+	"人物画像": true, "账本": true, "规则": true, "规矩": true, "原则": true, "契约": true, "护栏": true,
+	"边界": true, "待办": true, "会议": true, "会议纪要": true, "纪要": true, "邮件": true, "消息": true,
+	"群聊": true, "私聊": true, "对话": true, "会话": true, "聊天": true, "记录": true, "日志": true,
+	"录音": true, "摘要": true, "汇总": true, "总览": true, "周报": true, "月报": true, "计划": true,
+	"目标": true, "需求": true, "问题": true, "缺陷": true, "故障": true, "变更": true, "发布": true,
+	"部署": true, "升级": true, "回滚": true, "门禁": true, "脚本": true, "命令": true, "终端": true,
+	"环境": true, "主机": true, "节点": true, "服务器": true, "数据库": true, "仓库": true, "分支": true,
+	"提交": true, "代码库": true, "平台": true, "应用": true, "程序": true, "软件": true, "页面": true,
+	"界面": true, "入口": true, "出口": true, "通道": true, "场景": true, "工作": true, "生活": true,
+	"日常": true, "全部": true, "其他": true, "默认": true, "通用": true, "全局": true, "本地": true,
+	"线上": true, "测试环境": true,
+	// Generic English nouns, pronouns, and roles.
 	"launch": true, "push": true, "status": true, "config": true, "agent": true, "task": true,
 	"test": true, "doc": true, "docs": true, "file": true, "code": true, "repo": true,
 	"prompt": true, "session": true, "review": true, "model": true, "user": true, "system": true,
+	"self": true, "me": true, "myself": true, "owner": true, "assistant": true, "bot": true,
+	"team": true, "group": true, "company": true, "client": true, "customer": true, "manager": true,
+	"lead": true, "boss": true, "colleague": true, "partner": true, "friend": true, "family": true,
+	"person": true, "people": true, "someone": true, "anyone": true, "everyone": true,
+	"they": true, "them": true, "him": true, "her": true, "this": true, "that": true,
+	"none": true, "null": true, "unknown": true, "other": true, "default": true, "general": true,
+	"global": true, "main": true, "root": true, "home": true, "local": true, "prod": true,
+	"staging": true, "dev": true, "work": true, "life": true, "data": true, "info": true,
+	"note": true, "notes": true, "memory": true, "plugin": true, "extension": true, "tool": true,
+	"tools": true, "script": true, "scripts": true, "chat": true, "chats": true, "mail": true,
+	"email": true, "meeting": true, "call": true, "issue": true, "issues": true, "pull": true,
+	"branch": true, "commit": true, "build": true, "deploy": true, "release": true, "update": true,
+	"check": true, "fix": true, "bug": true, "error": true, "log": true, "logs": true,
+	"plan": true, "goal": true, "rule": true, "rules": true, "policy": true, "profile": true,
+	"portrait": true, "summary": true, "overview": true, "context": true, "history": true,
+	"record": true, "entry": true, "entries": true, "item": true, "items": true, "page": true,
+	"view": true, "list": true, "table": true, "field": true, "key": true, "value": true,
+	"name": true, "title": true, "type": true, "kind": true, "level": true, "mode": true,
+	"state": true, "event": true, "time": true, "date": true, "today": true, "week": true,
+	"month": true, "year": true,
+}
+
+// isHexOrIDToken reports whether normalized token nq is a pure numeric string, a pure hexadecimal hash/ID token,
+// or an internal prefixed ID (which must never trigger 1-hop graph expansion, v0.5 §6.4).
+func isHexOrIDToken(nq string) bool {
+	if nq == "" {
+		return false
+	}
+	allDigits := true
+	allHex := true
+	hasDigit := false
+	for i := 0; i < len(nq); i++ {
+		c := nq[i]
+		isDig := c >= '0' && c <= '9'
+		isHexAlpha := c >= 'a' && c <= 'f'
+		if !isDig {
+			allDigits = false
+		}
+		if isDig {
+			hasDigit = true
+		}
+		if !isDig && !isHexAlpha {
+			allHex = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	if allHex && ((len(nq) >= 4 && hasDigit) || len(nq) >= 8) {
+		return true
+	}
+	for _, pref := range []string{"todo", "ses", "msg", "omt", "ovpattern", "ovprofile"} {
+		if rest, ok := strings.CutPrefix(nq, pref); ok && len(rest) >= 6 && isHexOrIDToken(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// isGenericOrHexEntity reports whether nq is a generic noun, pronoun, role, or hex/ID token that must never
+// trigger or bridge 1-hop entity graph expansion.
+func isGenericOrHexEntity(nq string) bool {
+	if nq == "" || utf8.RuneCountInString(nq) < 2 {
+		return true
+	}
+	if genericEntityStop[nq] || isHexOrIDToken(nq) {
+		return true
+	}
+	return entry.IsGenericPersonName(nq)
 }
 
 func isPureASCII(s string) bool {
@@ -230,7 +396,7 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 	var cands []matchedEntity
 	seen := map[string]bool{}
 	matches := func(nq string) (ok, exact bool) {
-		if utf8.RuneCountInString(nq) < 2 || genericEntityStop[nq] {
+		if isGenericOrHexEntity(nq) {
 			return false, false
 		}
 		if isPureASCII(nq) {
@@ -254,20 +420,37 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 	}
 
 	if st.Graph != nil {
+		// Collect all surface names (including names/aliases from nodes merged into each canonical root).
+		allNames := map[string][]string{}
 		var ids []string
 		for id, n := range st.Graph.Nodes {
-			if n == nil || n.MergedInto != "" || n.Status == "not_entity" || id == "me" {
+			if n == nil || n.Status == "not_entity" || n.Status == "archived" || id == "me" {
 				continue
 			}
-			ids = append(ids, id)
+			rootID := st.Graph.Resolve(id)
+			root := st.Graph.Nodes[rootID]
+			if rootID == "me" || !isActiveGraphNode(root) {
+				continue
+			}
+			if id == rootID {
+				ids = append(ids, id)
+			}
+			allNames[rootID] = append(allNames[rootID], n.Name)
+			for _, a := range n.Aliases {
+				allNames[rootID] = append(allNames[rootID], a.Name)
+			}
 		}
 		sort.Strings(ids)
 		for _, id := range ids {
 			n := st.Graph.Nodes[id]
-			ok, exact := matches(norm.Q(n.Name))
+			canon := graph.CanonicalName(n.Name, n.Type)
+			if canon == "" {
+				continue
+			}
+			ok, exact := matches(norm.Q(canon))
 			if !ok {
-				for _, a := range n.Aliases {
-					if aok, aex := matches(norm.Q(a.Name)); aok {
+				for _, raw := range allNames[id] {
+					if aok, aex := matches(graph.NormKey(raw, n.Type)); aok {
 						ok, exact = true, exact || aex
 						break
 					}
@@ -276,18 +459,18 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 			if !ok {
 				continue
 			}
-			key := norm.Q(n.Name)
+			key := norm.Q(canon)
 			if key == "" || seen[key] {
 				continue
 			}
 			seen[key] = true
 			ns := map[string]bool{key: true}
-			for _, a := range n.Aliases {
-				if aq := norm.Q(a.Name); utf8.RuneCountInString(aq) >= 2 {
+			for _, raw := range allNames[id] {
+				if aq := graph.NormKey(raw, n.Type); utf8.RuneCountInString(aq) >= 2 {
 					ns[aq] = true
 				}
 			}
-			cands = append(cands, matchedEntity{name: strings.TrimSpace(n.Name), typ: n.Type, nodeID: id, norms: ns, exact: exact})
+			cands = append(cands, matchedEntity{name: canon, typ: n.Type, nodeID: id, norms: ns, exact: exact})
 		}
 	}
 
@@ -298,16 +481,35 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 	sort.Strings(contactKeys)
 	for _, k := range contactKeys {
 		ct := st.Contacts[k]
-		if ct == nil || ct.Manual == "removed" || strings.TrimSpace(ct.Name) == "" {
+		if ct == nil || ct.Manual == "removed" {
 			continue
 		}
-		nq := norm.Q(ct.Name)
+		cn := graph.CanonicalName(ct.Name, "person")
+		if cn == "" || entry.IsGenericPersonName(cn) {
+			continue
+		}
+		nq := norm.Q(cn)
 		if seen[nq] {
 			continue
 		}
-		if ok, exact := matches(nq); ok {
+		ok, exact := matches(nq)
+		if !ok {
+			for _, alias := range ct.Aliases {
+				if aok, aex := matches(graph.NormKey(alias, "person")); aok {
+					ok, exact = true, exact || aex
+					break
+				}
+			}
+		}
+		if ok {
 			seen[nq] = true
-			cands = append(cands, matchedEntity{name: strings.TrimSpace(ct.Name), typ: "person", norms: map[string]bool{nq: true}, exact: exact})
+			ns := map[string]bool{nq: true}
+			for _, alias := range ct.Aliases {
+				if aq := graph.NormKey(alias, "person"); !isGenericOrHexEntity(aq) {
+					ns[aq] = true
+				}
+			}
+			cands = append(cands, matchedEntity{name: cn, typ: "person", norms: ns, exact: exact})
 		}
 	}
 
@@ -321,13 +523,13 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 		for _, id := range eids {
 			e := st.Entries[id]
 			for _, raw := range names(st, e) {
-				nq := norm.Q(raw)
+				nq := graph.NormKey(raw, "")
 				if seen[nq] {
 					continue
 				}
 				if ok, exact := matches(nq); ok {
 					seen[nq] = true
-					cands = append(cands, matchedEntity{name: strings.TrimSpace(raw), norms: map[string]bool{nq: true}, exact: exact})
+					cands = append(cands, matchedEntity{name: graph.CanonicalName(raw, ""), norms: map[string]bool{nq: true}, exact: exact})
 				}
 			}
 		}
@@ -353,7 +555,7 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 }
 
 // expandEntities builds 1-hop EntityContexts and returns 1-hop neighbor candidate entries for Search.
-func expandEntities(st *store.State, q Query, qq string, words []string) ([]EntityContext, map[string]hopCand) {
+func expandEntities(st *store.State, q Query, qq string, words []string, today string) ([]EntityContext, map[string]hopCand) {
 	matched := matchEntities(st, qq, words)
 	if len(matched) == 0 {
 		return nil, nil
@@ -368,14 +570,18 @@ func expandEntities(st *store.State, q Query, qq string, words []string) ([]Enti
 		neighbors := map[string]string{} // norm.Q(neighbor) -> display name
 
 		addEdge := func(se SkeletonEdge, otherName string) {
-			key := norm.Q(se.From) + "|" + se.Predicate + "|" + norm.Q(se.To)
+			u, v := norm.Q(se.From), norm.Q(se.To)
+			key := u + "|" + se.Predicate + "|" + v
+			if se.Predicate == "collaborates_with" && u > v {
+				key = v + "|" + se.Predicate + "|" + u
+			}
 			if edgeSeen[key] || len(ec.Skeleton) >= maxSkeletonOut {
 				return
 			}
 			edgeSeen[key] = true
 			ec.Skeleton = append(ec.Skeleton, se)
 			if otherName != "" && otherName != "用户" {
-				if oq := norm.Q(otherName); utf8.RuneCountInString(oq) >= 2 && !ent.norms[oq] {
+				if oq := norm.Q(otherName); !isGenericOrHexEntity(oq) && !ent.norms[oq] {
 					neighbors[oq] = otherName
 				}
 			}
@@ -399,29 +605,34 @@ func expandEntities(st *store.State, q Query, qq string, words []string) ([]Enti
 			}
 		}
 
-		// 2. Structural skeleton edges & local rules anchored on ent from st.Entries.
+		// 2. Structural skeleton edges & local rules / ops_runbooks anchored on ent from st.Entries.
 		var ruleEntries []*entry.Entry
 		for _, e := range st.Entries {
-			if !usable(st, e, q.Categories) {
+			if !usable(st, e, q, today) {
 				continue
 			}
-			// World skeleton edges mentioning ent.
-			if e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate) && entryMatchesEntity(st, e, ent.norms) {
+			// World skeleton edges mentioning ent (excluding weak self-collaboration noise).
+			if e.Facet == entry.World && !graph.IsStoppedPredicate(e.Predicate) && entry.IsSkeletonPredicate(e.Predicate) && entryMatchesEntity(st, e, ent.norms) {
 				sn := cleanEntityRef(st, e.Subject)
 				tn := cleanEntityRef(st, e.Target)
 				if sn != "" && tn != "" {
+					pred := strings.ToLower(strings.TrimSpace(e.Predicate))
+					if pred == "collaborates_with" && (isSelfEndpoint(sn) || isSelfEndpoint(tn)) {
+						goto checkAnchoredRule
+					}
 					other := tn
 					if ent.norms[norm.Q(tn)] {
 						other = sn
 					}
 					addEdge(SkeletonEdge{
 						From:      sn,
-						Predicate: strings.ToLower(strings.TrimSpace(e.Predicate)),
+						Predicate: pred,
 						To:        tn,
 						ValidFrom: firstNonEmptyStr(e.ValidFrom, e.Last),
 					}, other)
 				}
 			}
+		checkAnchoredRule:
 			if len(q.Facets) > 0 && !slices.Contains(q.Facets, e.Facet) {
 				continue
 			}
@@ -431,7 +642,7 @@ func expandEntities(st *store.State, q Query, qq string, words []string) ([]Enti
 		}
 
 		sort.SliceStable(ruleEntries, func(i, j int) bool {
-			wi, wj := entryRankWeight(ruleEntries[i]), entryRankWeight(ruleEntries[j])
+			wi, wj := entryRankWeight(ruleEntries[i], today), entryRankWeight(ruleEntries[j], today)
 			if wi != wj {
 				return wi > wj
 			}
@@ -455,13 +666,24 @@ func expandEntities(st *store.State, q Query, qq string, words []string) ([]Enti
 				}
 			}
 			if len(ec.Rules) < maxRulesPerEnt {
+				ruleText := strings.Join(strings.Fields(Line(e)), " ")
+				nearDup := false
+				for _, prev := range ec.Rules {
+					if prev.Text == ruleText || norm.Jaccard(prev.Text, ruleText) >= recallNearDupJaccard {
+						nearDup = true
+						break
+					}
+				}
+				if nearDup {
+					continue
+				}
 				ec.Rules = append(ec.Rules, Hit{
 					ID:     e.ID,
 					Facet:  e.Facet,
 					Status: e.Status,
 					Last:   e.Last,
 					Kinds:  e.Kinds,
-					Text:   strings.Join(strings.Fields(Line(e)), " "),
+					Text:   ruleText,
 					Cats:   e.Cats(),
 					Quotes: qs,
 				})
@@ -471,19 +693,22 @@ func expandEntities(st *store.State, q Query, qq string, words []string) ([]Enti
 		// 3. 1-hop neighbor rules/decisions: entries anchored on a 1-hop structural neighbor of ent.
 		if len(neighbors) > 0 {
 			for _, e := range st.Entries {
-				if !usable(st, e, q.Categories) {
+				if !usable(st, e, q, today) {
 					continue
 				}
 				if len(q.Facets) > 0 && !slices.Contains(q.Facets, e.Facet) {
 					continue
 				}
-				if !isAnchoredRuleOrDecision(e) && !(e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate)) {
+				if !isAnchoredRuleOrDecision(e) && !(e.Facet == entry.World && !graph.IsStoppedPredicate(e.Predicate) && entry.IsSkeletonPredicate(e.Predicate)) {
 					continue
 				}
 				if nbName := entryMatchesNeighbor(st, e, neighbors); nbName != "" {
 					w := statusWeight[e.Status]
 					if e.Pinned {
 						w = 1
+					}
+					if today != "" {
+						w *= entry.OpsRunbookWeight(e, today)
 					}
 					sc := 0.55 * w
 					if old, ok := hopCands[e.ID]; !ok || sc > old.score {
@@ -507,6 +732,9 @@ type hopCand struct {
 }
 
 func isAnchoredRuleOrDecision(e *entry.Entry) bool {
+	if entry.IsOpsRunbookEntry(e) {
+		return true
+	}
 	switch e.Facet {
 	case entry.Interaction, entry.Tools, entry.Judgement, entry.Workflow:
 		return true
@@ -518,7 +746,7 @@ func isAnchoredRuleOrDecision(e *entry.Entry) bool {
 	return false
 }
 
-func entryRankWeight(e *entry.Entry) int {
+func entryRankWeight(e *entry.Entry, today string) int {
 	w := entry.Score(e)
 	if e.Pinned {
 		w += 100
@@ -526,12 +754,22 @@ func entryRankWeight(e *entry.Entry) int {
 	if e.Status == entry.Stable {
 		w += 20
 	}
+	if entry.IsOpsRunbookEntry(e) && today != "" {
+		mult := entry.OpsRunbookWeight(e, today)
+		if mult >= 1.0 {
+			w += 15
+		} else if mult <= 0.25 {
+			w -= 40
+		} else {
+			w -= 20
+		}
+	}
 	return w
 }
 
 func entryMatchesEntity(st *store.State, e *entry.Entry, norms map[string]bool) bool {
 	for _, n := range entryEntityNames(st, e) {
-		if norms[norm.Q(n)] {
+		if norms[graph.NormKey(n, "")] {
 			return true
 		}
 	}
@@ -540,7 +778,7 @@ func entryMatchesEntity(st *store.State, e *entry.Entry, norms map[string]bool) 
 
 func entryMatchesNeighbor(st *store.State, e *entry.Entry, neighbors map[string]string) string {
 	for _, n := range entryEntityNames(st, e) {
-		if nb, ok := neighbors[norm.Q(n)]; ok {
+		if nb, ok := neighbors[graph.NormKey(n, "")]; ok {
 			return nb
 		}
 	}
@@ -549,7 +787,7 @@ func entryMatchesNeighbor(st *store.State, e *entry.Entry, neighbors map[string]
 
 func entryEntityNames(st *store.State, e *entry.Entry) []string {
 	ns := names(st, e)
-	if o := strings.TrimSpace(e.Impact.Object); o != "" {
+	if o := graph.CanonicalName(e.Impact.Object, ""); o != "" {
 		ns = append(ns, o)
 	}
 	return ns
@@ -560,15 +798,20 @@ func cleanEntityRef(st *store.State, raw string) string {
 	if raw == "" {
 		return ""
 	}
-	if strings.HasPrefix(raw, "person:") && st != nil {
+	if strings.HasPrefix(strings.ToLower(raw), "person:") && st != nil {
 		if k := st.Contacts[raw]; k != nil && k.Manual != "removed" && k.Name != "" {
-			return strings.TrimSpace(k.Name)
+			raw = k.Name
 		}
 	}
-	for _, p := range []string{"project:", "person:", "system:", "object:"} {
-		raw = strings.TrimPrefix(raw, p)
+	clean := graph.CanonicalName(raw, "")
+	if idx := getSkeletonIdx(st); idx != nil && clean != "" {
+		if ids := idx.byNorm[norm.Q(clean)]; len(ids) == 1 {
+			if cn := graphNodeName(idx.g, ids[0]); cn != "" {
+				return cn
+			}
+		}
 	}
-	return strings.TrimSpace(raw)
+	return clean
 }
 
 func firstNonEmptyStr(xs ...string) string {

@@ -47,10 +47,13 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -104,8 +107,6 @@ func hardevalCmd(args []string) error {
 		return collabBuild(args[1:])
 	case "collab-run":
 		return collabRun(args[1:])
-	case "merge-rules":
-		return hardevalMergeRules(args[1:])
 	case "collab-why":
 		return collabWhy(args[1:])
 	case "standing":
@@ -412,8 +413,777 @@ func heFit(lines []string, budget int) string {
 	return b.String()
 }
 
-// heMemories are the arms' memories for one filter, in one budget.
+// heV05Options holds optional v0.5 sidecar inputs (ledger-state.json, portrait.json, and Focus people dual-channel
+// exports) for hardeval run, collab-run, and standing. The zero value preserves exact legacy v0.4 behavior.
+type heV05Options struct {
+	Ledger                 *ledger.State
+	Portrait               *portrait.Portrait
+	IncludePeoplePortraits bool
+	Lang                   string
+	FocusLimit             int
+	// SourceState optionally holds the full unsliced state.json when the caller already passed a pre-sliced daySt,
+	// so ledger/portrait EvidenceIDs lookups can still verify original First dates and leak exclusions.
+	SourceState *store.State
+}
+
+func (o heV05Options) enabled() bool {
+	return o.Ledger != nil || o.Portrait != nil || o.IncludePeoplePortraits
+}
+
+func (o heV05Options) lang() string {
+	if strings.TrimSpace(o.Lang) != "" {
+		return strings.TrimSpace(o.Lang)
+	}
+	return "zh-Hans"
+}
+
+func (o heV05Options) focusLimit() int {
+	if o.FocusLimit > 0 {
+		return o.FocusLimit
+	}
+	return people.DefaultFocusLimit
+}
+
+// heV05DayBundle holds the time-clean, leak-filtered v0.5 inputs and assembled memsrc extras for one evaluation day.
+type heV05DayBundle struct {
+	daySt                   *store.State
+	extras                  []memsrc.Extra
+	ledgerItems             []entry.ResidentLedgerItem
+	portrait                *portrait.Portrait
+	personPortraits         []entry.PersonPortraitExport
+	ledgerEffectiveCount    int
+	portraitConfirmedNonSen int
+	peopleExportedCount     int
+}
+
+func heDay(ts string) string {
+	ts = strings.TrimSpace(ts)
+	if len(ts) >= 10 {
+		return ts[:10]
+	}
+	return ""
+}
+
+func prevDay(day string) string {
+	d := heDay(day)
+	if d == "" {
+		return ""
+	}
+	t, err := time.Parse("2006-01-02", d)
+	if err != nil {
+		return d
+	}
+	return t.AddDate(0, 0, -1).Format("2006-01-02")
+}
+
+// loadLedgerFile reads a ledger-state.json file (or ledger-state.json inside a directory). Returns (nil, nil) when empty.
+func loadLedgerFile(path string) (*ledger.State, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, nil
+	}
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		path = filepath.Join(path, ledger.File)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read ledger %s: %w", path, err)
+	}
+	ls := ledger.NewState()
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, ls); err != nil {
+			return nil, fmt.Errorf("parse ledger %s: %w", path, err)
+		}
+	}
+	if ls.Rules == nil {
+		ls.Rules = map[string]*ledger.LedgerRule{}
+	}
+	return ls, nil
+}
+
+// loadPortraitFile reads a portrait.json file (or portrait.json inside a directory). Returns (nil, nil) when empty.
+func loadPortraitFile(path string) (*portrait.Portrait, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, nil
+	}
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		path = filepath.Join(path, portrait.FileName)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read portrait %s: %w", path, err)
+	}
+	pt := portrait.New("")
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, pt); err != nil {
+			return nil, fmt.Errorf("parse portrait %s: %w", path, err)
+		}
+	}
+	pt.Normalize()
+	return pt, nil
+}
+
+// parseIncludePeopleFlag resolves -include-people-portraits: when explicitly passed on the CLI, honors its boolean
+// value; otherwise defaults to true whenever -ledger or -portrait is provided (and false on the legacy path).
+func parseIncludePeopleFlag(fs *flag.FlagSet, flagVal bool, ledgerPath, portraitPath string) bool {
+	explicit := false
+	if fs != nil {
+		fs.Visit(func(fl *flag.Flag) {
+			if fl.Name == "include-people-portraits" {
+				explicit = true
+			}
+		})
+	}
+	if explicit {
+		return flagVal
+	}
+	return strings.TrimSpace(ledgerPath) != "" || strings.TrimSpace(portraitPath) != ""
+}
+
+func sliceContactsBefore(contacts map[string]*entry.Contact, cutoff string) map[string]*entry.Contact {
+	if len(contacts) == 0 || cutoff == "" {
+		return contacts
+	}
+	out := make(map[string]*entry.Contact, len(contacts))
+	prev := prevDay(cutoff)
+	for id, c := range contacts {
+		if c == nil {
+			continue
+		}
+		if first := heDay(c.First); first != "" && first >= cutoff {
+			continue
+		}
+		cp := *c
+		if last := heDay(cp.Last); last != "" && last >= cutoff {
+			if first := heDay(cp.First); first != "" && first < cutoff {
+				cp.Last = first
+			} else {
+				cp.Last = prev
+			}
+		}
+		out[id] = &cp
+	}
+	return out
+}
+
+func hasUserSensitiveCategory(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	for _, c := range e.Categories {
+		if c.By == entry.ByUser {
+			if cn := entry.CategoryOf(c.Name); cn != "" && !slices.Contains(e.CatsRemoved, cn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sliceDayState builds a time-clean, leak-filtered store.State strictly before cutoff (when non-empty).
+// When dropSensitive is true, sensitive and restricted-space entries are excluded while preserving pure
+// anti-misread guardrails (GuardrailExempt && CanExemptGuardrail without ByUser sensitive tags).
+func sliceDayState(st *store.State, f heFilter, cutoff string, dropSensitive bool) *store.State {
+	if st == nil {
+		return &store.State{Entries: map[string]*entry.Entry{}}
+	}
+	base := st
+	if cutoff != "" {
+		base = sliceStateBefore(st, cutoff)
+	}
+	out := &store.State{
+		Version:      base.Version,
+		Onboarding:   base.Onboarding,
+		Contacts:     base.Contacts,
+		PersonMerges: base.PersonMerges,
+		Switches:     base.Switches,
+		Rhythm:       base.Rhythm,
+		Types:        base.Types,
+		ActiveDays:   base.ActiveDays,
+		Graph:        base.Graph,
+		Entries:      make(map[string]*entry.Entry, len(base.Entries)),
+	}
+	for id, e := range base.Entries {
+		if e == nil || f.entryOut(base, e, cutoff) {
+			continue
+		}
+		if orig := st.Entries[id]; orig != nil && f.entryOut(st, orig, cutoff) {
+			continue
+		}
+		if dropSensitive {
+			if entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e) {
+				if hasUserSensitiveCategory(e) {
+					continue
+				}
+			} else if len(e.Cats()) > 0 || e.OriginSpace != "" {
+				continue
+			}
+		}
+		out.Entries[id] = e
+	}
+	return out
+}
+
+// slicePeopleStateBefore builds a time-clean, leak-filtered store.State for Focus people dual-channel exports,
+// keeping pre-cutoff People entries (including relationships-tagged PartUserEval/PartInferred/PartPortraitSummary)
+// while dropping non-relationships sensitive categories (finance/health/emotion/legal_id) and restricted spaces.
+func slicePeopleStateBefore(st *store.State, f heFilter, cutoff string) *store.State {
+	if st == nil {
+		return &store.State{Entries: map[string]*entry.Entry{}}
+	}
+	base := st
+	if cutoff != "" {
+		base = sliceStateBefore(st, cutoff)
+	}
+	out := &store.State{
+		Version:      base.Version,
+		Onboarding:   base.Onboarding,
+		Contacts:     base.Contacts,
+		PersonMerges: base.PersonMerges,
+		Switches:     base.Switches,
+		Rhythm:       base.Rhythm,
+		Types:        base.Types,
+		ActiveDays:   base.ActiveDays,
+		Graph:        base.Graph,
+		Entries:      make(map[string]*entry.Entry, len(base.Entries)),
+	}
+	for id, e := range base.Entries {
+		if e == nil || f.entryOut(base, e, cutoff) || e.OriginSpace != "" {
+			continue
+		}
+		if orig := st.Entries[id]; orig != nil && f.entryOut(st, orig, cutoff) {
+			continue
+		}
+		if e.Facet == entry.People {
+			blocked := false
+			for _, cat := range e.Cats() {
+				if cat != entry.CatRelationships {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				continue
+			}
+			out.Entries[id] = e
+			continue
+		}
+		if e.Commitment != nil && len(e.Cats()) == 0 {
+			out.Entries[id] = e
+		}
+	}
+	return out
+}
+
+func ledgerSightingExcluded(id string, fullSt *store.State, f heFilter, cutoff string) (excluded, known bool, firstDay string) {
+	if f.leak[id] {
+		return true, true, ""
+	}
+	if fullSt != nil {
+		if e := fullSt.Entries[id]; e != nil {
+			if f.entryOut(fullSt, e, cutoff) {
+				return true, true, heDay(e.First)
+			}
+			return false, true, heDay(e.First)
+		}
+	}
+	if parts := strings.Split(id, "@"); len(parts) >= 3 {
+		baseID := parts[0]
+		evDay := heDay(parts[len(parts)-1])
+		unit := strings.Join(parts[1:], "@")
+		if f.leak[baseID] || f.units[unit] || (cutoff != "" && evDay != "" && evDay >= cutoff) {
+			return true, true, evDay
+		}
+		return false, true, evDay
+	}
+	return false, false, ""
+}
+
+// sliceLedgerBefore returns a time-clean, leak-filtered clone of ls strictly before cutoff (YYYY-MM-DD):
+//   - Drops rules first seen or confirmed on/after cutoff;
+//   - Retains undated or pre-cutoff user-confirmed seeds (OriginSeedConfirmed / ConfirmedBy=="seed");
+//   - Strips post-cutoff evidence/violation/counter sightings and recomputes RecentViol14d as of cutoff-1d so
+//     future violations cannot leak into Band 0 Hot Slot or hard promotions.
+func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff string) *ledger.State {
+	if ls == nil || len(ls.Rules) == 0 {
+		return nil
+	}
+	out := ledger.NewState()
+	out.Version = ls.Version
+	asOf := prevDay(cutoff)
+
+	for id, r := range ls.Rules {
+		if r == nil || r.MergedInto != "" || r.Status == ledger.StatusRetired || r.Status == ledger.StatusDemoted {
+			continue
+		}
+		if f.leak[r.ID] || f.leak[id] {
+			continue
+		}
+		if f.project != "" {
+			if strings.Contains(r.Text, f.project) || strings.Contains(r.CompactText, f.project) ||
+				strings.Contains(strings.ToLower(r.Scope), strings.ToLower(f.project)) {
+				continue
+			}
+		}
+
+		isConfirmedSeed := (r.Origin == ledger.OriginSeedConfirmed || r.ConfirmedBy == "seed") && r.Status.StandingEligible()
+
+		var keptEvIDs []string
+		hadKnownEv, keptKnownEv, evStripped := false, false, false
+		earliestEvFirst := ""
+		for _, eid := range r.EvidenceIDs {
+			excl, known, first := ledgerSightingExcluded(eid, fullSt, f, cutoff)
+			if known {
+				hadKnownEv = true
+			}
+			if excl {
+				evStripped = true
+				continue
+			}
+			if known {
+				keptKnownEv = true
+			}
+			if first != "" && (earliestEvFirst == "" || first < earliestEvFirst) {
+				earliestEvFirst = first
+			}
+			keptEvIDs = append(keptEvIDs, eid)
+		}
+
+		if cutoff != "" {
+			if !isConfirmedSeed && hadKnownEv && !keptKnownEv {
+				continue
+			}
+			if !isConfirmedSeed && len(r.EvidenceIDs) > 0 && len(keptEvIDs) == 0 {
+				continue
+			}
+
+			earliest := earliestEvFirst
+			noteDay := func(raw string) {
+				if d := heDay(raw); d != "" && (earliest == "" || d < earliest) {
+					earliest = d
+				}
+			}
+			noteDay(r.FirstSeen)
+			noteDay(r.ConfirmedAt)
+			for _, d := range r.DistinctDays {
+				noteDay(d)
+			}
+			if earliest == "" && !isConfirmedSeed {
+				noteDay(r.LastEvidenceAt)
+				noteDay(r.LastViolationAt)
+			}
+			if earliest != "" && earliest >= cutoff {
+				continue
+			}
+
+			cp := *r
+			cp.EvidenceIDs = keptEvIDs
+			cp.Subjects = slices.Clone(r.Subjects)
+			cp.Categories = slices.Clone(r.Categories)
+			cp.Poles = slices.Clone(r.Poles)
+			cp.DistinctScenes = slices.Clone(r.DistinctScenes)
+
+			var distDays []string
+			for _, d := range r.DistinctDays {
+				if dd := heDay(d); dd != "" && dd < cutoff {
+					distDays = append(distDays, dd)
+				}
+			}
+			daysStripped := len(distDays) < len(r.DistinctDays)
+			cp.DistinctDays = distDays
+
+			var violDays []string
+			for _, d := range r.ViolationDays {
+				if dd := heDay(d); dd != "" && dd < cutoff {
+					violDays = append(violDays, dd)
+				}
+			}
+			var violEvents []ledger.SightingEvent
+			for _, ev := range r.ViolationEvents {
+				if f.leak[ev.ID] {
+					continue
+				}
+				if dd := heDay(ev.Day); dd != "" && dd >= cutoff {
+					continue
+				}
+				violEvents = append(violEvents, ev)
+			}
+			var violIDs []string
+			for _, vid := range r.ViolationIDs {
+				if excl, _, _ := ledgerSightingExcluded(vid, fullSt, f, cutoff); !excl {
+					violIDs = append(violIDs, vid)
+				}
+			}
+			violStripped := len(violDays) < len(r.ViolationDays) || len(violEvents) < len(r.ViolationEvents) || len(violIDs) < len(r.ViolationIDs)
+			cp.ViolationDays = violDays
+			cp.ViolationEvents = violEvents
+			cp.ViolationIDs = violIDs
+
+			var ctrDays []string
+			for _, d := range r.CounterDays {
+				if dd := heDay(d); dd != "" && dd < cutoff {
+					ctrDays = append(ctrDays, dd)
+				}
+			}
+			var ctrEvents []ledger.SightingEvent
+			for _, ev := range r.CounterEvents {
+				if f.leak[ev.ID] {
+					continue
+				}
+				if dd := heDay(ev.Day); dd != "" && dd >= cutoff {
+					continue
+				}
+				ctrEvents = append(ctrEvents, ev)
+			}
+			var ctrIDs []string
+			for _, cid := range r.CounterIDs {
+				if excl, _, _ := ledgerSightingExcluded(cid, fullSt, f, cutoff); !excl {
+					ctrIDs = append(ctrIDs, cid)
+				}
+			}
+			ctrStripped := len(ctrDays) < len(r.CounterDays) || len(ctrEvents) < len(r.CounterEvents) || len(ctrIDs) < len(r.CounterIDs)
+			cp.CounterDays = ctrDays
+			cp.CounterEvents = ctrEvents
+			cp.CounterIDs = ctrIDs
+
+			if earliest != "" && (heDay(cp.FirstSeen) == "" || heDay(cp.FirstSeen) >= cutoff) {
+				cp.FirstSeen = earliest
+			}
+			if heDay(cp.LastEvidenceAt) >= cutoff {
+				best := ""
+				for _, d := range distDays {
+					if d > best {
+						best = d
+					}
+				}
+				if best == "" && earliest != "" && earliest < cutoff {
+					best = earliest
+				}
+				cp.LastEvidenceAt = best
+			}
+			if heDay(cp.LastViolationAt) >= cutoff {
+				best := ""
+				for _, d := range violDays {
+					if d > best {
+						best = d
+					}
+				}
+				for _, ev := range violEvents {
+					if dd := heDay(ev.Day); dd > best {
+						best = dd
+					}
+				}
+				cp.LastViolationAt = best
+			}
+			if evStripped {
+				cp.EvidenceCount = max(1, len(cp.EvidenceIDs))
+			}
+			if violStripped {
+				cp.ViolationCount = max(len(cp.ViolationEvents), max(len(cp.ViolationDays), len(cp.ViolationIDs)))
+			}
+			if ctrStripped {
+				cp.CounterCount = max(len(cp.CounterEvents), max(len(cp.CounterDays), len(cp.CounterIDs)))
+			}
+			cp.RecentViol14d = ledger.CountRecentViolations(&cp, asOf, ledger.RecentViolationDays)
+
+			if cp.Status == ledger.StatusHard && cp.HardReason == ledger.HardViolationPromoted && violStripped &&
+				cp.ViolationCount < ledger.PromoteHardTotalViol && cp.RecentViol14d < ledger.PromoteHardRecentViol {
+				cp.Status = ledger.StatusActive
+				cp.HardReason = ""
+			}
+			if cp.Status == ledger.StatusActive && cp.ConfirmedBy == "evidence_auto" && daysStripped &&
+				len(cp.DistinctDays) < ledger.PromoteActiveMinDays && !keptKnownEv {
+				cp.Status = ledger.StatusProposed
+			}
+			out.Rules[cp.ID] = &cp
+			continue
+		}
+
+		cp := *r
+		cp.EvidenceIDs = keptEvIDs
+		cp.Subjects = slices.Clone(r.Subjects)
+		cp.Categories = slices.Clone(r.Categories)
+		cp.Poles = slices.Clone(r.Poles)
+		out.Rules[cp.ID] = &cp
+	}
+	return out
+}
+
+// slicePortraitBefore returns a time-clean, leak-filtered clone of pt strictly before cutoff (YYYY-MM-DD).
+// When dropSensitive is true, the four private dimensions (emotion_stress, relationships_family,
+// health_lifestyle, finance_legal) are omitted so ordinary non-sensitive collaboration scenes never surface them.
+func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger, slicedLedger *ledger.State, f heFilter, cutoff string, dropSensitive bool) *portrait.Portrait {
+	if pt == nil {
+		return nil
+	}
+	out := portrait.New(pt.Lang)
+	out.Version = pt.Version
+	out.Mode = pt.Mode
+	out.GeneratedAt = pt.GeneratedAt
+	out.Day = pt.Day
+	out.DataThrough = pt.DataThrough
+	out.BasisHash = pt.BasisHash
+	if cutoff != "" && heDay(out.DataThrough) >= cutoff {
+		out.DataThrough = prevDay(cutoff)
+	}
+
+	totalConfirmedGeneral := 0
+	keptConfirmedGeneral := 0
+
+	for _, sec := range pt.Sections {
+		spec, ok := portrait.DimSpecOf(sec.Dimension)
+		if !ok {
+			continue
+		}
+		if dropSensitive && spec.Group == portrait.GroupSensitive {
+			continue
+		}
+		dstSec, _ := out.Section(spec.Key)
+		if dstSec == nil {
+			continue
+		}
+		dstSec.Summary = sec.Summary
+		for _, cl := range sec.Claims {
+			if cl.Status == entry.PortraitStatusRejected {
+				continue
+			}
+			if spec.Group == portrait.GroupGeneral && cl.Status == entry.PortraitStatusConfirmed {
+				totalConfirmedGeneral++
+			}
+			if f.leak[cl.ID] {
+				continue
+			}
+			if f.project != "" && strings.Contains(cl.Shown(), f.project) {
+				continue
+			}
+
+			var validEvIDs []string
+			hadBacking, hasValidBacking := false, false
+			earliestBacking := ""
+			for _, eid := range cl.EvidenceIDs {
+				if f.leak[eid] {
+					hadBacking = true
+					continue
+				}
+				if fullSt != nil {
+					if e := fullSt.Entries[eid]; e != nil {
+						hadBacking = true
+						if f.entryOut(fullSt, e, cutoff) {
+							continue
+						}
+						hasValidBacking = true
+						if d := heDay(e.First); d != "" && (earliestBacking == "" || d < earliestBacking) {
+							earliestBacking = d
+						}
+						validEvIDs = append(validEvIDs, eid)
+						continue
+					}
+				}
+				if fullLedger != nil && fullLedger.Rules[eid] != nil {
+					hadBacking = true
+					if slicedLedger != nil && slicedLedger.Rules[eid] != nil {
+						hasValidBacking = true
+						if d := heDay(slicedLedger.Rules[eid].FirstSeen); d != "" && (earliestBacking == "" || d < earliestBacking) {
+							earliestBacking = d
+						}
+						validEvIDs = append(validEvIDs, eid)
+					}
+					continue
+				}
+				validEvIDs = append(validEvIDs, eid)
+			}
+
+			var validQuotes []portrait.PortraitQuote
+			hadDatedQuotes, hasValidQuote := false, false
+			earliestQuote := ""
+			for _, q := range cl.Quotes {
+				qd := heDay(q.Day)
+				if q.Ref != "" && qd != "" && f.units[q.Ref+"@"+qd] {
+					hadDatedQuotes = true
+					continue
+				}
+				if qd != "" {
+					hadDatedQuotes = true
+					if cutoff != "" && qd >= cutoff {
+						continue
+					}
+					hasValidQuote = true
+					if earliestQuote == "" || qd < earliestQuote {
+						earliestQuote = qd
+					}
+				}
+				validQuotes = append(validQuotes, q)
+			}
+
+			if cutoff != "" {
+				if hadBacking && !hasValidBacking {
+					continue
+				}
+				if len(cl.EvidenceIDs) > 0 && len(validEvIDs) == 0 {
+					continue
+				}
+				if hadDatedQuotes && !hasValidQuote && !hasValidBacking {
+					continue
+				}
+				if !hasValidBacking && !hasValidQuote {
+					if upd := heDay(cl.UpdatedAt); upd != "" && upd >= cutoff {
+						continue
+					}
+				}
+			}
+
+			cp := cl
+			cp.EvidenceIDs = validEvIDs
+			cp.Quotes = validQuotes
+			cp.Categories = slices.Clone(cl.Categories)
+			cp.Subjects = slices.Clone(cl.Subjects)
+			if cutoff != "" && heDay(cp.UpdatedAt) >= cutoff {
+				switch {
+				case earliestQuote != "":
+					cp.UpdatedAt = earliestQuote
+				case earliestBacking != "":
+					cp.UpdatedAt = earliestBacking
+				default:
+					cp.UpdatedAt = prevDay(cutoff)
+				}
+			}
+			dstSec.Claims = append(dstSec.Claims, cp)
+			if spec.Group == portrait.GroupGeneral && cp.Status == entry.PortraitStatusConfirmed {
+				keptConfirmedGeneral++
+			}
+		}
+	}
+
+	if bio := strings.TrimSpace(pt.BioOverview); bio != "" {
+		if f.project == "" || !strings.Contains(bio, f.project) {
+			if cutoff == "" || totalConfirmedGeneral == 0 || keptConfirmedGeneral > 0 || (heDay(pt.DataThrough) != "" && heDay(pt.DataThrough) < cutoff) {
+				out.BioOverview = bio
+			}
+		}
+	}
+	out.Normalize()
+	return out
+}
+
+func focusTodayFor(st *store.State, cutoff string) string {
+	if cutoff != "" {
+		return prevDay(cutoff)
+	}
+	return latestActiveDay(st)
+}
+
+// buildHeV05DayBundle assembles the exact 0.5.1 time-clean state and memsrc.Extra slice (overview.Exits + carrier
+// carrying LedgerItems, Portrait, and Focus PersonPortraits), matching online memory_source.go.
+func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day string, v05 heV05Options, dropSensitive bool) heV05DayBundle {
+	fullSt := v05.SourceState
+	if fullSt == nil {
+		fullSt = st
+	}
+	daySt := sliceDayState(fullSt, f, day, true)
+
+	var extras []memsrc.Extra
+	if ov != nil {
+		cleanOv := &overview.State{Patterns: map[string]*overview.Pattern{}}
+		for id, p := range ov.Patterns {
+			if p != nil && p.Used() && len(p.Categories) == 0 && p.OriginSpace == "" && !f.patternOut(fullSt, p, day) {
+				cleanOv.Patterns[id] = p
+			}
+		}
+		extras = overview.Exits(cleanOv)
+	}
+
+	var bundle heV05DayBundle
+	bundle.daySt = daySt
+
+	var carrier memsrc.Extra
+	var slicedLedger *ledger.State
+	if v05.Ledger != nil {
+		slicedLedger = sliceLedgerBefore(v05.Ledger, fullSt, f, day)
+		if slicedLedger != nil {
+			items := slicedLedger.ExportResidentAsOf(prevDay(day))
+			if dropSensitive {
+				filtered := make([]entry.ResidentLedgerItem, 0, len(items))
+				for _, it := range items {
+					if !it.GuardrailExempt && (len(it.Categories) > 0 || strings.TrimSpace(it.OriginSpace) != "") {
+						continue
+					}
+					filtered = append(filtered, it)
+				}
+				items = filtered
+			}
+			carrier.LedgerItems = items
+			bundle.ledgerItems = items
+			bundle.ledgerEffectiveCount = len(items)
+		}
+	}
+
+	if v05.Portrait != nil {
+		slicedPt := slicePortraitBefore(v05.Portrait, fullSt, v05.Ledger, slicedLedger, f, day, dropSensitive)
+		bundle.portrait = slicedPt
+		if slicedPt != nil {
+			pv := slicedPt.ExportView()
+			for _, cl := range pv.Claims {
+				if cl.Status == entry.PortraitStatusConfirmed && !entry.IsSensitivePortraitDim(cl.Dimension) {
+					bundle.portraitConfirmedNonSen++
+				}
+			}
+			if pv.BioOverview != "" || len(pv.Claims) > 0 {
+				carrier.Portrait = &pv
+			}
+		}
+	}
+
+	if v05.IncludePeoplePortraits {
+		peopleSt := slicePeopleStateBefore(fullSt, f, day)
+		pp := exportPersonPortraitsFromState(peopleSt, focusTodayFor(peopleSt, day), v05.focusLimit(), v05.lang(), true)
+		if len(pp) > 0 {
+			carrier.PersonPortraits = pp
+			bundle.personPortraits = pp
+			bundle.peopleExportedCount = len(pp)
+		}
+	}
+
+	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		extras = append(extras, carrier)
+	}
+	bundle.extras = extras
+	return bundle
+}
+
+// compileV05ResidentLines compiles the real 0.5.1 four-section standing set via memsrc.HubPageWith (identical to
+// online memory_source.go), returning "- <text>" lines in exact Band 0 -> [界] -> [画] -> [硬]/[契] -> [原] order.
+func compileV05ResidentLines(daySt *store.State, extras []memsrc.Extra, budget int) []string {
+	res, _, err := memsrc.HubPageWith(daySt, nil, extras, memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         memsrc.MaxLimit,
+		ResidentBytes: budget,
+	})
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, e := range res.Entries {
+		if !e.Standing {
+			break
+		}
+		if len(e.Categories) > 0 || e.OriginSpace != "" || strings.HasPrefix(e.ID, "person:") || strings.HasPrefix(e.ID, "portrait:cat:") {
+			continue
+		}
+		lines = append(lines, "- "+e.Text)
+	}
+	return lines
+}
+
+// heMemories are the arms' memories for one filter, in one budget (legacy v0.4 path).
 func heMemories(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int) map[string]string {
+	return heMemoriesWithV05(st, ov, cog, f, cutoff, budget, heV05Options{})
+}
+
+// heMemoriesWithV05 builds the arms' memories for one filter and budget. When v05 is enabled (-ledger, -portrait, or
+// -include-people-portraits), mem["resident"] delegates to the real 0.5.1 four-section standing compiler
+// (memsrc.HubPageWith / CompileResident) with ResidentBytes=budget; otherwise it preserves legacy v0.4 behavior.
+func heMemoriesWithV05(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options) map[string]string {
 	mem := map[string]string{"none": ""}
 	tpl := entry.TemplateQuotes(st.Entries)
 	// scatter: memory.entries' order up to beta.49.
@@ -469,21 +1239,13 @@ func heMemories(st *store.State, ov *overview.State, cog []string, f heFilter, c
 					bucket = memsrc.BucketContract
 					maxBytes = memsrc.ContractTextMost
 				}
-				suffix := ""
-				if len(p.Poles) >= 2 {
-					w0 := strings.TrimSuffix(strings.TrimSpace(p.Poles[0].When), "时")
-					w1 := strings.TrimSuffix(strings.TrimSpace(p.Poles[1].When), "时")
-					suffix = "（两端：" + w0 + "时，" + strings.TrimSpace(p.Poles[0].Choice) + "；" +
-						w1 + "时，" + strings.TrimSpace(p.Poles[1].Choice) + "）"
-				} else if x := strings.TrimSpace(p.Exception); x != "" && !strings.Contains(p.Text, x) {
-					suffix = "（例外：" + x + "）"
-				}
+				body, suffix := overview.StandingParts(p)
 				quotes := p.UniqueQuotes
 				if quotes <= 0 {
 					quotes = p.SourcesCount
 				}
 				prefix := memsrc.StandingPrefix(bucket, p.Hard, p.Polarity)
-				txt := memsrc.FormatResidentLine(prefix+strings.TrimSpace(p.Text), suffix, maxBytes)
+				txt := memsrc.FormatResidentLine(prefix+body, suffix, maxBytes)
 				ovCands = append(ovCands, memsrc.Candidate{
 					ID:        p.ID,
 					Text:      txt,
@@ -523,22 +1285,18 @@ func heMemories(st *store.State, ov *overview.State, cog []string, f heFilter, c
 		lines = append(lines, l)
 	}
 	mem["cogpipe"] = heFit(lines, budget)
-	// l0 and resident: the new outlet's choice (mirroring memsrc.workStandingSet, including Bucket 0 hot-slot,
-	// verbatim UserOwned pass-through per unified design §2.1, and post-L1 unabsorbed non-owned rules strictly before cutoff).
-	var l0Cands, hotCands, uoCands []memsrc.Candidate
+	// l0 and resident: the new outlet's choice (mirroring memsrc.workStandingSet, v0.4.0 three-section + hot-slot).
+	var l0Cands, hotCands []memsrc.Candidate
 	cutoffTime, _ := time.Parse("2006-01-02", cutoff)
 	for _, e := range pool {
 		if !cutoffTime.IsZero() {
 			hc, ok := memsrc.HotSlotCandidate(st, e, tpl, cutoffTime)
-			if !ok && !memsrc.IsUserOwned(e) && l1LatestDay != "" {
+			if !ok && l1LatestDay != "" {
 				hc, ok = memsrc.UnabsorbedRuleHotCandidate(st, e, tpl, l1LatestDay, cutoffTime)
 			}
 			if ok && (hc.Pinned || (!absorbed[e.ID] && !slices.ContainsFunc(contractTexts, func(t string) bool { return norm.Jaccard(t, hc.Text) >= 0.45 }))) {
 				hotCands = append(hotCands, hc)
 			}
-		}
-		if uc, ok := memsrc.UserOwnedStandingCandidate(st, e, tpl); ok {
-			uoCands = append(uoCands, uc)
 		}
 		if c, ok := memsrc.CuratedCandidate(st, e, tpl); ok {
 			l0Cands = append(l0Cands, c)
@@ -553,8 +1311,14 @@ func heMemories(st *store.State, ov *overview.State, cog []string, f heFilter, c
 		return heFit(ls, budget)
 	}
 	mem["l0"] = join(memsrc.ResidentWithin(l0Cands, budget, most))
-	resCands := append(slices.Clone(l0Cands), memsrc.ApplyUserOwnedPassThrough(ovCands, uoCands, coveredByPat)...)
+	if v05.enabled() {
+		bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
+		mem["resident"] = heFit(compileV05ResidentLines(bundle.daySt, bundle.extras, budget), memsrc.ClampResidentBytes(budget))
+		return mem
+	}
+	resCands := append(slices.Clone(l0Cands), ovCands...)
 	resCands = append(resCands, hotCands...)
+	_ = coveredByPat
 	mem["resident"] = join(memsrc.ResidentWithin(resCands, budget, most))
 	return mem
 }
@@ -575,6 +1339,9 @@ func hardevalRun(args []string) error {
 	fs := flag.NewFlagSet("hardeval run", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
 	ovPath := fs.String("overview", "", "patterns built before the cutoff (overview-backtest.json)")
+	ledgerPath := fs.String("ledger", "", "optional v0.5 ledger-state.json (read only)")
+	portraitPath := fs.String("portrait", "", "optional v0.5 portrait.json (read only)")
+	includePeopleFlag := fs.Bool("include-people-portraits", false, "expose Focus people dual-channel exports (defaults to true when -ledger or -portrait is set)")
 	cogPath := fs.String("cogpipe", "", "the old pipeline's injected text built before the cutoff (optional)")
 	out := fs.String("out", "", "the directory hardeval build wrote")
 	cmd := fs.String("model-cmd", "claude", "the model command line")
@@ -587,6 +1354,20 @@ func hardevalRun(args []string) error {
 	st, err := readState(*statePath)
 	if err != nil {
 		return err
+	}
+	ls, err := loadLedgerFile(*ledgerPath)
+	if err != nil {
+		return err
+	}
+	pt, err := loadPortraitFile(*portraitPath)
+	if err != nil {
+		return err
+	}
+	v05 := heV05Options{
+		Ledger:                 ls,
+		Portrait:               pt,
+		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
+		SourceState:            st,
 	}
 	raw, err := os.ReadFile(filepath.Join(*out, "questions.json"))
 	if err != nil {
@@ -650,7 +1431,7 @@ func hardevalRun(args []string) error {
 			if project != "" {
 				f = heFilter{leak: all.leak, units: all.units, project: project}
 			}
-			mems := heMemories(st, ov, cog, f, qs.Cutoff, budget)
+			mems := heMemoriesWithV05(st, ov, cog, f, qs.Cutoff, budget, v05)
 			for _, arm := range want {
 				if project == "" {
 					res.Chars[bk][arm] = len(mems[arm])

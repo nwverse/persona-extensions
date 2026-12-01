@@ -80,32 +80,33 @@ type draw struct {
 }
 
 func (p *plugin) drawFor(r pluginkit.UIRequest) draw {
-	d := draw{loc: p.loc, v2: r.Draws(2), v3: r.Draws(3)}
+	_, loc, _ := p.configSnap()
+	d := draw{loc: loc, v2: r.Draws(2), v3: r.Draws(3)}
 	if d.loc == nil { // the extension's own setting wins; else the user's, as the hub says it
 		d.loc = r.Location()
 	}
 	return d
 }
 
-func (p *plugin) uiRender(ctx context.Context, _ *pluginkit.Hub, raw json.RawMessage) (any, error) {
+func (p *plugin) uiRender(ctx context.Context, hub *pluginkit.Hub, raw json.RawMessage) (any, error) {
 	var r pluginkit.UIRequest
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}
 	if r.Contribution == "card" {
-		return p.card(ctx)
+		return p.card(ctx, hub)
 	}
 	st, open := p.readState(r.State)
-	return p.page(ctx, p.drawFor(r), st, open, false), nil
+	return p.page(ctx, hub, p.drawFor(r), st, open, false), nil
 }
 
-func (p *plugin) uiAction(ctx context.Context, _ *pluginkit.Hub, raw json.RawMessage) (any, error) {
+func (p *plugin) uiAction(ctx context.Context, hub *pluginkit.Hub, raw json.RawMessage) (any, error) {
 	var r pluginkit.UIRequest
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}
 	if r.Contribution == "card" { // it has no buttons: drawn again
-		v, err := p.card(ctx)
+		v, err := p.card(ctx, hub)
 		if err != nil {
 			return nil, err
 		}
@@ -231,19 +232,19 @@ func (p *plugin) uiAction(ctx context.Context, _ *pluginkit.Hub, raw json.RawMes
 	if open != nil {
 		st.Inst = open.String()
 	}
-	v := p.page(ctx, p.drawFor(r), st, open, refresh)
+	v := p.page(ctx, hub, p.drawFor(r), st, open, refresh)
 	return pluginkit.ActionResult{View: &v, Toast: toast}, nil
 }
 
 // page is the watchlist (or a search) or the open instrument; what went wrong is drawn, with a way to try again.
-func (p *plugin) page(ctx context.Context, d draw, st pageState, open *Ref, refresh bool) pluginkit.View {
+func (p *plugin) page(ctx context.Context, hub *pluginkit.Hub, d draw, st pageState, open *Ref, refresh bool) pluginkit.View {
 	if open != nil {
 		return p.instPage(ctx, d, st, *open)
 	}
-	return p.listPage(ctx, d, st, refresh)
+	return p.listPage(ctx, hub, d, st, refresh)
 }
 
-func (p *plugin) listPage(ctx context.Context, d draw, st pageState, refresh bool) pluginkit.View {
+func (p *plugin) listPage(ctx context.Context, hub *pluginkit.Hub, d draw, st pageState, refresh bool) pluginkit.View {
 	v := pluginkit.View{Title: "行情", State: st.encode(), RefreshAfter: refreshEvery}
 	if d.v3 {
 		var ex []string
@@ -265,30 +266,16 @@ func (p *plugin) listPage(ctx context.Context, d draw, st pageState, refresh boo
 	}
 	watch := p.watchlist()
 	marks := p.marks()
-	// each source asked once, for its watchlist and its benchmark; one that fails says so in its group
-	qs, errs := map[Ref]Quote{}, map[string]error{}
-	for _, src := range p.srcs {
-		refs := group(watch, src.ID())
-		if len(refs) == 0 && !d.v2 {
-			continue
+	requested := slices.Clone(watch)
+	for _, m := range marks {
+		if d.v2 || len(group(watch, m.Source)) > 0 {
+			requested = append(requested, m)
 		}
-		for _, m := range group(marks, src.ID()) {
-			if !slices.Contains(refs, m) {
-				refs = append(refs, m)
-			}
-		}
-		if len(refs) == 0 {
-			continue
-		}
-		got, err := src.Quotes(ctx, symbols(refs), freshness(quotesFor, refresh))
-		p.note(err)
-		if err != nil {
-			errs[src.ID()] = err
-			continue
-		}
-		for sym, q := range got {
-			qs[Ref{src.ID(), sym}] = q
-		}
+	}
+	qs, errs := p.viewQuotes(ctx, hub, requested, freshness(quotesFor, refresh))
+	var cachedOKX map[string]Quote
+	if o, ok := p.srcs.get("okx").(*okx); ok && errs["okx"] != nil {
+		cachedOKX = o.cachedWatchQuotes(symbols(group(watch, "okx")))
 	}
 	active := len(watch) == 0 || len(errs) > 0 // a quote of a market trading, nothing to show, or a retry: the usual refresh
 
@@ -334,10 +321,14 @@ func (p *plugin) listPage(ctx context.Context, d draw, st pageState, refresh boo
 			sec.Title = fmt.Sprintf("自选 · %d", len(refs))
 		}
 		if err := errs[src.ID()]; err != nil {
-			sec.Items = []pluginkit.Item{{Type: "text", Text: err.Error(), Style: "secondary"},
-				{Type: "button", Title: "重试", Action: &pluginkit.UIAction{ID: "refresh"}}}
-			groups = append(groups, sec)
-			continue
+			sec.Items = append(sec.Items, pluginkit.Item{Type: "text", Text: err.Error(), Style: "secondary"})
+			if err != errOKXViewPending {
+				sec.Items = append(sec.Items, pluginkit.Item{Type: "button", Title: "重试", Action: &pluginkit.UIAction{ID: "refresh"}})
+			}
+			if src.ID() != "okx" {
+				groups = append(groups, sec)
+				continue
+			}
 		}
 		if st.Sort != "" {
 			sortByChange(refs, qs, st.Sort == "down")
@@ -349,7 +340,15 @@ func (p *plugin) listPage(ctx context.Context, d draw, st pageState, refresh boo
 				periods[q.Period] = true
 				active = active || !q.Idle
 			}
-			sec.Items = append(sec.Items, marked.on(p.quoteRow(r, q, ok, false), r))
+			row := p.quoteRow(r, q, ok, false)
+			if cached, found := cachedOKX[r.Symbol]; !ok && r.Source == "okx" && found {
+				row.Value = cached.Price(cached.Last)
+				row.Subtitle, row.Badge = "缓存行情", nil
+				if !cached.At.IsZero() {
+					row.Subtitle += " · 截至 " + cached.At.In(d.loc).Format("1/2 15:04")
+				}
+			}
+			sec.Items = append(sec.Items, marked.on(row, r))
 		}
 		switch {
 		case periods["24h"]:
@@ -855,10 +854,35 @@ func (p *plugin) instPage(ctx context.Context, d draw, st pageState, r Ref) plug
 	return v
 }
 
+// chartPointsMost is the most points a chart series may carry (wire.PointsMost).
+const chartPointsMost = 120
+
+func finiteCandle(c Candle) bool {
+	for _, v := range []float64{c.Open, c.High, c.Low, c.Close, c.Vol} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 // klineItems are the period's figures, its closing prices as a line and its volume as bars; an app before UI
 // version 2 gets the figures only (the hub drops charts for it anyway).
 // Prices are written with q's decimals and changes toned by tone.
 func klineItems(cs []Candle, bar string, loc *time.Location, v2 bool, q Quote, tone func(float64) string) []pluginkit.Item {
+	clean := make([]Candle, 0, len(cs))
+	for _, c := range cs {
+		if finiteCandle(c) {
+			clean = append(clean, c)
+		}
+	}
+	if len(clean) == 0 {
+		return []pluginkit.Item{{Type: "text", Text: "暂无可用的 K 线数据", Style: "secondary"}}
+	}
+	if len(clean) > chartPointsMost {
+		clean = clean[len(clean)-chartPointsMost:]
+	}
+	cs = clean
 	first, last := cs[0], cs[len(cs)-1]
 	hi, lo := first.High, first.Low
 	for _, c := range cs {

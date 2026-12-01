@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -77,20 +78,22 @@ type Decision struct {
 	Why    string
 }
 
-// Settle decides an entry's status as of today from its tally (4.4, 5.0):
-//   - stable: n chances, at least StableK(n) consistent, no counter-example in the last 20 active days, on ≥2
-//     active days; self-reported, first-run and hand-written entries start stable;
-//   - shifting: counter-examples are ≥25% of the chances in the last 20 active days (shown, not exported);
-//   - dormant: quiet for 90 active days for one-off entries, or 180 active days for established/durable entries; an
-//     entry the user confirmed or pinned, and a stable rooted one (entry.Rooted: a core principle), is not put to
-//     sleep but asked about once (the "ask" result, for the weekly report);
-//   - candidate otherwise.
+// Settle decides an entry's status as of today from its tally under the v0.5 three-clock lifecycle (§2.4):
+//   - Clock A (ClockGuardrail): rules, guardrails, cognitive patterns, and universal contracts NEVER transition to
+//     Dormant from quiet active days alone (even after 365+ active days). They shift only on >=25% and >=3 recent
+//     counter-examples (unless Pinned or hard seed).
+//   - Clock B (ClockDeclaration): direct user declarations, stable portrait traits, confirmed fact/preference seeds,
+//     and persistent entity facts stay awake without time-based dormancy unless they carry an explicit Expiring window
+//     ("recent": 30 active days -> Dormant; "role": 90 active days -> review prompt).
+//   - Clock C (ClockEphemeral): ephemeral items strictly exit active recall at 14 days and sleep at 30 days;
+//     ops_runbook entries sleep at 60 days; behavioral hypotheses sleep after 90/180 active days (Rooted asks once).
 //
 // Retired entries and user-pinned ones keep what they have. ask says the weekly report should ask the user about it.
 func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, ask bool) {
 	if e.Status == entry.Retired || !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
 	}
+	clock := entry.ClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
 	inRecent := func(o occurrence) bool { return len(recent) == 0 || o.day >= recent[0] && o.day <= today }
 	var forRecent, againstRecent int
@@ -105,28 +108,67 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 		}
 	}
 	hardSeed := e.Origin == entry.Seed && e.Seed != nil && e.Seed.Hard
-	if againstRecent > 0 && float64(againstRecent) >= shiftingShare*float64(forRecent+againstRecent) && !e.Pinned && !hardSeed {
+	minCounters := 1
+	if clock == entry.ClockGuardrail {
+		minCounters = 3
+	}
+	if againstRecent >= minCounters && float64(againstRecent) >= shiftingShare*float64(forRecent+againstRecent) && !e.Pinned && !hardSeed {
 		return Decision{entry.Shifting, "recent counter-examples"}, false
 	}
+
+	// Clock C explicit calendar decay windows (v0.4/v0.5 §2.4): ephemeral 14d/30d, ops_runbook 60d.
+	if clock == entry.ClockEphemeral && !e.Pinned {
+		if entry.ShouldDormantEphemeral(e, today) {
+			return Decision{entry.Dormant, "clock C ephemeral quiet for 30 days"}, false
+		}
+		if entry.ShouldDormantOpsRunbook(e, today) {
+			return Decision{entry.Dormant, "clock C ops_runbook quiet for 60 days"}, false
+		}
+		if entry.EphemeralExpiredRecall(e, today) {
+			return Decision{entry.Candidate, "clock C ephemeral exited active recall after 14 days"}, false
+		}
+	}
+
 	confirmed := e.Pinned || userConfirmed(e)
 	limit := dormantLimit(e, t)
-	if quietDays(s, e.Last, today) >= limit {
-		if confirmed || e.Origin != entry.Behavior {
-			return Decision{e.Status, "quiet, confirmed: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
+
+	// Explicit seed expiry windows ("role": 90d review prompt; "recent": 30d dormant) take precedence over the
+	// generic quiet-days fallback so a role declaration asks for review rather than sleeping silently at 90d.
+	if e.Origin == entry.Seed && seedExpired(s, e, today) {
+		if e.Seed != nil && e.Seed.Expiring == "role" {
+			return Decision{e.Status, "clock B role declaration period reached: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
 		}
-		// A core principle (evidence in four ISO weeks, or a lasting cross-project principle) is not said again and
-		// again: quiet days alone do not put it to sleep; the user is asked once, as for a confirmed one.
-		if e.Status == entry.Stable && entry.Rooted(e, tallyDays(t)) {
-			return Decision{e.Status, "quiet, rooted: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
-		}
-		return Decision{entry.Dormant, fmt.Sprintf("quiet for %d active days", limit)}, false
+		return Decision{entry.Dormant, "a seed that dates (" + e.Seed.Expiring + ") with nothing new for its period"}, false
 	}
+
+	// Clock A (ClockGuardrail) never goes dormant from quiet days alone; Clock B permanent declarations stay awake
+	// unless governed by an explicit Expiring window.
+	if !clock.NeverTimeDormant() {
+		permanentDecl := clock == entry.ClockDeclaration && !hasExplicitExpiring(e) && isPermanentDeclaration(e, confirmed)
+		if !permanentDecl && quietDays(s, e.Last, today) >= limit {
+			if confirmed || e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
+				return Decision{e.Status, "quiet, confirmed: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
+			}
+			// A core principle (evidence in four ISO weeks, or a lasting cross-project principle) is not said again and
+			// again: quiet days alone do not put it to sleep; the user is asked once, as for a confirmed one.
+			if e.Status == entry.Stable && entry.Rooted(e, tallyDays(t)) {
+				return Decision{e.Status, "quiet, rooted: ask once"}, !slices.Contains(e.Flags, flagAskedDormant)
+			}
+			return Decision{entry.Dormant, fmt.Sprintf("quiet for %d active days", limit)}, false
+		}
+	}
+
 	if e.Origin == entry.Seed {
-		// A seed (design v2 §11.2) starts a candidate and is stable once the user's own records bear it out: an
-		// occurrence of its own members on at least seedMinDays active day. A hard rule is never turned by
-		// counter-examples alone (the shifting rule above spares nothing else, but a hard seed is only asked about).
-		if seedExpired(s, e, today) {
-			return Decision{entry.Dormant, "a seed that dates (" + e.Seed.Expiring + ") with nothing new for its period"}, false
+		// A seed (design v2 §11.2 / v0.5 §2.4): user-confirmed trust-level seeds take effect immediately while legacy
+		// seeds (empty TrustLevel) wait for seedMinDays corroboration.
+		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) {
+			return Decision{entry.Stable, "user-confirmed seed"}, false
+		}
+		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustHypothesis) {
+			if confirmed {
+				return Decision{entry.Stable, "user-confirmed historical hypothesis"}, false
+			}
+			return Decision{entry.Candidate, "historical hypothesis awaiting user confirmation"}, false
 		}
 		days := map[string]bool{}
 		for _, o := range t.For {
@@ -137,11 +179,19 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 		}
 		return Decision{entry.Candidate, "a seed waiting for the user's own records"}, false
 	}
-	if e.Origin != entry.Behavior && e.Origin != "" {
-		return Decision{entry.Stable, "the user's own words or hand-written memory"}, false
+	if e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
+		return Decision{entry.Stable, "the user's own words"}, false
 	}
 	if e.Pinned {
 		return Decision{entry.Stable, "pinned"}, false
+	}
+	if clock == entry.ClockGuardrail {
+		if e.Status == entry.Stable {
+			return Decision{entry.Stable, "clock A guardrail: never time-dormant"}, false
+		}
+		if (entry.IsGuardrailExempt(e) || strings.EqualFold(strings.TrimSpace(e.Type), entry.LedgerKindGuardrail)) && hasDirectSelfEvidence(e) {
+			return Decision{entry.Stable, "clock A guardrail directly stated by the user"}, false
+		}
 	}
 	if e.Grain == entry.Action && oneShot(e) {
 		return Decision{entry.Stable, "proved once by a tool result or a quoted fact"}, false
@@ -160,6 +210,42 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 		return Decision{entry.Stable, "consistent often enough"}, false
 	}
 	return Decision{entry.Candidate, "not yet enough"}, false
+}
+
+func hasExplicitExpiring(e *entry.Entry) bool {
+	return e != nil && e.Seed != nil && strings.TrimSpace(e.Seed.Expiring) != ""
+}
+
+func hasDirectSelfEvidence(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Authority.IsDirectUser() || ev.Who == entry.WhoSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func isPermanentDeclaration(e *entry.Entry, confirmed bool) bool {
+	if e == nil {
+		return false
+	}
+	if confirmed || e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding ||
+		(e.Origin == entry.Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed)) {
+		return true
+	}
+	if e.MemoryClass == entry.ClassCoreProfile || e.MemoryClass == entry.ClassEntityDossier || entry.IsSkeletonPredicate(e.Predicate) {
+		return true
+	}
+	if entry.SelfFact(e) || slices.Contains(e.Flags, "durable") {
+		return true
+	}
+	if e.Status == entry.Stable && !e.Inferred && hasDirectSelfEvidence(e) {
+		return true
+	}
+	return false
 }
 
 // seedMinDays: the active days of the user's own records a seed needs to be stable (design v2 §11.2: "至少 1 天佐证").

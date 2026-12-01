@@ -33,21 +33,22 @@ var counterSchema []byte
 // packed into at most synthBatches calls of synthBatchItems items each (avoiding 90-item grab-bags); interaction and
 // tools rules go through SyncContracts; every passing pattern is checked by counterSearch.
 const (
-	windowDays      = 28 // the weekly pass looks at entries with evidence in the four weeks before its end
-	bootstrapDays   = 84 // ... twelve weeks on a first run (no week yet): the history the user already has
-	synthClusterMin = 3
-	synthClusterMax = 15
-	synthBatchItems = 30
-	synthItems      = 90 // upper cap for monthly rescue synthesis
-	synthBatches    = 3
-	synthExisting   = 40
-	synthMaxTokens  = 8000
-	counterPatterns = 12
-	counterCands    = 8
-	counterDays     = 60
-	counterMaxTok   = 4000
-	driftRatio      = 0.25 // counter-examples at or above this share make a pattern drifting
-	recentDays      = 30
+	windowDays         = 28 // the weekly pass looks at entries with evidence in the four weeks before its end
+	bootstrapDays      = 84 // ... twelve-week shard span on first-run full-cycle historical bootstrap (v0.5)
+	maxBootstrapShards = 6  // upper bound on historical bootstrap shards (~504 days; oldest shard stretches back)
+	synthClusterMin    = 3
+	synthClusterMax    = 15
+	synthBatchItems    = 30
+	synthItems         = 90 // upper cap for monthly rescue synthesis
+	synthBatches       = 3
+	synthExisting      = 40
+	synthMaxTokens     = 8000
+	counterPatterns    = 12
+	counterCands       = 8
+	counterDays        = 60
+	counterMaxTok      = 4000
+	driftRatio         = 0.25 // counter-examples at or above this share make a pattern drifting
+	recentDays         = 30
 )
 
 // Runner runs the overview's passes. Long and Short are the models its calls name (Medium tier on Long, Small on
@@ -179,9 +180,19 @@ type candidate struct {
 // candidates are the entries of facet f with evidence in [from, cutoff), most spread first. Classes and abstracts
 // stand for their actions; an action is offered on its own only when it has no live class.
 func candidates(st *store.State, f entry.Facet, from, cutoff string, keep func(*entry.Entry) bool) []candidate {
+	return candidatesInShard(st, f, from, "", cutoff, true, keep)
+}
+
+func candidatesInShard(st *store.State, f entry.Facet, from, until, cutoff string, includeOldOwned bool, keep func(*entry.Entry) bool) []candidate {
 	var out []candidate
 	for _, e := range st.Entries {
 		if !usable(st, e) || facetOf(e) != f || (keep != nil && !keep(e)) {
+			continue
+		}
+		if entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) {
+			continue
+		}
+		if f == entry.Persona && entry.IsUntrustedAgentOnly(e) {
 			continue
 		}
 		if cutoff != "" && e.First >= cutoff {
@@ -193,8 +204,16 @@ func candidates(st *store.State, f entry.Facet, from, cutoff string, keep func(*
 			}
 		}
 		t := count(st, []string{e.ID}, cutoff)
-		if len(t.sources) == 0 || (t.last < from && !isUserOwned(e)) {
+		if len(t.sources) == 0 {
 			continue
+		}
+		if until != "" && t.last >= until {
+			continue
+		}
+		if t.last < from {
+			if !(includeOldOwned && isUserOwned(e)) {
+				continue
+			}
 		}
 		out = append(out, candidate{e, t})
 	}
@@ -339,31 +358,63 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 	run := &Run{Period: week, At: stamp(r.now()), Cutoff: cutoff, Counts: map[string]int{"window_days": window}}
 	now := stamp(r.now())
 	var touched []string
-	// 1. L1 Principles (③ Judgement, ④ Workflow, ⑤ World, ⑥ Persona).
-	for _, f := range PrincipleFacets {
-		cands := candidates(st, f, from, cutoff, nil)
-		run.Counts["items_"+string(f)] = len(cands)
-		if len(cands) < 3 {
-			continue
-		}
-		ids, err := r.synthesize(ctx, st, s, run, f, cands, cutoff, now)
-		if err != nil {
-			return run, err
-		}
-		touched = union(touched, ids...)
+	// 0. A1 Core Profile & Anti-Misread Boundaries (T0 + confirmed seeds + guardrails + multi-week T1 Persona).
+	pcIDs, err := r.SyncProfileCore(ctx, st, s, run, cutoff, now)
+	if err != nil {
+		return run, err
 	}
-	// 2. L1 Collaboration Contracts (① Interaction, ② Tools): folded rules_merge channel.
+	touched = union(touched, pcIDs...)
+	// 1. L1 Principles (③ Judgement, ④ Workflow, ⑤ World, ⑥ Persona).
+	// On a first run (len(s.Weeks) == 0), shard full-cycle history into chronological bootstrapDays windows so
+	// historical periods older than 84 days are covered instead of silently truncated.
+	var shards []timeShard
+	if len(s.Weeks) == 0 {
+		shards = bootstrapShards(st, end, cutoff)
+		run.Counts["bootstrap_shards"] = len(shards)
+	} else {
+		shards = []timeShard{{from: from, until: ""}}
+	}
+	for si, sh := range shards {
+		includeOldOwned := si == len(shards)-1
+		for _, f := range PrincipleFacets {
+			var cands []candidate
+			if len(shards) == 1 {
+				cands = candidates(st, f, sh.from, cutoff, nil)
+			} else {
+				cands = candidatesInShard(st, f, sh.from, sh.until, cutoff, includeOldOwned, nil)
+			}
+			run.Counts["items_"+string(f)] += len(cands)
+			if len(cands) < 3 {
+				continue
+			}
+			ids, err := r.synthesize(ctx, st, s, run, f, cands, cutoff, now)
+			if err != nil {
+				return run, err
+			}
+			touched = union(touched, ids...)
+		}
+	}
+	// 2. L1 Collaboration Contracts & Ops Runbooks (① Interaction, ② Tools).
 	cIDs, err := r.SyncContracts(ctx, st, s, run, cutoff, now)
 	if err != nil {
 		return run, err
 	}
 	touched = union(touched, cIDs...)
-	// 3. Counter-example search for all passing principles and contracts.
+	// 3. Counter-example search for all passing principles and universal contracts.
 	if err := r.counterSearch(ctx, st, s, run, touched, end, cutoff, now); err != nil {
 		return run, err
 	}
+	// 4. Global Reconciliation Pass (synonym merge, tension resolution into Poles, ops diversion).
+	recIDs, err := r.Reconcile(ctx, st, s, run, cutoff, now)
+	if err != nil {
+		return run, err
+	}
+	touched = union(touched, recIDs...)
 	for _, id := range touched {
 		p := s.Patterns[id]
+		if p == nil {
+			continue
+		}
 		run.Counts["lifecycle_"+p.Lifecycle]++
 		if p.Gate != "" {
 			run.Counts["gate_"+p.Gate]++
@@ -441,6 +492,11 @@ func (r *Runner) synthesize(ctx context.Context, st *store.State, s *State, run 
 				run.Counts["proposal_dropped"]++
 				continue
 			}
+			if norm.HasScriptContamination(text, r.lang()) {
+				run.Counts["script_contaminated"]++
+				run.Counts["proposal_dropped"]++
+				continue
+			}
 			var p *Pattern
 			if ext, ok := local[prop.Extends]; ok && strings.HasPrefix(prop.Extends, "p") {
 				p = s.Patterns[ext]
@@ -478,6 +534,11 @@ func (r *Runner) synthesize(ctx context.Context, st *store.State, s *State, run 
 			sort.Strings(p.CoveredIDs)
 			p.Reason = strings.TrimSpace(prop.Reason)
 			p.UpdatedAt = now
+			if !patternIsGuardrailExempt(st, p) && patternIsOpsRunbook(p) {
+				p.Kind = KindOpsRunbook
+				p.Hard = false
+				run.Counts["principle_diverted_ops"]++
+			}
 			recount(st, p, cutoff)
 			touched = union(touched, p.ID)
 		}
@@ -493,20 +554,40 @@ func recount(st *store.State, p *Pattern, cutoff string) {
 	p.CounterIDs = followMerges(st, p.CounterIDs)
 	sort.Strings(p.EvidenceIDs)
 	live := liveIDs(st, p.EvidenceIDs)
-	if p.IsContract() {
-		// Also include live user-owned entries that may not pass memsrc.Pool filters (e.g. handwritten).
+	if p.IsProfileCore() || p.IsOpsRunbook() || p.IsContract() {
+		// Also include live user-owned, guardrail-exempt, and confirmed seed entries that may not pass memsrc.Pool filters.
 		for _, id := range p.EvidenceIDs {
-			if e := st.Entries[id]; e != nil && e.Live() && isUserOwned(e) && !slices.Contains(live, id) {
+			if e := st.Entries[id]; e != nil && e.Live() && (isUserOwned(e) || entry.IsGuardrailExempt(e) || isConfirmedSeed(e)) && !slices.Contains(live, id) {
 				live = append(live, id)
 			}
 		}
-		p.Hard, p.ViolationCount = contractHard(st, live, cutoff)
-	} else if evDim := inferDimension(st, live); evDim != "" {
-		// Evidence majority dimension takes precedence over a model guess (prevents defaulting everything to decision).
-		p.Dimension = evDim
+	}
+	guardrailExempt := patternIsGuardrailExempt(st, p)
+	switch {
+	case p.IsProfileCore(), p.IsOpsRunbook():
+		p.Hard = false
+	case p.IsContract():
+		if !guardrailExempt && patternIsOpsRunbook(p) {
+			p.Kind = KindOpsRunbook
+			p.Hard = false
+		} else {
+			p.Hard, p.ViolationCount = contractHard(st, live, cutoff)
+		}
+	default:
+		if evDim := inferDimension(st, live); evDim != "" {
+			// Evidence majority dimension takes precedence over a model guess (prevents defaulting everything to decision).
+			p.Dimension = evDim
+		}
 	}
 	apply(p, count(st, live, cutoff))
+	if guardrailExempt || hasConfirmedSeedEvidence(st, live) {
+		p.Gate = ""
+	}
 	p.Categories, p.OriginSpace = tags(st, p, append(live, liveIDs(st, p.CounterIDs)...))
+	if guardrailExempt {
+		p.Categories = nil
+		p.OriginSpace = ""
+	}
 	p.Subjects = subjects(st, live)
 }
 
@@ -678,7 +759,7 @@ func (r *Runner) counterSearch(ctx context.Context, st *store.State, s *State, r
 	byFacet := map[string][]*Pattern{}
 	for _, id := range ids {
 		p := s.Patterns[id]
-		if p == nil {
+		if p == nil || p.IsProfileCore() || p.IsOpsRunbook() {
 			continue
 		}
 		if p.Gate != "" {
@@ -789,7 +870,7 @@ func settle(st *store.State, p *Pattern, counters []string, exception string, ov
 		p.Exception = x
 	}
 	switch {
-	case p.CounterRatio >= driftRatio && recent*2 >= len(counters):
+	case !patternIsGuardrailExempt(st, p) && p.CounterRatio >= driftRatio && recent*2 >= len(counters):
 		p.Lifecycle = Drifting
 	case p.Exception != "":
 		p.Lifecycle = Scoped
@@ -831,4 +912,123 @@ func cleanPoles(ps []Pole) []Pole {
 		out = append(out, Pole{When: clip(w, 80), Choice: clip(c, 80)})
 	}
 	return out
+}
+
+// timeShard is one chronological half-open day interval [from, until) for full-cycle historical bootstrap (v0.5).
+type timeShard struct {
+	from  string
+	until string // exclusive; "" means unbounded up to cutoff/end
+}
+
+// bootstrapShards divides a first-run history into chronological bootstrapDays (84-day) shards covering from the
+// earliest recorded day up to end (capped at maxBootstrapShards; the earliest shard absorbs any older tail).
+// Histories spanning <= bootstrapDays produce a single shard matching legacy 84-day behavior.
+func bootstrapShards(st *store.State, end, cutoff string) []timeShard {
+	defaultFrom := addDays(end, -bootstrapDays)
+	earliest := earliestHistoryDay(st, end, cutoff)
+	if earliest == "" || earliest >= defaultFrom {
+		return []timeShard{{from: defaultFrom, until: ""}}
+	}
+	var shards []timeShard
+	curEnd := end
+	for curEnd > earliest && len(shards) < maxBootstrapShards {
+		curStart := addDays(curEnd, -bootstrapDays)
+		if curStart <= earliest || addDays(curStart, -(bootstrapDays/2)) <= earliest || len(shards) == maxBootstrapShards-1 {
+			curStart = earliest
+		}
+		until := curEnd
+		if len(shards) == 0 {
+			until = ""
+		}
+		shards = append(shards, timeShard{from: curStart, until: until})
+		curEnd = curStart
+	}
+	// Reverse to chronological order (oldest shard first) so earlier patterns seed `existing` for newer shards.
+	slices.Reverse(shards)
+	return shards
+}
+
+func earliestHistoryDay(st *store.State, end, cutoff string) string {
+	if st == nil {
+		return ""
+	}
+	bound := end
+	if cutoff != "" && (bound == "" || cutoff < bound) {
+		bound = cutoff
+	}
+	best := ""
+	consider := func(day string) {
+		day = strings.TrimSpace(day)
+		if len(day) != 10 {
+			return
+		}
+		if bound != "" && day >= bound {
+			return
+		}
+		if best == "" || day < best {
+			best = day
+		}
+	}
+	for _, d := range st.ActiveDays {
+		consider(d)
+	}
+	for _, e := range st.Entries {
+		if e == nil || !e.Live() {
+			continue
+		}
+		consider(e.First)
+		for _, ev := range e.Evidence {
+			consider(ev.Day)
+		}
+	}
+	return best
+}
+
+// isConfirmedSeed reports whether e is a user-confirmed seed that is already Stable (v0.5 §3.1).
+func isConfirmedSeed(e *entry.Entry) bool {
+	if e == nil || e.Origin != entry.Seed || e.Status != entry.Stable {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustHypothesis)
+}
+
+func hasConfirmedSeedEvidence(st *store.State, ids []string) bool {
+	if st == nil {
+		return false
+	}
+	for _, id := range ids {
+		if isConfirmedSeed(st.Entries[id]) {
+			return true
+		}
+	}
+	return false
+}
+
+// patternIsGuardrailExempt reports whether p is a pure anti-misread guardrail exempt from sensitive-category
+// eviction and ops_runbook diversion (v0.5 §2.5 / §3.1).
+func patternIsGuardrailExempt(st *store.State, p *Pattern) bool {
+	if p == nil {
+		return false
+	}
+	if len(entry.PayloadCategories(entry.Persona, p.Text)) > 0 {
+		return false
+	}
+	if p.IsProfileCore() && strings.EqualFold(strings.TrimSpace(p.RuleType), "boundary") {
+		return true
+	}
+	if st == nil || len(p.EvidenceIDs) == 0 {
+		return false
+	}
+	hasExempt := false
+	for _, id := range p.EvidenceIDs {
+		e := st.Entries[id]
+		if e == nil || !e.Live() {
+			continue
+		}
+		if !entry.IsGuardrailExempt(e) {
+			return false
+		}
+		hasExempt = true
+	}
+	return hasExempt
 }

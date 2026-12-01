@@ -98,6 +98,58 @@ func TestPostTaskQueuesAReadOnlyTaskForTheTodo(t *testing.T) {
 	}
 }
 
+func TestPostTaskAcceptsModelTierFromTaskDetail(t *testing.T) {
+	a := newTestApp(t)
+	body := strings.TrimSuffix(validTask, "}")
+	first := call(t, a, "POST", "/tasks", body+`,"difficulty":"hard"}`)
+	if first.Status != http.StatusCreated {
+		t.Fatalf("create: %d %v", first.Status, first.Body)
+	}
+	detail := call(t, a, "GET", "/tasks/"+taskOf(t, first)["id"].(string), "")
+	if detail.Status != http.StatusOK {
+		t.Fatalf("detail: %d %v", detail.Status, detail.Body)
+	}
+	routing := taskOf(t, detail)
+	second := call(t, a, "POST", "/tasks", fmt.Sprintf(`%s,"difficulty":%q,"model_tier":%q}`, body, routing["difficulty"], routing["model_tier"]))
+	if second.Status != http.StatusCreated {
+		t.Fatalf("create with routing from task detail: %d %v", second.Status, second.Body)
+	}
+	if task := taskOf(t, second); task["difficulty"] != DifficultyHard || task["model_tier"] != TierStrong {
+		t.Fatalf("task routing: %v", task)
+	}
+}
+
+func TestPostTaskValidatesModelTier(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, difficulty, tier, wantError string
+	}{
+		{name: "tier alone", fields: `"model_tier":"fast"`, difficulty: DifficultyEasy, tier: TierFast},
+		{name: "tier label alone", fields: `"labels":{"tier":"strong"}`, difficulty: DifficultyHard, tier: TierStrong},
+		{name: "matching label", fields: `"model_tier":"STRONG","labels":{"tier":"tier=strong"}`, difficulty: DifficultyHard, tier: TierStrong},
+		{name: "override default tier", fields: `"difficulty":"hard","model_tier":"fast"`, difficulty: DifficultyHard, tier: TierFast},
+		{name: "unknown tier", fields: `"difficulty":"hard","model_tier":"turbo"`, wantError: "tier must be one of"},
+		{name: "conflicting label", fields: `"model_tier":"fast","labels":{"tier":"strong"}`, wantError: "conflicts with tier"},
+		{name: "conflicting tag", fields: `"model_tier":"fast","tags":["tier=strong"]`, wantError: "conflicts with tier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			ans := call(t, a, "POST", "/tasks", strings.TrimSuffix(validTask, "}")+","+tc.fields+"}")
+			if tc.wantError != "" {
+				if ans.Status != http.StatusBadRequest || ans.Code != "invalid" || !strings.Contains(ans.Error, tc.wantError) {
+					t.Fatalf("invalid tier: %d %v", ans.Status, ans.Body)
+				}
+				return
+			}
+			if ans.Status != http.StatusCreated {
+				t.Fatalf("valid tier: %d %v", ans.Status, ans.Body)
+			}
+			if task := taskOf(t, ans); task["difficulty"] != tc.difficulty || task["model_tier"] != tc.tier {
+				t.Fatalf("task routing: %v", task)
+			}
+		})
+	}
+}
+
 func TestPostTaskCanChooseAnEngine(t *testing.T) {
 	a := newTestApp(t)
 	body := `{"todo_id":"todo_1","prompt":"Fix it","repo":"/srv/code/app","agent_type":"codex","idempotency_key":"engine-choice"}`
@@ -921,7 +973,7 @@ func TestQueuePageShowsEveryStateAndItsButtonsWork(t *testing.T) {
 
 	render := func() string {
 		t.Helper()
-		view, err := a.render(t.Context(), &ext.UIRequest{Contribution: queueUI, TZ: "Europe/Berlin"})
+		view, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, TZ: "Europe/Berlin"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -945,21 +997,21 @@ func TestQueuePageShowsEveryStateAndItsButtonsWork(t *testing.T) {
 	}
 
 	// Cancel goes through the dispatcher: the session is interrupted, the worktree removed.
-	res, err := a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "cancel:" + working.ID})
+	res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "cancel:" + working.ID}})
 	if err != nil || !strings.Contains(res.Toast, "已取消") || len(r.hub.interrupts) != 1 {
 		t.Fatalf("cancel: %+v %v, interrupts %v", res, err, r.hub.interrupts)
 	}
 	if got := r.task(working.ID); got.State != StateCanceled {
 		t.Fatalf("after cancel: %s", got.State)
 	}
-	res, err = a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "retry:" + finished.ID})
+	res, err = a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "retry:" + finished.ID}})
 	if err != nil || !strings.Contains(res.Toast, "已经重新交给它做") || r.task(finished.ID).State != StateQueued {
 		t.Fatalf("retry: %+v %v", res, err)
 	}
-	if res, err := a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "retry:task_none"}); err != nil || res.Toast != "没能再试一次：找不到这个任务了，可能已经被清掉。刷新一下看看。" {
+	if res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "retry:task_none"}}); err != nil || res.Toast != "没能再试一次：找不到这个任务了，可能已经被清掉。刷新一下看看。" {
 		t.Fatalf("retry of an unknown task: %+v %v", res, err)
 	}
-	if _, err := a.render(t.Context(), &ext.UIRequest{Contribution: "other"}); err == nil {
+	if _, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: "other"}}); err == nil {
 		t.Fatal("an unknown page was rendered")
 	}
 

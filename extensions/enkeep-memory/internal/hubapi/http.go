@@ -328,8 +328,31 @@ func (it hubItem) item() Item {
 	return out
 }
 
+// maxItemPages bounds pagination of a single session's items (v0.5 §1.4: raised from 200 to 500
+// so long historical sessions paginate completely; reaching the cap marks ItemsPage.Truncated).
+var maxItemPages = 500
+
+// ItemsPage holds session items together with pagination diagnostics (v0.5 §1.4).
+type ItemsPage struct {
+	Items     []Item
+	Truncated bool
+	Pages     int
+}
+
+// ItemsPagedHub is optionally implemented by hubs that report pagination truncation alongside
+// returned items without changing the base Hub.Items signature.
+type ItemsPagedHub interface {
+	ItemsPaged(ctx context.Context, machine, session string, q ItemsQuery) (ItemsPage, error)
+}
+
 // Items reads a session's items: folded and after a seq for daily reading, or one segment unfolded for a dig.
 func (h *HTTP) Items(ctx context.Context, machine, session string, q ItemsQuery) ([]Item, error) {
+	p, err := h.ItemsPaged(ctx, machine, session, q)
+	return p.Items, err
+}
+
+// ItemsPaged reads a session's items and reports whether pagination hit the page cap while more items remained.
+func (h *HTTP) ItemsPaged(ctx context.Context, machine, session string, q ItemsQuery) (ItemsPage, error) {
 	v := url.Values{}
 	if q.Fold {
 		v.Set("fold_work", "1")
@@ -337,57 +360,83 @@ func (h *HTTP) Items(ctx context.Context, machine, session string, q ItemsQuery)
 	if q.Through > 0 {
 		v.Set("from_seq", strconv.Itoa(q.From))
 		v.Set("through_seq", strconv.Itoa(q.Through))
-	} else {
+	} else if q.After > 0 || !q.Fold {
+		// v0.5 §1.4: omit after_seq when Fold=true && After=0 so the hub performs server-side folding
+		// instead of degrading into unfolded full raw pages and hitting page caps.
 		v.Set("after_seq", strconv.Itoa(q.After))
 	}
 	if q.Limit > 0 {
 		v.Set("limit", strconv.Itoa(q.Limit))
 	}
 	path := "/api/v1/sessions/" + url.PathEscape(machine) + "/" + url.PathEscape(session) + "/items"
-	out, err := h.items(ctx, path, v, q)
+	page, err := h.items(ctx, path, v, q)
 	if q.Fold && q.Through == 0 {
-		// A hub that answers from its conversation history folds only a page asked for without after_seq: what comes
-		// back for every later page (and the first, which names after_seq=0) is the work unfolded. Fold it here as
-		// the hub would, so the daily pages stay folded and a dig finds the stretch it reads (S4, 0.2.0-beta.52).
-		out = FoldWork(out, true)
+		// Later pages (asked with after_seq) or hubs answering unfolded are folded locally while
+		// preserving already-folded KindFold entries from server-side folding.
+		page.Items = FoldWork(page.Items, true)
 	}
-	return out, err
+	return page, err
 }
 
-func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuery) ([]Item, error) {
+func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuery) (ItemsPage, error) {
+	limit := maxItemPages
+	if limit <= 0 {
+		limit = 500
+	}
 	var out []Item
-	for page := 0; page < 200; page++ {
+	pages := 0
+	prevLast := -1
+	for page := 0; page < limit; page++ {
 		var r struct {
 			Items     []hubItem `json:"items"`
 			MoreAfter bool      `json:"more_after"`
 			More      bool      `json:"more"`
 		}
 		if err := h.get(ctx, "items", path, v, &r); err != nil {
-			return out, err
+			return ItemsPage{Items: out, Pages: pages}, err
 		}
+		pages++
 		last := -1
 		for _, it := range r.Items {
 			if it.Kind == "fold" && it.Fold == nil {
 				continue
 			}
-			out = append(out, it.item())
-			if it.Seq > last {
-				last = it.Seq
+			item := it.item()
+			out = append(out, item)
+			seq := it.Seq
+			if item.Fold != nil && item.Fold.To > seq {
+				seq = item.Fold.To
+			}
+			if seq > last {
+				last = seq
 			}
 		}
 		if last < 0 {
-			break
+			return ItemsPage{Items: out, Truncated: r.MoreAfter || (q.Through > 0 && r.More), Pages: pages}, nil
 		}
+		hasMore := false
 		switch {
 		case q.Through > 0 && r.More && last < q.Through: // a fold's lines go on
+			hasMore = true
+			if last <= prevLast {
+				return ItemsPage{Items: out, Truncated: true, Pages: pages}, nil
+			}
 			v.Set("from_seq", strconv.Itoa(last+1))
 		case q.Through == 0 && r.MoreAfter:
+			hasMore = true
+			if last <= prevLast {
+				return ItemsPage{Items: out, Truncated: true, Pages: pages}, nil
+			}
 			v.Set("after_seq", strconv.Itoa(last))
 		default:
-			return out, nil
+			return ItemsPage{Items: out, Pages: pages}, nil
+		}
+		prevLast = last
+		if hasMore && page == limit-1 {
+			return ItemsPage{Items: out, Truncated: true, Pages: pages}, nil
 		}
 	}
-	return out, nil
+	return ItemsPage{Items: out, Truncated: true, Pages: pages}, nil
 }
 
 // hubInteraction is db.InteractionRecord: the card, its status and its resolution.
@@ -787,4 +836,7 @@ func SplitAnswer(a string) []string {
 	return []string{a}
 }
 
-var _ Hub = (*HTTP)(nil)
+var (
+	_ Hub           = (*HTTP)(nil)
+	_ ItemsPagedHub = (*HTTP)(nil)
+)

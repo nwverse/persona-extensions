@@ -77,7 +77,7 @@ type CardFiler interface {
 func pending(s *store.State, day string) map[entry.Facet][]*entry.Entry {
 	out := map[entry.Facet][]*entry.Entry{}
 	for _, e := range s.Entries {
-		if e.Grain != entry.Action || !e.Live() || e.Parent != "" || e.First > day || e.Origin == entry.Handwritten {
+		if e.Grain != entry.Action || !e.Live() || e.Parent != "" || e.First > day {
 			continue
 		}
 		if slices.ContainsFunc(e.Flags, func(f string) bool {
@@ -163,7 +163,7 @@ func recall(s *store.State, a *entry.Entry, top int) []*entry.Entry {
 			if a.Object != "" && norm.Q(a.Object) == norm.Q(e.Object) {
 				v += 2
 			}
-			if e.Origin == entry.Handwritten || e.Origin == entry.SelfReport {
+			if e.Origin == entry.SelfReport {
 				v += 1 // few, and often in another language: shown first among equals
 			}
 			return v + 0.5*math.Log1p(float64(e.Count))
@@ -276,18 +276,49 @@ func quotesOf(e *entry.Entry, n int) []string {
 // its answer read and change the state, so they take turns under one lock; only the model calls overlap. The process
 // limiter (model.Limiter) still caps the calls at 4 at once and 20 a minute, with the scheduled passes first.
 func (c *Curator) Consolidate(ctx context.Context, m model.Model, day string, run *store.Run) error {
-	s := c.St.S
-	c.noteActiveDays(day)
-	c.seedTypes()
+	return c.consolidateWithTouched(ctx, m, day, run, nil)
+}
+
+func (c *Curator) consolidateWithTouched(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool) error {
+	return c.consolidateExec(ctx, m, day, run, touched, false, false)
+}
+
+// consolidateUnlocked runs Consolidate without holding c.St.Lock() across model calls: each batch takes a short
+// lock to snapshot its inputs and a short lock to apply decisions, honoring pause_background at batch boundaries.
+func (c *Curator) consolidateUnlocked(ctx context.Context, m model.Model, day string, run *store.Run, checkPause bool) error {
+	return c.consolidateExec(ctx, m, day, run, nil, true, checkPause)
+}
+
+func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool, lockStore, checkPause bool) error {
+	var consTouched map[string]bool
+	if touched != nil {
+		consTouched = make(map[string]bool, len(touched))
+		for id := range touched {
+			consTouched[id] = true
+		}
+	}
 	type job struct {
 		f  entry.Facet
 		as []*entry.Entry
 	}
 	var jobs []job
+
+	if lockStore {
+		c.St.Lock()
+	}
+	s := c.St.S
+	c.St.BeginEventBatch()
+	c.noteActiveDays(day)
+	c.seedTypes()
 	for _, f := range entry.Facets {
 		as := pending(s, day)[f]
 		if len(as) == 0 {
 			continue
+		}
+		if consTouched != nil {
+			for _, a := range as {
+				consTouched[a.ID] = true
+			}
 		}
 		run.Counts["consolidate_pending"] += len(as)
 		if f == entry.People && c.Cards != nil {
@@ -297,47 +328,118 @@ func (c *Curator) Consolidate(ctx context.Context, m model.Model, day string, ru
 			jobs = append(jobs, job{f, as})
 		}
 	}
-	j := &consJudge{c: c, m: m, day: day, run: run}
+	if err := c.St.EndEventBatch(); err != nil {
+		c.logf("event log flush: %v", err)
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+
+	j := &consJudge{c: c, m: m, day: day, run: run, lockStore: lockStore, checkPause: checkPause}
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	parallel(jctx, max(1, c.Workers), len(jobs), func(i int) {
-		as := jobs[i].as
-		for len(as) > 0 && jctx.Err() == nil {
-			j.mu.Lock()
-			batch := c.consBatch(as)
-			j.mu.Unlock()
-			as = as[len(batch):]
-			if err := j.judge(jctx, jobs[i].f, batch); err != nil {
-				j.mu.Lock()
+	workers := c.weeklyWorkers()
+	if !lockStore {
+		workers = max(1, c.Workers)
+	}
+	parallel(jctx, workers, len(jobs), func(i int) {
+		// Store entry IDs rather than raw pointers when unlocked so CoW replacements are always resolved fresh.
+		ids := make([]string, len(jobs[i].as))
+		for idx, a := range jobs[i].as {
+			ids[idx] = a.ID
+		}
+		for len(ids) > 0 && jctx.Err() == nil {
+			if checkPause && c.BackgroundPaused() {
+				j.setStop(ErrBackgroundPaused)
+				cancel()
+				return
+			}
+			j.lockState()
+			var live []*entry.Entry
+			for _, id := range ids {
+				if e := c.St.S.Entries[id]; e != nil && e.Live() && e.Parent == "" && !slices.Contains(e.Flags, flagStandalone) {
+					live = append(live, e)
+				}
+			}
+			if len(live) == 0 {
+				j.unlockState()
+				break
+			}
+			batch := c.consBatch(live)
+			batchIDs := make([]string, len(batch))
+			for idx, e := range batch {
+				batchIDs[idx] = e.ID
+			}
+			rem := make([]string, len(live)-len(batch))
+			for idx, e := range live[len(batch):] {
+				rem[idx] = e.ID
+			}
+			j.unlockState()
+			ids = rem
+			if err := j.judgeIDs(jctx, jobs[i].f, batchIDs); err != nil {
 				switch {
+				case errors.Is(err, ErrBackgroundPaused):
+					j.setStop(ErrBackgroundPaused)
+					cancel()
 				case errors.Is(err, model.ErrPaused), errors.Is(err, model.ErrUnavailable):
-					if j.stop == nil {
-						j.stop = err
-					}
+					j.setStop(err)
 					cancel()
 				case jctx.Err() != nil:
 				default:
+					j.lockState()
 					run.Notes = append(run.Notes, fmt.Sprintf("整理（%s）：%v", jobs[i].f, err))
 					run.Counts["consolidate_errors"]++
+					j.unlockState()
 				}
-				j.mu.Unlock()
 			}
 		}
 	})
-	if errors.Is(j.stop, model.ErrPaused) {
+	stop := j.getStop()
+	if errors.Is(stop, ErrBackgroundPaused) {
+		return ErrBackgroundPaused
+	}
+	if errors.Is(stop, model.ErrPaused) {
+		if lockStore {
+			c.St.Lock()
+		}
 		run.Notes = append(run.Notes, "整理：模型等闸，新条目留到下次归档")
+		if lockStore {
+			c.St.Unlock()
+		}
 		return nil
 	}
-	if j.stop != nil {
+	if stop != nil {
+		if lockStore {
+			c.St.Lock()
+		}
 		run.Notes = append(run.Notes, "整理：模型不可用，新条目留到下次归档")
+		if lockStore {
+			c.St.Unlock()
+		}
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if lockStore {
+		c.St.Lock()
+		defer c.St.Unlock()
+	}
+	c.St.BeginEventBatch()
+	defer func() {
+		if err := c.St.EndEventBatch(); err != nil {
+			c.logf("event log flush: %v", err)
+		}
+	}()
 	c.cleanRelations(run)
 	c.learnTypes(run)
-	c.settleAll(day, run)
+	// Guard against historical rerun/backfill status ping-pong: when day < latestActiveDay, settle only touched
+	// entries (plus their parent classes/abstracts) at effectiveToday = maxDay(day, latestActiveDay).
+	if latest := latestActiveDayOf(c.St.S); latest != "" && day < latest && consTouched != nil {
+		c.settleSubset(day, run, expandTouchedWithAncestors(c.St.S, consTouched))
+	} else {
+		c.settleAll(day, run)
+	}
 	return nil
 }
 
@@ -385,27 +487,75 @@ func (c *Curator) consBatch(as []*entry.Entry) []*entry.Entry {
 	return as
 }
 
-// consJudge judges the batches of a consolidation, one facet per goroutine; mu guards the state and the run.
+// consJudge judges the batches of a consolidation, one facet per goroutine; lockState guards the state and the run.
 type consJudge struct {
-	c    *Curator
-	m    model.Model
-	day  string
-	run  *store.Run
-	mu   sync.Mutex
-	stop error // the model paused or went away: no more batches
+	c          *Curator
+	m          model.Model
+	day        string
+	run        *store.Run
+	lockStore  bool
+	checkPause bool
+	mu         sync.Mutex
+	stopMu     sync.Mutex
+	stop       error // the model paused or went away, or pause_background triggered: no more batches
 }
 
-// judge asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
-// declines is split; a single action it declines is left standing alone. The call is made without the lock.
-func (j *consJudge) judge(ctx context.Context, f entry.Facet, batch []*entry.Entry) error {
+func (j *consJudge) lockState() {
+	if j.lockStore {
+		j.c.St.Lock()
+	} else {
+		j.mu.Lock()
+	}
+}
+
+func (j *consJudge) unlockState() {
+	if j.lockStore {
+		j.c.St.Unlock()
+	} else {
+		j.mu.Unlock()
+	}
+}
+
+func (j *consJudge) setStop(err error) {
+	j.stopMu.Lock()
+	if j.stop == nil {
+		j.stop = err
+	}
+	j.stopMu.Unlock()
+}
+
+func (j *consJudge) getStop() error {
+	j.stopMu.Lock()
+	defer j.stopMu.Unlock()
+	return j.stop
+}
+
+// judgeIDs asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
+// declines is split; a single action it declines is left standing alone. The call is made without any state lock.
+func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []string) error {
+	if j.checkPause && j.c.BackgroundPaused() {
+		return ErrBackgroundPaused
+	}
 	c, run := j.c, j.run
-	j.mu.Lock()
+	j.lockState()
 	s := c.St.S
+	var batch []*entry.Entry
+	for _, id := range batchIDs {
+		if a := s.Entries[id]; a != nil && a.Live() {
+			batch = append(batch, a)
+		}
+	}
+	if len(batch) == 0 {
+		j.unlockState()
+		return nil
+	}
 	in := consInput{Facet: string(f), Meaning: facetMeaning[f], Lang: c.language(), Types: c.typeNames(f), Rule: mergeRule[f], Entries: []consEntry{}}
 	local := map[string]string{} // short id → entry id
 	short := map[string]string{} // entry id → short id
 	allowed := map[string][]string{}
+	liveIDs := make([]string, len(batch))
 	for i, a := range batch {
+		liveIDs[i] = a.ID
 		it := consItem{ID: fmt.Sprintf("a%d", i+1), Type: a.Type, Text: a.Text, Situation: a.Situation, Choice: a.Choice, Rejected: a.Rejected,
 			Why: a.Why, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix, Part: a.Part, Day: a.First, Quotes: quotesOf(a, 2), Candidates: []string{}}
 		for _, e := range recall(s, a, recallTop) {
@@ -423,38 +573,50 @@ func (j *consJudge) judge(ctx context.Context, f entry.Facet, batch []*entry.Ent
 		in.Items = append(in.Items, it)
 	}
 	body, _ := json.Marshal(in)
-	j.mu.Unlock()
+	j.unlockState()
 	resp, err := j.m.Complete(ctx, model.Request{Step: "consolidate", Tier: model.Small, System: consolidatePrompt, User: string(body),
 		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema})
 	if errors.Is(err, model.ErrRefused) {
-		j.mu.Lock()
+		j.lockState()
 		run.Counts["consolidate_refused"]++
-		if len(batch) == 1 {
-			c.standalone(batch[0], "refused", run)
-			j.mu.Unlock()
+		if len(liveIDs) == 1 {
+			c.St.BeginEventBatch()
+			if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
+				c.standalone(a, "refused", run)
+			}
+			_ = c.St.EndEventBatch()
+			j.unlockState()
 			return nil
 		}
-		j.mu.Unlock()
-		half := len(batch) / 2
-		if err := j.judge(ctx, f, batch[:half]); err != nil {
+		j.unlockState()
+		half := len(liveIDs) / 2
+		if err := j.judgeIDs(ctx, f, liveIDs[:half]); err != nil {
 			return err
 		}
-		return j.judge(ctx, f, batch[half:])
+		return j.judgeIDs(ctx, f, liveIDs[half:])
 	}
 	if err != nil {
 		return err
 	}
 	var out consOutput
 	if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
-		j.mu.Lock()
+		j.lockState()
 		run.Counts["consolidate_calls"]++
-		j.mu.Unlock()
+		j.unlockState()
 		return fmt.Errorf("consolidation answer: %w", err)
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	j.lockState()
+	defer j.unlockState()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	run.Counts["consolidate_calls"]++
-	c.applyDecisions(f, batch, out.Decisions, local, allowed, run)
+	liveBatch := make([]*entry.Entry, 0, len(liveIDs))
+	for _, id := range liveIDs {
+		if a := c.St.S.Entries[id]; a != nil {
+			liveBatch = append(liveBatch, a)
+		}
+	}
+	c.applyDecisions(f, liveBatch, out.Decisions, local, allowed, run)
 	return nil
 }
 
@@ -533,8 +695,10 @@ func (c *Curator) applyDecisions(f entry.Facet, batch []*entry.Entry, ds []consD
 				break
 			}
 			if t.Grain == entry.Action { // facts that disagree: both kept, the knowledge base's conflict flow decides
-				a.Flags = appendFlag(a.Flags, "conflicts_with:"+t.ID)
-				c.standalone(a, "conflict", run)
+				a = c.mutateEntryPtr(a)
+				conflictFlag := "conflicts_with:" + t.ID
+				a.Flags = appendFlag(a.Flags, conflictFlag)
+				c.standaloneWithFlags(a, "conflict", run, []string{conflictFlag})
 				run.Counts["consolidate_conflict"]++
 				break
 			}
@@ -594,8 +758,8 @@ func (c *Curator) fileInto(a, t *entry.Entry, why string, run *store.Run) {
 	default:
 		if err := c.File(a.ID, t.ID, run.ID); err == nil {
 			run.Counts["consolidate_filed"]++
-			if t.Origin == entry.Handwritten {
-				run.Counts["consolidate_handwritten_counted"]++
+			if t.Origin == entry.SelfReport {
+				run.Counts["consolidate_self_report_counted"]++
 			}
 		}
 	}
@@ -629,8 +793,9 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		}
 	}
 	if t.Grain == entry.Action { // a fact: the action stands alone, marked
+		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
-		c.standalone(a, "beside an entry marked wrong", run)
+		c.standaloneWithFlags(a, "beside an entry marked wrong", run, []string{mark})
 		return
 	}
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: a.Type, Text: a.Text, Situation: a.Situation,
@@ -639,8 +804,9 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
 		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
 	if markedWrong(k) || k.Deleted { // the action says word for word what was marked wrong: it stands alone, marked
+		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
-		c.standalone(a, "the text of an entry marked wrong", run)
+		c.standaloneWithFlags(a, "the text of an entry marked wrong", run, []string{mark})
 		return
 	}
 	if err := c.File(a.ID, k.ID, run.ID); err == nil {
@@ -666,7 +832,14 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 		return
 	}
 	if same := c.sameClass(a, text, n); same != nil {
-		same.Flags = appendFlag(same.Flags, flagAutoMerged)
+		if !slices.Contains(same.Flags, flagAutoMerged) {
+			same = c.mutateEntryPtr(same)
+			same.Flags = appendFlag(same.Flags, flagAutoMerged)
+			c.commitPatch(entry.EvFile, same, "", "auto_merged", run.ID, &entry.EventPatch{
+				FlagsAdd:    []string{flagAutoMerged},
+				KeepUpdated: true,
+			})
+		}
 		c.fileInto(a, same, "same class", run)
 		run.Counts["consolidate_hard_merged"]++
 		if n.Key != "" {
@@ -725,18 +898,32 @@ func firstNonEmpty(xs ...string) string {
 
 // standalone marks an action looked at and left alone: a one-off, a fact of its own.
 func (c *Curator) standalone(a *entry.Entry, why string, run *store.Run) {
+	c.standaloneWithFlags(a, why, run, nil)
+}
+
+func (c *Curator) standaloneWithFlags(a *entry.Entry, why string, run *store.Run, extraFlags []string) {
+	a = c.mutateEntryPtr(a)
+	now := c.stamp()
 	a.Flags = appendFlag(a.Flags, flagStandalone)
-	a.Updated = c.stamp()
-	c.commit(entry.EvFile, a, "", "standalone: "+why, run.ID)
+	a.Updated = now
+	flags := append([]string{flagStandalone}, extraFlags...)
+	c.commitPatchAt(entry.EvFile, a, "", "standalone: "+why, run.ID, now, &entry.EventPatch{
+		FlagsAdd: flags,
+	})
 	run.Counts["consolidate_standalone"]++
 }
 
 // dropTombstoned: the action says what the user deleted before: it is deleted too.
 func (c *Curator) dropTombstoned(a *entry.Entry, run *store.Run) {
+	a = c.mutateEntryPtr(a)
+	now := c.stamp()
 	a.Deleted = true
 	a.Flags = appendFlag(a.Flags, "tombstoned")
-	a.Updated = c.stamp()
-	c.commit(entry.EvFile, a, "", "tombstoned", run.ID)
+	a.Updated = now
+	c.commitPatchAt(entry.EvFile, a, "", "tombstoned", run.ID, now, &entry.EventPatch{
+		Deleted:  entry.BoolPtr(true),
+		FlagsAdd: []string{"tombstoned"},
+	})
 	run.Counts["consolidate_tombstoned"]++
 }
 
@@ -779,34 +966,143 @@ func basis(e *entry.Entry) string {
 	return hash(e.Shown(), e.Situation, e.Choice, e.Default)[:10]
 }
 
-// settleAll recounts the classes and abstract entries and settles every live entry's status as of today (4.4). A
-// class the weekly review found no impact for stays a candidate while it says the same.
+func latestActiveDayOf(s *store.State) string {
+	if s == nil || len(s.ActiveDays) == 0 {
+		return ""
+	}
+	best := s.ActiveDays[0]
+	for _, d := range s.ActiveDays[1:] {
+		if d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func maxDay(a, b string) string {
+	if b > a {
+		return b
+	}
+	return a
+}
+
+// expandTouchedWithAncestors includes the parent classes and abstracts of any touched entry IDs so a targeted
+// historical settle updates both newly touched actions and their enclosing classes/abstracts.
+func expandTouchedWithAncestors(s *store.State, touched map[string]bool) map[string]bool {
+	if len(touched) == 0 {
+		return touched
+	}
+	out := make(map[string]bool, len(touched))
+	for id := range touched {
+		out[id] = true
+		cur := s.Entries[id]
+		for depth := 0; cur != nil && cur.Parent != "" && depth < 3; depth++ {
+			out[cur.Parent] = true
+			cur = s.Entries[cur.Parent]
+		}
+	}
+	for id, e := range s.Entries {
+		if e == nil || e.Grain == entry.Action || out[id] {
+			continue
+		}
+		if slices.ContainsFunc(e.Members, func(m string) bool { return out[m] }) ||
+			slices.ContainsFunc(e.Counters, func(m string) bool { return out[m] }) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// classNeedsRecount reports whether recount(s, e) would modify any derived field on a class/abstract entry.
+// Computing this read-only avoids triggering CoW Entry clones for thousands of unchanged classes during settleAll.
+func classNeedsRecount(s *store.State, e *entry.Entry, t Tally) bool {
+	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
+		return true
+	}
+	var refs, days []string
+	for _, o := range t.For {
+		if !slices.Contains(refs, o.ref) {
+			refs = append(refs, o.ref)
+		}
+		if !slices.Contains(days, o.day) {
+			days = append(days, o.day)
+		}
+	}
+	sort.Strings(days)
+	if e.Sessions != len(refs) || !slices.Equal(e.ActiveDays, days) || !slices.Equal(e.Kinds, t.Kinds) {
+		return true
+	}
+	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
+		return true
+	}
+	scopes := e.Scopes
+	for _, id := range e.Members {
+		if m := s.Entries[id]; m != nil {
+			scopes = unionScopes(scopes, m.Scopes)
+		}
+	}
+	if !slices.Equal(e.Scopes, scopes) {
+		return true
+	}
+	if e.Facet == entry.World && e.Predicate != "" && e.SingleSource != (len(refs) < 2) {
+		return true
+	}
+	return false
+}
+
+// settleAll recounts the classes and abstract entries and settles every live entry's status as of
+// effectiveToday = maxDay(today, latestActiveDayOf(s)) so historical reruns never flip dormant entries back and forth.
 func (c *Curator) settleAll(today string, run *store.Run) {
+	c.settleSubset(today, run, nil)
+}
+
+func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]bool) {
 	s := c.St.S
+	effectiveToday := maxDay(today, latestActiveDayOf(s))
 	ids := sortedKeys(s.Entries)
 	for _, g := range []entry.Grain{entry.Action, entry.Class, entry.Abstract} {
 		for _, id := range ids {
-			e := s.Entries[id]
-			if e.Grain != g || !e.Live() || e.Status == entry.Retired {
+			if onlyIDs != nil && !onlyIDs[id] {
 				continue
 			}
-			if g != entry.Action {
-				recount(s, e)
+			e := s.Entries[id]
+			if e == nil || e.Grain != g || !e.Live() || e.Status == entry.Retired {
+				continue
 			}
-			d, ask := Settle(s, e, tally(s, e), today)
+			t := tally(s, e)
+			recounted := false
+			if g != entry.Action && classNeedsRecount(s, e, t) {
+				e = c.mutateEntry(id)
+				recount(s, e)
+				t = tally(s, e)
+				recounted = true
+			}
+			d, ask := Settle(s, e, t, effectiveToday)
 			if g == entry.Abstract && d.Status == entry.Stable && !abstractStable(s, e) {
 				d = Decision{entry.Candidate, "fewer than two stable member classes"}
 			}
 			if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 				d = Decision{entry.Candidate, "no impact found by the weekly review"}
 			}
+			var patch *entry.EventPatch
 			if ask {
+				e = c.mutateEntry(id)
 				e.Flags = appendFlag(e.Flags, flagAskedDormant)
 				run.Counts["ask_dormant"]++
+				patch = &entry.EventPatch{FlagsAdd: []string{flagAskedDormant}}
+			}
+			if recounted && (d.Status != e.Status || ask) {
+				if patch == nil {
+					patch = &entry.EventPatch{}
+				}
+				patch.Recount = true
 			}
 			if d.Status != e.Status {
 				run.Counts["status_"+string(d.Status)]++
-				c.setStatus(e, d.Status, d.Why, run.ID)
+				c.setStatusWithPatch(e, d.Status, d.Why, run.ID, patch)
+			} else if patch != nil {
+				patch.KeepUpdated = true
+				c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
 			}
 		}
 	}

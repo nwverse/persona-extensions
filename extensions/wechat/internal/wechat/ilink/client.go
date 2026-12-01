@@ -301,7 +301,12 @@ func (c *Client) call(ctx context.Context, method, path string, body any, authed
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
-		if errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return nil, &Error{Code: CodeTimeout, Msg: "iLink call timed out", Retry: true}
+		case ctx.Err() != nil:
+			return nil, &Error{Code: CodeAborted, Msg: "iLink call cancelled", Retry: true}
+		case errors.Is(cctx.Err(), context.DeadlineExceeded):
 			return nil, &Error{Code: CodeTimeout, Msg: "iLink call timed out", Retry: true}
 		}
 		return nil, &Error{Code: CodeNetwork, Msg: "iLink call failed", Retry: true, err: err}
@@ -336,6 +341,21 @@ func ret(out map[string]any, what string) error {
 // throws on a non-zero ret and is not tried again (its docs/protocol.md, "Return values and errors").
 func refusal(out map[string]any, what string) error {
 	return retStatus(out, what, false)
+}
+
+func sendRefusal(out map[string]any, what string) error {
+	err := refusal(out, what)
+	if err == nil {
+		return nil
+	}
+	// iLink 的 -2 也可能表示限流或其他拒绝，只将已知的上下文失效表现用于尝试新上下文。
+	if status, ok := responseInt(out["ret"]); ok && status == -2 {
+		switch strings.ToLower(strings.TrimSpace(str(out, "errmsg"))) {
+		case "", "prepare failed", "unknown error":
+			return &Error{Code: CodeProtocol, Msg: err.Error() + ", possibly due to stale conversation context", err: ErrSendContextRejected}
+		}
+	}
+	return err
 }
 
 func retStatus(out map[string]any, what string, retry bool) error {
@@ -504,7 +524,7 @@ func (c *Client) SendTextWithID(ctx context.Context, peer, contextToken, clientI
 	if err != nil {
 		return "", err
 	}
-	if err := refusal(out, "the message"); err != nil {
+	if err := sendRefusal(out, "the message"); err != nil {
 		return "", err
 	}
 	return responseMessageID(out["message_id"]), nil

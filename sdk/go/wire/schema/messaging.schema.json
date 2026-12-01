@@ -7,7 +7,7 @@
     "MessagingCapability": {
       "description": "What a source supports (docs \"3. Capabilities\"). The apps show only what is supported; an unknown one is ignored.",
       "type": "string",
-      "enum": ["accounts", "pinned", "mentions", "attachments", "attachment_replies", "threads", "topics", "reactions",
+      "enum": ["send", "read", "read_only", "accounts", "pinned", "mentions", "attachments", "attachment_replies", "threads", "topics", "reactions",
                "read_receipts", "chat_pins", "profiles", "url_previews", "documents", "doc_comments", "posts",
                "edit_history", "translation"]
     },

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -68,6 +67,51 @@ func isUserQuote(ev entry.Evidence) bool {
 
 // contractHardCue mirrors entry.hardCue for cross-entry L1 contract hard-rule detection.
 var contractHardCue = regexp.MustCompile(`以后(都|一律|别|不要|不许)|一律|永远不|绝不|再也不|别再|不要再|不许|他妈|我操|傻逼|[？?]{3,}|(?i)\bnever (do|ask)|\bstop (doing|asking)`)
+
+// properNounShellRe catches concrete single-incident hardware/software/external-product proper nouns that should
+// not leak into de-shelled universal principles or universal collaboration contracts (v0.4.0 §1.4).
+var properNounShellRe = regexp.MustCompile(`(?i)\b(owc|thunderbolt|sonoma|sequoia|ventura|whoop|feishu[-_]cli|discord|slack|telegram|whatsapp|notion|linear|jira|github\s+actions|docker\s+hub|homebrew)\b`)
+
+// hasProperNounOrOps reports whether any of texts names a concrete host, tool, CLI command, API, repository,
+// platform-specific workflow mechanism, or single-incident hardware/software shell (v0.4.0 §1.3/§1.4).
+func hasProperNounOrOps(texts ...string) bool {
+	joined := strings.TrimSpace(strings.Join(texts, " "))
+	if joined == "" {
+		return false
+	}
+	if entry.ClassifyOpsRunbook(&entry.Entry{Facet: entry.Interaction, Text: joined}) {
+		return true
+	}
+	return properNounShellRe.MatchString(joined)
+}
+
+// patternIsOpsRunbook reports whether p belongs in KindOpsRunbook rather than KindPrinciple or KindContract.
+func patternIsOpsRunbook(p *Pattern) bool {
+	if p == nil {
+		return false
+	}
+	if p.Kind == KindOpsRunbook || p.Facet == string(entry.Tools) {
+		return true
+	}
+	if p.Kind == KindProfileCore {
+		return false
+	}
+	return hasProperNounOrOps(p.Text, p.Situation, p.Choice, p.Exception)
+}
+
+// isS3S4Only reports whether e has evidence and every piece of evidence comes solely from S3/S4 agent/tool sessions
+// (never T0 self-report/onboarding or T1 direct user chat/card/todo/message sources).
+func isS3S4Only(e *entry.Entry) bool {
+	if e == nil || entry.IsTrueUserOwned(e) || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Source != entry.SrcAgent && ev.Source != entry.SrcTools {
+			return false
+		}
+	}
+	return true
+}
 
 // sourceGroup is the kind of source a code belongs to: the user's chats with the assistant, cards and to-dos, agent
 // sessions, connected message sources, the user's own notes, the knowledge base, recordings.
@@ -271,7 +315,7 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 	totalCount := 0
 	var walk func(e *entry.Entry, depth int)
 	walk = func(e *entry.Entry, depth int) {
-		if e == nil || !e.Live() || seen[e.ID] {
+		if e == nil || !e.Live() || seen[e.ID] || entry.IsAssistantNote(e.Origin) {
 			return
 		}
 		seen[e.ID] = true
@@ -370,10 +414,24 @@ func (t tally) perspective() string {
 }
 
 // gate checks a pattern against the code gate from its tally; "" when it passes.
+// Profile core patterns pass once backed by any qualified T0/T1 evidence (enforced at candidate selection).
+// Ops runbooks pass with >=1 live evidence entry for on-demand entity recall (never global 4 KB standing).
 // Principles enforce strict cross-scene, independent unique-quote, multi-week and distinctiveness gates.
 // Collaboration contracts pass immediately when hard or user-owned; otherwise require >=2 independent quotes and
 // either cross-scene spread, >=2 weeks, or >=2 merged rule entries.
 func gate(p *Pattern, t tally) string {
+	if p.IsProfileCore() {
+		if len(t.sources) == 0 && !t.hasUserOwned && len(p.EvidenceIDs) == 0 {
+			return GateEmpty
+		}
+		return ""
+	}
+	if p.IsOpsRunbook() {
+		if len(t.sources) == 0 && !t.hasUserOwned && len(p.EvidenceIDs) == 0 {
+			return GateEmpty
+		}
+		return ""
+	}
 	if p.IsContract() {
 		if len(t.sources) == 0 && !t.hasUserOwned {
 			return GateEmpty
@@ -416,67 +474,69 @@ func apply(p *Pattern, t tally) {
 	p.ScenesCount, p.SourcesCount, p.UniqueQuotes = t.sceneCount(), len(t.sources), len(t.uniqueQuotes)
 	p.ActiveWeeks, p.LastEvidence = t.weeks, t.last
 	p.Perspective = t.perspective()
-	p.Rooted = len(t.weeks) >= 4 || (p.IsContract() && p.Hard)
+	p.Rooted = p.IsProfileCore() || len(t.weeks) >= 4 || (p.IsContract() && p.Hard)
 	p.Gate = gate(p, t)
 }
 
-// tags are the categories and the source space a pattern carries (unified design §1.3):
-//   - OriginSpace (restricted space) always taints strictly across every evidence entry and its members.
-//   - Categories follow subject ownership so general collaboration contracts are not evicted by one incidental quote:
-//     a category applies when (a) the pattern's own text/situation/choice/exception triggers it, (b) it is implied by
-//     a tainted OriginSpace, or (c) at least half of the top-level evidence entries carry that category (using explicit
-//     entry categories, or summary-only text classification for legacy untagged entries rather than raw quote scans).
+// tags are the categories and the source space a pattern carries (v0.4.0 §1.6 Payload-First):
+//   - A pattern's own payload (Text/Situation/Choice/Exception) is checked via entry.PayloadCategories.
+//   - Only top-level evidence ids are inspected (never recursively walking 2 levels of e.Members), preventing a single
+//     sensitive child action under a broad Class from contaminating a universal L1 principle or profile_core.
+//   - Work-methodology facets (interaction, tools, workflow, judgement) and ops_runbook patterns inherit a category ONLY
+//     when >=50% of valid top-level ids carry an explicit ByUser label for that category, and NEVER inherit OriginSpace.
+//   - Non-work facets (persona, world) inherit a category ONLY when >=50% of valid top-level ids carry a ByUser label or
+//     their own PayloadCategories match for that category; OriginSpace is inherited ONLY when 100% of valid top-level
+//     ids share the same non-empty OriginSpace.
 func tags(st *store.State, p *Pattern, ids []string) (cats []string, space string) {
+	if p != nil && p.IsOpsRunbook() {
+		return nil, ""
+	}
 	addCat := func(c string) {
 		if c != "" && !slices.Contains(cats, c) {
 			cats = append(cats, c)
 		}
 	}
+	facet := entry.Facet("")
+	isOps := false
 	if p != nil {
-		selfCats, _ := curate.CategoriesOf("", p.Text, p.Situation, p.Choice, p.Exception)
-		for _, c := range selfCats {
+		facet = entry.Facet(p.Facet)
+		isOps = p.IsOpsRunbook()
+		for _, c := range entry.PayloadCategories(facet, p.Text, p.Situation, p.Choice, p.Exception) {
 			addCat(c)
 		}
 	}
+	workMethod := entry.IsWorkMethodFacet(facet) || isOps
 	catCounts := map[string]int{}
 	totalTop := 0
+	allSameSpace := true
+	commonSpace := ""
 	for _, rootID := range ids {
-		if st.Entries[rootID] == nil {
+		e := st.Entries[rootID]
+		if e == nil {
 			continue
 		}
 		totalTop++
-		var all []string
-		var walk func(id string, depth int)
-		walk = func(id string, depth int) {
-			e := st.Entries[id]
-			if e == nil || slices.Contains(all, id) {
-				return
+		if e.OriginSpace == "" {
+			allSameSpace = false
+		} else if commonSpace == "" {
+			commonSpace = e.OriginSpace
+		} else if e.OriginSpace != commonSpace {
+			allSameSpace = false
+		}
+		topCats := map[string]bool{}
+		for _, c := range e.Categories {
+			cn := entry.CategoryOf(c.Name)
+			if cn == "" || slices.Contains(e.CatsRemoved, cn) {
+				continue
 			}
-			all = append(all, id)
-			if depth < 2 {
-				for _, m := range e.Members {
-					if x := st.Entries[m]; x != nil && x.Live() {
-						walk(m, depth+1)
-					}
-				}
+			if c.By == entry.ByUser {
+				topCats[cn] = true
 			}
 		}
-		walk(rootID, 0)
-		topCats := map[string]bool{}
-		for _, id := range all {
-			e := st.Entries[id]
-			if space == "" && e.OriginSpace != "" {
-				space = e.OriginSpace
-			}
-			for _, c := range e.Cats() {
-				topCats[c] = true
-			}
-			if !e.Tagged && e.Sensitive == "" && len(e.Categories) == 0 {
-				words, _ := curate.CategoriesOf("", e.Text, e.Object)
-				for _, c := range words {
-					if !slices.Contains(e.CatsRemoved, c) {
-						topCats[c] = true
-					}
+		if !workMethod {
+			for _, c := range entry.PayloadCategories(e.Facet, e.PayloadTexts()...) {
+				if !slices.Contains(e.CatsRemoved, c) {
+					topCats[c] = true
 				}
 			}
 		}
@@ -490,12 +550,47 @@ func tags(st *store.State, p *Pattern, ids []string) (cats []string, space strin
 				addCat(c)
 			}
 		}
-	}
-	for _, c := range entry.SpaceDefaults(space) {
-		addCat(c)
+		if !workMethod && allSameSpace && commonSpace != "" {
+			space = commonSpace
+			for _, c := range entry.SpaceDefaults(space) {
+				addCat(c)
+			}
+		}
 	}
 	sort.Strings(cats)
 	return cats, space
+}
+
+// effectiveCategories are the categories a pattern still carries under today's Payload-First rules: a
+// work-methodology pattern (interaction, tools, workflow, judgement) or a contract keeps a stored category only while
+// tags still finds it on the pattern's own payload or its user-labelled evidence, so a label an older detector put on
+// a general working rule (bookkeeping by the user's own conventions read as personal finance) is not carried into the
+// profile's sensitive sections. Never adds a category; a persona or world pattern keeps what it has.
+func effectiveCategories(st *store.State, p *Pattern) []string {
+	if p == nil || len(p.Categories) == 0 {
+		return nil
+	}
+	if st == nil || (!entry.IsWorkMethodFacet(entry.Facet(p.Facet)) && !p.IsContract()) {
+		return slices.Clone(p.Categories)
+	}
+	ids := followMerges(st, p.EvidenceIDs)
+	live := liveIDs(st, ids)
+	if p.IsProfileCore() || p.IsOpsRunbook() || p.IsContract() {
+		// As recount: live user-owned evidence counts even when the pool filters it out.
+		for _, id := range ids {
+			if e := st.Entries[id]; e != nil && e.Live() && isUserOwned(e) && !slices.Contains(live, id) {
+				live = append(live, id)
+			}
+		}
+	}
+	now, _ := tags(st, p, append(live, liveIDs(st, followMerges(st, p.CounterIDs))...))
+	var out []string
+	for _, c := range p.Categories {
+		if slices.Contains(now, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // subjects are the names that bring a pattern in: its evidence's (memsrc.Subjects), at most MaxSubjects.

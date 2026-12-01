@@ -6,8 +6,9 @@
   scripts/manifest.py packaged <id>   the runtime manifest: without source-only "tags" and "replaces"
   scripts/manifest.py ids             every extension in extensions/
   scripts/manifest.py check           every manifest is sound (what CI runs): id, version, tags, no retired files,
-                                      the files it references are in its package, its pack members are here, and a
-                                      hub takes its configuration (scripts/config_form.py)
+                                      its files and pack members are here, no reserved module feature names, no
+                                      reserved first-party id taken over, .github/CODEOWNERS owns every reserved
+                                      path, and its planned market release fits the Hub schema
   scripts/manifest.py changed <ref>   the extensions whose version is not what it was at <ref> (new ones too)
   scripts/manifest.py last-released   the commit CI last released for (its newest "market: index after" commit)
   scripts/manifest.py base <ref>…     the first ref HEAD descends from: where a push's release diffs from
@@ -18,7 +19,6 @@ import json, os, posixpath, re, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import catalog
-import config_form
 import icons
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,6 +32,18 @@ PACKAGED_DIRS = ("skills", "assistant", "looks", "assets")
 # names from the tar; failing here names the file to remove before a package is ever built.
 JUNK_NAMES = (".DS_Store", "__pycache__")
 JUNK_PREFIXES = ("._",)
+# Feature names only the hub announces (nwverse/persona#16254): the "modules" marker and each module's flag
+# "module.<id>". A hub drops them from an extension's api.features; a manifest declaring one is refused here.
+RESERVED_FEATURE, RESERVED_FEATURE_PREFIX = "modules", "module."
+# First-party extension ids (nwverse/persona#16265): the hub's own built-ins whose official package keeps their id,
+# which the hub trusts beyond the catalog signature (a built-in's same-id handoff; office's host-granted skills).
+# Anything merged to main is signed with the official key, so code owners review them: CODEOWNERS must own each one's
+# extensions/<id>/, and scripts/ and .github/ that hold this list and that file. No extension may take one over
+# through "replaces". Adding an id here is a change to scripts/, which its code owners review.
+RESERVED_IDS = ("office", "voice", "volc")
+CODEOWNED = (".github/", "scripts/") + tuple("extensions/%s/" % i for i in RESERVED_IDS)
+CODEOWNERS = os.path.join(ROOT, ".github", "CODEOWNERS")
+CODEOWNERS_NAME = ".github/CODEOWNERS"
 
 
 def ids():
@@ -233,6 +245,81 @@ def check_files(id, m):
     return bad
 
 
+def reserved_feature(f):
+    return isinstance(f, str) and (f == RESERVED_FEATURE or f.startswith(RESERVED_FEATURE_PREFIX))
+
+
+def check_features(id, m):
+    """No feature flag a manifest declares is a reserved module name: not in contributes.api[].features, nor in a
+    "features" list of any other contribution, nor in a top-level "features" or "api". Only the hub says which
+    modules are present (from its own build or an approved installed provider); an extension cannot claim one."""
+    bad = []
+
+    def scan(where, value):
+        if isinstance(value, list):
+            for f in value:
+                if reserved_feature(f):
+                    bad.append("extensions/%s: %s declares the reserved feature %r; only the hub announces "
+                               "%r and %s<id> flags" % (id, where, f, RESERVED_FEATURE, RESERVED_FEATURE_PREFIX))
+
+    scan("features", m.get("features"))
+    api = m.get("api")
+    if isinstance(api, dict):
+        scan("api.features", api.get("features"))
+    contributes = m.get("contributes")
+    if isinstance(contributes, dict):
+        for point, items in sorted(contributes.items()):
+            for item in items if isinstance(items, list) else [items]:
+                if isinstance(item, dict):
+                    scan("contributes.%s %s: features" % (point, item.get("id")), item.get("features"))
+    return bad
+
+
+def check_reserved(id, m):
+    """No extension names a first-party id as its "replaces" predecessor: the hub would move that id's installations,
+    settings and trust over to it. Whether one exists here yet makes no difference."""
+    p = m.get("replaces")
+    if p in RESERVED_IDS:
+        return ["extensions/%s: replaces the reserved first-party id %r; only its own extensions/%s/ carries it"
+                % (id, p, p)]
+    return []
+
+
+def codeowners():
+    """CODEOWNERS as (directory, owners) rules in file order, and what is wrong with it. Each rule is an anchored
+    directory "/<dir>/" owned by @user or @org/team handles, so a path's owners are the last rule whose directory holds
+    it (GitHub's last match wins). A pattern this cannot evaluate (a wildcard, a file, an unanchored name) is refused,
+    not guessed at."""
+    try:
+        with open(CODEOWNERS, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        return [], ["%s: %s" % (CODEOWNERS_NAME, e.strerror or e)]
+    rules, bad = [], []
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        pattern, *owners = line.split()
+        where = "%s:%d" % (CODEOWNERS_NAME, n)
+        segments = pattern[1:-1].split("/")
+        if not re.fullmatch(r"/(?:[A-Za-z0-9._-]+/)+", pattern) or any(s in (".", "..") for s in segments):
+            bad.append("%s: %r is not an anchored directory like /scripts/" % (where, pattern))
+        elif not owners or any(not re.fullmatch(r"@[A-Za-z0-9-]+(?:/[A-Za-z0-9._-]+)?", o) for o in owners):
+            bad.append("%s: %s needs one or more @user or @org/team owners" % (where, pattern))
+        else:
+            rules.append((pattern[1:], owners))
+    return rules, bad
+
+
+def check_codeowners():
+    """CODEOWNERS owns every reserved path: each first-party extension's directory, scripts/ and .github/."""
+    rules, bad = codeowners()
+    for d in CODEOWNED:
+        if not any(d.startswith(r) for r, _ in rules):
+            bad.append("%s: no rule owns /%s; reserved first-party paths need code-owner review" % (CODEOWNERS_NAME, d))
+    return bad
+
+
 def check_pack(id, m):
     """A pack's members from its own market (no "market" of their own) are extensions of this repository."""
     bad, here = [], ids()
@@ -283,6 +370,12 @@ def check_junk(id):
 
 
 def check():
+    try:
+        _, market = catalog.verified()
+    except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        print(f"could not verify the signed catalog for manifest compatibility: {error}", file=sys.stderr)
+        return False
+    previous = {entry["manifest"]["id"]: entry for entry in market["extensions"]}
     bad, inventory, sources = [], [], []
     for id in ids():
         try:
@@ -293,17 +386,12 @@ def check():
         sources.append(m)
         if m.get("id") != id:
             bad.append("extensions/%s: the manifest's id is %r, not the directory's name" % (id, m.get("id")))
-        if not catalog.valid_version(m.get("version", "")):
-            bad.append("extensions/%s: version %r is not MAJOR.MINOR.PATCH" % (id, m.get("version")))
         try:
-            inventory.append(catalog.source_entry(m))
+            entry = catalog.source_entry(m)
+            inventory.append(entry)
+            catalog.check_source_release(entry["manifest"], previous.get(id))
         except ValueError as e:
             bad.append("extensions/%s: %s" % (id, e))
-        # A hub refuses a manifest whose configuration its forms can't draw, and drops it from the catalog (#494).
-        try:
-            config_form.check(m)
-        except config_form.Refused as e:
-            bad.append("extensions/%s: a hub refuses this manifest: %s" % (id, e))
         t = m.get("tags", [])
         if not isinstance(t, list) or len(t) > TAGS_MOST or any(not isinstance(x, str) or not 0 < len(x) <= TAG_LONGEST for x in t):
             bad.append("extensions/%s: tags must be at most %d strings of 1 to %d characters" % (id, TAGS_MOST, TAG_LONGEST))
@@ -311,7 +399,8 @@ def check():
         for gone in (OLD, "market.json"):
             if os.path.exists(os.path.join(ROOT, "extensions", id, gone)):
                 bad.append("extensions/%s: no %s (one manifest: %s; see docs/reference.md)" % (id, gone, NEW))
-        bad += check_files(id, m) + check_pack(id, m) + check_junk(id)
+        bad += check_files(id, m) + check_pack(id, m) + check_junk(id) + check_features(id, m) + check_reserved(id, m)
+    bad += check_codeowners()
     try:
         icons.validate_registry(ROOT, sources)
     except (ValueError, OSError, KeyError, TypeError) as e:

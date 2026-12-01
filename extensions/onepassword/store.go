@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"strings"
@@ -35,6 +36,34 @@ type storeValue struct {
 func storeFailure() error {
 	return &ext.Error{Code: codeFailed, Message: "1Password storage failed; inspect item metadata before retrying"}
 }
+
+// storeError maps known non-secret error codes to fixed constant messages so raw op stderr (which could include a
+// value) never leaves the write path, while callers still distinguish locked/not-authorized/offline/not-found failures.
+func storeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case codeLocked:
+			return &ext.Error{Code: codeLocked, Message: "1Password on the resident computer is locked or op is not authorized; unlock 1Password and authorize op before retrying (no desktop prompt was triggered)"}
+		case codeNotSignedIn:
+			return &ext.Error{Code: codeNotSignedIn, Message: "1Password CLI (op) is not signed in on the resident computer"}
+		case codeMissing:
+			return &ext.Error{Code: codeMissing, Message: "op (the 1Password CLI) is not installed on the resident computer"}
+		case "offline":
+			return &ext.Error{Code: "offline", Message: "the configured 1Password computer is offline"}
+		case codeNotFound:
+			return &ext.Error{Code: codeNotFound, Message: "the target 1Password vault or item was not found"}
+		case codeRateLimited:
+			return &ext.Error{Code: codeRateLimited, Message: "1Password rate limit reached; wait before retrying"}
+		case codeRefused:
+			return e
+		}
+	}
+	return storeFailure()
+}
 func storeInfo(key string) []byte { return []byte("persona secret store v1\x00" + key) }
 func storeRandom() string {
 	var b [24]byte
@@ -43,6 +72,30 @@ func storeRandom() string {
 	}
 	return hex.EncodeToString(b[:])
 }
+
+// Native OTP fields require the CLI's TOTP_ identity as well as an otpauth URI.
+// Retyping between ordinary and OTP fields replaces the ID in the same template slot; labels and sections stay intact.
+func hasNativeOTPPrefix(id string) bool {
+	return strings.HasPrefix(id, "TOTP_") && len(id) > len("TOTP_")
+}
+
+func storeFieldID(typ, existing string) string {
+	if typ == "OTP" {
+		if !hasNativeOTPPrefix(existing) {
+			return "TOTP_" + storeRandom()[:26]
+		}
+		return existing
+	}
+	if existing == "" || hasNativeOTPPrefix(existing) {
+		return storeRandom()[:26]
+	}
+	return existing
+}
+
+func storeOTPFailure() error {
+	return &ext.Error{Code: codeFailed, Message: "1Password OTP write verification failed: expected native OTP type and a nonempty live totp code; inspect item metadata before retrying"}
+}
+
 func decodeStore(raw []byte, v any) error {
 	if len(raw) > wire.SecretStoreSealedMost*2 {
 		return storeFailure()
@@ -156,11 +209,13 @@ func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, &ext.Error{Code: "refused", Message: "secret writes require the configured resident op node"}
 	}
 	var out wire.SecretStoreResult
-	if call(ctx, machine, "op.store", in, &out) != nil {
-		return nil, storeFailure()
+	if err := call(ctx, machine, "op.store", in, &out); err != nil {
+		return nil, storeError(err)
 	}
 	if in.Phase == "commit" {
-		a.forgetMeta()
+		if err := a.forgetMeta(); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -250,13 +305,17 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 	return nil, storeFailure()
 }
 func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire.SecretStoreTarget, string, error) {
+	// Never trigger an unattended desktop prompt during describe: verify desktop authorization first via op whoami.
+	if err := n.authorized(ctx); err != nil {
+		return t, "", storeError(err)
+	}
 	vaults, err := n.vaults(ctx)
 	if err != nil {
-		return t, "", storeFailure()
+		return t, "", storeError(err)
 	}
 	v, ok := pick(vaults, t.Vault, func(v op.VaultOverview) (string, string) { return v.ID, v.Title })
 	if !ok {
-		return t, "", storeFailure()
+		return t, "", &ext.Error{Code: codeNotFound, Message: "the target 1Password vault was not found"}
 	}
 	t.Vault = v.ID
 	if t.Operation == "edit" {
@@ -265,7 +324,7 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 		}
 		it, err := n.item(ctx, t.Vault, t.Item)
 		if err != nil {
-			return t, "", storeFailure()
+			return t, "", storeError(err)
 		}
 		t.Title = it.Title
 	}
@@ -275,6 +334,13 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 // Full templates stay inside the node. Raw JSON preserves unrelated fields, sections, URLs and version.
 // Edits refuse items carrying passkeys or attachments because CLI JSON templates cannot safely preserve them.
 func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals []storeValue) (any, error) {
+	// Verify desktop authorization before running any op read/write so a lock or idle expiry during card approval
+	// fails fast with codeLocked instead of triggering an unattended desktop prompt or waiting 60s to time out.
+	if n.run != nil {
+		if err := n.authorized(ctx); err != nil {
+			return nil, storeError(err)
+		}
+	}
 	item := map[string]json.RawMessage{}
 	put := func(m map[string]json.RawMessage, k string, v any) { m[k], _ = json.Marshal(v) }
 	var fields []map[string]json.RawMessage
@@ -284,7 +350,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	if t.Operation == "edit" {
 		raw, err := n.run(ctx, "item", "get", t.Item, "--vault", t.Vault, "--format", "json", "--reveal")
 		if err != nil {
-			return nil, storeFailure()
+			return nil, storeError(err)
 		}
 		defer clear(raw)
 		if json.Unmarshal(raw, &item) != nil {
@@ -359,7 +425,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	}
 
 	// Process deletions first so removing a duplicate field in the same edit clears label ambiguity.
-	deletedIDs := map[string]string{}
+	var removedIDs []string
 	for _, tf := range t.Fields {
 		if !tf.Delete {
 			continue
@@ -384,7 +450,9 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 		}
 		var delID string
 		_ = json.Unmarshal(fields[match]["id"], &delID)
-		deletedIDs[tf.Name] = delID
+		if delID != "" {
+			removedIDs = append(removedIDs, delID)
+		}
 		for _, b := range fields[match] {
 			clear(b)
 		}
@@ -449,8 +517,17 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 			clear(f["value"])
 			put(f, "value", nextVal)
 			put(f, "type", tf.Type)
-			var fid string
-			_ = json.Unmarshal(f["id"], &fid)
+			var oldID string
+			_ = json.Unmarshal(f["id"], &oldID)
+			fid := storeFieldID(tf.Type, oldID)
+			if fid != oldID {
+				if oldID != "" {
+					removedIDs = append(removedIDs, oldID)
+				}
+				delete(f, "totp")
+				delete(f, "reference")
+				put(f, "id", fid)
+			}
 			writtenID[tf.Name] = fid
 			continue
 		}
@@ -477,7 +554,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 				writtenID[tf.Name] = bid
 				writtenPurpose[tf.Name] = bpurpose
 			} else {
-				newID := storeRandom()[:26]
+				newID := storeFieldID(tf.Type, "")
 				put(nf, "id", newID)
 				put(nf, "label", tf.Name)
 				put(nf, "type", tf.Type)
@@ -491,19 +568,27 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 		if err := checkSection(f); err != nil {
 			return nil, err
 		}
-		var fid, fpurpose string
-		_ = json.Unmarshal(f["id"], &fid)
+		var oldID, fpurpose string
+		_ = json.Unmarshal(f["id"], &oldID)
 		_ = json.Unmarshal(f["purpose"], &fpurpose)
-		if tf.Type == "OTP" {
-			delete(f, "totp")
-		}
-		clear(f["value"])
-		put(f, "value", nextVal)
 		typ := tf.Type
-		if bid, _, bpurpose, btype, ok := builtinFieldSpec(category, tf.Name, tf.Type); ok && (fid == bid || strings.EqualFold(fpurpose, bpurpose)) {
+		if bid, _, bpurpose, btype, ok := builtinFieldSpec(category, tf.Name, tf.Type); ok && (oldID == bid || strings.EqualFold(fpurpose, bpurpose)) {
 			typ = btype
 			writtenPurpose[tf.Name] = bpurpose
 		}
+		fid := storeFieldID(typ, oldID)
+		if typ == "OTP" || fid != oldID {
+			delete(f, "totp")
+		}
+		if fid != oldID {
+			if oldID != "" {
+				removedIDs = append(removedIDs, oldID)
+			}
+			delete(f, "reference")
+			put(f, "id", fid)
+		}
+		clear(f["value"])
+		put(f, "value", nextVal)
 		put(f, "type", typ)
 		writtenID[tf.Name] = fid
 	}
@@ -520,7 +605,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	}
 	out, err := run(ctx, template, args...)
 	if err != nil {
-		return nil, storeFailure()
+		return nil, storeError(err)
 	}
 	defer clear(out)
 	n.noteAuthorization(time.Now())
@@ -533,10 +618,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	if json.Unmarshal(out, &saved) != nil || !opID.MatchString(saved.ID) || saved.Vault.ID != t.Vault {
 		return nil, storeFailure()
 	}
-	for _, delID := range deletedIDs {
-		if delID == "" {
-			continue
-		}
+	for _, delID := range removedIDs {
 		for _, sf := range saved.Fields {
 			if sf.ID == delID {
 				return nil, storeFailure()
@@ -581,6 +663,18 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 		}
 		if id == "" || !refSafe(id) {
 			return nil, storeFailure()
+		}
+		if f.Type == "OTP" {
+			verified := false
+			for _, sf := range saved.Fields {
+				if sf.ID == id && hasNativeOTPPrefix(sf.ID) && sf.Type == "OTP" && strings.TrimSpace(sf.TOTP) != "" {
+					verified = true
+					break
+				}
+			}
+			if !verified {
+				return nil, storeOTPFailure()
+			}
 		}
 		refs[f.Name] = "op://" + saved.Vault.ID + "/" + saved.ID + "/" + id
 	}

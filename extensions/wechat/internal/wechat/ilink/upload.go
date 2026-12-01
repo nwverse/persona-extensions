@@ -159,7 +159,7 @@ func (c *Client) SendImage(ctx context.Context, peer, contextToken, clientID str
 	if err != nil {
 		return "", err
 	}
-	if err := refusal(out, "the picture"); err != nil {
+	if err := sendRefusal(out, "the picture"); err != nil {
 		return "", err
 	}
 	return responseMessageID(out["message_id"]), nil

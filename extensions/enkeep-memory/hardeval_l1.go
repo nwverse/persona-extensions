@@ -26,12 +26,23 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 	if st == nil || cutoff == "" {
 		return st
 	}
+	var activeDays []string
+	for _, d := range st.ActiveDays {
+		if d < cutoff {
+			activeDays = append(activeDays, d)
+		}
+	}
 	out := &store.State{
-		Version:    st.Version,
-		Onboarding: st.Onboarding,
-		Contacts:   st.Contacts,
-		Graph:      sliceGraphBefore(st.Graph, cutoff),
-		Entries:    make(map[string]*entry.Entry, len(st.Entries)),
+		Version:      st.Version,
+		Onboarding:   st.Onboarding,
+		Contacts:     sliceContactsBefore(st.Contacts, cutoff),
+		PersonMerges: st.PersonMerges,
+		Switches:     st.Switches,
+		Rhythm:       st.Rhythm,
+		Types:        st.Types,
+		ActiveDays:   activeDays,
+		Graph:        sliceGraphBefore(st.Graph, cutoff),
+		Entries:      make(map[string]*entry.Entry, len(st.Entries)),
 	}
 	for id, e := range st.Entries {
 		if e == nil || (e.First != "" && e.First >= cutoff) {
@@ -66,7 +77,7 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 				if cp.Count <= 0 {
 					cp.Count = len(evs)
 				}
-				isOwned := cp.Origin == entry.Handwritten || cp.Origin == entry.SelfReport || cp.Pinned || cp.User != nil
+				isOwned := entry.IsTrueUserOwned(&cp)
 				if stripped && cp.Count <= 1 && cp.Status == entry.Stable && !isOwned {
 					cp.Status = entry.Candidate
 				}

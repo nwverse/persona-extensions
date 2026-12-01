@@ -37,11 +37,13 @@ JUNK = [
     'assistant/._answer-style.md',
     'assets/.DS_Store',
     'assets/._icon.png',
+    'l10n/._en.json',
 ]
 # Real files that must still ship despite the exclusions.
 KEEP = [
     'skills/weekly-review/SKILL.md',
     'assistant/answer-style.md',
+    'l10n/en.json',
 ]
 # Names that look like junk but must NOT be matched by the basename patterns (no prefix/glob over-reach).
 NEAR_MISS = [
@@ -67,6 +69,8 @@ class PackageJunkTests(unittest.TestCase):
             shutil.copy2(REPO / 'scripts' / name, self.tmp / 'scripts' / name)
         shutil.copytree(REPO / 'extensions' / EXT_ID, self.tmp / 'extensions' / EXT_ID)
         ext = self.tmp / 'extensions' / EXT_ID
+        (ext / 'l10n').mkdir()
+        (ext / 'l10n/en.json').write_text(json.dumps({'name': 'Starter kit'}))
         for rel in JUNK + NEAR_MISS:
             p = ext / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +86,8 @@ class PackageJunkTests(unittest.TestCase):
         self.assertTrue(tarball.is_file())
         with tarfile.open(tarball, 'r:gz') as t:
             names = t.getnames()
+            with t.extractfile(f'{EXT_ID}/l10n/en.json') as translation:
+                self.assertEqual(json.load(translation), {'name': 'Starter kit'})
         # No path component is a junk name: catches files and excluded directories at every depth.
         for n in names:
             for part in n.split('/'):
@@ -92,6 +98,38 @@ class PackageJunkTests(unittest.TestCase):
         # The junk really was in the source tree, so the tar flags did the filtering (not an empty fixture).
         for rel in JUNK:
             self.assertTrue((self.tmp / 'extensions' / EXT_ID / rel).is_file(), rel)
+
+
+class MontereyPackageTests(unittest.TestCase):
+    def test_darwin_hook_manager_and_worker_use_a_monterey_toolchain(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = pathlib.Path(work)
+            (root / 'scripts').mkdir()
+            for name in ('package.sh', 'manifest.py', 'catalog.py', 'config_form.py', 'icons.py'):
+                shutil.copy2(REPO / 'scripts' / name, root / 'scripts' / name)
+            for extension in ('agent-bypass-allow', 'ats'):
+                with self.subTest(extension=extension):
+                    src = root / 'extensions' / extension
+                    src.mkdir(parents=True)
+                    shutil.copy2(REPO / 'extensions' / extension / 'go.mod', src / 'go.mod')
+                    (src / 'main.go').write_text('package main\n\nfunc main() {}\n')
+                    m = json.loads((REPO / 'extensions' / extension / manifest.NEW).read_text())
+                    command = {platform: path for platform, path in m['runtime']['command'].items()
+                               if platform.startswith('darwin-')}
+                    self.assertEqual(set(command), {'darwin-amd64', 'darwin-arm64'})
+                    m['runtime']['command'] = command
+                    m['node']['command'] = command
+                    (src / manifest.NEW).write_text(json.dumps(m))
+                    r = subprocess.run(['bash', 'scripts/package.sh', extension], cwd=root,
+                                       capture_output=True, text=True, timeout=300)
+                    self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                    archive = root / 'dist' / f"{extension}-{m['version']}.tar.gz"
+                    with tarfile.open(archive, 'r:gz') as package:
+                        for path in command.values():
+                            binary = root / pathlib.Path(path).name
+                            binary.write_bytes(package.extractfile(f'{extension}/{path}').read())
+                            version = subprocess.check_output(['go', 'version', str(binary)], text=True)
+                            self.assertRegex(version, r'\bgo1\.26\.\d+\b')
 
 
 class LooksPackageTests(unittest.TestCase):
@@ -150,8 +188,7 @@ def _assert_pre_section_strict_schema(schema):
 
 
 class PreSectionHubCompatibilityTests(unittest.TestCase):
-    """Packaged larkx manifests and its catalog entry must pass the pre-#14833 strict configuration schema so
-    hubs built before section support can still list, install, and upgrade larkx."""
+    """Check the published LarkX compatibility manifest and both names of the current package manifest."""
 
     def test_larkx_package_and_catalog_entry_pass_pre_section_strict_schema(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -170,24 +207,21 @@ class PreSectionHubCompatibilityTests(unittest.TestCase):
             ext_manifest = json.loads(t.extractfile('larkx/persona-extension.json').read().decode('utf-8'))
             legacy_manifest = json.loads(t.extractfile('larkx/persona-plugin.json').read().decode('utf-8'))
 
-        # Packaged manifests and catalog entry stay identical and do not raise engines.persona.
         self.assertEqual(ext_manifest, catalog_manifest)
         self.assertEqual(legacy_manifest, ext_manifest)
-        self.assertNotIn('persona', ext_manifest.get('engines', {}))
+        _, market = catalog.verified()
+        previous = next(entry for entry in market['extensions'] if entry['manifest']['id'] == 'larkx')
+        catalog.check_source_release(ext_manifest, previous)
 
-        # Every published manifest copy must pass the pre-#14833 strict schema (allow_section=False).
-        for label, item in (
-            ('persona-extension.json', ext_manifest),
-            ('persona-plugin.json', legacy_manifest),
-            ('catalog entry', catalog_manifest),
-        ):
+        compatibility = [previous['manifest']]
+        if not catalog.needs_fallback(ext_manifest, previous):
+            compatibility.extend((ext_manifest, legacy_manifest))
+        for item in compatibility:
             config_form.check(item, allow_section=False)
             _assert_pre_section_strict_schema(item['configuration'])
-            for prop_name, prop in item['configuration']['properties'].items():
-                self.assertNotIn('section', prop, '%s: %s' % (label, prop_name))
 
         # Sanity check: injecting section into a copy is caught by both pre-section checks.
-        with_section = json.loads(json.dumps(ext_manifest))
+        with_section = json.loads(json.dumps(previous['manifest']))
         with_section['configuration']['properties']['region']['section'] = 'connection'
         config_form.check(with_section)
         with self.assertRaises(config_form.Refused):

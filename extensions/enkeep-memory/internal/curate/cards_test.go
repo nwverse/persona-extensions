@@ -228,14 +228,11 @@ func TestCardWriteBackSwitches(t *testing.T) {
 	t.Run("on", func(t *testing.T) {
 		c := setup(t, nil)
 		facts, cards := props(c, "person_fact"), props(c, "person_card")
-		if len(facts) != 1 || len(cards) != 1 {
-			t.Fatalf("proposals %d %d", len(facts), len(cards))
+		// v0.5 §5.2: per-fact person_fact pin spam is retired; facts are carried inside person_card.Facts.
+		if len(facts) != 0 || len(cards) != 1 {
+			t.Fatalf("proposals %d %d (want 0 person_fact, 1 person_card)", len(facts), len(cards))
 		}
 		var ch Change
-		_ = json.Unmarshal(facts[0].Change, &ch)
-		if ch.Update.Kind != "people" || ch.Update.ID != "lark-f0" || !strings.Contains(ch.PinLine, "事实：fact-line") || !strings.Contains(ch.PinLine, "chats/g1") {
-			t.Fatalf("pinned fact %+v %q", ch.Update, ch.PinLine)
-		}
 		_ = json.Unmarshal(cards[0].Change, &ch)
 		if ch.Profile == nil || len(ch.Profile.Facts) != 1 || ch.Profile.Facts[0].Text != "fact-line" || len(ch.Profile.Inferences) != 1 ||
 			ch.Profile.Inferences[0].Text != "inferred-line" || ch.Update.Summary != "" || ch.Update.Log != "" {
@@ -264,9 +261,10 @@ func TestCardWriteBackSwitches(t *testing.T) {
 	})
 }
 
-// The fact proposal goes through the proposal flow to a pinned line on the person page.
+// A person_card proposal carries the card's facts (retiring per-fact person_fact spam) and applies cleanly once released.
 func TestCardFactApplied(t *testing.T) {
 	c := cardCurator(t)
+	c.St.S.Cursors[profileCapKey] = "yes@" + c.today()
 	f := cardAct(c, pA, entry.PartFact, "role", "role-1", "chats/g1", "2026-11-02", pA, false)
 	fl := c.create(&entry.Entry{Facet: entry.People, Grain: entry.Class, Person: pA, Part: entry.PartFact, Type: "role", Text: "fact-line"}, "t")
 	_ = c.File(f, fl.ID, "t")
@@ -274,8 +272,14 @@ func TestCardFactApplied(t *testing.T) {
 	var id string
 	for _, p := range c.St.S.Proposals {
 		if p.Kind == "person_fact" {
+			t.Fatalf("unexpected person_fact proposal %+v", p)
+		}
+		if p.Kind == "person_card" {
 			id = p.ID
 		}
+	}
+	if id == "" {
+		t.Fatal("missing person_card proposal")
 	}
 	c.St.Unlock()
 	_, err := c.Decide(context.Background(), id, "accept", "")
@@ -283,14 +287,13 @@ func TestCardFactApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := c.Src.Get(context.Background(), "people", "lark-f0")
+	pw, err := c.profileWriter()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var meta map[string]any
-	_ = json.Unmarshal(d.Meta, &meta)
-	if !strings.Contains(meta["pinned"].(string), "事实：fact-line") {
-		t.Fatalf("pinned %v", meta["pinned"])
+	got, err := pw.ReadProfile(context.Background(), "lark-f0")
+	if err != nil || got == nil || len(got.Facts) != 1 || got.Facts[0].Text != "fact-line" {
+		t.Fatalf("read back profile: %+v err=%v", got, err)
 	}
 }
 

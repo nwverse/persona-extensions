@@ -88,38 +88,68 @@ type Source struct {
 	// Dump, when set, is given every unit day this package makes (replays keep them beside their reports).
 	Dump func(ref, day string, lines []string)
 
-	mu       sync.Mutex
-	day      string // the day the pass reads (Begin)
-	switches map[string]entry.SwitchSetting
-	cursors  map[string]string // committed (State.Cursors)
-	pending  map[string]string // advanced by this pass, committed at End
-	status   map[string]*entry.SourceStatus
-	counted  map[string]bool // "<code>|<ref>@<day>": a unit counted once per pass
-	sessions map[string]hubapi.Session
-	seen     map[string]store.SeenSession // sessions known before this pass (State.SeenSessions, cursors, admitted units)
-	listed   map[string]store.SeenSession // sessions this pass found in the hub's list: kept at End
-	first    map[string]string            // the day of a session's first item, read from the start this pass
-	fromHist map[string]bool              // sessions only the hub's session history listed this pass
-	hist     *store.HistoryRead           // how this pass could list the day's sessions from history (nil: not asked)
-	histAt   time.Time                    // the window's start history was asked for
-	folds    map[string]*foldPage
-	cards    map[string][]hubapi.Interaction // day → the cards of the day
-	cardErr  map[string]error
-	todos    map[string]hubapi.Todo
-	decided  map[string][]hubapi.Decision
-	about    string
-	memories map[string]hubapi.MemoryFile
-	ledgers  map[string][]hubapi.LedgerEntry
-	sentSeen map[int64]bool
-	sentNoID map[string]bool
-	private  map[string]bool // recordings marked private
-	srcOf    map[string]string
-	days     map[string]wire.KBDayResult
+	mu             sync.Mutex
+	day            string // the day the pass reads (Begin)
+	switches       map[string]entry.SwitchSetting
+	cursors        map[string]string // committed (State.Cursors)
+	pending        map[string]string // advanced by this pass, committed at End
+	status         map[string]*entry.SourceStatus
+	counted        map[string]bool // "<code>|<ref>@<day>": a unit counted once per pass
+	sessions       map[string]hubapi.Session
+	seen           map[string]store.SeenSession // sessions known before this pass (State.SeenSessions, cursors, admitted units)
+	listed         map[string]store.SeenSession // sessions this pass found in the hub's list: kept at End
+	first          map[string]string            // the day of a session's first item, read from the start this pass
+	diag           map[string]sessionDiag       // per-session v0.5 read diagnostics and classification this pass
+	fromHist       map[string]bool              // sessions only the hub's session history listed this pass
+	hist           *store.HistoryRead           // how this pass could list the day's sessions from history (nil: not asked)
+	histAt         time.Time                    // the window's start history was asked for
+	folds          map[string]*foldPage
+	foldCache      map[string]*foldCacheEntry      // cross-day fold cache reused across Backfill/Rerun passes
+	foldCacheOrder []string                        // insertion order for bounded foldCache eviction
+	cards          map[string][]hubapi.Interaction // day → the cards of the day
+	cardErr        map[string]error
+	todos          map[string]hubapi.Todo
+	decided        map[string][]hubapi.Decision
+	about          string
+	memories       map[string]hubapi.MemoryFile
+	ledgers        map[string][]hubapi.LedgerEntry
+	sentSeen       map[int64]bool
+	sentNoID       map[string]bool
+	private        map[string]bool // recordings marked private
+	srcOf          map[string]string
+	days           map[string]wire.KBDayResult
 }
 
 type foldPage struct {
-	base  int // the after_seq it was read from
-	items []hubapi.Item
+	base      int // the after_seq it was read from
+	items     []hubapi.Item
+	truncated bool
+}
+
+type sessionDiag struct {
+	sessionClass entry.SessionClass
+	readErr      string
+	readErrAt    string
+	itemsRead    int
+	hasItemsRead bool
+	truncated    bool
+	emptyReason  string
+}
+
+type foldCacheEntry struct {
+	cursor  string
+	updated time.Time
+	page    *foldPage
+}
+
+const maxFoldCacheEntries = 64
+
+// ClearFoldCache clears the in-memory cross-day folded page cache.
+func (s *Source) ClearFoldCache() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.foldCache = map[string]*foldCacheEntry{}
+	s.foldCacheOrder = nil
 }
 
 // With adds the hub's other sources to src.
@@ -139,9 +169,13 @@ func (s *Source) reset() {
 	s.seen = map[string]store.SeenSession{}
 	s.listed = map[string]store.SeenSession{}
 	s.first = map[string]string{}
+	s.diag = map[string]sessionDiag{}
 	s.fromHist = map[string]bool{}
 	s.hist = nil
 	s.folds = map[string]*foldPage{}
+	if s.foldCache == nil {
+		s.foldCache = map[string]*foldCacheEntry{}
+	}
 	s.cards = map[string][]hubapi.Interaction{}
 	s.cardErr = map[string]error{}
 	s.todos = map[string]hubapi.Todo{}
@@ -261,8 +295,17 @@ func (s *Source) End(st *store.State, day string, units int) {
 	for id, v := range s.listed {
 		if cur := st.SeenSessions[id]; cur != nil {
 			v.Last, v.First = max(v.Last, cur.Last), cur.First
+			if v.SessionClass == "" {
+				v.SessionClass = cur.SessionClass
+			}
+			v.ReadErr = cur.ReadErr
+			v.ReadErrAt = cur.ReadErrAt
+			v.ItemsRead = cur.ItemsRead
+			v.Truncated = cur.Truncated
+			v.EmptyReason = cur.EmptyReason
 		}
-		st.SeenSessions[id] = &v
+		copyV := v
+		st.SeenSessions[id] = &copyV
 	}
 	for id, first := range s.first {
 		cur := st.SeenSessions[id]
@@ -276,6 +319,30 @@ func (s *Source) End(st *store.State, day string, units int) {
 		}
 		if cur.First == "" || first < cur.First {
 			cur.First = first
+		}
+	}
+	for id, d := range s.diag {
+		cur := st.SeenSessions[id]
+		if cur == nil {
+			if st.SeenSessions == nil {
+				st.SeenSessions = map[string]*store.SeenSession{}
+			}
+			k := s.seen[id]
+			cur = &k
+			st.SeenSessions[id] = cur
+		}
+		if d.sessionClass.Valid() {
+			cur.SessionClass = d.sessionClass
+		}
+		if d.readErr != "" {
+			cur.ReadErr = d.readErr
+			cur.ReadErrAt = d.readErrAt
+		} else if d.hasItemsRead {
+			cur.ReadErr = ""
+			cur.ReadErrAt = ""
+			cur.ItemsRead = d.itemsRead
+			cur.Truncated = d.truncated
+			cur.EmptyReason = d.emptyReason
 		}
 	}
 	if s.hist != nil {
@@ -514,13 +581,48 @@ func (s *Source) Get(ctx context.Context, kind, id string) (wire.KBDetail, error
 		meta["code"] = entry.SrcAgent
 		s.mu.Lock()
 		se, ok := s.sessions[id]
+		diag := s.diag[id]
+		prev := s.seen[id]
 		s.mu.Unlock()
 		meta["name"] = "Agent 会话"
+		var tags []string
 		if ok {
 			meta["name"] = sessionName(se, s.Machine)
 			if se.Space != "" {
 				meta["space"] = se.Space // entries from it carry the space (0.2.0-beta.40)
 			}
+			if se.Project != "" {
+				meta["project"] = se.Project
+			}
+			if ws := workspaceShortName(se.Project); ws != "" {
+				meta["workspace"] = ws
+				tags = append(tags, "workspace:"+ws)
+			}
+			if se.Agent != "" {
+				meta["agent"] = se.Agent
+				tags = append(tags, "agent:"+se.Agent)
+			}
+			if se.Title != "" {
+				meta["title"] = se.Title
+			}
+			if se.ByPersona {
+				meta["by_persona"] = true
+				tags = append(tags, "by_persona")
+			}
+		}
+		cls := diag.sessionClass
+		if cls == "" {
+			cls = prev.SessionClass
+		}
+		if cls == "" && ok && se.ByPersona {
+			cls = entry.SessionDispatchedTask
+		}
+		if cls.Valid() {
+			meta["session_class"] = string(cls)
+			tags = append(tags, "session_class:"+string(cls))
+		}
+		if len(tags) > 0 {
+			meta["tags"] = tags
 		}
 	case KindAsks:
 		meta["code"], meta["name"] = entry.SrcAsk, "卡片问答 · "+id
@@ -536,7 +638,7 @@ func (s *Source) Get(ctx context.Context, kind, id string) (wire.KBDetail, error
 	case KindAbout:
 		meta["code"], meta["origin"], meta["name"] = entry.SrcAbout, string(entry.SelfReport), "关于我"
 	case KindMemory:
-		meta["code"], meta["origin"], meta["name"] = entry.SrcMemory, string(entry.Handwritten), "助手记忆 · "+id
+		meta["code"], meta["origin"], meta["name"] = entry.SrcMemory, string(entry.OriginAssistantNote), "助手记忆 · "+id
 		s.mu.Lock()
 		if m, ok := s.memories[id]; ok && m.Description != "" {
 			meta["note"] = m.Description
@@ -556,6 +658,7 @@ func (s *Source) Get(ctx context.Context, kind, id string) (wire.KBDetail, error
 }
 
 // countGet counts a document, meeting, event or recording read whole (S8, S11), and remembers each chat's source.
+// Entity lookup kinds ("projects", "people") are skipped so knownEntities/speaker alias lookups never inflate S8.
 func (s *Source) countGet(kind, id string, d wire.KBDetail) {
 	m := kbsrc.DecodeMeta(d)
 	if kind == "chats" {
@@ -564,8 +667,34 @@ func (s *Source) countGet(kind, id string, d wire.KBDetail) {
 		s.mu.Unlock()
 		return
 	}
+	if kind == "projects" || kind == "people" {
+		return
+	}
 	text := strings.TrimSpace(d.Summary + "\n" + d.Recent)
-	if text == "" {
+	lines, nbytes := 0, 0
+	if text != "" {
+		lines = strings.Count(text, "\n") + 1
+		nbytes = len(text)
+	}
+	if mins := trimmedJSONBytes(d.Minutes); len(mins) > 0 {
+		nbytes += len(mins)
+		if lines == 0 {
+			lines = max(1, strings.Count(string(mins), "\n")+1)
+		}
+	}
+	if recap := trimmedJSONBytes(d.Recap); len(recap) > 0 {
+		nbytes += len(recap)
+		if lines == 0 {
+			lines = max(1, strings.Count(string(recap), "\n")+1)
+		}
+	}
+	if metaBytes, metaLines := countableMetaBytes(kind, d.Meta); metaBytes > 0 {
+		nbytes += metaBytes
+		if lines == 0 {
+			lines = metaLines
+		}
+	}
+	if nbytes == 0 {
 		return
 	}
 	code, name := entry.SrcChat, m.Source
@@ -578,7 +707,59 @@ func (s *Source) countGet(kind, id string, d wire.KBDetail) {
 	s.mu.Lock()
 	day := s.day
 	s.mu.Unlock()
-	s.count(code, name, kind+"/"+id, day, strings.Count(text, "\n")+1, len(text))
+	s.count(code, name, kind+"/"+id, day, lines, nbytes)
+}
+
+func trimmedJSONBytes(raw json.RawMessage) []byte {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" || s == "{}" || s == "[]" {
+		return nil
+	}
+	return []byte(s)
+}
+
+// countableMetaBytes returns the byte and line counts of substantive d.Meta payloads for single-JSON KB kinds
+// (docs, meetings, events) whose body lives in d.Meta rather than d.Summary/d.Recent.
+func countableMetaBytes(kind string, raw json.RawMessage) (int, int) {
+	switch kind {
+	case "docs", "meetings", "events":
+	default:
+		return 0, 0
+	}
+	trimmed := trimmedJSONBytes(raw)
+	if len(trimmed) == 0 {
+		return 0, 0
+	}
+	var doc struct {
+		Title   string `json:"title"`
+		Note    string `json:"note"`
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(trimmed, &doc) != nil {
+		return 0, 0
+	}
+	body := strings.TrimSpace(doc.Title + "\n" + doc.Note + "\n" + doc.Content)
+	if body == "" {
+		return 0, 0
+	}
+	return len(trimmed), max(1, strings.Count(body, "\n")+1)
+}
+
+func workspaceShortName(project string) string {
+	p := strings.TrimSpace(project)
+	p = strings.TrimRight(p, "/\\")
+	if p == "" || p == "." || p == "~" {
+		return ""
+	}
+	idx := strings.LastIndexAny(p, "/\\")
+	if idx >= 0 {
+		p = p[idx+1:]
+	}
+	p = strings.TrimSpace(p)
+	if p == "" || p == "." || p == ".." || p == "~" {
+		return ""
+	}
+	return p
 }
 
 // Day reads a unit's day: this package's ("<kind>/<id>") or the knowledge base's and the conversations' (counted as

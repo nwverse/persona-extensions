@@ -1,0 +1,966 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+type text struct {
+	storeLanguage                                                       string
+	invalidPage, invalidAction                                          string
+	overview, status, refresh, back, details, store                     string
+	recent, recentTime, totalTime, owned, library, wishlist, discounted string
+	search, sort, byPlaytime, byLastPlayed, byName, previous, next      string
+	showing, capped                                                     string
+	playStatusAll, playStatusPlayed, playStatusUnplayed                 string
+	noRecent, noGames, noMatches, noFilteredMatches                     string
+	noPlayedGames, noUnplayedGames, missingGame, noWishes               string
+	lastPlayedRow, lastPlayedLabel, lastPlayedSteamDetail               string
+	lastPlayedNever, lastPlayedUnknown                                  string
+	noPrice, priceUnchecked, freeToPlay                                 string
+	inGameBadge, freeBadge, unpricedBadge, pricePendingBadge            string
+	achievements, noAchievements, unlocked, game, playing, unknown      string
+	minutes, hoursMinutes, discount, atLeast, stale                     string
+	friendsPlaying, noFriendsPlaying, moreFriendsPlaying, unknownFriend string
+	invalidFriendSelection                                              string
+	statusViaUnconfigured, statusViaPublic, statusViaWebAPIKey          string
+	states                                                              map[string]string
+	problems                                                            map[problem]string
+
+	recentNews, noRecentNews, communityHub string
+	backlog                                backlogText
+	wishTarget                             wishlistTargetText
+	recap                                  recapText
+	memory                                 memoryText
+	guide                                  setupGuideText
+	storeUI                                publicStoreText
+	storage                                storageText
+
+	inboxPrice, inboxGiveaway, inboxRelease, inboxDemo, inboxRoundup string
+	inboxGiveawayHint, inboxReleaseHint, inboxDemoHint               string
+	inboxThreshold, inboxTarget, inboxNewLow, inboxUnits, inboxTop   string
+}
+
+type setupGuideText struct {
+	// Shared links, badges, and settings path.
+	settingsPath string
+	openSettings string
+	linkProfile  string
+	linkAPIKey   string
+	linkPrivacy  string
+	zeroSession  string
+	readOnly     string
+	actionNeeded string
+	privateBadge string
+	keyRejected  string
+	invalidID    string
+	important    string
+	publicBadge  string
+	uncheckBadge string
+
+	// Unconfigured onboarding guide (problemSetup).
+	introSection      string
+	introTitle        string
+	introSubtitle     string
+	tierNoKeyLabel    string
+	tierNoKeyValue    string
+	tierWithKeyLabel  string
+	tierWithKeyValue  string
+	step1Section      string
+	step1Title        string
+	step1Detail       string
+	step2Section      string
+	step2PublicBadge  string
+	step2PublicTitle  string
+	step2PublicDetail string
+	step2KeyBadge     string
+	step2KeyTitle     string
+	step2KeyDetail    string
+	step3Section      string
+	step3PublicTitle  string
+	step3PublicDetail string
+	step3PlayTitle    string
+	step3PlayDetail   string
+	step4Section      string
+	step4Title        string
+	step4Detail       string
+
+	// Public / zero-API-key mode banner (SteamID64 without steam_api_key).
+	publicTitle        string
+	publicSubtitle     string
+	publicActiveBadge  string
+	publicUnlockTitle  string
+	publicUnlockDetail string
+
+	// Targeted recovery: problemKeyRequiredForVanity.
+	vanityTitle     string
+	vanitySubtitle  string
+	vanityOptABadge string
+	vanityOptATitle string
+	vanityOptADesc  string
+	vanityOptBBadge string
+	vanityOptBTitle string
+	vanityOptBDesc  string
+
+	// Targeted recovery: problemPrivate & problemGameDetails.
+	privacySectionTitle    string
+	privacyProfileTitle    string
+	privacyProfileDetail   string
+	privacyGamesTitle      string
+	privacyGamesDetail     string
+	privacyPlaytimeTitle   string
+	privacyPlaytimeDetail  string
+	gameDetailsCompactHint string
+
+	// Targeted recovery: problemKey.
+	keyTitle          string
+	keySubtitle       string
+	keyCheckTitle     string
+	keyCheckDetail    string
+	keySettingsTitle  string
+	keySettingsDetail string
+
+	// Targeted recovery: problemInvalidID.
+	invalidIDTitle          string
+	invalidIDSubtitle       string
+	invalidIDFormatsTitle   string
+	invalidIDFormatsDetail  string
+	invalidIDSettingsTitle  string
+	invalidIDSettingsDetail string
+
+	// Compact steam-summary overview card states.
+	cardSetupTitle      string
+	cardSetupDetail     string
+	cardSetupBadge      string
+	cardPublicFooter    string
+	cardPrivateFooter   string
+	cardVanityTitle     string
+	cardVanityDetail    string
+	cardVanityBadge     string
+	cardKeyTitle        string
+	cardKeyDetail       string
+	cardKeyBadge        string
+	cardInvalidIDTitle  string
+	cardInvalidIDDetail string
+	cardInvalidIDBadge  string
+	cardCountryTitle    string
+	cardCountryDetail   string
+	cardCountryBadge    string
+}
+
+type publicStoreText struct {
+	connectSection     string
+	connectTitle       string
+	connectSubtitle    string
+	publicStoreBadge   string
+	setupSteps         string
+	searchPlaceholder  string
+	searchSection      string
+	searchSectionQuery string
+	noSearchResults    string
+	clearSearch        string
+	searchUnavailable  string
+	specialsSection    string
+	topSellersSection  string
+	highlightsSection  string
+	highlightsEmpty    string
+	retry              string
+	detailTitle        string
+	aboutSection       string
+	releaseDate        string
+	platforms          string
+	targetDesc         string
+	confirmClearTarget string
+	detailFallbackNote string
+}
+
+type recapText struct {
+	title, period, invalidArgs, noBaseline, window string
+	topGames, addedTime, newGames, annotations     string
+	progress, backlog, movedInto, consumption      string
+	periods                                        map[recapPeriod]string
+}
+
+type memoryText struct {
+	favorites, genres, backlog, annotations, playing, recent string
+	topRated, lowRated, dropped, lastPlayed                  string
+	milestone, completed, achievements, hours, separator     string
+}
+
+type backlogText struct {
+	title, annotation, status, statusUnset, rating, unrated          string
+	note, tags, unmarked, overlap                                    string
+	updatedAt, updatedAtUnknown                                      string
+	notePlaceholder, noteDetail, tagsPlaceholder, tagsDetail         string
+	invalidNote, invalidTags, invalidRating                          string
+	save, clear, confirmClear, saved, cleared, accountChanged        string
+	activity                                                         map[string]string
+	statuses                                                         map[BacklogStatus]string
+	pickFamiliar, pickRecent, pickTime, pickPlaying, pickQueued      string
+	pickPaused, pickUnplayed, pickTried, pickLongTerm, pickCompleted string
+}
+
+type wishlistTargetText struct {
+	detailTitle, marketOverview, currentPrice, observedLow, noHistory string
+	regionCurrency, viewInStore, comingSoon, unreleasedHint, unpriced string
+	wasPriceDiscount, sectionTitle, description, legacyHint           string
+	priceLabel, placeholder, inputDetail, save, clear, confirmClear   string
+	savedToast, cleared, invalidPrice, accountChanged                 string
+	rowHint, metBadge, metBannerTitle, metBannerDetail                string
+}
+
+type storageGroupText struct {
+	title    string
+	subtitle string
+}
+
+type storageText struct {
+	title            string
+	subtitle         string
+	totalLocal       string
+	essentialData    string
+	protectedDetail  string
+	cacheUsed        string
+	cacheUsageLabel  string
+	ofLimitFmt       string
+	clearCache       string
+	confirmClear     string
+	clearedNotice    string
+	clearFailed      string
+	adjustLimit      string
+	essentialSection string
+	essentialFooter  string
+	cacheSection     string
+	cacheFooter      string
+	entryOne         string
+	entryMany        string
+	fileOne          string
+	fileMany         string
+	essentialGroups  map[string]storageGroupText
+	cacheGroups      map[string]storageGroupText
+}
+
+func (s *storageText) entryCount(n int) string {
+	if n == 1 && s.entryOne != "" {
+		return fmt.Sprintf(s.entryOne, n)
+	}
+	return fmt.Sprintf(s.entryMany, n)
+}
+
+func (s *storageText) fileCount(n int) string {
+	if n == 1 && s.fileOne != "" {
+		return fmt.Sprintf(s.fileOne, n)
+	}
+	return fmt.Sprintf(s.fileMany, n)
+}
+
+func (t *backlogText) bucketTitle(bucket string) string {
+	if title := t.activity[bucket]; title != "" {
+		return title
+	}
+	return t.statuses[BacklogStatus(bucket)]
+}
+
+var english = text{
+	storeLanguage: "english",
+	invalidPage:   "Invalid Steam page state.", invalidAction: "Invalid Steam page action.",
+	overview: "Steam overview", status: "Player status", refresh: "Refresh", back: "Back",
+	details: "Game details", store: "Open in Steam Store",
+	recent: "Recently played", recentTime: "Last 2 weeks", totalTime: "Total playtime", owned: "Owned games",
+	library: "Game library", wishlist: "Wishlist", discounted: "Wishlist discounts",
+	search: "Search your library by name or AppID", sort: "Sort library",
+	byPlaytime: "Playtime", byLastPlayed: "Last played", byName: "Name",
+	playStatusAll: "All", playStatusPlayed: "Played", playStatusUnplayed: "Unplayed 0m",
+	previous: "Previous", next: "Next", showing: "%d–%d of %d", capped: "This snapshot includes %d of %d titles.",
+	noRecent: "No games played in the last two weeks.", noGames: "No owned games are visible.",
+	noMatches: "No games match this search.", noFilteredMatches: "No games match this search and filter.",
+	noPlayedGames: "No played games in your library yet.", noUnplayedGames: "No unplayed (0 min) games in your library.",
+	lastPlayedRow: "Last played %s", lastPlayedLabel: "Last played", lastPlayedSteamDetail: "Steam (UTC)",
+	lastPlayedNever: "Never played", lastPlayedUnknown: "Not recorded",
+	missingGame: "This game is unavailable in the current list.",
+	noWishes:    "The wishlist is empty.", noPrice: "No price listed in this region.", priceUnchecked: "Price unavailable.", freeToPlay: "Free to play",
+	inGameBadge: "In game", freeBadge: "Free", unpricedBadge: "Unpriced", pricePendingBadge: "Pending",
+	achievements: "Achievements", noAchievements: "Steam lists no achievements for this game.", unlocked: "%d of %d unlocked",
+	game: "App %d", playing: "Playing %s", unknown: "Status unavailable",
+	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
+	communityHub: "Steam Community Hub",
+	wishTarget: wishlistTargetText{
+		detailTitle:      "Wishlist game",
+		marketOverview:   "Price & store info",
+		currentPrice:     "Current price",
+		observedLow:      "Observed local low",
+		noHistory:        "No local history",
+		regionCurrency:   "Store region / currency",
+		viewInStore:      "View in Steam Store",
+		comingSoon:       "Coming soon",
+		unreleasedHint:   "Not yet released; you can preset a target price",
+		unpriced:         "No price listed",
+		wasPriceDiscount: "Was %s · %d%% off",
+		sectionTitle:     "Target price alert",
+		description:      "When the Steam Store price drops to or below this amount, you will receive a notification if Steam Inbox wishlist alerts are enabled. If the current price already meets your target, it is highlighted immediately here.",
+		legacyHint:       "Currently loaded from legacy settings; saving stores it locally for this account.",
+		priceLabel:       "Target alert price (%s)",
+		placeholder:      "e.g. 99 or 19.99",
+		inputDetail:      "Enter a positive amount in %s (up to two decimal places).",
+		save:             "Save target price",
+		clear:            "Clear target price",
+		confirmClear:     "Remove the target price alert for this wishlist game?",
+		savedToast:       "Target price saved (≤ %s).",
+		cleared:          "Target price cleared.",
+		invalidPrice:     "Enter a positive target price with at most two decimal places (for example, 99 or 19.99).",
+		accountChanged:   "Your Steam account changed. Reopen this game to update its target price.",
+		rowHint:          "Target ≤ %s",
+		metBadge:         "Target met",
+		metBannerTitle:   "Target price reached",
+		metBannerDetail:  "Current Steam Store price is at or below your target (%s).",
+	},
+	recap: recapText{
+		title: "Playtime recap", period: "Period", invalidArgs: "Use month, quarter, year or all, with top_n from 1 to 20.",
+		noBaseline: "This period needs a start snapshot. Open the recap on another day to track playtime changes automatically.",
+		window:     "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
+		annotations: "Current local annotations", progress: "Backlog progress", backlog: "Backlog", movedInto: "%d moved in", consumption: "Backlog started or completed",
+		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All observed history"},
+	},
+	memory: memoryText{
+		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
+		topRated: "Top-rated Steam games include %s.", lowRated: "Low-rated or dropped Steam games include %s.", dropped: "dropped",
+		backlog:     "Visible Steam library has %d waiting or paused, %d marked playing, %d completed, and %d dropped.",
+		annotations: "Local Steam annotations mark %d waiting or paused, %d playing, %d completed, and %d dropped.",
+		playing:     "Currently working through %s on Steam.", recent: "Recently played %s on Steam.",
+		lastPlayed: " Last played on %s (UTC).",
+		milestone:  "Steam milestone for %s (%s).", completed: "marked completed", achievements: "%d/%d achievements unlocked", hours: "%d h played", separator: ", ",
+	},
+	guide: setupGuideText{
+		settingsPath: "Settings › Extensions › Steam",
+		openSettings: "Open Settings",
+		linkProfile:  "Open my Steam profile",
+		linkAPIKey:   "Get Steam Web API Key",
+		linkPrivacy:  "Open Steam Privacy Settings",
+		zeroSession:  "Zero-session",
+		readOnly:     "Read-only",
+		actionNeeded: "Action needed",
+		privateBadge: "Private",
+		keyRejected:  "Key rejected",
+		invalidID:    "Invalid ID",
+		important:    "Important",
+		publicBadge:  "Public",
+		uncheckBadge: "Uncheck",
+
+		introSection:      "Zero-session setup",
+		introTitle:        "Connect your Steam account",
+		introSubtitle:     "Persona uses zero-session read-only access — no Steam account login or session token is stored on the server, avoiding remote-login security alerts.",
+		tierNoKeyLabel:    "No API key",
+		tierNoKeyValue:    "Wishlist, target price alerts & Store discovery",
+		tierWithKeyLabel:  "With Web API key",
+		tierWithKeyValue:  "Profile, library, playtime, achievements & friends",
+		step1Section:      "Step 1 · Get your SteamID",
+		step1Title:        "Paste your Steam profile URL or SteamID64",
+		step1Detail:       "Paste your full Steam profile URL (for example, https://steamcommunity.com/profiles/7656119.../ or https://steamcommunity.com/id/yourname/), or enter your 17-digit SteamID64 or custom ID directly.",
+		step2Section:      "Step 2 · Personal read-only Web API Key (optional)",
+		step2PublicBadge:  "Zero API key",
+		step2PublicTitle:  "Wishlist & Store research work with zero API key",
+		step2PublicDetail: "With only a 17-digit SteamID64 (or /profiles/... URL), Wishlist, Target Price Alerts, and Store Game Discovery work right away.",
+		step2KeyBadge:     "Full library",
+		step2KeyTitle:     "Unlock library, playtime, achievements & friends",
+		step2KeyDetail:    "Register a personal read-only Web API Key at Steam to unlock Profile, Owned Library, Recent Playtime, Playtime Recap, Achievements, and Friends Radar. Any domain label such as localhost works; requires a non-limited Steam account (US$5+ spend). Read-only only — creates no Steam login session.",
+		step3Section:      "Step 3 · Set Steam Privacy to Public",
+		step3PublicTitle:  "Set My profile and Game details to Public",
+		step3PublicDetail: "Steam Web API only reads data visible under your Steam privacy settings. Set Friends List to Public too if you later enable Friends Radar.",
+		step3PlayTitle:    "Uncheck \"Always keep my total playtime private\"",
+		step3PlayDetail:   "Be sure to uncheck \"Always keep my total playtime private even if users can see my game details\" — otherwise Steam reports 0 or empty playtime.",
+		step4Section:      "Step 4 · Save in Settings & Refresh",
+		step4Title:        "Open Settings › Extensions › Steam",
+		step4Detail:       "Paste your Steam profile URL or SteamID64 (and optional Web API key), save your changes, then return here and tap Refresh.",
+
+		publicTitle:        "Public read-only mode · Wishlist & Store Research active",
+		publicSubtitle:     "Zero-session public access is active — Wishlist, target price alerts, and Store discovery work without an API key.",
+		publicActiveBadge:  "Wishlist active",
+		publicUnlockTitle:  "Unlock full library, playtime & achievements",
+		publicUnlockDetail: "Add a personal read-only Web API Key in Settings › Extensions › Steam (any domain label such as localhost works) to unlock Profile, Owned Library, Recent Playtime, Playtime Recap, Achievements, and Friends Radar. Set My profile & Game details to Public and uncheck \"Always keep my total playtime private even if users can see my game details\".",
+
+		vanityTitle:     "Custom profile URL requires a Web API Key",
+		vanitySubtitle:  "Steam requires a Web API key to resolve custom /id/ URLs or vanity names. Update Settings › Extensions › Steam using either option below:",
+		vanityOptABadge: "Option A · Zero key",
+		vanityOptATitle: "Switch to your 17-digit SteamID64 or /profiles/ URL",
+		vanityOptADesc:  "Open your Steam profile to copy your 17-digit SteamID64 or /profiles/... URL and use Wishlist & Store Discovery immediately with zero API key.",
+		vanityOptBBadge: "Option B · Full library",
+		vanityOptBTitle: "Add a personal read-only Web API Key",
+		vanityOptBDesc:  "Register a personal Web API key (any domain label like localhost works) to resolve your custom URL and unlock Profile, Library, Playtime, Achievements, and Friends Radar.",
+
+		privacySectionTitle:    "Check Steam privacy settings",
+		privacyProfileTitle:    "My profile → Public",
+		privacyProfileDetail:   "Required so Persona can read your public Steam profile, status, and wishlist.",
+		privacyGamesTitle:      "Game details → Public",
+		privacyGamesDetail:     "Required to display your owned library, recent games, wishlist, and achievement progress.",
+		privacyPlaytimeTitle:   "Uncheck \"Always keep my total playtime private\"",
+		privacyPlaytimeDetail:  "Uncheck \"Always keep my total playtime private even if users can see my game details\" — otherwise playtime reads as 0 or empty.",
+		gameDetailsCompactHint: "Set Game details to Public in Steam and uncheck \"Always keep my total playtime private even if users can see my game details\".",
+
+		keyTitle:          "Steam rejected the Web API Key",
+		keySubtitle:       "Steam refused the saved Web API key. Re-check or regenerate your personal key, then update it in Settings › Extensions › Steam.",
+		keyCheckTitle:     "Verify or regenerate your personal key",
+		keyCheckDetail:    "Confirm you copied the complete key without extra spaces and that it has not been revoked on Steam. You can also leave the key blank and use a 17-digit SteamID64 for public Wishlist mode.",
+		keySettingsTitle:  "Update in Settings › Extensions › Steam",
+		keySettingsDetail: "Save the updated Personal Steam Web API key (optional), then return here and tap Refresh.",
+
+		invalidIDTitle:          "Check your Steam profile URL or SteamID",
+		invalidIDSubtitle:       "Persona could not recognize or find that Steam account. Open your Steam profile to copy the exact URL, then update Settings › Extensions › Steam.",
+		invalidIDFormatsTitle:   "Accepted formats",
+		invalidIDFormatsDetail:  "https://steamcommunity.com/profiles/7656119.../ · https://steamcommunity.com/id/yourname/ · 17-digit SteamID64 · custom vanity name (with Web API key).",
+		invalidIDSettingsTitle:  "Update in Settings › Extensions › Steam",
+		invalidIDSettingsDetail: "Paste a valid Steam profile URL or 17-digit SteamID64, save, then return here and tap Refresh.",
+
+		cardSetupTitle:      "Connect Steam",
+		cardSetupDetail:     "Zero-session read-only setup · Tap to view guide",
+		cardSetupBadge:      "Setup",
+		cardPublicFooter:    "Public read-only mode · Wishlist active. Add a Web API key in Settings › Extensions › Steam for full library.",
+		cardPrivateFooter:   "Profile is private · Set My profile & Game details to Public and uncheck hide total playtime.",
+		cardVanityTitle:     "Custom URL needs API key",
+		cardVanityDetail:    "Switch to a 17-digit SteamID64 or add a Web API key in Settings.",
+		cardVanityBadge:     "Setup",
+		cardKeyTitle:        "Web API key rejected",
+		cardKeyDetail:       "Re-check or regenerate your key in Settings › Extensions › Steam.",
+		cardKeyBadge:        "Key error",
+		cardInvalidIDTitle:  "Invalid SteamID or URL",
+		cardInvalidIDDetail: "Check your Steam profile URL or SteamID64 in Settings.",
+		cardInvalidIDBadge:  "Check ID",
+		cardCountryTitle:    "Invalid Store region",
+		cardCountryDetail:   "Choose Automatic or a valid ISO country code in Settings.",
+		cardCountryBadge:    "Settings",
+	},
+	storeUI: publicStoreText{
+		connectSection:     "Public Store mode",
+		connectTitle:       "Browse Steam Store · No account needed",
+		connectSubtitle:    "Zero-account public Store mode — no Steam login session, zero ban risk. Paste your Steam profile URL or SteamID64 (and optional read-only Web API key) in Settings › Extensions › Steam to unlock Wishlist, Library, Playtime, and Achievements.",
+		publicStoreBadge:   "Public Store",
+		setupSteps:         "Setup steps",
+		searchPlaceholder:  "Search Steam Store games",
+		searchSection:      "Store search results",
+		searchSectionQuery: "Search · %s",
+		noSearchResults:    "No Steam Store games matched this search.",
+		clearSearch:        "Clear search",
+		searchUnavailable:  "Steam Store search is temporarily unavailable.",
+		specialsSection:    "Featured specials",
+		topSellersSection:  "Top sellers",
+		highlightsSection:  "Public Store highlights",
+		highlightsEmpty:    "Steam Store highlights are temporarily unavailable. You can still search games above or tap Refresh to retry.",
+		retry:              "Retry",
+		detailTitle:        "Store game",
+		aboutSection:       "About this game",
+		releaseDate:        "Release date",
+		platforms:          "Platforms",
+		targetDesc:         "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
+		confirmClearTarget: "Remove the local price target for this game?",
+		detailFallbackNote: "Showing basic Store info. Open the official Steam Store page for complete details.",
+	},
+	storage: storageText{
+		title:            "Storage & cache",
+		subtitle:         "Essential local data is protected. Rebuildable snapshots and cover images stay within your disk cache limit.",
+		totalLocal:       "Total local data",
+		essentialData:    "Essential data",
+		protectedDetail:  "Protected",
+		cacheUsed:        "Cache used",
+		cacheUsageLabel:  "Cache limit",
+		ofLimitFmt:       "of %s (%s)",
+		clearCache:       "Clear cache",
+		confirmClear:     "Clear rebuildable Steam snapshots and cached images? Your ratings, notes, price targets, and history will be kept.",
+		clearedNotice:    "Rebuildable cache cleared. Essential data was kept.",
+		clearFailed:      "Could not clear the Steam cache.",
+		adjustLimit:      "Adjust cache limit",
+		essentialSection: "Essential data",
+		essentialFooter:  "These protected local files store your personal ratings, notes, price targets, and history. They are never removed when clearing cache or reaching the cache limit.",
+		cacheSection:     "Rebuildable cache",
+		cacheFooter:      "Steam serves cached snapshots first and refreshes in the background, automatically evicting the least recently used files when usage exceeds the configured limit.",
+		entryOne:         "%d entry",
+		entryMany:        "%d entries",
+		fileOne:          "%d file",
+		fileMany:         "%d files",
+		essentialGroups: map[string]storageGroupText{
+			"backlog":          {title: "Game statuses, ratings & notes", subtitle: "Personal backlog progress and annotations"},
+			"wishlist_targets": {title: "Wishlist price targets", subtitle: "Per-game local price alert thresholds"},
+			"inbox":            {title: "Inbox alert state", subtitle: "Deduplication cursors and daily alert caps"},
+			"history":          {title: "Price & playtime history", subtitle: "Observed local lows and playtime recap baselines"},
+		},
+		cacheGroups: map[string]storageGroupText{
+			imageCacheDir:      {title: "Covers & avatars", subtitle: "Cached game artwork and player avatars"},
+			artworkCacheGroup:  {title: "Official cover path index", subtitle: "Verified StoreBrowse artwork paths"},
+			accountCacheGroup:  {title: "Account, library & recent games", subtitle: "Profile, owned library, and recent playtime snapshots"},
+			wishlistCacheGroup: {title: "Wishlist & prices", subtitle: "Wishlist items and regional Store price quotes"},
+			gameCacheGroup:     {title: "Achievements & official updates", subtitle: "Achievement schemas, unlock rates, and game news"},
+			publicCacheGroup:   {title: "Public Store browse & search", subtitle: "Featured highlights, search results, and Store metadata"},
+			friendsCacheGroup:  {title: "Friends Radar", subtitle: "Opt-in friend roster and presence snapshots"},
+		},
+	},
+	inboxPrice: "Wishlist price alert", inboxGiveaway: "100% off", inboxRelease: "Released on Steam", inboxDemo: "Demo available",
+	inboxRoundup: "Top wishlist deals", inboxGiveawayHint: "Check the Steam Store page to claim this limited-time offer.",
+	inboxReleaseHint: "This wishlist game has launched. Open its Steam Store page for details.", inboxDemoHint: "Open the Steam Store page to try the free demo.",
+	inboxThreshold: "At least %d%% off", inboxTarget: "Target price reached", inboxNewLow: "New locally observed low",
+	inboxUnits: "%d Steam price units in %s", inboxTop: "%d wishlist games on sale in %s. Top %d offers.",
+	minutes: "%d min", hoursMinutes: "%d h %d min", discount: "%d%% off", atLeast: "%d+", stale: "Showing cached data.",
+	friendsPlaying: "Friends in game", noFriendsPlaying: "No friends with visible in-game activity.",
+	moreFriendsPlaying: "More friends are playing.", unknownFriend: "Steam friend",
+	invalidFriendSelection: "Select a friend by 17-digit SteamID64 or exact nickname, or provide 1–5 distinct SteamID64s.",
+	statusViaUnconfigured:  "Public Store research (account not configured)",
+	statusViaPublic:        "Public read-only (no sign-in session · wishlist & research)",
+	statusViaWebAPIKey:     "Web API key (read-only · no sign-in session)",
+	states: map[string]string{
+		"offline": "Offline", "online": "Online", "busy": "Busy", "away": "Away",
+		"snooze": "Snoozing", "looking_to_trade": "Looking to trade", "looking_to_play": "Looking to play", "invisible": "Invisible",
+	},
+	problems: map[problem]string{
+		problemSetup:                "Enter your Steam profile URL or SteamID64 in Settings › Extensions › Steam.",
+		problemKeyRequired:          "Add a personal Steam Web API key in Settings › Extensions › Steam to read your profile, library, recent games, achievements and friends.",
+		problemKeyRequiredForVanity: "Enter a 17-digit SteamID64 or a /profiles/ URL, or add a personal Steam Web API key to resolve this vanity name.",
+		problemInvalidID:            "Check the Steam profile URL, SteamID64 or vanity name.",
+		problemCountry:              "Leave the Steam Store country blank or enter an assigned two-letter ISO 3166-1 code.",
+		problemKey:                  "Steam rejected the Web API key. Check the saved secret in Settings › Extensions › Steam.",
+		problemPrivate:              "This Steam profile is private. Make the profile public to see its activity.",
+		problemGameDetails:          "Steam did not share these games. Check Game details visibility in Steam.",
+		problemAchievements:         "Steam did not share achievement progress. Availability depends on Steam privacy settings and whether the game supports achievements.",
+		problemWishlist:             "Steam did not share a wishlist. It may be private, empty or unavailable.",
+		problemMissing:              "Steam did not return this item for the selected Store country.",
+		problemRateLimited:          "Steam is rate limiting requests. Try again in a moment.",
+		problemTimeout:              "Steam took too long to respond. Try again in a moment.",
+		problemNetwork:              "Steam is temporarily unavailable. Try again in a moment.",
+		problemResponse:             "Steam returned an unexpected response. Try again in a moment.",
+		problemCanceled:             "The Steam request was canceled.",
+		problemBacklogStore:         "Persona could not access your local Steam backlog.",
+		problemWishlistTargetStore:  "Persona could not access your local Steam wishlist target prices.",
+		problemRecapStore:           "Persona could not access your local playtime history.",
+
+		problemGlobalAchievements:     "Steam did not share global unlock rates for this game.",
+		problemAchievementSchema:      "Steam did not share this game's achievement names and hidden status.",
+		problemAchievementDetails:     "Steam did not share complete personal achievement details. Any global rankings are for all players.",
+		problemAchievementUnlockTimes: "Steam did not share timestamps for some unlocked achievements.",
+		problemGameNews:               "Steam did not share news for this game.",
+
+		problemDiscoveryDisabled: "Steam game research is off (discovery_tools_enabled). You can enable it in Settings › Extensions › Steam.",
+		problemDiscoveryTagArgs:  "Use a Steam language code, a tag query of up to 100 characters and a limit from 1 to 50.",
+		problemDiscoverySearch:   "Use a valid search sort and language, up to eight tags, supported platforms and a nonnegative regional budget with up to two decimal places.",
+		problemDiscoveryDetails:  "Provide one appid or a list of up to %d positive appids, with an optional Steam language code.",
+		problemUnknownStoreTag:   "One or more Steam tags could not be resolved. Look up the exact names with steam_store_tags or use numeric tag IDs.",
+		problemBuiltInTags:       "Using the built-in list of common Steam tags.",
+		problemStoreSearchFailed: "Steam Store search is unavailable and there is no usable cached result for these filters. Try again shortly.",
+		problemPartialLibrary:    "Steam returned only part of the library. Ownership is unknown for titles outside that snapshot.",
+
+		problemFriendsDisabled:  "Friends Radar is off by default. Enable it in the Steam extension settings.",
+		problemFriendList:       "Steam did not share the friends list. Check Friends List visibility in Steam and the saved Web API key in the extension settings.",
+		problemFriendState:      "Steam did not share friend presence in Web API key mode. Check the key and profile visibility in Steam.",
+		problemFriendListCap:    "The friends radar checked up to 2,000 friends.",
+		problemFriendUnverified: "The visible friends list did not verify one or more selected SteamIDs. Their libraries were skipped.",
+		problemFriendName:       "No visible friend has that exact nickname. Check the name or use their SteamID64.",
+		problemFriendNameDup:    "More than one visible friend uses that nickname. Select a friend by SteamID64.",
+		problemFriendLibrary:    "Steam did not share one or more selected friends' game libraries. Check their Game details visibility. The intersection uses the libraries Steam shared.",
+		problemFriendLibraryCap: "The intersection uses up to 20,000 visible games per account. One or more libraries are incomplete.",
+		problemCoopStore:        "Some Store categories could not be checked. Games with unknown multiplayer support are included.",
+	},
+	backlog: backlogText{
+		title: "Backlog & local progress", annotation: "Local backlog annotation", status: "Status", statusUnset: "Not set",
+		rating: "Personal rating", unrated: "Unrated",
+		note: "Note", tags: "Tags", unmarked: "No local annotation", overlap: "A game can count in more than one category.",
+		updatedAt:        "Annotation updated · %s (local)",
+		updatedAtUnknown: "Annotation updated · Not recorded (local)",
+		notePlaceholder:  "Write your progress notes or thoughts (up to 240 characters)",
+		noteDetail:       "Saved locally on this device (up to 240 characters).",
+		tagsPlaceholder:  "e.g. solo, co-op, weekend",
+		tagsDetail:       "Separate multiple tags with commas or spaces (up to 8 tags, 32 characters each).",
+		invalidNote:      "Notes must be valid text of at most 240 characters.",
+		invalidTags:      "Use at most 8 tags, each up to 32 characters, separated by commas or spaces.",
+		invalidRating:    "Choose a personal rating from 1 to 5 stars, or Unrated.",
+		save:             "Save annotation", clear: "Clear annotation", confirmClear: "Clear this game's local status, rating, note and tags?",
+		saved: "Local Steam annotation saved.", cleared: "Local Steam annotation cleared.",
+		accountChanged: "Your Steam account changed. Reopen this game to edit its annotation.",
+		activity: map[string]string{
+			neverPlayed: "Never played", triedUnder2h: "Tried under 2 hours",
+			string(BacklogPlaying): "Playing or recently active", longTerm: "Played 20 hours or more",
+		},
+		statuses: map[BacklogStatus]string{
+			BacklogUnplayed: "Unplayed", BacklogPlaying: "Playing", BacklogQueued: "Queued",
+			BacklogPaused: "Paused", BacklogCompleted: "Completed", BacklogDropped: "Dropped",
+		},
+		pickFamiliar: "You have played it before.", pickRecent: "You played it in the last two weeks.",
+		pickTime: "Its recorded playtime fits your time budget.", pickPlaying: "You marked it as playing.",
+		pickQueued: "You queued it to play next.", pickPaused: "You marked it as paused.",
+		pickUnplayed: "An unopened game from your library.", pickTried: "You have spent under two hours on it.",
+		pickLongTerm: "You have spent at least 20 hours on it.", pickCompleted: "You previously marked it as completed.",
+	},
+}
+
+var chinese = text{
+	storeLanguage: "schinese",
+	invalidPage:   "Steam 页面状态无效。", invalidAction: "Steam 页面操作无效。",
+	overview: "Steam 概况", status: "玩家状态", refresh: "刷新", back: "返回",
+	details: "游戏详情", store: "打开 Steam 商店",
+	recent: "最近游玩", recentTime: "近两周", totalTime: "总游玩时长", owned: "拥有游戏",
+	library: "游戏库", wishlist: "愿望单", discounted: "愿望单打折",
+	search: "按名称或 AppID 搜索游戏库", sort: "游戏库排序",
+	byPlaytime: "游玩时长", byLastPlayed: "最近玩过", byName: "名称",
+	playStatusAll: "全部", playStatusPlayed: "已玩过", playStatusUnplayed: "吃灰未玩（0 分钟）",
+	previous: "上一页", next: "下一页", showing: "第 %d–%d 项，共 %d 项", capped: "此快照包含 %d 款游戏，共 %d 款。",
+	noRecent: "近两周没有游玩记录。", noGames: "没有可见的游戏。",
+	noMatches: "没有符合搜索条件的游戏。", noFilteredMatches: "没有符合当前搜索和筛选条件的游戏。",
+	noPlayedGames: "游戏库里还没有已玩过的游戏。", noUnplayedGames: "游戏库里没有 0 分钟未玩的游戏。",
+	lastPlayedRow: "上次游玩 %s", lastPlayedLabel: "上次游玩", lastPlayedSteamDetail: "Steam 官方（UTC）",
+	lastPlayedNever: "未玩过", lastPlayedUnknown: "暂无记录",
+	missingGame: "当前列表中没有这款游戏。",
+	noWishes:    "愿望单为空。", noPrice: "此地区没有挂牌价格。", priceUnchecked: "暂时无法获取价格。", freeToPlay: "免费游玩",
+	inGameBadge: "正在游玩", freeBadge: "免费", unpricedBadge: "未定价", pricePendingBadge: "待查价",
+	achievements: "成就", noAchievements: "Steam 没有列出这款游戏的成就。", unlocked: "已解锁 %d / %d",
+	game: "应用 %d", playing: "游戏中 · %s", unknown: "状态不可用",
+	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
+	communityHub: "Steam 社区中心",
+	wishTarget: wishlistTargetText{
+		detailTitle:      "愿望单游戏详情",
+		marketOverview:   "价格与商店行情",
+		currentPrice:     "当前售价",
+		observedLow:      "本机观测最低价",
+		noHistory:        "暂无历史记录",
+		regionCurrency:   "商店区域 / 币种",
+		viewInStore:      "在 Steam 商店查看",
+		comingSoon:       "即将推出",
+		unreleasedHint:   "待发售，可提前预设目标价",
+		unpriced:         "暂无报价",
+		wasPriceDiscount: "原价 %s · 优惠 %d%%",
+		sectionTitle:     "目标价提醒",
+		description:      "当 Steam 商店售价降到该金额或以下时，若已开启收件箱愿望单提醒将收到通知；若当前售价已达标，也会在本页立即提示。",
+		legacyHint:       "当前沿用旧配置中的目标价，保存后将转为本机账号独立管理。",
+		priceLabel:       "目标提醒价格（%s）",
+		placeholder:      "例如 99 或 19.99",
+		inputDetail:      "直接输入 %s 正常金额（正数，最多两位小数）。",
+		save:             "保存目标价",
+		clear:            "清除目标价",
+		confirmClear:     "确认清除这款愿望单游戏的目标价提醒？",
+		savedToast:       "已保存目标价（≤ %s）。",
+		cleared:          "已清除目标价提醒。",
+		invalidPrice:     "请输入有效的正数金额（最多两位小数，例如 99 或 19.99）。",
+		accountChanged:   "Steam 账号已切换，请重新打开愿望单详情再修改目标价。",
+		rowHint:          "目标价 ≤ %s",
+		metBadge:         "已达目标价",
+		metBannerTitle:   "已达到目标价",
+		metBannerDetail:  "当前 Steam 商店售价已低于或等于你设定的目标价（%s）。",
+	},
+	recap: recapText{
+		title: "游玩复盘", period: "周期", invalidArgs: "请选择 month、quarter、year 或 all，top_n 可设为 1–20。",
+		noBaseline: "尚缺可对比的周期起点快照。改天再打开复盘，即可自动累计游玩增量。",
+		window:     "观测区间为 %s 至 %s（UTC）。", topGames: "周期内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
+		annotations: "当前本机标注", progress: "吃灰消化与进度", backlog: "待消化", movedInto: "%d 款移入", consumption: "吃灰消化率",
+		periods: map[recapPeriod]string{recapMonth: "月度", recapQuarter: "季度", recapYear: "年度", recapAll: "全部"},
+	},
+	memory: memoryText{
+		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",
+		topRated: "Steam 个人高分游戏包括 %s。", lowRated: "Steam 个人低分或已搁置的游戏包括 %s。", dropped: "已搁置",
+		backlog:     "可见 Steam 游戏库中有 %d 款待玩或暂停、%d 款标注为正在推进、%d 款已通关、%d 款已搁置。",
+		annotations: "Steam 本机标注中有 %d 款待玩或暂停、%d 款正在推进、%d 款已通关、%d 款已搁置。",
+		playing:     "正在推进 Steam 游戏《%s》。", recent: "近两周玩过 Steam 游戏《%s》。",
+		lastPlayed: "上次游玩日期为 %s（UTC）。",
+		milestone:  "Steam 游戏《%s》的里程碑（%s）。", completed: "已标注通关", achievements: "已解锁 %d/%d 项成就", hours: "已玩 %d 小时", separator: "、",
+	},
+	guide: setupGuideText{
+		settingsPath: "设置 › 扩展 › Steam",
+		openSettings: "前往设置",
+		linkProfile:  "打开我的 Steam 个人主页",
+		linkAPIKey:   "前往申请 Steam Web API 密钥",
+		linkPrivacy:  "打开 Steam 隐私设置",
+		zeroSession:  "零会话安全",
+		readOnly:     "仅只读",
+		actionNeeded: "需要调整",
+		privateBadge: "私密",
+		keyRejected:  "密钥无效",
+		invalidID:    "格式有误",
+		important:    "重要提醒",
+		publicBadge:  "设为公开",
+		uncheckBadge: "取消勾选",
+
+		introSection:      "零会话接入指引",
+		introTitle:        "连接你的 Steam 账号",
+		introSubtitle:     "Persona 采用零会话只读访问 —— 服务端不登录 Steam 账号、不保存登录令牌，彻底避免异地登录触发安全告警（红信）。",
+		tierNoKeyLabel:    "免密钥可用",
+		tierNoKeyValue:    "愿望单、目标价提醒与商店游戏调研",
+		tierWithKeyLabel:  "补充 API 密钥",
+		tierWithKeyValue:  "个人资料、游戏库、游玩时长、成就与好友雷达",
+		step1Section:      "第 1 步 · 获取你的 SteamID",
+		step1Title:        "粘贴 Steam 个人主页链接或填写 SteamID64",
+		step1Detail:       "支持直接粘贴完整 Steam 主页链接（例如 https://steamcommunity.com/profiles/7656119.../ 或 https://steamcommunity.com/id/yourname/），也可直接填写 17 位 SteamID64 或自定义 ID。",
+		step2Section:      "第 2 步 · 申请个人只读 Web API 密钥（可选）",
+		step2PublicBadge:  "免密钥",
+		step2PublicTitle:  "仅填 SteamID64 即可立即可用愿望单与商店调研",
+		step2PublicDetail: "仅填写 17 位 SteamID64（或 /profiles/... 链接），无需 API 密钥即可立即使用愿望单、目标价提醒与商店游戏调研。",
+		step2KeyBadge:     "解锁全功能",
+		step2KeyTitle:     "解锁游戏库、游玩时长、成就与好友雷达",
+		step2KeyDetail:    "在 Steam 申请个人只读 Web API 密钥可解锁个人资料、拥有游戏库、近期游玩、游玩复盘、成就与好友开黑雷达。域名栏填 localhost 等任意标识即可；需非受限 Steam 账号（累计消费满 5 美元）；仅用于只读查询，不会产生 Steam 登录会话。",
+		step3Section:      "第 3 步 · 将 Steam 隐私设为公开",
+		step3PublicTitle:  "将「我的个人资料」与「游戏详情」设为公开",
+		step3PublicDetail: "Steam Web API 仅读取你公开的数据；若后续开启「好友开黑雷达」，也请将「好友列表」设为公开。",
+		step3PlayTitle:    "务必取消勾选隐藏总游玩时间",
+		step3PlayDetail:   "请务必取消勾选「即使在我公开游戏详情时，仍将我的总游戏时间设为私密」，否则 Steam 返回的游玩时长将为空或 0。",
+		step4Section:      "第 4 步 · 在设置中保存并刷新",
+		step4Title:        "前往「设置 › 扩展 › Steam」填写并保存",
+		step4Detail:       "打开「设置 › 扩展 › Steam」，粘贴 Steam 个人主页链接或 SteamID64（以及可选的 Web API 密钥）并保存，然后回到本页点击「刷新」。",
+
+		publicTitle:        "公开只读模式 · 愿望单与商店调研已就绪",
+		publicSubtitle:     "当前使用零会话公开只读访问 —— 愿望单、目标价提醒与商店调研无需 API 密钥即可使用。",
+		publicActiveBadge:  "愿望单已就绪",
+		publicUnlockTitle:  "补充个人只读密钥，解锁完整游戏库与时长",
+		publicUnlockDetail: "在「设置 › 扩展 › Steam」补充个人只读 Web API 密钥（申请时域名填 localhost 即可），即可解锁个人资料、拥有游戏库、近期游玩、游玩复盘、成就与好友雷达。同时请在 Steam 公开「我的个人资料」与「游戏详情」，并取消勾选「即使在我公开游戏详情时，仍将我的总游戏时间设为私密」。",
+
+		vanityTitle:     "自定义主页链接需要 Web API 密钥",
+		vanitySubtitle:  "Steam 需要 Web API 密钥才能解析自定义 /id/ 链接或自定义名称。请在「设置 › 扩展 › Steam」任选以下一种方式：",
+		vanityOptABadge: "方案 A · 免密钥",
+		vanityOptATitle: "改用 17 位 SteamID64 或 /profiles/ 链接",
+		vanityOptADesc:  "打开你的 Steam 主页复制 17 位 SteamID64 或 /profiles/... 链接，无需 API 密钥即可立即使用愿望单与商店调研。",
+		vanityOptBBadge: "方案 B · 全功能",
+		vanityOptBTitle: "补充个人只读 Web API 密钥",
+		vanityOptBDesc:  "申请个人只读 Web API 密钥（域名填 localhost 即可），自动解析自定义主页链接并解锁个人资料、游戏库、游玩时长、成就与好友雷达。",
+
+		privacySectionTitle:    "检查 Steam 隐私设置",
+		privacyProfileTitle:    "我的个人资料 → 公开",
+		privacyProfileDetail:   "公开后 Persona 才能读取你的 Steam 资料、在线状态与愿望单。",
+		privacyGamesTitle:      "游戏详情 → 公开",
+		privacyGamesDetail:     "公开后才可读取拥有游戏库、近期游玩、愿望单与成就进度。",
+		privacyPlaytimeTitle:   "务必取消勾选隐藏总游玩时间",
+		privacyPlaytimeDetail:  "请务必取消勾选「即使在我公开游戏详情时，仍将我的总游戏时间设为私密」，否则游玩时长将显示为空或 0。",
+		gameDetailsCompactHint: "请在 Steam 将「游戏详情」设为公开，并务必取消勾选「即使在我公开游戏详情时，仍将我的总游戏时间设为私密」。",
+
+		keyTitle:          "Steam 拒绝了当前 Web API 密钥",
+		keySubtitle:       "Steam 未接受已保存的 Web API 密钥。请核对或重新生成个人密钥，并在「设置 › 扩展 › Steam」更新保存。",
+		keyCheckTitle:     "核对或重新生成个人密钥",
+		keyCheckDetail:    "请确认完整复制了密钥、无多余空格，且未在 Steam 后台吊销。若只需公开愿望单与商店调研，也可清空密钥并填写 17 位 SteamID64。",
+		keySettingsTitle:  "前往「设置 › 扩展 › Steam」更新",
+		keySettingsDetail: "更新并保存「个人 Steam Web API 密钥（可选）」，然后回到本页点击「刷新」。",
+
+		invalidIDTitle:          "请检查 Steam 主页链接或 SteamID",
+		invalidIDSubtitle:       "Persona 无法识别或找到该 Steam 账号。请打开你的 Steam 个人主页复制完整链接，然后在「设置 › 扩展 › Steam」更新保存。",
+		invalidIDFormatsTitle:   "支持的格式",
+		invalidIDFormatsDetail:  "https://steamcommunity.com/profiles/7656119.../ · https://steamcommunity.com/id/yourname/ · 17 位 SteamID64 · 自定义名称（需配合 Web API 密钥）。",
+		invalidIDSettingsTitle:  "前往「设置 › 扩展 › Steam」修改",
+		invalidIDSettingsDetail: "重新粘贴有效的 Steam 主页链接或 17 位 SteamID64 并保存，然后回到本页点击「刷新」。",
+
+		cardSetupTitle:      "连接 Steam",
+		cardSetupDetail:     "零会话只读配置 · 点击查看接入引导",
+		cardSetupBadge:      "待配置",
+		cardPublicFooter:    "公开只读模式 · 愿望单已就绪；在「设置 › 扩展 › Steam」补充 Web API 密钥可解锁完整游戏库。",
+		cardPrivateFooter:   "资料为私密 · 请在 Steam 公开个人资料与游戏详情，并取消勾选隐藏总游玩时间。",
+		cardVanityTitle:     "自定义链接需 API 密钥",
+		cardVanityDetail:    "改填 17 位 SteamID64 或在设置中补充 Web API 密钥。",
+		cardVanityBadge:     "需调整",
+		cardKeyTitle:        "Web API 密钥无效",
+		cardKeyDetail:       "请在「设置 › 扩展 › Steam」核对或重新生成密钥。",
+		cardKeyBadge:        "密钥异常",
+		cardInvalidIDTitle:  "SteamID 或链接无效",
+		cardInvalidIDDetail: "请在设置中核对 Steam 主页链接或 17 位 SteamID64。",
+		cardInvalidIDBadge:  "需核对",
+		cardCountryTitle:    "商店区域设置无效",
+		cardCountryDetail:   "请在设置中选择自动识别或有效的两位国家代码。",
+		cardCountryBadge:    "需核对",
+	},
+	storeUI: publicStoreText{
+		connectSection:     "公开商店模式",
+		connectTitle:       "免账号浏览 Steam 商店",
+		connectSubtitle:    "当前处于零账号公开商店模式 —— 无需登录 Steam、零风控风险。前往「设置 › 扩展 › Steam」粘贴个人主页链接或 SteamID64（及可选只读 Web API 密钥），即可解锁愿望单、游戏库、游玩时长与成就。",
+		publicStoreBadge:   "公开商店",
+		setupSteps:         "查看获取步骤",
+		searchPlaceholder:  "搜索 Steam 商店游戏",
+		searchSection:      "商店搜索结果",
+		searchSectionQuery: "搜索 · %s",
+		noSearchResults:    "未找到匹配的 Steam 商店游戏。",
+		clearSearch:        "清除搜索",
+		searchUnavailable:  "Steam 商店搜索暂不可用。",
+		specialsSection:    "精选特惠",
+		topSellersSection:  "热销商品",
+		highlightsSection:  "公开商店精选",
+		highlightsEmpty:    "Steam 商店精选暂不可用，你仍可在上方搜索游戏或点击刷新重试。",
+		retry:              "重试",
+		detailTitle:        "商店游戏详情",
+		aboutSection:       "游戏简介",
+		releaseDate:        "发售日期",
+		platforms:          "支持平台",
+		targetDesc:         "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
+		confirmClearTarget: "确认清除这款游戏的本机目标价监控？",
+		detailFallbackNote: "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
+	},
+	storage: storageText{
+		title:            "存储与缓存",
+		subtitle:         "必要数据受保护，清理缓存不会删除；可重建快照与封面图片会自动控制在缓存上限内。",
+		totalLocal:       "总本地占用",
+		essentialData:    "必要数据",
+		protectedDetail:  "受保护",
+		cacheUsed:        "缓存已用",
+		cacheUsageLabel:  "缓存上限",
+		ofLimitFmt:       "上限 %s（%s）",
+		clearCache:       "清理缓存",
+		confirmClear:     "清理可重建的 Steam 快照与图片缓存？你的评分、备注、目标价与历史记录都会完整保留。",
+		clearedNotice:    "已清理可重建缓存，必要数据已完整保留。",
+		clearFailed:      "暂时无法清理 Steam 缓存。",
+		adjustLimit:      "调整缓存上限",
+		essentialSection: "必要数据",
+		essentialFooter:  "这些受保护的本机文件保存你的个人评分、备注、愿望单目标价与历史记录，清理缓存或达到缓存上限时绝不会被删除。",
+		cacheSection:     "缓存数据",
+		cacheFooter:      "Steam 会优先展示已缓存的快照并在后台自动刷新；当缓存超出配置的上限时，会自动淘汰最久未使用的文件。",
+		entryOne:         "%d 条",
+		entryMany:        "%d 条",
+		fileOne:          "%d 个文件",
+		fileMany:         "%d 个文件",
+		essentialGroups: map[string]storageGroupText{
+			"backlog":          {title: "游戏状态、评分与备注", subtitle: "本机游玩进度、个人评分、备注与标签"},
+			"wishlist_targets": {title: "愿望单目标价", subtitle: "每款游戏的本机降价目标提醒"},
+			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日上限去重游标"},
+			"history":          {title: "价格与游玩历史", subtitle: "本机观测最低价与游玩复盘基线"},
+		},
+		cacheGroups: map[string]storageGroupText{
+			imageCacheDir:      {title: "封面与头像图片", subtitle: "本地缓存的游戏封面与玩家头像"},
+			artworkCacheGroup:  {title: "官方封面路径索引", subtitle: "经校验的 StoreBrowse 官方封面路径"},
+			accountCacheGroup:  {title: "账号、游戏库与最近游玩", subtitle: "个人资料、拥有游戏库与近期游玩快照"},
+			wishlistCacheGroup: {title: "愿望单与价格快照", subtitle: "愿望单条目与区域商店报价快照"},
+			gameCacheGroup:     {title: "成就与官方更新", subtitle: "成就架构、达成率与官方更新公告"},
+			publicCacheGroup:   {title: "公开商店浏览与搜索", subtitle: "精选特惠、热销榜单、搜索与商店详情"},
+			friendsCacheGroup:  {title: "好友开黑雷达", subtitle: "可选开启的好友名单与在线状态快照"},
+		},
+	},
+	inboxPrice: "愿望单价格提醒", inboxGiveaway: "喜加一", inboxRelease: "Steam 已发售", inboxDemo: "免费试玩已开放",
+	inboxRoundup: "愿望单大促精选", inboxGiveawayHint: "前往 Steam 商店页面查看并领取限时免费优惠。",
+	inboxReleaseHint: "这款愿望单游戏已发售，可前往 Steam 商店查看。", inboxDemoHint: "前往 Steam 商店页面下载免费试玩。",
+	inboxThreshold: "折扣达到 %d%%", inboxTarget: "已达到目标价", inboxNewLow: "本机观测新低",
+	inboxUnits: "%d Steam 价格单位（%s）", inboxTop: "%d 款愿望单游戏在 %s 区打折，精选 %d 款。",
+	minutes: "%d 分钟", hoursMinutes: "%d 小时 %d 分钟", discount: "优惠 %d%%", atLeast: "%d+", stale: "当前显示缓存数据。",
+	friendsPlaying: "好友在玩", noFriendsPlaying: "当前没有好友公开显示正在游玩。",
+	moreFriendsPlaying: "还有其他好友正在游玩。", unknownFriend: "Steam 好友",
+	invalidFriendSelection: "请用单个 17 位 SteamID64 或完整昵称指定好友，也可提供 1–5 个不重复的 SteamID64。",
+	statusViaUnconfigured:  "公开商店调研（未配置账号）",
+	statusViaPublic:        "公开只读（无登录会话 · 愿望单与调研）",
+	statusViaWebAPIKey:     "Web API 密钥（只读 · 无登录会话）",
+	states: map[string]string{
+		"offline": "离线", "online": "在线", "busy": "忙碌", "away": "离开",
+		"snooze": "暂离", "looking_to_trade": "想交易", "looking_to_play": "想玩游戏", "invisible": "隐身",
+	},
+	problems: map[problem]string{
+		problemSetup:                "请在「设置 › 扩展 › Steam」填写 Steam 个人主页链接或 SteamID64。",
+		problemKeyRequired:          "请在「设置 › 扩展 › Steam」添加个人 Steam Web API 密钥，以读取个人资料、游戏库、近期游玩、成就和好友。",
+		problemKeyRequiredForVanity: "请填写 17 位 SteamID64 或 /profiles/ 主页链接，或添加个人 Steam Web API 密钥以解析自定义名称。",
+		problemInvalidID:            "请检查 Steam 个人主页链接、SteamID64 或自定义名称。",
+		problemCountry:              "请留空以自动识别 Steam 商店区域，或填写有效的两位 ISO 3166-1 国家代码。",
+		problemKey:                  "Steam 拒绝了 Web API 密钥，请在「设置 › 扩展 › Steam」检查已保存的密钥。",
+		problemPrivate:              "此 Steam 个人资料为私密状态。公开资料后可查看游戏活动。",
+		problemGameDetails:          "Steam 未共享这些游戏。请检查 Steam 中「游戏详情」的可见性。",
+		problemAchievements:         "Steam 未共享成就进度。可见范围取决于 Steam 隐私设置及游戏是否支持成就。",
+		problemWishlist:             "Steam 未共享愿望单。愿望单可能为私密、为空或暂不可访问。",
+		problemMissing:              "Steam 未返回所选商店地区的此项目。",
+		problemRateLimited:          "Steam 正在限制请求频率，请稍后重试。",
+		problemTimeout:              "Steam 响应超时，请稍后重试。",
+		problemNetwork:              "Steam 暂时不可用，请稍后重试。",
+		problemResponse:             "Steam 返回了无法识别的数据，请稍后重试。",
+		problemCanceled:             "Steam 请求已取消。",
+		problemBacklogStore:         "Persona 无法访问本机 Steam 游戏标注。",
+		problemWishlistTargetStore:  "Persona 无法访问本机 Steam 愿望单目标价。",
+		problemRecapStore:           "Persona 无法访问本机 Steam 游玩历史。",
+
+		problemGlobalAchievements:     "Steam 未共享这款游戏的全球成就达成率。",
+		problemAchievementSchema:      "Steam 未共享这款游戏的成就名称和隐藏状态。",
+		problemAchievementDetails:     "Steam 未共享完整的个人成就明细。全球榜单适用于所有玩家。",
+		problemAchievementUnlockTimes: "Steam 未共享部分已解锁成就的解锁时间。",
+		problemGameNews:               "Steam 未共享这款游戏的更新消息。",
+
+		problemDiscoveryDisabled: "Steam 游戏调研已关闭（discovery_tools_enabled）。可在「设置 › 扩展 › Steam」开启。",
+		problemDiscoveryTagArgs:  "请使用 Steam 语言代码，输入最多 100 字的标签关键词，并将返回上限设为 1–50。",
+		problemDiscoverySearch:   "请使用有效的排序、语言和平台，提供最多 8 个标签，以及最多两位小数的非负地区预算。",
+		problemDiscoveryDetails:  "请提供一个 appid，或最多 %d 个正整数 appids，可选填 Steam 语言代码。",
+		problemUnknownStoreTag:   "无法识别一个或多个 Steam 标签。请用 steam_store_tags 查询准确名称，或直接提供标签 ID。",
+		problemBuiltInTags:       "当前使用内置的 Steam 常用标签。",
+		problemStoreSearchFailed: "Steam 商店搜索暂不可用，且这组筛选条件没有可用的缓存结果。请稍后重试。",
+		problemPartialLibrary:    "Steam 只返回了部分游戏库，无法确认快照以外游戏的拥有状态。",
+
+		problemFriendsDisabled:  "好友开黑雷达默认关闭，请在 Steam 扩展设置中开启。",
+		problemFriendList:       "Steam 未共享好友列表。请检查 Steam 的好友列表隐私设置和扩展的 Web API 密钥。",
+		problemFriendState:      "Steam 未通过 Web API 密钥模式共享好友状态。请检查密钥和 Steam 资料的可见性。",
+		problemFriendListCap:    "好友开黑雷达最多检查 2,000 位好友。",
+		problemFriendUnverified: "可见的好友列表无法确认部分所选 SteamID 的好友身份，已跳过其游戏库。",
+		problemFriendName:       "可见好友中没有完全匹配的昵称。请检查昵称，或使用好友的 SteamID64。",
+		problemFriendNameDup:    "多位可见好友使用相同的昵称，请使用 SteamID64 指定好友。",
+		problemFriendLibrary:    "Steam 未共享部分所选好友的游戏库。请检查对方的「游戏详情」可见性。交集使用 Steam 已共享的游戏库。",
+		problemFriendLibraryCap: "每个账号最多使用 20,000 款可见游戏计算交集，部分游戏库数据不完整。",
+		problemCoopStore:        "暂时无法确认部分商店类别，结果保留联机支持情况未知的游戏。",
+	},
+	backlog: backlogText{
+		title: "吃灰盘点与标注", annotation: "本机游戏标注", status: "游玩状态", statusUnset: "未设置",
+		rating: "个人评分", unrated: "未评分",
+		note: "个人备注", tags: "自定义标签", unmarked: "暂无本机标注", overlap: "同一款游戏可能计入多个分类。",
+		updatedAt:        "标注更新时间 · %s（本机）",
+		updatedAtUnknown: "标注更新时间 · 暂无记录（本机）",
+		notePlaceholder:  "记录游玩进度、攻略心得或下次打开提醒（最多 240 字）",
+		noteDetail:       "仅保存在本机，最多 240 字。",
+		tagsPlaceholder:  "例如：RPG, 联机, 周末短局",
+		tagsDetail:       "支持中英文逗号或空格分隔多个标签，最多 8 个、每个最多 32 字，保存时自动去重。",
+		invalidNote:      "个人备注需为有效文本且不超过 240 字。",
+		invalidTags:      "最多填写 8 个标签，每个不超过 32 字（用逗号或空格分隔）。",
+		invalidRating:    "个人评分请选择 1–5 星或未评分。",
+		save:             "保存标注", clear: "清除标注", confirmClear: "清除这款游戏的本机状态、评分、备注和标签？",
+		saved: "已保存本机 Steam 游戏标注。", cleared: "已清除本机 Steam 游戏标注。",
+		accountChanged: "Steam 账号已切换，请重新打开游戏详情再编辑标注。",
+		activity: map[string]string{
+			neverPlayed: "从未打开", triedUnder2h: "试水不足 2 小时",
+			string(BacklogPlaying): "正在推进或近两周活跃", longTerm: "游玩至少 20 小时",
+		},
+		statuses: map[BacklogStatus]string{
+			BacklogUnplayed: "未玩", BacklogPlaying: "正在推进", BacklogQueued: "待玩",
+			BacklogPaused: "暂停", BacklogCompleted: "已通关", BacklogDropped: "已搁置",
+		},
+		pickFamiliar: "你之前玩过这款游戏。", pickRecent: "你在近两周玩过这款游戏。",
+		pickTime: "已有游玩时长在你今晚的时间预算内。", pickPlaying: "你把这款游戏标记为正在推进。",
+		pickQueued: "你已把这款游戏排入待玩清单。", pickPaused: "你把这款游戏标记为暂停。",
+		pickUnplayed: "游戏库里还没打开过的一款游戏。", pickTried: "你在这款游戏上试水不足两小时。",
+		pickLongTerm: "你已在这款游戏上投入至少 20 小时。", pickCompleted: "你之前把这款游戏标记为已通关。",
+	},
+}
+
+func textFor(locale string) *text {
+	language, _, _ := strings.Cut(strings.ToLower(strings.ReplaceAll(locale, "_", "-")), "-")
+	if language == "" || language == "zh" {
+		return &chinese
+	}
+	return &english
+}
+
+func (t *text) message(issue problem, stale bool) string {
+	if issue == "" {
+		if stale {
+			return t.stale
+		}
+		return ""
+	}
+	message := t.problems[issue]
+	if message == "" {
+		message = t.problems[problemResponse]
+	}
+	if stale {
+		return t.stale + " " + message
+	}
+	return message
+}
+
+func (t *text) presence(p *player) string {
+	if p != nil {
+		if p.Playing != "" {
+			return fmt.Sprintf(t.playing, p.Playing)
+		}
+		if p.PlayApp != 0 {
+			return fmt.Sprintf(t.playing, t.gameName(p.PlayApp, ""))
+		}
+		if state := t.states[p.State]; state != "" {
+			return state
+		}
+	}
+	return t.unknown
+}
+
+func (t *text) gameName(appID uint32, name string) string {
+	if name != "" {
+		return name
+	}
+	return fmt.Sprintf(t.game, appID)
+}
+
+func (t *text) playtime(n uint64) string {
+	if n < 60 {
+		return fmt.Sprintf(t.minutes, n)
+	}
+	return fmt.Sprintf(t.hoursMinutes, n/60, n%60)
+}

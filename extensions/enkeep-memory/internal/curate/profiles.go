@@ -131,13 +131,17 @@ func (c *Curator) ReleaseProfiles() int {
 	return n
 }
 
-// ProfileWarnings are the warnings of profile writes: ones the hub did not keep, and fields it did not use.
+// ProfileWarnings are the warnings of profile writes: ones the hub did not keep, fields it did not use,
+// and an active Tier 1 auto-apply circuit breaker pause notice.
 func (c *Curator) ProfileWarnings() []string {
 	var out []string
 	for _, p := range c.St.S.Proposals {
 		if p.Kind == "person_card" && p.Status == "blocked" && readbackFailedOn(p) != "" {
 			out = append(out, p.Target+"："+p.Needs)
 		}
+	}
+	if w := c.AutoApplyBreakerWarning("person_card"); w != "" {
+		out = append(out, w)
 	}
 	return out
 }

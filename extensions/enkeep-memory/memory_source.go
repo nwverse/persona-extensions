@@ -7,12 +7,89 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // memorySourceID is the memory_sources contribution's id (persona-extension.json).
 const memorySourceID = "memory"
+
+type personPortraitsCacheKey struct {
+	st          *store.State
+	entriesLen  int
+	contactsLen int
+	mergesLen   int
+	graphMerges int
+	k14On       bool
+	k15On       bool
+	today       string
+	focusLimit  int
+	lang        string
+	dualChannel bool
+	gen         uint64
+}
+
+type extrasCacheKey struct {
+	ppKey            personPortraitsCacheKey
+	ov               *overview.State
+	ovPatternsLen    int
+	led              *ledger.State
+	ledRulesLen      int
+	ledUpdatedAt     string
+	pt               *portrait.Portrait
+	ptGeneratedAt    string
+	ptBasisHash      string
+	includeAllLedger bool
+}
+
+type exitTraceCacheKey struct {
+	extrasKey extrasCacheKey
+	room      int
+}
+
+type memorySourceCache struct {
+	gen              uint64
+	ppKey            personPortraitsCacheKey
+	ppValid          bool
+	ppItems          []entry.PersonPortraitExport
+	ppBuilds         uint64
+	memKey           extrasCacheKey
+	memValid         bool
+	memExtras        []memsrc.Extra
+	traceExtrasKey   extrasCacheKey
+	traceExtrasValid bool
+	traceExtras      []memsrc.Extra
+	exitKey          exitTraceCacheKey
+	exitValid        bool
+	exitCands        []memsrc.Candidate
+	exitTraces       []entry.ExitTraceItem
+}
+
+func (a *app) invalidateMemoryCaches() {
+	if a == nil {
+		return
+	}
+	a.memCacheMu.Lock()
+	a.memCache.gen++
+	a.memCache.ppValid = false
+	a.memCache.ppItems = nil
+	a.memCache.memValid = false
+	a.memCache.memExtras = nil
+	a.memCache.traceExtrasValid = false
+	a.memCache.traceExtras = nil
+	a.memCache.exitValid = false
+	a.memCache.exitCands = nil
+	a.memCache.exitTraces = nil
+	a.memCacheMu.Unlock()
+	memsrc.ClearPagePoolCache()
+}
 
 // memory answers the hub's memory_sources calls (memory.entries, 0.2.0-beta.42): one page of the curated entries,
 // read from the last published snapshot, never from the live state (a run holds the store's lock for its whole pass,
@@ -38,7 +115,251 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	return res, err
 }
 
-// memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot.
+// exportPersonPortraitsFromState builds Focus Roster dual-channel exports purely from a read-only state snapshot.
+// When dualChannel is false, private Channel 2 fields (PortraitSummary, Inferred, UserEvals, ReportedMentions)
+// are stripped so memsrc emits only objective Channel 1 (person:fact:<id>) items.
+func exportPersonPortraitsFromState(st *store.State, today string, focusLimit int, lang string, dualChannel bool) []entry.PersonPortraitExport {
+	if st == nil || len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
+		return nil
+	}
+	in := people.Input{
+		Entries:     st.Entries,
+		Contacts:    st.Contacts,
+		Merges:      st.PersonMerges,
+		GraphMerges: graph.PersonMergesFromGraph(st),
+		Switches:    st.Switches,
+		Rhythm:      st.Rhythm,
+		Today:       today,
+	}
+	return exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)
+}
+
+func exportPersonPortraitsWithIndex(idx *people.CardIndex, focusLimit int, lang string, dualChannel bool) []entry.PersonPortraitExport {
+	items := people.ExportPersonPortraitsWithIndex(idx, focusLimit, lang)
+	if !dualChannel {
+		for i := range items {
+			items[i].PortraitSummary = ""
+			items[i].Inferred = nil
+			items[i].UserEvals = nil
+			items[i].ReportedMentions = nil
+		}
+	}
+	return items
+}
+
+func (a *app) personPortraitsKey(st *store.State, gen uint64) personPortraitsCacheKey {
+	if st == nil {
+		return personPortraitsCacheKey{gen: gen}
+	}
+	today := latestActiveDay(st)
+	if today == "" && a.c != nil {
+		today = a.localDay()
+	}
+	focusLimit := people.DefaultFocusLimit
+	dualChannel := true
+	if a.c != nil {
+		focusLimit = a.c.Cfg.FocusLimit()
+		dualChannel = a.c.Cfg.PeoplePortraitDualChannel
+	}
+	graphMerges := 0
+	if st.Graph != nil {
+		graphMerges = len(st.Graph.Merges)
+	}
+	return personPortraitsCacheKey{
+		st:          st,
+		entriesLen:  len(st.Entries),
+		contactsLen: len(st.Contacts),
+		mergesLen:   len(st.PersonMerges),
+		graphMerges: graphMerges,
+		k14On:       entry.On(st.Switches, entry.K14People),
+		k15On:       entry.On(st.Switches, entry.K15Inferred),
+		today:       today,
+		focusLimit:  focusLimit,
+		lang:        a.prefLang(),
+		dualChannel: dualChannel,
+		gen:         gen,
+	}
+}
+
+func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey) []entry.PersonPortraitExport {
+	if st == nil || len(st.Contacts) == 0 || !key.k14On {
+		return nil
+	}
+	a.memCacheMu.RLock()
+	if a.memCache.ppValid && a.memCache.ppKey == key {
+		items := a.memCache.ppItems
+		a.memCacheMu.RUnlock()
+		return items
+	}
+	a.memCacheMu.RUnlock()
+
+	items := exportPersonPortraitsFromState(st, key.today, key.focusLimit, key.lang, key.dualChannel)
+
+	a.memCacheMu.Lock()
+	// Store only if no invalidation occurred while building.
+	if a.memCache.gen == key.gen {
+		a.memCache.ppKey = key
+		a.memCache.ppItems = items
+		a.memCache.ppValid = true
+		a.memCache.ppBuilds++
+	}
+	a.memCacheMu.Unlock()
+	return items
+}
+
+func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool) (extrasCacheKey, *overview.State, *ledger.State, *portrait.Portrait) {
+	a.memCacheMu.RLock()
+	gen := a.memCache.gen
+	a.memCacheMu.RUnlock()
+
+	ppKey := a.personPortraitsKey(st, gen)
+	var ov *overview.State
+	ovLen := 0
+	if a.ov != nil {
+		ov = a.ov.Snapshot()
+		if ov != nil {
+			ovLen = len(ov.Patterns)
+		}
+	}
+	led := a.ledgerSnapshot()
+	ledLen := 0
+	ledUpdated := ""
+	if led != nil {
+		ledLen = len(led.Rules)
+		ledUpdated = led.UpdatedAt
+	}
+	pt := a.portraitLoadedSnapshot()
+	ptGen := ""
+	ptBasis := ""
+	if pt != nil {
+		ptGen = pt.GeneratedAt
+		ptBasis = pt.BasisHash
+	}
+	key := extrasCacheKey{
+		ppKey:            ppKey,
+		ov:               ov,
+		ovPatternsLen:    ovLen,
+		led:              led,
+		ledRulesLen:      ledLen,
+		ledUpdatedAt:     ledUpdated,
+		pt:               pt,
+		ptGeneratedAt:    ptGen,
+		ptBasisHash:      ptBasis,
+		includeAllLedger: includeAllLedger,
+	}
+	return key, ov, led, pt
+}
+
+// buildExtras assembles the overview L1 extras plus the v0.5 carrier Extra (ledger rules, 10-dim portrait,
+// and Focus people dual-channel exports), cached by immutable snapshot pointers so multi-page memory.entries
+// reads and UI subpages avoid redundant O(N) rebuilds.
+func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra {
+	key, ov, led, pt := a.buildExtrasKey(st, includeAllLedger)
+
+	a.memCacheMu.RLock()
+	if includeAllLedger {
+		if a.memCache.traceExtrasValid && a.memCache.traceExtrasKey == key {
+			cached := a.memCache.traceExtras
+			a.memCacheMu.RUnlock()
+			return cached
+		}
+	} else {
+		if a.memCache.memValid && a.memCache.memKey == key {
+			cached := a.memCache.memExtras
+			a.memCacheMu.RUnlock()
+			return cached
+		}
+	}
+	a.memCacheMu.RUnlock()
+
+	var extras []memsrc.Extra
+	if ov != nil {
+		extras = overview.Exits(ov)
+	}
+	var carrier memsrc.Extra
+	if led != nil {
+		if includeAllLedger {
+			carrier.LedgerItems = led.ExportAll()
+		} else {
+			carrier.LedgerItems = led.ExportResident()
+		}
+	}
+	if pt != nil {
+		pv := pt.ExportView()
+		if pv.BioOverview != "" || len(pv.Claims) > 0 {
+			carrier.Portrait = &pv
+		}
+	}
+	if st != nil && len(st.Contacts) > 0 {
+		carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey)
+	}
+	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		extras = append(extras, carrier)
+	}
+
+	a.memCacheMu.Lock()
+	if a.memCache.gen == key.ppKey.gen {
+		if includeAllLedger {
+			a.memCache.traceExtrasKey = key
+			a.memCache.traceExtras = extras
+			a.memCache.traceExtrasValid = true
+		} else {
+			a.memCache.memKey = key
+			a.memCache.memExtras = extras
+			a.memCache.memValid = true
+		}
+	}
+	a.memCacheMu.Unlock()
+	return extras
+}
+
+// memoryExtras returns the extras passed into memsrc.HubPageWith for live memory.entries RPCs.
+func (a *app) memoryExtras(st *store.State) []memsrc.Extra {
+	return a.buildExtras(st, false)
+}
+
+// traceExtras returns the extras passed into memsrc.CompileResident / memsrc.TraceExits for ExitTrace audits.
+func (a *app) traceExtras(st *store.State) []memsrc.Extra {
+	return a.buildExtras(st, true)
+}
+
+// exitTraces compiles the current standing set and deterministic ExitTrace without taking the store lock,
+// cached per immutable snapshot + resident budget so ledgerPage / ledgerRulePage return rapidly.
+func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTraceItem) {
+	if st == nil {
+		return nil, nil
+	}
+	room := memsrc.ResidentBytes
+	if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
+		room = a.c.Cfg.ResidentBytes
+	}
+	extrasKey, _, _, _ := a.buildExtrasKey(st, true)
+	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room}
+
+	a.memCacheMu.RLock()
+	if a.memCache.exitValid && a.memCache.exitKey == ek {
+		cands, traces := a.memCache.exitCands, a.memCache.exitTraces
+		a.memCacheMu.RUnlock()
+		return cands, traces
+	}
+	a.memCacheMu.RUnlock()
+
+	cands, traces := memsrc.CompileResident(st, a.traceExtras(st), room)
+
+	a.memCacheMu.Lock()
+	if a.memCache.gen == extrasKey.ppKey.gen {
+		a.memCache.exitKey = ek
+		a.memCache.exitCands = cands
+		a.memCache.exitTraces = traces
+		a.memCache.exitValid = true
+	}
+	a.memCacheMu.Unlock()
+	return cands, traces
+}
+
+// memoryPage is one page from the snapshot, with the pool's counts; not_ready before the first snapshot. It is the hub's
+// read (memsrc.HubPageWith, 0.4.3 / 0.5.1): only the entries the hub uses, at most memsrc.HubPoolMost, so a complete read
+// never passes the hub's page bound.
 func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State == nil {
@@ -47,7 +368,34 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 	if p.ResidentBytes == 0 && a.c != nil {
 		p.ResidentBytes = a.c.Cfg.ResidentBytes
 	}
-	return memsrc.PageWith(snap.State, snap.Profile, a.overviewExtras(), p)
+	return memsrc.HubPageWith(snap.State, snap.Profile, a.memoryExtras(snap.State), p)
+}
+
+// warmMemoryPoolAsync pre-builds the sorted memory.entries pool for the current snapshot in a background goroutine
+// so the first memory.entries RPC after startup or a curation pass hits the warm cache instead of paying cold-build CPU.
+func (a *app) warmMemoryPoolAsync() {
+	if a == nil || a.c == nil || a.c.Live == nil {
+		return
+	}
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		return
+	}
+	residentBytes := a.c.Cfg.ResidentBytes
+	go func() {
+		if a.c.Live.Snapshot() != snap {
+			return
+		}
+		extras := a.memoryExtras(snap.State)
+		if a.c.Live.Snapshot() != snap {
+			return
+		}
+		_, _, _ = memsrc.HubPageWith(snap.State, snap.Profile, extras, memsrc.Params{
+			Contribution:  memorySourceID,
+			Limit:         1,
+			ResidentBytes: residentBytes,
+		})
+	}()
 }
 
 // memoryReading reads every page as the hub would (200 a page, at most 5 pages) and says what came back, for
@@ -81,6 +429,8 @@ func (a *app) memoryReading() string {
 		p.After = res.After
 	}
 	return fmt.Sprintf("memory.entries: %d entr(ies) in %d page(s) of %d in the pool (%d active, %d standing), tagged %t "+
-		"(%d of the pool read before the 0.2.0-beta.40 tagging rules, tagged by them on reading), in %d ms",
-		got, pages, n.Entries, active, standing, tagged, n.Backfilled, time.Since(t0).Milliseconds())
+		"(%d of the pool read before the 0.2.0-beta.40 tagging rules, tagged by them on reading), in %d ms; "+
+		"left out for the hub: %d candidate or dormant (the hub takes active entries only), %d past the %d-entry bound",
+		got, pages, n.Entries, active, standing, tagged, n.Backfilled, time.Since(t0).Milliseconds(),
+		n.Withheld, n.Capped, memsrc.HubPoolMost)
 }

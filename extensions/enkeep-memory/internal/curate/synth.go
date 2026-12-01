@@ -17,8 +17,14 @@ const sameName = 0.6
 // entry not filed yet is recalled, judged and filed (consolidate.go), the counts are taken again and the statuses
 // settled. The daily pass does the same for its own day; this catches up after a rerun or a pass without a model.
 func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Run, error) {
+	if !dry {
+		c.runMu.Lock()
+		defer c.runMu.Unlock()
+	}
 	c.St.Lock()
 	defer c.St.Unlock()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	run := &store.Run{ID: fmt.Sprintf("synth-%s-%d", day, c.now().Unix()), Kind: "synth", Period: day,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
 	var m model.Model
@@ -39,7 +45,7 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 		return nil, err
 	}
 	if metered != nil {
-		run.Counts["model_calls"] = metered.Calls
+		run.Counts["model_calls"] = metered.CallsCount()
 	}
 	for _, u := range c.St.S.Usage {
 		if u.Day == day && (u.Step == "consolidate" || u.Step == "abstract" || u.Step == "review") {
@@ -57,37 +63,75 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 	return run, err
 }
 
-// weeklyEntries is the weekly consolidation of the entries: catch up the filing, lift what passes the abstract gate,
-// put the exits' entries to the impact question, clean the relations, and settle the statuses as of the week's end.
-func (c *Curator) weeklyEntries(ctx context.Context, m model.Model, today string, run *store.Run) {
+// runSynthForWeekly executes S12a_synth inside RunWeekly without re-acquiring c.runMu and without holding
+// c.St.Lock() during model calls. Uses a deterministic run ID ("synth-"+weeklyRunID) so crash-recovery retries
+// never duplicate a completed synth run.
+func (c *Curator) runSynthForWeekly(ctx context.Context, day, weeklyRunID string, dry bool) (*store.Run, error) {
+	synthID := "synth-" + weeklyRunID
+	c.St.Lock()
+	for _, r := range c.St.S.Runs {
+		if r.ID == synthID && r.Finished != "" && !r.DryRun {
+			c.St.Unlock()
+			return r, nil
+		}
+	}
+	run := &store.Run{
+		ID:      synthID,
+		Kind:    "synth",
+		Period:  day,
+		Started: c.now().UTC().Format(time.RFC3339),
+		DryRun:  dry,
+		Counts:  map[string]int{},
+	}
+	c.St.BeginEventBatch()
 	if rep, err := c.Migrate(); err != nil {
 		run.Notes = append(run.Notes, "迁移旧判断层："+err.Error())
 	} else {
 		run.Counts["migrated_new"] = rep.New
 	}
-	if err := c.Consolidate(ctx, m, today, run); err != nil {
-		run.Notes = append(run.Notes, "整理没做完："+err.Error())
-		return
+	if err := c.St.EndEventBatch(); err != nil {
+		c.logf("synth migrate event flush: %v", err)
 	}
-	if m == nil {
-		run.Notes = append(run.Notes, "模型不可用：本周没有升抽象层，也没有做影响复核")
-		return
+	c.St.Unlock()
+
+	usage := &bufferedUsage{}
+	var m model.Model
+	var metered *model.Metered
+	if c.Model != nil {
+		metered = &model.Metered{Model: c.Model, Usage: usage, Day: day}
+		m = metered
+	} else {
+		c.St.Lock()
+		run.Notes = append(run.Notes, "模型不可用：只重新计数，没有归档新的条目")
+		c.St.Unlock()
 	}
-	if err := c.mergeClasses(ctx, m, run); err != nil {
-		run.Notes = append(run.Notes, "类的合并没做完："+err.Error())
+	if err := c.consolidateUnlocked(ctx, m, day, run, !dry); err != nil {
+		return nil, err
 	}
-	if err := c.mergeRules(ctx, m, run); err != nil {
-		run.Notes = append(run.Notes, "规矩合并没做完："+err.Error())
+
+	c.St.Lock()
+	defer c.St.Unlock()
+	usage.Flush(c.St)
+	if metered != nil {
+		run.Counts["model_calls"] = metered.CallsCount()
 	}
-	c.settleAll(today, run)
-	if err := c.liftAbstracts(ctx, m, run); err != nil {
-		run.Notes = append(run.Notes, "抽象层没做完："+err.Error())
+	for _, u := range c.St.S.Usage {
+		if u.Day == day && (u.Step == "consolidate" || u.Step == "abstract" || u.Step == "review") {
+			run.Tokens += u.In + u.Out
+		}
 	}
-	c.settleAll(today, run)
-	if err := c.reviewImpact(ctx, m, run); err != nil {
-		run.Notes = append(run.Notes, "影响复核没做完："+err.Error())
+	run.Finished = c.now().UTC().Format(time.RFC3339)
+	run.Report = c.synthReport(day, run)
+	c.St.S.Runs = upsertRunLocked(c.St.S.Runs, run)
+	if dry {
+		return run, nil
 	}
-	c.settleAll(today, run)
+	if err := c.St.FlushEvents(); err != nil {
+		return nil, err
+	}
+	err := c.St.Save()
+	c.Publish()
+	return run, err
 }
 
 // Recount takes the entries' counts again and settles their statuses as of today (after the user changed something).

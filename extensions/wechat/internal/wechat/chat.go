@@ -12,6 +12,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -30,6 +31,7 @@ const (
 	// typingEvery is how often "typing…" is shown again while the hub keeps asking for it.
 	typingEvery = 5 * time.Second
 	maxSeen     = 200
+	maxReplied  = 1024
 	strangerGap = 10 * time.Minute
 	// typingFor: "typing…" is let go when the hub has not asked for it again in this long (it asks every 5 s while a
 	// turn goes on): a hub that went away does not leave it on.
@@ -39,8 +41,16 @@ const (
 // handle takes one message the bot got: someone else's gets one line saying whose bot it is; the owner's goes to the
 // hub, which knows what it is (a command, an answer to what was asked, a message for the conversation).
 func (b *Bot) handle(ctx context.Context, c *ilink.Client, creds ilink.Credentials, m ilink.Message) {
-	owner := m.From == creds.UserID
 	b.mu.Lock()
+	if b.client != c || b.st.Creds == nil || *b.st.Creds != creds {
+		b.mu.Unlock()
+		return
+	}
+	if m.From != creds.UserID {
+		b.mu.Unlock()
+		b.stranger(ctx, c, m)
+		return
+	}
 	if slices.Contains(b.st.Seen, m.ID) {
 		b.mu.Unlock()
 		return
@@ -50,15 +60,9 @@ func (b *Bot) handle(ctx context.Context, c *ilink.Client, creds ilink.Credentia
 		b.st.Seen = b.st.Seen[len(b.st.Seen)-maxSeen:]
 	}
 	b.status.LastEvent = b.opt.Now()
-	if owner {
-		b.st.Context = m.ContextToken
-	}
+	b.st.Context = m.ContextToken
 	b.saveLocked(ctx)
 	b.mu.Unlock()
-	if !owner {
-		b.stranger(ctx, c, m)
-		return
-	}
 	msg := b.compose(ctx, c, creds.UserID, m)
 	if empty(msg) {
 		return
@@ -82,12 +86,24 @@ func (b *Bot) stranger(ctx context.Context, c *ilink.Client, m ilink.Message) {
 		b.mu.Unlock()
 		return
 	}
-	b.replied[m.From] = now
 	for who, at := range b.replied {
 		if now.Sub(at) >= strangerGap {
 			delete(b.replied, who)
 		}
 	}
+	if len(b.replied) >= maxReplied {
+		var oldestKey string
+		var oldestAt time.Time
+		for who, at := range b.replied {
+			if oldestKey == "" || at.Before(oldestAt) {
+				oldestKey, oldestAt = who, at
+			}
+		}
+		if oldestKey != "" {
+			delete(b.replied, oldestKey)
+		}
+	}
+	b.replied[m.From] = now
 	b.mu.Unlock()
 	b.send(ctx, c, m.From, m.ContextToken, m.ID, "", t(b.lang(), "chat.stranger"))
 }
@@ -101,8 +117,11 @@ func (b *Bot) send(ctx context.Context, c *ilink.Client, peer, contextToken, rep
 	}
 	parts := splitText(text)
 	ids := newSendIDs(ref, peer, 0, parts, nil)
+	sendText := func(id, text string) (string, error) {
+		return c.SendTextWithID(ctx, peer, contextToken, id, text)
+	}
 	for i, part := range parts {
-		if !b.sendPiece(ctx, c, peer, contextToken, replyTo, ref, partOf(i, len(parts)), ids.parts[i], part) {
+		if err := b.sendPiece(ctx, sendText, peer, replyTo, ref, partOf(i, len(parts)), ids.parts[i], part); err != nil {
 			return false
 		}
 	}
@@ -144,22 +163,22 @@ func retry(ctx context.Context, try func() error) error {
 // sendPiece sends one text piece with id as its client_id, trying a failure that may pass again. Its final result is
 // logged with the inbound message, ref, what (its place: part=i/n, or note) and duration, never the text; a piece WeChat
 // confirmed goes into the quote index.
-func (b *Bot) sendPiece(ctx context.Context, c *ilink.Client, peer, contextToken, replyTo, ref, what, id, text string) bool {
+func (b *Bot) sendPiece(ctx context.Context, sendText func(id, text string) (string, error), peer, replyTo, ref, what, id, text string) error {
 	started := time.Now()
 	var serverID string
 	err := retry(ctx, func() (err error) {
-		serverID, err = c.SendTextWithID(ctx, peer, contextToken, id, text)
+		serverID, err = sendText(id, text)
 		return err
 	})
 	took := time.Since(started)
 	if err != nil {
 		log.Printf("wechat: send reply_to=%q ref=%q %s result=failure duration=%s error_type=%s error=%v",
 			replyTo, ref, what, took, ilink.ErrorType(err), err)
-		return false
+		return err
 	}
 	log.Printf("wechat: send reply_to=%q ref=%q %s result=success duration=%s", replyTo, ref, what, took)
 	b.rememberOutbound(peer, serverID, text, nil)
-	return true
+	return nil
 }
 
 // rememberOutbound keeps what the bot sent the owner in the quote index by its server message id (text, or a
@@ -218,27 +237,58 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 	ctx, cancel := context.WithTimeout(ctx, sendDeadline)
 	defer cancel()
 	peer := creds.UserID
+	refreshed := false
+	refreshContext := func(err error) bool {
+		if refreshed || !errors.Is(err, ilink.ErrSendContextRejected) || ctx.Err() != nil {
+			return false
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if gen != b.sendGen || b.client != c || b.st.Creds != creds {
+			return false
+		}
+		latest := b.st.Context
+		if latest == "" || latest == contextToken {
+			return false
+		}
+		contextToken, refreshed = latest, true
+		return true
+	}
+	sendText := func(id, text string) (string, error) {
+		serverID, err := c.SendTextWithID(ctx, peer, contextToken, id, text)
+		if refreshContext(err) {
+			return c.SendTextWithID(ctx, peer, contextToken, id, text)
+		}
+		return serverID, err
+	}
+	sendImage := func(id string, upload ilink.Uploaded) (string, error) {
+		serverID, err := c.SendImage(ctx, peer, contextToken, id, upload)
+		if refreshContext(err) {
+			return c.SendImage(ctx, peer, contextToken, id, upload)
+		}
+		return serverID, err
+	}
 	ids := sendIDsOf(p.Ref, peer, round, sum, len(parts), len(p.Images))
 	pr := b.resume(p.Ref, gen, ids)
 	if textDone, imagesDone := countIn(pr.done, ids.parts), countIn(pr.done, ids.images); textDone > 0 || imagesDone > 0 {
 		log.Printf("wechat: send reply_to=%q ref=%q resume text=%d/%d image=%d/%d",
 			p.ReplyTo, p.Ref, textDone, len(parts), imagesDone, len(p.Images))
 	}
-	failed := func() (wire.ChannelSendResult, error) {
+	failed := func(cause error) (wire.ChannelSendResult, error) {
 		b.keep(p.Ref, gen, pr)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			log.Printf("wechat: send reply_to=%q ref=%q stopped: out of time (%s at most); the hub's retry goes on from here",
 				p.ReplyTo, p.Ref, sendDeadline)
 		}
-		return wire.ChannelSendResult{}, sendFailed{b.lang()}
+		return wire.ChannelSendResult{}, sendFailed{lang: b.lang(), cause: cause}
 	}
 	for i, part := range parts {
 		id := ids.parts[i]
 		if pr.done[id] {
 			continue
 		}
-		if !b.sendPiece(ctx, c, peer, contextToken, p.ReplyTo, p.Ref, partOf(i, len(parts)), id, part) {
-			return failed()
+		if err := b.sendPiece(ctx, sendText, peer, p.ReplyTo, p.Ref, partOf(i, len(parts)), id, part); err != nil {
+			return failed(err)
 		}
 		pr.done[id] = true
 	}
@@ -248,10 +298,10 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 			continue
 		}
 		up := pr.uploaded(id)
-		switch b.sendImage(ctx, c, peer, contextToken, p.ReplyTo, p.Ref, id, i, len(p.Images), img, &up) {
+		switch b.sendImage(ctx, c, sendImage, peer, p.ReplyTo, p.Ref, id, i, len(p.Images), img, &up) {
 		case imageFailed:
 			pr.upload, pr.uploadOf = up, id
-			return failed()
+			return failed(nil)
 		case imageSkipped:
 			pr.skipped[id] = true
 		}
@@ -259,8 +309,8 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 	}
 	if n := countIn(pr.skipped, ids.images); n > 0 {
 		note := t(b.lang(), "chat.images_not_sent", "count", strconv.Itoa(n))
-		if !b.sendPiece(ctx, c, peer, contextToken, p.ReplyTo, p.Ref, "note", ids.note(n), note) {
-			return failed()
+		if err := b.sendPiece(ctx, sendText, peer, p.ReplyTo, p.Ref, "note", ids.note(n), note); err != nil {
+			return failed(err)
 		}
 	}
 	b.forget(p.Ref)
@@ -513,7 +563,7 @@ const (
 // that only sends it, and Send keeps it for the hub's next send of the ref. Its final result is logged like a text
 // piece's, with image=i/n in place of part=i/n (never the picture, its upload URL or keys); a picture WeChat confirmed
 // goes into the quote index.
-func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, peer, contextToken, replyTo, ref, id string, i, n int, img wire.ChannelBlob, upload *ilink.Uploaded) imageResult {
+func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, send func(string, ilink.Uploaded) (string, error), peer, replyTo, ref, id string, i, n int, img wire.ChannelBlob, upload *ilink.Uploaded) imageResult {
 	started := time.Now()
 	head := fmt.Sprintf("wechat: send reply_to=%q ref=%q image=%d/%d", replyTo, ref, i+1, n)
 	data, err := base64.StdEncoding.DecodeString(img.Data)
@@ -535,7 +585,7 @@ func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, peer, contextToken
 				return err
 			}
 		}
-		serverID, err = c.SendImage(ctx, peer, contextToken, id, *upload)
+		serverID, err = send(id, *upload)
 		return err
 	})
 	took := time.Since(started)
@@ -553,9 +603,17 @@ func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, peer, contextToken
 }
 
 // sendFailed: WeChat did not take the message (logged by the hub, which sends it again with the same ref).
-type sendFailed struct{ lang string }
+type sendFailed struct {
+	lang  string
+	cause error
+}
 
-func (e sendFailed) Error() string { return t(e.lang, "chat.send_failed") }
+func (e sendFailed) Error() string {
+	if errors.Is(e.cause, ilink.ErrSendContextRejected) {
+		return t(e.lang, "chat.send_context")
+	}
+	return t(e.lang, "chat.send_failed")
+}
 
 // empty says whether m has nothing to hand on.
 func empty(m wire.ChannelMessage) bool {
@@ -570,7 +628,7 @@ func (b *Bot) compose(ctx context.Context, c *ilink.Client, account string, m il
 	if b.quotes != nil {
 		media := make([]quoteMedia, 0, len(m.Media))
 		for _, md := range m.Media {
-			media = append(media, quoteMedia{Kind: string(md.Kind), Name: md.FileName, Size: md.Size})
+			media = append(media, quoteMedia{Kind: string(md.Kind), Name: sanitizeFileName(md.FileName), Size: md.Size})
 		}
 		b.quotes.put(quoteCacheID(account, m.SvrID), out.Text, media)
 		restored := b.quotes.lookup(quoteCacheID(account, m.QuoteID))
@@ -619,7 +677,7 @@ func (b *Bot) compose(ctx context.Context, c *ilink.Client, account string, m il
 			total += n
 			voiceFiles++
 		case ilink.MediaFile, ilink.MediaVideo:
-			name, unsupported := md.FileName, "一段视频" // i18n-ignore: what the assistant reads
+			name, unsupported := sanitizeFileName(md.FileName), "一段视频" // i18n-ignore: what the assistant reads
 			if md.Kind == ilink.MediaVideo {
 				name = "video.mp4"
 			} else if name == "" {
@@ -641,12 +699,35 @@ func (b *Bot) compose(ctx context.Context, c *ilink.Client, account string, m il
 				out.Unsupported = append(out.Unsupported, unsupported)
 				continue
 			}
-			out.Files = append(out.Files, wire.ChannelBlob{Name: name, Mime: fileMIME(md, data), Data: base64.StdEncoding.EncodeToString(data)})
+			out.Files = append(out.Files, wire.ChannelBlob{Name: name, Mime: fileMIME(md.Kind, name, data), Data: base64.StdEncoding.EncodeToString(data)})
 			total += len(data)
 		}
 	}
 	out.Unsupported = slices.Compact(out.Unsupported)
 	return out
+}
+
+func sanitizeFileName(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if s == "" {
+		return ""
+	}
+	s = path.Base(s)
+	if s == "." || s == ".." || s == "/" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	s = strings.TrimSpace(b.String())
+	if s == "." || s == ".." {
+		return ""
+	}
+	return s
 }
 
 func quoteCacheID(account, serverID string) string {
@@ -671,11 +752,11 @@ func joinQuote(inline, restored string) string {
 }
 
 // fileMIME keeps the filename's document type; unknown extensions use the decrypted bytes. iLink videos are MP4.
-func fileMIME(md ilink.Media, data []byte) string {
-	if md.Kind == ilink.MediaVideo {
+func fileMIME(kind ilink.MediaKind, fileName string, data []byte) string {
+	if kind == ilink.MediaVideo {
 		return "video/mp4"
 	}
-	switch strings.ToLower(filepath.Ext(md.FileName)) {
+	switch strings.ToLower(filepath.Ext(fileName)) {
 	case ".pdf":
 		return "application/pdf"
 	case ".doc":
@@ -701,28 +782,32 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 	now := b.opt.Now()
 	if !on {
 		b.typing = nil
+		var ticket string
+		if t != nil {
+			ticket = t.ticket
+		}
+		b.mu.Unlock()
+		if c == nil || creds == nil || contextToken == "" || ticket == "" {
+			return nil // presence is best effort
+		}
+		return c.SetTyping(ctx, creds.UserID, ticket, false)
 	}
-	b.mu.Unlock()
 	if c == nil || creds == nil || contextToken == "" {
+		b.mu.Unlock()
 		return nil // presence is best effort
 	}
-	switch {
-	case !on && t != nil:
-		return c.SetTyping(ctx, creds.UserID, t.ticket, false)
-	case !on:
-		return nil
-	case t != nil && now.Sub(t.at) < typingFor:
-		b.mu.Lock()
+	if t != nil && now.Sub(t.at) < typingFor {
 		t.at = now
-		b.mu.Unlock()
 		if now.Sub(t.shown) < typingEvery {
+			b.mu.Unlock()
 			return nil
 		}
-		b.mu.Lock()
 		t.shown = now
+		ticket := t.ticket
 		b.mu.Unlock()
-		return c.SetTyping(ctx, creds.UserID, t.ticket, true) // WeChat clears it on its own
+		return c.SetTyping(ctx, creds.UserID, ticket, true) // WeChat clears it on its own
 	}
+	b.mu.Unlock()
 	ticket, err := c.TypingTicket(ctx, creds.UserID, contextToken)
 	if err != nil {
 		return nil
@@ -731,7 +816,9 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 		return nil
 	}
 	b.mu.Lock()
-	b.typing = &typing{ticket: ticket, at: now, shown: now}
+	if b.client == c && b.st.Creds != nil && b.st.Creds.Token == creds.Token {
+		b.typing = &typing{ticket: ticket, at: now, shown: now}
+	}
 	b.mu.Unlock()
 	return nil
 }

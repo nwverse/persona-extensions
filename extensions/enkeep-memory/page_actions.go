@@ -15,7 +15,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -45,6 +47,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		return "", true, nil
 	case act == "check":
 		s.Check, s.Sub, s.Open = values["check"], "", ""
+		return "", true, nil
+	case act == "people:search":
+		s.Query = strings.TrimSpace(values["q"])
 		return "", true, nil
 	}
 	write := func(f func(st *store.State) (bool, error)) error {
@@ -91,7 +96,218 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		_, err = profile.Refresh(ctx, c.St.S, c.St.Dir, profile.Options{Provider: c.ProfileInput, Lang: lang, SkipModel: true, Force: true})
 		c.St.Unlock()
 		if err == nil {
-			toast = t.s("已按当前稳定条目刷新侧写汇总", "Profile summary refreshed from settled entries")
+			toast = t.s("已按当前稳定条目刷新六面概览", "Six-facet overview refreshed from settled entries")
+		}
+	case act == "portrait:refresh":
+		c.St.Lock()
+		var pt *portrait.Portrait
+		pt, err = portrait.Refresh(ctx, c.St.S, c.St.Dir, portrait.RefreshOptions{
+			Lang:        a.prefLang(),
+			DataThrough: latestActiveDay(c.St.S),
+			LedgerItems: a.ledgerResidentItems(),
+			SkipModel:   true,
+			Force:       true,
+		})
+		c.St.Unlock()
+		if err == nil {
+			a.setPortrait(pt)
+			a.warmMemoryPoolAsync()
+			toast = t.s("已按最新已确认线索刷新我的画像", "Portrait refreshed from confirmed clues")
+		}
+	case act == "portrait:confirm_all_high":
+		var n int
+		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			n = pt.ConfirmAllHighConfidenceSelfStatements(now)
+			return n > 0, nil
+		})
+		if err == nil {
+			if n > 0 {
+				toast = t.f("已确认 %d 条高置信自述线索", "Confirmed %d high-confidence self-statements", n)
+			} else {
+				toast = t.s("没有待确认的高置信自述线索", "No pending high-confidence self-statements")
+			}
+		}
+	case strings.HasPrefix(act, "portrait:confirm:"):
+		id := strings.TrimPrefix(act, "portrait:confirm:")
+		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			if !pt.ConfirmClaim(id, now) {
+				return false, fmt.Errorf("%s", t.s("找不到这条画像线索", "portrait claim not found"))
+			}
+			return true, nil
+		})
+		if err == nil {
+			toast = t.s("已确认并生效", "Confirmed")
+		}
+	case strings.HasPrefix(act, "portrait:reject:"):
+		id := strings.TrimPrefix(act, "portrait:reject:")
+		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			if !pt.RejectClaim(id, now) {
+				return false, fmt.Errorf("%s", t.s("找不到这条画像线索", "portrait claim not found"))
+			}
+			return true, nil
+		})
+		if err == nil {
+			toast = t.s("已移出画像", "Removed from portrait")
+			if s.Open == "pt:"+id {
+				s.Open = "portrait"
+			}
+		}
+	case strings.HasPrefix(act, "portrait:edit:"):
+		id := strings.TrimPrefix(act, "portrait:edit:")
+		val := strings.TrimSpace(values["text"])
+		if val == "" {
+			return t.s("正文不能是空的；要移出这条请点「不对」", "Text cannot be empty; use Wrong to remove"), true, nil
+		}
+		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			if !pt.EditClaim(id, val, now) {
+				return false, fmt.Errorf("%s", t.s("找不到这条画像线索", "portrait claim not found"))
+			}
+			return true, nil
+		})
+		if err == nil {
+			toast = t.s("改好了：已确认并锁定你的表述", "Saved: confirmed and locked your wording")
+		}
+	case act == "ledger:map":
+		var res *ledger.MapResult
+		res, err = a.runLedgerMap(ctx, a.localDay(), true, true)
+		if err == nil {
+			a.warmMemoryPoolAsync()
+			if res != nil {
+				toast = t.f("账本映射完成：新建 %d · 归并 %d · 精简 %d", "Ledger mapped: created %d · attached %d · compacted %d", res.Created, res.Attached, res.Compacted)
+			} else {
+				toast = t.s("账本已是最新", "Ledger is up to date")
+			}
+		}
+	case strings.HasPrefix(act, "ledger:confirm:") || strings.HasPrefix(act, "ledger:promote:") ||
+		strings.HasPrefix(act, "ledger:demote:") || strings.HasPrefix(act, "ledger:retire:") ||
+		strings.HasPrefix(act, "ledger:edit:"):
+		verb, id, _ := strings.Cut(strings.TrimPrefix(act, "ledger:"), ":")
+		if verb == "edit" && strings.TrimSpace(values["text"]) == "" {
+			return t.s("规则正文不能是空的", "Rule text cannot be empty"), true, nil
+		}
+		h := a.ensureLedger()
+		if h == nil {
+			return "", true, fmt.Errorf("%s", t.s("账本未就绪", "ledger unavailable"))
+		}
+		_ = h.Reload()
+		today := a.localDay()
+		err = h.Update(func(ls *ledger.State) (bool, error) {
+			ok := false
+			switch verb {
+			case "confirm":
+				ok = ls.ConfirmRule(id, "user", today, false)
+			case "promote":
+				ok = ls.PromoteHard(id, ledger.HardUserConfirmed, today)
+			case "demote":
+				ok = ls.DemoteRule(id, today)
+			case "retire":
+				ok = ls.RetireRule(id, today)
+			case "edit":
+				ok = ls.EditRuleText(id, strings.TrimSpace(values["text"]), today)
+			}
+			if !ok {
+				return false, fmt.Errorf("%s", t.s("找不到这条账本规则", "ledger rule not found"))
+			}
+			return true, nil
+		})
+		if err == nil {
+			a.warmMemoryPoolAsync()
+			switch verb {
+			case "confirm":
+				toast = t.s("规则已确认生效", "Rule confirmed active")
+			case "promote":
+				toast = t.s("已升级为 [硬] 硬规则，优先进入常驻", "Promoted to [Hard] rule for top standing priority")
+			case "demote":
+				toast = t.s("已降级并撤出常驻", "Rule demoted out of standing")
+			case "retire":
+				toast = t.s("已标错并移出账本", "Rule retired from ledger")
+				if s.Open == "lr:"+id {
+					s.Open = "ledger"
+				}
+			case "edit":
+				toast = t.s("已保存并锁定你的规则表述", "Saved and locked your rule wording")
+			}
+		}
+	case strings.HasPrefix(act, "people:focus:") || strings.HasPrefix(act, "people:unfocus:"):
+		wantFocus := strings.HasPrefix(act, "people:focus:")
+		who := strings.TrimPrefix(act, "people:focus:")
+		if !wantFocus {
+			who = strings.TrimPrefix(act, "people:unfocus:")
+		}
+		err = write(func(st *store.State) (bool, error) {
+			if err := c.SetPersonFocus(who, personName(st, who, t), wantFocus); err != nil {
+				return false, err
+			}
+			people.RefreshFocusTiers(st.Contacts, c.Cfg.FocusLimit(), a.localDay())
+			return false, nil
+		})
+		if err == nil {
+			if wantFocus {
+				toast = t.s("已加入重点人物画像（Focus）", "Promoted to Focus roster")
+			} else {
+				toast = t.s("已移出重点人物画像", "Removed from Focus roster")
+			}
+		}
+	case act == "people:alias_form" || strings.HasPrefix(act, "people:alias:"):
+		who := strings.TrimPrefix(act, "people:alias:")
+		if act == "people:alias_form" {
+			who = strings.TrimSpace(values["alias_person"])
+		}
+		alias := strings.TrimSpace(values["alias_text"])
+		if who == "" || alias == "" {
+			return t.s("请填写要绑定的别名", "Enter an alias to bind"), true, nil
+		}
+		var dispName string
+		err = write(func(st *store.State) (bool, error) {
+			dispName = personName(st, who, t)
+			return false, c.BindPersonAlias(who, alias)
+		})
+		if err == nil {
+			toast = t.f("已为 %s 绑定别名「%s」", "Bound to %s: alias \"%s\"", dispName, alias)
+		}
+	case act == "people:create_local":
+		name := strings.TrimSpace(values["local_name"])
+		if name == "" {
+			return t.s("请填写人物姓名或称呼", "Enter a person name"), true, nil
+		}
+		aliases := splitMulti(values["local_aliases"])
+		var createdID string
+		err = write(func(st *store.State) (bool, error) {
+			id, cerr := c.CreateLocalPerson(name, aliases)
+			createdID = id
+			return false, cerr
+		})
+		if err == nil && createdID != "" {
+			s.Open = "card:" + createdID
+			toast = t.f("已新建插件内重点人物「%s」", "Created plugin-local Focus contact \"%s\"", name)
+		}
+	case act == "people:sync" || strings.HasPrefix(act, "people:sync:"):
+		proposed, applied, serr := c.SyncPeopleProfiles(ctx, a.localDay(), "")
+		err = serr
+		if err == nil {
+			toast = t.f("人物页同步完成：提议 %d 份，自动写入 %d 份", "People sync done: %d proposed, %d auto-written", proposed, applied)
+			if c.AutoApplyTripped("person_card") {
+				toast += " · " + c.AutoApplyBreakerWarning("person_card")
+			}
+		}
+	case strings.HasPrefix(act, "people:undo:"):
+		appliedID := strings.TrimPrefix(act, "people:undo:")
+		err = c.Undo(ctx, appliedID)
+		if err == nil {
+			toast = t.s("已撤销该人物页写回", "Undone person page writeback")
+			if c.AutoApplyTripped("person_card") {
+				toast += " · " + c.AutoApplyBreakerWarning("person_card")
+			}
+		}
+	case act == "review:batch_high_leverage":
+		applied, errs := c.BatchAcceptHighLeverage(ctx, nil)
+		a.reloadLedger()
+		if len(errs) > 0 && applied == 0 {
+			err = fmt.Errorf("%s", strings.Join(errs, "；"))
+		} else if applied > 0 {
+			toast = t.f("已按建议放行 %d 条高杠杆提议", "Confirmed %d high-leverage proposals", applied)
+		} else {
+			toast = t.s("当前没有可批量放行的高杠杆提议", "No high-leverage proposals waiting")
 		}
 	case strings.HasPrefix(act, "act:"):
 		verb, id, _ := strings.Cut(strings.TrimPrefix(act, "act:"), ":")
@@ -340,33 +556,78 @@ func (a *app) withdraw(ctx context.Context) {
 	if len(in) == 0 {
 		return // nothing in any exit yet
 	}
-	clone, err := s.Clone(time.Now())
-	if err != nil {
-		a.logf("enkeep-memory: withdraw: %v", err)
-		return
-	}
-	for id, e := range clone.Entries {
+	// Build a lightweight shallow projection containing only currently exported entries and People cards
+	// (eliminates full State.Clone() on user withdrawal actions).
+	sub := *s
+	sub.Entries = make(map[string]*entry.Entry, len(in)+64)
+	for id, e := range s.Entries {
 		// Cards stay: their evaluations and inferences make never_quote.txt, and their tips exit E.
-		if len(in[id]) == 0 && e.Facet != entry.People {
-			delete(clone.Entries, id)
+		if len(in[id]) > 0 || e.Facet == entry.People {
+			sub.Entries[id] = e
 		}
+	}
+	sub.Exits = store.CloneExits(s.Exits)
+	localMut := func(id string) *entry.Entry {
+		e := sub.Entries[id]
+		if e == nil {
+			return nil
+		}
+		cp := e.Clone()
+		sub.Entries[id] = cp
+		return cp
 	}
 	lang := c.Cfg.Language
 	if lang == "" {
 		lang = c.Lang
 	}
 	var projects []entry.KBProject
-	if clone.Exits != nil {
-		projects = clone.Exits.Projects
+	if sub.Exits != nil {
+		projects = sub.Exits.Projects
 	}
-	rep, err := exits.Compile(ctx, clone, exits.Options{Dir: c.St.Dir, Lang: lang, Loc: c.Loc, Hub: c.Hub, Run: "page", Projects: projects,
-		Event: func(ev entry.Event) { _ = c.St.AppendEvents(ev) }, Logf: a.logf})
+	rep, err := exits.Compile(ctx, &sub, exits.Options{Dir: c.St.Dir, Lang: lang, Loc: c.Loc, Hub: c.Hub, Run: "page", Projects: projects,
+		Event: func(ev entry.Event) { _ = c.St.AppendEvents(ev) }, MutateEntry: localMut, Logf: a.logf})
 	if err != nil {
 		a.logf("enkeep-memory: withdraw: %v", err)
 		return
 	}
-	s.Exits = clone.Exits
+	s.Exits = sub.Exits
 	if rep.Deferred {
 		a.logf("enkeep-memory: withdraw: exit A held back (it would add entries)")
 	}
+}
+
+// mutatePortrait loads (or deterministically initializes) portrait.json, applies fn under the store lock,
+// atomically persists portrait.json, updates the in-memory snapshot, and warms the memory pool.
+func (a *app) mutatePortrait(fn func(st *store.State, pt *portrait.Portrait, now string) (bool, error)) error {
+	if a.c == nil || a.c.St == nil {
+		return fmt.Errorf("curator not ready")
+	}
+	a.c.St.Lock()
+	defer a.c.St.Unlock()
+	pt, err := portrait.LoadExisting(a.c.St.Dir)
+	if err != nil {
+		return err
+	}
+	if pt == nil {
+		pt = portrait.Build(a.c.St.S, portrait.BuildOptions{
+			Now:         time.Now(),
+			Lang:        a.prefLang(),
+			DataThrough: latestActiveDay(a.c.St.S),
+			LedgerItems: a.ledgerResidentItems(),
+		})
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	changed, err := fn(a.c.St.S, pt, now)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	if err := portrait.Save(a.c.St.Dir, pt); err != nil {
+		return err
+	}
+	a.setPortrait(pt)
+	a.warmMemoryPoolAsync()
+	return nil
 }
