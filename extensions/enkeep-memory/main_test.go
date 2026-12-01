@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -20,8 +21,94 @@ import (
 )
 
 // The program speaks the protocol and draws every UI contribution in its slot (with no hub data yet).
+// exttest.Check's built-in host stub does not register a default answer for assistant.rulebooks.list,
+// so offline conformance keeps a.rb disconnected while TestConformanceWithRulebooksHub verifies live
+// rulebook RPCs and UIParams.owner_ui_token through exttest.Start with full schema validation.
 func TestConformance(t *testing.T) {
-	exttest.Check(t, manifest, exttest.Serve(t, program(newApp())))
+	a := newApp()
+	a.rb = rulebook.NewService(nil, nil, time.UTC)
+	exttest.Check(t, manifest, exttest.Serve(t, program(a)))
+}
+
+func TestConformanceWithRulebooksHub(t *testing.T) {
+	a := newApp()
+	h := exttest.Start(t, manifest, exttest.Serve(t, program(a)))
+	h.Answer("assistant.rulebooks.list", func(json.RawMessage) (any, error) {
+		return wire.AssistantRulebooksListResult{
+			Rulebooks: []wire.AssistantRulebookConfig{{
+				Slug:     "ops-policy",
+				Title:    "Operations Policy",
+				Groups:   []string{"workflow", "release"},
+				MaxLines: 150,
+				MaxBytes: 16384,
+				Scope:    &wire.AssistantRulebookScope{Executor: "assistant", Personal: true},
+				Writers:  &wire.AssistantRulebookWriters{Roles: []string{"main"}, AppUI: true},
+			}},
+		}, nil
+	})
+	h.Answer("assistant.entries.list", func(json.RawMessage) (any, error) {
+		return wire.AssistantEntriesResult{
+			Entries: []wire.AssistantLedgerEntry{},
+			After:   "",
+			HasMore: false,
+		}, nil
+	})
+	var gotToken string
+	h.Answer("assistant.entries.write", func(raw json.RawMessage) (any, error) {
+		var p wire.AssistantEntriesWriteParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		gotToken = p.OwnerUIToken
+		stored := p.Entry
+		stored.ID = "entry-wire-1"
+		stored.At = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		stored.By = "user"
+		stored.Trust = "user_verbatim"
+		stored.Source.UI = "enkeep-memory"
+		stored.ExpiresAt = json.RawMessage("null")
+		return wire.AssistantEntriesWriteResult{
+			Entry:  stored,
+			ID:     stored.ID,
+			HeadID: stored.ID,
+		}, nil
+	})
+
+	var home wire.View
+	if err := h.Call("ui.render", wire.UIParams{
+		Contribution: "enkeep-memory",
+		State:        "",
+		Placement:    wire.PlacementNavPage,
+		Size:         wire.SizeFull,
+		UIVersion:    6,
+		Locale:       "en",
+	}, &home); err != nil {
+		t.Fatalf("ui.render home with rulebooks: %v", err)
+	}
+
+	var act wire.ActionResult
+	if err := h.Call("ui.action", wire.UIParams{
+		Contribution: "enkeep-memory",
+		State:        ext.EncodeState(page{Tab: tabStart, Open: "rb:ops-policy:new"}),
+		Action:       "rb:create:ops-policy",
+		Values: map[string]string{
+			"rulebook": "ops-policy",
+			"group":    "workflow",
+			"key":      "workflow.wire-check",
+			"text":     "Validate rulebook wire payloads against synced SDK schemas.",
+			"priority": "95",
+		},
+		OwnerUIToken: "tok-conformance-1",
+		Placement:    wire.PlacementNavPage,
+		Size:         wire.SizeFull,
+		UIVersion:    6,
+		Locale:       "en",
+	}, &act); err != nil {
+		t.Fatalf("ui.action rb:create with owner_ui_token: %v", err)
+	}
+	if gotToken != "tok-conformance-1" {
+		t.Fatalf("assistant.entries.write owner_ui_token = %q, want %q", gotToken, "tok-conformance-1")
+	}
 }
 
 type updateErrorSource struct {

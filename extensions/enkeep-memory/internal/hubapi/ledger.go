@@ -36,8 +36,8 @@ const (
 
 // LedgerSource is where an entry's quote was said.
 type LedgerSource struct {
-	Machine string `json:"machine,omitempty"`
-	Session string `json:"session,omitempty"`
+	Machine string `json:"machine"`
+	Session string `json:"session"`
 	MsgUUID string `json:"msg_uuid,omitempty"`
 	CardID  string `json:"card_id,omitempty"`
 	File    string `json:"file,omitempty"`
@@ -60,10 +60,10 @@ type LedgerRule struct {
 
 // LedgerScopeOf is an entry's scope: all specified dimensions must match.
 type LedgerScopeOf struct {
-	Executor string   `json:"executor,omitempty"` // system | assistant | any
-	Machine  []string `json:"machine,omitempty"`
-	Project  []string `json:"project,omitempty"`
-	Personal bool     `json:"personal,omitempty"`
+	Executor string   `json:"executor"` // system | assistant | any
+	Machine  []string `json:"machine"`
+	Project  []string `json:"project"`
+	Personal bool     `json:"personal"`
 }
 
 // LedgerDecision is the structured choice on a decision ledger entry.
@@ -80,7 +80,7 @@ type LedgerEntry struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"` // fact | preference | rule | decision
 	Text  string `json:"text"`
-	Quote string `json:"quote,omitempty"`
+	Quote string `json:"quote"`
 	// Source is where Quote was said; RelayedVia the relay sessions it came through ([] when said directly).
 	Source     LedgerSource `json:"source"`
 	RelayedVia []string     `json:"relayed_via"`
@@ -96,8 +96,8 @@ type LedgerEntry struct {
 	Decision    *LedgerDecision `json:"decision,omitempty"`
 	Rule        *LedgerRule     `json:"rule,omitempty"`
 	ExtID       string          `json:"ext_id,omitempty"`
-	OriginSpace string          `json:"origin_space,omitempty"`
-	Category    []string        `json:"category,omitempty"`
+	OriginSpace string          `json:"origin_space"`
+	Category    []string        `json:"category"`
 	// replaced is set by ledgerClean when the list holds a newer entry superseding this one.
 	replaced bool
 }

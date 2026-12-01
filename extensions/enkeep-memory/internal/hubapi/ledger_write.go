@@ -300,6 +300,24 @@ func prepareRuleWrite(req LedgerWriteRequest) (LedgerWriteRequest, error) {
 	if e.RelayedVia == nil {
 		e.RelayedVia = []string{}
 	}
+	if e.Category == nil {
+		e.Category = []string{}
+	}
+	if e.Scope.Executor == "" {
+		e.Scope.Executor = "assistant"
+	}
+	if e.Scope.Machine == nil {
+		e.Scope.Machine = []string{}
+	}
+	if e.Scope.Project == nil {
+		e.Scope.Project = []string{}
+	}
+	if e.Trust == "" {
+		e.Trust = "agent"
+	}
+	if e.By == "" {
+		e.By = "enkeep"
+	}
 	if e.Status == "" {
 		e.Status = "active"
 	}

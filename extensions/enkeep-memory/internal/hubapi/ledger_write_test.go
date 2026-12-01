@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func TestRulebooksListRPC(t *testing.T) {
@@ -92,6 +93,9 @@ func TestLedgerWriteAndWithdrawRPC(t *testing.T) {
 			t.Fatalf("method = %q, want %q", method, LedgerWriteMethod)
 		}
 		b, _ := json.Marshal(params)
+		if err := wire.ValidateParams(LedgerWriteMethod, b); err != nil {
+			t.Fatalf("assistant.entries.write params fail wire schema: %v\n%s", err, b)
+		}
 		_ = json.Unmarshal(b, &gotParams)
 		return json.Unmarshal([]byte(`{"entry":{"id":"r2","type":"rule","text":"Require two reviews.","status":"active","rule":{"rulebook":"demo-handbook","key":"ops.review","group":"ops"}},"head_id":"r2"}`), out)
 	}
@@ -190,6 +194,9 @@ func TestLedgerWriteAndWithdrawRPC(t *testing.T) {
 			t.Fatalf("method = %q, want %q", method, LedgerWithdrawMethod)
 		}
 		b, _ := json.Marshal(params)
+		if err := wire.ValidateParams(LedgerWithdrawMethod, b); err != nil {
+			t.Fatalf("assistant.entries.withdraw params fail wire schema: %v\n%s", err, b)
+		}
 		_ = json.Unmarshal(b, &withdrawWire)
 		return json.Unmarshal([]byte(`{"entry":{"id":"r3","type":"rule","status":"superseded","supersedes":"r2"},"id":"r3"}`), out)
 	}
