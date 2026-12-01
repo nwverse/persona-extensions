@@ -137,12 +137,12 @@ func runRulebookImport(ctx context.Context, client hubapi.RulebookClient, opts r
 		return nil, err
 	}
 	if outPath := strings.TrimSpace(opts.RenderOut); outPath != "" {
-		if err := writeFileAtomic(outPath, []byte(report.Render.ActiveMarkdown)); err != nil {
+		if err := writeRulebookFileAtomic(outPath, []byte(report.Render.ActiveMarkdown)); err != nil {
 			return report, fmt.Errorf("write -render-out: %w", err)
 		}
 	}
 	if histPath := strings.TrimSpace(opts.HistoryOut); histPath != "" {
-		if err := writeFileAtomic(histPath, []byte(report.Render.HistoryMarkdown)); err != nil {
+		if err := writeRulebookFileAtomic(histPath, []byte(report.Render.HistoryMarkdown)); err != nil {
 			return report, fmt.Errorf("write -history-out: %w", err)
 		}
 	}
@@ -159,7 +159,7 @@ func runRulebookImport(ctx context.Context, client hubapi.RulebookClient, opts r
 	return report, nil
 }
 
-func writeFileAtomic(path string, data []byte) error {
+func writeRulebookFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
