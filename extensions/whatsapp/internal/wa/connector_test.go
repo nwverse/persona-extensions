@@ -374,3 +374,79 @@ func TestWriteActionsApprovalGateAndExecution(t *testing.T) {
 		t.Fatalf("expected MarkRead grouped across 2 distinct senders in group, got %+v", be.sentReads)
 	}
 }
+
+func TestSessionCachesClearedOnLogoutAndAccountSwitch(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Local Logout must drop cached avatars and refuse Media while signed out.
+	conn, _, _, _ := setupSeededConn(t, DefaultConfig())
+	dmPage, err := conn.Thread(ctx, "12025550101@s.whatsapp.net", "", 10)
+	if err != nil || dmPage.Chat.Avatar == "" {
+		t.Fatalf("Thread: %+v err=%v", dmPage.Chat, err)
+	}
+	if _, err := conn.Media(ctx, dmPage.Chat.Avatar); err != nil {
+		t.Fatalf("initial Media: %v", err)
+	}
+	if err := conn.Logout(ctx); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if got, err := conn.Media(ctx, dmPage.Chat.Avatar); err == nil {
+		t.Fatalf("Media after Logout leaked %d cached avatar bytes", len(got.Data))
+	}
+
+	// 2. Remote OnLoggedOut must also clear cached avatars.
+	conn2, be2, _, _ := setupSeededConn(t, DefaultConfig())
+	if _, err := conn2.Media(ctx, dmPage.Chat.Avatar); err != nil {
+		t.Fatalf("conn2 initial Media: %v", err)
+	}
+	be2.mu.Lock()
+	be2.hasSession = false
+	be2.connected = false
+	be2.mu.Unlock()
+	conn2.callbacks().OnLoggedOut("device_removed")
+	if got, err := conn2.Media(ctx, dmPage.Chat.Avatar); err == nil {
+		t.Fatalf("Media after OnLoggedOut leaked %d cached avatar bytes", len(got.Data))
+	}
+
+	// 3. Switching to a second WhatsApp account must clear both avatar and reply-dedup caches.
+	conn3, be3, st3, _ := setupSeededConn(t, DefaultConfig())
+	_ = st3.ResetForAccount("12025550199@s.whatsapp.net")
+	if _, err := conn3.Media(ctx, dmPage.Chat.Avatar); err != nil {
+		t.Fatalf("conn3 Account A Media: %v", err)
+	}
+	if err := conn3.Reply(ctx, connector.InboxReply{
+		Thread:   "12025550101@s.whatsapp.net",
+		Text:     "Reply from first account",
+		ClientID: "shared-client-id-1",
+	}); err != nil {
+		t.Fatalf("Account A Reply: %v", err)
+	}
+
+	be3.mu.Lock()
+	be3.account = "Second (+12025550188)"
+	be3.jid = "12025550188@s.whatsapp.net"
+	be3.lid = "99990002@lid"
+	be3.avatars["12025550101@s.whatsapp.net"] = &AvatarData{
+		ID:   "av1",
+		Mime: "image/png",
+		Data: []byte{0x89, 0x50, 0x4e, 0x47, 0x0d},
+	}
+	be3.mu.Unlock()
+
+	conn3.callbacks().OnConnected("Second (+12025550188)", "12025550188@s.whatsapp.net", "99990002@lid")
+
+	freshMedia, err := conn3.Media(ctx, dmPage.Chat.Avatar)
+	if err != nil || freshMedia.Mime != "image/png" || len(freshMedia.Data) != 5 {
+		t.Fatalf("Media after account switch returned stale cache: %+v err=%v", freshMedia, err)
+	}
+	if err := conn3.Reply(ctx, connector.InboxReply{
+		Thread:   "12025550101@s.whatsapp.net",
+		Text:     "Reply from second account",
+		ClientID: "shared-client-id-1",
+	}); err != nil {
+		t.Fatalf("Account B Reply: %v", err)
+	}
+	if len(be3.sentTexts) != 2 || be3.sentTexts[1].text != "Reply from second account" {
+		t.Fatalf("Account B reply suppressed by Account A dedup cache: sent=%+v", be3.sentTexts)
+	}
+}
