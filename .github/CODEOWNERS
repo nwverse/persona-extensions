@@ -1,0 +1,12 @@
+# Code owners review what the official market key signs on trust beyond its signature (nwverse/persona#16265):
+# the first-party extensions whose ids the hub reserves, the checks and the list of those ids (scripts/), and the
+# workflows and this file (.github/). It takes effect once the main branch rules require code-owner review.
+#
+# scripts/manifest.py check reads this file: every rule is an anchored directory, /<dir>/, owned by @user or
+# @org/team handles, and RESERVED_IDS there and the rules here change together.
+
+/.github/              @chyroc @szupzj18
+/scripts/              @chyroc @szupzj18
+/extensions/office/    @chyroc @szupzj18
+/extensions/voice/     @chyroc @szupzj18
+/extensions/volc/      @chyroc @szupzj18

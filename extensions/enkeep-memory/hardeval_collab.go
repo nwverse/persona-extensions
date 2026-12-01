@@ -35,12 +35,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -1244,12 +1248,29 @@ func collabBuild(args []string) error {
 	return nil
 }
 
+type collabV05Summary struct {
+	LedgerLoaded           bool   `json:"ledger_loaded"`
+	LedgerTotal            int    `json:"ledger_total,omitempty"`
+	LedgerActiveMean       int    `json:"ledger_active_mean,omitempty"`
+	LedgerActiveMin        int    `json:"ledger_active_min,omitempty"`
+	LedgerActiveMax        int    `json:"ledger_active_max,omitempty"`
+	PortraitLoaded         bool   `json:"portrait_loaded"`
+	PortraitMode           string `json:"portrait_mode,omitempty"`
+	PortraitClaimsTotal    int    `json:"portrait_claims_total,omitempty"`
+	PortraitEffectiveMean  int    `json:"portrait_effective_mean,omitempty"`
+	PortraitEffectiveMin   int    `json:"portrait_effective_min,omitempty"`
+	PortraitEffectiveMax   int    `json:"portrait_effective_max,omitempty"`
+	PeoplePortraitsEnabled bool   `json:"people_portraits_enabled"`
+	PeoplePortraitsMean    int    `json:"people_portraits_mean,omitempty"`
+}
+
 type collabResult struct {
 	Model   string                                   `json:"model"`
 	Judge   string                                   `json:"judge"`
 	Cutoff  string                                   `json:"cutoff"` // "per incident": each incident's memory is what was there the day before
 	N       int                                      `json:"n"`
 	Repeats int                                      `json:"repeats"`
+	V05     *collabV05Summary                        `json:"v05,omitempty"`
 	Score   map[string]map[string]map[string]float64 `json:"score"` // budget → arm → avoided | needless_ask | wrong_action | repeat
 	Bytes   map[string]map[string]int                `json:"bytes"` // budget → arm → mean bytes of the memory
 	// PerInc: budget → arm → incident → share of the repeats it was avoided in.
@@ -1318,6 +1339,26 @@ func collabQueryPlan(ctx context.Context, answer model.Model, memory string, inc
 // desc) visible before day with no sensitive or restricted-space entries, using real overview.Exits(ov) so non-standing
 // L1 contracts/principles carry enriched subjects and exact online ranks, matching the hub's decisions_query scope.
 func collabHubPage1(st *store.State, ov *overview.State, f heFilter, day string, budget int) []memsrc.Entry {
+	return collabHubPage1WithV05(st, ov, f, day, budget, heV05Options{})
+}
+
+// collabHubPage1WithV05 builds page 1 of memory.entries with optional v0.5 extras (ledger, portrait, and Focus people
+// dual-channel exports). When v05 is disabled it preserves exact legacy behavior; when enabled it calls
+// memsrc.HubPageWith (matching online memory_source.go) with time-clean extras so portrait:* and Focus
+// person:fact:* / person:portrait:* are queryable via hubDecisionsQuery while remaining strictly Standing=false.
+func collabHubPage1WithV05(st *store.State, ov *overview.State, f heFilter, day string, budget int, v05 heV05Options) []memsrc.Entry {
+	if v05.enabled() {
+		bundle := buildHeV05DayBundle(st, ov, f, day, v05, true)
+		res, _, err := memsrc.HubPageWith(bundle.daySt, nil, bundle.extras, memsrc.Params{
+			Contribution:  memorySourceID,
+			Limit:         memsrc.MaxLimit,
+			ResidentBytes: budget,
+		})
+		if err != nil {
+			return nil
+		}
+		return res.Entries
+	}
 	daySt := &store.State{
 		Contacts: st.Contacts,
 		Graph:    sliceGraphBefore(st.Graph, day),
@@ -1400,11 +1441,80 @@ func hubEntryMatchesTerms(e memsrc.Entry, terms []string) bool {
 	return true
 }
 
+func computeCollabV05Summary(st *store.State, ov *overview.State, ovs map[string]*overview.State, byDay map[string][]collabIncident, days []string, v05 heV05Options) *collabV05Summary {
+	if !v05.enabled() {
+		return nil
+	}
+	s := &collabV05Summary{
+		LedgerLoaded:           v05.Ledger != nil,
+		PortraitLoaded:         v05.Portrait != nil,
+		PeoplePortraitsEnabled: v05.IncludePeoplePortraits,
+	}
+	if v05.Ledger != nil {
+		for _, r := range v05.Ledger.Rules {
+			if r != nil && r.MergedInto == "" && r.Status.StandingEligible() {
+				s.LedgerTotal++
+			}
+		}
+	}
+	if v05.Portrait != nil {
+		s.PortraitMode = v05.Portrait.Mode
+		for _, sec := range v05.Portrait.Sections {
+			spec, ok := portrait.DimSpecOf(sec.Dimension)
+			if !ok || spec.Group == portrait.GroupSensitive {
+				continue
+			}
+			for _, cl := range sec.Claims {
+				if cl.Status == entry.PortraitStatusConfirmed {
+					s.PortraitClaimsTotal++
+				}
+			}
+		}
+	}
+	if len(days) == 0 {
+		return s
+	}
+	ledSum, ptSum, ppSum := 0, 0, 0
+	for i, d := range days {
+		dayOv := ov
+		if len(ovs) > 0 {
+			dayOv = collabOverviewFor(ovs, d)
+		}
+		bundle := buildHeV05DayBundle(st, dayOv, collabDayFilter(byDay[d]), d, v05, true)
+		ledN := bundle.ledgerEffectiveCount
+		ptN := bundle.portraitConfirmedNonSen
+		ppN := bundle.peopleExportedCount
+		ledSum += ledN
+		ptSum += ptN
+		ppSum += ppN
+		if i == 0 || ledN < s.LedgerActiveMin {
+			s.LedgerActiveMin = ledN
+		}
+		if ledN > s.LedgerActiveMax {
+			s.LedgerActiveMax = ledN
+		}
+		if i == 0 || ptN < s.PortraitEffectiveMin {
+			s.PortraitEffectiveMin = ptN
+		}
+		if ptN > s.PortraitEffectiveMax {
+			s.PortraitEffectiveMax = ptN
+		}
+	}
+	n := len(days)
+	s.LedgerActiveMean = (ledSum + n/2) / n
+	s.PortraitEffectiveMean = (ptSum + n/2) / n
+	s.PeoplePortraitsMean = (ppSum + n/2) / n
+	return s
+}
+
 func collabRun(args []string) error {
 	fs := flag.NewFlagSet("hardeval collab-run", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
 	ovPath := fs.String("overview", "", "patterns built before the cutoff (overview-backtest.json)")
 	ovDir := fs.String("overview-dir", "", "directory of time-clean L1 checkpoints <YYYY-MM-DD>.json (each incident uses the latest <= its day)")
+	ledgerPath := fs.String("ledger", "", "optional v0.5 ledger-state.json (read only)")
+	portraitPath := fs.String("portrait", "", "optional v0.5 portrait.json (read only)")
+	includePeopleFlag := fs.Bool("include-people-portraits", false, "expose Focus people dual-channel exports in recall/decisions-query-sim (defaults to true when -ledger or -portrait is set)")
 	cogDir := fs.String("cogpipe-dir", "", "the old pipeline's injected texts, one <YYYY-MM-DD>.md a build: each incident gets the last one before its day")
 	out := fs.String("out", "", "the directory collab-build wrote")
 	cmd := fs.String("model-cmd", "claude", "the model command line")
@@ -1421,6 +1531,20 @@ func collabRun(args []string) error {
 	st, err := readState(*statePath)
 	if err != nil {
 		return err
+	}
+	ls, err := loadLedgerFile(*ledgerPath)
+	if err != nil {
+		return err
+	}
+	pt, err := loadPortraitFile(*portraitPath)
+	if err != nil {
+		return err
+	}
+	v05 := heV05Options{
+		Ledger:                 ls,
+		Portrait:               pt,
+		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
+		SourceState:            st,
 	}
 	raw, err := os.ReadFile(filepath.Join(*out, "collab.json"))
 	if err != nil {
@@ -1455,6 +1579,7 @@ func collabRun(args []string) error {
 	ans := heCLI(*cmd, *mdl, filepath.Join(*out, "cache"))
 	judge := heCLI(*cmd, *jdg, filepath.Join(*out, "cache"))
 	res := collabResult{Model: *mdl, Judge: *jdg, Cutoff: "per incident", N: len(set.Incidents), Repeats: *repeats,
+		V05:   computeCollabV05Summary(st, ov, ovs, byDay, days, v05),
 		Score: map[string]map[string]map[string]float64{}, Bytes: map[string]map[string]int{}, PerInc: map[string]map[string]map[string]float64{},
 		PerWrong: map[string]map[string]map[string]float64{}, PerAsk: map[string]map[string]map[string]float64{}}
 	winByID := map[string]string{}
@@ -1509,7 +1634,7 @@ func collabRun(args []string) error {
 					dayNames = collabNames(daySt)
 				}
 				dayF := collabDayFilter(byDay[d])
-				mems := heMemories(daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget)
+				mems := heMemoriesWithV05(daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05)
 				mem, incs := mems[arm], byDay[d]
 				var hubPage []memsrc.Entry
 				switch arm {
@@ -1517,13 +1642,13 @@ func collabRun(args []string) error {
 					mem = mems["resident"]
 					incs = slices.Clone(incs)
 					for i := range incs {
-						incs[i].Recall = dayNames.recallTwoLayer(daySt, dayOv, dayF, d, incs[i].Situation, mem, *recallBytes, arm == "recall")
+						incs[i].Recall = dayNames.recallTwoLayerWithV05(daySt, dayOv, dayF, d, incs[i].Situation, mem, *recallBytes, arm == "recall", v05)
 						bytes += len(incs[i].Recall)
 						samples[bk+"/"+arm+"/"+incs[i].ID] = incs[i].Recall
 					}
 				case armDecisionsQuerySim:
 					mem = mems["resident"]
-					hubPage = collabHubPage1(daySt, dayOv, dayF, d, budget)
+					hubPage = collabHubPage1WithV05(daySt, dayOv, dayF, d, budget, v05)
 				}
 				bytes += len(mem) * len(incs)
 				samples[bk+"/"+arm+"/"+d] = mem
@@ -1657,6 +1782,26 @@ func collabTable(r collabResult, arms []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "collaboration evaluation, answer %s, judge %s, memory per incident (the day before), %d incidents × %d repeats\n",
 		r.Model, r.Judge, r.N, r.Repeats)
+	if r.V05 != nil {
+		v := r.V05
+		ledInfo := "false"
+		if v.LedgerLoaded {
+			ledInfo = fmt.Sprintf("true (total %d, effective %d-%d/day, mean %d)", v.LedgerTotal, v.LedgerActiveMin, v.LedgerActiveMax, v.LedgerActiveMean)
+		}
+		ptInfo := "false"
+		if v.PortraitLoaded {
+			mode := v.PortraitMode
+			if mode == "" {
+				mode = "unknown"
+			}
+			ptInfo = fmt.Sprintf("true (mode=%s, total %d, effective %d-%d/day, mean %d)", mode, v.PortraitClaimsTotal, v.PortraitEffectiveMin, v.PortraitEffectiveMax, v.PortraitEffectiveMean)
+		}
+		ppInfo := "false"
+		if v.PeoplePortraitsEnabled {
+			ppInfo = fmt.Sprintf("true (mean %d/day)", v.PeoplePortraitsMean)
+		}
+		fmt.Fprintf(&b, "v0.5 inputs: ledger=%s | portrait=%s | people_portraits=%s\n", ledInfo, ptInfo, ppInfo)
+	}
 	var bks []string
 	for bk := range r.Score {
 		bks = append(bks, bk)
@@ -2053,7 +2198,7 @@ func collabContainsEntity(situation, name string) bool {
 // near-identical rules emitted by standing, UserOwned, L1, local recall, and 1-hop entity expansion.
 func collabStripRecallPrefix(ln string) string {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ln), "-"))
-	s = strings.TrimPrefix(s, "【原则】")
+	s = memsrc.StripStandingTag(s)
 	if strings.HasPrefix(s, "跨事模式（") {
 		if i := strings.Index(s, "）："); i >= 0 {
 			s = s[i+len("）："):]
@@ -2154,6 +2299,346 @@ func (idx collabNameIndex) recallEntityFacts(st *store.State, f heFilter, day, s
 	return out
 }
 
+var (
+	heSelfEndpointNames = map[string]bool{
+		"self": true, "me": true, "myself": true, "user": true, "用户": true, "我": true, "本人": true, "自己": true,
+	}
+	heSelfCollabNoiseRe = regexp.MustCompile(`(?i)(?:(?:和|与|跟|同)\s*(?:self|me|用户|本人)\s*(?:合作|协作|共事)|(?:self|me|用户|本人)\s*(?:和|与|跟|同).{1,24}(?:合作|协作|共事)|\bcollaborates?\s+with\s+(?:self|me|user)\b|\bworks?\s+with\s+(?:self|me|user)\b)`)
+	heCollabFillerRe    = regexp.MustCompile(`(?i)(?:合作关系|一起合作|共同合作|合作|协作|共事|一起工作|一起|工作|和|与|跟|同|有|在|的|进行|\bcollaborates?\b|\bworks?\b|\bworking\b|\bwith\b|\band\b)`)
+)
+
+func heIsSelfEndpoint(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	for _, p := range []string{"person:", "people:", "object:", "project:", "system:"} {
+		s = strings.TrimPrefix(s, p)
+	}
+	return heSelfEndpointNames[strings.TrimSpace(s)]
+}
+
+// heIsWeakRecallEntry mirrors internal/recall's v0.5 denoising gate (weak/stale relation triples, bare/self
+// collaborates_with noise, expired ephemeral entries, and generic people noise) evaluated strictly as of today.
+func heIsWeakRecallEntry(st *store.State, e *entry.Entry, today string) bool {
+	if e == nil {
+		return true
+	}
+	if today != "" && entry.EphemeralExpiredRecall(e, today) {
+		return true
+	}
+	if e.Pinned || e.User != nil {
+		return false
+	}
+	if e.Facet == entry.People {
+		cn := ""
+		if st != nil && e.Person != "" {
+			if ct := st.Contacts[e.Person]; ct != nil && ct.Manual != "removed" {
+				cn = graph.CanonicalName(ct.Name, "person")
+			}
+		}
+		if entry.IsGenericPeopleNoise(e, cn) {
+			return true
+		}
+	}
+	if e.Facet == entry.World && strings.TrimSpace(e.Predicate) != "" {
+		p := strings.ToLower(strings.TrimSpace(e.Predicate))
+		if p == "about" || p == "same_circle" || graph.IsStoppedPredicate(p) {
+			return true
+		}
+		if p == "allocated" || p == "blocked_by" || p == "serves" || p == "waiting_on" {
+			if today != "" && e.Last != "" {
+				tNow, err1 := time.Parse("2006-01-02", today)
+				tLast, err2 := time.Parse("2006-01-02", e.Last)
+				if err1 == nil && err2 == nil && tNow.Sub(tLast) > 14*24*time.Hour {
+					return true
+				}
+			}
+			return false
+		}
+		if p == "collaborates_with" {
+			if heIsSelfEndpoint(e.Subject) || heIsSelfEndpoint(e.Target) {
+				return true
+			}
+			line := strings.TrimSpace(recall.Line(e))
+			if heSelfCollabNoiseRe.MatchString(line) {
+				return true
+			}
+			rem := line
+			for _, ep := range []string{graph.CanonicalName(e.Subject, ""), graph.CanonicalName(e.Target, ""), e.Subject, e.Target} {
+				ep = strings.TrimSpace(ep)
+				if ep != "" {
+					rem = strings.ReplaceAll(rem, ep, " ")
+					rem = strings.ReplaceAll(strings.ToLower(rem), strings.ToLower(ep), " ")
+				}
+			}
+			rem = heCollabFillerRe.ReplaceAllString(rem, " ")
+			if utf8.RuneCountInString(norm.Q(rem)) < 4 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// recallNonStandingV05 retrieves situation-relevant non-standing v0.5 ledger rules, non-sensitive general portrait
+// claims, UserOwned rules, and L1 overview patterns (all strictly time-clean and leak-filtered).
+func recallNonStandingV05(fullSt, cleanSt *store.State, ov *overview.State, bundle heV05DayBundle, f heFilter, day, situation, standing string, budget int) []string {
+	if budget <= 0 || strings.TrimSpace(situation) == "" {
+		return nil
+	}
+	sitLow := strings.ToLower(situation)
+	sitIdents := collabExtractIdents(situation)
+	sitBi := collabBigrams(situation)
+	type scoredRule struct {
+		id    string
+		line  string
+		body  string
+		score float64
+		owned bool
+		sc    int
+	}
+	scoreText := func(head, exc string, subjs []string) float64 {
+		txtLow := strings.ToLower(head + " " + exc)
+		s := 0.0
+		for _, idt := range sitIdents {
+			if strings.Contains(txtLow, idt) {
+				s += 5.0
+				continue
+			}
+			for _, sb := range subjs {
+				if strings.Contains(strings.ToLower(sb), idt) {
+					s += 4.0
+					break
+				}
+			}
+		}
+		for _, sb := range subjs {
+			sb = strings.TrimSpace(sb)
+			if len([]rune(sb)) < 2 || collabGeneric[sb] {
+				continue
+			}
+			if strings.Contains(sitLow, strings.ToLower(sb)) {
+				s += 2.5
+			}
+		}
+		ovl := 0
+		for bi := range collabBigrams(head) {
+			if sitBi[bi] {
+				ovl++
+			}
+		}
+		s += 0.35 * float64(ovl)
+		return s
+	}
+
+	var cands []scoredRule
+
+	// 1. Non-standing active/hard ledger rules (including project/runtime-scoped rules).
+	for _, lr := range bundle.ledgerItems {
+		head := strings.TrimSpace(lr.EffectiveText())
+		if head == "" || strings.Contains(standing, heClip(head, 24)) {
+			continue
+		}
+		subjs := slices.Clone(lr.Subjects)
+		if sc := strings.TrimSpace(lr.Scope); sc != "" && !strings.EqualFold(sc, "global") {
+			for _, p := range []string{"project:", "runtime:", "object:"} {
+				sc = strings.TrimPrefix(sc, p)
+			}
+			if sc != "" {
+				subjs = append(subjs, sc)
+			}
+		}
+		if s := scoreText(head, lr.Exception, subjs); s >= 5.0 {
+			txt := head
+			if ex := strings.TrimRight(strings.TrimSpace(lr.Exception), "。.；;"); ex != "" && !strings.Contains(head, ex) {
+				txt += "（例外：" + ex + "）"
+			}
+			owned := lr.UserEdited || strings.EqualFold(lr.Status, entry.LedgerStatusHard) ||
+				strings.EqualFold(lr.Origin, "user_authored") || strings.EqualFold(lr.Origin, "seed_confirmed")
+			sc := 90 + lr.ViolationCount*5 + lr.EvidenceCount*2
+			if strings.EqualFold(lr.Status, entry.LedgerStatusHard) {
+				sc += 40
+			}
+			cands = append(cands, scoredRule{
+				id:    lr.ID,
+				line:  "- " + heClip(txt, 240),
+				body:  head,
+				score: s,
+				owned: owned,
+				sc:    sc,
+			})
+		}
+	}
+
+	// 2. Non-standing confirmed general portrait claims (e.g. values_beliefs, thinking_decision, non_work_interests).
+	if bundle.portrait != nil {
+		for _, sec := range bundle.portrait.Sections {
+			spec, ok := portrait.DimSpecOf(sec.Dimension)
+			if !ok || spec.Group == portrait.GroupSensitive {
+				continue
+			}
+			for _, cl := range sec.Claims {
+				if cl.Status != entry.PortraitStatusConfirmed {
+					continue
+				}
+				head := strings.TrimSpace(cl.Shown())
+				if head == "" || strings.Contains(standing, heClip(head, 24)) {
+					continue
+				}
+				subjs := append([]string{"我的画像", spec.TitleZH, spec.Key}, cl.Subjects...)
+				if s := scoreText(head, "", subjs); s >= 5.0 {
+					cands = append(cands, scoredRule{
+						id:    cl.ID,
+						line:  "- [画] " + heClip(head, 240),
+						body:  head,
+						score: s,
+						owned: cl.SourceKind == portrait.SourceUserEdited || cl.SourceKind == portrait.SourceSelfStatement || cl.SourceKind == portrait.SourceSeedConfirmed,
+						sc:    110,
+					})
+				}
+			}
+		}
+	}
+
+	// 3. Non-standing UserOwned L0 entries and L1 overview patterns.
+	if cleanSt != nil {
+		for _, e := range cleanSt.Entries {
+			if e == nil || f.entryOut(cleanSt, e, day) || !entry.IsTrueUserOwned(e) || !e.Live() || !memsrc.Pool(cleanSt, e) {
+				continue
+			}
+			head := strings.TrimSpace(recall.Head(e))
+			if head == "" || strings.Contains(standing, heClip(head, 24)) {
+				continue
+			}
+			s := scoreText(head, e.Exception, memsrc.Subjects(cleanSt, e))
+			if s >= 5.0 {
+				txt := memsrc.ResidentText(e)
+				cands = append(cands, scoredRule{
+					id:    e.ID,
+					line:  "- " + heClip(txt, 240),
+					body:  txt,
+					score: s,
+					owned: true,
+					sc:    entry.Score(e),
+				})
+			}
+		}
+	}
+	if ov != nil {
+		refSt := fullSt
+		if refSt == nil {
+			refSt = cleanSt
+		}
+		for _, p := range ov.Patterns {
+			if p == nil || !p.Used() || len(p.Categories) > 0 || p.OriginSpace != "" || f.patternOut(refSt, p, day) {
+				continue
+			}
+			head := strings.TrimSpace(p.Text)
+			if head == "" || strings.Contains(standing, heClip(head, 24)) {
+				continue
+			}
+			s := scoreText(head, p.Exception, overview.EnrichSubjects(p))
+			if s >= 5.0 {
+				cands = append(cands, scoredRule{
+					id:    p.ID,
+					line:  "- " + heClip(overview.Text(p), 240),
+					body:  head,
+					score: s,
+					sc:    overview.Score(p),
+				})
+			}
+		}
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		if cands[i].owned != cands[j].owned {
+			return cands[i].owned
+		}
+		if cands[i].sc != cands[j].sc {
+			return cands[i].sc > cands[j].sc
+		}
+		return cands[i].id < cands[j].id
+	})
+	var lines []string
+	var keptBodies []string
+	used := 0
+	for _, c := range cands {
+		if len(lines) >= 6 {
+			break
+		}
+		if slices.ContainsFunc(keptBodies, func(b string) bool { return norm.Jaccard(b, c.body) >= 0.45 }) {
+			continue
+		}
+		if used+len(c.line)+1 > budget {
+			continue
+		}
+		lines = append(lines, c.line)
+		keptBodies = append(keptBodies, c.body)
+		used += len(c.line) + 1
+	}
+	return lines
+}
+
+func formatFocusPersonRecallLines(pp entry.PersonPortraitExport) []string {
+	tier := strings.ToLower(strings.TrimSpace(pp.PortraitTier))
+	if tier == entry.PortraitTierExcluded {
+		return nil
+	}
+	name := strings.TrimSpace(pp.Name)
+	if name == "" {
+		name = strings.TrimPrefix(strings.TrimSpace(pp.Person), "person:")
+	}
+	if name == "" {
+		return nil
+	}
+	var lines []string
+	var factParts []string
+	if len(pp.Facts) > 0 {
+		factParts = append(factParts, "客观事实："+strings.Join(pp.Facts, "；"))
+	}
+	if len(pp.Commitments) > 0 {
+		factParts = append(factParts, "约定："+strings.Join(pp.Commitments, "；"))
+	}
+	if adv := strings.TrimSpace(pp.Advice); adv != "" {
+		factParts = append(factParts, "沟通建议："+adv)
+	}
+	if len(factParts) > 0 {
+		lines = append(lines, "- 人物客观信息（"+name+"）："+heClip(strings.Join(factParts, " | "), 220))
+	}
+	if tier == "" || tier == entry.PortraitTierFocus {
+		var portParts []string
+		if sum := strings.TrimSpace(pp.PortraitSummary); sum != "" {
+			portParts = append(portParts, "画像总览："+sum)
+		}
+		if len(pp.Inferred) > 0 {
+			portParts = append(portParts, "风格（仅供参考）："+strings.Join(pp.Inferred, "；"))
+		}
+		if len(pp.UserEvals) > 0 {
+			portParts = append(portParts, "用户评价："+strings.Join(pp.UserEvals, "；"))
+		}
+		if len(pp.ReportedMentions) > 0 {
+			portParts = append(portParts, "他人转述："+strings.Join(pp.ReportedMentions, "；"))
+		}
+		if len(portParts) > 0 {
+			lines = append(lines, "- 人物画像（"+name+"）："+heClip(strings.Join(portParts, " | "), 260))
+		}
+	}
+	return lines
+}
+
+func focusPersonMentioned(situation string, pp entry.PersonPortraitExport) bool {
+	if collabContainsEntity(situation, pp.Name) {
+		return true
+	}
+	for _, al := range pp.Aliases {
+		if collabContainsEntity(situation, al) {
+			return true
+		}
+	}
+	return false
+}
+
 // recallTwoLayer implements the unified design §2.2 two-layer contextual recall within budget bytes:
 //   - Unified cross-pass semantic deduplication (norm.Jaccard >= 0.45) initialized from standing so no rule is
 //     repeated across standing, verbatim UserOwned/L1 recall, local rule recall, and 1-hop entity expansion;
@@ -2165,6 +2650,217 @@ func (idx collabNameIndex) recallEntityFacts(st *store.State, f heFilter, day, s
 //   - Zero-waste backfill: when an incident has few/no entity facts, unused entity-slot bytes flow back to remaining
 //     non-entity local rules so non-entity scenes never lose budget relative to recall-noent.
 func (idx collabNameIndex) recallTwoLayer(st *store.State, ov *overview.State, f heFilter, day, situation, standing string, budget int, entities bool) string {
+	return idx.recallTwoLayerWithV05(st, ov, f, day, situation, standing, budget, entities, heV05Options{})
+}
+
+// recallTwoLayerWithV05 extends recallTwoLayer with v0.5 extras (ledger, portrait, Focus people dual-channel) and
+// v0.5 recall denoising (near-duplicate folding, 0.4x decision supersede demotion, weak-relation and expired-ephemeral
+// filtering via recall.Search with Today=day-1). Zero v05 preserves exact legacy recallTwoLayer behavior.
+func (idx collabNameIndex) recallTwoLayerWithV05(st *store.State, ov *overview.State, f heFilter, day, situation, standing string, budget int, entities bool, v05 heV05Options) string {
+	if !v05.enabled() {
+		return idx.recallTwoLayerLegacy(st, ov, f, day, situation, standing, budget, entities)
+	}
+	if budget <= 0 {
+		return ""
+	}
+	fullSt := v05.SourceState
+	if fullSt == nil {
+		fullSt = st
+	}
+	bundle := buildHeV05DayBundle(st, ov, f, day, v05, true)
+	cleanSt := bundle.daySt
+	today := prevDay(day)
+
+	var out []string
+	seen := map[string]bool{}
+	var keptBodies []string
+	for _, sl := range strings.Split(standing, "\n") {
+		if b := collabStripRecallPrefix(sl); b != "" {
+			keptBodies = append(keptBodies, b)
+		}
+	}
+	used := 0
+	addLine := func(ln string, capBytes int, dedupSemantic bool) bool {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || seen[ln] {
+			return false
+		}
+		if used+len(ln)+1 > capBytes || used+len(ln)+1 > budget {
+			return false
+		}
+		body := collabStripRecallPrefix(ln)
+		if dedupSemantic && body != "" {
+			if slices.ContainsFunc(keptBodies, func(prev string) bool { return norm.Jaccard(prev, body) >= 0.45 }) {
+				return false
+			}
+		}
+		seen[ln] = true
+		if dedupSemantic && body != "" {
+			keptBodies = append(keptBodies, body)
+		}
+		out = append(out, ln)
+		used += len(ln) + 1
+		return true
+	}
+
+	// Pass 1: Main rule slot (v0.5 ledger + portrait general claims + UserOwned + L1 + denoised local rules).
+	mainCap := min(1400, budget*70/100)
+	if !entities {
+		mainCap = budget
+	}
+	l1Budget := min(750, mainCap*50/100)
+	for _, ln := range recallNonStandingV05(fullSt, cleanSt, ov, bundle, f, day, situation, standing, l1Budget) {
+		addLine(ln, mainCap, true)
+	}
+	var nonEntLines []string
+	if budget-used > 40 {
+		for _, ln := range strings.Split(idx.recallDenoised(cleanSt, f, day, today, situation, standing, budget, false), "\n") {
+			if ln = strings.TrimSpace(ln); ln != "" {
+				nonEntLines = append(nonEntLines, ln)
+			}
+		}
+		for _, ln := range nonEntLines {
+			addLine(ln, mainCap, true)
+		}
+	}
+	if !entities {
+		return strings.Join(out, "\n")
+	}
+
+	// Pass 2: Controlled entity supplement slot (v0.5 denoised recall.Search + Focus people dual-channel + World/People facts).
+	var hopRules []string
+	var denoisedEntHits []string
+	if cleanSt != nil && budget-used > 40 {
+		type entQ struct {
+			name string
+			df   int
+		}
+		aliasToCanonical := map[string]string{}
+		for _, pp := range bundle.personPortraits {
+			if pp.Name == "" {
+				continue
+			}
+			for _, al := range pp.Aliases {
+				if al = strings.TrimSpace(al); al != "" {
+					aliasToCanonical[al] = pp.Name
+				}
+			}
+		}
+		var qs []entQ
+		seenQ := map[string]bool{}
+		addQ := func(name string, df int) {
+			if canon, ok := aliasToCanonical[name]; ok {
+				name = canon
+			}
+			if name == "" || seenQ[name] {
+				return
+			}
+			seenQ[name] = true
+			qs = append(qs, entQ{name: name, df: df})
+		}
+		for n, es := range idx {
+			if collabContainsEntity(situation, n) {
+				addQ(n, len(es))
+			}
+		}
+		for _, idt := range collabIdent.FindAllString(situation, -1) {
+			if collabContainsEntity(situation, idt) {
+				addQ(idt, 1)
+			}
+		}
+		for _, pp := range bundle.personPortraits {
+			if focusPersonMentioned(situation, pp) {
+				addQ(pp.Name, 1)
+			}
+		}
+		sort.SliceStable(qs, func(i, j int) bool {
+			if qs[i].df != qs[j].df {
+				return qs[i].df < qs[j].df
+			}
+			return len(qs[i].name) > len(qs[j].name)
+		})
+		if len(qs) > 3 {
+			qs = qs[:3]
+		}
+		skelCap := min(budget, used+220)
+		for _, q := range qs {
+			sr := recall.Search(cleanSt, recall.Query{Text: q.name, Limit: 6, Today: today})
+			for _, ec := range sr.Entities {
+				skelAdded := 0
+				for _, edge := range ec.Skeleton {
+					if skelAdded >= 2 {
+						break
+					}
+					if addLine(fmt.Sprintf("- [实体骨架] %s --%s--> %s", edge.From, edge.Predicate, edge.To), skelCap, false) {
+						skelAdded++
+					}
+				}
+				for i, rule := range ec.Rules {
+					if i >= 2 {
+						break
+					}
+					t := heClip(rule.Text, 200)
+					if t == "" || collabEphemeralFact.MatchString(t) {
+						continue
+					}
+					hopRules = append(hopRules, "- "+t)
+				}
+			}
+			for _, h := range sr.Hits {
+				if h.Facet != entry.World && h.Facet != entry.People {
+					continue
+				}
+				t := heClip(h.Text, 200)
+				if t == "" || collabEphemeralFact.MatchString(t) || strings.Contains(standing, t) {
+					continue
+				}
+				denoisedEntHits = append(denoisedEntHits, "- "+t)
+			}
+		}
+	}
+
+	// 2b: Focus people dual-channel exports (person:fact + person:portrait) for Focus contacts mentioned in situation.
+	if v05.IncludePeoplePortraits && len(bundle.personPortraits) > 0 && budget-used > 40 {
+		for _, pp := range bundle.personPortraits {
+			if !focusPersonMentioned(situation, pp) {
+				continue
+			}
+			for _, ln := range formatFocusPersonRecallLines(pp) {
+				addLine(ln, budget, true)
+			}
+		}
+	}
+
+	// 2c: Denoised World/People entity hits from recall.Search (newer decisions outrank superseded facts, near-dups folded),
+	// followed by denoised high-IDF World/People entity facts backfill.
+	if budget-used > 40 {
+		for _, ln := range denoisedEntHits {
+			addLine(ln, budget, true)
+		}
+	}
+	if rem := budget - used; rem > 40 {
+		for _, ln := range idx.recallEntityFactsDenoised(cleanSt, f, day, today, situation, standing, rem*2) {
+			addLine(ln, budget, true)
+		}
+	}
+
+	// 2d: Deduplicated 1-hop neighbor rules in any remaining entity-slot room.
+	if budget-used > 40 {
+		for _, ln := range hopRules {
+			addLine(ln, budget, true)
+		}
+	}
+
+	// Pass 3: Zero-waste backfill — return unused entity-slot bytes to remaining non-entity rules.
+	if budget-used > 40 {
+		for _, ln := range nonEntLines {
+			addLine(ln, budget, true)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func (idx collabNameIndex) recallTwoLayerLegacy(st *store.State, ov *overview.State, f heFilter, day, situation, standing string, budget int, entities bool) string {
 	if budget <= 0 {
 		return ""
 	}
@@ -2380,6 +3076,164 @@ func (idx collabNameIndex) recall(st *store.State, f heFilter, day, situation, s
 				}
 				add(e, w)
 			}
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if hits[a.ID] != hits[b.ID] {
+			return hits[a.ID] > hits[b.ID]
+		}
+		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+			return ra > rb
+		}
+		if a.Last != b.Last {
+			return a.Last > b.Last
+		}
+		return a.ID < b.ID
+	})
+	var lines []string
+	for _, e := range cands {
+		if len(lines) > 64 {
+			break
+		}
+		t := heClip(e.Shown(), 200)
+		if strings.Contains(standing, t) {
+			continue
+		}
+		lines = append(lines, "- "+t)
+	}
+	return heFit(lines, budget)
+}
+
+// recallEntityFactsDenoised is recallEntityFacts restricted to cleanSt and v0.5 denoised (dropping weak relation
+// triples, bare/self collaborates_with, expired ephemerals, and generic people noise as of today).
+func (idx collabNameIndex) recallEntityFactsDenoised(cleanSt *store.State, f heFilter, day, today, situation, standing string, budget int) []string {
+	if cleanSt == nil || budget <= 0 {
+		return nil
+	}
+	hits := map[string]float64{}
+	total := float64(max(1, len(cleanSt.Entries)))
+	idf := func(df int) float64 { return math.Log(total / float64(1+df)) }
+	var cands []*entry.Entry
+	seen := map[string]bool{}
+	add := func(e *entry.Entry, w float64) {
+		if e == nil || (e.Facet != entry.World && e.Facet != entry.People) || heIsWeakRecallEntry(cleanSt, e, today) {
+			return
+		}
+		if !seen[e.ID] {
+			seen[e.ID] = true
+			cands = append(cands, e)
+		}
+		hits[e.ID] += w
+	}
+	for n, es := range idx {
+		if !collabContainsEntity(situation, n) {
+			continue
+		}
+		w := idf(len(es))
+		for _, orig := range es {
+			e := cleanSt.Entries[orig.ID]
+			if e == nil || (e.Facet != entry.World && e.Facet != entry.People) || f.entryOut(cleanSt, e, day) {
+				continue
+			}
+			add(e, w)
+		}
+	}
+	names := map[string]bool{}
+	for n := range idx {
+		if collabContainsEntity(situation, n) && len([]rune(n)) >= 4 {
+			names[n] = true
+		}
+	}
+	for _, n := range collabIdent.FindAllString(situation, -1) {
+		if collabContainsEntity(situation, n) {
+			names[n] = true
+		}
+	}
+	for n := range names {
+		var found []*entry.Entry
+		for _, e := range cleanSt.Entries {
+			if (e.Facet == entry.World || e.Facet == entry.People) && strings.Contains(e.Shown(), n) {
+				found = append(found, e)
+			}
+		}
+		w := idf(len(found))
+		for _, e := range found {
+			if !memsrc.Pageable(cleanSt, e) || len(e.Cats()) > 0 || e.OriginSpace != "" || e.Inferred || f.entryOut(cleanSt, e, day) {
+				continue
+			}
+			add(e, w)
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if hits[a.ID] != hits[b.ID] {
+			return hits[a.ID] > hits[b.ID]
+		}
+		if ra, rb := memsrc.Rank(a), memsrc.Rank(b); ra != rb {
+			return ra > rb
+		}
+		if a.Last != b.Last {
+			return a.Last > b.Last
+		}
+		return a.ID < b.ID
+	})
+	var out []string
+	used := 0
+	for _, e := range cands {
+		if len(out) >= 16 {
+			break
+		}
+		t := heClip(e.Shown(), 200)
+		if t == "" || collabEphemeralFact.MatchString(t) || strings.Contains(standing, t) {
+			continue
+		}
+		ln := "- " + t
+		if used+len(ln)+1 > budget {
+			continue
+		}
+		out = append(out, ln)
+		used += len(ln) + 1
+	}
+	return out
+}
+
+// recallDenoised is idx.recall restricted to cleanSt and v0.5 denoised (dropping weak triples and expired ephemerals).
+func (idx collabNameIndex) recallDenoised(cleanSt *store.State, f heFilter, day, today, situation, standing string, budget int, entities bool) string {
+	if cleanSt == nil || budget <= 0 {
+		return ""
+	}
+	hits := map[string]float64{}
+	total := float64(max(1, len(cleanSt.Entries)))
+	idf := func(df int) float64 { return math.Log(total / float64(1+df)) }
+	var cands []*entry.Entry
+	seen := map[string]bool{}
+	add := func(e *entry.Entry, w float64) {
+		if e == nil || heIsWeakRecallEntry(cleanSt, e, today) {
+			return
+		}
+		if !seen[e.ID] {
+			seen[e.ID] = true
+			cands = append(cands, e)
+		}
+		hits[e.ID] += w
+	}
+	for n, es := range idx {
+		if !strings.Contains(situation, n) {
+			continue
+		}
+		entOK := collabContainsEntity(situation, n)
+		w := idf(len(es))
+		for _, orig := range es {
+			e := cleanSt.Entries[orig.ID]
+			if e == nil {
+				continue
+			}
+			isEnt := e.Facet == entry.World || e.Facet == entry.People
+			if f.entryOut(cleanSt, e, day) || (isEnt && (!entities || !entOK)) {
+				continue
+			}
+			add(e, w)
 		}
 	}
 	sort.Slice(cands, func(i, j int) bool {

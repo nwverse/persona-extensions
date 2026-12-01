@@ -228,7 +228,7 @@ func Score(e *Entry) int {
 		u += 4
 	}
 	s += math.Min(28, u)
-	if slices.Contains(e.Flags, "LOW_CONFIDENCE") {
+	if slices.Contains(e.Flags, FlagLowConfidence) {
 		s -= 10
 	}
 	if e.Facet == World && strings.EqualFold(strings.TrimSpace(e.Type), "status") {
@@ -409,4 +409,31 @@ func ColdStartEligible(e *Entry) bool {
 		return Hard(e) || wideLasting
 	}
 	return wideLasting && e.Principle() != ""
+}
+
+// FlagLowConfidence is the verifier's flag for an entry the extraction itself was unsure of (verify.LowConfidence).
+const FlagLowConfidence = "LOW_CONFIDENCE"
+
+// IsUnreliableOneOff says whether e is too shaky to describe the user: an entry the extraction flagged
+// LOW_CONFIDENCE, or a single unbacked/inferred one_off persona sighting (one vent about one day, not who the user is).
+// User-owned entries (IsTrueUserOwned) and Clock B direct user declarations (non-inferred entries with
+// ClockDeclaration, SelfFact, durable flag, confirmed seed trust, or direct user speaker authority) are never
+// suppressed by IsUnreliableOneOff (v0.5 §2.4, §4.3).
+func IsUnreliableOneOff(e *Entry) bool {
+	if e == nil || IsTrueUserOwned(e) {
+		return false
+	}
+	if slices.Contains(e.Flags, FlagLowConfidence) {
+		return true
+	}
+	if !e.Inferred {
+		if e.Clock == ClockDeclaration ||
+			SelfFact(e) ||
+			slices.Contains(e.Flags, "durable") ||
+			(e.Origin == Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), SeedTrustUserConfirmed)) ||
+			hasDirectSelfAuthority(e) {
+			return false
+		}
+	}
+	return e.Facet == Persona && e.Count <= 1 && e.Leverage != nil && e.Leverage.Reach == ReachOneOff
 }

@@ -125,3 +125,205 @@ func TestPersonaConversationIncluded(t *testing.T) {
 		}
 	}
 }
+
+func TestEventsAndDocsTriageP02(t *testing.T) {
+	tcfg := Config{ActivityDays: 3, MentionWindow: 2, AIMinRelevance: 60, Tiers: true, EngagedDays: 30}
+	cases := []struct {
+		name   string
+		chat   Chat
+		rule   string
+		action string
+		tier   string
+	}{
+		{
+			name: "event with note included as engaged",
+			chat: Chat{
+				Entity: "events",
+				Meta:   kbsrc.Meta{ID: "ev-1", Title: "周例会", Note: "确认二期发布时间表", Relevance: 10},
+				Lines:  lines("标题：周例会", "备注：确认二期发布时间表"),
+			},
+			rule: DEvent, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "event with project in title included as engaged",
+			chat: Chat{
+				Entity: "events",
+				Meta:   kbsrc.Meta{ID: "ev-2", Title: "Project Apollo 架构评审", Projects: []string{"project-apollo"}, Relevance: 20},
+				Lines:  lines("标题：Project Apollo 架构评审"),
+				Topics: []string{"Project Apollo"},
+			},
+			rule: DEvent, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "event 1:1 with attendee included as engaged",
+			chat: Chat{
+				Entity: "events",
+				Meta:   kbsrc.Meta{ID: "ev-3", Title: "1:1 with Avery", Relevance: 15},
+				Lines:  lines("标题：1:1 with Avery"),
+			},
+			rule: DEvent, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "pure placeholder event stays digest_only",
+			chat: Chat{
+				Entity: "events",
+				Meta:   kbsrc.Meta{ID: "ev-4", Title: "Focus Time", Relevance: 10},
+				Lines:  lines("标题：Focus Time"),
+			},
+			rule: DEvent, action: DigestOnly, tier: TierEngaged,
+		},
+		{
+			name: "empty recurring standup stays digest_only even with people",
+			chat: Chat{
+				Entity: "events",
+				Meta:   kbsrc.Meta{ID: "ev-5", Title: "Weekly Sync", People: []string{"p1", "p2"}, Relevance: 20},
+				Lines:  lines("标题：Weekly Sync"),
+			},
+			rule: DEvent, action: DigestOnly, tier: TierEngaged,
+		},
+		{
+			name: "doc with content included",
+			chat: Chat{
+				Entity: "docs",
+				Meta:   kbsrc.Meta{ID: "doc-1", Title: "Design Spec", Content: "Full design details for service-a", Signals: []string{"viewed"}, Relevance: 10},
+				Lines:  lines("标题：Design Spec", "正文：Full design details for service-a"),
+			},
+			rule: DDoc, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "doc with authored signal included",
+			chat: Chat{
+				Entity: "docs",
+				Meta:   kbsrc.Meta{ID: "doc-2", Title: "RFC Draft", Signals: []string{"authored"}, Relevance: 10},
+				Lines:  lines("标题：RFC Draft"),
+			},
+			rule: DDoc, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "doc with comment_mentions signal included",
+			chat: Chat{
+				Entity: "docs",
+				Meta:   kbsrc.Meta{ID: "doc-3", Title: "Release Checklist", Signals: []string{"viewed", "comment_mentions"}, Relevance: 10},
+				Lines:  lines("标题：Release Checklist"),
+			},
+			rule: DDoc, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "viewed-only doc without content downgraded to digest_only",
+			chat: Chat{
+				Entity: "docs",
+				Meta:   kbsrc.Meta{ID: "doc-4", Title: "Random Wiki Link", Signals: []string{"viewed"}, Relevance: 50},
+				Lines:  lines("标题：Random Wiki Link"),
+			},
+			rule: DDoc, action: DigestOnly, tier: TierEngaged,
+		},
+	}
+	for _, tc := range cases {
+		d := Decide(tc.chat, tcfg)
+		if d.Rule != tc.rule || d.Action != tc.action || d.Tier != tc.tier {
+			t.Errorf("%s: got (%s, %s, %q), want (%s, %s, %q) reason=%q",
+				tc.name, d.Rule, d.Action, d.Tier, tc.rule, tc.action, tc.tier, d.Reason)
+		}
+	}
+}
+
+func TestFinanceBillingMailTriageP11(t *testing.T) {
+	tcfg := Config{ActivityDays: 3, MentionWindow: 2, AIMinRelevance: 60, Tiers: true, EngagedDays: 30}
+	cases := []struct {
+		name   string
+		chat   Chat
+		cfg    Config
+		rule   string
+		action string
+		tier   string
+	}{
+		{
+			name: "noreply bank credit card statement included",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-bank-1", Kind: "mail", Source: "mail", Name: "noreply@bank.example"},
+				Lines:  lines("09:00 noreply@bank.example: 您的信用卡 11 月电子账单已出，最后还款日 2026-12-15"),
+			},
+			cfg: tcfg, rule: MFinance, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "alerts credit card statement ready included",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-card-1", Kind: "mail", Source: "mail", Name: "alerts@card.example"},
+				Lines:  lines("09:00 alerts@card.example: Your monthly credit card statement is ready. Payment due Dec 15."),
+			},
+			cfg: tcfg, rule: MFinance, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "notifications subscription invoice included",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-sub-1", Kind: "mail", Source: "mail", Name: "notifications@cloud.example"},
+				Lines:  lines("09:00 notifications@cloud.example: Invoice #2026-11: Your subscription renewal succeeded."),
+			},
+			cfg: tcfg, rule: MFinance, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "billing utility notice included",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-util-1", Kind: "mail", Source: "mail", Name: "billing@utility.example"},
+				Lines:  lines("09:00 billing@utility.example: Your monthly utility bill is ready, amount due on Dec 20."),
+			},
+			cfg: tcfg, rule: MFinance, action: Include, tier: TierEngaged,
+		},
+		{
+			name: "bank OTP verification code strictly dropped",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-otp-1", Kind: "mail", Source: "mail", Name: "noreply@bank.example"},
+				Lines:  lines("09:00 noreply@bank.example: 您的银行卡登录验证码为 123456，5 分钟内有效"),
+			},
+			cfg: tcfg, rule: MBulk, action: Drop, tier: "",
+		},
+		{
+			name: "non-noreply OTP code strictly dropped",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-otp-2", Kind: "mail", Source: "mail", Name: "security@service.example"},
+				Lines:  lines("09:00 security@service.example: Your one-time verification code is 654321"),
+			},
+			cfg: tcfg, rule: MBulk, action: Drop, tier: "",
+		},
+		{
+			name: "bank promotional marketing strictly dropped",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-bank-promo", Kind: "mail", Source: "mail", Name: "noreply@bank.example"},
+				Lines:  lines("09:00 noreply@bank.example: 限时优惠！申请信用卡立减 200 元，开卡礼等你拿"),
+			},
+			cfg: tcfg, rule: MBulk, action: Drop, tier: "",
+		},
+		{
+			name: "logistics shipping spam strictly dropped",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-ship-1", Kind: "mail", Source: "mail", Name: "carrier@logistics.example"},
+				Lines:  lines("09:00 carrier@logistics.example: Your order has shipped, tracking number 1Z00001"),
+			},
+			cfg: tcfg, rule: MBulk, action: Drop, tier: "",
+		},
+		{
+			name: "user-configured BulkDomains still drops billing mail",
+			chat: Chat{
+				Entity: "chats",
+				Meta:   kbsrc.Meta{ID: "mail-bulk-override", Kind: "mail", Source: "mail", Name: "billing@blocked.example"},
+				Lines:  lines("09:00 billing@blocked.example: Invoice #100 payment due"),
+			},
+			cfg: Config{ActivityDays: 3, Tiers: true, BulkDomains: []string{"blocked.example"}}, rule: MBulk, action: Drop, tier: "",
+		},
+	}
+	for _, tc := range cases {
+		d := Decide(tc.chat, tc.cfg)
+		if d.Rule != tc.rule || d.Action != tc.action || d.Tier != tc.tier {
+			t.Errorf("%s: got (%s, %s, %q), want (%s, %s, %q) reason=%q",
+				tc.name, d.Rule, d.Action, d.Tier, tc.rule, tc.action, tc.tier, d.Reason)
+		}
+	}
+}

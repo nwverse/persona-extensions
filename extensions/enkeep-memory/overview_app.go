@@ -19,9 +19,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -58,8 +61,18 @@ func (a *app) openOverview(dir string) {
 		return
 	}
 	a.ov = h
-	a.c.OnPublish = a.overviewRefresh
+	a.c.OnPublish = a.onPublish
 	a.c.ProfileInput = overview.OverviewBackedProvider{Snapshot: h.Snapshot}
+}
+
+// onPublish reloads the v0.5 ledger sidecar, runs L3 overview & light portrait refresh,
+// and asynchronously warms the memory.entries sorted pool.
+func (a *app) onPublish(st *store.State) {
+	a.invalidateMemoryCaches()
+	a.reloadLedger()
+	a.overviewRefresh(st)
+	a.portraitRefreshLight(st)
+	a.warmMemoryPoolAsync()
 }
 
 // overviewRefresh is L3 on a published snapshot.
@@ -178,8 +191,33 @@ func (a *app) commit(ctx context.Context, n *overview.State) error {
 	if st, err := a.snapshotState(); err == nil {
 		a.overviewRefresh(st)
 		a.overviewProfile(ctx, st)
+		a.overviewPortrait(ctx, st)
 	}
 	return nil
+}
+
+// overviewPortrait refreshes portrait.json alongside weekly/monthly overview runs, without taking the store lock.
+func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
+	if a.readOnly || st == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return
+	}
+	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
+		Model:       a.c.Model,
+		Tier:        model.Medium,
+		Lang:        a.prefLang(),
+		DataThrough: latestActiveDay(st),
+		LedgerItems: a.ledgerResidentItems(),
+		Now:         a.c.Now,
+		Logf:        a.logf,
+	})
+	if err != nil {
+		a.logf("enkeep-memory: overview: portrait refresh: %v", err)
+		return
+	}
+	if pt != nil {
+		a.setPortrait(pt)
+		a.warmMemoryPoolAsync()
+	}
 }
 
 // overviewProfile writes the profile summary again from the new patterns when its basis changed, with the same one
@@ -423,5 +461,85 @@ func (a *app) overviewStatusRange(from, to, query string) string {
 			fmt.Fprintf(&b, "\n- (no matching contract recurrences in window; %d active non-sensitive contract(s) checked)", len(stats))
 		}
 	}
+	a.writeV05OverviewStatus(&b)
 	return b.String()
+}
+
+// writeV05OverviewStatus appends v0.5 ledger, portrait, Focus people, and ExitTrace Top-20 non-standing audit lines.
+func (a *app) writeV05OverviewStatus(b *strings.Builder) {
+	st, _ := a.snapshotState()
+	if ls := a.ledgerSnapshot(); ls != nil {
+		var hard, active, proposed, demoted, guardrails int
+		for _, r := range ls.Rules {
+			if r == nil || r.MergedInto != "" || r.Status == ledger.StatusRetired {
+				continue
+			}
+			switch r.Status {
+			case ledger.StatusHard:
+				hard++
+			case ledger.StatusActive:
+				active++
+			case ledger.StatusProposed:
+				proposed++
+			case ledger.StatusDemoted:
+				demoted++
+			}
+			if r.Kind == ledger.KindGuardrail && r.Status.StandingEligible() {
+				guardrails++
+			}
+		}
+		fmt.Fprintf(b, "\nLedger: %d live rule(s) (hard=%d, active=%d, proposed=%d, demoted=%d, guardrails=%d).",
+			hard+active+proposed+demoted, hard, active, proposed, demoted, guardrails)
+	}
+	if pt := a.portraitLoadedSnapshot(); pt != nil {
+		fmt.Fprintf(b, "\nPortrait: %d confirmed (guardrails=%d), %d proposed, %d sensitive (mode=%s, data_through=%s).",
+			pt.ConfirmedCount, pt.GuardrailCount, pt.ProposedCount, pt.SensitiveCount, pt.Mode, pt.DataThrough)
+	}
+	if st != nil {
+		today := latestActiveDay(st)
+		if today == "" && a.c != nil {
+			today = a.localDay()
+		}
+		focusLimit := people.DefaultFocusLimit
+		autoPerson := false
+		if a.c != nil {
+			focusLimit = a.c.Cfg.FocusLimit()
+			autoPerson = slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+		}
+		focus := people.FocusRoster(st.Contacts, focusLimit, today)
+		written, pending := 0, 0
+		for _, ct := range focus {
+			if ct == nil || ct.LocalOnly {
+				continue
+			}
+			switch curate.ProfileDeliveryIn(st, people.PersonID(ct.Person)).Status {
+			case "written":
+				written++
+			case "pending", "shadow":
+				pending++
+			}
+		}
+		fmt.Fprintf(b, "\nFocus people: %d focus (limit=%d, written_to_kb=%d, pending_kb=%d, auto_writeback=%t).",
+			len(focus), focusLimit, written, pending, autoPerson)
+
+		room := memsrc.ResidentBytes
+		if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
+			room = memsrc.ClampResidentBytes(a.c.Cfg.ResidentBytes)
+		}
+		cands, traces := a.exitTraces(st)
+		topExcl := memsrc.TopExcludedTraces(traces, 20)
+		fmt.Fprintf(b, "\nExitTrace (resident_budget=%dB, standing=%d, traced=%d, top_excluded=%d):",
+			room, len(cands), len(traces), len(topExcl))
+		if len(topExcl) == 0 {
+			b.WriteString("\n- (none)")
+		}
+		for _, tr := range topExcl {
+			extra := ""
+			if tr.CoveredBy != "" {
+				extra = ", covered_by=" + tr.CoveredBy
+			}
+			fmt.Fprintf(b, "\n- [%s] (%s, disp=%s, reason=%s%s): %s",
+				tr.ID, tr.Kind, tr.Disposition, tr.ExcludeReason, extra, tr.Text)
+		}
+	}
 }

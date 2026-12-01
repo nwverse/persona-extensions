@@ -1,0 +1,1510 @@
+package store
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+const (
+	// Hot retention windows for state.json cold/hot tiering (design §2.2.3).
+	HotDigestsDays          = 35
+	HotRejectionsDays       = 14
+	HotDigsSkipDays         = 30
+	HotDoneShownDays        = 30
+	HotDoneIndexDays        = 90
+	HotRunReportsKeep       = 30
+	HotProposalsDecidedDays = 30
+	HotColdEntryDays        = 30
+	HotInactiveItemDays     = 60
+)
+
+// ArchivedDigest preserves the original State.Digests map key alongside the Digest payload.
+type ArchivedDigest struct {
+	Key    string  `json:"key"`
+	Digest *Digest `json:"digest"`
+}
+
+// CompactStateReport summarizes a cold/hot tiering pass (dry or applied).
+type CompactStateReport struct {
+	AsOf                 string `json:"as_of"`
+	DryRun               bool   `json:"dry_run"`
+	LiveEntriesBefore    int    `json:"live_entries_before"`
+	LiveEntriesAfter     int    `json:"live_entries_after"`
+	ColdEntriesArchived  int    `json:"cold_entries_archived"`
+	DoneMoved            int    `json:"done_moved"`
+	DoneArchived         int    `json:"done_archived"`
+	DoneShownStripped    int    `json:"done_shown_stripped"`
+	DigestsArchived      int    `json:"digests_archived"`
+	RejectionsArchived   int    `json:"rejections_archived"`
+	DigsArchived         int    `json:"digs_archived"`
+	RunReportsArchived   int    `json:"run_reports_archived"`
+	ProposalsArchived    int    `json:"proposals_archived"`
+	ItemsArchived        int    `json:"items_archived"`
+	LegacyMemoryArchived bool   `json:"legacy_memory_archived"`
+}
+
+func (s *Store) doneIndexPath() string {
+	return filepath.Join(s.Dir, "done-index.jsonl")
+}
+
+func (s *Store) archiveDir() string {
+	return filepath.Join(s.Dir, "archive")
+}
+
+func (s *Store) runReportsDir() string {
+	return filepath.Join(s.Dir, "archive", "run-reports")
+}
+
+func (s *Store) coldEntriesPath() string {
+	return filepath.Join(s.Dir, "archive", "entries-cold.jsonl")
+}
+
+func (s *Store) legacyMemoryBackupPath() string {
+	return filepath.Join(s.Dir, "backups", "legacy-memory-v3.json.gz")
+}
+
+// FileContainsBytes streams path in 64 KiB overlapping chunks in O(1) memory and reports whether needle occurs.
+func FileContainsBytes(path string, needle []byte) (bool, error) {
+	if len(needle) == 0 {
+		return true, nil
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+
+	const chunkSize = 64 * 1024
+	overlap := len(needle) - 1
+	buf := make([]byte, overlap+chunkSize)
+	carry := 0
+	for {
+		n, rerr := f.Read(buf[carry:])
+		if n > 0 {
+			window := buf[:carry+n]
+			if bytes.Contains(window, needle) {
+				return true, nil
+			}
+			if overlap > 0 {
+				if len(window) >= overlap {
+					copy(buf[:overlap], window[len(window)-overlap:])
+					carry = overlap
+				} else {
+					carry = len(window)
+				}
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			return false, nil
+		}
+		if rerr != nil {
+			return false, rerr
+		}
+	}
+}
+
+// HasDoneIndex reports whether Done records have been separated out of state.json into done-index.jsonl.
+func (s *Store) HasDoneIndex() bool {
+	if s == nil || s.Dir == "" {
+		return false
+	}
+	if _, err := os.Stat(s.doneIndexPath()); err == nil {
+		return true
+	}
+	matches, _ := filepath.Glob(filepath.Join(s.archiveDir(), "done-*.jsonl.gz"))
+	return len(matches) > 0
+}
+
+// AcquireDone transparently loads done-index.jsonl (plus cold archive/done-*.jsonl.gz) into s.S.Done
+// when tiering is active, and returns a release function that persists updates and frees s.S.Done from heap
+// when the outermost acquisition finishes. For non-tiered legacy states, AcquireDone is a zero-cost no-op.
+// Call with the store's lock held.
+func (s *Store) AcquireDone() (func(), error) {
+	if s == nil || s.S == nil || !s.HasDoneIndex() {
+		return func() {}, nil
+	}
+	if s.doneRefs == 0 {
+		if err := s.loadDoneIntoState(); err != nil {
+			return func() {}, err
+		}
+	}
+	s.doneRefs++
+	released := false
+	return func() {
+		if released {
+			return
+		}
+		released = true
+		if s.doneRefs > 0 {
+			s.doneRefs--
+		}
+		if s.doneRefs == 0 {
+			_ = s.saveDoneIndexLocked()
+			s.S.Done = map[string]*Done{}
+			s.doneArchived = nil
+		}
+	}, nil
+}
+
+func (s *Store) loadDoneIntoState() error {
+	if s.S.Done == nil {
+		s.S.Done = map[string]*Done{}
+	}
+	// Preserve any in-memory entries added before AcquireDone was called.
+	inMem := s.S.Done
+	loaded := make(map[string]*Done, len(inMem))
+	archived := map[string]bool{}
+
+	segs, err := filepath.Glob(filepath.Join(s.archiveDir(), "done-*.jsonl.gz"))
+	if err != nil {
+		return err
+	}
+	sort.Strings(segs)
+	for _, seg := range segs {
+		if err := streamGzipJSONL(seg, func(line []byte) error {
+			var d Done
+			if err := json.Unmarshal(line, &d); err != nil {
+				return err
+			}
+			if d.Key != "" {
+				internDone(&d)
+				loaded[d.Key] = &d
+				archived[d.Key] = true
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("load %s: %w", filepath.Base(seg), err)
+		}
+	}
+	if err := streamPlainJSONL(s.doneIndexPath(), func(line []byte) error {
+		var d Done
+		if err := json.Unmarshal(line, &d); err != nil {
+			return err
+		}
+		if d.Key != "" {
+			internDone(&d)
+			loaded[d.Key] = &d
+			delete(archived, d.Key)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("load done-index.jsonl: %w", err)
+	}
+	for k, v := range inMem {
+		if v != nil {
+			loaded[k] = v
+			delete(archived, k)
+		}
+	}
+	s.S.Done = loaded
+	s.doneArchived = archived
+	return nil
+}
+
+func internDone(d *Done) {
+	d.Step = internStr(d.Step)
+	d.Chat = internStr(d.Chat)
+	d.Day = internStr(d.Day)
+	d.Prompt = internStr(d.Prompt)
+	d.Ruleset = internStr(d.Ruleset)
+	d.Tier = internStr(d.Tier)
+}
+
+func (s *Store) saveDoneIndexIfLoaded() error {
+	if s.doneRefs > 0 {
+		return s.saveDoneIndexLocked()
+	}
+	if len(s.S.Done) == 0 {
+		return nil
+	}
+	// Caller added entries to s.S.Done while done-index was not loaded: merge them safely.
+	extra := s.S.Done
+	s.S.Done = map[string]*Done{}
+	if err := s.loadDoneIntoState(); err != nil {
+		s.S.Done = extra
+		return err
+	}
+	for k, v := range extra {
+		if v != nil {
+			s.S.Done[k] = v
+			delete(s.doneArchived, k)
+		}
+	}
+	err := s.saveDoneIndexLocked()
+	s.S.Done = map[string]*Done{}
+	s.doneArchived = nil
+	return err
+}
+
+func (s *Store) saveDoneIndexLocked() error {
+	if s.Dir == "" {
+		return nil
+	}
+	cutoffShown := addDaysStr(s.referenceDay(), -HotDoneShownDays)
+	var keys []string
+	for k, d := range s.S.Done {
+		if d == nil {
+			continue
+		}
+		if s.doneArchived != nil && s.doneArchived[k] {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return writePlainJSONLAtomic(s.doneIndexPath(), func(enc *json.Encoder) error {
+		for _, k := range keys {
+			d := s.S.Done[k]
+			if d.Day != "" && cutoffShown != "" && d.Day < cutoffShown && len(d.Shown) > 0 {
+				cp := *d
+				cp.Shown = nil
+				if err := enc.Encode(&cp); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := enc.Encode(d); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) referenceDay() string {
+	if s != nil && s.S != nil && len(s.S.ActiveDays) > 0 {
+		best := s.S.ActiveDays[0]
+		for _, d := range s.S.ActiveDays[1:] {
+			if d > best {
+				best = d
+			}
+		}
+		if best != "" {
+			return best
+		}
+	}
+	if s != nil && s.Now != nil {
+		return s.Now().UTC().Format("2006-01-02")
+	}
+	return time.Now().UTC().Format("2006-01-02")
+}
+
+// RunReport returns r.Report if inline, or loads it on demand from archive/run-reports/<r.ID>.md.
+func (s *Store) RunReport(r *Run) string {
+	if r == nil {
+		return ""
+	}
+	if r.Report != "" {
+		return r.Report
+	}
+	if s == nil || s.Dir == "" || r.ID == "" {
+		return ""
+	}
+	base := filepath.Base(r.ID)
+	if base == "" || base == "." || base == ".." {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(s.runReportsDir(), base+".md"))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// LoadColdEntry streams archive/entries-cold.jsonl looking for an archived non-live Entry by id.
+func (s *Store) LoadColdEntry(id string) (*entry.Entry, bool, error) {
+	if s == nil || s.Dir == "" || id == "" {
+		return nil, false, nil
+	}
+	needle := []byte(`"id":"` + id + `"`)
+	var found *entry.Entry
+	err := streamPlainJSONL(s.coldEntriesPath(), func(line []byte) error {
+		if !bytes.Contains(line, needle) {
+			return nil
+		}
+		var e entry.Entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			return err
+		}
+		if e.ID == id {
+			found = &e
+			return ErrStopStream
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrStopStream) {
+		return nil, false, err
+	}
+	return found, found != nil, nil
+}
+
+// RestoreColdEntry loads an archived entry from archive/entries-cold.jsonl back into s.S.Entries
+// and atomically removes it from the cold file so operations like Unmerge remain 100% transparent.
+// Call with the store's lock held.
+func (s *Store) RestoreColdEntry(id string) (*entry.Entry, error) {
+	e, ok, err := s.LoadColdEntry(id)
+	if err != nil || !ok {
+		return nil, err
+	}
+	s.PutNewEntry(e)
+	needle := []byte(`"id":"` + id + `"`)
+	_, err = rewritePlainJSONLFile(s.coldEntriesPath(), func(line []byte) ([]byte, bool, error) {
+		if !bytes.Contains(line, needle) {
+			return line, true, nil
+		}
+		var cand struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(line, &cand) == nil && cand.ID == id {
+			return nil, false, nil
+		}
+		return line, true, nil
+	})
+	return e, err
+}
+
+// StreamArchivedDigests streams all cold archived Digests from archive/digests-*.jsonl.gz.
+func (s *Store) StreamArchivedDigests(fn func(key string, d *Digest) error) error {
+	if s == nil || s.Dir == "" {
+		return nil
+	}
+	segs, err := filepath.Glob(filepath.Join(s.archiveDir(), "digests-*.jsonl.gz"))
+	if err != nil {
+		return err
+	}
+	sort.Strings(segs)
+	for _, seg := range segs {
+		if err := streamGzipJSONL(seg, func(line []byte) error {
+			var ad ArchivedDigest
+			if err := json.Unmarshal(line, &ad); err != nil {
+				return err
+			}
+			if ad.Digest == nil {
+				var d Digest
+				if err := json.Unmarshal(line, &d); err != nil {
+					return err
+				}
+				ad.Digest = &d
+				ad.Key = d.Chat + "@" + d.Day
+			}
+			return fn(ad.Key, ad.Digest)
+		}); err != nil {
+			if errors.Is(err, ErrStopStream) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// StreamArchivedRejections streams all cold archived Rejections from archive/rejections-*.jsonl.gz.
+func (s *Store) StreamArchivedRejections(fn func(Rejection) error) error {
+	if s == nil || s.Dir == "" {
+		return nil
+	}
+	segs, err := filepath.Glob(filepath.Join(s.archiveDir(), "rejections-*.jsonl.gz"))
+	if err != nil {
+		return err
+	}
+	sort.Strings(segs)
+	for _, seg := range segs {
+		if err := streamGzipJSONL(seg, func(line []byte) error {
+			var r Rejection
+			if err := json.Unmarshal(line, &r); err != nil {
+				return err
+			}
+			return fn(r)
+		}); err != nil {
+			if errors.Is(err, ErrStopStream) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// ScrubColdArchives streams every cold archive file under archive/ and backups/legacy-memory-v3.json.gz,
+// erasing data matching from/droppedDoneKeys/goneTexts with zero writes on untouched segments.
+// Call with the store's lock held.
+func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys map[string]bool, goneTexts []string, scrubLegacy func([]byte) []byte) (removed int, extraGone []string, err error) {
+	if s == nil || s.Dir == "" || s.NoEvents {
+		return 0, nil, nil
+	}
+	if droppedDoneKeys == nil {
+		droppedDoneKeys = map[string]bool{}
+	}
+
+	// 1. archive/done-*.jsonl.gz
+	if segs, gerr := filepath.Glob(filepath.Join(s.archiveDir(), "done-*.jsonl.gz")); gerr == nil {
+		sort.Strings(segs)
+		for _, seg := range segs {
+			_, rerr := rewriteGzipJSONLFile(seg, func(line []byte) ([]byte, bool, error) {
+				var d Done
+				if json.Unmarshal(line, &d) != nil {
+					return line, true, nil
+				}
+				if from(d.Chat) {
+					if d.Key != "" {
+						droppedDoneKeys[d.Key] = true
+					}
+					if d.Raw != "" {
+						_ = os.Remove(filepath.Join(s.Dir, "raw", filepath.Base(d.Raw)))
+					}
+					return nil, false, nil
+				}
+				return line, true, nil
+			})
+			if rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+	}
+
+	// 2. archive/digests-*.jsonl.gz
+	if segs, gerr := filepath.Glob(filepath.Join(s.archiveDir(), "digests-*.jsonl.gz")); gerr == nil {
+		sort.Strings(segs)
+		for _, seg := range segs {
+			_, rerr := rewriteGzipJSONLFile(seg, func(line []byte) ([]byte, bool, error) {
+				var ad ArchivedDigest
+				if json.Unmarshal(line, &ad) != nil || ad.Digest == nil {
+					return line, true, nil
+				}
+				if from(ad.Digest.Chat) {
+					for _, pt := range ad.Digest.Points {
+						extraGone = append(extraGone, pt.Text)
+					}
+					removed++
+					return nil, false, nil
+				}
+				return line, true, nil
+			})
+			if rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+	}
+
+	// 3. archive/rejections-*.jsonl.gz
+	if len(droppedDoneKeys) > 0 {
+		if segs, gerr := filepath.Glob(filepath.Join(s.archiveDir(), "rejections-*.jsonl.gz")); gerr == nil {
+			sort.Strings(segs)
+			for _, seg := range segs {
+				_, rerr := rewriteGzipJSONLFile(seg, func(line []byte) ([]byte, bool, error) {
+					var r Rejection
+					if json.Unmarshal(line, &r) != nil {
+						return line, true, nil
+					}
+					if droppedDoneKeys[r.Key] {
+						extraGone = append(extraGone, r.Claim)
+						removed++
+						return nil, false, nil
+					}
+					return line, true, nil
+				})
+				if rerr != nil {
+					err = errors.Join(err, rerr)
+				}
+			}
+		}
+	}
+
+	// 4. archive/digs-*.jsonl.gz
+	if segs, gerr := filepath.Glob(filepath.Join(s.archiveDir(), "digs-*.jsonl.gz")); gerr == nil {
+		sort.Strings(segs)
+		for _, seg := range segs {
+			_, rerr := rewriteGzipJSONLFile(seg, func(line []byte) ([]byte, bool, error) {
+				var d entry.Dig
+				if json.Unmarshal(line, &d) != nil {
+					return line, true, nil
+				}
+				if from(d.Ref) {
+					removed++
+					return nil, false, nil
+				}
+				return line, true, nil
+			})
+			if rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+	}
+
+	// 5. archive/proposals-*.jsonl.gz
+	if segs, gerr := filepath.Glob(filepath.Join(s.archiveDir(), "proposals-*.jsonl.gz")); gerr == nil {
+		sort.Strings(segs)
+		for _, seg := range segs {
+			_, rerr := rewriteGzipJSONLFile(seg, func(line []byte) ([]byte, bool, error) {
+				var p Proposal
+				if json.Unmarshal(line, &p) != nil {
+					return line, true, nil
+				}
+				before := len(p.Evidence)
+				p.Evidence = slices.DeleteFunc(p.Evidence, func(ev Evidence) bool { return from(ev.Chat) })
+				if len(p.Evidence) == before && !from(p.Target) {
+					return line, true, nil
+				}
+				if from(p.Target) {
+					removed++
+					return nil, false, nil
+				}
+				removed += before - len(p.Evidence)
+				b, merr := marshalCompactLine(&p)
+				if merr != nil {
+					return line, true, merr
+				}
+				return b, true, nil
+			})
+			if rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+	}
+
+	// 6. archive/items-cold.jsonl.gz
+	itemsCold := filepath.Join(s.archiveDir(), "items-cold.jsonl.gz")
+	if _, serr := os.Stat(itemsCold); serr == nil {
+		_, rerr := rewriteGzipJSONLFile(itemsCold, func(line []byte) ([]byte, bool, error) {
+			var it Item
+			if json.Unmarshal(line, &it) != nil {
+				return line, true, nil
+			}
+			before := len(it.Evidence)
+			it.Evidence = slices.DeleteFunc(it.Evidence, func(ev Evidence) bool { return from(ev.Chat) })
+			if len(it.Evidence) == before {
+				return line, true, nil
+			}
+			removed += before - len(it.Evidence)
+			if len(it.Evidence) == 0 {
+				extraGone = append(extraGone, it.Claim)
+				return nil, false, nil
+			}
+			b, merr := marshalCompactLine(&it)
+			if merr != nil {
+				return line, true, merr
+			}
+			return b, true, nil
+		})
+		if rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+
+	// 7. archive/entries-cold.jsonl
+	if _, serr := os.Stat(s.coldEntriesPath()); serr == nil {
+		_, rerr := rewritePlainJSONLFile(s.coldEntriesPath(), func(line []byte) ([]byte, bool, error) {
+			var e entry.Entry
+			if json.Unmarshal(line, &e) != nil {
+				return line, true, nil
+			}
+			before := len(e.Evidence)
+			e.Evidence = slices.DeleteFunc(e.Evidence, func(ev entry.Evidence) bool { return from(ev.Ref) })
+			if len(e.Evidence) == before {
+				return line, true, nil
+			}
+			removed += before - len(e.Evidence)
+			if len(e.Evidence) == 0 && e.Grain == entry.Action && e.User == nil && (e.Origin == entry.Behavior || e.Origin == "") {
+				extraGone = append(extraGone, e.Text, e.Situation, e.Choice, e.Why)
+				return nil, false, nil
+			}
+			b, merr := marshalCompactLine(&e)
+			if merr != nil {
+				return line, true, merr
+			}
+			return b, true, nil
+		})
+		if rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+
+	// 8. archive/run-reports/*.md
+	allGone := append(slices.Clone(goneTexts), extraGone...)
+	var needles []string
+	for _, g := range allGone {
+		if len([]rune(strings.TrimSpace(g))) >= 4 {
+			needles = append(needles, strings.TrimSpace(g))
+		}
+	}
+	if len(needles) > 0 {
+		if reports, gerr := filepath.Glob(filepath.Join(s.runReportsDir(), "*.md")); gerr == nil {
+			for _, rp := range reports {
+				raw, rerr := os.ReadFile(rp)
+				if rerr != nil {
+					continue
+				}
+				lines := strings.Split(string(raw), "\n")
+				changed := false
+				kept := make([]string, 0, len(lines))
+				for _, ln := range lines {
+					hit := false
+					for _, nd := range needles {
+						if strings.Contains(ln, nd) {
+							hit = true
+							break
+						}
+					}
+					if hit {
+						changed = true
+						continue
+					}
+					kept = append(kept, ln)
+				}
+				if changed {
+					if werr := writeAtomic(rp, []byte(strings.Join(kept, "\n"))); werr != nil {
+						err = errors.Join(err, werr)
+					}
+				}
+			}
+		}
+	}
+
+	// 9. backups/legacy-memory-v3.json.gz
+	if scrubLegacy != nil {
+		if raw, rerr := readGzipFile(s.legacyMemoryBackupPath()); rerr == nil && len(raw) > 0 {
+			out := scrubLegacy(raw)
+			if !bytes.Equal(raw, out) {
+				if werr := writeGzipFileAtomic(s.legacyMemoryBackupPath(), out); werr != nil {
+					err = errors.Join(err, werr)
+				}
+			}
+		}
+	}
+	return removed, extraGone, err
+}
+
+// CompactState separates cold historical domains out of state.json into done-index.jsonl and archive/*
+// while preserving 100% of Live Entries, Run headers, pending proposals, and recent operational windows.
+// Call with the store's lock held.
+func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error) {
+	if s == nil || s.S == nil {
+		return nil, errors.New("nil store")
+	}
+	if strings.TrimSpace(asOf) == "" {
+		asOf = s.referenceDay()
+	}
+	rep := &CompactStateReport{AsOf: asOf, DryRun: dry}
+	st := s.S
+
+	// If already tiered, acquire Done so compaction is cleanly idempotent.
+	releaseDone, err := s.AcquireDone()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseDone()
+
+	for _, e := range st.Entries {
+		if e != nil && e.Live() {
+			rep.LiveEntriesBefore++
+		}
+	}
+
+	digestCut := addDaysStr(asOf, -HotDigestsDays)
+	rejCut := addDaysStr(asOf, -HotRejectionsDays)
+	digSkipCut := addDaysStr(asOf, -HotDigsSkipDays)
+	doneShownCut := addDaysStr(asOf, -HotDoneShownDays)
+	doneArchCut := addDaysStr(asOf, -HotDoneIndexDays)
+	propCut := addDaysStr(asOf, -HotProposalsDecidedDays)
+	entryColdCut := addDaysStr(asOf, -HotColdEntryDays)
+	itemColdCut := addDaysStr(asOf, -HotInactiveItemDays)
+
+	// 1. Digests (> 35d -> archive/digests-YYYY-MM.jsonl.gz)
+	coldDigestsByMonth := map[string][]ArchivedDigest{}
+	var dropDigestKeys []string
+	for k, d := range st.Digests {
+		if d == nil {
+			continue
+		}
+		if d.Day != "" && d.Day < digestCut {
+			m := monthOfDay(d.Day)
+			coldDigestsByMonth[m] = append(coldDigestsByMonth[m], ArchivedDigest{Key: k, Digest: d})
+			dropDigestKeys = append(dropDigestKeys, k)
+			rep.DigestsArchived++
+		}
+	}
+
+	// 2. Done (all moved out of state.json -> done-index.jsonl; >30d strip Shown; >90d -> archive/done-YYYY-MM.jsonl.gz)
+	coldDoneByMonth := map[string][]*Done{}
+	hotDone := map[string]*Done{}
+	for k, d := range st.Done {
+		if d == nil {
+			continue
+		}
+		if s.doneArchived != nil && s.doneArchived[k] {
+			continue
+		}
+		cp := *d
+		if cp.Day != "" && cp.Day < doneShownCut && len(cp.Shown) > 0 {
+			cp.Shown = nil
+			rep.DoneShownStripped++
+		}
+		if cp.Day != "" && cp.Day < doneArchCut {
+			m := monthOfDay(cp.Day)
+			coldDoneByMonth[m] = append(coldDoneByMonth[m], &cp)
+			rep.DoneArchived++
+		} else {
+			hotDone[k] = &cp
+		}
+		rep.DoneMoved++
+	}
+
+	// 3. Items (> 60d and terminal status -> archive/items-cold.jsonl.gz)
+	var coldItems []*Item
+	var dropItemIDs []string
+	for id, it := range st.Items {
+		if it == nil {
+			continue
+		}
+		switch it.Status {
+		case "merged", "rejected", "superseded", "stale":
+			if it.LastSeen != "" && it.LastSeen < itemColdCut && !it.Pinned {
+				coldItems = append(coldItems, it)
+				dropItemIDs = append(dropItemIDs, id)
+				rep.ItemsArchived++
+			}
+		}
+	}
+
+	// 4. Rejections (> 14d -> archive/rejections-YYYY-MM.jsonl.gz)
+	coldRejByMonth := map[string][]Rejection{}
+	var keptRej []Rejection
+	for _, r := range st.Rejections {
+		if r.Day != "" && r.Day < rejCut {
+			m := monthOfDay(r.Day)
+			coldRejByMonth[m] = append(coldRejByMonth[m], r)
+			rep.RejectionsArchived++
+		} else {
+			keptRej = append(keptRej, r)
+		}
+	}
+
+	// 5. Digs (keep all non-skip + last 30d skip; archive older skip -> archive/digs-YYYY-MM.jsonl.gz)
+	coldDigsByMonth := map[string][]entry.Dig{}
+	var keptDigs []entry.Dig
+	for _, d := range st.Digs {
+		if d.Decision == "skip" && d.Day != "" && d.Day < digSkipCut {
+			m := monthOfDay(d.Day)
+			coldDigsByMonth[m] = append(coldDigsByMonth[m], d)
+			rep.DigsArchived++
+		} else {
+			keptDigs = append(keptDigs, d)
+		}
+	}
+
+	// 6. Runs (keep all headers; archive Report bodies older than last 30 -> archive/run-reports/<id>.md)
+	inlineFrom := max(0, len(st.Runs)-HotRunReportsKeep)
+	var archiveRunIdx []int
+	for i := 0; i < inlineFrom; i++ {
+		if r := st.Runs[i]; r != nil && r.ID != "" && r.Report != "" {
+			archiveRunIdx = append(archiveRunIdx, i)
+			rep.RunReportsArchived++
+		}
+	}
+
+	// 7. Proposals (keep all pending/later/blocked/held/unacked-auto + recent 30d decided; archive older decided)
+	coldPropByMonth := map[string][]*Proposal{}
+	var keptProps []*Proposal
+	for _, p := range st.Proposals {
+		if p == nil {
+			continue
+		}
+		hot := p.Status == "pending" || p.Status == "later" || p.Status == "blocked" || p.Status == "held" ||
+			(p.Status == "auto" && !p.Acked)
+		day := proposalDay(p)
+		if !hot && day != "" && day < propCut {
+			m := monthOfDay(day)
+			coldPropByMonth[m] = append(coldPropByMonth[m], p)
+			rep.ProposalsArchived++
+		} else {
+			keptProps = append(keptProps, p)
+		}
+	}
+
+	// 8. Cold entries (100% Live + Deleted + marked-wrong + recent 30d + referenced stay hot;
+	// only inactive retired/merged_into older than 30d move to archive/entries-cold.jsonl).
+	referenced := map[string]bool{}
+	for _, e := range st.Entries {
+		if e == nil {
+			continue
+		}
+		if e.Live() || e.Deleted || isMarkedWrongEntry(e) || entryDay(e) >= entryColdCut {
+			if e.Parent != "" {
+				referenced[e.Parent] = true
+			}
+			for _, mid := range e.Members {
+				referenced[mid] = true
+			}
+			for _, cid := range e.Counters {
+				referenced[cid] = true
+			}
+		}
+	}
+	var coldEntries []*entry.Entry
+	var dropEntryIDs []string
+	for id, e := range st.Entries {
+		if e == nil {
+			continue
+		}
+		if e.Live() || e.Deleted || isMarkedWrongEntry(e) || referenced[id] {
+			continue
+		}
+		if (e.Status == entry.Retired || e.MergedInto != "") && entryDay(e) != "" && entryDay(e) < entryColdCut {
+			coldEntries = append(coldEntries, e)
+			dropEntryIDs = append(dropEntryIDs, id)
+			rep.ColdEntriesArchived++
+		}
+	}
+
+	// 9. LegacyMemory (if already migrated to Entries -> backups/legacy-memory-v3.json.gz)
+	archiveLegacy := len(st.LegacyMemory) > 0 && len(st.Entries) > 0
+	rep.LegacyMemoryArchived = archiveLegacy
+
+	rep.LiveEntriesAfter = rep.LiveEntriesBefore
+	if dry {
+		return rep, nil
+	}
+
+	if err := os.MkdirAll(s.archiveDir(), 0o700); err != nil {
+		return nil, err
+	}
+
+	// Write all cold archives first (before mutating hot state.json).
+	for _, m := range sortedMapKeys(coldDigestsByMonth) {
+		list := coldDigestsByMonth[m]
+		sort.Slice(list, func(i, j int) bool { return list[i].Key < list[j].Key })
+		p := filepath.Join(s.archiveDir(), "digests-"+m+".jsonl.gz")
+		if err := appendGzipJSONL(p, len(list), func(i int) any { return list[i] }); err != nil {
+			return nil, fmt.Errorf("archive digests %s: %w", m, err)
+		}
+	}
+	for _, m := range sortedMapKeys(coldDoneByMonth) {
+		list := coldDoneByMonth[m]
+		sort.Slice(list, func(i, j int) bool { return list[i].Key < list[j].Key })
+		p := filepath.Join(s.archiveDir(), "done-"+m+".jsonl.gz")
+		if err := appendGzipJSONL(p, len(list), func(i int) any { return list[i] }); err != nil {
+			return nil, fmt.Errorf("archive done %s: %w", m, err)
+		}
+	}
+	if len(coldItems) > 0 {
+		sort.Slice(coldItems, func(i, j int) bool { return coldItems[i].ID < coldItems[j].ID })
+		p := filepath.Join(s.archiveDir(), "items-cold.jsonl.gz")
+		if err := appendGzipJSONL(p, len(coldItems), func(i int) any { return coldItems[i] }); err != nil {
+			return nil, fmt.Errorf("archive items: %w", err)
+		}
+	}
+	for _, m := range sortedMapKeys(coldRejByMonth) {
+		list := coldRejByMonth[m]
+		p := filepath.Join(s.archiveDir(), "rejections-"+m+".jsonl.gz")
+		if err := appendGzipJSONL(p, len(list), func(i int) any { return list[i] }); err != nil {
+			return nil, fmt.Errorf("archive rejections %s: %w", m, err)
+		}
+	}
+	for _, m := range sortedMapKeys(coldDigsByMonth) {
+		list := coldDigsByMonth[m]
+		p := filepath.Join(s.archiveDir(), "digs-"+m+".jsonl.gz")
+		if err := appendGzipJSONL(p, len(list), func(i int) any { return list[i] }); err != nil {
+			return nil, fmt.Errorf("archive digs %s: %w", m, err)
+		}
+	}
+	if len(archiveRunIdx) > 0 {
+		if err := os.MkdirAll(s.runReportsDir(), 0o700); err != nil {
+			return nil, err
+		}
+		for _, idx := range archiveRunIdx {
+			r := st.Runs[idx]
+			rp := filepath.Join(s.runReportsDir(), filepath.Base(r.ID)+".md")
+			if err := writeAtomic(rp, []byte(r.Report)); err != nil {
+				return nil, fmt.Errorf("archive run report %s: %w", r.ID, err)
+			}
+		}
+	}
+	for _, m := range sortedMapKeys(coldPropByMonth) {
+		list := coldPropByMonth[m]
+		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+		p := filepath.Join(s.archiveDir(), "proposals-"+m+".jsonl.gz")
+		if err := appendGzipJSONL(p, len(list), func(i int) any { return list[i] }); err != nil {
+			return nil, fmt.Errorf("archive proposals %s: %w", m, err)
+		}
+	}
+	if len(coldEntries) > 0 {
+		sort.Slice(coldEntries, func(i, j int) bool { return coldEntries[i].ID < coldEntries[j].ID })
+		if err := appendPlainJSONL(s.coldEntriesPath(), len(coldEntries), func(i int) any { return coldEntries[i] }); err != nil {
+			return nil, fmt.Errorf("archive cold entries: %w", err)
+		}
+	}
+	if archiveLegacy {
+		if err := os.MkdirAll(filepath.Dir(s.legacyMemoryBackupPath()), 0o700); err != nil {
+			return nil, err
+		}
+		if err := writeGzipFileAtomic(s.legacyMemoryBackupPath(), st.LegacyMemory); err != nil {
+			return nil, fmt.Errorf("archive legacy memory: %w", err)
+		}
+	}
+
+	// Write done-index.jsonl (always created so HasDoneIndex activates tiering cleanly).
+	var hotDoneKeys []string
+	for k := range hotDone {
+		hotDoneKeys = append(hotDoneKeys, k)
+	}
+	sort.Strings(hotDoneKeys)
+	if err := writePlainJSONLAtomic(s.doneIndexPath(), func(enc *json.Encoder) error {
+		for _, k := range hotDoneKeys {
+			if err := enc.Encode(hotDone[k]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("write done-index.jsonl: %w", err)
+	}
+
+	// Apply removals to hot state.
+	for _, k := range dropDigestKeys {
+		delete(st.Digests, k)
+	}
+	for _, id := range dropItemIDs {
+		delete(st.Items, id)
+	}
+	st.Rejections = keptRej
+	st.Digs = keptDigs
+	for _, idx := range archiveRunIdx {
+		st.Runs[idx].Report = ""
+	}
+	st.Proposals = keptProps
+	for _, id := range dropEntryIDs {
+		delete(st.Entries, id)
+	}
+	if archiveLegacy {
+		st.LegacyMemory = nil
+	}
+	// Mark archived done keys so Save/releaseDone keeps them out of done-index.jsonl and state.json.
+	if s.doneArchived == nil {
+		s.doneArchived = map[string]bool{}
+	}
+	for _, list := range coldDoneByMonth {
+		for _, d := range list {
+			s.doneArchived[d.Key] = true
+		}
+	}
+	if s.doneRefs > 0 {
+		st.Done = hotDone
+	} else {
+		// done-index.jsonl was just written above; clear st.Done so Save does not redundantly reload it.
+		st.Done = map[string]*Done{}
+		s.doneArchived = nil
+	}
+
+	rep.LiveEntriesAfter = 0
+	for _, e := range st.Entries {
+		if e != nil && e.Live() {
+			rep.LiveEntriesAfter++
+		}
+	}
+	if err := s.Save(); err != nil {
+		return nil, err
+	}
+	return rep, nil
+}
+
+func isMarkedWrongEntry(e *entry.Entry) bool {
+	if e == nil || len(e.Verdicts) == 0 {
+		return false
+	}
+	return e.Verdicts[len(e.Verdicts)-1].Mark == "wrong"
+}
+
+func entryDay(e *entry.Entry) string {
+	if e == nil {
+		return ""
+	}
+	for _, s := range []string{e.Updated, e.StatusAt, e.Last, e.First} {
+		if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+			return s[:10]
+		}
+	}
+	return ""
+}
+
+func proposalDay(p *Proposal) string {
+	if p == nil {
+		return ""
+	}
+	for _, s := range []string{p.Decided, p.Created} {
+		if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+			return s[:10]
+		}
+	}
+	return ""
+}
+
+func monthOfDay(day string) string {
+	if len(day) >= 7 && day[4] == '-' {
+		return day[:7]
+	}
+	return "unknown"
+}
+
+func addDaysStr(day string, delta int) string {
+	t, err := time.Parse("2006-01-02", day)
+	if err != nil {
+		return ""
+	}
+	return t.AddDate(0, 0, delta).Format("2006-01-02")
+}
+
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// ---- Low-level streaming JSONL / Gzip helpers ----
+
+func streamPlainJSONL(path string, fn func(line []byte) error) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, eventStreamBufSize)
+	for {
+		line, err := ReadLineBounded(br, EventMaxLineBytes)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		if err := fn(trimmed); err != nil {
+			return err
+		}
+	}
+}
+
+func streamGzipJSONL(path string, fn func(line []byte) error) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	br := bufio.NewReaderSize(gz, eventStreamBufSize)
+	for {
+		line, err := ReadLineBounded(br, EventMaxLineBytes)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		if err := fn(trimmed); err != nil {
+			return err
+		}
+	}
+}
+
+func writePlainJSONLAtomic(path string, write func(enc *json.Encoder) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	if err := write(enc); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+func appendPlainJSONL(path string, n int, item func(i int) any) error {
+	if n == 0 {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	// Copy existing lines verbatim (if any) in O(1) RAM.
+	if err := streamPlainJSONL(path, func(line []byte) error {
+		if _, err := bw.Write(line); err != nil {
+			return err
+		}
+		return bw.WriteByte('\n')
+	}); err != nil {
+		tmp.Close()
+		return err
+	}
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	for i := 0; i < n; i++ {
+		if err := enc.Encode(item(i)); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+func appendGzipJSONL(path string, n int, item func(i int) any) error {
+	if n == 0 {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*.jsonl.gz")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	gz, err := gzip.NewWriterLevel(bw, gzip.BestSpeed)
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := streamGzipJSONL(path, func(line []byte) error {
+		if _, err := gz.Write(line); err != nil {
+			return err
+		}
+		_, err := gz.Write([]byte{'\n'})
+		return err
+	}); err != nil {
+		gz.Close()
+		tmp.Close()
+		return err
+	}
+	enc := json.NewEncoder(gz)
+	enc.SetEscapeHTML(false)
+	for i := 0; i < n; i++ {
+		if err := enc.Encode(item(i)); err != nil {
+			gz.Close()
+			tmp.Close()
+			return err
+		}
+	}
+	if err := gz.Close(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+func rewritePlainJSONLFile(path string, fn func(line []byte) ([]byte, bool, error)) (bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return false, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	changed := false
+	keptLines := 0
+	if err := streamPlainJSONL(path, func(line []byte) error {
+		out, keep, err := fn(line)
+		if err != nil {
+			return err
+		}
+		if !keep {
+			changed = true
+			return nil
+		}
+		if !bytes.Equal(line, out) {
+			changed = true
+		}
+		if _, err := bw.Write(out); err != nil {
+			return err
+		}
+		if err := bw.WriteByte('\n'); err != nil {
+			return err
+		}
+		keptLines++
+		return nil
+	}); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if !changed {
+		_ = tmp.Close()
+		return false, nil
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	if keptLines == 0 {
+		_ = os.Remove(path)
+		_ = SyncDir(dir)
+		return true, nil
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return false, err
+	}
+	_ = SyncDir(dir)
+	return true, nil
+}
+
+func rewriteGzipJSONLFile(path string, fn func(line []byte) ([]byte, bool, error)) (bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	// Pass 1: check for any hit without writing disk.
+	hit := false
+	if err := streamGzipJSONL(path, func(line []byte) error {
+		out, keep, err := fn(line)
+		if err != nil {
+			return err
+		}
+		if !keep || !bytes.Equal(line, out) {
+			hit = true
+			return ErrStopStream
+		}
+		return nil
+	}); err != nil && !errors.Is(err, ErrStopStream) {
+		return false, err
+	}
+	if !hit {
+		return false, nil
+	}
+
+	// Pass 2: stream rewrite only hit file.
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*.jsonl.gz")
+	if err != nil {
+		return false, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	gz, err := gzip.NewWriterLevel(bw, gzip.BestSpeed)
+	if err != nil {
+		tmp.Close()
+		return false, err
+	}
+	keptLines := 0
+	if err := streamGzipJSONL(path, func(line []byte) error {
+		out, keep, err := fn(line)
+		if err != nil {
+			return err
+		}
+		if !keep {
+			return nil
+		}
+		if _, err := gz.Write(out); err != nil {
+			return err
+		}
+		if _, err := gz.Write([]byte{'\n'}); err != nil {
+			return err
+		}
+		keptLines++
+		return nil
+	}); err != nil {
+		gz.Close()
+		tmp.Close()
+		return false, err
+	}
+	if err := gz.Close(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	if keptLines == 0 {
+		_ = os.Remove(path)
+		_ = SyncDir(dir)
+		return true, nil
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return false, err
+	}
+	_ = SyncDir(dir)
+	return true, nil
+}
+
+func marshalCompactLine(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+func readGzipFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	return io.ReadAll(gz)
+}
+
+func writeGzipFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*.gz")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	gz, err := gzip.NewWriterLevel(bw, gzip.BestSpeed)
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := gz.Write(data); err != nil {
+		gz.Close()
+		tmp.Close()
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}

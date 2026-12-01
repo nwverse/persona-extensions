@@ -40,6 +40,7 @@ const (
 	MBulk      = "M1_bulk_mail"
 	MMine      = "M2_owner_thread"
 	MOther     = "M3_other_mail"
+	MFinance   = "M4_finance_mail"
 	BBot       = "B1_bot"
 	GCode      = "G1_code_review"
 	RSmall     = "S0_small_volume"
@@ -121,10 +122,41 @@ type Decision struct {
 }
 
 var (
-	noreply     = regexp.MustCompile(`(?i)no-?reply|do-?not-?reply|notifications?@|newsletter|mailer-daemon|marketing@|news@|bounce`)
+	noreply     = regexp.MustCompile(`(?i)no-?reply|do-?not-?reply|notifications?@|alerts?@|newsletter|mailer-daemon|marketing@|news@|bounce`)
 	atAll       = regexp.MustCompile(`(?i)@(所有人|全体成员|all|everyone|here)\b?`)
 	mailAddr    = regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})`)
 	defaultBulk = []string{"mailchimp.com", "sendgrid.net", "mailgun.org", "amazonses.com", "list-manage.com", "substack.com", "medium.com", "linkedin.com", "facebookmail.com", "twitter.com", "x.com", "quora.com", "pinterest.com"}
+
+	// P0-2 event placeholder / routine recurring meeting patterns (no note/content -> DigestOnly).
+	eventPlaceholderRe = regexp.MustCompile(`(?i)^\s*(?:` +
+		`focus(\s+time|\s+block)?|hold|busy|block(ed)?|tentative|lunch|dinner|break|ooo|out\s+of\s+office|pto|vacation|leave|` +
+		`(daily|weekly|bi-?weekly|monthly|team|staff|all[- ]hands)?\s*(standup|stand-up|sync|check[- ]?in|meeting|catch[- ]?up|huddle)|` +
+		`占位|忙碌|勿扰|专注时间|午休|午餐|吃饭|休假|请假|外出|团建|` +
+		`(每日|每周|双周|月度|团队|部门|组内|全员)?(例会|周会|周例会|站会|早会|晨会|同步会|对齐会|碰头会)` +
+		`)\s*$`)
+	eventOneOnOneRe = regexp.MustCompile(`(?i)(?:1\s*[:/on-]\s*1|one[- ]on[- ]one|一对一|\b(?:with|w/|sync\s+with)\s+[\p{L}][\p{L}\p{N}._-]{1,24}|(?:与|和)\s*[\p{L}][\p{L}\p{N}._-]{1,20}\s*(?:1[:/]1|对齐|沟通|讨论|复盘|评审|面谈|sync))`)
+
+	// P1-1 finance/billing mail channel vs spam/OTP/logistics guards.
+	mailOTPRe = regexp.MustCompile(`(?i)验证码|动态码|校验码|安全码|一次性密码|登录验证|手机验证|邮箱验证|` +
+		`\b(?:verification|security|login|sign[- ]?in|one[- ]?time|auth(?:entication)?|pass)\s*code\b|\botp\b|\b2fa\b|` +
+		`\byour\s+(?:security\s+|verification\s+|login\s+)?code\s+is\b|\bcode\s+expires\s+in\b`)
+	mailMarketingRe = regexp.MustCompile(`(?i)限时优惠|全场.{0,6}折|立减|优惠券|代金券|促销|特惠|满减|秒杀|开卡礼|办卡送|申请信用卡|好礼相送|退订请点击|` +
+		`\b(?:flash\s+sale|limited[- ]time\s+offer|special\s+offer|promo(?:tion(?:al)?)?\s+code|discount\s+code|coupon|save\s+\d+%|\d+%\s*off|black\s+friday|cyber\s+monday|pre[- ]?approved|apply\s+now|exclusive\s+deals?)\b`)
+	mailLogisticsRe = regexp.MustCompile(`(?i)订单已发货|包裹已发出|快递已签收|运单号|物流更新|配送中|派送中|已出库|快件已到达|` +
+		`\b(?:order\s+has\s+been\s+shipped|has\s+shipped|order\s+shipped|out\s+for\s+delivery|package\s+(?:arrived|delivered)|tracking\s+number|shipment\s+(?:update|confirmation|dispatched))\b`)
+	mailFinanceStrongRe = regexp.MustCompile(`(?i)信用卡账单|电子账单|月度账单|本期账单|对账单|账单已出|账单通知|账单明细|银行账单|月结单|结单|` +
+		`还款日|最后还款日|到期还款|最低还款|自动还款|还款成功|还款提醒|扣款成功|扣款失败|自动扣款|代扣通知|入账通知|入账提醒|动账提醒|账户变动|交易提醒|` +
+		`电子发票|增值税发票|发票已开具|发票通知|水电费账单|电费账单|燃气账单|宽带账单|话费账单|物业费账单|房租账单|保费|续保|保单账单|缴费通知|欠费提醒|应付金额|账单金额|` +
+		`订阅续费|自动续费|续费通知|续费成功|续费失败|续费提醒|会员续费|订阅账单|订阅扣款|即将续费|即将扣费|计费周期|` +
+		`\b(?:monthly|credit\s+card|bank|account|billing)\s+statement\b|\bstatement\s+(?:is\s+)?(?:ready|available)\b|` +
+		`\b(?:billing|payment)\s+(?:statement|summary|notice|cycle|reminder|due|failed|received|confirmed|processed|scheduled)\b|` +
+		`\b(?:payment\s+due|minimum\s+payment|auto[- ]?pay|direct\s+deposit|wire\s+transfer|amount\s+due|total\s+due|bill\s+pay)\b|` +
+		`\b(?:invoice|payment\s+receipt|receipt\s+for\s+your\s+payment|your\s+bill\s+(?:is\s+)?(?:ready|due|available)|utility\s+bill)\b|` +
+		`\b(?:insurance\s+(?:bill|premium|renewal|policy)|tax\s+(?:document|statement|form|1099|w-?2))\b|` +
+		`\b(?:subscription\s+(?:renewal|renewed|billing|invoice|receipt|payment|will\s+renew|canceled|cancelled|expiring)|auto[- ]?renew(?:al)?|upcoming\s+renewal|renewal\s+notice|recurring\s+payment|billing\s+cycle)\b|` +
+		`\byour\s+(?:plan|membership|subscription)\s+(?:will\s+)?renew\b`)
+	mailBillingSenderRe = regexp.MustCompile(`(?i)\b(?:billing|statements?|invoices?|payments?|billpay|cardservices?|creditcard|banking|finance|treasury|accounts?)@|@(?:[a-z0-9-]+\.)*(?:bank|credit|card|billing|payroll|finance|insurance)[a-z0-9.-]*\.[a-z]{2,}`)
+	mailFinanceSoftRe   = regexp.MustCompile(`(?i)账单|发票|还款|扣款|入账|续费|保费|对账|\b(?:bill|statement|payment|charge|charged|renew(?:al)?|due\s+date|account\s+balance|amount\s+due)\b`)
 )
 
 // Decide applies the rules to one chat-day, and with tiers gives the unit its tier.
@@ -148,7 +180,7 @@ func tierOf(d Decision, c Chat) string {
 			return TierOwn // the user's own conversation with a bot
 		}
 		return TierBackground
-	case RActive, RMention, RParticipant, RIntersect, MOther, DMeeting, DEvent, DDoc:
+	case RActive, RMention, RParticipant, RIntersect, MOther, MFinance, DMeeting, DEvent, DDoc:
 		return TierEngaged
 	}
 	return TierBackground
@@ -207,12 +239,28 @@ func decide(c Chat, cfg Config) Decision {
 		if m.Relevance >= cfg.AIMinRelevance || m.Importance == "P0" || m.Importance == "P1" {
 			return set(DEvent, Include, 55, "重要日程")
 		}
+		if ok, reason := eventHasSubstance(c, lines); ok {
+			return set(DEvent, Include, 48, reason)
+		}
 		return set(DEvent, DigestOnly, 15, "普通日程：只进周级")
 	case "docs":
-		if m.Relevance >= 40 || m.Importance == "P0" || m.Importance == "P1" || m.Importance == "P2" {
+		hasContent := meaningfulText(m.Content) || hasLabeledLine(lines, "正文：")
+		strongSig := hasStrongDocSignal(m.Signals)
+		viewedOnly := isViewedOnlyDoc(m.Signals)
+		switch {
+		case viewedOnly && !hasContent && m.Importance != "P0" && m.Importance != "P1":
+			return set(DDoc, DigestOnly, 15, "仅浏览且无正文的文档：降级防噪")
+		case strongSig && hasContent:
+			return set(DDoc, Include, 65, "含正文且本人参与/被提及的文档")
+		case strongSig:
+			return set(DDoc, Include, 58, "本人创作或被提及的文档")
+		case hasContent:
+			return set(DDoc, Include, 55, "含正文的文档")
+		case m.Relevance >= 40 || m.Importance == "P0" || m.Importance == "P1" || m.Importance == "P2":
 			return set(DDoc, Include, 55, "和你相关的文档")
+		default:
+			return set(DDoc, AI, 0, "文档，交给模型判断")
 		}
-		return set(DDoc, AI, 0, "文档，交给模型判断")
 	}
 	isCode := m.Source == "github" || strings.HasPrefix(m.ID, "github-") || strings.HasPrefix(m.ID, "gh-")
 	persona := m.Source == "persona" || strings.HasPrefix(m.ID, "persona-")
@@ -228,7 +276,10 @@ func decide(c Chat, cfg Config) Decision {
 		if ownerToday > 0 || m.Mine {
 			return set(MMine, Include, 70, "你参与的邮件往来")
 		}
-		if bulkMail(m, lines, cfg.BulkDomains) {
+		if !userBulkDomain(m, lines, cfg.BulkDomains) && isFinanceBillingMail(m, lines) {
+			return set(MFinance, Include, 55, "账单 / 财务周期通知邮件")
+		}
+		if bulkMail(m, lines, cfg.BulkDomains) || isMailSpamNoise(lines) {
 			return set(MBulk, Drop, 0, "群发 / 通知类邮件")
 		}
 		return set(MOther, AI, 0, "其他邮件，交给模型分类")
@@ -364,6 +415,162 @@ func bulkMail(m kbsrc.Meta, lines []norm.Line, extra []string) bool {
 		}
 	}
 	return false
+}
+
+// userBulkDomain reports whether the mail matches an explicitly user-configured BulkDomains entry.
+func userBulkDomain(m kbsrc.Meta, lines []norm.Line, extra []string) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	hay := strings.ToLower(m.ID + " " + m.Name)
+	for _, l := range lines {
+		hay += " " + strings.ToLower(l.Speaker)
+	}
+	for _, a := range mailAddr.FindAllStringSubmatch(hay, -1) {
+		for _, dm := range extra {
+			dm = strings.ToLower(strings.TrimSpace(dm))
+			if dm != "" && (a[1] == dm || strings.HasSuffix(a[1], "."+dm)) {
+				return true
+			}
+		}
+	}
+	for _, dm := range extra {
+		dm = strings.ToLower(strings.TrimSpace(dm))
+		if dm != "" && strings.Contains(hay, dm) {
+			return true
+		}
+	}
+	return false
+}
+
+// isFinanceBillingMail identifies structured bank, credit card, bill, invoice, statement, payment, or recurring
+// subscription cycle notifications (even from noreply/alerts/notifications addresses), while strictly excluding
+// OTP/verification codes, promotional marketing, and pure shipping/logistics notifications (v0.5 P1-1).
+func isFinanceBillingMail(m kbsrc.Meta, lines []norm.Line) bool {
+	var senderB, bodyB strings.Builder
+	senderB.WriteString(m.ID)
+	senderB.WriteByte(' ')
+	senderB.WriteString(m.Name)
+	if m.Title != "" && m.Title != m.Name {
+		bodyB.WriteString(m.Title)
+		bodyB.WriteByte('\n')
+	}
+	for _, l := range lines {
+		if l.Speaker != "" {
+			senderB.WriteByte(' ')
+			senderB.WriteString(l.Speaker)
+		}
+		bodyB.WriteString(l.Body)
+		bodyB.WriteByte('\n')
+	}
+	senderHay := senderB.String()
+	text := m.Name + "\n" + bodyB.String()
+	if mailOTPRe.MatchString(text) || mailMarketingRe.MatchString(text) {
+		return false
+	}
+	if mailLogisticsRe.MatchString(text) && !mailFinanceStrongRe.MatchString(text) {
+		return false
+	}
+	if mailFinanceStrongRe.MatchString(text) {
+		return true
+	}
+	return mailBillingSenderRe.MatchString(senderHay) && mailFinanceSoftRe.MatchString(text)
+}
+
+// isMailSpamNoise catches verification/OTP codes and shipping/logistics notifications even when the sender address
+// does not contain noreply/alerts.
+func isMailSpamNoise(lines []norm.Line) bool {
+	var bodyB strings.Builder
+	for _, l := range lines {
+		bodyB.WriteString(l.Body)
+		bodyB.WriteByte('\n')
+	}
+	body := bodyB.String()
+	return mailOTPRe.MatchString(body) || mailLogisticsRe.MatchString(body)
+}
+
+func meaningfulText(s string) bool {
+	t := strings.ToLower(strings.TrimSpace(s))
+	switch t {
+	case "", "-", "--", "none", "n/a", "na", "tbd", "无", "暂无", "空":
+		return false
+	}
+	return true
+}
+
+func hasLabeledLine(lines []norm.Line, prefixes ...string) bool {
+	for _, l := range lines {
+		b := strings.TrimSpace(l.Body)
+		for _, p := range prefixes {
+			if rest, ok := strings.CutPrefix(b, p); ok && meaningfulText(rest) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasStrongDocSignal(signals []string) bool {
+	for _, s := range signals {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "authored", "mentions", "comment_mentions":
+			return true
+		}
+	}
+	return false
+}
+
+func isViewedOnlyDoc(signals []string) bool {
+	if len(signals) == 0 {
+		return false
+	}
+	seenViewed := false
+	for _, s := range signals {
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "":
+			continue
+		case "viewed":
+			seenViewed = true
+		default:
+			return false
+		}
+	}
+	return seenViewed
+}
+
+// eventHasSubstance decides whether a normal calendar event carries real attendee/project context or non-empty
+// note/content worth daily inclusion (TierEngaged), while keeping pure placeholders and empty routine syncs in
+// DigestOnly (v0.5 P0-2).
+func eventHasSubstance(c Chat, lines []norm.Line) (bool, string) {
+	m := c.Meta
+	if meaningfulText(m.Note) || meaningfulText(m.Content) || hasLabeledLine(lines, "备注：", "正文：") {
+		return true, "含备注或正文的日程"
+	}
+	title := strings.TrimSpace(m.Title)
+	if title == "" {
+		title = strings.TrimSpace(m.Name)
+	}
+	if title == "" || eventPlaceholderRe.MatchString(title) {
+		return false, ""
+	}
+	if len(m.Projects) > 0 {
+		return true, "关联项目的日程"
+	}
+	if len(c.Topics) > 0 && voice.Mentions(title, c.Topics) {
+		return true, "标题含项目或联系人的日程"
+	}
+	for _, att := range m.Attendees {
+		if att = strings.TrimSpace(att); att != "" && !voice.Generic(att) && voice.Mentions(title, []string{att}) {
+			return true, "标题含参会人的日程"
+		}
+	}
+	if eventOneOnOneRe.MatchString(title) {
+		return true, "含参会人的一对一日程"
+	}
+	if len(m.People) > 0 {
+		return true, "含参会人的日程"
+	}
+	return false, ""
 }
 
 func privateFiltered(lines []norm.Line, private []string) []norm.Line {

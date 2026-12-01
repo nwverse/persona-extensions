@@ -34,6 +34,8 @@ class Backend:
         self.sent = []
         self.send_result = "m_new"
         self.send_error = None
+        self.reactions = []
+        self.react_error = None
         self.chats = {}
         self.members = {}
         self.chat_members_calls = []
@@ -78,6 +80,14 @@ class Backend:
     def listen(self, on_message, on_link, stop):
         on_link("up")
         stop.wait()
+
+    def react(self, msg_id, key):
+        if self.react_error:
+            raise self.react_error
+        self.reactions.append(("+", msg_id, key))
+
+    def unreact(self, msg_id, key):
+        self.reactions.append(("-", msg_id, key))
 
     def send(self, chat, text, root, mentions=()):
         if self.send_error:

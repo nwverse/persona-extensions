@@ -921,7 +921,7 @@ func TestQueuePageShowsEveryStateAndItsButtonsWork(t *testing.T) {
 
 	render := func() string {
 		t.Helper()
-		view, err := a.render(t.Context(), &ext.UIRequest{Contribution: queueUI, TZ: "Europe/Berlin"})
+		view, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, TZ: "Europe/Berlin"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -945,21 +945,21 @@ func TestQueuePageShowsEveryStateAndItsButtonsWork(t *testing.T) {
 	}
 
 	// Cancel goes through the dispatcher: the session is interrupted, the worktree removed.
-	res, err := a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "cancel:" + working.ID})
+	res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "cancel:" + working.ID}})
 	if err != nil || !strings.Contains(res.Toast, "已取消") || len(r.hub.interrupts) != 1 {
 		t.Fatalf("cancel: %+v %v, interrupts %v", res, err, r.hub.interrupts)
 	}
 	if got := r.task(working.ID); got.State != StateCanceled {
 		t.Fatalf("after cancel: %s", got.State)
 	}
-	res, err = a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "retry:" + finished.ID})
+	res, err = a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "retry:" + finished.ID}})
 	if err != nil || !strings.Contains(res.Toast, "已经重新交给它做") || r.task(finished.ID).State != StateQueued {
 		t.Fatalf("retry: %+v %v", res, err)
 	}
-	if res, err := a.action(context.Background(), &ext.UIRequest{Contribution: queueUI, Action: "retry:task_none"}); err != nil || res.Toast != "没能再试一次：找不到这个任务了，可能已经被清掉。刷新一下看看。" {
+	if res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: queueUI, Action: "retry:task_none"}}); err != nil || res.Toast != "没能再试一次：找不到这个任务了，可能已经被清掉。刷新一下看看。" {
 		t.Fatalf("retry of an unknown task: %+v %v", res, err)
 	}
-	if _, err := a.render(t.Context(), &ext.UIRequest{Contribution: "other"}); err == nil {
+	if _, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: "other"}}); err == nil {
 		t.Fatal("an unknown page was rendered")
 	}
 

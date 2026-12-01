@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bio_overview", "dimension_summaries"],
+  "properties": {
+    "bio_overview": {
+      "type": "string",
+      "description": "3 to 5 coherent sentences strictly describing who the user is, with zero operational rules or sensitive facts."
+    },
+    "dimension_summaries": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Map from general dimension key to a 1-2 sentence synthesized summary."
+    }
+  }
+}

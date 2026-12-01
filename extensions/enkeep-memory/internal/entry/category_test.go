@@ -232,3 +232,101 @@ func TestPayloadCategories(t *testing.T) {
 		t.Fatalf("ops runbook must not inherit non-user sensitivity via MergeCategories: %+v", opsEntry)
 	}
 }
+
+// v0.5 §2.5 & §7.2 item 4 sensitivity regression suite (100% synthetic placeholder texts).
+func TestV05SensitivityPayloadHygieneAndGuardrailExempt(t *testing.T) {
+	// 1. Fictional character height/lore must NOT be tagged relationships.
+	fictionCases := []string{
+		"动漫角色设定：主角身高 178cm，剧情设定中母亲早逝",
+		"小说人物人设里配角身高 165 厘米，父亲是反派角色",
+		"Fictional character lore: protagonist height 180cm with missing mother",
+	}
+	for _, txt := range fictionCases {
+		if got := PayloadCategories(Persona, txt); slices.Contains(got, CatRelationships) {
+			t.Errorf("fictional character text %q wrongly tagged relationships: %v", txt, got)
+		}
+		if !IsFictionContext(txt) {
+			t.Errorf("expected IsFictionContext(%q) = true", txt)
+		}
+	}
+
+	// 2. Wearable / health-device API quota & sync errors must NOT be tagged health.
+	apiQuotaCases := []string{
+		"健康手环同步脚本拉取心率数据时触发 API 配额限流报错",
+		"回补睡眠和心率历史数据时接口返回 HTTP 429 rate limit",
+		"Wearable sync script hit API quota error fetching heart rate field",
+	}
+	for _, txt := range apiQuotaCases {
+		if got := PayloadCategories(World, txt); slices.Contains(got, CatHealth) {
+			t.Errorf("health-device API quota text %q wrongly tagged health: %v", txt, got)
+		}
+		if !IsAPIQuotaContext(txt) || HasClinicalHealthPayload(txt) {
+			t.Errorf("expected API quota context without clinical health for %q", txt)
+		}
+	}
+
+	// 3. General verification methodology rules must NOT be tagged finance.
+	verifyCases := []struct {
+		facet Facet
+		text  string
+	}{
+		{Interaction, "下结论前先核实账单和原始记录，不要凭空猜测"},
+		{Workflow, "核对账单口径前先查证一手来源再输出结论"},
+		{Judgement, "评估任何账单或报表异常时遵循先查原始数据的核实原则"},
+	}
+	for _, tc := range verifyCases {
+		if got := PayloadCategories(tc.facet, tc.text); slices.Contains(got, CatFinance) {
+			t.Errorf("general verification rule (%s) %q wrongly tagged finance: %v", tc.facet, tc.text, got)
+		}
+	}
+
+	// 4. Pure interaction guardrails with GuardrailExempt=true stay general and resident-eligible.
+	guard := &Entry{
+		Facet:           Interaction,
+		Type:            LedgerKindGuardrail,
+		Text:            "讨论工作分歧时不要把用户的理性追问误读为焦虑或情绪不满，未提伴侣或父母时不要主动关联",
+		GuardrailExempt: true,
+		Categories:      []Category{{Name: CatEmotion, By: ByModel}, {Name: CatRelationships, By: BySpaceDefault}},
+		OriginSpace:     "health",
+	}
+	if !CanExemptGuardrail(guard) {
+		t.Fatal("expected pure meta-guardrail to satisfy CanExemptGuardrail")
+	}
+	if guard.IsSensitive() || len(guard.Cats()) != 0 || !guard.Resident(nil) {
+		t.Fatalf("GuardrailExempt entry must stay general and resident-eligible: cats=%v resident=%v", guard.Cats(), guard.Resident(nil))
+	}
+	guard.TagSpace("health")
+	if guard.IsSensitive() {
+		t.Fatalf("GuardrailExempt entry must not inherit space defaults")
+	}
+	// A guardrail containing concrete private medical/financial disclosure must NOT pass CanExemptGuardrail.
+	concretePriv := &Entry{
+		Facet:           Interaction,
+		Type:            LedgerKindGuardrail,
+		Text:            "用户确诊高血压正在服药，不要提醒房贷余额",
+		GuardrailExempt: true,
+	}
+	if CanExemptGuardrail(concretePriv) {
+		t.Fatal("guardrail carrying concrete clinical/financial disclosure must not pass CanExemptGuardrail")
+	}
+
+	// 5. Genuine personal health / emotion / finance / legal_id / relationships must hit 100%.
+	genuineCases := []struct {
+		name  string
+		facet Facet
+		text  string
+		want  string
+	}{
+		{"real_insomnia_health", Persona, "近期连续失眠且心率异常，正在服药调理", CatHealth},
+		{"real_emotion", Persona, "近期情绪耗竭、重度焦虑并每周做心理咨询", CatEmotion},
+		{"real_finance_assets", Persona, "调整家庭资产配置并提前偿还房贷，同时记录信用卡账单还款日", CatFinance},
+		{"real_legal_visa", Persona, "H1B visa renewal 与护照续签材料下月截止", CatLegalID},
+		{"real_family_not_fiction", Persona, "我的母亲下周复诊，伴侣一起陪同", CatRelationships},
+	}
+	for _, tc := range genuineCases {
+		got := PayloadCategories(tc.facet, tc.text)
+		if !slices.Contains(got, tc.want) {
+			t.Errorf("%s: PayloadCategories(%q) = %v, want to contain %q", tc.name, tc.text, got, tc.want)
+		}
+	}
+}

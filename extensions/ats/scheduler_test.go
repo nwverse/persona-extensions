@@ -7,24 +7,24 @@ func TestPickMachineSlotPrefersHealthyMachinesAndRespectsPins(t *testing.T) {
 		{Name: "machine-1", Title: "Primary", Online: true, Degraded: true, MaxSlots: 1},
 		{Name: "machine-2", Online: true, MaxSlots: 2, RunningSlots: 1},
 	}
-	if idx, why := pickMachineSlot(machines, "", "", nil); idx != 1 || why != "" {
+	if idx, why := pickMachineSlot(machines, &Task{}, nil); idx != 1 || why != "" {
 		t.Fatalf("healthy slot: index=%d reason=%q", idx, why)
 	}
-	if idx, why := pickMachineSlot(machines, " primary ", "", nil); idx != 0 || why != "" {
+	if idx, why := pickMachineSlot(machines, &Task{Machine: " primary "}, nil); idx != 0 || why != "" {
 		t.Fatalf("pinned slot: index=%d reason=%q", idx, why)
 	}
-	if idx, why := pickMachineSlot(machines[:1], "", "", nil); idx != 0 || why != "" {
+	if idx, why := pickMachineSlot(machines[:1], &Task{}, nil); idx != 0 || why != "" {
 		t.Fatalf("only degraded slot: index=%d reason=%q", idx, why)
 	}
 	attempts := make([]Attempt, 4)
 	for i := range attempts {
 		attempts[i] = Attempt{Machine: "machine-2", State: StateFailed, ErrorClass: "gateway_error"}
 	}
-	if idx, why := pickMachineSlot(machines, "", "machine-2:worker-standard", attempts); idx != 1 || why != "" {
+	if idx, why := pickMachineSlot(machines, &Task{LastFailedWorker: "machine-2:worker-standard", Attempts: attempts}, nil); idx != 1 || why != "" {
 		t.Fatalf("failure history outweighed current health: index=%d reason=%q", idx, why)
 	}
 	machines[1].RunningSlots = machines[1].MaxSlots
-	if idx, why := pickMachineSlot(machines, "", "", nil); idx != -1 || why != "no_free_machine_slots" {
+	if idx, why := pickMachineSlot(machines, &Task{}, nil); idx != -1 || why != "no_free_machine_slots" {
 		t.Fatalf("should wait for the healthy machine's slot: index=%d reason=%q", idx, why)
 	}
 }
@@ -37,7 +37,7 @@ func TestPickMachineSlotCountsEachGatewayFailure(t *testing.T) {
 			attempts = append(attempts, Attempt{Machine: "machine-2", State: StateFailed})
 		}
 		attempts = append(attempts, Attempt{Machine: "machine-2", State: StateCanceled, ErrorClass: class})
-		if idx, why := pickMachineSlot(machines, "", "machine-2:worker-standard", attempts); idx != 1 || why != "" {
+		if idx, why := pickMachineSlot(machines, &Task{LastFailedWorker: "machine-2:worker-standard", Attempts: attempts}, nil); idx != 1 || why != "" {
 			t.Errorf("gateway failure %q should outweigh four ordinary failures and last worker bias: index=%d reason=%q", class, idx, why)
 		}
 	}

@@ -27,31 +27,6 @@ func (p *plugin) cardOn() bool {
 	return cfg.OverviewCard == nil || *cfg.OverviewCard
 }
 
-// quotesEach reads refs' quotes, asking each source once; a source that fails is left out (the first error is
-// returned with what the others gave).
-func (p *plugin) quotesEach(ctx context.Context, refs []Ref) (map[Ref]Quote, error) {
-	out := map[Ref]Quote{}
-	var first error
-	for _, src := range p.srcs {
-		g := group(refs, src.ID())
-		if len(g) == 0 {
-			continue
-		}
-		qs, err := src.Quotes(ctx, symbols(g), quotesFor)
-		p.note(err)
-		if err != nil {
-			if first == nil {
-				first = err
-			}
-			continue
-		}
-		for sym, q := range qs {
-			out[Ref{src.ID(), sym}] = q
-		}
-	}
-	return out, first
-}
-
 // marks are the benchmarks of the sources there are.
 func (p *plugin) marks() []Ref {
 	var out []Ref
@@ -84,14 +59,14 @@ func (p *plugin) markStats(marks []Ref, qs map[Ref]Quote) []pluginkit.Stat {
 	return stats
 }
 
-func (p *plugin) card(ctx context.Context) (pluginkit.View, error) {
+func (p *plugin) card(ctx context.Context, hub *pluginkit.Hub) (pluginkit.View, error) {
 	if !p.cardOn() {
 		return pluginkit.View{}, pluginkit.Errorf(pluginkit.CodeUnsupported, "the card is off in the settings")
 	}
 	v := pluginkit.View{RefreshAfter: cardRefresh}
 	marks := p.marks()
 	watch := p.watchlist()
-	qs, err := p.quotesEach(ctx, append(append([]Ref{}, marks...), watch...))
+	qs, errs := p.viewQuotes(ctx, hub, append(marks, watch...), quotesFor)
 	active := false
 	for _, r := range marks {
 		if q, ok := qs[r]; ok {
@@ -133,10 +108,15 @@ func (p *plugin) card(ctx context.Context) (pluginkit.View, error) {
 		v.Sections = append(v.Sections, sec)
 	case len(watch) == 0:
 		v.Sections = append(v.Sections, pluginkit.Section{Items: []pluginkit.Item{{Type: "text", Text: "自选是空的：点开搜一个加进来", Style: "secondary"}}})
-	case err != nil:
-		v.Sections = append(v.Sections, pluginkit.Section{Items: []pluginkit.Item{{Type: "text", Text: err.Error(), Style: "secondary"}}})
+	case len(errs) > 0:
+		for _, src := range p.srcs {
+			if err := errs[src.ID()]; err != nil {
+				v.Sections = append(v.Sections, pluginkit.Section{Items: []pluginkit.Item{{Type: "text", Text: err.Error(), Style: "secondary"}}})
+				break
+			}
+		}
 	}
-	if !active && len(qs) > 0 {
+	if !active && len(qs) > 0 && errs["okx"] == nil {
 		v.RefreshAfter = refreshIdle
 	}
 	return v, nil

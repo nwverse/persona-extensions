@@ -16,7 +16,7 @@ import (
 
 const (
 	extensionID = "steam"
-	version     = "0.3.0"
+	version     = "0.3.16"
 	summaryID   = "steam-summary"
 )
 
@@ -27,22 +27,35 @@ var manifest = pluginkit.PackagedManifest(authorManifest)
 
 type app struct {
 	*steamData
-	publicData *steamPublicData
-	qr         *qrAuth
-	backlog    *BacklogStore
-	discovery  *steamDiscovery
-	locale     string
+	publicData  *steamPublicData
+	publicStore *publicStoreService
+	backlog     *BacklogStore
+	discovery   *steamDiscovery
+	images      *imageProxy
+	now         func() time.Time
+	locale      string
+	triageRules string
+	dataDir     string
+	work        cacheWork
+}
+
+func (a *app) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 func main() {
-	ext.Main(program(nil, time.Now))
-}
-
-func program(client *http.Client, now func() time.Time) ext.Program {
-	return (&app{}).program(client, now)
+	a := &app{}
+	defer a.work.close()
+	ext.Main(a.program(nil, time.Now))
 }
 
 func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
+	if now == nil {
+		now = time.Now
+	}
 	if client == nil {
 		client = steamHTTP(nil, httpTimeout)
 	} else {
@@ -65,28 +78,33 @@ func (a *app) program(client *http.Client, now func() time.Time) ext.Program {
 			if dir == "" {
 				dir = os.Getenv("PERSONA_EXTENSION_DATA")
 			}
-			a.steamData = newSteamData(cfg, in.Secrets[keyName], dir, client, now)
-			a.publicData = &steamPublicData{client: steamClient{http: client, key: a.client.key}, now: now}
+			a.work.init(ctx, hub.Invalidate)
+			cache := cacheEnv{disk: newCacheDisk(dir, cfg.cacheLimit()), work: &a.work, now: now}
+			a.dataDir = dir
+			a.steamData = newSteamData(cfg, in.Secrets[keyName], dir, client, cache)
+			a.publicData = newSteamPublicData(a.client, cache)
+			a.publicStore = newPublicStoreService(client, cache)
 			a.backlog = NewBacklogStore(dir)
+			a.images = newImageProxy(client, now)
+			a.images.disk, a.images.work = cache.disk, cache.work
+			a.steamData.images = a.images
+			a.now = now
 			a.locale = in.Hub.Locale
+			a.triageRules = pluginkit.TriageRules(in.InitializeParams.Config)
 			a.discovery = nil
 			if cfg.AllowsDiscoveryTools() {
-				a.discovery = newSteamDiscovery(client, now)
+				a.discovery = newSteamDiscovery(client, cache)
 			}
 			if err := syncDiscoverySkill(dir, cfg.AllowsDiscoveryTools() && slices.Contains(in.Active["skills"], discoverySkillID)); err != nil {
 				log.Print("steam: could not update the game discovery skill")
 			}
-			if a.config.AuthMode == modeQR {
-				a.qr = newQRAuth(ctx, hub, client, now, a.config, a.locale)
-			} else {
-				a.steamData.startWishlistInbox(ctx, hub, textFor(a.locale))
-			}
+			a.steamData.startWishlistInbox(hub, textFor(a.locale))
 			return nil, nil
 		},
-		Namespaces: map[string]ext.Handler{"connector": a.connector, "auth": ext.AuthHandler(a), "memory": a.memoryEntries},
+		Namespaces: map[string]ext.Handler{"connector": a.connector, "memory": a.memoryEntries},
 		UI: map[string]ext.Page{
-			extensionID: {Render: a.render, Action: a.action},
-			summaryID:   {Render: a.card},
+			extensionID: {Render: a.render, Action: a.action, Image: a.image},
+			summaryID:   {Render: a.card, Image: a.image},
 		},
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 // The exit (unified design §2.1): the used L1 principles and collaboration contracts go to the hub through the
@@ -151,6 +152,41 @@ func Text(p *Pattern) string {
 	return "跨事模式（" + facetLabel[p.Facet] + "）：" + strings.TrimSpace(p.Text) + suffixOf(p)
 }
 
+// polesRestate is how much of a pattern's statement its two ends already say (bigram overlap) for the standing line
+// to carry the ends alone.
+const polesRestate = 0.5
+
+// StandingParts are a pattern's standing line in its compact form, body and suffix: both ends as "A时→X；B时→Y" with no
+// "（两端：…）" wrapper; when the statement only sums up its two ends (polesRestate), the ends alone are the line, so
+// the room goes to the content and not to saying it twice. A pattern without ends keeps its statement and exception.
+func StandingParts(p *Pattern) (body, suffix string) {
+	body = strings.TrimSpace(p.Text)
+	ends := compactPoles(p.Poles)
+	if ends == "" {
+		return body, suffixOf(p)
+	}
+	if norm.Overlap(body, ends) >= polesRestate || norm.Contains(ends, body) {
+		return ends + "。", ""
+	}
+	return strings.TrimRight(body, "。.") + "：" + ends + "。", ""
+}
+
+// compactPoles is both ends of a pattern as "A时→X；B时→Y"; "" unless there are two.
+func compactPoles(ps []Pole) string {
+	var parts []string
+	for _, p := range ps {
+		w, c := strings.TrimSpace(p.When), strings.TrimRight(strings.TrimSpace(p.Choice), "。.")
+		if w == "" || c == "" {
+			continue
+		}
+		parts = append(parts, strings.TrimSuffix(w, "时")+"时→"+c)
+	}
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.Join(parts[:2], "；")
+}
+
 // poleText is both ends of a pattern, "在 A 时 X；在 B 时 Y"; "" unless there are two.
 func poleText(ps []Pole) string {
 	var parts []string
@@ -273,19 +309,121 @@ func EnrichSubjects(p *Pattern) []string {
 	return out
 }
 
-// Exits are the patterns as memory.entries entries, each with its last evidence day, score, and L1 metadata for the
-// three-bucket standing set.
+// patternIsUntrustedAgentOnly reports whether p (when backed by live entries in st) rests exclusively on
+// untrusted coding/dispatched/meta-dev agent evidence as determined by the single v0.5 authority truth
+// entry.IsUntrustedAgentOnly (v0.5 §1.3). Patterns backed by SessionDirectHuman or direct self-statements pass.
+func patternIsUntrustedAgentOnly(st *store.State, p *Pattern) bool {
+	if st == nil || p == nil || len(p.EvidenceIDs) == 0 {
+		return false
+	}
+	if p.Facet != string(entry.Persona) && !p.IsProfileCore() {
+		return false
+	}
+	liveBacked := 0
+	for _, id := range p.EvidenceIDs {
+		e := st.Entries[id]
+		if e == nil || !e.Live() {
+			continue
+		}
+		liveBacked++
+		if !entry.IsUntrustedAgentOnly(e) {
+			return false
+		}
+	}
+	return liveBacked > 0
+}
+
+// exitIsGuardrailExempt reports whether p is an explicit v0.5 anti-misread guardrail eligible for Band 1A [界]
+// (ov:guardrail:*, memsrc.BucketGuardrail) and exempt from non-user sensitive-category eviction.
+func exitIsGuardrailExempt(st *store.State, p *Pattern) bool {
+	if p == nil {
+		return false
+	}
+	flagged := strings.EqualFold(strings.TrimSpace(p.RuleType), entry.LedgerKindGuardrail) ||
+		strings.EqualFold(strings.TrimSpace(p.Dimension), entry.PortraitDimGuardrails)
+	if !flagged && st != nil {
+		for _, id := range p.EvidenceIDs {
+			if e := st.Entries[id]; e != nil && e.Live() && entry.IsGuardrailExempt(e) {
+				flagged = true
+				break
+			}
+		}
+	}
+	if !flagged {
+		return false
+	}
+	return entry.CanExemptGuardrail(&entry.Entry{
+		Facet:           entry.Facet(p.Facet),
+		Type:            entry.LedgerKindGuardrail,
+		Text:            p.Text,
+		Exception:       p.Exception,
+		GuardrailExempt: true,
+	})
+}
+
+// expandedCoveredIDs builds the complete L1 semantic coverage set for p (v0.5 §6.1 #1):
+// p.CoveredIDs + p.EvidenceIDs + live member L0 IDs of class/abstract evidence entries when st is provided.
+func expandedCoveredIDs(st *store.State, p *Pattern) []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range p.CoveredIDs {
+		add(id)
+	}
+	for _, id := range p.EvidenceIDs {
+		add(id)
+		if st != nil {
+			if e := st.Entries[id]; e != nil && e.Live() {
+				for _, mid := range e.Members {
+					if m := st.Entries[mid]; m != nil && m.Live() {
+						add(mid)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Exits are the patterns as memory.entries entries, each with its last evidence day, score, L1 metadata,
+// semantic coverage IDs, and guardrail-exemption flags for the four-section standing compiler.
 func Exits(s *State) []memsrc.Extra {
+	return ExitsWithState(nil, s)
+}
+
+// ExitsWithState is Exits with live L0 state awareness: enforces entry.IsUntrustedAgentOnly on persona/profile-core
+// patterns, propagates GuardrailExempt from backing L0 entries, and expands CoveredIDs across live class members.
+func ExitsWithState(st *store.State, s *State) []memsrc.Extra {
 	if s == nil {
 		return nil
 	}
 	var out []memsrc.Extra
 	for _, p := range s.Sorted(func(p *Pattern) bool { return p.Used() }) {
+		if patternIsUntrustedAgentOnly(st, p) {
+			continue
+		}
 		hex := strings.TrimPrefix(p.ID, "ov:")
 		x := memsrc.Entry{Text: clip(Text(p), memsrc.MaxText), Facet: p.Facet, Status: "active", Subjects: EnrichSubjects(p)}
 		kind := ""
 		l1Kind := ""
-		if len(p.Categories) > 0 || p.OriginSpace != "" {
+		guardExempt := exitIsGuardrailExempt(st, p)
+		boundaryProfileExempt := !guardExempt && patternIsGuardrailExempt(st, p)
+		if guardExempt {
+			// Pure anti-misread guardrail: exempt from sensitive-category eviction and routed to Band 1A [界].
+			x.ID = "ov:guardrail:" + hex
+			x.Rank = rankTop
+			kind = entry.KindRules
+			l1Kind = memsrc.BucketGuardrail
+		} else if !boundaryProfileExempt && (len(p.Categories) > 0 || p.OriginSpace != "") {
 			cat := "space"
 			if len(p.Categories) > 0 {
 				cat = p.Categories[0]
@@ -295,8 +433,8 @@ func Exits(s *State) []memsrc.Extra {
 			x.OriginSpace = p.OriginSpace
 			x.Rank = rankCat
 		} else if p.IsOpsRunbook() || patternIsOpsRunbook(p) {
-			// Class C ops_runbook: never enters global 4 KB standing (kind="" / l1Kind=""), stays high-rank (840-940)
-			// in on-demand recall with enriched tool/host/command Subjects (v0.4.0 §1.7).
+			// Class C ops_runbook: never enters global standing (kind="" / l1Kind=""), stays high-rank (840-940)
+			// in on-demand recall with enriched tool/host/command Subjects.
 			x.ID = "ov:runbook:" + hex
 			x.Rank = min(rankRunbookTop, rankRunbookBottom+p.ScenesCount*p.SourcesCount*4)
 			kind = ""
@@ -316,21 +454,24 @@ func Exits(s *State) []memsrc.Extra {
 				l1Kind = memsrc.BucketPrinciple
 			}
 		}
+		body, suffix := StandingParts(p)
 		out = append(out, memsrc.Extra{
-			Entry:      x,
-			Last:       p.LastEvidence,
-			Score:      Score(p),
-			Kind:       kind,
-			Evidence:   slices.Clone(p.EvidenceIDs),
-			L1Kind:     l1Kind,
-			Hard:       p.Hard,
-			Polarity:   p.Polarity,
-			Dimension:  p.Dimension,
-			Group:      contractGroup(p),
-			Quotes:     independentQuotes(p),
-			Body:       strings.TrimSpace(p.Text),
-			Suffix:     suffixOf(p),
-			CoveredIDs: slices.Clone(p.CoveredIDs),
+			Entry:           x,
+			Last:            p.LastEvidence,
+			Score:           Score(p),
+			Kind:            kind,
+			Evidence:        slices.Clone(p.EvidenceIDs),
+			L1Kind:          l1Kind,
+			Hard:            p.Hard,
+			Polarity:        p.Polarity,
+			Dimension:       p.Dimension,
+			Group:           contractGroup(p),
+			Quotes:          independentQuotes(p),
+			Body:            body,
+			Suffix:          suffix,
+			CoveredIDs:      expandedCoveredIDs(st, p),
+			ViolationCount:  p.ViolationCount,
+			GuardrailExempt: guardExempt || boundaryProfileExempt,
 		})
 	}
 	return out

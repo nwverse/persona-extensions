@@ -7,6 +7,7 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -341,7 +342,7 @@ type State struct {
 	// SourceClean is what the one-off clean of a state written before source roles did (Version 1 → 2).
 	SourceClean *SourceClean          `json:"source_clean,omitempty"`
 	Installed   string                `json:"installed"`
-	Done        map[string]*Done      `json:"done"`
+	Done        map[string]*Done      `json:"done,omitempty"`
 	Items       map[string]*Item      `json:"items"`
 	Rejections  []Rejection           `json:"rejections"`
 	Digests     map[string]*Digest    `json:"digests"` // "<chat>@<day>", "<chat>@<day>#<part>" for a batch of it
@@ -414,7 +415,13 @@ type State struct {
 	Readings      []entry.Reading                `json:"readings,omitempty"`
 	ActiveDays    []string                       `json:"active_days,omitempty"` // sorted days with any source data
 	Cursors       map[string]string              `json:"cursors,omitempty"`     // per source: where incremental reading resumes
-	Backfill      *Backfill                      `json:"backfill,omitempty"`
+	// DirtyRecordings records recording IDs flagged by kb.changed (recording ID -> changed timestamp/reason)
+	// so Daily passes re-read overwritten minutes or recaps even after process restarts (v0.5).
+	DirtyRecordings map[string]string `json:"dirty_recordings,omitempty"`
+	// MergeGroupSigs caches per-(facet,group) deterministic content signatures for weekly mergeClasses
+	// so unchanged groups skip redundant model calls (v0.5.2).
+	MergeGroupSigs map[string]string `json:"merge_group_sigs,omitempty"`
+	Backfill       *Backfill         `json:"backfill,omitempty"`
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
@@ -433,7 +440,7 @@ type ModelPause struct {
 }
 
 // SeenSession is what a pass knew of an agent session when the hub listed it: enough to name it and read its days
-// again once the list no longer has it.
+// again once the list no longer has it, plus v0.5 session classification and read diagnostics.
 type SeenSession struct {
 	Title     string    `json:"title,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
@@ -448,6 +455,22 @@ type SeenSession struct {
 	// First is the local day of the session's first item, when a pass read it from the start: a day before it has
 	// nothing of the session to read.
 	First string `json:"first,omitempty"`
+	// v0.5 S3 diagnostics and generic session classification (all optional for 0.4.3 JSON compatibility).
+	SessionClass entry.SessionClass `json:"session_class,omitempty"`
+	ReadErr      string             `json:"read_err,omitempty"`
+	ReadErrAt    string             `json:"read_err_at,omitempty"`
+	ItemsRead    int                `json:"items_read,omitempty"`
+	Truncated    bool               `json:"truncated,omitempty"`
+	EmptyReason  string             `json:"empty_reason,omitempty"`
+}
+
+// HasReadIssue reports whether this session recorded a read error, page truncation, or an empty-content read
+// without any dated items (v0.5 §1.4 observability).
+func (s *SeenSession) HasReadIssue() bool {
+	if s == nil {
+		return false
+	}
+	return s.ReadErr != "" || s.Truncated || (s.First == "" && s.EmptyReason != "")
 }
 
 // HistoryRead is how a day's pass could list the day's agent sessions from the hub's session history.
@@ -498,15 +521,54 @@ type Store struct {
 	Now func() time.Time
 	// NoEvents: a dry run's copy of the store; AppendEvents writes nothing.
 	NoEvents bool
+
+	// Copy-on-Write snapshot generation: entries with gen <= publishedGen are immutable once published.
+	publishedGen uint64
+
+	// Event batching and rotation state (managed in events.go).
+	evBatchDepth int
+	evBatch      []entry.Event
+	evRotateMax  int64
+
+	// On-demand tiered Done index state (managed in tiering.go).
+	doneRefs     int
+	doneArchived map[string]bool
 }
 
-// Open loads (or starts) the state in dir.
+const stateStreamBufSize = 256 * 1024
+
+// cleanupOrphanTemps removes leftover atomic temp files from interrupted runs.
+func cleanupOrphanTemps(dir string) {
+	dirs := []string{
+		dir,
+		filepath.Join(dir, "events-archive"),
+		filepath.Join(dir, "archive"),
+		filepath.Join(dir, "archive", "run-reports"),
+	}
+	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*"}
+	for _, d := range dirs {
+		for _, pat := range patterns {
+			matches, err := filepath.Glob(filepath.Join(d, pat))
+			if err != nil {
+				continue
+			}
+			for _, m := range matches {
+				if fi, err := os.Stat(m); err == nil && !fi.IsDir() {
+					_ = os.Remove(m)
+				}
+			}
+		}
+	}
+}
+
+// Open loads (or starts) the state in dir using streaming JSON decoding and string interning.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "raw"), 0o700); err != nil {
 		return nil, err
 	}
+	cleanupOrphanTemps(dir)
 	st := &Store{Dir: dir, Now: time.Now}
-	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	f, err := os.Open(filepath.Join(dir, "state.json"))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		st.S = &State{Version: Version}
@@ -514,11 +576,20 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	default:
 		st.S = &State{}
-		if err := json.Unmarshal(raw, st.S); err != nil {
-			return nil, err
+		br := bufio.NewReaderSize(f, stateStreamBufSize)
+		dec := json.NewDecoder(br)
+		decErr := dec.Decode(st.S)
+		closeErr := f.Close()
+		if decErr != nil {
+			return nil, decErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
 		}
 	}
 	st.S.init(st.Now())
+	st.S.InternStrings()
+	_ = st.RecoverRotatingEvents()
 	return st, nil
 }
 
@@ -583,6 +654,12 @@ func (s *State) init(now time.Time) {
 	if s.Cursors == nil {
 		s.Cursors = map[string]string{}
 	}
+	if s.DirtyRecordings == nil {
+		s.DirtyRecordings = map[string]string{}
+	}
+	if s.MergeGroupSigs == nil {
+		s.MergeGroupSigs = map[string]string{}
+	}
 	if s.Exits == nil {
 		s.Exits = &entry.Exits{}
 	}
@@ -629,23 +706,76 @@ func (s *Store) LockWithin(d time.Duration) bool {
 	}
 }
 
-// Save writes the state atomically. Call it with the lock held.
+// Save writes the state atomically using streaming JSON encoding (avoiding whole-state json.Marshal buffers).
+// Call it with the lock held.
 func (s *Store) Save() error {
-	b, err := json.Marshal(s.S)
-	if err != nil {
+	if s.Dir == "" {
+		return nil
+	}
+	if err := s.FlushEvents(); err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(s.Dir, "state.json"), b)
+	path := filepath.Join(s.Dir, "state.json")
+	if s.HasDoneIndex() {
+		if err := s.saveDoneIndexIfLoaded(); err != nil {
+			return err
+		}
+		// Never re-inline Done back into a tiered state.json; keep in-memory s.S.Done intact for active callers.
+		cp := *s.S
+		cp.Done = nil
+		return writeJSONAtomic(path, &cp)
+	}
+	return writeJSONAtomic(path, s.S)
 }
 
 // EditBackups applies edit to the raw JSON of every automatic state backup and atomically writes changed results.
 // Call it with the lock held. A byte-identical result is not written, preserving the backup's bytes and mtime.
 func (s *Store) EditBackups(edit func([]byte) ([]byte, error)) error {
+	return s.EditBackupsIfContains(nil, edit)
+}
+
+// EditBackupsIfContains streams each automatic state backup checking for needle first; backups that do not contain
+// needle are skipped in O(1) memory without reading them into RAM or rewriting their bytes/mtime.
+// Call it with the lock held.
+func (s *Store) EditBackupsIfContains(needle []byte, edit func([]byte) ([]byte, error)) error {
+	if len(needle) == 0 {
+		return s.EditBackupsIfContainsAny(nil, edit)
+	}
+	return s.EditBackupsIfContainsAny([][]byte{needle}, edit)
+}
+
+// EditBackupsIfContainsAny streams each automatic state backup checking whether any needle appears first; backups
+// matching none of needles are skipped in O(1) memory without reading them into RAM or rewriting their bytes/mtime.
+// Call it with the lock held.
+func (s *Store) EditBackupsIfContainsAny(needles [][]byte, edit func([]byte) ([]byte, error)) error {
+	if s.Dir == "" {
+		return nil
+	}
 	paths, err := filepath.Glob(filepath.Join(s.Dir, "state.json.bak-*"))
 	if err != nil {
 		return err
 	}
 	for _, path := range paths {
+		if len(needles) > 0 {
+			hit := false
+			for _, needle := range needles {
+				if len(needle) == 0 {
+					hit = true
+					break
+				}
+				ok, err := FileContainsBytes(path, needle)
+				if err != nil {
+					return fmt.Errorf("scan state backup %s: %w", filepath.Base(path), err)
+				}
+				if ok {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("read state backup %s: %w", filepath.Base(path), err)
@@ -662,6 +792,23 @@ func (s *Store) EditBackups(edit func([]byte) ([]byte, error)) error {
 		}
 	}
 	return nil
+}
+
+// StateFileBytes returns the on-disk byte size of state.json without acquiring the store lock (0 if absent).
+func (s *Store) StateFileBytes() int64 {
+	if s == nil || s.Dir == "" {
+		return 0
+	}
+	fi, err := os.Stat(filepath.Join(s.Dir, "state.json"))
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// WriteJSONAtomic streams v as JSON into a temporary file, flushes, fsyncs, and atomically renames over path.
+func WriteJSONAtomic(path string, v any) error {
+	return writeJSONAtomic(path, v)
 }
 
 func proposalWALPath(dir, id string) (string, error) {
@@ -764,12 +911,19 @@ func (s *Store) Raw(name string) ([]byte, error) {
 }
 
 func writeAtomic(path string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	if _, err := bw.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -780,7 +934,45 @@ func writeAtomic(path string, b []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
+}
+
+// writeJSONAtomic streams v as JSON into a temporary file, flushes, fsyncs, and atomically renames over path.
+func writeJSONAtomic(path string, v any) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".state-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, stateStreamBufSize)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
 }
 
 // Record keeps token usage by day and step (model.Usage). It takes no lock: runs hold the store's.
@@ -844,75 +1036,10 @@ type SourceClean struct {
 // Replace puts a whole state in place of the current one (the one-off clean), the caller holding the lock.
 func (s *Store) Replace(ns *State) {
 	ns.init(s.Now())
+	if s.publishedGen > 0 {
+		s.publishedGen++
+	}
 	*s.S = *ns
-}
-
-// AppendEvents adds events to the append-only log events.jsonl (one JSON object a line). Call it with the lock held.
-func (s *Store) AppendEvents(evs ...entry.Event) error {
-	if len(evs) == 0 || s.NoEvents {
-		return nil
-	}
-	f, err := os.OpenFile(filepath.Join(s.Dir, "events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	for _, e := range evs {
-		if err := enc.Encode(e); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-// RewriteEvents rewrites the event log in place (forgetting a source): keep changes an event or says it goes. The
-// new log replaces the old atomically. Call it with the lock held.
-func (s *Store) RewriteEvents(keep func(*entry.Event) bool) error {
-	evs, err := s.Events()
-	if err != nil {
-		return err
-	}
-	if evs == nil {
-		return nil
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	for i := range evs {
-		if !keep(&evs[i]) {
-			continue
-		}
-		if err := enc.Encode(evs[i]); err != nil {
-			return err
-		}
-	}
-	return writeAtomic(filepath.Join(s.Dir, "events.jsonl"), buf.Bytes())
-}
-
-// Events reads the whole event log, oldest first (empty when there is none).
-func (s *Store) Events() ([]entry.Event, error) {
-	raw, err := os.ReadFile(filepath.Join(s.Dir, "events.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out []entry.Event
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	for dec.More() {
-		var e entry.Event
-		if err := dec.Decode(&e); err != nil {
-			return out, err
-		}
-		out = append(out, e)
-	}
-	return out, nil
 }
 
 // RecallDays is how many days of enkeep_recall counts are kept.

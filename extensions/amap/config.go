@@ -12,12 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-// Fixed/saved places: configured in Settings (home, company, places) and/or pinned in the in-app "常用地点" tab
-// (stored atomically in DataDir/places.json with 0600 permissions).
+// Fixed places: configured in Settings (home, company, places). Places saved on the "常用地点" tab of the page that
+// 0.5.0 removed (DataDir/places.json) are still read, so the tools keep them, but nothing writes them any more.
 //
-// Extension Settings take precedence over UI-saved entries on duplicate names so Settings edits are never shadowed.
-
-const uiPlacesMost = 30
+// Extension Settings take precedence over those entries on duplicate names, so a Settings entry replaces one.
 
 // placeConfig matches the manifest's "configuration" JSON Schema.
 type placeConfig struct {
@@ -26,14 +24,14 @@ type placeConfig struct {
 	Places  []string `json:"places"`
 }
 
-// fixedPlace is one named anchor (家, 公司, or a user-defined place) ready for assistant tools and the UI.
+// fixedPlace is one named anchor (家, 公司, or a user-defined place) ready for assistant tools.
 type fixedPlace struct {
 	Name     string   `json:"name"`
 	Target   string   `json:"target,omitempty"` // address, POI name, or optional label when HasCoord
 	Lat      float64  `json:"lat,omitempty"`
 	Lng      float64  `json:"lng,omitempty"`
 	HasCoord bool     `json:"has_coord,omitempty"`
-	Source   string   `json:"-"` // "config" or "ui"
+	Source   string   `json:"-"` // "config", or "ui" for the old page's places.json
 	Aliases  []string `json:"-"`
 }
 
@@ -56,7 +54,7 @@ func (fp fixedPlace) sourceLabel() string {
 	if fp.Source == "config" {
 		return "扩展设置"
 	}
-	return "页面保存"
+	return "旧版页面保存（要改就在扩展设置里填同名地点）"
 }
 
 type storedPlaces struct {
@@ -322,20 +320,14 @@ func validatePlaceConfigRaw(raw json.RawMessage) error {
 }
 
 func (a *app) initPlaces(cfg placeConfig, dataDir string) {
-	a.placesSaveMu.Lock()
-	defer a.placesSaveMu.Unlock()
-
 	cps, _ := parseConfigPlaces(cfg, false, a.logf)
 
 	var ups []fixedPlace
-	var file string
 	if dataDir != "" {
-		file = filepath.Join(dataDir, "places.json")
-		ups = readUIPlaces(file, a.logf)
+		ups = readUIPlaces(filepath.Join(dataDir, "places.json"), a.logf)
 	}
 
 	a.placesMu.Lock()
-	a.placesFile = file
 	a.configPlaces = cps
 	a.uiPlaces = ups
 	a.placesMu.Unlock()
@@ -379,26 +371,7 @@ func readUIPlaces(file string, logf func(string, ...any)) []fixedPlace {
 	return out
 }
 
-func writeUIPlacesFile(file string, list []fixedPlace) error {
-	if file == "" {
-		return nil
-	}
-	b, err := json.Marshal(storedPlaces{Places: list})
-	if err != nil {
-		return err
-	}
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, file); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// fixedPlaces returns Extension Settings places followed by UI-saved places (config wins on duplicate names).
+// fixedPlaces returns Extension Settings places followed by the old page's places (config wins on duplicate names).
 func (a *app) fixedPlaces() []fixedPlace {
 	a.placesMu.Lock()
 	defer a.placesMu.Unlock()
@@ -425,7 +398,7 @@ func (a *app) fixedPlaces() []fixedPlace {
 	return out
 }
 
-// matchFixedPlace looks up query across configured and UI-saved places (exact name match first, then aliases).
+// matchFixedPlace looks up query across configured and old page places (exact name match first, then aliases).
 func (a *app) matchFixedPlace(query string) (fixedPlace, bool) {
 	k := normalizePlaceKey(query)
 	if k == "" {
@@ -445,132 +418,4 @@ func (a *app) matchFixedPlace(query string) (fixedPlace, bool) {
 		}
 	}
 	return fixedPlace{}, false
-}
-
-// findCommutePair returns the configured/saved "家" and "公司" places when both exist.
-func (a *app) findCommutePair() (home, company fixedPlace, ok bool) {
-	home, hOK := a.matchFixedPlace("家")
-	company, cOK := a.matchFixedPlace("公司")
-	return home, company, hOK && cOK
-}
-
-// saveUIPlace adds or updates a UI-saved place in places.json (refusing names owned by Extension Settings).
-func (a *app) saveUIPlace(rawName, rawTarget string) (fp fixedPlace, updated bool, err error) {
-	name := strings.TrimSpace(rawName)
-	targetInput := strings.TrimSpace(rawTarget)
-	if name == "" {
-		return fixedPlace{}, false, errors.New("请填写地点名称（如 家、公司、机场）")
-	}
-	if utf8.RuneCountInString(name) > 40 {
-		return fixedPlace{}, false, errors.New("地点名称请控制在 40 个字以内")
-	}
-	if _, isCoord, _ := parseCoordOnly(name); isCoord {
-		return fixedPlace{}, false, errors.New("地点名称不能直接写经纬度，请起一个方便识别的名字")
-	}
-	if targetInput == "" {
-		return fixedPlace{}, false, errors.New("请填写地址、地名或 WGS-84 坐标")
-	}
-	target, pt, hasCoord, err := parseTarget(targetInput)
-	if err != nil {
-		return fixedPlace{}, false, err
-	}
-
-	fp = fixedPlace{
-		Name:     name,
-		Target:   target,
-		Lat:      pt.Lat,
-		Lng:      pt.Lng,
-		HasCoord: hasCoord,
-		Source:   "ui",
-		Aliases:  defaultAliasesFor(name),
-	}
-
-	slot := canonicalSlotKey(name)
-	a.placesSaveMu.Lock()
-	defer a.placesSaveMu.Unlock()
-
-	a.placesMu.Lock()
-	for _, cp := range a.configPlaces {
-		if canonicalSlotKey(cp.Name) == slot {
-			a.placesMu.Unlock()
-			return fixedPlace{}, false, fmt.Errorf("「%s」已在扩展设置里配置，请到 设置 › 扩展 › 高德地图 修改，或换一个名字保存", cp.Name)
-		}
-	}
-	idx := -1
-	for i, up := range a.uiPlaces {
-		if canonicalSlotKey(up.Name) == slot {
-			idx = i
-			break
-		}
-	}
-	next := append([]fixedPlace(nil), a.uiPlaces...)
-	if idx >= 0 {
-		next[idx] = fp
-		updated = true
-	} else {
-		if len(next) >= uiPlacesMost {
-			a.placesMu.Unlock()
-			return fixedPlace{}, false, fmt.Errorf("页面最多保存 %d 个常用地点，请先删掉几个再添加", uiPlacesMost)
-		}
-		next = append(next, fp)
-	}
-	file := a.placesFile
-	a.placesMu.Unlock()
-
-	if err := writeUIPlacesFile(file, next); err != nil {
-		if a.logf != nil {
-			a.logf("amap: places not saved: %v", err)
-		}
-		return fixedPlace{}, false, errors.New("常用地点保存失败，请检查数据目录是否可写后重试")
-	}
-
-	a.placesMu.Lock()
-	a.uiPlaces = next
-	a.placesMu.Unlock()
-	return fp, updated, nil
-}
-
-func (a *app) deleteUIPlace(name string) (bool, error) {
-	k := normalizePlaceKey(name)
-	if k == "" {
-		return false, nil
-	}
-	a.placesSaveMu.Lock()
-	defer a.placesSaveMu.Unlock()
-
-	a.placesMu.Lock()
-	idx := -1
-	for i, up := range a.uiPlaces {
-		if normalizePlaceKey(up.Name) == k {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		a.placesMu.Unlock()
-		return false, nil
-	}
-	next := make([]fixedPlace, 0, len(a.uiPlaces)-1)
-	next = append(next, a.uiPlaces[:idx]...)
-	next = append(next, a.uiPlaces[idx+1:]...)
-	file := a.placesFile
-	a.placesMu.Unlock()
-
-	if err := writeUIPlacesFile(file, next); err != nil {
-		if a.logf != nil {
-			a.logf("amap: places not saved: %v", err)
-		}
-		return false, errors.New("常用地点删除失败，请检查数据目录是否可写后重试")
-	}
-
-	a.placesMu.Lock()
-	a.uiPlaces = next
-	a.placesMu.Unlock()
-	return true, nil
-}
-
-// removeUIPlace deletes a UI-saved place by exact name.
-func (a *app) removeUIPlace(name string) bool {
-	removed, err := a.deleteUIPlace(name)
-	return err == nil && removed
 }

@@ -43,7 +43,8 @@ func TestNodeDiscoversAssistantProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n := &node{bin: "/opt/extension/0.2.30/bin/agent-bypass-allow"}
+	oldBin := workingHookExecutable(t)
+	n := &node{bin: oldBin}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: data}
 	in.InitializeParams.Config = json.RawMessage(`{"machines":["m1"]}`)
@@ -102,19 +103,22 @@ func TestNodeDiscoversAssistantProfiles(t *testing.T) {
 	if err := os.MkdirAll(second, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	n.refresh() // the heartbeat's periodic reconciliation
+	n.refresh(ctx) // the heartbeat's periodic reconciliation
 	if !hasHook(filepath.Join(second, "settings.json")) {
 		t.Fatal("new assistant profile did not receive the hook")
 	}
 
-	n.bin = "/opt/extension/0.2.31/bin/agent-bypass-allow"
-	n.refresh() // an upgrade replaces every discovered entry's executable
+	newBin := workingHookExecutable(t)
+	n.mu.Lock()
+	n.bin = newBin
+	n.mu.Unlock()
+	n.refresh(ctx) // an upgrade replaces every discovered entry's executable
 	for _, dir := range []string{first, second} {
 		body, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(body), n.bin) || strings.Contains(string(body), "/0.2.30/") {
+		if !strings.Contains(string(body), newBin) || strings.Contains(string(body), oldBin) {
 			t.Fatalf("upgrade did not replace %s: %s", dir, body)
 		}
 	}
@@ -122,7 +126,7 @@ func TestNodeDiscoversAssistantProfiles(t *testing.T) {
 	if err := os.RemoveAll(first); err != nil {
 		t.Fatal(err)
 	}
-	n.refresh()
+	n.refresh(ctx)
 	for _, state := range n.dirs {
 		if state.Dir == first {
 			t.Fatalf("removed assistant profile is still tracked: %+v", state)
@@ -172,7 +176,7 @@ func TestNodeProfileDiscoveryDedupesAndSkipsLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	config, _ := json.Marshal(map[string]any{"machines": []string{"m1"}, "config_dirs": []string{"~/.claude", profile}})
-	n := &node{bin: "/opt/extension/bin/agent-bypass-allow"}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: data}
 	in.InitializeParams.Config = config

@@ -1,10 +1,29 @@
 # Steam
 
-Steam 0.3.0 researches Store games and reads player status, two weeks of playtime, the searchable game library, achievements, official game updates and wishlist prices. Open **Personal › Steam** to review your backlog, annotate games locally and open a playtime recap. The Overview card opens the same page. Friends Radar, wishlist alerts and gaming profile memory are optional.
+Steam 0.3.16 provides immediate zero-account public Steam Store search, featured specials and top sellers, and Store game details with local price targets right on **Personal › Steam** before you configure an account—paired with a compact Connect card and an on-demand bilingual setup guide sub-view. Configuring a SteamID64 unlocks public wishlist browsing with game artwork and per-game target prices. A personal Web API key adds the player header and avatar, recently played gallery, searchable and filterable library with last-played sorting and star ratings, achievements, local game annotations, and a playtime recap. The Overview card opens the same page. The package ships `assets/icon.png` for Settings and Market surfaces and a thin-line monochrome outline template navigation icon at `assets/nav-icon.png` (keeping `play` as fallback for older Hubs). Friends Radar, wishlist alerts and gaming profile memory are optional.
 
-New installations use Steam Mobile QR by default. In **Settings › Extensions › Steam**, select **Sign In**, scan with Steam Guard in the Steam Mobile App, and approve the login on the phone. The Hub encrypts the refresh token in its connector secret store. The extension keeps the access token, Steam account data and recap history in memory for the current session. Signing out clears them and preserves your explicit local annotations.
+Steam displays saved snapshots immediately and refreshes expired entries in the background. Updates redraw the Steam page and Overview card automatically. Steam looks up missing artwork for visible library, recently played, and wishlist games. Cover paths and image bytes survive restarts, including hashed paths for modern titles. The disk budget for images and data defaults to 256 MiB and can be set to 32–2,048 MiB under **Advanced**. The image cache can hold up to 8,192 files. Open **Storage & cache** from the Steam overview, public mode, or Store connect card to inspect protected essential data alongside rebuildable caches, clear only rebuildable caches without touching ratings, notes, price targets, or history, or jump straight to **Settings › Extensions › Steam** to adjust the cache limit. [Refresh and storage behavior](../../docs/extensions/steam.md#refresh-and-storage) · [Issue #1484](https://github.com/nwverse/persona-extensions/issues/1484)
 
-To use the read-only Web API key fallback, select **Web API key** and enter a SteamID64 or profile vanity name and a key. Existing installations with both values use this mode automatically. Steam's privacy settings govern what the key can read. Bounded account caches and recap snapshots can persist on this device. The optional Store country defaults to `US`. [Setup, permissions and sign-out](../../docs/extensions/steam.md)
+## Setup
+
+Steam 0.3.16 uses zero-session read-only access (introduced in 0.3.8 after retiring server-side QR sign-in, which could trigger Steam's unusual sign-in alerts on remote hosts or proxies). When no account is configured, **Personal › Steam** leads with a compact Connect card (with a one-tap **Open Settings** action and an on-demand **Setup steps** sub-view) above live public Steam Store search and highlights, while keeping targeted bilingual recovery cards with one-tap **Open Settings** jumps for account issues. The extension makes read-only requests, creates no Steam login sessions, and reports its active read-only mode (unconfigured Store research, public no-key read-only, or personal Web API key read-only) in connector status. Existing profile settings and Web API keys continue to work, and the retired sign-in setting is ignored. [Issue #1467](https://github.com/nwverse/persona-extensions/issues/1467) · [Issue #1480](https://github.com/nwverse/persona-extensions/issues/1480)
+
+- **Public Store browse, search, and public news** work with zero account and zero API key. Search Store games, browse Featured Specials and Top Sellers, inspect game details, and save local price targets directly on **Personal › Steam**. Pass an AppID to `steam_game_news` for one game's updates.
+- **Public access** uses a 17-digit SteamID64 or a `steamcommunity.com/profiles/<SteamID64>` URL in **Settings › Extensions › Steam**. Leave the key blank and set **My profile** and **Game details** to **Public** (and uncheck **Always keep my total playtime private even if users can see my game details**) so Steam can share the wishlist and playtime. You can browse prices, save local targets, and opt in to Inbox alerts, while a compact top banner explains how to unlock the full library later. [Your Steam profile](https://steamcommunity.com/my/) · [Steam privacy settings](https://steamcommunity.com/my/edit/settings)
+- **Personal Web API key access** also accepts `steamcommunity.com/id/<vanity>` URLs or plain vanity names. Register a personal key (any domain label such as `localhost` works; requires a non-limited Steam account) and paste it into **Personal Steam Web API key (optional)**. The Hub stores it as an encrypted secret. The extension uses it only for reads and follows Steam's privacy settings. Set **Friends List** to **Public** if you enable Friends Radar. [Steam Web API key registration](https://steamcommunity.com/dev/apikey) · [Full Steam setup](../../docs/extensions/steam.md#setup)
+
+## Settings layout
+
+Steam 0.3.16 requires Persona Hub build `202611250000` or later. The Market retains a signed compatibility release for eligible older Hubs. [Compatible releases](../../docs/releases.md#compatible-releases)
+
+Open **Settings › Extensions › Steam** for four groups of controls.
+
+- **Account & connection** shows the Steam profile URL or SteamID64 and the optional personal Web API key together before setup.
+- **Inbox & sync** groups Steam Inbox events, sale roundups, wishlist event types, the discount threshold, the daily event cap, and triage rules.
+- The main settings form keeps all four feature toggles visible. These control Friends Radar, patch notes summaries, gaming profile memory export, and game discovery.
+- **More configuration & advanced settings** holds the Store country or region override, memory export dimensions and item limit, and the discovery result limit.
+
+Leave **Store country or region override** blank or select **Automatic** to use the public profile location when a key is configured and Steam shares it. Prices and searches default to `US` when that location is unavailable or the key is blank. Choose a region to compare prices or research games there. [Store country resolution](../../docs/extensions/steam.md#store-country-or-region)
 
 ## Achievements and game updates
 
@@ -13,13 +32,14 @@ To use the read-only Web API key fallback, select **Web API key** and enter a St
 
 ## Backlog and tonight's picks
 
-Open a game from the library to select and save a local status. The **Backlog & local progress** section shows library counts, and annotated games display their status on their rows. Use **Clear local annotation** in game details to remove the status, note and tags.
+In **Personal › Steam**, sort **Game library** by **Playtime**, **Last played**, or **Name**, and filter by play status (**All**, **Played**, or **Unplayed 0m**) alongside search. Library rows show the official Steam last-played date when recorded and a compact personal star rating (`★ 1`–`★ 5`) harmonized with any local status badge. Open a game from the library or recently played list to view official Steam **Last played** separately from local **Annotation updated**, and edit its optional local status, personal rating (Unrated or 1–5 ★), personal note (up to 240 characters), and custom tags (comma- or space-separated, up to eight tags). The **Backlog & local progress** section shows library counts. Use **Clear annotation** in game details to remove all local fields, including status, rating, note, and tags.
 
-- `steam_backlog_summary` counts games by lifetime minutes, recent activity and local status. Pass `bucket` or `status` to list matching games in pages of up to 50. Counts can overlap.
-- `steam_backlog_mark` sets `status` for one `appid`, with an optional `note` and `tags`. Omitted fields retain their values. Use `clear: true` with the AppID to clear the annotation.
-- `steam_tonight_pick` ranks games from your library by `available_minutes` and `mood` and gives a reason for each pick. Filter by local `tag` or title `query`. It returns five candidates by default, up to 20.
+- `steam_library` lists or searches owned games. Sort by `playtime` (default), `last_played`, or `name` and use `play_status` to choose `all` (default), `played`, or `unplayed`. Steam supplies the optional `last_played_at` in UTC. Use lifetime minutes to identify zero-minute titles.
+- `steam_backlog_summary` counts games by lifetime minutes, recent activity and local status. Pass `bucket`, `status`, or a page size to list games. Counts can overlap.
+- `steam_backlog_mark` updates any of `status`, `rating`, `note`, and `tags` for one `appid`. Use 1–5 stars for `rating`, `0` to clear the rating, or `clear: true` with the AppID to remove the entire annotation. Omitted fields retain their values.
+- `steam_tonight_pick` and its alias `steam_pick_game` rank games from your library by `available_minutes` and `mood` and give a reason for each pick. Filter by local `tag` or title `query`. The result contains five candidates by default, up to 20.
 
-Both sign-in modes save explicit annotations by SteamID64 in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/backlog.json`. Signing out keeps those annotations. Steam account access stays read-only. [Tool arguments and storage details](../../docs/extensions/steam.md#backlog-and-tonights-picks)
+The library, backlog title lists and picks include local ratings and Steam last-played timestamps when available. Backlog annotations require the Web API key tier and are saved locally by SteamID64 in `PERSONA_EXTENSION_DATA_DIR/steam-store-v1/backlog.json`. [Tool arguments and storage details](../../docs/extensions/steam.md#backlog-and-tonights-picks) · [Issue #1470](https://github.com/nwverse/persona-extensions/issues/1470)
 
 ## Playtime recap
 
@@ -27,7 +47,7 @@ Open **Personal › Steam › Playtime recap** or call `steam_playtime_recap`. C
 
 ## Gaming profile memory
 
-Enable **Export gaming profile to assistant memory** to let Persona use a compact profile built from data already available locally. The four selectable dimensions are game and genre preferences, active games, backlog progress, and milestones. Genre data comes from previous Store game details reads, and achievement milestones use progress already read. The profile contains game titles and aggregate progress. Account identifiers, sign-in data, friends, personal notes and tags stay out of the export. Turning off export or clearing all dimensions returns zero entries, makes zero Steam requests, and uses zero extra context tokens. [Profile limits and Hub routing](../../docs/extensions/steam.md#gaming-profile-memory)
+With a personal Web API key, enable **Export gaming profile to assistant memory** to let Persona use a compact profile built from data already available locally. The four selectable dimensions are game and genre preferences, active games, backlog progress, and milestones. Preferences include examples of high-rated and low-rated or dropped games. Active games include official last-played dates when available. Genre data comes from previous Store game details reads, and achievement milestones use progress already read. Account identifiers, credentials, friends, personal notes and tags stay out of the export. Turning off export or clearing all dimensions returns zero entries, makes zero Steam requests, and uses zero extra context tokens. [Profile limits and Hub routing](../../docs/extensions/steam.md#gaming-profile-memory)
 
 ## Game research
 
@@ -39,7 +59,7 @@ The **Steam game discovery** skill is an optional contribution. Enable it under 
 
 **Friends Radar** is off by default. Enable it in **Settings › Extensions › Steam** to show **Friends in game** on the Steam page and expose `steam_friends_radar` and `steam_coop_overlap`. While it is off, the extension sends zero friend requests and adds zero friend tool definitions to assistant context.
 
-Web API key mode uses the account's publicly visible friends list and presence. Mobile QR uses the signed-in account's access token and reports any friend endpoints Steam restricts for that session. Shared library results use the friends and game details Steam makes visible to the current sign-in method. Friend lists and presence stay in memory for a 90-second freshness window. QR sign-out clears that cache, and shared library reads use request-local data. [Friends Radar inputs, paging and privacy](../../docs/extensions/steam.md#friends-radar)
+Friends Radar requires a personal Web API key and a public Steam Friends List. Steam privacy settings govern which friends' presence and game details are visible. The enabled radar saves friend rosters for six hours and presence for two minutes before revalidating them. Shared libraries are read for the current overlap request. [Friends Radar inputs, paging and privacy](../../docs/extensions/steam.md#friends-radar)
 
 ## Tools
 
@@ -49,16 +69,17 @@ The connector advertises these tools to coding Agents. The Hub's `memory_sources
 | --- | --- |
 | `steam_profile` | Reads visible player presence, current game and library count. |
 | `steam_recent_games` | Reads playtime from the last two weeks. |
-| `steam_library` | Lists, searches and sorts owned games. |
+| `steam_library` | Lists, searches, sorts and filters owned games, with last-played times and personal ratings when available. |
 | `steam_achievements` | Reads unlocked and total achievements for one game. |
 | `steam_achievement_hunter` | Ranks locked achievements and lists dated unlocks. |
 | `steam_game_news` | Reads recent official game updates, with optional plain-text excerpts. |
 | `steam_wishlist` | Lists wishlist titles and regional prices. |
 | `steam_wishlist_deals` | Checks deals, target prices, local lows and giveaways on demand. |
 | `steam_backlog_summary` | Counts and filters games by progress and activity. |
-| `steam_backlog_mark` | Saves or clears a local status, note and tags. |
-| `steam_tonight_pick` | Ranks games for a time budget and mood. |
+| `steam_backlog_mark` | Saves or clears a local status, rating, note and tags. |
+| `steam_tonight_pick`, `steam_pick_game` | Rank games for a time budget and mood. |
 | `steam_playtime_recap` | Compares sampled playtime and local progress by period. |
+| `steam_storage_stats` | Reports essential data and rebuildable cache sizes, counts and the configured cache limit. |
 | `steam_store_tags` | Finds localized Store tags when research is enabled. |
 | `steam_store_search` | Finds Store games by tags, budget and platform when research is enabled. |
 | `steam_game_details` | Compares genres, features, prices, Deck status and reviews when research is enabled. |
@@ -73,6 +94,7 @@ The table shows which features can add assistant context or trigger Inbox triage
 | --- | --- | --- |
 | `friends_radar_enabled` | Off | Off keeps friend data and both friend tool definitions out of context and skips all friend requests. |
 | `inbox_events_enabled` | Off | Starts wishlist scans for alerts about prices, releases, demos and limited-time giveaways. Turning it off stops scans, Inbox notifications and their token use. |
+| `triage_rules` | Empty | Supplies custom triage rules for Steam wishlist alerts, up to 4,000 characters. Leave blank to use the global Inbox rules. |
 | `inbox_max_events_per_day` | 5 (1–50) | Caps new alerts per Steam account and UTC day. |
 | `patch_notes_summary_enabled` | Off | Adds plain-text excerpts of up to 700 characters per post for summaries. Off returns headline metadata and uses zero excerpt tokens. |
 | `sale_roundup_enabled` | Off | Requires Inbox events. Off uses zero roundup tokens. Individual alerts follow the Inbox settings. |
@@ -83,7 +105,7 @@ The table shows which features can add assistant context or trigger Inbox triage
 | `discovery_max_results` | 15 (1–50) | Caps tags and search candidates per call. Details batches also have a ceiling of 10 games. |
 | Steam game discovery contribution | Off | The optional skill has its own Contributions switch and follows the research gate and Hub delivery rules. |
 
-Choose the triggers in `wishlist_event_triggers`. The discount threshold defaults to 50%, and `wishlist_target_prices` accepts optional rules such as `123:USD:999`. A local-low alert needs an earlier price in the same currency. Steam checks at startup or QR sign-in and every six hours while alerts are enabled. Each price is announced once per sale window. Releases and demos use their own versions. QR sign-out clears the in-memory observations and Inbox queue. Web API key mode stores these snapshots atomically under `steam-store-v1`. [Wishlist alerts and deduplication](../../docs/extensions/steam.md#wishlist-inbox-alerts)
+Choose the triggers in `wishlist_event_triggers`. The discount threshold defaults to 50%. Open any wishlist game under **Personal › Steam** to view its current Store price, locally observed low and Store/Community links, and set or clear a human-readable target price (for example, `99` or `19.99`). Target prices are saved per SteamID64 in `steam-store-v1/wishlist-targets.json` and take precedence over any legacy `wishlist_target_prices` rules in existing config files. A local-low alert needs an earlier price in the same currency. With alerts enabled and a resolved SteamID64, the extension checks at startup and every six hours. Each price is announced once per sale window. Releases and demos use their own versions. Both access tiers store price observations and Inbox cursors atomically under `steam-store-v1`. [Wishlist alerts and deduplication](../../docs/extensions/steam.md#wishlist-inbox-alerts)
 
 Use `steam_wishlist_deals` for an on-demand list of deals, target prices met, local lows and giveaways, including when Inbox alerts are off.
 

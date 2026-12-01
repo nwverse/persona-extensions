@@ -296,6 +296,8 @@ func TestInstrumentPage(t *testing.T) {
 func TestFailures(t *testing.T) {
 	f := newFakeOKX(t)
 	p, _ := newTestPlugin(t, f, ``)
+	at := time.Now()
+	p.srcs[0].(*okx).clock = func() time.Time { return at }
 	f.fail.Store(true)
 	v := render(t, p, "", 5)
 	if got := texts(v); !strings.Contains(got, ErrRateLimited.Error()) || !strings.Contains(got, "→refresh") {
@@ -306,6 +308,7 @@ func TestFailures(t *testing.T) {
 		t.Fatalf("status %+v", s)
 	}
 	f.fail.Store(false)
+	at = at.Add(okxBackoffMin)
 	act(t, p, "", "refresh", nil)
 	st, _ = p.cStatus(context.Background(), nil, nil)
 	if s := st.(connectorStatus); s.State != "ok" || s.LastSync == nil {
@@ -445,6 +448,7 @@ type wireMsg struct {
 	ID     string           `json:"id"`
 	Result json.RawMessage  `json:"result"`
 	Error  *pluginkit.Error `json:"error"`
+	Event  string           `json:"event"`
 }
 
 type pipeHub struct {
@@ -452,6 +456,7 @@ type pipeHub struct {
 	n       int
 	mu      sync.Mutex
 	answers map[string]chan wireMsg
+	events  chan string
 }
 
 func startProtocol(t *testing.T, p *plugin) *pipeHub {
@@ -463,13 +468,17 @@ func startProtocol(t *testing.T, p *plugin) *pipeHub {
 			Contributes: contributes(), Init: func(ip pluginkit.InitParams, _ *pluginkit.Hub) error { return p.configure(ip) }, Handlers: p.handlers()})
 		close(done)
 	}()
-	h := &pipeHub{w: inW, answers: map[string]chan wireMsg{}}
+	h := &pipeHub{w: inW, answers: map[string]chan wireMsg{}, events: make(chan string, 4)}
 	go func() {
 		sc := bufio.NewScanner(outR)
 		sc.Buffer(make([]byte, 64<<10), 16<<20)
 		for sc.Scan() {
 			var m wireMsg
 			if json.Unmarshal(sc.Bytes(), &m) != nil {
+				continue
+			}
+			if m.Event != "" {
+				h.events <- m.Event
 				continue
 			}
 			h.mu.Lock()

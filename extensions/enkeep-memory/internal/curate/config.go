@@ -3,22 +3,25 @@ package curate
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
 // Config is the extension's settings (persona-extension.json "configuration"; the hub fills in the defaults, and
 // Defaults does the same for dry runs and tests). Every default is the one docs/design.md §9 settles on.
 type Config struct {
-	Mode       string `json:"mode"`        // auto (shadow for shadow_days, then review) | shadow | review
-	ShadowDays int    `json:"shadow_days"` // 14
-	Timezone   string `json:"timezone"`    // empty: the hub's
-	Language   string `json:"language"`    // empty: the hub's
-	DailyAt    string `json:"daily_at"`    // 03:30, local time: digests the day before
-	WeeklyAt   string `json:"weekly_at"`   // 05:30 on Mondays: the ISO week before
+	Mode            string `json:"mode"`             // auto (shadow for shadow_days, then review) | shadow | review
+	ShadowDays      int    `json:"shadow_days"`      // 14
+	Timezone        string `json:"timezone"`         // empty: the hub's
+	Language        string `json:"language"`         // empty: the hub's
+	DailyAt         string `json:"daily_at"`         // 03:30, local time: digests the day before; "" disables automatic daily
+	WeeklyAt        string `json:"weekly_at"`        // 05:30 on Mondays: the ISO week before; "" disables automatic weekly
+	PauseBackground bool   `json:"pause_background"` // true: pause all automatic background curation (online reads/UI/tools remain available)
 
 	DailyTier  string `json:"daily_tier"`  // small (Haiku class)
 	WeeklyTier string `json:"weekly_tier"` // medium (Sonnet class)
@@ -41,12 +44,15 @@ type Config struct {
 	CustomTypes      []string `json:"custom_types"`
 	CustomPredicates []string `json:"custom_predicates"`
 
-	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // none
+	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // default ["person_card"] (v0.5 Tier 1 safe writeback)
 	AutoApplyMinPrecision float64  `json:"auto_apply_min_precision"` // 0.95
 	ProposalExpiryDays    int      `json:"proposal_expiry_days"`     // 14
-	BackfillDays          int      `json:"backfill_days"`            // the first-run replay's reach in days (4.1); 0: none
-	RerunRange            string   `json:"rerun_range"`              // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
-	StaleDays             int      `json:"stale_days"`               // 30
+	// v0.5 Focus Roster & dual-channel people portrait defaults (Option A).
+	FocusPeopleLimit          int    `json:"focus_people_limit"`           // default 25 (range 5..100)
+	PeoplePortraitDualChannel bool   `json:"people_portrait_dual_channel"` // default true
+	BackfillDays              int    `json:"backfill_days"`                // the first-run replay's reach in days (4.1); 0: none
+	RerunRange                string `json:"rerun_range"`                  // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
+	StaleDays                 int    `json:"stale_days"`                   // 30
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -77,13 +83,20 @@ func (c Config) Route() *model.Route {
 	return rt
 }
 
+// FocusLimit returns the clamped Focus Roster limit (default 25, range 5..100).
+func (c Config) FocusLimit() int {
+	return people.NormalizeFocusLimit(c.FocusPeopleLimit)
+}
+
 // Defaults are the settings when nothing is set.
 func Defaults() Config {
 	return Config{
 		Mode: "auto", ShadowDays: 14, DailyAt: "03:30", WeeklyAt: "05:30",
 		DailyTier: "small", WeeklyTier: "medium",
 		ActivityDays: 3, Tiers: true, EngagedDays: 30, NoiseMembers: 200, MentionWindow: 15, AdmitAllBelowTokens: 20000, AIMinRelevance: 60,
-		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14, StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
+		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyKinds: []string{"person_card"}, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14,
+		FocusPeopleLimit: people.DefaultFocusLimit, PeoplePortraitDualChannel: true,
+		StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
 	}
@@ -162,4 +175,33 @@ func (c Config) RerunDays() []string {
 		days = append(days, d.Format("2006-01-02"))
 	}
 	return days
+}
+
+// ParseScheduleTime parses an "HH:MM" local wall-clock schedule on now's calendar day in loc.
+// An empty or whitespace string explicitly disables that automatic schedule and returns (zero, false);
+// malformed or out-of-range times also return (zero, false) rather than silently defaulting to 00:00.
+func ParseScheduleTime(hhmm string, now time.Time, loc *time.Location) (time.Time, bool) {
+	s := strings.TrimSpace(hhmm)
+	if s == "" {
+		return time.Time{}, false
+	}
+	hs, ms, ok := strings.Cut(s, ":")
+	if !ok || len(hs) == 0 || len(hs) > 2 || len(ms) != 2 {
+		return time.Time{}, false
+	}
+	for _, ch := range hs + ms {
+		if ch < '0' || ch > '9' {
+			return time.Time{}, false
+		}
+	}
+	h, err1 := strconv.Atoi(hs)
+	m, err2 := strconv.Atoi(ms)
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = now.Location()
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), h, m, 0, 0, loc), true
 }

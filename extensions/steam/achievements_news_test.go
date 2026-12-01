@@ -89,80 +89,6 @@ func TestAchievementHunterPrivateProfileUsesGlobalRankings(t *testing.T) {
 	}
 }
 
-func TestAchievementHunterQRDetailsAndCountOnly(t *testing.T) {
-	now := time.Now()
-	access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "hunter-access")
-	saved := fixtureSecret(t, fixtureID, now)
-	f := newFakeSteamMode(t, time.Second, access)
-	f.handle(authBasePath+beginQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", beginFixture())
-	})
-	f.handle(authBasePath+pollQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", grantFixture(saved.RefreshToken, access))
-	})
-	seedAchievementRanking(t, f)
-	f.handle(gameAchievementsPath, func(w http.ResponseWriter, r *http.Request) {
-		if q := r.URL.Query(); q.Get("appid") != appIDText(firstApp) || q.Get("language") != "english" {
-			t.Error("the public schema did not receive the requested app and language")
-		}
-		_, _ = io.WriteString(w, `{"response":{"schema_hash":15,"achievements":[
-			{"internal_name":"easy","internal_key":81,"localized_name":"Getting Started"},
-			{"internal_name":"hard","internal_key":82,"localized_name":"Steep Climb"},
-			{"internal_name":"old","internal_key":83,"localized_name":"First Win"},
-			{"internal_name":"new","internal_key":84,"localized_name":"Second Win"},
-			{"internal_name":"secret_ending","internal_key":85,"localized_name":"Ending Spoiler","hidden":true},
-			{"internal_name":"retired","internal_key":86,"archived":true}]}}`)
-	})
-	f.handle(userAchievementsPath, func(w http.ResponseWriter, r *http.Request) {
-		if q := r.URL.Query(); q.Get("appid") != appIDText(firstApp) || q.Get("steamid") != fixtureID {
-			t.Error("the QR detail call did not target the signed-in account and requested app")
-		}
-		_, _ = io.WriteString(w, `{"response":{"schema_hash":15,"achievements":[
-			{"internal_key":84,"unlocked":true,"unlock_time":200},{"internal_key":83,"unlocked":true,"unlock_time":100},
-			{"internal_key":81,"unlocked":false}]}}`)
-	})
-	f.reply(progressPath, http.StatusOK, fmt.Sprintf(`{"response":{"achievement_progress":[{"appid":%d,"unlocked":2,"total":5}]}}`, firstApp))
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, func() time.Time { return now })), func(p *wire.InitializeParams) {
-		p.Config = json.RawMessage(`{"auth_mode":"qr"}`)
-		p.Hub.Locale = "en"
-	})
-	authStep(t, h, "")
-	await(t, 5*time.Second, func() bool { return authStep(t, h, qrStep).Done })
-	args := fmt.Sprintf(`{"appid":%d}`, firstApp)
-	answer := toolAnswer(t, h, achievementHunterName, args)
-	contains(t, answer, `"personal_details":true`, `"limit":20`, `"timeline":[{"api_name":"new"`,
-		`"locked":[{"api_name":"easy"`, `"api_name":"hard"`, `"hidden":true`)
-	assertHidden(t, answer, "retired", "secret_ending", "Ending Spoiler", access, saved.RefreshToken)
-
-	f.reply(userAchievementsPath, http.StatusOK, `{"response":{"schema_hash":15,"achievements":[]}}`)
-	f.reply(progressPath, http.StatusOK, fmt.Sprintf(`{"response":{"achievement_progress":[{"appid":%d,"unlocked":0,"total":5}]}}`, firstApp))
-	answer = toolAnswer(t, h, achievementHunterName, args)
-	var zero struct {
-		PersonalDetails bool `json:"personal_details"`
-		Progress        achievementProgress
-		Locked          []rankedAchievement
-		Timeline        []rankedAchievement
-	}
-	if err := json.Unmarshal([]byte(answer), &zero); err != nil {
-		t.Fatal(err)
-	}
-	if !zero.PersonalDetails || zero.Progress.Unlocked != 0 || zero.Progress.Total != 5 ||
-		len(zero.Locked) != 5 || zero.Timeline == nil || len(zero.Timeline) != 0 {
-		t.Fatalf("zero unlocks should show the full locked roster and an empty timeline: %s", answer)
-	}
-	assertHidden(t, answer, "retired", "secret_ending", "Ending Spoiler", access, saved.RefreshToken)
-
-	f.reply(userAchievementsPath, http.StatusForbidden, "private")
-	f.reply(progressPath, http.StatusOK, fmt.Sprintf(`{"response":{"achievement_progress":[{"appid":%d,"unlocked":2,"total":5}]}}`, firstApp))
-	answer = toolAnswer(t, h, achievementHunterName, args)
-	contains(t, answer, `"personal_details":false`, `"total":5`, `"unlocked":2`, string(problemAchievementDetails),
-		`"global_easiest":[{"api_name":"old"`, `"global_rarest":[{"api_name":"hard"`)
-	assertHidden(t, answer, `"locked":`, `"timeline":`, "secret_ending", access, saved.RefreshToken)
-	if f.hit(playerLinkPath) != 0 || f.hit(achievementsPath) != 0 || f.hit(globalAchievementsPath) != 1 {
-		t.Fatal("QR achievement calls should use the signed-in SteamID and reuse cached public rates")
-	}
-}
-
 func TestGlobalAchievementRequestRejectsRedirectsAndOversizedBodies(t *testing.T) {
 	for _, name := range []string{"redirect", "oversized"} {
 		t.Run(name, func(t *testing.T) {
@@ -262,8 +188,8 @@ func TestGameNewsSummaryCleansAndBoundsExcerpts(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, "]}}")
 	})
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
-		p.Config = json.RawMessage(`{"auth_mode":"qr","patch_notes_summary_enabled":true}`)
+	h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
+		p.Config = json.RawMessage(`{"patch_notes_summary_enabled":true}`)
 		p.Hub.Locale = "en"
 	})
 	for _, limit := range []int{10, 20} {
@@ -293,7 +219,7 @@ func TestGameNewsSummaryCleansAndBoundsExcerpts(t *testing.T) {
 			assertHidden(t, item.Excerpt, "scriptNoise", "commentNoise", "imageNoise", "tooLong", "example.com", "[", "<")
 		}
 	}
-	if f.hit("/ISteamNews/GetNewsForApp/v2/") != 1 || f.hit(storeNamesPath) != 1 {
+	if f.hit("/ISteamNews/GetNewsForApp/v2/") != 1 || f.hit(storeBrowsePath) != 1 {
 		t.Fatal("repeated reads should reuse cached articles and the Store name")
 	}
 }
@@ -340,6 +266,41 @@ func TestGameNewsRecentGamesAndLibraryFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGameNewsSlowAppKeepsSiblingUpdates(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	f.handle(newsForAppPath, func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("appid")
+		if id == appIDText(firstApp) {
+			<-r.Context().Done()
+			return
+		}
+		if id != appIDText(secondApp) {
+			t.Errorf("unexpected news AppID: %s", id)
+		}
+		_, _ = fmt.Fprintf(w, `{"appnews":{"appid":%s,"newsitems":[{"gid":"401","date":200,"title":"Fast Patch Notes","feedname":"steam_community_announcements"}]}}`, id)
+	})
+	h := startTestHost(t, f, fixtureID, "GB", "")
+	start := time.Now()
+	got := toolAnswer(t, h, gameNewsName, `{"games_limit":2}`)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("one news request consumed the page budget: %s", elapsed)
+	}
+	contains(t, got, `"available":true`, "Fast Patch Notes", "Zeta Rally", `"dataset":"game_news/`+appIDText(firstApp)+`"`, `"code":"timeout"`)
+}
+
+func TestAchievementProgressUsesStaleDataOnTimeout(t *testing.T) {
+	f := newFakeSteam(t, 250*time.Millisecond)
+	h := startTestHost(t, f, fixtureID, "GB", "")
+	args := fmt.Sprintf(`{"appid":%d}`, firstApp)
+	contains(t, toolAnswer(t, h, "steam_achievements", args), `"available":true`, `"unlocked":2`)
+	f.handle(achievementsPath, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	contains(t, toolAnswer(t, h, "steam_achievements", args), `"available":true`, `"unlocked":2`, `"stale":true`, `"code":"timeout"`)
+	f.reply(achievementsPath, http.StatusForbidden, "fixture private achievements")
+	got := toolAnswer(t, h, "steam_achievements", args)
+	contains(t, got, `"available":false`, `"code":"achievements_unavailable"`)
+	assertHidden(t, got, `"stale":true`, `"unlocked":2`)
 }
 
 func TestRecentOfficialUpdatesPageLoadsOnDemandAndReusesNews(t *testing.T) {

@@ -100,6 +100,38 @@ class PackageJunkTests(unittest.TestCase):
             self.assertTrue((self.tmp / 'extensions' / EXT_ID / rel).is_file(), rel)
 
 
+class MontereyPackageTests(unittest.TestCase):
+    def test_darwin_hook_manager_and_worker_use_a_monterey_toolchain(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = pathlib.Path(work)
+            (root / 'scripts').mkdir()
+            for name in ('package.sh', 'manifest.py', 'catalog.py', 'config_form.py', 'icons.py'):
+                shutil.copy2(REPO / 'scripts' / name, root / 'scripts' / name)
+            for extension in ('agent-bypass-allow', 'ats'):
+                with self.subTest(extension=extension):
+                    src = root / 'extensions' / extension
+                    src.mkdir(parents=True)
+                    shutil.copy2(REPO / 'extensions' / extension / 'go.mod', src / 'go.mod')
+                    (src / 'main.go').write_text('package main\n\nfunc main() {}\n')
+                    m = json.loads((REPO / 'extensions' / extension / manifest.NEW).read_text())
+                    command = {platform: path for platform, path in m['runtime']['command'].items()
+                               if platform.startswith('darwin-')}
+                    self.assertEqual(set(command), {'darwin-amd64', 'darwin-arm64'})
+                    m['runtime']['command'] = command
+                    m['node']['command'] = command
+                    (src / manifest.NEW).write_text(json.dumps(m))
+                    r = subprocess.run(['bash', 'scripts/package.sh', extension], cwd=root,
+                                       capture_output=True, text=True, timeout=300)
+                    self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                    archive = root / 'dist' / f"{extension}-{m['version']}.tar.gz"
+                    with tarfile.open(archive, 'r:gz') as package:
+                        for path in command.values():
+                            binary = root / pathlib.Path(path).name
+                            binary.write_bytes(package.extractfile(f'{extension}/{path}').read())
+                            version = subprocess.check_output(['go', 'version', str(binary)], text=True)
+                            self.assertRegex(version, r'\bgo1\.26\.\d+\b')
+
+
 class LooksPackageTests(unittest.TestCase):
     """A looks extension's package holds every avatar and status-dot image its manifest names, under looks/."""
 

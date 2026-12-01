@@ -812,6 +812,23 @@ class RealBackend:
         return builders.decode_put_message_response(content)
 
 
+    def react(self, msg_id, key):
+        """Puts the user's reaction key on a message (the web client's PUT_REACTION)."""
+        self._reaction(25, "PutReactionRequest", msg_id, key)
+
+    def unreact(self, msg_id, key):
+        """Takes the user's reaction key off a message (DELETE_REACTION)."""
+        self._reaction(26, "DeleteReactionRequest", msg_id, key)
+
+    def _reaction(self, cmd, request, msg_id, key):
+        from larkx.proto import builders
+        from larkx.proto import lark_all_pb2 as L
+        from larkx.proto.ids import generate_long_request_id
+        req = getattr(L.reactions, request)()
+        req.messageId = str(msg_id)
+        req.reactionType = key
+        self._client._gateway_post(builders.wrap_packet(cmd, req, generate_long_request_id()))
+
     def create_chat(self, user):
         chat = self._client.create_chat(user)
         if not chat:

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -23,28 +24,44 @@ const (
 
 	vanityPath       = "/ISteamUser/ResolveVanityURL/v1/"
 	playerPath       = "/ISteamUser/GetPlayerSummaries/v2/"
-	playerLinkPath   = "/IPlayerService/GetPlayerLinkDetails/v1/"
 	ownedPath        = "/IPlayerService/GetOwnedGames/v1/"
 	recentPath       = "/IPlayerService/GetRecentlyPlayedGames/v1/"
 	achievementsPath = "/ISteamUserStats/GetPlayerAchievements/v1/"
-	progressPath     = "/IPlayerService/GetAchievementsProgress/v1/"
 	wishlistPath     = "/IWishlistService/GetWishlist/v1/"
-	storeNamesPath   = "/IStoreBrowseService/GetItems/v1/"
-	storePricesPath  = "/api/appdetails"
+	storeBrowsePath  = "/IStoreBrowseService/GetItems/v1/"
+	appDetailsPath   = "/api/appdetails"
 
 	maxAPIBytes = 16 << 20
 	maxGames    = 20_000
 	nameRunes   = 120
+
+	// Allow cold connections through slow proxies before falling back to cached data.
+	apiReadTimeout   = 8 * time.Second
+	storeReadTimeout = 5 * time.Second
 )
 
 type steamClient struct {
-	http    *http.Client
-	key     string
-	access  string
-	refresh string // redaction only; never sent to a read endpoint
+	http *http.Client
+	key  string
 }
 
 func steamHTTP(transport http.RoundTripper, timeout time.Duration) *http.Client {
+	if transport == nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSHandshakeTimeout = 10 * time.Second
+		t.ResponseHeaderTimeout = httpTimeout
+		t.IdleConnTimeout = 45 * time.Second
+		t.HTTP2 = &http.HTTP2Config{
+			SendPingTimeout: 6 * time.Second,
+			PingTimeout:     3 * time.Second,
+		}
+		transport = t
+	}
+	if _, ok := transport.(*steamTransport); !ok {
+		transport = &steamTransport{
+			base: transport, api: make(chan struct{}, steamConcurrency), store: make(chan struct{}, steamConcurrency),
+		}
+	}
 	return &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
@@ -53,24 +70,65 @@ func steamHTTP(transport http.RoundTripper, timeout time.Duration) *http.Client 
 	}
 }
 
-func (c steamClient) get(ctx context.Context, target string, params url.Values, authenticated bool, out any) problem {
-	return c.readJSON(ctx, target, params, nil, authenticated, out)
+// One shared client limits concurrent responses per origin, including HTTP/2
+// streams and calls made by the background Inbox scan.
+type steamTransport struct {
+	base       http.RoundTripper
+	api, store chan struct{}
 }
 
-func (c steamClient) readJSON(ctx context.Context, target string, params, form url.Values, authenticated bool, out any) problem {
-	return c.readBoundedJSON(ctx, target, params, form, authenticated, maxAPIBytes, out)
-}
-
-func (c steamClient) readBoundedJSON(ctx context.Context, target string, params, form url.Values, authenticated bool, maxBytes int64, out any) problem {
-	method := http.MethodGet
-	var body io.Reader
-	if form != nil {
-		method, body = http.MethodPost, strings.NewReader(form.Encode())
+func (t *steamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	slots := t.api
+	if req.URL.Host == storeHost {
+		slots = t.store
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	select {
+	case slots <- struct{}{}:
+	case <-req.Context().Done():
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, req.Context().Err()
+	}
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		<-slots
+		return resp, err
+	}
+	resp.Body = &steamResponseBody{ReadCloser: resp.Body, release: sync.OnceFunc(func() { <-slots })}
+	return resp, nil
+}
+
+func (t *steamTransport) CloseIdleConnections() {
+	if base, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		base.CloseIdleConnections()
+	}
+}
+
+type steamResponseBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *steamResponseBody) Close() error {
+	defer b.release()
+	return b.ReadCloser.Close()
+}
+
+func (c steamClient) get(ctx context.Context, target string, params url.Values, authenticated bool, out any) problem {
+	return c.readBoundedJSON(ctx, target, params, authenticated, maxAPIBytes, out)
+}
+
+func (c steamClient) readBoundedJSON(ctx context.Context, target string, params url.Values, authenticated bool, maxBytes int64, out any) (issue problem) {
+	timeout := apiReadTimeout
+	if strings.HasPrefix(target, storeBase+"/") {
+		timeout = storeReadTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil || req.URL.Scheme != "https" || req.URL.User != nil ||
-		(req.URL.Host != apiHost && req.URL.Host != storeHost) ||
-		params.Has("key") || params.Has("access_token") || form.Has("key") || form.Has("access_token") {
+		(req.URL.Host != apiHost && req.URL.Host != storeHost) || params.Has("key") {
 		return problemResponse
 	}
 	req.URL.RawQuery = params.Encode()
@@ -79,20 +137,12 @@ func (c steamClient) readBoundedJSON(ctx context.Context, target string, params,
 		if req.URL.Host != apiHost {
 			return problemResponse
 		}
-		switch {
-		case c.access != "":
-			q := req.URL.Query()
-			q.Set("access_token", c.access)
-			req.URL.RawQuery = q.Encode()
-		case c.key != "":
-			req.Header.Set("X-WebAPI-Key", c.key)
-		default:
-			return problemAuthRequired
+		if c.key == "" {
+			return problemKeyRequired
 		}
+		req.Header.Set("X-WebAPI-Key", c.key)
 	}
-	if form != nil {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	}
+	defer c.closeIdleOnTimeout(&issue)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return sanitizeError(err)
@@ -100,23 +150,6 @@ func (c steamClient) readBoundedJSON(ctx context.Context, target string, params,
 	defer resp.Body.Close()
 	if p := httpProblem(resp.StatusCode); p != "" {
 		return p
-	}
-	if c.access != "" && authenticated {
-		if header := resp.Header.Get("X-EResult"); header != "" {
-			result, err := strconv.Atoi(header)
-			if err != nil {
-				return problemResponse
-			}
-			switch issue := authResult(result); issue {
-			case "":
-			case problemAuthExpired:
-				return problemDenied
-			case problemAuthPending, problemAuthRefused:
-				return problemResponse
-			default:
-				return issue
-			}
-		}
 	}
 	if resp.ContentLength > maxBytes {
 		return problemResponse
@@ -129,6 +162,12 @@ func (c steamClient) readBoundedJSON(ctx context.Context, target string, params,
 		return problemResponse
 	}
 	return ""
+}
+
+func (c steamClient) closeIdleOnTimeout(issue *problem) {
+	if *issue == problemTimeout {
+		c.http.CloseIdleConnections()
+	}
 }
 
 func httpProblem(status int) problem {
@@ -186,16 +225,10 @@ func cleanText(s string, maxRunes int) string {
 }
 
 func (c steamClient) text(s string) string {
-	return cleanText(redactCredentials(s, c.key, c.access, c.refresh), nameRunes)
+	return cleanText(redactCredentials(s, c.key), nameRunes)
 }
 
 func redactCredentials(s string, secrets ...string) string {
-	lower := strings.ToLower(s)
-	for _, marker := range []string{"https://s.team/q/", "access_token=", "refresh_token=", "request_id="} {
-		if strings.Contains(lower, marker) {
-			return "[redacted]"
-		}
-	}
 	for _, secret := range secrets {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "[redacted]")
@@ -230,18 +263,18 @@ func (c steamClient) resolve(ctx context.Context, name string) (*string, problem
 }
 
 func (c steamClient) profile(ctx context.Context, id string) (*player, problem) {
-	if c.access != "" {
-		return c.playerLink(ctx, id)
-	}
 	var reply struct {
 		Response *struct {
 			Players []struct {
-				SteamID    string `json:"steamid"`
-				Name       string `json:"personaname"`
-				Visibility int    `json:"communityvisibilitystate"`
-				State      int    `json:"personastate"`
-				Game       string `json:"gameextrainfo"`
-				GameID     string `json:"gameid"`
+				SteamID      string          `json:"steamid"`
+				Name         string          `json:"personaname"`
+				Visibility   int             `json:"communityvisibilitystate"`
+				State        int             `json:"personastate"`
+				Game         string          `json:"gameextrainfo"`
+				GameID       string          `json:"gameid"`
+				Country      json.RawMessage `json:"loccountrycode"`
+				AvatarFull   string          `json:"avatarfull"`
+				AvatarMedium string          `json:"avatarmedium"`
 			} `json:"players"`
 		} `json:"response"`
 	}
@@ -261,53 +294,22 @@ func (c steamClient) profile(ctx context.Context, id string) (*player, problem) 
 		if item.SteamID != id {
 			continue
 		}
-		p := &player{SteamID: id, Name: c.text(item.Name), Public: item.Visibility == 3, State: "unknown"}
+		country := ""
+		p := &player{
+			SteamID:        id,
+			Name:           c.text(item.Name),
+			Public:         item.Visibility == 3,
+			State:          "unknown",
+			ProfileCountry: &country,
+			AvatarHash:     parseAvatarURL(item.AvatarFull, item.AvatarMedium),
+		}
 		if p.Public {
+			country = apiCountryCode(item.Country)
 			c.setPresence(p, &item.State, item.GameID, item.Game)
 		}
 		return p, ""
 	}
 	return nil, problemInvalidID
-}
-
-func (c steamClient) playerLink(ctx context.Context, id string) (*player, problem) {
-	var reply struct {
-		Response *struct {
-			Accounts []struct {
-				Public *struct {
-					SteamID    json.Number `json:"steamid"`
-					Name       string      `json:"persona_name"`
-					Visibility int         `json:"visibility_state"`
-				} `json:"public_data"`
-				Private *struct {
-					State  *int        `json:"persona_state"`
-					GameID json.Number `json:"game_id"`
-					Game   string      `json:"game_extra_info"`
-				} `json:"private_data"`
-			} `json:"accounts"`
-		} `json:"response"`
-	}
-	switch issue := c.get(ctx, apiBase+playerLinkPath, url.Values{"steamids[0]": {id}}, true, &reply); issue {
-	case "":
-	case problemDenied, problemMissing, problemBadCall:
-		return nil, problemProfileUnavailable
-	default:
-		return nil, issue
-	}
-	if reply.Response == nil {
-		return nil, problemResponse
-	}
-	for _, account := range reply.Response.Accounts {
-		if account.Public == nil || account.Public.SteamID.String() != id {
-			continue
-		}
-		p := &player{SteamID: id, Name: c.text(account.Public.Name), Public: account.Public.Visibility == 3, State: "unknown"}
-		if private := account.Private; private != nil {
-			c.setPresence(p, private.State, private.GameID.String(), private.Game)
-		}
-		return p, ""
-	}
-	return nil, problemProfileUnavailable
 }
 
 func (c steamClient) setPresence(p *player, state *int, gameID, name string) {
@@ -330,6 +332,7 @@ func (c steamClient) games(ctx context.Context, id string, recent bool) (*gameLi
 		params.Set("include_appinfo", "1")
 		params.Set("include_played_free_games", "1")
 	}
+	// GetOwnedGames includes rtime_last_played in each game when Steam records it.
 	var reply struct {
 		Response *struct {
 			GameCount  *int   `json:"game_count"`
@@ -384,10 +387,7 @@ func (c steamClient) games(ctx context.Context, id string, recent bool) (*gameLi
 	return list, ""
 }
 
-func (c steamClient) achievements(ctx context.Context, id string, appID uint32, language string) (*achievementProgress, problem) {
-	if c.access != "" {
-		return c.achievementTotals(ctx, id, appID, language)
-	}
+func (c steamClient) achievements(ctx context.Context, id string, appID uint32) (*achievementProgress, problem) {
 	ps, issue := c.legacyPlayerAchievements(ctx, id, appID)
 	if issue != "" {
 		return nil, issue
@@ -395,38 +395,8 @@ func (c steamClient) achievements(ctx context.Context, id string, appID uint32, 
 	return ps.progress(appID), ""
 }
 
-func (c steamClient) achievementTotals(ctx context.Context, id string, appID uint32, language string) (*achievementProgress, problem) {
-	input, _ := json.Marshal(struct {
-		SteamID  string   `json:"steamid"`
-		Language string   `json:"language"`
-		AppIDs   []uint32 `json:"appids"`
-	}{id, language, []uint32{appID}})
-	var reply struct {
-		Response *struct {
-			Progress []struct {
-				AppID    uint32 `json:"appid"`
-				Unlocked int    `json:"unlocked"`
-				Total    *int   `json:"total"`
-			} `json:"achievement_progress"`
-		} `json:"response"`
-	}
-	switch issue := c.readJSON(ctx, apiBase+progressPath, nil, url.Values{"input_json": {string(input)}}, true, &reply); issue {
-	case "":
-	case problemDenied, problemMissing, problemBadCall:
-		return nil, problemAchievements
-	default:
-		return nil, issue
-	}
-	if reply.Response != nil {
-		for _, p := range reply.Response.Progress {
-			if p.AppID == appID && p.Total != nil && p.Unlocked >= 0 && p.Unlocked <= *p.Total {
-				return &achievementProgress{AppID: appID, Unlocked: p.Unlocked, Total: *p.Total}, ""
-			}
-		}
-	}
-	return nil, problemAchievements
-}
-
 func appIDText(id uint32) string { return strconv.FormatUint(uint64(id), 10) }
 
 func storeLink(id uint32) string { return storeBase + "/app/" + appIDText(id) + "/" }
+
+func communityLink(id uint32) string { return "https://steamcommunity.com/app/" + appIDText(id) + "/" }

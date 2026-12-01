@@ -242,9 +242,21 @@ func (m *Metered) Complete(ctx context.Context, r Request) (Response, error) {
 	}
 	m.mu.Lock()
 	m.Calls++
+	if m.Usage != nil {
+		m.Usage.Record(m.Day, r.Step, resp.InTokens, resp.OutTokens)
+	}
 	m.mu.Unlock()
-	m.Usage.Record(m.Day, r.Step, resp.InTokens, resp.OutTokens)
 	return resp, nil
+}
+
+// CallsCount returns the number of completed model calls recorded by m, safe for concurrent callers.
+func (m *Metered) CallsCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Calls
 }
 
 // fromInvalidOutput is the reply an invalid_output error carries (wire.ModelInvalidOutput), when it has one.

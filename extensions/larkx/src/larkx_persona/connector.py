@@ -65,6 +65,10 @@ AGENT_CONTEXT_MESSAGES = 20
 MENTION_CONTEXT_MESSAGES = 50
 MEMBERS_CACHE_SECONDS = 300
 AGENT_RETRY_SECONDS = [2, 5, 15]
+# Reactions the user's own request gets: "on it" as soon as it is handed to the hub, swapped for "done" once an
+# answer went out under it. Feishu's own reaction keys.
+REACT_ON_IT = "OnIt"
+REACT_DONE = "DONE"
 # The send key a hook delivery claims, once per message id: a message with one is a hook command, not an /agent.
 HOOK_KEY = "hook:"
 # A card's files, by its action and args, from actions.describe to actions.do: what the user confirmed is what is sent.
@@ -165,6 +169,8 @@ class Connector:
         # A group request carries its topic as the channel message's thread: the hub keeps one conversation per topic
         # (setting agent_group_topics).
         self.topics = True
+        # Requests whose "on it" reaction was already swapped for "done" (several answers may go under one).
+        self._reacted_done = set()
         # The user's own /commands that go to their own address instead of the assistant (hooks.Hooks), or None.
         self.hooks = None
         # Directories no picture or file may be sent from: the program's data directory (main.py sets it).
@@ -429,6 +435,7 @@ class Connector:
         threading.Thread(target=self._hand_over, args=(m, request), daemon=True).start()
 
     def _hand_over(self, m, request):
+        self._react(m["id"], REACT_ON_IT)
         message = {"id": m["id"], "text": request or (AGENT_EMPTY % self.prefix)}
         message.update(_channel_routing(m, topics=self.topics))
         thread = self._thread(m)
@@ -578,8 +585,32 @@ class Connector:
         if not signed_in or request is None or request["sender"] != me or self._agent_request(request, me) is None:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
-        return self._channel_out("channel:" + ref, request["chat"], text, request.get("root") or request["id"],
-                                 lambda: self._context_mentions(request, text))
+        out = self._channel_out("channel:" + ref, request["chat"], text, request.get("root") or request["id"],
+                                lambda: self._context_mentions(request, text))
+        self._react_done(request["id"])
+        return out
+
+    def _react(self, msg_id, key, remove=False):
+        """Puts (or takes off) one of the user's own reactions on a message. Best effort: a backend without reactions,
+        or a reaction the gateway turns down, never stops a request or its answer."""
+        method = getattr(self.backend, "unreact" if remove else "react", None)
+        if method is None:
+            return
+        try:
+            method(msg_id, key)
+        except Exception as e:
+            self._log("reaction %s on a request failed: %s" % (key, type(e).__name__))
+
+    def _react_done(self, msg_id):
+        with self._lock:
+            if msg_id in self._reacted_done:
+                return
+            self._reacted_done.add(msg_id)
+            if len(self._reacted_done) > 1000:
+                self._reacted_done.clear()
+                self._reacted_done.add(msg_id)
+        self._react(msg_id, REACT_ON_IT, remove=True)
+        self._react(msg_id, REACT_DONE)
 
     def _channel_out(self, key, chat, text, root, mentions=None):
         """Sends one channel message once, keyed on its ref: again, it answers what the first send ended with."""

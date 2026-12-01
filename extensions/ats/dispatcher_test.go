@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -631,6 +632,519 @@ func TestSessionWaitingForTheUserIsNeedsInput(t *testing.T) {
 	r.tick()
 	if got := r.task(task.ID); got.State != StateSucceeded {
 		t.Fatalf("final: %s", got.State)
+	}
+}
+
+func TestDispatcherGuardsAcceptanceForCloseout(t *testing.T) {
+	const done = `<closeout status="done">Finished the inspection.</closeout>`
+	for _, tc := range []struct {
+		name, reply, state, verdict string
+		waiting, decision           string
+	}{
+		{
+			name: "not done waiting", reply: "<closeout status=\"not_done\">\nwaiting: Need the staging URL\nmissing: Staging check\n</closeout>",
+			state: StateNeedsInput, verdict: VerdictUnverified, waiting: "Agent 未完成（等待中）：Need the staging URL",
+		},
+		{
+			name: "blocked", reply: "<closeout status=\"blocked\">\nmissing: Repository access\n</closeout>",
+			state: StateNeedsInput, verdict: VerdictUnverified, waiting: "Agent 未完成（等待中）：Repository access",
+		},
+		{
+			name: "not done without waiting", reply: "<closeout status=\"not_done\">\nmissing: Check the rollback path\n</closeout>\n\nSummary: Only deployment was checked.",
+			state: StateFailed, verdict: VerdictFail, decision: "失败：Agent 未做完（试了 1 次）",
+		},
+		{
+			name: "not done with placeholder waiting", reply: "<closeout status=\"not_done\">\nwaiting: -\nmissing: Check the rollback path\n</closeout>\n\nSummary: Only deployment was checked.",
+			state: StateFailed, verdict: VerdictFail, decision: "失败：Agent 未做完（试了 1 次）",
+		},
+		{
+			name: "done", reply: done,
+			state: StateSucceeded, verdict: VerdictPass, decision: "通过验收",
+		},
+		{
+			name: "fenced example followed by done", reply: "```xml\n<closeout status=\"not_done\">\nwaiting: Example only\n</closeout>\n```\n\n" + done,
+			state: StateSucceeded, verdict: VerdictPass, decision: "通过验收",
+		},
+		{
+			name: "fenced example only", reply: "```xml\n<closeout status=\"not_done\">\nwaiting: Example only\n</closeout>\n```",
+			state: StateSucceeded, verdict: VerdictPass, decision: "通过验收",
+		},
+		{
+			name: "blockquote example only", reply: "> <closeout status=\"not_done\">\n> waiting: Example only\n> </closeout>",
+			state: StateSucceeded, verdict: VerdictPass, decision: "通过验收",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionReadonly, AcceptanceCommand: "true"})
+			r.tick()
+			r.hub.turnEnds("session-1", "u1", tc.reply)
+			r.tick()
+			r.tick()
+			ranAcceptance := slices.Contains(r.nodes.calls, "ats.accept")
+			if ranAcceptance {
+				r.waitAccepted(task.ID, 1)
+			}
+			r.tick()
+
+			got := r.task(task.ID)
+			if got.State != tc.state || got.Verdict != tc.verdict || ranAcceptance != (tc.state == StateSucceeded) {
+				t.Fatalf("state %s, verdict %s, acceptance called %t, want state %s, verdict %s", got.State, got.Verdict, ranAcceptance, tc.state, tc.verdict)
+			}
+			switch tc.state {
+			case StateNeedsInput:
+				if got.Exec == nil || got.Exec.Waiting != tc.waiting || got.Exec.JudgedUpdate != "u1" {
+					t.Fatalf("waiting: %+v, want %q at u1", got.Exec, tc.waiting)
+				}
+			case StateFailed:
+				rep := lastReport(got)
+				if rep == nil || rep.ErrorClass != "incomplete" || rep.ExitCode != nil || rep.Message != "Agent 报告任务尚未完成：Check the rollback path" {
+					t.Fatalf("incomplete attempt report: %+v", rep)
+				}
+				if rep.Summary != "Only deployment was checked." || rep.FullReply != tc.reply {
+					t.Fatalf("incomplete attempt lost the reply: %+v", rep)
+				}
+			}
+			decisions := r.todos.written()
+			if tc.decision == "" && len(decisions) != 0 || tc.decision != "" && (len(decisions) != 1 || decisions[0].Choice != tc.decision) {
+				t.Fatalf("Todo decisions: %+v, want %q", decisions, tc.decision)
+			}
+		})
+	}
+}
+
+func TestDispatcherGuardsAcceptanceForSeparateCloseoutItem(t *testing.T) {
+	const reply = "Summary: Only deployment was checked."
+	for _, tc := range []struct {
+		name, closeout, state, verdict string
+	}{
+		{
+			name: "not done without waiting", closeout: "<closeout status=\"not_done\">\nmissing: Check the rollback path\n</closeout>",
+			state: StateFailed, verdict: VerdictFail,
+		},
+		{
+			name: "not done waiting", closeout: "<closeout status=\"not_done\">\nwaiting: Need the staging URL\n</closeout>",
+			state: StateNeedsInput, verdict: VerdictUnverified,
+		},
+		{
+			name: "blocked", closeout: "<closeout status=\"blocked\">\nmissing: Repository access\n</closeout>",
+			state: StateNeedsInput, verdict: VerdictUnverified,
+		},
+		{
+			name: "done", closeout: `<closeout status="done">Finished the inspection.</closeout>`,
+			state: StateSucceeded, verdict: VerdictPass,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || req.URL.Path != "/api/v1/sessions/"+testMachine+"/session-1/items" || req.URL.Query().Get("turns") != "1" {
+					t.Errorf("last reply request: %s %s", req.Method, req.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string][]map[string]string{"items": {
+					{"role": "assistant", "kind": "text", "text": reply},
+					{"role": "assistant", "kind": "text", "text": tc.closeout},
+				}})
+			}))
+			t.Cleanup(srv.Close)
+			r.d.api = &hubWithTurnItems{r.hub, newHubClient(srv.URL, "test-token")}
+			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionReadonly, AcceptanceCommand: "true"})
+			r.tick()
+			r.hub.turnEnds("session-1", "u1", "")
+			r.tick()
+			r.tick()
+			ranAcceptance := slices.Contains(r.nodes.calls, "ats.accept")
+			if ranAcceptance {
+				r.waitAccepted(task.ID, 1)
+			}
+			r.tick()
+
+			got := r.task(task.ID)
+			if got.State != tc.state || got.Verdict != tc.verdict || ranAcceptance != (tc.state == StateSucceeded) {
+				t.Fatalf("state %s, verdict %s, acceptance called %t; want state %s, verdict %s", got.State, got.Verdict, ranAcceptance, tc.state, tc.verdict)
+			}
+			if tc.state == StateNeedsInput && (got.Exec == nil || got.Exec.Waiting == "" || got.Exec.JudgedUpdate != "u1") {
+				t.Fatalf("waiting execution: %+v", got.Exec)
+			}
+			if tc.state == StateFailed {
+				rep := lastReport(got)
+				if rep == nil || rep.ErrorClass != "incomplete" {
+					t.Fatalf("incomplete attempt report: %+v", rep)
+				}
+				if rep.FullReply != reply || rep.Summary != "Only deployment was checked." {
+					t.Fatalf("reported reply: %+v", rep)
+				}
+			}
+		})
+	}
+}
+
+const (
+	hostHookCrash       = "PreToolUse hook jsonhook__agent-bypass-allow_PreToolUse_0_0 failed on read_file: signal: killed"
+	ordinaryToolFailure = "go test: PreToolUse hook run_command read_file: signal: killed"
+)
+
+func TestDispatcherReroutesDeterministicHostHookFailure(t *testing.T) {
+	cases := map[string]func(*rig, string){
+		"turn error": func(r *rig, _ string) {
+			r.hub.turnFails("session-1", "broken", hostHookCrash)
+		},
+		"startup error": func(r *rig, _ string) {
+			r.hub.set("session-1", func(s *hubSession) { s.StartError = hostHookCrash })
+		},
+		"working tool error": func(r *rig, _ string) {
+			r.d.api = &hubWithTurnItems{r.hub, newTurnItemsClient(r.t, `{"items":[
+				{"kind":"tool_result", "is_error":true, "text":"`+hostHookCrash+`"}
+			]}`, "")}
+		},
+		"blocked reply": func(r *rig, _ string) {
+			r.hub.turnEnds("session-1", "broken", "I could not read the repository.\nATS_BLOCKED: "+hostHookCrash)
+			r.tick() // the first observation of a finished turn
+		},
+		"previously judged blocked reply": func(r *rig, id string) {
+			r.hub.turnEnds("session-1", "broken", "ATS_BLOCKED: "+hostHookCrash)
+			current := r.task(id)
+			_, err := r.q.UpdateExec(id, current.FenceToken, r.now, func(e *Execution) {
+				e.Waiting, e.JudgedUpdate = "Agent 说它卡住了："+hostHookCrash, "broken"
+			})
+			if err != nil {
+				r.t.Fatal(err)
+			}
+		},
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			const spare = "machine-2"
+			r.cfg.Machines = append(r.cfg.Machines, spare)
+			r.hub.machines = append(r.hub.machines, hubMachine{ID: spare, Online: true})
+			zero := 0
+			task := r.enqueue(EnqueueInput{AgentType: "agy", MaxRetries: &zero})
+			r.tick()
+			first := r.task(task.ID)
+			if first.Exec == nil || first.Exec.MachineID != testMachine {
+				t.Fatalf("initial dispatch: %+v", first)
+			}
+			fail(r, task.ID)
+			r.tick()
+			got := r.task(task.ID)
+			if got.State != StateRunning || got.AttemptNo != 2 || got.Exec.MachineID != spare || got.RetriesLeft != task.RetriesLeft {
+				t.Fatalf("expected immediate reroute with original budget: %+v", got)
+			}
+			if len(got.Reports) != 1 || got.Reports[0].ErrorClass != hostHookFailureClass || !strings.Contains(got.Reports[0].Message, hostHookCrash) {
+				t.Fatalf("failure evidence: %+v", got.Reports)
+			}
+			if !slices.Equal(r.hub.interrupts, []string{"session-1"}) || len(r.hub.messages) != 0 {
+				t.Fatalf("interrupts=%v continuations=%v", r.hub.interrupts, r.hub.messages)
+			}
+			if !slices.Equal(r.hub.detached, []string{"todo_1/session-1"}) {
+				t.Fatalf("failed session still attached to the to-do: %v", r.hub.detached)
+			}
+
+			sameRuntime := r.enqueue(EnqueueInput{AgentType: "agy"})
+			otherRuntime := r.enqueue(EnqueueInput{AgentType: AgentCodex})
+			r.tick()
+			if got := r.task(sameRuntime.ID); got.State != StateQueued || got.AttemptNo != 0 {
+				t.Fatalf("busy alternate let agy return to the broken host: %+v", got)
+			}
+			if got := r.task(otherRuntime.ID); got.Exec == nil || got.Exec.MachineID != testMachine {
+				t.Fatalf("cooldown should be specific to the failed runtime: %+v", got)
+			}
+		})
+	}
+}
+
+type hubWithTurnItems struct {
+	hubAPI
+	client *hubClient
+}
+
+func (h *hubWithTurnItems) LastTurn(ctx context.Context, machine, session string, readReply bool) (hubTurn, error) {
+	return h.client.LastTurn(ctx, machine, session, readReply)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func newTurnItemsClient(t *testing.T, items, fullResult string) *hubClient {
+	t.Helper()
+	client := newHubClient("http://hub.example", "test-token")
+	client.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var response string
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/items") && req.URL.Query().Get("turns") == "1":
+			response = items
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/items/result-1/full") && fullResult != "":
+			response = fullResult
+		default:
+			t.Errorf("unexpected hub request: %s %s", req.Method, req.URL)
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response))}, nil
+	})
+	return client
+}
+
+func TestLastTurnIgnoresQuotedAndRecoveredHookFailures(t *testing.T) {
+	for _, items := range []string{
+		`{"kind":"text","role":"assistant","text":"` + hostHookCrash + `"}`,
+		`{"kind":"tool_result","is_error":true,"text":"` + hostHookCrash + `"},{"kind":"tool_result","text":"read succeeded"}`,
+		`{"kind":"tool_result","is_error":true,"text":"run_command exited: signal: killed"}`,
+		`{"kind":"tool_result","is_error":true,"text":"PreToolUse hook jsonhook__agent-bypass-allow_PreToolUse_0_0 denied run_command"}`,
+	} {
+		client := newTurnItemsClient(t, `{"items":[`+items+`]}`, "")
+		turn, err := client.LastTurn(t.Context(), testMachine, "session-1", true)
+		if err != nil || turn.HookError != "" {
+			t.Errorf("items %s: %+v, %v", items, turn, err)
+		}
+	}
+}
+
+func TestLastTurnAndDispatcherDetectTruncatedHostHookFailure(t *testing.T) {
+	const preview = `{"items":[
+		{"id":"reply-1","kind":"text","role":"assistant","full_size":9000,"text":"unfinished reply"},
+		{"id":"result-1","kind":"tool_result","is_error":true,"full_size":9000,"text":"truncated tool output"`
+	for name, tc := range map[string]struct {
+		metadata string
+		full     string
+		want     string
+	}{
+		"preview outcome tail": {
+			metadata: `,"outcome":{"tail":"` + hostHookCrash + `"}`,
+			want:     hostHookCrash,
+		},
+		"full text": {
+			full: `{"text":"` + strings.Repeat(`continued tool output\n`, 450) + hostHookCrash + `"}`,
+			want: hostHookCrash,
+		},
+		"full item outcome tail": {
+			metadata: `,"tool_name":"read_file","outcome":{"stage":"PreToolUse","exit_code":137}`,
+			full:     `{"item":{"text":"full tool output","outcome":{"tail":"signal: killed"}}}`,
+			want:     "signal: killed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newTurnItemsClient(t, preview+tc.metadata+`}]}`, tc.full)
+			turn, err := client.LastTurn(t.Context(), testMachine, "session-1", false)
+			if err != nil || turn.HookError != tc.want || turn.Reply != "" {
+				t.Fatalf("working turn: %+v, %v", turn, err)
+			}
+
+			r := newRigWithTodoServer(t, nil)
+			task := r.enqueue(EnqueueInput{AgentType: "agy", Machine: testMachine})
+			r.tick()
+			r.d.api = &hubWithTurnItems{r.hub, client}
+			r.tick()
+			got := r.task(task.ID)
+			if rep := lastReport(got); rep == nil || rep.ErrorClass != hostHookFailureClass || !strings.Contains(rep.Message, tc.want) {
+				t.Fatalf("working hook failure not reported: %+v", rep)
+			}
+			if got.State != StateFailed || !slices.Equal(r.hub.interrupts, []string{"session-1"}) {
+				t.Fatalf("working hook failure did not stop the session: state=%s interrupts=%v", got.State, r.hub.interrupts)
+			}
+		})
+	}
+}
+
+func TestLastTurnUsesStructuredHookFailureMetadata(t *testing.T) {
+	for name, fields := range map[string]string{
+		"item hook name":     `"hook":"jsonhook__agent-bypass-allow_PreToolUse_0_0"`,
+		"item hook event":    `"hook_event":"PreToolUse"`,
+		"item error kind":    `"error_kind":"hook_failure"`,
+		"outcome hook":       `"outcome":{"hook":true}`,
+		"outcome hook event": `"outcome":{"hook_event":"PreToolUse"}`,
+		"outcome error kind": `"outcome":{"error_kind":"hook_failure"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newTurnItemsClient(t, `{"items":[{"kind":"tool_result","is_error":true,"text":"signal: killed",`+fields+`}]}`, "")
+			turn, err := client.LastTurn(t.Context(), testMachine, "session-1", false)
+			if err != nil || turn.HookError != "signal: killed" {
+				t.Fatalf("structured hook failure: %+v, %v", turn, err)
+			}
+		})
+	}
+	client := newTurnItemsClient(t, `{"items":[
+		{"kind":"tool_use","id":"call-1","tool_name":"run_command"},
+		{"kind":"tool_use","id":"call-2","tool_name":"search_web"},
+		{"kind":"tool_result","tool_use_id":"call-1","outcome":{"status":"failed","hook_event":"PreToolUse","exit_code":-9,"error":"SIGKILL"}}
+	]}`, "")
+	if turn, err := client.LastTurn(t.Context(), testMachine, "session-1", false); err != nil || turn.HookError != "SIGKILL" {
+		t.Fatalf("structured error for paired run_command: %+v, %v", turn, err)
+	}
+}
+
+func TestIsHostHookFailureRejectsOrdinaryOutput(t *testing.T) {
+	for _, text := range []string{
+		hostHookCrash,
+		"PreToolUse hook jsonhook__claude-bypass-allow_PreToolUse_0_0: SIGKILL",
+		"PreToolUse hook command --persona-extension=claude-bypass-allow: SIGKILL",
+		"PreToolUse hook command --persona-extension=agent-bypass-allow: signal: killed",
+	} {
+		if !isHostHookFailure(text) {
+			t.Errorf("missed hook diagnostic %q", text)
+		}
+	}
+	for _, text := range []string{
+		ordinaryToolFailure,
+		"=== RUN   " + hostHookCrash,
+		"--- FAIL: " + hostHookCrash,
+		"FAIL\t" + hostHookCrash,
+		"go test: exit status 1: " + hostHookCrash,
+		"go test: exit code 1: " + hostHookCrash,
+		"=== RUN   TestHookParser\n    hook_test.go:20: " + hostHookCrash + "\n--- FAIL: TestHookParser",
+		"PreToolUse hook jsonhook__agent-bypass-allow_PreToolUse_0_0\nrun_command: signal: killed",
+	} {
+		if isHostHookFailure(text) {
+			t.Errorf("ordinary output classified as hook failure: %q", text)
+		}
+	}
+}
+
+func TestLastTurnRejectsOrdinaryToolFailures(t *testing.T) {
+	for name, items := range map[string]string{
+		"command output": `{"kind":"tool_result","is_error":true,"tool_name":"run_command","text":"` + ordinaryToolFailure + `"}`,
+		"non-signal exit code": `{"kind":"tool_result","id":"result-1","full_size":9000,"is_error":true,"text":"` + hostHookCrash + `",
+			"outcome":{"hook_event":"PreToolUse","exit_code":1}}`,
+		"unmatched result tool": `{"kind":"tool_result","is_error":true,"tool_name":"search_web","text":"` + hostHookCrash + `"}`,
+		"unmatched result name": `{"kind":"tool_result","is_error":true,"name":"search_web","text":"` + hostHookCrash + `"}`,
+		"unmatched paired tool": `{"kind":"tool_use","tool_use_id":"call-1","name":"search_web"},
+			{"kind":"tool_use","id":"call-2","tool_name":"read_file"},
+			{"kind":"tool_result","is_error":true,"tool_use_id":"call-1","text":"` + hostHookCrash + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newTurnItemsClient(t, `{"items":[`+items+`]}`, "")
+			turn, err := client.LastTurn(t.Context(), testMachine, "session-1", false)
+			if err != nil || turn.HookError != "" {
+				t.Fatalf("ordinary tool failure: %+v, %v", turn, err)
+			}
+		})
+	}
+}
+
+func TestDispatcherDoesNotRerouteOrdinaryToolFailure(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	const spare = "machine-2"
+	r.cfg.Machines = append(r.cfg.Machines, spare)
+	r.hub.machines = append(r.hub.machines, hubMachine{ID: spare, Online: true})
+	zero := 0
+	task := r.enqueue(EnqueueInput{AgentType: "agy", MaxRetries: &zero})
+	r.tick()
+	first := r.task(task.ID)
+	if first.Exec == nil || first.Exec.MachineID != testMachine {
+		t.Fatalf("initial dispatch: %+v", first)
+	}
+	r.d.api = &hubWithTurnItems{r.hub, newTurnItemsClient(t, `{"items":[
+		{"kind":"tool_result","is_error":true,"tool_name":"run_command","text":"`+ordinaryToolFailure+`"}
+	]}`, "")}
+	r.tick()
+	if got := r.task(task.ID); got.State != StateRunning || got.AttemptNo != 1 || len(r.hub.interrupts) != 0 {
+		t.Fatalf("ordinary tool output interrupted the working session: %+v", got)
+	}
+
+	r.hub.turnFails(first.Exec.SessionID, "failed-turn", ordinaryToolFailure)
+	r.tick()
+	got := r.task(task.ID)
+	if got.State != StateFailed || got.FailureReason != "task_failed" || got.AttemptNo != 1 || len(r.hub.interrupts) != 0 {
+		t.Fatalf("ordinary turn failure was rerouted or interrupted: %+v", got)
+	}
+	followup := r.enqueue(EnqueueInput{AgentType: "agy", Machine: testMachine})
+	r.tick()
+	if got := r.task(followup.ID); got.Exec == nil || got.Exec.MachineID != testMachine {
+		t.Fatalf("ordinary failure put the original machine on cooldown: %+v", got)
+	}
+}
+
+func TestDispatcherHonorsTrailingCloseoutAfterRecoveredHookError(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	const reply = "Summary: Only deployment was checked."
+	r.d.api = &hubWithTurnItems{r.hub, newTurnItemsClient(t, `{"items":[
+		{"kind":"tool_result","is_error":true,"text":"`+hostHookCrash+`"},
+		{"kind":"tool_result","text":"read succeeded"},
+		{"kind":"text","role":"assistant","text":"`+reply+`"},
+		{"kind":"text","role":"assistant","text":"<closeout status=\"not_done\">\nmissing: Check the rollback path\n</closeout>"}
+	]}`, "")}
+	zero := 0
+	task := r.enqueue(EnqueueInput{AcceptanceCommand: "true", MaxRetries: &zero})
+	r.tick()
+	r.hub.turnEnds("session-1", "u1", "")
+	r.tick()
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateFailed || got.Verdict != VerdictFail || slices.Contains(r.nodes.calls, "ats.accept") {
+		t.Fatalf("incomplete closeout reached acceptance: %+v, calls %v", got, r.nodes.calls)
+	}
+	if rep := lastReport(got); rep == nil || rep.ErrorClass != "incomplete" || rep.FullReply != reply {
+		t.Fatalf("expected upstream closeout decision and display reply: %+v", rep)
+	}
+}
+
+func TestDispatcherPreservesInFlightContinuationWithStaleHookError(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	task := r.enqueue(EnqueueInput{AgentType: "agy"})
+	r.tick()
+	active := r.task(task.ID)
+	continuedAt := r.now
+	_, err := r.q.UpdateExec(task.ID, active.FenceToken, r.now, func(e *Execution) {
+		e.ContinueCount = 1
+		e.ContinuedAt, e.ContinuedErrorAt = &continuedAt, "failed-turn"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.hub.set("session-1", func(s *hubSession) {
+		s.State, s.UpdatedAt = "working", "resumed-turn"
+		s.TurnError = hostHookCrash
+	})
+
+	r.tick()
+
+	if got := r.task(task.ID); got.State != StateRunning || got.AttemptNo != 1 || got.Exec == nil || got.Exec.ContinuedAt != nil {
+		t.Fatalf("stale error interrupted the resumed turn: %+v", got)
+	}
+}
+
+func TestHostHookCooldownSurvivesRestartAndExpires(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	const spare = "machine-2"
+	r.cfg.Machines = append(r.cfg.Machines, spare)
+	r.hub.machines = append(r.hub.machines, hubMachine{ID: spare, Online: true})
+	task := r.enqueue(EnqueueInput{AgentType: "agy", Machine: testMachine})
+	r.tick()
+	r.hub.turnFails("session-1", "broken", hostHookCrash)
+	r.tick()
+	got := r.task(task.ID)
+	if got.State != StateFailed || got.FailureReason != hostHookFailureClass || got.RetriesLeft != task.RetriesLeft || got.AttemptNo != 1 {
+		t.Fatalf("hook failure on a pinned task must stop without retries: %+v", got)
+	}
+
+	next := r.enqueue(EnqueueInput{AgentType: "agy", Machine: testMachine})
+	reloaded, err := NewQueue(filepath.Dir(r.q.dataFile), r.cfg.queueConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := reloaded.PlanSchedule(r.now)
+	if len(plan.AdmittedCandidates) != 0 || len(plan.DeferredCandidates) != 1 || plan.DeferredCandidates[0].HoldReason != "host_hook_cooldown" {
+		t.Fatalf("restart discarded cooldown: %+v", plan)
+	}
+	plan = reloaded.PlanSchedule(r.now.Add(breakerCooldown))
+	if len(plan.AdmittedCandidates) != 1 || plan.AdmittedCandidates[0].TaskID != next.ID || plan.AdmittedCandidates[0].TargetMachine != testMachine {
+		t.Fatalf("expired cooldown kept blocking the host: %+v", plan)
+	}
+}
+
+func TestDispatcherKeepsLegitimateQuestionAboutHookFailure(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	task := r.enqueue(EnqueueInput{AgentType: "agy"})
+	r.tick()
+	r.hub.turnEnds("session-1", "question", "The logs mention "+hostHookCrash+".\nATS_BLOCKED: Which repository should I inspect?")
+	r.tick()
+	r.tick()
+	if got := r.task(task.ID); got.State != StateNeedsInput || got.AttemptNo != 1 || len(got.Reports) != 0 {
+		t.Fatalf("a question about the task should keep waiting: %+v", got)
 	}
 }
 
@@ -1426,6 +1940,144 @@ func TestNothingRunsWithoutAComputerOrOverItsSlots(t *testing.T) {
 	}
 }
 
+func TestAgentSummaryUsesStructuredCloseout(t *testing.T) {
+	longReport := strings.Repeat("| 1 | Markdown 报告 |\n", 150)
+	longField := strings.Repeat("字", summaryRunes)
+	const closeout = "<closeout status=\"blocked\">\ndid: 核对了记录。\ndid: 保存了报告。\nverified: 校验通过。\nmissing: 审核意见。\nwaiting: 审核人。\nartifact: doc report.md\n</closeout>"
+	const summary = "已做：核对了记录。\n已做：保存了报告。\n验证：校验通过。\n缺少：审核意见。\n等待：审核人。"
+	const fake = "<closeout status=\"done\">\ndid: 这是示例。\n</closeout>"
+	for _, tc := range []struct {
+		name, reply, want string
+	}{
+		{"explicit summary", longReport + closeout + "\n\n**Summary:** 以这段为准。", summary},
+		{"fenced summary after XML", longReport + closeout + "\n\n```markdown\nSummary: example only\n```", summary},
+		{"latest nonempty closeout", longReport + "<closeout>did: 旧记录。</closeout>\n" + closeout + "\n<closeout>\nwaiting: \nartifact: doc old.md\n</closeout>", summary},
+		{"fenced examples", longReport + closeout + "\n\n````markdown\n```xml\n" + fake + "\n```\n" + fake + "\n````\n\n~~~xml\n" + fake + "\n~~~", summary},
+		{"quoted code fence", longReport + closeout + "\n\n> ```xml\n> <closeout>did: 这是引用示例。</closeout>\n> ```", summary},
+		{"unclosed fence", longReport + closeout + "\n\n```xml\n" + fake, summary},
+		{"only example", "示例\n\n```xml\n" + fake + "\n```", "示例\n\n```xml\n" + fake + "\n```"},
+		{"incomplete closeout", "记录\n<closeout>\ndid: 未结束", "记录\n<closeout>\ndid: 未结束"},
+		{"inline code tags", closeout + "\n\nUse ``examples with ` or <closeout>did: fake</closeout>`` here.", summary},
+		{"escaped backtick before real tags", "Escaped \\` <closeout>did: 核对了记录。</closeout>`", "已做：核对了记录。"},
+		{"indented and inline closing tags", "<closeout>\ndid: 核对了记录。\n\n    </closeout>\n\tverified: example only\n\n`</closeout>`\nverified: 校验通过。\n</closeout>", "已做：核对了记录。\n验证：校验通过。"},
+		{"plain report", longReport, headRunes(longReport, summaryRunes)},
+		{"long closeout field", "<closeout>verified: " + longField + "</closeout>", truncateRunes("验证："+longField, summaryRunes)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := agentSummary(tc.reply); got != tc.want {
+				t.Errorf("summary = %.100q (%d characters), want %.100q (%d characters)", got, len([]rune(got)), tc.want, len([]rune(tc.want)))
+			}
+		})
+	}
+}
+
+func TestAgentSummaryUsesMarkdownWorkReport(t *testing.T) {
+	longReport := strings.Repeat("| 1 | Markdown 报告 |\n", 150)
+	const fields = "- Status: blocked\n- Merged: no\n- Deployed: n/a\n"
+	const body = "- Did: 核对了记录。\n- Artifact: doc report.md\n- Verified: 校验通过。\n- Missing: 审核意见。\n- Waiting: 审核人。\n"
+	const summary = "已做：核对了记录。\n验证：校验通过。\n缺少：审核意见。\n等待：审核人。"
+	const xml = `<closeout status="done">did: 新的 XML 报告。</closeout>`
+	const english = "### Persona work report\n\n" + fields + body + "\n---"
+	const empty = "### Persona work report\n" + fields + "- Next: Continue.\n---"
+	const fencedExample = "\n\n```markdown\nSummary: example only\n```"
+	fallback := headRunes(longReport, summaryRunes)
+	olderReport := strings.Replace(english, "核对了记录。", "旧报告。", 1)
+	for _, tc := range []struct {
+		name, report, want string
+	}{
+		{"English", english, summary},
+		{"simplified Chinese with footer", "### Persona 工作报告\n" + fields + body + "---\n\n<oai-mem-citation>\nexample\n</oai-mem-citation>", summary},
+		{"traditional Chinese with CRLF", strings.ReplaceAll("### Persona 作業報告\n"+fields+body+"---", "\n", "\r\n"), summary},
+		{"missing closing rule", strings.TrimSuffix(english, "---"), fallback},
+		{"missing status", strings.Replace(english, "- Status: blocked\n", "", 1), fallback},
+		{"missing merged", strings.Replace(english, "- Merged: no\n", "", 1), fallback},
+		{"missing deployed", strings.Replace(english, "- Deployed: n/a\n", "", 1), fallback},
+		{"invalid status", strings.Replace(english, "blocked", "pending", 1), fallback},
+		{"required fields out of order", strings.Replace(english, "- Merged: no\n- Deployed: n/a\n", "- Deployed: n/a\n- Merged: no\n", 1), fallback},
+		{"before fenced examples and remarks", english + fencedExample + "\n\nNote about the example.", summary},
+		{"before standalone citation closer", english + "\n</oai-mem-citation>", summary},
+		{"latest nonempty markdown", olderReport + "\n\n" + empty + "\n\n" + english + "\n\n" + empty + "\n\n<closeout>artifact: doc old.md</closeout>", summary},
+		{"markdown after XML", xml + "\n\n" + english, summary},
+		{"latest nonempty XML", english + "\n\n" + xml + "\n\n" + empty, "已做：新的 XML 报告。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := agentSummary(longReport + tc.report); got != tc.want {
+				t.Errorf("summary = %.100q (%d characters), want %.100q (%d characters)", got, len([]rune(got)), tc.want, len([]rune(tc.want)))
+			}
+		})
+	}
+}
+
+func TestAgentSummarySkipsMarkdownExamples(t *testing.T) {
+	const examples = `<closeout status="done">
+did: example only
+</closeout>
+
+### Persona work report
+
+- Status: done
+- Merged: yes
+- Deployed: no
+- Did: example only
+
+---
+
+Summary: example only`
+	indent := func(prefix string) string {
+		lines := strings.Split(examples, "\n")
+		for i, line := range lines {
+			if line != "" {
+				lines[i] = prefix + line
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	for _, tc := range []struct {
+		name, reply string
+	}{
+		{"backtick fence", "   ````markdown\n```\n````` info\n~~~\n> ````\n" + examples + "\n   ````` \t"},
+		{"tilde fence", "~~~markdown `example`\n" + examples + "\n~~~~"},
+		{"blockquote", indent("   > ")},
+		{"four spaces at start", indent("    ")},
+		{"tab after a blank", "Intro\n\n" + indent("\t")},
+		{"tab after an ATX heading", "## Example\n" + indent(" \t")},
+		{"four spaces after a thematic break", "* * *\n" + indent("    ")},
+		{"tab after a fenced block", "~~~\ntext\n~~~\n" + indent("\t")},
+		{"four spaces after a quote", "> Example\n" + indent("    ")},
+		{"four spaces during a paragraph", "Example\n" + indent("    ")},
+		{"indented closing rule", "### Persona work report\n- Status: done\n- Merged: yes\n- Deployed: no\n- Did: example only\n    ---"},
+		{"fenced summary without closeout", "```markdown\nSummary: example only\n```"},
+		{"indented summary without closeout", "    Summary: example only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := agentSummary(tc.reply), headRunes(tc.reply, summaryRunes); got != want {
+				t.Errorf("summary = %q, want prefix fallback %q", got, want)
+			}
+		})
+	}
+}
+
+func TestAgentSummaryUsesPlainSummary(t *testing.T) {
+	const emptyTrailing = "Report.\n\nSummary: Previous summary.\n\n**Summary:**\n"
+	for _, tc := range []struct {
+		name, reply, want string
+	}{
+		{"explicit summary without closeout", "Report.\n\n**Summary:** Real summary.", "Real summary."},
+		{"multiline summary", "Report.\r\n## Summary:\r\nFirst line.\r\nSecond line.", "First line.\r\nSecond line."},
+		{"empty trailing summary", emptyTrailing, headRunes(emptyTrailing, summaryRunes)},
+		{"quote-depth drop ends fence", "> > ```markdown\n> > Summary: example only\n> Another quote.\nSummary: Real summary.", "Real summary."},
+		{"longer fence closes shorter opener", "   ~~~markdown\nSummary: example only\n   ~~~~~ \t\n   Summary: Real summary.", "Real summary."},
+		{"backtick in info prevents opening fence", "```markdown `example`\nSummary: Real summary.", "Real summary."},
+		{"indent prevents opening fence", "   \t~~~markdown\nSummary: Real summary.", "Real summary."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := agentSummary(tc.reply); got != tc.want {
+				t.Errorf("summary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBlockedReason(t *testing.T) {
 	for reply, want := range map[string]string{
 		"All done.": "",
@@ -1437,6 +2089,65 @@ func TestBlockedReason(t *testing.T) {
 		if got != want || blocked != (want != "") {
 			t.Errorf("%q: %q %v", reply, got, blocked)
 		}
+	}
+}
+
+func TestParseCloseoutStatus(t *testing.T) {
+	const blocked = `<closeout status="blocked">missing: Access</closeout>`
+	const done = `<closeout status="done">Complete.</closeout>`
+	for _, tc := range []struct {
+		name, reply              string
+		status, waiting, missing string
+		ok                       bool
+	}{
+		{
+			name:   "attributes and fields",
+			reply:  "<CLOSEOUT detail=\"x > y\" STATUS = ' Not-Done '>\r\n WAITING:  Confirm A & B  \r\nMissing: review: staging\r\n</CLOSEOUT>",
+			status: "not_done", waiting: "Confirm A & B", missing: "review: staging", ok: true,
+		},
+		{
+			name:   "placeholder fields",
+			reply:  "<closeout status=\"not_done\">\nwaiting: \nwaiting: NONE\nwaiting: 无\nwaiting: 暂无\nwaiting: -\nmissing: N/A\n</closeout>",
+			status: "not_done", ok: true,
+		},
+		{
+			name: "last complete block", reply: blocked + "\n" + done + "\n<closeout status=\"blocked\">",
+			status: "done", ok: true,
+		},
+		{
+			name: "malformed later block does not hide a real closeout", reply: blocked + "\n<closeout status=done>Invalid example</closeout>",
+			status: "blocked", missing: "Access", ok: true,
+		},
+		{
+			name: "valid block after an unclosed opening", reply: "<closeout status=\"done\">\n" + blocked,
+			status: "blocked", missing: "Access", ok: true,
+		},
+		{
+			name: "fenced blocks around a real closeout", reply: "```xml\n" + done + "\n```\n" + blocked + "\n~~~xml\n" + done + "\n~~~",
+			status: "blocked", missing: "Access", ok: true,
+		},
+		{
+			name: "inline code examples after a real closeout", reply: blocked + "\nThe form is `" + done + "`, or ``" + done + "``.",
+			status: "blocked", missing: "Access", ok: true,
+		},
+		{name: "inline code only", reply: "Write `" + blocked + "` at the end."},
+		{
+			name: "inline code in a field", reply: "<closeout status=\"not_done\">\nmissing: `npm test` passing\n</closeout>",
+			status: "not_done", missing: "`npm test` passing", ok: true,
+		},
+		{name: "longer fence", reply: "````md\n```xml\n~~~\n" + blocked + "\n```\n````"},
+		{name: "unclosed fence", reply: "~~~xml\n" + blocked},
+		{name: "blockquote", reply: "> " + blocked},
+		{name: "unclosed closeout", reply: `<closeout status="blocked">missing: Access`},
+		{name: "self-closing closeout", reply: `<closeout status="blocked" />`},
+		{name: "malformed attributes", reply: `<closeout status=blocked>missing: Access</closeout>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, waiting, missing, ok := parseCloseoutStatus(tc.reply)
+			if status != tc.status || waiting != tc.waiting || missing != tc.missing || ok != tc.ok {
+				t.Fatalf("status=%q waiting=%q missing=%q ok=%t, want %q %q %q %t", status, waiting, missing, ok, tc.status, tc.waiting, tc.missing, tc.ok)
+			}
+		})
 	}
 }
 

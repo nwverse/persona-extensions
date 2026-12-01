@@ -80,6 +80,10 @@ type Contact struct {
 	Manual string         `json:"manual,omitempty"` // added | removed: the user's choice, kept over the computed one
 	First  string         `json:"first"`
 	Last   string         `json:"last"`
+	// v0.5 focus-roster tiering, alias binding, and local-only contact support (all optional for 0.4.3 compatibility).
+	PortraitTier string   `json:"portrait_tier,omitempty"` // focus | standard | normal | excluded
+	Aliases      []string `json:"aliases,omitempty"`
+	LocalOnly    bool     `json:"local_only,omitempty"`
 }
 
 // PersonMerge is the user saying several person entries are one person: kept in the plugin only, never written to

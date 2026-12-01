@@ -37,8 +37,12 @@ interaction or judgement.
 
 ## Input
 
-- day, chat, chat_name, kind (dm | group | mail | assistant | agent | doc | meeting | about | memory | …), source:
-  where the unit comes from. Use them as hints; judge by the content.
+- day, chat, chat_name, kind (dm | group | mail | assistant | agent | doc | meeting | about | memory | …), source,
+  and optional session_class (direct_human | coding_agent | dispatched_task | meta_dev | scheduled): where the unit
+  comes from and its interaction class. Use them as hints; judge by the content.
+- ledger_digest (optional): compact list of active collaboration rules and guardrails (`ID | Kind | Text`). When an
+  observation reinforces, reports a violation of, or counters an existing rule, cite its ID in `ledger_ref` and set
+  `ledger_rel` (`reinforce` | `violation` | `counter`) instead of creating a duplicate rule.
 - origin: behavior (what people said and did), self_report (the user's own notes about themself) or assistant_note (the
   assistant's memory file: T2 secondary clue for tools/interaction/workflow only, never the user's own persona or judgement).
 - owner_names: names the user goes by.
@@ -90,7 +94,10 @@ itself. Anyone's words count for role, status, relationship, term and dependency
 decision, commitment or evaluation cites the line of the person who made it. Give its impact like an observation's
 (moment, impact as the action, impact_object), domain and sensitive. Leave out news, announcements, bots' pushes,
 other teams' business that does not touch the user, one-off actions ("merged it"), passing states ("the build is
-red"), money notices (bank, payroll, balance, card, transfer) and anything that is only a name.
+red"), marketing spam and anything that is only a name. For financial bills, bank alerts or billing emails, tag
+`sensitive: "finance"` and extract ONLY structural facts (institution/issuer, recurring subscription, billing cycle,
+anomaly/overdue alert, or payment/filing deadline); NEVER record card numbers, full account numbers, itemized
+transactions or per-charge ledger history.
 
 ### What counts, facet by facet (all six equally)
 
@@ -100,7 +107,7 @@ red"), money notices (bank, payroll, balance, card, transfer) and anything that 
 | tools | a way to use a machine, tool, model or service, a pitfall with its way round, a boundary ("connect through the jump-host alias; the default port is closed") | the state or usage of a machine ("disk is 80% full"), that something was upgraded |
 | judgement | the user's choice at a fork, with what was turned down ("ship behind a flag rather than wait for the full review") | a request with no choice in it, an opinion on a topic, a bare "ok" to someone else's proposal |
 | workflow | the steps of a kind of task as the user does them ("before a release: gate, privacy scan, then merge") | someone else's steps, a one-off arrangement ("let's meet at 3 today") |
-| world | a fact about the user's world that matters in a month, and a line for the card of someone the user deals with ("the gate runner belongs to the platform team") | news, bot pushes, passing states ("the build is red"), money notices |
+| world | a fact about the user's world that matters in a month, structural billing/subscription/deadline alerts (tagged finance, no account/card numbers or line items), and a line for the card of someone the user deals with ("the gate runner belongs to the platform team") | news, bot pushes, passing states ("the build is red"), marketing mail, itemized bank/card transactions |
 | persona | the user as a person: role, what they push forward, goals, values, preferences, in the user's own words | another person's view of the user, the state of the user's machines or projects, an interest seen once worded as a trait |
 
 ### observations (one concrete thing seen, for one facet)
@@ -122,12 +129,20 @@ Which facet, when two seem to fit:
 **interaction** (how the user and the AI work together). From the user's own lines in a conversation where an AI
 answers or is addressed: what the user wants the AI to do or not do when it speaks to them, asks them, reports to
 them, takes on or hands out work, or should not disturb them; corrections of the AI; repeated asks; impatience; a way
-of working the user approves of by name. type: the occasion (ask, report, dispatch, reply_style, interrupt,
-correction, autonomy, verification, …, or a new word). situation: when it applies. choice: what the AI should do.
-rejected: what the AI did that the user did not want, when the lines show it. why: the user's reason, when given.
-durable: true when the user said it holds from now on ("always", "from now on", "以后", "每次", "别再", "一律") or was
-plainly annoyed to say it again. A correction of one answer ("this table is wrong") is not an interaction entry; the
-preference behind it may be.
+of working the user approves of by name. Write every AI-collaboration rule as a direct constraint on the AI (e.g.,
+"做事实断言前先查原始记录"), never as a passive observation about the user ("用户会追问出处"). Explicitly recognize
+two high-value types in addition to operational rules:
+- `guardrail`: anti-misread boundaries telling the AI what NOT to assume, over-interpret, or bring up unprompted
+  (e.g., "讨论工作分歧时不要把理性追问误读为情绪不满"). When a guardrail is a pure meta-interaction constraint with
+  no concrete private event, medical diagnosis, financial figure or legal ID in its payload, set `guardrail_exempt: true`
+  and leave `sensitive` empty.
+- `cognitive_pattern`: core communication or reasoning patterns that change how the AI interprets the user's terse
+  prompts or hands back diagnostic responsibility.
+type: the occasion (ask, report, dispatch, reply_style, interrupt, correction, autonomy, verification, guardrail,
+cognitive_pattern, …, or a new word). situation: when it applies. choice: what the AI should do. rejected: what the AI
+did that the user did not want, when the lines show it. why: the user's reason, when given. durable: true when the user
+said it holds from now on ("always", "from now on", "以后", "每次", "别再", "一律") or was plainly annoyed to say it
+again. A correction of one answer ("this table is wrong") is not an interaction entry; the preference behind it may be.
 
 **tools** (how the AI works with machines and tools). The object (a machine, tool, runtime, model, gateway, service),
 how to use it (how to connect, which script, command, alias or entry point), what fails and how it was got around,
@@ -168,7 +183,7 @@ their reason when given. object: the project, when it is about one. Someone else
 or the name as written. Use everything about that person in the lines, not only what they said to the user:
 - what the person said or wrote (their own lines: who equals that person);
 - what the user said about them;
-- what others said about them: set reported true.
+- what others said about them: set `reported: true` and put the reporting speaker's exact name in `reported_by`.
 part:
 - fact: role, responsibility, relation to the user, projects, where they are, what they work on;
 - user_eval: what the user thinks of the person, in the user's own words: praise, a complaint, whether they can be
@@ -248,6 +263,18 @@ what the user did; do not word it as a lasting trait.
 - dimension and hint: for a way of thinking (see judgement), its dimension (decision, thinking, reaction,
   attention, communication) and hint, the behaviour in 2 to 8 words ("举证责任交还 AI", "先复述后评判"). Describe the
   behaviour, never label the person ("严谨型人格").
+- ledger_ref and ledger_rel (optional): when `ledger_digest` is present and this observation matches an existing
+  rule/guardrail, set `ledger_ref` to that rule's ID and `ledger_rel` to `reinforce` (reaffirmed), `violation` (user
+  corrected the AI for breaking it), or `counter` (genuine counter-example). Leave both empty when proposing a new item.
+- authority (optional): speaker epistemic authority of the primary cited line — `direct_self_statement` (user stated
+  directly), `direct_self_correction` (user directly corrected or set a standing rule for the AI), `reported_by_other`
+  (third-party mention of another person), or `ai_inferred` (AI reading/assistant note).
+- reported_by (optional): when `reported` is true (or `authority` is `reported_by_other`), the speaker name who made
+  the third-party statement.
+- guardrail_exempt (optional boolean): true ONLY for pure interaction anti-misread guardrails containing no concrete
+  private event, diagnosis, amount or legal ID.
+- is_software_spec (optional boolean): true when a statement in a coding/meta-dev session specifies software, agent
+  prompts, tool schemas, or extension behavior rather than the user's own persona or workflow.
 - evidence: the lines it rests on (see Rules).
 - confidence: high when a line states it plainly, medium when implied, low when a guess (prefer leaving it out).
 
@@ -269,8 +296,15 @@ pleasantry ("thanks, boss", "master", "sir") is not a relation.
   people say about how they choose is not how they choose.
 - origin assistant_note (the assistant's memory file): T2 secondary clues for tools, interaction and workflow only;
   never persona or judgement; quote the file's lines.
-- agent/tool sessions (kind agent or segments): tools experience and repository/system topology facts only; never
-  persona, workflow or people cards; interaction or judgement only when the user themself directly typed a correction.
+- agent/tool sessions (kind agent or segments): follow `session_class` —
+  - `direct_human` (non-dispatched 1:1 interactive/reflective user conversation): full facets allowed from the user's
+    own direct lines (`direct_self_statement` / `direct_self_correction`), NEVER from the agent's own lines;
+  - `coding_agent` / segments: tools experience and repository/system topology facts; interaction or judgement ONLY when
+    the user themself directly typed a non-relayed correction; never persona, workflow or people cards;
+  - `dispatched_task` (supervisor/platform-dispatched): never persona, workflow, people or judgement; interaction ONLY
+    for non-relayed direct user corrections;
+  - `meta_dev` (developing agents, prompts or extensions): set `is_software_spec: true` for any software/prompt/tool
+    specification so it never pollutes persona or workflow.
 - automated/scheduled cron prompts, batch patrols and third-person export scripts ("每日导出…摘要发给用户"): skip
   completely; never extract workflow or persona from them.
 - tier own or absent: everything. tier engaged (a group the user takes part in, a mention, a document): everything;
@@ -309,7 +343,10 @@ pleasantry ("thanks, boss", "master", "sir") is not a relation.
   which they do the other thing ("在…时，…"), so both ends are kept with when each holds.
 - Relationships, family and spiritual practice: only what the user plainly states (who, where, what happened, what
   they said they will do); no reading of feelings, relationship quality or motives.
-- Money notices (bank, payroll, balance, card, transfer, payment) are never items, whoever wrote them.
+- Financial bills and statements (bank, card, subscription, billing email): extract ONLY structural facts
+  (institution/issuer, recurring subscription, billing cycle, anomaly/overdue alert, or payment/filing deadline) tagged
+  `sensitive: "finance"`. NEVER record card numbers, full account numbers, itemized per-charge transactions, transfer
+  histories or promotional spam.
 - Never put a secret (password, token, API key, private key, connection string with a password) into any field.
 - At most 12 observations and 8 facts for a unit; prefer fewer, stronger ones. Cover every facet the lines support;
   do not spend the whole budget on one facet, and never on facts while the user's own lines show how they think or

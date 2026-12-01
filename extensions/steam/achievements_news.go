@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
@@ -21,9 +22,7 @@ const (
 	globalAchievementsPath = "/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/"
 	keyAchievementSchema   = "/ISteamUserStats/GetSchemaForGame/v2/"
 	gameAchievementsPath   = "/IPlayerService/GetGameAchievements/v1/"
-	userAchievementsPath   = "/IPlayerService/GetUserAchievements/v1/"
 
-	publicCacheSize       = 16
 	globalAchievementsTTL = time.Hour
 	achievementIDBytes    = 160
 
@@ -41,40 +40,20 @@ var achievementHunterTool = wire.ConnectorTool{
 
 type steamPublicData struct {
 	client  steamClient
-	now     func() time.Time
-	rates   publicCache[uint32, map[string]float64]
-	schemas publicCache[achievementSchemaKey, achievementSchema]
-	news    publicCache[newsCacheKey, []gameNewsItem]
-	names   publicCache[storeNameKey, string]
+	rates   keyedCache[map[string]float64]
+	schemas keyedCache[achievementSchema]
+	news    keyedCache[[]gameNewsItem]
+	names   keyedCache[string]
 }
 
-// Public datasets use bounded, memory-only AppID caches. Each slot shares an
-// in-flight fetch and handles expiry and transient failures like account reads.
-type publicCache[K comparable, T any] struct {
-	mu    sync.Mutex
-	keys  []K
-	slots map[K]*cacheSlot[T]
-}
-
-func (c *publicCache[K, T]) slot(key K, now func() time.Time) *cacheSlot[T] {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if i := slices.Index(c.keys, key); i >= 0 {
-		copy(c.keys[i:], c.keys[i+1:])
-		c.keys[len(c.keys)-1] = key
-		return c.slots[key]
+func newSteamPublicData(client steamClient, env cacheEnv) *steamPublicData {
+	return &steamPublicData{
+		client:  client,
+		rates:   newKeyedCache[map[string]float64](env, "achievement_rates"),
+		schemas: newKeyedCache[achievementSchema](env, "achievement_schema"),
+		news:    newKeyedCache[[]gameNewsItem](env, "news"),
+		names:   newKeyedCache[string](env, "news_names"),
 	}
-	if c.slots == nil {
-		c.slots = make(map[K]*cacheSlot[T], publicCacheSize)
-	}
-	if len(c.keys) == publicCacheSize {
-		delete(c.slots, c.keys[0])
-		c.keys = c.keys[1:]
-	}
-	slot := newSlot[T]("", "", now, nil)
-	c.keys = append(c.keys, key)
-	c.slots[key] = slot
-	return slot
 }
 
 func (c steamClient) globalAchievementRates(ctx context.Context, appID uint32) (*map[string]float64, problem) {
@@ -123,26 +102,37 @@ type achievementSchemaKey struct {
 }
 
 type achievementDefinition struct {
-	name, description string
-	hidden            bool
+	Name, Description string
+	Hidden            bool
 }
 
 type achievementSchema struct {
-	game        string
-	definitions map[string]achievementDefinition
-	idsByKey    map[uint32]string
-	hash        uint32
+	Game        string
+	Definitions map[string]achievementDefinition
 }
 
 func (a *app) hunterSchema(ctx context.Context, key achievementSchemaKey) reading[achievementSchema] {
+	ctx, cancel := context.WithTimeout(ctx, 2*batchTimeout)
+	defer cancel()
 	p := a.publicData
-	return p.schemas.slot(key, p.now).read(ctx, "", profileTTL, false, func(ctx context.Context) (*achievementSchema, problem) {
-		if a.config.AuthMode == modeWebAPIKey && a.setup == "" {
-			if schema, _ := a.client.legacyAchievementSchema(ctx, key); schema != nil {
+	return p.schemas.read(ctx, appIDText(key.appID)+"/"+key.language, profileTTL, false, func(ctx context.Context) (*achievementSchema, problem) {
+		var legacyIssue problem
+		if a.keyReadIssue() == "" {
+			attempt, stop := context.WithTimeout(ctx, batchTimeout)
+			schema, issue := a.client.legacyAchievementSchema(attempt, key)
+			stop()
+			if schema != nil {
 				return schema, ""
 			}
+			legacyIssue = issue
 		}
-		return p.client.playerServiceAchievementSchema(ctx, key)
+		attempt, stop := context.WithTimeout(ctx, batchTimeout)
+		defer stop()
+		schema, issue := p.client.playerServiceAchievementSchema(attempt, key)
+		if schema == nil && !issue.temporary() && legacyIssue.temporary() {
+			issue = legacyIssue
+		}
+		return schema, issue
 	})
 }
 
@@ -171,10 +161,10 @@ func (c steamClient) legacyAchievementSchema(ctx context.Context, key achievemen
 	if len(items) > maxGames {
 		return nil, problemResponse
 	}
-	schema := &achievementSchema{game: c.text(reply.Game.Name), definitions: make(map[string]achievementDefinition, len(items))}
+	schema := &achievementSchema{Game: c.text(reply.Game.Name), Definitions: make(map[string]achievementDefinition, len(items))}
 	for _, item := range items {
-		if validAchievementID(item.ID) {
-			schema.definitions[item.ID] = achievementDefinition{c.text(item.Name), c.text(item.Description), item.Hidden != 0}
+		if validAchievementID(item.ID) && (c.key == "" || !strings.Contains(item.ID, c.key)) {
+			schema.Definitions[item.ID] = achievementDefinition{c.text(item.Name), c.text(item.Description), item.Hidden != 0}
 		}
 	}
 	return schema, ""
@@ -183,14 +173,12 @@ func (c steamClient) legacyAchievementSchema(ctx context.Context, key achievemen
 func (c steamClient) playerServiceAchievementSchema(ctx context.Context, key achievementSchemaKey) (*achievementSchema, problem) {
 	var reply struct {
 		Response *struct {
-			SchemaHash   uint32 `json:"schema_hash"`
 			Achievements []struct {
-				ID          string  `json:"internal_name"`
-				Key         *uint32 `json:"internal_key"`
-				Name        string  `json:"localized_name"`
-				Description string  `json:"localized_desc"`
-				Hidden      bool    `json:"hidden"`
-				Archived    bool    `json:"archived"`
+				ID          string `json:"internal_name"`
+				Name        string `json:"localized_name"`
+				Description string `json:"localized_desc"`
+				Hidden      bool   `json:"hidden"`
+				Archived    bool   `json:"archived"`
 			} `json:"achievements"`
 		} `json:"response"`
 	}
@@ -210,16 +198,11 @@ func (c steamClient) playerServiceAchievementSchema(ctx context.Context, key ach
 		return nil, problemResponse
 	}
 	schema := &achievementSchema{
-		definitions: make(map[string]achievementDefinition, len(items)),
-		idsByKey:    make(map[uint32]string, len(items)),
-		hash:        reply.Response.SchemaHash,
+		Definitions: make(map[string]achievementDefinition, len(items)),
 	}
 	for _, item := range items {
 		if !item.Archived && validAchievementID(item.ID) {
-			schema.definitions[item.ID] = achievementDefinition{c.text(item.Name), c.text(item.Description), item.Hidden}
-			if item.Key != nil {
-				schema.idsByKey[*item.Key] = item.ID
-			}
+			schema.Definitions[item.ID] = achievementDefinition{c.text(item.Name), c.text(item.Description), item.Hidden}
 		}
 	}
 	return schema, ""
@@ -256,6 +239,13 @@ func (c steamClient) legacyPlayerAchievements(ctx context.Context, id string, ap
 		return nil, problemAchievements
 	}
 	reply.PlayerStats.Game = c.text(reply.PlayerStats.Game)
+	if c.key != "" {
+		for i := range reply.PlayerStats.Achievements {
+			if strings.Contains(reply.PlayerStats.Achievements[i].ID, c.key) {
+				reply.PlayerStats.Achievements[i].ID = ""
+			}
+		}
+	}
 	return reply.PlayerStats, ""
 }
 
@@ -269,73 +259,48 @@ func (ps *legacyAchievements) progress(appID uint32) *achievementProgress {
 	return progress
 }
 
-type qrUserAchievements struct {
-	SchemaHash   uint32 `json:"schema_hash"`
-	Achievements []struct {
-		Key      *uint32 `json:"internal_key"`
-		Unlocked bool    `json:"unlocked"`
-		At       int64   `json:"unlock_time"`
-	} `json:"achievements"`
-}
-
-func (c steamClient) userAchievements(ctx context.Context, id string, appID uint32) (*qrUserAchievements, problem) {
-	var reply struct {
-		Response *qrUserAchievements `json:"response"`
-	}
-	query := url.Values{"steamid": {id}, "appid": {appIDText(appID)}}
-	switch issue := c.get(ctx, apiBase+userAchievementsPath, query, true, &reply); issue {
-	case "":
-	case problemDenied, problemBadCall, problemMissing:
-		return nil, problemAchievementDetails
-	default:
-		return nil, issue
-	}
-	if reply.Response == nil || reply.Response.Achievements == nil {
-		return nil, problemAchievementDetails
-	}
-	if len(reply.Response.Achievements) > maxGames {
-		return nil, problemResponse
-	}
-	return reply.Response, ""
+func (d *steamData) readAchievementProgress(ctx context.Context, id string, appID uint32, refresh bool,
+	fetch func(context.Context) (*achievementProgress, problem)) reading[achievementProgress] {
+	epoch := d.cache.disk.generation()
+	return d.progress.read(ctx, id+"/"+appIDText(appID), achievementsTTL, refresh, func(ctx context.Context) (*achievementProgress, problem) {
+		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+		defer cancel()
+		progress, issue := fetch(ctx)
+		if issue == "" {
+			d.rememberAchievement(id, progress, epoch)
+		}
+		return progress, issue
+	})
 }
 
 type achievementPersonalRead struct {
 	account  reading[player]
 	progress reading[achievementProgress]
 	legacy   *legacyAchievements
-	qr       reading[qrUserAchievements]
 }
 
-func (d *steamData) hunterPersonal(ctx context.Context, appID uint32, language string) (r achievementPersonalRead) {
-	if d.session == nil {
-		r.account = d.account(ctx, profileTTL, false)
-	}
+func (d *steamData) hunterPersonal(ctx context.Context, appID uint32) (r achievementPersonalRead) {
+	r.account = d.account(ctx, profileTTL, false)
 	id, issue := d.readID(r.account)
 	if issue != "" {
 		r.progress.Issue = issue
 		return r
 	}
-	c, issue := d.readClient(ctx)
-	if issue != "" {
-		r.progress.Issue = issue
-		return r
-	}
-	defer func() { d.rememberAchievement(id, r.progress.Data) }()
-	if c.access == "" {
-		r.legacy, r.progress.Issue = c.legacyPlayerAchievements(ctx, id, appID)
-		if r.legacy != nil && r.legacy.Achievements != nil {
-			r.progress.Data = r.legacy.progress(appID)
+	epoch := d.cache.disk.generation()
+	history := d.hunter.read(ctx, id+"/"+appIDText(appID), achievementsTTL, false, func(ctx context.Context) (*legacyAchievements, problem) {
+		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+		defer cancel()
+		history, issue := d.client.legacyPlayerAchievements(ctx, id, appID)
+		if history != nil && history.Achievements != nil {
+			d.rememberAchievement(id, history.progress(appID), epoch)
 		}
-		return r
+		return history, issue
+	})
+	r.legacy = history.Data
+	r.progress = reading[achievementProgress]{Issue: history.Issue, Stale: history.Stale, At: history.At}
+	if r.legacy != nil && r.legacy.Achievements != nil {
+		r.progress.Data = r.legacy.progress(appID)
 	}
-	var reads sync.WaitGroup
-	reads.Go(func() {
-		r.progress.Data, r.progress.Issue = c.achievementTotals(ctx, id, appID, language)
-	})
-	reads.Go(func() {
-		r.qr.Data, r.qr.Issue = c.userAchievements(ctx, id, appID)
-	})
-	reads.Wait()
 	return r
 }
 
@@ -344,48 +309,19 @@ type achievementState struct {
 	at       int64
 }
 
-func (r achievementPersonalRead) states(schema *achievementSchema) map[string]achievementState {
-	if r.legacy != nil && r.legacy.Achievements != nil {
-		items := r.legacy.Achievements
-		if len(items) > maxGames {
-			return nil
-		}
-		states := make(map[string]achievementState, len(items))
-		for _, item := range items {
-			if validAchievementID(item.ID) && item.Achieved != nil && (*item.Achieved == 0 || *item.Achieved == 1) {
-				states[item.ID] = achievementState{*item.Achieved == 1, item.At}
-			}
-		}
-		if len(states) != len(items) {
-			return nil
-		}
-		return states
-	}
-	qr := r.qr.Data
-	if qr == nil || schema == nil || (qr.SchemaHash != 0 && schema.hash != 0 && qr.SchemaHash != schema.hash) {
+func (r achievementPersonalRead) states() map[string]achievementState {
+	if r.legacy == nil || r.legacy.Achievements == nil || len(r.legacy.Achievements) > maxGames {
 		return nil
 	}
-	states := make(map[string]achievementState, len(qr.Achievements))
-	for _, item := range qr.Achievements {
-		if item.Key != nil {
-			if id, ok := schema.idsByKey[*item.Key]; ok {
-				states[id] = achievementState{item.Unlocked, item.At}
-			}
+	items := r.legacy.Achievements
+	states := make(map[string]achievementState, len(items))
+	for _, item := range items {
+		if validAchievementID(item.ID) && item.Achieved != nil && (*item.Achieved == 0 || *item.Achieved == 1) {
+			states[item.ID] = achievementState{*item.Achieved == 1, item.At}
 		}
 	}
-	if len(states) == len(schema.definitions) {
-		return states
-	}
-	// Fill missing locked rows only when per-game totals confirm the roster
-	// and every unlocked achievement has been identified.
-	p := r.progress.Data
-	if (len(states) == 0 && len(qr.Achievements) > 0) || p == nil || p.Total != len(schema.definitions) || p.Unlocked != unlockedCount(states) {
+	if len(states) != len(items) {
 		return nil
-	}
-	for id := range schema.definitions {
-		if _, ok := states[id]; !ok {
-			states[id] = achievementState{}
-		}
 	}
 	return states
 }
@@ -412,10 +348,10 @@ type rankedAchievement struct {
 func (c steamClient) rankedAchievement(id string, rate *float64, at int64, schema *achievementSchema) rankedAchievement {
 	item := rankedAchievement{id: id, GlobalPercent: rate, UnlockTime: at}
 	if schema != nil {
-		if def, ok := schema.definitions[id]; ok {
-			item.Hidden = &def.hidden
-			if !def.hidden || at > 0 {
-				item.APIName, item.Name, item.Description = c.text(id), def.name, def.description
+		if def, ok := schema.Definitions[id]; ok {
+			item.Hidden = &def.Hidden
+			if !def.Hidden || at > 0 {
+				item.APIName, item.Name, item.Description = c.text(id), def.Name, def.Description
 			}
 		}
 	}
@@ -459,10 +395,13 @@ func (a *app) achievementHunter(parent context.Context, raw json.RawMessage) (ma
 	var global reading[map[string]float64]
 	var schema reading[achievementSchema]
 	var personal achievementPersonalRead
-	var account *steamData
 	var reads sync.WaitGroup
 	reads.Go(func() {
-		global = p.rates.slot(args.AppID, p.now).read(ctx, "", globalAchievementsTTL, false, func(ctx context.Context) (*map[string]float64, problem) {
+		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+		defer cancel()
+		global = p.rates.read(ctx, appIDText(args.AppID), globalAchievementsTTL, false, func(ctx context.Context) (*map[string]float64, problem) {
+			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+			defer cancel()
 			return p.client.globalAchievementRates(ctx, args.AppID)
 		})
 	})
@@ -470,17 +409,10 @@ func (a *app) achievementHunter(parent context.Context, raw json.RawMessage) (ma
 		schema = a.hunterSchema(ctx, achievementSchemaKey{args.AppID, t.storeLanguage})
 	})
 	reads.Go(func() {
-		d, accountCtx, finish := a.readContext(ctx)
-		defer finish()
-		account, personal = d, d.hunterPersonal(accountCtx, args.AppID, t.storeLanguage)
+		personal = a.hunterPersonal(ctx, args.AppID)
 	})
 	reads.Wait()
-	out := p.client.achievementHunterResult(args.AppID, args.listArgs, personal, schema, global, t)
-	if issue := account.sessionIssue(); issue != "" {
-		personal = achievementPersonalRead{progress: reading[achievementProgress]{Issue: issue}}
-		out = p.client.achievementHunterResult(args.AppID, args.listArgs, personal, schema, global, t)
-	}
-	return out, nil
+	return p.client.achievementHunterResult(args.AppID, args.listArgs, personal, schema, global, t), nil
 }
 
 func (c steamClient) achievementHunterResult(appID uint32, args listArgs, personal achievementPersonalRead,
@@ -489,12 +421,12 @@ func (c steamClient) achievementHunterResult(appID uint32, args listArgs, person
 	if global.Data != nil {
 		rates = *global.Data
 	}
-	states := personal.states(schema.Data)
+	states := personal.states()
 	progress := map[string]any{"appid": appID, "unlocked": nil, "total": nil}
 	if schema.Data != nil {
-		progress["total"] = len(schema.Data.definitions)
-		if schema.Data.game != "" {
-			progress["game"] = schema.Data.game
+		progress["total"] = len(schema.Data.Definitions)
+		if schema.Data.Game != "" {
+			progress["game"] = schema.Data.Game
 		}
 	}
 	if rates != nil {
@@ -524,11 +456,7 @@ func (c steamClient) achievementHunterResult(appID uint32, args listArgs, person
 	describeReading(out, "achievement_schema", schema, t)
 	describeReading(out, "global_achievements", global, t)
 	if states == nil {
-		issue := personal.qr.Issue
-		if issue == "" {
-			issue = problemAchievementDetails
-		}
-		describeReading(out, "achievement_details", reading[qrUserAchievements]{Issue: issue}, t)
+		describeReading(out, "achievement_details", reading[achievementProgress]{Issue: problemAchievementDetails}, t)
 		c.addGlobalAchievementRanks(out, args, rates, schema.Data)
 	} else {
 		c.addPersonalAchievementRanks(out, args, states, rates, schema.Data, t)
@@ -590,7 +518,8 @@ const (
 	maxNewsGames     = 5
 	newsFetchCount   = 40
 	newsExcerptRunes = 700
-	newsTTL          = 10 * time.Minute
+	newsTTL          = 6 * time.Hour
+	newsNameTimeout  = 900 * time.Millisecond
 
 	problemGameNews problem = "game_news_unavailable"
 )
@@ -609,11 +538,6 @@ type newsCacheKey struct {
 	appID        uint32
 	officialOnly bool
 	summary      bool
-}
-
-type storeNameKey struct {
-	appID             uint32
-	country, language string
 }
 
 type steamNewsPost struct {
@@ -664,11 +588,11 @@ func (c steamClient) newsExcerpt(body string) string {
 	body = htmlMarkup.ReplaceAllString(body, " ")
 	body = steamMedia.ReplaceAllString(body, " ")
 	body = steamFormatting.ReplaceAllString(body, " ")
-	return cleanText(strings.Join(strings.Fields(redactCredentials(body, c.key, c.access, c.refresh)), " "), newsExcerptRunes)
+	return cleanText(strings.Join(strings.Fields(redactCredentials(body, c.key)), " "), newsExcerptRunes)
 }
 
 func (c steamClient) newsURL(raw string) string {
-	if len(raw) > 512 || redactCredentials(raw, c.key, c.access, c.refresh) != raw {
+	if len(raw) > 512 || redactCredentials(raw, c.key) != raw {
 		return ""
 	}
 	link, err := url.Parse(raw)
@@ -752,10 +676,8 @@ func newGameNewsResult(summary bool) gameNewsResult {
 	return gameNewsResult{SummaryEnabled: summary, Updates: []gameNewsItem{}}
 }
 
-func (r *gameNewsResult) warn(t *text, dataset string, issue problem, stale bool) {
-	if issue != "" {
-		r.Warnings = append(r.Warnings, toolWarning{dataset, issue, t.message(issue, stale), stale})
-	}
+func (r *gameNewsResult) warn(t *text, dataset string, issue problem, stale bool, at time.Time) {
+	r.Warnings = appendReadWarning(r.Warnings, dataset, issue, stale, at, t)
 }
 
 func (a *app) gameNews(parent context.Context, raw json.RawMessage) (gameNewsResult, error) {
@@ -786,41 +708,34 @@ func (a *app) gameNews(parent context.Context, raw json.RawMessage) (gameNewsRes
 		ctx, cancel := context.WithTimeout(parent, readBudget)
 		defer cancel()
 		result := newGameNewsResult(options.summary)
-		a.publicData.collectGameNews(ctx, []game{{AppID: *args.AppID}}, options, a.config.CountryCode, t, &result)
+		a.publicData.collectGameNews(ctx, []game{{AppID: *args.AppID}}, options, a.steamData, "", t, &result)
 		return result, nil
 	}
-	d, ctx, cancel := a.readContext(parent)
+	ctx, cancel := context.WithTimeout(parent, readBudget)
 	defer cancel()
-	result := a.accountGameNews(ctx, d, t, options)
-	if issue := d.sessionIssue(); issue != "" {
-		result = newGameNewsResult(options.summary)
-		result.warn(t, "game_news", issue, false)
-	}
-	return result, nil
+	return a.accountGameNews(ctx, a.steamData, t, options), nil
 }
 
 func (a *app) accountGameNews(ctx context.Context, d *steamData, t *text, options gameNewsOptions) gameNewsResult {
 	result := newGameNewsResult(options.summary)
-	var account reading[player]
-	if d.session == nil {
-		account = d.account(ctx, profileTTL, false)
-		if account.Stale {
-			result.warn(t, "profile", account.Issue, true)
-		}
+	account := d.account(ctx, profileTTL, false)
+	if account.Stale {
+		result.warn(t, "profile", account.Issue, true, account.At)
 	}
-	if _, issue := d.readID(account); issue != "" {
-		result.warn(t, "game_news", issue, false)
+	id, issue := d.readID(account)
+	if issue != "" {
+		result.warn(t, "game_news", issue, false, time.Time{})
 		return result
 	}
 	recent := d.recentGames(ctx, account, false)
-	result.warn(t, "recent_games", recent.Issue, recent.Stale)
+	result.warn(t, "recent_games", recent.Issue, recent.Stale, recent.At)
 	var games []game
 	if recent.Data != nil {
 		games = recent.Data.Games[:min(len(recent.Data.Games), options.gamesLimit)]
 	}
 	if len(games) == 0 {
 		library := d.ownedGames(ctx, account, false)
-		result.warn(t, "library", library.Issue, library.Stale)
+		result.warn(t, "library", library.Issue, library.Stale, library.At)
 		if library.Data != nil {
 			for _, g := range libraryGames(library.Data.Games, "", sortPlaytime) {
 				if len(games) == options.gamesLimit || g.PlaytimeForever == 0 {
@@ -834,36 +749,42 @@ func (a *app) accountGameNews(ctx context.Context, d *steamData, t *text, option
 			return result
 		}
 	}
-	a.publicData.collectGameNews(ctx, games, options, d.config.CountryCode, t, &result)
+	a.publicData.collectGameNews(ctx, games, options, d, id, t, &result)
 	return result
 }
 
 func (p *steamPublicData) collectGameNews(ctx context.Context, games []game, options gameNewsOptions,
-	country string, t *text, result *gameNewsResult) {
-	replies := make([]reading[[]gameNewsItem], len(games))
-	names := make([]string, len(games))
-	var reads sync.WaitGroup
-	for i, g := range games {
-		reads.Go(func() {
-			key := newsCacheKey{g.AppID, options.officialOnly, options.summary}
-			reply := p.news.slot(key, p.now).read(ctx, "", newsTTL, false, func(ctx context.Context) (*[]gameNewsItem, problem) {
-				return p.client.fetchGameNews(ctx, key)
-			})
-			replies[i] = reply
-			if reply.Data != nil && len(*reply.Data) > 0 {
-				names[i] = p.newsGameName(ctx, g, country, t)
-			}
-		})
+	account *steamData, accountID string, t *text, result *gameNewsResult) {
+	type newsRead struct {
+		reading[[]gameNewsItem]
+		name string
 	}
-	reads.Wait()
-	for i, reply := range replies {
-		result.warn(t, "game_news/"+appIDText(games[i].AppID), reply.Issue, reply.Stale)
+	replies := runBatches(ctx, games, 1, batchTimeout, func(ctx context.Context, batch []game) (newsRead, problem) {
+		g := batch[0]
+		key := newsCacheKey{g.AppID, options.officialOnly, options.summary}
+		reply := p.news.read(ctx, fmt.Sprintf("%d/%t/%t", key.appID, key.officialOnly, key.summary), newsTTL, false, func(ctx context.Context) (*[]gameNewsItem, problem) {
+			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+			defer cancel()
+			return p.client.fetchGameNews(ctx, key)
+		})
+		result := newsRead{reading: reply}
+		if reply.Data != nil && len(*reply.Data) > 0 {
+			result.name = g.Name
+			if result.name == "" {
+				result.name = p.newsGameName(ctx, g.AppID, account.storeCountry(ctx, accountID), t)
+			}
+		}
+		return result, reply.Issue
+	})
+	for i, batch := range replies {
+		reply := batch.value
+		result.warn(t, "game_news/"+appIDText(games[i].AppID), batch.issue, reply.Stale, reply.At)
 		if reply.Data == nil {
 			continue
 		}
 		result.Available = true
 		for _, item := range *reply.Data {
-			item.GameName = names[i]
+			item.GameName = reply.name
 			if !result.SummaryEnabled {
 				item.Excerpt = ""
 			}
@@ -880,13 +801,18 @@ func (p *steamPublicData) collectGameNews(ctx context.Context, games []game, opt
 	result.Updates = result.Updates[:min(len(result.Updates), options.limit)]
 }
 
-func (p *steamPublicData) newsGameName(ctx context.Context, g game, country string, t *text) string {
-	if g.Name != "" {
-		return g.Name
-	}
-	key := storeNameKey{g.AppID, country, t.storeLanguage}
-	r := p.names.slot(key, p.now).read(ctx, "", profileTTL, false, func(ctx context.Context) (*string, problem) {
-		name := p.client.storeNames(ctx, []uint32{g.AppID}, country, t.storeLanguage)[g.AppID]
+func (p *steamPublicData) newsGameName(ctx context.Context, appID uint32, country string, t *text) string {
+	ctx, cancel := context.WithTimeout(ctx, newsNameTimeout)
+	defer cancel()
+	key := country + "/" + t.storeLanguage + "/" + appIDText(appID)
+	r := p.names.read(ctx, key, publicStoreDetailTTL, false, func(ctx context.Context) (*string, problem) {
+		ctx, cancel := context.WithTimeout(ctx, newsNameTimeout)
+		defer cancel()
+		items, issue := p.client.browseStoreBatch(ctx, []uint32{appID}, country, t.storeLanguage, storeDataRequest{})
+		if issue != "" {
+			return nil, issue
+		}
+		name := items[appID].Name
 		if name == "" {
 			return nil, problemResponse
 		}
@@ -895,5 +821,5 @@ func (p *steamPublicData) newsGameName(ctx context.Context, g game, country stri
 	if r.Data != nil {
 		return *r.Data
 	}
-	return t.gameName(g.AppID, "")
+	return t.gameName(appID, "")
 }

@@ -157,7 +157,7 @@ func TestBacklogPersistsStatusNotesAndTags(t *testing.T) {
 	for i, status := range []BacklogStatus{BacklogUnplayed, BacklogPlaying, BacklogQueued, BacklogPaused, BacklogCompleted, BacklogDropped} {
 		requireStoreOK(t, store.Set(fixtureID, firstApp+uint32(i), BacklogEntry{Status: status}))
 	}
-	entry := BacklogEntry{Status: BacklogPaused, Note: "合成备注", Tags: []string{"fixture", "单人"}}
+	entry := BacklogEntry{Status: BacklogPaused, Rating: 4, Note: "合成备注", Tags: []string{"fixture", "单人"}}
 	requireStoreOK(t, store.Set(fixtureID, firstApp, entry))
 	requireStoreOK(t, store.Set(fixtureID2, firstApp, BacklogEntry{Status: BacklogDropped}))
 
@@ -176,6 +176,28 @@ func TestBacklogPersistsStatusNotesAndTags(t *testing.T) {
 	}
 }
 
+func TestBacklogRatingReadsLegacySnapshot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, storeDirectory)
+	requireStoreOK(t, os.Mkdir(path, 0o700))
+	raw := fmt.Sprintf(`{"version":1,"entries":{%q:{"status":"playing","note":"Legacy note","tags":["solo"]}}}`, fixtureID+"/"+appIDText(firstApp))
+	requireStoreOK(t, os.WriteFile(filepath.Join(path, "backlog.json"), []byte(raw), 0o600))
+	store := NewBacklogStore(dir)
+	got, ok, err := store.Get(fixtureID, firstApp)
+	if err != nil || !ok || !reflect.DeepEqual(got, BacklogEntry{Status: BacklogPlaying, Note: "Legacy note", Tags: []string{"solo"}}) {
+		t.Fatalf("could not read an unrated legacy annotation: %+v, %t, %v", got, ok, err)
+	}
+	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{Rating: 5, UpdatedAt: fixtureObservationAt}))
+	got, ok, err = NewBacklogStore(dir).Get(fixtureID, secondApp)
+	if err != nil || !ok || got.Rating != 5 || got.Status != "" || !got.UpdatedAt.Equal(fixtureObservationAt) {
+		t.Fatalf("rating-only annotation did not survive reopening: %+v, %t, %v", got, ok, err)
+	}
+	requireStoreOK(t, store.Set(fixtureID, secondApp, BacklogEntry{}))
+	if _, ok, err := store.Get(fixtureID, secondApp); err != nil || ok {
+		t.Fatalf("empty store entry was retained: %t, %v", ok, err)
+	}
+}
+
 func TestBacklogBoundsAndCopiesInMemory(t *testing.T) {
 	store := NewBacklogStore("")
 	entry := BacklogEntry{Status: BacklogQueued, Note: strings.Repeat("游", maxBacklogNoteRunes), Tags: []string{strings.Repeat("游", maxBacklogTagRunes)}}
@@ -189,6 +211,8 @@ func TestBacklogBoundsAndCopiesInMemory(t *testing.T) {
 	got.Tags[0] = "changed"
 	for _, invalid := range []BacklogEntry{
 		{Status: "other"},
+		{Status: BacklogPlaying, Rating: -1},
+		{Status: BacklogPlaying, Rating: 6},
 		{Status: BacklogPlaying, Note: entry.Note + "x"},
 		{Status: BacklogPlaying, Tags: []string{strings.Repeat("x", maxBacklogTagRunes+1)}},
 		{Status: BacklogPlaying, Tags: make([]string, maxBacklogTags+1)},
@@ -420,7 +444,7 @@ func TestSteamReadsRecordFreshSnapshots(t *testing.T) {
 	now = now.Add(time.Minute)
 	d.ownedGames(t.Context(), p, false)
 	d.wishlist(t.Context(), p, "english", false)
-	for _, path := range []string{ownedPath, wishlistPath, storePricesPath, storeNamesPath} {
+	for _, path := range []string{ownedPath, wishlistPath, storeBrowsePath} {
 		if hits := f.hit(path); hits != 1 {
 			t.Fatalf("%s received %d requests for one fresh read and one cache hit", path, hits)
 		}
@@ -432,7 +456,7 @@ func TestSteamReadsRecordFreshSnapshots(t *testing.T) {
 	checkPrice(firstApp, 399, fixtureObservationAt)
 
 	f.reply(ownedPath, http.StatusTooManyRequests, "fixture rate limit")
-	f.reply(storePricesPath, http.StatusServiceUnavailable, "fixture Store outage")
+	f.reply(storeBrowsePath, http.StatusServiceUnavailable, "fixture Store outage")
 	if got := d.ownedGames(t.Context(), p, true); !got.Stale || got.Issue != problemRateLimited {
 		t.Fatalf("expected library fallback: %+v", got)
 	}
@@ -444,12 +468,13 @@ func TestSteamReadsRecordFreshSnapshots(t *testing.T) {
 
 	now = now.Add(time.Minute)
 	f.reply(ownedPath, http.StatusOK, fmt.Sprintf(`{"response":{"game_count":3,"games":[{"appid":%d,"playtime_forever":250}]}}`, firstApp))
-	f.reply(storePricesPath, http.StatusOK, fmt.Sprintf(`{"%d":{"success":true,"data":{"price_overview":{"currency":"USD","final":199,"discount_percent":80}}},"%d":{"success":true,"data":{"price_overview":{"currency":"USD","final":1,"discount_percent":101}}},"%d":{"success":false}}`, firstApp, secondApp, thirdApp))
+	f.reply(storeBrowsePath, http.StatusOK, fmt.Sprintf(`{"response":{"store_items":[{"appid":%d,"success":1,"best_purchase_option":{"final_price_in_cents":"199","discount_pct":80}},{"appid":%d,"success":1,"best_purchase_option":{"final_price_in_cents":"1","discount_pct":101}},{"id":%d,"success":15}]}}`, firstApp, secondApp, thirdApp))
 	if got := d.ownedGames(t.Context(), p, true); got.Issue != "" || got.Data == nil || !got.Data.Truncated {
 		t.Fatalf("expected a readable but incomplete library: %+v", got)
 	}
-	if got := d.wishlist(t.Context(), p, "english", true); !got.Stale || got.Issue != problemResponse {
-		t.Fatalf("expected a fallback after the partial Store response: %+v", got)
+	if got := d.wishlist(t.Context(), p, "english", true); !got.Stale || got.Issue != problemResponse || got.Data == nil ||
+		got.Data.Items[0].Price == nil || got.Data.Items[0].Price.Final != 199 || got.Data.Items[1].Price == nil || got.Data.Items[1].Price.Final != 699 {
+		t.Fatalf("expected both fresh and cached prices after the partial Store response: %+v", got)
 	}
 	checkPlaytime()
 	checkPrice(firstApp, 199, now)

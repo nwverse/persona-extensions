@@ -548,7 +548,7 @@ func TestNodeRefreshKeepsAgyThroughStatusAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &node{bin: "/opt/bin/" + currentExtensionID}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: e.data}
 	in.InitializeParams.Config = config
@@ -568,7 +568,7 @@ func TestNodeRefreshKeepsAgyThroughStatusAndCleanup(t *testing.T) {
 		t.Fatal("agy hook not installed before refresh")
 	}
 
-	n.refresh()
+	n.refresh(ctx)
 	states := n.check()
 	if len(states) != 2 || !states[1].agy || !states[1].Installed {
 		t.Errorf("refresh dropped the agy status: %+v", states)
@@ -818,7 +818,7 @@ func TestAgyHooksInstallUninstallAndNode(t *testing.T) {
 `
 	writeJSON(t, hooksFile, userHooks)
 
-	n := &node{bin: "/opt/bin/" + currentExtensionID}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: e.data}
 	in.InitializeParams.Config = json.RawMessage(`{"machines":["m1"],"assistant_writes":true}`)
@@ -872,7 +872,7 @@ func TestAgyHooksInstallUninstallAndNode(t *testing.T) {
 	if err := os.RemoveAll(e.gemini); err != nil {
 		t.Fatal(err)
 	}
-	n2 := &node{bin: "/opt/bin/" + currentExtensionID}
+	n2 := &node{bin: n.bin}
 	in2 := &ext.Init{}
 	in2.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: e.data}
 	in2.InitializeParams.Config = json.RawMessage(`{"machines":["m1"],"agy_dirs":["~/.gemini"]}`)
@@ -1055,6 +1055,11 @@ func TestInstallAgyHookMergesExistingKeyWithoutDuplicates(t *testing.T) {
 				"Stop": [{"type": "command", "command": "user-stop", "timeout": 5}]
 			}
 		}`,
+		"new event under our key": `{
+			"agent-bypass-allow": {
+				"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "prompt-guard"}]}]
+			}
+		}`,
 		"existing non-owned PreToolUse under our key": `{
 			"agent-bypass-allow": {
 				"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "other-guard", "timeout": 5}]}]
@@ -1116,6 +1121,53 @@ func TestInstallAgyHookMergesExistingKeyWithoutDuplicates(t *testing.T) {
 			_ = json.Unmarshal(after, &gotObj)
 			if !jsonEqual(wantObj, gotObj) {
 				t.Fatalf("after uninstall hooks.json differs from initial:\n%s", after)
+			}
+		})
+	}
+}
+
+func TestInstallAgyHookPreservesUnknownLegacyEvents(t *testing.T) {
+	const event = `"UserPromptSubmit":[{"hooks":[{"type":"command","command":"prompt-guard"}]}]`
+	const legacyOnly = `{"claude-bypass-allow":{` + event + `}}`
+	for name, initial := range map[string]string{
+		"without PreToolUse": legacyOnly,
+		"with owned PreToolUse": `{"claude-bypass-allow":{
+			"PreToolUse":[{"matcher":"read_file","hooks":[{"type":"command","command":"/opt/bin/legacy hook ` + tagFlag + `"}]}],
+			` + event + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			hooksFile := filepath.Join(t.TempDir(), "hooks.json")
+			writeJSON(t, hooksFile, initial)
+			cmd := agyHookCommand("/opt/bin/"+currentExtensionID, "/config", "/data")
+			if changed, err := installAgyHookWith(hooksFile, agyHookMatcher, cmd); err != nil || !changed {
+				t.Fatalf("installAgyHookWith: changed=%v err=%v", changed, err)
+			}
+			raw, err := os.ReadFile(hooksFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var installed map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &installed); err != nil {
+				t.Fatal(err)
+			}
+			if !sameJSON(installed[legacyExtensionID], []byte(`{`+event+`}`)) {
+				t.Fatalf("legacy key should keep only the user's event:\n%s", raw)
+			}
+			if installed[currentExtensionID] == nil || !hasAgyHook(hooksFile) {
+				t.Fatalf("hook not installed under %q:\n%s", currentExtensionID, raw)
+			}
+			if changed, err := installAgyHookWith(hooksFile, agyHookMatcher, cmd); err != nil || changed {
+				t.Fatalf("second installAgyHookWith: changed=%v err=%v", changed, err)
+			}
+			if changed, err := uninstallAgyHook(hooksFile); err != nil || !changed {
+				t.Fatalf("uninstallAgyHook: changed=%v err=%v", changed, err)
+			}
+			after, err := os.ReadFile(hooksFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !sameJSON(after, []byte(legacyOnly)) {
+				t.Fatalf("uninstall did not preserve the user's event:\n%s", after)
 			}
 		})
 	}

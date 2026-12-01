@@ -120,6 +120,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		e.ID = EntryID(e.Facet, e.Grain, e.Text, e.Person)
 		e.Flags = appendFlag(e.Flags, flagLegacy+legacy)
 		if old := s.Entries[e.ID]; old != nil { // two legacy objects saying the same: one entry
+			old = c.mutateEntry(e.ID)
 			mergeSighting(old, e, e.First)
 			old.Members = append(old.Members, slices.DeleteFunc(e.Members, func(x string) bool { return slices.Contains(old.Members, x) })...)
 			old.Flags = appendFlag(old.Flags, flagLegacy+legacy)
@@ -136,11 +137,11 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		}
 		e.Updated = now
 		recountOwn(e)
-		s.Entries[e.ID] = e
+		c.putNewEntry(e)
 		if e.Deleted && !tombstoned(s, e.Facet, e.Text, e.Person) {
 			s.Tombstones = append(s.Tombstones, entry.Tombstone{Facet: e.Facet, Key: tombKey(e.Person, e.Text), Text: e.Text, At: now})
 		}
-		c.commit(entry.EvCreate, e, "", "migrated", run)
+		c.commitFullAt(entry.EvCreate, e, "", "migrated", run, now)
 		done[legacy] = e.ID
 		rep.New++
 		return e.ID
@@ -183,16 +184,21 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		pid := put(id, e)
 		for _, mid := range s.Entries[pid].Members {
 			if m := s.Entries[mid]; m != nil && m.Parent == "" {
+				m = c.mutateEntry(mid)
 				m.Parent = pid
-				c.commit(entry.EvFile, m, pid, "migrated", run)
+				c.commitPatch(entry.EvFile, m, pid, "migrated", run, &entry.EventPatch{
+					Parent:      entry.StrPtr(pid),
+					KeepUpdated: true,
+				})
 			}
 		}
 		for _, cid := range s.Entries[pid].Counters {
 			if m := s.Entries[cid]; m != nil {
+				m = c.mutateEntry(cid)
 				m.Flags = appendFlag(m.Flags, flagCounterOf+pid)
 			}
 		}
-		recount(s, s.Entries[pid])
+		recount(s, c.mutateEntry(pid))
 	}
 	for _, id := range sortedKeys(s.Traits) {
 		t := s.Traits[id]
@@ -211,7 +217,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 			}
 		}
 		tid := put(id, e)
-		recount(s, s.Entries[tid])
+		recount(s, c.mutateEntry(tid))
 	}
 	for _, id := range sortedKeys(s.Rules) {
 		r := s.Rules[id]

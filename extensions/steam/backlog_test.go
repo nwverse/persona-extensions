@@ -71,6 +71,67 @@ func TestBacklogKeyPersistence(t *testing.T) {
 	}
 }
 
+func TestBacklogRatingToolsAndLibrarySync(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	a := &app{}
+	h := startInboxTestHost(t, f, a, time.Now, dir, "en", `"inbox_events_enabled":false`)
+	contains(t, markAnswer(t, h, firstApp, `"status":"queued","rating":4,"note":"Play next","tags":["solo"]`),
+		`"status":"queued"`, `"rating":4`, `"note":"Play next"`, `"tags":["solo"]`, `"updated_at":"`)
+	contains(t, markAnswer(t, h, firstApp, `"rating":5`), `"rating":5`, `"status":"queued"`, `"note":"Play next"`, `"tags":["solo"]`)
+	ratingOnly := markAnswer(t, h, secondApp, `"rating":1`)
+	contains(t, ratingOnly, `"rating":1`, `"updated_at":"`)
+	assertHidden(t, ratingOnly, `"status"`, `"note"`, `"tags"`)
+	noteOnly := markAnswer(t, h, thirdApp, `"note":"Try with a controller"`)
+	contains(t, noteOnly, `"note":"Try with a controller"`, `"updated_at":"`)
+	assertHidden(t, noteOnly, `"status"`, `"rating"`, `"tags"`)
+	beforeRefresh, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+	if err != nil || !ok || beforeRefresh.UpdatedAt.IsZero() {
+		t.Fatalf("expected saved annotation with updated_at: %+v, %t, %v", beforeRefresh, ok, err)
+	}
+	if steamRequests(f) != 0 {
+		t.Fatal("marking with a numeric SteamID contacted Steam")
+	}
+	query := fmt.Sprintf(`{"query":%q}`, appIDText(firstApp))
+	library := toolAnswer(t, h, "steam_library", query)
+	contains(t, library, `"rating":5`)
+	assertHidden(t, library, "last_played_at", "Play next", "solo")
+	seedBacklogGames(t, f, []game{
+		{AppID: firstApp, Name: "Synthetic Adventure", PlaytimeForever: 210, RtimeLastPlayed: 1735776000},
+		{AppID: secondApp, Name: "Zeta Rally", PlaytimeForever: 600},
+	}, []game{}, 2)
+	ctx := t.Context()
+	p := a.account(ctx, profileTTL, false)
+	if r := a.ownedGames(ctx, p, true); r.Issue != "" || r.Data == nil || f.hit(ownedPath) != 2 {
+		t.Fatalf("could not refresh the owned games fixture: %+v", r)
+	}
+	if got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || !ok || !reflect.DeepEqual(got,
+		BacklogEntry{Status: BacklogQueued, Rating: 5, Note: "Play next", Tags: []string{"solo"}, UpdatedAt: beforeRefresh.UpdatedAt}) {
+		t.Fatalf("library refresh changed a manual annotation: %+v, %t, %v", got, ok, err)
+	}
+	for _, tc := range []struct{ tool, args string }{
+		{"steam_library", query},
+		{"steam_backlog_summary", `{"status":"queued"}`},
+		{"steam_pick_game", `{"tag":"solo"}`},
+		{"steam_tonight_pick", `{"tag":"solo"}`},
+	} {
+		contains(t, toolAnswer(t, h, tc.tool, tc.args), `"rating":5`, `"last_played_at":"2025-01-02T00:00:00Z"`)
+	}
+	contains(t, toolAnswer(t, h, "steam_backlog_summary", `{"limit":20}`), `"rating":1`)
+	contains(t, markAnswer(t, h, firstApp, `"status":"playing"`), `"rating":5`, `"status":"playing"`)
+	cleared := markAnswer(t, h, firstApp, `"rating":0`)
+	contains(t, cleared, `"status":"playing"`, `"note":"Play next"`, `"tags":["solo"]`)
+	assertHidden(t, cleared, `"rating"`)
+	assertHidden(t, toolAnswer(t, h, "steam_library", query), `"rating"`)
+	contains(t, markAnswer(t, h, firstApp, `"rating":5`), `"rating":5`)
+	contains(t, markAnswer(t, h, firstApp, `"clear":true`), `"annotation":null`)
+	contains(t, markAnswer(t, h, secondApp, `"rating":0`), `"annotation":null`)
+	contains(t, markAnswer(t, h, thirdApp, `"note":""`), `"annotation":null`)
+	if marks, err := NewBacklogStore(dir).List(fixtureID); err != nil || len(marks) != 0 {
+		t.Fatalf("empty annotations were retained: %+v, %v", marks, err)
+	}
+}
+
 func seedBacklogGames(t *testing.T, f *fakeSteam, owned, recent []game, ownedCount int) {
 	t.Helper()
 	for _, fixture := range []struct {
@@ -151,77 +212,6 @@ func TestBacklogSummaryBucketsAndPagination(t *testing.T) {
 		`"matched_count":1`, `"games":[]`)
 }
 
-func TestBacklogQRPersistenceAndLogout(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
-	saved := fixtureSecret(t, fixtureID, now)
-	access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "backlog-access")
-	f := newFakeSteamMode(t, time.Second, access)
-	f.handle(authBasePath+beginQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", beginFixture())
-	})
-	f.handle(authBasePath+pollQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", grantFixture(saved.RefreshToken, access))
-	})
-	dir := t.TempDir()
-	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	a := &app{}
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, a.program(f.http, func() time.Time { return now })), func(p *wire.InitializeParams) {
-		p.Config = json.RawMessage(fmt.Sprintf(`{"auth_mode":"qr","steam_id":%q}`, fixtureID2))
-		p.Hub.Locale = "zh-Hans"
-	})
-	contains(t, markAnswer(t, h, firstApp, `"status":"playing"`), `"available":false`, string(problemAuthRequired))
-	authStep(t, h, "")
-	await(t, 5*time.Second, func() bool { return authStep(t, h, qrStep).Done })
-
-	contains(t, toolAnswer(t, h, "steam_backlog_summary", "{}"), `"available":true`, `"owned_game_count":3`)
-	picks := toolAnswer(t, h, "steam_tonight_pick", `{"limit":1}`)
-	contains(t, picks, "你在近两周玩过这款游戏。")
-	for _, name := range []string{"steam-cache-v1", storeDirectory} {
-		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("QR reads created %s on disk: %v", name, err)
-		}
-	}
-	contains(t, markAnswer(t, h, firstApp, `"status":"playing","note":"本机测试","tags":["短局"]`),
-		`"available":true`, `"note":"本机测试"`, `"tags":["短局"]`)
-	contains(t, toolAnswer(t, h, "steam_backlog_summary", `{"status":"playing"}`), `"matched_count":1`, "Synthetic Adventure")
-	if f.hit(ownedPath) != 1 || f.hit(recentPath) != 1 || f.hit(playerLinkPath) != 0 {
-		t.Fatal("QR backlog operations should reuse the library and recent reads for the signed-in SteamID")
-	}
-	contents, err := os.ReadDir(filepath.Join(dir, storeDirectory))
-	requireStoreOK(t, err)
-	for _, file := range contents {
-		if file.Name() != "backlog.json" && file.Name() != "backlog.json.lock" {
-			t.Errorf("QR mode persisted a remote snapshot: %s", file.Name())
-		}
-	}
-	path := filepath.Join(dir, storeDirectory, "backlog.json")
-	raw, err := os.ReadFile(path)
-	requireStoreOK(t, err)
-	contains(t, string(raw), fixtureID+"/"+appIDText(firstApp))
-	assertHidden(t, string(raw), access, saved.RefreshToken, fixtureID2, "Synthetic Adventure", "playtime")
-
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", struct{}{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %v, %q", err, status.State)
-	}
-	contains(t, markAnswer(t, h, firstApp, `"clear":true`), `"available":false`, string(problemAuthRequired))
-	contains(t, toolAnswer(t, h, "steam_backlog_summary", "{}"), `"available":false`, string(problemAuthRequired))
-	if got, err := os.ReadFile(path); err != nil || string(got) != string(raw) {
-		t.Fatal("QR sign-out or a signed-out request modified the local annotations")
-	}
-	other := fixtureSecret(t, fixtureID2, now)
-	a.qr.mu.Lock()
-	a.qr.installLocked(steamTokens{secret: other, refreshExpiry: now.Add(time.Hour)})
-	a.qr.mu.Unlock()
-	result := markAnswer(t, h, firstApp, `"status":"queued"`)
-	contains(t, result, `"status":"queued"`)
-	assertHidden(t, result, "本机测试", "短局")
-	if got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || !ok ||
-		got.Status != BacklogPlaying || got.Note != "本机测试" || !reflect.DeepEqual(got.Tags, []string{"短局"}) {
-		t.Fatalf("the original QR account's annotation did not survive logout and switching accounts: %+v, %t, %v", got, ok, err)
-	}
-}
-
 func TestTonightPicksUseMoodTimeAndFilters(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	seedBacklogGames(t, f, []game{
@@ -298,6 +288,12 @@ func TestBacklogRejectsInvalidArgumentsBeforeRequestsOrWrites(t *testing.T) {
 		{"steam_backlog_mark", `{"appid":4294967296,"status":"playing"}`},
 		{"steam_backlog_mark", `{"appid":42}`},
 		{"steam_backlog_mark", `{"appid":42,"status":"unknown"}`},
+		{"steam_backlog_mark", `{"appid":42,"status":""}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":-1}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":6}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":2.5}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":"3"}`},
+		{"steam_backlog_mark", `{"appid":42,"rating":0,"clear":true}`},
 		{"steam_backlog_mark", `{"appid":42,"status":"playing","clear":true}`},
 		{"steam_backlog_mark", `{"appid":42,"note":"x","clear":true}`},
 		{"steam_backlog_mark", `{"appid":42,"status":"playing","tags":[" "]}`},
@@ -378,4 +374,241 @@ func TestBacklogViewStatusActions(t *testing.T) {
 	contains(t, string(raw), "暂无本机标注")
 	assertHidden(t, string(raw), "合成备注", "单人", "backlog-clear")
 	contains(t, toolAnswer(t, h, "steam_backlog_summary", `{"status":"completed"}`), `"games":[]`)
+}
+
+func TestBacklogViewInPageNoteAndTagsEditing(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+	h := startTestHost(t, f, fixtureID, "", dir)
+	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
+
+	overview := viewAnswer(t, h, nav)
+	detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+	raw, err := json.Marshal(detail)
+	requireStoreOK(t, err)
+	contains(t, string(raw),
+		`"name":"backlog_status"`, `"kind":"choice"`,
+		`"name":"backlog_note"`, `"kind":"multiline"`,
+		`"name":"backlog_tags"`, `"kind":"text"`,
+		`"id":"backlog-save","submit":true`,
+	)
+
+	// Save status + multiline note + mixed separator tags with duplicates.
+	saveReq := nav
+	saveReq.Action, saveReq.State = "backlog-save", detail.State
+	saveReq.Values = map[string]string{
+		backlogStatusField: string(BacklogPlaying),
+		backlogNoteField:   "  第一行进度\r\n第二行攻略  ",
+		backlogTagsField:   "RPG， 联机, rpg  短局、单人 ",
+	}
+	var saveRes wire.ActionResult
+	requireStoreOK(t, h.Call("ui.action", saveReq, &saveRes))
+	requireStoreOK(t, wire.CheckView(saveRes.View))
+	contains(t, saveRes.Toast, "已保存")
+
+	got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+	wantTags := []string{"RPG", "联机", "短局", "单人"}
+	if err != nil || !ok || got.Status != BacklogPlaying || got.Note != "第一行进度\n第二行攻略" || !reflect.DeepEqual(got.Tags, wantTags) {
+		t.Fatalf("saved backlog entry mismatch: %+v, ok=%t, err=%v", got, ok, err)
+	}
+	detail = *saveRes.View
+	raw, _ = json.Marshal(detail)
+	contains(t, string(raw), `"value":"RPG, 联机, 短局, 单人"`, "第一行进度\\n第二行攻略", `"id":"backlog-clear"`)
+
+	// Reject note > 240 chars, > 8 tags, and tag > 32 chars.
+	for _, values := range []map[string]string{
+		{backlogStatusField: "playing", backlogNoteField: strings.Repeat("字", 241), backlogTagsField: ""},
+		{backlogStatusField: "playing", backlogNoteField: "", backlogTagsField: "a,b,c,d,e,f,g,h,i"},
+		{backlogStatusField: "playing", backlogNoteField: "", backlogTagsField: strings.Repeat("标", 33)},
+	} {
+		badReq := nav
+		badReq.Action, badReq.State, badReq.Values = "backlog-save", detail.State, values
+		var e *ext.Error
+		if err := h.Call("ui.action", badReq, nil); !errors.As(err, &e) || e.Code != "invalid" {
+			t.Errorf("backlog-save accepted invalid fields %+v: %v", values, err)
+		}
+	}
+
+	// Clearing note and tags via empty form inputs retains status and clears note/tags.
+	detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+		backlogStatusField: string(BacklogPaused),
+		backlogNoteField:   "   ",
+		backlogTagsField:   " , ， ",
+	})
+	got, ok, err = NewBacklogStore(dir).Get(fixtureID, firstApp)
+	if err != nil || !ok || got.Status != BacklogPaused || got.Note != "" || len(got.Tags) != 0 {
+		t.Fatalf("clearing note/tags via UI form failed: %+v, ok=%t, err=%v", got, ok, err)
+	}
+
+	// Verify overview library row badge updated to 暂停.
+	overview = act(t, h, nav, detail, "back", nil)
+	raw, _ = json.Marshal(overview)
+	contains(t, string(raw), `"badge":{"text":"暂停","tone":"caution"}`)
+}
+
+func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	seedBacklogGames(t, f, []game{
+		{AppID: firstApp, Name: "Played Dated", PlaytimeForever: 210, Playtime2Weeks: 40, RtimeLastPlayed: 1735776000}, // 2025-01-02
+		{AppID: secondApp, Name: "Played Unknown Date", PlaytimeForever: 60, RtimeLastPlayed: 0},
+		{AppID: thirdApp, Name: "Never Opened", PlaytimeForever: 0, RtimeLastPlayed: 0},
+	}, []game{
+		{AppID: firstApp, Name: "Played Dated", PlaytimeForever: 210, Playtime2Weeks: 40},
+	}, 3)
+
+	fixedNow := time.Date(2026, 11, 29, 14, 30, 0, 0, time.UTC)
+	dir := t.TempDir()
+	// Pre-seed a legacy annotation without UpdatedAt on secondApp.
+	requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, secondApp, BacklogEntry{Status: BacklogQueued}))
+
+	a := &app{}
+	h := startInboxTestHost(t, f, a, func() time.Time { return fixedNow }, dir, "zh-Hans", `"inbox_events_enabled":false`)
+
+	for _, tc := range []struct {
+		locale            string
+		wantLastPlayed    string
+		wantSteamDetail   string
+		wantNever         string
+		wantUnknown       string
+		wantUpdated       string
+		wantUpdatedLegacy string
+		wantRatingLabel   string
+		wantUnrated       string
+	}{
+		{
+			locale:            "zh-Hans",
+			wantLastPlayed:    "上次游玩",
+			wantSteamDetail:   "Steam 官方（UTC）",
+			wantNever:         "未玩过",
+			wantUnknown:       "暂无记录",
+			wantUpdated:       "标注更新时间 · 2026-11-29（本机）",
+			wantUpdatedLegacy: "标注更新时间 · 暂无记录（本机）",
+			wantRatingLabel:   "个人评分",
+			wantUnrated:       "未评分",
+		},
+		{
+			locale:            "en-US",
+			wantLastPlayed:    "Last played",
+			wantSteamDetail:   "Steam (UTC)",
+			wantNever:         "Never played",
+			wantUnknown:       "Not recorded",
+			wantUpdated:       "Annotation updated · 2026-11-29 (local)",
+			wantUpdatedLegacy: "Annotation updated · Not recorded (local)",
+			wantRatingLabel:   "Personal rating",
+			wantUnrated:       "Unrated",
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			overview := viewAnswer(t, h, nav)
+
+			// 1. Played game with official Steam RtimeLastPlayed: verify rating-only save & distinct timestamps.
+			detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+			raw, _ := json.Marshal(detail)
+			if err := exttest.CheckView(raw, false); err != nil {
+				t.Fatalf("detail view failed exttest.CheckView: %v", err)
+			}
+			contains(t, string(raw),
+				`"label":"`+tc.wantLastPlayed+`"`, `"value":"2025-01-02"`, `"detail":"`+tc.wantSteamDetail+`"`,
+				`"name":"backlog_rating"`, `"label":"`+tc.wantRatingLabel+`"`, `"title":"`+tc.wantUnrated+`"`, `"title":"5 ★"`, `"title":"1 ★"`,
+			)
+
+			// Rating-only save (status left unset "").
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogStatusField: "",
+				backlogRatingField: "5",
+				backlogNoteField:   "",
+				backlogTagsField:   "",
+			})
+			got, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp)
+			if err != nil || !ok || got.Status != "" || got.Rating != 5 || !got.UpdatedAt.Equal(fixedNow) {
+				t.Fatalf("rating-only save mismatch: %+v, ok=%t, err=%v", got, ok, err)
+			}
+			raw, _ = json.Marshal(detail)
+			if err := exttest.CheckView(raw, false); err != nil {
+				t.Fatalf("detail view after rating-only save failed exttest.CheckView: %v", err)
+			}
+			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in section 2.
+			sec0, _ := json.Marshal(detail.Sections[0])
+			sec2, _ := json.Marshal(detail.Sections[2])
+			contains(t, string(sec0), "2025-01-02")
+			assertHidden(t, string(sec0), "2026-11-29")
+			contains(t, string(sec2), tc.wantUpdated, `"value":"5"`)
+			assertHidden(t, string(sec2), "2025-01-02")
+
+			// Verify library row shows positive ★ 5 badge for rating-only entry.
+			back := act(t, h, nav, detail, "back", nil)
+			libRaw, _ := json.Marshal(back.Sections[2])
+			contains(t, string(libRaw), `"badge":{"text":"★ 5","tone":"positive"}`)
+
+			// Opening from recentSection also displays the official Steam Last played date from owned cache.
+			fromRecent := act(t, h, nav, back, "recent-game-"+appIDText(firstApp), nil)
+			recentSec0, _ := json.Marshal(fromRecent.Sections[0])
+			contains(t, string(recentSec0), "2025-01-02")
+
+			// Update status + rating + note + tags together, then update rating alone, then reset rating to 0.
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogStatusField: string(BacklogPlaying),
+				backlogRatingField: "4",
+				backlogNoteField:   "Great combat",
+				backlogTagsField:   "action, solo",
+			})
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogRatingField: "2",
+			})
+			got, ok, err = NewBacklogStore(dir).Get(fixtureID, firstApp)
+			if err != nil || !ok || got.Status != BacklogPlaying || got.Rating != 2 || got.Note != "Great combat" {
+				t.Fatalf("rating update lost sibling fields: %+v, ok=%t, err=%v", got, ok, err)
+			}
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{
+				backlogRatingField: "0",
+			})
+			got, ok, err = NewBacklogStore(dir).Get(fixtureID, firstApp)
+			if err != nil || !ok || got.Status != BacklogPlaying || got.Rating != 0 {
+				t.Fatalf("resetting rating to 0 should preserve status: %+v, ok=%t, err=%v", got, ok, err)
+			}
+
+			// Invalid rating values are rejected.
+			for _, badVal := range []string{"-1", "6", "five"} {
+				badReq := nav
+				badReq.Action, badReq.State = "backlog-save", detail.State
+				badReq.Values = map[string]string{backlogRatingField: badVal}
+				var extErr *ext.Error
+				if err := h.Call("ui.action", badReq, nil); !errors.As(err, &extErr) || extErr.Code != "invalid" {
+					t.Fatalf("backlog-save accepted invalid rating %q: %v", badVal, err)
+				}
+			}
+
+			// Re-set rating then clear everything with backlog-clear.
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{backlogRatingField: "5"})
+			detail = act(t, h, nav, detail, "backlog-clear", nil)
+			if _, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || ok {
+				t.Fatalf("backlog-clear did not remove rated entry: ok=%t, err=%v", ok, err)
+			}
+
+			// Clearing a rating-only entry by setting rating back to "0" deletes the entry cleanly.
+			detail = act(t, h, nav, detail, "backlog-save", map[string]string{backlogStatusField: "", backlogRatingField: "3"})
+			clearReq := nav
+			clearReq.Action, clearReq.State = "backlog-save", detail.State
+			clearReq.Values = map[string]string{backlogStatusField: "", backlogRatingField: "0", backlogNoteField: "", backlogTagsField: ""}
+			var clearRes wire.ActionResult
+			requireStoreOK(t, h.Call("ui.action", clearReq, &clearRes))
+			requireStoreOK(t, wire.CheckView(clearRes.View))
+			if _, ok, err := NewBacklogStore(dir).Get(fixtureID, firstApp); err != nil || ok {
+				t.Fatalf("clearing last field via form save did not delete entry: ok=%t, err=%v", ok, err)
+			}
+
+			// 2. Played game with RtimeLastPlayed == 0 + legacy annotation (no UpdatedAt).
+			detail2 := act(t, h, nav, overview, "library-game-"+appIDText(secondApp), nil)
+			sec0Unknown, _ := json.Marshal(detail2.Sections[0])
+			sec2Legacy, _ := json.Marshal(detail2.Sections[2])
+			contains(t, string(sec0Unknown), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantUnknown+`"`)
+			contains(t, string(sec2Legacy), tc.wantUpdatedLegacy)
+
+			// 3. Unplayed (0 min) game with RtimeLastPlayed == 0 displays explicit "Never played" / "未玩过".
+			detail3 := act(t, h, nav, overview, "library-game-"+appIDText(thirdApp), nil)
+			sec0Never, _ := json.Marshal(detail3.Sections[0])
+			contains(t, string(sec0Never), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantNever+`"`)
+		})
+	}
 }

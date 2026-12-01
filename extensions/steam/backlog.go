@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -15,6 +18,7 @@ const (
 	backlogSummaryTool = "steam_backlog_summary"
 	backlogMarkTool    = "steam_backlog_mark"
 	tonightPickTool    = "steam_tonight_pick"
+	pickGameTool       = "steam_pick_game"
 
 	neverPlayed  = "never_played"
 	triedUnder2h = "tried_under_2h"
@@ -35,6 +39,14 @@ const (
 
 	problemBacklogStore problem = "backlog_store_unavailable"
 	backlogStatusSchema         = `"type":"string","enum":["unplayed","playing","queued","paused","completed","dropped"]`
+	pickGameDescription         = "Rank owned Steam games for the time and mood you have tonight. Optionally filter by local tag or title. Reasons use your playtime and local status."
+	pickGameSchema              = `{"type":"object","properties":{
+		"available_minutes":{"type":"integer","minimum":1,"maximum":1440,"default":60},
+		"mood":{"type":"string","enum":["any","quick_session","continue_playing","clear_backlog","hidden_gem"],"default":"any"},
+		"tag":{"type":"string","description":"Exact tag, up to 32 characters."},
+		"query":{"type":"string","description":"Title substring, up to 100 characters."},
+		"include_completed":{"type":"boolean","default":false},
+		"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}}}`
 )
 
 var backlogBuckets = [...]string{
@@ -53,32 +65,42 @@ var backlogTools = []wire.ConnectorTool{
 	},
 	{
 		Name: backlogMarkTool,
-		Description: "Save a personal backlog annotation on this device for one Steam AppID. Set a status and optionally update the note and tags. " +
-			"Use clear:true alone with the AppID to remove the annotation. Omitted note and tags are kept.",
+		Description: "Save a personal backlog annotation on this device for one Steam AppID. Update any of status, rating, note, and tags. " +
+			"Omitted fields are kept. Use clear:true alone with the AppID to remove the annotation.",
 		InputSchema: json.RawMessage(`{"type":"object","required":["appid"],"properties":{
 			"appid":{"type":"integer","minimum":1,"maximum":4294967295},
 			"status":{` + backlogStatusSchema + `},
+			"rating":{"type":"integer","minimum":0,"maximum":5,"description":"Personal rating from 1 to 5 stars. Use 0 to clear the rating."},
 			"note":{"type":"string","description":"Up to 240 characters. An empty string clears the note."},
 			"tags":{"type":"array","description":"Up to eight nonblank tags of up to 32 characters each. An empty array clears the tags.","items":{"type":"string"}},
 			"clear":{"type":"boolean","default":false}}}`),
 	},
 	{
-		Name: tonightPickTool,
-		Description: "Rank owned Steam games for the time and mood you have tonight. Optionally filter by local tag or title. " +
-			"Reasons use your playtime and local status.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{
-			"available_minutes":{"type":"integer","minimum":1,"maximum":1440,"default":60},
-			"mood":{"type":"string","enum":["any","quick_session","continue_playing","clear_backlog","hidden_gem"],"default":"any"},
-			"tag":{"type":"string","description":"Exact tag, up to 32 characters."},
-			"query":{"type":"string","description":"Title substring, up to 100 characters."},
-			"include_completed":{"type":"boolean","default":false},
-			"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}}}`),
+		Name:        tonightPickTool,
+		Description: pickGameDescription,
+		InputSchema: json.RawMessage(pickGameSchema),
+	},
+	{
+		Name:        pickGameTool,
+		Description: "Alias for steam_tonight_pick. " + pickGameDescription,
+		InputSchema: json.RawMessage(pickGameSchema),
 	},
 }
 
 type backlogGame struct {
 	game
-	Status BacklogStatus `json:"status,omitempty"`
+	Status BacklogStatus
+	Rating int
+}
+
+func annotatedGame(g game, entry BacklogEntry) backlogGame {
+	return backlogGame{game: g, Status: entry.Status, Rating: entry.Rating}
+}
+
+func (g backlogGame) toolItem() toolGame {
+	item := gameForTool(g.game, g.Rating)
+	item.Status = g.Status
+	return item
 }
 
 // Use the dedicated recent list when it covers the whole two-week window.
@@ -96,7 +118,7 @@ func backlogGames(owned *gameList, recent reading[gameList], entries map[uint32]
 		if played, ok := minutes[g.AppID]; ok || complete {
 			g.Playtime2Weeks = played
 		}
-		games = append(games, backlogGame{game: g, Status: entries[g.AppID].Status})
+		games = append(games, annotatedGame(g, entries[g.AppID]))
 	}
 	return games
 }
@@ -148,15 +170,22 @@ func (args backlogSummaryArgs) matches(games []backlogGame) []backlogGame {
 }
 
 type backlogMarkArgs struct {
-	AppID  uint32         `json:"appid"`
-	Status *BacklogStatus `json:"status"`
-	Note   *string        `json:"note"`
-	Tags   *[]string      `json:"tags"`
-	Clear  bool           `json:"clear"`
+	AppID            uint32         `json:"appid"`
+	Status           *BacklogStatus `json:"status"`
+	Rating           *int           `json:"rating"`
+	Note             *string        `json:"note"`
+	Tags             *[]string      `json:"tags"`
+	Clear            bool           `json:"clear"`
+	allowEmptyStatus bool
 }
 
 func (args backlogMarkArgs) apply(entry BacklogEntry) BacklogEntry {
-	entry.Status = *args.Status
+	if args.Status != nil {
+		entry.Status = *args.Status
+	}
+	if args.Rating != nil {
+		entry.Rating = *args.Rating
+	}
 	if args.Note != nil {
 		entry.Note = *args.Note
 	}
@@ -170,14 +199,18 @@ func (args backlogMarkArgs) validate() error {
 	if args.AppID == 0 {
 		return invalid("Provide a positive integer Steam AppID.")
 	}
+	hasFields := args.Status != nil || args.Rating != nil || args.Note != nil || args.Tags != nil
 	if args.Clear {
-		if args.Status != nil || args.Note != nil || args.Tags != nil {
+		if hasFields {
 			return invalid("Use clear:true with only the AppID.")
 		}
 		return nil
 	}
-	if args.Status == nil {
-		return invalid("Provide a backlog status or clear:true.")
+	if !hasFields {
+		return invalid("Provide a status, rating, note, tags, or clear:true.")
+	}
+	if args.Status != nil && *args.Status == "" && !args.allowEmptyStatus {
+		return invalid("Provide a valid Steam backlog status.")
 	}
 	if err := validateBacklogEntry(args.apply(BacklogEntry{})); err != nil {
 		return invalid(err.Error())
@@ -185,36 +218,93 @@ func (args backlogMarkArgs) validate() error {
 	return nil
 }
 
-func (d *steamData) backlogMarkID(ctx context.Context) (string, problem) {
-	if d.setup != "" {
-		return "", d.setup
+func parseBacklogRatingInput(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0" {
+		return 0, nil
 	}
-	if id := d.config.SteamID; validSteamID(id) {
-		return id, ""
+	rating, err := strconv.Atoi(raw)
+	if err != nil || rating < 1 || rating > maxBacklogRating {
+		return 0, errors.New("invalid Steam backlog rating")
 	}
-	// A vanity name can change owners. Resolve it when writing to a SteamID.
-	r := d.resolveVanity(ctx, true)
-	if r.Issue != "" {
-		return "", r.Issue
-	}
-	return *r.Data, ""
+	return rating, nil
 }
 
-func (a *app) markBacklog(ctx context.Context, d *steamData, id string, args backlogMarkArgs) (*BacklogEntry, problem) {
+func cleanBacklogNoteInput(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", errors.New("invalid UTF-8 in backlog note")
+	}
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return ' '
+		}
+		return r
+	}, normalized)
+	cleaned = strings.TrimSpace(cleaned)
+	if utf8.RuneCountInString(cleaned) > maxBacklogNoteRunes {
+		return "", errors.New("backlog note exceeds length limit")
+	}
+	return cleaned, nil
+}
+
+func parseBacklogTagsInput(raw string) ([]string, error) {
+	if !utf8.ValidString(raw) {
+		return nil, errors.New("invalid UTF-8 in backlog tags")
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == '，' || r == '、' || r == ';' || r == '；'
+	})
+	tags := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		tag := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, strings.TrimSpace(part))
+		if tag == "" {
+			continue
+		}
+		if utf8.RuneCountInString(tag) > maxBacklogTagRunes {
+			return nil, errors.New("backlog tag exceeds length limit")
+		}
+		key := strings.ToLower(tag)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		tags = append(tags, tag)
+		if len(tags) > maxBacklogTags {
+			return nil, errors.New("backlog tag count exceeds limit")
+		}
+	}
+	return tags, nil
+}
+
+func (d *steamData) backlogMarkID(ctx context.Context) (string, problem) {
+	if issue := d.keyReadIssue(); issue != "" {
+		return "", issue
+	}
+	return d.confirmedAccountID(ctx, true)
+}
+
+func (a *app) markBacklog(ctx context.Context, id string, args backlogMarkArgs) (*BacklogEntry, problem) {
 	var result *BacklogEntry
 	var issue problem
 	err := a.backlog.edit(id, args.AppID, func(entry BacklogEntry) (*BacklogEntry, error) {
-		// Check after acquiring the writer lock to reject edits delayed past QR sign-out.
-		if issue = d.sessionIssue(); issue != "" {
-			return nil, context.Canceled
-		}
 		if err := ctx.Err(); err != nil {
 			issue = sanitizeError(err)
 			return nil, err
 		}
 		if !args.Clear {
 			next := args.apply(entry)
-			result = &next
+			if !next.empty() {
+				next.UpdatedAt = a.clock().UTC()
+				result = &next
+			}
 		}
 		return result, nil
 	})
@@ -281,7 +371,12 @@ func (a *app) callBacklogTool(ctx context.Context, d *steamData, t *text, name s
 		if ok {
 			out["counts"], out["analyzed_game_count"] = backlogCounts(games), len(games)
 			if args.Bucket != "" || args.Status != "" || args.Offset != nil || args.Limit != nil {
-				setPage(out, "games", args.matches(games), page)
+				matches := listPage(out, args.matches(games), page)
+				items := make([]toolGame, 0, len(matches))
+				for _, g := range matches {
+					items = append(items, g.toolItem())
+				}
+				out["games"] = items
 			}
 		}
 	case backlogMarkTool:
@@ -295,14 +390,14 @@ func (a *app) callBacklogTool(ctx context.Context, d *steamData, t *text, name s
 		id, issue := d.backlogMarkID(ctx)
 		var entry *BacklogEntry
 		if issue == "" {
-			entry, issue = a.markBacklog(ctx, d, id, args)
+			entry, issue = a.markBacklog(ctx, id, args)
 		}
 		if issue != "" {
 			describeReading(out, "backlog", reading[BacklogEntry]{Issue: issue}, t)
 			return nil
 		}
 		out["available"], out["appid"], out["annotation"] = true, args.AppID, entry
-	case tonightPickTool:
+	case tonightPickTool, pickGameTool:
 		args := tonightArgs{AvailableMinutes: defaultTonightMinutes, Mood: moodAny, Limit: defaultTonightLimit}
 		if !decodeArgs(raw, &args) || !args.valid() {
 			return invalid("Use a supported mood, 1–1440 available minutes, at most 32 characters for tag and 100 for query, and a limit of 1–20.")
@@ -338,15 +433,19 @@ func (args tonightArgs) valid() bool {
 }
 
 type tonightPick struct {
-	backlogGame
+	toolGame
 	Reason string `json:"reason"`
-	score  int
 }
 
 func tonightPicks(games []backlogGame, entries map[uint32]BacklogEntry, args tonightArgs, t *backlogText) []tonightPick {
 	tag := strings.TrimSpace(args.Tag)
 	query := strings.ToLower(strings.TrimSpace(args.Query))
-	picks := make([]tonightPick, 0, min(len(games), args.Limit))
+	type candidate struct {
+		backlogGame
+		reason string
+		score  int
+	}
+	candidates := make([]candidate, 0, min(len(games), args.Limit))
 	for _, g := range games {
 		if g.Status == BacklogDropped || (g.Status == BacklogCompleted && !args.IncludeCompleted) ||
 			!strings.Contains(strings.ToLower(g.Name), query) {
@@ -358,15 +457,20 @@ func tonightPicks(games []backlogGame, entries map[uint32]BacklogEntry, args ton
 			continue
 		}
 		score, reason := scoreTonight(g, args, t)
-		picks = append(picks, tonightPick{backlogGame: g, Reason: reason, score: score})
+		candidates = append(candidates, candidate{backlogGame: g, reason: reason, score: score})
 	}
-	slices.SortFunc(picks, func(a, b tonightPick) int {
+	slices.SortFunc(candidates, func(a, b candidate) int {
 		if byScore := cmp.Compare(b.score, a.score); byScore != 0 {
 			return byScore
 		}
 		return compareName(a.game, b.game)
 	})
-	return picks[:min(len(picks), args.Limit)]
+	top := candidates[:min(len(candidates), args.Limit)]
+	picks := make([]tonightPick, 0, len(top))
+	for _, g := range top {
+		picks = append(picks, tonightPick{toolGame: g.toolItem(), Reason: g.reason})
+	}
+	return picks
 }
 
 func scoreTonight(g backlogGame, args tonightArgs, t *backlogText) (int, string) {

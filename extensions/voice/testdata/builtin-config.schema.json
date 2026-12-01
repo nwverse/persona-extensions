@@ -1,0 +1,106 @@
+{
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "title": "服务地址",
+      "description": "GPT-Live 兼容的会话地址，wss://<主机>/v1/live；ws:// 只用于内网，Key 会明文传输。换了主机，设置的 Key 会被清掉",
+      "pattern": "^wss?://[^/?#\\s]+"
+    },
+    "name": {
+      "type": "string",
+      "title": "名字",
+      "description": "有几个服务时显示在模型名后面",
+      "default": "GPT-Live"
+    },
+    "dialect": {
+      "type": "string",
+      "title": "协议",
+      "oneOf": [
+        {
+          "const": "live",
+          "title": "GPT-Live"
+        },
+        {
+          "const": "codex",
+          "title": "Codex（gpt-live-1-codex）"
+        },
+        {
+          "const": "realtime",
+          "title": "OpenAI Realtime（gpt-realtime）"
+        }
+      ],
+      "default": "live"
+    },
+    "models": {
+      "type": "array",
+      "title": "模型",
+      "description": "不填时读服务自己的模型列表",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      },
+      "uniqueItems": true
+    },
+    "default_model": {
+      "type": "string",
+      "title": "默认模型",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "input_rate": {
+      "type": "integer",
+      "title": "麦克风采样率",
+      "description": "不填时 GPT-Live 用 16000，Codex 用 24000",
+      "enum": [
+        16000,
+        24000
+      ]
+    },
+    "owner": {
+      "type": "string",
+      "title": "语音里怎么称呼你"
+    },
+    "notes": {
+      "type": "string",
+      "title": "给语音助手的补充说明"
+    },
+    "archive_machine": {
+      "type": "string",
+      "format": "machine",
+      "title": "通话存档到哪台电脑",
+      "description": "选一台电脑：每通电话挂断后，两边说的话按先后、带时间写成一份 Markdown 存到那台电脑上；hub 不落盘。不选不存"
+    },
+    "archive_dir": {
+      "type": "string",
+      "title": "存档目录",
+      "description": "那台电脑上的目录，~/ 开头或绝对路径；空着是 ~/PersonaCalls",
+      "pattern": "^(~/|/)"
+    },
+    "tts_url": {
+      "type": "string",
+      "title": "TTS Endpoint",
+      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice; changing the host clears the TTS key",
+      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
+    },
+    "tts_model": {
+      "type": "string",
+      "title": "TTS Model",
+      "description": "Model name sent to the TTS endpoint; leave empty to send \"default\"",
+      "maxLength": 128,
+      "pattern": "^\\S+$"
+    },
+    "tts_default_voice": {
+      "type": "string",
+      "title": "TTS Default Voice",
+      "description": "Fallback voice ID used when the app picks none or picks one the TTS endpoint does not list",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "tts_sample_rate": {
+      "type": "integer",
+      "title": "TTS Sample Rate",
+      "description": "Optional fallback PCM sample rate in Hz (8000–48000) when the TTS endpoint sends no rate header",
+      "minimum": 8000,
+      "maximum": 48000
+    }
+  }
+}

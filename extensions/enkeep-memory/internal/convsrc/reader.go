@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -18,6 +19,8 @@ type Conversation struct {
 	ID      string // the reader's own id; the chat is Prefix + ID
 	Title   string
 	Updated time.Time // its last activity
+	Origin  string    // hub conversation origin: user, channel, extension, spawned, task…
+	Space   string    // assistant space slug ("": main space, "health", "finance"…)
 }
 
 // Reader is where the conversations come from: the hub (assistant.read, nwverse/persona#1292) or, offline, a copy of
@@ -36,15 +39,96 @@ var ErrNoAccess = errors.New("no access to the assistant's conversations")
 // ErrAway: the assistant (its manager or its computer) is not connected now; try again on the next run.
 var ErrAway = errors.New("the assistant is away")
 
-// Origins of a conversation the user opened: in the app, or with a channel's /new. Conversations the hub opened by
-// itself (a task, a spawned relay, the inbox's AI twin, an extension, a plugin's /agent) hold what Persona typed in
-// for the model as role=user: they are never read. Agents' own sessions are not read at all: what Persona sends them
-// (task_plan, agent_start, agent_send, supervision, interaction_answer) is role=user in their transcripts with no
-// mark, so nothing in them can be confirmed as the user's.
-var userOrigins = []string{"user", "channel"}
+// Origins of a conversation opened directly by the user: in the app, with a channel's /new, or from a space
+// extension (space-conversations). Spawned supervisor conversations and space-tagged interactive task conversations
+// (such as health workout debriefs) are additionally admitted when they contain genuine human RoleUser turns,
+// filtering out pure automated relays and task templates (v0.5 P0-3).
+var userOrigins = []string{"user", "channel", "extension"}
 
-// UserOrigin says whether a conversation of this origin was opened by the user.
+// UserOrigin says whether a conversation of this origin was opened directly by the user.
 func UserOrigin(origin string) bool { return slices.Contains(userOrigins, origin) }
+
+var (
+	spaceTagRe      = regexp.MustCompile(`(?i)(?:^|[\s\[\(（【/])space\s*[:：/]\s*([a-z0-9][a-z0-9_-]{0,31})`)
+	automatedTurnRe = regexp.MustCompile(`(?i)\bconversation_send\b|\[(?:scheduled|cron|heartbeat)\]|` +
+		`\b(?:scheduled\s+(?:patrol|check|run|task|export)|automated\s+relay|system\s+heartbeat)\b|` +
+		`定时(?:巡检|任务触发|汇总任务|导出任务)|自动(?:化中继|巡检开始|触发任务)|` +
+		`开始本次训练复盘任务|请按模板(?:询问|记录|输出|生成)`)
+)
+
+// InferSpace extracts a normalized space slug from a conversation's id or title (e.g. "SPACE:health",
+// "[space:finance]", or "workout-*" health debrief tasks). Returns "" for the main space.
+func InferSpace(id, title string) string {
+	for _, s := range []string{title, id} {
+		if m := spaceTagRe.FindStringSubmatch(s); m != nil {
+			return strings.ToLower(strings.TrimSpace(m[1]))
+		}
+	}
+	lowID := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(id, Prefix)))
+	if strings.HasPrefix(lowID, "workout-") {
+		return "health"
+	}
+	return ""
+}
+
+func firstSpace(candidates ...string) string {
+	for _, s := range candidates {
+		if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func isAutomatedTurn(text string) bool {
+	return automatedTurnRe.MatchString(strings.TrimSpace(text))
+}
+
+func hasRealUserTurn(turns []Turn) bool {
+	for _, tu := range turns {
+		if tu.User && strings.TrimSpace(tu.Text) != "" && !isAutomatedTurn(tu.Text) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConversationMeta returns the cached Conversation metadata (Origin, Space, Title, Updated) for chatID (with or
+// without Prefix) from the last Recent call.
+func (s *Source) ConversationMeta(chatID string) (Conversation, bool) {
+	if s == nil {
+		return Conversation{}, false
+	}
+	key := chatID
+	if !strings.HasPrefix(key, Prefix) {
+		key = Prefix + key
+	}
+	s.mu.Lock()
+	c, ok := s.known[key]
+	s.mu.Unlock()
+	return c, ok
+}
+
+// SpaceOf returns the normalized space slug for a persona conversation chatID ("": main space).
+func (s *Source) SpaceOf(chatID string) string {
+	if c, ok := s.ConversationMeta(chatID); ok {
+		return c.Space
+	}
+	return ""
+}
+
+// hubConversation mirrors wire.AssistantConversation while capturing optional space metadata that newer hubs emit.
+type hubConversation struct {
+	wire.AssistantConversation
+	Space       string `json:"space,omitempty"`
+	OriginSpace string `json:"origin_space,omitempty"`
+}
+
+type hubConversationsResult struct {
+	Items      []hubConversation `json:"items"`
+	Total      int               `json:"total"`
+	NextOffset *int              `json:"next_offset,omitempty"`
+}
 
 // Hub reads the conversations with assistant.conversations and assistant.messages (scope assistant.read).
 type Hub struct{ H *ext.Hub }
@@ -56,14 +140,44 @@ func (h Hub) Conversations(ctx context.Context, since, until time.Time) ([]Conve
 	}
 	var out []Conversation
 	for {
-		r, err := h.H.AssistantConversations(ctx, p)
-		if err != nil {
+		var r hubConversationsResult
+		if err := h.H.Call(ctx, "assistant.conversations", p, &r); err != nil {
 			return out, mapErr(err)
 		}
 		for _, c := range r.Items {
-			if slices.Contains(userOrigins, c.Origin) && !c.Updated.Before(since) {
-				out = append(out, Conversation{ID: c.ID, Title: c.Title, Updated: c.Updated})
+			if c.Updated.Before(since) {
+				continue
 			}
+			space := firstSpace(c.Space, c.OriginSpace, InferSpace(c.ID, c.Title))
+			switch {
+			case UserOrigin(c.Origin):
+				// User-opened main, channel, or space-extension conversation.
+			case c.Origin == "spawned":
+				// Business supervisor conversation: admit only when genuine human RoleUser input exists.
+				turns, err := h.Messages(ctx, c.ID, since, until)
+				if errors.Is(err, ErrAway) {
+					return out, err
+				}
+				if err != nil || !hasRealUserTurn(turns) {
+					continue
+				}
+			case c.Origin == "task":
+				// Space-scoped interactive task conversation (e.g. SPACE:health workout debriefs): require both
+				// an explicit space marker and genuine human interactive turns.
+				if space == "" {
+					continue
+				}
+				turns, err := h.Messages(ctx, c.ID, since, until)
+				if errors.Is(err, ErrAway) {
+					return out, err
+				}
+				if err != nil || !hasRealUserTurn(turns) {
+					continue
+				}
+			default:
+				continue
+			}
+			out = append(out, Conversation{ID: c.ID, Title: c.Title, Updated: c.Updated, Origin: c.Origin, Space: space})
 		}
 		if r.NextOffset == nil || *r.NextOffset <= p.Offset {
 			return out, nil
@@ -128,7 +242,7 @@ func fromMessages(msgs []wire.AssistantMessage) []Turn {
 		switch m.Role {
 		case wire.AssistantRoleUser:
 			flush()
-			if text, ok := cleanUser(m.Text); ok {
+			if text, ok := cleanUser(m.Text); ok && !isAutomatedTurn(text) {
 				out = append(out, Turn{At: m.At, User: true, Text: text})
 			}
 		case wire.AssistantRoleAssistant:
@@ -146,14 +260,18 @@ func fromMessages(msgs []wire.AssistantMessage) []Turn {
 
 // Transcripts reads a copy of the assistant's transcripts (Claude Code JSONL files) in a directory, for offline
 // reruns: the same words as assistant.messages gives, cleaned the same way. The directory is only ever read. A
-// transcript does not say who opened its conversation, so only the sessions Origins names with an origin the user
-// opens (UserOrigin) are read; with no Origins, none is: what cannot be confirmed as the user's is not taken.
+// transcript does not say who opened its conversation, so only sessions Origins names with an admissible origin
+// (user/channel/extension, spawned with genuine user turns, or space-tagged task with genuine user turns) are read;
+// with no Origins, none is: what cannot be confirmed as the user's is not taken.
 type Transcripts struct {
 	Dir string
 	// Origins: session id (the file's name, or its first characters as in the chat id) → origin, as the hub lists
 	// them (assistant.conversations' origin).
-	Origins  map[string]string
+	Origins map[string]string
+	// Spaces: optional session id (full or short prefix) → space slug ("health", "finance"…).
+	Spaces   map[string]string
 	sessions map[string]*Session
+	meta     map[string]struct{ origin, space string }
 	err      error
 	loaded   bool
 }
@@ -161,11 +279,37 @@ type Transcripts struct {
 func (t *Transcripts) load() (map[string]*Session, error) {
 	if !t.loaded {
 		t.sessions, t.err = Load(t.Dir)
+		t.meta = map[string]struct{ origin, space string }{}
 		t.loaded = true
-		for id := range t.sessions {
-			if !UserOrigin(t.origin(strings.TrimPrefix(id, Prefix))) {
-				delete(t.sessions, id)
+		for id, se := range t.sessions {
+			short := strings.TrimPrefix(id, Prefix)
+			origin := t.origin(short)
+			space := firstSpace(t.space(short), InferSpace(short, se.Name))
+			admit := false
+			switch {
+			case UserOrigin(origin):
+				admit = true
+			case origin == "spawned":
+				admit = hasRealUserTurn(se.Turns)
+			case origin == "task":
+				admit = space != "" && hasRealUserTurn(se.Turns)
 			}
+			if !admit {
+				delete(t.sessions, id)
+				continue
+			}
+			// Filter automated relay/task-template turns from spawned/task transcripts.
+			if origin == "spawned" || origin == "task" {
+				filtered := se.Turns[:0:0]
+				for _, tu := range se.Turns {
+					if tu.User && isAutomatedTurn(tu.Text) {
+						continue
+					}
+					filtered = append(filtered, tu)
+				}
+				se.Turns = filtered
+			}
+			t.meta[id] = struct{ origin, space string }{origin: origin, space: space}
 		}
 	}
 	return t.sessions, t.err
@@ -176,6 +320,16 @@ func (t *Transcripts) origin(short string) string {
 	for id, o := range t.Origins {
 		if id == short || strings.HasPrefix(id, short) {
 			return o
+		}
+	}
+	return ""
+}
+
+// space is a session's space slug from Spaces, by its full id or the short one ("" when not listed).
+func (t *Transcripts) space(short string) string {
+	for id, sp := range t.Spaces {
+		if id == short || strings.HasPrefix(id, short) {
+			return sp
 		}
 	}
 	return ""
@@ -196,7 +350,14 @@ func (t *Transcripts) Conversations(_ context.Context, since, until time.Time) (
 			}
 		}
 		if !last.IsZero() {
-			out = append(out, Conversation{ID: strings.TrimPrefix(id, Prefix), Title: se.Name, Updated: last})
+			m := t.meta[id]
+			out = append(out, Conversation{
+				ID:      strings.TrimPrefix(id, Prefix),
+				Title:   se.Name,
+				Updated: last,
+				Origin:  m.origin,
+				Space:   m.space,
+			})
 		}
 	}
 	return out, nil

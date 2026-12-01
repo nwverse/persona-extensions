@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -503,8 +504,9 @@ func (a *app) startPage(ctx context.Context, t tr, st *store.State) []wire.Secti
 				ext.Open("open:onboarding", "", page{Tab: tabStart, Open: "onboarding"}, t.s("三个问题", "Three questions")))}})
 		}
 	}
-	// The profile summary card: one-tap entry to the "who I am" overview.
-	out = append(out, a.profileCard(t, st))
+	// v0.5 Hero Section 1 (My Portrait) & Hero Section 2 (Collaboration rules, overview & six-facet preferences).
+	out = append(out, a.portraitHeroSection(t, st))
+	out = append(out, a.collabHeroSection(t, st))
 	// The start card: each facet in one row.
 	counts := facetCounts(st)
 	var rows []wire.Component
@@ -547,11 +549,113 @@ func (a *app) startPage(ctx context.Context, t tr, st *store.State) []wire.Secti
 	out = append(out, wire.Section{Title: t.s("各方面进度", "Facets at a glance"),
 		Footer: t.s("助手只用「已定」的条目（敏感类除外）。「观察中」的是只看到过一两次的做法、判断和事实，大多只见过一次：在别的日子再看到、又没有反例，就会自己定下来，你不用做什么；一直停在观察中也正常。哪一面还没定下什么，这一面在助手那里就空着，不用泛泛的默认画像去填。",
 			"The assistant only uses settled entries (sensitive ones aside). Entries being watched were seen once or twice, most of them once: seen again on another day with nothing against them, they settle by themselves; there is nothing for you to do, and many stay watched. A facet with nothing settled stays empty for the assistant; it is never filled with generic defaults."), Items: rows})
-	out = append(out, a.overviewCard(t)) // the periodic overview (page_overview.go): patterns and the full reports
 	out = append(out, a.sourcesSection(ctx, t, st)...)
 	out = append(out, a.exitsSection(ctx, t, st))
 	out = append(out, moreSection(t))
 	return out
+}
+
+// portraitHeroSection is Hero Section 1 on the Start tab (v0.5 §4.4): "My Portrait (Who I am & guardrails)".
+func (a *app) portraitHeroSection(t tr, st *store.State) wire.Section {
+	pt := a.portraitSnapshot(st)
+	sub := t.s("还没有生成「我是谁」综述：随着日常对话里的自述或确认画像线索，这里会自动长出来。",
+		"No \"Who I am\" overview yet: grows from your direct self-statements and confirmed portrait clues.")
+	if pt != nil && strings.TrimSpace(pt.BioOverview) != "" {
+		sub = short(pt.BioOverview, 60)
+	}
+	guardrails, portraitClaims, pending := 0, 0, 0
+	if pt != nil {
+		guardrails = pt.GuardrailCount
+		portraitClaims = max(0, pt.ConfirmedCount-pt.GuardrailCount)
+		pending = pt.ProposedCount
+	}
+	badgeText := t.f("边界 %d 条 · 画像 %d 条", "%d guardrails · %d portrait", guardrails, portraitClaims)
+	if pending > 0 {
+		badgeText += t.f(" · 待确认 %d", " · %d pending", pending)
+	}
+	tone := wire.ToneNeutral
+	if pending > 0 {
+		tone = wire.ToneCaution
+	} else if guardrails+portraitClaims > 0 {
+		tone = wire.TonePositive
+	}
+	return wire.Section{
+		Title: t.s("我的画像", "My portrait"),
+		Footer: t.s("集中呈现「我是谁」人像综述、置顶防误读边界、待确认自述线索，以及严格按场景隔离的私人维度。",
+			"Brings together your personal overview, pinned anti-misread guardrails, clues to confirm, and strictly scene-gated private dimensions."),
+		Items: []wire.Component{
+			row(
+				t.s("我的画像（我是谁与防误读边界）", "My portrait (who I am & guardrails)"),
+				sub,
+				&wire.Badge{Text: badgeText, Tone: tone},
+				ext.Open("open:portrait", "", page{Tab: tabStart, Open: "portrait"}, t.s("我的画像", "My portrait")),
+			),
+		},
+	}
+}
+
+// collabHeroSection is Hero Section 2 on the Start tab (v0.5 §4.4): Ledger, Periodic Overview, and Collaboration/Six-facet overview.
+func (a *app) collabHeroSection(t tr, st *store.State) wire.Section {
+	hard, active, _, _, promoteDue := ledgerCounts(a.ledgerSnapshot())
+	ledgerSub := t.f("硬规则 %d · 生效 %d · 违规待转硬 %d", "Hard %d · Active %d · Promote-hard due %d", hard, active, promoteDue)
+	ledgerBadge := &wire.Badge{Text: t.f("%d 条生效", "%d active", hard+active), Tone: wire.ToneNeutral}
+	if promoteDue > 0 {
+		ledgerBadge = &wire.Badge{Text: t.f("待转硬 %d", "%d due", promoteDue), Tone: wire.ToneDanger}
+	} else if hard+active > 0 {
+		ledgerBadge.Tone = wire.TonePositive
+	}
+
+	ovSub := t.s("定期总览：每周归纳跨项目与跨来源的反复取舍模式，周报与月报全文也在这里。",
+		"Periodic overview: weekly cross-project patterns and full weekly/monthly reports.")
+	var ovBadge *wire.Badge
+	if a.ov != nil {
+		covered, _ := overview.Coverage(a.ov.Snapshot())
+		ovBadge = &wire.Badge{Text: t.f("%d/6 面", "%d/6 facets", covered), Tone: wire.ToneNeutral}
+		if covered > 0 {
+			ovBadge.Tone = wire.TonePositive
+		}
+	}
+
+	sum := a.profileSnapshot(st)
+	profSub := t.s("还没有攒够稳定条目：日常对话或答完「三个问题」后会自动汇总六面协作偏好。",
+		"Not enough settled entries yet: builds from your chats or first-run answers.")
+	profBadge := &wire.Badge{Text: t.f("已覆盖 %d/6 面", "%d/6 facets", sum.CoveredCount), Tone: wire.ToneNeutral}
+	if sum.CoveredCount > 0 {
+		profBadge.Tone = wire.TonePositive
+		prefix := ""
+		if sum.Day != "" {
+			prefix = sum.Day + " · "
+		}
+		if sum.Overview != "" {
+			profSub = prefix + short(sum.Overview, 54)
+		} else {
+			profSub = prefix + t.f("基于 %d 条稳定条目汇总六面协作偏好", "Summarized from %d settled entries", sum.SourceCount)
+		}
+	}
+
+	return wire.Section{
+		Title: t.s("协作规矩与定期总览", "Collaboration rules & periodic overview"),
+		Items: []wire.Component{
+			row(
+				t.s("规则与边界账本", "Rule & guardrail ledger"),
+				ledgerSub,
+				ledgerBadge,
+				ext.Open("open:ledger", "", page{Tab: tabStart, Open: "ledger"}, t.s("规则与边界账本", "Rule & guardrail ledger")),
+			),
+			row(
+				t.s("定期跨事总览（Overview）", "Periodic cross-event overview"),
+				ovSub,
+				ovBadge,
+				ext.Open("open:overview", "", page{Tab: tabStart, Open: "overview"}, t.s("定期总览", "Periodic overview")),
+			),
+			row(
+				t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"),
+				profSub,
+				profBadge,
+				ext.Open("open:profile", "", page{Tab: tabStart, Open: "profile"}, t.s("协作偏好与六面概览", "Collaboration & six-facet overview")),
+			),
+		},
+	}
 }
 
 func daysBetween(from, to string) int {

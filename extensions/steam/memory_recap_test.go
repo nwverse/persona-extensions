@@ -4,13 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,68 +144,6 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	}
 }
 
-func TestPlaytimeRecapQRHistoryIsSessionOnly(t *testing.T) {
-	dir := t.TempDir()
-	var clock atomic.Int64
-	start := time.Date(2026, time.November, 27, 23, 58, 0, 0, time.UTC)
-	clock.Store(start.Unix())
-	now := func() time.Time { return time.Unix(clock.Load(), 0).UTC() }
-	a := &app{}
-	f, h := startRecapQRHost(t, a, dir, now, `{"auth_mode":"qr","discovery_tools_enabled":false}`)
-	signIn := func() {
-		authStep(t, h, "")
-		await(t, 5*time.Second, func() bool { return authStep(t, h, qrStep).Done })
-	}
-	signIn()
-	answer := toolAnswer(t, h, playtimeRecapName, `{}`)
-	contains(t, answer, `"available":true`, `"hint":`)
-	clock.Add(3 * 60)
-	f.reply(ownedPath, http.StatusOK, fmt.Sprintf(`{"response":{"game_count":1,"games":[{"appid":%d,"name":"Fixture Quest","playtime_forever":240}]}}`, firstApp))
-	answer = toolAnswer(t, h, playtimeRecapName, `{}`)
-	contains(t, answer, `"playtime_minutes":40`, `"new_games":0`)
-	if f.hit(ownedPath) != 2 {
-		t.Fatal("recap should refresh an overnight library cache on demand")
-	}
-	for _, name := range []string{storeDirectory, "steam-cache-v1"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			t.Fatalf("QR recap wrote remote account data under %s: %v", name, err)
-		}
-	}
-	a.qr.mu.Lock()
-	previous := a.qr.session.reads
-	a.qr.mu.Unlock()
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", ext.Empty{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %s, %v", status.State, err)
-	}
-	requireStoreOK(t, previous.stores.playtime.recaps.view(func(entries map[string][]recapSnapshot) {
-		if len(entries) != 0 {
-			t.Error("the signed-out session retained recap history")
-		}
-	}))
-	answer = toolAnswer(t, h, playtimeRecapName, `{}`)
-	contains(t, answer, `"available":false`, string(problemAuthRequired))
-	assertHidden(t, answer, `"library":`, `"delta":`)
-}
-
-func startRecapQRHost(t *testing.T, a *app, dir string, now func() time.Time, cfg string) (*fakeSteam, *exttest.Host) {
-	t.Helper()
-	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	access := fixtureJWT(t, fixtureID, now().Add(time.Hour), "recap-access")
-	refresh := fixtureSecret(t, fixtureID, now()).RefreshToken
-	f := newFakeSteamMode(t, time.Second, access)
-	f.handle(authBasePath+beginQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", beginFixture())
-	})
-	f.handle(authBasePath+pollQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", grantFixture(refresh, access))
-	})
-	h := exttest.StartWith(t, manifest, exttest.Serve(t, a.program(f.http, now)), func(p *wire.InitializeParams) {
-		p.Config, p.Hub.Locale = json.RawMessage(cfg), "en"
-	})
-	return f, h
-}
-
 func TestPlaytimeRecapRejectsInvalidArgsWithoutReading(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	h := startTestHost(t, f, fixtureID, "GB", t.TempDir())
@@ -260,23 +196,19 @@ func steamRequests(f *fakeSteam) int {
 	return total
 }
 
-func TestMemoryEntriesOptOutAndUnconfiguredDoNoWork(t *testing.T) {
+func TestMemoryEntriesOptOutDoesNoWork(t *testing.T) {
 	for _, tc := range []struct{ name, fields string }{
 		{"default off", `"memory_max_items":100`},
 		{"empty dimensions", `"memory_export_enabled":true,"memory_export_dimensions":[]`},
-		{"missing key setup", `"auth_mode":"web_api_key","memory_export_enabled":true`},
-		{"signed out QR", `"auth_mode":"qr","memory_export_enabled":true`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSteam(t, time.Second)
 			dir := t.TempDir()
-			requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying}))
+			requireStoreOK(t, NewBacklogStore(dir).Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Rating: 5}))
 			t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-			h := exttest.StartWith(t, manifest, exttest.Serve(t, program(f.http, time.Now)), func(p *wire.InitializeParams) {
+			h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, time.Now), func(p *wire.InitializeParams) {
 				p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,%s}`, fixtureID, tc.fields))
-				if tc.name == "default off" || tc.name == "empty dimensions" {
-					p.Secrets = map[string]string{keyName: f.key}
-				}
+				p.Secrets = map[string]string{keyName: f.key}
 			})
 			h.Answer("model.complete", func(json.RawMessage) (any, error) {
 				t.Error("an empty memory read called a model")
@@ -323,25 +255,31 @@ func TestMemoryEntriesCachedProfileAndPagination(t *testing.T) {
 	dir := t.TempDir()
 	const note = "Fixture private notes and tags"
 	const email = "steam-player@example.test"
+	now := func() time.Time { return fixtureObservationAt }
+	lastPlayed := now().AddDate(0, 0, -2).Unix()
 	games := []game{
-		{AppID: firstApp, Name: "Fixture Quest", PlaytimeForever: 1500},
+		{AppID: firstApp, Name: "Fixture Quest", PlaytimeForever: 1500, RtimeLastPlayed: lastPlayed},
 		{AppID: secondApp, Name: "Fixture Rally", PlaytimeForever: 800},
 		{AppID: thirdApp, Name: "Fixture Maze"},
 		{AppID: thirdApp + 1, Name: email, PlaytimeForever: 10_000},
 		{AppID: thirdApp + 2, Name: fixtureID2, PlaytimeForever: 10_000},
 		{AppID: thirdApp + 3, Name: f.key, PlaytimeForever: 10_000},
+		{AppID: thirdApp + 4, Name: "Fixture Dropped"},
+		{AppID: thirdApp + 5, Name: "Fixture Recent Timestamp", PlaytimeForever: 1, RtimeLastPlayed: lastPlayed},
+		{AppID: thirdApp + 6, Name: "Fixture Zero Minutes", RtimeLastPlayed: lastPlayed},
 	}
 	raw, _ := json.Marshal(games)
 	f.reply(ownedPath, 200, fmt.Sprintf(`{"response":{"games":%s}}`, raw))
 	f.reply(recentPath, 200, fmt.Sprintf(`{"response":{"games":[{"appid":%d,"name":"Fixture Rally","playtime_2weeks":60}]}}`, secondApp))
 	f.reply(achievementsPath, 200, `{"playerstats":{"success":true,"gameName":"Fixture Quest","achievements":[`+strings.Repeat(`{"achieved":1},`, 9)+`{"achieved":0}]}}`)
-	f.reply(storePricesPath, 200, fmt.Sprintf(`{"%d":{"success":true,"data":{"steam_appid":%d,"name":"Fixture Quest","genres":[{"description":"Adventure"}]}}}`, firstApp, firstApp))
-	f.reply(appReviewsPath+appIDText(firstApp), 200, `{"success":1,"query_summary":{"total_positive":2,"total_negative":0,"total_reviews":2}}`)
-	f.reply(reviewsAPIPath, 200, `{"response":{"total_positive":2,"total_negative":0,"total_reviews":2}}`)
+	f.reply(appDetailsPath, 200, fmt.Sprintf(`{"%d":{"success":true,"data":{"steam_appid":%d,"name":"Fixture Quest","genres":[{"description":"Adventure"}]}}}`, firstApp, firstApp))
+	f.reply(reviewsAPIPath, 200, `{"response":{"total_matching":2,"query_summary":{"total_positive":2,"total_negative":0,"total_reviews":2}}}`)
 	a := &app{}
-	h := startInboxTestHost(t, f, a, time.Now, dir, "en", `"memory_export_enabled":true`)
-	requireStoreOK(t, a.backlog.Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Note: note, Tags: []string{email}}))
-	requireStoreOK(t, a.backlog.Set(fixtureID, thirdApp, BacklogEntry{Status: BacklogCompleted}))
+	h := startInboxTestHost(t, f, a, now, dir, "en", `"memory_export_enabled":true`)
+	requireStoreOK(t, a.backlog.Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Rating: 5, Note: note, Tags: []string{email}}))
+	requireStoreOK(t, a.backlog.Set(fixtureID, thirdApp, BacklogEntry{Status: BacklogCompleted, Rating: 2}))
+	requireStoreOK(t, a.backlog.Set(fixtureID, thirdApp+1, BacklogEntry{Rating: 5}))
+	requireStoreOK(t, a.backlog.Set(fixtureID, thirdApp+4, BacklogEntry{Status: BacklogDropped}))
 	for _, name := range []string{"steam_library", "steam_recent_games", "steam_achievements", gameDetailsTool} {
 		args := `{}`
 		if name == "steam_achievements" || name == gameDetailsTool {
@@ -355,8 +293,9 @@ func TestMemoryEntriesCachedProfileAndPagination(t *testing.T) {
 		t.Fatalf("invalid gaming profile: %+v", full)
 	}
 	profile, _ := json.Marshal(full)
-	contains(t, string(profile), "Fixture Quest", "Fixture Rally", "Fixture Maze", "Adventure", "9/10", "25 h")
-	assertHidden(t, string(profile), fixtureID, fixtureID2, "Fixture Pilot", email, note, f.key)
+	contains(t, string(profile), "Fixture Quest (5/5)", "Fixture Rally", "Fixture Maze (2/5)", "Fixture Dropped", "Adventure", "9/10", "25 h",
+		"Recently played Fixture Recent Timestamp on Steam. Last played on 2026-01-13 (UTC).")
+	assertHidden(t, string(profile), fixtureID, fixtureID2, "Fixture Pilot", "Fixture Zero Minutes", email, note, f.key)
 	var paged []wire.MemoryEntry
 	after := ""
 	for range len(full.Entries) {
@@ -378,12 +317,22 @@ func TestMemoryEntriesCachedProfileAndPagination(t *testing.T) {
 	if !errors.As(err, &issue) || issue.Code != "invalid" {
 		t.Fatalf("a cursor for a changed profile should be rejected: %v", err)
 	}
-	requireStoreOK(t, a.backlog.Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying}))
-	byDimension := startInboxTestHost(t, f, &app{}, time.Now, dir, "en", `"memory_export_enabled":true,"memory_max_items":1,"memory_export_dimensions":["active_games"]`)
+	requireStoreOK(t, a.backlog.Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Rating: 5}))
+	byDimension := startInboxTestHost(t, f, &app{}, now, dir, "en", `"memory_export_enabled":true,"memory_max_items":1,"memory_export_dimensions":["active_games"]`)
 	filtered := memoryAnswer(t, byDimension, 500, "")
 	if len(filtered.Entries) != 1 || filtered.HasMore || filtered.Entries[0].Facet != "active_games" || !strings.Contains(filtered.Entries[0].Text, "Fixture Quest") {
 		t.Fatalf("wrong dimension, order, item limit, or persistent cache: %+v", filtered)
 	}
+	assertHidden(t, filtered.Entries[0].Text, "5/5")
+	preferences := startInboxTestHost(t, f, &app{}, now, dir, "en", `"memory_export_enabled":true,"memory_export_dimensions":["playstyle"]`)
+	var ratings []string
+	for _, entry := range memoryAnswer(t, preferences, 500, "").Entries {
+		if entry.Facet != "playstyle" {
+			t.Fatalf("playstyle-only export returned %q", entry.Facet)
+		}
+		ratings = append(ratings, entry.Text)
+	}
+	contains(t, strings.Join(ratings, "\n"), "Fixture Quest (5/5)", "Fixture Maze (2/5)", "Fixture Dropped")
 	if steamRequests(f) != requests {
 		t.Fatal("reading the on-disk game cache contacted Steam")
 	}
@@ -401,7 +350,11 @@ func TestMemoryEntriesTextBudgetBoundsNonASCII(t *testing.T) {
 	}
 	raw, _ := json.Marshal(games)
 	f.reply(ownedPath, 200, fmt.Sprintf(`{"response":{"games":%s}}`, raw))
-	h := startInboxTestHost(t, f, &app{}, time.Now, t.TempDir(), "zh-Hans", `"memory_export_enabled":true,"memory_max_items":100`)
+	a := &app{}
+	h := startInboxTestHost(t, f, a, time.Now, t.TempDir(), "zh-Hans", `"memory_export_enabled":true,"memory_max_items":100`)
+	for i, rating := range []int{5, 4, 5, 2, 1, 2} {
+		requireStoreOK(t, a.backlog.Set(fixtureID, firstApp+uint32(i), BacklogEntry{Rating: rating}))
+	}
 	toolAnswer(t, h, "steam_library", `{}`)
 	got := memoryAnswer(t, h, 500, "")
 	bytes := 0
@@ -416,62 +369,7 @@ func TestMemoryEntriesTextBudgetBoundsNonASCII(t *testing.T) {
 	if bytes == 0 || bytes > got.StandingBytes || got.StandingBytes != 2048 || len(got.Entries) >= 100 || got.HasMore {
 		t.Fatalf("export budget was bypassed or empty: %d bytes in %d entries", bytes, len(got.Entries))
 	}
-}
-
-func TestMemoryEntriesQRSessionDoesNotReadKeyCacheAndClearsOnLogout(t *testing.T) {
-	dir := t.TempDir()
-	keys := newFakeSteam(t, time.Second)
-	keys.reply(ownedPath, 200, fmt.Sprintf(`{"response":{"games":[{"appid":%d,"name":"Old key-mode title","playtime_forever":2888}]}}`, firstApp))
-	keyHost := startInboxTestHost(t, keys, &app{}, time.Now, dir, "en", `"memory_export_enabled":true`)
-	toolAnswer(t, keyHost, "steam_library", `{}`)
-	keyFile := filepath.Join(dir, "steam-cache-v1", "library.json")
-	keyCache, err := os.ReadFile(keyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	local := NewBacklogStore(dir)
-	requireStoreOK(t, local.Set(fixtureID, firstApp, BacklogEntry{Status: BacklogPlaying, Note: "QR test note"}))
-	a := &app{}
-	f, h := startRecapQRHost(t, a, dir, time.Now, `{"auth_mode":"qr","memory_export_enabled":true}`)
-	assertEmptyMemory(t, memoryAnswer(t, h, 500, ""))
-	authStep(t, h, "")
-	await(t, 5*time.Second, func() bool { return authStep(t, h, qrStep).Done })
-	requests := steamRequests(f)
-	got := memoryAnswer(t, h, 500, "")
-	if len(got.Entries) != 1 || got.Entries[0].Facet != string(memoryBacklog) || steamRequests(f) != requests {
-		t.Fatalf("only local annotations should be usable before QR library reads: %+v", got)
-	}
-	f.reply(progressPath, 200, fmt.Sprintf(`{"response":{"achievement_progress":[{"appid":%d,"unlocked":9,"total":10}]}}`, firstApp))
-	toolAnswer(t, h, playtimeRecapName, `{}`)
-	toolAnswer(t, h, "steam_achievements", fmt.Sprintf(`{"appid":%d}`, firstApp))
-	requests = steamRequests(f)
-	got = memoryAnswer(t, h, 500, "")
-	raw, _ := json.Marshal(got)
-	contains(t, string(raw), "Synthetic Adventure", "9/10")
-	assertHidden(t, string(raw), "Old key-mode title", "QR test note", fixtureID)
-	if steamRequests(f) != requests {
-		t.Fatal("QR memory export contacted Steam")
-	}
-	a.qr.mu.Lock()
-	previous := a.qr.session.reads
-	a.qr.mu.Unlock()
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", ext.Empty{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %s, %v", status.State, err)
-	}
-	assertEmptyMemory(t, memoryAnswer(t, h, 500, ""))
-	requireStoreOK(t, previous.memory.achievements.view(func(entries map[string]observedAchievement) {
-		if len(entries) != 0 {
-			t.Error("QR sign-out left personal achievements in memory")
-		}
-	}))
-	if got, ok, err := local.Get(fixtureID, firstApp); err != nil || !ok || got.Status != BacklogPlaying {
-		t.Fatalf("QR sign-out lost the user's local annotation: %v", err)
-	}
-	if data, err := os.ReadFile(keyFile); err != nil || string(data) != string(keyCache) {
-		t.Fatalf("QR changed an existing key-mode cache: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, storeDirectory, "playtime-recap.json")); !os.IsNotExist(err) {
-		t.Fatalf("QR wrote a playtime recap to disk: %v", err)
+	if !ids["playstyle.top_rated"] || !ids["playstyle.low_rated_or_dropped"] {
+		t.Fatal("rating signals are missing from the bounded export")
 	}
 }

@@ -209,7 +209,7 @@ func (p *plugin) checkAlerts(ctx context.Context, fresh time.Duration) {
 			continue
 		}
 		got, err := src.Quotes(ctx, symbols(g), fresh)
-		p.note(err)
+		p.note(src, err)
 		if err != nil {
 			continue // the next round tries again
 		}

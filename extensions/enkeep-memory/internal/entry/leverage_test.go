@@ -135,3 +135,50 @@ func TestFastHotAndColdStart(t *testing.T) {
 		t.Fatalf("cold start rules: hard=%v plain=%v", ColdStartEligible(rHard), ColdStartEligible(rPlain))
 	}
 }
+
+// v0.5 §2.4 & §4.3: Clock B direct user self-declarations must NOT be suppressed by IsUnreliableOneOff,
+// while LOW_CONFIDENCE and unbacked/inferred one-off persona guesses remain blocked.
+func TestIsUnreliableOneOffRespectsClockBDeclarations(t *testing.T) {
+	directSelf := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Inferred: false,
+		Leverage: &Leverage{Reach: ReachOneOff},
+		Evidence: []Evidence{{Source: SrcAgent, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement, Who: WhoSelf, Role: "user", Quote: "我习惯先定方向再细化方案"}},
+	}
+	if IsUnreliableOneOff(directSelf) {
+		t.Error("single high-confidence direct self-statement must NOT be killed by IsUnreliableOneOff")
+	}
+
+	clockB := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Clock:    ClockDeclaration,
+		Leverage: &Leverage{Reach: ReachOneOff},
+	}
+	if IsUnreliableOneOff(clockB) {
+		t.Error("explicit ClockDeclaration entry must NOT be killed by IsUnreliableOneOff")
+	}
+
+	inferredOneOff := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Inferred: true,
+		Leverage: &Leverage{Reach: ReachOneOff},
+		Evidence: []Evidence{{Source: SrcAssistant, Authority: AuthAIInferred, Quote: "ai guess"}},
+	}
+	if !IsUnreliableOneOff(inferredOneOff) {
+		t.Error("single inferred one_off persona guess must remain filtered by IsUnreliableOneOff")
+	}
+
+	lowConfDirect := &Entry{
+		Facet:    Persona,
+		Count:    1,
+		Flags:    []string{FlagLowConfidence},
+		Leverage: &Leverage{Reach: ReachOneOff},
+		Evidence: []Evidence{{Source: SrcAssistant, Authority: AuthDirectSelfStatement, Who: WhoSelf, Role: "user", Quote: "maybe"}},
+	}
+	if !IsUnreliableOneOff(lowConfDirect) {
+		t.Error("LOW_CONFIDENCE entry must still be filtered by IsUnreliableOneOff")
+	}
+}

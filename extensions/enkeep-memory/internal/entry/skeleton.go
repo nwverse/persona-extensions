@@ -98,12 +98,16 @@ var (
 
 // IsEphemeral reports whether e is a short-lived status/progress/schedule/PR/TODO entry (D2 in v0.4.0 §1.3)
 // that must exit active recall after 14 days and transition to dormant after 30 days.
+// ClockGuardrail and GuardrailExempt entries are never flagged ephemeral by content heuristics (v0.5 §2.4).
 func IsEphemeral(e *Entry) bool {
 	if e == nil {
 		return false
 	}
 	if slices.Contains(e.Flags, FlagEphemeral) {
 		return true
+	}
+	if e.Clock == ClockGuardrail || IsGuardrailExempt(e) {
+		return false
 	}
 	if ephemeralTypes[strings.ToLower(strings.TrimSpace(e.Type))] {
 		return true
@@ -224,9 +228,15 @@ func entryLastDay(e *Entry) string {
 	return e.First
 }
 
+// NeverDormant reports whether e is governed by Clock A (ClockGuardrail) and must never auto-transition to
+// Dormant from quiet days alone (v0.5 §2.4).
+func NeverDormant(e *Entry) bool {
+	return ClockOf(e).NeverTimeDormant()
+}
+
 // EphemeralExpiredRecall reports whether e is ephemeral and has exceeded the 14-day active recall window.
 func EphemeralExpiredRecall(e *Entry, today string) bool {
-	if e == nil || e.Pinned || !IsEphemeral(e) {
+	if e == nil || e.Pinned || NeverDormant(e) || !IsEphemeral(e) {
 		return false
 	}
 	age, ok := AgeDays(entryLastDay(e), today)
@@ -235,17 +245,18 @@ func EphemeralExpiredRecall(e *Entry, today string) bool {
 
 // ShouldDormantEphemeral reports whether e is ephemeral and has exceeded the 30-day auto-dormant window.
 func ShouldDormantEphemeral(e *Entry, today string) bool {
-	if e == nil || e.Pinned || !IsEphemeral(e) {
+	if e == nil || e.Pinned || NeverDormant(e) || !IsEphemeral(e) {
 		return false
 	}
 	age, ok := AgeDays(entryLastDay(e), today)
 	return ok && age >= EphemeralDormantDays
 }
 
-// OpsRunbookWeight returns the ranking multiplier for an ops_runbook entry as of today:
-// 1.0 within 45 days (or if pinned / not an ops runbook), 0.5 between 45 and 59 days, and 0.25 at >= 60 days.
-func OpsRunbookWeight(e *Entry, today string) float64 {
-	if e == nil || e.Pinned || !IsOpsRunbookEntry(e) || today == "" {
+// OpsRunbookWeightForKnown returns the ranking multiplier for an entry already known to be an ops_runbook
+// as of today (1.0 within 45 days or if pinned, 0.5 between 45 and 59 days, 0.25 at >= 60 days),
+// avoiding a redundant IsOpsRunbookEntry check on hot paths.
+func OpsRunbookWeightForKnown(e *Entry, today string) float64 {
+	if e == nil || e.Pinned || today == "" {
 		return 1.0
 	}
 	age, ok := AgeDays(entryLastDay(e), today)
@@ -260,6 +271,15 @@ func OpsRunbookWeight(e *Entry, today string) float64 {
 	default:
 		return 1.0
 	}
+}
+
+// OpsRunbookWeight returns the ranking multiplier for an ops_runbook entry as of today:
+// 1.0 within 45 days (or if pinned / not an ops runbook), 0.5 between 45 and 59 days, and 0.25 at >= 60 days.
+func OpsRunbookWeight(e *Entry, today string) float64 {
+	if e == nil || e.Pinned || !IsOpsRunbookEntry(e) || today == "" {
+		return 1.0
+	}
+	return OpsRunbookWeightForKnown(e, today)
 }
 
 // ShouldDormantOpsRunbook reports whether an ops_runbook entry has had no new evidence for >= 60 days.

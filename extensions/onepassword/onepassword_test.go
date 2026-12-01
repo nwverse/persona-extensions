@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -165,8 +166,9 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("manifest: %+v", m)
 	}
 	c := m.Contributes.Connectors[0]
-	if len(c.AgentTools) != 0 {
-		t.Fatal("the tools are the assistant's only: no agent_tools")
+	wantAgentTools := []string{"onepassword_vaults", "onepassword_search", "onepassword_item"}
+	if !slices.Equal(c.AgentTools, wantAgentTools) {
+		t.Fatalf("agent_tools = %v, want read-only metadata tools %v", c.AgentTools, wantAgentTools)
 	}
 	for _, cap := range c.Capabilities {
 		if cap == "actions" || cap == "inbox" {

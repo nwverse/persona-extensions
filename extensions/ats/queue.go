@@ -1291,7 +1291,8 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 		if errClass == "" {
 			errClass = "task_failed"
 		}
-		reroute := errClass == "gateway_unreachable" && t.AttemptNo <= t.MaxRetries+3 && q.hasHealthyAlternateLocked(t.Machine, att.Machine)
+		reroute := (errClass == "gateway_unreachable" || errClass == hostHookFailureClass) &&
+			t.AttemptNo <= t.MaxRetries+3 && q.hasHealthyAlternateLocked(t, att.Machine, now)
 		extraRetry := reroute || (errClass == "rate_limited" && t.AttemptNo <= t.MaxRetries+3)
 		shouldRetry := extraRetry || (t.RetriesLeft > 0 && isRetryableErrorClass(errClass))
 		if in.Retryable != nil {
@@ -1376,9 +1377,11 @@ func (q *Queue) SetAttemptTodoDetachPending(taskID string, attemptNo int, pendin
 	return ErrStaleAttempt
 }
 
-func (q *Queue) hasHealthyAlternateLocked(requiredMachine, failedMachine string) bool {
+func (q *Queue) hasHealthyAlternateLocked(t *Task, failedMachine string, now time.Time) bool {
+	cooling := q.coolingHookHostsLocked(now)
+	runtime := effectiveAgentType(t.AgentType)
 	for _, m := range q.machines {
-		if m.Name != failedMachine && m.Online && !m.Degraded && m.MaxSlots > 0 && m.matches(requiredMachine) {
+		if m.Name != failedMachine && m.Online && !m.Degraded && m.MaxSlots > 0 && m.matches(t.Machine) && !cooling[hookHost{m.Name, runtime}] {
 			return true
 		}
 	}

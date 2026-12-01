@@ -19,6 +19,7 @@ class FixtureBackend:
     def __init__(self):
         self._polls = 0
         self.sent = []
+        self.reactions = []
 
     def prepare(self):
         pass
@@ -67,6 +68,12 @@ class FixtureBackend:
     def send(self, chat, text, root, mentions=()):
         self.sent.append((chat, text, root))
         return "m_sent_%d" % len(self.sent)
+
+    def react(self, msg_id, key):
+        self.reactions.append(("+", msg_id, key))
+
+    def unreact(self, msg_id, key):
+        self.reactions.append(("-", msg_id, key))
 
     def upload(self, item):
         if item["kind"] == "image":
