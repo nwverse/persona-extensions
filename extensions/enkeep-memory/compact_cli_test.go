@@ -303,11 +303,15 @@ func TestLedgerMapReadOnlyEntriesCoW(t *testing.T) {
 	st.Lock()
 	st.S.Entries["e-rule-1"] = &entry.Entry{
 		ID:       "e-rule-1",
-		Facet:    entry.Judgement,
+		Facet:    entry.Interaction,
 		Grain:    entry.Class,
+		Type:     "correction",
+		Origin:   entry.SelfReport,
 		Status:   entry.Stable,
+		Count:    2,
 		Text:     "always run database migration dry-run before applying schema changes",
 		Domain:   entry.Work,
+		First:    "2026-11-20",
 		Last:     "2026-11-28",
 		Updated:  "2026-11-28T00:00:00Z",
 		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/team-1", Day: "2026-11-28", Quote: "run dry-run first"}},
@@ -315,7 +319,7 @@ func TestLedgerMapReadOnlyEntriesCoW(t *testing.T) {
 	snap := st.ReadProjection(time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC))
 	st.Unlock()
 
-	ls := &ledger.State{}
+	ls := ledger.NewState()
 	res, err := ledger.Map(context.Background(), snap, ls, ledger.MapOptions{
 		AsOfDay:         "2026-11-29",
 		Force:           true,

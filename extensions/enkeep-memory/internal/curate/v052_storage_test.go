@@ -286,6 +286,7 @@ func TestUnmergeRestoresColdEntry(t *testing.T) {
 // Must pass cleanly under `go test -race` and guarantee published snapshots are never mutated in place.
 func TestCoWSnapshotIsolation(t *testing.T) {
 	c, _ := newCurator(t, &stub.Model{}, "review")
+	c.Live = &Live{}
 
 	c.St.Lock()
 	k1 := c.create(&entry.Entry{Facet: entry.Judgement, Grain: entry.Class, Text: "cow-class-1"}, "init")
@@ -389,10 +390,10 @@ func TestSettleHistoricalRerunNoPingPong(t *testing.T) {
 	c := lockedCurator(t)
 	s := c.St.S
 
-	// Build 70 active days spanning 2026-04 to 2026-11 so April entries naturally settle to dormant.
+	// Build 105 active days spanning 2026-04 to 2026-11 so April entries exceed the 90 active-day dormant threshold.
 	start := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
-	for i := 0; i < 70; i++ {
-		s.ActiveDays = append(s.ActiveDays, start.AddDate(0, 0, i*3).Format("2006-01-02"))
+	for i := 0; i < 105; i++ {
+		s.ActiveDays = append(s.ActiveDays, start.AddDate(0, 0, i*2).Format("2006-01-02"))
 	}
 	latestDay := s.ActiveDays[len(s.ActiveDays)-1]
 
@@ -447,8 +448,8 @@ func TestResettleDryRunNoMutation(t *testing.T) {
 	c, _ := newCurator(t, &stub.Model{}, "review")
 	c.St.Lock()
 	start := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
-	for i := 0; i < 65; i++ {
-		c.St.S.ActiveDays = append(c.St.S.ActiveDays, start.AddDate(0, 0, i*3).Format("2006-01-02"))
+	for i := 0; i < 105; i++ {
+		c.St.S.ActiveDays = append(c.St.S.ActiveDays, start.AddDate(0, 0, i*2).Format("2006-01-02"))
 	}
 	id := c.Observe(act(entry.Judgement, "stale-choice", "chats/s1", "2026-04-02", "q"), "r")
 	c.St.Unlock()

@@ -434,7 +434,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 		Text: "referenced retired", Last: "2026-09-01", Updated: "2026-09-01T00:00:00Z",
 	}
 	st.S.Entries["e-cold-retired"] = &entry.Entry{
-		ID: "e-cold-retired", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
+		ID: "e-cold-retired", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired, Origin: entry.Behavior,
 		Text: "old retired lark", Last: "2026-09-01", Updated: "2026-09-01T00:00:00Z",
 		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/lark-old", Day: "2026-09-01", Quote: "lark cold quote"}},
 	}

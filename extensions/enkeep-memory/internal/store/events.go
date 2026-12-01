@@ -846,7 +846,7 @@ func rewriteEventArchiveSegment(segPath string, keep func(*entry.Event) bool) er
 			return ErrStopStream
 		}
 		return nil
-	}); err != nil {
+	}); err != nil && !errors.Is(err, ErrStopStream) {
 		return err
 	}
 	if !hit {

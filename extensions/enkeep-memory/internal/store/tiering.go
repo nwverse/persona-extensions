@@ -620,7 +620,7 @@ func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys ma
 				return line, true, nil
 			}
 			removed += before - len(e.Evidence)
-			if len(e.Evidence) == 0 && e.Grain == entry.Action && e.User == nil && e.Origin == entry.Behavior {
+			if len(e.Evidence) == 0 && e.Grain == entry.Action && e.User == nil && (e.Origin == entry.Behavior || e.Origin == "") {
 				extraGone = append(extraGone, e.Text, e.Situation, e.Choice, e.Why)
 				return nil, false, nil
 			}
