@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "assistant.schema.json",
   "title": "Assistant conversations and unified entries",
-  "description": "Reading the user's conversations with the Persona assistant (docs/extensions/extensions.md \"Assistant conversations\", #1288): assistant.conversations and assistant.messages, with the permission assistant.read in the manifest's permissions.hub, checked against what the user granted (as kb.read is). Read-only. Only the assistant's own space: health-space and guest conversations are never listed or read. Only words: the user's messages and the assistant's replies, without tools, thinking, notices, images, the messages Persona typed in for the model, other sessions' messages and slash commands, and with context blocks stripped from the user's text. And telling it something: assistant.event puts one structured event into the existing main conversation (docs/extensions/extensions.md \"Assistant events\"), with the permission assistant.events. Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it. The unified ledger is separate: assistant.entries.list and event.assistant.entries.changed require assistant.entries.read; an explicitly approved extension can read personal entries across all source spaces. origin_space and category are metadata for later labeling and context-dependent use policy.",
+  "description": "Reading the user's conversations with the Persona assistant (docs/extensions/extensions.md \"Assistant conversations\", #1288): assistant.conversations and assistant.messages, with the permission assistant.read in the manifest's permissions.hub, checked against what the user granted (as kb.read is). Read-only. Only the assistant's own space: health-space and guest conversations are never listed or read. Only words: the user's messages and the assistant's replies, without tools, thinking, notices, images, the messages Persona typed in for the model, other sessions' messages and slash commands, and with context blocks stripped from the user's text. And telling it something: assistant.event puts one structured event into the existing main conversation (docs/extensions/extensions.md \"Assistant events\"), with the permission assistant.events. Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it. The unified ledger is separate: assistant.entries.list and event.assistant.entries.changed require assistant.entries.read; an explicitly approved extension can read personal entries across all source spaces. origin_space and category are metadata for later labeling and context-dependent use policy. Managed rulebooks (docs/assistant/rulebooks.md): assistant.rulebooks.list (assistant.entries.read) lists the rulebooks the owner set up in assistant.rulebooks; assistant.entries.write and assistant.entries.withdraw (assistant.entries.write, granted by name only) add, replace and withdraw type rule entries of a registered rulebook, and nothing else. A write the owner made on the extension's app screen carries the owner_ui_token its ui.action was given (one use, 30 seconds) and is stored as the user's; any other is stored by enkeep with agent trust. A lost race or a second active entry for a rule key is conflict with data {current_head_id, existing_id}.",
   "x-side": "plugin",
   "x-methods": {
     "assistant.conversations": {
@@ -25,15 +25,35 @@
       "params": "AssistantEntriesParams",
       "result": "AssistantEntriesResult"
     },
+    "assistant.rulebooks.list": {
+      "from": "program",
+      "params": "AssistantRulebooksListParams",
+      "result": "AssistantRulebooksListResult"
+    },
+    "assistant.entries.write": {
+      "from": "program",
+      "params": "AssistantEntriesWriteParams",
+      "result": "AssistantEntriesWriteResult"
+    },
+    "assistant.entries.withdraw": {
+      "from": "program",
+      "params": "AssistantEntriesWithdrawParams",
+      "result": "AssistantEntriesWithdrawResult"
+    },
     "assistant.event": {
       "from": "program",
       "params": "AssistantEventParams",
       "result": "AssistantEventResult"
+    },
+    "assistant.gate_rules": {
+      "from": "hub",
+      "params": "AssistantGateRulesParams",
+      "result": "AssistantGateRulesResult"
     }
   },
   "$defs": {
     "AssistantErrorCode": {
-      "description": "error.code of the assistant calls besides permission_denied (data {scope: \"assistant.read\"}, or \"assistant.memory.read\" for assistant.memory, or \"assistant.entries.read\" for assistant.entries.list, or \"assistant.events\" for assistant.event): invalid_params; not_found (assistant.messages: no such conversation in the assistant's own space); assistant_offline (the manager is away: try again); machine_offline (the assistant's computer is not connected or not set up: try again); assistant.event only: no_main_conversation (the user has no main conversation: nothing was started or changed, do not retry until they have one); rate_limited (data {retry_after} in seconds: too many events from this extension); queue_full (this extension already has the most events waiting behind a running turn: try again later).",
+      "description": "error.code of the assistant calls besides permission_denied (data {scope: \"assistant.read\"}, or \"assistant.memory.read\" for assistant.memory, or \"assistant.entries.read\" for assistant.entries.list, or \"assistant.events\" for assistant.event): invalid_params; not_found (assistant.messages: no such conversation in the assistant's own space; assistant.event: explicit conversation_id does not match an active owner assistant conversation); assistant_offline (the manager is away: try again); machine_offline (the assistant's computer is not connected or not set up: try again); assistant.event only: no_main_conversation (the user has no main conversation: nothing was started or changed, do not retry until they have one); rate_limited (data {retry_after} in seconds: too many events from this extension); queue_full (this extension already has the most events waiting behind a running turn: try again later). Managed rulebook writes only: conflict (data {current_head_id, existing_id}: read again and retry against the current head).",
       "type": "string",
       "enum": [
         "invalid_params",
@@ -42,7 +62,8 @@
         "machine_offline",
         "no_main_conversation",
         "rate_limited",
-        "queue_full"
+        "queue_full",
+        "conflict"
       ]
     },
     "AssistantConversationsParams": {
@@ -346,6 +367,10 @@
         },
         "line": {
           "type": "integer"
+        },
+        "ui": {
+          "type": "string",
+          "description": "The extension whose app screen the owner wrote the entry on (a managed rulebook's owner write)."
         }
       },
       "required": [
@@ -544,6 +569,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "rule": {
+          "$ref": "#/$defs/AssistantEntryRule"
         }
       },
       "required": [
@@ -645,6 +673,309 @@
         "has_more"
       ]
     },
+    "AssistantEntryRule": {
+      "description": "The structured part of a managed rulebook entry (type rule). Its rulebook is mirrored as the tag rulebook:<slug>.",
+      "type": "object",
+      "properties": {
+        "rulebook": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "description": "The rule's stable key: ^[a-z0-9][a-z0-9._-]{1,79}$; one active entry per key in a rulebook."
+        },
+        "group": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "compact_text": {
+          "type": "string"
+        },
+        "review_by": {
+          "type": "string",
+          "description": "A date, YYYY-MM-DD."
+        },
+        "until_condition": {
+          "type": "string"
+        },
+        "supersede_note": {
+          "type": "string"
+        },
+        "provenance_note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rulebook",
+        "key",
+        "group"
+      ]
+    },
+    "AssistantRulebookScope": {
+      "description": "The scope a rulebook's entries are written with.",
+      "type": "object",
+      "properties": {
+        "executor": {
+          "type": "string",
+          "enum": [
+            "system",
+            "assistant",
+            "any"
+          ]
+        },
+        "machine": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "project": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "personal": {
+          "type": "boolean"
+        }
+      }
+    },
+    "AssistantRulebookAudience": {
+      "description": "Who reads the rulebook: conversation roles (main, leader, leader:<slug>), a project, and whether its snapshot is put in their context.",
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "project": {
+          "type": "string"
+        },
+        "inject_snapshot": {
+          "type": "boolean"
+        }
+      }
+    },
+    "AssistantRulebookWriters": {
+      "description": "Who may write it: conversation roles (main, leader, leader:<slug>) and the owner on the extension's app screen.",
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "app_ui": {
+          "type": "boolean"
+        }
+      }
+    },
+    "AssistantRulebookMaterialize": {
+      "description": "An optional read-only copy on one computer, named by slug only (never a path).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "machine_id": {
+          "type": "string"
+        },
+        "target_slug": {
+          "type": "string"
+        }
+      }
+    },
+    "AssistantRulebookConfig": {
+      "description": "One managed rulebook the owner set up (assistant.rulebooks).",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "max_lines": {
+          "type": "integer"
+        },
+        "max_bytes": {
+          "type": "integer"
+        },
+        "snapshot_max_bytes": {
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/$defs/AssistantRulebookScope"
+        },
+        "audience": {
+          "$ref": "#/$defs/AssistantRulebookAudience"
+        },
+        "writers": {
+          "$ref": "#/$defs/AssistantRulebookWriters"
+        },
+        "header_notice": {
+          "type": "string"
+        },
+        "materialize": {
+          "$ref": "#/$defs/AssistantRulebookMaterialize"
+        }
+      },
+      "required": [
+        "slug",
+        "title"
+      ]
+    },
+    "AssistantRulebooksListParams": {
+      "description": "assistant.rulebooks.list (assistant.entries.read): no parameters.",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "AssistantRulebooksListResult": {
+      "type": "object",
+      "properties": {
+        "rulebooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssistantRulebookConfig"
+          }
+        }
+      },
+      "required": [
+        "rulebooks"
+      ]
+    },
+    "AssistantEntriesWriteParams": {
+      "description": "assistant.entries.write (assistant.entries.write): one type rule entry of a registered rulebook. replace_ids are active entries of the same rulebook it merges (each gets a superseded record); expected_head_id must still be the newest entry of its chain; idempotency_key makes a repeat answer the first write with deduplicated true.",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/AssistantLedgerEntry"
+        },
+        "owner_ui_token": {
+          "type": "string"
+        },
+        "caller_session": {
+          "type": "string"
+        },
+        "replace_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expected_head_id": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantEntriesWriteResult": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/AssistantLedgerEntry"
+        },
+        "id": {
+          "type": "string"
+        },
+        "head_id": {
+          "type": "string"
+        },
+        "replaced_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "deduplicated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entry",
+        "id",
+        "head_id"
+      ]
+    },
+    "AssistantEntriesWithdrawParams": {
+      "description": "assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active rule of a registered rulebook, with a reason.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "superseded",
+            "wrong"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "owner_ui_token": {
+          "type": "string"
+        },
+        "caller_session": {
+          "type": "string"
+        },
+        "expected_head_id": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantEntriesWithdrawResult": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/AssistantLedgerEntry"
+        },
+        "id": {
+          "type": "string"
+        },
+        "head_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry",
+        "id",
+        "head_id"
+      ]
+    },
     "AssistantEntriesChangedEvent": {
       "type": "object",
       "properties": {
@@ -656,7 +987,15 @@
         },
         "status": {
           "type": "string",
-          "const": "wrong"
+          "enum": [
+            "active",
+            "superseded",
+            "wrong"
+          ]
+        },
+        "rulebook": {
+          "type": "string",
+          "description": "The managed rulebook of the changed entry; absent for any other entry."
         }
       },
       "required": [
@@ -686,7 +1025,7 @@
       "x-tristate": "AssistantEventReplace"
     },
     "AssistantEventParams": {
-      "description": "assistant.event (assistant.events): one event for the assistant's main conversation. The assistant gets it as something an extension observed, never as the user's words, and decides what to tell the user. An event with the same key as one of this extension's still waiting behind a running turn replaces it, unless replace is false. Lengths are in characters.",
+      "description": "assistant.event (assistant.events): one event for the assistant's main conversation, or an explicit active owner assistant conversation when conversation_id is set. The assistant gets it as something an extension observed, never as the user's words, and decides what to tell the user. An event with the same key as one of this extension's still waiting behind a running turn replaces it, unless replace is false. Lengths are in characters.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -725,12 +1064,24 @@
           "type": "boolean",
           "x-tristate": "AssistantEventReplace",
           "description": "false keeps an earlier event with the same key as its own message instead of replacing it. Absent is true."
+        },
+        "conversation_id": {
+          "type": "string",
+          "x-id": "AssistantConversationID",
+          "maxLength": 128,
+          "description": "Optional target assistant conversation id. Absent delivers to the main conversation."
         }
       },
       "required": [
         "key",
         "title"
       ]
+    },
+    "AssistantConversationID": {
+      "type": "string",
+      "x-id": "AssistantConversationID",
+      "maxLength": 128,
+      "description": "Canonical logical id of an assistant conversation targeted by assistant.event."
     },
     "AssistantEventDelivery": {
       "description": "What happened to the event. delivered: sent into the idle main conversation now. queued: the conversation is running (or not reachable just now), so it goes in when its turn ends. replaced: it took the place of an earlier event with the same key that was still queued.",
@@ -750,6 +1101,81 @@
       },
       "required": [
         "delivery"
+      ]
+    },
+    "AssistantGateRulesParams": {
+      "description": "assistant.gate_rules asks the extension for dynamic rules of one assistant command-gate contribution. The call is optional: older extensions answer unknown_method and use only their static gate file.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "contribution"
+      ]
+    },
+    "AssistantGateRule": {
+      "description": "One dynamic command-gate rule, with exactly the static gate file's method/path/body/action shape and first-match semantics.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An HTTP method or * for every method."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A slash-separated path pattern: * matches one segment and ** matches the remainder."
+        },
+        "body": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/AssistantGateRuleBodyValue"
+          },
+          "description": "Optional top-level JSON request-body fields that must match."
+        },
+        "action": {
+          "$ref": "#/$defs/AssistantGateRuleAction"
+        }
+      },
+      "required": [
+        "method",
+        "path",
+        "action"
+      ]
+    },
+    "AssistantGateRuleBodyValue": {
+      "description": "One arbitrary JSON value in a dynamic gate rule's top-level request-body matcher.",
+      "x-opaque": "A gate body matcher may compare any JSON scalar, array, or object."
+    },
+    "AssistantGateRuleAction": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "confirm",
+        "deny"
+      ]
+    },
+    "AssistantGateRulesResult": {
+      "description": "Dynamic rules to prepend to the static gate file's rules, after manager and per-chat user rules. An empty array is valid. Any malformed or invalid response is rejected as a whole in favor of the static rules.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/AssistantGateRule"
+          }
+        }
+      },
+      "required": [
+        "rules"
       ]
     }
   },

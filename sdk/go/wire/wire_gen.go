@@ -344,6 +344,7 @@ type Contributes struct {
 	Quota               []QuotaItem              `json:"quota,omitempty"`
 	Usage               []UsageItem              `json:"usage,omitempty"`
 	Providers           []ProviderItem           `json:"providers,omitempty"`
+	ModelChannels       []ModelChannelItem       `json:"model_channels,omitempty"`
 	API                 []APIItem                `json:"api,omitempty"`
 	Assistant           []AssistantItem          `json:"assistant,omitempty"`
 	McpServers          []MCPServerItem          `json:"mcp_servers,omitempty"`
@@ -368,6 +369,7 @@ type Contributes struct {
 	TextLookup          []TextLookupItem         `json:"text_lookup,omitempty"`
 	MemorySources       []MemorySourceItem       `json:"memory_sources,omitempty"`
 	DiskOffload         []DiskOffloadItem        `json:"disk_offload,omitempty"`
+	WebShells           []WebShellItem           `json:"web_shells,omitempty"`
 	CloudHosts          []CloudHostItem          `json:"cloud_hosts,omitempty"`
 	Messaging           []MessagingItem          `json:"messaging,omitempty"`
 	// Extra keys stay at this object's level on the wire; they cannot replace declared fields.
@@ -380,7 +382,7 @@ func (v *Contributes) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	declared := map[string]json.RawMessage{}
-	for _, key := range []string{"connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "cloud_hosts", "messaging"} {
+	for _, key := range []string{"connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "messaging"} {
 		if value, ok := extra[key]; ok {
 			declared[key] = value
 			delete(extra, key)
@@ -412,7 +414,7 @@ func (v Contributes) MarshalJSON() ([]byte, error) {
 	}
 	for key, value := range v.AdditionalProperties {
 		switch key {
-		case "connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "cloud_hosts", "messaging":
+		case "connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "messaging":
 			continue
 		}
 		fields[key] = value
@@ -431,6 +433,25 @@ type SkillItem struct {
 	// The directory, relative to the package (or to the data directory with source data).
 	Dir    string `json:"dir"`
 	Source string `json:"source,omitempty"`
+}
+
+// WebShellID: identifies one web_shells contribution within its extension.
+type WebShellID string
+
+// String returns the ID as it is on the wire.
+func (v WebShellID) String() string { return string(v) }
+
+// WebShellItem: A static Web/Desktop frontend bundle (docs "Web shells", #15396): a package directory containing
+// index.html and static assets, served on the hub origin only when the user explicitly selects it, with a guaranteed
+// ?shell=builtin fallback.
+type WebShellItem struct {
+	ID WebShellID `json:"id"`
+	// Display name shown in Settings › Appearance.
+	Name string `json:"name"`
+	// Short summary of the layout or workflow this shell provides.
+	Description string `json:"description,omitempty"`
+	// Directory inside the package containing index.html and static assets.
+	Dir string `json:"dir"`
 }
 
 // ContentSource: where a skill's or a prompt's files are: package (the default) or data, the extension's data
@@ -948,6 +969,75 @@ type ProviderModel struct {
 	Name string `json:"name,omitempty"`
 }
 
+// ModelChannelContributionID: identifies one model channel contribution within its extension.
+type ModelChannelContributionID string
+
+// String returns the ID as it is on the wire.
+func (v ModelChannelContributionID) String() string { return string(v) }
+
+// Values of ModelChannelProtocol.
+const (
+	ModelChannelProtocolAnthropicMessages = "anthropic_messages"
+	ModelChannelProtocolOpenaiResponses   = "openai_responses"
+	ModelChannelProtocolOpenaiChat        = "openai_chat"
+	ModelChannelProtocolGeminiNative      = "gemini_native"
+)
+
+// ModelChannelProtocols are the values of ModelChannelProtocol, in order.
+var ModelChannelProtocols = []string{"anthropic_messages", "openai_responses", "openai_chat", "gemini_native"}
+
+// Values of ModelChannelCredentialMode.
+const (
+	ModelChannelCredentialModeHubManaged = "hub_managed"
+	ModelChannelCredentialModeNone       = "none"
+)
+
+// ModelChannelCredentialModes are the values of ModelChannelCredentialMode, in order.
+var ModelChannelCredentialModes = []string{"hub_managed", "none"}
+
+// Values of ModelChannelAuthMode.
+const (
+	ModelChannelAuthModeAPIKey = "api_key"
+	ModelChannelAuthModeBearer = "bearer"
+)
+
+// ModelChannelAuthModes are the values of ModelChannelAuthMode, in order.
+var ModelChannelAuthModes = []string{"api_key", "bearer"}
+
+// ModelChannelCredential: credential slot metadata for a model channel. Never carries secret values.
+type ModelChannelCredential struct {
+	Mode           string `json:"mode"`
+	Required       bool   `json:"required,omitempty"`
+	Auth           string `json:"auth,omitempty"`
+	AllowReference bool   `json:"allow_reference,omitempty"`
+	KeyHint        string `json:"key_hint,omitempty"`
+}
+
+// ModelChannelStaticEndpoint: one static protocol endpoint declared in the manifest for a non-dynamic model channel.
+type ModelChannelStaticEndpoint struct {
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"base_url,omitempty"`
+	API      bool   `json:"api,omitempty"`
+}
+
+// ModelChannelItem: A live model channel backed by an extension. Metadata stays synced with the hub while credentials
+// remain sealed on the hub.
+type ModelChannelItem struct {
+	ID                 ModelChannelContributionID   `json:"id"`
+	Name               string                       `json:"name"`
+	Description        string                       `json:"description,omitempty"`
+	Dynamic            bool                         `json:"dynamic,omitempty"`
+	DefaultChannelName string                       `json:"default_channel_name,omitempty"`
+	Protocols          []string                     `json:"protocols"`
+	SupportsDirectAPI  bool                         `json:"supports_direct_api,omitempty"`
+	BaseURL            string                       `json:"base_url,omitempty"`
+	Endpoints          []ModelChannelStaticEndpoint `json:"endpoints,omitempty"`
+	Models             []ProviderModel              `json:"models,omitempty"`
+	Credential         *ModelChannelCredential      `json:"credential,omitempty"`
+	ConfigKeys         []string                     `json:"config_keys,omitempty"`
+	AdoptLaunchers     []string                     `json:"adopt_launchers,omitempty"`
+}
+
 type APIItem struct {
 	ID       string       `json:"id"`
 	Prefix   string       `json:"prefix"`
@@ -1335,15 +1425,18 @@ type UIParams struct {
 	State        string            `json:"state"`
 	Action       string            `json:"action,omitempty"`
 	Values       map[string]string `json:"values,omitempty"`
-	Placement    string            `json:"placement"`
-	Size         string            `json:"size"`
-	UIVersion    int               `json:"ui_version"`
-	TZ           string            `json:"tz,omitempty"`
-	Locale       string            `json:"locale,omitempty"`
-	Platform     string            `json:"platform,omitempty"`
-	Machine      *UIMachine        `json:"machine,omitempty"`
-	Launcher     *UILauncher       `json:"launcher,omitempty"`
-	Item         *UIInboxItem      `json:"item,omitempty"`
+	// ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
+	// the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
+	OwnerUIToken string       `json:"owner_ui_token,omitempty"`
+	Placement    string       `json:"placement"`
+	Size         string       `json:"size"`
+	UIVersion    int          `json:"ui_version"`
+	TZ           string       `json:"tz,omitempty"`
+	Locale       string       `json:"locale,omitempty"`
+	Platform     string       `json:"platform,omitempty"`
+	Machine      *UIMachine   `json:"machine,omitempty"`
+	Launcher     *UILauncher  `json:"launcher,omitempty"`
+	Item         *UIInboxItem `json:"item,omitempty"`
 }
 
 // UIImageParams: ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for
@@ -3963,10 +4056,12 @@ var ConnectorErrorCodes = []string{"rate_limited", "no_machine", "offline", "nod
 // ConnectorCapability: what a connector declares (ConnectorItem.capabilities): the hub calls only the methods of
 // declared ones. fallback has no method: every inbox thing promises extra.rule_tier. recall is the program's word
 // that it can take back what it sent: the hub calls recall.can / recall.do after the user agreed, or legacy
-// connector.recall for a program without those methods, and the install preview says so. history (needs archive) is
-// history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
-// read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
-// only that capability.
+// connector.recall for a program without those methods, and the install preview says so. outbound_send is the
+// program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare
+// (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its
+// options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is
+// history.anchors. catalog lists subscribable read-only sources and calls their short tool names. An extension's
+// connector with one this hub does not know loses only that capability.
 const (
 	ConnectorCapabilityStatus          = "status"
 	ConnectorCapabilityTools           = "tools"
@@ -3990,10 +4085,11 @@ const (
 	ConnectorCapabilityHistoryAnchors  = "history_anchors"
 	ConnectorCapabilityCatalog         = "catalog"
 	ConnectorCapabilityInboxVisibility = "inbox_visibility"
+	ConnectorCapabilityOutboundSend    = "outbound_send"
 )
 
 // ConnectorCapabilities are the values of ConnectorCapability, in order.
-var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility"}
+var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"}
 
 // ConnectorState: connectorStatus.state. starting means the connector is starting up or preparing its runtime
 // environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's
@@ -4205,6 +4301,8 @@ type ConnectorCallParams struct {
 	// general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone
 	// confirms a write stays the hub's decision.
 	Categories []string `json:"categories,omitempty"`
+	// The calling assistant conversation's canonical logical id; absent when not known or not an assistant conversation.
+	ConversationID ConnectorConversationID `json:"conversation_id,omitempty"`
 	// The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when
 	// the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
 	// exclusively by the hub from verified credentials.
@@ -4278,6 +4376,8 @@ type ConnectorDoParams struct {
 	// general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone
 	// confirms a write stays the hub's decision.
 	Categories []string `json:"categories,omitempty"`
+	// The calling assistant conversation's canonical logical id; absent when not known or not an assistant conversation.
+	ConversationID ConnectorConversationID `json:"conversation_id,omitempty"`
 	// The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when
 	// the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
 	// exclusively by the hub from verified credentials.
@@ -4361,6 +4461,153 @@ var ConnectorRecallOutcomes = []string{"done", "already_recalled", "not_recallab
 type ConnectorRecallDoResult struct {
 	Status string `json:"status"`
 	Error  string `json:"error,omitempty"`
+}
+
+// ConnectorOutboundIdentity: whether an outbound sender option delivers as a bot or as the owner's own user account.
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorOutboundIdentity string
+
+const (
+	ConnectorOutboundIdentityBot  ConnectorOutboundIdentity = "bot"
+	ConnectorOutboundIdentityUser ConnectorOutboundIdentity = "user"
+)
+
+// ConnectorOutboundIdentities are the values of ConnectorOutboundIdentity, in order.
+var ConnectorOutboundIdentities = []ConnectorOutboundIdentity{ConnectorOutboundIdentityBot, ConnectorOutboundIdentityUser}
+
+// Valid reports whether v is one of ConnectorOutboundIdentities.
+func (v ConnectorOutboundIdentity) Valid() bool {
+	switch v {
+	case ConnectorOutboundIdentityBot, ConnectorOutboundIdentityUser:
+		return true
+	}
+	return false
+}
+
+// ConnectorOutboundChatScope: which conversation window an outbound sender option delivers into: a group chat, the
+// owner's 1:1 direct chat with the recipient, a separate 1:1 chat between a bot and the recipient, or unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorOutboundChatScope string
+
+const (
+	ConnectorOutboundChatScopeGroup   ConnectorOutboundChatScope = "group"
+	ConnectorOutboundChatScopeOwnerDm ConnectorOutboundChatScope = "owner_dm"
+	ConnectorOutboundChatScopeBotDm   ConnectorOutboundChatScope = "bot_dm"
+	ConnectorOutboundChatScopeUnknown ConnectorOutboundChatScope = "unknown"
+)
+
+// ConnectorOutboundChatScopes are the values of ConnectorOutboundChatScope, in order.
+var ConnectorOutboundChatScopes = []ConnectorOutboundChatScope{ConnectorOutboundChatScopeGroup, ConnectorOutboundChatScopeOwnerDm, ConnectorOutboundChatScopeBotDm, ConnectorOutboundChatScopeUnknown}
+
+// Valid reports whether v is one of ConnectorOutboundChatScopes.
+func (v ConnectorOutboundChatScope) Valid() bool {
+	switch v {
+	case ConnectorOutboundChatScopeGroup, ConnectorOutboundChatScopeOwnerDm, ConnectorOutboundChatScopeBotDm, ConnectorOutboundChatScopeUnknown:
+		return true
+	}
+	return false
+}
+
+// ConnectorOutboundOutcome: outbound.send's outcome. Only sent and already_delivered confirm delivery. unknown means
+// the request may have taken effect and is never treated as success or refusal.
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorOutboundOutcome string
+
+const (
+	ConnectorOutboundOutcomeSent             ConnectorOutboundOutcome = "sent"
+	ConnectorOutboundOutcomeAlreadyDelivered ConnectorOutboundOutcome = "already_delivered"
+	ConnectorOutboundOutcomeRefused          ConnectorOutboundOutcome = "refused"
+	ConnectorOutboundOutcomeUnavailable      ConnectorOutboundOutcome = "unavailable"
+	ConnectorOutboundOutcomeUnknown          ConnectorOutboundOutcome = "unknown"
+)
+
+// ConnectorOutboundOutcomes are the values of ConnectorOutboundOutcome, in order.
+var ConnectorOutboundOutcomes = []ConnectorOutboundOutcome{ConnectorOutboundOutcomeSent, ConnectorOutboundOutcomeAlreadyDelivered, ConnectorOutboundOutcomeRefused, ConnectorOutboundOutcomeUnavailable, ConnectorOutboundOutcomeUnknown}
+
+// Valid reports whether v is one of ConnectorOutboundOutcomes.
+func (v ConnectorOutboundOutcome) Valid() bool {
+	switch v {
+	case ConnectorOutboundOutcomeSent, ConnectorOutboundOutcomeAlreadyDelivered, ConnectorOutboundOutcomeRefused, ConnectorOutboundOutcomeUnavailable, ConnectorOutboundOutcomeUnknown:
+		return true
+	}
+	return false
+}
+
+// ConnectorOutboundMention: one validated @mention reference carried alongside outbound message text.
+type ConnectorOutboundMention struct {
+	Ref  string `json:"ref"`
+	Name string `json:"name,omitempty"`
+}
+
+// ConnectorOutboundPrepareParams: outbound.prepare's read-only preflight before showing an outbound approval card or
+// sender picker. Must never send a message or mutate remote state.
+type ConnectorOutboundPrepareParams struct {
+	Contribution string                     `json:"contribution"`
+	Channel      string                     `json:"channel"`
+	Target       string                     `json:"target"`
+	Text         string                     `json:"text"`
+	Mentions     []ConnectorOutboundMention `json:"mentions,omitempty"`
+	// Optional source message reference being replied to, so connectors can report quote-reply or thread-reply
+	// compatibility.
+	ReplyTo string `json:"reply_to,omitempty"`
+	// Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+	// disable their options rather than posting a top-level message.
+	ReplyInThread bool `json:"reply_in_thread,omitempty"`
+	// Optional originating account hint for multi-account connectors so options can be ordered or defaulted accurately.
+	SourceAccount string `json:"source_account,omitempty"`
+}
+
+// ConnectorOutboundOption: one sender option offered by a connector for an outbound approval card.
+type ConnectorOutboundOption struct {
+	OptionKey         string                     `json:"option_key"`
+	Label             string                     `json:"label"`
+	Detail            string                     `json:"detail,omitempty"`
+	Identity          ConnectorOutboundIdentity  `json:"identity"`
+	ChatScope         ConnectorOutboundChatScope `json:"chat_scope,omitempty"`
+	ResolvedTarget    string                     `json:"resolved_target,omitempty"`
+	ResolvedName      string                     `json:"resolved_name,omitempty"`
+	Disabled          bool                       `json:"disabled,omitempty"`
+	UnavailableReason string                     `json:"unavailable_reason,omitempty"`
+	Hint              string                     `json:"hint,omitempty"`
+}
+
+// ConnectorOutboundPrepareResult: outbound.prepare's answer. supported false tells the hub this connector does not
+// handle the channel and should be skipped silently.
+type ConnectorOutboundPrepareResult struct {
+	Supported bool                      `json:"supported"`
+	Options   []ConnectorOutboundOption `json:"options,omitempty"`
+	// Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to
+	// re-probe peer connectors in a second prepare phase.
+	CanonicalTarget string `json:"canonical_target,omitempty"`
+}
+
+// ConnectorOutboundSendParams: outbound.send delivers one message after explicit owner approval on the chosen sender
+// option. request_key is stable across retries of the same approval; the connector must deduplicate concurrent calls
+// and replay a confirmed delivery without sending twice.
+type ConnectorOutboundSendParams struct {
+	Contribution   string                     `json:"contribution"`
+	RequestKey     string                     `json:"request_key"`
+	OptionKey      string                     `json:"option_key"`
+	Channel        string                     `json:"channel"`
+	Target         string                     `json:"target"`
+	ResolvedTarget string                     `json:"resolved_target,omitempty"`
+	Text           string                     `json:"text"`
+	Mentions       []ConnectorOutboundMention `json:"mentions,omitempty"`
+	// Optional source message reference being replied to.
+	ReplyTo string `json:"reply_to,omitempty"`
+	// Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+	// refuse rather than posting a top-level message.
+	ReplyInThread bool `json:"reply_in_thread,omitempty"`
+}
+
+// ConnectorOutboundSendResult: outbound.send's result. Only sent and already_delivered confirm delivery; an empty or
+// unrecognized outcome is treated as unknown by the hub.
+type ConnectorOutboundSendResult struct {
+	Outcome      ConnectorOutboundOutcome `json:"outcome"`
+	MessageRef   string                   `json:"message_ref,omitempty"`
+	RecallAction string                   `json:"recall_action,omitempty"`
+	Target       map[string]string        `json:"target,omitempty"`
+	Reason       string                   `json:"reason,omitempty"`
 }
 
 // ConnectorThreadParams: thread.page: one page of an inbox thread, oldest first; no before is the newest page.
@@ -4532,6 +4779,9 @@ type ConnectorInboxThing struct {
 	// ConnectorTier, or empty for the model.
 	Tier string `json:"tier,omitempty"`
 	Why  string `json:"why,omitempty"`
+	// The selected card names the current user in a responsibility role. The built-in Lark source uses it to override
+	// sender mutes only; chat mutes and an already handled state still apply.
+	OwnerAssigned bool `json:"owner_assigned,omitempty"`
 	// The user's own triage rules for this source or account; when set the model gets them instead of the hub's.
 	Rules string `json:"rules,omitempty"`
 	// ConnectorDone: ends the open item.
@@ -4644,6 +4894,12 @@ type ConnectorMentionUserID string
 
 // String returns the ID as it is on the wire.
 func (v ConnectorMentionUserID) String() string { return string(v) }
+
+// ConnectorConversationID: canonical logical id of the calling assistant conversation.
+type ConnectorConversationID string
+
+// String returns the ID as it is on the wire.
+func (v ConnectorConversationID) String() string { return string(v) }
 
 // ConnectorOriginDeviceID: hub-authenticated paired device ID (for example dev_...) that originated the current user
 // turn.
@@ -4924,6 +5180,17 @@ type ConnectorKBItem struct {
 	BodyHash string `json:"body_hash,omitempty"`
 	// The item's text (a document as Markdown, a meeting's transcript), bounded by the source.
 	Content string `json:"content,omitempty"`
+	// The document's summary, as kb.get shows it.
+	Summary string `json:"summary,omitempty"`
+	// The document's information category, a lowercase slug (a value that is not one is left out). health, finance,
+	// relationships, emotion and legal_id make it sensitive.
+	Category string `json:"category,omitempty"`
+	// The document carries sensitive information: reads follow sensitive-information gating.
+	Sensitive bool `json:"sensitive,omitempty"`
+	// When the content last changed at the source (kb.recent's by_modified).
+	ModifiedAt time.Time `json:"modified_at,omitzero"`
+	// The store's: who owns a controlled document (kb.put_doc). A connector's is ignored.
+	Writer *ConnectorKBDocWriter `json:"writer,omitempty"`
 	// Every place the content was read from.
 	Sources      []ConnectorKBSourceRef `json:"sources,omitempty"`
 	Importance   string                 `json:"importance,omitempty"`
@@ -4954,6 +5221,13 @@ type ConnectorKBProvenance struct {
 	By       string                `json:"by"`
 	At       time.Time             `json:"at"`
 	Evidence []ConnectorKBEvidence `json:"evidence,omitempty"`
+}
+
+// ConnectorKBDocWriter: who owns a controlled knowledge-base document and the digest of its last write (kb.put_doc).
+type ConnectorKBDocWriter struct {
+	By  string    `json:"by"`
+	Sum string    `json:"sum"`
+	At  time.Time `json:"at"`
 }
 
 type ConnectorKBEvidence struct {
@@ -5535,6 +5809,17 @@ type KBEntry struct {
 	Relevance int       `json:"relevance"`
 	Tags      []string  `json:"tags,omitempty"`
 	Updated   time.Time `json:"updated"`
+	// When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
+	// rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
+	ModifiedAt time.Time `json:"modified_at,omitzero"`
+	// Entity revision counter when present (recordings and documents).
+	Revision int64 `json:"revision,omitempty"`
+	// Recording minutes version counter; absent on non-recordings or recordings without minutes.
+	MinutesVersion int `json:"minutes_version,omitempty"`
+	// Controlled document category (for example health or finance); absent on other kinds or uncategorized items.
+	Category string `json:"category,omitempty"`
+	// True when a controlled document is gated as sensitive information.
+	Sensitive bool `json:"sensitive,omitempty"`
 	// A project's short / long · status, a chat's dm / group…
 	Extra string `json:"extra,omitempty"`
 	// A chat's source (lark, mail, wechat, github…); a document's, meeting's or event's connector (#8872).
@@ -5555,7 +5840,9 @@ type KBEntry struct {
 }
 
 // KBRecentParams: kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds:
-// one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get.
+// one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true,
+// filtering and descending ordering use modified_at (falling back to updated) so redone historical minutes or updated
+// periodic documents are discovered incrementally.
 type KBRecentParams struct {
 	// An RFC 3339 time.
 	Since string `json:"since"`
@@ -5566,6 +5853,8 @@ type KBRecentParams struct {
 	// 0 is 50.
 	Limit  int `json:"limit,omitempty"`
 	Offset int `json:"offset,omitempty"`
+	// When true, filter and sort by modified_at (falling back to updated) instead of updated.
+	ByModified bool `json:"by_modified,omitempty"`
 }
 
 type KBRecentResult struct {
@@ -6086,6 +6375,53 @@ type KBPutRecordingResult struct {
 	MinutesVersion int  `json:"minutes_version,omitempty"`
 }
 
+// KBDocID: A controlled document's stable ASCII slug (1-120 bytes, [a-zA-Z0-9._-], starting and ending with
+// alphanumeric, without '..').
+type KBDocID string
+
+// String returns the ID as it is on the wire.
+func (v KBDocID) String() string { return string(v) }
+
+// KBPutDocParams: kb.put_doc (kb.write): create or idempotently update the extension's own controlled document under
+// docs/<id>.json (for periodic health/finance summaries and structured notes). Only the owning writer may update it
+// (permission_denied otherwise). Sensitive categories (health, finance, relationships, emotion, legal_id)
+// automatically mark sensitive=true and follow sensitive-information gating on read.
+type KBPutDocParams struct {
+	// Stable traversal-safe slug identifying the document.
+	ID    KBDocID `json:"id"`
+	Title string  `json:"title"`
+	// Short summary exposed on list/detail views.
+	Summary string `json:"summary,omitempty"`
+	// Document body (Markdown or plain text, at most 512 KiB).
+	Body string `json:"body"`
+	// Optional lowercase slug (for example health or finance). Known sensitive categories force sensitive=true.
+	Category string   `json:"category,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	// Marks the document sensitive; forced true for sensitive categories.
+	Sensitive bool `json:"sensitive,omitempty"`
+	// Optional RFC 3339 period/event timestamp; defaults to now on create and is preserved on update when omitted.
+	At time.Time `json:"at,omitzero"`
+	// Slugs of existing projects to link.
+	Projects []string `json:"projects,omitempty"`
+	// Optional optimistic concurrency guard (0 requires creation; mismatch returns conflict).
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+}
+
+type KBPutDocResult struct {
+	ID KBDocID `json:"id"`
+	// 1 when created, incremented on each content/metadata change.
+	Revision int64 `json:"revision"`
+	Created  bool  `json:"created,omitempty"`
+	// The normalized payload matched the last write; nothing was written.
+	Unchanged bool `json:"unchanged,omitempty"`
+	// Effective sensitive state stored on the document.
+	Sensitive bool `json:"sensitive,omitempty"`
+	// Normalized category stored on the document.
+	Category string `json:"category,omitempty"`
+	// Last modification timestamp.
+	ModifiedAt time.Time `json:"modified_at,omitzero"`
+}
+
 // KBOwnerParams: kb.owner takes nothing.
 type KBOwnerParams struct {
 }
@@ -6127,17 +6463,58 @@ type TodoEventResponsible struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
+// TodoEventExternalRunID: the opaque workflow run identifier within source.
+type TodoEventExternalRunID string
+
+// String returns the ID as it is on the wire.
+func (v TodoEventExternalRunID) String() string { return string(v) }
+
+// TodoEventExternalRunStatus: the state observed by the runner.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoEventExternalRunStatus string
+
+const (
+	TodoEventExternalRunStatusRunning   TodoEventExternalRunStatus = "running"
+	TodoEventExternalRunStatusWaiting   TodoEventExternalRunStatus = "waiting"
+	TodoEventExternalRunStatusDone      TodoEventExternalRunStatus = "done"
+	TodoEventExternalRunStatusFailed    TodoEventExternalRunStatus = "failed"
+	TodoEventExternalRunStatusCancelled TodoEventExternalRunStatus = "cancelled"
+)
+
+// TodoEventExternalRunStatuses are the values of TodoEventExternalRunStatus, in order.
+var TodoEventExternalRunStatuses = []TodoEventExternalRunStatus{TodoEventExternalRunStatusRunning, TodoEventExternalRunStatusWaiting, TodoEventExternalRunStatusDone, TodoEventExternalRunStatusFailed, TodoEventExternalRunStatusCancelled}
+
+// Valid reports whether v is one of TodoEventExternalRunStatuses.
+func (v TodoEventExternalRunStatus) Valid() bool {
+	switch v {
+	case TodoEventExternalRunStatusRunning, TodoEventExternalRunStatusWaiting, TodoEventExternalRunStatusDone, TodoEventExternalRunStatusFailed, TodoEventExternalRunStatusCancelled:
+		return true
+	}
+	return false
+}
+
+// TodoEventExternalRun: A generic external workflow run bound to the to-do: its stable source and run id, observed
+// status, optional context and the runner's state time.
+type TodoEventExternalRun struct {
+	Source    string                     `json:"source"`
+	RunID     TodoEventExternalRunID     `json:"run_id"`
+	Status    TodoEventExternalRunStatus `json:"status"`
+	Summary   string                     `json:"summary,omitempty"`
+	URL       string                     `json:"url,omitempty"`
+	UpdatedAt time.Time                  `json:"updated_at"`
+}
+
 // TodoChangedEvent: event.todo.changed: a to-do was created or deleted, or its title, whether it is done (or failed
-// to start), its supervisor, the thread it is bound to, or its external responsible party changed. Changes within
-// about a second of each other are told once, as the to-do is at the end of them. title, thread, done and responsible
-// are as after the change (the last ones for a deleted to-do); thread and responsible are left out when the to-do has
-// none, done unless the to-do is done (closed, or its task failed to start). supervisor is the conversation that
-// supervises it (the main conversation or a leader, see leaders.schema.json), left out when none does; a change of
-// supervisor (the task moved to another leader) sends it too. kind is concern for something the owner raised in the
-// main conversation and wants an answer to; such a to-do is done only once its outcome was reported to the owner (an
-// event.todo.decision of source reported comes with it), never on its own; kind is left out for a to-do or a task and
-// never changes. Notes, agents and decisions changing do not send it (decisions have event.todo.decision). Read the
-// to-do again if it matters.
+// to start), its supervisor, the thread it is bound to, its external responsible party or its external workflow run
+// changed. Changes within about a second of each other are told once, as the to-do is at the end of them. title,
+// thread, done, responsible and external_run are as after the change (the last ones for a deleted to-do); thread,
+// responsible and external_run are left out when the to-do has none, done unless the to-do is done (closed, or its
+// task failed to start). supervisor is the conversation that supervises it (the main conversation or a leader, see
+// leaders.schema.json), left out when none does; a change of supervisor (the task moved to another leader) sends it
+// too. kind is concern for something the owner raised in the main conversation and wants an answer to; such a to-do
+// is done only once its outcome was reported to the owner (an event.todo.decision of source reported comes with it),
+// never on its own; kind is left out for a to-do or a task and never changes. Notes, agents and decisions changing do
+// not send it (decisions have event.todo.decision). Read the to-do again if it matters.
 type TodoChangedEvent struct {
 	ID          string                `json:"id"`
 	Title       string                `json:"title"`
@@ -6146,6 +6523,7 @@ type TodoChangedEvent struct {
 	Supervisor  string                `json:"supervisor,omitempty"`
 	Kind        string                `json:"kind,omitempty"`
 	Responsible *TodoEventResponsible `json:"responsible,omitempty"`
+	ExternalRun *TodoEventExternalRun `json:"external_run,omitempty"`
 	What        string                `json:"what"`
 }
 
@@ -6360,14 +6738,190 @@ type ModelRefusal struct {
 	Usage      ModelUsage `json:"usage"`
 }
 
+type ModelChannelDescribeParams struct {
+	Contribution ModelChannelContributionID `json:"contribution"`
+	Channel      string                     `json:"channel,omitempty"`
+	KnownEtag    string                     `json:"known_etag,omitempty"`
+}
+
+// ModelChannelSpecState is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type ModelChannelSpecState string
+
+const (
+	ModelChannelSpecStateReady        ModelChannelSpecState = "ready"
+	ModelChannelSpecStateUnconfigured ModelChannelSpecState = "unconfigured"
+	ModelChannelSpecStateUnchanged    ModelChannelSpecState = "unchanged"
+)
+
+// ModelChannelSpecStates are the values of ModelChannelSpecState, in order.
+var ModelChannelSpecStates = []ModelChannelSpecState{ModelChannelSpecStateReady, ModelChannelSpecStateUnconfigured, ModelChannelSpecStateUnchanged}
+
+// Valid reports whether v is one of ModelChannelSpecStates.
+func (v ModelChannelSpecState) Valid() bool {
+	switch v {
+	case ModelChannelSpecStateReady, ModelChannelSpecStateUnconfigured, ModelChannelSpecStateUnchanged:
+		return true
+	}
+	return false
+}
+
+type ModelChannelEndpointSpec struct {
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"base_url,omitempty"`
+	API      bool   `json:"api,omitempty"`
+}
+
+// Values of ModelChannelDiscoverRefresh.
+const (
+	ModelChannelDiscoverRefreshManual = "manual"
+	ModelChannelDiscoverRefreshSave   = "save"
+)
+
+// ModelChannelDiscoverRefreshs are the values of ModelChannelDiscoverRefresh, in order.
+var ModelChannelDiscoverRefreshs = []string{"manual", "save"}
+
+type ModelChannelDiscoverSpec struct {
+	Path     string `json:"path"`
+	Protocol string `json:"protocol,omitempty"`
+	Refresh  string `json:"refresh,omitempty"`
+}
+
+// Values of ModelChannelPolicyMode.
+const (
+	ModelChannelPolicyModeFixed       = "fixed"
+	ModelChannelPolicyModePassthrough = "passthrough"
+)
+
+// ModelChannelPolicyModes are the values of ModelChannelPolicyMode, in order.
+var ModelChannelPolicyModes = []string{"fixed", "passthrough"}
+
+type ModelChannelPolicySpec struct {
+	Mode     string                    `json:"mode"`
+	Discover *ModelChannelDiscoverSpec `json:"discover,omitempty"`
+}
+
+// Values of ModelChannelEdgeTier.
+const (
+	ModelChannelEdgeTierNative              = "native"
+	ModelChannelEdgeTierBridgedStable       = "bridged_stable"
+	ModelChannelEdgeTierBridgedExperimental = "bridged_experimental"
+)
+
+// ModelChannelEdgeTiers are the values of ModelChannelEdgeTier, in order.
+var ModelChannelEdgeTiers = []string{"native", "bridged_stable", "bridged_experimental"}
+
+// Values of ModelChannelEffortVia.
+const (
+	ModelChannelEffortViaParam       = "param"
+	ModelChannelEffortViaModelSuffix = "model_suffix"
+	ModelChannelEffortViaNone        = "none"
+)
+
+// ModelChannelEffortVias are the values of ModelChannelEffortVia, in order.
+var ModelChannelEffortVias = []string{"param", "model_suffix", "none"}
+
+type ModelChannelEdgeSpec struct {
+	Protocol  string   `json:"protocol"`
+	Tier      string   `json:"tier"`
+	WireModel string   `json:"wire_model,omitempty"`
+	EffortVia string   `json:"effort_via,omitempty"`
+	Warnings  []string `json:"warnings,omitempty"`
+}
+
+type ModelChannelModelCaps struct {
+	Tools        bool `json:"tools,omitempty"`
+	Thinking     bool `json:"thinking,omitempty"`
+	ThinkingText bool `json:"thinking_text,omitempty"`
+	Images       bool `json:"images,omitempty"`
+}
+
+type ModelChannelEffortWire struct {
+	Via string            `json:"via"`
+	Map map[string]string `json:"map,omitempty"`
+}
+
+type ModelChannelModelSpec struct {
+	Canonical       string                  `json:"canonical"`
+	Name            string                  `json:"name,omitempty"`
+	Efforts         []string                `json:"efforts,omitempty"`
+	DefaultEffort   string                  `json:"default_effort,omitempty"`
+	ContextWindow   int                     `json:"context_window,omitempty"`
+	MaxOutputTokens int                     `json:"max_output_tokens,omitempty"`
+	Family          string                  `json:"family,omitempty"`
+	Caps            *ModelChannelModelCaps  `json:"caps,omitempty"`
+	EffortWire      *ModelChannelEffortWire `json:"effort_wire,omitempty"`
+	QuotaPool       string                  `json:"quota_pool,omitempty"`
+	Edges           []ModelChannelEdgeSpec  `json:"edges,omitempty"`
+}
+
+// Values of ModelChannelQuotaProvider.
+const (
+	ModelChannelQuotaProviderClaude      = "claude"
+	ModelChannelQuotaProviderCodex       = "codex"
+	ModelChannelQuotaProviderAntigravity = "antigravity"
+	ModelChannelQuotaProviderAuto        = "auto"
+)
+
+// ModelChannelQuotaProviders are the values of ModelChannelQuotaProvider, in order.
+var ModelChannelQuotaProviders = []string{"claude", "codex", "antigravity", "auto"}
+
+type ModelChannelQuotaSpec struct {
+	Source   string `json:"source"`
+	Provider string `json:"provider"`
+}
+
+// Values of ModelChannelAliasAPI.
+const (
+	ModelChannelAliasAPIMessages  = "messages"
+	ModelChannelAliasAPIResponses = "responses"
+	ModelChannelAliasAPIChat      = "chat"
+)
+
+// ModelChannelAliasAPIs are the values of ModelChannelAliasAPI, in order.
+var ModelChannelAliasAPIs = []string{"messages", "responses", "chat"}
+
+type ModelChannelDefaultAlias struct {
+	Runtime       string   `json:"runtime,omitempty"`
+	API           string   `json:"api,omitempty"`
+	Name          string   `json:"name"`
+	Model         string   `json:"model,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	SmallModel    string   `json:"small_model,omitempty"`
+	CompactWindow int      `json:"compact_window,omitempty"`
+	Args          []string `json:"args,omitempty"`
+}
+
+// ModelChannelSpec: live channel metadata returned by model_channel.describe. Never carries API keys or secret
+// headers.
+type ModelChannelSpec struct {
+	State          ModelChannelSpecState      `json:"state"`
+	Etag           string                     `json:"etag,omitempty"`
+	DisplayName    string                     `json:"display_name,omitempty"`
+	BaseURL        string                     `json:"base_url,omitempty"`
+	Auth           string                     `json:"auth,omitempty"`
+	Endpoints      []ModelChannelEndpointSpec `json:"endpoints,omitempty"`
+	ModelPolicy    *ModelChannelPolicySpec    `json:"model_policy,omitempty"`
+	Models         []ModelChannelModelSpec    `json:"models,omitempty"`
+	Quota          *ModelChannelQuotaSpec     `json:"quota,omitempty"`
+	DefaultAliases []ModelChannelDefaultAlias `json:"default_aliases,omitempty"`
+}
+
+type ModelChannelChangedEvent struct {
+	Contribution ModelChannelContributionID `json:"contribution,omitempty"`
+	Reason       string                     `json:"reason,omitempty"`
+}
+
 // AssistantErrorCode: error.code of the assistant calls besides permission_denied (data {scope: "assistant.read"}, or
 // "assistant.memory.read" for assistant.memory, or "assistant.entries.read" for assistant.entries.list, or
 // "assistant.events" for assistant.event): invalid_params; not_found (assistant.messages: no such conversation in the
-// assistant's own space); assistant_offline (the manager is away: try again); machine_offline (the assistant's
-// computer is not connected or not set up: try again); assistant.event only: no_main_conversation (the user has no
-// main conversation: nothing was started or changed, do not retry until they have one); rate_limited (data
-// {retry_after} in seconds: too many events from this extension); queue_full (this extension already has the most
-// events waiting behind a running turn: try again later).
+// assistant's own space; assistant.event: explicit conversation_id does not match an active owner assistant
+// conversation); assistant_offline (the manager is away: try again); machine_offline (the assistant's computer is not
+// connected or not set up: try again); assistant.event only: no_main_conversation (the user has no main conversation:
+// nothing was started or changed, do not retry until they have one); rate_limited (data {retry_after} in seconds: too
+// many events from this extension); queue_full (this extension already has the most events waiting behind a running
+// turn: try again later). Managed rulebook writes only: conflict (data {current_head_id, existing_id}: read again and
+// retry against the current head).
 const (
 	AssistantErrorCodeInvalidParams      = "invalid_params"
 	AssistantErrorCodeNotFound           = "not_found"
@@ -6376,10 +6930,11 @@ const (
 	AssistantErrorCodeNoMainConversation = "no_main_conversation"
 	AssistantErrorCodeRateLimited        = "rate_limited"
 	AssistantErrorCodeQueueFull          = "queue_full"
+	AssistantErrorCodeConflict           = "conflict"
 )
 
 // AssistantErrorCodes are the values of AssistantErrorCode, in order.
-var AssistantErrorCodes = []string{"invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full"}
+var AssistantErrorCodes = []string{"invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full", "conflict"}
 
 // AssistantConversationsParams: assistant.conversations (assistant.read): the conversations last active at or after
 // since, newest first.
@@ -6501,6 +7056,8 @@ type AssistantEntrySource struct {
 	CardID  string `json:"card_id,omitempty"`
 	File    string `json:"file,omitempty"`
 	Line    int    `json:"line,omitempty"`
+	// The extension whose app screen the owner wrote the entry on (a managed rulebook's owner write).
+	UI string `json:"ui,omitempty"`
 }
 
 type AssistantEntryScope struct {
@@ -6544,6 +7101,7 @@ type AssistantLedgerEntry struct {
 	ExtID       string                  `json:"ext_id,omitempty"`
 	OriginSpace string                  `json:"origin_space"`
 	Category    []string                `json:"category"`
+	Rule        *AssistantEntryRule     `json:"rule,omitempty"`
 }
 
 type AssistantEntriesParams struct {
@@ -6563,10 +7121,121 @@ type AssistantEntriesResult struct {
 	HasMore bool                   `json:"has_more"`
 }
 
+// AssistantEntryRule: the structured part of a managed rulebook entry (type rule). Its rulebook is mirrored as the
+// tag rulebook:<slug>.
+type AssistantEntryRule struct {
+	Rulebook string `json:"rulebook"`
+	// The rule's stable key: ^[a-z0-9][a-z0-9._-]{1,79}$; one active entry per key in a rulebook.
+	Key         string `json:"key"`
+	Group       string `json:"group"`
+	Priority    int    `json:"priority,omitempty"`
+	CompactText string `json:"compact_text,omitempty"`
+	// A date, YYYY-MM-DD.
+	ReviewBy       string `json:"review_by,omitempty"`
+	UntilCondition string `json:"until_condition,omitempty"`
+	SupersedeNote  string `json:"supersede_note,omitempty"`
+	ProvenanceNote string `json:"provenance_note,omitempty"`
+}
+
+// AssistantRulebookScope: the scope a rulebook's entries are written with.
+type AssistantRulebookScope struct {
+	Executor string   `json:"executor,omitempty"`
+	Machine  []string `json:"machine,omitempty"`
+	Project  []string `json:"project,omitempty"`
+	Personal bool     `json:"personal,omitempty"`
+}
+
+// AssistantRulebookAudience: who reads the rulebook: conversation roles (main, leader, leader:<slug>), a project, and
+// whether its snapshot is put in their context.
+type AssistantRulebookAudience struct {
+	Roles          []string `json:"roles,omitempty"`
+	Project        string   `json:"project,omitempty"`
+	InjectSnapshot bool     `json:"inject_snapshot,omitempty"`
+}
+
+// AssistantRulebookWriters: who may write it: conversation roles (main, leader, leader:<slug>) and the owner on the
+// extension's app screen.
+type AssistantRulebookWriters struct {
+	Roles []string `json:"roles,omitempty"`
+	AppUI bool     `json:"app_ui,omitempty"`
+}
+
+// AssistantRulebookMaterialize: an optional read-only copy on one computer, named by slug only (never a path).
+type AssistantRulebookMaterialize struct {
+	Enabled    bool   `json:"enabled,omitempty"`
+	MachineID  string `json:"machine_id,omitempty"`
+	TargetSlug string `json:"target_slug,omitempty"`
+}
+
+// AssistantRulebookConfig: one managed rulebook the owner set up (assistant.rulebooks).
+type AssistantRulebookConfig struct {
+	Slug             string                        `json:"slug"`
+	Title            string                        `json:"title"`
+	Description      string                        `json:"description,omitempty"`
+	Groups           []string                      `json:"groups,omitempty"`
+	MaxLines         int                           `json:"max_lines,omitempty"`
+	MaxBytes         int                           `json:"max_bytes,omitempty"`
+	SnapshotMaxBytes int                           `json:"snapshot_max_bytes,omitempty"`
+	Scope            *AssistantRulebookScope       `json:"scope,omitempty"`
+	Audience         *AssistantRulebookAudience    `json:"audience,omitempty"`
+	Writers          *AssistantRulebookWriters     `json:"writers,omitempty"`
+	HeaderNotice     string                        `json:"header_notice,omitempty"`
+	Materialize      *AssistantRulebookMaterialize `json:"materialize,omitempty"`
+}
+
+// AssistantRulebooksListParams: assistant.rulebooks.list (assistant.entries.read): no parameters.
+type AssistantRulebooksListParams struct {
+}
+
+type AssistantRulebooksListResult struct {
+	Rulebooks []AssistantRulebookConfig `json:"rulebooks"`
+}
+
+// AssistantEntriesWriteParams: assistant.entries.write (assistant.entries.write): one type rule entry of a registered
+// rulebook. replace_ids are active entries of the same rulebook it merges (each gets a superseded record);
+// expected_head_id must still be the newest entry of its chain; idempotency_key makes a repeat answer the first write
+// with deduplicated true.
+type AssistantEntriesWriteParams struct {
+	Entry          AssistantLedgerEntry `json:"entry"`
+	OwnerUIToken   string               `json:"owner_ui_token,omitempty"`
+	CallerSession  string               `json:"caller_session,omitempty"`
+	ReplaceIds     []string             `json:"replace_ids,omitempty"`
+	ExpectedHeadID string               `json:"expected_head_id,omitempty"`
+	IdempotencyKey string               `json:"idempotency_key,omitempty"`
+}
+
+type AssistantEntriesWriteResult struct {
+	Entry        AssistantLedgerEntry `json:"entry"`
+	ID           string               `json:"id"`
+	HeadID       string               `json:"head_id"`
+	ReplacedIds  []string             `json:"replaced_ids,omitempty"`
+	Deduplicated bool                 `json:"deduplicated,omitempty"`
+}
+
+// AssistantEntriesWithdrawParams: assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark
+// wrong one active rule of a registered rulebook, with a reason.
+type AssistantEntriesWithdrawParams struct {
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason"`
+	OwnerUIToken   string `json:"owner_ui_token,omitempty"`
+	CallerSession  string `json:"caller_session,omitempty"`
+	ExpectedHeadID string `json:"expected_head_id,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+}
+
+type AssistantEntriesWithdrawResult struct {
+	Entry  AssistantLedgerEntry `json:"entry"`
+	ID     string               `json:"id"`
+	HeadID string               `json:"head_id"`
+}
+
 type AssistantEntriesChangedEvent struct {
 	ID       string `json:"id"`
 	RecordID string `json:"record_id"`
 	Status   string `json:"status"`
+	// The managed rulebook of the changed entry; absent for any other entry.
+	Rulebook string `json:"rulebook,omitempty"`
 }
 
 // AssistantEventSeverity: how much the user should care. info: tell them only if it matters to what they are doing;
@@ -6645,10 +7314,11 @@ func (v *AssistantEventReplace) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// AssistantEventParams: assistant.event (assistant.events): one event for the assistant's main conversation. The
-// assistant gets it as something an extension observed, never as the user's words, and decides what to tell the user.
-// An event with the same key as one of this extension's still waiting behind a running turn replaces it, unless
-// replace is false. Lengths are in characters.
+// AssistantEventParams: assistant.event (assistant.events): one event for the assistant's main conversation, or an
+// explicit active owner assistant conversation when conversation_id is set. The assistant gets it as something an
+// extension observed, never as the user's words, and decides what to tell the user. An event with the same key as one
+// of this extension's still waiting behind a running turn replaces it, unless replace is false. Lengths are in
+// characters.
 type AssistantEventParams struct {
 	// What the event is about (one monitored thing). The same extension and key replace an event not yet delivered.
 	Key      string `json:"key"`
@@ -6663,7 +7333,15 @@ type AssistantEventParams struct {
 	State AssistantEventState `json:"state,omitempty"`
 	// false keeps an earlier event with the same key as its own message instead of replacing it. Absent is true.
 	Replace AssistantEventReplace `json:"replace,omitzero"`
+	// Optional target assistant conversation id. Absent delivers to the main conversation.
+	ConversationID AssistantConversationID `json:"conversation_id,omitempty"`
 }
+
+// AssistantConversationID: canonical logical id of an assistant conversation targeted by assistant.event.
+type AssistantConversationID string
+
+// String returns the ID as it is on the wire.
+func (v AssistantConversationID) String() string { return string(v) }
 
 // AssistantEventDelivery: what happened to the event. delivered: sent into the idle main conversation now. queued:
 // the conversation is running (or not reachable just now), so it goes in when its turn ends. replaced: it took the
@@ -6679,6 +7357,55 @@ var AssistantEventDeliveries = []string{"delivered", "queued", "replaced"}
 
 type AssistantEventResult struct {
 	Delivery string `json:"delivery"`
+}
+
+// AssistantGateRulesParams: assistant.gate_rules asks the extension for dynamic rules of one assistant command-gate
+// contribution. The call is optional: older extensions answer unknown_method and use only their static gate file.
+type AssistantGateRulesParams struct {
+	Contribution string `json:"contribution"`
+}
+
+// AssistantGateRule: one dynamic command-gate rule, with exactly the static gate file's method/path/body/action shape
+// and first-match semantics.
+type AssistantGateRule struct {
+	// An HTTP method or * for every method.
+	Method string `json:"method"`
+	// A slash-separated path pattern: * matches one segment and ** matches the remainder.
+	Path string `json:"path"`
+	// Optional top-level JSON request-body fields that must match.
+	Body   map[string]AssistantGateRuleBodyValue `json:"body,omitempty"`
+	Action string                                `json:"action"`
+}
+
+// AssistantGateRuleBodyValue: one arbitrary JSON value in a dynamic gate rule's top-level request-body matcher.
+// It stays opaque: A gate body matcher may compare any JSON scalar, array, or object.
+type AssistantGateRuleBodyValue json.RawMessage
+
+// MarshalJSON writes the JSON as it is (null when empty).
+func (v AssistantGateRuleBodyValue) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(v).MarshalJSON()
+}
+
+// UnmarshalJSON keeps a copy of the JSON as it is.
+func (v *AssistantGateRuleBodyValue) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(v).UnmarshalJSON(data)
+}
+
+// Values of AssistantGateRuleAction.
+const (
+	AssistantGateRuleActionAllow   = "allow"
+	AssistantGateRuleActionConfirm = "confirm"
+	AssistantGateRuleActionDeny    = "deny"
+)
+
+// AssistantGateRuleActions are the values of AssistantGateRuleAction, in order.
+var AssistantGateRuleActions = []string{"allow", "confirm", "deny"}
+
+// AssistantGateRulesResult: dynamic rules to prepend to the static gate file's rules, after manager and per-chat user
+// rules. An empty array is valid. Any malformed or invalid response is rejected as a whole in favor of the static
+// rules.
+type AssistantGateRulesResult struct {
+	Rules []AssistantGateRule `json:"rules"`
 }
 
 // AssistantDataStatusParams: assistant.data_status takes no parameters.
@@ -9087,598 +9814,639 @@ func (v requiredJSONView) MarshalJSON() ([]byte, error) {
 
 // newDef makes a value of each definition, for tests that read examples by definition name.
 var newDef = map[string]func() any{
-	"Manifest":                      func() any { return new(Manifest) },
-	"HostIntegrationSpec":           func() any { return new(HostIntegrationSpec) },
-	"ToolSpec":                      func() any { return new(ToolSpec) },
-	"ToolCheck":                     func() any { return new(ToolCheck) },
-	"ToolArchive":                   func() any { return new(ToolArchive) },
-	"ToolNPM":                       func() any { return new(ToolNPM) },
-	"AuthSpec":                      func() any { return new(AuthSpec) },
-	"UpgradeSpec":                   func() any { return new(UpgradeSpec) },
-	"Dependency":                    func() any { return new(Dependency) },
-	"Exports":                       func() any { return new(Exports) },
-	"ExportedPoint":                 func() any { return new(ExportedPoint) },
-	"PackMember":                    func() any { return new(PackMember) },
-	"Engines":                       func() any { return new(Engines) },
-	"Runtime":                       func() any { return new(Runtime) },
-	"SourceRuntime":                 func() any { return new(SourceRuntime) },
-	"Resources":                     func() any { return new(Resources) },
-	"NodeRuntime":                   func() any { return new(NodeRuntime) },
-	"NodePermissions":               func() any { return new(NodePermissions) },
-	"SecretSpec":                    func() any { return new(SecretSpec) },
-	"SetupGuideSpec":                func() any { return new(SetupGuideSpec) },
-	"SetupGuideStep":                func() any { return new(SetupGuideStep) },
-	"Permissions":                   func() any { return new(Permissions) },
-	"BrowserPermission":             func() any { return new(BrowserPermission) },
-	"StoragePermission":             func() any { return new(StoragePermission) },
-	"Contributes":                   func() any { return new(Contributes) },
-	"SkillItem":                     func() any { return new(SkillItem) },
-	"PromptItem":                    func() any { return new(PromptItem) },
-	"ThemeColors":                   func() any { return new(ThemeColors) },
-	"ThemeItem":                     func() any { return new(ThemeItem) },
-	"LookTexts":                     func() any { return new(LookTexts) },
-	"LookAvatarDark":                func() any { return new(LookAvatarDark) },
-	"LookAvatar":                    func() any { return new(LookAvatar) },
-	"LookPalette":                   func() any { return new(LookPalette) },
-	"LookColors":                    func() any { return new(LookColors) },
-	"LookDotState":                  func() any { return new(LookDotState) },
-	"LookDotStates":                 func() any { return new(LookDotStates) },
-	"LookDot":                       func() any { return new(LookDot) },
-	"LookItem":                      func() any { return new(LookItem) },
-	"TriageTemplateItem":            func() any { return new(TriageTemplateItem) },
-	"AuthRelayItem":                 func() any { return new(AuthRelayItem) },
-	"SecretProviderItem":            func() any { return new(SecretProviderItem) },
-	"RepositoryProviderItem":        func() any { return new(RepositoryProviderItem) },
-	"TextLookupItem":                func() any { return new(TextLookupItem) },
-	"DiskOffloadItem":               func() any { return new(DiskOffloadItem) },
-	"CloudHostItem":                 func() any { return new(CloudHostItem) },
-	"CloudCustomAction":             func() any { return new(CloudCustomAction) },
-	"MemorySourceItem":              func() any { return new(MemorySourceItem) },
-	"RepositoryLinkLabel":           func() any { return new(RepositoryLinkLabel) },
-	"RoutineFactsItem":              func() any { return new(RoutineFactsItem) },
-	"ErrorReportsItem":              func() any { return new(ErrorReportsItem) },
-	"TunnelItem":                    func() any { return new(TunnelItem) },
-	"AgentFilterItem":               func() any { return new(AgentFilterItem) },
-	"ConnectorItem":                 func() any { return new(ConnectorItem) },
-	"TrackAttention":                func() any { return new(TrackAttention) },
-	"TrackSidebar":                  func() any { return new(TrackSidebar) },
-	"TrackKindConfig":               func() any { return new(TrackKindConfig) },
-	"TrackKindItem":                 func() any { return new(TrackKindItem) },
-	"NamedItem":                     func() any { return new(NamedItem) },
-	"QuotaItem":                     func() any { return new(QuotaItem) },
-	"UsageItem":                     func() any { return new(UsageItem) },
-	"ProviderItem":                  func() any { return new(ProviderItem) },
-	"ProviderModel":                 func() any { return new(ProviderModel) },
-	"APIItem":                       func() any { return new(APIItem) },
-	"APIReceipt":                    func() any { return new(APIReceipt) },
-	"AssistantItem":                 func() any { return new(AssistantItem) },
-	"MCPServerItem":                 func() any { return new(MCPServerItem) },
-	"UIItem":                        func() any { return new(UIItem) },
-	"UIGroup":                       func() any { return new(UIGroup) },
-	"AgentSourceItem":               func() any { return new(AgentSourceItem) },
-	"ChannelItem":                   func() any { return new(ChannelItem) },
-	"ChannelCapabilities":           func() any { return new(ChannelCapabilities) },
-	"EventsItem":                    func() any { return new(EventsItem) },
-	"ShortcutItem":                  func() any { return new(ShortcutItem) },
-	"ShortcutParam":                 func() any { return new(ShortcutParam) },
-	"Frame":                         func() any { return new(Frame) },
-	"RPCError":                      func() any { return new(RPCError) },
-	"AuthStatus":                    func() any { return new(AuthStatus) },
-	"AuthStepParams":                func() any { return new(AuthStepParams) },
-	"AuthField":                     func() any { return new(AuthField) },
-	"AuthPrompt":                    func() any { return new(AuthPrompt) },
-	"SettingsCheckParams":           func() any { return new(SettingsCheckParams) },
-	"SettingsCheckResult":           func() any { return new(SettingsCheckResult) },
-	"InitializeParams":              func() any { return new(InitializeParams) },
-	"ExportedContribution":          func() any { return new(ExportedContribution) },
-	"HubInfo":                       func() any { return new(HubInfo) },
-	"ExtensionInfo":                 func() any { return new(ExtensionInfo) },
-	"InitializeResult":              func() any { return new(InitializeResult) },
-	"UIParams":                      func() any { return new(UIParams) },
-	"UIImageParams":                 func() any { return new(UIImageParams) },
-	"UIImage":                       func() any { return new(UIImage) },
-	"UIMachine":                     func() any { return new(UIMachine) },
-	"UILauncher":                    func() any { return new(UILauncher) },
-	"UIInboxItem":                   func() any { return new(UIInboxItem) },
-	"BadgeEvent":                    func() any { return new(BadgeEvent) },
-	"InvalidateEvent":               func() any { return new(InvalidateEvent) },
-	"UIContext":                     func() any { return new(UIContext) },
-	"UIRequest":                     func() any { return new(UIRequest) },
-	"UIPlace":                       func() any { return new(UIPlace) },
-	"UIPlaces":                      func() any { return new(UIPlaces) },
-	"WidgetPlace":                   func() any { return new(WidgetPlace) },
-	"WidgetPlaces":                  func() any { return new(WidgetPlaces) },
-	"WidgetRequest":                 func() any { return new(WidgetRequest) },
-	"WidgetAnswer":                  func() any { return new(WidgetAnswer) },
-	"DeviceWidget":                  func() any { return new(DeviceWidget) },
-	"DeviceWidgets":                 func() any { return new(DeviceWidgets) },
-	"WidgetPush":                    func() any { return new(WidgetPush) },
-	"ShortcutPlace":                 func() any { return new(ShortcutPlace) },
-	"ShortcutPlaces":                func() any { return new(ShortcutPlaces) },
-	"ShortcutRequest":               func() any { return new(ShortcutRequest) },
-	"ShortcutRunParams":             func() any { return new(ShortcutRunParams) },
-	"ShortcutResult":                func() any { return new(ShortcutResult) },
-	"NotifyAction":                  func() any { return new(NotifyAction) },
-	"NotifyActionInput":             func() any { return new(NotifyActionInput) },
-	"ErrorFrame":                    func() any { return new(ErrorFrame) },
-	"ErrorException":                func() any { return new(ErrorException) },
-	"ErrorBreadcrumb":               func() any { return new(ErrorBreadcrumb) },
-	"ErrorReport":                   func() any { return new(ErrorReport) },
-	"ErrorReportsDeliver":           func() any { return new(ErrorReportsDeliver) },
-	"AuthRelayCompleteParams":       func() any { return new(AuthRelayCompleteParams) },
-	"AuthRelayResult":               func() any { return new(AuthRelayResult) },
-	"TextLookupStateParams":         func() any { return new(TextLookupStateParams) },
-	"TextLookupStateResult":         func() any { return new(TextLookupStateResult) },
-	"TextLookupLookupParams":        func() any { return new(TextLookupLookupParams) },
-	"TextLookupSense":               func() any { return new(TextLookupSense) },
-	"TextLookupLookupResult":        func() any { return new(TextLookupLookupResult) },
-	"TextLookupSaveParams":          func() any { return new(TextLookupSaveParams) },
-	"TextLookupRemoveParams":        func() any { return new(TextLookupRemoveParams) },
-	"TextLookupSavedResult":         func() any { return new(TextLookupSavedResult) },
-	"SecretPurpose":                 func() any { return new(SecretPurpose) },
-	"SecretsDescribeParams":         func() any { return new(SecretsDescribeParams) },
-	"SecretsDescribeResult":         func() any { return new(SecretsDescribeResult) },
-	"SecretsResolveParams":          func() any { return new(SecretsResolveParams) },
-	"SecretsResolveResult":          func() any { return new(SecretsResolveResult) },
-	"SecretStoreField":              func() any { return new(SecretStoreField) },
-	"SecretStoreTarget":             func() any { return new(SecretStoreTarget) },
-	"SecretStoreParams":             func() any { return new(SecretStoreParams) },
-	"SecretStoreResult":             func() any { return new(SecretStoreResult) },
-	"SecretsUsedEvent":              func() any { return new(SecretsUsedEvent) },
-	"ExtensionNotification":         func() any { return new(ExtensionNotification) },
-	"View":                          func() any { return new(View) },
-	"Section":                       func() any { return new(Section) },
-	"Component":                     func() any { return new(Component) },
-	"GraphNode":                     func() any { return new(GraphNode) },
-	"GraphNodeLink":                 func() any { return new(GraphNodeLink) },
-	"GraphEdge":                     func() any { return new(GraphEdge) },
-	"SceneCamera":                   func() any { return new(SceneCamera) },
-	"SceneShape":                    func() any { return new(SceneShape) },
-	"SceneLabel":                    func() any { return new(SceneLabel) },
-	"ScenePin":                      func() any { return new(ScenePin) },
-	"SceneLight":                    func() any { return new(SceneLight) },
-	"MapCoordinate":                 func() any { return new(MapCoordinate) },
-	"MapViewport":                   func() any { return new(MapViewport) },
-	"MapMarker":                     func() any { return new(MapMarker) },
-	"MapRoute":                      func() any { return new(MapRoute) },
-	"MapLink":                       func() any { return new(MapLink) },
-	"ImageSource":                   func() any { return new(ImageSource) },
-	"RowControl":                    func() any { return new(RowControl) },
-	"RowAction":                     func() any { return new(RowAction) },
-	"Spark":                         func() any { return new(Spark) },
-	"Tile":                          func() any { return new(Tile) },
-	"Gauge":                         func() any { return new(Gauge) },
-	"SectionLink":                   func() any { return new(SectionLink) },
-	"Tabs":                          func() any { return new(Tabs) },
-	"Tab":                           func() any { return new(Tab) },
-	"Fact":                          func() any { return new(Fact) },
-	"Crumb":                         func() any { return new(Crumb) },
-	"TreeEntry":                     func() any { return new(TreeEntry) },
-	"LineRange":                     func() any { return new(LineRange) },
-	"Hunk":                          func() any { return new(Hunk) },
-	"Thread":                        func() any { return new(Thread) },
-	"Comment":                       func() any { return new(Comment) },
-	"ComposerButton":                func() any { return new(ComposerButton) },
-	"AssistantView":                 func() any { return new(AssistantView) },
-	"ViewAction":                    func() any { return new(ViewAction) },
-	"ViewActionInput":               func() any { return new(ViewActionInput) },
-	"AssistantHTMLActionInput":      func() any { return new(AssistantHTMLActionInput) },
-	"AssistantHTMLOpenResult":       func() any { return new(AssistantHTMLOpenResult) },
-	"ViewChangedError":              func() any { return new(ViewChangedError) },
-	"Action":                        func() any { return new(Action) },
-	"Push":                          func() any { return new(Push) },
-	"Search":                        func() any { return new(Search) },
-	"Filter":                        func() any { return new(Filter) },
-	"More":                          func() any { return new(More) },
-	"Avatar":                        func() any { return new(Avatar) },
-	"Thumbnail":                     func() any { return new(Thumbnail) },
-	"TableColumn":                   func() any { return new(TableColumn) },
-	"EmptyButton":                   func() any { return new(EmptyButton) },
-	"Badge":                         func() any { return new(Badge) },
-	"Choice":                        func() any { return new(Choice) },
-	"ChartSeries":                   func() any { return new(ChartSeries) },
-	"ChartPoint":                    func() any { return new(ChartPoint) },
-	"Stat":                          func() any { return new(Stat) },
-	"ActionResult":                  func() any { return new(ActionResult) },
-	"FileLines":                     func() any { return new(FileLines) },
-	"Review":                        func() any { return new(Review) },
-	"PersonaCard":                   func() any { return new(PersonaCard) },
-	"CardAmount":                    func() any { return new(CardAmount) },
-	"CardPart":                      func() any { return new(CardPart) },
-	"MessagingComposerMode":         func() any { return new(MessagingComposerMode) },
-	"MessagingLink":                 func() any { return new(MessagingLink) },
-	"MessagingItem":                 func() any { return new(MessagingItem) },
-	"MessagingSource":               func() any { return new(MessagingSource) },
-	"MessagingSources":              func() any { return new(MessagingSources) },
-	"MessagingStatus":               func() any { return new(MessagingStatus) },
-	"MessagingMe":                   func() any { return new(MessagingMe) },
-	"MessagingAccount":              func() any { return new(MessagingAccount) },
-	"MessagingAccounts":             func() any { return new(MessagingAccounts) },
-	"MessagingConversation":         func() any { return new(MessagingConversation) },
-	"MessagingConversationPage":     func() any { return new(MessagingConversationPage) },
-	"MessagingPerson":               func() any { return new(MessagingPerson) },
-	"MessagingMembers":              func() any { return new(MessagingMembers) },
-	"MessagingReplyTo":              func() any { return new(MessagingReplyTo) },
-	"MessagingThread":               func() any { return new(MessagingThread) },
-	"MessagingReaction":             func() any { return new(MessagingReaction) },
-	"MessagingDecoration":           func() any { return new(MessagingDecoration) },
-	"MessagingAction":               func() any { return new(MessagingAction) },
-	"MessagingEditVersion":          func() any { return new(MessagingEditVersion) },
-	"MessagingMessage":              func() any { return new(MessagingMessage) },
-	"MessagingMessagePage":          func() any { return new(MessagingMessagePage) },
-	"MessagingMessageAnswer":        func() any { return new(MessagingMessageAnswer) },
-	"MessagingList":                 func() any { return new(MessagingList) },
-	"MessagingMediaSize":            func() any { return new(MessagingMediaSize) },
-	"MessagingField":                func() any { return new(MessagingField) },
-	"MessagingPreview":              func() any { return new(MessagingPreview) },
-	"MessagingPart":                 func() any { return new(MessagingPart) },
-	"MessagingMention":              func() any { return new(MessagingMention) },
-	"MessagingOutgoing":             func() any { return new(MessagingOutgoing) },
-	"MessagingSendReceipt":          func() any { return new(MessagingSendReceipt) },
-	"MessagingCompose":              func() any { return new(MessagingCompose) },
-	"MessagingComposeAnswer":        func() any { return new(MessagingComposeAnswer) },
-	"MessagingReadReport":           func() any { return new(MessagingReadReport) },
-	"MessagingReadState":            func() any { return new(MessagingReadState) },
-	"MessagingReadStates":           func() any { return new(MessagingReadStates) },
-	"MessagingChatPin":              func() any { return new(MessagingChatPin) },
-	"MessagingChatPins":             func() any { return new(MessagingChatPins) },
-	"MessagingPinTarget":            func() any { return new(MessagingPinTarget) },
-	"MessagingPinTargetAnswer":      func() any { return new(MessagingPinTargetAnswer) },
-	"MessagingPinAnswer":            func() any { return new(MessagingPinAnswer) },
-	"MessagingEmoji":                func() any { return new(MessagingEmoji) },
-	"MessagingEmojiGroup":           func() any { return new(MessagingEmojiGroup) },
-	"MessagingEmojis":               func() any { return new(MessagingEmojis) },
-	"MessagingQuickReactions":       func() any { return new(MessagingQuickReactions) },
-	"MessagingURLPreview":           func() any { return new(MessagingURLPreview) },
-	"MessagingProfileField":         func() any { return new(MessagingProfileField) },
-	"MessagingProfile":              func() any { return new(MessagingProfile) },
-	"MessagingChatOpened":           func() any { return new(MessagingChatOpened) },
-	"MessagingDocBlock":             func() any { return new(MessagingDocBlock) },
-	"MessagingDocPermission":        func() any { return new(MessagingDocPermission) },
-	"MessagingDocument":             func() any { return new(MessagingDocument) },
-	"MessagingCommentReply":         func() any { return new(MessagingCommentReply) },
-	"MessagingCommentThread":        func() any { return new(MessagingCommentThread) },
-	"MessagingCommentThreads":       func() any { return new(MessagingCommentThreads) },
-	"MessagingCommentWrite":         func() any { return new(MessagingCommentWrite) },
-	"MessagingResolve":              func() any { return new(MessagingResolve) },
-	"MessagingPostImage":            func() any { return new(MessagingPostImage) },
-	"MessagingPost":                 func() any { return new(MessagingPost) },
-	"MessagingPostComment":          func() any { return new(MessagingPostComment) },
-	"MessagingPostComments":         func() any { return new(MessagingPostComments) },
-	"MessagingChanged":              func() any { return new(MessagingChanged) },
-	"MessagingConversationRef":      func() any { return new(MessagingConversationRef) },
-	"MessagingError":                func() any { return new(MessagingError) },
-	"ConnectorCatalog":              func() any { return new(ConnectorCatalog) },
-	"ConnectorCatalogSource":        func() any { return new(ConnectorCatalogSource) },
-	"ConnectorCatalogTool":          func() any { return new(ConnectorCatalogTool) },
-	"ConnectorCatalogAnnotations":   func() any { return new(ConnectorCatalogAnnotations) },
-	"ConnectorCatalogCallParams":    func() any { return new(ConnectorCatalogCallParams) },
-	"ConnectorSubscriptionFields":   func() any { return new(ConnectorSubscriptionFields) },
-	"ConnectorSubscriptionRecipe":   func() any { return new(ConnectorSubscriptionRecipe) },
-	"ConnectorAutoConfirm":          func() any { return new(ConnectorAutoConfirm) },
-	"Empty":                         func() any { return new(Empty) },
-	"ConnectorInitParams":           func() any { return new(ConnectorInitParams) },
-	"ConnectorManifest":             func() any { return new(ConnectorManifest) },
-	"ConnectorParams":               func() any { return new(ConnectorParams) },
-	"ConnectorStatus":               func() any { return new(ConnectorStatus) },
-	"ConnectorTool":                 func() any { return new(ConnectorTool) },
-	"ConnectorTools":                func() any { return new(ConnectorTools) },
-	"ConnectorCallParams":           func() any { return new(ConnectorCallParams) },
-	"ConnectorCallResult":           func() any { return new(ConnectorCallResult) },
-	"ConnectorToolImage":            func() any { return new(ConnectorToolImage) },
-	"ConnectorAction":               func() any { return new(ConnectorAction) },
-	"ConnectorDescribeResult":       func() any { return new(ConnectorDescribeResult) },
-	"ConnectorDoParams":             func() any { return new(ConnectorDoParams) },
-	"ConnectorRecallParams":         func() any { return new(ConnectorRecallParams) },
-	"ConnectorRecallResult":         func() any { return new(ConnectorRecallResult) },
-	"ConnectorRecallCanParams":      func() any { return new(ConnectorRecallCanParams) },
-	"ConnectorRecallCanResult":      func() any { return new(ConnectorRecallCanResult) },
-	"ConnectorRecallDoParams":       func() any { return new(ConnectorRecallDoParams) },
-	"ConnectorRecallDoResult":       func() any { return new(ConnectorRecallDoResult) },
-	"ConnectorThreadParams":         func() any { return new(ConnectorThreadParams) },
-	"ConnectorThreadPage":           func() any { return new(ConnectorThreadPage) },
-	"ConnectorThreadChat":           func() any { return new(ConnectorThreadChat) },
-	"ConnectorThreadMessage":        func() any { return new(ConnectorThreadMessage) },
-	"ConnectorThreadPerson":         func() any { return new(ConnectorThreadPerson) },
-	"ConnectorThreadMedia":          func() any { return new(ConnectorThreadMedia) },
-	"ConnectorThreadQuote":          func() any { return new(ConnectorThreadQuote) },
-	"ConnectorThreadLabel":          func() any { return new(ConnectorThreadLabel) },
-	"ConnectorThreadBranch":         func() any { return new(ConnectorThreadBranch) },
-	"ConnectorThreadCode":           func() any { return new(ConnectorThreadCode) },
-	"ConnectorThreadCheck":          func() any { return new(ConnectorThreadCheck) },
-	"ConnectorMediaParams":          func() any { return new(ConnectorMediaParams) },
-	"ConnectorMedia":                func() any { return new(ConnectorMedia) },
-	"ConnectorCollectResult":        func() any { return new(ConnectorCollectResult) },
-	"ConnectorInboxThing":           func() any { return new(ConnectorInboxThing) },
-	"ConnectorOwnerPromise":         func() any { return new(ConnectorOwnerPromise) },
-	"ConnectorTag":                  func() any { return new(ConnectorTag) },
-	"ConnectorThingExtra":           func() any { return new(ConnectorThingExtra) },
-	"ConnectorThingGroup":           func() any { return new(ConnectorThingGroup) },
-	"ConnectorThingParent":          func() any { return new(ConnectorThingParent) },
-	"ConnectorInboxReply":           func() any { return new(ConnectorInboxReply) },
-	"ConnectorInboxMention":         func() any { return new(ConnectorInboxMention) },
-	"ConnectorStatusChange":         func() any { return new(ConnectorStatusChange) },
-	"ConnectorSettleParams":         func() any { return new(ConnectorSettleParams) },
-	"ConnectorSettled":              func() any { return new(ConnectorSettled) },
-	"ConnectorGroupToolParams":      func() any { return new(ConnectorGroupToolParams) },
-	"ConnectorGroupAppendParams":    func() any { return new(ConnectorGroupAppendParams) },
-	"ConnectorGroupFallbackParams":  func() any { return new(ConnectorGroupFallbackParams) },
-	"ConnectorGroupEvent":           func() any { return new(ConnectorGroupEvent) },
-	"ConnectorGroupFallback":        func() any { return new(ConnectorGroupFallback) },
-	"ConnectorGroupAssign":          func() any { return new(ConnectorGroupAssign) },
-	"ConnectorGroupNew":             func() any { return new(ConnectorGroupNew) },
-	"ConnectorChangesParams":        func() any { return new(ConnectorChangesParams) },
-	"ConnectorChangesResult":        func() any { return new(ConnectorChangesResult) },
-	"ConnectorChatBatch":            func() any { return new(ConnectorChatBatch) },
-	"ConnectorArchiveChat":          func() any { return new(ConnectorArchiveChat) },
-	"ConnectorArchiveMessage":       func() any { return new(ConnectorArchiveMessage) },
-	"ConnectorHistoryChats":         func() any { return new(ConnectorHistoryChats) },
-	"ConnectorHistoryChat":          func() any { return new(ConnectorHistoryChat) },
-	"ConnectorHistoryParams":        func() any { return new(ConnectorHistoryParams) },
-	"ConnectorHistoryPage":          func() any { return new(ConnectorHistoryPage) },
-	"ConnectorPace":                 func() any { return new(ConnectorPace) },
-	"ConnectorHistoryAnchorsParams": func() any { return new(ConnectorHistoryAnchorsParams) },
-	"ConnectorHistoryAnchors":       func() any { return new(ConnectorHistoryAnchors) },
-	"ConnectorHistoryAnchor":        func() any { return new(ConnectorHistoryAnchor) },
-	"ConnectorItems":                func() any { return new(ConnectorItems) },
-	"ConnectorKBItem":               func() any { return new(ConnectorKBItem) },
-	"ConnectorKBSourceRef":          func() any { return new(ConnectorKBSourceRef) },
-	"ConnectorKBProvenance":         func() any { return new(ConnectorKBProvenance) },
-	"ConnectorKBEvidence":           func() any { return new(ConnectorKBEvidence) },
-	"ConnectorDocTitleParams":       func() any { return new(ConnectorDocTitleParams) },
-	"ConnectorDocTitle":             func() any { return new(ConnectorDocTitle) },
-	"ConnectorSnapshotParams":       func() any { return new(ConnectorSnapshotParams) },
-	"ConnectorSnapshot":             func() any { return new(ConnectorSnapshot) },
-	"ConnectorSnapshotChats":        func() any { return new(ConnectorSnapshotChats) },
-	"ConnectorSnapshotChat":         func() any { return new(ConnectorSnapshotChat) },
-	"ConnectorSnapshotMeeting":      func() any { return new(ConnectorSnapshotMeeting) },
-	"ConnectorLoginParams":          func() any { return new(ConnectorLoginParams) },
-	"ConnectorPrompt":               func() any { return new(ConnectorPrompt) },
-	"ConnectorField":                func() any { return new(ConnectorField) },
-	"ConnectorQRCode":               func() any { return new(ConnectorQRCode) },
-	"ConnectorOptions":              func() any { return new(ConnectorOptions) },
-	"ConnectorOptionsParams":        func() any { return new(ConnectorOptionsParams) },
-	"ConnectorMachineParams":        func() any { return new(ConnectorMachineParams) },
-	"ConnectorAuthSource":           func() any { return new(ConnectorAuthSource) },
-	"ConnectorAuth":                 func() any { return new(ConnectorAuth) },
-	"ConnectorSecret":               func() any { return new(ConnectorSecret) },
-	"ConnectorSecretSaveParams":     func() any { return new(ConnectorSecretSaveParams) },
-	"ConnectorGhTokenParams":        func() any { return new(ConnectorGhTokenParams) },
-	"ConnectorSentRecordParams":     func() any { return new(ConnectorSentRecordParams) },
-	"ConnectorGhToken":              func() any { return new(ConnectorGhToken) },
-	"ConnectorPostsPutParams":       func() any { return new(ConnectorPostsPutParams) },
-	"ConnectorPostPut":              func() any { return new(ConnectorPostPut) },
-	"ConnectorPost":                 func() any { return new(ConnectorPost) },
-	"ConnectorPostComment":          func() any { return new(ConnectorPostComment) },
-	"ConnectorPostsPut":             func() any { return new(ConnectorPostsPut) },
-	"ConnectorPostsCommentsParams":  func() any { return new(ConnectorPostsCommentsParams) },
-	"ConnectorPostsPendingParams":   func() any { return new(ConnectorPostsPendingParams) },
-	"ConnectorPostsPending":         func() any { return new(ConnectorPostsPending) },
-	"ConnectorPendingPost":          func() any { return new(ConnectorPendingPost) },
-	"ConnectorArchiveChatsParams":   func() any { return new(ConnectorArchiveChatsParams) },
-	"ConnectorArchivedChats":        func() any { return new(ConnectorArchivedChats) },
-	"ConnectorArchivedChat":         func() any { return new(ConnectorArchivedChat) },
-	"ConnectorChangedEvent":         func() any { return new(ConnectorChangedEvent) },
-	"ChannelReceiveParams":          func() any { return new(ChannelReceiveParams) },
-	"ChannelMessage":                func() any { return new(ChannelMessage) },
-	"ChannelBlob":                   func() any { return new(ChannelBlob) },
-	"ChannelStatusParams":           func() any { return new(ChannelStatusParams) },
-	"ChannelAccount":                func() any { return new(ChannelAccount) },
-	"ChannelSendParams":             func() any { return new(ChannelSendParams) },
-	"ChannelSendResult":             func() any { return new(ChannelSendResult) },
-	"ChannelTypingParams":           func() any { return new(ChannelTypingParams) },
-	"ChannelEditParams":             func() any { return new(ChannelEditParams) },
-	"KBImportCheckpointParams":      func() any { return new(KBImportCheckpointParams) },
-	"KBImportCheckpointResult":      func() any { return new(KBImportCheckpointResult) },
-	"KBSentMarkersParams":           func() any { return new(KBSentMarkersParams) },
-	"KBSentMarker":                  func() any { return new(KBSentMarker) },
-	"KBSentMarkersResult":           func() any { return new(KBSentMarkersResult) },
-	"KBConflict":                    func() any { return new(KBConflict) },
-	"KBEvidence":                    func() any { return new(KBEvidence) },
-	"KBProvenance":                  func() any { return new(KBProvenance) },
-	"KBHandle":                      func() any { return new(KBHandle) },
-	"KBListParams":                  func() any { return new(KBListParams) },
-	"KBListResult":                  func() any { return new(KBListResult) },
-	"KBEntry":                       func() any { return new(KBEntry) },
-	"KBRecentParams":                func() any { return new(KBRecentParams) },
-	"KBRecentResult":                func() any { return new(KBRecentResult) },
-	"KBGetParams":                   func() any { return new(KBGetParams) },
-	"KBGetResult":                   func() any { return new(KBGetResult) },
-	"KBDetail":                      func() any { return new(KBDetail) },
-	"KBDetailSpeakers":              func() any { return new(KBDetailSpeakers) },
-	"KBDetailSpeakerPerson":         func() any { return new(KBDetailSpeakerPerson) },
-	"KBProjectSource":               func() any { return new(KBProjectSource) },
-	"KBProjectFreshness":            func() any { return new(KBProjectFreshness) },
-	"KBProjectFieldFreshness":       func() any { return new(KBProjectFieldFreshness) },
-	"KBProjectCutoff":               func() any { return new(KBProjectCutoff) },
-	"KBProjectEvidenceRef":          func() any { return new(KBProjectEvidenceRef) },
-	"KBProfileRecord":               func() any { return new(KBProfileRecord) },
-	"KBPersonProfile":               func() any { return new(KBPersonProfile) },
-	"KBProfileItem":                 func() any { return new(KBProfileItem) },
-	"KBProfileCommitment":           func() any { return new(KBProfileCommitment) },
-	"KBIgnoredField":                func() any { return new(KBIgnoredField) },
-	"KBTopicPoint":                  func() any { return new(KBTopicPoint) },
-	"KBTopicSource":                 func() any { return new(KBTopicSource) },
-	"KBMomentRef":                   func() any { return new(KBMomentRef) },
-	"KBRecordingSegment":            func() any { return new(KBRecordingSegment) },
-	"KBDayParams":                   func() any { return new(KBDayParams) },
-	"KBDayResult":                   func() any { return new(KBDayResult) },
-	"KBDayMessage":                  func() any { return new(KBDayMessage) },
-	"KBSearchParams":                func() any { return new(KBSearchParams) },
-	"KBSearchResult":                func() any { return new(KBSearchResult) },
-	"KBHit":                         func() any { return new(KBHit) },
-	"KBUpdateParams":                func() any { return new(KBUpdateParams) },
-	"KBUpdateResult":                func() any { return new(KBUpdateResult) },
-	"KBPutRecordingParams":          func() any { return new(KBPutRecordingParams) },
-	"KBRecordingMinutes":            func() any { return new(KBRecordingMinutes) },
-	"KBMinutesItem":                 func() any { return new(KBMinutesItem) },
-	"KBMinutesPoint":                func() any { return new(KBMinutesPoint) },
-	"KBMinutesAction":               func() any { return new(KBMinutesAction) },
-	"KBRecordingMeeting":            func() any { return new(KBRecordingMeeting) },
-	"KBPutRecordingResult":          func() any { return new(KBPutRecordingResult) },
-	"KBOwnerParams":                 func() any { return new(KBOwnerParams) },
-	"KBOwner":                       func() any { return new(KBOwner) },
-	"KBChangedEvent":                func() any { return new(KBChangedEvent) },
-	"KBForgottenEvent":              func() any { return new(KBForgottenEvent) },
-	"TodoEventThread":               func() any { return new(TodoEventThread) },
-	"TodoEventResponsible":          func() any { return new(TodoEventResponsible) },
-	"TodoChangedEvent":              func() any { return new(TodoChangedEvent) },
-	"TodoEventDecision":             func() any { return new(TodoEventDecision) },
-	"TodoDecisionEvent":             func() any { return new(TodoDecisionEvent) },
-	"LeaderChangedEvent":            func() any { return new(LeaderChangedEvent) },
-	"LeaderReportEvent":             func() any { return new(LeaderReportEvent) },
-	"ModelMessage":                  func() any { return new(ModelMessage) },
-	"ModelCompleteParams":           func() any { return new(ModelCompleteParams) },
-	"ModelUsage":                    func() any { return new(ModelUsage) },
-	"ModelCompleteResult":           func() any { return new(ModelCompleteResult) },
-	"ModelAttempt":                  func() any { return new(ModelAttempt) },
-	"ModelNotOffered":               func() any { return new(ModelNotOffered) },
-	"ModelCandidatesFailed":         func() any { return new(ModelCandidatesFailed) },
-	"ModelPause":                    func() any { return new(ModelPause) },
-	"ModelInvalidOutput":            func() any { return new(ModelInvalidOutput) },
-	"ModelRefusal":                  func() any { return new(ModelRefusal) },
-	"AssistantConversationsParams":  func() any { return new(AssistantConversationsParams) },
-	"AssistantConversation":         func() any { return new(AssistantConversation) },
-	"AssistantConversationsResult":  func() any { return new(AssistantConversationsResult) },
-	"AssistantMessagesParams":       func() any { return new(AssistantMessagesParams) },
-	"AssistantMessage":              func() any { return new(AssistantMessage) },
-	"AssistantMemoryParams":         func() any { return new(AssistantMemoryParams) },
-	"AssistantMemoryEntry":          func() any { return new(AssistantMemoryEntry) },
-	"AssistantMemoryResult":         func() any { return new(AssistantMemoryResult) },
-	"AssistantMessagesResult":       func() any { return new(AssistantMessagesResult) },
-	"AssistantEntrySource":          func() any { return new(AssistantEntrySource) },
-	"AssistantEntryScope":           func() any { return new(AssistantEntryScope) },
-	"AssistantEntryScopeFilter":     func() any { return new(AssistantEntryScopeFilter) },
-	"AssistantEntryDecision":        func() any { return new(AssistantEntryDecision) },
-	"AssistantLedgerEntry":          func() any { return new(AssistantLedgerEntry) },
-	"AssistantEntriesParams":        func() any { return new(AssistantEntriesParams) },
-	"AssistantEntriesResult":        func() any { return new(AssistantEntriesResult) },
-	"AssistantEntriesChangedEvent":  func() any { return new(AssistantEntriesChangedEvent) },
-	"AssistantEventParams":          func() any { return new(AssistantEventParams) },
-	"AssistantEventResult":          func() any { return new(AssistantEventResult) },
-	"AssistantDataStatusParams":     func() any { return new(AssistantDataStatusParams) },
-	"AssistantDataItem":             func() any { return new(AssistantDataItem) },
-	"AssistantDataStatusResult":     func() any { return new(AssistantDataStatusResult) },
-	"MachinesPairLinkParams":        func() any { return new(MachinesPairLinkParams) },
-	"MachinesPairLinkResult":        func() any { return new(MachinesPairLinkResult) },
-	"MachinesStatusParams":          func() any { return new(MachinesStatusParams) },
-	"MachinesStatusResult":          func() any { return new(MachinesStatusResult) },
-	"BrowserMachinesParams":         func() any { return new(BrowserMachinesParams) },
-	"BrowserMachine":                func() any { return new(BrowserMachine) },
-	"BrowserMachinesResult":         func() any { return new(BrowserMachinesResult) },
-	"BrowserRunParams":              func() any { return new(BrowserRunParams) },
-	"BrowserRunResult":              func() any { return new(BrowserRunResult) },
-	"StorageEmptyParams":            func() any { return new(StorageEmptyParams) },
-	"StorageRequestResult":          func() any { return new(StorageRequestResult) },
-	"StorageKeyParams":              func() any { return new(StorageKeyParams) },
-	"StorageEntry":                  func() any { return new(StorageEntry) },
-	"StorageListParams":             func() any { return new(StorageListParams) },
-	"StorageMutationItem":           func() any { return new(StorageMutationItem) },
-	"StorageListResult":             func() any { return new(StorageListResult) },
-	"StorageOperation":              func() any { return new(StorageOperation) },
-	"StorageTransactionParams":      func() any { return new(StorageTransactionParams) },
-	"StorageTransactionResult":      func() any { return new(StorageTransactionResult) },
-	"StorageQueueListParams":        func() any { return new(StorageQueueListParams) },
-	"StorageJob":                    func() any { return new(StorageJob) },
-	"StorageQueueListResult":        func() any { return new(StorageQueueListResult) },
-	"StorageEnqueueParams":          func() any { return new(StorageEnqueueParams) },
-	"StorageJobResult":              func() any { return new(StorageJobResult) },
-	"StorageClaimParams":            func() any { return new(StorageClaimParams) },
-	"StorageClaimResult":            func() any { return new(StorageClaimResult) },
-	"StorageRenewParams":            func() any { return new(StorageRenewParams) },
-	"StorageSettleParams":           func() any { return new(StorageSettleParams) },
-	"StorageRetryParams":            func() any { return new(StorageRetryParams) },
-	"StorageDeleteResult":           func() any { return new(StorageDeleteResult) },
-	"StorageBlobCreateParams":       func() any { return new(StorageBlobCreateParams) },
-	"StorageBlobCreateResult":       func() any { return new(StorageBlobCreateResult) },
-	"StorageBlobWriteParams":        func() any { return new(StorageBlobWriteParams) },
-	"StorageBlobWriteResult":        func() any { return new(StorageBlobWriteResult) },
-	"StorageBlobMutateParams":       func() any { return new(StorageBlobMutateParams) },
-	"StorageBlobFinishResult":       func() any { return new(StorageBlobFinishResult) },
-	"StorageBlobReadParams":         func() any { return new(StorageBlobReadParams) },
-	"StorageBlobReadResult":         func() any { return new(StorageBlobReadResult) },
-	"UIStreamCapability":            func() any { return new(UIStreamCapability) },
-	"UIStreamSnapshot":              func() any { return new(UIStreamSnapshot) },
-	"UIStreamDelta":                 func() any { return new(UIStreamDelta) },
-	"UIStreamEvent":                 func() any { return new(UIStreamEvent) },
-	"UIStreamOperation":             func() any { return new(UIStreamOperation) },
-	"UIStreamRequest":               func() any { return new(UIStreamRequest) },
-	"UIStreamClientEnvelope":        func() any { return new(UIStreamClientEnvelope) },
-	"UIStreamActionResult":          func() any { return new(UIStreamActionResult) },
-	"UIStreamPush":                  func() any { return new(UIStreamPush) },
-	"UIStreamFileLines":             func() any { return new(UIStreamFileLines) },
-	"UIStreamReceipt":               func() any { return new(UIStreamReceipt) },
-	"UIStreamFailure":               func() any { return new(UIStreamFailure) },
-	"UIStreamServerEnvelope":        func() any { return new(UIStreamServerEnvelope) },
-	"UIPageSnapshot":                func() any { return new(UIPageSnapshot) },
-	"TranscriptionStartParams":      func() any { return new(TranscriptionStartParams) },
-	"TranscriptionStartResult":      func() any { return new(TranscriptionStartResult) },
-	"TranscriptionAudioParams":      func() any { return new(TranscriptionAudioParams) },
-	"TranscriptionJobParams":        func() any { return new(TranscriptionJobParams) },
-	"TranscriptionSegment":          func() any { return new(TranscriptionSegment) },
-	"TranscriptionGap":              func() any { return new(TranscriptionGap) },
-	"TranscriptionFinishResult":     func() any { return new(TranscriptionFinishResult) },
-	"RepoParseParams":               func() any { return new(RepoParseParams) },
-	"RepoParseResult":               func() any { return new(RepoParseResult) },
-	"RepoCheckParams":               func() any { return new(RepoCheckParams) },
-	"RepoIdentity":                  func() any { return new(RepoIdentity) },
-	"RepoLinkParams":                func() any { return new(RepoLinkParams) },
-	"RepoLinkResult":                func() any { return new(RepoLinkResult) },
-	"RepoDescribeParams":            func() any { return new(RepoDescribeParams) },
-	"RepoDescribeResult":            func() any { return new(RepoDescribeResult) },
-	"RepoPRStatusParams":            func() any { return new(RepoPRStatusParams) },
-	"RepoPRStatusResult":            func() any { return new(RepoPRStatusResult) },
-	"MemoryEntriesParams":           func() any { return new(MemoryEntriesParams) },
-	"MemoryEntriesResult":           func() any { return new(MemoryEntriesResult) },
-	"MemoryEntry":                   func() any { return new(MemoryEntry) },
-	"OffloadTool":                   func() any { return new(OffloadTool) },
-	"OffloadItem":                   func() any { return new(OffloadItem) },
-	"OffloadMore":                   func() any { return new(OffloadMore) },
-	"OffloadInventoryParams":        func() any { return new(OffloadInventoryParams) },
-	"OffloadInventory":              func() any { return new(OffloadInventory) },
-	"OffloadRunParams":              func() any { return new(OffloadRunParams) },
-	"OffloadRunItem":                func() any { return new(OffloadRunItem) },
-	"OffloadRunResult":              func() any { return new(OffloadRunResult) },
-	"OffloadJobParams":              func() any { return new(OffloadJobParams) },
-	"OffloadJobItem":                func() any { return new(OffloadJobItem) },
-	"OffloadJob":                    func() any { return new(OffloadJob) },
-	"OffloadProvider":               func() any { return new(OffloadProvider) },
-	"OffloadProviders":              func() any { return new(OffloadProviders) },
-	"OffloadRunRequest":             func() any { return new(OffloadRunRequest) },
-	"OffloadStarted":                func() any { return new(OffloadStarted) },
-	"OffloadError":                  func() any { return new(OffloadError) },
-	"CloudInstanceRef":              func() any { return new(CloudInstanceRef) },
-	"CloudSpec":                     func() any { return new(CloudSpec) },
-	"CloudLifecycle":                func() any { return new(CloudLifecycle) },
-	"CloudInstance":                 func() any { return new(CloudInstance) },
-	"CloudInstancesParams":          func() any { return new(CloudInstancesParams) },
-	"CloudInstanceList":             func() any { return new(CloudInstanceList) },
-	"CloudInstanceParams":           func() any { return new(CloudInstanceParams) },
-	"CloudActionParams":             func() any { return new(CloudActionParams) },
-	"CloudSnapshot":                 func() any { return new(CloudSnapshot) },
-	"CloudActionResult":             func() any { return new(CloudActionResult) },
-	"CloudSnapshotsParams":          func() any { return new(CloudSnapshotsParams) },
-	"CloudSnapshotList":             func() any { return new(CloudSnapshotList) },
-	"CloudProvider":                 func() any { return new(CloudProvider) },
-	"CloudProviders":                func() any { return new(CloudProviders) },
-	"CloudHostAction":               func() any { return new(CloudHostAction) },
-	"CloudHost":                     func() any { return new(CloudHost) },
-	"CloudProviderProblem":          func() any { return new(CloudProviderProblem) },
-	"CloudHosts":                    func() any { return new(CloudHosts) },
-	"CloudBinding":                  func() any { return new(CloudBinding) },
-	"CloudBindings":                 func() any { return new(CloudBindings) },
-	"CloudBindRequest":              func() any { return new(CloudBindRequest) },
-	"CloudRecovery":                 func() any { return new(CloudRecovery) },
-	"CloudMachine":                  func() any { return new(CloudMachine) },
-	"CloudActionRequest":            func() any { return new(CloudActionRequest) },
-	"CloudActionOutcome":            func() any { return new(CloudActionOutcome) },
-	"CloudSnapshots":                func() any { return new(CloudSnapshots) },
-	"CloudAuditEntry":               func() any { return new(CloudAuditEntry) },
-	"CloudAudit":                    func() any { return new(CloudAudit) },
-	"CloudError":                    func() any { return new(CloudError) },
-	"RoutineFactsParams":            func() any { return new(RoutineFactsParams) },
-	"RoutineReportSection":          func() any { return new(RoutineReportSection) },
-	"RoutineFactsResult":            func() any { return new(RoutineFactsResult) },
+	"Manifest":                       func() any { return new(Manifest) },
+	"HostIntegrationSpec":            func() any { return new(HostIntegrationSpec) },
+	"ToolSpec":                       func() any { return new(ToolSpec) },
+	"ToolCheck":                      func() any { return new(ToolCheck) },
+	"ToolArchive":                    func() any { return new(ToolArchive) },
+	"ToolNPM":                        func() any { return new(ToolNPM) },
+	"AuthSpec":                       func() any { return new(AuthSpec) },
+	"UpgradeSpec":                    func() any { return new(UpgradeSpec) },
+	"Dependency":                     func() any { return new(Dependency) },
+	"Exports":                        func() any { return new(Exports) },
+	"ExportedPoint":                  func() any { return new(ExportedPoint) },
+	"PackMember":                     func() any { return new(PackMember) },
+	"Engines":                        func() any { return new(Engines) },
+	"Runtime":                        func() any { return new(Runtime) },
+	"SourceRuntime":                  func() any { return new(SourceRuntime) },
+	"Resources":                      func() any { return new(Resources) },
+	"NodeRuntime":                    func() any { return new(NodeRuntime) },
+	"NodePermissions":                func() any { return new(NodePermissions) },
+	"SecretSpec":                     func() any { return new(SecretSpec) },
+	"SetupGuideSpec":                 func() any { return new(SetupGuideSpec) },
+	"SetupGuideStep":                 func() any { return new(SetupGuideStep) },
+	"Permissions":                    func() any { return new(Permissions) },
+	"BrowserPermission":              func() any { return new(BrowserPermission) },
+	"StoragePermission":              func() any { return new(StoragePermission) },
+	"Contributes":                    func() any { return new(Contributes) },
+	"SkillItem":                      func() any { return new(SkillItem) },
+	"WebShellItem":                   func() any { return new(WebShellItem) },
+	"PromptItem":                     func() any { return new(PromptItem) },
+	"ThemeColors":                    func() any { return new(ThemeColors) },
+	"ThemeItem":                      func() any { return new(ThemeItem) },
+	"LookTexts":                      func() any { return new(LookTexts) },
+	"LookAvatarDark":                 func() any { return new(LookAvatarDark) },
+	"LookAvatar":                     func() any { return new(LookAvatar) },
+	"LookPalette":                    func() any { return new(LookPalette) },
+	"LookColors":                     func() any { return new(LookColors) },
+	"LookDotState":                   func() any { return new(LookDotState) },
+	"LookDotStates":                  func() any { return new(LookDotStates) },
+	"LookDot":                        func() any { return new(LookDot) },
+	"LookItem":                       func() any { return new(LookItem) },
+	"TriageTemplateItem":             func() any { return new(TriageTemplateItem) },
+	"AuthRelayItem":                  func() any { return new(AuthRelayItem) },
+	"SecretProviderItem":             func() any { return new(SecretProviderItem) },
+	"RepositoryProviderItem":         func() any { return new(RepositoryProviderItem) },
+	"TextLookupItem":                 func() any { return new(TextLookupItem) },
+	"DiskOffloadItem":                func() any { return new(DiskOffloadItem) },
+	"CloudHostItem":                  func() any { return new(CloudHostItem) },
+	"CloudCustomAction":              func() any { return new(CloudCustomAction) },
+	"MemorySourceItem":               func() any { return new(MemorySourceItem) },
+	"RepositoryLinkLabel":            func() any { return new(RepositoryLinkLabel) },
+	"RoutineFactsItem":               func() any { return new(RoutineFactsItem) },
+	"ErrorReportsItem":               func() any { return new(ErrorReportsItem) },
+	"TunnelItem":                     func() any { return new(TunnelItem) },
+	"AgentFilterItem":                func() any { return new(AgentFilterItem) },
+	"ConnectorItem":                  func() any { return new(ConnectorItem) },
+	"TrackAttention":                 func() any { return new(TrackAttention) },
+	"TrackSidebar":                   func() any { return new(TrackSidebar) },
+	"TrackKindConfig":                func() any { return new(TrackKindConfig) },
+	"TrackKindItem":                  func() any { return new(TrackKindItem) },
+	"NamedItem":                      func() any { return new(NamedItem) },
+	"QuotaItem":                      func() any { return new(QuotaItem) },
+	"UsageItem":                      func() any { return new(UsageItem) },
+	"ProviderItem":                   func() any { return new(ProviderItem) },
+	"ProviderModel":                  func() any { return new(ProviderModel) },
+	"ModelChannelCredential":         func() any { return new(ModelChannelCredential) },
+	"ModelChannelStaticEndpoint":     func() any { return new(ModelChannelStaticEndpoint) },
+	"ModelChannelItem":               func() any { return new(ModelChannelItem) },
+	"APIItem":                        func() any { return new(APIItem) },
+	"APIReceipt":                     func() any { return new(APIReceipt) },
+	"AssistantItem":                  func() any { return new(AssistantItem) },
+	"MCPServerItem":                  func() any { return new(MCPServerItem) },
+	"UIItem":                         func() any { return new(UIItem) },
+	"UIGroup":                        func() any { return new(UIGroup) },
+	"AgentSourceItem":                func() any { return new(AgentSourceItem) },
+	"ChannelItem":                    func() any { return new(ChannelItem) },
+	"ChannelCapabilities":            func() any { return new(ChannelCapabilities) },
+	"EventsItem":                     func() any { return new(EventsItem) },
+	"ShortcutItem":                   func() any { return new(ShortcutItem) },
+	"ShortcutParam":                  func() any { return new(ShortcutParam) },
+	"Frame":                          func() any { return new(Frame) },
+	"RPCError":                       func() any { return new(RPCError) },
+	"AuthStatus":                     func() any { return new(AuthStatus) },
+	"AuthStepParams":                 func() any { return new(AuthStepParams) },
+	"AuthField":                      func() any { return new(AuthField) },
+	"AuthPrompt":                     func() any { return new(AuthPrompt) },
+	"SettingsCheckParams":            func() any { return new(SettingsCheckParams) },
+	"SettingsCheckResult":            func() any { return new(SettingsCheckResult) },
+	"InitializeParams":               func() any { return new(InitializeParams) },
+	"ExportedContribution":           func() any { return new(ExportedContribution) },
+	"HubInfo":                        func() any { return new(HubInfo) },
+	"ExtensionInfo":                  func() any { return new(ExtensionInfo) },
+	"InitializeResult":               func() any { return new(InitializeResult) },
+	"UIParams":                       func() any { return new(UIParams) },
+	"UIImageParams":                  func() any { return new(UIImageParams) },
+	"UIImage":                        func() any { return new(UIImage) },
+	"UIMachine":                      func() any { return new(UIMachine) },
+	"UILauncher":                     func() any { return new(UILauncher) },
+	"UIInboxItem":                    func() any { return new(UIInboxItem) },
+	"BadgeEvent":                     func() any { return new(BadgeEvent) },
+	"InvalidateEvent":                func() any { return new(InvalidateEvent) },
+	"UIContext":                      func() any { return new(UIContext) },
+	"UIRequest":                      func() any { return new(UIRequest) },
+	"UIPlace":                        func() any { return new(UIPlace) },
+	"UIPlaces":                       func() any { return new(UIPlaces) },
+	"WidgetPlace":                    func() any { return new(WidgetPlace) },
+	"WidgetPlaces":                   func() any { return new(WidgetPlaces) },
+	"WidgetRequest":                  func() any { return new(WidgetRequest) },
+	"WidgetAnswer":                   func() any { return new(WidgetAnswer) },
+	"DeviceWidget":                   func() any { return new(DeviceWidget) },
+	"DeviceWidgets":                  func() any { return new(DeviceWidgets) },
+	"WidgetPush":                     func() any { return new(WidgetPush) },
+	"ShortcutPlace":                  func() any { return new(ShortcutPlace) },
+	"ShortcutPlaces":                 func() any { return new(ShortcutPlaces) },
+	"ShortcutRequest":                func() any { return new(ShortcutRequest) },
+	"ShortcutRunParams":              func() any { return new(ShortcutRunParams) },
+	"ShortcutResult":                 func() any { return new(ShortcutResult) },
+	"NotifyAction":                   func() any { return new(NotifyAction) },
+	"NotifyActionInput":              func() any { return new(NotifyActionInput) },
+	"ErrorFrame":                     func() any { return new(ErrorFrame) },
+	"ErrorException":                 func() any { return new(ErrorException) },
+	"ErrorBreadcrumb":                func() any { return new(ErrorBreadcrumb) },
+	"ErrorReport":                    func() any { return new(ErrorReport) },
+	"ErrorReportsDeliver":            func() any { return new(ErrorReportsDeliver) },
+	"AuthRelayCompleteParams":        func() any { return new(AuthRelayCompleteParams) },
+	"AuthRelayResult":                func() any { return new(AuthRelayResult) },
+	"TextLookupStateParams":          func() any { return new(TextLookupStateParams) },
+	"TextLookupStateResult":          func() any { return new(TextLookupStateResult) },
+	"TextLookupLookupParams":         func() any { return new(TextLookupLookupParams) },
+	"TextLookupSense":                func() any { return new(TextLookupSense) },
+	"TextLookupLookupResult":         func() any { return new(TextLookupLookupResult) },
+	"TextLookupSaveParams":           func() any { return new(TextLookupSaveParams) },
+	"TextLookupRemoveParams":         func() any { return new(TextLookupRemoveParams) },
+	"TextLookupSavedResult":          func() any { return new(TextLookupSavedResult) },
+	"SecretPurpose":                  func() any { return new(SecretPurpose) },
+	"SecretsDescribeParams":          func() any { return new(SecretsDescribeParams) },
+	"SecretsDescribeResult":          func() any { return new(SecretsDescribeResult) },
+	"SecretsResolveParams":           func() any { return new(SecretsResolveParams) },
+	"SecretsResolveResult":           func() any { return new(SecretsResolveResult) },
+	"SecretStoreField":               func() any { return new(SecretStoreField) },
+	"SecretStoreTarget":              func() any { return new(SecretStoreTarget) },
+	"SecretStoreParams":              func() any { return new(SecretStoreParams) },
+	"SecretStoreResult":              func() any { return new(SecretStoreResult) },
+	"SecretsUsedEvent":               func() any { return new(SecretsUsedEvent) },
+	"ExtensionNotification":          func() any { return new(ExtensionNotification) },
+	"View":                           func() any { return new(View) },
+	"Section":                        func() any { return new(Section) },
+	"Component":                      func() any { return new(Component) },
+	"GraphNode":                      func() any { return new(GraphNode) },
+	"GraphNodeLink":                  func() any { return new(GraphNodeLink) },
+	"GraphEdge":                      func() any { return new(GraphEdge) },
+	"SceneCamera":                    func() any { return new(SceneCamera) },
+	"SceneShape":                     func() any { return new(SceneShape) },
+	"SceneLabel":                     func() any { return new(SceneLabel) },
+	"ScenePin":                       func() any { return new(ScenePin) },
+	"SceneLight":                     func() any { return new(SceneLight) },
+	"MapCoordinate":                  func() any { return new(MapCoordinate) },
+	"MapViewport":                    func() any { return new(MapViewport) },
+	"MapMarker":                      func() any { return new(MapMarker) },
+	"MapRoute":                       func() any { return new(MapRoute) },
+	"MapLink":                        func() any { return new(MapLink) },
+	"ImageSource":                    func() any { return new(ImageSource) },
+	"RowControl":                     func() any { return new(RowControl) },
+	"RowAction":                      func() any { return new(RowAction) },
+	"Spark":                          func() any { return new(Spark) },
+	"Tile":                           func() any { return new(Tile) },
+	"Gauge":                          func() any { return new(Gauge) },
+	"SectionLink":                    func() any { return new(SectionLink) },
+	"Tabs":                           func() any { return new(Tabs) },
+	"Tab":                            func() any { return new(Tab) },
+	"Fact":                           func() any { return new(Fact) },
+	"Crumb":                          func() any { return new(Crumb) },
+	"TreeEntry":                      func() any { return new(TreeEntry) },
+	"LineRange":                      func() any { return new(LineRange) },
+	"Hunk":                           func() any { return new(Hunk) },
+	"Thread":                         func() any { return new(Thread) },
+	"Comment":                        func() any { return new(Comment) },
+	"ComposerButton":                 func() any { return new(ComposerButton) },
+	"AssistantView":                  func() any { return new(AssistantView) },
+	"ViewAction":                     func() any { return new(ViewAction) },
+	"ViewActionInput":                func() any { return new(ViewActionInput) },
+	"AssistantHTMLActionInput":       func() any { return new(AssistantHTMLActionInput) },
+	"AssistantHTMLOpenResult":        func() any { return new(AssistantHTMLOpenResult) },
+	"ViewChangedError":               func() any { return new(ViewChangedError) },
+	"Action":                         func() any { return new(Action) },
+	"Push":                           func() any { return new(Push) },
+	"Search":                         func() any { return new(Search) },
+	"Filter":                         func() any { return new(Filter) },
+	"More":                           func() any { return new(More) },
+	"Avatar":                         func() any { return new(Avatar) },
+	"Thumbnail":                      func() any { return new(Thumbnail) },
+	"TableColumn":                    func() any { return new(TableColumn) },
+	"EmptyButton":                    func() any { return new(EmptyButton) },
+	"Badge":                          func() any { return new(Badge) },
+	"Choice":                         func() any { return new(Choice) },
+	"ChartSeries":                    func() any { return new(ChartSeries) },
+	"ChartPoint":                     func() any { return new(ChartPoint) },
+	"Stat":                           func() any { return new(Stat) },
+	"ActionResult":                   func() any { return new(ActionResult) },
+	"FileLines":                      func() any { return new(FileLines) },
+	"Review":                         func() any { return new(Review) },
+	"PersonaCard":                    func() any { return new(PersonaCard) },
+	"CardAmount":                     func() any { return new(CardAmount) },
+	"CardPart":                       func() any { return new(CardPart) },
+	"MessagingComposerMode":          func() any { return new(MessagingComposerMode) },
+	"MessagingLink":                  func() any { return new(MessagingLink) },
+	"MessagingItem":                  func() any { return new(MessagingItem) },
+	"MessagingSource":                func() any { return new(MessagingSource) },
+	"MessagingSources":               func() any { return new(MessagingSources) },
+	"MessagingStatus":                func() any { return new(MessagingStatus) },
+	"MessagingMe":                    func() any { return new(MessagingMe) },
+	"MessagingAccount":               func() any { return new(MessagingAccount) },
+	"MessagingAccounts":              func() any { return new(MessagingAccounts) },
+	"MessagingConversation":          func() any { return new(MessagingConversation) },
+	"MessagingConversationPage":      func() any { return new(MessagingConversationPage) },
+	"MessagingPerson":                func() any { return new(MessagingPerson) },
+	"MessagingMembers":               func() any { return new(MessagingMembers) },
+	"MessagingReplyTo":               func() any { return new(MessagingReplyTo) },
+	"MessagingThread":                func() any { return new(MessagingThread) },
+	"MessagingReaction":              func() any { return new(MessagingReaction) },
+	"MessagingDecoration":            func() any { return new(MessagingDecoration) },
+	"MessagingAction":                func() any { return new(MessagingAction) },
+	"MessagingEditVersion":           func() any { return new(MessagingEditVersion) },
+	"MessagingMessage":               func() any { return new(MessagingMessage) },
+	"MessagingMessagePage":           func() any { return new(MessagingMessagePage) },
+	"MessagingMessageAnswer":         func() any { return new(MessagingMessageAnswer) },
+	"MessagingList":                  func() any { return new(MessagingList) },
+	"MessagingMediaSize":             func() any { return new(MessagingMediaSize) },
+	"MessagingField":                 func() any { return new(MessagingField) },
+	"MessagingPreview":               func() any { return new(MessagingPreview) },
+	"MessagingPart":                  func() any { return new(MessagingPart) },
+	"MessagingMention":               func() any { return new(MessagingMention) },
+	"MessagingOutgoing":              func() any { return new(MessagingOutgoing) },
+	"MessagingSendReceipt":           func() any { return new(MessagingSendReceipt) },
+	"MessagingCompose":               func() any { return new(MessagingCompose) },
+	"MessagingComposeAnswer":         func() any { return new(MessagingComposeAnswer) },
+	"MessagingReadReport":            func() any { return new(MessagingReadReport) },
+	"MessagingReadState":             func() any { return new(MessagingReadState) },
+	"MessagingReadStates":            func() any { return new(MessagingReadStates) },
+	"MessagingChatPin":               func() any { return new(MessagingChatPin) },
+	"MessagingChatPins":              func() any { return new(MessagingChatPins) },
+	"MessagingPinTarget":             func() any { return new(MessagingPinTarget) },
+	"MessagingPinTargetAnswer":       func() any { return new(MessagingPinTargetAnswer) },
+	"MessagingPinAnswer":             func() any { return new(MessagingPinAnswer) },
+	"MessagingEmoji":                 func() any { return new(MessagingEmoji) },
+	"MessagingEmojiGroup":            func() any { return new(MessagingEmojiGroup) },
+	"MessagingEmojis":                func() any { return new(MessagingEmojis) },
+	"MessagingQuickReactions":        func() any { return new(MessagingQuickReactions) },
+	"MessagingURLPreview":            func() any { return new(MessagingURLPreview) },
+	"MessagingProfileField":          func() any { return new(MessagingProfileField) },
+	"MessagingProfile":               func() any { return new(MessagingProfile) },
+	"MessagingChatOpened":            func() any { return new(MessagingChatOpened) },
+	"MessagingDocBlock":              func() any { return new(MessagingDocBlock) },
+	"MessagingDocPermission":         func() any { return new(MessagingDocPermission) },
+	"MessagingDocument":              func() any { return new(MessagingDocument) },
+	"MessagingCommentReply":          func() any { return new(MessagingCommentReply) },
+	"MessagingCommentThread":         func() any { return new(MessagingCommentThread) },
+	"MessagingCommentThreads":        func() any { return new(MessagingCommentThreads) },
+	"MessagingCommentWrite":          func() any { return new(MessagingCommentWrite) },
+	"MessagingResolve":               func() any { return new(MessagingResolve) },
+	"MessagingPostImage":             func() any { return new(MessagingPostImage) },
+	"MessagingPost":                  func() any { return new(MessagingPost) },
+	"MessagingPostComment":           func() any { return new(MessagingPostComment) },
+	"MessagingPostComments":          func() any { return new(MessagingPostComments) },
+	"MessagingChanged":               func() any { return new(MessagingChanged) },
+	"MessagingConversationRef":       func() any { return new(MessagingConversationRef) },
+	"MessagingError":                 func() any { return new(MessagingError) },
+	"ConnectorCatalog":               func() any { return new(ConnectorCatalog) },
+	"ConnectorCatalogSource":         func() any { return new(ConnectorCatalogSource) },
+	"ConnectorCatalogTool":           func() any { return new(ConnectorCatalogTool) },
+	"ConnectorCatalogAnnotations":    func() any { return new(ConnectorCatalogAnnotations) },
+	"ConnectorCatalogCallParams":     func() any { return new(ConnectorCatalogCallParams) },
+	"ConnectorSubscriptionFields":    func() any { return new(ConnectorSubscriptionFields) },
+	"ConnectorSubscriptionRecipe":    func() any { return new(ConnectorSubscriptionRecipe) },
+	"ConnectorAutoConfirm":           func() any { return new(ConnectorAutoConfirm) },
+	"Empty":                          func() any { return new(Empty) },
+	"ConnectorInitParams":            func() any { return new(ConnectorInitParams) },
+	"ConnectorManifest":              func() any { return new(ConnectorManifest) },
+	"ConnectorParams":                func() any { return new(ConnectorParams) },
+	"ConnectorStatus":                func() any { return new(ConnectorStatus) },
+	"ConnectorTool":                  func() any { return new(ConnectorTool) },
+	"ConnectorTools":                 func() any { return new(ConnectorTools) },
+	"ConnectorCallParams":            func() any { return new(ConnectorCallParams) },
+	"ConnectorCallResult":            func() any { return new(ConnectorCallResult) },
+	"ConnectorToolImage":             func() any { return new(ConnectorToolImage) },
+	"ConnectorAction":                func() any { return new(ConnectorAction) },
+	"ConnectorDescribeResult":        func() any { return new(ConnectorDescribeResult) },
+	"ConnectorDoParams":              func() any { return new(ConnectorDoParams) },
+	"ConnectorRecallParams":          func() any { return new(ConnectorRecallParams) },
+	"ConnectorRecallResult":          func() any { return new(ConnectorRecallResult) },
+	"ConnectorRecallCanParams":       func() any { return new(ConnectorRecallCanParams) },
+	"ConnectorRecallCanResult":       func() any { return new(ConnectorRecallCanResult) },
+	"ConnectorRecallDoParams":        func() any { return new(ConnectorRecallDoParams) },
+	"ConnectorRecallDoResult":        func() any { return new(ConnectorRecallDoResult) },
+	"ConnectorOutboundMention":       func() any { return new(ConnectorOutboundMention) },
+	"ConnectorOutboundPrepareParams": func() any { return new(ConnectorOutboundPrepareParams) },
+	"ConnectorOutboundOption":        func() any { return new(ConnectorOutboundOption) },
+	"ConnectorOutboundPrepareResult": func() any { return new(ConnectorOutboundPrepareResult) },
+	"ConnectorOutboundSendParams":    func() any { return new(ConnectorOutboundSendParams) },
+	"ConnectorOutboundSendResult":    func() any { return new(ConnectorOutboundSendResult) },
+	"ConnectorThreadParams":          func() any { return new(ConnectorThreadParams) },
+	"ConnectorThreadPage":            func() any { return new(ConnectorThreadPage) },
+	"ConnectorThreadChat":            func() any { return new(ConnectorThreadChat) },
+	"ConnectorThreadMessage":         func() any { return new(ConnectorThreadMessage) },
+	"ConnectorThreadPerson":          func() any { return new(ConnectorThreadPerson) },
+	"ConnectorThreadMedia":           func() any { return new(ConnectorThreadMedia) },
+	"ConnectorThreadQuote":           func() any { return new(ConnectorThreadQuote) },
+	"ConnectorThreadLabel":           func() any { return new(ConnectorThreadLabel) },
+	"ConnectorThreadBranch":          func() any { return new(ConnectorThreadBranch) },
+	"ConnectorThreadCode":            func() any { return new(ConnectorThreadCode) },
+	"ConnectorThreadCheck":           func() any { return new(ConnectorThreadCheck) },
+	"ConnectorMediaParams":           func() any { return new(ConnectorMediaParams) },
+	"ConnectorMedia":                 func() any { return new(ConnectorMedia) },
+	"ConnectorCollectResult":         func() any { return new(ConnectorCollectResult) },
+	"ConnectorInboxThing":            func() any { return new(ConnectorInboxThing) },
+	"ConnectorOwnerPromise":          func() any { return new(ConnectorOwnerPromise) },
+	"ConnectorTag":                   func() any { return new(ConnectorTag) },
+	"ConnectorThingExtra":            func() any { return new(ConnectorThingExtra) },
+	"ConnectorThingGroup":            func() any { return new(ConnectorThingGroup) },
+	"ConnectorThingParent":           func() any { return new(ConnectorThingParent) },
+	"ConnectorInboxReply":            func() any { return new(ConnectorInboxReply) },
+	"ConnectorInboxMention":          func() any { return new(ConnectorInboxMention) },
+	"ConnectorStatusChange":          func() any { return new(ConnectorStatusChange) },
+	"ConnectorSettleParams":          func() any { return new(ConnectorSettleParams) },
+	"ConnectorSettled":               func() any { return new(ConnectorSettled) },
+	"ConnectorGroupToolParams":       func() any { return new(ConnectorGroupToolParams) },
+	"ConnectorGroupAppendParams":     func() any { return new(ConnectorGroupAppendParams) },
+	"ConnectorGroupFallbackParams":   func() any { return new(ConnectorGroupFallbackParams) },
+	"ConnectorGroupEvent":            func() any { return new(ConnectorGroupEvent) },
+	"ConnectorGroupFallback":         func() any { return new(ConnectorGroupFallback) },
+	"ConnectorGroupAssign":           func() any { return new(ConnectorGroupAssign) },
+	"ConnectorGroupNew":              func() any { return new(ConnectorGroupNew) },
+	"ConnectorChangesParams":         func() any { return new(ConnectorChangesParams) },
+	"ConnectorChangesResult":         func() any { return new(ConnectorChangesResult) },
+	"ConnectorChatBatch":             func() any { return new(ConnectorChatBatch) },
+	"ConnectorArchiveChat":           func() any { return new(ConnectorArchiveChat) },
+	"ConnectorArchiveMessage":        func() any { return new(ConnectorArchiveMessage) },
+	"ConnectorHistoryChats":          func() any { return new(ConnectorHistoryChats) },
+	"ConnectorHistoryChat":           func() any { return new(ConnectorHistoryChat) },
+	"ConnectorHistoryParams":         func() any { return new(ConnectorHistoryParams) },
+	"ConnectorHistoryPage":           func() any { return new(ConnectorHistoryPage) },
+	"ConnectorPace":                  func() any { return new(ConnectorPace) },
+	"ConnectorHistoryAnchorsParams":  func() any { return new(ConnectorHistoryAnchorsParams) },
+	"ConnectorHistoryAnchors":        func() any { return new(ConnectorHistoryAnchors) },
+	"ConnectorHistoryAnchor":         func() any { return new(ConnectorHistoryAnchor) },
+	"ConnectorItems":                 func() any { return new(ConnectorItems) },
+	"ConnectorKBItem":                func() any { return new(ConnectorKBItem) },
+	"ConnectorKBSourceRef":           func() any { return new(ConnectorKBSourceRef) },
+	"ConnectorKBProvenance":          func() any { return new(ConnectorKBProvenance) },
+	"ConnectorKBDocWriter":           func() any { return new(ConnectorKBDocWriter) },
+	"ConnectorKBEvidence":            func() any { return new(ConnectorKBEvidence) },
+	"ConnectorDocTitleParams":        func() any { return new(ConnectorDocTitleParams) },
+	"ConnectorDocTitle":              func() any { return new(ConnectorDocTitle) },
+	"ConnectorSnapshotParams":        func() any { return new(ConnectorSnapshotParams) },
+	"ConnectorSnapshot":              func() any { return new(ConnectorSnapshot) },
+	"ConnectorSnapshotChats":         func() any { return new(ConnectorSnapshotChats) },
+	"ConnectorSnapshotChat":          func() any { return new(ConnectorSnapshotChat) },
+	"ConnectorSnapshotMeeting":       func() any { return new(ConnectorSnapshotMeeting) },
+	"ConnectorLoginParams":           func() any { return new(ConnectorLoginParams) },
+	"ConnectorPrompt":                func() any { return new(ConnectorPrompt) },
+	"ConnectorField":                 func() any { return new(ConnectorField) },
+	"ConnectorQRCode":                func() any { return new(ConnectorQRCode) },
+	"ConnectorOptions":               func() any { return new(ConnectorOptions) },
+	"ConnectorOptionsParams":         func() any { return new(ConnectorOptionsParams) },
+	"ConnectorMachineParams":         func() any { return new(ConnectorMachineParams) },
+	"ConnectorAuthSource":            func() any { return new(ConnectorAuthSource) },
+	"ConnectorAuth":                  func() any { return new(ConnectorAuth) },
+	"ConnectorSecret":                func() any { return new(ConnectorSecret) },
+	"ConnectorSecretSaveParams":      func() any { return new(ConnectorSecretSaveParams) },
+	"ConnectorGhTokenParams":         func() any { return new(ConnectorGhTokenParams) },
+	"ConnectorSentRecordParams":      func() any { return new(ConnectorSentRecordParams) },
+	"ConnectorGhToken":               func() any { return new(ConnectorGhToken) },
+	"ConnectorPostsPutParams":        func() any { return new(ConnectorPostsPutParams) },
+	"ConnectorPostPut":               func() any { return new(ConnectorPostPut) },
+	"ConnectorPost":                  func() any { return new(ConnectorPost) },
+	"ConnectorPostComment":           func() any { return new(ConnectorPostComment) },
+	"ConnectorPostsPut":              func() any { return new(ConnectorPostsPut) },
+	"ConnectorPostsCommentsParams":   func() any { return new(ConnectorPostsCommentsParams) },
+	"ConnectorPostsPendingParams":    func() any { return new(ConnectorPostsPendingParams) },
+	"ConnectorPostsPending":          func() any { return new(ConnectorPostsPending) },
+	"ConnectorPendingPost":           func() any { return new(ConnectorPendingPost) },
+	"ConnectorArchiveChatsParams":    func() any { return new(ConnectorArchiveChatsParams) },
+	"ConnectorArchivedChats":         func() any { return new(ConnectorArchivedChats) },
+	"ConnectorArchivedChat":          func() any { return new(ConnectorArchivedChat) },
+	"ConnectorChangedEvent":          func() any { return new(ConnectorChangedEvent) },
+	"ChannelReceiveParams":           func() any { return new(ChannelReceiveParams) },
+	"ChannelMessage":                 func() any { return new(ChannelMessage) },
+	"ChannelBlob":                    func() any { return new(ChannelBlob) },
+	"ChannelStatusParams":            func() any { return new(ChannelStatusParams) },
+	"ChannelAccount":                 func() any { return new(ChannelAccount) },
+	"ChannelSendParams":              func() any { return new(ChannelSendParams) },
+	"ChannelSendResult":              func() any { return new(ChannelSendResult) },
+	"ChannelTypingParams":            func() any { return new(ChannelTypingParams) },
+	"ChannelEditParams":              func() any { return new(ChannelEditParams) },
+	"KBImportCheckpointParams":       func() any { return new(KBImportCheckpointParams) },
+	"KBImportCheckpointResult":       func() any { return new(KBImportCheckpointResult) },
+	"KBSentMarkersParams":            func() any { return new(KBSentMarkersParams) },
+	"KBSentMarker":                   func() any { return new(KBSentMarker) },
+	"KBSentMarkersResult":            func() any { return new(KBSentMarkersResult) },
+	"KBConflict":                     func() any { return new(KBConflict) },
+	"KBEvidence":                     func() any { return new(KBEvidence) },
+	"KBProvenance":                   func() any { return new(KBProvenance) },
+	"KBHandle":                       func() any { return new(KBHandle) },
+	"KBListParams":                   func() any { return new(KBListParams) },
+	"KBListResult":                   func() any { return new(KBListResult) },
+	"KBEntry":                        func() any { return new(KBEntry) },
+	"KBRecentParams":                 func() any { return new(KBRecentParams) },
+	"KBRecentResult":                 func() any { return new(KBRecentResult) },
+	"KBGetParams":                    func() any { return new(KBGetParams) },
+	"KBGetResult":                    func() any { return new(KBGetResult) },
+	"KBDetail":                       func() any { return new(KBDetail) },
+	"KBDetailSpeakers":               func() any { return new(KBDetailSpeakers) },
+	"KBDetailSpeakerPerson":          func() any { return new(KBDetailSpeakerPerson) },
+	"KBProjectSource":                func() any { return new(KBProjectSource) },
+	"KBProjectFreshness":             func() any { return new(KBProjectFreshness) },
+	"KBProjectFieldFreshness":        func() any { return new(KBProjectFieldFreshness) },
+	"KBProjectCutoff":                func() any { return new(KBProjectCutoff) },
+	"KBProjectEvidenceRef":           func() any { return new(KBProjectEvidenceRef) },
+	"KBProfileRecord":                func() any { return new(KBProfileRecord) },
+	"KBPersonProfile":                func() any { return new(KBPersonProfile) },
+	"KBProfileItem":                  func() any { return new(KBProfileItem) },
+	"KBProfileCommitment":            func() any { return new(KBProfileCommitment) },
+	"KBIgnoredField":                 func() any { return new(KBIgnoredField) },
+	"KBTopicPoint":                   func() any { return new(KBTopicPoint) },
+	"KBTopicSource":                  func() any { return new(KBTopicSource) },
+	"KBMomentRef":                    func() any { return new(KBMomentRef) },
+	"KBRecordingSegment":             func() any { return new(KBRecordingSegment) },
+	"KBDayParams":                    func() any { return new(KBDayParams) },
+	"KBDayResult":                    func() any { return new(KBDayResult) },
+	"KBDayMessage":                   func() any { return new(KBDayMessage) },
+	"KBSearchParams":                 func() any { return new(KBSearchParams) },
+	"KBSearchResult":                 func() any { return new(KBSearchResult) },
+	"KBHit":                          func() any { return new(KBHit) },
+	"KBUpdateParams":                 func() any { return new(KBUpdateParams) },
+	"KBUpdateResult":                 func() any { return new(KBUpdateResult) },
+	"KBPutRecordingParams":           func() any { return new(KBPutRecordingParams) },
+	"KBRecordingMinutes":             func() any { return new(KBRecordingMinutes) },
+	"KBMinutesItem":                  func() any { return new(KBMinutesItem) },
+	"KBMinutesPoint":                 func() any { return new(KBMinutesPoint) },
+	"KBMinutesAction":                func() any { return new(KBMinutesAction) },
+	"KBRecordingMeeting":             func() any { return new(KBRecordingMeeting) },
+	"KBPutRecordingResult":           func() any { return new(KBPutRecordingResult) },
+	"KBPutDocParams":                 func() any { return new(KBPutDocParams) },
+	"KBPutDocResult":                 func() any { return new(KBPutDocResult) },
+	"KBOwnerParams":                  func() any { return new(KBOwnerParams) },
+	"KBOwner":                        func() any { return new(KBOwner) },
+	"KBChangedEvent":                 func() any { return new(KBChangedEvent) },
+	"KBForgottenEvent":               func() any { return new(KBForgottenEvent) },
+	"TodoEventThread":                func() any { return new(TodoEventThread) },
+	"TodoEventResponsible":           func() any { return new(TodoEventResponsible) },
+	"TodoEventExternalRun":           func() any { return new(TodoEventExternalRun) },
+	"TodoChangedEvent":               func() any { return new(TodoChangedEvent) },
+	"TodoEventDecision":              func() any { return new(TodoEventDecision) },
+	"TodoDecisionEvent":              func() any { return new(TodoDecisionEvent) },
+	"LeaderChangedEvent":             func() any { return new(LeaderChangedEvent) },
+	"LeaderReportEvent":              func() any { return new(LeaderReportEvent) },
+	"ModelMessage":                   func() any { return new(ModelMessage) },
+	"ModelCompleteParams":            func() any { return new(ModelCompleteParams) },
+	"ModelUsage":                     func() any { return new(ModelUsage) },
+	"ModelCompleteResult":            func() any { return new(ModelCompleteResult) },
+	"ModelAttempt":                   func() any { return new(ModelAttempt) },
+	"ModelNotOffered":                func() any { return new(ModelNotOffered) },
+	"ModelCandidatesFailed":          func() any { return new(ModelCandidatesFailed) },
+	"ModelPause":                     func() any { return new(ModelPause) },
+	"ModelInvalidOutput":             func() any { return new(ModelInvalidOutput) },
+	"ModelRefusal":                   func() any { return new(ModelRefusal) },
+	"ModelChannelDescribeParams":     func() any { return new(ModelChannelDescribeParams) },
+	"ModelChannelEndpointSpec":       func() any { return new(ModelChannelEndpointSpec) },
+	"ModelChannelDiscoverSpec":       func() any { return new(ModelChannelDiscoverSpec) },
+	"ModelChannelPolicySpec":         func() any { return new(ModelChannelPolicySpec) },
+	"ModelChannelEdgeSpec":           func() any { return new(ModelChannelEdgeSpec) },
+	"ModelChannelModelCaps":          func() any { return new(ModelChannelModelCaps) },
+	"ModelChannelEffortWire":         func() any { return new(ModelChannelEffortWire) },
+	"ModelChannelModelSpec":          func() any { return new(ModelChannelModelSpec) },
+	"ModelChannelQuotaSpec":          func() any { return new(ModelChannelQuotaSpec) },
+	"ModelChannelDefaultAlias":       func() any { return new(ModelChannelDefaultAlias) },
+	"ModelChannelSpec":               func() any { return new(ModelChannelSpec) },
+	"ModelChannelChangedEvent":       func() any { return new(ModelChannelChangedEvent) },
+	"AssistantConversationsParams":   func() any { return new(AssistantConversationsParams) },
+	"AssistantConversation":          func() any { return new(AssistantConversation) },
+	"AssistantConversationsResult":   func() any { return new(AssistantConversationsResult) },
+	"AssistantMessagesParams":        func() any { return new(AssistantMessagesParams) },
+	"AssistantMessage":               func() any { return new(AssistantMessage) },
+	"AssistantMemoryParams":          func() any { return new(AssistantMemoryParams) },
+	"AssistantMemoryEntry":           func() any { return new(AssistantMemoryEntry) },
+	"AssistantMemoryResult":          func() any { return new(AssistantMemoryResult) },
+	"AssistantMessagesResult":        func() any { return new(AssistantMessagesResult) },
+	"AssistantEntrySource":           func() any { return new(AssistantEntrySource) },
+	"AssistantEntryScope":            func() any { return new(AssistantEntryScope) },
+	"AssistantEntryScopeFilter":      func() any { return new(AssistantEntryScopeFilter) },
+	"AssistantEntryDecision":         func() any { return new(AssistantEntryDecision) },
+	"AssistantLedgerEntry":           func() any { return new(AssistantLedgerEntry) },
+	"AssistantEntriesParams":         func() any { return new(AssistantEntriesParams) },
+	"AssistantEntriesResult":         func() any { return new(AssistantEntriesResult) },
+	"AssistantEntryRule":             func() any { return new(AssistantEntryRule) },
+	"AssistantRulebookScope":         func() any { return new(AssistantRulebookScope) },
+	"AssistantRulebookAudience":      func() any { return new(AssistantRulebookAudience) },
+	"AssistantRulebookWriters":       func() any { return new(AssistantRulebookWriters) },
+	"AssistantRulebookMaterialize":   func() any { return new(AssistantRulebookMaterialize) },
+	"AssistantRulebookConfig":        func() any { return new(AssistantRulebookConfig) },
+	"AssistantRulebooksListParams":   func() any { return new(AssistantRulebooksListParams) },
+	"AssistantRulebooksListResult":   func() any { return new(AssistantRulebooksListResult) },
+	"AssistantEntriesWriteParams":    func() any { return new(AssistantEntriesWriteParams) },
+	"AssistantEntriesWriteResult":    func() any { return new(AssistantEntriesWriteResult) },
+	"AssistantEntriesWithdrawParams": func() any { return new(AssistantEntriesWithdrawParams) },
+	"AssistantEntriesWithdrawResult": func() any { return new(AssistantEntriesWithdrawResult) },
+	"AssistantEntriesChangedEvent":   func() any { return new(AssistantEntriesChangedEvent) },
+	"AssistantEventParams":           func() any { return new(AssistantEventParams) },
+	"AssistantEventResult":           func() any { return new(AssistantEventResult) },
+	"AssistantGateRulesParams":       func() any { return new(AssistantGateRulesParams) },
+	"AssistantGateRule":              func() any { return new(AssistantGateRule) },
+	"AssistantGateRulesResult":       func() any { return new(AssistantGateRulesResult) },
+	"AssistantDataStatusParams":      func() any { return new(AssistantDataStatusParams) },
+	"AssistantDataItem":              func() any { return new(AssistantDataItem) },
+	"AssistantDataStatusResult":      func() any { return new(AssistantDataStatusResult) },
+	"MachinesPairLinkParams":         func() any { return new(MachinesPairLinkParams) },
+	"MachinesPairLinkResult":         func() any { return new(MachinesPairLinkResult) },
+	"MachinesStatusParams":           func() any { return new(MachinesStatusParams) },
+	"MachinesStatusResult":           func() any { return new(MachinesStatusResult) },
+	"BrowserMachinesParams":          func() any { return new(BrowserMachinesParams) },
+	"BrowserMachine":                 func() any { return new(BrowserMachine) },
+	"BrowserMachinesResult":          func() any { return new(BrowserMachinesResult) },
+	"BrowserRunParams":               func() any { return new(BrowserRunParams) },
+	"BrowserRunResult":               func() any { return new(BrowserRunResult) },
+	"StorageEmptyParams":             func() any { return new(StorageEmptyParams) },
+	"StorageRequestResult":           func() any { return new(StorageRequestResult) },
+	"StorageKeyParams":               func() any { return new(StorageKeyParams) },
+	"StorageEntry":                   func() any { return new(StorageEntry) },
+	"StorageListParams":              func() any { return new(StorageListParams) },
+	"StorageMutationItem":            func() any { return new(StorageMutationItem) },
+	"StorageListResult":              func() any { return new(StorageListResult) },
+	"StorageOperation":               func() any { return new(StorageOperation) },
+	"StorageTransactionParams":       func() any { return new(StorageTransactionParams) },
+	"StorageTransactionResult":       func() any { return new(StorageTransactionResult) },
+	"StorageQueueListParams":         func() any { return new(StorageQueueListParams) },
+	"StorageJob":                     func() any { return new(StorageJob) },
+	"StorageQueueListResult":         func() any { return new(StorageQueueListResult) },
+	"StorageEnqueueParams":           func() any { return new(StorageEnqueueParams) },
+	"StorageJobResult":               func() any { return new(StorageJobResult) },
+	"StorageClaimParams":             func() any { return new(StorageClaimParams) },
+	"StorageClaimResult":             func() any { return new(StorageClaimResult) },
+	"StorageRenewParams":             func() any { return new(StorageRenewParams) },
+	"StorageSettleParams":            func() any { return new(StorageSettleParams) },
+	"StorageRetryParams":             func() any { return new(StorageRetryParams) },
+	"StorageDeleteResult":            func() any { return new(StorageDeleteResult) },
+	"StorageBlobCreateParams":        func() any { return new(StorageBlobCreateParams) },
+	"StorageBlobCreateResult":        func() any { return new(StorageBlobCreateResult) },
+	"StorageBlobWriteParams":         func() any { return new(StorageBlobWriteParams) },
+	"StorageBlobWriteResult":         func() any { return new(StorageBlobWriteResult) },
+	"StorageBlobMutateParams":        func() any { return new(StorageBlobMutateParams) },
+	"StorageBlobFinishResult":        func() any { return new(StorageBlobFinishResult) },
+	"StorageBlobReadParams":          func() any { return new(StorageBlobReadParams) },
+	"StorageBlobReadResult":          func() any { return new(StorageBlobReadResult) },
+	"UIStreamCapability":             func() any { return new(UIStreamCapability) },
+	"UIStreamSnapshot":               func() any { return new(UIStreamSnapshot) },
+	"UIStreamDelta":                  func() any { return new(UIStreamDelta) },
+	"UIStreamEvent":                  func() any { return new(UIStreamEvent) },
+	"UIStreamOperation":              func() any { return new(UIStreamOperation) },
+	"UIStreamRequest":                func() any { return new(UIStreamRequest) },
+	"UIStreamClientEnvelope":         func() any { return new(UIStreamClientEnvelope) },
+	"UIStreamActionResult":           func() any { return new(UIStreamActionResult) },
+	"UIStreamPush":                   func() any { return new(UIStreamPush) },
+	"UIStreamFileLines":              func() any { return new(UIStreamFileLines) },
+	"UIStreamReceipt":                func() any { return new(UIStreamReceipt) },
+	"UIStreamFailure":                func() any { return new(UIStreamFailure) },
+	"UIStreamServerEnvelope":         func() any { return new(UIStreamServerEnvelope) },
+	"UIPageSnapshot":                 func() any { return new(UIPageSnapshot) },
+	"TranscriptionStartParams":       func() any { return new(TranscriptionStartParams) },
+	"TranscriptionStartResult":       func() any { return new(TranscriptionStartResult) },
+	"TranscriptionAudioParams":       func() any { return new(TranscriptionAudioParams) },
+	"TranscriptionJobParams":         func() any { return new(TranscriptionJobParams) },
+	"TranscriptionSegment":           func() any { return new(TranscriptionSegment) },
+	"TranscriptionGap":               func() any { return new(TranscriptionGap) },
+	"TranscriptionFinishResult":      func() any { return new(TranscriptionFinishResult) },
+	"RepoParseParams":                func() any { return new(RepoParseParams) },
+	"RepoParseResult":                func() any { return new(RepoParseResult) },
+	"RepoCheckParams":                func() any { return new(RepoCheckParams) },
+	"RepoIdentity":                   func() any { return new(RepoIdentity) },
+	"RepoLinkParams":                 func() any { return new(RepoLinkParams) },
+	"RepoLinkResult":                 func() any { return new(RepoLinkResult) },
+	"RepoDescribeParams":             func() any { return new(RepoDescribeParams) },
+	"RepoDescribeResult":             func() any { return new(RepoDescribeResult) },
+	"RepoPRStatusParams":             func() any { return new(RepoPRStatusParams) },
+	"RepoPRStatusResult":             func() any { return new(RepoPRStatusResult) },
+	"MemoryEntriesParams":            func() any { return new(MemoryEntriesParams) },
+	"MemoryEntriesResult":            func() any { return new(MemoryEntriesResult) },
+	"MemoryEntry":                    func() any { return new(MemoryEntry) },
+	"OffloadTool":                    func() any { return new(OffloadTool) },
+	"OffloadItem":                    func() any { return new(OffloadItem) },
+	"OffloadMore":                    func() any { return new(OffloadMore) },
+	"OffloadInventoryParams":         func() any { return new(OffloadInventoryParams) },
+	"OffloadInventory":               func() any { return new(OffloadInventory) },
+	"OffloadRunParams":               func() any { return new(OffloadRunParams) },
+	"OffloadRunItem":                 func() any { return new(OffloadRunItem) },
+	"OffloadRunResult":               func() any { return new(OffloadRunResult) },
+	"OffloadJobParams":               func() any { return new(OffloadJobParams) },
+	"OffloadJobItem":                 func() any { return new(OffloadJobItem) },
+	"OffloadJob":                     func() any { return new(OffloadJob) },
+	"OffloadProvider":                func() any { return new(OffloadProvider) },
+	"OffloadProviders":               func() any { return new(OffloadProviders) },
+	"OffloadRunRequest":              func() any { return new(OffloadRunRequest) },
+	"OffloadStarted":                 func() any { return new(OffloadStarted) },
+	"OffloadError":                   func() any { return new(OffloadError) },
+	"CloudInstanceRef":               func() any { return new(CloudInstanceRef) },
+	"CloudSpec":                      func() any { return new(CloudSpec) },
+	"CloudLifecycle":                 func() any { return new(CloudLifecycle) },
+	"CloudInstance":                  func() any { return new(CloudInstance) },
+	"CloudInstancesParams":           func() any { return new(CloudInstancesParams) },
+	"CloudInstanceList":              func() any { return new(CloudInstanceList) },
+	"CloudInstanceParams":            func() any { return new(CloudInstanceParams) },
+	"CloudActionParams":              func() any { return new(CloudActionParams) },
+	"CloudSnapshot":                  func() any { return new(CloudSnapshot) },
+	"CloudActionResult":              func() any { return new(CloudActionResult) },
+	"CloudSnapshotsParams":           func() any { return new(CloudSnapshotsParams) },
+	"CloudSnapshotList":              func() any { return new(CloudSnapshotList) },
+	"CloudProvider":                  func() any { return new(CloudProvider) },
+	"CloudProviders":                 func() any { return new(CloudProviders) },
+	"CloudHostAction":                func() any { return new(CloudHostAction) },
+	"CloudHost":                      func() any { return new(CloudHost) },
+	"CloudProviderProblem":           func() any { return new(CloudProviderProblem) },
+	"CloudHosts":                     func() any { return new(CloudHosts) },
+	"CloudBinding":                   func() any { return new(CloudBinding) },
+	"CloudBindings":                  func() any { return new(CloudBindings) },
+	"CloudBindRequest":               func() any { return new(CloudBindRequest) },
+	"CloudRecovery":                  func() any { return new(CloudRecovery) },
+	"CloudMachine":                   func() any { return new(CloudMachine) },
+	"CloudActionRequest":             func() any { return new(CloudActionRequest) },
+	"CloudActionOutcome":             func() any { return new(CloudActionOutcome) },
+	"CloudSnapshots":                 func() any { return new(CloudSnapshots) },
+	"CloudAuditEntry":                func() any { return new(CloudAuditEntry) },
+	"CloudAudit":                     func() any { return new(CloudAudit) },
+	"CloudError":                     func() any { return new(CloudError) },
+	"RoutineFactsParams":             func() any { return new(RoutineFactsParams) },
+	"RoutineReportSection":           func() any { return new(RoutineReportSection) },
+	"RoutineFactsResult":             func() any { return new(RoutineFactsResult) },
 }
 
 // Call is one call or event of an extension point's protocol (the schemas' x-methods and x-events): who
@@ -9703,6 +10471,8 @@ var Calls = map[string]Call{
 	"connector.recall":                {Name: "connector.recall", From: "hub", Params: "ConnectorRecallParams", Result: "ConnectorRecallResult"},
 	"connector.recall.can":            {Name: "connector.recall.can", From: "hub", Params: "ConnectorRecallCanParams", Result: "ConnectorRecallCanResult"},
 	"connector.recall.do":             {Name: "connector.recall.do", From: "hub", Params: "ConnectorRecallDoParams", Result: "ConnectorRecallDoResult"},
+	"connector.outbound.prepare":      {Name: "connector.outbound.prepare", From: "hub", Params: "ConnectorOutboundPrepareParams", Result: "ConnectorOutboundPrepareResult"},
+	"connector.outbound.send":         {Name: "connector.outbound.send", From: "hub", Params: "ConnectorOutboundSendParams", Result: "ConnectorOutboundSendResult"},
 	"connector.thread.page":           {Name: "connector.thread.page", From: "hub", Params: "ConnectorThreadParams", Result: "ConnectorThreadPage"},
 	"connector.thread.media":          {Name: "connector.thread.media", From: "hub", Params: "ConnectorMediaParams", Result: "ConnectorMedia"},
 	"connector.inbox.collect":         {Name: "connector.inbox.collect", From: "hub", Params: "ConnectorParams", Result: "ConnectorCollectResult"},
@@ -9751,6 +10521,7 @@ var Calls = map[string]Call{
 	"kb.import_checkpoint":            {Name: "kb.import_checkpoint", From: "program", Params: "KBImportCheckpointParams", Result: "KBImportCheckpointResult"},
 	"kb.sent_markers":                 {Name: "kb.sent_markers", From: "program", Params: "KBSentMarkersParams", Result: "KBSentMarkersResult"},
 	"kb.put_recording":                {Name: "kb.put_recording", From: "program", Params: "KBPutRecordingParams", Result: "KBPutRecordingResult"},
+	"kb.put_doc":                      {Name: "kb.put_doc", From: "program", Params: "KBPutDocParams", Result: "KBPutDocResult"},
 	"event.kb.changed":                {Name: "event.kb.changed", From: "hub", Params: "KBChangedEvent", Result: "", Event: true},
 	"event.kb.forgotten":              {Name: "event.kb.forgotten", From: "hub", Params: "KBForgottenEvent", Result: "", Event: true},
 	"event.todo.changed":              {Name: "event.todo.changed", From: "hub", Params: "TodoChangedEvent", Result: "", Event: true},
@@ -9758,11 +10529,17 @@ var Calls = map[string]Call{
 	"event.leader.changed":            {Name: "event.leader.changed", From: "hub", Params: "LeaderChangedEvent", Result: "", Event: true},
 	"event.leader.report":             {Name: "event.leader.report", From: "hub", Params: "LeaderReportEvent", Result: "", Event: true},
 	"model.complete":                  {Name: "model.complete", From: "program", Params: "ModelCompleteParams", Result: "ModelCompleteResult"},
+	"model_channel.describe":          {Name: "model_channel.describe", From: "hub", Params: "ModelChannelDescribeParams", Result: "ModelChannelSpec"},
+	"model_channel.changed":           {Name: "model_channel.changed", From: "program", Params: "ModelChannelChangedEvent", Result: "", Event: true},
 	"assistant.conversations":         {Name: "assistant.conversations", From: "program", Params: "AssistantConversationsParams", Result: "AssistantConversationsResult"},
 	"assistant.messages":              {Name: "assistant.messages", From: "program", Params: "AssistantMessagesParams", Result: "AssistantMessagesResult"},
 	"assistant.memory":                {Name: "assistant.memory", From: "program", Params: "AssistantMemoryParams", Result: "AssistantMemoryResult"},
 	"assistant.entries.list":          {Name: "assistant.entries.list", From: "program", Params: "AssistantEntriesParams", Result: "AssistantEntriesResult"},
+	"assistant.rulebooks.list":        {Name: "assistant.rulebooks.list", From: "program", Params: "AssistantRulebooksListParams", Result: "AssistantRulebooksListResult"},
+	"assistant.entries.write":         {Name: "assistant.entries.write", From: "program", Params: "AssistantEntriesWriteParams", Result: "AssistantEntriesWriteResult"},
+	"assistant.entries.withdraw":      {Name: "assistant.entries.withdraw", From: "program", Params: "AssistantEntriesWithdrawParams", Result: "AssistantEntriesWithdrawResult"},
 	"assistant.event":                 {Name: "assistant.event", From: "program", Params: "AssistantEventParams", Result: "AssistantEventResult"},
+	"assistant.gate_rules":            {Name: "assistant.gate_rules", From: "hub", Params: "AssistantGateRulesParams", Result: "AssistantGateRulesResult"},
 	"event.assistant.entries.changed": {Name: "event.assistant.entries.changed", From: "hub", Params: "AssistantEntriesChangedEvent", Result: "", Event: true},
 	"assistant.data_status":           {Name: "assistant.data_status", From: "program", Params: "AssistantDataStatusParams", Result: "AssistantDataStatusResult"},
 	"machines.pair_link":              {Name: "machines.pair_link", From: "program", Params: "MachinesPairLinkParams", Result: "MachinesPairLinkResult"},

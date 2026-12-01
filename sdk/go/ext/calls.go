@@ -1,10 +1,14 @@
 package ext
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -212,6 +216,11 @@ func (h *Hub) KBPutRecording(ctx context.Context, p wire.KBPutRecordingParams) (
 	return callHub[wire.KBPutRecordingResult](ctx, h, "kb.put_recording", p)
 }
 
+// KBPutDoc creates or idempotently updates the extension's own controlled document (kb.write).
+func (h *Hub) KBPutDoc(ctx context.Context, p wire.KBPutDocParams) (wire.KBPutDocResult, error) {
+	return callHub[wire.KBPutDocResult](ctx, h, "kb.put_doc", p)
+}
+
 // KBOwner is the user's name, aliases and identities.
 func (h *Hub) KBOwner(ctx context.Context) (wire.KBOwner, error) {
 	return callHub[wire.KBOwner](ctx, h, "kb.owner", wire.KBOwnerParams{})
@@ -275,14 +284,74 @@ func (h *Hub) BrowserRun(ctx context.Context, p wire.BrowserRunParams) (wire.Bro
 	return callHub[wire.BrowserRunResult](ctx, h, "browser.run", p)
 }
 
-// AssistantEvent tells the assistant's main conversation what the extension observed (permission assistant.events,
-// docs/extensions/extensions.md "Assistant events"). The assistant gets it as an extension's report, never as the
-// user's words, and decides what to tell the user. An event with the same Key as one of this extension's still waiting
-// behind a running turn replaces it, unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or
-// permission_denied: no_main_conversation (nothing was started: do not retry until the user has one), rate_limited
-// (data {retry_after}), queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
+// AssistantEvent tells the assistant's main conversation (or an explicit active owner assistant conversation when
+// p.ConversationID is set) what the extension observed (permission assistant.events, docs/extensions/extensions.md
+// "Assistant events"). The assistant gets it as an extension's report, never as the user's words, and decides what to
+// tell the user. An event with the same Key as one of this extension's still waiting behind a running turn replaces it,
+// unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or permission_denied:
+// no_main_conversation (when ConversationID is empty and no main conversation exists), not_found (when an explicit
+// ConversationID does not match an active owner assistant conversation), rate_limited (data {retry_after}),
+// queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
 func (h *Hub) AssistantEvent(ctx context.Context, p wire.AssistantEventParams) (wire.AssistantEventResult, error) {
 	return callHub[wire.AssistantEventResult](ctx, h, "assistant.event", p)
+}
+
+// APIBroadcast sends an api.broadcast event notification to online apps (docs/extensions/extensions.md
+// "App endpoints"). event is written as the top-level "type" field and must match one of the events declared by the
+// extension's api contribution, otherwise the hub drops and logs it. payload may be nil, a map[string]any, or any
+// value that marshals to a JSON object; it is never mutated.
+func (h *Hub) APIBroadcast(ctx context.Context, event string, payload any) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if h == nil || h.p == nil {
+		return ErrClosed
+	}
+	event = strings.TrimSpace(event)
+	if event == "" {
+		return errors.New("ext: api broadcast event type is required")
+	}
+	body, err := apiBroadcastBody(event, payload)
+	if err != nil {
+		return err
+	}
+	return h.Notify("api.broadcast", body)
+}
+
+func apiBroadcastBody(event string, payload any) (map[string]any, error) {
+	if payload == nil {
+		return map[string]any{"type": event}, nil
+	}
+	if m, ok := payload.(map[string]any); ok {
+		out := maps.Clone(m)
+		if out == nil {
+			out = map[string]any{}
+		}
+		out["type"] = event
+		return out, nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{"type": event}, nil
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("ext: api broadcast payload must marshal to a JSON object")
+	}
+	var out map[string]any
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	out["type"] = event
+	return out, nil
 }
 
 func callHub[R any](ctx context.Context, h *Hub, method string, params any) (R, error) {

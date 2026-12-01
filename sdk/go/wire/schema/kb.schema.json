@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "kb.schema.json",
   "title": "Knowledge base",
-  "description": "What an extension's program may ask of the knowledge base directly (docs/extensions/extensions.md \"Knowledge base RPC\"): kb.list, kb.recent, kb.get, kb.day, kb.search, kb.owner (permission kb.read), kb.update and kb.put_recording (kb.write), and the events event.kb.changed / event.kb.forgotten. An extension's kb.update is attributed to it: it may not touch what the user or another extension holds (conflict), and it holds the locked fields it writes (docs/assistant/knowledge.md \"Who holds a field\"). Params are strict: no contribution, and an unknown field is invalid_params. A connector hands the knowledge base its conversations, items and posts through the connector calls instead (connector.schema.json). Plugin-side: only the hub and the program speak it.",
+  "description": "What an extension's program may ask of the knowledge base directly (docs/extensions/extensions.md \"Knowledge base RPC\"): kb.list, kb.recent, kb.get, kb.day, kb.search, kb.owner (permission kb.read), kb.update, kb.put_recording and kb.put_doc (kb.write), and the events event.kb.changed / event.kb.forgotten. An extension's kb.update is attributed to it: it may not touch what the user or another extension holds (conflict), and it holds the locked fields it writes (docs/assistant/knowledge.md \"Who holds a field\"). Params are strict: no contribution, and an unknown field is invalid_params. A connector hands the knowledge base its conversations, items and posts through the connector calls instead (connector.schema.json). Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
     "kb.list": {"from": "program", "params": "KBListParams", "result": "KBListResult"},
@@ -14,7 +14,8 @@
     "kb.recent": {"from": "program", "params": "KBRecentParams", "result": "KBRecentResult"},
     "kb.import_checkpoint": {"from": "program", "params": "KBImportCheckpointParams", "result": "KBImportCheckpointResult"},
     "kb.sent_markers": {"from": "program", "params": "KBSentMarkersParams", "result": "KBSentMarkersResult"},
-    "kb.put_recording": {"from": "program", "params": "KBPutRecordingParams", "result": "KBPutRecordingResult"}
+    "kb.put_recording": {"from": "program", "params": "KBPutRecordingParams", "result": "KBPutRecordingResult"},
+    "kb.put_doc": {"from": "program", "params": "KBPutDocParams", "result": "KBPutDocResult"}
   },
   "x-events": {
     "event.kb.changed": {"from": "hub", "params": "KBChangedEvent"},
@@ -143,6 +144,11 @@
         "relevance": {"type": "integer", "description": "0–100: how much it concerns the owner."},
         "tags": {"type": "array", "items": {"type": "string"}},
         "updated": {"type": "string", "format": "date-time"},
+        "modified_at": {"type": "string", "format": "date-time", "description": "When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are rewritten; for controlled docs: last write time). Absent when unset or from an older hub."},
+        "revision": {"type": "integer", "x-go-type": "int64", "description": "Entity revision counter when present (recordings and documents)."},
+        "minutes_version": {"type": "integer", "description": "Recording minutes version counter; absent on non-recordings or recordings without minutes."},
+        "category": {"type": "string", "description": "Controlled document category (for example health or finance); absent on other kinds or uncategorized items."},
+        "sensitive": {"type": "boolean", "description": "True when a controlled document is gated as sensitive information."},
         "extra": {"type": "string", "description": "A project's short / long · status, a chat's dm / group…"},
         "source": {"type": "string", "description": "A chat's source (lark, mail, wechat, github…); a document's, meeting's or event's connector (#8872)."},
         "recording_kind": {"type": "string", "description": "A recording's kind: meeting, note or day (#8870); absent on other kinds and from an older hub."},
@@ -155,7 +161,7 @@
       "required": ["kind", "id", "name", "relevance", "updated"]
     },
     "KBRecentParams": {
-      "description": "kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds: one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get.",
+      "description": "kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds: one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true, filtering and descending ordering use modified_at (falling back to updated) so redone historical minutes or updated periodic documents are discovered incrementally.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -163,7 +169,8 @@
         "until": {"type": "string", "description": "An RFC 3339 time; none is now."},
         "kinds": {"type": "array", "items": {"$ref": "#/$defs/KBKind"}, "description": "None is chats, docs, meetings, events and recordings."},
         "limit": {"type": "integer", "minimum": 0, "maximum": 200, "description": "0 is 50."},
-        "offset": {"type": "integer", "minimum": 0}
+        "offset": {"type": "integer", "minimum": 0},
+        "by_modified": {"type": "boolean", "description": "When true, filter and sort by modified_at (falling back to updated) instead of updated."}
       },
       "required": ["since"]
     },
@@ -645,6 +652,42 @@
         "created": {"type": "boolean"},
         "unchanged": {"type": "boolean", "description": "The write was the same as the last one; nothing was written."},
         "minutes_version": {"type": "integer"}
+      },
+      "required": ["id", "revision"]
+    },
+    "KBDocID": {
+      "type": "string",
+      "x-id": "KBDocID",
+      "description": "A controlled document's stable ASCII slug (1-120 bytes, [a-zA-Z0-9._-], starting and ending with alphanumeric, without '..')."
+    },
+    "KBPutDocParams": {
+      "description": "kb.put_doc (kb.write): create or idempotently update the extension's own controlled document under docs/<id>.json (for periodic health/finance summaries and structured notes). Only the owning writer may update it (permission_denied otherwise). Sensitive categories (health, finance, relationships, emotion, legal_id) automatically mark sensitive=true and follow sensitive-information gating on read.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "x-id": "KBDocID", "description": "Stable traversal-safe slug identifying the document."},
+        "title": {"type": "string", "minLength": 1, "maxLength": 200},
+        "summary": {"type": "string", "maxLength": 1000, "description": "Short summary exposed on list/detail views."},
+        "body": {"type": "string", "minLength": 1, "description": "Document body (Markdown or plain text, at most 512 KiB)."},
+        "category": {"type": "string", "maxLength": 40, "description": "Optional lowercase slug (for example health or finance). Known sensitive categories force sensitive=true."},
+        "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+        "sensitive": {"type": "boolean", "description": "Marks the document sensitive; forced true for sensitive categories."},
+        "at": {"type": "string", "format": "date-time", "description": "Optional RFC 3339 period/event timestamp; defaults to now on create and is preserved on update when omitted."},
+        "projects": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Slugs of existing projects to link."},
+        "expected_revision": {"type": "integer", "minimum": 0, "x-go-type": "int64", "x-go-pointer": true, "description": "Optional optimistic concurrency guard (0 requires creation; mismatch returns conflict)."}
+      },
+      "required": ["id", "title", "body"]
+    },
+    "KBPutDocResult": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/KBDocID"},
+        "revision": {"type": "integer", "x-go-type": "int64", "description": "1 when created, incremented on each content/metadata change."},
+        "created": {"type": "boolean"},
+        "unchanged": {"type": "boolean", "description": "The normalized payload matched the last write; nothing was written."},
+        "sensitive": {"type": "boolean", "description": "Effective sensitive state stored on the document."},
+        "category": {"type": "string", "description": "Normalized category stored on the document."},
+        "modified_at": {"type": "string", "format": "date-time", "description": "Last modification timestamp."}
       },
       "required": ["id", "revision"]
     },

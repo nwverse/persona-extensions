@@ -187,6 +187,7 @@
         "state": {"type": "string"},
         "action": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
+        "owner_ui_token": {"type": "string", "description": "ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own."},
         "placement": {"$ref": "view.schema.json#/$defs/Placement"},
         "size": {"$ref": "view.schema.json#/$defs/Size"},
         "ui_version": {"type": "integer"},

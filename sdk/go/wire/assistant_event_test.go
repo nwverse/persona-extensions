@@ -63,3 +63,18 @@ func TestAssistantEventParamsWireIsUnchanged(t *testing.T) {
 		t.Error("a value outside the three marshaled")
 	}
 }
+
+func TestAssistantEventParamsConversationIDRoundTrip(t *testing.T) {
+	const raw = `{"key":"k","title":"t","conversation_id":"conv-side-1"}`
+	var v AssistantEventParams
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if v.ConversationID != AssistantConversationID("conv-side-1") || v.ConversationID.String() != "conv-side-1" {
+		t.Fatalf("ConversationID = %q, want conv-side-1", v.ConversationID)
+	}
+	out, err := json.Marshal(v)
+	if err != nil || string(out) != raw {
+		t.Fatalf("marshal = %s (%v), want %s", out, err, raw)
+	}
+}

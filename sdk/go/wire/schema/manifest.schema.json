@@ -359,7 +359,7 @@
         "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
         "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
         "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
-          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|browser\\.run|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|todos\\.read|todos\\.write|tasks\\.schedule|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31})$"}},
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|browser\\.run|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|todos\\.read|todos\\.write|tasks\\.schedule|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31})$"}},
         "launcher_keys": {"type": "boolean"},
         "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
         "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
@@ -415,6 +415,7 @@
         "quota": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/QuotaItem"}},
         "usage": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UsageItem"}},
         "providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ProviderItem"}},
+        "model_channels": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ModelChannelItem"}},
         "api": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/APIItem"}},
         "assistant": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AssistantItem"}},
         "mcp_servers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/MCPServerItem"}},
@@ -439,6 +440,7 @@
         "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
+        "web_shells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebShellItem"}},
         "cloud_hosts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CloudHostItem"}},
         "messaging": {"type": "array", "minItems": 1, "items": {"$ref": "messaging.schema.json#/$defs/MessagingItem"}}
       }
@@ -454,6 +456,24 @@
         "source": {"$ref": "#/$defs/ContentSource"}
       },
       "required": ["id", "dir"]
+    },
+    "WebShellID": {
+      "type": "string",
+      "x-id": "WebShellID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one web_shells contribution within its extension."
+    },
+    "WebShellItem": {
+      "description": "A static Web/Desktop frontend bundle (docs \"Web shells\", #15396): a package directory containing index.html and static assets, served on the hub origin only when the user explicitly selects it, with a guaranteed ?shell=builtin fallback.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/WebShellID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40, "description": "Display name shown in Settings › Appearance."},
+        "description": {"type": "string", "maxLength": 200, "description": "Short summary of the layout or workflow this shell provides."},
+        "dir": {"type": "string", "description": "Directory inside the package containing index.html and static assets."}
+      },
+      "required": ["id", "name", "dir"]
     },
     "ContentSource": {
       "description": "Where a skill's or a prompt's files are: package (the default) or data, the extension's data directory, which its program writes and upgrades keep.",
@@ -929,6 +949,69 @@
       "additionalProperties": false,
       "properties": {"id": {"type": "string", "minLength": 1}, "name": {"type": "string"}},
       "required": ["id"]
+    },
+    "ModelChannelContributionID": {
+      "type": "string",
+      "x-id": "ModelChannelContributionID",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+      "description": "Identifies one model channel contribution within its extension."
+    },
+    "ModelChannelProtocol": {
+      "type": "string",
+      "enum": ["anthropic_messages", "openai_responses", "openai_chat", "gemini_native"]
+    },
+    "ModelChannelCredentialMode": {
+      "type": "string",
+      "enum": ["hub_managed", "none"]
+    },
+    "ModelChannelAuthMode": {
+      "type": "string",
+      "enum": ["api_key", "bearer"]
+    },
+    "ModelChannelCredential": {
+      "description": "Credential slot metadata for a model channel. Never carries secret values.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"$ref": "#/$defs/ModelChannelCredentialMode"},
+        "required": {"type": "boolean"},
+        "auth": {"$ref": "#/$defs/ModelChannelAuthMode"},
+        "allow_reference": {"type": "boolean"},
+        "key_hint": {"type": "string", "maxLength": 300}
+      },
+      "required": ["mode"]
+    },
+    "ModelChannelStaticEndpoint": {
+      "description": "One static protocol endpoint declared in the manifest for a non-dynamic model channel.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {"$ref": "#/$defs/ModelChannelProtocol"},
+        "base_url": {"type": "string", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+        "api": {"type": "boolean"}
+      },
+      "required": ["protocol"]
+    },
+    "ModelChannelItem": {
+      "description": "A live model channel backed by an extension. Metadata stays synced with the hub while credentials remain sealed on the hub.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ModelChannelContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "description": {"type": "string", "maxLength": 300},
+        "dynamic": {"type": "boolean"},
+        "default_channel_name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"},
+        "protocols": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"$ref": "#/$defs/ModelChannelProtocol"}},
+        "supports_direct_api": {"type": "boolean"},
+        "base_url": {"type": "string", "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"},
+        "endpoints": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ModelChannelStaticEndpoint"}},
+        "models": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/ProviderModel"}},
+        "credential": {"$ref": "#/$defs/ModelChannelCredential"},
+        "config_keys": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}},
+        "adopt_launchers": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"}}
+      },
+      "required": ["id", "name", "protocols"]
     },
     "APIItem": {
       "type": "object",
