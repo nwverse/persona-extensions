@@ -32,6 +32,12 @@ const (
 	ReclaimCooldown = 30 * time.Second
 	// EnvMemoryLimitMiB overrides the soft memory limit when set to an integer >= MinLimitMiB.
 	EnvMemoryLimitMiB = "ENKEEP_MEMORY_LIMIT_MIB"
+	// LiveHeapTriggerRatio triggers headroom expansion when post-GC live heap exceeds 80% of active softLimit.
+	LiveHeapTriggerRatio = 0.80
+	// LiveHeapTargetFactor targets GOMEMLIMIT >= 1.35x post-GC live heap to prevent GC thrash livelocks.
+	LiveHeapTargetFactor = 1.35
+	// CgroupHardCapRatio caps headroom expansion at 85% of a tighter cgroup hard memory limit.
+	CgroupHardCapRatio = 0.85
 )
 
 // Config configures process memory guardrails.
@@ -69,6 +75,7 @@ type RuntimeSample struct {
 var (
 	mu          sync.Mutex
 	active      Status
+	activeLogf  func(format string, args ...any)
 	lastReclaim time.Time
 	nowFn       = time.Now
 )
@@ -163,12 +170,96 @@ func Apply(cfg Config) Status {
 	}
 	mu.Lock()
 	active = st
+	activeLogf = cfg.Logf
 	mu.Unlock()
 
 	if cfg.Logf != nil {
 		cfg.Logf("memguard: GOMEMLIMIT=%dMiB GOGC=%d source=%s", st.LimitMiB, st.GOGC, st.Source)
 	}
 	return st
+}
+
+// ComputeHeadroomLimit computes whether softLimit must be raised for liveBytes to avoid GC thrashing.
+// When liveBytes > softLimit * 0.80:
+//   - desired = max(softLimit, liveBytes * 1.35)
+//   - if cgroupBytes > 0, desired is capped at cgroupBytes * 0.85 (never lowered below softLimit).
+func ComputeHeadroomLimit(softLimit, cgroupBytes int64, liveBytes uint64) (newLimit int64, adjusted bool, cappedByCgroup bool) {
+	if softLimit <= 0 || liveBytes == 0 {
+		return softLimit, false, false
+	}
+	threshold := uint64(float64(softLimit) * LiveHeapTriggerRatio)
+	if liveBytes <= threshold {
+		return softLimit, false, false
+	}
+	desired := int64(float64(liveBytes) * LiveHeapTargetFactor)
+	if desired <= softLimit {
+		return softLimit, false, false
+	}
+	if cgroupBytes > 0 {
+		capBytes := int64(float64(cgroupBytes) * CgroupHardCapRatio)
+		if desired > capBytes {
+			cappedByCgroup = true
+			if capBytes > softLimit {
+				desired = capBytes
+			} else {
+				return softLimit, false, true
+			}
+		}
+	}
+	if desired <= softLimit {
+		return softLimit, false, cappedByCgroup
+	}
+	return desired, true, cappedByCgroup
+}
+
+// EnsureHeadroomForLiveHeap checks post-GC live heap against the active GOMEMLIMIT and smoothly raises
+// GOMEMLIMIT to max(softLimit, liveHeap*1.35) (capped at cgroupLimit*0.85 when a tighter cgroup hard limit
+// exists) whenever live heap exceeds 80% of softLimit, preventing live_heap > GOMEMLIMIT GC thrash livelocks.
+// If liveBytes == 0, runtime.MemStats.HeapAlloc is sampled automatically.
+func EnsureHeadroomForLiveHeap(liveBytes uint64) (newLimit int64, adjusted bool) {
+	mu.Lock()
+	st := active
+	lf := activeLogf
+	mu.Unlock()
+
+	if st.LimitBytes <= 0 {
+		return 0, false
+	}
+	if liveBytes == 0 {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		liveBytes = ms.HeapAlloc
+	}
+	nextLimit, ok, capped := ComputeHeadroomLimit(st.LimitBytes, st.CgroupBytes, liveBytes)
+	if !ok {
+		if capped && lf != nil {
+			lf("WARN memguard: live_heap=%dMiB exceeded 80%% of soft_limit=%dMiB but is capped by cgroup_limit=%dMiB (85%% ceiling)",
+				liveBytes/uint64(MiB), st.LimitBytes/MiB, st.CgroupBytes/MiB)
+		}
+		return st.LimitBytes, false
+	}
+	debug.SetMemoryLimit(nextLimit)
+	src := st.Source
+	if src == "" {
+		src = "headroom"
+	} else if !strings.HasSuffix(src, "+headroom") {
+		src += "+headroom"
+	}
+	mu.Lock()
+	if nextLimit > active.LimitBytes {
+		active.LimitBytes = nextLimit
+		active.LimitMiB = int(nextLimit / MiB)
+		active.Source = src
+	} else {
+		nextLimit = active.LimitBytes
+	}
+	mu.Unlock()
+
+	if lf != nil {
+		lf("WARN memguard: live_heap=%dMiB exceeded 80%% of soft_limit=%dMiB; raised GOMEMLIMIT=%dMiB cgroup_cap=%v",
+			liveBytes/uint64(MiB), st.LimitBytes/MiB, nextLimit/MiB, capped)
+	}
+	return nextLimit, true
 }
 
 // Current returns the last applied Status.
@@ -179,7 +270,8 @@ func Current() Status {
 }
 
 // Reclaim triggers a coarse-grained GC + FreeOSMemory cycle at major phase boundaries,
-// subject to a 30-second cooldown so frequent calls never thrash CPU. Returns true when executed.
+// subject to a 30-second cooldown so frequent calls never thrash CPU, and ensures GOMEMLIMIT
+// retains safe headroom above post-GC live heap. Returns true when executed.
 func Reclaim(phase string) bool {
 	mu.Lock()
 	now := nowFn()
@@ -192,6 +284,9 @@ func Reclaim(phase string) bool {
 
 	runtime.GC()
 	debug.FreeOSMemory()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	EnsureHeadroomForLiveHeap(ms.HeapAlloc)
 	return true
 }
 

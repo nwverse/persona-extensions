@@ -333,7 +333,11 @@ func (a *app) proposalPage(s page) *wire.View {
 	case len(ch.IDs) > 0:
 		for _, id := range ch.IDs {
 			label := id
-			if it := st.Items[id]; it != nil {
+			it := st.Items[id]
+			if it == nil && a.c != nil && a.c.St != nil && a.c.St.HasItemsSidecar() {
+				it, _, _ = a.c.St.LookupItem(id)
+			}
+			if it != nil {
 				label = short(it.Claim, 30)
 			} else if as := st.Graph.Assertions[id]; as != nil {
 				label = fmt.Sprintf("%s %s %s", nodeName(st.Graph, as.S), as.P, nodeName(st.Graph, as.O))
@@ -367,6 +371,9 @@ func (a *app) itemPage(s page) *wire.View {
 	st, done := a.read()
 	defer done()
 	it := st.Items[s.Open]
+	if it == nil && a.c != nil && a.c.St != nil && a.c.St.HasItemsSidecar() {
+		it, _, _ = a.c.St.LookupItem(s.Open)
+	}
 	if it == nil {
 		return &wire.View{Title: "不见了", Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: "这一条不见了"}}}}}
 	}
@@ -564,9 +571,12 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		}
 	case act == "ack":
 		c.St.Lock()
-		if p := c.St.S.Proposal(s.Open); p != nil {
-			p.Acked = true
-			_ = c.St.Save()
+		if c.St.S.Proposal(s.Open) != nil {
+			c.St.MutateProposals()
+			if p := c.St.S.Proposal(s.Open); p != nil {
+				p.Acked = true
+				_ = c.St.Save()
+			}
 		}
 		c.St.Unlock()
 	case act == "undo":

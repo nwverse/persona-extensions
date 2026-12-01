@@ -96,6 +96,7 @@ func (c *Curator) propose(kind, title, detail, target string, ch Change, items [
 			return p // the same proposal is never made twice, whatever became of the first
 		}
 	}
+	c.St.MutateProposals()
 	c.St.S.NextProp++
 	p := &store.Proposal{ID: fmt.Sprintf("K-%04d", c.St.S.NextProp), Kind: kind, Risk: spec.Risk, Title: title, Detail: detail,
 		Target: target, Change: raw, Items: items, Evidence: ev, Key: key, Status: "pending", Created: c.today(),
@@ -159,9 +160,19 @@ func nodeName(g *store.Graph, id string) string {
 // when it was first shown, so nothing lapses unseen). person_card uses in-place replacement when a newer card
 // arrives and never silently expires while no replacement card exists (v0.5 §3.2).
 func (c *Curator) expire() int {
-	n := 0
 	cut := addDays(c.today(), -c.Cfg.ProposalExpiryDays)
+	needMutate := false
 	for _, p := range c.St.S.Proposals {
+		if p.Kind != "person_card" && (p.Status == "pending" || p.Status == "later") && p.Shown != "" && p.Shown <= cut {
+			needMutate = true
+			break
+		}
+	}
+	if !needMutate {
+		return 0
+	}
+	n := 0
+	for _, p := range c.St.MutateProposals() {
 		if p.Kind == "person_card" {
 			continue
 		}
@@ -202,9 +213,19 @@ func (c *Curator) markShownLocked(ids []string) {
 	for _, id := range ids {
 		want[id] = struct{}{}
 	}
+	needMutate := false
+	for _, p := range c.St.S.Proposals {
+		if _, ok := want[p.ID]; ok && p.Shown == "" {
+			needMutate = true
+			break
+		}
+	}
+	if !needMutate {
+		return
+	}
 	today := c.today()
 	changed := false
-	for _, p := range c.St.S.Proposals {
+	for _, p := range c.St.MutateProposals() {
 		if _, ok := want[p.ID]; ok && p.Shown == "" {
 			p.Shown = today
 			changed = true
@@ -220,6 +241,10 @@ func (c *Curator) markShownLocked(ids []string) {
 func (c *Curator) Decide(ctx context.Context, id, action, value string) (string, error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	if c.St.S.Proposal(id) == nil {
+		return "", fmt.Errorf("没有 %s", id)
+	}
+	c.St.MutateProposals()
 	p := c.St.S.Proposal(id)
 	if p == nil {
 		return "", fmt.Errorf("没有 %s", id)
@@ -305,9 +330,15 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 	}
 	switch p.Kind {
 	case "item_conflict":
+		releaseItems, ierr := c.St.AcquireItems()
+		if ierr != nil {
+			return "", ierr
+		}
+		defer releaseItems()
+		items := c.St.MutateItems()
 		keep := strings.TrimPrefix(action, "keep:")
 		for _, id := range ch.IDs {
-			if it := c.St.S.Items[id]; it != nil && id != keep {
+			if it := items[id]; it != nil && id != keep {
 				it.Status = "superseded"
 			} else if it != nil {
 				it.Status = "active"
@@ -315,9 +346,10 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 			}
 		}
 	case "graph_conflict":
+		g := c.St.MutateGraph()
 		keep := strings.TrimPrefix(action, "keep:")
 		for _, id := range ch.IDs {
-			if a := c.St.S.Graph.Assertions[id]; a != nil {
+			if a := g.Assertions[id]; a != nil {
 				if id == keep {
 					a.Status, a.Source = "active", "user"
 				} else {
@@ -326,7 +358,7 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 			}
 		}
 	case "graph_merge":
-		b := &graph.Builder{G: c.St.S.Graph, Today: c.today()}
+		b := &graph.Builder{G: c.St.MutateGraph(), Today: c.today()}
 		if err := b.Merge(ch.From, ch.Into, p.ID); err != nil {
 			return "", err
 		}
@@ -359,9 +391,17 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 			return "", err
 		}
 		p.ApplyLog = id
-		for _, iid := range p.Items {
-			if it := c.St.S.Items[iid]; it != nil {
-				it.Pinned = true
+		if len(p.Items) > 0 {
+			releaseItems, ierr := c.St.AcquireItems()
+			if ierr != nil {
+				return "", ierr
+			}
+			defer releaseItems()
+			items := c.St.MutateItems()
+			for _, iid := range p.Items {
+				if it := items[iid]; it != nil {
+					it.Pinned = true
+				}
 			}
 		}
 	}
@@ -564,13 +604,14 @@ func (c *Curator) UndoRun(ctx context.Context, run string) (undone int, skipped 
 }
 
 func (c *Curator) undo(ctx context.Context, a *store.Applied) error {
+	c.St.MutateProposals()
 	p := c.St.S.Proposal(a.Proposal)
 	if a.Kind == "graph_merge" {
 		var ch Change
 		if p != nil {
 			_ = json.Unmarshal(p.Change, &ch)
 		}
-		b := &graph.Builder{G: c.St.S.Graph, Today: c.today()}
+		b := &graph.Builder{G: c.St.MutateGraph(), Today: c.today()}
 		if err := b.Unmerge(ch.From); err != nil {
 			return err
 		}
@@ -643,9 +684,16 @@ func (c *Curator) undo(ctx context.Context, a *store.Applied) error {
 	a.Undone = c.today()
 	if p != nil {
 		p.Status = "undone"
-		for _, iid := range p.Items {
-			if it := c.St.S.Items[iid]; it != nil {
-				it.Pinned = false
+		if len(p.Items) > 0 {
+			releaseItems, ierr := c.St.AcquireItems()
+			if ierr == nil {
+				defer releaseItems()
+				items := c.St.MutateItems()
+				for _, iid := range p.Items {
+					if it := items[iid]; it != nil {
+						it.Pinned = false
+					}
+				}
 			}
 		}
 	}
@@ -695,6 +743,7 @@ func (c *Curator) Recover(ctx context.Context) error {
 }
 
 func (c *Curator) recoverProposal(ctx context.Context, w *store.ProposalWAL) error {
+	c.St.MutateProposals()
 	p := c.St.S.Proposal(w.Proposal)
 	if p == nil {
 		// A weekly pass can make its first automatic write before the new proposal itself reached state.json.
@@ -815,7 +864,15 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 				continue
 			}
 		}
-		if flagged(c.St.S, p) {
+		if c.isProposalFlagged(p) {
+			if lockStore {
+				c.St.Unlock()
+			}
+			continue
+		}
+		c.St.MutateProposals()
+		p = c.St.S.Proposal(pid)
+		if p == nil {
 			if lockStore {
 				c.St.Unlock()
 			}
@@ -851,6 +908,24 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 func flagged(s *store.State, p *store.Proposal) bool {
 	for _, id := range p.Items {
 		if it := s.Items[id]; it != nil && len(it.Flags) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Curator) isProposalFlagged(p *store.Proposal) bool {
+	if flagged(c.St.S, p) {
+		return true
+	}
+	if len(p.Items) == 0 || !c.St.HasItemsSidecar() {
+		return false
+	}
+	for _, id := range p.Items {
+		if c.St.S.Items[id] != nil {
+			continue
+		}
+		if it, ok, _ := c.St.LookupItem(id); ok && it != nil && len(it.Flags) > 0 {
 			return true
 		}
 	}
@@ -894,19 +969,23 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
-	releaseDone, derr := c.St.AcquireDone()
-	if derr != nil {
-		return 0, derr
-	}
-	defer releaseDone()
-	c.St.BeginEventBatch()
-	defer func() { _ = c.St.EndEventBatch() }()
 	prefixes := make([]string, len(clean))
 	needles := make([][]byte, len(clean))
 	for i, src := range clean {
 		prefixes[i] = src + "-"
 		needles[i] = []byte(src + "-")
 	}
+	releaseDone := func() {}
+	if doneHit, herr := c.St.HasDoneIndexMatch(needles); herr != nil || doneHit {
+		rel, derr := c.St.AcquireDone()
+		if derr != nil {
+			return 0, derr
+		}
+		releaseDone = rel
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	from := func(ref string) bool {
 		_, id, _ := strings.Cut(ref, "/")
 		for _, pfx := range prefixes {
@@ -916,13 +995,22 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		}
 		return false
 	}
-	removed = c.forget(from)
-	err = errors.Join(c.St.Save(), c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
+	removed, stateChanged := c.forgetWithStatus(from)
+	var saveErr error
+	if removed > 0 || stateChanged {
+		saveErr = c.St.Save()
+	}
+	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
-	}))
-	c.Publish()
+	})
+	err = errors.Join(saveErr, backupErr)
+	if removed > 0 || stateChanged {
+		c.Publish()
+	}
 	releaseDone()
-	memguard.Reclaim("forget")
+	if removed > 0 || stateChanged {
+		memguard.Reclaim("forget")
+	}
 	return removed, err
 }
 
@@ -942,9 +1030,8 @@ func (c *Curator) forgetBackup(raw []byte, from func(ref string) bool) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	bc := *c
 	// Dir: "" and NoEvents: true prevent backup diffing from re-scanning real events.jsonl, raw/, or archive/.
-	bc.St = &store.Store{Dir: "", S: after, Now: c.St.Now, NoEvents: true}
+	bc := c.CloneForIsolatedRun(&store.Store{Dir: "", S: after, Now: c.St.Now, NoEvents: true}, nil)
 	bc.forget(from)
 	changed, err := json.Marshal(after)
 	if err != nil {
@@ -1320,20 +1407,45 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 }
 
 func (c *Curator) forget(from func(ref string) bool) (removed int) {
+	removed, _ = c.forgetWithStatus(from)
+	return removed
+}
+
+func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, stateChanged bool) {
 	keepEv := func(ev []store.Evidence) []store.Evidence {
 		return slices.DeleteFunc(ev, func(e store.Evidence) bool { return from(e.Chat) })
 	}
+	hasEvMatch := func(ev []store.Evidence) bool {
+		for _, e := range ev {
+			if from(e.Chat) {
+				return true
+			}
+		}
+		return false
+	}
 	// gone is the text derived from the forgotten sources that this removes; reports that quote it lose the lines.
 	var gone []string
-	for id, it := range c.St.S.Items {
-		n := len(it.Evidence)
-		it.Evidence = keepEv(it.Evidence)
-		removed += n - len(it.Evidence)
-		if len(it.Evidence) == 0 {
-			gone = append(gone, it.Claim)
-			delete(c.St.S.Items, id)
-		} else if len(it.Evidence) != n {
-			it.Sources = sources(it.Evidence)
+	itemsHit := false
+	for _, it := range c.St.S.Items {
+		if it != nil && hasEvMatch(it.Evidence) {
+			itemsHit = true
+			break
+		}
+	}
+	if itemsHit {
+		items := c.St.MutateItems()
+		for id, it := range items {
+			n := len(it.Evidence)
+			it.Evidence = keepEv(it.Evidence)
+			removed += n - len(it.Evidence)
+			if len(it.Evidence) == 0 {
+				gone = append(gone, it.Claim)
+				delete(items, id)
+				stateChanged = true
+			} else if len(it.Evidence) != n {
+				it.Sources = sources(it.Evidence)
+				stateChanged = true
+			}
 		}
 	}
 	// A judgement is the owner's own words about how they chose: it goes with its source, and the patterns and traits
@@ -1343,19 +1455,28 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			gone = append(gone, j.Claim, j.Choice, j.Why)
 			delete(c.St.S.Judgements, id)
 			removed++
+			stateChanged = true
 		}
 	}
 	for id, r := range c.St.S.Rules {
 		n := len(r.Evidence)
 		r.Evidence = keepEv(r.Evidence)
-		removed += n - len(r.Evidence)
+		if len(r.Evidence) != n {
+			removed += n - len(r.Evidence)
+			stateChanged = true
+		}
 		if len(r.Evidence) == 0 && !r.Edited {
 			gone = append(gone, r.Text)
 			delete(c.St.S.Rules, id)
+			stateChanged = true
 		}
 	}
+	legacyBefore := bytes.Clone(c.St.S.LegacyMemory)
 	n, texts := c.forgetEntries(from)
 	removed += n
+	if n > 0 || !bytes.Equal(legacyBefore, c.St.S.LegacyMemory) {
+		stateChanged = true
+	}
 	gone = append(gone, texts...)
 	for k, d := range c.St.S.Digests {
 		if from(d.Chat) {
@@ -1364,10 +1485,12 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			}
 			delete(c.St.S.Digests, k)
 			removed++
+			stateChanged = true
 		}
 	}
 	// A rejection is keyed by the call it came from, so it goes with that call's ledger entry; its claim is the
 	// model's reading of the source.
+	rejBefore := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
 		d := c.St.S.Done[r.Key]
 		if d == nil || !from(d.Chat) {
@@ -1377,6 +1500,9 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 		removed++
 		return true
 	})
+	if len(c.St.S.Rejections) != rejBefore {
+		stateChanged = true
+	}
 	droppedDoneKeys := map[string]bool{}
 	for k, d := range c.St.S.Done {
 		if from(d.Chat) {
@@ -1385,11 +1511,13 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 				_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
 			}
 			delete(c.St.S.Done, k)
+			stateChanged = true
 		}
 	}
 	for k := range c.St.S.Triage {
 		if from(k) {
 			delete(c.St.S.Triage, k)
+			stateChanged = true
 		}
 	}
 	// The units a day admitted are kept across reruns (recordAdmitted): a forgotten source's leave with it.
@@ -1400,24 +1528,56 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			} else {
 				c.St.S.Admitted[day] = kept
 			}
+			stateChanged = true
 		}
 	}
 	if g := c.St.S.Graph; g != nil {
-		for id, a := range g.Assertions {
-			n := len(a.Evidence)
-			a.Evidence = keepEv(a.Evidence)
-			if n > 0 && len(a.Evidence) == 0 && a.Source == "extract" {
-				delete(g.Assertions, id)
-				removed++
+		graphHit := false
+		for _, a := range g.Assertions {
+			if a != nil && hasEvMatch(a.Evidence) {
+				graphHit = true
+				break
 			}
 		}
-		for _, n := range g.Nodes {
-			n.Refs = slices.DeleteFunc(n.Refs, from)
-			n.Aliases = slices.DeleteFunc(n.Aliases, func(a store.Alias) bool { return a.Evidence != nil && from(a.Evidence.Chat) })
+		if !graphHit {
+			for _, nd := range g.Nodes {
+				if nd == nil {
+					continue
+				}
+				if slices.ContainsFunc(nd.Refs, from) ||
+					slices.ContainsFunc(nd.Aliases, func(a store.Alias) bool { return a.Evidence != nil && from(a.Evidence.Chat) }) {
+					graphHit = true
+					break
+				}
+			}
+		}
+		if graphHit {
+			mg := c.St.MutateGraph()
+			for id, a := range mg.Assertions {
+				n := len(a.Evidence)
+				a.Evidence = keepEv(a.Evidence)
+				if len(a.Evidence) != n {
+					stateChanged = true
+				}
+				if n > 0 && len(a.Evidence) == 0 && a.Source == "extract" {
+					delete(mg.Assertions, id)
+					removed++
+					stateChanged = true
+				}
+			}
+			for _, nd := range mg.Nodes {
+				beforeRefs, beforeAl := len(nd.Refs), len(nd.Aliases)
+				nd.Refs = slices.DeleteFunc(nd.Refs, from)
+				nd.Aliases = slices.DeleteFunc(nd.Aliases, func(a store.Alias) bool { return a.Evidence != nil && from(a.Evidence.Chat) })
+				if len(nd.Refs) != beforeRefs || len(nd.Aliases) != beforeAl {
+					stateChanged = true
+				}
+			}
 		}
 	}
 	// The attribution checks quote the source's lines; the intersection list counted its dealings. A contact the
 	// user added or removed by hand stays with its choice, without the counts.
+	chkBefore := len(c.St.S.SpeakerChecks)
 	c.St.S.SpeakerChecks = slices.DeleteFunc(c.St.S.SpeakerChecks, func(chk entry.SpeakerCheck) bool {
 		if from(chk.Ref) {
 			removed++
@@ -1425,24 +1585,56 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 		}
 		return false
 	})
-	for who, ct := range c.St.S.Contacts {
-		if !from("people/" + speaker.PersonID(who)) {
+	if len(c.St.S.SpeakerChecks) != chkBefore {
+		stateChanged = true
+	}
+	contactsHit := false
+	for who := range c.St.S.Contacts {
+		if from("people/" + speaker.PersonID(who)) {
+			contactsHit = true
+			break
+		}
+	}
+	if contactsHit {
+		contacts := c.St.MutateContacts()
+		for who, ct := range contacts {
+			if !from("people/" + speaker.PersonID(who)) {
+				continue
+			}
+			if ct.Manual == "" {
+				delete(contacts, who)
+			} else {
+				ct.Ties, ct.Score = map[string]int{}, 0
+			}
+			removed++
+			stateChanged = true
+		}
+	}
+	propsHit := false
+	for _, p := range c.St.S.Proposals {
+		if p == nil {
 			continue
 		}
-		if ct.Manual == "" {
-			delete(c.St.S.Contacts, who)
-		} else {
-			ct.Ties, ct.Score = map[string]int{}, 0
+		if ((p.Status == "pending" || p.Status == "later" || p.Status == "blocked") && from(p.Target)) || hasEvMatch(p.Evidence) {
+			propsHit = true
+			break
 		}
-		removed++
 	}
-	for _, p := range c.St.S.Proposals {
-		if (p.Status == "pending" || p.Status == "later" || p.Status == "blocked") && from(p.Target) {
-			p.Status, p.Decided = "expired", c.today()
+	if propsHit {
+		for _, p := range c.St.MutateProposals() {
+			if (p.Status == "pending" || p.Status == "later" || p.Status == "blocked") && from(p.Target) {
+				p.Status, p.Decided = "expired", c.today()
+				stateChanged = true
+			}
+			before := len(p.Evidence)
+			p.Evidence = keepEv(p.Evidence)
+			if len(p.Evidence) != before {
+				stateChanged = true
+			}
 		}
-		p.Evidence = keepEv(p.Evidence)
 	}
 	for _, r := range c.St.S.Runs {
+		before := len(r.Refusals)
 		r.Refusals = slices.DeleteFunc(r.Refusals, func(x store.Refusal) bool {
 			if from(x.Unit) {
 				gone = append(gone, x.Unit) // its report line names the unit by its ref
@@ -1450,6 +1642,9 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			}
 			return false
 		})
+		if len(r.Refusals) != before {
+			stateChanged = true
+		}
 	}
 	if c.St.Dir != "" && !c.St.NoEvents {
 		scrubLegacy := func(raw []byte) []byte {
@@ -1465,11 +1660,29 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			removed += coldRemoved
 			gone = append(gone, extraGone...)
 		}
+		if len(droppedDoneKeys) > 0 && len(c.St.S.Rejections) > 0 {
+			before := len(c.St.S.Rejections)
+			c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
+				if droppedDoneKeys[r.Key] {
+					gone = append(gone, r.Claim)
+					removed++
+					return true
+				}
+				return false
+			})
+			if len(c.St.S.Rejections) != before {
+				stateChanged = true
+			}
+		}
 	}
 	for _, r := range c.St.S.Runs {
-		r.Report = scrubReport(r.Report, gone)
+		updated := scrubReport(r.Report, gone)
+		if updated != r.Report {
+			r.Report = updated
+			stateChanged = true
+		}
 	}
-	return removed
+	return removed, stateChanged
 }
 
 // forgottenNote ends a report that lost lines to a forgotten source.

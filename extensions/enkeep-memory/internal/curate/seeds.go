@@ -416,6 +416,9 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 		r.New++
 		personID := ""
 		if it.Kind == "person_note" {
+			if apply {
+				c.St.MutateContacts()
+			}
 			personID = resolveSeedPerson(s, it.TargetPerson, today, apply)
 		}
 		e := seedNew(f.Source, it, x.facet, x.sc, x.cats, x.trustLevel, personID, now, today)

@@ -3,7 +3,6 @@ package curate
 import (
 	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -123,14 +122,15 @@ func (c *Curator) Publish() {
 	} else {
 		s.Profile = profile.BuildWith(st, c.ProfileInput, c.now(), c.language())
 	}
-	var days []string
+	maxDay := ""
 	for d := range c.St.S.Funnel {
-		days = append(days, d)
+		if d > maxDay {
+			maxDay = d
+		}
 	}
-	sort.Strings(days)
-	if len(days) > 0 {
-		s.FunnelDay = days[len(days)-1]
-		s.FunnelToks = maps.Clone(c.St.S.Funnel[s.FunnelDay].Tokens)
+	if maxDay != "" {
+		s.FunnelDay = maxDay
+		s.FunnelToks = maps.Clone(c.St.S.Funnel[maxDay].Tokens)
 	}
 	for i := len(c.St.S.Runs) - 1; i >= 0; i-- {
 		if r := c.St.S.Runs[i]; r.Kind == "daily" && !r.DryRun && r.Finished != "" {
@@ -143,6 +143,8 @@ func (c *Curator) Publish() {
 	c.Live.snap = s
 	c.Live.mu.Unlock()
 	if c.OnPublish != nil {
+		// OnPublish must stay O(1) and non-blocking (invalidate caches + enqueue async work) so Publish()
+		// never performs full scans or disk I/O while the caller holds c.St.Lock().
 		c.OnPublish(s.State)
 	}
 }

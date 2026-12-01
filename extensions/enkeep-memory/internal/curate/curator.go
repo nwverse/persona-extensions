@@ -84,6 +84,42 @@ type Curator struct {
 	pauseBgSet atomic.Bool
 }
 
+// CloneForIsolatedRun constructs a fresh Curator sharing read-only dependencies and configuration with c,
+// bound to st (and optional src override), with Live/OnPublish/caches cleared and fresh sync primitives
+// so isolated dry-runs and backup diffs never copy runMu or mutate live state.
+func (c *Curator) CloneForIsolatedRun(st *store.Store, src kbsrc.Source) *Curator {
+	if c == nil {
+		return &Curator{St: st, Src: src}
+	}
+	if src == nil {
+		src = c.Src
+	}
+	cp := &Curator{
+		Cards:        c.Cards,
+		Src:          src,
+		Model:        c.Model,
+		St:           st,
+		Cfg:          c.Cfg,
+		Loc:          c.Loc,
+		Lang:         c.Lang,
+		Now:          c.Now,
+		Logf:         c.Logf,
+		Extension:    c.Extension,
+		ProfileInput: c.ProfileInput,
+		Workers:      c.Workers,
+		Hub:          c.Hub,
+		Collect:      c.Collect,
+		PostWeekly:   c.PostWeekly,
+		IsPaused:     c.IsPaused,
+		WeeklyHook:   c.WeeklyHook,
+	}
+	if c.pauseBgSet.Load() {
+		cp.pauseBg.Store(c.pauseBg.Load())
+		cp.pauseBgSet.Store(true)
+	}
+	return cp
+}
+
 // SetPauseBackground atomically updates the pause_background runtime switch so running background passes
 // notice a hot toggle cleanly at the next safe batch/stage boundary.
 func (c *Curator) SetPauseBackground(paused bool) {
@@ -473,7 +509,7 @@ func (c *Curator) builder(today string, owner []string) *graph.Builder {
 	if len(c.St.S.Types[entry.World]) == 0 {
 		c.St.S.Types[entry.World] = reg.Seeds()
 	}
-	b := &graph.Builder{G: c.St.S.Graph, Reg: reg, Owner: owner, Today: today}
+	b := &graph.Builder{G: c.St.MutateGraph(), Reg: reg, Owner: owner, Today: today}
 	b.EnsureMe()
 	return b
 }

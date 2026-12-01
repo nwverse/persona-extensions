@@ -37,6 +37,7 @@ func toolApp(t *testing.T) (*app, *store.Store) {
 	now := time.Date(2026, 11, 9, 4, 0, 0, 0, time.UTC)
 	a := newApp()
 	a.c = &curate.Curator{Src: fx, Model: &stub.Model{}, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	t.Cleanup(a.Close)
 	return a, st
 }
 

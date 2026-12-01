@@ -458,7 +458,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	st.S.Done["d-mid"] = &Done{Key: "d-mid", Step: "daily", Chat: "chats/lark-mid", Day: "2026-10-15", Shown: []int{4, 5, 6}}
 	st.S.Done["d-old"] = &Done{Key: "d-old", Step: "daily", Chat: "chats/lark-old", Day: "2026-07-10", Shown: []int{7, 8}}
 
-	// Digests: hot <=35d, cold >35d.
+	// Digests: hot <=14d, cold >14d.
 	st.S.Digests["dg-hot"] = &Digest{Key: "dg-hot", Chat: "chats/wechat-1", Day: "2026-11-20"}
 	st.S.Digests["dg-cold"] = &Digest{Key: "dg-cold", Chat: "chats/lark-old", Day: "2026-09-10"}
 
@@ -489,14 +489,14 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 		})
 	}
 
-	// Proposals: pending old (keep), decided recent (keep), decided old (archive).
+	// Proposals: pending old (keep), decided recent <=7d (keep), decided old >7d (archive).
 	st.S.Proposals = []*Proposal{
 		{ID: "K-1", Status: "pending", Created: "2026-08-01T00:00:00Z"},
-		{ID: "K-2", Status: "accepted", Decided: "2026-11-20T00:00:00Z"},
+		{ID: "K-2", Status: "accepted", Decided: "2026-11-26T00:00:00Z"},
 		{ID: "K-3", Status: "rejected", Decided: "2026-09-01T00:00:00Z", Target: "chats/lark-old"},
 	}
 
-	// Inactive item > 60d.
+	// Inactive item > 60d (archive) and active item (moved to items-v3.json sidecar).
 	st.S.Items["it-cold"] = &Item{ID: "it-cold", Status: "merged", LastSeen: "2026-08-01"}
 	st.S.Items["it-live"] = &Item{ID: "it-live", Status: "stable", LastSeen: "2026-08-01"}
 
@@ -514,11 +514,15 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	}
 	if dryRep.ColdEntriesArchived != 2 || dryRep.DoneArchived != 1 || dryRep.DoneShownStripped != 2 ||
 		dryRep.DigestsArchived != 1 || dryRep.RejectionsArchived != 1 || dryRep.DigsArchived != 1 ||
-		dryRep.RunReportsArchived != 5 || dryRep.ProposalsArchived != 1 || dryRep.ItemsArchived != 1 || !dryRep.LegacyMemoryArchived {
+		dryRep.RunReportsArchived != 5 || dryRep.ProposalsArchived != 1 || dryRep.ItemsArchived != 1 ||
+		dryRep.ItemsMoved != 1 || !dryRep.LegacyMemoryArchived {
 		t.Fatalf("unexpected dry report: %+v", dryRep)
 	}
 	if st.HasDoneIndex() {
 		t.Fatal("dry run should not create done-index.jsonl")
+	}
+	if st.HasItemsSidecar() {
+		t.Fatal("dry run should not create items-v3.json")
 	}
 
 	// Real compaction.
@@ -526,7 +530,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.LiveEntriesBefore != 1 || rep.LiveEntriesAfter != 1 || rep.ColdEntriesArchived != 2 {
+	if rep.LiveEntriesBefore != 1 || rep.LiveEntriesAfter != 1 || rep.ColdEntriesArchived != 2 || rep.ItemsMoved != 1 {
 		t.Fatalf("unexpected compact report: %+v", rep)
 	}
 	// Second compaction must be idempotent (0 newly archived records).
@@ -534,7 +538,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep2.ColdEntriesArchived != 0 || rep2.DoneArchived != 0 || rep2.DigestsArchived != 0 || rep2.RunReportsArchived != 0 {
+	if rep2.ColdEntriesArchived != 0 || rep2.DoneArchived != 0 || rep2.DigestsArchived != 0 || rep2.RunReportsArchived != 0 || rep2.ItemsMoved != 0 {
 		t.Fatalf("second CompactState was not idempotent: %+v", rep2)
 	}
 	st.Unlock()
@@ -548,8 +552,14 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	if !re.HasDoneIndex() {
 		t.Fatal("expected HasDoneIndex() == true")
 	}
+	if !re.HasItemsSidecar() {
+		t.Fatal("expected HasItemsSidecar() == true")
+	}
 	if len(re.S.Done) != 0 {
 		t.Fatalf("expected tiered state.json to omit Done, got %d", len(re.S.Done))
+	}
+	if len(re.S.Items) != 0 {
+		t.Fatalf("expected tiered state.json to omit Items, got %d", len(re.S.Items))
 	}
 	if re.S.Entries["e-live"] == nil || re.S.Entries["e-ref-retired"] == nil || re.S.Entries["e-deleted"] == nil || re.S.Entries["e-wrong"] == nil {
 		t.Fatal("hot entries missing after compaction")
@@ -564,8 +574,22 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 		t.Fatalf("RunReport on archived run failed: %q", got)
 	}
 
-	// AcquireDone transparently loads hot + archived Done and verifies Shown stripping.
+	// AcquireDone and AcquireItems transparently load sidecars and release heap on cleanup.
 	re.Lock()
+	relItems, err := re.AcquireItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(re.S.Items) != 1 || re.S.Items["it-live"] == nil {
+		t.Fatalf("AcquireItems loaded %+v, want it-live", re.S.Items)
+	}
+	relItems()
+	if len(re.S.Items) != 0 {
+		t.Fatalf("releaseItems did not free s.S.Items from heap: len=%d", len(re.S.Items))
+	}
+	if got, ok, err := re.LookupItem("it-live"); err != nil || !ok || got == nil || got.ID != "it-live" {
+		t.Fatalf("LookupItem failed on sidecar: got=%+v ok=%v err=%v", got, ok, err)
+	}
 	rel, err := re.AcquireDone()
 	if err != nil {
 		t.Fatal(err)

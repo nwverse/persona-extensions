@@ -78,12 +78,16 @@ func (a *app) invalidateMemoryCaches() {
 	}
 	a.memCacheMu.Lock()
 	a.memCache.gen++
+	a.memCache.ppKey = personPortraitsCacheKey{}
 	a.memCache.ppValid = false
 	a.memCache.ppItems = nil
+	a.memCache.memKey = extrasCacheKey{}
 	a.memCache.memValid = false
 	a.memCache.memExtras = nil
+	a.memCache.traceExtrasKey = extrasCacheKey{}
 	a.memCache.traceExtrasValid = false
 	a.memCache.traceExtras = nil
+	a.memCache.exitKey = exitTraceCacheKey{}
 	a.memCache.exitValid = false
 	a.memCache.exitCands = nil
 	a.memCache.exitTraces = nil
@@ -371,8 +375,30 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 	return memsrc.HubPageWith(snap.State, snap.Profile, a.memoryExtras(snap.State), p)
 }
 
-// warmMemoryPoolAsync pre-builds the sorted memory.entries pool for the current snapshot in a background goroutine
-// so the first memory.entries RPC after startup or a curation pass hits the warm cache instead of paying cold-build CPU.
+// warmMemoryPoolForSnapshot builds the sorted memory.entries pool synchronously for snap if snap is still
+// the active published snapshot and the app is not closing. Called by the singleflight async workers.
+func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
+	if a == nil || st == nil || a.c == nil || a.c.Live == nil || a.isClosed() {
+		return
+	}
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State != st {
+		return
+	}
+	residentBytes := a.c.Cfg.ResidentBytes
+	extras := a.memoryExtras(snap.State)
+	if a.isClosed() || a.c.Live.Snapshot() != snap {
+		return
+	}
+	_, _, _ = memsrc.HubPageWith(snap.State, snap.Profile, extras, memsrc.Params{
+		Contribution:  memorySourceID,
+		Limit:         1,
+		ResidentBytes: residentBytes,
+	})
+}
+
+// warmMemoryPoolAsync schedules a singleflight background warm of the sorted memory.entries pool for the
+// current snapshot so concurrent UI/portrait updates never pile up parallel pool rebuilds or leak goroutines.
 func (a *app) warmMemoryPoolAsync() {
 	if a == nil || a.c == nil || a.c.Live == nil {
 		return
@@ -381,21 +407,37 @@ func (a *app) warmMemoryPoolAsync() {
 	if snap == nil || snap.State == nil {
 		return
 	}
-	residentBytes := a.c.Cfg.ResidentBytes
-	go func() {
-		if a.c.Live.Snapshot() != snap {
+	a.pubMu.Lock()
+	if a.pubClosed {
+		a.pubMu.Unlock()
+		return
+	}
+	a.warmPending = snap.State
+	if a.warmRunning {
+		a.pubMu.Unlock()
+		return
+	}
+	a.warmRunning = true
+	a.warmWG.Add(1)
+	a.pubMu.Unlock()
+	go a.runWarmMemoryPoolWorker()
+}
+
+func (a *app) runWarmMemoryPoolWorker() {
+	defer a.warmWG.Done()
+	for {
+		a.pubMu.Lock()
+		st := a.warmPending
+		a.warmPending = nil
+		if a.pubClosed || st == nil {
+			a.warmRunning = false
+			a.pubMu.Unlock()
 			return
 		}
-		extras := a.memoryExtras(snap.State)
-		if a.c.Live.Snapshot() != snap {
-			return
-		}
-		_, _, _ = memsrc.HubPageWith(snap.State, snap.Profile, extras, memsrc.Params{
-			Contribution:  memorySourceID,
-			Limit:         1,
-			ResidentBytes: residentBytes,
-		})
-	}()
+		a.pubMu.Unlock()
+
+		a.warmMemoryPoolForSnapshot(st)
+	}
 }
 
 // memoryReading reads every page as the hub would (200 a page, at most 5 pages) and says what came back, for

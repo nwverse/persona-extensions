@@ -17,15 +17,170 @@ func internStr(s string) string {
 	return unique.Make(s).Value()
 }
 
-// InternStrings deduplicates high-repetition read-only strings across s using Go 1.25 unique.Make
-// so resident heap stays compact without changing any string values.
+// compactSlice shrinks oversized slice backing arrays left by json.Decoder 2x growth and clips capacity to length.
+// For omitempty slices, empty slices collapse to nil so no backing memory is retained.
+func compactSlice[S ~[]E, E any](s S) S {
+	if len(s) == 0 {
+		return nil
+	}
+	if cap(s) > len(s) {
+		cp := make(S, len(s))
+		copy(cp, s)
+		return slices.Clip(cp)
+	}
+	return slices.Clip(s)
+}
+
+// compactNonNilSlice shrinks oversized slice backing arrays while preserving nil vs non-nil empty semantics.
+func compactNonNilSlice[S ~[]E, E any](s S) S {
+	if s == nil {
+		return nil
+	}
+	if len(s) == 0 {
+		return make(S, 0)
+	}
+	if cap(s) > len(s) {
+		cp := make(S, len(s))
+		copy(cp, s)
+		return slices.Clip(cp)
+	}
+	return slices.Clip(s)
+}
+
+func internStoreEvidence(ev []Evidence) []Evidence {
+	ev = compactNonNilSlice(ev)
+	for i := range ev {
+		e := &ev[i]
+		e.Chat = internStr(e.Chat)
+		e.Day = internStr(e.Day)
+		e.Speaker = internStr(e.Speaker)
+		e.Role = internStr(e.Role)
+	}
+	return ev
+}
+
+func internItem(it *Item) {
+	if it == nil {
+		return
+	}
+	it.Class = internStr(it.Class)
+	it.Scope = internStr(it.Scope)
+	it.Kind = internStr(it.Kind)
+	it.Confidence = internStr(it.Confidence)
+	it.Status = internStr(it.Status)
+	it.FirstSeen = internStr(it.FirstSeen)
+	it.LastSeen = internStr(it.LastSeen)
+	it.Prompt = internStr(it.Prompt)
+	it.Ruleset = internStr(it.Ruleset)
+	it.Updated = internStr(it.Updated)
+	it.Evidence = internStoreEvidence(it.Evidence)
+	it.Flags = compactSlice(it.Flags)
+	for i := range it.Flags {
+		it.Flags[i] = internStr(it.Flags[i])
+	}
+	it.Days = compactNonNilSlice(it.Days)
+	for i := range it.Days {
+		it.Days[i] = internStr(it.Days[i])
+	}
+	it.Weeks = compactNonNilSlice(it.Weeks)
+	for i := range it.Weeks {
+		it.Weeks[i] = internStr(it.Weeks[i])
+	}
+}
+
+// InternStrings deduplicates high-repetition read-only strings across s using Go unique.Make and compacts
+// oversized slice capacities left by json.Decoder so resident heap stays tight without altering any values.
 func (s *State) InternStrings() {
 	if s == nil {
 		return
 	}
+	s.ActiveDays = compactSlice(s.ActiveDays)
 	for i := range s.ActiveDays {
 		s.ActiveDays[i] = internStr(s.ActiveDays[i])
 	}
+	s.Reruns = compactSlice(s.Reruns)
+	s.RerunQueue = compactSlice(s.RerunQueue)
+	s.ForceReruns = compactSlice(s.ForceReruns)
+	s.Tombstones = compactSlice(s.Tombstones)
+	for i := range s.Tombstones {
+		s.Tombstones[i].Facet = entry.Facet(internStr(string(s.Tombstones[i].Facet)))
+	}
+	s.Rejections = compactNonNilSlice(s.Rejections)
+	for i := range s.Rejections {
+		s.Rejections[i].Class = internStr(s.Rejections[i].Class)
+		s.Rejections[i].Code = internStr(s.Rejections[i].Code)
+		s.Rejections[i].Day = internStr(s.Rejections[i].Day)
+	}
+	s.Digs = compactSlice(s.Digs)
+	for i := range s.Digs {
+		s.Digs[i].Day = internStr(s.Digs[i].Day)
+		s.Digs[i].Decision = internStr(s.Digs[i].Decision)
+		s.Digs[i].Ref = internStr(s.Digs[i].Ref)
+	}
+	s.Proposals = compactNonNilSlice(s.Proposals)
+	for _, p := range s.Proposals {
+		if p == nil {
+			continue
+		}
+		p.Kind = internStr(p.Kind)
+		p.Risk = internStr(p.Risk)
+		p.Status = internStr(p.Status)
+		p.Verdict = internStr(p.Verdict)
+		p.Created = internStr(p.Created)
+		p.Shown = internStr(p.Shown)
+		p.Decided = internStr(p.Decided)
+		p.Needs = internStr(p.Needs)
+		p.Items = compactSlice(p.Items)
+		p.Evidence = internStoreEvidence(p.Evidence)
+	}
+	s.Applied = compactNonNilSlice(s.Applied)
+	s.Runs = compactNonNilSlice(s.Runs)
+	for _, r := range s.Runs {
+		if r == nil {
+			continue
+		}
+		r.Kind = internStr(r.Kind)
+		r.Period = internStr(r.Period)
+		r.Notes = compactSlice(r.Notes)
+		r.Refusals = compactSlice(r.Refusals)
+	}
+	s.Usage = compactNonNilSlice(s.Usage)
+	for _, u := range s.Usage {
+		if u == nil {
+			continue
+		}
+		u.Day = internStr(u.Day)
+		u.Step = internStr(u.Step)
+	}
+	s.PersonMerges = compactSlice(s.PersonMerges)
+	for i := range s.PersonMerges {
+		s.PersonMerges[i].Persons = compactSlice(s.PersonMerges[i].Persons)
+	}
+	s.Corrections = compactSlice(s.Corrections)
+	for i := range s.Corrections {
+		s.Corrections[i].Verdicts = compactSlice(s.Corrections[i].Verdicts)
+	}
+	s.SpeakerChecks = compactSlice(s.SpeakerChecks)
+	s.Readings = compactSlice(s.Readings)
+	for day, refs := range s.Admitted {
+		refs = compactSlice(refs)
+		for i := range refs {
+			refs[i] = internStr(refs[i])
+		}
+		s.Admitted[day] = refs
+	}
+	for k, r := range s.Rhythm {
+		if r == nil {
+			continue
+		}
+		r.TheirGaps = compactSlice(r.TheirGaps)
+		r.UserGaps = compactSlice(r.UserGaps)
+		s.Rhythm[k] = r
+	}
+	for f, defs := range s.Types {
+		s.Types[f] = compactSlice(defs)
+	}
+
 	for _, e := range s.Entries {
 		if e == nil {
 			continue
@@ -33,18 +188,34 @@ func (s *State) InternStrings() {
 		e.Facet = entry.Facet(internStr(string(e.Facet)))
 		e.Grain = entry.Grain(internStr(string(e.Grain)))
 		e.Status = entry.Status(internStr(string(e.Status)))
+		e.StatusAt = internStr(e.StatusAt)
+		e.Effective = internStr(e.Effective)
+		e.ValidFrom = internStr(e.ValidFrom)
+		e.ValidTo = internStr(e.ValidTo)
 		e.Origin = entry.Origin(internStr(string(e.Origin)))
 		e.OriginVersion = internStr(e.OriginVersion)
 		e.Type = internStr(e.Type)
 		e.Domain = internStr(e.Domain)
 		e.Person = internStr(e.Person)
 		e.Part = internStr(e.Part)
+		e.Subject = internStr(e.Subject)
+		e.Predicate = internStr(e.Predicate)
+		e.Target = internStr(e.Target)
+		e.Parent = internStr(e.Parent)
+		e.MergedInto = internStr(e.MergedInto)
+		e.First = internStr(e.First)
+		e.Last = internStr(e.Last)
+		e.Updated = internStr(e.Updated)
 		e.Sensitive = internStr(e.Sensitive)
 		e.OriginSpace = internStr(e.OriginSpace)
 		e.MemoryClass = entry.MemoryClass(internStr(string(e.MemoryClass)))
 		e.Clock = entry.ClockKind(internStr(string(e.Clock)))
+		e.LedgerRef = internStr(e.LedgerRef)
 		e.TrustLevel = internStr(e.TrustLevel)
 		e.Impact.Moment = internStr(e.Impact.Moment)
+		e.Impact.Object = internStr(e.Impact.Object)
+
+		e.Evidence = compactNonNilSlice(e.Evidence)
 		for i := range e.Evidence {
 			ev := &e.Evidence[i]
 			ev.Source = internStr(ev.Source)
@@ -55,59 +226,134 @@ func (s *State) InternStrings() {
 			ev.Role = internStr(ev.Role)
 			ev.SessionClass = entry.SessionClass(internStr(string(ev.SessionClass)))
 			ev.Authority = entry.SpeakerAuthority(internStr(string(ev.Authority)))
+			ev.ReportedBy = internStr(ev.ReportedBy)
 			ev.Workspace = internStr(ev.Workspace)
 			ev.Space = internStr(ev.Space)
+			ev.SourceRev = internStr(ev.SourceRev)
 		}
+		e.Scopes = compactSlice(e.Scopes)
 		for i := range e.Scopes {
 			e.Scopes[i].Kind = internStr(e.Scopes[i].Kind)
 			e.Scopes[i].Name = internStr(e.Scopes[i].Name)
 		}
+		e.Categories = compactSlice(e.Categories)
 		for i := range e.Categories {
 			e.Categories[i].Name = internStr(e.Categories[i].Name)
 			e.Categories[i].By = internStr(e.Categories[i].By)
 		}
+		e.CatsRemoved = compactSlice(e.CatsRemoved)
+		for i := range e.CatsRemoved {
+			e.CatsRemoved[i] = internStr(e.CatsRemoved[i])
+		}
+		e.Flags = compactSlice(e.Flags)
 		for i := range e.Flags {
 			e.Flags[i] = internStr(e.Flags[i])
 		}
+		e.ActiveDays = compactSlice(e.ActiveDays)
 		for i := range e.ActiveDays {
 			e.ActiveDays[i] = internStr(e.ActiveDays[i])
 		}
+		e.Kinds = compactSlice(e.Kinds)
 		for i := range e.Kinds {
 			e.Kinds[i] = internStr(e.Kinds[i])
 		}
+		e.Members = compactSlice(e.Members)
+		e.Counters = compactSlice(e.Counters)
+		e.Situations = compactSlice(e.Situations)
+		for i := range e.Situations {
+			e.Situations[i] = internStr(e.Situations[i])
+		}
+		e.Verdicts = compactSlice(e.Verdicts)
+		for i := range e.Verdicts {
+			e.Verdicts[i].Mark = internStr(e.Verdicts[i].Mark)
+			e.Verdicts[i].By = internStr(e.Verdicts[i].By)
+		}
 	}
+
+	for _, ct := range s.Contacts {
+		if ct == nil {
+			continue
+		}
+		ct.Person = internStr(ct.Person)
+		ct.PortraitTier = internStr(ct.PortraitTier)
+		ct.Manual = internStr(ct.Manual)
+		ct.First = internStr(ct.First)
+		ct.Last = internStr(ct.Last)
+		ct.Aliases = compactSlice(ct.Aliases)
+		for i := range ct.Aliases {
+			ct.Aliases[i] = internStr(ct.Aliases[i])
+		}
+	}
+
+	if g := s.Graph; g != nil {
+		for _, n := range g.Nodes {
+			if n == nil {
+				continue
+			}
+			n.Type = internStr(n.Type)
+			n.Status = internStr(n.Status)
+			n.MergedInto = internStr(n.MergedInto)
+			n.Created = internStr(n.Created)
+			n.LastSeen = internStr(n.LastSeen)
+			n.Refs = compactSlice(n.Refs)
+			for i := range n.Refs {
+				n.Refs[i] = internStr(n.Refs[i])
+			}
+			n.Aliases = compactSlice(n.Aliases)
+			for i := range n.Aliases {
+				n.Aliases[i].From = internStr(n.Aliases[i].From)
+				if ev := n.Aliases[i].Evidence; ev != nil {
+					ev.Chat = internStr(ev.Chat)
+					ev.Day = internStr(ev.Day)
+					ev.Speaker = internStr(ev.Speaker)
+					ev.Role = internStr(ev.Role)
+				}
+			}
+			for ak, av := range n.Attrs {
+				n.Attrs[ak] = internStr(av)
+			}
+		}
+		for _, a := range g.Assertions {
+			if a == nil {
+				continue
+			}
+			a.S = internStr(a.S)
+			a.P = internStr(a.P)
+			a.O = internStr(a.O)
+			a.ValidFrom = internStr(a.ValidFrom)
+			a.ValidTo = internStr(a.ValidTo)
+			a.Observed = internStr(a.Observed)
+			a.Status = internStr(a.Status)
+			a.Confidence = internStr(a.Confidence)
+			a.Source = internStr(a.Source)
+			a.Prompt = internStr(a.Prompt)
+			a.Ruleset = internStr(a.Ruleset)
+			a.Evidence = internStoreEvidence(a.Evidence)
+			a.Flags = compactSlice(a.Flags)
+			for i := range a.Flags {
+				a.Flags[i] = internStr(a.Flags[i])
+			}
+			for ak, av := range a.Attrs {
+				a.Attrs[ak] = internStr(av)
+			}
+		}
+		g.Merges = compactNonNilSlice(g.Merges)
+	}
+
 	for _, d := range s.Digests {
 		if d == nil {
 			continue
 		}
 		d.Chat = internStr(d.Chat)
 		d.Day = internStr(d.Day)
+		d.Items = compactNonNilSlice(d.Items)
+		d.Points = compactNonNilSlice(d.Points)
 		for i := range d.Points {
-			for j := range d.Points[i].Evidence {
-				ev := &d.Points[i].Evidence[j]
-				ev.Chat = internStr(ev.Chat)
-				ev.Day = internStr(ev.Day)
-				ev.Speaker = internStr(ev.Speaker)
-				ev.Role = internStr(ev.Role)
-			}
+			d.Points[i].Evidence = internStoreEvidence(d.Points[i].Evidence)
 		}
 	}
 	for _, it := range s.Items {
-		if it == nil {
-			continue
-		}
-		it.Class = internStr(it.Class)
-		it.Status = internStr(it.Status)
-		it.Confidence = internStr(it.Confidence)
-		it.Prompt = internStr(it.Prompt)
-		it.Ruleset = internStr(it.Ruleset)
-		for i := range it.Evidence {
-			ev := &it.Evidence[i]
-			ev.Chat = internStr(ev.Chat)
-			ev.Day = internStr(ev.Day)
-			ev.Speaker = internStr(ev.Speaker)
-			ev.Role = internStr(ev.Role)
-		}
+		internItem(it)
 	}
 }
 
@@ -121,11 +367,16 @@ func (s *Store) PublishedGen() uint64 {
 }
 
 // ReadProjection advances the Copy-on-Write generation and builds a lightweight read-only State projection
-// sharing all *entry.Entry pointers without JSON marshaling or duplicating cold fields.
-// Call with the store's lock held.
+// sharing immutable *entry.Entry pointers, Graph, Contacts, Proposals, and Items without JSON marshaling or
+// duplicating cold historical domains. Call with the store's lock held.
 func (s *Store) ReadProjection(now time.Time) *State {
 	s.publishedGen++
-	return s.S.ReadProjection(now)
+	out := s.S.ReadProjection(now)
+	// When v3 Items live in items-v3.json sidecar, never pin transiently loaded Items into Live.snap.
+	if s.HasItemsSidecar() {
+		out.Items = map[string]*Item{}
+	}
+	return out
 }
 
 // MutateEntry returns a writable *entry.Entry for id under the Copy-on-Write contract:
@@ -162,6 +413,86 @@ func (s *Store) PutNewEntry(e *entry.Entry) {
 	s.S.Entries[e.ID] = e
 }
 
+// MutateGraph returns a writable *Graph under the Copy-on-Write contract: if a published snapshot shares the
+// current *Graph pointer (graphGen <= publishedGen), it is deep-cloned once for this generation before mutation.
+// Call with the store's lock held.
+func (s *Store) MutateGraph() *Graph {
+	if s == nil || s.S == nil {
+		return nil
+	}
+	if s.S.Graph == nil {
+		s.S.Graph = &Graph{}
+		s.S.Graph.init()
+		if s.publishedGen > 0 {
+			s.graphGen = s.publishedGen + 1
+		}
+		return s.S.Graph
+	}
+	if s.publishedGen == 0 || s.graphGen > s.publishedGen {
+		s.S.Graph.init()
+		return s.S.Graph
+	}
+	s.S.Graph = cloneGraph(s.S.Graph)
+	s.graphGen = s.publishedGen + 1
+	return s.S.Graph
+}
+
+// MutateContacts returns a writable Contacts map under the Copy-on-Write contract, cloning once per generation
+// if a published snapshot shares the map. Call with the store's lock held.
+func (s *Store) MutateContacts() map[string]*entry.Contact {
+	if s == nil || s.S == nil {
+		return nil
+	}
+	if s.S.Contacts == nil {
+		s.S.Contacts = map[string]*entry.Contact{}
+		if s.publishedGen > 0 {
+			s.contactsGen = s.publishedGen + 1
+		}
+		return s.S.Contacts
+	}
+	if s.publishedGen == 0 || s.contactsGen > s.publishedGen {
+		return s.S.Contacts
+	}
+	s.S.Contacts = cloneContacts(s.S.Contacts)
+	s.contactsGen = s.publishedGen + 1
+	return s.S.Contacts
+}
+
+// MutateProposals returns a writable Proposals slice under the Copy-on-Write contract, cloning once per generation
+// if a published snapshot shares the slice. Call with the store's lock held.
+func (s *Store) MutateProposals() []*Proposal {
+	if s == nil || s.S == nil {
+		return nil
+	}
+	if s.publishedGen == 0 || s.proposalsGen > s.publishedGen {
+		return s.S.Proposals
+	}
+	s.S.Proposals = cloneProposals(s.S.Proposals)
+	s.proposalsGen = s.publishedGen + 1
+	return s.S.Proposals
+}
+
+// MutateItems returns a writable Items map under the Copy-on-Write contract, cloning once per generation
+// if a published snapshot shares the map (legacy non-sidecar states). Call with the store's lock held.
+func (s *Store) MutateItems() map[string]*Item {
+	if s == nil || s.S == nil {
+		return nil
+	}
+	if s.S.Items == nil {
+		s.S.Items = map[string]*Item{}
+		if s.publishedGen > 0 {
+			s.itemsGen = s.publishedGen + 1
+		}
+		return s.S.Items
+	}
+	if s.publishedGen == 0 || s.itemsGen > s.publishedGen || s.HasItemsSidecar() {
+		return s.S.Items
+	}
+	s.S.Items = cloneItems(s.S.Items)
+	s.itemsGen = s.publishedGen + 1
+	return s.S.Items
+}
+
 // CloneExits returns a deep copy of ex so exit compilation can update Exits without mutating a shared pointer.
 func CloneExits(ex *entry.Exits) *entry.Exits {
 	if ex == nil {
@@ -191,12 +522,17 @@ func CloneExits(ex *entry.Exits) *entry.Exits {
 
 // ReadProjection returns a lightweight read-only snapshot projection of s:
 //   - Entries shares immutable *entry.Entry pointers via a shallow map copy (protected by Store.MutateEntry CoW);
+//   - Graph, Contacts, Proposals, and Items are shared zero-copy as immutable CoW references (protected by
+//     Store.MutateGraph / MutateContacts / MutateProposals / MutateItems);
 //   - Cold historical domains (Done, Digests, Rejections, Digs, LegacyMemory, Admitted, Triage, Cursors, FastSeen)
 //     are omitted (empty/nil);
-//   - Remaining UI/tool metadata is cloned in pure memory without JSON serialization.
+//   - Remaining small UI/tool metadata is cloned in pure memory without JSON serialization.
 //
 // Call with the store's lock held.
 func (s *State) ReadProjection(now time.Time) *State {
+	if s.Graph != nil {
+		s.Graph.init()
+	}
 	out := &State{
 		Version:         s.Version,
 		Installed:       s.Installed,
@@ -217,6 +553,12 @@ func (s *State) ReadProjection(now time.Time) *State {
 		DirtyRecordings: maps.Clone(s.DirtyRecordings),
 		Readings:        slices.Clone(s.Readings),
 		Exits:           CloneExits(s.Exits),
+		Contacts:        s.Contacts,
+		Items:           s.Items,
+		Graph:           s.Graph,
+	}
+	if len(s.Proposals) > 0 {
+		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]
 	}
 	if s.SourceClean != nil {
 		sc := *s.SourceClean
@@ -246,17 +588,6 @@ func (s *State) ReadProjection(now time.Time) *State {
 		out.Types = make(map[entry.Facet][]entry.TypeDef, len(s.Types))
 		for f, defs := range s.Types {
 			out.Types[f] = slices.Clone(defs)
-		}
-	}
-	if len(s.Contacts) > 0 {
-		out.Contacts = make(map[string]*entry.Contact, len(s.Contacts))
-		for k, ct := range s.Contacts {
-			if ct != nil {
-				cc := *ct
-				cc.Ties = maps.Clone(ct.Ties)
-				cc.Aliases = slices.Clone(ct.Aliases)
-				out.Contacts[k] = &cc
-			}
 		}
 	}
 	if len(s.PersonMerges) > 0 {
@@ -322,18 +653,6 @@ func (s *State) ReadProjection(now time.Time) *State {
 			}
 		}
 	}
-	if len(s.Proposals) > 0 {
-		out.Proposals = make([]*Proposal, len(s.Proposals))
-		for i, p := range s.Proposals {
-			if p != nil {
-				pc := *p
-				pc.Change = slices.Clone(p.Change)
-				pc.Items = slices.Clone(p.Items)
-				pc.Evidence = slices.Clone(p.Evidence)
-				out.Proposals[i] = &pc
-			}
-		}
-	}
 	if len(s.Applied) > 0 {
 		out.Applied = make([]*Applied, len(s.Applied))
 		for i, ap := range s.Applied {
@@ -390,22 +709,6 @@ func (s *State) ReadProjection(now time.Time) *State {
 		for k, v := range s.Samples {
 			out.Samples[k] = slices.Clone(v)
 		}
-	}
-	if len(s.Items) > 0 {
-		out.Items = make(map[string]*Item, len(s.Items))
-		for k, it := range s.Items {
-			if it != nil {
-				ic := *it
-				ic.Evidence = slices.Clone(it.Evidence)
-				ic.Flags = slices.Clone(it.Flags)
-				ic.Days = slices.Clone(it.Days)
-				ic.Weeks = slices.Clone(it.Weeks)
-				out.Items[k] = &ic
-			}
-		}
-	}
-	if s.Graph != nil {
-		out.Graph = cloneGraph(s.Graph)
 	}
 	if len(s.Judgements) > 0 {
 		out.Judgements = make(map[string]*Judgement, len(s.Judgements))
@@ -468,6 +771,54 @@ func cloneSeedImports(in []SeedImport) []SeedImport {
 	for i, si := range in {
 		si.Skipped = maps.Clone(si.Skipped)
 		out[i] = si
+	}
+	return out
+}
+
+func cloneContacts(in map[string]*entry.Contact) map[string]*entry.Contact {
+	out := make(map[string]*entry.Contact, len(in))
+	for k, ct := range in {
+		if ct != nil {
+			cc := *ct
+			cc.Ties = maps.Clone(ct.Ties)
+			cc.Aliases = slices.Clone(ct.Aliases)
+			out[k] = &cc
+		}
+	}
+	return out
+}
+
+func cloneProposals(in []*Proposal) []*Proposal {
+	if len(in) == 0 {
+		if in == nil {
+			return nil
+		}
+		return make([]*Proposal, 0)
+	}
+	out := make([]*Proposal, len(in))
+	for i, p := range in {
+		if p != nil {
+			pc := *p
+			pc.Change = slices.Clone(p.Change)
+			pc.Items = slices.Clone(p.Items)
+			pc.Evidence = slices.Clone(p.Evidence)
+			out[i] = &pc
+		}
+	}
+	return out
+}
+
+func cloneItems(in map[string]*Item) map[string]*Item {
+	out := make(map[string]*Item, len(in))
+	for k, it := range in {
+		if it != nil {
+			ic := *it
+			ic.Evidence = slices.Clone(it.Evidence)
+			ic.Flags = slices.Clone(it.Flags)
+			ic.Days = slices.Clone(it.Days)
+			ic.Weeks = slices.Clone(it.Weeks)
+			out[k] = &ic
+		}
 	}
 	return out
 }

@@ -19,15 +19,15 @@ import (
 )
 
 const (
-	// Hot retention windows for state.json cold/hot tiering (design §2.2.3).
-	HotDigestsDays          = 35
+	// Hot retention windows for state.json cold/hot tiering (design §2.2.3, tightened in 0.5.2 PR 3).
+	HotDigestsDays          = 14
 	HotRejectionsDays       = 14
 	HotDigsSkipDays         = 30
 	HotDoneShownDays        = 30
 	HotDoneIndexDays        = 90
 	HotRunReportsKeep       = 30
-	HotProposalsDecidedDays = 30
-	HotColdEntryDays        = 30
+	HotProposalsDecidedDays = 7
+	HotColdEntryDays        = 7
 	HotInactiveItemDays     = 60
 )
 
@@ -52,12 +52,17 @@ type CompactStateReport struct {
 	DigsArchived         int    `json:"digs_archived"`
 	RunReportsArchived   int    `json:"run_reports_archived"`
 	ProposalsArchived    int    `json:"proposals_archived"`
+	ItemsMoved           int    `json:"items_moved"`
 	ItemsArchived        int    `json:"items_archived"`
 	LegacyMemoryArchived bool   `json:"legacy_memory_archived"`
 }
 
 func (s *Store) doneIndexPath() string {
 	return filepath.Join(s.Dir, "done-index.jsonl")
+}
+
+func (s *Store) itemsSidecarPath() string {
+	return filepath.Join(s.Dir, "items-v3.json")
 }
 
 func (s *Store) archiveDir() string {
@@ -129,6 +134,217 @@ func (s *Store) HasDoneIndex() bool {
 	}
 	matches, _ := filepath.Glob(filepath.Join(s.archiveDir(), "done-*.jsonl.gz"))
 	return len(matches) > 0
+}
+
+// HasDoneIndexMatch streams done-index.jsonl checking whether any needle appears before loading Done into RAM.
+// Returns true for non-tiered legacy states or needles containing JSON-escaped characters.
+func (s *Store) HasDoneIndexMatch(needles [][]byte) (bool, error) {
+	if s == nil || s.Dir == "" || !s.HasDoneIndex() || len(needles) == 0 {
+		return true, nil
+	}
+	for _, nd := range needles {
+		if len(nd) == 0 || bytes.ContainsAny(nd, "\"\\\n\r\t") {
+			return true, nil
+		}
+		ok, err := FileContainsBytes(s.doneIndexPath(), nd)
+		if err != nil {
+			return true, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasItemsSidecar reports whether legacy v3 Items have been separated out of state.json into items-v3.json.
+func (s *Store) HasItemsSidecar() bool {
+	if s == nil || s.Dir == "" {
+		return false
+	}
+	_, err := os.Stat(s.itemsSidecarPath())
+	return err == nil
+}
+
+// AcquireItems transparently loads items-v3.json into s.S.Items when tiering is active, and returns a release
+// function that persists updates and frees s.S.Items from heap when the outermost acquisition finishes.
+// For uncompacted legacy states with inline state.json items, AcquireItems is a zero-cost no-op.
+// Call with the store's lock held.
+func (s *Store) AcquireItems() (func(), error) {
+	if s == nil || s.S == nil || !s.HasItemsSidecar() {
+		return func() {}, nil
+	}
+	if s.itemsRefs == 0 {
+		if err := s.loadItemsIntoState(); err != nil {
+			return func() {}, err
+		}
+	}
+	s.itemsRefs++
+	released := false
+	return func() {
+		if released {
+			return
+		}
+		released = true
+		if s.itemsRefs > 0 {
+			s.itemsRefs--
+		}
+		if s.itemsRefs == 0 {
+			_ = s.saveItemsSidecarLocked()
+			s.S.Items = map[string]*Item{}
+		}
+	}, nil
+}
+
+func (s *Store) loadItemsIntoState() error {
+	if s.S.Items == nil {
+		s.S.Items = map[string]*Item{}
+	}
+	inMem := s.S.Items
+	loaded := make(map[string]*Item, len(inMem))
+	if err := streamItemsSidecar(s.itemsSidecarPath(), func(id string, it *Item) error {
+		if it != nil {
+			internItem(it)
+			loaded[id] = it
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("load items-v3.json: %w", err)
+	}
+	for k, v := range inMem {
+		if v != nil {
+			loaded[k] = v
+		}
+	}
+	s.S.Items = loaded
+	if s.publishedGen > 0 {
+		s.itemsGen = s.publishedGen + 1
+	}
+	return nil
+}
+
+func (s *Store) saveItemsSidecarIfLoaded() error {
+	if s.itemsRefs > 0 {
+		return s.saveItemsSidecarLocked()
+	}
+	if len(s.S.Items) == 0 {
+		return nil
+	}
+	extra := s.S.Items
+	s.S.Items = map[string]*Item{}
+	if err := s.loadItemsIntoState(); err != nil {
+		s.S.Items = extra
+		return err
+	}
+	for k, v := range extra {
+		if v != nil {
+			s.S.Items[k] = v
+		}
+	}
+	err := s.saveItemsSidecarLocked()
+	s.S.Items = map[string]*Item{}
+	return err
+}
+
+func (s *Store) saveItemsSidecarLocked() error {
+	if s.Dir == "" {
+		return nil
+	}
+	return writeItemsSidecarAtomic(s.itemsSidecarPath(), s.S.Items)
+}
+
+// LookupItem streams items-v3.json looking for a single Item by id without loading all items into RAM.
+func (s *Store) LookupItem(id string) (*Item, bool, error) {
+	if s == nil || s.Dir == "" || id == "" {
+		return nil, false, nil
+	}
+	if !s.HasItemsSidecar() {
+		return nil, false, nil
+	}
+	var found *Item
+	err := streamItemsSidecar(s.itemsSidecarPath(), func(k string, it *Item) error {
+		if k == id {
+			found = it
+			return ErrStopStream
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrStopStream) {
+		return nil, false, err
+	}
+	return found, found != nil, nil
+}
+
+func streamItemsSidecar(path string, fn func(id string, it *Item) error) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(bufio.NewReaderSize(f, stateStreamBufSize))
+	tok, err := dec.Token()
+	if errors.Is(err, io.EOF) || tok == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return fmt.Errorf("items-v3.json: expected object, got %v", tok)
+	}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		id, _ := kTok.(string)
+		var it Item
+		if err := dec.Decode(&it); err != nil {
+			return err
+		}
+		if err := fn(id, &it); err != nil {
+			return err
+		}
+	}
+	_, _ = dec.Token() // closing '}'
+	return nil
+}
+
+func writeItemsSidecarAtomic(path string, items map[string]*Item) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, stateStreamBufSize)
+	if err := encodeItemsMapStreaming(bw, items); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	_ = SyncDir(dir)
+	return nil
 }
 
 // AcquireDone transparently loads done-index.jsonl (plus cold archive/done-*.jsonl.gz) into s.S.Done
@@ -381,6 +597,12 @@ func (s *Store) RestoreColdEntry(id string) (*entry.Entry, error) {
 
 // StreamArchivedDigests streams all cold archived Digests from archive/digests-*.jsonl.gz.
 func (s *Store) StreamArchivedDigests(fn func(key string, d *Digest) error) error {
+	return s.StreamArchivedDigestsSince("", fn)
+}
+
+// StreamArchivedDigestsSince streams archived Digests on or after sinceDay (YYYY-MM-DD),
+// opening only archive/digests-YYYY-MM.jsonl.gz segments whose month >= sinceDay[:7].
+func (s *Store) StreamArchivedDigestsSince(sinceDay string, fn func(key string, d *Digest) error) error {
 	if s == nil || s.Dir == "" {
 		return nil
 	}
@@ -388,8 +610,19 @@ func (s *Store) StreamArchivedDigests(fn func(key string, d *Digest) error) erro
 	if err != nil {
 		return err
 	}
+	sinceMonth := ""
+	if len(sinceDay) >= 7 && sinceDay[4] == '-' {
+		sinceMonth = sinceDay[:7]
+	}
 	sort.Strings(segs)
 	for _, seg := range segs {
+		if sinceMonth != "" {
+			base := filepath.Base(seg)
+			m := strings.TrimSuffix(strings.TrimPrefix(base, "digests-"), ".jsonl.gz")
+			if len(m) == 7 && m[4] == '-' && m < sinceMonth {
+				continue
+			}
+		}
 		if err := streamGzipJSONL(seg, func(line []byte) error {
 			var ad ArchivedDigest
 			if err := json.Unmarshal(line, &ad); err != nil {
@@ -402,6 +635,9 @@ func (s *Store) StreamArchivedDigests(fn func(key string, d *Digest) error) erro
 				}
 				ad.Digest = &d
 				ad.Key = d.Chat + "@" + d.Day
+			}
+			if sinceDay != "" && ad.Digest.Day != "" && ad.Digest.Day < sinceDay {
+				return nil
 			}
 			return fn(ad.Key, ad.Digest)
 		}); err != nil {
@@ -607,6 +843,17 @@ func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys ma
 		}
 	}
 
+	// 6b. items-v3.json sidecar (when not currently loaded in memory via AcquireItems)
+	if s.itemsRefs == 0 && s.HasItemsSidecar() {
+		sideRem, sideGone, serr := s.scrubItemsSidecar(from)
+		if serr != nil {
+			err = errors.Join(err, serr)
+		} else {
+			removed += sideRem
+			extraGone = append(extraGone, sideGone...)
+		}
+	}
+
 	// 7. archive/entries-cold.jsonl
 	if _, serr := os.Stat(s.coldEntriesPath()); serr == nil {
 		_, rerr := rewritePlainJSONLFile(s.coldEntriesPath(), func(line []byte) ([]byte, bool, error) {
@@ -690,6 +937,88 @@ func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys ma
 	return removed, extraGone, err
 }
 
+func (s *Store) scrubItemsSidecar(from func(ref string) bool) (removed int, extraGone []string, err error) {
+	path := s.itemsSidecarPath()
+	// Pass 1: streaming hit check (zero disk writes & mtime preserved when untouched).
+	hit := false
+	if err := streamItemsSidecar(path, func(_ string, it *Item) error {
+		for _, ev := range it.Evidence {
+			if from(ev.Chat) {
+				hit = true
+				return ErrStopStream
+			}
+		}
+		return nil
+	}); err != nil && !errors.Is(err, ErrStopStream) {
+		return 0, nil, err
+	}
+	if !hit {
+		return 0, nil, nil
+	}
+
+	// Pass 2: stream-rewrite items-v3.json element by element in O(1) memory.
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return 0, nil, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, stateStreamBufSize)
+	se := newStreamEncoder(bw)
+	if err := bw.WriteByte('{'); err != nil {
+		tmp.Close()
+		return 0, nil, err
+	}
+	first := true
+	serr := streamItemsSidecar(path, func(id string, it *Item) error {
+		before := len(it.Evidence)
+		it.Evidence = slices.DeleteFunc(it.Evidence, func(ev Evidence) bool { return from(ev.Chat) })
+		removed += before - len(it.Evidence)
+		if len(it.Evidence) == 0 && before > 0 {
+			extraGone = append(extraGone, it.Claim)
+			return nil
+		}
+		if !first {
+			if err := bw.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		first = false
+		if err := se.writeString(id); err != nil {
+			return err
+		}
+		if err := bw.WriteByte(':'); err != nil {
+			return err
+		}
+		return se.writeValue(it)
+	})
+	if serr != nil {
+		tmp.Close()
+		return removed, extraGone, serr
+	}
+	if _, err := bw.WriteString("}\n"); err != nil {
+		tmp.Close()
+		return removed, extraGone, err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return removed, extraGone, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return removed, extraGone, err
+	}
+	if err := tmp.Close(); err != nil {
+		return removed, extraGone, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return removed, extraGone, err
+	}
+	_ = SyncDir(dir)
+	return removed, extraGone, nil
+}
+
 // CompactState separates cold historical domains out of state.json into done-index.jsonl and archive/*
 // while preserving 100% of Live Entries, Run headers, pending proposals, and recent operational windows.
 // Call with the store's lock held.
@@ -703,12 +1032,33 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 	rep := &CompactStateReport{AsOf: asOf, DryRun: dry}
 	st := s.S
 
-	// If already tiered, acquire Done so compaction is cleanly idempotent.
+	// If already tiered, acquire Done and Items so compaction is cleanly idempotent.
+	hadDoneIndex := s.HasDoneIndex()
+	var inlineDoneKeys map[string]bool
+	if hadDoneIndex && len(st.Done) > 0 {
+		inlineDoneKeys = make(map[string]bool, len(st.Done))
+		for k := range st.Done {
+			inlineDoneKeys[k] = true
+		}
+	}
+	hadItemsSidecar := s.HasItemsSidecar()
+	var inlineItemKeys map[string]bool
+	if hadItemsSidecar && len(st.Items) > 0 {
+		inlineItemKeys = make(map[string]bool, len(st.Items))
+		for k := range st.Items {
+			inlineItemKeys[k] = true
+		}
+	}
 	releaseDone, err := s.AcquireDone()
 	if err != nil {
 		return nil, err
 	}
 	defer releaseDone()
+	releaseItems, err := s.AcquireItems()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseItems()
 
 	for _, e := range st.Entries {
 		if e != nil && e.Live() {
@@ -725,7 +1075,7 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 	entryColdCut := addDaysStr(asOf, -HotColdEntryDays)
 	itemColdCut := addDaysStr(asOf, -HotInactiveItemDays)
 
-	// 1. Digests (> 35d -> archive/digests-YYYY-MM.jsonl.gz)
+	// 1. Digests (> 14d -> archive/digests-YYYY-MM.jsonl.gz)
 	coldDigestsByMonth := map[string][]ArchivedDigest{}
 	var dropDigestKeys []string
 	for k, d := range st.Digests {
@@ -762,22 +1112,31 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		} else {
 			hotDone[k] = &cp
 		}
-		rep.DoneMoved++
+		if !hadDoneIndex || inlineDoneKeys[k] {
+			rep.DoneMoved++
+		}
 	}
 
-	// 3. Items (> 60d and terminal status -> archive/items-cold.jsonl.gz)
+	// 3. Items (> 60d and terminal status -> archive/items-cold.jsonl.gz; all remaining v3 Items -> items-v3.json)
 	var coldItems []*Item
-	var dropItemIDs []string
+	hotItems := map[string]*Item{}
 	for id, it := range st.Items {
 		if it == nil {
 			continue
 		}
+		archived := false
 		switch it.Status {
 		case "merged", "rejected", "superseded", "stale":
 			if it.LastSeen != "" && it.LastSeen < itemColdCut && !it.Pinned {
 				coldItems = append(coldItems, it)
-				dropItemIDs = append(dropItemIDs, id)
 				rep.ItemsArchived++
+				archived = true
+			}
+		}
+		if !archived {
+			hotItems[id] = it
+			if !hadItemsSidecar || inlineItemKeys[id] {
+				rep.ItemsMoved++
 			}
 		}
 	}
@@ -975,12 +1334,14 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		return nil, fmt.Errorf("write done-index.jsonl: %w", err)
 	}
 
+	// Write items-v3.json sidecar (always created so HasItemsSidecar activates tiering cleanly).
+	if err := writeItemsSidecarAtomic(s.itemsSidecarPath(), hotItems); err != nil {
+		return nil, fmt.Errorf("write items-v3.json: %w", err)
+	}
+
 	// Apply removals to hot state.
 	for _, k := range dropDigestKeys {
 		delete(st.Digests, k)
-	}
-	for _, id := range dropItemIDs {
-		delete(st.Items, id)
 	}
 	st.Rejections = keptRej
 	st.Digs = keptDigs
@@ -988,11 +1349,20 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		st.Runs[idx].Report = ""
 	}
 	st.Proposals = keptProps
+	if s.publishedGen > 0 {
+		s.proposalsGen = s.publishedGen + 1
+		s.itemsGen = s.publishedGen + 1
+	}
 	for _, id := range dropEntryIDs {
 		delete(st.Entries, id)
 	}
 	if archiveLegacy {
 		st.LegacyMemory = nil
+	}
+	if s.itemsRefs > 0 {
+		st.Items = hotItems
+	} else {
+		st.Items = map[string]*Item{}
 	}
 	// Mark archived done keys so Save/releaseDone keeps them out of done-index.jsonl and state.json.
 	if s.doneArchived == nil {

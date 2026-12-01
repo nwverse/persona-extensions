@@ -312,6 +312,9 @@ func TestWeeklyCheckpointResumeAfterCrash(t *testing.T) {
 		t.Fatalf("expected 5 merge_done_groups before S03 completion, got completed=%v groups=%v",
 			cp1.HasCompleted(StageS03MergeClasses), cp1.StageCursor.MergeDoneGroups)
 	}
+	if cp1.Stage != StageS03MergeClasses {
+		t.Fatalf("cp1.Stage = %q after S03 batch commit, want %q", cp1.Stage, StageS03MergeClasses)
+	}
 	if got := mock.calls("merge"); got != 5 {
 		t.Fatalf("crash #1 merge calls = %d, want 5", got)
 	}
@@ -338,6 +341,9 @@ func TestWeeklyCheckpointResumeAfterCrash(t *testing.T) {
 	}
 	if !cp2.HasCompleted(StageS03MergeClasses) || cp2.HasCompleted(StageS05ReviewImpact) || len(cp2.StageCursor.ReviewDoneIDs) != 10*reviewBatch {
 		t.Fatalf("unexpected S05 checkpoint: completed=%v reviewDone=%d", cp2.CompletedStages, len(cp2.StageCursor.ReviewDoneIDs))
+	}
+	if cp2.Stage != StageS05ReviewImpact {
+		t.Fatalf("cp2.Stage = %q after S05 batch commit, want %q", cp2.Stage, StageS05ReviewImpact)
 	}
 	if got := mock.calls("review"); got != 10 {
 		t.Fatalf("crash #2 review calls = %d, want 10", got)

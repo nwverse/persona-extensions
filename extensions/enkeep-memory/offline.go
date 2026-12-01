@@ -380,6 +380,8 @@ type (
 )
 
 func export(st *store.Store, writes int) exportFile {
+	releaseItems, _ := st.AcquireItems()
+	defer releaseItems()
 	s := st.S
 	x := exportFile{Rejections: map[string]int{}, ByClass: map[string]int{}, Funnel: s.Funnel, Writes: writes}
 	for _, it := range s.Items {

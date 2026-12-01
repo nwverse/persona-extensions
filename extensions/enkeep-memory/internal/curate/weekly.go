@@ -374,7 +374,12 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		}
 		w.setProgress(StageS01ItemsAge, 0, 1, "")
 		c.St.Lock()
-		for _, it := range c.St.S.Items {
+		releaseItems, ierr := c.St.AcquireItems()
+		if ierr != nil {
+			c.St.Unlock()
+			return nil, ierr
+		}
+		for _, it := range c.St.MutateItems() {
 			if it.FirstSeen > today {
 				continue
 			}
@@ -397,6 +402,7 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 				run.Counts["status_"+it.Status]++
 			}
 		}
+		releaseItems()
 		err = w.finishStageLocked(StageS01ItemsAge, true)
 		c.St.Unlock()
 		if err != nil {
@@ -413,6 +419,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	if !cp.HasCompleted(StageS02Consolidate) {
 		if err := checkBoundary(StageS02Consolidate); err != nil {
 			return nil, err
+		}
+		if !dry {
+			memguard.EnsureHeadroomForLiveHeap(0)
 		}
 		w.setProgress(StageS02Consolidate, 0, 1, "")
 		c.St.Lock()
@@ -668,9 +677,15 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		kb := c.fetchHealthKB(ctx)
 		k := getKnown()
 		c.St.Lock()
+		releaseItems, ierr := c.St.AcquireItems()
+		if ierr != nil {
+			c.St.Unlock()
+			return nil, ierr
+		}
 		findings = c.applyHealthLocked(kb, owner, today, run)
 		cp.Findings = slices.Clone(findings)
 		c.proposePinsWithKnown(days, k, nil, run)
+		releaseItems()
 		c.proposeWorldWithKnown(days, k, nil, run)
 		err = w.finishStageLocked(StageS09HealthPropose, true)
 		c.St.Unlock()
@@ -722,7 +737,13 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		}
 		w.setProgress(StageS11AutoApplyFinalize, 0, 1, "")
 		c.St.Lock()
+		releaseSampleItems, ierr := c.St.AcquireItems()
+		if ierr != nil {
+			c.St.Unlock()
+			return nil, ierr
+		}
 		c.sample(week, days)
+		releaseSampleItems()
 		c.St.Unlock()
 
 		applied := c.autoApplyWithLock(ctx, run.ID, !dry, true)
@@ -743,7 +764,13 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 			}
 		}
 		run.Finished = c.now().UTC().Format(time.RFC3339)
-		run.Report = c.weeklyReport(week, days, run, findings)
+		releaseReportItems, rerr := c.St.AcquireItems()
+		if rerr == nil {
+			run.Report = c.weeklyReport(week, days, run, findings)
+			releaseReportItems()
+		} else {
+			run.Report = c.weeklyReport(week, days, run, findings)
+		}
 		c.St.S.Runs = upsertRunLocked(c.St.S.Runs, run)
 		err = w.finishStageLocked(StageS11AutoApplyFinalize, true)
 		c.St.Unlock()
@@ -889,6 +916,12 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 		c.St.Unlock()
 		return err
 	}
+	releaseItems, err := c.St.AcquireItems()
+	if err != nil {
+		releaseDone()
+		c.St.Unlock()
+		return err
+	}
 	var jobs []clusterJob
 	for _, class := range []string{store.Fact, store.Practice, store.Knowledge} {
 		for _, cl := range c.clusters(class, days) {
@@ -910,6 +943,7 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 			jobs = append(jobs, clusterJob{ids: ids, reqBody: body, key: key, needModel: needModel})
 		}
 	}
+	releaseItems()
 	releaseDone()
 	c.St.Unlock()
 
@@ -937,7 +971,7 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 		}
 	}
 
-	// Apply cluster merges/conflicts under a short lock with on-demand Done.
+	// Apply cluster merges/conflicts under a short lock with on-demand Done and Items.
 	c.St.Lock()
 	defer c.St.Unlock()
 	releaseDone, err = c.St.AcquireDone()
@@ -945,13 +979,19 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 		return err
 	}
 	defer releaseDone()
+	releaseItems, err = c.St.AcquireItems()
+	if err != nil {
+		return err
+	}
+	defer releaseItems()
+	items := c.St.MutateItems()
 
 	for i := range jobs {
 		jb := &jobs[i]
 		cl := make([]*store.Item, 0, len(jb.ids))
 		byID := map[string]*store.Item{}
 		for _, id := range jb.ids {
-			if it := c.St.S.Items[id]; it != nil && it.Status != "merged" && it.Status != "rejected" && it.Status != "superseded" {
+			if it := items[id]; it != nil && it.Status != "merged" && it.Status != "rejected" && it.Status != "superseded" {
 				cl = append(cl, it)
 				byID[id] = it
 			}
@@ -1197,7 +1237,12 @@ func (c *Curator) sample(week string, days []string) {
 func (c *Curator) Judge(id, verdict string) error {
 	c.St.Lock()
 	defer c.St.Unlock()
-	it := c.St.S.Items[id]
+	releaseItems, err := c.St.AcquireItems()
+	if err != nil {
+		return err
+	}
+	defer releaseItems()
+	it := c.St.MutateItems()[id]
 	if it == nil {
 		return fmt.Errorf("没有 %s", id)
 	}
@@ -1220,6 +1265,11 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		return 0, err
 	}
 	defer releaseDone()
+	releaseItems, err := c.St.AcquireItems()
+	if err != nil {
+		return 0, err
+	}
+	defer releaseItems()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	owner := c.ownerNames(ctx)

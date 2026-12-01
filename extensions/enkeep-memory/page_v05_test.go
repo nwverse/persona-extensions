@@ -90,6 +90,7 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 	st.NextProp = 99
 	a.c.Publish()
 	a.c.St.Unlock()
+	a.DrainPublish()
 
 	// Populate ledger rules.
 	ruleID := "lr-promote-1"

@@ -144,22 +144,36 @@ func (s *Store) SetEventRotateBytes(limit int64) {
 // Nested calls are refcounted; chunks auto-flush at eventBatchFlushChunk to keep RAM O(1).
 // Call with the store's lock held.
 func (s *Store) BeginEventBatch() {
+	if s.evBatchDepth == 0 {
+		s.evBatchWritten = 0
+	}
 	s.evBatchDepth++
 }
 
 // EndEventBatch closes one batch nesting level and flushes when the outermost batch finishes.
+// When zero events were appended during the batch, it skips disk sync and rotation completely so
+// read-only or 0-hit passes never spuriously rotate large uncompacted event logs.
 // Call with the store's lock held.
 func (s *Store) EndEventBatch() error {
 	if s.evBatchDepth > 0 {
 		s.evBatchDepth--
 	}
 	if s.evBatchDepth == 0 {
-		return s.FlushEvents()
+		written := s.evBatchWritten
+		s.evBatchWritten = 0
+		if written == 0 && len(s.evBatch) == 0 {
+			return nil
+		}
+		if len(s.evBatch) > 0 {
+			return s.FlushEvents()
+		}
+		return s.maybeRotateEvents("")
 	}
 	return nil
 }
 
 // FlushEvents writes any buffered EventBatch records to events.jsonl, syncs, and rotates if needed.
+// When no events are buffered, FlushEvents is a zero-cost no-op (never spuriously rotates).
 // Call with the store's lock held.
 func (s *Store) FlushEvents() error {
 	if s.NoEvents || s.Dir == "" {
@@ -167,7 +181,7 @@ func (s *Store) FlushEvents() error {
 		return nil
 	}
 	if len(s.evBatch) == 0 {
-		return s.maybeRotateEvents("")
+		return nil
 	}
 	evs := s.evBatch
 	s.evBatch = nil
@@ -181,6 +195,7 @@ func (s *Store) AppendEvents(evs ...entry.Event) error {
 		return nil
 	}
 	if s.evBatchDepth > 0 {
+		s.evBatchWritten += len(evs)
 		s.evBatch = append(s.evBatch, evs...)
 		if len(s.evBatch) >= eventBatchFlushChunk {
 			chunk := s.evBatch

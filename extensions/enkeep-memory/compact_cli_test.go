@@ -351,3 +351,114 @@ func TestLedgerMapReadOnlyEntriesCoW(t *testing.T) {
 		t.Fatal("live store entry did not receive LinkedRef")
 	}
 }
+
+func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	st.S.ActiveDays = []string{"2026-07-01", "2026-11-30"}
+	st.S.Entries["e-live"] = &entry.Entry{
+		ID: "e-live", Facet: entry.Judgement, Grain: entry.Class, Status: entry.Stable,
+		Text: "keep hot <state> & preserve quotes", Members: []string{"e-ref-retired"},
+		Last: "2026-11-29", Updated: "2026-11-29T00:00:00Z",
+	}
+	st.S.Entries["e-ref-retired"] = &entry.Entry{
+		ID: "e-ref-retired", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
+		Text: "referenced retired stays hot", Last: "2026-11-01", Updated: "2026-11-01T00:00:00Z",
+	}
+	// 10d old retired entry -> archived under tightened 7d HotColdEntryDays!
+	st.S.Entries["e-cold-10d"] = &entry.Entry{
+		ID: "e-cold-10d", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
+		Text: "retired 10d ago", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z",
+	}
+	// 4d old retired entry -> stays hot (<= 7d).
+	st.S.Entries["e-recent-4d"] = &entry.Entry{
+		ID: "e-recent-4d", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
+		Text: "retired 4d ago", Last: "2026-11-26", Updated: "2026-11-26T00:00:00Z",
+	}
+	// Digests: 10d stays hot (<=14d), 20d archived (>14d).
+	st.S.Digests["dg-10d"] = &store.Digest{Key: "dg-10d", Chat: "chats/team-a", Day: "2026-11-20"}
+	st.S.Digests["dg-20d"] = &store.Digest{Key: "dg-20d", Chat: "chats/team-a", Day: "2026-11-10"}
+	// Proposals: pending stays hot, 4d decided stays hot (<=7d), 10d decided archived (>7d).
+	st.S.Proposals = []*store.Proposal{
+		{ID: "K-1", Status: "pending", Created: "2026-08-01T00:00:00Z"},
+		{ID: "K-2", Status: "accepted", Decided: "2026-11-26T00:00:00Z"},
+		{ID: "K-3", Status: "rejected", Decided: "2026-11-20T00:00:00Z"},
+	}
+	// Items: active moves to items-v3.json, >60d merged moves to archive/items-cold.jsonl.gz.
+	st.S.Items["it-live"] = &store.Item{ID: "it-live", Class: store.Fact, Claim: "active v3 item", Status: "active", LastSeen: "2026-10-01"}
+	st.S.Items["it-cold"] = &store.Item{ID: "it-cold", Class: store.Fact, Claim: "old merged v3 item", Status: "merged", LastSeen: "2026-08-01"}
+	// Done: recent, mid (strip Shown), old (archive).
+	st.S.Done["d-recent"] = &store.Done{Key: "d-recent", Step: "daily", Chat: "chats/team-a", Day: "2026-11-26", Shown: []int{1, 2}}
+	st.S.Done["d-mid"] = &store.Done{Key: "d-mid", Step: "daily", Chat: "chats/team-a", Day: "2026-10-15", Shown: []int{3, 4}}
+	st.S.Done["d-old"] = &store.Done{Key: "d-old", Step: "daily", Chat: "chats/team-a", Day: "2026-07-10", Shown: []int{5}}
+	// Rejections & Digs.
+	st.S.Rejections = []store.Rejection{
+		{Key: "d-recent", Day: "2026-11-26", Claim: "recent rej"},
+		{Key: "d-old", Day: "2026-10-01", Claim: "old rej"},
+	}
+	st.S.Digs = []entry.Dig{
+		{Day: "2026-08-01", Ref: "chats/team-a", Decision: "dig"},
+		{Day: "2026-09-01", Ref: "chats/team-a", Decision: "skip"},
+	}
+	// Preserve extra non-tiered domains verbatim (Graph, Contacts, MergeGroupSigs).
+	st.S.Graph.Nodes["n-1"] = &store.Node{ID: "n-1", Type: "project", Name: "alpha", Status: "active"}
+	st.S.Contacts["person:p1"] = &entry.Contact{Person: "person:p1", Name: "user-a", Score: 42}
+	st.S.MergeGroupSigs["judgement:deploy"] = "sig-xyz"
+	st.S.LegacyMemory = json.RawMessage(`{"entries":{"v3":{"id":"v3"}}}`)
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	rep, err := compactState(dir, false)
+	if err != nil {
+		t.Fatalf("streaming compactState: %v", err)
+	}
+	tr := rep.Tiering
+	if !rep.LiveEntriesHashMatch || rep.LiveEntriesBefore != 1 || rep.LiveEntriesAfter != 1 ||
+		tr.ColdEntriesArchived != 1 || tr.DigestsArchived != 1 || tr.ProposalsArchived != 1 ||
+		tr.ItemsMoved != 1 || tr.ItemsArchived != 1 || tr.DoneMoved != 3 || tr.DoneArchived != 1 ||
+		tr.DoneShownStripped != 2 || tr.RejectionsArchived != 1 || tr.DigsArchived != 1 || !tr.LegacyMemoryArchived {
+		t.Fatalf("unexpected streaming compactState report: %+v (tiering=%+v)", rep, tr)
+	}
+
+	// Reopen via store.Open and confirm all hot domains, sidecars, and copied fields are intact.
+	re, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !re.HasDoneIndex() || !re.HasItemsSidecar() || len(re.S.Done) != 0 || len(re.S.Items) != 0 {
+		t.Fatalf("sidecar state mismatch: doneIdx=%v itemsSide=%v done=%d items=%d",
+			re.HasDoneIndex(), re.HasItemsSidecar(), len(re.S.Done), len(re.S.Items))
+	}
+	if re.S.Entries["e-live"] == nil || re.S.Entries["e-ref-retired"] == nil || re.S.Entries["e-recent-4d"] == nil || re.S.Entries["e-cold-10d"] != nil {
+		t.Fatalf("entry tiering mismatch: live=%v ref=%v recent=%v cold=%v",
+			re.S.Entries["e-live"] != nil, re.S.Entries["e-ref-retired"] != nil,
+			re.S.Entries["e-recent-4d"] != nil, re.S.Entries["e-cold-10d"] != nil)
+	}
+	if re.S.Digests["dg-10d"] == nil || re.S.Digests["dg-20d"] != nil || len(re.S.Proposals) != 2 {
+		t.Fatalf("digest/proposal tiering mismatch: digests=%d props=%d", len(re.S.Digests), len(re.S.Proposals))
+	}
+	if re.S.Graph.Nodes["n-1"] == nil || re.S.Contacts["person:p1"] == nil || re.S.MergeGroupSigs["judgement:deploy"] != "sig-xyz" {
+		t.Fatal("streaming compactState failed to preserve non-tiered top-level fields verbatim")
+	}
+	if it, ok, err := re.LookupItem("it-live"); err != nil || !ok || it.Claim != "active v3 item" {
+		t.Fatalf("items-v3.json LookupItem failed: it=%+v ok=%v err=%v", it, ok, err)
+	}
+
+	// Second run on already-compacted directory must be strictly idempotent (0 newly moved or archived).
+	rep2, err := compactState(dir, false)
+	if err != nil {
+		t.Fatalf("second streaming compactState: %v", err)
+	}
+	tr2 := rep2.Tiering
+	if !rep2.LiveEntriesHashMatch || tr2.ColdEntriesArchived != 0 || tr2.DigestsArchived != 0 ||
+		tr2.ProposalsArchived != 0 || tr2.ItemsMoved != 0 || tr2.ItemsArchived != 0 ||
+		tr2.DoneMoved != 0 || tr2.DoneArchived != 0 || tr2.DoneShownStripped != 0 {
+		t.Fatalf("second streaming compactState was not idempotent: %+v", tr2)
+	}
+}

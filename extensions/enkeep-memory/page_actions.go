@@ -238,7 +238,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			if err := c.SetPersonFocus(who, personName(st, who, t), wantFocus); err != nil {
 				return false, err
 			}
-			people.RefreshFocusTiers(st.Contacts, c.Cfg.FocusLimit(), a.localDay())
+			people.RefreshFocusTiers(c.St.MutateContacts(), c.Cfg.FocusLimit(), a.localDay())
 			return false, nil
 		})
 		if err == nil {
@@ -457,7 +457,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			return t.s("选一个人", "Pick someone"), true, nil
 		}
 		err = write(func(st *store.State) (bool, error) {
-			people.Set(st.Contacts, who, personName(st, who, t), choice, time.Now().In(c.Loc).Format("2006-01-02"))
+			people.Set(c.St.MutateContacts(), who, personName(st, who, t), choice, time.Now().In(c.Loc).Format("2006-01-02"))
 			return choice == people.Removed, nil
 		})
 		toast = map[string]string{people.Added: t.s("加到名单了", "Added to the list"), people.Removed: t.s("移出名单了", "Removed from the list")}[choice]

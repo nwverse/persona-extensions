@@ -494,6 +494,7 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 		}
 		var commitErr error
 		if w != nil {
+			w.cp.Stage = StageS03MergeClasses
 			commitErr = w.commitLocked(false)
 		}
 		if lockStore {

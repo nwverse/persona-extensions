@@ -156,8 +156,14 @@ func buildSkeletonIdx(g *store.Graph, nNodes, nAsserts, nMerges, nUndone, nArch 
 	for _, ids := range idx.byNorm {
 		sort.Strings(ids)
 	}
+	assertionIDs := make([]string, 0, len(g.Assertions))
+	for aid := range g.Assertions {
+		assertionIDs = append(assertionIDs, aid)
+	}
+	sort.Strings(assertionIDs)
 	seenUndirected := map[string]bool{}
-	for _, a := range g.Assertions {
+	for _, aid := range assertionIDs {
+		a := g.Assertions[aid]
 		if a == nil || (a.Status != "active" && a.Status != "candidate") {
 			continue
 		}
@@ -214,7 +220,10 @@ func buildSkeletonIdx(g *store.Graph, nNodes, nAsserts, nMerges, nUndone, nArch 
 			if ai.edge.Predicate != aj.edge.Predicate {
 				return ai.edge.Predicate < aj.edge.Predicate
 			}
-			return ai.otherName < aj.otherName
+			if ai.otherName != aj.otherName {
+				return ai.otherName < aj.otherName
+			}
+			return ai.otherID < aj.otherID
 		})
 	}
 	return idx
@@ -233,7 +242,8 @@ func graphNodeName(g *store.Graph, id string) string {
 }
 
 // SkeletonNeighbors returns up to limit distinct 1-hop structural skeleton neighbor display names
-// for the given entity names using st.Graph. Used by memsrc.Subjects to index entity-anchored rules.
+// for the given entity names using st.Graph, sorted lexicographically before truncation for full determinism.
+// Used by memsrc.Subjects to index entity-anchored rules.
 func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []string {
 	if limit <= 0 || len(entityNames) == 0 {
 		return nil
@@ -248,8 +258,7 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 			selfNorm[q] = true
 		}
 	}
-	var out []string
-	seen := map[string]bool{}
+	seen := map[string]string{}
 	for _, name := range entityNames {
 		q := graph.NormKey(name, "")
 		if q == "" || isGenericOrHexEntity(q) {
@@ -261,16 +270,25 @@ func SkeletonNeighbors(st *store.State, entityNames []string, limit int) []strin
 					continue
 				}
 				oq := graph.NormKey(ae.otherName, "")
-				if oq == "" || isGenericOrHexEntity(oq) || selfNorm[oq] || seen[oq] {
+				if oq == "" || isGenericOrHexEntity(oq) || selfNorm[oq] {
 					continue
 				}
-				seen[oq] = true
-				out = append(out, ae.otherName)
-				if len(out) >= limit {
-					return out
+				if prev, ok := seen[oq]; !ok || ae.otherName < prev {
+					seen[oq] = ae.otherName
 				}
 			}
 		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for _, name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }

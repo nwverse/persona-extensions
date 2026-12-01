@@ -196,14 +196,22 @@ func (c *Curator) coverage(chats []wire.KBEntry, today string) []Finding {
 }
 
 // memberBloatWithPeople proposes removing members who never spoke in the project's chats in the curator's digests of the
-// last 30 days, using pre-fetched KB people entries (zero RPCs under lock).
+// last 30 days, using pre-fetched KB people entries (zero RPCs under lock). Transparently merges archived monthly
+// digest segments beyond HotDigestsDays (14d) so 30-day metrics stay identical after compaction.
 func (c *Curator) memberBloatWithPeople(id string, m kbsrc.Meta, today string, people []wire.KBEntry, run *store.Run, out *[]Finding) {
 	since := addDays(today, -30)
 	days := map[string]bool{}
 	spoke := map[string]bool{}
-	for _, d := range c.St.S.Digests {
+	seenKeys := map[string]bool{}
+	recordDigest := func(key string, d *store.Digest) {
+		if d == nil || (key != "" && seenKeys[key]) {
+			return
+		}
 		if d.Day < since || !slices.ContainsFunc(m.Chats, func(ch string) bool { return d.Chat == "chats/"+ch }) {
-			continue
+			return
+		}
+		if key != "" {
+			seenKeys[key] = true
 		}
 		days[d.Day] = true
 		for _, p := range d.Points {
@@ -212,6 +220,13 @@ func (c *Curator) memberBloatWithPeople(id string, m kbsrc.Meta, today string, p
 			}
 		}
 	}
+	for k, d := range c.St.S.Digests {
+		recordDigest(k, d)
+	}
+	_ = c.St.StreamArchivedDigestsSince(since, func(k string, d *store.Digest) error {
+		recordDigest(k, d)
+		return nil
+	})
 	text := fmt.Sprintf("「%s」挂了 %d 个人", m.Name, len(m.People))
 	if len(days) < 7 {
 		*out = append(*out, Finding{"member_bloat", "projects/" + id, text + "；日摘要还不够一周，先不提议"})

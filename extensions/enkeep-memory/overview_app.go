@@ -65,14 +65,152 @@ func (a *app) openOverview(dir string) {
 	a.c.ProfileInput = overview.OverviewBackedProvider{Snapshot: h.Snapshot}
 }
 
-// onPublish reloads the v0.5 ledger sidecar, runs L3 overview & light portrait refresh,
-// and asynchronously warms the memory.entries sorted pool.
+// onPublish invalidates snapshot-keyed memory caches synchronously in O(1) time (safe while the caller holds
+// c.St.Lock()) and enqueues the heavy ledger/overview/portrait/pool refresh into a lock-free, debounced,
+// singleflight background worker keeping only the latest published snapshot.
 func (a *app) onPublish(st *store.State) {
 	a.invalidateMemoryCaches()
+	if a == nil || st == nil {
+		return
+	}
+	a.pubMu.Lock()
+	if a.pubClosed {
+		a.pubMu.Unlock()
+		return
+	}
+	a.pubLatest = st
+	a.pubDirty = true
+	a.pubGenQueued++
+	if !a.pubRunning && a.pubTimer == nil {
+		delay := a.pubDebounce
+		if delay == 0 {
+			delay = publishRefreshDebounceDefault
+		}
+		if delay > 0 {
+			a.pubTimer = time.AfterFunc(delay, a.kickPublishWorker)
+		} else {
+			a.pubRunning = true
+			a.pubWG.Add(1)
+			a.pubMu.Unlock()
+			go a.runPublishWorker()
+			return
+		}
+	}
+	a.pubMu.Unlock()
+}
+
+func (a *app) notifyPubWaitersLocked() {
+	if a.pubDoneCh != nil {
+		close(a.pubDoneCh)
+		a.pubDoneCh = nil
+	}
+}
+
+func (a *app) kickPublishWorker() {
+	a.pubMu.Lock()
+	a.pubTimer = nil
+	if a.pubClosed || a.pubRunning || !a.pubDirty {
+		a.notifyPubWaitersLocked()
+		a.pubMu.Unlock()
+		return
+	}
+	a.pubRunning = true
+	a.pubWG.Add(1)
+	a.pubMu.Unlock()
+	go a.runPublishWorker()
+}
+
+func (a *app) runPublishWorker() {
+	defer a.pubWG.Done()
+	for {
+		a.pubMu.Lock()
+		if a.pubClosed || !a.pubDirty {
+			a.pubRunning = false
+			a.notifyPubWaitersLocked()
+			a.pubMu.Unlock()
+			return
+		}
+		st := a.pubLatest
+		gen := a.pubGenQueued
+		hook := a.onPublishRefreshHook
+		a.pubLatest = nil
+		a.pubDirty = false
+		a.pubMu.Unlock()
+
+		a.runPublishRefresh(st)
+		if hook != nil {
+			hook(st)
+		}
+
+		a.pubMu.Lock()
+		if gen > a.pubGenDone {
+			a.pubGenDone = gen
+		}
+		a.notifyPubWaitersLocked()
+		if a.pubClosed || !a.pubDirty {
+			a.pubRunning = false
+			a.pubMu.Unlock()
+			return
+		}
+		a.pubMu.Unlock()
+	}
+}
+
+func (a *app) runPublishRefresh(st *store.State) {
+	if a.isClosed() || st == nil {
+		return
+	}
 	a.reloadLedger()
+	if a.isClosed() {
+		return
+	}
 	a.overviewRefresh(st)
+	if a.isClosed() {
+		return
+	}
 	a.portraitRefreshLight(st)
-	a.warmMemoryPoolAsync()
+	if a.isClosed() {
+		return
+	}
+	a.warmMemoryPoolForSnapshot(st)
+}
+
+// DrainPublish flushes any debounced or in-flight async onPublish refresh and waits for it to finish.
+// Never call while holding c.St.Lock().
+func (a *app) DrainPublish() {
+	if a == nil {
+		return
+	}
+	for {
+		a.pubMu.Lock()
+		if a.pubClosed {
+			a.pubMu.Unlock()
+			break
+		}
+		if a.pubTimer != nil {
+			a.pubTimer.Stop()
+			a.pubTimer = nil
+		}
+		if a.pubDirty && !a.pubRunning {
+			a.pubRunning = true
+			a.pubWG.Add(1)
+			a.pubMu.Unlock()
+			go a.runPublishWorker()
+			continue
+		}
+		if !a.pubRunning && !a.pubDirty {
+			a.pubMu.Unlock()
+			break
+		}
+		ch := a.pubDoneCh
+		if ch == nil {
+			ch = make(chan struct{})
+			a.pubDoneCh = ch
+		}
+		a.pubMu.Unlock()
+		<-ch
+	}
+	a.warmWG.Wait()
 }
 
 // overviewRefresh is L3 on a published snapshot.
@@ -80,9 +218,17 @@ func (a *app) overviewRefresh(st *store.State) {
 	if a.readOnly || a.ov == nil || st == nil {
 		return
 	}
-	err := a.ov.Update(func(s *overview.State) (bool, error) { return overview.Refresh(st, s, time.Now()), nil })
+	changed := false
+	err := a.ov.Update(func(s *overview.State) (bool, error) {
+		changed = overview.Refresh(st, s, time.Now())
+		return changed, nil
+	})
 	if err != nil {
 		log.Printf("enkeep-memory: overview refresh: %v", err)
+		return
+	}
+	if changed {
+		a.invalidateMemoryCaches()
 	}
 }
 

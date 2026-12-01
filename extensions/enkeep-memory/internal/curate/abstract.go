@@ -641,6 +641,7 @@ func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today stri
 		}
 		var commitErr error
 		if w != nil {
+			w.cp.Stage = StageS05ReviewImpact
 			commitErr = w.commitLocked(false)
 		}
 		if lockStore {

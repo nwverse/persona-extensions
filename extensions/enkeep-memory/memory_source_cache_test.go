@@ -68,6 +68,7 @@ func populateSyntheticScaleApp(t *testing.T, numEntries, numContacts int) *app {
 	}
 	a.c.Publish()
 	a.c.St.Unlock()
+	a.DrainPublish()
 
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
 		ls.Rules["lg-synth-1"] = &ledger.LedgerRule{

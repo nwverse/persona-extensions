@@ -1081,7 +1081,7 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 		if err := a.c.SetPersonFocus(target, name, wantFocus); err != nil {
 			return "", err
 		}
-		people.RefreshFocusTiers(a.c.St.S.Contacts, a.c.Cfg.FocusLimit(), today)
+		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.c.Cfg.FocusLimit(), today)
 		if err := a.c.St.Save(); err != nil {
 			return "", err
 		}

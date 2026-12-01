@@ -72,6 +72,7 @@ func TestInitDoesNotWaitForProposalRecovery(t *testing.T) {
 		}
 	}()
 	a := newApp()
+	t.Cleanup(a.Close)
 	a.source = &updateErrorSource{Source: fx, err: updateErr, called: called, release: release}
 	in := &ext.Init{InitializeParams: wire.InitializeParams{
 		Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: dir},

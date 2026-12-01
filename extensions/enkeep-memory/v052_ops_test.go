@@ -417,3 +417,63 @@ func TestKbForgottenDebounce(t *testing.T) {
 		t.Fatal("e-keep was wrongly forgotten")
 	}
 }
+
+func TestPublishAsyncDecoupledCoalescing(t *testing.T) {
+	a := v4App(t)
+	a.openOverview(a.c.St.Dir)
+	a.pubDebounce = 25 * time.Millisecond
+
+	var active, maxActive, runs atomic.Int32
+	var lastSeenEntries atomic.Int32
+	a.onPublishRefreshHook = func(st *store.State) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		// Simulate heavy overview/portrait disk work: MUST run lock-free outside c.St.Lock().
+		time.Sleep(40 * time.Millisecond)
+		lastSeenEntries.Store(int32(len(st.Entries)))
+		runs.Add(1)
+		active.Add(-1)
+	}
+
+	// Fire a burst of 20 Publish() calls while holding c.St.Lock(); every Publish() must stay fast (<25ms).
+	const burst = 20
+	var maxPublishDur time.Duration
+	for i := 1; i <= burst; i++ {
+		a.c.St.Lock()
+		id := fmt.Sprintf("e-pub-%02d", i)
+		a.c.St.S.Entries[id] = &entry.Entry{
+			ID: id, Facet: entry.World, Grain: entry.Class, Status: entry.Stable,
+			Text: fmt.Sprintf("synthetic publish fact %d", i), Last: "2026-11-30", Count: 1,
+		}
+		t0 := time.Now()
+		a.c.Publish()
+		dur := time.Since(t0)
+		a.c.St.Unlock()
+		if dur > maxPublishDur {
+			maxPublishDur = dur
+		}
+		time.Sleep(1 * time.Millisecond)
+	}
+	if maxPublishDur > 25*time.Millisecond {
+		t.Fatalf("Publish() blocked under lock: max=%v (want <= 25ms)", maxPublishDur)
+	}
+
+	a.DrainPublish()
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("async onPublish ran concurrently: maxActive=%d, want 1", got)
+	}
+	if got := runs.Load(); got < 1 || got >= burst {
+		t.Fatalf("expected coalesced singleflight refreshes (1..%d), got %d", burst-1, got)
+	}
+	if got := lastSeenEntries.Load(); got != burst {
+		t.Fatalf("worker missed latest snapshot: lastSeenEntries=%d, want %d", got, burst)
+	}
+	// Close must be idempotent and shut down cleanly without goroutine leaks.
+	a.Close()
+	a.Close()
+}

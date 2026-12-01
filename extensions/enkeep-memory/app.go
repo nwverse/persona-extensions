@@ -75,9 +75,27 @@ type app struct {
 	flushingForget         bool                // true while a flushForgottenSources batch is executing
 	forgetWG               sync.WaitGroup      // tracks active flushForgottenSources workers
 	onForgetBatch          func(sources []string, removed int, err error)
+	pubMu                  sync.Mutex            // protects singleflight coalescing async onPublish & pool-warm workers
+	pubLatest              *store.State          // latest snapshot pending async overview/portrait refresh
+	pubDirty               bool                  // true when pubLatest has not yet been picked up by runPublishWorker
+	pubRunning             bool                  // true while the single runPublishWorker goroutine is active
+	pubClosed              bool                  // set by Close()/Stop() to prevent new timers/workers during shutdown
+	pubDebounce            time.Duration         // defaults to publishRefreshDebounceDefault; <0 skips debounce in tests
+	pubTimer               *time.Timer           // coalescing debounce timer before launching runPublishWorker
+	pubDoneCh              chan struct{}         // broadcast channel closed whenever pubGenDone advances or closes
+	pubGenQueued           uint64                // monotonic counter incremented on each onPublish enqueue
+	pubGenDone             uint64                // highest queued generation completed by runPublishWorker
+	pubWG                  sync.WaitGroup        // tracks active runPublishWorker goroutine
+	warmPending            *store.State          // latest snapshot queued for standalone warmMemoryPoolAsync
+	warmRunning            bool                  // singleflight guard for standalone warmMemoryPoolAsync
+	warmWG                 sync.WaitGroup        // tracks standalone warmMemoryPoolAsync worker
+	onPublishRefreshHook   func(st *store.State) // optional test observer invoked inside runPublishWorker
 }
 
-const kbForgottenDebounceDefault = 5 * time.Second
+const (
+	kbForgottenDebounceDefault    = 5 * time.Second
+	publishRefreshDebounceDefault = 50 * time.Millisecond
+)
 
 func newApp() *app { return &app{} }
 
@@ -183,8 +201,60 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	if !a.member {
 		go a.schedule(ctx)
 	}
+	go func() {
+		<-ctx.Done()
+		a.Close()
+	}()
 	// The connector the manifest declares (the rerun tools, tools.go), said back to the hub as the program's own.
 	return map[string]any{"connectors": manifestConnectors()}, nil
+}
+
+func (a *app) isClosed() bool {
+	if a == nil {
+		return true
+	}
+	a.pubMu.Lock()
+	closed := a.pubClosed
+	a.pubMu.Unlock()
+	return closed
+}
+
+// Stop stops background async refresh/debounce timers and waits gracefully for all background workers to exit.
+func (a *app) Stop() {
+	a.Close()
+}
+
+// Close stops pending timers and waits gracefully for all async publish/warm/forget/flush workers so shutdown
+// and tests never leak goroutines or race with temporary directory cleanup.
+func (a *app) Close() {
+	if a == nil {
+		return
+	}
+	a.pubMu.Lock()
+	a.pubClosed = true
+	if a.pubTimer != nil {
+		a.pubTimer.Stop()
+		a.pubTimer = nil
+	}
+	a.pubLatest = nil
+	a.pubDirty = false
+	a.warmPending = nil
+	a.notifyPubWaitersLocked()
+	a.pubMu.Unlock()
+
+	a.forgetMu.Lock()
+	if a.forgetTimer != nil {
+		a.forgetTimer.Stop()
+		a.forgetTimer = nil
+	}
+	clear(a.pendingForget)
+	a.forgetMu.Unlock()
+
+	a.pubWG.Wait()
+	a.warmWG.Wait()
+	a.forgetWG.Wait()
+	a.shownWG.Wait()
+	a.dirtyWG.Wait()
 }
 
 // manifestConnectors is the manifest's contributes.connectors, as written there.
@@ -1134,10 +1204,15 @@ func (a *app) reloadLedger() {
 	if a.led == nil {
 		return
 	}
+	prev := a.ledgerSnapshot()
 	if err := a.led.Reload(); err != nil {
 		log.Printf("enkeep-memory: ledger reload: %v", err)
+		return
 	}
-	a.invalidateMemoryCaches()
+	next := a.ledgerSnapshot()
+	if next != prev && (prev == nil || next == nil || prev.UpdatedAt != next.UpdatedAt || len(prev.Rules) != len(next.Rules)) {
+		a.invalidateMemoryCaches()
+	}
 }
 
 func (a *app) ledgerResidentItems() []entry.ResidentLedgerItem {
@@ -1165,7 +1240,10 @@ func (a *app) openPortrait(dir string) {
 		return
 	}
 	if pt != nil {
-		a.setPortrait(pt)
+		prev := a.portraitLoadedSnapshot()
+		if prev == nil || pt.GeneratedAt != prev.GeneratedAt || pt.BasisHash != prev.BasisHash || pt.Mode != prev.Mode {
+			a.setPortrait(pt)
+		}
 	}
 }
 
@@ -1216,7 +1294,10 @@ func (a *app) portraitRefreshLight(st *store.State) {
 		return
 	}
 	if pt != nil {
-		a.setPortrait(pt)
+		prev := a.portraitLoadedSnapshot()
+		if prev == nil || pt.GeneratedAt != prev.GeneratedAt || pt.BasisHash != prev.BasisHash || pt.Mode != prev.Mode {
+			a.setPortrait(pt)
+		}
 	}
 }
 

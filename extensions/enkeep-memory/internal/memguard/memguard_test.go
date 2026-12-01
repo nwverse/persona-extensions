@@ -1,6 +1,8 @@
 package memguard
 
 import (
+	"fmt"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +167,59 @@ func TestEvaluateHealthThresholds(t *testing.T) {
 	}
 	if levels["events"] != "ALERT" || levels["state"] != "ALERT" || levels["rss"] != "WARN" {
 		t.Fatalf("unexpected alert levels: %+v (%+v)", levels, alertHealth.Alerts)
+	}
+}
+
+func TestEnsureHeadroomForLiveHeap(t *testing.T) {
+	// Pure calculation checks.
+	if lim, adj, capCG := ComputeHeadroomLimit(200*MiB, 0, 150*uint64(MiB)); adj || capCG || lim != 200*MiB {
+		t.Fatalf("below 80%% should be no-op: lim=%d adj=%v cap=%v", lim, adj, capCG)
+	}
+	if lim, adj, capCG := ComputeHeadroomLimit(200*MiB, 0, 220*uint64(MiB)); !adj || capCG || lim/MiB != 297 {
+		t.Fatalf("no tighter cgroup should raise to 1.35x (~297 MiB): lim=%dMiB adj=%v cap=%v", lim/MiB, adj, capCG)
+	}
+	if lim, adj, capCG := ComputeHeadroomLimit(200*MiB, 300*MiB, 220*uint64(MiB)); !adj || !capCG || lim/MiB != 255 {
+		t.Fatalf("tighter cgroup 300MiB should cap at 85%% (255 MiB): lim=%dMiB adj=%v cap=%v", lim/MiB, adj, capCG)
+	}
+	if lim, adj, capCG := ComputeHeadroomLimit(200*MiB, 220*MiB, 190*uint64(MiB)); adj || !capCG || lim != 200*MiB {
+		t.Fatalf("cgroup ceiling below softLimit should not lower softLimit: lim=%dMiB adj=%v cap=%v", lim/MiB, adj, capCG)
+	}
+
+	// Stateful EnsureHeadroomForLiveHeap check: verify GOMEMLIMIT raised and structured WARN logged.
+	mu.Lock()
+	origActive := active
+	origLogf := activeLogf
+	mu.Unlock()
+	origLimit := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() {
+		debug.SetMemoryLimit(origLimit)
+		mu.Lock()
+		active = origActive
+		activeLogf = origLogf
+		mu.Unlock()
+	})
+
+	var logs []string
+	mu.Lock()
+	active = Status{LimitBytes: 200 * MiB, LimitMiB: 200, GOGC: DefaultGOGC, Source: "default", CgroupBytes: 0}
+	activeLogf = func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	mu.Unlock()
+
+	// Below 80% -> no adjustment, no WARN log.
+	if lim, adj := EnsureHeadroomForLiveHeap(140 * uint64(MiB)); adj || lim != 200*MiB || len(logs) != 0 {
+		t.Fatalf("below threshold unexpectedly adjusted: lim=%d adj=%v logs=%v", lim, adj, logs)
+	}
+	// Above 80% without tighter cgroup -> raised to 1.35x and WARN logged.
+	lim, adj := EnsureHeadroomForLiveHeap(200 * uint64(MiB))
+	if !adj || lim/MiB != 270 {
+		t.Fatalf("expected headroom raise to 270 MiB, got lim=%dMiB adj=%v", lim/MiB, adj)
+	}
+	if cur := debug.SetMemoryLimit(-1); cur != lim {
+		t.Fatalf("runtime GOMEMLIMIT=%d, want %d", cur, lim)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "WARN memguard:") {
+		t.Fatalf("expected structured WARN log, got %v", logs)
 	}
 }

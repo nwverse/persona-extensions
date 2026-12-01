@@ -50,6 +50,11 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		return nil, err
 	}
 	defer releaseDone()
+	releaseItems, err := c.St.AcquireItems()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseItems()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	// Snapshot pre-run Updated timestamps only on historical reruns (day < latestActiveDay) so Consolidate
@@ -993,7 +998,8 @@ func (c *Curator) reject(done *store.Done, class, code, claim, day string) {
 func (c *Curator) keepItem(class string, it schema.Item, ev []store.Evidence, flags []string, day string) string {
 	id := "i-" + hash(class, norm.Q(it.About), norm.Q(it.Claim))[:12]
 	week := ISOWeek(day)
-	cur := c.St.S.Items[id]
+	items := c.St.MutateItems()
+	cur := items[id]
 	if cur == nil {
 		// Same quotes within 7 days as an existing item of the class: the same observation worded differently.
 		if dup := c.sameQuotes(class, ev, day); dup != nil {
@@ -1009,7 +1015,7 @@ func (c *Curator) keepItem(class string, it schema.Item, ev []store.Evidence, fl
 		default:
 			cur.Status = "candidate"
 		}
-		c.St.S.Items[id] = cur
+		items[id] = cur
 	} else if len(flags) == 0 && len(cur.Flags) > 0 {
 		cur.Flags = nil // clean evidence for the same claim outweighs a flagged one
 	}

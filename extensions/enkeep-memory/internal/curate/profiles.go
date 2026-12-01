@@ -110,7 +110,22 @@ func readbackFailedOn(p *store.Proposal) string {
 func (c *Curator) ReleaseProfiles() int {
 	n := 0
 	released := c.ProfilesReleased()
+	needMutate := false
 	for _, p := range c.St.S.Proposals {
+		if p.Kind != "person_card" || p.Status != "blocked" {
+			continue
+		}
+		var ch Change
+		_ = json.Unmarshal(p.Change, &ch)
+		if ch.Profile == nil || (released && (p.Needs == ProfileNeeds || (readbackFailedOn(p) != "" && readbackFailedOn(p) != c.today()))) {
+			needMutate = true
+			break
+		}
+	}
+	if !needMutate {
+		return 0
+	}
+	for _, p := range c.St.MutateProposals() {
 		if p.Kind != "person_card" || p.Status != "blocked" {
 			continue
 		}

@@ -161,23 +161,24 @@ const contactsWarmup = 28
 // entries every time.
 func (c *Curator) observeContacts(ctx context.Context, day string, units []Unit) {
 	s := c.St.S
+	contacts := c.St.MutateContacts()
 	cur := s.Cursors[contactsCursor]
-	if cur == "" && len(s.Contacts) == 0 {
+	if cur == "" && len(contacts) == 0 {
 		for d := addDays(day, -contactsWarmup); d < day; d = addDays(d, 1) {
 			us, err := c.units(ctx, d)
 			if err != nil {
 				c.logf("contacts warm-up %s: %v", d, err)
 				continue
 			}
-			people.Observe(s.Contacts, d, c.contactUnits(us), c.ownerNames(ctx))
+			people.Observe(contacts, d, c.contactUnits(us), c.ownerNames(ctx))
 		}
 		cur = addDays(day, -1)
 	}
 	if day > cur {
-		people.Observe(s.Contacts, day, c.contactUnits(units), c.ownerNames(ctx))
+		people.Observe(contacts, day, c.contactUnits(units), c.ownerNames(ctx))
 		s.Cursors[contactsCursor] = day
 	}
-	people.Commitments(s.Contacts, s.Entries, func(who string) string { return c.personName(speaker.PersonID(who)) })
+	people.Commitments(contacts, s.Entries, func(who string) string { return c.personName(speaker.PersonID(who)) })
 }
 
 func (c *Curator) contactUnits(us []Unit) []people.Unit {

@@ -32,7 +32,9 @@ func v4App(t *testing.T) *app {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &app{c: &curate.Curator{Src: fx, St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}}
+	a := &app{c: &curate.Curator{Src: fx, St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{}, Lang: "zh-Hans"}}
+	t.Cleanup(a.Close)
+	return a
 }
 
 func ev(src, day, quote string) []entry.Evidence {

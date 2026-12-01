@@ -942,6 +942,11 @@ func hubPool(st *store.State, all []item) ([]item, Counts) {
 			n.Backfilled++
 		}
 	}
+	if cap(out) > len(out) {
+		trimmed := make([]item, len(out))
+		copy(trimmed, out)
+		out = trimmed
+	}
 	return out, n
 }
 

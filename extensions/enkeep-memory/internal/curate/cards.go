@@ -496,6 +496,7 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 		}
 		var commitErr error
 		if w != nil && sinceCommit >= cardCommitEvery {
+			w.cp.Stage = StageS10WeeklyPeople
 			commitErr = w.commitLocked(false)
 			sinceCommit = 0
 		}
@@ -980,10 +981,11 @@ func (c *Curator) SetPersonFocus(person, name string, focus bool) error {
 	if speaker.PersonID(person) == "" {
 		return fmt.Errorf("not a person: %s", person)
 	}
+	contacts := c.St.MutateContacts()
 	if focus {
-		people.SetFocus(c.St.S.Contacts, person, name, c.today())
+		people.SetFocus(contacts, person, name, c.today())
 	} else {
-		people.ExcludeFocus(c.St.S.Contacts, person, name, c.today())
+		people.ExcludeFocus(contacts, person, name, c.today())
 	}
 	tier := entry.PortraitTierExcluded
 	if focus {
@@ -1003,7 +1005,8 @@ func (c *Curator) BindPersonAlias(person, alias string) error {
 	if c.St.S.Contacts[person] == nil {
 		return fmt.Errorf("unknown contact: %s", person)
 	}
-	if !people.AddAlias(c.St.S.Contacts, person, alias) {
+	contacts := c.St.MutateContacts()
+	if !people.AddAlias(contacts, person, alias) {
 		return nil
 	}
 	data, _ := json.Marshal(map[string]string{"person": person, "alias": people.CanonicalName(alias)})
@@ -1019,7 +1022,8 @@ func (c *Curator) RemovePersonAlias(person, alias string) error {
 	if c.St.S.Contacts[person] == nil {
 		return fmt.Errorf("unknown contact: %s", person)
 	}
-	if !people.RemoveAlias(c.St.S.Contacts, person, alias) {
+	contacts := c.St.MutateContacts()
+	if !people.RemoveAlias(contacts, person, alias) {
 		return nil
 	}
 	data, _ := json.Marshal(map[string]string{"person": person, "alias": people.CanonicalName(alias)})
@@ -1042,7 +1046,7 @@ func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (
 	if strings.TrimSpace(runID) == "" {
 		runID = fmt.Sprintf("people-sync-%s-%d", today, c.now().Unix())
 	}
-	people.RefreshFocusTiers(c.St.S.Contacts, c.Cfg.FocusLimit(), today)
+	people.RefreshFocusTiers(c.St.MutateContacts(), c.Cfg.FocusLimit(), today)
 	run := &store.Run{ID: runID, Kind: "people_sync", Period: today, Started: c.stamp(), Counts: map[string]int{}}
 	c.proposePeople(ctx, today, run)
 	proposed = run.Counts["proposal_person_card"]
@@ -1055,7 +1059,7 @@ func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (
 // CreateLocalPerson creates a plugin-local Focus contact (LocalOnly=true) for someone not yet in the KB.
 // Call it with the store's lock held.
 func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, error) {
-	ct := people.CreateLocalContact(c.St.S.Contacts, "", name, aliases, c.today())
+	ct := people.CreateLocalContact(c.St.MutateContacts(), "", name, aliases, c.today())
 	if ct == nil {
 		return "", errors.New("person name is required")
 	}
@@ -1093,7 +1097,7 @@ func (c *Curator) SetContact(person, name, choice string) error {
 	if choice != people.Added && choice != people.Removed && choice != "" {
 		return fmt.Errorf("unknown choice %q", choice)
 	}
-	people.Set(c.St.S.Contacts, person, name, choice, c.today())
+	people.Set(c.St.MutateContacts(), person, name, choice, c.today())
 	data, _ := json.Marshal(map[string]string{"person": person, "choice": choice})
 	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "contact", Patch: json.RawMessage(data)})
 	return nil
@@ -1397,8 +1401,8 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 			pr := c.propose("person_card", "人物画像写进人物页", detail, target, ch, ids, nil, needs)
 			if pr.Created == c.today() {
 				run.Counts["proposal_person_card"]++
-				for _, old := range s.Proposals {
-					if old != pr && old.Kind == "person_card" && old.Target == target && (old.Status == "pending" || old.Status == "blocked" || old.Status == "later") {
+				for _, old := range c.St.MutateProposals() {
+					if old.ID != pr.ID && old.Kind == "person_card" && old.Target == target && (old.Status == "pending" || old.Status == "blocked" || old.Status == "later") {
 						old.Status, old.Decided = "expired", c.today() // a newer card replaces it
 					}
 				}
