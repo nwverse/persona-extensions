@@ -24,16 +24,17 @@ import (
 // Options is what a compile needs. Model nil: no rewriting (an entry's own text goes out when it passes the check;
 // people tips are left out). Hub nil: every exit is waiting for its hub change.
 type Options struct {
-	Dir   string // the data directory
-	Model model.Model
-	Tier  model.Tier
-	Lang  string
-	Loc   *time.Location
-	Now   func() time.Time
-	Hub   hubapi.Hub
-	Run   string
-	Event func(entry.Event) // the curator's event log: an entry going into an exit for the first time
-	Logf  func(format string, args ...any)
+	Dir         string // the data directory
+	Model       model.Model
+	Tier        model.Tier
+	Lang        string
+	Loc         *time.Location
+	Now         func() time.Time
+	Hub         hubapi.Hub
+	Run         string
+	Event       func(entry.Event)            // the curator's event log: an entry going into an exit for the first time
+	MutateEntry func(id string) *entry.Entry // optional CoW guard before mutating Entry.Export / Entry.Effective
+	Logf        func(format string, args ...any)
 	// Projects are the knowledge base's projects (kb.list "projects": the id is the slug the hub looks exit D files
 	// up by). An entry's project names are matched to them by name, alias or id; a name that matches none gets no
 	// project file (it stays in memory.entries). Nil: the list could not be read, and files are named by kb.Slug's
@@ -99,6 +100,13 @@ func (c *compiler) logf(format string, args ...any) {
 	if c.o.Logf != nil {
 		c.o.Logf(format, args...)
 	}
+}
+
+func (c *compiler) mutateEntry(id string) *entry.Entry {
+	if c.o.MutateEntry != nil {
+		return c.o.MutateEntry(id)
+	}
+	return c.st.Entries[id]
 }
 
 // Compile turns the entries into the exit files (§6), writes what changed, records State.Exits, Entry.Export and
@@ -826,11 +834,12 @@ func (c *compiler) write(files []file) error {
 				continue
 			}
 			if e.Effective == "" {
+				e = c.mutateEntry(id)
 				e.Effective = stamp
 				c.rep.Effective = append(c.rep.Effective, id)
 			}
 			if !slices.Contains(before, id) && c.o.Event != nil {
-				c.o.Event(entry.Event{At: stamp, Run: c.o.Run, Kind: entry.EvExport, Entry: id, Detail: m.Exit + ":" + path})
+				c.o.Event(entry.Event{V: entry.EventVersionV2, At: stamp, Run: c.o.Run, Kind: entry.EvExport, Entry: id, Detail: m.Exit + ":" + path})
 			}
 		}
 	}

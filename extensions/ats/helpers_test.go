@@ -140,10 +140,13 @@ func (f *fakeHub) Session(_ context.Context, _ string, sessionID string) (*hubSe
 	return &c, nil
 }
 
-func (f *fakeHub) LastReply(_ context.Context, _ string, sessionID string) (string, string, error) {
+func (f *fakeHub) LastTurn(_ context.Context, _ string, sessionID string, readReply bool) (hubTurn, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.replies[sessionID], "", nil
+	if !readReply {
+		return hubTurn{}, nil
+	}
+	return hubTurn{Reply: f.replies[sessionID]}, nil
 }
 
 func (f *fakeHub) Interrupt(_ context.Context, _ string, sessionID string) error {
@@ -328,11 +331,15 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{t: t, hub: newFakeHub(), now: testStart, cfg: defaultExtConfig()}
+	return newRigWithTodoServer(t, newTodoServer(t))
+}
+
+func newRigWithTodoServer(t *testing.T, todos *todoServer) *rig {
+	t.Helper()
+	r := &rig{t: t, hub: newFakeHub(), now: testStart, cfg: defaultExtConfig(), todos: todos}
 	r.root, r.repo = newTestRepo(t)
 	r.cfg.Machines, r.cfg.Repos = []string{testMachine}, []string{r.root}
 	r.q = newTestQueue(t, r.cfg.queueConfig())
-	r.todos = newTodoServer(t)
 	r.start(t.TempDir())
 	return r
 }
@@ -340,7 +347,10 @@ func newRig(t *testing.T) *rig {
 // start makes the dispatcher and the node worker (again: a restart of both programs keeps the queue and the
 // worker's data directory).
 func (r *rig) start(nodeData string) {
-	writer := NewDecisionWriter(r.todos.srv.URL, "test-token", []string{"todos.write"}, r.todos.srv.Client())
+	var writer *DecisionWriter
+	if r.todos != nil {
+		writer = NewDecisionWriter(r.todos.srv.URL, "test-token", []string{"todos.write"}, r.todos.srv.Client())
+	}
 	r.nodes = &localNodes{fail: map[string]error{}}
 	r.d = newDispatcher(r.q, r.hub, r.nodes, writer, func() ExtConfig { return r.cfg }, func() time.Time { return r.now })
 	r.worker = newNodeWorker(nodeData, r.cfg.Repos, func(event string, params any) {

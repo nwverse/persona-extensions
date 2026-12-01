@@ -75,12 +75,18 @@ type interactionResolution struct {
 	Feedback string `json:"feedback,omitempty"`
 }
 
+type hubTurn struct {
+	Reply            string
+	TrailingCloseout string
+	HookError        string
+}
+
 type hubAPI interface {
 	Machines(ctx context.Context) ([]hubMachine, error)
 	CreateSession(ctx context.Context, req sessionRequest) (string, error)
 	// Session returns nil when the hub no longer lists the session.
 	Session(ctx context.Context, machineID, sessionID string) (*hubSession, error)
-	LastReply(ctx context.Context, machineID, sessionID string) (text, trailingCloseout string, err error)
+	LastTurn(ctx context.Context, machineID, sessionID string, readReply bool) (hubTurn, error)
 	SendMessage(ctx context.Context, machineID, sessionID, text string) error
 	Interrupt(ctx context.Context, machineID, sessionID string) error
 	AttachTodo(ctx context.Context, todoID, machineID, sessionID string) error
@@ -232,56 +238,143 @@ func sessionPath(machineID, sessionID string) string {
 	return "/api/v1/sessions/" + url.PathEscape(machineID) + "/" + url.PathEscape(sessionID)
 }
 
-// LastReply returns the display reply and any separate trailing closeout. It fetches the full text of clipped items.
-func (c *hubClient) LastReply(ctx context.Context, machineID, sessionID string) (text, trailingCloseout string, err error) {
-	var out struct {
-		Items []struct {
-			ID       string `json:"id"`
-			Role     string `json:"role"`
-			Kind     string `json:"kind"`
-			Text     string `json:"text"`
-			FullSize int    `json:"full_size"`
-		} `json:"items"`
+type hubTurnItem struct {
+	ID        string          `json:"id"`
+	Role      string          `json:"role"`
+	Kind      string          `json:"kind"`
+	Text      string          `json:"text"`
+	FullSize  int             `json:"full_size"`
+	IsError   bool            `json:"is_error"`
+	ToolName  string          `json:"tool_name"`
+	Name      string          `json:"name"`
+	ToolUseID string          `json:"tool_use_id"`
+	Hook      json.RawMessage `json:"hook"`
+	HookEvent string          `json:"hook_event"`
+	ErrorKind string          `json:"error_kind"`
+	Outcome   struct {
+		Status    string          `json:"status"`
+		Tail      string          `json:"tail"`
+		Error     string          `json:"error"`
+		ExitCode  *int            `json:"exit_code"`
+		Hook      json.RawMessage `json:"hook"`
+		HookEvent string          `json:"hook_event"`
+		Stage     string          `json:"stage"`
+		ErrorKind string          `json:"error_kind"`
+	} `json:"outcome"`
+}
+
+func (it hubTurnItem) resultToolName(earlier []hubTurnItem) string {
+	if name := cmpOr(it.ToolName, it.Name); name != "" || it.ToolUseID == "" {
+		return name
 	}
-	if err := c.do(ctx, http.MethodGet, sessionPath(machineID, sessionID)+"/items?turns=1", nil, &out); err != nil {
-		return "", "", err
-	}
-	resolveText := func(id, text string, fullSize int) string {
-		if fullSize > 0 && id != "" {
-			var full struct {
-				Text string `json:"text"`
-				Item *struct {
-					Text string `json:"text"`
-				} `json:"item"`
-			}
-			if err := c.do(ctx, http.MethodGet, sessionPath(machineID, sessionID)+"/items/"+url.PathEscape(id)+"/full", nil, &full); err == nil {
-				if full.Text != "" {
-					return full.Text
-				}
-				if full.Item != nil && full.Item.Text != "" {
-					return full.Item.Text
-				}
-			}
+	for index := len(earlier) - 1; index >= 0; index-- {
+		use := earlier[index]
+		if use.Kind == "tool_use" && (use.ID == it.ToolUseID || use.ToolUseID == it.ToolUseID) {
+			return cmpOr(use.ToolName, use.Name)
 		}
-		return text
 	}
-	var fallback string
+	return ""
+}
+
+func isAgyPreToolUseTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "run_command", "read_file", "view_file", "find_by_name", "grep_search", "list_dir", "invoke_subagent",
+		"write_file", "write_to_file", "edit_file", "replace_file_content":
+		return true
+	default:
+		return false
+	}
+}
+
+func (it hubTurnItem) hasPreToolUseHookFailure() bool {
+	if event := cmpOr(it.HookEvent, it.Outcome.HookEvent); event != "" {
+		return strings.EqualFold(event, "PreToolUse")
+	}
+	return strings.EqualFold(it.Outcome.Stage, "PreToolUse") ||
+		strings.EqualFold(it.ErrorKind, "hook_failure") || strings.EqualFold(it.Outcome.ErrorKind, "hook_failure") ||
+		isPreToolUseHook(it.Hook) || isPreToolUseHook(it.Outcome.Hook)
+}
+
+func isPreToolUseHook(hook json.RawMessage) bool {
+	if string(hook) == "true" {
+		return true
+	}
+	var name string
+	if len(hook) == 0 || json.Unmarshal(hook, &name) != nil {
+		return false
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	return name == "pretooluse" || name == "agent-bypass-allow" || name == "claude-bypass-allow" || strings.Contains(name, "_pretooluse_")
+}
+
+// LastTurn 检查最近的工具结果。会话完成时同时读取完整回复及单独的收尾声明。
+func (c *hubClient) LastTurn(ctx context.Context, machineID, sessionID string, readReply bool) (hubTurn, error) {
+	path := sessionPath(machineID, sessionID)
+	var out struct {
+		Items []hubTurnItem `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, path+"/items?turns=1", nil, &out); err != nil {
+		return hubTurn{}, err
+	}
+	resolveText := func(id, text string, fullSize int) (string, string) {
+		if fullSize <= 0 || id == "" {
+			return text, ""
+		}
+		var full struct {
+			hubTurnItem
+			Item hubTurnItem `json:"item"`
+		}
+		if err := c.do(ctx, http.MethodGet, path+"/items/"+url.PathEscape(id)+"/full", nil, &full); err != nil {
+			return text, ""
+		}
+		return cmpOr(full.Text, cmpOr(full.Item.Text, text)),
+			full.Outcome.Tail + "\n" + full.Outcome.Error + "\n" + full.Item.Outcome.Tail + "\n" + full.Item.Outcome.Error
+	}
+
+	var turn hubTurn
+	for index := len(out.Items) - 1; index >= 0; index-- {
+		it := out.Items[index]
+		if it.Kind != "tool_result" {
+			continue
+		}
+		if !it.IsError && it.Outcome.Status != "failed" {
+			break
+		}
+		if code := it.Outcome.ExitCode; code != nil && *code != 137 && *code != -9 {
+			break
+		}
+		if tool := it.resultToolName(out.Items[:index]); tool != "" && !isAgyPreToolUseTool(tool) {
+			break
+		}
+		hookMetadata := it.hasPreToolUseHookFailure()
+		turn.HookError = hostHookFailureLine(it.Text+"\n"+it.Outcome.Tail+"\n"+it.Outcome.Error, hookMetadata)
+		if turn.HookError == "" && it.FullSize > 0 && it.ID != "" {
+			text, diagnostics := resolveText(it.ID, it.Text, it.FullSize)
+			turn.HookError = hostHookFailureLine(text+"\n"+diagnostics, hookMetadata)
+		}
+		break
+	}
+	if !readReply {
+		return turn, nil
+	}
 	for i := len(out.Items) - 1; i >= 0; i-- {
 		it := out.Items[i]
 		if it.Role != "assistant" || it.Kind != "text" {
 			continue
 		}
-		txt := resolveText(it.ID, it.Text, it.FullSize)
+		txt, _ := resolveText(it.ID, it.Text, it.FullSize)
 		trimmed := strings.TrimSpace(txt)
 		if strings.HasPrefix(trimmed, "<closeout") && strings.HasSuffix(trimmed, "</closeout>") {
-			if fallback == "" {
-				fallback = txt
+			if turn.TrailingCloseout == "" {
+				turn.TrailingCloseout = txt
 			}
 			continue
 		}
-		return txt, fallback, nil
+		turn.Reply = txt
+		return turn, nil
 	}
-	return fallback, "", nil
+	turn.Reply, turn.TrailingCloseout = turn.TrailingCloseout, ""
+	return turn, nil
 }
 
 func (c *hubClient) SendMessage(ctx context.Context, machineID, sessionID, text string) error {

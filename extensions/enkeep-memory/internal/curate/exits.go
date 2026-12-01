@@ -112,7 +112,8 @@ func (c *Curator) readings(ctx context.Context, day string, run *store.Run) {
 func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Run) error {
 	projects := c.kbProjects(ctx)
 	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Cfg.DailyTier), Lang: c.language(),
-		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) }, Logf: c.logf, Projects: projects})
+		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
+		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects})
 	if c.St.S.Exits != nil && projects != nil {
 		c.St.S.Exits.Projects = projects
 	}

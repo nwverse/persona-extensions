@@ -36,8 +36,6 @@ var agyAssistantWriteTools = []string{
 
 var agyHookMatcher = strings.Join(agyAllowedTools, "|")
 
-var agyEventKeys = []string{"SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"}
-
 func agyMatcherFor(assistantWrites bool) string {
 	if !assistantWrites {
 		return agyHookMatcher
@@ -117,10 +115,6 @@ func installAgyHookWith(path, matcher, cmd string) (bool, error) {
 				continue
 			}
 			if !hasPre {
-				if (m.Key == currentExtensionID || m.Key == legacyExtensionID) && !agySpecHasEvents(&spec) {
-					changed = true
-					continue
-				}
 				keep = append(keep, m)
 				continue
 			}
@@ -133,7 +127,10 @@ func installAgyHookWith(path, matcher, cmd string) (bool, error) {
 			if err := setAgyPreToolGroups(&spec, rest); err != nil {
 				return false, err
 			}
-			if (m.Key == currentExtensionID || m.Key == legacyExtensionID || len(spec) == 0) && !agySpecHasEvents(&spec) {
+			if len(spec) == 1 && (m.Key == currentExtensionID || m.Key == legacyExtensionID) {
+				spec.remove("enabled")
+			}
+			if len(spec) == 0 {
 				continue
 			}
 			b, err := marshalPlain(spec)
@@ -178,7 +175,7 @@ func uninstallAgyHook(path string) (bool, error) {
 			if err := setAgyPreToolGroups(&spec, rest); err != nil {
 				return false, err
 			}
-			if (m.Key == currentExtensionID || m.Key == legacyExtensionID || len(spec) == 0) && !agySpecHasEvents(&spec) {
+			if len(spec) == 0 {
 				continue
 			}
 			b, err := marshalPlain(spec)
@@ -250,15 +247,6 @@ func setAgyPreToolGroups(spec *jsonObject, groups []json.RawMessage) error {
 	}
 	spec.set("PreToolUse", b)
 	return nil
-}
-
-func agySpecHasEvents(spec *jsonObject) bool {
-	for _, k := range agyEventKeys {
-		if _, ok := spec.get(k); ok {
-			return true
-		}
-	}
-	return false
 }
 
 type hookKind int

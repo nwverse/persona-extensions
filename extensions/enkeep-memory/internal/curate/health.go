@@ -27,11 +27,55 @@ const MemberBloat = 50
 
 var pseudoPerson = regexp.MustCompile(`(?i)系统消息|机器人|助手$|bot\b|no-?reply|notifications?|mailer|daemon|^system$`)
 
+type healthKB struct {
+	people         []wire.KBEntry
+	chats          []wire.KBEntry
+	projects       []wire.KBEntry
+	projectDetails []wire.KBDetail
+	projectOK      []bool
+	chatDetails    []wire.KBDetail
+	chatOK         []bool
+}
+
+// fetchHealthKB reads all KB entities needed by deterministic health checks without touching c.St.S.
+func (c *Curator) fetchHealthKB(ctx context.Context) healthKB {
+	var kb healthKB
+	if c.Src == nil {
+		return kb
+	}
+	kb.people, _ = c.Src.List(ctx, "people")
+	kb.chats, _ = c.Src.List(ctx, "chats")
+	kb.projects, _ = c.Src.List(ctx, "projects")
+	workers := c.weeklyWorkers()
+	kb.projectDetails = make([]wire.KBDetail, len(kb.projects))
+	kb.projectOK = make([]bool, len(kb.projects))
+	parallel(ctx, workers, len(kb.projects), func(i int) {
+		if d, err := c.Src.Get(ctx, "projects", kb.projects[i].ID); err == nil {
+			kb.projectDetails[i] = d
+			kb.projectOK[i] = true
+		}
+	})
+	kb.chatDetails = make([]wire.KBDetail, len(kb.chats))
+	kb.chatOK = make([]bool, len(kb.chats))
+	parallel(ctx, workers, len(kb.chats), func(i int) {
+		if d, err := c.Src.Get(ctx, "chats", kb.chats[i].ID); err == nil {
+			kb.chatDetails[i] = d
+			kb.chatOK[i] = true
+		}
+	})
+	return kb
+}
+
 // health runs the deterministic checks over the knowledge base: no model, no writes, only proposals.
 func (c *Curator) health(ctx context.Context, owner []string, today string, run *store.Run) []Finding {
+	return c.applyHealthLocked(c.fetchHealthKB(ctx), owner, today, run)
+}
+
+// applyHealthLocked evaluates deterministic KB health checks using pre-fetched healthKB with ZERO RPCs.
+// Caller MUST hold c.St.Lock().
+func (c *Curator) applyHealthLocked(kb healthKB, owner []string, today string, run *store.Run) []Finding {
 	var out []Finding
-	people, _ := c.Src.List(ctx, "people")
-	for _, p := range people {
+	for _, p := range kb.people {
 		switch {
 		case pseudoPerson.MatchString(p.Name):
 			c.propose("not_a_person", "「"+p.Name+"」不是一个人", "系统消息、机器人或通知地址被建成了人", "people/"+p.ID,
@@ -43,21 +87,18 @@ func (c *Curator) health(ctx context.Context, owner []string, today string, run 
 			out = append(out, Finding{"owner_as_person", "people/" + p.ID, p.Name})
 		}
 	}
-	chats, _ := c.Src.List(ctx, "chats")
 	chatNames := map[string]bool{}
 	chatUpdated := map[string]string{}
-	for _, ch := range chats {
+	for _, ch := range kb.chats {
 		chatNames[norm.Q(ch.Name)] = true
 		chatUpdated[ch.ID] = ch.Updated.In(c.Loc).Format("2006-01-02")
 	}
-	out = append(out, c.coverage(chats, today)...)
-	projects, _ := c.Src.List(ctx, "projects")
-	for _, pe := range projects {
-		d, err := c.Src.Get(ctx, "projects", pe.ID)
-		if err != nil {
+	out = append(out, c.coverage(kb.chats, today)...)
+	for i, pe := range kb.projects {
+		if !kb.projectOK[i] {
 			continue
 		}
-		m := kbsrc.DecodeMeta(d)
+		m := kbsrc.DecodeMeta(kb.projectDetails[i])
 		if m.Status == "merged" || m.Status == "ignored" {
 			continue
 		}
@@ -73,7 +114,7 @@ func (c *Curator) health(ctx context.Context, owner []string, today string, run 
 			run.Counts["proposal_remove_alias"]++
 		}
 		if len(m.People) > MemberBloat {
-			c.memberBloat(pe.ID, m, today, run, &out)
+			c.memberBloatWithPeople(pe.ID, m, today, kb.people, run, &out)
 		}
 		if m.Status == "active" && len(m.Chats) > 0 {
 			quiet := true
@@ -89,9 +130,9 @@ func (c *Curator) health(ctx context.Context, owner []string, today string, run 
 			}
 		}
 	}
-	for _, ch := range chats {
-		if d, err := c.Src.Get(ctx, "chats", ch.ID); err == nil {
-			if m := kbsrc.DecodeMeta(d); m.Kind == "dm" && len(m.People) > 2 {
+	for i, ch := range kb.chats {
+		if kb.chatOK[i] {
+			if m := kbsrc.DecodeMeta(kb.chatDetails[i]); m.Kind == "dm" && len(m.People) > 2 {
 				out = append(out, Finding{"dm_members", "chats/" + ch.ID, fmt.Sprintf("私聊「%s」挂了 %d 个人", m.Name, len(m.People))})
 			}
 		}
@@ -154,9 +195,9 @@ func (c *Curator) coverage(chats []wire.KBEntry, today string) []Finding {
 	return out
 }
 
-// memberBloat proposes removing members who never spoke in the project's chats in the curator's digests of the
-// last 30 days, but only once those digests cover at least a week (otherwise it is only a finding).
-func (c *Curator) memberBloat(id string, m kbsrc.Meta, today string, run *store.Run, out *[]Finding) {
+// memberBloatWithPeople proposes removing members who never spoke in the project's chats in the curator's digests of the
+// last 30 days, using pre-fetched KB people entries (zero RPCs under lock).
+func (c *Curator) memberBloatWithPeople(id string, m kbsrc.Meta, today string, people []wire.KBEntry, run *store.Run, out *[]Finding) {
 	since := addDays(today, -30)
 	days := map[string]bool{}
 	spoke := map[string]bool{}
@@ -176,7 +217,6 @@ func (c *Curator) memberBloat(id string, m kbsrc.Meta, today string, run *store.
 		*out = append(*out, Finding{"member_bloat", "projects/" + id, text + "；日摘要还不够一周，先不提议"})
 		return
 	}
-	people, _ := c.Src.List(context.Background(), "people")
 	names := map[string]string{}
 	for _, p := range people {
 		names[p.ID] = p.Name

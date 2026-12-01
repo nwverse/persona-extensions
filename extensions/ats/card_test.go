@@ -225,7 +225,7 @@ func TestCardOpensTheHomePage(t *testing.T) {
 	if _, ok := a.program("ats", "test").UI[cardUI]; !ok {
 		t.Fatal("the program does not draw the card")
 	}
-	view, err := a.render(context.Background(), &ext.UIRequest{Contribution: cardUI})
+	view, err := a.render(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: cardUI}})
 	if err != nil {
 		t.Fatal(err)
 	}

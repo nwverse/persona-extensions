@@ -186,8 +186,12 @@ func (c *Curator) RenameType(f entry.Facet, from, to string) error {
 	for _, id := range sortedKeys(s.Entries) {
 		e := s.Entries[id]
 		if e.Facet == f && norm.Q(e.Type) == norm.Q(from) {
-			e.Type, e.Updated = to, c.stamp()
-			c.commit(entry.EvUser, e, "", "type", "")
+			e = c.mutateEntry(id)
+			now := c.stamp()
+			e.Type, e.Updated = to, now
+			c.commitPatchAt(entry.EvUser, e, "", "type", "", now, &entry.EventPatch{
+				Type: entry.StrPtr(to),
+			})
 		}
 	}
 	return nil

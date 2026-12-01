@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
@@ -23,190 +27,960 @@ import (
 // PinsPerWeek bounds the new "record this" proposals a week makes: the limit is the user's attention, not money.
 const PinsPerWeek = 30
 
-// RunWeekly consolidates an ISO week: it promotes and ages items, merges what says the same thing, surfaces
-// contradictions, ages the graph and finds merge candidates, runs the health checks, proposes what is ready to be
-// recorded in the knowledge base, picks the spot-check sample, and applies what the user lets it apply by itself.
+// weeklyHeartbeatInterval controls the periodic runtime health heartbeat emitted during long weekly runs (design §2.4.3).
+const weeklyHeartbeatInterval = 5 * time.Minute
+
+// weeklyRunner coordinates stage/batch checkpoints, usage buffering, progress reporting, and telemetry heartbeats
+// for a single RunWeekly execution.
+type weeklyRunner struct {
+	c              *Curator
+	cp             *WeeklyCheckpoint
+	run            *store.Run
+	usage          *bufferedUsage
+	metered        *model.Metered
+	baseModelCalls int
+	dry            bool
+	live           *Live
+
+	progMu   sync.Mutex
+	curStage string
+	curDone  int
+	curTotal int
+}
+
+func (w *weeklyRunner) totalModelCalls() int {
+	n := w.baseModelCalls
+	if w.metered != nil {
+		n += w.metered.CallsCount()
+	}
+	return n
+}
+
+func (w *weeklyRunner) setProgress(stage string, done, total int, unit string) {
+	w.progMu.Lock()
+	w.curStage = stage
+	w.curDone = done
+	w.curTotal = total
+	w.progMu.Unlock()
+	w.live.progress(func(p *Progress) {
+		p.Stage = stage
+		p.StageNum = WeeklyStageNumber(stage)
+		p.StageTotal = WeeklyTotalStages
+		p.Done = done
+		p.Total = total
+		p.Unit = unit
+		p.Paused = false
+	})
+}
+
+func (w *weeklyRunner) currentStageProgress(fallback string) (stage, prog string) {
+	w.progMu.Lock()
+	stage = w.curStage
+	done, total := w.curDone, w.curTotal
+	w.progMu.Unlock()
+	if stage == "" {
+		stage = fallback
+	}
+	num := WeeklyStageNumber(stage)
+	if total > 0 {
+		return stage, fmt.Sprintf("%d/%d(%d/%d)", num, WeeklyTotalStages, done, total)
+	}
+	return stage, fmt.Sprintf("%d/%d", num, WeeklyTotalStages)
+}
+
+// commitLocked persists the current weekly state in strict atomic order (design §2.3.1):
+// 1) flush buffered model usage -> 2) FlushEvents -> 3) streaming atomic Save state.json ->
+// 4) atomic SaveWeeklyCheckpoint -> 5) optional stage-boundary Publish.
+// Caller MUST hold c.St.Lock().
+func (w *weeklyRunner) commitLocked(publish bool) error {
+	w.usage.Flush(w.c.St)
+	w.cp.ModelCalls = w.totalModelCalls()
+	w.cp.Counts = maps.Clone(w.run.Counts)
+	w.cp.Notes = slices.Clone(w.run.Notes)
+	now := w.c.now().UTC().Format(time.RFC3339)
+	w.cp.UpdatedAt = now
+	if w.dry {
+		return nil
+	}
+	if err := w.c.St.FlushEvents(); err != nil {
+		return err
+	}
+	if err := w.c.St.Save(); err != nil {
+		return err
+	}
+	w.cp.StateSavedAt = now
+	if err := SaveWeeklyCheckpoint(w.c.St.Dir, w.cp); err != nil {
+		return err
+	}
+	if publish {
+		w.c.Publish()
+	}
+	return nil
+}
+
+// finishStageLocked marks stage completed and commits state + checkpoint + projection atomically.
+// Caller MUST hold c.St.Lock().
+func (w *weeklyRunner) finishStageLocked(stage string, publish bool) error {
+	w.cp.Stage = stage
+	w.cp.MarkCompleted(stage)
+	return w.commitLocked(publish)
+}
+
+// pauseAtBoundary commits the checkpoint with Paused=true under a short lock and returns ErrBackgroundPaused.
+func (w *weeklyRunner) pauseAtBoundary(stage string) error {
+	w.c.St.Lock()
+	w.cp.Stage = stage
+	w.cp.Paused = true
+	err := w.commitLocked(true)
+	w.c.St.Unlock()
+	w.live.progress(func(p *Progress) {
+		p.Stage = stage
+		p.StageNum = WeeklyStageNumber(stage)
+		p.StageTotal = WeeklyTotalStages
+		p.Paused = true
+	})
+	w.c.logf("weekly %s paused cleanly at %s (completed=%d/%d)", w.cp.Week, stage, w.cp.CompletedTopStages(), WeeklyTotalStages)
+	if err != nil {
+		return err
+	}
+	return ErrBackgroundPaused
+}
+
+// logHeartbeat emits one structured telemetry line per completed stage or every 5 minutes (design §2.4.3).
+func (w *weeklyRunner) logHeartbeat(stage string) {
+	if w.dry || w.c.Logf == nil {
+		return
+	}
+	st, prog := w.currentStageProgress(stage)
+	if stage != "" {
+		st = stage
+	}
+	sample := memguard.Sample()
+	stateBytes := w.c.St.StateFileBytes()
+	evStats := w.c.St.EventStats()
+	line := memguard.FormatHeartbeat("weekly/"+st, prog, sample, stateBytes, evStats.ActiveBytes, evStats.ArchiveCount)
+	if high, _ := memguard.TrackRSSHigh(sample); high {
+		if snap := w.c.Live.Snapshot(); snap != nil && snap.State != nil {
+			line += fmt.Sprintf(" rss_high=true entries=%d items=%d proposals=%d",
+				len(snap.State.Entries), len(snap.State.Items), len(snap.State.Proposals))
+		}
+	}
+	w.c.logf("heartbeat: %s", line)
+}
+
+func (w *weeklyRunner) startHeartbeatLoop(ctx context.Context) func() {
+	if w.dry || w.c.Logf == nil {
+		return func() {}
+	}
+	stopCh := make(chan struct{})
+	var once sync.Once
+	go func() {
+		t := time.NewTicker(weeklyHeartbeatInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				w.logHeartbeat("")
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(stopCh) }) }
+}
+
+func (w *weeklyRunner) invokeHook(stage string) error {
+	if w.c.WeeklyHook == nil {
+		return nil
+	}
+	return w.c.WeeklyHook(stage, w.cp.Clone())
+}
+
+// upsertRunLocked replaces an existing run with matching ID or appends run (keeps crash-resumed S11/S12 idempotent).
+func upsertRunLocked(runs []*store.Run, run *store.Run) []*store.Run {
+	for i, r := range runs {
+		if r != nil && r.ID == run.ID {
+			runs[i] = run
+			return runs
+		}
+	}
+	return append(runs, run)
+}
+
+// RunWeekly executes the 12-stage + batch checkpoint weekly consolidation state machine (design §2.3):
+//
+//	S01_items_age -> S02_consolidate -> S03_merge_classes (every 5 batches) -> S04_lift_abstracts ->
+//	S05_review_impact (every 10 batches) -> S06_items_consolidate -> S07_graph_age -> S08_reconcile ->
+//	S09_health_propose -> S10_weekly_people -> S11_auto_apply_finalize -> S12_synth_post_weekly
+//	(S12a_synth -> S12b_ledger_map -> S12c_portrait_refresh).
+//
+// Background write passes are strictly serialized by c.runMu, while c.St.Lock() is NEVER held across
+// HTTP model calls or KB RPCs so foreground UI, memory.entries, and tools remain responsive.
+// weekly-checkpoint.json is removed ONLY after both S11 and all S12 sub-stages complete.
 func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.Run, error) {
 	days, err := WeekDays(week)
 	if err != nil {
 		return nil, err
 	}
+	// The week is processed as of its own last day, whenever it runs: a late run of last week must not work on this
+	// week's material (a W44 run that only touched W45 items was the bug).
+	today := days[6]
+
+	if !dry {
+		c.runMu.Lock()
+		defer c.runMu.Unlock()
+	}
+
 	live := c.Live
 	if dry {
 		live = nil
 	}
 	live.begin("weekly", week, c.now())
-	live.progress(func(p *Progress) { p.Stage = "周级" })
+	live.progress(func(p *Progress) {
+		p.Stage = StageS01ItemsAge
+		p.StageNum = 1
+		p.StageTotal = WeeklyTotalStages
+	})
 	defer live.end()
-	c.St.Lock()
-	defer c.St.Unlock()
-	run := &store.Run{ID: fmt.Sprintf("weekly-%s-%d", week, c.now().Unix()), Kind: "weekly", Period: week,
-		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
-	// The week is processed as of its own last day, whenever it runs: a late run of last week must not work on this
-	// week's material (a W44 run that only touched W45 items was the bug).
-	today := days[6]
-	owner := c.ownerNames(ctx)
 
-	// 1. Promotion and ageing. Knowledge does not age with time: it is replaced by newer knowledge or a decision.
-	// Promotion looks at the items seen this week. Ageing looks at every item that existed by the week's end (an
-	// item not seen for weeks is exactly what ages); an item first seen after the week is not touched at all.
-	for _, it := range c.St.S.Items {
-		if it.FirstSeen > today {
-			continue
-		}
-		before := it.Status
-		if weekItem(it, days) {
-			it.Sources = sources(it.Evidence) // counted again under the current rule (distinct chats, mirrors once)
-			promote(it)
-		}
-		switch it.Class {
-		case store.Practice:
-			if (it.Status == "recurring" || it.Status == "established") && it.LastSeen < addDays(today, -56) && !it.Pinned {
-				it.Status = "dormant"
+	// Load existing same-week checkpoint or archive an expired cross-week checkpoint before starting fresh.
+	var cp *WeeklyCheckpoint
+	if !dry && c.St.Dir != "" {
+		loaded, lerr := LoadWeeklyCheckpoint(c.St.Dir)
+		if lerr != nil {
+			c.logf("weekly checkpoint unreadable, starting fresh: %v", lerr)
+			_ = RemoveWeeklyCheckpoint(c.St.Dir)
+		} else if loaded != nil {
+			if loaded.Week == week {
+				cp = loaded
+				cp.Paused = false
+			} else {
+				c.logf("weekly checkpoint expired (found %s, running %s): archiving and starting fresh", loaded.Week, week)
+				_ = ArchiveExpiredWeeklyCheckpoint(c.St.Dir, loaded, c.now())
 			}
-		case store.Fact:
-			if it.Status == "active" && !it.Pinned && it.LastSeen < addDays(today, -c.Cfg.StaleDays) {
-				it.Status = "stale"
-			}
-		}
-		if it.Status != before {
-			run.Counts["status_"+it.Status]++
 		}
 	}
 
+	var run *store.Run
+	var findings []Finding
+	baseModelCalls := 0
+	if cp != nil {
+		run = &store.Run{
+			ID:      cp.RunID,
+			Kind:    "weekly",
+			Period:  week,
+			Started: cp.StartedAt,
+			DryRun:  dry,
+			Counts:  maps.Clone(cp.Counts),
+			Notes:   slices.Clone(cp.Notes),
+		}
+		if run.Counts == nil {
+			run.Counts = map[string]int{}
+		}
+		findings = slices.Clone(cp.Findings)
+		baseModelCalls = cp.ModelCalls
+		c.logf("weekly %s resuming run %s (completed=%d/%d stages)", week, cp.RunID, cp.CompletedTopStages(), WeeklyTotalStages)
+	} else {
+		started := c.now().UTC().Format(time.RFC3339)
+		runID := fmt.Sprintf("weekly-%s-%d", week, c.now().Unix())
+		run = &store.Run{
+			ID:      runID,
+			Kind:    "weekly",
+			Period:  week,
+			Started: started,
+			DryRun:  dry,
+			Counts:  map[string]int{},
+		}
+		cp = &WeeklyCheckpoint{
+			Version:   WeeklyCheckpointVersion,
+			Week:      week,
+			RunID:     runID,
+			StartedAt: started,
+			UpdatedAt: started,
+			Stage:     StageS01ItemsAge,
+			Counts:    map[string]int{},
+		}
+	}
+
+	usage := &bufferedUsage{}
 	var m model.Model
 	var metered *model.Metered
 	if c.Model != nil {
-		metered = &model.Metered{Model: c.Model, Usage: c.St, Day: today}
+		metered = &model.Metered{Model: c.Model, Usage: usage, Day: today}
 		m = metered
 	}
-	// The entries of every facet (design 5.0, 5.3, 5.4): filing caught up, the abstract gate, the impact review of
-	// what exits A and B carry, the relations cleaned, the statuses as of the week's last day.
-	c.weeklyEntries(ctx, m, today, run)
 
-	// 2. Consolidation of the items: clusters of alike items, judged by the model (or merged only when near-identical).
+	w := &weeklyRunner{
+		c:              c,
+		cp:             cp,
+		run:            run,
+		usage:          usage,
+		metered:        metered,
+		baseModelCalls: baseModelCalls,
+		dry:            dry,
+		live:           live,
+	}
+	stopHB := w.startHeartbeatLoop(ctx)
+	defer stopHB()
+
+	checkBoundary := func(stage string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !dry && c.BackgroundPaused() {
+			return w.pauseAtBoundary(stage)
+		}
+		return nil
+	}
+
+	var cachedOwner []string
+	ownerLoaded := false
+	getOwner := func() []string {
+		if !ownerLoaded {
+			if c.Src != nil {
+				cachedOwner = c.ownerNames(ctx)
+			}
+			ownerLoaded = true
+		}
+		return cachedOwner
+	}
+
+	var cachedKnown *known
+	getKnown := func() *known {
+		if cachedKnown != nil {
+			return cachedKnown
+		}
+		c.St.Lock()
+		k7 := entry.On(c.St.S.Switches, entry.K7WorldFacts)
+		k7group := entry.On(c.St.S.Switches, entry.K7GroupByProject)
+		var contacts []string
+		for _, ct := range c.St.S.Contacts {
+			if ct.Manual != "removed" {
+				contacts = append(contacts, strings.TrimPrefix(ct.Person, "person:"))
+			}
+		}
+		c.St.Unlock()
+		slices.Sort(contacts)
+		cachedKnown = c.fetchKnownEntities(ctx, k7, k7group, contacts)
+		return cachedKnown
+	}
+
+	// ---- S01_items_age: item promotion and ageing ----------------------------------------------------------------
+	if !cp.HasCompleted(StageS01ItemsAge) {
+		if err := checkBoundary(StageS01ItemsAge); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS01ItemsAge, 0, 1, "")
+		c.St.Lock()
+		for _, it := range c.St.S.Items {
+			if it.FirstSeen > today {
+				continue
+			}
+			before := it.Status
+			if weekItem(it, days) {
+				it.Sources = sources(it.Evidence) // counted again under the current rule (distinct chats, mirrors once)
+				promote(it)
+			}
+			switch it.Class {
+			case store.Practice:
+				if (it.Status == "recurring" || it.Status == "established") && it.LastSeen < addDays(today, -56) && !it.Pinned {
+					it.Status = "dormant"
+				}
+			case store.Fact:
+				if it.Status == "active" && !it.Pinned && it.LastSeen < addDays(today, -c.Cfg.StaleDays) {
+					it.Status = "stale"
+				}
+			}
+			if it.Status != before {
+				run.Counts["status_"+it.Status]++
+			}
+		}
+		err = w.finishStageLocked(StageS01ItemsAge, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS01ItemsAge, 1, 1, "")
+		w.logHeartbeat(StageS01ItemsAge)
+		if err := w.invokeHook(StageS01ItemsAge); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S02_consolidate: legacy migrate + unlocked pending-entry consolidation + single full settleAll ---------
+	if !cp.HasCompleted(StageS02Consolidate) {
+		if err := checkBoundary(StageS02Consolidate); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS02Consolidate, 0, 1, "")
+		c.St.Lock()
+		c.St.BeginEventBatch()
+		if rep, merr := c.Migrate(); merr != nil {
+			run.Notes = append(run.Notes, "迁移旧判断层："+merr.Error())
+		} else {
+			run.Counts["migrated_new"] = rep.New
+		}
+		if eerr := c.St.EndEventBatch(); eerr != nil {
+			c.logf("weekly migrate event flush: %v", eerr)
+		}
+		c.St.Unlock()
+
+		if cerr := c.consolidateUnlocked(ctx, m, today, run, !dry); cerr != nil {
+			if errors.Is(cerr, ErrBackgroundPaused) {
+				return nil, w.pauseAtBoundary(StageS02Consolidate)
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			c.St.Lock()
+			run.Notes = append(run.Notes, "整理没做完："+cerr.Error())
+			c.St.Unlock()
+		}
+		c.St.Lock()
+		err = w.finishStageLocked(StageS02Consolidate, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS02Consolidate, 1, 1, "")
+		w.logHeartbeat(StageS02Consolidate)
+		if err := w.invokeHook(StageS02Consolidate); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S03_merge_classes: Dormant excluded + MergeGroupSigs delta skip + <=4 workers + every-5-batch commit ----
+	if !cp.HasCompleted(StageS03MergeClasses) {
+		if err := checkBoundary(StageS03MergeClasses); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS03MergeClasses, 0, 1, "")
+		if m == nil {
+			c.St.Lock()
+			run.Notes = append(run.Notes, "模型不可用：本周没有升抽象层，也没有做影响复核")
+			err = w.finishStageLocked(StageS03MergeClasses, true)
+			c.St.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			if merr := c.runMergeClasses(ctx, m, today, run, w, true); merr != nil {
+				var hookErr weeklyHookError
+				if errors.As(merr, &hookErr) {
+					return nil, hookErr.err
+				}
+				var commitErr weeklyCommitError
+				if errors.As(merr, &commitErr) {
+					return nil, commitErr.err
+				}
+				if errors.Is(merr, ErrBackgroundPaused) {
+					return nil, w.pauseAtBoundary(StageS03MergeClasses)
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				c.St.Lock()
+				run.Notes = append(run.Notes, "类的合并没做完："+merr.Error())
+				c.St.Unlock()
+			}
+			c.St.Lock()
+			err = w.finishStageLocked(StageS03MergeClasses, true)
+			c.St.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !dry {
+			memguard.Reclaim("weekly:S03")
+		}
+		w.logHeartbeat(StageS03MergeClasses)
+		if err := w.invokeHook(StageS03MergeClasses); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S04_lift_abstracts: lock-free abstract gate + targeted settlement ---------------------------------------
+	if !cp.HasCompleted(StageS04LiftAbstracts) {
+		if err := checkBoundary(StageS04LiftAbstracts); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS04LiftAbstracts, 0, 1, "")
+		if m != nil {
+			if aerr := c.runLiftAbstracts(ctx, m, today, run, w, true); aerr != nil {
+				if errors.Is(aerr, ErrBackgroundPaused) {
+					return nil, w.pauseAtBoundary(StageS04LiftAbstracts)
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				c.St.Lock()
+				run.Notes = append(run.Notes, "抽象层没做完："+aerr.Error())
+				c.St.Unlock()
+			}
+		}
+		c.St.Lock()
+		err = w.finishStageLocked(StageS04LiftAbstracts, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS04LiftAbstracts, 1, 1, "")
+		w.logHeartbeat(StageS04LiftAbstracts)
+		if err := w.invokeHook(StageS04LiftAbstracts); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S05_review_impact: <=4 workers + every-10-batch commit + targeted settlement ----------------------------
+	if !cp.HasCompleted(StageS05ReviewImpact) {
+		if err := checkBoundary(StageS05ReviewImpact); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS05ReviewImpact, 0, 1, "")
+		if m != nil {
+			if rerr := c.runReviewImpact(ctx, m, today, run, w, true); rerr != nil {
+				var hookErr weeklyHookError
+				if errors.As(rerr, &hookErr) {
+					return nil, hookErr.err
+				}
+				var commitErr weeklyCommitError
+				if errors.As(rerr, &commitErr) {
+					return nil, commitErr.err
+				}
+				if errors.Is(rerr, ErrBackgroundPaused) {
+					return nil, w.pauseAtBoundary(StageS05ReviewImpact)
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				c.St.Lock()
+				run.Notes = append(run.Notes, "影响复核没做完："+rerr.Error())
+				c.St.Unlock()
+			}
+		}
+		c.St.Lock()
+		err = w.finishStageLocked(StageS05ReviewImpact, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if !dry {
+			memguard.Reclaim("weekly:S05")
+		}
+		w.logHeartbeat(StageS05ReviewImpact)
+		if err := w.invokeHook(StageS05ReviewImpact); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S06_items_consolidate: on-demand Done + lock-free item cluster consolidation ----------------------------
+	if !cp.HasCompleted(StageS06ItemsConsolidate) {
+		if err := checkBoundary(StageS06ItemsConsolidate); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS06ItemsConsolidate, 0, 1, "")
+		if serr := c.consolidateItemsUnlocked(ctx, m, week, days, run, !dry); serr != nil {
+			if errors.Is(serr, ErrBackgroundPaused) {
+				return nil, w.pauseAtBoundary(StageS06ItemsConsolidate)
+			}
+			return nil, serr
+		}
+		c.St.Lock()
+		err = w.finishStageLocked(StageS06ItemsConsolidate, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS06ItemsConsolidate, 1, 1, "")
+		w.logHeartbeat(StageS06ItemsConsolidate)
+		if err := w.invokeHook(StageS06ItemsConsolidate); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S07_graph_age: stale graph assertions & same-name node merge proposals ----------------------------------
+	if !cp.HasCompleted(StageS07GraphAge) {
+		if err := checkBoundary(StageS07GraphAge); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS07GraphAge, 0, 1, "")
+		owner := getOwner()
+		c.St.Lock()
+		b := c.builder(today, owner)
+		run.Counts["graph_staled"] = b.Age(today, c.Cfg.StaleDays, addDays)
+		for _, pair := range b.SameNameCandidates() {
+			from, into := c.St.S.Graph.Nodes[pair[0]], c.St.S.Graph.Nodes[pair[1]]
+			c.propose("graph_merge", fmt.Sprintf("「%s」和「%s」可能是同一个%s", from.Name, into.Name, from.Type),
+				"名字相同；合并只影响图谱，能撤销", "graph/"+from.ID, Change{From: from.ID, Into: into.ID}, nil, nil, "")
+			run.Counts["proposal_graph_merge"]++
+		}
+		err = w.finishStageLocked(StageS07GraphAge, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS07GraphAge, 1, 1, "")
+		w.logHeartbeat(StageS07GraphAge)
+		if err := w.invokeHook(StageS07GraphAge); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S08_reconcile: dedup + non-KB filter + 4-way lock-free kb.get + single streaming forget -----------------
+	if !cp.HasCompleted(StageS08Reconcile) {
+		if err := checkBoundary(StageS08Reconcile); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS08Reconcile, 0, 1, "")
+		reconciled, transientErrs, rerr := c.reconcileExec(ctx, true)
+		if rerr != nil {
+			return nil, rerr
+		}
+		c.St.Lock()
+		run.Counts["reconciled"] = reconciled
+		if transientErrs > 0 {
+			run.Counts["reconcile_transient_errors"] = transientErrs
+		}
+		err = w.finishStageLocked(StageS08Reconcile, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if !dry {
+			memguard.Reclaim("weekly:S08")
+		}
+		w.setProgress(StageS08Reconcile, 1, 1, "")
+		w.logHeartbeat(StageS08Reconcile)
+		if err := w.invokeHook(StageS08Reconcile); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S09_health_propose: lock-free KB reads -> short-lock health + proposePins + proposeWorld ----------------
+	if !cp.HasCompleted(StageS09HealthPropose) {
+		if err := checkBoundary(StageS09HealthPropose); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS09HealthPropose, 0, 1, "")
+		owner := getOwner()
+		kb := c.fetchHealthKB(ctx)
+		k := getKnown()
+		c.St.Lock()
+		findings = c.applyHealthLocked(kb, owner, today, run)
+		cp.Findings = slices.Clone(findings)
+		c.proposePinsWithKnown(days, k, nil, run)
+		c.proposeWorldWithKnown(days, k, nil, run)
+		err = w.finishStageLocked(StageS09HealthPropose, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS09HealthPropose, 1, 1, "")
+		w.logHeartbeat(StageS09HealthPropose)
+		if err := w.invokeHook(StageS09HealthPropose); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S10_weekly_people: lock-free rhythm + Focus Roster cards + person page proposals ------------------------
+	if !cp.HasCompleted(StageS10WeeklyPeople) {
+		if err := checkBoundary(StageS10WeeklyPeople); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS10WeeklyPeople, 0, 1, "")
+		k := getKnown()
+		if perr := c.weeklyPeopleUnlocked(ctx, m, days, k, run, w); perr != nil {
+			var commitErr weeklyCommitError
+			if errors.As(perr, &commitErr) {
+				return nil, commitErr.err
+			}
+			if errors.Is(perr, ErrBackgroundPaused) {
+				return nil, w.pauseAtBoundary(StageS10WeeklyPeople)
+			}
+			return nil, perr
+		}
+		c.St.Lock()
+		err = w.finishStageLocked(StageS10WeeklyPeople, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.logHeartbeat(StageS10WeeklyPeople)
+		if err := w.invokeHook(StageS10WeeklyPeople); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S11_auto_apply_finalize: spot check + batched WAL autoApply + expire + finalize Runs --------------------
+	// NOTE: weekly-checkpoint.json is intentionally KEPT after S11 so any crash during S12 resumes remaining
+	// S12a/S12b/S12c sub-stages without re-running S01–S11 or skipping portrait.Refresh.
+	if !cp.HasCompleted(StageS11AutoApplyFinalize) {
+		if err := checkBoundary(StageS11AutoApplyFinalize); err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS11AutoApplyFinalize, 0, 1, "")
+		c.St.Lock()
+		c.sample(week, days)
+		c.St.Unlock()
+
+		applied := c.autoApplyWithLock(ctx, run.ID, !dry, true)
+		if err := checkBoundary(StageS11AutoApplyFinalize); err != nil {
+			return nil, err
+		}
+
+		c.St.Lock()
+		run.Counts["auto_applied"] = applied
+		run.Counts["expired"] = c.expire()
+		c.afterWeekly(week, days, run, dry) // the correction ledger's spot check (curate/exits.go)
+		usage.Flush(c.St)
+		run.Counts["model_calls"] = w.totalModelCalls()
+		run.Tokens = 0
+		for _, u := range c.St.S.Usage {
+			if u.Day >= days[0] && u.Day <= today {
+				run.Tokens += u.In + u.Out
+			}
+		}
+		run.Finished = c.now().UTC().Format(time.RFC3339)
+		run.Report = c.weeklyReport(week, days, run, findings)
+		c.St.S.Runs = upsertRunLocked(c.St.S.Runs, run)
+		err = w.finishStageLocked(StageS11AutoApplyFinalize, true)
+		c.St.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		w.setProgress(StageS11AutoApplyFinalize, 1, 1, "")
+		w.logHeartbeat(StageS11AutoApplyFinalize)
+		if err := w.invokeHook(StageS11AutoApplyFinalize); err != nil {
+			return nil, err
+		}
+	}
+
+	// ---- S12_synth_post_weekly: S12a_synth -> S12b_ledger_map -> S12c_portrait_refresh ---------------------------
+	if !dry && !cp.HasCompleted(StageS12SynthPostWeekly) {
+		if !cp.HasCompleted(StageS12aSynth) {
+			if err := checkBoundary(StageS12aSynth); err != nil {
+				return nil, err
+			}
+			w.setProgress(StageS12aSynth, 0, 3, "")
+			if _, serr := c.runSynthForWeekly(ctx, today, run.ID, dry); serr != nil {
+				if errors.Is(serr, ErrBackgroundPaused) {
+					return nil, w.pauseAtBoundary(StageS12aSynth)
+				}
+				return nil, serr
+			}
+			c.St.Lock()
+			err = w.finishStageLocked(StageS12aSynth, true)
+			c.St.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			w.setProgress(StageS12aSynth, 1, 3, "")
+			w.logHeartbeat(StageS12aSynth)
+			if err := w.invokeHook(StageS12aSynth); err != nil {
+				return nil, err
+			}
+		}
+
+		if !cp.HasCompleted(StageS12bLedgerMap) {
+			if err := checkBoundary(StageS12bLedgerMap); err != nil {
+				return nil, err
+			}
+			w.setProgress(StageS12bLedgerMap, 1, 3, "")
+			if c.PostWeekly != nil && c.PostWeekly.LedgerMap != nil {
+				if lerr := c.PostWeekly.LedgerMap(ctx, today); lerr != nil {
+					if errors.Is(lerr, ErrBackgroundPaused) {
+						return nil, w.pauseAtBoundary(StageS12bLedgerMap)
+					}
+					return nil, lerr
+				}
+			}
+			c.St.Lock()
+			err = w.finishStageLocked(StageS12bLedgerMap, true)
+			c.St.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			w.setProgress(StageS12bLedgerMap, 2, 3, "")
+			w.logHeartbeat(StageS12bLedgerMap)
+			if err := w.invokeHook(StageS12bLedgerMap); err != nil {
+				return nil, err
+			}
+		}
+
+		if !cp.HasCompleted(StageS12cPortraitRefresh) {
+			if err := checkBoundary(StageS12cPortraitRefresh); err != nil {
+				return nil, err
+			}
+			w.setProgress(StageS12cPortraitRefresh, 2, 3, "")
+			if c.PostWeekly != nil && c.PostWeekly.PortraitRefresh != nil {
+				if perr := c.PostWeekly.PortraitRefresh(ctx, today); perr != nil {
+					if errors.Is(perr, ErrBackgroundPaused) {
+						return nil, w.pauseAtBoundary(StageS12cPortraitRefresh)
+					}
+					return nil, perr
+				}
+			}
+			c.St.Lock()
+			cp.MarkCompleted(StageS12cPortraitRefresh)
+			cp.MarkCompleted(StageS12SynthPostWeekly)
+			cp.Stage = StageS12SynthPostWeekly
+			err = w.commitLocked(true)
+			c.St.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			w.setProgress(StageS12cPortraitRefresh, 3, 3, "")
+			w.logHeartbeat(StageS12cPortraitRefresh)
+			if err := w.invokeHook(StageS12cPortraitRefresh); err != nil {
+				return nil, err
+			}
+		} else {
+			// Guard against legacy partial state where S12c completed without parent marker.
+			c.St.Lock()
+			err = w.finishStageLocked(StageS12SynthPostWeekly, true)
+			c.St.Unlock()
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// Only delete weekly-checkpoint.json once BOTH S11 and S12 (including S12a/S12b/S12c) are complete.
+	if !dry && cp.HasCompleted(StageS11AutoApplyFinalize) && cp.HasCompleted(StageS12SynthPostWeekly) {
+		if rerr := RemoveWeeklyCheckpoint(c.St.Dir); rerr != nil {
+			c.logf("remove weekly checkpoint: %v", rerr)
+		}
+		memguard.Reclaim("weekly")
+	}
+
+	// If resumed after S11, return the finalized weekly Run stored in c.St.S.Runs.
+	c.St.Lock()
+	var finalized *store.Run
+	for _, r := range c.St.S.Runs {
+		if r != nil && r.ID == cp.RunID {
+			finalized = r
+			break
+		}
+	}
+	c.St.Unlock()
+	if finalized != nil {
+		return finalized, nil
+	}
+	return run, nil
+}
+
+// consolidateItemsUnlocked runs S06_items_consolidate with on-demand Done loading and lock-free model calls.
+func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, week string, days []string, run *store.Run, checkPause bool) error {
+	type clusterJob struct {
+		ids       []string
+		reqBody   string
+		key       string
+		needModel bool
+		out       schema.WeeklyOutput
+		rawResp   string
+		modelErr  error
+	}
+
+	c.St.Lock()
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		c.St.Unlock()
+		return err
+	}
+	var jobs []clusterJob
 	for _, class := range []string{store.Fact, store.Practice, store.Knowledge} {
 		for _, cl := range c.clusters(class, days) {
-			c.consolidate(ctx, m, week, class, cl, run)
+			in := schema.WeeklyInput{Week: week, Class: class, Language: c.language()}
+			ids := make([]string, 0, len(cl))
+			for _, it := range cl {
+				ids = append(ids, it.ID)
+				e := schema.WeeklyEntry{ID: it.ID, Claim: it.Claim, About: it.About, Days: it.Days, Sources: it.Sources, Status: it.Status, Pinned: it.Pinned, Valid: it.When}
+				for _, ev := range it.Evidence {
+					if len(e.Quotes) < 4 {
+						e.Quotes = append(e.Quotes, ev.Quote)
+					}
+				}
+				in.Items = append(in.Items, e)
+			}
+			body := schema.Must(in)
+			key := hash("weekly", week, body, schema.WeeklyPrompt)[:20]
+			needModel := m != nil && c.St.S.Done[key] == nil
+			jobs = append(jobs, clusterJob{ids: ids, reqBody: body, key: key, needModel: needModel})
+		}
+	}
+	releaseDone()
+	c.St.Unlock()
+
+	if len(jobs) == 0 {
+		return nil
+	}
+
+	// Execute model calls completely lock-free.
+	for i := range jobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if checkPause && c.BackgroundPaused() {
+			return ErrBackgroundPaused
+		}
+		if !jobs[i].needModel {
+			continue
+		}
+		resp, merr := m.Complete(ctx, model.Request{Step: "weekly", Tier: tier(c.Cfg.WeeklyTier), System: prompts.Weekly,
+			User: jobs[i].reqBody, MaxTokens: 4000, Schema: prompts.WeeklySchema})
+		if merr == nil && json.Unmarshal([]byte(resp.Text), &jobs[i].out) == nil {
+			jobs[i].rawResp = resp.Text
+		} else {
+			jobs[i].modelErr = merr
 		}
 	}
 
-	// 3. Graph: relations nobody mentioned for stale_days go stale; same-name nodes become merge candidates.
-	b := c.builder(today, owner)
-	run.Counts["graph_staled"] = b.Age(today, c.Cfg.StaleDays, addDays)
-	for _, pair := range b.SameNameCandidates() {
-		from, into := c.St.S.Graph.Nodes[pair[0]], c.St.S.Graph.Nodes[pair[1]]
-		c.propose("graph_merge", fmt.Sprintf("「%s」和「%s」可能是同一个%s", from.Name, into.Name, from.Type),
-			"名字相同；合并只影响图谱，能撤销", "graph/"+from.ID, Change{From: from.ID, Into: into.ID}, nil, nil, "")
-		run.Counts["proposal_graph_merge"]++
+	// Apply cluster merges/conflicts under a short lock with on-demand Done.
+	c.St.Lock()
+	defer c.St.Unlock()
+	releaseDone, err = c.St.AcquireDone()
+	if err != nil {
+		return err
 	}
+	defer releaseDone()
 
-	// 4. Reconcile: what was derived from entities the knowledge base no longer has (a source forgotten while the
-	// curator was not subscribed to kb.forgotten, or not running) is removed.
-	run.Counts["reconciled"] = c.reconcile(ctx)
-
-	// 5. Health checks against the knowledge base (zero tokens).
-	findings := c.health(ctx, owner, today, run)
-
-	// 6. Ready to record: active facts and knowledge, established practices.
-	c.proposePins(ctx, days, run)
-	c.proposeWorld(ctx, days, run)    // v4 ⑤ entries, single source marked (5.4)
-	c.weeklyPeople(ctx, m, days, run) // ⑤′ cards: rhythm, the card pass, person pages (P9)
-
-	// 7. Spot check: ten items of the week, picked the same way every time for the same week.
-	c.sample(week, days)
-
-	run.Counts["auto_applied"] = c.autoApply(ctx, run.ID, !dry)
-	run.Counts["expired"] = c.expire()
-	c.afterWeekly(week, days, run, dry) // the correction ledger's spot check (curate/exits.go)
-	if metered != nil {
-		run.Counts["model_calls"] = metered.Calls
-	}
-	for _, u := range c.St.S.Usage {
-		if u.Day >= days[0] && u.Day <= today {
-			run.Tokens += u.In + u.Out
-		}
-	}
-	run.Finished = c.now().UTC().Format(time.RFC3339)
-	run.Report = c.weeklyReport(week, days, run, findings)
-	c.St.S.Runs = append(c.St.S.Runs, run)
-	if dry {
-		return run, nil
-	}
-	err = c.St.Save()
-	c.Publish() // the weekly pass forgets what the knowledge base no longer has
-	return run, err
-}
-
-// clusters groups a class's live items of the week (seen on one of its days) that read alike (bigram Jaccard ≥ 0.6,
-// or ≥ 0.4 about the same entity).
-func (c *Curator) clusters(class string, days []string) [][]*store.Item {
-	items := c.St.S.ItemsBy(class, func(it *store.Item) bool {
-		return it.Status != "merged" && it.Status != "rejected" && it.Status != "superseded" && weekItem(it, days)
-	})
-	parent := map[string]string{}
-	var find func(string) string
-	find = func(x string) string {
-		if parent[x] == "" || parent[x] == x {
-			return x
-		}
-		parent[x] = find(parent[x])
-		return parent[x]
-	}
-	for i, a := range items {
-		for _, bb := range items[i+1:] {
-			j := norm.Jaccard(a.Claim, bb.Claim)
-			if j >= 0.6 || (j >= 0.4 && a.About != "" && norm.Q(a.About) == norm.Q(bb.About)) {
-				parent[find(a.ID)] = find(bb.ID)
+	for i := range jobs {
+		jb := &jobs[i]
+		cl := make([]*store.Item, 0, len(jb.ids))
+		byID := map[string]*store.Item{}
+		for _, id := range jb.ids {
+			if it := c.St.S.Items[id]; it != nil && it.Status != "merged" && it.Status != "rejected" && it.Status != "superseded" {
+				cl = append(cl, it)
+				byID[id] = it
 			}
 		}
-	}
-	groups := map[string][]*store.Item{}
-	for _, it := range items {
-		if _, ok := parent[it.ID]; ok || slices.ContainsFunc(items, func(o *store.Item) bool { return parent[o.ID] == it.ID }) {
-			groups[find(it.ID)] = append(groups[find(it.ID)], it)
+		if len(cl) < 2 {
+			continue
 		}
-	}
-	var out [][]*store.Item
-	for _, g := range groups {
-		if len(g) >= 2 {
-			out = append(out, g)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i][0].ID < out[j][0].ID })
-	return out
-}
-
-func (c *Curator) consolidate(ctx context.Context, m model.Model, week, class string, cl []*store.Item, run *store.Run) {
-	in := schema.WeeklyInput{Week: week, Class: class, Language: c.language()}
-	byID := map[string]*store.Item{}
-	for _, it := range cl {
-		byID[it.ID] = it
-		e := schema.WeeklyEntry{ID: it.ID, Claim: it.Claim, About: it.About, Days: it.Days, Sources: it.Sources, Status: it.Status, Pinned: it.Pinned, Valid: it.When}
-		for _, ev := range it.Evidence {
-			if len(e.Quotes) < 4 {
-				e.Quotes = append(e.Quotes, ev.Quote)
+		out := jb.out
+		if jb.needModel {
+			if jb.rawResp != "" {
+				raw, _ := c.St.PutRaw(jb.key, []byte(jb.rawResp))
+				c.St.S.Done[jb.key] = &store.Done{Key: jb.key, Step: "weekly", Day: week, At: c.now().UTC().Format(time.RFC3339), Raw: raw, Prompt: schema.WeeklyPrompt, Ruleset: schema.Ruleset}
+			} else {
+				if jb.modelErr != nil && !errors.Is(jb.modelErr, model.ErrUnavailable) {
+					run.Notes = append(run.Notes, "周级合并：模型出错 "+jb.modelErr.Error())
+				}
+				if jb.modelErr != nil {
+					out = deterministicMerges(cl)
+				}
 			}
-		}
-		in.Items = append(in.Items, e)
-	}
-	var out schema.WeeklyOutput
-	key := hash("weekly", week, schema.Must(in), schema.WeeklyPrompt)[:20]
-	if m != nil && c.St.S.Done[key] == nil {
-		resp, err := m.Complete(ctx, model.Request{Step: "weekly", Tier: tier(c.Cfg.WeeklyTier), System: prompts.Weekly,
-			User: schema.Must(in), MaxTokens: 4000, Schema: prompts.WeeklySchema})
-		if err == nil && json.Unmarshal([]byte(resp.Text), &out) == nil {
-			raw, _ := c.St.PutRaw(key, []byte(resp.Text))
-			c.St.S.Done[key] = &store.Done{Key: key, Step: "weekly", Day: week, At: c.now().UTC().Format(time.RFC3339), Raw: raw, Prompt: schema.WeeklyPrompt, Ruleset: schema.Ruleset}
-		} else if err != nil && !errors.Is(err, model.ErrUnavailable) {
-			run.Notes = append(run.Notes, "周级合并：模型出错 "+err.Error())
-		}
-		if err != nil {
+		} else if m == nil {
 			out = deterministicMerges(cl)
 		}
-	} else if m == nil {
-		out = deterministicMerges(cl)
+		c.applyItemClusterLocked(byID, out, run)
 	}
+	return nil
+}
+
+func (c *Curator) applyItemClusterLocked(byID map[string]*store.Item, out schema.WeeklyOutput, run *store.Run) {
 	for _, mg := range out.Merges {
 		keep := byID[mg.Keep]
 		if keep == nil {
@@ -262,6 +1036,45 @@ func (c *Curator) consolidate(ctx context.Context, m model.Model, week, class st
 	}
 }
 
+// clusters groups a class's live items of the week (seen on one of its days) that read alike (bigram Jaccard ≥ 0.6,
+// or ≥ 0.4 about the same entity).
+func (c *Curator) clusters(class string, days []string) [][]*store.Item {
+	items := c.St.S.ItemsBy(class, func(it *store.Item) bool {
+		return it.Status != "merged" && it.Status != "rejected" && it.Status != "superseded" && weekItem(it, days)
+	})
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		if parent[x] == "" || parent[x] == x {
+			return x
+		}
+		parent[x] = find(parent[x])
+		return parent[x]
+	}
+	for i, a := range items {
+		for _, bb := range items[i+1:] {
+			j := norm.Jaccard(a.Claim, bb.Claim)
+			if j >= 0.6 || (j >= 0.4 && a.About != "" && norm.Q(a.About) == norm.Q(bb.About)) {
+				parent[find(a.ID)] = find(bb.ID)
+			}
+		}
+	}
+	groups := map[string][]*store.Item{}
+	for _, it := range items {
+		if _, ok := parent[it.ID]; ok || slices.ContainsFunc(items, func(o *store.Item) bool { return parent[o.ID] == it.ID }) {
+			groups[find(it.ID)] = append(groups[find(it.ID)], it)
+		}
+	}
+	var out [][]*store.Item
+	for _, g := range groups {
+		if len(g) >= 2 {
+			out = append(out, g)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i][0].ID < out[j][0].ID })
+	return out
+}
+
 // deterministicMerges: without a model, only near-identical wording (Jaccard ≥ 0.85) is merged.
 func deterministicMerges(cl []*store.Item) schema.WeeklyOutput {
 	var out schema.WeeklyOutput
@@ -297,6 +1110,11 @@ func weekItem(it *store.Item, days []string) bool {
 // pinned anywhere: a chat is a source, not what the item is about. The hub keeps pinned text through its own
 // rewrites and shows it to the assistant.
 func (c *Curator) proposePins(ctx context.Context, days []string, run *store.Run) {
+	c.proposePinsWithKnown(days, nil, func() *known { return c.knownEntities(ctx) }, run)
+}
+
+// proposePinsWithKnown proposes recording ready items using pre-fetched known entities (zero RPCs when k != nil).
+func (c *Curator) proposePinsWithKnown(days []string, k *known, loadKnown func() *known, run *store.Run) {
 	ready := c.St.S.ItemsBy("", func(it *store.Item) bool {
 		if it.Pinned || len(it.Flags) > 0 || !weekItem(it, days) || (sources(it.Evidence) < 2 && !ownKept(it)) {
 			return false
@@ -304,14 +1122,16 @@ func (c *Curator) proposePins(ctx context.Context, days []string, run *store.Run
 		return (it.Class != store.Practice && it.Status == "active") || (it.Class == store.Practice && it.Status == "established")
 	})
 	sort.SliceStable(ready, func(i, j int) bool { return ready[i].Sources > ready[j].Sources })
-	var k *known
 	n := 0
 	for _, it := range ready {
 		if n >= PinsPerWeek {
 			break
 		}
+		if k == nil && loadKnown != nil {
+			k = loadKnown()
+		}
 		if k == nil {
-			k = c.knownEntities(ctx)
+			continue
 		}
 		target := pinTarget(it, k)
 		if target == "" {
@@ -391,8 +1211,17 @@ func (c *Curator) Judge(id, verdict string) error {
 // Revalidate checks stored raw answers again under the current rules, without calling the model: after a change
 // to the checks, items are rebuilt from what the model said then. Lines are read again from the knowledge base.
 func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return 0, err
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	owner := c.ownerNames(ctx)
 	k := c.knownEntities(ctx)
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}

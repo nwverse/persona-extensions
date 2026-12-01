@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
@@ -66,7 +68,16 @@ type app struct {
 	pendingDirtyRecordings map[string]string   // recording id -> reason queued while the store lock was busy
 	flushingDirty          bool                // one background worker is waiting to flush pendingDirtyRecordings
 	dirtyWG                sync.WaitGroup      // tracks any active flushPendingDirtyRecordings worker
+	forgetMu               sync.Mutex          // protects kb.forgotten debounce coalescing queue & timer
+	pendingForget          map[string]struct{} // forgotten sources coalesced during debounce window
+	forgetTimer            *time.Timer         // debounce timer for kb.forgotten batching
+	forgetDebounce         time.Duration       // defaults to kbForgottenDebounceDefault (5s); overridable in tests
+	flushingForget         bool                // true while a flushForgottenSources batch is executing
+	forgetWG               sync.WaitGroup      // tracks active flushForgottenSources workers
+	onForgetBatch          func(sources []string, removed int, err error)
 }
+
+const kbForgottenDebounceDefault = 5 * time.Second
 
 func newApp() *app { return &app{} }
 
@@ -134,6 +145,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent, design v2
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
+	a.c.SetPauseBackground(cfg.PauseBackground)
+	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
 	a.openLedger(st.Dir)   // v0.5 rule & guardrail ledger sidecar; missing file initializes smoothly
 	a.openPortrait(st.Dir) // v0.5 10-dimension self-portrait sidecar; missing file initializes smoothly
@@ -162,6 +175,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	a.c.Publish()
 	st.Unlock()
+	memguard.Reclaim("startup")
 	go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
 	go a.applyReruns()                          // rerun requests a pass's run left queued when the process stopped
 	go a.recover(ctx)
@@ -215,18 +229,109 @@ func (a *app) fast(ctx context.Context) {
 	a.finishRun(nil)
 }
 
+func (a *app) backgroundPaused() bool {
+	return a.c != nil && a.c.BackgroundPaused()
+}
+
+// SetPauseBackground toggles pause_background at runtime so an in-progress pass yields at the next safe
+// checkpoint boundary and automatic scheduling suspends immediately.
+func (a *app) SetPauseBackground(paused bool) {
+	if a.c == nil {
+		return
+	}
+	a.c.SetPauseBackground(paused)
+}
+
+// UpdateConfig hot-applies runtime scheduling & pause_background configuration updates.
+func (a *app) UpdateConfig(raw json.RawMessage) error {
+	if a.c == nil {
+		return nil
+	}
+	cfg, err := curate.ParseConfig(raw)
+	if err != nil {
+		return err
+	}
+	a.c.SetPauseBackground(cfg.PauseBackground)
+	a.mu.Lock()
+	a.c.Cfg.DailyAt = cfg.DailyAt
+	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	a.mu.Unlock()
+	if cfg.PauseBackground {
+		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")
+	} else {
+		log.Printf("enkeep-memory: pause_background disabled; automatic scheduling active")
+	}
+	return nil
+}
+
+func (a *app) scheduleTimes() (dailyAt, weeklyAt string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.c == nil {
+		return "", ""
+	}
+	return a.c.Cfg.DailyAt, a.c.Cfg.WeeklyAt
+}
+
+// hasPendingWeeklyCheckpoint reports whether an unfinished weekly-checkpoint.json exists for week (including
+// the S11->S12 boundary where S11 already wrote State.Runs but S12a/S12b/S12c have not all finished yet).
+func (a *app) hasPendingWeeklyCheckpoint(week string) bool {
+	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return false
+	}
+	cp, err := curate.LoadWeeklyCheckpoint(a.c.St.Dir)
+	if err != nil || cp == nil {
+		return false
+	}
+	if week != "" && cp.Week != week {
+		return false
+	}
+	return !cp.HasCompleted(curate.StageS11AutoApplyFinalize) || !cp.HasCompleted(curate.StageS12SynthPostWeekly)
+}
+
+func (a *app) weeklyCheckpoint() *curate.WeeklyCheckpoint {
+	if a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return nil
+	}
+	cp, err := curate.LoadWeeklyCheckpoint(a.c.St.Dir)
+	if err != nil {
+		return nil
+	}
+	return cp
+}
+
+// runtimeHealth computes lock-free runtime memory, hot/cold storage sizes, and §2.4.3 alerts.
+func (a *app) runtimeHealth() memguard.RuntimeHealth {
+	sample := memguard.Sample()
+	var stateBytes int64
+	var evStats store.EventLogStats
+	if a.c != nil && a.c.St != nil {
+		stateBytes = a.c.St.StateFileBytes()
+		evStats = a.c.St.EventStats()
+	}
+	return memguard.EvaluateHealth(sample, stateBytes, evStats.ActiveBytes, evStats.ArchiveCount, evStats.ArchiveBytes)
+}
+
+func (a *app) ensurePostWeeklyHooks() {
+	if a.c == nil || a.c.PostWeekly != nil {
+		return
+	}
+	a.c.PostWeekly = &curate.PostWeeklyHooks{
+		LedgerMap:       a.runPostWeeklyLedgerMap,
+		PortraitRefresh: a.runPostWeeklyPortraitRefresh,
+	}
+}
+
 func (a *app) tick(ctx context.Context) {
 	c := a.c
+	if c == nil || a.backgroundPaused() {
+		return
+	}
 	nowFn := c.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	now := nowFn().In(c.Loc)
-	at := func(hhmm string) time.Time {
-		var h, m int
-		fmt.Sscanf(hhmm, "%d:%d", &h, &m)
-		return time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, c.Loc)
-	}
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 	a.releaseProfiles(ctx)
 	// The model was unavailable to the last pass: nothing that needs it starts before the next try (State.ModelPause).
@@ -243,22 +348,26 @@ func (a *app) tick(ctx context.Context) {
 		a.start(ctx, "backfill", next)
 		return
 	}
-	if !now.Before(at(c.Cfg.DailyAt)) && !a.ran("daily", yesterday) {
+	dailyAtStr, weeklyAtStr := a.scheduleTimes()
+	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) && !a.ran("daily", yesterday) {
 		a.start(ctx, "daily", yesterday)
 		return
 	}
 	// The weekly pass, once due, goes before the reruns (design v2 §4.7: reruns are the low-priority queue; a long
-	// backfill must not hold the week's consolidation back).
+	// backfill must not hold the week's consolidation back). If weekly-checkpoint.json still exists for lastWeek
+	// (e.g. crash between S11 and S12c), weeklyDone stays false even though S11 wrote Runs, guaranteeing S12 resumes.
 	monday := now.AddDate(0, 0, -int((now.Weekday()+6)%7))
 	lastWeek := curate.ISOWeek(monday.AddDate(0, 0, -1).Format("2006-01-02"))
-	weeklyDue := now.Weekday() != time.Monday || !now.Before(at(c.Cfg.WeeklyAt))
-	if weeklyDue && !a.ran("weekly", lastWeek) {
+	weeklyAt, weeklyEnabled := curate.ParseScheduleTime(weeklyAtStr, now, c.Loc)
+	weeklyDue := weeklyEnabled && (now.Weekday() != time.Monday || !now.Before(weeklyAt))
+	weeklyDone := a.ran("weekly", lastWeek) && !a.hasPendingWeeklyCheckpoint(lastWeek)
+	if weeklyDue && !weeklyDone {
 		a.start(ctx, "weekly", lastWeek)
 		return
 	}
 	// The periodic overview (overview_app.go): the week's cross-event synthesis once the week's pass has run, and on
 	// the first Monday of a month the month's consolidation; before the report, which carries them, and the reruns.
-	if weeklyDue && a.ran("weekly", lastWeek) && a.overviewDue(lastWeek) {
+	if weeklyDue && weeklyDone && a.overviewDue(lastWeek) {
 		a.start(ctx, kindOverview, lastWeek)
 		return
 	}
@@ -537,16 +646,15 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		} else if strings.HasPrefix(kind, kindOverview) {
 			err = a.runOverview(ctx, kind, period)
 		} else {
+			a.ensurePostWeeklyHooks()
 			_, err = a.c.RunWeekly(ctx, period, false)
-			if days, werr := curate.WeekDays(period); err == nil && werr == nil {
-				_, err = a.c.RunSynth(ctx, days[6], false) // the week's judgements, filed under patterns
-				if err == nil {
-					a.runV05PostWeekly(ctx, days[6])
-				}
-			}
 		}
 		a.finishRun(func() {
 			a.lastErr = ""
+			if errors.Is(err, curate.ErrBackgroundPaused) {
+				log.Printf("enkeep-memory %s %s: paused cleanly at checkpoint boundary", kind, period)
+				err = nil
+			}
 			if errors.Is(err, curate.ErrModelDown) {
 				a.paused = append(a.paused, triedKey(kind, period)) // tried again after the pause, not only at the next start
 			}
@@ -811,8 +919,8 @@ func (a *app) pending() []*store.Proposal {
 	return out
 }
 
-// event: kb.forgotten removes everything derived from the forgotten source; kb.changed is only counted (the next
-// daily pass reads what changed).
+// event: kb.forgotten coalesces bursts in a 5-second debounce window before removing derived records;
+// kb.changed is only counted (and marks recordings dirty); config.changed hot-applies scheduling switches.
 func (a *app) event(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "kb.forgotten":
@@ -820,9 +928,19 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 		if err := json.Unmarshal(params, &e); err != nil {
 			return nil, err
 		}
-		n, err := a.c.Forget(e.Source)
-		log.Printf("enkeep-memory: source %q forgotten, %d derived records removed", e.Source, n)
-		return nil, err
+		a.enqueueForget(e.Source)
+		return nil, nil
+	case "config.changed", "extension.config.changed":
+		var env struct {
+			Config json.RawMessage `json:"config"`
+		}
+		if len(params) > 0 && json.Unmarshal(params, &env) == nil && len(env.Config) > 0 {
+			return nil, a.UpdateConfig(env.Config)
+		}
+		if len(params) > 0 {
+			return nil, a.UpdateConfig(params)
+		}
+		return nil, nil
 	case "kb.changed":
 		a.mu.Lock()
 		a.changed++
@@ -847,6 +965,70 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 		a.c.LedgerChanged()
 	}
 	return nil, nil
+}
+
+// enqueueForget coalesces bursts of kb.forgotten notifications over forgetDebounce (default 5s)
+// so N rapid notifications trigger one streaming ForgetSources pass instead of N full scans.
+func (a *app) enqueueForget(source string) {
+	source = strings.TrimSpace(source)
+	if source == "" || a.readOnly || a.c == nil {
+		return
+	}
+	a.forgetMu.Lock()
+	if a.pendingForget == nil {
+		a.pendingForget = map[string]struct{}{}
+	}
+	a.pendingForget[source] = struct{}{}
+	delay := a.forgetDebounce
+	if delay <= 0 {
+		delay = kbForgottenDebounceDefault
+	}
+	if a.forgetTimer != nil {
+		a.forgetTimer.Stop()
+	}
+	a.forgetTimer = time.AfterFunc(delay, a.flushForgottenSources)
+	a.forgetMu.Unlock()
+}
+
+func (a *app) flushForgottenSources() {
+	a.forgetMu.Lock()
+	if a.flushingForget {
+		// Active flusher will pick up remaining sources once its pass finishes.
+		a.forgetTimer = nil
+		a.forgetMu.Unlock()
+		return
+	}
+	a.flushingForget = true
+	a.forgetTimer = nil
+	a.forgetWG.Add(1)
+	a.forgetMu.Unlock()
+	defer a.forgetWG.Done()
+	for {
+		a.forgetMu.Lock()
+		if len(a.pendingForget) == 0 || a.forgetTimer != nil {
+			a.flushingForget = false
+			a.forgetMu.Unlock()
+			return
+		}
+		srcs := make([]string, 0, len(a.pendingForget))
+		for s := range a.pendingForget {
+			srcs = append(srcs, s)
+		}
+		clear(a.pendingForget)
+		cb := a.onForgetBatch
+		a.forgetMu.Unlock()
+
+		sort.Strings(srcs)
+		n, err := a.c.ForgetSources(srcs)
+		if err != nil {
+			log.Printf("enkeep-memory: batch forget %d source(s) (%s): %v", len(srcs), strings.Join(srcs, ", "), err)
+		} else {
+			log.Printf("enkeep-memory: batch forgotten %d source(s) (%s), %d derived records removed", len(srcs), strings.Join(srcs, ", "), n)
+		}
+		if cb != nil {
+			cb(srcs, n, err)
+		}
+	}
 }
 
 func short(s string, n int) string {
@@ -1038,8 +1220,9 @@ func (a *app) portraitRefreshLight(st *store.State) {
 	}
 }
 
-// runLedgerMap executes ledger.Map on a cloned state snapshot so no model call holds the store lock,
-// then persists ledger-state.json and syncs LedgerRef + Tier 2 ledger proposals back to state.json.
+// runLedgerMap executes ledger.Map on a read-only CoW snapshot so no model call holds the store lock and
+// no full State.Clone() is allocated, then persists ledger-state.json and syncs LinkedRefs + Tier 2 ledger
+// proposals back to state.json via CoW MutateEntry under a short lock.
 func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, force bool) (*ledger.MapResult, error) {
 	if a.c == nil || a.c.St == nil {
 		return nil, errors.New("curator not ready")
@@ -1052,16 +1235,8 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	snap, err := a.snapshotState()
 	if err != nil {
 		a.c.St.Lock()
-		snap, err = a.c.St.S.Clone(time.Now())
+		snap = a.c.St.ReadProjection(time.Now())
 		a.c.St.Unlock()
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		snap, err = snap.Clone(time.Now())
-		if err != nil {
-			return nil, err
-		}
 	}
 	ls := h.Snapshot().Clone()
 	var m model.Model
@@ -1069,13 +1244,14 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 		m = a.c.Model
 	}
 	res, err := ledger.Map(ctx, snap, ls, ledger.MapOptions{
-		Model:   m,
-		Tier:    model.Medium,
-		Lang:    a.prefLang(),
-		Now:     a.c.Now,
-		AsOfDay: asOfDay,
-		Force:   force,
-		Logf:    a.logf,
+		Model:           m,
+		Tier:            model.Medium,
+		Lang:            a.prefLang(),
+		Now:             a.c.Now,
+		AsOfDay:         asOfDay,
+		Force:           force,
+		ReadOnlyEntries: true,
+		Logf:            a.logf,
 	})
 	if err != nil {
 		return res, err
@@ -1092,12 +1268,13 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	if !a.readOnly {
 		a.c.St.Lock()
 		changed := false
-		for id, ce := range snap.Entries {
-			if ce == nil || ce.LedgerRef == "" {
+		for id, ref := range res.LinkedRefs {
+			if ref == "" {
 				continue
 			}
-			if live := a.c.St.S.Entries[id]; live != nil && live.LedgerRef != ce.LedgerRef {
-				live.LedgerRef = ce.LedgerRef
+			if live := a.c.St.S.Entries[id]; live != nil && live.LedgerRef != ref {
+				live = a.c.St.MutateEntry(id)
+				live.LedgerRef = ref
 				changed = true
 			}
 		}
@@ -1115,20 +1292,39 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	return res, nil
 }
 
-// runV05PostWeekly runs ledger.Map and model-assisted portrait.Refresh after the weekly curation + synth passes.
-func (a *app) runV05PostWeekly(ctx context.Context, asOfDay string) {
-	if a.readOnly || a.c == nil || a.c.St == nil {
-		return
+// runPostWeeklyLedgerMap executes S12b_ledger_map inside RunWeekly under weekly-checkpoint.json protection.
+func (a *app) runPostWeeklyLedgerMap(ctx context.Context, asOfDay string) error {
+	if a.readOnly || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return nil
 	}
-	if res, err := a.runLedgerMap(ctx, asOfDay, false, false); err != nil {
+	if a.backfillNext() != "" {
+		return nil
+	}
+	res, err := a.runLedgerMap(ctx, asOfDay, false, false)
+	if err != nil {
 		log.Printf("enkeep-memory: weekly ledger map: %v", err)
-	} else if res != nil && !res.SkippedUnchanged {
+		return err
+	}
+	if res != nil && !res.SkippedUnchanged {
 		log.Printf("enkeep-memory: weekly ledger map: candidates=%d created=%d attached=%d merged=%d compacted=%d",
 			res.Candidates, res.Created, res.Attached, res.Merged, res.Compacted)
 	}
+	return nil
+}
+
+// runPostWeeklyPortraitRefresh executes S12c_portrait_refresh inside RunWeekly under weekly-checkpoint.json protection.
+func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) error {
+	if a.readOnly || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return nil
+	}
+	if a.backfillNext() != "" {
+		return nil
+	}
 	st, err := a.snapshotState()
 	if err != nil {
-		return
+		a.c.St.Lock()
+		st = a.c.St.ReadProjection(time.Now())
+		a.c.St.Unlock()
 	}
 	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
 		Model:       a.c.Model,
@@ -1141,10 +1337,17 @@ func (a *app) runV05PostWeekly(ctx context.Context, asOfDay string) {
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: weekly portrait refresh: %v", err)
-		return
+		return err
 	}
 	if pt != nil {
 		a.setPortrait(pt)
 		a.warmMemoryPoolAsync()
 	}
+	return nil
+}
+
+// runV05PostWeekly runs ledger.Map and model-assisted portrait.Refresh after the weekly curation + synth passes.
+func (a *app) runV05PostWeekly(ctx context.Context, asOfDay string) {
+	_ = a.runPostWeeklyLedgerMap(ctx, asOfDay)
+	_ = a.runPostWeeklyPortraitRefresh(ctx, asOfDay)
 }

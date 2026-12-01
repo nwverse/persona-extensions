@@ -456,6 +456,7 @@ type enqueueRequest struct {
 	Ref               string            `json:"ref"`
 	Priority          string            `json:"priority"`
 	Difficulty        string            `json:"difficulty"`
+	ModelTier         string            `json:"model_tier"`
 	QoS               string            `json:"qos"`
 	Pool              string            `json:"pool"`
 	Machine           string            `json:"machine"`
@@ -549,7 +550,7 @@ func (a *atsApp) enqueueInput(req enqueueRequest) (EnqueueInput, error) {
 	return EnqueueInput{
 		IdempotencyKey: strings.TrimSpace(req.IdempotencyKey), Title: strings.TrimSpace(req.Title), Prompt: req.Prompt,
 		Repo: repo, BaseSHA: req.Ref, QoS: strings.TrimSpace(req.QoS), Pool: strings.TrimSpace(req.Pool),
-		Priority: req.Priority, Difficulty: req.Difficulty, Machine: req.Machine, AgentType: req.AgentType,
+		Priority: req.Priority, Difficulty: req.Difficulty, ModelTier: req.ModelTier, Machine: req.Machine, AgentType: req.AgentType,
 		Model: req.Model, Launcher: req.Launcher,
 		AcceptanceCommand: req.Acceptance, PermissionProfile: req.PermissionProfile, Labels: req.Labels, Tags: req.Tags,
 		Source:      AssistantSource,

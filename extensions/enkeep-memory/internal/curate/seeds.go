@@ -348,6 +348,7 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 				r.Same++
 				ruleID := old.LedgerRef
 				if apply {
+					old = c.mutateEntry(old.ID)
 					tagSeed(old, x.cats)
 					if ruleID == "" && (it.Kind == "rule" || it.Kind == "guardrail") {
 						ruleID = absorbIntoLedger(old, x)
@@ -360,6 +361,7 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 			r.Updated++
 			ruleID := old.LedgerRef
 			if apply {
+				old = c.mutateEntry(old.ID)
 				c.updateSeed(old, it, x.sc, x.cats, x.trustLevel, now, today)
 				tagSeed(old, x.cats)
 				if it.Kind == "rule" || it.Kind == "guardrail" {
@@ -395,6 +397,7 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 				r.Merged++
 				ruleID := t.LedgerRef
 				if apply {
+					t = c.mutateEntry(t.ID)
 					tagSeed(t, x.cats)
 					if !isHyp && (it.Kind == "rule" || it.Kind == "guardrail") {
 						ruleID = absorbIntoLedger(t, x)
@@ -402,7 +405,7 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 					if !slices.Contains(t.Flags, seedMark(f.Source, it.ID)) {
 						t.Flags = appendFlag(t.Flags, seedMark(f.Source, it.ID))
 						t.Updated = now
-						c.commit(entry.EvUser, t, "", "seed confirmed: "+f.Source, "")
+						c.commitFullAt(entry.EvUser, t, "", "seed confirmed: "+f.Source, "", now)
 					}
 				}
 				r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "merged", Facet: string(x.facet), Entry: t.ID,
@@ -422,8 +425,8 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 			if it.Kind == "rule" || it.Kind == "guardrail" {
 				ruleID = absorbIntoLedger(e, x)
 			}
-			s.Entries[e.ID] = e
-			c.commit(entry.EvCreate, e, "", "seed: "+f.Source, "")
+			c.putNewEntry(e)
+			c.commitFullAt(entry.EvCreate, e, "", "seed: "+f.Source, "", now)
 			if isHyp {
 				c.proposeSeedHypothesis(e, ruleID, it, today)
 			}

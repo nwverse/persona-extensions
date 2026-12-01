@@ -1,7 +1,6 @@
 package curate
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -64,33 +63,71 @@ func (c *Curator) ResettleWithin(today string, apply bool, wait time.Duration) (
 		before[id] = e.Status
 	}
 	r.DroppedDays = emptyActiveDays(c.St.S)
+	r.Moves = map[string]int{}
 
-	work := c
 	if !apply {
-		clone, err := cloneState(c.St.S)
-		if err != nil {
-			return r, err
+		// Pure read-only dry-run simulation without State.Clone() or JSON serialization.
+		simActive := slices.DeleteFunc(slices.Clone(c.St.S.ActiveDays), func(d string) bool {
+			return slices.Contains(r.DroppedDays, d)
+		})
+		simState := *c.St.S
+		simState.ActiveDays = simActive
+		effectiveToday := maxDay(today, latestActiveDayOf(&simState))
+		simStatus := make(map[string]entry.Status, len(c.St.S.Entries))
+		for id, e := range c.St.S.Entries {
+			simStatus[id] = e.Status
 		}
-		cc := *c
-		cc.St = &store.Store{Dir: c.St.Dir, S: clone, Now: c.St.Now, NoEvents: true}
-		work = &cc
+		ids := sortedKeys(c.St.S.Entries)
+		for _, g := range []entry.Grain{entry.Action, entry.Class, entry.Abstract} {
+			for _, id := range ids {
+				e := c.St.S.Entries[id]
+				if e.Grain != g || !e.Live() || e.Status == entry.Retired {
+					continue
+				}
+				t := tally(c.St.S, e)
+				probe := e
+				if g != entry.Action {
+					simE := *e
+					applyTallyPreview(&simE, t)
+					probe = &simE
+				}
+				d, _ := Settle(&simState, probe, t, effectiveToday)
+				if g == entry.Abstract && d.Status == entry.Stable && !abstractStableSim(c.St.S, e, simStatus) {
+					d = Decision{entry.Candidate, "fewer than two stable member classes"}
+				}
+				if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
+					d = Decision{entry.Candidate, "no impact found by the weekly review"}
+				}
+				simStatus[id] = d.Status
+			}
+		}
+		r.After, r.StableAfter = statusCountsSim(c.St.S, simStatus)
+		for id := range c.St.S.Entries {
+			if from, to := before[id], simStatus[id]; from != to {
+				r.Moves[fmt.Sprintf("%s→%s", from, to)]++
+			}
+		}
+		return r, nil
 	}
-	s := work.St.S
+
+	s := c.St.S
 	s.ActiveDays = slices.DeleteFunc(s.ActiveDays, func(d string) bool { return slices.Contains(r.DroppedDays, d) })
 	run := &store.Run{ID: "resettle-" + today, Counts: map[string]int{}}
-	work.settleAll(today, run)
+	c.St.BeginEventBatch()
+	c.settleAll(today, run)
+	_ = c.St.EndEventBatch()
 
 	r.After, r.StableAfter = statusCounts(s)
-	r.Moves = map[string]int{}
 	for id, e := range s.Entries {
 		if from := before[id]; from != e.Status {
 			r.Moves[fmt.Sprintf("%s→%s", from, e.Status)]++
 		}
 	}
-	if apply && (r.Changed() > 0 || len(r.DroppedDays) > 0) {
+	if r.Changed() > 0 || len(r.DroppedDays) > 0 {
 		if err := c.St.Save(); err != nil {
 			return r, err
 		}
+		c.Publish()
 	}
 	return r, nil
 }
@@ -137,14 +174,39 @@ func emptyActiveDays(s *store.State) []string {
 	return out
 }
 
-func cloneState(s *store.State) (*store.State, error) {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return nil, err
+func applyTallyPreview(e *entry.Entry, t Tally) {
+	e.Count = len(t.For)
+	e.Chances = len(t.For) + len(t.Against)
+	var days []string
+	for _, o := range t.For {
+		if !slices.Contains(days, o.day) {
+			days = append(days, o.day)
+		}
 	}
-	out := &store.State{}
-	if err := json.Unmarshal(b, out); err != nil {
-		return nil, err
+	slices.Sort(days)
+	if len(days) > 0 {
+		e.First, e.Last = days[0], days[len(days)-1]
 	}
-	return out, nil
+}
+
+func abstractStableSim(s *store.State, e *entry.Entry, simStatus map[string]entry.Status) bool {
+	n := 0
+	for _, id := range e.Members {
+		if m := s.Entries[id]; m != nil && m.Live() && simStatus[id] == entry.Stable {
+			n++
+		}
+	}
+	return n >= 2 || e.Origin != entry.Behavior && (e.Origin != entry.Seed || simStatus[e.ID] == entry.Stable)
+}
+
+func statusCountsSim(s *store.State, simStatus map[string]entry.Status) (map[entry.Status]int, map[entry.Facet]int) {
+	st, fa := map[entry.Status]int{}, map[entry.Facet]int{}
+	for id, e := range s.Entries {
+		cur := simStatus[id]
+		st[cur]++
+		if cur == entry.Stable && e.Live() {
+			fa[e.Facet]++
+		}
+	}
+	return st, fa
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -33,15 +34,32 @@ const (
 	okxMaxBody = 8 << 20
 )
 
+const (
+	okxRequestTimeout = 6 * time.Second
+	okxBackoffMin     = 30 * time.Second
+	okxBackoffMax     = 5 * time.Minute
+)
+
 // okx is the source: the client with its cache.
 type okx struct {
-	base string
-	http *http.Client
+	base  string
+	http  *http.Client
+	clock func() time.Time
 
 	mu    sync.Mutex
 	cache map[string]cached
 	// missing: when an instrument was last found not to exist, so a watchlist keeping one does not ask every time
 	missing map[string]time.Time
+
+	backoffs map[string]okxBackoff
+	viewRead *okxViewRead
+}
+
+type okxBackoff struct {
+	retryAt    time.Time
+	retryDelay time.Duration
+	retryErr   error
+	retryEpoch uint64
 }
 
 type cached struct {
@@ -50,25 +68,81 @@ type cached struct {
 }
 
 func newOKX(base string) *okx {
-	return &okx{base: base, http: &http.Client{Timeout: 15 * time.Second}, cache: map[string]cached{}, missing: map[string]time.Time{}}
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = http.ProxyFromEnvironment
+	transport.DialContext = dialer.DialContext
+	transport.TLSHandshakeTimeout = 3 * time.Second
+	transport.ResponseHeaderTimeout = 4 * time.Second
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   okxRequestTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			first := via[0].URL
+			if len(via) >= 10 || req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	return &okx{
+		base:     base,
+		http:     client,
+		clock:    time.Now,
+		cache:    map[string]cached{},
+		missing:  map[string]time.Time{},
+		backoffs: map[string]okxBackoff{},
+	}
 }
 
-// get reads path and returns the answer's data (OKX wraps it in {code, msg, data}), from the cache when younger
-// than fresh (fresh 0 reads it again).
-func (o *okx) get(ctx context.Context, path string, fresh time.Duration) (json.RawMessage, error) {
+type okxUnavailable struct{ error }
+
+func (e okxUnavailable) Unwrap() error { return e.error }
+
+// get decodes data before caching it so a malformed refresh cannot replace a usable answer.
+func (o *okx) get(ctx context.Context, path string, fresh time.Duration, dst any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	o.mu.Lock()
-	c, ok := o.cache[path]
+	at := o.clock()
+	if c, ok := o.cache[path]; ok && fresh > 0 && at.Sub(c.at) < fresh {
+		o.mu.Unlock()
+		return decodeOKX(c.body, dst)
+	}
+	endpoint, _, _ := strings.Cut(path, "?")
+	backoff := o.backoffs[endpoint]
 	o.mu.Unlock()
-	if ok && fresh > 0 && time.Since(c.at) < fresh {
-		return c.body, nil
+	if backoff.retryErr != nil && at.Before(backoff.retryAt) {
+		return backoff.retryErr
 	}
 	data, err := o.fetch(ctx, path)
-	if err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		err = decodeOKX(data, dst)
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if len(o.cache) >= cacheKeep {
+	at = o.clock()
+	// 同一接口的首个失败推进代际。若成功先返回，同代晚到的失败仍使用请求开始时的延迟。
+	if o.backoffs[endpoint].retryEpoch == backoff.retryEpoch {
+		var unavailable okxUnavailable
+		switch {
+		case errors.As(err, &unavailable), errors.Is(err, ErrRateLimited):
+			backoff.retryEpoch++
+			backoff.retryDelay = min(max(2*backoff.retryDelay, okxBackoffMin), okxBackoffMax)
+			backoff.retryAt, backoff.retryErr = at.Add(backoff.retryDelay), err
+		default:
+			backoff = okxBackoff{retryEpoch: backoff.retryEpoch}
+		}
+		o.backoffs[endpoint] = backoff
+	}
+	if err != nil {
+		return err
+	}
+	if _, exists := o.cache[path]; !exists && len(o.cache) >= cacheKeep {
 		var oldest string
 		for k, v := range o.cache {
 			if oldest == "" || v.at.Before(o.cache[oldest].at) {
@@ -77,8 +151,30 @@ func (o *okx) get(ctx context.Context, path string, fresh time.Duration) (json.R
 		}
 		delete(o.cache, oldest)
 	}
-	o.cache[path] = cached{body: data, at: time.Now()}
-	return data, nil
+	o.cache[path] = cached{body: data, at: at}
+	return nil
+}
+
+func (o *okx) hasRetryError() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	at := o.clock()
+	for _, backoff := range o.backoffs {
+		if backoff.retryErr != nil && at.Before(backoff.retryAt) {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeOKX(data json.RawMessage, dst any) error {
+	if string(data) == "null" {
+		return errors.New("OKX 的数据读不懂：预期为数组")
+	}
+	if err := json.Unmarshal(data, dst); err != nil {
+		return fmt.Errorf("OKX 的数据读不懂：%w", err)
+	}
+	return nil
 }
 
 func (o *okx) fetch(ctx context.Context, path string) (json.RawMessage, error) {
@@ -90,21 +186,21 @@ func (o *okx) fetch(ctx context.Context, path string) (json.RawMessage, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := o.http.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("连不上 OKX：%w", err)
+		return nil, okxUnavailable{fmt.Errorf("连不上 OKX：%w", err)}
 	}
 	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("OKX 说%w", ErrRateLimited)
+	case resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= http.StatusInternalServerError:
+		return nil, okxUnavailable{fmt.Errorf("OKX 回了 HTTP %d", resp.StatusCode)}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, okxMaxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("读 OKX 的回答出错：%w", err)
+		return nil, okxUnavailable{fmt.Errorf("读 OKX 的回答出错：%w", err)}
 	}
 	if len(body) > okxMaxBody {
 		return nil, fmt.Errorf("OKX 的回答太大")
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, fmt.Errorf("OKX 说%w", ErrRateLimited)
 	}
 	var env struct {
 		Code string          `json:"code"`
@@ -116,6 +212,9 @@ func (o *okx) fetch(ctx context.Context, path string) (json.RawMessage, error) {
 	}
 	switch env.Code {
 	case "0":
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("OKX 回了 HTTP %d", resp.StatusCode)
+		}
 		return env.Data, nil
 	case "51001": // instrument ID doesn't exist
 		return nil, fmt.Errorf("OKX 上%w", ErrNotFound)
@@ -171,17 +270,15 @@ func instType(id string) string {
 	return "SPOT"
 }
 
+func tickerPath(id string) string { return "/api/v5/market/ticker?instId=" + url.QueryEscape(id) }
+
+func tickersPath(typ string) string { return "/api/v5/market/tickers?instType=" + typ }
+
 // list reads every ticker of an instrument type (SPOT or SWAP): one request for the whole market.
 func (o *okx) list(ctx context.Context, typ string, fresh time.Duration) ([]okxTicker, error) {
-	data, err := o.get(ctx, "/api/v5/market/tickers?instType="+typ, fresh)
-	if err != nil {
-		return nil, err
-	}
 	var list []okxTicker
-	if err := json.Unmarshal(data, &list); err != nil {
-		return nil, fmt.Errorf("OKX 的行情读不懂：%w", err)
-	}
-	return list, nil
+	err := o.get(ctx, tickersPath(typ), fresh, &list)
+	return list, err
 }
 
 // fewQuotes: up to this many instruments are read one by one (in parallel; a ticker is about 360 bytes), more
@@ -319,27 +416,31 @@ func (o *okx) Quote(ctx context.Context, id string, fresh time.Duration) (Quote,
 	o.mu.Lock()
 	at, gone := o.missing[id]
 	o.mu.Unlock()
-	if gone && fresh > 0 && time.Since(at) < fresh {
+	if gone && fresh > 0 && o.clock().Sub(at) < fresh {
 		return Quote{}, fmt.Errorf("OKX 上%w", ErrNotFound)
 	}
-	data, err := o.get(ctx, "/api/v5/market/ticker?instId="+url.QueryEscape(id), fresh)
+	var list []okxTicker
+	err := o.get(ctx, tickerPath(id), fresh, &list)
+	if err == nil && len(list) == 0 {
+		err = fmt.Errorf("OKX 上%w", ErrNotFound)
+	}
 	if errors.Is(err, ErrNotFound) {
 		o.mu.Lock()
 		if len(o.missing) >= cacheKeep {
 			clear(o.missing)
 		}
-		o.missing[id] = time.Now()
+		o.missing[id] = o.clock()
 		o.mu.Unlock()
 	}
 	if err != nil {
 		return Quote{}, err
 	}
-	var list []okxTicker
-	if err := json.Unmarshal(data, &list); err != nil {
-		return Quote{}, fmt.Errorf("OKX 的行情读不懂：%w", err)
-	}
-	if len(list) == 0 {
-		return Quote{}, fmt.Errorf("OKX 上%w", ErrNotFound)
+	if gone {
+		o.mu.Lock()
+		if o.missing[id] == at {
+			delete(o.missing, id)
+		}
+		o.mu.Unlock()
 	}
 	return list[0].quote(), nil
 }
@@ -351,13 +452,9 @@ func (o *okx) Bars() []string { return []string{"15m", "1H", "4H", "1D", "1W"} }
 // "1Dutc" would be UTC, but the user's time zone is usually nearer the former.
 func (o *okx) Candles(ctx context.Context, id, bar string, n int, fresh time.Duration) ([]Candle, error) {
 	q := url.Values{"instId": {id}, "bar": {bar}, "limit": {strconv.Itoa(n)}}
-	data, err := o.get(ctx, "/api/v5/market/candles?"+q.Encode(), fresh)
-	if err != nil {
-		return nil, err
-	}
 	var rows [][]string
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return nil, fmt.Errorf("OKX 的 K 线读不懂：%w", err)
+	if err := o.get(ctx, "/api/v5/market/candles?"+q.Encode(), fresh, &rows); err != nil {
+		return nil, err
 	}
 	out := make([]Candle, 0, len(rows))
 	for i := len(rows) - 1; i >= 0; i-- { // OKX answers newest first
@@ -372,8 +469,10 @@ func (o *okx) Candles(ctx context.Context, id, bar string, n int, fresh time.Dur
 		var f [5]float64
 		bad := false
 		for j := range f {
-			if f[j], err = strconv.ParseFloat(r[j+1], 64); err != nil || math.IsNaN(f[j]) || math.IsInf(f[j], 0) {
+			if value, err := strconv.ParseFloat(r[j+1], 64); err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 				bad = true
+			} else {
+				f[j] = value
 			}
 		}
 		if bad {

@@ -61,6 +61,28 @@ func TestTurnErrorClass(t *testing.T) {
 	}
 }
 
+func TestExtractRateLimitRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name, message, resetsAt string
+		want                    time.Duration
+	}{
+		{name: "future timestamp takes precedence", message: "reset after 8h9m2s", resetsAt: "2026-11-09T18:03:00+08:00", want: 3 * time.Minute},
+		{name: "past timestamp falls back", message: "HTTP 429: reset after 8h9m2s.", resetsAt: testStart.Add(-time.Minute).Format(time.RFC3339), want: 8*time.Hour + 9*time.Minute + 2*time.Second},
+		{name: "invalid timestamp falls back", message: "Reset after 1.5s)", resetsAt: "soon", want: 1500 * time.Millisecond},
+		{name: "expired timestamp", resetsAt: testStart.Format(time.RFC3339)},
+		{name: "no hint", message: "too many requests"},
+		{name: "invalid duration", message: "reset after 8h9m2ssoon"},
+		{name: "zero duration", message: "reset after 0s"},
+		{name: "negative duration", message: "reset after -8h"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractRateLimitRetryAfter(testStart, tc.message, tc.resetsAt); got != tc.want {
+				t.Fatalf("retry after = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestErrorsARetryCannotFixEndTheTaskAfterOneAttempt(t *testing.T) {
 	for name, tc := range map[string]struct {
 		kind, text, class, says string

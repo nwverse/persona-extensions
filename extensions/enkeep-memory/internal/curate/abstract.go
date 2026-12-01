@@ -25,9 +25,10 @@ const (
 	abstractMaxTokens = 6000
 	reviewBatch       = 15
 	reviewMaxTokens   = 4000
-	minAbstractClass  = 3 // member classes an abstract entry rests on
-	minSituations     = 2 // kinds of situation it governs
-	minAbstractDays   = 2 // active days its members span
+	reviewCommitEvery = 10 // commit state + checkpoint every 10 review batches (design §2.3.1–§2.3.2)
+	minAbstractClass  = 3  // member classes an abstract entry rests on
+	minSituations     = 2  // kinds of situation it governs
+	minAbstractDays   = 2  // active days its members span
 )
 
 // Gate failures of a proposed abstract entry: why it stays at the class grain.
@@ -170,15 +171,31 @@ func hasQuote(s *store.State, e *entry.Entry) bool {
 
 // liftAbstracts asks, facet by facet, for the tendencies behind the classes, puts every proposal to the fixed
 // question, and keeps what passes the gate as an abstract entry; what fails stays at the class grain, counted by
-// reason in the run.
+// reason in the run (locked-store legacy wrapper).
 func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.Run) error {
-	s := c.St.S
+	return c.runLiftAbstracts(ctx, m, c.today(), run, nil, false)
+}
+
+// runLiftAbstracts executes S04_lift_abstracts without holding c.St.Lock() during model calls (when lockStore is true),
+// settling only the touched abstract entries and their members at the end of each facet.
+func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today string, run *store.Run, w *weeklyRunner, lockStore bool) error {
 	for _, f := range entry.Facets {
 		if f == entry.People {
 			// A tendency over several people's classes would be about nobody: each person's overall way of dealing with
 			// the user is lifted per person by the cards (curate/cards.go).
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if w != nil && !w.dry && c.BackgroundPaused() {
+			return ErrBackgroundPaused
+		}
+
+		if lockStore {
+			c.St.Lock()
+		}
+		s := c.St.S
 		var classes []*entry.Entry
 		for _, e := range EntriesOf(s, f, func(e *entry.Entry) bool { return e.Grain == entry.Class && e.Status != entry.Shifting }) {
 			if len(classes) < abstractClasses {
@@ -186,6 +203,9 @@ func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.R
 			}
 		}
 		if len(classes) < minAbstractClass {
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
 		}
 		in := absInput{Facet: string(f), Meaning: facetMeaning[f], Lang: c.language()}
@@ -208,24 +228,41 @@ func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.R
 			in.Abstracts = append(in.Abstracts, x)
 		}
 		body, _ := json.Marshal(in)
+		if lockStore {
+			c.St.Unlock()
+		}
+
 		resp, err := m.Complete(ctx, model.Request{Step: "abstract", Tier: model.Medium, System: abstractPrompt, User: string(body),
 			MaxTokens: abstractMaxTokens, Schema: abstractSchema})
 		if errors.Is(err, model.ErrRefused) {
+			if lockStore {
+				c.St.Lock()
+			}
 			run.Counts["abstract_refused"]++
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		run.Counts["abstract_calls"]++
+
 		var out absOutput
 		if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
+			if lockStore {
+				c.St.Lock()
+			}
+			run.Counts["abstract_calls"]++
 			run.Notes = append(run.Notes, fmt.Sprintf("抽象（%s）：答案读不了", f))
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
 		}
 		var props []*entry.Entry
 		sits := map[*entry.Entry]map[string][]string{}
-		extends := map[*entry.Entry]*entry.Entry{}
+		extendIDs := map[*entry.Entry]string{}
 		for _, p := range out.Abstracts {
 			a := &entry.Entry{Facet: f, Grain: entry.Abstract, Text: strings.TrimSpace(p.Text), Default: strings.TrimSpace(p.Default),
 				Exception: strings.TrimSpace(p.Exception), Domain: entry.Work, Impact: entry.Impact{Moment: "every_turn"}, OriginVersion: ConsolidatePrompt}
@@ -244,19 +281,38 @@ func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.R
 					a.Situations = append(a.Situations, name)
 				}
 			}
-			if x := s.Entries[local[p.Extends]]; p.Extends != "" && x != nil && x.Grain == entry.Abstract {
-				extends[a] = x
+			if p.Extends != "" {
+				if eid := local[p.Extends]; eid != "" {
+					extendIDs[a] = eid
+				}
 			}
 			props = append(props, a)
 			sits[a] = sm
 		}
 		if len(props) == 0 {
+			if lockStore {
+				c.St.Lock()
+			}
+			run.Counts["abstract_calls"]++
+			if lockStore {
+				c.St.Unlock()
+			}
 			continue
 		}
-		anyone, err := c.askAnyone(ctx, m, props, run)
+		anyone, revCalls, revRefused, err := c.askAnyonePure(ctx, m, props)
 		if err != nil {
 			return err
 		}
+
+		if lockStore {
+			c.St.Lock()
+		}
+		s = c.St.S
+		c.St.BeginEventBatch()
+		run.Counts["abstract_calls"]++
+		run.Counts["review_calls"] += revCalls
+		run.Counts["review_refused"] += revRefused
+		touched := map[string]bool{}
 		for i, a := range props {
 			run.Counts["abstract_proposed"]++
 			if g := AbstractGate(s, a, sits[a], anyone[i]); g != "" {
@@ -269,29 +325,53 @@ func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.R
 				run.Counts["abstract_tombstoned"]++
 				continue
 			}
-			c.keepAbstract(a, extends[a], run)
+			var into *entry.Entry
+			if eid := extendIDs[a]; eid != "" {
+				if x := s.Entries[eid]; x != nil && x.Grain == entry.Abstract {
+					into = x
+				}
+			}
+			kept := c.keepAbstract(a, into, run)
+			if kept != nil {
+				touched[kept.ID] = true
+				for _, mid := range kept.Members {
+					touched[mid] = true
+				}
+			}
+		}
+		if len(touched) > 0 {
+			c.settleSubset(today, run, expandTouchedWithAncestors(s, touched))
+		}
+		_ = c.St.EndEventBatch()
+		if lockStore {
+			c.St.Unlock()
 		}
 	}
 	return nil
 }
 
 // keepAbstract records a proposal that passed the gate: a new abstract entry, or more members for the one it extends.
-func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) {
+func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) *entry.Entry {
 	s := c.St.S
 	if into != nil && !userTouched(into) {
+		into = c.mutateEntryPtr(into)
+		patch := &entry.EventPatch{Recount: true}
 		for _, id := range a.Members {
 			if !slices.Contains(into.Members, id) {
 				into.Members = append(into.Members, id)
+				patch.MembersAdd = append(patch.MembersAdd, id)
 			}
 		}
 		for _, sit := range a.Situations {
 			if !slices.Contains(into.Situations, sit) {
 				into.Situations = append(into.Situations, sit)
+				patch.SituationsAdd = append(patch.SituationsAdd, sit)
 			}
 		}
 		recount(s, into)
-		into.Updated = c.stamp()
-		c.commit(entry.EvFile, into, "", "abstract extended", run.ID)
+		now := c.stamp()
+		into.Updated = now
+		c.commitPatchAt(entry.EvFile, into, "", "abstract extended", run.ID, now, patch)
 		run.Counts["abstract_extended"]++
 		a = into
 	} else {
@@ -307,16 +387,20 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) {
 	}
 	for _, id := range a.Members {
 		if m := s.Entries[id]; m != nil && m.Parent == "" {
+			m = c.mutateEntry(id)
 			m.Parent = a.ID
-			c.commit(entry.EvFile, m, a.ID, "member of abstract", run.ID)
+			c.commitPatch(entry.EvFile, m, a.ID, "member of abstract", run.ID, &entry.EventPatch{
+				Parent:      entry.StrPtr(a.ID),
+				KeepUpdated: true,
+			})
 		}
 	}
+	return a
 }
 
-// askAnyone puts the fixed question of the abstract gate to each proposal: replace the user with any capable person,
-// does it still hold? An unanswered proposal counts as holding for anyone (not lifted).
-func (c *Curator) askAnyone(ctx context.Context, m model.Model, props []*entry.Entry, run *store.Run) ([]bool, error) {
-	out := make([]bool, len(props))
+// askAnyonePure puts the fixed question of the abstract gate to each proposal without mutating State or Run.
+func (c *Curator) askAnyonePure(ctx context.Context, m model.Model, props []*entry.Entry) (out []bool, calls, refused int, err error) {
+	out = make([]bool, len(props))
 	for i := range out {
 		out[i] = true
 	}
@@ -326,9 +410,12 @@ func (c *Curator) askAnyone(ctx context.Context, m model.Model, props []*entry.E
 		for i := start; i < end; i++ {
 			in.Items = append(in.Items, reviewItem{ID: fmt.Sprintf("q%d", i+1), Facet: string(props[i].Facet), Text: props[i].Text, Default: props[i].Default})
 		}
-		ans, err := c.review(ctx, m, in, run)
-		if err != nil {
-			return nil, err
+		body, _ := json.Marshal(in)
+		ans, dc, dr, rerr := c.reviewPure(ctx, m, string(body))
+		calls += dc
+		refused += dr
+		if rerr != nil {
+			return nil, calls, refused, rerr
 		}
 		for i := start; i < end; i++ {
 			if a, ok := ans[fmt.Sprintf("q%d", i+1)]; ok && a.Anyone != nil {
@@ -336,32 +423,29 @@ func (c *Curator) askAnyone(ctx context.Context, m model.Model, props []*entry.E
 			}
 		}
 	}
-	return out, nil
+	return out, calls, refused, nil
 }
 
-func (c *Curator) review(ctx context.Context, m model.Model, in reviewInput, run *store.Run) (map[string]reviewAnswer, error) {
-	body, _ := json.Marshal(in)
-	resp, err := m.Complete(ctx, model.Request{Step: "review", Tier: model.Medium, System: reviewPrompt, User: string(body),
+func (c *Curator) reviewPure(ctx context.Context, m model.Model, reqBody string) (got map[string]reviewAnswer, calls, refused int, err error) {
+	resp, err := m.Complete(ctx, model.Request{Step: "review", Tier: model.Medium, System: reviewPrompt, User: reqBody,
 		MaxTokens: reviewMaxTokens, Schema: reviewSchema})
 	if errors.Is(err, model.ErrRefused) {
-		run.Counts["review_refused"]++
-		return map[string]reviewAnswer{}, nil
+		return map[string]reviewAnswer{}, 0, 1, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
-	run.Counts["review_calls"]++
 	var out reviewOutput
 	if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
-		return map[string]reviewAnswer{}, nil
+		return map[string]reviewAnswer{}, 1, 0, nil
 	}
-	got := map[string]reviewAnswer{}
+	got = map[string]reviewAnswer{}
 	for _, a := range out.Answers {
 		if _, dup := got[a.ID]; !dup {
 			got[a.ID] = a
 		}
 	}
-	return got, nil
+	return got, 1, 0, nil
 }
 
 // exitFacets are the facets whose class and abstract entries go into exits A and B (§6): ⑤ and ⑤′ go to the
@@ -377,55 +461,207 @@ func inExitAB(e *entry.Entry) bool {
 	return e.Export != nil || e.Status == entry.Stable
 }
 
-// reviewImpact puts the fixed question of 5.0 to the class and abstract entries in exits A and B: "delete this
-// entry: at which moment in the next month would the assistant act differently?" An entry without an answer goes
-// back to candidate, with the reason, until what it says changes. The user's own entries and hand-written memory are
-// not reviewed. An entry is asked again only when its text changes.
+type reviewBatchWork struct {
+	entryIDs []string
+	reqBody  string
+}
+
+// reviewImpact puts the fixed question of 5.0 to the class and abstract entries in exits A and B (locked-store wrapper).
 func (c *Curator) reviewImpact(ctx context.Context, m model.Model, run *store.Run) error {
+	return c.runReviewImpact(ctx, m, c.today(), run, nil, false)
+}
+
+// runReviewImpact executes S05_review_impact concurrently (<= 4 workers), committing CoW writebacks,
+// targeted settlement, state.json, and weekly-checkpoint.json every 10 batches with graceful pause checks.
+func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today string, run *store.Run, w *weeklyRunner, lockStore bool) error {
+	var cp *WeeklyCheckpoint
+	if w != nil {
+		cp = w.cp
+	}
+	if lockStore {
+		c.St.Lock()
+	}
 	s := c.St.S
 	var todo []*entry.Entry
 	for _, id := range sortedKeys(s.Entries) {
 		e := s.Entries[id]
+		if e == nil {
+			continue
+		}
 		b := basis(e)
 		if !inExitAB(e) || userTouched(e) || e.Origin != entry.Behavior ||
-			slices.Contains(e.Flags, flagImpactOK+b) || slices.Contains(e.Flags, flagImpactNone+b) {
+			slices.Contains(e.Flags, flagImpactOK+b) || slices.Contains(e.Flags, flagImpactNone+b) ||
+			(cp != nil && cp.HasReviewID(id)) {
 			continue
 		}
 		todo = append(todo, e)
 	}
+	var batches []reviewBatchWork
 	for start := 0; start < len(todo); start += reviewBatch {
 		end := min(start+reviewBatch, len(todo))
 		in := reviewInput{Lang: c.language(), Question: "impact"}
+		ids := make([]string, 0, end-start)
 		for i := start; i < end; i++ {
-			in.Items = append(in.Items, reviewItem{ID: fmt.Sprintf("r%d", i-start+1), Facet: string(todo[i].Facet), Text: todo[i].Shown(), Default: todo[i].Default})
+			ids = append(ids, todo[i].ID)
+			in.Items = append(in.Items, reviewItem{
+				ID:      fmt.Sprintf("r%d", i-start+1),
+				Facet:   string(todo[i].Facet),
+				Text:    todo[i].Shown(),
+				Default: todo[i].Default,
+			})
 		}
-		ans, err := c.review(ctx, m, in, run)
-		if err != nil {
+		body, _ := json.Marshal(in)
+		batches = append(batches, reviewBatchWork{entryIDs: ids, reqBody: string(body)})
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	if w != nil {
+		w.setProgress(StageS05ReviewImpact, 0, len(batches), "")
+	}
+
+	type reviewWaveResult struct {
+		ans     map[string]reviewAnswer
+		calls   int
+		refused int
+		err     error
+	}
+	workers := c.weeklyWorkers()
+	completed := 0
+	for start := 0; start < len(batches); start += reviewCommitEvery {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for i := start; i < end; i++ {
-			e := todo[i]
-			a, ok := ans[fmt.Sprintf("r%d", i-start+1)]
-			if !ok {
+		if w != nil && !w.dry && c.BackgroundPaused() {
+			return ErrBackgroundPaused
+		}
+		end := min(start+reviewCommitEvery, len(batches))
+		wave := batches[start:end]
+		results := make([]reviewWaveResult, len(wave))
+
+		// Lock-free parallel HTTP model calls (<= 4 workers).
+		parallel(ctx, workers, len(wave), func(i int) {
+			if ctx.Err() != nil {
+				results[i].err = ctx.Err()
+				return
+			}
+			ans, calls, refused, err := c.reviewPure(ctx, m, wave[i].reqBody)
+			results[i] = reviewWaveResult{ans: ans, calls: calls, refused: refused, err: err}
+		})
+
+		// Short-lock deterministic CoW writeback, targeted settlement, and checkpoint commit every 10 batches.
+		var waveErr error
+		if lockStore {
+			c.St.Lock()
+		}
+		c.St.BeginEventBatch()
+		waveTouched := map[string]bool{}
+		for i, bw := range wave {
+			res := results[i]
+			run.Counts["review_calls"] += res.calls
+			run.Counts["review_refused"] += res.refused
+			if res.err != nil {
+				if waveErr == nil {
+					waveErr = res.err
+				}
 				continue
 			}
-			b := basis(e)
-			run.Counts["impact_reviewed"]++
-			if a.Moment == "" || a.Moment == "none" || strings.TrimSpace(a.Action) == "" {
-				e.Flags = dropPrefixed(e.Flags, flagImpactNone)
-				e.Flags = appendFlag(e.Flags, flagImpactNone+b)
-				e.Updated = c.stamp()
-				c.setStatus(e, entry.Candidate, "impact review: "+clip(a.Reason, 100), run.ID)
-				run.Counts["impact_none"]++
-				continue
+			for j, eid := range bw.entryIDs {
+				e := c.St.S.Entries[eid]
+				if e == nil || !e.Live() || userTouched(e) {
+					if cp != nil {
+						cp.AddReviewID(eid)
+					}
+					continue
+				}
+				a, ok := res.ans[fmt.Sprintf("r%d", j+1)]
+				if !ok {
+					if cp != nil {
+						cp.AddReviewID(eid)
+					}
+					continue
+				}
+				b := basis(e)
+				run.Counts["impact_reviewed"]++
+				waveTouched[eid] = true
+				if a.Moment == "" || a.Moment == "none" || strings.TrimSpace(a.Action) == "" {
+					e = c.mutateEntry(eid)
+					var dropped []string
+					for _, f := range e.Flags {
+						if _, ok := cutPrefix(f, flagImpactNone); ok {
+							dropped = append(dropped, f)
+						}
+					}
+					e.Flags = dropPrefixed(e.Flags, flagImpactNone)
+					e.Flags = appendFlag(e.Flags, flagImpactNone+b)
+					patch := &entry.EventPatch{FlagsDel: dropped, FlagsAdd: []string{flagImpactNone + b}}
+					if e.Status != entry.Candidate {
+						c.setStatusWithPatch(e, entry.Candidate, "impact review: "+clip(a.Reason, 100), run.ID, patch)
+					} else {
+						now := c.stamp()
+						e.Updated = now
+						c.commitPatchAt(entry.EvStatus, e, "", "impact review: "+clip(a.Reason, 100), run.ID, now, patch)
+					}
+					run.Counts["impact_none"]++
+				} else {
+					e = c.mutateEntry(eid)
+					var dropped []string
+					for _, f := range e.Flags {
+						if _, ok := cutPrefix(f, flagImpactOK); ok {
+							dropped = append(dropped, f)
+						}
+					}
+					e.Flags = dropPrefixed(e.Flags, flagImpactOK)
+					e.Flags = appendFlag(e.Flags, flagImpactOK+b)
+					patch := &entry.EventPatch{FlagsDel: dropped, FlagsAdd: []string{flagImpactOK + b}}
+					if e.Impact.Moment == "" || e.Impact.Action == "" {
+						imp := entry.Impact{Moment: a.Moment, Action: strings.TrimSpace(a.Action), Object: strings.TrimSpace(a.Object)}
+						e.Impact = imp
+						patch.Impact = &imp
+					}
+					now := c.stamp()
+					e.Updated = now
+					c.commitPatchAt(entry.EvStatus, e, "", "impact review: "+a.Moment, run.ID, now, patch)
+				}
+				if cp != nil {
+					cp.AddReviewID(eid)
+				}
 			}
-			e.Flags = dropPrefixed(e.Flags, flagImpactOK)
-			e.Flags = appendFlag(e.Flags, flagImpactOK+b)
-			if e.Impact.Moment == "" || e.Impact.Action == "" {
-				e.Impact = entry.Impact{Moment: a.Moment, Action: strings.TrimSpace(a.Action), Object: strings.TrimSpace(a.Object)}
+			completed++
+		}
+		if len(waveTouched) > 0 {
+			c.settleSubset(today, run, expandTouchedWithAncestors(c.St.S, waveTouched))
+			refreshMergeGroupSigsLocked(c.St.S, waveTouched)
+		}
+		if err := c.St.EndEventBatch(); err != nil {
+			c.logf("review event flush: %v", err)
+		}
+		var commitErr error
+		if w != nil {
+			commitErr = w.commitLocked(false)
+		}
+		if lockStore {
+			c.St.Unlock()
+		}
+		if w != nil {
+			w.setProgress(StageS05ReviewImpact, completed, len(batches), "")
+		}
+		if commitErr != nil {
+			return weeklyCommitError{err: commitErr}
+		}
+		if w != nil && c.WeeklyHook != nil {
+			if herr := c.WeeklyHook(StageS05ReviewImpact, cp.Clone()); herr != nil {
+				return weeklyHookError{err: herr}
 			}
-			e.Updated = c.stamp()
-			c.commit(entry.EvStatus, e, "", "impact review: "+a.Moment, run.ID)
+		}
+		if waveErr != nil {
+			return waveErr
+		}
+		if w != nil && !w.dry && c.BackgroundPaused() {
+			return ErrBackgroundPaused
 		}
 	}
 	return nil
@@ -513,13 +749,21 @@ func (c *Curator) cleanRelations(run *store.Run) {
 			continue
 		}
 		if unresolvedEnd(e) && !slices.Contains(e.Flags, flagUnresolved) {
+			e = c.mutateEntry(id)
 			e.Flags = appendFlag(e.Flags, flagUnresolved)
-			c.commit(entry.EvObserve, e, "", flagUnresolved, run.ID)
+			c.commitPatch(entry.EvObserve, e, "", flagUnresolved, run.ID, &entry.EventPatch{
+				FlagsAdd:    []string{flagUnresolved},
+				KeepUpdated: true,
+			})
 			run.Counts["relation_unresolved"]++
 		}
 		if why := RelationProblem(e); why != "" {
-			e.Flags = appendFlag(e.Flags, flagRelationOff+why)
-			c.setStatus(e, entry.Retired, "not a relation: "+why, run.ID)
+			e = c.mutateEntry(id)
+			flag := flagRelationOff + why
+			e.Flags = appendFlag(e.Flags, flag)
+			c.setStatusWithPatch(e, entry.Retired, "not a relation: "+why, run.ID, &entry.EventPatch{
+				FlagsAdd: []string{flag},
+			})
 			run.Counts["relation_retired:"+why]++
 		}
 	}

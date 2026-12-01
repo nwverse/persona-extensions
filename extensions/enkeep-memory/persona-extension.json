@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -156,16 +156,22 @@
       "daily_at": {
         "type": "string",
         "title": "日级时间",
-        "description": "每天这个时间整理前一天",
+        "description": "每天这个时间整理前一天；留空表示关闭自动日级整理",
         "default": "03:30",
-        "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        "pattern": "^$|^[0-2][0-9]:[0-5][0-9]$"
       },
       "weekly_at": {
         "type": "string",
         "title": "周级时间（周一）",
-        "description": "每周一这个时间整理上一周",
+        "description": "每周一这个时间整理上一周；留空表示关闭自动周级整理",
         "default": "05:30",
-        "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        "pattern": "^$|^[0-2][0-9]:[0-5][0-9]$"
+      },
+      "pause_background": {
+        "type": "boolean",
+        "title": "暂停后台定时整理",
+        "description": "开启后暂停全部自动后台整理任务（运行中任务会在当前安全批次落盘断点后优雅暂停）；在线记忆读取、页面浏览、手动操作与按需工具仍完全可用",
+        "default": false
       },
       "daily_tier": {
         "type": "string",

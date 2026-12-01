@@ -23,7 +23,7 @@ func profileCleanupNode(t *testing.T, personaHome string, configDirs []string) (
 		}
 	}
 	config, _ := json.Marshal(map[string]any{"machines": []string{"m1"}, "config_dirs": configDirs})
-	n := &node{bin: "/opt/extension/bin/agent-bypass-allow"}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: data}
 	in.InitializeParams.Config = config
@@ -208,7 +208,7 @@ func TestNodeCleanupRetainsAutomaticProfileAfterDiscoveryError(t *testing.T) {
 		t.Fatal("test setup requires profile discovery to fail")
 	}
 
-	n.refresh()
+	n.refresh(t.Context())
 	cancel()
 	n.cleanup()
 	if err := os.Chmod(profiles, 0o700); err != nil {
@@ -233,7 +233,7 @@ func TestNodeCleanupRestoredExplicitDirAfterRefresh(t *testing.T) {
 	if err := os.Rename(config, moved); err != nil {
 		t.Fatal(err)
 	}
-	n.refresh()
+	n.refresh(t.Context())
 	if err := os.Rename(moved, config); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestNodeCleanupRestoredAgyDirAfterRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &node{bin: "/opt/bin/" + currentExtensionID}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: e.data}
 	in.InitializeParams.Config = config
@@ -274,7 +274,7 @@ func TestNodeCleanupRestoredAgyDirAfterRefresh(t *testing.T) {
 	if err := os.Rename(e.gemini, moved); err != nil {
 		t.Fatal(err)
 	}
-	n.refresh()
+	n.refresh(ctx)
 	if err := os.Rename(moved, e.gemini); err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestNodeCleanupDualUseProfileRemovesBothHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &node{bin: "/opt/bin/" + currentExtensionID}
+	n := &node{bin: workingHookExecutable(t)}
 	in := &ext.Init{}
 	in.Extension = &wire.ExtensionInfo{ID: currentExtensionID, DataDir: data}
 	in.InitializeParams.Config = config

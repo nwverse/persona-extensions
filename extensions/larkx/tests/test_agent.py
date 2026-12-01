@@ -136,6 +136,21 @@ class AgentTest(unittest.TestCase):
                          {"message_id": "m_new"})
         self.assertEqual(len(self.backend.sent), 1)
 
+    def test_a_request_gets_on_it_then_done(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.handed()
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt")])
+        self.c.channel_send({"ref": "r1", "text": "第一段", "kind": "answer", "reply_to": "m1"})
+        self.c.channel_send({"ref": "r2", "text": "第二段", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt"), ("-", "m1", "OnIt"), ("+", "m1", "DONE")])
+
+    def test_a_failed_reaction_does_not_stop_the_request(self):
+        self.backend.react_error = RuntimeError("gateway")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.assertEqual(self.handed()["message"]["text"], "总结")
+        self.assertEqual(self.c.channel_send({"ref": "r1", "text": "好了", "kind": "answer", "reply_to": "m1"}),
+                         {"message_id": "m_new"})
+
     def test_an_answer_in_a_topic_stays_in_the_topic(self):
         self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 看看", root="m_root"))
         self.handed()

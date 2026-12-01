@@ -50,8 +50,17 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if c.Model == nil {
 		return 0, nil
 	}
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return 0, err
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	day := c.now().In(c.Loc).Format("2006-01-02")
 	if c.St.S.FastSeen == nil {
 		c.St.S.FastSeen = map[string]int{}
@@ -145,6 +154,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			}
 			if strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || entry.Hard(e) ||
 				slices.Contains(e.Flags, flagDurable) || entry.IsGuardrailExempt(e) {
+				e = c.mutateEntry(id)
 				entry.SetFastHot(e, day)
 				run.Counts["fast_hot_marked"]++
 			}
