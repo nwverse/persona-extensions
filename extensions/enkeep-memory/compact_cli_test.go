@@ -444,8 +444,8 @@ func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
 			re.S.Entries["e-live"] != nil, re.S.Entries["e-ref-retired"] != nil,
 			re.S.Entries["e-recent-4d"] != nil, re.S.Entries["e-cold-10d"] != nil)
 	}
-	if coldRecent, err := re.LoadColdEntry("e-recent-4d"); err != nil || coldRecent == nil || coldRecent.Text != "retired 4d ago" {
-		t.Fatalf("LoadColdEntry(e-recent-4d) failed: entry=%+v err=%v", coldRecent, err)
+	if coldRecent, ok, err := re.LoadColdEntry("e-recent-4d"); err != nil || !ok || coldRecent == nil || coldRecent.Text != "retired 4d ago" {
+		t.Fatalf("LoadColdEntry(e-recent-4d) failed: entry=%+v ok=%v err=%v", coldRecent, ok, err)
 	}
 	liveEv := re.S.Entries["e-live"].Evidence
 	if len(liveEv) != 2 || liveEv[0].Quote != "" || liveEv[0].QuoteRef == "" || liveEv[1].Quote != "" || liveEv[1].QuoteRef == "" {
