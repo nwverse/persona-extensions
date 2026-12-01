@@ -1083,7 +1083,7 @@ func backupEventsStreaming(eventsPath string, hasActive bool, existingSegs []str
 		for _, seg := range existingSegs {
 			base := filepath.Base(seg)
 			dst := filepath.Join(archBk, base)
-			sum, err := copyFileWithSHA256(seg, dst)
+			sum, err := copyCompactFileSHA256(seg, dst)
 			if err != nil {
 				return err
 			}
@@ -1098,7 +1098,7 @@ func backupEventsStreaming(eventsPath string, hasActive bool, existingSegs []str
 	return nil
 }
 
-func copyFileWithSHA256(srcPath, dstPath string) (string, error) {
+func copyCompactFileSHA256(srcPath, dstPath string) (string, error) {
 	in, err := os.Open(srcPath)
 	if err != nil {
 		return "", err

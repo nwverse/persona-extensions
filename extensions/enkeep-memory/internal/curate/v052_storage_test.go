@@ -34,7 +34,6 @@ func TestReplayEventsV1V2Hybrid(t *testing.T) {
 		Origin:   entry.Behavior,
 		Status:   entry.Candidate,
 		StatusAt: "2026-10-01T00:00:00Z",
-		Created:  "2026-10-01T00:00:00Z",
 		Updated:  "2026-10-01T00:00:00Z",
 	}
 	v1Action := &entry.Entry{
@@ -55,7 +54,6 @@ func TestReplayEventsV1V2Hybrid(t *testing.T) {
 		Origin:     entry.Behavior,
 		Status:     entry.Candidate,
 		StatusAt:   "2026-10-01T00:00:00Z",
-		Created:    "2026-10-01T00:00:00Z",
 		Updated:    "2026-10-01T00:00:00Z",
 	}
 	bClass, _ := json.Marshal(v1Class)

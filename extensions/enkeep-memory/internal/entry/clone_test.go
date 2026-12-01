@@ -24,25 +24,26 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		Pitfall:    "skipping rollback verification",
 		Fix:        "verify rollback script first",
 		Person:     "person:alice",
-		Part:       "release ops",
+		Part:       PartCommitment,
 		Commitment: &Commitment{
-			To:     "person:bob",
-			Action: "share migration notes",
-			Due:    "2026-11-20",
-			Done:   "",
+			From: WhoSelf,
+			To:   "person:bob",
+			What: "share migration notes",
+			Due:  "2026-11-20",
+			Done: "",
 		},
 		Subject:         "person:alice",
 		Predicate:       "owns",
 		Target:          "service:alpha",
 		Inferred:        true,
 		Type:            "workflow",
-		Domain:          "engineering",
+		Domain:          Work,
 		Categories:      []Category{{Name: "work", By: ByModel}, {Name: "release", By: ByUser}},
 		CatsRemoved:     []string{"personal"},
 		Scopes:          []Scope{{Kind: ScopeProject, Name: "project-alpha"}},
-		Sensitive:       "low",
+		Sensitive:       SensFinance,
 		OriginSpace:     "work",
-		Evidence:        []Evidence{{Source: SrcChat, Ref: "chats/team-1", Day: "2026-11-01", N: 12, Seq: 1, Speaker: "user", Who: "self", Quote: "always checklist first"}},
+		Evidence:        []Evidence{{Source: SrcChat, Ref: "chats/team-1", Day: "2026-11-01", N: 12, Seq: 1, Speaker: "user", Who: WhoSelf, Quote: "always checklist first"}},
 		Members:         []string{"j-act-1", "j-act-2"},
 		Counters:        []string{"j-cnt-1"},
 		Parent:          "j-abs-1",
@@ -61,14 +62,14 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		Effective:       "2026-11-01",
 		Origin:          Behavior,
 		OriginVersion:   "0.5.1",
-		MemoryClass:     MemHabit,
-		Seed:            &SeedInfo{Source: "seed-a.md", FileHash: "abc123", Imported: "2026-11-01T00:00:00Z", Confirmed: "2026-11-02T00:00:00Z"},
-		User:            &UserEdit{Kind: "edit", At: "2026-11-05T00:00:00Z", Note: "tightened wording"},
+		MemoryClass:     ClassPrinciple,
+		Seed:            &SeedInfo{Source: "seed-a.md", ID: "s1", Kind: "rule", Imported: "2026-11-01T00:00:00Z", Confirmed: "2026-11-02", Text: "seed text"},
+		User:            &UserEdit{Text: "tightened wording", At: "2026-11-05T00:00:00Z"},
 		Verdicts:        []Verdict{{Mark: "right", At: "2026-11-06T00:00:00Z", By: "user", Note: "accurate"}},
-		Export:          &ExportText{Text: "Checklist before release.", Hash: "h1", At: "2026-11-07T00:00:00Z"},
+		Export:          &ExportText{Text: "Checklist before release.", Basis: "h1", At: "2026-11-07T00:00:00Z"},
 		Flags:           []string{"fast_hot", "pinned_note"},
-		Impact:          Impact{Level: "high", Moment: "2026-11-08", Checked: "2026-11-08T00:00:00Z", Basis: "b1"},
-		Leverage:        &Leverage{Reach: "team", Horizon: "quarter", FirstPrinciple: true},
+		Impact:          Impact{Moment: "task_start", Action: "write checklist first", Object: "release"},
+		Leverage:        &Leverage{Reach: ReachProject, Horizon: HorizonMonths, Principle: "prevent avoidable outages"},
 		Clock:           ClockRoutine,
 		LedgerRef:       "rule:L-001",
 		Pinned:          true,
@@ -78,7 +79,6 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		Tagged:          true,
 		GuardrailExempt: false,
 		TrustLevel:      "verified",
-		Created:         "2026-11-01T00:00:00Z",
 		Updated:         "2026-11-10T00:00:00Z",
 	}
 	orig.SetGen(7)
@@ -134,7 +134,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 
 	// Mutate every copied slice/pointer on cp and verify orig is byte-identical.
 	cp.Situations[0] = "mutated"
-	cp.Commitment.Action = "mutated"
+	cp.Commitment.What = "mutated"
 	cp.Categories[0].Name = "mutated"
 	cp.CatsRemoved[0] = "mutated"
 	cp.Scopes[0].Name = "mutated"
@@ -144,7 +144,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.ActiveDays[0] = "2099-01-01"
 	cp.Kinds[0] = "mutated"
 	cp.Seed.Source = "mutated"
-	cp.User.Note = "mutated"
+	cp.User.Text = "mutated"
 	cp.Verdicts[0].Note = "mutated"
 	cp.Export.Text = "mutated"
 	cp.Flags[0] = "mutated"

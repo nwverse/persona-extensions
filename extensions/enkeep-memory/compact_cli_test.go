@@ -44,7 +44,7 @@ func TestCompactEventsLosslessRoundTrip(t *testing.T) {
 	eClass := &entry.Entry{
 		ID: "j-cls-1", Facet: entry.Judgement, Grain: entry.Class, Text: "use checklists before release",
 		Origin: entry.Behavior, Status: entry.Candidate, StatusAt: "2026-10-05T01:00:00Z",
-		Created: "2026-10-05T01:00:00Z", Updated: "2026-10-05T01:00:00Z",
+		Updated: "2026-10-05T01:00:00Z",
 	}
 	eAct := &entry.Entry{
 		ID: "j-act-1", Facet: entry.Judgement, Grain: entry.Action, Text: "wrote release checklist",
@@ -53,7 +53,7 @@ func TestCompactEventsLosslessRoundTrip(t *testing.T) {
 		First:    "2026-10-05", Last: "2026-10-05", Count: 1, Chances: 1, Sessions: 1,
 		ActiveDays: []string{"2026-10-05"}, Kinds: []string{entry.SrcChat},
 		Origin: entry.Behavior, Status: entry.Candidate, StatusAt: "2026-10-05T01:00:00Z",
-		Created: "2026-10-05T01:00:00Z", Updated: "2026-10-05T01:00:00Z",
+		Updated: "2026-10-05T01:00:00Z",
 	}
 	eAct2 := eAct.Clone()
 	eAct2.Evidence = append(eAct2.Evidence, entry.Evidence{Source: entry.SrcChat, Ref: "chats/team-b", Day: "2026-10-18", N: 2, Who: entry.WhoSelf, Quote: "verified rollback checklist"})
@@ -84,7 +84,7 @@ func TestCompactEventsLosslessRoundTrip(t *testing.T) {
 
 	eClassUser := eClassStable.Clone()
 	eClassUser.Pinned = true
-	eClassUser.User = &entry.UserEdit{Kind: "pin", At: "2026-11-05T01:00:00Z"}
+	eClassUser.User = &entry.UserEdit{Text: "always use release checklists", At: "2026-11-05T01:00:00Z"}
 	eClassUser.Updated = "2026-11-05T01:00:00Z"
 
 	// Orphan uncommitted weekly event (mutating status to dormant, must be separated out!).
