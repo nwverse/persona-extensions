@@ -287,10 +287,10 @@ func (s *Service) Render(ctx context.Context, slug string, includeHistory bool) 
 // Upsert validates, deduplicates (Tier 1 -> Tier 2 -> optional Tier 3), checks hard section/global budgets,
 // and writes a managed rulebook rule via Hub assistant.entries.write with single 409 conflict retry.
 func (s *Service) Upsert(ctx context.Context, req UpsertRequest) (UpsertResult, error) {
-	return s.upsertWithConfig(ctx, req, nil, nil)
+	return s.upsertWithConfig(ctx, req, nil, nil, false)
 }
 
-func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallbackCfg *Config, virtualActive []hubapi.LedgerEntry) (UpsertResult, error) {
+func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallbackCfg *Config, virtualActive []hubapi.LedgerEntry, useVirtual bool) (UpsertResult, error) {
 	// Step 1: Validate fields and intercept any credentials/secrets before touching network or models.
 	slug := strings.TrimSpace(req.Rulebook)
 	if !ValidSlug(slug) {
@@ -338,7 +338,7 @@ func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallb
 
 	// Step 2: Resolve rulebook config and current active entries.
 	var cfg Config
-	if virtualActive != nil && fallbackCfg != nil {
+	if useVirtual && fallbackCfg != nil {
 		cfg = *fallbackCfg
 		if cfg.Slug == "" {
 			cfg.Slug = slug
@@ -355,7 +355,7 @@ func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallb
 	}
 
 	var active []hubapi.LedgerEntry
-	if virtualActive != nil {
+	if useVirtual {
 		active = cloneEntries(virtualActive)
 	} else {
 		rawActive, err := s.fetchEntries(ctx, cfg.Slug, "active", false)
@@ -1140,9 +1140,9 @@ func (s *Service) Import(ctx context.Context, spec ImportSpec, opts ImportOption
 		}
 		var res UpsertResult
 		if opts.DryRun {
-			res, err = s.upsertWithConfig(ctx, req, &cfg, virtualActive)
+			res, err = s.upsertWithConfig(ctx, req, &cfg, virtualActive, true)
 		} else {
-			res, err = s.upsertWithConfig(ctx, req, &cfg, nil)
+			res, err = s.upsertWithConfig(ctx, req, &cfg, nil, false)
 		}
 		ir := ImportItemResult{
 			Index: i,
