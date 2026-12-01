@@ -19,6 +19,8 @@ const sameName = 0.6
 func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Run, error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	run := &store.Run{ID: fmt.Sprintf("synth-%s-%d", day, c.now().Unix()), Kind: "synth", Period: day,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
 	var m model.Model
@@ -60,6 +62,8 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 // weeklyEntries is the weekly consolidation of the entries: catch up the filing, lift what passes the abstract gate,
 // put the exits' entries to the impact question, clean the relations, and settle the statuses as of the week's end.
 func (c *Curator) weeklyEntries(ctx context.Context, m model.Model, today string, run *store.Run) {
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	if rep, err := c.Migrate(); err != nil {
 		run.Notes = append(run.Notes, "迁移旧判断层："+err.Error())
 	} else {
@@ -73,18 +77,27 @@ func (c *Curator) weeklyEntries(ctx context.Context, m model.Model, today string
 		run.Notes = append(run.Notes, "模型不可用：本周没有升抽象层，也没有做影响复核")
 		return
 	}
+	beforeMerged := run.Counts["classes_merged"] + run.Counts["classes_generalised"]
 	if err := c.mergeClasses(ctx, m, run); err != nil {
 		run.Notes = append(run.Notes, "类的合并没做完："+err.Error())
 	}
-	c.settleAll(today, run)
+	if run.Counts["classes_merged"]+run.Counts["classes_generalised"] > beforeMerged {
+		c.settleAll(today, run)
+	}
+	beforeAbs := run.Counts["abstract_new"] + run.Counts["abstract_extended"]
 	if err := c.liftAbstracts(ctx, m, run); err != nil {
 		run.Notes = append(run.Notes, "抽象层没做完："+err.Error())
 	}
-	c.settleAll(today, run)
+	if run.Counts["abstract_new"]+run.Counts["abstract_extended"] > beforeAbs {
+		c.settleAll(today, run)
+	}
+	beforeRev := run.Counts["impact_reviewed"]
 	if err := c.reviewImpact(ctx, m, run); err != nil {
 		run.Notes = append(run.Notes, "影响复核没做完："+err.Error())
 	}
-	c.settleAll(today, run)
+	if run.Counts["impact_reviewed"] > beforeRev {
+		c.settleAll(today, run)
+	}
 }
 
 // Recount takes the entries' counts again and settles their statuses as of today (after the user changed something).

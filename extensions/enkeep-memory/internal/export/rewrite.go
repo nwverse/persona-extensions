@@ -150,6 +150,7 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 				if e.Export != nil {
 					user = e.Export.User
 				}
+				e = c.mutateEntry(e.ID)
 				e.Export = &entry.ExportText{Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user, Withheld: true}
 				continue
 			}
@@ -173,6 +174,7 @@ func (c *compiler) texts(ctx context.Context, ws []want) map[string]string {
 			if e.Export != nil {
 				user = e.Export.User
 			}
+			e = c.mutateEntry(e.ID)
 			e.Export = &entry.ExportText{Text: text, Basis: Basis(e, w.mode), At: c.now().UTC().Format(time.RFC3339), User: user}
 		}
 	}

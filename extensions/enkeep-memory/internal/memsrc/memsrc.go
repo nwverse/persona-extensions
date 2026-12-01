@@ -756,7 +756,7 @@ type poolCacheEntry struct {
 	counts Counts
 }
 
-const maxPoolCache = 4
+const maxPoolCache = 2
 
 // pagePoolCache caches the sorted item pool and Counts for the active snapshot *store.State so paginated
 // memory.entries RPCs (hundreds of pages over the same snapshot) do not re-scan and re-sort all entries per page.
@@ -765,6 +765,15 @@ var pagePoolCache struct {
 	mu      sync.RWMutex
 	st      *store.State
 	entries []poolCacheEntry
+}
+
+// ClearPagePoolCache releases any cached *store.State and sorted pool references immediately so old snapshots
+// become eligible for GC right after Publish instead of waiting for the next memory.entries RPC.
+func ClearPagePoolCache() {
+	pagePoolCache.mu.Lock()
+	pagePoolCache.st = nil
+	pagePoolCache.entries = nil
+	pagePoolCache.mu.Unlock()
 }
 
 func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool) ([]item, Counts) {

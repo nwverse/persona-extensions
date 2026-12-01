@@ -8,6 +8,7 @@
 package entry
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -354,6 +355,10 @@ type Entry struct {
 	GuardrailExempt bool      `json:"guardrail_exempt,omitempty"`
 	LedgerRef       string    `json:"ledger_ref,omitempty"`
 	TrustLevel      string    `json:"trust_level,omitempty"`
+
+	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
+	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
+	gen uint64
 }
 
 // Shown is the text the user sees: their own version when they wrote one.
@@ -517,16 +522,20 @@ const (
 )
 
 // Event is one change to an entry.
+// V == 0 (or < 2) denotes legacy v1 events carrying base64-encoded JSON in Data.
+// V == 2 denotes v2 events carrying minimal raw UTF-8 JSON delta/payload in Patch (Data is never written in v2).
 type Event struct {
-	At     string `json:"at"`
-	Run    string `json:"run,omitempty"`
-	Kind   string `json:"kind"`
-	Entry  string `json:"entry"`
-	Other  string `json:"other,omitempty"`
-	From   string `json:"from,omitempty"`
-	To     string `json:"to,omitempty"`
-	Detail string `json:"detail,omitempty"`
-	Data   []byte `json:"data,omitempty"`
+	V      int             `json:"v,omitempty"`
+	At     string          `json:"at"`
+	Run    string          `json:"run,omitempty"`
+	Kind   string          `json:"kind"`
+	Entry  string          `json:"entry"`
+	Other  string          `json:"other,omitempty"`
+	From   string          `json:"from,omitempty"`
+	To     string          `json:"to,omitempty"`
+	Detail string          `json:"detail,omitempty"`
+	Patch  json.RawMessage `json:"patch,omitempty"`
+	Data   []byte          `json:"data,omitempty"`
 }
 
 // TypeDef is one type in a facet's open type table (5.2, 5.4).

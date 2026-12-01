@@ -279,19 +279,24 @@ func (c *Curator) liftAbstracts(ctx context.Context, m model.Model, run *store.R
 func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) {
 	s := c.St.S
 	if into != nil && !userTouched(into) {
+		into = c.mutateEntryPtr(into)
+		patch := &entry.EventPatch{Recount: true}
 		for _, id := range a.Members {
 			if !slices.Contains(into.Members, id) {
 				into.Members = append(into.Members, id)
+				patch.MembersAdd = append(patch.MembersAdd, id)
 			}
 		}
 		for _, sit := range a.Situations {
 			if !slices.Contains(into.Situations, sit) {
 				into.Situations = append(into.Situations, sit)
+				patch.SituationsAdd = append(patch.SituationsAdd, sit)
 			}
 		}
 		recount(s, into)
-		into.Updated = c.stamp()
-		c.commit(entry.EvFile, into, "", "abstract extended", run.ID)
+		now := c.stamp()
+		into.Updated = now
+		c.commitPatchAt(entry.EvFile, into, "", "abstract extended", run.ID, now, patch)
 		run.Counts["abstract_extended"]++
 		a = into
 	} else {
@@ -307,8 +312,12 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) {
 	}
 	for _, id := range a.Members {
 		if m := s.Entries[id]; m != nil && m.Parent == "" {
+			m = c.mutateEntry(id)
 			m.Parent = a.ID
-			c.commit(entry.EvFile, m, a.ID, "member of abstract", run.ID)
+			c.commitPatch(entry.EvFile, m, a.ID, "member of abstract", run.ID, &entry.EventPatch{
+				Parent:      entry.StrPtr(a.ID),
+				KeepUpdated: true,
+			})
 		}
 	}
 }
@@ -412,20 +421,44 @@ func (c *Curator) reviewImpact(ctx context.Context, m model.Model, run *store.Ru
 			b := basis(e)
 			run.Counts["impact_reviewed"]++
 			if a.Moment == "" || a.Moment == "none" || strings.TrimSpace(a.Action) == "" {
+				e = c.mutateEntryPtr(e)
+				var dropped []string
+				for _, f := range e.Flags {
+					if _, ok := cutPrefix(f, flagImpactNone); ok {
+						dropped = append(dropped, f)
+					}
+				}
 				e.Flags = dropPrefixed(e.Flags, flagImpactNone)
 				e.Flags = appendFlag(e.Flags, flagImpactNone+b)
-				e.Updated = c.stamp()
-				c.setStatus(e, entry.Candidate, "impact review: "+clip(a.Reason, 100), run.ID)
+				patch := &entry.EventPatch{FlagsDel: dropped, FlagsAdd: []string{flagImpactNone + b}}
+				if e.Status != entry.Candidate {
+					c.setStatusWithPatch(e, entry.Candidate, "impact review: "+clip(a.Reason, 100), run.ID, patch)
+				} else {
+					now := c.stamp()
+					e.Updated = now
+					c.commitPatchAt(entry.EvStatus, e, "", "impact review: "+clip(a.Reason, 100), run.ID, now, patch)
+				}
 				run.Counts["impact_none"]++
 				continue
 			}
+			e = c.mutateEntryPtr(e)
+			var dropped []string
+			for _, f := range e.Flags {
+				if _, ok := cutPrefix(f, flagImpactOK); ok {
+					dropped = append(dropped, f)
+				}
+			}
 			e.Flags = dropPrefixed(e.Flags, flagImpactOK)
 			e.Flags = appendFlag(e.Flags, flagImpactOK+b)
+			patch := &entry.EventPatch{FlagsDel: dropped, FlagsAdd: []string{flagImpactOK + b}}
 			if e.Impact.Moment == "" || e.Impact.Action == "" {
-				e.Impact = entry.Impact{Moment: a.Moment, Action: strings.TrimSpace(a.Action), Object: strings.TrimSpace(a.Object)}
+				imp := entry.Impact{Moment: a.Moment, Action: strings.TrimSpace(a.Action), Object: strings.TrimSpace(a.Object)}
+				e.Impact = imp
+				patch.Impact = &imp
 			}
-			e.Updated = c.stamp()
-			c.commit(entry.EvStatus, e, "", "impact review: "+a.Moment, run.ID)
+			now := c.stamp()
+			e.Updated = now
+			c.commitPatchAt(entry.EvStatus, e, "", "impact review: "+a.Moment, run.ID, now, patch)
 		}
 	}
 	return nil
@@ -513,13 +546,21 @@ func (c *Curator) cleanRelations(run *store.Run) {
 			continue
 		}
 		if unresolvedEnd(e) && !slices.Contains(e.Flags, flagUnresolved) {
+			e = c.mutateEntry(id)
 			e.Flags = appendFlag(e.Flags, flagUnresolved)
-			c.commit(entry.EvObserve, e, "", flagUnresolved, run.ID)
+			c.commitPatch(entry.EvObserve, e, "", flagUnresolved, run.ID, &entry.EventPatch{
+				FlagsAdd:    []string{flagUnresolved},
+				KeepUpdated: true,
+			})
 			run.Counts["relation_unresolved"]++
 		}
 		if why := RelationProblem(e); why != "" {
-			e.Flags = appendFlag(e.Flags, flagRelationOff+why)
-			c.setStatus(e, entry.Retired, "not a relation: "+why, run.ID)
+			e = c.mutateEntry(id)
+			flag := flagRelationOff + why
+			e.Flags = appendFlag(e.Flags, flag)
+			c.setStatusWithPatch(e, entry.Retired, "not a relation: "+why, run.ID, &entry.EventPatch{
+				FlagsAdd: []string{flag},
+			})
 			run.Counts["relation_retired:"+why]++
 		}
 	}

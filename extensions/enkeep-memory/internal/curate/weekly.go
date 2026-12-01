@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
@@ -40,6 +41,13 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	defer live.end()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	run := &store.Run{ID: fmt.Sprintf("weekly-%s-%d", week, c.now().Unix()), Kind: "weekly", Period: week,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
 	// The week is processed as of its own last day, whenever it runs: a late run of last week must not work on this
@@ -135,6 +143,8 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	}
 	err = c.St.Save()
 	c.Publish() // the weekly pass forgets what the knowledge base no longer has
+	releaseDone()
+	memguard.Reclaim("weekly")
 	return run, err
 }
 
@@ -393,6 +403,13 @@ func (c *Curator) Judge(id, verdict string) error {
 func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return 0, err
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	owner := c.ownerNames(ctx)
 	k := c.knownEntities(ctx)
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}

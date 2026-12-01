@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
@@ -792,15 +793,24 @@ func (c *Curator) Unacked() []*store.Proposal {
 func (c *Curator) Forget(source string) (removed int, err error) {
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, derr := c.St.AcquireDone()
+	if derr != nil {
+		return 0, derr
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	from := func(ref string) bool {
 		_, id, _ := strings.Cut(ref, "/")
 		return strings.HasPrefix(id, source+"-")
 	}
 	removed = c.forget(from)
-	err = errors.Join(c.St.Save(), c.St.EditBackups(func(raw []byte) ([]byte, error) {
+	err = errors.Join(c.St.Save(), c.St.EditBackupsIfContains([]byte(source+"-"), func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	}))
 	c.Publish()
+	releaseDone()
+	memguard.Reclaim("forget")
 	return removed, err
 }
 
@@ -821,7 +831,8 @@ func (c *Curator) forgetBackup(raw []byte, from func(ref string) bool) ([]byte, 
 		return nil, err
 	}
 	bc := *c
-	bc.St = &store.Store{Dir: c.St.Dir, S: after, Now: c.St.Now}
+	// Dir: "" and NoEvents: true prevent backup diffing from re-scanning real events.jsonl, raw/, or archive/.
+	bc.St = &store.Store{Dir: "", S: after, Now: c.St.Now, NoEvents: true}
 	bc.forget(from)
 	changed, err := json.Marshal(after)
 	if err != nil {
@@ -1139,9 +1150,13 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 		removed++
 		return true
 	})
+	droppedDoneKeys := map[string]bool{}
 	for k, d := range c.St.S.Done {
 		if from(d.Chat) {
-			_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
+			droppedDoneKeys[k] = true
+			if c.St.Dir != "" && d.Raw != "" {
+				_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
+			}
 			delete(c.St.S.Done, k)
 		}
 	}
@@ -1208,6 +1223,21 @@ func (c *Curator) forget(from func(ref string) bool) (removed int) {
 			}
 			return false
 		})
+	}
+	if c.St.Dir != "" && !c.St.NoEvents {
+		scrubLegacy := func(raw []byte) []byte {
+			wrapped := forgetLegacyMemory(marshalBackupObject(map[string]json.RawMessage{"memory": raw}), from)
+			if top, ok := backupObject(wrapped); ok && len(top["memory"]) > 0 {
+				return top["memory"]
+			}
+			return raw
+		}
+		if coldRemoved, extraGone, cerr := c.St.ScrubColdArchives(from, droppedDoneKeys, gone, scrubLegacy); cerr != nil {
+			c.logf("cold archive scrub: %v", cerr)
+		} else {
+			removed += coldRemoved
+			gone = append(gone, extraGone...)
+		}
 	}
 	for _, r := range c.St.S.Runs {
 		r.Report = scrubReport(r.Report, gone)
@@ -1329,7 +1359,10 @@ func (c *Curator) proposeWorld(ctx context.Context, days []string, run *store.Ru
 		if target == "" {
 			continue
 		}
-		e.SingleSource = worldSources(e.Evidence) < 2
+		if ss := worldSources(e.Evidence) < 2; e.SingleSource != ss {
+			e = c.mutateEntryPtr(e)
+			e.SingleSource = ss
+		}
 		text := e.Shown()
 		w := kbWords(c.language())
 		mark := fmt.Sprintf("%s %s #%d", refName(quoted.Ref), quoted.Day, quoted.N)
@@ -1402,16 +1435,39 @@ func (c *Curator) markCommitments(today string, run *store.Run) (due, overdue in
 	for _, e := range o {
 		late[e.ID] = true
 		if !slices.Contains(e.Flags, PossiblyOverdue) {
+			e = c.mutateEntryPtr(e)
 			e.Flags = append(e.Flags, PossiblyOverdue)
 			e.Updated = now
-			c.event(entry.Event{At: now, Run: run.ID, Kind: entry.EvStatus, Entry: e.ID, From: string(e.Status), To: string(e.Status), Detail: PossiblyOverdue})
+			c.event(entry.Event{
+				V:      entry.EventVersionV2,
+				At:     now,
+				Run:    run.ID,
+				Kind:   entry.EvStatus,
+				Entry:  e.ID,
+				From:   string(e.Status),
+				To:     string(e.Status),
+				Detail: PossiblyOverdue,
+				Patch:  entry.MarshalPatch(&entry.EventPatch{FlagsAdd: []string{PossiblyOverdue}}),
+			})
 		}
 	}
-	for _, e := range c.St.S.Entries {
+	for _, id := range sortedKeys(c.St.S.Entries) {
+		e := c.St.S.Entries[id]
 		if !late[e.ID] && slices.Contains(e.Flags, PossiblyOverdue) {
-			e.Flags = slices.DeleteFunc(e.Flags, func(f string) bool { return f == PossiblyOverdue })
+			e = c.mutateEntry(id)
+			e.Flags = deleteFuncNil(e.Flags, func(f string) bool { return f == PossiblyOverdue })
 			e.Updated = now
-			c.event(entry.Event{At: now, Run: run.ID, Kind: entry.EvStatus, Entry: e.ID, From: string(e.Status), To: string(e.Status), Detail: "not_overdue"})
+			c.event(entry.Event{
+				V:      entry.EventVersionV2,
+				At:     now,
+				Run:    run.ID,
+				Kind:   entry.EvStatus,
+				Entry:  e.ID,
+				From:   string(e.Status),
+				To:     string(e.Status),
+				Detail: "not_overdue",
+				Patch:  entry.MarshalPatch(&entry.EventPatch{FlagsDel: []string{PossiblyOverdue}}),
+			})
 		}
 	}
 	run.Counts["commitments_due_soon"] = len(d)
@@ -1748,6 +1804,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 	case "portrait_fact":
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
+				e = c.mutateEntry(ch.EntryID)
 				if ch.TargetText != "" && e.User == nil {
 					e.User = &entry.UserEdit{Text: ch.TargetText, At: now}
 				}
@@ -1771,7 +1828,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
 				e.Updated = now
-				c.commit(entry.EvUser, e, p.ID, "portrait_fact confirmed", run)
+				c.commitFullAt(entry.EvUser, e, p.ID, "portrait_fact confirmed", run, now)
 			}
 		}
 		if ch.RuleID != "" {
@@ -1799,6 +1856,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 		}
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
+				e = c.mutateEntry(ch.EntryID)
 				if ch.TargetText != "" && e.User == nil {
 					e.User = &entry.UserEdit{Text: ch.TargetText, At: now}
 				}
@@ -1824,7 +1882,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
 				e.Updated = now
-				c.commit(entry.EvUser, e, p.ID, "guardrail confirmed", run)
+				c.commitFullAt(entry.EvUser, e, p.ID, "guardrail confirmed", run, now)
 			}
 		}
 	case "rule_promote_hard":
@@ -1839,6 +1897,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 		}
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
+				e = c.mutateEntry(ch.EntryID)
 				e.Status = entry.Stable
 				e.StatusAt = today
 				e.Pinned = true
@@ -1850,7 +1909,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
 				e.Updated = now
-				c.commit(entry.EvUser, e, p.ID, "rule promoted hard", run)
+				c.commitFullAt(entry.EvUser, e, p.ID, "rule promoted hard", run, now)
 			}
 		}
 	case "rule_reconcile":
@@ -1886,10 +1945,11 @@ func (c *Curator) rejectHighLeverage(p *store.Proposal) {
 	now := c.stamp()
 	if ch.EntryID != "" {
 		if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted && e.Status == entry.Candidate && !entry.IsTrueUserOwned(e) {
+			e = c.mutateEntry(ch.EntryID)
 			e.Status = entry.Retired
 			e.StatusAt = today
 			e.Updated = now
-			c.commit(entry.EvUser, e, p.ID, "hypothesis rejected", "manual")
+			c.commitFullAt(entry.EvUser, e, p.ID, "hypothesis rejected", "manual", now)
 		}
 	}
 	if ch.RuleID != "" {

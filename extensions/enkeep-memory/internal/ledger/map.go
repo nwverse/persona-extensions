@@ -38,16 +38,17 @@ const (
 
 // MapOptions configures a weekly or initial bootstrap ledger.Map pass.
 type MapOptions struct {
-	Model         model.Model // nil runs deterministic offline mapping and compaction
-	Tier          model.Tier  // defaults to model.Medium
-	Lang          string      // defaults to "zh-Hans"
-	Now           func() time.Time
-	AsOfDay       string // YYYY-MM-DD; defaults to now UTC date
-	MaxCandidates int    // defaults to 120
-	BatchSize     int    // defaults to 35
-	MaxTokens     int    // defaults to 6000
-	Force         bool   // ignore MappedSig unchanged check
-	Logf          func(format string, args ...any)
+	Model           model.Model // nil runs deterministic offline mapping and compaction
+	Tier            model.Tier  // defaults to model.Medium
+	Lang            string      // defaults to "zh-Hans"
+	Now             func() time.Time
+	AsOfDay         string // YYYY-MM-DD; defaults to now UTC date
+	MaxCandidates   int    // defaults to 120
+	BatchSize       int    // defaults to 35
+	MaxTokens       int    // defaults to 6000
+	Force           bool   // ignore MappedSig unchanged check
+	ReadOnlyEntries bool   // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
+	Logf            func(format string, args ...any)
 }
 
 // MapResult summarizes one ledger.Map pass.
@@ -62,6 +63,7 @@ type MapResult struct {
 	Calls              int
 	SkippedUnchanged   bool
 	Proposals          []RuleProposal
+	LinkedRefs         map[string]string // entry ID -> LedgerRule ID to sync back under store lock
 }
 
 type (
@@ -178,12 +180,25 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		return res, nil
 	}
 
+	recordLink := func(e *entry.Entry, ruleID string) {
+		if e == nil || ruleID == "" {
+			return
+		}
+		if res.LinkedRefs == nil {
+			res.LinkedRefs = map[string]string{}
+		}
+		res.LinkedRefs[e.ID] = ruleID
+		if !opt.ReadOnlyEntries {
+			e.LedgerRef = ruleID
+		}
+	}
+
 	// Deterministic offline fallback when no model is supplied.
 	if opt.Model == nil {
 		for _, e := range cands {
 			ar := AccountFromEntry(s, e, "", asOf)
 			if ar.RuleID != "" {
-				e.LedgerRef = ar.RuleID
+				recordLink(e, ar.RuleID)
 			}
 			if ar.Created {
 				res.Created++
@@ -267,11 +282,14 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			case "attach":
 				rel := NormalizeRel(m.Rel)
 				if r := s.Resolve(m.RuleID); r != nil && r.Status != StatusRetired {
-					e.LedgerRef = r.ID
-					ar := AccountFromEntry(s, e, rel, asOf)
+					probe := *e
+					probe.LedgerRef = r.ID
+					ar := AccountFromEntry(s, &probe, rel, asOf)
+					targetID := r.ID
 					if ar.RuleID != "" {
-						e.LedgerRef = ar.RuleID
+						targetID = ar.RuleID
 					}
+					recordLink(e, targetID)
 					res.Attached++
 					res.Proposals = append(res.Proposals, ar.Proposals...)
 				} else {
@@ -291,7 +309,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				ev := buildEventFromEntry(e, kind, scope, NormalizePolarity(m.Polarity), text, compact, m.Exception, NormalizeRel(m.Rel))
 				ar := Record(s, ev, asOf)
 				if ar.RuleID != "" {
-					e.LedgerRef = ar.RuleID
+					recordLink(e, ar.RuleID)
 					if r := s.Rules[ar.RuleID]; r != nil && len(m.Poles) == 2 && !r.UserEdited {
 						r.Poles = cleanPoles(m.Poles)
 					}

@@ -104,18 +104,16 @@ func (l *Live) Snapshot() *Snapshot {
 	return l.snap
 }
 
-// Publish takes a new snapshot of the state for the pages. Call it with the store's lock held: after a run, after
-// a source is forgotten, after the user changed something from a page, and once at start.
+// Publish takes a new lightweight Copy-on-Write projection snapshot of the state for the pages.
+// Call it with the store's lock held: after a run, after a source is forgotten, after the user changed something
+// from a page, and once at start.
 func (c *Curator) Publish() {
 	if c.Live == nil {
 		return
 	}
-	s := &Snapshot{At: c.now()}
-	st, err := c.St.S.Clone(c.now())
-	if err != nil { // cannot happen to a state that state.json holds; keep the old snapshot rather than an empty one
-		c.logf("snapshot: %v", err)
-		return
-	}
+	now := c.now()
+	s := &Snapshot{At: now}
+	st := c.St.ReadProjection(now)
 	s.State = st
 	if ps, err := profile.Load(c.St.Dir); err == nil && ps != nil {
 		s.Profile = ps

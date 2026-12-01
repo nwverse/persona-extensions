@@ -88,6 +88,7 @@ func (a *app) invalidateMemoryCaches() {
 	a.memCache.exitCands = nil
 	a.memCache.exitTraces = nil
 	a.memCacheMu.Unlock()
+	memsrc.ClearPagePoolCache()
 }
 
 // memory answers the hub's memory_sources calls (memory.entries, 0.2.0-beta.42): one page of the curated entries,

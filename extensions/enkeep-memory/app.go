@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
@@ -162,6 +163,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	a.c.Publish()
 	st.Unlock()
+	memguard.Reclaim("startup")
 	go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
 	go a.applyReruns()                          // rerun requests a pass's run left queued when the process stopped
 	go a.recover(ctx)
@@ -1038,8 +1040,9 @@ func (a *app) portraitRefreshLight(st *store.State) {
 	}
 }
 
-// runLedgerMap executes ledger.Map on a cloned state snapshot so no model call holds the store lock,
-// then persists ledger-state.json and syncs LedgerRef + Tier 2 ledger proposals back to state.json.
+// runLedgerMap executes ledger.Map on a read-only CoW snapshot so no model call holds the store lock and
+// no full State.Clone() is allocated, then persists ledger-state.json and syncs LinkedRefs + Tier 2 ledger
+// proposals back to state.json via CoW MutateEntry under a short lock.
 func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, force bool) (*ledger.MapResult, error) {
 	if a.c == nil || a.c.St == nil {
 		return nil, errors.New("curator not ready")
@@ -1052,16 +1055,8 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	snap, err := a.snapshotState()
 	if err != nil {
 		a.c.St.Lock()
-		snap, err = a.c.St.S.Clone(time.Now())
+		snap = a.c.St.ReadProjection(time.Now())
 		a.c.St.Unlock()
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		snap, err = snap.Clone(time.Now())
-		if err != nil {
-			return nil, err
-		}
 	}
 	ls := h.Snapshot().Clone()
 	var m model.Model
@@ -1069,13 +1064,14 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 		m = a.c.Model
 	}
 	res, err := ledger.Map(ctx, snap, ls, ledger.MapOptions{
-		Model:   m,
-		Tier:    model.Medium,
-		Lang:    a.prefLang(),
-		Now:     a.c.Now,
-		AsOfDay: asOfDay,
-		Force:   force,
-		Logf:    a.logf,
+		Model:           m,
+		Tier:            model.Medium,
+		Lang:            a.prefLang(),
+		Now:             a.c.Now,
+		AsOfDay:         asOfDay,
+		Force:           force,
+		ReadOnlyEntries: true,
+		Logf:            a.logf,
 	})
 	if err != nil {
 		return res, err
@@ -1092,12 +1088,13 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	if !a.readOnly {
 		a.c.St.Lock()
 		changed := false
-		for id, ce := range snap.Entries {
-			if ce == nil || ce.LedgerRef == "" {
+		for id, ref := range res.LinkedRefs {
+			if ref == "" {
 				continue
 			}
-			if live := a.c.St.S.Entries[id]; live != nil && live.LedgerRef != ce.LedgerRef {
-				live.LedgerRef = ce.LedgerRef
+			if live := a.c.St.S.Entries[id]; live != nil && live.LedgerRef != ref {
+				live = a.c.St.MutateEntry(id)
+				live.LedgerRef = ref
 				changed = true
 			}
 		}

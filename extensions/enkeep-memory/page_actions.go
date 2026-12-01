@@ -556,32 +556,41 @@ func (a *app) withdraw(ctx context.Context) {
 	if len(in) == 0 {
 		return // nothing in any exit yet
 	}
-	clone, err := s.Clone(time.Now())
-	if err != nil {
-		a.logf("enkeep-memory: withdraw: %v", err)
-		return
-	}
-	for id, e := range clone.Entries {
+	// Build a lightweight shallow projection containing only currently exported entries and People cards
+	// (eliminates full State.Clone() on user withdrawal actions).
+	sub := *s
+	sub.Entries = make(map[string]*entry.Entry, len(in)+64)
+	for id, e := range s.Entries {
 		// Cards stay: their evaluations and inferences make never_quote.txt, and their tips exit E.
-		if len(in[id]) == 0 && e.Facet != entry.People {
-			delete(clone.Entries, id)
+		if len(in[id]) > 0 || e.Facet == entry.People {
+			sub.Entries[id] = e
 		}
+	}
+	sub.Exits = store.CloneExits(s.Exits)
+	localMut := func(id string) *entry.Entry {
+		e := sub.Entries[id]
+		if e == nil {
+			return nil
+		}
+		cp := e.Clone()
+		sub.Entries[id] = cp
+		return cp
 	}
 	lang := c.Cfg.Language
 	if lang == "" {
 		lang = c.Lang
 	}
 	var projects []entry.KBProject
-	if clone.Exits != nil {
-		projects = clone.Exits.Projects
+	if sub.Exits != nil {
+		projects = sub.Exits.Projects
 	}
-	rep, err := exits.Compile(ctx, clone, exits.Options{Dir: c.St.Dir, Lang: lang, Loc: c.Loc, Hub: c.Hub, Run: "page", Projects: projects,
-		Event: func(ev entry.Event) { _ = c.St.AppendEvents(ev) }, Logf: a.logf})
+	rep, err := exits.Compile(ctx, &sub, exits.Options{Dir: c.St.Dir, Lang: lang, Loc: c.Loc, Hub: c.Hub, Run: "page", Projects: projects,
+		Event: func(ev entry.Event) { _ = c.St.AppendEvents(ev) }, MutateEntry: localMut, Logf: a.logf})
 	if err != nil {
 		a.logf("enkeep-memory: withdraw: %v", err)
 		return
 	}
-	s.Exits = clone.Exits
+	s.Exits = sub.Exits
 	if rep.Deferred {
 		a.logf("enkeep-memory: withdraw: exit A held back (it would add entries)")
 	}

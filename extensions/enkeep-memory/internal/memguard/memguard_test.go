@@ -1,0 +1,111 @@
+package memguard
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestComputeLimitMatrix(t *testing.T) {
+	cases := []struct {
+		name       string
+		envMiB     int
+		cfgMiB     int
+		cgroupMiB  int64
+		wantMiB    int64
+		wantSource string
+	}{
+		{"env_override_wins", 512, 256, 384, 512, "env"},
+		{"env_below_min_ignored_falls_to_cfg", 64, 256, 384, 256, "config"},
+		{"cfg_override_wins_over_cgroup", 0, 200, 512, 200, "config"},
+		{"small_cgroup_512_capped_at_320", 0, 0, 512, 320, "cgroup"},
+		{"small_cgroup_384_takes_72pct", 0, 0, 384, 276, "cgroup"}, // int64(384*MiB*0.72)/MiB == 276
+		{"small_cgroup_256_takes_72pct", 0, 0, 256, 184, "cgroup"},
+		{"small_cgroup_768_capped_at_320", 0, 0, 768, 320, "cgroup"},
+		{"large_shared_cgroup_4096_defaults_320", 0, 0, 4096, 320, "default"},
+		{"non_linux_no_cgroup_defaults_320", 0, 0, 0, 320, "default"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotBytes, gotSource := ComputeLimit(tc.envMiB, tc.cfgMiB, tc.cgroupMiB*MiB)
+			if gotSource != tc.wantSource {
+				t.Fatalf("source=%q, want %q (bytes=%d)", gotSource, tc.wantSource, gotBytes)
+			}
+			if gotMiB := gotBytes / MiB; gotMiB != tc.wantMiB {
+				t.Fatalf("limit=%d MiB, want %d MiB", gotMiB, tc.wantMiB)
+			}
+		})
+	}
+}
+
+func TestParseCgroupLimit(t *testing.T) {
+	if n := parseCgroupLimit("max\n"); n != 0 {
+		t.Fatalf("max -> %d, want 0", n)
+	}
+	if n := parseCgroupLimit("9223372036854771712\n"); n != 0 {
+		t.Fatalf("unlimited v1 sentinel -> %d, want 0", n)
+	}
+	if n := parseCgroupLimit("536870912\n"); n != 512*MiB {
+		t.Fatalf("512MiB -> %d", n)
+	}
+	if n := parseCgroupLimit("not-a-number"); n != 0 {
+		t.Fatalf("invalid -> %d, want 0", n)
+	}
+}
+
+func TestReclaimCooldown(t *testing.T) {
+	origNow := nowFn
+	t.Cleanup(func() {
+		mu.Lock()
+		nowFn = origNow
+		lastReclaim = time.Time{}
+		mu.Unlock()
+	})
+
+	cur := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	mu.Lock()
+	lastReclaim = time.Time{}
+	nowFn = func() time.Time { return cur }
+	mu.Unlock()
+
+	if !Reclaim("startup") {
+		t.Fatal("first Reclaim should execute")
+	}
+	cur = cur.Add(10 * time.Second)
+	if Reclaim("daily") {
+		t.Fatal("Reclaim inside 30s cooldown should be skipped")
+	}
+	cur = cur.Add(21 * time.Second)
+	if !Reclaim("weekly") {
+		t.Fatal("Reclaim after 30s cooldown should execute")
+	}
+}
+
+func TestParseProcStatusAndHeartbeat(t *testing.T) {
+	raw := `Name:	enkeep-memory
+VmPeak:	  400000 kB
+VmHWM:	  196608 kB
+VmRSS:	  131072 kB
+VmSwap:	    4096 kB
+Threads:	8
+`
+	rss, hwm, swap := ParseProcStatus(strings.NewReader(raw))
+	if rss != 128*MiB || hwm != 192*MiB || swap != 4*MiB {
+		t.Fatalf("got rss=%d hwm=%d swap=%d", rss, hwm, swap)
+	}
+	hb := FormatHeartbeat("daily", "5/10", RuntimeSample{
+		VmRSSBytes:     rss,
+		VmHWMBytes:     hwm,
+		VmSwapBytes:    swap,
+		HeapAllocBytes: 64 * uint64(MiB),
+		LimitBytes:     320 * MiB,
+	}, 12_500_000, 3_200_000, 4)
+	for _, want := range []string{
+		"stage=daily", "progress=5/10", "rss_mib=128", "hwm_mib=192", "swap_mib=4",
+		"heap_mib=64", "limit_mib=320", "state_mb=12.5", "events_mb=3.2", "archives=4",
+	} {
+		if !strings.Contains(hb, want) {
+			t.Errorf("heartbeat missing %q: %s", want, hb)
+		}
+	}
+}

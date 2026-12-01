@@ -510,7 +510,7 @@ func (a *app) runPage(s page) *wire.View {
 	defer done()
 	for _, r := range st.Runs {
 		if r.ID == s.Open {
-			items := markdownChunks(r.Report)
+			items := markdownChunks(a.c.St.RunReport(r))
 			for _, ap := range st.Applied {
 				if ap.Run == r.ID && ap.Undone == "" {
 					items = append(items, button("撤销这次运行的所有自动合入", "undo-run", "把这次运行自动改过的地方都改回去？被别人改过的不会覆盖。"))

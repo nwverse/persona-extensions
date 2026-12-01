@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
@@ -40,6 +41,24 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	defer live.end()
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseDone()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
+	// Snapshot pre-run Updated timestamps only on historical reruns (day < latestActiveDay) so Consolidate
+	// settles only touched entries at effectiveToday and never flips untouched dormant entries.
+	var histPrevUpdated map[string]string
+	if latest := latestActiveDayOf(c.St.S); latest != "" && day < latest {
+		histPrevUpdated = make(map[string]string, len(c.St.S.Entries))
+		for id, e := range c.St.S.Entries {
+			if e != nil {
+				histPrevUpdated[id] = e.Updated
+			}
+		}
+	}
 	t0 := time.Now()
 	run := &store.Run{ID: fmt.Sprintf("daily-%s-%d", day, c.now().Unix()), Kind: "daily", Period: day,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
@@ -257,7 +276,16 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		if m != nil && !modelDown {
 			cm = m
 		}
-		if err := c.Consolidate(ctx, cm, day, run); err != nil {
+		var histTouched map[string]bool
+		if histPrevUpdated != nil {
+			histTouched = map[string]bool{}
+			for id, e := range c.St.S.Entries {
+				if e != nil && e.Updated != histPrevUpdated[id] {
+					histTouched[id] = true
+				}
+			}
+		}
+		if err := c.consolidateWithTouched(ctx, cm, day, run, histTouched); err != nil {
 			return nil, err
 		}
 	}
@@ -299,6 +327,8 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	}
 	err = c.St.Save()
 	c.Publish()
+	releaseDone()
+	memguard.Reclaim("daily")
 	return run, err
 }
 
@@ -1520,6 +1550,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			ls = c.loadLedger()
 		}
 		if href != "" && e.LedgerRef == "" {
+			e = c.mutateEntry(id)
 			e.LedgerRef = href
 		}
 		// Distinct sightings of the same normalized entry across multiple units/days carry a unit+day sighting ID
@@ -1581,9 +1612,14 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		}
 		changed = true
 		if e.LedgerRef != ar.RuleID || e.Clock != entry.ClockGuardrail {
+			e = c.mutateEntry(id)
 			e.LedgerRef = ar.RuleID
 			e.Clock = entry.ClockGuardrail
-			c.commit(entry.EvObserve, e, ar.RuleID, "ledger_ref", run.ID)
+			c.commitPatch(entry.EvObserve, e, ar.RuleID, "ledger_ref", run.ID, &entry.EventPatch{
+				LedgerRef:   entry.StrPtr(ar.RuleID),
+				Clock:       entry.ClockPtr(entry.ClockGuardrail),
+				KeepUpdated: true,
+			})
 		}
 		if run != nil && run.Counts != nil {
 			run.Counts["ledger_recorded"]++
@@ -1868,27 +1904,38 @@ func (c *Curator) stampAndTrackRecordingEntries(tr *recordingDigestTrack, touche
 			continue
 		}
 		fromRec := false
-		stamped := false
+		needStamp := false
 		for i := range e.Evidence {
 			if e.Evidence[i].Ref != tr.ref {
 				continue
 			}
 			fromRec = true
-			if tr.ver.SourceRev != "" && e.Evidence[i].SourceRev != tr.ver.SourceRev {
-				e.Evidence[i].SourceRev = tr.ver.SourceRev
-				stamped = true
-			}
-			if tr.ver.MinutesVersion > 0 && e.Evidence[i].MinutesVersion != tr.ver.MinutesVersion {
-				e.Evidence[i].MinutesVersion = tr.ver.MinutesVersion
-				stamped = true
+			if (tr.ver.SourceRev != "" && e.Evidence[i].SourceRev != tr.ver.SourceRev) ||
+				(tr.ver.MinutesVersion > 0 && e.Evidence[i].MinutesVersion != tr.ver.MinutesVersion) {
+				needStamp = true
 			}
 		}
 		if !fromRec {
 			continue
 		}
-		if stamped {
-			e.Updated = c.stamp()
-			c.commit(entry.EvObserve, e, "", "recording version stamp", runID)
+		if needStamp {
+			e = c.mutateEntry(id)
+			for i := range e.Evidence {
+				if e.Evidence[i].Ref != tr.ref {
+					continue
+				}
+				if tr.ver.SourceRev != "" && e.Evidence[i].SourceRev != tr.ver.SourceRev {
+					e.Evidence[i].SourceRev = tr.ver.SourceRev
+				}
+				if tr.ver.MinutesVersion > 0 && e.Evidence[i].MinutesVersion != tr.ver.MinutesVersion {
+					e.Evidence[i].MinutesVersion = tr.ver.MinutesVersion
+				}
+			}
+			now := c.stamp()
+			e.Updated = now
+			c.commitPatchAt(entry.EvObserve, e, "", "recording version stamp", runID, now, &entry.EventPatch{
+				EvSet: slices.Clone(e.Evidence),
+			})
 		}
 		if !tr.observedIDs[e.ID] {
 			tr.observedIDs[e.ID] = true
@@ -1908,12 +1955,14 @@ func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, ru
 		if isCoveredByRecordingEntries(old, tr.observed, tr.observedIDs) {
 			continue
 		}
+		old = c.mutateEntryPtr(old)
+		now := c.stamp()
 		old.Status = entry.Retired
 		old.StatusAt = day
 		if old.ValidTo == "" {
 			old.ValidTo = day
 		}
-		old.Updated = c.stamp()
+		old.Updated = now
 		detail := "recording upgraded"
 		switch {
 		case tr.ver.MinutesVersion > 0:
@@ -1925,11 +1974,19 @@ func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, ru
 		if run != nil {
 			runID = run.ID
 		}
-		c.commit(entry.EvInvalid, old, "", detail, runID)
+		c.commitPatchAt(entry.EvInvalid, old, "", detail, runID, now, &entry.EventPatch{
+			Status:   entry.StatusPtr(entry.Retired),
+			StatusAt: entry.StrPtr(day),
+			ValidTo:  entry.StrPtr(old.ValidTo),
+		})
 		if old.Parent != "" {
 			if parent := c.St.S.Entries[old.Parent]; parent != nil && !parent.Deleted {
+				parent = c.mutateEntry(old.Parent)
 				recount(c.St.S, parent)
-				c.commit(entry.EvObserve, parent, old.ID, "member retired on recording upgrade", runID)
+				c.commitPatch(entry.EvObserve, parent, old.ID, "member retired on recording upgrade", runID, &entry.EventPatch{
+					Recount:     true,
+					KeepUpdated: true,
+				})
 			}
 		}
 		if run != nil && run.Counts != nil {

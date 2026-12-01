@@ -219,15 +219,26 @@ func (c *Curator) applyMerges(local map[string]*entry.Entry, kinds []mergeKind, 
 			continue
 		}
 		changed := false
-		if sit := strings.TrimSpace(k.Situation); sit != "" && sit != keep.Situation {
-			keep.Situation, changed = sit, true
-		}
-		if t := strings.TrimSpace(k.Text); merged > 0 && t != "" && !tombstoned(c.St.S, keep.Facet, t, keep.Person) {
-			keep.Text, changed = t, true
+		patch := &entry.EventPatch{}
+		sit := strings.TrimSpace(k.Situation)
+		t := strings.TrimSpace(k.Text)
+		setSit := sit != "" && sit != keep.Situation
+		setText := merged > 0 && t != "" && !tombstoned(c.St.S, keep.Facet, t, keep.Person)
+		if setSit || setText {
+			keep = c.mutateEntryPtr(keep)
+			if setSit {
+				keep.Situation, changed = sit, true
+				patch.Situation = entry.StrPtr(sit)
+			}
+			if setText {
+				keep.Text, changed = t, true
+				patch.Text = entry.StrPtr(t)
+			}
 		}
 		if changed {
-			keep.Updated = c.stamp()
-			c.commit(entry.EvMerge, keep, "", "kind of situation", run.ID)
+			now := c.stamp()
+			keep.Updated = now
+			c.commitPatchAt(entry.EvMerge, keep, "", "kind of situation", run.ID, now, patch)
 			run.Counts["classes_generalised"]++
 		}
 	}

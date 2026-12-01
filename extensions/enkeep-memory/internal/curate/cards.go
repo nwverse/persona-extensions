@@ -443,11 +443,15 @@ func (c *Curator) applyCard(key string, persons []string, out cardOutput, lineID
 				Flags:  []string{people.FlagCard, flagNoAutoMerge}}, run.ID)
 			run.Counts["cards_lines_new"]++
 		} else if text != "" && text != line.Text && !userTouched(line) && !line.Deleted && !cardTombstoned(s, persons, text) {
-			line.Text, line.Updated = text, c.stamp()
+			line = c.mutateEntryPtr(line)
+			now := c.stamp()
+			line.Text, line.Updated = text, now
+			patch := &entry.EventPatch{Text: entry.StrPtr(text)}
 			if d := strings.TrimSpace(ol.Dim); d != "" && line.Type == "" {
 				line.Type = d
+				patch.Type = entry.StrPtr(d)
 			}
-			c.commit(entry.EvFile, line, "", "card reworded", run.ID)
+			c.commitPatchAt(entry.EvFile, line, "", "card reworded", run.ID, now, patch)
 			run.Counts["cards_lines_reworded"]++
 		}
 		if ol.Key != "" {
@@ -458,14 +462,24 @@ func (c *Curator) applyCard(key string, persons []string, out cardOutput, lineID
 				run.Counts["cards_filed"]++
 			}
 		}
-		if line.Deleted {
+		line = s.Entries[line.ID]
+		if line == nil || line.Deleted {
 			continue // filed into a line the user deleted: dropped with it
 		}
-		c.cardDerive(line)
+		line = c.cardDerive(line)
 		if other := s.Entries[lineIDs[ol.ConflictsWith]]; other != nil && other.ID != line.ID {
+			line = c.mutateEntryPtr(line)
+			other = c.mutateEntryPtr(other)
 			line.Flags = appendFlag(line.Flags, people.FlagConflict+other.ID)
 			other.Flags = appendFlag(other.Flags, people.FlagConflict+line.ID)
-			c.commit(entry.EvFile, other, line.ID, "card conflict", run.ID)
+			c.commitPatch(entry.EvFile, line, other.ID, "card conflict", run.ID, &entry.EventPatch{
+				FlagsAdd:    []string{people.FlagConflict + other.ID},
+				KeepUpdated: true,
+			})
+			c.commitPatch(entry.EvFile, other, line.ID, "card conflict", run.ID, &entry.EventPatch{
+				FlagsAdd:    []string{people.FlagConflict + line.ID},
+				KeepUpdated: true,
+			})
 			run.Counts["cards_conflicts"]++
 		}
 		if other := s.Entries[lineIDs[ol.Ends]]; other != nil && other.ID != line.ID && line.Part == entry.PartFact && other.Part == entry.PartFact {
@@ -522,7 +536,7 @@ func keyOf(m map[string]string, v string) string {
 
 // cardDerive sets what a line takes from its members: resting only on others' words, a sensitive category, the
 // domain, and when it holds from.
-func (c *Curator) cardDerive(line *entry.Entry) {
+func (c *Curator) cardDerive(line *entry.Entry) *entry.Entry {
 	s := c.St.S
 	var ms []*entry.Entry
 	for _, id := range line.Members {
@@ -531,8 +545,9 @@ func (c *Curator) cardDerive(line *entry.Entry) {
 		}
 	}
 	if len(ms) == 0 {
-		return
+		return line
 	}
+	line = c.mutateEntryPtr(line)
 	persons, _ := people.Group(s.PersonMerges, line.Person)
 	allRep := true
 	for _, m := range ms {
@@ -557,6 +572,7 @@ func (c *Curator) cardDerive(line *entry.Entry) {
 	if line.ValidFrom == "" {
 		line.ValidFrom = line.First
 	}
+	return line
 }
 
 // neverForCard are the card's evaluation and inferred lines and the user's words they rest on: a tip that repeats
@@ -632,9 +648,17 @@ func (c *Curator) cardAdvice(key string, persons []string, text string, run *sto
 			if userTouched(e) || e.Text == text {
 				return
 			}
-			e.Text, e.Members, e.Updated = text, lines, c.stamp()
+			e = c.mutateEntryPtr(e)
+			now := c.stamp()
+			e.Text, e.Members, e.Updated = text, lines, now
 			recount(s, e)
-			c.commit(entry.EvFile, e, "", "card advice", run.ID)
+			p := &entry.EventPatch{Text: entry.StrPtr(text), Recount: true}
+			if len(lines) == 0 {
+				p.MembersClear = true
+			} else {
+				p.MembersSet = slices.Clone(lines)
+			}
+			c.commitPatchAt(entry.EvFile, e, "", "card advice", run.ID, now, p)
 			run.Counts["cards_advice_updated"]++
 			return
 		}
@@ -665,9 +689,17 @@ func (c *Curator) cardPortraitSummary(key string, persons []string, text string,
 			if userTouched(e) || e.Text == text {
 				return
 			}
-			e.Text, e.Members, e.Updated = text, lines, c.stamp()
+			e = c.mutateEntryPtr(e)
+			now := c.stamp()
+			e.Text, e.Members, e.Updated = text, lines, now
 			recount(s, e)
-			c.commit(entry.EvFile, e, "", "card portrait summary", run.ID)
+			p := &entry.EventPatch{Text: entry.StrPtr(text), Recount: true}
+			if len(lines) == 0 {
+				p.MembersClear = true
+			} else {
+				p.MembersSet = slices.Clone(lines)
+			}
+			c.commitPatchAt(entry.EvFile, e, "", "card portrait summary", run.ID, now, p)
 			run.Counts["cards_portrait_summary_updated"]++
 			return
 		}
@@ -726,9 +758,22 @@ func (c *Curator) cardOverall(key string, persons []string, o cardOverall, lineI
 			if userTouched(e) {
 				return
 			}
-			e.Text, e.Default, e.Members, e.Situations, e.Updated = a.Text, a.Default, a.Members, a.Situations, c.stamp()
+			e = c.mutateEntryPtr(e)
+			now := c.stamp()
+			e.Text, e.Default, e.Members, e.Situations, e.Updated = a.Text, a.Default, a.Members, a.Situations, now
 			recount(s, e)
-			c.commit(entry.EvFile, e, "", "card overall", run.ID)
+			p := &entry.EventPatch{
+				Text:          entry.StrPtr(a.Text),
+				Default:       entry.StrPtr(a.Default),
+				SituationsSet: slices.Clone(a.Situations),
+				Recount:       true,
+			}
+			if len(a.Members) == 0 {
+				p.MembersClear = true
+			} else {
+				p.MembersSet = slices.Clone(a.Members)
+			}
+			c.commitPatchAt(entry.EvFile, e, "", "card overall", run.ID, now, p)
 			run.Counts["cards_overall_updated"]++
 			return
 		}
@@ -777,7 +822,7 @@ func (c *Curator) SetPersonFocus(person, name string, focus bool) error {
 		tier = entry.PortraitTierFocus
 	}
 	data, _ := json.Marshal(map[string]string{"person": person, "portrait_tier": tier})
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_focus", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_focus", Patch: json.RawMessage(data)})
 	return nil
 }
 
@@ -794,7 +839,7 @@ func (c *Curator) BindPersonAlias(person, alias string) error {
 		return nil
 	}
 	data, _ := json.Marshal(map[string]string{"person": person, "alias": people.CanonicalName(alias)})
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_alias", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_alias", Patch: json.RawMessage(data)})
 	return nil
 }
 
@@ -810,7 +855,7 @@ func (c *Curator) RemovePersonAlias(person, alias string) error {
 		return nil
 	}
 	data, _ := json.Marshal(map[string]string{"person": person, "alias": people.CanonicalName(alias)})
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_alias_remove", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "person_alias_remove", Patch: json.RawMessage(data)})
 	return nil
 }
 
@@ -845,7 +890,7 @@ func (c *Curator) CreateLocalPerson(name string, aliases []string) (string, erro
 		return "", errors.New("person name is required")
 	}
 	data, _ := json.Marshal(map[string]any{"person": ct.Person, "name": ct.Name, "aliases": ct.Aliases})
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: ct.Person, Detail: "person_create_local", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: ct.Person, Detail: "person_create_local", Patch: json.RawMessage(data)})
 	return ct.Person, nil
 }
 
@@ -880,7 +925,7 @@ func (c *Curator) SetContact(person, name, choice string) error {
 	}
 	people.Set(c.St.S.Contacts, person, name, choice, c.today())
 	data, _ := json.Marshal(map[string]string{"person": person, "choice": choice})
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "contact", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: person, Detail: "contact", Patch: json.RawMessage(data)})
 	return nil
 }
 
@@ -910,7 +955,7 @@ func (c *Curator) MergePeople(persons []string, name string) (string, error) {
 	id := "M-" + hash(append([]string{c.stamp()}, ps...)...)[:8]
 	s.PersonMerges = append(s.PersonMerges, entry.PersonMerge{ID: id, Persons: ps, Name: strings.TrimSpace(name), At: c.stamp()})
 	data, _ := json.Marshal(ps)
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: id, Detail: "person_merge", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: id, Detail: "person_merge", Patch: json.RawMessage(data)})
 	return id, nil
 }
 
@@ -937,6 +982,7 @@ func (c *Curator) SplitPeople(id string) error {
 				moved++
 			}
 		}
+		e = s.Entries[eid]
 		if moved > 0 && len(e.Members) == 0 && !userTouched(e) && e.Part != people.PartAdvice {
 			c.setStatus(e, entry.Retired, "person split", "")
 		}
@@ -950,7 +996,7 @@ func (c *Curator) SplitPeople(id string) error {
 		}
 	}
 	data, _ := json.Marshal(m.Persons)
-	c.event(entry.Event{At: c.stamp(), Kind: entry.EvUser, Entry: id, Detail: "person_split", Data: data})
+	c.event(entry.Event{V: entry.EventVersionV2, At: c.stamp(), Kind: entry.EvUser, Entry: id, Detail: "person_split", Patch: json.RawMessage(data)})
 	return nil
 }
 
