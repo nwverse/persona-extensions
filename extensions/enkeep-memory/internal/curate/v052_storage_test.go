@@ -236,26 +236,42 @@ func TestForgetActiveAndArchivedEvents(t *testing.T) {
 			}
 		}
 	}
-	// Verify full replay matches live state after Forget across archives + active (hydrating externalized quotes).
+	// Verify full replay matches live state after Forget across archives + active (hydrating externalized quotes on both).
 	replayed, err := ReplayEventsFrom(c.St.StreamEvents)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hydrated := make(map[string]*entry.Entry, len(c.St.S.Entries))
-	for id, e := range c.St.S.Entries {
-		cp := *e
-		if len(e.Evidence) > 0 {
-			cp.Evidence = slices.Clone(e.Evidence)
-			for i := range cp.Evidence {
-				if cp.Evidence[i].Quote == "" && cp.Evidence[i].QuoteRef != "" {
-					cp.Evidence[i].Quote = c.St.S.QuoteOf(cp.Evidence[i])
-					cp.Evidence[i].QuoteRef = ""
+	hydrateEntries := func(src map[string]*entry.Entry) map[string]*entry.Entry {
+		out := make(map[string]*entry.Entry, len(src))
+		for id, e := range src {
+			cp := *e
+			if len(e.Evidence) > 0 {
+				cp.Evidence = slices.Clone(e.Evidence)
+				for i := range cp.Evidence {
+					if cp.Evidence[i].Quote == "" && cp.Evidence[i].QuoteRef != "" {
+						cp.Evidence[i].Quote = c.St.S.QuoteOf(cp.Evidence[i])
+						cp.Evidence[i].QuoteRef = ""
+					}
 				}
 			}
+			out[id] = &cp
 		}
-		hydrated[id] = &cp
+		return out
 	}
-	if !reflect.DeepEqual(replayed, hydrated) {
+	hydratedReplayed := hydrateEntries(replayed)
+	hydratedState := hydrateEntries(c.St.S.Entries)
+	if hydratedState[keptSep].Evidence[0].Quote != "sep-kept-quote" || hydratedState[mixedID].Evidence[0].Quote != "oct-kept-quote" {
+		t.Fatalf("expected kept quotes to resolve via QuoteOf, got sep=%q mixed=%q",
+			hydratedState[keptSep].Evidence[0].Quote, hydratedState[mixedID].Evidence[0].Quote)
+	}
+	if !reflect.DeepEqual(hydratedReplayed, hydratedState) {
+		for id, want := range hydratedState {
+			if !reflect.DeepEqual(hydratedReplayed[id], want) {
+				gx, _ := json.Marshal(hydratedReplayed[id])
+				wx, _ := json.Marshal(want)
+				t.Errorf("replay mismatch on %s:\ngot:  %s\nwant: %s", id, gx, wx)
+			}
+		}
 		t.Fatalf("replay after archived+active Forget diverged from hydrated state")
 	}
 	// Verify tiered Done kept wechat and erased lark.
