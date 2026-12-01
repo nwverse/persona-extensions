@@ -234,3 +234,49 @@ func TestHardeningShortExactRuneBoundAndPartialDirIgnored(t *testing.T) {
 		t.Fatal("extract accepted regular file named '.'")
 	}
 }
+
+func TestPluginSkillSelectsHighestSemverRelease(t *testing.T) {
+	f := newFakeChatGPT(t)
+	h := start(t, f, "en")
+	h.signIn()
+
+	writeSkill := func(plugin, ver, skill, body string) {
+		t.Helper()
+		dir := filepath.Join(h.data, "plugins", plugin, ver, "skills", skill)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeSkill("example-notes", "0.9.0", "notes", "skill from 0.9.0")
+	writeSkill("example-notes", "0.10.0-rc.2", "notes", "skill from 0.10.0-rc.2")
+	writeSkill("example-notes", "0.10.0-rc.10", "notes", "skill from 0.10.0-rc.10")
+	writeSkill("example-notes", "0.10.0", "notes", "skill from 0.10.0")
+	writeSkill("example-notes", "0.10.0", "summary", "new skill in 0.10.0")
+
+	listOut, err := h.tool("chatgpt_plugin_skill", map[string]any{"plugin": "example-notes"})
+	if err != nil {
+		t.Fatalf("chatgpt_plugin_skill list: %v", err)
+	}
+	if !strings.Contains(listOut, `"version": "0.10.0"`) || !strings.Contains(listOut, `"summary"`) {
+		t.Fatalf("expected 0.10.0 skill list, got: %s", listOut)
+	}
+
+	readOut, err := h.tool("chatgpt_plugin_skill", map[string]any{"plugin": "example-notes", "skill": "notes"})
+	if err != nil || !strings.Contains(readOut, "skill from 0.10.0") {
+		t.Fatalf("expected skill body from 0.10.0, got: %s (err=%v)", readOut, err)
+	}
+
+	// Pre-release numeric ordering when no stable release of that core exists yet (rc.10 > rc.2 > 1.2.0).
+	writeSkill("example-mail", "1.2.0", "mail", "skill from 1.2.0")
+	writeSkill("example-mail", "1.10.0-rc.2", "mail", "skill from 1.10.0-rc.2")
+	writeSkill("example-mail", "1.10.0-rc.10", "mail", "skill from 1.10.0-rc.10")
+
+	mailOut, err := h.tool("chatgpt_plugin_skill", map[string]any{"plugin": "example-mail", "skill": "mail"})
+	if err != nil || !strings.Contains(mailOut, "skill from 1.10.0-rc.10") {
+		t.Fatalf("expected skill body from 1.10.0-rc.10, got: %s (err=%v)", mailOut, err)
+	}
+}
