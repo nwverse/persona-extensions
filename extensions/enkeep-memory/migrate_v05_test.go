@@ -187,7 +187,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 				Grain:  entry.Action,
 				Origin: entry.Behavior,
 				Status: entry.Stable,
-				Text:   "ssh -p 2222 admin@10.0.0.5 重启 systemd service worker-daemon 后检查 /var/log/worker.log",
+				Text:   "ssh -p 2222 admin@192.0.2.5 重启 systemd service worker-daemon 后检查 /var/log/worker.log",
 				Count:  2,
 				First:  "2026-11-20",
 				Last:   "2026-11-28",

@@ -220,7 +220,7 @@ func contractGroup(p *Pattern) string {
 }
 
 // patternIdent matches high-specificity ASCII tool, command, host, service, or repo names inside an L1 pattern text
-// (e.g. task_plan, agent_start, sj-wsl, 1Password, Cloudflare, todo_complete) so on-demand recall and decisions_query
+// (e.g. task_plan, agent_start, ci-host, 1Password, Cloudflare, todo_complete) so on-demand recall and decisions_query
 // can reach non-standing L1 contracts and principles by concrete tool/entity tags (unified design §2.2).
 var patternIdent = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_.-]{2,}`)
 
