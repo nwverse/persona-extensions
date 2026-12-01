@@ -31,6 +31,10 @@ const (
 	// HotColdEntryDays is 0: unreferenced retired/merged/invalidated non-Live entries move to entries-cold.jsonl immediately.
 	HotColdEntryDays    = 0
 	HotInactiveItemDays = 60
+
+	// Sidecar filenames co-located beside state.json.
+	ItemsSidecarFile  = "items-v3.json"
+	QuotesSidecarFile = "quotes-v3.jsonl"
 )
 
 // ArchivedDigest preserves the original State.Digests map key alongside the Digest payload.

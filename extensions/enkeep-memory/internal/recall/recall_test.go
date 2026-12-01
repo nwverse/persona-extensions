@@ -161,7 +161,11 @@ func TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed(t *testing.T) {
 	}
 
 	// Build 400 synthetic candidates (including >64 decisions to cover the inverted-index path,
+	// >=200 distinct clusters to exercise maxKept=128 early-stop & replacement-only paths,
 	// flat-score tie bands, and higher-authority / newer near-duplicate replacements).
+	verbs := []string{"verify", "compact", "rotate", "audit", "throttle", "isolate", "mirror", "prune", "shard", "rebalance", "snapshot", "replay", "flush"}
+	nouns := []string{"manifest", "ledger", "cache", "queue", "index", "socket", "broker", "worker", "cursor", "buffer", "checkpoint", "journal", "budget", "quorum", "router", "codec", "sandbox"}
+	adjs := []string{"cold", "hot", "async", "atomic", "staged", "bounded", "canary", "strict", "quiet", "durable", "ephemeral"}
 	const parityN = 400
 	var orig []searchCand
 	for i := 0; i < parityN; i++ {
@@ -183,13 +187,16 @@ func TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed(t *testing.T) {
 		switch {
 		case i%7 == 0:
 			// Near-duplicate cluster around a shared template with slight suffix variation.
-			text = fmt.Sprintf("deploy pipeline service-%02d must verify checksum before release", i%25)
+			text = fmt.Sprintf("deploy cluster-%02d must %s %s checksum before rollout", i%25, verbs[i%len(verbs)], nouns[i%len(nouns)])
 		case i%7 == 1:
-			text = fmt.Sprintf("deploy pipeline service-%02d must verify checksum before release!", i%25)
+			prev := i - 1
+			text = fmt.Sprintf("deploy cluster-%02d must %s %s checksum before rollout!", prev%25, verbs[prev%len(verbs)], nouns[prev%len(nouns)])
 		case i == 11 || i == 19:
 			text = "" // exercise empty canonical text edge case
 		default:
-			text = fmt.Sprintf("deploy pipeline module-%03d step-%02d topic-%02d uses staged rollout", i, i%13, topicGroup)
+			// Distinct synthetic phrases so non-dup candidates form 200+ independent clusters.
+			text = fmt.Sprintf("%s %s %s %s x%03dq%02d",
+				adjs[i%len(adjs)], verbs[(i*3+1)%len(verbs)], nouns[(i*5+2)%len(nouns)], nouns[(i*7+4)%len(nouns)], i, topicGroup)
 		}
 		e.Text = text
 		// Create flat-score bands with deliberate 0.25-window overlaps and varying authority.
@@ -258,7 +265,8 @@ func TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed(t *testing.T) {
 		if i%8 == 0 {
 			e.Text = fmt.Sprintf("deploy pipeline cluster-%02d checks artifact digest before rollout", i%30)
 		} else {
-			e.Text = fmt.Sprintf("deploy pipeline worker-%04d shard-%02d validates staging config", i, i%50)
+			e.Text = fmt.Sprintf("deploy pipeline %s %s %s %s n%04d",
+				adjs[i%len(adjs)], verbs[(i*3+2)%len(verbs)], nouns[(i*5+1)%len(nouns)], nouns[(i*7+3)%len(nouns)], i)
 		}
 		largeSt.Entries[e.ID] = e
 	}

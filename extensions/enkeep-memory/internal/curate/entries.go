@@ -1004,7 +1004,7 @@ func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone [
 			c.commit(entry.EvObserve, e, "", "forgotten source", "")
 		}
 	}
-	return removed, gone
+	return removed, gone, droppedQuoteRefs
 }
 
 // forgetLegacyMemory removes forgotten sources from the "memory" layer a backup written before v4 still carries (the

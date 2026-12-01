@@ -87,7 +87,7 @@ func TestQuoteSidecarMigrationSaveAndLegacyCompat(t *testing.T) {
 	}
 
 	// 4. Transparent read-back on both State and zero-copy ReadProjection.
-	proj := legacyRe.ReadProjection()
+	proj := legacyRe.ReadProjection(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
 	if got := proj.QuoteOf(proj.Entries["e-legacy"].Evidence[0]); got != "legacy inline quote <alpha> & beta" {
 		t.Fatalf("ReadProjection QuoteOf mismatch: %q", got)
 	}

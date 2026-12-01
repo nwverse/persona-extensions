@@ -317,7 +317,7 @@ func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*
 			part = entry.PartFact
 		}
 		in.Items = append(in.Items, cardItem{ID: id, Part: part, Dim: a.Type, Text: a.Text, Day: a.First, By: by,
-			Reported: reported, ReportedBy: strings.Join(reporters, "、"), Quotes: quotesOf(a, 2)})
+			Reported: reported, ReportedBy: strings.Join(reporters, "、"), Quotes: quotesOf(s, a, 2)})
 	}
 	raw, _ := json.Marshal(in)
 	return string(raw), lineIDs, itemIDs
