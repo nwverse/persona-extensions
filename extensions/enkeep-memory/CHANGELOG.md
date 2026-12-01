@@ -18,6 +18,12 @@
     line/byte budget bars, create/edit/retire/restore actions forwarding `UIParams.owner_ui_token`, Markdown
     preview, and archived supersede history chains) while keeping the 5-tab bar invariant and graceful degradation
     on hubs without the new RPCs or grant.
+- **Resilient weekly `ledger.Map` batching and truncation recovery.**
+  - Tuned `ledger.Map` defaults (`defaultMapBatchSize=15`, `defaultMapMaxTokens=12000`) and added adaptive binary
+    batch splitting with deterministic single-entry (`AccountFromEntryWith`) and compact-only fallbacks on
+    unreadable/truncated JSON replies—preventing infinite `S12b_ledger_map` retry loops while preserving T0
+    `UserEdited` locks, idempotency, refusal handling, and strict propagation of context cancellation and transport
+    errors.
 
 ## 0.5.2
 

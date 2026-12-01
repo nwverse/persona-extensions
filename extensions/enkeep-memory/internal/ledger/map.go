@@ -30,11 +30,16 @@ const MapPromptVersion = "ledger_map/1"
 
 const (
 	defaultMapMaxCandidates = 120
-	defaultMapBatchSize     = 35
-	defaultMapMaxTokens     = 6000
+	defaultMapBatchSize     = 15
+	defaultMapMaxTokens     = 12000
 	defaultMapExistingCap   = 80
 	compactMaxRunes         = 65
 )
+
+// errUnreadableMapAnswer marks a model reply whose JSON cannot be parsed (for example,
+// truncated output on an oversized batch), distinct from transport, refusal, or
+// cancellation errors so Map can split batches or fall back deterministically.
+var errUnreadableMapAnswer = errors.New("ledger_map: answer not readable")
 
 // MapOptions configures a weekly or initial bootstrap ledger.Map pass.
 type MapOptions struct {
@@ -44,8 +49,8 @@ type MapOptions struct {
 	Now             func() time.Time
 	AsOfDay         string // YYYY-MM-DD; defaults to now UTC date
 	MaxCandidates   int    // defaults to 120
-	BatchSize       int    // defaults to 35
-	MaxTokens       int    // defaults to 6000
+	BatchSize       int    // defaults to 15
+	MaxTokens       int    // defaults to 12000
 	Force           bool   // ignore MappedSig unchanged check
 	ReadOnlyEntries bool   // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
 	Logf            func(format string, args ...any)
@@ -193,32 +198,39 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		}
 	}
 
+	accountDeterministic := func(e *entry.Entry) {
+		if e == nil {
+			return
+		}
+		ar := AccountFromEntryWith(s, st, e, "", asOf)
+		if ar.RuleID != "" {
+			recordLink(e, ar.RuleID)
+		}
+		if ar.Created {
+			res.Created++
+		} else if ar.Matched {
+			res.Attached++
+		}
+		res.Proposals = append(res.Proposals, ar.Proposals...)
+	}
+
 	// Deterministic offline fallback when no model is supplied.
 	if opt.Model == nil {
 		for _, e := range cands {
-			ar := AccountFromEntryWith(s, st, e, "", asOf)
-			if ar.RuleID != "" {
-				recordLink(e, ar.RuleID)
-			}
-			if ar.Created {
-				res.Created++
-			} else if ar.Matched {
-				res.Attached++
-			}
-			res.Proposals = append(res.Proposals, ar.Proposals...)
+			accountDeterministic(e)
 		}
 		res.Compacted += ensureDeterministicCompacts(s)
 		finalizeMapState(st, s, sig, asOf, res)
 		return res, nil
 	}
 
-	// Model-assisted mapping & curation in bounded batches.
-	batches := chunkEntries(cands, batchSize)
-	if len(batches) == 0 && needsCompact {
-		// One compact/merge-only pass over existing rules.
-		batches = [][]*entry.Entry{nil}
-	}
-	for _, batch := range batches {
+	// Model-assisted mapping & curation in bounded batches with adaptive halving
+	// and deterministic single-entry fallback when a reply is truncated or unreadable.
+	var processBatch func(batch []*entry.Entry) error
+	processBatch = func(batch []*entry.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		byID := map[string]*entry.Entry{}
 		in := mapInput{Language: lang}
 		for _, r := range s.Sorted(func(r *LedgerRule) bool {
@@ -258,14 +270,43 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 
 		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, lang, in, maxTok, res)
 		res.ScriptContaminated += contaminated
-		if errors.Is(err, model.ErrRefused) {
-			if opt.Logf != nil {
-				opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
-			}
-			continue
-		}
 		if err != nil {
-			return res, err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if errors.Is(err, ctxErr) {
+					return err
+				}
+				return ctxErr
+			}
+			if errors.Is(err, model.ErrRefused) {
+				if opt.Logf != nil {
+					opt.Logf("ledger map: model declined batch of %d candidates", len(batch))
+				}
+				return nil
+			}
+			if errors.Is(err, errUnreadableMapAnswer) {
+				if len(batch) > 1 {
+					mid := len(batch) / 2
+					if opt.Logf != nil {
+						opt.Logf("ledger map: unreadable JSON for batch of %d, splitting into %d + %d (%v)", len(batch), mid, len(batch)-mid, err)
+					}
+					if err := processBatch(batch[:mid]); err != nil {
+						return err
+					}
+					return processBatch(batch[mid:])
+				}
+				if len(batch) == 1 {
+					if opt.Logf != nil {
+						opt.Logf("ledger map: unreadable JSON for single candidate %s, falling back to deterministic accounting (%v)", batch[0].ID, err)
+					}
+					accountDeterministic(batch[0])
+					return nil
+				}
+				if opt.Logf != nil {
+					opt.Logf("ledger map: unreadable JSON for compact-only batch, falling back to deterministic compacts (%v)", err)
+				}
+				return nil
+			}
+			return err
 		}
 
 		// Apply mappings (never trusting LLM counts; all counts come from Record()).
@@ -352,6 +393,18 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			}
 			r.CompactText = clipRunes(ct, compactMaxRunes+15)
 			res.Compacted++
+		}
+		return nil
+	}
+
+	batches := chunkEntries(cands, batchSize)
+	if len(batches) == 0 && needsCompact {
+		// One compact/merge-only pass over existing rules.
+		batches = [][]*entry.Entry{nil}
+	}
+	for _, batch := range batches {
+		if err := processBatch(batch); err != nil {
+			return res, err
 		}
 	}
 
@@ -486,6 +539,9 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 	var out mapOutput
 	contaminated := 0
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return mapOutput{}, contaminated, err
+		}
 		sys := mapPrompt
 		if attempt == 1 {
 			sys += "\n\nCRITICAL RETRY: Your previous answer contained foreign script contamination. Write strictly in " + lang + " with zero stray Cyrillic, Arabic, Thai, Hangul, or other unexpected scripts."
@@ -504,7 +560,7 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 		}
 		out = mapOutput{}
 		if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
-			return mapOutput{}, contaminated, fmt.Errorf("ledger_map: answer not readable: %w", err)
+			return mapOutput{}, contaminated, fmt.Errorf("%w: %w", errUnreadableMapAnswer, err)
 		}
 		if !outputHasScriptContamination(out, lang) {
 			return out, contaminated, nil
