@@ -56,14 +56,29 @@ func TestMapDefaultsBatchAndMaxTokens(t *testing.T) {
 		t.Fatalf("defaultMapMaxTokens = %d, want 12000", defaultMapMaxTokens)
 	}
 
+	distinctRules := []string{
+		"Provide concise executive summaries before pasting raw command logs",
+		"Always list rollback steps alongside production configuration changes",
+		"Cite exact file paths and line numbers when explaining code defects",
+		"Ask before modifying shared branch protection or repository settings",
+		"Prefer streaming parsers over loading multi-gigabyte archives into RAM",
+		"Keep error messages actionable by stating what failed and what to check",
+		"Avoid repeating unchanged background context in follow-up status notes",
+		"Validate input schemas before dispatching remote procedure requests",
+		"Separate formatting cleanups from functional bug fixes in pull requests",
+		"Use neutral synthetic fixtures in every public unit test suite",
+		"Preserve user-authored wording verbatim when refreshing standing rules",
+		"Confirm maintenance windows prior to restarting stateful services",
+		"Surface blocking ambiguities early instead of guessing silent defaults",
+		"Include concrete pass criteria when summarizing verification runs",
+		"Bound retry loops with explicit backoff or deterministic fallbacks",
+		"Clean up temporary staging directories immediately after checksum checks",
+	}
+
 	st := &store.State{Entries: map[string]*entry.Entry{}}
-	for i := 1; i <= 16; i++ {
-		id := fmt.Sprintf("e-def-%02d", i)
-		st.Entries[id] = makeSyntheticEntry(
-			id,
-			fmt.Sprintf("Verify requirement item-%02d explicitly before executing changes", i),
-			entry.SelfReport,
-		)
+	for i, text := range distinctRules {
+		id := fmt.Sprintf("e-def-%02d", i+1)
+		st.Entries[id] = makeSyntheticEntry(id, text, entry.SelfReport)
 	}
 
 	var batchSizes []int
