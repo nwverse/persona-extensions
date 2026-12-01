@@ -12,6 +12,11 @@ import (
 )
 
 // RPC methods and hub scope for managed rulebook access (design §6.1, interface I6).
+//
+// Following the assistant.entries.read precedent (#953 -> #1160), assistant.entries.write is not declared
+// in persona-extension.json yet because the synced sdk/go/wire/schema/manifest.schema.json does not list
+// it until the upstream Hub PR merges and sdk/go is synced; it will be added alongside the 0.5.3 bump in
+// the follow-up UI PR. Until then, write/withdraw calls degrade cleanly to ErrWaitingHub / ErrNoScope.
 const (
 	RulebooksListMethod  = "assistant.rulebooks.list"
 	LedgerWriteMethod    = "assistant.entries.write"
