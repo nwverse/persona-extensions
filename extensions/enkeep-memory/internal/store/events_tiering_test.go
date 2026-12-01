@@ -464,8 +464,8 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 
 	// Rejections: hot <=14d, cold >14d.
 	st.S.Rejections = []Rejection{
-		{Day: "2026-11-25", Chat: "chats/wechat-1", Claim: "recent rejection"},
-		{Day: "2026-10-01", Chat: "chats/lark-old", Claim: "old lark rejection"},
+		{Key: "d-recent", Day: "2026-11-25", Claim: "recent rejection"},
+		{Key: "d-old", Day: "2026-10-01", Claim: "old lark rejection"},
 	}
 
 	// Digs: keep all non-skip + <=30d skip; archive >30d skip.
@@ -588,7 +588,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 
 	// StreamArchivedDigests and StreamArchivedRejections return archived history.
 	var archDigests, archRejs int
-	_ = re.StreamArchivedDigests(func(d *Digest) error { archDigests++; return nil })
+	_ = re.StreamArchivedDigests(func(_ string, _ *Digest) error { archDigests++; return nil })
 	_ = re.StreamArchivedRejections(func(r Rejection) error { archRejs++; return nil })
 	if archDigests != 1 || archRejs != 1 {
 		t.Fatalf("archived streams: digests=%d rejections=%d", archDigests, archRejs)
@@ -599,7 +599,7 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 		_, id, _ := strings.Cut(ref, "/")
 		return strings.HasPrefix(id, "lark-")
 	}
-	rem, _, err := re.ScrubColdArchives(fromLark, []string{"lark-secret-line"}, nil)
+	rem, _, err := re.ScrubColdArchives(fromLark, map[string]bool{"d-old": true, "d-mid": true}, []string{"lark-secret-line"}, nil)
 	re.Unlock()
 	if err != nil {
 		t.Fatal(err)

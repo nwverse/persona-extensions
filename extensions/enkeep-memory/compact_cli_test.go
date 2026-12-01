@@ -316,7 +316,7 @@ func TestLedgerMapReadOnlyEntriesCoW(t *testing.T) {
 	st.Unlock()
 
 	ls := &ledger.State{}
-	res, err := ledger.Map(context.Background(), ls, snap, ledger.MapOptions{
+	res, err := ledger.Map(context.Background(), snap, ls, ledger.MapOptions{
 		AsOfDay:         "2026-11-29",
 		Force:           true,
 		ReadOnlyEntries: true,

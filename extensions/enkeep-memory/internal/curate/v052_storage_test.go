@@ -181,7 +181,7 @@ func TestForgetActiveAndArchivedEvents(t *testing.T) {
 	c.St.S.Done["d-lark"] = &store.Done{Key: "d-lark", Step: "daily", Chat: "chats/lark-oct", Day: "2026-10-10"}
 	c.St.S.Done["d-wechat"] = &store.Done{Key: "d-wechat", Step: "daily", Chat: "chats/wechat-oct", Day: "2026-10-10"}
 	c.St.S.Digests["dg-lark"] = &store.Digest{Key: "dg-lark", Chat: "chats/lark-oct", Day: "2026-09-10"}
-	c.St.S.Rejections = append(c.St.S.Rejections, store.Rejection{Day: "2026-09-10", Chat: "chats/lark-oct", Claim: "old-lark-claim"})
+	c.St.S.Rejections = append(c.St.S.Rejections, store.Rejection{Key: "d-lark", Day: "2026-09-10", Claim: "old-lark-claim"})
 	if _, err := c.St.CompactState("2026-11-10", false); err != nil {
 		t.Fatal(err)
 	}

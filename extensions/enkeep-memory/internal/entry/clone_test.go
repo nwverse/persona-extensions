@@ -70,7 +70,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		Flags:           []string{"fast_hot", "pinned_note"},
 		Impact:          Impact{Moment: "task_start", Action: "write checklist first", Object: "release"},
 		Leverage:        &Leverage{Reach: ReachProject, Horizon: HorizonMonths, Principle: "prevent avoidable outages"},
-		Clock:           ClockRoutine,
+		Clock:           ClockGuardrail,
 		LedgerRef:       "rule:L-001",
 		Pinned:          true,
 		Deleted:         false,
