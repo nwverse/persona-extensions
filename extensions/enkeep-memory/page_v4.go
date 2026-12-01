@@ -504,9 +504,11 @@ func (a *app) startPage(ctx context.Context, t tr, st *store.State) []wire.Secti
 				ext.Open("open:onboarding", "", page{Tab: tabStart, Open: "onboarding"}, t.s("三个问题", "Three questions")))}})
 		}
 	}
-	// v0.5 Hero Section 1 (My Portrait) & Hero Section 2 (Collaboration rules, overview & six-facet preferences).
+	// v0.5 Hero Section 1 (My Portrait), Hero Section 2 (Collaboration rules, overview & six-facet preferences),
+	// and P3 Hero Section 3 (Managed rulebooks backed by Hub assistant_entries).
 	out = append(out, a.portraitHeroSection(t, st))
 	out = append(out, a.collabHeroSection(t, st))
+	out = append(out, a.rulebooksHeroSection(ctx, t))
 	// The start card: each facet in one row.
 	counts := facetCounts(st)
 	var rows []wire.Component

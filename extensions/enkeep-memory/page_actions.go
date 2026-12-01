@@ -40,16 +40,20 @@ type personMerger interface {
 // v4Action handles the v4 pages' actions; handled false leaves the action to the older pages. Call it without the
 // store's lock; it takes it for changes.
 func (a *app) v4Action(ctx context.Context, s *page, act string, values map[string]string, t tr) (toast string, handled bool, err error) {
+	if isRulebookAction(act) {
+		return a.rulebookAction(ctx, s, act, values, t)
+	}
 	c := a.c
 	switch {
 	case act == "facet":
-		s.Facet, s.Sub, s.Open = values["facet"], "", ""
+		s.Facet, s.Sub, s.Open, s.FB = values["facet"], "", "", ""
 		return "", true, nil
 	case act == "check":
-		s.Check, s.Sub, s.Open = values["check"], "", ""
+		s.Check, s.Sub, s.Open, s.FB = values["check"], "", "", ""
 		return "", true, nil
 	case act == "people:search":
 		s.Query = strings.TrimSpace(values["q"])
+		s.FB = ""
 		return "", true, nil
 	}
 	write := func(f func(st *store.State) (bool, error)) error {

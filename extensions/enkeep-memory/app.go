@@ -98,8 +98,12 @@ type app struct {
 	idleReclaimDelay       time.Duration         // defaults to idleReclaimDelayDefault (30s); overridable in tests
 	idleReclaimFn          func(phase string) bool
 	idleReclaimWG          sync.WaitGroup
-	rbMu                   sync.Mutex        // protects lazily initialized managed rulebook service
-	rb                     *rulebook.Service // zero-local-SSOT managed rulebook service + in-memory short cache
+	rbMu                   sync.Mutex             // protects lazily initialized managed rulebook service
+	rb                     *rulebook.Service      // zero-local-SSOT managed rulebook service + in-memory short cache
+	rbFBMu                 sync.Mutex             // protects transient in-memory UI feedback banners for rulebook actions
+	rbFB                   map[string]*rbFeedback // feedback id -> structured write feedback (never persisted to disk)
+	rbFBOrder              []string               // FIFO order for bounded feedback eviction
+	rbFBSeq                uint64                 // monotonic feedback id sequence
 }
 
 const (

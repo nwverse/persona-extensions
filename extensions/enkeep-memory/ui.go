@@ -23,13 +23,14 @@ import (
 // page is the main page's state.
 type page struct {
 	Tab   string `json:"tab,omitempty"`   // the v4 tabs (page_v4.go), or an older one: rules | judgement | memory | fact | knowledge | graph
-	Open  string `json:"open,omitempty"`  // a proposal (K-…), an item (i-…), a node (n-… / me), a run; v4: e:<entry>, card:<person>, types:<facet>, onboarding
+	Open  string `json:"open,omitempty"`  // a proposal (K-…), an item (i-…), a node (n-… / me), a run; v4: e:<entry>, card:<person>, types:<facet>, onboarding, rulebooks, rb:<slug>[:new|:preview|:history], rbe:<slug>/<id>
 	Class string `json:"class,omitempty"` //
 	Facet string `json:"facet,omitempty"` // the facets tab's facet
 	Check string `json:"check,omitempty"` // the check page's part: u1…u8, f1
-	Sub   string `json:"sub,omitempty"`   // the check part's card (U7) or source (U8)
-	Show  string `json:"show,omitempty"`  // "reported": a card with its reported-only lines unfolded
-	Query string `json:"q,omitempty"`     // people tab search query
+	Sub   string `json:"sub,omitempty"`   // the check part's card (U7) or source (U8), or list pagination offset
+	Show  string `json:"show,omitempty"`  // "reported": a card with its reported-only lines unfolded; or rulebook filter
+	Query string `json:"q,omitempty"`     // people tab or rulebook search query
+	FB    string `json:"fb,omitempty"`    // transient in-memory feedback ID for managed rulebook actions
 }
 
 var allTabs = []wire.Tab{{Value: "review", Title: "待确认"}, {Value: "rules", Title: "规矩"}, {Value: "judgement", Title: "思路"}, {Value: "memory", Title: "记忆"},
@@ -81,7 +82,9 @@ func (a *app) home(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	var v *wire.View
 	switch {
 	case s.Open != "" && a.v4Opens(s.Open):
-		v = a.v4Open(t, s)
+		v = a.v4Open(ctx, t, s)
+	case s.Open == "" && s.Tab == tabRulebooks:
+		v = a.rulebooksPage(ctx, t, s)
 	case s.Open == "" && a.v4Tab(s.Tab):
 		v = a.v4List(ctx, t, s)
 		// The switches, the reports and the older pages are opened on top of the start page (moreSection): no bar.
@@ -537,9 +540,9 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	c := a.c
 	toast := ""
 	var err error
-	// Everything but moving around changes the state, which a run holds for minutes: say so instead of waiting
-	// (the hub gives up after 20 seconds), and take a new snapshot after the change, for the page drawn next.
-	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "check" && r.Action != "people:search"
+	// Everything but moving around or Hub-only rulebook operations changes local state.json, which a run holds for
+	// minutes: say so instead of waiting (the hub gives up after 20 seconds), and take a new snapshot after the change.
+	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "check" && r.Action != "people:search" && !isRulebookAction(r.Action)
 	t := a.lang(r)
 	if p, busy := c.Live.Progress(); changes && busy {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
@@ -549,9 +552,9 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	case handled:
 		toast, err = v4toast, v4err
 	case act == "tab":
-		s.Tab, s.Sub, s.Open = r.Values["tab"], "", ""
+		s.Tab, s.Sub, s.Open, s.FB = r.Values["tab"], "", "", ""
 	case act == "back":
-		s.Open = ""
+		s.Open, s.FB = "", ""
 	case act == "mem:confirm" || act == "mem:reject":
 		mark := map[bool]string{true: curate.ActRight, false: curate.ActWrong}[act == "mem:confirm"]
 		c.St.Lock()

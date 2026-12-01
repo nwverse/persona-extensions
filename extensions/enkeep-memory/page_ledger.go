@@ -7,6 +7,7 @@ package main
 //   - Detail page closes the loop with confirm / promote-hard / demote / edit (T0 lock) / retire actions.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -54,7 +55,12 @@ func rulePendingHardPromotion(r *ledger.LedgerRule) bool {
 }
 
 func (a *app) ledgerPage(t tr, st *store.State) *wire.View {
+	return a.ledgerPageCtx(context.Background(), t, st)
+}
+
+func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.View {
 	v := &wire.View{Title: t.s("规则与边界账本", "Rule & guardrail ledger")}
+	v.Sections = append(v.Sections, a.rulebooksLedgerEntrySection(ctx, t))
 	ls := a.ledgerSnapshot()
 	if ls == nil {
 		ls = ledger.NewState()

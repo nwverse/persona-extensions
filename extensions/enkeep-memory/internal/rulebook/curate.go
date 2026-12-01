@@ -155,6 +155,159 @@ func (s *Service) fetchEntries(ctx context.Context, slug, status string, bypassC
 	return filtered, nil
 }
 
+// GetRulebook returns the active rules, summary counts, and budget status for one managed rulebook.
+func (s *Service) GetRulebook(ctx context.Context, slug string) (ListResult, error) {
+	return s.List(ctx, ListOptions{Rulebook: slug, Status: "active"})
+}
+
+// DiscoverFromLedger scans Hub assistant_entries (type=rule, status=all) to discover managed rulebook entries
+// when assistant.rulebooks.list is not yet available on the Hub, enabling read-only degraded rendering.
+func (s *Service) DiscoverFromLedger(ctx context.Context) ([]Config, map[string][]hubapi.LedgerEntry, error) {
+	if s == nil || s.Client == nil {
+		return nil, nil, ErrClientUnavailable
+	}
+	all, err := s.Client.LedgerRaw(ctx, hubapi.LedgerQuery{
+		Type:   "rule",
+		Status: "all",
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	bySlug := map[string][]hubapi.LedgerEntry{}
+	for _, e := range all {
+		if e.Type != "rule" {
+			continue
+		}
+		slug := e.RulebookSlug()
+		if slug == "" {
+			continue
+		}
+		bySlug[slug] = append(bySlug[slug], e)
+	}
+	slugs := make([]string, 0, len(bySlug))
+	for slug := range bySlug {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	configs := make([]Config, 0, len(slugs))
+	for _, slug := range slugs {
+		entries := bySlug[slug]
+		seenGroup := map[string]bool{}
+		var groups []string
+		for _, e := range entries {
+			g := EffectiveGroup(e)
+			if g != "" && !seenGroup[g] {
+				seenGroup[g] = true
+				groups = append(groups, g)
+			}
+		}
+		sort.Strings(groups)
+		configs = append(configs, Config{
+			Slug:     slug,
+			Title:    slug,
+			Groups:   groups,
+			MaxLines: DefaultMaxLines,
+			MaxBytes: DefaultMaxBytes,
+		})
+	}
+	return configs, bySlug, nil
+}
+
+// BuildEntryChain locates entryID in views, walks its bidirectional supersede chain (newest first, cycle-safe),
+// and returns the currently active head entry for the same rule key if one exists.
+func BuildEntryChain(views []EntryView, entryID string) (target EntryView, chain []EntryView, activeHead *EntryView, ok bool) {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" {
+		return EntryView{}, nil, nil, false
+	}
+	byID := make(map[string]EntryView, len(views))
+	for _, v := range views {
+		byID[v.ID] = v
+	}
+	target, ok = byID[entryID]
+	if !ok {
+		return EntryView{}, nil, nil, false
+	}
+	// Walk forward to the newest successor along SupersededBy.
+	head := target
+	fwdSeen := map[string]bool{head.ID: true}
+	for head.SupersededBy != "" && !fwdSeen[head.SupersededBy] {
+		next, exists := byID[head.SupersededBy]
+		if !exists {
+			break
+		}
+		fwdSeen[next.ID] = true
+		head = next
+	}
+	// Walk backward along Supersedes to assemble newest-first history chain.
+	backSeen := map[string]bool{}
+	cur := head
+	for cur.ID != "" && !backSeen[cur.ID] {
+		backSeen[cur.ID] = true
+		chain = append(chain, cur)
+		if cur.Supersedes == "" {
+			break
+		}
+		prev, exists := byID[cur.Supersedes]
+		if !exists {
+			break
+		}
+		cur = prev
+	}
+	// Locate current active head for the same key (if any).
+	if target.Key != "" {
+		for i := range views {
+			if views[i].Status == "active" && views[i].Key == target.Key {
+				cp := views[i]
+				activeHead = &cp
+				break
+			}
+		}
+	}
+	return target, chain, activeHead, true
+}
+
+// EntryChain resolves an entry and its full bidirectional supersede chain (newest first) within a rulebook.
+// When slug is empty, configured rulebooks are searched in order to support deep links by bare entry ID.
+func (s *Service) EntryChain(ctx context.Context, slug, entryID string) (Config, EntryView, []EntryView, *EntryView, error) {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" {
+		return Config{}, EntryView{}, nil, nil, fmt.Errorf("%w: entry id is required", ErrInvalidInput)
+	}
+	slug = strings.TrimSpace(slug)
+	if slug != "" {
+		cfg, err := s.resolveConfig(ctx, slug, nil)
+		if err != nil {
+			return Config{}, EntryView{}, nil, nil, err
+		}
+		all, err := s.fetchEntries(ctx, cfg.Slug, "all", false)
+		if err != nil {
+			return Config{}, EntryView{}, nil, nil, err
+		}
+		views := BuildEntryViews(all, s.now())
+		target, chain, activeHead, ok := BuildEntryChain(views, entryID)
+		if !ok {
+			return Config{}, EntryView{}, nil, nil, fmt.Errorf("%w: entry %q in rulebook %q", ErrTargetNotFound, entryID, cfg.Slug)
+		}
+		return cfg, target, chain, activeHead, nil
+	}
+	rbs, err := s.ListRulebooks(ctx)
+	if err != nil {
+		return Config{}, EntryView{}, nil, nil, err
+	}
+	for _, cfg := range rbs {
+		all, ferr := s.fetchEntries(ctx, cfg.Slug, "all", false)
+		if ferr != nil {
+			return Config{}, EntryView{}, nil, nil, ferr
+		}
+		views := BuildEntryViews(all, s.now())
+		if target, chain, activeHead, ok := BuildEntryChain(views, entryID); ok {
+			return cfg, target, chain, activeHead, nil
+		}
+	}
+	return Config{}, EntryView{}, nil, nil, fmt.Errorf("%w: entry %q", ErrTargetNotFound, entryID)
+}
+
 // List returns filtered entries, summary counts, and current budget metrics for one rulebook.
 func (s *Service) List(ctx context.Context, opts ListOptions) (ListResult, error) {
 	cfg, err := s.resolveConfig(ctx, opts.Rulebook, nil)
@@ -165,7 +318,15 @@ func (s *Service) List(ctx context.Context, opts ListOptions) (ListResult, error
 	if err != nil {
 		return ListResult{}, err
 	}
-	now := s.now()
+	budget := EffectiveBudget(cfg, s.SectionMaxLines, s.SectionMaxBytes)
+	return ListFromEntries(cfg, all, opts, budget, s.now()), nil
+}
+
+// ListFromEntries filters, sorts, counts, and evaluates budget metrics over an already-fetched rulebook entry set.
+func ListFromEntries(cfg Config, all []hubapi.LedgerEntry, opts ListOptions, budget Budget, now time.Time) ListResult {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	views := BuildEntryViews(all, now)
 
 	var activeEntries []hubapi.LedgerEntry
@@ -185,7 +346,6 @@ func (s *Service) List(ctx context.Context, opts ListOptions) (ListResult, error
 		}
 	}
 
-	budget := EffectiveBudget(cfg, s.SectionMaxLines, s.SectionMaxBytes)
 	rendered, budgetRep := EvaluateBudget(cfg, activeEntries, strings.TrimSpace(opts.Group), budget, now)
 
 	wantStatus := strings.ToLower(strings.TrimSpace(opts.Status))
@@ -260,7 +420,7 @@ func (s *Service) List(ctx context.Context, opts ListOptions) (ListResult, error
 		Budget:            budgetRep,
 		Revision:          len(all),
 		RenderedSHA256:    rendered.ActiveSHA256,
-	}, nil
+	}
 }
 
 // Render renders a rulebook's deterministic active view (and optional archived history) directly from Hub entries.

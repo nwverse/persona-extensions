@@ -160,7 +160,8 @@ func drawAll(a *app, today string) (map[string]*wire.View, map[string]any) {
 
 	pages := map[string]page{
 		"start": {Tab: tabStart}, "profile": {Tab: tabStart, Open: "profile"}, "people": {Tab: tabPeople}, "switches": {Tab: tabSwitches}, "onboarding": {Tab: tabStart, Open: "onboarding"},
-		"review": {Tab: tabReview}, "reports": {Tab: tabReports}, "older": {Tab: tabOlder},
+		"rulebooks": {Tab: tabStart, Open: tabRulebooks},
+		"review":    {Tab: tabReview}, "reports": {Tab: tabReports}, "older": {Tab: tabOlder},
 		"check-u7": {Tab: tabCheck, Check: "u7"}, "check-u8": {Tab: tabCheck, Check: "u8"}, "check-f1": {Tab: tabCheck, Check: "f1"},
 		"types-judgement": {Tab: tabFacets, Open: "types:judgement"}, "types-workflow": {Tab: tabFacets, Open: "types:workflow"}, "k2": {Tab: tabSwitches, Open: "k2"},
 	}
