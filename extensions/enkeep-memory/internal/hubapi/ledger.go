@@ -42,6 +42,20 @@ type LedgerSource struct {
 	CardID  string `json:"card_id,omitempty"`
 	File    string `json:"file,omitempty"`
 	Line    int    `json:"line,omitempty"`
+	UI      string `json:"ui,omitempty"`
+}
+
+// LedgerRule is the structured metadata on a managed rulebook entry (type="rule").
+type LedgerRule struct {
+	Rulebook       string `json:"rulebook"`
+	Key            string `json:"key"`
+	Group          string `json:"group"`
+	Priority       int    `json:"priority,omitempty"`
+	CompactText    string `json:"compact_text,omitempty"`
+	ReviewBy       string `json:"review_by,omitempty"`
+	UntilCondition string `json:"until_condition,omitempty"`
+	SupersedeNote  string `json:"supersede_note,omitempty"`
+	ProvenanceNote string `json:"provenance_note,omitempty"`
 }
 
 // LedgerScopeOf is an entry's scope: all specified dimensions must match.
@@ -80,12 +94,48 @@ type LedgerEntry struct {
 	Tags        []string        `json:"tag"`    // reserved: seed, import, probe
 	Scope       LedgerScopeOf   `json:"scope"`
 	Decision    *LedgerDecision `json:"decision,omitempty"`
+	Rule        *LedgerRule     `json:"rule,omitempty"`
 	ExtID       string          `json:"ext_id,omitempty"`
 	OriginSpace string          `json:"origin_space,omitempty"`
 	Category    []string        `json:"category,omitempty"`
 	// replaced is set by ledgerClean when the list holds a newer entry superseding this one.
 	replaced bool
 }
+
+// RulebookTagPrefix is the ledger tag prefix mirrored onto every managed rulebook entry.
+const RulebookTagPrefix = "rulebook:"
+
+// RulebookSlug returns the managed rulebook slug carried in e.Rule or in a "rulebook:<slug>" tag.
+func (e LedgerEntry) RulebookSlug() string {
+	if e.Rule != nil {
+		if slug := strings.TrimSpace(e.Rule.Rulebook); slug != "" {
+			return slug
+		}
+	}
+	for _, t := range e.Tags {
+		t = strings.TrimSpace(t)
+		if strings.HasPrefix(t, RulebookTagPrefix) {
+			if slug := strings.TrimSpace(strings.TrimPrefix(t, RulebookTagPrefix)); slug != "" {
+				return slug
+			}
+		}
+	}
+	return ""
+}
+
+// HasRulebookTag reports whether e carries a non-empty "rulebook:<slug>" tag.
+func (e LedgerEntry) HasRulebookTag() bool {
+	for _, t := range e.Tags {
+		t = strings.TrimSpace(t)
+		if strings.HasPrefix(t, RulebookTagPrefix) && strings.TrimSpace(strings.TrimPrefix(t, RulebookTagPrefix)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsRulebook reports whether e belongs to a managed rulebook (either via Rule.Rulebook or a rulebook:* tag).
+func (e LedgerEntry) IsRulebook() bool { return e.RulebookSlug() != "" }
 
 // Superseded says whether the entry no longer holds because a newer one replaced it.
 func (e LedgerEntry) Superseded() bool { return e.replaced || e.Status == "superseded" }
@@ -101,8 +151,9 @@ func (e LedgerEntry) Probe() bool { return slices.Contains(e.Tags, "probe") }
 // LedgerQuery selects ledger entries.
 type LedgerQuery struct {
 	By     string // user | agent | enkeep | import; "" all
-	Status string // "" (the hub's default: everything but expired) | active | wrong | all …
+	Status string // "" (the hub's default: everything but expired) | active | superseded | expired | wrong | all
 	Tag    string
+	Type   string // fact | preference | rule | decision; "" all
 }
 
 // LedgerReader reads the ledger. It is a separate interface, not part of Hub: a Hub that cannot read it (None,
@@ -115,6 +166,9 @@ type LedgerReader interface {
 type LedgerDenied struct{ Scope string }
 
 func (d *LedgerDenied) Error() string { return "the ledger needs the grant " + d.Scope }
+
+// Unwrap lets callers match *LedgerDenied with errors.Is(err, ErrNoScope).
+func (d *LedgerDenied) Unwrap() error { return ErrNoScope }
 
 // ledgerPage is the page size (the hub's maximum); ledgerMost bounds one read.
 const (
@@ -141,6 +195,9 @@ func (h *HTTP) Ledger(ctx context.Context, q LedgerQuery) ([]LedgerEntry, error)
 		}
 		if q.Tag != "" {
 			params["tag"] = q.Tag
+		}
+		if q.Type != "" {
+			params["type"] = q.Type
 		}
 		if after != "" {
 			params["after"] = after

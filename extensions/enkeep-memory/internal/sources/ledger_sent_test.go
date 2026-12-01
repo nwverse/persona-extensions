@@ -291,3 +291,116 @@ func TestSentOriginTrackingDedupAndCursor(t *testing.T) {
 		t.Fatalf("S13 missing_scope status = %+v", r2)
 	}
 }
+
+func TestLedgerSkipsManagedRulebookEntries(t *testing.T) {
+	ctx := context.Background()
+	h := &ledgerTestHub{
+		entries: []hubapi.LedgerEntry{
+			// Personal user rule without rulebook tag or rule.rulebook: must be extracted as usual.
+			{
+				ID:    "personal-rule",
+				Type:  "rule",
+				Text:  "keep summary bullets short",
+				At:    at(3, 9),
+				By:    "user",
+				Trust: "user_verbatim",
+				Tags:  []string{"personal"},
+			},
+			// Personal user decision: must be extracted as usual.
+			{
+				ID:    "personal-decision",
+				Type:  "decision",
+				Text:  "prefer Go for backend services",
+				At:    at(3, 10),
+				By:    "user",
+				Trust: "user_verbatim",
+			},
+			// Managed rulebook entry identified via rulebook:* tag (even when by="user"): must be skipped.
+			{
+				ID:    "rb-by-tag",
+				Type:  "rule",
+				Text:  "run staging smoke checks before deploy",
+				At:    at(3, 11),
+				By:    "user",
+				Trust: "user_verbatim",
+				Tags:  []string{"rulebook:demo-handbook"},
+			},
+			// Managed rulebook entry identified via non-empty rule.rulebook field (even without tag): must be skipped.
+			{
+				ID:    "rb-by-field",
+				Type:  "rule",
+				Text:  "require two reviewers on production config changes",
+				At:    at(3, 12),
+				By:    "user",
+				Trust: "user_verbatim",
+				Rule: &hubapi.LedgerRule{
+					Rulebook: "demo-handbook",
+					Key:      "ops.review",
+					Group:    "ops",
+				},
+			},
+		},
+	}
+
+	s := With(&kb{}, h, time.UTC)
+	st := &store.State{}
+	s.Begin(st, "2026-11-03")
+	got, err := s.Recent(ctx, day3, day3.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	var ledgerIDs []string
+	for _, e := range got {
+		if e.Kind == KindLedger {
+			ledgerIDs = append(ledgerIDs, e.ID)
+		}
+	}
+	if len(ledgerIDs) != 1 || ledgerIDs[0] != "2026-11-03" {
+		t.Fatalf("ledger units = %v, want [2026-11-03]", ledgerIDs)
+	}
+	dayMain, err := s.Day(ctx, KindLedger+"/2026-11-03", "2026-11-03")
+	if err != nil {
+		t.Fatalf("Day: %v", err)
+	}
+	if len(dayMain.Messages) != 2 {
+		t.Fatalf("got %d lines, want 2 personal lines only: %+v", len(dayMain.Messages), dayMain.Messages)
+	}
+	joined := dayMain.Messages[0].Text + "\n" + dayMain.Messages[1].Text
+	for _, want := range []string{"keep summary bullets short", "prefer Go for backend services"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing personal entry %q in %q", want, joined)
+		}
+	}
+	for _, forbidden := range []string{"staging smoke checks", "two reviewers"} {
+		if strings.Contains(joined, forbidden) {
+			t.Errorf("managed rulebook entry %q leaked into daily extraction: %q", forbidden, joined)
+		}
+	}
+
+	// A day containing ONLY rulebook entries produces zero ledger units.
+	hOnlyRB := &ledgerTestHub{
+		entries: []hubapi.LedgerEntry{
+			{
+				ID:    "rb-only",
+				Type:  "rule",
+				Text:  "rotate staging credentials quarterly",
+				At:    at(3, 14),
+				By:    "user",
+				Trust: "user_verbatim",
+				Tags:  []string{"rulebook:demo-handbook"},
+			},
+		},
+	}
+	s2 := With(&kb{}, hOnlyRB, time.UTC)
+	st2 := &store.State{}
+	s2.Begin(st2, "2026-11-03")
+	got2, err := s2.Recent(ctx, day3, day3.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatalf("Recent (rulebook-only): %v", err)
+	}
+	for _, e := range got2 {
+		if e.Kind == KindLedger {
+			t.Fatalf("expected no ledger unit when only rulebook entries exist, got %+v", e)
+		}
+	}
+}

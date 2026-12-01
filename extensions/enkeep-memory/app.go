@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -97,6 +98,8 @@ type app struct {
 	idleReclaimDelay       time.Duration         // defaults to idleReclaimDelayDefault (30s); overridable in tests
 	idleReclaimFn          func(phase string) bool
 	idleReclaimWG          sync.WaitGroup
+	rbMu                   sync.Mutex        // protects lazily initialized managed rulebook service
+	rb                     *rulebook.Service // zero-local-SSOT managed rulebook service + in-memory short cache
 }
 
 const (
@@ -1126,12 +1129,59 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 			}
 		}
 	case hubapi.LedgerChanged:
-		// An owner's "wrong" mark on a ledger entry (persona #13106): a hint only. The next read of the ledger leaves the
-		// entry out, so its quote no longer verifies anything. Subscribed once a hub with the ledger is deployed (the
-		// manifest cannot name the event before: a hub that does not know it refuses the manifest).
-		a.c.LedgerChanged()
+		// An owner's "wrong" mark or managed rulebook update on a ledger entry: forget cached ledger reads and
+		// immediately invalidate the in-memory rulebook short cache so subsequent reads reflect the Hub SSOT.
+		if a.c != nil {
+			a.c.LedgerChanged()
+		}
+		var ev struct {
+			Rulebook string `json:"rulebook"`
+		}
+		if len(params) > 0 && json.Unmarshal(params, &ev) == nil && strings.TrimSpace(ev.Rulebook) != "" {
+			a.invalidateRulebookCache(strings.TrimSpace(ev.Rulebook))
+		} else {
+			a.invalidateRulebookCache("")
+		}
 	}
 	return nil, nil
+}
+
+// rulebookService returns the stateless managed-rulebook orchestration service backed by the Hub RPC client
+// and an in-memory short read cache (never persisting local SSOT files).
+func (a *app) rulebookService() *rulebook.Service {
+	a.rbMu.Lock()
+	defer a.rbMu.Unlock()
+	if a.rb != nil {
+		return a.rb
+	}
+	var client hubapi.RulebookClient
+	if rc, ok := a.hubAPI.(hubapi.RulebookClient); ok && rc != nil {
+		client = rc
+	} else if a.hub != nil {
+		client = &hubapi.HTTP{Call: a.hub.Call}
+	}
+	var mdl model.Model
+	loc := a.hubLoc
+	if a.c != nil {
+		mdl = a.c.Model
+		if a.c.Loc != nil {
+			loc = a.c.Loc
+		}
+	}
+	svc := rulebook.NewService(client, mdl, loc)
+	svc.Logf = a.logf
+	a.rb = svc
+	return svc
+}
+
+// invalidateRulebookCache clears the in-memory rulebook read cache immediately (empty slug clears all rulebooks).
+func (a *app) invalidateRulebookCache(slug string) {
+	a.rbMu.Lock()
+	svc := a.rb
+	a.rbMu.Unlock()
+	if svc != nil {
+		svc.InvalidateCache(slug)
+	}
 }
 
 // enqueueForget coalesces bursts of kb.forgotten notifications over forgetDebounce (default 5s)
