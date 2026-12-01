@@ -47,10 +47,20 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	if err != nil {
 		return nil, err
 	}
+	var notifier hubNotifier
+	if hub != nil {
+		notifier = hub
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.client, a.hub, a.receipts = newClient(base, in.Secrets["api_key"]), hub, store
+	a.client, a.hub, a.receipts = newClient(base, in.Secrets["api_key"]), notifier, store
 	return nil, nil
+}
+
+func (a *app) snapshot() (*client, hubNotifier, *writeStore) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.client, a.hub, a.receipts
 }
 
 func instanceURL(raw string) (string, error) {
