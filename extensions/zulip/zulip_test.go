@@ -149,3 +149,66 @@ func TestLocalizedViewsAndBounds(t *testing.T) {
 		t.Fatal("message component limit exceeded")
 	}
 }
+
+func TestZulipMessagesDefaultsToNewestAnchor(t *testing.T) {
+	var seenQueries []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/messages" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		seenQueries = append(seenQueries, r.URL.RawQuery)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Query().Get("anchor") == "0":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result":       "success",
+				"found_oldest": true,
+				"messages": []message{
+					{ID: 1, StreamID: 7, Subject: "deploy", SenderFullName: "Archive Bot", Timestamp: 1700000000, Content: "ancient first message"},
+				},
+			})
+		case r.URL.Query().Get("anchor") == "newest" && r.URL.Query().Get("num_before") == "30" && r.URL.Query().Get("num_after") == "0":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result":       "success",
+				"found_oldest": false,
+				"messages": []message{
+					{ID: 120, StreamID: 7, Subject: "deploy", SenderFullName: "Example Reviewer", Timestamp: 1760000100, Content: "latest release status"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result":       "success",
+				"found_oldest": true,
+				"messages": []message{
+					{ID: 90, StreamID: 7, Subject: "deploy", SenderFullName: "Example Reviewer", Timestamp: 1760000000, Content: "anchored message"},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	a := &app{client: newClient(srv.URL, testEmail, testToken)}
+	text, err := a.callTool(t.Context(), "zulip_messages", json.RawMessage(`{"stream_id":7,"topic":"deploy"}`))
+	if err != nil {
+		t.Fatalf("zulip_messages without anchor failed: %v", err)
+	}
+	if !strings.Contains(text, "latest release status") || !strings.Contains(text, "next anchor") {
+		t.Fatalf("expected newest messages with older-anchor hint, got:\n%s", text)
+	}
+
+	// Explicit positive anchor continues querying around that message ID.
+	anchored, err := a.callTool(t.Context(), "zulip_messages", json.RawMessage(`{"stream_id":7,"topic":"deploy","anchor":120}`))
+	if err != nil || !strings.Contains(anchored, "anchored message") {
+		t.Fatalf("zulip_messages with explicit anchor failed: %v\n%s", err, anchored)
+	}
+	mu.Lock()
+	queries := strings.Join(seenQueries, "\n")
+	mu.Unlock()
+	if !strings.Contains(queries, "anchor=120") || !strings.Contains(queries, "num_before=15") {
+		t.Fatalf("explicit anchor query mismatch:\n%s", queries)
+	}
+}
