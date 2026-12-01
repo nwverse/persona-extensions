@@ -384,7 +384,7 @@ func TestPagesOpenedWithoutASlugOfferTheSpaces(t *testing.T) {
 			t.Fatalf("%s view invalid: %v", ui, err)
 		}
 		// space shows every space, each row choosing it in the switcher; edit lists the spaces to edit.
-		want := map[string]string{"space": "pick", "edit": "edit"}[ui]
+		want := map[string]string{"space": "pick:reading", "edit": "edit:reading"}[ui]
 		key := map[string]string{"space": "space", "edit": "slug"}[ui]
 		var row *wire.Component
 		for i, it := range v.Sections[0].Items {
@@ -622,9 +622,9 @@ func TestSwitcherIsTabsUpToEightItemsThenAFilter(t *testing.T) {
 			v := render(t, a, "home", state)
 			want := cmp.Or(state, allValue)
 			switch {
-			case tc.tabs && (v.Tabs == nil || v.Filter != nil || len(v.Tabs.Items) != 8 || v.Tabs.Value != want || v.Tabs.Name != "space" || v.Tabs.Action.ID != "pick" || v.Tabs.Items[len(v.Tabs.Items)-1].Value != newValue):
+			case tc.tabs && (v.Tabs == nil || v.Filter != nil || len(v.Tabs.Items) != 8 || v.Tabs.Value != want || v.Tabs.Name != "space" || v.Tabs.Action.ID != switchActionID || v.Tabs.Items[len(v.Tabs.Items)-1].Value != newValue):
 				t.Fatalf("%d spaces, %q: tabs = %#v, filter = %#v", tc.spaces, state, v.Tabs, v.Filter)
-			case !tc.tabs && (v.Filter == nil || v.Tabs != nil || len(v.Filter.Choices) != 9 || v.Filter.Value != want || v.Filter.Action.ID != "pick" || v.Filter.Choices[len(v.Filter.Choices)-1].Value != newValue):
+			case !tc.tabs && (v.Filter == nil || v.Tabs != nil || len(v.Filter.Choices) != 9 || v.Filter.Value != want || v.Filter.Action.ID != switchActionID || v.Filter.Choices[len(v.Filter.Choices)-1].Value != newValue):
 				t.Fatalf("%d spaces, %q: tabs = %#v, filter = %#v", tc.spaces, state, v.Tabs, v.Filter)
 			}
 		}
@@ -707,7 +707,7 @@ func TestAllMergesConversationsLabeledBySpace(t *testing.T) {
 	}
 	spaces := v.Sections[0]
 	reading := spaces.Items[0]
-	if reading.Title != "阅读" || reading.Subtitle != "每月读两本书。" || reading.Value != "150 个对话" || reading.Action.ID != "pick" || reading.Action.Values["space"] != "reading" {
+	if reading.Title != "阅读" || reading.Subtitle != "每月读两本书。" || reading.Value != "150 个对话" || reading.Action.ID != "pick:reading" || reading.Action.Values["space"] != "reading" {
 		t.Fatalf("reading row = %#v", reading)
 	}
 	if spaces.Items[2].Value != "0 个对话" {
@@ -722,7 +722,7 @@ func TestAllMergesConversationsLabeledBySpace(t *testing.T) {
 	}
 	for i, w := range want {
 		row := recent.Items[i]
-		if row.Action.Values["sid"] != w.sid || row.Badge == nil || row.Badge.Text != w.space || row.Action.Values["slug"] != w.slug || row.Value != w.when || row.Action.Values["mid"] != "computer-example" {
+		if row.Action.ID != "chat:"+w.sid || row.Action.Values["sid"] != w.sid || row.Badge == nil || row.Badge.Text != w.space || row.Action.Values["slug"] != w.slug || row.Value != w.when || row.Action.Values["mid"] != "computer-example" {
 			t.Fatalf("recent row %d = %#v, want %v", i, row, w)
 		}
 	}

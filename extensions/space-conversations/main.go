@@ -5,6 +5,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -106,6 +107,70 @@ func notice(text string) (*wire.ActionResult, error) {
 	return &wire.ActionResult{Toast: text}, nil
 }
 
+const actionIDMost = 128
+
+// actionIDs allocates action IDs that are unique within one rendered View and bounded to
+// 1..128 bytes/runes (the View schema and native ExtensionStreamTree action-slot limits).
+type actionIDs struct {
+	used map[string]struct{}
+}
+
+func (a *actionIDs) claim(id string) bool {
+	if a.used == nil {
+		a.used = make(map[string]struct{})
+	}
+	if _, exists := a.used[id]; exists {
+		return false
+	}
+	a.used[id] = struct{}{}
+	return true
+}
+
+// forKey returns "<prefix>:<key>" when it fits within actionIDMost bytes/runes and has not yet
+// been used in this view. Otherwise it emits a deterministic bounded disambiguator starting with
+// "<prefix>:" or "<prefix>#" so no two controls in a view ever share an action ID.
+func (a *actionIDs) forKey(prefix, key string) string {
+	key = strings.TrimSpace(key)
+	if key != "" {
+		cand := prefix + ":" + key
+		if len(cand) <= actionIDMost && utf8.RuneCountInString(cand) <= actionIDMost && a.claim(cand) {
+			return cand
+		}
+		if len(cand) <= actionIDMost-12 && utf8.RuneCountInString(cand) <= actionIDMost-12 {
+			for i := 2; ; i++ {
+				alt := fmt.Sprintf("%s#%d", cand, i)
+				if a.claim(alt) {
+					return alt
+				}
+			}
+		}
+		sum := sha256.Sum256([]byte(key))
+		base := fmt.Sprintf("%s#h:%x", prefix, sum[:8])
+		if a.claim(base) {
+			return base
+		}
+		for i := 2; ; i++ {
+			alt := fmt.Sprintf("%s#%d", base, i)
+			if a.claim(alt) {
+				return alt
+			}
+		}
+	}
+	for i := 1; ; i++ {
+		alt := fmt.Sprintf("%s#%d", prefix, i)
+		if a.claim(alt) {
+			return alt
+		}
+	}
+}
+
+func stripActionDisambiguator(s string) string {
+	if base, _, ok := strings.Cut(s, "#"); ok {
+		return base
+	}
+	return s
+}
+
 func action(id string, values map[string]string) *wire.Action {
 	return &wire.Action{ID: id, Values: values}
 }
@@ -128,8 +193,11 @@ func spaceTitle(t Track) string {
 	return clipRunes(cmp.Or(strings.TrimSpace(t.Title), strings.TrimSpace(t.Slug), "未命名空间"), wire.StringMost)
 }
 
-// spaceRows appends a row per active space, each sending actionID with its slug, or an empty state when there is none.
-func spaceRows(items []wire.Component, tracks []Track, actionID string) []wire.Component {
+// spaceRows appends a row per active space, each with a unique action ID and its slug in values, or an empty state when there is none.
+func spaceRows(items []wire.Component, tracks []Track, actionID string, ids *actionIDs) []wire.Component {
+	if ids == nil {
+		ids = &actionIDs{}
+	}
 	count := 0
 	seen := make(map[string]struct{}, len(tracks))
 	for _, t := range tracks {
@@ -149,7 +217,7 @@ func spaceRows(items []wire.Component, tracks []Track, actionID string) []wire.C
 			Title:    spaceTitle(t),
 			Subtitle: clipRunes(strings.TrimSpace(t.Description), wire.StringMost),
 			Icon:     "chat",
-			Action:   action(actionID, map[string]string{"slug": clipRunes(slug, wire.StringMost)}),
+			Action:   action(ids.forKey(actionID, slug), map[string]string{"slug": clipRunes(slug, wire.StringMost)}),
 		})
 		count++
 	}
@@ -169,7 +237,9 @@ func pickerView(ctx context.Context, c *Client, title, hint, actionID string) (*
 	if err != nil {
 		return nil, err
 	}
-	items := spaceRows([]wire.Component{secondary(hint)}, tracks, actionID)
+	var ids actionIDs
+	ids.claim("new")
+	items := spaceRows([]wire.Component{secondary(hint)}, tracks, actionID, &ids)
 	if len(items) < wire.ItemsMost {
 		items = append(items, button("new", "新建空间", nil))
 	}
@@ -220,23 +290,10 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		return &wire.ActionResult{Push: &wire.Push{UI: "space", State: slug}}, nil
 	case "edit":
 		return &wire.ActionResult{Push: &wire.Push{UI: "edit", State: slug}}, nil
-	case "pick":
-		sel := strings.TrimSpace(r.Values["space"])
-		if sel == newValue {
-			return &wire.ActionResult{Push: &wire.Push{UI: "new"}}, nil
-		}
-		v, err := pageView(ctx, c, &a.cache, envOf(r), sel)
-		if err != nil {
-			return nil, err
-		}
-		return &wire.ActionResult{View: v}, nil
+	case "pick", "switch":
+		return a.handlePick(ctx, c, r, strings.TrimSpace(r.Values["space"]))
 	case "chat":
-		mid := strings.TrimSpace(r.Values["mid"])
-		sid := strings.TrimSpace(r.Values["sid"])
-		if !validTrackLinkPart(mid) || !validTrackLinkPart(slug) || !validTrackLinkPart(sid) || slug == "health" {
-			return notice("该对话暂时无法直接打开，请刷新后重试")
-		}
-		return &wire.ActionResult{OpenURL: conversationURL(mid, slug, sid)}, nil
+		return a.handleChat(r, "")
 	case "create":
 		title := strings.TrimSpace(r.Values["title"])
 		if title == "" || utf8.RuneCountInString(title) > 80 {
@@ -296,23 +353,53 @@ func (a *App) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	case "start":
 		return a.handleStart(ctx, c, r, strings.TrimSpace(r.Values["slug"]))
 	default:
-		// Apps before UI version 4 send no action values: switcher and start controls name their space in the id.
+		// Unique per-control action IDs (required by native UI stream slot lookup and pre-UI-4 clients).
 		if sel, ok := strings.CutPrefix(r.Action, pickPrefix); ok {
-			sel = strings.TrimSpace(sel)
-			if sel == newValue {
-				return &wire.ActionResult{Push: &wire.Push{UI: "new"}}, nil
-			}
-			v, err := pageView(ctx, c, &a.cache, envOf(r), sel)
-			if err != nil {
-				return nil, err
-			}
-			return &wire.ActionResult{View: v}, nil
+			sel = strings.TrimSpace(cmp.Or(r.Values["space"], stripActionDisambiguator(sel)))
+			return a.handlePick(ctx, c, r, sel)
+		}
+		if strings.HasPrefix(r.Action, "pick#") {
+			return a.handlePick(ctx, c, r, strings.TrimSpace(r.Values["space"]))
+		}
+		if sid, ok := strings.CutPrefix(r.Action, chatPrefix); ok {
+			return a.handleChat(r, stripActionDisambiguator(sid))
+		}
+		if strings.HasPrefix(r.Action, "chat#") {
+			return a.handleChat(r, "")
+		}
+		if target, ok := strings.CutPrefix(r.Action, editPrefix); ok {
+			target = strings.TrimSpace(cmp.Or(r.Values["slug"], stripActionDisambiguator(target), slug))
+			return &wire.ActionResult{Push: &wire.Push{UI: "edit", State: target}}, nil
+		}
+		if strings.HasPrefix(r.Action, "edit#") {
+			return &wire.ActionResult{Push: &wire.Push{UI: "edit", State: slug}}, nil
 		}
 		if explicit, ok := strings.CutPrefix(r.Action, startPrefix); ok {
-			return a.handleStart(ctx, c, r, strings.TrimSpace(explicit))
+			return a.handleStart(ctx, c, r, strings.TrimSpace(cmp.Or(r.Values["slug"], stripActionDisambiguator(explicit))))
 		}
 		return nil, fmt.Errorf("未知操作 %q", r.Action)
 	}
+}
+
+func (a *App) handlePick(ctx context.Context, c *Client, r *ext.UIRequest, sel string) (*wire.ActionResult, error) {
+	if sel == newValue {
+		return &wire.ActionResult{Push: &wire.Push{UI: "new"}}, nil
+	}
+	v, err := pageView(ctx, c, &a.cache, envOf(r), sel)
+	if err != nil {
+		return nil, err
+	}
+	return &wire.ActionResult{View: v}, nil
+}
+
+func (a *App) handleChat(r *ext.UIRequest, fallbackSID string) (*wire.ActionResult, error) {
+	slug := actionSlug(r)
+	mid := strings.TrimSpace(r.Values["mid"])
+	sid := strings.TrimSpace(cmp.Or(r.Values["sid"], fallbackSID))
+	if !validTrackLinkPart(mid) || !validTrackLinkPart(slug) || !validTrackLinkPart(sid) || slug == "health" {
+		return notice("该对话暂时无法直接打开，请刷新后重试")
+	}
+	return &wire.ActionResult{OpenURL: conversationURL(mid, slug, sid)}, nil
 }
 
 func (a *App) handleStart(ctx context.Context, c *Client, r *ext.UIRequest, explicitSlug string) (*wire.ActionResult, error) {
