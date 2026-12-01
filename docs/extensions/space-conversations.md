@@ -21,7 +21,7 @@ The declarative `track_kinds` contribution supplies the `space` kind. Core retai
 
 ## Permissions
 
-- `spaces`: manage domain-space metadata and SPACE.md, including creating and archiving a space.
+- `spaces`: manage domain-space metadata and SPACE.md, including creating and archiving a space, and read and write the words of one open conversation of a space (the iOS conversation page).
 - `assistant.ask`: list a space's conversations and start a new one.
 
 Conversations are read from the hub's space-scoped route (`GET /api/v1/assistant/tracks/{slug}/conversations`), which answers an extension only for spaces its policy shows and leaves out the conversations it hides. A hub without that route refuses it (403 without a scope, or 404/405 when the assistant's manager is older than the hub), and the extension then asks the older assistant listing for the space; counts are then those of the listing.
@@ -39,4 +39,4 @@ go -C extensions/space-conversations test ./...
 scripts/package.sh space-conversations
 ```
 
-The UI uses only declarative SDK views. No JavaScript or executable code runs in the clients. The conversation handoff is a narrow app-owned route containing a computer, space and session, not a general internal-link permission.
+The UI uses only declarative SDK views. No JavaScript or executable code runs in the clients. The conversation handoff is a narrow app-owned route containing a computer, space and session, not a general internal-link permission. On iOS a conversation row instead pushes the extension's own `对话` page (UI `chat`): iPhone builds before the row-tap handoff (persona #18459) show any row `open_url` in a web link card, where that route is an empty page, and a request does not say which build asks. The page shows the conversation's latest 20 messages (the user's and the assistant's words only), a reply field with Send, and Refresh, through `GET`/`POST /api/v1/assistant/tracks/{slug}/conversations/{id}/messages` (spaces scope, only an open conversation of that space the extension is shown). On a hub without those routes it shows the conversation and a pointer to the sidebar space instead; live progress, tools and approvals stay in the native conversation.

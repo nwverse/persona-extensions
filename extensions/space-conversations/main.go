@@ -58,6 +58,7 @@ func program() ext.Program {
 			"space": {Render: a.render, Action: a.action},
 			"new":   {Render: a.render, Action: a.action},
 			"edit":  {Render: a.render, Action: a.action},
+			chatUI:  {Render: a.chatRender, Action: a.chatAction},
 		},
 	}
 }
@@ -398,6 +399,10 @@ func (a *App) handleChat(r *ext.UIRequest, fallbackSID string) (*wire.ActionResu
 	sid := strings.TrimSpace(cmp.Or(r.Values["sid"], fallbackSID))
 	if !validTrackLinkPart(mid) || !validTrackLinkPart(slug) || !validTrackLinkPart(sid) || slug == "health" {
 		return notice("该对话暂时无法直接打开，请刷新后重试")
+	}
+	if r.Platform == wire.PlatformIos {
+		// chat.go: the conversation page, which every iOS build draws, rather than a link older builds cannot open.
+		return chatPush(chatState{Slug: slug, Session: sid, Machine: mid}), nil
 	}
 	return &wire.ActionResult{OpenURL: conversationURL(mid, slug, sid)}, nil
 }
