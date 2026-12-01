@@ -36,7 +36,8 @@ func TestSecrets(t *testing.T) {
 		}
 	}
 	for _, s := range []string{
-		"用 jump-dev 这个别名连测试机，密码在钥匙串的 dev-db 条目",
+		"服务账号 svc-x 的密码在密码管理器的 entry-x 条目",
+		"the password for svc-x is in the password manager entry entry-x",
 		"token: $GITHUB_TOKEN",
 		"api_key=${OPENAI_API_KEY}",
 		"password: <hub secret>",
@@ -45,7 +46,7 @@ func TestSecrets(t *testing.T) {
 		"model-x via provider-x, max tokens: 6000",
 		"token: 120000",
 		"https://example.com/docs/setup",
-		"ssh -p 2222 user-a@host-x",
+		"git clone git@example.com:org-x/repo-x.git",
 		"internal/curate/observeTestHelpers.go",
 	} {
 		if Secret(s) {

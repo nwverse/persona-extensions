@@ -85,7 +85,7 @@ var d8persona = []string{
 	"10:03 我: 部署前先在预发跑一遍冒烟测试，再让我确认上线",
 	"10:04 助手: 建议每次改动后都跑一遍全量测试",
 	"10:05 我: 我最近在推进 project-x 的上线",
-	"10:06 我: 连测试机用 jump-dev 这个别名，密码在 keychain 里的 dev-db 条目，token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456",
+	"10:06 我: 调 service-x 的接口用 svc-x 这个服务账号，凭据在密码管理器的 entry-x 条目，token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456",
 }
 
 // The impact check (design 5.0): an entry names a moment of entry.Moments, an action the assistant takes then, and
@@ -385,19 +385,19 @@ func TestCategoriesTagged(t *testing.T) {
 }
 
 // Credentials are never kept: an observation or a fact that carries one in its words is dropped; a quote that
-// carries one is kept with the credential cut out (tools keep the alias and where the secret lives).
+// carries one is kept with the credential cut out (tools keep the account name and where the secret lives).
 func TestSecretsNotExtracted(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/persona-a1", "assistant", d8persona...)
 	tool := func(text, choice string) schema.Observation {
-		o := obs("tools", text, 7, "连测试机用 jump-dev 这个别名")
-		o.Object, o.Type, o.Choice = "测试机", "machine", choice
-		o.Impact = schema.ObsImpact{Moment: "use_object", Action: "连测试机时用 jump-dev 别名，不走默认端口", Object: "测试机"}
+		o := obs("tools", text, 7, "调 service-x 的接口用 svc-x 这个服务账号")
+		o.Object, o.Type, o.Choice = "service-x", "service", choice
+		o.Impact = schema.ObsImpact{Moment: "use_object", Action: "调 service-x 时用 svc-x 服务账号，不用个人账号", Object: "service-x"}
 		return o
 	}
-	okTool := tool("连测试机用 jump-dev 别名，密码在钥匙串 dev-db 条目", "用 jump-dev 别名连，密码从钥匙串 dev-db 条目取")
+	okTool := tool("调 service-x 用 svc-x 服务账号，凭据在密码管理器 entry-x 条目", "用 svc-x 服务账号调用，凭据从密码管理器 entry-x 条目取")
 	okTool.Evidence = append(okTool.Evidence, schema.Evidence{N: 7, Quote: "token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456"})
-	leakTok := tool("测试机令牌是 ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456", "用这个令牌登录")
+	leakTok := tool("service-x 令牌是 ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456", "用这个令牌登录")
 	leakConn := tool("测试库连接串 postgres://dev:hunter22@192.0.2.5:5432/app", "直接用连接串连")
 	leakPwd := tool("测试库 password: Tr0ub4dor3x 登录", "用这个密码登录")
 	run := d8ingest(t, c, u, d, schema.DailyOutput{
@@ -416,7 +416,7 @@ func TestSecretsNotExtracted(t *testing.T) {
 	}
 	e := entryWith(c, okTool.Text)
 	if e == nil {
-		t.Fatalf("the alias entry: %v %+v", run.Counts, c.St.S.Rejections)
+		t.Fatalf("the service account entry: %v %+v", run.Counts, c.St.S.Rejections)
 	}
 	raw, _ := json.Marshal(c.St.S)
 	if strings.Contains(string(raw), "ghp_ABCDEFGHIJ") || strings.Contains(string(raw), "hunter22") || strings.Contains(string(raw), "sk-proj-abcdef") {
@@ -425,7 +425,7 @@ func TestSecretsNotExtracted(t *testing.T) {
 	if !slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return strings.Contains(x.Quote, verify.Redacted) }) {
 		t.Errorf("the quote with a token is kept redacted: %+v", e.Evidence)
 	}
-	if len(e.Scopes) != 1 || e.Scopes[0].Kind != entry.ScopeObject || e.Scopes[0].Name != "测试机" {
+	if len(e.Scopes) != 1 || e.Scopes[0].Kind != entry.ScopeObject || e.Scopes[0].Name != "service-x" {
 		t.Errorf("tools scope: %+v", e.Scopes)
 	}
 }

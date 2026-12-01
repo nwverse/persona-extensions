@@ -16,7 +16,7 @@ func TestInLanguage(t *testing.T) {
 		ok         bool
 	}{
 		{"zh-Hans", "用户要求给选项时写清楚每个选项是什么", true},
-		{"zh-Hans", "连测试机用 jump-dev 别名，用 model-x-1.0 跑 tool-x --provider provider-x", true},
+		{"zh-Hans", "生成摘要时用 model-x-1.0，命令是 tool-x --provider provider-x", true},
 		{"zh-Hans", "派 Agent 时带上 project-x 的 deploy checklist", true},
 		{"zh-Hans", "The user wants every option spelled out", false},
 		{"zh-Hans", "ユーザーは選択肢を全部書いてほしい", false},
@@ -82,8 +82,8 @@ func TestHasScriptContamination(t *testing.T) {
 		{"en_thai_bleed", "en", "Summarize key points before ภาษาไทย deep dives.", true},
 		{"en_hangul_bleed", "en", "Keep answers concise and 한국어 structured.", true},
 		// Normal mixed Chinese + English technical prose must NOT false-positive.
-		{"zh_mixed_tech_prose", "zh-Hans", "使用 Go 1.25、Docker Compose、GitHub Actions 和 REST API 跑 fast 门禁，检查 JSON/UTF-8 编码", false},
-		{"zh_cli_flags_and_paths", "zh-Hans", "通过 ssh -T 和 gofmt -w 检查 internal/norm/lang.go，避免本机执行 go test -race", false},
+		{"zh_mixed_tech_prose", "zh-Hans", "使用 Go 1.25、Docker Compose、GitHub Actions 和 REST API 跑 lint 检查，核对 JSON/UTF-8 编码", false},
+		{"zh_cli_flags_and_paths", "zh-Hans", "通过 git diff --stat 和 gofmt -w 检查 internal/norm/lang.go，再执行 go test -race", false},
 		{"zh_acronyms_numbers_punct", "zh-Hans", "目标 P99 < 100ms（OAuth2/JWT + HTTP 200），预算 16 KB，占比 45%～60%。", false},
 		{"zh_greek_math_symbols", "zh-Hans", "实验关注 α=0.05、β=0.8、延迟 Δt<50μs、3σ 阈值、λ 衰减与 Ω 复杂度", false},
 		{"zh_latin_diacritics", "zh-Hans", "评审 résumé 模板和 naïve 方案，在 café 场景下保持简洁", false},
