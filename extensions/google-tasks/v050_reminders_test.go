@@ -518,3 +518,198 @@ func TestReminderBackgroundGoroutineLoopDeterministic(t *testing.T) {
 		t.Fatalf("expected 1 event across 2 same-day ticks, got %d", evHub.count())
 	}
 }
+
+func TestRemindersLocalCreateMoveAndReopenWithRealDefaultListID(t *testing.T) {
+	const (
+		primaryID = "MDk4NzY1NDMyMQ"
+		workID    = "bGlzdC13b3Jr"
+	)
+	var mu sync.Mutex
+	listsData := map[string][]task{
+		primaryID: {
+			{
+				ID:        "t-done",
+				Title:     "Previously finished task",
+				Status:    "completed",
+				Completed: "2026-11-29T01:00:00.000Z",
+				Due:       "2026-11-30T00:00:00.000Z",
+			},
+		},
+		workID: {},
+	}
+	resolveList := func(raw string) string {
+		if raw == "" || raw == "@default" {
+			return primaryID
+		}
+		return raw
+	}
+
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"SYNTH_AT_DEF","expires_in":3600}`))
+	}))
+	defer oauthSrv.Close()
+
+	var tasksSrvURL string
+	tasksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/users/@me/lists" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"MDk4NzY1NDMyMQ","title":"My Tasks"},{"id":"bGlzdC13b3Jr","title":"Work"}]}`))
+			return
+		}
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) < 3 || parts[0] != "lists" || parts[2] != "tasks" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		lid := resolveList(parts[1])
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && len(parts) == 3:
+			showCompleted := r.URL.Query().Get("showCompleted") == "true"
+			var items []task
+			for _, it := range listsData[lid] {
+				if !showCompleted && it.Status == "completed" {
+					continue
+				}
+				items = append(items, it)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+
+		case r.Method == http.MethodPost && len(parts) == 3:
+			var body struct {
+				Title string `json:"title"`
+				Due   string `json:"due"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			created := task{
+				ID:     "t-created",
+				Title:  body.Title,
+				Status: "needsAction",
+				Due:    body.Due,
+			}
+			listsData[lid] = append(listsData[lid], created)
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       created.ID,
+				"title":    created.Title,
+				"status":   created.Status,
+				"due":      created.Due,
+				"selfLink": tasksSrvURL + "/lists/" + lid + "/tasks/" + created.ID,
+			})
+
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "move":
+			tid := parts[3]
+			dest := resolveList(r.URL.Query().Get("destinationTasklist"))
+			var moved task
+			found := false
+			kept := listsData[lid][:0]
+			for _, it := range listsData[lid] {
+				if it.ID == tid {
+					moved = it
+					found = true
+					continue
+				}
+				kept = append(kept, it)
+			}
+			listsData[lid] = kept
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			listsData[dest] = append(listsData[dest], moved)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       moved.ID,
+				"title":    moved.Title,
+				"status":   moved.Status,
+				"due":      moved.Due,
+				"selfLink": tasksSrvURL + "/lists/" + dest + "/tasks/" + moved.ID,
+			})
+
+		case r.Method == http.MethodPatch && len(parts) == 4:
+			tid := parts[3]
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			for i, it := range listsData[lid] {
+				if it.ID == tid {
+					if st, ok := patch["status"].(string); ok {
+						it.Status = st
+					}
+					if _, hasComp := patch["completed"]; hasComp && patch["completed"] == nil {
+						it.Completed = ""
+					}
+					listsData[lid][i] = it
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id":       it.ID,
+						"title":    it.Title,
+						"status":   it.Status,
+						"due":      it.Due,
+						"selfLink": tasksSrvURL + "/lists/" + lid + "/tasks/" + it.ID,
+					})
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tasksSrv.Close()
+	tasksSrvURL = tasksSrv.URL
+
+	dir := t.TempDir()
+	ts := newTestTokenSource(t, dir, "cid.apps.googleusercontent.com", "SYNTH_CS", "SYNTH_RT", "", oauthSrv.URL)
+	ts.http = oauthSrv.Client()
+	remStore, err := openReminderStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evHub := &fakeEventHub{}
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	clock := time.Date(2026, 11, 29, 10, 0, 0, 0, loc)
+
+	a := &app{
+		client:          newClient(tasksSrv.URL, ts),
+		eventHub:        evHub,
+		receipts:        newWriteStore(""),
+		reminders:       remStore,
+		reminderCfg:     defaultReminderConfig(),
+		defaultTaskList: "@default",
+		timezone:        "Asia/Shanghai",
+		now:             func() time.Time { return clock },
+	}
+	a.client.http = tasksSrv.Client()
+	ctx := context.Background()
+
+	// Baseline poll initializes KnownTasks against real list IDs.
+	if out := a.pollRemindersOnce(ctx); out != pollNoop || evHub.count() != 0 {
+		t.Fatalf("baseline poll = %s, events = %d", out, evHub.count())
+	}
+
+	// 1. Create an imminent task on @default via gtasks_create -> must NOT fire external-new alert.
+	if _, err := a.doAction(ctx, "req-create-1", "gtasks_create", json.RawMessage(`{"title":"Local default task","due":"2026-11-30"}`)); err != nil {
+		t.Fatalf("gtasks_create failed: %v", err)
+	}
+	if out := a.pollRemindersOnce(ctx); out != pollNoop || evHub.count() != 0 {
+		t.Fatalf("locally created @default task triggered false reminder: out=%s events=%+v", out, evHub.all())
+	}
+
+	// 2. Move the imminent task to another list via gtasks_update -> must NOT fire external-new alert.
+	if _, err := a.doAction(ctx, "req-move-1", "gtasks_update", json.RawMessage(`{"task_id":"t-created","destination_tasklist":"bGlzdC13b3Jr"}`)); err != nil {
+		t.Fatalf("gtasks_update move failed: %v", err)
+	}
+	if out := a.pollRemindersOnce(ctx); out != pollNoop || evHub.count() != 0 {
+		t.Fatalf("locally moved task triggered false reminder: out=%s events=%+v", out, evHub.all())
+	}
+
+	// 3. Reopen a completed imminent task via gtasks_complete(completed=false) -> must NOT fire external-new alert.
+	if _, err := a.doAction(ctx, "req-reopen-1", "gtasks_complete", json.RawMessage(`{"task_id":"t-done","completed":false}`)); err != nil {
+		t.Fatalf("gtasks_complete reopen failed: %v", err)
+	}
+	if out := a.pollRemindersOnce(ctx); out != pollNoop || evHub.count() != 0 {
+		t.Fatalf("locally reopened task triggered false reminder: out=%s events=%+v", out, evHub.all())
+	}
+}
