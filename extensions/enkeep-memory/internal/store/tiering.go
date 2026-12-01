@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,7 @@ import (
 )
 
 const (
-	// Hot retention windows for state.json cold/hot tiering (design §2.2.3, tightened in 0.5.2 PR 3).
+	// Hot retention windows for state.json cold/hot tiering (design §2.2.3, tightened in 0.5.2 PR 3/PR 4).
 	HotDigestsDays          = 14
 	HotRejectionsDays       = 14
 	HotDigsSkipDays         = 30
@@ -27,8 +28,9 @@ const (
 	HotDoneIndexDays        = 90
 	HotRunReportsKeep       = 30
 	HotProposalsDecidedDays = 7
-	HotColdEntryDays        = 7
-	HotInactiveItemDays     = 60
+	// HotColdEntryDays is 0: unreferenced retired/merged/invalidated non-Live entries move to entries-cold.jsonl immediately.
+	HotColdEntryDays    = 0
+	HotInactiveItemDays = 60
 )
 
 // ArchivedDigest preserves the original State.Digests map key alongside the Digest payload.
@@ -54,6 +56,7 @@ type CompactStateReport struct {
 	ProposalsArchived    int    `json:"proposals_archived"`
 	ItemsMoved           int    `json:"items_moved"`
 	ItemsArchived        int    `json:"items_archived"`
+	QuotesExternalized   int    `json:"quotes_externalized,omitempty"`
 	LegacyMemoryArchived bool   `json:"legacy_memory_archived"`
 }
 
@@ -63,6 +66,10 @@ func (s *Store) doneIndexPath() string {
 
 func (s *Store) itemsSidecarPath() string {
 	return filepath.Join(s.Dir, "items-v3.json")
+}
+
+func (s *Store) quotesSidecarPath() string {
+	return filepath.Join(s.Dir, "quotes-v3.jsonl")
 }
 
 func (s *Store) archiveDir() string {
@@ -250,29 +257,219 @@ func (s *Store) saveItemsSidecarLocked() error {
 	if s.Dir == "" {
 		return nil
 	}
-	return writeItemsSidecarAtomic(s.itemsSidecarPath(), s.S.Items)
+	err := writeItemsSidecarAtomic(s.itemsSidecarPath(), s.S.Items)
+	s.invalidateItemsIndex()
+	return err
 }
 
-// LookupItem streams items-v3.json looking for a single Item by id without loading all items into RAM.
+func (s *Store) invalidateItemsIndex() {
+	if s == nil {
+		return
+	}
+	s.itemsIdxMu.Lock()
+	s.itemsIdx = nil
+	s.itemsIdxMu.Unlock()
+}
+
+// LookupItem resolves a single Item by id from items-v3.json via an auto-validated byte-offset index and ReadAt
+// without loading all items into RAM.
 func (s *Store) LookupItem(id string) (*Item, bool, error) {
 	if s == nil || s.Dir == "" || id == "" {
 		return nil, false, nil
 	}
-	if !s.HasItemsSidecar() {
-		return nil, false, nil
+	return lookupItemIndexed(s.itemsSidecarPath(), &s.itemsIdxMu, &s.itemsIdx, id)
+}
+
+// HasQuoteSidecar reports whether entry.Evidence quotes are externalized in quotes-v3.jsonl.
+func (s *Store) HasQuoteSidecar() bool {
+	if s == nil || s.Dir == "" {
+		return false
 	}
-	var found *Item
-	err := streamItemsSidecar(s.itemsSidecarPath(), func(k string, it *Item) error {
-		if k == id {
-			found = it
+	_, err := os.Stat(s.quotesSidecarPath())
+	return err == nil
+}
+
+func (s *Store) ensureQuoteSidecar() *QuoteSidecar {
+	if s == nil || s.Dir == "" {
+		return nil
+	}
+	if s.quoteSidecar == nil || s.quoteSidecar.Path() != s.quotesSidecarPath() {
+		s.quoteSidecar = NewQuoteSidecar(s.quotesSidecarPath())
+	}
+	if s.S != nil && s.S.quotes != s.quoteSidecar {
+		s.S.quotes = s.quoteSidecar
+	}
+	return s.quoteSidecar
+}
+
+// LookupQuote resolves an externalized quote by its content key from quotes-v3.jsonl using ReadAt.
+func (s *Store) LookupQuote(ref string) (string, bool, error) {
+	if s == nil || s.Dir == "" || ref == "" {
+		return "", false, nil
+	}
+	return s.ensureQuoteSidecar().Lookup(ref)
+}
+
+// externalizeInlineQuotesLocked strips any inline entry.Evidence.Quote values on hot entries into quotes-v3.jsonl
+// before state.json is written. Fast-paths with zero allocations and zero disk writes when no inline quotes exist.
+// Call with the store's lock held.
+func (s *Store) externalizeInlineQuotesLocked() error {
+	if s == nil || s.S == nil || s.Dir == "" || len(s.S.Entries) == 0 {
+		return nil
+	}
+	var affectedIDs []string
+	var newQuotes map[string]string
+	for id, e := range s.S.Entries {
+		if e == nil || len(e.Evidence) == 0 {
+			continue
+		}
+		hasInline := false
+		for i := range e.Evidence {
+			if q := e.Evidence[i].Quote; q != "" {
+				hasInline = true
+				ref := entry.QuoteRefFor(q)
+				if newQuotes == nil {
+					newQuotes = map[string]string{}
+				}
+				newQuotes[ref] = q
+			}
+		}
+		if hasInline {
+			affectedIDs = append(affectedIDs, id)
+		}
+	}
+	if len(affectedIDs) == 0 {
+		s.ensureQuoteSidecar()
+		return nil
+	}
+	qs := s.ensureQuoteSidecar()
+	if _, err := qs.AppendBatch(newQuotes); err != nil {
+		return fmt.Errorf("append quotes-v3.jsonl: %w", err)
+	}
+	for _, id := range affectedIDs {
+		e := s.MutateEntry(id)
+		if e == nil {
+			continue
+		}
+		for i := range e.Evidence {
+			if q := e.Evidence[i].Quote; q != "" {
+				e.Evidence[i].QuoteRef = entry.QuoteRefFor(q)
+				e.Evidence[i].Quote = ""
+			}
+		}
+	}
+	return nil
+}
+
+// ScrubQuoteSidecar removes unreferenced QuoteRefs from quotes-v3.jsonl after ForgetSources drops evidence.
+// Zero-hit (empty droppedRefs or all refs still referenced) performs zero writes and preserves file mtime.
+// Call with the store's lock held.
+func (s *Store) ScrubQuoteSidecar(droppedRefs map[string]bool) error {
+	if s == nil || s.Dir == "" || len(droppedRefs) == 0 || !s.HasQuoteSidecar() {
+		return nil
+	}
+	toDrop := maps.Clone(droppedRefs)
+	if s.S != nil {
+		for _, e := range s.S.Entries {
+			if e == nil {
+				continue
+			}
+			for i := range e.Evidence {
+				if ref := e.Evidence[i].QuoteRef; ref != "" {
+					delete(toDrop, ref)
+				}
+			}
+		}
+	}
+	if len(toDrop) == 0 {
+		return nil
+	}
+	if _, serr := os.Stat(s.coldEntriesPath()); serr == nil {
+		_ = streamPlainJSONL(s.coldEntriesPath(), func(line []byte) error {
+			var e entry.Entry
+			if json.Unmarshal(line, &e) != nil {
+				return nil
+			}
+			for i := range e.Evidence {
+				if ref := e.Evidence[i].QuoteRef; ref != "" {
+					delete(toDrop, ref)
+				}
+			}
+			if len(toDrop) == 0 {
+				return ErrStopStream
+			}
+			return nil
+		})
+	}
+	if len(toDrop) == 0 {
+		return nil
+	}
+	changed, err := rewriteQuotesSidecarFile(s.quotesSidecarPath(), toDrop)
+	if err != nil {
+		return err
+	}
+	if changed {
+		s.ensureQuoteSidecar().Invalidate()
+	}
+	return nil
+}
+
+func rewriteQuotesSidecarFile(path string, dropKeys map[string]bool) (bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	// Pass 1: check for any hit without writing disk so 0-hit preserves file bytes & mtime.
+	hit := false
+	if err := streamPlainJSONL(path, func(line []byte) error {
+		if k, ok := extractQuoteRecordKey(line); ok && dropKeys[k] {
+			hit = true
 			return ErrStopStream
 		}
 		return nil
-	})
-	if err != nil && !errors.Is(err, ErrStopStream) {
-		return nil, false, err
+	}); err != nil && !errors.Is(err, ErrStopStream) {
+		return false, err
 	}
-	return found, found != nil, nil
+	if !hit {
+		return false, nil
+	}
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return false, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	bw := bufio.NewWriterSize(tmp, eventStreamBufSize)
+	if err := streamPlainJSONL(path, func(line []byte) error {
+		if k, ok := extractQuoteRecordKey(line); ok && dropKeys[k] {
+			return nil
+		}
+		if _, err := bw.Write(line); err != nil {
+			return err
+		}
+		return bw.WriteByte('\n')
+	}); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := bw.Flush(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	// Keep empty quotes-v3.jsonl file intact so HasQuoteSidecar() stays active even if all quotes were scrubbed.
+	if err := os.Rename(tmpName, path); err != nil {
+		return false, err
+	}
+	_ = SyncDir(dir)
+	return true, nil
 }
 
 func streamItemsSidecar(path string, fn func(id string, it *Item) error) error {
@@ -681,11 +878,21 @@ func (s *Store) StreamArchivedRejections(fn func(Rejection) error) error {
 // erasing data matching from/droppedDoneKeys/goneTexts with zero writes on untouched segments.
 // Call with the store's lock held.
 func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys map[string]bool, goneTexts []string, scrubLegacy func([]byte) []byte) (removed int, extraGone []string, err error) {
+	return s.ScrubColdArchivesWithQuotes(from, droppedDoneKeys, goneTexts, scrubLegacy, nil)
+}
+
+// ScrubColdArchivesWithQuotes extends ScrubColdArchives with hot dropped QuoteRefs so quotes-v3.jsonl
+// is scrubbed in a single pass (zero writes on 0-hit). Call with the store's lock held.
+func (s *Store) ScrubColdArchivesWithQuotes(from func(ref string) bool, droppedDoneKeys map[string]bool, goneTexts []string, scrubLegacy func([]byte) []byte, droppedQuoteRefs map[string]bool) (removed int, extraGone []string, err error) {
 	if s == nil || s.Dir == "" || s.NoEvents {
 		return 0, nil, nil
 	}
 	if droppedDoneKeys == nil {
 		droppedDoneKeys = map[string]bool{}
+	}
+	var allDroppedQuoteRefs map[string]bool
+	if len(droppedQuoteRefs) > 0 {
+		allDroppedQuoteRefs = maps.Clone(droppedQuoteRefs)
 	}
 
 	// 1. archive/done-*.jsonl.gz
@@ -862,7 +1069,18 @@ func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys ma
 				return line, true, nil
 			}
 			before := len(e.Evidence)
-			e.Evidence = slices.DeleteFunc(e.Evidence, func(ev entry.Evidence) bool { return from(ev.Ref) })
+			e.Evidence = slices.DeleteFunc(e.Evidence, func(ev entry.Evidence) bool {
+				if !from(ev.Ref) {
+					return false
+				}
+				if ev.QuoteRef != "" {
+					if allDroppedQuoteRefs == nil {
+						allDroppedQuoteRefs = map[string]bool{}
+					}
+					allDroppedQuoteRefs[ev.QuoteRef] = true
+				}
+				return true
+			})
 			if len(e.Evidence) == before {
 				return line, true, nil
 			}
@@ -879,6 +1097,13 @@ func (s *Store) ScrubColdArchives(from func(ref string) bool, droppedDoneKeys ma
 		})
 		if rerr != nil {
 			err = errors.Join(err, rerr)
+		}
+	}
+
+	// 7b. quotes-v3.jsonl sidecar (zero reads & zero writes when allDroppedQuoteRefs is empty)
+	if len(allDroppedQuoteRefs) > 0 && s.HasQuoteSidecar() {
+		if qerr := s.ScrubQuoteSidecar(allDroppedQuoteRefs); qerr != nil {
+			err = errors.Join(err, qerr)
 		}
 	}
 
@@ -1016,6 +1241,7 @@ func (s *Store) scrubItemsSidecar(from func(ref string) bool) (removed int, extr
 		return removed, extraGone, err
 	}
 	_ = SyncDir(dir)
+	s.invalidateItemsIndex()
 	return removed, extraGone, nil
 }
 
@@ -1072,7 +1298,6 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 	doneShownCut := addDaysStr(asOf, -HotDoneShownDays)
 	doneArchCut := addDaysStr(asOf, -HotDoneIndexDays)
 	propCut := addDaysStr(asOf, -HotProposalsDecidedDays)
-	entryColdCut := addDaysStr(asOf, -HotColdEntryDays)
 	itemColdCut := addDaysStr(asOf, -HotInactiveItemDays)
 
 	// 1. Digests (> 14d -> archive/digests-YYYY-MM.jsonl.gz)
@@ -1196,14 +1421,14 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		}
 	}
 
-	// 8. Cold entries (100% Live + Deleted + marked-wrong + recent 30d + referenced stay hot;
-	// only inactive retired/merged_into older than 30d move to archive/entries-cold.jsonl).
+	// 8. Cold entries (100% Live + Deleted + marked-wrong + referenced stay hot;
+	// all unreferenced retired/merged_into/invalidated non-Live entries move immediately to archive/entries-cold.jsonl).
 	referenced := map[string]bool{}
 	for _, e := range st.Entries {
 		if e == nil {
 			continue
 		}
-		if e.Live() || e.Deleted || isMarkedWrongEntry(e) || entryDay(e) >= entryColdCut {
+		if e.Live() || e.Deleted || isMarkedWrongEntry(e) {
 			if e.Parent != "" {
 				referenced[e.Parent] = true
 			}
@@ -1217,6 +1442,7 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 	}
 	var coldEntries []*entry.Entry
 	var dropEntryIDs []string
+	dropEntrySet := map[string]bool{}
 	for id, e := range st.Entries {
 		if e == nil {
 			continue
@@ -1224,10 +1450,33 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		if e.Live() || e.Deleted || isMarkedWrongEntry(e) || referenced[id] {
 			continue
 		}
-		if (e.Status == entry.Retired || e.MergedInto != "") && entryDay(e) != "" && entryDay(e) < entryColdCut {
+		if e.Status == entry.Retired || e.MergedInto != "" || e.ValidTo != "" {
 			coldEntries = append(coldEntries, e)
 			dropEntryIDs = append(dropEntryIDs, id)
+			dropEntrySet[id] = true
 			rep.ColdEntriesArchived++
+		}
+	}
+
+	// 8b. Externalize entry.Evidence.Quote on remaining hot entries to quotes-v3.jsonl sidecar.
+	hadQuoteSidecar := s.HasQuoteSidecar()
+	hotInlineQuotes := map[string]string{}
+	var quoteEntryIDs []string
+	for id, e := range st.Entries {
+		if e == nil || dropEntrySet[id] || len(e.Evidence) == 0 {
+			continue
+		}
+		hasInline := false
+		for i := range e.Evidence {
+			if q := e.Evidence[i].Quote; q != "" {
+				hasInline = true
+				ref := entry.QuoteRefFor(q)
+				hotInlineQuotes[ref] = q
+				rep.QuotesExternalized++
+			}
+		}
+		if hasInline {
+			quoteEntryIDs = append(quoteEntryIDs, id)
 		}
 	}
 
@@ -1338,6 +1587,28 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 	if err := writeItemsSidecarAtomic(s.itemsSidecarPath(), hotItems); err != nil {
 		return nil, fmt.Errorf("write items-v3.json: %w", err)
 	}
+	s.invalidateItemsIndex()
+
+	// Write or update quotes-v3.jsonl sidecar (idempotent: zero disk writes when already tiered with no new inline quotes).
+	if !hadQuoteSidecar {
+		keys := sortedMapKeys(hotInlineQuotes)
+		if err := writePlainJSONLAtomic(s.quotesSidecarPath(), func(enc *json.Encoder) error {
+			for _, k := range keys {
+				if err := enc.Encode(QuoteRecord{K: k, Q: hotInlineQuotes[k]}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("write quotes-v3.jsonl: %w", err)
+		}
+		s.ensureQuoteSidecar().Invalidate()
+	} else if len(hotInlineQuotes) > 0 {
+		if _, err := s.ensureQuoteSidecar().AppendBatch(hotInlineQuotes); err != nil {
+			return nil, fmt.Errorf("append quotes-v3.jsonl: %w", err)
+		}
+	}
+	s.ensureQuoteSidecar()
 
 	// Apply removals to hot state.
 	for _, k := range dropDigestKeys {
@@ -1355,6 +1626,18 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 	}
 	for _, id := range dropEntryIDs {
 		delete(st.Entries, id)
+	}
+	for _, id := range quoteEntryIDs {
+		e := s.MutateEntry(id)
+		if e == nil {
+			continue
+		}
+		for i := range e.Evidence {
+			if q := e.Evidence[i].Quote; q != "" {
+				e.Evidence[i].QuoteRef = entry.QuoteRefFor(q)
+				e.Evidence[i].Quote = ""
+			}
+		}
 	}
 	if archiveLegacy {
 		st.LegacyMemory = nil
@@ -1398,18 +1681,6 @@ func isMarkedWrongEntry(e *entry.Entry) bool {
 		return false
 	}
 	return e.Verdicts[len(e.Verdicts)-1].Mark == "wrong"
-}
-
-func entryDay(e *entry.Entry) string {
-	if e == nil {
-		return ""
-	}
-	for _, s := range []string{e.Updated, e.StatusAt, e.Last, e.First} {
-		if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
-			return s[:10]
-		}
-	}
-	return ""
 }
 
 func proposalDay(p *Proposal) string {

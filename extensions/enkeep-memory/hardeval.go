@@ -1185,7 +1185,7 @@ func heMemories(st *store.State, ov *overview.State, cog []string, f heFilter, c
 // (memsrc.HubPageWith / CompileResident) with ResidentBytes=budget; otherwise it preserves legacy v0.4 behavior.
 func heMemoriesWithV05(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options) map[string]string {
 	mem := map[string]string{"none": ""}
-	tpl := entry.TemplateQuotes(st.Entries)
+	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
 	// scatter: memory.entries' order up to beta.49.
 	var pool []*entry.Entry
 	for _, e := range st.Entries {
@@ -1229,7 +1229,7 @@ func heMemoriesWithV05(st *store.State, ov *overview.State, cog []string, f heFi
 			return p.Used() && len(p.Categories) == 0 && p.OriginSpace == "" && !f.patternOut(st, p, cutoff)
 		}) {
 			lines = append(lines, "- "+overview.Text(p))
-			if k := entry.KindOfFacet(p.Facet); k != "" && !entry.TemplateBacked(st.Entries, p.EvidenceIDs, tpl) {
+			if k := entry.KindOfFacet(p.Facet); k != "" && !entry.TemplateBackedWith(st.Entries, p.EvidenceIDs, tpl, st.QuoteOf) {
 				if p.LastEvidence > l1LatestDay {
 					l1LatestDay = p.LastEvidence
 				}

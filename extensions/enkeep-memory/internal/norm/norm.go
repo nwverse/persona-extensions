@@ -8,6 +8,7 @@ package norm
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -106,63 +107,123 @@ func Contains(s, sub string) bool {
 	return q != "" && strings.Contains(Q(s), q)
 }
 
-// Jaccard is the similarity of two texts' character bigrams (canonical form), 0–1.
-func Jaccard(a, b string) float64 {
-	ba, bb := bigrams(Q(a)), bigrams(Q(b))
-	if len(ba) == 0 || len(bb) == 0 {
-		if Q(a) == Q(b) {
+// BigramSet holds the canonical form and sorted, deduplicated packed rune bigrams of a text.
+// Precomputing a BigramSet once avoids repeated normalization and map allocations during pairwise comparisons.
+type BigramSet struct {
+	canon   string
+	bigrams []uint64
+}
+
+// singleRuneBigramMask distinguishes a single-rune canonical text from any 2-rune pair (all valid Unicode runes <= 0x10FFFF).
+const singleRuneBigramMask = uint64(0xFFFFFFFF)
+
+// NewBigramSet computes the canonical BigramSet of s.
+func NewBigramSet(s string) BigramSet {
+	q := Q(s)
+	if q == "" {
+		return BigramSet{}
+	}
+	rs := []rune(q)
+	if len(rs) == 1 {
+		return BigramSet{
+			canon:   q,
+			bigrams: []uint64{uint64(uint32(rs[0]))<<32 | singleRuneBigramMask},
+		}
+	}
+	bg := make([]uint64, len(rs)-1)
+	for i := 0; i+1 < len(rs); i++ {
+		bg[i] = uint64(uint32(rs[i]))<<32 | uint64(uint32(rs[i+1]))
+	}
+	slices.Sort(bg)
+	bg = slices.Compact(bg)
+	return BigramSet{canon: q, bigrams: bg}
+}
+
+// Len returns the number of unique canonical bigrams in b.
+func (b BigramSet) Len() int { return len(b.bigrams) }
+
+// Values returns the sorted, deduplicated packed canonical bigrams of b.
+func (b BigramSet) Values() []uint64 { return b.bigrams }
+
+// Canon returns the canonicalized string Q(s) of b.
+func (b BigramSet) Canon() string { return b.canon }
+
+// SharedSets returns the number of shared unique canonical bigrams between a and b.
+func SharedSets(a, b BigramSet) int {
+	as, bs := a.bigrams, b.bigrams
+	i, j, inter := 0, 0, 0
+	for i < len(as) && j < len(bs) {
+		av, bv := as[i], bs[j]
+		if av == bv {
+			inter++
+			i++
+			j++
+		} else if av < bv {
+			i++
+		} else {
+			j++
+		}
+	}
+	return inter
+}
+
+// JaccardSets returns the bigram Jaccard similarity of two precomputed BigramSets, bit-identical to Jaccard.
+func JaccardSets(a, b BigramSet) float64 {
+	if len(a.bigrams) == 0 || len(b.bigrams) == 0 {
+		if a.canon == b.canon {
 			return 1
 		}
 		return 0
 	}
-	inter := 0
-	for k := range ba {
-		if bb[k] {
-			inter++
-		}
-	}
-	return float64(inter) / float64(len(ba)+len(bb)-inter)
+	inter := SharedSets(a, b)
+	return float64(inter) / float64(len(a.bigrams)+len(b.bigrams)-inter)
 }
 
-func bigrams(s string) map[string]bool {
-	rs := []rune(s)
-	out := map[string]bool{}
-	for i := 0; i+1 < len(rs); i++ {
-		out[string(rs[i:i+2])] = true
+// JaccardSetsAtLeast reports whether JaccardSets(a, b) >= minJ using an exact O(1) length-ratio short-circuit.
+func JaccardSetsAtLeast(a, b BigramSet, minJ float64) bool {
+	la, lb := len(a.bigrams), len(b.bigrams)
+	if la == 0 || lb == 0 {
+		if a.canon == b.canon {
+			return 1 >= minJ
+		}
+		return 0 >= minJ
 	}
-	if len(rs) == 1 {
-		out[s] = true
+	lo, hi := la, lb
+	if lo > hi {
+		lo, hi = hi, lo
 	}
-	return out
+	// Since inter <= lo and la + lb - inter >= hi, Jaccard <= lo / hi.
+	if float64(lo)/float64(hi) < minJ {
+		return false
+	}
+	inter := SharedSets(a, b)
+	return float64(inter)/float64(la+lb-inter) >= minJ
+}
+
+// OverlapSets returns the Szymkiewicz–Simpson overlap coefficient of two precomputed BigramSets, bit-identical to Overlap.
+func OverlapSets(a, b BigramSet) float64 {
+	if len(a.bigrams) == 0 || len(b.bigrams) == 0 {
+		if a.canon == b.canon {
+			return 1
+		}
+		return 0
+	}
+	inter := SharedSets(a, b)
+	return float64(inter) / float64(min(len(a.bigrams), len(b.bigrams)))
+}
+
+// Jaccard is the similarity of two texts' character bigrams (canonical form), 0–1.
+func Jaccard(a, b string) float64 {
+	return JaccardSets(NewBigramSet(a), NewBigramSet(b))
 }
 
 // Shared is how many character bigrams (canonical form) two texts have in common.
 func Shared(a, b string) int {
-	ba, bb := bigrams(Q(a)), bigrams(Q(b))
-	n := 0
-	for k := range ba {
-		if bb[k] {
-			n++
-		}
-	}
-	return n
+	return SharedSets(NewBigramSet(a), NewBigramSet(b))
 }
 
 // Overlap is the Szymkiewicz–Simpson overlap coefficient of two texts' character bigrams (canonical form),
 // |A ∩ B| / min(|A|, |B|), 0–1. Unlike Jaccard, it detects when a short clause is largely contained in a longer line.
 func Overlap(a, b string) float64 {
-	ba, bb := bigrams(Q(a)), bigrams(Q(b))
-	if len(ba) == 0 || len(bb) == 0 {
-		if Q(a) == Q(b) {
-			return 1
-		}
-		return 0
-	}
-	inter := 0
-	for k := range ba {
-		if bb[k] {
-			inter++
-		}
-	}
-	return float64(inter) / float64(min(len(ba), len(bb)))
+	return OverlapSets(NewBigramSet(a), NewBigramSet(b))
 }

@@ -1472,7 +1472,7 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 		}
 	}
 	legacyBefore := bytes.Clone(c.St.S.LegacyMemory)
-	n, texts := c.forgetEntries(from)
+	n, texts, droppedQuoteRefs := c.forgetEntries(from)
 	removed += n
 	if n > 0 || !bytes.Equal(legacyBefore, c.St.S.LegacyMemory) {
 		stateChanged = true
@@ -1654,7 +1654,7 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 			}
 			return raw
 		}
-		if coldRemoved, extraGone, cerr := c.St.ScrubColdArchives(from, droppedDoneKeys, gone, scrubLegacy); cerr != nil {
+		if coldRemoved, extraGone, cerr := c.St.ScrubColdArchivesWithQuotes(from, droppedDoneKeys, gone, scrubLegacy, droppedQuoteRefs); cerr != nil {
 			c.logf("cold archive scrub: %v", cerr)
 		} else {
 			removed += coldRemoved
@@ -1742,10 +1742,10 @@ func kbWords(lang string) kbLine {
 
 // worldSources counts an entry's independent sources: distinct units, one unit however often it is cited, and units
 // carrying the same words (a cross-post, a forward) as one.
-func worldSources(ev []entry.Evidence) int {
+func worldSources(s *store.State, ev []entry.Evidence) int {
 	var se []store.Evidence
 	for _, e := range ev {
-		se = append(se, store.Evidence{Chat: e.Ref, Quote: e.Quote})
+		se = append(se, store.Evidence{Chat: e.Ref, Quote: s.QuoteOf(e)})
 	}
 	return sources(se)
 }
@@ -1788,7 +1788,7 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		}
 		var quoted *entry.Evidence
 		for i := range e.Evidence {
-			if strings.TrimSpace(e.Evidence[i].Quote) != "" {
+			if strings.TrimSpace(c.St.S.QuoteOf(e.Evidence[i])) != "" {
 				quoted = &e.Evidence[i]
 				break
 			}
@@ -1806,7 +1806,7 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		if target == "" {
 			continue
 		}
-		if ss := worldSources(e.Evidence) < 2; e.SingleSource != ss {
+		if ss := worldSources(c.St.S, e.Evidence) < 2; e.SingleSource != ss {
 			e = c.mutateEntryPtr(e)
 			e.SingleSource = ss
 		}
@@ -1820,9 +1820,9 @@ func (c *Curator) proposeWorldWithKnown(days []string, k *known, loadKnown func(
 		line := "- " + w.Fact + text + w.Open + mark + w.Close
 		var ev []store.Evidence
 		for _, x := range e.Evidence {
-			ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Speaker: x.Speaker, Role: x.Role, Quote: x.Quote})
+			ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Speaker: x.Speaker, Role: x.Role, Quote: c.St.S.QuoteOf(x)})
 		}
-		detail := fmt.Sprintf("写进「%s」：%d 个独立来源", target, worldSources(e.Evidence))
+		detail := fmt.Sprintf("写进「%s」：%d 个独立来源", target, worldSources(c.St.S, e.Evidence))
 		if e.SingleSource {
 			detail = fmt.Sprintf("写进「%s」：目前只有一个来源，标「%s」，有第二个来源后去掉", target, singleSourceMark)
 		}
@@ -2111,8 +2111,8 @@ func (c *Curator) proposeLedgerAction(rp ledger.RuleProposal, e *entry.Entry) st
 	if e != nil {
 		eid = e.ID
 		for _, x := range e.Evidence {
-			if strings.TrimSpace(x.Quote) != "" && len(ev) < 3 {
-				ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Role: x.Role, Quote: x.Quote})
+			if q := c.St.S.QuoteOf(x); strings.TrimSpace(q) != "" && len(ev) < 3 {
+				ev = append(ev, store.Evidence{Chat: x.Ref, Day: x.Day, N: x.N, Role: x.Role, Quote: q})
 			}
 		}
 	}

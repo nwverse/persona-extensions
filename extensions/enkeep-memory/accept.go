@@ -404,10 +404,15 @@ func sampleFacts(ctx context.Context, in acceptInput) []factItem {
 	// The same thirty the check page shows for the period (pickFacts), so the user reviews what the model judged.
 	var out []factItem
 	for _, e := range pickFacts(in.St, in.Day) {
-		it := factItem{ID: e.ID, Facet: e.Facet, Person: e.Person, Text: e.Shown(), Evidence: e.Evidence}
-		if len(it.Evidence) > 5 {
-			it.Evidence = it.Evidence[:5]
+		nEv := min(len(e.Evidence), 5)
+		evs := make([]entry.Evidence, nEv)
+		for i := 0; i < nEv; i++ {
+			evs[i] = e.Evidence[i]
+			if evs[i].Quote == "" {
+				evs[i].Quote = in.St.QuoteOf(evs[i])
+			}
 		}
+		it := factItem{ID: e.ID, Facet: e.Facet, Person: e.Person, Text: e.Shown(), Evidence: evs}
 		for _, ev := range it.Evidence {
 			it.Context = append(it.Context, around(ctx, in.Src, ev.Ref, ev.Day, ev.N, 3)...)
 			n := sourceName(ctx, in.Src, ev.Ref)
@@ -496,7 +501,7 @@ func sampleSpeakers(ctx context.Context, in acceptInput) []speakerItem {
 			if src == "" || ev.Who == "" || ev.Reported || ev.N <= 0 {
 				continue
 			}
-			extra[src] = append(extra[src], speakerItem{Source: src, Ref: ev.Ref, Day: ev.Day, N: ev.N, Who: ev.Who, Name: ev.Speaker, Quote: ev.Quote, From: "evidence"})
+			extra[src] = append(extra[src], speakerItem{Source: src, Ref: ev.Ref, Day: ev.Day, N: ev.N, Who: ev.Who, Name: ev.Speaker, Quote: in.St.QuoteOf(ev), From: "evidence"})
 		}
 	}
 	for _, src := range sortedIDs(extra) {

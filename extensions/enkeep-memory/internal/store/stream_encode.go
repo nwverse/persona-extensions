@@ -12,9 +12,11 @@ const streamEncodeMaxBufCap = 256 * 1024
 // streamEncoder writes JSON directly to a bufio.Writer using a single small reused scratch buffer
 // for per-element marshaling so encoding a multi-hundred-MB State never allocates a monolithic buffer.
 type streamEncoder struct {
-	bw  *bufio.Writer
-	buf bytes.Buffer
-	enc *json.Encoder
+	bw     *bufio.Writer
+	buf    bytes.Buffer
+	enc    *json.Encoder
+	tmpStr string
+	tmpRaw json.RawMessage
 }
 
 func newStreamEncoder(bw *bufio.Writer) *streamEncoder {
@@ -58,7 +60,8 @@ func (e *streamEncoder) writeString(s string) error {
 		}
 		return e.bw.WriteByte('"')
 	}
-	return e.writeValue(s)
+	e.tmpStr = s
+	return e.writeValue(&e.tmpStr)
 }
 
 func (e *streamEncoder) writeInt(v int) error {
@@ -135,7 +138,8 @@ func writeRawField(e *streamEncoder, comma *bool, name string, v json.RawMessage
 		_, err := e.bw.WriteString("null")
 		return err
 	}
-	return e.writeValue(v)
+	e.tmpRaw = v
+	return e.writeValue(&e.tmpRaw)
 }
 
 func writeMapStreaming[K ~string, V any](e *streamEncoder, m map[K]V) error {
@@ -147,6 +151,7 @@ func writeMapStreaming[K ~string, V any](e *streamEncoder, m map[K]V) error {
 		return err
 	}
 	first := true
+	var val V
 	for k, v := range m {
 		if !first {
 			if err := e.bw.WriteByte(','); err != nil {
@@ -160,7 +165,8 @@ func writeMapStreaming[K ~string, V any](e *streamEncoder, m map[K]V) error {
 		if err := e.bw.WriteByte(':'); err != nil {
 			return err
 		}
-		if err := e.writeValue(v); err != nil {
+		val = v
+		if err := e.writeValue(&val); err != nil {
 			return err
 		}
 	}
@@ -267,7 +273,7 @@ func writeSliceField[T any](e *streamEncoder, comma *bool, name string, s []T, o
 				return err
 			}
 		}
-		if err := e.writeValue(s[i]); err != nil {
+		if err := e.writeValue(&s[i]); err != nil {
 			return err
 		}
 	}

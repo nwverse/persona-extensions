@@ -669,8 +669,8 @@ func itemQuotes(st *store.State, e *entry.Entry, cutoff string, n int) []string 
 			continue
 		}
 		for _, line := range x.Evidence {
-			if line.Ref+"@"+line.Day == ev.key && isUserQuote(line) {
-				out = append(out, clip(line.Quote, 100))
+			if line.Ref+"@"+line.Day == ev.key && isUserQuote(st, line) {
+				out = append(out, clip(st.QuoteOf(line), 100))
 				seenUnit[ev.key] = true
 				seenText[ev.quoteKey] = true
 				break

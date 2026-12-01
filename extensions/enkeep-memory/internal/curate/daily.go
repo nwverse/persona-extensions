@@ -1593,7 +1593,7 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 		if e.Count > 1 && u != nil && u.Ref != "" && u.Day != "" {
 			sightingID = e.ID + "@" + u.Ref + "@" + u.Day
 		}
-		quote := latestEntryQuote(e, u.Ref, u.Day)
+		quote := latestEntryQuote(c.St.S, e, u.Ref, u.Day)
 		isViol := e.Facet == entry.Interaction &&
 			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
 		origin := ledger.OriginExtracted
@@ -1674,15 +1674,17 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 	}
 }
 
-func latestEntryQuote(e *entry.Entry, ref, day string) string {
+func latestEntryQuote(s *store.State, e *entry.Entry, ref, day string) string {
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
-		if ev.Ref == ref && (day == "" || ev.Day == day) && strings.TrimSpace(ev.Quote) != "" {
-			return ev.Quote
+		if ev.Ref == ref && (day == "" || ev.Day == day) {
+			if q := s.QuoteOf(ev); strings.TrimSpace(q) != "" {
+				return q
+			}
 		}
 	}
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
-		if q := strings.TrimSpace(e.Evidence[i].Quote); q != "" {
+		if q := strings.TrimSpace(s.QuoteOf(e.Evidence[i])); q != "" {
 			return q
 		}
 	}

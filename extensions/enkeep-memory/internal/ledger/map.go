@@ -196,7 +196,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	// Deterministic offline fallback when no model is supplied.
 	if opt.Model == nil {
 		for _, e := range cands {
-			ar := AccountFromEntry(s, e, "", asOf)
+			ar := AccountFromEntryWith(s, st, e, "", asOf)
 			if ar.RuleID != "" {
 				recordLink(e, ar.RuleID)
 			}
@@ -252,7 +252,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				Exception:   clipRunes(e.Exception, 80),
 				IsViolation: isViol,
 				Origin:      string(e.Origin),
-				Quotes:      entryQuotes(e, 2),
+				Quotes:      entryQuotes(st, e, 2),
 			})
 		}
 
@@ -284,7 +284,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if r := s.Resolve(m.RuleID); r != nil && r.Status != StatusRetired {
 					probe := *e
 					probe.LedgerRef = r.ID
-					ar := AccountFromEntry(s, &probe, rel, asOf)
+					ar := AccountFromEntryWith(s, st, &probe, rel, asOf)
 					targetID := r.ID
 					if ar.RuleID != "" {
 						targetID = ar.RuleID
@@ -306,7 +306,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				if m.Scope == "" {
 					scope = entryScopeString(e)
 				}
-				ev := buildEventFromEntry(e, kind, scope, NormalizePolarity(m.Polarity), text, compact, m.Exception, NormalizeRel(m.Rel))
+				ev := buildEventFromEntry(st, e, kind, scope, NormalizePolarity(m.Polarity), text, compact, m.Exception, NormalizeRel(m.Rel))
 				ar := Record(s, ev, asOf)
 				if ar.RuleID != "" {
 					recordLink(e, ar.RuleID)
@@ -564,7 +564,7 @@ func ensureDeterministicCompacts(s *State) int {
 	return n
 }
 
-func buildEventFromEntry(e *entry.Entry, kind RuleKind, scope, polarity, text, compact, exception, rel string) ObservationEvent {
+func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, polarity, text, compact, exception, rel string) ObservationEvent {
 	origin := OriginExtracted
 	userConfirmed := entry.IsTrueUserOwned(e)
 	switch {
@@ -591,8 +591,10 @@ func buildEventFromEntry(e *entry.Entry, kind RuleKind, scope, polarity, text, c
 		if day == "" && ev.Day != "" {
 			day = ev.Day
 		}
-		if quote == "" && strings.TrimSpace(ev.Quote) != "" {
-			quote = ev.Quote
+		if quote == "" {
+			if q := st.QuoteOf(ev); strings.TrimSpace(q) != "" {
+				quote = q
+			}
 		}
 		if scene == "" && ev.Ref != "" {
 			scene = ev.Ref
@@ -626,10 +628,10 @@ func buildEventFromEntry(e *entry.Entry, kind RuleKind, scope, polarity, text, c
 	}
 }
 
-func entryQuotes(e *entry.Entry, limit int) []string {
+func entryQuotes(st *store.State, e *entry.Entry, limit int) []string {
 	var out []string
 	for _, ev := range e.Evidence {
-		q := strings.TrimSpace(ev.Quote)
+		q := strings.TrimSpace(st.QuoteOf(ev))
 		if q != "" && !ev.Reported && !slices.Contains(out, q) {
 			out = append(out, clipRunes(q, 100))
 			if len(out) >= limit {

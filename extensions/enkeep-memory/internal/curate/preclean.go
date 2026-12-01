@@ -317,7 +317,7 @@ func PrecleanUnits(units []Unit, st *store.State) ([]Unit, PrecleanStats) {
 	var stats PrecleanStats
 	tpl := map[string]bool{}
 	if st != nil && len(st.Entries) > 0 {
-		maps.Copy(tpl, entry.TemplateQuotes(st.Entries))
+		maps.Copy(tpl, entry.TemplateQuotesWith(st.Entries, st.QuoteOf))
 	}
 	s3Batch := map[string][]string{}
 	for _, u := range units {

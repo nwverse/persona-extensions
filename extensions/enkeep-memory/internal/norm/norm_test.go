@@ -67,3 +67,74 @@ func TestTokensAndJaccard(t *testing.T) {
 		t.Errorf("unrelated: %v", j)
 	}
 }
+
+func TestBigramSetExactParity(t *testing.T) {
+	refBigrams := func(s string) map[string]bool {
+		q := Q(s)
+		rs := []rune(q)
+		out := map[string]bool{}
+		for i := 0; i+1 < len(rs); i++ {
+			out[string(rs[i:i+2])] = true
+		}
+		if len(rs) == 1 {
+			out[q] = true
+		}
+		return out
+	}
+	refMetrics := func(a, b string) (shared int, jaccard, overlap float64) {
+		ba, bb := refBigrams(a), refBigrams(b)
+		for k := range ba {
+			if bb[k] {
+				shared++
+			}
+		}
+		if len(ba) == 0 || len(bb) == 0 {
+			if Q(a) == Q(b) {
+				return shared, 1, 1
+			}
+			return shared, 0, 0
+		}
+		jaccard = float64(shared) / float64(len(ba)+len(bb)-shared)
+		overlap = float64(shared) / float64(min(len(ba), len(bb)))
+		return shared, jaccard, overlap
+	}
+
+	samples := []string{
+		"",
+		"   !!!   ",
+		"a",
+		"b",
+		"中",
+		"ab",
+		"abcabcabc",
+		"weekly release checklist before deploy",
+		"weekly release checklist before rollout",
+		"run smoke test before deployment",
+		"每周二例会同步进度",
+		"每周二例会同步进展",
+		"Alpha-123 / Beta_456!",
+	}
+	sets := make([]BigramSet, len(samples))
+	for i, s := range samples {
+		sets[i] = NewBigramSet(s)
+	}
+	for i := range samples {
+		for j := range samples {
+			wantS, wantJ, wantO := refMetrics(samples[i], samples[j])
+			if gotS := SharedSets(sets[i], sets[j]); gotS != wantS {
+				t.Fatalf("SharedSets(%q, %q) = %d, want %d", samples[i], samples[j], gotS, wantS)
+			}
+			if gotJ := JaccardSets(sets[i], sets[j]); gotJ != wantJ {
+				t.Fatalf("JaccardSets(%q, %q) = %.17g, want %.17g", samples[i], samples[j], gotJ, wantJ)
+			}
+			if gotO := OverlapSets(sets[i], sets[j]); gotO != wantO {
+				t.Fatalf("OverlapSets(%q, %q) = %.17g, want %.17g", samples[i], samples[j], gotO, wantO)
+			}
+			for _, thr := range []float64{0.25, 0.5, 0.60, 0.85, 1.0} {
+				if got, want := JaccardSetsAtLeast(sets[i], sets[j], thr), wantJ >= thr; got != want {
+					t.Fatalf("JaccardSetsAtLeast(%q, %q, %.2f) = %v, want %v (J=%.17g)", samples[i], samples[j], thr, got, want, wantJ)
+				}
+			}
+		}
+	}
+}

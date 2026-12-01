@@ -8,6 +8,8 @@
 package entry
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -185,8 +187,9 @@ type Evidence struct {
 	Seq     int    `json:"seq,omitempty"`     // agent session item sequence, when it came from items
 	Speaker string `json:"speaker,omitempty"` // the display name as written
 	Who     string `json:"who,omitempty"`     // WhoSelf, "person:<id>" or "" (unresolved)
-	Role    string `json:"role,omitempty"`    // voice.Role*: user, assistant, agent_draft, bot, other
-	Quote   string `json:"quote"`
+	Role     string `json:"role,omitempty"`  // voice.Role*: user, assistant, agent_draft, bot, other
+	Quote    string `json:"quote,omitempty"` // original words when inline; omitted when externalized to quotes-v3.jsonl
+	QuoteRef string `json:"qr,omitempty"`    // content-addressed key in quotes-v3.jsonl when Quote is externalized
 	// Reported: the line talks about the entry's subject (someone else speaking of a person), not by them.
 	Reported bool `json:"reported,omitempty"`
 	// v0.5 source-authority, attribution, space, and revision provenance fields (all optional for 0.4.3 compatibility).
@@ -197,6 +200,21 @@ type Evidence struct {
 	Space          string           `json:"space,omitempty"`
 	SourceRev      string           `json:"source_rev,omitempty"`
 	MinutesVersion int              `json:"minutes_version,omitempty"`
+}
+
+// HasQuote reports whether ev carries a quote either inline or externalized in quotes-v3.jsonl.
+func (ev Evidence) HasQuote() bool {
+	return ev.Quote != "" || ev.QuoteRef != ""
+}
+
+// QuoteRefFor returns the deterministic, collision-resistant content key for a non-empty quote string
+// stored in the quotes-v3.jsonl sidecar (72-bit truncated SHA-256 encoded as 12 base64url ASCII chars).
+func QuoteRefFor(quote string) string {
+	if quote == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(quote))
+	return base64.RawURLEncoding.EncodeToString(sum[:9])
 }
 
 // Impact is the real check that replaced "≥8 characters" (5.0): which assistant action changes, at which moment,

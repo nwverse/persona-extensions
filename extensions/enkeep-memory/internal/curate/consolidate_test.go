@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
+	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 )
@@ -621,5 +625,119 @@ func TestConsolidateFacetsAtOnce(t *testing.T) {
 		if c.St.S.Entries[id].Parent == "" {
 			t.Errorf("%s not filed", id)
 		}
+	}
+}
+
+func TestConsolidateRecallPrecomputedScoreDeterminismAndAlloc(t *testing.T) {
+	st := &store.State{
+		Entries: map[string]*entry.Entry{},
+		Types:   map[entry.Facet][]entry.TypeDef{},
+	}
+	// Seed 400 synthetic classes (> recallAll) including score ties, same-object matches, and SelfReport ties.
+	for i := 0; i < 400; i++ {
+		id := fmt.Sprintf("cls-%04d", i)
+		origin := entry.Behavior
+		if i%17 == 0 {
+			origin = entry.SelfReport
+		}
+		obj := fmt.Sprintf("service-%d", i%20)
+		typ := fmt.Sprintf("type-%d", i%8)
+		st.Entries[id] = &entry.Entry{
+			ID:        id,
+			Facet:     entry.Workflow,
+			Grain:     entry.Class,
+			Type:      typ,
+			Origin:    origin,
+			Status:    entry.Stable,
+			Object:    obj,
+			Text:      fmt.Sprintf("run rollout check batch %d with verification gate", i%15),
+			Situation: fmt.Sprintf("before releasing service %d", i%10),
+			Choice:    "validate dry-run first",
+			Count:     (i % 7) + 1,
+		}
+	}
+	action := &entry.Entry{
+		ID:        "act-target",
+		Facet:     entry.Workflow,
+		Grain:     entry.Action,
+		Type:      "type-2",
+		Object:    "service-4",
+		Text:      "run rollout check batch 4 with verification gate",
+		Situation: "before releasing service 4",
+		Choice:    "validate dry-run first",
+	}
+
+	// Reference implementation matching original inline comparator semantics.
+	refRecall := func(s *store.State, a *entry.Entry, top int) []*entry.Entry {
+		pool := candidatePool(s, a)
+		if len(pool) > recallAll {
+			score := func(e *entry.Entry) float64 {
+				v := 3 * norm.Jaccard(a.Text+a.Situation+a.Choice, e.Text+e.Situation+e.Choice)
+				if a.Object != "" && norm.Q(a.Object) == norm.Q(e.Object) {
+					v += 2
+				}
+				if e.Origin == entry.SelfReport {
+					v += 1
+				}
+				return v + 0.5*math.Log1p(float64(e.Count))
+			}
+			sort.SliceStable(pool, func(i, j int) bool {
+				si, sj := score(pool[i]), score(pool[j])
+				if si != sj {
+					return si > sj
+				}
+				return pool[i].ID < pool[j].ID
+			})
+			types := map[string]bool{}
+			if t := norm.Q(resolveType(s, a.Facet, a.Type)); t != "" {
+				types[t] = true
+			}
+			if t := norm.Q(pool[0].Type); t != "" {
+				types[t] = true
+			}
+			var same, rest []*entry.Entry
+			for _, e := range pool {
+				if types[norm.Q(resolveType(s, e.Facet, e.Type))] && len(same) < recallAll-top {
+					same = append(same, e)
+				} else if len(rest) < top {
+					rest = append(rest, e)
+				}
+			}
+			pool = append(same, rest...)
+		}
+		sort.Slice(pool, func(i, j int) bool { return pool[i].ID < pool[j].ID })
+		return pool
+	}
+
+	want := refRecall(st, action, recallTop)
+	got1 := recall(st, action, recallTop)
+	got2 := recall(st, action, recallTop)
+	if len(got1) != len(want) || len(got2) != len(want) {
+		t.Fatalf("recall len mismatch: got1=%d got2=%d want=%d", len(got1), len(got2), len(want))
+	}
+	for i := range want {
+		if got1[i].ID != want[i].ID || got2[i].ID != want[i].ID {
+			t.Fatalf("recall[%d] mismatch: got1=%s got2=%s want=%s", i, got1[i].ID, got2[i].ID, want[i].ID)
+		}
+	}
+
+	// Allocation regression guard: precomputed score table must allocate far less than comparator re-scoring.
+	runtime.GC()
+	var b1, a1 runtime.MemStats
+	runtime.ReadMemStats(&b1)
+	_ = recall(st, action, recallTop)
+	runtime.ReadMemStats(&a1)
+	gotAllocs := a1.Mallocs - b1.Mallocs
+
+	runtime.GC()
+	var b2, a2 runtime.MemStats
+	runtime.ReadMemStats(&b2)
+	_ = refRecall(st, action, recallTop)
+	runtime.ReadMemStats(&a2)
+	refAllocs := a2.Mallocs - b2.Mallocs
+
+	t.Logf("consolidate recall (pool=400): optimized mallocs=%d vs comparator-rescore mallocs=%d", gotAllocs, refAllocs)
+	if gotAllocs*4 > refAllocs {
+		t.Fatalf("expected precomputed recall mallocs (%d) to be < 25%% of comparator-rescore (%d)", gotAllocs, refAllocs)
 	}
 }

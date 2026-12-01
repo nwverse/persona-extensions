@@ -363,18 +363,22 @@ func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
 	st.S.Entries["e-live"] = &entry.Entry{
 		ID: "e-live", Facet: entry.Judgement, Grain: entry.Class, Status: entry.Stable,
 		Text: "keep hot <state> & preserve quotes", Members: []string{"e-ref-retired"},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/team-a", Day: "2026-11-29", N: 1, Who: entry.WhoSelf, Quote: "keep hot <state> & preserve quotes"},
+			{Source: entry.SrcChat, Ref: "chats/team-a", Day: "2026-11-29", N: 2, Who: entry.WhoSelf, Quote: "second synthetic quote"},
+		},
 		Last: "2026-11-29", Updated: "2026-11-29T00:00:00Z",
 	}
 	st.S.Entries["e-ref-retired"] = &entry.Entry{
 		ID: "e-ref-retired", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
 		Text: "referenced retired stays hot", Last: "2026-11-01", Updated: "2026-11-01T00:00:00Z",
 	}
-	// 10d old retired entry -> archived under tightened 7d HotColdEntryDays!
+	// 10d old retired entry -> archived immediately.
 	st.S.Entries["e-cold-10d"] = &entry.Entry{
 		ID: "e-cold-10d", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
 		Text: "retired 10d ago", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z",
 	}
-	// 4d old retired entry -> stays hot (<= 7d).
+	// 4d old retired entry -> also archived immediately under P1-4 (no 7d hot retention for non-live entries).
 	st.S.Entries["e-recent-4d"] = &entry.Entry{
 		ID: "e-recent-4d", Facet: entry.Judgement, Grain: entry.Action, Status: entry.Retired,
 		Text: "retired 4d ago", Last: "2026-11-26", Updated: "2026-11-26T00:00:00Z",
@@ -420,7 +424,7 @@ func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
 	}
 	tr := rep.Tiering
 	if !rep.LiveEntriesHashMatch || rep.LiveEntriesBefore != 1 || rep.LiveEntriesAfter != 1 ||
-		tr.ColdEntriesArchived != 1 || tr.DigestsArchived != 1 || tr.ProposalsArchived != 1 ||
+		tr.ColdEntriesArchived != 2 || tr.QuotesExternalized != 2 || tr.DigestsArchived != 1 || tr.ProposalsArchived != 1 ||
 		tr.ItemsMoved != 1 || tr.ItemsArchived != 1 || tr.DoneMoved != 3 || tr.DoneArchived != 1 ||
 		tr.DoneShownStripped != 2 || tr.RejectionsArchived != 1 || tr.DigsArchived != 1 || !tr.LegacyMemoryArchived {
 		t.Fatalf("unexpected streaming compactState report: %+v (tiering=%+v)", rep, tr)
@@ -431,14 +435,30 @@ func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !re.HasDoneIndex() || !re.HasItemsSidecar() || len(re.S.Done) != 0 || len(re.S.Items) != 0 {
-		t.Fatalf("sidecar state mismatch: doneIdx=%v itemsSide=%v done=%d items=%d",
-			re.HasDoneIndex(), re.HasItemsSidecar(), len(re.S.Done), len(re.S.Items))
+	if !re.HasDoneIndex() || !re.HasItemsSidecar() || !re.HasQuoteSidecar() || len(re.S.Done) != 0 || len(re.S.Items) != 0 {
+		t.Fatalf("sidecar state mismatch: doneIdx=%v itemsSide=%v quoteSide=%v done=%d items=%d",
+			re.HasDoneIndex(), re.HasItemsSidecar(), re.HasQuoteSidecar(), len(re.S.Done), len(re.S.Items))
 	}
-	if re.S.Entries["e-live"] == nil || re.S.Entries["e-ref-retired"] == nil || re.S.Entries["e-recent-4d"] == nil || re.S.Entries["e-cold-10d"] != nil {
+	if re.S.Entries["e-live"] == nil || re.S.Entries["e-ref-retired"] == nil || re.S.Entries["e-recent-4d"] != nil || re.S.Entries["e-cold-10d"] != nil {
 		t.Fatalf("entry tiering mismatch: live=%v ref=%v recent=%v cold=%v",
 			re.S.Entries["e-live"] != nil, re.S.Entries["e-ref-retired"] != nil,
 			re.S.Entries["e-recent-4d"] != nil, re.S.Entries["e-cold-10d"] != nil)
+	}
+	if coldRecent, err := re.LoadColdEntry("e-recent-4d"); err != nil || coldRecent == nil || coldRecent.Text != "retired 4d ago" {
+		t.Fatalf("LoadColdEntry(e-recent-4d) failed: entry=%+v err=%v", coldRecent, err)
+	}
+	liveEv := re.S.Entries["e-live"].Evidence
+	if len(liveEv) != 2 || liveEv[0].Quote != "" || liveEv[0].QuoteRef == "" || liveEv[1].Quote != "" || liveEv[1].QuoteRef == "" {
+		t.Fatalf("expected externalized QuoteRef on hot entry, got %+v", liveEv)
+	}
+	if got := re.S.QuoteOf(liveEv[0]); got != "keep hot <state> & preserve quotes" {
+		t.Fatalf("transparent QuoteOf[0] mismatch: %q", got)
+	}
+	if got := re.S.QuoteOf(liveEv[1]); got != "second synthetic quote" {
+		t.Fatalf("transparent QuoteOf[1] mismatch: %q", got)
+	}
+	if rawState, err := os.ReadFile(filepath.Join(dir, "state.json")); err != nil || strings.Contains(string(rawState), "second synthetic quote") {
+		t.Fatalf("expected state.json to strip externalized quote inline (err=%v)", err)
 	}
 	if re.S.Digests["dg-10d"] == nil || re.S.Digests["dg-20d"] != nil || len(re.S.Proposals) != 2 {
 		t.Fatalf("digest/proposal tiering mismatch: digests=%d props=%d", len(re.S.Digests), len(re.S.Proposals))
@@ -450,15 +470,33 @@ func TestCompactStateStreamingAllDomainsAndIdempotent(t *testing.T) {
 		t.Fatalf("items-v3.json LookupItem failed: it=%+v ok=%v err=%v", it, ok, err)
 	}
 
-	// Second run on already-compacted directory must be strictly idempotent (0 newly moved or archived).
+	hashOf := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:])
+	}
+	stateHash1 := hashOf(filepath.Join(dir, "state.json"))
+	quotesHash1 := hashOf(filepath.Join(dir, store.QuotesSidecarFile))
+
+	// Second run on already-compacted directory must be strictly idempotent (0 newly moved/archived/externalized, SHA-256 unchanged).
 	rep2, err := compactState(dir, false)
 	if err != nil {
 		t.Fatalf("second streaming compactState: %v", err)
 	}
 	tr2 := rep2.Tiering
-	if !rep2.LiveEntriesHashMatch || tr2.ColdEntriesArchived != 0 || tr2.DigestsArchived != 0 ||
-		tr2.ProposalsArchived != 0 || tr2.ItemsMoved != 0 || tr2.ItemsArchived != 0 ||
-		tr2.DoneMoved != 0 || tr2.DoneArchived != 0 || tr2.DoneShownStripped != 0 {
+	if !rep2.LiveEntriesHashMatch || tr2.ColdEntriesArchived != 0 || tr2.QuotesExternalized != 0 ||
+		tr2.DigestsArchived != 0 || tr2.ProposalsArchived != 0 || tr2.ItemsMoved != 0 ||
+		tr2.ItemsArchived != 0 || tr2.DoneMoved != 0 || tr2.DoneArchived != 0 || tr2.DoneShownStripped != 0 {
 		t.Fatalf("second streaming compactState was not idempotent: %+v", tr2)
+	}
+	if stateHash2 := hashOf(filepath.Join(dir, "state.json")); stateHash2 != stateHash1 {
+		t.Fatalf("second compactState changed state.json SHA-256: %s != %s", stateHash2, stateHash1)
+	}
+	if quotesHash2 := hashOf(filepath.Join(dir, store.QuotesSidecarFile)); quotesHash2 != quotesHash1 {
+		t.Fatalf("second compactState changed quotes-v3.jsonl SHA-256: %s != %s", quotesHash2, quotesHash1)
 	}
 }

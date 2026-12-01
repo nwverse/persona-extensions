@@ -581,6 +581,11 @@ func countDaysSince(days []string, cutoff, asOf string) int {
 
 // AccountFromEntry translates an L0 entry into an ObservationEvent and records it in s.
 func AccountFromEntry(s *State, e *entry.Entry, rel, asOfDay string) AccountResult {
+	return AccountFromEntryWith(s, nil, e, rel, asOfDay)
+}
+
+// AccountFromEntryWith is like AccountFromEntry, resolving externalized Evidence quotes via st when provided.
+func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDay string) AccountResult {
 	if s == nil || e == nil || !e.Live() {
 		return AccountResult{}
 	}
@@ -613,8 +618,10 @@ func AccountFromEntry(s *State, e *entry.Entry, rel, asOfDay string) AccountResu
 		if day == "" && ev.Day != "" {
 			day = ev.Day
 		}
-		if quote == "" && strings.TrimSpace(ev.Quote) != "" {
-			quote = ev.Quote
+		if quote == "" {
+			if q := st.QuoteOf(ev); strings.TrimSpace(q) != "" {
+				quote = q
+			}
 		}
 		if scene == "" && ev.Ref != "" {
 			scene = ev.Ref

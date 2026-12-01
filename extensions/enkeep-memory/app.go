@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -90,11 +91,18 @@ type app struct {
 	warmRunning            bool                  // singleflight guard for standalone warmMemoryPoolAsync
 	warmWG                 sync.WaitGroup        // tracks standalone warmMemoryPoolAsync worker
 	onPublishRefreshHook   func(st *store.State) // optional test observer invoked inside runPublishWorker
+	idleReclaimMu          sync.Mutex            // protects one-shot idle memguard.Reclaim timer & shutdown flag
+	idleReclaimTimer       *time.Timer           // single-shot timer fired once after idleReclaimDelay of inactivity
+	idleReclaimClosed      bool                  // set by Close() under idleReclaimMu before waiting on idleReclaimWG
+	idleReclaimDelay       time.Duration         // defaults to idleReclaimDelayDefault (30s); overridable in tests
+	idleReclaimFn          func(phase string) bool
+	idleReclaimWG          sync.WaitGroup
 }
 
 const (
 	kbForgottenDebounceDefault    = 5 * time.Second
 	publishRefreshDebounceDefault = 50 * time.Millisecond
+	idleReclaimDelayDefault       = 30 * time.Second
 )
 
 func newApp() *app { return &app{} }
@@ -112,10 +120,14 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		}
 	}
 	installOpsTerms(dir) // before the store loads: classification reads the deployment's own ops terms
+	if fi, serr := os.Stat(filepath.Join(dir, "state.json")); serr == nil && fi.Size() > 0 {
+		memguard.PrepareStartupLimit(fi.Size())
+	}
 	st, err := store.Open(dir)
 	if err != nil {
 		return nil, err
 	}
+	memguard.ConvergeAfterStartup()
 	tz := cfg.Timezone
 	if tz == "" {
 		tz = in.Hub.Timezone
@@ -251,11 +263,94 @@ func (a *app) Close() {
 	clear(a.pendingForget)
 	a.forgetMu.Unlock()
 
+	a.idleReclaimMu.Lock()
+	a.idleReclaimClosed = true
+	if a.idleReclaimTimer != nil {
+		a.idleReclaimTimer.Stop()
+		a.idleReclaimTimer = nil
+	}
+	a.idleReclaimMu.Unlock()
+
 	a.pubWG.Wait()
 	a.warmWG.Wait()
 	a.forgetWG.Wait()
 	a.shownWG.Wait()
 	a.dirtyWG.Wait()
+	a.idleReclaimWG.Wait()
+}
+
+// cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
+func (a *app) cancelIdleReclaim() {
+	if a == nil {
+		return
+	}
+	a.idleReclaimMu.Lock()
+	if a.idleReclaimTimer != nil {
+		a.idleReclaimTimer.Stop()
+		a.idleReclaimTimer = nil
+	}
+	a.idleReclaimMu.Unlock()
+}
+
+// reclaimOrScheduleIdle attempts an immediate memguard.Reclaim; if skipped by cooldown, it arms a single
+// one-shot timer (default 30s) that runs memguard.Reclaim("idle") once without spinning or repeating.
+func (a *app) reclaimOrScheduleIdle(phase string) {
+	if a == nil || a.isClosed() {
+		return
+	}
+	a.idleReclaimMu.Lock()
+	if a.idleReclaimClosed {
+		a.idleReclaimMu.Unlock()
+		return
+	}
+	fn := a.idleReclaimFn
+	if fn == nil {
+		fn = memguard.Reclaim
+	}
+	if a.idleReclaimTimer != nil {
+		a.idleReclaimTimer.Stop()
+		a.idleReclaimTimer = nil
+	}
+	delay := a.idleReclaimDelay
+	if delay <= 0 {
+		delay = idleReclaimDelayDefault
+	}
+	a.idleReclaimMu.Unlock()
+
+	if fn(phase) {
+		return
+	}
+	a.idleReclaimMu.Lock()
+	if a.idleReclaimClosed || a.isClosed() {
+		a.idleReclaimMu.Unlock()
+		return
+	}
+	if a.idleReclaimTimer != nil {
+		a.idleReclaimTimer.Stop()
+	}
+	a.idleReclaimTimer = time.AfterFunc(delay, a.runIdleReclaim)
+	a.idleReclaimMu.Unlock()
+}
+
+func (a *app) runIdleReclaim() {
+	a.idleReclaimMu.Lock()
+	a.idleReclaimTimer = nil
+	if a.idleReclaimClosed || a.isClosed() {
+		a.idleReclaimMu.Unlock()
+		return
+	}
+	fn := a.idleReclaimFn
+	if fn == nil {
+		fn = memguard.Reclaim
+	}
+	a.idleReclaimWG.Add(1)
+	a.idleReclaimMu.Unlock()
+	defer a.idleReclaimWG.Done()
+
+	if a.runningNow() != "" {
+		return
+	}
+	fn("idle")
 }
 
 // manifestConnectors is the manifest's contributes.connectors, as written there.
@@ -853,6 +948,7 @@ func (a *app) finishRun(fn func()) {
 			fn()
 		}
 		a.mu.Unlock()
+		a.reclaimOrScheduleIdle("run_done")
 		return
 	}
 }

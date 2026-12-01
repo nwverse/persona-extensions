@@ -73,6 +73,7 @@ func (a *app) onPublish(st *store.State) {
 	if a == nil || st == nil {
 		return
 	}
+	a.cancelIdleReclaim()
 	a.pubMu.Lock()
 	if a.pubClosed {
 		a.pubMu.Unlock()
@@ -146,12 +147,23 @@ func (a *app) runPublishWorker() {
 		if gen > a.pubGenDone {
 			a.pubGenDone = gen
 		}
-		a.notifyPubWaitersLocked()
 		if a.pubClosed || !a.pubDirty {
-			a.pubRunning = false
+			closed := a.pubClosed
 			a.pubMu.Unlock()
-			return
+			if !closed {
+				a.reclaimOrScheduleIdle("publish_refresh")
+			}
+			a.pubMu.Lock()
+			if a.pubClosed || !a.pubDirty {
+				a.pubRunning = false
+				a.notifyPubWaitersLocked()
+				a.pubMu.Unlock()
+				return
+			}
+			a.pubMu.Unlock()
+			continue
 		}
+		a.notifyPubWaitersLocked()
 		a.pubMu.Unlock()
 	}
 }

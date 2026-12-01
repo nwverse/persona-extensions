@@ -2037,9 +2037,10 @@ func (s *monthGzipAppenderSet) AbortAll() {
 	}
 }
 
-// atomicJSONLFile stages a replacement plain JSONL file (done-index.jsonl).
+// atomicJSONLFile stages a replacement plain JSONL file (done-index.jsonl or quotes-v3.jsonl).
 type atomicJSONLFile struct {
 	dir     string
+	prefix  string
 	tmpPath string
 	f       *os.File
 	bw      *bufio.Writer
@@ -2051,7 +2052,11 @@ func (a *atomicJSONLFile) ensureOpen() error {
 	if a.f != nil {
 		return nil
 	}
-	tmp, err := os.CreateTemp(a.dir, ".done-index-tmp-*")
+	pat := a.prefix
+	if pat == "" {
+		pat = ".done-index-tmp-*"
+	}
+	tmp, err := os.CreateTemp(a.dir, pat)
 	if err != nil {
 		return err
 	}
@@ -2067,6 +2072,16 @@ func (a *atomicJSONLFile) Write(v any) error {
 		return err
 	}
 	if err := a.cw.writeValue(v); err != nil {
+		return err
+	}
+	return a.bw.WriteByte('\n')
+}
+
+func (a *atomicJSONLFile) WriteRawLine(line []byte) error {
+	if err := a.ensureOpen(); err != nil {
+		return err
+	}
+	if _, err := a.bw.Write(line); err != nil {
 		return err
 	}
 	return a.bw.WriteByte('\n')
@@ -2396,8 +2411,9 @@ func scanStateMetaStreaming(statePath string) (asOf string, runsTotal int, hasEn
 }
 
 // collectReferencedEntryIDsStreaming scans only the "entries" object using a minimal ref stub
-// to find every Parent/Member/Counter ID referenced by hot entries without materializing full entries.
-func collectReferencedEntryIDsStreaming(statePath, entryColdCut string) (map[string]struct{}, error) {
+// to find every Parent/Member/Counter ID referenced by hot root entries (Live, Deleted, or marked-wrong)
+// without materializing full entries.
+func collectReferencedEntryIDsStreaming(statePath string) (map[string]struct{}, error) {
 	f, err := os.Open(statePath)
 	if err != nil {
 		return nil, err
@@ -2419,10 +2435,6 @@ func collectReferencedEntryIDsStreaming(statePath, entryColdCut string) (map[str
 		Deleted    bool            `json:"deleted"`
 		MergedInto string          `json:"merged_into"`
 		ValidTo    string          `json:"valid_to"`
-		Updated    string          `json:"updated"`
-		StatusAt   string          `json:"status_at"`
-		Last       string          `json:"last"`
-		First      string          `json:"first"`
 		Parent     string          `json:"parent"`
 		Members    []string        `json:"members"`
 		Counters   []string        `json:"counters"`
@@ -2461,8 +2473,7 @@ func collectReferencedEntryIDsStreaming(statePath, entryColdCut string) (map[str
 				return nil, err
 			}
 			live := !stub.Deleted && stub.Status != entry.Retired && stub.MergedInto == "" && stub.ValidTo == ""
-			day := compactFirstDay(stub.Updated, stub.StatusAt, stub.Last, stub.First)
-			if live || stub.Deleted || compactIsMarkedWrong(stub.Verdicts) || day >= entryColdCut {
+			if live || stub.Deleted || compactIsMarkedWrong(stub.Verdicts) {
 				if stub.Parent != "" {
 					referenced[stub.Parent] = struct{}{}
 				}
@@ -2479,9 +2490,50 @@ func collectReferencedEntryIDsStreaming(statePath, entryColdCut string) (map[str
 	return referenced, nil
 }
 
+// canonicalizeEntryQuotesForHash returns an Entry view with any externalized QuoteRef restored inline
+// from qs and QuoteRef cleared, so SHA-256 verification proves 100% lossless quote preservation.
+func canonicalizeEntryQuotesForHash(e *entry.Entry, qs *store.QuoteSidecar) (*entry.Entry, error) {
+	if e == nil || len(e.Evidence) == 0 {
+		return e, nil
+	}
+	needsResolve := false
+	for i := range e.Evidence {
+		if e.Evidence[i].QuoteRef != "" {
+			needsResolve = true
+			break
+		}
+	}
+	if !needsResolve {
+		return e, nil
+	}
+	cp := *e
+	cp.Evidence = slices.Clone(e.Evidence)
+	for i := range cp.Evidence {
+		ref := cp.Evidence[i].QuoteRef
+		if ref == "" {
+			continue
+		}
+		if cp.Evidence[i].Quote == "" {
+			if qs == nil {
+				return nil, fmt.Errorf("entry %s has externalized quote_ref %q but quotes-v3.jsonl is absent", e.ID, ref)
+			}
+			q, ok, err := qs.Lookup(ref)
+			if err != nil {
+				return nil, fmt.Errorf("lookup quote_ref %q for entry %s: %w", ref, e.ID, err)
+			}
+			if !ok {
+				return nil, fmt.Errorf("missing quote_ref %q in quotes-v3.jsonl for entry %s", ref, e.ID)
+			}
+			cp.Evidence[i].Quote = q
+		}
+		cp.Evidence[i].QuoteRef = ""
+	}
+	return &cp, nil
+}
+
 // verifyCompactedStateStreaming streams a compacted state.json to collect Live Entry SHA-256 fingerprints
-// and run header count in O(live entries * 48 B) memory (~2.6 MiB for 55k entries).
-func verifyCompactedStateStreaming(path string) ([]entryFP, int, error) {
+// (with externalized quotes restored from qs) and run header count in O(live entries * 48 B) memory.
+func verifyCompactedStateStreaming(path string, qs *store.QuoteSidecar) ([]entryFP, int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -2531,7 +2583,11 @@ func verifyCompactedStateStreaming(path string) ([]entryFP, int, error) {
 					return nil, 0, err
 				}
 				if e != nil && e.Live() {
-					sum, err := hasher.hashValue(e)
+					canon, cerr := canonicalizeEntryQuotesForHash(e, qs)
+					if cerr != nil {
+						return nil, 0, cerr
+					}
+					sum, err := hasher.hashValue(canon)
 					if err != nil {
 						return nil, 0, err
 					}
@@ -2610,14 +2666,13 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	doneShownCut := compactAddDaysStr(asOf, -store.HotDoneShownDays)
 	doneArchCut := compactAddDaysStr(asOf, -store.HotDoneIndexDays)
 	propCut := compactAddDaysStr(asOf, -store.HotProposalsDecidedDays)
-	entryColdCut := compactAddDaysStr(asOf, -store.HotColdEntryDays)
 	itemColdCut := compactAddDaysStr(asOf, -store.HotInactiveItemDays)
 	inlineRunsFrom := max(0, runsTotal-store.HotRunReportsKeep)
 
 	// Pass 2: collect entry IDs referenced by hot entries (only ~1.5 MiB for 55k entries).
 	var referenced map[string]struct{}
 	if hasEntries {
-		referenced, err = collectReferencedEntryIDsStreaming(statePath, entryColdCut)
+		referenced, err = collectReferencedEntryIDsStreaming(statePath)
 		if err != nil {
 			return nil, fmt.Errorf("collect referenced entry ids: %w", err)
 		}
@@ -2633,12 +2688,19 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	runReportsDir := filepath.Join(archDir, "run-reports")
 	doneIndexPath := filepath.Join(dir, "done-index.jsonl")
 	itemsSidecarPath := filepath.Join(dir, "items-v3.json")
+	quotesSidecarPath := filepath.Join(dir, "quotes-v3.jsonl")
 	legacyBackupPath := filepath.Join(dir, "backups", "legacy-memory-v3.json.gz")
 
 	_, doneStatErr := os.Stat(doneIndexPath)
 	doneExisted := doneStatErr == nil
 	_, itemsStatErr := os.Stat(itemsSidecarPath)
 	itemsExisted := itemsStatErr == nil
+	_, quotesStatErr := os.Stat(quotesSidecarPath)
+	quotesExisted := quotesStatErr == nil
+	var existingQuotes *store.QuoteSidecar
+	if quotesExisted {
+		existingQuotes = store.NewQuoteSidecar(quotesSidecarPath)
+	}
 
 	var tmpStateFile *os.File
 	var tmpStatePath string
@@ -2648,6 +2710,7 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 
 	doneStage := &atomicJSONLFile{dir: dir}
 	itemsStage := &atomicJSONObjectFile{dir: dir}
+	quotesStage := &atomicJSONLFile{dir: dir, prefix: ".tmp-quotes-*"}
 	defer func() {
 		if tmpStateFile != nil {
 			_ = tmpStateFile.Close()
@@ -2657,6 +2720,7 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 		}
 		doneStage.Abort()
 		itemsStage.Abort()
+		quotesStage.Abort()
 	}()
 
 	if !dry {
@@ -2709,8 +2773,10 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	var beforeFPs []entryFP
 	var inlineDoneKeys map[string]struct{}
 	var inlineItemKeys map[string]struct{}
+	var seenQuoteRefs map[string]struct{}
 	sawInlineDone := false
 	sawInlineItems := false
+	sawInlineQuotes := false
 
 	doneGzip := newMonthGzipAppenderSet(archDir, "done")
 	defer doneGzip.AbortAll()
@@ -2777,7 +2843,12 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 				if live {
 					tierRep.LiveEntriesBefore++
 					if !dry {
-						sum, err := hasher.hashValue(e)
+						canon, cerr := canonicalizeEntryQuotesForHash(e, existingQuotes)
+						if cerr != nil {
+							coldWriter.Abort()
+							return nil, cerr
+						}
+						sum, err := hasher.hashValue(canon)
 						if err != nil {
 							coldWriter.Abort()
 							return nil, err
@@ -2786,9 +2857,8 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 					}
 				}
 				_, isRef := referenced[id]
-				day := compactFirstDay(e.Updated, e.StatusAt, e.Last, e.First)
 				isCold := !live && !e.Deleted && !compactIsMarkedWrong(e.Verdicts) && !isRef &&
-					(e.Status == entry.Retired || e.MergedInto != "") && day != "" && day < entryColdCut
+					(e.Status == entry.Retired || e.MergedInto != "" || e.ValidTo != "")
 				if isCold {
 					tierRep.ColdEntriesArchived++
 					if !dry {
@@ -2798,6 +2868,27 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 						}
 					}
 					continue
+				}
+				for i := range e.Evidence {
+					if q := e.Evidence[i].Quote; q != "" {
+						sawInlineQuotes = true
+						ref := entry.QuoteRefFor(q)
+						tierRep.QuotesExternalized++
+						if !dry {
+							if seenQuoteRefs == nil {
+								seenQuoteRefs = map[string]struct{}{}
+							}
+							if _, dup := seenQuoteRefs[ref]; !dup {
+								seenQuoteRefs[ref] = struct{}{}
+								if err := quotesStage.Write(&store.QuoteRecord{K: ref, Q: q}); err != nil {
+									coldWriter.Abort()
+									return nil, fmt.Errorf("stage quote %s: %w", ref, err)
+								}
+							}
+						}
+						e.Evidence[i].QuoteRef = ref
+						e.Evidence[i].Quote = ""
+					}
 				}
 				if !dry {
 					if hotCount > 0 {
@@ -3080,7 +3171,7 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 							return nil, err
 						}
 					}
-					if err := outCW.writeValue(r); err != nil {
+					if err := outCW.writeValue(&r); err != nil {
 						rejGzip.AbortAll()
 						return nil, err
 					}
@@ -3148,7 +3239,7 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 							return nil, err
 						}
 					}
-					if err := outCW.writeValue(dg); err != nil {
+					if err := outCW.writeValue(&dg); err != nil {
 						digsGzip.AbortAll()
 						return nil, err
 					}
@@ -3463,6 +3554,44 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 		_ = itf.Close()
 	}
 
+	// Merge any pre-existing quotes-v3.jsonl lines when new inline quotes were staged so nothing is lost.
+	if !dry && quotesExisted && sawInlineQuotes {
+		qf, qerr := os.Open(quotesSidecarPath)
+		if qerr != nil {
+			return nil, fmt.Errorf("open existing quotes-v3.jsonl: %w", qerr)
+		}
+		br := bufio.NewReaderSize(qf, 64*1024)
+		for {
+			line, rerr := store.ReadLineBounded(br, store.EventMaxLineBytes)
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				qf.Close()
+				return nil, fmt.Errorf("read existing quotes-v3.jsonl: %w", rerr)
+			}
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				continue
+			}
+			var rec store.QuoteRecord
+			if json.Unmarshal(trimmed, &rec) == nil && rec.K != "" {
+				if _, dup := seenQuoteRefs[rec.K]; dup {
+					continue
+				}
+				if seenQuoteRefs == nil {
+					seenQuoteRefs = map[string]struct{}{}
+				}
+				seenQuoteRefs[rec.K] = struct{}{}
+			}
+			if err := quotesStage.WriteRawLine(trimmed); err != nil {
+				qf.Close()
+				return nil, fmt.Errorf("copy existing quote: %w", err)
+			}
+		}
+		_ = qf.Close()
+	}
+
 	tierRep.LiveEntriesAfter = tierRep.LiveEntriesBefore
 	rep.LiveEntriesBefore = tierRep.LiveEntriesBefore
 
@@ -3499,6 +3628,14 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	} else {
 		itemsStage.Abort()
 	}
+	installQuotes := !quotesExisted || sawInlineQuotes
+	if installQuotes {
+		if err := quotesStage.Finalize(); err != nil {
+			return nil, fmt.Errorf("finalize quotes-v3.jsonl: %w", err)
+		}
+	} else {
+		quotesStage.Abort()
+	}
 
 	if _, err := outBW.WriteString("}\n"); err != nil {
 		return nil, err
@@ -3513,11 +3650,19 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	referenced = nil
 	inlineDoneKeys = nil
 	inlineItemKeys = nil
+	seenQuoteRefs = nil
+	existingQuotes = nil
 	runtime.GC()
 	debug.FreeOSMemory()
 
-	// Pass 4: stream-verify staged state.json before atomically replacing state.json on disk.
-	afterFPs, runsAfter, err := verifyCompactedStateStreaming(tmpStatePath)
+	// Pass 4: stream-verify staged state.json (with externalized quotes restored) before atomic install.
+	var verifyQuotes *store.QuoteSidecar
+	if installQuotes {
+		verifyQuotes = store.NewQuoteSidecar(quotesStage.tmpPath)
+	} else if quotesExisted {
+		verifyQuotes = store.NewQuoteSidecar(quotesSidecarPath)
+	}
+	afterFPs, runsAfter, err := verifyCompactedStateStreaming(tmpStatePath, verifyQuotes)
 	if err != nil {
 		return nil, fmt.Errorf("verify compacted state: %w", err)
 	}
@@ -3557,6 +3702,11 @@ func compactState(dir string, dry bool) (*compactStateCLIReport, error) {
 	if installItems {
 		if err := itemsStage.Install(itemsSidecarPath); err != nil {
 			return nil, fmt.Errorf("install items-v3.json: %w", err)
+		}
+	}
+	if installQuotes {
+		if err := quotesStage.Install(quotesSidecarPath); err != nil {
+			return nil, fmt.Errorf("install quotes-v3.jsonl: %w", err)
 		}
 	}
 	if err := os.Rename(tmpStatePath, statePath); err != nil {

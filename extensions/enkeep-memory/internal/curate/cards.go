@@ -756,7 +756,9 @@ func neverForCard(s *store.State, persons []string) []string {
 		if e.Part == entry.PartUserEval {
 			for _, ev := range e.Evidence {
 				if ev.Who == entry.WhoSelf {
-					out = append(out, ev.Quote)
+					if q := s.QuoteOf(ev); q != "" {
+						out = append(out, q)
+					}
 				}
 			}
 		}
@@ -764,7 +766,9 @@ func neverForCard(s *store.State, persons []string) []string {
 			if m := s.Entries[id]; m != nil && e.Part == entry.PartUserEval {
 				for _, ev := range m.Evidence {
 					if ev.Who == entry.WhoSelf {
-						out = append(out, ev.Quote)
+						if q := s.QuoteOf(ev); q != "" {
+							out = append(out, q)
+						}
 					}
 				}
 			}
@@ -959,6 +963,7 @@ func (c *Curator) cardInput(today string) people.Input {
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
 		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
+		QuoteOf: s.QuoteOf,
 		Due: map[string]bool{}, Overdue: map[string]bool{}}
 	for _, e := range due {
 		in.Due[e.ID] = true
@@ -1588,7 +1593,7 @@ func (c *Curator) cardProfile(card *people.Card, inferred bool) (kbsrc.PersonPro
 			if views >= 3 {
 				break
 			}
-			q := strings.TrimSpace(ev.Quote)
+			q := strings.TrimSpace(s.QuoteOf(ev))
 			if !userSaid(ev) || q == "" || seen[norm.Q(q)] {
 				continue
 			}

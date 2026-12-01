@@ -51,8 +51,8 @@ type evid struct {
 
 // isUserQuote reports whether ev carries a usable quote by the user themselves (never reported speech, another person,
 // or an assistant/bot turn). Unresolved Who ("") is accepted for legacy/test fixtures unless Role marks it non-user.
-func isUserQuote(ev entry.Evidence) bool {
-	if strings.TrimSpace(ev.Quote) == "" || ev.Reported {
+func isUserQuote(st *store.State, ev entry.Evidence) bool {
+	if strings.TrimSpace(st.QuoteOf(ev)) == "" || ev.Reported {
 		return false
 	}
 	if ev.Who != "" && ev.Who != entry.WhoSelf {
@@ -181,8 +181,8 @@ func evidenceOf(st *store.State, e *entry.Entry, cutoff string) []evid {
 			if ev.Day == "" || cutoff != "" && ev.Day >= cutoff {
 				continue
 			}
-			q := strings.TrimSpace(ev.Quote)
-			uq := isUserQuote(ev)
+			q := strings.TrimSpace(st.QuoteOf(ev))
+			uq := isUserQuote(st, ev)
 			qk := ""
 			if uq {
 				qk = norm.Q(q)
@@ -334,7 +334,7 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			}
 			if isCorr {
 				corrDays[ev.Day] = true
-				if contractHardCue.MatchString(ev.Quote) {
+				if contractHardCue.MatchString(st.QuoteOf(ev)) {
 					cueHits++
 				}
 			}

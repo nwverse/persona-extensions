@@ -110,10 +110,12 @@ func quotes(st *store.State, p *Pattern, n int) []string {
 				continue
 			}
 			for _, line := range x.Evidence {
-				if line.Ref+"@"+line.Day == ev.key && strings.TrimSpace(line.Quote) != "" {
-					b = append(b, qline{unit: ev.key, norm: norm.Q(line.Quote), text: clip(line.Quote, auditQuoteLen)})
-					localSeen[ev.key] = true
-					break
+				if line.Ref+"@"+line.Day == ev.key {
+					if q := st.QuoteOf(line); strings.TrimSpace(q) != "" {
+						b = append(b, qline{unit: ev.key, norm: norm.Q(q), text: clip(q, auditQuoteLen)})
+						localSeen[ev.key] = true
+						break
+					}
 				}
 			}
 		}

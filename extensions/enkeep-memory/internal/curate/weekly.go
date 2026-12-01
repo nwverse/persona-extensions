@@ -115,6 +115,7 @@ func (w *weeklyRunner) commitLocked(publish bool) error {
 	if publish {
 		w.c.Publish()
 	}
+	memguard.EnsureHeadroomThrottled()
 	return nil
 }
 
@@ -328,6 +329,9 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 	checkBoundary := func(stage string) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if !dry {
+			memguard.EnsureHeadroomThrottled()
 		}
 		if !dry && c.BackgroundPaused() {
 			return w.pauseAtBoundary(stage)

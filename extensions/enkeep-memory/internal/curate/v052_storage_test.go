@@ -225,13 +225,37 @@ func TestForgetActiveAndArchivedEvents(t *testing.T) {
 			}
 		}
 	}
-	// Verify full replay matches live state after Forget across archives + active.
+	// Verify zero forgotten quotes survive in quotes-v3.jsonl either.
+	if qRaw, err := os.ReadFile(filepath.Join(c.St.Dir, store.QuotesSidecarFile)); err != nil {
+		t.Fatalf("read quotes sidecar: %v", err)
+	} else {
+		for _, bad := range []string{"oct-forgotten-quote", "oct-mixed-forgotten-quote", "nov-forgotten-quote"} {
+			if strings.Contains(string(qRaw), bad) {
+				t.Fatalf("quotes-v3.jsonl retained forgotten quote %q", bad)
+			}
+		}
+	}
+	// Verify full replay matches live state after Forget across archives + active (hydrating externalized quotes).
 	replayed, err := ReplayEventsFrom(c.St.StreamEvents)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(replayed, c.St.S.Entries) {
-		t.Fatalf("replay after archived+active Forget diverged from state")
+	hydrated := make(map[string]*entry.Entry, len(c.St.S.Entries))
+	for id, e := range c.St.S.Entries {
+		cp := *e
+		if len(e.Evidence) > 0 {
+			cp.Evidence = slices.Clone(e.Evidence)
+			for i := range cp.Evidence {
+				if cp.Evidence[i].Quote == "" && cp.Evidence[i].QuoteRef != "" {
+					cp.Evidence[i].Quote = c.St.S.QuoteOf(cp.Evidence[i])
+					cp.Evidence[i].QuoteRef = ""
+				}
+			}
+		}
+		hydrated[id] = &cp
+	}
+	if !reflect.DeepEqual(replayed, hydrated) {
+		t.Fatalf("replay after archived+active Forget diverged from hydrated state")
 	}
 	// Verify tiered Done kept wechat and erased lark.
 	c.St.Lock()

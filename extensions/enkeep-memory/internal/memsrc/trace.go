@@ -341,7 +341,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		}
 	}
 
-	tpl := entry.TemplateQuotes(st.Entries)
+	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
 	now := nowFn()
 	views := collectV05Views(extras)
 
@@ -725,7 +725,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			})
 			continue
 		}
-		if x.Kind == "" || entry.TemplateBacked(st.Entries, x.Evidence, tpl) {
+		if x.Kind == "" || entry.TemplateBackedWith(st.Entries, x.Evidence, tpl, st.QuoteOf) {
 			continue
 		}
 		if x.Last > l1LatestDay {

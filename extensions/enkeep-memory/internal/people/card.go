@@ -176,12 +176,24 @@ type Input struct {
 	GraphMerges []entry.PersonMerge
 	Switches    map[string]entry.SwitchSetting
 	Rhythm      map[string]*Rhythm
-	Names       func(person string) string
+	Names func(person string) string
+	// QuoteOf (optional) resolves externalized entry.Evidence quotes from the quote sidecar.
+	QuoteOf func(entry.Evidence) string
 	// Today (optional YYYY-MM-DD) enables age-based ephemeral decay checks when building cards.
 	Today string
 	// Due and Overdue are the open commitments due soon and possibly overdue (curate.CommitmentsDue): the ledger is
 	// kept there, the card only shows it.
 	Due, Overdue map[string]bool
+}
+
+func (in Input) quoteOf(ev entry.Evidence) string {
+	if ev.Quote != "" {
+		return ev.Quote
+	}
+	if in.QuoteOf != nil {
+		return in.QuoteOf(ev)
+	}
+	return ""
 }
 
 // allMerges combines user-declared PersonMerges (taking precedence for display name and ID) with GraphMerges.
@@ -896,7 +908,8 @@ func lineOf(in Input, e *entry.Entry, persons []string) Line {
 	limit := 3
 	for i := len(evs) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
 		ev := evs[i]
-		if strings.TrimSpace(ev.Quote) == "" {
+		qText := in.quoteOf(ev)
+		if strings.TrimSpace(qText) == "" {
 			continue
 		}
 		if l.Part == entry.PartUserEval && ev.Who != entry.WhoSelf {
@@ -908,7 +921,7 @@ func lineOf(in Input, e *entry.Entry, persons []string) Line {
 			sp = resolveSpeakerName(in, ev)
 		}
 		l.Quotes = append(l.Quotes, Quote{
-			Text:        ev.Quote,
+			Text:        qText,
 			Ref:         ev.Ref,
 			Day:         ev.Day,
 			N:           ev.N,

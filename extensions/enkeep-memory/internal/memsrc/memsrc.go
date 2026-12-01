@@ -1784,7 +1784,7 @@ func entryOf(st *store.State, it item) Entry {
 			line = strings.TrimSpace(recall.Line(e))
 		}
 		if !it.standing {
-			if q := Quote(e); q != "" {
+			if q := QuoteWith(st, e); q != "" {
 				text = clip(line, MaxText-utf8.RuneCountInString(q)-1) + " " + q
 			} else {
 				text = line

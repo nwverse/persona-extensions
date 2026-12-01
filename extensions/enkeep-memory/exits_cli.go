@@ -319,6 +319,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		GraphMerges: graph.PersonMergesFromGraph(st),
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
+		QuoteOf:     st.QuoteOf,
 		Today:       today,
 	}
 	cardIdx := people.NewCardIndex(peopleIn)
@@ -921,6 +922,7 @@ func renderEntitiesV04(st *store.State, cardIdx *people.CardIndex, today string,
 			GraphMerges: graph.PersonMergesFromGraph(st),
 			Switches:    st.Switches,
 			Rhythm:      st.Rhythm,
+			QuoteOf:     st.QuoteOf,
 			Today:       today,
 		})
 	}

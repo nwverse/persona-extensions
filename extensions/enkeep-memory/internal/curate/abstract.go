@@ -158,11 +158,11 @@ func AbstractGate(s *store.State, a *entry.Entry, situations map[string][]string
 
 // hasQuote: a class rests on at least one quoted line (its own or a member's).
 func hasQuote(s *store.State, e *entry.Entry) bool {
-	if slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.Quote != "" }) {
+	if slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.HasQuote() }) {
 		return true
 	}
 	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil && slices.ContainsFunc(m.Evidence, func(x entry.Evidence) bool { return x.Quote != "" }) {
+		if m := s.Entries[id]; m != nil && slices.ContainsFunc(m.Evidence, func(x entry.Evidence) bool { return x.HasQuote() }) {
 			return true
 		}
 	}
@@ -710,6 +710,11 @@ func relationNames(e *entry.Entry) (string, string) {
 // not resolve to a person or project of the knowledge base is not a problem of the relation: it stays (it is still
 // understanding of the user's world), marked by unresolvedEnd so it is not written back to the knowledge base.
 func RelationProblem(e *entry.Entry) string {
+	return RelationProblemWith(nil, e)
+}
+
+// RelationProblemWith is like RelationProblem, resolving externalized Evidence quotes via s when provided.
+func RelationProblemWith(s *store.State, e *entry.Entry) string {
 	if e.Facet != entry.World || e.Predicate == "" {
 		return ""
 	}
@@ -724,7 +729,7 @@ func RelationProblem(e *entry.Entry) string {
 			return "bot"
 		}
 	}
-	if len(e.Evidence) > 0 && !slices.ContainsFunc(e.Evidence, func(ev entry.Evidence) bool { return !CourtesyOnly(ev.Quote, sn, tn, ev.Speaker) }) {
+	if len(e.Evidence) > 0 && !slices.ContainsFunc(e.Evidence, func(ev entry.Evidence) bool { return !CourtesyOnly(s.QuoteOf(ev), sn, tn, ev.Speaker) }) {
 		return "courtesy"
 	}
 	return ""
@@ -758,7 +763,7 @@ func (c *Curator) cleanRelations(run *store.Run) {
 			})
 			run.Counts["relation_unresolved"]++
 		}
-		if why := RelationProblem(e); why != "" {
+		if why := RelationProblemWith(s, e); why != "" {
 			e = c.mutateEntry(id)
 			flag := flagRelationOff + why
 			e.Flags = appendFlag(e.Flags, flag)

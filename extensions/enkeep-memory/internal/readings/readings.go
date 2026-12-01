@@ -340,7 +340,7 @@ func newCardIndex(st *store.State) *cardIndex {
 			continue
 		}
 		for _, ev := range e.Evidence {
-			ix.evs = append(ix.evs, cardEv{e: e, ref: ev.Ref, day: ev.Day, quote: norm.Q(ev.Quote)})
+			ix.evs = append(ix.evs, cardEv{e: e, ref: ev.Ref, day: ev.Day, quote: norm.Q(st.QuoteOf(ev))})
 		}
 	}
 	sort.Slice(ix.evs, func(i, j int) bool { return ix.evs[i].e.ID < ix.evs[j].e.ID })

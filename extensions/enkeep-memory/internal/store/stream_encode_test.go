@@ -338,6 +338,80 @@ func TestEncodeStateStreamingBoundedAlloc(t *testing.T) {
 	}
 }
 
+func TestEncodeStateStreamingNoValueSliceBoxing(t *testing.T) {
+	st := &State{
+		Version:   Version,
+		Installed: "2026-11-28T00:00:00Z",
+		Graph:     &Graph{},
+		Funnel:    map[string]Funnel{},
+		Samples:   map[string][]string{},
+		Switches:  map[string]entry.SwitchSetting{},
+	}
+	st.init(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
+	// Populate value-typed slices and value-typed maps heavily to guard against boxing copies.
+	for i := 0; i < 1500; i++ {
+		day := fmt.Sprintf("2026-11-%02d", (i%28)+1)
+		st.Digs = append(st.Digs, entry.Dig{Day: day, Ref: fmt.Sprintf("chats/room-%04d", i), Decision: "dig"})
+		st.Rejections = append(st.Rejections, Rejection{Key: fmt.Sprintf("k-%04d", i), Class: Fact, Code: "low_signal", Claim: "synthetic claim", Day: day})
+		st.Corrections = append(st.Corrections, entry.Correction{ID: fmt.Sprintf("c-%04d", i), Day: day, Source: entry.SrcAssistant, Ref: "chats/room-1", N: i, Quote: "keep concise"})
+		st.Tombstones = append(st.Tombstones, entry.Tombstone{Facet: entry.World, Key: fmt.Sprintf("tomb-%04d", i), Text: "removed fact", At: "2026-11-28T00:00:00Z"})
+		if i < 200 {
+			st.Funnel[fmt.Sprintf("2026-%02d-%02d", (i/28)+1, (i%28)+1)] = Funnel{Chats: map[string]int{"admit": i}, Admitted: i}
+			st.Switches[fmt.Sprintf("K%d", i)] = entry.SwitchSetting{Value: "on", By: "user", At: "2026-11-28T00:00:00Z"}
+		}
+	}
+
+	// Verify 100% JSON equivalence vs standard encoding/json.
+	var streamOut, stdOut bytes.Buffer
+	bw := bufio.NewWriterSize(&streamOut, 64*1024)
+	if err := encodeStateStreaming(bw, st); err != nil {
+		t.Fatalf("encodeStateStreaming: %v", err)
+	}
+	if err := bw.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	stdEnc := json.NewEncoder(&stdOut)
+	stdEnc.SetEscapeHTML(false)
+	if err := stdEnc.Encode(st); err != nil {
+		t.Fatalf("std Encode: %v", err)
+	}
+	var gotStream, gotStd State
+	if err := json.Unmarshal(streamOut.Bytes(), &gotStream); err != nil {
+		t.Fatalf("unmarshal stream: %v", err)
+	}
+	if err := json.Unmarshal(stdOut.Bytes(), &gotStd); err != nil {
+		t.Fatalf("unmarshal std: %v", err)
+	}
+	if !reflect.DeepEqual(&gotStream, &gotStd) {
+		t.Fatal("pointer-encoded value slice/map streaming output diverged from standard json.Encoder")
+	}
+
+	// Verify bounded TotalAlloc when streaming 6,000+ value-typed slice elements (zero per-element boxing).
+	var discard bytes.Buffer
+	discard.Grow(streamOut.Len())
+	bw2 := bufio.NewWriterSize(&discard, 64*1024)
+	_ = encodeStateStreaming(bw2, st)
+	_ = bw2.Flush()
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	discard.Reset()
+	bw2.Reset(&discard)
+	if err := encodeStateStreaming(bw2, st); err != nil {
+		t.Fatalf("measured encodeStateStreaming: %v", err)
+	}
+	if err := bw2.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	t.Logf("value-slice stream bytes=%d totalAllocDelta=%d", streamOut.Len(), allocDelta)
+	if allocDelta > 512*1024 {
+		t.Fatalf("streaming value slices allocated too much (%d bytes > 512 KiB); check pointer boxing", allocDelta)
+	}
+}
+
 func TestReadProjectionCoWZeroCopyAndIsolation(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(dir)

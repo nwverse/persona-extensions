@@ -570,7 +570,7 @@ func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim
 	var quotes []PortraitQuote
 	for i := len(e.Evidence) - 1; i >= 0 && len(quotes) < MaxQuotesPerClaim; i-- {
 		ev := e.Evidence[i]
-		q := strings.TrimSpace(ev.Quote)
+		q := strings.TrimSpace(st.QuoteOf(ev))
 		if q == "" {
 			continue
 		}

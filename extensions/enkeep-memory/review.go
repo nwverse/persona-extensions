@@ -104,13 +104,19 @@ type reviewReport struct {
 	Exits    *entry.Exits                    `json:"exits,omitempty"`
 }
 
-func toReview(e *entry.Entry, withEvidence bool) reviewEntry {
+func toReview(st *store.State, e *entry.Entry, withEvidence bool) reviewEntry {
 	r := reviewEntry{ID: e.ID, Grain: e.Grain, Type: e.Type, Text: e.Shown(), Status: e.Status, Count: e.Count, Kinds: e.Kinds,
 		Domain: e.Domain, Inferred: e.Inferred, Part: e.Part, Impact: e.Impact}
 	if withEvidence {
-		r.Evidence = e.Evidence
-		if len(r.Evidence) > 3 {
-			r.Evidence = r.Evidence[:3]
+		n := min(len(e.Evidence), 3)
+		if n > 0 {
+			r.Evidence = make([]entry.Evidence, n)
+			for i := 0; i < n; i++ {
+				r.Evidence[i] = e.Evidence[i]
+				if r.Evidence[i].Quote == "" {
+					r.Evidence[i].Quote = st.QuoteOf(r.Evidence[i])
+				}
+			}
 		}
 	}
 	return r
@@ -141,7 +147,7 @@ func buildReview(st *store.State, rnd *rand.Rand) *reviewReport {
 			}
 		}
 		for _, e := range top {
-			rf.Top = append(rf.Top, toReview(e, true))
+			rf.Top = append(rf.Top, toReview(st, e, true))
 		}
 		r.Facets = append(r.Facets, rf)
 	}
@@ -161,7 +167,7 @@ func buildReview(st *store.State, rnd *rand.Rand) *reviewReport {
 	for _, c := range contacts[:min(10, len(contacts))] {
 		card := reviewCard{Person: c.Person, Name: c.Name, Score: c.Score, Ties: c.Ties, Parts: map[string][]reviewEntry{}}
 		for _, e := range curate.EntriesOf(st, entry.People, func(e *entry.Entry) bool { return e.Person == c.Person }) {
-			card.Parts[e.Part] = append(card.Parts[e.Part], toReview(e, true))
+			card.Parts[e.Part] = append(card.Parts[e.Part], toReview(st, e, true))
 			if e.ReportedOnly {
 				card.Reports++
 			}
@@ -182,7 +188,7 @@ func buildReview(st *store.State, rnd *rand.Rand) *reviewReport {
 		}
 	}
 	for _, e := range drawEntries(facts, 30, rnd) {
-		r.Facts = append(r.Facts, toReview(e, true))
+		r.Facts = append(r.Facts, toReview(st, e, true))
 	}
 	// 9.4: 30 entries of exits A and B (≥4 per facet when it has them), and 10 abstract ones.
 	var pool []*entry.Entry
@@ -198,7 +204,7 @@ func buildReview(st *store.State, rnd *rand.Rand) *reviewReport {
 	}
 	pool = append(pool, drawEntries(rest, max(0, 30-len(pool)), rnd)...)
 	for _, e := range pool {
-		r.Empty = append(r.Empty, toReview(e, false))
+		r.Empty = append(r.Empty, toReview(st, e, false))
 	}
 	var abs []*entry.Entry
 	for _, e := range st.Entries {
@@ -207,7 +213,7 @@ func buildReview(st *store.State, rnd *rand.Rand) *reviewReport {
 		}
 	}
 	for _, e := range drawEntries(abs, 10, rnd) {
-		r.Abstract = append(r.Abstract, toReview(e, true))
+		r.Abstract = append(r.Abstract, toReview(st, e, true))
 	}
 	for _, k := range sortedIDs(st.Sources) {
 		r.Sources = append(r.Sources, st.Sources[k])

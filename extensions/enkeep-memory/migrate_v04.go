@@ -726,7 +726,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 
 		// Step 3: Cron / scheduled script workflow cleanup.
-		if e.Facet == entry.Workflow && !trueUser && isCronWorkflowEntry(e) {
+		if e.Facet == entry.Workflow && !trueUser && isCronWorkflowEntry(st, e) {
 			e.Status = entry.Retired
 			e.StatusAt = today
 			if !slices.Contains(e.Flags, migrateV04FlagCronPrompt) {
@@ -854,7 +854,7 @@ func isS3SupervisorPersona(e *entry.Entry) bool {
 	return false
 }
 
-func isCronWorkflowEntry(e *entry.Entry) bool {
+func isCronWorkflowEntry(st *store.State, e *entry.Entry) bool {
 	for _, txt := range e.PayloadTexts() {
 		if curate.IsCronOrScheduledPrompt(txt) {
 			return true
@@ -865,7 +865,7 @@ func isCronWorkflowEntry(e *entry.Entry) bool {
 		if strings.HasPrefix(ref, "cron/") || strings.HasPrefix(ref, "scheduled/") {
 			return true
 		}
-		if curate.IsCronOrScheduledPrompt(ev.Quote) {
+		if curate.IsCronOrScheduledPrompt(st.QuoteOf(ev)) {
 			return true
 		}
 	}

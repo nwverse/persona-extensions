@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,14 +32,20 @@ const (
 	DefaultGOGC = 50
 	// ReclaimCooldown prevents excessive runtime.GC + debug.FreeOSMemory bursts.
 	ReclaimCooldown = 30 * time.Second
+	// HeadroomEvalCooldown throttles continuous live-heap headroom checks on batch/stage paths.
+	HeadroomEvalCooldown = 2 * time.Second
 	// EnvMemoryLimitMiB overrides the soft memory limit when set to an integer >= MinLimitMiB.
 	EnvMemoryLimitMiB = "ENKEEP_MEMORY_LIMIT_MIB"
-	// LiveHeapTriggerRatio triggers headroom expansion when post-GC live heap exceeds 80% of active softLimit.
+	// LiveHeapTriggerRatio triggers headroom expansion when live heap + non-heap exceeds 80% of active softLimit.
 	LiveHeapTriggerRatio = 0.80
-	// LiveHeapTargetFactor targets GOMEMLIMIT >= 1.35x post-GC live heap to prevent GC thrash livelocks.
+	// LiveHeapTargetFactor is the minimum multiplier above post-GC live heap (max(1.35, 1+GOGC/100)).
 	LiveHeapTargetFactor = 1.35
-	// CgroupHardCapRatio caps headroom expansion at 85% of a tighter cgroup hard memory limit.
+	// MinHeadroomBytes guarantees at least 64 MiB of free heap headroom above post-GC live heap.
+	MinHeadroomBytes int64 = 64 * MiB
+	// CgroupHardCapRatio caps headroom and startup expansion at floor(85% * cgroupLimit) to prevent OOMKill.
 	CgroupHardCapRatio = 0.85
+	// StartupStateMultiplier estimates temporary GOMEMLIMIT headroom during state.json startup decoding.
+	StartupStateMultiplier = 3
 )
 
 // Config configures process memory guardrails.
@@ -73,11 +81,17 @@ type RuntimeSample struct {
 }
 
 var (
-	mu          sync.Mutex
-	active      Status
-	activeLogf  func(format string, args ...any)
-	lastReclaim time.Time
-	nowFn       = time.Now
+	mu                 sync.Mutex
+	active             Status
+	baseLimitBytes     int64
+	baseSource         string
+	startupBoostActive bool
+	activeLogf         func(format string, args ...any)
+	lastReclaim        time.Time
+	lastHeadroomEval   time.Time
+	nowFn              = time.Now
+	sampleHeapFn       = defaultSampleHeapAndNonHeap
+	readHostMemFn      = readHostMemoryBytes
 )
 
 // ComputeLimit resolves the soft memory limit bytes and its provenance label from env, config, and cgroup bytes.
@@ -105,17 +119,25 @@ func ComputeLimit(envMiB, cfgMiB int, cgroupBytes int64) (limitBytes int64, sour
 	return int64(DefaultLimitMiB) * MiB, "default"
 }
 
-// ReadCgroupMemoryLimit detects the Linux cgroup v2 or v1 memory limit in bytes (0 if unavailable or unlimited).
+// ReadCgroupMemoryLimit detects the Linux cgroup v2 or v1 memory limit in bytes (0 if unavailable, "max", or exceeding physical RAM).
 func ReadCgroupMemoryLimit() int64 {
+	return readCgroupMemoryLimitFrom(
+		"/sys/fs/cgroup/memory.max",
+		"/sys/fs/cgroup/memory/memory.limit_in_bytes",
+		readHostMemFn(),
+	)
+}
+
+func readCgroupMemoryLimitFrom(v2Path, v1Path string, hostMemBytes int64) int64 {
 	// cgroup v2: /sys/fs/cgroup/memory.max
-	if raw, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
-		if n := parseCgroupLimit(string(raw)); n > 0 {
+	if raw, err := os.ReadFile(v2Path); err == nil {
+		if n := parseCgroupLimitWithHost(string(raw), hostMemBytes); n > 0 {
 			return n
 		}
 	}
 	// cgroup v1: /sys/fs/cgroup/memory/memory.limit_in_bytes
-	if raw, err := os.ReadFile("/sys/fs/cgroup/memory/memory.limit_in_bytes"); err == nil {
-		if n := parseCgroupLimit(string(raw)); n > 0 {
+	if raw, err := os.ReadFile(v1Path); err == nil {
+		if n := parseCgroupLimitWithHost(string(raw), hostMemBytes); n > 0 {
 			return n
 		}
 	}
@@ -123,6 +145,10 @@ func ReadCgroupMemoryLimit() int64 {
 }
 
 func parseCgroupLimit(raw string) int64 {
+	return parseCgroupLimitWithHost(raw, 0)
+}
+
+func parseCgroupLimitWithHost(raw string, hostMemBytes int64) int64 {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "max" {
 		return 0
@@ -131,11 +157,83 @@ func parseCgroupLimit(raw string) int64 {
 	if err != nil || n <= 0 {
 		return 0
 	}
-	// Kernel reports ~2^63-4096 (or > 1 PiB) for unlimited cgroup v1 hierarchies.
+	// Kernel reports ~2^63-4096 (or > 1 PiB) or values exceeding physical RAM for unlimited cgroup hierarchies.
 	if n >= 1<<50 {
 		return 0
 	}
+	if hostMemBytes > 0 && n > hostMemBytes {
+		return 0
+	}
 	return n
+}
+
+func parseProcMemTotal(r io.Reader) int64 {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "MemTotal:") {
+			return parseProcKB(line[len("MemTotal:"):])
+		}
+	}
+	return 0
+}
+
+func readHostMemoryBytes() int64 {
+	f, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	return parseProcMemTotal(f)
+}
+
+func defaultSampleHeapAndNonHeap() (liveBytes, nonHeapBytes uint64) {
+	samples := [...]metrics.Sample{
+		{Name: "/gc/heap/live:bytes"},
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/unused:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/total:bytes"},
+	}
+	metrics.Read(samples[:])
+	ok := true
+	for i := range samples {
+		if samples[i].Value.Kind() != metrics.KindUint64 {
+			ok = false
+			break
+		}
+	}
+	if ok {
+		gcLive := samples[0].Value.Uint64()
+		heapObj := samples[1].Value.Uint64()
+		heapUnused := samples[2].Value.Uint64()
+		heapFree := samples[3].Value.Uint64()
+		heapReleased := samples[4].Value.Uint64()
+		totalSys := samples[5].Value.Uint64()
+		live := gcLive
+		if live == 0 {
+			live = heapObj
+		}
+		heapSys := heapObj + heapUnused + heapFree + heapReleased
+		if totalSys > heapSys {
+			nonHeapBytes = totalSys - heapSys
+		}
+		return live, nonHeapBytes
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	if ms.Sys > ms.HeapSys {
+		nonHeapBytes = ms.Sys - ms.HeapSys
+	}
+	return ms.HeapAlloc, nonHeapBytes
+}
+
+func cgroupHardCap(cgroupBytes int64) int64 {
+	if cgroupBytes <= 0 {
+		return 0
+	}
+	return int64(math.Floor(float64(cgroupBytes) * CgroupHardCapRatio))
 }
 
 func readEnvMiB() int {
@@ -170,6 +268,10 @@ func Apply(cfg Config) Status {
 	}
 	mu.Lock()
 	active = st
+	baseLimitBytes = limitBytes
+	baseSource = source
+	startupBoostActive = false
+	lastHeadroomEval = time.Time{}
 	activeLogf = cfg.Logf
 	mu.Unlock()
 
@@ -179,24 +281,45 @@ func Apply(cfg Config) Status {
 	return st
 }
 
-// ComputeHeadroomLimit computes whether softLimit must be raised for liveBytes to avoid GC thrashing.
-// When liveBytes > softLimit * 0.80:
-//   - desired = max(softLimit, liveBytes * 1.35)
-//   - if cgroupBytes > 0, desired is capped at cgroupBytes * 0.85 (never lowered below softLimit).
-func ComputeHeadroomLimit(softLimit, cgroupBytes int64, liveBytes uint64) (newLimit int64, adjusted bool, cappedByCgroup bool) {
+// ComputeHeadroomLimit computes whether softLimit must be raised for liveBytes + nonHeapBytes to avoid GC thrashing.
+// When liveBytes + nonHeapBytes > softLimit * 0.80:
+//   - factor = max(1.35, 1 + gogc/100)
+//   - desired = max(liveBytes * factor, liveBytes + MinHeadroomBytes) + nonHeapBytes
+//   - if cgroupBytes > 0, desired is hard-capped at floor(cgroupBytes * 0.85) (never lowered below softLimit).
+func ComputeHeadroomLimit(softLimit, cgroupBytes int64, liveBytes, nonHeapBytes uint64, gogc int) (newLimit int64, adjusted bool, cappedByCgroup bool) {
 	if softLimit <= 0 || liveBytes == 0 {
 		return softLimit, false, false
 	}
+	totalUsed := liveBytes
+	if math.MaxUint64-totalUsed < nonHeapBytes {
+		totalUsed = math.MaxUint64
+	} else {
+		totalUsed += nonHeapBytes
+	}
 	threshold := uint64(float64(softLimit) * LiveHeapTriggerRatio)
-	if liveBytes <= threshold {
+	if totalUsed <= threshold {
 		return softLimit, false, false
 	}
-	desired := int64(float64(liveBytes) * LiveHeapTargetFactor)
+	factor := LiveHeapTargetFactor
+	if gogc > 0 {
+		if gcFactor := 1.0 + float64(gogc)/100.0; gcFactor > factor {
+			factor = gcFactor
+		}
+	}
+	byFactor := uint64(math.Ceil(float64(liveBytes) * factor))
+	byMin := liveBytes + uint64(MinHeadroomBytes)
+	targetHeap := max(byFactor, byMin)
+	desiredU := targetHeap + nonHeapBytes
+	var desired int64
+	if desiredU > math.MaxInt64 {
+		desired = math.MaxInt64
+	} else {
+		desired = int64(desiredU)
+	}
 	if desired <= softLimit {
 		return softLimit, false, false
 	}
-	if cgroupBytes > 0 {
-		capBytes := int64(float64(cgroupBytes) * CgroupHardCapRatio)
+	if capBytes := cgroupHardCap(cgroupBytes); capBytes > 0 {
 		if desired > capBytes {
 			cappedByCgroup = true
 			if capBytes > softLimit {
@@ -212,11 +335,169 @@ func ComputeHeadroomLimit(softLimit, cgroupBytes int64, liveBytes uint64) (newLi
 	return desired, true, cappedByCgroup
 }
 
-// EnsureHeadroomForLiveHeap checks post-GC live heap against the active GOMEMLIMIT and smoothly raises
-// GOMEMLIMIT to max(softLimit, liveHeap*1.35) (capped at cgroupLimit*0.85 when a tighter cgroup hard limit
-// exists) whenever live heap exceeds 80% of softLimit, preventing live_heap > GOMEMLIMIT GC thrash livelocks.
-// If liveBytes == 0, runtime.MemStats.HeapAlloc is sampled automatically.
+// ComputeStartupLimit estimates a temporary startup GOMEMLIMIT before decoding state.json:
+// max(currentLimit, stateFileBytes * StartupStateMultiplier), hard-capped at floor(0.85 * cgroupBytes).
+func ComputeStartupLimit(currentLimit, cgroupBytes, stateFileBytes int64) (newLimit int64, raised bool, cappedByCgroup bool) {
+	if currentLimit <= 0 || stateFileBytes <= 0 {
+		return currentLimit, false, false
+	}
+	var est int64
+	if stateFileBytes > math.MaxInt64/StartupStateMultiplier {
+		est = math.MaxInt64
+	} else {
+		est = stateFileBytes * StartupStateMultiplier
+	}
+	if est <= currentLimit {
+		return currentLimit, false, false
+	}
+	if capBytes := cgroupHardCap(cgroupBytes); capBytes > 0 {
+		if est > capBytes {
+			cappedByCgroup = true
+			if capBytes > currentLimit {
+				est = capBytes
+			} else {
+				return currentLimit, false, true
+			}
+		}
+	}
+	if est <= currentLimit {
+		return currentLimit, false, cappedByCgroup
+	}
+	return est, true, cappedByCgroup
+}
+
+// PrepareStartupLimit temporarily raises GOMEMLIMIT before store.Open based on state.json size (capped at 85% cgroup)
+// to reduce GC thrashing during startup JSON decoding. Pair with ConvergeAfterStartup right after store.Open finishes.
+func PrepareStartupLimit(stateFileBytes int64) (newLimit int64, raised bool) {
+	mu.Lock()
+	st := active
+	lf := activeLogf
+	mu.Unlock()
+
+	if st.LimitBytes <= 0 || stateFileBytes <= 0 {
+		return st.LimitBytes, false
+	}
+	nextLimit, ok, capped := ComputeStartupLimit(st.LimitBytes, st.CgroupBytes, stateFileBytes)
+	if !ok {
+		return st.LimitBytes, false
+	}
+	debug.SetMemoryLimit(nextLimit)
+	mu.Lock()
+	if nextLimit > active.LimitBytes {
+		active.LimitBytes = nextLimit
+		active.LimitMiB = int(nextLimit / MiB)
+		startupBoostActive = true
+	} else {
+		nextLimit = active.LimitBytes
+	}
+	mu.Unlock()
+	if lf != nil {
+		lf("memguard: startup estimate state_mb=%.1f raised GOMEMLIMIT=%dMiB cgroup_cap=%v",
+			float64(stateFileBytes)/float64(MiB), nextLimit/MiB, capped)
+	}
+	return nextLimit, true
+}
+
+// ConvergeAfterStartup runs an immediate GC + FreeOSMemory right after store.Open finishes and re-converges
+// GOMEMLIMIT from any temporary startup boost down to max(baseLimit, actual live-heap headroom) within the cgroup cap.
+func ConvergeAfterStartup() Status {
+	mu.Lock()
+	st := active
+	base := baseLimitBytes
+	baseSrc := baseSource
+	boosted := startupBoostActive
+	lf := activeLogf
+	mu.Unlock()
+
+	if st.LimitBytes <= 0 {
+		return st
+	}
+
+	runtime.GC()
+	debug.FreeOSMemory()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	live := ms.HeapAlloc
+	var nonHeap uint64
+	if ms.Sys > ms.HeapSys {
+		nonHeap = ms.Sys - ms.HeapSys
+	}
+
+	if base <= 0 {
+		base = st.LimitBytes
+	}
+	if baseSrc == "" {
+		baseSrc = strings.TrimSuffix(st.Source, "+headroom")
+		if baseSrc == "" {
+			baseSrc = "default"
+		}
+	}
+
+	target, adjusted, capped := ComputeHeadroomLimit(base, st.CgroupBytes, live, nonHeap, st.GOGC)
+	if !adjusted {
+		target = base
+	}
+	src := baseSrc
+	if adjusted {
+		src = baseSrc + "+headroom"
+	}
+
+	debug.SetMemoryLimit(target)
+	mu.Lock()
+	now := nowFn()
+	active.LimitBytes = target
+	active.LimitMiB = int(target / MiB)
+	active.Source = src
+	startupBoostActive = false
+	lastReclaim = now
+	lastHeadroomEval = now
+	out := active
+	mu.Unlock()
+
+	if lf != nil && (boosted || adjusted || target != st.LimitBytes) {
+		lf("memguard: post-open converge live_heap=%dMiB non_heap=%dMiB GOMEMLIMIT=%dMiB source=%s cgroup_cap=%v",
+			live/uint64(MiB), nonHeap/uint64(MiB), out.LimitMiB, out.Source, capped)
+	}
+	return out
+}
+
+// EnsureHeadroomForLiveHeap checks live heap + non-heap overhead against the active GOMEMLIMIT and smoothly raises
+// GOMEMLIMIT using max(live*max(1.35, 1+gogc/100), live+MinHeadroomBytes) + nonHeap (hard-capped at floor(0.85*cgroup))
+// whenever usage exceeds 80% of softLimit. If liveBytes == 0, live heap and non-heap overhead are sampled automatically.
 func EnsureHeadroomForLiveHeap(liveBytes uint64) (newLimit int64, adjusted bool) {
+	mu.Lock()
+	sfn := sampleHeapFn
+	mu.Unlock()
+	sampledLive, nonHeap := sfn()
+	if liveBytes == 0 {
+		liveBytes = sampledLive
+	}
+	return ensureHeadroom(liveBytes, nonHeap)
+}
+
+// EnsureHeadroomThrottled evaluates live-heap headroom at most once every HeadroomEvalCooldown (2s) so callers on
+// batch/stage boundaries (e.g. weekly commitLocked and stage entries) never thrash runtime sampling on hot paths.
+func EnsureHeadroomThrottled() (newLimit int64, adjusted bool) {
+	mu.Lock()
+	if active.LimitBytes <= 0 {
+		mu.Unlock()
+		return 0, false
+	}
+	now := nowFn()
+	if !lastHeadroomEval.IsZero() && now.Sub(lastHeadroomEval) < HeadroomEvalCooldown {
+		lim := active.LimitBytes
+		mu.Unlock()
+		return lim, false
+	}
+	lastHeadroomEval = now
+	sfn := sampleHeapFn
+	mu.Unlock()
+
+	live, nonHeap := sfn()
+	return ensureHeadroom(live, nonHeap)
+}
+
+func ensureHeadroom(liveBytes, nonHeapBytes uint64) (newLimit int64, adjusted bool) {
 	mu.Lock()
 	st := active
 	lf := activeLogf
@@ -225,16 +506,11 @@ func EnsureHeadroomForLiveHeap(liveBytes uint64) (newLimit int64, adjusted bool)
 	if st.LimitBytes <= 0 {
 		return 0, false
 	}
-	if liveBytes == 0 {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		liveBytes = ms.HeapAlloc
-	}
-	nextLimit, ok, capped := ComputeHeadroomLimit(st.LimitBytes, st.CgroupBytes, liveBytes)
+	nextLimit, ok, capped := ComputeHeadroomLimit(st.LimitBytes, st.CgroupBytes, liveBytes, nonHeapBytes, st.GOGC)
 	if !ok {
 		if capped && lf != nil {
-			lf("WARN memguard: live_heap=%dMiB exceeded 80%% of soft_limit=%dMiB but is capped by cgroup_limit=%dMiB (85%% ceiling)",
-				liveBytes/uint64(MiB), st.LimitBytes/MiB, st.CgroupBytes/MiB)
+			lf("WARN memguard: live_heap=%dMiB non_heap=%dMiB exceeded 80%% of soft_limit=%dMiB but is capped by cgroup_limit=%dMiB (85%% ceiling)",
+				liveBytes/uint64(MiB), nonHeapBytes/uint64(MiB), st.LimitBytes/MiB, st.CgroupBytes/MiB)
 		}
 		return st.LimitBytes, false
 	}
@@ -253,11 +529,12 @@ func EnsureHeadroomForLiveHeap(liveBytes uint64) (newLimit int64, adjusted bool)
 	} else {
 		nextLimit = active.LimitBytes
 	}
+	lastHeadroomEval = nowFn()
 	mu.Unlock()
 
 	if lf != nil {
-		lf("WARN memguard: live_heap=%dMiB exceeded 80%% of soft_limit=%dMiB; raised GOMEMLIMIT=%dMiB cgroup_cap=%v",
-			liveBytes/uint64(MiB), st.LimitBytes/MiB, nextLimit/MiB, capped)
+		lf("WARN memguard: live_heap=%dMiB non_heap=%dMiB exceeded 80%% of soft_limit=%dMiB; raised GOMEMLIMIT=%dMiB cgroup_cap=%v",
+			liveBytes/uint64(MiB), nonHeapBytes/uint64(MiB), st.LimitBytes/MiB, nextLimit/MiB, capped)
 	}
 	return nextLimit, true
 }
@@ -271,7 +548,7 @@ func Current() Status {
 
 // Reclaim triggers a coarse-grained GC + FreeOSMemory cycle at major phase boundaries,
 // subject to a 30-second cooldown so frequent calls never thrash CPU, and ensures GOMEMLIMIT
-// retains safe headroom above post-GC live heap. Returns true when executed.
+// retains safe headroom above post-GC live heap + non-heap overhead. Returns true when executed.
 func Reclaim(phase string) bool {
 	mu.Lock()
 	now := nowFn()
@@ -286,7 +563,11 @@ func Reclaim(phase string) bool {
 	debug.FreeOSMemory()
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	EnsureHeadroomForLiveHeap(ms.HeapAlloc)
+	var nonHeap uint64
+	if ms.Sys > ms.HeapSys {
+		nonHeap = ms.Sys - ms.HeapSys
+	}
+	ensureHeadroom(ms.HeapAlloc, nonHeap)
 	return true
 }
 

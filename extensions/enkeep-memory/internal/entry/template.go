@@ -92,13 +92,22 @@ func selfLine(ev Evidence) bool { return ev.Who == WhoSelf && !ev.Reported }
 // TemplateQuotes are the template lines among entries' evidence: S3 lines of the user's that recur in
 // TemplateSessions sessions or more.
 func TemplateQuotes(entries map[string]*Entry) map[string]bool {
+	return TemplateQuotesWith(entries, nil)
+}
+
+// TemplateQuotesWith is like TemplateQuotes, resolving externalized Evidence quotes via quoteOf when provided.
+func TemplateQuotesWith(entries map[string]*Entry, quoteOf func(Evidence) string) map[string]bool {
 	refs := map[string]map[string]bool{}
 	for _, e := range entries {
 		for _, ev := range e.Evidence {
 			if ev.Source != SrcAgent || !selfLine(ev) {
 				continue
 			}
-			k := templateKey(ev.Quote)
+			q := ev.Quote
+			if q == "" && quoteOf != nil {
+				q = quoteOf(ev)
+			}
+			k := templateKey(q)
 			if k == "" {
 				continue
 			}
@@ -119,6 +128,11 @@ func TemplateQuotes(entries map[string]*Entry) map[string]bool {
 
 // TemplateOnly says whether every line of the user's behind e is a template (and there is one).
 func TemplateOnly(e *Entry, tpl map[string]bool) bool {
+	return TemplateOnlyWith(e, tpl, nil)
+}
+
+// TemplateOnlyWith is like TemplateOnly, resolving externalized Evidence quotes via quoteOf when provided.
+func TemplateOnlyWith(e *Entry, tpl map[string]bool, quoteOf func(Evidence) string) bool {
 	if len(tpl) == 0 {
 		return false
 	}
@@ -127,7 +141,11 @@ func TemplateOnly(e *Entry, tpl map[string]bool) bool {
 		if !selfLine(ev) {
 			continue
 		}
-		if ev.Source != SrcAgent || !tpl[templateKey(ev.Quote)] {
+		q := ev.Quote
+		if q == "" && quoteOf != nil {
+			q = quoteOf(ev)
+		}
+		if ev.Source != SrcAgent || !tpl[templateKey(q)] {
 			return false
 		}
 		n++
@@ -137,11 +155,16 @@ func TemplateOnly(e *Entry, tpl map[string]bool) bool {
 
 // TemplateBacked says whether at least half of the entries ids (a pattern's evidence) are TemplateOnly.
 func TemplateBacked(entries map[string]*Entry, ids []string, tpl map[string]bool) bool {
+	return TemplateBackedWith(entries, ids, tpl, nil)
+}
+
+// TemplateBackedWith is like TemplateBacked, resolving externalized Evidence quotes via quoteOf when provided.
+func TemplateBackedWith(entries map[string]*Entry, ids []string, tpl map[string]bool, quoteOf func(Evidence) string) bool {
 	n, t := 0, 0
 	for _, id := range ids {
 		if e := entries[id]; e != nil {
 			n++
-			if TemplateOnly(e, tpl) {
+			if TemplateOnlyWith(e, tpl, quoteOf) {
 				t++
 			}
 		}

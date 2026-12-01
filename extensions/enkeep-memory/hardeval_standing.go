@@ -169,7 +169,7 @@ func hardevalStanding(args []string) error {
 		bucketCount[memsrc.BucketPrinciple], bucketBytes[memsrc.BucketPrinciple],
 		bucketCount[memsrc.BucketContract], bucketBytes[memsrc.BucketContract])
 	fmt.Printf("  contract polarities: %v | principle dimensions: %v\n\npatterns:\n", polCount, dimCount)
-	tpl := entry.TemplateQuotes(st.Entries)
+	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
 	sort.Slice(extras, func(i, j int) bool { return extras[i].Score > extras[j].Score })
 	for _, x := range extras {
 		if x.Entry.ID == "" {
@@ -180,7 +180,7 @@ func hardevalStanding(args []string) error {
 		case in[x.Entry.ID]:
 		case x.Kind == "":
 			why = "not standing by kind (a category or space pattern, or a facet with no side)"
-		case entry.TemplateBacked(st.Entries, x.Evidence, tpl):
+		case entry.TemplateBackedWith(st.Entries, x.Evidence, tpl, st.QuoteOf):
 			why = "template-backed"
 		case x.Score < low:
 			why = "score below the set's lowest"

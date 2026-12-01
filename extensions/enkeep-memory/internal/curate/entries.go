@@ -131,7 +131,7 @@ const overlapSame = 0.6
 //   - SessionDispatchedTask, SessionMetaDev, and SessionScheduled are 100% blocked from Persona/Workflow/People/Judgement;
 //   - SessionCodingAgent and legacy S3/S4-only entries without v0.5 authority are blocked from Persona/Workflow/People
 //     and allowed into Judgement only with direct WhoSelf correction evidence.
-func blockedUntrustedAgentAuthority(e *entry.Entry) bool {
+func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	if e == nil || len(e.Evidence) == 0 || entry.IsTrueUserOwned(e) {
 		return false
 	}
@@ -153,7 +153,7 @@ func blockedUntrustedAgentAuthority(e *entry.Entry) bool {
 			continue
 		}
 		if ev.Who == entry.WhoSelf && (ev.Role == "" || ev.Role == voice.RoleUser) {
-			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || fastCue.MatchString(ev.Quote) {
+			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" || fastCue.MatchString(s.QuoteOf(ev)) {
 				return false
 			}
 		}
@@ -183,7 +183,7 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 	if tombstoned(s, e.Facet, e.Text, e.Person) {
 		return ""
 	}
-	if blockedUntrustedAgentAuthority(e) {
+	if blockedUntrustedAgentAuthority(s, e) {
 		return ""
 	}
 	if e.Grain == "" {
@@ -809,7 +809,7 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 // forgetEntries removes what came from forgotten sources: their lines go from every entry, an action left with no
 // line goes (and out of its class), the classes are counted again, and the event log is rewritten via streaming O(1)
 // RewriteEvents so no past snapshot or patch keeps the forgotten lines.
-func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone []string) {
+func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone []string, droppedQuoteRefs map[string]bool) {
 	s := c.St.S
 	dropped, changed := map[string]bool{}, map[string]bool{}
 	scrub := func(e *entry.Entry) bool { // false: the entry goes
@@ -826,6 +826,12 @@ func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone [
 		for _, ev := range e.Evidence {
 			if from(ev.Ref) {
 				matched++
+				if ev.QuoteRef != "" {
+					if droppedQuoteRefs == nil {
+						droppedQuoteRefs = map[string]bool{}
+					}
+					droppedQuoteRefs[ev.QuoteRef] = true
+				}
 			}
 		}
 		if matched == 0 {

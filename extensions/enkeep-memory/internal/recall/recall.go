@@ -347,11 +347,21 @@ func terms(text string) []string {
 
 type searchCand struct {
 	e     *entry.Entry
-	score float64
-	hop   int
-	via   string
-	text  string
-	auth  int
+	score   float64
+	hop     int
+	via     string
+	text    string
+	auth    int
+	bg      norm.BigramSet
+	bgReady bool
+}
+
+func (c *searchCand) ensureBG() norm.BigramSet {
+	if !c.bgReady {
+		c.bg = norm.NewBigramSet(c.text)
+		c.bgReady = true
+	}
+	return c.bg
 }
 
 // entryAuthorityWeight ranks an entry's epistemic authority for v0.5 near-duplicate folding (higher wins).
@@ -433,33 +443,127 @@ func applyDecisionSupersedeDemotion(st *store.State, cs []searchCand) {
 	if len(cs) < 2 {
 		return
 	}
-	isDec := make([]bool, len(cs))
-	topics := make([]map[string]bool, len(cs))
+	var decIdx []int
 	for i := range cs {
-		isDec[i] = isDecisionOrDurable(cs[i].e, cs[i].text)
-		topics[i] = topicEntityKeys(st, cs[i].e)
-	}
-	for i := range cs {
-		if cs[i].e.Pinned || cs[i].e.Last == "" {
-			continue
+		if cs[i].e.Last != "" && isDecisionOrDurable(cs[i].e, cs[i].text) {
+			decIdx = append(decIdx, i)
 		}
-		demoted := false
-		for j := range cs {
-			if i == j || !isDec[j] || cs[j].e.Last == "" || cs[j].e.Last <= cs[i].e.Last {
+	}
+	if len(decIdx) == 0 {
+		return
+	}
+	// Sort decisions by Last DESC so inner loops break as soon as cs[j].e.Last <= cs[i].e.Last.
+	sort.Slice(decIdx, func(a, b int) bool {
+		return cs[decIdx[a]].e.Last > cs[decIdx[b]].e.Last
+	})
+	newestDecLast := cs[decIdx[0]].e.Last
+	newestEmptyDecLast := ""
+	for _, j := range decIdx {
+		bg := cs[j].ensureBG()
+		if bg.Len() == 0 && newestEmptyDecLast == "" {
+			newestEmptyDecLast = cs[j].e.Last
+		}
+	}
+
+	topics := make([]map[string]bool, len(cs))
+	topicsReady := make([]bool, len(cs))
+	topicsOf := func(idx int) map[string]bool {
+		if !topicsReady[idx] {
+			topics[idx] = topicEntityKeys(st, cs[idx].e)
+			topicsReady[idx] = true
+		}
+		return topics[idx]
+	}
+
+	matchesTopic := func(i, j, shared, na, nb int) bool {
+		overlap := float64(shared) / float64(min(na, nb))
+		if overlap >= 0.35 || float64(shared)/float64(na+nb-shared) >= 0.25 {
+			return true
+		}
+		if shared >= 2 || overlap >= 0.20 {
+			return shareAnyTopicKey(topicsOf(i), topicsOf(j))
+		}
+		return false
+	}
+
+	if len(decIdx) <= 64 {
+		for i := range cs {
+			if cs[i].e.Pinned || cs[i].e.Last == "" || cs[i].e.Last >= newestDecLast {
 				continue
 			}
-			sameEntity := shareAnyTopicKey(topics[i], topics[j])
-			sameTopic := false
-			if sameEntity {
-				sameTopic = norm.Shared(cs[i].text, cs[j].text) >= 2 || norm.Overlap(cs[i].text, cs[j].text) >= 0.20
-			} else {
-				sameTopic = norm.Overlap(cs[i].text, cs[j].text) >= 0.35 || norm.Jaccard(cs[i].text, cs[j].text) >= 0.25
+			bgI := cs[i].ensureBG()
+			na := bgI.Len()
+			if na == 0 {
+				if newestEmptyDecLast > cs[i].e.Last {
+					cs[i].score *= decisionSupersedeFactor
+				}
+				continue
 			}
-			if sameTopic {
+			for _, j := range decIdx {
+				if cs[j].e.Last <= cs[i].e.Last {
+					break
+				}
+				bgJ := cs[j].bg
+				nb := bgJ.Len()
+				if nb == 0 {
+					continue
+				}
+				shared := norm.SharedSets(bgI, bgJ)
+				if shared > 0 && matchesTopic(i, j, shared, na, nb) {
+					cs[i].score *= decisionSupersedeFactor
+					break
+				}
+			}
+		}
+		return
+	}
+
+	// Inverted bigram index over decIdx; each posting list inherits Last DESC order for early termination.
+	byBigram := make(map[uint64][]int, len(decIdx)*8)
+	for dPos, j := range decIdx {
+		for _, g := range cs[j].bg.Values() {
+			byBigram[g] = append(byBigram[g], dPos)
+		}
+	}
+	counts := make([]int, len(decIdx))
+	touched := make([]int, 0, 64)
+
+	for i := range cs {
+		if cs[i].e.Pinned || cs[i].e.Last == "" || cs[i].e.Last >= newestDecLast {
+			continue
+		}
+		bgI := cs[i].ensureBG()
+		na := bgI.Len()
+		if na == 0 {
+			if newestEmptyDecLast > cs[i].e.Last {
+				cs[i].score *= decisionSupersedeFactor
+			}
+			continue
+		}
+		lastI := cs[i].e.Last
+		for _, g := range bgI.Values() {
+			for _, dPos := range byBigram[g] {
+				if cs[decIdx[dPos]].e.Last <= lastI {
+					break
+				}
+				if counts[dPos] == 0 {
+					touched = append(touched, dPos)
+				}
+				counts[dPos]++
+			}
+		}
+		demoted := false
+		for _, dPos := range touched {
+			j := decIdx[dPos]
+			if matchesTopic(i, j, counts[dPos], na, cs[j].bg.Len()) {
 				demoted = true
 				break
 			}
 		}
+		for _, dPos := range touched {
+			counts[dPos] = 0
+		}
+		touched = touched[:0]
 		if demoted {
 			cs[i].score *= decisionSupersedeFactor
 		}
@@ -489,23 +593,95 @@ func preferDupWinner(a, b searchCand) bool {
 // foldNearDuplicates collapses near-duplicate recall candidates (norm.Jaccard >= 0.60), retaining the higher-authority
 // and newer representative within each duplicate cluster (v0.5 §6.4).
 func foldNearDuplicates(cs []searchCand) []searchCand {
+	return foldNearDuplicatesLimit(cs, 0)
+}
+
+// foldNearDuplicatesLimit folds near-duplicates on score-sorted cs with deterministic early termination for Top-K
+// recall (limit > 0), avoiding O(N^2) bigram map churn on broad queries while preserving exact Top-K semantics.
+func foldNearDuplicatesLimit(cs []searchCand, limit int) []searchCand {
 	if len(cs) < 2 {
 		return cs
 	}
-	kept := make([]searchCand, 0, len(cs))
-	for _, c := range cs {
+	maxKept := 0
+	if limit > 0 {
+		maxKept = max(limit*6, 128)
+	}
+	initCap := len(cs)
+	if maxKept > 0 && initCap > maxKept {
+		initCap = maxKept
+	}
+	kept := make([]searchCand, 0, initCap)
+	minKeptScore := math.Inf(1)
+
+	for idx := range cs {
+		c := &cs[idx]
+		if maxKept > 0 && len(kept) >= maxKept {
+			// cs is sorted by score DESC: once c.score falls > 0.25 below minKeptScore, no remaining
+			// candidate can replace any kept[j] via preferDupWinner or outrank kept[0..maxKept-1].
+			if c.score < minKeptScore-0.25 {
+				break
+			}
+			// Replacement-only fast path once kept has >= maxKept clusters scoring >= c.score (or 2*maxKept cap).
+			if c.score <= minKeptScore || len(kept) >= maxKept*2 {
+				var cBG norm.BigramSet
+				cBGReady := false
+				for j := range kept {
+					if !preferDupWinner(*c, kept[j]) {
+						continue
+					}
+					if !cBGReady {
+						cBG = c.ensureBG()
+						cBGReady = true
+					}
+					if kept[j].text != c.text && !norm.JaccardSetsAtLeast(kept[j].bg, cBG, recallNearDupJaccard) {
+						continue
+					}
+					// Verify no earlier kept[m] (m < j) already claimed c as a near-duplicate.
+					claimedEarlier := false
+					for m := 0; m < j; m++ {
+						if kept[m].text == c.text || norm.JaccardSetsAtLeast(kept[m].bg, cBG, recallNearDupJaccard) {
+							claimedEarlier = true
+							break
+						}
+					}
+					if !claimedEarlier {
+						kept[j] = *c
+						kept[j].bg = cBG
+						kept[j].bgReady = true
+						if c.score < minKeptScore {
+							minKeptScore = c.score
+						}
+					}
+					break
+				}
+				continue
+			}
+		}
+
+		cBG := c.ensureBG()
 		merged := false
 		for i := range kept {
-			if kept[i].text == c.text || norm.Jaccard(kept[i].text, c.text) >= recallNearDupJaccard {
-				if preferDupWinner(c, kept[i]) {
-					kept[i] = c
+			if kept[i].text == c.text || norm.JaccardSetsAtLeast(kept[i].bg, cBG, recallNearDupJaccard) {
+				if preferDupWinner(*c, kept[i]) {
+					kept[i] = *c
+					kept[i].bg = cBG
+					kept[i].bgReady = true
+					if c.score < minKeptScore {
+						minKeptScore = c.score
+					}
 				}
 				merged = true
 				break
 			}
 		}
 		if !merged {
-			kept = append(kept, c)
+			nc := *c
+			nc.bg = cBG
+			nc.bgReady = true
+			kept = append(kept, nc)
+			if nc.score < minKeptScore {
+				minKeptScore = nc.score
+			}
 		}
 	}
 	return kept
@@ -604,7 +780,7 @@ func Search(st *store.State, q Query) Result {
 
 	applyDecisionSupersedeDemotion(st, cs)
 	sortSearchCands(cs)
-	cs = foldNearDuplicates(cs)
+	cs = foldNearDuplicatesLimit(cs, limit)
 	sortSearchCands(cs)
 
 	size := 0
@@ -613,7 +789,7 @@ func Search(st *store.State, q Query) Result {
 			break
 		}
 		h := Hit{ID: c.e.ID, Facet: c.e.Facet, Status: c.e.Status, Last: c.e.Last, Kinds: c.e.Kinds, Text: c.text, Score: c.score,
-			Cats: c.e.Cats(), Hop: c.hop, Via: c.via, Quotes: UserQuotes(c.e, quotesPerEntity)}
+			Cats: c.e.Cats(), Hop: c.hop, Via: c.via, Quotes: UserQuotesWith(st, c.e, quotesPerEntity)}
 		if size+len(Format(h)) > MostBytes {
 			continue
 		}

@@ -133,6 +133,7 @@ func exportPersonPortraitsFromState(st *store.State, today string, focusLimit in
 		GraphMerges: graph.PersonMergesFromGraph(st),
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
+		QuoteOf:     st.QuoteOf,
 		Today:       today,
 	}
 	return exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)

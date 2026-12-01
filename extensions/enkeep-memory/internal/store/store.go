@@ -425,6 +425,25 @@ type State struct {
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
+
+	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
+	quotes *QuoteSidecar
+}
+
+// QuoteOf transparently returns ev.Quote when inline, or loads it on demand from quotes-v3.jsonl via ev.QuoteRef.
+// Always returns "" when no quote exists or no sidecar is attached; safe for concurrent readers on published snapshots.
+func (s *State) QuoteOf(ev entry.Evidence) string {
+	if ev.Quote != "" {
+		return ev.Quote
+	}
+	if ev.QuoteRef == "" || s == nil || s.quotes == nil {
+		return ""
+	}
+	q, ok, err := s.quotes.Lookup(ev.QuoteRef)
+	if err != nil || !ok {
+		return ""
+	}
+	return q
 }
 
 // ModelPause is why and since when the passes wait for the model, and when they try again.
@@ -535,10 +554,13 @@ type Store struct {
 	evBatch        []entry.Event
 	evRotateMax    int64
 
-	// On-demand tiered Done index and v3 Items sidecar state (managed in tiering.go).
+	// On-demand tiered Done index, v3 Items sidecar, and Quotes sidecar state (managed in tiering.go & sidecar_index.go).
 	doneRefs     int
 	doneArchived map[string]bool
 	itemsRefs    int
+	itemsIdxMu   sync.RWMutex
+	itemsIdx     *fileOffsetIndex
+	quoteSidecar *QuoteSidecar
 }
 
 const stateStreamBufSize = 256 * 1024
@@ -595,6 +617,8 @@ func Open(dir string) (*Store, error) {
 	}
 	st.S.init(st.Now())
 	st.S.InternStrings()
+	st.quoteSidecar = NewQuoteSidecar(st.quotesSidecarPath())
+	st.S.quotes = st.quoteSidecar
 	_ = st.RecoverRotatingEvents()
 	return st, nil
 }
@@ -687,6 +711,7 @@ func (s *State) Clone(now time.Time) (*State, error) {
 		return nil, err
 	}
 	out.init(now)
+	out.quotes = s.quotes
 	return out, nil
 }
 
@@ -731,6 +756,11 @@ func (s *Store) Save() error {
 	}
 	if hasItems {
 		if err := s.saveItemsSidecarIfLoaded(); err != nil {
+			return err
+		}
+	}
+	if s.HasQuoteSidecar() {
+		if err := s.externalizeInlineQuotesLocked(); err != nil {
 			return err
 		}
 	}
@@ -1079,6 +1109,9 @@ func (s *Store) Replace(ns *State) {
 		s.itemsGen = nextGen
 	}
 	*s.S = *ns
+	if qs := s.ensureQuoteSidecar(); qs != nil {
+		s.S.quotes = qs
+	}
 }
 
 // RecallDays is how many days of enkeep_recall counts are kept.

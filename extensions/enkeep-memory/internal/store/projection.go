@@ -556,6 +556,7 @@ func (s *State) ReadProjection(now time.Time) *State {
 		Contacts:        s.Contacts,
 		Items:           s.Items,
 		Graph:           s.Graph,
+		quotes:          s.quotes,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]

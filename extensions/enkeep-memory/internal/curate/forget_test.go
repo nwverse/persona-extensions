@@ -278,6 +278,7 @@ func TestForgetSourcesZeroHitNoWrite(t *testing.T) {
 		filepath.Join(c.St.Dir, "events.jsonl"),
 		filepath.Join(c.St.Dir, "done-index.jsonl"),
 		filepath.Join(c.St.Dir, "items-v3.json"),
+		filepath.Join(c.St.Dir, store.QuotesSidecarFile),
 	}
 	fixedMtime := time.Unix(1700000300, 0)
 	origBytes := make([][]byte, len(files))
@@ -317,6 +318,82 @@ func TestForgetSourcesZeroHitNoWrite(t *testing.T) {
 		if !bytes.Equal(origBytes[i], after) {
 			t.Fatalf("zero-hit ForgetSources changed bytes of %s", filepath.Base(p))
 		}
+	}
+}
+
+func TestForgetSourcesScrubsQuoteSidecar(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	c.St.S.ActiveDays = []string{"2026-11-30"}
+	const (
+		larkOnlyQuote   = "synthetic-lark-exclusive-quote"
+		wechatOnlyQuote = "synthetic-wechat-exclusive-quote"
+		sharedQuote     = "synthetic-shared-quote-both-sources"
+	)
+	dropID := c.Observe(act(entry.Judgement, "drop-entry", "chats/lark-drop", "2026-11-28", larkOnlyQuote), "r1")
+	keepID := c.Observe(act(entry.Judgement, "keep-entry", "chats/wechat-keep", "2026-11-28", wechatOnlyQuote), "r1")
+	shared := act(entry.Judgement, "shared-entry", "chats/wechat-keep", "2026-11-28", sharedQuote)
+	shared.Evidence = append(shared.Evidence, entry.Evidence{
+		Source: entry.SrcChat, Ref: "chats/lark-drop", Day: "2026-11-29", N: 2, Who: entry.WhoSelf, Quote: sharedQuote,
+	})
+	sharedID := c.Observe(shared, "r1")
+	if err := c.St.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.St.CompactState("2026-11-30", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.QuotesExternalized != 4 {
+		t.Fatalf("expected 4 externalized quotes, got %+v", rep)
+	}
+	c.St.Unlock()
+
+	removed, err := c.ForgetSources([]string{"lark"})
+	if err != nil {
+		t.Fatalf("ForgetSources lark: %v", err)
+	}
+	if removed == 0 {
+		t.Fatal("expected positive removal count")
+	}
+	if c.St.S.Entries[dropID] != nil {
+		t.Fatalf("expected lark-only entry %s to be deleted", dropID)
+	}
+	qRaw, err := os.ReadFile(filepath.Join(c.St.Dir, store.QuotesSidecarFile))
+	if err != nil {
+		t.Fatalf("read quotes-v3.jsonl: %v", err)
+	}
+	if strings.Contains(string(qRaw), larkOnlyQuote) {
+		t.Fatalf("forgotten quote survived in quotes-v3.jsonl: %s", string(qRaw))
+	}
+	if !strings.Contains(string(qRaw), wechatOnlyQuote) || !strings.Contains(string(qRaw), sharedQuote) {
+		t.Fatalf("kept/shared quotes missing from quotes-v3.jsonl: %s", string(qRaw))
+	}
+
+	re, err := store.Open(c.St.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := re.S.QuoteOf(re.S.Entries[keepID].Evidence[0]); got != wechatOnlyQuote {
+		t.Fatalf("reopened keep quote mismatch: %q", got)
+	}
+	if got := re.S.QuoteOf(re.S.Entries[sharedID].Evidence[0]); got != sharedQuote {
+		t.Fatalf("reopened shared quote mismatch: %q", got)
+	}
+
+	// Forgetting remaining source clears all quotes while retaining quotes-v3.jsonl sidecar activation.
+	if _, err := c.ForgetSources([]string{"wechat"}); err != nil {
+		t.Fatalf("ForgetSources wechat: %v", err)
+	}
+	if !c.St.HasQuoteSidecar() {
+		t.Fatal("expected HasQuoteSidecar() to stay true even after all quotes are scrubbed")
+	}
+	qEmpty, err := os.ReadFile(filepath.Join(c.St.Dir, store.QuotesSidecarFile))
+	if err != nil {
+		t.Fatalf("read emptied quotes-v3.jsonl: %v", err)
+	}
+	if len(bytes.TrimSpace(qEmpty)) != 0 {
+		t.Fatalf("expected empty quotes-v3.jsonl after forgetting all sources, got %q", string(qEmpty))
 	}
 }
 

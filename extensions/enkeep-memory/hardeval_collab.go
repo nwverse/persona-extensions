@@ -702,7 +702,7 @@ func collabStateCands(st *store.State, prior *collabPriorEntities, ws []collabWi
 			if ev.Reported || !allowedSources[ev.Source] {
 				continue
 			}
-			if q := strings.TrimSpace(ev.Quote); q != "" {
+			if q := strings.TrimSpace(st.QuoteOf(ev)); q != "" {
 				src, quote = ev.Source, q
 				break
 			}

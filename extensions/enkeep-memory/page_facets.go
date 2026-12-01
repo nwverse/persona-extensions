@@ -538,7 +538,7 @@ func (a *app) entryPage(t tr, st *store.State, id string) *wire.View {
 		wire.Section{Title: t.s("分类", "Categories"), Footer: t.s("带分类的条目按场景用；只有你能去掉分类。", "Entries in a category are used by scene; only you can take a category off."), Items: cats},
 		wire.Section{Title: t.s("对不对", "Is it right?"), Footer: t.s("点「不对」立刻撤出出口，记成反例。", "\"Wrong\" withdraws it from every exit at once and keeps it as a counter-example."),
 			Items: []wire.Component{verdictSeg(t, "m:"+e.ID, lastMark(e.Verdicts), false)}})
-	v.Sections = append(v.Sections, wire.Section{Title: t.s("出处", "Evidence"), Items: evidenceRows(t, entryEvidence(st, e))})
+	v.Sections = append(v.Sections, wire.Section{Title: t.s("出处", "Evidence"), Items: evidenceRows(t, st, entryEvidence(st, e))})
 	if len(e.Counters) > 0 {
 		var items []wire.Component
 		for i, id := range e.Counters {
@@ -570,7 +570,7 @@ func (a *app) entryPage(t tr, st *store.State, id string) *wire.View {
 	return v
 }
 
-func evidenceRows(t tr, ev []entry.Evidence) []wire.Component {
+func evidenceRows(t tr, st *store.State, ev []entry.Evidence) []wire.Component {
 	var out []wire.Component
 	for i, x := range ev {
 		if i >= 12 {
@@ -587,7 +587,7 @@ func evidenceRows(t tr, ev []entry.Evidence) []wire.Component {
 		if x.Reported {
 			sub += t.s(" · 转述（别人说起的）", " · reported (someone else speaking of them)")
 		}
-		out = append(out, row("「"+short(x.Quote, 120)+"」", sub, nil, nil))
+		out = append(out, row("「"+short(st.QuoteOf(x), 120)+"」", sub, nil, nil))
 	}
 	if len(out) == 0 {
 		out = append(out, secondary(t.s("没有原话", "No quote")))
@@ -662,6 +662,7 @@ func (a *app) peopleCardInput(st *store.State, today string) people.Input {
 		GraphMerges: graph.PersonMergesFromGraph(st),
 		Switches:    st.Switches,
 		Rhythm:      st.Rhythm,
+		QuoteOf:     st.QuoteOf,
 		Today:       today,
 		Names: func(p string) string {
 			if ct := st.Contacts[p]; ct != nil && ct.Name != "" {

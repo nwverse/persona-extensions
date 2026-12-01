@@ -105,7 +105,7 @@ func pickFacts(st *store.State, today string) []*entry.Entry {
 	}
 	var cand []*entry.Entry
 	for _, e := range st.Entries {
-		if !checkable(e) || len(e.Evidence) == 0 || e.Evidence[0].Quote == "" {
+		if !checkable(e) || len(e.Evidence) == 0 || !e.Evidence[0].HasQuote() {
 			continue
 		}
 		if (e.Facet == entry.World && e.Grain == entry.Action) || (e.Facet == entry.People && e.Part == entry.PartFact) {
@@ -192,7 +192,7 @@ func (a *app) checkPage(t tr, st *store.State, s page) ([]wire.Section, *wire.Fi
 }
 
 // checkItems are one entry's row, its first quote and its control.
-func checkItems(t tr, e *entry.Entry, f1 bool) []wire.Component {
+func checkItems(t tr, st *store.State, e *entry.Entry, f1 bool) []wire.Component {
 	sub := entrySub(t, e, nil)
 	items := []wire.Component{row(short(e.Shown(), 120), sub, entryBadge(t, e), ext.Open("open:"+e.ID, "", page{Tab: tabFacets, Facet: string(e.Facet), Open: "e:" + e.ID}, short(e.Shown(), 20)))}
 	n := 1
@@ -207,7 +207,7 @@ func checkItems(t tr, e *entry.Entry, f1 bool) []wire.Component {
 		if x.Who == entry.WhoSelf {
 			who = t.s("你", "you")
 		}
-		items = append(items, secondary(fmt.Sprintf("「%s」 %s", short(x.Quote, 140), strings.Join(nonEmpty(t.sourceLabel(x.Source, ""), x.Day, who), " · "))))
+		items = append(items, secondary(fmt.Sprintf("「%s」 %s", short(st.QuoteOf(x), 140), strings.Join(nonEmpty(t.sourceLabel(x.Source, ""), x.Day, who), " · "))))
 	}
 	return append(items, verdictSeg(t, "m:"+e.ID, lastMark(e.Verdicts), f1))
 }
@@ -222,7 +222,7 @@ func (a *app) checkFacet(t tr, st *store.State, part string) []wire.Section {
 	var items []wire.Component
 	var marks []string
 	for _, e := range es {
-		items = append(items, checkItems(t, e, false)...)
+		items = append(items, checkItems(t, st, e, false)...)
 		marks = append(marks, lastMark(e.Verdicts))
 	}
 	return []wire.Section{{Title: title, Footer: tally(t, marks) + t.s("。「对」≥70% 算过。", ". Passes at 70% right."), Items: items}}
@@ -255,7 +255,7 @@ func (a *app) checkCards(t tr, st *store.State, s page) []wire.Section {
 						break
 					}
 					n++
-					items = append(items, checkItems(t, e, false)...)
+					items = append(items, checkItems(t, st, e, false)...)
 					marks = append(marks, lastMark(e.Verdicts))
 				}
 				if len(items) == 0 {
@@ -365,7 +365,7 @@ func (a *app) checkFacts(t tr, st *store.State) []wire.Section {
 	var marks []string
 	pj := readPrejudge(a.c.St.Dir)
 	for _, e := range es {
-		it := checkItems(t, e, true)
+		it := checkItems(t, st, e, true)
 		if p, ok := pj.Facts[e.ID]; ok {
 			// The model's call first (9.5), for the user to confirm or overrule: it never marks the entry itself.
 			it = append(it[:len(it)-1], caption(prejudgeLine(t, p)), it[len(it)-1])

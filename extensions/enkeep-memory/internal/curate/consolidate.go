@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -158,23 +159,35 @@ func candidatePool(s *store.State, a *entry.Entry) []*entry.Entry {
 func recall(s *store.State, a *entry.Entry, top int) []*entry.Entry {
 	pool := candidatePool(s, a)
 	if len(pool) > recallAll {
-		score := func(e *entry.Entry) float64 {
-			v := 3 * norm.Jaccard(a.Text+a.Situation+a.Choice, e.Text+e.Situation+e.Choice)
-			if a.Object != "" && norm.Q(a.Object) == norm.Q(e.Object) {
+		aBigrams := norm.NewBigramSet(a.Text + a.Situation + a.Choice)
+		aObjQ := ""
+		if a.Object != "" {
+			aObjQ = norm.Q(a.Object)
+		}
+		type scoredCand struct {
+			e     *entry.Entry
+			score float64
+		}
+		scored := make([]scoredCand, len(pool))
+		for i, e := range pool {
+			v := 3 * norm.JaccardSets(aBigrams, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+			if a.Object != "" && aObjQ == norm.Q(e.Object) {
 				v += 2
 			}
 			if e.Origin == entry.SelfReport {
 				v += 1 // few, and often in another language: shown first among equals
 			}
-			return v + 0.5*math.Log1p(float64(e.Count))
+			scored[i] = scoredCand{e: e, score: v + 0.5*math.Log1p(float64(e.Count))}
 		}
-		sort.SliceStable(pool, func(i, j int) bool {
-			si, sj := score(pool[i]), score(pool[j])
-			if si != sj {
-				return si > sj
+		sort.SliceStable(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
 			}
-			return pool[i].ID < pool[j].ID
+			return scored[i].e.ID < scored[j].e.ID
 		})
+		for i, sc := range scored {
+			pool[i] = sc.e
+		}
 		types := map[string]bool{}
 		if t := norm.Q(resolveType(s, a.Facet, a.Type)); t != "" {
 			types[t] = true
@@ -258,10 +271,10 @@ type (
 	}
 )
 
-func quotesOf(e *entry.Entry, n int) []string {
+func quotesOf(s *store.State, e *entry.Entry, n int) []string {
 	var out []string
 	for _, ev := range e.Evidence {
-		if q := strings.TrimSpace(ev.Quote); q != "" && len(out) < n {
+		if q := strings.TrimSpace(s.QuoteOf(ev)); q != "" && len(out) < n {
 			out = append(out, clip(q, 160))
 		}
 	}
@@ -353,6 +366,9 @@ func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string
 				j.setStop(ErrBackgroundPaused)
 				cancel()
 				return
+			}
+			if lockStore {
+				memguard.EnsureHeadroomThrottled()
 			}
 			j.lockState()
 			var live []*entry.Entry
@@ -557,7 +573,7 @@ func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []stri
 	for i, a := range batch {
 		liveIDs[i] = a.ID
 		it := consItem{ID: fmt.Sprintf("a%d", i+1), Type: a.Type, Text: a.Text, Situation: a.Situation, Choice: a.Choice, Rejected: a.Rejected,
-			Why: a.Why, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix, Part: a.Part, Day: a.First, Quotes: quotesOf(a, 2), Candidates: []string{}}
+			Why: a.Why, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix, Part: a.Part, Day: a.First, Quotes: quotesOf(s, a, 2), Candidates: []string{}}
 		for _, e := range recall(s, a, recallTop) {
 			id, ok := short[e.ID]
 			if !ok {

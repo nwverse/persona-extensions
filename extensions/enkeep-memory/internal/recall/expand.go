@@ -672,7 +672,7 @@ func expandEntities(st *store.State, q Query, qq string, words []string, today s
 
 		quoteSeen := map[string]bool{}
 		for _, e := range ruleEntries {
-			qs := UserQuotes(e, quotesPerEntity)
+			qs := UserQuotesWith(st, e, quotesPerEntity)
 			for _, qsItem := range qs {
 				if len(ec.Quotes) >= quotesPerEntity {
 					break
@@ -843,6 +843,11 @@ func firstNonEmptyStr(xs ...string) string {
 
 // UserQuotes extracts up to limit deduplicated L0 user-authored original quote slices (<=80 runes, with date).
 func UserQuotes(e *entry.Entry, limit int) []string {
+	return UserQuotesWith(nil, e, limit)
+}
+
+// UserQuotesWith is like UserQuotes, resolving externalized Evidence quotes via st when provided.
+func UserQuotesWith(st *store.State, e *entry.Entry, limit int) []string {
 	if e == nil || limit <= 0 {
 		return nil
 	}
@@ -853,7 +858,7 @@ func UserQuotes(e *entry.Entry, limit int) []string {
 		if ev.Who != entry.WhoSelf || ev.Reported {
 			continue
 		}
-		q := strings.Join(strings.Fields(ev.Quote), " ")
+		q := strings.Join(strings.Fields(st.QuoteOf(ev)), " ")
 		if q == "" {
 			continue
 		}

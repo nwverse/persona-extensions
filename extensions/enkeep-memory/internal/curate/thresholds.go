@@ -287,7 +287,7 @@ func oneShot(e *entry.Entry) bool {
 	case entry.Tools:
 		return slices.Contains(e.Kinds, entry.SrcTools) && e.Pitfall != "" && e.Fix != ""
 	case entry.World:
-		return slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.Quote != "" })
+		return slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.HasQuote() })
 	}
 	return false
 }

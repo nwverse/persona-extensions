@@ -1337,7 +1337,7 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 			k = entry.KindUnderstanding
 		}
 	}
-	if k == "" || !export.Usable(st, e) || (!e.Pinned && !guardExempt && entry.TemplateOnly(e, tpl)) ||
+	if k == "" || !export.Usable(st, e) || (!e.Pinned && !guardExempt && entry.TemplateOnlyWith(e, tpl, st.QuoteOf)) ||
 		(!e.Pinned && !guardExempt && entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
@@ -1438,7 +1438,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 			TraceKind: TraceKindEntry,
 		}, true
 	}
-	if entry.TemplateOnly(e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
+	if entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
 	return Candidate{
@@ -1480,7 +1480,7 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
-	if !export.Usable(st, e) || entry.TemplateOnly(e, tpl) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
+	if !export.Usable(st, e) || entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
 	return Candidate{
@@ -1529,12 +1529,21 @@ func GroupOf(st *store.State, e *entry.Entry) string {
 // Quote is a line of the user's own words behind e, for recall on demand ("原话：「…」（day）"); "" when it rests on
 // no line of the user's.
 func Quote(e *entry.Entry) string {
+	return QuoteWith(nil, e)
+}
+
+// QuoteWith is like Quote, resolving externalized Evidence quotes via st when provided.
+func QuoteWith(st *store.State, e *entry.Entry) string {
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
-		if ev.Who != entry.WhoSelf || ev.Reported || strings.TrimSpace(ev.Quote) == "" {
+		if ev.Who != entry.WhoSelf || ev.Reported {
 			continue
 		}
-		q := clip(strings.Join(strings.Fields(ev.Quote), " "), quoteMost)
+		raw := st.QuoteOf(ev)
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		q := clip(strings.Join(strings.Fields(raw), " "), quoteMost)
 		return "原话：「" + q + "」（" + ev.Day + "）"
 	}
 	return ""
