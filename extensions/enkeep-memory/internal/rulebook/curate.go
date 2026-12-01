@@ -366,24 +366,25 @@ func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallb
 	}
 
 	plan, err := s.planUpsert(ctx, cfg, active, upsertNormalized{
-		Slug:            cfg.Slug,
-		Key:             key,
-		Group:           group,
-		Text:            text,
-		CompactText:     compact,
-		Priority:        priority,
-		Quote:           quote,
-		ProvenanceNote:  prov,
-		ExpiresAt:       expiresAt,
-		ReviewBy:        reviewBy,
-		UntilCondition:  until,
-		Supersedes:      strings.TrimSpace(req.Supersedes),
-		ReplaceIDs:      dedupTrimmed(req.ReplaceIDs),
-		SupersedeNote:   note,
-		ExtID:           strings.TrimSpace(req.ExtID),
-		SkipLLM:         req.SkipLLM,
-		SectionMaxLines: mergeBudgetMap(s.SectionMaxLines, req.SectionMaxLines),
-		SectionMaxBytes: mergeBudgetMap(s.SectionMaxBytes, req.SectionMaxBytes),
+		Slug:             cfg.Slug,
+		Key:              key,
+		Group:            group,
+		Text:             text,
+		CompactText:      compact,
+		Priority:         priority,
+		ExplicitPriority: req.Priority != 0,
+		Quote:            quote,
+		ProvenanceNote:   prov,
+		ExpiresAt:        expiresAt,
+		ReviewBy:         reviewBy,
+		UntilCondition:   until,
+		Supersedes:       strings.TrimSpace(req.Supersedes),
+		ReplaceIDs:       dedupTrimmed(req.ReplaceIDs),
+		SupersedeNote:    note,
+		ExtID:            strings.TrimSpace(req.ExtID),
+		SkipLLM:          req.SkipLLM,
+		SectionMaxLines:  mergeBudgetMap(s.SectionMaxLines, req.SectionMaxLines),
+		SectionMaxBytes:  mergeBudgetMap(s.SectionMaxBytes, req.SectionMaxBytes),
 	})
 	if err != nil {
 		return plan.result, err
@@ -518,24 +519,25 @@ func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallb
 }
 
 type upsertNormalized struct {
-	Slug            string
-	Key             string
-	Group           string
-	Text            string
-	CompactText     string
-	Priority        int
-	Quote           string
-	ProvenanceNote  string
-	ExpiresAt       *time.Time
-	ReviewBy        string
-	UntilCondition  string
-	Supersedes      string
-	ReplaceIDs      []string
-	SupersedeNote   string
-	ExtID           string
-	SkipLLM         bool
-	SectionMaxLines map[string]int
-	SectionMaxBytes map[string]int
+	Slug             string
+	Key              string
+	Group            string
+	Text             string
+	CompactText      string
+	Priority         int
+	ExplicitPriority bool
+	Quote            string
+	ProvenanceNote   string
+	ExpiresAt        *time.Time
+	ReviewBy         string
+	UntilCondition   string
+	Supersedes       string
+	ReplaceIDs       []string
+	SupersedeNote    string
+	ExtID            string
+	SkipLLM          bool
+	SectionMaxLines  map[string]int
+	SectionMaxBytes  map[string]int
 }
 
 type upsertPlan struct {
@@ -845,8 +847,11 @@ func (s *Service) planUpsert(ctx context.Context, cfg Config, active []hubapi.Le
 
 	candidate := buildCandidate(key, supersedes)
 	// Noop check when matched an existing entry and nothing changed (and no extra replacements).
-	if matchedEntry != nil && len(extraReplace) == 0 && sameRulePayload(*matchedEntry, candidate) {
-		return noopResult(*matchedEntry, matchedTier, llmUsed), nil
+	if matchedEntry != nil && len(extraReplace) == 0 {
+		if sameRulePayload(*matchedEntry, candidate) ||
+			(matchedTier == "exact_norm" && sameRuleForExactNorm(*matchedEntry, candidate, in.ExplicitPriority)) {
+			return noopResult(*matchedEntry, matchedTier, llmUsed), nil
+		}
 	}
 
 	// Step 4: Hard line/byte budget pre-check (both target section and total), never silently truncating.
@@ -1386,6 +1391,39 @@ func sameRulePayload(a, b hubapi.LedgerEntry) bool {
 		return false
 	}
 	if !sameOptionalTime(a.ExpiresAt, b.ExpiresAt) {
+		return false
+	}
+	return true
+}
+
+// sameRuleForExactNorm checks whether an implicit exact-text duplicate introduces any new or conflicting
+// metadata; omitting optional fields on a restated rule should not erase existing provenance or downgrade priority.
+func sameRuleForExactNorm(existing, incoming hubapi.LedgerEntry, explicitPriority bool) bool {
+	if norm.Q(EffectiveText(existing)) != norm.Q(EffectiveText(incoming)) {
+		return false
+	}
+	if EffectiveGroup(existing) != EffectiveGroup(incoming) {
+		return false
+	}
+	if explicitPriority && EffectivePriority(existing) != EffectivePriority(incoming) {
+		return false
+	}
+	if incoming.Rule != nil {
+		var er hubapi.LedgerRule
+		if existing.Rule != nil {
+			er = *existing.Rule
+		}
+		if p := strings.TrimSpace(incoming.Rule.ProvenanceNote); p != "" && p != strings.TrimSpace(er.ProvenanceNote) {
+			return false
+		}
+		if r := strings.TrimSpace(incoming.Rule.ReviewBy); r != "" && r != strings.TrimSpace(er.ReviewBy) {
+			return false
+		}
+		if u := strings.TrimSpace(incoming.Rule.UntilCondition); u != "" && u != strings.TrimSpace(er.UntilCondition) {
+			return false
+		}
+	}
+	if incoming.ExpiresAt != nil && !incoming.ExpiresAt.IsZero() && !sameOptionalTime(existing.ExpiresAt, incoming.ExpiresAt) {
 		return false
 	}
 	return true
