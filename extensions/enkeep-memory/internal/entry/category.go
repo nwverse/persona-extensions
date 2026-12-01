@@ -49,15 +49,23 @@ func CategoryOf(label string) string {
 }
 
 // Cats are the entry's categories: Categories, and the legacy single Sensitive label (entries before 0.2.0-beta.40).
+// Pure interaction guardrails with GuardrailExempt=true return only explicit user-authored categories (nil by default)
+// so meta-constraints stay general and are never evicted from the resident guardrail slot (v0.5 §2.5, §4.2).
 func (e *Entry) Cats() []string {
+	exempt := IsGuardrailExempt(e)
 	var out []string
 	for _, c := range e.Categories {
+		if exempt && c.By != ByUser {
+			continue
+		}
 		if n := CategoryOf(c.Name); n != "" && !slices.Contains(out, n) && !slices.Contains(e.CatsRemoved, n) {
 			out = append(out, n)
 		}
 	}
-	if n := CategoryOf(e.Sensitive); n != "" && !slices.Contains(out, n) && !slices.Contains(e.CatsRemoved, n) {
-		out = append(out, n)
+	if !exempt {
+		if n := CategoryOf(e.Sensitive); n != "" && !slices.Contains(out, n) && !slices.Contains(e.CatsRemoved, n) {
+			out = append(out, n)
+		}
 	}
 	return out
 }
@@ -131,9 +139,46 @@ var (
 		`personal (savings|assets|debt|finance|tax)|bank (account|balance|statement)|` +
 		`credit card (bill|debt|statement)|wire transfer|direct deposit|minimum payment|401k|ira|rsu|vest(ing|ed)|tax return)\b`)
 
-	// Ambiguous balance/quota/bill words that count as personal finance only when NOT in an engineering/AI-cost context.
-	payloadFinanceSoftRe = regexp.MustCompile(`(?i)账户余额|可用额度|信用卡|账单|\b(account )?balance\b|available balance|statement (is )?ready`)
-	payloadEngCostCtxRe  = regexp.MustCompile(`(?i)模型|算力|token|api|claude|gpt|openai|anthropic|gemini|quota|云服务|aws|gcp|azure|调用成本|工程成本|项目预算|配额`)
+	// Ambiguous balance/quota/bill words that count as personal finance only when NOT in an engineering/AI-cost
+	// or general work-verification methodology context.
+	payloadFinanceSoftRe   = regexp.MustCompile(`(?i)账户余额|可用额度|信用卡|账单|\b(account )?balance\b|available balance|statement (is )?ready`)
+	payloadEngCostCtxRe    = regexp.MustCompile(`(?i)模型|算力|token|api|claude|gpt|openai|anthropic|gemini|quota|云服务|aws|gcp|azure|调用成本|工程成本|项目预算|配额`)
+	payloadWorkVerifyCtxRe = regexp.MustCompile(`(?i)核实|核对|查证|查原始|原始记录|一手来源|口径|凭空猜测|不要猜测|先查再答|复核|校验|对账流程|规矩|原则|方法论|\b(verify|verification|fact[- ]check|source of truth)\b`)
+
+	// v0.5 §2.5 negative guards preventing false-positive sensitivity labels on fictional character profiles
+	// (e.g., anime/novel character height or family lore) and wearable/health-device API quota or sync errors.
+	fictionContextRe = regexp.MustCompile(`(?i)` +
+		`角色|人设|设定集?|剧本|小说|动画|动漫|漫画|番剧|剧情|主角|配角|反派|世界观|台词|立绘|同人|` +
+		`身高\s*\d{2,3}\s*(cm|厘米)?|` +
+		`\b(character|fictional|anime|manga|novel|script|storyline|protagonist|worldbuilding|lore)\b`)
+	selfFamilyExplicitRe = regexp.MustCompile(`(?i)(我的|用户的|家里|家中)(母亲|父亲|妈妈|爸爸|父母|伴侣|配偶|老婆|老公|妻子|丈夫|儿子|女儿|孩子|老人|长辈|家人)|\bmy\s+(mother|father|parents|wife|husband|partner|spouse|son|daughter|kids|children|family)\b`)
+
+	apiQuotaCtxRe = regexp.MustCompile(`(?i)` +
+		`配额|限流|rate\s*limit|回补|拉取|同步脚本|同步任务|采集脚本|API|接口|接口报错|报错|错误码|字段|webhook|token|quota|http\s*[45]\d\d|oauth|sdk|端点|endpoint|抓取|轮询|sync\s*script`)
+	clinicalHealthRe = regexp.MustCompile(`(?i)` +
+		`体检|病历|医学诊断|临床诊断|医生诊断|医院确诊|确诊为|确诊病例|病理诊断|就诊|复诊|门诊|看病|住院|手术|吃药|服药|用药|处方|剂量|药量|药物副作用|吃药副作用|服药副作用|不良反应|过敏|哮喘|` +
+		`高血压|糖尿病|甲状腺|肿瘤|结节|发烧|咳嗽|头痛|胃痛|胸闷|心悸|血压偏高|血糖偏高|血脂偏高|心率异常|静息心率偏高|` +
+		`睡眠障碍|失眠|睡不着|打鼾|呼吸暂停|怀孕|备孕|产检|流产|疫苗|看医生|挂号|理疗|康复训练|慢病|慢性病|痛风|颈椎病|腰椎|近视手术|牙科|拔牙|根管|脂肪肝|` +
+		`\b(diagnos(is|ed)|symptom|prescription|medication|dosage|lab result|medical record|hospitaliz\w*|surgery|pregnan\w*|illness|chronic disease|insomnia|allergy|clinic|doctor'?s? visit|follow-up visit)\b`)
+
+	// Personal-cue confirmations used when vetting non-work modelCat labels (health / relationships) so cultural,
+	// reading, or tooling entries are not misclassified into sensitive sections (v0.5 §2.5).
+	personalRelationshipCueRe = regexp.MustCompile(`(?i)` +
+		`家里(老人|长辈|亲人|人)|家中(老人|长辈|亲人)|长辈|亲人|祖父母|爷爷|奶奶|外公|外婆|兄弟姐妹|哥哥|姐姐|弟弟|妹妹|` +
+		`伴侣|配偶|家人|家庭|父母|子女|感情|恋爱|婚姻|离婚|分手|婆媳|相亲|对象|约会|亲戚|闺蜜|死党|` +
+		`\b(family|partner|spouse|wife|husband|girlfriend|boyfriend|parents|mother|father|child|children|kids|marriage|divorce|dating|relationship)\b`)
+	personalHealthCueRe = regexp.MustCompile(`(?i)` +
+		`身体|作息|锻炼|健身|跑步|运动习惯|饮食|减肥|减脂|体重|睡眠|熬夜|疲劳|亚健康|感冒|发烧|住院|体检|病|吃药|服药|用药|医生|医院|诊所|症状|心悸|血压|血糖|血脂|心率|血氧|失眠|` +
+		`\b(health|sleep|workout|exercise|diet|medical|symptom|doctor|hospital|medication|insomnia|heart rate|blood pressure|blood sugar)\b`)
+
+	// GuardrailConcretePrivateRe detects concrete private disclosures (clinical facts, money/assets, identity docs,
+	// explicit family events) that must NOT be exempted even if an entry is marked as a guardrail.
+	guardrailConcretePrivateRe = regexp.MustCompile(`(?i)` +
+		`体检|病历|确诊|住院|手术|吃药|服药|处方|剂量|失眠|高血压|糖尿病|抑郁|焦虑症|心理咨询|` +
+		`年薪|月薪|房贷|存款|净资产|信用卡账单|还款日|银行卡|买房|股票持仓|基金定投|` +
+		`离婚|分手|冷战|家庭矛盾|前妻|前夫|前女友|前男友|婆媳|婚外情|家暴|` +
+		`身份证号|护照号|签证|绿卡|户口本|工卡|诉讼|起诉|律师函|判决书|` +
+		`\b(diagnos(is|ed)|prescription|medication|hospitaliz\w*|salary|mortgage|net worth|bank account|divorce|breakup|ex-wife|ex-husband|passport number|ssn|lawsuit)\b`)
 
 	payloadLegalIDRe = regexp.MustCompile(`(?i)` +
 		`身份证号?|护照号?|签证|驾驶证|驾照|户口本|户口簿|迁户口|落户|户籍证明|户籍信息|居住证|绿卡|社保号|医保卡号|税号|美国工卡|EAD工卡|实体工卡|工卡审批|工卡办理|\bEAD\b|居留许可|` +
@@ -184,9 +229,97 @@ func LegalIDFalsePositive(texts ...string) bool {
 	return hit
 }
 
-// PayloadCategories classifies sensitive categories strictly from the entry's own payload texts (0.4.0 §1.6
-// Payload-First), never from conversation topic or user correction tone. Results are deduplicated in CategoryNames
-// order.
+// IsFictionContext reports whether texts describe fictional characters/creative works (anime, novels, scripts,
+// character height/lore) without explicitly referring to the user's own family/partner (v0.5 §2.5).
+func IsFictionContext(texts ...string) bool {
+	hit := false
+	for _, raw := range texts {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if selfFamilyExplicitRe.MatchString(t) {
+			return false
+		}
+		if fictionContextRe.MatchString(t) {
+			hit = true
+		}
+	}
+	return hit
+}
+
+// IsAPIQuotaContext reports whether texts describe API quotas, rate limits, or sync/integration errors (v0.5 §2.5).
+func IsAPIQuotaContext(texts ...string) bool {
+	for _, raw := range texts {
+		if t := strings.TrimSpace(raw); t != "" && apiQuotaCtxRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasClinicalHealthPayload reports whether texts disclose genuine medical symptoms, diagnoses, exams, or medication.
+func HasClinicalHealthPayload(texts ...string) bool {
+	for _, raw := range texts {
+		if t := strings.TrimSpace(raw); t != "" && clinicalHealthRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPersonalHealthCue reports whether texts carry a genuine personal health/body/sleep/medical cue.
+func HasPersonalHealthCue(texts ...string) bool {
+	for _, raw := range texts {
+		if t := strings.TrimSpace(raw); t != "" && personalHealthCueRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPersonalRelationshipCue reports whether texts carry a genuine personal family/partner/relationship cue.
+func HasPersonalRelationshipCue(texts ...string) bool {
+	for _, raw := range texts {
+		if t := strings.TrimSpace(raw); t != "" && personalRelationshipCueRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// CanExemptGuardrail reports whether e is eligible for pure-interaction guardrail exemption (v0.5 §2.5, §4.2):
+// meta-constraints on how the AI should avoid misreading the user, carrying no concrete private event, diagnosis,
+// financial figure, or legal-ID disclosure.
+func CanExemptGuardrail(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	if !IsGuardrailExempt(e) && !strings.EqualFold(strings.TrimSpace(e.Type), LedgerKindGuardrail) {
+		return false
+	}
+	for _, raw := range e.PayloadTexts() {
+		if t := strings.TrimSpace(raw); t != "" && guardrailConcretePrivateRe.MatchString(t) {
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeGuardrailCategories clears non-user sensitive labels and space confinement on a GuardrailExempt entry.
+func (e *Entry) SanitizeGuardrailCategories() {
+	if e == nil || !IsGuardrailExempt(e) {
+		return
+	}
+	e.Categories = slices.DeleteFunc(e.Categories, func(c Category) bool { return c.By != ByUser })
+	e.Sensitive = ""
+	e.OriginSpace = ""
+}
+
+// PayloadCategories classifies sensitive categories strictly from the entry's own payload texts (v0.4/v0.5
+// Payload-First), never from conversation topic or user correction tone, with negative guards for fictional
+// character contexts, health-device API quota/sync errors, and general work-verification methodology.
+// Results are deduplicated in CategoryNames order.
 func PayloadCategories(facet Facet, texts ...string) []string {
 	matched := map[string]bool{}
 	for _, raw := range texts {
@@ -196,14 +329,18 @@ func PayloadCategories(facet Facet, texts ...string) []string {
 		}
 		ft := crossWordLicaiRe.ReplaceAllString(t, "${1}理 财")
 		if payloadHealthRe.MatchString(t) {
-			matched[CatHealth] = true
+			if !(apiQuotaCtxRe.MatchString(t) && !clinicalHealthRe.MatchString(t)) {
+				matched[CatHealth] = true
+			}
 		}
 		if payloadFinanceStrictRe.MatchString(ft) ||
-			(payloadFinanceSoftRe.MatchString(ft) && !(IsWorkMethodFacet(facet) && payloadEngCostCtxRe.MatchString(ft))) {
+			(payloadFinanceSoftRe.MatchString(ft) && !(IsWorkMethodFacet(facet) && (payloadEngCostCtxRe.MatchString(ft) || payloadWorkVerifyCtxRe.MatchString(ft)))) {
 			matched[CatFinance] = true
 		}
 		if payloadRelationshipsRe.MatchString(t) {
-			matched[CatRelationships] = true
+			if !(fictionContextRe.MatchString(t) && !selfFamilyExplicitRe.MatchString(t)) {
+				matched[CatRelationships] = true
+			}
 		}
 		if payloadEmotionRe.MatchString(t) {
 			matched[CatEmotion] = true
@@ -237,7 +374,7 @@ func (e *Entry) MergeCategories(from *Entry) {
 			e.AddCategory(c.Name, ByUser)
 		}
 	}
-	if IsOpsRunbookEntry(e) {
+	if IsOpsRunbookEntry(e) || IsGuardrailExempt(e) {
 		return
 	}
 	ownCats := PayloadCategories(e.Facet, e.PayloadTexts()...)
@@ -283,7 +420,7 @@ func SpaceDefaults(space string) []string {
 // confinement unless their own payload directly discloses personal privacy (0.4.0 §1.6).
 func (e *Entry) TagSpace(space string) {
 	space = strings.TrimSpace(space)
-	if space == "" || IsOpsRunbookEntry(e) {
+	if space == "" || IsOpsRunbookEntry(e) || IsGuardrailExempt(e) {
 		return
 	}
 	if IsWorkMethodFacet(e.Facet) {
@@ -314,6 +451,14 @@ func (e *Entry) TagSpace(space string) {
 // while de-shelled general work-methodology rules (interaction/tools/workflow/judgement with no sensitive payload) are
 // not blocked by OriginSpace.
 func (e *Entry) Resident(sw map[string]SwitchSetting) bool {
+	if IsGuardrailExempt(e) {
+		for _, c := range e.Cats() {
+			if !On(sw, K22Resident+"."+c) {
+				return false
+			}
+		}
+		return true
+	}
 	if e.OriginSpace != "" && !IsWorkMethodFacet(e.Facet) && e.Facet != Persona {
 		return false
 	}

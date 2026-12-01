@@ -26,6 +26,8 @@ The hub's machine reads `https://www.okx.com/api/v5/market/…`; the phone needs
 
 OKX allows about 20 requests per 2 seconds per IP on these endpoints; the page refreshes every 30 seconds while it is on screen. A `429` or OKX error `50011` shows as "rate limited" in the connector status and the page offers a retry.
 
+OKX uses the hub process's `HTTPS_PROXY` and `NO_PROXY` settings. Each request has a six-second total timeout. Transport failures, HTTP 408 and 5xx responses, and rate limits pause new OKX requests for 30 seconds at first and up to five minutes after repeated failures. The watchlist and overview card start OKX and stock reads together and wait up to 200 ms for OKX before drawing the stock results. When a pending read succeeds, the extension sends `ui.invalidate` so supporting hubs redraw with the new quotes. The watchlist can show the last successful OKX price for an hour, labeled as cached and stamped with the original quote time when available. Price alerts and assistant tools require a regular quote read.
+
 Instruments are OKX instrument IDs: spot pairs such as `BTC-USDT` or `ETH-USDC`, and perpetual swaps such as `BTC-USDT-SWAP`. A bare coin (`BTC`) means its USDT pair; `/` and `_` are read as `-`. A 24-hour change is against the price 24 hours ago (`open24h`), not a calendar day. OKX's `1D` bars start at 00:00 Hong Kong time.
 
 OKX's search reads the same cached spot and swap ticker lists (no extra requests per keystroke beyond the 10-second cache) and matches case-insensitively: pairs whose base coin is the query first, then ids starting with it, then ids containing it; within each, the highest 24-hour turnover in the quote currency first. It shows at most 30.

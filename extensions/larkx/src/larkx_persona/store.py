@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS messages (
   sender TEXT NOT NULL DEFAULT '', sender_name TEXT NOT NULL DEFAULT '', mine INTEGER NOT NULL DEFAULT 0,
   type TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0,
   root TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '', at_me INTEGER NOT NULL DEFAULT 0,
-  media TEXT NOT NULL DEFAULT '[]', mentions TEXT NOT NULL DEFAULT '[]', markdown TEXT NOT NULL DEFAULT '');
+  media TEXT NOT NULL DEFAULT '[]', mentions TEXT NOT NULL DEFAULT '[]', markdown TEXT NOT NULL DEFAULT '',
+  in_topic INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, position);
 CREATE INDEX IF NOT EXISTS messages_topic ON messages (chat, root) WHERE root NOT IN ('', '0');
 CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -37,6 +38,9 @@ class Store:
         # Older messages have no verified safe Markdown representation and keep their original plain-text display.
         if "markdown" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN markdown TEXT NOT NULL DEFAULT ''")
+        # Older messages have no explicit thread-membership signal; treat them as non-topic unless normalized with one.
+        if "in_topic" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN in_topic INTEGER NOT NULL DEFAULT 0")
         # Older chats have no verified mute state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
@@ -68,12 +72,13 @@ class Store:
     def add_message(self, m, sender_name, mine):
         """Keeps a message once; True when it is new."""
         return self._do(
-            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent, at_me, media, mentions, markdown, in_topic)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
             m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
             1 if m.get("at_me") else 0, json.dumps(m.get("media") or [], ensure_ascii=False),
-            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "") > 0
+            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
+            1 if m.get("in_topic") else 0) > 0
 
     def touch_chat(self, chat, kind, at):
         self._do("INSERT INTO chats (id, kind, last_at) VALUES (?, ?, ?)"
@@ -182,6 +187,11 @@ class Store:
     def finish_send(self, key, result):
         self._do("UPDATE sends SET result = ? WHERE key = ?", result, key)
 
+    def release_send(self, key):
+        """Gives key back when its send certainly did not happen (a file did not upload, nothing was sent), so the
+        same request may run again. A send with a result keeps it."""
+        self._do("DELETE FROM sends WHERE key = ? AND result IS NULL", key)
+
 
 def _message(row):
     if row is None:
@@ -191,4 +201,5 @@ def _message(row):
     row["mentions"] = json.loads(row.get("mentions") or "[]")
     row["mine"] = bool(row.get("mine"))
     row["at_me"] = bool(row.get("at_me"))
+    row["in_topic"] = bool(row.get("in_topic"))
     return row

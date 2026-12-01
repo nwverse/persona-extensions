@@ -648,7 +648,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 				Object: "polaris",
 			},
 			"i-polaris": {
-				ID: "i-polaris", Facet: entry.Interaction, Text: "polaris 改动合并前必须先跑 sj-wsl 门禁",
+				ID: "i-polaris", Facet: entry.Interaction, Text: "polaris 改动合并前必须先跑 ci-host 门禁",
 				Status: entry.Stable, Count: 3, First: "2026-10-05", Last: "2026-10-12", Tagged: true, Origin: entry.Behavior,
 				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "polaris"}},
 			},
@@ -708,7 +708,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if !collabContainsEntity("检查 astergate 配置", "astergate") {
 		t.Error("exact whole-word entity astergate should match")
 	}
-	if !collabEphemeralFact.MatchString("Tivility负责PR #13346") {
+	if !collabEphemeralFact.MatchString("Lin负责PR #13346") {
 		t.Error("ephemeral PR ticket fact should be filtered")
 	}
 }

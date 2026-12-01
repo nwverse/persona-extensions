@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 )
 
 // tr is the page's language: the request's (ui.render carries the user's language), else the hub's, else Chinese
@@ -239,4 +241,161 @@ func (t tr) tieLabel(k string) string {
 		return t.s("承诺", "commitments")
 	}
 	return k
+}
+
+func (t tr) portraitDimLabel(dim string) string {
+	if spec, ok := portrait.DimSpecOf(dim); ok {
+		return t.s(spec.TitleZH, spec.TitleEN)
+	}
+	return dim
+}
+
+func (t tr) portraitStatusLabel(st string) string {
+	switch st {
+	case entry.PortraitStatusConfirmed:
+		return t.s("已确认", "Confirmed")
+	case entry.PortraitStatusProposed:
+		return t.s("待确认", "Pending")
+	case entry.PortraitStatusRejected:
+		return t.s("已移出", "Removed")
+	}
+	return st
+}
+
+func (t tr) portraitSourceLabel(src string) string {
+	switch src {
+	case portrait.SourceSelfStatement:
+		return t.s("本人自述", "direct self-statement")
+	case portrait.SourceSeedConfirmed:
+		return t.s("已确认种子", "confirmed seed")
+	case portrait.SourceSeedHypothesis:
+		return t.s("历史假设种子", "hypothesis seed")
+	case portrait.SourceMultiScene:
+		return t.s("跨场景印证", "multi-scene evidence")
+	case portrait.SourceUserEdited:
+		return t.s("你亲自修改", "edited by you")
+	case portrait.SourceLedgerSynced:
+		return t.s("来自规则账本", "synced from ledger")
+	}
+	return src
+}
+
+func (t tr) ledgerKindTag(k ledger.RuleKind, status ledger.RuleStatus) string {
+	if status == ledger.StatusHard {
+		return t.s("[硬]", "[Hard]")
+	}
+	switch k {
+	case ledger.KindGuardrail:
+		return t.s("[界]", "[Guardrail]")
+	case ledger.KindCognitivePattern:
+		return t.s("[画]", "[Cognitive]")
+	default:
+		return t.s("[契]", "[Rule]")
+	}
+}
+
+func (t tr) ledgerKindLabel(k ledger.RuleKind) string {
+	switch k {
+	case ledger.KindGuardrail:
+		return t.s("防误读边界", "Anti-misread guardrail")
+	case ledger.KindCognitivePattern:
+		return t.s("沟通与认知模式", "Cognitive pattern")
+	default:
+		return t.s("协作规则", "Collaboration rule")
+	}
+}
+
+func (t tr) ledgerStatusLabel(st ledger.RuleStatus) string {
+	switch st {
+	case ledger.StatusHard:
+		return t.s("硬规则", "Hard")
+	case ledger.StatusActive:
+		return t.s("生效", "Active")
+	case ledger.StatusProposed:
+		return t.s("待确认", "Proposed")
+	case ledger.StatusDemoted:
+		return t.s("已降级", "Demoted")
+	case ledger.StatusRetired:
+		return t.s("已退役", "Retired")
+	}
+	return string(st)
+}
+
+func (t tr) exitDispLabel(d string) string {
+	switch d {
+	case entry.ExitDispStanding:
+		return t.s("常驻生效", "Standing")
+	case entry.ExitDispCoveredByStanding:
+		return t.s("已被常驻覆盖", "Covered by standing")
+	case entry.ExitDispRecallOnly:
+		return t.s("按需召回", "Recall only")
+	case entry.ExitDispKBProfile:
+		return t.s("知识库人物页", "KB profile")
+	case entry.ExitDispUIOnly:
+		return t.s("仅页面可见", "UI only")
+	case entry.ExitDispExcluded:
+		return t.s("未进常驻", "Excluded")
+	}
+	return d
+}
+
+func (t tr) exitReasonLabel(r string) string {
+	switch r {
+	case entry.ExitReasonBudgetFull:
+		return t.s("常驻预算已满", "resident budget full")
+	case entry.ExitReasonSensitiveSceneGated:
+		return t.s("敏感分类按场景隔离", "sensitive scene-gated")
+	case entry.ExitReasonOpsRunbookRecallOnly:
+		return t.s("运维/项目手册仅按需召回", "ops runbook recall-only")
+	case entry.ExitReasonDemotedByCounter:
+		return t.s("反例或降级", "demoted by counter-examples")
+	case entry.ExitReasonSupersededByHard:
+		return t.s("已被硬规则/账本覆盖", "covered by hard/ledger rule")
+	case entry.ExitReasonPendingUserConfirm:
+		return t.s("待你确认", "pending user confirmation")
+	case entry.ExitReasonUntrustedAgentOnly:
+		return t.s("仅来自未授信 Agent 会话", "untrusted agent session only")
+	case entry.ExitReasonEphemeralExpired:
+		return t.s("短期动态已过期", "ephemeral expired")
+	}
+	if r == "" {
+		return "—"
+	}
+	return r
+}
+
+func (t tr) peopleDimLabel(dim string) string {
+	switch strings.ToLower(strings.TrimSpace(dim)) {
+	case "communication_style":
+		return t.s("沟通风格", "Communication style")
+	case "thinking_style":
+		return t.s("思维方式", "Thinking style")
+	case "decision_style":
+		return t.s("决策偏好", "Decision style")
+	case "cares_about":
+		return t.s("关注点", "Cares about")
+	case "how_to_collaborate":
+		return t.s("协作建议", "How to collaborate")
+	case "reliability":
+		return t.s("兑现与可靠度", "Reliability")
+	case "role":
+		return t.s("角色", "Role")
+	case "responsibility":
+		return t.s("职责", "Responsibility")
+	case "relation":
+		return t.s("关系", "Relation")
+	case "projects":
+		return t.s("共同项目", "Projects")
+	case "shared_focus":
+		return t.s("共同事项", "Shared focus")
+	case "background":
+		return t.s("背景", "Background")
+	case "collaboration":
+		return t.s("协作方式", "Collaboration")
+	case "responsiveness":
+		return t.s("响应节奏", "Responsiveness")
+	case "disagreement":
+		return t.s("分歧点", "Disagreement")
+	}
+	return dim
 }

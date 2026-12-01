@@ -153,6 +153,52 @@ func TestRecordings(t *testing.T) {
 	}
 }
 
+func TestRecordingMinutesAttendeesSelfMarkersAndAuthority(t *testing.T) {
+	minutesJSON := []byte(`{
+		"title": "Project Alpha Review",
+		"attendees": ["发言人1（本人）", "person-b", "person-d"]
+	}`)
+	u := Unit{
+		Entity:  "recordings",
+		ID:      "rec-alpha-1",
+		Members: []Person{{ID: "kb-b", Name: "person-b"}},
+		Minutes: minutesJSON,
+		Lines: lines(
+			"参会人：发言人1（本人）, person-b, person-d",
+			"要点：核心架构拆分为两个模块（本人）",
+			"要点：优先补齐全来源覆盖 (who: 发言人1)",
+			"决议：灰度发布推迟到下周三 (who: ua)",
+			"行动项：补充回滚手册 (who: person-b)",
+			"行动项：核对压测指标 (who: person-d)",
+			"决议：整体方案待下周复审",
+		),
+	}
+	r := Resolve(u, owner)
+
+	// Line 1: attendee header metadata must never be attributed as user self-speech.
+	if r.Who[1] != "" || r.Why[1] != WhyNone || r.Authority[1] != entry.AuthReportedByOther {
+		t.Fatalf("line 1 (attendee header): who=%q why=%q auth=%q", r.Who[1], r.Why[1], r.Authority[1])
+	}
+	// Lines 2-4: explicit （本人）, local self-alias from minutes attendees, and owner alias.
+	for _, n := range []int{2, 3, 4} {
+		if r.Who[n] != entry.WhoSelf || r.Why[n] != WhySelf || r.Authority[n] != entry.AuthDirectSelfStatement {
+			t.Errorf("line %d (self): who=%q why=%q auth=%q", n, r.Who[n], r.Why[n], r.Authority[n])
+		}
+	}
+	// Line 5: existing KB member resolved cleanly with AuthReportedByOther + ReportedBy.
+	if r.Who[5] != "person:kb-b" || r.Why[5] != WhyUnique || r.Authority[5] != entry.AuthReportedByOther || r.ReportedBy[5] != "person-b" {
+		t.Errorf("line 5 (kb member): who=%q why=%q auth=%q by=%q", r.Who[5], r.Why[5], r.Authority[5], r.ReportedBy[5])
+	}
+	// Line 6: attendee supplemented from minutes.json resolves cleanly with AuthReportedByOther + ReportedBy.
+	if r.Who[6] != "person:attendee-persond" || r.Why[6] != WhyUnique || r.Authority[6] != entry.AuthReportedByOther || r.ReportedBy[6] != "person-d" {
+		t.Errorf("line 6 (supplemented attendee): who=%q why=%q auth=%q by=%q", r.Who[6], r.Why[6], r.Authority[6], r.ReportedBy[6])
+	}
+	// Line 7: unattributed minutes line stays unresolved (never pollutes persona/judgement) with AuthReportedByOther + source.
+	if r.Who[7] != "" || r.Why[7] != WhyNone || r.Authority[7] != entry.AuthReportedByOther || r.ReportedBy[7] != "recordings/rec-alpha-1" {
+		t.Errorf("line 7 (unattributed): who=%q why=%q auth=%q by=%q", r.Who[7], r.Why[7], r.Authority[7], r.ReportedBy[7])
+	}
+}
+
 func TestWeakOwner(t *testing.T) {
 	for _, tc := range []struct {
 		o    wire.KBOwner

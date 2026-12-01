@@ -37,6 +37,7 @@ func toolApp(t *testing.T) (*app, *store.Store) {
 	now := time.Date(2026, 11, 9, 4, 0, 0, 0, time.UTC)
 	a := newApp()
 	a.c = &curate.Curator{Src: fx, Model: &stub.Model{}, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	t.Cleanup(a.Close)
 	return a, st
 }
 
@@ -55,7 +56,7 @@ func call(t *testing.T, a *app, name string, args any) (string, error) {
 	return out.(map[string]any)["text"].(string), nil
 }
 
-// The connector lists five read tools and five writes; the rerun tool queues the days once, refuses days not over and more than 31, and the
+// The connector lists five read tools and six writes; the rerun tool queues the days once, refuses days not over and more than 31, and the
 // status tool says what is done and what waits.
 func TestRerunTool(t *testing.T) {
 	a, st := toolApp(t)
@@ -63,7 +64,7 @@ func TestRerunTool(t *testing.T) {
 	if err != nil || len(list.(map[string]any)["tools"].([]tool)) != 5 {
 		t.Fatalf("tools.list: %v %v", list, err)
 	}
-	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 5 {
+	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 6 {
 		t.Fatalf("actions.list: %v %v", list, err)
 	}
 	st.S.Reruns = []string{"2026-11-03@" + schema.DailyPrompt} // done with the current prompt already

@@ -208,7 +208,20 @@ func (q *Queue) planScheduleLocked(now time.Time) SchedulePlan {
 
 	var queuedTasks []*Task
 	coolingCount := 0
+	simLastDispatched := make(map[string]time.Time, len(machines))
 	for _, t := range q.tasks {
+		for _, att := range t.Attempts {
+			dispatchedAt := att.LeasedAt
+			if att.StartedAt != nil {
+				dispatchedAt = *att.StartedAt
+			}
+			if dispatchedAt.IsZero() || att.Machine == "" {
+				continue
+			}
+			if last := simLastDispatched[att.Machine]; last.IsZero() || dispatchedAt.After(last) {
+				simLastDispatched[att.Machine] = dispatchedAt
+			}
+		}
 		if t.SupersededBy != "" {
 			continue
 		}
@@ -283,6 +296,7 @@ func (q *Queue) planScheduleLocked(now time.Time) SchedulePlan {
 	})
 
 	simMachines := slices.Clone(machines)
+	cooling := q.coolingHookHostsLocked(now)
 	var admitted, deferred []ScheduledCandidate
 
 	for _, item := range scored {
@@ -310,7 +324,7 @@ func (q *Queue) planScheduleLocked(now time.Time) SchedulePlan {
 		}
 		c.EffectiveTier = effTier
 
-		mIdx, mWhy := pickMachineSlot(simMachines, t.Machine, t.LastFailedWorker, t.Attempts)
+		mIdx, mWhy := pickMachineSlot(simMachines, t, cooling, simLastDispatched)
 		if mIdx < 0 {
 			c.Admitted = false
 			c.HoldReason = mWhy
@@ -321,6 +335,7 @@ func (q *Queue) planScheduleLocked(now time.Time) SchedulePlan {
 		c.Admitted = true
 		c.TargetMachine = simMachines[mIdx].Name
 		simMachines[mIdx].RunningSlots++
+		simLastDispatched[c.TargetMachine] = now.Add(time.Duration(len(admitted)+1) * time.Nanosecond)
 		admitted = append(admitted, c)
 	}
 
@@ -411,14 +426,35 @@ func evaluateTierAdmission(t *Task, waitMinutes float64, mode string, quota Quot
 	return reqTier, true, ""
 }
 
-func pickMachineSlot(machines []MachineSlot, requiredMachine, lastFailedWorker string, attempts []Attempt) (int, string) {
-	reqName := strings.TrimSpace(requiredMachine)
+type hookHost struct {
+	machine string
+	runtime string
+}
+
+// 从已结束的尝试恢复冷却状态，使调度器重启后仍能避开故障宿主。
+func (q *Queue) coolingHookHostsLocked(now time.Time) map[hookHost]bool {
+	cooling := make(map[hookHost]bool)
+	for _, t := range q.tasks {
+		for _, att := range t.Attempts {
+			if att.State == StateFailed && att.ErrorClass == hostHookFailureClass && att.FinishedAt != nil &&
+				now.Before(att.FinishedAt.Add(breakerCooldown)) {
+				cooling[hookHost{att.Machine, effectiveAgentType(att.Harness, t.AgentType)}] = true
+			}
+		}
+	}
+	return cooling
+}
+
+func pickMachineSlot(machines []MachineSlot, t *Task, cooling map[hookHost]bool, lastDispatched map[string]time.Time) (int, string) {
+	reqName := strings.TrimSpace(t.Machine)
+	runtime := effectiveAgentType(t.AgentType)
 	bestIdx := -1
 	bestPenalty := math.MaxFloat64
 
 	foundMachine := false
 	foundOnline := false
 	foundHealthy := false
+	foundUsable := false
 
 	for i, m := range machines {
 		if !m.matches(reqName) {
@@ -429,6 +465,10 @@ func pickMachineSlot(machines []MachineSlot, requiredMachine, lastFailedWorker s
 			continue
 		}
 		foundOnline = true
+		if cooling[hookHost{m.Name, runtime}] {
+			continue
+		}
+		foundUsable = true
 		if !m.Degraded && m.MaxSlots > 0 {
 			foundHealthy = true
 		}
@@ -439,7 +479,7 @@ func pickMachineSlot(machines []MachineSlot, requiredMachine, lastFailedWorker s
 		if m.Degraded {
 			penalty += 10.0
 		}
-		for _, att := range attempts {
+		for _, att := range t.Attempts {
 			if att.State != StateFailed || att.Machine != m.Name {
 				continue
 			}
@@ -448,12 +488,10 @@ func pickMachineSlot(machines []MachineSlot, requiredMachine, lastFailedWorker s
 				penalty += 2.0
 			}
 		}
-		if lastFailedWorker != "" && (strings.EqualFold(m.Name, lastFailedWorker) || strings.HasPrefix(strings.ToLower(lastFailedWorker), strings.ToLower(m.Name)+":")) {
+		if worker := t.LastFailedWorker; worker != "" && (strings.EqualFold(m.Name, worker) || strings.HasPrefix(strings.ToLower(worker), strings.ToLower(m.Name)+":")) {
 			penalty += 0.35
 		}
-		// 失败权重可累加超过 10，健康状态仍优先。
-		if bestIdx < 0 || (machines[bestIdx].Degraded && !m.Degraded) ||
-			(machines[bestIdx].Degraded == m.Degraded && penalty < bestPenalty) {
+		if bestIdx < 0 || preferMachineSlot(m, machines[bestIdx], penalty, bestPenalty, lastDispatched) {
 			bestPenalty = penalty
 			bestIdx = i
 		}
@@ -471,7 +509,29 @@ func pickMachineSlot(machines []MachineSlot, requiredMachine, lastFailedWorker s
 	if !foundOnline {
 		return -1, "no_online_machine"
 	}
+	if !foundUsable {
+		return -1, "host_hook_cooldown"
+	}
 	return -1, "no_free_machine_slots"
+}
+
+func preferMachineSlot(m, best MachineSlot, penalty, bestPenalty float64, lastDispatched map[string]time.Time) bool {
+	// 失败权重可累加超过 10，健康状态仍优先。
+	if m.Degraded != best.Degraded {
+		return !m.Degraded
+	}
+	if math.Abs(penalty-bestPenalty) >= 1e-9 {
+		return penalty < bestPenalty
+	}
+
+	last, bestLast := lastDispatched[m.Name], lastDispatched[best.Name]
+	if last.Equal(bestLast) {
+		return m.Name < best.Name
+	}
+	if last.IsZero() || bestLast.IsZero() {
+		return last.IsZero()
+	}
+	return last.Before(bestLast)
 }
 
 // DispatchNext plans and leases up to maxCount ready tasks according to the multi-factor schedule plan.

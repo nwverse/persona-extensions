@@ -296,7 +296,7 @@ func TestNodeWritesOptions(t *testing.T) {
 		e := newEnv(t)
 		t.Setenv("HOME", filepath.Dir(e.config))
 		writeJSON(t, filepath.Join(e.data, optionsFile), `{"allow_destructive":true}`) // an old one
-		n := &node{bin: "/opt/bin/" + currentExtensionID}
+		n := &node{bin: workingHookExecutable(t)}
 		in := initWith(e, c.config)
 		ctx, cancel := context.WithCancel(context.Background())
 		if _, err := n.init(ctx, in, nil); err != nil {

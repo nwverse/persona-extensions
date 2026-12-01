@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -59,19 +60,24 @@ type (
 	}
 )
 
-// profileCoreCandidates selects T0 (SelfReport / FromOnboarding / Pinned / user-edited) and T1 multi-week cross-scene
-// stable Persona entries (v0.4.0 §1.3 A1). Strictly excludes S3/S4-only entries, S6 assistant notes, sensitive
-// entries, restricted spaces, ephemeral entries, and ops runbooks.
+// profileCoreCandidates selects T0 (SelfReport / FromOnboarding / Pinned / user-edited), user-confirmed seeds,
+// anti-misread guardrails (GuardrailExempt), and T1 multi-week cross-scene stable Persona entries (v0.5).
+// Strictly excludes untrusted-agent-only entries (entry.IsUntrustedAgentOnly), S6 assistant notes, non-exempt
+// sensitive entries, restricted spaces, ephemeral entries, and ops runbooks.
 func profileCoreCandidates(st *store.State, cutoff string) []candidate {
 	var out []candidate
 	for _, e := range st.Entries {
-		if e == nil || !e.Live() || e.Facet != entry.Persona {
+		guardrail := entry.IsGuardrailExempt(e)
+		if e == nil || !e.Live() || (e.Facet != entry.Persona && !guardrail) {
 			continue
 		}
-		if e.Inferred || entry.IsAssistantNote(e.Origin) || isS3S4Only(e) || entry.IsEphemeral(e) || entry.IsOpsRunbookEntry(e) {
+		if e.Inferred || entry.IsAssistantNote(e.Origin) || entry.IsUntrustedAgentOnly(e) || entry.IsEphemeral(e) || (!guardrail && entry.IsOpsRunbookEntry(e)) {
 			continue
 		}
-		if e.OriginSpace != "" || len(e.Cats()) > 0 || len(entry.PayloadCategories(e.Facet, e.PayloadTexts()...)) > 0 {
+		if len(entry.PayloadCategories(entry.Persona, e.PayloadTexts()...)) > 0 {
+			continue
+		}
+		if !guardrail && (e.OriginSpace != "" || len(e.Cats()) > 0) {
 			continue
 		}
 		if cutoff != "" && e.First >= cutoff {
@@ -83,14 +89,15 @@ func profileCoreCandidates(st *store.State, cutoff string) []candidate {
 			}
 		}
 		owned := isUserOwned(e)
-		if !owned && e.Status != entry.Stable {
+		directAllowed := owned || guardrail || isConfirmedSeed(e)
+		if !directAllowed && e.Status != entry.Stable {
 			continue
 		}
-		if !usable(st, e) && !owned {
+		if !usable(st, e) && !directAllowed {
 			continue
 		}
 		t := count(st, []string{e.ID}, cutoff)
-		if !owned {
+		if !directAllowed {
 			if len(t.weeks) < MinWeeks || !t.crossScene() {
 				continue
 			}
@@ -187,7 +194,17 @@ func (r *Runner) SyncProfileCore(ctx context.Context, st *store.State, s *State,
 			break
 		}
 		text := strings.TrimSpace(prop.Text)
-		if text == "" || hasProperNounOrOps(text) {
+		if text == "" {
+			run.Counts["profile_core_dropped"]++
+			continue
+		}
+		if norm.HasScriptContamination(text, r.lang()) {
+			run.Counts["script_contaminated"]++
+			run.Counts["profile_core_dropped"]++
+			continue
+		}
+		isBoundary := strings.EqualFold(strings.TrimSpace(prop.Kind), "boundary")
+		if !isBoundary && hasProperNounOrOps(text) {
 			run.Counts["profile_core_dropped"]++
 			continue
 		}
@@ -196,7 +213,7 @@ func (r *Runner) SyncProfileCore(ctx context.Context, st *store.State, s *State,
 		for _, mid := range prop.Members {
 			if e := local[mid]; e != nil && e.Live() {
 				members = union(members, e.ID)
-				if isUserOwned(e) {
+				if isUserOwned(e) || entry.IsGuardrailExempt(e) || isConfirmedSeed(e) {
 					covered = union(covered, e.ID)
 				}
 			}

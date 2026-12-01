@@ -2,7 +2,9 @@ package curate
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,11 +19,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// The weekly merge of classes (design 5.0 step 3, 5.2): classes are opened one action at a time, so one kind of
-// situation ends up split over classes worded differently, or opened around one event. Once a week each facet's
-// classes are put to the model in batches (all of a facet's when they fit, else grouped by type; a person's card
-// classes only with that person's), and what it groups is merged: members, counter-examples, counts, active days and
-// scopes come together, every merge an event and undoable (Unmerge).
+// The weekly merge of classes (design 5.0 step 3, 5.2, v0.5.2 §2.3.2): classes are opened one action at a time, so
+// one kind of situation ends up split over classes worded differently, or opened around one event. Once a week each
+// facet's active (non-dormant) classes are grouped by type (people: by person), skipped when their deterministic
+// content signature in State.MergeGroupSigs has not changed since the last merge, and put to the model concurrently
+// in bounded waves with incremental checkpoint commits every 5 batches.
 
 //go:embed merge.md
 var mergePrompt string
@@ -42,8 +44,9 @@ var mergeRule = map[entry.Facet]string{
 }
 
 const (
-	mergeBatch     = 80 // classes per call
-	mergeMaxTokens = 6000
+	mergeBatch       = 80 // classes per call
+	mergeMaxTokens   = 6000
+	mergeCommitEvery = 5 // commit state + checkpoint every 5 batches (design §2.3.1–§2.3.2)
 )
 
 type (
@@ -74,13 +77,79 @@ type (
 	}
 )
 
-// mergeBatches cuts a facet's live classes into the batches the model sees: one batch when they fit; otherwise
-// grouped by type (people: by person), whole groups packed into batches, a group larger than a batch cut in turn.
+// mergeEligible reports whether e participates in weekly mergeClasses: live, non-dormant class entry,
+// not a world relation, and not opted out via flagNoAutoMerge.
+func mergeEligible(e *entry.Entry) bool {
+	return e != nil && e.Live() && e.Grain == entry.Class && e.Predicate == "" &&
+		e.Status != entry.Dormant && !slices.Contains(e.Flags, flagNoAutoMerge)
+}
+
+// mergeGroupKey returns the deterministic "(facet, groupKey)" identifier persisted in State.MergeGroupSigs
+// and WeeklyStageCursor.MergeDoneGroups (e.g. "tools:git", "people:person:p1").
+func mergeGroupKey(s *store.State, f entry.Facet, e *entry.Entry) string {
+	if f == entry.People {
+		return string(f) + ":" + e.Person
+	}
+	return string(f) + ":" + norm.Q(resolveType(s, f, e.Type))
+}
+
+// refreshMergeGroupSigsLocked recomputes existing MergeGroupSigs entries for groups whose classes were
+// updated only by metadata-level weekly stages (e.g. S05_review_impact setting flagImpactOK and Updated)
+// so unchanged groups hit 0 model calls on the very next weekly run. Caller holds c.St.Lock().
+func refreshMergeGroupSigsLocked(s *store.State, touched map[string]bool) {
+	if s == nil || len(s.MergeGroupSigs) == 0 || len(touched) == 0 {
+		return
+	}
+	affected := map[string]entry.Facet{}
+	for id := range touched {
+		e := s.Entries[id]
+		if !mergeEligible(e) || e.Facet == entry.World {
+			continue
+		}
+		gk := mergeGroupKey(s, e.Facet, e)
+		if _, exists := s.MergeGroupSigs[gk]; exists {
+			affected[gk] = e.Facet
+		}
+	}
+	if len(affected) == 0 {
+		return
+	}
+	byGroup := map[string][]*entry.Entry{}
+	for _, e := range s.Entries {
+		if !mergeEligible(e) || e.Facet == entry.World {
+			continue
+		}
+		gk := mergeGroupKey(s, e.Facet, e)
+		if _, want := affected[gk]; want {
+			byGroup[gk] = append(byGroup[gk], e)
+		}
+	}
+	for gk := range affected {
+		s.MergeGroupSigs[gk] = mergeGroupSig(byGroup[gk])
+	}
+}
+
+// mergeGroupSig computes the deterministic SHA-256 content signature of a merge group's active non-dormant classes:
+// sha256(sorted(id + updated + text + situation + count)) per design §2.3.2.
+func mergeGroupSig(entries []*entry.Entry) string {
+	rows := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !mergeEligible(e) {
+			continue
+		}
+		rows = append(rows, fmt.Sprintf("%s\x1f%s\x1f%s\x1f%s\x1f%d",
+			e.ID, e.Updated, e.Shown(), e.Situation, e.Count))
+	}
+	sort.Strings(rows)
+	sum := sha256.Sum256([]byte(strings.Join(rows, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// mergeBatches cuts a facet's live non-dormant classes into the batches the model sees: one batch when they fit;
+// otherwise grouped by type (people: by person), whole groups packed into batches, a group larger than a batch cut in turn.
 func mergeBatches(s *store.State, f entry.Facet) [][]*entry.Entry {
 	var all []*entry.Entry
-	for _, e := range EntriesOf(s, f, func(e *entry.Entry) bool {
-		return e.Grain == entry.Class && e.Predicate == "" && !slices.Contains(e.Flags, flagNoAutoMerge)
-	}) {
+	for _, e := range EntriesOf(s, f, mergeEligible) {
 		all = append(all, e)
 	}
 	if len(all) < 2 {
@@ -126,40 +195,328 @@ func mergeBatches(s *store.State, f entry.Facet) [][]*entry.Entry {
 	return out
 }
 
-// mergeClasses asks for the groups of classes that are one kind of situation and merges them.
-func (c *Curator) mergeClasses(ctx context.Context, m model.Model, run *store.Run) error {
-	s := c.St.S
+type mergeWorkBatch struct {
+	facet     entry.Facet
+	label     string
+	groupKeys []string          // all (facet,group) keys present in this batch
+	finalOf   []string          // (facet,group) keys whose last sub-batch is this batch
+	localIDs  map[string]string // short id ("c1") -> entry ID
+	reqBody   string
+}
+
+type mergePlan struct {
+	batches       []mergeWorkBatch
+	skippedGroups int
+	groupEntryIDs map[string][]string // groupKey -> entry IDs in that group when planned
+}
+
+// buildMergePlan snapshots all changed non-dormant merge groups across all facets (except World), skipping
+// groups already completed in cp or matching State.MergeGroupSigs, and pre-marshals request bodies so worker
+// goroutines never touch State. Caller holds c.St.Lock().
+func buildMergePlan(s *store.State, lang string, cp *WeeklyCheckpoint) mergePlan {
+	plan := mergePlan{groupEntryIDs: map[string][]string{}}
+	makeBatch := func(f entry.Facet, label string, gks, finalOf []string, es []*entry.Entry) mergeWorkBatch {
+		in := mergeInput{Facet: string(f), Meaning: facetMeaning[f], Lang: lang, Rule: mergeRule[f]}
+		localIDs := make(map[string]string, len(es))
+		for i, e := range es {
+			sid := fmt.Sprintf("c%d", i+1)
+			localIDs[sid] = e.ID
+			in.Classes = append(in.Classes, mergeClass{
+				ID: sid, Type: e.Type, Situation: e.Situation, Text: e.Shown(), Count: e.Count, Person: e.Person,
+			})
+		}
+		body, _ := json.Marshal(in)
+		return mergeWorkBatch{
+			facet:     f,
+			label:     label,
+			groupKeys: slices.Clone(gks),
+			finalOf:   slices.Clone(finalOf),
+			localIDs:  localIDs,
+			reqBody:   string(body),
+		}
+	}
+
 	for _, f := range entry.Facets {
 		if f == entry.World {
 			continue // ⑤'s classes are relations: merged by their ends, not by wording
 		}
-		for _, batch := range mergeBatches(s, f) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			in := mergeInput{Facet: string(f), Meaning: facetMeaning[f], Lang: c.language(), Rule: mergeRule[f]}
-			local := map[string]*entry.Entry{}
-			for i, e := range batch {
-				id := fmt.Sprintf("c%d", i+1)
-				local[id] = e
-				in.Classes = append(in.Classes, mergeClass{ID: id, Type: e.Type, Situation: e.Situation, Text: e.Shown(), Count: e.Count, Person: e.Person})
-			}
-			body, _ := json.Marshal(in)
-			resp, err := m.Complete(ctx, model.Request{Step: "merge", Tier: model.Medium, System: mergePrompt, User: string(body),
-				MaxTokens: mergeMaxTokens, Schema: mergeSchema})
-			if errors.Is(err, model.ErrRefused) {
-				run.Counts["merge_refused"]++
+		all := EntriesOf(s, f, mergeEligible)
+		if len(all) < 2 {
+			continue
+		}
+		byGroup := map[string][]*entry.Entry{}
+		for _, e := range all {
+			gk := mergeGroupKey(s, f, e)
+			byGroup[gk] = append(byGroup[gk], e)
+		}
+		gks := make([]string, 0, len(byGroup))
+		for gk, g := range byGroup {
+			if f == entry.People && len(g) < 2 {
 				continue
 			}
-			if err != nil {
-				return err
+			gks = append(gks, gk)
+		}
+		sort.Strings(gks)
+
+		type changedGroup struct {
+			key     string
+			entries []*entry.Entry
+		}
+		var changed []changedGroup
+		for _, gk := range gks {
+			g := byGroup[gk]
+			ids := make([]string, len(g))
+			for i, e := range g {
+				ids[i] = e.ID
+			}
+			plan.groupEntryIDs[gk] = ids
+			sig := mergeGroupSig(g)
+			if (cp != nil && cp.HasMergeGroup(gk)) || (s.MergeGroupSigs != nil && s.MergeGroupSigs[gk] == sig) {
+				plan.skippedGroups++
+				continue
+			}
+			changed = append(changed, changedGroup{key: gk, entries: g})
+		}
+		if len(changed) == 0 {
+			continue
+		}
+
+		if f == entry.People {
+			// A person's card classes are never mixed with another person's.
+			for _, cg := range changed {
+				g := cg.entries
+				part := 0
+				for len(g) > 0 {
+					n := min(len(g), mergeBatch)
+					chunk := g[:n]
+					g = g[n:]
+					var finalOf []string
+					if len(g) == 0 {
+						finalOf = []string{cg.key}
+					}
+					label := cg.key
+					if part > 0 || len(g) > 0 {
+						label = fmt.Sprintf("%s#%d", cg.key, part)
+					}
+					if len(chunk) >= 2 {
+						plan.batches = append(plan.batches, makeBatch(f, label, []string{cg.key}, finalOf, chunk))
+					}
+					part++
+				}
+			}
+			continue
+		}
+
+		var curEntries []*entry.Entry
+		var curKeys []string
+		flushCur := func() {
+			if len(curEntries) >= 2 {
+				label := curKeys[0]
+				if len(curKeys) > 1 {
+					label = fmt.Sprintf("%s (+%d)", curKeys[0], len(curKeys)-1)
+				}
+				plan.batches = append(plan.batches, makeBatch(f, label, curKeys, curKeys, curEntries))
+			}
+			curEntries = nil
+			curKeys = nil
+		}
+		for _, cg := range changed {
+			g := cg.entries
+			if len(g) > mergeBatch {
+				flushCur()
+				part := 0
+				for len(g) > 0 {
+					n := min(len(g), mergeBatch)
+					chunk := g[:n]
+					g = g[n:]
+					var finalOf []string
+					if len(g) == 0 {
+						finalOf = []string{cg.key}
+					}
+					label := fmt.Sprintf("%s#%d", cg.key, part)
+					if len(chunk) >= 2 {
+						plan.batches = append(plan.batches, makeBatch(f, label, []string{cg.key}, finalOf, chunk))
+					}
+					part++
+				}
+				continue
+			}
+			if len(curEntries)+len(g) > mergeBatch {
+				flushCur()
+			}
+			curEntries = append(curEntries, g...)
+			curKeys = append(curKeys, cg.key)
+		}
+		flushCur()
+	}
+	return plan
+}
+
+// mergeClasses asks for the groups of classes that are one kind of situation and merges them (locked-store legacy wrapper).
+func (c *Curator) mergeClasses(ctx context.Context, m model.Model, run *store.Run) error {
+	return c.runMergeClasses(ctx, m, c.today(), run, nil, false)
+}
+
+// runMergeClasses executes S03_merge_classes with Dormant exclusion, MergeGroupSigs delta skipping,
+// bounded <= 4-worker concurrency, deterministic short-lock CoW application, targeted settlement,
+// every-5-batch checkpoint commits, and graceful pause_background checks.
+func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today string, run *store.Run, w *weeklyRunner, lockStore bool) error {
+	var cp *WeeklyCheckpoint
+	if w != nil {
+		cp = w.cp
+	}
+	if lockStore {
+		c.St.Lock()
+	}
+	plan := buildMergePlan(c.St.S, c.language(), cp)
+	if plan.skippedGroups > 0 {
+		run.Counts["merge_groups_skipped"] += plan.skippedGroups
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+	if len(plan.batches) == 0 {
+		return nil
+	}
+	if w != nil {
+		w.setProgress(StageS03MergeClasses, 0, len(plan.batches), "")
+	}
+
+	type batchResult struct {
+		resp model.Response
+		err  error
+	}
+	workers := c.weeklyWorkers()
+	completed := 0
+	for start := 0; start < len(plan.batches); start += mergeCommitEvery {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if w != nil && !w.dry && c.BackgroundPaused() {
+			return ErrBackgroundPaused
+		}
+		end := min(start+mergeCommitEvery, len(plan.batches))
+		wave := plan.batches[start:end]
+		results := make([]batchResult, len(wave))
+
+		// Lock-free parallel HTTP model calls (strictly <= 4 workers; zero c.St.S access).
+		parallel(ctx, workers, len(wave), func(i int) {
+			if ctx.Err() != nil {
+				results[i].err = ctx.Err()
+				return
+			}
+			resp, err := m.Complete(ctx, model.Request{
+				Step:      "merge",
+				Tier:      model.Medium,
+				System:    mergePrompt,
+				User:      wave[i].reqBody,
+				MaxTokens: mergeMaxTokens,
+				Schema:    mergeSchema,
+			})
+			results[i] = batchResult{resp: resp, err: err}
+		})
+
+		// Short-lock deterministic CoW writeback, targeted settlement, MergeGroupSigs update, and checkpoint commit.
+		var waveErr error
+		if lockStore {
+			c.St.Lock()
+		}
+		c.St.BeginEventBatch()
+		if c.St.S.MergeGroupSigs == nil {
+			c.St.S.MergeGroupSigs = map[string]string{}
+		}
+		waveTouched := map[string]bool{}
+		var sigKeysToUpdate []string
+		for i, b := range wave {
+			res := results[i]
+			if errors.Is(res.err, model.ErrRefused) {
+				run.Counts["merge_refused"]++
+				if cp != nil {
+					for _, gk := range b.finalOf {
+						cp.AddMergeGroup(gk)
+					}
+				}
+				completed++
+				continue
+			}
+			if res.err != nil {
+				if waveErr == nil {
+					waveErr = res.err
+				}
+				continue
 			}
 			run.Counts["merge_calls"]++
 			var out mergeOutput
-			if json.Unmarshal([]byte(extractJSON(resp.Text)), &out) != nil {
+			if json.Unmarshal([]byte(extractJSON(res.resp.Text)), &out) != nil {
+				if cp != nil {
+					for _, gk := range b.finalOf {
+						cp.AddMergeGroup(gk)
+					}
+				}
+				completed++
 				continue
 			}
-			c.applyMerges(local, out.Kinds, run)
+			local := make(map[string]*entry.Entry, len(b.localIDs))
+			for sid, eid := range b.localIDs {
+				if live := c.St.S.Entries[eid]; live != nil {
+					local[sid] = live
+				}
+			}
+			touched := c.applyMerges(local, out.Kinds, run)
+			for id := range touched {
+				waveTouched[id] = true
+			}
+			sigKeysToUpdate = append(sigKeysToUpdate, b.finalOf...)
+			if cp != nil {
+				for _, gk := range b.finalOf {
+					cp.AddMergeGroup(gk)
+				}
+			}
+			completed++
+		}
+		// Settle only the classes touched by this wave BEFORE computing post-merge signatures so e.Updated
+		// reflects settled status and subsequent unchanged runs hit MergeGroupSigs with 0 model calls.
+		if len(waveTouched) > 0 {
+			c.settleSubset(today, run, expandTouchedWithAncestors(c.St.S, waveTouched))
+		}
+		for _, gk := range sigKeysToUpdate {
+			ids := plan.groupEntryIDs[gk]
+			surviving := make([]*entry.Entry, 0, len(ids))
+			for _, eid := range ids {
+				if e := c.St.S.Entries[eid]; mergeEligible(e) {
+					surviving = append(surviving, e)
+				}
+			}
+			c.St.S.MergeGroupSigs[gk] = mergeGroupSig(surviving)
+		}
+		if err := c.St.EndEventBatch(); err != nil {
+			c.logf("merge event flush: %v", err)
+		}
+		var commitErr error
+		if w != nil {
+			w.cp.Stage = StageS03MergeClasses
+			commitErr = w.commitLocked(false)
+		}
+		if lockStore {
+			c.St.Unlock()
+		}
+		if w != nil {
+			lastLabel := wave[len(wave)-1].label
+			w.setProgress(StageS03MergeClasses, completed, len(plan.batches), lastLabel)
+		}
+		if commitErr != nil {
+			return weeklyCommitError{err: commitErr}
+		}
+		if w != nil && c.WeeklyHook != nil {
+			if herr := c.WeeklyHook(StageS03MergeClasses, cp.Clone()); herr != nil {
+				return weeklyHookError{err: herr}
+			}
+		}
+		if waveErr != nil {
+			return waveErr
+		}
+		if w != nil && !w.dry && c.BackgroundPaused() {
+			return ErrBackgroundPaused
 		}
 	}
 	return nil
@@ -168,9 +525,10 @@ func (c *Curator) mergeClasses(ctx context.Context, m model.Model, run *store.Ru
 // applyMerges checks and applies the model's kinds: ids it was shown, each class in one kind only, one person per
 // kind, the user's own class kept rather than merged away. The agreeing classes of a kind are merged into the most
 // seen (or the user's); the kept class takes the kind's situation and text unless the user wrote it; a kind of one
-// class only widens that class's situation. Conflicting classes are left apart.
-func (c *Curator) applyMerges(local map[string]*entry.Entry, kinds []mergeKind, run *store.Run) {
+// class only widens that class's situation. Conflicting classes are left apart. Returns the set of entry IDs touched.
+func (c *Curator) applyMerges(local map[string]*entry.Entry, kinds []mergeKind, run *store.Run) map[string]bool {
 	used := map[string]bool{}
+	touched := map[string]bool{}
 	for _, k := range kinds {
 		var members []*entry.Entry
 		for _, id := range k.Classes {
@@ -209,28 +567,46 @@ func (c *Curator) applyMerges(local map[string]*entry.Entry, kinds []mergeKind, 
 			}
 			if err := c.Merge(e.ID, keep.ID, why, run.ID); err == nil {
 				merged++
+				touched[e.ID] = true
+				touched[keep.ID] = true
 			}
 		}
 		if merged > 0 {
 			run.Counts["classes_merged"] += merged
 			run.Counts["class_groups"]++
+			if fresh := c.St.S.Entries[keep.ID]; fresh != nil {
+				keep = fresh
+			}
 		}
 		if userTouched(keep) {
 			continue
 		}
 		changed := false
-		if sit := strings.TrimSpace(k.Situation); sit != "" && sit != keep.Situation {
-			keep.Situation, changed = sit, true
-		}
-		if t := strings.TrimSpace(k.Text); merged > 0 && t != "" && !tombstoned(c.St.S, keep.Facet, t, keep.Person) {
-			keep.Text, changed = t, true
+		patch := &entry.EventPatch{}
+		sit := strings.TrimSpace(k.Situation)
+		t := strings.TrimSpace(k.Text)
+		setSit := sit != "" && sit != keep.Situation
+		setText := merged > 0 && t != "" && !tombstoned(c.St.S, keep.Facet, t, keep.Person)
+		if setSit || setText {
+			keep = c.mutateEntryPtr(keep)
+			if setSit {
+				keep.Situation, changed = sit, true
+				patch.Situation = entry.StrPtr(sit)
+			}
+			if setText {
+				keep.Text, changed = t, true
+				patch.Text = entry.StrPtr(t)
+			}
 		}
 		if changed {
-			keep.Updated = c.stamp()
-			c.commit(entry.EvMerge, keep, "", "kind of situation", run.ID)
+			now := c.stamp()
+			keep.Updated = now
+			c.commitPatchAt(entry.EvMerge, keep, "", "kind of situation", run.ID, now, patch)
 			run.Counts["classes_generalised"]++
+			touched[keep.ID] = true
 		}
 	}
+	return touched
 }
 
 var orWord = regexp.MustCompile(`(?i)\bor\b`)

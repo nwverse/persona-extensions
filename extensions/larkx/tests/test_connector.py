@@ -35,6 +35,8 @@ class Backend:
         self.sent_calls = []
         self.send_result = "m_new"
         self.send_error = None
+        self.reactions = []
+        self.react_error = None
         self.chats = {}
         self.members = {}
         self.chat_members_calls = []
@@ -79,6 +81,14 @@ class Backend:
     def listen(self, on_message, on_link, stop):
         on_link("up")
         stop.wait()
+
+    def react(self, msg_id, key):
+        if self.react_error:
+            raise self.react_error
+        self.reactions.append(("+", msg_id, key))
+
+    def unreact(self, msg_id, key):
+        self.reactions.append(("-", msg_id, key))
 
     def send(self, chat, text, root, mentions=(), reply_in_thread=True):
         if self.send_error:
@@ -138,9 +148,10 @@ class Hub:
         pass
 
 
-def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None):
+def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None, in_topic=False):
     return {"id": msg_id, "chat": chat, "chat_kind": kind, "position": position, "sender": sender, "type": msg_type, "text": text,
-            "at": at or time.time() - 60 + position, "root": root, "parent": parent, "at_me": at_me, "media": media or []}
+            "at": at or time.time() - 60 + position, "root": root, "parent": parent, "at_me": at_me, "media": media or [],
+            "in_topic": in_topic}
 
 
 class ConnectorTest(unittest.TestCase):

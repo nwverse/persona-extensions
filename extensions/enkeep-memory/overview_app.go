@@ -19,9 +19,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -62,10 +65,152 @@ func (a *app) openOverview(dir string) {
 	a.c.ProfileInput = overview.OverviewBackedProvider{Snapshot: h.Snapshot}
 }
 
-// onPublish runs L3 light refresh (when overview is open) and asynchronously warms the memory.entries sorted pool.
+// onPublish invalidates snapshot-keyed memory caches synchronously in O(1) time (safe while the caller holds
+// c.St.Lock()) and enqueues the heavy ledger/overview/portrait/pool refresh into a lock-free, debounced,
+// singleflight background worker keeping only the latest published snapshot.
 func (a *app) onPublish(st *store.State) {
+	a.invalidateMemoryCaches()
+	if a == nil || st == nil {
+		return
+	}
+	a.pubMu.Lock()
+	if a.pubClosed {
+		a.pubMu.Unlock()
+		return
+	}
+	a.pubLatest = st
+	a.pubDirty = true
+	a.pubGenQueued++
+	if !a.pubRunning && a.pubTimer == nil {
+		delay := a.pubDebounce
+		if delay == 0 {
+			delay = publishRefreshDebounceDefault
+		}
+		if delay > 0 {
+			a.pubTimer = time.AfterFunc(delay, a.kickPublishWorker)
+		} else {
+			a.pubRunning = true
+			a.pubWG.Add(1)
+			a.pubMu.Unlock()
+			go a.runPublishWorker()
+			return
+		}
+	}
+	a.pubMu.Unlock()
+}
+
+func (a *app) notifyPubWaitersLocked() {
+	if a.pubDoneCh != nil {
+		close(a.pubDoneCh)
+		a.pubDoneCh = nil
+	}
+}
+
+func (a *app) kickPublishWorker() {
+	a.pubMu.Lock()
+	a.pubTimer = nil
+	if a.pubClosed || a.pubRunning || !a.pubDirty {
+		a.notifyPubWaitersLocked()
+		a.pubMu.Unlock()
+		return
+	}
+	a.pubRunning = true
+	a.pubWG.Add(1)
+	a.pubMu.Unlock()
+	go a.runPublishWorker()
+}
+
+func (a *app) runPublishWorker() {
+	defer a.pubWG.Done()
+	for {
+		a.pubMu.Lock()
+		if a.pubClosed || !a.pubDirty {
+			a.pubRunning = false
+			a.notifyPubWaitersLocked()
+			a.pubMu.Unlock()
+			return
+		}
+		st := a.pubLatest
+		gen := a.pubGenQueued
+		hook := a.onPublishRefreshHook
+		a.pubLatest = nil
+		a.pubDirty = false
+		a.pubMu.Unlock()
+
+		a.runPublishRefresh(st)
+		if hook != nil {
+			hook(st)
+		}
+
+		a.pubMu.Lock()
+		if gen > a.pubGenDone {
+			a.pubGenDone = gen
+		}
+		a.notifyPubWaitersLocked()
+		if a.pubClosed || !a.pubDirty {
+			a.pubRunning = false
+			a.pubMu.Unlock()
+			return
+		}
+		a.pubMu.Unlock()
+	}
+}
+
+func (a *app) runPublishRefresh(st *store.State) {
+	if a.isClosed() || st == nil {
+		return
+	}
+	a.reloadLedger()
+	if a.isClosed() {
+		return
+	}
 	a.overviewRefresh(st)
-	a.warmMemoryPoolAsync()
+	if a.isClosed() {
+		return
+	}
+	a.portraitRefreshLight(st)
+	if a.isClosed() {
+		return
+	}
+	a.warmMemoryPoolForSnapshot(st)
+}
+
+// DrainPublish flushes any debounced or in-flight async onPublish refresh and waits for it to finish.
+// Never call while holding c.St.Lock().
+func (a *app) DrainPublish() {
+	if a == nil {
+		return
+	}
+	for {
+		a.pubMu.Lock()
+		if a.pubClosed {
+			a.pubMu.Unlock()
+			break
+		}
+		if a.pubTimer != nil {
+			a.pubTimer.Stop()
+			a.pubTimer = nil
+		}
+		if a.pubDirty && !a.pubRunning {
+			a.pubRunning = true
+			a.pubWG.Add(1)
+			a.pubMu.Unlock()
+			go a.runPublishWorker()
+			continue
+		}
+		if !a.pubRunning && !a.pubDirty {
+			a.pubMu.Unlock()
+			break
+		}
+		ch := a.pubDoneCh
+		if ch == nil {
+			ch = make(chan struct{})
+			a.pubDoneCh = ch
+		}
+		a.pubMu.Unlock()
+		<-ch
+	}
+	a.warmWG.Wait()
 }
 
 // overviewRefresh is L3 on a published snapshot.
@@ -73,9 +218,17 @@ func (a *app) overviewRefresh(st *store.State) {
 	if a.readOnly || a.ov == nil || st == nil {
 		return
 	}
-	err := a.ov.Update(func(s *overview.State) (bool, error) { return overview.Refresh(st, s, time.Now()), nil })
+	changed := false
+	err := a.ov.Update(func(s *overview.State) (bool, error) {
+		changed = overview.Refresh(st, s, time.Now())
+		return changed, nil
+	})
 	if err != nil {
 		log.Printf("enkeep-memory: overview refresh: %v", err)
+		return
+	}
+	if changed {
+		a.invalidateMemoryCaches()
 	}
 }
 
@@ -184,8 +337,33 @@ func (a *app) commit(ctx context.Context, n *overview.State) error {
 	if st, err := a.snapshotState(); err == nil {
 		a.overviewRefresh(st)
 		a.overviewProfile(ctx, st)
+		a.overviewPortrait(ctx, st)
 	}
 	return nil
+}
+
+// overviewPortrait refreshes portrait.json alongside weekly/monthly overview runs, without taking the store lock.
+func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
+	if a.readOnly || st == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
+		return
+	}
+	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
+		Model:       a.c.Model,
+		Tier:        model.Medium,
+		Lang:        a.prefLang(),
+		DataThrough: latestActiveDay(st),
+		LedgerItems: a.ledgerResidentItems(),
+		Now:         a.c.Now,
+		Logf:        a.logf,
+	})
+	if err != nil {
+		a.logf("enkeep-memory: overview: portrait refresh: %v", err)
+		return
+	}
+	if pt != nil {
+		a.setPortrait(pt)
+		a.warmMemoryPoolAsync()
+	}
 }
 
 // overviewProfile writes the profile summary again from the new patterns when its basis changed, with the same one
@@ -429,5 +607,85 @@ func (a *app) overviewStatusRange(from, to, query string) string {
 			fmt.Fprintf(&b, "\n- (no matching contract recurrences in window; %d active non-sensitive contract(s) checked)", len(stats))
 		}
 	}
+	a.writeV05OverviewStatus(&b)
 	return b.String()
+}
+
+// writeV05OverviewStatus appends v0.5 ledger, portrait, Focus people, and ExitTrace Top-20 non-standing audit lines.
+func (a *app) writeV05OverviewStatus(b *strings.Builder) {
+	st, _ := a.snapshotState()
+	if ls := a.ledgerSnapshot(); ls != nil {
+		var hard, active, proposed, demoted, guardrails int
+		for _, r := range ls.Rules {
+			if r == nil || r.MergedInto != "" || r.Status == ledger.StatusRetired {
+				continue
+			}
+			switch r.Status {
+			case ledger.StatusHard:
+				hard++
+			case ledger.StatusActive:
+				active++
+			case ledger.StatusProposed:
+				proposed++
+			case ledger.StatusDemoted:
+				demoted++
+			}
+			if r.Kind == ledger.KindGuardrail && r.Status.StandingEligible() {
+				guardrails++
+			}
+		}
+		fmt.Fprintf(b, "\nLedger: %d live rule(s) (hard=%d, active=%d, proposed=%d, demoted=%d, guardrails=%d).",
+			hard+active+proposed+demoted, hard, active, proposed, demoted, guardrails)
+	}
+	if pt := a.portraitLoadedSnapshot(); pt != nil {
+		fmt.Fprintf(b, "\nPortrait: %d confirmed (guardrails=%d), %d proposed, %d sensitive (mode=%s, data_through=%s).",
+			pt.ConfirmedCount, pt.GuardrailCount, pt.ProposedCount, pt.SensitiveCount, pt.Mode, pt.DataThrough)
+	}
+	if st != nil {
+		today := latestActiveDay(st)
+		if today == "" && a.c != nil {
+			today = a.localDay()
+		}
+		focusLimit := people.DefaultFocusLimit
+		autoPerson := false
+		if a.c != nil {
+			focusLimit = a.c.Cfg.FocusLimit()
+			autoPerson = slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+		}
+		focus := people.FocusRoster(st.Contacts, focusLimit, today)
+		written, pending := 0, 0
+		for _, ct := range focus {
+			if ct == nil || ct.LocalOnly {
+				continue
+			}
+			switch curate.ProfileDeliveryIn(st, people.PersonID(ct.Person)).Status {
+			case "written":
+				written++
+			case "pending", "shadow":
+				pending++
+			}
+		}
+		fmt.Fprintf(b, "\nFocus people: %d focus (limit=%d, written_to_kb=%d, pending_kb=%d, auto_writeback=%t).",
+			len(focus), focusLimit, written, pending, autoPerson)
+
+		room := memsrc.ResidentBytes
+		if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
+			room = memsrc.ClampResidentBytes(a.c.Cfg.ResidentBytes)
+		}
+		cands, traces := a.exitTraces(st)
+		topExcl := memsrc.TopExcludedTraces(traces, 20)
+		fmt.Fprintf(b, "\nExitTrace (resident_budget=%dB, standing=%d, traced=%d, top_excluded=%d):",
+			room, len(cands), len(traces), len(topExcl))
+		if len(topExcl) == 0 {
+			b.WriteString("\n- (none)")
+		}
+		for _, tr := range topExcl {
+			extra := ""
+			if tr.CoveredBy != "" {
+				extra = ", covered_by=" + tr.CoveredBy
+			}
+			fmt.Fprintf(b, "\n- [%s] (%s, disp=%s, reason=%s%s): %s",
+				tr.ID, tr.Kind, tr.Disposition, tr.ExcludeReason, extra, tr.Text)
+		}
+	}
 }

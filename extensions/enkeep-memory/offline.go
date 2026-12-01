@@ -267,7 +267,7 @@ func offline(args []string) error {
 		runs = append(runs, r)
 	}
 	for _, r := range runs {
-		if err := os.WriteFile(filepath.Join(*out, r.Kind+"-"+r.Period+".md"), []byte(r.Report), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(*out, r.Kind+"-"+r.Period+".md"), []byte(st.RunReport(r)), 0o644); err != nil {
 			return err
 		}
 	}
@@ -380,6 +380,8 @@ type (
 )
 
 func export(st *store.Store, writes int) exportFile {
+	releaseItems, _ := st.AcquireItems()
+	defer releaseItems()
 	s := st.S
 	x := exportFile{Rejections: map[string]int{}, ByClass: map[string]int{}, Funnel: s.Funnel, Writes: writes}
 	for _, it := range s.Items {
@@ -389,9 +391,18 @@ func export(st *store.Store, writes int) exportFile {
 	for _, id := range sortedIDs(s.Entries) {
 		x.Entries = append(x.Entries, s.Entries[id])
 	}
-	for _, d := range s.Digests {
+	seenDigests := make(map[string]bool, len(s.Digests))
+	for k, d := range s.Digests {
+		seenDigests[k] = true
 		x.Digests = append(x.Digests, d)
 	}
+	_ = st.StreamArchivedDigests(func(k string, d *store.Digest) error {
+		if d != nil && !seenDigests[k] {
+			seenDigests[k] = true
+			x.Digests = append(x.Digests, d)
+		}
+		return nil
+	})
 	sort.Slice(x.Digests, func(i, j int) bool {
 		if x.Digests[i].Day != x.Digests[j].Day {
 			return x.Digests[i].Day < x.Digests[j].Day
@@ -406,11 +417,18 @@ func export(st *store.Store, writes int) exportFile {
 		x.Rejections[r.Code]++
 		x.ByClass[r.Class+"/"+r.Code]++
 	}
+	_ = st.StreamArchivedRejections(func(r store.Rejection) error {
+		x.Rejections[r.Code]++
+		x.ByClass[r.Class+"/"+r.Code]++
+		return nil
+	})
 	return x
 }
 
 // units reads again, from the source, the lines every daily and memory call was shown.
 func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]exportLine {
+	releaseDone, _ := st.AcquireDone()
+	defer releaseDone()
 	out := map[string][]exportLine{}
 	for _, d := range st.S.Done {
 		if d.Step != "daily" && d.Step != "memory" {

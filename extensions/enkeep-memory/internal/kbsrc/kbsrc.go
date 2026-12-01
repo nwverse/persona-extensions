@@ -82,6 +82,19 @@ type Meta struct {
 	// origin space, with the space's default categories (0.2.0-beta.40).
 	Space  string `json:"space,omitempty"`
 	Origin string `json:"origin,omitempty"`
+	// Single-file entity fields (docs, meetings, events) and recording provenance/version fields (v0.5 P0-1/P0-2).
+	Title          string    `json:"title,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	Where          string    `json:"where,omitempty"`
+	At             time.Time `json:"at,omitempty"`
+	Content        string    `json:"content,omitempty"`
+	Signals        []string  `json:"signals,omitempty"`
+	StartedAt      time.Time `json:"started_at,omitempty"`
+	Updated        time.Time `json:"updated,omitempty"`
+	Revision       int64     `json:"revision,omitempty"`
+	MinutesVersion int       `json:"minutes_version,omitempty"`
+	SourceRev      string    `json:"source_rev,omitempty"`
+	Attendees      []string  `json:"attendees,omitempty"`
 }
 
 // DecodeMeta reads an entity's metadata.
@@ -90,6 +103,9 @@ func DecodeMeta(d wire.KBDetail) Meta {
 	_ = json.Unmarshal(d.Meta, &m)
 	if m.ID == "" {
 		m.ID = d.ID
+	}
+	if m.Name == "" && m.Title != "" {
+		m.Name = m.Title
 	}
 	return m
 }
@@ -117,9 +133,16 @@ func (h Hub) List(ctx context.Context, kind string) ([]wire.KBEntry, error) {
 	}
 }
 
+// RecordingRecentChars is the upper bound passed to kb.get(recent_chars) for recordings so retained
+// transcript.md remains available as a fallback when minutes, recap, and summary are all absent.
+const RecordingRecentChars = 16000
+
 func (h Hub) Get(ctx context.Context, kind, id string) (wire.KBDetail, error) {
-	zero := 0
-	r, err := h.H.KBGet(ctx, wire.KBGetParams{Kind: kind, ID: id, RecentChars: &zero})
+	recent := 0
+	if kind == "recordings" {
+		recent = RecordingRecentChars
+	}
+	r, err := h.H.KBGet(ctx, wire.KBGetParams{Kind: kind, ID: id, RecentChars: &recent})
 	return r.Detail, mapErr(err)
 }
 

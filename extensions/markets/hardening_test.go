@@ -73,7 +73,7 @@ func TestHardeningConcurrentConfigureAndReadsRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 40 {
-			_, _ = p.card(ctx)
+			_, _ = p.card(ctx, nil)
 		}
 	}()
 	go func() {

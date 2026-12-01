@@ -343,6 +343,21 @@ func refusal(out map[string]any, what string) error {
 	return retStatus(out, what, false)
 }
 
+func sendRefusal(out map[string]any, what string) error {
+	err := refusal(out, what)
+	if err == nil {
+		return nil
+	}
+	// iLink 的 -2 也可能表示限流或其他拒绝，只将已知的上下文失效表现用于尝试新上下文。
+	if status, ok := responseInt(out["ret"]); ok && status == -2 {
+		switch strings.ToLower(strings.TrimSpace(str(out, "errmsg"))) {
+		case "", "prepare failed", "unknown error":
+			return &Error{Code: CodeProtocol, Msg: err.Error() + ", possibly due to stale conversation context", err: ErrSendContextRejected}
+		}
+	}
+	return err
+}
+
 func retStatus(out map[string]any, what string, retry bool) error {
 	v, ok := out["ret"]
 	if !ok {
@@ -509,7 +524,7 @@ func (c *Client) SendTextWithID(ctx context.Context, peer, contextToken, clientI
 	if err != nil {
 		return "", err
 	}
-	if err := refusal(out, "the message"); err != nil {
+	if err := sendRefusal(out, "the message"); err != nil {
 		return "", err
 	}
 	return responseMessageID(out["message_id"]), nil

@@ -13,10 +13,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
 // Seeds (unified memory design v2 §11.2; seed-import design): the user's own profile and rules confirmed elsewhere
@@ -45,22 +47,27 @@ type SeedFormat struct {
 	Items  []SeedItem `json:"items"`
 }
 
-// SeedItem is one item of the general format.
+// SeedItem is one item of the general format (v0.5 two-tier controlled seed protocol, design §3.1).
 type SeedItem struct {
 	ID   string `json:"id"`   // the item's id at the source (an import of the same source again updates it)
-	Kind string `json:"kind"` // rule | guardrail | preference | fact
+	Kind string `json:"kind"` // rule | guardrail | preference | fact | person_note
 	Text string `json:"text"`
-	// Facet: interaction | tools | judgement | workflow | world | persona; empty: by kind (rule and guardrail
-	// interaction, preference judgement, fact persona).
+	// Facet: interaction | tools | judgement | workflow | world | persona (or people for person_note);
+	// empty: by kind (rule and guardrail interaction, preference judgement, fact persona, person_note people).
 	Facet     string `json:"facet,omitempty"`
-	Hard      bool   `json:"hard,omitempty"`     // a hard rule the user confirmed at the source
-	Category  string `json:"category,omitempty"` // the source's own category
-	Scope     string `json:"scope,omitempty"`    // "global" (default) or "project:<name>"
-	Domain    string `json:"domain,omitempty"`   // work (default) | life
-	Confirmed string `json:"confirmed"`          // YYYY-MM-DD the user confirmed it at the source; none: left out
+	Hard      bool   `json:"hard,omitempty"`      // a hard rule the user confirmed at the source
+	Category  string `json:"category,omitempty"`  // the source's own category
+	Scope     string `json:"scope,omitempty"`     // "global" (default), "project:<name>", or "runtime:<name>"
+	Domain    string `json:"domain,omitempty"`    // work (default) | life
+	Confirmed string `json:"confirmed,omitempty"` // YYYY-MM-DD the user confirmed it at the source; required for user_confirmed
 	Effective string `json:"effective,omitempty"`
 	Expiring  string `json:"expiring,omitempty"`  // recent | role | "" (see entry.SeedInfo)
 	Sensitive string `json:"sensitive,omitempty"` // the source's own label, when it has one
+	// v0.5 two-tier trust and routing metadata (all optional, backward compatible).
+	TrustLevel   string `json:"trust_level,omitempty"`   // "user_confirmed" (default) | "hypothesis"
+	PortraitDim  string `json:"portrait_dim,omitempty"`  // optional 10-dim portrait mapping
+	TargetPerson string `json:"target_person,omitempty"` // target person ID or alias when Kind == "person_note"
+	Provenance   string `json:"provenance,omitempty"`    // external provenance label (e.g. "notes/rules.md#L12")
 }
 
 // SeedReport is what an import did or would do (counts and per item an outcome, never the text).
@@ -77,11 +84,13 @@ type SeedReport struct {
 
 // SeedOutcome is one item's outcome.
 type SeedOutcome struct {
-	ID      string `json:"id"`
-	Outcome string `json:"outcome"` // new | merged | updated | same | skipped
-	Reason  string `json:"reason,omitempty"`
-	Facet   string `json:"facet,omitempty"`
-	Entry   string `json:"entry,omitempty"`
+	ID         string `json:"id"`
+	Outcome    string `json:"outcome"` // new | merged | updated | same | skipped
+	Reason     string `json:"reason,omitempty"`
+	Facet      string `json:"facet,omitempty"`
+	Entry      string `json:"entry,omitempty"`
+	TrustLevel string `json:"trust_level,omitempty"`
+	RuleID     string `json:"rule_id,omitempty"`
 	// Categories are the item's categories by the three filters (it is tagged with them, not left out).
 	Categories []string `json:"categories,omitempty"`
 }
@@ -150,6 +159,12 @@ func seedCats(facet entry.Facet, it SeedItem) []string {
 
 // seedFacet is an item's facet.
 func seedFacet(it SeedItem) (entry.Facet, bool) {
+	if it.Kind == "person_note" {
+		if f := entry.Facet(strings.TrimSpace(it.Facet)); f != "" && f != entry.People {
+			return "", false
+		}
+		return entry.People, true
+	}
 	if f := entry.Facet(strings.TrimSpace(it.Facet)); f != "" {
 		return f, f.Valid() && f != entry.People
 	}
@@ -164,7 +179,7 @@ func seedFacet(it SeedItem) (entry.Facet, bool) {
 	return "", false
 }
 
-// seedScopes is an item's scope.
+// seedScopes is an item's scope ("global", "project:<name>", or "runtime:<name>").
 func seedScopes(scope string) ([]entry.Scope, bool) {
 	scope = strings.TrimSpace(scope)
 	if scope == "" || scope == "global" {
@@ -173,7 +188,20 @@ func seedScopes(scope string) ([]entry.Scope, bool) {
 	if name, ok := strings.CutPrefix(scope, "project:"); ok && strings.TrimSpace(name) != "" {
 		return []entry.Scope{{Kind: entry.ScopeProject, Name: strings.TrimSpace(name)}}, true
 	}
+	if name, ok := strings.CutPrefix(scope, "runtime:"); ok && strings.TrimSpace(name) != "" {
+		return []entry.Scope{{Kind: entry.ScopeRuntime, Name: strings.TrimSpace(name)}}, true
+	}
 	return nil, false
+}
+
+func seedScopeString(sc []entry.Scope) string {
+	if len(sc) == 0 || sc[0].Kind == "" || sc[0].Kind == entry.ScopeGlobal {
+		return "global"
+	}
+	if strings.TrimSpace(sc[0].Name) == "" {
+		return "global"
+	}
+	return sc[0].Kind + ":" + strings.TrimSpace(sc[0].Name)
 }
 
 // seedMark is the flag an entry merged with a seed carries.
@@ -205,17 +233,25 @@ func CheckSeeds(f *SeedFormat) error {
 	return nil
 }
 
-// ImportSeeds previews (apply false) or writes the items of f. The model reads every item that passed the other
-// filters for the sensitive check, before the store's lock is taken; without a model nothing is imported. wait bounds
-// the wait for the lock (0: as long as it takes).
+// ImportSeeds previews (apply false) or writes the items of f under the v0.5 two-tier controlled seed protocol:
+//   - TrustLevel == "user_confirmed" (default): rule/guardrail immediately enter ledger-state.json as Active/Hard
+//     and state.json as Stable; non-sensitive facts/preferences become Stable on Clock B; person_note attaches to
+//     a matched or newly created LocalOnly Focus contact.
+//   - TrustLevel == "hypothesis": stays Candidate (0 resident injection) and StatusProposed in the ledger, enqueueing
+//     a Tier 2 confirmation proposal until the user confirms or user evidence bears it out.
+//   - Secret-bearing items are 100% rejected regardless of TrustLevel.
+//
+// The model reads every item that passed the other filters for the sensitive check, before the store's lock is taken;
+// without a model nothing is imported. wait bounds the wait for the lock (0: as long as it takes).
 func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wait time.Duration) (SeedReport, error) {
 	r := SeedReport{Source: f.Source, Applied: apply, Skipped: map[string]int{}}
 	type cand struct {
-		i     int
-		it    SeedItem
-		facet entry.Facet
-		sc    []entry.Scope
-		cats  []string
+		i          int
+		it         SeedItem
+		facet      entry.Facet
+		sc         []entry.Scope
+		cats       []string
+		trustLevel string
 	}
 	var cands []cand
 	seen := map[string]bool{}
@@ -225,21 +261,27 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 	}
 	for i, it := range f.Items {
 		it.ID, it.Text, it.Kind = strings.TrimSpace(it.ID), strings.TrimSpace(it.Text), strings.TrimSpace(it.Kind)
+		it.TargetPerson = strings.TrimSpace(it.TargetPerson)
+		it.PortraitDim = strings.TrimSpace(it.PortraitDim)
+		it.Provenance = strings.TrimSpace(it.Provenance)
+		trust := entry.NormalizeSeedTrustLevel(it.TrustLevel)
+		isHyp := trust == entry.SeedTrustHypothesis
 		facet, okFacet := seedFacet(it)
 		sc, okScope := seedScopes(it.Scope)
+		validKind := slices.Contains([]string{"rule", "guardrail", "preference", "fact", "person_note"}, it.Kind)
 		switch {
 		case it.Text == "":
 			skip(it, SeedEmpty)
-		case it.ID == "" || !okFacet || !okScope || !slices.Contains([]string{"rule", "guardrail", "preference", "fact"}, it.Kind):
+		case it.ID == "" || !okFacet || !okScope || !validKind || trust == "" || (it.Kind == "person_note" && it.TargetPerson == ""):
 			skip(it, SeedBad)
 		case seen[it.ID]:
 			skip(it, SeedDuplicate)
-		case strings.TrimSpace(it.Confirmed) == "":
+		case !isHyp && strings.TrimSpace(it.Confirmed) == "":
 			skip(it, SeedUnconfirmed)
 		case verify.Secret(it.Text):
 			skip(it, SeedSecret)
 		default:
-			cands = append(cands, cand{i, it, facet, sc, seedCats(facet, it)})
+			cands = append(cands, cand{i, it, facet, sc, seedCats(facet, it), trust})
 		}
 		seen[it.ID] = true
 	}
@@ -274,49 +316,131 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 	defer c.St.Unlock()
 	s := c.St.S
 	now := c.stamp()
+	today := c.today()
+	var ls *ledger.State
+	ledgerChanged := false
+	absorbIntoLedger := func(e *entry.Entry, x cand) string {
+		if x.it.Kind != "rule" && x.it.Kind != "guardrail" {
+			return ""
+		}
+		if ls == nil {
+			ls = c.loadLedger()
+		}
+		prov := x.it.Provenance
+		if prov == "" {
+			prov = seedMark(f.Source, x.it.ID)
+		}
+		isHyp := x.trustLevel == entry.SeedTrustHypothesis
+		ar := ledger.AbsorbSeed(ls, e.ID, x.it.Kind, x.it.Text, seedScopeString(x.sc), "", x.it.Confirmed, prov, x.it.Hard, isHyp, x.cats, today)
+		if ar.RuleID != "" {
+			e.LedgerRef = ar.RuleID
+			ledgerChanged = true
+		}
+		return ar.RuleID
+	}
+
 	for _, x := range cands {
 		it := x.it
+		isHyp := x.trustLevel == entry.SeedTrustHypothesis
 		// The same item imported before: updated when its text changed at the source.
 		if old := seedEntry(s, f.Source, it.ID); old != nil {
 			if old.Seed.Text == it.Text {
 				r.Same++
-				r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "same", Facet: string(old.Facet), Entry: old.ID, Categories: x.cats})
+				ruleID := old.LedgerRef
 				if apply {
+					old = c.mutateEntry(old.ID)
 					tagSeed(old, x.cats)
+					if ruleID == "" && (it.Kind == "rule" || it.Kind == "guardrail") {
+						ruleID = absorbIntoLedger(old, x)
+					}
 				}
+				r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "same", Facet: string(old.Facet), Entry: old.ID,
+					TrustLevel: x.trustLevel, RuleID: ruleID, Categories: x.cats})
 				continue
 			}
 			r.Updated++
-			r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "updated", Facet: string(old.Facet), Entry: old.ID, Categories: x.cats})
+			ruleID := old.LedgerRef
 			if apply {
-				c.updateSeed(old, it, x.sc, now)
+				old = c.mutateEntry(old.ID)
+				c.updateSeed(old, it, x.sc, x.cats, x.trustLevel, now, today)
 				tagSeed(old, x.cats)
+				if it.Kind == "rule" || it.Kind == "guardrail" {
+					if ls == nil {
+						ls = c.loadLedger()
+					}
+					if existing := ls.Resolve(old.LedgerRef); existing != nil && !existing.UserEdited {
+						existing.Text = it.Text
+						existing.CompactText = ""
+						if !isHyp {
+							if it.Hard {
+								existing.Status = ledger.StatusHard
+								if existing.HardReason == "" {
+									existing.HardReason = ledger.HardSeedHard
+								}
+							} else if existing.Status == ledger.StatusProposed {
+								existing.Status = ledger.StatusActive
+							}
+						}
+						ledgerChanged = true
+						ruleID = existing.ID
+					} else {
+						ruleID = absorbIntoLedger(old, x)
+					}
+				}
 			}
+			r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "updated", Facet: string(old.Facet), Entry: old.ID,
+				TrustLevel: x.trustLevel, RuleID: ruleID, Categories: x.cats})
 			continue
 		}
-		if t := seedTwin(s, x.facet, it.Text); t != nil {
-			r.Merged++
-			r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "merged", Facet: string(x.facet), Entry: t.ID, Categories: x.cats})
-			if apply {
-				tagSeed(t, x.cats)
+		if it.Kind != "person_note" {
+			if t := seedTwin(s, x.facet, it.Text); t != nil {
+				r.Merged++
+				ruleID := t.LedgerRef
+				if apply {
+					t = c.mutateEntry(t.ID)
+					tagSeed(t, x.cats)
+					if !isHyp && (it.Kind == "rule" || it.Kind == "guardrail") {
+						ruleID = absorbIntoLedger(t, x)
+					}
+					if !slices.Contains(t.Flags, seedMark(f.Source, it.ID)) {
+						t.Flags = appendFlag(t.Flags, seedMark(f.Source, it.ID))
+						t.Updated = now
+						c.commitFullAt(entry.EvUser, t, "", "seed confirmed: "+f.Source, "", now)
+					}
+				}
+				r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "merged", Facet: string(x.facet), Entry: t.ID,
+					TrustLevel: x.trustLevel, RuleID: ruleID, Categories: x.cats})
+				continue
 			}
-			if apply && !slices.Contains(t.Flags, seedMark(f.Source, it.ID)) {
-				t.Flags = appendFlag(t.Flags, seedMark(f.Source, it.ID))
-				t.Updated = now
-				c.commit(entry.EvUser, t, "", "seed confirmed: "+f.Source, "")
-			}
-			continue
 		}
 		r.New++
-		e := seedNew(f.Source, it, x.facet, x.sc, now)
-		tagSeed(e, x.cats)
-		r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "new", Facet: string(x.facet), Entry: e.ID, Categories: x.cats})
-		if apply {
-			s.Entries[e.ID] = e
-			c.commit(entry.EvCreate, e, "", "seed: "+f.Source, "")
+		personID := ""
+		if it.Kind == "person_note" {
+			if apply {
+				c.St.MutateContacts()
+			}
+			personID = resolveSeedPerson(s, it.TargetPerson, today, apply)
 		}
+		e := seedNew(f.Source, it, x.facet, x.sc, x.cats, x.trustLevel, personID, now, today)
+		tagSeed(e, x.cats)
+		ruleID := ""
+		if apply {
+			if it.Kind == "rule" || it.Kind == "guardrail" {
+				ruleID = absorbIntoLedger(e, x)
+			}
+			c.putNewEntry(e)
+			c.commitFullAt(entry.EvCreate, e, "", "seed: "+f.Source, "", now)
+			if isHyp {
+				c.proposeSeedHypothesis(e, ruleID, it, today)
+			}
+		}
+		r.Items = append(r.Items, SeedOutcome{ID: it.ID, Outcome: "new", Facet: string(x.facet), Entry: e.ID,
+			TrustLevel: x.trustLevel, RuleID: ruleID, Categories: x.cats})
 	}
 	if apply {
+		if ledgerChanged {
+			c.saveLedger(ls, false)
+		}
 		s.SeedImports = append(s.SeedImports, store.SeedImport{At: now, Source: f.Source, New: r.New, Merged: r.Merged,
 			Updated: r.Updated, Same: r.Same, Skipped: r.Skipped})
 		if err := c.St.Save(); err != nil {
@@ -325,6 +449,80 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 		c.Publish()
 	}
 	return r, nil
+}
+
+// resolveSeedPerson finds an existing contact matching target (by ID or name) or creates a LocalOnly Focus contact
+// when apply is true (v0.5 §3.1 person_note support).
+func resolveSeedPerson(s *store.State, target, day string, apply bool) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	q := norm.Q(target)
+	for _, k := range sortedKeys(s.Contacts) {
+		ct := s.Contacts[k]
+		if ct == nil {
+			continue
+		}
+		if ct.Person == target || strings.TrimPrefix(ct.Person, "person:") == target ||
+			(q != "" && (norm.Q(ct.Name) == q || norm.Q(ct.Person) == q)) {
+			if apply && ct.Manual != "removed" && ct.PortraitTier != entry.PortraitTierExcluded && ct.PortraitTier == "" {
+				ct.PortraitTier = entry.PortraitTierFocus
+			}
+			return ct.Person
+		}
+	}
+	pid := "person:seed-" + hash("person_note", q)[:10]
+	if apply {
+		if s.Contacts == nil {
+			s.Contacts = map[string]*entry.Contact{}
+		}
+		s.Contacts[pid] = &entry.Contact{
+			Person:       pid,
+			Name:         target,
+			Manual:       "added",
+			PortraitTier: entry.PortraitTierFocus,
+			LocalOnly:    true,
+			First:        day,
+			Last:         day,
+		}
+	}
+	return pid
+}
+
+func (c *Curator) proposeSeedHypothesis(e *entry.Entry, ruleID string, it SeedItem, today string) {
+	if e == nil {
+		return
+	}
+	detail := fmt.Sprintf("导入的历史假设（%s/%s），确认前不注入常驻；点「对」生效，点「拒」退场。", e.Seed.Source, it.ID)
+	switch {
+	case it.Kind == "guardrail" && ruleID != "":
+		c.proposeLedgerAction(ledger.RuleProposal{
+			Kind:   ledger.PropGuardrailNew,
+			RuleID: ruleID,
+			Title:  "确认防误读边界假设：" + clipSeedPreview(it.Text, 48),
+			Detail: detail,
+			Day:    today,
+		}, e)
+	case it.Kind == "rule" && it.Hard && ruleID != "":
+		c.proposeLedgerAction(ledger.RuleProposal{
+			Kind:   ledger.PropRulePromoteHard,
+			RuleID: ruleID,
+			Title:  "确认硬红线规则假设：" + clipSeedPreview(it.Text, 48),
+			Detail: detail,
+			Day:    today,
+		}, e)
+	default:
+		c.proposePortraitFact(e, ruleID, "确认历史假设："+clipSeedPreview(it.Text, 48), detail)
+	}
+}
+
+func clipSeedPreview(s string, maxRunes int) string {
+	rs := []rune(strings.TrimSpace(s))
+	if maxRunes <= 0 || len(rs) <= maxRunes {
+		return string(rs)
+	}
+	return string(rs[:maxRunes-1]) + "…"
 }
 
 // seedEntry is the entry made from source's item id before, if any (deleted ones included: the user threw it away,
@@ -358,8 +556,12 @@ func seedTwin(s *store.State, f entry.Facet, text string) *entry.Entry {
 	return best
 }
 
-// seedNew is the candidate entry of an item.
-func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, now string) *entry.Entry {
+// seedNew constructs the entry for an imported seed item according to its two-tier TrustLevel:
+//   - user_confirmed: starts Stable on Clock A (guardrail/rule) or Clock B (fact/preference/person_note) with
+//     AuthUserConfirmedSeed evidence and user verdict; pure non-sensitive guardrails receive GuardrailExempt=true.
+//   - hypothesis: starts Candidate on Clock C with Seed.Hard=false and zero resident injection until confirmed.
+func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, cats []string, trustLevel, personID, now, today string) *entry.Entry {
+	isHyp := trustLevel == entry.SeedTrustHypothesis
 	domain := entry.Work
 	if it.Domain == entry.Life {
 		domain = entry.Life
@@ -370,27 +572,135 @@ func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, now st
 		moment = "dispatch"
 	case it.Kind == "fact" && f != entry.Persona:
 		moment = "kb_lookup"
+	case it.Kind == "person_note":
+		moment = "reply_person"
 	}
 	typ := it.Category
 	if typ == "" {
 		typ = it.Kind
 	}
-	e := &entry.Entry{Facet: f, Grain: entry.Class, Type: typ, Text: it.Text, Domain: domain, Scopes: sc,
-		Impact: entry.Impact{Moment: moment, Action: it.Text}, Status: entry.Candidate, StatusAt: now, Origin: entry.Seed,
-		OriginVersion: SeedSensitivePrompt, Updated: now, Flags: []string{seedMark(source, it.ID)},
-		Seed: &entry.SeedInfo{Source: source, ID: it.ID, Kind: it.Kind, Hard: it.Hard, Category: it.Category,
-			Confirmed: it.Confirmed, Effective: it.Effective, Expiring: it.Expiring, Imported: now, Text: it.Text}}
-	e.ID = EntryID(f, entry.Class, it.Text, "")
+	flags := []string{seedMark(source, it.ID)}
+	if it.PortraitDim != "" {
+		flags = appendFlag(flags, "portrait_dim:"+it.PortraitDim)
+	}
+	if it.Provenance != "" {
+		flags = appendFlag(flags, "provenance:"+it.Provenance)
+	}
+	e := &entry.Entry{
+		Facet:         f,
+		Grain:         entry.Class,
+		Type:          typ,
+		Text:          it.Text,
+		Person:        personID,
+		Domain:        domain,
+		Scopes:        sc,
+		Impact:        entry.Impact{Moment: moment, Action: it.Text},
+		Status:        entry.Candidate,
+		StatusAt:      now,
+		Origin:        entry.Seed,
+		OriginVersion: SeedSensitivePrompt,
+		Updated:       now,
+		Flags:         flags,
+		TrustLevel:    trustLevel,
+		Clock:         entry.ClockEphemeral,
+		Seed: &entry.SeedInfo{
+			Source:    source,
+			ID:        it.ID,
+			Kind:      it.Kind,
+			Hard:      it.Hard && !isHyp,
+			Category:  it.Category,
+			Confirmed: it.Confirmed,
+			Effective: it.Effective,
+			Expiring:  it.Expiring,
+			Imported:  now,
+			Text:      it.Text,
+		},
+	}
+	if it.Kind == "person_note" {
+		e.Part = entry.PartUserEval
+	}
+	if !isHyp {
+		e.Status = entry.Stable
+		switch it.Kind {
+		case "guardrail":
+			e.Clock = entry.ClockGuardrail
+			e.MemoryClass = entry.ClassUniversalContract
+			if len(cats) == 0 && len(entry.PayloadCategories(entry.Persona, it.Text)) == 0 {
+				e.GuardrailExempt = true
+				e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
+			}
+		case "rule":
+			e.Clock = entry.ClockGuardrail
+			e.MemoryClass = entry.ClassUniversalContract
+		default:
+			e.Clock = entry.ClockDeclaration
+			if f == entry.Persona && len(cats) == 0 {
+				e.MemoryClass = entry.ClassCoreProfile
+			}
+		}
+		day := strings.TrimSpace(it.Confirmed)
+		if day == "" {
+			day = today
+		}
+		e.First, e.Last = day, day
+		e.Evidence = []entry.Evidence{{
+			Source:    "seed",
+			Ref:       "seed/" + source + "/" + it.ID,
+			Day:       day,
+			Who:       entry.WhoSelf,
+			Role:      voice.RoleUser,
+			Quote:     it.Text,
+			Authority: entry.AuthUserConfirmedSeed,
+		}}
+		e.Verdicts = []entry.Verdict{{Mark: "right", At: now, By: "user", Note: seedMark(source, it.ID)}}
+		recountOwn(e)
+	}
+	e.ID = EntryID(f, entry.Class, it.Text, personID)
 	return e
 }
 
 // updateSeed takes the source's new text of an item imported before. An entry the user edited keeps the user's text
 // (Shown); the seed's own text follows the source.
-func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, now string) {
+func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats []string, trustLevel, now, today string) {
+	isHyp := trustLevel == entry.SeedTrustHypothesis
 	e.Text, e.Impact.Action = it.Text, it.Text
 	e.Scopes = sc
-	e.Seed.Text, e.Seed.Hard, e.Seed.Category, e.Seed.Confirmed = it.Text, it.Hard, it.Category, it.Confirmed
+	e.TrustLevel = trustLevel
+	e.Seed.Text, e.Seed.Hard, e.Seed.Category, e.Seed.Confirmed = it.Text, it.Hard && !isHyp, it.Category, it.Confirmed
 	e.Seed.Effective, e.Seed.Expiring, e.Seed.Imported = it.Effective, it.Expiring, now
+	if !isHyp {
+		if e.Status == entry.Candidate {
+			e.Status = entry.Stable
+			e.StatusAt = now
+		}
+		if it.Kind == "guardrail" {
+			e.Clock = entry.ClockGuardrail
+			if len(cats) == 0 && len(entry.PayloadCategories(entry.Persona, it.Text)) == 0 {
+				e.GuardrailExempt = true
+				e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
+			}
+		} else if it.Kind == "rule" {
+			e.Clock = entry.ClockGuardrail
+		} else {
+			e.Clock = entry.ClockDeclaration
+		}
+		if len(e.Evidence) == 0 {
+			day := strings.TrimSpace(it.Confirmed)
+			if day == "" {
+				day = today
+			}
+			e.Evidence = []entry.Evidence{{
+				Source:    "seed",
+				Ref:       "seed/" + e.Seed.Source + "/" + it.ID,
+				Day:       day,
+				Who:       entry.WhoSelf,
+				Role:      voice.RoleUser,
+				Quote:     it.Text,
+				Authority: entry.AuthUserConfirmedSeed,
+			}}
+			recountOwn(e)
+		}
+	}
 	e.Updated = now
 	c.commit(entry.EvUser, e, "", "seed updated: "+e.Seed.Source, "")
 }
@@ -562,17 +872,23 @@ func (r SeedReport) Text() string {
 		verb = "Imported"
 	}
 	fmt.Fprintf(&b, "%s, source %s: new %d, merged %d, updated %d, same %d, skipped %s.", verb, r.Source, r.New, r.Merged, r.Updated, r.Same, skippedText(r.Skipped))
-	b.WriteString(" New seed entries start as candidates: they reach the exits once the user's own records bear them out.")
+	b.WriteString(" Confirmed seeds (trust_level=user_confirmed) take effect immediately; hypotheses (trust_level=hypothesis) stay proposed with zero resident injection until confirmed.")
 	for _, it := range r.Items {
 		line := fmt.Sprintf("\n- %s: %s", it.ID, it.Outcome)
 		if it.Reason != "" {
 			line += " (" + it.Reason + ")"
+		}
+		if it.TrustLevel != "" {
+			line += " [" + it.TrustLevel + "]"
 		}
 		if it.Facet != "" {
 			line += " " + it.Facet
 		}
 		if it.Entry != "" {
 			line += " " + it.Entry
+		}
+		if it.RuleID != "" {
+			line += " " + it.RuleID
 		}
 		if len(it.Categories) > 0 {
 			line += " [" + strings.Join(it.Categories, ",") + "]"

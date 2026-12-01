@@ -349,3 +349,95 @@ func TestHTTPItemsFoldsUnfoldedWork(t *testing.T) {
 		t.Errorf("a segment stays unfolded: %d calls", n)
 	}
 }
+
+// v0.5 §1.4: Fold=true && After=0 MUST NOT send after_seq=0, multi-page folded sessions paginate cleanly
+// advancing past Fold.Through, and hitting maxItemPages with more_after=true reports Truncated=true.
+func TestHTTPItemsFoldAfterZeroOmittedAndPagination(t *testing.T) {
+	var mu sync.Mutex
+	var rawQueries []string
+	var mode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rawQueries = append(rawQueries, r.URL.RawQuery)
+		m := mode
+		mu.Unlock()
+		ts := "2026-11-20T10:00:00Z"
+		after := r.URL.Query().Get("after_seq")
+		switch m {
+		case "multi":
+			switch after {
+			case "":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{
+						{"id": "1", "seq": 1, "ts": ts, "role": "user", "kind": "text", "text": "turn one"},
+						{"id": "2", "seq": 2, "ts": ts, "role": "assistant", "kind": "fold", "fold": map[string]any{"items": 10, "tools": 4, "through_seq": 15}},
+					},
+					"more_after": true,
+				})
+			case "15":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{
+						{"id": "16", "seq": 16, "ts": ts, "role": "user", "kind": "text", "text": "turn two"},
+						{"id": "17", "seq": 17, "ts": ts, "role": "assistant", "kind": "text", "text": "reply two"},
+					},
+					"more_after": false,
+				})
+			default:
+				w.WriteHeader(400)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unexpected after_seq " + after, "code": "bad_request"})
+			}
+		case "truncate":
+			seq := 1
+			if after == "1" {
+				seq = 2
+			} else if after == "2" {
+				seq = 3
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{"id": "x", "seq": seq, "ts": ts, "role": "user", "kind": "text", "text": "long turn"},
+				},
+				"more_after": true,
+			})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h := &HTTP{Base: srv.URL, Token: "tok-placeholder"}
+
+	mode = "multi"
+	page, err := h.ItemsPaged(context.Background(), "m1", "s-long", ItemsQuery{Fold: true, After: 0})
+	if err != nil {
+		t.Fatalf("ItemsPaged multi: %v", err)
+	}
+	if page.Truncated || page.Pages != 2 || len(page.Items) != 4 {
+		t.Fatalf("multi page result: truncated=%v pages=%d items=%d", page.Truncated, page.Pages, len(page.Items))
+	}
+	mu.Lock()
+	qs := append([]string(nil), rawQueries...)
+	rawQueries = nil
+	mu.Unlock()
+	if len(qs) != 2 {
+		t.Fatalf("expected 2 requests, got %v", qs)
+	}
+	q0, _ := url.ParseQuery(qs[0])
+	if q0.Get("fold_work") != "1" || q0.Has("after_seq") {
+		t.Fatalf("first folded page with After=0 must omit after_seq, got %q", qs[0])
+	}
+	q1, _ := url.ParseQuery(qs[1])
+	if q1.Get("after_seq") != "15" || q1.Get("fold_work") != "1" {
+		t.Fatalf("second page must resume after Fold.Through=15, got %q", qs[1])
+	}
+
+	// Truncation observability when hitting page cap while more_after remains true.
+	oldMax := maxItemPages
+	maxItemPages = 3
+	t.Cleanup(func() { maxItemPages = oldMax })
+	mode = "truncate"
+	trunc, err := h.ItemsPaged(context.Background(), "m1", "s-cap", ItemsQuery{Fold: true, After: 0})
+	if err != nil {
+		t.Fatalf("ItemsPaged truncate: %v", err)
+	}
+	if !trunc.Truncated || trunc.Pages != 3 || len(trunc.Items) != 3 {
+		t.Fatalf("expected Truncated=true at cap 3, got %+v", trunc)
+	}
+}

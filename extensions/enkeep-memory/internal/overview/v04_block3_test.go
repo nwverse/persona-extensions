@@ -106,7 +106,7 @@ func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 // SyncContracts with 120 candidates (40 ops_runbook + 80 universal interaction rules) must:
 //  1. Deterministically divert all 40 ops_runbook entries to KindOpsRunbook (0 LLM calls for them);
 //  2. Chunk the remaining 80 universal rules into <= contractBatchSize (35) per call with MaxTokens >= 12000;
-//  3. Divert any model output that still retains a single-incident/host proper noun (e.g. OWC/sj-wsl) to
+//  3. Divert any model output that still retains a single-incident/host proper noun (e.g. OWC/ci-host) to
 //     KindOpsRunbook with Hard=false, preventing it from entering global standing.
 func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 	var all []*entry.Entry
@@ -287,7 +287,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 	}
 	s.Patterns["ov:ops"] = &Pattern{
 		ID: "ov:ops", Facet: string(entry.Workflow), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "修改线上配置前先在 sj-wsl 上备份并跑门禁", DefaultContrast: "直接修改",
+		Text: "修改线上配置前先在 ci-host 上备份并跑门禁", DefaultContrast: "直接修改",
 		EvidenceIDs: []string{"rc5"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 
@@ -306,7 +306,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 			return ""
 		}
 		// ov:ops must already be diverted by deterministic Stage 0 before calling the model.
-		if idBySub("sj-wsl") != "" {
+		if idBySub("ci-host") != "" {
 			t.Errorf("ops pattern should have been deterministically diverted before LLM call")
 		}
 		return reconcileOutput{

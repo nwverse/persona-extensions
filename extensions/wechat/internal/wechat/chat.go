@@ -41,17 +41,14 @@ const (
 // handle takes one message the bot got: someone else's gets one line saying whose bot it is; the owner's goes to the
 // hub, which knows what it is (a command, an answer to what was asked, a message for the conversation).
 func (b *Bot) handle(ctx context.Context, c *ilink.Client, creds ilink.Credentials, m ilink.Message) {
-	owner := m.From == creds.UserID
-	if !owner {
-		if !b.isBound(creds.Token) {
-			return
-		}
-		b.stranger(ctx, c, m)
+	b.mu.Lock()
+	if b.client != c || b.st.Creds == nil || *b.st.Creds != creds {
+		b.mu.Unlock()
 		return
 	}
-	b.mu.Lock()
-	if b.st.Creds == nil || b.st.Creds.Token != creds.Token {
+	if m.From != creds.UserID {
 		b.mu.Unlock()
+		b.stranger(ctx, c, m)
 		return
 	}
 	if slices.Contains(b.st.Seen, m.ID) {
@@ -120,8 +117,11 @@ func (b *Bot) send(ctx context.Context, c *ilink.Client, peer, contextToken, rep
 	}
 	parts := splitText(text)
 	ids := newSendIDs(ref, peer, 0, parts, nil)
+	sendText := func(id, text string) (string, error) {
+		return c.SendTextWithID(ctx, peer, contextToken, id, text)
+	}
 	for i, part := range parts {
-		if !b.sendPiece(ctx, c, peer, contextToken, replyTo, ref, partOf(i, len(parts)), ids.parts[i], part) {
+		if err := b.sendPiece(ctx, sendText, peer, replyTo, ref, partOf(i, len(parts)), ids.parts[i], part); err != nil {
 			return false
 		}
 	}
@@ -163,22 +163,22 @@ func retry(ctx context.Context, try func() error) error {
 // sendPiece sends one text piece with id as its client_id, trying a failure that may pass again. Its final result is
 // logged with the inbound message, ref, what (its place: part=i/n, or note) and duration, never the text; a piece WeChat
 // confirmed goes into the quote index.
-func (b *Bot) sendPiece(ctx context.Context, c *ilink.Client, peer, contextToken, replyTo, ref, what, id, text string) bool {
+func (b *Bot) sendPiece(ctx context.Context, sendText func(id, text string) (string, error), peer, replyTo, ref, what, id, text string) error {
 	started := time.Now()
 	var serverID string
 	err := retry(ctx, func() (err error) {
-		serverID, err = c.SendTextWithID(ctx, peer, contextToken, id, text)
+		serverID, err = sendText(id, text)
 		return err
 	})
 	took := time.Since(started)
 	if err != nil {
 		log.Printf("wechat: send reply_to=%q ref=%q %s result=failure duration=%s error_type=%s error=%v",
 			replyTo, ref, what, took, ilink.ErrorType(err), err)
-		return false
+		return err
 	}
 	log.Printf("wechat: send reply_to=%q ref=%q %s result=success duration=%s", replyTo, ref, what, took)
 	b.rememberOutbound(peer, serverID, text, nil)
-	return true
+	return nil
 }
 
 // rememberOutbound keeps what the bot sent the owner in the quote index by its server message id (text, or a
@@ -237,27 +237,58 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 	ctx, cancel := context.WithTimeout(ctx, sendDeadline)
 	defer cancel()
 	peer := creds.UserID
+	refreshed := false
+	refreshContext := func(err error) bool {
+		if refreshed || !errors.Is(err, ilink.ErrSendContextRejected) || ctx.Err() != nil {
+			return false
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if gen != b.sendGen || b.client != c || b.st.Creds != creds {
+			return false
+		}
+		latest := b.st.Context
+		if latest == "" || latest == contextToken {
+			return false
+		}
+		contextToken, refreshed = latest, true
+		return true
+	}
+	sendText := func(id, text string) (string, error) {
+		serverID, err := c.SendTextWithID(ctx, peer, contextToken, id, text)
+		if refreshContext(err) {
+			return c.SendTextWithID(ctx, peer, contextToken, id, text)
+		}
+		return serverID, err
+	}
+	sendImage := func(id string, upload ilink.Uploaded) (string, error) {
+		serverID, err := c.SendImage(ctx, peer, contextToken, id, upload)
+		if refreshContext(err) {
+			return c.SendImage(ctx, peer, contextToken, id, upload)
+		}
+		return serverID, err
+	}
 	ids := sendIDsOf(p.Ref, peer, round, sum, len(parts), len(p.Images))
 	pr := b.resume(p.Ref, gen, ids)
 	if textDone, imagesDone := countIn(pr.done, ids.parts), countIn(pr.done, ids.images); textDone > 0 || imagesDone > 0 {
 		log.Printf("wechat: send reply_to=%q ref=%q resume text=%d/%d image=%d/%d",
 			p.ReplyTo, p.Ref, textDone, len(parts), imagesDone, len(p.Images))
 	}
-	failed := func() (wire.ChannelSendResult, error) {
+	failed := func(cause error) (wire.ChannelSendResult, error) {
 		b.keep(p.Ref, gen, pr)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			log.Printf("wechat: send reply_to=%q ref=%q stopped: out of time (%s at most); the hub's retry goes on from here",
 				p.ReplyTo, p.Ref, sendDeadline)
 		}
-		return wire.ChannelSendResult{}, sendFailed{b.lang()}
+		return wire.ChannelSendResult{}, sendFailed{lang: b.lang(), cause: cause}
 	}
 	for i, part := range parts {
 		id := ids.parts[i]
 		if pr.done[id] {
 			continue
 		}
-		if !b.sendPiece(ctx, c, peer, contextToken, p.ReplyTo, p.Ref, partOf(i, len(parts)), id, part) {
-			return failed()
+		if err := b.sendPiece(ctx, sendText, peer, p.ReplyTo, p.Ref, partOf(i, len(parts)), id, part); err != nil {
+			return failed(err)
 		}
 		pr.done[id] = true
 	}
@@ -267,10 +298,10 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 			continue
 		}
 		up := pr.uploaded(id)
-		switch b.sendImage(ctx, c, peer, contextToken, p.ReplyTo, p.Ref, id, i, len(p.Images), img, &up) {
+		switch b.sendImage(ctx, c, sendImage, peer, p.ReplyTo, p.Ref, id, i, len(p.Images), img, &up) {
 		case imageFailed:
 			pr.upload, pr.uploadOf = up, id
-			return failed()
+			return failed(nil)
 		case imageSkipped:
 			pr.skipped[id] = true
 		}
@@ -278,8 +309,8 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 	}
 	if n := countIn(pr.skipped, ids.images); n > 0 {
 		note := t(b.lang(), "chat.images_not_sent", "count", strconv.Itoa(n))
-		if !b.sendPiece(ctx, c, peer, contextToken, p.ReplyTo, p.Ref, "note", ids.note(n), note) {
-			return failed()
+		if err := b.sendPiece(ctx, sendText, peer, p.ReplyTo, p.Ref, "note", ids.note(n), note); err != nil {
+			return failed(err)
 		}
 	}
 	b.forget(p.Ref)
@@ -532,7 +563,7 @@ const (
 // that only sends it, and Send keeps it for the hub's next send of the ref. Its final result is logged like a text
 // piece's, with image=i/n in place of part=i/n (never the picture, its upload URL or keys); a picture WeChat confirmed
 // goes into the quote index.
-func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, peer, contextToken, replyTo, ref, id string, i, n int, img wire.ChannelBlob, upload *ilink.Uploaded) imageResult {
+func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, send func(string, ilink.Uploaded) (string, error), peer, replyTo, ref, id string, i, n int, img wire.ChannelBlob, upload *ilink.Uploaded) imageResult {
 	started := time.Now()
 	head := fmt.Sprintf("wechat: send reply_to=%q ref=%q image=%d/%d", replyTo, ref, i+1, n)
 	data, err := base64.StdEncoding.DecodeString(img.Data)
@@ -554,7 +585,7 @@ func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, peer, contextToken
 				return err
 			}
 		}
-		serverID, err = c.SendImage(ctx, peer, contextToken, id, *upload)
+		serverID, err = send(id, *upload)
 		return err
 	})
 	took := time.Since(started)
@@ -572,9 +603,17 @@ func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, peer, contextToken
 }
 
 // sendFailed: WeChat did not take the message (logged by the hub, which sends it again with the same ref).
-type sendFailed struct{ lang string }
+type sendFailed struct {
+	lang  string
+	cause error
+}
 
-func (e sendFailed) Error() string { return t(e.lang, "chat.send_failed") }
+func (e sendFailed) Error() string {
+	if errors.Is(e.cause, ilink.ErrSendContextRejected) {
+		return t(e.lang, "chat.send_context")
+	}
+	return t(e.lang, "chat.send_failed")
+}
 
 // empty says whether m has nothing to hand on.
 func empty(m wire.ChannelMessage) bool {

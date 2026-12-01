@@ -1,0 +1,26 @@
+{
+  "configuration": {
+    "tts_url": {
+      "title": "TTS Endpoint",
+      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice; changing the host clears the TTS key"
+    },
+    "tts_model": {
+      "title": "TTS Model",
+      "description": "Model name sent to the TTS endpoint; leave empty to send \"default\""
+    },
+    "tts_default_voice": {
+      "title": "TTS Default Voice",
+      "description": "Fallback voice ID used when the app picks none or picks one the TTS endpoint does not list"
+    },
+    "tts_sample_rate": {
+      "title": "TTS Sample Rate",
+      "description": "Optional fallback PCM sample rate in Hz (8000–48000) when the TTS endpoint sends no rate header"
+    }
+  },
+  "secrets": {
+    "tts_key": {
+      "title": "TTS API Key",
+      "description": "Optional API key sent as Authorization: Bearer only to the TTS endpoint above; cleared if the host changes"
+    }
+  }
+}

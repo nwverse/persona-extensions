@@ -62,14 +62,14 @@ type plugin struct {
 
 	alerts alerts
 
-	mu        sync.Mutex
-	lastOK    time.Time
-	lastErr   error
-	lastErrAt time.Time
+	mu         sync.Mutex
+	lastOK     time.Time
+	readErrors map[string]error
+	lastOKXLog time.Time
 }
 
 func newPlugin(logf func(string, ...any)) *plugin {
-	return &plugin{logf: logf, srcs: newSources()}
+	return &plugin{logf: logf, srcs: newSources(), readErrors: map[string]error{}}
 }
 
 func (p *plugin) configSnap() (Config, *time.Location, string) {
@@ -277,16 +277,30 @@ func group(w []Ref, source string) []Ref {
 }
 
 // note keeps how a read went, for the connector's status.
-func (p *plugin) note(err error) {
+func (p *plugin) note(src Source, err error) {
+	source := src.ID()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
 	case err == nil:
-		p.lastOK, p.lastErr = time.Now().UTC(), nil
-	case errors.Is(err, ErrNotFound), errors.Is(err, context.Canceled):
+		p.lastOK = time.Now().UTC()
+		if o, ok := src.(*okx); ok {
+			if o.hasRetryError() {
+				return
+			}
+			p.lastOKXLog = time.Time{}
+		}
+		delete(p.readErrors, source)
+	case errors.Is(err, ErrNotFound), errors.Is(err, context.Canceled), err == context.DeadlineExceeded:
 		// about one instrument, or the caller gave up: not the connector's state
 	default:
-		p.lastErr, p.lastErrAt = err, time.Now()
+		p.readErrors[source] = err
+		if source == "okx" {
+			if time.Since(p.lastOKXLog) < okxBackoffMax {
+				return
+			}
+			p.lastOKXLog = time.Now()
+		}
 		p.logf("markets: %s", clip(oneLine(err.Error()), 200))
 	}
 }
@@ -312,7 +326,7 @@ func (p *plugin) quotes(ctx context.Context, refs []Ref, refresh bool) (map[Ref]
 			continue
 		}
 		qs, err := src.Quotes(ctx, syms, freshness(quotesFor, refresh))
-		p.note(err)
+		p.note(src, err)
 		if err != nil {
 			return nil, err
 		}
@@ -329,7 +343,7 @@ func (p *plugin) quote(ctx context.Context, r Ref) (Quote, error) {
 		return Quote{}, ErrNotFound
 	}
 	q, err := src.Quote(ctx, r.Symbol, quotesFor)
-	p.note(err)
+	p.note(src, err)
 	return q, err
 }
 
@@ -339,7 +353,7 @@ func (p *plugin) candles(ctx context.Context, r Ref, bar string, n int) ([]Candl
 		return nil, ErrNotFound
 	}
 	c, err := src.Candles(ctx, r.Symbol, bar, n, candlesFor)
-	p.note(err)
+	p.note(src, err)
 	return c, err
 }
 
@@ -357,7 +371,7 @@ func (p *plugin) search(ctx context.Context, q string, n int, refresh bool) ([]h
 	var firstErr error
 	for _, src := range p.srcs {
 		qs, err := src.Search(ctx, q, n, freshness(quotesFor, refresh))
-		p.note(err)
+		p.note(src, err)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -396,7 +410,7 @@ type connectorStatus struct {
 	LastSync *time.Time `json:"last_sync,omitempty"`
 }
 
-// cStatus answers from memory: ok until a read fails; the last failure stands until a read succeeds again.
+// cStatus reports a failing source until a read from that source succeeds again.
 func (p *plugin) cStatus(context.Context, *pluginkit.Hub, json.RawMessage) (any, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -405,11 +419,14 @@ func (p *plugin) cStatus(context.Context, *pluginkit.Hub, json.RawMessage) (any,
 		at := p.lastOK
 		st.LastSync = &at
 	}
-	if p.lastErr != nil && p.lastErrAt.After(p.lastOK) {
-		st.Error = clip(oneLine(p.lastErr.Error()), 200)
-		st.State = "error"
-		if errors.Is(p.lastErr, ErrRateLimited) {
-			st.State = "rate_limited"
+	for _, src := range p.srcs {
+		if err := p.readErrors[src.ID()]; err != nil {
+			st.Error = clip(oneLine(err.Error()), 200)
+			st.State = "error"
+			if errors.Is(err, ErrRateLimited) {
+				st.State = "rate_limited"
+			}
+			break
 		}
 	}
 	return st, nil

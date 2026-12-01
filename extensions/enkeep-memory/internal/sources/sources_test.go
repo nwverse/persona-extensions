@@ -583,3 +583,211 @@ func TestRecordingsSwitchAndPrivate(t *testing.T) {
 		t.Errorf("K11 off on the card: %+v", r)
 	}
 }
+
+// diagHub implements hubapi.ItemsPagedHub for testing per-session ReadErr, Truncated, EmptyReason,
+// SessionClass classification, and cross-day fold cache reuse.
+type diagHub struct {
+	hubapi.None
+	sessions  []hubapi.Session
+	bySession map[string]hubapi.ItemsPage
+	errBySess map[string]error
+	calls     map[string]int
+}
+
+func (d *diagHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
+	return d.sessions, nil
+}
+
+func (d *diagHub) Items(ctx context.Context, machine, session string, q hubapi.ItemsQuery) ([]hubapi.Item, error) {
+	p, err := d.ItemsPaged(ctx, machine, session, q)
+	return p.Items, err
+}
+
+func (d *diagHub) ItemsPaged(_ context.Context, machine, session string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+	id := machine + "/" + session
+	if d.calls == nil {
+		d.calls = map[string]int{}
+	}
+	d.calls[id]++
+	if err := d.errBySess[id]; err != nil {
+		return hubapi.ItemsPage{}, err
+	}
+	return d.bySession[id], nil
+}
+
+func TestSeenSessionDiagnosticsAndCrossDayFoldCache(t *testing.T) {
+	dh := &diagHub{
+		sessions: []hubapi.Session{
+			{Machine: "m1", ID: "s-fail", Title: "broken-session", Agent: "claude", Started: at(3, 8), Updated: at(4, 12)},
+			{Machine: "m1", ID: "s-trunc", Title: "reflection-chat", Agent: "dsh", Project: "/workspace/notes-hub", Started: at(3, 8), Updated: at(4, 12)},
+			{Machine: "m1", ID: "s-empty", Title: "archived-web", Agent: "dsh", Archived: true, Started: at(3, 8), Updated: at(4, 12)},
+			{Machine: "m1", ID: "s-disp", Title: "task-worker", Agent: "codex", ByPersona: true, Started: at(3, 8), Updated: at(4, 12)},
+		},
+		errBySess: map[string]error{
+			"m1/s-fail": errors.New("hub 504: timeout"),
+		},
+		bySession: map[string]hubapi.ItemsPage{
+			"m1/s-trunc": {
+				Truncated: true,
+				Pages:     500,
+				Items: []hubapi.Item{
+					{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "我最近在复盘自己的管理视角和长期决策框架，想把核心原则梳理清楚。"},
+					{Seq: 2, At: at(3, 10), Kind: hubapi.KindAgent, Text: "我们可以按决策原则与边界分开整理。"},
+					{Seq: 3, At: at(4, 9), Kind: hubapi.KindUser, Text: "对我来说原则要能追溯到一手证据，不要凭空归纳，也不要把一次性事件当长期性格。"},
+				},
+			},
+			"m1/s-empty": {Items: nil},
+			"m1/s-disp": {
+				Items: []hubapi.Item{
+					{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "Execute dispatched task and call report_to_supervisor."},
+				},
+			},
+		},
+	}
+
+	s := With(&kb{}, dh, time.UTC)
+	st := &store.State{}
+	ctx := context.Background()
+
+	s.Begin(st, "2026-11-03")
+	if _, err := s.Recent(ctx, day3, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	// Reading failed session does not abort the day, and healthy sessions still succeed.
+	_ = dayLines(t, s, "agents/m1/s-fail", "2026-11-03")
+	lines := dayLines(t, s, "agents/m1/s-trunc", "2026-11-03")
+	if len(lines) == 0 {
+		t.Fatal("expected lines from s-trunc")
+	}
+	_ = dayLines(t, s, "agents/m1/s-empty", "2026-11-03")
+	_ = dayLines(t, s, "agents/m1/s-disp", "2026-11-03")
+
+	// Get(KindAgents) exposes project/agent/workspace/session_class/by_persona metadata & tags.
+	detail, err := s.Get(ctx, KindAgents, "m1/s-trunc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := kbsrc.DecodeMeta(detail)
+	if !strings.Contains(strings.Join(m.Tags, ","), "session_class:direct_human") ||
+		!strings.Contains(strings.Join(m.Tags, ","), "workspace:notes-hub") {
+		t.Errorf("s-trunc meta tags missing v0.5 metadata: %v", m.Tags)
+	}
+	dispDetail, _ := s.Get(ctx, KindAgents, "m1/s-disp")
+	dispMeta := kbsrc.DecodeMeta(dispDetail)
+	if !strings.Contains(strings.Join(dispMeta.Tags, ","), "by_persona") ||
+		!strings.Contains(strings.Join(dispMeta.Tags, ","), "session_class:dispatched_task") {
+		t.Errorf("s-disp meta tags missing dispatched metadata: %v", dispMeta.Tags)
+	}
+
+	s.End(st, "2026-11-03", 3)
+
+	// Per-session diagnostics persisted cleanly (never silently swallowed by later healthy sessions).
+	if fail := st.SeenSessions["m1/s-fail"]; fail == nil || !strings.Contains(fail.ReadErr, "504") || fail.ReadErrAt == "" || !fail.HasReadIssue() {
+		t.Fatalf("s-fail ReadErr not recorded: %+v", fail)
+	}
+	if tr := st.SeenSessions["m1/s-trunc"]; tr == nil || !tr.Truncated || tr.ItemsRead != 3 || tr.SessionClass != entry.SessionDirectHuman || tr.ReadErr != "" {
+		t.Fatalf("s-trunc diagnostics mismatch: %+v", tr)
+	}
+	if em := st.SeenSessions["m1/s-empty"]; em == nil || em.EmptyReason != "archived_empty" || !em.HasReadIssue() {
+		t.Fatalf("s-empty EmptyReason not recorded: %+v", em)
+	}
+	if dp := st.SeenSessions["m1/s-disp"]; dp == nil || dp.SessionClass != entry.SessionDispatchedTask {
+		t.Fatalf("s-disp SessionClass mismatch: %+v", dp)
+	}
+
+	// Cross-day fold cache: rerunning two days behind the committed cursor reuses the full folded page
+	// without issuing duplicate hub fetches.
+	st.Cursors["S3/m1/s-trunc"] = "3|2026-11-04"
+	dh.calls["m1/s-trunc"] = 0
+	s.Begin(st, "2026-11-03")
+	_, _ = s.Recent(ctx, day3, time.Time{})
+	_ = dayLines(t, s, "agents/m1/s-trunc", "2026-11-03")
+	s.End(st, "2026-11-03", 1)
+	s.Begin(st, "2026-11-04")
+	_, _ = s.Recent(ctx, at(4, 0), time.Time{})
+	linesDay4 := dayLines(t, s, "agents/m1/s-trunc", "2026-11-04")
+	s.End(st, "2026-11-04", 1)
+	if len(linesDay4) == 0 {
+		t.Fatal("expected cached day 4 lines from s-trunc")
+	}
+	if dh.calls["m1/s-trunc"] != 1 {
+		t.Errorf("expected cross-day fold cache to issue 1 fetch across 2 rerun days, got %d", dh.calls["m1/s-trunc"])
+	}
+}
+
+type richKB struct {
+	kb
+	details map[string]wire.KBDetail
+}
+
+func (r *richKB) Get(_ context.Context, kind, id string) (wire.KBDetail, error) {
+	if d, ok := r.details[kind+"/"+id]; ok {
+		return d, nil
+	}
+	return wire.KBDetail{}, kbsrc.ErrNotFound
+}
+
+// v0.5 audit P0-1/P0-2/P2-1: countGet counts Minutes/Recap/Meta bytes for recordings/docs/meetings/events
+// while excluding projects/people lookups so knownEntities alias reads never inflate S8/projects.
+func TestCountGetMinutesRecapMetaAndExcludesProjects(t *testing.T) {
+	rk := &richKB{details: map[string]wire.KBDetail{
+		"recordings/rec-min": {
+			Kind:    "recordings",
+			ID:      "rec-min",
+			Meta:    json.RawMessage(`{"id":"rec-min"}`),
+			Minutes: json.RawMessage(`{"title":"weekly sync","markdown":"# Notes\n- Decision A"}`),
+		},
+		"recordings/rec-recap": {
+			Kind:  "recordings",
+			ID:    "rec-recap",
+			Meta:  json.RawMessage(`{"id":"rec-recap"}`),
+			Recap: json.RawMessage(`{"summary":"Daily recap summary text"}`),
+		},
+		"docs/doc-1": {
+			Kind: "docs",
+			ID:   "doc-1",
+			Meta: json.RawMessage(`{"id":"doc-1","source":"lark","title":"Design Spec","content":"Detailed architecture notes"}`),
+		},
+		"projects/proj-1": {
+			Kind:    "projects",
+			ID:      "proj-1",
+			Meta:    json.RawMessage(`{"id":"proj-1","aliases":["alpha"]}`),
+			Summary: "Project alpha summary read during alias lookup",
+		},
+		"people/person-1": {
+			Kind:    "people",
+			ID:      "person-1",
+			Meta:    json.RawMessage(`{"id":"person-1","aliases":["Alex"]}`),
+			Summary: "Person summary read during speaker lookup",
+		},
+	}}
+	s := With(rk, hubapi.None{}, time.UTC)
+	st := &store.State{}
+	ctx := context.Background()
+	s.Begin(st, "2026-11-29")
+	for _, pair := range [][2]string{
+		{"recordings", "rec-min"},
+		{"recordings", "rec-recap"},
+		{"docs", "doc-1"},
+		{"projects", "proj-1"},
+		{"people", "person-1"},
+	} {
+		if _, err := s.Get(ctx, pair[0], pair[1]); err != nil {
+			t.Fatalf("Get %s/%s: %v", pair[0], pair[1], err)
+		}
+	}
+	s.End(st, "2026-11-29", 3)
+
+	if rec := st.Sources["S11/recordings"]; rec == nil || rec.Units != 2 || rec.Bytes == 0 {
+		t.Fatalf("S11/recordings should count Minutes and Recap units/bytes: %+v", rec)
+	}
+	if lark := st.Sources["S8/lark"]; lark == nil || lark.Units != 1 || lark.Bytes == 0 {
+		t.Fatalf("S8/lark should count docs Meta content bytes: %+v", lark)
+	}
+	if proj := st.Sources["S8/projects"]; proj != nil && proj.Units > 0 {
+		t.Fatalf("S8/projects must not be inflated by projects Get lookups: %+v", proj)
+	}
+	if ppl := st.Sources["S8/people"]; ppl != nil && ppl.Units > 0 {
+		t.Fatalf("S8/people must not be inflated by people Get lookups: %+v", ppl)
+	}
+}

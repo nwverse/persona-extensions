@@ -267,7 +267,7 @@ func (c *Client) Shares(ctx context.Context, id, rng string) (models, launchers 
 
 // Pull reads one machine's usage over rng and returns it as minute buckets, one per model and launcher. It asks for
 // the range once to learn the models and launchers, then once per pair, so each bucket's totals are the hub's own
-// numbers for that pair. launcher "-" in a share's name is the usage with no launcher. A zero point corrects the stored
+// numbers for that pair. Empty launcher names use the "-" query filter. A zero point corrects the stored
 // minutes only where the hub holds the whole range (see bucketsOf).
 func (c *Client) Pull(ctx context.Context, id, rng string) ([]store.Bucket, error) {
 	models, launchers, err := c.Shares(ctx, id, rng)
@@ -283,7 +283,11 @@ func (c *Client) Pull(ctx context.Context, id, rng string) ([]store.Bucket, erro
 	var out []store.Bucket
 	for _, m := range models {
 		for _, l := range launchers {
-			s, err := c.Usage(ctx, id, rng, m.Name, l.Name)
+			launcher := l.Name
+			if launcher == "" {
+				launcher = "-"
+			}
+			s, err := c.Usage(ctx, id, rng, m.Name, launcher)
 			if err != nil {
 				return nil, err
 			}

@@ -384,7 +384,7 @@ func TestPagesOpenedWithoutASlugOfferTheSpaces(t *testing.T) {
 			t.Fatalf("%s view invalid: %v", ui, err)
 		}
 		// space shows every space, each row choosing it in the switcher; edit lists the spaces to edit.
-		want := map[string]string{"space": "pick", "edit": "edit"}[ui]
+		want := map[string]string{"space": "pick:reading", "edit": "edit:reading"}[ui]
 		key := map[string]string{"space": "space", "edit": "slug"}[ui]
 		var row *wire.Component
 		for i, it := range v.Sections[0].Items {
@@ -622,9 +622,9 @@ func TestSwitcherIsTabsUpToEightItemsThenAFilter(t *testing.T) {
 			v := render(t, a, "home", state)
 			want := cmp.Or(state, allValue)
 			switch {
-			case tc.tabs && (v.Tabs == nil || v.Filter != nil || len(v.Tabs.Items) != 8 || v.Tabs.Value != want || v.Tabs.Name != "space" || v.Tabs.Action.ID != "pick" || v.Tabs.Items[len(v.Tabs.Items)-1].Value != newValue):
+			case tc.tabs && (v.Tabs == nil || v.Filter != nil || len(v.Tabs.Items) != 8 || v.Tabs.Value != want || v.Tabs.Name != "space" || v.Tabs.Action.ID != switchActionID || v.Tabs.Items[len(v.Tabs.Items)-1].Value != newValue):
 				t.Fatalf("%d spaces, %q: tabs = %#v, filter = %#v", tc.spaces, state, v.Tabs, v.Filter)
-			case !tc.tabs && (v.Filter == nil || v.Tabs != nil || len(v.Filter.Choices) != 9 || v.Filter.Value != want || v.Filter.Action.ID != "pick" || v.Filter.Choices[len(v.Filter.Choices)-1].Value != newValue):
+			case !tc.tabs && (v.Filter == nil || v.Tabs != nil || len(v.Filter.Choices) != 9 || v.Filter.Value != want || v.Filter.Action.ID != switchActionID || v.Filter.Choices[len(v.Filter.Choices)-1].Value != newValue):
 				t.Fatalf("%d spaces, %q: tabs = %#v, filter = %#v", tc.spaces, state, v.Tabs, v.Filter)
 			}
 		}
@@ -660,7 +660,7 @@ func TestPickKeepsTheSelectionInState(t *testing.T) {
 			t.Fatalf("picked view state %q tabs %q title %q", res.View.State, res.View.Tabs.Value, res.View.Title)
 		}
 		again := render(t, a, contribution, res.View.State)
-		if again.Tabs.Value != "space-1" || again.Sections[0].Title != "新对话" {
+		if again.Tabs.Value != "space-1" || again.Sections[0].Title != "在「空间 1」新对话" {
 			t.Fatalf("refresh lost the selection: %#v", again)
 		}
 		back, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: contribution, State: "space-1", Action: "pick", Values: map[string]string{"space": "all"}}})
@@ -707,7 +707,7 @@ func TestAllMergesConversationsLabeledBySpace(t *testing.T) {
 	}
 	spaces := v.Sections[0]
 	reading := spaces.Items[0]
-	if reading.Title != "阅读" || reading.Subtitle != "每月读两本书。" || reading.Value != "150 个对话" || reading.Action.ID != "pick" || reading.Action.Values["space"] != "reading" {
+	if reading.Title != "阅读" || reading.Subtitle != "每月读两本书。" || reading.Value != "150 个对话" || reading.Action.ID != "pick:reading" || reading.Action.Values["space"] != "reading" {
 		t.Fatalf("reading row = %#v", reading)
 	}
 	if spaces.Items[2].Value != "0 个对话" {
@@ -722,7 +722,7 @@ func TestAllMergesConversationsLabeledBySpace(t *testing.T) {
 	}
 	for i, w := range want {
 		row := recent.Items[i]
-		if row.Action.Values["sid"] != w.sid || row.Badge == nil || row.Badge.Text != w.space || row.Action.Values["slug"] != w.slug || row.Value != w.when || row.Action.Values["mid"] != "computer-example" {
+		if row.Action.ID != "chat:"+w.sid || row.Action.Values["sid"] != w.sid || row.Badge == nil || row.Badge.Text != w.space || row.Action.Values["slug"] != w.slug || row.Value != w.when || row.Action.Values["mid"] != "computer-example" {
 			t.Fatalf("recent row %d = %#v, want %v", i, row, w)
 		}
 	}
@@ -743,8 +743,12 @@ func TestSelectedSpaceShowsOverviewAndExcerpt(t *testing.T) {
 			"<!-- 作者的备注 -->\n## 目标\n\n- 每月两本\n- 写笔记\n"},
 	}
 	v := render(t, f.start(t), "space", "reading")
-	if v.Sections[0].Title != "新对话" || v.Sections[0].Items[0].Kind != wire.FieldKindText {
+	if v.Sections[0].Title != "在「阅读」新对话" || v.Sections[0].Items[0].Kind != wire.FieldKindText {
 		t.Fatalf("quick start section = %#v", v.Sections[0])
+	}
+	startBtn := v.Sections[0].Items[len(v.Sections[0].Items)-1]
+	if startBtn.Title != "在「阅读」开始新对话" || startBtn.Action.ID != "start" || startBtn.Action.Values["slug"] != "reading" {
+		t.Fatalf("start button = %#v", startBtn)
 	}
 	recent := v.Sections[1]
 	if recent.Title != "最近对话" || recent.Footer != "1 个对话 · 最近 昨天" || recent.Items[0].Badge.Text != "阅读" || recent.Items[0].Value != "昨天" {
@@ -861,7 +865,7 @@ func TestArchivedSelectedSpaceStaysInTheSwitcher(t *testing.T) {
 		t.Fatalf("tabs = %#v", v.Tabs)
 	}
 	for _, s := range v.Sections {
-		if s.Title == "新对话" {
+		if strings.Contains(s.Title, "新对话") {
 			t.Fatal("an archived space offers a new conversation")
 		}
 	}
@@ -896,7 +900,7 @@ func TestStartShowsTheSpaceOnBothPages(t *testing.T) {
 	a := (&fakeHub{tracks: spacesNamed(2)}).start(t)
 	for _, contribution := range []string{"home", "space"} {
 		res, err := a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: contribution, State: "all", Action: "start", Values: map[string]string{"slug": "space-1", "prompt": "你好"}}})
-		if err != nil || res.View == nil || res.View.State != "space-1" || res.Toast != "对话已开始" {
+		if err != nil || res.View == nil || res.View.State != "space-1" || res.Toast != "已在「空间 1」开始对话" {
 			t.Fatalf("%s start = %#v, %v", contribution, res, err)
 		}
 	}
@@ -936,7 +940,7 @@ func TestStartWithLauncherModelAndEffort(t *testing.T) {
 			"effort":   "high",
 		},
 	}})
-	if err != nil || res.View == nil || res.Toast != "对话已开始" {
+	if err != nil || res.View == nil || res.Toast != "已在「阅读」开始对话" {
 		t.Fatalf("start with model = %#v, %v", res, err)
 	}
 	if f.startBody["launcher"] != "codex" || f.startBody["model"] != "gpt-5.4" || f.startBody["effort"] != "high" || f.startBody["space"] != "reading" {

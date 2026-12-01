@@ -1,6 +1,8 @@
 package recall
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -211,5 +213,35 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 	}
 	if collabCount != 1 {
 		t.Errorf("expected 1 deduplicated collaborates_with edge, got %d (%+v)", collabCount, pRes.Entities[0].Skeleton)
+	}
+}
+
+func TestSkeletonNeighborsDeterministic(t *testing.T) {
+	neighbors := []string{"zeta-svc", "alpha-svc", "mu-svc", "beta-svc", "omega-svc", "delta-svc", "gamma-svc", "epsilon-svc"}
+	want := []string{"alpha-svc", "beta-svc", "delta-svc", "epsilon-svc"}
+
+	for run := 0; run < 50; run++ {
+		nodes := map[string]*store.Node{
+			"n-root": {ID: "n-root", Type: "project", Name: "core-gateway", Status: "active"},
+		}
+		assertions := map[string]*store.Assertion{}
+		for i, nb := range neighbors {
+			nid := fmt.Sprintf("n-nb-%d", i)
+			nodes[nid] = &store.Node{ID: nid, Type: "service", Name: nb, Status: "active"}
+			assertions[fmt.Sprintf("a-fwd-%d", i)] = &store.Assertion{
+				ID: fmt.Sprintf("a-fwd-%d", i), S: "n-root", P: "depends_on", O: nid, Status: "active", ValidFrom: "2026-11-20",
+			}
+			assertions[fmt.Sprintf("a-c1-%d", i)] = &store.Assertion{
+				ID: fmt.Sprintf("a-c1-%d", i), S: "n-root", P: "collaborates_with", O: nid, Status: "active", ValidFrom: "2026-11-18",
+			}
+			assertions[fmt.Sprintf("a-c2-%d", i)] = &store.Assertion{
+				ID: fmt.Sprintf("a-c2-%d", i), S: nid, P: "collaborates_with", O: "n-root", Status: "active", ValidFrom: "2026-11-22",
+			}
+		}
+		st := &store.State{Graph: &store.Graph{Nodes: nodes, Assertions: assertions}}
+		got := SkeletonNeighbors(st, []string{"core-gateway"}, 4)
+		if !slices.Equal(got, want) {
+			t.Fatalf("run %d: SkeletonNeighbors = %v, want %v", run, got, want)
+		}
 	}
 }

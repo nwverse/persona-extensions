@@ -128,3 +128,128 @@ func SelfReference(s, lang string) bool {
 	}
 	return false
 }
+
+// urlPattern strips HTTP(S) URLs before script-contamination checks so foreign links do not trigger false positives.
+var urlPattern = regexp.MustCompile(`https?://\S+`)
+
+// HasScriptContamination reports whether text contains unexpected non-target script bleed (such as stray Cyrillic,
+// Arabic, Thai, Hangul, Devanagari, Hebrew, multi-kana, or multi-letter Greek words in Chinese/English summaries).
+// Normal Latin technical terms, abbreviations, digits, punctuation, URLs, and 1-2 letter Greek math symbols
+// (α, β, Δ, μ, σ, λ, π, Ω) are allowed.
+func HasScriptContamination(text, targetLang string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	base := Base(targetLang)
+	cleaned := urlPattern.ReplaceAllString(text, " ")
+
+	kanaRun := 0
+	greekRun := 0
+	for _, r := range cleaned {
+		if isAlienScriptRune(r, base) {
+			return true
+		}
+
+		// Multi-kana runs (including prolonged sound mark 'ー' U+30FC inside katakana words) are foreign outside Japanese.
+		if base != "ja" {
+			if unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+				kanaRun++
+				if kanaRun >= 2 {
+					return true
+				}
+			} else if r != '\u30FC' || kanaRun == 0 {
+				kanaRun = 0
+			}
+		}
+
+		// Allow 1-2 letter Greek technical/math symbols (α, β, Δ, μ, σ, Ω); flag 3+ letter Greek word bleed outside Greek.
+		if base != "el" {
+			if unicode.Is(unicode.Greek, r) {
+				greekRun++
+				if greekRun >= 3 {
+					return true
+				}
+			} else {
+				greekRun = 0
+			}
+		}
+	}
+	return false
+}
+
+func isAlienScriptRune(r rune, baseLang string) bool {
+	if r < unicode.MaxASCII {
+		return false
+	}
+	switch {
+	case unicode.Is(unicode.Cyrillic, r):
+		return !isCyrillicLang(baseLang)
+	case unicode.Is(unicode.Arabic, r):
+		return !isArabicLang(baseLang)
+	case unicode.Is(unicode.Thai, r):
+		return baseLang != "th"
+	case unicode.Is(unicode.Hangul, r):
+		return baseLang != "ko"
+	case unicode.Is(unicode.Devanagari, r):
+		return !isDevanagariLang(baseLang)
+	case unicode.Is(unicode.Hebrew, r):
+		return baseLang != "he" && baseLang != "iw" && baseLang != "yi"
+	case unicode.Is(unicode.Bengali, r):
+		return baseLang != "bn" && baseLang != "as"
+	case unicode.Is(unicode.Tamil, r):
+		return baseLang != "ta"
+	case unicode.Is(unicode.Telugu, r):
+		return baseLang != "te"
+	case unicode.Is(unicode.Kannada, r):
+		return baseLang != "kn"
+	case unicode.Is(unicode.Malayalam, r):
+		return baseLang != "ml"
+	case unicode.Is(unicode.Gujarati, r):
+		return baseLang != "gu"
+	case unicode.Is(unicode.Gurmukhi, r):
+		return baseLang != "pa"
+	case unicode.Is(unicode.Myanmar, r):
+		return baseLang != "my"
+	case unicode.Is(unicode.Khmer, r):
+		return baseLang != "km"
+	case unicode.Is(unicode.Lao, r):
+		return baseLang != "lo"
+	case unicode.Is(unicode.Tibetan, r):
+		return baseLang != "bo"
+	case unicode.Is(unicode.Georgian, r):
+		return baseLang != "ka"
+	case unicode.Is(unicode.Armenian, r):
+		return baseLang != "hy"
+	case unicode.Is(unicode.Ethiopic, r):
+		return baseLang != "am" && baseLang != "ti"
+	case unicode.Is(unicode.Sinhala, r):
+		return baseLang != "si"
+	case unicode.Is(unicode.Oriya, r):
+		return baseLang != "or"
+	}
+	return false
+}
+
+func isCyrillicLang(base string) bool {
+	switch base {
+	case "ru", "uk", "bg", "sr", "be", "mk", "kk", "ky", "mn", "tg":
+		return true
+	}
+	return false
+}
+
+func isArabicLang(base string) bool {
+	switch base {
+	case "ar", "fa", "ur", "ps", "sd", "ug":
+		return true
+	}
+	return false
+}
+
+func isDevanagariLang(base string) bool {
+	switch base {
+	case "hi", "mr", "ne", "sa":
+		return true
+	}
+	return false
+}

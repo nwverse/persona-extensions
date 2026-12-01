@@ -21,6 +21,8 @@ func failureWords(class, verdict string) string {
 		return "额度或限流"
 	case "infra_error":
 		return "电脑或环境出错"
+	case hostHookFailureClass:
+		return "宿主工具钩子执行失败"
 	case "timeout":
 		if verdict == VerdictFail {
 			return "验收命令超时"

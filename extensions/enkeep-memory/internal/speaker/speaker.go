@@ -19,6 +19,7 @@
 package speaker
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -91,6 +92,11 @@ type Unit struct {
 	ID      string
 	Tags    []string
 	Members []Person // the unit's own members (meta.people), the user's own person entries included or not
+	// Attendees are attendee display names from recording minutes (minutes.json.attendees), used to supplement
+	// Members when meta.people is absent or incomplete (v0.5 P0-1).
+	Attendees []string
+	// Minutes is optional raw minutes.json for a recording, parsed for attendees when Attendees is empty.
+	Minutes json.RawMessage
 	Lines   []norm.Line
 }
 
@@ -110,6 +116,11 @@ const (
 type Result struct {
 	Who map[int]string // line number → entry.WhoSelf, "person:<id>", or ""
 	Why map[int]string // line number → Why*
+	// Authority records the v0.5 epistemic speaker authority per line (e.g. AuthDirectSelfStatement for verified
+	// self-speech, AuthReportedByOther for third-party or unattributed meeting minutes lines).
+	Authority map[int]entry.SpeakerAuthority
+	// ReportedBy records the speaker name or recording source for AuthReportedByOther lines.
+	ReportedBy map[int]string
 }
 
 // Count of lines by reason.
@@ -154,62 +165,85 @@ var userLabels = []string{norm.Me, "user", "User", "用户"}
 
 // Resolve resolves every line of a unit.
 func Resolve(u Unit, o Owner) Result {
-	r := Result{Who: map[int]string{}, Why: map[int]string{}}
-	set := func(n int, who, why string) { r.Who[n], r.Why[n] = who, why }
+	r := Result{
+		Who:        map[int]string{},
+		Why:        map[int]string{},
+		Authority:  map[int]entry.SpeakerAuthority{},
+		ReportedBy: map[int]string{},
+	}
+	setFull := func(n int, who, why string, auth entry.SpeakerAuthority, reportedBy string) {
+		r.Who[n], r.Why[n] = who, why
+		if auth != "" {
+			r.Authority[n] = auth
+		}
+		if reportedBy != "" {
+			r.ReportedBy[n] = reportedBy
+		}
+	}
 	if u.Entity == "recordings" || u.Entity == "meetings" {
-		recording(u, o, set)
+		recording(u, o, setFull)
 		return r
 	}
 	others := otherMembers(u.Members, o)
+	namesByID := map[string]string{}
+	for _, m := range others {
+		if m.ID != "" && m.Name != "" {
+			namesByID[m.ID] = m.Name
+		}
+	}
 	idx := index(others)
 	for _, l := range u.Lines {
 		sp := strings.TrimSpace(l.Speaker)
 		switch {
 		case sp == norm.Me && !voice.GhostWritten(l.Body):
 			if u.Kind == "mail" && pureForward(l.Body) {
-				set(l.N, "", WhyQuoted)
+				setFull(l.N, "", WhyQuoted, "", "")
 				continue
 			}
-			set(l.N, entry.WhoSelf, WhySelf)
+			setFull(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 		case conversational(u) && slices.Contains(userLabels, sp):
-			set(l.N, entry.WhoSelf, WhySelf)
+			setFull(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 		case conversational(u) && slices.Contains(notUserLabels, sp):
-			set(l.N, "", WhyNotPerson)
+			setFull(l.N, "", WhyNotPerson, entry.AuthAutomatedDispatch, "")
 		case sp == voice.Ghost || sp == voice.AI || voice.Automated(sp) || (u.Kind == "bot" && sp != norm.Me):
-			set(l.N, "", WhyNotPerson)
+			auth := entry.AuthAutomatedDispatch
+			if sp == voice.AI {
+				auth = entry.AuthAIInferred
+			}
+			setFull(l.N, "", WhyNotPerson, auth, "")
 		case sp == "" || sp == "?":
-			set(l.N, "", WhyNone)
+			setFull(l.N, "", WhyNone, "", "")
 		case o.Is(sp):
 			if u.Kind == "mail" && pureForward(l.Body) {
-				set(l.N, "", WhyQuoted)
+				setFull(l.N, "", WhyQuoted, "", "")
 				continue
 			}
-			set(l.N, entry.WhoSelf, WhySelf)
+			setFull(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 		case wechat(u.Source) && u.Kind != "dm":
-			set(l.N, "", WhyUnsupported)
+			setFull(l.N, "", WhyUnsupported, "", "")
 		case u.Kind == "mail" && pureForward(l.Body):
-			set(l.N, "", WhyQuoted)
+			setFull(l.N, "", WhyQuoted, "", "")
 		case u.Kind == "dm":
 			// Two sides: anyone but the user is the other member. With several non-user members (the user's own
 			// entries not known as such) the name decides among them.
 			switch ids := idx.find(sp); {
 			case len(others) == 1:
-				set(l.N, PersonRef(others[0].ID), WhyUnique)
+				setFull(l.N, PersonRef(others[0].ID), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(others[0].Name, sp))
 			case len(ids) == 1:
-				set(l.N, PersonRef(ids[0]), WhyUnique)
+				setFull(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], sp))
 			case len(ids) > 1:
-				set(l.N, "", WhyAmbiguous)
+				setFull(l.N, "", WhyAmbiguous, "", "")
 			default:
-				set(l.N, "", WhyNone)
+				setFull(l.N, "", WhyNone, "", "")
 			}
 		default:
 			switch ids := idx.find(sp); {
 			case len(ids) == 1:
-				set(l.N, PersonRef(ids[0]), WhyUnique)
+				setFull(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], sp))
 			case len(ids) > 1:
-				set(l.N, "", WhyAmbiguous)
+				setFull(l.N, "", WhyAmbiguous, "", "")
 			default:
-				set(l.N, "", WhyNone)
+				setFull(l.N, "", WhyNone, "", "")
 			}
 		}
 	}
@@ -341,45 +375,265 @@ func pureForward(body string) bool {
 	return OwnText(body) == "" && quoteStart.MatchString(body)
 }
 
-// whoMark is a minutes line naming its speaker: "who: X", "（who：X）", "发言人：X", "说话人: X".
-var whoMark = regexp.MustCompile(`(?i)(?:\bwho|发言人|说话人)\s*[:：=]\s*([^\s,，;；)）\]】]{1,40})`)
+// whoMark is a minutes line naming its speaker: "who: X", "（who：X）", "speaker: X", "发言人：X", "说话人: X".
+var (
+	whoBracketMark   = regexp.MustCompile(`(?i)[(（\[【]\s*(?:who|speaker|发言人|说话人)\s*[:：=]\s*([^)）\]】,，;；\n]{1,48})\s*[)）\]】]`)
+	whoMark          = regexp.MustCompile(`(?i)(?:\bwho|\bspeaker|发言人|说话人)\s*[:：=]\s*([^\s,，;；)）\]】]{1,40})`)
+	selfMarkerRe     = regexp.MustCompile(`(?i)[(（\[【]\s*(?:本人|self|me)\s*[)）\]】]`)
+	roleAnnotRe      = regexp.MustCompile(`(?i)[(（\[【]\s*(?:主持人|组织者|记录人|主讲人|host|organizer|moderator|presenter)\s*[)）\]】]`)
+	attendeeHeaderRe = regexp.MustCompile(`(?i)^\s*(?:参会人(?:员)?|出席人(?:员)?|与会人(?:员)?|attendees?|participants?)\s*[:：]\s*(.+)$`)
+	attendeeSplitRe  = regexp.MustCompile(`[,，、;；/|]+`)
+)
 
-// memo says whether a recording is a single-person voice memo: marked as one by its kind or tags, and with no
-// member other than the user.
-func memo(u Unit, o Owner) bool {
+// memoWithMembers says whether a recording is a single-person voice memo: marked as one by its kind or tags, and
+// with no member other than the user.
+func memoWithMembers(u Unit, others []Person) bool {
 	marked := slices.ContainsFunc(append([]string{u.Kind}, u.Tags...), func(t string) bool {
 		t = strings.ToLower(strings.TrimSpace(t))
 		return t == "memo" || t == "voice_memo" || t == "voice memo" || t == "语音备忘" || t == "语音备忘录" || t == "备忘录音"
 	})
-	return marked && len(otherMembers(u.Members, o)) == 0
+	return marked && len(others) == 0
 }
 
-// recording: a voice memo is the user's whole; a minutes line naming its speaker is that speaker's; the rest is
-// unresolved (no speaker separation).
-func recording(u Unit, o Owner, set func(n int, who, why string)) {
-	whole := u.Entity == "recordings" && memo(u, o)
-	idx := index(otherMembers(u.Members, o))
+// recordingMembers supplements u.Members with attendee names from minutes.json, u.Attendees, and attendee header
+// lines in u.Lines. Any attendee explicitly tagged with a self marker (e.g. "发言人1（本人）") is returned as a local
+// self-alias for this recording rather than a third-party member.
+func recordingMembers(u Unit, o Owner) (members []Person, selfAliases []string) {
+	members = slices.Clone(u.Members)
+	existing := index(members)
+
+	var rawAttendees []string
+	rawAttendees = append(rawAttendees, u.Attendees...)
+	rawAttendees = append(rawAttendees, parseMinutesAttendees(u.Minutes)...)
+	for _, l := range u.Lines {
+		if m := attendeeHeaderRe.FindStringSubmatch(strings.TrimSpace(l.Body)); m != nil {
+			for _, part := range attendeeSplitRe.Split(m[1], -1) {
+				if p := strings.TrimSpace(part); p != "" {
+					rawAttendees = append(rawAttendees, p)
+				}
+			}
+		}
+	}
+	for _, raw := range rawAttendees {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		clean, markedSelf := stripSelfMarker(raw)
+		clean = strings.TrimSpace(roleAnnotRe.ReplaceAllString(clean, ""))
+		if markedSelf {
+			if clean != "" && !slices.ContainsFunc(selfAliases, func(a string) bool { return norm.Q(a) == norm.Q(clean) }) {
+				selfAliases = append(selfAliases, clean)
+			}
+			continue
+		}
+		if clean == "" || o.Is(clean) || voice.Generic(clean) {
+			continue
+		}
+		if len(existing.find(clean)) > 0 {
+			continue
+		}
+		id := attendeeMemberID(clean)
+		if id == "" {
+			continue
+		}
+		p := Person{ID: id, Name: clean}
+		members = append(members, p)
+		existing = index(members)
+	}
+	return members, selfAliases
+}
+
+func parseMinutesAttendees(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Attendees []json.RawMessage `json:"attendees"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	var out []string
+	for _, item := range doc.Attendees {
+		var s string
+		if json.Unmarshal(item, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+			continue
+		}
+		var obj struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(item, &obj) == nil {
+			if n := strings.TrimSpace(obj.Name); n != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+func attendeeMemberID(name string) string {
+	q := norm.Q(name)
+	if q == "" {
+		return ""
+	}
+	return "attendee-" + q
+}
+
+func hasSelfMarker(s string) bool {
+	return selfMarkerRe.MatchString(s)
+}
+
+func stripSelfMarker(s string) (clean string, markedSelf bool) {
+	if !selfMarkerRe.MatchString(s) {
+		return strings.TrimSpace(s), false
+	}
+	return strings.TrimSpace(selfMarkerRe.ReplaceAllString(s, "")), true
+}
+
+func isSelfSpeaker(name string, o Owner, localAliases []string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	if name == norm.Me || name == "本人" || strings.EqualFold(name, "self") || strings.EqualFold(name, "me") {
+		return true
+	}
+	if o.Is(name) {
+		return true
+	}
+	q := norm.Q(name)
+	for _, a := range localAliases {
+		if norm.Q(a) == q {
+			return true
+		}
+	}
+	return false
+}
+
+func extractWhoMark(body string) (string, bool) {
+	if m := whoBracketMark.FindStringSubmatch(body); m != nil {
+		if s := strings.TrimSpace(m[1]); s != "" {
+			return s, true
+		}
+	}
+	if m := whoMark.FindStringSubmatch(body); m != nil {
+		if s := strings.TrimSpace(m[1]); s != "" {
+			return s, true
+		}
+	}
+	return "", false
+}
+
+func leadingSpeakerPrefix(body string) string {
+	idx := strings.IndexAny(body, ":：")
+	if idx <= 0 {
+		return ""
+	}
+	pre := strings.TrimSpace(body[:idx])
+	if pre == "" || len([]rune(pre)) > 32 || strings.ContainsAny(pre, "\n\r\t") {
+		return ""
+	}
+	return pre
+}
+
+func recordingSourceLabel(u Unit) string {
+	if u.Entity != "" && u.ID != "" {
+		return u.Entity + "/" + u.ID
+	}
+	if u.Source != "" {
+		return u.Source
+	}
+	if u.Entity != "" {
+		return u.Entity
+	}
+	return "recordings"
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+// recording: a single-person voice memo is the user's whole; lines carrying explicit self markers ("（本人）",
+// "who: <owner>", owner aliases) resolve to WhoSelf with AuthDirectSelfStatement; lines naming a meeting attendee
+// resolve to that member with AuthReportedByOther; unattributed meeting minutes lines stay unresolved (Who="") and
+// carry AuthReportedByOther with their source so world/people facts and commitments remain traceable without
+// polluting persona or judgement.
+func recording(u Unit, o Owner, set func(n int, who, why string, auth entry.SpeakerAuthority, reportedBy string)) {
+	members, selfAliases := recordingMembers(u, o)
+	others := otherMembers(members, o)
+	namesByID := map[string]string{}
+	for _, m := range others {
+		if m.ID != "" && m.Name != "" {
+			namesByID[m.ID] = m.Name
+		}
+	}
+	whole := u.Entity == "recordings" && memoWithMembers(u, others)
+	idx := index(others)
+	srcLabel := recordingSourceLabel(u)
+
 	for _, l := range u.Lines {
 		if whole {
-			set(l.N, entry.WhoSelf, WhySelf)
+			set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 			continue
 		}
-		m := whoMark.FindStringSubmatch(l.Body)
-		if m == nil {
-			set(l.N, "", WhyNone)
+		if attendeeHeaderRe.MatchString(strings.TrimSpace(l.Body)) {
+			set(l.N, "", WhyNone, entry.AuthReportedByOther, srcLabel)
 			continue
 		}
-		name := m[1]
-		switch ids := idx.find(name); {
-		case name == norm.Me || o.Is(name):
-			set(l.N, entry.WhoSelf, WhySelf)
-		case len(ids) == 1:
-			set(l.N, PersonRef(ids[0]), WhyUnique)
-		case len(ids) > 1:
-			set(l.N, "", WhyAmbiguous)
-		default:
-			set(l.N, "", WhyNone)
+		if hasSelfMarker(l.Speaker) || hasSelfMarker(l.Body) {
+			set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
+			continue
 		}
+		if rawName, ok := extractWhoMark(l.Body); ok {
+			cleanName, markedSelf := stripSelfMarker(rawName)
+			if markedSelf || isSelfSpeaker(cleanName, o, selfAliases) {
+				set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
+				continue
+			}
+			switch ids := idx.find(cleanName); {
+			case len(ids) == 1:
+				set(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], cleanName))
+			case len(ids) > 1:
+				set(l.N, "", WhyAmbiguous, entry.AuthReportedByOther, cleanName)
+			default:
+				set(l.N, "", WhyNone, entry.AuthReportedByOther, cleanName)
+			}
+			continue
+		}
+		if sp := strings.TrimSpace(l.Speaker); sp != "" {
+			cleanSp, markedSelf := stripSelfMarker(sp)
+			if markedSelf || isSelfSpeaker(cleanSp, o, selfAliases) {
+				set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
+				continue
+			}
+			switch ids := idx.find(cleanSp); {
+			case len(ids) == 1:
+				set(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], cleanSp))
+				continue
+			case len(ids) > 1:
+				set(l.N, "", WhyAmbiguous, entry.AuthReportedByOther, cleanSp)
+				continue
+			}
+		}
+		if pre := leadingSpeakerPrefix(l.Body); pre != "" {
+			cleanPre, markedSelf := stripSelfMarker(pre)
+			if markedSelf || isSelfSpeaker(cleanPre, o, selfAliases) {
+				set(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
+				continue
+			}
+			if ids := idx.find(cleanPre); len(ids) == 1 {
+				set(l.N, PersonRef(ids[0]), WhyUnique, entry.AuthReportedByOther, firstNonEmpty(namesByID[ids[0]], cleanPre))
+				continue
+			}
+		}
+		set(l.N, "", WhyNone, entry.AuthReportedByOther, srcLabel)
 	}
 }
 

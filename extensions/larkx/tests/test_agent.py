@@ -136,6 +136,21 @@ class AgentTest(unittest.TestCase):
                          {"message_id": "m_new"})
         self.assertEqual(len(self.backend.sent), 1)
 
+    def test_a_request_gets_on_it_then_done(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.handed()
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt")])
+        self.c.channel_send({"ref": "r1", "text": "第一段", "kind": "answer", "reply_to": "m1"})
+        self.c.channel_send({"ref": "r2", "text": "第二段", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt"), ("-", "m1", "OnIt"), ("+", "m1", "DONE")])
+
+    def test_a_failed_reaction_does_not_stop_the_request(self):
+        self.backend.react_error = RuntimeError("gateway")
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 总结"))
+        self.assertEqual(self.handed()["message"]["text"], "总结")
+        self.assertEqual(self.c.channel_send({"ref": "r1", "text": "好了", "kind": "answer", "reply_to": "m1"}),
+                         {"message_id": "m_new"})
+
     def test_an_answer_in_a_topic_stays_in_the_topic(self):
         self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 看看", root="m_root"))
         self.handed()
@@ -762,10 +777,32 @@ class AgentReplyInThreadTest(unittest.TestCase):
 
     def test_disabled_still_replies_in_existing_topic_and_topic_group(self):
         self.c.reply_in_thread = False
-        # Request inside an existing regular-group topic stays in that topic.
-        self.c._on_live(message("m2", "g1", 2, kind="group", sender=ME, text="/agent 追问", root="m_root"))
+        # Request inside an existing regular-group topic (scope="topic" / anchor) stays in that topic.
+        m_existing = normalize(
+            {"msg_id": "m2", "chat_id": "g1", "chat_type": 2, "position": 2, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 追问", "create_time": time.time(),
+             "scope": "topic", "anchor": "m_root", "root_id": "m_root", "parent_id": "m_root"},
+            lambda *_: "",
+        )
+        self.assertTrue(m_existing["in_topic"])
+        self.c._on_live(m_existing)
         self.handed()
         self.c.channel_send({"ref": "r_topic", "text": "继续", "kind": "answer", "reply_to": "m2"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m_root")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Defensive thread_id signal on a group message also keeps the reply in the existing topic.
+        self.hub.got.clear()
+        m_thread = normalize(
+            {"msg_id": "m3", "chat_id": "g1", "chat_type": 2, "position": 3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 显式话题", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "m_root", "thread_id": "omt_thread_1"},
+            lambda *_: "",
+        )
+        self.assertTrue(m_thread["in_topic"])
+        self.c._on_live(m_thread)
+        self.handed()
+        self.c.channel_send({"ref": "r_thread_id", "text": "继续2", "kind": "answer", "reply_to": "m3"})
         self.assertEqual(self.backend.sent_calls[-1]["root"], "m_root")
         self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
 
@@ -777,10 +814,77 @@ class AgentReplyInThreadTest(unittest.TestCase):
              "scope": "topic", "anchor": "m30", "root_id": ""},
             lambda *_: "",
         )
+        self.assertTrue(m_topic_group["in_topic"])
         self.c._on_live(m_topic_group)
         self.handed()
         self.c.channel_send({"ref": "r_tg", "text": "话题群答复", "kind": "answer", "reply_to": "m30"})
         self.assertEqual(self.backend.sent_calls[-1]["root"], "m30")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Topic-group root with chat_type=3 and scope="chat" fallback still counts as in_topic.
+        self.hub.got.clear()
+        m_tg3 = normalize(
+            {"msg_id": "m31", "chat_id": "g_topic3", "chat_type": 3, "position": 1, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 话题群类型3", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "0"},
+            lambda *_: "",
+        )
+        self.assertTrue(m_tg3["in_topic"])
+        self.c._on_live(m_tg3)
+        self.handed()
+        self.c.channel_send({"ref": "r_tg3", "text": "话题群3答复", "kind": "answer", "reply_to": "m31"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m31")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_disabled_quoted_followup_stays_in_main_chat_and_quotes_followup(self):
+        self.c.reply_in_thread = False
+        # Turn 1: non-topic group request -> quoted reply in main chat, no thread opened.
+        self.c._on_live(message("m1", "g1", 1, kind="group", sender=ME, text="/agent A"))
+        got1 = self.handed()["message"]
+        self.assertEqual(got1["thread"], "g1:m1")
+        self.c.channel_send({"ref": "r1", "text": "answer A", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+        # Reactions from #1534 still complete alongside quoted main-chat replies.
+        self.assertIn(("+", "m1", "DONE"), self.backend.reactions)
+
+        # Turn 2: user quotes the bot's main-chat answer (scope="chat", empty anchor, root_id="m1", parent_id="a1").
+        # Conversation routing still continues g1:m1, but reply placement stays in the main chat quoting m3 (not m1).
+        self.hub.got.clear()
+        m3 = normalize(
+            {"msg_id": "m3", "chat_id": "g1", "chat_type": 2, "position": 3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent B", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "m1", "parent_id": "a1"},
+            lambda *_: "",
+        )
+        self.assertFalse(m3["in_topic"])
+        self.c._on_live(m3)
+        got3 = self.handed()["message"]
+        self.assertEqual(got3["thread"], "g1:m1")
+        self.c.channel_send({"ref": "r3", "text": "answer B", "kind": "answer", "reply_to": "m3"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m3")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+        self.assertIn(("+", "m3", "DONE"), self.backend.reactions)
+
+        # Direct chat quoted follow-up also stays quoted to the follow-up message.
+        self.hub.got.clear()
+        m4 = normalize(
+            {"msg_id": "m4", "chat_id": "c_dm", "chat_type": 1, "position": 4, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 私聊追问", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm1", "parent_id": "dm_ans1"},
+            lambda *_: "",
+        )
+        self.assertFalse(m4["in_topic"])
+        self.c._on_live(m4)
+        self.handed()
+        self.c.channel_send({"ref": "r4", "text": "answer dm", "kind": "answer", "reply_to": "m4"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m4")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # With agent_reply_in_thread enabled (default), quoted follow-ups keep legacy root targeting in thread.
+        self.c.reply_in_thread = True
+        self.c.channel_send({"ref": "r3_thread", "text": "answer B thread", "kind": "answer", "reply_to": "m3"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m1")
         self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
 
     def test_disabled_does_not_affect_larkx_send_or_push(self):

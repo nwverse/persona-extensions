@@ -27,7 +27,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "enum": ["not_initialized", "unknown_method", "wrong_protocol", "no_capability", "no_contribution", "permission_denied", "timeout", "unsupported"]
+      "enum": ["not_initialized", "unknown_method", "wrong_protocol", "no_capability", "no_contribution", "permission_denied", "browser_site_denied", "browser_site_guard_unavailable", "timeout", "unsupported"]
     },
     "Method": {
       "description": "Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.",
@@ -46,12 +46,24 @@
       },
       "required": ["state"]
     },
+    "AuthPromptKind": {
+      "description": "What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.",
+      "type": "string",
+      "enum": ["device_code", "qr", "loopback_oauth"],
+      "x-enum": "closed"
+    },
+    "AuthPromptState": {
+      "description": "Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.",
+      "type": "string",
+      "x-text": "AuthPromptState"
+    },
     "AuthStepParams": {
-      "description": "auth.step: step \"\" starts over; values are the fields of the step before.",
+      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP callback URL offered by a client that supports loopback_oauth.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
-        "values": {"type": "object", "additionalProperties": {"type": "string"}}
+        "values": {"type": "object", "additionalProperties": {"type": "string"}},
+        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...) for loopback_oauth."}
       },
       "required": ["step"]
     },
@@ -66,13 +78,14 @@
       "required": ["name", "label"]
     },
     "AuthPrompt": {
-      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter) or a QR code (url, scanned with another app), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.",
+      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/AuthField"}},
-        "kind": {"type": "string", "description": "Empty: fields to fill; device_code; qr."},
+        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth."},
         "url": {"type": "string"},
+        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization code."},
         "user_code": {"type": "string"},
         "interval": {"type": "integer"},
         "hint": {"type": "string"},
@@ -643,7 +656,8 @@
       "properties": {
         "contribution": {"type": "string"},
         "reference": {"type": "string", "maxLength": 1024},
-        "purpose": {"$ref": "#/$defs/SecretPurpose"}
+        "purpose": {"$ref": "#/$defs/SecretPurpose"},
+        "quiet": {"type": "boolean", "description": "The manager still holds an earlier value of the reference and uses it if this fails: the provider must not ask the user (no authorization prompt), and answers not_signed_in at once when it cannot answer without them."}
       },
       "required": ["contribution", "reference", "purpose"]
     },

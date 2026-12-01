@@ -4,11 +4,11 @@
 
 This extension (id `onepassword`) connects Persona to your 1Password vaults, either those you grant to a 1Password [service account](https://developer.1password.com/docs/service-accounts/) or those of the account the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is signed in to on one of your computers. The assistant gets three read-only tools: the vaults it can read, item search by title, tag or website, and one item's fields with each field's `op://` [secret reference](https://developer.1password.com/docs/cli/secret-reference-syntax/). No tool returns a secret value, and the query tools never change your vaults. Phone-approved storage is a separate manager-owned flow, described below. It is also Persona's secret provider for `op://` references: when one of Persona's settings holds a reference, or you approve handing one to an Agent run, Persona's manager asks this extension for the value.
 
-This page describes version 0.4.4. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.6. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
-| `connectors` | `onepassword` (1Password) | Capabilities `status` and `tools`; no actions, no Inbox. No `agent_tools`: only the assistant gets the tools, not coding agents. |
+| `connectors` | `onepassword` (1Password) | Capabilities `status` and `tools`; no actions, no Inbox. Exposes read-only metadata tools (`onepassword_vaults`, `onepassword_search`, `onepassword_item`) via `agent_tools` to both the assistant and verified coding agents, never returning values and never triggering desktop approval prompts. |
 | `ui` | `connection` (连接, `extension_page`) | The connection page, a row in the extension's details. |
 | `secret_providers` | `vault` (1Password, scheme `op`) | Describes and resolves `op://` references for Persona's manager; see [Secret provider](#secret-provider). |
 
@@ -206,10 +206,9 @@ answers `locked` at once instead of showing a prompt nobody answers.
 - **Words** (`secrets.describe`) are always quiet: they never prompt. While `op` is not authorized and nothing about the
   item is kept here, the answer is `not_signed_in`, so Persona keeps no words made from the reference alone and shows
   the reference; Persona keeps the words it got, sealed, so this happens at most until the first authorized look.
-- **Vault tools** (`onepassword_vaults`, search, item): with something kept, however old and also after a Hub restart, they ask quietly and answer
-  what was kept at once when `op` is not authorized, instead of waiting for a prompt until the tool times out.
-- Only an ask with nothing to fall back on (a first reference resolved, a vault or item never listed, the connection
-  page's Check again) may have the user authorize `op`: once, when something new is connected or a secret is rotated.
+- **Vault tools** (`onepassword_vaults`, `onepassword_search`, `onepassword_item`): always quiet, even on a cold cache miss or right after a phone-approved write clears metadata. When `op` is not authorized, cached metadata answers if available; otherwise the tool fails fast with `locked` and never prompts the desktop app.
+- **Phone-approved writes** (`secrets.store`): both `describe` and `commit` check `op whoami` first inside the resident node. When 1Password is locked or CLI authorization has lapsed, they fail fast with `locked` without triggering an unattended desktop approval prompt or waiting for a timeout, and raw `op` stderr never leaves the write path.
+- Only an ask explicitly initiated for a fresh connection check (the connection page's **Check again**) or an uncached first secret value resolution (`secrets.resolve` without `quiet`) may ask the user to authorize `op`.
 
 The Mac setting is **1Password › Settings › Security › Auto-lock**, including **Lock after the device is idle for**;
 lock-on-sleep/screensaver/user-switch and administrator policies can also apply. These are distinct from CLI idle

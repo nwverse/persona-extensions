@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // The dispatcher runs the queue. Every round it takes the ready tasks the scheduler admits, and moves each
@@ -29,6 +34,8 @@ const (
 	pruneKeep               = 500
 	lostSessionAfter        = 2 * time.Minute
 	blockedMarker           = "ATS_BLOCKED:"
+	blockedWaitingPrefix    = "Agent 说它卡住了："
+	hostHookFailureClass    = "host_hook_failure"
 	waitingInSession        = "Agent 在会话里等你回答或批准"
 	nodeCallTimeout         = 25 * time.Second
 	maxReadonlyPlanDeclines = 3
@@ -378,7 +385,12 @@ func (d *dispatcher) prepare(ctx context.Context, t *Task, att Attempt) bool {
 	})
 	cancel()
 	if err != nil {
-		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "infra_error", message: "启动 Agent 会话失败：" + err.Error()})
+		if isHostHookFailure(err.Error()) {
+			e.Launcher = launcher
+			d.finishHostHookFailure(ctx, t, att, err.Error(), "")
+		} else {
+			d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "infra_error", message: "启动 Agent 会话失败：" + err.Error()})
+		}
 		return true
 	}
 	if _, err := d.q.UpdateExec(t.ID, t.FenceToken, d.now(), func(e *Execution) {
@@ -462,6 +474,8 @@ func errorClassInWords(class string) string {
 		return "it ran out of time"
 	case "infra_error":
 		return "the computer or the agent session failed, not necessarily the work"
+	case hostHookFailureClass:
+		return "a tool hook could not run in the agent runtime on that computer"
 	case "rate_limited":
 		return "the model service's rate or usage limit was reached"
 	case "gateway_unreachable", "gateway_error":
@@ -490,24 +504,304 @@ const (
 // summaryMarker is the line the agent is asked to put before its closing summary.
 const summaryMarker = "Summary:"
 
-// agentSummary is what is kept of the agent's last reply: the part after its last summary marker when it wrote
-// one, else the reply's beginning (a reply states its conclusion first more often than last).
 func agentSummary(reply string) string {
-	reply = strings.TrimSpace(reply)
-	lines := strings.Split(reply, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimLeft(strings.TrimSpace(lines[i]), "#*_ ")
-		rest, ok := strings.CutPrefix(line, summaryMarker)
-		if !ok {
-			continue
+	if sum := closeoutSummary(reply); sum != "" {
+		return sum
+	}
+	if strings.Contains(reply, summaryMarker) {
+		var rest, tail string
+		for line := range scanReplyLines(reply) {
+			if line.skipped {
+				continue
+			}
+			text := strings.TrimLeft(strings.TrimSpace(line.text), "#*_ ")
+			if value, ok := strings.CutPrefix(text, summaryMarker); ok {
+				rest, tail = strings.TrimLeft(value, "*_ "), reply[line.end:]
+			}
 		}
-		rest = strings.TrimLeft(rest, "*_ ")
-		if sum := strings.TrimSpace(strings.Join(append([]string{rest}, lines[i+1:]...), "\n")); sum != "" {
+		if sum := strings.TrimSpace(rest + "\n" + tail); sum != "" {
 			return headRunes(sum, summaryRunes)
 		}
-		break
 	}
 	return headRunes(reply, summaryRunes)
+}
+
+const workReportHeading = "### Persona "
+
+var markdownWorkReport = regexp.MustCompile(
+	`\A` + workReportHeading + `(?:work report|工作报告|作業報告)\r?\n(?:\r?\n)?` +
+		`- Status: (?:done|not_done|blocked)\r?\n` +
+		`- Merged: (?:yes|no|n/a)\r?\n` +
+		`- Deployed: (?:yes|no|n/a)\r?\n` +
+		`((?:- (?:Did|Artifact|Delivery|Unblock|Verified|Missing|Waiting|Next): [^\r\n]+\r?\n)*)(?:\r?\n)?---[ \t]*\z`,
+)
+
+func closeoutSummary(reply string) string {
+	if !strings.Contains(reply, "<closeout") && !strings.Contains(reply, workReportHeading) {
+		return ""
+	}
+	var summary string
+	var xml xmlCloseoutScanner
+	reportStart := -1
+	for line := range scanReplyLines(reply) {
+		if line.skipped {
+			reportStart = -1
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line.text, workReportHeading):
+			reportStart = line.start
+		case reportStart >= 0 && strings.TrimRight(line.text, " \t") == "---":
+			report := reply[reportStart : line.start+len(line.text)]
+			if fields := markdownWorkReport.FindStringSubmatch(report); fields != nil {
+				summary = cmpOr(closeoutSummaryFields(fields[1]), summary)
+			}
+			reportStart = -1
+		}
+		summary = cmpOr(xml.scanLine(line.text), summary)
+	}
+	return truncateRunes(summary, summaryRunes)
+}
+
+var xmlCloseoutTags = regexp.MustCompile(`<closeout(?:[ \t]+[^<>\r\n]*)?>|</closeout>`)
+
+type xmlCloseoutScanner struct {
+	body strings.Builder
+	open bool
+}
+
+func (s *xmlCloseoutScanner) scanLine(line string) (summary string) {
+	if !s.open && !strings.Contains(line, "<closeout") {
+		return ""
+	}
+	tags := xmlCloseoutTags.FindAllStringIndex(line, -1)
+	var code [][2]int
+	if len(tags) > 0 {
+		code = inlineCodeSpans(line)
+	}
+	start := 0
+	for _, tag := range tags {
+		for len(code) > 0 && code[0][1] <= tag[0] {
+			code = code[1:]
+		}
+		if len(code) > 0 && code[0][0] < tag[1] {
+			continue
+		}
+		token := line[tag[0]:tag[1]]
+		switch {
+		case token == "</closeout>":
+			if s.open {
+				s.body.WriteString(line[start:tag[0]])
+				summary = cmpOr(closeoutSummaryFields(s.body.String()), summary)
+				s.body.Reset()
+				s.open = false
+			}
+		case strings.HasSuffix(token, "/>"):
+			continue
+		default:
+			s.body.Reset()
+			s.open = true
+		}
+		start = tag[1]
+	}
+	if s.open {
+		s.body.WriteString(line[start:])
+		s.body.WriteByte('\n')
+	}
+	return summary
+}
+
+var backtickRuns = regexp.MustCompile("`+")
+
+func inlineCodeSpans(line string) [][2]int {
+	runs := backtickRuns.FindAllStringIndex(line, -1)
+	var spans [][2]int
+	for i := 0; i < len(runs); i++ {
+		start, end := runs[i][0], runs[i][1]
+		backslashes := 0
+		for pos := start; pos > 0 && line[pos-1] == '\\'; pos-- {
+			backslashes++
+		}
+		if backslashes%2 != 0 {
+			start++
+		}
+		if start == end {
+			continue
+		}
+		for j := i + 1; j < len(runs); j++ {
+			if runs[j][1]-runs[j][0] == end-start {
+				spans = append(spans, [2]int{start, runs[j][1]})
+				i = j
+				break
+			}
+		}
+	}
+	return spans
+}
+
+type replyLine struct {
+	start, end int
+	text       string
+	skipped    bool
+}
+
+func scanReplyLines(reply string) iter.Seq[replyLine] {
+	return func(yield func(replyLine) bool) {
+		var blocks replyBlocks
+		offset := 0
+		for raw := range strings.Lines(reply) {
+			text := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+			end := offset + len(raw)
+			if !yield(replyLine{start: offset, end: end, text: text, skipped: blocks.skipLine(text)}) {
+				return
+			}
+			offset = end
+		}
+	}
+}
+
+type replyBlock uint8
+
+const (
+	replyBlockBoundary replyBlock = iota
+	replyParagraph
+	replyIndentedCode
+)
+
+type replyBlocks struct {
+	block                        replyBlock
+	fence                        byte
+	fenceLength, fenceQuoteDepth int
+}
+
+func (s *replyBlocks) skipLine(line string) bool {
+	depth, indent, text := replyLinePrefix(line)
+	var marker byte
+	var length int
+	if indent < 4 && text != "" && (text[0] == '`' || text[0] == '~') {
+		marker = text[0]
+		length = leadingByteCount(text, marker)
+	}
+	if s.fenceLength > 0 {
+		if depth >= s.fenceQuoteDepth {
+			if depth == s.fenceQuoteDepth && marker == s.fence && length >= s.fenceLength &&
+				strings.Trim(text[length:], " \t") == "" {
+				s.fenceLength = 0
+			}
+			return true
+		}
+		s.fenceLength = 0
+	}
+	if length >= 3 && (marker != '`' || !strings.ContainsRune(text[length:], '`')) {
+		s.fence, s.fenceLength, s.fenceQuoteDepth = marker, length, depth
+		s.block = replyBlockBoundary
+		return true
+	}
+	switch {
+	case depth > 0:
+		s.block = replyBlockBoundary
+		return true
+	case text == "":
+		if s.block != replyIndentedCode {
+			s.block = replyBlockBoundary
+		}
+		return s.block == replyIndentedCode || indent >= 4
+	case indent >= 4:
+		if s.block != replyParagraph {
+			s.block = replyIndentedCode
+		}
+		// Indented paragraph continuations also cannot supply a summary marker.
+		return true
+	case isATXHeadingOrThematicBreak(text):
+		s.block = replyBlockBoundary
+	default:
+		s.block = replyParagraph
+	}
+	return false
+}
+
+func replyLinePrefix(line string) (quoteDepth, indent int, text string) {
+	for {
+		indent, text = leadingIndent(line)
+		if indent >= 4 || !strings.HasPrefix(text, ">") {
+			return quoteDepth, indent, text
+		}
+		quoteDepth++
+		line = text[1:]
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			line = line[1:]
+		}
+	}
+}
+
+func leadingIndent(line string) (columns int, rest string) {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			columns++
+		case '\t':
+			columns += 4 - columns%4
+		default:
+			return columns, line[i:]
+		}
+	}
+	return columns, ""
+}
+
+func leadingByteCount(text string, b byte) int {
+	n := 0
+	for n < len(text) && text[n] == b {
+		n++
+	}
+	return n
+}
+
+func isATXHeadingOrThematicBreak(text string) bool {
+	switch marker := text[0]; marker {
+	case '#':
+		n := leadingByteCount(text, marker)
+		return n <= 6 && (n == len(text) || text[n] == ' ' || text[n] == '\t')
+	case '-', '*', '_':
+		n := 0
+		for i := 0; i < len(text); i++ {
+			switch text[i] {
+			case marker:
+				n++
+			case ' ', '\t':
+			default:
+				return false
+			}
+		}
+		return n >= 3
+	}
+	return false
+}
+
+func closeoutSummaryFields(body string) string {
+	var lines []string
+	for line := range strings.Lines(body) {
+		sep := strings.IndexAny(line, ":：")
+		if sep < 0 {
+			continue
+		}
+		_, width := utf8.DecodeRuneInString(line[sep:])
+		value := strings.TrimSpace(line[sep+width:])
+		if value == "" {
+			continue
+		}
+		key := strings.Trim(strings.TrimSpace(line[:sep]), "-* \t")
+		switch strings.ToLower(key) {
+		case "did":
+			lines = append(lines, "已做："+value)
+		case "verified":
+			lines = append(lines, "验证："+value)
+		case "missing":
+			lines = append(lines, "缺少："+value)
+		case "waiting":
+			lines = append(lines, "等待："+value)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // headRunes is the beginning of s, at most max runes of it, line breaks kept.
@@ -577,12 +871,46 @@ func indentBlock(s string) string {
 	return "    " + strings.ReplaceAll(s, "\n", "\n    ")
 }
 
+type watchedSession struct {
+	hubSession
+	TurnErrorResetsAt string `json:"turn_error_resets_at"`
+}
+
+func (c *hubClient) sessionWithReset(ctx context.Context, machineID, sessionID string) (*watchedSession, error) {
+	var out struct {
+		Sessions []watchedSession `json:"sessions"`
+	}
+	q := url.Values{"machine_id": {machineID}, "session_id": {sessionID}}
+	if err := c.do(ctx, http.MethodGet, "/api/v1/sessions?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	for i := range out.Sessions {
+		if out.Sessions[i].SessionID == sessionID {
+			return &out.Sessions[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (d *dispatcher) readSession(ctx context.Context, machineID, sessionID string) (*watchedSession, error) {
+	if api, ok := d.api.(interface {
+		sessionWithReset(ctx context.Context, machineID, sessionID string) (*watchedSession, error)
+	}); ok {
+		return api.sessionWithReset(ctx, machineID, sessionID)
+	}
+	s, err := d.api.Session(ctx, machineID, sessionID)
+	if err != nil || s == nil {
+		return nil, err
+	}
+	return &watchedSession{hubSession: *s}, nil
+}
+
 // watch reads the session's state: waiting for the user, still working, or done with its turn.
 func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 	e := t.Exec
 	now := d.now()
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	s, err := d.api.Session(cctx, e.MachineID, e.SessionID)
+	s, err := d.readSession(cctx, e.MachineID, e.SessionID)
 	cancel()
 	if err != nil {
 		return false // the hub is briefly unreachable: look again next round
@@ -610,7 +938,11 @@ func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 	continuationWorking := resumed || (working && e.ContinueCount > 0 && e.ContinuedAt == nil)
 	switch {
 	case s.StartError != "":
-		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "infra_error", message: "Agent 会话没有启动：" + s.StartError})
+		if isHostHookFailure(s.StartError) {
+			d.finishHostHookFailure(ctx, t, att, s.StartError, "")
+		} else {
+			d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "infra_error", message: "Agent 会话没有启动：" + s.StartError})
+		}
 		return true
 	case s.Starting:
 		return false
@@ -625,6 +957,9 @@ func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 		d.handleTurnError(ctx, t, att, s, now, timeout-elapsed)
 		return true
 	case s.State == "needs_you" || s.PendingInteractions > 0:
+		if d.checkTurnHookFailure(ctx, t, att) {
+			return true
+		}
 		if t.PermissionProfile != PermissionDefault {
 			if declined, changed := d.tryDeclineReadonlyPlan(ctx, t, att, e); declined {
 				return changed
@@ -636,6 +971,9 @@ func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 		}
 		return d.setWaiting(t, why, "")
 	case working:
+		if d.checkTurnHookFailure(ctx, t, att) {
+			return true
+		}
 		if elapsed >= timeout {
 			d.timeoutAttempt(ctx, t, att, timeout)
 			return true
@@ -652,6 +990,10 @@ func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 		return false
 	case s.State == "unread" || s.State == "idle":
 		if s.UpdatedAt == e.JudgedUpdate && e.JudgedUpdate != "" {
+			if need, ok := strings.CutPrefix(e.Waiting, blockedWaitingPrefix); ok && isHostHookFailure(need) {
+				d.finishHostHookFailure(ctx, t, att, need, "")
+				return true
+			}
 			return false // the turn that said it is blocked: nothing new since
 		}
 		// The hub shows a finished turn for a moment between an agent's steps: take it only when two rounds
@@ -665,15 +1007,24 @@ func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 			return false
 		}
 		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		reply, trailingCloseout, err := d.api.LastReply(rctx, e.MachineID, e.SessionID)
+		turn, err := d.api.LastTurn(rctx, e.MachineID, e.SessionID, true)
 		cancel()
 		if err != nil {
 			return false
 		}
-		if need, blocked := blockedReason(reply); blocked {
-			return d.setWaiting(t, "Agent 说它卡住了："+need, s.UpdatedAt)
+		if turn.HookError != "" {
+			d.finishHostHookFailure(ctx, t, att, turn.HookError, turn.Reply)
+			return true
 		}
-		status, waiting, missing, ok := parseCloseoutStatus(trailingCloseout)
+		reply := turn.Reply
+		if need, blocked := blockedReason(reply); blocked {
+			if isHostHookFailure(need) {
+				d.finishHostHookFailure(ctx, t, att, need, reply)
+				return true
+			}
+			return d.setWaiting(t, blockedWaitingPrefix+firstLinePreview(need, 200), s.UpdatedAt)
+		}
+		status, waiting, missing, ok := parseCloseoutStatus(turn.TrailingCloseout)
 		if !ok {
 			status, waiting, missing, ok = parseCloseoutStatus(reply)
 		}
@@ -696,7 +1047,60 @@ func (d *dispatcher) watch(ctx context.Context, t *Task, att Attempt) bool {
 	return false // offline, unknown: the computer is away; the session is still there when it is back
 }
 
-func (d *dispatcher) handleTurnError(ctx context.Context, t *Task, att Attempt, s *hubSession, now time.Time, remaining time.Duration) {
+func (d *dispatcher) checkTurnHookFailure(ctx context.Context, t *Task, att Attempt) bool {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	turn, err := d.api.LastTurn(cctx, t.Exec.MachineID, t.Exec.SessionID, false)
+	if err != nil || turn.HookError == "" {
+		return false
+	}
+	d.finishHostHookFailure(ctx, t, att, turn.HookError, "")
+	return true
+}
+
+var (
+	hostHookID         = regexp.MustCompile(`(?:\bjsonhook__(?:agent|claude)-bypass-allow(?:_\w+)?|--persona-extension=(?:agent|claude)-bypass-allow)(?:$|[^\w-])`)
+	hookDiagnosticWord = regexp.MustCompile(`\b(?:pretooluse|hook)\b|_pretooluse(?:_|\b)`)
+	hookKillSignal     = regexp.MustCompile(`\b(?:signal: killed|sigkill)\b`)
+	ordinaryExitCode   = regexp.MustCompile(`\bexit (?:status|code) 1\b`)
+)
+
+func isHostHookFailure(text string) bool {
+	return hostHookFailureLine(text, false) != ""
+}
+
+func hostHookFailureLine(text string, hookMetadata bool) string {
+	var diagnostic string
+	for rawLine := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "--- fail:") || strings.HasPrefix(lower, "=== run") ||
+			strings.HasPrefix(lower, "fail\t") || ordinaryExitCode.MatchString(lower) {
+			return ""
+		}
+		if diagnostic == "" && hookKillSignal.MatchString(lower) &&
+			(hookMetadata || (hostHookID.MatchString(lower) && hookDiagnosticWord.MatchString(lower))) {
+			diagnostic = line
+		}
+	}
+	return diagnostic
+}
+
+func (d *dispatcher) finishHostHookFailure(ctx context.Context, t *Task, att Attempt, detail, reply string) {
+	if t.Exec.SessionID != "" {
+		d.interruptSession(ctx, t.Exec)
+	}
+	d.finish(ctx, t, att, outcome{
+		state: StateFailed, errClass: hostHookFailureClass, message: "宿主工具钩子执行失败：" + headRunes(strings.TrimSpace(detail), 800),
+		summary: agentSummary(reply), fullReply: reply,
+	})
+}
+
+func (d *dispatcher) handleTurnError(ctx context.Context, t *Task, att Attempt, s *watchedSession, now time.Time, remaining time.Duration) {
+	if isHostHookFailure(s.TurnError) {
+		d.finishHostHookFailure(ctx, t, att, s.TurnError, "")
+		return
+	}
 	e := t.Exec
 	class := turnErrorClass(s.TurnErrorKind, s.TurnError)
 	text := strings.TrimRight(strings.TrimSpace(s.TurnError), "。.")
@@ -733,7 +1137,7 @@ func (d *dispatcher) handleTurnError(ctx context.Context, t *Task, att Attempt, 
 	if class == "gateway_error" {
 		d.invalidateProbe(e.MachineID, e.Launcher, s.TurnError)
 	}
-	d.finish(ctx, t, att, outcome{state: StateFailed, errClass: class, message: msg})
+	d.finish(ctx, t, att, outcome{state: StateFailed, errClass: class, message: msg, turnErrorResetsAt: s.TurnErrorResetsAt})
 }
 
 func (d *dispatcher) interruptSession(ctx context.Context, e *Execution) {
@@ -753,7 +1157,7 @@ func blockedReason(reply string) (string, bool) {
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-3; i-- {
 		line := strings.Trim(strings.TrimSpace(lines[i]), "`*")
 		if rest, ok := strings.CutPrefix(line, blockedMarker); ok {
-			return firstLinePreview(strings.TrimSpace(rest), 200), true
+			return strings.TrimSpace(rest), true
 		}
 	}
 	return "", false
@@ -791,6 +1195,20 @@ func turnErrorClass(kind, text string) string {
 		return "rate_limited"
 	}
 	return "task_failed"
+}
+
+var rateLimitResetPattern = regexp.MustCompile(`(?i)\breset\s+after\s+([^\s,;!?。"'\\)\]}]+)`)
+
+func extractRateLimitRetryAfter(now time.Time, msg, resetsAt string) time.Duration {
+	if reset, err := time.Parse(time.RFC3339, strings.TrimSpace(resetsAt)); err == nil && reset.After(now) {
+		return reset.Sub(now)
+	}
+	if match := rateLimitResetPattern.FindStringSubmatch(msg); match != nil {
+		if delay, err := time.ParseDuration(strings.TrimRight(match[1], ".")); err == nil && delay > 0 {
+			return delay
+		}
+	}
+	return 0
 }
 
 // waitingFor says what the session waits for the user with, from the hub's pending cards; known is false when
@@ -913,9 +1331,10 @@ func (d *dispatcher) setWaiting(t *Task, why, judged string) bool {
 // startAcceptance: the agent is done. With no acceptance command the task ends unverified; with one, the
 // computer's program runs it.
 func (d *dispatcher) startAcceptance(ctx context.Context, t *Task, att Attempt, reply string) bool {
-	t.Exec.LastReply, t.Exec.FullReply = agentSummary(reply), reply
+	summary := agentSummary(reply)
+	t.Exec.LastReply, t.Exec.FullReply = summary, reply
 	if t.Acceptance == nil || strings.TrimSpace(t.Acceptance.Command) == "" {
-		d.finish(ctx, t, att, outcome{state: StateSucceeded, verdict: VerdictUnverified, message: reply, summary: agentSummary(reply), fullReply: reply})
+		d.finish(ctx, t, att, outcome{state: StateSucceeded, verdict: VerdictUnverified, message: reply, summary: summary, fullReply: reply})
 		return true
 	}
 	key, _ := attemptKey(t.ID, att.AttemptNo)
@@ -930,7 +1349,7 @@ func (d *dispatcher) startAcceptance(ctx context.Context, t *Task, att Attempt, 
 		return true
 	}
 	_, err = d.q.UpdateExec(t.ID, t.FenceToken, d.now(), func(e *Execution) {
-		e.Phase, e.Waiting, e.LastReply = PhaseAccepting, "", agentSummary(reply)
+		e.Phase, e.Waiting, e.LastReply = PhaseAccepting, "", summary
 		e.FullReply = reply
 	})
 	return err == nil
@@ -991,6 +1410,8 @@ type outcome struct {
 	headSHA   string
 	dirty     *bool
 	artifacts []Artifact
+
+	turnErrorResetsAt string
 }
 
 func cmpOr(a, b string) string {
@@ -1039,12 +1460,16 @@ func (d *dispatcher) finish(ctx context.Context, t *Task, att Attempt, out outco
 		retryable = &no
 	}
 	now := d.now()
+	var retryAfter time.Duration
+	if out.errClass == "rate_limited" {
+		retryAfter = extractRateLimitRetryAfter(now, out.message, out.turnErrorResetsAt)
+	}
 	_ = d.q.RenewLeases(now)
 	in := CompleteAttemptInput{
 		TaskID: t.ID, AttemptNo: att.AttemptNo, FenceToken: att.FenceToken, WorkerID: att.WorkerID,
 		Outcome: out.state, Verdict: out.verdict, ErrorClass: out.errClass, ExitCode: out.exitCode,
 		Message: out.message, Summary: out.summary, FullReply: out.fullReply, HeadSHA: out.headSHA, Dirty: out.dirty,
-		Artifacts: append(out.artifacts, arts...), Retryable: retryable, Now: now,
+		Artifacts: append(out.artifacts, arts...), Retryable: retryable, RetryAfter: retryAfter, Now: now,
 		TodoDetachPending: todoDetachPending,
 	}
 	if e := t.Exec; e != nil {

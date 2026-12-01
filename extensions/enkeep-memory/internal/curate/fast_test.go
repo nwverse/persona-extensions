@@ -9,7 +9,9 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 )
@@ -166,5 +168,81 @@ func TestRunFastSkipsSaveWhenUnchanged(t *testing.T) {
 	}
 	if fi.ModTime().Equal(past) {
 		t.Fatalf("state.json was not saved after FastSeen advanced")
+	}
+}
+
+type fastTestHub struct {
+	hubapi.None
+	sessions []hubapi.Session
+	items    map[string][]hubapi.Item
+}
+
+func (f *fastTestHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
+	return f.sessions, nil
+}
+
+func (f *fastTestHub) Items(_ context.Context, machine, session string, _ hubapi.ItemsQuery) ([]hubapi.Item, error) {
+	return f.items[machine+"/"+session], nil
+}
+
+// v0.5 §6.4 & §7.2 item 6: RunFast covers SessionDirectHuman S3 sessions for direct user decisions and
+// corrections while skipping dispatched tasks (ByPersona) and relayed lines.
+func TestRunFastCoversSessionDirectHumanDecisionsAndCorrections(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/sample")); err != nil {
+		t.Fatal(err)
+	}
+	fx, err := kbsrc.LoadFixture(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)
+	fh := &fastTestHub{
+		sessions: []hubapi.Session{
+			{Machine: "m1", ID: "s-human-dec", Title: "design-reflection", Agent: "dsh", Started: day, Updated: day.Add(time.Hour)},
+			{Machine: "m1", ID: "s-human-corr", Title: "daily-review", Agent: "dsh", Started: day, Updated: day.Add(time.Hour)},
+			{Machine: "m1", ID: "s-dispatched", Title: "worker-task", Agent: "codex", ByPersona: true, Started: day, Updated: day.Add(time.Hour)},
+		},
+		items: map[string][]hubapi.Item{
+			"m1/s-human-dec": {
+				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "我对比了两种模块划分方案，核心关注的是长期维护清晰度和低耦合。"},
+				{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "好的，方案 A 边界更清晰。"},
+				{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: "就按这个定，统一用方案 A 的目录结构，记住以后新模块都按这个原则拆分。"},
+			},
+			"m1/s-human-corr": {
+				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这份复盘材料的三个核心结论先梳理成短句给我看。"},
+				{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问你要先看第一部分还是全部展开？"},
+				{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: "不是说过了吗，以后直接给结论别再反问我。"},
+			},
+			"m1/s-dispatched": {
+				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "请按派发模板执行并记住以后一律自动汇报，别再问我。"},
+			},
+		},
+	}
+	src := srcs.With(fx, fh, time.UTC)
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &stub.Model{}
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	c := &Curator{Src: src, Collect: src, Hub: fh, Model: m, St: st, Cfg: Defaults(), Loc: time.UTC, Now: func() time.Time { return now }}
+
+	n, err := c.RunFast(context.Background())
+	if err != nil {
+		t.Fatalf("RunFast: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("RunFast read %d sessions, want 2 (s-human-dec + s-human-corr; s-dispatched skipped)", n)
+	}
+	if c.St.S.FastSeen["agents/m1/s-human-dec@2026-11-09"] == 0 || c.St.S.FastSeen["agents/m1/s-human-corr@2026-11-09"] == 0 {
+		t.Errorf("FastSeen missing SessionDirectHuman S3 sessions: %v", c.St.S.FastSeen)
+	}
+	if c.St.S.FastSeen["agents/m1/s-dispatched@2026-11-09"] != 0 {
+		t.Errorf("dispatched S3 session should be skipped by RunFast: %v", c.St.S.FastSeen)
+	}
+	// Repeating with no new lines reads 0.
+	if n2, err := c.RunFast(context.Background()); err != nil || n2 != 0 {
+		t.Fatalf("second RunFast with no new lines: n=%d err=%v", n2, err)
 	}
 }

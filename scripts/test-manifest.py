@@ -250,6 +250,90 @@ class ReservedFeatureTests(unittest.TestCase):
             self.assertEqual(manifest.check_features('feat', m), [], m)
 
 
+class ReservedIdTests(unittest.TestCase):
+    """First-party ids (nwverse/persona#16265): no extension takes one over through "replaces", and .github/CODEOWNERS
+    owns each one's directory, scripts/ and .github/, so a community change to any of them needs code-owner review."""
+
+    def codeowners(self, text):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        f = d / 'CODEOWNERS'
+        f.write_text(text)
+        patcher = mock.patch.object(manifest, 'CODEOWNERS', str(f))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def rules(*dirs):
+        return ''.join('/%s @maintainer\n' % d for d in dirs)
+
+    def test_office_is_reserved_with_the_handed_off_built_ins(self):
+        self.assertEqual(set(manifest.RESERVED_IDS), {'office', 'voice', 'volc'})
+        self.assertIn('extensions/office/', manifest.CODEOWNED)
+
+    def test_the_repository_codeowners_owns_every_reserved_path(self):
+        self.assertEqual(manifest.check_codeowners(), [])
+        owned = dict(manifest.codeowners()[0])
+        for d in manifest.CODEOWNED:
+            self.assertTrue(owned.get(d), d)
+
+    def test_replacing_a_reserved_id_is_refused(self):
+        for r in manifest.RESERVED_IDS:
+            bad = manifest.check_reserved('squat', {'id': 'squat', 'replaces': r})
+            self.assertEqual(len(bad), 1, (r, bad))
+            self.assertIn('replaces the reserved first-party id %r' % r, bad[0])
+
+    def test_ordinary_ids_and_replacements_pass(self):
+        for m in ({'id': 'office-tools'}, {'id': 'docs', 'replaces': 'offices'}, {'id': 'office'}, {'replaces': None}):
+            self.assertEqual(manifest.check_reserved('x', m), [], m)
+
+    def test_replacing_a_reserved_id_fails_the_check(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        ext = d / 'extensions' / 'squat'
+        ext.mkdir(parents=True)
+        (ext / manifest.NEW).write_text(json.dumps({'id': 'squat', 'version': '0.1.0', 'replaces': 'office'}))
+        old = manifest.ROOT
+        manifest.ROOT = str(d)
+        self.addCleanup(setattr, manifest, 'ROOT', old)
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertFalse(manifest.check())
+        self.assertIn("replaces the reserved first-party id 'office'", stderr.getvalue())
+
+    def test_a_missing_reserved_rule_is_named(self):
+        self.codeowners('# owners\n\n' + self.rules('.github/', 'scripts/', 'extensions/voice/', 'extensions/volc/'))
+        bad = manifest.check_codeowners()
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('no rule owns /extensions/office/', bad[0])
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertFalse(manifest.check())
+        self.assertIn('no rule owns /extensions/office/', stderr.getvalue())
+
+    def test_a_missing_file_fails_for_every_path(self):
+        self.codeowners('')
+        os.remove(manifest.CODEOWNERS)
+        bad = manifest.check_codeowners()
+        self.assertEqual(len(bad), 1 + len(manifest.CODEOWNED), bad)
+
+    def test_a_parent_directory_owns_what_is_inside_it(self):
+        self.codeowners(self.rules('.github/', 'scripts/', 'extensions/'))
+        self.assertEqual(manifest.check_codeowners(), [])
+
+    def test_patterns_and_owners_it_cannot_evaluate_are_refused(self):
+        for line in ('* @maintainer', '/extensions/office/** @maintainer', 'extensions/office/ @maintainer',
+                     '/extensions/office @maintainer', '/extensions/../office/ @maintainer', '/extensions/office/',
+                     '/extensions/office/ maintainer', '/extensions/office/ me@example.com'):
+            self.codeowners(self.rules('.github/', 'scripts/', 'extensions/voice/', 'extensions/volc/') + line + '\n')
+            bad = manifest.check_codeowners()
+            self.assertEqual(len(bad), 2, (line, bad))
+            self.assertIn('CODEOWNERS:5:', bad[0])
+            self.assertIn('no rule owns /extensions/office/', bad[1])
+
+    def test_team_owners_are_accepted(self):
+        self.codeowners(self.rules('.github/', 'scripts/') + '/extensions/ @nwverse/maintainers @someone\n')
+        self.assertEqual(manifest.check_codeowners(), [])
+
+
 class GitFailureTests(unittest.TestCase):
     """Issue #100: git failing for a reason other than a name git does not know must surface and fail, not look
     like nothing changed (empty release) or every extension changed (a release of everything)."""

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "browser.schema.json",
   "title": "Cross-machine browser automation",
-  "description": "Running scripts in an extension-isolated browser task space on a paired computer (#12866): browser.machines and browser.run require browser.run in permissions.hub (named grant only). Backed by a pluggable BrowserBackend interface (defaulting to ego lite; extensible to CDP and other browser drivers). Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it.",
+  "description": "Running scripts in an extension-isolated browser task space on a paired computer (#12866): browser.machines and browser.run require browser.run in permissions.hub (named grant only), and browser.run navigation is limited to exact HTTPS origins in permissions.browser.sites. Backed by a pluggable BrowserBackend interface (defaulting to ego lite; extensible to CDP and other browser drivers). Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
     "browser.machines": {"from": "program", "params": "BrowserMachinesParams", "result": "BrowserMachinesResult"},

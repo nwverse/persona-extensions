@@ -119,7 +119,7 @@
       "license": "CC0-1.0",
       "license_url": "https://raw.githubusercontent.com/simple-icons/simple-icons/801eaab5b70f4933137069397ebbd2ce5f9ad56e/LICENSE.md",
       "license_file": "assets/LICENSE",
-      "attribution": "Simple Icons contributors. Official Steam vector mark under CC0-1.0, with the upstream license notice preserved in each package. Trademark rights are separate from copyright licensing."
+      "attribution": "Simple Icons contributors. Official vector marks under CC0-1.0, with the upstream license notice preserved in each package. Trademark rights are separate from copyright licensing."
     },
     "stackexchange": {
       "repository": "https://github.com/StackExchange/StackExchange.DataExplorer",
@@ -259,6 +259,17 @@
       "height": 512,
       "trademark_owner": "OpenAI",
       "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
+    "cloud-hosts": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
     "clickup": {
       "path": "assets/icon.png",
@@ -1190,6 +1201,17 @@
       "usage": "Service icon used solely to identify this integration. The upstream 40x40 SVG rasterized with Google Chrome 147.0.7727.56 at 512x512, preserving its artwork and aspect ratio.",
       "transformation": "The upstream 40x40 SVG rasterized with Google Chrome 147.0.7727.56 at 512x512, preserving its artwork and aspect ratio."
     },
+    "whatsapp": {
+      "path": "assets/icon.png",
+      "source_id": "raycast",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/whatsapp/assets/whatsapp.png",
+      "sha256": "2f2c5a8f1f5a894229ba646644b5fca918e045650dd85fde0a0611b8e15bda3d",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "WhatsApp LLC (Meta Platforms, Inc.)",
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
     "wikipedia": {
       "path": "assets/icon.png",
       "source_id": "raycast",
@@ -1283,6 +1305,31 @@
       "source_path": "assets/icon-source.svg",
       "source_sha256": "f15c977e1bfade978a95c318c803d4741ff790fe194c2f839ac767da7f7dd564",
       "transformation": "The official Volcengine mark SVG (identical in Dify's volcengine and volcengine_maas model plugins) rasterized with Google Chrome 147.0.7727.137 at 512x512, preserving its artwork, white background and aspect ratio; no paths or colors were changed."
+    },
+    "google-tasks": {
+      "path": "assets/icon.png",
+      "source_id": "simple-icons",
+      "source_url": "https://raw.githubusercontent.com/simple-icons/simple-icons/801eaab5b70f4933137069397ebbd2ce5f9ad56e/icons/googletasks.svg",
+      "sha256": "1f491f426d1b97b91a7655abaca315255e67aa28b903e7de8ed0ce9e27cdc1c8",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Google LLC (Google Tasks)",
+      "usage": "Official Google Tasks vector mark from Simple Icons (CC0-1.0), used solely to identify the Google Tasks integration. Rasterized proportionally in white onto a 512x512 Google Blue (#4285F4) canvas; trademark rights remain with Google LLC.",
+      "source_path": "assets/icon-source.svg",
+      "source_sha256": "0b1dac98efadfba1cb0298d5922a2a203aeb0289ecb8a9f72edd6230d01f89a3",
+      "transformation": "Rasterized the official Simple Icons Google Tasks vector mark proportionally in white (16% padding, 4x supersampled LANCZOS downscale) onto a 512x512 Google Blue (#4285F4) square canvas."
+    },
+    "voice": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for the Persona-native realtime voice extension (the hub's former built-in voice), not the logo of an external service."
     }
   }
 }

@@ -155,7 +155,7 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 7. Ops runbook (tools/host) older than 60d -> tagged ops_runbook & decayed to dormant
 			"i-ops-old": {
 				ID: "i-ops-old", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "在 sj-wsl 上运行 scripts/ci/fast.sh 跑门禁，不要在 Mac 上跑 go test", Origin: entry.Behavior, Status: entry.Stable, Last: "2026-09-01",
+				Text: "在 ci-host 上运行 scripts/ci/fast.sh 跑门禁，不要在 Mac 上跑 go test", Origin: entry.Behavior, Status: entry.Stable, Last: "2026-09-01",
 			},
 			// 7b. Ops runbook carrying a non-user health tag -> cleared by Phase 1
 			"t-ops-sens": {
@@ -505,7 +505,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		s.Patterns["ov:ops1"] = &overview.Pattern{
 			ID: "ov:ops1", Facet: string(entry.Tools), Kind: overview.KindOpsRunbook,
 			Lifecycle:    overview.Core,
-			Text:         "在 sj-wsl 上运行 fast 门禁",
+			Text:         "在 ci-host 上运行 fast 门禁",
 			EvidenceIDs:  []string{"i-t1-1"},
 			ScenesCount:  2,
 			SourcesCount: 3,

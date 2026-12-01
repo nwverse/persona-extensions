@@ -1,5 +1,46 @@
 # enkeep-memory changelog
 
+## 0.5.2
+
+- **O(1)-RAM storage, event-log rotation, and hot/cold state tiering.**
+  - Upgraded `events.jsonl` to `EventPatch` delta records (`v: 2`) with buffered streaming appends, automatic 16 MiB
+    gzip archival into `events-archive/` (with 12-month / 256 MiB retention pruning), and O(line) streaming `Replay`
+    and `RewriteEvents` so `Forget` and recovery never read full event logs into memory.
+  - Replaced whole-buffer `state.json` serialization and full `State.Clone()` snapshots with streaming `json.Encoder`
+    atomic saves and Copy-on-Write read projections (`ReadProjection` + `MutateEntry`) while keeping on-disk JSON
+    format 100% compatible.
+  - Added `enkeep-memory compact-state` (with `-dry-run`, `-as-of`, and atomic reversible backup) to separate hot
+    `state.json` from on-demand `done-index.jsonl` and cold `archive/` segments (`digests`, `rejections`, `digs`,
+    `run-reports`, `proposals`, `items`, `entries-cold.jsonl`, and legacy v3 memory backups) with full `Forget`
+    scrubbing across all cold archives.
+  - Added process-level Go memory guardrails (`GOMEMLIMIT` + `GOGC=50`, cgroup-aware soft limits, and cooldown-throttled
+    coarse-grained memory reclamation).
+- **12-stage checkpointed weekly engine, lock decoupling, and concurrency optimizations.**
+  - Replaced the single-shot locked weekly pass with a 12-stage + batch checkpoint state machine
+    (`weekly-checkpoint.json`, `S01_items_age` through `S12_synth_post_weekly` including `S12a_synth`,
+    `S12b_ledger_map`, and `S12c_portrait_refresh`). Each stage/batch commits atomically in order
+    (`FlushEvents` → streaming `Save state.json` → `weekly-checkpoint.json`), resuming exact remaining stages and
+    batches after any crash or restart—including the `S11`→`S12` boundary so `portrait.Refresh` is never skipped.
+  - Introduced a dedicated background write mutex (`runMu`) to strictly serialize background passes (`RunDaily`,
+    `RunWeekly`, `RunFast`, `RunSynth`, `Forget`, `Revalidate`) while releasing the store lock across all HTTP model
+    calls and KB RPCs so foreground UI, `memory.entries`, and explicit tools stay responsive. Merged redundant full
+    `settleAll` scans into targeted `settleSubset` updates.
+  - Accelerated weekly bottlenecks: `mergeClasses` excludes `Dormant` classes, skips unchanged groups via deterministic
+    `State.MergeGroupSigs` SHA-256 signatures, and executes with `<= 4` workers (checkpointing every 5 batches);
+    `reviewImpact` runs with `<= 4` workers (checkpointing every 10 batches); `reconcile` deduplicates `Done` refs,
+    skips non-KB prefixes, queries `kb.get` with 4-way concurrency while strictly protecting memory against transient
+    RPC/timeout errors, and invokes a single streaming `forget`; `autoApply` retains per-proposal WAL durability while
+    batching `state.json` saves every 10 proposals; `kb.forgotten` bursts coalesce over a 5-second debounce window.
+- **Operational pause controls and runtime observability (zero new permissions).**
+  - Relaxed `daily_at` and `weekly_at` regexes to accept `""` (disable automatic scheduling) and added
+    `pause_background` (default `false`) to pause all automatic background scheduling and cleanly checkpoint-pause
+    running passes at the next safe batch boundary while keeping `memory.entries`, UI, manual actions, and explicit
+    on-demand tools 100% available.
+  - Added process memory (`VmRSS`, `VmHWM`, `VmSwap`, `HeapAlloc`, `HeapInuse`, `GOMEMLIMIT`/`GOGC`), hot/cold file
+    size metrics, threshold alerts (`events > 32/64 MiB`, `state > 110/150 MiB`, `VmRSS > 85% softLimit`), weekly
+    checkpoint progress, and pause banners to `enkeep-memory-health`, `enkeep_rerun_status`, and structured per-stage
+    / 5-minute heartbeat logs.
+
 ## 0.4.3
 
 - **The hub reads the memory again.** `memory.entries` answers the hub only what it uses: the standing set and the

@@ -98,12 +98,16 @@ var (
 
 // IsEphemeral reports whether e is a short-lived status/progress/schedule/PR/TODO entry (D2 in v0.4.0 §1.3)
 // that must exit active recall after 14 days and transition to dormant after 30 days.
+// ClockGuardrail and GuardrailExempt entries are never flagged ephemeral by content heuristics (v0.5 §2.4).
 func IsEphemeral(e *Entry) bool {
 	if e == nil {
 		return false
 	}
 	if slices.Contains(e.Flags, FlagEphemeral) {
 		return true
+	}
+	if e.Clock == ClockGuardrail || IsGuardrailExempt(e) {
+		return false
 	}
 	if ephemeralTypes[strings.ToLower(strings.TrimSpace(e.Type))] {
 		return true
@@ -224,9 +228,15 @@ func entryLastDay(e *Entry) string {
 	return e.First
 }
 
+// NeverDormant reports whether e is governed by Clock A (ClockGuardrail) and must never auto-transition to
+// Dormant from quiet days alone (v0.5 §2.4).
+func NeverDormant(e *Entry) bool {
+	return ClockOf(e).NeverTimeDormant()
+}
+
 // EphemeralExpiredRecall reports whether e is ephemeral and has exceeded the 14-day active recall window.
 func EphemeralExpiredRecall(e *Entry, today string) bool {
-	if e == nil || e.Pinned || !IsEphemeral(e) {
+	if e == nil || e.Pinned || NeverDormant(e) || !IsEphemeral(e) {
 		return false
 	}
 	age, ok := AgeDays(entryLastDay(e), today)
@@ -235,7 +245,7 @@ func EphemeralExpiredRecall(e *Entry, today string) bool {
 
 // ShouldDormantEphemeral reports whether e is ephemeral and has exceeded the 30-day auto-dormant window.
 func ShouldDormantEphemeral(e *Entry, today string) bool {
-	if e == nil || e.Pinned || !IsEphemeral(e) {
+	if e == nil || e.Pinned || NeverDormant(e) || !IsEphemeral(e) {
 		return false
 	}
 	age, ok := AgeDays(entryLastDay(e), today)

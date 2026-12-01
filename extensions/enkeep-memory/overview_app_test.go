@@ -74,6 +74,7 @@ func TestOverviewExitAndPages(t *testing.T) {
 	a.c.St.Lock()
 	a.c.Publish()
 	a.c.St.Unlock()
+	a.DrainPublish()
 	if p := a.ov.Snapshot().Patterns[pid]; p.Used() || p.Withdrawn != overview.Core {
 		t.Fatalf("a pattern resting on one entry stayed used: %+v", p)
 	}
