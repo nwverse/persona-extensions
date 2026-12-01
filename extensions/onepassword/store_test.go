@@ -625,3 +625,85 @@ func TestStorageOTPRetypeToConcealedAndCLIGeneratedID(t *testing.T) {
 		}
 	})
 }
+
+// TestStorageLockedNeverPrompts verifies that secret_store describe and commit both pre-check desktop authorization
+// via op whoami and fail fast with codeLocked (zero desktop prompts, zero writes, no secret leakage) when 1Password
+// is locked or authorization lapsed.
+func TestStorageLockedNeverPrompts(t *testing.T) {
+	cli := &lapsingCLI{fakeCLI: newFakeCLI(), authorized: false}
+	n := &nodeApp{
+		run: cli.run,
+		write: func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+			t.Fatalf("write runner called while locked: %v", args)
+			return nil, nil
+		},
+	}
+
+	// 1. describe while locked: checks op whoami only, never runs vault list / item get, returns codeLocked.
+	descRaw, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "describe", Machine: "box", Session: "s1",
+		Target: wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "New key", Category: "API_CREDENTIAL",
+			Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}},
+	})
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+		t.Fatalf("describe while locked: err=%v, want code %s", err, codeLocked)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("describe prompted desktop app while locked: %v", p)
+	}
+
+	// 2. Unlock for describe + prepare, then lock before commit (simulating 1Password locking while user approves card).
+	cli.set(true)
+	descOut, err := n.handle(context.Background(), "store", descRaw)
+	if err != nil {
+		t.Fatalf("describe while unlocked: %v", err)
+	}
+	canonTarget := descOut.(wire.SecretStoreResult).Target
+	prepRaw, _ := json.Marshal(wire.SecretStoreParams{Phase: "prepare", Machine: "box", Session: "s1", Target: canonTarget})
+	prepOut, err := n.handle(context.Background(), "store", prepRaw)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	keyRes := prepOut.(wire.SecretStoreResult)
+
+	// Lock before commit.
+	cli.set(false)
+	const secretVal = "super-secret-value-never-leaked"
+	sealed := sealForNode(t, keyRes.Key, keyRes.KeyID, []storeValue{{Name: "credential", Value: []byte(secretVal)}})
+	commitRaw, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "commit", Machine: "box", Session: "s1", Target: canonTarget, KeyID: keyRes.KeyID, Sealed: sealed,
+	})
+	if _, err := n.handle(context.Background(), "store", commitRaw); opCode(err) != codeLocked {
+		t.Fatalf("commit while locked: err=%v, want code %s", err, codeLocked)
+	} else if strings.Contains(err.Error(), secretVal) {
+		t.Fatalf("commit error leaked secret value: %v", err)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("commit prompted desktop app while locked: %v", p)
+	}
+}
+
+func sealForNode(t *testing.T, pubB64, keyID string, vals []storeValue) string {
+	t.Helper()
+	pubBytes, err := base64.StdEncoding.DecodeString(pubB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ecdh.P256().NewPublicKey(pubBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := hpke.NewDHKEMPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := hpke.Seal(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), storeInfo(keyID), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(sealed)
+}

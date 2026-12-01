@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.4.1",
+  "version": "0.5.1",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -114,7 +114,8 @@
           "enkeep_resettle",
           "enkeep_seed_import",
           "enkeep_mark_wrong",
-          "enkeep_overview_run"
+          "enkeep_overview_run",
+          "enkeep_people_manage"
         ]
       }
     ]
@@ -308,10 +309,11 @@
       "auto_apply_kinds": {
         "type": "array",
         "title": "可以自动合入的提议类型",
-        "description": "影子期之后，这些类型判过 10 条以上、准确率达到下限才自动合入；高风险的从不自动合入",
+        "description": "默认开启重点人物页四分区安全自动写回（person_card，带 WAL 事务、回读核验、1 键撤销与连续 2 次撤销自动熔断）；其余类型需影子期后判过 10 条以上且准确率达标才自动合入；高风险提议从不自动合入",
         "items": {
           "type": "string",
           "enum": [
+            "person_card",
             "pin_fact",
             "pin_practice",
             "pin_knowledge",
@@ -320,7 +322,23 @@
             "remove_members"
           ]
         },
-        "default": []
+        "default": [
+          "person_card"
+        ]
+      },
+      "focus_people_limit": {
+        "type": "integer",
+        "title": "重点人物画像上限",
+        "description": "按近 60 天互动分自动选入重点人物（Focus Roster）的人数上限；手动加入的人物不受此上限影响",
+        "default": 25,
+        "minimum": 5,
+        "maximum": 100
+      },
+      "people_portrait_dual_channel": {
+        "type": "boolean",
+        "title": "人物画像双通道私密出口",
+        "description": "开启后，在客观事实通道之外额外导出带关系敏感标签（relationships）的人物综合画像供私有对话召回；关闭则仅导出客观事实与承诺",
+        "default": true
       },
       "auto_apply_min_precision": {
         "type": "number",

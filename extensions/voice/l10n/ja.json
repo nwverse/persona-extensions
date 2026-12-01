@@ -1,0 +1,26 @@
+{
+  "configuration": {
+    "tts_url": {
+      "title": "TTS エンドポイント",
+      "description": "省略可能な OpenAI 互換ストリーミング TTS アドレス（http:// または https://、ベース URL または完全な …/v1/audio/speech）。空の場合はリアルタイムサービスの声をそのまま使います。ホストを変更すると TTS キーは消去されます"
+    },
+    "tts_model": {
+      "title": "TTS モデル",
+      "description": "TTS エンドポイントに送るモデル名。空の場合は \"default\" を送信します"
+    },
+    "tts_default_voice": {
+      "title": "TTS の既定の声",
+      "description": "アプリで声が未選択、または TTS エンドポイントの一覧にない場合に使われる既定の声 ID"
+    },
+    "tts_sample_rate": {
+      "title": "TTS サンプルレート",
+      "description": "TTS エンドポイントがサンプルレートヘッダーを返さない場合の省略可能な PCM サンプルレート（8000〜48000 Hz）"
+    }
+  },
+  "secrets": {
+    "tts_key": {
+      "title": "TTS API キー",
+      "description": "省略可能な API キー。Authorization: Bearer として上の TTS アドレスにのみ送信され、ホストを変更すると消去されます"
+    }
+  }
+}

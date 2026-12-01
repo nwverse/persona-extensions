@@ -48,6 +48,15 @@ judgement goes in when it states its fork, the choice and what was not chosen or
 
 ## memory.entries: the standing set and recall (0.2.0-beta.52)
 
+**What the hub is answered (0.4.3).** The hub keeps only entries whose status is `active` (stable, shifting, pinned,
+written by the user, or a hard correction); it drops candidate and dormant ones before the standing channel, the
+recall (`decisions_query`) and the Inbox see any of them. So `memory.entries` answers the hub only the standing set
+and the active entries, in the order below, and at most 25,000 of them (`memsrc.HubPoolMost`): the hub follows at
+most 250 pages of 200 and discards the whole read past that, which left every conversation without any of this
+extension's entries once the pool passed 50,000 (0.4.2). Past the bound the lowest in the order are left out; the read
+always completes. Candidate and dormant entries stay in the state, in `enkeep_recall`, the evaluations and the review
+bundle (`memsrc.PageWith`), and reach the hub once they settle. `enkeep_rerun_status` says how many were left out.
+
 The hub reads the entries with `memory.entries`. It puts the entries marked standing in every main-space turn, but
 gives the extension's personal entries at most 1536 bytes, after its own decisions ledger, taking the highest rank
 first and skipping what does not fit. Until beta.49 thousands of entries were marked standing and ranked by a coarse

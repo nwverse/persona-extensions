@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -27,6 +28,7 @@ type page struct {
 	Check string `json:"check,omitempty"` // the check page's part: u1…u8, f1
 	Sub   string `json:"sub,omitempty"`   // the check part's card (U7) or source (U8)
 	Show  string `json:"show,omitempty"`  // "reported": a card with its reported-only lines unfolded
+	Query string `json:"q,omitempty"`     // people tab search query
 }
 
 var allTabs = []wire.Tab{{Value: "review", Title: "待确认"}, {Value: "rules", Title: "规矩"}, {Value: "judgement", Title: "思路"}, {Value: "memory", Title: "记忆"},
@@ -156,11 +158,24 @@ func (a *app) listPage(s page) *wire.View {
 		switch s.Tab {
 		case "review":
 			var pending []*store.Proposal
+			highLev := 0
 			for _, p := range st.Proposals {
 				if p.Status != "pending" && p.Status != "later" && p.Status != "blocked" && p.Status != "held" && !(p.Status == "auto" && !p.Acked) {
 					continue
 				}
+				if (p.Status == "pending" || p.Status == "later") && curate.IsHighLeverageKind(p.Kind) {
+					highLev++
+				}
 				pending = append(pending, p)
+			}
+			if highLev > 0 {
+				v.Sections = append(v.Sections, wire.Section{
+					Title:  fmt.Sprintf("高杠杆快捷确认（%d 条）", highLev),
+					Footer: "每周至多推 5 条高杠杆确认（规则升硬、防误读边界、画像假设、冲突合并）；点下方按钮可一键按建议放行。",
+					Items: []wire.Component{
+						button(fmt.Sprintf("全部按建议放行（最多 %d 条）", min(highLev, curate.HighLeverageWeeklyCap)), "review:batch_high_leverage", ""),
+					},
+				})
 			}
 			from := 0
 			fmt.Sscan(s.Sub, &from)
@@ -516,7 +531,7 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	var err error
 	// Everything but moving around changes the state, which a run holds for minutes: say so instead of waiting
 	// (the hub gives up after 20 seconds), and take a new snapshot after the change, for the page drawn next.
-	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "check"
+	changes := r.Action != "tab" && r.Action != "back" && r.Action != "facet" && r.Action != "check" && r.Action != "people:search"
 	t := a.lang(r)
 	if p, busy := c.Live.Progress(); changes && busy {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
@@ -577,7 +592,12 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		}
 	}
 	if changes {
-		a.publish()
+		// Portrait-only edits/confirmations already persist portrait.json, update a.portraitSnap,
+		// and warm the memory pool; skipping a.publish() avoids triggering portraitRefreshLight(st)
+		// which would rebuild or downgrade a model-synthesized portrait.json right after a user edit.
+		if !strings.HasPrefix(r.Action, "portrait:") {
+			a.publish()
+		}
 		a.badge()
 	}
 	if err != nil {
@@ -682,6 +702,11 @@ func (a *app) health(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 	}
 	if snap != nil && snap.Daily != nil && len(snap.Daily.Refusals) > 0 {
 		v.Sections = append(v.Sections, refusalSection(snap.Daily))
+	}
+	if snap != nil && snap.State != nil {
+		if sec, ok := a.healthV05Section(snap.State); ok {
+			v.Sections = append(v.Sections, sec)
+		}
 	}
 	v.Sections = append(v.Sections, wire.Section{Items: []wire.Component{
 		button("现在跑一次日级（昨天）", "run-daily", ""), button("现在跑一次周级（上周）", "run-weekly", ""),
@@ -986,4 +1011,56 @@ func (a *app) rulePage(s page) *wire.View {
 	}
 	acts := append([]wire.Component{{Type: wire.ComponentButton, Title: "按上面改过的保存", Action: &wire.Action{ID: "own:edit", Submit: true}}}, ownButtons(r.Pinned)...)
 	return &wire.View{Title: "规矩", Sections: []wire.Section{{Items: info}, {Title: "出处（他本人的话）", Items: evidenceItems(r.Evidence)}, {Items: acts}}}
+}
+
+// healthV05Section surfaces v0.5 S3 read issues, dirty recordings queue, and Top-20 ExitTrace summary on the health page.
+func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
+	if st == nil {
+		return wire.Section{}, false
+	}
+	var items []wire.Component
+	if len(st.DirtyRecordings) > 0 {
+		items = append(items, toned(fmt.Sprintf("待重读的更新录音：%d 条（将在下次日级整理中自动重读并替换旧结论）", len(st.DirtyRecordings)), wire.ToneCaution))
+	}
+	var s3Issues [][]string
+	var s3IDs []string
+	for id, ss := range st.SeenSessions {
+		if ss != nil && ss.HasReadIssue() {
+			s3IDs = append(s3IDs, id)
+		}
+	}
+	sort.Strings(s3IDs)
+	for _, id := range s3IDs[:min(len(s3IDs), 15)] {
+		ss := st.SeenSessions[id]
+		why := ss.ReadErr
+		if why == "" && ss.Truncated {
+			why = "truncated"
+		}
+		if why == "" {
+			why = ss.EmptyReason
+		}
+		s3Issues = append(s3Issues, []string{short(id, 24), short(ss.Title, 24), short(why, 48)})
+	}
+	if len(s3Issues) > 0 {
+		items = append(items, secondary(fmt.Sprintf("S3 会话读取异常或空读：%d 条", len(s3IDs))),
+			wire.Component{Type: wire.ComponentTable,
+				Columns: []wire.TableColumn{{Title: "会话"}, {Title: "标题"}, {Title: "原因"}},
+				Rows:    s3Issues})
+	}
+	_, traces := a.exitTraces(st)
+	topExcl := memsrc.TopExcludedTraces(traces, 20)
+	if len(topExcl) > 0 {
+		var rows [][]string
+		for _, ti := range topExcl {
+			rows = append(rows, []string{short(ti.ID, 24), ti.Disposition, ti.ExcludeReason, short(ti.Text, 36)})
+		}
+		items = append(items, secondary(fmt.Sprintf("ExitTrace Top-%d 未进常驻重要条目（详见主页「规则与边界账本」）：", len(topExcl))),
+			wire.Component{Type: wire.ComponentTable,
+				Columns: []wire.TableColumn{{Title: "ID"}, {Title: "去向"}, {Title: "原因"}, {Title: "摘要"}},
+				Rows:    rows})
+	}
+	if len(items) == 0 {
+		return wire.Section{}, false
+	}
+	return wire.Section{Title: "v0.5 诊断与常驻审计（ExitTrace）", Items: items}, true
 }

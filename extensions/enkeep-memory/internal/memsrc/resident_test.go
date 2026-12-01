@@ -48,8 +48,8 @@ func TestResidentQuotas(t *testing.T) {
 	if size > ResidentBytes || under != 2 || rules == 0 {
 		t.Fatalf("%d bytes, %d contracts, %d principles: %v", size, rules, under, got)
 	}
-	// Section order: principles (u1, u2) precede contracts (r1, ...).
-	if got[0].ID != "u1" || got[1].ID != "u2" || got[2].ID != "r1" {
+	// v0.5 four-section order: Band 2 contracts (r1, ...) lock and appear ahead of Band 3 principles (u1, u2).
+	if got[0].ID != "r1" || got[len(got)-2].ID != "u1" || got[len(got)-1].ID != "u2" {
 		t.Errorf("section order %v", got)
 	}
 	// Alike lines: one.
@@ -179,9 +179,9 @@ func TestResidentHotSlotAndRanks(t *testing.T) {
 	if _, ok := standingByID["fh-abs"]; ok {
 		t.Error("L1-absorbed fast_hot should exit hot slot")
 	}
-	// Section order: Principle (p1) precedes Contract (c1).
-	if standingByID["ov:pattern:p1"].Rank != rankStand || standingByID["ov:pattern:c1"].Rank != rankStand-1 {
-		t.Errorf("section ranks: p1=%d c1=%d", standingByID["ov:pattern:p1"].Rank, standingByID["ov:pattern:c1"].Rank)
+	// v0.5 four-section order: Band 2 Contract (c1) precedes Band 3 Principle (p1).
+	if standingByID["ov:pattern:c1"].Rank != rankStand || standingByID["ov:pattern:p1"].Rank != rankStand-1 {
+		t.Errorf("section ranks: c1=%d p1=%d", standingByID["ov:pattern:c1"].Rank, standingByID["ov:pattern:p1"].Rank)
 	}
 }
 

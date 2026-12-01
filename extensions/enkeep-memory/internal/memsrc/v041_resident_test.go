@@ -75,8 +75,11 @@ func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 		if n[BucketPrinciple] < 9 {
 			t.Errorf("room %d: principle lines = %d, want >= 9 (%v)", room, n[BucketPrinciple], n)
 		}
-		if n[BucketContract] == 0 || hard == 0 || hard > HardContractLimit {
-			t.Errorf("room %d: contracts = %d, hard tags = %d", room, n[BucketContract], hard)
+		if n[BucketContract] == 0 || hard == 0 || hard > HardContractLimitFor(room) {
+			t.Errorf("room %d: contracts = %d, hard tags = %d (max %d)", room, n[BucketContract], hard, HardContractLimitFor(room))
+		}
+		if room == 16384 && hard != 5 {
+			t.Errorf("16 KB: hard tags = %d, want all 5 (within 16 KB cap %d)", hard, HardContractLimitFor(room))
 		}
 		if room == 4096 && bytes[BucketContract] < int(float64(room)*0.28) {
 			t.Errorf("4 KB: contracts squeezed to %d B", bytes[BucketContract])

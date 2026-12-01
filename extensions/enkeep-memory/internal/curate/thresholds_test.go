@@ -196,3 +196,148 @@ func TestSettleRootedAsksInsteadOfSleeping(t *testing.T) {
 		t.Errorf("asked once: %+v ask %v", d, ask)
 	}
 }
+
+// v0.5 §2.4 & §7.2 item 3: Three-clock lifecycle tests (ClockGuardrail, ClockDeclaration, ClockEphemeral).
+func TestSettleThreeClocks(t *testing.T) {
+	// Build 400 sequential active calendar days starting from 2025-01-01.
+	active400 := make([]string, 400)
+	y, m, day := 2025, 1, 1
+	daysInMonth := func(yr, mo int) int {
+		switch mo {
+		case 2:
+			if yr%4 == 0 {
+				return 29
+			}
+			return 28
+		case 4, 6, 9, 11:
+			return 30
+		default:
+			return 31
+		}
+	}
+	for i := range active400 {
+		active400[i] = fmt.Sprintf("%04d-%02d-%02d", y, m, day)
+		day++
+		if day > daysInMonth(y, m) {
+			day = 1
+			m++
+			if m > 12 {
+				m = 1
+				y++
+			}
+		}
+	}
+	st := &store.State{ActiveDays: active400}
+
+	// Clock A (ClockGuardrail): silent for 365+ active days MUST stay Stable (never Dormant).
+	guard := &entry.Entry{
+		Facet:       entry.Interaction,
+		Grain:       entry.Class,
+		MemoryClass: entry.ClassUniversalContract,
+		Clock:       entry.ClockGuardrail,
+		Status:      entry.Stable,
+		Last:        active400[5],
+		Evidence:    []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: active400[5], Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection, Quote: "结论先查原始记录"}},
+	}
+	if d, ask := Settle(st, guard, Tally{For: occ(active400[4], active400[5]), Days: []string{active400[4], active400[5]}}, active400[380]); d.Status != entry.Stable || ask {
+		t.Fatalf("ClockGuardrail quiet 375 active days: got status=%s ask=%v (%s), want stable/false", d.Status, ask, d.Why)
+	}
+	// Clock A guardrail settles on 1 explicit direct user statement.
+	singleGuard := &entry.Entry{
+		Facet:           entry.Interaction,
+		Grain:           entry.Action,
+		Type:            entry.LedgerKindGuardrail,
+		GuardrailExempt: true,
+		Status:          entry.Candidate,
+		Last:            active400[10],
+		Evidence:        []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: active400[10], Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "不要把理性追问当情绪不满"}},
+	}
+	if d, _ := Settle(st, singleGuard, Tally{For: occ(active400[10]), Days: []string{active400[10]}}, active400[380]); d.Status != entry.Stable {
+		t.Fatalf("ClockGuardrail single direct guardrail: got %s (%s), want stable", d.Status, d.Why)
+	}
+	// Clock A shifts only when recent counter-examples are >= 25% AND >= 3.
+	if d, _ := Settle(st, guard, Tally{
+		For:     occ(active400[370], active400[371]),
+		Against: occ(active400[372], active400[373]), // 2 counters (< 3)
+		Days:    active400[370:374],
+	}, active400[380]); d.Status != entry.Stable {
+		t.Errorf("ClockGuardrail with only 2 recent counters should stay stable, got %s", d.Status)
+	}
+	if d, _ := Settle(st, guard, Tally{
+		For:     occ(active400[370], active400[371]),
+		Against: occ(active400[372], active400[373], active400[374]), // 3 counters (>= 25% and >= 3)
+		Days:    active400[370:375],
+	}, active400[380]); d.Status != entry.Shifting {
+		t.Errorf("ClockGuardrail with 3 recent counters (>=25%%) should shift, got %s", d.Status)
+	}
+
+	// Clock B (ClockDeclaration): permanent direct self-declaration stays Stable even after 365+ quiet days,
+	// and is NOT killed by entry.IsUnreliableOneOff.
+	decl := &entry.Entry{
+		Facet:    entry.Persona,
+		Grain:    entry.Action,
+		Type:     "role",
+		Clock:    entry.ClockDeclaration,
+		Status:   entry.Stable,
+		Count:    1,
+		Last:     active400[5],
+		Leverage: &entry.Leverage{Reach: entry.ReachOneOff},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: active400[5], SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "负责推荐与效率工具方向"}},
+	}
+	if entry.IsUnreliableOneOff(decl) {
+		t.Error("ClockDeclaration direct self-statement must NOT be filtered by IsUnreliableOneOff")
+	}
+	if d, _ := Settle(st, decl, Tally{For: occ(active400[5]), Days: []string{active400[5]}}, active400[380]); d.Status != entry.Stable {
+		t.Fatalf("ClockDeclaration permanent self fact quiet 375d: got %s (%s), want stable", d.Status, d.Why)
+	}
+	// Clock B with Expiring="role" asks once after 90 active days; Expiring="recent" becomes Dormant after 30 active days.
+	roleSeed := &entry.Entry{
+		Facet:      entry.Persona,
+		Origin:     entry.Seed,
+		TrustLevel: entry.SeedTrustUserConfirmed,
+		Status:     entry.Stable,
+		Last:       active400[5],
+		Seed:       &entry.SeedInfo{Kind: "fact", Confirmed: active400[5], Expiring: "role"},
+	}
+	if d, ask := Settle(st, roleSeed, Tally{}, active400[100]); d.Status != entry.Stable || !ask {
+		t.Errorf("ClockDeclaration Expiring=role at 95d: got status=%s ask=%v, want stable/ask=true", d.Status, ask)
+	}
+	recentSeed := &entry.Entry{
+		Facet:      entry.Persona,
+		Origin:     entry.Seed,
+		TrustLevel: entry.SeedTrustUserConfirmed,
+		Status:     entry.Stable,
+		Last:       active400[5],
+		Seed:       &entry.SeedInfo{Kind: "fact", Confirmed: active400[5], Expiring: "recent"},
+	}
+	if d, _ := Settle(st, recentSeed, Tally{}, active400[40]); d.Status != entry.Dormant {
+		t.Errorf("ClockDeclaration Expiring=recent at 35d: got %s, want dormant", d.Status)
+	}
+
+	// Clock C (ClockEphemeral): strict 14d recall exit (Candidate) and 30d auto-dormant (Dormant), plus 60d ops_runbook dormant.
+	eph := &entry.Entry{
+		Facet:  entry.World,
+		Grain:  entry.Action,
+		Type:   "status",
+		Text:   "PR #404 正在等合并",
+		Status: entry.Stable,
+		Last:   active400[10],
+	}
+	if d, _ := Settle(st, eph, Tally{For: occ(active400[10]), Days: []string{active400[10]}}, active400[26]); d.Status != entry.Candidate {
+		t.Errorf("ClockEphemeral at 16d should exit active recall (candidate), got %s (%s)", d.Status, d.Why)
+	}
+	if d, _ := Settle(st, eph, Tally{For: occ(active400[10]), Days: []string{active400[10]}}, active400[45]); d.Status != entry.Dormant {
+		t.Errorf("ClockEphemeral at 35d should become dormant, got %s (%s)", d.Status, d.Why)
+	}
+	ops := &entry.Entry{
+		Facet:       entry.Tools,
+		Grain:       entry.Action,
+		MemoryClass: entry.ClassOpsRunbook,
+		Text:        "在 build-wsl 上执行 go test",
+		Status:      entry.Stable,
+		Last:        active400[10],
+	}
+	if d, _ := Settle(st, ops, Tally{For: occ(active400[10]), Days: []string{active400[10]}}, active400[75]); d.Status != entry.Dormant {
+		t.Errorf("ClockEphemeral ops_runbook at 65d should become dormant, got %s (%s)", d.Status, d.Why)
+	}
+}

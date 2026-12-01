@@ -264,3 +264,267 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 		t.Errorf("Observe accepted S4-only workflow entry: %q", id)
 	}
 }
+
+// v0.5 §1.2–1.3 & §7.2 item 1: S3 authority stratification via SessionClass + entry.IsUntrustedAgentOnly.
+func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
+	c, _ := newCurator(t, nil, "shadow")
+
+	// 1. SessionDirectHuman S3 session (interactive reflection, no ByPersona, no file edits/builds):
+	// allows direct user self-statements/corrections into Persona/Workflow/Judgement, while blocking Agent's own words.
+	uDirect := &Unit{
+		Ref:    "agents/m1/s-reflect",
+		Entity: srcs.KindAgents,
+		Meta:   kbsrc.Meta{Kind: "agent", Name: "reflection-chat", Tags: []string{"workspace:notes-hub"}},
+		Day:    "2026-11-20",
+		Lines: []norm.Line{
+			{N: 1, Speaker: norm.Me, Body: "我最近正在把自己的角色从纯执行者往管理者方向补齐，评审方案时总是先追问依据和覆盖面。"},
+			{N: 2, Speaker: srcs.SpeakerAgent, Body: "我担任占位系统的全权统筹主管，负责调度各模块任务。"},
+			{N: 3, Speaker: norm.Me, Body: "做重要方案评审时，我会先要求拿出原始证据与反例，而不是直接采纳表面结论。"},
+		},
+		Who: map[int]string{1: entry.WhoSelf, 3: entry.WhoSelf},
+	}
+	if cls := ClassifyUnitSession(*uDirect, nil); cls != entry.SessionDirectHuman {
+		t.Fatalf("uDirect SessionClass = %q, want %q", cls, entry.SessionDirectHuman)
+	}
+	wDirect := &verify.Window{
+		Chat:  uDirect.Ref,
+		Day:   uDirect.Day,
+		Kind:  "agent",
+		All:   map[int]norm.Line{1: uDirect.Lines[0], 2: uDirect.Lines[1], 3: uDirect.Lines[2]},
+		Shown: map[int]bool{1: true, 2: true, 3: true},
+	}
+
+	rPersona := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Persona), Type: "role", Text: "用户正在把自身角色从执行者往管理者方向补齐",
+		Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 1, Quote: "把自己的角色从纯执行者往管理者方向补齐"}},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "汇报和建议方案时兼顾管理者视角"},
+	})
+	if rPersona.rej != "" || rPersona.e == nil {
+		t.Fatalf("SessionDirectHuman S3 Persona should pass, got rej=%q", rPersona.rej)
+	}
+	if len(rPersona.e.Evidence) != 1 || rPersona.e.Evidence[0].SessionClass != entry.SessionDirectHuman ||
+		rPersona.e.Evidence[0].Authority != entry.AuthDirectSelfStatement || rPersona.e.Evidence[0].Workspace != "notes-hub" {
+		t.Errorf("SessionDirectHuman Persona evidence provenance mismatch: %+v", rPersona.e.Evidence)
+	}
+	if entry.IsUntrustedAgentOnly(rPersona.e) {
+		t.Error("SessionDirectHuman Persona entry must NOT be flagged IsUntrustedAgentOnly")
+	}
+
+	rWorkflow := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Workflow), Type: "review", Text: "评审重要方案时先要求拿出原始证据与反例再做判断",
+		Situation: "评审重要方案", Choice: "先要求拿出原始证据与反例再判断", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 3, Quote: "先要求拿出原始证据与反例，而不是直接采纳表面结论"}},
+		Impact:   schema.ObsImpact{Moment: "task_start", Action: "提交方案评审前附原始证据和反例", Object: "方案评审"},
+	})
+	if rWorkflow.rej != "" || rWorkflow.e == nil {
+		t.Fatalf("SessionDirectHuman S3 Workflow should pass, got rej=%q", rWorkflow.rej)
+	}
+
+	rJudge := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Judgement), Type: "review", Text: "评审方案时优先追问依据与反例，而不是直接采纳结论",
+		Situation: "收到结论性方案", Choice: "先追问原始证据与反例", Rejected: "直接采纳表面结论", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 3, Quote: "先要求拿出原始证据与反例，而不是直接采纳表面结论"}},
+		Impact:   schema.ObsImpact{Moment: "ask_user", Action: "给结论前先列出依据与潜在反例"},
+	})
+	if rJudge.rej != "" || rJudge.e == nil {
+		t.Fatalf("SessionDirectHuman S3 Judgement should pass, got rej=%q", rJudge.rej)
+	}
+
+	// Agent's own hallucinated role line in SessionDirectHuman is still rejected from Persona.
+	rAgentRole := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Persona), Type: "role", Text: "用户担任占位系统全权统筹主管",
+		Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 2, Quote: "担任占位系统的全权统筹主管"}},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "以系统主管身份汇报"},
+	})
+	if rAgentRole.rej == "" {
+		t.Error("Agent line in SessionDirectHuman must never write Persona")
+	}
+
+	// Observe() accepts SessionDirectHuman S3 entries cleanly.
+	c.St.Lock()
+	if id := c.Observe(rPersona.e, "test"); id == "" {
+		t.Error("Observe must accept SessionDirectHuman S3 Persona entry")
+	}
+	if id := c.Observe(rWorkflow.e, "test"); id == "" {
+		t.Error("Observe must accept SessionDirectHuman S3 Workflow entry")
+	}
+	if id := c.Observe(rJudge.e, "test"); id == "" {
+		t.Error("Observe must accept SessionDirectHuman S3 Judgement entry")
+	}
+	c.St.Unlock()
+
+	// 2. SessionDispatchedTask (ByPersona) 100% blocks supervisor hallucination into Persona/Workflow/Judgement.
+	uDisp := &Unit{
+		Ref:    "agents/m1/s-dispatched",
+		Entity: srcs.KindAgents,
+		Meta:   kbsrc.Meta{Kind: "agent", Name: "task-worker", Tags: []string{"by_persona"}},
+		Day:    "2026-11-20",
+		Lines: []norm.Line{
+			{N: 1, Speaker: srcs.SpeakerPersona, Body: "执行派发任务并调用 report_to_supervisor 汇报"},
+			{N: 2, Speaker: norm.Me, Body: "我负责平台架构与研发推进，别再跳过校验直接提交"},
+		},
+		Who: map[int]string{2: entry.WhoSelf},
+	}
+	if cls := ClassifyUnitSession(*uDisp, nil); cls != entry.SessionDispatchedTask {
+		t.Fatalf("uDisp SessionClass = %q, want %q", cls, entry.SessionDispatchedTask)
+	}
+	wDisp := &verify.Window{Chat: uDisp.Ref, Day: uDisp.Day, Kind: "agent", All: map[int]norm.Line{1: uDisp.Lines[0], 2: uDisp.Lines[1]}, Shown: map[int]bool{1: true, 2: true}}
+	for _, facet := range []string{string(entry.Persona), string(entry.Workflow), string(entry.Judgement)} {
+		r := c.checkObservation(wDisp, uDisp, nil, triage.TierOwn, schema.Observation{
+			Facet: facet, Type: "role", Text: "用户负责平台架构与研发推进", Situation: "开发", Choice: "先校验再提交",
+			Domain: entry.Work, Confidence: "high",
+			Evidence: []schema.Evidence{{N: 2, Quote: "我负责平台架构与研发推进"}},
+			Impact:   schema.ObsImpact{Moment: "dispatch", Action: "提交前先做校验", Object: "平台研发"},
+		})
+		if r.rej != obsFacetNotAllowed {
+			t.Errorf("SessionDispatchedTask facet %s: rej = %q, want %q", facet, r.rej, obsFacetNotAllowed)
+		}
+	}
+	// Direct non-relayed user correction in SessionDispatchedTask is still allowed into Interaction.
+	rDispInt := c.checkObservation(wDisp, uDisp, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Interaction), Type: "correction", Text: "不要跳过校验直接提交代码",
+		Situation: "准备提交改动", Choice: "先完成校验再提交", Rejected: "跳过校验直接提交",
+		Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 2, Quote: "别再跳过校验直接提交"}},
+		Impact:   schema.ObsImpact{Moment: "dispatch", Action: "提交前必须完成校验", Object: "代码提交"},
+	})
+	if rDispInt.rej != "" {
+		t.Errorf("SessionDispatchedTask direct correction into Interaction should pass, got %q", rDispInt.rej)
+	}
+
+	// 3. SessionMetaDev (editing prompts/SKILL.md with >=3 tool calls) blocks software-spec bleed.
+	uMeta := &Unit{
+		Ref:    "agents/m1/s-metadev",
+		Entity: srcs.KindAgents,
+		Meta:   kbsrc.Meta{Kind: "agent", Name: "extension-dev"},
+		Day:    "2026-11-20",
+		Lines: []norm.Line{
+			{N: 1, Speaker: norm.Me, Body: "修改 prompts/daily.md 和 persona-extension.json，让 agent 用 send_message 汇报进度"},
+			{N: 2, Speaker: srcs.SpeakerWork, Body: "5 次工具调用（Edit、Read），改了 prompts/daily.md、persona-extension.json [seq 2-8]"},
+			{N: 3, Speaker: norm.Me, Body: "别再在 prompts/daily.md 里漏掉 schema 字段了"},
+		},
+		Who: map[int]string{1: entry.WhoSelf, 3: entry.WhoSelf},
+	}
+	if cls := ClassifyUnitSession(*uMeta, nil); cls != entry.SessionMetaDev {
+		t.Fatalf("uMeta SessionClass = %q, want %q", cls, entry.SessionMetaDev)
+	}
+	wMeta := &verify.Window{Chat: uMeta.Ref, Day: uMeta.Day, Kind: "agent", All: map[int]norm.Line{1: uMeta.Lines[0], 2: uMeta.Lines[1], 3: uMeta.Lines[2]}, Shown: map[int]bool{1: true, 2: true, 3: true}}
+	rMetaWf := c.checkObservation(wMeta, uMeta, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Workflow), Type: "report", Text: "使用 send_message 汇报进度",
+		Situation: "任务汇报", Choice: "调用 send_message 汇报", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 1, Quote: "用 send_message 汇报进度"}},
+		Impact:   schema.ObsImpact{Moment: "report", Action: "调用 send_message 汇报进度"},
+	})
+	if rMetaWf.rej != obsFacetNotAllowed {
+		t.Errorf("SessionMetaDev software spec to Workflow: rej = %q, want %q", rMetaWf.rej, obsFacetNotAllowed)
+	}
+	rMetaSpecInt := c.checkObservation(wMeta, uMeta, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Interaction), Type: "correction", Text: "修改 prompts/daily.md 时不能漏掉 schema 字段",
+		Situation: "修改 prompts/daily.md", Choice: "同步检查 schema 字段", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 3, Quote: "别再在 prompts/daily.md 里漏掉 schema 字段了"}},
+		Impact:   schema.ObsImpact{Moment: "dispatch", Action: "同步检查 schema 字段", Object: "prompts"},
+	})
+	if rMetaSpecInt.rej != obsFacetNotAllowed {
+		t.Errorf("SessionMetaDev software spec to Interaction: rej = %q, want %q", rMetaSpecInt.rej, obsFacetNotAllowed)
+	}
+	// Explicit daily/20 is_software_spec=true is dropped from non-Tools facets even in direct_human sessions.
+	rSpecFlag := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Workflow), Type: "spec", Text: "系统任务流按配置模板调度",
+		Situation: "任务调度", Choice: "按模板调度", Domain: entry.Work, Confidence: "high",
+		IsSoftwareSpec: true,
+		Evidence:       []schema.Evidence{{N: 1, Quote: "把自己的角色从纯执行者往管理者方向补齐"}},
+		Impact:         schema.ObsImpact{Moment: "dispatch", Action: "按模板执行", Object: "系统"},
+	})
+	if rSpecFlag.rej != obsFacetNotAllowed {
+		t.Errorf("is_software_spec=true should be rejected with %q, got %q", obsFacetNotAllowed, rSpecFlag.rej)
+	}
+
+	// Observe() directly rejects SessionDispatchedTask and SessionMetaDev for Persona/Workflow/Judgement.
+	c.St.Lock()
+	defer c.St.Unlock()
+	if id := c.Observe(&entry.Entry{
+		Facet: entry.Persona, Text: "用户担任占位主管",
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "占位主管"}},
+	}, "test"); id != "" {
+		t.Errorf("Observe must reject SessionDispatchedTask Persona, got %q", id)
+	}
+	if id := c.Observe(&entry.Entry{
+		Facet: entry.Workflow, Text: "调用 send_message 同步规格",
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionMetaDev, Authority: entry.AuthDirectSelfStatement, Who: entry.WhoSelf, Role: "user", Quote: "send_message"}},
+	}, "test"); id != "" {
+		t.Errorf("Observe must reject SessionMetaDev Workflow, got %q", id)
+	}
+}
+
+// v0.5 §1.3 & audit P0-3: PrecleanUnits strips supervisor conversation_send forwarding templates and patrol prompts.
+func TestPrecleanStripsSupervisorForwardTemplates(t *testing.T) {
+	units := []Unit{
+		{
+			Ref: "chats/persona-sup-1", Entity: "chats", Day: "2026-11-29",
+			Meta: kbsrc.Meta{Kind: "assistant", Name: "业务主管"},
+			Lines: []norm.Line{
+				{N: 1, Speaker: norm.Me, Body: "[conversation_send] 来自研发主管转发：请同步最新构建状态"},
+				{N: 2, Speaker: norm.Me, Body: "【定时巡检】每小时检查服务连通性并汇总"},
+				{N: 3, Speaker: norm.Me, Body: "这个方案先按两个阶段拆开推进，第一步只改接口层"},
+			},
+		},
+	}
+	got, stats := PrecleanUnits(units, nil)
+	if stats.SupervisorForwardLines != 2 {
+		t.Errorf("SupervisorForwardLines = %d, want 2", stats.SupervisorForwardLines)
+	}
+	if len(got) != 1 || len(got[0].Lines) != 1 || got[0].Lines[0].N != 3 {
+		t.Fatalf("expected only direct human line to survive: %+v", got)
+	}
+}
+
+// v0.5 §2.5: observe.go overrides false non-work modelCat labels (fiction relationships, wearable API health)
+// and exempts pure GuardrailExempt entries from sensitive categorization.
+func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
+	if cats, ok := categoriesForFacet(entry.Persona, entry.SensFamily, "动漫角色设定：主角身高 178cm，设定中母亲早逝"); !ok || len(cats) != 0 {
+		t.Errorf("fictional character modelCat=family should be cleared, got %v (ok=%v)", cats, ok)
+	}
+	if cats, ok := categoriesForFacet(entry.World, entry.CatHealth, "健康设备同步脚本拉取心率时触发 API 配额限流接口报错"); !ok || len(cats) != 0 {
+		t.Errorf("health-device API quota modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
+	}
+	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户业余喜欢研究古籍排盘工具"); !ok || len(cats) != 0 {
+		t.Errorf("non-medical cultural hobby modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
+	}
+	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户近期失眠且体检心率异常"); !ok || len(cats) != 1 || cats[0] != entry.CatHealth {
+		t.Errorf("genuine health payload should stay health, got %v (ok=%v)", cats, ok)
+	}
+
+	c, _ := newCurator(t, nil, "shadow")
+	u := &Unit{
+		Ref: "chats/persona-1", Entity: "chats", Day: "2026-11-29",
+		Meta: kbsrc.Meta{Kind: "assistant", Name: "主对话", Space: "health"},
+		Lines: []norm.Line{
+			{N: 1, Speaker: norm.Me, Body: "记住以后讨论工作分歧时不要把理性追问误读成焦虑或不满"},
+		},
+		Who: map[int]string{1: entry.WhoSelf},
+	}
+	w := &verify.Window{Chat: u.Ref, Day: u.Day, Kind: "assistant", All: map[int]norm.Line{1: u.Lines[0]}, Shown: map[int]bool{1: true}}
+	r := c.checkObservation(w, u, nil, triage.TierOwn, schema.Observation{
+		Facet: string(entry.Interaction), Type: entry.LedgerKindGuardrail,
+		Text:      "讨论工作分歧时不要把用户的理性追问误读为焦虑或不满",
+		Situation: "工作分歧讨论", Choice: "按事实回应，不臆测情绪",
+		Domain: entry.Work, Sensitive: entry.SensEmotion, Confidence: "high", Durable: true,
+		GuardrailExempt: true, LedgerRef: "lg-0123456789",
+		Evidence: []schema.Evidence{{N: 1, Quote: "不要把理性追问误读成焦虑或不满"}},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "面对追问直接给事实依据，不做情绪揣测"},
+	})
+	if r.rej != "" || r.e == nil {
+		t.Fatalf("guardrail observation rejected: %q", r.rej)
+	}
+	if !r.e.GuardrailExempt || r.e.LedgerRef != "lg-0123456789" || r.e.IsSensitive() || r.e.OriginSpace != "" || r.e.Clock != entry.ClockGuardrail || r.e.MemoryClass != entry.ClassUniversalContract {
+		t.Fatalf("guardrail entry should be exempt, general, linked to ledger_ref, ClockGuardrail, universal_contract: %+v", r.e)
+	}
+
+	// Script contamination check in wordingCheck rejects Cyrillic bleed in zh-Hans output.
+	contaminated := "用户偏好按模块拆分不област并先验证核心路径"
+	if rej := wordingCheck(map[string]*string{"text": &contaminated}, "zh-Hans", nil); rej != obsLanguage {
+		t.Errorf("Cyrillic script contamination should fail wordingCheck with %q, got %q", obsLanguage, rej)
+	}
+}

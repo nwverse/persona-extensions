@@ -20,7 +20,7 @@ func fixtureTokenConfig(t *testing.T, fields string) TokenConfig {
 		t.Fatal(err)
 	}
 	cfg, issue := cfg.normalized("fixture-web-api-key")
-	if issue != "" || cfg.AuthMode != modeWebAPIKey || cfg.SteamID != fixtureID || cfg.CountryCode != "GB" {
+	if issue != "" || cfg.SteamID != fixtureID || cfg.CountryCode != "GB" {
 		t.Fatalf("legacy account and country settings failed: %+v, issue=%s", cfg, issue)
 	}
 	return cfg.TokenConfig

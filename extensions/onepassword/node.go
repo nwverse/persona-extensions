@@ -546,8 +546,11 @@ func runOpInput(ctx context.Context, input []byte, args ...string) ([]byte, erro
 		return nil, &ext.Error{Code: codeLocked, Message: "op got no answer from the 1Password app in time"}
 	}
 	if input != nil {
+		// Classify the failure code from op's stderr, immediately wipe stderr bytes, and return only a fixed
+		// constant message so raw op error output never leaves the write path.
+		classified := opError(stderr.String())
 		clear(stderr.Bytes())
-		return nil, storeFailure()
+		return nil, storeError(classified)
 	}
 	defer clear(stderr.Bytes())
 	return nil, opError(stderr.String())

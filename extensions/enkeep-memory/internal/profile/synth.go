@@ -4,10 +4,13 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 )
 
 // synthMaxTokens bounds the reply: six facets of two or three sentences, the overview and the recent highlights in
@@ -21,9 +24,10 @@ var synthPrompt string
 var synthSchema json.RawMessage
 
 type synthInput struct {
-	Language string         `json:"language"`
-	Recent   []string       `json:"recent,omitempty"`
-	Sections []synthInFacet `json:"sections"`
+	Language    string         `json:"language"`
+	Recent      []string       `json:"recent,omitempty"`
+	Sections    []synthInFacet `json:"sections"`
+	RetryNotice string         `json:"retry_notice,omitempty"`
 }
 
 type synthInFacet struct {
@@ -37,63 +41,110 @@ type synthOutput struct {
 	Recent   *[]string         `json:"recent"`
 }
 
-// synthesize polishes the general (non-sensitive) overview and six-facet summaries with a single model call.
-// Sensitive sections are never sent to the model here.
-func synthesize(ctx context.Context, m model.Model, tier model.Tier, base *Summary, lang string) (*Summary, error) {
-	in := synthInput{
-		Language: lang,
-		Recent:   base.Recent,
+func synthOutputContaminated(parsed synthOutput, lang string) bool {
+	if norm.HasScriptContamination(cleanLine(parsed.Overview), lang) {
+		return true
 	}
-	if in.Language == "" {
-		in.Language = "zh-Hans"
-	}
-	for _, sec := range base.Sections {
-		if len(sec.Points) == 0 {
-			continue
+	for _, s := range parsed.Sections {
+		if norm.HasScriptContamination(cleanLine(s), lang) {
+			return true
 		}
-		in.Sections = append(in.Sections, synthInFacet{
-			Facet:  string(sec.Facet),
-			Points: sec.Points,
-		})
 	}
-	if len(in.Sections) == 0 {
-		return base, nil
+	if parsed.Recent != nil {
+		for _, r := range *parsed.Recent {
+			if norm.HasScriptContamination(cleanLine(r), lang) {
+				return true
+			}
+		}
 	}
-	rawIn, err := json.Marshal(in)
-	if err != nil {
-		return nil, err
+	return false
+}
+
+// synthesize polishes the general (non-sensitive) overview and six-facet summaries with a model call.
+// Sensitive sections are never sent to the model here.
+// If the reply contains unexpected non-target script bleed (norm.HasScriptContamination), synthesize retries once
+// with an explicit purity reminder and falls back cleanly to the deterministic text for any remaining contamination.
+func synthesize(ctx context.Context, m model.Model, tier model.Tier, base *Summary, lang string) (*Summary, error) {
+	if lang == "" {
+		lang = "zh-Hans"
 	}
 	if tier == "" {
 		tier = model.Small
 	}
-	resp, err := m.Complete(ctx, model.Request{
-		Step:      "profile_summary",
-		Tier:      tier,
-		System:    synthPrompt,
-		User:      string(rawIn),
-		MaxTokens: synthMaxTokens,
-		Schema:    synthSchema,
-	})
-	if err != nil {
-		return nil, err
+	var baseSections []synthInFacet
+	for _, sec := range base.Sections {
+		if len(sec.Points) == 0 {
+			continue
+		}
+		baseSections = append(baseSections, synthInFacet{
+			Facet:  string(sec.Facet),
+			Points: sec.Points,
+		})
 	}
+	if len(baseSections) == 0 {
+		return base, nil
+	}
+
 	var parsed synthOutput
-	if err := json.Unmarshal([]byte(strings.TrimSpace(resp.Text)), &parsed); err != nil {
-		return nil, err
+	var gotParsed bool
+	for attempt := 0; attempt < 2; attempt++ {
+		in := synthInput{
+			Language: lang,
+			Recent:   base.Recent,
+			Sections: baseSections,
+		}
+		if attempt > 0 {
+			in.RetryNotice = fmt.Sprintf(
+				"Previous reply contained unexpected foreign-script characters. Rewrite strictly in %s with zero foreign script bleed.",
+				lang,
+			)
+		}
+		rawIn, err := json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := m.Complete(ctx, model.Request{
+			Step:      "profile_summary",
+			Tier:      tier,
+			System:    synthPrompt,
+			User:      string(rawIn),
+			MaxTokens: synthMaxTokens,
+			Schema:    synthSchema,
+		})
+		if err != nil {
+			return nil, err
+		}
+		var cand synthOutput
+		if err := json.Unmarshal([]byte(strings.TrimSpace(resp.Text)), &cand); err != nil {
+			return nil, err
+		}
+		if !synthOutputContaminated(cand, lang) {
+			parsed = cand
+			gotParsed = true
+			break
+		}
+		if attempt == 1 {
+			return nil, errors.New("script contamination persisted after retry in profile summary")
+		}
 	}
+	if !gotParsed {
+		return nil, errors.New("profile summary synthesis produced no valid clean output")
+	}
+
 	out := *base
 	out.Sections = append([]Section(nil), base.Sections...)
 	ov := cleanLine(parsed.Overview)
-	if ov != "" {
+	applied := false
+	if ov != "" && !norm.HasScriptContamination(ov, lang) {
 		out.Overview = clipRunes(ov, 360)
+		applied = true
 	}
-	applied := ov != ""
 	for i := range out.Sections {
 		if len(out.Sections[i].Points) == 0 {
 			out.Sections[i].Summary = ""
 			continue
 		}
-		if s := cleanLine(parsed.Sections[string(out.Sections[i].Facet)]); s != "" {
+		if s := cleanLine(parsed.Sections[string(out.Sections[i].Facet)]); s != "" && !norm.HasScriptContamination(s, lang) {
 			out.Sections[i].Summary = clipRunes(s, 280)
 			applied = true
 		}
@@ -103,7 +154,7 @@ func synthesize(ctx context.Context, m model.Model, tier model.Tier, base *Summa
 	if parsed.Recent != nil {
 		var rec []string
 		for _, r := range *parsed.Recent {
-			if r = cleanLine(r); r != "" && len(rec) < MaxRecent {
+			if r = cleanLine(r); r != "" && !norm.HasScriptContamination(r, lang) && len(rec) < MaxRecent {
 				rec = append(rec, clipRunes(r, 120))
 			}
 		}

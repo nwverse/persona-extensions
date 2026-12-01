@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 )
 
@@ -41,12 +42,15 @@ type Config struct {
 	CustomTypes      []string `json:"custom_types"`
 	CustomPredicates []string `json:"custom_predicates"`
 
-	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // none
+	AutoApplyKinds        []string `json:"auto_apply_kinds"`         // default ["person_card"] (v0.5 Tier 1 safe writeback)
 	AutoApplyMinPrecision float64  `json:"auto_apply_min_precision"` // 0.95
 	ProposalExpiryDays    int      `json:"proposal_expiry_days"`     // 14
-	BackfillDays          int      `json:"backfill_days"`            // the first-run replay's reach in days (4.1); 0: none
-	RerunRange            string   `json:"rerun_range"`              // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
-	StaleDays             int      `json:"stale_days"`               // 30
+	// v0.5 Focus Roster & dual-channel people portrait defaults (Option A).
+	FocusPeopleLimit          int    `json:"focus_people_limit"`           // default 25 (range 5..100)
+	PeoplePortraitDualChannel bool   `json:"people_portrait_dual_channel"` // default true
+	BackfillDays              int    `json:"backfill_days"`                // the first-run replay's reach in days (4.1); 0: none
+	RerunRange                string `json:"rerun_range"`                  // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
+	StaleDays                 int    `json:"stale_days"`                   // 30
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -77,13 +81,20 @@ func (c Config) Route() *model.Route {
 	return rt
 }
 
+// FocusLimit returns the clamped Focus Roster limit (default 25, range 5..100).
+func (c Config) FocusLimit() int {
+	return people.NormalizeFocusLimit(c.FocusPeopleLimit)
+}
+
 // Defaults are the settings when nothing is set.
 func Defaults() Config {
 	return Config{
 		Mode: "auto", ShadowDays: 14, DailyAt: "03:30", WeeklyAt: "05:30",
 		DailyTier: "small", WeeklyTier: "medium",
 		ActivityDays: 3, Tiers: true, EngagedDays: 30, NoiseMembers: 200, MentionWindow: 15, AdmitAllBelowTokens: 20000, AIMinRelevance: 60,
-		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14, StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
+		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyKinds: []string{"person_card"}, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14,
+		FocusPeopleLimit: people.DefaultFocusLimit, PeoplePortraitDualChannel: true,
+		StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
 	}

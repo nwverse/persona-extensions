@@ -151,3 +151,42 @@ func TestQuietNodeAsksWhoamiFirst(t *testing.T) {
 		t.Fatalf("ran: %v", ran)
 	}
 }
+
+// Cold-cache metadata tool calls (e.g. from coding agents or right after secret_store clears cache) never trigger a
+// desktop authorization prompt when 1Password is locked or op authorization has lapsed.
+func TestColdMetadataToolsNeverPromptWhenLocked(t *testing.T) {
+	cli := &lapsingCLI{fakeCLI: newFakeCLI(), authorized: false}
+	a, _ := onComputerRun(t, cli.run)
+
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"onepassword_vaults", `{}`},
+		{"onepassword_search", `{"query":"github"}`},
+		{"onepassword_item", `{"vault":"Dev","item":"GitHub token"}`},
+	} {
+		out, err := call(t, a, tc.name, tc.args)
+		if err == nil || out != "" {
+			t.Fatalf("%s on locked cold cache: out=%q err=%v, want error", tc.name, out, err)
+		}
+		if codeOf(err) != codeLocked {
+			t.Fatalf("%s error code = %q, want %q (%v)", tc.name, codeOf(err), codeLocked, err)
+		}
+		if !strings.Contains(err.Error(), "no desktop prompt was triggered") {
+			t.Fatalf("%s error should state no prompt was triggered: %v", tc.name, err)
+		}
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("cold-cache metadata tools prompted 1Password desktop: %v", p)
+	}
+
+	// Once desktop authorization succeeds, the same metadata tools succeed normally.
+	cli.set(true)
+	if text := mustTool(t, a, "onepassword_vaults"); !strings.Contains(text, "Dev") {
+		t.Fatalf("vaults after unlock: %s", text)
+	}
+	if text, err := call(t, a, "onepassword_item", `{"vault":"Dev","item":"GitHub token"}`); err != nil || !strings.Contains(text, "op://") {
+		t.Fatalf("item after unlock: err=%v text=%s", err, text)
+	}
+}

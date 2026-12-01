@@ -36,47 +36,11 @@ const (
 
 var wishlistDealsTool = wire.ConnectorTool{
 	Name:        wishlistDealsName,
-	Description: "Read current Steam wishlist discounts, target prices met, local price lows and limited-time giveaways in the configured region.",
+	Description: "Read current Steam wishlist discounts, target prices met, local price lows and limited-time giveaways in the selected Store region.",
 	InputSchema: json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":50,"default":20}}}`),
 }
 
-type wishlistStoreItem struct {
-	AppID      uint32 `json:"appid"`
-	Name       string `json:"-"`
-	IsFree     bool   `json:"is_free"`
-	ComingSoon *bool  `json:"is_coming_soon"`
-	Release    *struct {
-		ComingSoon *bool  `json:"is_coming_soon"`
-		SteamDate  uint32 `json:"steam_release_date"`
-		IsPreload  bool   `json:"is_preload"`
-		Limited    bool   `json:"limited_launch_active"`
-	} `json:"release"`
-	Related struct {
-		Demos         []wishlistDemo `json:"demos"`
-		Standalone    []wishlistDemo `json:"standalone_demos"`
-		DemoIDs       []uint32       `json:"demo_appid"`
-		StandaloneIDs []uint32       `json:"standalone_demo_appid"`
-	} `json:"related_items"`
-	FreeWeekend *struct {
-		Start uint32 `json:"start_time"`
-		End   uint32 `json:"end_time"`
-	} `json:"free_weekend"`
-	BestPurchase struct {
-		IsFreeToKeep  bool        `json:"is_free_to_keep"`
-		FreeToKeepEnd uint32      `json:"free_to_keep_ends"`
-		Final         json.Number `json:"final_price_in_cents"`
-		Discount      int         `json:"discount_pct"`
-		Discounts     []struct {
-			End uint32 `json:"discount_end_date"`
-		} `json:"active_discounts"`
-	} `json:"best_purchase_option"`
-}
-
-type wishlistDemo struct {
-	AppID uint32 `json:"appid"`
-}
-
-func (s wishlistStoreItem) releaseState(at time.Time) (state string, date uint32) {
+func (s storeBrowseItem) releaseState(at time.Time) (state string, date uint32) {
 	comingSoon := s.ComingSoon
 	if r := s.Release; r != nil {
 		if r.IsPreload || r.Limited || r.ComingSoon != nil && *r.ComingSoon {
@@ -96,9 +60,9 @@ func (s wishlistStoreItem) releaseState(at time.Time) (state string, date uint32
 	return "", 0
 }
 
-func (s wishlistStoreItem) demoIDs() []uint32 {
+func (s storeBrowseItem) demoIDs() []uint32 {
 	ids := slices.Concat(s.Related.DemoIDs, s.Related.StandaloneIDs)
-	for _, demos := range [][]wishlistDemo{s.Related.Demos, s.Related.Standalone} {
+	for _, demos := range [][]storeDemo{s.Related.Demos, s.Related.Standalone} {
 		for _, demo := range demos {
 			ids = append(ids, demo.AppID)
 		}
@@ -108,22 +72,22 @@ func (s wishlistStoreItem) demoIDs() []uint32 {
 	return slices.Compact(ids)
 }
 
-func (s wishlistStoreItem) promotion(p *storePrice, at time.Time) (giveaway bool, end uint32) {
+func (s storeBrowseItem) promotion(p *storePrice, at time.Time) (giveaway bool, end uint32) {
 	option := s.BestPurchase
 	now := at.Unix()
-	if option.IsFreeToKeep && (option.FreeToKeepEnd == 0 || int64(option.FreeToKeepEnd) > now) {
+	freeToKeep := option != nil && option.IsFreeToKeep
+	if freeToKeep && (option.FreeToKeepEnd == 0 || int64(option.FreeToKeepEnd) > now) {
 		return true, option.FreeToKeepEnd
 	}
 	if p == nil || p.DiscountPercent == 0 {
 		return false, 0
 	}
 	weekend := s.FreeWeekend
-	if p.DiscountPercent == 100 && p.Final == 0 && !s.IsFree && !option.IsFreeToKeep &&
+	if p.DiscountPercent == 100 && p.Final == 0 && !s.IsFree && !freeToKeep &&
 		(weekend == nil || int64(weekend.Start) > now || weekend.End != 0 && int64(weekend.End) <= now) {
 		giveaway = true
 	}
-	final, err := strconv.ParseUint(string(option.Final), 10, 32)
-	if err == nil && uint32(final) == p.Final && option.Discount == p.DiscountPercent {
+	if option != nil {
 		for _, discount := range option.Discounts {
 			if int64(discount.End) > now && (end == 0 || discount.End < end) {
 				end = discount.End
@@ -248,6 +212,11 @@ type wishlistDelivery struct {
 	Until time.Time                `json:"until"`
 }
 
+type wishlistInbox struct {
+	scope      string
+	deliveries []wishlistDelivery
+}
+
 func (t *text) wishlistNotice(kind, key, version string, ends uint32, item wishItem, preview string) wishlistCandidate {
 	label := t.inboxPrice
 	switch kind {
@@ -305,16 +274,18 @@ func (t *text) wishlistRoundup(country string, started time.Time, deals []wishli
 	}}
 }
 
-func (state *wishlistWatchState) candidates(cfg config, t *text, at, previous time.Time, list *wishList, complete bool, history map[uint32]PriceHistory) []wishlistCandidate {
+func (state *wishlistWatchState) candidates(cfg config, country string, t *text, at, previous time.Time, list *wishList, complete bool, history map[uint32]PriceHistory, targets map[wishlistTargetKey]uint32) []wishlistCandidate {
 	threshold := enabledLimit(true, cfg.WishlistDiscountThreshold, defaultDiscount, 100)
-	targets := cfg.wishlistTargets()
+	if targets == nil {
+		targets = cfg.wishlistTargets()
+	}
 	var giveaways, releasesAndDemos, priceAlerts, saleAlerts []wishlistCandidate
 	var sales []wishlistDeal
 	var uncertainSales int
 	var ongoingSale bool
 	for _, item := range list.Items {
 		id := appIDText(item.AppID)
-		meta := list.store[item.AppID]
+		meta := list.Store[item.AppID]
 		old := state.Items[item.AppID]
 		giveaway, ends := meta.promotion(item.Price, at)
 		deal := wishlistDeal{wishItem: item, Giveaway: giveaway}
@@ -326,10 +297,6 @@ func (state *wishlistWatchState) candidates(cfg config, t *text, at, previous ti
 		}
 		sale := deal.paidDiscount()
 		checked := item.Price != nil && item.Price.DiscountPercent == 0
-		if old.Giveaway && meta.AppID == 0 && (old.SaleEnd == 0 || int64(old.SaleEnd) > at.Unix()) {
-			// AppDetails can still list the full price during a free-to-keep promotion.
-			checked = false
-		}
 		old.observeSale(at, sale || giveaway, checked, ends)
 		if giveaway || sale || checked {
 			old.Giveaway = giveaway
@@ -390,7 +357,7 @@ func (state *wishlistWatchState) candidates(cfg config, t *text, at, previous ti
 			state.Roundup = at
 		}
 		slices.SortFunc(sales, compareWishlistDeals)
-		giveaways = append(giveaways, t.wishlistRoundup(cfg.CountryCode, state.Roundup, sales))
+		giveaways = append(giveaways, t.wishlistRoundup(country, state.Roundup, sales))
 		saleAlerts = nil
 	}
 	if complete && len(sales)+uncertainSales < roundupMinDeals {
@@ -399,12 +366,12 @@ func (state *wishlistWatchState) candidates(cfg config, t *text, at, previous ti
 	return slices.Concat(giveaways, releasesAndDemos, saleAlerts, priceAlerts)
 }
 
-func (s *EventCursorStore) observeWishlist(id string, cfg config, t *text, at time.Time, list *wishList, complete bool, histories map[uint32]PriceHistory) (out []wishlistDelivery, created int, err error) {
+func (s *EventCursorStore) observeWishlist(id, country string, cfg config, t *text, at time.Time, list *wishList, complete bool, histories map[uint32]PriceHistory, targets map[wishlistTargetKey]uint32) (out []wishlistDelivery, created int, err error) {
 	limit := cfg.InboxEventLimit()
 	if limit == 0 {
 		return nil, 0, nil
 	}
-	scope, err := priceScope(id, cfg.CountryCode)
+	scope, err := priceScope(id, country)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -416,7 +383,7 @@ func (s *EventCursorStore) observeWishlist(id string, cfg config, t *text, at ti
 	err = s.file.update(func(entries map[string]eventCursorRecord) (bool, error) {
 		saved := entries[scope]
 		if at.Before(saved.SeenAt) {
-			out = wishlistDeliveries(entries, id, cfg.CountryCode, at)
+			out = wishlistDeliveries(entries, id, country, at)
 			return false, nil
 		}
 		var state wishlistWatchState
@@ -426,10 +393,10 @@ func (s *EventCursorStore) observeWishlist(id string, cfg config, t *text, at ti
 		} else {
 			state = wishlistWatchState{Namespace: rand.Text(), Items: make(map[uint32]wishlistItemState)}
 		}
-		candidates := state.candidates(cfg, t, at, saved.SeenAt, list, complete, histories)
+		candidates := state.candidates(cfg, country, t, at, saved.SeenAt, list, complete, histories, targets)
 		keys := make([]string, len(candidates))
 		for i, event := range candidates {
-			key, err := eventCursorKey(id, event.kind, cfg.CountryCode+"/"+event.key, event.version)
+			key, err := eventCursorKey(id, event.kind, country+"/"+event.key, event.version)
 			if err != nil {
 				return false, err
 			}
@@ -472,7 +439,7 @@ func (s *EventCursorStore) observeWishlist(id string, cfg config, t *text, at ti
 			return r.lastSeen()
 		})
 		entries[scope] = eventCursorRecord{SeenAt: at, Wishlist: &state}
-		out = wishlistDeliveries(entries, id, cfg.CountryCode, at)
+		out = wishlistDeliveries(entries, id, country, at)
 		return true, nil
 	})
 	if err != nil {
@@ -515,11 +482,11 @@ func (event wishlistCandidate) delivery(namespace, key string, at time.Time) wis
 	return wishlistDelivery{Thing: thing, Until: until}
 }
 
-func (d *steamData) startWishlistInbox(ctx context.Context, hub *ext.Hub, t *text) {
+func (d *steamData) startWishlistInbox(hub *ext.Hub, t *text) {
 	if !d.config.AllowsInboxEvents() || d.setup != "" {
 		return
 	}
-	go func() {
+	d.cache.work.start(func(ctx context.Context) {
 		ticker := time.NewTicker(wishlistPollInterval)
 		defer ticker.Stop()
 		for ctx.Err() == nil {
@@ -530,26 +497,20 @@ func (d *steamData) startWishlistInbox(ctx context.Context, hub *ext.Hub, t *tex
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
-func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (string, *wishList, problem) {
-	var p reading[player]
-	if d.session == nil {
-		p = d.account(ctx, profileTTL, true)
-		if p.Stale {
-			return "", nil, p.Issue
-		}
+func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (id, country string, list *wishList, issue problem) {
+	p := d.account(ctx, profileTTL, true)
+	id, issue = d.wishlistID(p)
+	country = d.storeCountry(ctx, id)
+	if p.Stale {
+		return id, country, nil, p.Issue
 	}
-	id, issue := d.readID(p)
 	if issue != "" {
-		return "", nil, issue
+		return id, country, nil, issue
 	}
-	c, issue := d.readClient(ctx)
-	if issue != "" {
-		return "", nil, issue
-	}
-	list, issue := c.loadWishlist(ctx, id, d.config.CountryCode, t.storeLanguage, true)
+	list, issue = d.client.wishlist(ctx, id, country, t.storeLanguage)
 	if list != nil {
 		for i := range list.Items {
 			item := &list.Items[i]
@@ -559,7 +520,7 @@ func (d *steamData) readWishlistSignals(ctx context.Context, t *text) (string, *
 			}
 		}
 	}
-	return id, list, issue
+	return id, country, list, issue
 }
 
 func (d *steamData) scanWishlistInbox(ctx context.Context, t *text, notify func()) {
@@ -567,30 +528,33 @@ func (d *steamData) scanWishlistInbox(ctx context.Context, t *text, notify func(
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, readBudget)
-	id, list, issue := d.readWishlistSignals(readCtx, t)
+	id, country, list, issue := d.readWishlistSignals(readCtx, t)
 	cancel()
-	d.recordSnapshot(func() {
-		if ctx.Err() != nil {
-			return
-		}
-		if list == nil {
+	if ctx.Err() != nil {
+		return
+	}
+	scope := id + "/" + country
+	if list == nil {
+		previous := d.inbox.Load()
+		if !issue.temporary() || id != "" && previous != nil && previous.scope != scope {
 			d.inbox.Store(nil)
-			return
 		}
-		at := d.wishes.now().UTC()
-		quotes := wishlistQuotes(list)
-		history, _ := d.stores.prices.Histories(id, d.config.CountryCode, slices.Collect(maps.Keys(quotes))...)
-		deliveries, created, err := d.stores.cursors.observeWishlist(id, d.config, t, at, list, issue == "" && list.Total == len(list.Items), history)
-		if err != nil {
-			d.inbox.Store(nil)
-			return
-		}
-		_ = d.stores.prices.Observe(id, d.config.CountryCode, at, quotes)
-		d.inbox.Store(&deliveries)
-		if created != 0 && ctx.Err() == nil {
-			notify()
-		}
-	})
+		return
+	}
+	at := d.wishes.now().UTC()
+	quotes := wishlistQuotes(list)
+	history, _ := d.stores.prices.Histories(id, country, slices.Collect(maps.Keys(quotes))...)
+	targets := d.resolvedWishlistTargets(id)
+	deliveries, created, err := d.stores.cursors.observeWishlist(id, country, d.config, t, at, list, issue == "" && list.Total == len(list.Items), history, targets)
+	if err != nil {
+		d.inbox.Store(nil)
+		return
+	}
+	_ = d.stores.prices.Observe(id, country, at, quotes)
+	d.inbox.Store(&wishlistInbox{scope: scope, deliveries: deliveries})
+	if created != 0 && ctx.Err() == nil {
+		notify()
+	}
 }
 
 func (a *app) collectWishlistInbox() wire.ConnectorCollectResult {
@@ -598,21 +562,14 @@ func (a *app) collectWishlistInbox() wire.ConnectorCollectResult {
 	if !d.config.AllowsInboxEvents() {
 		return wire.ConnectorCollectResult{}
 	}
-	if a.qr != nil {
-		a.qr.mu.Lock()
-		defer a.qr.mu.Unlock()
-		s := a.qr.session
-		if s == nil || !s.currentLocked() || !s.tokens.refreshExpiry.After(a.qr.now()) {
-			return wire.ConnectorCollectResult{}
-		}
-		d = s.reads
-	}
 	var out wire.ConnectorCollectResult
-	if deliveries := d.inbox.Load(); deliveries != nil {
+	if inbox := d.inbox.Load(); inbox != nil {
 		at := d.wishes.now()
-		for _, event := range *deliveries {
+		for _, event := range inbox.deliveries {
 			if at.Before(event.Until) && (d.config.AllowsSaleRoundup() || event.Thing.Kind != wishlistRoundupKind) {
-				out.Things = append(out.Things, event.Thing)
+				thing := event.Thing
+				thing.Rules = a.triageRules
+				out.Things = append(out.Things, thing)
 			}
 		}
 	}
@@ -626,25 +583,23 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 	if !decodeArgs(raw, &args) || args.Limit < 1 || args.Limit > maxToolLimit {
 		return nil, invalid("Use a limit from 1 to 50.")
 	}
-	d, ctx, cancel := a.readContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
+	d := a.steamData
 	t := textFor(a.locale)
-	out := map[string]any{"available": false, "country_code": d.config.CountryCode}
-	id, list, issue := d.readWishlistSignals(ctx, t)
-	if sessionIssue := d.sessionIssue(); sessionIssue != "" {
-		list, issue = nil, sessionIssue
-	}
+	id, country, list, issue := d.readWishlistSignals(ctx, t)
+	out := map[string]any{"available": false, "country_code": country}
 	describeReading(out, "wishlist", reading[wishList]{Issue: issue}, t)
 	if list == nil {
 		return out, nil
 	}
 	at := d.wishes.now().UTC()
 	quotes := wishlistQuotes(list)
-	histories, _ := d.stores.prices.Histories(id, d.config.CountryCode, slices.Collect(maps.Keys(quotes))...)
-	targets := d.config.wishlistTargets()
+	histories, _ := d.stores.prices.Histories(id, country, slices.Collect(maps.Keys(quotes))...)
+	targets := d.resolvedWishlistTargets(id)
 	deals := make([]wishlistDeal, 0)
 	for _, item := range list.Items {
-		giveaway, _ := list.store[item.AppID].promotion(item.Price, at)
+		giveaway, _ := list.Store[item.AppID].promotion(item.Price, at)
 		deal := wishlistDeal{wishItem: item, Giveaway: giveaway, URL: storeLink(item.AppID)}
 		if p := item.Price; p != nil && p.DiscountPercent < 100 {
 			deal.NewLow = wishlistNewLow(p, histories[item.AppID], time.Time{}, at)
@@ -656,12 +611,7 @@ func (a *app) wishlistDeals(ctx context.Context, raw json.RawMessage) (map[strin
 		}
 	}
 	if ctx.Err() == nil {
-		d.recordSnapshot(func() { _ = d.stores.prices.Observe(id, d.config.CountryCode, at, quotes) })
-	}
-	if issue := d.sessionIssue(); issue != "" {
-		out = map[string]any{"available": false}
-		describeReading(out, "wishlist", reading[wishList]{Issue: issue}, t)
-		return out, nil
+		_ = d.stores.prices.Observe(id, country, at, quotes)
 	}
 	slices.SortFunc(deals, compareWishlistDeals)
 	out["available"], out["wishlist_count"], out["prices_checked"] = true, list.Total, list.Checked

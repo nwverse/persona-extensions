@@ -150,7 +150,7 @@ var tools = []toolSpec{
 			"days": intProp("预报几天（含今天），默认 3；0 只看实况", 0, 4),
 		})},
 	{"amap_places",
-		"读取用户在高德地图扩展里配置或页面保存的常用地点（「家」「公司」等），不花高德额度。其实 amap_route、amap_nearby、amap_distance、amap_static_map、amap_weather 都能直接传常用地点名或别名（「家 / home / 我家」「公司 / company / work / office」）；想先确认已存地点、坐标或详情时用它，没配到时再看 Persona 的 list_places。",
+		"读取用户在高德地图扩展里配置的常用地点（「家」「公司」等），不花高德额度。其实 amap_route、amap_nearby、amap_distance、amap_static_map、amap_weather 都能直接传常用地点名或别名（「家 / home / 我家」「公司 / company / work / office」）；想先确认已存地点、坐标或详情时用它，没配到时再看 Persona 的 list_places。",
 		object(nil, schema{
 			"name": prop("string", "可选：要查的常用地点名或别名，如「家」「公司」；不填就列出全部"),
 		})},

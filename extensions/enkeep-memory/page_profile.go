@@ -23,7 +23,7 @@ func (a *app) profileSnapshot(st *store.State) *profile.Summary {
 	return profile.BuildWith(st, a.c.ProfileInput, time.Now(), lang)
 }
 
-// profileCard is the entry row on the Start tab opening the user profile summary subpage.
+// profileCard is kept as a helper for the collaboration & six-facet overview entry row.
 func (a *app) profileCard(t tr, st *store.State) wire.Section {
 	sum := a.profileSnapshot(st)
 	sub := t.s("还没有攒够稳定条目：日常对话或答完「三个问题」后会自动生成，无需导入外部画像。",
@@ -34,16 +34,16 @@ func (a *app) profileCard(t tr, st *store.State) wire.Section {
 		if sum.Overview != "" {
 			sub = short(sum.Overview, 64)
 		} else {
-			sub = t.f("基于 %d 条稳定条目汇总，点开查看「我是怎样的人」总览", "Summarized from %d settled entries; open for the full overview", sum.SourceCount)
+			sub = t.f("基于 %d 条稳定条目汇总，点开查看协作偏好与六面概览", "Summarized from %d settled entries; open for the full overview", sum.SourceCount)
 		}
 	}
 	return wire.Section{
-		Title: t.s("用户侧写汇总", "Profile summary"),
-		Footer: t.s("把六个方面的稳定条目汇总成「我是怎样的人」总览，同时通过记忆出口供助手按场景召回。",
-			"Summarizes settled entries across all six facets into a readable overview and exposes it to the assistant by scene."),
+		Title: t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"),
+		Footer: t.s("汇总六个方面的协作偏好、工具习惯与稳定条目；人像综述与防误读边界请见「我的画像」。",
+			"Summarizes settled entries across all six facets for collaboration preferences; see \"My portrait\" for who you are and anti-misread guardrails."),
 		Items: []wire.Component{
-			row(t.s("我是怎样的人（侧写总览）", "Who I am (profile summary)"), sub, badge,
-				ext.Open("open:profile", "", page{Tab: tabStart, Open: "profile"}, t.s("用户侧写", "Profile summary"))),
+			row(t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"), sub, badge,
+				ext.Open("open:profile", "", page{Tab: tabStart, Open: "profile"}, t.s("协作偏好与六面概览", "Collaboration & six-facet overview"))),
 		},
 	}
 }
@@ -54,14 +54,14 @@ const (
 	profilePointTitle  = 26
 )
 
-// profilePage renders the mobile-friendly user profile summary subpage (Open: "profile").
+// profilePage renders the mobile-friendly collaboration preferences & six-facet overview subpage (Open: "profile").
 func (a *app) profilePage(t tr, st *store.State, sum *profile.Summary) *wire.View {
 	if sum == nil {
 		sum = profile.BuildWith(st, a.c.ProfileInput, time.Now(), a.c.Lang)
 	}
-	v := &wire.View{Title: t.s("用户侧写", "Profile summary")}
+	v := &wire.View{Title: t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview")}
 
-	// Header meta & refresh button.
+	// Header meta & refresh button (shows real sum.Day).
 	updated := t.s("尚未生成", "not generated yet")
 	if len(sum.GeneratedAt) >= 16 {
 		updated = strings.Replace(sum.GeneratedAt[:16], "T", " ", 1) + " UTC"
@@ -70,8 +70,12 @@ func (a *app) profilePage(t tr, st *store.State, sum *profile.Summary) *wire.Vie
 	if sum.Mode == profile.ModeModel {
 		modeLabel = t.s("每日整理归纳", "daily synthesis")
 	}
+	dayPart := ""
+	if strings.TrimSpace(sum.Day) != "" {
+		dayPart = t.f("数据日期 %s · ", "data day %s · ", sum.Day)
+	}
 	headItems := []wire.Component{
-		secondary(t.f("覆盖 %d/6 个方面 · 来源 %d 条稳定条目 · %s · 更新于 %s",
+		secondary(dayPart + t.f("覆盖 %d/6 个方面 · 来源 %d 条稳定条目 · %s · 更新于 %s",
 			"%d/6 facets covered · %d settled entries · %s · updated %s",
 			sum.CoveredCount, sum.SourceCount, modeLabel, updated)),
 		button(t.s("立即刷新汇总", "Refresh summary"), "profile:refresh", ""),
@@ -81,10 +85,10 @@ func (a *app) profilePage(t tr, st *store.State, sum *profile.Summary) *wire.Vie
 	// Blank new user empty state.
 	if sum.CoveredCount == 0 && len(sum.Sensitive) == 0 {
 		v.Sections = append(v.Sections, wire.Section{
-			Title: t.s("我是怎样的人", "Who I am"),
+			Title: t.s("协作偏好与六面概览", "Collaboration preferences & six-facet overview"),
 			Items: []wire.Component{
-				empty(t.s("还没有足够的稳定条目来生成侧写汇总", "Not enough settled entries for a profile summary yet")),
-				secondary(t.s("空白新用户无需导入外部画像：随着日常对话、Agent 协作或在「起步」里回答三个问题，六个方面的侧写会自动长出来。",
+				empty(t.s("还没有足够的稳定条目来生成六面概览", "Not enough settled entries for a six-facet overview yet")),
+				secondary(t.s("空白新用户无需导入外部画像：随着日常对话、Agent 协作或在「起步」里回答三个问题，六个方面的协作偏好会自动长出来。",
 					"No external profile seed is needed: as you chat, work with agents, or answer the three first-run questions, all six facets fill in by themselves.")),
 			},
 		})
@@ -101,9 +105,9 @@ func (a *app) profilePage(t tr, st *store.State, sum *profile.Summary) *wire.Vie
 	}
 	if len(ovItems) > 0 {
 		v.Sections = append(v.Sections, wire.Section{
-			Title: t.s("我是怎样的人（总览）", "Who I am (overview)"),
-			Footer: t.s("通用侧写仅包含非敏感稳定条目，已通过记忆出口同步给助手按需召回。",
-				"The general overview includes only non-sensitive settled entries and is exposed to the assistant via memory.entries."),
+			Title: t.s("协作偏好总览", "Collaboration overview"),
+			Footer: t.s("汇总六面非敏感稳定条目并同步给助手按需召回；「我是谁」与防误读边界请见「我的画像」。",
+				"Summarizes non-sensitive settled entries across six facets for memory.entries recall; see \"My portrait\" for who you are and anti-misread guardrails."),
 			Items: ovItems,
 		})
 	}

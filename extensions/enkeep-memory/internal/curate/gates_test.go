@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
@@ -169,7 +170,8 @@ func TestItemsNeedTheUsersVoice(t *testing.T) {
 	}
 }
 
-// Bank, payroll and money notices never become items, whoever wrote them, and neither does a claim about them.
+// In v0.5 legacy PRIVATE_FINANCE hard blocking is removed from itemGate: financial facts are admitted, tagged
+// CatFinance via Payload-First, and gated out of resident exits while K22.finance defaults off.
 func TestFinanceItemsDropped(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	owner := []string{"Sam"}
@@ -178,14 +180,30 @@ func TestFinanceItemsDropped(t *testing.T) {
 		"10:01 我: 信用卡这期我改成自动还款，以后都这样", // 4
 		"10:02 我: 发布前我都会先跑一遍冒烟测试",     // 5
 	}
-	ingestOne(t, c, owner, lines, schema.DailyOutput{
-		Facts:     []schema.Item{item("用户这个月工资比上月多", 3, "工资到账了")},
-		Practices: []schema.Item{item("用户的卡改成自动处理", 4, "改成自动还款"), item("用户发布前先跑冒烟测试", 5, "先跑一遍冒烟测试")},
-		Knowledge: []schema.Item{item("用户的账户余额够付房租", 5, "先跑一遍冒烟测试")},
-	})
-	for _, claim := range []string{"用户这个月工资比上月多", "用户的卡改成自动处理", "用户的账户余额够付房租"} {
-		if got := rejected(c, claim); got != verify.PrivateFinance || kept(c, claim) {
-			t.Errorf("%s: %q, want %s", claim, got, verify.PrivateFinance)
+	fSalary := item("用户本月工资比上月增加", 3, "工资到账了")
+	fSalary.About, fSalary.Kind, fSalary.Moment, fSalary.Impact, fSalary.ImpactObject, fSalary.Domain = "个人工资", "status", "kb_lookup", "查财务记录时知道本月薪资变化", "工资记录", entry.Life
+	fCard := item("用户把信用卡设为自动还款", 4, "改成自动还款")
+	fCard.About, fCard.Kind, fCard.Moment, fCard.Impact, fCard.ImpactObject, fCard.Domain = "信用卡", "decision", "kb_lookup", "查账单时知道该信用卡已开通自动还款", "信用卡账单", entry.Life
+	ingestOneAs(t, c, owner, lines, schema.DailyOutput{
+		Facts:     []schema.Item{fSalary, fCard},
+		Practices: []schema.Item{item("用户发布前先跑冒烟测试", 5, "先跑一遍冒烟测试")},
+	}, schema.DailyPrompt)
+	for _, claim := range []string{"用户本月工资比上月增加", "用户把信用卡设为自动还款"} {
+		if got := rejected(c, claim); got == verify.PrivateFinance {
+			t.Errorf("%s: must no longer be hard-blocked by PRIVATE_FINANCE", claim)
+		}
+		if !kept(c, claim) {
+			t.Errorf("%s: expected finance fact to be collected (rejections %+v)", claim, c.St.S.Rejections)
+		}
+		e := entryWith(c, claim)
+		if e == nil {
+			t.Fatalf("%s: expected world entry in state", claim)
+		}
+		if !slices.Contains(e.Cats(), entry.CatFinance) {
+			t.Errorf("%s: expected CatFinance tag, got %v", claim, e.Cats())
+		}
+		if e.Resident(c.St.S.Switches) {
+			t.Errorf("%s: CatFinance entry must NOT enter resident while K22.finance is off", claim)
 		}
 	}
 	if !kept(c, "用户发布前先跑冒烟测试") {

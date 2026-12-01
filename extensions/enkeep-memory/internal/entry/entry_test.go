@@ -65,6 +65,13 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		{"world_fact_not_ops", &Entry{Facet: World, Text: "项目在 host-wsl 上有构建节点"}},
 		{"people_not_ops", &Entry{Facet: People, Text: "同事负责维护 docker 镜像"}},
 		{"routine_export_methodology", &Entry{Facet: Interaction, Text: "需要的是例行方案，而不是一次性导出"}},
+		// v0.5 §2.5 tightened universal_contract cases (must NOT be misclassified as ops_runbook):
+		{"progress_reporting_general", &Entry{Facet: Interaction, Text: "长耗时定时任务推进过程中主动定期汇报进度，不要让用户干等"}},
+		{"authorized_execution_general", &Entry{Facet: Interaction, Text: "已放行并授权推进的任务遇到可自行处理的阻塞直接推进并汇报，不要把手工步骤甩回给用户"}},
+		{"pr_review_goal_general", &Entry{Facet: Workflow, Text: "审查合并 PR 时重点核对原始验收目标是否达成，而不是只看局部修改"}},
+		{"communication_guardrail", &Entry{Facet: Interaction, GuardrailExempt: true, Text: "与用户沟通时用大白话说明选项含义，不用未解释的代号"}},
+		{"non_infra_object_scope", &Entry{Facet: Interaction, Scopes: []Scope{{Kind: ScopeObject, Name: "进度汇报"}}, Text: "长耗时工作定期汇报阶段结论"}},
+		{"explicit_universal_contract", &Entry{Facet: Interaction, MemoryClass: ClassUniversalContract, Scopes: []Scope{{Kind: ScopeGlobal}}, Text: "结论必须基于一手核实，禁止猜测"}},
 	}
 	for _, tc := range universalCases {
 		if ClassifyOpsRunbook(tc.e) {

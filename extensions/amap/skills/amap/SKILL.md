@@ -15,9 +15,9 @@ description: 用高德地图查中国境内的地点和出行：按名字搜地�
 
 1. 用户说「附近」「我这儿」「从这里」：先用 `phone_location_current` 拿当前位置（要用户把 Persona 打开在前台），再把坐标传给 `amap_nearby`、`amap_route`、`amap_distance` 或 `amap_static_map`。
 2. 用户说「家」「公司」「单位」或自己命名的常用地点（如「回家要多久」「从家到公司」「公司附近」「家天气」）：
-   - 可以**直接**把「家」「公司」或别名（`home` / `work` / `office`）/ 自定义名字填进 `amap_route`（`from` / `to` / `waypoints`）、`amap_nearby`（`place`）、`amap_distance`、`amap_static_map`、`amap_weather`（`city`），扩展会自动解析用户在 `设置 › 扩展 › 高德地图` 或「高德地图 › 常用地点」页面保存的地址或坐标。
+   - 可以**直接**把「家」「公司」或别名（`home` / `work` / `office`）/ 自定义名字填进 `amap_route`（`from` / `to` / `waypoints`）、`amap_nearby`（`place`）、`amap_distance`、`amap_static_map`、`amap_weather`（`city`），扩展会自动解析用户在 `设置 › 扩展 › 高德地图` 里配置的地址或坐标。
    - 想先确认用户存了哪些常用地点、或者想看坐标/详情时，先用 `amap_places`（不花高德额度）。
-   - 如果 `amap_places` 里还没配过，再用 `list_places` 查 Persona 通用常用地点；都没有就问用户在哪儿，并提醒可以在 `设置 › 扩展 › 高德地图`、「高德地图 › 常用地点」页面配置，或由你用 `save_place` 存下来。
+   - 如果 `amap_places` 里还没配过，再用 `list_places` 查 Persona 通用常用地点；都没有就问用户在哪儿，并提醒可以在 `设置 › 扩展 › 高德地图` 里配置，或由你用 `save_place` 存下来。
    - 例：「看看现在回家要多久」→ 先用 `phone_location_current` 拿当前位置，再调用 `amap_route(from_latitude, from_longitude, to="家")`；若高德扩展里还没存「家」，查 `list_places` 或问用户。
 3. 用户说的是店名、景点、车站：可以直接把名字给 `amap_route` 的 `from` / `to` / `waypoints`，或先用 `amap_search` 找到再用它的坐标。门牌地址用 `amap_geocode`。
 4. 同名地点很多（人民广场、万达广场、火车站）：知道在哪个城市就传 `city`。工具的回答会在名字后面写上它找到的城市和区，不对就加上 `city` 再查一次，或者问用户。

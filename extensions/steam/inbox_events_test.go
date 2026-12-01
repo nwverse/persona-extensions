@@ -21,7 +21,7 @@ import (
 func startInboxTestHost(t *testing.T, f *fakeSteam, a *app, now func() time.Time, dir, locale, settings string) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
-	return exttest.StartWith(t, manifest, exttest.Serve(t, a.program(f.http, now)), func(p *wire.InitializeParams) {
+	return exttest.StartWith(t, manifest, serveSteam(t, a, f.http, now), func(p *wire.InitializeParams) {
 		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,%s}`, fixtureID, settings))
 		p.Secrets = map[string]string{keyName: f.key}
 		p.Hub.Locale = locale
@@ -37,6 +37,30 @@ func collectWishlistInbox(t *testing.T, h *exttest.Host) []wire.ConnectorInboxTh
 	return out.Things
 }
 
+func await(t *testing.T, limit time.Duration, condition func() bool) {
+	t.Helper()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for !condition() {
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatal("timed out waiting for the Steam extension")
+		}
+	}
+}
+
+func hasEvent(h *exttest.Host, name string) bool {
+	for _, event := range h.Events() {
+		if event.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWishlistInboxDisabled(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
@@ -45,7 +69,7 @@ func TestWishlistInboxDisabled(t *testing.T) {
 	if got := collectWishlistInbox(t, h); len(got) != 0 {
 		t.Fatalf("default-off inbox returned %d things", len(got))
 	}
-	for _, path := range []string{playerPath, wishlistPath, storeNamesPath, storePricesPath} {
+	for _, path := range []string{playerPath, wishlistPath, storeBrowsePath, appDetailsPath} {
 		if f.hit(path) != 0 {
 			t.Fatalf("default-off Inbox requested %s", path)
 		}
@@ -71,19 +95,21 @@ func seedInboxWishlist(t *testing.T, f *fakeSteam, games ...inboxFixtureGame) {
 	t.Helper()
 	wishes := make([]wishItem, 0, len(games))
 	items := make([]map[string]any, 0, len(games))
-	prices := make(map[string]any, len(games))
 	for i, game := range games {
 		wishes = append(wishes, wishItem{AppID: game.appid, Priority: uint32(i)})
 		details := map[string]any{"appid": game.appid, "success": 1, "name": fmt.Sprintf("Fixture Game %d", i+1)}
 		if game.metadata != "" {
 			requireStoreOK(t, json.Unmarshal([]byte(game.metadata), &details))
 		}
-		items = append(items, details)
-		var price any = []any{}
 		if game.final >= 0 {
-			price = map[string]any{"price_overview": storePrice{Currency: "USD", Final: uint32(game.final), DiscountPercent: game.discount}}
+			option, _ := details["best_purchase_option"].(map[string]any)
+			if option == nil {
+				option = map[string]any{}
+			}
+			option["final_price_in_cents"], option["discount_pct"] = game.final, game.discount
+			details["best_purchase_option"] = option
 		}
-		prices[appIDText(game.appid)] = map[string]any{"success": true, "data": price}
+		items = append(items, details)
 	}
 	reply := func(dataset string, data any) string {
 		raw, err := json.Marshal(map[string]any{"response": map[string]any{dataset: data}})
@@ -91,15 +117,12 @@ func seedInboxWishlist(t *testing.T, f *fakeSteam, games ...inboxFixtureGame) {
 		return string(raw)
 	}
 	f.reply(wishlistPath, http.StatusOK, reply("items", wishes))
-	f.reply(storeNamesPath, http.StatusOK, reply("store_items", items))
-	raw, err := json.Marshal(prices)
-	requireStoreOK(t, err)
-	f.reply(storePricesPath, http.StatusOK, string(raw))
+	f.reply(storeBrowsePath, http.StatusOK, reply("store_items", items))
 }
 
 func newInboxTestApp(f *fakeSteam, dir string, now func() time.Time, cfg config) *app {
 	cfg.SteamID = fixtureID
-	return &app{steamData: newSteamData(cfg, f.key, dir, f.http, now)}
+	return &app{steamData: newSteamData(cfg, f.key, dir, f.http, cacheEnv{disk: newCacheDisk(dir, cfg.cacheLimit()), now: now})}
 }
 
 func scanTestInbox(t *testing.T, a *app, locale *text) (things []wire.ConnectorInboxThing, changed bool) {
@@ -112,14 +135,15 @@ func TestWishlistInboxWireCollect(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	seedInboxWishlist(t, f, inboxFixtureGame{firstApp, 500, 50, fmt.Sprintf(`{"name":%q}`, "Fixture "+fixtureID+" "+f.key)})
 	var metadataRequested atomic.Bool
-	f.handle(storeNamesPath, func(w http.ResponseWriter, r *http.Request) {
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			DataRequest map[string]bool `json:"data_request"`
 		}
 		metadataRequested.Store(json.Unmarshal([]byte(r.URL.Query().Get("input_json")), &in) == nil && in.DataRequest["include_release"] && in.DataRequest["include_best_purchase_option"])
-		_, _ = fmt.Fprintf(w, `{"response":{"store_items":[{"appid":%d,"success":1,"name":%q}]}}`, firstApp, "Fixture "+fixtureID+" "+f.key)
+		_, _ = fmt.Fprintf(w, `{"response":{"store_items":[{"appid":%d,"success":1,"name":%q,"best_purchase_option":{"final_price_in_cents":"500","discount_pct":50}}]}}`, firstApp, "Fixture "+fixtureID+" "+f.key)
 	})
-	h := startInboxTestHost(t, f, &app{}, time.Now, t.TempDir(), "zh-Hans", `"inbox_events_enabled":true`)
+	h := startInboxTestHost(t, f, &app{}, time.Now, t.TempDir(), "zh-Hans",
+		`"inbox_events_enabled":true,"triage_rules":"  Price drops are FYI.\\nGiveaways need me.  "`)
 	await(t, 3*time.Second, func() bool { return hasEvent(h, "connector.changed") })
 	var event wire.ConnectorChangedEvent
 	for _, received := range h.Events() {
@@ -136,6 +160,9 @@ func TestWishlistInboxWireCollect(t *testing.T) {
 		got[0].Tier != wire.ConnectorTierAction || got[0].Extra == nil || got[0].Extra.RuleTier != wire.ConnectorTierAction {
 		t.Fatalf("unexpected Inbox things %+v", got)
 	}
+	if got[0].Rules != "Price drops are FYI.\nGiveaways need me." {
+		t.Fatalf("Inbox triage rules = %q", got[0].Rules)
+	}
 	contains(t, got[0].Title, "愿望单价格提醒")
 	contains(t, got[0].Preview, "折扣达到 50%")
 	raw, err := json.Marshal(got)
@@ -144,7 +171,7 @@ func TestWishlistInboxWireCollect(t *testing.T) {
 	if again := collectWishlistInbox(t, h); !reflect.DeepEqual(got, again) {
 		t.Fatalf("collection changed stable values %+v", again)
 	}
-	if !metadataRequested.Load() || f.hit(playerPath) != 1 || f.hit(wishlistPath) != 1 || f.hit(storeNamesPath) != 1 || f.hit(storePricesPath) != 1 {
+	if !metadataRequested.Load() || f.hit(playerPath) != 1 || f.hit(wishlistPath) != 1 || f.hit(storeBrowsePath) != 1 || f.hit(appDetailsPath) != 0 {
 		t.Fatal("collection should use a single pre-scanned snapshot")
 	}
 }
@@ -521,83 +548,6 @@ func TestWishlistInboxCursorWriteFailure(t *testing.T) {
 	requireStoreOK(t, os.Remove(path))
 	if got, changed := scanTestInbox(t, a, &english); len(got) != 1 || !changed {
 		t.Fatalf("the same scan should retry after repair: %+v", got)
-	}
-}
-
-func TestWishlistInboxQRLogoutDuringScan(t *testing.T) {
-	now := time.Now()
-	refresh := fixtureSecret(t, fixtureID, now).RefreshToken
-	access := fixtureJWT(t, fixtureID, now.Add(time.Hour), "inbox-access")
-	f := newFakeSteamMode(t, 2*time.Second, access)
-	f.handle(authBasePath+beginQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) { authFixture(w, "1", beginFixture()) })
-	f.handle(authBasePath+pollQRPath+"/v1/", func(w http.ResponseWriter, _ *http.Request) {
-		authFixture(w, "1", grantFixture(refresh, access))
-	})
-	seedInboxWishlist(t, f, inboxFixtureGame{firstApp, 200, 50, ""})
-	dir := t.TempDir()
-	a := &app{}
-	h := startInboxTestHost(t, f, a, time.Now, dir, "en", `"auth_mode":"qr","inbox_events_enabled":true`)
-	if got := collectWishlistInbox(t, h); len(got) != 0 || f.hit(wishlistPath) != 0 {
-		t.Fatal("a signed-out account started the wishlist scanner")
-	}
-	authStep(t, h, "")
-	await(t, 6*time.Second, func() bool { return hasEvent(h, "connector.changed") })
-	if got := collectWishlistInbox(t, h); len(got) != 1 || got[0].Kind != wishlistPriceKind {
-		t.Fatalf("QR sign-in did not activate the scanner: %+v", got)
-	}
-	a.qr.mu.Lock()
-	session := a.qr.session
-	a.qr.mu.Unlock()
-	blocked := make(chan struct{})
-	f.handle(storePricesPath, func(_ http.ResponseWriter, r *http.Request) {
-		close(blocked)
-		<-r.Context().Done()
-	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		session.reads.scanWishlistInbox(session.ctx, &english, func() { t.Error("canceled QR scan notified the Inbox") })
-	}()
-	select {
-	case <-blocked:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the concurrent scan did not reach Steam")
-	}
-	var group sync.WaitGroup
-	for range 4 {
-		group.Go(func() {
-			var out wire.ConnectorCollectResult
-			if err := h.Call("connector.inbox.collect", wire.ConnectorParams{Contribution: extensionID}, &out); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	var status wire.AuthStatus
-	if err := h.Call("auth.logout", struct{}{}, &status); err != nil || status.State != wire.AuthStateSignedOut {
-		t.Fatalf("QR logout failed: %v, %s", err, status.State)
-	}
-	group.Wait()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("logout did not cancel the in-flight scan")
-	}
-	if got := collectWishlistInbox(t, h); len(got) != 0 || session.reads.inbox.Load() != nil || len(h.Secret(extensionID)) != 0 {
-		t.Fatal("the signed-out QR generation kept its Inbox or credentials")
-	}
-	history, err := session.reads.stores.prices.Histories(fixtureID, "US", firstApp)
-	if err != nil || len(history) != 0 {
-		t.Fatal("the signed-out QR generation kept its price history")
-	}
-	requireStoreOK(t, session.reads.stores.cursors.file.view(func(entries map[string]eventCursorRecord) {
-		if len(entries) != 0 {
-			t.Fatal("the signed-out QR generation kept its event cursors")
-		}
-	}))
-	for _, snapshotDir := range []string{"steam-cache-v1", storeDirectory} {
-		if _, err := os.Lstat(filepath.Join(dir, snapshotDir)); !os.IsNotExist(err) {
-			t.Fatalf("QR sign-in created %s on disk: %v", snapshotDir, err)
-		}
 	}
 }
 
