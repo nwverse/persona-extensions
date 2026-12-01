@@ -407,7 +407,7 @@ func TestDefaultClockKindAndClockOf(t *testing.T) {
 			e:    &Entry{Origin: Seed, TrustLevel: SeedTrustHypothesis, Seed: &SeedInfo{Kind: "fact", Hard: true}},
 			want: ClockEphemeral,
 		},
-		{"ops_runbook_interaction_is_clock_c", &Entry{Facet: Interaction, Text: "在 host-wsl 上跑 fast 门禁"}, ClockEphemeral},
+		{"ops_runbook_interaction_is_clock_c", &Entry{Facet: Interaction, Text: "在 host-a 上跑 go test"}, ClockEphemeral},
 		{"universal_interaction_is_clock_a", &Entry{Facet: Interaction, Text: "下结论前先查原始证据"}, ClockGuardrail},
 		{"s6_assistant_note_is_clock_c", &Entry{Facet: Interaction, Origin: OriginAssistantNote, Text: "assistant note rule"}, ClockEphemeral},
 		{"inferred_persona_is_clock_c", &Entry{Facet: Persona, Inferred: true, Text: "inferred trait"}, ClockEphemeral},

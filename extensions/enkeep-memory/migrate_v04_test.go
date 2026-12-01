@@ -155,7 +155,7 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 7. Ops runbook (tools/host) older than 60d -> tagged ops_runbook & decayed to dormant
 			"i-ops-old": {
 				ID: "i-ops-old", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "在 ci-host 上运行 scripts/ci/fast.sh 跑门禁，不要在 Mac 上跑 go test", Origin: entry.Behavior, Status: entry.Stable, Last: "2026-09-01",
+				Text: "在 host-a 上运行 scripts/check.sh，不要在本机跑 go test", Origin: entry.Behavior, Status: entry.Stable, Last: "2026-09-01",
 			},
 			// 7b. Ops runbook carrying a non-user health tag -> cleared by Phase 1
 			"t-ops-sens": {
@@ -170,8 +170,8 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 				"n-task-1":   {ID: "n-task-1", Type: "task", Name: "修 bug", Status: "active"},
 				"n-person-1": {ID: "n-person-1", Type: "person", Name: "person:张伟", Status: "active"},
 				"n-person-2": {ID: "n-person-2", Type: "person", Name: "张伟", Status: "active"},
-				"n-person-3": {ID: "n-person-3", Type: "person", Name: "刘旭钦", Status: "active"},
-				"n-person-4": {ID: "n-person-4", Type: "person", Name: "旭钦", Status: "active"},
+				"n-person-3": {ID: "n-person-3", Type: "person", Name: "赵子钦", Status: "active"},
+				"n-person-4": {ID: "n-person-4", Type: "person", Name: "子钦", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{
 				"a1": {ID: "a1", S: "n-person-2", P: "about", O: "n-task-1", Status: "active"},
@@ -349,8 +349,8 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1": {ID: "n-sys-1", Type: "system", Name: "astergate", Status: "active"},
-				"n-sys-2": {ID: "n-sys-2", Type: "system", Name: "aster", Status: "active"},
+				"n-sys-1": {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
+				"n-sys-2": {ID: "n-sys-2", Type: "system", Name: "orbit", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{},
 		},
@@ -365,7 +365,7 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 				return model.Response{Text: `{"items":[{"id":"i-rule-ops","memory_class":"ops_runbook","reason":"remote build host"},{"id":"i-rule-univ","memory_class":"universal_contract","reason":"general evidence discipline"}]}`}, nil
 			default:
 				// Tier 2 graph disambiguation
-				return model.Response{Text: `{"pairs":[{"pair_id":0,"verdict":"same_entity","confidence":"high","reason":"short alias of astergate"}]}`}, nil
+				return model.Response{Text: `{"pairs":[{"pair_id":0,"verdict":"same_entity","confidence":"high","reason":"short alias of orbitdb"}]}`}, nil
 			}
 		},
 	}
@@ -397,7 +397,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		Version:    store.Version,
 		ActiveDays: []string{"2026-11-10", "2026-11-20", today},
 		Contacts: map[string]*entry.Contact{
-			"person:lxq": {Person: "person:lxq", Name: "刘旭钦", Score: 50, First: "2026-11-01", Last: today},
+			"person:zzq": {Person: "person:zzq", Name: "赵子钦", Score: 50, First: "2026-11-01", Last: today},
 		},
 		Entries: map[string]*entry.Entry{
 			"i-t1-1": {
@@ -435,8 +435,8 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-p1": {ID: "n-p1", Type: "person", Name: "刘旭钦", Status: "active"},
-				"n-p2": {ID: "n-p2", Type: "person", Name: "旭钦", MergedInto: "n-p1", Status: "active"},
+				"n-p1": {ID: "n-p1", Type: "person", Name: "赵子钦", Status: "active"},
+				"n-p2": {ID: "n-p2", Type: "person", Name: "子钦", MergedInto: "n-p1", Status: "active"},
 				"n-t1": {ID: "n-t1", Type: "task", Name: "一次性任务", Status: "archived"},
 			},
 			Assertions: map[string]*store.Assertion{
@@ -505,7 +505,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		s.Patterns["ov:ops1"] = &overview.Pattern{
 			ID: "ov:ops1", Facet: string(entry.Tools), Kind: overview.KindOpsRunbook,
 			Lifecycle:    overview.Core,
-			Text:         "在 ci-host 上运行 fast 门禁",
+			Text:         "在 host-a 上运行 go test",
 			EvidenceIDs:  []string{"i-t1-1"},
 			ScenesCount:  2,
 			SourcesCount: 3,

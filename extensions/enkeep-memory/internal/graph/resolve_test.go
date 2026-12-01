@@ -113,7 +113,7 @@ func TestResolveAndMergeTier1AndUnmerge(t *testing.T) {
 			"person:kb-2": {Person: "person:kb-2", Name: "林明远", Source: "lark", Score: 8},
 			"person:kb-3": {Person: "person:kb-3", Name: "张文博", Source: "lark", Score: 5},
 			"person:kb-4": {Person: "person:kb-4", Name: "李文博", Source: "lark", Score: 5},
-			"person:kb-5": {Person: "person:kb-5", Name: "周海涛 Haitao", Source: "lark", Score: 7},
+			"person:kb-5": {Person: "person:kb-5", Name: "孙一舟 Yizhou", Source: "lark", Score: 7},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
@@ -123,9 +123,9 @@ func TestResolveAndMergeTier1AndUnmerge(t *testing.T) {
 				"n-p-1-ext": {ID: "n-p-1-ext", Type: "person", Name: "陈明", Status: "candidate"},
 				"n-p-2":     {ID: "n-p-2", Type: "person", Name: "林明远", Refs: []string{"people/kb-2"}, Status: "active"},
 				"n-p-2-sh":  {ID: "n-p-2-sh", Type: "person", Name: "明远", Status: "candidate"},
-				// Bilingual contact anchor: "周海涛 Haitao" (reffed) + "周海涛" (un-reffed) -> Tier 1 contact merge.
-				"n-p-5":    {ID: "n-p-5", Type: "person", Name: "周海涛 Haitao", Refs: []string{"people/kb-5"}, Status: "active"},
-				"n-p-5-cn": {ID: "n-p-5-cn", Type: "person", Name: "周海涛", Status: "candidate"},
+				// Bilingual contact anchor: "孙一舟 Yizhou" (reffed) + "孙一舟" (un-reffed) -> Tier 1 contact merge.
+				"n-p-5":    {ID: "n-p-5", Type: "person", Name: "孙一舟 Yizhou", Refs: []string{"people/kb-5"}, Status: "active"},
+				"n-p-5-cn": {ID: "n-p-5-cn", Type: "person", Name: "孙一舟", Status: "candidate"},
 				// Ambiguous 2-char suffix: both 张文博 and 李文博 exist -> must NOT merge 文博.
 				"n-p-3":    {ID: "n-p-3", Type: "person", Name: "张文博", Refs: []string{"people/kb-3"}, Status: "active"},
 				"n-p-4":    {ID: "n-p-4", Type: "person", Name: "李文博", Refs: []string{"people/kb-4"}, Status: "active"},
@@ -225,8 +225,8 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 		ActiveDays: []string{"2026-11-26"},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "nebulagate", Status: "active"},
-				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "nebula", Status: "candidate"},
+				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
+				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "orbit", Status: "candidate"},
 				"n-repo-1": {ID: "n-repo-1", Type: "repo", Name: "enkeep-core", Status: "active"},
 				"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "enkeep 记忆插件", Status: "candidate"},
 				"n-sys-3":  {ID: "n-sys-3", Type: "system", Name: "auth-gateway", Status: "active"},
@@ -265,9 +265,9 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 			for _, p := range in.Pairs {
 				names := p.A.Name + "|" + p.B.Name
 				switch {
-				case strings.Contains(names, "nebulagate") && strings.Contains(names, "nebula"):
+				case strings.Contains(names, "orbitdb") && strings.Contains(names, "orbit"):
 					canon := "a"
-					if p.B.Name == "nebulagate" {
+					if p.B.Name == "orbitdb" {
 						canon = "b"
 					}
 					decs = append(decs, dec{PairID: p.PairID, Verdict: "same_entity", Confidence: "high", Canonical: canon, Reason: "abbreviation"})
@@ -294,7 +294,7 @@ func TestResolveAndMergeTier2HaikuAndUnmerge(t *testing.T) {
 		t.Fatalf("Tier 2 counts: calls=%d rep=%+v", mock.calls, rep)
 	}
 	if st.Graph.Resolve("n-sys-2") != "n-sys-1" {
-		t.Errorf("nebula did not merge into nebulagate: %s", st.Graph.Resolve("n-sys-2"))
+		t.Errorf("orbit did not merge into orbitdb: %s", st.Graph.Resolve("n-sys-2"))
 	}
 	if st.Graph.Resolve("n-proj-1") != "n-repo-1" {
 		t.Errorf("enkeep 记忆插件 did not merge into enkeep-core: %s", st.Graph.Resolve("n-proj-1"))

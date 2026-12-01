@@ -1087,7 +1087,7 @@ var tier2Schema = json.RawMessage(`{
 
 const tier2SystemPrompt = `You disambiguate candidate entity pairs in a personal knowledge graph.
 For each pair (a, b), decide whether they refer to the exact same real-world entity ("same_entity"), different entities ("distinct"), or cannot be determined ("uncertain").
-Only mark verdict="same_entity" with confidence="high" when clearly aliases, abbreviations, bilingual equivalents, or repo/project variants of the same entity (e.g. "astergate" and "aster", "enkeep-memory" and "enkeep 记忆插件").
+Only mark verdict="same_entity" with confidence="high" when clearly aliases, abbreviations, bilingual equivalents, or repo/project variants of the same entity (e.g. "atlas-gateway" and "atlas", "enkeep-memory" and "enkeep 记忆插件").
 Hard negative rules (ALWAYS mark "distinct"):
 - Never merge generic/common words (e.g. "Launch", "Platform", "API", "Gateway", "Service", "System") into a specific project or system.
 - Never merge standalone distribution repos, sub-packages, SDK/CLI packages, or edition branches (e.g. "*-dist", "*-sdk", "*-cli", "*-字节版") into the main project.

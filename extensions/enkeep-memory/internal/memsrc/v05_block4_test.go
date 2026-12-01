@@ -501,7 +501,7 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 				Aliases:          []string{"Alpha", "小甲"},
 				PortraitTier:     entry.PortraitTierFocus,
 				PortraitSummary:  "偏数据驱动、习惯先对齐边界再给排期。",
-				Facts:            []string{"负责星云网关核心模块"},
+				Facts:            []string{"负责示例服务核心模块"},
 				Commitments:      []string{"周五前交付接口草案"},
 				Advice:           "提方案时先给量化指标和备选路径",
 				Inferred:         []string{"对模糊估算较为敏感，偏好明确里程碑"},
@@ -577,7 +577,7 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 	if pf.Standing || len(pf.Categories) != 0 {
 		t.Errorf("person:fact must have Standing=false and empty Categories, got %+v", pf)
 	}
-	for _, wantSub := range []string{"星云网关核心模块", "接口草案", "量化指标"} {
+	for _, wantSub := range []string{"示例服务核心模块", "接口草案", "量化指标"} {
 		if !strings.Contains(pf.Text, wantSub) {
 			t.Errorf("person:fact missing objective detail %q in %q", wantSub, pf.Text)
 		}

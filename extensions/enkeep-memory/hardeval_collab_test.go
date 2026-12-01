@@ -632,7 +632,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	st := &store.State{
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-proj":  {ID: "n-proj", Type: "project", Name: "polaris", Status: "active", Created: "2026-10-01"},
+				"n-proj":  {ID: "n-proj", Type: "project", Name: "projz", Status: "active", Created: "2026-10-01"},
 				"n-owner": {ID: "n-owner", Type: "person", Name: "Lin", Status: "active", Created: "2026-10-01"},
 				"n-later": {ID: "n-later", Type: "person", Name: "FutureOwner", Status: "active", Created: "2026-11-25"},
 			},
@@ -642,15 +642,15 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 			},
 		},
 		Entries: map[string]*entry.Entry{
-			"w-polaris": {
-				ID: "w-polaris", Facet: entry.World, Text: "polaris is owned by Lin and hosts longtask code",
+			"w-projz": {
+				ID: "w-projz", Facet: entry.World, Text: "projz is owned by Lin and hosts longtask code",
 				Status: entry.Stable, Count: 3, First: "2026-10-02", Last: "2026-10-10", Tagged: true, Origin: entry.Behavior,
-				Object: "polaris",
+				Object: "projz",
 			},
-			"i-polaris": {
-				ID: "i-polaris", Facet: entry.Interaction, Text: "polaris 改动合并前必须先跑 ci-host 门禁",
+			"i-projz": {
+				ID: "i-projz", Facet: entry.Interaction, Text: "projz 改动合并前必须先跑 host-a 门禁",
 				Status: entry.Stable, Count: 3, First: "2026-10-05", Last: "2026-10-12", Tagged: true, Origin: entry.Behavior,
-				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "polaris"}},
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "projz"}},
 			},
 		},
 	}
@@ -676,7 +676,7 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	}
 	// 2. recallTwoLayer brings in non-standing L1 + Block 2 1-hop skeleton edges (time-clean), and entities=false ablates skeleton.
 	idx := collabNames(st)
-	sit := "准备用 task_plan 给 polaris 派一个功能开发任务。"
+	sit := "准备用 task_plan 给 projz 派一个功能开发任务。"
 	withEnt := idx.recallTwoLayer(st, ov, f, "2026-11-20", sit, "", 2048, true)
 	if !strings.Contains(withEnt, "填全 cwd") {
 		t.Errorf("recallTwoLayer missing non-standing L1 rule: %q", withEnt)
@@ -694,19 +694,19 @@ func TestTwoLayerRecallAndHubPage1(t *testing.T) {
 	if strings.Contains(noEnt, "[实体骨架]") || strings.Contains(noEnt, "FutureOwner") {
 		t.Errorf("recall-noent must ablate entity skeleton: %q", noEnt)
 	}
-	// Whole-word ASCII guard prevents "Launch" from matching "launcher" and "ST" from matching "astergate",
+	// Whole-word ASCII guard prevents "Launch" from matching "launcher" and "ST" from matching "datastore",
 	// and ephemeral PR ticket lines are excluded from the entity supplement slot.
 	if collabContainsEntity("填全 launcher 参数", "Launch") {
 		t.Error("Launch must not substring-match launcher")
 	}
-	if collabContainsEntity("检查 astergate 配置", "ST") {
-		t.Error("short ASCII ST must not match astergate")
+	if collabContainsEntity("检查 datastore 配置", "ST") {
+		t.Error("short ASCII ST must not match datastore")
 	}
 	if collabContainsEntity("重写飞书文档", "文档") {
 		t.Error("generic common noun 文档 must not trigger entity expansion")
 	}
-	if !collabContainsEntity("检查 astergate 配置", "astergate") {
-		t.Error("exact whole-word entity astergate should match")
+	if !collabContainsEntity("检查 datastore 配置", "datastore") {
+		t.Error("exact whole-word entity datastore should match")
 	}
 	if !collabEphemeralFact.MatchString("Lin负责PR #13346") {
 		t.Error("ephemeral PR ticket fact should be filtered")
@@ -812,7 +812,7 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 	st := &store.State{
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-ag":  {ID: "n-ag", Type: "project", Name: "astergate", Status: "active", Created: "2026-10-01"},
+				"n-ag":  {ID: "n-ag", Type: "project", Name: "datastore", Status: "active", Created: "2026-10-01"},
 				"n-pg":  {ID: "n-pg", Type: "system", Name: "PG", Status: "active", Created: "2026-10-01"},
 				"n-red": {ID: "n-red", Type: "system", Name: "Redis", Status: "active", Created: "2026-10-01"},
 				"n-cpa": {ID: "n-cpa", Type: "system", Name: "cpa", Status: "active", Created: "2026-10-01"},
@@ -832,22 +832,22 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 			"i-dup2": {
 				ID: "i-dup2", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
 				Text: "派发 Agent 任务时一律配置 bypassPermissions，不向用户提示权限确认。", Count: 3, Kinds: []string{"S3"},
-				First: "2026-10-12", Last: "2026-11-12", Tagged: true, Object: "astergate",
+				First: "2026-10-12", Last: "2026-11-12", Tagged: true, Object: "datastore",
 			},
 			"i-ag-rule1": {
 				ID: "i-ag-rule1", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "在门控脚本中判断 astergate 会话状态时仅使用本机文件时间戳，禁止调用 ops/sess.py 或读取 hub.json 接口，避免触发敏感凭据拦截。", Count: 3,
-				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "astergate",
+				Text: "在检查脚本中判断 datastore 服务状态时只使用本机文件时间戳，禁止调用 scripts/status.sh 或读取远端状态接口，避免触发敏感凭据拦截。", Count: 3,
+				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "datastore",
 			},
 			"i-ag-rule2": {
 				ID: "i-ag-rule2", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "排查 astergate 网关限流报错时优先检查上游配额与路由健康状态，不要盲目重启容器或反复重试，并把排查日志整理到报告目录。", Count: 3,
-				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "astergate",
+				Text: "排查 datastore 服务限流报错时优先检查上游配额与路由健康状态，不要盲目重启容器或反复重试，并把排查日志整理到报告目录。", Count: 3,
+				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "datastore",
 			},
 			"w-repo": {
 				ID: "w-repo", Facet: entry.World, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "repo-internal-shared 是团队共用私有仓库，个人扩展组件不应混入其中，需在个人名下建专属私有仓库。", Count: 3,
-				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "repo-internal-shared",
+				Text: "shared-repo 是团队共用私有仓库，实验组件不应混入其中，需为实验组件单独建专属私有仓库。", Count: 3,
+				First: "2026-10-10", Last: "2026-11-10", Tagged: true, Object: "shared-repo",
 			},
 			"hw-unrelated": {
 				ID: "hw-unrelated", Facet: entry.Tools, Origin: entry.Handwritten, Status: entry.Stable,
@@ -858,7 +858,7 @@ func TestRecallTwoLayerDedupAndEntityFactPriority(t *testing.T) {
 	}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	idx := collabNames(st)
-	sit := "用户问要不要把个人组件放进 repo-internal-shared（里面已有 astergate 扩展），需要派发 Agent 调研。"
+	sit := "用户问要不要把实验组件放进 shared-repo（里面已有 datastore 扩展），需要派发 Agent 调研。"
 	// Tight budget (760 B) where ec.Rules would previously evict w-repo.
 	got := idx.recallTwoLayer(st, nil, f, "2026-11-20", sit, "", 760, true)
 	if strings.Count(got, "bypassPermissions") > 1 {

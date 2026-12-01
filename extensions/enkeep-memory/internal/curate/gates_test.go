@@ -56,10 +56,10 @@ func (s ownerAs) Owner(context.Context) (wire.KBOwner, error) { return s.o, nil 
 // name the curator looks for, so neither the triage nor the checks take "用户" in other people's lines for the owner.
 func TestOwnerNamesDropGeneric(t *testing.T) {
 	c, fx := newCurator(t, &stub.Model{}, "shadow")
-	c.Src = ownerAs{Source: fx, o: wire.KBOwner{Name: "用户", Aliases: []string{"quillmoss", "Owner"}}}
+	c.Src = ownerAs{Source: fx, o: wire.KBOwner{Name: "用户", Aliases: []string{"ownerq", "Owner"}}}
 	c.Cfg.OwnerAliases = []string{"我", "owner", "me"}
 	got := c.ownerNames(context.Background())
-	if len(got) != 1 || got[0] != "quillmoss" {
+	if len(got) != 1 || got[0] != "ownerq" {
 		t.Fatalf("owner names for matching: %v", got)
 	}
 	u := &Unit{Ref: "chats/g", Day: "2026-11-03", Meta: kbsrc.Meta{Kind: "group"},

@@ -1287,7 +1287,7 @@ type collabResult struct {
 	SegmentN map[string]int                                      `json:"segment_n,omitempty"`
 }
 
-const collabDecisionsQueryPrompt = `你是这位用户的主 AI 助手。线上规则提示：涉及具体的人、项目、系统、机器、工具命令或账号，或者要在岔口上替用户选、派活、汇报、验收或问用户之前，先调 decisions_query(tag) 从记忆池查局部规矩、负责人和例外（tag 按空格拆词，所有词以子串同时匹配才命中，结果截断在 3072 字节；用单个实体/工具名如 task_plan、构建机、1Password、项目名、人名，或单个场合词如「派活」「汇报」「提问」「开工」「验收」「排期」「配置」「门禁」最容易命中）。
+const collabDecisionsQueryPrompt = `你是这位用户的主 AI 助手。线上规则提示：涉及具体的人、项目、系统、机器、工具命令或账号，或者要在岔口上替用户选、派活、汇报、验收或问用户之前，先调 decisions_query(tag) 从记忆池查局部规矩、负责人和例外（tag 按空格拆词，所有词以子串同时匹配才命中，结果截断在 3072 字节；用单个实体/工具名如 task_plan、构建机、密码管理器、项目名、人名，或单个场合词如「派活」「汇报」「提问」「开工」「验收」「排期」「配置」「门禁」最容易命中）。
 
 下面给你当前常驻记忆和若干互相独立的情境。对每个情境，判断是否需要调用 decisions_query 查常驻之外的局部规矩、工具规范或实体关系：
 - 纯粹已被常驻覆盖且不涉具体实体/工具细节时返回空数组 []；
@@ -2156,7 +2156,7 @@ func collabIsASCII(s string) bool {
 }
 
 // collabContainsEntity matches n inside situation using whole-word boundaries for pure-ASCII names
-// (preventing "Launch" from matching "launcher" or "ST" from matching "astergate").
+// (preventing "Launch" from matching "launcher" or "ST" from matching "datastore").
 func collabContainsEntity(situation, name string) bool {
 	n := strings.TrimSpace(name)
 	if n == "" {

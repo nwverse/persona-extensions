@@ -7,100 +7,93 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func TestAuditOpsResidentReDefaultBehavior(t *testing.T) {
-	t.Setenv(EnvAuditOpsTerms, "")
-	re := activeAuditOpsResidentRe()
-	if re != auditOpsResidentRe {
-		t.Fatalf("expected default matcher to reuse base auditOpsResidentRe")
-	}
+// clearAuditOpsEnv leaves no ops terms in the environment for the test.
+func clearAuditOpsEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(opsterms.EnvTerms, "")
+	t.Setenv(opsterms.EnvTermsFile, "")
+}
 
-	wantMatch := []string{
-		"在 ci-host 上跑全量测试",
-		"在 build-host 上执行编译与打包",
-		"先到 dev-wsl 上验证 Linux 行为",
-		"修改 prod-server 配置前先备份",
-		"将任务派发到 runner-ci 节点",
-		"检查 edge-node 日志",
-		"先在 ops-box 上复现",
-		"通过 staging-vm 验证迁移",
-		"用 task_plan 分发并行任务",
-		"排查 Cloudflare 路由配置",
-		"检查 email-relay 投递队列",
-		"herdr 会话异常时检查日志",
+func TestAuditOpsResidentDefaultMatchesNothing(t *testing.T) {
+	clearAuditOpsEnv(t)
+	re, err := activeAuditOpsResidentRe(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, text := range wantMatch {
-		if !re.MatchString(text) {
-			t.Errorf("default auditOpsResidentRe should match %q", text)
-		}
+	if re != nil {
+		t.Fatalf("no configured terms must give a nil matcher, got %v", re)
 	}
-
-	wantNoMatch := []string{
-		"事实断言先查原始记录，不凭记忆猜测",
-		"执行语境直接推进到底，设计语境先对齐方案",
-		"发布前先在 zephyr9 上核对摘要",
-		"在内部构建机上核对交付物",
-		"沟通汇报时先给核心结论再补充依据",
-	}
-	for _, text := range wantNoMatch {
-		if re.MatchString(text) {
-			t.Errorf("default auditOpsResidentRe must not match %q", text)
+	for _, text := range []string{"deploy to host-a", "check service-alpha queue", "sync node-b cache", "prod-server"} {
+		if isResidentOpsEntry(re, text) {
+			t.Errorf("unconfigured audit must not flag %q", text)
 		}
 	}
 }
 
-func TestAuditOpsResidentReCustomTermsExtension(t *testing.T) {
-	t.Run("empty_and_blank_env_falls_back_to_base", func(t *testing.T) {
-		t.Setenv(EnvAuditOpsTerms, " ,  , ")
-		if got := activeAuditOpsResidentRe(" , "); got != auditOpsResidentRe {
-			t.Fatalf("expected blank custom terms to fall back to base auditOpsResidentRe")
+func TestAuditOpsResidentConfiguredTerms(t *testing.T) {
+	t.Run("env_and_flag", func(t *testing.T) {
+		clearAuditOpsEnv(t)
+		t.Setenv(opsterms.EnvTerms, "host-a, service-alpha")
+		re, err := activeAuditOpsResidentRe("", "box+1[0]")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{"deploy to host-a", "check SERVICE-ALPHA queue", "restart box+1[0] first"} {
+			if !isResidentOpsEntry(re, text) {
+				t.Errorf("configured audit should flag %q", text)
+			}
+		}
+		for _, text := range []string{"deploy to host-ab", "sync node-b cache", "restart boxx1[0] first", "summarize before details"} {
+			if isResidentOpsEntry(re, text) {
+				t.Errorf("configured audit must not flag %q", text)
+			}
 		}
 	})
 
-	t.Run("env_and_cli_terms_escape_and_preserve_defaults", func(t *testing.T) {
-		t.Setenv(EnvAuditOpsTerms, "zephyr9, build.custom, 内部构建机, ZEPHYR9")
-		re := activeAuditOpsResidentRe("box+1[0], custom-gate")
-
-		wantMatch := []string{
-			// Default generic ops patterns must continue working.
-			"在 ci-host 上运行检查",
-			"用 task_plan 派发任务",
-			"检查 Cloudflare 证书",
-			// Custom ASCII, dotted, regex-metacharacter, and CJK terms.
-			"发布前先在 zephyr9 上核对摘要",
-			"在 ZEPHYR9 上复跑一次",
-			"同步制品到 build.custom 后通知",
-			"在内部构建机上跑回归测试",
-			"排查 box+1[0] 的内存占用",
-			"通过 custom-gate 放行",
+	t.Run("term_files", func(t *testing.T) {
+		clearAuditOpsEnv(t)
+		dataDir := t.TempDir()
+		listPath := filepath.Join(t.TempDir(), "terms.txt")
+		if err := os.WriteFile(listPath, []byte("# ops terms\nnode-b  # build node\n\ncache.v2, \n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		for _, text := range wantMatch {
-			if !re.MatchString(text) {
-				t.Errorf("extended auditOpsResidentRe should match %q", text)
+		if err := os.WriteFile(filepath.Join(dataDir, opsterms.LocalFileName), []byte("service-alpha\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(opsterms.EnvTermsFile, listPath)
+		re, err := activeAuditOpsResidentRe(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{"sync node-b cache", "bump cache.v2", "check service-alpha queue"} {
+			if !isResidentOpsEntry(re, text) {
+				t.Errorf("file-configured audit should flag %q", text)
 			}
 		}
-
-		wantNoMatch := []string{
-			// ASCII whole-word boundaries must prevent partial-token false positives.
-			"检查 myzephyr9 的状态",
-			"检查 zephyr90 的状态",
-			// Regex metacharacters in custom terms must be escaped literally.
-			"同步制品到 buildXcustom 后通知",
-			// Ordinary collaboration principles stay clean.
-			"沟通汇报时先给核心结论再补充依据",
-		}
-		for _, text := range wantNoMatch {
-			if re.MatchString(text) {
-				t.Errorf("extended auditOpsResidentRe must not match %q", text)
+		for _, text := range []string{"sync node-b2 cache", "bump cacheXv2", "ops terms", "build node"} {
+			if isResidentOpsEntry(re, text) {
+				t.Errorf("file-configured audit must not flag %q", text)
 			}
+		}
+	})
+
+	t.Run("missing_file_is_skipped", func(t *testing.T) {
+		clearAuditOpsEnv(t)
+		t.Setenv(opsterms.EnvTermsFile, filepath.Join(t.TempDir(), "absent.txt"))
+		re, err := activeAuditOpsResidentRe(t.TempDir())
+		if err != nil || re != nil {
+			t.Fatalf("missing files must be skipped silently, got re=%v err=%v", re, err)
 		}
 	})
 }
 
-func TestGenerateReviewBundleAuditOpsTermsIntegration(t *testing.T) {
+func TestGenerateReviewBundleAuditOpsTerms(t *testing.T) {
+	clearAuditOpsEnv(t)
 	dir := t.TempDir()
 	today := "2026-11-30"
 	st := &store.State{
@@ -108,7 +101,7 @@ func TestGenerateReviewBundleAuditOpsTermsIntegration(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"i-base": {
 				ID: "i-base", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "事实断言先查原始记录，不凭记忆猜测", Origin: entry.SelfReport,
+				Text: "Check the source record before stating a fact", Origin: entry.SelfReport,
 				Status: entry.Stable, Last: today, Count: 4,
 			},
 		},
@@ -120,26 +113,23 @@ func TestGenerateReviewBundleAuditOpsTermsIntegration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), rawState, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	ovH, err := overview.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := ovH.Update(func(s *overview.State) (bool, error) {
-		// ProfileCore bypasses patternIsOpsRunbook diversion, so a leaked generic ops term stays in standing
-		// and exercises the default auditOpsResidentRe detector.
-		s.Patterns["ov:pc-default-ops"] = &overview.Pattern{
-			ID: "ov:pc-default-ops", Facet: string(entry.Persona), Kind: overview.KindProfileCore,
+		// A profile core line is never diverted as a runbook, so a configured term in it reaches the audit.
+		s.Patterns["ov:pc-a"] = &overview.Pattern{
+			ID: "ov:pc-a", Facet: string(entry.Persona), Kind: overview.KindProfileCore,
 			Lifecycle: overview.Core, Rooted: true,
-			Text:        "默认习惯在 ci-host 上核对构建日志",
+			Text:        "Usually deploys to host-a after review",
 			EvidenceIDs: []string{"i-base"}, ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 4,
 			ActiveWeeks: []string{"2026-W46", "2026-W47"},
 		}
-		// Custom host name not in default ops patterns; only flagged when configured via env or CLI flag.
-		s.Patterns["ov:c-custom-host"] = &overview.Pattern{
-			ID: "ov:c-custom-host", Facet: string(entry.Interaction), Kind: overview.KindContract,
+		s.Patterns["ov:c-b"] = &overview.Pattern{
+			ID: "ov:c-b", Facet: string(entry.Interaction), Kind: overview.KindContract,
 			Lifecycle: overview.Core, Hard: true, Polarity: overview.PolarityCheck,
-			Text:        "发布前先在 zephyr9 上确认变更摘要",
+			Text:        "Check service-alpha queue before a release",
 			EvidenceIDs: []string{"i-base"}, ScenesCount: 3, SourcesCount: 5, UniqueQuotes: 4,
 			ActiveWeeks: []string{"2026-W46", "2026-W47"},
 		}
@@ -147,47 +137,38 @@ func TestGenerateReviewBundleAuditOpsTermsIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	// 1. Default run (empty env): only the generic ci-host pattern hits.
-	t.Setenv(EnvAuditOpsTerms, "")
-	sumDefault, err := GenerateReviewBundle(dir, filepath.Join(t.TempDir(), "default"), "zh-Hans", 4096, today)
-	if err != nil {
-		t.Fatalf("GenerateReviewBundle default: %v", err)
-	}
-	if sumDefault.ResidentOpsHits != 1 {
-		t.Fatalf("default ResidentOpsHits = %d, want 1 (only generic ci-host)", sumDefault.ResidentOpsHits)
-	}
-
-	// 2. Env var extension: both generic ci-host and custom zephyr9 hit.
-	t.Setenv(EnvAuditOpsTerms, "zephyr9, 内部构建机")
-	sumEnv, err := GenerateReviewBundle(dir, filepath.Join(t.TempDir(), "env"), "zh-Hans", 4096, today)
-	if err != nil {
-		t.Fatalf("GenerateReviewBundle env: %v", err)
-	}
-	if sumEnv.ResidentOpsHits != 2 {
-		t.Fatalf("env-extended ResidentOpsHits = %d, want 2 (generic ci-host + custom zephyr9)", sumEnv.ResidentOpsHits)
+	opsHits := func(t *testing.T, args ...string) int {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "out")
+		if err := reviewBundleCmd(append([]string{"-state", dir, "-out", out, "-today", today}, args...)); err != nil {
+			t.Fatalf("review-bundle: %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(out, "summary-v04.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum ReviewBundleSummary
+		if err := json.Unmarshal(raw, &sum); err != nil {
+			t.Fatal(err)
+		}
+		return sum.ResidentOpsHits
 	}
 
-	// 3. CLI flag extension (-audit-ops-terms) with empty env var: both hit in summary-v04.json.
-	t.Setenv(EnvAuditOpsTerms, "")
-	cliOut := filepath.Join(t.TempDir(), "cli")
-	if err := reviewBundleCmd([]string{
-		"-state", dir,
-		"-out", cliOut,
-		"-today", today,
-		"-audit-ops-terms", "zephyr9",
-	}); err != nil {
-		t.Fatalf("reviewBundleCmd with -audit-ops-terms: %v", err)
+	if n := opsHits(t); n != 0 {
+		t.Fatalf("unconfigured ResidentOpsHits = %d, want 0", n)
 	}
-	rawSum, err := os.ReadFile(filepath.Join(cliOut, "summary-v04.json"))
-	if err != nil {
-		t.Fatalf("read summary-v04.json: %v", err)
+	t.Setenv(opsterms.EnvTerms, "host-a")
+	if n := opsHits(t); n != 1 {
+		t.Fatalf("env-configured ResidentOpsHits = %d, want 1", n)
 	}
-	var sumCLI ReviewBundleSummary
-	if err := json.Unmarshal(rawSum, &sumCLI); err != nil {
-		t.Fatalf("unmarshal summary-v04.json: %v", err)
+	if n := opsHits(t, "-audit-ops-terms", "service-alpha"); n != 2 {
+		t.Fatalf("env+flag ResidentOpsHits = %d, want 2", n)
 	}
-	if sumCLI.ResidentOpsHits != 2 {
-		t.Fatalf("cli-extended ResidentOpsHits = %d, want 2", sumCLI.ResidentOpsHits)
+	t.Setenv(opsterms.EnvTerms, "")
+	if err := os.WriteFile(filepath.Join(dir, opsterms.LocalFileName), []byte("service-alpha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := opsHits(t); n != 1 {
+		t.Fatalf("local-file ResidentOpsHits = %d, want 1", n)
 	}
 }

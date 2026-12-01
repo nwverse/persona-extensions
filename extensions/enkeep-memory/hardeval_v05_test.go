@@ -46,7 +46,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-gw":    {ID: "n-gw", Type: "project", Name: "星云网关", Status: "active", Created: "2026-10-01"},
+				"n-gw":    {ID: "n-gw", Type: "project", Name: "示例服务", Status: "active", Created: "2026-10-01"},
 				"n-alpha": {ID: "n-alpha", Type: "person", Name: "占位同事甲", Status: "active", Created: "2026-10-01"},
 				"n-cache": {ID: "n-cache", Type: "system", Name: "极光缓存", Status: "active", Created: "2026-10-01"},
 				"n-later": {ID: "n-later", Type: "person", Name: "未来接手人", Status: "active", Created: "2026-11-22"},
@@ -61,9 +61,9 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 			// Pre-cutoff Focus person objective fact & deep portrait entries.
 			"p-alpha-fact": {
 				ID: "p-alpha-fact", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
-				Part: entry.PartFact, Type: "role", Text: "负责星云网关核心路由模块与容量评审",
+				Part: entry.PartFact, Type: "role", Text: "负责示例服务核心路由模块与容量评审",
 				Status: entry.Stable, Count: 3, First: "2026-10-10", Last: "2026-11-10", Tagged: true, Origin: entry.Behavior,
-				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-10", Who: "person:p-alpha", Quote: "星云网关核心路由这边我负责"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-10", Who: "person:p-alpha", Quote: "示例服务核心路由这边我负责"}},
 			},
 			"p-alpha-eval": {
 				ID: "p-alpha-eval", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
@@ -81,7 +81,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 			"p-alpha-sum": {
 				ID: "p-alpha-sum", Facet: entry.People, Grain: entry.Abstract, Person: "person:p-alpha",
 				Part: people.PartPortraitSummary, Inferred: true, Type: "portrait_summary",
-				Text:   "星云网关核心负责人，沟通直接偏数据驱动，对齐方案时建议附量化基线与备选路径。",
+				Text:   "示例服务核心负责人，沟通直接偏数据驱动，对齐方案时建议附量化基线与备选路径。",
 				Status: entry.Stable, Count: 2, First: "2026-11-01", Last: "2026-11-12", Tagged: true, Origin: entry.Behavior,
 			},
 			// Post-cutoff Focus person entry that must NOT leak before 2026-11-15.
@@ -114,7 +114,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 			},
 			"w-weak-stale": {
 				ID: "w-weak-stale", Facet: entry.World, Predicate: "waiting_on",
-				Subject: "星云网关", Target: "占位同事甲", Text: "星云网关 waiting_on 占位同事甲 审批旧工单",
+				Subject: "示例服务", Target: "占位同事甲", Text: "示例服务 waiting_on 占位同事甲 审批旧工单",
 				Status: entry.Stable, Count: 3, First: "2026-10-01", Last: "2026-10-05", Tagged: true, Origin: entry.Behavior,
 			},
 			// Pre-cutoff and post-cutoff entries backing portrait claims (Origin=Behavior keeps e-pt-pre out of Band 1B
@@ -194,12 +194,12 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	}
 	// 4. Pre-cutoff project-scoped rule -> stays out of global standing, reachable via recall & decisions_query.
 	ls.Rules["lr-proj-gw"] = &ledger.LedgerRule{
-		ID: "lr-proj-gw", Kind: ledger.KindRule, Scope: "project:星云网关", Polarity: ledger.PolarityCheck,
-		CompactText:    "星云网关灰度变更前必须核对上游配额与回滚快照。",
-		Text:           "星云网关灰度变更前必须核对上游配额与回滚快照。",
+		ID: "lr-proj-gw", Kind: ledger.KindRule, Scope: "project:示例服务", Polarity: ledger.PolarityCheck,
+		CompactText:    "示例服务灰度变更前必须核对上游配额与回滚快照。",
+		Text:           "示例服务灰度变更前必须核对上游配额与回滚快照。",
 		Status:         ledger.StatusActive,
 		Origin:         ledger.OriginExtracted,
-		Subjects:       []string{"星云网关", "灰度"},
+		Subjects:       []string{"示例服务", "灰度"},
 		EvidenceCount:  3,
 		DistinctDays:   []string{"2026-10-20", "2026-11-02"},
 		FirstSeen:      "2026-10-20",
@@ -371,7 +371,7 @@ func TestHardEvalV05ResidentFourSectionsAndZeroPollution(t *testing.T) {
 		"build-host-01",
 		"人物画像（",
 		"人物客观信息（",
-		"星云网关核心负责人",
+		"示例服务核心负责人",
 		"技术判断稳健且看重基线数据",
 		"评审前偏好先看到量化指标",
 	} {
@@ -424,7 +424,7 @@ func TestHardEvalV05TimeCleanSlicingNoLeak(t *testing.T) {
 	}
 	mems := heMemoriesWithV05(st, ov, nil, f, "2026-11-15", 16384, v05)
 	page := collabHubPage1WithV05(st, ov, f, "2026-11-15", 16384, v05)
-	rec := collabNames(st).recallTwoLayerWithV05(st, ov, f, "2026-11-15", "需要找占位同事甲和未来联系人丙讨论星云网关", mems["resident"], 2048, true, v05)
+	rec := collabNames(st).recallTwoLayerWithV05(st, ov, f, "2026-11-15", "需要找占位同事甲和未来联系人丙讨论示例服务", mems["resident"], 2048, true, v05)
 
 	var pageTexts strings.Builder
 	for _, e := range page {
@@ -512,7 +512,7 @@ func TestHardEvalV05HubPage1AndDecisionsQueryHitsPortraitAndFocusPerson(t *testi
 		t.Errorf("hubDecisionsQuery missed Focus person dual-channel entries:\n%s", dqPerson)
 	}
 
-	dqProjRule := hubDecisionsQuery(page, []string{"星云网关 灰度"}, decisionsQueryMaxBytes)
+	dqProjRule := hubDecisionsQuery(page, []string{"示例服务 灰度"}, decisionsQueryMaxBytes)
 	if !strings.Contains(dqProjRule, "[lr-proj-gw]") {
 		t.Errorf("hubDecisionsQuery missed project-scoped ledger rule lr-proj-gw:\n%s", dqProjRule)
 	}
@@ -547,7 +547,7 @@ func TestHardEvalV05RecallTwoLayerAndDenoising(t *testing.T) {
 	if strings.Contains(mems["resident"], "工程评审优先追问可复现证据链") {
 		t.Errorf("values_beliefs portrait claim should remain recall-only, not standing:\n%s", mems["resident"])
 	}
-	sit := "准备找小甲推进星云网关灰度变更，并核对极光缓存默认超时参数配置以及评审原则和证据链边界条件。"
+	sit := "准备找小甲推进示例服务灰度变更，并核对极光缓存默认超时参数配置以及评审原则和证据链边界条件。"
 	withEnt := idx.recallTwoLayerWithV05(st, ov, f, "2026-11-15", sit, mems["resident"], 2048, true, v05)
 	if !strings.Contains(withEnt, "核对上游配额与回滚快照") {
 		t.Errorf("recallTwoLayerWithV05 missing non-standing project ledger rule:\n%s", withEnt)
@@ -598,7 +598,7 @@ func TestHardEvalV05LegacyCompatibilityAndHelpers(t *testing.T) {
 		t.Fatalf("empty heV05Options diverged from legacy collabHubPage1: %d vs %d", len(legacyPage), len(v05EmptyPage))
 	}
 	idx := collabNames(st)
-	sit := "星云网关需要检查极光缓存配置。"
+	sit := "示例服务需要检查极光缓存配置。"
 	if idx.recallTwoLayer(st, ov, f, "2026-11-15", sit, legacyMems["resident"], 2048, true) !=
 		idx.recallTwoLayerWithV05(st, ov, f, "2026-11-15", sit, legacyMems["resident"], 2048, true, heV05Options{}) {
 		t.Fatal("empty heV05Options diverged from legacy recallTwoLayer")

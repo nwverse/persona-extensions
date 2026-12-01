@@ -70,7 +70,7 @@ var contractHardCue = regexp.MustCompile(`以后(都|一律|别|不要|不许)|�
 
 // properNounShellRe catches concrete single-incident hardware/software/external-product proper nouns that should
 // not leak into de-shelled universal principles or universal collaboration contracts (v0.4.0 §1.4).
-var properNounShellRe = regexp.MustCompile(`(?i)\b(owc|thunderbolt|sonoma|sequoia|ventura|whoop|feishu[-_]cli|discord|slack|telegram|whatsapp|notion|linear|jira|github\s+actions|docker\s+hub|homebrew)\b`)
+var properNounShellRe = regexp.MustCompile(`(?i)\b(thunderbolt|sonoma|sequoia|ventura|feishu[-_]cli|discord|slack|telegram|whatsapp|notion|linear|jira|github\s+actions|docker\s+hub|homebrew)\b`)
 
 // hasProperNounOrOps reports whether any of texts names a concrete host, tool, CLI command, API, repository,
 // platform-specific workflow mechanism, or single-incident hardware/software shell (v0.4.0 §1.3/§1.4).

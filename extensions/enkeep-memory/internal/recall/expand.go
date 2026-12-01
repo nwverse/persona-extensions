@@ -421,7 +421,7 @@ func matchEntities(st *store.State, qq string, words []string) []matchedEntity {
 			if len(nq) < 3 {
 				return false, false
 			}
-			// Pure ASCII entity names require exact or whole-token match so "st" never matches "astergate"
+			// Pure ASCII entity names require exact or whole-token match so "st" never matches "datastore"
 			// and "launch" never matches "launcher".
 			if nq == qq || slices.Contains(words, nq) {
 				return true, true
@@ -606,7 +606,7 @@ func expandEntities(st *store.State, q Query, qq string, words []string, today s
 		}
 
 		// 1. Structural skeleton edges from st.Graph.
-		// Prune incoming depends_on fan-in edges when a shared hub (e.g. astergate) has >2 dependents so
+		// Prune incoming depends_on fan-in edges when a shared hub (e.g. a gateway service) has >2 dependents so
 		// unrelated upstream projects do not flood the entity context.
 		if idx != nil && ent.nodeID != "" {
 			inDeps := 0

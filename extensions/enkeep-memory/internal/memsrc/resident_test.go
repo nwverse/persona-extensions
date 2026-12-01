@@ -367,7 +367,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"ops-stale": {
 			ID: "ops-stale", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "旧版 cloudflare 额度 90% 分流策略", Count: 15, Last: "2026-09-10", Tagged: true,
+			Text: "旧版 CDN 额度 90% 分流策略", Count: 15, Last: "2026-09-10", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		"eph-1": {

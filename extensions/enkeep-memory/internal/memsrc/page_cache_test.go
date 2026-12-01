@@ -262,7 +262,7 @@ func makeSyntheticV05Extra(day string) Extra {
 				Name:            "占位伙伴甲",
 				Aliases:         []string{"PartnerA"},
 				PortraitTier:    entry.PortraitTierFocus,
-				Facts:           []string{"负责星云网关验收"},
+				Facts:           []string{"负责示例服务验收"},
 				PortraitSummary: "重视量化指标与边界条件。",
 				Inferred:        []string{"偏好先看测试证据"},
 				UpdatedAt:       day,

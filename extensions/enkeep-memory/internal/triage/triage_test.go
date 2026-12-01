@@ -97,16 +97,16 @@ func TestR3IgnoresGenericOwnerNames(t *testing.T) {
 		return Decide(Chat{Meta: kbsrc.Meta{ID: "g", Kind: "group", Relevance: 10}, Lines: lines(append(slices.Clone(quiet), extra...)...),
 			OwnerNames: names}, cfg)
 	}
-	if d := group([]string{"用户", "quillmoss"}); d.Rule == RMention {
+	if d := group([]string{"用户", "ownerq"}); d.Rule == RMention {
 		t.Fatalf("\"用户\" five times is not a mention of the owner: %s %s", d.Rule, d.Reason)
 	}
-	if d := group([]string{"用户", "quillmoss", "owner", "我"}); d.Rule == RMention {
+	if d := group([]string{"用户", "ownerq", "owner", "我"}); d.Rule == RMention {
 		t.Fatalf("generic owner_aliases (owner, 我) never match: %s", d.Rule)
 	}
-	if d := group([]string{"用户", "quillmoss"}, "10:07 B: @quillmoss 帮忙看下"); d.Rule != RMention || d.Action != Window {
+	if d := group([]string{"用户", "ownerq"}, "10:07 B: @ownerq 帮忙看下"); d.Rule != RMention || d.Action != Window {
 		t.Fatalf("an @-mention of the owner is R3: %s %s", d.Rule, d.Action)
 	}
-	if d := group([]string{"用户", "quillmoss"}, "10:07 B: 这个问题问问 quillmoss 吧"); d.Rule != RMention {
+	if d := group([]string{"用户", "ownerq"}, "10:07 B: 这个问题问问 ownerq 吧"); d.Rule != RMention {
 		t.Fatalf("the owner's real name written out is R3: %s", d.Rule)
 	}
 }

@@ -15,12 +15,12 @@ func TestSearchOneHopEntityExpansion(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"i-proj": {
 				ID: "i-proj", Facet: entry.Interaction, Status: entry.Stable, Count: 3, Last: "2026-11-20",
-				Text:   "在星云网关里改动前必须先跑契约测试",
-				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "星云网关"}},
-				Impact: entry.Impact{Moment: "dispatch", Action: "先跑契约测试", Object: "星云网关"},
+				Text:   "在示例服务里改动前必须先跑契约测试",
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "示例服务"}},
+				Impact: entry.Impact{Moment: "dispatch", Action: "先跑契约测试", Object: "示例服务"},
 				Evidence: []entry.Evidence{
-					{Source: "S1", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "星云网关改动前一定要先跑契约测试"},
-					{Source: "S1", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "星云网关改动前一定要先跑契约测试"}, // duplicate
+					{Source: "S1", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "示例服务改动前一定要先跑契约测试"},
+					{Source: "S1", Day: "2026-11-19", Who: entry.WhoSelf, Quote: "示例服务改动前一定要先跑契约测试"}, // duplicate
 					{Source: "S1", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "不跑契约测试不许合进主分支"},
 				},
 			},
@@ -36,7 +36,7 @@ func TestSearchOneHopEntityExpansion(t *testing.T) {
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "星云网关", Status: "active"},
+				"n-proj-1": {ID: "n-proj-1", Type: "project", Name: "示例服务", Status: "active"},
 				"n-proj-2": {ID: "n-proj-2", Type: "repo", Name: "极光鉴权库", Status: "active"},
 				"n-pers-1": {ID: "n-pers-1", Type: "person", Name: "甲乙丙负责人", Status: "active"},
 				"n-top-1":  {ID: "n-top-1", Type: "topic", Name: "泛泛话题", Status: "active"},
@@ -49,13 +49,13 @@ func TestSearchOneHopEntityExpansion(t *testing.T) {
 		},
 	}
 
-	res := Search(st, Query{Text: "星云网关"})
+	res := Search(st, Query{Text: "示例服务"})
 	if len(res.Entities) != 1 {
 		t.Fatalf("Entities = %d, want 1", len(res.Entities))
 	}
 	ec := res.Entities[0]
-	if ec.Name != "星云网关" {
-		t.Fatalf("Entity name = %q, want 星云网关", ec.Name)
+	if ec.Name != "示例服务" {
+		t.Fatalf("Entity name = %q, want 示例服务", ec.Name)
 	}
 	if len(ec.Skeleton) != 2 {
 		t.Fatalf("Skeleton edges = %+v, want 2 (owns + depends_on, excluding noise 'about')", ec.Skeleton)
@@ -85,7 +85,7 @@ func TestSearchOneHopEntityExpansion(t *testing.T) {
 	}
 
 	// SkeletonNeighbors helper returns structural neighbors only.
-	nbs := SkeletonNeighbors(st, []string{"星云网关"}, 4)
+	nbs := SkeletonNeighbors(st, []string{"示例服务"}, 4)
 	if len(nbs) != 2 {
 		t.Fatalf("SkeletonNeighbors = %v, want 2", nbs)
 	}
@@ -99,7 +99,7 @@ func TestEntityExpansionPurityAndHubFanIn(t *testing.T) {
 				"n-us":     {ID: "n-us", Type: "org", Name: "US", Status: "active"},
 				"n-launch": {ID: "n-launch", Type: "project", Name: "Launch", Status: "active"},
 				"n-doc":    {ID: "n-doc", Type: "topic", Name: "文档", Status: "active"},
-				"n-hub":    {ID: "n-hub", Type: "service", Name: "astergate", Status: "active"},
+				"n-hub":    {ID: "n-hub", Type: "service", Name: "datastore", Status: "active"},
 				"n-owner":  {ID: "n-owner", Type: "person", Name: "网关负责人", Status: "active"},
 				"n-dep1":   {ID: "n-dep1", Type: "project", Name: "p1", Status: "active"},
 				"n-dep2":   {ID: "n-dep2", Type: "project", Name: "p2", Status: "active"},
@@ -117,10 +117,10 @@ func TestEntityExpansionPurityAndHubFanIn(t *testing.T) {
 			},
 		},
 	}
-	// Short ASCII "ST" must never match "astergate", "Launch" must never match "launcher", and "文档" must not expand.
-	res := Search(st, Query{Text: "astergate launcher 文档配置"})
-	if len(res.Entities) != 1 || res.Entities[0].Name != "astergate" {
-		t.Fatalf("expected only astergate matched, got %+v", res.Entities)
+	// Short ASCII "ST" must never match "datastore", "Launch" must never match "launcher", and "文档" must not expand.
+	res := Search(st, Query{Text: "datastore launcher 文档配置"})
+	if len(res.Entities) != 1 || res.Entities[0].Name != "datastore" {
+		t.Fatalf("expected only datastore matched, got %+v", res.Entities)
 	}
 	// Hub fan-in (>2 incoming depends_on) must be pruned while keeping owns and outgoing depends_on.
 	skel := res.Entities[0].Skeleton
@@ -135,32 +135,32 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 		Entries: map[string]*entry.Entry{
 			"ops-fresh": {
 				ID: "ops-fresh", Facet: entry.Tools, Status: entry.Stable, Count: 2, Last: "2026-11-20",
-				Object: "nebulagate", Text: "nebulagate 升级前需刷新健康检查缓存",
+				Object: "orbitdb", Text: "orbitdb 升级前需刷新健康检查缓存",
 			},
 			"ops-stale": {
 				ID: "ops-stale", Facet: entry.Tools, Status: entry.Stable, Count: 2, Last: "2026-10-01",
-				Object: "nebulagate", Text: "nebulagate 旧脚本已废弃提示",
+				Object: "orbitdb", Text: "orbitdb 旧脚本已废弃提示",
 			},
 			"ep-expired": {
 				ID: "ep-expired", Facet: entry.World, Type: "status", Status: entry.Stable, Count: 1, Last: "2026-11-01",
-				Subject: "project:nebulagate", Text: "nebulagate PR #1234 卡在测试",
+				Subject: "project:orbitdb", Text: "orbitdb PR #1234 卡在测试",
 			},
 			"ep-recent": {
 				ID: "ep-recent", Facet: entry.World, Type: "status", Status: entry.Candidate, Count: 1, Last: "2026-11-22",
-				Subject: "nebulagate", Text: "nebulagate 正在灰度验证",
+				Subject: "orbitdb", Text: "orbitdb 正在灰度验证",
 			},
 			"w-about": {
 				ID: "w-about", Facet: entry.World, Predicate: "about", Status: entry.Stable, Count: 3, Last: "2026-11-25",
-				Subject: "nebulagate", Text: "nebulagate 关联某个文档",
+				Subject: "orbitdb", Text: "orbitdb 关联某个文档",
 			},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "nebulagate", Status: "active"},
-				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "nebula", MergedInto: "n-sys-1", Status: "candidate"},
+				"n-sys-1":  {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
+				"n-sys-2":  {ID: "n-sys-2", Type: "system", Name: "orbit", MergedInto: "n-sys-1", Status: "candidate"},
 				"n-p-1":    {ID: "n-p-1", Type: "person", Name: "林明远", Status: "active"},
 				"n-p-2":    {ID: "n-p-2", Type: "person", Name: "陈明", Status: "active"},
-				"n-task-1": {ID: "n-task-1", Type: "task", Name: "nebulagate task", Status: "archived"},
+				"n-task-1": {ID: "n-task-1", Type: "task", Name: "orbitdb task", Status: "archived"},
 			},
 			Assertions: map[string]*store.Assertion{
 				"a-own":   {ID: "a-own", S: "n-p-1", P: "owns", O: "n-sys-2", Status: "active", ValidFrom: "2026-11-10"},
@@ -173,13 +173,13 @@ func TestRecallConsumesMergedEntitiesSkipsArchivedAndDecaysEphemeral(t *testing.
 		},
 	}
 
-	// Querying by the merged alias "nebula" resolves to canonical entity "nebulagate".
-	res := Search(st, Query{Text: "nebula"})
-	if len(res.Entities) != 1 || res.Entities[0].Name != "nebulagate" {
-		t.Fatalf("expected merged canonical entity nebulagate, got %+v", res.Entities)
+	// Querying by the merged alias "orbit" resolves to canonical entity "orbitdb".
+	res := Search(st, Query{Text: "orbit"})
+	if len(res.Entities) != 1 || res.Entities[0].Name != "orbitdb" {
+		t.Fatalf("expected merged canonical entity orbitdb, got %+v", res.Entities)
 	}
-	if len(res.Entities[0].Skeleton) != 1 || res.Entities[0].Skeleton[0].From != "林明远" || res.Entities[0].Skeleton[0].To != "nebulagate" {
-		t.Errorf("expected owns edge resolved to canonical nebulagate, got %+v", res.Entities[0].Skeleton)
+	if len(res.Entities[0].Skeleton) != 1 || res.Entities[0].Skeleton[0].From != "林明远" || res.Entities[0].Skeleton[0].To != "orbitdb" {
+		t.Errorf("expected owns edge resolved to canonical orbitdb, got %+v", res.Entities[0].Skeleton)
 	}
 	// Expired ephemeral (>= 14d) and stopped "about" world entries must be excluded; fresh ops ranks above 57d ops.
 	var hitIDs []string
