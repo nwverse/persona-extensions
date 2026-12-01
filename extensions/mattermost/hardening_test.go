@@ -196,3 +196,75 @@ func TestConcurrentInitAndReadsNoRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestMissingPostAuthorFallsBackWithoutAbortingChannel(t *testing.T) {
+	var missingLookups int
+	var mu sync.Mutex
+	unauthorizedUsers := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v4/channels/channel-1/posts":
+			_ = json.NewEncoder(w).Encode(postList{
+				Order: []string{"post-3", "post-2", "post-1"},
+				Posts: map[string]post{
+					"post-3": {ID: "post-3", CreateAt: 3000, UserID: "user-2", ChannelID: "channel-1", Message: "active author message"},
+					"post-2": {ID: "post-2", CreateAt: 2000, UserID: "deleted-user-1", ChannelID: "channel-1", Message: "second message from deleted user"},
+					"post-1": {ID: "post-1", CreateAt: 1000, UserID: "deleted-user-1", ChannelID: "channel-1", Message: "first message from deleted user"},
+				},
+			})
+		case "/api/v4/users/user-2":
+			mu.Lock()
+			unauth := unauthorizedUsers
+			mu.Unlock()
+			if unauth {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(user{ID: "user-2", Username: "reviewer"})
+		case "/api/v4/users/deleted-user-1":
+			mu.Lock()
+			missingLookups++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	a := &app{client: newClient(srv.URL, testToken)}
+	text, err := a.callTool(t.Context(), "mattermost_posts", json.RawMessage(`{"channel_id":"channel-1"}`))
+	if err != nil {
+		t.Fatalf("mattermost_posts aborted on 404 post author: %v", err)
+	}
+	if !strings.Contains(text, "by reviewer:") || !strings.Contains(text, "by Mattermost user:\nfirst message from deleted user") {
+		t.Fatalf("unexpected mattermost_posts output:\n%s", text)
+	}
+	mu.Lock()
+	lookupsAfterTool := missingLookups
+	mu.Unlock()
+	if lookupsAfterTool != 1 {
+		t.Fatalf("deleted user looked up %d times in one tool call, want 1", lookupsAfterTool)
+	}
+
+	v, err := a.page(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{Mode: "posts", ChannelID: "channel-1"})
+	if err != nil {
+		t.Fatalf("posts UI page aborted on 404 post author: %v", err)
+	}
+	if err := wire.CheckView(v); err != nil {
+		t.Fatalf("posts UI CheckView: %v", err)
+	}
+	if len(v.Sections[0].Items) != 3 {
+		t.Fatalf("expected 3 message items, got %d", len(v.Sections[0].Items))
+	}
+
+	// Auth errors on user lookups must still surface instead of being masked.
+	mu.Lock()
+	unauthorizedUsers = true
+	mu.Unlock()
+	if _, err := a.callTool(t.Context(), "mattermost_posts", json.RawMessage(`{"channel_id":"channel-1"}`)); err == nil {
+		t.Fatal("expected auth error on 401 user lookup")
+	}
+}
