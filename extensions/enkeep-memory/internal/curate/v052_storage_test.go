@@ -373,12 +373,12 @@ func TestCoWSnapshotIsolation(t *testing.T) {
 	wg.Wait()
 
 	// Verify snap0 retained its exact pre-mutation fields despite 40 rounds of mutations on the live store.
-	if snap0.State.Entries[a1].Text != origText || snap0.State.Entries[a1].Parent != origParent || len(snap0.State.Entries[a1].Evidence) != origEvCount {
-		t.Fatalf("CoW violation: snap0 entry mutated from (%q,%q,%d) to (%q,%q,%d)",
+	if snap0.State.Entries[a1].Shown() != origText || snap0.State.Entries[a1].Pinned || snap0.State.Entries[a1].Parent != origParent || len(snap0.State.Entries[a1].Evidence) != origEvCount {
+		t.Fatalf("CoW violation: snap0 entry mutated from (%q,pinned=false,%q,%d) to (%q,pinned=%v,%q,%d)",
 			origText, origParent, origEvCount,
-			snap0.State.Entries[a1].Text, snap0.State.Entries[a1].Parent, len(snap0.State.Entries[a1].Evidence))
+			snap0.State.Entries[a1].Shown(), snap0.State.Entries[a1].Pinned, snap0.State.Entries[a1].Parent, len(snap0.State.Entries[a1].Evidence))
 	}
-	if c.St.S.Entries[a1].Text != "mutated-by-user" || !c.St.S.Entries[a1].Pinned {
+	if c.St.S.Entries[a1].Shown() != "mutated-by-user" || !c.St.S.Entries[a1].Pinned {
 		t.Fatalf("live store did not receive expected mutations: %+v", c.St.S.Entries[a1])
 	}
 }
