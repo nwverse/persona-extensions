@@ -15,7 +15,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -63,82 +62,6 @@ func ownerUITokenFrom(ctx context.Context, values map[string]string) string {
 		}
 	}
 	return ""
-}
-
-// uiNamespace dispatches ui.render, ui.action, and ui.image with full SDK parity while capturing
-// Hub-issued top-level owner_ui_token on ui.action before sdk/go sync adds the field to wire.UIParams.
-func (a *app) uiNamespace(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	if method == "image" {
-		var img wire.UIImageParams
-		if err := json.Unmarshal(raw, &img); err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
-		}
-		if _, ok := a.uiPage(img.Contribution); !ok {
-			return nil, ext.NoContribution(img.Contribution)
-		}
-		return nil, ext.UnknownMethod("ui.image")
-	}
-	if method != "render" && method != "action" {
-		return nil, ext.UnknownMethod("ui." + method)
-	}
-	r := &ext.UIRequest{Hub: a.hub}
-	if err := json.Unmarshal(raw, &r.UIParams); err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
-	}
-	pg, ok := a.uiPage(r.Contribution)
-	if !ok {
-		return nil, ext.NoContribution(r.Contribution)
-	}
-	switch method {
-	case "render":
-		if pg.Render == nil {
-			return nil, ext.UnknownMethod("ui.render")
-		}
-		return pg.Render(ctx, r)
-	case "action":
-		var meta struct {
-			OwnerUIToken string `json:"owner_ui_token"`
-		}
-		_ = json.Unmarshal(raw, &meta)
-		if tok := strings.TrimSpace(meta.OwnerUIToken); tok != "" {
-			ctx = withOwnerUIToken(ctx, tok)
-		} else if r.Values != nil {
-			if tok := strings.TrimSpace(r.Values["owner_ui_token"]); tok != "" {
-				ctx = withOwnerUIToken(ctx, tok)
-			}
-		}
-		if pg.Action != nil {
-			res, err := pg.Action(ctx, r)
-			if err != nil {
-				return nil, err
-			}
-			if res != nil && (res.View != nil || res.Toast != "" || res.OpenURL != "" || res.Push != nil || res.Pop || res.Lines != nil || res.Items != nil) {
-				return res, nil
-			}
-		}
-		if pg.Render == nil {
-			return wire.ActionResult{}, nil
-		}
-		v, err := pg.Render(ctx, r)
-		if err != nil {
-			return nil, err
-		}
-		return wire.ActionResult{View: v}, nil
-	}
-	return nil, ext.UnknownMethod("ui." + method)
-}
-
-func (a *app) uiPage(id string) (ext.Page, bool) {
-	switch id {
-	case "enkeep-memory":
-		return ext.Page{Render: a.home, Action: a.homeAction}, true
-	case "enkeep-memory-today":
-		return ext.Page{Render: a.today}, true
-	case "enkeep-memory-health":
-		return ext.Page{Render: a.health, Action: a.healthAction}, true
-	default:
-		return ext.Page{}, false
-	}
 }
 
 // rbFeedback holds transient in-memory structured feedback rendered inside the rulebook page

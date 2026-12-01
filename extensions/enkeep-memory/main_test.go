@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,12 +133,20 @@ func TestManifestDefaults(t *testing.T) {
 				AgentTools []string `json:"agent_tools"`
 			} `json:"connectors"`
 		} `json:"contributes"`
+		Permissions struct {
+			Hub []string `json:"hub"`
+		} `json:"permissions"`
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.5.2" {
-		t.Errorf("manifest version = %q, want 0.5.2", m.Version)
+	if m.Version != "0.5.3" {
+		t.Errorf("manifest version = %q, want 0.5.3", m.Version)
+	}
+	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
+		if !slices.Contains(m.Permissions.Hub, wantScope) {
+			t.Errorf("manifest permissions.hub missing %q: %v", wantScope, m.Permissions.Hub)
+		}
 	}
 	for _, k := range []string{"daily_at", "weekly_at"} {
 		if got := m.Configuration.Properties[k].Pattern; got != "^$|^[0-2][0-9]:[0-5][0-9]$" {
@@ -177,15 +186,16 @@ func TestManifestDefaults(t *testing.T) {
 	if len(m.Contributes.Connectors) == 0 {
 		t.Fatal("missing connector declaration")
 	}
-	foundPeopleTool := false
-	for _, name := range m.Contributes.Connectors[0].AgentTools {
-		if name == "enkeep_people_manage" {
-			foundPeopleTool = true
-			break
+	agentTools := m.Contributes.Connectors[0].AgentTools
+	for _, required := range []string{"enkeep_people_manage", "enkeep_rule_list", "enkeep_rulebook_render"} {
+		if !slices.Contains(agentTools, required) {
+			t.Errorf("manifest agent_tools missing %s: %v", required, agentTools)
 		}
 	}
-	if !foundPeopleTool {
-		t.Errorf("manifest agent_tools missing enkeep_people_manage: %v", m.Contributes.Connectors[0].AgentTools)
+	for _, forbidden := range []string{"enkeep_rule_upsert", "enkeep_rule_retire"} {
+		if slices.Contains(agentTools, forbidden) {
+			t.Errorf("manifest agent_tools must not expose write action %s: %v", forbidden, agentTools)
+		}
 	}
 }
 

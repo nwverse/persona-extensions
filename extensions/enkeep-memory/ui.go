@@ -547,6 +547,9 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	if p, busy := c.Live.Progress(); changes && busy {
 		return &wire.ActionResult{Toast: progressText(p, time.Now()) + t.s("。跑完再改；现在看到的是上次整理完的结果。", ". Change it after the run; what you see is the last finished result.")}, nil
 	}
+	if tok := strings.TrimSpace(r.OwnerUIToken); tok != "" {
+		ctx = withOwnerUIToken(ctx, tok)
+	}
 	v4toast, handled, v4err := a.v4Action(ctx, &s, r.Action, r.Values, t)
 	switch act := r.Action; {
 	case handled:

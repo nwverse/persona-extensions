@@ -273,11 +273,12 @@ func listed(list []tool, name string) bool {
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var in struct {
-		Contribution  string          `json:"contribution"`
-		Name          string          `json:"name"`
-		Args          json.RawMessage `json:"args"`
-		RequestID     string          `json:"request_id"`
-		CallerSession string          `json:"caller_session"`
+		Contribution   string          `json:"contribution"`
+		Name           string          `json:"name"`
+		Args           json.RawMessage `json:"args"`
+		RequestID      string          `json:"request_id"`
+		ConversationID string          `json:"conversation_id"`
+		CallerSession  string          `json:"caller_session"`
 	}
 	if len(raw) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(raw))
@@ -320,8 +321,12 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		if !listed(writeTools, in.Name) {
 			return nil, &ext.Error{Code: "invalid", Message: "unknown action " + in.Name}
 		}
+		callerSession := strings.TrimSpace(in.ConversationID)
+		if callerSession == "" {
+			callerSession = strings.TrimSpace(in.CallerSession)
+		}
 		text, err := a.doOnce(in.RequestID, func() (string, error) {
-			return a.callToolWithMeta(ctx, in.Name, in.Args, in.RequestID, in.CallerSession)
+			return a.callToolWithMeta(ctx, in.Name, in.Args, in.RequestID, callerSession)
 		})
 		if err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: err.Error()}

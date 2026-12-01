@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,12 +122,12 @@ func TestLedgerWriteAndWithdrawRPC(t *testing.T) {
 		t.Fatalf("expected mirrored rulebook tag, got %v", tags)
 	}
 
-	// 409 Conflict decodes current_head_id cleanly.
+	// 409 Conflict decodes current_head_id and existing_id cleanly.
 	h.Call = func(context.Context, string, any, any) error {
 		return &ext.Error{
 			Code:    "conflict",
 			Message: "entry already superseded",
-			Data:    json.RawMessage(`{"current_head_id":"r9"}`),
+			Data:    json.RawMessage(`{"current_head_id":"r9","existing_id":"r8"}`),
 		}
 	}
 	_, err = h.WriteEntry(ctx, LedgerWriteRequest{
@@ -138,11 +139,11 @@ func TestLedgerWriteAndWithdrawRPC(t *testing.T) {
 		ExpectedHeadID: "r1",
 	})
 	var ce *ConflictError
-	if !errors.Is(err, ErrConflict) || !errors.As(err, &ce) || ce.CurrentHeadID != "r9" {
-		t.Fatalf("conflict err = %v, want ConflictError(current_head_id=r9)", err)
+	if !errors.Is(err, ErrConflict) || !errors.As(err, &ce) || ce.CurrentHeadID != "r9" || ce.ExistingID != "r8" {
+		t.Fatalf("conflict err = %v, want ConflictError(current_head_id=r9, existing_id=r8)", err)
 	}
 
-	// Permission denied on write returns ErrNoScope with assistant.entries.write scope.
+	// Permission denied on write with {scope} returns ErrNoScope with assistant.entries.write scope.
 	h.Call = func(context.Context, string, any, any) error {
 		return &ext.Error{
 			Code:    "permission_denied",
@@ -160,6 +161,26 @@ func TestLedgerWriteAndWithdrawRPC(t *testing.T) {
 	var denied *LedgerDenied
 	if !errors.Is(err, ErrNoScope) || !errors.As(err, &denied) || denied.Scope != LedgerWriteScope {
 		t.Fatalf("denied write err = %v, want LedgerDenied(%s)", err, LedgerWriteScope)
+	}
+
+	// Permission denied without {scope} data (e.g. caller role not in rulebook writers.roles)
+	// preserves the hub message instead of misreporting a missing extension grant.
+	h.Call = func(context.Context, string, any, any) error {
+		return &ext.Error{
+			Code:    "permission_denied",
+			Message: "assistant.entries.write: rulebook demo-handbook takes this write only from the owner on the app screen or a conversation of its writer roles",
+		}
+	}
+	_, err = h.WriteEntry(ctx, LedgerWriteRequest{
+		Entry: LedgerEntry{
+			Type: "rule",
+			Text: "Updated rule",
+			Rule: &LedgerRule{Rulebook: "demo-handbook", Key: "ops.review", Group: "ops"},
+		},
+		CallerSession: "side-session",
+	})
+	if err == nil || errors.Is(err, ErrNoScope) || !strings.Contains(err.Error(), "writer roles") {
+		t.Fatalf("writer-role denial err = %v, want hub message without ErrNoScope", err)
 	}
 
 	// Happy path WithdrawEntry does not leak client-only guard fields on the wire.

@@ -15,15 +15,17 @@ import (
 )
 
 type fakeRulebookHub struct {
-	mu           sync.Mutex
-	configs      []hubapi.RulebookConfig
-	entries      []hubapi.LedgerEntry
-	nextID       int
-	listCalls    int
-	writeCalls   int
-	withdrawCall int
-	rbErr        error
-	writeErr     error
+	mu              sync.Mutex
+	configs         []hubapi.RulebookConfig
+	entries         []hubapi.LedgerEntry
+	nextID          int
+	listCalls       int
+	writeCalls      int
+	withdrawCall    int
+	lastWriteReq    hubapi.LedgerWriteRequest
+	lastWithdrawReq hubapi.LedgerWithdrawRequest
+	rbErr           error
+	writeErr        error
 }
 
 func newFakeRulebookHub() *fakeRulebookHub {
@@ -82,6 +84,7 @@ func (f *fakeRulebookHub) WriteEntry(_ context.Context, req hubapi.LedgerWriteRe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writeCalls++
+	f.lastWriteReq = req
 	if f.writeErr != nil {
 		return hubapi.LedgerWriteResult{}, f.writeErr
 	}
@@ -102,6 +105,7 @@ func (f *fakeRulebookHub) WithdrawEntry(_ context.Context, req hubapi.LedgerWith
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.withdrawCall++
+	f.lastWithdrawReq = req
 	for i := range f.entries {
 		if f.entries[i].ID == req.ID {
 			f.entries[i].Status = req.Status
@@ -278,5 +282,53 @@ func TestRulebookMCPToolsDescribeDoOnceAndCacheInvalidation(t *testing.T) {
 	a.invalidateRulebookCache("")
 	if _, err := call(t, a, "enkeep_rule_list", map[string]any{}); err == nil || !strings.Contains(err.Error(), "hub permission not granted") {
 		t.Fatalf("no scope error: %v", err)
+	}
+}
+
+func TestRulebookActionsDoConversationIDPassthrough(t *testing.T) {
+	a, _ := toolApp(t)
+	fh := newFakeRulebookHub()
+	a.rb = rulebook.NewService(fh, nil, time.UTC)
+
+	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+
+	// Hub ConnectorDoParams passes the authenticated calling conversation in conversation_id.
+	_, err := a.connector(t.Context(), "actions.do", raw(map[string]any{
+		"contribution":    connectorID,
+		"name":            "enkeep_rule_upsert",
+		"request_id":      "req-conv-upsert-1",
+		"conversation_id": "conv-main-canonical",
+		"args": map[string]any{
+			"rulebook": "demo-handbook",
+			"group":    "ops",
+			"key":      "ops.conv-check",
+			"text":     "Forward hub conversation_id as caller_session.",
+			"priority": 80,
+			"skip_llm": true,
+		},
+	}))
+	if err != nil {
+		t.Fatalf("actions.do upsert with conversation_id: %v", err)
+	}
+	if fh.lastWriteReq.CallerSession != "conv-main-canonical" {
+		t.Fatalf("write CallerSession = %q, want %q", fh.lastWriteReq.CallerSession, "conv-main-canonical")
+	}
+
+	_, err = a.connector(t.Context(), "actions.do", raw(map[string]any{
+		"contribution":    connectorID,
+		"name":            "enkeep_rule_retire",
+		"request_id":      "req-conv-retire-1",
+		"conversation_id": "conv-main-canonical",
+		"args": map[string]any{
+			"rulebook": "demo-handbook",
+			"keys":     []string{"ops.conv-check"},
+			"reason":   "smoke check complete",
+		},
+	}))
+	if err != nil {
+		t.Fatalf("actions.do retire with conversation_id: %v", err)
+	}
+	if fh.lastWithdrawReq.CallerSession != "conv-main-canonical" {
+		t.Fatalf("withdraw CallerSession = %q, want %q", fh.lastWithdrawReq.CallerSession, "conv-main-canonical")
 	}
 }

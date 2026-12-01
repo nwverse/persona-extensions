@@ -325,17 +325,22 @@ func callUIActionRPC(t *testing.T, a *app, s page, action string, values map[str
 	if err != nil {
 		t.Fatalf("marshal ui.action params: %v", err)
 	}
-	out, err := a.uiNamespace(context.Background(), "action", raw)
+	if err := wire.ValidateJSON("UIParams", raw); err != nil {
+		t.Fatalf("ui.action params fail ValidateJSON(UIParams): %v\n%s", err, raw)
+	}
+	r := &ext.UIRequest{Hub: a.hub}
+	if err := json.Unmarshal(raw, &r.UIParams); err != nil {
+		t.Fatalf("unmarshal wire.UIParams: %v", err)
+	}
+	if r.OwnerUIToken != ownerToken {
+		t.Fatalf("wire.UIParams.OwnerUIToken = %q, want %q", r.OwnerUIToken, ownerToken)
+	}
+	res, err := a.homeAction(context.Background(), r)
 	if err != nil {
 		t.Fatalf("ui.action %q failed: %v", action, err)
 	}
-	res, ok := out.(*wire.ActionResult)
-	if !ok {
-		if val, ok2 := out.(wire.ActionResult); ok2 {
-			res = &val
-		} else {
-			t.Fatalf("unexpected ui.action result type %T", out)
-		}
+	if res == nil {
+		t.Fatalf("ui.action %q returned nil ActionResult", action)
 	}
 	var next page
 	var viewJSON string

@@ -511,6 +511,74 @@ func TestConflict409SingleRetry(t *testing.T) {
 	}
 }
 
+func TestConflict409SingleUseOwnerUIToken(t *testing.T) {
+	ctx := context.Background()
+	v1 := makeRuleEntry("e-1", "ops.deploy", "ops", "Deploy during business hours.", 70)
+	v2 := makeRuleEntry("e-2", "ops.deploy", "ops", "Deploy during maintenance windows.", 70)
+	v2.Supersedes = "e-1"
+
+	// 1. When a single-use owner_ui_token hits 409 and the refreshed head differs, surface ConflictError
+	// without issuing a second write that would fail permission_denied on the spent token.
+	hub := newMockHub(demoConfig(), v1)
+	hub.writeErr = func(attempt int, _ hubapi.LedgerWriteRequest) error {
+		if attempt == 1 {
+			hub.entries = append(hub.entries, v2)
+			return &hubapi.ConflictError{CurrentHeadID: "e-2", Message: "superseded concurrently"}
+		}
+		return &hubapi.LedgerDenied{Scope: hubapi.LedgerWriteScope}
+	}
+	svc := NewService(hub, nil, time.UTC)
+	_, err := svc.Upsert(ctx, UpsertRequest{
+		Rulebook:     "demo-handbook",
+		Key:          "ops.deploy",
+		Group:        "ops",
+		Text:         "Deploy only with green staging checks.",
+		Priority:     80,
+		OwnerUIToken: "single-use-tok-1",
+		SkipLLM:      true,
+	})
+	var ce *hubapi.ConflictError
+	if !errors.As(err, &ce) || ce.CurrentHeadID != "e-2" || hub.writeCalls != 1 {
+		t.Fatalf("owner_ui_token 409: err=%v writeCalls=%d, want ConflictError(e-2) with 1 call", err, hub.writeCalls)
+	}
+
+	// 2. If the refreshed head already matches the submitted payload, return noop without a second write.
+	hubSame := newMockHub(demoConfig(), v1)
+	hubSame.writeErr = func(attempt int, _ hubapi.LedgerWriteRequest) error {
+		hubSame.entries = append(hubSame.entries, v2)
+		return &hubapi.ConflictError{CurrentHeadID: "e-2", Message: "superseded concurrently"}
+	}
+	svcSame := NewService(hubSame, nil, time.UTC)
+	res, err := svcSame.Upsert(ctx, UpsertRequest{
+		Rulebook:     "demo-handbook",
+		Key:          "ops.deploy",
+		Group:        "ops",
+		Text:         "Deploy during maintenance windows.",
+		Priority:     70,
+		OwnerUIToken: "single-use-tok-2",
+		SkipLLM:      true,
+	})
+	if err != nil || res.Action != ActionNoop || hubSame.writeCalls != 1 {
+		t.Fatalf("owner_ui_token 409 noop: res=%+v err=%v writeCalls=%d", res, err, hubSame.writeCalls)
+	}
+
+	// 3. Retire with single-use owner_ui_token also surfaces ConflictError without resending the spent token.
+	hubRet := newMockHub(demoConfig(), v1)
+	hubRet.withdrawErr = func(attempt int, _ hubapi.LedgerWithdrawRequest) error {
+		return &hubapi.ConflictError{CurrentHeadID: "e-2", Message: "superseded concurrently"}
+	}
+	svcRet := NewService(hubRet, nil, time.UTC)
+	_, err = svcRet.Retire(ctx, RetireRequest{
+		Rulebook:     "demo-handbook",
+		IDs:          []string{"e-1"},
+		Reason:       "obsolete",
+		OwnerUIToken: "single-use-tok-3",
+	})
+	if !errors.Is(err, hubapi.ErrConflict) || hubRet.withdrawCall != 1 {
+		t.Fatalf("owner_ui_token retire 409: err=%v withdrawCalls=%d, want ErrConflict with 1 call", err, hubRet.withdrawCall)
+	}
+}
+
 func TestCacheInvalidationOnEntriesChanged(t *testing.T) {
 	ctx := context.Background()
 	hub := newMockHub(demoConfig(), makeRuleEntry("e-1", "ops.one", "ops", "Initial policy.", 60))

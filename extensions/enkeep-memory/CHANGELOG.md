@@ -1,5 +1,24 @@
 # enkeep-memory changelog
 
+## 0.5.3
+
+- **Managed rulebook curation, Hub SDK alignment, and interactive App UI.**
+  - Synced `sdk/go/` from upstream `nwverse/persona@77592e9cd2` (managed rulebook RPC schemas
+    `assistant.rulebooks.list`, `assistant.entries.write`, `assistant.entries.withdraw`, narrow scope
+    `assistant.entries.write`, and `UIParams.owner_ui_token`) and declared `assistant.entries.write` in
+    `persona-extension.json`.
+  - Added stateless Hub-backed rulebook curation (`internal/rulebook`, `internal/hubapi/ledger_write.go`) with
+    pre-write credential interception, three-tier deduplication and conflict detection, hard line/byte budget
+    enforcement without silent truncation, deterministic Markdown rendering, `event.assistant.entries.changed`
+    cache invalidation, and `rulebook:*` exclusion during daily personal-memory extraction.
+  - Added write actions `enkeep_rule_upsert` and `enkeep_rule_retire` (forwarding `connector.actions.do`'s
+    hub-authenticated `conversation_id` as `caller_session`), read-only `agent_tools` `enkeep_rule_list` and
+    `enkeep_rulebook_render`, and generic batch import subcommand `enkeep-memory rulebook-import` (`-dry` / `-apply`).
+  - Added `persona-view` rulebook management pages (overview, multi-rulebook switcher, grouped active list with
+    line/byte budget bars, create/edit/retire/restore actions forwarding `UIParams.owner_ui_token`, Markdown
+    preview, and archived supersede history chains) while keeping the 5-tab bar invariant and graceful degradation
+    on hubs without the new RPCs or grant.
+
 ## 0.5.2
 
 - **O(1)-RAM storage, event-log rotation, and hot/cold state tiering.**

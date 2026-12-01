@@ -578,7 +578,8 @@ func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallb
 	retried := false
 	var ce *hubapi.ConflictError
 	if err != nil && errors.As(err, &ce) {
-		// Retry once by invalidating cache, refreshing active entries, and re-anchoring onto current_head_id.
+		// Invalidate cache and inspect the refreshed active head first; if it already matches
+		// our payload, return noop cleanly without issuing a second write.
 		s.InvalidateCache(cfg.Slug)
 		freshRaw, ferr := s.fetchEntries(ctx, cfg.Slug, "active", true)
 		if ferr != nil {
@@ -602,6 +603,15 @@ func (s *Service) upsertWithConfig(ctx context.Context, req UpsertRequest, fallb
 				RetriedConflict: true,
 				Message:         fmt.Sprintf("noop after conflict refresh: head %s already matches", headEntry.ID),
 			}, nil
+		}
+		// Hub owner_ui_token is single-use and consumed on the first RPC before the ledger check.
+		// Without a caller_session fallback, retrying with the spent token would fail with
+		// permission_denied instead of surfacing the conflict and its current_head_id to the UI.
+		if writeReq.OwnerUIToken != "" && writeReq.CallerSession == "" {
+			if ce.CurrentHeadID == "" {
+				ce.CurrentHeadID = headEntry.ID
+			}
+			return UpsertResult{}, ce
 		}
 		retryCandidate := cloneEntry(plan.candidate)
 		retryCandidate.Supersedes = headEntry.ID
@@ -1187,7 +1197,12 @@ func (s *Service) Retire(ctx context.Context, req RetireRequest) (RetireResult, 
 		var ce *hubapi.ConflictError
 		if err != nil && errors.As(err, &ce) && ce.CurrentHeadID != "" {
 			// Single automatic retry if the active head advanced for the same key.
+			// Hub owner_ui_token is single-use and already consumed on attempt 1, so only retry when
+			// authorized by caller_session (or without an owner_ui_token).
 			s.InvalidateCache(cfg.Slug)
+			if wdReq.OwnerUIToken != "" && wdReq.CallerSession == "" {
+				return RetireResult{}, ce
+			}
 			fresh, ferr := s.fetchEntries(ctx, cfg.Slug, "active", true)
 			if ferr != nil {
 				return RetireResult{}, err
