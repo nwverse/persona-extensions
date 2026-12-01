@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
@@ -664,6 +665,27 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		if p.Paused != "" {
 			fmt.Fprintf(&b, " Paused: %s.", p.Paused)
+		}
+		if a.backgroundPaused() {
+			b.WriteString("\nBackground schedule: paused (pause_background=true; online reads, UI, and explicit tools remain available).")
+		}
+		if cp := a.weeklyCheckpoint(); cp != nil {
+			fmt.Fprintf(&b, "\nWeekly checkpoint: %s stage=%s completed=%d/%d model_calls=%d paused=%t updated=%s.",
+				cp.Week, cp.Stage, cp.CompletedTopStages(), curate.WeeklyTotalStages, cp.ModelCalls, cp.Paused, cp.UpdatedAt)
+		}
+		rh := a.runtimeHealth()
+		fmt.Fprintf(&b, "\nRuntime health: rss=%dMiB hwm=%dMiB swap=%dMiB heap_alloc=%.1fMiB heap_inuse=%.1fMiB limit=%dMiB gogc=%d state=%.1fMiB events=%.1fMiB archives=%d(%.1fMiB).",
+			rh.Sample.VmRSSBytes/memguard.MiB, rh.Sample.VmHWMBytes/memguard.MiB, rh.Sample.VmSwapBytes/memguard.MiB,
+			float64(rh.Sample.HeapAllocBytes)/float64(memguard.MiB), float64(rh.Sample.HeapInuseBytes)/float64(memguard.MiB),
+			rh.Sample.LimitBytes/memguard.MiB, rh.Sample.GOGC,
+			float64(rh.StateBytes)/float64(memguard.MiB), float64(rh.EventsActiveBytes)/float64(memguard.MiB),
+			rh.EventsArchiveCount, float64(rh.EventsArchiveBytes)/float64(memguard.MiB))
+		if len(rh.Alerts) > 0 {
+			msgs := make([]string, len(rh.Alerts))
+			for i, al := range rh.Alerts {
+				msgs[i] = fmt.Sprintf("[%s] %s", al.Level, al.Message)
+			}
+			b.WriteString("\nHealth alerts: " + strings.Join(msgs, "; ") + ".")
 		}
 		for _, l := range p.History {
 			b.WriteString("\nSession history: " + l + ".")

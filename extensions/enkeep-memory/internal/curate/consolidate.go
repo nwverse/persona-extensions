@@ -280,15 +280,16 @@ func (c *Curator) Consolidate(ctx context.Context, m model.Model, day string, ru
 }
 
 func (c *Curator) consolidateWithTouched(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool) error {
-	s := c.St.S
-	c.St.BeginEventBatch()
-	defer func() {
-		if err := c.St.EndEventBatch(); err != nil {
-			c.logf("event log flush: %v", err)
-		}
-	}()
-	c.noteActiveDays(day)
-	c.seedTypes()
+	return c.consolidateExec(ctx, m, day, run, touched, false, false)
+}
+
+// consolidateUnlocked runs Consolidate without holding c.St.Lock() across model calls: each batch takes a short
+// lock to snapshot its inputs and a short lock to apply decisions, honoring pause_background at batch boundaries.
+func (c *Curator) consolidateUnlocked(ctx context.Context, m model.Model, day string, run *store.Run, checkPause bool) error {
+	return c.consolidateExec(ctx, m, day, run, nil, true, checkPause)
+}
+
+func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool, lockStore, checkPause bool) error {
 	var consTouched map[string]bool
 	if touched != nil {
 		consTouched = make(map[string]bool, len(touched))
@@ -301,6 +302,14 @@ func (c *Curator) consolidateWithTouched(ctx context.Context, m model.Model, day
 		as []*entry.Entry
 	}
 	var jobs []job
+
+	if lockStore {
+		c.St.Lock()
+	}
+	s := c.St.S
+	c.St.BeginEventBatch()
+	c.noteActiveDays(day)
+	c.seedTypes()
 	for _, f := range entry.Facets {
 		as := pending(s, day)[f]
 		if len(as) == 0 {
@@ -319,50 +328,115 @@ func (c *Curator) consolidateWithTouched(ctx context.Context, m model.Model, day
 			jobs = append(jobs, job{f, as})
 		}
 	}
-	j := &consJudge{c: c, m: m, day: day, run: run}
+	if err := c.St.EndEventBatch(); err != nil {
+		c.logf("event log flush: %v", err)
+	}
+	if lockStore {
+		c.St.Unlock()
+	}
+
+	j := &consJudge{c: c, m: m, day: day, run: run, lockStore: lockStore, checkPause: checkPause}
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	parallel(jctx, max(1, c.Workers), len(jobs), func(i int) {
-		as := jobs[i].as
-		for len(as) > 0 && jctx.Err() == nil {
-			j.mu.Lock()
-			batch := c.consBatch(as)
-			j.mu.Unlock()
-			as = as[len(batch):]
-			if err := j.judge(jctx, jobs[i].f, batch); err != nil {
-				j.mu.Lock()
+	workers := c.weeklyWorkers()
+	if !lockStore {
+		workers = max(1, c.Workers)
+	}
+	parallel(jctx, workers, len(jobs), func(i int) {
+		// Store entry IDs rather than raw pointers when unlocked so CoW replacements are always resolved fresh.
+		ids := make([]string, len(jobs[i].as))
+		for idx, a := range jobs[i].as {
+			ids[idx] = a.ID
+		}
+		for len(ids) > 0 && jctx.Err() == nil {
+			if checkPause && c.BackgroundPaused() {
+				j.setStop(ErrBackgroundPaused)
+				cancel()
+				return
+			}
+			j.lockState()
+			var live []*entry.Entry
+			for _, id := range ids {
+				if e := c.St.S.Entries[id]; e != nil && e.Live() && e.Parent == "" && !slices.Contains(e.Flags, flagStandalone) {
+					live = append(live, e)
+				}
+			}
+			if len(live) == 0 {
+				j.unlockState()
+				break
+			}
+			batch := c.consBatch(live)
+			batchIDs := make([]string, len(batch))
+			for idx, e := range batch {
+				batchIDs[idx] = e.ID
+			}
+			rem := make([]string, len(live)-len(batch))
+			for idx, e := range live[len(batch):] {
+				rem[idx] = e.ID
+			}
+			j.unlockState()
+			ids = rem
+			if err := j.judgeIDs(jctx, jobs[i].f, batchIDs); err != nil {
 				switch {
+				case errors.Is(err, ErrBackgroundPaused):
+					j.setStop(ErrBackgroundPaused)
+					cancel()
 				case errors.Is(err, model.ErrPaused), errors.Is(err, model.ErrUnavailable):
-					if j.stop == nil {
-						j.stop = err
-					}
+					j.setStop(err)
 					cancel()
 				case jctx.Err() != nil:
 				default:
+					j.lockState()
 					run.Notes = append(run.Notes, fmt.Sprintf("整理（%s）：%v", jobs[i].f, err))
 					run.Counts["consolidate_errors"]++
+					j.unlockState()
 				}
-				j.mu.Unlock()
 			}
 		}
 	})
-	if errors.Is(j.stop, model.ErrPaused) {
+	stop := j.getStop()
+	if errors.Is(stop, ErrBackgroundPaused) {
+		return ErrBackgroundPaused
+	}
+	if errors.Is(stop, model.ErrPaused) {
+		if lockStore {
+			c.St.Lock()
+		}
 		run.Notes = append(run.Notes, "整理：模型等闸，新条目留到下次归档")
+		if lockStore {
+			c.St.Unlock()
+		}
 		return nil
 	}
-	if j.stop != nil {
+	if stop != nil {
+		if lockStore {
+			c.St.Lock()
+		}
 		run.Notes = append(run.Notes, "整理：模型不可用，新条目留到下次归档")
+		if lockStore {
+			c.St.Unlock()
+		}
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if lockStore {
+		c.St.Lock()
+		defer c.St.Unlock()
+	}
+	c.St.BeginEventBatch()
+	defer func() {
+		if err := c.St.EndEventBatch(); err != nil {
+			c.logf("event log flush: %v", err)
+		}
+	}()
 	c.cleanRelations(run)
 	c.learnTypes(run)
 	// Guard against historical rerun/backfill status ping-pong: when day < latestActiveDay, settle only touched
 	// entries (plus their parent classes/abstracts) at effectiveToday = maxDay(day, latestActiveDay).
-	if latest := latestActiveDayOf(s); latest != "" && day < latest && consTouched != nil {
-		c.settleSubset(day, run, expandTouchedWithAncestors(s, consTouched))
+	if latest := latestActiveDayOf(c.St.S); latest != "" && day < latest && consTouched != nil {
+		c.settleSubset(day, run, expandTouchedWithAncestors(c.St.S, consTouched))
 	} else {
 		c.settleAll(day, run)
 	}
@@ -413,27 +487,75 @@ func (c *Curator) consBatch(as []*entry.Entry) []*entry.Entry {
 	return as
 }
 
-// consJudge judges the batches of a consolidation, one facet per goroutine; mu guards the state and the run.
+// consJudge judges the batches of a consolidation, one facet per goroutine; lockState guards the state and the run.
 type consJudge struct {
-	c    *Curator
-	m    model.Model
-	day  string
-	run  *store.Run
-	mu   sync.Mutex
-	stop error // the model paused or went away: no more batches
+	c          *Curator
+	m          model.Model
+	day        string
+	run        *store.Run
+	lockStore  bool
+	checkPause bool
+	mu         sync.Mutex
+	stopMu     sync.Mutex
+	stop       error // the model paused or went away, or pause_background triggered: no more batches
 }
 
-// judge asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
-// declines is split; a single action it declines is left standing alone. The call is made without the lock.
-func (j *consJudge) judge(ctx context.Context, f entry.Facet, batch []*entry.Entry) error {
+func (j *consJudge) lockState() {
+	if j.lockStore {
+		j.c.St.Lock()
+	} else {
+		j.mu.Lock()
+	}
+}
+
+func (j *consJudge) unlockState() {
+	if j.lockStore {
+		j.c.St.Unlock()
+	} else {
+		j.mu.Unlock()
+	}
+}
+
+func (j *consJudge) setStop(err error) {
+	j.stopMu.Lock()
+	if j.stop == nil {
+		j.stop = err
+	}
+	j.stopMu.Unlock()
+}
+
+func (j *consJudge) getStop() error {
+	j.stopMu.Lock()
+	defer j.stopMu.Unlock()
+	return j.stop
+}
+
+// judgeIDs asks the model about a batch of one facet's actions and applies the checked answer. A batch the model
+// declines is split; a single action it declines is left standing alone. The call is made without any state lock.
+func (j *consJudge) judgeIDs(ctx context.Context, f entry.Facet, batchIDs []string) error {
+	if j.checkPause && j.c.BackgroundPaused() {
+		return ErrBackgroundPaused
+	}
 	c, run := j.c, j.run
-	j.mu.Lock()
+	j.lockState()
 	s := c.St.S
+	var batch []*entry.Entry
+	for _, id := range batchIDs {
+		if a := s.Entries[id]; a != nil && a.Live() {
+			batch = append(batch, a)
+		}
+	}
+	if len(batch) == 0 {
+		j.unlockState()
+		return nil
+	}
 	in := consInput{Facet: string(f), Meaning: facetMeaning[f], Lang: c.language(), Types: c.typeNames(f), Rule: mergeRule[f], Entries: []consEntry{}}
 	local := map[string]string{} // short id → entry id
 	short := map[string]string{} // entry id → short id
 	allowed := map[string][]string{}
+	liveIDs := make([]string, len(batch))
 	for i, a := range batch {
+		liveIDs[i] = a.ID
 		it := consItem{ID: fmt.Sprintf("a%d", i+1), Type: a.Type, Text: a.Text, Situation: a.Situation, Choice: a.Choice, Rejected: a.Rejected,
 			Why: a.Why, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix, Part: a.Part, Day: a.First, Quotes: quotesOf(a, 2), Candidates: []string{}}
 		for _, e := range recall(s, a, recallTop) {
@@ -451,38 +573,50 @@ func (j *consJudge) judge(ctx context.Context, f entry.Facet, batch []*entry.Ent
 		in.Items = append(in.Items, it)
 	}
 	body, _ := json.Marshal(in)
-	j.mu.Unlock()
+	j.unlockState()
 	resp, err := j.m.Complete(ctx, model.Request{Step: "consolidate", Tier: model.Small, System: consolidatePrompt, User: string(body),
 		MaxTokens: consolidateMaxTokens, Schema: consolidateSchema})
 	if errors.Is(err, model.ErrRefused) {
-		j.mu.Lock()
+		j.lockState()
 		run.Counts["consolidate_refused"]++
-		if len(batch) == 1 {
-			c.standalone(batch[0], "refused", run)
-			j.mu.Unlock()
+		if len(liveIDs) == 1 {
+			c.St.BeginEventBatch()
+			if a := c.St.S.Entries[liveIDs[0]]; a != nil && a.Live() {
+				c.standalone(a, "refused", run)
+			}
+			_ = c.St.EndEventBatch()
+			j.unlockState()
 			return nil
 		}
-		j.mu.Unlock()
-		half := len(batch) / 2
-		if err := j.judge(ctx, f, batch[:half]); err != nil {
+		j.unlockState()
+		half := len(liveIDs) / 2
+		if err := j.judgeIDs(ctx, f, liveIDs[:half]); err != nil {
 			return err
 		}
-		return j.judge(ctx, f, batch[half:])
+		return j.judgeIDs(ctx, f, liveIDs[half:])
 	}
 	if err != nil {
 		return err
 	}
 	var out consOutput
 	if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
-		j.mu.Lock()
+		j.lockState()
 		run.Counts["consolidate_calls"]++
-		j.mu.Unlock()
+		j.unlockState()
 		return fmt.Errorf("consolidation answer: %w", err)
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	j.lockState()
+	defer j.unlockState()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
 	run.Counts["consolidate_calls"]++
-	c.applyDecisions(f, batch, out.Decisions, local, allowed, run)
+	liveBatch := make([]*entry.Entry, 0, len(liveIDs))
+	for _, id := range liveIDs {
+		if a := c.St.S.Entries[id]; a != nil {
+			liveBatch = append(liveBatch, a)
+		}
+	}
+	c.applyDecisions(f, liveBatch, out.Decisions, local, allowed, run)
 	return nil
 }
 

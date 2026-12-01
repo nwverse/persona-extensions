@@ -109,3 +109,61 @@ Threads:	8
 		}
 	}
 }
+
+func TestEvaluateHealthThresholds(t *testing.T) {
+	origNow := nowFn
+	t.Cleanup(func() {
+		mu.Lock()
+		nowFn = origNow
+		rssHighSince = time.Time{}
+		mu.Unlock()
+	})
+	cur := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	mu.Lock()
+	rssHighSince = time.Time{}
+	nowFn = func() time.Time { return cur }
+	mu.Unlock()
+
+	// Healthy baseline -> zero alerts.
+	okHealth := EvaluateHealth(RuntimeSample{
+		VmRSSBytes: 200 * MiB,
+		LimitBytes: 320 * MiB,
+		GOGC:       DefaultGOGC,
+	}, 40*MiB, 8*MiB, 2, 4*MiB)
+	if len(okHealth.Alerts) != 0 {
+		t.Fatalf("healthy baseline got unexpected alerts: %+v", okHealth.Alerts)
+	}
+
+	// WARN tier: events > 32 MiB, state > 110 MiB, VmRSS > 85% of 320 MiB (280 MiB = 87.5%).
+	warnHealth := EvaluateHealth(RuntimeSample{
+		VmRSSBytes: 280 * MiB,
+		LimitBytes: 320 * MiB,
+		GOGC:       DefaultGOGC,
+	}, 120*MiB, 40*MiB, 3, 12*MiB)
+	if len(warnHealth.Alerts) != 3 {
+		t.Fatalf("expected 3 WARN alerts, got %+v", warnHealth.Alerts)
+	}
+	for _, al := range warnHealth.Alerts {
+		if al.Level != "WARN" {
+			t.Errorf("expected WARN level, got %+v", al)
+		}
+	}
+
+	// Sustained high RSS (> 2m) + ALERT tier for events (> 64 MiB) and state (> 150 MiB).
+	cur = cur.Add(3 * time.Minute)
+	alertHealth := EvaluateHealth(RuntimeSample{
+		VmRSSBytes: 290 * MiB,
+		LimitBytes: 320 * MiB,
+		GOGC:       DefaultGOGC,
+	}, 160*MiB, 70*MiB, 4, 20*MiB)
+	if alertHealth.RSSHighSustained < 2*time.Minute {
+		t.Fatalf("expected RSSHighSustained >= 2m, got %v", alertHealth.RSSHighSustained)
+	}
+	levels := map[string]string{}
+	for _, al := range alertHealth.Alerts {
+		levels[al.Metric] = al.Level
+	}
+	if levels["events"] != "ALERT" || levels["state"] != "ALERT" || levels["rss"] != "WARN" {
+		t.Fatalf("unexpected alert levels: %+v (%+v)", levels, alertHealth.Alerts)
+	}
+}

@@ -23,14 +23,17 @@ type Live struct {
 
 // Progress is the run in progress.
 type Progress struct {
-	Kind    string // daily | weekly
-	Period  string
-	Stage   string // 分拣 | 摘要 | 周级
-	Done    int    // units of the stage done (the current one included)
-	Total   int
-	Unit    string // the unit being read
-	Refused int    // batches the model declined so far
-	Started time.Time
+	Kind       string // daily | weekly
+	Period     string
+	Stage      string // 分拣 | 摘要 | S01_items_age..S12_synth_post_weekly
+	Done       int    // units/batches of the stage done (the current one included)
+	Total      int
+	Unit       string // the unit or group being processed
+	Refused    int    // batches the model declined so far
+	Started    time.Time
+	StageNum   int  // 1..12 for weekly stage machine
+	StageTotal int  // 12 for weekly stage machine
+	Paused     bool // true if paused cleanly at a checkpoint boundary
 }
 
 // Snapshot is the pages' data as of At.

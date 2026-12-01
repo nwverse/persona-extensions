@@ -50,6 +50,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if c.Model == nil {
 		return 0, nil
 	}
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
 	releaseDone, err := c.St.AcquireDone()

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -64,6 +66,58 @@ type Curator struct {
 	who *whoCache
 	// Collect is the sources' ledger (State.Sources, Cursors, ActiveDays); nil: none kept.
 	Collect Collector
+	// PostWeekly supplies S12b (ledger.Map) and S12c (portrait.Refresh) hooks executed inside
+	// RunWeekly's S12_synth_post_weekly stage under weekly-checkpoint.json protection.
+	PostWeekly *PostWeeklyHooks
+	// IsPaused, when set, dynamically reports whether pause_background is active (checked at safe batch/stage
+	// boundaries for graceful checkpointed pause).
+	IsPaused func() bool
+	// WeeklyHook, when set (primarily for tests), is invoked after each stage or batch checkpoint commit;
+	// returning an error aborts RunWeekly cleanly at that boundary without deleting weekly-checkpoint.json.
+	WeeklyHook func(stage string, cp *WeeklyCheckpoint) error
+
+	// runMu strictly serializes background write passes (RunDaily, RunWeekly, RunFast, RunSynth, Forget, Revalidate)
+	// so releasing c.St.Lock() between weekly stages/batches never lets concurrent background writers corrupt state
+	// or race on weekly-checkpoint.json, while foreground reads/UI/tools never contend on runMu.
+	runMu      sync.Mutex
+	pauseBg    atomic.Bool
+	pauseBgSet atomic.Bool
+}
+
+// SetPauseBackground atomically updates the pause_background runtime switch so running background passes
+// notice a hot toggle cleanly at the next safe batch/stage boundary.
+func (c *Curator) SetPauseBackground(paused bool) {
+	if c == nil {
+		return
+	}
+	c.pauseBg.Store(paused)
+	c.pauseBgSet.Store(true)
+}
+
+// BackgroundPaused reports whether pause_background is currently enabled.
+func (c *Curator) BackgroundPaused() bool {
+	if c == nil {
+		return false
+	}
+	if c.IsPaused != nil && c.IsPaused() {
+		return true
+	}
+	if c.pauseBgSet.Load() {
+		return c.pauseBg.Load()
+	}
+	return c.Cfg.PauseBackground
+}
+
+// weeklyWorkers bounds concurrent model calls for weekly parallel stages (mergeClasses, reviewImpact) to [1, 4].
+func (c *Curator) weeklyWorkers() int {
+	w := c.Workers
+	if w < 1 {
+		w = 1
+	}
+	if w > model.LimitConcurrent {
+		w = model.LimitConcurrent
+	}
+	return w
 }
 
 // Kinds of entities the daily pass reads. Every source goes through one pipeline: chats of any source (Lark, mail,
@@ -272,11 +326,13 @@ func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id
 			out = append(out, u)
 		}
 	}
-	extraRecs, err := c.scanRecordingUnits(ctx, day, keep, seenRecs)
-	if err != nil {
-		return nil, err
+	if keep == nil || keep("recordings", "") {
+		extraRecs, err := c.scanRecordingUnits(ctx, day, keep, seenRecs)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extraRecs...)
 	}
-	out = append(out, extraRecs...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	c.verifyRelays(ctx, out)
 	return out, nil

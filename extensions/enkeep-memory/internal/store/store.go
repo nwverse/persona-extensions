@@ -418,7 +418,10 @@ type State struct {
 	// DirtyRecordings records recording IDs flagged by kb.changed (recording ID -> changed timestamp/reason)
 	// so Daily passes re-read overwritten minutes or recaps even after process restarts (v0.5).
 	DirtyRecordings map[string]string `json:"dirty_recordings,omitempty"`
-	Backfill        *Backfill         `json:"backfill,omitempty"`
+	// MergeGroupSigs caches per-(facet,group) deterministic content signatures for weekly mergeClasses
+	// so unchanged groups skip redundant model calls (v0.5.2).
+	MergeGroupSigs map[string]string `json:"merge_group_sigs,omitempty"`
+	Backfill       *Backfill         `json:"backfill,omitempty"`
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
@@ -542,7 +545,7 @@ func cleanupOrphanTemps(dir string) {
 		filepath.Join(dir, "archive"),
 		filepath.Join(dir, "archive", "run-reports"),
 	}
-	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*"}
+	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*"}
 	for _, d := range dirs {
 		for _, pat := range patterns {
 			matches, err := filepath.Glob(filepath.Join(d, pat))
@@ -654,6 +657,9 @@ func (s *State) init(now time.Time) {
 	if s.DirtyRecordings == nil {
 		s.DirtyRecordings = map[string]string{}
 	}
+	if s.MergeGroupSigs == nil {
+		s.MergeGroupSigs = map[string]string{}
+	}
 	if s.Exits == nil {
 		s.Exits = &entry.Exits{}
 	}
@@ -732,6 +738,16 @@ func (s *Store) EditBackups(edit func([]byte) ([]byte, error)) error {
 // needle are skipped in O(1) memory without reading them into RAM or rewriting their bytes/mtime.
 // Call it with the lock held.
 func (s *Store) EditBackupsIfContains(needle []byte, edit func([]byte) ([]byte, error)) error {
+	if len(needle) == 0 {
+		return s.EditBackupsIfContainsAny(nil, edit)
+	}
+	return s.EditBackupsIfContainsAny([][]byte{needle}, edit)
+}
+
+// EditBackupsIfContainsAny streams each automatic state backup checking whether any needle appears first; backups
+// matching none of needles are skipped in O(1) memory without reading them into RAM or rewriting their bytes/mtime.
+// Call it with the lock held.
+func (s *Store) EditBackupsIfContainsAny(needles [][]byte, edit func([]byte) ([]byte, error)) error {
 	if s.Dir == "" {
 		return nil
 	}
@@ -740,10 +756,21 @@ func (s *Store) EditBackupsIfContains(needle []byte, edit func([]byte) ([]byte, 
 		return err
 	}
 	for _, path := range paths {
-		if len(needle) > 0 {
-			hit, err := FileContainsBytes(path, needle)
-			if err != nil {
-				return fmt.Errorf("scan state backup %s: %w", filepath.Base(path), err)
+		if len(needles) > 0 {
+			hit := false
+			for _, needle := range needles {
+				if len(needle) == 0 {
+					hit = true
+					break
+				}
+				ok, err := FileContainsBytes(path, needle)
+				if err != nil {
+					return fmt.Errorf("scan state backup %s: %w", filepath.Base(path), err)
+				}
+				if ok {
+					hit = true
+					break
+				}
 			}
 			if !hit {
 				continue
@@ -765,6 +792,23 @@ func (s *Store) EditBackupsIfContains(needle []byte, edit func([]byte) ([]byte, 
 		}
 	}
 	return nil
+}
+
+// StateFileBytes returns the on-disk byte size of state.json without acquiring the store lock (0 if absent).
+func (s *Store) StateFileBytes() int64 {
+	if s == nil || s.Dir == "" {
+		return 0
+	}
+	fi, err := os.Stat(filepath.Join(s.Dir, "state.json"))
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+// WriteJSONAtomic streams v as JSON into a temporary file, flushes, fsyncs, and atomically renames over path.
+func WriteJSONAtomic(path string, v any) error {
+	return writeJSONAtomic(path, v)
 }
 
 func proposalWALPath(dir, id string) (string, error) {

@@ -3,6 +3,7 @@ package curate
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,12 +15,13 @@ import (
 // Config is the extension's settings (persona-extension.json "configuration"; the hub fills in the defaults, and
 // Defaults does the same for dry runs and tests). Every default is the one docs/design.md §9 settles on.
 type Config struct {
-	Mode       string `json:"mode"`        // auto (shadow for shadow_days, then review) | shadow | review
-	ShadowDays int    `json:"shadow_days"` // 14
-	Timezone   string `json:"timezone"`    // empty: the hub's
-	Language   string `json:"language"`    // empty: the hub's
-	DailyAt    string `json:"daily_at"`    // 03:30, local time: digests the day before
-	WeeklyAt   string `json:"weekly_at"`   // 05:30 on Mondays: the ISO week before
+	Mode            string `json:"mode"`             // auto (shadow for shadow_days, then review) | shadow | review
+	ShadowDays      int    `json:"shadow_days"`      // 14
+	Timezone        string `json:"timezone"`         // empty: the hub's
+	Language        string `json:"language"`         // empty: the hub's
+	DailyAt         string `json:"daily_at"`         // 03:30, local time: digests the day before; "" disables automatic daily
+	WeeklyAt        string `json:"weekly_at"`        // 05:30 on Mondays: the ISO week before; "" disables automatic weekly
+	PauseBackground bool   `json:"pause_background"` // true: pause all automatic background curation (online reads/UI/tools remain available)
 
 	DailyTier  string `json:"daily_tier"`  // small (Haiku class)
 	WeeklyTier string `json:"weekly_tier"` // medium (Sonnet class)
@@ -173,4 +175,33 @@ func (c Config) RerunDays() []string {
 		days = append(days, d.Format("2006-01-02"))
 	}
 	return days
+}
+
+// ParseScheduleTime parses an "HH:MM" local wall-clock schedule on now's calendar day in loc.
+// An empty or whitespace string explicitly disables that automatic schedule and returns (zero, false);
+// malformed or out-of-range times also return (zero, false) rather than silently defaulting to 00:00.
+func ParseScheduleTime(hhmm string, now time.Time, loc *time.Location) (time.Time, bool) {
+	s := strings.TrimSpace(hhmm)
+	if s == "" {
+		return time.Time{}, false
+	}
+	hs, ms, ok := strings.Cut(s, ":")
+	if !ok || len(hs) == 0 || len(hs) > 2 || len(ms) != 2 {
+		return time.Time{}, false
+	}
+	for _, ch := range hs + ms {
+		if ch < '0' || ch > '9' {
+			return time.Time{}, false
+		}
+	}
+	h, err1 := strconv.Atoi(hs)
+	m, err2 := strconv.Atoi(ms)
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = now.Location()
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), h, m, 0, 0, loc), true
 }

@@ -122,7 +122,8 @@ func TestManifestDefaults(t *testing.T) {
 		Version       string `json:"version"`
 		Configuration struct {
 			Properties map[string]struct {
-				Default any `json:"default"`
+				Default any    `json:"default"`
+				Pattern string `json:"pattern"`
 			} `json:"properties"`
 		} `json:"configuration"`
 		Contributes struct {
@@ -134,8 +135,13 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.5.1" {
-		t.Errorf("manifest version = %q, want 0.5.1", m.Version)
+	if m.Version != "0.5.2" {
+		t.Errorf("manifest version = %q, want 0.5.2", m.Version)
+	}
+	for _, k := range []string{"daily_at", "weekly_at"} {
+		if got := m.Configuration.Properties[k].Pattern; got != "^$|^[0-2][0-9]:[0-5][0-9]$" {
+			t.Errorf("%s pattern = %q, want ^$|^[0-2][0-9]:[0-5][0-9]$", k, got)
+		}
 	}
 	for _, k := range []string{"daily_budget_usd", "weekly_budget_usd", "graph_sources"} {
 		if _, ok := m.Configuration.Properties[k]; ok {
@@ -148,6 +154,7 @@ func TestManifestDefaults(t *testing.T) {
 	// The model route's and v0.5 Option A defaults are the curator's.
 	d := curate.Defaults()
 	want := map[string]any{
+		"pause_background":             d.PauseBackground,
 		"model_route":                  d.ModelRoute,
 		"model_primary":                []any{},
 		"model_long":                   d.ModelLong,

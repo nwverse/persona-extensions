@@ -47,7 +47,8 @@ const (
 	cardActions              = 40 // a person's actions per call: the best evidenced and newest first; the rest wait
 	cardCallsPerRun          = 60 // people per weekly pass: in the Focus Roster's order; the rest the next week
 	cardMaxTokens            = 6000
-	cardPortraitSummaryMinEl = 3 // minimum live entries/lines on a Focus contact before generating PortraitSummary
+	cardCommitEvery          = 10 // commit state + checkpoint every 10 people during S10_weekly_people
+	cardPortraitSummaryMinEl = 3  // minimum live entries/lines on a Focus contact before generating PortraitSummary
 	rhythmCursor             = "people/rhythm"
 )
 
@@ -256,8 +257,8 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	}
 }
 
-// cardCall folds one group's actions into its card with one call (halves on a refusal).
-func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run) error {
+// buildCardRequestLocked snapshots a person's card inputs under c.St.Lock().
+func (c *Curator) buildCardRequestLocked(key string, persons []string, items []*entry.Entry, today string) (body string, lineIDs, itemIDs map[string]string) {
 	s := c.St.S
 	inferred := entry.On(s.Switches, entry.K15Inferred)
 	in := cardInput{Language: c.language(), InferredAllowed: inferred, Lines: []cardLineIn{}, Items: []cardItem{},
@@ -279,7 +280,7 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 	} else {
 		in.Person = cardPerson{Focus: true, LiveCount: len(existingLines) + len(items)}
 	}
-	lineIDs := map[string]string{}
+	lineIDs = map[string]string{}
 	for i, e := range existingLines {
 		id := fmt.Sprintf("L%d", i+1)
 		lineIDs[id] = e.ID
@@ -289,7 +290,7 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 		}
 		in.Lines = append(in.Lines, cardLineIn{ID: id, Part: part, Dim: e.Type, Text: e.Shown(), Evidence: e.Count, UserEdited: e.User != nil})
 	}
-	itemIDs := map[string]string{}
+	itemIDs = map[string]string{}
 	for i, a := range items {
 		id := fmt.Sprintf("a%d", i+1)
 		itemIDs[id] = a.ID
@@ -318,8 +319,14 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 		in.Items = append(in.Items, cardItem{ID: id, Part: part, Dim: a.Type, Text: a.Text, Day: a.First, By: by,
 			Reported: reported, ReportedBy: strings.Join(reporters, "、"), Quotes: quotesOf(a, 2)})
 	}
-	body, _ := json.Marshal(in)
-	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: string(body),
+	raw, _ := json.Marshal(in)
+	return string(raw), lineIDs, itemIDs
+}
+
+// cardCall folds one group's actions into its card with one call (halves on a refusal).
+func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, persons []string, items []*entry.Entry, today string, run *store.Run) error {
+	body, lineIDs, itemIDs := c.buildCardRequestLocked(key, persons, items, today)
+	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
 		MaxTokens: cardMaxTokens, Schema: cardsSchema})
 	if errors.Is(err, model.ErrRefused) {
 		run.Counts["cards_refused"]++
@@ -342,6 +349,167 @@ func (c *Curator) cardCall(ctx context.Context, m model.Model, key string, perso
 		return fmt.Errorf("card answer: %w", err)
 	}
 	c.applyCard(key, persons, out, lineIDs, itemIDs, today, run)
+	return nil
+}
+
+// cardCallUnlocked runs cardCall without holding c.St.Lock() across m.Complete.
+func (c *Curator) cardCallUnlocked(ctx context.Context, m model.Model, key string, persons []string, itemIDs []string, today string, run *store.Run) error {
+	c.St.Lock()
+	var live []*entry.Entry
+	liveIDs := make([]string, 0, len(itemIDs))
+	for _, id := range itemIDs {
+		if e := c.St.S.Entries[id]; e != nil && e.Live() && e.Parent == "" {
+			live = append(live, e)
+			liveIDs = append(liveIDs, id)
+		}
+	}
+	if len(live) == 0 {
+		c.St.Unlock()
+		return nil
+	}
+	body, lineMap, itemMap := c.buildCardRequestLocked(key, persons, live, today)
+	c.St.Unlock()
+
+	resp, err := m.Complete(ctx, model.Request{Step: "cards", Tier: model.Small, System: cardsPrompt, User: body,
+		MaxTokens: cardMaxTokens, Schema: cardsSchema})
+	if errors.Is(err, model.ErrRefused) {
+		c.St.Lock()
+		run.Counts["cards_refused"]++
+		if len(liveIDs) == 1 {
+			c.St.BeginEventBatch()
+			if e := c.St.S.Entries[liveIDs[0]]; e != nil && e.Live() {
+				c.standalone(e, "refused", run)
+			}
+			_ = c.St.EndEventBatch()
+			c.St.Unlock()
+			return nil
+		}
+		c.St.Unlock()
+		half := len(liveIDs) / 2
+		if err := c.cardCallUnlocked(ctx, m, key, persons, liveIDs[:half], today, run); err != nil {
+			return err
+		}
+		return c.cardCallUnlocked(ctx, m, key, persons, liveIDs[half:], today, run)
+	}
+	if err != nil {
+		return err
+	}
+	var out cardOutput
+	if err := json.Unmarshal([]byte(extractJSON(resp.Text)), &out); err != nil {
+		c.St.Lock()
+		run.Counts["cards_calls"]++
+		c.St.Unlock()
+		return fmt.Errorf("card answer: %w", err)
+	}
+	c.St.Lock()
+	defer c.St.Unlock()
+	c.St.BeginEventBatch()
+	defer func() { _ = c.St.EndEventBatch() }()
+	run.Counts["cards_calls"]++
+	c.applyCard(key, persons, out, lineMap, itemMap, today, run)
+	return nil
+}
+
+// runCardsUnlocked executes the weekly Focus Roster card pass without holding c.St.Lock() during m.Complete,
+// persisting checkpoint progress every cardCommitEvery people and honoring pause_background between people.
+func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today string, run *store.Run, w *weeklyRunner) error {
+	if m == nil {
+		return nil
+	}
+	var cp *WeeklyCheckpoint
+	if w != nil {
+		cp = w.cp
+	}
+	type cardGroup struct {
+		key     string
+		persons []string
+	}
+	c.St.Lock()
+	s := c.St.S
+	seen := map[string]bool{}
+	var groups []cardGroup
+	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
+		key := people.Key(s.PersonMerges, ct.Person)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if cp != nil && cp.HasPeoplePerson(key) {
+			continue
+		}
+		persons, _ := people.Group(s.PersonMerges, ct.Person)
+		groups = append(groups, cardGroup{key: key, persons: persons})
+	}
+	c.St.Unlock()
+
+	calls := 0
+	sinceCommit := 0
+	for idx, g := range groups {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if w != nil && !w.dry && c.BackgroundPaused() {
+			return ErrBackgroundPaused
+		}
+		c.St.Lock()
+		items := cardItems(c.St.S, g.persons)
+		if len(items) == 0 {
+			if cp != nil {
+				cp.AddPeoplePerson(g.key)
+			}
+			c.St.Unlock()
+			continue
+		}
+		if calls >= cardCallsPerRun {
+			run.Counts["cards_waiting"]++
+			c.St.Unlock()
+			continue
+		}
+		calls++
+		if len(items) > cardActions {
+			run.Counts["cards_actions_waiting"] += len(items) - cardActions
+			items = items[:cardActions]
+		}
+		ids := make([]string, len(items))
+		for i, it := range items {
+			ids[i] = it.ID
+		}
+		c.St.Unlock()
+
+		err := c.cardCallUnlocked(ctx, m, g.key, g.persons, ids, today, run)
+
+		c.St.Lock()
+		stopUnavailable := false
+		switch {
+		case errors.Is(err, model.ErrUnavailable):
+			run.Notes = append(run.Notes, "画像卡：模型不可用，留到下次整理")
+			stopUnavailable = true
+		case err != nil:
+			run.Notes = append(run.Notes, fmt.Sprintf("画像卡（%s）：%v", g.key, err))
+			run.Counts["cards_errors"]++
+		default:
+			run.Counts["cards_people"]++
+			if cp != nil {
+				cp.AddPeoplePerson(g.key)
+			}
+			sinceCommit++
+		}
+		var commitErr error
+		if w != nil && sinceCommit >= cardCommitEvery {
+			commitErr = w.commitLocked(false)
+			sinceCommit = 0
+		}
+		c.St.Unlock()
+		if w != nil {
+			w.setProgress(StageS10WeeklyPeople, idx+1, len(groups), g.key)
+		}
+		if commitErr != nil {
+			return weeklyCommitError{err: commitErr}
+		}
+		if stopUnavailable {
+			return nil
+		}
+	}
 	return nil
 }
 
@@ -864,6 +1032,8 @@ func (c *Curator) RemovePersonAlias(person, alias string) error {
 // Call without holding the store lock.
 func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (proposed, applied int, err error) {
 	c.CheckProfileCapability(ctx)
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
 	c.St.Lock()
 	defer c.St.Unlock()
 	if strings.TrimSpace(today) == "" {
@@ -1022,6 +1192,56 @@ func (c *Curator) observeRhythm(ctx context.Context, today string) {
 	}
 }
 
+// observeRhythmUnlocked counts direct chats' rhythm day by day without holding c.St.Lock() across KB RPCs.
+func (c *Curator) observeRhythmUnlocked(ctx context.Context, today string, checkPause bool) error {
+	if c.Src == nil {
+		return nil
+	}
+	c.St.Lock()
+	cur := c.St.S.Cursors[rhythmCursor]
+	c.St.Unlock()
+	start := addDays(today, -contactsWarmup)
+	if cur != "" {
+		start = addDays(cur, 1)
+	}
+	for d := start; d <= today; d = addDays(d, 1) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if checkPause && c.BackgroundPaused() {
+			return ErrBackgroundPaused
+		}
+		us, err := c.unitsWhere(ctx, d, func(kind, id string) bool { return kind == "chats" })
+		if err != nil {
+			c.logf("rhythm %s: %v", d, err)
+			continue
+		}
+		cus := c.contactUnits(us)
+		c.St.Lock()
+		people.ObserveRhythm(c.St.S.Rhythm, d, cus)
+		c.St.S.Cursors[rhythmCursor] = d
+		c.St.Unlock()
+	}
+	return nil
+}
+
+// weeklyPeopleUnlocked runs S10_weekly_people (rhythm catch-up, Focus Roster card pass, person page proposals)
+// without holding c.St.Lock() during KB RPCs or model calls.
+func (c *Curator) weeklyPeopleUnlocked(ctx context.Context, m model.Model, days []string, k *known, run *store.Run, w *weeklyRunner) error {
+	today := days[len(days)-1]
+	if err := c.observeRhythmUnlocked(ctx, today, w != nil && !w.dry); err != nil {
+		return err
+	}
+	if err := c.runCardsUnlocked(ctx, m, today, run, w); err != nil {
+		return err
+	}
+	c.St.Lock()
+	c.proposePeopleWithKnown(today, k, nil, run)
+	run.Notes = append(run.Notes, c.peopleNotes(today, run)...)
+	c.St.Unlock()
+	return nil
+}
+
 // PeopleCatchUp counts the intersection list and the direct chats' rhythm for days already curated without them (a
 // state from before the list, a replay): no model. Call it with the store's lock held.
 func (c *Curator) PeopleCatchUp(ctx context.Context, from, to string) error {
@@ -1100,12 +1320,16 @@ func (c *Curator) peopleNotes(today string, run *store.Run) []string {
 // Per v0.5 §5.2, per-fact person_fact pin spam is retired because facts are already carried in person_card.Facts.
 // K14 off writes nothing; K15 off leaves inferences out; K22 controls sensitive categories.
 func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Run) {
+	c.proposePeopleWithKnown(today, nil, func() *known { return c.knownEntities(ctx) }, run)
+}
+
+// proposePeopleWithKnown proposes writing Focus Roster cards using pre-fetched known entities (zero RPCs when k != nil).
+func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func() *known, run *store.Run) {
 	s := c.St.S
 	c.ReleaseProfiles()
 	if !entry.On(s.Switches, entry.K14People) {
 		return
 	}
-	var k *known
 	seen := map[string]bool{}
 	in := c.cardInput(today)
 	idx := people.NewCardIndex(in)
@@ -1127,8 +1351,11 @@ func (c *Curator) proposePeople(ctx context.Context, today string, run *store.Ru
 		prof, st := c.cardProfile(card, inferred)
 		run.Counts["profile_no_source"] += st.NoSource
 		run.Counts["profile_dropped"] += st.Dropped
+		if k == nil && loadKnown != nil {
+			k = loadKnown()
+		}
 		if k == nil {
-			k = c.knownEntities(ctx)
+			continue
 		}
 		var ids []string
 		for _, sec := range people.Sections {
@@ -1525,6 +1752,10 @@ func cardAsOf(card *people.Card) string {
 // caught up from the days given (no model), the card pass, and the person pages proposed. For a state curated before
 // the cards (a replay); the scheduled passes do the same within the daily and weekly runs.
 func (c *Curator) RunPeople(ctx context.Context, from, to string, dry bool) (*store.Run, error) {
+	if !dry {
+		c.runMu.Lock()
+		defer c.runMu.Unlock()
+	}
 	c.St.Lock()
 	defer c.St.Unlock()
 	run := &store.Run{ID: fmt.Sprintf("people-%s-%d", to, c.now().Unix()), Kind: "people", Period: to,

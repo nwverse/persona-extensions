@@ -33,6 +33,10 @@ import (
 // are digested with citations, the answers are checked, and what passes becomes items and graph assertions. It is
 // idempotent: a unit whose admitted lines and prompt did not change since it was last digested is skipped.
 func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Run, error) {
+	if !dry {
+		c.runMu.Lock()
+		defer c.runMu.Unlock()
+	}
 	live := c.Live
 	if dry {
 		live = nil // a trial on the curator's copy is not the curator's run
@@ -240,6 +244,11 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 			if err := c.St.Save(); err != nil { // checkpoint after every unit
 				return nil, err
 			}
+			if c.BackgroundPaused() {
+				live.progress(func(p *Progress) { p.Paused = true })
+				c.Publish()
+				return nil, ErrBackgroundPaused
+			}
 		}
 	}
 	if m != nil && modelDown {
@@ -443,49 +452,66 @@ type known struct {
 }
 
 func (c *Curator) knownEntities(ctx context.Context) *known {
-	k := &known{people: map[string]string{}, projects: map[string]string{}, byName: map[string][]string{},
-		k7: entry.On(c.St.S.Switches, entry.K7WorldFacts), k7group: entry.On(c.St.S.Switches, entry.K7GroupByProject)}
+	k7 := entry.On(c.St.S.Switches, entry.K7WorldFacts)
+	k7group := entry.On(c.St.S.Switches, entry.K7GroupByProject)
+	var contacts []string
 	for _, ct := range c.St.S.Contacts {
 		if ct.Manual != "removed" {
-			k.contacts = append(k.contacts, strings.TrimPrefix(ct.Person, "person:"))
+			contacts = append(contacts, strings.TrimPrefix(ct.Person, "person:"))
 		}
 	}
-	slices.Sort(k.contacts)
+	slices.Sort(contacts)
+	return c.fetchKnownEntities(ctx, k7, k7group, contacts)
+}
+
+// fetchKnownEntities populates a known-entity table via KB RPCs without reading c.St.S,
+// so callers can invoke it lock-free before acquiring a short store lock.
+func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, contacts []string) *known {
+	k := &known{
+		people:   map[string]string{},
+		projects: map[string]string{},
+		byName:   map[string][]string{},
+		k7:       k7,
+		k7group:  k7group,
+		contacts: slices.Clone(contacts),
+	}
 	index := func(name, ref string) {
 		q := norm.Q(name)
 		if q != "" && !slices.Contains(k.byName[q], ref) {
 			k.byName[q] = append(k.byName[q], ref)
 		}
 	}
-	for _, kind := range []string{"people", "projects"} {
-		es, err := c.Src.List(ctx, kind)
-		if err != nil {
-			continue
-		}
-		for _, e := range es {
-			if kind == "people" {
-				k.people[e.ID] = e.Name
-			} else {
-				k.projects[e.ID] = e.Name
+	if c.Src != nil {
+		for _, kind := range []string{"people", "projects"} {
+			es, err := c.Src.List(ctx, kind)
+			if err != nil {
+				continue
 			}
-			index(e.Name, kind+"/"+e.ID)
+			for _, e := range es {
+				if kind == "people" {
+					k.people[e.ID] = e.Name
+				} else {
+					k.projects[e.ID] = e.Name
+				}
+				index(e.Name, kind+"/"+e.ID)
+			}
 		}
-	}
-	// Aliases: every project's (a few dozen reads), and the people's the speaker resolution already read (members of
-	// the units seen, the intersection list among them): never a read for each of ten thousand people.
-	for _, id := range sortedKeys(k.projects) {
-		names := []string{k.projects[id]}
-		if d, err := c.Src.Get(ctx, "projects", id); err == nil {
-			for _, a := range kbsrc.DecodeMeta(d).Aliases {
-				if !graphGeneric(a) {
-					index(a, "projects/"+id)
-					names = append(names, a)
+		// Aliases: every project's (a few dozen reads), and the people's the speaker resolution already read (members of
+		// the units seen, the intersection list among them): never a read for each of ten thousand people.
+		for _, id := range sortedKeys(k.projects) {
+			names := []string{k.projects[id]}
+			if d, err := c.Src.Get(ctx, "projects", id); err == nil {
+				for _, a := range kbsrc.DecodeMeta(d).Aliases {
+					if !graphGeneric(a) {
+						index(a, "projects/"+id)
+						names = append(names, a)
+					}
 				}
 			}
-		}
-		for _, n := range names {
-			if distinctiveName(n) && !slices.Contains(k.topics, n) {
-				k.topics = append(k.topics, n)
+			for _, n := range names {
+				if distinctiveName(n) && !slices.Contains(k.topics, n) {
+					k.topics = append(k.topics, n)
+				}
 			}
 		}
 	}
@@ -500,7 +526,9 @@ func (c *Curator) knownEntities(ctx context.Context) *known {
 		}
 	}
 	w.mu.Unlock()
-	k.weak = c.speakerOwner(ctx).Weak
+	if c.Src != nil {
+		k.weak = c.speakerOwner(ctx).Weak
+	}
 	return k
 }
 
