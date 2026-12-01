@@ -139,6 +139,9 @@ func (c *Conn) Media(ctx context.Context, ref string) (connector.Media, error) {
 	if !ok {
 		return connector.Media{}, errNoMedia
 	}
+	if c.backend == nil || (!c.backend.IsConnected() && !c.backend.HasSession(ctx)) {
+		return connector.Media{}, errNotConnected
+	}
 	c.avatarMu.Lock()
 	if cached, hit := c.avatars[ref]; hit {
 		c.avatarMu.Unlock()
@@ -146,7 +149,7 @@ func (c *Conn) Media(ctx context.Context, ref string) (connector.Media, error) {
 	}
 	c.avatarMu.Unlock()
 
-	if c.backend == nil || !c.backend.IsConnected() {
+	if !c.backend.IsConnected() {
 		return connector.Media{}, errNotConnected
 	}
 	av, err := c.backend.FetchAvatar(ctx, jid)

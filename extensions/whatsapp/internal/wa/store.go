@@ -219,24 +219,33 @@ func (s *Store) Close() error {
 // ResetForAccount checks whether the local index belongs to accountJID; if it belonged to a
 // different account, all tables are wiped cleanly so two WhatsApp accounts never mix.
 func (s *Store) ResetForAccount(accountJID string) error {
+	_, err := s.ResetForAccountWithReport(accountJID)
+	return err
+}
+
+// ResetForAccountWithReport behaves like ResetForAccount and reports whether a previous account's
+// local index was wiped.
+func (s *Store) ResetForAccountWithReport(accountJID string) (bool, error) {
 	accountJID = NormalizeJID(accountJID)
 	if accountJID == "" {
-		return nil
+		return false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var prev string
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'account_jid'`).Scan(&prev)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
+	wiped := false
 	if prev != "" && prev != accountJID {
 		if err := s.wipeLocked(); err != nil {
-			return err
+			return false, err
 		}
+		wiped = true
 	}
 	_, err = s.db.Exec(`INSERT INTO meta(key, value) VALUES('account_jid', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, accountJID)
-	return err
+	return wiped, err
 }
 
 // Wipe clears all local index data (called on Logout).

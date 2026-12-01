@@ -265,12 +265,7 @@ func (c *Conn) finishLogin(account, jid, lid string) connector.Prompt {
 	if account == "" {
 		account = BestDisplayName("", "", "", jid)
 	}
-	if jid != "" && c.store != nil {
-		_ = c.store.ResetForAccount(jid)
-		if lid != "" {
-			_ = c.store.PutLIDMapping(lid, jid)
-		}
-	}
+	c.switchAccount(jid, lid)
 	c.mu.Lock()
 	c.selfJID = jid
 	c.selfLID = lid
@@ -314,6 +309,7 @@ func (c *Conn) Logout(ctx context.Context) error {
 	if c.store != nil {
 		_ = c.store.Wipe()
 	}
+	c.clearSessionCaches()
 	c.mu.Lock()
 	c.selfJID, c.selfLID = "", ""
 	c.lastSync = time.Time{}

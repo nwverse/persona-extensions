@@ -189,6 +189,35 @@ func (c *Conn) notifyInbox() {
 	}
 }
 
+func (c *Conn) clearSessionCaches() {
+	c.avatarMu.Lock()
+	c.avatars = map[string]connector.Media{}
+	c.avatarMu.Unlock()
+
+	c.replyMu.Lock()
+	c.sentReply = map[string]time.Time{}
+	c.replyMu.Unlock()
+}
+
+func (c *Conn) switchAccount(jid, lid string) {
+	norm := NormalizeJID(jid)
+	c.mu.Lock()
+	prev := NormalizeJID(c.selfJID)
+	c.mu.Unlock()
+	wiped := prev != "" && norm != "" && prev != norm
+	if jid != "" && c.store != nil {
+		if storeWiped, _ := c.store.ResetForAccountWithReport(jid); storeWiped {
+			wiped = true
+		}
+		if lid != "" {
+			_ = c.store.PutLIDMapping(lid, jid)
+		}
+	}
+	if wiped {
+		c.clearSessionCaches()
+	}
+}
+
 // Run maintains the long-lived WhatsApp connection while a paired session exists, with exponential
 // backoff reconnects and graceful shutdown cleanup.
 func (c *Conn) Run(ctx context.Context) {
@@ -215,9 +244,7 @@ func (c *Conn) Run(ctx context.Context) {
 		}
 
 		acc, jid, lid := c.backend.AccountInfo()
-		if jid != "" && c.store != nil {
-			_ = c.store.ResetForAccount(jid)
-		}
+		c.switchAccount(jid, lid)
 		c.mu.Lock()
 		c.selfJID, c.selfLID = jid, lid
 		if c.status.State != connector.StateOK {
@@ -282,12 +309,7 @@ func (c *Conn) Run(ctx context.Context) {
 func (c *Conn) callbacks() BackendCallbacks {
 	return BackendCallbacks{
 		OnConnected: func(account, jid, lid string) {
-			if jid != "" && c.store != nil {
-				_ = c.store.ResetForAccount(jid)
-				if lid != "" {
-					_ = c.store.PutLIDMapping(lid, jid)
-				}
-			}
+			c.switchAccount(jid, lid)
 			c.mu.Lock()
 			c.selfJID = jid
 			c.selfLID = lid
@@ -316,6 +338,7 @@ func (c *Conn) callbacks() BackendCallbacks {
 			if c.store != nil {
 				_ = c.store.Wipe()
 			}
+			c.clearSessionCaches()
 			c.mu.Lock()
 			c.selfJID, c.selfLID = "", ""
 			c.lastSync = time.Time{}
