@@ -407,7 +407,9 @@ func TestEncodeStateStreamingNoValueSliceBoxing(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	allocDelta := after.TotalAlloc - before.TotalAlloc
 	t.Logf("value-slice stream bytes=%d totalAllocDelta=%d", streamOut.Len(), allocDelta)
-	if allocDelta > 512*1024 {
+	// The race detector's instrumentation allocates too, so the limit is checked by scripts/ci.sh's run of this test
+	// without -race instead.
+	if !raceEnabled && allocDelta > 512*1024 {
 		t.Fatalf("streaming value slices allocated too much (%d bytes > 512 KiB); check pointer boxing", allocDelta)
 	}
 }

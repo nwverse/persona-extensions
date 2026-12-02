@@ -284,8 +284,11 @@ func TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed(t *testing.T) {
 			t.Fatalf("non-deterministic recall hit at %d: %+v vs %+v", i, r1.Hits[i], r2.Hits[i])
 		}
 	}
-	// Sub-second target (allow 2s headroom under -race on CI runners; previously 25-97s).
-	if elapsed > 2*time.Second {
+	// Sub-second target (2s headroom; previously 25-97s). Under -race the instrumented code is several times slower, so
+	// the limit is checked by scripts/ci.sh's run of this test without -race instead.
+	if raceEnabled {
+		t.Logf("race detector on: broad recall Search took %v; the 2s limit is checked without -race", elapsed)
+	} else if elapsed > 2*time.Second {
 		t.Fatalf("broad recall Search on 3000 candidates took too long: %v", elapsed)
 	}
 }

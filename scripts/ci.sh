@@ -62,6 +62,12 @@ for m in $modules; do go -C "$m" vet ./...; done
 step test
 for m in $modules; do go -C "$m" test -race ./...; done
 
+step limits
+# Time and allocation limits the race detector's instrumentation would break: those tests skip them under -race
+# (raceEnabled) and are run here without it, limits unchanged.
+go -C extensions/enkeep-memory test -count=1 -run '^TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed$' ./internal/recall/
+go -C extensions/enkeep-memory test -count=1 -run '^TestEncodeStateStreamingNoValueSliceBoxing$' ./internal/store/
+
 step python
 # Each Python extension (a requirements.txt next to its manifest) runs its own tests with unittest and the standard
 # library only: what the program installs on first start is not needed by its tests.
