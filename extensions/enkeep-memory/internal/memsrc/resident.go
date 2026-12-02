@@ -1537,14 +1537,14 @@ func sharesStandingIdentity(a, b Candidate) bool {
 		return true
 	}
 	if len(a.CoveredIDs) > 0 {
-		aCov := normalizeLineageIDs(a.CoveredIDs)
+		aCov := normalizeBaseLineageIDs(a.CoveredIDs)
 		if (b.ID != "" && slices.Contains(aCov, baseLineageID(b.ID))) ||
 			(b.LedgerRef != "" && slices.Contains(aCov, baseLineageID(b.LedgerRef))) {
 			return true
 		}
 	}
 	if len(b.CoveredIDs) > 0 {
-		bCov := normalizeLineageIDs(b.CoveredIDs)
+		bCov := normalizeBaseLineageIDs(b.CoveredIDs)
 		if (a.ID != "" && slices.Contains(bCov, baseLineageID(a.ID))) ||
 			(a.LedgerRef != "" && slices.Contains(bCov, baseLineageID(a.LedgerRef))) {
 			return true
