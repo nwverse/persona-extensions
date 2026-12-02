@@ -250,6 +250,7 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 		e.ValidFrom = e.First // a relation holds from when it was first seen until newer evidence says otherwise
 	}
 	e.Scopes = unionScopes(nil, e.Scopes)
+	entry.AccumulateObservedProvenance(e, e.Evidence)
 	recountOwn(e)
 	e.Updated = now
 	c.putNewEntry(e)
@@ -271,6 +272,8 @@ func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry
 	}
 	prevTagged := old.Tagged
 	prevEv := slices.Clone(old.Evidence)
+	prevObsScenes := slices.Clone(old.ObservedSceneTypes)
+	prevObsWeeks := slices.Clone(old.ObservedUserWeeks)
 
 	mergeSighting(old, e, day)
 	if withScopes {
@@ -278,6 +281,16 @@ func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry
 	}
 
 	p := &entry.EventPatch{Recount: true}
+	for _, sc := range old.ObservedSceneTypes {
+		if !slices.Contains(prevObsScenes, sc) {
+			p.ObsScenesAdd = append(p.ObsScenesAdd, sc)
+		}
+	}
+	for _, wk := range old.ObservedUserWeeks {
+		if !slices.Contains(prevObsWeeks, wk) {
+			p.ObsWeeksAdd = append(p.ObsWeeksAdd, wk)
+		}
+	}
 	// If evidence only grew by appending at the tail (no trim), record only the newly added lines.
 	if len(old.Evidence) >= prevEvLen && slices.Equal(old.Evidence[:prevEvLen], prevEv) {
 		if len(old.Evidence) > prevEvLen {
@@ -416,7 +429,6 @@ func recountOwn(e *entry.Entry) {
 	}
 	sort.Strings(e.ActiveDays)
 	e.Sessions = max(e.Sessions, len(refs))
-	entry.AccumulateObservedProvenance(e, e.Evidence)
 }
 
 func evidenceKinds(ev []entry.Evidence) []string {
@@ -696,11 +708,25 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 	if p.EvClear {
 		e.Evidence = nil
 	} else if len(p.EvSet) > 0 {
-		entry.AccumulateObservedProvenance(e, p.EvSet)
 		e.Evidence = slices.Clone(p.EvSet)
 	} else if len(p.EvAdd) > 0 {
-		entry.AccumulateObservedProvenance(e, p.EvAdd)
 		e.Evidence = trimEvidence(append(e.Evidence, p.EvAdd...))
+	}
+	if len(p.ObsScenesAdd) > 0 {
+		for _, sc := range p.ObsScenesAdd {
+			if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {
+				e.ObservedSceneTypes = append(e.ObservedSceneTypes, sc)
+			}
+		}
+		sort.Strings(e.ObservedSceneTypes)
+	}
+	if len(p.ObsWeeksAdd) > 0 {
+		for _, wk := range p.ObsWeeksAdd {
+			if wk != "" && !slices.Contains(e.ObservedUserWeeks, wk) {
+				e.ObservedUserWeeks = append(e.ObservedUserWeeks, wk)
+			}
+		}
+		sort.Strings(e.ObservedUserWeeks)
 	}
 	if p.ScopesClear {
 		e.Scopes = nil

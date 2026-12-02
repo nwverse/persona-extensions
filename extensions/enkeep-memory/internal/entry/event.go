@@ -16,25 +16,27 @@ type EventPatch struct {
 	Entry *Entry `json:"entry,omitempty"`
 
 	// Incremental evidence and observation updates (observe again / recording stamp / forgotten source).
-	EvAdd       []Evidence `json:"ev_add,omitempty"`
-	EvSet       []Evidence `json:"ev_set,omitempty"`
-	EvClear     bool       `json:"ev_clear,omitempty"`
-	Count       *int       `json:"count,omitempty"`
-	ValidFrom   *string    `json:"valid_from,omitempty"`
-	ValidTo     *string    `json:"valid_to,omitempty"`
-	LedgerRef   *string    `json:"ledger_ref,omitempty"`
-	Clock       *ClockKind `json:"clock,omitempty"`
-	ScopesAdd   []Scope    `json:"scopes_add,omitempty"`
-	ScopesSet   []Scope    `json:"scopes_set,omitempty"`
-	ScopesClear bool       `json:"scopes_clear,omitempty"`
-	CatsSet     []Category `json:"cats_set,omitempty"`
-	CatsClear   bool       `json:"cats_clear,omitempty"`
-	Sensitive   *string    `json:"sensitive,omitempty"`
-	OriginSpace *string    `json:"origin_space,omitempty"`
-	Leverage    *Leverage  `json:"leverage,omitempty"`
-	Tagged      *bool      `json:"tagged,omitempty"`
-	First       *string    `json:"first,omitempty"`
-	Last        *string    `json:"last,omitempty"`
+	EvAdd        []Evidence `json:"ev_add,omitempty"`
+	EvSet        []Evidence `json:"ev_set,omitempty"`
+	EvClear      bool       `json:"ev_clear,omitempty"`
+	ObsScenesAdd []string   `json:"obs_scenes_add,omitempty"`
+	ObsWeeksAdd  []string   `json:"obs_weeks_add,omitempty"`
+	Count        *int       `json:"count,omitempty"`
+	ValidFrom    *string    `json:"valid_from,omitempty"`
+	ValidTo      *string    `json:"valid_to,omitempty"`
+	LedgerRef    *string    `json:"ledger_ref,omitempty"`
+	Clock        *ClockKind `json:"clock,omitempty"`
+	ScopesAdd    []Scope    `json:"scopes_add,omitempty"`
+	ScopesSet    []Scope    `json:"scopes_set,omitempty"`
+	ScopesClear  bool       `json:"scopes_clear,omitempty"`
+	CatsSet      []Category `json:"cats_set,omitempty"`
+	CatsClear    bool       `json:"cats_clear,omitempty"`
+	Sensitive    *string    `json:"sensitive,omitempty"`
+	OriginSpace  *string    `json:"origin_space,omitempty"`
+	Leverage     *Leverage  `json:"leverage,omitempty"`
+	Tagged       *bool      `json:"tagged,omitempty"`
+	First        *string    `json:"first,omitempty"`
+	Last         *string    `json:"last,omitempty"`
 
 	// Status, flags, and impact review updates.
 	Status   *Status  `json:"status,omitempty"`
@@ -80,6 +82,7 @@ func (p *EventPatch) IsEmpty() bool {
 	}
 	return p.Entry == nil &&
 		len(p.EvAdd) == 0 && len(p.EvSet) == 0 && !p.EvClear &&
+		len(p.ObsScenesAdd) == 0 && len(p.ObsWeeksAdd) == 0 &&
 		p.Count == nil && p.ValidFrom == nil && p.ValidTo == nil &&
 		p.LedgerRef == nil && p.Clock == nil &&
 		len(p.ScopesAdd) == 0 && len(p.ScopesSet) == 0 && !p.ScopesClear &&

@@ -428,33 +428,36 @@ func evidenceKeyHash(ev entry.Evidence) uint64 {
 
 func restFieldHash(e *entry.Entry) [16]byte {
 	type rest struct {
-		Facet           entry.Facet
-		Grain           entry.Grain
-		Choice          string
-		Rejected        string
-		Why             string
-		Exception       string
-		Object          string
-		Pitfall         string
-		Fix             string
-		Person          string
-		Part            string
-		Commitment      *entry.Commitment
-		Subject         string
-		Predicate       string
-		Target          string
-		Inferred        bool
-		CatsRemoved     []string
-		Effective       string
-		Origin          entry.Origin
-		OriginVersion   string
-		MemoryClass     entry.MemoryClass
-		Seed            *entry.SeedInfo
-		User            *entry.UserEdit
-		Verdicts        []entry.Verdict
-		Export          *entry.ExportText
-		GuardrailExempt bool
-		TrustLevel      string
+		Facet              entry.Facet
+		Grain              entry.Grain
+		Choice             string
+		Rejected           string
+		Why                string
+		Exception          string
+		Object             string
+		Pitfall            string
+		Fix                string
+		Person             string
+		Part               string
+		Commitment         *entry.Commitment
+		Subject            string
+		Predicate          string
+		Target             string
+		Inferred           bool
+		CatsRemoved        []string
+		Effective          string
+		Origin             entry.Origin
+		OriginVersion      string
+		MemoryClass        entry.MemoryClass
+		MemoryClassV06     entry.MemoryClass
+		ObservedSceneTypes []string
+		ObservedUserWeeks  []string
+		Seed               *entry.SeedInfo
+		User               *entry.UserEdit
+		Verdicts           []entry.Verdict
+		Export             *entry.ExportText
+		GuardrailExempt    bool
+		TrustLevel         string
 	}
 	return hashJSON16(rest{
 		Facet: e.Facet, Grain: e.Grain, Choice: e.Choice, Rejected: e.Rejected, Why: e.Why,
@@ -463,6 +466,7 @@ func restFieldHash(e *entry.Entry) [16]byte {
 		Subject: e.Subject, Predicate: e.Predicate, Target: e.Target,
 		Inferred: e.Inferred, CatsRemoved: e.CatsRemoved, Effective: e.Effective,
 		Origin: e.Origin, OriginVersion: e.OriginVersion, MemoryClass: e.MemoryClass,
+		MemoryClassV06: e.MemoryClassV06, ObservedSceneTypes: e.ObservedSceneTypes, ObservedUserWeeks: e.ObservedUserWeeks,
 		Seed: e.Seed, User: e.User, Verdicts: e.Verdicts, Export: e.Export,
 		GuardrailExempt: e.GuardrailExempt, TrustLevel: e.TrustLevel,
 	})

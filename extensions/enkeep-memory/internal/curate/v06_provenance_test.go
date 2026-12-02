@@ -92,10 +92,14 @@ func TestObservedProvenanceSurvivesMaxEvidenceTrimAndReplay(t *testing.T) {
 		}
 	}
 
-	evs, err := c.St.ReadEvents()
+	if err := c.St.FlushEvents(); err != nil {
+		c.St.Unlock()
+		t.Fatalf("FlushEvents failed: %v", err)
+	}
+	evs, err := c.St.Events()
 	c.St.Unlock()
 	if err != nil {
-		t.Fatalf("ReadEvents failed: %v", err)
+		t.Fatalf("Events failed: %v", err)
 	}
 	replayed, err := ReplayEntries(evs)
 	if err != nil {
