@@ -33,7 +33,7 @@ func pr7Fixture() (*store.State, *ledger.State) {
 		ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-10-22", "2026-10-25", "2026-10-27"},
 		Entries: map[string]*entry.Entry{
 			"i-sa": {
-				ID: "i-sa", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable, Origin: entry.Behavior,
+				ID: "i-sa", Facet: entry.Interaction, Grain: entry.Class, Status: entry.Stable, Origin: entry.Behavior,
 				Type: "rule", Text: "Synthetic backing note alpha", Count: 3, First: "2026-10-05", Last: "2026-10-22",
 				Evidence: []entry.Evidence{
 					pr7Ev("2026-10-05", entry.SrcAssistant, "chats/persona-1", entry.AuthDirectSelfStatement),
