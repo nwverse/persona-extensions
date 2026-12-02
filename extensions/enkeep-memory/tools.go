@@ -174,6 +174,11 @@ var writeTools = []tool{
 		"rules inside a hub-managed rulebook, moving them out of the active view into archived history without deleting " +
 		"ledger records. A write: the hub confirms it through its connector gate unless allowed for the caller.",
 		InputSchema: ruleRetireSchema()},
+	{Name: "enkeep_rule_import", Description: "Batch-import up to 200 rules idempotently into a hub-managed rulebook in " +
+		"one call, running credential interception, three-tier deduplication, hard section/global line and byte budget " +
+		"validation, and optimistic-lock hub writes (unchanged rules skip as noop). A write: the hub confirms it once " +
+		"through its connector gate unless allowed for the caller.",
+		InputSchema: ruleImportSchema()},
 }
 
 // overviewArgs checks enkeep_overview_run's arguments: the pass's kind and its period.
@@ -507,6 +512,8 @@ func (a *app) describe(name string, raw json.RawMessage) (string, error) {
 		return describeRuleUpsert(raw)
 	case "enkeep_rule_retire":
 		return describeRuleRetire(raw)
+	case "enkeep_rule_import":
+		return describeRuleImport(raw)
 	}
 	return "", errors.New("unknown action " + name)
 }
@@ -580,6 +587,8 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		return a.ruleUpsertTool(ctx, raw, requestID, callerSession)
 	case "enkeep_rule_retire":
 		return a.ruleRetireTool(ctx, raw, requestID, callerSession)
+	case "enkeep_rule_import":
+		return a.ruleImportTool(ctx, raw, requestID, callerSession)
 	case "enkeep_mark_wrong":
 		return a.markWrongTool(ctx, raw)
 	case "enkeep_people_manage":

@@ -104,6 +104,13 @@ type app struct {
 	rbFB                   map[string]*rbFeedback // feedback id -> structured write feedback (never persisted to disk)
 	rbFBOrder              []string               // FIFO order for bounded feedback eviction
 	rbFBSeq                uint64                 // monotonic feedback id sequence
+	rbJobsMu               sync.Mutex             // protects rulebook-jobs worker lifecycle
+	rbJobsExecMu           sync.Mutex             // serializes rulebook-jobs pending directory execution
+	rbJobsClosed           bool                   // set by Close() before waiting on rbJobsWG
+	rbJobsCancel           context.CancelFunc     // cancels active rulebook-jobs polling goroutine
+	rbJobsWG               sync.WaitGroup         // tracks active rulebook-jobs polling goroutine
+	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
+	mainSessionResolver    func(context.Context) (string, error)
 }
 
 const (
@@ -220,6 +227,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	go a.migrate(ctx)
 	if !a.member {
 		go a.schedule(ctx)
+		a.startRulebookJobWorker(ctx)
 	}
 	go func() {
 		<-ctx.Done()
@@ -278,12 +286,21 @@ func (a *app) Close() {
 	}
 	a.idleReclaimMu.Unlock()
 
+	a.rbJobsMu.Lock()
+	a.rbJobsClosed = true
+	if a.rbJobsCancel != nil {
+		a.rbJobsCancel()
+		a.rbJobsCancel = nil
+	}
+	a.rbJobsMu.Unlock()
+
 	a.pubWG.Wait()
 	a.warmWG.Wait()
 	a.forgetWG.Wait()
 	a.shownWG.Wait()
 	a.dirtyWG.Wait()
 	a.idleReclaimWG.Wait()
+	a.rbJobsWG.Wait()
 }
 
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.

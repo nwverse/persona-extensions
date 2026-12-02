@@ -279,7 +279,7 @@ func TestManifestDefaults(t *testing.T) {
 			t.Errorf("manifest agent_tools missing %s: %v", required, agentTools)
 		}
 	}
-	for _, forbidden := range []string{"enkeep_rule_upsert", "enkeep_rule_retire"} {
+	for _, forbidden := range []string{"enkeep_rule_upsert", "enkeep_rule_retire", "enkeep_rule_import"} {
 		if slices.Contains(agentTools, forbidden) {
 			t.Errorf("manifest agent_tools must not expose write action %s: %v", forbidden, agentTools)
 		}

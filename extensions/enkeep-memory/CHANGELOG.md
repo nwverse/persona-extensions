@@ -1,5 +1,18 @@
 # enkeep-memory changelog
 
+## 0.5.4
+
+- **Managed rulebook batch job queue and single-call bulk import tool (zero new hub permissions).**
+  - Added an extension-local managed rulebook batch job queue (`<dataDir>/rulebook-jobs/{pending,done,failed}`)
+    scanned on startup and every 5 seconds (ignoring hidden/`.tmp` files, rejecting symlinks and payloads over
+    2 MiB, and writing `0600` `<job-id>.result.json` reports atomically). Supports single-op and sequential
+    `ops[]` jobs (`import`, `upsert`, `retire`, `list`, `render`) through the full rulebook curation engine and
+    Hub `assistant.entries.write` / `withdraw` RPCs, resolving the main conversation via `assistant.conversations`
+    when `caller_session` is omitted for rulebooks authorizing role `"main"`.
+  - Added single-call batch write action `enkeep_rule_import` (up to 200 rules per call, deterministic Tier 1+2
+    by default, with pre-card credential validation and `dry_run` preview) to eliminate per-rule confirmation
+    fatigue during bulk rulebook imports.
+
 ## 0.5.3
 
 - **Managed rulebook curation, Hub SDK alignment, and interactive App UI.**

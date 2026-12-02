@@ -64,7 +64,7 @@ func TestRerunTool(t *testing.T) {
 	if err != nil || len(list.(map[string]any)["tools"].([]tool)) != 7 {
 		t.Fatalf("tools.list: %v %v", list, err)
 	}
-	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 8 {
+	if list, err = a.connector(t.Context(), "actions.list", nil); err != nil || len(list.(map[string]any)["tools"].([]tool)) != 9 {
 		t.Fatalf("actions.list: %v %v", list, err)
 	}
 	st.S.Reruns = []string{"2026-11-03@" + schema.DailyPrompt} // done with the current prompt already
@@ -298,7 +298,7 @@ func TestToolSplit(t *testing.T) {
 	if names["enkeep_recall"] {
 		t.Fatal("a recall tool is still offered: the entries go through memory.entries only")
 	}
-	for _, w := range []string{"enkeep_rerun", "enkeep_resettle", "enkeep_seed_import", "enkeep_mark_wrong", "enkeep_rule_upsert", "enkeep_rule_retire"} {
+	for _, w := range []string{"enkeep_rerun", "enkeep_resettle", "enkeep_seed_import", "enkeep_mark_wrong", "enkeep_rule_upsert", "enkeep_rule_retire", "enkeep_rule_import"} {
 		if !listed(writeTools, w) || listed(readTools, w) {
 			t.Errorf("%s is not a write only", w)
 		}
@@ -398,7 +398,7 @@ func TestToolSplit(t *testing.T) {
 			t.Errorf("agent_tools names %s, which is no tool", n)
 		}
 	}
-	for _, restricted := range []string{"enkeep_rule_upsert", "enkeep_rule_retire"} {
+	for _, restricted := range []string{"enkeep_rule_upsert", "enkeep_rule_retire", "enkeep_rule_import"} {
 		if slices.Contains(agents, restricted) {
 			t.Errorf("agent_tools must not expose write-only rulebook tool %s", restricted)
 		}

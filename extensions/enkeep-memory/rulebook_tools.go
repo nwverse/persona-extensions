@@ -79,6 +79,44 @@ func ruleRetireSchema() map[string]any {
 	}
 }
 
+const rulebookImportMaxItems = 200
+
+func ruleImportSchema() map[string]any {
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"rulebook", "items"},
+		"properties": map[string]any{
+			"rulebook": map[string]any{"type": "string", "description": "target managed rulebook slug"},
+			"items": map[string]any{
+				"type":        "array",
+				"minItems":    1,
+				"maxItems":    rulebookImportMaxItems,
+				"description": "1 to 200 rules to import idempotently into the target rulebook",
+				"items": map[string]any{
+					"type":     "object",
+					"required": []string{"text"},
+					"properties": map[string]any{
+						"key":             map[string]any{"type": "string", "description": "optional stable rule key (^[a-z0-9][a-z0-9._-]{1,79}$)"},
+						"group":           map[string]any{"type": "string", "description": "target section/group name in the rulebook"},
+						"text":            map[string]any{"type": "string", "description": "full rule text (1 to 4000 characters)"},
+						"compact_text":    map[string]any{"type": "string", "description": "optional concise 1-3 line wording used in rendered views"},
+						"priority":        map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "priority 1..100 (default 50; 90+ marks a hard redline)"},
+						"quote":           map[string]any{"type": "string", "description": "optional verbatim user quote backing the rule"},
+						"provenance_note": map[string]any{"type": "string", "description": "optional short date and origin note rendered in parentheses"},
+						"expires_at":      map[string]any{"type": "string", "description": "optional expiry timestamp (RFC 3339 or YYYY-MM-DD)"},
+						"review_by":       map[string]any{"type": "string", "description": "optional review reminder date (YYYY-MM-DD)"},
+						"until_condition": map[string]any{"type": "string", "description": "optional human-readable end condition (at most 120 characters)"},
+						"ext_id":          map[string]any{"type": "string", "description": "optional external idempotency identifier"},
+						"supersede_note":  map[string]any{"type": "string", "description": "optional explanation for superseding previous wording"},
+					},
+				},
+			},
+			"dry_run":  map[string]any{"type": "boolean", "default": false, "description": "preview dedup, hard budgets, and rendered Markdown without writing to the hub"},
+			"skip_llm": map[string]any{"type": "boolean", "default": true, "description": "skip Tier 3 model adjudication during bulk import (deterministic Tier 1+2 by default)"},
+		},
+	}
+}
+
 type ruleListIn struct {
 	Rulebook     string `json:"rulebook"`
 	Status       string `json:"status"`
@@ -121,6 +159,13 @@ type ruleRetireIn struct {
 	Reason    string   `json:"reason"`
 	MarkWrong bool     `json:"mark_wrong"`
 	DryRun    bool     `json:"dry_run"`
+}
+
+type ruleImportIn struct {
+	Rulebook string                `json:"rulebook"`
+	Items    []rulebook.ImportItem `json:"items"`
+	DryRun   bool                  `json:"dry_run"`
+	SkipLLM  *bool                 `json:"skip_llm"`
 }
 
 func ruleUpsertArgs(raw json.RawMessage) (ruleUpsertIn, error) {
@@ -268,6 +313,100 @@ func describeRuleRetire(raw json.RawMessage) (string, error) {
 	}
 	return fmt.Sprintf("enkeep 记忆：在托管规矩集「%s」对 %d 条规矩执行%s（原因：%s）。\n目标：%s",
 		in.Rulebook, len(targets), mode, cut(in.Reason, 100), strings.Join(targets, ", ")), nil
+}
+
+func ruleImportArgs(raw json.RawMessage) (ruleImportIn, error) {
+	var in ruleImportIn
+	if err := strictDecode(raw, &in); err != nil {
+		return in, err
+	}
+	in.Rulebook = strings.TrimSpace(in.Rulebook)
+	if !rulebook.ValidSlug(in.Rulebook) {
+		return in, fmt.Errorf("invalid rulebook slug %q", in.Rulebook)
+	}
+	if len(in.Items) == 0 {
+		return in, errors.New("items: at least 1 rule is required")
+	}
+	if len(in.Items) > rulebookImportMaxItems {
+		return in, fmt.Errorf("items: at most %d rules per call (got %d)", rulebookImportMaxItems, len(in.Items))
+	}
+	for i := range in.Items {
+		it := &in.Items[i]
+		it.Key = strings.TrimSpace(it.Key)
+		it.Group = strings.TrimSpace(it.Group)
+		it.Text = strings.TrimSpace(it.Text)
+		it.CompactText = strings.TrimSpace(it.CompactText)
+		it.Quote = strings.TrimSpace(it.Quote)
+		it.ProvenanceNote = strings.TrimSpace(it.ProvenanceNote)
+		it.ExpiresAt = strings.TrimSpace(it.ExpiresAt)
+		it.ReviewBy = strings.TrimSpace(it.ReviewBy)
+		it.UntilCondition = strings.TrimSpace(it.UntilCondition)
+		it.ExtID = strings.TrimSpace(it.ExtID)
+		it.SupersedeNote = strings.TrimSpace(it.SupersedeNote)
+
+		if it.Text == "" || len([]rune(it.Text)) > 4000 {
+			return in, fmt.Errorf("items[%d].text: 1 to 4000 characters required", i)
+		}
+		if it.Key != "" && !rulebook.ValidKey(it.Key) {
+			return in, fmt.Errorf("items[%d].key %q must match ^[a-z0-9][a-z0-9._-]{1,79}$", i, it.Key)
+		}
+		if it.Priority != 0 && (it.Priority < 1 || it.Priority > 100) {
+			return in, fmt.Errorf("items[%d].priority must be between 1 and 100", i)
+		}
+		if len([]rune(it.UntilCondition)) > 120 {
+			return in, fmt.Errorf("items[%d].until_condition must be at most 120 characters", i)
+		}
+		if _, err := rulebook.ParseExpiry(it.ExpiresAt, nil); err != nil {
+			return in, fmt.Errorf("items[%d]: %w", i, err)
+		}
+		if _, err := rulebook.ValidateReviewBy(it.ReviewBy); err != nil {
+			return in, fmt.Errorf("items[%d]: %w", i, err)
+		}
+		for _, field := range []string{it.Text, it.CompactText, it.Quote, it.ProvenanceNote, it.UntilCondition, it.SupersedeNote} {
+			if field != "" && verify.Secret(field) {
+				return in, fmt.Errorf("items[%d]: %w", i, rulebook.ErrSecretDetected)
+			}
+		}
+	}
+	return in, nil
+}
+
+func describeRuleImport(raw json.RawMessage) (string, error) {
+	in, err := ruleImportArgs(raw)
+	if err != nil {
+		return "", err
+	}
+	mode := "一次性幂等批量导入（batch import）"
+	if in.DryRun {
+		mode = "批量预演校验（dry-run, no hub write）"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "enkeep 记忆：向托管规矩集「%s」执行%s，共 %d 条规矩。\n将逐条经过凭据拦截、去重与硬预算校验后直写 Hub 权威账本（已存在且内容一致的自动跳过 noop）。",
+		in.Rulebook, mode, len(in.Items))
+	for i, it := range in.Items {
+		if i == 5 {
+			fmt.Fprintf(&b, "\n…另外 %d 条", len(in.Items)-5)
+			break
+		}
+		preview := it.CompactText
+		if preview == "" {
+			preview = it.Text
+		}
+		label := it.Group
+		if it.Key != "" {
+			if label != "" {
+				label += "/" + it.Key
+			} else {
+				label = it.Key
+			}
+		}
+		if label != "" {
+			fmt.Fprintf(&b, "\n- [%s] %s", label, cut(preview, 72))
+		} else {
+			fmt.Fprintf(&b, "\n- %s", cut(preview, 72))
+		}
+	}
+	return b.String(), nil
 }
 
 func formatRulebookErr(err error) error {
@@ -488,6 +627,63 @@ func (a *app) ruleRetireTool(ctx context.Context, raw json.RawMessage, requestID
 	}
 	if len(res.AlreadyInactive) > 0 {
 		fmt.Fprintf(&b, "\nAlready inactive: %s.", strings.Join(res.AlreadyInactive, ", "))
+	}
+	return b.String(), nil
+}
+
+func (a *app) ruleImportTool(ctx context.Context, raw json.RawMessage, _, callerSession string) (string, error) {
+	in, err := ruleImportArgs(raw)
+	if err != nil {
+		return "", err
+	}
+	skipLLM := true
+	if in.SkipLLM != nil {
+		skipLLM = *in.SkipLLM
+	}
+	svc := a.rulebookService()
+	report, err := svc.Import(ctx, rulebook.ImportSpec{
+		Rulebook: in.Rulebook,
+		Items:    in.Items,
+	}, rulebook.ImportOptions{
+		Rulebook:      in.Rulebook,
+		DryRun:        in.DryRun,
+		SkipLLM:       skipLLM,
+		CallerSession: callerSession,
+	})
+	if err != nil {
+		return "", formatRulebookErr(err)
+	}
+	if !in.DryRun {
+		a.invalidateRulebookCache(in.Rulebook)
+	}
+	var b strings.Builder
+	prefix := "Imported"
+	if in.DryRun {
+		prefix = "Dry-run import"
+	}
+	shaShort := report.Render.ActiveSHA256
+	if len(shaShort) > 12 {
+		shaShort = shaShort[:12]
+	}
+	fmt.Fprintf(&b, "%s %s: total=%d created=%d superseded=%d skipped=%d failed=%d active=%d lines=%d/%d bytes=%d/%d sha256=%s",
+		prefix, report.Rulebook, report.Total, report.Created, report.Superseded, report.Skipped, report.Failed,
+		report.Render.ActiveCount, report.Budget.Lines, report.Budget.MaxLines, report.Budget.Bytes, report.Budget.MaxBytes, shaShort)
+	if report.Failed > 0 {
+		shown := 0
+		for _, it := range report.Items {
+			if it.Error == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "\n- failed[%d] %s (%s): %s", it.Index, it.Key, it.Action, it.Error)
+			shown++
+			if shown >= 10 {
+				if rem := report.Failed - shown; rem > 0 {
+					fmt.Fprintf(&b, "\n- ...and %d more failed item(s)", rem)
+				}
+				break
+			}
+		}
+		return "", errors.New(b.String())
 	}
 	return b.String(), nil
 }
