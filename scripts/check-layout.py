@@ -43,8 +43,11 @@ SDK_STANDALONE_GO = {"sdk/ts/scripts/int64-oracle.go"}
 
 # The first bytes of a compiled program: ELF (linux), Mach-O 64- and 32-bit, and Mach-O universal (darwin). A
 # `go build` inside an extension's directory leaves one there; the release builds every program from source
-# (scripts/package.sh), so one in the repository is only weight in every clone.
+# (scripts/package.sh), so one in the repository is only weight in every clone. A Windows program (PE) starts with
+# "MZ" and holds at 0x3c the offset of its "PE\0\0" signature; both are checked, so a text file that happens to begin
+# with "MZ" is not taken for one.
 PROGRAM_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+PE_MAGIC, PE_OFFSET_AT, PE_SIGNATURE = b"MZ", 0x3c, b"PE\0\0"
 
 
 def forbidden(name):
@@ -99,8 +102,14 @@ def committed(root, top):
 def compiled(path):
     try:
         with open(path, "rb") as f:
-            return f.read(4) in PROGRAM_MAGIC
-    except OSError:
+            head = f.read(PE_OFFSET_AT + 4)
+            if head[:4] in PROGRAM_MAGIC:
+                return True
+            if not head.startswith(PE_MAGIC) or len(head) < PE_OFFSET_AT + 4:
+                return False
+            f.seek(int.from_bytes(head[PE_OFFSET_AT:], "little"))
+            return f.read(4) == PE_SIGNATURE
+    except (OSError, ValueError, OverflowError):
         return False
 
 

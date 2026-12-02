@@ -9,6 +9,7 @@ Run: python3 -I scripts/test-package.py
 import importlib.util
 import json
 import pathlib
+import platform
 import shutil
 import subprocess
 import tarfile
@@ -151,6 +152,78 @@ class LooksPackageTests(unittest.TestCase):
             files = {n.name.split('/', 1)[1] for n in t.getmembers() if n.isfile()}
         self.assertLessEqual(wanted, files)
         self.assertFalse([f for f in files if not f.startswith(('looks/', 'assets/')) and f not in (manifest.NEW, manifest.OLD)])
+
+
+class SkillProgramsPackageTests(unittest.TestCase):
+    """A skill's programs (contributes.skills[].programs, nwverse/persona#16265): one Go build per platform the
+    manifest names, at the package path it gives, from the module's cmd/<name> when there is one, its root otherwise."""
+
+    TOOL_ID = 'skill-tool'
+    PROGRAMS = {'tool': {'linux-amd64': 'bin/tool-linux-amd64', 'windows-amd64': 'bin/tool-windows-amd64.exe'}}
+
+    def package(self, programs, cmd=False):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / 'scripts').mkdir()
+        for name in ('package.sh', 'manifest.py', 'catalog.py', 'config_form.py', 'icons.py'):
+            shutil.copy2(REPO / 'scripts' / name, tmp / 'scripts' / name)
+        src = tmp / 'extensions' / self.TOOL_ID
+        (src / 'skills' / 'tool').mkdir(parents=True)
+        (src / 'skills' / 'tool' / 'SKILL.md').write_text('---\nname: tool\ndescription: Synthetic.\n---\nRun bin/tool.\n')
+        (src / 'go.mod').write_text('module github.com/nwverse/persona-extensions/extensions/%s\n\ngo 1.22\n' % self.TOOL_ID)
+        main = 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println(%s) }\n'
+        (src / 'main.go').write_text(main % '"root"')
+        if cmd:
+            (src / 'cmd' / 'tool').mkdir(parents=True)
+            (src / 'cmd' / 'tool' / 'main.go').write_text(main % '"cmd"')
+        skill = {'id': 'tool', 'dir': 'skills/tool', 'agents': True}
+        if programs:
+            skill['programs'] = programs
+        m = {'manifest_version': 1, 'id': self.TOOL_ID, 'name': 'Skill tool', 'version': '1.0.0', 'publisher': 'nwverse',
+             'engines': {'persona': '>=202612021428'}, 'contributes': {'skills': [skill]}}
+        (src / manifest.NEW).write_text(json.dumps(m))
+        r = subprocess.run(['bash', 'scripts/package.sh', self.TOOL_ID], cwd=tmp, capture_output=True, text=True,
+                           timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        tarball = tmp / 'dist' / ('%s-1.0.0.tar.gz' % self.TOOL_ID)
+        out = {}
+        with tarfile.open(tarball, 'r:gz') as t:
+            for member in t.getmembers():
+                rel = member.name.split('/', 1)[1] if '/' in member.name else ''
+                out[rel] = (member, t.extractfile(member).read() if member.isfile() else None)
+        return tmp, out
+
+    def test_each_named_platform_is_built_at_its_path(self):
+        tmp, members = self.package(self.PROGRAMS)
+        self.assertEqual(sorted(p for p, (m, _) in members.items() if p.startswith('bin/') and m.isfile()),
+                         ['bin/tool-linux-amd64', 'bin/tool-windows-amd64.exe'])
+        for path in self.PROGRAMS['tool'].values():
+            member, _ = members[path]
+            self.assertTrue(member.isfile(), path)
+            self.assertTrue(member.mode & 0o111, '%s is not executable: %o' % (path, member.mode))
+        self.assertTrue(members['bin/tool-linux-amd64'][1].startswith(b'\x7fELF'))
+        windows = members['bin/tool-windows-amd64.exe'][1]
+        self.assertTrue(windows.startswith(b'MZ'))
+        self.assertEqual(windows[int.from_bytes(windows[0x3c:0x40], 'little'):][:4], b'PE\x00\x00')
+        self.assertIn('skills/tool/SKILL.md', members)
+        self.assertEqual(self.run_linux(tmp, members), 'root')
+
+    def test_a_cmd_package_named_for_the_program_is_built(self):
+        tmp, members = self.package(self.PROGRAMS, cmd=True)
+        self.assertEqual(self.run_linux(tmp, members), 'cmd')
+
+    def test_no_programs_no_bin(self):
+        _, members = self.package(None)
+        self.assertFalse([p for p in members if p == 'bin' or p.startswith('bin/')], sorted(members))
+        self.assertIn('skills/tool/SKILL.md', members)
+
+    def run_linux(self, tmp, members):
+        if (platform.system(), platform.machine()) not in (('Linux', 'x86_64'), ('Linux', 'amd64')):
+            self.skipTest('runs the linux-amd64 build')
+        binary = tmp / 'tool-linux-amd64'
+        binary.write_bytes(members['bin/tool-linux-amd64'][1])
+        binary.chmod(0o755)
+        return subprocess.check_output([str(binary)], text=True, timeout=30).strip()
 
 
 def _assert_pre_section_strict_schema(schema):

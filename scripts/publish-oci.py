@@ -204,6 +204,16 @@ def check_archive(data, expected, strict=False, platform="any"):
     # Node programs are shipped to other computers: hub checks all declared node commands.
     for path in actual.get("node", {}).get("command", {}).values():
         required(path, True)
+    # So are a skill's programs (contributes.skills[].programs, nwverse/persona#16265): the hub hands each computer
+    # that runs the skill its own platform's build, so every declared build is in every package.
+    for m in (actual, expected):
+        for skill in m.get("contributes", {}).get("skills", []):
+            programs = skill.get("programs") or {}
+            if not isinstance(programs, dict) or not all(isinstance(c, dict) for c in programs.values()):
+                raise ValueError("archive skill programs are not platform maps")
+            for builds in programs.values():
+                for path in builds.values():
+                    required(path, True)
     runtime = actual.get("runtime", {})
     if runtime.get("mode") == "deno":
         source = runtime.get("source", {})

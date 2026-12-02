@@ -122,6 +122,30 @@ class PublisherTests(CatalogFixture, unittest.TestCase):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, "binary"):
                 publisher.check_archive(archive(invalid), invalid)
 
+    def test_skill_programs_must_all_be_executable_regular_files(self):
+        programs = {"tool": {"linux-amd64": "bin/tool-linux-amd64", "windows-amd64": "bin/tool-windows-amd64.exe"}}
+        m = dict(self.entry["manifest"], contributes={"skills": [
+            {"id": "demo-skill", "dir": "skills/demo", "agents": True, "programs": programs}]})
+        skill = ("skills/demo/SKILL.md", b"# Demo\n", 0o644)
+        linux = ("bin/tool-linux-amd64", b"\x7fELF", 0o755)
+        windows = ("bin/tool-windows-amd64.exe", b"MZ", 0o755)
+        # Programs ship to other computers: every declared build is checked whatever the package's platform.
+        for platform in ("any", "linux-amd64", "darwin-arm64"):
+            with self.subTest(platform=platform):
+                self.assertEqual(publisher.check_archive(archive(m, [skill, linux, windows]), m, strict=True,
+                                                         platform=platform), [])
+        for files in ([skill, linux], [skill, windows], [skill, linux, ("bin/tool-windows-amd64.exe", b"MZ", 0o644)]):
+            with self.subTest(files=[f[0] for f in files]), self.assertRaisesRegex(ValueError, "binary"):
+                publisher.check_archive(archive(m, files), m)
+        unsafe = dict(m, contributes={"skills": [dict(m["contributes"]["skills"][0],
+                                                     programs={"tool": {"linux-amd64": "../tool"}})]})
+        with self.assertRaisesRegex(ValueError, "binary"):
+            publisher.check_archive(archive(unsafe, [skill, linux]), unsafe)
+        for shape in (["bin/tool"], {"tool": "bin/tool"}):
+            bad = dict(m, contributes={"skills": [dict(m["contributes"]["skills"][0], programs=shape)]})
+            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "programs"):
+                publisher.check_archive(archive(bad, [skill, linux, windows]), bad)
+
     def test_invalid_runtime_command_shapes_fail_closed(self):
         for command in (None, ["bin/demo"], 123):
             m = dict(self.entry["manifest"], runtime={"command": command})

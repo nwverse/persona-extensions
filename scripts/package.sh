@@ -82,6 +82,19 @@ while read -r plat path; do
   esac
   env "${build_env[@]}" go -C "$src" build -trimpath -ldflags "-s -w" -o "$PWD/$out/$path" .
 done
+# A skill's programs (contributes.skills[].programs, nwverse/persona#16265): one build per platform the manifest names,
+# darwin, linux or windows, at the package path it gives (the hub hands each computer its own platform's at
+# skills/<dir>/bin/<name>). The program is the module's cmd/<name> when there is one, its root package otherwise.
+python3 -I -c 'import json,sys
+for s in json.load(open(sys.argv[1])).get("contributes", {}).get("skills", []):
+    for name, c in sorted((s.get("programs") or {}).items()):
+        for plat, path in sorted(c.items()):
+            print(name, plat, path)' "$manifest" |
+while read -r name plat path; do
+  pkg=.
+  [ -d "$src/cmd/$name" ] && pkg="./cmd/$name"
+  env GOOS="${plat%-*}" GOARCH="${plat#*-}" CGO_ENABLED=0 go -C "$src" build -trimpath -ldflags "-s -w" -o "$PWD/$out/$path" "$pkg"
+done
 rmdir "$out/bin" 2>/dev/null || true # nothing built: no empty bin/ in the package
 # No macOS/editor junk in the archive. COPYFILE_DISABLE/--no-xattrs only suppress AppleDouble ._* entries and
 # xattr records tar synthesizes itself; junk already in the source tree (._* files, .DS_Store, __pycache__/)
