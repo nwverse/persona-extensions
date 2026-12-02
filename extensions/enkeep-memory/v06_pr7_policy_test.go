@@ -17,7 +17,7 @@ import (
 
 const (
 	pr7SchemeAText = "Verify primary records before reporting metrics"
-	pr7HotText     = "Always summarize options in plain language before proposing changes"
+	pr7HotText     = "Never claim a fix is complete before checking test exit codes"
 	pr7LegacyText  = "Prefer short status lines over long narrative updates"
 )
 
