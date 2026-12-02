@@ -3874,7 +3874,10 @@ func repackStandingLinesV06(rawLines []string, budget int) string {
 				hardTaken++
 			}
 		} else {
-			overflowHard = append(overflowHard, ln)
+			// Overflow hard rules drop the [硬] prefix and flow cleanly to the head of regular Band 2 contracts.
+			body := strings.TrimSpace(strings.TrimPrefix(ln, "- "))
+			body = strings.TrimSpace(strings.TrimPrefix(body, memsrc.HardTag))
+			overflowHard = append(overflowHard, "- "+body)
 		}
 	}
 	// Overflow hard rules move cleanly to the front of regular contracts rather than being dropped.

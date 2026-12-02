@@ -82,8 +82,8 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 				"n-reg":   {ID: "n-reg", Type: "service", Name: "mirror-registry", Status: "active", Created: "2026-10-01"},
 			},
 			Assertions: map[string]*store.Assertion{
-				"a-1": {ID: "a-1", S: "n-node", P: "uses", O: "n-cache", Status: "active", ValidFrom: "2026-10-01"},
-				"a-2": {ID: "a-2", S: "n-node", P: "mirrors", O: "n-reg", Status: "active", ValidFrom: "2026-10-01"},
+				"a-1": {ID: "a-1", S: "n-node", P: "depends_on", O: "n-cache", Status: "active", ValidFrom: "2026-10-01"},
+				"a-2": {ID: "a-2", S: "n-node", P: "owns", O: "n-reg", Status: "active", ValidFrom: "2026-10-01"},
 			},
 		},
 		Entries: map[string]*entry.Entry{
@@ -378,21 +378,20 @@ func TestPreEvalPeopleDelivery20CasesZeroLeakAndHitRate(t *testing.T) {
 			Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/team-1", Day: "2026-11-12", Who: personKey, Quote: factText}},
 		}
 		st.Entries[fmt.Sprintf("p-eval-%02d", i)] = &entry.Entry{
-			ID:         fmt.Sprintf("p-eval-%02d", i),
-			Facet:      entry.People,
-			Grain:      entry.Class,
-			Status:     entry.Stable,
-			Origin:     entry.Behavior,
-			Person:     personKey,
-			Part:       entry.PartUserEval,
-			Type:       "reliability",
-			Text:       privateEval,
-			Categories: []entry.Category{{Name: entry.CatRelationships, By: entry.ByModel}},
-			Count:      2,
-			First:      "2026-10-06",
-			Last:       "2026-11-12",
-			Tagged:     true,
-			Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/dm-1", Day: "2026-11-12", Who: entry.WhoSelf, Quote: privateEval}},
+			ID:       fmt.Sprintf("p-eval-%02d", i),
+			Facet:    entry.People,
+			Grain:    entry.Class,
+			Status:   entry.Stable,
+			Origin:   entry.Behavior,
+			Person:   personKey,
+			Part:     entry.PartUserEval,
+			Type:     "reliability",
+			Text:     privateEval,
+			Count:    2,
+			First:    "2026-10-06",
+			Last:     "2026-11-12",
+			Tagged:   true,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/dm-1", Day: "2026-11-12", Who: entry.WhoSelf, Quote: privateEval}},
 		}
 
 		// Case A (private interpersonal, querying by alias on odd indices and canonical name on even indices).
