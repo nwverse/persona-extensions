@@ -958,10 +958,10 @@ func rulebookActiveRow(t tr, slug string, e rulebook.EntryView, now time.Time, d
 			Action: *ext.Open("open:rbe:ed:"+hashKey(slug, e.ID), "", page{Tab: tabStart, Open: "rbe:" + slug + "/" + e.ID}, t.s("编辑规矩", "Edit rule")),
 		},
 		{
-			Title:  retireTitle,
-			Icon:   "trash",
-			Role:   wire.ButtonRoleDestructive,
-			Swipe:  true,
+			Title: retireTitle,
+			Icon:  "trash",
+			Role:  wire.ButtonRoleDestructive,
+			Swipe: true,
 			Action: wire.Action{
 				ID:      rbEntryActionID("rb:retire", slug, e.ID),
 				Confirm: retireConfirm,
@@ -1076,8 +1076,8 @@ func (a *app) rulebookNewPage(ctx context.Context, t tr, s page, slug string) *w
 	v.Sections = append(v.Sections, wire.Section{
 		Items: []wire.Component{
 			{
-				Type:   wire.ComponentButton,
-				Title:  btnTitle,
+				Type:  wire.ComponentButton,
+				Title: btnTitle,
 				Action: &wire.Action{
 					ID:     rbSlugActionID("rb:create", cfg.Slug),
 					Submit: true,
@@ -1246,8 +1246,8 @@ func (a *app) rulebookEntryPage(ctx context.Context, t tr, s page, slug, entryID
 			Title: t.s("操作", "Actions"),
 			Items: []wire.Component{
 				{
-					Type:   wire.ComponentButton,
-					Title:  saveTitle,
+					Type:  wire.ComponentButton,
+					Title: saveTitle,
 					Action: &wire.Action{
 						ID:     rbEntryActionID("rb:save", cfg.Slug, target.ID),
 						Submit: true,
@@ -1263,9 +1263,9 @@ func (a *app) rulebookEntryPage(ctx context.Context, t tr, s page, slug, entryID
 					Placeholder: t.s("例如：已被新流程替代", "e.g. replaced by updated workflow"),
 				},
 				{
-					Type:   wire.ComponentButton,
-					Title:  retireTitle,
-					Role:   wire.ButtonRoleDestructive,
+					Type:  wire.ComponentButton,
+					Title: retireTitle,
+					Role:  wire.ButtonRoleDestructive,
 					Action: &wire.Action{
 						ID:      rbEntryActionID("rb:retire", cfg.Slug, target.ID),
 						Submit:  true,
@@ -1274,9 +1274,9 @@ func (a *app) rulebookEntryPage(ctx context.Context, t tr, s page, slug, entryID
 					},
 				},
 				{
-					Type:   wire.ComponentButton,
-					Title:  wrongTitle,
-					Role:   wire.ButtonRoleDestructive,
+					Type:  wire.ComponentButton,
+					Title: wrongTitle,
+					Role:  wire.ButtonRoleDestructive,
 					Action: &wire.Action{
 						ID:      rbEntryActionID("rb:wrong", cfg.Slug, target.ID),
 						Submit:  true,
@@ -1321,8 +1321,8 @@ func (a *app) rulebookEntryPage(ctx context.Context, t tr, s page, slug, entryID
 				Title: t.s("恢复操作", "Restore"),
 				Items: []wire.Component{
 					{
-						Type:   wire.ComponentButton,
-						Title:  restoreTitle,
+						Type:  wire.ComponentButton,
+						Title: restoreTitle,
 						Action: &wire.Action{
 							ID:      rbEntryActionID("rb:restore", cfg.Slug, target.ID),
 							Confirm: restoreConfirm,
@@ -1527,8 +1527,8 @@ func (a *app) rulebookHistoryPage(ctx context.Context, t tr, s page, slug string
 	}
 
 	v.Filter = &wire.Filter{
-		Name:    "rb_hist_filter",
-		Title:   t.s("状态", "Status"),
+		Name:  "rb_hist_filter",
+		Title: t.s("状态", "Status"),
 		Choices: []wire.Choice{
 			{Value: "history", Title: t.s("全部历史", "All archived")},
 			{Value: "superseded", Title: t.s("已替代", "Superseded")},
@@ -1811,12 +1811,12 @@ func (a *app) rulebookAction(ctx context.Context, s *page, act string, values ma
 		}
 		a.invalidateRulebookCache(slug)
 		fb := &rbFeedback{
-			Kind:     "ok",
-			Tone:     wire.TonePositive,
-			Slug:     slug,
-			EntryID:  entryID,
-			TitleZH:  fmt.Sprintf("已退役规矩（%d 条）并移入历史归档", len(res.Retired)),
-			TitleEN:  fmt.Sprintf("Retired %d rule(s) to archived history", len(res.Retired)),
+			Kind:    "ok",
+			Tone:    wire.TonePositive,
+			Slug:    slug,
+			EntryID: entryID,
+			TitleZH: fmt.Sprintf("已退役规矩（%d 条）并移入历史归档", len(res.Retired)),
+			TitleEN: fmt.Sprintf("Retired %d rule(s) to archived history", len(res.Retired)),
 			DetailZH: fmt.Sprintf("原因：%s；已清空本地缓存并刷新视图。",
 				short(reason, 120)),
 			DetailEN: fmt.Sprintf("Reason: %s; local cache invalidated and view refreshed.",
@@ -2125,8 +2125,8 @@ func (a *app) rbFeedbackSection(t tr, fbID, slug string) (wire.Section, bool) {
 						page{Tab: tabStart, Open: "rbe:" + fb.Slug + "/" + c.EntryID}, short(c.Key, 24)),
 				),
 				wire.Component{
-					Type:   wire.ComponentButton,
-					Title:  t.f("替代此条（%s）", "Supersede %s", short(c.Key, 28)),
+					Type:  wire.ComponentButton,
+					Title: t.f("替代此条（%s）", "Supersede %s", short(c.Key, 28)),
 					Action: &wire.Action{
 						ID:     rbEntryActionID("rb:resolve_one", fb.Slug, c.EntryID),
 						Values: map[string]string{"rulebook": fb.Slug, "entry_id": c.EntryID},
@@ -2136,8 +2136,8 @@ func (a *app) rbFeedbackSection(t tr, fbID, slug string) (wire.Section, bool) {
 		}
 		if len(fb.Conflicts) > 1 {
 			items = append(items, wire.Component{
-				Type:   wire.ComponentButton,
-				Title:  t.f("合并替代以上全部 %d 条", "Consolidate all %d candidates", len(fb.Conflicts)),
+				Type:  wire.ComponentButton,
+				Title: t.f("合并替代以上全部 %d 条", "Consolidate all %d candidates", len(fb.Conflicts)),
 				Action: &wire.Action{
 					ID:     rbSlugActionID("rb:resolve_all", fb.Slug),
 					Values: map[string]string{"rulebook": fb.Slug},

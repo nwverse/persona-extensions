@@ -180,16 +180,16 @@ const (
 
 // Evidence anchors an entry to one line. Quote is the original words, never translated.
 type Evidence struct {
-	Source  string `json:"source"`            // S1…S11
-	Ref     string `json:"ref"`               // "<kind>/<id>" of the unit (a chat, an agent session, a to-do…)
-	Day     string `json:"day"`               // YYYY-MM-DD, local
-	N       int    `json:"n,omitempty"`       // line number in the unit's day
-	Seq     int    `json:"seq,omitempty"`     // agent session item sequence, when it came from items
-	Speaker string `json:"speaker,omitempty"` // the display name as written
-	Who     string `json:"who,omitempty"`     // WhoSelf, "person:<id>" or "" (unresolved)
-	Role     string `json:"role,omitempty"`  // voice.Role*: user, assistant, agent_draft, bot, other
-	Quote    string `json:"quote,omitempty"` // original words when inline; omitted when externalized to quotes-v3.jsonl
-	QuoteRef string `json:"qr,omitempty"`    // content-addressed key in quotes-v3.jsonl when Quote is externalized
+	Source   string `json:"source"`            // S1…S11
+	Ref      string `json:"ref"`               // "<kind>/<id>" of the unit (a chat, an agent session, a to-do…)
+	Day      string `json:"day"`               // YYYY-MM-DD, local
+	N        int    `json:"n,omitempty"`       // line number in the unit's day
+	Seq      int    `json:"seq,omitempty"`     // agent session item sequence, when it came from items
+	Speaker  string `json:"speaker,omitempty"` // the display name as written
+	Who      string `json:"who,omitempty"`     // WhoSelf, "person:<id>" or "" (unresolved)
+	Role     string `json:"role,omitempty"`    // voice.Role*: user, assistant, agent_draft, bot, other
+	Quote    string `json:"quote,omitempty"`   // original words when inline; omitted when externalized to quotes-v3.jsonl
+	QuoteRef string `json:"qr,omitempty"`      // content-addressed key in quotes-v3.jsonl when Quote is externalized
 	// Reported: the line talks about the entry's subject (someone else speaking of a person), not by them.
 	Reported bool `json:"reported,omitempty"`
 	// v0.5 source-authority, attribution, space, and revision provenance fields (all optional for 0.4.3 compatibility).

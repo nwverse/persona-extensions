@@ -176,7 +176,7 @@ type Input struct {
 	GraphMerges []entry.PersonMerge
 	Switches    map[string]entry.SwitchSetting
 	Rhythm      map[string]*Rhythm
-	Names func(person string) string
+	Names       func(person string) string
 	// QuoteOf (optional) resolves externalized entry.Evidence quotes from the quote sidecar.
 	QuoteOf func(entry.Evidence) string
 	// Today (optional YYYY-MM-DD) enables age-based ephemeral decay checks when building cards.

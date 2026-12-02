@@ -204,7 +204,7 @@ func TestFoldNearDuplicatesAndSupersedeLargePoolParityAndSpeed(t *testing.T) {
 		auth := 60
 		if i%11 == 0 {
 			auth = 100
-			e.Pinned = (i % 22 == 0)
+			e.Pinned = (i%22 == 0)
 		} else if i%3 == 0 {
 			auth = 30
 		}
@@ -300,7 +300,7 @@ func TestSearchRestoresExternalizedQuotes(t *testing.T) {
 	st.S.ActiveDays = []string{"2026-11-30"}
 	st.S.Entries["e-q1"] = &entry.Entry{
 		ID: "e-q1", Facet: entry.Workflow, Grain: entry.Class, Status: entry.Stable,
-		Text: "always verify canary rollout metrics before promotion",
+		Text:  "always verify canary rollout metrics before promotion",
 		Count: 2, Kinds: []string{entry.SrcChat}, Last: "2026-11-29", Updated: "2026-11-29T00:00:00Z",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcChat, Ref: "chats/team-a", Day: "2026-11-29", N: 4,

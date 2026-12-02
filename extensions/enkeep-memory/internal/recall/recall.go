@@ -346,7 +346,7 @@ func terms(text string) []string {
 }
 
 type searchCand struct {
-	e     *entry.Entry
+	e       *entry.Entry
 	score   float64
 	hop     int
 	via     string
