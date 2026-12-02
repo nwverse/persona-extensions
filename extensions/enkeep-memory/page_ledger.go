@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -50,8 +51,7 @@ func rulePendingHardPromotion(r *ledger.LedgerRule) bool {
 	if r == nil || r.Status == ledger.StatusHard {
 		return false
 	}
-	return r.RecentViol14d >= ledger.PromoteHardRecentViol ||
-		(r.ViolationCount >= ledger.PromoteHardTotalViol && len(r.ViolationDays) >= ledger.PromoteHardTotalViolDays)
+	return ledger.MeetsHardViolationThreshold(r, time.Now().UTC().Format("2006-01-02"))
 }
 
 func (a *app) ledgerPage(t tr, st *store.State) *wire.View {

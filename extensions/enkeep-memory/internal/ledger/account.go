@@ -14,16 +14,20 @@ import (
 
 // Accounting thresholds (v0.5 §2.3 & §2.4).
 const (
-	PromoteActiveMinDays     = 2    // extracted rules auto-promote proposed -> active at >= 2 distinct days
-	RecentViolationDays      = 14   // rolling window (inclusive) for RecentViol14d
-	PromoteHardRecentViol    = 2    // RecentViol14d >= 2 triggers rule_promote_hard / rule_sharpen
-	PromoteHardTotalViol     = 3    // ViolationCount >= 3 across >= 2 days also triggers rule_promote_hard
-	PromoteHardTotalViolDays = 2    // distinct violation days paired with PromoteHardTotalViol
-	CounterDemoteWindowDays  = 20   // recent active days window for counter-example evaluation
-	CounterDemoteMinCount    = 3    // Clock A requires >= 3 real counters
-	CounterDemoteMinShare    = 0.25 // ... AND >= 25% share to demote active (or propose demote on hard)
-	SameRuleTextJaccard      = 0.72 // deterministic fallback match threshold when ledger_ref is omitted
-	MaxStoredSightings       = 40   // bound stored violation/counter event history per rule
+	PromoteActiveMinDays     = 2  // extracted rules auto-promote proposed -> active at >= 2 distinct days
+	RecentViolationDays      = 14 // rolling window (inclusive) for RecentViol14d
+	PromoteHardRecentViol    = 2  // RecentViol14d >= 2 triggers rule_promote_hard / rule_sharpen
+	PromoteHardTotalViol     = 3  // ViolationCount >= 3 across >= 2 days also triggers rule_promote_hard
+	PromoteHardTotalViolDays = 2  // distinct violation days paired with PromoteHardTotalViol
+	// PromoteHardTotalRecencyDays bounds criterion (b): the cumulative >= 3 violations across >= 2 days only
+	// escalate to [硬] while the latest violation on or before asOfDay is at most this many days old. A long-standing
+	// issue that stayed quiet longer than this keeps its plain active status and does not take a [硬] slot.
+	PromoteHardTotalRecencyDays = 60
+	CounterDemoteWindowDays     = 20   // recent active days window for counter-example evaluation
+	CounterDemoteMinCount       = 3    // Clock A requires >= 3 real counters
+	CounterDemoteMinShare       = 0.25 // ... AND >= 25% share to demote active (or propose demote on hard)
+	SameRuleTextJaccard         = 0.72 // deterministic fallback match threshold when ledger_ref is omitted
+	MaxStoredSightings          = 40   // bound stored violation/counter event history per rule
 )
 
 // ObservationEvent is one normalized observation, correction, counter-example, or seed entering the ledger.
@@ -322,7 +326,7 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 				res.Promoted = true
 			}
 		}
-		if rel == RelViolation && r.Status == StatusActive && meetsHardViolationThreshold(r, asOf) {
+		if rel == RelViolation && r.Status == StatusActive && MeetsHardViolationThreshold(r, asOf) {
 			blocked, _ := s.IsRuleBlockedBySafetyGates(r, nil)
 			meetsA, _, _ := s.MeetsSchemeA(r, nil, asOf)
 			if !blocked && (IsUserOrSeedConfirmed(r) || meetsA) {
@@ -349,8 +353,7 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 	}
 	if rel == RelViolation {
 		if r.Status != StatusHard && r.Status != StatusRetired {
-			if r.RecentViol14d >= PromoteHardRecentViol ||
-				(len(r.ViolationDays) >= PromoteHardTotalViolDays && r.ViolationCount >= PromoteHardTotalViol) {
+			if MeetsHardViolationThreshold(r, asOf) {
 				res.Proposals = append(res.Proposals, RuleProposal{
 					Kind:   PropRulePromoteHard,
 					RuleID: r.ID,

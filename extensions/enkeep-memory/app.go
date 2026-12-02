@@ -208,19 +208,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		}
 		_ = profile.Save(st.Dir, profile.BuildWith(st.S, a.c.ProfileInput, time.Now(), lang))
 	}
-	if a.portraitLoadedSnapshot() == nil && len(st.S.Entries) > 0 {
-		pt := portrait.Build(st.S, portrait.BuildOptions{
-			Now:              time.Now(),
-			Lang:             a.prefLang(),
-			DataThrough:      latestActiveDay(st.S),
-			LedgerItems:      a.ledgerResidentItems(st.S),
-			RejectedLineages: a.sharedRejectedLineages(),
-		})
-		if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
-			_ = portrait.Save(st.Dir, pt)
-			a.setPortrait(pt)
-		}
-	}
+	a.seedPortraitAtStart(st.S, st.Dir)
 	a.c.Publish()
 	st.Unlock()
 	memguard.Reclaim("startup")
@@ -1423,6 +1411,26 @@ func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 		return ls.ExportResidentWithPolicy(st, "", a.ledgerPolicy())
 	}
 	return nil
+}
+
+// seedPortraitAtStart writes a first deterministic portrait.json at start-up when none exists yet. Only a missing
+// file is seeded: an existing one (a model portrait above all) is never rebuilt here, and an unreadable one is left
+// for the owner rather than overwritten.
+func (a *app) seedPortraitAtStart(st *store.State, dir string) {
+	if st == nil || a.portraitLoadedSnapshot() != nil || len(st.Entries) == 0 || portrait.Exists(dir) {
+		return
+	}
+	pt := portrait.Build(st, portrait.BuildOptions{
+		Now:              time.Now(),
+		Lang:             a.prefLang(),
+		DataThrough:      latestActiveDay(st),
+		LedgerItems:      a.ledgerResidentItems(st),
+		RejectedLineages: a.sharedRejectedLineages(),
+	})
+	if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
+		_ = portrait.Save(dir, pt)
+		a.setPortrait(pt)
+	}
 }
 
 // openPortrait loads portrait.json beside state.json if it exists. Missing files are not an error.

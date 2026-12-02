@@ -1099,16 +1099,59 @@ func IsSupersededByLiveRule(s *State, ruleID string) bool {
 	return false
 }
 
-// meetsHardViolationThreshold reports whether r satisfies the empirical violation threshold for Tier 3 [硬].
-func meetsHardViolationThreshold(r *LedgerRule, asOfDay string) bool {
+// MeetsHardViolationThreshold reports whether r satisfies the empirical violation threshold for Tier 3 [硬]
+// as of asOfDay. It is the single criterion shared by the online accounting path, EvaluateAutoPromotions (and so
+// migrate-v06 and the shadow manifest), the ledger page and the offline evaluator's day slices:
+//
+//	(a) >= PromoteHardRecentViol violations within the inclusive RecentViolationDays window ending asOfDay; or
+//	(b) >= PromoteHardTotalViol violations across >= PromoteHardTotalViolDays distinct days, AND the latest
+//	    violation on or before asOfDay is at most PromoteHardTotalRecencyDays old.
+//
+// Violations dated after asOfDay never count toward the recency of (b). An empty asOfDay anchors on the rule's
+// own latest violation, as CountRecentViolations does.
+func MeetsHardViolationThreshold(r *LedgerRule, asOfDay string) bool {
 	if r == nil {
 		return false
 	}
-	recent := CountRecentViolations(r, asOfDay, RecentViolationDays)
-	if recent >= PromoteHardRecentViol {
+	if CountRecentViolations(r, asOfDay, RecentViolationDays) >= PromoteHardRecentViol {
 		return true
 	}
-	return r.ViolationCount >= PromoteHardTotalViol && len(r.ViolationDays) >= PromoteHardTotalViolDays
+	if r.ViolationCount < PromoteHardTotalViol || len(r.ViolationDays) < PromoteHardTotalViolDays {
+		return false
+	}
+	last := latestViolationDayOnOrBefore(r, dayPrefix(asOfDay))
+	if last == "" {
+		return false
+	}
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		return true
+	}
+	age, ok := entry.AgeDays(last, asOf)
+	return ok && age >= 0 && age <= PromoteHardTotalRecencyDays
+}
+
+// latestViolationDayOnOrBefore returns the latest violation day of r that is not after asOfDay (any day when
+// asOfDay is empty), from ViolationEvents, ViolationDays and LastViolationAt.
+func latestViolationDayOnOrBefore(r *LedgerRule, asOfDay string) string {
+	best := ""
+	consider := func(day string) {
+		d := dayPrefix(day)
+		if len(d) != 10 || (asOfDay != "" && d > asOfDay) {
+			return
+		}
+		if d > best {
+			best = d
+		}
+	}
+	for _, ev := range r.ViolationEvents {
+		consider(ev.Day)
+	}
+	for _, d := range r.ViolationDays {
+		consider(d)
+	}
+	consider(r.LastViolationAt)
+	return best
 }
 
 // HardBlockedSamePassPromotion is the blocked reason of a rule that meets the [硬] violation threshold but was promoted
@@ -1209,7 +1252,7 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 			if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
 				manifest.StandingCandidates = append(manifest.StandingCandidates,
 					makeShadowCandidate(s, r, st, asOf, "standing_active", "", false))
-				if meetsHardViolationThreshold(r, asOf) {
+				if MeetsHardViolationThreshold(r, asOf) {
 					manifest.BlockedHardCandidates = append(manifest.BlockedHardCandidates,
 						makeShadowCandidate(s, r, st, asOf, "blocked_hard", HardBlockedSamePassPromotion, false))
 				}
@@ -1239,7 +1282,7 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
 			}
 			// Tier 3: Empirical violation escalation to [硬] (must pass I-1: Scheme A or user/seed confirmed!).
-			if meetsHardViolationThreshold(r, asOf) {
+			if MeetsHardViolationThreshold(r, asOf) {
 				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
 				if !blocked && (userOrSeed || meetsA) {
 					manifest.HardCandidates = append(manifest.HardCandidates,

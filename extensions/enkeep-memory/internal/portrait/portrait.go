@@ -261,6 +261,10 @@ type Portrait struct {
 	// v0.6 shared lineage rejection tombstones & collateral hit observability (omitempty; ignored by 0.5.4 readers).
 	RejectedLineages         []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 	TombstoneCollateralCount int                      `json:"tombstone_collateral_count,omitempty"`
+
+	// DeterministicBasisHash is the BasisHash of the deterministic build last merged into a model portrait by
+	// PreserveModel (omitempty; ignored by older readers).
+	DeterministicBasisHash string `json:"deterministic_basis_hash,omitempty"`
 }
 
 // New initializes an empty 10-dimension Portrait with all canonical sections in fixed order.
@@ -995,6 +999,15 @@ func LoadExisting(dir string) (*Portrait, error) {
 	}
 	p.Normalize()
 	return &p, nil
+}
+
+// Exists reports whether portrait.json is present in dir, readable or not.
+func Exists(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, FileName))
+	return err == nil
 }
 
 // Save atomically persists p to portrait.json inside dir using a temporary file and rename.

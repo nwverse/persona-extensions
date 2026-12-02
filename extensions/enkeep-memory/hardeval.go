@@ -901,7 +901,7 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 			cp.RecentViol14d = ledger.CountRecentViolations(&cp, asOf, ledger.RecentViolationDays)
 
 			if cp.Status == ledger.StatusHard && cp.HardReason == ledger.HardViolationPromoted && violStripped &&
-				cp.ViolationCount < ledger.PromoteHardTotalViol && cp.RecentViol14d < ledger.PromoteHardRecentViol {
+				!ledger.MeetsHardViolationThreshold(&cp, asOf) {
 				cp.Status = ledger.StatusActive
 				cp.HardReason = ""
 			}

@@ -65,9 +65,12 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 
 	var existing *Portrait
 	if dir != "" {
-		if prev, err := LoadExisting(dir); err == nil {
-			existing = prev
+		prev, err := LoadExisting(dir)
+		if err != nil {
+			// portrait.json is there but unreadable: never replace it with a fresh deterministic build.
+			return nil, err
 		}
+		existing = prev
 	}
 
 	base := Build(st, BuildOptions{
@@ -84,6 +87,11 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 			return existing, nil
 		}
 	}
+	// A model portrait already merged with this very deterministic basis: nothing new to keep.
+	if existing != nil && existing.Mode == ModeModel && existing.DeterministicBasisHash == base.BasisHash &&
+		(o.SkipModel || o.Model == nil) {
+		return existing, nil
+	}
 
 	out := base
 	if !o.SkipModel && o.Model != nil && hasConfirmedGeneralClaims(base) {
@@ -98,10 +106,116 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 		}
 	}
 
+	// Never downgrade: a deterministic result (light refresh at start-up or hot swap, a skipped or failed model
+	// pass) does not replace a model portrait on disk. It is merged into it instead, keeping the model's
+	// confirmed claims, guardrails, bio_overview and summaries until the next model refresh.
+	if out.Mode != ModeModel && existing != nil && existing.Mode == ModeModel {
+		out = PreserveModel(existing, base)
+	}
+
 	if err := Save(dir, out); err != nil {
 		return out, err
 	}
 	return out, nil
+}
+
+// PreserveModel merges a fresh deterministic build into an existing model-polished portrait without downgrading it.
+// The result keeps Mode=model, the model's BioOverview and section summaries, and every confirmed claim of existing
+// (guardrails included) unless the user rejected it since or a lineage tombstone now covers it. A claim the
+// deterministic build also produced takes the build's copy (it carries the latest user decisions); claims only the
+// build has are added after the kept ones, within MaxClaimsPerDim live claims per dimension. BasisHash stays the
+// model's, so the next model refresh still sees a changed basis and polishes again; DeterministicBasisHash records
+// the build merged here so later light refreshes on the same basis skip the rewrite.
+func PreserveModel(existing, base *Portrait) *Portrait {
+	if existing == nil || existing.Mode != ModeModel {
+		return base
+	}
+	if base == nil {
+		return existing
+	}
+	out := clonePortrait(base)
+	out.Mode = ModeModel
+	out.BasisHash = existing.BasisHash
+	out.DeterministicBasisHash = base.BasisHash
+	out.ScriptContaminated = existing.ScriptContaminated
+	if existing.BioOverview != "" {
+		out.BioOverview = existing.BioOverview
+	}
+	if out.DataThrough < existing.DataThrough {
+		out.DataThrough = existing.DataThrough
+	}
+	out.MergeTombstones(existing.RejectedLineages)
+
+	for i := range out.Sections {
+		sec := &out.Sections[i]
+		spec, _ := DimSpecOf(sec.Dimension)
+		prev, ok := existing.Section(sec.Dimension)
+		if !ok || prev == nil {
+			continue
+		}
+		if prev.Summary != "" {
+			sec.Summary = prev.Summary
+		}
+		built := sec.Claims
+		used := make([]bool, len(built))
+		builtByID := map[string]int{}
+		for k, cl := range built {
+			if cl.ID != "" {
+				builtByID[cl.ID] = k
+			}
+		}
+		var merged []PortraitClaim
+		for _, old := range prev.Claims {
+			if k, ok := builtByID[old.ID]; ok && !used[k] {
+				used[k] = true
+				merged = append(merged, built[k])
+				continue
+			}
+			if old.Status != entry.PortraitStatusConfirmed || claimMatchesAnyTombstone(old, out.RejectedLineages) {
+				continue
+			}
+			keepOld := true
+			for k, cl := range built {
+				if used[k] || claimMatchLevel(cl, old) == 0 {
+					continue
+				}
+				used[k] = true
+				if cl.Status == entry.PortraitStatusConfirmed || cl.Status == entry.PortraitStatusRejected {
+					merged = append(merged, cl)
+					keepOld = false
+				}
+				break
+			}
+			if keepOld {
+				merged = append(merged, old)
+			}
+		}
+		for k, cl := range built {
+			if used[k] {
+				continue
+			}
+			live, all := 0, len(merged)
+			for _, m := range merged {
+				if m.Status != entry.PortraitStatusRejected {
+					live++
+				}
+			}
+			if cl.Status != entry.PortraitStatusRejected && live >= MaxClaimsPerDim {
+				continue
+			}
+			if cl.Status == entry.PortraitStatusRejected && all >= MaxClaimsPerDim*2 {
+				continue
+			}
+			merged = append(merged, cl)
+		}
+		for k := range merged {
+			merged[k] = enforceTombstoneOnClaim(merged[k], out)
+			enforceClaimInvariants(&merged[k], spec)
+		}
+		sec.Claims = merged
+	}
+	out.recount()
+	return out
 }
 
 func hasConfirmedGeneralClaims(p *Portrait) bool {

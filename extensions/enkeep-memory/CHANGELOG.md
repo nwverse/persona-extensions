@@ -1,5 +1,27 @@
 # enkeep-memory changelog
 
+## 0.6.1
+
+- **A model portrait is never downgraded.** Start-up, a hot swap and every snapshot's deterministic light refresh
+  rebuilt `portrait.json` and, once its basis hash no longer matched the stored one (as after an upgrade or a ledger
+  change), saved the deterministic build over the model-polished portrait, losing its confirmed claims, anti-misread
+  guardrails and `bio_overview`. A deterministic result (light refresh, forced refresh, or a skipped or failed model
+  pass) is now merged into an existing `mode=model` portrait instead: it keeps `mode=model`, the model's overview and
+  summaries and every confirmed claim and guardrail the owner has not rejected since, adds what the build found new,
+  and keeps the model's basis hash so the next model refresh still polishes again. A second refresh on the same basis
+  writes nothing. Start-up only seeds a portrait when `portrait.json` is missing, and an unreadable `portrait.json` is
+  left as it is rather than overwritten.
+- **`enkeep-memory portrait-refresh -state <copy>`.** Runs the start-up portrait steps offline with no model call
+  (`-times 2` for a second hot swap) and prints mode and counts before and after, for checking a data copy.
+- **Recency window for the cumulative `[硬]` criterion.** Violation escalation to `[硬]` still fires on 2 violations
+  within 14 days; the cumulative criterion (3 violations across 2 days) now also needs the latest violation on or
+  before the evaluation day to be at most 60 days old, so a rule that has stayed quiet for longer keeps its plain
+  active status. The online accounting path, the promotion engine (and so `migrate-v06` and the shadow manifest),
+  the ledger page and the offline evaluator's day slices share the one criterion, and violations after the
+  evaluation day never count toward its recency.
+- Includes the 0.6.0 PR-5 to PR-7 fixes (people delivery reads every page, collab recall over the hub's complete
+  read, `-promote-mode` for offline exports, Band 0 ledger rules on memory.entries).
+
 ## 0.6.0
 
 - **Unified v0.6 memory architecture (PR-0 to PR-4).** Forward-compatible types and offline memory tiers,

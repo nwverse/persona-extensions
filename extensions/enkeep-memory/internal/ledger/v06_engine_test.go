@@ -951,9 +951,9 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 	}
 }
 
-// I-1 with the all-time violation branch (ViolationCount >= 3 across >= 2 days, no recent violations): a legacy
-// evidence_auto rule that fails Scheme A is blocked and never reaches standing or [硬]; a Scheme A rule and a
-// seed-confirmed rule escalate.
+// I-1 with the cumulative violation branch (ViolationCount >= 3 across >= 2 days, none in the last 14 days, the latest
+// 45 days ago, inside the 60-day recency window): a legacy evidence_auto rule that fails Scheme A is blocked and never
+// reaches standing or [硬]; a seed-confirmed rule escalates.
 func TestI1_AllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	s := NewState()
 	old := []SightingEvent{{ID: "o1", Day: "2026-03-20"}, {ID: "o2", Day: "2026-03-30"}, {ID: "o3", Day: "2026-03-31"}}
@@ -994,11 +994,11 @@ func TestI1_AllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	}
 
 	pol := activePolicy()
-	m := s.EvaluateAutoPromotions(nil, "2026-11-30", pol)
+	m := s.EvaluateAutoPromotions(nil, "2026-05-15", pol)
 	if got := s.Rules["lr-legacy-old"]; got.Status != StatusActive || got.HardReason != "" {
 		t.Fatalf("I-1 violated: legacy evidence_auto failing Scheme A became status=%q reason=%q", got.Status, got.HardReason)
 	}
-	if s.StandingQualified(s.Rules["lr-legacy-old"], nil, "2026-11-30", pol) {
+	if s.StandingQualified(s.Rules["lr-legacy-old"], nil, "2026-05-15", pol) {
 		t.Fatal("I-1 violated: legacy evidence_auto failing Scheme A qualified for standing")
 	}
 	var blocked []string
