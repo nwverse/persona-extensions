@@ -210,14 +210,17 @@ func TestPR7ReviewBundleHonoursPromoteMode(t *testing.T) {
 	if !strings.Contains(active, pr7SchemeAText) {
 		t.Fatalf("active resident lacks the Scheme A rule:\n%s", active)
 	}
-	hotLine := ""
-	for _, ln := range strings.Split(active, "\n") {
-		if strings.Contains(ln, pr7HotText) {
-			hotLine = ln
+	hotSection := active
+	if i := strings.Index(hotSection, "## 热槽"); i >= 0 {
+		hotSection = hotSection[i+len("## 热槽"):]
+		if j := strings.Index(hotSection, "\n## "); j >= 0 {
+			hotSection = hotSection[:j]
 		}
+	} else {
+		hotSection = ""
 	}
-	if !strings.Contains(hotLine, "[热]") {
-		t.Fatalf("active resident lacks the [热] hot-slot rule:\n%s", active)
+	if !strings.Contains(hotSection, pr7HotText) {
+		t.Fatalf("active resident lacks the [热] hot-slot rule in the hot section:\n%s", active)
 	}
 	if strings.Contains(active, pr7LegacyText) {
 		t.Fatalf("legacy rule failing Scheme A reached standing in active mode:\n%s", active)

@@ -442,14 +442,15 @@ func collectStandingEntriesWithExtras(st *store.State, prof *profile.Summary, ex
 }
 
 func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
+	// Standing ranks above the highest non-hot standing rank (989) are Band 0 picks, ledger rules included.
+	if e.Rank > 989 {
+		return memsrc.BucketHot
+	}
 	if strings.HasPrefix(e.ID, "portrait:") || strings.HasPrefix(e.ID, "lg-") || strings.HasPrefix(e.ID, "lp-") {
 		return memsrc.BucketProfile
 	}
 	if strings.HasPrefix(e.ID, "lr-") {
 		return memsrc.BucketContract
-	}
-	if e.Rank >= 994 {
-		return memsrc.BucketHot
 	}
 	if strings.HasPrefix(e.ID, "ov:profile:") {
 		return memsrc.BucketProfile
