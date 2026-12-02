@@ -1420,7 +1420,8 @@ func collabHubPage1WithV05(st *store.State, ov *overview.State, f heFilter, day 
 	return res.Entries
 }
 
-// hubDecisionsQuery matches tags against page-1 entries using the hub's decisions_query rule (entries_sources.go):
+// hubDecisionsQuery is the legacy page-1 matcher (kept for the frozen legacy tests; collab-run's decisions-query-sim
+// arm and people-delivery use hubRecallAll / hubRecallScoped over the hub's complete read). It matches tags against page-1 entries using the hub's decisions_query rule (entries_sources.go):
 // whitespace-split terms, all-terms case-insensitive substring AND across text, subjects, facet and categories,
 // preserving page-1 order (standing + rank) and truncating at maxBytes (3072 B).
 func hubDecisionsQuery(page []memsrc.Entry, tags []string, maxBytes int) string {
@@ -1688,6 +1689,7 @@ func collabRun(args []string) error {
 		}
 	}
 	names := collabNames(st)
+	dqPools := newDQPoolCache(os.Stderr)
 	samples := map[string]string{}
 	responses := map[string]map[string]string{}
 	for _, bs := range strings.Split(*budgets, ",") {
@@ -1732,7 +1734,11 @@ func collabRun(args []string) error {
 					}
 				case armDecisionsQuerySim:
 					mem = mems["resident"]
-					hubPage = collabHubPage1WithV05(daySt, dayOv, dayF, d, budget, v05)
+					// The hub recalls over its complete read of memory.entries (every page), not page 1. Built once
+					// per budget and day, reused across that day's incidents and repeats.
+					hubPage = dqPools.get(bk+"/"+d, func() []memsrc.Entry {
+						return collabHubPoolAllWithV05(daySt, dayOv, dayF, d, budget, v05)
+					})
 				}
 				bytes += len(mem) * len(incs)
 				samples[bk+"/"+arm+"/"+d] = mem
@@ -1746,7 +1752,7 @@ func collabRun(args []string) error {
 						runIncs = slices.Clone(incs)
 						for i := range runIncs {
 							tags := tagsByID[runIncs[i].ID]
-							rec := hubDecisionsQuery(hubPage, tags, decisionsQueryMaxBytes)
+							rec, _ := hubRecallAll(hubPage, tags, decisionsQueryMaxBytes)
 							runIncs[i].Recall = rec
 							runIncs[i].RecallLabel = "decisions_query 返回结果（tag=" + strings.Join(tags, ", ") + "）："
 							if r == 0 {

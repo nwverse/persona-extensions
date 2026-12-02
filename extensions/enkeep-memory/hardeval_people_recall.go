@@ -3,8 +3,11 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"io"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
@@ -78,14 +81,26 @@ func collabHubPoolAllWithV05(st *store.State, ov *overview.State, f heFilter, da
 //
 // Each tag is one decisions_query call; hits across tags are merged without repeats.
 func hubRecallScoped(pool []memsrc.Entry, tags, allowedCategories []string, maxBytes int) (string, []memsrc.Entry) {
-	if len(tags) == 0 || maxBytes <= 0 {
-		return "", nil
-	}
 	allowed := map[string]bool{}
 	for _, c := range allowedCategories {
 		if c = strings.ToLower(strings.TrimSpace(c)); c != "" {
 			allowed[c] = true
 		}
+	}
+	return hubRecall(pool, tags, func(e memsrc.Entry) bool { return hubEntryCategoriesAllowed(e, allowed) }, maxBytes)
+}
+
+// hubRecallAll is hubRecallScoped without a scene category gate, for the collab decisions-query-sim arm: its pool
+// (collabHubPoolAllWithV05) already drops sensitive entries, and the arm runs in the owner's own assistant
+// conversation, as its page-1 predecessor did.
+func hubRecallAll(pool []memsrc.Entry, tags []string, maxBytes int) (string, []memsrc.Entry) {
+	return hubRecall(pool, tags, nil, maxBytes)
+}
+
+// hubRecall is the hub's ranked decisions_query recall over pool; visible (nil: every entry) is applied before scoring.
+func hubRecall(pool []memsrc.Entry, tags []string, visible func(memsrc.Entry) bool, maxBytes int) (string, []memsrc.Entry) {
+	if len(tags) == 0 || maxBytes <= 0 {
+		return "", nil
 	}
 	type scored struct {
 		e            memsrc.Entry
@@ -105,7 +120,7 @@ func hubRecallScoped(pool []memsrc.Entry, tags, allowedCategories []string, maxB
 		var cands []scored
 		// The hub's assembled batch is the extension's order reversed (most important last); a later index wins ties.
 		for i, e := range pool {
-			if !hubEntryCategoriesAllowed(e, allowed) {
+			if visible != nil && !visible(e) {
 				continue
 			}
 			m, subj, exact := hubRecallScore(e, terms)
@@ -214,4 +229,35 @@ func hubRecallScore(e memsrc.Entry, terms []string) (matched, subjectHits, exact
 		}
 	}
 	return matched, subjectHits, exactSubjectHits
+}
+
+// dqPoolCache keeps the decisions-query-sim arm's complete hub read for one (budget, day) at a time: a day's pool is
+// built once and reused for all of that day's incidents and repeats, and dropped when the run moves to the next day,
+// so a long run never holds more than one complete read (a W48-sized pool is tens of MB). Each build is logged with
+// its duration, entry count and heap in use, so a slow or memory-heavy day shows up in the run's stderr.
+type dqPoolCache struct {
+	log    io.Writer
+	key    string
+	pool   []memsrc.Entry
+	builds int
+}
+
+func newDQPoolCache(log io.Writer) *dqPoolCache { return &dqPoolCache{log: log} }
+
+func (c *dqPoolCache) get(key string, build func() []memsrc.Entry) []memsrc.Entry {
+	if c.builds > 0 && c.key == key {
+		return c.pool
+	}
+	c.key, c.pool = "", nil // release the previous day's pool before building the next one
+	start := time.Now()
+	pool := build()
+	c.key, c.pool = key, pool
+	c.builds++
+	if c.log != nil {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		fmt.Fprintf(c.log, "[collab] decisions-query-sim pool %s: %d entries, built in %s, heap in use %d MiB\n",
+			key, len(pool), time.Since(start).Round(time.Millisecond), ms.HeapInuse>>20)
+	}
+	return pool
 }

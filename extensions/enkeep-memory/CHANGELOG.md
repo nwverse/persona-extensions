@@ -31,6 +31,10 @@
 - **`hardeval people-delivery` follows the hub's recall path.** The people delivery check reads every
   `memory.entries` page (as the hub's complete read does) and ranks decisions_query recall the hub's way, instead of
   matching against page 1 only, where objective `person:fact:<id>` items ranked below page 1 were never found.
+- **`hardeval collab-run` decisions-query-sim arm follows the hub's recall path too.** The arm recalls over the hub's
+  complete read of `memory.entries` with the hub's ranking and 3,072 B text budget instead of matching page 1; the
+  complete read is built once per budget and day and reused across that day's incidents and repeats. The `none`,
+  `resident` and `scatter` arms are unchanged.
 
 ## 0.5.4
 
