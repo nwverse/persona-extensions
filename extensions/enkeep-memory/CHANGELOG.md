@@ -1,5 +1,21 @@
 # enkeep-memory changelog
 
+## 0.6.2
+
+- **One correction counts as one violation.** A correction the extraction split into several L0 entries (a work
+  and a life copy of the same message) was counted once per entry, so a rule could read 3 violations on 2 days and
+  reach `[硬]` on 2 real ones, and one correction inside 14 days could count as 2. Violations are now identified by
+  `(day, normalized quote)` (by ID when the quote is empty): recording, merging rules, the 14-day window, the `[硬]`
+  criterion and the exported violation count all count each one once, while different corrections on the same day
+  still count separately. Ledgers stored before this read right as they are, and `migrate-v06` rewrites their
+  duplicate events and counts (`violation_duplicates_dropped` in its report).
+- **Offline evaluator day slices without hindsight.** `collab-run` and `people-delivery` slice the ledger and state
+  before each incident day; four leaks are closed: a rule first seen after the day no longer enters through an
+  older supporting L0 entry (and its `first_seen` is never rewritten), undated scene types and the promotion basis
+  are recounted from the sliced state, an evidence_auto promotion confirmed after the day is proposed on that day,
+  and a violation after the day no longer counts through a bare L0 ID older than the day. Production code paths are
+  unchanged by this part.
+
 ## 0.6.1
 
 - **A model portrait is never downgraded.** Start-up, a hot swap and every snapshot's deterministic light refresh

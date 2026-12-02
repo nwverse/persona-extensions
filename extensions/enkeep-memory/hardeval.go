@@ -768,23 +768,32 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 				continue
 			}
 
-			earliest := earliestEvFirst
-			noteDay := func(raw string) {
-				if d := heDay(raw); d != "" && (earliest == "" || d < earliest) {
-					earliest = d
-				}
-			}
-			noteDay(r.FirstSeen)
-			noteDay(r.ConfirmedAt)
-			for _, d := range r.DistinctDays {
-				noteDay(d)
-			}
-			if earliest == "" && !isConfirmedSeed {
-				noteDay(r.LastEvidenceAt)
-				noteDay(r.LastViolationAt)
-			}
+			// A rule exists from its own FirstSeen on: its text was written then, so older supporting L0 entries
+			// (earliestEvFirst) never date it back. Only an undated rule falls back to its other days.
+			earliest := heDay(r.FirstSeen)
 			if earliest != "" && earliest >= cutoff {
 				continue
+			}
+			if earliest == "" {
+				noteDay := func(raw string) {
+					if d := heDay(raw); d != "" && (earliest == "" || d < earliest) {
+						earliest = d
+					}
+				}
+				noteDay(r.ConfirmedAt)
+				for _, d := range r.DistinctDays {
+					noteDay(d)
+				}
+				if earliest == "" {
+					earliest = earliestEvFirst
+				}
+				if earliest == "" && !isConfirmedSeed {
+					noteDay(r.LastEvidenceAt)
+					noteDay(r.LastViolationAt)
+				}
+				if earliest != "" && earliest >= cutoff {
+					continue
+				}
 			}
 
 			cp := *r
@@ -796,6 +805,8 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 			// Hydrated provenance is undated or computed over the full history: keep only what ends before cutoff.
 			cp.HydratedDays = daysBefore(r.HydratedDays, cutoff)
 			cp.HydratedWeeks = isoWeeksBefore(r.HydratedWeeks, cutoff)
+			// Scene types are undated: drop them so CollectRuleProvenance recounts them from the sliced state.
+			cp.HydratedSceneTypes = nil
 
 			var distDays []string
 			for _, d := range r.DistinctDays {
@@ -805,6 +816,14 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 			}
 			daysStripped := len(distDays) < len(r.DistinctDays)
 			cp.DistinctDays = distDays
+			// PromotionBasis carries full-history scene types and quote IDs that CollectRuleProvenance unions in:
+			// keep them only when the promotion it records happened before cutoff on data the slice still has.
+			// Otherwise keep just the method, so shadow still tells a 11-07 auto promotion from a legacy rule.
+			if cp.PromotionBasis != nil {
+				if ca := heDay(r.ConfirmedAt); ca == "" || ca >= cutoff || daysStripped || len(cp.HydratedDays) < len(r.HydratedDays) {
+					cp.PromotionBasis = &ledger.PromotionBasis{Method: r.PromotionBasis.Method}
+				}
+			}
 
 			var violDays []string
 			for _, d := range r.ViolationDays {
@@ -813,17 +832,29 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 				}
 			}
 			var violEvents []ledger.SightingEvent
+			droppedViolIDs := map[string]bool{}
 			for _, ev := range r.ViolationEvents {
 				if f.leak[ev.ID] {
+					droppedViolIDs[ev.ID], droppedViolIDs[ledger.BaseEntryID(ev.ID)] = true, true
 					continue
 				}
 				if dd := heDay(ev.Day); dd != "" && dd >= cutoff {
+					droppedViolIDs[ev.ID], droppedViolIDs[ledger.BaseEntryID(ev.ID)] = true, true
 					continue
 				}
 				violEvents = append(violEvents, ev)
 			}
+			keptViolIDs := map[string]bool{}
+			for _, ev := range violEvents {
+				keptViolIDs[ev.ID], keptViolIDs[ledger.BaseEntryID(ev.ID)] = true, true
+			}
 			var violIDs []string
 			for _, vid := range r.ViolationIDs {
+				// A bare L0 ID is dated by its entry's first day, not by the violation: the violation event's own
+				// day decides, so an old L0 that carries a post-cutoff violation is dropped with it.
+				if droppedViolIDs[vid] && !keptViolIDs[vid] {
+					continue
+				}
 				if excl, _, _ := ledgerSightingExcluded(vid, fullSt, f, cutoff); !excl {
 					violIDs = append(violIDs, vid)
 				}
@@ -860,9 +891,6 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 			cp.CounterEvents = ctrEvents
 			cp.CounterIDs = ctrIDs
 
-			if earliest != "" && (heDay(cp.FirstSeen) == "" || heDay(cp.FirstSeen) >= cutoff) {
-				cp.FirstSeen = earliest
-			}
 			if heDay(cp.LastEvidenceAt) >= cutoff {
 				best := ""
 				for _, d := range distDays {
@@ -893,7 +921,11 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 				cp.EvidenceCount = max(1, len(cp.EvidenceIDs))
 			}
 			if violStripped {
-				cp.ViolationCount = max(len(cp.ViolationEvents), max(len(cp.ViolationDays), len(cp.ViolationIDs)))
+				if len(r.ViolationEvents) > 0 {
+					cp.ViolationCount = max(ledger.UniqueViolationEvents(cp.ViolationEvents), len(cp.ViolationDays))
+				} else {
+					cp.ViolationCount = max(len(cp.ViolationDays), len(cp.ViolationIDs))
+				}
 			}
 			if ctrStripped {
 				cp.CounterCount = max(len(cp.CounterEvents), max(len(cp.CounterDays), len(cp.CounterIDs)))
@@ -905,9 +937,13 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 				cp.Status = ledger.StatusActive
 				cp.HardReason = ""
 			}
-			if cp.Status == ledger.StatusActive && cp.ConfirmedBy == "evidence_auto" && daysStripped &&
-				len(cp.DistinctDays) < ledger.PromoteActiveMinDays && !keptKnownEv {
-				cp.Status = ledger.StatusProposed
+			// An evidence_auto promotion confirmed on/after cutoff had not happened yet; one whose days the slice
+			// stripped below the minimum no longer stands. Either way StandingQualified re-judges it on daySt.
+			if cp.Status == ledger.StatusActive && cp.ConfirmedBy == "evidence_auto" {
+				ca := heDay(r.ConfirmedAt)
+				if (ca != "" && ca >= cutoff) || (daysStripped && len(cp.DistinctDays) < ledger.PromoteActiveMinDays) {
+					cp.Status = ledger.StatusProposed
+				}
 			}
 			out.Rules[cp.ID] = &cp
 			continue

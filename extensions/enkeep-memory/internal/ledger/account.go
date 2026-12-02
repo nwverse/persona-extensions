@@ -263,6 +263,11 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		// A violation is both an evidence sighting showing the rule still applies and a recorded violation.
 		eid := resolveLegacySightingID(r.EvidenceIDs, r.DistinctDays, r.DistinctScenes, baseEntryID, day, scene, evID)
 		vid := resolveLegacySightingID(r.ViolationIDs, r.ViolationDays, r.DistinctScenes, baseEntryID, day, scene, evID)
+		// One correction split into several L0 entries (e.g. a work and a life copy of the same message) carries the
+		// same (day, quote): it is one violation, so the new sighting reuses the stored event's ID.
+		if owner := violationKeyOwner(r.ViolationEvents, SightingEvent{ID: vid, Day: day, Quote: clipRunes(ev.Quote, 140)}); owner != "" {
+			vid = owner
+		}
 		r.EvidenceIDs = addUnique(r.EvidenceIDs, eid)
 		r.EvidenceCount = max(r.EvidenceCount, len(r.EvidenceIDs))
 		r.ViolationIDs = addUnique(r.ViolationIDs, vid)
@@ -539,8 +544,119 @@ func appendSighting(events []SightingEvent, ev SightingEvent) []SightingEvent {
 	return events
 }
 
+// violationEventKey is the identity of one violation: (day, norm.Q(quote)) when the quote normalizes to
+// something, else the event ID. Two L0 entries split from one correction share the key; two different
+// corrections on the same day do not.
+func violationEventKey(ev SightingEvent) string {
+	if q := norm.Q(ev.Quote); q != "" {
+		return "q|" + ev.Day + "|" + q
+	}
+	return "id|" + ev.ID
+}
+
+// violationKeyOwner returns the ID of a stored event that has ev's (day, quote) key under another ID, or "".
+func violationKeyOwner(events []SightingEvent, ev SightingEvent) string {
+	key := violationEventKey(ev)
+	if strings.HasPrefix(key, "id|") {
+		return ""
+	}
+	for _, e := range events {
+		if e.ID != ev.ID && violationEventKey(e) == key {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+// duplicateViolationEvents counts stored violation events whose (day, quote) key an earlier event already has.
+func duplicateViolationEvents(events []SightingEvent) int {
+	seen := make(map[string]bool, len(events))
+	dup := 0
+	for _, ev := range events {
+		k := violationEventKey(ev)
+		if seen[k] {
+			dup++
+			continue
+		}
+		seen[k] = true
+	}
+	return dup
+}
+
+// UniqueViolationEvents counts events with distinct (day, quote) keys.
+func UniqueViolationEvents(events []SightingEvent) int {
+	return len(events) - duplicateViolationEvents(events)
+}
+
+// EffectiveViolationCount is r's violation count with repeated (day, quote) events counted once. It is pure,
+// so ledgers stored before the dedup (an inflated violation_count and duplicate violation_events) read right.
+func EffectiveViolationCount(r *LedgerRule) int {
+	if r == nil {
+		return 0
+	}
+	n := max(r.ViolationCount, len(r.ViolationIDs)) - duplicateViolationEvents(r.ViolationEvents)
+	return max(n, 0)
+}
+
+// NormalizeViolations rewrites r's stored violations on the (day, quote) identity: it drops repeated events, the
+// IDs only those repeats carried, and sets ViolationCount to EffectiveViolationCount. It reports how many events
+// it dropped; a second call drops none.
+func NormalizeViolations(r *LedgerRule) int {
+	if r == nil || len(r.ViolationEvents) == 0 {
+		return 0
+	}
+	eff := EffectiveViolationCount(r)
+	seen := make(map[string]bool, len(r.ViolationEvents))
+	kept := r.ViolationEvents[:0:0]
+	keptIDs := map[string]bool{}
+	var dropped []string
+	for _, ev := range r.ViolationEvents {
+		k := violationEventKey(ev)
+		if seen[k] {
+			dropped = append(dropped, ev.ID)
+			continue
+		}
+		seen[k] = true
+		kept = append(kept, ev)
+		keptIDs[ev.ID] = true
+	}
+	if len(dropped) == 0 {
+		r.ViolationCount = max(r.ViolationCount, len(r.ViolationIDs))
+		return 0
+	}
+	r.ViolationEvents = kept
+	ids := r.ViolationIDs[:0:0]
+	for _, id := range r.ViolationIDs {
+		if slices.Contains(dropped, id) && !keptIDs[id] {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	r.ViolationIDs = ids
+	r.ViolationCount = max(eff, len(r.ViolationIDs))
+	return len(dropped)
+}
+
+// NormalizeViolationCounts applies NormalizeViolations to every rule of s and refreshes RecentViol14d as of
+// asOfDay; it reports how many duplicate events it dropped.
+func NormalizeViolationCounts(s *State, asOfDay string) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range s.Rules {
+		if r == nil {
+			continue
+		}
+		n += NormalizeViolations(r)
+	}
+	RecomputeRecentViolations(s, asOfDay)
+	return n
+}
+
 // CountRecentViolations deterministically counts violation sightings within the inclusive rolling window
-// [asOfDay-(windowDays-1), asOfDay]. Uses ViolationEvents when recorded and falls back to ViolationDays.
+// [asOfDay-(windowDays-1), asOfDay]. Uses ViolationEvents when recorded (one per (day, quote) key) and falls
+// back to ViolationDays.
 func CountRecentViolations(r *LedgerRule, asOfDay string, windowDays int) int {
 	if r == nil {
 		return 0
@@ -560,13 +676,13 @@ func CountRecentViolations(r *LedgerRule, asOfDay string, windowDays int) int {
 	}
 	from := dayAdd(asOf, -(windowDays - 1))
 	if len(r.ViolationEvents) > 0 {
-		n := 0
+		seen := map[string]bool{}
 		for _, ev := range r.ViolationEvents {
 			if ev.Day != "" && ev.Day >= from && ev.Day <= asOf {
-				n++
+				seen[violationEventKey(ev)] = true
 			}
 		}
-		return n
+		return len(seen)
 	}
 	n := 0
 	for _, d := range r.ViolationDays {
@@ -1027,6 +1143,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		for _, ve := range d.ViolationEvents {
 			keep.ViolationEvents = appendSighting(keep.ViolationEvents, ve)
 		}
+		// Duplicates of one (day, quote) across keep and d are dropped below by NormalizeViolations.
 		keep.CounterIDs = addUnique(keep.CounterIDs, d.CounterIDs...)
 		keep.CounterDays = addSortedUnique(keep.CounterDays, d.CounterDays...)
 		for _, ce := range d.CounterEvents {
@@ -1068,6 +1185,7 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 	}
 	keep.EvidenceCount = max(keep.EvidenceCount, len(keep.EvidenceIDs))
 	keep.ViolationCount = max(keep.ViolationCount, len(keep.ViolationIDs))
+	NormalizeViolations(keep)
 	keep.CounterCount = max(keep.CounterCount, len(keep.CounterIDs))
 	keep.RecentViol14d = CountRecentViolations(keep, asOfDay, RecentViolationDays)
 	if !keep.UserEdited {

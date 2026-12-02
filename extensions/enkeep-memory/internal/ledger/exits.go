@@ -166,7 +166,7 @@ func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string
 		HardReason:           r.HardReason,
 		GuardrailExempt:      r.GuardrailExempt,
 		EvidenceCount:        r.EvidenceCount,
-		ViolationCount:       r.ViolationCount,
+		ViolationCount:       EffectiveViolationCount(r),
 		RecentViol14d:        recent14d,
 		CounterCount:         r.CounterCount,
 		CoveredIDs:           covered,

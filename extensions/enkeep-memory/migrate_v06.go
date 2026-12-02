@@ -108,23 +108,24 @@ type MigrateV06Manifest struct {
 
 // MigrateV06Report is the structured run report.
 type MigrateV06Report struct {
-	Mode               string                   `json:"mode"`
-	PromoteMode        string                   `json:"promote_mode,omitempty"`
-	Today              string                   `json:"today"`
-	WorkDir            string                   `json:"work_dir,omitempty"`
-	EntriesClassified  int                      `json:"entries_classified"`
-	EntriesProvenance  int                      `json:"entries_provenance"`
-	RulesHydrated      int                      `json:"rules_hydrated"`
-	EntriesStripped    int                      `json:"entries_stripped"`
-	PortraitStripped   bool                     `json:"portrait_stripped,omitempty"`
-	Rollback           *ledger.RollbackV06Stats `json:"rollback,omitempty"`
-	StateWritten       bool                     `json:"state_written"`
-	LedgerWritten      bool                     `json:"ledger_written"`
-	PortraitWritten    bool                     `json:"portrait_written"`
-	Manifest           *MigrateV06Manifest      `json:"-"`
-	DerivedAliasesNote string                   `json:"derived_aliases_note,omitempty"`
-	StartedAt          string                   `json:"started_at"`
-	FinishedAt         string                   `json:"finished_at"`
+	Mode                       string                   `json:"mode"`
+	PromoteMode                string                   `json:"promote_mode,omitempty"`
+	Today                      string                   `json:"today"`
+	WorkDir                    string                   `json:"work_dir,omitempty"`
+	EntriesClassified          int                      `json:"entries_classified"`
+	EntriesProvenance          int                      `json:"entries_provenance"`
+	RulesHydrated              int                      `json:"rules_hydrated"`
+	ViolationDuplicatesDropped int                      `json:"violation_duplicates_dropped,omitempty"`
+	EntriesStripped            int                      `json:"entries_stripped"`
+	PortraitStripped           bool                     `json:"portrait_stripped,omitempty"`
+	Rollback                   *ledger.RollbackV06Stats `json:"rollback,omitempty"`
+	StateWritten               bool                     `json:"state_written"`
+	LedgerWritten              bool                     `json:"ledger_written"`
+	PortraitWritten            bool                     `json:"portrait_written"`
+	Manifest                   *MigrateV06Manifest      `json:"-"`
+	DerivedAliasesNote         string                   `json:"derived_aliases_note,omitempty"`
+	StartedAt                  string                   `json:"started_at"`
+	FinishedAt                 string                   `json:"finished_at"`
 }
 
 // defaultPromoteMode resolves the standing_auto_promote default for offline tools: the environment, else shadow.
@@ -334,6 +335,8 @@ func RunMigrateV06(opts MigrateV06Options) (*MigrateV06Report, error) {
 
 	// 2. Ledger: hydrate hydrated_* (never distinct_days), then the 11-07 engine under pol.
 	rep.RulesHydrated = ledger.HydrateState(ls, st)
+	// One correction split into several L0 entries counted as several violations before 0.6.2: count it once.
+	rep.ViolationDuplicatesDropped = ledger.NormalizeViolationCounts(ls, today)
 	statusBefore := ruleStatuses(ls)
 	lm := ls.EvaluateAutoPromotions(st, today, pol)
 	statusChanges := countStatusChanges(statusBefore, ruleStatuses(ls))

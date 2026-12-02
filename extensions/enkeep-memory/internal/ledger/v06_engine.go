@@ -1116,7 +1116,7 @@ func MeetsHardViolationThreshold(r *LedgerRule, asOfDay string) bool {
 	if CountRecentViolations(r, asOfDay, RecentViolationDays) >= PromoteHardRecentViol {
 		return true
 	}
-	if r.ViolationCount < PromoteHardTotalViol || len(r.ViolationDays) < PromoteHardTotalViolDays {
+	if EffectiveViolationCount(r) < PromoteHardTotalViol || len(r.ViolationDays) < PromoteHardTotalViolDays {
 		return false
 	}
 	last := latestViolationDayOnOrBefore(r, dayPrefix(asOfDay))

@@ -53,6 +53,8 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 		// Observed week sets are written over the full history (migrate-v06): drop weeks at or after cutoff.
 		cp.ObservedUserWeeks = isoWeeksBefore(e.ObservedUserWeeks, cutoff)
 		cp.ActiveDays = daysBefore(e.ActiveDays, cutoff)
+		// Observed scene types are undated: rebuild them (and weeks) from the evidence kept below.
+		cp.ObservedSceneTypes = nil
 		if len(e.Evidence) > 0 {
 			var evs []entry.Evidence
 			last := ""
@@ -70,6 +72,10 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 				}
 			}
 			cp.Evidence = evs
+			if len(evs) > 0 {
+				cp.ObservedUserWeeks = slices.Clone(cp.ObservedUserWeeks)
+				entry.AccumulateObservedProvenance(&cp, evs)
+			}
 			if last != "" {
 				cp.Last = last
 			} else if cp.Last >= cutoff {
