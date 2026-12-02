@@ -1,6 +1,7 @@
 package memsrc
 
 import (
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -39,16 +40,25 @@ const (
 	portraitCommMaxBytes     = 350
 )
 
+// CompileOptions configures optional v0.6 standing compilation gates and allocator selection
+// (Hub rulebook.Cache snapshot dedup, shared lineage tombstones, AllocMode v05|v06, and decay clock).
+type CompileOptions = ResidentOptions
+
 // CompileResident compiles the standing set for st and extras within room bytes and returns both the selected
 // standing Candidates and the complete deterministic ExitTrace for every important rule, guardrail, portrait claim,
 // person portrait, L1 pattern, and important L0 entry.
 func CompileResident(st *store.State, extras []Extra, room int) ([]Candidate, []entry.ExitTraceItem) {
-	return compileStanding(st, extras, ClampResidentBytes(room), true)
+	return compileStandingWithOptions(st, extras, ClampResidentBytes(room), true, CompileOptions{})
+}
+
+// CompileResidentWithOptions is CompileResident with explicit v0.6 CompileOptions (merged with any carrier Extras).
+func CompileResidentWithOptions(st *store.State, extras []Extra, room int, opts CompileOptions) ([]Candidate, []entry.ExitTraceItem) {
+	return compileStandingWithOptions(st, extras, ClampResidentBytes(room), true, opts)
 }
 
 // TraceExits returns the deterministic ExitTrace for all important memory items compiled for st and extras within room.
 func TraceExits(st *store.State, extras []Extra, room int) []entry.ExitTraceItem {
-	_, traces := compileStanding(st, extras, ClampResidentBytes(room), true)
+	_, traces := compileStandingWithOptions(st, extras, ClampResidentBytes(room), true, CompileOptions{})
 	return traces
 }
 
@@ -123,9 +133,12 @@ func tracePreview(s string) string {
 }
 
 type v05Views struct {
-	ledger   []entry.ResidentLedgerItem
-	portrait []*entry.PortraitExportView
-	people   []entry.PersonPortraitExport
+	ledger      []entry.ResidentLedgerItem
+	portrait    []*entry.PortraitExportView
+	people      []entry.PersonPortraitExport
+	hubRulebook []RulebookRule
+	tombstones  []entry.LineageTombstone
+	allocMode   string
 }
 
 func collectV05Views(extras []Extra) v05Views {
@@ -141,8 +154,82 @@ func collectV05Views(extras []Extra) v05Views {
 		if len(x.PersonPortraits) > 0 {
 			v.people = append(v.people, x.PersonPortraits...)
 		}
+		if strings.TrimSpace(x.Entry.ID) == "" {
+			switch x.L1Kind {
+			case extraKindRulebookDedup:
+				extID := ""
+				if len(x.CoveredIDs) > 0 {
+					extID = strings.TrimSpace(x.CoveredIDs[0])
+				}
+				v.hubRulebook = append(v.hubRulebook, RulebookRule{
+					ID:          strings.TrimSpace(x.Last),
+					Rulebook:    strings.TrimSpace(x.Suffix),
+					Key:         strings.TrimSpace(x.Group),
+					Group:       strings.TrimSpace(x.Dimension),
+					Text:        strings.TrimSpace(x.Entry.Text),
+					CompactText: strings.TrimSpace(x.Body),
+					ExtID:       extID,
+					Tags:        slices.Clone(x.Entry.Subjects),
+				})
+			case extraKindStandingAlloc:
+				v.allocMode = NormalizeStandingAllocMode(x.Group)
+			case extraKindTombstone:
+				ts := entry.LineageTombstone{
+					LedgerRef:       strings.TrimSpace(x.Group),
+					EvidenceIDs:     normalizeBaseLineageIDs(x.CoveredIDs),
+					TextFingerprint: strings.TrimSpace(x.Body),
+					MarkedAt:        strings.TrimSpace(x.Last),
+					Reason:          strings.TrimSpace(x.Suffix),
+				}.Canonical()
+				if !ts.Empty() {
+					v.tombstones = append(v.tombstones, ts)
+				}
+			}
+		}
 	}
 	return v
+}
+
+// expandLineageIDs normalizes raw IDs (stripping "@ref@day" sighting suffixes) and performs 1-hop
+// abstract->members expansion against st.Entries so lineage coverage penetrates consolidated L0 entries.
+func expandLineageIDs(st *store.State, raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	add := func(id string) {
+		if b := baseLineageID(id); b != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	for _, r := range raw {
+		b := baseLineageID(r)
+		if b == "" {
+			continue
+		}
+		add(b)
+		if st != nil {
+			if e := st.Entries[b]; e != nil {
+				if ref := strings.TrimSpace(e.LedgerRef); ref != "" {
+					add(ref)
+				}
+				for _, mid := range e.Members {
+					add(mid)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractLedgerRefFromIDs(ids []string) string {
+	for _, raw := range ids {
+		b := baseLineageID(raw)
+		if strings.HasPrefix(b, "lg-") || strings.HasPrefix(b, "lr-") {
+			return b
+		}
+	}
+	return ""
 }
 
 func sanitizeIDToken(raw string) string {
@@ -208,6 +295,10 @@ func personExportRawID(p entry.PersonPortraitExport) string {
 
 func isLedgerOpsRunbook(r entry.ResidentLedgerItem) bool {
 	if strings.EqualFold(strings.TrimSpace(r.Kind), "ops_runbook") {
+		return true
+	}
+	mc := strings.ToLower(strings.TrimSpace(r.MemoryClassV06))
+	if mc == string(entry.ClassEnvProcedure) || mc == string(entry.ClassOpsRunbook) {
 		return true
 	}
 	scope := strings.ToLower(strings.TrimSpace(r.Scope))
@@ -292,17 +383,27 @@ func ledgerScore(r entry.ResidentLedgerItem) int {
 	if r.UserEdited || strings.EqualFold(r.Origin, "user_authored") || strings.EqualFold(r.Origin, "seed_confirmed") {
 		sovBonus = 20
 	}
+	rankBonus := 0
+	if r.RankScore > 0 {
+		rankBonus = int(math.Round(r.RankScore * 20))
+	}
+	var base int
 	switch strings.ToLower(strings.TrimSpace(r.Kind)) {
 	case entry.LedgerKindGuardrail:
-		return 140 + min(20, r.EvidenceCount*3) + sovBonus
+		base = 140 + min(20, r.EvidenceCount*3) + sovBonus + rankBonus
 	case entry.LedgerKindCognitivePattern:
-		return 125 + min(20, r.EvidenceCount*3) + sovBonus
+		base = 125 + min(20, r.EvidenceCount*3) + sovBonus + rankBonus
 	default:
 		if strings.EqualFold(strings.TrimSpace(r.Status), entry.LedgerStatusHard) {
-			return 120 + min(30, r.ViolationCount*5) + min(20, r.RecentViol14d*8) + min(20, r.EvidenceCount*2) + sovBonus
+			base = 120 + min(30, r.ViolationCount*5) + min(20, r.RecentViol14d*8) + min(20, r.EvidenceCount*2) + sovBonus + rankBonus
+		} else {
+			base = 85 + min(25, r.ViolationCount*5) + min(20, r.EvidenceCount*3) + sovBonus + rankBonus
 		}
-		return 85 + min(25, r.ViolationCount*5) + min(20, r.EvidenceCount*3) + sovBonus
 	}
+	if r.DemotedByConflict {
+		base /= 2
+	}
+	return base
 }
 
 func isImportantL0Entry(e *entry.Entry) bool {
@@ -319,6 +420,10 @@ func isImportantL0Entry(e *entry.Entry) bool {
 }
 
 func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) ([]Candidate, []entry.ExitTraceItem) {
+	return compileStandingWithOptions(st, extras, room, wantTrace, CompileOptions{})
+}
+
+func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantTrace bool, opts CompileOptions) ([]Candidate, []entry.ExitTraceItem) {
 	if st == nil {
 		st = &store.State{Entries: map[string]*entry.Entry{}}
 	}
@@ -328,6 +433,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		l1Cands     []Candidate
 		coldCands   []Candidate
 		preTraces   []entry.ExitTraceItem
+		preProbes   = map[string]Candidate{}
 		inCands     = map[string]bool{}
 		seenLedger  = map[string]bool{}
 		seenClaim   = map[string]bool{}
@@ -345,10 +451,24 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 	now := nowFn()
 	views := collectV05Views(extras)
 
+	effOpts := CompileOptions{
+		AllocMode:   opts.AllocMode,
+		AsOfDay:     strings.TrimSpace(opts.AsOfDay),
+		HubRulebook: append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
+		Tombstones:  append(slices.Clone(views.tombstones), opts.Tombstones...),
+	}
+	if effOpts.AllocMode == "" {
+		effOpts.AllocMode = views.allocMode
+	}
+	effOpts.AllocMode = NormalizeStandingAllocMode(effOpts.AllocMode)
+	if effOpts.AsOfDay == "" {
+		effOpts.AsOfDay = now.Format("2006-01-02")
+	}
+
 	hasMainProfile, hasMainPrinciple, hasMainContract := false, false, false
 	l1LatestDay := ""
 
-	// 1. Compile v0.5 LedgerItems (ResidentLedgerItem) -> Band 0 (RecentViol14d >= 2), Band 1A ([界]), Band 1B ([画]), Band 2 ([硬]/[契]).
+	// 1. Compile v0.5/v0.6 LedgerItems (ResidentLedgerItem) -> Band 0, Band 1A ([界]), Band 1B ([画]), Band 2 ([硬]/[契]).
 	for _, r := range views.ledger {
 		id := ledgerItemID(st, r)
 		if id == "" || seenLedger[id] {
@@ -363,6 +483,13 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			traceKind = TraceKindGuardrail
 		}
 		if rawText == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Origin), "seed_hypothesis") {
+			recordPre(entry.ExitTraceItem{
+				ID: id, Kind: traceKind, Text: tracePreview(rawText),
+				Disposition: entry.ExitDispUIOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
+			})
 			continue
 		}
 		switch status {
@@ -382,6 +509,20 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			continue
 		case entry.LedgerStatusActive, entry.LedgerStatusHard:
 		default:
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(r.MemoryClassV06), string(entry.ClassEphemeral)) || entry.IsAdhocIncidentShellText(rawText) {
+			recordPre(entry.ExitTraceItem{
+				ID: id, Kind: traceKind, Text: tracePreview(rawText),
+				Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonEphemeralExpired,
+			})
+			continue
+		}
+		if entry.IsAssistantReportingScriptText(rawText) {
+			recordPre(entry.ExitTraceItem{
+				ID: id, Kind: traceKind, Text: tracePreview(rawText),
+				Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonUntrustedAgentOnly,
+			})
 			continue
 		}
 		if isLedgerOpsRunbook(r) {
@@ -431,7 +572,15 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			}
 		}
 		prefix := StandingPrefix(bucket, status == entry.LedgerStatusHard, r.Polarity)
-		line := FormatResidentLine(prefix+StripStandingTag(rawText), ledgerExceptionSuffix(r.Exception), maxBytes)
+		excSuffix := ledgerExceptionSuffix(r.Exception)
+		line := ""
+		if room <= CompactModeMaxBudget && strings.TrimSpace(r.CompactText) == "" {
+			compactCap := min(maxBytes, len(prefix)+CompactBodyMaxBytes+len(excSuffix))
+			line = FormatResidentLine(prefix+StripStandingTag(rawText), excSuffix, compactCap)
+		}
+		if line == "" {
+			line = FormatResidentLine(prefix+StripStandingTag(rawText), excSuffix, maxBytes)
+		}
 		if line == "" {
 			continue
 		}
@@ -445,33 +594,48 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		if lastDay > l1LatestDay {
 			l1LatestDay = lastDay
 		}
-		cand := Candidate{
-			ID:              id,
-			Text:            line,
-			Kind:            candKind,
-			Bucket:          bucket,
-			Facet:           facet,
-			L1:              true,
-			FromLedger:      true,
-			UserOwned:       r.UserEdited || strings.EqualFold(r.Origin, "user_authored"),
-			SeedConfirmed:   strings.EqualFold(r.Origin, "seed_confirmed"),
-			Hard:            status == entry.LedgerStatusHard,
-			Polarity:        strings.ToLower(strings.TrimSpace(r.Polarity)),
-			Score:           ledgerScore(r),
-			Days:            max(1, r.EvidenceCount),
-			Last:            lastDay,
-			CoveredIDs:      slices.Clone(r.CoveredIDs),
-			ViolationCount:  r.ViolationCount,
-			RecentViol14d:   r.RecentViol14d,
-			GuardrailExempt: r.GuardrailExempt || bucket == BucketGuardrail,
-			HardReason:      r.HardReason,
-			TraceKind:       traceKind,
+		isUserOrSeed := r.UserEdited || strings.EqualFold(r.Origin, "user_authored") || strings.EqualFold(r.Origin, "seed_confirmed")
+		effPermPol := entry.ClassifyPermissionPolarity(rawText, r.PermissionPolarity)
+		if (r.GuardrailExempt || bucket == BucketGuardrail) && effPermPol == "" {
+			effPermPol = entry.PermissionNeutral
 		}
+		expandedCov := expandLineageIDs(st, r.CoveredIDs)
+		cand := Candidate{
+			ID:                 id,
+			Text:               line,
+			Kind:               candKind,
+			Bucket:             bucket,
+			Facet:              facet,
+			L1:                 true,
+			FromLedger:         true,
+			UserOwned:          r.UserEdited || strings.EqualFold(r.Origin, "user_authored"),
+			SeedConfirmed:      strings.EqualFold(r.Origin, "seed_confirmed"),
+			Hard:               status == entry.LedgerStatusHard,
+			Polarity:           strings.ToLower(strings.TrimSpace(r.Polarity)),
+			Score:              ledgerScore(r),
+			Days:               max(1, r.EvidenceCount),
+			Last:               lastDay,
+			CoveredIDs:         expandedCov,
+			ViolationCount:     r.ViolationCount,
+			RecentViol14d:      r.RecentViol14d,
+			GuardrailExempt:    r.GuardrailExempt || bucket == BucketGuardrail,
+			HardReason:         r.HardReason,
+			TraceKind:          traceKind,
+			LedgerRef:          id,
+			EvidenceIDs:        expandedCov,
+			Subjects:           slices.Clone(r.Subjects),
+			MemoryClassV06:     strings.TrimSpace(r.MemoryClassV06),
+			PermissionPolarity: effPermPol,
+			RankScore:          r.RankScore,
+			DemotedByConflict:  r.DemotedByConflict,
+		}
+		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
 		// I-1 / I-2 / I-3: legacy StatusActive rules failing Scheme A (or proposed Band 0 hot-slot corrections)
 		// carry StandingDisqualified=true so they never enter permanent standing, while still competing for
-		// Band 0 Hot Slot ONLY when HotSlotEligible=true and PermissionPolarity != grant_or_relax.
+		// Band 0 Hot Slot ONLY when HotSlotEligible=true and passing the full I-2 gate suite (including
+		// polarity, tombstone, and Hub rulebook dedup enforced inside residentWithinWithTrace).
 		if r.StandingDisqualified {
-			if r.HotSlotEligible && r.PermissionPolarity != entry.PermissionGrantOrRelax {
+			if r.HotSlotEligible && hotPermOK {
 				inCands[id] = true
 				hc := cand
 				hc.Bucket = BucketHot
@@ -484,6 +648,14 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			}
 			continue
 		}
+		// P1-2: grant_or_relax rules without explicit user/seed confirmation never enter permanent standing.
+		if !isUserOrSeed && effPermPol == entry.PermissionGrantOrRelax {
+			recordPre(entry.ExitTraceItem{
+				ID: id, Kind: traceKind, Text: tracePreview(rawText),
+				Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
+			})
+			continue
+		}
 		inCands[id] = true
 		switch bucket {
 		case BucketGuardrail:
@@ -494,16 +666,16 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		default:
 			hasMainContract = true
 			l1Cands = append(l1Cands, cand)
-			for _, cid := range r.CoveredIDs {
+			for _, cid := range expandedCov {
 				absorbed[cid] = true
 			}
 			contractTxt = append(contractTxt, line)
 			// Recent high-violation or Band 0 hot-slot eligible ledger rules compete for Band 0 Hot Slot (§6.2, I-2).
-			if (r.HotSlotEligible || r.RecentViol14d >= 2) && r.PermissionPolarity != entry.PermissionGrantOrRelax {
+			if (r.HotSlotEligible || r.RecentViol14d >= 2) && hotPermOK {
 				hc := cand
 				hc.Bucket = BucketHot
 				if hc.Hard && !strings.HasPrefix(hc.Text, hardTagPrefix) {
-					if hotLine := FormatResidentLine(hardTagPrefix+StripStandingTag(rawText), ledgerExceptionSuffix(r.Exception), HotTextMost); hotLine != "" {
+					if hotLine := FormatResidentLine(hardTagPrefix+StripStandingTag(rawText), excSuffix, HotTextMost); hotLine != "" {
 						hc.Text = hotLine
 					}
 				}
@@ -560,6 +732,8 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 				})
 				continue
 			}
+			claimEvIDs := expandLineageIDs(st, cl.EvidenceIDs)
+			claimLedgerRef := extractLedgerRefFromIDs(claimEvIDs)
 			if dim == entry.PortraitDimGuardrails {
 				exempt := cl.GuardrailExempt || entry.CanExemptGuardrail(&entry.Entry{Facet: entry.Persona, Type: entry.LedgerKindGuardrail, Text: text, GuardrailExempt: true})
 				if !exempt || (!cl.GuardrailExempt && (len(cl.Categories) > 0 || strings.TrimSpace(cl.OriginSpace) != "")) {
@@ -590,7 +764,10 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 					Score:           138,
 					Days:            max(1, len(cl.EvidenceIDs)),
 					Last:            lastDay,
-					CoveredIDs:      slices.Clone(cl.EvidenceIDs),
+					CoveredIDs:      claimEvIDs,
+					EvidenceIDs:     claimEvIDs,
+					LedgerRef:       claimLedgerRef,
+					Subjects:        slices.Clone(cl.Subjects),
 					GuardrailExempt: true,
 					TraceKind:       TraceKindGuardrail,
 				})
@@ -611,6 +788,15 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 				})
 				continue
 			}
+			claimProbe := Candidate{
+				ID:          id,
+				Text:        text,
+				LedgerRef:   claimLedgerRef,
+				EvidenceIDs: claimEvIDs,
+				CoveredIDs:  claimEvIDs,
+				Subjects:    slices.Clone(cl.Subjects),
+				TraceKind:   traceKind,
+			}
 			// Only identity_stage (<=4 items, <=400 B) and communication_cognition (<=3 items, <=350 B) enter Band 1B (§4.5).
 			switch dim {
 			case entry.PortraitDimIdentityStage:
@@ -620,6 +806,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 				}
 				sz := len(line) + residentOverhead
 				if identityUsedCount >= portraitIdentityMaxItems || (identityUsedCount > 0 && identityUsedBytes+sz > portraitIdentityMaxBytes) {
+					preProbes[id] = claimProbe
 					recordPre(entry.ExitTraceItem{
 						ID: id, Kind: traceKind, Text: tracePreview(text),
 						Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
@@ -646,7 +833,10 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 					Score:         135 - identityUsedCount,
 					Days:          max(1, len(cl.EvidenceIDs)),
 					Last:          lastDay,
-					CoveredIDs:    slices.Clone(cl.EvidenceIDs),
+					CoveredIDs:    claimEvIDs,
+					EvidenceIDs:   claimEvIDs,
+					LedgerRef:     claimLedgerRef,
+					Subjects:      slices.Clone(cl.Subjects),
 					TraceKind:     TraceKindPortraitClaim,
 				})
 			case entry.PortraitDimCommunicationCognition:
@@ -656,6 +846,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 				}
 				sz := len(line) + residentOverhead
 				if commUsedCount >= portraitCommMaxItems || (commUsedCount > 0 && commUsedBytes+sz > portraitCommMaxBytes) {
+					preProbes[id] = claimProbe
 					recordPre(entry.ExitTraceItem{
 						ID: id, Kind: traceKind, Text: tracePreview(text),
 						Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
@@ -682,11 +873,15 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 					Score:         125 - commUsedCount,
 					Days:          max(1, len(cl.EvidenceIDs)),
 					Last:          lastDay,
-					CoveredIDs:    slices.Clone(cl.EvidenceIDs),
+					CoveredIDs:    claimEvIDs,
+					EvidenceIDs:   claimEvIDs,
+					LedgerRef:     claimLedgerRef,
+					Subjects:      slices.Clone(cl.Subjects),
 					TraceKind:     TraceKindPortraitClaim,
 				})
 			default:
 				// values_beliefs, thinking_decision, non_work_interests stay in on-demand recall (portrait:<dim>).
+				preProbes[id] = claimProbe
 				recordPre(entry.ExitTraceItem{
 					ID: id, Kind: traceKind, Text: tracePreview(text),
 					Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
@@ -788,7 +983,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		if quotes <= 0 {
 			quotes = len(x.Evidence)
 		}
-		covIDs := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
+		covIDs := expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
 		traceKind := TraceKindEntry
 		if bucket == BucketGuardrail || x.GuardrailExempt {
 			traceKind = TraceKindGuardrail
@@ -808,6 +1003,9 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			Dimension:       x.Dimension,
 			Group:           x.Group,
 			CoveredIDs:      covIDs,
+			EvidenceIDs:     covIDs,
+			LedgerRef:       extractLedgerRefFromIDs(covIDs),
+			Subjects:        slices.Clone(e.Subjects),
 			ViolationCount:  x.ViolationCount,
 			GuardrailExempt: x.GuardrailExempt || bucket == BucketGuardrail,
 			TraceKind:       traceKind,
@@ -855,7 +1053,8 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		}
 		if ok {
 			if !hc.Pinned {
-				if absorbed[e.ID] || slices.ContainsFunc(contractTxt, func(t string) bool { return norm.Jaccard(StripStandingTag(t), StripStandingTag(hc.Text)) >= sameRule }) {
+				refAbsorbed := e.LedgerRef != "" && inCands[strings.TrimSpace(e.LedgerRef)]
+				if absorbed[baseLineageID(e.ID)] || refAbsorbed || slices.ContainsFunc(contractTxt, func(t string) bool { return norm.Jaccard(StripStandingTag(t), StripStandingTag(hc.Text)) >= sameRule }) {
 					if wantTrace && isImportantL0Entry(e) {
 						deferredImportant = append(deferredImportant, e)
 					}
@@ -916,13 +1115,13 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 	cands = append(cands, l1Cands...)
 	cands = append(cands, coldCands...)
 
-	chosen, resTraces := residentWithinWithTrace(cands, room, ResidentMostFor(room), wantTrace)
+	chosen, resTraces := residentWithinWithTrace(cands, room, ResidentMostFor(room), wantTrace, effOpts)
 	if !wantTrace {
 		return chosen, nil
 	}
 
-	// Build final deduplicated trace list combining resident compiler traces, pre-filtered traces, and deferred
-	// important L0 entries.
+	// Build final deduplicated trace list combining resident compiler traces, pre-filtered traces (upgrading any
+	// false budget_full whose lineage is covered by standing or Hub rulebook), and deferred important L0 entries.
 	byID := map[string]entry.ExitTraceItem{}
 	order := make([]string, 0, len(resTraces)+len(preTraces)+len(deferredImportant))
 	addTrace := func(tr entry.ExitTraceItem) {
@@ -943,13 +1142,31 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		addTrace(tr)
 	}
 	for _, tr := range preTraces {
+		if tr.ExcludeReason == entry.ExitReasonBudgetFull {
+			if probe, ok := preProbes[tr.ID]; ok {
+				if len(effOpts.Tombstones) > 0 && matchesLineageTombstone(probe, effOpts.Tombstones) {
+					tr.Disposition = entry.ExitDispExcluded
+					tr.ExcludeReason = entry.ExitReasonDemotedByCounter
+				} else if cov, covID := coveredByStanding(probe, chosen); cov {
+					tr.Disposition = entry.ExitDispCoveredByStanding
+					tr.CoveredBy = covID
+					tr.ExcludeReason = ""
+				} else if len(effOpts.HubRulebook) > 0 {
+					if matched, rbRef := matchesHubRulebook(probe, effOpts.HubRulebook); matched {
+						tr.Disposition = entry.ExitDispCoveredByStanding
+						tr.CoveredBy = rbRef
+						tr.ExcludeReason = ""
+					}
+				}
+			}
+		}
 		addTrace(tr)
 	}
 	for _, e := range deferredImportant {
 		if _, exists := byID[e.ID]; exists {
 			continue
 		}
-		addTrace(classifyExcludedL0Trace(st, e, chosen))
+		addTrace(classifyExcludedL0Trace(st, e, chosen, effOpts))
 	}
 
 	outTraces := make([]entry.ExitTraceItem, 0, len(order))
@@ -959,7 +1176,7 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 	return chosen, outTraces
 }
 
-func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosen []Candidate) entry.ExitTraceItem {
+func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosen []Candidate, opts CompileOptions) entry.ExitTraceItem {
 	kind := TraceKindEntry
 	if entry.IsGuardrailExempt(e) {
 		kind = TraceKindGuardrail
@@ -977,13 +1194,13 @@ func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosen []Candidate
 			Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonOpsRunbookRecallOnly,
 		}
 	}
-	if entry.IsEphemeral(e) {
+	if entry.IsEphemeral(e) || entry.IsAdhocIncidentShell(e) {
 		return entry.ExitTraceItem{
 			ID: e.ID, Kind: kind, Text: preview,
 			Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonEphemeralExpired,
 		}
 	}
-	if entry.IsAssistantNote(e.Origin) {
+	if entry.IsAssistantNote(e.Origin) || entry.IsAssistantReportingScript(e) {
 		return entry.ExitTraceItem{
 			ID: e.ID, Kind: kind, Text: preview,
 			Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonUntrustedAgentOnly,
@@ -1016,11 +1233,32 @@ func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosen []Candidate
 			Disposition: entry.ExitDispCoveredByStanding, CoveredBy: cov,
 		}
 	}
-	probe := Candidate{ID: e.ID, Text: ResidentText(e)}
+	evIDs := expandLineageIDs(st, append([]string{e.ID}, e.Members...))
+	probe := Candidate{
+		ID:          e.ID,
+		Text:        ResidentText(e),
+		LedgerRef:   strings.TrimSpace(e.LedgerRef),
+		EvidenceIDs: evIDs,
+		CoveredIDs:  evIDs,
+	}
+	if len(opts.Tombstones) > 0 && matchesLineageTombstone(probe, opts.Tombstones) {
+		return entry.ExitTraceItem{
+			ID: e.ID, Kind: kind, Text: preview,
+			Disposition: entry.ExitDispExcluded, ExcludeReason: entry.ExitReasonDemotedByCounter,
+		}
+	}
 	if cov, covID := coveredByStanding(probe, chosen); cov {
 		return entry.ExitTraceItem{
 			ID: e.ID, Kind: kind, Text: preview,
 			Disposition: entry.ExitDispCoveredByStanding, CoveredBy: covID,
+		}
+	}
+	if len(opts.HubRulebook) > 0 {
+		if matched, rbRef := matchesHubRulebook(probe, opts.HubRulebook); matched {
+			return entry.ExitTraceItem{
+				ID: e.ID, Kind: kind, Text: preview,
+				Disposition: entry.ExitDispCoveredByStanding, CoveredBy: rbRef,
+			}
 		}
 	}
 	return entry.ExitTraceItem{

@@ -246,14 +246,25 @@ func TestResidentContractPolarityGroupAndHardCap(t *testing.T) {
 	if polBytes["communicate"] > int(float64(cEff)*0.30) {
 		t.Errorf("communicate polarity bytes %d exceeded 30%% of effective contract budget %d", polBytes["communicate"], cEff)
 	}
-	if hardTagged > HardContractLimit {
-		t.Errorf("hard-tagged contracts = %d, want <= %d", hardTagged, HardContractLimit)
+	if hardTagged > HardContractLimitFor(room) {
+		t.Errorf("hard-tagged contracts = %d, want <= %d", hardTagged, HardContractLimitFor(room))
 	}
 	if grpBytes["interaction:autonomy"] > int(float64(cEff)*GroupShare) {
 		t.Errorf("group autonomy bytes %d exceeded 20%% of effective contract budget %d", grpBytes["interaction:autonomy"], cEff)
 	}
 	if polBytes["check"] == 0 || polBytes["communicate"] == 0 || polBytes["route"] == 0 {
 		t.Errorf("expected all four polarities represented, got %v", polBytes)
+	}
+	// Legacy v0.5 allocator mode still enforces the 4 KB <=3 [硬] cap for A/B comparison.
+	gotV05, _ := ResidentWithinWithOptions(cs, room, ResidentMostFor(room), ResidentOptions{AllocMode: StandingAllocV05})
+	hardV05 := 0
+	for _, c := range gotV05 {
+		if c.Bucket == BucketContract && strings.HasPrefix(c.Text, hardTagPrefix) {
+			hardV05++
+		}
+	}
+	if hardV05 > HardContractLimit {
+		t.Errorf("v05 mode hard-tagged contracts = %d, want <= %d", hardV05, HardContractLimit)
 	}
 }
 
@@ -473,8 +484,8 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 	if profN == 0 || princN == 0 || contN == 0 {
 		t.Fatalf("all three sections must be populated: profile=%d principle=%d contract=%d", profN, princN, contN)
 	}
-	if hardN > HardContractLimit {
-		t.Fatalf("hard-tagged contracts = %d, want <= %d", hardN, HardContractLimit)
+	if hardN > HardContractLimitFor(4096) {
+		t.Fatalf("hard-tagged contracts = %d, want <= %d", hardN, HardContractLimitFor(4096))
 	}
 }
 

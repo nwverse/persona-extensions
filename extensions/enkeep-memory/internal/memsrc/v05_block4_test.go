@@ -176,16 +176,16 @@ func TestV05FourSection16KBGuardrailFloorAndHardCap(t *testing.T) {
 	if profN > ProfileMax16K || profBytes > ProfileMaxBytes16K {
 		t.Errorf("16 KB Band 1B [画] exceeded cap: lines=%d (max %d), bytes=%d (max %d)", profN, ProfileMax16K, profBytes, ProfileMaxBytes16K)
 	}
-	// Band 0 took lr-hard00 ([硬]) + Band 2 allows up to 10 [硬], so total [硬] across Band 0+2 is <= 11 and Band 2 alone <= 10.
+	// Band 0 took lr-hard00 ([硬]) + Band 2 allows up to HardContractLimitFor(16384)=14 [硬] under v0.6.
 	band2Hard := hardN
 	if hotSeen["lr-hard00"] {
 		band2Hard--
 	}
-	if band2Hard < 6 || band2Hard > HardContractLimit16K {
-		t.Errorf("16 KB Band 2 [硬] count = %d, want in [6, %d]", band2Hard, HardContractLimit16K)
+	if band2Hard < 6 || band2Hard > HardContractLimitFor(16384) {
+		t.Errorf("16 KB Band 2 [硬] count = %d, want in [6, %d]", band2Hard, HardContractLimitFor(16384))
 	}
 
-	// 2. 4 KB backward-compatibility check: [界] still stands (up to 4) and [硬] capped at <=3.
+	// 2. 4 KB elastic-budget check: [界] still stands (up to 4) and [硬] capped at <= HardContractLimitFor(4096)=6.
 	res4, _, err := PageWith(st, nil, extras, Params{Contribution: "memory", Limit: 500, ResidentBytes: 4096})
 	if err != nil {
 		t.Fatal(err)
@@ -209,8 +209,19 @@ func TestV05FourSection16KBGuardrailFloorAndHardCap(t *testing.T) {
 	if guard4 == 0 || guard4 > GuardrailMax4K {
 		t.Errorf("4 KB [界] guardrails = %d, want in [1, %d]", guard4, GuardrailMax4K)
 	}
-	if band2Hard4 > HardContractLimit {
-		t.Errorf("4 KB Band 2 [硬] = %d, want <= %d", band2Hard4, HardContractLimit)
+	if band2Hard4 > HardContractLimitFor(4096) {
+		t.Errorf("4 KB Band 2 [硬] = %d, want <= %d", band2Hard4, HardContractLimitFor(4096))
+	}
+	// Legacy v0.5 mode parity check: 4 KB [硬] <= 3 and 16 KB [硬] <= 10.
+	chosenV054, _ := CompileResidentWithOptions(st, extras, 4096, CompileOptions{AllocMode: StandingAllocV05})
+	v05Hard4 := 0
+	for _, c := range chosenV054 {
+		if c.Bucket == BucketContract && strings.HasPrefix(c.Text, HardTag) {
+			v05Hard4++
+		}
+	}
+	if v05Hard4 > HardContractLimit {
+		t.Errorf("v05 mode 4 KB Band 2 [硬] = %d, want <= %d", v05Hard4, HardContractLimit)
 	}
 }
 

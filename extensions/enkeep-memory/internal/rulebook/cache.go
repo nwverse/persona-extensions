@@ -2,6 +2,7 @@ package rulebook
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,20 @@ type CacheStats struct {
 	HasRulebooks  bool
 }
 
+// ActiveRuleSnapshot is a read-only in-memory projection of one active Hub managed rulebook entry
+// exported from Cache for pre-compilation standing deduplication (v0.6 P0-4, 12-01 V8①).
+// It never creates a second local copy on disk and immediately reflects Cache invalidations.
+type ActiveRuleSnapshot struct {
+	ID          string
+	Rulebook    string
+	Key         string
+	Group       string
+	Text        string
+	CompactText string
+	ExtID       string
+	Tags        []string
+}
+
 type cachedEntryList struct {
 	at      time.Time
 	entries []hubapi.LedgerEntry
@@ -37,6 +52,7 @@ type Cache struct {
 	rulebooksAt   time.Time
 	hasRulebooks  bool
 	entries       map[string]cachedEntryList
+	version       uint64
 	hits          int64
 	misses        int64
 	invalidations int64
@@ -124,6 +140,7 @@ func (c *Cache) SetEntries(rulebook, status string, entries []hubapi.LedgerEntry
 		at:      c.clock(),
 		entries: cloneEntries(entries),
 	}
+	c.version++
 }
 
 // Invalidate drops cached entries for rulebook immediately; an empty rulebook clears all cached entries and configs.
@@ -135,6 +152,7 @@ func (c *Cache) Invalidate(rulebook string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.invalidations++
+	c.version++
 	if rulebook == "" {
 		c.rulebooks = nil
 		c.rulebooksAt = time.Time{}
@@ -153,6 +171,110 @@ func (c *Cache) Invalidate(rulebook string) {
 // InvalidateAll clears all cached rulebook metadata and entries immediately.
 func (c *Cache) InvalidateAll() {
 	c.Invalidate("")
+}
+
+// Version returns a monotonic counter bumped on every entry cache write or invalidation so downstream
+// read caches can cheaply detect changes without copying rule slices.
+func (c *Cache) Version() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.version
+}
+
+// ActiveSnapshot returns a deterministic, read-only snapshot of all active managed rulebook entries currently
+// held in memory across all cached rulebooks (zero network I/O, zero disk files). For each rulebook slug it
+// picks the most recently cached active/all list, excludes superseded, wrong, expired, and probe entries,
+// and sorts deterministically by (Rulebook, Key, ID).
+func (c *Cache) ActiveSnapshot() ([]ActiveRuleSnapshot, uint64) {
+	if c == nil {
+		return nil, 0
+	}
+	c.mu.RLock()
+	ver := c.version
+	now := c.clock()
+	type bestList struct {
+		at      time.Time
+		status  string
+		entries []hubapi.LedgerEntry
+	}
+	bySlug := map[string]bestList{}
+	for k, item := range c.entries {
+		slug, status, ok := strings.Cut(k, "\x00")
+		if !ok || slug == "" {
+			continue
+		}
+		if status != "active" && status != "all" {
+			continue
+		}
+		prev, exists := bySlug[slug]
+		if !exists || item.at.After(prev.at) || (item.at.Equal(prev.at) && status == "active" && prev.status != "active") {
+			bySlug[slug] = bestList{at: item.at, status: status, entries: item.entries}
+		}
+	}
+	if len(bySlug) == 0 {
+		c.mu.RUnlock()
+		return nil, ver
+	}
+	// Copy active projections while holding RLock so callers receive fully isolated slices.
+	var out []ActiveRuleSnapshot
+	seenID := map[string]bool{}
+	for slug, bl := range bySlug {
+		superseded := map[string]bool{}
+		for _, e := range bl.entries {
+			if e.Supersedes != "" && e.Status != "wrong" {
+				superseded[strings.TrimSpace(e.Supersedes)] = true
+			}
+		}
+		for _, e := range bl.entries {
+			if e.Type != "rule" || e.Probe() || !IsActiveAt(e, now) {
+				continue
+			}
+			id := strings.TrimSpace(e.ID)
+			if id != "" && (superseded[id] || seenID[id]) {
+				continue
+			}
+			rb := e.RulebookSlug()
+			if rb == "" {
+				rb = slug
+			}
+			compact := ""
+			if e.Rule != nil {
+				compact = strings.TrimSpace(e.Rule.CompactText)
+			}
+			text := strings.TrimSpace(e.Text)
+			if text == "" && compact == "" {
+				continue
+			}
+			if id != "" {
+				seenID[id] = true
+			}
+			out = append(out, ActiveRuleSnapshot{
+				ID:          id,
+				Rulebook:    rb,
+				Key:         EffectiveKey(e),
+				Group:       EffectiveGroup(e),
+				Text:        text,
+				CompactText: compact,
+				ExtID:       strings.TrimSpace(e.ExtID),
+				Tags:        slices.Clone(e.Tags),
+			})
+		}
+	}
+	c.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Rulebook != out[j].Rulebook {
+			return out[i].Rulebook < out[j].Rulebook
+		}
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, ver
 }
 
 // Stats returns a snapshot of cache counters.

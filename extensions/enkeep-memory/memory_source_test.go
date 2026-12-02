@@ -8,7 +8,10 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
@@ -76,5 +79,84 @@ func TestMemoryEntriesHubActiveOnly(t *testing.T) {
 	status, _ := call(t, a, "enkeep_rerun_status", map[string]any{})
 	if !strings.Contains(status, "left out for the hub: 2 candidate or dormant (the hub takes active entries only), 0 past the 25000-entry bound") {
 		t.Fatalf("status: %q", status)
+	}
+}
+
+// TestMemorySourceHubRulebookCacheDedupWiring verifies memory_source.go passes rulebook.Cache's read-only
+// active snapshot into standing compilation so Hub managed rulebook duplicates stay 0 in memsrc standing
+// while distinct personal rules stand, and cache invalidation immediately reflects changes.
+func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
+	a, st := toolApp(t)
+	a.openLedger(a.c.St.Dir)
+	st.S.Entries = map[string]*entry.Entry{}
+	a.c.Live = &curate.Live{}
+	a.c.Publish()
+
+	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
+		ls.Rules["lr-dup-rb"] = &ledger.LedgerRule{
+			ID: "lr-dup-rb", Kind: ledger.KindRule, Scope: "global", Polarity: "route",
+			Text: "Offload heavy compilation and test suites to the remote builder host.", Status: ledger.StatusActive,
+			Origin: ledger.OriginSeedConfirmed, EvidenceCount: 3, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
+			PermissionPolarity: entry.PermissionRestrictOrVerify,
+		}
+		ls.Rules["lr-personal"] = &ledger.LedgerRule{
+			ID: "lr-personal", Kind: ledger.KindRule, Scope: "global", Polarity: "communicate",
+			Text: "Lead every design summary with a concise bottom-line conclusion in plain language.", Status: ledger.StatusActive,
+			Origin: ledger.OriginUserAuthored, EvidenceCount: 3, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
+			PermissionPolarity: entry.PermissionNeutral,
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ledger update: %v", err)
+	}
+
+	// Populate in-memory rulebook.Cache with an active lead-common entry (zero disk copy, zero Hub RPCs).
+	svc := rulebook.NewService(nil, nil, nil)
+	svc.Cache.SetEntries("lead-common", "active", []hubapi.LedgerEntry{{
+		ID:     "hub-rb-1",
+		Type:   "rule",
+		Text:   "Offload heavy compilation and test suites to the remote builder host.",
+		Status: "active",
+		Tags:   []string{"rulebook:lead-common"},
+		Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ci.offload_build", Group: "ci"},
+	}})
+	a.rbMu.Lock()
+	a.rb = svc
+	a.rbMu.Unlock()
+
+	res, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: memsrc.BudgetTier4K})
+	if err != nil {
+		t.Fatalf("memoryPage: %v", err)
+	}
+	standing := map[string]bool{}
+	for _, e := range res.Entries {
+		if e.ID == "" || e.ID == "hub-rb-1" {
+			t.Fatalf("rulebook dedup carrier leaked into memory.entries: %+v", e)
+		}
+		if e.Standing {
+			standing[e.ID] = true
+		}
+	}
+	if standing["lr-dup-rb"] {
+		t.Fatalf("managed rulebook duplicate lr-dup-rb must not stand in memory.entries: %v", standing)
+	}
+	if !standing["lr-personal"] {
+		t.Fatalf("personal rule lr-personal must stand in memory.entries: %v", standing)
+	}
+
+	// Invalidating rulebook.Cache immediately updates extrasCacheKey and lets lr-dup-rb stand again.
+	a.invalidateRulebookCache("lead-common")
+	res2, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: memsrc.BudgetTier4K})
+	if err != nil {
+		t.Fatalf("memoryPage after invalidate: %v", err)
+	}
+	standing2 := map[string]bool{}
+	for _, e := range res2.Entries {
+		if e.Standing {
+			standing2[e.ID] = true
+		}
+	}
+	if !standing2["lr-dup-rb"] || !standing2["lr-personal"] {
+		t.Fatalf("after rulebook cache invalidation expected both rules standing, got %v", standing2)
 	}
 }

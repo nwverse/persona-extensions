@@ -1,11 +1,13 @@
 package memsrc
 
 import (
+	"math"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -83,7 +85,41 @@ const (
 	MinResidentBytes = 800
 	MaxResidentBytes = 16384
 
-	// HardContractLimit caps [硬] lines at 4 KB; HardContractLimit16K relaxes the cap to 10 at 16 KB (§6.2).
+	// Exact byte-tier boundary constants for v0.6 AllocateStandingBudget(B) (v2.1 §3.6, Opus §8.5 I-9).
+	BudgetTierMin  = MinResidentBytes // 800
+	BudgetTier1400 = 1400
+	BudgetTier2K   = 2048
+	BudgetTier4K   = 4096
+	BudgetTier6K   = 6144
+	BudgetTier8K   = 8192
+	BudgetTier12K  = 12288
+	BudgetTierMax  = MaxResidentBytes // 16384
+
+	// Explicit per-line frame overhead reserve constants (P0-9): 3 B hub bullet/newline + 5 B section tag = 8 B/line.
+	StandingTagBytes          = 5
+	StandingLineOverheadBytes = residentOverhead + StandingTagBytes // 8
+	StandingEstBytesPerLine   = 145
+	StandingMinEstLines       = 5
+
+	// Compact-mode threshold and rune baseline aligned with ledger/map.go compactMaxRunes = 65 (v2.1 §3.6.3).
+	CompactModeMaxBudget = BudgetTier6K // 6144
+	CompactMaxRunes      = 65
+	CompactBodyMaxBytes  = CompactMaxRunes * 3 // 195 B UTF-8 baseline (never destructive 125 B truncation)
+
+	// workflow_policy Band 2 sub-quota and 60-day quiet-decay guardrails (P1-4, v2.1 §3.3.2 & §3.6.2).
+	WorkflowPolicyBand2MaxShare = 0.25
+	WorkflowPolicyDecayDays     = 60
+
+	// Pre-compilation Hub rulebook.Cache semantic dedup thresholds (P0-4, v2.1 §3.1, 12-01 V8①).
+	HubRulebookDedupJaccard = 0.48
+	HubRulebookDedupOverlap = 0.65
+	HubRulebookDedupShared  = 6
+
+	// Standing budget allocator modes (v05 legacy three-tier vs v06 continuous elastic allocator for M3 A/B).
+	StandingAllocV05 = "v05"
+	StandingAllocV06 = "v06"
+
+	// HardContractLimit caps [硬] lines at 4 KB in legacy v0.5 mode; HardContractLimit16K is legacy v0.5 16 KB cap.
 	HardContractLimit    = 3
 	HardContractLimit16K = 10
 
@@ -137,23 +173,131 @@ func ClampResidentBytes(n int) int {
 	return max(MinResidentBytes, min(MaxResidentBytes, n))
 }
 
-// HardContractLimitFor returns the maximum number of [硬] tagged contracts allowed for a standing room size:
-// 3 at <=4 KB, scaling linearly to 10 at >=12 KB (16 KB primary spec, §6.2).
+// StandingBudget holds the mathematically verified v0.6 continuous elastic standing budget allocation
+// over B in [BudgetTierMin=800, BudgetTierMax=16384] (v2.1 §3.6.2–§3.6.3, Opus §8.2-② & §8.5 I-9).
+//
+// Invariants across all 15,585 integer budgets B in [800, 16384]:
+//   - Cap0 + Cap1A + Cap1B + Cap2 + Cap3 + OverheadReserve == B
+//   - Cap3 >= 0.15 * NetBytes > 0 (Band 3 is the strict remainder)
+//   - At B = 4096, (Cap1B + MaxProfileLines * StandingLineOverheadBytes) / B == 449/4096 = 10.96% <= 12%
+type StandingBudget struct {
+	Total             int
+	EstMaxLines       int
+	OverheadReserve   int
+	NetBytes          int
+	Cap0              int // Band 0: 7-day Hot Slot (dynamic 0..Cap0, unused spills back)
+	Cap1A             int // Band 1A: [界] Anti-Misread Guardrail floor
+	Cap1B             int // Band 1B: [画] Core Profile hard ceiling (never exceeded in Pass B)
+	Cap2              int // Band 2: [硬]/[契] Contracts (locked before Band 3; workflow_policy <= 25%)
+	Cap3              int // Band 3: [原] Principles (strict remainder)
+	MaxHotLines       int
+	MaxGuardrailLines int
+	MaxProfileLines   int
+	HardLimit         int
+}
+
+// AllocateStandingBudget computes the continuous elastic standing budget allocation across the full
+// domain B in [800, 16384] using exact byte-tier constants (I-9), explicit 8 B/line overhead reserve
+// (residentOverhead=3 + 5 B tag), and Band 3 as the strict remainder (v2.1 §3.6.2–§3.6.3).
+func AllocateStandingBudget(budget int) StandingBudget {
+	b := ClampResidentBytes(budget)
+	estMaxLines := max(StandingMinEstLines, (b+StandingEstBytesPerLine-1)/StandingEstBytesPerLine)
+	overhead := StandingLineOverheadBytes * estMaxLines
+	bNet := b - overhead
+
+	alpha := 0.0
+	if b > BudgetTier4K {
+		alpha = math.Min(1.0, float64(b-BudgetTier4K)/float64(BudgetTierMax-BudgetTier4K))
+	}
+	beta := 0.0
+	if b < BudgetTier4K {
+		beta = math.Min(1.0, float64(BudgetTier4K-b)/float64(BudgetTier4K-BudgetTierMin))
+	}
+
+	cap0 := min(int(math.Floor(0.09*float64(bNet))), 950)
+	cap1A := min(int(math.Floor((0.11+0.04*beta)*float64(bNet))), 1400)
+	cap1B := min(int(math.Floor((0.11-0.03*alpha)*float64(bNet))), 1150)
+	cap2 := int(math.Floor((0.51 - 0.02*beta + 0.02*alpha) * float64(bNet)))
+	cap3 := bNet - (cap0 + cap1A + cap1B + cap2)
+
+	maxHot := 4
+	switch {
+	case b < BudgetTier2K:
+		maxHot = 1
+	case b <= BudgetTier6K:
+		maxHot = 2
+	case b < BudgetTier12K:
+		maxHot = 3
+	}
+
+	maxGuard := 10
+	switch {
+	case b < BudgetTier1400:
+		maxGuard = 1
+	case b < BudgetTier2K:
+		maxGuard = 2
+	case b <= BudgetTier4K:
+		maxGuard = 4
+	case b < BudgetTier12K:
+		maxGuard = 6
+	}
+
+	maxProf := 3 + int(math.Round(4*alpha))
+	switch {
+	case b < BudgetTier1400:
+		maxProf = 1
+	case b < BudgetTier2K:
+		maxProf = 2
+	}
+
+	hardLim := 6 + int(math.Round(8*alpha))
+	switch {
+	case b < BudgetTier1400:
+		hardLim = 2
+	case b < BudgetTier2K:
+		hardLim = 3
+	case b < BudgetTier4K:
+		hardLim = 4
+	}
+
+	return StandingBudget{
+		Total:             b,
+		EstMaxLines:       estMaxLines,
+		OverheadReserve:   overhead,
+		NetBytes:          bNet,
+		Cap0:              cap0,
+		Cap1A:             cap1A,
+		Cap1B:             cap1B,
+		Cap2:              cap2,
+		Cap3:              cap3,
+		MaxHotLines:       maxHot,
+		MaxGuardrailLines: maxGuard,
+		MaxProfileLines:   maxProf,
+		HardLimit:         hardLim,
+	}
+}
+
+// HardContractLimitFor returns the maximum number of [硬] tagged contracts allowed for a standing room size
+// under the v0.6 continuous elastic budget allocator (2 at 800 B, 3 at 1400 B, 4 at 2 KB, 6 at 4 KB, 14 at 16 KB).
 func HardContractLimitFor(total int) int {
-	if total <= 4096 {
+	return AllocateStandingBudget(total).HardLimit
+}
+
+func hardContractLimitForV05(total int) int {
+	if total <= BudgetTier4K {
 		return HardContractLimit
 	}
-	if total >= 12288 {
+	if total >= BudgetTier12K {
 		return HardContractLimit16K
 	}
-	return min(HardContractLimit16K, max(HardContractLimit, HardContractLimit+(total-4096)*(HardContractLimit16K-HardContractLimit)/8192))
+	return min(HardContractLimit16K, max(HardContractLimit, HardContractLimit+(total-BudgetTier4K)*(HardContractLimit16K-HardContractLimit)/BudgetTier8K))
 }
 
 func hotSlotLimits(total int) (maxBytes, maxCount int) {
 	switch {
-	case total >= 12288:
+	case total >= BudgetTier12K:
 		return min(int(float64(total)*HotSlotShare16K), HotSlotMaxBytes16K), HotSlotMax16K
-	case total > 4096:
+	case total > BudgetTier4K:
 		return min(int(float64(total)*0.09), 700), 3
 	default:
 		return min(int(float64(total)*HotSlotShare), HotSlotMaxBytes), HotSlotMax
@@ -162,13 +306,117 @@ func hotSlotLimits(total int) (maxBytes, maxCount int) {
 
 func guardrailLimits(total int) (maxBytes, maxCount int) {
 	switch {
-	case total >= 12288:
+	case total >= BudgetTier12K:
 		return GuardrailMaxBytes16K, GuardrailMax16K
-	case total > 4096:
+	case total > BudgetTier4K:
 		return 800, 6
 	default:
 		return min(int(float64(total)*0.18), GuardrailMaxBytes4K), GuardrailMax4K
 	}
+}
+
+// RulebookRule is a read-only projection of one active Hub managed rulebook entry (e.g. lead-common)
+// passed into standing compilation to enforce zero managed-rulebook duplicates in memsrc (P0-4, V8①).
+type RulebookRule struct {
+	ID          string
+	Rulebook    string
+	Key         string
+	Group       string
+	Text        string
+	CompactText string
+	ExtID       string
+	Tags        []string
+}
+
+// ResidentOptions configures optional v0.6 standing compilation gates and allocator A/B selection.
+type ResidentOptions struct {
+	// AllocMode selects StandingAllocV06 (default, empty) or StandingAllocV05 (legacy three-tier for M3 A/B).
+	AllocMode string
+	// HubRulebook holds the active read-only snapshot from rulebook.Cache for pre-compile dedup (P0-4, V8①).
+	HubRulebook []RulebookRule
+	// Tombstones holds shared lineage rejection tombstones enforced across all bands including Band 0 (P0-8, I-2).
+	Tombstones []entry.LineageTombstone
+	// AsOfDay (YYYY-MM-DD) evaluates workflow_policy 60-day quiet decay; empty defaults to nowFn().
+	AsOfDay string
+}
+
+const (
+	extraKindRulebookDedup = "rulebook_dedup"
+	extraKindStandingAlloc = "standing_alloc"
+	extraKindTombstone     = "lineage_tombstone"
+)
+
+// NormalizeStandingAllocMode canonicalizes a standing allocator mode string ("v05" or "v06", defaulting to "v06").
+func NormalizeStandingAllocMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), StandingAllocV05) {
+		return StandingAllocV05
+	}
+	return StandingAllocV06
+}
+
+// RulebookDedupExtras wraps read-only active Hub rulebook rules into carrier Extras (with empty Entry.ID so
+// memsrc.go never emits them into memory.entries while extrasFingerprint invalidates caches on any change).
+func RulebookDedupExtras(rules []RulebookRule) []Extra {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]Extra, 0, len(rules))
+	for _, r := range rules {
+		if strings.TrimSpace(r.Text) == "" && strings.TrimSpace(r.CompactText) == "" {
+			continue
+		}
+		var cov []string
+		if extID := strings.TrimSpace(r.ExtID); extID != "" {
+			cov = []string{extID}
+		}
+		out = append(out, Extra{
+			Entry: Entry{
+				Text:     strings.TrimSpace(r.Text),
+				Subjects: slices.Clone(r.Tags),
+			},
+			L1Kind:     extraKindRulebookDedup,
+			Body:       strings.TrimSpace(r.CompactText),
+			Group:      strings.TrimSpace(r.Key),
+			Dimension:  strings.TrimSpace(r.Group),
+			Suffix:     strings.TrimSpace(r.Rulebook),
+			Last:       strings.TrimSpace(r.ID),
+			CoveredIDs: cov,
+		})
+	}
+	return out
+}
+
+// StandingAllocExtra returns a carrier Extra selecting StandingAllocV05 or StandingAllocV06 for hardeval A/B
+// calls routed through HubPageWith / CompileResident without modifying memsrc.go.
+func StandingAllocExtra(mode string) Extra {
+	return Extra{
+		L1Kind: extraKindStandingAlloc,
+		Group:  NormalizeStandingAllocMode(mode),
+	}
+}
+
+// LineageTombstoneExtras wraps shared rejection tombstones into carrier Extras (empty Entry.ID; hashed by
+// extrasFingerprint) so standing compilation blocks tombstoned lineages across every band including Band 0.
+func LineageTombstoneExtras(tombstones []entry.LineageTombstone) []Extra {
+	if len(tombstones) == 0 {
+		return nil
+	}
+	out := make([]Extra, 0, len(tombstones))
+	for _, ts := range tombstones {
+		c := ts.Canonical()
+		if c.Empty() {
+			continue
+		}
+		out = append(out, Extra{
+			L1Kind:     extraKindTombstone,
+			Group:      c.LedgerRef,
+			CoveredIDs: c.EvidenceIDs,
+			Body:       c.TextFingerprint,
+			Last:       c.MarkedAt,
+			Suffix:     c.Reason,
+		})
+	}
+	return out
 }
 
 // Bucket names for four-section + hot-slot standing selection.
@@ -219,6 +467,16 @@ type Candidate struct {
 	GuardrailExempt bool     // pure anti-misread guardrail exempt from sensitive eviction
 	HardReason      string   // user_confirmed | seed_hard | violation_promoted
 	TraceKind       string   // ExitTraceItem.Kind hint: entry | ledger_rule | guardrail | portrait_claim
+
+	// v0.6 lineage penetration, MemoryClassV06, permission polarity, conflict ranking, and violation days (optional).
+	LedgerRef          string   // canonical ledger rule ID (e.g. "lg-..." or "lr-...")
+	EvidenceIDs        []string // backing L0 entry IDs (normalized base IDs, @ref@day stripped)
+	Subjects           []string // optional topic/key tags for Hub rulebook semantic-key dedup
+	MemoryClassV06     string   // universal_contract | workflow_policy | env_procedure | ephemeral
+	PermissionPolarity string   // grant_or_relax | restrict_or_verify | neutral
+	RankScore          float64  // 11-07 tie-breaking rank score
+	DemotedByConflict  bool     // 11-07 conflict loser (0.5x rank demotion)
+	ViolationDays      int      // distinct violation days for Tier 1 [硬] sorting
 }
 
 // polarityShareOf returns the anti-monopoly polarity cap within Band 2:
@@ -290,27 +548,54 @@ func (c Candidate) isHighPriorityFallback() bool {
 	return c.UserOwned || c.SeedConfirmed || c.FromLedger || c.ViolationCount >= 2 || c.GuardrailExempt
 }
 
+func (c Candidate) isWorkflowPolicy() bool {
+	return strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassWorkflowPolicy))
+}
+
+func netLineBytes(txt string) int {
+	n := len(StripStandingTag(txt))
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
 // Resident picks the standing set from cands in the default ResidentBytes room.
 func Resident(cands []Candidate) []Candidate {
 	return ResidentWithin(cands, ResidentBytes, ResidentMost)
 }
 
 // ResidentWithin picks the standing set from cands in total bytes, at most most entries (most <= 0 means no count cap
-// beyond HotSlotMax/GuardrailMax and total bytes).
+// beyond per-band limits and total bytes) using the v0.6 continuous elastic budget allocator.
 func ResidentWithin(cands []Candidate, total, most int) []Candidate {
-	out, _ := residentWithinWithTrace(cands, total, most, false)
+	out, _ := residentWithinWithTrace(cands, total, most, false, ResidentOptions{})
 	return out
 }
 
 // ResidentWithinWithTrace is ResidentWithin returning deterministic ExitTraceItems for every candidate evaluated.
 func ResidentWithinWithTrace(cands []Candidate, total, most int) ([]Candidate, []entry.ExitTraceItem) {
-	return residentWithinWithTrace(cands, total, most, true)
+	return residentWithinWithTrace(cands, total, most, true, ResidentOptions{})
 }
 
-func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool) ([]Candidate, []entry.ExitTraceItem) {
+// ResidentWithinWithOptions runs standing selection with explicit v0.6 options (AllocMode v05|v06,
+// Hub rulebook.Cache snapshot dedup gate, shared lineage tombstones, and workflow_policy 60d decay clock).
+func ResidentWithinWithOptions(cands []Candidate, total, most int, opts ResidentOptions) ([]Candidate, []entry.ExitTraceItem) {
+	return residentWithinWithTrace(cands, total, most, true, opts)
+}
+
+func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool, opts ResidentOptions) ([]Candidate, []entry.ExitTraceItem) {
 	if total <= 0 {
 		total = ResidentBytes
 	}
+	allocMode := NormalizeStandingAllocMode(opts.AllocMode)
+	asOfDay := strings.TrimSpace(opts.AsOfDay)
+	if len(asOfDay) > 10 {
+		asOfDay = asOfDay[:10]
+	}
+	if asOfDay == "" {
+		asOfDay = nowFn().Format("2006-01-02")
+	}
+
 	var (
 		hotPool                            []Candidate
 		guardPool                          []Candidate
@@ -319,6 +604,12 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool)
 		princPrimary, princHigh, princCold []Candidate
 		allInput                           []Candidate
 	)
+	blockedByRulebook := map[string]string{}
+	blockedByTombstone := map[string]bool{}
+	blockedByDecay := map[string]bool{}
+	blockedHotDisp := map[string]string{}
+	blockedHotReason := map[string]string{}
+
 	for _, c := range cands {
 		if strings.TrimSpace(c.Text) == "" {
 			continue
@@ -328,6 +619,61 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool)
 		if wantTrace {
 			allInput = append(allInput, c)
 		}
+		// Shared lineage tombstone gate (P0-8 / I-2): blocks ALL bands including Band 0 hot slot.
+		if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+			if c.ID != "" {
+				blockedByTombstone[c.ID] = true
+			}
+			continue
+		}
+		// Pre-compilation Hub rulebook.Cache dedup gate (P0-4 / 12-01 V8① / I-2): blocks duplicates across
+		// Band 0 hot slot, Band 1, Band 2 [硬]/[契], and Band 3 so memsrc standing carries 0 LEAD-COMMON duplicates.
+		if len(opts.HubRulebook) > 0 {
+			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
+				if c.ID != "" {
+					blockedByRulebook[c.ID] = ref
+				}
+				continue
+			}
+		}
+		// workflow_policy 60-day quiet decay gate (P1-4, v2.1 §3.3.2).
+		if c.isWorkflowPolicy() && c.Last != "" && asOfDay != "" {
+			if age, ok := entry.AgeDays(c.Last, asOfDay); ok && age >= WorkflowPolicyDecayDays {
+				if c.ID != "" {
+					blockedByDecay[c.ID] = true
+				}
+				continue
+			}
+		}
+		// Band 0 Hot Slot I-2 safety gate: adhoc shells, S6 reporting scripts, and grant_or_relax polarity never enter Band 0.
+		if b == BucketHot {
+			stripped := StripStandingTag(c.Text)
+			if entry.IsAdhocIncidentShellText(stripped) {
+				if c.ID != "" {
+					blockedHotDisp[c.ID] = entry.ExitDispExcluded
+					blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+				}
+				continue
+			}
+			if entry.IsAssistantReportingScriptText(stripped) {
+				if c.ID != "" {
+					blockedHotDisp[c.ID] = entry.ExitDispExcluded
+					blockedHotReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
+				}
+				continue
+			}
+			if !(c.Pinned && c.UserOwned) {
+				effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
+				if effPol == entry.PermissionGrantOrRelax {
+					if c.ID != "" {
+						blockedHotDisp[c.ID] = entry.ExitDispRecallOnly
+						blockedHotReason[c.ID] = entry.ExitReasonPendingUserConfirm
+					}
+					continue
+				}
+			}
+		}
+
 		switch b {
 		case BucketHot:
 			hotPool = append(hotPool, c)
@@ -400,6 +746,9 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool)
 
 	alike := func(c Candidate) bool {
 		for _, x := range allChosen {
+			if sharesLineage(x, c) {
+				return true
+			}
 			tx, tc := StripStandingTag(x.Text), StripStandingTag(c.Text)
 			if norm.Jaccard(tx, tc) >= sameRule {
 				return true
@@ -412,173 +761,13 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool)
 	}
 	atMost := func() bool { return most > 0 && len(allChosen) >= most }
 
-	// Step 1: Band 0 (Hot Slot).
-	hotCap, hotMax := hotSlotLimits(total)
-	var hotChosen []Candidate
-	hotUsed := 0
-	for _, c := range hotPool {
-		if len(hotChosen) >= hotMax || atMost() {
-			break
-		}
-		if taken[c.ID] || alike(c) {
-			continue
-		}
-		size := len(c.Text) + residentOverhead
-		if hotUsed+size > hotCap || hotUsed+size > total {
-			continue
-		}
-		hotUsed += size
-		taken[c.ID] = true
-		chosenSlot[c.ID] = SlotBand0Hot
-		hotChosen = append(hotChosen, c)
-		allChosen = append(allChosen, c)
-	}
-
-	// Step 2: Band 1A ([界] Anti-Misread Guardrail Guaranteed Floor) — packed before all other main sections so
-	// guardrails can never be crowded out by principles, profile trivia, or regular contracts.
-	guardCap, guardMax := guardrailLimits(total)
-	var guardChosen []Candidate
-	guardUsed := 0
-	for _, c := range guardPool {
-		if len(guardChosen) >= guardMax || atMost() {
-			break
-		}
-		if taken[c.ID] || alike(c) {
-			continue
-		}
-		txt := c.Text
-		if !strings.HasPrefix(txt, GuardrailTag) {
-			txt = GuardrailTag + StripStandingTag(txt)
-		}
-		size := len(txt) + residentOverhead
-		if guardUsed+size > guardCap || hotUsed+guardUsed+size > total {
-			continue
-		}
-		c.Text = txt
-		guardUsed += size
-		taken[c.ID] = true
-		chosenSlot[c.ID] = SlotBand1Guardrail
-		guardChosen = append(guardChosen, c)
-		allChosen = append(allChosen, c)
-	}
-
-	rem := total - hotUsed - guardUsed
-	if rem < 0 {
-		rem = 0
-	}
-
-	// Compute section budgets for 4 KB compatibility vs 8/16 KB four-section layout (§6.2).
-	hardLimit := HardContractLimitFor(total)
-	profMaxCount := 0
-	profCapMax := int(float64(rem) * ProfileShareMax)
-	var profBase, princBase, contBase int
-	switch {
-	case total >= 12288:
-		profBase = min(int(float64(rem)*0.08), ProfileMaxBytes16K)
-		profCapMax = ProfileMaxBytes16K
-		profMaxCount = ProfileMax16K
-		remMain := max(0, rem-profBase)
-		contBase = int(float64(remMain) * 0.60) // ~48% of 16 KB (~7,500 B)
-		princBase = remMain - contBase          // ~30% of 16 KB (~4,800 B)
-	case total > 4096:
-		profBase = min(int(float64(rem)*0.15), ProfileMaxBytes16K)
-		profCapMax = ProfileMaxBytes16K
-		profMaxCount = ProfileMax16K
-		remMain := max(0, rem-profBase)
-		contBase = int(float64(remMain) * 0.55)
-		princBase = remMain - contBase
-	default:
-		profBase = int(float64(rem) * ProfileShare)
-		princBase = int(float64(rem) * PrincipleShare)
-		contBase = rem - profBase - princBase
-	}
-
-	var profChosen, contChosen, princChosen []Candidate
-	profUsed, contUsed, princUsed := 0, 0, 0
+	var hotChosen, guardChosen, profChosen, contChosen, princChosen []Candidate
+	hotUsed, guardUsed, profUsed, contUsed, princUsed := 0, 0, 0, 0, 0
 	princGroups := map[string]int{}
 	contPols, contGroups := map[string]int{}, map[string]int{}
 	hardTagged := 0
 
 	usedTotal := func() int { return hotUsed + guardUsed + profUsed + contUsed + princUsed }
-
-	fillProfilePool := func(pool []Candidate, budget int, checkCoverage bool) {
-		for _, c := range pool {
-			if atMost() || (profMaxCount > 0 && len(profChosen) >= profMaxCount) {
-				return
-			}
-			if taken[c.ID] || alike(c) {
-				continue
-			}
-			if checkCoverage {
-				if cov, _ := coveredByStanding(c, allChosen); cov {
-					continue
-				}
-			}
-			size := len(c.Text) + residentOverhead
-			if profUsed+size > budget || usedTotal()+size > total {
-				continue
-			}
-			profUsed += size
-			taken[c.ID] = true
-			chosenSlot[c.ID] = SlotBand1Profile
-			profChosen = append(profChosen, c)
-			allChosen = append(allChosen, c)
-		}
-	}
-
-	fillContractsPool := func(pool []Candidate, budget int, checkCoverage bool) {
-		grpCap := int(float64(budget) * GroupShare)
-		for _, c := range pool {
-			if atMost() {
-				return
-			}
-			if taken[c.ID] || alike(c) {
-				continue
-			}
-			if checkCoverage {
-				if cov, _ := coveredByStanding(c, allChosen); cov {
-					continue
-				}
-			}
-			addHardPrefix := c.Hard && hardTagged < hardLimit && !strings.HasPrefix(c.Text, hardTagPrefix)
-			txt := c.Text
-			if addHardPrefix {
-				txt = hardTagPrefix + txt
-			}
-			size := len(txt) + residentOverhead
-			if contUsed+size > budget || usedTotal()+size > total {
-				continue
-			}
-			if c.Polarity != "" {
-				polCap := int(float64(budget) * polarityShareOf(c.Polarity))
-				if polCap > 0 && contPols[c.Polarity]+size > polCap {
-					continue
-				}
-			}
-			if c.Group != "" && grpCap > 0 && contGroups[c.Group]+size > grpCap {
-				continue
-			}
-			c.Text = txt
-			slot := SlotBand2Contract
-			if addHardPrefix || strings.HasPrefix(c.Text, hardTagPrefix) {
-				if addHardPrefix {
-					hardTagged++
-				}
-				slot = SlotBand2Hard
-			}
-			contUsed += size
-			if c.Polarity != "" {
-				contPols[c.Polarity] += size
-			}
-			if c.Group != "" {
-				contGroups[c.Group] += size
-			}
-			taken[c.ID] = true
-			chosenSlot[c.ID] = slot
-			contChosen = append(contChosen, c)
-			allChosen = append(allChosen, c)
-		}
-	}
 
 	var lockedHard []Candidate
 	refreshLockedHard := func() {
@@ -595,140 +784,560 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool)
 		}
 	}
 
-	fillPrinciplesPool := func(pool []Candidate, budget int, relaxGroup, checkCoverage bool) {
-		grpCap := int(float64(budget) * GroupShare)
-		for _, c := range pool {
-			if atMost() {
-				return
+	if allocMode == StandingAllocV05 {
+		// Legacy v0.5 three-tier allocator preserved for hardeval -standing-alloc=v05 A/B comparison.
+		hotCap, hotMax := hotSlotLimits(total)
+		for _, c := range hotPool {
+			if len(hotChosen) >= hotMax || atMost() {
+				break
 			}
 			if taken[c.ID] || alike(c) {
 				continue
 			}
-			if checkCoverage {
-				if cov, _ := coveredByStanding(c, allChosen); cov {
+			size := len(c.Text) + residentOverhead
+			if hotUsed+size > hotCap || usedTotal()+size > total {
+				continue
+			}
+			hotUsed += size
+			taken[c.ID] = true
+			chosenSlot[c.ID] = SlotBand0Hot
+			hotChosen = append(hotChosen, c)
+			allChosen = append(allChosen, c)
+		}
+
+		guardCap, guardMax := guardrailLimits(total)
+		for _, c := range guardPool {
+			if len(guardChosen) >= guardMax || atMost() {
+				break
+			}
+			if taken[c.ID] || alike(c) {
+				continue
+			}
+			txt := c.Text
+			if !strings.HasPrefix(txt, GuardrailTag) {
+				txt = GuardrailTag + StripStandingTag(txt)
+			}
+			size := len(txt) + residentOverhead
+			if guardUsed+size > guardCap || usedTotal()+size > total {
+				continue
+			}
+			c.Text = txt
+			guardUsed += size
+			taken[c.ID] = true
+			chosenSlot[c.ID] = SlotBand1Guardrail
+			guardChosen = append(guardChosen, c)
+			allChosen = append(allChosen, c)
+		}
+
+		rem := max(0, total-hotUsed-guardUsed)
+		hardLimit := hardContractLimitForV05(total)
+		profMaxCount := 0
+		profCapMax := int(float64(rem) * ProfileShareMax)
+		var profBase, princBase, contBase int
+		switch {
+		case total >= BudgetTier12K:
+			profBase = min(int(float64(rem)*0.08), ProfileMaxBytes16K)
+			profCapMax = ProfileMaxBytes16K
+			profMaxCount = ProfileMax16K
+			remMain := max(0, rem-profBase)
+			contBase = int(float64(remMain) * 0.60)
+			princBase = remMain - contBase
+		case total > BudgetTier4K:
+			profBase = min(int(float64(rem)*0.15), ProfileMaxBytes16K)
+			profCapMax = ProfileMaxBytes16K
+			profMaxCount = ProfileMax16K
+			remMain := max(0, rem-profBase)
+			contBase = int(float64(remMain) * 0.55)
+			princBase = remMain - contBase
+		default:
+			profBase = int(float64(rem) * ProfileShare)
+			princBase = int(float64(rem) * PrincipleShare)
+			contBase = rem - profBase - princBase
+		}
+		_ = contBase
+
+		fillProfileV05 := func(pool []Candidate, budget int, checkCoverage bool) {
+			for _, c := range pool {
+				if atMost() || (profMaxCount > 0 && len(profChosen) >= profMaxCount) {
+					return
+				}
+				if taken[c.ID] || alike(c) {
 					continue
 				}
-			}
-			// Anti-contradiction guard (§6.1 #3): specific [硬] rules locked in Band 0 / Band 2 must never be
-			// contradicted or silenced by an unconditional opposing generic principle.
-			if bad, hardID := contradictsHardRule(c, lockedHard); bad {
-				if _, exists := suppressedByHard[c.ID]; !exists {
-					suppressedByHard[c.ID] = hardID
+				if checkCoverage {
+					if cov, _ := coveredByStanding(c, allChosen); cov {
+						continue
+					}
 				}
+				size := len(c.Text) + residentOverhead
+				if profUsed+size > budget || usedTotal()+size > total {
+					continue
+				}
+				profUsed += size
+				taken[c.ID] = true
+				chosenSlot[c.ID] = SlotBand1Profile
+				profChosen = append(profChosen, c)
+				allChosen = append(allChosen, c)
+			}
+		}
+
+		fillContractsV05 := func(pool []Candidate, budget int, checkCoverage bool) {
+			grpCap := int(float64(budget) * GroupShare)
+			for _, c := range pool {
+				if atMost() {
+					return
+				}
+				if taken[c.ID] || alike(c) {
+					continue
+				}
+				if checkCoverage {
+					if cov, _ := coveredByStanding(c, allChosen); cov {
+						continue
+					}
+				}
+				addHardPrefix := c.Hard && hardTagged < hardLimit && !strings.HasPrefix(c.Text, hardTagPrefix)
+				txt := c.Text
+				if addHardPrefix {
+					txt = hardTagPrefix + txt
+				} else if strings.HasPrefix(txt, hardTagPrefix) && hardTagged >= hardLimit {
+					txt = strings.TrimPrefix(txt, hardTagPrefix)
+				}
+				size := len(txt) + residentOverhead
+				if contUsed+size > budget || usedTotal()+size > total {
+					continue
+				}
+				if c.Polarity != "" {
+					polCap := int(float64(budget) * polarityShareOf(c.Polarity))
+					if polCap > 0 && contPols[c.Polarity]+size > polCap {
+						continue
+					}
+				}
+				if c.Group != "" && grpCap > 0 && contGroups[c.Group]+size > grpCap {
+					continue
+				}
+				c.Text = txt
+				slot := SlotBand2Contract
+				if strings.HasPrefix(c.Text, hardTagPrefix) {
+					hardTagged++
+					slot = SlotBand2Hard
+				}
+				contUsed += size
+				if c.Polarity != "" {
+					contPols[c.Polarity] += size
+				}
+				if c.Group != "" {
+					contGroups[c.Group] += size
+				}
+				taken[c.ID] = true
+				chosenSlot[c.ID] = slot
+				contChosen = append(contChosen, c)
+				allChosen = append(allChosen, c)
+			}
+		}
+
+		fillPrinciplesV05 := func(pool []Candidate, budget int, relaxGroup, checkCoverage bool) {
+			grpCap := int(float64(budget) * GroupShare)
+			for _, c := range pool {
+				if atMost() {
+					return
+				}
+				if taken[c.ID] || alike(c) {
+					continue
+				}
+				if checkCoverage {
+					if cov, _ := coveredByStanding(c, allChosen); cov {
+						continue
+					}
+				}
+				if bad, hardID := contradictsHardRule(c, lockedHard); bad {
+					if _, exists := suppressedByHard[c.ID]; !exists {
+						suppressedByHard[c.ID] = hardID
+					}
+					continue
+				}
+				size := len(c.Text) + residentOverhead
+				if princUsed+size > budget || usedTotal()+size > total {
+					continue
+				}
+				if !relaxGroup && c.Group != "" && grpCap > 0 && princGroups[c.Group]+size > grpCap {
+					continue
+				}
+				princUsed += size
+				if c.Group != "" {
+					princGroups[c.Group] += size
+				}
+				taken[c.ID] = true
+				chosenSlot[c.ID] = SlotBand3Principle
+				princChosen = append(princChosen, c)
+				allChosen = append(allChosen, c)
+			}
+		}
+
+		if profHasPrimary {
+			fillProfileV05(profPrimary, profBase, false)
+			if total <= BudgetTier4K {
+				fillProfileV05(profPrimary, profCapMax, false)
+			}
+			fillProfileV05(profHigh, min(profCapMax, max(profBase, profUsed)), true)
+		} else {
+			fillProfileV05(profCold, profBase, false)
+		}
+
+		princDemand := sumPoolBytes(princPrimary)
+		if princHasPrimary {
+			princDemand += sumPoolBytes(princHigh)
+		} else {
+			princDemand = sumPoolBytes(princCold)
+		}
+		var princReserve int
+		if total <= BudgetTier4K {
+			maxPrinc := princBase
+			if princHasPrimary {
+				maxPrinc = int(float64(rem) * PrincipleShareMax)
+			}
+			princReserve = min(maxPrinc, princDemand)
+		} else {
+			princReserve = min(princBase, princDemand)
+		}
+		contEff := max(0, rem-profUsed-princReserve)
+		if total <= BudgetTier4K && contHasPrimary {
+			contFloor := int(float64(rem) * 0.28)
+			if contEff < contFloor {
+				contEff = min(rem-profUsed, contFloor)
+			}
+		}
+		if contHasPrimary {
+			fillContractsV05(contPrimary, contEff, false)
+			fillContractsV05(contHigh, contEff, true)
+		} else {
+			fillContractsV05(contCold, contEff, false)
+		}
+		refreshLockedHard()
+
+		princEff := max(0, rem-profUsed-contUsed)
+		if princHasPrimary {
+			fillPrinciplesV05(princPrimary, princEff, false, false)
+			fillPrinciplesV05(princHigh, princEff, false, true)
+		} else {
+			fillPrinciplesV05(princCold, princEff, false, false)
+		}
+
+		if remLeft := total - usedTotal(); remLeft > 0 {
+			if contHasPrimary {
+				fillContractsV05(contPrimary, contUsed+remLeft, false)
+				fillContractsV05(contHigh, contUsed+remLeft, true)
+			} else if !profHasPrimary && !princHasPrimary {
+				fillContractsV05(contCold, contUsed+remLeft, false)
+			}
+			refreshLockedHard()
+		}
+		if remLeft := total - usedTotal(); remLeft > 0 {
+			if princHasPrimary {
+				eff := princUsed + remLeft
+				fillPrinciplesV05(princPrimary, eff, false, false)
+				fillPrinciplesV05(princHigh, eff, false, true)
+				if princUsed < eff {
+					fillPrinciplesV05(princPrimary, eff, true, false)
+					fillPrinciplesV05(princHigh, eff, true, true)
+				}
+			} else if !profHasPrimary && !contHasPrimary {
+				eff := princUsed + remLeft
+				fillPrinciplesV05(princCold, eff, false, false)
+				if princUsed < eff {
+					fillPrinciplesV05(princCold, eff, true, false)
+				}
+			}
+		}
+		if remLeft := total - usedTotal(); remLeft > 0 {
+			profSpillCap := profUsed + remLeft
+			if total > BudgetTier4K {
+				profSpillCap = min(profSpillCap, ProfileMaxBytes16K)
+			}
+			if profSpillCap > profUsed {
+				if profHasPrimary {
+					fillProfileV05(profPrimary, profSpillCap, false)
+					fillProfileV05(profHigh, profSpillCap, true)
+				} else if !princHasPrimary && !contHasPrimary {
+					fillProfileV05(profCold, profSpillCap, false)
+				}
+			}
+		}
+	} else {
+		// v0.6 Continuous Elastic Standing Budget Allocator over B in [800, 16384] (P0-9, I-9, P1-4, P1-10):
+		//   - Explicit 8 B/line overhead reserve; Band 3 = strict remainder;
+		//   - Hard per-line invariant: usedTotal() + len(txt) + residentOverhead <= total;
+		//   - Band 1B [画] strictly bounded by Cap1B / MaxProfileLines / <=12% at 4K (never receives Pass B spillover);
+		//   - Band 2 locked BEFORE Band 3; universal_contract + [硬] prioritized >=75%, workflow_policy <=25%;
+		//   - Pass B zero-waste spillover strictly Band 2 -> Band 3 -> Band 1A.
+		alloc := AllocateStandingBudget(total)
+		hardLimit := alloc.HardLimit
+		wfCap := int(math.Floor(float64(alloc.Cap2) * WorkflowPolicyBand2MaxShare))
+		profRenderedCap := min(alloc.Cap1B+alloc.MaxProfileLines*StandingLineOverheadBytes, ProfileMaxBytes16K)
+		hotNetUsed, guardNetUsed, profNetUsed, contNetUsed, princNetUsed := 0, 0, 0, 0, 0
+		wfUsed := 0
+
+		// Pass A · Step 1: Band 0 (Hot Slot).
+		for _, c := range hotPool {
+			if len(hotChosen) >= alloc.MaxHotLines || atMost() {
+				break
+			}
+			if taken[c.ID] || alike(c) {
 				continue
 			}
 			size := len(c.Text) + residentOverhead
-			if princUsed+size > budget || usedTotal()+size > total {
+			net := netLineBytes(c.Text)
+			if hotNetUsed+net > alloc.Cap0 || usedTotal()+size > total {
 				continue
 			}
-			if !relaxGroup && c.Group != "" && grpCap > 0 && princGroups[c.Group]+size > grpCap {
-				continue
-			}
-			princUsed += size
-			if c.Group != "" {
-				princGroups[c.Group] += size
-			}
+			hotNetUsed += net
+			hotUsed += size
 			taken[c.ID] = true
-			chosenSlot[c.ID] = SlotBand3Principle
-			princChosen = append(princChosen, c)
+			chosenSlot[c.ID] = SlotBand0Hot
+			hotChosen = append(hotChosen, c)
 			allChosen = append(allChosen, c)
 		}
-	}
 
-	// Step 3 (Pass A · Band 1B Profile): pack primary first, then uncovered high-priority fallback (or cold start).
-	if profHasPrimary {
-		fillProfilePool(profPrimary, profBase, false)
-		if total <= 4096 {
-			fillProfilePool(profPrimary, profCapMax, false)
+		// Pass A · Step 2: Band 1A ([界] Anti-Misread Guardrail floor).
+		fillGuardrailsV06 := func(netCap int) {
+			for _, c := range guardPool {
+				if len(guardChosen) >= alloc.MaxGuardrailLines || atMost() {
+					return
+				}
+				if taken[c.ID] || alike(c) {
+					continue
+				}
+				txt := c.Text
+				if !strings.HasPrefix(txt, GuardrailTag) {
+					txt = GuardrailTag + StripStandingTag(txt)
+				}
+				size := len(txt) + residentOverhead
+				net := netLineBytes(txt)
+				if netCap > 0 && guardNetUsed+net > netCap {
+					continue
+				}
+				if usedTotal()+size > total {
+					continue
+				}
+				c.Text = txt
+				guardNetUsed += net
+				guardUsed += size
+				taken[c.ID] = true
+				chosenSlot[c.ID] = SlotBand1Guardrail
+				guardChosen = append(guardChosen, c)
+				allChosen = append(allChosen, c)
+			}
 		}
-		fillProfilePool(profHigh, min(profCapMax, max(profBase, profUsed)), true)
-	} else {
-		fillProfilePool(profCold, profBase, false)
-	}
+		fillGuardrailsV06(alloc.Cap1A)
 
-	// Step 4 (Pass A · Band 2 Contracts — LOCKED BEFORE Band 3 Principles!):
-	// Reserve Band 3's fair budget (capped by actual principle pool demand so unused Band 3 room flows cleanly into
-	// Band 2 without breaking polarity percentages), then lock Band 2 first so [硬] rules govern Band 3.
-	princDemand := sumPoolBytes(princPrimary)
-	if princHasPrimary {
-		princDemand += sumPoolBytes(princHigh)
-	} else {
-		princDemand = sumPoolBytes(princCold)
-	}
-	var princReserve int
-	if total <= 4096 {
-		maxPrinc := princBase
-		if princHasPrimary {
-			maxPrinc = int(float64(rem) * PrincipleShareMax)
+		// Pass A · Step 3: Band 1B ([画] Core Profile hard ceiling — never exceeded in Pass B).
+		fillProfileV06 := func(pool []Candidate, checkCoverage bool) {
+			for _, c := range pool {
+				if atMost() || len(profChosen) >= alloc.MaxProfileLines {
+					return
+				}
+				if taken[c.ID] || alike(c) {
+					continue
+				}
+				if checkCoverage {
+					if cov, _ := coveredByStanding(c, allChosen); cov {
+						continue
+					}
+				}
+				size := len(c.Text) + residentOverhead
+				net := netLineBytes(c.Text)
+				if profNetUsed+net > alloc.Cap1B || profUsed+size > profRenderedCap || usedTotal()+size > total {
+					continue
+				}
+				profNetUsed += net
+				profUsed += size
+				taken[c.ID] = true
+				chosenSlot[c.ID] = SlotBand1Profile
+				profChosen = append(profChosen, c)
+				allChosen = append(allChosen, c)
+			}
 		}
-		princReserve = min(maxPrinc, princDemand)
-	} else {
-		princReserve = min(princBase, princDemand)
-	}
-	contEff := max(0, rem-profUsed-princReserve)
-	if total <= 4096 && contHasPrimary {
-		contFloor := int(float64(rem) * 0.28)
-		if contEff < contFloor {
-			contEff = min(rem-profUsed, contFloor)
+		if profHasPrimary {
+			fillProfileV06(profPrimary, false)
+			fillProfileV06(profHigh, true)
+		} else {
+			fillProfileV06(profCold, false)
 		}
-	}
-	if contHasPrimary {
-		fillContractsPool(contPrimary, contEff, false)
-		fillContractsPool(contHigh, contEff, true)
-	} else {
-		fillContractsPool(contCold, contEff, false)
-	}
-	refreshLockedHard()
 
-	// Step 5 (Pass A · Band 3 Principles — checked against locked [硬] rules):
-	princEff := max(0, rem-profUsed-contUsed)
-	if princHasPrimary {
-		fillPrinciplesPool(princPrimary, princEff, false, false)
-		fillPrinciplesPool(princHigh, princEff, false, true)
-	} else {
-		fillPrinciplesPool(princCold, princEff, false, false)
-	}
-
-	// Step 6 (Pass B · Spillover): distribute any unused bytes without breaking polarity caps, 16 KB profile cap,
-	// or anti-contradiction guard.
-	if remLeft := total - usedTotal(); remLeft > 0 {
+		// Pass A · Step 4: Band 2 ([硬]/[契] Contracts — locked BEFORE Band 3!).
+		// Non-workflow_policy ([硬] + universal_contract) always packs first (>=75% priority);
+		// workflow_policy packs second under hard <=25% sub-quota (wfCap).
+		fillContractsV06 := func(pool []Candidate, netCap, shareBudget int, checkCoverage bool) {
+			grpCap := int(float64(shareBudget) * GroupShare)
+			packPass := func(wantWF bool) {
+				for _, c := range pool {
+					if atMost() {
+						return
+					}
+					if c.isWorkflowPolicy() != wantWF {
+						continue
+					}
+					if taken[c.ID] || alike(c) {
+						continue
+					}
+					if checkCoverage {
+						if cov, _ := coveredByStanding(c, allChosen); cov {
+							continue
+						}
+					}
+					txt := c.Text
+					isHardTag := false
+					if c.Hard {
+						if hardTagged < hardLimit {
+							if !strings.HasPrefix(txt, hardTagPrefix) {
+								txt = hardTagPrefix + txt
+							}
+							isHardTag = true
+						} else if strings.HasPrefix(txt, hardTagPrefix) {
+							// P1-10 overflow: hard rules beyond HardLimit drop [硬] and stay at the head of regular Band 2 contracts.
+							txt = strings.TrimPrefix(txt, hardTagPrefix)
+						}
+					} else if strings.HasPrefix(txt, hardTagPrefix) {
+						if hardTagged < hardLimit {
+							isHardTag = true
+						} else {
+							txt = strings.TrimPrefix(txt, hardTagPrefix)
+						}
+					}
+					size := len(txt) + residentOverhead
+					net := netLineBytes(txt)
+					if netCap > 0 && contNetUsed+net > netCap {
+						continue
+					}
+					if usedTotal()+size > total {
+						continue
+					}
+					if wantWF && wfUsed+size > wfCap {
+						continue
+					}
+					if c.Polarity != "" {
+						polCap := int(float64(shareBudget) * polarityShareOf(c.Polarity))
+						if polCap > 0 && contPols[c.Polarity]+size > polCap {
+							continue
+						}
+					}
+					if c.Group != "" && grpCap > 0 && contGroups[c.Group]+size > grpCap {
+						continue
+					}
+					c.Text = txt
+					slot := SlotBand2Contract
+					if isHardTag {
+						hardTagged++
+						slot = SlotBand2Hard
+					}
+					contNetUsed += net
+					contUsed += size
+					if wantWF {
+						wfUsed += size
+					}
+					if c.Polarity != "" {
+						contPols[c.Polarity] += size
+					}
+					if c.Group != "" {
+						contGroups[c.Group] += size
+					}
+					taken[c.ID] = true
+					chosenSlot[c.ID] = slot
+					contChosen = append(contChosen, c)
+					allChosen = append(allChosen, c)
+				}
+			}
+			packPass(false)
+			packPass(true)
+		}
 		if contHasPrimary {
-			fillContractsPool(contPrimary, contUsed+remLeft, false)
-			fillContractsPool(contHigh, contUsed+remLeft, true)
-		} else if !profHasPrimary && !princHasPrimary {
-			fillContractsPool(contCold, contUsed+remLeft, false)
+			fillContractsV06(contPrimary, alloc.Cap2, alloc.Cap2, false)
+			fillContractsV06(contHigh, alloc.Cap2, alloc.Cap2, true)
+		} else {
+			fillContractsV06(contCold, alloc.Cap2, alloc.Cap2, false)
 		}
 		refreshLockedHard()
-	}
-	if remLeft := total - usedTotal(); remLeft > 0 {
+
+		// Pass A · Step 5: Band 3 ([原] Principles = strict remainder, checked against locked [硬] rules).
+		fillPrinciplesV06 := func(pool []Candidate, netCap, shareBudget int, relaxGroup, checkCoverage bool) {
+			grpCap := int(float64(shareBudget) * GroupShare)
+			for _, c := range pool {
+				if atMost() {
+					return
+				}
+				if taken[c.ID] || alike(c) {
+					continue
+				}
+				if checkCoverage {
+					if cov, _ := coveredByStanding(c, allChosen); cov {
+						continue
+					}
+				}
+				if bad, hardID := contradictsHardRule(c, lockedHard); bad {
+					if _, exists := suppressedByHard[c.ID]; !exists {
+						suppressedByHard[c.ID] = hardID
+					}
+					continue
+				}
+				size := len(c.Text) + residentOverhead
+				net := netLineBytes(c.Text)
+				if netCap > 0 && princNetUsed+net > netCap {
+					continue
+				}
+				if usedTotal()+size > total {
+					continue
+				}
+				if !relaxGroup && c.Group != "" && grpCap > 0 && princGroups[c.Group]+size > grpCap {
+					continue
+				}
+				princNetUsed += net
+				princUsed += size
+				if c.Group != "" {
+					princGroups[c.Group] += size
+				}
+				taken[c.ID] = true
+				chosenSlot[c.ID] = SlotBand3Principle
+				princChosen = append(princChosen, c)
+				allChosen = append(allChosen, c)
+			}
+		}
 		if princHasPrimary {
-			eff := princUsed + remLeft
-			fillPrinciplesPool(princPrimary, eff, false, false)
-			fillPrinciplesPool(princHigh, eff, false, true)
-			if princUsed < eff {
-				fillPrinciplesPool(princPrimary, eff, true, false)
-				fillPrinciplesPool(princHigh, eff, true, true)
+			fillPrinciplesV06(princPrimary, alloc.Cap3, alloc.Cap3, false, false)
+			fillPrinciplesV06(princHigh, alloc.Cap3, alloc.Cap3, false, true)
+		} else {
+			fillPrinciplesV06(princCold, alloc.Cap3, alloc.Cap3, false, false)
+		}
+
+		// Pass B · Zero-waste spillover strictly Band 2 -> Band 3 -> Band 1A (NEVER breaching Band 1B hard cap!).
+		if remLeft := total - usedTotal(); remLeft > 0 {
+			eff := contUsed + remLeft
+			if contHasPrimary {
+				fillContractsV06(contPrimary, 0, eff, false)
+				fillContractsV06(contHigh, 0, eff, true)
+			} else if !profHasPrimary && !princHasPrimary {
+				fillContractsV06(contCold, 0, eff, false)
 			}
-		} else if !profHasPrimary && !contHasPrimary {
+			refreshLockedHard()
+		}
+		if remLeft := total - usedTotal(); remLeft > 0 {
 			eff := princUsed + remLeft
-			fillPrinciplesPool(princCold, eff, false, false)
-			if princUsed < eff {
-				fillPrinciplesPool(princCold, eff, true, false)
+			if princHasPrimary {
+				fillPrinciplesV06(princPrimary, 0, eff, false, false)
+				fillPrinciplesV06(princHigh, 0, eff, false, true)
+				if total-usedTotal() > 0 {
+					eff2 := princUsed + (total - usedTotal())
+					fillPrinciplesV06(princPrimary, 0, eff2, true, false)
+					fillPrinciplesV06(princHigh, 0, eff2, true, true)
+				}
+			} else if !profHasPrimary && !contHasPrimary {
+				fillPrinciplesV06(princCold, 0, eff, false, false)
+				if total-usedTotal() > 0 {
+					eff2 := princUsed + (total - usedTotal())
+					fillPrinciplesV06(princCold, 0, eff2, true, false)
+				}
 			}
 		}
-	}
-	if remLeft := total - usedTotal(); remLeft > 0 {
-		profSpillCap := profUsed + remLeft
-		if total > 4096 {
-			profSpillCap = min(profSpillCap, ProfileMaxBytes16K)
-		}
-		if profSpillCap > profUsed {
-			if profHasPrimary {
-				fillProfilePool(profPrimary, profSpillCap, false)
-				fillProfilePool(profHigh, profSpillCap, true)
-			} else if !princHasPrimary && !contHasPrimary {
-				fillProfilePool(profCold, profSpillCap, false)
-			}
+		if remLeft := total - usedTotal(); remLeft > 0 {
+			fillGuardrailsV06(0)
 		}
 	}
 
@@ -782,6 +1391,50 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool)
 			})
 			continue
 		}
+		if blockedByTombstone[c.ID] {
+			traces = append(traces, entry.ExitTraceItem{
+				ID:            c.ID,
+				Kind:          kind,
+				Text:          preview,
+				Disposition:   entry.ExitDispExcluded,
+				ExcludeReason: entry.ExitReasonDemotedByCounter,
+			})
+			continue
+		}
+		if rbRef := blockedByRulebook[c.ID]; rbRef != "" {
+			traces = append(traces, entry.ExitTraceItem{
+				ID:          c.ID,
+				Kind:        kind,
+				Text:        preview,
+				Disposition: entry.ExitDispCoveredByStanding,
+				CoveredBy:   rbRef,
+			})
+			continue
+		}
+		if blockedByDecay[c.ID] {
+			traces = append(traces, entry.ExitTraceItem{
+				ID:            c.ID,
+				Kind:          kind,
+				Text:          preview,
+				Disposition:   entry.ExitDispRecallOnly,
+				ExcludeReason: entry.ExitReasonEphemeralExpired,
+			})
+			continue
+		}
+		if reason := blockedHotReason[c.ID]; reason != "" {
+			disp := blockedHotDisp[c.ID]
+			if disp == "" {
+				disp = entry.ExitDispRecallOnly
+			}
+			traces = append(traces, entry.ExitTraceItem{
+				ID:            c.ID,
+				Kind:          kind,
+				Text:          preview,
+				Disposition:   disp,
+				ExcludeReason: reason,
+			})
+			continue
+		}
 		if hardID := suppressedByHard[c.ID]; hardID != "" {
 			traces = append(traces, entry.ExitTraceItem{
 				ID:            c.ID,
@@ -822,9 +1475,378 @@ func sumPoolBytes(pool []Candidate) int {
 	return sum
 }
 
-// coveredByStanding implements the v0.5 L1 semantic coverage contract (§6.1 #1):
+// baseLineageID extracts the base entry/rule ID by stripping any canonical sighting suffix ("@ref@day").
+func baseLineageID(id string) string {
+	s := strings.TrimSpace(id)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexByte(s, '@'); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+func normalizeBaseLineageIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func candidateLineageIDs(c Candidate) []string {
+	out := make([]string, 0, 2+len(c.CoveredIDs)+len(c.EvidenceIDs))
+	add := func(raw string) {
+		if b := baseLineageID(raw); b != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	add(c.ID)
+	add(c.LedgerRef)
+	for _, id := range c.CoveredIDs {
+		add(id)
+	}
+	for _, id := range c.EvidenceIDs {
+		add(id)
+	}
+	return out
+}
+
+// sharesLineage reports whether two candidates share canonical identity via ID, LedgerRef, CoveredIDs,
+// or backing EvidenceIDs (v0.6 §3.7 lineage penetration).
+func sharesLineage(a, b Candidate) bool {
+	if a.ID != "" && (a.ID == b.ID || (b.LedgerRef != "" && a.ID == b.LedgerRef)) {
+		return true
+	}
+	if b.ID != "" && a.LedgerRef != "" && b.ID == a.LedgerRef {
+		return true
+	}
+	if a.LedgerRef != "" && b.LedgerRef != "" && a.LedgerRef == b.LedgerRef {
+		return true
+	}
+	aIDs := candidateLineageIDs(a)
+	if len(aIDs) == 0 {
+		return false
+	}
+	bIDs := candidateLineageIDs(b)
+	if len(bIDs) == 0 {
+		return false
+	}
+	for _, aid := range aIDs {
+		if slices.Contains(bIDs, aid) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesLineageTombstone reports whether c matches any shared lineage rejection tombstone via
+// LedgerRef, ID, backing EvidenceIDs/CoveredIDs, or normalized text fingerprint (P0-8 / I-2).
+func matchesLineageTombstone(c Candidate, tombstones []entry.LineageTombstone) bool {
+	if len(tombstones) == 0 {
+		return false
+	}
+	lineage := candidateLineageIDs(c)
+	fp := norm.Q(StripStandingTag(c.Text))
+	for _, ts := range tombstones {
+		if ts.MatchesLineage(c.LedgerRef, lineage) || (c.ID != "" && ts.MatchesLineage(c.ID, lineage)) {
+			return true
+		}
+		if fp != "" && ts.TextFingerprint != "" && norm.Q(ts.TextFingerprint) == fp {
+			return true
+		}
+	}
+	return false
+}
+
+var hubDedupStopWords = map[string]bool{
+	"the": true, "and": true, "for": true, "with": true, "from": true, "into": true, "that": true,
+	"this": true, "when": true, "then": true, "than": true, "only": true, "must": true, "should": true,
+	"always": true, "never": true, "before": true, "after": true, "avoid": true, "using": true, "use": true,
+	"rule": true, "rules": true, "policy": true, "general": true, "common": true, "default": true,
+	"user": true, "assistant": true, "agent": true, "task": true, "tasks": true, "work": true,
+	"ops": true, "misc": true, "item": true, "items": true, "note": true, "notes": true,
+	"first": true, "direct": true, "directly": true, "without": true, "instead": true, "rather": true,
+}
+
+func extractSemanticTokens(s string) []string {
+	s = strings.ToLower(StripStandingTag(strings.TrimSpace(s)))
+	if s == "" {
+		return nil
+	}
+	var toks []string
+	addTok := func(tok string) {
+		if tok == "" || hubDedupStopWords[tok] || slices.Contains(toks, tok) {
+			return
+		}
+		toks = append(toks, tok)
+	}
+	var asciiBuf strings.Builder
+	var cjkRun []rune
+	flushASCII := func() {
+		if asciiBuf.Len() >= 3 {
+			addTok(asciiBuf.String())
+		}
+		asciiBuf.Reset()
+	}
+	flushCJK := func() {
+		if len(cjkRun) >= 2 {
+			for i := 0; i+1 < len(cjkRun); i++ {
+				addTok(string(cjkRun[i : i+2]))
+			}
+		}
+		cjkRun = cjkRun[:0]
+	}
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			flushCJK()
+			asciiBuf.WriteRune(r)
+		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+			flushASCII()
+			cjkRun = append(cjkRun, r)
+		default:
+			flushASCII()
+			flushCJK()
+		}
+	}
+	flushASCII()
+	flushCJK()
+	return toks
+}
+
+func semanticTokensMatch(a, b string) bool {
+	if a == b {
+		return true
+	}
+	// Stem-friendly match for regular Latin inflections (e.g. build/builds, compile/compilation).
+	if len(a) >= 4 && len(b) >= 4 && a[0] < 128 && b[0] < 128 {
+		if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+			if min(len(a), len(b)) >= 4 {
+				return true
+			}
+		}
+		if len(a) >= 5 && len(b) >= 5 && a[:5] == b[:5] {
+			return true
+		}
+	}
+	return false
+}
+
+func sharedSemanticTokenCount(a, b []string) int {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	matchedB := make([]bool, len(b))
+	shared := 0
+	for _, ta := range a {
+		for j, tb := range b {
+			if !matchedB[j] && semanticTokensMatch(ta, tb) {
+				matchedB[j] = true
+				shared++
+				break
+			}
+		}
+	}
+	return shared
+}
+
+func extractRuleKeyParts(key string) []string {
+	key = strings.ToLower(strings.TrimSpace(key))
+	if key == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(key, func(r rune) bool {
+		return r == '.' || r == '_' || r == '-' || r == '/' || r == ':' || unicode.IsSpace(r)
+	})
+	var out []string
+	for _, p := range parts {
+		if utf8.RuneCountInString(p) < 2 || hubDedupStopWords[p] || slices.Contains(out, p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func formatRulebookRef(r RulebookRule) string {
+	slug := strings.TrimSpace(r.Rulebook)
+	if slug == "" {
+		slug = "hub"
+	}
+	key := strings.TrimSpace(r.Key)
+	if key == "" {
+		key = strings.TrimSpace(r.ID)
+	}
+	if key == "" {
+		return "rulebook:" + slug
+	}
+	return "rulebook:" + slug + ":" + key
+}
+
+// matchesHubRulebook checks whether c duplicates any active Hub managed rulebook entry (e.g. lead-common)
+// via (1) lineage/ID/ExtID match, (2) normalized norm.Q text equality, (3) bigram similarity (Jaccard >= 0.48
+// or Overlap >= 0.65 with Shared >= 6, or concise containment), or (4) semantic key / topic overlap (P0-4, V8①).
+func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
+	if len(rules) == 0 {
+		return false, ""
+	}
+	cStripped := StripStandingTag(strings.TrimSpace(c.Text))
+	if cStripped == "" {
+		return false, ""
+	}
+	cCore := coldCore(c.Text)
+	cQ := norm.Q(cStripped)
+	cCoreQ := norm.Q(cCore)
+	cCoreRunes := utf8.RuneCountInString(cCoreQ)
+	cLineage := candidateLineageIDs(c)
+	cLower := strings.ToLower(cStripped)
+	cToks := extractSemanticTokens(cCore)
+
+	cGroupNorm := norm.Q(c.Group)
+	cGroupSuffix := ""
+	if _, after, ok := strings.Cut(c.Group, ":"); ok {
+		cGroupSuffix = norm.Q(after)
+	}
+
+	for _, r := range rules {
+		ref := formatRulebookRef(r)
+
+		// Tier 1: Exact ID / ExtID lineage match.
+		if extID := baseLineageID(r.ExtID); extID != "" && slices.Contains(cLineage, extID) {
+			return true, ref
+		}
+		if rid := baseLineageID(r.ID); rid != "" && slices.Contains(cLineage, rid) {
+			return true, ref
+		}
+
+		// Collect non-empty rulebook text variants (full text + compact text).
+		var variants []string
+		if t := StripStandingTag(strings.TrimSpace(r.Text)); t != "" {
+			variants = append(variants, t)
+		}
+		if ct := StripStandingTag(strings.TrimSpace(r.CompactText)); ct != "" && !slices.Contains(variants, ct) {
+			variants = append(variants, ct)
+		}
+
+		maxTokShared := 0
+		maxOverlap := 0.0
+		maxJaccard := 0.0
+		for _, rTxt := range variants {
+			rCore := coldCore(rTxt)
+			rQ := norm.Q(rTxt)
+			rCoreQ := norm.Q(rCore)
+
+			// Tier 2: Normalized text exact match.
+			if cQ != "" && (cQ == rQ || cQ == rCoreQ) {
+				return true, ref
+			}
+			if cCoreQ != "" && (cCoreQ == rQ || cCoreQ == rCoreQ) {
+				return true, ref
+			}
+
+			// Tier 3: Bigram Jaccard >= 0.48, Overlap >= 0.65 (Shared >= 6), or concise containment.
+			jStrip := norm.Jaccard(cStripped, rTxt)
+			jCore := norm.Jaccard(cCore, rCore)
+			if jStrip >= HubRulebookDedupJaccard || jCore >= HubRulebookDedupJaccard {
+				return true, ref
+			}
+			if jCore > maxJaccard {
+				maxJaccard = jCore
+			}
+			ov := norm.Overlap(cCore, rCore)
+			if ov > maxOverlap {
+				maxOverlap = ov
+			}
+			if norm.Shared(cCore, rCore) >= HubRulebookDedupShared && ov >= HubRulebookDedupOverlap {
+				return true, ref
+			}
+			rCoreRunes := utf8.RuneCountInString(rCoreQ)
+			if min(cCoreRunes, rCoreRunes) >= 8 && (strings.Contains(cCoreQ, rCoreQ) || strings.Contains(rCoreQ, cCoreQ)) {
+				return true, ref
+			}
+
+			// Tier 4b: Topic content-token overlap for paraphrases.
+			rToks := extractSemanticTokens(rCore)
+			if len(cToks) >= 3 && len(rToks) >= 3 {
+				shared := sharedSemanticTokenCount(cToks, rToks)
+				if shared > maxTokShared {
+					maxTokShared = shared
+				}
+				if shared >= 3 {
+					tokJ := float64(shared) / float64(len(cToks)+len(rToks)-shared)
+					tokO := float64(shared) / float64(min(len(cToks), len(rToks)))
+					if tokJ >= 0.45 || tokO >= 0.60 {
+						return true, ref
+					}
+				}
+			}
+		}
+
+		// Tier 4a: Explicit semantic key / topic overlap.
+		if rKey := strings.TrimSpace(r.Key); rKey != "" {
+			keyNorm := norm.Q(rKey)
+			if keyNorm != "" {
+				if cGroupNorm == keyNorm || (cGroupSuffix != "" && cGroupSuffix == keyNorm) {
+					return true, ref
+				}
+				for _, subj := range c.Subjects {
+					if norm.Q(subj) == keyNorm {
+						return true, ref
+					}
+				}
+			}
+			keyParts := extractRuleKeyParts(rKey)
+			if len(keyParts) >= 2 {
+				allHit := true
+				for _, kp := range keyParts {
+					if !strings.Contains(cLower, kp) {
+						found := false
+						for _, ct := range cToks {
+							if semanticTokensMatch(ct, kp) {
+								found = true
+								break
+							}
+						}
+						if !found {
+							allHit = false
+							break
+						}
+					}
+				}
+				if allHit && (maxTokShared >= 2 || maxOverlap >= 0.30 || maxJaccard >= 0.22) {
+					return true, ref
+				}
+			}
+		}
+		if rGroup := strings.ToLower(strings.TrimSpace(r.Group)); rGroup != "" && rGroup != "general" && maxTokShared >= 2 {
+			groupHit := strings.Contains(cLower, rGroup) || strings.Contains(strings.ToLower(c.Group), rGroup)
+			if !groupHit {
+				for _, subj := range c.Subjects {
+					if strings.EqualFold(strings.TrimSpace(subj), rGroup) {
+						groupHit = true
+						break
+					}
+				}
+			}
+			if groupHit && maxOverlap >= 0.40 {
+				return true, ref
+			}
+		}
+	}
+	return false, ""
+}
+
+// coveredByStanding implements the v0.6 lineage-penetrating semantic coverage contract (§3.7, §6.1 #1):
 // c is covered by an already-chosen standing item x iff:
-//  1. c.ID appears in x.CoveredIDs (or equals x.ID), OR
+//  1. Lineage penetration: c and x share canonical identity across ID, LedgerRef, CoveredIDs, or EvidenceIDs
+//     (eliminating false budget_full across [硬]/[契]/[界]/[画]/[原] even when wording diverges), OR
 //  2. bigram Jaccard(core(x), core(c)) >= 0.45, OR
 //  3. bigram Overlap(core(x), core(c)) >= 0.60 with at least sameCoverageShared shared bigrams
 //     (or full canonical containment for very short lines).
@@ -832,8 +1854,11 @@ func coveredByStanding(c Candidate, chosen []Candidate) (bool, string) {
 	tc := coldCore(c.Text)
 	tcStripped := StripStandingTag(strings.TrimSpace(c.Text))
 	for _, x := range chosen {
-		if c.ID != "" && (x.ID == c.ID || slices.Contains(x.CoveredIDs, c.ID)) {
+		if sharesLineage(c, x) {
 			return true, x.ID
+		}
+		if tcStripped == "" {
+			continue
 		}
 		txStripped := StripStandingTag(strings.TrimSpace(x.Text))
 		if norm.Jaccard(txStripped, tcStripped) >= sameRule {
@@ -1045,13 +2070,14 @@ func sortHot(cs []Candidate) {
 func sortGuardrails(cs []Candidate) {
 	sort.SliceStable(cs, func(i, j int) bool {
 		a, b := cs[i], cs[j]
-		aSov := a.UserOwned || a.SeedConfirmed
-		bSov := b.UserOwned || b.SeedConfirmed
-		if aSov != bSov {
-			return aSov
+		if a.UserOwned != b.UserOwned {
+			return a.UserOwned
 		}
 		if a.FromLedger != b.FromLedger {
 			return a.FromLedger
+		}
+		if a.SeedConfirmed != b.SeedConfirmed {
+			return a.SeedConfirmed
 		}
 		if a.Score != b.Score {
 			return a.Score > b.Score
@@ -1076,11 +2102,17 @@ func sortContracts(cs []Candidate) {
 			if ra, rb := hardReasonRank(a.HardReason), hardReasonRank(b.HardReason); ra != rb {
 				return ra > rb
 			}
+			if a.RecentViol14d != b.RecentViol14d {
+				return a.RecentViol14d > b.RecentViol14d
+			}
+			if a.ViolationDays != b.ViolationDays {
+				return a.ViolationDays > b.ViolationDays
+			}
 			if a.ViolationCount != b.ViolationCount {
 				return a.ViolationCount > b.ViolationCount
 			}
-			if a.RecentViol14d != b.RecentViol14d {
-				return a.RecentViol14d > b.RecentViol14d
+			if a.DemotedByConflict != b.DemotedByConflict {
+				return !a.DemotedByConflict
 			}
 			aHardCheck := a.Polarity == "check"
 			bHardCheck := b.Polarity == "check"
@@ -1088,6 +2120,9 @@ func sortContracts(cs []Candidate) {
 				return aHardCheck
 			}
 		} else {
+			if a.DemotedByConflict != b.DemotedByConflict {
+				return !a.DemotedByConflict
+			}
 			aHighViol := a.ViolationCount >= 2
 			bHighViol := b.ViolationCount >= 2
 			if aHighViol != bHighViol {
@@ -1099,6 +2134,9 @@ func sortContracts(cs []Candidate) {
 		}
 		if a.Score != b.Score {
 			return a.Score > b.Score
+		}
+		if a.RankScore != b.RankScore {
+			return a.RankScore > b.RankScore
 		}
 		if a.UserOwned != b.UserOwned {
 			return a.UserOwned
@@ -1286,7 +2324,8 @@ func standingForbidden(st *store.State, e *entry.Entry) bool {
 	if isSeedHypothesisEntry(e) {
 		return true
 	}
-	if entry.IsOpsRunbookEntry(e) || entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) {
+	if entry.IsOpsRunbookEntry(e) || entry.IsAssistantNote(e.Origin) || entry.IsEphemeral(e) ||
+		entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
 		return true
 	}
 	if entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e) {
@@ -1384,29 +2423,34 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 	if guardExempt {
 		traceKind = TraceKindGuardrail
 	}
+	evIDs := normalizeBaseLineageIDs(append([]string{e.ID}, e.Members...))
 	return Candidate{
-		ID:              e.ID,
-		Text:            text,
-		Kind:            k,
-		Bucket:          bucket,
-		Facet:           string(e.Facet),
-		UserOwned:       entry.IsTrueUserOwned(e),
-		Pinned:          e.Pinned,
-		Hard:            entry.Hard(e),
-		Score:           entry.Score(e),
-		Days:            len(days),
-		Last:            e.Last,
-		Dimension:       dim,
-		Group:           grp,
-		SeedConfirmed:   seedConf,
-		GuardrailExempt: guardExempt,
-		HardReason:      hardReason,
-		TraceKind:       traceKind,
+		ID:                 e.ID,
+		Text:               text,
+		Kind:               k,
+		Bucket:             bucket,
+		Facet:              string(e.Facet),
+		UserOwned:          entry.IsTrueUserOwned(e),
+		Pinned:             e.Pinned,
+		Hard:               entry.Hard(e),
+		Score:              entry.Score(e),
+		Days:               len(days),
+		Last:               e.Last,
+		Dimension:          dim,
+		Group:              grp,
+		SeedConfirmed:      seedConf,
+		GuardrailExempt:    guardExempt,
+		HardReason:         hardReason,
+		TraceKind:          traceKind,
+		LedgerRef:          strings.TrimSpace(e.LedgerRef),
+		EvidenceIDs:        evIDs,
+		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
 	}, true
 }
 
 // HotSlotCandidate returns e as a Band 0 (Hot Slot) candidate when it is either genuinely user-owned Pinned or
-// an active Fast-Path temporary hard contract within HotSlotTTLDays, enforcing all hard bans.
+// an active Fast-Path temporary hard contract within HotSlotTTLDays, enforcing all hard bans and I-2 safety gates.
 func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now time.Time) (Candidate, bool) {
 	if e == nil {
 		return Candidate{}, false
@@ -1418,6 +2462,8 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
+	evIDs := normalizeBaseLineageIDs(append([]string{e.ID}, e.Members...))
+	permPol := entry.ClassifyEntryPermissionPolarity(e, "")
 	if pinnedOwned {
 		k := entry.KindOf(e)
 		if k == "" {
@@ -1426,37 +2472,48 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 			}
 		}
 		return Candidate{
-			ID:        e.ID,
-			Text:      ResidentText(e),
-			Kind:      k,
-			Bucket:    BucketHot,
-			Facet:     string(e.Facet),
-			UserOwned: true,
-			Pinned:    true,
-			Score:     entry.Score(e),
-			Last:      e.Last,
-			TraceKind: TraceKindEntry,
+			ID:                 e.ID,
+			Text:               ResidentText(e),
+			Kind:               k,
+			Bucket:             BucketHot,
+			Facet:              string(e.Facet),
+			UserOwned:          true,
+			Pinned:             true,
+			Score:              entry.Score(e),
+			Last:               e.Last,
+			TraceKind:          TraceKindEntry,
+			LedgerRef:          strings.TrimSpace(e.LedgerRef),
+			EvidenceIDs:        evIDs,
+			MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+			PermissionPolarity: permPol,
 		}, true
+	}
+	if permPol == entry.PermissionGrantOrRelax {
+		return Candidate{}, false
 	}
 	if entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
 	return Candidate{
-		ID:        e.ID,
-		Text:      ResidentText(e),
-		Kind:      entry.KindRules,
-		Bucket:    BucketHot,
-		Facet:     string(e.Facet),
-		Hard:      true,
-		Score:     entry.Score(e),
-		Last:      entry.FastHotDay(e),
-		TraceKind: TraceKindEntry,
+		ID:                 e.ID,
+		Text:               ResidentText(e),
+		Kind:               entry.KindRules,
+		Bucket:             BucketHot,
+		Facet:              string(e.Facet),
+		Hard:               true,
+		Score:              entry.Score(e),
+		Last:               entry.FastHotDay(e),
+		TraceKind:          TraceKindEntry,
+		LedgerRef:          strings.TrimSpace(e.LedgerRef),
+		EvidenceIDs:        evIDs,
+		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+		PermissionPolarity: permPol,
 	}, true
 }
 
 // UnabsorbedRuleHotCandidate promotes a high-certainty universal rule (UserOwned, Hard, or cross-month Abstract with
 // Count >= 3) first seen strictly after the latest L1 build day (l1LatestDay, YYYY-MM-DD) into Band 0 (Hot Slot)
-// within HotSlotTTLDays of now, excluding all ops_runbook, assistant_note, ephemeral, and sensitive entries.
+// within HotSlotTTLDays of now, excluding all ops_runbook, assistant_note, ephemeral, grant_or_relax, and sensitive entries.
 func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, l1LatestDay string, now time.Time) (Candidate, bool) {
 	if e == nil || l1LatestDay == "" || e.First == "" || e.First <= l1LatestDay {
 		return Candidate{}, false
@@ -1480,20 +2537,29 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
+	permPol := entry.ClassifyEntryPermissionPolarity(e, "")
+	if permPol == entry.PermissionGrantOrRelax {
+		return Candidate{}, false
+	}
 	if !export.Usable(st, e) || entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
+	evIDs := normalizeBaseLineageIDs(append([]string{e.ID}, e.Members...))
 	return Candidate{
-		ID:        e.ID,
-		Text:      ResidentText(e),
-		Kind:      k,
-		Bucket:    BucketHot,
-		Facet:     string(e.Facet),
-		UserOwned: isUserOwned,
-		Hard:      hard,
-		Score:     entry.Score(e),
-		Last:      e.Last,
-		TraceKind: TraceKindEntry,
+		ID:                 e.ID,
+		Text:               ResidentText(e),
+		Kind:               k,
+		Bucket:             BucketHot,
+		Facet:              string(e.Facet),
+		UserOwned:          isUserOwned,
+		Hard:               hard,
+		Score:              entry.Score(e),
+		Last:               e.Last,
+		TraceKind:          TraceKindEntry,
+		LedgerRef:          strings.TrimSpace(e.LedgerRef),
+		EvidenceIDs:        evIDs,
+		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
+		PermissionPolarity: permPol,
 	}, true
 }
 

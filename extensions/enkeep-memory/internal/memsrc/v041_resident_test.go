@@ -36,8 +36,9 @@ func TestClampResidentBytes(t *testing.T) {
 	}
 }
 
-// In 4 KB the six profile-core lines and at least nine of eleven core principles fit beside the contracts (the
-// rehearsal's sizes: profile 110-190 B, principles 110-320 B, contracts 80-170 B); 8 and 16 KB hold more, never over.
+// Under v0.6 AllocateStandingBudget(B), 4 KB strictly caps Band 1B [画] at <=12% (<=3 lines) and prioritizes
+// Band 2 contracts (~48%+), while 16 KB fits all 6 profile lines, all 11 principles, and all 5 hard contracts;
+// legacy v0.5 mode preserves the 4 KB 6-profile / 9-principle distribution for A/B comparison.
 func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 	var cs []Candidate
 	for i, n := range []int{136, 169, 114, 193, 135, 156} {
@@ -53,6 +54,7 @@ func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 		cs = append(cs, c)
 	}
 	for _, room := range []int{4096, 8192, 16384} {
+		alloc := AllocateStandingBudget(room)
 		got := ResidentWithin(cs, room, ResidentMostFor(room))
 		n := map[string]int{}
 		bytes := map[string]int{}
@@ -67,25 +69,46 @@ func TestResidentSharesFitProfileCoreAndPrinciples(t *testing.T) {
 			}
 		}
 		if total > room {
-			t.Errorf("room %d: %d bytes", room, total)
+			t.Errorf("room %d: %d bytes > %d", room, total, room)
 		}
-		if n[BucketProfile] != 6 {
-			t.Errorf("room %d: profile lines = %d, want all 6 (%v)", room, n[BucketProfile], n)
+		if n[BucketProfile] == 0 || n[BucketProfile] > alloc.MaxProfileLines {
+			t.Errorf("room %d: profile lines = %d, want in [1, %d] (%v)", room, n[BucketProfile], alloc.MaxProfileLines, n)
 		}
-		if n[BucketPrinciple] < 9 {
-			t.Errorf("room %d: principle lines = %d, want >= 9 (%v)", room, n[BucketPrinciple], n)
+		if n[BucketPrinciple] == 0 {
+			t.Errorf("room %d: principles starved (%v)", room, n)
 		}
 		if n[BucketContract] == 0 || hard == 0 || hard > HardContractLimitFor(room) {
 			t.Errorf("room %d: contracts = %d, hard tags = %d (max %d)", room, n[BucketContract], hard, HardContractLimitFor(room))
 		}
-		if room == 16384 && hard != 5 {
-			t.Errorf("16 KB: hard tags = %d, want all 5 (within 16 KB cap %d)", hard, HardContractLimitFor(room))
+		if room == 4096 {
+			if float64(bytes[BucketProfile])/float64(room) > 0.12 {
+				t.Errorf("4 KB: [画] exceeded 12%% cap: %d B (%.2f%%)", bytes[BucketProfile], 100*float64(bytes[BucketProfile])/float64(room))
+			}
+			if bytes[BucketContract] < alloc.Cap2 {
+				t.Errorf("4 KB: contracts squeezed to %d B (want >= %d B)", bytes[BucketContract], alloc.Cap2)
+			}
 		}
-		if room == 4096 && bytes[BucketContract] < int(float64(room)*0.28) {
-			t.Errorf("4 KB: contracts squeezed to %d B", bytes[BucketContract])
+		if room == 16384 {
+			if n[BucketProfile] != 6 {
+				t.Errorf("16 KB: profile lines = %d, want all 6 (%v)", n[BucketProfile], n)
+			}
+			if hard != 5 {
+				t.Errorf("16 KB: hard tags = %d, want all 5 (within 16 KB cap %d)", hard, HardContractLimitFor(room))
+			}
+			if n[BucketPrinciple] != 11 {
+				t.Errorf("16 KB: principle lines = %d, want all 11", n[BucketPrinciple])
+			}
 		}
-		if room == 16384 && n[BucketPrinciple] != 11 {
-			t.Errorf("16 KB: principle lines = %d, want all 11", n[BucketPrinciple])
+		// Legacy v0.5 mode still satisfies the original v0.4.1/v0.5 6-profile / >=9-principle regression test.
+		gotV05, _ := ResidentWithinWithOptions(cs, room, ResidentMostFor(room), ResidentOptions{AllocMode: StandingAllocV05})
+		n05 := map[string]int{}
+		total05 := 0
+		for _, c := range gotV05 {
+			n05[c.Bucket]++
+			total05 += len(c.Text) + residentOverhead
+		}
+		if total05 > room || n05[BucketProfile] != 6 || n05[BucketPrinciple] < 9 {
+			t.Errorf("v05 mode room %d: total=%d profile=%d principle=%d", room, total05, n05[BucketProfile], n05[BucketPrinciple])
 		}
 	}
 }

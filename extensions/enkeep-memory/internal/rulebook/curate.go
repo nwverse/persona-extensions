@@ -68,6 +68,23 @@ func (s *Service) InvalidateCache(rulebook string) {
 	s.Cache.Invalidate(rulebook)
 }
 
+// CachedActiveSnapshot returns a read-only in-memory snapshot of active managed rules from s.Cache
+// along with the cache's monotonic version (zero Hub RPCs, zero disk files).
+func (s *Service) CachedActiveSnapshot() ([]ActiveRuleSnapshot, uint64) {
+	if s == nil || s.Cache == nil {
+		return nil, 0
+	}
+	return s.Cache.ActiveSnapshot()
+}
+
+// CacheVersion returns the monotonic version of s.Cache (0 when uninitialized).
+func (s *Service) CacheVersion() uint64 {
+	if s == nil || s.Cache == nil {
+		return 0
+	}
+	return s.Cache.Version()
+}
+
 // ListRulebooks returns all Hub-configured managed rulebooks (cached briefly in memory).
 func (s *Service) ListRulebooks(ctx context.Context) ([]Config, error) {
 	if s == nil || s.Client == nil {
