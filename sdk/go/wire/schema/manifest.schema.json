@@ -464,12 +464,20 @@
             "description": "One program's builds: a package path per platform, not the hub's own binary."
           },
           "description": "Programs the skill runs, by name (docs \"Programs in a skill\", #16265): each one package path per darwin-<arch>, linux-<arch> or windows-<arch>. The assistant's computer gets only its own platform's, at bin/<name> in the skill (bin/<name>.exe on Windows). At most 2; not with source data. Hubs before them refuse the manifest."
+        },
+        "agents": {
+          "type": "boolean",
+          "description": "The Agents Persona starts on every computer get the skill too, in their plugin beside the built-in skills (docs \"Skills for Agents on every computer\", #16265); without it, only the assistant does. Part of what the owner agrees to. Takes effect only for a package from the official market or one under extension dev. Not with source data. Hubs before it refuse the manifest."
         }
       },
       "required": ["id", "dir"],
       "allOf": [
         {"description": "programs: not for a skill from the data directory.", "anyOf": [
           {"not": {"required": ["programs"]}},
+          {"not": {"required": ["source"], "properties": {"source": {"const": "data"}}}}
+        ]},
+        {"description": "agents: not for a skill from the data directory.", "anyOf": [
+          {"not": {"required": ["agents"], "properties": {"agents": {"const": true}}}},
           {"not": {"required": ["source"], "properties": {"source": {"const": "data"}}}}
         ]}
       ]
