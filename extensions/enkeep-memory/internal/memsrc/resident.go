@@ -746,7 +746,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 
 	alike := func(c Candidate) bool {
 		for _, x := range allChosen {
-			if sharesLineage(x, c) {
+			if sharesStandingIdentity(x, c) {
 				return true
 			}
 			tx, tc := StripStandingTag(x.Text), StripStandingTag(c.Text)
@@ -1518,9 +1518,15 @@ func candidateLineageIDs(c Candidate) []string {
 	return out
 }
 
-// sharesLineage reports whether two candidates share canonical identity via ID, LedgerRef, CoveredIDs,
-// or backing EvidenceIDs (v0.6 §3.7 lineage penetration).
-func sharesLineage(a, b Candidate) bool {
+// sharesStandingIdentity reports whether two standing candidates represent the same rule or dual-source
+// guardrail and therefore must not be double-emitted together:
+//  1. Direct ID / LedgerRef identity match;
+//  2. Explicit CoveredIDs absorption (one candidate's CoveredIDs contains the other's ID or LedgerRef);
+//  3. Dual-source guardrail evidence overlap (both are BucketGuardrail and share a backing EvidenceID/CoveredID,
+//     closing W48's seed_confirmed vs ledger_synced guardrail duplication from v2.1 §3.7.1).
+//
+// Distinct non-guardrail L1/overview patterns that merely cite a common L0 EvidenceID are NOT conflated.
+func sharesStandingIdentity(a, b Candidate) bool {
 	if a.ID != "" && (a.ID == b.ID || (b.LedgerRef != "" && a.ID == b.LedgerRef)) {
 		return true
 	}
@@ -1530,16 +1536,54 @@ func sharesLineage(a, b Candidate) bool {
 	if a.LedgerRef != "" && b.LedgerRef != "" && a.LedgerRef == b.LedgerRef {
 		return true
 	}
-	aIDs := candidateLineageIDs(a)
-	if len(aIDs) == 0 {
+	if len(a.CoveredIDs) > 0 {
+		aCov := normalizeLineageIDs(a.CoveredIDs)
+		if (b.ID != "" && slices.Contains(aCov, baseLineageID(b.ID))) ||
+			(b.LedgerRef != "" && slices.Contains(aCov, baseLineageID(b.LedgerRef))) {
+			return true
+		}
+	}
+	if len(b.CoveredIDs) > 0 {
+		bCov := normalizeLineageIDs(b.CoveredIDs)
+		if (a.ID != "" && slices.Contains(bCov, baseLineageID(a.ID))) ||
+			(a.LedgerRef != "" && slices.Contains(bCov, baseLineageID(a.LedgerRef))) {
+			return true
+		}
+	}
+	if (a.Bucket == BucketGuardrail || a.GuardrailExempt) && (b.Bucket == BucketGuardrail || b.GuardrailExempt) {
+		aIDs := candidateLineageIDs(a)
+		bIDs := candidateLineageIDs(b)
+		for _, aid := range aIDs {
+			if slices.Contains(bIDs, aid) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sharesCoverageLineage reports whether an unchosen candidate c is covered by a standing item via canonical
+// lineage penetration: direct identity/LedgerRef/CoveredIDs match, or (for L0 entries, portrait claims, and
+// guardrails) shared normalized EvidenceIDs / CoveredIDs (v0.6 §3.7 / P0-9).
+func sharesCoverageLineage(c, standing Candidate) bool {
+	if sharesStandingIdentity(c, standing) {
+		return true
+	}
+	isPortrait := strings.HasPrefix(c.ID, "pt-") || c.TraceKind == TraceKindPortraitClaim
+	isL0 := !c.L1 && !c.FromLedger
+	if !isL0 && !isPortrait && c.Bucket != BucketGuardrail && !c.GuardrailExempt {
 		return false
 	}
-	bIDs := candidateLineageIDs(b)
-	if len(bIDs) == 0 {
+	cIDs := candidateLineageIDs(c)
+	if len(cIDs) == 0 {
 		return false
 	}
-	for _, aid := range aIDs {
-		if slices.Contains(bIDs, aid) {
+	sIDs := candidateLineageIDs(standing)
+	if len(sIDs) == 0 {
+		return false
+	}
+	for _, cid := range cIDs {
+		if slices.Contains(sIDs, cid) {
 			return true
 		}
 	}
@@ -1854,7 +1898,7 @@ func coveredByStanding(c Candidate, chosen []Candidate) (bool, string) {
 	tc := coldCore(c.Text)
 	tcStripped := StripStandingTag(strings.TrimSpace(c.Text))
 	for _, x := range chosen {
-		if sharesLineage(c, x) {
+		if sharesCoverageLineage(c, x) {
 			return true, x.ID
 		}
 		if tcStripped == "" {
@@ -2070,11 +2114,14 @@ func sortHot(cs []Candidate) {
 func sortGuardrails(cs []Candidate) {
 	sort.SliceStable(cs, func(i, j int) bool {
 		a, b := cs[i], cs[j]
-		if a.UserOwned != b.UserOwned {
-			return a.UserOwned
-		}
 		if a.FromLedger != b.FromLedger {
 			return a.FromLedger
+		}
+		if a.L1 != b.L1 {
+			return a.L1
+		}
+		if a.UserOwned != b.UserOwned {
+			return a.UserOwned
 		}
 		if a.SeedConfirmed != b.SeedConfirmed {
 			return a.SeedConfirmed

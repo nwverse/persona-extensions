@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -142,8 +143,9 @@ func TestReviewBundleResidentRooms(t *testing.T) {
 		if sum.ResidentBytesLimit != tc.want || sum.ResidentBytesActual > tc.want || sum.ResidentLines == 0 {
 			t.Errorf("room %d: limit=%d actual=%d lines=%d", tc.room, sum.ResidentBytesLimit, sum.ResidentBytesActual, sum.ResidentLines)
 		}
-		if sum.ResidentProfileLines != 6 {
-			t.Errorf("room %d: profile lines = %d, want 6", tc.room, sum.ResidentProfileLines)
+		wantProf := min(6, memsrc.AllocateStandingBudget(tc.want).MaxProfileLines)
+		if sum.ResidentProfileLines != wantProf {
+			t.Errorf("room %d: profile lines = %d, want %d", tc.room, sum.ResidentProfileLines, wantProf)
 		}
 		md, _ := os.ReadFile(filepath.Join(out, "resident-v04.md"))
 		s := string(md)

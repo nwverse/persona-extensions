@@ -167,14 +167,32 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 			MemoryClassV06:     string(entry.ClassUniversalContract),
 		})
 	}
-	// Band 2 regular universal_contract rules (20 items) + workflow_policy rules (6 items).
-	for i := 0; i < 20; i++ {
+	// Band 2 regular universal_contract rules (16 distinct items) + workflow_policy rules (6 distinct items).
+	regContracts := []string{
+		"Attach exact benchmark command outputs beside throughput claims in design briefs.",
+		"State explicit schema compatibility windows when deprecating serialized wire fields.",
+		"Highlight irreversible storage deletes in bold before running cleanup tooling.",
+		"Distinguish reproduced stack traces from unverified root-cause hypotheses clearly.",
+		"Include exact package versions when reporting transitive dependency conflicts.",
+		"Verify generated migration diffs line by line prior to opening pull requests.",
+		"Surface timeout bounds and retry caps alongside every network client wrapper.",
+		"List failing test case names verbatim instead of summarizing them loosely.",
+		"Confirm timezone offsets explicitly whenever scheduling automated cron jobs.",
+		"Keep rollback commands tested against staging snapshots before production rollout.",
+		"Document cache invalidation keys whenever introducing read-through memory layers.",
+		"Compare before-and-after latency percentiles when tuning hot query indices.",
+		"Pin container base image digests rather than floating latest release tags.",
+		"Separate formatting-only sweeps from functional behavior patches in commits.",
+		"Isolate feature flag defaults so disabled flags introduce zero runtime allocation.",
+		"Record exact commit hashes whenever citing historical regression baselines.",
+	}
+	for i, rc := range regContracts {
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
 			ID:                 fmt.Sprintf("lr-cont-%02d", i),
 			Kind:               entry.LedgerKindRule,
 			Scope:              "global",
 			Polarity:           pols[i%len(pols)],
-			CompactText:        fmt.Sprintf("Synthetic universal contract item %02d: verify artifact checksum %c%d before delivery.", i, 'A'+i%26, i*17+3),
+			CompactText:        rc,
 			Status:             entry.LedgerStatusActive,
 			Origin:             "seed_confirmed",
 			EvidenceCount:      4,
@@ -183,13 +201,21 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 			MemoryClassV06:     string(entry.ClassUniversalContract),
 		})
 	}
-	for i := 0; i < 6; i++ {
+	wfPolicies := []string{
+		"Coordinate biweekly sprint triage owners before splitting parallel module tasks.",
+		"Archive stale Kanban backlog cards after two consecutive release milestones.",
+		"Draft quarterly roadmap dependencies ahead of cross-team capacity reviews.",
+		"Rotate weekly incident postmortem facilitators across service maintainers.",
+		"Tag release candidate branches with semantic milestone numbers every Thursday.",
+		"Publish weekly architecture office-hours notes in the shared engineering portal.",
+	}
+	for i, wp := range wfPolicies {
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
 			ID:                 fmt.Sprintf("lr-wf-%02d", i),
 			Kind:               entry.LedgerKindRule,
 			Scope:              "global",
 			Polarity:           pols[i%len(pols)],
-			CompactText:        fmt.Sprintf("Synthetic workflow policy %02d: align milestone checklist scope-%d before fanning out tasks.", i, i+100),
+			CompactText:        wp,
 			Status:             entry.LedgerStatusActive,
 			Origin:             "seed_confirmed",
 			EvidenceCount:      4,
@@ -200,26 +226,52 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	}
 
 	extras := []Extra{{LedgerItems: ledgerItems}}
-	// Band 1B [画] profile lines (12 distinct items).
-	for i := 0; i < 12; i++ {
+	// Band 1B [画] profile lines (10 distinct items).
+	profLines := []string{
+		"Prefers concise root-cause engineering summaries anchored in concrete telemetry.",
+		"Values deterministic reproducible builds over ad-hoc manual environment tweaks.",
+		"Works primarily across distributed systems, storage engines, and CLI tooling.",
+		"Evaluates architecture proposals by failure modes and operational simplicity.",
+		"Favors small incremental pull requests with clear automated regression suites.",
+		"Expects clear distinction between verified runtime facts and speculative options.",
+		"Prioritizes backward compatibility for persistent on-disk state schemas.",
+		"Appreciates terse direct feedback loops during intense debugging sessions.",
+		"Designs multi-service workflows with explicit ownership boundaries per module.",
+		"Treats security hygiene and secret isolation as non-negotiable release gates.",
+	}
+	for i, pl := range profLines {
 		extras = append(extras, Extra{
-			Entry:  Entry{ID: fmt.Sprintf("ov:profile:synth%02d", i), Facet: "persona", Text: fmt.Sprintf("Profile trait %02d", i)},
+			Entry:  Entry{ID: fmt.Sprintf("ov:profile:synth%02d", i), Facet: "persona", Text: pl},
 			Kind:   entry.KindUnderstanding,
 			L1Kind: BucketProfile,
 			Score:  130 - i,
-			Body:   fmt.Sprintf("Profile attribute %02d: prefers concise root-cause engineering analysis on track-%d.", i, i*23+7),
+			Body:   pl,
 			Last:   "2026-11-29",
 		})
 	}
-	// Band 3 [原] principles (20 distinct items).
-	for i := 0; i < 20; i++ {
+	// Band 3 [原] principles (12 distinct items).
+	princLines := []string{
+		"Validate minimal vertical prototypes before committing multi-package rewrites.",
+		"Prefer explicit state machines over implicit boolean flag combinations.",
+		"Optimize measured bottlenecks rather than speculative micro-optimizations.",
+		"Keep data transformation pipelines idempotent across partial retries.",
+		"Isolate side-effect boundaries behind narrow testable interfaces.",
+		"Prefer boring proven storage primitives when durability matters most.",
+		"Eliminate duplicate sources of truth instead of synchronizing drifting mirrors.",
+		"Design observability counters alongside core logic rather than retrofitting later.",
+		"Choose monotonic identifiers and append-only logs for audit-critical state.",
+		"Constrain blast radius with strict file ownership during concurrent tracks.",
+		"Preserve crisp invariants at package seams so callers cannot misuse APIs.",
+		"Measure memory allocation ceilings directly under realistic batch workloads.",
+	}
+	for i, pr := range princLines {
 		extras = append(extras, Extra{
-			Entry:     Entry{ID: fmt.Sprintf("ov:pattern:princ%02d", i), Facet: "judgement", Text: fmt.Sprintf("Principle %02d", i)},
+			Entry:     Entry{ID: fmt.Sprintf("ov:pattern:princ%02d", i), Facet: "judgement", Text: pr},
 			Kind:      entry.KindUnderstanding,
 			L1Kind:    BucketPrinciple,
 			Score:     125 - i,
 			Dimension: "decision",
-			Body:      fmt.Sprintf("Decision principle %02d: validate small prototypes on domain-%d before committing broad refactors.", i, i*31+5),
+			Body:      pr,
 			Last:      "2026-11-29",
 		})
 	}
@@ -305,11 +357,23 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 
 	var cands []Candidate
 	pols := []string{"check", "act", "communicate", "route"}
-	// 12 fresh workflow_policy candidates trying to flood Band 2.
-	for i := 0; i < 12; i++ {
+	// 10 fresh workflow_policy candidates trying to flood Band 2 (all distinct wording).
+	freshWFTexts := []string{
+		"Assign biweekly sprint triage shepherds ahead of cross-module planning kickoffs.",
+		"Archive closed Kanban triage swimlanes after two consecutive quarterly releases.",
+		"Circulate dependency readiness matrices before quarterly staffing allocations.",
+		"Rotate incident retrospective scribes evenly across backend service owners.",
+		"Publish weekly architecture guild minutes inside the shared knowledge portal.",
+		"Bundle staging release notes every Thursday morning prior to QA freeze.",
+		"Label milestone tracking tickets with explicit component ownership prefixes.",
+		"Reconcile backlog priority buckets at the close of every monthly review cycle.",
+		"Synchronize quarterly engineering OKR dashboards before executive readouts.",
+		"Schedule post-release bug bash rotations across platform feature squads.",
+	}
+	for i, txt := range freshWFTexts {
 		cands = append(cands, Candidate{
 			ID:                 fmt.Sprintf("wf-fresh-%02d", i),
-			Text:               fmt.Sprintf("Fresh workflow policy %02d: coordinate sprint handoff bundle-%d with explicit owners.", i, i*13+1),
+			Text:               txt,
 			Kind:               entry.KindRules,
 			Bucket:             BucketContract,
 			L1:                 true,
@@ -325,7 +389,7 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 	cands = append(cands,
 		Candidate{
 			ID:                 "wf-stale-60d",
-			Text:               "Stale workflow policy sixty days old: archive temporary sprint board columns every Friday.",
+			Text:               "Prune obsolete sprint board columns every Friday evening automatically.",
 			Kind:               entry.KindRules,
 			Bucket:             BucketContract,
 			L1:                 true,
@@ -338,7 +402,7 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 		},
 		Candidate{
 			ID:                 "wf-stale-90d",
-			Text:               "Stale workflow policy ninety days old: tag staging artifacts with release candidate suffixes.",
+			Text:               "Stamp staging tarball snapshots with dated candidate metadata suffixes.",
 			Kind:               entry.KindRules,
 			Bucket:             BucketContract,
 			L1:                 true,
@@ -350,11 +414,37 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 			PermissionPolarity: entry.PermissionNeutral,
 		},
 	)
-	// 16 universal_contract candidates.
-	for i := 0; i < 16; i++ {
+	// 24 distinct universal_contract candidates (enough to fill >=75% of 4K Band 2 + Pass B spillover).
+	ucTexts := []string{
+		"Verify primary source artifacts directly before stating quantitative findings.",
+		"Explain multi-option engineering trade-offs in clear prose without opaque jargon.",
+		"Inspect exact exit codes and stderr logs prior to suggesting workaround patches.",
+		"State unverified assumptions explicitly instead of guessing missing system behavior.",
+		"Confirm destructive cleanup boundaries before removing persistent database files.",
+		"Preserve backward wire compatibility whenever introducing serialized JSON fields.",
+		"Attach reproducible verification commands beside every delivered bug fix summary.",
+		"Audit newly generated test fixtures for zero private identifiers before pushing.",
+		"Keep unrelated packages untouched when landing narrow production bug patches.",
+		"Surface concrete rollback instructions whenever altering stateful storage layouts.",
+		"Compare latency histograms directly before concluding an optimization succeeded.",
+		"Validate configuration schemas strictly rather than silently ignoring typos.",
+		"Cite exact git commit hashes when referencing prior baseline regressions.",
+		"Check transitive dependency licenses and version pins prior to lockfile updates.",
+		"Highlight breaking CLI flag behavior at the top of upgrade announcements.",
+		"Isolate background goroutine lifecycles with deterministic context cancellation.",
+		"Bound HTTP client timeouts explicitly to avoid hung production worker pools.",
+		"Log structured error wrappers with actionable context rather than bare strings.",
+		"Separate formatting-only sweeps from semantic behavior changes in git history.",
+		"Verify idempotency across repeated batch retries before enabling cron execution.",
+		"Keep cache invalidation keys synchronized with every write-path state mutation.",
+		"Pin container base image digests instead of pulling mutable floating release tags.",
+		"Document exact environment variable precedence whenever loading layered configs.",
+		"Check concurrent map access under race detection prior to merging shared caches.",
+	}
+	for i, txt := range ucTexts {
 		cands = append(cands, Candidate{
 			ID:                 fmt.Sprintf("uc-%02d", i),
-			Text:               fmt.Sprintf("Universal contract %02d: validate evidence item-%d directly from primary records before replying.", i, i*19+5),
+			Text:               txt,
 			Kind:               entry.KindRules,
 			Bucket:             BucketContract,
 			L1:                 true,
@@ -744,19 +834,32 @@ func TestV06StandingI1AndI2HotSlotGates(t *testing.T) {
 
 	// Verify P1-10 hard-rule overflow (Tier 0 user/seed hard never evicted; excess Tier 1 overflows to Band 2 regular [契]).
 	var hardOverflowCands []Candidate
-	for i := 0; i < 3; i++ {
+	t0Texts := []string{
+		"Verify primary log evidence before claiming service health passed checks.",
+		"Confirm destructive storage purge paths explicitly before executing deletes.",
+		"Explain architectural trade-offs plainly without undefined internal acronyms.",
+	}
+	for i, txt := range t0Texts {
 		hardOverflowCands = append(hardOverflowCands, Candidate{
 			ID: fmt.Sprintf("t0-hard-%d", i), Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
 			Hard: true, HardReason: "user_confirmed", Score: 130 - i, Polarity: []string{"check", "act", "communicate"}[i],
-			Text: fmt.Sprintf("Tier zero user confirmed boundary rule %d on workflow alpha-%d.", i, i*11),
+			Text: txt,
 		})
 	}
-	for i := 0; i < 6; i++ {
+	t1Texts := []string{
+		"Attach exact reproducible command lines next to every bug fix verification.",
+		"Isolate formatting sweeps from functional behavior patches across commits.",
+		"Pin container image digests explicitly rather than pulling floating tags.",
+		"Document cache invalidation keys whenever introducing memory read buffers.",
+		"Validate strict JSON configuration schemas prior to publishing defaults.",
+		"Record exact rollback steps alongside stateful database migrations.",
+	}
+	for i, txt := range t1Texts {
 		hardOverflowCands = append(hardOverflowCands, Candidate{
 			ID: fmt.Sprintf("t1-hard-%d", i), Bucket: BucketContract, Kind: entry.KindRules, L1: true, FromLedger: true,
 			Hard: true, HardReason: "violation_promoted", Score: 120 - i, RecentViol14d: 6 - i, ViolationCount: 6 - i,
 			Polarity: []string{"check", "act", "communicate", "route"}[i%4],
-			Text:     fmt.Sprintf("Tier one violation promoted contract rule %d on domain beta-%d.", i, i*17),
+			Text:     txt,
 		})
 	}
 	// At BudgetTier4K: v06 HardLimit=6 vs v05 HardLimit=3 (also exercises v05|v06 A/B switch!).

@@ -666,10 +666,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		default:
 			hasMainContract = true
 			l1Cands = append(l1Cands, cand)
-			for _, cid := range expandedCov {
-				absorbed[cid] = true
+			suppressedByGate := (len(effOpts.Tombstones) > 0 && matchesLineageTombstone(cand, effOpts.Tombstones)) ||
+				(len(effOpts.HubRulebook) > 0 && func() bool { ok, _ := matchesHubRulebook(cand, effOpts.HubRulebook); return ok }())
+			if !suppressedByGate {
+				for _, cid := range expandedCov {
+					absorbed[cid] = true
+				}
+				contractTxt = append(contractTxt, line)
 			}
-			contractTxt = append(contractTxt, line)
 			// Recent high-violation or Band 0 hot-slot eligible ledger rules compete for Band 0 Hot Slot (§6.2, I-2).
 			if (r.HotSlotEligible || r.RecentViol14d >= 2) && hotPermOK {
 				hc := cand
@@ -1055,7 +1059,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			if !hc.Pinned {
 				refAbsorbed := e.LedgerRef != "" && inCands[strings.TrimSpace(e.LedgerRef)]
 				if absorbed[baseLineageID(e.ID)] || refAbsorbed || slices.ContainsFunc(contractTxt, func(t string) bool { return norm.Jaccard(StripStandingTag(t), StripStandingTag(hc.Text)) >= sameRule }) {
-					if wantTrace && isImportantL0Entry(e) {
+					if wantTrace {
 						deferredImportant = append(deferredImportant, e)
 					}
 					continue // absorbed by L1/ledger contract
