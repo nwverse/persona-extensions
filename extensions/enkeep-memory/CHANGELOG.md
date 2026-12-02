@@ -35,6 +35,11 @@
   complete read of `memory.entries` with the hub's ranking and 3,072 B text budget instead of matching page 1; the
   complete read is built once per budget and day and reused across that day's incidents and repeats. The `none`,
   `resident` and `scatter` arms are unchanged.
+- **Offline exports follow the configured promotion policy.** `hardeval collab-run`, `hardeval people-delivery` and
+  `review-bundle` take `-promote-mode shadow|active` (default `ENKEEP_STANDING_AUTO_PROMOTE`, else `shadow`) and
+  project the ledger with the day's state the way the resident exit does, instead of always using shadow without
+  state, which hid Scheme A standing and Band 0 `[热]` rules in active mode. Time-sliced evaluations drop hydrated
+  and observed weeks at or after the cutoff. Portrait builds also pass the state to the ledger projection.
 
 ## 0.5.4
 

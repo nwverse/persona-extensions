@@ -108,7 +108,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		pt, err = portrait.Refresh(ctx, c.St.S, c.St.Dir, portrait.RefreshOptions{
 			Lang:             a.prefLang(),
 			DataThrough:      latestActiveDay(c.St.S),
-			LedgerItems:      a.ledgerResidentItems(),
+			LedgerItems:      a.ledgerResidentItems(c.St.S),
 			RejectedLineages: a.sharedRejectedLineages(),
 			SkipModel:        true,
 			Force:            true,
@@ -732,7 +732,7 @@ func (a *app) mutatePortraitLocked(fn func(st *store.State, pt *portrait.Portrai
 			Now:              time.Now(),
 			Lang:             a.prefLang(),
 			DataThrough:      latestActiveDay(a.c.St.S),
-			LedgerItems:      a.ledgerResidentItems(),
+			LedgerItems:      a.ledgerResidentItems(a.c.St.S),
 			RejectedLineages: a.sharedRejectedLineages(),
 		})
 	}

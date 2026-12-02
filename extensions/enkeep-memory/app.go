@@ -213,7 +213,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 			Now:              time.Now(),
 			Lang:             a.prefLang(),
 			DataThrough:      latestActiveDay(st.S),
-			LedgerItems:      a.ledgerResidentItems(),
+			LedgerItems:      a.ledgerResidentItems(st.S),
 			RejectedLineages: a.sharedRejectedLineages(),
 		})
 		if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
@@ -1415,16 +1415,12 @@ func (a *app) ledgerPolicy() ledger.Policy {
 	return ledger.DefaultPolicy()
 }
 
-func (a *app) ledgerResidentItems() []entry.ResidentLedgerItem {
+// ledgerResidentItems projects the ledger for portrait builds exactly as memory_source.go projects it for the
+// resident exit: st backs each rule's provenance (Scheme A quotes, scene types, high-start corrections) so
+// StandingQualified and HotSlotEligible agree with the live exit under the same policy.
+func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportResidentWithPolicy(nil, "", a.ledgerPolicy())
-	}
-	return nil
-}
-
-func (a *app) ledgerAllItems() []entry.ResidentLedgerItem {
-	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportAllWithPolicy(nil, "", a.ledgerPolicy())
+		return ls.ExportResidentWithPolicy(st, "", a.ledgerPolicy())
 	}
 	return nil
 }
@@ -1469,7 +1465,7 @@ func (a *app) portraitSnapshot(st *store.State) *portrait.Portrait {
 		Now:              time.Now(),
 		Lang:             a.prefLang(),
 		DataThrough:      latestActiveDay(st),
-		LedgerItems:      a.ledgerResidentItems(),
+		LedgerItems:      a.ledgerResidentItems(st),
 		RejectedLineages: a.sharedRejectedLineages(),
 	})
 }
@@ -1480,7 +1476,7 @@ func (a *app) portraitRefreshLight(st *store.State) {
 	if a.readOnly || st == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" {
 		return
 	}
-	ledItems := a.ledgerResidentItems()
+	ledItems := a.ledgerResidentItems(st)
 	if len(st.Entries) == 0 && len(ledItems) == 0 && a.portraitLoadedSnapshot() == nil {
 		return
 	}
@@ -1616,7 +1612,7 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 		Tier:             model.Medium,
 		Lang:             a.prefLang(),
 		DataThrough:      asOfDay,
-		LedgerItems:      a.ledgerResidentItems(),
+		LedgerItems:      a.ledgerResidentItems(st),
 		RejectedLineages: a.sharedRejectedLineages(),
 		Now:              a.c.Now,
 		Logf:             a.logf,

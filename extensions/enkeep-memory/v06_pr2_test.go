@@ -203,7 +203,7 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 		Now:              time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
 		Lang:             "en",
 		DataThrough:      "2026-12-02",
-		LedgerItems:      a.ledgerResidentItems(),
+		LedgerItems:      a.ledgerResidentItems(snap),
 		Existing:         a.portraitLoadedSnapshot(),
 		RejectedLineages: a.sharedRejectedLineages(),
 	})

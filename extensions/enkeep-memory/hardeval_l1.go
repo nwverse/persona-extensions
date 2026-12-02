@@ -50,6 +50,9 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 			continue
 		}
 		cp := *e
+		// Observed week sets are written over the full history (migrate-v06): drop weeks at or after cutoff.
+		cp.ObservedUserWeeks = isoWeeksBefore(e.ObservedUserWeeks, cutoff)
+		cp.ActiveDays = daysBefore(e.ActiveDays, cutoff)
 		if len(e.Evidence) > 0 {
 			var evs []entry.Evidence
 			last := ""

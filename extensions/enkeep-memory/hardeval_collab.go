@@ -1576,7 +1576,12 @@ func collabRun(args []string) error {
 	budgets := fs.String("budgets", "1400,4096", "memory budgets in bytes")
 	repeats := fs.Int("repeats", 3, "times each arm answers (and is judged), averaged")
 	recallBytes := fs.Int("recall", 2048, "bytes of recall per incident for the recall arms (recall: the standing set and what the incident's names bring in; recall-noent: the same without the world and people entries)")
+	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
+	if err != nil {
 		return err
 	}
 	evalMode, err := parseEvalMode(*evalModeFlag)
@@ -1614,6 +1619,7 @@ func collabRun(args []string) error {
 		Portrait:               pt,
 		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
 		SourceState:            st,
+		PromoteMode:            promoteMode,
 	}
 	casesPath := filepath.Join(*out, "collab.json")
 	casesSource := "holdout"
@@ -4244,7 +4250,12 @@ func collabPeopleDelivery(args []string) error {
 	label := fs.String("label", "v06", "name of this reading")
 	budget := fs.Int("budget", evalBudgetMax, "standing budget in bytes")
 	focusLimit := fs.Int("focus-limit", 0, "Focus roster limit (0 = default)")
+	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(*statePath) == "" || strings.TrimSpace(*casesPath) == "" {
@@ -4276,6 +4287,7 @@ func collabPeopleDelivery(args []string) error {
 		IncludePeoplePortraits: true,
 		FocusLimit:             *focusLimit,
 		SourceState:            st,
+		PromoteMode:            promoteMode,
 	}
 	rep := evaluatePeopleDelivery(st, ov, v05, *budget, cases)
 	md := formatPeopleDeliveryTable(rep)

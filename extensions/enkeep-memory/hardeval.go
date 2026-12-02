@@ -427,6 +427,13 @@ type heV05Options struct {
 	// SourceState optionally holds the full unsliced state.json when the caller already passed a pre-sliced daySt,
 	// so ledger/portrait EvidenceIDs lookups can still verify original First dates and leak exclusions.
 	SourceState *store.State
+	// PromoteMode is the standing_auto_promote policy ("shadow" | "active") the ledger export runs under, as the
+	// service's memory_source.go does; empty means shadow.
+	PromoteMode string
+}
+
+func (o heV05Options) policy() ledger.Policy {
+	return ledgerPolicyFor(o.PromoteMode)
 }
 
 func (o heV05Options) enabled() bool {
@@ -786,6 +793,9 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 			cp.Categories = slices.Clone(r.Categories)
 			cp.Poles = slices.Clone(r.Poles)
 			cp.DistinctScenes = slices.Clone(r.DistinctScenes)
+			// Hydrated provenance is undated or computed over the full history: keep only what ends before cutoff.
+			cp.HydratedDays = daysBefore(r.HydratedDays, cutoff)
+			cp.HydratedWeeks = isoWeeksBefore(r.HydratedWeeks, cutoff)
 
 			var distDays []string
 			for _, d := range r.DistinctDays {
@@ -1104,7 +1114,9 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 	if v05.Ledger != nil {
 		slicedLedger = sliceLedgerBefore(v05.Ledger, fullSt, f, day)
 		if slicedLedger != nil {
-			items := slicedLedger.ExportResidentAsOf(prevDay(day))
+			// Same projection as the service (memory_source.go): the day's time-clean state backs the rule
+			// provenance and the configured policy gates Scheme A standing and Band 0 hot-slot admission.
+			items := slicedLedger.ExportResidentWithPolicy(daySt, prevDay(day), v05.policy())
 			if dropSensitive {
 				filtered := make([]entry.ResidentLedgerItem, 0, len(items))
 				for _, it := range items {

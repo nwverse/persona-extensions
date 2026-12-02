@@ -203,13 +203,18 @@ func reviewBundleCmd(args []string) error {
 	residentBytes := fs.Int("resident-bytes", 4096, "resident budget in bytes (800-16384: the hub's 4, 8 or 16 KB)")
 	today := fs.String("today", "", "reference date YYYY-MM-DD (default: latest active day)")
 	auditOpsTerms := fs.String("audit-ops-terms", "", "optional comma-separated ops terms for the resident audit, merged with "+opsterms.EnvTerms+", "+opsterms.EnvTermsFile+" and <state>/"+opsterms.LocalFileName+" (none by default)")
+	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(*stateDir) == "" || strings.TrimSpace(*outDir) == "" {
 		return fmt.Errorf("-state and -out are required")
 	}
-	sum, err := generateReviewBundle(*stateDir, *outDir, *lang, *residentBytes, *today, *auditOpsTerms)
+	sum, err := generateReviewBundle(*stateDir, *outDir, *lang, *residentBytes, *today, *auditOpsTerms, promoteMode)
 	if err != nil {
 		return err
 	}
@@ -256,10 +261,13 @@ func isResidentOpsEntry(re *regexp.Regexp, text string) bool {
 
 // GenerateReviewBundle generates the 6 v0.4.0 human-review Markdown artifacts plus summary-v04.json into outDir.
 func GenerateReviewBundle(stateDir, outDir, lang string, residentBytes int, today string) (*ReviewBundleSummary, error) {
-	return generateReviewBundle(stateDir, outDir, lang, residentBytes, today, "")
+	return generateReviewBundle(stateDir, outDir, lang, residentBytes, today, "", defaultPromoteMode())
 }
 
-func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, today string, extraOpsTerms string) (*ReviewBundleSummary, error) {
+func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, today string, extraOpsTerms string, promoteMode string) (*ReviewBundleSummary, error) {
+	// The ledger projects exactly as the service's memory_source.go does: with the state backing rule provenance,
+	// the latest ledger day, and the standing_auto_promote policy under review.
+	pol := ledgerPolicyFor(promoteMode)
 	if residentBytes <= 0 {
 		residentBytes = 4096
 	}
@@ -331,7 +339,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	v05Extras := overview.Exits(ov)
 	{
 		var carrier memsrc.Extra
-		if items := ledState.ExportResident(); len(items) > 0 {
+		if items := ledState.ExportResidentWithPolicy(st, "", pol); len(items) > 0 {
 			carrier.LedgerItems = items
 		}
 		if ptExisting != nil {
@@ -383,7 +391,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		return nil, fmt.Errorf("render coldstart-v04.md: %w", err)
 	}
 	// 7. v05-acceptance.md (Ledger + Portrait + Focus People + ExitTrace Top-20)
-	v05MD := renderV05Acceptance(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, sum)
+	v05MD := renderV05Acceptance(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, pol, sum)
 
 	artifacts := []struct {
 		name string
@@ -1074,7 +1082,7 @@ func renderColdstartV04(st *store.State, residentBytes int, lang, today string, 
 	return b.String(), nil
 }
 
-func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, sum *ReviewBundleSummary) string {
+func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, pol ledger.Policy, sum *ReviewBundleSummary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# v0.5 全链路验收报告（v05-acceptance · %s）\n\n", residentRoomLabel(residentBytes))
 
@@ -1105,7 +1113,7 @@ func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, 
 			Now:         refTime,
 			Lang:        lang,
 			DataThrough: today,
-			LedgerItems: ls.ExportResident(),
+			LedgerItems: ls.ExportResidentWithPolicy(st, "", pol),
 		})
 	}
 	if pt != nil {
@@ -1122,7 +1130,7 @@ func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, 
 	traceExtras := overview.Exits(ov)
 	{
 		var carrier memsrc.Extra
-		if items := ls.ExportAll(); len(items) > 0 {
+		if items := ls.ExportAllWithPolicy(st, "", pol); len(items) > 0 {
 			carrier.LedgerItems = items
 		}
 		if pt != nil {

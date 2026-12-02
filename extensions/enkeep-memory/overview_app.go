@@ -364,7 +364,7 @@ func (a *app) overviewPortrait(ctx context.Context, st *store.State) {
 		Tier:        model.Medium,
 		Lang:        a.prefLang(),
 		DataThrough: latestActiveDay(st),
-		LedgerItems: a.ledgerResidentItems(),
+		LedgerItems: a.ledgerResidentItems(st),
 		Now:         a.c.Now,
 		Logf:        a.logf,
 	})
