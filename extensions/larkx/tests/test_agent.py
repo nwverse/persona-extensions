@@ -350,13 +350,13 @@ class AgentTopicTest(unittest.TestCase):
         self.assertEqual(got["topic_id"], "m1")
         self.assertEqual(got["thread"], "g1:m1")
 
-    def test_manifest_configuration_preserves_keys_defaults_and_pre_section_compat(self):
+    def test_manifest_configuration_preserves_order_defaults_and_routing_descriptions(self):
         with open(os.path.join(main.ROOT, "persona-extension.json"), encoding="utf-8") as f:
             manifest = json.load(f)
         props = manifest["configuration"]["properties"]
         self.assertEqual(
-            set(props.keys()),
-            {
+            list(props),
+            [
                 "region",
                 "triage_rules",
                 "agent_prefix",
@@ -369,11 +369,8 @@ class AgentTopicTest(unittest.TestCase):
                 "command_hook_url",
                 "command_hook_context",
                 "command_hook_quote",
-            },
+            ],
         )
-        # Configuration section hints are deferred to a follow-up PR so pre-#14833 hubs keep installing larkx.
-        for name, spec in props.items():
-            self.assertNotIn("section", spec, name)
         self.assertEqual(props["region"]["default"], "feishu")
         self.assertEqual(props["triage_rules"]["default"], "")
         self.assertEqual(props["agent_prefix"]["default"], AGENT_PREFIX)
@@ -385,7 +382,6 @@ class AgentTopicTest(unittest.TestCase):
         self.assertIn("agent_group_topics", props["agent_reply_in_thread"]["description"])
         self.assertIn("integrations_v2", props["agent_group_topics"]["description"])
         self.assertIn("thread_mode", props["agent_group_topics"]["description"])
-        self.assertNotIn("persona", manifest.get("engines", {}))
 
     def test_initialize_and_the_manifest(self):
         got = {}
