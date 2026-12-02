@@ -40,6 +40,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -1476,6 +1477,7 @@ func computeCollabV05Summary(st *store.State, ov *overview.State, ovs map[string
 	}
 	ledSum, ptSum, ppSum := 0, 0, 0
 	for i, d := range days {
+		memguard.EnsureHeadroomThrottled()
 		dayOv := ov
 		if len(ovs) > 0 {
 			dayOv = collabOverviewFor(ovs, d)
@@ -1625,6 +1627,7 @@ func collabRun(args []string) error {
 			per, wrong, ask := map[string]float64{}, map[string]float64{}, map[string]float64{}
 			bytes := 0
 			for _, d := range days {
+				memguard.EnsureHeadroomThrottled()
 				daySt := st
 				dayOv := ov
 				dayNames := names

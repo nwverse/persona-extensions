@@ -360,3 +360,96 @@ func TestStartupEstimateAndPostOpenConverge(t *testing.T) {
 		t.Fatalf("runtime GOMEMLIMIT after ConvergeAfterStartup = %dMiB, want 320MiB", got/MiB)
 	}
 }
+
+func TestComputeOfflineLimitMiB(t *testing.T) {
+	cases := []struct {
+		name      string
+		hostBytes int64
+		wantMiB   int
+	}{
+		{"unavailable_host_ram_falls_back_to_1536", 0, OfflineMaxLimitMiB},
+		{"negative_host_ram_falls_back_to_1536", -1, OfflineMaxLimitMiB},
+		{"large_host_16gib_capped_at_1536", 16 * 1024 * MiB, OfflineMaxLimitMiB},
+		{"host_4gib_capped_at_1536", 4 * 1024 * MiB, OfflineMaxLimitMiB},
+		{"host_3gib_exact_1536", 3 * 1024 * MiB, OfflineMaxLimitMiB},
+		{"host_2gib_half_1024", 2 * 1024 * MiB, 1024},
+		{"host_1gib_half_512", 1024 * MiB, 512},
+		{"host_512mib_half_256", 512 * MiB, 256},
+		{"tiny_host_200mib_floored_at_min_128", 200 * MiB, MinLimitMiB},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ComputeOfflineLimitMiB(tc.hostBytes); got != tc.wantMiB {
+				t.Fatalf("ComputeOfflineLimitMiB(%d) = %d, want %d", tc.hostBytes, got, tc.wantMiB)
+			}
+		})
+	}
+}
+
+func TestOfflineConfigAndEnvPriority(t *testing.T) {
+	mu.Lock()
+	origActive := active
+	origBase := baseLimitBytes
+	origBaseSrc := baseSource
+	origBoost := startupBoostActive
+	origLogf := activeLogf
+	origReadHost := readHostMemFn
+	mu.Unlock()
+	origLimit := debug.SetMemoryLimit(-1)
+	origGOGC := debug.SetGCPercent(100)
+	debug.SetGCPercent(origGOGC)
+	t.Cleanup(func() {
+		debug.SetMemoryLimit(origLimit)
+		debug.SetGCPercent(origGOGC)
+		mu.Lock()
+		active = origActive
+		baseLimitBytes = origBase
+		baseSource = origBaseSrc
+		startupBoostActive = origBoost
+		activeLogf = origLogf
+		readHostMemFn = origReadHost
+		mu.Unlock()
+	})
+
+	mu.Lock()
+	readHostMemFn = func() int64 { return 2 * 1024 * MiB } // 50% -> 1024 MiB
+	mu.Unlock()
+
+	cfg := OfflineConfig(nil)
+	if cfg.LimitMiB != 1024 || cfg.GOGC != OfflineGOGC {
+		t.Fatalf("OfflineConfig(2GiB host) = %+v, want LimitMiB=1024 GOGC=%d", cfg, OfflineGOGC)
+	}
+
+	// Unset env: offline config wins with source="config" and GOGC=100.
+	t.Setenv(EnvMemoryLimitMiB, "")
+	st := Apply(cfg)
+	if st.LimitMiB != 1024 || st.Source != "config" || st.GOGC != OfflineGOGC {
+		t.Fatalf("Apply(OfflineConfig) without env = %+v, want 1024MiB config GOGC=100", st)
+	}
+
+	// Explicit env override takes highest priority even when lower or higher than OfflineConfig.
+	t.Setenv(EnvMemoryLimitMiB, "2048")
+	stHigh := Apply(cfg)
+	if stHigh.LimitMiB != 2048 || stHigh.Source != "env" {
+		t.Fatalf("Apply(OfflineConfig) with env=2048 = %+v, want 2048MiB env", stHigh)
+	}
+	t.Setenv(EnvMemoryLimitMiB, "256")
+	stLow := Apply(cfg)
+	if stLow.LimitMiB != 256 || stLow.Source != "env" {
+		t.Fatalf("Apply(OfflineConfig) with env=256 = %+v, want 256MiB env", stLow)
+	}
+
+	// Below-minimum env is ignored and falls back to OfflineConfig.
+	t.Setenv(EnvMemoryLimitMiB, "64")
+	stFallback := Apply(cfg)
+	if stFallback.LimitMiB != 1024 || stFallback.Source != "config" {
+		t.Fatalf("Apply(OfflineConfig) with env=64 = %+v, want 1024MiB config", stFallback)
+	}
+
+	// Serve/default config (LimitMiB=0, GOGC=0) retains 320 MiB default / GOGC=50 when no small cgroup or env.
+	t.Setenv(EnvMemoryLimitMiB, "")
+	gotBytes, gotSrc := ComputeLimit(0, 0, 4*1024*MiB)
+	if gotBytes/MiB != DefaultLimitMiB || gotSrc != "default" {
+		t.Fatalf("serve default ComputeLimit = %dMiB %q, want %dMiB default", gotBytes/MiB, gotSrc, DefaultLimitMiB)
+	}
+}

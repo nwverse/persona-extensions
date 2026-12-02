@@ -30,6 +30,12 @@ const (
 	SmallContainerShare = 0.72
 	// DefaultGOGC converges steady-state heap overhead from 2.0x to 1.5x without thrashing GC.
 	DefaultGOGC = 50
+	// OfflineMaxLimitMiB caps the default soft memory limit for offline batch CLI subcommands.
+	OfflineMaxLimitMiB = 1536
+	// OfflineHostRAMShare is the maximum fraction of host RAM granted to offline batch CLI subcommands.
+	OfflineHostRAMShare = 0.50
+	// OfflineGOGC uses Go's standard GC target for offline batch CLI throughput.
+	OfflineGOGC = 100
 	// ReclaimCooldown prevents excessive runtime.GC + debug.FreeOSMemory bursts.
 	ReclaimCooldown = 30 * time.Second
 	// HeadroomEvalCooldown throttles continuous live-heap headroom checks on batch/stage paths.
@@ -117,6 +123,39 @@ func ComputeLimit(envMiB, cfgMiB int, cgroupBytes int64) (limitBytes int64, sour
 		}
 	}
 	return int64(DefaultLimitMiB) * MiB, "default"
+}
+
+// ComputeOfflineLimitMiB returns min(OfflineMaxLimitMiB, floor(50% * hostMemBytes / MiB))
+// floored at MinLimitMiB when host RAM is known, or OfflineMaxLimitMiB when host RAM is unavailable.
+func ComputeOfflineLimitMiB(hostMemBytes int64) int {
+	if hostMemBytes <= 0 {
+		return OfflineMaxLimitMiB
+	}
+	halfMiB := int(math.Floor(float64(hostMemBytes)*OfflineHostRAMShare) / float64(MiB))
+	if halfMiB < MinLimitMiB {
+		return MinLimitMiB
+	}
+	if halfMiB > OfflineMaxLimitMiB {
+		return OfflineMaxLimitMiB
+	}
+	return halfMiB
+}
+
+// OfflineConfig returns the memory guardrail Config for offline batch CLI subcommands
+// (LimitMiB = min(1536, 50% hostRAM), GOGC = 100). ENKEEP_MEMORY_LIMIT_MIB still holds highest precedence in Apply.
+func OfflineConfig(logf func(format string, args ...any)) Config {
+	mu.Lock()
+	readHost := readHostMemFn
+	mu.Unlock()
+	var hostBytes int64
+	if readHost != nil {
+		hostBytes = readHost()
+	}
+	return Config{
+		LimitMiB: ComputeOfflineLimitMiB(hostBytes),
+		GOGC:     OfflineGOGC,
+		Logf:     logf,
+	}
 }
 
 // ReadCgroupMemoryLimit detects the Linux cgroup v2 or v1 memory limit in bytes (0 if unavailable, "max", or exceeding physical RAM).

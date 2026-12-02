@@ -254,6 +254,9 @@ type Portrait struct {
 	ProposedCount      int                `json:"proposed_count"`
 	SensitiveCount     int                `json:"sensitive_count"`
 	ScriptContaminated int                `json:"script_contaminated,omitempty"`
+
+	// v0.6 shared lineage rejection tombstones (omitempty; ignored by 0.5.4 readers).
+	RejectedLineages []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 }
 
 // New initializes an empty 10-dimension Portrait with all canonical sections in fixed order.

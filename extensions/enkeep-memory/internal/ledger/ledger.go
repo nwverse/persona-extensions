@@ -100,6 +100,44 @@ const (
 	HardSeedHard          = "seed_hard"
 )
 
+// PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions (v0.6 P1-2).
+// Rules with PermissionGrantOrRelax (or unknown/empty polarity) must never auto-promote to standing.
+const (
+	PermissionGrantOrRelax     = "grant_or_relax"
+	PermissionRestrictOrVerify = "restrict_or_verify"
+	PermissionNeutral          = "neutral"
+)
+
+// NormalizePermissionPolarity returns a canonical PermissionPolarity value, or "" if unknown.
+func NormalizePermissionPolarity(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case PermissionGrantOrRelax:
+		return PermissionGrantOrRelax
+	case PermissionRestrictOrVerify:
+		return PermissionRestrictOrVerify
+	case PermissionNeutral:
+		return PermissionNeutral
+	default:
+		return ""
+	}
+}
+
+// PromotionBasis method constants record how a rule attained standing eligibility (v0.6 P0-2 / N-1).
+const (
+	PromotionMethod1107Strict  = "1107_strict"
+	PromotionMethod2w2sRelaxed = "2w2s_relaxed"
+	PromotionMethodUser        = "user"
+	PromotionMethodSeed        = "seed"
+)
+
+// PromotionBasis records auditable provenance for how a rule was promoted to standing without adding a new status enum.
+type PromotionBasis struct {
+	ISOWeeks   int      `json:"iso_weeks,omitempty"`
+	SceneTypes []string `json:"scene_types,omitempty"`
+	QuoteIDs   []string `json:"quote_ids,omitempty"` // non-S6 user quote L0 IDs or qr refs (capped at 5)
+	Method     string   `json:"method,omitempty"`    // "1107_strict" | "2w2s_relaxed" | "user" | "seed"
+}
+
 // Polarity constants for collaboration rules.
 const (
 	PolarityAct         = "act"
@@ -208,6 +246,15 @@ type LedgerRule struct {
 	OriginSpace string   `json:"origin_space,omitempty"`
 	Subjects    []string `json:"subjects,omitempty"`
 	Provenance  string   `json:"provenance,omitempty"`
+
+	// v0.6 forward-compatible hydration and governance metadata (all omitempty; never mutates 0.5.4 DistinctDays).
+	HydratedDays       []string        `json:"hydrated_days,omitempty"`
+	HydratedWeeks      []string        `json:"hydrated_weeks,omitempty"`
+	HydratedSceneTypes []string        `json:"hydrated_scene_types,omitempty"`
+	PromotionBasis     *PromotionBasis `json:"promotion_basis,omitempty"`
+	PermissionPolarity string          `json:"permission_polarity,omitempty"` // grant_or_relax | restrict_or_verify | neutral
+	SupersedesRuleID   string          `json:"supersedes_rule_id,omitempty"`  // conflict-winner superseding chain
+	ReviewBy           string          `json:"review_by,omitempty"`           // YYYY-MM-DD decay/review check date
 }
 
 // EffectiveText returns CompactText when present, otherwise Text.
@@ -250,11 +297,12 @@ type RuleProposal struct {
 
 // State is the persisted ledger-state.json document.
 type State struct {
-	Version   int                    `json:"version"`
-	Rules     map[string]*LedgerRule `json:"rules"`
-	MappedSig string                 `json:"mapped_sig,omitempty"`
-	MappedAt  string                 `json:"mapped_at,omitempty"`
-	UpdatedAt string                 `json:"updated_at,omitempty"`
+	Version          int                      `json:"version"`
+	Rules            map[string]*LedgerRule   `json:"rules"`
+	MappedSig        string                   `json:"mapped_sig,omitempty"`
+	MappedAt         string                   `json:"mapped_at,omitempty"`
+	UpdatedAt        string                   `json:"updated_at,omitempty"`
+	RejectedLineages []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 }
 
 // NewState initializes an empty ledger State.

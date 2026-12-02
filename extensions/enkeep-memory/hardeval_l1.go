@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -223,6 +224,7 @@ func hardevalL1Rebuild(args []string) error {
 		Limit:    model.Shared(),
 	}
 	for _, cutoff := range cutoffs {
+		memguard.EnsureHeadroomThrottled()
 		tCutoff, _ := time.Parse("2006-01-02", cutoff)
 		refDay := tCutoff.AddDate(0, 0, -1)
 		y, w := refDay.ISOWeek()
