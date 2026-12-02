@@ -11,19 +11,19 @@ import (
 // count alone; only the ledger's HotSlotEligible (which applies the shadow switch) or a user/seed confirmation admits it.
 // Synthetic, neutral English fixtures only.
 func TestI3_HotSlotNoRecentViolationBypass(t *testing.T) {
-	item := func(id, origin, hardReason string, hotEligible bool) entry.ResidentLedgerItem {
+	item := func(id, text, origin, hardReason string, hotEligible bool) entry.ResidentLedgerItem {
 		return entry.ResidentLedgerItem{
 			ID: id, Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
-			CompactText: "Verify primary records for " + id + " before reporting metrics.",
+			CompactText: text,
 			Status:      entry.LedgerStatusHard, Origin: origin, HardReason: hardReason,
 			EvidenceCount: 4, ViolationCount: 5, RecentViol14d: 3, LastEvidenceAt: "2026-12-01",
 			HotSlotEligible: hotEligible, PermissionPolarity: entry.PermissionRestrictOrVerify,
 		}
 	}
 	extras := []Extra{{LedgerItems: []entry.ResidentLedgerItem{
-		item("lr-auto-shadow", "extracted", "violation_promoted", false),
-		item("lr-auto-active", "extracted", "violation_promoted", true),
-		item("lr-user", "extracted", "user_confirmed", false),
+		item("lr-auto-shadow", "Verify primary records before reporting metrics.", "extracted", "violation_promoted", false),
+		item("lr-auto-active", "Never fabricate command output when a tool fails.", "extracted", "violation_promoted", true),
+		item("lr-user", "Ask before deleting files in a shared folder.", "extracted", "user_confirmed", false),
 	}}}
 	chosen, _ := CompileResident(&store.State{Entries: map[string]*entry.Entry{}}, extras, BudgetTier12K)
 	hot := map[string]bool{}
