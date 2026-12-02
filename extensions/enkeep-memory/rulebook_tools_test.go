@@ -54,10 +54,14 @@ func (f *fakeRulebookHub) LedgerRaw(_ context.Context, q hubapi.LedgerQuery) ([]
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
-	replaced := map[string]bool{}
+	succStatus := map[string]string{}
 	for _, e := range f.entries {
-		if e.Supersedes != "" && e.Status != "wrong" {
-			replaced[e.Supersedes] = true
+		if e.Supersedes != "" {
+			if e.Status == "wrong" {
+				succStatus[e.Supersedes] = "wrong"
+			} else if succStatus[e.Supersedes] == "" {
+				succStatus[e.Supersedes] = "superseded"
+			}
 		}
 	}
 	var out []hubapi.LedgerEntry
@@ -69,8 +73,8 @@ func (f *fakeRulebookHub) LedgerRaw(_ context.Context, q hubapi.LedgerQuery) ([]
 			continue
 		}
 		cp := e
-		if replaced[cp.ID] && cp.Status == "active" {
-			cp.Status = "superseded"
+		if st := succStatus[cp.ID]; st != "" {
+			cp.Status = st
 		}
 		if q.Status == "active" && cp.Status != "active" {
 			continue
@@ -106,12 +110,6 @@ func (f *fakeRulebookHub) WithdrawEntry(_ context.Context, req hubapi.LedgerWith
 	defer f.mu.Unlock()
 	f.withdrawCall++
 	f.lastWithdrawReq = req
-	for i := range f.entries {
-		if f.entries[i].ID == req.ID {
-			f.entries[i].Status = req.Status
-			break
-		}
-	}
 	term := hubapi.LedgerEntry{
 		ID:         fmt.Sprintf("rbw-%d", f.nextID),
 		Type:       "rule",

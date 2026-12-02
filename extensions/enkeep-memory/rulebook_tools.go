@@ -89,8 +89,6 @@ func ruleImportSchema() map[string]any {
 			"rulebook": map[string]any{"type": "string", "description": "target managed rulebook slug"},
 			"items": map[string]any{
 				"type":        "array",
-				"minItems":    1,
-				"maxItems":    rulebookImportMaxItems,
 				"description": "1 to 200 rules to import idempotently into the target rulebook",
 				"items": map[string]any{
 					"type":     "object",
