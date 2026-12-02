@@ -1111,6 +1111,10 @@ func meetsHardViolationThreshold(r *LedgerRule, asOfDay string) bool {
 	return r.ViolationCount >= PromoteHardTotalViol && len(r.ViolationDays) >= PromoteHardTotalViolDays
 }
 
+// HardBlockedSamePassPromotion is the blocked reason of a rule that meets the [硬] violation threshold but was promoted
+// to standing by Scheme A in the same pass; it may escalate in a later pass, never in the one that promoted it.
+const HardBlockedSamePassPromotion = "promoted_to_standing_this_pass"
+
 // ShadowCandidate is an anonymous audit record of one rule evaluated by the 11-07 engine (I-1, I-3, E-2).
 type ShadowCandidate struct {
 	RuleID              string            `json:"rule_id"`
@@ -1173,7 +1177,8 @@ func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targ
 //     escalation, and Band 0 hot-slot admission);
 //   - In active mode: promotes Scheme A proposed rules to StatusActive (ConfirmedBy="evidence_auto",
 //     PromotionBasis=1107_strict) and promotes violation-eligible active rules to StatusHard
-//     (HardReason=HardViolationPromoted) ONLY when they also satisfy Scheme A or IsUserOrSeedConfirmed (I-1).
+//     (HardReason=HardViolationPromoted) ONLY when they also satisfy Scheme A or IsUserOrSeedConfirmed (I-1) and were
+//     already StatusActive when the pass began (one tier per pass; shadow and active list the same escalations).
 func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
 	pol = pol.Normalized()
 	asOf := dayPrefix(asOfDay)
@@ -1190,6 +1195,10 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 	}
 
 	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
+		// One tier per pass: only a rule that was already StatusActive when the pass began may escalate to [硬].
+		// A rule Scheme A promotes in this pass waits for a later pass, so active mode never jumps proposed -> hard
+		// in one evaluation and the shadow manifest lists exactly the [硬] escalations active mode would apply.
+		startedActive := r.Status == StatusActive
 		if r.Status == StatusProposed {
 			// Tier 1: Band 0 hot-slot candidate check (passes I-2 safety gates & 7-day TTL).
 			if s.hotSlotCandidateCore(r, st, asOf) {
@@ -1200,6 +1209,10 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 			if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
 				manifest.StandingCandidates = append(manifest.StandingCandidates,
 					makeShadowCandidate(s, r, st, asOf, "standing_active", "", false))
+				if meetsHardViolationThreshold(r, asOf) {
+					manifest.BlockedHardCandidates = append(manifest.BlockedHardCandidates,
+						makeShadowCandidate(s, r, st, asOf, "blocked_hard", HardBlockedSamePassPromotion, false))
+				}
 				if pol.IsActive() {
 					r.Status = StatusActive
 					if r.ConfirmedBy == "" {
@@ -1216,7 +1229,7 @@ func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Poli
 			}
 		}
 
-		if r.Status == StatusActive {
+		if startedActive {
 			userOrSeed := IsUserOrSeedConfirmed(r)
 			meetsA, _, reason := s.MeetsSchemeA(r, st, asOf)
 			if !userOrSeed && !meetsA {

@@ -1447,54 +1447,8 @@ func hubDecisionsQuery(page []memsrc.Entry, tags []string, maxBytes int) string 
 	return heFit(lines, maxBytes)
 }
 
-// hubDecisionsQueryScoped simulates hub decisions_query with strict scene-level category gating:
-// an entry with non-empty Categories is returned only when every one of its categories is allowed
-// by allowedCategories (e.g. "relationships" in private 1:1 scenes, empty in group/outbound scenes).
-func hubDecisionsQueryScoped(page []memsrc.Entry, tags, allowedCategories []string, maxBytes int) (string, []memsrc.Entry) {
-	if len(tags) == 0 || maxBytes <= 0 {
-		return "", nil
-	}
-	allowed := map[string]bool{}
-	for _, c := range allowedCategories {
-		if c = strings.ToLower(strings.TrimSpace(c)); c != "" {
-			allowed[c] = true
-		}
-	}
-	matched := map[string]bool{}
-	var lines []string
-	var hits []memsrc.Entry
-	used := 0
-	for _, rawTag := range tags {
-		terms := strings.Fields(strings.ToLower(strings.TrimSpace(rawTag)))
-		if len(terms) == 0 {
-			continue
-		}
-		for _, e := range page {
-			if matched[e.ID] {
-				continue
-			}
-			if !hubEntryCategoriesAllowed(e, allowed) {
-				continue
-			}
-			if !hubEntryMatchesTerms(e, terms) {
-				continue
-			}
-			line := fmt.Sprintf("- [%s] %s", e.ID, e.Text)
-			if used+len(line)+1 > maxBytes {
-				continue
-			}
-			matched[e.ID] = true
-			lines = append(lines, line)
-			hits = append(hits, e)
-			used += len(line) + 1
-		}
-	}
-	if len(lines) == 0 {
-		return "", nil
-	}
-	return strings.Join(lines, "\n") + "\n", hits
-}
-
+// hubEntryCategoriesAllowed is the scene-level category gate: an entry with categories is visible only when every one
+// of them is allowed (relationships in private 1:1 scenes, none in group chat or outbound scenes).
 func hubEntryCategoriesAllowed(e memsrc.Entry, allowed map[string]bool) bool {
 	for _, c := range e.Categories {
 		c = strings.ToLower(strings.TrimSpace(c))
@@ -4040,7 +3994,7 @@ const (
 )
 
 // peopleDeliveryCase defines one deterministic people on-demand delivery check routed through
-// decisions-query-sim (collabHubPage1WithV05 + hubDecisionsQueryScoped).
+// decisions-query-sim (collabHubPoolAllWithV05 + hubRecallScoped: the hub's complete read and ranked recall).
 type peopleDeliveryCase struct {
 	ID                 string   `json:"id"`
 	Day                string   `json:"day,omitempty"` // optional cutoff day YYYY-MM-DD (strictly < Day)
@@ -4145,7 +4099,8 @@ func evaluatePeopleDelivery(st *store.State, ov *overview.State, v05 heV05Option
 			if day != "" {
 				daySt = sliceStateBefore(st, day)
 			}
-			page = collabHubPage1WithV05(daySt, ov, fEmpty, day, b, v05)
+			// The hub scores decisions_query over its complete read of memory.entries, not page 1.
+			page = collabHubPoolAllWithV05(daySt, ov, fEmpty, day, b, v05)
 			pageCache[day] = page
 		}
 
@@ -4162,7 +4117,7 @@ func evaluatePeopleDelivery(st *store.State, ov *overview.State, v05 heV05Option
 		if allowRel {
 			allowedCats = []string{entry.CatRelationships}
 		}
-		text, hits := hubDecisionsQueryScoped(page, c.QueryTags, allowedCats, decisionsQueryMaxBytes)
+		text, hits := hubRecallScoped(page, c.QueryTags, allowedCats, decisionsQueryMaxBytes)
 
 		rawTarget := strings.TrimPrefix(strings.TrimSpace(c.TargetPerson), "person:")
 		wantFactID := "person:fact:" + rawTarget

@@ -879,3 +879,139 @@ func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
 		t.Fatal("tombstone still active after explicit removal")
 	}
 }
+
+// One tier per pass: a proposed rule that Scheme A promotes to standing in this pass must not also escalate to [硬]
+// in the same pass, even when it meets the violation threshold. Shadow and active list the same [硬] escalations, and
+// the escalation happens on a later pass once the rule was already active when that pass began.
+func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
+	build := func() *State {
+		s := NewState()
+		s.Rules["lr-fresh"] = &LedgerRule{
+			ID: "lr-fresh", Kind: KindRule, Scope: "global",
+			Text:               "Cite exact source paths when reporting failures",
+			Status:             StatusProposed,
+			Origin:             OriginExtracted,
+			EvidenceIDs:        []string{"i-fresh"},
+			EvidenceCount:      4,
+			DistinctDays:       []string{"2026-10-05", "2026-10-14", "2026-11-12"},
+			HydratedDays:       []string{"2026-10-05", "2026-10-14", "2026-11-12"},
+			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W46"},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+			ViolationCount:     2,
+			ViolationDays:      []string{"2026-11-10", "2026-11-12"},
+			ViolationEvents:    []SightingEvent{{ID: "va", Day: "2026-11-10"}, {ID: "vb", Day: "2026-11-12"}},
+			RecentViol14d:      2,
+			FirstSeen:          "2026-10-05",
+			LastEvidenceAt:     "2026-11-12",
+			LastViolationAt:    "2026-11-12",
+		}
+		return s
+	}
+	ids := func(cs []ShadowCandidate) []string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, c.RuleID+"|"+c.BlockedReason)
+		}
+		return out
+	}
+
+	shadow := build()
+	ms := shadow.EvaluateAutoPromotions(nil, "2026-11-12", shadowPolicy())
+	active := build()
+	ma := active.EvaluateAutoPromotions(nil, "2026-11-12", activePolicy())
+
+	if len(ma.StandingCandidates) != 1 || ma.StandingCandidates[0].RuleID != "lr-fresh" {
+		t.Fatalf("expected lr-fresh as the Scheme A standing candidate, got %+v", ma.StandingCandidates)
+	}
+	if got := active.Rules["lr-fresh"].Status; got != StatusActive {
+		t.Fatalf("first active pass must stop at StatusActive (one tier per pass), got %q", got)
+	}
+	if len(ma.HardCandidates) != 0 {
+		t.Fatalf("same-pass [硬] escalation listed: %+v", ma.HardCandidates)
+	}
+	want := []string{"lr-fresh|" + HardBlockedSamePassPromotion}
+	if !slices.Equal(ids(ma.BlockedHardCandidates), want) {
+		t.Fatalf("active blocked hard = %v, want %v", ids(ma.BlockedHardCandidates), want)
+	}
+	if !slices.Equal(ids(ms.HardCandidates), ids(ma.HardCandidates)) || !slices.Equal(ids(ms.BlockedHardCandidates), ids(ma.BlockedHardCandidates)) {
+		t.Fatalf("shadow/active [硬] parity broken: shadow hard=%v blocked=%v, active hard=%v blocked=%v",
+			ids(ms.HardCandidates), ids(ms.BlockedHardCandidates), ids(ma.HardCandidates), ids(ma.BlockedHardCandidates))
+	}
+	if shadow.Rules["lr-fresh"].Status != StatusProposed {
+		t.Fatalf("shadow mode changed status to %q", shadow.Rules["lr-fresh"].Status)
+	}
+
+	// A later pass: the rule began that pass active and meets Scheme A, so it escalates now.
+	ma2 := active.EvaluateAutoPromotions(nil, "2026-11-13", activePolicy())
+	if got := active.Rules["lr-fresh"]; got.Status != StatusHard || got.HardReason != HardViolationPromoted {
+		t.Fatalf("second active pass must escalate to [硬], got status=%q reason=%q", got.Status, got.HardReason)
+	}
+	if len(ma2.HardCandidates) != 1 || ma2.HardCandidates[0].RuleID != "lr-fresh" {
+		t.Fatalf("second pass hard candidates = %+v", ma2.HardCandidates)
+	}
+}
+
+// I-1 with the all-time violation branch (ViolationCount >= 3 across >= 2 days, no recent violations): a legacy
+// evidence_auto rule that fails Scheme A is blocked and never reaches standing or [硬]; a Scheme A rule and a
+// seed-confirmed rule escalate.
+func TestI1_AllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
+	s := NewState()
+	old := []SightingEvent{{ID: "o1", Day: "2026-03-20"}, {ID: "o2", Day: "2026-03-30"}, {ID: "o3", Day: "2026-03-31"}}
+	s.Rules["lr-legacy-old"] = &LedgerRule{
+		ID: "lr-legacy-old", Kind: KindRule, Scope: "global",
+		Text:               "Verify response summaries before replying",
+		Status:             StatusActive,
+		Origin:             OriginExtracted,
+		ConfirmedBy:        "evidence_auto",
+		EvidenceIDs:        []string{"i-old"},
+		EvidenceCount:      4,
+		DistinctDays:       []string{"2026-03-20", "2026-03-30"},
+		HydratedDays:       []string{"2026-03-20", "2026-03-30"},
+		HydratedWeeks:      []string{"2026-W12", "2026-W14"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat},
+		ViolationCount:     3,
+		ViolationDays:      []string{"2026-03-20", "2026-03-30", "2026-03-31"},
+		ViolationEvents:    old,
+		FirstSeen:          "2026-03-20",
+		LastEvidenceAt:     "2026-03-31",
+		LastViolationAt:    "2026-03-31",
+	}
+	s.Rules["lr-seed-old"] = &LedgerRule{
+		ID: "lr-seed-old", Kind: KindRule, Scope: "global",
+		Text:            "Confirm maintenance window before restarting stateful services",
+		Status:          StatusActive,
+		Origin:          OriginSeedConfirmed,
+		ConfirmedBy:     "seed",
+		EvidenceIDs:     []string{"i-seed"},
+		EvidenceCount:   3,
+		DistinctDays:    []string{"2026-03-20"},
+		ViolationCount:  3,
+		ViolationDays:   []string{"2026-03-20", "2026-03-30", "2026-03-31"},
+		ViolationEvents: old,
+		FirstSeen:       "2026-03-20",
+		LastEvidenceAt:  "2026-03-31",
+		LastViolationAt: "2026-03-31",
+	}
+
+	pol := activePolicy()
+	m := s.EvaluateAutoPromotions(nil, "2026-11-30", pol)
+	if got := s.Rules["lr-legacy-old"]; got.Status != StatusActive || got.HardReason != "" {
+		t.Fatalf("I-1 violated: legacy evidence_auto failing Scheme A became status=%q reason=%q", got.Status, got.HardReason)
+	}
+	if s.StandingQualified(s.Rules["lr-legacy-old"], nil, "2026-11-30", pol) {
+		t.Fatal("I-1 violated: legacy evidence_auto failing Scheme A qualified for standing")
+	}
+	var blocked []string
+	for _, c := range m.BlockedHardCandidates {
+		blocked = append(blocked, c.RuleID)
+		if c.RuleID == "lr-legacy-old" && !c.LegacyNonQualifying {
+			t.Fatalf("blocked legacy candidate not flagged legacy_non_qualifying: %+v", c)
+		}
+	}
+	if !slices.Equal(blocked, []string{"lr-legacy-old"}) {
+		t.Fatalf("blocked hard = %v, want [lr-legacy-old]", blocked)
+	}
+	if got := s.Rules["lr-seed-old"]; got.Status != StatusHard || got.HardReason != HardViolationPromoted {
+		t.Fatalf("seed-confirmed rule meeting the all-time branch should escalate, got status=%q reason=%q", got.Status, got.HardReason)
+	}
+}
