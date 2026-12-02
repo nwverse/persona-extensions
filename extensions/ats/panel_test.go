@@ -559,13 +559,35 @@ func TestTaskPageShowsWhatATaskIsDoingAndItsEvidence(t *testing.T) {
 	if last := v.Sections[len(v.Sections)-1]; last.Title != "技术细节" {
 		t.Errorf("the last section is %q", last.Title)
 	}
+	stripOpenTargets := func(s wire.Section) string {
+		cp := s
+		cp.Items = append([]wire.Component(nil), s.Items...)
+		for i := range cp.Items {
+			if cp.Items[i].Action != nil {
+				act := *cp.Items[i].Action
+				act.Open = ""
+				cp.Items[i].Action = &act
+			}
+		}
+		part, _ := json.Marshal(cp)
+		return string(part)
+	}
 	for _, s := range v.Sections[:len(v.Sections)-1] {
-		part, _ := json.Marshal(s)
+		part := stripOpenTargets(s)
 		for _, bad := range []string{"todo_1", "\"" + running.ID + "\"", "standard", "medium", "HEAD", "退出码", "Agent", "验收"} {
-			if strings.Contains(string(part), bad) {
+			if strings.Contains(part, bad) {
 				t.Errorf("running: section %q has %q", s.Title, bad)
 			}
 		}
+	}
+	if a := button(v, "open-session"); a == nil || a.Open != "persona://session/"+testMachine+"/session-1" {
+		t.Errorf("running task open-session button: %+v", a)
+	}
+	if a := button(v, "open-todo"); a == nil || a.Open != "persona://task/todo_1" {
+		t.Errorf("running task open-todo button: %+v", a)
+	}
+	if prog := findRow(t, v, "stage-progress"); prog.Type != wire.ComponentProgress || prog.Ratio == nil || *prog.Ratio <= 0 {
+		t.Errorf("running task stage-progress: %+v", prog)
 	}
 	has("running technical details", raw, "todo_1", "medium / standard", "当时最新的版本")
 	if first := v.Sections[0]; first.Title != "现在怎么样" || first.Items[1].Key != "now" {
@@ -584,11 +606,14 @@ func TestTaskPageShowsWhatATaskIsDoingAndItsEvidence(t *testing.T) {
 		t.Errorf("the page does not keep its task in its state: %q", v.State)
 	}
 
-	// Needs input: what it waits for, and where to answer.
+	// Needs input: what it waits for, and 1-tap primary jump into the live session.
 	waiting := p.enqueue(EnqueueInput{Title: "Waiting task", Repo: "/srv/code/app"})
 	p.lease(waiting.ID, PhaseWorking, "Agent 等你批准运行：go test ./...")
-	_, raw = page(waiting.ID)
-	has("needs input", raw, "等你处理", "它想运行一条命令，等你同意：go test ./...", "在里面 ATS 的对话里回答它的问题或点同意")
+	wv, raw := page(waiting.ID)
+	has("needs input", raw, "等你处理", "它想运行一条命令，等你同意：go test ./...", "在里面 ATS 的对话里回答它的问题或点同意", "去对话里回答或点同意")
+	if a := button(wv, "open-session"); a == nil || a.Open != "persona://session/"+testMachine+"/session-1" {
+		t.Errorf("waiting task open-session button: %+v", a)
+	}
 
 	// Failed acceptance: the exit code and the end of the output, the agent's summary, what is left, the attempts.
 	failed := p.enqueue(EnqueueInput{Title: "Failed task", Repo: "/srv/code/app", AcceptanceCommand: "go test ./...", PermissionProfile: PermissionDefault, MaxRetries: &none})
@@ -598,10 +623,17 @@ func TestTaskPageShowsWhatATaskIsDoingAndItsEvidence(t *testing.T) {
 	v, raw = page(failed.ID)
 	has("failed", raw, "没做成：检查没通过，一共试了 1 次。", "接下来：", "第 1 次检查：没通过，命令报错了。", `--- FAIL: TestGreet\nFAIL example.com/demo`, "它说它做了什么", `I changed greet.go.\nThe test still fails.`,
 		"ats/example-1", "0123456", "做过几次", "第 1 次", "1（0 才算通过）")
+	var visibleFailed strings.Builder
+	for _, s := range v.Sections {
+		visibleFailed.WriteString(stripOpenTargets(s))
+	}
 	for _, bad := range []string{"0123456789abcdef", "session-1", "退出码"} {
-		if strings.Contains(raw, bad) {
-			t.Errorf("failed: the page has %q", bad)
+		if strings.Contains(visibleFailed.String(), bad) {
+			t.Errorf("failed: visible page text has %q", bad)
 		}
+	}
+	if a := button(v, "open-session"); a == nil || a.Open != "persona://session/machine-1/session-1" {
+		t.Errorf("failed task recorded session button: %+v", a)
 	}
 	if v.RefreshAfter != 0 {
 		t.Error("the page of a finished task is drawn again")
@@ -651,10 +683,10 @@ func TestTaskPageShowsWhatATaskIsDoingAndItsEvidence(t *testing.T) {
 	_, raw = page(plain.ID)
 	has("no acceptance", raw, "没设检查方法", "排着队")
 
-	// A task that is gone: an empty page, not an error.
+	// A task that is gone: an empty page with Detail (rendered by clients, unlike Text), not an error.
 	v, raw = page("task_gone")
 	has("unknown", raw, "找不到这件事")
-	if len(v.Sections) != 1 || v.Sections[0].Items[0].Type != wire.ComponentEmpty {
+	if len(v.Sections) != 1 || v.Sections[0].Items[0].Type != wire.ComponentEmpty || v.Sections[0].Items[0].Detail == "" || v.Sections[0].Items[0].Text != "" {
 		t.Errorf("the page of an unknown task: %s", raw)
 	}
 }
@@ -1087,4 +1119,94 @@ func TestBuildPromptReadonlyNoExitPlanMode(t *testing.T) {
 	if !strings.Contains(got, "ExitPlanMode") {
 		t.Fatalf("expected readonly buildPrompt to forbid ExitPlanMode, got:\n%s", got)
 	}
+}
+
+type fakeBadgeSink struct {
+	badgeText string
+	badgeTone string
+	views     []string
+}
+
+func (f *fakeBadgeSink) Invalidate(contribution string) error {
+	f.views = append(f.views, contribution)
+	return nil
+}
+
+func (f *fakeBadgeSink) Badge(contribution, text, tone string) error {
+	if contribution == queueUI {
+		f.badgeText, f.badgeTone = text, tone
+	}
+	return nil
+}
+
+func TestQueueEmptyDetailFilterSearchAndBadge(t *testing.T) {
+	p := newPageRig(t)
+	sink := &fakeBadgeSink{}
+	p.a.uiSink = sink
+	if err := p.q.SetMachines([]MachineSlot{{Name: testMachine, Title: "Studio", Online: true, MaxSlots: 4}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty queue renders EmptyComponent.Detail (not Text) and clears badge.
+	emptyView := buildQueueView(p.q, p.a.config(), testStart, "UTC")
+	checked(t, emptyView)
+	emptyComp := findRow(t, emptyView, "queue-empty")
+	if emptyComp.Type != wire.ComponentEmpty || emptyComp.Detail == "" || emptyComp.Text != "" {
+		t.Fatalf("empty queue component must use Detail instead of Text: %+v", emptyComp)
+	}
+	p.a.syncUI()
+	if sink.badgeText != "" || sink.badgeTone != "" {
+		t.Fatalf("expected clear badge on empty queue, got %q (%q)", sink.badgeText, sink.badgeTone)
+	}
+
+	// Populate 4 tasks across states to exercise badge priority, filter, and search.
+	zero, none := 0, 0
+	t1 := p.enqueue(EnqueueInput{Title: "修复登录超时", Repo: "/srv/code/auth"})
+	p.lease(t1.ID, PhaseWorking, "Agent 在问你：要兼容旧 Cookie 吗？")
+	t2 := p.enqueue(EnqueueInput{Title: "整理网关指标", Repo: "/srv/code/metrics"})
+	_ = t2
+	t3 := p.enqueue(EnqueueInput{Title: "升级数据库驱动", Repo: "/srv/code/storage", MaxRetries: &none})
+	p.complete(t3.ID, p.lease(t3.ID, PhaseWorking, ""), CompleteAttemptInput{Outcome: StateFailed, ErrorClass: "infra_error"})
+	t4 := p.enqueue(EnqueueInput{Title: "补充缓存测试", Repo: "/srv/code/cache", AcceptanceCommand: "go test ./..."})
+	p.complete(t4.ID, p.lease(t4.ID, PhaseAccepting, ""), CompleteAttemptInput{Outcome: StateSucceeded, Verdict: VerdictPass, ExitCode: &zero, Message: "验收命令退出码 0\nok"})
+
+	// Waiting task takes priority on sidebar badge in danger tone.
+	p.a.syncUI()
+	if sink.badgeText != "1" || sink.badgeTone != wire.ToneDanger {
+		t.Fatalf("badge with waiting task = %q (%q), want 1 (danger)", sink.badgeText, sink.badgeTone)
+	}
+
+	// Filter to waiting tasks only.
+	res, err := p.a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+		Contribution: queueUI, Action: "filter", Values: map[string]string{"state": "waiting"},
+	}})
+	if err != nil || res.View == nil {
+		t.Fatalf("filter waiting: %v", err)
+	}
+	raw := checked(t, res.View)
+	if !strings.Contains(raw, "修复登录超时") || strings.Contains(raw, "整理网关指标") || strings.Contains(raw, "补充缓存测试") {
+		t.Fatalf("filtered waiting view had unexpected tasks: %s", raw)
+	}
+
+	// Search with no match renders EmptyComponent with clear-filter button.
+	res, err = p.a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+		Contribution: queueUI, Action: "search", State: res.View.State, Values: map[string]string{"q": "不存在的关键词"},
+	}})
+	if err != nil || res.View == nil {
+		t.Fatalf("search unmatched: %v", err)
+	}
+	checked(t, res.View)
+	noMatch := findRow(t, res.View, "filter-empty")
+	if noMatch.Detail == "" || noMatch.Button == nil || noMatch.Button.Action.ID != "clear-filter" {
+		t.Fatalf("expected filter-empty with clear-filter button, got %+v", noMatch)
+	}
+
+	// Clear filter restores full queue view.
+	res, err = p.a.action(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{
+		Contribution: queueUI, Action: "clear-filter", State: res.View.State,
+	}})
+	if err != nil || res.View == nil || res.View.State != "" {
+		t.Fatalf("clear-filter: %+v %v", res, err)
+	}
+	checked(t, res.View)
 }

@@ -505,25 +505,37 @@ const (
 const summaryMarker = "Summary:"
 
 func agentSummary(reply string) string {
-	if sum := closeoutSummary(reply); sum != "" {
-		return sum
+	closeout, hasProgress := closeoutSummary(reply)
+	if hasProgress {
+		return closeout
 	}
-	if strings.Contains(reply, summaryMarker) {
-		var rest, tail string
-		for line := range scanReplyLines(reply) {
-			if line.skipped {
-				continue
-			}
-			text := strings.TrimLeft(strings.TrimSpace(line.text), "#*_ ")
-			if value, ok := strings.CutPrefix(text, summaryMarker); ok {
-				rest, tail = strings.TrimLeft(value, "*_ "), reply[line.end:]
-			}
-		}
-		if sum := strings.TrimSpace(rest + "\n" + tail); sum != "" {
-			return headRunes(sum, summaryRunes)
-		}
+	if explicit := explicitSummary(reply); explicit != "" {
+		return explicit
+	}
+	if closeout != "" {
+		return closeout
 	}
 	return headRunes(reply, summaryRunes)
+}
+
+func explicitSummary(reply string) string {
+	if !strings.Contains(reply, summaryMarker) {
+		return ""
+	}
+	var rest, tail string
+	for line := range scanReplyLines(reply) {
+		if line.skipped {
+			continue
+		}
+		text := strings.TrimLeft(strings.TrimSpace(line.text), "#*_ ")
+		if value, ok := strings.CutPrefix(text, summaryMarker); ok {
+			rest, tail = strings.TrimLeft(value, "*_ "), reply[line.end:]
+		}
+	}
+	if sum := strings.TrimSpace(rest + "\n" + tail); sum != "" {
+		return headRunes(sum, summaryRunes)
+	}
+	return ""
 }
 
 const workReportHeading = "### Persona "
@@ -536,11 +548,12 @@ var markdownWorkReport = regexp.MustCompile(
 		`((?:- (?:Did|Artifact|Delivery|Unblock|Verified|Missing|Waiting|Next): [^\r\n]+\r?\n)*)(?:\r?\n)?---[ \t]*\z`,
 )
 
-func closeoutSummary(reply string) string {
+func closeoutSummary(reply string) (string, bool) {
 	if !strings.Contains(reply, "<closeout") && !strings.Contains(reply, workReportHeading) {
-		return ""
+		return "", false
 	}
 	var summary string
+	var hasProgress bool
 	var xml xmlCloseoutScanner
 	reportStart := -1
 	for line := range scanReplyLines(reply) {
@@ -554,13 +567,17 @@ func closeoutSummary(reply string) string {
 		case reportStart >= 0 && strings.TrimRight(line.text, " \t") == "---":
 			report := reply[reportStart : line.start+len(line.text)]
 			if fields := markdownWorkReport.FindStringSubmatch(report); fields != nil {
-				summary = cmpOr(closeoutSummaryFields(fields[1]), summary)
+				if s, prog := closeoutSummaryFields(fields[1]); s != "" {
+					summary, hasProgress = s, prog
+				}
 			}
 			reportStart = -1
 		}
-		summary = cmpOr(xml.scanLine(line.text), summary)
+		if s, prog := xml.scanLine(line.text); s != "" {
+			summary, hasProgress = s, prog
+		}
 	}
-	return truncateRunes(summary, summaryRunes)
+	return truncateRunes(summary, summaryRunes), hasProgress
 }
 
 var xmlCloseoutTags = regexp.MustCompile(`<closeout(?:[ \t]+[^<>\r\n]*)?>|</closeout>`)
@@ -570,9 +587,9 @@ type xmlCloseoutScanner struct {
 	open bool
 }
 
-func (s *xmlCloseoutScanner) scanLine(line string) (summary string) {
+func (s *xmlCloseoutScanner) scanLine(line string) (summary string, hasProgress bool) {
 	if !s.open && !strings.Contains(line, "<closeout") {
-		return ""
+		return "", false
 	}
 	tags := xmlCloseoutTags.FindAllStringIndex(line, -1)
 	var code [][2]int
@@ -592,7 +609,9 @@ func (s *xmlCloseoutScanner) scanLine(line string) (summary string) {
 		case token == "</closeout>":
 			if s.open {
 				s.body.WriteString(line[start:tag[0]])
-				summary = cmpOr(closeoutSummaryFields(s.body.String()), summary)
+				if sum, prog := closeoutSummaryFields(s.body.String()); sum != "" {
+					summary, hasProgress = sum, prog
+				}
 				s.body.Reset()
 				s.open = false
 			}
@@ -608,7 +627,7 @@ func (s *xmlCloseoutScanner) scanLine(line string) (summary string) {
 		s.body.WriteString(line[start:])
 		s.body.WriteByte('\n')
 	}
-	return summary
+	return summary, hasProgress
 }
 
 var backtickRuns = regexp.MustCompile("`+")
@@ -777,8 +796,9 @@ func isATXHeadingOrThematicBreak(text string) bool {
 	return false
 }
 
-func closeoutSummaryFields(body string) string {
+func closeoutSummaryFields(body string) (string, bool) {
 	var lines []string
+	var hasProgress bool
 	for line := range strings.Lines(body) {
 		sep := strings.IndexAny(line, ":：")
 		if sep < 0 {
@@ -786,22 +806,25 @@ func closeoutSummaryFields(body string) string {
 		}
 		_, width := utf8.DecodeRuneInString(line[sep:])
 		value := strings.TrimSpace(line[sep+width:])
-		if value == "" {
+		switch strings.ToLower(value) {
+		case "", "none", "n/a", "null", "-", "--", "无", "暂无":
 			continue
 		}
 		key := strings.Trim(strings.TrimSpace(line[:sep]), "-* \t")
 		switch strings.ToLower(key) {
 		case "did":
 			lines = append(lines, "已做："+value)
+			hasProgress = true
 		case "verified":
 			lines = append(lines, "验证："+value)
+			hasProgress = true
 		case "missing":
 			lines = append(lines, "缺少："+value)
 		case "waiting":
 			lines = append(lines, "等待："+value)
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), hasProgress
 }
 
 // headRunes is the beginning of s, at most max runes of it, line breaks kept.

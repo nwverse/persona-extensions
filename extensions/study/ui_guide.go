@@ -39,22 +39,26 @@ func (a *app) guideView(st pageState) *wire.View {
 	i := min(max(st.Section, 0), n-1)
 	sec := g.Sections[i]
 
-	head := []wire.Component{text(fmt.Sprintf("第 %d / %d 节 · %s", i+1, n, sec.Title), wire.TextStyleHeadline)}
+	secRatio := float64(i+1) / float64(max(n, 1))
+	head := []wire.Component{
+		text(fmt.Sprintf("第 %d / %d 节 · %s", i+1, n, sec.Title), wire.TextStyleHeadline),
+		{Type: wire.ComponentProgress, Key: "guide-progress", Label: fmt.Sprintf("本章进度 · 第 %d / %d 节", i+1, n), Ratio: &secRatio, Tone: wire.TonePositive},
+	}
 	if g.Plain {
 		head = append(head, text("模型暂时不可用，这份精读直接用卡片做的：一张卡一节。", wire.TextStyleCaption))
 	}
 	sections := []wire.Section{{Items: head}}
 	if sec.Intuition != "" {
-		sections = append(sections, wire.Section{Title: "一句话直觉", Items: []wire.Component{text(sec.Intuition, wire.TextStyleBody)}})
+		sections = append(sections, wire.Section{Title: "一句话直觉", Icon: wire.NavIconLight, IconColor: wire.ColorAmber, Items: []wire.Component{text(sec.Intuition, wire.TextStyleBody)}})
 	}
 	if sec.Analogy != "" {
-		sections = append(sections, wire.Section{Title: "打个比方", Items: []wire.Component{text(sec.Analogy, wire.TextStyleBody)}})
+		sections = append(sections, wire.Section{Title: "打个比方", Icon: wire.NavIconChat, IconColor: wire.ColorTeal, Items: []wire.Component{text(sec.Analogy, wire.TextStyleBody)}})
 	}
 	var points []wire.Component
 	for _, p := range sec.KeyPoints[:min(len(sec.KeyPoints), maxKeyPoints)] {
 		points = append(points, text("• "+p, wire.TextStyleBody))
 	}
-	sections = append(sections, wire.Section{Title: "要点", Items: points})
+	sections = append(sections, wire.Section{Title: "要点", Icon: wire.NavIconList, IconColor: wire.ColorBlue, Items: points})
 
 	if mc := sec.MicroCheck; mc.ok() {
 		check := []wire.Component{text(mc.Question, wire.TextStyleBody)}
@@ -64,7 +68,7 @@ func (a *app) guideView(st pageState) *wire.View {
 				wire.Component{Type: wire.ComponentButton, Title: "提交", Action: &wire.Action{ID: "guide_check", Submit: true}},
 				button("查看参考答案", "guide_reveal", nil),
 			)
-			sections = append(sections, wire.Section{Title: "随堂小测", Footer: "只是确认这一节看懂了，不记分，也不影响复习安排。", Items: check})
+			sections = append(sections, wire.Section{Title: "随堂小测", Icon: wire.NavIconCheck, IconColor: wire.ColorPurple, Footer: "只是确认这一节看懂了，不记分，也不影响复习安排。", Items: check})
 		} else {
 			if st.GuideAns != "" {
 				verdict, tone := "和参考答案不太一样，对照看看", wire.ToneCaution
@@ -87,7 +91,7 @@ func (a *app) guideView(st pageState) *wire.View {
 			if st.GuideAns != "" {
 				footer = "按字面宽松比对，不分大小写和标点；意思对就算对，自己把握。"
 			}
-			sections = append(sections, wire.Section{Title: "随堂小测", Footer: footer, Items: check})
+			sections = append(sections, wire.Section{Title: "随堂小测", Icon: wire.NavIconCheck, IconColor: wire.ColorPurple, Footer: footer, Items: check})
 		}
 	}
 
@@ -110,7 +114,7 @@ func (a *app) guideView(st pageState) *wire.View {
 			end = append(end, button("用深度辅导练这章", "go", map[string]string{"mode": modeTutor, "topic": g.Topic}))
 		}
 		if len(end) > 0 {
-			sections = append(sections, wire.Section{Title: "学完了", Footer: footer, Items: end})
+			sections = append(sections, wire.Section{Title: "学完了", Icon: wire.NavIconStar, IconColor: wire.ColorGreen, Footer: footer, Items: end})
 		}
 	}
 	// An empty section is not drawn; drop it so the page has none.
@@ -206,16 +210,26 @@ func (a *app) mapView(st pageState) *wire.View {
 	}
 	root := summarizeMap(all)
 	top := []wire.Component{
-		{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
+		{Type: wire.ComponentStatGrid, Key: "map-stats", Stats: []wire.Stat{
 			{Label: statusLabels[statusWeak], Value: fmt.Sprint(root.ByStatus[statusWeak]), Tone: statusTone(statusWeak)},
 			{Label: statusLabels[statusShaky], Value: fmt.Sprint(root.ByStatus[statusShaky]), Tone: statusTone(statusShaky)},
 			{Label: statusLabels[statusSolid], Value: fmt.Sprint(root.ByStatus[statusSolid]), Tone: statusTone(statusSolid)},
 			{Label: statusLabels[statusNew], Value: fmt.Sprint(root.ByStatus[statusNew])},
 		}},
 		text(fmt.Sprintf("全部知识：%d 个知识点，%d 张卡片", root.Topics, root.Cards), wire.TextStyleSecondary),
-		statusFilter(st.Status),
 	}
+	if donut, ok := mapDonutChart(root); ok {
+		top = append(top, donut)
+	}
+	top = append(top, statusFilter(st.Status))
 	sections := []wire.Section{{Items: top}}
+	if graph, ok := buildKnowledgeGraph(all, root, causes, st.Status); ok {
+		sections = append(sections, wire.Section{
+			Title: "知识结构图谱", Icon: wire.NavIconBranch, IconColor: wire.ColorIndigo,
+			Footer: "点按任意知识点节点，可直接展开卡片掌握度与错因诊断。",
+			Items:  []wire.Component{graph},
+		})
+	}
 	// One budget for the whole page: the levels share maxListRows, the weakest level first.
 	left, hidden := maxListRows, 0
 	for _, level := range mapOrder {
@@ -237,7 +251,9 @@ func (a *app) mapView(st pageState) *wire.View {
 			if c := causeLabels[causes[g.Topic]]; c != "" {
 				sub += " · 常错在" + c
 			}
-			rows = append(rows, badge(row(g.Topic, sub, "weak_topic", map[string]string{"topic": g.Topic}), g.Status))
+			r := badge(row(g.Topic, sub, "weak_topic", map[string]string{"topic": g.Topic}), g.Status)
+			r.Action = navAction("weak_topic", map[string]string{"topic": g.Topic}, &pageState{Mode: modeMap, Topic: g.Topic}, g.Topic)
+			rows = append(rows, r)
 		}
 		if len(rows) > 0 {
 			sections = append(sections, wire.Section{Title: fmt.Sprintf("%s（%d）", statusLabels[level], len(group)), Items: rows})
@@ -315,4 +331,106 @@ func mapTopicView(g topicScore, st pageState, causes string) *wire.View {
 		{Title: "卡片（最弱的在前）", Items: append([]wire.Component{statusFilter(st.Status)}, rows...)},
 		{Items: []wire.Component{button("整张地图", "weak_topic", map[string]string{"topic": ""}), button("返回", "home", nil)}},
 	}}
+}
+
+const maxGraphTopics = 16
+
+func mapDonutChart(root mapRoot) (wire.Component, bool) {
+	var pts []wire.ChartPoint
+	for _, s := range mapOrder {
+		if n := root.ByStatus[s]; n > 0 {
+			pts = append(pts, wire.ChartPoint{
+				Label:   statusLabels[s],
+				Value:   float64(n),
+				Display: fmt.Sprintf("%d 个知识点", n),
+			})
+		}
+	}
+	if len(pts) < 2 {
+		return wire.Component{}, false
+	}
+	return wire.Component{
+		Type:   wire.ComponentChart,
+		Key:    "map-donut",
+		Kind:   wire.ChartKindDonut,
+		Center: fmt.Sprintf("%d 个点", root.Topics),
+		Series: []wire.ChartSeries{{Name: "掌握度分布", Points: pts}},
+	}, true
+}
+
+func buildKnowledgeGraph(all []topicScore, root mapRoot, causes map[string]string, filterStatus string) (wire.Component, bool) {
+	nodes := []wire.GraphNode{{
+		ID:       "root",
+		Title:    "知识地图",
+		Subtitle: fmt.Sprintf("%d 个知识点 · %d 张卡片", root.Topics, root.Cards),
+		Icon:     wire.NavIconStar,
+		Color:    wire.ColorIndigo,
+	}}
+	var edges []wire.GraphEdge
+	budget := maxGraphTopics
+	for _, level := range mapOrder {
+		if filterStatus != "" && filterStatus != level {
+			continue
+		}
+		group := filterTopics(all, level, "")
+		if len(group) == 0 {
+			continue
+		}
+		lvlID := "lvl-" + level
+		nodes = append(nodes, wire.GraphNode{
+			ID:       lvlID,
+			Title:    statusLabels[level],
+			Subtitle: fmt.Sprintf("%d 个知识点", len(group)),
+			Tone:     statusTone(level),
+		})
+		edges = append(edges, wire.GraphEdge{From: "root", To: lvlID})
+		for idx, g := range group {
+			if budget <= 0 {
+				break
+			}
+			budget--
+			nodeID := fmt.Sprintf("tp-%s-%d", level, idx)
+			var prog *float64
+			badgeTxt := statusLabels[g.Status]
+			if g.Status != statusNew {
+				p := min(max(float64(g.Score)/100.0, 0), 1)
+				prog = &p
+				badgeTxt = fmt.Sprintf("%d 分", g.Score)
+			}
+			sub := fmt.Sprintf("%d 张卡片", len(g.Cards))
+			if g.Weak > 0 {
+				sub += fmt.Sprintf(" · %d 张薄弱", g.Weak)
+			}
+			facts := []wire.Fact{
+				{Label: "掌握状态", Value: statusLabels[g.Status]},
+				{Label: "卡片数量", Value: fmt.Sprintf("%d 张（已学 %d 张）", len(g.Cards), g.Seen)},
+			}
+			if c := causeLabels[causes[g.Topic]]; c != "" {
+				sub += " · 常错在" + c
+				facts = append(facts, wire.Fact{Label: "常见错因", Value: c})
+			}
+			nodes = append(nodes, wire.GraphNode{
+				ID:       nodeID,
+				Title:    fit(clip(oneLine(g.Topic), 80), "知识点"),
+				Subtitle: clip(sub, 120),
+				Tone:     statusTone(g.Status),
+				Badge:    &wire.Badge{Text: badgeTxt, Tone: statusTone(g.Status)},
+				Progress: prog,
+				Facts:    facts,
+				Action:   navAction("weak_topic", map[string]string{"topic": g.Topic}, &pageState{Mode: modeMap, Topic: g.Topic}, g.Topic),
+			})
+			edges = append(edges, wire.GraphEdge{From: lvlID, To: nodeID})
+		}
+	}
+	if len(nodes) <= 1 {
+		return wire.Component{}, false
+	}
+	return wire.Component{
+		Type:      wire.ComponentGraph,
+		Key:       "knowledge-graph",
+		Layout:    wire.GraphLayoutTree,
+		Direction: wire.GraphDirectionRight,
+		Nodes:     nodes,
+		Edges:     edges,
+	}, true
 }

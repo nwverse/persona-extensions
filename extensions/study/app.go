@@ -130,13 +130,19 @@ func (a *app) changed() {
 		return
 	}
 	due := len(queue(a.st, a.now(), a.loc, a.cfg.NewPerDay))
+	drafts := len(a.st.Drafts)
 	go func() {
 		badge, tone := "", ""
 		if due > 0 {
 			badge, tone = fmt.Sprint(due), wire.ToneCaution
+		} else if drafts > 0 {
+			badge, tone = fmt.Sprint(drafts), wire.ToneNeutral
 		}
 		if err := a.hub.Badge(pageID, badge, tone); err != nil {
 			log.Printf("学习：角标没更新：%v", err)
+		}
+		if err := a.hub.Invalidate(overviewCardID); err != nil {
+			log.Printf("学习：概况卡片没刷新：%v", err)
 		}
 		if err := a.hub.Invalidate(widgetID); err != nil {
 			log.Printf("学习：小组件没刷新：%v", err)

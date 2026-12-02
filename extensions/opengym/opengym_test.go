@@ -734,3 +734,56 @@ func TestConformance(t *testing.T) {
 		t.Fatalf("status without a token %+v %v", st, err)
 	}
 }
+
+func TestCautionSectionIconHeaderBadgesAndWorkoutPush(t *testing.T) {
+	f := newFakeGym(t)
+	cat, _ := fakeCatalogue(t)
+	a := testApp(t, f, cat.URL+"/zh.json")
+	ctx := context.Background()
+
+	// Forced refresh failure surfaces an amber warning icon on the banner section and a caution Metric on the card.
+	f.with(func() { f.refuse = true })
+	res, err := a.pageAction(ctx, uiRequest(pageUI, 6, "refresh", "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkView(t, res.View, false)
+	if res.View.Sections[0].Icon != wire.NavIconWarning || res.View.Sections[0].IconColor != wire.ColorAmber {
+		t.Fatalf("expected warning section icon/color on stale sync banner, got %+v", res.View.Sections[0])
+	}
+	cardView, err := a.renderCard(ctx, uiRequest(cardUI, 6, "", "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkView(t, cardView, true)
+	hasCautionMetric := false
+	for _, it := range cardView.Sections[0].Items {
+		if it.Type == wire.ComponentMetric && it.Tone == wire.ToneCaution {
+			hasCautionMetric = true
+		}
+	}
+	if !hasCautionMetric {
+		t.Fatalf("expected caution metric on offline overview card, got %+v", cardView.Sections[0].Items)
+	}
+
+	// Workout rows carry native Push state for mobile stack navigation, and workout detail uses HeaderComponent on v4+.
+	foundPush := false
+	for _, s := range res.View.Sections {
+		if s.Title == "最近训练" && len(s.Items) > 0 {
+			if s.Items[0].Action != nil && s.Items[0].Action.Push != nil {
+				foundPush = true
+			}
+		}
+	}
+	if !foundPush {
+		t.Fatal("expected recent workout row to include Action.Push")
+	}
+	detailRes, err := a.pageAction(ctx, uiRequest(pageUI, 6, "workout:w1109", "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkView(t, detailRes.View, false)
+	if detailRes.View.Sections[0].Items[0].Type != wire.ComponentHeader || len(detailRes.View.Sections[0].Items[0].Badges) == 0 {
+		t.Fatalf("expected HeaderComponent with PR badge on workout detail, got %+v", detailRes.View.Sections[0].Items[0])
+	}
+}

@@ -93,7 +93,8 @@ func program() ext.Program {
 				}
 				return a.action(ctx, r)
 			}},
-			widgetID: {Render: page((*app).renderWidget)},
+			overviewCardID: {Render: page((*app).renderCard)},
+			widgetID:       {Render: page((*app).renderWidget)},
 		},
 		Namespaces: map[string]ext.Handler{
 			"connector": func(ctx context.Context, method string, params json.RawMessage) (any, error) {

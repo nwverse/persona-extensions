@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	pageID   = "study"
-	widgetID = "study-due"
+	pageID         = "study"
+	overviewCardID = "study-card"
+	widgetID       = "study-due"
 
 	maxListRows = 100 // rows of one list on a page, well under wire.ItemsMost with the rest of the page
 )
@@ -91,11 +92,78 @@ func text(s, style string) wire.Component {
 	}
 	return wire.Component{Type: wire.ComponentText, Text: s, Style: style}
 }
+
+// navAction attaches a native stack Push alongside ID+Values so UI v3+ clients push a native screen (with edge
+// swipe-back and preserved scroll) while older clients and direct ui.action callers invoke ID+Values identically.
+func navAction(id string, values map[string]string, push *pageState, pushTitle string) *wire.Action {
+	act := &wire.Action{ID: id, Values: fitValues(values)}
+	if push != nil {
+		if encoded := ext.EncodeState(*push); len(encoded) <= wire.StateMost {
+			act.Push = &wire.Push{State: encoded, Title: fit(clip(oneLine(pushTitle), 80), "学习")}
+		}
+	}
+	return act
+}
+
+func pushTarget(id string, values map[string]string, fallbackTitle string) (*pageState, string) {
+	switch id {
+	case "go":
+		m := values["mode"]
+		switch m {
+		case modeReview:
+			return &pageState{Mode: m}, "复习"
+		case modeDrafts:
+			return &pageState{Mode: m}, "待确认"
+		case modeTopics:
+			return &pageState{Mode: m}, "知识库主题"
+		case modeNotion:
+			return &pageState{Mode: m}, "Notion"
+		case modeObsidian:
+			return &pageState{Mode: m}, "Obsidian"
+		case modeNLM:
+			return &pageState{Mode: m}, "NotebookLM"
+		case modeCards:
+			return &pageState{Mode: m}, "全部卡片"
+		case modeWrite:
+			return &pageState{Mode: m}, "写一张卡片"
+		case modeLogseq:
+			return &pageState{Mode: m}, "Logseq"
+		case modeWeak:
+			return &pageState{Mode: m}, "薄弱知识点"
+		case modeGuide:
+			return &pageState{Mode: m}, "精读学习"
+		case modeMap:
+			t := cleanTopic(values["topic"])
+			return &pageState{Mode: m, Topic: t}, cmp.Or(t, "知识地图")
+		case modeTutor:
+			if len(values["card"]) <= 64 {
+				return &pageState{Mode: m, Topic: cleanTopic(values["topic"]), Card: values["card"], Kind: kindConcept}, "Tutor 练习"
+			}
+		}
+	case "open_card":
+		if id := values["id"]; id != "" && len(id) <= 64 {
+			return &pageState{Mode: modeCard, Card: id}, cmp.Or(fallbackTitle, "卡片")
+		}
+	case "guide_show":
+		if gid := values["id"]; gid != "" && len(gid) <= 64 {
+			return &pageState{Mode: modeGuide, Guide: gid}, cmp.Or(fallbackTitle, "精读学习")
+		}
+	}
+	return nil, ""
+}
+
 func button(title, id string, values map[string]string) wire.Component {
-	return wire.Component{Type: wire.ComponentButton, Title: fit(title, "打开"), Action: &wire.Action{ID: id, Values: fitValues(values)}}
+	push, pTitle := pushTarget(id, values, title)
+	return wire.Component{Type: wire.ComponentButton, Title: fit(title, "打开"), Action: navAction(id, values, push, pTitle)}
 }
 func row(title, subtitle, id string, values map[string]string) wire.Component {
-	return wire.Component{Type: wire.ComponentRow, Title: fit(oneLine(title), "无标题"), Subtitle: clip(subtitle, wire.StringMost), Action: &wire.Action{ID: id, Values: fitValues(values)}}
+	push, pTitle := pushTarget(id, values, title)
+	return wire.Component{Type: wire.ComponentRow, Title: fit(oneLine(title), "无标题"), Subtitle: clip(subtitle, wire.StringMost), Action: navAction(id, values, push, pTitle)}
+}
+func iconRow(title, subtitle, icon, iconColor, id string, values map[string]string) wire.Component {
+	r := row(title, subtitle, id, values)
+	r.Icon, r.IconColor = icon, iconColor
+	return r
 }
 
 // fitValues holds an action's values to the 2000 characters each may have.
@@ -108,7 +176,13 @@ func fitValues(values map[string]string) map[string]string {
 	return values
 }
 func empty(title, detail string) wire.Component {
-	return wire.Component{Type: wire.ComponentEmpty, Title: fit(title, "这里还没有内容"), Text: clip(detail, wire.StringMost)}
+	return wire.Component{
+		Type:      wire.ComponentEmpty,
+		Title:     fit(title, "这里还没有内容"),
+		Detail:    clip(detail, wire.StringMost),
+		Icon:      wire.NavIconStar,
+		IconColor: wire.ColorAmber,
+	}
 }
 
 // answerBlock shows a card's answer as Markdown when it is in the subset the apps draw (https links, no images), and
@@ -173,16 +247,33 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			return nil, err
 		}
 		st.Card, st.Shown, st.Done = "", false, st.Done+1
+	case "draft_topic":
+		t := v["topic"]
+		if t == "__all__" {
+			t = ""
+		}
+		st.Topic = cleanTopic(t)
 	case "keep", "drop":
 		var ids []string
+		topicFilter := cleanTopic(v["topic"])
 		if id := v["id"]; id != "" {
 			ids = []string{id}
-		} else if v["all"] != "1" {
+		} else if topicFilter == "" && v["all"] != "1" {
 			return nil, errors.New("选一张卡片")
 		}
 		a.mu.Lock()
+		if topicFilter != "" {
+			for _, d := range a.st.Drafts {
+				if draftGroupName(d) == topicFilter {
+					ids = append(ids, d.ID)
+				}
+			}
+		}
 		n := 0
 		err := a.update(func(s *state) error {
+			if topicFilter != "" && len(ids) == 0 {
+				return nil
+			}
 			if r.Action == "keep" {
 				n = s.keepDrafts(ids, a.now())
 			} else {
@@ -496,55 +587,113 @@ func backSection() wire.Section {
 	return wire.Section{Items: []wire.Component{button("返回", "home", nil)}}
 }
 
+func dailyProgressComponent(key string, reviewed, due int) (wire.Component, bool) {
+	total := reviewed + due
+	if total <= 0 {
+		return wire.Component{}, false
+	}
+	ratio := float64(reviewed) / float64(total)
+	tone := wire.ToneCaution
+	label := fmt.Sprintf("今日复习进度 · %d / %d 张", reviewed, total)
+	if due == 0 {
+		ratio, tone, label = 1, wire.TonePositive, fmt.Sprintf("今日目标已完成 · 复习了 %d 张", reviewed)
+	}
+	return wire.Component{
+		Type: wire.ComponentProgress, Key: key,
+		Label: label, Ratio: &ratio, Tone: tone,
+	}, true
+}
+
+func sourceTile(key, title, subtitle, icon, color, mode string) wire.Tile {
+	vals := map[string]string{"mode": mode}
+	push, pTitle := pushTarget("go", vals, title)
+	return wire.Tile{
+		Key: key, Title: title, Subtitle: subtitle,
+		Icon: icon, Color: color,
+		Action: navAction("go", vals, push, pTitle),
+	}
+}
+
 func (a *app) homeView(_ pageState) *wire.View {
 	a.mu.Lock()
 	s := computeStats(a.st, a.now(), a.loc, a.cfg.NewPerDay)
 	a.mu.Unlock()
-	top := wire.Component{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
+	top := wire.Component{Type: wire.ComponentStatGrid, Key: "home-stats", Stats: []wire.Stat{
 		{Label: "待复习", Value: fmt.Sprint(s.Due), Tone: map[bool]string{true: wire.ToneCaution, false: wire.ToneNeutral}[s.Due > 0]},
 		{Label: "今天已复习", Value: fmt.Sprint(s.ReviewedToday)},
 		{Label: "连续天数", Value: fmt.Sprint(s.Streak)},
 		{Label: "已掌握", Value: fmt.Sprint(s.Mature), Detail: fmt.Sprintf("共 %d 张", s.Total)},
 	}}
 	first := []wire.Component{top}
-	if s.Due > 0 {
+	if prog, ok := dailyProgressComponent("home-progress", s.ReviewedToday, s.Due); ok {
+		first = append(first, prog)
+	}
+	switch {
+	case s.Due > 0:
 		first = append(first, button(fmt.Sprintf("开始复习（%d 张）", s.Due), "go", map[string]string{"mode": modeReview}))
-	} else if s.Total == 0 {
-		first = append(first, text("还没有卡片。从下面的笔记和知识库里做一些，或者自己写一张。", wire.TextStyleSecondary))
-	} else {
-		first = append(first, text("今天没有要复习的了。", wire.TextStyleSecondary))
+	case s.Drafts > 0:
+		first = append(first,
+			text("今天没有要复习的了，先把新生成的待确认卡片过一遍。", wire.TextStyleSecondary),
+			button(fmt.Sprintf("确认新卡片（%d 张）", s.Drafts), "go", map[string]string{"mode": modeDrafts}),
+		)
+	case s.Total == 0:
+		first = append(first, text("还没有卡片。从下面的知识库或笔记里生成第一批卡片，或者自己写一张。", wire.TextStyleSecondary))
+	default:
+		first = append(first, text("今天没有要复习的了。可以看看知识地图，或挑个薄弱点精读。", wire.TextStyleSecondary))
 	}
 	if s.RetentionN >= 10 {
 		first = append(first, text(fmt.Sprintf("最近 30 天记得的比例 %.0f%%（%d 次复习）", s.Retention*100, s.RetentionN), wire.TextStyleCaption))
 	}
 	sections := []wire.Section{{Items: first}}
-	if s.Total > 0 {
-		sections = append(sections, wire.Section{Title: "深度辅导", Items: []wire.Component{
-			row("知识地图", "按掌握度分层看全部知识点，点进去看卡片和错因", "go", map[string]string{"mode": modeMap}),
-			row("精读学习", "一节一节讲：直觉、类比、要点，再来一道随堂小测", "go", map[string]string{"mode": modeGuide}),
-			row("薄弱知识点", a.weakSummary(), "go", map[string]string{"mode": modeWeak}),
-			row("Tutor 练习", "概念辨析、填空、选择、场景变式，一步步提示，答完诊断错因", "go", map[string]string{"mode": modeTutor}),
-		}})
-	}
+
+	// Elevate pending drafts directly under the hero card so newly generated cards are never buried below sources.
 	if s.Drafts > 0 {
-		sections = append(sections, wire.Section{Items: []wire.Component{row(fmt.Sprintf("有 %d 张卡片等你确认", s.Drafts), "模型、NotebookLM 和辅导做的卡片，留下的才会排进复习", "go", map[string]string{"mode": modeDrafts})}})
+		draftRow := iconRow(fmt.Sprintf("有 %d 张卡片等你确认", s.Drafts), "模型、NotebookLM 和辅导做的卡片，留下的才会排进复习",
+			wire.NavIconBell, wire.ColorAmber, "go", map[string]string{"mode": modeDrafts})
+		draftRow.Badge = &wire.Badge{Text: fmt.Sprintf("%d 张待确认", s.Drafts), Tone: wire.ToneCaution}
+		sections = append(sections, wire.Section{Title: "待确认草稿", Icon: wire.NavIconBell, IconColor: wire.ColorAmber, Items: []wire.Component{draftRow}})
 	}
-	if s.Total == 0 {
+
+	if s.Total > 0 {
+		weakSummary := a.weakSummary()
+		mapRow := iconRow("知识地图", "按掌握度分层看全部知识点 · "+weakSummary, wire.NavIconChart, wire.ColorIndigo, "go", map[string]string{"mode": modeMap})
+		weakLink := navAction("go", map[string]string{"mode": modeWeak}, &pageState{Mode: modeWeak}, "薄弱知识点")
+		sections = append(sections, wire.Section{
+			Title: "深度辅导", Icon: wire.NavIconStar, IconColor: wire.ColorPurple,
+			Link: &wire.SectionLink{Title: "薄弱点列表", Action: *weakLink},
+			Items: []wire.Component{
+				mapRow,
+				iconRow("精读学习", "一节一节讲：直觉、类比、要点，再来一道随堂小测", wire.NavIconDoc, wire.ColorTeal, "go", map[string]string{"mode": modeGuide}),
+				iconRow("Tutor 练习", "概念辨析、填空、选择、场景变式，一步步提示并诊断错因", wire.NavIconLight, wire.ColorPurple, "go", map[string]string{"mode": modeTutor}),
+			},
+		})
+	} else {
 		// A lesson can be made from a pasted text, which needs no cards.
-		sections = append(sections, wire.Section{Title: "深度辅导", Items: []wire.Component{
-			row("精读学习", "贴一段材料，一节一节讲：直觉、类比、要点，再来一道随堂小测", "go", map[string]string{"mode": modeGuide}),
+		sections = append(sections, wire.Section{Title: "深度辅导", Icon: wire.NavIconStar, IconColor: wire.ColorPurple, Items: []wire.Component{
+			iconRow("精读学习", "贴一段材料，一节一节讲：直觉、类比、要点，再来一道随堂小测", wire.NavIconDoc, wire.ColorTeal, "go", map[string]string{"mode": modeGuide}),
 		}})
 	}
-	sections = append(sections, wire.Section{Title: "加卡片", Items: []wire.Component{
-		row("知识库主题", "从 Persona 记下的知识点做卡片", "go", map[string]string{"mode": modeTopics}),
-		row("Notion", "从分享给 integration 的页面做卡片，折叠块直接成卡", "go", map[string]string{"mode": modeNotion}),
-		row("Obsidian", "导入写了闪卡语法的笔记，或从一条笔记做卡片", "go", map[string]string{"mode": modeObsidian}),
-		row("Logseq", "导入标了 #card 的块，或从一个页面做卡片", "go", map[string]string{"mode": modeLogseq}),
-		row("NotebookLM", "读回 NotebookLM 生成的闪卡和测验", "go", map[string]string{"mode": modeNLM}),
-		row("自己写一张", "", "go", map[string]string{"mode": modeWrite}),
-	}})
+
+	sections = append(sections, wire.Section{
+		Title: "加卡片", Icon: wire.NavIconFolder, IconColor: wire.ColorBlue,
+		Footer: "优先推荐零配置的「知识库主题」与「自己写一张」；Obsidian、Logseq 与 NotebookLM 从已选电脑只读导入。",
+		Items: []wire.Component{{
+			Type: wire.ComponentGrid, Key: "source-grid", MaxColumns: 2,
+			Tiles: []wire.Tile{
+				sourceTile("src-topics", "知识库主题", "Persona 已记下的主题", wire.NavIconStar, wire.ColorAmber, modeTopics),
+				sourceTile("src-write", "自己写一张", "手写问答直接成卡", wire.NavIconDoc, wire.ColorGreen, modeWrite),
+				sourceTile("src-obsidian", "Obsidian", "闪卡语法或单篇笔记", wire.NavIconFile, wire.ColorPurple, modeObsidian),
+				sourceTile("src-logseq", "Logseq", "#card 块或图谱页面", wire.NavIconBranch, wire.ColorTeal, modeLogseq),
+				sourceTile("src-notion", "Notion", "折叠块或分享页面", wire.NavIconLink, wire.ColorBlue, modeNotion),
+				sourceTile("src-nlm", "NotebookLM", "读回闪卡与测验", wire.NavIconLight, wire.ColorIndigo, modeNLM),
+			},
+		}},
+	})
 	if s.Total > 0 {
-		sections = append(sections, wire.Section{Items: []wire.Component{row("全部卡片", fmt.Sprintf("%d 张，新卡 %d，学习中 %d，暂停 %d", s.Total, s.New, s.Learning, s.Suspended), "go", map[string]string{"mode": modeCards})}})
+		sections = append(sections, wire.Section{Items: []wire.Component{
+			iconRow("全部卡片", fmt.Sprintf("%d 张，新卡 %d，学习中 %d，暂停 %d", s.Total, s.New, s.Learning, s.Suspended),
+				wire.NavIconList, wire.ColorGray, "go", map[string]string{"mode": modeCards}),
+		}})
 	}
 	return &wire.View{Title: "学习", Sections: sections}
 }
@@ -572,8 +721,15 @@ func (a *app) reviewView(st pageState) *wire.View {
 		return &wire.View{Title: "复习", Sections: []wire.Section{{Items: []wire.Component{empty(msg, "到时间会提醒你下一批。")}}, backSection()}}
 	}
 	st.Card = c.ID
+	totalSession := st.Done + len(q)
+	ratio := float64(st.Done) / float64(max(totalSession, 1))
 	head := []wire.Component{
-		text(fmt.Sprintf("还剩 %d 张 · %s", len(q), sourceLine(c.Source)), wire.TextStyleCaption),
+		{
+			Type: wire.ComponentProgress, Key: "review-progress",
+			Label:  fmt.Sprintf("本轮复习 · 已完成 %d / %d 张", st.Done, totalSession),
+			Detail: clip(fmt.Sprintf("还剩 %d 张 · 知识点：%s · %s", len(q), topicOf(c), sourceLine(c.Source)), 200),
+			Ratio:  &ratio, Tone: wire.TonePositive,
+		},
 		text(c.Front, wire.TextStyleHeadline),
 	}
 	sections := []wire.Section{{Items: head}}
@@ -585,7 +741,13 @@ func (a *app) reviewView(st pageState) *wire.View {
 		for _, r := range ratings {
 			btns = append(btns, button(fmt.Sprintf("%s · %s", ratingLabel(r), humanGap(now, pv[r])), "grade", map[string]string{"id": c.ID, "r": ratingKey(r)}))
 		}
-		sections = append(sections, wire.Section{Items: []wire.Component{answerBlock(c.Back)}}, wire.Section{Title: "记得怎么样？", Items: btns})
+		if c.FSRS.Lapses >= 2 {
+			btns = append(btns, button(fmt.Sprintf("总忘（忘过 %d 次）· 用 Tutor 练这张卡", c.FSRS.Lapses), "go", map[string]string{"mode": modeTutor, "card": c.ID}))
+		}
+		sections = append(sections,
+			wire.Section{Title: "参考答案", Icon: wire.NavIconCheck, IconColor: wire.ColorGreen, Items: []wire.Component{answerBlock(c.Back)}},
+			wire.Section{Title: "记得怎么样？", Footer: "按刚才回忆的费力程度选，FSRS 会据此安排下一次间隔。", Items: btns},
+		)
 	}
 	sections = append(sections, backSection())
 	return &wire.View{Title: "复习", Sections: sections}
@@ -610,17 +772,61 @@ func (a *app) reviewState(st pageState) pageState {
 	return st
 }
 
-func (a *app) draftsView(_ pageState) *wire.View {
-	a.mu.Lock()
-	drafts := append([]Draft(nil), a.st.Drafts...)
-	a.mu.Unlock()
-	if len(drafts) == 0 {
-		return &wire.View{Title: "待确认", Sections: []wire.Section{{Items: []wire.Component{empty("没有等确认的卡片", "")}}, backSection()}}
+func draftGroupName(d Draft) string {
+	if t := cleanTopic(d.Topic); t != "" {
+		return t
 	}
-	sections := []wire.Section{{Footer: "这些卡片是模型、NotebookLM 或辅导做的，可能不准。留下的才会排进复习。", Items: []wire.Component{
-		button(fmt.Sprintf("全部留下（%d 张）", len(drafts)), "keep", map[string]string{"all": "1"}),
-		{Type: wire.ComponentButton, Title: "全部不要", Action: &wire.Action{ID: "drop", Values: map[string]string{"all": "1"}, Confirm: "去掉全部待确认的卡片？"}},
-	}}}
+	return cleanTopic(sourceLine(d.Source))
+}
+
+func (a *app) draftsView(st pageState) *wire.View {
+	a.mu.Lock()
+	allDrafts := append([]Draft(nil), a.st.Drafts...)
+	a.mu.Unlock()
+	if len(allDrafts) == 0 {
+		return &wire.View{Title: "待确认", Sections: []wire.Section{{Items: []wire.Component{empty("没有等确认的卡片", "从知识库、笔记或深度辅导生成的新卡片会先停在这里等你把关。")}}, backSection()}}
+	}
+
+	var groupOrder []string
+	groupCounts := map[string]int{}
+	for _, d := range allDrafts {
+		g := draftGroupName(d)
+		if g == "" {
+			g = "未分组"
+		}
+		if groupCounts[g] == 0 {
+			groupOrder = append(groupOrder, g)
+		}
+		groupCounts[g]++
+	}
+	selectedTopic := st.Topic
+	if selectedTopic != "" && groupCounts[selectedTopic] == 0 {
+		selectedTopic = ""
+	}
+
+	var drafts []Draft
+	for _, d := range allDrafts {
+		g := draftGroupName(d)
+		if g == "" {
+			g = "未分组"
+		}
+		if selectedTopic == "" || g == selectedTopic {
+			drafts = append(drafts, d)
+		}
+	}
+
+	topActions := []wire.Component{
+		button(fmt.Sprintf("全部留下（%d 张）", len(allDrafts)), "keep", map[string]string{"all": "1"}),
+	}
+	if selectedTopic != "" {
+		topActions = append(topActions, button(fmt.Sprintf("留下「%s」（%d 张）", clip(selectedTopic, 20), len(drafts)), "keep", map[string]string{"topic": selectedTopic}))
+	}
+	topActions = append(topActions, wire.Component{
+		Type: wire.ComponentButton, Role: wire.ButtonRoleDestructive, Title: "全部不要",
+		Action: &wire.Action{ID: "drop", Values: map[string]string{"all": "1"}, Confirm: "去掉全部待确认的卡片？"},
+	})
+
+	sections := []wire.Section{{Footer: "这些卡片是模型、NotebookLM 或辅导做的，可能不准。留下的才会排进复习。", Items: topActions}}
 	for i, d := range drafts {
 		if i == 30 {
 			sections = append(sections, wire.Section{Items: []wire.Component{text(fmt.Sprintf("还有 %d 张，先处理上面的", len(drafts)-30), wire.TextStyleCaption)}})
@@ -631,14 +837,32 @@ func (a *app) draftsView(_ pageState) *wire.View {
 			title += " · " + d.Topic
 		}
 		sections = append(sections, wire.Section{Title: clip(title, wire.StringMost), Items: []wire.Component{
-			text(d.Front, wire.TextStyleBody),
-			text(d.Back, wire.TextStyleSecondary),
+			text(d.Front, wire.TextStyleTitle),
+			answerBlock(d.Back),
 			button("留下", "keep", map[string]string{"id": d.ID}),
-			button("不要", "drop", map[string]string{"id": d.ID}),
+			{Type: wire.ComponentButton, Role: wire.ButtonRoleDestructive, Title: "不要", Action: &wire.Action{ID: "drop", Values: map[string]string{"id": d.ID}}},
 		}})
 	}
 	sections = append(sections, backSection())
-	return &wire.View{Title: "待确认", Sections: sections}
+	v := &wire.View{Title: "待确认", Sections: sections}
+	if len(groupOrder) >= 2 {
+		choices := []wire.Choice{{Value: "__all__", Title: fmt.Sprintf("全部来源（%d）", len(allDrafts))}}
+		for _, g := range groupOrder[:min(len(groupOrder), 25)] {
+			choices = append(choices, wire.Choice{Value: clip(g, maxTopic), Title: fmt.Sprintf("%s（%d）", clip(g, 32), groupCounts[g])})
+		}
+		val := "__all__"
+		if selectedTopic != "" {
+			val = clip(selectedTopic, maxTopic)
+		}
+		v.Filter = &wire.Filter{
+			Name:    "topic",
+			Title:   "来源 / 知识点",
+			Value:   val,
+			Choices: choices,
+			Action:  wire.Action{ID: "draft_topic"},
+		}
+	}
+	return v
 }
 
 func (a *app) topicsView(ctx context.Context, _ pageState) (*wire.View, error) {
@@ -831,7 +1055,40 @@ func writeView(_ pageState) *wire.View {
 	}}, backSection()}}
 }
 
-// ---- widget ----
+// ---- overview card & widget ----
+
+func (a *app) renderCard(_ context.Context, _ *ext.UIRequest) (*wire.View, error) {
+	a.mu.Lock()
+	s := computeStats(a.st, a.now(), a.loc, a.cfg.NewPerDay)
+	a.mu.Unlock()
+	stats := []wire.Stat{
+		{Label: "待复习", Value: fmt.Sprint(s.Due), Tone: map[bool]string{true: wire.ToneCaution, false: wire.ToneNeutral}[s.Due > 0]},
+		{Label: "今天已复习", Value: fmt.Sprint(s.ReviewedToday)},
+		{Label: "连续天数", Value: fmt.Sprintf("%d 天", s.Streak)},
+	}
+	if s.Drafts > 0 {
+		stats = append(stats, wire.Stat{Label: "待确认", Value: fmt.Sprint(s.Drafts), Tone: wire.ToneCaution})
+	} else {
+		stats = append(stats, wire.Stat{Label: "已掌握", Value: fmt.Sprint(s.Mature), Detail: fmt.Sprintf("共 %d 张", s.Total)})
+	}
+	items := []wire.Component{{Type: wire.ComponentStatGrid, Key: "card-stats", Stats: stats}}
+	if prog, ok := dailyProgressComponent("card-progress", s.ReviewedToday, s.Due); ok {
+		items = append(items, prog)
+	}
+	var next string
+	switch {
+	case s.Due > 0:
+		next = fmt.Sprintf("今天还有 %d 张到期卡片，点开就能翻卡复习。", s.Due)
+	case s.Drafts > 0:
+		next = fmt.Sprintf("今天复习完了；还有 %d 张新卡片等你确认。", s.Drafts)
+	case s.Total == 0:
+		next = "还没有卡片，点开从知识库或笔记里生成第一批卡片。"
+	default:
+		next = "今天复习完了，点开看看知识地图或精读薄弱点。"
+	}
+	items = append(items, text(next, wire.TextStyleSecondary))
+	return &wire.View{Title: "学习 · 概况", Sections: []wire.Section{{Items: items}}, RefreshAfter: 300}, nil
+}
 
 func (a *app) renderWidget(_ context.Context, r *ext.UIRequest) (*wire.View, error) {
 	a.mu.Lock()
@@ -847,10 +1104,18 @@ func (a *app) renderWidget(_ context.Context, r *ext.UIRequest) (*wire.View, err
 	var items []wire.Component
 	switch r.Family() {
 	case wire.WidgetFamilyAccessoryInline, wire.WidgetFamilyAccessoryCircular:
-		items = []wire.Component{{Type: wire.ComponentText, Text: map[bool]string{true: fmt.Sprint(s.Due), false: summary}[r.Family() == wire.WidgetFamilyAccessoryCircular], Tone: tone}}
+		items = []wire.Component{{Type: wire.ComponentText, Text: map[bool]string{true: fmt.Sprint(s.Due), false: summary}[r.Family() == wire.WidgetFamilyAccessoryCircular]}}
 	default:
 		items = []wire.Component{{Type: wire.ComponentMetric, Label: "待复习", Value: fmt.Sprint(s.Due), Tone: tone}}
 		if r.Family() != wire.WidgetFamilyAccessoryRectangular {
+			if total := s.ReviewedToday + s.Due; total > 0 {
+				ratio := float64(s.ReviewedToday) / float64(total)
+				items = append(items, wire.Component{
+					Type: wire.ComponentProgress, Style: wire.ProgressStyleRing,
+					Label: fmt.Sprintf("今日 %d/%d", s.ReviewedToday, total),
+					Ratio: &ratio, Tone: tone,
+				})
+			}
 			items = append(items, text(fmt.Sprintf("今天已复习 %d · 连续 %d 天", s.ReviewedToday, s.Streak), wire.TextStyleCaption))
 		}
 	}
