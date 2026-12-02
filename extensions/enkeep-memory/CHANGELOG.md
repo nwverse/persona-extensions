@@ -24,6 +24,13 @@
   `enkeep_rule_import` and `enkeep_rule_retire` (`reversible`, `resource_arg: "rulebook"`, `ledger: "rulebook"`),
   so the hub runs a rulebook writer's call without a phone card. Hubs read manifests strictly, so the minimum hub
   build moves to one that knows `write_policies`.
+- **One `[硬]` tier per pass.** Automatic `[硬]` escalation applies only to rules that were already active when the
+  promotion pass began; a rule Scheme A promotes to standing in the same pass is listed in the shadow manifest as
+  blocked (`promoted_to_standing_this_pass`) and may escalate on a later pass. Shadow and active modes now list the
+  same `[硬]` escalations.
+- **`hardeval people-delivery` follows the hub's recall path.** The people delivery check reads every
+  `memory.entries` page (as the hub's complete read does) and ranks decisions_query recall the hub's way, instead of
+  matching against page 1 only, where objective `person:fact:<id>` items ranked below page 1 were never found.
 
 ## 0.5.4
 
