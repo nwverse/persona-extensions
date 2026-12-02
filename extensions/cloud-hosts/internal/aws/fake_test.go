@@ -171,6 +171,22 @@ func (f *fakeAWS) serve(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(body, &c.JSON); err != nil {
 			t.Errorf("Lightsail body %q: %v", body, err)
 		}
+	case "apprunner":
+		if ct := r.Header.Get("Content-Type"); ct != "application/x-amz-json-1.0" {
+			t.Errorf("App Runner Content-Type = %q", ct)
+		}
+		target := r.Header.Get("X-Amz-Target")
+		if !strings.Contains(parts[1], "x-amz-target") {
+			t.Errorf("X-Amz-Target is not signed")
+		}
+		op, ok := strings.CutPrefix(target, "AppRunner.")
+		if !ok {
+			t.Errorf("X-Amz-Target = %q", target)
+		}
+		c.Op = op
+		if err := json.Unmarshal(body, &c.JSON); err != nil {
+			t.Errorf("App Runner body %q: %v", body, err)
+		}
 	default:
 		t.Errorf("unexpected service %q", service)
 		return
@@ -179,9 +195,12 @@ func (f *fakeAWS) serve(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, c)
 	f.mu.Unlock()
 	status, out := f.handle(c)
-	if service == "ec2" {
+	switch service {
+	case "ec2":
 		w.Header().Set("Content-Type", "text/xml;charset=UTF-8")
-	} else {
+	case "apprunner":
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+	default:
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
 	}
 	w.WriteHeader(status)

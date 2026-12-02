@@ -134,8 +134,8 @@ func parsePrivateKey(text string) (*rsa.PrivateKey, error) {
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
-// assertion is the signed JWT that asks aud for a Compute Engine access token.
-func (k *serviceKey) assertion(now time.Time, aud string) (string, error) {
+// assertion is the signed JWT that asks aud for an access token of scope.
+func (k *serviceKey) assertion(now time.Time, aud, scope string) (string, error) {
 	hdr, err := json.Marshal(struct {
 		Alg string `json:"alg"`
 		Typ string `json:"typ"`
@@ -151,7 +151,7 @@ func (k *serviceKey) assertion(now time.Time, aud string) (string, error) {
 		Aud   string `json:"aud"`
 		Iat   int64  `json:"iat"`
 		Exp   int64  `json:"exp"`
-	}{k.email, computeScope, aud, iat, iat + 3600})
+	}{k.email, scope, aud, iat, iat + 3600})
 	if err != nil {
 		return "", err
 	}
@@ -180,20 +180,112 @@ func (k *serviceKey) current() string {
 	return k.token
 }
 
+// oauthClient holds what Compute Engine and Cloud Run share: service-account keys, projects, OAuth2 token
+// exchange/caching, secret scrubbing and authenticated HTTP calls.
+type oauthClient struct {
+	http     *http.Client
+	now      func() time.Time
+	base     string
+	tokenURL string
+	scope    string
+	vendor   string
+	keys     []*serviceKey
+	accounts []*account
+	byID     map[string]*account
+	redact   *core.Redactor
+	onJoin   func() // test hook: a caller joins a token refresh another caller runs
+}
+
+func newOAuthClient(serviceAccounts string, projects []string, httpClient *http.Client, now func() time.Time,
+	base, defaultBase, tokenURL, scope, vendorName string) (*oauthClient, error) {
+	keys, err := parseKeys(serviceAccounts)
+	if err != nil {
+		return nil, err
+	}
+	c := &oauthClient{
+		http:     httpClient,
+		now:      now,
+		base:     strings.TrimSpace(base),
+		tokenURL: strings.TrimSpace(tokenURL),
+		scope:    scope,
+		vendor:   vendorName,
+		keys:     keys,
+		byID:     map[string]*account{},
+		redact:   &core.Redactor{},
+	}
+	if c.http == nil {
+		c.http = core.NewHTTPClient(core.HTTPOptions{})
+	}
+	if c.now == nil {
+		c.now = time.Now
+	}
+	if c.base == "" {
+		c.base = defaultBase
+	}
+	if c.tokenURL == "" {
+		c.tokenURL = DefaultTokenURL
+	}
+	if u, err := url.Parse(c.tokenURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		return nil, core.Failed("the configured token endpoint is not a usable URL")
+	}
+	if _, err := core.JoinURL(c.base, "", nil); err != nil {
+		return nil, err
+	}
+	c.redact.Add(c.SecretValues()...)
+	add := func(project string, k *serviceKey) error {
+		if !projectRe.MatchString(project) {
+			return core.NotSignedIn("a project named in the Google Cloud settings is not a valid project id")
+		}
+		if c.byID[project] == nil {
+			acc := &account{project: project, key: k}
+			c.byID[project] = acc
+			c.accounts = append(c.accounts, acc)
+		}
+		return nil
+	}
+	for _, k := range keys {
+		if k.project != "" {
+			if err := add(k.project, k); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, p := range core.CleanList(projects) {
+		if err := add(p, keys[0]); err != nil {
+			return nil, err
+		}
+	}
+	if len(c.accounts) == 0 {
+		return nil, core.NotSignedIn("the service-account key names no project_id and no project is configured")
+	}
+	return c, nil
+}
+
+// SecretValues are the credentials the client holds: each key's private key PEM and its key id. The client email,
+// project ids and endpoints are not credentials (Google's messages name them, and the console link carries the
+// project); access tokens are removed by scrub while they are cached and by shape.
+func (c *oauthClient) SecretValues() []string {
+	var out []string
+	for _, k := range c.keys {
+		out = append(out, k.pemText, k.keyID)
+	}
+	return out
+}
+
 // token is an access token of k: the cached one while it is fresh, otherwise one refresh that concurrent callers
 // share.
-func (a *adapter) token(ctx context.Context, k *serviceKey) (string, error) {
+func (c *oauthClient) token(ctx context.Context, k *serviceKey) (string, error) {
 	for {
 		k.mu.Lock()
-		if k.token != "" && a.now().Before(k.expiry) {
+		if k.token != "" && c.now().Before(k.expiry) {
 			tok := k.token
 			k.mu.Unlock()
 			return tok, nil
 		}
 		if f := k.flight; f != nil {
 			k.mu.Unlock()
-			if a.onJoin != nil {
-				a.onJoin()
+			if c.onJoin != nil {
+				c.onJoin()
 			}
 			select {
 			case <-f.done:
@@ -212,7 +304,7 @@ func (a *adapter) token(ctx context.Context, k *serviceKey) (string, error) {
 		k.flight = f
 		k.mu.Unlock()
 
-		tok, exp, err := a.fetchToken(ctx, k)
+		tok, exp, err := c.fetchToken(ctx, k)
 		k.mu.Lock()
 		f.token, f.err = tok, err
 		f.cancelled = err != nil && ctx.Err() != nil
@@ -230,22 +322,22 @@ func (a *adapter) token(ctx context.Context, k *serviceKey) (string, error) {
 }
 
 // fetchToken exchanges a fresh assertion at the token endpoint.
-func (a *adapter) fetchToken(ctx context.Context, k *serviceKey) (string, time.Time, error) {
+func (c *oauthClient) fetchToken(ctx context.Context, k *serviceKey) (string, time.Time, error) {
 	loc := core.Locale(ctx)
-	now := a.now()
-	asr, err := k.assertion(now, a.tokenURL)
+	now := c.now()
+	asr, err := k.assertion(now, c.tokenURL, c.scope)
 	if err != nil {
 		return "", time.Time{}, core.NotSignedIn("%s", core.T(loc, "The Google Cloud service-account key could not sign in.",
 			"Google Cloud 服务账号密钥无法登录。"))
 	}
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {asr}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tokenURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", time.Time{}, core.Failed("%s", core.T(loc, "The sign-in request could not be written.", "无法生成登录请求。"))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	resp, err := core.Do(ctx, a.http, req)
+	resp, err := core.Do(ctx, c.http, req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -257,7 +349,7 @@ func (a *adapter) fetchToken(ctx context.Context, k *serviceKey) (string, time.T
 	}
 	_ = json.Unmarshal(resp.Body, &ans)
 	if !resp.OK() {
-		desc := a.scrub(core.OneLine(ans.Description, 0))
+		desc := c.scrub(core.OneLine(ans.Description, 0))
 		switch {
 		case resp.Status == http.StatusTooManyRequests:
 			return "", time.Time{}, core.RateLimited("%s", core.T(loc, "Google Cloud's sign-in is throttling requests; try again shortly.",
@@ -271,7 +363,7 @@ func (a *adapter) fetchToken(ctx context.Context, k *serviceKey) (string, time.T
 			}
 			return "", time.Time{}, core.NotSignedIn("%s", msg)
 		}
-		return "", time.Time{}, core.StatusError(vendor+" sign-in", resp.Status, desc)
+		return "", time.Time{}, core.StatusError(c.vendor+" sign-in", resp.Status, desc)
 	}
 	if ans.AccessToken == "" {
 		return "", time.Time{}, core.Failed("%s", core.T(loc, "Google Cloud's sign-in answered without an access token.",
@@ -286,4 +378,53 @@ func (a *adapter) fetchToken(ctx context.Context, k *serviceKey) (string, time.T
 		margin = life / 2
 	}
 	return ans.AccessToken, now.Add(life - margin), nil
+}
+
+// call is one authenticated Google Cloud API request of acc; out receives the JSON answer.
+func (c *oauthClient) call(ctx context.Context, acc *account, method, path string, q url.Values, body any, out any) error {
+	tok, err := c.token(ctx, acc.key)
+	if err != nil {
+		return err
+	}
+	u, err := core.JoinURL(c.base, path, q) // path is escaped: see seg
+	if err != nil {
+		return err
+	}
+	var rd *bytes.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return core.Failed("%s", core.T(core.Locale(ctx), "The request could not be written.", "无法生成请求。"))
+		}
+		rd = bytes.NewReader(raw)
+	} else if method == http.MethodPost || method == http.MethodPatch {
+		rd = bytes.NewReader(nil)
+	}
+	var req *http.Request
+	if rd != nil {
+		req, err = http.NewRequestWithContext(ctx, method, u.String(), rd)
+	} else {
+		req, err = http.NewRequestWithContext(ctx, method, u.String(), nil)
+	}
+	if err != nil {
+		return core.Failed("%s", core.T(core.Locale(ctx), "The request could not be written.", "无法生成请求。"))
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := core.Do(ctx, c.http, req)
+	if err != nil {
+		return err
+	}
+	if !resp.OK() {
+		// The error is built while the token is still cached, so an echo of it is redacted, then the token goes.
+		aerr := c.apiError(core.Locale(ctx), resp)
+		if resp.Status == http.StatusUnauthorized {
+			acc.key.drop(tok)
+		}
+		return aerr
+	}
+	return resp.JSON(out)
 }

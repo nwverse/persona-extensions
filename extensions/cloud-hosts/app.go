@@ -10,12 +10,14 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/aws"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/core"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/digitalocean"
+	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/fly"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/gcp"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/generic"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/hetzner"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/oci"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/proxmox"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/pterodactyl"
+	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/render"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/solusvm"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/virtualizor"
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/vultr"
@@ -37,6 +39,8 @@ const (
 	secretHetzner      = "hetzner_api_token"
 	secretDigitalOcean = "digitalocean_api_token"
 	secretVultr        = "vultr_api_key"
+	secretFly          = "fly_api_token"
+	secretRender       = "render_api_key"
 	secretCustomToken  = "custom_webhook_token"
 )
 
@@ -44,7 +48,9 @@ const (
 type settings struct {
 	AWSRegions             []string `json:"aws_regions"`
 	AWSLightsailRegions    []string `json:"aws_lightsail_regions"`
+	AWSAppRunnerRegions    []string `json:"aws_apprunner_regions"`
 	GCPProjects            []string `json:"gcp_projects"`
+	GCPCloudRunRegions     []string `json:"gcp_cloud_run_regions"`
 	OCICompartments        []string `json:"oci_compartments"`
 	PterodactylURL         string   `json:"pterodactyl_url"`
 	SolusVMURL             string   `json:"solusvm_url"`
@@ -54,6 +60,8 @@ type settings struct {
 	VirtualizorFingerprint string   `json:"virtualizor_tls_fingerprint"`
 	ProxmoxURL             string   `json:"proxmox_url"`
 	ProxmoxFingerprint     string   `json:"proxmox_tls_fingerprint"`
+	FlyApps                []string `json:"fly_apps"`
+	FlyOrgs                []string `json:"fly_orgs"`
 	CustomWebhookURL       string   `json:"custom_webhook_url"`
 	CustomHosts            []string `json:"custom_hosts"`
 }
@@ -190,26 +198,42 @@ func build(cfg settings, secrets map[string]string, dataDir string) map[string]r
 	secret := func(name string) string { return strings.TrimSpace(secrets[name]) }
 	out := map[string]result{}
 
-	// AWS: one credentials file for EC2 and Lightsail; Lightsail only where its regions are named.
+	// AWS: one credentials file for EC2, Lightsail and App Runner; Lightsail and App Runner only where their regions are named.
 	if creds := secret(secretAWS); creds == "" {
 		out["aws-ec2"] = notSetUp("the AWS credentials")
 		out["aws-lightsail"] = notSetUp("the AWS credentials")
+		out["aws-app-runner"] = notSetUp("the AWS credentials")
 	} else {
 		awsCfg := aws.Config{Credentials: creds, Regions: core.CleanList(cfg.AWSRegions),
-			LightsailRegions: core.CleanList(cfg.AWSLightsailRegions), Endpoint: overrides.aws}
+			LightsailRegions: core.CleanList(cfg.AWSLightsailRegions),
+			AppRunnerRegions: core.CleanList(cfg.AWSAppRunnerRegions), Endpoint: overrides.aws}
 		out["aws-ec2"] = made(aws.NewEC2(awsCfg))
 		if len(awsCfg.LightsailRegions) == 0 {
 			out["aws-lightsail"] = notSetUp("the Lightsail regions")
 		} else {
 			out["aws-lightsail"] = made(aws.NewLightsail(awsCfg))
 		}
+		if len(awsCfg.AppRunnerRegions) == 0 {
+			out["aws-app-runner"] = notSetUp("the App Runner regions")
+		} else {
+			out["aws-app-runner"] = made(aws.NewAppRunner(awsCfg))
+		}
 	}
 
 	if keys := secret(secretGCP); keys == "" {
 		out["gcp"] = notSetUp("the Google Cloud service account key")
+		out["gcp-cloud-run"] = notSetUp("the Google Cloud service account key")
 	} else {
-		out["gcp"] = made(gcp.New(gcp.Config{ServiceAccounts: keys, Projects: core.CleanList(cfg.GCPProjects),
+		projects := core.CleanList(cfg.GCPProjects)
+		out["gcp"] = made(gcp.New(gcp.Config{ServiceAccounts: keys, Projects: projects,
 			ComputeBase: overrides.gcpCompute, TokenURL: overrides.gcpToken}))
+		runRegions := core.CleanList(cfg.GCPCloudRunRegions)
+		if len(runRegions) == 0 {
+			out["gcp-cloud-run"] = notSetUp("the Cloud Run regions")
+		} else {
+			out["gcp-cloud-run"] = made(gcp.NewCloudRun(gcp.CloudRunConfig{ServiceAccounts: keys, Projects: projects,
+				Regions: runRegions, RunBase: overrides.gcpRun, TokenURL: overrides.gcpToken}))
+		}
 	}
 
 	if conf := secret(secretOCIConfig); conf == "" {
@@ -269,6 +293,12 @@ func build(cfg settings, secrets map[string]string, dataDir string) map[string]r
 	token("vultr", "the Vultr API key", secretVultr, func(t string) (core.Adapter, error) {
 		return vultr.New(vultr.Config{Tokens: t, BaseURL: overrides.bases["vultr"]})
 	})
+	token("fly-machines", "the Fly.io API token", secretFly, func(t string) (core.Adapter, error) {
+		return fly.New(fly.Config{Tokens: t, Apps: core.CleanList(cfg.FlyApps), Orgs: core.CleanList(cfg.FlyOrgs), BaseURL: overrides.bases["fly-machines"]})
+	})
+	token("render", "the Render API key", secretRender, func(t string) (core.Adapter, error) {
+		return render.New(render.Config{Tokens: t, BaseURL: overrides.bases["render"]})
+	})
 
 	// Custom hosts: the list is the set-up; the webhook address and token are optional.
 	if hosts := core.CleanList(cfg.CustomHosts); len(hosts) == 0 {
@@ -294,7 +324,8 @@ func build(cfg settings, secrets map[string]string, dataDir string) map[string]r
 var overrides struct {
 	aws        func(service, region string) string
 	gcpCompute string
+	gcpRun     string
 	gcpToken   string
 	oci        func(service, region string) string
-	bases      map[string]string // hetzner, digitalocean, vultr
+	bases      map[string]string // hetzner, digitalocean, vultr, fly-machines, render
 }

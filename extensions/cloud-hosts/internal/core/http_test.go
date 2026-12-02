@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"io"
 	"log"
@@ -128,6 +129,10 @@ func TestDoTimeouts(t *testing.T) {
 	}
 	if NewHTTPClient(HTTPOptions{}).Timeout != 20*time.Second {
 		t.Fatal("the default timeout")
+	}
+	tr, ok := NewHTTPClient(HTTPOptions{}).Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatalf("default TLS MinVersion must be >= TLS 1.2: %+v", tr)
 	}
 }
 

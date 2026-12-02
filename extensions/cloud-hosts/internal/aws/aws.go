@@ -1,6 +1,6 @@
-// Package aws is the cloud-hosts adapter for Amazon Web Services: EC2 instances (the Query API) and Lightsail
-// instances (the JSON API), signed with a pure-Go AWS Signature Version 4 signer. An account is one profile of the
-// user's shared credentials file in one region, named "<profile>/<region>".
+// Package aws is the cloud-hosts adapter for Amazon Web Services: EC2 instances (the Query API), Lightsail
+// instances (the JSON API) and App Runner services (the JSON API), signed with a pure-Go AWS Signature Version 4
+// signer. An account is one profile of the user's shared credentials file in one region, named "<profile>/<region>".
 package aws
 
 import (
@@ -26,12 +26,14 @@ type Config struct {
 	Regions []string
 	// LightsailRegions are the Lightsail regions to look in (Lightsail is not offered when empty).
 	LightsailRegions []string
+	// AppRunnerRegions are the App Runner regions to look in (App Runner is not offered when empty).
+	AppRunnerRegions []string
 	// HTTP is the client (core.NewHTTPClient when nil).
 	HTTP *http.Client
 	// Now is the clock (time.Now when nil).
 	Now func() time.Time
-	// Endpoint overrides the base address of service ("ec2" or "lightsail") in region. Tests and overrides only:
-	// when nil the vendor's own https://ec2.<region>.amazonaws.com and https://lightsail.<region>.amazonaws.com.
+	// Endpoint overrides the base address of service ("ec2", "lightsail" or "apprunner") in region. Tests and
+	// overrides only: when nil the vendor's own https://<service>.<region>.amazonaws.com.
 	Endpoint func(service, region string) string
 }
 

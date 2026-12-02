@@ -1,7 +1,8 @@
-// Command cloud-hosts is Persona's provider of rented servers (docs/extensions/cloud-hosts.md): it answers the
-// cloud_hosts extension point (cloud.instances, cloud.instance, cloud.action, cloud.snapshots) for AWS (EC2 and
-// Lightsail), Google Compute Engine, Oracle Cloud Infrastructure, the common VPS panels (Pterodactyl / Pelican,
-// SolusVM 1 and 2, Virtualizor, Proxmox VE, Hetzner Cloud, DigitalOcean, Vultr) and servers without an API.
+// Command cloud-hosts is Persona's provider of rented servers and serverless containers (docs/extensions/cloud-hosts.md):
+// it answers the cloud_hosts extension point (cloud.instances, cloud.instance, cloud.action, cloud.snapshots) for AWS
+// (EC2, Lightsail and App Runner), Google Cloud (Compute Engine and Cloud Run), Oracle Cloud Infrastructure, Fly.io
+// Machines, Render, common VPS panels (Pterodactyl / Pelican, SolusVM 1 and 2, Virtualizor, Proxmox VE, Hetzner Cloud,
+// DigitalOcean, Vultr) and servers without an API.
 //
 // The hub starts the program with no arguments and speaks the extension protocol to it. Every credential comes from
 // the hub's sealed secrets with initialize and stays in this process: nothing is written to disk, logged or answered.

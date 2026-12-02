@@ -64,84 +64,19 @@ type account struct {
 }
 
 type adapter struct {
-	http     *http.Client
-	now      func() time.Time
-	base     string
-	tokenURL string
-	keys     []*serviceKey
-	accounts []*account
-	byID     map[string]*account
-	redact   *core.Redactor
-	onJoin   func() // test hook: a caller joins a token refresh another caller runs
+	*oauthClient
 }
 
 var projectRe = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9.-]{0,62}:)?[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
 // New is the adapter for cfg; a not_signed_in error when the keys are missing or unusable.
 func New(cfg Config) (core.Adapter, error) {
-	keys, err := parseKeys(cfg.ServiceAccounts)
+	c, err := newOAuthClient(cfg.ServiceAccounts, cfg.Projects, cfg.HTTP, cfg.Now,
+		cfg.ComputeBase, DefaultComputeBase, cfg.TokenURL, computeScope, vendor)
 	if err != nil {
 		return nil, err
 	}
-	a := &adapter{http: cfg.HTTP, now: cfg.Now, base: strings.TrimSpace(cfg.ComputeBase),
-		tokenURL: strings.TrimSpace(cfg.TokenURL), keys: keys, byID: map[string]*account{}, redact: &core.Redactor{}}
-	if a.http == nil {
-		a.http = core.NewHTTPClient(core.HTTPOptions{})
-	}
-	if a.now == nil {
-		a.now = time.Now
-	}
-	if a.base == "" {
-		a.base = DefaultComputeBase
-	}
-	if a.tokenURL == "" {
-		a.tokenURL = DefaultTokenURL
-	}
-	if u, err := url.Parse(a.tokenURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
-		return nil, core.Failed("the configured token endpoint is not a usable URL")
-	}
-	if _, err := core.JoinURL(a.base, "", nil); err != nil {
-		return nil, err
-	}
-	a.redact.Add(a.SecretValues()...)
-	add := func(project string, k *serviceKey) error {
-		if !projectRe.MatchString(project) {
-			return core.NotSignedIn("a project named in the Google Cloud settings is not a valid project id")
-		}
-		if a.byID[project] == nil {
-			acc := &account{project: project, key: k}
-			a.byID[project] = acc
-			a.accounts = append(a.accounts, acc)
-		}
-		return nil
-	}
-	for _, k := range keys {
-		if k.project != "" {
-			if err := add(k.project, k); err != nil {
-				return nil, err
-			}
-		}
-	}
-	for _, p := range core.CleanList(cfg.Projects) {
-		if err := add(p, keys[0]); err != nil {
-			return nil, err
-		}
-	}
-	if len(a.accounts) == 0 {
-		return nil, core.NotSignedIn("the service-account key names no project_id and no project is configured")
-	}
-	return a, nil
-}
-
-// SecretValues are the credentials the adapter holds: each key's private key PEM and its key id. The client email,
-// project ids and endpoints are not credentials (Google's messages name them, and the console link carries the
-// project); access tokens are removed by scrub while they are cached and by shape.
-func (a *adapter) SecretValues() []string {
-	var out []string
-	for _, k := range a.keys {
-		out = append(out, k.pemText, k.keyID)
-	}
-	return out
+	return &adapter{oauthClient: c}, nil
 }
 
 // Compute Engine's JSON.
@@ -234,55 +169,6 @@ type gSnapshot struct {
 	CreationTimestamp string `json:"creationTimestamp"`
 	DiskSizeGb        gInt   `json:"diskSizeGb"`
 	StorageBytes      gInt   `json:"storageBytes"`
-}
-
-// call is one Compute Engine request of acc; out receives the JSON answer.
-func (a *adapter) call(ctx context.Context, acc *account, method, path string, q url.Values, body any, out any) error {
-	tok, err := a.token(ctx, acc.key)
-	if err != nil {
-		return err
-	}
-	u, err := core.JoinURL(a.base, path, q) // path is escaped: see seg
-	if err != nil {
-		return err
-	}
-	var rd *bytes.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return core.Failed("%s", core.T(core.Locale(ctx), "The request could not be written.", "无法生成请求。"))
-		}
-		rd = bytes.NewReader(raw)
-	} else if method == http.MethodPost {
-		rd = bytes.NewReader(nil)
-	}
-	var req *http.Request
-	if rd != nil {
-		req, err = http.NewRequestWithContext(ctx, method, u.String(), rd)
-	} else {
-		req, err = http.NewRequestWithContext(ctx, method, u.String(), nil)
-	}
-	if err != nil {
-		return core.Failed("%s", core.T(core.Locale(ctx), "The request could not be written.", "无法生成请求。"))
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := core.Do(ctx, a.http, req)
-	if err != nil {
-		return err
-	}
-	if !resp.OK() {
-		// The error is built while the token is still cached, so an echo of it is redacted, then the token goes.
-		aerr := a.apiError(core.Locale(ctx), resp)
-		if resp.Status == http.StatusUnauthorized {
-			acc.key.drop(tok)
-		}
-		return aerr
-	}
-	return resp.JSON(out)
 }
 
 // seg is one path segment in its escaped form, for core.JoinURL. Every project, zone, name and disk put into a path

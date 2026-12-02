@@ -1,7 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -39,8 +43,8 @@ func TestManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids, custom := declared()
-	want := []string{"aws-ec2", "aws-lightsail", "gcp", "oci", "pterodactyl", "solusvm", "solusvm2", "virtualizor",
-		"proxmox", "hetzner", "digitalocean", "vultr", "custom"}
+	want := []string{"aws-ec2", "aws-lightsail", "aws-app-runner", "gcp", "gcp-cloud-run", "oci", "pterodactyl",
+		"solusvm", "solusvm2", "virtualizor", "proxmox", "hetzner", "digitalocean", "vultr", "fly-machines", "render", "custom"}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("providers %v, want %v", ids, want)
 	}
@@ -54,7 +58,13 @@ func TestManifest(t *testing.T) {
 		t.Errorf("build makes %d providers, the manifest declares %d", len(built), len(ids))
 	}
 	if custom["oci"]["keepalive"] != wire.CloudSafetyRead || custom["custom"]["probe"] != wire.CloudSafetyRead ||
-		custom["custom"]["renew"] != wire.CloudSafetyConfirm {
+		custom["custom"]["renew"] != wire.CloudSafetyConfirm ||
+		custom["aws-app-runner"]["redeploy"] != wire.CloudSafetyConfirm ||
+		custom["gcp-cloud-run"]["scale_zero"] != wire.CloudSafetyConfirm ||
+		custom["gcp-cloud-run"]["scale_warm"] != wire.CloudSafetyConfirm ||
+		custom["gcp-cloud-run"]["run_job"] != wire.CloudSafetyConfirm ||
+		custom["fly-machines"]["suspend"] != wire.CloudSafetyConfirm ||
+		custom["render"]["trigger_deploy"] != wire.CloudSafetyConfirm {
 		t.Errorf("custom actions: %v", custom)
 	}
 	var raw struct {
@@ -85,7 +95,7 @@ func TestManifest(t *testing.T) {
 	// Every secret the program reads is declared, none is required (each provider is optional), and no credential is
 	// a configuration field.
 	names := []string{secretAWS, secretGCP, secretOCIConfig, secretOCIKey, secretPterodactyl, secretSolusVM, secretSolusVM2,
-		secretVirtualizor, secretProxmox, secretHetzner, secretDigitalOcean, secretVultr, secretCustomToken}
+		secretVirtualizor, secretProxmox, secretHetzner, secretDigitalOcean, secretVultr, secretFly, secretRender, secretCustomToken}
 	var declaredSecrets []string
 	for _, s := range raw.Secrets {
 		declaredSecrets = append(declaredSecrets, s.Name)
@@ -105,8 +115,8 @@ func TestManifest(t *testing.T) {
 			}
 		}
 	}
-	for _, host := range []string{"*.amazonaws.com", "compute.googleapis.com", "oauth2.googleapis.com", "*.oraclecloud.com",
-		"api.hetzner.cloud", "api.digitalocean.com", "api.vultr.com", "config:pterodactyl_url", "config:solusvm_url",
+	for _, host := range []string{"*.amazonaws.com", "compute.googleapis.com", "run.googleapis.com", "oauth2.googleapis.com", "*.oraclecloud.com",
+		"api.hetzner.cloud", "api.digitalocean.com", "api.vultr.com", "api.machines.dev", "api.render.com", "config:pterodactyl_url", "config:solusvm_url",
 		"config:solusvm2_url", "config:virtualizor_url", "config:proxmox_url", "config:custom_webhook_url"} {
 		if !slices.Contains(raw.Permissions.Network, host) {
 			t.Errorf("permissions.network lacks %s", host)
@@ -498,5 +508,264 @@ func TestCustomHostsEndToEnd(t *testing.T) {
 	defer mu.Unlock()
 	if calls["/free-vps/reboot"] != 1 || calls["/free-vps/renew"] != 1 || calls["/free-vps/stop"] != 0 {
 		t.Fatalf("webhook calls: %v", calls)
+	}
+}
+
+// End-to-end protocol test for all 4 serverless adapters: Google Cloud Run, AWS App Runner, Fly.io Machines and Render.
+func TestServerlessEndToEnd(t *testing.T) {
+	const (
+		flyTok    = "fo1_e2e-fly-token-0001"
+		renderTok = "rnd_e2e-render-key-0001"
+		gcpTok    = "ya29.e2e-cloud-run-access-token-0001"
+		awsKey    = "AKIAEXAMPLEEXAMPLE00"
+		awsSec    = "test-e2e-aws-secret-key-0000000000000000"
+		arArn     = "arn:aws:apprunner:us-east-1:123456789012:service/edge-api/8fe1e10304f84fd2b0df550fe98a71fa"
+	)
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	saRaw, err := json.Marshal(map[string]string{
+		"type":           "service_account",
+		"project_id":     "proj-serverless",
+		"private_key_id": "kid-e2e-0001",
+		"private_key":    string(pemBytes),
+		"client_email":   "runner@proj-serverless.iam.gserviceaccount.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	counts := map[string]int{}
+
+	// Mock GCP OAuth2 + Cloud Run v2 API.
+	gcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/token" {
+			fmt.Fprintf(w, `{"access_token":%q,"expires_in":3600,"token_type":"Bearer"}`, gcpTok)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+gcpTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprintf(w, `{"error":{"code":401,"status":"UNAUTHENTICATED","message":"bad token %s"}}`, r.Header.Get("Authorization"))
+			return
+		}
+		counts["gcp:"+r.Method+" "+r.URL.Path]++
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/proj-serverless/locations/us-central1/services":
+			fmt.Fprint(w, `{"services":[{"name":"projects/proj-serverless/locations/us-central1/services/web","uri":"https://web-xyz.a.run.app","ingress":"INGRESS_TRAFFIC_ALL","latestReadyRevision":"projects/proj-serverless/locations/us-central1/services/web/revisions/web-00001","terminalCondition":{"type":"Ready","state":"CONDITION_SUCCEEDED"},"template":{"scaling":{"minInstanceCount":1,"maxInstanceCount":5},"containers":[{"image":"gcr.io/demo/web:v1","resources":{"limits":{"cpu":"1000m","memory":"512Mi"}}}]}}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/proj-serverless/locations/us-central1/services/web":
+			fmt.Fprint(w, `{"name":"projects/proj-serverless/locations/us-central1/services/web","uri":"https://web-xyz.a.run.app","ingress":"INGRESS_TRAFFIC_ALL","latestReadyRevision":"projects/proj-serverless/locations/us-central1/services/web/revisions/web-00001","terminalCondition":{"type":"Ready","state":"CONDITION_SUCCEEDED"},"template":{"scaling":{"minInstanceCount":1,"maxInstanceCount":5},"containers":[{"image":"gcr.io/demo/web:v1","resources":{"limits":{"cpu":"1000m","memory":"512Mi"}}}]}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/proj-serverless/locations/us-central1/jobs":
+			fmt.Fprint(w, `{"jobs":[{"name":"projects/proj-serverless/locations/us-central1/jobs/etl","terminalCondition":{"type":"Ready","state":"CONDITION_SUCCEEDED"},"template":{"taskCount":2,"template":{"containers":[{"image":"gcr.io/demo/etl:v1"}]}}}]}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/v2/projects/proj-serverless/locations/us-central1/services/web":
+			fmt.Fprint(w, `{"name":"op-scale","done":false}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/projects/proj-serverless/locations/us-central1/jobs/etl:run":
+			fmt.Fprint(w, `{"name":"op-run","done":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"code":404,"status":"NOT_FOUND","message":"not found"}}`)
+		}
+	}))
+	defer gcpSrv.Close()
+
+	// Mock AWS App Runner API.
+	awsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		target := r.Header.Get("X-Amz-Target")
+		counts["aws:"+target]++
+		switch target {
+		case "AppRunner.ListServices":
+			fmt.Fprintf(w, `{"ServiceSummaryList":[{"ServiceArn":%q,"ServiceName":"edge-api","ServiceId":"8fe1e10304f84fd2b0df550fe98a71fa","ServiceUrl":"edge-api.us-east-1.awsapprunner.com","Status":"RUNNING"}]}`, arArn)
+		case "AppRunner.DescribeService":
+			fmt.Fprintf(w, `{"Service":{"ServiceArn":%q,"ServiceName":"edge-api","ServiceId":"8fe1e10304f84fd2b0df550fe98a71fa","ServiceUrl":"edge-api.us-east-1.awsapprunner.com","Status":"RUNNING","InstanceConfiguration":{"Cpu":"1024","Memory":"2048"}}}`, arArn)
+		case "AppRunner.StartDeployment":
+			fmt.Fprint(w, `{"OperationId":"op-deploy-1"}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"__type":"InvalidRequestException","message":"unknown target"}`)
+		}
+	}))
+	defer awsSrv.Close()
+
+	// Mock Fly.io Machines API.
+	flySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+flyTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprintf(w, `{"error":"invalid %s"}`, r.Header.Get("Authorization"))
+			return
+		}
+		counts["fly:"+r.Method+" "+r.URL.Path]++
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/edge/machines":
+			fmt.Fprint(w, `[{"id":"m001","name":"edge-nrt","state":"started","region":"nrt","private_ip":"fdaa:0:1::2","config":{"image":"registry.fly.io/edge:v1","guest":{"cpu_kind":"shared","cpus":1,"memory_mb":256}}}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/apps/edge/machines/m001/suspend":
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"not found"}`)
+		}
+	}))
+	defer flySrv.Close()
+
+	// Mock Render API.
+	renderSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+renderTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprintf(w, `{"message":"invalid %s"}`, r.Header.Get("Authorization"))
+			return
+		}
+		counts["render:"+r.Method+" "+r.URL.Path]++
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/services":
+			fmt.Fprint(w, `[{"cursor":"c1","service":{"id":"srv-e2e0001","name":"api-render","type":"web_service","suspended":"not_suspended","dashboardUrl":"https://dashboard.render.com/web/srv-e2e0001","serviceDetails":{"url":"https://api-render.onrender.com","region":"oregon","plan":"starter","runtime":"docker","numInstances":1}}}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/services/srv-e2e0001/deploys":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"id":"dep-1","status":"created"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"not found"}`)
+		}
+	}))
+	defer renderSrv.Close()
+
+	overrides.gcpToken = gcpSrv.URL + "/token"
+	overrides.gcpRun = gcpSrv.URL + "/v2"
+	overrides.aws = func(service, region string) string { return awsSrv.URL }
+	overrides.bases = map[string]string{
+		"fly-machines": flySrv.URL + "/v1",
+		"render":       renderSrv.URL + "/v1",
+	}
+	defer func() {
+		overrides.gcpToken = ""
+		overrides.gcpRun = ""
+		overrides.aws = nil
+		overrides.bases = nil
+	}()
+
+	secrets := map[string]string{
+		secretGCP:    string(saRaw),
+		secretAWS:    "[default]\naws_access_key_id = " + awsKey + "\naws_secret_access_key = " + awsSec + "\n",
+		secretFly:    flyTok,
+		secretRender: renderTok,
+	}
+	allSecrets := []string{flyTok, renderTok, gcpTok, awsKey, awsSec, "kid-e2e-0001"}
+
+	h := start(t, settings{
+		AWSAppRunnerRegions: []string{"us-east-1"},
+		GCPCloudRunRegions:  []string{"us-central1"},
+		FlyApps:             []string{"edge"},
+	}, secrets)
+
+	// 1. Google Cloud Run: list (1 service + 1 job), scale_zero (idempotent), run_job.
+	var runList wire.CloudInstanceList
+	if err := h.Call("cloud.instances", wire.CloudInstancesParams{Contribution: "gcp-cloud-run", Locale: "en", Refresh: true}, &runList); err != nil {
+		t.Fatal(err)
+	}
+	noLeak(t, runList, allSecrets...)
+	if len(runList.Instances) != 2 {
+		t.Fatalf("gcp-cloud-run instances: %+v", runList)
+	}
+	for i := 0; i < 2; i++ {
+		var res wire.CloudActionResult
+		if err := h.Call("cloud.action", wire.CloudActionParams{
+			Contribution: "gcp-cloud-run", Locale: "en",
+			Instance: wire.CloudInstanceRef{Account: "proj-serverless", ID: "service/us-central1/web"},
+			Action:   wire.CloudActionKindCustom, Custom: "scale_zero", RequestID: "e2e-cr-s0",
+		}, &res); err != nil || res.Status != wire.CloudActionStatusAccepted {
+			t.Fatalf("gcp-cloud-run scale_zero: %+v %v", res, err)
+		}
+		noLeak(t, res, allSecrets...)
+	}
+	if err := h.Call("cloud.action", wire.CloudActionParams{
+		Contribution: "gcp-cloud-run", Locale: "en",
+		Instance: wire.CloudInstanceRef{Account: "proj-serverless", ID: "job/us-central1/etl"},
+		Action:   wire.CloudActionKindCustom, Custom: "run_job", RequestID: "e2e-cr-run",
+	}, nil); err != nil {
+		t.Fatalf("gcp-cloud-run run_job: %v", err)
+	}
+
+	// 2. AWS App Runner: list + redeploy (idempotent).
+	var arList wire.CloudInstanceList
+	if err := h.Call("cloud.instances", wire.CloudInstancesParams{Contribution: "aws-app-runner", Locale: "en", Refresh: true}, &arList); err != nil {
+		t.Fatal(err)
+	}
+	noLeak(t, arList, allSecrets...)
+	if len(arList.Instances) != 1 || arList.Instances[0].ID != arArn {
+		t.Fatalf("aws-app-runner instances: %+v", arList)
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.Call("cloud.action", wire.CloudActionParams{
+			Contribution: "aws-app-runner", Locale: "en",
+			Instance: wire.CloudInstanceRef{Account: "default/us-east-1", ID: arArn},
+			Action:   wire.CloudActionKindCustom, Custom: "redeploy", RequestID: "e2e-ar-dep",
+		}, nil); err != nil {
+			t.Fatalf("aws-app-runner redeploy: %v", err)
+		}
+	}
+
+	// 3. Fly.io Machines: list + suspend (idempotent).
+	var flyList wire.CloudInstanceList
+	if err := h.Call("cloud.instances", wire.CloudInstancesParams{Contribution: "fly-machines", Locale: "en", Refresh: true}, &flyList); err != nil {
+		t.Fatal(err)
+	}
+	noLeak(t, flyList, allSecrets...)
+	if len(flyList.Instances) != 1 || flyList.Instances[0].ID != "edge/m001" {
+		t.Fatalf("fly-machines instances: %+v", flyList)
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.Call("cloud.action", wire.CloudActionParams{
+			Contribution: "fly-machines", Locale: "en",
+			Instance: wire.CloudInstanceRef{Account: "default", ID: "edge/m001"},
+			Action:   wire.CloudActionKindCustom, Custom: "suspend", RequestID: "e2e-fly-susp",
+		}, nil); err != nil {
+			t.Fatalf("fly-machines suspend: %v", err)
+		}
+	}
+
+	// 4. Render: list + trigger_deploy (idempotent).
+	var renderList wire.CloudInstanceList
+	if err := h.Call("cloud.instances", wire.CloudInstancesParams{Contribution: "render", Locale: "en", Refresh: true}, &renderList); err != nil {
+		t.Fatal(err)
+	}
+	noLeak(t, renderList, allSecrets...)
+	if len(renderList.Instances) != 1 || renderList.Instances[0].ID != "srv-e2e0001" {
+		t.Fatalf("render instances: %+v", renderList)
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.Call("cloud.action", wire.CloudActionParams{
+			Contribution: "render", Locale: "en",
+			Instance: wire.CloudInstanceRef{Account: "default", ID: "srv-e2e0001"},
+			Action:   wire.CloudActionKindCustom, Custom: "trigger_deploy", RequestID: "e2e-rnd-dep",
+		}, nil); err != nil {
+			t.Fatalf("render trigger_deploy: %v", err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if counts["gcp:PATCH /v2/projects/proj-serverless/locations/us-central1/services/web"] != 1 ||
+		counts["gcp:POST /v2/projects/proj-serverless/locations/us-central1/jobs/etl:run"] != 1 ||
+		counts["aws:AppRunner.StartDeployment"] != 1 ||
+		counts["fly:POST /v1/apps/edge/machines/m001/suspend"] != 1 ||
+		counts["render:POST /v1/services/srv-e2e0001/deploys"] != 1 {
+		t.Fatalf("unexpected mutation counts (idempotency violated): %v", counts)
 	}
 }

@@ -55,6 +55,15 @@ func NewHTTPClient(o HTTPOptions) *http.Client {
 				return nil
 			},
 		}
+	} else {
+		if t.TLSClientConfig != nil {
+			t.TLSClientConfig = t.TLSClientConfig.Clone()
+			if t.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+				t.TLSClientConfig.MinVersion = tls.VersionTLS12
+			}
+		} else {
+			t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
 	}
 	timeout := o.Timeout
 	if timeout <= 0 {

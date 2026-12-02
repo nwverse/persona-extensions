@@ -14,7 +14,9 @@ Each vendor is its own provider (a `cloud_hosts` contribution). A provider you h
 | --- | --- | --- | --- | --- | --- |
 | Amazon EC2 (`aws-ec2`) | `aws` | `<profile>/<region>` | EC2 instance id | `start`, `stop`, `reboot`, `force_stop`, `sync_ip`, `snapshot_list`, `snapshot_create`, `console` | none |
 | Amazon Lightsail (`aws-lightsail`) | `aws` | `<profile>/<region>` | instance name | `start`, `stop`, `reboot`, `force_stop`, `sync_ip`, `snapshot_list`, `snapshot_create`, `console` | none |
+| AWS App Runner (`aws-app-runner`) | `aws` | `<profile>/<region>` | service ARN | `start` (resume), `stop` (pause), `reboot` (deploy), `sync_ip`, `console` | `redeploy` (confirm) |
 | Google Compute Engine (`gcp`) | `gcp` | project id | `<zone>/<name>` | `start`, `stop`, `hard_reset`, `sync_ip`, `snapshot_list`, `snapshot_create`, `console` | none |
+| Google Cloud Run (`gcp-cloud-run`) | `gcp` | project id | `service/<region>/<name>` or `job/<region>/<name>` | Service: `start` (min=1), `stop` (min=0), `reboot` (new revision), `sync_ip`, `console`; Job: `start` (run), `stop` (cancel), `sync_ip`, `console` | `scale_zero` (confirm), `scale_warm` (confirm), `run_job` (confirm) |
 | Oracle Cloud Infrastructure (`oci`) | `oci` | profile name | instance OCID | `start`, `stop`, `reboot`, `hard_reset`, `force_stop`, `sync_ip`, `console` | `keepalive` (read) |
 | Pterodactyl / Pelican Panel (`pterodactyl`) | `pterodactyl` | key name | server identifier | `start`, `stop`, `reboot`, `force_stop`, `sync_ip`, `snapshot_list`, `snapshot_create` (backups), `console` | none |
 | SolusVM (`solusvm`) | `solusvm` | `v1` | your label (`vps` for a single `key:hash`) | `start`, `stop`, `reboot`, `sync_ip`, `console` | none |
@@ -24,6 +26,8 @@ Each vendor is its own provider (a `cloud_hosts` contribution). A provider you h
 | Hetzner Cloud (`hetzner`) | `hetzner` | token name | server id | `start`, `stop`, `reboot`, `hard_reset`, `force_stop`, `sync_ip`, `snapshot_list`, `snapshot_create`, `console` | none |
 | DigitalOcean (`digitalocean`) | `digitalocean` | token name | droplet id | `start`, `stop`, `reboot`, `hard_reset`, `force_stop`, `sync_ip`, `snapshot_list`, `snapshot_create`, `console` | none |
 | Vultr (`vultr`) | `vultr` | key name | instance id | `start`, `hard_reset`, `force_stop`, `sync_ip`, `snapshot_create`, `console` | none |
+| Fly.io Machines (`fly-machines`) | `fly` | token name | `<app>/<machine_id>` | `start`, `stop`, `reboot`, `sync_ip`, `console` | `suspend` (confirm) |
+| Render (`render`) | `render` | key name | service id (`srv-...`) | `start` (resume), `stop` (suspend), `reboot` (restart), `sync_ip`, `console` | `trigger_deploy` (confirm) |
 | Custom hosts (`custom`) | `custom` | `custom` | the host's `name` | the ones you gave a webhook for, `sync_ip`, `console` | `renew` (confirm), `probe` (read) |
 
 An instance offers only what fits its state: a stopped one offers `start`, a running one the ways to stop and restart it. An action a vendor does not have is left out rather than faked: Vultr has no graceful shutdown, so `stop` is not offered there, and its restart is a hard one, offered as `hard_reset`. A token name is `default` when the secret holds a single credential.
@@ -77,7 +81,9 @@ Credentials are the extension's secrets: the hub seals them, hands them only to 
 | --- | --- | --- | --- |
 | Amazon EC2 | `aws_regions` (default `us-east-1`) | `aws_credentials` | The text of an AWS credentials file: `[default]` and further profiles with `aws_access_key_id`, `aws_secret_access_key` and optionally `aws_session_token`. Every profile is read in every region. |
 | Amazon Lightsail | `aws_lightsail_regions` | `aws_credentials` | The same secret. Lightsail is offered only when regions are named. |
+| AWS App Runner | `aws_apprunner_regions` | `aws_credentials` | The same secret. App Runner is offered only when regions are named. |
 | Google Compute Engine | `gcp_projects` (optional, read with the first key) | `gcp_service_account` | A service-account JSON key; several keys one after another for several projects. |
+| Google Cloud Run | `gcp_projects` (optional), `gcp_cloud_run_regions` (e.g. `us-central1` or `-` for all regions) | `gcp_service_account` | The same service-account secret (with Cloud Run Admin permissions). Cloud Run is offered only when regions are named. |
 | Oracle Cloud Infrastructure | `oci_compartments` (optional) | `oci_config`, `oci_private_key` | The text of an OCI configuration file (`[DEFAULT]` with `user`, `fingerprint`, `tenancy`, `region`), and the unencrypted PEM private key of that API key. |
 | Pterodactyl / Pelican | `pterodactyl_url` | `pterodactyl_api_key` | A client API key; `name=key` per line for several logins. |
 | SolusVM | `solusvm_url`, `solusvm_tls_fingerprint` | `solusvm_credentials` | `key:hash`; `label=key:hash` per line for several servers (SolusVM 1 has one pair per server). |
@@ -87,9 +93,11 @@ Credentials are the extension's secrets: the hub seals them, hands them only to 
 | Hetzner Cloud | none | `hetzner_api_token` | A read and write project token; `name=token` per line for several projects. |
 | DigitalOcean | none | `digitalocean_api_token` | A personal access token; `name=token` per line for several accounts. |
 | Vultr | none | `vultr_api_key` | The API key; `name=key` per line for several accounts. |
+| Fly.io Machines | `fly_apps` (optional), `fly_orgs` (optional, defaults to `personal`) | `fly_api_token` | A Fly.io personal, org or deploy token (`fo1_...` or `FlyV1 ...`); `name=token` per line for several accounts. |
+| Render | none | `render_api_key` | A Render API key (`rnd_...`); `name=key` per line for several accounts. |
 | Custom hosts | `custom_hosts`, `custom_webhook_url` | `custom_webhook_token` (optional) | A Bearer token for your webhooks, at least 8 characters. |
 
-Give each credential the least it needs. For AWS, an IAM user limited to `ec2:DescribeInstances`, `ec2:StartInstances`, `ec2:StopInstances`, `ec2:RebootInstances`, `ec2:DescribeSnapshots`, `ec2:CreateSnapshot`, `ec2:CreateTags` and the matching `lightsail:` actions. For Google Cloud, a service account with Compute Instance Admin (v1) on the project. For Oracle Cloud, a policy that allows `manage instance-family`, `read virtual-network-family` and `read metrics` in the compartment. For Proxmox VE, a token with `VM.Audit`, `VM.PowerMgmt` and `VM.Snapshot`, and `VM.GuestAgent.Audit` (`VM.Monitor` before Proxmox VE 9) so the addresses of virtual machines can be read through the guest agent.
+Give each credential the least it needs. For AWS, an IAM user limited to `ec2:DescribeInstances`, `ec2:StartInstances`, `ec2:StopInstances`, `ec2:RebootInstances`, `ec2:DescribeSnapshots`, `ec2:CreateSnapshot`, `ec2:CreateTags`, the matching `lightsail:` actions and `apprunner:ListServices`, `apprunner:DescribeService`, `apprunner:PauseService`, `apprunner:ResumeService`, `apprunner:StartDeployment`. For Google Cloud, a service account with Compute Instance Admin (v1) and/or Cloud Run Admin (`roles/run.admin`) on the project. For Oracle Cloud, a policy that allows `manage instance-family`, `read virtual-network-family` and `read metrics` in the compartment. For Proxmox VE, a token with `VM.Audit`, `VM.PowerMgmt` and `VM.Snapshot`, and `VM.GuestAgent.Audit` (`VM.Monitor` before Proxmox VE 9) so the addresses of virtual machines can be read through the guest agent.
 
 A panel address must be `https`. For a SolusVM 1, Virtualizor or Proxmox VE panel with a self-signed certificate, put the SHA-256 fingerprint of that certificate (64 hex digits; colons and spaces are allowed) in the panel's fingerprint setting: the connection is then accepted for exactly that certificate, and certificate checking is never switched off. Pterodactyl / Pelican and SolusVM 2 have no such setting and need a certificate a public authority signed.
 
@@ -97,7 +105,7 @@ A panel address must be `https`. For a SolusVM 1, Virtualizor or Proxmox VE pane
 
 The program reaches only what the manifest's `permissions.network` names:
 
-- `*.amazonaws.com` (the regional EC2 and Lightsail endpoints), `compute.googleapis.com` and `oauth2.googleapis.com`, `*.oraclecloud.com` (the regional Compute and Monitoring endpoints), `api.hetzner.cloud`, `api.digitalocean.com`, `api.vultr.com`;
+- `*.amazonaws.com` (the regional EC2, Lightsail and App Runner endpoints), `compute.googleapis.com`, `run.googleapis.com` and `oauth2.googleapis.com`, `*.oraclecloud.com` (the regional Compute and Monitoring endpoints), `api.hetzner.cloud`, `api.digitalocean.com`, `api.vultr.com`, `api.machines.dev`, `api.render.com`;
 - the panel and webhook addresses you wrote in the settings (`config:pterodactyl_url`, `config:solusvm_url`, `config:solusvm2_url`, `config:virtualizor_url`, `config:proxmox_url`, `config:custom_webhook_url`), over `https` only.
 
 It follows no redirect, so a credential is never carried to an address an answer points at.
