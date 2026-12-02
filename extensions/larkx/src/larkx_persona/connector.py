@@ -166,8 +166,8 @@ class Connector:
         self.suffix = suffix if len(suffix) >= AGENT_SUFFIX_LEAST else AGENT_SUFFIX
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
         self.mention = True
-        # A group request carries its topic as the channel message's thread: the hub keeps one conversation per topic
-        # (setting agent_group_topics).
+        # A request (group or direct chat) carries its topic or reply-chain root as the channel message's thread: the
+        # hub keeps one conversation per topic/chain (setting agent_group_topics).
         self.topics = True
         # A non-topic /agent reply opens a thread under the request by default (setting agent_reply_in_thread). When
         # False, replies to non-topic requests stay in the main chat stream as quoted replies, while requests already
@@ -511,9 +511,10 @@ class Connector:
         return payload
 
     def _thread(self, m):
-        """The topic a group request belongs to, "" for a direct chat: the topic it was written in, or the one its answer
-        opens under it (channel_send replies under the same root). The hub gives each one a conversation of its own."""
-        if not self.topics or (m.get("chat_kind") or "group") != "group":
+        """The topic or reply chain a request belongs to (group or direct chat): the root it was written under, or the
+        request itself when it starts a new thread/chain (channel_send replies under the same root). Returns "" when
+        agent_group_topics is off so requests route to the channel's default target."""
+        if not self.topics:
             return ""
         return "%s:%s" % (m["chat"], m.get("root") or m["id"])
 
@@ -1484,7 +1485,7 @@ def _channel_routing(m, topics=True):
         out["chat_kind"] = "direct"
         return out
     if not topics:
-        # agent_group_topics=False sends all group/topic requests to the channel's default target: keep chat_id,
+        # agent_group_topics=False sends all requests to the channel's default target: keep chat_id,
         # suppress topic_id and group/topic classification so per_topic and per_group_and_topic do not split them.
         return out
     topic_id = ""
