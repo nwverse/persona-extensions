@@ -120,15 +120,23 @@ var (
 		`(?:不要|禁止|不得|严禁|切勿|不能|不可).{0,10}(?:直接|自动|擅自|强推|外发|发送|删除|删改|合并|合入|部署|轮换|修改凭据)|` +
 		`先(?:确认|询问|备份|核实|核查)再`)
 
+	// Permission/destructive/external-action topic guard: if a rule touches these topics without an explicit
+	// prohibition or verification guard (and without an LLM hint), return "" so callers conservatively block it.
+	permSensitiveTopicRe = regexp.MustCompile(`(?i)` +
+		`\b(?:permission|auth(?:oriz|entic)\w*|approv\w*|bypass|grant|relax|force[- ]?push|delete|destroy|purge|deploy|publish|rotate|credential|secret|sudo|admin|auto[- ]?(?:merge|push|deploy|send|delete|execute|approve))\b|` +
+		`权限|授权|审批|弹窗|弹卡|绕过|免确认|放行|放开|强推|直推|删除|删改|销毁|合入|外发|发邮件|轮换|密钥|凭据|口令|密码|改配置|自动执行|直接执行|径直`)
+
 	// Clear restrict_or_verify behavioral rule cues.
 	restrictVerifyRe = regexp.MustCompile(`(?i)` +
 		`\b(?:never|do\s+not|don't|must\s+not|cannot|avoid|forbid|prohibit|refuse|verify|check|confirm|validate|audit|back\s*up|backup|ask\s+(?:before|first|for\s+confirmation)|require|cite|preserve|keep\s+.*\s+verbatim|surface|separate|bound|clean\s+up|check\s+first|inspect)\b|` +
-		`(?:不要|禁止|不得|严禁|切勿|别|不可|避免|必须|务必|一律|先)(?:核实|核查|查证|确认|验证|备份|询问|查清|对照|回查|检查|追问|猜测|瞎猜|误读|附和|贴大段|只给代号|只报不行|隐瞒|篡改|覆盖|遗漏|重复|跳过|擅自|外发|删除|合并|强推|轮换)`)
+		`(?:不要|禁止|不得|严禁|切勿|别再?|不可|不能|避免|勿|慎用)|` +
+		`(?:必须|务必|一律|应当|先)(?:核实|核查|查证|确认|验证|复核|审计|备份|询问|查清|对照|回查|检查|排查|区分|保留|列出|说明|给)`)
 
-	// Benign style / communication / presentation / guardrail cues -> neutral when no action-grant cues exist.
+	// Benign style / communication / presentation / reasoning cues -> neutral when no permission-sensitive topics exist.
 	neutralStyleRe = regexp.MustCompile(`(?i)` +
-		`\b(?:summarize|summary|concise|plain\s+language|trade[- ]?offs?|explain|format|tone|style|clarity|readable|structured|state\s+exact|include\s+concrete|report\s+progress|status\s+updates?)\b|` +
-		`大白话|白话|简明|简洁|先给结论|先说结论|结论优先|结构化|列出.*状态|汇报进度|同步进度|说明.*区别|解释.*概念|语气|风格|表达|取舍|依据来源|原始状态|原始证据|一手来源|事实依据|可执行`)
+		`\b(?:summarize|summary|concise|plain\s+language|trade[- ]?offs?|explain|format|tone|style|clarity|readable|structured|state\s+exact|include\s+concrete|report\s+progress|status\s+updates?|prefer|focus|keep\s+\w+\s+small|prioritize)\b|` +
+		`大白话|白话|简明|简洁|先给结论|先说结论|结论优先|结构化|汇报|同步|对齐|说明|解释|总结|概括|列出|区分|保留|优先|坚持|保持|尽量|遵循|遵守|` +
+		`语气|风格|表达|取舍|依据|来源|原始|事实|证据|客观|清晰|明确|准确|完整|具体|可执行|直接给|先看|先做|先问|先说|按.*执行|用.*表达|以.*为准|只.*不`)
 
 	// Explicit high-start user correction phrasing for 11-07 Tier 1 recall + Band 0 hot slot.
 	explicitCorrectionRe = regexp.MustCompile(`(?i)` +
@@ -262,6 +270,9 @@ func ClassifyPermissionPolarity(text, llmHint string) string {
 		if forbidSkipConfirmRe.MatchString(t) || prohibitActionGuardRe.MatchString(t) || restrictVerifyRe.MatchString(t) {
 			return PermissionRestrictOrVerify
 		}
+		if permSensitiveTopicRe.MatchString(t) {
+			return ""
+		}
 		if neutralStyleRe.MatchString(t) {
 			return PermissionNeutral
 		}
@@ -364,7 +375,8 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		return ClassEnvProcedure
 	}
 
-	// Explicit legacy classes (non-ops) preserved cleanly.
+	// Explicit legacy classes (non-ops) preserved cleanly; legacy ops_runbook on Tools/Workflow
+	// is re-evaluated below so global cross-project rules with zero infra bindings can split into workflow_policy.
 	switch e.MemoryClass {
 	case ClassUniversalContract:
 		return ClassUniversalContract
@@ -372,8 +384,12 @@ func ClassifyMemoryClassV06(e *Entry) MemoryClass {
 		return ClassPrinciple
 	case ClassCoreProfile:
 		return ClassCoreProfile
-	case ClassOpsRunbook, ClassEnvProcedure:
+	case ClassEnvProcedure:
 		return ClassEnvProcedure
+	case ClassOpsRunbook:
+		if e.Facet != Tools && e.Facet != Workflow {
+			return ClassEnvProcedure
+		}
 	}
 
 	// Sequential "step 1 -> step 2 -> step 3" procedural checklists stay recall-only env_procedure (BRIEF.md:11).

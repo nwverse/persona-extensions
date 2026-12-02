@@ -505,7 +505,7 @@ func ClassifyOpsRunbook(e *Entry) bool {
 	if e.MemoryClassV06 != "" {
 		return e.MemoryClassV06 == ClassEnvProcedure || e.MemoryClassV06 == ClassOpsRunbook
 	}
-	if e.MemoryClass == ClassOpsRunbook || e.MemoryClass == ClassEnvProcedure {
+	if e.MemoryClass == ClassEnvProcedure || (e.MemoryClass == ClassOpsRunbook && e.Facet != Tools && e.Facet != Workflow) {
 		return true
 	}
 	if e.Facet == World || e.Facet == People {
@@ -535,6 +535,12 @@ func ClassifyOpsRunbook(e *Entry) bool {
 			opsterms.Match(txt) {
 			return true
 		}
+	}
+	// Lift blanket Tools ban ONLY for explicitly global or cross-project rules with zero concrete infra bindings;
+	// unclassified Tools entries default safely to env_procedure/ops_runbook (v0.6 P0-4/P1-1).
+	if e.Facet == Tools {
+		crossProject := e.Leverage != nil && (e.Leverage.Reach == ReachCrossProject || e.Leverage.Reach == ReachEveryTurn)
+		return !(hasGlobal || crossProject)
 	}
 	return false
 }

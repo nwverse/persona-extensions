@@ -563,23 +563,33 @@ func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
 		return entry.ClassEphemeral
 	}
 	if st != nil {
-		var sawWorkflow, sawUniversal bool
-		for _, e := range backingEntriesForRule(r, st) {
-			mc := entry.ClassifyMemoryClassV06(e)
-			switch mc {
-			case entry.ClassEphemeral:
-				return entry.ClassEphemeral
-			case entry.ClassUniversalContract:
-				sawUniversal = true
-			case entry.ClassWorkflowPolicy:
-				sawWorkflow = true
+		bks := backingEntriesForRule(r, st)
+		if len(bks) > 0 {
+			var sawUniversal, sawWorkflow, sawPrinciple, sawEnv bool
+			for _, e := range bks {
+				switch entry.ClassifyMemoryClassV06(e) {
+				case entry.ClassUniversalContract:
+					sawUniversal = true
+				case entry.ClassWorkflowPolicy:
+					sawWorkflow = true
+				case entry.ClassPrinciple:
+					sawPrinciple = true
+				case entry.ClassEnvProcedure, entry.ClassOpsRunbook:
+					sawEnv = true
+				}
 			}
-		}
-		if sawUniversal {
-			return entry.ClassUniversalContract
-		}
-		if sawWorkflow {
-			return entry.ClassWorkflowPolicy
+			switch {
+			case sawUniversal:
+				return entry.ClassUniversalContract
+			case sawWorkflow:
+				return entry.ClassWorkflowPolicy
+			case sawPrinciple:
+				return entry.ClassPrinciple
+			case sawEnv:
+				return entry.ClassEnvProcedure
+			default:
+				return entry.ClassEphemeral
+			}
 		}
 	}
 	if r.GuardrailExempt || r.Kind == KindGuardrail {
@@ -847,12 +857,23 @@ func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool
 		return true, "assistant_reporting_script"
 	}
 	if st != nil {
-		for _, e := range backingEntriesForRule(r, st) {
-			if entry.IsAdhocIncidentShell(e) {
-				return true, "adhoc_incident_shell"
+		bks := backingEntriesForRule(r, st)
+		if len(bks) > 0 {
+			allAdhoc := true
+			allScript := true
+			for _, e := range bks {
+				if !entry.IsAdhocIncidentShell(e) {
+					allAdhoc = false
+				}
+				if !entry.IsAssistantReportingScript(e) {
+					allScript = false
+				}
 			}
-			if entry.IsAssistantReportingScript(e) {
+			if allScript {
 				return true, "assistant_reporting_script"
+			}
+			if allAdhoc {
+				return true, "adhoc_incident_shell"
 			}
 		}
 	}
