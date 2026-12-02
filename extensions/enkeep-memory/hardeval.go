@@ -97,7 +97,7 @@ type heQuestions struct {
 
 func hardevalCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: hardeval build|run|collab-build|collab-run|standing [flags]")
+		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild [flags]")
 	}
 	switch args[0] {
 	case "build":
@@ -110,6 +110,8 @@ func hardevalCmd(args []string) error {
 		return collabRun(args[1:])
 	case "collab-why":
 		return collabWhy(args[1:])
+	case "people-delivery":
+		return collabPeopleDelivery(args[1:])
 	case "standing":
 		return hardevalStanding(args[1:])
 	case "l1-rebuild":

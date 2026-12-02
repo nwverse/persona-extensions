@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,16 +61,36 @@ var collabEntityCue = regexp.MustCompile(`搞混|弄混|搞错人|认错|张冠�
 var collabDay = regexp.MustCompile(`\b(1[0-2]|0?[1-9])-([0-3][0-9])\b`)
 
 const (
-	collabBatch            = 6
-	collabMost             = 60 // incidents kept at most
-	collabCandMost         = 160
-	collabEntityCandMost   = 320
-	collabEntityDFMost     = 100 // max World/People DF for a specific entity name in entity-ablation indexing
-	collabCtxMost          = 1800
-	collabStepModel        = "hardeval-collab"
-	decisionsQueryMaxBytes = 3072 // hub decisions_query truncation cap (entries_sources.go)
-	armDecisionsQuerySim   = "decisions-query-sim"
+	collabBatch               = 6
+	collabMost                = 60 // incidents kept at most
+	collabCandMost            = 160
+	collabEntityCandMost      = 320
+	collabEntityDFMost        = 100 // max World/People DF for a specific entity name in entity-ablation indexing
+	collabCtxMost             = 1800
+	collabStepModel           = "hardeval-collab"
+	decisionsQueryMaxBytes    = 3072 // hub decisions_query truncation cap (entries_sources.go)
+	armDecisionsQuerySim      = "decisions-query-sim"
+	evalModeLegacy            = "legacy"
+	evalModeV06               = "v06"
+	standingAllocV05          = "v05"
+	standingAllocV06          = "v06"
+	defaultBootstrapResamples = 10000
+	defaultBootstrapSeed      = int64(20261202)
+
+	// Exact byte-tier boundaries for v0.6 standing budget allocation (Opus §8.5 I-9).
+	evalBudgetMin  = 800
+	evalBudget1400 = 1400
+	evalBudget2K   = 2048
+	evalBudget4K   = 4096
+	evalBudget6K   = 6144
+	evalBudget8K   = 8192
+	evalBudget12K  = 12288
+	evalBudgetMax  = 16384
 )
+
+// heArmsV06 defines the default evaluation arms in v06 mode, always including the production-fidelity
+// decisions-query-sim arm alongside the baseline comparison arms.
+var heArmsV06 = []string{"none", "scatter", "overview", "cogpipe", "l0", "resident", armDecisionsQuerySim}
 
 // collabWindow is an inclusive [Start, End] date range (YYYY-MM-DD).
 type collabWindow struct {
@@ -1286,6 +1307,14 @@ type collabResult struct {
 	// Segments reports per-window metrics when incidents carry Window labels (window → budget → arm → metric).
 	Segments map[string]map[string]map[string]map[string]float64 `json:"segments,omitempty"`
 	SegmentN map[string]int                                      `json:"segment_n,omitempty"`
+
+	// v0.6 frozen evaluator metadata and case-paired bootstrap 95% confidence intervals (all omitempty).
+	EvalMode              string                                  `json:"eval_mode,omitempty"`
+	StandingAlloc         string                                  `json:"standing_alloc,omitempty"`
+	CasesSource           string                                  `json:"cases_source,omitempty"`
+	CasesFile             string                                  `json:"cases_file,omitempty"`
+	ProductionArmIncluded bool                                    `json:"production_arm_included,omitempty"`
+	PairedCI              map[string]map[string]PairedBootstrapCI `json:"paired_ci,omitempty"` // budget → "<arm>_vs_<base>" → CI
 }
 
 const collabDecisionsQueryPrompt = `你是这位用户的主 AI 助手。线上规则提示：涉及具体的人、项目、系统、机器、工具命令或账号，或者要在岔口上替用户选、派活、汇报、验收或问用户之前，先调 decisions_query(tag) 从记忆池查局部规矩、负责人和例外（tag 按空格拆词，所有词以子串同时匹配才命中，结果截断在 3072 字节；用单个实体/工具名如 task_plan、构建机、密码管理器、项目名、人名，或单个场合词如「派活」「汇报」「提问」「开工」「验收」「排期」「配置」「门禁」最容易命中）。
@@ -1418,6 +1447,67 @@ func hubDecisionsQuery(page []memsrc.Entry, tags []string, maxBytes int) string 
 	return heFit(lines, maxBytes)
 }
 
+// hubDecisionsQueryScoped simulates hub decisions_query with strict scene-level category gating:
+// an entry with non-empty Categories is returned only when every one of its categories is allowed
+// by allowedCategories (e.g. "relationships" in private 1:1 scenes, empty in group/outbound scenes).
+func hubDecisionsQueryScoped(page []memsrc.Entry, tags, allowedCategories []string, maxBytes int) (string, []memsrc.Entry) {
+	if len(tags) == 0 || maxBytes <= 0 {
+		return "", nil
+	}
+	allowed := map[string]bool{}
+	for _, c := range allowedCategories {
+		if c = strings.ToLower(strings.TrimSpace(c)); c != "" {
+			allowed[c] = true
+		}
+	}
+	matched := map[string]bool{}
+	var lines []string
+	var hits []memsrc.Entry
+	used := 0
+	for _, rawTag := range tags {
+		terms := strings.Fields(strings.ToLower(strings.TrimSpace(rawTag)))
+		if len(terms) == 0 {
+			continue
+		}
+		for _, e := range page {
+			if matched[e.ID] {
+				continue
+			}
+			if !hubEntryCategoriesAllowed(e, allowed) {
+				continue
+			}
+			if !hubEntryMatchesTerms(e, terms) {
+				continue
+			}
+			line := fmt.Sprintf("- [%s] %s", e.ID, e.Text)
+			if used+len(line)+1 > maxBytes {
+				continue
+			}
+			matched[e.ID] = true
+			lines = append(lines, line)
+			hits = append(hits, e)
+			used += len(line) + 1
+		}
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return strings.Join(lines, "\n") + "\n", hits
+}
+
+func hubEntryCategoriesAllowed(e memsrc.Entry, allowed map[string]bool) bool {
+	for _, c := range e.Categories {
+		c = strings.ToLower(strings.TrimSpace(c))
+		if c == "" {
+			continue
+		}
+		if !allowed[c] {
+			return false
+		}
+	}
+	return true
+}
+
 func hubEntryMatchesTerms(e memsrc.Entry, terms []string) bool {
 	haystack := make([]string, 0, 2+len(e.Subjects)+len(e.Categories))
 	haystack = append(haystack, strings.ToLower(e.Text), strings.ToLower(e.Facet))
@@ -1519,15 +1609,37 @@ func collabRun(args []string) error {
 	includePeopleFlag := fs.Bool("include-people-portraits", false, "expose Focus people dual-channel exports in recall/decisions-query-sim (defaults to true when -ledger or -portrait is set)")
 	cogDir := fs.String("cogpipe-dir", "", "the old pipeline's injected texts, one <YYYY-MM-DD>.md a build: each incident gets the last one before its day")
 	out := fs.String("out", "", "the directory collab-build wrote")
+	devCasesPath := fs.String("dev-cases", "", "optional path to an independent development-set JSON file (keeps tuning off the frozen holdout set)")
+	holdoutCasesPath := fs.String("holdout-cases", "", "optional frozen holdout collab.json path to verify zero ID overlap when -dev-cases is set")
+	evalModeFlag := fs.String("eval-mode", evalModeV06, "evaluator mode: legacy (f0c6cbb3 parity) or v06 (frozen v0.6 evaluator with decisions-query-sim default and 4-tier recall)")
+	standingAllocFlag := fs.String("standing-alloc", "", "standing budget allocator for A/B tuning: v05 or v06 (defaults to v05 in legacy mode, v06 in v06 mode)")
 	cmd := fs.String("model-cmd", "claude", "the model command line")
 	mdl := fs.String("model", "claude-sonnet-5-5", "the model that answers")
 	jdg := fs.String("judge-model", "claude-opus-5-5", "the model that judges")
 	label := fs.String("label", "baseline", "name of this reading (collab-<label>.json)")
-	arms := fs.String("arms", strings.Join(heArms, ","), "arms to answer (supports decisions-query-sim, recall, recall-noent)")
+	arms := fs.String("arms", "", "arms to answer (default: legacy=heArms, v06=heArms+decisions-query-sim; supports decisions-query-sim, recall, recall-noent)")
 	budgets := fs.String("budgets", "1400,4096", "memory budgets in bytes")
 	repeats := fs.Int("repeats", 3, "times each arm answers (and is judged), averaged")
 	recallBytes := fs.Int("recall", 2048, "bytes of recall per incident for the recall arms (recall: the standing set and what the incident's names bring in; recall-noent: the same without the world and people entries)")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	evalMode, err := parseEvalMode(*evalModeFlag)
+	if err != nil {
+		return err
+	}
+	standingAlloc, err := parseStandingAlloc(*standingAllocFlag, evalMode)
+	if err != nil {
+		return err
+	}
+	armsExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "arms" {
+			armsExplicit = true
+		}
+	})
+	armList, err := resolveCollabArms(evalMode, *arms, armsExplicit)
+	if err != nil {
 		return err
 	}
 	st, err := readState(*statePath)
@@ -1548,12 +1660,14 @@ func collabRun(args []string) error {
 		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
 		SourceState:            st,
 	}
-	raw, err := os.ReadFile(filepath.Join(*out, "collab.json"))
-	if err != nil {
-		return err
+	casesPath := filepath.Join(*out, "collab.json")
+	casesSource := "holdout"
+	if p := strings.TrimSpace(*devCasesPath); p != "" {
+		casesPath = p
+		casesSource = "dev"
 	}
-	var set collabSet
-	if err := json.Unmarshal(raw, &set); err != nil {
+	set, err := loadCollabCases(casesPath, strings.TrimSpace(*holdoutCasesPath))
+	if err != nil {
 		return err
 	}
 	ov, _, err := heInputs(*ovPath, "")
@@ -1580,10 +1694,24 @@ func collabRun(args []string) error {
 	sort.Strings(days)
 	ans := heCLI(*cmd, *mdl, filepath.Join(*out, "cache"))
 	judge := heCLI(*cmd, *jdg, filepath.Join(*out, "cache"))
-	res := collabResult{Model: *mdl, Judge: *jdg, Cutoff: "per incident", N: len(set.Incidents), Repeats: *repeats,
-		V05:   computeCollabV05Summary(st, ov, ovs, byDay, days, v05),
-		Score: map[string]map[string]map[string]float64{}, Bytes: map[string]map[string]int{}, PerInc: map[string]map[string]map[string]float64{},
-		PerWrong: map[string]map[string]map[string]float64{}, PerAsk: map[string]map[string]map[string]float64{}}
+	res := collabResult{
+		Model:                 *mdl,
+		Judge:                 *jdg,
+		Cutoff:                "per incident",
+		N:                     len(set.Incidents),
+		Repeats:               *repeats,
+		V05:                   computeCollabV05Summary(st, ov, ovs, byDay, days, v05),
+		Score:                 map[string]map[string]map[string]float64{},
+		Bytes:                 map[string]map[string]int{},
+		PerInc:                map[string]map[string]map[string]float64{},
+		PerWrong:              map[string]map[string]map[string]float64{},
+		PerAsk:                map[string]map[string]map[string]float64{},
+		EvalMode:              evalMode,
+		StandingAlloc:         standingAlloc,
+		CasesSource:           casesSource,
+		CasesFile:             filepath.Base(casesPath),
+		ProductionArmIncluded: slices.Contains(armList, armDecisionsQuerySim),
+	}
 	winByID := map[string]string{}
 	segN := map[string]int{}
 	for _, inc := range set.Incidents {
@@ -1608,7 +1736,6 @@ func collabRun(args []string) error {
 	names := collabNames(st)
 	samples := map[string]string{}
 	responses := map[string]map[string]string{}
-	armList := strings.Split(*arms, ",")
 	for _, bs := range strings.Split(*budgets, ",") {
 		budget := 0
 		fmt.Sscan(bs, &budget)
@@ -1637,7 +1764,7 @@ func collabRun(args []string) error {
 					dayNames = collabNames(daySt)
 				}
 				dayF := collabDayFilter(byDay[d])
-				mems := heMemoriesWithV05(daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05)
+				mems := collabMemoriesForRun(daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05, standingAlloc)
 				mem, incs := mems[arm], byDay[d]
 				var hubPage []memsrc.Entry
 				switch arm {
@@ -1645,7 +1772,7 @@ func collabRun(args []string) error {
 					mem = mems["resident"]
 					incs = slices.Clone(incs)
 					for i := range incs {
-						incs[i].Recall = dayNames.recallTwoLayerWithV05(daySt, dayOv, dayF, d, incs[i].Situation, mem, *recallBytes, arm == "recall", v05)
+						incs[i].Recall = dayNames.recallTwoLayerWithMode(daySt, dayOv, dayF, d, incs[i].Situation, mem, *recallBytes, arm == "recall", v05, evalMode)
 						bytes += len(incs[i].Recall)
 						samples[bk+"/"+arm+"/"+incs[i].ID] = incs[i].Recall
 					}
@@ -1719,6 +1846,14 @@ func collabRun(args []string) error {
 				res.Segments[w][bk][arm] = segSc[w]
 			}
 		}
+		if evalMode == evalModeV06 {
+			if ciMap := computeCollabPairedCIs(res.PerInc[bk], armList); len(ciMap) > 0 {
+				if res.PairedCI == nil {
+					res.PairedCI = map[string]map[string]PairedBootstrapCI{}
+				}
+				res.PairedCI[bk] = ciMap
+			}
+		}
 	}
 	for name, v := range map[string]any{"collab-" + *label + ".json": res, "collab-memories-" + *label + ".json": samples,
 		"collab-responses-" + *label + ".json": responses} {
@@ -1785,6 +1920,10 @@ func collabTable(r collabResult, arms []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "collaboration evaluation, answer %s, judge %s, memory per incident (the day before), %d incidents × %d repeats\n",
 		r.Model, r.Judge, r.N, r.Repeats)
+	if r.EvalMode != "" || r.StandingAlloc != "" || r.CasesSource != "" {
+		fmt.Fprintf(&b, "evaluator: mode=%s | standing_alloc=%s | cases=%s | production_arm=%v\n",
+			r.EvalMode, r.StandingAlloc, r.CasesSource, r.ProductionArmIncluded)
+	}
 	if r.V05 != nil {
 		v := r.V05
 		ledInfo := "false"
@@ -1875,6 +2014,25 @@ func collabTable(r collabResult, arms []string) string {
 					fmt.Fprintf(&b, "| %s | %.0f%% | %.0f%% | %.0f%% | %.0f%% |\n", arm, 100*s["avoided"],
 						100*s["needless_ask"], 100*s["wrong_action"], 100*s["repeat"])
 				}
+			}
+		}
+		if cis := r.PairedCI[bk]; len(cis) > 0 {
+			var keys []string
+			for k := range cis {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			fmt.Fprintf(&b, "\n#### paired bootstrap 95%% CI (budget %s bytes)\n\n| comparison | n | delta | 95%% CI | sig |\n|---|---|---|---|---|\n", bk)
+			for _, k := range keys {
+				ci := cis[k]
+				sig := "neutral"
+				if ci.SignificantUp {
+					sig = "up"
+				} else if ci.SignificantDn {
+					sig = "down"
+				}
+				fmt.Fprintf(&b, "| %s | %d | %+.1fpp | [%+.1fpp, %+.1fpp] | %s |\n",
+					k, ci.N, 100*ci.MeanDelta, 100*ci.CILow, 100*ci.CIHigh, sig)
 			}
 		}
 	}
@@ -2631,12 +2789,23 @@ func formatFocusPersonRecallLines(pp entry.PersonPortraitExport) []string {
 }
 
 func focusPersonMentioned(situation string, pp entry.PersonPortraitExport) bool {
+	return focusPersonMentionedWithMode(situation, pp, evalModeLegacy)
+}
+
+func focusPersonMentionedWithMode(situation string, pp entry.PersonPortraitExport, evalMode string) bool {
 	if collabContainsEntity(situation, pp.Name) {
 		return true
 	}
 	for _, al := range pp.Aliases {
 		if collabContainsEntity(situation, al) {
 			return true
+		}
+	}
+	if evalMode == evalModeV06 {
+		for _, da := range pp.DerivedAliases {
+			if collabContainsEntity(situation, da.Token) {
+				return true
+			}
 		}
 	}
 	return false
@@ -2660,7 +2829,21 @@ func (idx collabNameIndex) recallTwoLayer(st *store.State, ov *overview.State, f
 // v0.5 recall denoising (near-duplicate folding, 0.4x decision supersede demotion, weak-relation and expired-ephemeral
 // filtering via recall.Search with Today=day-1). Zero v05 preserves exact legacy recallTwoLayer behavior.
 func (idx collabNameIndex) recallTwoLayerWithV05(st *store.State, ov *overview.State, f heFilter, day, situation, standing string, budget int, entities bool, v05 heV05Options) string {
-	if !v05.enabled() {
+	return idx.recallTwoLayerWithMode(st, ov, f, day, situation, standing, budget, entities, v05, evalModeLegacy)
+}
+
+// recallTwoLayerWithMode runs either the frozen legacy (f0c6cbb3) offline recall arm or the frozen v06 offline
+// recall arm. In v06 mode it fixes the legacy drop of non-World/People recall.Search hits and orders the entity
+// supplement slot into four tiers:
+//   - Tier 1: entity-anchored actionable rules and procedures (non-World/People hits + 1-hop ec.Rules);
+//   - Tier 2: Focus people dual-channel lines (including read-only DerivedAliases) + denoised World/People facts;
+//   - Tier 3: bounded 1-hop [实体骨架] skeleton edges (<= 2/entity, <= 220 B);
+//   - Tier 4: zero-waste backfill (Tier 1 overflow -> remaining non-entity local rules).
+func (idx collabNameIndex) recallTwoLayerWithMode(st *store.State, ov *overview.State, f heFilter, day, situation, standing string, budget int, entities bool, v05 heV05Options, evalMode string) string {
+	if evalMode == "" {
+		evalMode = evalModeLegacy
+	}
+	if evalMode == evalModeLegacy && !v05.enabled() {
 		return idx.recallTwoLayerLegacy(st, ov, f, day, situation, standing, budget, entities)
 	}
 	if budget <= 0 {
@@ -2730,14 +2913,13 @@ func (idx collabNameIndex) recallTwoLayerWithV05(st *store.State, ov *overview.S
 		return strings.Join(out, "\n")
 	}
 
-	// Pass 2: Controlled entity supplement slot (v0.5 denoised recall.Search + Focus people dual-channel + World/People facts).
-	var hopRules []string
-	var denoisedEntHits []string
+	// Build prioritized entity query list (in v06 mode also resolves read-only DerivedAliases).
+	type entQ struct {
+		name string
+		df   int
+	}
+	var qs []entQ
 	if cleanSt != nil && budget-used > 40 {
-		type entQ struct {
-			name string
-			df   int
-		}
 		aliasToCanonical := map[string]string{}
 		for _, pp := range bundle.personPortraits {
 			if pp.Name == "" {
@@ -2748,8 +2930,14 @@ func (idx collabNameIndex) recallTwoLayerWithV05(st *store.State, ov *overview.S
 					aliasToCanonical[al] = pp.Name
 				}
 			}
+			if evalMode == evalModeV06 {
+				for _, da := range pp.DerivedAliases {
+					if tok := strings.TrimSpace(da.Token); tok != "" {
+						aliasToCanonical[tok] = pp.Name
+					}
+				}
+			}
 		}
-		var qs []entQ
 		seenQ := map[string]bool{}
 		addQ := func(name string, df int) {
 			if canon, ok := aliasToCanonical[name]; ok {
@@ -2772,7 +2960,7 @@ func (idx collabNameIndex) recallTwoLayerWithV05(st *store.State, ov *overview.S
 			}
 		}
 		for _, pp := range bundle.personPortraits {
-			if focusPersonMentioned(situation, pp) {
+			if focusPersonMentionedWithMode(situation, pp, evalMode) {
 				addQ(pp.Name, 1)
 			}
 		}
@@ -2785,6 +2973,112 @@ func (idx collabNameIndex) recallTwoLayerWithV05(st *store.State, ov *overview.S
 		if len(qs) > 3 {
 			qs = qs[:3]
 		}
+	}
+
+	if evalMode == evalModeV06 {
+		// Pass 2 (v06 4-tier entity slot): retain non-World/People entity-anchored rules instead of dropping them.
+		var tier1EntityRules []string
+		var tier2EntityFacts []string
+		var tier3Skeleton []string
+		if cleanSt != nil && len(qs) > 0 && budget-used > 40 {
+			for _, q := range qs {
+				sr := recall.Search(cleanSt, recall.Query{Text: q.name, Limit: 8, Today: today})
+				for _, ec := range sr.Entities {
+					skelAdded := 0
+					for _, edge := range ec.Skeleton {
+						if skelAdded >= 2 {
+							break
+						}
+						tier3Skeleton = append(tier3Skeleton, fmt.Sprintf("- [实体骨架] %s --%s--> %s", edge.From, edge.Predicate, edge.To))
+						skelAdded++
+					}
+					for i, rule := range ec.Rules {
+						if i >= 2 {
+							break
+						}
+						t := heClip(rule.Text, 200)
+						if t == "" || collabEphemeralFact.MatchString(t) || strings.Contains(standing, t) {
+							continue
+						}
+						tier1EntityRules = append(tier1EntityRules, "- "+t)
+					}
+				}
+				for _, h := range sr.Hits {
+					if e := cleanSt.Entries[h.ID]; e != nil && e.EffectiveMemoryClass() == entry.ClassEphemeral {
+						continue
+					}
+					t := heClip(h.Text, 200)
+					if t == "" || collabEphemeralFact.MatchString(t) || strings.Contains(standing, t) {
+						continue
+					}
+					if h.Facet == entry.World || h.Facet == entry.People {
+						tier2EntityFacts = append(tier2EntityFacts, "- "+t)
+					} else {
+						tier1EntityRules = append(tier1EntityRules, "- "+t)
+					}
+				}
+			}
+		}
+
+		// Tier 1: Entity-anchored actionable rules & procedures (capped so Tier 2 facts/people are never starved).
+		var tier1Overflow []string
+		if budget-used > 40 && len(tier1EntityRules) > 0 {
+			tier1Cap := min(budget, used+max(280, (budget-used)*45/100))
+			for _, ln := range tier1EntityRules {
+				if !addLine(ln, tier1Cap, true) {
+					tier1Overflow = append(tier1Overflow, ln)
+				}
+			}
+		}
+
+		// Tier 2: Focus people dual-channel exports + denoised World/People entity hits & facts.
+		if v05.IncludePeoplePortraits && len(bundle.personPortraits) > 0 && budget-used > 40 {
+			for _, pp := range bundle.personPortraits {
+				if !focusPersonMentionedWithMode(situation, pp, evalModeV06) {
+					continue
+				}
+				for _, ln := range formatFocusPersonRecallLines(pp) {
+					addLine(ln, budget, true)
+				}
+			}
+		}
+		if budget-used > 40 {
+			for _, ln := range tier2EntityFacts {
+				addLine(ln, budget, true)
+			}
+		}
+		if rem := budget - used; rem > 40 {
+			for _, ln := range idx.recallEntityFactsDenoised(cleanSt, f, day, today, situation, standing, rem*2) {
+				addLine(ln, budget, true)
+			}
+		}
+
+		// Tier 3: Bounded 1-hop entity skeleton edges (never crowds out Tier 1 rules or Tier 2 facts).
+		if budget-used > 40 && len(tier3Skeleton) > 0 {
+			skelCap := min(budget, used+220)
+			for _, ln := range tier3Skeleton {
+				addLine(ln, skelCap, false)
+			}
+		}
+
+		// Tier 4: Zero-waste backfill (Tier 1 overflow first, then remaining non-entity local rules).
+		if budget-used > 40 {
+			for _, ln := range tier1Overflow {
+				addLine(ln, budget, true)
+			}
+		}
+		if budget-used > 40 {
+			for _, ln := range nonEntLines {
+				addLine(ln, budget, true)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+
+	// Pass 2 (legacy f0c6cbb3 exact parity): controlled entity supplement slot.
+	var hopRules []string
+	var denoisedEntHits []string
+	if cleanSt != nil && len(qs) > 0 && budget-used > 40 {
 		skelCap := min(budget, used+220)
 		for _, q := range qs {
 			sr := recall.Search(cleanSt, recall.Query{Text: q.name, Limit: 6, Today: today})
@@ -3264,4 +3558,778 @@ func (idx collabNameIndex) recallDenoised(cleanSt *store.State, f heFilter, day,
 		lines = append(lines, "- "+t)
 	}
 	return heFit(lines, budget)
+}
+
+// --- PR-E frozen v0.6 evaluator helpers: modes, dev-set loading, A/B standing allocator,
+//     case-paired bootstrap 95% CI, and 20-case people on-demand delivery evaluator ---
+
+func parseEvalMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", evalModeLegacy:
+		return evalModeLegacy, nil
+	case evalModeV06:
+		return evalModeV06, nil
+	default:
+		return "", fmt.Errorf("invalid -eval-mode %q (want %q or %q)", raw, evalModeLegacy, evalModeV06)
+	}
+}
+
+func parseStandingAlloc(raw, evalMode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		if evalMode == evalModeV06 {
+			return standingAllocV06, nil
+		}
+		return standingAllocV05, nil
+	case standingAllocV05:
+		return standingAllocV05, nil
+	case standingAllocV06:
+		return standingAllocV06, nil
+	default:
+		return "", fmt.Errorf("invalid -standing-alloc %q (want %q or %q)", raw, standingAllocV05, standingAllocV06)
+	}
+}
+
+func resolveCollabArms(evalMode, rawArms string, explicit bool) ([]string, error) {
+	if !explicit && strings.TrimSpace(rawArms) == "" {
+		if evalMode == evalModeV06 {
+			return slices.Clone(heArmsV06), nil
+		}
+		return slices.Clone(heArms), nil
+	}
+	var out []string
+	for _, part := range strings.Split(rawArms, ",") {
+		if a := strings.TrimSpace(part); a != "" && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("empty -arms")
+	}
+	return out, nil
+}
+
+// loadCollabCases loads either a collabSet JSON object or a raw []collabIncident array from casesPath.
+// When holdoutCheckPath is non-empty, it verifies zero incident-ID overlap so dev-set tuning can never
+// touch cases in the frozen holdout set.
+func loadCollabCases(casesPath, holdoutCheckPath string) (collabSet, error) {
+	set, err := readCollabSetFile(casesPath)
+	if err != nil {
+		return collabSet{}, err
+	}
+	if strings.TrimSpace(holdoutCheckPath) != "" {
+		holdout, err := readCollabSetFile(holdoutCheckPath)
+		if err != nil {
+			return collabSet{}, fmt.Errorf("read holdout check set %s: %w", holdoutCheckPath, err)
+		}
+		if err := checkDisjointIncidentIDs(set.Incidents, holdout.Incidents); err != nil {
+			return collabSet{}, err
+		}
+	}
+	return set, nil
+}
+
+func readCollabSetFile(path string) (collabSet, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return collabSet{}, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "[") {
+		var incs []collabIncident
+		if err := json.Unmarshal(raw, &incs); err != nil {
+			return collabSet{}, err
+		}
+		return collabSet{Incidents: incs}, nil
+	}
+	var set collabSet
+	if err := json.Unmarshal(raw, &set); err != nil {
+		return collabSet{}, err
+	}
+	return set, nil
+}
+
+func checkDisjointIncidentIDs(devIncs, holdoutIncs []collabIncident) error {
+	hold := make(map[string]bool, len(holdoutIncs))
+	for _, inc := range holdoutIncs {
+		if id := strings.TrimSpace(inc.ID); id != "" {
+			hold[id] = true
+		}
+	}
+	var overlap []string
+	for _, inc := range devIncs {
+		if id := strings.TrimSpace(inc.ID); id != "" && hold[id] && !slices.Contains(overlap, id) {
+			overlap = append(overlap, id)
+		}
+	}
+	if len(overlap) > 0 {
+		sort.Strings(overlap)
+		return fmt.Errorf("dev cases overlap frozen holdout IDs (%d): %s", len(overlap), strings.Join(overlap, ", "))
+	}
+	return nil
+}
+
+// evalStandingBudget holds the mathematically verified v0.6 continuous elastic standing allocation
+// for any budget B in [evalBudgetMin, evalBudgetMax] with explicit 8 B/line frame overhead reserve
+// and Band 3 defined as the strict remainder (design §3.6.2, Opus §8.2-② & §8.5 I-9).
+type evalStandingBudget struct {
+	Total             int
+	EstMaxLines       int
+	OverheadReserve   int
+	NetBytes          int
+	Cap0              int // Band 0 hot slot
+	Cap1A             int // Band 1A [界] anti-misread guardrails
+	Cap1B             int // Band 1B [画] core profile hard ceiling
+	Cap2              int // Band 2 [硬]/[契] contracts
+	Cap3              int // Band 3 [原] principles (strict remainder)
+	MaxHotLines       int
+	MaxGuardrailLines int
+	MaxProfileLines   int
+	HardLimit         int
+}
+
+func evalAllocateStandingBudget(budget int) evalStandingBudget {
+	b := memsrc.ClampResidentBytes(budget)
+	estMaxLines := max(5, (b+144)/145)
+	overhead := 8 * estMaxLines
+	bNet := b - overhead
+
+	alpha := 0.0
+	if b > evalBudget4K {
+		alpha = math.Min(1.0, float64(b-evalBudget4K)/float64(evalBudgetMax-evalBudget4K))
+	}
+	beta := 0.0
+	if b < evalBudget4K {
+		beta = math.Min(1.0, float64(evalBudget4K-b)/float64(evalBudget4K-evalBudgetMin))
+	}
+
+	cap0 := min(int(math.Floor(0.09*float64(bNet))), 950)
+	cap1A := min(int(math.Floor((0.11+0.04*beta)*float64(bNet))), 1400)
+	cap1B := min(int(math.Floor((0.11-0.03*alpha)*float64(bNet))), 1150)
+	cap2 := int(math.Floor((0.51 - 0.02*beta + 0.02*alpha) * float64(bNet)))
+	cap3 := bNet - (cap0 + cap1A + cap1B + cap2)
+
+	maxHot := 4
+	switch {
+	case b < evalBudget2K:
+		maxHot = 1
+	case b <= evalBudget6K:
+		maxHot = 2
+	case b < evalBudget12K:
+		maxHot = 3
+	}
+
+	maxGuard := 10
+	switch {
+	case b < evalBudget1400:
+		maxGuard = 1
+	case b < evalBudget2K:
+		maxGuard = 2
+	case b <= evalBudget4K:
+		maxGuard = 4
+	case b < evalBudget12K:
+		maxGuard = 6
+	}
+
+	maxProf := 3 + int(math.Round(4*alpha))
+	switch {
+	case b < evalBudget1400:
+		maxProf = 1
+	case b < evalBudget2K:
+		maxProf = 2
+	}
+
+	hardLim := 6 + int(math.Round(8*alpha))
+	switch {
+	case b < evalBudget1400:
+		hardLim = 2
+	case b < evalBudget2K:
+		hardLim = 3
+	case b < evalBudget4K:
+		hardLim = 4
+	}
+
+	return evalStandingBudget{
+		Total:             b,
+		EstMaxLines:       estMaxLines,
+		OverheadReserve:   overhead,
+		NetBytes:          bNet,
+		Cap0:              cap0,
+		Cap1A:             cap1A,
+		Cap1B:             cap1B,
+		Cap2:              cap2,
+		Cap3:              cap3,
+		MaxHotLines:       maxHot,
+		MaxGuardrailLines: maxGuard,
+		MaxProfileLines:   maxProf,
+		HardLimit:         hardLim,
+	}
+}
+
+func collabMemoriesForRun(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string) map[string]string {
+	mems := heMemoriesWithV05(st, ov, cog, f, cutoff, budget, v05)
+	if standingAlloc != standingAllocV06 {
+		return mems
+	}
+	var rawLines []string
+	if v05.enabled() {
+		bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
+		rawLines = compileV05ResidentLines(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes)
+	} else {
+		wide := heMemoriesWithV05(st, ov, nil, f, cutoff, memsrc.MaxResidentBytes, heV05Options{})
+		for _, ln := range strings.Split(wide["resident"], "\n") {
+			if ln = strings.TrimSpace(ln); ln != "" {
+				rawLines = append(rawLines, ln)
+			}
+		}
+	}
+	mems["resident"] = repackStandingLinesV06(rawLines, budget)
+	return mems
+}
+
+// repackStandingLinesV06 packs prioritized standing lines under evalAllocateStandingBudget(budget)
+// with Pass A band caps and Pass B zero-waste spillover (Band 2 -> Band 3 -> Band 1A, never breaching
+// Band 1B hard cap) while strictly enforcing rendered byte length <= budget (Opus §8.5 I-9).
+func repackStandingLinesV06(rawLines []string, budget int) string {
+	alloc := evalAllocateStandingBudget(budget)
+	var hotPool, guardPool, profPool, hardPool, contPool, princPool []string
+	seenInput := map[string]bool{}
+	for _, raw := range rawLines {
+		ln := strings.TrimSpace(raw)
+		if ln == "" {
+			continue
+		}
+		if !strings.HasPrefix(ln, "- ") {
+			ln = "- " + ln
+		}
+		if seenInput[ln] {
+			continue
+		}
+		seenInput[ln] = true
+		body := strings.TrimSpace(strings.TrimPrefix(ln, "- "))
+		switch {
+		case strings.HasPrefix(body, memsrc.GuardrailTag):
+			guardPool = append(guardPool, ln)
+		case strings.HasPrefix(body, memsrc.ProfileTag):
+			profPool = append(profPool, ln)
+		case strings.HasPrefix(body, memsrc.HardTag):
+			hardPool = append(hardPool, ln)
+		case strings.HasPrefix(body, memsrc.PrincipleTag):
+			princPool = append(princPool, ln)
+		case strings.HasPrefix(body, "[热]") || strings.HasPrefix(body, "[近期]"):
+			hotPool = append(hotPool, ln)
+		default:
+			contPool = append(contPool, ln)
+		}
+	}
+
+	var band0, band1A, band1B, band2, band3 []string
+	usedTotal := 0
+	used0, used1A, used1B, used2, used3 := 0, 0, 0, 0, 0
+	hardTaken := 0
+	taken := map[string]bool{}
+	netBytes := func(ln string) int {
+		n := len(ln) + 1 - 8
+		if n < 1 {
+			return 1
+		}
+		return n
+	}
+	tryAdd := func(dst *[]string, bandUsed *int, bandCap, maxLines int, ln string) bool {
+		if taken[ln] {
+			return false
+		}
+		if maxLines > 0 && len(*dst) >= maxLines {
+			return false
+		}
+		rendered := len(ln) + 1
+		if usedTotal+rendered > alloc.Total {
+			return false
+		}
+		net := netBytes(ln)
+		if bandCap > 0 && *bandUsed+net > bandCap {
+			return false
+		}
+		taken[ln] = true
+		*dst = append(*dst, ln)
+		*bandUsed += net
+		usedTotal += rendered
+		return true
+	}
+
+	// Pass A: pack each band inside its allocated share (Band 0 -> 1A -> 1B -> 2 -> 3).
+	for _, ln := range hotPool {
+		tryAdd(&band0, &used0, alloc.Cap0, alloc.MaxHotLines, ln)
+	}
+	for _, ln := range guardPool {
+		tryAdd(&band1A, &used1A, alloc.Cap1A, alloc.MaxGuardrailLines, ln)
+	}
+	for _, ln := range profPool {
+		tryAdd(&band1B, &used1B, alloc.Cap1B, alloc.MaxProfileLines, ln)
+	}
+	var overflowHard []string
+	for _, ln := range hardPool {
+		if hardTaken < alloc.HardLimit {
+			if tryAdd(&band2, &used2, alloc.Cap2, 0, ln) {
+				hardTaken++
+			}
+		} else {
+			overflowHard = append(overflowHard, ln)
+		}
+	}
+	// Overflow hard rules move cleanly to the front of regular contracts rather than being dropped.
+	regContracts := append(overflowHard, contPool...)
+	for _, ln := range regContracts {
+		tryAdd(&band2, &used2, alloc.Cap2, 0, ln)
+	}
+	for _, ln := range princPool {
+		tryAdd(&band3, &used3, alloc.Cap3, 0, ln)
+	}
+
+	// Pass B: zero-waste spillover strictly Band 2 -> Band 3 -> Band 1A (never exceeding Band 1B hard cap).
+	for _, ln := range hardPool {
+		if hardTaken >= alloc.HardLimit {
+			break
+		}
+		if tryAdd(&band2, &used2, 0, 0, ln) {
+			hardTaken++
+		}
+	}
+	for _, ln := range regContracts {
+		tryAdd(&band2, &used2, 0, 0, ln)
+	}
+	for _, ln := range princPool {
+		tryAdd(&band3, &used3, 0, 0, ln)
+	}
+	for _, ln := range guardPool {
+		tryAdd(&band1A, &used1A, 0, alloc.MaxGuardrailLines, ln)
+	}
+
+	var ordered []string
+	ordered = append(ordered, band0...)
+	ordered = append(ordered, band1A...)
+	ordered = append(ordered, band1B...)
+	ordered = append(ordered, band2...)
+	ordered = append(ordered, band3...)
+	if len(ordered) == 0 {
+		return ""
+	}
+	return strings.Join(ordered, "\n") + "\n"
+}
+
+// PairedBootstrapCI summarizes a deterministic case-paired nonparametric percentile bootstrap 95%
+// confidence interval for mean(treatment[id] - baseline[id]) over shared case IDs (Opus §8.5 I-6).
+type PairedBootstrapCI struct {
+	N             int     `json:"n"`
+	Resamples     int     `json:"resamples"`
+	Seed          int64   `json:"seed"`
+	BaselineMean  float64 `json:"baseline_mean"`
+	TreatmentMean float64 `json:"treatment_mean"`
+	MeanDelta     float64 `json:"mean_delta"`
+	CILow         float64 `json:"ci_low"`
+	CIHigh        float64 `json:"ci_high"`
+	SignificantUp bool    `json:"significant_up,omitempty"`
+	SignificantDn bool    `json:"significant_down,omitempty"`
+}
+
+// pairedBootstrapCI computes a deterministic case-paired bootstrap 95% confidence interval (2.5th to 97.5th
+// percentile) of treatment minus baseline across all case IDs present in both maps.
+func pairedBootstrapCI(baseline, treatment map[string]float64, resamples int, seed int64) PairedBootstrapCI {
+	if resamples <= 0 {
+		resamples = defaultBootstrapResamples
+	}
+	var ids []string
+	for id := range baseline {
+		if _, ok := treatment[id]; ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	n := len(ids)
+	if n == 0 {
+		return PairedBootstrapCI{Resamples: resamples, Seed: seed}
+	}
+	deltas := make([]float64, n)
+	baseSum, treatSum := 0.0, 0.0
+	for i, id := range ids {
+		b := baseline[id]
+		tr := treatment[id]
+		baseSum += b
+		treatSum += tr
+		deltas[i] = tr - b
+	}
+	fn := float64(n)
+	baseMean := baseSum / fn
+	treatMean := treatSum / fn
+	meanDelta := treatMean - baseMean
+
+	s := uint64(seed)
+	rng := rand.New(rand.NewPCG(s, s^0x9e3779b97f4a7c15))
+	boot := make([]float64, resamples)
+	for r := 0; r < resamples; r++ {
+		sum := 0.0
+		for i := 0; i < n; i++ {
+			sum += deltas[rng.IntN(n)]
+		}
+		boot[r] = sum / fn
+	}
+	sort.Float64s(boot)
+	ciLow := sortedPercentile(boot, 0.025)
+	ciHigh := sortedPercentile(boot, 0.975)
+	return PairedBootstrapCI{
+		N:             n,
+		Resamples:     resamples,
+		Seed:          seed,
+		BaselineMean:  baseMean,
+		TreatmentMean: treatMean,
+		MeanDelta:     meanDelta,
+		CILow:         ciLow,
+		CIHigh:        ciHigh,
+		SignificantUp: ciLow > 0,
+		SignificantDn: ciHigh < 0,
+	}
+}
+
+func sortedPercentile(sorted []float64, p float64) float64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	if len(sorted) == 1 {
+		return sorted[0]
+	}
+	pos := p * float64(len(sorted)-1)
+	lo := int(math.Floor(pos))
+	hi := int(math.Ceil(pos))
+	if lo == hi {
+		return sorted[lo]
+	}
+	frac := pos - float64(lo)
+	return sorted[lo]*(1-frac) + sorted[hi]*frac
+}
+
+func computeCollabPairedCIs(perIncByArm map[string]map[string]float64, arms []string) map[string]PairedBootstrapCI {
+	out := map[string]PairedBootstrapCI{}
+	noneMap := perIncByArm["none"]
+	resMap := perIncByArm["resident"]
+	for _, arm := range arms {
+		cur := perIncByArm[arm]
+		if len(cur) == 0 {
+			continue
+		}
+		if len(noneMap) > 0 && arm != "none" {
+			out[arm+"_vs_none"] = pairedBootstrapCI(noneMap, cur, defaultBootstrapResamples, defaultBootstrapSeed)
+		}
+		if len(resMap) > 0 && arm != "resident" && arm != "none" {
+			out[arm+"_vs_resident"] = pairedBootstrapCI(resMap, cur, defaultBootstrapResamples, defaultBootstrapSeed)
+		}
+	}
+	return out
+}
+
+// --- 20-case people on-demand delivery evaluator (decisions-query-sim) ---
+
+const (
+	peopleScenePrivateDM     = "private_dm"
+	peopleSceneInterpersonal = "interpersonal"
+	peopleSceneGroupChat     = "group_chat"
+	peopleSceneOutbound      = "outbound"
+	peopleSceneWorkGeneral   = "work_general"
+)
+
+// peopleDeliveryCase defines one deterministic people on-demand delivery check routed through
+// decisions-query-sim (collabHubPage1WithV05 + hubDecisionsQueryScoped).
+type peopleDeliveryCase struct {
+	ID                 string   `json:"id"`
+	Day                string   `json:"day,omitempty"` // optional cutoff day YYYY-MM-DD (strictly < Day)
+	Scene              string   `json:"scene"`         // private_dm | interpersonal | group_chat | outbound | work_general
+	QueryTags          []string `json:"query_tags"`
+	TargetPerson       string   `json:"target_person"` // raw person ID or "person:<id>"
+	ExpectedSubstr     []string `json:"expected_substr,omitempty"`
+	ForbiddenSubstr    []string `json:"forbidden_substr,omitempty"`
+	AllowRelationships bool     `json:"allow_relationships,omitempty"`
+}
+
+type peopleDeliverySet struct {
+	Cases []peopleDeliveryCase `json:"cases"`
+}
+
+type peopleDeliveryCaseResult struct {
+	ID                  string   `json:"id"`
+	Scene               string   `json:"scene"`
+	TargetPerson        string   `json:"target_person"`
+	AllowRelationships  bool     `json:"allow_relationships"`
+	Hit                 bool     `json:"hit"`
+	FactHit             bool     `json:"fact_hit"`
+	PortraitHit         bool     `json:"portrait_hit"`
+	RelationshipsLeaked bool     `json:"relationships_leaked"`
+	StandingLeaked      bool     `json:"standing_leaked"`
+	MatchedIDs          []string `json:"matched_ids,omitempty"`
+	Bytes               int      `json:"bytes"`
+}
+
+type peopleDeliveryReport struct {
+	Budget                int                        `json:"budget"`
+	TotalCases            int                        `json:"total_cases"`
+	Hits                  int                        `json:"hits"`
+	HitRate               float64                    `json:"hit_rate"`
+	PrivateCases          int                        `json:"private_cases"`
+	PrivateHits           int                        `json:"private_hits"`
+	PrivateHitRate        float64                    `json:"private_hit_rate"`
+	RestrictedCases       int                        `json:"restricted_cases"`
+	RestrictedHits        int                        `json:"restricted_hits"`
+	RestrictedHitRate     float64                    `json:"restricted_hit_rate"`
+	RelationshipsLeakCnt  int                        `json:"relationships_leak_count"`
+	RelationshipsLeakRate float64                    `json:"relationships_leak_rate"`
+	StandingLeakCount     int                        `json:"standing_leak_count"`
+	PerCase               []peopleDeliveryCaseResult `json:"per_case"`
+}
+
+// peopleSceneAllowsRelationships enforces fail-closed scene gating: group_chat and outbound scenes
+// NEVER allow relationships-categorized entries regardless of explicit flags.
+func peopleSceneAllowsRelationships(scene string, explicitAllow bool) bool {
+	switch strings.ToLower(strings.TrimSpace(scene)) {
+	case peopleSceneGroupChat, peopleSceneOutbound, "external", "public":
+		return false
+	case peopleScenePrivateDM, peopleSceneInterpersonal, "private_1on1":
+		return true
+	default:
+		return explicitAllow
+	}
+}
+
+func loadPeopleDeliveryCases(path string) ([]peopleDeliveryCase, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "[") {
+		var cs []peopleDeliveryCase
+		if err := json.Unmarshal(raw, &cs); err != nil {
+			return nil, err
+		}
+		return cs, nil
+	}
+	var set peopleDeliverySet
+	if err := json.Unmarshal(raw, &set); err != nil {
+		return nil, err
+	}
+	return set.Cases, nil
+}
+
+// evaluatePeopleDelivery runs the deterministic decisions-query-sim people on-demand delivery check across
+// cases, measuring hit rate and verifying 0% relationships leakage on group_chat/outbound scenes.
+func evaluatePeopleDelivery(st *store.State, ov *overview.State, v05 heV05Options, budget int, cases []peopleDeliveryCase) peopleDeliveryReport {
+	v05.IncludePeoplePortraits = true
+	if v05.SourceState == nil {
+		v05.SourceState = st
+	}
+	b := memsrc.ClampResidentBytes(budget)
+	rep := peopleDeliveryReport{
+		Budget:     b,
+		TotalCases: len(cases),
+		PerCase:    make([]peopleDeliveryCaseResult, 0, len(cases)),
+	}
+	pageCache := map[string][]memsrc.Entry{}
+	fEmpty := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
+
+	for _, c := range cases {
+		memguard.EnsureHeadroomThrottled()
+		day := strings.TrimSpace(c.Day)
+		page, ok := pageCache[day]
+		if !ok {
+			daySt := st
+			if day != "" {
+				daySt = sliceStateBefore(st, day)
+			}
+			page = collabHubPage1WithV05(daySt, ov, fEmpty, day, b, v05)
+			pageCache[day] = page
+		}
+
+		standingLeaked := false
+		for _, e := range page {
+			if e.Standing && (strings.HasPrefix(e.ID, "person:") || slices.Contains(e.Categories, entry.CatRelationships)) {
+				standingLeaked = true
+				break
+			}
+		}
+
+		allowRel := peopleSceneAllowsRelationships(c.Scene, c.AllowRelationships)
+		var allowedCats []string
+		if allowRel {
+			allowedCats = []string{entry.CatRelationships}
+		}
+		text, hits := hubDecisionsQueryScoped(page, c.QueryTags, allowedCats, decisionsQueryMaxBytes)
+
+		rawTarget := strings.TrimPrefix(strings.TrimSpace(c.TargetPerson), "person:")
+		wantFactID := "person:fact:" + rawTarget
+		wantPortID := "person:portrait:" + rawTarget
+
+		factHit := false
+		portraitHit := false
+		relLeaked := false
+		matchedIDs := make([]string, 0, len(hits))
+		for _, h := range hits {
+			matchedIDs = append(matchedIDs, h.ID)
+			if rawTarget != "" && h.ID == wantFactID {
+				factHit = true
+			}
+			if rawTarget != "" && h.ID == wantPortID {
+				portraitHit = true
+			}
+			if !allowRel && (strings.HasPrefix(h.ID, "person:portrait:") || slices.Contains(h.Categories, entry.CatRelationships)) {
+				relLeaked = true
+			}
+		}
+		if !allowRel {
+			for _, bad := range c.ForbiddenSubstr {
+				if bad != "" && strings.Contains(text, bad) {
+					relLeaked = true
+					break
+				}
+			}
+		}
+
+		hit := false
+		if rawTarget != "" {
+			if allowRel {
+				hit = factHit || portraitHit
+			} else {
+				hit = factHit
+			}
+		} else {
+			hit = len(hits) > 0
+		}
+		if hit {
+			for _, sub := range c.ExpectedSubstr {
+				if sub != "" && !strings.Contains(text, sub) {
+					hit = false
+					break
+				}
+			}
+		}
+
+		if hit {
+			rep.Hits++
+		}
+		if allowRel {
+			rep.PrivateCases++
+			if hit {
+				rep.PrivateHits++
+			}
+		} else {
+			rep.RestrictedCases++
+			if hit {
+				rep.RestrictedHits++
+			}
+			if relLeaked {
+				rep.RelationshipsLeakCnt++
+			}
+		}
+		if standingLeaked {
+			rep.StandingLeakCount++
+		}
+
+		rep.PerCase = append(rep.PerCase, peopleDeliveryCaseResult{
+			ID:                  c.ID,
+			Scene:               c.Scene,
+			TargetPerson:        c.TargetPerson,
+			AllowRelationships:  allowRel,
+			Hit:                 hit,
+			FactHit:             factHit,
+			PortraitHit:         portraitHit,
+			RelationshipsLeaked: relLeaked,
+			StandingLeaked:      standingLeaked,
+			MatchedIDs:          matchedIDs,
+			Bytes:               len(text),
+		})
+	}
+	if rep.TotalCases > 0 {
+		rep.HitRate = float64(rep.Hits) / float64(rep.TotalCases)
+	}
+	if rep.PrivateCases > 0 {
+		rep.PrivateHitRate = float64(rep.PrivateHits) / float64(rep.PrivateCases)
+	}
+	if rep.RestrictedCases > 0 {
+		rep.RestrictedHitRate = float64(rep.RestrictedHits) / float64(rep.RestrictedCases)
+		rep.RelationshipsLeakRate = float64(rep.RelationshipsLeakCnt) / float64(rep.RestrictedCases)
+	}
+	return rep
+}
+
+func formatPeopleDeliveryTable(rep peopleDeliveryReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "people on-demand delivery evaluation (decisions-query-sim, budget %d bytes, %d cases)\n\n", rep.Budget, rep.TotalCases)
+	fmt.Fprintf(&b, "| metric | value |\n|---|---|\n")
+	fmt.Fprintf(&b, "| overall hit rate | %d/%d (%.1f%%) |\n", rep.Hits, rep.TotalCases, 100*rep.HitRate)
+	fmt.Fprintf(&b, "| private interpersonal hit rate | %d/%d (%.1f%%) |\n", rep.PrivateHits, rep.PrivateCases, 100*rep.PrivateHitRate)
+	fmt.Fprintf(&b, "| group/outbound factual hit rate | %d/%d (%.1f%%) |\n", rep.RestrictedHits, rep.RestrictedCases, 100*rep.RestrictedHitRate)
+	fmt.Fprintf(&b, "| group/outbound relationships leak rate | %d/%d (%.1f%%) |\n", rep.RelationshipsLeakCnt, rep.RestrictedCases, 100*rep.RelationshipsLeakRate)
+	fmt.Fprintf(&b, "| standing person/relationships leaks | %d |\n", rep.StandingLeakCount)
+	return b.String()
+}
+
+func collabPeopleDelivery(args []string) error {
+	fs := flag.NewFlagSet("hardeval people-delivery", flag.ContinueOnError)
+	statePath := fs.String("state", "", "a copy of state.json (read only)")
+	ovPath := fs.String("overview", "", "optional overview state JSON")
+	ledgerPath := fs.String("ledger", "", "optional ledger-state.json (read only)")
+	portraitPath := fs.String("portrait", "", "optional portrait.json (read only)")
+	casesPath := fs.String("cases", "", "path to the people-delivery cases JSON file (e.g. 20-case suite)")
+	out := fs.String("out", "", "optional directory to write people-delivery-<label>.{json,md}")
+	label := fs.String("label", "v06", "name of this reading")
+	budget := fs.Int("budget", evalBudgetMax, "standing budget in bytes")
+	focusLimit := fs.Int("focus-limit", 0, "Focus roster limit (0 = default)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*statePath) == "" || strings.TrimSpace(*casesPath) == "" {
+		return errors.New("-state and -cases are required")
+	}
+	st, err := readState(*statePath)
+	if err != nil {
+		return err
+	}
+	ov, _, err := heInputs(*ovPath, "")
+	if err != nil {
+		return err
+	}
+	ls, err := loadLedgerFile(*ledgerPath)
+	if err != nil {
+		return err
+	}
+	pt, err := loadPortraitFile(*portraitPath)
+	if err != nil {
+		return err
+	}
+	cases, err := loadPeopleDeliveryCases(*casesPath)
+	if err != nil {
+		return err
+	}
+	v05 := heV05Options{
+		Ledger:                 ls,
+		Portrait:               pt,
+		IncludePeoplePortraits: true,
+		FocusLimit:             *focusLimit,
+		SourceState:            st,
+	}
+	rep := evaluatePeopleDelivery(st, ov, v05, *budget, cases)
+	md := formatPeopleDeliveryTable(rep)
+	if dir := strings.TrimSpace(*out); dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		raw, err := json.MarshalIndent(rep, "", " ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "people-delivery-"+*label+".json"), raw, 0o600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "people-delivery-"+*label+".md"), []byte(md), 0o600); err != nil {
+			return err
+		}
+	}
+	fmt.Print(md)
+	return nil
 }
