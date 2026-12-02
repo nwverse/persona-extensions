@@ -257,6 +257,461 @@ func PersonMergesFromGraph(st *store.State) []entry.PersonMerge {
 	return out
 }
 
+// genericDerivedAliasStop blocks common role/title/relationship tokens from being exported as
+// read-only person DerivedAliases (v0.6 P0-7 / I-7).
+var genericDerivedAliasStop = map[string]bool{
+	"admin": true, "agent": true, "assistant": true, "boss": true, "ceo": true, "cfo": true,
+	"client": true, "colleague": true, "contact": true, "cto": true, "customer": true,
+	"dev": true, "developer": true, "director": true, "doctor": true, "emp": true,
+	"employee": true, "eng": true, "engineer": true, "founder": true, "friend": true,
+	"guest": true, "head": true, "intern": true, "lead": true, "leader": true,
+	"manager": true, "member": true, "mentor": true, "ops": true, "other": true,
+	"owner": true, "partner": true, "peer": true, "person": true, "planner": true,
+	"pmo": true, "product": true, "recruiter": true, "rep": true, "reviewer": true,
+	"sales": true, "self": true, "senior": true, "staff": true, "support": true,
+	"teacher": true, "team": true, "tech": true, "tester": true, "unknown": true,
+	"user": true, "vendor": true, "worker": true,
+	"负责人": true, "工程师": true, "管理员": true, "开发者": true, "研究员": true,
+	"分析师": true, "设计师": true, "产品经理": true, "项目经理": true, "技术负责人": true,
+	"团队成员": true, "联系人": true, "未知": true, "某人": true, "小伙伴": true,
+	"大家伙": true, "兄弟": true, "姐妹": true, "前辈": true, "后辈": true,
+	"新人": true, "大佬": true, "大神": true, "师兄": true, "师姐": true,
+	"先生": true, "女士": true, "小姐": true, "同志": true, "主任": true,
+	"部长": true, "总裁": true, "副总": true, "老板娘": true, "大老板": true,
+}
+
+// PersonDerivedAliasesFromGraph extracts read-only, ambiguity-filtered person aliases from active
+// person nodes in st.Graph (v0.6 P0-7, I-7). Returned tokens are keyed by person key ("person:<id>")
+// and are intended solely for read-only memory.entries Subjects matching; callers must never copy
+// them into Contact.Aliases or feed them into card-merge expansion.
+//
+// Three hard filters are enforced:
+//  1. Drop any candidate whose NFKC + stripped + lowercased form equals the person's own main name.
+//  2. Drop short/numeric/generic tokens (require >=2 Han runes or >=3 Latin letters, no pure digits,
+//     no generic role/title words).
+//  3. Global uniqueness + I-7 substring collision exclusion: drop any candidate that equals or has a
+//     substring collision with any other active person's main name or alias (both forward containment
+//     strings.Contains(otherKey, candKey) and reverse containment strings.Contains(candKey, otherKey)
+//     for substantive other tokens).
+func PersonDerivedAliasesFromGraph(st *store.State) map[string][]entry.DerivedAlias {
+	if st == nil || st.Graph == nil || len(st.Graph.Nodes) == 0 {
+		return nil
+	}
+	g := st.Graph
+
+	// Disjoint-set union over active person entities ("node:<root>" and "contact:<personKey>")
+	// so merged nodes / explicitly merged contacts belong to the same entity and do not collide
+	// with themselves.
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		p, ok := parent[x]
+		if !ok {
+			parent[x] = x
+			return x
+		}
+		if p != x {
+			parent[x] = find(p)
+		}
+		return parent[x]
+	}
+	union := func(a, b string) {
+		ra, rb := find(a), find(b)
+		if ra == rb {
+			return
+		}
+		if ra < rb {
+			parent[rb] = ra
+		} else {
+			parent[ra] = rb
+		}
+	}
+
+	isRemovedContact := func(pk string) bool {
+		if st.Contacts == nil {
+			return false
+		}
+		c := st.Contacts[pk]
+		return c != nil && c.Manual == "removed"
+	}
+
+	// 1. Discover live person roots and their member nodes (root + merged person nodes).
+	liveRoots := map[string]*store.Node{}
+	rootMembers := map[string][]*store.Node{}
+	rootToPersons := map[string][]string{}
+	personToRoots := map[string][]string{}
+
+	for _, id := range sortedNodeIDs(g) {
+		n := g.Nodes[id]
+		if n == nil || n.Type != "person" || n.Status == "archived" || n.Status == "not_entity" || id == Me {
+			continue
+		}
+		root := g.Resolve(id)
+		rn := g.Nodes[root]
+		if !isLiveNode(rn) || rn.Type != "person" || root == Me {
+			continue
+		}
+		liveRoots[root] = rn
+		rootMembers[root] = append(rootMembers[root], n)
+		find("node:" + root)
+		for _, ref := range n.Refs {
+			if kbID, ok := strings.CutPrefix(ref, "people/"); ok && kbID != "" {
+				pk := "person:" + kbID
+				if isRemovedContact(pk) {
+					continue
+				}
+				if !slices.Contains(rootToPersons[root], pk) {
+					rootToPersons[root] = append(rootToPersons[root], pk)
+				}
+				if !slices.Contains(personToRoots[pk], root) {
+					personToRoots[pk] = append(personToRoots[pk], root)
+				}
+				union("node:"+root, "contact:"+pk)
+			}
+		}
+	}
+
+	// Register active contacts and user-declared PersonMerges.
+	var activeContactKeys []string
+	for ck, c := range st.Contacts {
+		if c == nil || c.Manual == "removed" {
+			continue
+		}
+		activeContactKeys = append(activeContactKeys, ck)
+		find("contact:" + ck)
+	}
+	sort.Strings(activeContactKeys)
+	for _, pm := range st.PersonMerges {
+		var first string
+		for _, pk := range pm.Persons {
+			if pk == "" || isRemovedContact(pk) {
+				continue
+			}
+			ek := "contact:" + pk
+			find(ek)
+			if first == "" {
+				first = ek
+			} else {
+				union(first, ek)
+			}
+		}
+	}
+
+	// Uniquely link un-reffed active contacts to un-reffed live person roots sharing the exact
+	// non-generic canonical name.
+	unreffedContactsByKey := map[string][]string{}
+	for _, ck := range activeContactKeys {
+		if len(personToRoots[ck]) > 0 {
+			continue
+		}
+		c := st.Contacts[ck]
+		cn := CanonicalName(c.Name, "person")
+		qk := norm.Q(cn)
+		if qk == "" || isGeneric(cn) || entry.IsGenericPersonName(cn) {
+			continue
+		}
+		unreffedContactsByKey[qk] = append(unreffedContactsByKey[qk], ck)
+	}
+	unreffedRootsByKey := map[string][]string{}
+	var sortedRoots []string
+	for root := range liveRoots {
+		sortedRoots = append(sortedRoots, root)
+	}
+	sort.Strings(sortedRoots)
+	for _, root := range sortedRoots {
+		if len(rootToPersons[root]) > 0 {
+			continue
+		}
+		rn := liveRoots[root]
+		cn := CanonicalName(rn.Name, "person")
+		qk := norm.Q(cn)
+		if qk == "" || isGeneric(cn) || entry.IsGenericPersonName(cn) {
+			continue
+		}
+		unreffedRootsByKey[qk] = append(unreffedRootsByKey[qk], root)
+	}
+	for qk, cks := range unreffedContactsByKey {
+		if len(cks) != 1 {
+			continue
+		}
+		roots := unreffedRootsByKey[qk]
+		if len(roots) != 1 {
+			continue
+		}
+		ck, root := cks[0], roots[0]
+		rootToPersons[root] = append(rootToPersons[root], ck)
+		personToRoots[ck] = append(personToRoots[ck], root)
+		union("node:"+root, "contact:"+ck)
+	}
+
+	// 2. Build the global identity corpus per active entity (for Filter 3 + I-7 substring collision checks).
+	// entityAllKeys holds every active entity's normalized names and aliases (used for forward containment
+	// checks: candKey inside another entity's name/alias).
+	// entitySubKeys holds substantive normalized tokens of each active entity (used for reverse containment
+	// checks: another entity's substantive name/alias inside candKey, matching Hub decisions_query behavior).
+	entityAllKeys := map[string]map[string]bool{}
+	entitySubKeys := map[string]map[string]bool{}
+	addEntityToken := func(entityID, raw string) {
+		disp := strings.TrimSpace(CanonicalName(raw, "person"))
+		if disp == "" {
+			return
+		}
+		k := norm.Q(disp)
+		if k == "" {
+			return
+		}
+		if entityAllKeys[entityID] == nil {
+			entityAllKeys[entityID] = map[string]bool{}
+		}
+		entityAllKeys[entityID][k] = true
+		if passesDerivedAliasQuality(disp, k) {
+			if entitySubKeys[entityID] == nil {
+				entitySubKeys[entityID] = map[string]bool{}
+			}
+			entitySubKeys[entityID][k] = true
+		}
+	}
+
+	for _, ck := range activeContactKeys {
+		c := st.Contacts[ck]
+		eid := find("contact:" + ck)
+		addEntityToken(eid, c.Name)
+		for _, al := range c.Aliases {
+			addEntityToken(eid, al)
+		}
+	}
+	for _, root := range sortedRoots {
+		eid := find("node:" + root)
+		rn := liveRoots[root]
+		addEntityToken(eid, rn.Name)
+		for _, member := range rootMembers[root] {
+			if member.ID != root {
+				addEntityToken(eid, member.Name)
+			}
+			for _, al := range member.Aliases {
+				if isTechnicalAliasOrigin(al.From) {
+					continue
+				}
+				addEntityToken(eid, al.Name)
+			}
+		}
+	}
+
+	// Precompute sorted entity IDs for deterministic iteration.
+	allEntities := make([]string, 0, len(entityAllKeys))
+	for eid := range entityAllKeys {
+		allEntities = append(allEntities, eid)
+	}
+	sort.Strings(allEntities)
+
+	collidesWithOther := func(myEntity, candKey string) bool {
+		for _, other := range allEntities {
+			if other == myEntity {
+				continue
+			}
+			for ok := range entityAllKeys[other] {
+				// Exact equality or forward substring collision: candKey appears inside another person's
+				// main name or alias (e.g. 2-char CJK token or short Latin token inside a full name).
+				if ok == candKey || strings.Contains(ok, candKey) {
+					return true
+				}
+			}
+			for ok := range entitySubKeys[other] {
+				// Reverse substring collision: another person's substantive name/alias is a substring
+				// of candKey, which would cause Hub decisions_query(other) to falsely return this person.
+				if strings.Contains(candKey, ok) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// 3. Extract and filter read-only DerivedAliases for every person key linked to at least one graph root.
+	personKeys := make([]string, 0, len(personToRoots))
+	for pk := range personToRoots {
+		personKeys = append(personKeys, pk)
+	}
+	sort.Strings(personKeys)
+
+	out := map[string][]entry.DerivedAlias{}
+	for _, pk := range personKeys {
+		roots := personToRoots[pk]
+		if len(roots) == 0 {
+			continue
+		}
+		myEntity := find("contact:" + pk)
+
+		// Filter 1 baseline: own canonical main name(s) via NFKC + stripped + lowercased norm.Q.
+		selfMainKeys := map[string]bool{}
+		hasContactName := false
+		if st.Contacts != nil {
+			if c := st.Contacts[pk]; c != nil && strings.TrimSpace(c.Name) != "" {
+				if k := norm.Q(CanonicalName(c.Name, "person")); k != "" {
+					selfMainKeys[k] = true
+					hasContactName = true
+				}
+			}
+		}
+		if !hasContactName {
+			for _, root := range roots {
+				if rn := liveRoots[root]; rn != nil {
+					if k := norm.Q(CanonicalName(rn.Name, "person")); k != "" {
+						selfMainKeys[k] = true
+					}
+				}
+			}
+		}
+
+		byCandKey := map[string]entry.DerivedAlias{}
+		consider := func(raw, from, ev string) {
+			disp := strings.TrimSpace(CanonicalName(raw, "person"))
+			if disp == "" {
+				return
+			}
+			candKey := norm.Q(disp)
+			// Filter 1: drop pseudo-aliases equal to own main name after NFKC + whitespace + lowercase norm.
+			if candKey == "" || selfMainKeys[candKey] {
+				return
+			}
+			// Filter 2: length, pure-digit, and generic title/role filtering.
+			if !passesDerivedAliasQuality(disp, candKey) {
+				return
+			}
+			// Filter 3 + I-7: global uniqueness and substring collision exclusion across all active people.
+			if collidesWithOther(myEntity, candKey) {
+				return
+			}
+			cand := entry.DerivedAlias{
+				Token:    disp,
+				From:     from,
+				Evidence: ev,
+			}
+			prev, exists := byCandKey[candKey]
+			if !exists || derivedAliasFromPriority(cand.From) > derivedAliasFromPriority(prev.From) ||
+				(derivedAliasFromPriority(cand.From) == derivedAliasFromPriority(prev.From) && cand.Token < prev.Token) {
+				byCandKey[candKey] = cand
+			}
+		}
+
+		for _, root := range roots {
+			rn := liveRoots[root]
+			if rn == nil {
+				continue
+			}
+			// If the graph root's own name differs from the contact's main name, consider it as a derived alias.
+			if hasContactName {
+				consider(rn.Name, "graph_extract", rn.ID)
+			}
+			for _, member := range rootMembers[root] {
+				if member.ID != root {
+					consider(member.Name, "graph_merge", member.ID)
+				}
+				for _, al := range member.Aliases {
+					if isTechnicalAliasOrigin(al.From) {
+						continue
+					}
+					from := normalizeDerivedAliasFrom(al.From)
+					if member.ID != root && from == "graph_extract" {
+						from = "graph_merge"
+					}
+					ev := member.ID
+					if al.Evidence != nil && al.Evidence.Chat != "" && al.Evidence.Day != "" {
+						ev = fmt.Sprintf("%s:%s@%s#%d", member.ID, al.Evidence.Chat, al.Evidence.Day, al.Evidence.N)
+					}
+					consider(al.Name, from, ev)
+				}
+			}
+		}
+
+		if len(byCandKey) == 0 {
+			continue
+		}
+		list := make([]entry.DerivedAlias, 0, len(byCandKey))
+		for _, da := range byCandKey {
+			list = append(list, da)
+		}
+		sort.Slice(list, func(i, j int) bool {
+			pi, pj := derivedAliasFromPriority(list[i].From), derivedAliasFromPriority(list[j].From)
+			if pi != pj {
+				return pi > pj
+			}
+			return list[i].Token < list[j].Token
+		})
+		out[pk] = list
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isTechnicalAliasOrigin(from string) bool {
+	f := strings.ToLower(strings.TrimSpace(from))
+	return f == "v04_prefix_strip" || f == "v04_misfiled_person"
+}
+
+func normalizeDerivedAliasFrom(from string) string {
+	f := strings.ToLower(strings.TrimSpace(from))
+	switch {
+	case f == "owner" || f == "graph_owner":
+		return "graph_owner"
+	case f == "merge" || f == "graph_merge" || strings.HasPrefix(f, "merge:"):
+		return "graph_merge"
+	default:
+		return "graph_extract"
+	}
+}
+
+func derivedAliasFromPriority(from string) int {
+	switch from {
+	case "graph_owner":
+		return 3
+	case "graph_merge":
+		return 2
+	default:
+		return 1
+	}
+}
+
+// passesDerivedAliasQuality enforces Filter 2 for read-only DerivedAliases:
+//   - bounded length (<= 80 UTF-8 bytes)
+//   - no path/URL/code-like tokens
+//   - at least 2 Han runes OR at least 3 non-Han letters (rejects single chars, 2-letter Latin, pure digits)
+//   - not a generic person/role/title word
+func passesDerivedAliasQuality(display, key string) bool {
+	display = strings.TrimSpace(display)
+	key = strings.TrimSpace(key)
+	if display == "" || key == "" || len(display) > 80 {
+		return false
+	}
+	if strings.ContainsAny(display, `/\`) || strings.Contains(display, "://") {
+		return false
+	}
+	hanCount, letterCount := 0, 0
+	for _, r := range key {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			hanCount++
+		case unicode.IsLetter(r):
+			letterCount++
+		}
+	}
+	if hanCount == 0 && letterCount == 0 {
+		return false
+	}
+	if hanCount < 2 && letterCount < 3 {
+		return false
+	}
+	if isGeneric(display) || entry.IsGenericPersonName(display) {
+		return false
+	}
+	if genericCN2Stop[display] || genericCN2Stop[key] || genericDerivedAliasStop[key] {
+		return false
+	}
+	return true
+}
+
 func extractedPrefixType(raw string) string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	for _, p := range typePrefixes {

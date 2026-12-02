@@ -27,6 +27,7 @@ type personPortraitsCacheKey struct {
 	contactsLen int
 	mergesLen   int
 	graphMerges int
+	graphNodes  int
 	k14On       bool
 	k15On       bool
 	today       string
@@ -139,7 +140,8 @@ func exportPersonPortraitsFromState(st *store.State, today string, focusLimit in
 		QuoteOf:     st.QuoteOf,
 		Today:       today,
 	}
-	return exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)
+	items := exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)
+	return memsrc.AttachDerivedAliases(st, items)
 }
 
 func exportPersonPortraitsWithIndex(idx *people.CardIndex, focusLimit int, lang string, dualChannel bool) []entry.PersonPortraitExport {
@@ -170,8 +172,10 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64) personPortraitsCac
 		dualChannel = a.c.Cfg.PeoplePortraitDualChannel
 	}
 	graphMerges := 0
+	graphNodes := 0
 	if st.Graph != nil {
 		graphMerges = len(st.Graph.Merges)
+		graphNodes = len(st.Graph.Nodes)
 	}
 	return personPortraitsCacheKey{
 		st:          st,
@@ -179,6 +183,7 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64) personPortraitsCac
 		contactsLen: len(st.Contacts),
 		mergesLen:   len(st.PersonMerges),
 		graphMerges: graphMerges,
+		graphNodes:  graphNodes,
 		k14On:       entry.On(st.Switches, entry.K14People),
 		k15On:       entry.On(st.Switches, entry.K15Inferred),
 		today:       today,
@@ -362,14 +367,7 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra
 	if rbRules := a.cachedRulebookDedupRules(); len(rbRules) > 0 {
 		extras = append(extras, memsrc.RulebookDedupExtras(rbRules)...)
 	}
-	var tombstones []entry.LineageTombstone
-	if led != nil && len(led.RejectedLineages) > 0 {
-		tombstones = append(tombstones, led.RejectedLineages...)
-	}
-	if pt != nil && len(pt.RejectedLineages) > 0 {
-		tombstones = append(tombstones, pt.RejectedLineages...)
-	}
-	if len(tombstones) > 0 {
+	if tombstones := a.sharedRejectedLineages(); len(tombstones) > 0 {
 		extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
 	}
 

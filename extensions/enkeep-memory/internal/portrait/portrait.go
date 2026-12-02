@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -220,6 +221,8 @@ type PortraitClaim struct {
 	Quotes          []PortraitQuote `json:"quotes,omitempty"`
 	UserEdit        *entry.UserEdit `json:"user_edit,omitempty"`
 	UpdatedAt       string          `json:"updated_at"`
+	// LedgerRef links this claim to its backing ledger rule ID (v0.6 P0-8; omitempty for 0.5.4 compatibility).
+	LedgerRef string `json:"ledger_ref,omitempty"`
 }
 
 // Shown returns the user's edited wording when set, otherwise Text.
@@ -255,8 +258,9 @@ type Portrait struct {
 	SensitiveCount     int                `json:"sensitive_count"`
 	ScriptContaminated int                `json:"script_contaminated,omitempty"`
 
-	// v0.6 shared lineage rejection tombstones (omitempty; ignored by 0.5.4 readers).
-	RejectedLineages []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
+	// v0.6 shared lineage rejection tombstones & collateral hit observability (omitempty; ignored by 0.5.4 readers).
+	RejectedLineages         []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
+	TombstoneCollateralCount int                      `json:"tombstone_collateral_count,omitempty"`
 }
 
 // New initializes an empty 10-dimension Portrait with all canonical sections in fixed order.
@@ -308,6 +312,13 @@ func (p *Portrait) Normalize() {
 		}
 	}
 	p.Sections = ordered
+	if len(p.RejectedLineages) > 0 {
+		raw := p.RejectedLineages
+		p.RejectedLineages = nil
+		for _, ts := range raw {
+			p.AddLineageTombstone(ts)
+		}
+	}
 	p.recount()
 }
 
@@ -381,6 +392,7 @@ func (p *Portrait) recount() {
 			}
 		}
 	}
+	p.TombstoneCollateralCount = len(p.ComputeCollateralClaimIDs(nil))
 }
 
 // Section returns the DimensionSection for dim, if present.
@@ -416,6 +428,7 @@ func ClaimID(dim, text string) string {
 }
 
 // ConfirmClaim transitions a claim to confirmed (T0 user confirmation).
+// When explicitly restoring a previously rejected claim, removes its matching lineage tombstone.
 func (p *Portrait) ConfirmClaim(id, now string) bool {
 	if p == nil || id == "" {
 		return false
@@ -424,31 +437,14 @@ func (p *Portrait) ConfirmClaim(id, now string) bool {
 		for j := range p.Sections[i].Claims {
 			cl := &p.Sections[i].Claims[j]
 			if cl.ID == id {
+				wasRejected := cl.Status == entry.PortraitStatusRejected
 				cl.Status = entry.PortraitStatusConfirmed
 				cl.Confidence = ConfidenceHigh
 				if now != "" {
 					cl.UpdatedAt = now
 				}
-				p.recount()
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// RejectClaim marks a claim rejected so it does not surface in exits or BioOverview.
-func (p *Portrait) RejectClaim(id, now string) bool {
-	if p == nil || id == "" {
-		return false
-	}
-	for i := range p.Sections {
-		for j := range p.Sections[i].Claims {
-			cl := &p.Sections[i].Claims[j]
-			if cl.ID == id {
-				cl.Status = entry.PortraitStatusRejected
-				if now != "" {
-					cl.UpdatedAt = now
+				if wasRejected {
+					p.RemoveLineageTombstone(ClaimLedgerRef(*cl), ClaimBaseEvidenceIDs(*cl), cl.Shown())
 				}
 				p.recount()
 				return true
@@ -458,7 +454,62 @@ func (p *Portrait) RejectClaim(id, now string) bool {
 	return false
 }
 
+// RejectClaim marks a claim rejected so it does not surface in exits or BioOverview, records a shared
+// lineage tombstone (v0.6 P0-8) so it cannot resurrect across rewordings or rebuilds, and rejects any
+// sibling claims in p sharing that lineage.
+func (p *Portrait) RejectClaim(id, now string) bool {
+	if p == nil || id == "" {
+		return false
+	}
+	var target *PortraitClaim
+	for i := range p.Sections {
+		for j := range p.Sections[i].Claims {
+			if p.Sections[i].Claims[j].ID == id {
+				target = &p.Sections[i].Claims[j]
+				break
+			}
+		}
+		if target != nil {
+			break
+		}
+	}
+	if target == nil {
+		return false
+	}
+	target.Status = entry.PortraitStatusRejected
+	if now != "" {
+		target.UpdatedAt = now
+	}
+	ts := entry.LineageTombstone{
+		LedgerRef:       ClaimLedgerRef(*target),
+		EvidenceIDs:     ClaimBaseEvidenceIDs(*target),
+		TextFingerprint: norm.Q(target.Shown()),
+		MarkedBy:        "portrait_reject",
+		MarkedAt:        strings.TrimSpace(now),
+		Reason:          "portrait_rejected",
+	}
+	p.AddLineageTombstone(ts)
+	// Reject any sibling claims matching the same lineage.
+	for i := range p.Sections {
+		for j := range p.Sections[i].Claims {
+			cl := &p.Sections[i].Claims[j]
+			if cl.ID == target.ID || cl.Status == entry.PortraitStatusRejected {
+				continue
+			}
+			if claimMatchesTombstone(*cl, ts) {
+				cl.Status = entry.PortraitStatusRejected
+				if now != "" {
+					cl.UpdatedAt = now
+				}
+			}
+		}
+	}
+	p.recount()
+	return true
+}
+
 // EditClaim records a T0 user edit on a claim and promotes it to confirmed.
+// When editing a previously rejected claim, explicitly removes its matching lineage tombstone.
 func (p *Portrait) EditClaim(id, newText, now string) bool {
 	newText = cleanLine(newText)
 	if p == nil || id == "" || newText == "" {
@@ -471,14 +522,412 @@ func (p *Portrait) EditClaim(id, newText, now string) bool {
 		for j := range p.Sections[i].Claims {
 			cl := &p.Sections[i].Claims[j]
 			if cl.ID == id {
+				wasRejected := cl.Status == entry.PortraitStatusRejected
+				oldShown := cl.Shown()
 				cl.UserEdit = &entry.UserEdit{Text: newText, At: now}
 				cl.Status = entry.PortraitStatusConfirmed
 				cl.SourceKind = SourceUserEdited
 				cl.Confidence = ConfidenceHigh
 				cl.UpdatedAt = now
+				if wasRejected {
+					p.RemoveLineageTombstone(ClaimLedgerRef(*cl), ClaimBaseEvidenceIDs(*cl), oldShown)
+				}
 				p.recount()
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// FindClaim returns a copy of the claim with id, if present in p.
+func (p *Portrait) FindClaim(id string) (PortraitClaim, bool) {
+	if p == nil || id == "" {
+		return PortraitClaim{}, false
+	}
+	for _, sec := range p.Sections {
+		for _, cl := range sec.Claims {
+			if cl.ID == id {
+				return cl, true
+			}
+		}
+	}
+	return PortraitClaim{}, false
+}
+
+// --- Shared Lineage Tombstone Helpers (v0.6 P0-8 & I-8) ---
+
+func isLedgerRuleID(id string) bool {
+	s := strings.TrimSpace(id)
+	return strings.HasPrefix(s, "lr-") || strings.HasPrefix(s, "lg-") || strings.HasPrefix(s, "lp-")
+}
+
+func baseEntryID(id string) string {
+	s := strings.TrimSpace(id)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexByte(s, '@'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+// ClaimLedgerRef returns the primary ledger rule ID linked to cl, checking LedgerRef first and
+// falling back to legacy ledger rule IDs embedded in EvidenceIDs.
+func ClaimLedgerRef(cl PortraitClaim) string {
+	if ref := strings.TrimSpace(cl.LedgerRef); ref != "" {
+		return ref
+	}
+	for _, eid := range cl.EvidenceIDs {
+		if b := baseEntryID(eid); isLedgerRuleID(b) {
+			return b
+		}
+	}
+	return ""
+}
+
+// ClaimLedgerRefs returns all sorted, deduplicated ledger rule IDs referenced by cl.
+func ClaimLedgerRefs(cl PortraitClaim) []string {
+	var raw []string
+	if ref := strings.TrimSpace(cl.LedgerRef); ref != "" {
+		raw = append(raw, ref)
+	}
+	for _, eid := range cl.EvidenceIDs {
+		if b := baseEntryID(eid); isLedgerRuleID(b) {
+			raw = append(raw, b)
+		}
+	}
+	return entry.NormalizeLineageIDs(raw)
+}
+
+// ClaimBaseEvidenceIDs returns the sorted, deduplicated backing L0 entry IDs of cl
+// (excluding ledger rule IDs and stripping sighting "@ref@day" suffixes).
+func ClaimBaseEvidenceIDs(cl PortraitClaim) []string {
+	if len(cl.EvidenceIDs) == 0 {
+		return nil
+	}
+	var raw []string
+	for _, eid := range cl.EvidenceIDs {
+		if b := baseEntryID(eid); b != "" && !isLedgerRuleID(b) {
+			raw = append(raw, b)
+		}
+	}
+	return entry.NormalizeLineageIDs(raw)
+}
+
+func normalizeBaseEvidenceSlice(ids []string) (ledgerRef string, baseIDs []string) {
+	var raw []string
+	for _, id := range ids {
+		b := baseEntryID(id)
+		if b == "" {
+			continue
+		}
+		if isLedgerRuleID(b) {
+			if ledgerRef == "" {
+				ledgerRef = b
+			}
+			continue
+		}
+		raw = append(raw, b)
+	}
+	return ledgerRef, entry.NormalizeLineageIDs(raw)
+}
+
+func canonicalTombstone(ts entry.LineageTombstone) entry.LineageTombstone {
+	c := ts.Canonical()
+	inferredRef, baseIDs := normalizeBaseEvidenceSlice(c.EvidenceIDs)
+	if c.LedgerRef == "" && inferredRef != "" {
+		c.LedgerRef = inferredRef
+	}
+	c.EvidenceIDs = baseIDs
+	if c.TextFingerprint != "" {
+		c.TextFingerprint = norm.Q(c.TextFingerprint)
+	}
+	return c
+}
+
+func claimMatchesTombstone(cl PortraitClaim, ts entry.LineageTombstone) bool {
+	if ts.Empty() {
+		return false
+	}
+	refs := ClaimLedgerRefs(cl)
+	baseIDs := ClaimBaseEvidenceIDs(cl)
+	if ts.LedgerRef != "" && slices.Contains(refs, ts.LedgerRef) {
+		return true
+	}
+	if ts.MatchesLineage(ClaimLedgerRef(cl), baseIDs) {
+		return true
+	}
+	if ts.TextFingerprint != "" {
+		if norm.Q(cl.Shown()) == ts.TextFingerprint || norm.Q(cl.Text) == ts.TextFingerprint {
+			return true
+		}
+	}
+	return false
+}
+
+// AddLineageTombstone records or merges a canonical shared lineage tombstone into p.RejectedLineages.
+func (p *Portrait) AddLineageTombstone(ts entry.LineageTombstone) bool {
+	if p == nil {
+		return false
+	}
+	c := canonicalTombstone(ts)
+	if c.Empty() {
+		return false
+	}
+	for i := range p.RejectedLineages {
+		cur := p.RejectedLineages[i]
+		// Preserve distinct explicit LedgerRef origins separately so I-8 collateral accounting stays exact.
+		if cur.LedgerRef != "" && c.LedgerRef != "" && cur.LedgerRef != c.LedgerRef {
+			continue
+		}
+		overlap := cur.MatchesLineage(c.LedgerRef, c.EvidenceIDs) ||
+			(c.TextFingerprint != "" && cur.TextFingerprint != "" && cur.TextFingerprint == c.TextFingerprint)
+		if !overlap {
+			continue
+		}
+		if cur.LedgerRef == "" && c.LedgerRef != "" {
+			cur.LedgerRef = c.LedgerRef
+		}
+		cur.EvidenceIDs = entry.NormalizeLineageIDs(append(slices.Clone(cur.EvidenceIDs), c.EvidenceIDs...))
+		if cur.TextFingerprint == "" && c.TextFingerprint != "" {
+			cur.TextFingerprint = c.TextFingerprint
+		}
+		if c.MarkedAt >= cur.MarkedAt && c.MarkedAt != "" {
+			cur.MarkedAt = c.MarkedAt
+			if c.MarkedBy != "" {
+				cur.MarkedBy = c.MarkedBy
+			}
+			if c.Reason != "" {
+				cur.Reason = c.Reason
+			}
+		}
+		p.RejectedLineages[i] = cur
+		return true
+	}
+	p.RejectedLineages = append(p.RejectedLineages, c)
+	return true
+}
+
+// MergeTombstones coalesces all tombstones from list into p.RejectedLineages.
+func (p *Portrait) MergeTombstones(list []entry.LineageTombstone) {
+	if p == nil || len(list) == 0 {
+		return
+	}
+	for _, ts := range list {
+		p.AddLineageTombstone(ts)
+	}
+}
+
+// RemoveLineageTombstone deletes tombstones matching ledgerRef, evidenceIDs, or text (explicit user restore only).
+func (p *Portrait) RemoveLineageTombstone(ledgerRef string, evidenceIDs []string, text string) int {
+	if p == nil || len(p.RejectedLineages) == 0 {
+		return 0
+	}
+	inferredRef, baseIDs := normalizeBaseEvidenceSlice(evidenceIDs)
+	ref := strings.TrimSpace(ledgerRef)
+	if ref == "" {
+		ref = inferredRef
+	}
+	fp := norm.Q(text)
+	removed := 0
+	out := p.RejectedLineages[:0]
+	for _, ts := range p.RejectedLineages {
+		hit := ts.MatchesLineage(ref, baseIDs) || (fp != "" && ts.TextFingerprint != "" && ts.TextFingerprint == fp)
+		if hit {
+			removed++
+			continue
+		}
+		out = append(out, ts)
+	}
+	if len(out) == 0 {
+		p.RejectedLineages = nil
+	} else {
+		p.RejectedLineages = out
+	}
+	return removed
+}
+
+// MatchingTombstones returns every tombstone in p matching ledgerRef, any base ID in evidenceIDs, or text.
+func (p *Portrait) MatchingTombstones(ledgerRef string, evidenceIDs []string, text string) []entry.LineageTombstone {
+	if p == nil || len(p.RejectedLineages) == 0 {
+		return nil
+	}
+	inferredRef, baseIDs := normalizeBaseEvidenceSlice(evidenceIDs)
+	ref := strings.TrimSpace(ledgerRef)
+	if ref == "" {
+		ref = inferredRef
+	}
+	fp := norm.Q(text)
+	var out []entry.LineageTombstone
+	for _, ts := range p.RejectedLineages {
+		if ts.MatchesLineage(ref, baseIDs) || (fp != "" && ts.TextFingerprint != "" && ts.TextFingerprint == fp) {
+			out = append(out, ts)
+		}
+	}
+	return out
+}
+
+// IsLineageTombstoned reports whether (ledgerRef, evidenceIDs, text) hits any shared tombstone in p.
+func (p *Portrait) IsLineageTombstoned(ledgerRef string, evidenceIDs []string, text string) bool {
+	return len(p.MatchingTombstones(ledgerRef, evidenceIDs, text)) > 0
+}
+
+// RejectByLineage writes a shared rejection tombstone and marks every matching claim in p rejected,
+// returning the sorted IDs of newly or already matched claims.
+func (p *Portrait) RejectByLineage(ledgerRef string, evidenceIDs []string, text, markedBy, at, reason string) []string {
+	if p == nil {
+		return nil
+	}
+	inferredRef, baseIDs := normalizeBaseEvidenceSlice(evidenceIDs)
+	ref := strings.TrimSpace(ledgerRef)
+	if ref == "" {
+		ref = inferredRef
+	}
+	ts := canonicalTombstone(entry.LineageTombstone{
+		LedgerRef:       ref,
+		EvidenceIDs:     baseIDs,
+		TextFingerprint: norm.Q(text),
+		MarkedBy:        strings.TrimSpace(markedBy),
+		MarkedAt:        strings.TrimSpace(at),
+		Reason:          strings.TrimSpace(reason),
+	})
+	if ts.Empty() {
+		return nil
+	}
+	p.AddLineageTombstone(ts)
+	var rejected []string
+	for i := range p.Sections {
+		for j := range p.Sections[i].Claims {
+			cl := &p.Sections[i].Claims[j]
+			if !claimMatchesTombstone(*cl, ts) {
+				continue
+			}
+			cl.Status = entry.PortraitStatusRejected
+			if at != "" {
+				cl.UpdatedAt = at
+			}
+			// Enrich same-origin tombstone with this claim's full backing L0 IDs so reworded rebuilds never resurrect,
+			// while avoiding transitive expansion across distinct LedgerRef origins (preserves I-8 collateral isolation).
+			clRef := ClaimLedgerRef(*cl)
+			if cBase := ClaimBaseEvidenceIDs(*cl); len(cBase) > 0 && (clRef == "" || ts.LedgerRef == "" || clRef == ts.LedgerRef) {
+				p.AddLineageTombstone(entry.LineageTombstone{
+					LedgerRef:       ts.LedgerRef,
+					EvidenceIDs:     cBase,
+					TextFingerprint: ts.TextFingerprint,
+					MarkedBy:        ts.MarkedBy,
+					MarkedAt:        ts.MarkedAt,
+					Reason:          ts.Reason,
+				})
+			}
+			if !slices.Contains(rejected, cl.ID) {
+				rejected = append(rejected, cl.ID)
+			}
+		}
+	}
+	sort.Strings(rejected)
+	p.recount()
+	return rejected
+}
+
+// ComputeCollateralClaimIDs returns sorted IDs of non-origin portrait claims matched solely via shared
+// EvidenceID tombstones (v0.6 I-8 collateral observability).
+func (p *Portrait) ComputeCollateralClaimIDs(extraTombstones []entry.LineageTombstone) []string {
+	if p == nil {
+		return nil
+	}
+	tombstones := make([]entry.LineageTombstone, 0, len(p.RejectedLineages)+len(extraTombstones))
+	for _, ts := range p.RejectedLineages {
+		if c := canonicalTombstone(ts); !c.Empty() {
+			tombstones = append(tombstones, c)
+		}
+	}
+	for _, ts := range extraTombstones {
+		if c := canonicalTombstone(ts); !c.Empty() {
+			tombstones = append(tombstones, c)
+		}
+	}
+	if len(tombstones) == 0 {
+		return nil
+	}
+	claims := p.AllClaims()
+	if len(claims) == 0 {
+		return nil
+	}
+	// A claim that is itself the explicit origin (LedgerRef or exact TextFingerprint) of any tombstone is primary.
+	isExplicitOrigin := func(cl PortraitClaim) bool {
+		refs := ClaimLedgerRefs(cl)
+		shownQ, textQ := norm.Q(cl.Shown()), norm.Q(cl.Text)
+		for _, ts := range tombstones {
+			if ts.LedgerRef != "" && slices.Contains(refs, ts.LedgerRef) {
+				return true
+			}
+			if ts.TextFingerprint != "" && (shownQ == ts.TextFingerprint || textQ == ts.TextFingerprint) {
+				return true
+			}
+		}
+		return false
+	}
+
+	collateral := map[string]bool{}
+	for _, ts := range tombstones {
+		if len(ts.EvidenceIDs) == 0 {
+			continue
+		}
+		var evHits []PortraitClaim
+		for _, cl := range claims {
+			baseIDs := ClaimBaseEvidenceIDs(cl)
+			if sharesAnyID(baseIDs, ts.EvidenceIDs) {
+				evHits = append(evHits, cl)
+			}
+		}
+		if len(evHits) == 0 {
+			continue
+		}
+		// Determine whether ts has an explicit origin identity (LedgerRef or TextFingerprint).
+		hasOriginID := ts.LedgerRef != "" || ts.TextFingerprint != ""
+		if hasOriginID {
+			for _, cl := range evHits {
+				if isExplicitOrigin(cl) {
+					continue
+				}
+				// Allow a 1-to-1 guardrail/cognitive_pattern pair with empty LedgerRef when it is the sole
+				// matched claim in p for a ledger_retire tombstone without colliding with another claim.
+				if len(evHits) == 1 && ts.LedgerRef != "" && ClaimLedgerRef(cl) == "" &&
+					(cl.Dimension == entry.PortraitDimGuardrails || cl.Dimension == entry.PortraitDimCommunicationCognition) {
+					continue
+				}
+				collateral[cl.ID] = true
+			}
+		} else if len(evHits) >= 2 {
+			// Pure EvidenceID-only tombstone matching >= 2 distinct claims: first deterministic ID is primary, rest collateral.
+			sort.Slice(evHits, func(i, j int) bool { return evHits[i].ID < evHits[j].ID })
+			for _, cl := range evHits[1:] {
+				if !isExplicitOrigin(cl) {
+					collateral[cl.ID] = true
+				}
+			}
+		}
+	}
+	if len(collateral) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(collateral))
+	for id := range collateral {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sharesAnyID(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for _, x := range a {
+		if x != "" && slices.Contains(b, x) {
+			return true
 		}
 	}
 	return false

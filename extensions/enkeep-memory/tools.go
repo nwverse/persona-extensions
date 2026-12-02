@@ -886,8 +886,9 @@ func (a *app) recallCounts() string {
 	return "enkeep_recall: " + strings.Join(parts, "; ") + "."
 }
 
-// markWrongTool answers enkeep_mark_wrong: each entry marked wrong by the assistant with the reason, then the exits
-// compiled at once without the entries (as the page's "不对" does) and the state saved.
+// markWrongTool answers enkeep_mark_wrong: each entry (or ledger rule / portrait claim) is marked wrong by the
+// assistant with the reason, written into shared lineage tombstones across ledger & portrait (Path C, v0.6 P0-8),
+// memory caches are invalidated immediately, exits are compiled without the entries, and state is saved.
 func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, error) {
 	ids, reason, err := markArgs(raw)
 	if err != nil {
@@ -901,21 +902,17 @@ func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, e
 		return a.queueMarks(in.IDs, in.Reason)
 	}
 	defer a.c.St.Unlock()
-	var marked, missing []string
-	for _, id := range in.IDs {
-		e, err := a.c.MarkWrongBy(id, "assistant", in.Reason)
-		if err != nil {
-			missing = append(missing, id)
-			continue
-		}
-		marked = append(marked, fmt.Sprintf("%s (%s)", id, cut(recall.Line(e), 60)))
-	}
-	if len(marked) > 0 {
+	marked, missing, l0Changed := a.markWrongAndSyncLineageLocked(in.IDs, "assistant", in.Reason)
+	if l0Changed {
 		a.withdraw(ctx)
 		if err := a.c.St.Save(); err != nil {
 			return "", err
 		}
 		a.c.Publish()
+	}
+	if len(marked) > 0 {
+		a.invalidateMemoryCaches()
+		a.warmMemoryPoolAsync()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Marked wrong: %d entr(ies)", len(marked))

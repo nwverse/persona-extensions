@@ -25,15 +25,16 @@ var synthSchema json.RawMessage
 
 // RefreshOptions configures Refresh.
 type RefreshOptions struct {
-	Model       model.Model
-	Tier        model.Tier // defaults to model.Medium (Sonnet class)
-	Lang        string
-	DataThrough string
-	LedgerItems []entry.ResidentLedgerItem
-	Now         func() time.Time
-	Logf        func(format string, args ...any)
-	SkipModel   bool
-	Force       bool
+	Model            model.Model
+	Tier             model.Tier // defaults to model.Medium (Sonnet class)
+	Lang             string
+	DataThrough      string
+	LedgerItems      []entry.ResidentLedgerItem
+	RejectedLineages []entry.LineageTombstone
+	Now              func() time.Time
+	Logf             func(format string, args ...any)
+	SkipModel        bool
+	Force            bool
 }
 
 type synthInput struct {
@@ -70,11 +71,12 @@ func Refresh(ctx context.Context, st *store.State, dir string, o RefreshOptions)
 	}
 
 	base := Build(st, BuildOptions{
-		Now:         now,
-		Lang:        o.Lang,
-		DataThrough: o.DataThrough,
-		LedgerItems: o.LedgerItems,
-		Existing:    existing,
+		Now:              now,
+		Lang:             o.Lang,
+		DataThrough:      o.DataThrough,
+		LedgerItems:      o.LedgerItems,
+		Existing:         existing,
+		RejectedLineages: o.RejectedLineages,
 	})
 
 	if !o.Force && existing != nil && existing.BasisHash == base.BasisHash {
@@ -267,6 +269,12 @@ func clonePortrait(src *Portrait) *Portrait {
 		secCopy := sec
 		secCopy.Claims = append([]PortraitClaim(nil), sec.Claims...)
 		cp.Sections[i] = secCopy
+	}
+	if len(src.RejectedLineages) > 0 {
+		cp.RejectedLineages = make([]entry.LineageTombstone, len(src.RejectedLineages))
+		for i, ts := range src.RejectedLineages {
+			cp.RejectedLineages[i] = ts.Canonical()
+		}
 	}
 	return &cp
 }

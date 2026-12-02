@@ -23,9 +23,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -208,10 +210,11 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	if a.portraitLoadedSnapshot() == nil && len(st.S.Entries) > 0 {
 		pt := portrait.Build(st.S, portrait.BuildOptions{
-			Now:         time.Now(),
-			Lang:        a.prefLang(),
-			DataThrough: latestActiveDay(st.S),
-			LedgerItems: a.ledgerResidentItems(),
+			Now:              time.Now(),
+			Lang:             a.prefLang(),
+			DataThrough:      latestActiveDay(st.S),
+			LedgerItems:      a.ledgerResidentItems(),
+			RejectedLineages: a.sharedRejectedLineages(),
 		})
 		if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
 			_ = portrait.Save(st.Dir, pt)
@@ -1156,10 +1159,25 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 			a.c.LedgerChanged()
 		}
 		var ev struct {
+			ID       string `json:"id"`
+			RecordID string `json:"record_id"`
+			Status   string `json:"status"`
 			Rulebook string `json:"rulebook"`
+			Text     string `json:"text"`
+			Reason   string `json:"reason"`
 		}
-		if len(params) > 0 && json.Unmarshal(params, &ev) == nil && strings.TrimSpace(ev.Rulebook) != "" {
-			a.invalidateRulebookCache(strings.TrimSpace(ev.Rulebook))
+		if len(params) > 0 && json.Unmarshal(params, &ev) == nil {
+			rb := strings.TrimSpace(ev.Rulebook)
+			if rb != "" {
+				a.invalidateRulebookCache(rb)
+			} else {
+				a.invalidateRulebookCache("")
+			}
+			// Path D (v0.6 P0-8): Hub assistant.entries.changed(status="wrong") for non-rulebook entries
+			// propagates into shared lineage tombstones across local L0, ledger, and portrait + invalidates caches.
+			if strings.EqualFold(strings.TrimSpace(ev.Status), "wrong") && rb == "" {
+				a.handleHubMarkWrong(ctx, ev.ID, ev.RecordID, ev.Text, ev.Reason)
+			}
 		} else {
 			a.invalidateRulebookCache("")
 		}
@@ -1441,10 +1459,11 @@ func (a *app) portraitSnapshot(st *store.State) *portrait.Portrait {
 		return pt
 	}
 	return portrait.Build(st, portrait.BuildOptions{
-		Now:         time.Now(),
-		Lang:        a.prefLang(),
-		DataThrough: latestActiveDay(st),
-		LedgerItems: a.ledgerResidentItems(),
+		Now:              time.Now(),
+		Lang:             a.prefLang(),
+		DataThrough:      latestActiveDay(st),
+		LedgerItems:      a.ledgerResidentItems(),
+		RejectedLineages: a.sharedRejectedLineages(),
 	})
 }
 
@@ -1459,10 +1478,11 @@ func (a *app) portraitRefreshLight(st *store.State) {
 		return
 	}
 	pt, err := portrait.Refresh(context.Background(), st, a.c.St.Dir, portrait.RefreshOptions{
-		Lang:        a.prefLang(),
-		DataThrough: latestActiveDay(st),
-		LedgerItems: ledItems,
-		SkipModel:   true,
+		Lang:             a.prefLang(),
+		DataThrough:      latestActiveDay(st),
+		LedgerItems:      ledItems,
+		RejectedLineages: a.sharedRejectedLineages(),
+		SkipModel:        true,
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: portrait light refresh: %v", err)
@@ -1585,13 +1605,14 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 		a.c.St.Unlock()
 	}
 	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
-		Model:       a.c.Model,
-		Tier:        model.Medium,
-		Lang:        a.prefLang(),
-		DataThrough: asOfDay,
-		LedgerItems: a.ledgerResidentItems(),
-		Now:         a.c.Now,
-		Logf:        a.logf,
+		Model:            a.c.Model,
+		Tier:             model.Medium,
+		Lang:             a.prefLang(),
+		DataThrough:      asOfDay,
+		LedgerItems:      a.ledgerResidentItems(),
+		RejectedLineages: a.sharedRejectedLineages(),
+		Now:              a.c.Now,
+		Logf:             a.logf,
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: weekly portrait refresh: %v", err)
@@ -1608,4 +1629,415 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 func (a *app) runV05PostWeekly(ctx context.Context, asOfDay string) {
 	_ = a.runPostWeeklyLedgerMap(ctx, asOfDay)
 	_ = a.runPostWeeklyPortraitRefresh(ctx, asOfDay)
+}
+
+// --- Shared Lineage Tombstone Writebacks (Paths A/B/C/D, P0-8) & I-8 Collateral Observability ---
+
+type lineageSpec struct {
+	LedgerRef   string
+	EvidenceIDs []string
+	Text        string
+	OriginID    string
+}
+
+type tombstoneHealthSummary struct {
+	TombstoneCount     int
+	CollateralCount    int
+	CollateralRuleIDs  []string
+	CollateralClaimIDs []string
+}
+
+func stripMemoryIDPrefix(id string) string {
+	id = strings.TrimSpace(id)
+	id = strings.TrimPrefix(id, "memory-extension:")
+	id = strings.TrimPrefix(id, "id:")
+	return strings.TrimSpace(id)
+}
+
+func isLedgerRuleIDStr(id string) bool {
+	s := strings.TrimSpace(id)
+	return strings.HasPrefix(s, "lr-") || strings.HasPrefix(s, "lg-") || strings.HasPrefix(s, "lp-")
+}
+
+// sharedRejectedLineages returns the merged read-only slice of shared lineage tombstones across ledger & portrait.
+func (a *app) sharedRejectedLineages() []entry.LineageTombstone {
+	var out []entry.LineageTombstone
+	if ls := a.ledgerSnapshot(); ls != nil && len(ls.RejectedLineages) > 0 {
+		out = append(out, ls.RejectedLineages...)
+	}
+	if pt := a.portraitLoadedSnapshot(); pt != nil && len(pt.RejectedLineages) > 0 {
+		out = append(out, pt.RejectedLineages...)
+	}
+	return out
+}
+
+// syncLedgerRejection writes a shared lineage tombstone into ledger-state.json, retires all matching rules,
+// optionally appends a counter sighting on retired rules (Path A), and invalidates memory caches.
+// Lock order note: acquires only ledger.Holder.mu; never acquires a.c.St.Lock().
+func (a *app) syncLedgerRejection(ledgerRef string, evidenceIDs []string, text, markedBy, at, reason, counterID string) []string {
+	h := a.ensureLedger()
+	if h == nil {
+		return nil
+	}
+	_ = h.Reload()
+	day := strings.TrimSpace(at)
+	if len(day) >= 10 {
+		day = day[:10]
+	}
+	if day == "" && a.c != nil {
+		day = a.localDay()
+	}
+	var retired []string
+	if err := h.Update(func(ls *ledger.State) (bool, error) {
+		retired = ls.RetireByLineage(ledgerRef, evidenceIDs, text, markedBy, day, reason)
+		if counterID != "" {
+			targets := slices.Clone(retired)
+			if r := ls.Resolve(ledgerRef); r != nil && !slices.Contains(targets, r.ID) {
+				targets = append(targets, r.ID)
+			}
+			for _, rid := range targets {
+				r := ls.Resolve(rid)
+				if r == nil {
+					continue
+				}
+				if !slices.Contains(r.CounterIDs, counterID) {
+					r.CounterIDs = append(r.CounterIDs, counterID)
+				}
+				if len(r.CounterIDs) > r.CounterCount {
+					r.CounterCount = len(r.CounterIDs)
+				}
+				if day != "" && !slices.Contains(r.CounterDays, day) {
+					r.CounterDays = append(r.CounterDays, day)
+					sort.Strings(r.CounterDays)
+				}
+				if !slices.ContainsFunc(r.CounterEvents, func(ev ledger.SightingEvent) bool { return ev.ID == counterID }) {
+					r.CounterEvents = append(r.CounterEvents, ledger.SightingEvent{
+						ID:    counterID,
+						Day:   day,
+						Quote: reason,
+					})
+				}
+			}
+		}
+		return true, nil
+	}); err != nil {
+		a.logf("enkeep-memory: sync ledger rejection: %v", err)
+	}
+	a.invalidateMemoryCaches()
+	return retired
+}
+
+// syncPortraitRejectionLocked writes a shared lineage tombstone into portrait.json, marks matching claims rejected,
+// saves portrait.json, swaps the in-memory snapshot, and invalidates memory caches. Caller holds a.c.St.Lock().
+func (a *app) syncPortraitRejectionLocked(ledgerRef string, evidenceIDs []string, text, markedBy, now, reason string) []string {
+	if a.c == nil || a.c.St == nil {
+		return nil
+	}
+	var rejected []string
+	err := a.mutatePortraitLocked(func(st *store.State, pt *portrait.Portrait, tsNow string) (bool, error) {
+		at := strings.TrimSpace(now)
+		if at == "" {
+			at = tsNow
+		}
+		rejected = pt.RejectByLineage(ledgerRef, evidenceIDs, text, markedBy, at, reason)
+		// Always persist when a valid tombstone lineage was provided so future rebuilds cannot resurrect it.
+		return ledgerRef != "" || len(evidenceIDs) > 0 || strings.TrimSpace(text) != "", nil
+	})
+	if err != nil {
+		a.logf("enkeep-memory: sync portrait rejection: %v", err)
+	}
+	return rejected
+}
+
+// syncPortraitRejection acquires a.c.St.Lock() and runs syncPortraitRejectionLocked.
+func (a *app) syncPortraitRejection(ledgerRef string, evidenceIDs []string, text, markedBy, now, reason string) []string {
+	if a.c == nil || a.c.St == nil {
+		return nil
+	}
+	a.c.St.Lock()
+	defer a.c.St.Unlock()
+	return a.syncPortraitRejectionLocked(ledgerRef, evidenceIDs, text, markedBy, now, reason)
+}
+
+// markWrongAndSyncLineageLocked processes one or more entry / ledger-rule / portrait-claim IDs under a.c.St.Lock():
+// marks L0 entries wrong (where present), writes shared lineage tombstones to BOTH ledger and portrait,
+// retires matching ledger rules, rejects matching portrait claims, and invalidates memory caches.
+func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason string) (markedLabels []string, missing []string, l0Changed bool) {
+	if a.c == nil || a.c.St == nil {
+		return nil, ids, false
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	today := a.localDay()
+
+	// Load current portrait & ledger snapshots for ID resolution across all 3 stores.
+	var pt *portrait.Portrait
+	if loaded, err := portrait.LoadExisting(a.c.St.Dir); err == nil && loaded != nil {
+		pt = loaded
+	} else {
+		pt = a.portraitLoadedSnapshot()
+	}
+	if h := a.ensureLedger(); h != nil {
+		_ = h.Reload()
+	}
+	ls := a.ledgerSnapshot()
+
+	var specs []lineageSpec
+	for _, rawID := range ids {
+		id := stripMemoryIDPrefix(rawID)
+		if id == "" {
+			continue
+		}
+		if e := a.c.St.S.Entries[id]; e != nil {
+			if _, err := a.c.MarkWrongBy(id, markedBy, reason); err == nil {
+				l0Changed = true
+				line := recall.Line(e)
+				specs = append(specs, lineageSpec{
+					LedgerRef:   strings.TrimSpace(e.LedgerRef),
+					EvidenceIDs: []string{e.ID},
+					Text:        line,
+					OriginID:    e.ID,
+				})
+				markedLabels = append(markedLabels, fmt.Sprintf("%s (%s)", id, cut(line, 60)))
+				continue
+			}
+		}
+		if ls != nil {
+			if r := ls.Resolve(id); r != nil {
+				baseIDs := r.BaseEvidenceIDs()
+				// Mark directly-linked L0 entries whose LedgerRef explicitly points to r.ID wrong as well.
+				for _, eid := range baseIDs {
+					if e := a.c.St.S.Entries[eid]; e != nil && strings.TrimSpace(e.LedgerRef) == r.ID {
+						if _, err := a.c.MarkWrongBy(eid, markedBy, reason); err == nil {
+							l0Changed = true
+						}
+					}
+				}
+				specs = append(specs, lineageSpec{
+					LedgerRef:   r.ID,
+					EvidenceIDs: baseIDs,
+					Text:        r.Text,
+					OriginID:    r.ID,
+				})
+				markedLabels = append(markedLabels, fmt.Sprintf("%s (%s)", r.ID, cut(r.EffectiveText(), 60)))
+				continue
+			}
+		}
+		if pt != nil {
+			if cl, ok := pt.FindClaim(id); ok {
+				evIDs := portrait.ClaimBaseEvidenceIDs(cl)
+				ref := portrait.ClaimLedgerRef(cl)
+				for _, eid := range evIDs {
+					if e := a.c.St.S.Entries[eid]; e != nil && ref == "" && strings.TrimSpace(e.LedgerRef) != "" {
+						ref = strings.TrimSpace(e.LedgerRef)
+					}
+				}
+				specs = append(specs, lineageSpec{
+					LedgerRef:   ref,
+					EvidenceIDs: evIDs,
+					Text:        cl.Shown(),
+					OriginID:    cl.ID,
+				})
+				markedLabels = append(markedLabels, fmt.Sprintf("%s (%s)", cl.ID, cut(cl.Shown(), 60)))
+				continue
+			}
+		}
+		missing = append(missing, id)
+	}
+
+	for _, sp := range specs {
+		a.syncLedgerRejection(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, today, reason, "")
+		a.syncPortraitRejectionLocked(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, now, reason)
+	}
+	if len(specs) > 0 || l0Changed {
+		a.invalidateMemoryCaches()
+	}
+	return markedLabels, missing, l0Changed
+}
+
+// handleHubMarkWrong implements Path D (v0.6 P0-8): when Hub emits assistant.entries.changed with
+// status="wrong" for a non-rulebook entry, propagate the rejection into local L0, ledger, portrait,
+// shared lineage tombstones, and invalidate memory caches immediately.
+func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, reason string) {
+	if a == nil {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "hub_mark_wrong"
+	}
+	var candIDs []string
+	for _, raw := range []string{recordID, eventID} {
+		if id := stripMemoryIDPrefix(raw); id != "" && !slices.Contains(candIDs, id) {
+			candIDs = append(candIDs, id)
+		}
+	}
+	if len(candIDs) == 0 && strings.TrimSpace(text) == "" {
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	today := a.localDay()
+
+	fallbackSpec := func() (ledgerRef string, evIDs []string) {
+		for _, id := range candIDs {
+			if isLedgerRuleIDStr(id) {
+				if ledgerRef == "" {
+					ledgerRef = id
+				}
+			} else if !strings.HasPrefix(id, "pt-") {
+				evIDs = append(evIDs, id)
+			}
+		}
+		return ledgerRef, entry.NormalizeLineageIDs(evIDs)
+	}
+
+	if a.c != nil && a.c.St != nil {
+		if a.c.St.LockWithin(toolWait) {
+			marked, _, l0Changed := a.markWrongAndSyncLineageLocked(candIDs, "hub_mark_wrong", reason)
+			if len(marked) == 0 {
+				// No existing local entity matched by ID yet: still persist a lineage tombstone so future builds
+				// or seed re-imports carrying this ID or text never resurrect it.
+				ref, evIDs := fallbackSpec()
+				a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+				a.syncPortraitRejectionLocked(ref, evIDs, text, "hub_mark_wrong", now, reason)
+			}
+			if l0Changed {
+				a.withdraw(ctx)
+				if err := a.c.St.Save(); err != nil {
+					a.logf("enkeep-memory: hub mark wrong save: %v", err)
+				} else {
+					a.c.Publish()
+				}
+			}
+			a.c.St.Unlock()
+		} else {
+			// Store lock busy (e.g. daily pass in progress): queue L0 mark and immediately record tombstone in ledger.
+			if len(candIDs) > 0 {
+				_, _ = a.queueMarks(candIDs, reason)
+			}
+			ref, evIDs := fallbackSpec()
+			a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+		}
+	} else {
+		ref, evIDs := fallbackSpec()
+		a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
+	}
+	a.invalidateMemoryCaches()
+	a.warmMemoryPoolAsync()
+}
+
+// tombstoneHealthSummary computes lock-free shared tombstone counts and non-origin collateral hits (v0.6 I-8)
+// across both ledger-state.json and portrait.json for display on the health page.
+func (a *app) tombstoneHealthSummary() tombstoneHealthSummary {
+	var out tombstoneHealthSummary
+	if a == nil {
+		return out
+	}
+	ls := a.ledgerSnapshot()
+	pt := a.portraitLoadedSnapshot()
+
+	// Collect unique canonical tombstones across ledger & portrait.
+	seenTS := map[string]bool{}
+	var allTS []entry.LineageTombstone
+	addTS := func(raw entry.LineageTombstone) {
+		c := raw.Canonical()
+		if c.TextFingerprint != "" {
+			c.TextFingerprint = norm.Q(c.TextFingerprint)
+		}
+		if c.Empty() {
+			return
+		}
+		k := c.LedgerRef + "|" + strings.Join(c.EvidenceIDs, ",") + "|" + c.TextFingerprint
+		if seenTS[k] {
+			return
+		}
+		seenTS[k] = true
+		allTS = append(allTS, c)
+	}
+	if ls != nil {
+		for _, ts := range ls.RejectedLineages {
+			addTS(ts)
+		}
+	}
+	if pt != nil {
+		for _, ts := range pt.RejectedLineages {
+			addTS(ts)
+		}
+	}
+	out.TombstoneCount = len(allTS)
+	if len(allTS) == 0 {
+		return out
+	}
+
+	// 1. Collateral ledger rules matched solely via shared EvidenceIDs (non-origin rules).
+	if ls != nil && len(ls.Rules) > 0 {
+		isExplicitRuleOrigin := func(r *ledger.LedgerRule) bool {
+			rq := norm.Q(r.Text)
+			for _, ts := range allTS {
+				if ts.LedgerRef != "" && ts.LedgerRef == r.ID {
+					return true
+				}
+				if ts.TextFingerprint != "" && rq != "" && rq == ts.TextFingerprint {
+					return true
+				}
+			}
+			return false
+		}
+		collRules := map[string]bool{}
+		for _, ts := range allTS {
+			if len(ts.EvidenceIDs) == 0 {
+				continue
+			}
+			var evHits []*ledger.LedgerRule
+			for _, r := range ls.Rules {
+				if r == nil || r.MergedInto != "" {
+					continue
+				}
+				baseIDs := r.BaseEvidenceIDs()
+				hit := false
+				for _, id := range baseIDs {
+					if slices.Contains(ts.EvidenceIDs, id) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					evHits = append(evHits, r)
+				}
+			}
+			if len(evHits) == 0 {
+				continue
+			}
+			if ts.LedgerRef != "" || ts.TextFingerprint != "" {
+				for _, r := range evHits {
+					if isExplicitRuleOrigin(r) {
+						continue
+					}
+					// A 1-to-1 sole ledger rule synced from a portrait_reject tombstone without a LedgerRef
+					// represents the same underlying guardrail rather than collateral damage.
+					if len(evHits) == 1 && ts.LedgerRef == "" && ts.MarkedBy == "portrait_reject" {
+						continue
+					}
+					collRules[r.ID] = true
+				}
+			} else if len(evHits) >= 2 {
+				sort.Slice(evHits, func(i, j int) bool { return evHits[i].ID < evHits[j].ID })
+				for _, r := range evHits[1:] {
+					if !isExplicitRuleOrigin(r) {
+						collRules[r.ID] = true
+					}
+				}
+			}
+		}
+		for id := range collRules {
+			out.CollateralRuleIDs = append(out.CollateralRuleIDs, id)
+		}
+		sort.Strings(out.CollateralRuleIDs)
+	}
+
+	// 2. Collateral portrait claims matched solely via shared EvidenceIDs.
+	if pt != nil {
+		out.CollateralClaimIDs = pt.ComputeCollateralClaimIDs(allTS)
+	}
+	out.CollateralCount = len(out.CollateralRuleIDs) + len(out.CollateralClaimIDs)
+	return out
 }

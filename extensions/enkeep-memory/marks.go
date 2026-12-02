@@ -95,22 +95,26 @@ func (a *app) applyMarks(ctx context.Context) {
 			return
 		}
 		var marked, missing []string
+		l0Changed := false
 		for _, m := range q {
-			for _, id := range m.IDs {
-				if _, err := a.c.MarkWrongBy(id, "assistant", m.Reason); err != nil {
-					missing = append(missing, id)
-					continue
-				}
-				marked = append(marked, id)
+			mLabels, mMiss, ch := a.markWrongAndSyncLineageLocked(m.IDs, "assistant", m.Reason)
+			marked = append(marked, mLabels...)
+			missing = append(missing, mMiss...)
+			if ch {
+				l0Changed = true
 			}
 		}
-		if len(marked) > 0 {
+		if l0Changed {
 			a.withdraw(ctx)
 			if err := a.c.St.Save(); err != nil {
 				a.logf("enkeep-memory: queued marks: %v", err) // the queue stays: tried again at the next start
 				return
 			}
 			a.c.Publish()
+		}
+		if len(marked) > 0 {
+			a.invalidateMemoryCaches()
+			a.warmMemoryPoolAsync()
 		}
 		// Trim only the applied prefix so marks appended concurrently during withdraw/Save are preserved and applied next.
 		a.marksMu.Lock()

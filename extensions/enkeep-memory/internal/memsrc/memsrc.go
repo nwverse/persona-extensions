@@ -23,6 +23,8 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -115,11 +117,12 @@ type Extra struct {
 	// v0.5 optional read-only views and metadata (zero values remain 100% compatible with 0.4.3 callers).
 	// Callers may pass LedgerItems, Portrait, and/or PersonPortraits on a carrier Extra (even with empty Entry.ID)
 	// so memsrc consumes entry.* read-only views with zero imports of ledger/portrait/people.
-	ViolationCount  int                          // L1 contract cumulative violation count
-	GuardrailExempt bool                         // pure interaction guardrail exempt from sensitive eviction
-	LedgerItems     []entry.ResidentLedgerItem   // active/hard/proposed ledger rules & guardrails
-	Portrait        *entry.PortraitExportView    // 10-dimension user portrait snapshot
-	PersonPortraits []entry.PersonPortraitExport // Focus people dual-channel portrait exports
+	ViolationCount   int                          // L1 contract cumulative violation count
+	GuardrailExempt  bool                         // pure interaction guardrail exempt from sensitive eviction
+	LedgerItems      []entry.ResidentLedgerItem   // active/hard/proposed ledger rules & guardrails
+	Portrait         *entry.PortraitExportView    // 10-dimension user portrait snapshot
+	PersonPortraits  []entry.PersonPortraitExport // Focus people dual-channel portrait exports
+	RejectedLineages []entry.LineageTombstone     // shared rejection tombstones blocking resurrection (v0.6 P0-8)
 }
 
 func (it item) id() string {
@@ -298,6 +301,10 @@ func Rank(e *entry.Entry) int {
 		r = max(r, 820)
 	} else if active && entityAnchoredRule(e) {
 		r = max(r, 750)
+	} else if e.Facet == entry.World && e.Predicate != "" && entry.IsSkeletonPredicate(e.Predicate) && !IsUserOwned(e) {
+		// Lower pure single-edge skeleton triples below entity-anchored rules and substantive facts
+		// so decisions_query surfaces actionable rules first within Hub's 3,072 B truncation window (v0.6 §3.5.2).
+		r = min(r, 450)
 	}
 	return max(0, min(891, r))
 }
@@ -495,7 +502,7 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 		if s == "" || len(out) >= MaxSubjects || slices.Contains(out, s) {
 			return
 		}
-		out = append(out, clip(s, MaxSubject))
+		out = append(out, clipUTF8Bytes(s, MaxSubject))
 	}
 	addEntity := func(s string) {
 		s = strings.TrimSpace(s)
@@ -555,9 +562,17 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 			add(strings.TrimPrefix(g, string(e.Facet)+":"))
 		}
 	}
-	// Enrich user-owned rules and ops_runbook entries with concrete tool/host/command identifiers and occasion cues
-	// (v0.4.0 §1.7) so non-standing ops runbooks stay 100% reachable via decisions_query(tag) and contextual recall.
-	if (IsUserOwned(e) || entry.IsOpsRunbookEntry(e)) && (entry.KindOf(e) != "" || e.Facet == entry.Tools) && len(out) < MaxSubjects {
+	// Enrich user-owned rules, env_procedure / ops_runbook entries, and open project decisions with concrete
+	// tool/host/command identifiers and occasion cues (v0.4.0 §1.7, v0.6 §3.5.2) so non-standing items stay
+	// 100% reachable via Hub decisions_query(tag).
+	isOpenDecision := e.Facet == entry.World && e.ValidTo == "" && !entry.IsEphemeral(e) &&
+		substantiveWorldTypes[strings.ToLower(strings.TrimSpace(e.Type))]
+	if isOpenDecision {
+		addEntity(e.Subject)
+		addEntity(e.Target)
+	}
+	isEnvProc := entry.IsOpsRunbookEntry(e) || e.EffectiveMemoryClass() == entry.ClassEnvProcedure
+	if len(out) < MaxSubjects && (((IsUserOwned(e) || isEnvProc) && (entry.KindOf(e) != "" || e.Facet == entry.Tools || isEnvProc)) || isOpenDecision) {
 		enrichUserOwnedSubjects(recall.Head(e)+" "+e.Exception+" "+e.Object+" "+e.Pitfall+" "+e.Fix, add)
 	}
 	// 1-hop skeleton neighbors (unified design §2.2): for entity-anchored rules and ops_runbooks, attach up to 4
@@ -748,6 +763,8 @@ type poolCacheKey struct {
 	portraitHash       [16]byte
 	peoplePortraitLen  int
 	peoplePortraitHash [16]byte
+	tombstonesLen      int
+	tombstonesHash     [16]byte
 }
 
 type poolCacheEntry struct {
@@ -822,6 +839,7 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 
 func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int) ([]item, Counts) {
 	views := collectV05Views(extras)
+	tombstones := collectRejectedLineages(extras)
 	all := make([]item, 0, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2+16)
 	var n Counts
 	stand := standingSet(st, extras, room)
@@ -849,6 +867,9 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		if line == "" {
 			continue
 		}
+		if isEntryTombstoned(e, line, tombstones) {
+			continue
+		}
 		it := item{e: e, rank: Rank(e), last: e.Last, line: line}
 		if c, ok := stand[e.ID]; ok {
 			it.standing, it.rank, it.text = true, c.rank, c.text
@@ -866,7 +887,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 			n.Backfilled++
 		}
 	}
-	for _, pit := range profileItems(sum) {
+	for _, pit := range profileItems(sum, tombstones) {
 		addItem(pit)
 	}
 	for _, x := range extras {
@@ -909,7 +930,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 	for _, it := range portraitPoolItems(st, views.portrait, stand, seenIDs) {
 		addItem(it)
 	}
-	for _, it := range personPortraitPoolItems(views.people, seenIDs) {
+	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
 		addItem(it)
 	}
 	sort.Slice(all, func(i, j int) bool { return before(all[i].key(), all[j].key()) })
@@ -989,8 +1010,76 @@ func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, roo
 			k.peoplePortraitLen = len(views.people)
 			k.peoplePortraitHash = peoplePortraitFingerprint(views.people)
 		}
+		if ts := collectRejectedLineages(extras); len(ts) > 0 {
+			k.tombstonesLen = len(ts)
+			k.tombstonesHash = tombstonesFingerprint(ts)
+		}
 	}
 	return k
+}
+
+func collectRejectedLineages(extras []Extra) []entry.LineageTombstone {
+	var out []entry.LineageTombstone
+	add := func(ts entry.LineageTombstone) {
+		c := ts.Canonical()
+		if c.TextFingerprint != "" {
+			c.TextFingerprint = norm.Q(c.TextFingerprint)
+		}
+		if !c.Empty() {
+			out = append(out, c)
+		}
+	}
+	for _, x := range extras {
+		if x.L1Kind == extraKindTombstone {
+			add(entry.LineageTombstone{
+				LedgerRef:       x.Group,
+				EvidenceIDs:     x.CoveredIDs,
+				TextFingerprint: x.Body,
+				MarkedAt:        x.Last,
+				Reason:          x.Suffix,
+			})
+		}
+		for _, ts := range x.RejectedLineages {
+			add(ts)
+		}
+	}
+	return out
+}
+
+func tombstonesFingerprint(list []entry.LineageTombstone) [16]byte {
+	h := fnv.New128a()
+	hashInt(h, len(list))
+	for i := range list {
+		ts := &list[i]
+		hashString(h, ts.LedgerRef)
+		hashStrings(h, ts.EvidenceIDs)
+		hashString(h, ts.TextFingerprint)
+	}
+	var out [16]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func isEntryTombstoned(e *entry.Entry, line string, tombstones []entry.LineageTombstone) bool {
+	if e == nil || len(tombstones) == 0 {
+		return false
+	}
+	ids := make([]string, 0, 1+len(e.Members))
+	if e.ID != "" {
+		ids = append(ids, e.ID)
+	}
+	ids = append(ids, e.Members...)
+	lineQ := norm.Q(line)
+	textQ := norm.Q(e.Text)
+	for _, ts := range tombstones {
+		if ts.MatchesLineage(e.LedgerRef, ids) {
+			return true
+		}
+		if ts.TextFingerprint != "" && ((lineQ != "" && lineQ == ts.TextFingerprint) || (textQ != "" && textQ == ts.TextFingerprint)) {
+			return true
+		}
+	}
+	return false
 }
 
 const smallStateFingerprintMax = 64
@@ -1016,6 +1105,23 @@ func smallStateFingerprint(st *store.State) uint64 {
 			hashInt(h, e.Count)
 		}
 		acc ^= h.Sum64()
+	}
+	if st.Graph != nil && len(st.Graph.Nodes) <= smallStateFingerprintMax {
+		for id, n := range st.Graph.Nodes {
+			h := fnv.New64a()
+			hashString(h, "gn:"+id)
+			if n != nil {
+				hashString(h, n.Name)
+				hashString(h, n.Status)
+				hashString(h, n.MergedInto)
+				hashInt(h, len(n.Aliases))
+				for _, al := range n.Aliases {
+					hashString(h, al.Name)
+					hashString(h, al.From)
+				}
+			}
+			acc ^= h.Sum64()
+		}
 	}
 	return acc
 }
@@ -1188,6 +1294,12 @@ func peoplePortraitFingerprint(items []entry.PersonPortraitExport) [16]byte {
 		hashString(h, p.Person)
 		hashString(h, p.Name)
 		hashStrings(h, p.Aliases)
+		hashInt(h, len(p.DerivedAliases))
+		for _, da := range p.DerivedAliases {
+			hashString(h, da.Token)
+			hashString(h, da.From)
+			hashString(h, da.Evidence)
+		}
 		hashString(h, p.PortraitTier)
 		hashBool(h, p.LocalOnly)
 		hashStrings(h, p.Subjects)
@@ -1231,17 +1343,164 @@ func collectBoundedSubjects(raws ...[]string) []string {
 		if s == "" || len(out) >= MaxSubjects {
 			return
 		}
-		k := strings.ToLower(s)
+		clipped := clipUTF8Bytes(s, MaxSubject)
+		if clipped == "" {
+			return
+		}
+		k := strings.ToLower(clipped)
 		if seen[k] {
 			return
 		}
 		seen[k] = true
-		out = append(out, clip(s, MaxSubject))
+		out = append(out, clipped)
 	}
 	for _, list := range raws {
 		for _, s := range list {
 			add(s)
 		}
+	}
+	return out
+}
+
+// clipUTF8Bytes truncates s to at most maxBytes UTF-8 bytes without splitting multi-byte runes.
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		n = i
+	}
+	return s[:n]
+}
+
+// clipUTF8BytesEllipsis truncates s to at most maxBytes UTF-8 bytes, appending "…" when truncated.
+func clipUTF8BytesEllipsis(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	const ell = "…"
+	if maxBytes <= len(ell) {
+		return clipUTF8Bytes(s, maxBytes)
+	}
+	return strings.TrimRight(clipUTF8Bytes(s, maxBytes-len(ell)), " 、，,.;；:|") + ell
+}
+
+// maxPersonEntryBytes keeps person:fact and person:portrait bodies compact (<= 280 B each, v0.6 §3.5.2)
+// so Hub decisions_query (3,072 B truncation window) reliably fits multiple entities/people in one answer.
+const (
+	maxPersonEntryBytes       = 280
+	maxPersonExtraProjSubject = 3
+)
+
+// formatBoundedPersonText joins prefix + parts with " | " under a strict UTF-8 byte budget using water-filling
+// across parts so shorter sections keep full text and longer sections trim fairly without dropping later sections.
+func formatBoundedPersonText(prefix string, parts []string, maxBytes int) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	const sep = " | "
+	joined := prefix + strings.Join(parts, sep)
+	if len(joined) <= maxBytes {
+		return joined
+	}
+	// If prefix itself is unusually long, bound prefix while leaving room for body.
+	if len(prefix) > maxBytes/2 {
+		prefix = clipUTF8BytesEllipsis(prefix, maxBytes/2)
+	}
+	avail := maxBytes - len(prefix) - len(sep)*(len(parts)-1)
+	if avail <= 0 {
+		return clipUTF8BytesEllipsis(joined, maxBytes)
+	}
+	// Water-filling allocation: parts shorter than the fair share take only what they need,
+	// redistributing unused bytes to longer parts.
+	caps := make([]int, len(parts))
+	fixed := make([]bool, len(parts))
+	rem := avail
+	remCount := len(parts)
+	for remCount > 0 {
+		share := rem / remCount
+		progressed := false
+		for i, p := range parts {
+			if fixed[i] {
+				continue
+			}
+			if len(p) <= share {
+				caps[i] = len(p)
+				fixed[i] = true
+				rem -= len(p)
+				remCount--
+				progressed = true
+			}
+		}
+		if !progressed {
+			extra := rem % remCount
+			for i := range parts {
+				if fixed[i] {
+					continue
+				}
+				c := share
+				if extra > 0 {
+					c++
+					extra--
+				}
+				caps[i] = c
+				fixed[i] = true
+			}
+			break
+		}
+	}
+	clipped := make([]string, len(parts))
+	for i, p := range parts {
+		clipped[i] = clipUTF8BytesEllipsis(p, caps[i])
+	}
+	out := prefix + strings.Join(clipped, sep)
+	if len(out) > maxBytes {
+		return clipUTF8BytesEllipsis(out, maxBytes)
+	}
+	return out
+}
+
+// AttachDerivedAliases returns a shallow copy of items with read-only graph DerivedAliases attached from st
+// (v0.6 P0-7, I-7). It NEVER mutates st, st.Contacts, Contact.Aliases, or any input item's Aliases slice.
+func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) []entry.PersonPortraitExport {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]entry.PersonPortraitExport, len(items))
+	copy(out, items)
+	if st == nil || st.Graph == nil {
+		return out
+	}
+	byPerson := graph.PersonDerivedAliasesFromGraph(st)
+	if len(byPerson) == 0 {
+		return out
+	}
+	for i := range out {
+		derived := byPerson[out[i].Person]
+		if len(derived) == 0 {
+			continue
+		}
+		merged := slices.Clone(out[i].DerivedAliases)
+		seen := map[string]bool{}
+		for _, da := range merged {
+			if k := strings.ToLower(strings.TrimSpace(da.Token)); k != "" {
+				seen[k] = true
+			}
+		}
+		for _, da := range derived {
+			if k := strings.ToLower(strings.TrimSpace(da.Token)); k != "" && !seen[k] {
+				seen[k] = true
+				merged = append(merged, da)
+			}
+		}
+		out[i].DerivedAliases = merged
 	}
 	return out
 }
@@ -1540,17 +1799,22 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 	return out
 }
 
-// personPortraitPoolItems converts v0.5 PersonPortraitExports into dual-channel memory.entries items (§5.2 step 5):
+// personPortraitPoolItems converts v0.5/v0.6 PersonPortraitExports into dual-channel memory.entries items (§5.2, §3.5.2):
 //   - person:fact:<id>:     Standing=false, Categories=nil, Rank=860; strictly objective Facts/Commitments/Advice only
-//     (0 PortraitSummary, 0 Inferred, 0 UserEvals, 0 ReportedMentions).
+//     (0 PortraitSummary, 0 Inferred, 0 UserEvals, 0 ReportedMentions), body bounded <= 280 B.
 //   - person:portrait:<id>: Standing=false, Categories=["relationships"], Rank=890; Focus people deep portrait
-//     (PortraitSummary + Inferred + UserEvals + speaker-attributed ReportedMentions), strictly scene-gated by hub.
-func personPortraitPoolItems(items []entry.PersonPortraitExport, seenIDs map[string]bool) []item {
+//     (PortraitSummary + Inferred + UserEvals + speaker-attributed ReportedMentions), strictly scene-gated by hub,
+//     body bounded <= 280 B.
+//   - Subjects strictly enforce MaxSubjects=16 & MaxSubject=80 B in priority order:
+//     CanonicalName > user-bound Contact.Aliases > read-only graph DerivedAliases > up to 3 core project subjects.
+func personPortraitPoolItems(st *store.State, items []entry.PersonPortraitExport, seenIDs map[string]bool) []item {
 	if len(items) == 0 {
 		return nil
 	}
 	out := make([]item, 0, len(items)*2)
 	localSeen := map[string]bool{}
+	var graphDerived map[string][]entry.DerivedAlias
+	graphDerivedLoaded := false
 
 	for _, pp := range items {
 		tier := strings.ToLower(strings.TrimSpace(pp.PortraitTier))
@@ -1565,7 +1829,48 @@ func personPortraitPoolItems(items []entry.PersonPortraitExport, seenIDs map[str
 		if name == "" {
 			name = rawID
 		}
-		subjs := collectBoundedSubjects([]string{name}, pp.Aliases, pp.Subjects)
+
+		// Read-only DerivedAliases resolution (NEVER written back to Contact.Aliases or card merges).
+		derived := pp.DerivedAliases
+		if len(derived) == 0 && st != nil && st.Graph != nil && pp.Person != "" {
+			if !graphDerivedLoaded {
+				graphDerived = graph.PersonDerivedAliasesFromGraph(st)
+				graphDerivedLoaded = true
+			}
+			derived = graphDerived[pp.Person]
+		}
+		var derivedTokens []string
+		for _, da := range derived {
+			if tok := strings.TrimSpace(da.Token); tok != "" {
+				derivedTokens = append(derivedTokens, tok)
+			}
+		}
+		// Keep extra subjects (e.g. core projects) bounded to <= 3 non-duplicate tokens after name & aliases.
+		priorSeen := map[string]bool{strings.ToLower(name): true}
+		for _, al := range pp.Aliases {
+			if k := strings.ToLower(strings.TrimSpace(al)); k != "" {
+				priorSeen[k] = true
+			}
+		}
+		for _, tok := range derivedTokens {
+			if k := strings.ToLower(strings.TrimSpace(tok)); k != "" {
+				priorSeen[k] = true
+			}
+		}
+		var extraProjSubjs []string
+		for _, s := range pp.Subjects {
+			s = strings.TrimSpace(s)
+			k := strings.ToLower(s)
+			if s == "" || priorSeen[k] {
+				continue
+			}
+			priorSeen[k] = true
+			extraProjSubjs = append(extraProjSubjs, s)
+			if len(extraProjSubjs) >= maxPersonExtraProjSubject {
+				break
+			}
+		}
+		subjs := collectBoundedSubjects([]string{name}, pp.Aliases, derivedTokens, extraProjSubjs)
 		space := validSpace(pp.OriginSpace)
 		last := clipDay(pp.UpdatedAt)
 
@@ -1574,19 +1879,20 @@ func personPortraitPoolItems(items []entry.PersonPortraitExport, seenIDs map[str
 		if idRe.MatchString(factID) && !seenIDs[factID] && !localSeen[factID] {
 			var parts []string
 			if fs := trimNonEmpty(pp.Facts); len(fs) > 0 {
-				parts = append(parts, "客观事实："+strings.Join(fs, "；"))
+				parts = append(parts, "事实："+strings.Join(fs, "；"))
 			}
 			if cs := trimNonEmpty(pp.Commitments); len(cs) > 0 {
-				parts = append(parts, "约定与承诺："+strings.Join(cs, "；"))
+				parts = append(parts, "承诺："+strings.Join(cs, "；"))
 			}
 			if adv := strings.TrimSpace(pp.Advice); adv != "" {
-				parts = append(parts, "沟通建议："+adv)
+				parts = append(parts, "建议："+adv)
 			}
 			if len(parts) > 0 {
 				localSeen[factID] = true
+				body := formatBoundedPersonText("人物客观信息（"+name+"）：", parts, maxPersonEntryBytes)
 				e := Entry{
 					ID:          factID,
-					Text:        clip("人物客观信息（"+name+"）："+strings.Join(parts, " | "), MaxText),
+					Text:        clip(body, MaxText),
 					Facet:       string(entry.People),
 					Status:      "active",
 					OriginSpace: space,
@@ -1607,22 +1913,23 @@ func personPortraitPoolItems(items []entry.PersonPortraitExport, seenIDs map[str
 		if idRe.MatchString(portID) && !seenIDs[portID] && !localSeen[portID] {
 			var parts []string
 			if sum := strings.TrimSpace(pp.PortraitSummary); sum != "" {
-				parts = append(parts, "画像总览："+sum)
+				parts = append(parts, "总览："+sum)
 			}
 			if inf := trimNonEmpty(pp.Inferred); len(inf) > 0 {
-				parts = append(parts, "沟通与决策风格（仅供参考）："+strings.Join(inf, "；"))
+				parts = append(parts, "风格（仅供参考）："+strings.Join(inf, "；"))
 			}
 			if evs := trimNonEmpty(pp.UserEvals); len(evs) > 0 {
-				parts = append(parts, "用户原话评价："+strings.Join(evs, "；"))
+				parts = append(parts, "评价："+strings.Join(evs, "；"))
 			}
 			if reps := trimNonEmpty(pp.ReportedMentions); len(reps) > 0 {
-				parts = append(parts, "他人转述："+strings.Join(reps, "；"))
+				parts = append(parts, "转述："+strings.Join(reps, "；"))
 			}
 			if len(parts) > 0 {
 				localSeen[portID] = true
+				body := formatBoundedPersonText("人物画像（"+name+"）：", parts, maxPersonEntryBytes)
 				e := Entry{
 					ID:          portID,
-					Text:        clip("人物画像（"+name+"）："+strings.Join(parts, " | "), MaxText),
+					Text:        clip(body, MaxText),
 					Facet:       string(entry.People),
 					Status:      "active",
 					OriginSpace: space,
@@ -1648,10 +1955,43 @@ func trimNonEmpty(xs []string) []string {
 	return out
 }
 
+func profilePointTombstoned(pt profile.Point, tombstones []entry.LineageTombstone) bool {
+	if len(tombstones) == 0 {
+		return false
+	}
+	tq := norm.Q(pt.Text)
+	for _, ts := range tombstones {
+		if pt.ID != "" && ts.MatchesLineage("", []string{pt.ID}) {
+			return true
+		}
+		if ts.TextFingerprint != "" && tq != "" && (tq == ts.TextFingerprint || strings.Contains(tq, ts.TextFingerprint)) {
+			return true
+		}
+	}
+	return false
+}
+
+func profileTextMatchesTombstone(text string, tombstones []entry.LineageTombstone) bool {
+	if len(tombstones) == 0 {
+		return false
+	}
+	tq := norm.Q(text)
+	if tq == "" {
+		return false
+	}
+	for _, ts := range tombstones {
+		if ts.TextFingerprint != "" && (tq == ts.TextFingerprint || strings.Contains(tq, ts.TextFingerprint)) {
+			return true
+		}
+	}
+	return false
+}
+
 // profileItems converts a profile summary into memory.entries items. Profile summaries (general overview, six-facet
 // summaries, and sensitive category summaries) are never standing (unified design §2.1): they stay in the recallable
 // pool for on-demand lookup and UI views, with sensitive summaries carrying their exact categories and origin_space.
-func profileItems(sum *profile.Summary) []item {
+// Any point or overview sentence hitting a shared lineage rejection tombstone (v0.6 P0-8) is suppressed.
+func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []item {
 	if sum == nil || sum.SourceCount == 0 {
 		return nil
 	}
@@ -1659,11 +1999,65 @@ func profileItems(sum *profile.Summary) []item {
 	if day == "" && len(sum.GeneratedAt) >= 10 {
 		day = sum.GeneratedAt[:10]
 	}
+
+	// Filter sections against shared lineage tombstones up front so rejected guardrails/rules never leak
+	// via cached profile:overview or profile:<facet> summaries.
+	type filteredSec struct {
+		sec     profile.Section
+		points  []profile.Point
+		dropped bool
+	}
+	anyDropped := false
+	fsecs := make([]filteredSec, 0, len(sum.Sections))
+	for _, sec := range sum.Sections {
+		if len(sec.Points) == 0 {
+			continue
+		}
+		var kept []profile.Point
+		dropped := false
+		for _, pt := range sec.Points {
+			if profilePointTombstoned(pt, tombstones) {
+				dropped = true
+				anyDropped = true
+				continue
+			}
+			kept = append(kept, pt)
+		}
+		if len(kept) > 0 {
+			fsecs = append(fsecs, filteredSec{sec: sec, points: kept, dropped: dropped})
+		}
+	}
+
 	var out []item
-	if strings.TrimSpace(sum.Overview) != "" {
-		text := "用户侧写汇总（我是怎样的人）：" + strings.TrimSpace(sum.Overview)
-		if len(sum.Recent) > 0 {
-			text += " 近况：" + strings.Join(sum.Recent[:min(len(sum.Recent), 3)], "；")
+	overviewText := strings.TrimSpace(sum.Overview)
+	if anyDropped || profileTextMatchesTombstone(overviewText, tombstones) {
+		var rebuilt []string
+		for _, fs := range fsecs {
+			for i, pt := range fs.points {
+				if i >= 2 {
+					break
+				}
+				if s := strings.TrimRight(strings.TrimSpace(pt.Text), "。.;；"); s != "" {
+					rebuilt = append(rebuilt, s)
+				}
+			}
+		}
+		if len(rebuilt) > 0 {
+			overviewText = strings.Join(rebuilt, "；") + "。"
+		} else {
+			overviewText = ""
+		}
+	}
+	var keptRecent []string
+	for _, r := range sum.Recent {
+		if !profileTextMatchesTombstone(r, tombstones) {
+			keptRecent = append(keptRecent, r)
+		}
+	}
+	if overviewText != "" {
+		text := "用户侧写汇总（我是怎样的人）：" + overviewText
+		if len(keptRecent) > 0 {
+			text += " 近况：" + strings.Join(keptRecent[:min(len(keptRecent), 3)], "；")
 		}
 		e := Entry{
 			ID:       "profile:overview",
@@ -1692,20 +2086,18 @@ func profileItems(sum *profile.Summary) []item {
 		entry.World:       "用户侧写·实体与来往的人",
 		entry.Persona:     "用户侧写·人物理解与近况",
 	}
-	for _, sec := range sum.Sections {
-		if len(sec.Points) == 0 {
-			continue
-		}
+	for _, fs := range fsecs {
+		sec := fs.sec
 		id := "profile:" + string(sec.Facet)
 		if !idRe.MatchString(id) {
 			continue
 		}
 		// One entry per facet, recalled on its own: the section's synthesized description; the points joined only when
-		// there is none (no model yet).
+		// there is none (no model yet) or when a tombstoned point was filtered out of the cached summary.
 		text := strings.TrimSpace(sec.Summary)
-		if text == "" {
+		if text == "" || fs.dropped || profileTextMatchesTombstone(text, tombstones) {
 			var parts []string
-			for i, pt := range sec.Points {
+			for i, pt := range fs.points {
 				if i >= 5 {
 					break
 				}
@@ -1741,6 +2133,18 @@ func profileItems(sum *profile.Summary) []item {
 		if len(sens.Points) == 0 || sens.Category == "" {
 			continue
 		}
+		var keptPts []profile.Point
+		sensDropped := false
+		for _, pt := range sens.Points {
+			if profilePointTombstoned(pt, tombstones) {
+				sensDropped = true
+				continue
+			}
+			keptPts = append(keptPts, pt)
+		}
+		if len(keptPts) == 0 {
+			continue
+		}
 		id := "profile:cat:" + sens.Category
 		if !idRe.MatchString(id) {
 			continue
@@ -1749,8 +2153,18 @@ func profileItems(sum *profile.Summary) []item {
 		b.WriteString("用户侧写（敏感分类 ")
 		b.WriteString(sens.Category)
 		b.WriteString("）：")
-		if strings.TrimSpace(sens.Summary) != "" {
-			b.WriteString(strings.TrimSpace(sens.Summary))
+		sumTxt := strings.TrimSpace(sens.Summary)
+		if sumTxt != "" && !sensDropped && !profileTextMatchesTombstone(sumTxt, tombstones) {
+			b.WriteString(sumTxt)
+		} else {
+			var parts []string
+			for i, pt := range keptPts {
+				if i >= 5 {
+					break
+				}
+				parts = append(parts, strings.TrimRight(strings.TrimSpace(pt.Text), "。.;；"))
+			}
+			b.WriteString(strings.Join(parts, "；") + "。")
 		}
 		e := Entry{
 			ID:         id,

@@ -106,11 +106,12 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		c.St.Lock()
 		var pt *portrait.Portrait
 		pt, err = portrait.Refresh(ctx, c.St.S, c.St.Dir, portrait.RefreshOptions{
-			Lang:        a.prefLang(),
-			DataThrough: latestActiveDay(c.St.S),
-			LedgerItems: a.ledgerResidentItems(),
-			SkipModel:   true,
-			Force:       true,
+			Lang:             a.prefLang(),
+			DataThrough:      latestActiveDay(c.St.S),
+			LedgerItems:      a.ledgerResidentItems(),
+			RejectedLineages: a.sharedRejectedLineages(),
+			SkipModel:        true,
+			Force:            true,
 		})
 		c.St.Unlock()
 		if err == nil {
@@ -133,24 +134,72 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		}
 	case strings.HasPrefix(act, "portrait:confirm:"):
 		id := strings.TrimPrefix(act, "portrait:confirm:")
+		var restoredRef string
+		var restoredEvIDs []string
+		var wasRejected bool
 		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			if cl, ok := pt.FindClaim(id); ok && cl.Status == entry.PortraitStatusRejected {
+				wasRejected = true
+				restoredRef = portrait.ClaimLedgerRef(cl)
+				restoredEvIDs = portrait.ClaimBaseEvidenceIDs(cl)
+			}
 			if !pt.ConfirmClaim(id, now) {
 				return false, fmt.Errorf("%s", t.s("找不到这条画像线索", "portrait claim not found"))
 			}
 			return true, nil
 		})
 		if err == nil {
+			if wasRejected {
+				if h := a.ensureLedger(); h != nil {
+					_ = h.Update(func(ls *ledger.State) (bool, error) {
+						return ls.RemoveLineageTombstone(restoredRef, restoredEvIDs) > 0, nil
+					})
+				}
+				a.invalidateMemoryCaches()
+			}
 			toast = t.s("已确认并生效", "Confirmed")
 		}
 	case strings.HasPrefix(act, "portrait:reject:"):
 		id := strings.TrimPrefix(act, "portrait:reject:")
+		var rejRef, rejText string
+		var rejEvIDs []string
 		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			if cl, ok := pt.FindClaim(id); ok {
+				rejRef = portrait.ClaimLedgerRef(cl)
+				rejEvIDs = portrait.ClaimBaseEvidenceIDs(cl)
+				rejText = cl.Shown()
+				if rejRef == "" && st != nil {
+					for _, eid := range rejEvIDs {
+						if e := st.Entries[eid]; e != nil && strings.TrimSpace(e.LedgerRef) != "" {
+							rejRef = strings.TrimSpace(e.LedgerRef)
+							break
+						}
+					}
+				}
+			}
 			if !pt.RejectClaim(id, now) {
 				return false, fmt.Errorf("%s", t.s("找不到这条画像线索", "portrait claim not found"))
+			}
+			// Enrich portrait tombstone with any resolved L0->LedgerRef link so both stores share exact lineage.
+			if rejRef != "" {
+				pt.AddLineageTombstone(entry.LineageTombstone{
+					LedgerRef:       rejRef,
+					EvidenceIDs:     rejEvIDs,
+					TextFingerprint: rejText,
+					MarkedBy:        "portrait_reject",
+					MarkedAt:        now,
+					Reason:          "portrait_rejected",
+				})
 			}
 			return true, nil
 		})
 		if err == nil {
+			// Path A (v0.6 P0-8): synchronously write shared tombstone, retire & counter-mark matching ledger rules,
+			// and invalidate memory caches so rejected claims never resurrect from ledger sync.
+			today := a.localDay()
+			a.syncLedgerRejection(rejRef, rejEvIDs, rejText, "portrait_reject", today, "portrait_rejected", "portrait_reject:"+id+"@"+today)
+			a.invalidateMemoryCaches()
+			a.warmMemoryPoolAsync()
 			toast = t.s("已移出画像", "Removed from portrait")
 			if s.Open == "pt:"+id {
 				s.Open = "portrait"
@@ -162,13 +211,29 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		if val == "" {
 			return t.s("正文不能是空的；要移出这条请点「不对」", "Text cannot be empty; use Wrong to remove"), true, nil
 		}
+		var restoredRef string
+		var restoredEvIDs []string
+		var wasRejected bool
 		err = a.mutatePortrait(func(st *store.State, pt *portrait.Portrait, now string) (bool, error) {
+			if cl, ok := pt.FindClaim(id); ok && cl.Status == entry.PortraitStatusRejected {
+				wasRejected = true
+				restoredRef = portrait.ClaimLedgerRef(cl)
+				restoredEvIDs = portrait.ClaimBaseEvidenceIDs(cl)
+			}
 			if !pt.EditClaim(id, val, now) {
 				return false, fmt.Errorf("%s", t.s("找不到这条画像线索", "portrait claim not found"))
 			}
 			return true, nil
 		})
 		if err == nil {
+			if wasRejected {
+				if h := a.ensureLedger(); h != nil {
+					_ = h.Update(func(ls *ledger.State) (bool, error) {
+						return ls.RemoveLineageTombstone(restoredRef, restoredEvIDs) > 0, nil
+					})
+				}
+				a.invalidateMemoryCaches()
+			}
 			toast = t.s("改好了：已确认并锁定你的表述", "Saved: confirmed and locked your wording")
 		}
 	case act == "ledger:map":
@@ -195,17 +260,46 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		}
 		_ = h.Reload()
 		today := a.localDay()
+		var retiredRef, retiredText string
+		var retiredEvIDs []string
+		var restoredRetired bool
 		err = h.Update(func(ls *ledger.State) (bool, error) {
 			ok := false
 			switch verb {
 			case "confirm":
+				if r := ls.Resolve(id); r != nil && r.Status == ledger.StatusRetired {
+					restoredRetired = true
+					retiredRef = r.ID
+					retiredEvIDs = r.BaseEvidenceIDs()
+					retiredText = r.Text
+				}
 				ok = ls.ConfirmRule(id, "user", today, false)
+				if ok && restoredRetired {
+					ls.RemoveLineageTombstone(retiredRef, retiredEvIDs)
+				}
 			case "promote":
+				if r := ls.Resolve(id); r != nil && r.Status == ledger.StatusRetired {
+					restoredRetired = true
+					retiredRef = r.ID
+					retiredEvIDs = r.BaseEvidenceIDs()
+					retiredText = r.Text
+				}
 				ok = ls.PromoteHard(id, ledger.HardUserConfirmed, today)
+				if ok && restoredRetired {
+					ls.RemoveLineageTombstone(retiredRef, retiredEvIDs)
+				}
 			case "demote":
 				ok = ls.DemoteRule(id, today)
 			case "retire":
+				if r := ls.Resolve(id); r != nil {
+					retiredRef = r.ID
+					retiredEvIDs = r.BaseEvidenceIDs()
+					retiredText = r.Text
+				}
 				ok = ls.RetireRule(id, today)
+				if ok && (retiredRef != "" || len(retiredEvIDs) > 0) {
+					ls.RetireByLineage(retiredRef, retiredEvIDs, retiredText, "ledger_retire", today, "retired")
+				}
 			case "edit":
 				ok = ls.EditRuleText(id, strings.TrimSpace(values["text"]), today)
 			}
@@ -215,6 +309,15 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			return true, nil
 		})
 		if err == nil {
+			if verb == "retire" {
+				// Path B (v0.6 P0-8): synchronously write shared tombstone into portrait and reject matching claims.
+				a.syncPortraitRejection(retiredRef, retiredEvIDs, retiredText, "ledger_retire", time.Now().UTC().Format(time.RFC3339), "ledger_retired")
+			} else if restoredRetired {
+				_ = a.mutatePortrait(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
+					return pt.RemoveLineageTombstone(retiredRef, retiredEvIDs, retiredText) > 0, nil
+				})
+			}
+			a.invalidateMemoryCaches()
 			a.warmMemoryPoolAsync()
 			switch verb {
 			case "confirm":
@@ -608,16 +711,25 @@ func (a *app) mutatePortrait(fn func(st *store.State, pt *portrait.Portrait, now
 	}
 	a.c.St.Lock()
 	defer a.c.St.Unlock()
+	return a.mutatePortraitLocked(fn)
+}
+
+// mutatePortraitLocked executes fn against portrait.json assuming the caller already holds a.c.St.Lock().
+func (a *app) mutatePortraitLocked(fn func(st *store.State, pt *portrait.Portrait, now string) (bool, error)) error {
+	if a.c == nil || a.c.St == nil {
+		return fmt.Errorf("curator not ready")
+	}
 	pt, err := portrait.LoadExisting(a.c.St.Dir)
 	if err != nil {
 		return err
 	}
 	if pt == nil {
 		pt = portrait.Build(a.c.St.S, portrait.BuildOptions{
-			Now:         time.Now(),
-			Lang:        a.prefLang(),
-			DataThrough: latestActiveDay(a.c.St.S),
-			LedgerItems: a.ledgerResidentItems(),
+			Now:              time.Now(),
+			Lang:             a.prefLang(),
+			DataThrough:      latestActiveDay(a.c.St.S),
+			LedgerItems:      a.ledgerResidentItems(),
+			RejectedLineages: a.sharedRejectedLineages(),
 		})
 	}
 	now := time.Now().UTC().Format(time.RFC3339)

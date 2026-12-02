@@ -1133,6 +1133,34 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 	if len(st.DirtyRecordings) > 0 {
 		items = append(items, toned(fmt.Sprintf("待重读的更新录音：%d 条（将在下次日级整理中自动重读并替换旧结论）", len(st.DirtyRecordings)), wire.ToneCaution))
 	}
+	// I-8: Shared lineage tombstone & collateral hit observability on the health page.
+	tsHealth := a.tombstoneHealthSummary()
+	if tsHealth.TombstoneCount > 0 || tsHealth.CollateralCount > 0 || a.led != nil || a.portraitLoadedSnapshot() != nil {
+		badge := &wire.Badge{Text: "正常 (连坐 0)", Tone: wire.TonePositive}
+		if tsHealth.CollateralCount > 0 {
+			badge = &wire.Badge{Text: fmt.Sprintf("告警 · 连坐 %d", tsHealth.CollateralCount), Tone: wire.ToneDanger}
+		}
+		items = append(items, wire.Component{
+			Type:     wire.ComponentRow,
+			Title:    "共享血缘墓碑状态",
+			Subtitle: fmt.Sprintf("已生效墓碑 %d 条 · 非原条目连坐命中 %d 条", tsHealth.TombstoneCount, tsHealth.CollateralCount),
+			Badge:    badge,
+		})
+		if tsHealth.CollateralCount > 0 {
+			var ids []string
+			ids = append(ids, tsHealth.CollateralRuleIDs...)
+			ids = append(ids, tsHealth.CollateralClaimIDs...)
+			if len(ids) > 8 {
+				ids = append(ids[:8], fmt.Sprintf("…共 %d 条", tsHealth.CollateralCount))
+			}
+			items = append(items, wire.Component{
+				Type: wire.ComponentText,
+				Text: fmt.Sprintf("[ALERT] 共享血缘墓碑连坐告警：命中 %d 条非原条目（%s），请核查共享证据的规则或画像是否被宽匹配误伤。",
+					tsHealth.CollateralCount, strings.Join(ids, "、")),
+				Tone: wire.ToneDanger,
+			})
+		}
+	}
 	var s3Issues [][]string
 	var s3IDs []string
 	for id, ss := range st.SeenSessions {
