@@ -438,34 +438,37 @@ func (e *Entry) PayloadTexts() []string {
 }
 
 var (
-	// opsRunbookCommandRe detects concrete CLI tools, shell invocations, file/script paths, env vars and git/CI ops.
+	// opsRunbookCommandRe detects concrete CLI tools, shell invocations, file/script paths, CLI flags, env vars and git/CI ops.
 	opsRunbookCommandRe = regexp.MustCompile(`(?i)` +
 		`\b(git|gh|ssh|scp|rsync|docker(\s+compose)?|kubectl|helm|npm|pnpm|yarn|cargo|go\s+(test|vet|build|run|mod|fmt)|` +
 		`python3?|pytest|curl|wget|brew|apt(-get)?|systemctl|launchctl|tmux|xcodebuild|xcrun|simctl|adb|gradle|` +
 		`make|cmake|jq|sed|awk|lsof|pkill|crontab|sqlite3|psql|gofmt|xcodegen)\b` +
 		`|~/[a-z0-9._-]+|/(tmp|etc|usr|var|opt|home|users)/[a-z0-9._/-]+` +
+		`|(?:^|[\s(])--[a-z][a-z0-9-]+` +
 		`|\b[a-z0-9_-]+\.(sh|py|go|json|yaml|yml|toml|env|plist|service|sql|xcstrings|xcodeproj)\b` +
 		`|\b[A-Z][A-Z0-9_]{2,}_(KEY|TOKEN|URL|HOST|PORT|DIR|PATH|ENV|HOME|CONFIG|SECRET)\b` +
 		`|\borigin/(main|master)\b|\b(worktree|squash[- ]?merge|cherry-pick|dockerfile|makefile|workflow\.yml)\b`)
 
-	// opsRunbookInfraRe detects generic infra services, agent engines, platform tools and API mechanics. It holds no
-	// deployment-specific names: a deployment's own hosts, private services and internal tools come from its local
-	// ops term list (internal/opsterms), consulted beside these patterns.
+	// opsRunbookInfraRe detects generic infra services, concrete host/node identifiers, and API mechanics.
+	// It holds no deployment-specific or personal names: a deployment's own hosts, private services and internal
+	// tools come exclusively from its runtime ops term list (internal/opsterms), consulted beside these patterns.
+	// Generic collaboration/dispatch verbs (ask_user, todo_create, decisions_query, etc.) are intentionally excluded
+	// so cross-project interaction contracts are not misclassified as environment runbooks (v0.6 P0-4/P1-1/P1-8).
 	opsRunbookInfraRe = regexp.MustCompile(`(?i)` +
 		`localhost:\d+|127\.0\.0\.1|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b` +
 		`|\b(wsl2?|vps|nas|ec2|s3|rds|k8s|kubernetes|nginx|caddy|systemd|vpn|wireguard|cdn|` +
 		`postgres(ql)?|redis|mysql|mongodb|mac\s*mini|ubuntu|debian|centos|alpine|jump[- ]?host|bastion)\b` +
-		`|\b(herdr|orca|tern|paseo|codex|claude\s*code|opencode|cursor|aider|copilot|` +
-		`password\s*manager|keychain|personad|persona-link|mcp|webhook|oauth|jwt|grpc|websocket|` +
-		`http\s*[45]\d\d|rate\s*limit|api\s*(key|token|limit|quota|endpoint)|rest\s*api|graphql|cron(tab)?|launchd)\b` +
-		`|\b(task_plan|agent_start|decisions_query|memory_sources|memory\.entries|kb\.update|kb\.read|` +
-		`ask_user|todo_create|enkeep[-_]memory|persona-extensions|testflight|deriveddata|app\s*store\s*connect)\b`)
+		`|\b(host|node|server|box|vm|machine|runner|db|proxy|gateway)[-_][a-z0-9._-]+\b` +
+		`|\b(codex|claude\s*code|opencode|cursor|aider|copilot|` +
+		`password\s*manager|keychain|mcp|webhook|oauth|jwt|grpc|websocket|` +
+		`http\s*[45]\d\d|rate\s*limit|api\s*(key|token|limit|quota|endpoint)|rest\s*api|graphql|cron(tab)?|launchd|` +
+		`testflight|deriveddata|app\s*store\s*connect)\b`)
 
 	// opsRunbookZHRe detects Chinese concrete environment/deployment/CI/script/quota/platform-mechanism runbooks.
 	// Generic collaboration rules (progress reporting, authorized execution, PR/milestone governance) are excluded so
-	// they pass cleanly into ClassUniversalContract (v0.5 §2.5).
+	// they pass cleanly into ClassUniversalContract (v0.5 §2.5, v0.6 §3.3).
 	opsRunbookZHRe = regexp.MustCompile(`(?i)` +
-		`部署到|部署脚本|放\s*VPS|CI\s*门禁|门禁脚本|定时脚本|端口转发|跳板机|容器镜像|镜像升级|` +
+		`部署到|部署脚本|放\s*VPS|CI\s*门禁|门禁脚本|门禁机|构建机|测试机|预发机|定时脚本|端口转发|跳板机|容器镜像|镜像升级|` +
 		`轮换密钥|API\s*限流|额度.{0,8}分流|改配置前.{0,6}备份|工作树|推分支|拉取仓库|环境变量|` +
 		`合并脚本|squash\s*merge`)
 
@@ -473,7 +476,7 @@ var (
 	// general progress reporting or communication norms).
 	opsScopeInfraRe = regexp.MustCompile(`(?i)` +
 		`\b(host|node|server|box|vm|machine|runner|db|redis|pg|postgres|mysql|proxy|gateway|cli|script|service|api|bot)[-_][a-z0-9._-]+\b` +
-		`|主机|节点|服务器|跳板机|测试机|预发机|构建机|容器|数据库|脚本|网关|端口|仓库|镜像|命令行|终端|代理`)
+		`|主机|节点|服务器|跳板机|测试机|预发机|构建机|门禁机|容器|数据库|脚本|网关|端口|仓库|镜像|命令行|终端|代理`)
 )
 
 func isConcreteInfraScopeName(name string) bool {
@@ -488,15 +491,21 @@ func isConcreteInfraScopeName(name string) bool {
 		opsScopeInfraRe.MatchString(n)
 }
 
-// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool ops runbook (v0.5 §2.5):
-// any tools-facet entry, any entry explicitly tagged ClassOpsRunbook, or any non-world/non-people entry whose own
-// text or concrete infra object scope binds to specific hosts, CLI commands, scripts, APIs, or deployment mechanics.
-// Pure guardrails and explicit universal contracts without concrete infra bindings return false.
+// ClassifyOpsRunbook deterministically reports whether e is a Class C environment/tool procedure (v0.5 §2.5, v0.6 §3.3):
+// an entry explicitly tagged ClassEnvProcedure or ClassOpsRunbook (when not refined to another v0.6 class such as
+// workflow_policy or universal_contract), or any non-world/non-people entry whose own text or concrete infra object
+// scope binds to specific hosts, CLI commands, flags, scripts, APIs, or deployment-configured opsterms.
+// The blanket Tools-facet ban is lifted in v0.6: universal cross-project rules in Tools are evaluated by content/scope
+// rather than facet alone, while unclassified Tools/Workflow entries still default safely to env_procedure in
+// ClassifyMemoryClassV06.
 func ClassifyOpsRunbook(e *Entry) bool {
 	if e == nil {
 		return false
 	}
-	if e.MemoryClass == ClassOpsRunbook || e.Facet == Tools {
+	if e.MemoryClassV06 != "" {
+		return e.MemoryClassV06 == ClassEnvProcedure || e.MemoryClassV06 == ClassOpsRunbook
+	}
+	if e.MemoryClass == ClassOpsRunbook || e.MemoryClass == ClassEnvProcedure {
 		return true
 	}
 	if e.Facet == World || e.Facet == People {

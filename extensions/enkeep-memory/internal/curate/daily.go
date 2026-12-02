@@ -1483,10 +1483,10 @@ func hasEvidenceAt(e *entry.Entry, ref, day string) bool {
 }
 
 func isDailyLedgerEligible(e *entry.Entry, hasRef bool) bool {
-	if e == nil || !e.Live() || e.Deleted || entry.IsEphemeral(e) {
+	if e == nil || !e.Live() || e.Deleted || entry.IsEphemeral(e) || entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
 		return false
 	}
-	// S6 assistant notes only backflow into the ledger via corroborated ledger.Map, never single daily sightings.
+	// S6 assistant notes only backflow into the ledger via corroborated ledger.Map (Option B-S6), never single daily sightings.
 	if entry.IsAssistantNote(e.Origin) {
 		return false
 	}
@@ -1496,12 +1496,15 @@ func isDailyLedgerEligible(e *entry.Entry, hasRef bool) bool {
 	if entry.IsGuardrailExempt(e) {
 		return true
 	}
-	if e.Facet == entry.Interaction && e.Predicate == "" && !entry.IsOpsRunbookEntry(e) && !entry.ClassifyOpsRunbook(e) {
-		return true
-	}
 	switch strings.ToLower(strings.TrimSpace(e.Type)) {
 	case "guardrail", "boundary", "anti_misread", "cognitive_pattern", "communication_pattern":
 		return true
+	}
+	// v0.6 §3.4.2(B)-5: open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
+	// when classified as universal_contract or workflow_policy; env_procedure and ephemeral stay out.
+	if entry.IsWorkMethodFacet(e.Facet) && e.Predicate == "" {
+		mc := entry.ClassifyMemoryClassV06(e)
+		return mc == entry.ClassUniversalContract || mc == entry.ClassWorkflowPolicy
 	}
 	return false
 }
@@ -1587,14 +1590,16 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 			e = c.mutateEntry(id)
 			e.LedgerRef = href
 		}
-		// Distinct sightings of the same normalized entry across multiple units/days carry a unit+day sighting ID
-		// while preserving e.ID on the first sighting so ledger.Map tracks coverage cleanly.
-		sightingID := e.ID
-		if e.Count > 1 && u != nil && u.Ref != "" && u.Day != "" {
-			sightingID = e.ID + "@" + u.Ref + "@" + u.Day
+		// Unified three-path canonical event identity (L0_ID, day, ref) so daily, ledger.Map, and
+		// S12b_ledger_map never double-count across out-of-order replays (P0-3).
+		uRef, uDay := "", ""
+		if u != nil {
+			uRef, uDay = u.Ref, u.Day
 		}
-		quote := latestEntryQuote(c.St.S, e, u.Ref, u.Day)
-		isViol := e.Facet == entry.Interaction &&
+		sightingID := ledger.CanonicalSightingID(e.ID, uDay, uRef)
+		quote := latestEntryQuote(c.St.S, e, uRef, uDay)
+		matchedEv := latestEntryEvidence(e, uRef, uDay)
+		isViol := entry.IsWorkMethodFacet(e.Facet) &&
 			(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
 		origin := ledger.OriginExtracted
 		userConfirmed := entry.IsTrueUserOwned(e)
@@ -1622,27 +1627,39 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 				break
 			}
 		}
-		ar := ledger.Record(ls, ledger.ObservationEvent{
-			EntryID:         sightingID,
-			LedgerRef:       e.LedgerRef,
-			Rel:             hrel,
-			Kind:            ledger.RuleKindOfEntry(e),
-			Scope:           scope,
-			Text:            e.Shown(),
-			Exception:       e.Exception,
-			Day:             u.Day,
-			Scene:           u.Ref,
-			Quote:           quote,
-			Origin:          origin,
-			Hard:            e.Pinned || (e.Seed != nil && e.Seed.Hard && origin == ledger.OriginSeedConfirmed),
-			GuardrailExempt: entry.IsGuardrailExempt(e),
-			Categories:      e.Cats(),
-			OriginSpace:     e.OriginSpace,
-			IsViolation:     isViol,
-			UserConfirmed:   userConfirmed,
-		}, u.Day)
-		if ar.RuleID == "" {
+		ar := ledger.RecordWithPolicy(ls, ledger.ObservationEvent{
+			EntryID:            sightingID,
+			LedgerRef:          e.LedgerRef,
+			Rel:                hrel,
+			Kind:               ledger.RuleKindOfEntry(e),
+			Scope:              scope,
+			Text:               e.Shown(),
+			Exception:          e.Exception,
+			Day:                uDay,
+			Scene:              uRef,
+			Quote:              quote,
+			Origin:             origin,
+			Hard:               e.Pinned || (e.Seed != nil && e.Seed.Hard && origin == ledger.OriginSeedConfirmed),
+			GuardrailExempt:    entry.IsGuardrailExempt(e),
+			Categories:         e.Cats(),
+			OriginSpace:        e.OriginSpace,
+			IsViolation:        isViol,
+			UserConfirmed:      userConfirmed,
+			Source:             matchedEv.Source,
+			SessionClass:       matchedEv.SessionClass,
+			Authority:          matchedEv.Authority,
+			Role:               matchedEv.Role,
+			Workspace:          matchedEv.Workspace,
+			Domain:             e.Domain,
+			MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
+			PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
+			IsAdhocShell:       entry.IsAdhocIncidentShell(e),
+		}, uDay, c.Cfg.LedgerPolicy())
+		if ar.RuleID == "" || ar.Tombstoned {
 			continue
+		}
+		if r := ls.Resolve(ar.RuleID); r != nil {
+			ledger.HydrateFromEntry(r, c.St.S, e)
 		}
 		changed = true
 		if e.LedgerRef != ar.RuleID || e.Clock != entry.ClockGuardrail {
@@ -1672,6 +1689,24 @@ func (c *Curator) recordLedgerObservations(u *Unit, obs []schema.Observation, hi
 	if changed {
 		c.saveLedger(ls, run != nil && run.DryRun)
 	}
+}
+
+func latestEntryEvidence(e *entry.Entry, ref, day string) entry.Evidence {
+	if e == nil || len(e.Evidence) == 0 {
+		return entry.Evidence{}
+	}
+	for i := len(e.Evidence) - 1; i >= 0; i-- {
+		ev := e.Evidence[i]
+		if ev.Ref == ref && (day == "" || ev.Day == day) {
+			return ev
+		}
+	}
+	for i := len(e.Evidence) - 1; i >= 0; i-- {
+		if entry.IsNonS6UserQuoteEvidence(e.Evidence[i]) {
+			return e.Evidence[i]
+		}
+	}
+	return e.Evidence[len(e.Evidence)-1]
 }
 
 func latestEntryQuote(s *store.State, e *entry.Entry, ref, day string) string {

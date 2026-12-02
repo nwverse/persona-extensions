@@ -283,10 +283,11 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra
 	}
 	var carrier memsrc.Extra
 	if led != nil {
+		pol := a.ledgerPolicy()
 		if includeAllLedger {
-			carrier.LedgerItems = led.ExportAll()
+			carrier.LedgerItems = led.ExportAllWithPolicy(st, "", pol)
 		} else {
-			carrier.LedgerItems = led.ExportResident()
+			carrier.LedgerItems = led.ExportResidentWithPolicy(st, "", pol)
 		}
 	}
 	if pt != nil {

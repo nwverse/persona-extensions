@@ -47,18 +47,20 @@ type MapOptions struct {
 	Tier            model.Tier  // defaults to model.Medium
 	Lang            string      // defaults to "zh-Hans"
 	Now             func() time.Time
-	AsOfDay         string // YYYY-MM-DD; defaults to now UTC date
-	MaxCandidates   int    // defaults to 120
-	BatchSize       int    // defaults to 15
-	MaxTokens       int    // defaults to 12000
-	Force           bool   // ignore MappedSig unchanged check
-	ReadOnlyEntries bool   // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
+	AsOfDay         string  // YYYY-MM-DD; defaults to now UTC date
+	MaxCandidates   int     // defaults to 120
+	BatchSize       int     // defaults to 15
+	MaxTokens       int     // defaults to 12000
+	Force           bool    // ignore MappedSig unchanged check
+	ReadOnlyEntries bool    // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
+	Policy          *Policy // nil uses DefaultPolicy() (shadow auto-promote + B-S6 gated)
 	Logf            func(format string, args ...any)
 }
 
 // MapResult summarizes one ledger.Map pass.
 type MapResult struct {
 	Candidates         int
+	Hydrated           int // already-mapped rules incrementally re-hydrated (0 LLM calls, separate from MaxCandidates)
 	Attached           int
 	Created            int
 	Merged             int
@@ -68,7 +70,8 @@ type MapResult struct {
 	Calls              int
 	SkippedUnchanged   bool
 	Proposals          []RuleProposal
-	LinkedRefs         map[string]string // entry ID -> LedgerRule ID to sync back under store lock
+	LinkedRefs         map[string]string        // entry ID -> LedgerRule ID to sync back under store lock
+	ShadowManifest     *ShadowPromotionManifest // full 11-07 shadow/active audit manifest
 }
 
 type (
@@ -101,17 +104,20 @@ type (
 		Candidates []mapCandidateEntry `json:"candidates"`
 	}
 	mapAssignment struct {
-		EntryID     string `json:"entry_id"`
-		Action      string `json:"action"` // attach | new | skip
-		RuleID      string `json:"rule_id,omitempty"`
-		Rel         string `json:"rel,omitempty"`
-		Kind        string `json:"kind,omitempty"`
-		Scope       string `json:"scope,omitempty"`
-		Polarity    string `json:"polarity,omitempty"`
-		Text        string `json:"text,omitempty"`
-		CompactText string `json:"compact_text,omitempty"`
-		Exception   string `json:"exception,omitempty"`
-		Poles       []Pole `json:"poles,omitempty"`
+		EntryID            string `json:"entry_id"`
+		Action             string `json:"action"` // attach | new | skip
+		RuleID             string `json:"rule_id,omitempty"`
+		Rel                string `json:"rel,omitempty"`
+		Kind               string `json:"kind,omitempty"`
+		Scope              string `json:"scope,omitempty"`
+		Polarity           string `json:"polarity,omitempty"`
+		Text               string `json:"text,omitempty"`
+		CompactText        string `json:"compact_text,omitempty"`
+		Exception          string `json:"exception,omitempty"`
+		Poles              []Pole `json:"poles,omitempty"`
+		MemoryClass        string `json:"memory_class,omitempty"`        // v0.6: universal_contract | workflow_policy | env_procedure | ephemeral
+		PermissionPolarity string `json:"permission_polarity,omitempty"` // v0.6: grant_or_relax | restrict_or_verify | neutral
+		IsAdhocShell       bool   `json:"is_adhoc_shell,omitempty"`      // v0.6: true for one-off incident/troubleshooting shells
 	}
 	mapMerge struct {
 		KeepID      string   `json:"keep_id"`
@@ -172,15 +178,26 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		tier = model.Medium
 	}
 
-	cands := mapCandidates(st, s, maxCands)
+	pol := DefaultPolicy()
+	if opt.Policy != nil {
+		pol = opt.Policy.Normalized()
+	}
+
+	// Queue 1 (P0-3 / N-1): Incremental re-hydration for already-mapped entries whose updated timestamp or
+	// backing days/weeks/scene-types outpaced the rule. Runs deterministically with 0 LLM calls and NEVER
+	// consumes the MaxCandidates (120) quota reserved for new unmapped entries.
+	res.Hydrated = hydrateAlreadyMappedEntries(st, s)
+
+	// Queue 2: Unmapped new candidates (bounded by maxCands).
+	cands := mapCandidatesWithPolicy(st, s, maxCands, pol)
 	res.Candidates = len(cands)
 	needsCompact := hasRulesNeedingCompact(s)
 	sig := mapSignature(cands, s)
-	if !opt.Force && len(cands) == 0 && !needsCompact {
+	if !opt.Force && len(cands) == 0 && res.Hydrated == 0 && !needsCompact {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
-	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && !needsCompact {
+	if !opt.Force && s.MappedSig != "" && s.MappedSig == sig && res.Hydrated == 0 && !needsCompact {
 		res.SkippedUnchanged = true
 		return res, nil
 	}
@@ -202,7 +219,11 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		if e == nil {
 			return
 		}
-		ar := AccountFromEntryWith(s, st, e, "", asOf)
+		ar := AccountFromEntryWithPolicy(s, st, e, "", asOf, pol)
+		if ar.Tombstoned {
+			res.Skipped++
+			return
+		}
 		if ar.RuleID != "" {
 			recordLink(e, ar.RuleID)
 		}
@@ -214,13 +235,13 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		res.Proposals = append(res.Proposals, ar.Proposals...)
 	}
 
-	// Deterministic offline fallback when no model is supplied.
-	if opt.Model == nil {
+	// Deterministic offline fallback when no model is supplied (or when only incremental hydration ran).
+	if opt.Model == nil || (len(cands) == 0 && !needsCompact) {
 		for _, e := range cands {
 			accountDeterministic(e)
 		}
 		res.Compacted += ensureDeterministicCompacts(s)
-		finalizeMapState(st, s, sig, asOf, res)
+		finalizeMapState(st, s, sig, asOf, pol, res)
 		return res, nil
 	}
 
@@ -319,16 +340,44 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			handled[e.ID] = true
 			switch m.Action {
 			case "skip":
+				if !opt.ReadOnlyEntries {
+					if m.IsAdhocShell {
+						entry.ApplyMemoryClassV06(e, entry.ClassEphemeral)
+					} else if mc, ok := entry.ParseMemoryClassV06(m.MemoryClass); ok {
+						entry.ApplyMemoryClassV06(e, mc)
+					}
+				}
 				res.Skipped++
 			case "attach":
+				if m.IsAdhocShell || strings.EqualFold(strings.TrimSpace(m.MemoryClass), string(entry.ClassEphemeral)) {
+					if !opt.ReadOnlyEntries {
+						entry.ApplyMemoryClassV06(e, entry.ClassEphemeral)
+					}
+					res.Skipped++
+					continue
+				}
 				rel := NormalizeRel(m.Rel)
 				if r := s.Resolve(m.RuleID); r != nil && r.Status != StatusRetired {
 					probe := *e
 					probe.LedgerRef = r.ID
-					ar := AccountFromEntryWith(s, st, &probe, rel, asOf)
+					ar := AccountFromEntryWithPolicy(s, st, &probe, rel, asOf, pol)
+					if ar.Tombstoned {
+						res.Skipped++
+						continue
+					}
 					targetID := r.ID
 					if ar.RuleID != "" {
 						targetID = ar.RuleID
+					}
+					if tr := s.Resolve(targetID); tr != nil {
+						if pp := entry.ClassifyPermissionPolarity(tr.Text, m.PermissionPolarity); pp != "" && tr.PermissionPolarity != PermissionGrantOrRelax {
+							tr.PermissionPolarity = pp
+						}
+					}
+					if !opt.ReadOnlyEntries {
+						if mc, ok := entry.ParseMemoryClassV06(m.MemoryClass); ok {
+							entry.ApplyMemoryClassV06(e, mc)
+						}
 					}
 					recordLink(e, targetID)
 					res.Attached++
@@ -337,6 +386,18 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					res.Skipped++
 				}
 			case "new":
+				mc, mcOK := entry.ParseMemoryClassV06(m.MemoryClass)
+				if m.IsAdhocShell || mc == entry.ClassEphemeral || mc == entry.ClassEnvProcedure {
+					if !opt.ReadOnlyEntries {
+						if m.IsAdhocShell || mc == entry.ClassEphemeral {
+							entry.ApplyMemoryClassV06(e, entry.ClassEphemeral)
+						} else {
+							entry.ApplyMemoryClassV06(e, entry.ClassEnvProcedure)
+						}
+					}
+					res.Skipped++
+					continue
+				}
 				text := cleanModelText(m.Text, e.Shown(), lang, &res.ScriptContaminated)
 				compact := cleanModelText(m.CompactText, "", lang, &res.ScriptContaminated)
 				kind, ok := ParseRuleKind(m.Kind)
@@ -348,11 +409,24 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 					scope = entryScopeString(e)
 				}
 				ev := buildEventFromEntry(st, e, kind, scope, NormalizePolarity(m.Polarity), text, compact, m.Exception, NormalizeRel(m.Rel))
-				ar := Record(s, ev, asOf)
+				if mcOK {
+					ev.MemoryClassV06 = mc
+				}
+				if pp := entry.ClassifyPermissionPolarity(text, m.PermissionPolarity); pp != "" {
+					ev.PermissionPolarity = pp
+				}
+				ar := RecordWithPolicy(s, ev, asOf, pol)
+				if ar.Tombstoned {
+					res.Skipped++
+					continue
+				}
 				if ar.RuleID != "" {
 					recordLink(e, ar.RuleID)
-					if r := s.Rules[ar.RuleID]; r != nil && len(m.Poles) == 2 && !r.UserEdited {
-						r.Poles = cleanPoles(m.Poles)
+					if r := s.Resolve(ar.RuleID); r != nil {
+						HydrateFromEntry(r, st, e)
+					}
+					if !opt.ReadOnlyEntries && mcOK {
+						entry.ApplyMemoryClassV06(e, mc)
 					}
 				}
 				if ar.Created {
@@ -375,8 +449,20 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			}
 			mergedText := cleanModelText(mg.Text, "", lang, &res.ScriptContaminated)
 			compactText := cleanModelText(mg.CompactText, "", lang, &res.ScriptContaminated)
+			// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
+			if len(mg.Poles) > 0 {
+				res.Proposals = append(res.Proposals, RuleProposal{
+					Kind:     PropRuleReconcile,
+					RuleID:   keep.ID,
+					OtherIDs: slices.Clone(mg.DropIDs),
+					Title:    "建议整合双端条件规则：" + clipRunes(keep.EffectiveText(), 42),
+					Detail:   mg.Reason,
+					Day:      dayPrefix(asOf),
+				})
+				continue
+			}
 			before := countRetired(s)
-			if err := s.MergeRules(keep.ID, mg.DropIDs, mergedText, compactText, mg.Exception, mg.Poles, asOf); err == nil {
+			if err := s.MergeRules(keep.ID, mg.DropIDs, mergedText, compactText, mg.Exception, nil, asOf); err == nil {
 				res.Merged += countRetired(s) - before
 			}
 		}
@@ -410,12 +496,16 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 
 	// Deterministic fallback compact text for any active/hard non-UserEdited rule still missing CompactText.
 	res.Compacted += ensureDeterministicCompacts(s)
-	finalizeMapState(st, s, sig, asOf, res)
+	finalizeMapState(st, s, sig, asOf, pol, res)
 	return res, nil
 }
 
-func finalizeMapState(st *store.State, s *State, sig, asOf string, res *MapResult) {
+func finalizeMapState(st *store.State, s *State, sig, asOf string, pol Policy, res *MapResult) {
 	RecomputeRecentViolations(s, asOf)
+	res.ShadowManifest = s.EvaluateAutoPromotions(st, asOf, pol)
+	if conflictProps := s.ResolveConflicts(st, asOf); len(conflictProps) > 0 {
+		res.Proposals = append(res.Proposals, conflictProps...)
+	}
 	var activeDays []string
 	if st != nil {
 		activeDays = st.ActiveDays
@@ -430,7 +520,108 @@ func finalizeMapState(st *store.State, s *State, sig, asOf string, res *MapResul
 	s.UpdatedAt = asOf
 }
 
+// hydrateAlreadyMappedEntries replaces the v0.5 permanent alreadyMapped skip (map.go:459): any already-mapped
+// L0 entry whose Updated timestamp or days/weeks/scene-types outpace its rule is deterministically re-hydrated
+// into HydratedDays/HydratedWeeks/HydratedSceneTypes (0 LLM calls, never consumes the 120 new-candidate quota,
+// and never mutates legacy DistinctDays or counts per N-1 & P0-3).
+func hydrateAlreadyMappedEntries(st *store.State, s *State) int {
+	if st == nil || s == nil || len(s.Rules) == 0 {
+		return 0
+	}
+	rulesByBaseID := map[string][]*LedgerRule{}
+	addMapping := func(rawID string, r *LedgerRule) {
+		b := BaseEntryID(rawID)
+		if b == "" {
+			return
+		}
+		if !slices.Contains(rulesByBaseID[b], r) {
+			rulesByBaseID[b] = append(rulesByBaseID[b], r)
+		}
+	}
+	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
+		for _, eid := range r.EvidenceIDs {
+			addMapping(eid, r)
+		}
+		for _, vid := range r.ViolationIDs {
+			addMapping(vid, r)
+		}
+	}
+	for _, e := range st.Entries {
+		if e == nil || !e.Live() || strings.TrimSpace(e.LedgerRef) == "" {
+			continue
+		}
+		if r := s.Resolve(e.LedgerRef); r != nil && r.Status.Live() {
+			addMapping(e.ID, r)
+		}
+	}
+
+	hydratedRules := map[string]bool{}
+	entryIDs := make([]string, 0, len(rulesByBaseID))
+	for id := range rulesByBaseID {
+		entryIDs = append(entryIDs, id)
+	}
+	sort.Strings(entryIDs)
+	for _, eid := range entryIDs {
+		e := st.Entries[eid]
+		if e == nil || !e.Live() {
+			continue
+		}
+		for _, r := range rulesByBaseID[eid] {
+			if needsRehydration(r, st, e) {
+				if HydrateFromEntry(r, st, e) {
+					hydratedRules[r.ID] = true
+				}
+			}
+		}
+	}
+	return len(hydratedRules)
+}
+
+func needsRehydration(r *LedgerRule, st *store.State, e *entry.Entry) bool {
+	if r == nil || e == nil {
+		return false
+	}
+	if dayPrefix(e.Updated) > dayPrefix(r.LastEvidenceAt) {
+		return true
+	}
+	for _, item := range expandEntryForHydration(st, e) {
+		for _, d := range item.ActiveDays {
+			if dp := dayPrefix(d); dp != "" && !slices.Contains(r.HydratedDays, dp) {
+				return true
+			}
+		}
+		for _, w := range item.ObservedUserWeeks {
+			if w != "" && !slices.Contains(r.HydratedWeeks, w) {
+				return true
+			}
+		}
+		for _, sc := range item.ObservedSceneTypes {
+			if sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
+				return true
+			}
+		}
+		for _, ev := range item.Evidence {
+			if dp := dayPrefix(ev.Day); dp != "" && !slices.Contains(r.HydratedDays, dp) {
+				return true
+			}
+			if entry.IsNonS6UserQuoteEvidence(ev) {
+				if w := entry.ISOWeekOfDay(ev.Day); w != "" && !slices.Contains(r.HydratedWeeks, w) {
+					return true
+				}
+			}
+			if sc := entry.SceneTypeOfEvidence(ev); sc != "" && !slices.Contains(r.HydratedSceneTypes, sc) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func mapCandidates(st *store.State, s *State, maxCands int) []*entry.Entry {
+	return mapCandidatesWithPolicy(st, s, maxCands, DefaultPolicy())
+}
+
+func mapCandidatesWithPolicy(st *store.State, s *State, maxCands int, pol Policy) []*entry.Entry {
 	if st == nil {
 		return nil
 	}
@@ -440,17 +631,23 @@ func mapCandidates(st *store.State, s *State, maxCands int) []*entry.Entry {
 			continue
 		}
 		for _, eid := range r.EvidenceIDs {
-			alreadyMapped[eid] = true
+			if b := BaseEntryID(eid); b != "" {
+				alreadyMapped[b] = true
+			}
 		}
 		for _, vid := range r.ViolationIDs {
-			alreadyMapped[vid] = true
+			if b := BaseEntryID(vid); b != "" {
+				alreadyMapped[b] = true
+			}
 		}
 		for _, cid := range r.CounterIDs {
-			alreadyMapped[cid] = true
+			if b := BaseEntryID(cid); b != "" {
+				alreadyMapped[b] = true
+			}
 		}
 	}
 	s6Eligible := map[string]bool{}
-	for _, e := range CorroboratedS6Candidates(st) {
+	for _, e := range CorroboratedS6CandidatesWithPolicy(st, pol) {
 		s6Eligible[e.ID] = true
 	}
 
@@ -459,7 +656,10 @@ func mapCandidates(st *store.State, s *State, maxCands int) []*entry.Entry {
 		if e == nil || !e.Live() || alreadyMapped[e.ID] {
 			continue
 		}
-		if entry.IsEphemeral(e) {
+		if s.IsLineageTombstoned(e.LedgerRef, append([]string{e.ID}, e.Members...), e.Shown()) {
+			continue
+		}
+		if entry.IsEphemeral(e) || entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
 			continue
 		}
 		if entry.IsAssistantNote(e.Origin) && !s6Eligible[e.ID] {
@@ -468,22 +668,31 @@ func mapCandidates(st *store.State, s *State, maxCands int) []*entry.Entry {
 		if !isLedgerEligibleEntry(e) {
 			continue
 		}
-		if !entry.IsGuardrailExempt(e) && (entry.IsOpsRunbookEntry(e) || entry.ClassifyOpsRunbook(e)) {
-			continue
-		}
 		out = append(out, e)
+	}
+	violWeight := func(e *entry.Entry) int {
+		if strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "" {
+			return 1
+		}
+		return 0
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		if va, vb := violWeight(a), violWeight(b); va != vb {
+			return va > vb
+		}
+		if len(a.ActiveDays) != len(b.ActiveDays) {
+			return len(a.ActiveDays) > len(b.ActiveDays)
+		}
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
 		ao, bo := entry.IsTrueUserOwned(a), entry.IsTrueUserOwned(b)
 		if ao != bo {
 			return ao
 		}
 		if sa, sb := entry.Score(a), entry.Score(b); sa != sb {
 			return sa > sb
-		}
-		if a.Count != b.Count {
-			return a.Count > b.Count
 		}
 		return a.ID < b.ID
 	})
@@ -500,13 +709,19 @@ func isLedgerEligibleEntry(e *entry.Entry) bool {
 	if entry.IsGuardrailExempt(e) {
 		return true
 	}
-	if e.Facet == entry.Interaction && e.Predicate == "" {
-		return true
-	}
 	t := strings.ToLower(strings.TrimSpace(e.Type))
 	switch t {
 	case "guardrail", "boundary", "anti_misread", "cognitive_pattern", "communication_pattern":
 		return true
+	}
+	if e.Predicate != "" {
+		return false
+	}
+	// v0.6 §3.4.2(B)-5: open all four behavioral facets (Interaction, Judgement, Workflow, Tools)
+	// when classified as universal_contract or workflow_policy; env_procedure and ephemeral stay out.
+	if entry.IsWorkMethodFacet(e.Facet) {
+		mc := entry.ClassifyMemoryClassV06(e)
+		return mc == entry.ClassUniversalContract || mc == entry.ClassWorkflowPolicy
 	}
 	return false
 }
@@ -639,13 +854,19 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		origin = OriginCorroboratedClue
 		userConfirmed = false
 	}
-	day := e.Last
+	day := dayPrefix(e.Last)
 	scene := ""
 	quote := ""
+	var latestEv entry.Evidence
+	foundLatestEv := false
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
+		if !foundLatestEv && entry.IsNonS6UserQuoteEvidence(ev) {
+			latestEv = ev
+			foundLatestEv = true
+		}
 		if day == "" && ev.Day != "" {
-			day = ev.Day
+			day = dayPrefix(ev.Day)
 		}
 		if quote == "" {
 			if q := st.QuoteOf(ev); strings.TrimSpace(q) != "" {
@@ -656,31 +877,43 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 			scene = ev.Ref
 		}
 	}
+	if !foundLatestEv && len(e.Evidence) > 0 {
+		latestEv = e.Evidence[len(e.Evidence)-1]
+	}
 	if exception == "" {
 		exception = e.Exception
 	}
-	isViolation := e.Facet == entry.Interaction &&
+	isViolation := entry.IsWorkMethodFacet(e.Facet) &&
 		(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
 	return ObservationEvent{
-		EntryID:         e.ID,
-		LedgerRef:       e.LedgerRef,
-		Rel:             rel,
-		Kind:            kind,
-		Scope:           scope,
-		Polarity:        polarity,
-		Text:            text,
-		CompactText:     compact,
-		Exception:       exception,
-		Day:             day,
-		Scene:           scene,
-		Quote:           quote,
-		Origin:          origin,
-		Hard:            (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned,
-		GuardrailExempt: entry.IsGuardrailExempt(e) || kind == KindGuardrail,
-		Categories:      e.Cats(),
-		OriginSpace:     e.OriginSpace,
-		IsViolation:     isViolation,
-		UserConfirmed:   userConfirmed,
+		EntryID:            e.ID,
+		LedgerRef:          e.LedgerRef,
+		Rel:                rel,
+		Kind:               kind,
+		Scope:              scope,
+		Polarity:           polarity,
+		Text:               text,
+		CompactText:        compact,
+		Exception:          exception,
+		Day:                day,
+		Scene:              scene,
+		Quote:              quote,
+		Origin:             origin,
+		Hard:               (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned,
+		GuardrailExempt:    entry.IsGuardrailExempt(e) || kind == KindGuardrail,
+		Categories:         e.Cats(),
+		OriginSpace:        e.OriginSpace,
+		IsViolation:        isViolation,
+		UserConfirmed:      userConfirmed,
+		Source:             latestEv.Source,
+		SessionClass:       latestEv.SessionClass,
+		Authority:          latestEv.Authority,
+		Role:               latestEv.Role,
+		Workspace:          latestEv.Workspace,
+		Domain:             e.Domain,
+		MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
+		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
+		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
 	}
 }
 

@@ -78,9 +78,9 @@ func TestStoreMissingInitAndAtomicRoundTrip(t *testing.T) {
 	}
 }
 
-// Block 2 core test 1 (design §7.2): across 5 distinct days, repeated corrections referencing ledger_ref fold into
-// 1 LedgerRule (EvidenceCount=5, ViolationCount=3, 0 fragmentation), auto-promote proposed->active on day 2, and
-// auto-generate a rule_promote_hard proposal once RecentViol14d >= 2.
+// Block 2 core test 1 (updated for v0.6 I-3): across 5 distinct days, repeated corrections referencing ledger_ref
+// fold into 1 LedgerRule (EvidenceCount=5, ViolationCount=3, 0 fragmentation), do NOT auto-promote on day 2
+// (legacy >=2-day auto-promotion replaced by 11-07 Scheme A), and emit rule_promote_hard once RecentViol14d >= 2.
 func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 	s := NewState()
 
@@ -103,7 +103,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		t.Fatalf("day 1 status = %s, want proposed", s.Rules[r1.RuleID].Status)
 	}
 
-	// Day 2: reinforce via ledger_ref -> distinct days == 2 -> auto-promotes to active.
+	// Day 2: reinforce via ledger_ref -> distinct days == 2 -> MUST stay proposed (I-3: old >=2d rule removed).
 	r2 := Record(s, ObservationEvent{
 		EntryID:   "e-day2",
 		LedgerRef: r1.RuleID,
@@ -112,8 +112,8 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Scene:     "chats/persona-2",
 		Quote:     "还是先核查记录再给结论",
 	}, "2026-11-12")
-	if !r2.Matched || !r2.Promoted || s.Rules[r1.RuleID].Status != StatusActive {
-		t.Fatalf("day 2 expected auto-promotion to active, got res=%+v rule=%+v", r2, s.Rules[r1.RuleID])
+	if !r2.Matched || r2.Promoted || s.Rules[r1.RuleID].Status != StatusProposed {
+		t.Fatalf("day 2 must stay proposed under v0.6 11-07 gate, got res=%+v rule=%+v", r2, s.Rules[r1.RuleID])
 	}
 
 	// Day 3: 1st violation within 14d (not yet >= 2 -> no promote_hard proposal).
@@ -298,7 +298,17 @@ func TestMapWithModelPurityGuardAndS6Backflow(t *testing.T) {
 				Text: "汇报结论时直接给依据来源", Status: entry.Candidate, Origin: entry.OriginAssistantNote,
 				Count: 6, ActiveDays: []string{"2026-11-10", "2026-11-12", "2026-11-15"},
 				First: "2026-11-10", Last: "2026-11-15", Updated: "2026-11-15T00:00:00Z",
-				Evidence: []entry.Evidence{{Source: entry.SrcMemory, Ref: "memory/rules.md", Day: "2026-11-15", Quote: "结论附依据"}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcMemory, Ref: "memory/rules.md", Day: "2026-11-10", Quote: "结论附依据"},
+					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-15", Who: entry.WhoSelf, Role: "user", Quote: "结论必须直接给依据来源"},
+				},
+			},
+			"e-s6-no-quote": {
+				ID: "e-s6-no-quote", Facet: entry.Interaction, Grain: entry.Class, Type: "rule",
+				Text: "仅有助手笔记无用户原话佐证的高频规则必须拦截", Status: entry.Candidate, Origin: entry.OriginAssistantNote,
+				Count: 8, ActiveDays: []string{"2026-11-10", "2026-11-12", "2026-11-15", "2026-11-18"},
+				First: "2026-11-10", Last: "2026-11-18", Updated: "2026-11-18T00:00:00Z",
+				Evidence: []entry.Evidence{{Source: entry.SrcMemory, Ref: "memory/rules.md", Day: "2026-11-18", Quote: "仅助手笔记"}},
 			},
 			"e-s6-weak": {
 				ID: "e-s6-weak", Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
@@ -361,8 +371,9 @@ func TestMapWithModelPurityGuardAndS6Backflow(t *testing.T) {
 		t.Fatalf("expected LedgerRef backfilled on mapped entries: int=%q s6=%q",
 			st.Entries["e-int-1"].LedgerRef, st.Entries["e-s6-high"].LedgerRef)
 	}
-	if st.Entries["e-s6-weak"].LedgerRef != "" {
-		t.Fatalf("weak uncorroborated S6 note should not be mapped: %q", st.Entries["e-s6-weak"].LedgerRef)
+	if st.Entries["e-s6-weak"].LedgerRef != "" || st.Entries["e-s6-no-quote"].LedgerRef != "" {
+		t.Fatalf("uncorroborated S6 notes should not be mapped: weak=%q noQuote=%q",
+			st.Entries["e-s6-weak"].LedgerRef, st.Entries["e-s6-no-quote"].LedgerRef)
 	}
 	if s.Rules[st.Entries["e-s6-high"].LedgerRef].Origin != OriginCorroboratedClue {
 		t.Fatalf("corroborated S6 origin = %q, want %q", s.Rules[st.Entries["e-s6-high"].LedgerRef].Origin, OriginCorroboratedClue)

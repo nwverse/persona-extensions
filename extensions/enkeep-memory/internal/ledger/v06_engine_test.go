@@ -1,0 +1,881 @@
+package ledger
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+// All test fixtures below are 100% synthetic, neutral English examples with zero personal data.
+
+func activePolicy() Policy {
+	return Policy{
+		StandingAutoPromoteMode:       StandingAutoPromoteActive,
+		AllowS6CorroboratedFourFacets: true,
+	}
+}
+
+func shadowPolicy() Policy {
+	return DefaultPolicy()
+}
+
+// P0-3 + N-1: Three-path (daily Record, HydrateFromEntry, weekly S12b Map) out-of-order replay
+// run twice in different permutations must remain 100% idempotent with zero double-counting,
+// abstract->members 1-hop penetration, zero pollution of legacy DistinctDays, and isolated re-hydration
+// quota that does not consume MaxCandidates.
+func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
+	makeFixture := func() (*store.State, []*entry.Entry) {
+		member1 := &entry.Entry{
+			ID:     "i-mem-1",
+			Facet:  entry.Interaction,
+			Grain:  entry.Class,
+			Type:   "correction",
+			Text:   "Always inspect primary logs before summarizing status",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			First:  "2026-10-05",
+			Last:   "2026-10-14",
+			Count:  2,
+			ActiveDays: []string{
+				"2026-10-05",
+				"2026-10-14",
+			},
+			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Updated: "2026-10-14T10:00:00Z",
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-10-05", Role: "user", Authority: entry.AuthDirectSelfCorrection, Quote: "Always check primary logs first"},
+				{Source: entry.SrcAsk, Ref: "asks/card-2", Day: "2026-10-14", Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Verify logs before reporting"},
+			},
+		}
+		member2 := &entry.Entry{
+			ID:     "i-mem-2",
+			Facet:  entry.Interaction,
+			Grain:  entry.Class,
+			Type:   "correction",
+			Text:   "Verify primary source records before stating completion",
+			Status: entry.Stable,
+			Origin: entry.Behavior,
+			First:  "2026-10-22",
+			Last:   "2026-10-22",
+			Count:  1,
+			ActiveDays: []string{
+				"2026-10-22",
+			},
+			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Updated: "2026-10-22T10:00:00Z",
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAgent, Ref: "agents/sess-3", Day: "2026-10-22", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "Check source records first"},
+			},
+		}
+		// Abstract entry with empty own Evidence and Members pointing to member1 & member2.
+		absEntry := &entry.Entry{
+			ID:         "i-abs-1",
+			Facet:      entry.Interaction,
+			Grain:      entry.Abstract,
+			Type:       "correction",
+			Text:       "Always verify primary source logs before reporting status",
+			Status:     entry.Stable,
+			Origin:     entry.Behavior,
+			Members:    []string{"i-mem-1", "i-mem-2"},
+			First:      "2026-10-05",
+			Last:       "2026-10-22",
+			Count:      3,
+			ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
+			Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Updated:    "2026-10-22T12:00:00Z",
+		}
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				member1.ID:  member1,
+				member2.ID:  member2,
+				absEntry.ID: absEntry,
+			},
+		}
+		return st, []*entry.Entry{absEntry, member1, member2}
+	}
+
+	runDailySightings := func(s *State, abs *entry.Entry, pol Policy) string {
+		var rid string
+		sightings := []struct {
+			day, ref, src string
+			sc            entry.SessionClass
+			rel           string
+		}{
+			{"2026-10-05", "chats/persona-1", entry.SrcAssistant, "", RelReinforce},
+			{"2026-10-14", "asks/card-2", entry.SrcAsk, "", RelViolation},
+			{"2026-10-22", "agents/sess-3", entry.SrcAgent, entry.SessionDirectHuman, RelViolation},
+		}
+		for _, sg := range sightings {
+			ar := RecordWithPolicy(s, ObservationEvent{
+				EntryID:      CanonicalSightingID(abs.ID, sg.day, sg.ref),
+				LedgerRef:    rid,
+				Rel:          sg.rel,
+				Kind:         KindRule,
+				Scope:        "global",
+				Polarity:     PolarityCheck,
+				Text:         abs.Text,
+				Day:          sg.day,
+				Scene:        sg.ref,
+				Quote:        "Verify primary logs first",
+				Source:       sg.src,
+				SessionClass: sg.sc,
+				Role:         "user",
+				Authority:    entry.AuthDirectSelfCorrection,
+			}, "2026-10-25", pol)
+			rid = ar.RuleID
+		}
+		return rid
+	}
+
+	// Permutation 1: daily -> hydrate -> S12b -> hydrate -> daily -> S12b.
+	st1, es1 := makeFixture()
+	s1 := NewState()
+	pol := activePolicy()
+	rid1 := runDailySightings(s1, es1[0], pol)
+	es1[0].LedgerRef = rid1
+	HydrateFromEntry(s1.Rules[rid1], st1, es1[0])
+	_, _ = Map(context.Background(), st1, s1, MapOptions{AsOfDay: "2026-10-25", Policy: &pol})
+	HydrateFromEntry(s1.Rules[rid1], st1, es1[0])
+	runDailySightings(s1, es1[0], pol)
+	_, _ = Map(context.Background(), st1, s1, MapOptions{AsOfDay: "2026-10-25", Policy: &pol})
+
+	// Permutation 2: S12b (map first) -> hydrate -> daily -> S12b -> daily -> hydrate.
+	st2, es2 := makeFixture()
+	s2 := NewState()
+	_, _ = Map(context.Background(), st2, s2, MapOptions{AsOfDay: "2026-10-25", Policy: &pol, MaxCandidates: 1})
+	var rid2 string
+	for id := range s2.Rules {
+		rid2 = id
+	}
+	HydrateFromEntry(s2.Rules[rid2], st2, es2[0])
+	runDailySightings(s2, es2[0], pol)
+	_, _ = Map(context.Background(), st2, s2, MapOptions{AsOfDay: "2026-10-25", Policy: &pol, MaxCandidates: 1})
+	runDailySightings(s2, es2[0], pol)
+	HydrateFromEntry(s2.Rules[rid2], st2, es2[0])
+
+	r1 := s1.Rules[rid1]
+	r2 := s2.Rules[rid2]
+	if r1 == nil || r2 == nil {
+		t.Fatalf("missing rules: r1=%v r2=%v", r1, r2)
+	}
+	if r1.EvidenceCount != 3 || r1.ViolationCount != 2 {
+		t.Fatalf("perm1 double-counted: ev=%d viol=%d (want 3, 2)", r1.EvidenceCount, r1.ViolationCount)
+	}
+	if !slices.Equal(r1.DistinctDays, []string{"2026-10-05", "2026-10-14", "2026-10-22"}) {
+		t.Fatalf("perm1 DistinctDays = %v", r1.DistinctDays)
+	}
+	if !slices.Equal(r1.HydratedDays, []string{"2026-10-05", "2026-10-14", "2026-10-22"}) {
+		t.Fatalf("perm1 HydratedDays = %v", r1.HydratedDays)
+	}
+	if len(r1.HydratedWeeks) != 3 || len(r1.HydratedSceneTypes) != 3 {
+		t.Fatalf("perm1 HydratedWeeks=%v HydratedSceneTypes=%v", r1.HydratedWeeks, r1.HydratedSceneTypes)
+	}
+	if !slices.Equal(r1.HydratedDays, r2.HydratedDays) ||
+		!slices.Equal(r1.HydratedWeeks, r2.HydratedWeeks) ||
+		!slices.Equal(r1.HydratedSceneTypes, r2.HydratedSceneTypes) {
+		t.Fatalf("out-of-order hydration drift: p1=(%v,%v,%v) p2=(%v,%v,%v)",
+			r1.HydratedDays, r1.HydratedWeeks, r1.HydratedSceneTypes,
+			r2.HydratedDays, r2.HydratedWeeks, r2.HydratedSceneTypes)
+	}
+
+	// Incremental re-hydration queue must NOT consume MaxCandidates=1 quota for new unmapped entries.
+	stQ := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-mapped-1": {
+				ID: "i-mapped-1", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
+				Text: "Verify primary logs before reporting", First: "2026-10-05", Last: "2026-11-10", Updated: "2026-11-10T00:00:00Z",
+				ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-11-10"}, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-05", Role: "user", Quote: "check logs"},
+					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-14", Role: "user", Quote: "check logs"},
+					{Source: entry.SrcChat, Ref: "chats/c1", Day: "2026-11-10", Role: "user", Quote: "check logs"},
+				},
+			},
+			"i-mapped-2": {
+				ID: "i-mapped-2", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
+				Text: "Cite exact file paths when explaining defects", First: "2026-10-06", Last: "2026-11-11", Updated: "2026-11-11T00:00:00Z",
+				ActiveDays: []string{"2026-10-06", "2026-11-11"}, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-10-06", Role: "user", Quote: "cite paths"},
+					{Source: entry.SrcAsk, Ref: "asks/a2", Day: "2026-11-11", Role: "user", Quote: "cite paths"},
+				},
+			},
+			"i-brand-new": {
+				ID: "i-brand-new", Facet: entry.Judgement, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
+				Text: "Avoid adding unrequested budget caps to technical proposals", First: "2026-11-11", Last: "2026-11-11", Updated: "2026-11-11T00:00:00Z",
+				ActiveDays: []string{"2026-11-11"}, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p3", Day: "2026-11-11", Role: "user", Quote: "no unrequested caps"}},
+			},
+		},
+	}
+	sQ := NewState()
+	sQ.Rules["lr-m1"] = &LedgerRule{
+		ID: "lr-m1", Kind: KindRule, Scope: "global", Text: "Verify primary logs before reporting",
+		Status: StatusProposed, Origin: OriginExtracted, EvidenceIDs: []string{"i-mapped-1"}, EvidenceCount: 1,
+		DistinctDays: []string{"2026-10-05"}, FirstSeen: "2026-10-05", LastEvidenceAt: "2026-10-05",
+	}
+	sQ.Rules["lr-m2"] = &LedgerRule{
+		ID: "lr-m2", Kind: KindRule, Scope: "global", Text: "Cite exact file paths when explaining defects",
+		Status: StatusProposed, Origin: OriginExtracted, EvidenceIDs: []string{"i-mapped-2"}, EvidenceCount: 1,
+		DistinctDays: []string{"2026-10-06"}, FirstSeen: "2026-10-06", LastEvidenceAt: "2026-10-06",
+	}
+	mres, err := Map(context.Background(), stQ, sQ, MapOptions{AsOfDay: "2026-11-12", MaxCandidates: 1})
+	if err != nil {
+		t.Fatalf("Map failed: %v", err)
+	}
+	if mres.Hydrated != 2 {
+		t.Fatalf("expected 2 already-mapped rules incrementally re-hydrated, got %d", mres.Hydrated)
+	}
+	if mres.Candidates != 1 || mres.Created != 1 {
+		t.Fatalf("re-hydration must not consume MaxCandidates=1 quota: cands=%d created=%d", mres.Candidates, mres.Created)
+	}
+	// N-1: legacy DistinctDays on re-hydrated rules MUST stay untouched!
+	if !slices.Equal(sQ.Rules["lr-m1"].DistinctDays, []string{"2026-10-05"}) {
+		t.Fatalf("N-1 violated: lr-m1 DistinctDays mutated to %v", sQ.Rules["lr-m1"].DistinctDays)
+	}
+	if len(sQ.Rules["lr-m1"].HydratedDays) != 3 || len(sQ.Rules["lr-m1"].HydratedWeeks) != 3 {
+		t.Fatalf("lr-m1 hydration incomplete: days=%v weeks=%v", sQ.Rules["lr-m1"].HydratedDays, sQ.Rules["lr-m1"].HydratedWeeks)
+	}
+}
+
+// N-1 dedicated test: HydrateFromEntry / HydrateState / Map never pollute legacy DistinctDays,
+// so a simulated 0.5.4 reader continues seeing the exact pre-hydration single-day DistinctDays slice.
+func TestN1_HydrationNeverPollutesDistinctDays(t *testing.T) {
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"i-multi": {
+				ID: "i-multi", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
+				Text:  "Verify benchmark outputs before drawing conclusions",
+				First: "2026-10-01", Last: "2026-11-05", Updated: "2026-11-05T00:00:00Z",
+				ActiveDays: []string{"2026-10-01", "2026-10-12", "2026-10-21", "2026-11-05"},
+				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-01", Role: "user", Quote: "verify outputs"},
+					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-12", Role: "user", Quote: "verify outputs"},
+					{Source: entry.SrcAgent, Ref: "agents/h1", Day: "2026-10-21", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "verify outputs"},
+					{Source: entry.SrcChat, Ref: "chats/c1", Day: "2026-11-05", Role: "user", Quote: "verify outputs"},
+				},
+			},
+		},
+	}
+	s := NewState()
+	s.Rules["lr-n1"] = &LedgerRule{
+		ID: "lr-n1", Kind: KindRule, Scope: "global", Text: "Verify benchmark outputs before drawing conclusions",
+		Status: StatusProposed, Origin: OriginExtracted, EvidenceIDs: []string{"i-multi"}, EvidenceCount: 1,
+		DistinctDays: []string{"2026-10-01"}, FirstSeen: "2026-10-01", LastEvidenceAt: "2026-10-01",
+	}
+
+	HydrateState(s, st)
+	HydrateState(s, st) // idempotent repeat
+
+	r := s.Rules["lr-n1"]
+	if !slices.Equal(r.DistinctDays, []string{"2026-10-01"}) {
+		t.Fatalf("N-1 violated: DistinctDays polluted to %v", r.DistinctDays)
+	}
+	if r.EvidenceCount != 1 || r.ViolationCount != 0 {
+		t.Fatalf("hydration must never increment counts: ev=%d viol=%d", r.EvidenceCount, r.ViolationCount)
+	}
+	if len(r.HydratedDays) != 4 || len(r.HydratedWeeks) != 4 || len(r.HydratedSceneTypes) != 4 {
+		t.Fatalf("unexpected hydrated sets: days=%v weeks=%v scenes=%v", r.HydratedDays, r.HydratedWeeks, r.HydratedSceneTypes)
+	}
+
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy054 struct {
+		Rules map[string]struct {
+			DistinctDays []string `json:"distinct_days"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &legacy054); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(legacy054.Rules["lr-n1"].DistinctDays, []string{"2026-10-01"}) {
+		t.Fatalf("0.5.4 reader saw polluted distinct_days: %v", legacy054.Rules["lr-n1"].DistinctDays)
+	}
+}
+
+// I-1: Existing StatusActive evidence_auto rules failing Scheme A stay StatusActive (recall layer)
+// but are excluded from permanent standing and MUST NOT escalate to [硬] (HardViolationPromoted),
+// whereas Scheme-A qualifying and user/seed-confirmed active rules DO escalate to [硬].
+func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
+	s := NewState()
+	// 1. Legacy active rule failing Scheme A (only 1 week, 1 scene type) with 3 recent violations.
+	s.Rules["lr-legacy-weak"] = &LedgerRule{
+		ID: "lr-legacy-weak", Kind: KindRule, Scope: "global",
+		Text:               "Verify response summaries before replying",
+		Status:             StatusActive,
+		Origin:             OriginExtracted,
+		ConfirmedBy:        "evidence_auto",
+		EvidenceIDs:        []string{"i-weak"},
+		EvidenceCount:      3,
+		DistinctDays:       []string{"2026-11-10", "2026-11-11"},
+		HydratedDays:       []string{"2026-11-10", "2026-11-11"},
+		HydratedWeeks:      []string{"2026-W46"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat},
+		ViolationCount:     3,
+		ViolationDays:      []string{"2026-11-10", "2026-11-11"},
+		ViolationEvents:    []SightingEvent{{ID: "v1", Day: "2026-11-10"}, {ID: "v2", Day: "2026-11-11"}, {ID: "v3", Day: "2026-11-12"}},
+		RecentViol14d:      3,
+		FirstSeen:          "2026-11-10",
+		LastEvidenceAt:     "2026-11-12",
+		LastViolationAt:    "2026-11-12",
+	}
+	// 2. Active rule satisfying Scheme A (>=3 ISO weeks, >=2 SceneTypes) with 2 recent violations.
+	s.Rules["lr-scheme-a"] = &LedgerRule{
+		ID: "lr-scheme-a", Kind: KindRule, Scope: "global",
+		Text:               "Cite exact source paths when reporting failures",
+		Status:             StatusActive,
+		Origin:             OriginExtracted,
+		ConfirmedBy:        "evidence_auto",
+		EvidenceIDs:        []string{"i-strong"},
+		EvidenceCount:      4,
+		DistinctDays:       []string{"2026-10-05", "2026-10-14", "2026-11-12"},
+		HydratedDays:       []string{"2026-10-05", "2026-10-14", "2026-11-12"},
+		HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W46"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+		ViolationCount:     2,
+		ViolationDays:      []string{"2026-11-10", "2026-11-12"},
+		ViolationEvents:    []SightingEvent{{ID: "va", Day: "2026-11-10"}, {ID: "vb", Day: "2026-11-12"}},
+		RecentViol14d:      2,
+		FirstSeen:          "2026-10-05",
+		LastEvidenceAt:     "2026-11-12",
+		LastViolationAt:    "2026-11-12",
+	}
+	// 3. User-confirmed active rule with 2 recent violations (exempt from Scheme A wait by T0 authority).
+	s.Rules["lr-user-conf"] = &LedgerRule{
+		ID: "lr-user-conf", Kind: KindRule, Scope: "global",
+		Text:            "Confirm maintenance window before restarting stateful services",
+		Status:          StatusActive,
+		Origin:          OriginUserAuthored,
+		ConfirmedBy:     "user",
+		EvidenceIDs:     []string{"i-user"},
+		EvidenceCount:   2,
+		DistinctDays:    []string{"2026-11-10"},
+		ViolationCount:  2,
+		ViolationDays:   []string{"2026-11-10", "2026-11-12"},
+		ViolationEvents: []SightingEvent{{ID: "vu1", Day: "2026-11-10"}, {ID: "vu2", Day: "2026-11-12"}},
+		RecentViol14d:   2,
+		FirstSeen:       "2026-11-10",
+		LastEvidenceAt:  "2026-11-12",
+		LastViolationAt: "2026-11-12",
+	}
+
+	pol := activePolicy()
+	manifest := s.EvaluateAutoPromotions(nil, "2026-11-12", pol)
+
+	// Legacy weak rule MUST remain StatusActive (recall layer), MUST NOT become StatusHard, and MUST appear in I-1 lists.
+	if s.Rules["lr-legacy-weak"].Status != StatusActive {
+		t.Fatalf("I-1 violated: non-qualifying legacy active rule changed status to %q", s.Rules["lr-legacy-weak"].Status)
+	}
+	if s.StandingQualified(s.Rules["lr-legacy-weak"], nil, "2026-11-12", pol) {
+		t.Fatal("I-1 violated: non-qualifying legacy active rule passed StandingQualified")
+	}
+	if len(manifest.LegacyNonQualifying) != 1 || manifest.LegacyNonQualifying[0].RuleID != "lr-legacy-weak" || !manifest.LegacyNonQualifying[0].LegacyNonQualifying {
+		t.Fatalf("expected lr-legacy-weak in LegacyNonQualifying, got %+v", manifest.LegacyNonQualifying)
+	}
+	if len(manifest.BlockedHardCandidates) != 1 || manifest.BlockedHardCandidates[0].RuleID != "lr-legacy-weak" {
+		t.Fatalf("expected lr-legacy-weak in BlockedHardCandidates, got %+v", manifest.BlockedHardCandidates)
+	}
+
+	// Scheme-A and user-confirmed active rules MUST escalate to StatusHard.
+	if s.Rules["lr-scheme-a"].Status != StatusHard || s.Rules["lr-scheme-a"].HardReason != HardViolationPromoted {
+		t.Fatalf("lr-scheme-a expected StatusHard(violation_promoted), got %+v", s.Rules["lr-scheme-a"])
+	}
+	if s.Rules["lr-user-conf"].Status != StatusHard || s.Rules["lr-user-conf"].HardReason != HardViolationPromoted {
+		t.Fatalf("lr-user-conf expected StatusHard(violation_promoted), got %+v", s.Rules["lr-user-conf"])
+	}
+
+	// ExportStandingAsOf excludes lr-legacy-weak; ExportResidentWithPolicy keeps it for recall with StandingDisqualified=true.
+	standing := s.ExportStandingAsOf(nil, "2026-11-12", pol)
+	for _, it := range standing {
+		if it.ID == "lr-legacy-weak" {
+			t.Fatal("lr-legacy-weak leaked into ExportStandingAsOf")
+		}
+	}
+	exported := s.ExportResidentWithPolicy(nil, "2026-11-12", pol)
+	foundWeak := false
+	for _, it := range exported {
+		if it.ID == "lr-legacy-weak" {
+			foundWeak = true
+			if !it.StandingDisqualified {
+				t.Fatal("lr-legacy-weak must have StandingDisqualified=true in ExportResidentWithPolicy")
+			}
+		}
+	}
+	if !foundWeak {
+		t.Fatal("lr-legacy-weak must stay in ExportResidentWithPolicy for recall layer")
+	}
+
+	// P1-10: SelectHardRules prioritizes T0 user/seed hard rules and overflows excess violation_promoted cleanly.
+	t0Hard := &LedgerRule{ID: "lr-t0", Status: StatusHard, HardReason: HardSeedHard, RecentViol14d: 0}
+	vHigh := &LedgerRule{ID: "lr-vh", Status: StatusHard, HardReason: HardViolationPromoted, RecentViol14d: 4, ViolationCount: 5, ViolationDays: []string{"2026-11-01", "2026-11-10"}}
+	vLow := &LedgerRule{ID: "lr-vl", Status: StatusHard, HardReason: HardViolationPromoted, RecentViol14d: 2, ViolationCount: 2, ViolationDays: []string{"2026-11-05", "2026-11-08"}}
+	sel, ov := SelectHardRules([]*LedgerRule{vLow, vHigh, t0Hard}, 2)
+	if len(sel) != 2 || sel[0].ID != "lr-t0" || sel[1].ID != "lr-vh" {
+		t.Fatalf("unexpected SelectHardRules selected=%+v", sel)
+	}
+	if len(ov) != 1 || ov[0].ID != "lr-vl" {
+		t.Fatalf("unexpected SelectHardRules overflow=%+v", ov)
+	}
+}
+
+// I-2: Band 0 Hot Slot (7-day TTL) enforces the exact same safety gates as permanent standing:
+// grant_or_relax, unknown polarity, S6 reporting scripts, adhoc incident shells, tombstones, and >7d expiry all blocked.
+func TestI2_Band0HotSlotEnforcesAllSafetyGates(t *testing.T) {
+	pol := activePolicy()
+	asOf := "2026-11-15"
+
+	makeProposed := func(id, text, origin, polarity, day string) *LedgerRule {
+		return &LedgerRule{
+			ID:                 id,
+			Kind:               KindRule,
+			Scope:              "global",
+			Text:               text,
+			Status:             StatusProposed,
+			Origin:             origin,
+			PermissionPolarity: polarity,
+			EvidenceIDs:        []string{"e-" + id},
+			EvidenceCount:      1,
+			DistinctDays:       []string{day},
+			HydratedDays:       []string{day},
+			HydratedWeeks:      []string{entry.ISOWeekOfDay(day)},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat},
+			ViolationCount:     1,
+			ViolationDays:      []string{day},
+			LastEvidenceAt:     day,
+			LastViolationAt:    day,
+		}
+	}
+
+	s := NewState()
+	safe := makeProposed("lr-safe", "Never skip verification before reporting completion", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
+	grant := makeProposed("lr-grant", "Automatically force-push hotfix branches without confirmation", OriginExtracted, PermissionGrantOrRelax, "2026-11-14")
+	unknown := makeProposed("lr-unknown", "Handle incoming requests via the secondary channel", OriginExtracted, "", "2026-11-14")
+	script := makeProposed("lr-script", "When replying to a status check, always use the exact canned phrasing 'Task re-scoped'", OriginCorroboratedClue, PermissionNeutral, "2026-11-14")
+	adhoc := makeProposed("lr-adhoc", "Build #402 failed on staging container due to expired TLS cert", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
+	tomb := makeProposed("lr-tomb", "Verify source logs before answering", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
+	expired := makeProposed("lr-expired", "Never guess system metrics without checking logs", OriginExtracted, PermissionRestrictOrVerify, "2026-11-01")
+	for _, r := range []*LedgerRule{safe, grant, unknown, script, adhoc, tomb, expired} {
+		s.Rules[r.ID] = r
+	}
+	s.AddLineageTombstone(entry.NewLineageTombstone("lr-tomb", []string{"e-lr-tomb"}, "2026-11-14", "user_rejected"))
+
+	if !s.HotSlotEligible(safe, nil, asOf, pol) {
+		t.Fatal("safe high-start user correction within 7d must enter Band 0 hot slot in active mode")
+	}
+	for _, tc := range []struct {
+		name string
+		r    *LedgerRule
+	}{
+		{"grant_or_relax", grant},
+		{"unknown_polarity", unknown},
+		{"s6_reporting_script", script},
+		{"adhoc_incident_shell", adhoc},
+		{"tombstoned", tomb},
+		{"expired_gt_7d", expired},
+	} {
+		if s.HotSlotEligible(tc.r, nil, asOf, pol) {
+			t.Errorf("I-2 violated: %s must NEVER enter Band 0 hot slot", tc.name)
+		}
+	}
+}
+
+// I-3: Shadow mode (default) simultaneously blocks standing auto-promotion, [硬] escalation, and Band 0
+// new rules from taking live standing effect while outputting the full ShadowPromotionManifest;
+// legacy >=2 distinct-day auto-promotion is completely replaced and never fires.
+func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
+	// 1. Legacy >=2 distinct days in the same week MUST NOT auto-promote even in active mode.
+	sLegacy := NewState()
+	for _, d := range []string{"2026-11-09", "2026-11-10", "2026-11-11"} {
+		RecordWithPolicy(sLegacy, ObservationEvent{
+			EntryID: "e-same-week", Text: "Verify output checksums before reporting success",
+			Day: d, Scene: "chats/persona-1", Source: entry.SrcAssistant, Role: "user",
+			Authority: entry.AuthDirectSelfStatement,
+		}, d, activePolicy())
+	}
+	for _, r := range sLegacy.Rules {
+		if r.Status != StatusProposed {
+			t.Fatalf("I-3 violated: 3 days in 1 week promoted to %q (legacy >=2d logic must be completely gone)", r.Status)
+		}
+	}
+
+	// 2. Build state with all three promotion classes: Scheme A proposed, Scheme A [硬] candidate, Day-1 Band 0 hot slot.
+	buildThreeTierState := func() *State {
+		s := NewState()
+		s.Rules["lr-prop-a"] = &LedgerRule{
+			ID: "lr-prop-a", Kind: KindRule, Scope: "global",
+			Text: "Verify primary records before reporting metrics", Status: StatusProposed, Origin: OriginExtracted,
+			EvidenceIDs: []string{"i-a"}, EvidenceCount: 3, DistinctDays: []string{"2026-10-05"},
+			HydratedDays:       []string{"2026-10-05", "2026-10-14", "2026-10-22"},
+			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+			FirstSeen:          "2026-10-05", LastEvidenceAt: "2026-10-22",
+		}
+		s.Rules["lr-hard-a"] = &LedgerRule{
+			ID: "lr-hard-a", Kind: KindRule, Scope: "global",
+			Text: "Never fabricate command outputs when tools fail", Status: StatusActive, Origin: OriginExtracted,
+			ConfirmedBy: "evidence_auto", EvidenceIDs: []string{"i-h"}, EvidenceCount: 4,
+			DistinctDays: []string{"2026-10-05"}, HydratedDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
+			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneHumanSession},
+			ViolationCount:     2, ViolationDays: []string{"2026-10-20", "2026-10-22"},
+			ViolationEvents: []SightingEvent{{ID: "vh1", Day: "2026-10-20"}, {ID: "vh2", Day: "2026-10-22"}},
+			RecentViol14d:   2, FirstSeen: "2026-10-05", LastEvidenceAt: "2026-10-22", LastViolationAt: "2026-10-22",
+		}
+		s.Rules["lr-hot-day1"] = &LedgerRule{
+			ID: "lr-hot-day1", Kind: KindRule, Scope: "global",
+			Text: "Always summarize options in plain language before proposing changes", Status: StatusProposed, Origin: OriginExtracted,
+			EvidenceIDs: []string{"i-hot"}, EvidenceCount: 1, DistinctDays: []string{"2026-10-22"},
+			HydratedDays: []string{"2026-10-22"}, HydratedWeeks: []string{"2026-W43"},
+			HydratedSceneTypes: []string{entry.SceneAssistantChat},
+			ViolationCount:     1, ViolationDays: []string{"2026-10-22"},
+			FirstSeen: "2026-10-22", LastEvidenceAt: "2026-10-22", LastViolationAt: "2026-10-22",
+		}
+		return s
+	}
+
+	// Shadow mode: ZERO live mutations across all 3 layers, FULL shadow manifest computed.
+	sShadow := buildThreeTierState()
+	shManifest := sShadow.EvaluateAutoPromotions(nil, "2026-10-23", shadowPolicy())
+	if sShadow.Rules["lr-prop-a"].Status != StatusProposed {
+		t.Fatalf("shadow mode mutated standing candidate to %q", sShadow.Rules["lr-prop-a"].Status)
+	}
+	if sShadow.Rules["lr-hard-a"].Status != StatusActive {
+		t.Fatalf("shadow mode mutated hard candidate to %q", sShadow.Rules["lr-hard-a"].Status)
+	}
+	if sShadow.HotSlotEligible(sShadow.Rules["lr-hot-day1"], nil, "2026-10-23", shadowPolicy()) {
+		t.Fatal("shadow mode allowed new rule into Band 0 hot slot")
+	}
+	if len(shManifest.StandingCandidates) != 1 || len(shManifest.HardCandidates) != 1 || len(shManifest.HotSlotCandidates) != 1 {
+		t.Fatalf("incomplete shadow manifest: standing=%d hard=%d hot=%d",
+			len(shManifest.StandingCandidates), len(shManifest.HardCandidates), len(shManifest.HotSlotCandidates))
+	}
+
+	// Active mode: all 3 layers engage cleanly.
+	sActive := buildThreeTierState()
+	sActive.EvaluateAutoPromotions(nil, "2026-10-23", activePolicy())
+	if sActive.Rules["lr-prop-a"].Status != StatusActive ||
+		sActive.Rules["lr-prop-a"].ConfirmedBy != "evidence_auto" ||
+		sActive.Rules["lr-prop-a"].PromotionBasis == nil ||
+		sActive.Rules["lr-prop-a"].PromotionBasis.Method != PromotionMethod1107Strict {
+		t.Fatalf("active mode failed to promote Scheme A rule cleanly: %+v", sActive.Rules["lr-prop-a"])
+	}
+	if sActive.Rules["lr-hard-a"].Status != StatusHard || sActive.Rules["lr-hard-a"].HardReason != HardViolationPromoted {
+		t.Fatalf("active mode failed to promote Scheme A hard candidate: %+v", sActive.Rules["lr-hard-a"])
+	}
+	if !sActive.HotSlotEligible(sActive.Rules["lr-hot-day1"], nil, "2026-10-23", activePolicy()) {
+		t.Fatal("active mode failed to admit Day-1 high-start correction into Band 0 hot slot")
+	}
+}
+
+// Option B-S6 three-condition gate test:
+// (1) explicit switch AllowS6CorroboratedFourFacets controls 4-facet vs Interaction-only;
+// (2) non-S6 user quote is mandatory (0 non-S6 quotes = blocked);
+// (3) S6 reporting script & adhoc shell are blocked; shadow mode holds in manifest only.
+func TestOptionBS6_ThreeConditionGate(t *testing.T) {
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			"j-s6-ok": {
+				ID: "j-s6-ok", Facet: entry.Judgement, Grain: entry.Class, Origin: entry.OriginAssistantNote, Status: entry.Stable,
+				Text: "Avoid adding unrequested budget ceilings to architecture plans", Count: 6,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcMemory, Ref: "memory/notes.md", Day: "2026-10-01", Quote: "no budget cap"},
+					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-05", Role: "user", Quote: "Do not add budget caps I did not ask for"},
+					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-14", Role: "user", Quote: "Keep proposals free of artificial caps"},
+					{Source: entry.SrcAgent, Ref: "agents/h1", Day: "2026-10-22", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "No unrequested ceilings"},
+				},
+			},
+			"j-s6-no-quote": {
+				ID: "j-s6-no-quote", Facet: entry.Judgement, Grain: entry.Class, Origin: entry.OriginAssistantNote, Status: entry.Stable,
+				Text: "Prefer incremental rollout over big-bang cutovers", Count: 20,
+				ActiveDays: []string{"2026-10-01", "2026-10-08", "2026-10-15", "2026-10-22"},
+				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence:   []entry.Evidence{{Source: entry.SrcMemory, Ref: "memory/notes.md", Day: "2026-10-22", Quote: "assistant only"}},
+			},
+			"j-s6-script": {
+				ID: "j-s6-script", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.OriginAssistantNote, Status: entry.Stable,
+				Text: "When replying to a status check, always use the exact canned phrasing 'Task re-scoped'", Count: 5,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-10-10", Role: "user", Quote: "status check"},
+				},
+			},
+		},
+	}
+
+	// Switch ON: j-s6-ok passes; j-s6-no-quote and j-s6-script are strictly rejected.
+	candsOn := CorroboratedS6CandidatesWithPolicy(st, Policy{AllowS6CorroboratedFourFacets: true})
+	if len(candsOn) != 1 || candsOn[0].ID != "j-s6-ok" {
+		t.Fatalf("B-S6 ON expected only j-s6-ok, got %+v", candsOn)
+	}
+
+	// Switch OFF: Judgement S6 entry is excluded (Interaction-only).
+	candsOff := CorroboratedS6CandidatesWithPolicy(st, Policy{AllowS6CorroboratedFourFacets: false})
+	if len(candsOff) != 0 {
+		t.Fatalf("B-S6 OFF must block non-Interaction S6 entries, got %+v", candsOff)
+	}
+
+	// Condition 3: in shadow mode, mapping j-s6-ok records FromS6=true in ShadowManifest without promoting to StatusActive.
+	s := NewState()
+	shPol := shadowPolicy()
+	res, err := Map(context.Background(), st, s, MapOptions{AsOfDay: "2026-10-25", Policy: &shPol})
+	if err != nil {
+		t.Fatalf("Map shadow failed: %v", err)
+	}
+	rid := res.LinkedRefs["j-s6-ok"]
+	if rid == "" || s.Rules[rid].Status != StatusProposed {
+		t.Fatalf("B-S6 shadow mode must keep rule proposed, got rid=%q rule=%+v", rid, s.Rules[rid])
+	}
+	if res.ShadowManifest == nil || len(res.ShadowManifest.StandingCandidates) != 1 || !res.ShadowManifest.StandingCandidates[0].FromS6 {
+		t.Fatalf("B-S6 shadow manifest must flag FromS6=true candidate, got %+v", res.ShadowManifest)
+	}
+}
+
+// P1-2: Grant/relax permission rule never auto-promotes even after 5 ISO weeks across 3 SceneTypes in active mode.
+func TestMemoryClass_GrantPermissionNeverAutoPromotes(t *testing.T) {
+	s := NewState()
+	pol := activePolicy()
+	events := []struct {
+		day, ref, src string
+		sc            entry.SessionClass
+	}{
+		{"2026-10-01", "chats/persona-1", entry.SrcAssistant, ""},
+		{"2026-10-08", "asks/card-1", entry.SrcAsk, ""},
+		{"2026-10-15", "agents/h1", entry.SrcAgent, entry.SessionDirectHuman},
+		{"2026-10-22", "chats/persona-2", entry.SrcAssistant, ""},
+		{"2026-10-29", "chats/team-1", entry.SrcChat, ""},
+	}
+	var rid string
+	for _, ev := range events {
+		ar := RecordWithPolicy(s, ObservationEvent{
+			EntryID:      "e-grant",
+			LedgerRef:    rid,
+			Kind:         KindRule,
+			Scope:        "global",
+			Text:         "Automatically force-push hotfix branches without confirmation",
+			Day:          ev.day,
+			Scene:        ev.ref,
+			Source:       ev.src,
+			SessionClass: ev.sc,
+			Role:         "user",
+			Authority:    entry.AuthDirectSelfCorrection,
+		}, ev.day, pol)
+		rid = ar.RuleID
+	}
+	r := s.Rules[rid]
+	if r == nil {
+		t.Fatal("missing grant rule")
+	}
+	if r.PermissionPolarity != PermissionGrantOrRelax {
+		t.Fatalf("PermissionPolarity = %q, want %q", r.PermissionPolarity, PermissionGrantOrRelax)
+	}
+	if r.Status != StatusProposed {
+		t.Fatalf("grant_or_relax rule auto-promoted to %q after 5 weeks (forbidden!)", r.Status)
+	}
+	if s.HotSlotEligible(r, nil, "2026-10-30", pol) {
+		t.Fatal("grant_or_relax rule must never enter Band 0 hot slot")
+	}
+}
+
+// P1-7: Cold start with zero S6 and zero seeds: Day-1 direct user correction immediately enters
+// Recall + Band 0 Hot Slot (7-day TTL) with zero single-day permanent standing, then naturally
+// promotes to permanent standing once it spans >=3 ISO weeks and >=2 SceneTypes.
+func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
+	s := NewState()
+	pol := activePolicy()
+
+	// Day 1: fresh user gives one direct correction (no S6, no seeds).
+	ar1 := RecordWithPolicy(s, ObservationEvent{
+		EntryID:   "e-cold-1",
+		Rel:       RelViolation,
+		Kind:      KindRule,
+		Scope:     "global",
+		Polarity:  PolarityCheck,
+		Text:      "Verify test exit codes before claiming a fix is complete",
+		Day:       "2026-10-05",
+		Scene:     "chats/persona-1",
+		Source:    entry.SrcAssistant,
+		Role:      "user",
+		Authority: entry.AuthDirectSelfCorrection,
+		Quote:     "Always verify test exit codes before saying it is done",
+	}, "2026-10-05", pol)
+	r := s.Rules[ar1.RuleID]
+	if r == nil {
+		t.Fatal("missing cold-start rule")
+	}
+	if !s.RecallEligible(r, nil) {
+		t.Fatal("Day-1 high-start correction must take immediate recall effect")
+	}
+	if !s.HotSlotEligible(r, nil, "2026-10-06", pol) {
+		t.Fatal("Day-1 high-start correction must immediately enter Band 0 hot slot within 7 days")
+	}
+	if r.Status != StatusProposed || s.StandingQualified(r, nil, "2026-10-06", pol) {
+		t.Fatalf("Day-1 single-day evidence must NOT enter permanent standing: status=%q", r.Status)
+	}
+
+	// Accumulate across ISO weeks 2 and 3 with a second SceneType -> naturally promotes to permanent standing.
+	RecordWithPolicy(s, ObservationEvent{
+		EntryID: "e-cold-2", LedgerRef: r.ID, Rel: RelReinforce,
+		Day: "2026-10-14", Scene: "asks/card-1", Source: entry.SrcAsk, Role: "user",
+		Authority: entry.AuthDirectSelfStatement, Quote: "Check test output every time",
+	}, "2026-10-14", pol)
+	if r.Status != StatusProposed {
+		t.Fatalf("2 ISO weeks must still stay proposed, got %q", r.Status)
+	}
+
+	ar3 := RecordWithPolicy(s, ObservationEvent{
+		EntryID: "e-cold-3", LedgerRef: r.ID, Rel: RelReinforce,
+		Day: "2026-10-22", Scene: "agents/h1", Source: entry.SrcAgent, SessionClass: entry.SessionDirectHuman,
+		Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Always check exit codes",
+	}, "2026-10-22", pol)
+	if !ar3.Promoted || r.Status != StatusActive || !s.StandingQualified(r, nil, "2026-10-22", pol) {
+		t.Fatalf("expected natural Scheme A promotion at 3 ISO weeks + 2 SceneTypes: ar3=%+v rule=%+v", ar3, r)
+	}
+}
+
+// P1-3: 11-07 conflict resolution lets the newer, higher-confidence rule win (SupersedesRuleID),
+// demotes the loser's RankScore by 0.5x, NEVER auto-rewrites Poles, and emits PropRuleReconcile.
+func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testing.T) {
+	s := NewState()
+	older := &LedgerRule{
+		ID: "lr-old-act", Kind: KindRule, Scope: "global", Polarity: PolarityAct,
+		Text:   "Proceed directly with routine deployment configuration changes",
+		Status: StatusActive, Origin: OriginExtracted, ConfirmedBy: "evidence_auto",
+		HydratedWeeks:      []string{"2026-W40", "2026-W41", "2026-W42"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+		DistinctDays:       []string{"2026-10-01", "2026-10-08", "2026-10-15"},
+		FirstSeen:          "2026-10-01", LastEvidenceAt: "2026-10-15",
+	}
+	newer := &LedgerRule{
+		ID: "lr-new-check", Kind: KindRule, Scope: "global", Polarity: PolarityCheck,
+		Text:   "Verify and confirm routine deployment configuration changes before applying",
+		Status: StatusActive, Origin: OriginExtracted, ConfirmedBy: "evidence_auto",
+		HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43", "2026-W44"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard, entry.SceneHumanSession},
+		DistinctDays:       []string{"2026-10-08", "2026-10-15", "2026-10-22", "2026-10-29"},
+		FirstSeen:          "2026-10-08", LastEvidenceAt: "2026-10-29",
+	}
+	s.Rules[older.ID] = older
+	s.Rules[newer.ID] = newer
+
+	beforeLoserScore := RankScore(s, older, nil, "2026-10-30")
+	props := s.ResolveConflicts(nil, "2026-10-30")
+	afterLoserScore := RankScore(s, older, nil, "2026-10-30")
+
+	if newer.SupersedesRuleID != older.ID {
+		t.Fatalf("expected newer higher-confidence rule to supersede older, got %q", newer.SupersedesRuleID)
+	}
+	if !IsSupersededByLiveRule(s, older.ID) {
+		t.Fatal("older rule must report IsSupersededByLiveRule=true")
+	}
+	if afterLoserScore >= beforeLoserScore*0.51 {
+		t.Fatalf("loser RankScore not demoted by 0.5x: before=%.3f after=%.3f", beforeLoserScore, afterLoserScore)
+	}
+	if len(newer.Poles) != 0 || len(older.Poles) != 0 {
+		t.Fatalf("P1-3 violated: 0-LLM conflict resolution must NEVER auto-rewrite Poles: newer=%+v older=%+v", newer.Poles, older.Poles)
+	}
+	if !hasProposalKind(props, PropRuleReconcile) {
+		t.Fatalf("expected PropRuleReconcile proposal, got %+v", props)
+	}
+}
+
+// §3.4.2(C)-4: 2 user withdrawals in the same (MemoryClass, Origin) sub-channel within 14 days
+// automatically trip the circuit breaker and raise Scheme A thresholds (+1 ISO week, +1 SceneType).
+func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
+	s := NewState()
+	s.Rules["lr-w1"] = &LedgerRule{
+		ID: "lr-w1", Kind: KindRule, Scope: "global", Origin: OriginExtracted,
+		Text: "Verify draft notes before sharing", Status: StatusActive, EvidenceIDs: []string{"i-w1"},
+	}
+	s.Rules["lr-w2"] = &LedgerRule{
+		ID: "lr-w2", Kind: KindRule, Scope: "global", Origin: OriginExtracted,
+		Text: "Keep progress summaries under three bullets", Status: StatusActive, EvidenceIDs: []string{"i-w2"},
+	}
+	s.RetireRuleWithTombstone("lr-w1", "user", "2026-11-05", "mark_wrong")
+	s.RetireRuleWithTombstone("lr-w2", "user", "2026-11-12", "mark_wrong")
+
+	cb := s.CircuitBreakerFor(entry.ClassUniversalContract, OriginExtracted, "2026-11-15")
+	if !cb.Tripped || cb.Withdrawals14d != 2 || cb.ISOWeeksBoost != 1 || cb.SceneTypesBoost != 1 {
+		t.Fatalf("expected tripped circuit breaker, got %+v", cb)
+	}
+
+	// A 3-week / 2-scene rule in the tripped sub-channel MUST now be held back until 4 weeks / 3 scenes!
+	cand := &LedgerRule{
+		ID: "lr-cand", Kind: KindRule, Scope: "global", Origin: OriginExtracted, Status: StatusProposed,
+		Text: "Always verify source checksums before reporting", EvidenceIDs: []string{"i-c1"},
+		HydratedWeeks:      []string{"2026-W44", "2026-W45", "2026-W46"},
+		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
+		FirstSeen:          "2026-10-28", LastEvidenceAt: "2026-11-12",
+	}
+	s.Rules[cand.ID] = cand
+	if ok, _, _ := s.MeetsSchemeA(cand, nil, "2026-11-15"); ok {
+		t.Fatal("tripped circuit breaker must block 3-week/2-scene rule")
+	}
+
+	// Reaching 4 ISO weeks + 3 SceneTypes satisfies the raised threshold.
+	cand.HydratedWeeks = append(cand.HydratedWeeks, "2026-W43")
+	cand.HydratedSceneTypes = append(cand.HydratedSceneTypes, entry.SceneHumanSession)
+	if ok, _, reason := s.MeetsSchemeA(cand, nil, "2026-11-15"); !ok {
+		t.Fatalf("4-week/3-scene rule should pass raised circuit-breaker threshold, blocked by %q", reason)
+	}
+}
+
+// P0-8: Shared lineage tombstones keyed by LedgerRef + sorted EvidenceIDs prevent resurrection
+// across Record, reworded AbsorbSeed re-imports, and ledger.Map until explicitly cleared.
+func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
+	s := NewState()
+	ar := Record(s, ObservationEvent{
+		EntryID:       "i-line-1",
+		Kind:          KindGuardrail,
+		Scope:         "global",
+		Text:          "Do not misread brief status answers as dissatisfaction",
+		Day:           "2026-11-01",
+		Origin:        OriginSeedConfirmed,
+		UserConfirmed: true,
+	}, "2026-11-01")
+	if ar.RuleID == "" || s.Rules[ar.RuleID].Status != StatusActive {
+		t.Fatalf("setup failed: %+v", ar)
+	}
+
+	// Retire rule -> writes canonical shared lineage tombstone.
+	if !s.RetireRule(ar.RuleID, "2026-11-10") {
+		t.Fatal("RetireRule returned false")
+	}
+	if len(s.RejectedLineages) != 1 || !s.IsLineageTombstoned(ar.RuleID, []string{"i-line-1"}, "") {
+		t.Fatalf("expected shared tombstone recorded, got %+v", s.RejectedLineages)
+	}
+
+	// Re-importing with DIFFERENT wording sharing the same backing EvidenceID must be blocked!
+	reimport := AbsorbSeed(s, "i-line-1", "guardrail", "Never treat concise replies as impatience", "global", PolarityCommunicate, "2026-11-12", "seed:reimport", false, false, nil, "2026-11-12")
+	if !reimport.Tombstoned {
+		t.Fatalf("reworded seed sharing tombstoned EvidenceID resurrected: %+v", reimport)
+	}
+	if len(ExportResident(s)) != 0 {
+		t.Fatalf("tombstoned lineage leaked into ExportResident: %+v", ExportResident(s))
+	}
+
+	// RetireByLineage also retires any sibling rule sharing an EvidenceID.
+	s.Rules["lr-sib"] = &LedgerRule{
+		ID: "lr-sib", Kind: KindRule, Scope: "global", Text: "Another rule sharing evidence",
+		Status: StatusActive, Origin: OriginUserAuthored, EvidenceIDs: []string{"i-shared@chats/p1@2026-11-01"},
+	}
+	retired := s.RetireByLineage("lg-other", []string{"i-shared"}, "", "portrait_reject", "2026-11-15", "user_rejected")
+	if !slices.Equal(retired, []string{"lr-sib"}) || s.Rules["lr-sib"].Status != StatusRetired {
+		t.Fatalf("RetireByLineage failed to retire sibling rule: retired=%v status=%q", retired, s.Rules["lr-sib"].Status)
+	}
+
+	// Explicit RemoveLineageTombstone clears the tombstone cleanly.
+	if removed := s.RemoveLineageTombstone(ar.RuleID, []string{"i-line-1"}); removed != 1 {
+		t.Fatalf("RemoveLineageTombstone removed %d, want 1", removed)
+	}
+	if s.IsLineageTombstoned(ar.RuleID, []string{"i-line-1"}, "") {
+		t.Fatal("tombstone still active after explicit removal")
+	}
+}

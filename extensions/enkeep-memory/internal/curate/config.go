@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
@@ -48,11 +49,14 @@ type Config struct {
 	AutoApplyMinPrecision float64  `json:"auto_apply_min_precision"` // 0.95
 	ProposalExpiryDays    int      `json:"proposal_expiry_days"`     // 14
 	// v0.5 Focus Roster & dual-channel people portrait defaults (Option A).
-	FocusPeopleLimit          int    `json:"focus_people_limit"`           // default 25 (range 5..100)
-	PeoplePortraitDualChannel bool   `json:"people_portrait_dual_channel"` // default true
-	BackfillDays              int    `json:"backfill_days"`                // the first-run replay's reach in days (4.1); 0: none
-	RerunRange                string `json:"rerun_range"`                  // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
-	StaleDays                 int    `json:"stale_days"`                   // 30
+	FocusPeopleLimit          int  `json:"focus_people_limit"`           // default 25 (range 5..100)
+	PeoplePortraitDualChannel bool `json:"people_portrait_dual_channel"` // default true
+	// v0.6 standing auto-promotion shadow switch (I-3) and Option B-S6 four-facet switch.
+	StandingAutoPromote           string `json:"standing_auto_promote,omitempty"`             // "shadow" (default) | "active"
+	AllowS6CorroboratedFourFacets *bool  `json:"allow_s6_corroborated_four_facets,omitempty"` // default true (B-S6 3-condition gated)
+	BackfillDays                  int    `json:"backfill_days"`                               // the first-run replay's reach in days (4.1); 0: none
+	RerunRange                    string `json:"rerun_range"`                                 // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
+	StaleDays                     int    `json:"stale_days"`                                  // 30
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -86,6 +90,18 @@ func (c Config) Route() *model.Route {
 // FocusLimit returns the clamped Focus Roster limit (default 25, range 5..100).
 func (c Config) FocusLimit() int {
 	return people.NormalizeFocusLimit(c.FocusPeopleLimit)
+}
+
+// LedgerPolicy returns the resolved v0.6 ledger governance policy (default: shadow auto-promote + B-S6 gated).
+func (c Config) LedgerPolicy() ledger.Policy {
+	pol := ledger.DefaultPolicy()
+	if strings.TrimSpace(c.StandingAutoPromote) != "" {
+		pol.StandingAutoPromoteMode = ledger.NormalizeStandingAutoPromoteMode(c.StandingAutoPromote)
+	}
+	if c.AllowS6CorroboratedFourFacets != nil {
+		pol.AllowS6CorroboratedFourFacets = *c.AllowS6CorroboratedFourFacets
+	}
+	return pol.Normalized()
 }
 
 // Defaults are the settings when nothing is set.

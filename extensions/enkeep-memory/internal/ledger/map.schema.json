@@ -20,6 +20,9 @@
           "text": { "type": "string" },
           "compact_text": { "type": "string" },
           "exception": { "type": "string" },
+          "memory_class": { "type": "string", "enum": ["", "universal_contract", "workflow_policy", "env_procedure", "ephemeral"] },
+          "permission_polarity": { "type": "string", "enum": ["", "grant_or_relax", "restrict_or_verify", "neutral"] },
+          "is_adhoc_shell": { "type": "boolean" },
           "poles": {
             "type": "array",
             "items": {

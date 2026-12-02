@@ -1,0 +1,1444 @@
+package ledger
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+// v0.6 standing auto-promotion modes (I-3) and 11-07 tiered governance thresholds (P0-1, P1-4, P1-10).
+const (
+	// StandingAutoPromoteShadow computes and reports full shadow promotion manifests while preventing
+	// automatic standing promotion, automatic [硬] escalation, and new Band 0 hot-slot rules from
+	// taking live standing effect. This is the safe v0.6 default.
+	StandingAutoPromoteShadow = "shadow"
+	// StandingAutoPromoteActive enables Scheme A automatic standing promotion, [硬] escalation, and
+	// 7-day Band 0 hot-slot admission for rules passing every safety gate.
+	StandingAutoPromoteActive = "active"
+
+	SchemeAMinISOWeeks        = 3  // 11-07: >= 3 distinct user-quote ISO weeks
+	SchemeAMinSceneTypes      = 2  // 11-07: >= 2 distinct SceneType contexts (not raw session count)
+	SchemeAMinNonS6Quotes     = 1  // 11-07: >= 1 non-S6 user quote
+	RecallMediumMinISOWeeks   = 2  // 11-07 Tier 1: medium-start rules take recall effect across >= 2 ISO weeks
+	HotSlotTTLDays            = 7  // 11-07 Tier 1: high-start corrections enter Band 0 hot slot for 7 days
+	WorkflowPolicyReviewDays  = 60 // P1-4: workflow_policy auto-decays after 60 quiet days
+	CircuitBreakerWindowDays  = 14 // §3.4.2(C)-4: 14-day rolling withdrawal window
+	CircuitBreakerWithdrawals = 2  // >= 2 user withdrawals in same (memory_class, origin) trips circuit breaker
+	MaxPromotionQuoteIDs      = 5  // cap stored QuoteIDs on PromotionBasis
+)
+
+// Policy controls v0.6 standing auto-promotion shadow mode (I-3) and Option B-S6 four-facet S6 backflow.
+type Policy struct {
+	// StandingAutoPromoteMode is "shadow" (default) or "active".
+	StandingAutoPromoteMode string
+	// AllowS6CorroboratedFourFacets controls Option B-S6: when true, S6 (assistant_note) entries across all
+	// four behavioral facets (interaction/judgement/workflow/tools) may backflow subject to three hard gates:
+	// (1) >= 1 non-S6 user quote corroboration, (2) passes IsAssistantReportingScript & IsAdhocIncidentShell,
+	// (3) in shadow mode recorded only in the shadow manifest, never auto-promoted to standing.
+	AllowS6CorroboratedFourFacets bool
+}
+
+// DefaultPolicy returns the v0.6 default policy: shadow mode enabled (I-3) and Option B-S6 enabled under
+// its three hard gates.
+func DefaultPolicy() Policy {
+	return Policy{
+		StandingAutoPromoteMode:       StandingAutoPromoteShadow,
+		AllowS6CorroboratedFourFacets: true,
+	}
+}
+
+// NormalizeStandingAutoPromoteMode normalizes s to "active" or "shadow" (defaulting conservatively to "shadow").
+func NormalizeStandingAutoPromoteMode(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), StandingAutoPromoteActive) {
+		return StandingAutoPromoteActive
+	}
+	return StandingAutoPromoteShadow
+}
+
+// Normalized returns a copy of p with StandingAutoPromoteMode canonicalized.
+func (p Policy) Normalized() Policy {
+	p.StandingAutoPromoteMode = NormalizeStandingAutoPromoteMode(p.StandingAutoPromoteMode)
+	return p
+}
+
+// IsActive reports whether automatic standing promotion, [硬] escalation, and Band 0 hot-slot admission are live.
+func (p Policy) IsActive() bool {
+	return NormalizeStandingAutoPromoteMode(p.StandingAutoPromoteMode) == StandingAutoPromoteActive
+}
+
+// IsShadow reports whether automatic standing promotion is held in shadow mode.
+func (p Policy) IsShadow() bool {
+	return !p.IsActive()
+}
+
+// BaseEntryID extracts the underlying L0 entry ID from a bare ID ("i-abc") or canonical sighting ID
+// ("i-abc@chats/p1@2026-11-10").
+func BaseEntryID(id string) string {
+	s := strings.TrimSpace(id)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexByte(s, '@'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+func dayPrefix(day string) string {
+	d := strings.TrimSpace(day)
+	if len(d) >= 10 {
+		return d[:10]
+	}
+	return d
+}
+
+// CanonicalSightingID builds the unified three-path event identity (L0_ID, day, ref) encoded as
+// "<L0_ID>@<ref>@<day>" (compatible with hardeval's ledgerSightingExcluded parser).
+// When day and ref are empty, returns the bare base entry ID.
+func CanonicalSightingID(entryID, day, ref string) string {
+	base := BaseEntryID(entryID)
+	if base == "" {
+		return ""
+	}
+	d := dayPrefix(day)
+	r := strings.TrimSpace(ref)
+	if d == "" && r == "" {
+		return base
+	}
+	if r == "" {
+		return base + "@@" + d
+	}
+	if d == "" {
+		return base + "@" + r
+	}
+	return base + "@" + r + "@" + d
+}
+
+func parseSightingDay(id string) string {
+	parts := strings.Split(strings.TrimSpace(id), "@")
+	if len(parts) < 3 {
+		return ""
+	}
+	d := dayPrefix(parts[len(parts)-1])
+	if len(d) == 10 && d[4] == '-' && d[7] == '-' {
+		return d
+	}
+	return ""
+}
+
+// BaseEvidenceIDs returns the sorted, deduplicated base L0 entry IDs backing r (across EvidenceIDs and ViolationIDs).
+func (r *LedgerRule) BaseEvidenceIDs() []string {
+	if r == nil {
+		return nil
+	}
+	var raw []string
+	for _, eid := range r.EvidenceIDs {
+		if b := BaseEntryID(eid); b != "" {
+			raw = append(raw, b)
+		}
+	}
+	for _, vid := range r.ViolationIDs {
+		if b := BaseEntryID(vid); b != "" {
+			raw = append(raw, b)
+		}
+	}
+	return entry.NormalizeLineageIDs(raw)
+}
+
+// --- Shared Lineage Tombstone Write & Query API (P0-8; consumed by PR-1 & PR-2) ---
+
+// AddLineageTombstone records or merges a canonical shared lineage tombstone into s.RejectedLineages.
+// Overlapping tombstones (matching LedgerRef or overlapping EvidenceIDs) are coalesced idempotently.
+func (s *State) AddLineageTombstone(ts entry.LineageTombstone) bool {
+	if s == nil {
+		return false
+	}
+	s.init()
+	c := ts.Canonical()
+	if len(c.EvidenceIDs) > 0 {
+		var baseIDs []string
+		for _, id := range c.EvidenceIDs {
+			if b := BaseEntryID(id); b != "" {
+				baseIDs = append(baseIDs, b)
+			}
+		}
+		c.EvidenceIDs = entry.NormalizeLineageIDs(baseIDs)
+	}
+	if c.TextFingerprint != "" {
+		c.TextFingerprint = norm.Q(c.TextFingerprint)
+	}
+	if c.Empty() {
+		return false
+	}
+	for i := range s.RejectedLineages {
+		cur := s.RejectedLineages[i]
+		overlap := cur.MatchesLineage(c.LedgerRef, c.EvidenceIDs) ||
+			(c.TextFingerprint != "" && cur.TextFingerprint != "" && cur.TextFingerprint == c.TextFingerprint)
+		if !overlap {
+			continue
+		}
+		if cur.LedgerRef == "" && c.LedgerRef != "" {
+			cur.LedgerRef = c.LedgerRef
+		}
+		cur.EvidenceIDs = entry.NormalizeLineageIDs(append(slices.Clone(cur.EvidenceIDs), c.EvidenceIDs...))
+		if cur.TextFingerprint == "" && c.TextFingerprint != "" {
+			cur.TextFingerprint = c.TextFingerprint
+		}
+		if c.MarkedAt > cur.MarkedAt {
+			cur.MarkedAt = c.MarkedAt
+			if c.MarkedBy != "" {
+				cur.MarkedBy = c.MarkedBy
+			}
+			if c.Reason != "" {
+				cur.Reason = c.Reason
+			}
+		}
+		s.RejectedLineages[i] = cur
+		return true
+	}
+	s.RejectedLineages = append(s.RejectedLineages, c)
+	return true
+}
+
+// RemoveLineageTombstone removes tombstones matching ledgerRef or evidenceIDs (used on explicit user restore).
+func (s *State) RemoveLineageTombstone(ledgerRef string, evidenceIDs []string) int {
+	if s == nil || len(s.RejectedLineages) == 0 {
+		return 0
+	}
+	normIDs := normalizeBaseIDSlice(evidenceIDs)
+	removed := 0
+	out := s.RejectedLineages[:0]
+	for _, ts := range s.RejectedLineages {
+		if ts.MatchesLineage(ledgerRef, normIDs) {
+			removed++
+			continue
+		}
+		out = append(out, ts)
+	}
+	if len(out) == 0 {
+		s.RejectedLineages = nil
+	} else {
+		s.RejectedLineages = out
+	}
+	return removed
+}
+
+// MatchingTombstones returns every tombstone in s matching ledgerRef, any base ID in evidenceIDs, or norm.Q(text).
+func (s *State) MatchingTombstones(ledgerRef string, evidenceIDs []string, text string) []entry.LineageTombstone {
+	if s == nil || len(s.RejectedLineages) == 0 {
+		return nil
+	}
+	normIDs := normalizeBaseIDSlice(evidenceIDs)
+	fp := norm.Q(text)
+	var out []entry.LineageTombstone
+	for _, ts := range s.RejectedLineages {
+		if ts.MatchesLineage(ledgerRef, normIDs) || (fp != "" && ts.TextFingerprint != "" && ts.TextFingerprint == fp) {
+			out = append(out, ts)
+		}
+	}
+	return out
+}
+
+// IsLineageTombstoned reports whether ledgerRef, any base ID in evidenceIDs, or text matches a rejection tombstone.
+func (s *State) IsLineageTombstoned(ledgerRef string, evidenceIDs []string, text string) bool {
+	return len(s.MatchingTombstones(ledgerRef, evidenceIDs, text)) > 0
+}
+
+// RetireByLineage writes a shared rejection tombstone for (ledgerRef, evidenceIDs, text) and retires every
+// live rule in s matching that lineage, returning the sorted IDs of retired rules.
+func (s *State) RetireByLineage(ledgerRef string, evidenceIDs []string, text, markedBy, at, reason string) []string {
+	if s == nil {
+		return nil
+	}
+	s.init()
+	normIDs := normalizeBaseIDSlice(evidenceIDs)
+	if r := s.Resolve(ledgerRef); r != nil {
+		normIDs = entry.NormalizeLineageIDs(append(normIDs, r.BaseEvidenceIDs()...))
+		if strings.TrimSpace(text) == "" {
+			text = r.Text
+		}
+	}
+	ts := entry.LineageTombstone{
+		LedgerRef:       strings.TrimSpace(ledgerRef),
+		EvidenceIDs:     normIDs,
+		TextFingerprint: norm.Q(text),
+		MarkedBy:        strings.TrimSpace(markedBy),
+		MarkedAt:        strings.TrimSpace(at),
+		Reason:          strings.TrimSpace(reason),
+	}
+	s.AddLineageTombstone(ts)
+	var retired []string
+	for _, r := range s.Rules {
+		if r == nil || r.Status == StatusRetired {
+			continue
+		}
+		if ts.MatchesLineage(r.ID, r.BaseEvidenceIDs()) ||
+			(ts.TextFingerprint != "" && norm.Q(r.Text) == ts.TextFingerprint) {
+			r.Status = StatusRetired
+			retired = append(retired, r.ID)
+		}
+	}
+	sort.Strings(retired)
+	if at != "" && len(retired) > 0 {
+		s.UpdatedAt = at
+	}
+	return retired
+}
+
+// RetireRuleWithTombstone retires rule id and records a shared lineage tombstone so it cannot resurrect.
+func (s *State) RetireRuleWithTombstone(id, markedBy, at, reason string) bool {
+	if s == nil {
+		return false
+	}
+	r := s.Resolve(id)
+	if r == nil {
+		return false
+	}
+	r.Status = StatusRetired
+	s.AddLineageTombstone(entry.LineageTombstone{
+		LedgerRef:       r.ID,
+		EvidenceIDs:     r.BaseEvidenceIDs(),
+		TextFingerprint: norm.Q(r.Text),
+		MarkedBy:        strings.TrimSpace(markedBy),
+		MarkedAt:        strings.TrimSpace(at),
+		Reason:          strings.TrimSpace(reason),
+	})
+	if at != "" {
+		s.UpdatedAt = at
+	}
+	return true
+}
+
+func normalizeBaseIDSlice(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	raw := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if b := BaseEntryID(id); b != "" {
+			raw = append(raw, b)
+		}
+	}
+	return entry.NormalizeLineageIDs(raw)
+}
+
+// --- Multi-Day / ISO-Week / SceneType Hydration (P0-3, I-4, N-1) ---
+
+// expandEntryForHydration returns e plus, when e is an Abstract entry with no direct Evidence, its direct
+// Members in st (1-hop abstract->members penetration, matching W48 Scheme A = 13 exact reproduction).
+func expandEntryForHydration(st *store.State, root *entry.Entry) []*entry.Entry {
+	if root == nil {
+		return nil
+	}
+	out := []*entry.Entry{root}
+	if st == nil || root.Grain != entry.Abstract || len(root.Evidence) > 0 || len(root.Members) == 0 {
+		return out
+	}
+	seen := map[string]bool{root.ID: true}
+	for _, mid := range root.Members {
+		if mid == "" || seen[mid] {
+			continue
+		}
+		if m := st.Entries[mid]; m != nil {
+			seen[mid] = true
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// HydrateFromEntry merges multi-day, user-quote ISO-week, and SceneType provenance from L0 entry e (penetrating
+// abstract->members when e is Abstract without own Evidence) strictly into r's v0.6 omitempty Hydrated* sets.
+//
+// N-1 hard invariant: HydrateFromEntry NEVER mutates legacy r.DistinctDays and NEVER increments r.EvidenceCount
+// or r.ViolationCount. Pure set union guarantees full out-of-order idempotency across daily/map/S12b paths.
+func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
+	if r == nil || e == nil {
+		return false
+	}
+	expanded := expandEntryForHydration(st, e)
+	prevDays := len(r.HydratedDays)
+	prevWeeks := len(r.HydratedWeeks)
+	prevScenes := len(r.HydratedSceneTypes)
+
+	domains := map[string]bool{}
+	workspaces := map[string]bool{}
+	var addDays, addWeeks, addScenes []string
+
+	for _, item := range expanded {
+		if item.Domain != "" {
+			domains[item.Domain] = true
+		}
+		for _, d := range item.ActiveDays {
+			if dp := dayPrefix(d); dp != "" {
+				addDays = append(addDays, dp)
+			}
+		}
+		if dp := dayPrefix(item.First); dp != "" {
+			addDays = append(addDays, dp)
+		}
+		if dp := dayPrefix(item.Last); dp != "" {
+			addDays = append(addDays, dp)
+		}
+		addWeeks = append(addWeeks, item.ObservedUserWeeks...)
+		addScenes = append(addScenes, item.ObservedSceneTypes...)
+		for _, ev := range item.Evidence {
+			if dp := dayPrefix(ev.Day); dp != "" {
+				addDays = append(addDays, dp)
+			}
+			if entry.IsNonS6UserQuoteEvidence(ev) {
+				if w := entry.ISOWeekOfDay(ev.Day); w != "" {
+					addWeeks = append(addWeeks, w)
+				}
+			}
+			if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
+				addScenes = append(addScenes, sc)
+			}
+			ws := strings.TrimSpace(ev.Workspace)
+			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
+				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				workspaces[ws] = true
+			}
+		}
+	}
+	if len(domains) >= 2 {
+		addScenes = append(addScenes, entry.SceneCrossDomain)
+	}
+	if len(workspaces) >= 2 {
+		addScenes = append(addScenes, entry.SceneMultiWorkspace)
+	}
+
+	if len(addDays) > 0 {
+		r.HydratedDays = addSortedUnique(r.HydratedDays, addDays...)
+	}
+	if len(addWeeks) > 0 {
+		r.HydratedWeeks = addSortedUnique(r.HydratedWeeks, addWeeks...)
+	}
+	if len(addScenes) > 0 {
+		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, addScenes...)
+	}
+
+	// Preserve deterministic permission polarity if unset on rule.
+	if r.PermissionPolarity == "" {
+		if pol := entry.ClassifyEntryPermissionPolarity(e, ""); pol != "" {
+			r.PermissionPolarity = pol
+		}
+	}
+
+	return len(r.HydratedDays) != prevDays || len(r.HydratedWeeks) != prevWeeks || len(r.HydratedSceneTypes) != prevScenes
+}
+
+// backingEntriesForRule collects unique L0 entries referenced by r.EvidenceIDs, r.ViolationIDs, or e.LedgerRef==r.ID.
+func backingEntriesForRule(r *LedgerRule, st *store.State) []*entry.Entry {
+	if r == nil || st == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []*entry.Entry
+	add := func(id string) {
+		b := BaseEntryID(id)
+		if b == "" || seen[b] {
+			return
+		}
+		if e := st.Entries[b]; e != nil {
+			seen[b] = true
+			out = append(out, e)
+		}
+	}
+	for _, eid := range r.EvidenceIDs {
+		add(eid)
+	}
+	for _, vid := range r.ViolationIDs {
+		add(vid)
+	}
+	for _, e := range st.Entries {
+		if e != nil && e.LedgerRef == r.ID {
+			add(e.ID)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// HydrateRule hydrates r from all backing L0 entries in st without mutating DistinctDays or counts (N-1).
+func HydrateRule(r *LedgerRule, st *store.State) bool {
+	if r == nil || st == nil {
+		return false
+	}
+	roots := backingEntriesForRule(r, st)
+	changed := false
+	domains := map[string]bool{}
+	workspaces := map[string]bool{}
+	for _, e := range roots {
+		if HydrateFromEntry(r, st, e) {
+			changed = true
+		}
+		for _, item := range expandEntryForHydration(st, e) {
+			if item.Domain != "" {
+				domains[item.Domain] = true
+			}
+			for _, ev := range item.Evidence {
+				ws := strings.TrimSpace(ev.Workspace)
+				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
+					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					workspaces[ws] = true
+				}
+			}
+		}
+	}
+	if len(domains) >= 2 && !slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) {
+		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneCrossDomain)
+		changed = true
+	}
+	if len(workspaces) >= 2 && !slices.Contains(r.HydratedSceneTypes, entry.SceneMultiWorkspace) {
+		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneMultiWorkspace)
+		changed = true
+	}
+	return changed
+}
+
+// HydrateState deterministically hydrates every live unmerged rule in s from st (0 LLM calls, N-1 safe).
+func HydrateState(s *State, st *store.State) int {
+	if s == nil || st == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
+		if HydrateRule(r, st) {
+			n++
+		}
+	}
+	return n
+}
+
+// --- 11-07 Tiered Governance, Safety Gates, I-1/I-2/I-3, Conflict Resolution, Circuit Breaker ---
+
+// IsUserOrSeedConfirmed reports whether r holds explicit T0 user or confirmed-seed authority (I-1).
+// Auto-promoted (evidence_auto) and hypothesis seeds (OriginSeedHypothesis) return false.
+func IsUserOrSeedConfirmed(r *LedgerRule) bool {
+	if r == nil || r.Origin == OriginSeedHypothesis {
+		return false
+	}
+	if r.UserEdited || r.Origin == OriginUserAuthored || r.Origin == OriginSeedConfirmed {
+		return true
+	}
+	if r.ConfirmedBy == "user" || r.ConfirmedBy == "seed" {
+		return true
+	}
+	return r.HardReason == HardUserConfirmed || r.HardReason == HardSeedHard
+}
+
+// EffectivePermissionPolarity returns r's permission polarity, classifying deterministically when unset.
+// Pure non-grant anti-misread guardrails default to PermissionNeutral; unknown rules remain "" (blocked).
+func EffectivePermissionPolarity(r *LedgerRule) string {
+	if r == nil {
+		return ""
+	}
+	// Deterministic grant_or_relax always overrides weaker stored polarity for safety (P1-2).
+	if det := entry.ClassifyPermissionPolarity(r.Text, r.PermissionPolarity); det != "" {
+		return det
+	}
+	if r.Kind == KindGuardrail || r.GuardrailExempt {
+		return PermissionNeutral
+	}
+	return ""
+}
+
+// RuleMemoryClassV06 resolves the v0.6 memory class of r using its backing entries when available or its text/kind.
+func RuleMemoryClassV06(r *LedgerRule, st *store.State) entry.MemoryClass {
+	if r == nil {
+		return ""
+	}
+	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
+		return entry.ClassEphemeral
+	}
+	if r.Origin == OriginCorroboratedClue &&
+		(entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText))) {
+		return entry.ClassEphemeral
+	}
+	if st != nil {
+		var sawWorkflow, sawUniversal bool
+		for _, e := range backingEntriesForRule(r, st) {
+			mc := entry.ClassifyMemoryClassV06(e)
+			switch mc {
+			case entry.ClassEphemeral:
+				return entry.ClassEphemeral
+			case entry.ClassUniversalContract:
+				sawUniversal = true
+			case entry.ClassWorkflowPolicy:
+				sawWorkflow = true
+			}
+		}
+		if sawUniversal {
+			return entry.ClassUniversalContract
+		}
+		if sawWorkflow {
+			return entry.ClassWorkflowPolicy
+		}
+	}
+	if r.GuardrailExempt || r.Kind == KindGuardrail {
+		return entry.ClassUniversalContract
+	}
+	probe := &entry.Entry{
+		Facet: entry.Interaction,
+		Text:  r.Text,
+	}
+	if sc := normalizeScope(r.Scope); sc == "global" {
+		probe.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	} else if kind, name, ok := strings.Cut(sc, ":"); ok {
+		probe.Scopes = []entry.Scope{{Kind: kind, Name: name}}
+	}
+	return entry.ClassifyMemoryClassV06(probe)
+}
+
+// CircuitBreakerStatus reports whether a (memory_class, origin) sub-channel has tripped the 14-day >= 2
+// withdrawal circuit breaker (§3.4.2(C)-4).
+type CircuitBreakerStatus struct {
+	Channel         string `json:"channel"`
+	Withdrawals14d  int    `json:"withdrawals_14d"`
+	Tripped         bool   `json:"tripped"`
+	ISOWeeksBoost   int    `json:"iso_weeks_boost,omitempty"`
+	SceneTypesBoost int    `json:"scene_types_boost,omitempty"`
+	AlertMessage    string `json:"alert_message,omitempty"`
+}
+
+// CircuitBreakerFor inspects user withdrawals in s.RejectedLineages over the inclusive 14-day window ending
+// on asOfDay for the given (memClass, origin) sub-channel.
+func (s *State) CircuitBreakerFor(memClass entry.MemoryClass, origin, asOfDay string) CircuitBreakerStatus {
+	mc := string(memClass)
+	if mc == "" {
+		mc = string(entry.ClassUniversalContract)
+	}
+	orig := strings.TrimSpace(origin)
+	if orig == "" {
+		orig = OriginExtracted
+	}
+	channel := mc + "|" + orig
+	st := CircuitBreakerStatus{Channel: channel}
+	if s == nil || len(s.RejectedLineages) == 0 {
+		return st
+	}
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		asOf = latestStateDay(s)
+	}
+	if asOf == "" {
+		return st
+	}
+	from := dayAdd(asOf, -(CircuitBreakerWindowDays - 1))
+	count := 0
+	for _, ts := range s.RejectedLineages {
+		// Only count explicit user/mark_wrong/retire withdrawals, never merges.
+		if strings.EqualFold(ts.Reason, "merged") {
+			continue
+		}
+		d := dayPrefix(ts.MarkedAt)
+		if d == "" || d < from || d > asOf {
+			continue
+		}
+		tsOrigin := OriginExtracted
+		tsClass := entry.ClassUniversalContract
+		if r := s.Rules[ts.LedgerRef]; r != nil {
+			if r.Origin != "" {
+				tsOrigin = r.Origin
+			}
+			if rmc := RuleMemoryClassV06(r, nil); rmc != "" && rmc != entry.ClassEphemeral {
+				tsClass = rmc
+			}
+		}
+		if string(tsClass) == mc && tsOrigin == orig {
+			count++
+		}
+	}
+	st.Withdrawals14d = count
+	if count >= CircuitBreakerWithdrawals {
+		st.Tripped = true
+		st.ISOWeeksBoost = 1
+		st.SceneTypesBoost = 1
+		st.AlertMessage = fmt.Sprintf("sub-channel %s tripped 14d withdrawal circuit breaker (%d withdrawals): standing threshold raised to >=%d ISO weeks and >=%d SceneTypes",
+			channel, count, SchemeAMinISOWeeks+1, SchemeAMinSceneTypes+1)
+	}
+	return st
+}
+
+// RuleProvenance summarizes deduplicated evidence provenance used by Scheme A, Recall, Hot Slot, and RankScore.
+type RuleProvenance struct {
+	Days              []string
+	UserWeeks         []string
+	SceneTypes        []string
+	QuoteIDs          []string
+	NonS6UserQuotes   int
+	DedupEventCount   int // deduplicated by (BaseEntryID, day) across evidence + violations
+	HighStart         bool
+	FromS6            bool
+	StableBacking     bool
+	LatestActivityDay string
+}
+
+// CollectRuleProvenance aggregates hydrated and live backing provenance for r without mutating r.
+func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
+	var p RuleProvenance
+	if r == nil {
+		return p
+	}
+	p.FromS6 = r.Origin == OriginCorroboratedClue
+	p.Days = addSortedUnique(nil, r.DistinctDays...)
+	p.Days = addSortedUnique(p.Days, r.HydratedDays...)
+	p.UserWeeks = addSortedUnique(nil, r.HydratedWeeks...)
+	p.SceneTypes = addSortedUnique(nil, r.HydratedSceneTypes...)
+
+	if r.PromotionBasis != nil {
+		p.SceneTypes = addSortedUnique(p.SceneTypes, r.PromotionBasis.SceneTypes...)
+		for _, qid := range r.PromotionBasis.QuoteIDs {
+			p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+		}
+	}
+
+	// Track deduplicated (BaseEntryID, day) events across EvidenceIDs & ViolationIDs (P0-1: no double count).
+	eventPairs := map[string]bool{}
+	addPair := func(baseID, day string) {
+		b := BaseEntryID(baseID)
+		d := dayPrefix(day)
+		if b == "" {
+			return
+		}
+		if d == "" {
+			d = dayPrefix(r.LastEvidenceAt)
+		}
+		eventPairs[b+"|"+d] = true
+	}
+	for _, eid := range r.EvidenceIDs {
+		addPair(eid, parseSightingDay(eid))
+	}
+	for _, vid := range r.ViolationIDs {
+		addPair(vid, parseSightingDay(vid))
+	}
+	for _, ve := range r.ViolationEvents {
+		addPair(ve.ID, ve.Day)
+	}
+
+	if r.ViolationCount > 0 || r.LastViolationAt != "" {
+		p.HighStart = true
+	}
+	if entry.IsExplicitCorrectionText(r.Text) {
+		p.HighStart = true
+	}
+
+	// Inspect backing entries in st (including 1-hop abstract->members).
+	roots := backingEntriesForRule(r, st)
+	domains := map[string]bool{}
+	workspaces := map[string]bool{}
+	for _, root := range roots {
+		if entry.IsAssistantNote(root.Origin) {
+			p.FromS6 = true
+		}
+		if root.Status == entry.Stable {
+			p.StableBacking = true
+		}
+		if strings.EqualFold(root.Type, "correction") || strings.TrimSpace(root.Rejected) != "" {
+			p.HighStart = true
+		}
+		for _, item := range expandEntryForHydration(st, root) {
+			if item.Domain != "" {
+				domains[item.Domain] = true
+			}
+			for _, d := range item.ActiveDays {
+				if dp := dayPrefix(d); dp != "" {
+					p.Days = addSortedUnique(p.Days, dp)
+					addPair(item.ID, dp)
+				}
+			}
+			p.UserWeeks = addSortedUnique(p.UserWeeks, item.ObservedUserWeeks...)
+			p.SceneTypes = addSortedUnique(p.SceneTypes, item.ObservedSceneTypes...)
+			for _, ev := range item.Evidence {
+				if dp := dayPrefix(ev.Day); dp != "" {
+					p.Days = addSortedUnique(p.Days, dp)
+					addPair(item.ID, dp)
+				}
+				if entry.IsNonS6UserQuoteEvidence(ev) {
+					p.NonS6UserQuotes++
+					if w := entry.ISOWeekOfDay(ev.Day); w != "" {
+						p.UserWeeks = addSortedUnique(p.UserWeeks, w)
+					}
+					qid := item.ID
+					if ev.QuoteRef != "" {
+						qid = ev.QuoteRef
+					}
+					if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+						p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+					}
+					if ev.Authority == entry.AuthDirectSelfCorrection {
+						p.HighStart = true
+					}
+				}
+				if sc := entry.SceneTypeOfEvidence(ev); sc != "" {
+					p.SceneTypes = addSortedUnique(p.SceneTypes, sc)
+				}
+				ws := strings.TrimSpace(ev.Workspace)
+				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
+					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					workspaces[ws] = true
+				}
+			}
+		}
+	}
+	if len(domains) >= 2 {
+		p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneCrossDomain)
+	}
+	if len(workspaces) >= 2 {
+		p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneMultiWorkspace)
+	}
+
+	// When st is nil (e.g. evaluating from persisted ledger-state.json alone), HydratedWeeks and PromotionBasis
+	// preserve non-S6 user-quote provenance (HydratedWeeks is populated exclusively from non-S6 user quotes).
+	if st == nil && p.NonS6UserQuotes == 0 {
+		if r.PromotionBasis != nil && len(r.PromotionBasis.QuoteIDs) > 0 {
+			p.NonS6UserQuotes = len(r.PromotionBasis.QuoteIDs)
+		} else if len(r.HydratedWeeks) > 0 {
+			p.NonS6UserQuotes = len(r.HydratedWeeks)
+			for _, eid := range r.BaseEvidenceIDs() {
+				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+					p.QuoteIDs = addUnique(p.QuoteIDs, eid)
+				}
+			}
+		}
+	}
+
+	p.DedupEventCount = max(len(eventPairs), len(p.Days))
+	p.LatestActivityDay = dayPrefix(r.LastEvidenceAt)
+	if v := dayPrefix(r.LastViolationAt); v > p.LatestActivityDay {
+		p.LatestActivityDay = v
+	}
+	if len(p.Days) > 0 && p.Days[len(p.Days)-1] > p.LatestActivityDay {
+		p.LatestActivityDay = p.Days[len(p.Days)-1]
+	}
+	return p
+}
+
+// IsRuleBlockedBySafetyGates enforces the shared v0.6 hard safety gates across Scheme A auto-promotion,
+// [硬] escalation, and Band 0 hot-slot admission (P1-2, I-2, P0-8):
+//   - Lineage tombstone
+//   - OriginSeedHypothesis
+//   - Adhoc incident shell
+//   - S6 assistant reporting script
+//   - Permission polarity (grant_or_relax or unknown/empty blocked; user/seed confirmed exempt from unknown block
+//     but grant_or_relax is STILL blocked from Band 0 auto-admission!)
+//   - env_procedure / ephemeral classification & non-global scope
+func (s *State) IsRuleBlockedBySafetyGates(r *LedgerRule, st *store.State) (bool, string) {
+	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
+		return true, "inactive"
+	}
+	if r.Origin == OriginSeedHypothesis {
+		return true, "seed_hypothesis"
+	}
+	if s != nil && s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		return true, "lineage_tombstone"
+	}
+	if entry.IsAdhocIncidentShellText(r.Text) || (r.CompactText != "" && entry.IsAdhocIncidentShellText(r.CompactText)) {
+		return true, "adhoc_incident_shell"
+	}
+	if entry.IsAssistantReportingScriptText(r.Text) || (r.CompactText != "" && entry.IsAssistantReportingScriptText(r.CompactText)) {
+		return true, "assistant_reporting_script"
+	}
+	if st != nil {
+		for _, e := range backingEntriesForRule(r, st) {
+			if entry.IsAdhocIncidentShell(e) {
+				return true, "adhoc_incident_shell"
+			}
+			if entry.IsAssistantReportingScript(e) {
+				return true, "assistant_reporting_script"
+			}
+		}
+	}
+	pol := EffectivePermissionPolarity(r)
+	if pol == PermissionGrantOrRelax {
+		return true, "permission_grant_or_relax"
+	}
+	if !IsUserOrSeedConfirmed(r) && !entry.IsPermissionPolarityAllowedForAutoStanding(pol) {
+		return true, "permission_polarity_unknown"
+	}
+	if normalizeScope(r.Scope) != "global" {
+		return true, "non_global_scope"
+	}
+	if !r.GuardrailExempt && !IsUserOrSeedConfirmed(r) {
+		mc := RuleMemoryClassV06(r, st)
+		if mc == entry.ClassEnvProcedure || mc == entry.ClassOpsRunbook || mc == entry.ClassEphemeral {
+			return true, string(mc)
+		}
+	}
+	return false, ""
+}
+
+// MeetsSchemeA evaluates the 11-07 Scheme A standing promotion gate (P0-1, B-S6, P1-2, Circuit Breaker):
+//   - Passes all safety gates (tombstone, polarity, adhoc shell, S6 script, non-env_procedure, global scope);
+//   - |ISOWeeks_user| >= 3 (+ circuit breaker boost);
+//   - |SceneTypes| >= 2 (+ circuit breaker boost);
+//   - NonS6UserQuotes >= 1 (mandatory for every rule, including B-S6 corroborated_clue).
+//
+// Confidence / RankScore is NEVER an admission channel; single-day promotion is strictly 0 by construction.
+func (s *State) MeetsSchemeA(r *LedgerRule, st *store.State, asOfDay string) (bool, *PromotionBasis, string) {
+	if blocked, reason := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+		return false, nil, reason
+	}
+	mc := RuleMemoryClassV06(r, st)
+	cb := s.CircuitBreakerFor(mc, r.Origin, asOfDay)
+	minWeeks := SchemeAMinISOWeeks + cb.ISOWeeksBoost
+	minScenes := SchemeAMinSceneTypes + cb.SceneTypesBoost
+
+	prov := CollectRuleProvenance(r, st)
+	if prov.NonS6UserQuotes < SchemeAMinNonS6Quotes {
+		return false, nil, "no_non_s6_user_quote"
+	}
+	if len(prov.UserWeeks) < minWeeks {
+		return false, nil, fmt.Sprintf("iso_weeks_%d_below_%d", len(prov.UserWeeks), minWeeks)
+	}
+	if len(prov.SceneTypes) < minScenes {
+		return false, nil, fmt.Sprintf("scene_types_%d_below_%d", len(prov.SceneTypes), minScenes)
+	}
+
+	// Enforce 60-day quiet decay for workflow_policy (P1-4).
+	if mc == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
+		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
+			return false, nil, "workflow_policy_expired"
+		}
+	}
+
+	quoteIDs := slices.Clone(prov.QuoteIDs)
+	if len(quoteIDs) > MaxPromotionQuoteIDs {
+		quoteIDs = quoteIDs[:MaxPromotionQuoteIDs]
+	}
+	basis := &PromotionBasis{
+		ISOWeeks:   len(prov.UserWeeks),
+		SceneTypes: slices.Clone(prov.SceneTypes),
+		QuoteIDs:   quoteIDs,
+		Method:     PromotionMethod1107Strict,
+	}
+	return true, basis, ""
+}
+
+// StandingQualified reports whether an active/hard rule qualifies to enter permanent standing (I-1):
+//   - Must not be tombstoned, adhoc shell, or S6 reporting script;
+//   - User/seed-confirmed rules (IsUserOrSeedConfirmed) always qualify;
+//   - Legacy StatusActive / evidence_auto rules MUST satisfy Scheme A (otherwise they remain StatusActive
+//     in recall and hot-slot layers, but are excluded from permanent standing per I-1).
+func (s *State) StandingQualified(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
+		return false
+	}
+	if s != nil && s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		return false
+	}
+	if IsUserOrSeedConfirmed(r) {
+		return true
+	}
+	// Shadow mode blocks newly v0.6 auto-promoted rules from standing; legacy evidence_auto rules
+	// failing Scheme A are also excluded by MeetsSchemeA below (I-1).
+	ok, _, _ := s.MeetsSchemeA(r, st, asOfDay)
+	if !ok {
+		return false
+	}
+	if pol.IsShadow() && r.PromotionBasis != nil && r.PromotionBasis.Method == PromotionMethod1107Strict {
+		return false
+	}
+	return true
+}
+
+// RecallEligible reports whether r has taken effect in the recall pool under the 11-07 Tier 1 model:
+//   - Confirmed or active/hard rules (not tombstoned/adhoc/S6-script);
+//   - High-start user correction: effective immediately on sighting 1 (Day 1 cold-start);
+//   - Medium-start rule: effective once it recurs across >= 2 distinct ISO weeks.
+func (s *State) RecallEligible(r *LedgerRule, st *store.State) bool {
+	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
+		return false
+	}
+	if r.Origin == OriginSeedHypothesis {
+		return false
+	}
+	if s != nil && s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+		return false
+	}
+	if entry.IsAdhocIncidentShellText(r.Text) || entry.IsAssistantReportingScriptText(r.Text) {
+		return false
+	}
+	if IsUserOrSeedConfirmed(r) || r.Status.StandingEligible() {
+		return true
+	}
+	prov := CollectRuleProvenance(r, st)
+	if prov.NonS6UserQuotes < 1 {
+		return false
+	}
+	if prov.HighStart {
+		return true
+	}
+	return len(prov.UserWeeks) >= RecallMediumMinISOWeeks
+}
+
+// HotSlotEligible reports whether r qualifies for Band 0 Hot Slot (7-day TTL) under I-2 & I-3:
+//   - In shadow mode (I-3): new non-user-confirmed rules are blocked from entering live Band 0 hot slot.
+//   - Passes the FULL safety gate suite (I-2): grant_or_relax / unknown polarity, S6 reporting script,
+//     adhoc incident shell, lineage tombstone, seed_hypothesis, env_procedure, non-global scope all blocked.
+//   - Within 7-day TTL of latest correction/evidence activity as of asOfDay.
+//   - Triggered by either a high-start user correction (Day-1 immediate protection!) or an active rule with
+//     RecentViol14d >= 2.
+func (s *State) HotSlotEligible(r *LedgerRule, st *store.State, asOfDay string, pol Policy) bool {
+	if r == nil || r.MergedInto != "" || r.Status == StatusRetired || r.Status == StatusDemoted {
+		return false
+	}
+	// I-3: shadow mode blocks new Band 0 hot-slot rules from entering live standing.
+	if pol.IsShadow() && !IsUserOrSeedConfirmed(r) {
+		return false
+	}
+	return s.hotSlotCandidateCore(r, st, asOfDay)
+}
+
+// hotSlotCandidateCore evaluates I-2 safety gates and 7-day TTL independent of shadow mode (used both for
+// live HotSlotEligible and for computing ShadowPromotionManifest.HotSlotCandidates).
+func (s *State) hotSlotCandidateCore(r *LedgerRule, st *store.State, asOfDay string) bool {
+	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
+		return false
+	}
+	prov := CollectRuleProvenance(r, st)
+	if !IsUserOrSeedConfirmed(r) && prov.NonS6UserQuotes < 1 {
+		return false
+	}
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		asOf = latestStateDay(s)
+	}
+	if asOf == "" || prov.LatestActivityDay == "" {
+		return false
+	}
+	age, ok := entry.AgeDays(prov.LatestActivityDay, asOf)
+	if !ok || age < 0 || age > HotSlotTTLDays {
+		return false
+	}
+	if prov.HighStart {
+		return true
+	}
+	if r.Status.StandingEligible() && CountRecentViolations(r, asOf, RecentViolationDays) >= PromoteHardRecentViol {
+		return true
+	}
+	return false
+}
+
+// RankScore computes the 11-07 tie-breaking ranking score (NEVER used as an admission threshold; §3.4.2(C)-1):
+//
+//	0.35*min(1, ISOWeeks_user/4) + 0.25*min(1, SceneTypes/3) + 0.25*min(1, DedupEvents/4) + 0.15*StabilityBonus
+//
+// Multipliers: 0.85x for corroborated S6 clues; 0.50x when superseded by a live conflict winner;
+// 0.25x for workflow_policy rules quiet >= 60 days.
+func RankScore(s *State, r *LedgerRule, st *store.State, asOfDay string) float64 {
+	if r == nil {
+		return 0
+	}
+	prov := CollectRuleProvenance(r, st)
+	wTerm := math.Min(1.0, float64(len(prov.UserWeeks))/4.0)
+	sTerm := math.Min(1.0, float64(len(prov.SceneTypes))/3.0)
+	eTerm := math.Min(1.0, float64(prov.DedupEventCount)/4.0)
+	stab := 0.0
+	if IsUserOrSeedConfirmed(r) || prov.StableBacking || r.Status == StatusHard {
+		stab = 1.0
+	} else if r.Status == StatusActive {
+		stab = 0.7
+	}
+	score := 0.35*wTerm + 0.25*sTerm + 0.25*eTerm + 0.15*stab
+	if prov.FromS6 {
+		score *= 0.85
+	}
+	if IsSupersededByLiveRule(s, r.ID) {
+		score *= 0.50
+	}
+	if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
+		if age, ok := entry.AgeDays(prov.LatestActivityDay, asOfDay); ok && age >= WorkflowPolicyReviewDays {
+			score *= 0.25
+		}
+	}
+	return score
+}
+
+// IsSupersededByLiveRule reports whether another live unmerged rule in s names ruleID in SupersedesRuleID.
+func IsSupersededByLiveRule(s *State, ruleID string) bool {
+	if s == nil || ruleID == "" {
+		return false
+	}
+	for _, other := range s.Rules {
+		if other == nil || other.ID == ruleID || other.MergedInto != "" || !other.Status.Live() {
+			continue
+		}
+		if other.SupersedesRuleID == ruleID {
+			return true
+		}
+	}
+	return false
+}
+
+// meetsHardViolationThreshold reports whether r satisfies the empirical violation threshold for Tier 3 [硬].
+func meetsHardViolationThreshold(r *LedgerRule, asOfDay string) bool {
+	if r == nil {
+		return false
+	}
+	recent := CountRecentViolations(r, asOfDay, RecentViolationDays)
+	if recent >= PromoteHardRecentViol {
+		return true
+	}
+	return r.ViolationCount >= PromoteHardTotalViol && len(r.ViolationDays) >= PromoteHardTotalViolDays
+}
+
+// ShadowCandidate is an anonymous audit record of one rule evaluated by the 11-07 engine (I-1, I-3, E-2).
+type ShadowCandidate struct {
+	RuleID              string            `json:"rule_id"`
+	Kind                RuleKind          `json:"kind"`
+	MemoryClassV06      entry.MemoryClass `json:"memory_class_v06,omitempty"`
+	CurrentStatus       RuleStatus        `json:"current_status"`
+	TargetLayer         string            `json:"target_layer"` // standing_active | standing_hard | band0_hot | legacy_active_non_qualifying | blocked_hard
+	Origin              string            `json:"origin"`
+	FromS6              bool              `json:"from_s6"`
+	LegacyNonQualifying bool              `json:"legacy_non_qualifying,omitempty"`
+	ISOWeeks            int               `json:"iso_weeks"`
+	Weeks               []string          `json:"weeks,omitempty"`
+	SceneTypes          []string          `json:"scene_types,omitempty"`
+	QuoteIDs            []string          `json:"quote_ids,omitempty"`
+	NonS6UserQuoteCount int               `json:"non_s6_user_quote_count"`
+	PermissionPolarity  string            `json:"permission_polarity,omitempty"`
+	RankScore           float64           `json:"rank_score,omitempty"`
+	BlockedReason       string            `json:"blocked_reason,omitempty"`
+}
+
+// ShadowPromotionManifest summarizes all 11-07 promotion/escalation/hot-slot decisions and I-1 legacy audits
+// for PR-4 migration tooling and M7 inspection without embedding raw personal text.
+type ShadowPromotionManifest struct {
+	Mode                  string            `json:"mode"`
+	AsOfDay               string            `json:"as_of_day"`
+	AllowS6FourFacets     bool              `json:"allow_s6_four_facets"`
+	StandingCandidates    []ShadowCandidate `json:"standing_candidates,omitempty"`
+	HardCandidates        []ShadowCandidate `json:"hard_candidates,omitempty"`
+	HotSlotCandidates     []ShadowCandidate `json:"hot_slot_candidates,omitempty"`
+	LegacyNonQualifying   []ShadowCandidate `json:"legacy_non_qualifying,omitempty"`
+	BlockedHardCandidates []ShadowCandidate `json:"blocked_hard_candidates,omitempty"`
+}
+
+func makeShadowCandidate(s *State, r *LedgerRule, st *store.State, asOfDay, targetLayer, blockedReason string, legacyNonQual bool) ShadowCandidate {
+	prov := CollectRuleProvenance(r, st)
+	return ShadowCandidate{
+		RuleID:              r.ID,
+		Kind:                r.Kind,
+		MemoryClassV06:      RuleMemoryClassV06(r, st),
+		CurrentStatus:       r.Status,
+		TargetLayer:         targetLayer,
+		Origin:              r.Origin,
+		FromS6:              prov.FromS6,
+		LegacyNonQualifying: legacyNonQual,
+		ISOWeeks:            len(prov.UserWeeks),
+		Weeks:               slices.Clone(prov.UserWeeks),
+		SceneTypes:          slices.Clone(prov.SceneTypes),
+		QuoteIDs:            slices.Clone(prov.QuoteIDs),
+		NonS6UserQuoteCount: prov.NonS6UserQuotes,
+		PermissionPolarity:  EffectivePermissionPolarity(r),
+		RankScore:           math.Round(RankScore(s, r, st, asOfDay)*1000) / 1000,
+		BlockedReason:       blockedReason,
+	}
+}
+
+// EvaluateAutoPromotions runs the unified 11-07 promotion & escalation engine across s as of asOfDay:
+//   - Always computes and returns the complete ShadowPromotionManifest (including I-1 legacy non-qualifying
+//     active rules and blocked [硬] candidates);
+//   - In shadow mode (I-3 default): performs ZERO status mutations (blocks standing auto-promotion, [硬]
+//     escalation, and Band 0 hot-slot admission);
+//   - In active mode: promotes Scheme A proposed rules to StatusActive (ConfirmedBy="evidence_auto",
+//     PromotionBasis=1107_strict) and promotes violation-eligible active rules to StatusHard
+//     (HardReason=HardViolationPromoted) ONLY when they also satisfy Scheme A or IsUserOrSeedConfirmed (I-1).
+func (s *State) EvaluateAutoPromotions(st *store.State, asOfDay string, pol Policy) *ShadowPromotionManifest {
+	pol = pol.Normalized()
+	asOf := dayPrefix(asOfDay)
+	if asOf == "" {
+		asOf = latestStateDay(s)
+	}
+	manifest := &ShadowPromotionManifest{
+		Mode:              pol.StandingAutoPromoteMode,
+		AsOfDay:           asOf,
+		AllowS6FourFacets: pol.AllowS6CorroboratedFourFacets,
+	}
+	if s == nil || len(s.Rules) == 0 {
+		return manifest
+	}
+
+	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
+		if r.Status == StatusProposed {
+			// Tier 1: Band 0 hot-slot candidate check (passes I-2 safety gates & 7-day TTL).
+			if s.hotSlotCandidateCore(r, st, asOf) {
+				manifest.HotSlotCandidates = append(manifest.HotSlotCandidates,
+					makeShadowCandidate(s, r, st, asOf, "band0_hot", "", false))
+			}
+			// Tier 2: Scheme A standing promotion check.
+			if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
+				manifest.StandingCandidates = append(manifest.StandingCandidates,
+					makeShadowCandidate(s, r, st, asOf, "standing_active", "", false))
+				if pol.IsActive() {
+					r.Status = StatusActive
+					if r.ConfirmedBy == "" {
+						r.ConfirmedBy = "evidence_auto"
+					}
+					if r.ConfirmedAt == "" {
+						r.ConfirmedAt = asOf
+					}
+					r.PromotionBasis = basis
+					if RuleMemoryClassV06(r, st) == entry.ClassWorkflowPolicy && asOf != "" {
+						r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+					}
+				}
+			}
+		}
+
+		if r.Status == StatusActive {
+			userOrSeed := IsUserOrSeedConfirmed(r)
+			meetsA, _, reason := s.MeetsSchemeA(r, st, asOf)
+			if !userOrSeed && !meetsA {
+				// I-1: existing StatusActive rule failing Scheme A stays StatusActive (recall/hot-slot),
+				// recorded in shadow manifest and excluded from permanent standing & [硬] escalation.
+				manifest.LegacyNonQualifying = append(manifest.LegacyNonQualifying,
+					makeShadowCandidate(s, r, st, asOf, "legacy_active_non_qualifying", reason, true))
+			}
+			// Tier 3: Empirical violation escalation to [硬] (must pass I-1: Scheme A or user/seed confirmed!).
+			if meetsHardViolationThreshold(r, asOf) {
+				blocked, blockReason := s.IsRuleBlockedBySafetyGates(r, st)
+				if !blocked && (userOrSeed || meetsA) {
+					manifest.HardCandidates = append(manifest.HardCandidates,
+						makeShadowCandidate(s, r, st, asOf, "standing_hard", "", false))
+					if pol.IsActive() {
+						r.Status = StatusHard
+						r.HardReason = HardViolationPromoted
+						if r.ConfirmedAt == "" {
+							r.ConfirmedAt = asOf
+						}
+					}
+				} else {
+					why := blockReason
+					if why == "" {
+						why = reason
+					}
+					manifest.BlockedHardCandidates = append(manifest.BlockedHardCandidates,
+						makeShadowCandidate(s, r, st, asOf, "blocked_hard", why, !userOrSeed && !meetsA))
+				}
+			}
+		}
+	}
+	return manifest
+}
+
+// SelectHardRules orders hard rules for Band 2 hard-slot capacity (P1-10):
+//  1. Tier 0 user/seed-confirmed hard rules (HardUserConfirmed / HardSeedHard) always come first and are never evicted.
+//  2. Tier 1 violation-promoted hard rules (HardViolationPromoted) are sorted by
+//     (RecentViol14d DESC, len(ViolationDays) DESC, ViolationCount DESC, LastViolationAt DESC, ID ASC).
+//  3. Any Tier 1 rules exceeding limit are returned in overflowBand2 so downstream compilation places them at
+//     the head of Band 2 normal contracts rather than dropping them.
+func SelectHardRules(rules []*LedgerRule, limit int) (selected, overflowBand2 []*LedgerRule) {
+	var tier0, tier1 []*LedgerRule
+	for _, r := range rules {
+		if r == nil || r.MergedInto != "" || r.Status != StatusHard {
+			continue
+		}
+		if r.HardReason == HardViolationPromoted {
+			tier1 = append(tier1, r)
+		} else {
+			tier0 = append(tier0, r)
+		}
+	}
+	sort.Slice(tier0, func(i, j int) bool {
+		a, b := tier0[i], tier0[j]
+		if a.RecentViol14d != b.RecentViol14d {
+			return a.RecentViol14d > b.RecentViol14d
+		}
+		if a.ViolationCount != b.ViolationCount {
+			return a.ViolationCount > b.ViolationCount
+		}
+		return a.ID < b.ID
+	})
+	sort.Slice(tier1, func(i, j int) bool {
+		a, b := tier1[i], tier1[j]
+		if a.RecentViol14d != b.RecentViol14d {
+			return a.RecentViol14d > b.RecentViol14d
+		}
+		if len(a.ViolationDays) != len(b.ViolationDays) {
+			return len(a.ViolationDays) > len(b.ViolationDays)
+		}
+		if a.ViolationCount != b.ViolationCount {
+			return a.ViolationCount > b.ViolationCount
+		}
+		if a.LastViolationAt != b.LastViolationAt {
+			return a.LastViolationAt > b.LastViolationAt
+		}
+		return a.ID < b.ID
+	})
+
+	// Tier 0 user/seed hard rules are never evicted by Tier 1.
+	selected = append(selected, tier0...)
+	if limit <= 0 {
+		selected = append(selected, tier1...)
+		return selected, nil
+	}
+	rem := limit - len(selected)
+	if rem < 0 {
+		rem = 0
+	}
+	if len(tier1) <= rem {
+		selected = append(selected, tier1...)
+		return selected, nil
+	}
+	selected = append(selected, tier1[:rem]...)
+	overflowBand2 = append(overflowBand2, tier1[rem:]...)
+	return selected, overflowBand2
+}
+
+// ResolveConflicts detects live opposing-polarity rule pairs in the same scope and kind and applies the
+// 11-07 conflict rule (P1-3): the newer, higher-confidence rule wins (recording SupersedesRuleID) and the
+// loser's RankScore is demoted by 0.5x. It NEVER auto-rewrites r.Poles or r.Text; reconciliation is
+// surfaced exclusively via PropRuleReconcile proposals.
+func (s *State) ResolveConflicts(st *store.State, asOfDay string) []RuleProposal {
+	if s == nil || len(s.Rules) < 2 {
+		return nil
+	}
+	live := s.Sorted(func(r *LedgerRule) bool {
+		return r.MergedInto == "" && r.Status.Live() && strings.TrimSpace(r.Text) != ""
+	})
+	if len(live) < 2 {
+		return nil
+	}
+	var props []RuleProposal
+	seenPair := map[string]bool{}
+	for i := 0; i < len(live); i++ {
+		for j := i + 1; j < len(live); j++ {
+			a, b := live[i], live[j]
+			if a.Kind != b.Kind || normalizeScope(a.Scope) != normalizeScope(b.Scope) {
+				continue
+			}
+			if !rulesHaveOpposingPolarity(a, b) {
+				continue
+			}
+			if !rulesShareConflictTopic(a, b) {
+				continue
+			}
+			pairKey := a.ID + "|" + b.ID
+			if a.ID > b.ID {
+				pairKey = b.ID + "|" + a.ID
+			}
+			if seenPair[pairKey] {
+				continue
+			}
+			seenPair[pairKey] = true
+
+			winner, loser := chooseConflictWinner(s, a, b, st, asOfDay)
+			if winner == nil || loser == nil {
+				continue
+			}
+			winner.SupersedesRuleID = loser.ID
+			props = append(props, RuleProposal{
+				Kind:     PropRuleReconcile,
+				RuleID:   winner.ID,
+				OtherIDs: []string{loser.ID},
+				Title:    "检测到同场景冲突规则，已按新且高置信度优先：" + clipRunes(winner.EffectiveText(), 42),
+				Detail: fmt.Sprintf("规则 %s 胜出并覆盖 %s（败者排序降权 0.5x，未自动改写原文或 Poles）；如需合并为双端条件规则请确认。",
+					winner.ID, loser.ID),
+				Day: dayPrefix(asOfDay),
+			})
+		}
+	}
+	return props
+}
+
+func rulesHaveOpposingPolarity(a, b *LedgerRule) bool {
+	pa, pb := NormalizePolarity(a.Polarity), NormalizePolarity(b.Polarity)
+	if (pa == PolarityAct && pb == PolarityCheck) || (pa == PolarityCheck && pb == PolarityAct) {
+		return true
+	}
+	ppa, ppb := EffectivePermissionPolarity(a), EffectivePermissionPolarity(b)
+	if (ppa == PermissionGrantOrRelax && ppb == PermissionRestrictOrVerify) ||
+		(ppa == PermissionRestrictOrVerify && ppb == PermissionGrantOrRelax) {
+		return true
+	}
+	return false
+}
+
+func rulesShareConflictTopic(a, b *LedgerRule) bool {
+	if norm.Jaccard(a.Text, b.Text) >= 0.30 {
+		return true
+	}
+	if a.CompactText != "" && b.CompactText != "" && norm.Jaccard(a.CompactText, b.CompactText) >= 0.30 {
+		return true
+	}
+	for _, sa := range a.Subjects {
+		sa = strings.ToLower(strings.TrimSpace(sa))
+		if sa == "" {
+			continue
+		}
+		for _, sb := range b.Subjects {
+			if sa == strings.ToLower(strings.TrimSpace(sb)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func chooseConflictWinner(s *State, a, b *LedgerRule, st *store.State, asOfDay string) (winner, loser *LedgerRule) {
+	// Compare raw pre-supersede RankScore + recency (LastEvidenceAt) so the newer & higher-confidence rule wins.
+	scoreRaw := func(r *LedgerRule) float64 {
+		prov := CollectRuleProvenance(r, st)
+		wTerm := math.Min(1.0, float64(len(prov.UserWeeks))/4.0)
+		sTerm := math.Min(1.0, float64(len(prov.SceneTypes))/3.0)
+		eTerm := math.Min(1.0, float64(prov.DedupEventCount)/4.0)
+		stab := 0.0
+		if IsUserOrSeedConfirmed(r) || prov.StableBacking || r.Status == StatusHard {
+			stab = 1.0
+		} else if r.Status == StatusActive {
+			stab = 0.7
+		}
+		sc := 0.35*wTerm + 0.25*sTerm + 0.25*eTerm + 0.15*stab
+		if prov.FromS6 {
+			sc *= 0.85
+		}
+		return sc
+	}
+	sa, sb := scoreRaw(a), scoreRaw(b)
+	da, db := dayPrefix(a.LastEvidenceAt), dayPrefix(b.LastEvidenceAt)
+	// Strictly newer AND higher-or-equal confidence wins outright.
+	if da > db && sa >= sb {
+		return a, b
+	}
+	if db > da && sb >= sa {
+		return b, a
+	}
+	// Otherwise combine confidence (0.7) + recency preference (0.3), with T0 user/seed confirmation tie-breaker.
+	aBonus, bBonus := 0.0, 0.0
+	if da > db {
+		aBonus = 0.15
+	} else if db > da {
+		bBonus = 0.15
+	}
+	if IsUserOrSeedConfirmed(a) && !IsUserOrSeedConfirmed(b) {
+		aBonus += 0.10
+	} else if IsUserOrSeedConfirmed(b) && !IsUserOrSeedConfirmed(a) {
+		bBonus += 0.10
+	}
+	if sa+aBonus > sb+bBonus {
+		return a, b
+	}
+	if sb+bBonus > sa+aBonus {
+		return b, a
+	}
+	if da != db {
+		if da > db {
+			return a, b
+		}
+		return b, a
+	}
+	if a.ID < b.ID {
+		return a, b
+	}
+	return b, a
+}

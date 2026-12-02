@@ -367,11 +367,13 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 		}
 		switch status {
 		case entry.LedgerStatusProposed:
-			recordPre(entry.ExitTraceItem{
-				ID: id, Kind: traceKind, Text: tracePreview(rawText),
-				Disposition: entry.ExitDispUIOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
-			})
-			continue
+			if !r.HotSlotEligible {
+				recordPre(entry.ExitTraceItem{
+					ID: id, Kind: traceKind, Text: tracePreview(rawText),
+					Disposition: entry.ExitDispUIOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
+				})
+				continue
+			}
 		case entry.LedgerStatusDemoted, entry.LedgerStatusRetired:
 			recordPre(entry.ExitTraceItem{
 				ID: id, Kind: traceKind, Text: tracePreview(rawText),
@@ -465,6 +467,23 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 			HardReason:      r.HardReason,
 			TraceKind:       traceKind,
 		}
+		// I-1 / I-2 / I-3: legacy StatusActive rules failing Scheme A (or proposed Band 0 hot-slot corrections)
+		// carry StandingDisqualified=true so they never enter permanent standing, while still competing for
+		// Band 0 Hot Slot ONLY when HotSlotEligible=true and PermissionPolarity != grant_or_relax.
+		if r.StandingDisqualified {
+			if r.HotSlotEligible && r.PermissionPolarity != entry.PermissionGrantOrRelax {
+				inCands[id] = true
+				hc := cand
+				hc.Bucket = BucketHot
+				hotCands = append(hotCands, hc)
+			} else {
+				recordPre(entry.ExitTraceItem{
+					ID: id, Kind: traceKind, Text: tracePreview(rawText),
+					Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonPendingUserConfirm,
+				})
+			}
+			continue
+		}
 		inCands[id] = true
 		switch bucket {
 		case BucketGuardrail:
@@ -479,8 +498,8 @@ func compileStanding(st *store.State, extras []Extra, room int, wantTrace bool) 
 				absorbed[cid] = true
 			}
 			contractTxt = append(contractTxt, line)
-			// Recent high-violation ledger rules (RecentViol14d >= 2) also compete for Band 0 Hot Slot (§6.2).
-			if r.RecentViol14d >= 2 {
+			// Recent high-violation or Band 0 hot-slot eligible ledger rules compete for Band 0 Hot Slot (§6.2, I-2).
+			if (r.HotSlotEligible || r.RecentViol14d >= 2) && r.PermissionPolarity != entry.PermissionGrantOrRelax {
 				hc := cand
 				hc.Bucket = BucketHot
 				if hc.Hard && !strings.HasPrefix(hc.Text, hardTagPrefix) {

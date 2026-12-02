@@ -42,7 +42,6 @@ func TestClassifyOpsRunbook(t *testing.T) {
 		{"object_scope", &Entry{Facet: Interaction, Scopes: []Scope{{Kind: ScopeObject, Name: "host-a"}}, Text: "prefer alias"}},
 		{"host_cli", &Entry{Facet: Interaction, Text: "在 host-a 上跑 go test，不要在本机跑单测"}},
 		{"agent_engine", &Entry{Facet: Interaction, Text: "Codex 启动失败时改用 Claude Code 执行"}},
-		{"platform_tool_names", &Entry{Facet: Workflow, Text: "派活使用 agent_start，不要使用 task_plan"}},
 		{"vps_deployment", &Entry{Facet: Workflow, Text: "把 web 服务部署到 VPS 上"}},
 		{"cdn_key", &Entry{Facet: Interaction, Text: "在 CDN 后台不要点击轮换密钥"}},
 		{"cli_git_pr", &Entry{Facet: Workflow, Text: "推分支后用 gh pr merge --squash 合入 origin/main"}},

@@ -103,6 +103,9 @@ func IsEphemeral(e *Entry) bool {
 	if e == nil {
 		return false
 	}
+	if e.MemoryClassV06 == ClassEphemeral || e.MemoryClass == ClassEphemeral {
+		return true
+	}
 	if slices.Contains(e.Flags, FlagEphemeral) {
 		return true
 	}
@@ -183,23 +186,24 @@ func IsGenericPeopleNoise(e *Entry, contactName string) bool {
 	return false
 }
 
-// IsOpsRunbookEntry reports whether e is an operational runbook entry subject to the 45d demote / 60d dormant
-// lifecycle (v0.4.0 §1.3 C). Compatible with both facet==tools and Block 1's ClassOpsRunbook / ClassifyOpsRunbook.
+// IsOpsRunbookEntry reports whether e is an environment/operational procedure subject to the 45d demote / 60d dormant
+// lifecycle (v0.4.0 §1.3 C, v0.6 §3.3). Honors MemoryClassV06 first (so workflow_policy with legacy MemoryClass=ops_runbook
+// is not treated as an env_procedure in v0.6) and removes the blanket Tools-facet ban.
 func IsOpsRunbookEntry(e *Entry) bool {
 	if e == nil {
 		return false
 	}
-	if e.MemoryClass == ClassOpsRunbook || ClassifyOpsRunbook(e) {
-		return true
+	if e.MemoryClassV06 != "" {
+		return e.MemoryClassV06 == ClassEnvProcedure || e.MemoryClassV06 == ClassOpsRunbook
 	}
-	if e.Facet == Tools {
+	if e.MemoryClass == ClassOpsRunbook || e.MemoryClass == ClassEnvProcedure || ClassifyOpsRunbook(e) {
 		return true
 	}
 	if slices.Contains(e.Flags, FlagOpsRunbook) {
 		return true
 	}
 	t := strings.ToLower(strings.TrimSpace(e.Type))
-	return t == "ops_runbook" || t == "runbook"
+	return t == "ops_runbook" || t == "runbook" || t == "env_procedure"
 }
 
 // AgeDays returns the number of calendar days from lastDay to today (both YYYY-MM-DD or RFC3339 prefix).

@@ -885,10 +885,22 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		tagCategories(e, cats) // kept and tagged; the exits decide by category and scene
 		e.TagSpace(u.Meta.Space)
 	}
-	if entry.ClassifyOpsRunbook(e) {
-		e.MemoryClass = entry.ClassOpsRunbook
-	} else if f == entry.Interaction && (e.GuardrailExempt || o.Durable || strings.EqualFold(e.Type, entry.LedgerKindGuardrail)) {
-		e.MemoryClass = entry.ClassUniversalContract
+	if entry.IsAdhocIncidentShell(e) || entry.IsAssistantReportingScript(e) {
+		entry.ApplyMemoryClassV06(e, entry.ClassEphemeral)
+	} else if entry.IsWorkMethodFacet(f) {
+		mc := entry.ClassifyMemoryClassV06(e)
+		switch mc {
+		case entry.ClassEnvProcedure, entry.ClassWorkflowPolicy, entry.ClassEphemeral:
+			entry.ApplyMemoryClassV06(e, mc)
+		case entry.ClassUniversalContract:
+			if f == entry.Interaction && (e.GuardrailExempt || o.Durable || strings.EqualFold(e.Type, entry.LedgerKindGuardrail)) {
+				entry.ApplyMemoryClassV06(e, entry.ClassUniversalContract)
+			} else if f != entry.Interaction {
+				entry.ApplyMemoryClassV06(e, entry.ClassUniversalContract)
+			}
+		}
+	} else if entry.ClassifyOpsRunbook(e) {
+		entry.ApplyMemoryClassV06(e, entry.ClassEnvProcedure)
 	}
 	if o.Durable {
 		e.Flags = append(e.Flags, flagDurable)

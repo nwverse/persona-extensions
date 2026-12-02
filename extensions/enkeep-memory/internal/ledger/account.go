@@ -49,33 +49,59 @@ type ObservationEvent struct {
 	IsViolation     bool     // true when sighting is a user correction / rule violation
 	UserConfirmed   bool     // true when directly authored or confirmed by the user
 	Provenance      string   // external provenance label (e.g. seed:<source>/<id>)
+
+	// v0.6 provenance and safety metadata (all optional; zero values preserve legacy caller compatibility).
+	Source             string                 // S1..S13 evidence source code
+	SessionClass       entry.SessionClass     // direct_human | coding_agent | dispatched_task | meta_dev | scheduled
+	Authority          entry.SpeakerAuthority // direct_self_statement | direct_self_correction | ...
+	Role               string                 // user | assistant | ...
+	Workspace          string                 // optional workspace identifier
+	Domain             string                 // work | life
+	MemoryClassV06     entry.MemoryClass      // universal_contract | workflow_policy | env_procedure | ephemeral
+	PermissionPolarity string                 // grant_or_relax | restrict_or_verify | neutral
+	IsAdhocShell       bool                   // true when flagged as one-off incident shell
 }
 
 // AccountResult reports what Record changed and any high-leverage confirmation proposals generated.
 type AccountResult struct {
-	RuleID    string
-	Created   bool
-	Matched   bool
-	Promoted  bool
-	Demoted   bool
-	Proposals []RuleProposal
+	RuleID     string
+	Created    bool
+	Matched    bool
+	Promoted   bool
+	Demoted    bool
+	Tombstoned bool
+	Proposals  []RuleProposal
 }
 
-// Record deterministically accounts ev into s as of asOfDay (YYYY-MM-DD; defaults to ev.Day or UTC today).
-// Matching follows LedgerRef (including MergedInto chains) first, then exact/high-similarity text match of the
-// same Kind and Scope, creating a new LedgerRule only when no live match exists.
+// Record deterministically accounts ev into s as of asOfDay (YYYY-MM-DD; defaults to ev.Day or UTC today)
+// using DefaultPolicy() (shadow mode for auto-promotion; explicit user/seed confirmations take effect immediately).
 func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
+	return RecordWithPolicy(s, ev, asOfDay, DefaultPolicy())
+}
+
+// RecordWithPolicy deterministically accounts ev into s as of asOfDay under pol:
+//   - Checks shared lineage tombstones first so rejected lineages never resurrect (P0-8);
+//   - Canonicalizes event identity to (L0_ID, day, ref) with legacy bare-ID dedup so 3-path cross-replay never double-counts (P0-3);
+//   - Completely replaces the legacy >=2 distinct-day auto-promotion with the 11-07 Scheme A & [硬] engine gated by pol (I-1, I-3).
+func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy) AccountResult {
 	var res AccountResult
 	if s == nil {
 		return res
 	}
 	s.init()
+	pol = pol.Normalized()
 	ev.Text = strings.TrimSpace(ev.Text)
 	if ev.Text == "" && strings.TrimSpace(ev.LedgerRef) == "" {
 		return res
 	}
-	day := strings.TrimSpace(ev.Day)
-	asOf := strings.TrimSpace(asOfDay)
+	if ev.IsAdhocShell || entry.IsAdhocIncidentShellText(ev.Text) {
+		return res
+	}
+	if ev.Origin == OriginCorroboratedClue && entry.IsAssistantReportingScriptText(ev.Text) {
+		return res
+	}
+	day := dayPrefix(ev.Day)
+	asOf := dayPrefix(asOfDay)
 	if asOf == "" {
 		asOf = day
 	}
@@ -90,7 +116,7 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 		kind = KindRule
 	}
 	scope := normalizeScope(ev.Scope)
-	pol := NormalizePolarity(ev.Polarity)
+	rulePol := NormalizePolarity(ev.Polarity)
 	rel := NormalizeRel(ev.Rel)
 	if rel == "" {
 		if ev.IsViolation {
@@ -104,9 +130,33 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 		origin = OriginExtracted
 	}
 
+	// 0. Shared lineage tombstone gate (P0-8): rejected lineages never resurrect across rewordings or seed re-imports.
+	baseEntryID := BaseEntryID(ev.EntryID)
+	candRuleID := strings.TrimSpace(ev.LedgerRef)
+	if candRuleID == "" && ev.Text != "" {
+		candRuleID = RuleID(kind, scope, ev.Text)
+	}
+	if s.IsLineageTombstoned(candRuleID, nonEmptySlice(baseEntryID), ev.Text) ||
+		(ev.LedgerRef != "" && s.IsLineageTombstoned(ev.LedgerRef, nil, "")) {
+		if existing := s.Resolve(candRuleID); existing != nil {
+			existing.Status = StatusRetired
+			res.RuleID = existing.ID
+		} else {
+			res.RuleID = candRuleID
+		}
+		res.Tombstoned = true
+		return res
+	}
+
 	// 1. Resolve target rule: explicit LedgerRef (following MergedInto) > provenance > text match.
 	r := findTargetRule(s, ev, kind, scope)
 	if r != nil {
+		if s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+			r.Status = StatusRetired
+			res.RuleID = r.ID
+			res.Tombstoned = true
+			return res
+		}
 		res.Matched = true
 	} else {
 		if ev.Text == "" {
@@ -121,7 +171,7 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 				ID:             id,
 				Kind:           kind,
 				Scope:          scope,
-				Polarity:       pol,
+				Polarity:       rulePol,
 				Text:           ev.Text,
 				CompactText:    strings.TrimSpace(ev.CompactText),
 				Exception:      strings.TrimSpace(ev.Exception),
@@ -141,8 +191,8 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 
 	// Upgrade metadata on matched rule without violating T0 UserEdited lock.
 	if res.Matched {
-		if r.Polarity == "" && pol != "" {
-			r.Polarity = pol
+		if r.Polarity == "" && rulePol != "" {
+			r.Polarity = rulePol
 		}
 		if r.Exception == "" && strings.TrimSpace(ev.Exception) != "" {
 			r.Exception = strings.TrimSpace(ev.Exception)
@@ -176,26 +226,42 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 	}
 	r.Subjects = addUnique(r.Subjects, ev.Subjects...)
 
-	// 2. Deterministic accumulator updates (Go-computed, deduplicated by sighting ID).
-	evID := strings.TrimSpace(ev.EntryID)
-	if evID == "" {
-		evID = syntheticSightingID(r.ID, rel, day, ev.Scene, ev.Quote, ev.Text)
+	// Update permission polarity conservatively: grant_or_relax can never be weakened automatically.
+	permPol := entry.ClassifyPermissionPolarity(r.Text, ev.PermissionPolarity)
+	if r.PermissionPolarity != PermissionGrantOrRelax {
+		if permPol == PermissionGrantOrRelax {
+			r.PermissionPolarity = PermissionGrantOrRelax
+		} else if permPol != "" && r.PermissionPolarity == "" {
+			r.PermissionPolarity = permPol
+		}
 	}
+	if ev.MemoryClassV06 == entry.ClassWorkflowPolicy && r.ReviewBy == "" && asOf != "" {
+		r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+	}
+
+	// 2. Deterministic accumulator updates with unified canonical event identity (L0_ID, day, ref).
 	scene := strings.TrimSpace(ev.Scene)
+	evID := CanonicalSightingID(ev.EntryID, day, scene)
+	if evID == "" {
+		evID = syntheticSightingID(r.ID, rel, day, scene, ev.Quote, ev.Text)
+	}
 
 	switch rel {
 	case RelCounter:
-		r.CounterIDs = addUnique(r.CounterIDs, evID)
+		cid := resolveLegacySightingID(r.CounterIDs, r.CounterDays, nil, baseEntryID, day, "", evID)
+		r.CounterIDs = addUnique(r.CounterIDs, cid)
 		r.CounterCount = max(r.CounterCount, len(r.CounterIDs))
 		if day != "" {
 			r.CounterDays = addSortedUnique(r.CounterDays, day)
 		}
-		r.CounterEvents = appendSighting(r.CounterEvents, SightingEvent{ID: evID, Day: day, Quote: clipRunes(ev.Quote, 140)})
+		r.CounterEvents = appendSighting(r.CounterEvents, SightingEvent{ID: cid, Day: day, Quote: clipRunes(ev.Quote, 140)})
 	case RelViolation:
 		// A violation is both an evidence sighting showing the rule still applies and a recorded violation.
-		r.EvidenceIDs = addUnique(r.EvidenceIDs, evID)
+		eid := resolveLegacySightingID(r.EvidenceIDs, r.DistinctDays, r.DistinctScenes, baseEntryID, day, scene, evID)
+		vid := resolveLegacySightingID(r.ViolationIDs, r.ViolationDays, r.DistinctScenes, baseEntryID, day, scene, evID)
+		r.EvidenceIDs = addUnique(r.EvidenceIDs, eid)
 		r.EvidenceCount = max(r.EvidenceCount, len(r.EvidenceIDs))
-		r.ViolationIDs = addUnique(r.ViolationIDs, evID)
+		r.ViolationIDs = addUnique(r.ViolationIDs, vid)
 		r.ViolationCount = max(r.ViolationCount, len(r.ViolationIDs))
 		if day != "" {
 			r.DistinctDays = addSortedUnique(r.DistinctDays, day)
@@ -213,9 +279,11 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 		if scene != "" {
 			r.DistinctScenes = addSortedUnique(r.DistinctScenes, scene)
 		}
-		r.ViolationEvents = appendSighting(r.ViolationEvents, SightingEvent{ID: evID, Day: day, Quote: clipRunes(ev.Quote, 140)})
+		r.ViolationEvents = appendSighting(r.ViolationEvents, SightingEvent{ID: vid, Day: day, Quote: clipRunes(ev.Quote, 140)})
+		accumulateEventHydration(r, ev, day, scene)
 	default: // RelReinforce
-		r.EvidenceIDs = addUnique(r.EvidenceIDs, evID)
+		eid := resolveLegacySightingID(r.EvidenceIDs, r.DistinctDays, r.DistinctScenes, baseEntryID, day, scene, evID)
+		r.EvidenceIDs = addUnique(r.EvidenceIDs, eid)
 		r.EvidenceCount = max(r.EvidenceCount, len(r.EvidenceIDs))
 		if day != "" {
 			r.DistinctDays = addSortedUnique(r.DistinctDays, day)
@@ -229,21 +297,42 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 		if scene != "" {
 			r.DistinctScenes = addSortedUnique(r.DistinctScenes, scene)
 		}
+		accumulateEventHydration(r, ev, day, scene)
 	}
 
 	// 3. Recompute rolling 14-day violation count.
 	r.RecentViol14d = CountRecentViolations(r, asOf, RecentViolationDays)
 
-	// 4. Auto-promote extracted/corroborated proposed rules once backed by >= 2 distinct active days.
-	// Seed hypotheses (OriginSeedHypothesis) stay StatusProposed until explicitly confirmed by the user.
-	if r.Status == StatusProposed && r.Origin != OriginSeedHypothesis && len(r.DistinctDays) >= PromoteActiveMinDays {
-		if r.Kind != KindGuardrail {
-			r.Status = StatusActive
-			if r.ConfirmedBy == "" {
-				r.ConfirmedBy = "evidence_auto"
-				r.ConfirmedAt = asOf
+	// 4. Unified 11-07 tiered promotion engine (replaces legacy >=2 distinct-day auto-promotion; P0-1, I-1, I-3).
+	// Shadow mode (default) blocks automatic standing promotion and automatic [硬] escalation.
+	if pol.IsActive() {
+		if r.Status == StatusProposed {
+			if ok, basis, _ := s.MeetsSchemeA(r, nil, asOf); ok {
+				r.Status = StatusActive
+				if r.ConfirmedBy == "" {
+					r.ConfirmedBy = "evidence_auto"
+				}
+				if r.ConfirmedAt == "" {
+					r.ConfirmedAt = asOf
+				}
+				r.PromotionBasis = basis
+				if RuleMemoryClassV06(r, nil) == entry.ClassWorkflowPolicy && asOf != "" {
+					r.ReviewBy = dayAdd(asOf, WorkflowPolicyReviewDays)
+				}
+				res.Promoted = true
 			}
-			res.Promoted = true
+		}
+		if rel == RelViolation && r.Status == StatusActive && meetsHardViolationThreshold(r, asOf) {
+			blocked, _ := s.IsRuleBlockedBySafetyGates(r, nil)
+			meetsA, _, _ := s.MeetsSchemeA(r, nil, asOf)
+			if !blocked && (IsUserOrSeedConfirmed(r) || meetsA) {
+				r.Status = StatusHard
+				r.HardReason = HardViolationPromoted
+				if r.ConfirmedAt == "" {
+					r.ConfirmedAt = asOf
+				}
+				res.Promoted = true
+			}
 		}
 	}
 
@@ -286,6 +375,51 @@ func Record(s *State, ev ObservationEvent, asOfDay string) AccountResult {
 
 	s.UpdatedAt = asOf
 	return res
+}
+
+// resolveLegacySightingID prevents double-counting when a rule already stores a legacy bare L0 ID
+// (from pre-v0.6 state) covering the exact same (baseID, day, scene) sighting.
+func resolveLegacySightingID(existingIDs, existingDays, existingScenes []string, baseID, day, scene, canonicalID string) string {
+	if baseID == "" || canonicalID == baseID {
+		return canonicalID
+	}
+	if slices.Contains(existingIDs, canonicalID) {
+		return canonicalID
+	}
+	if slices.Contains(existingIDs, baseID) && day != "" && slices.Contains(existingDays, day) {
+		if scene == "" || len(existingScenes) == 0 || slices.Contains(existingScenes, scene) {
+			return baseID
+		}
+	}
+	return canonicalID
+}
+
+// accumulateEventHydration merges non-S6 user-quote ISO week and SceneType metadata carried on ev
+// into r's v0.6 Hydrated* sets during real-time Record() calls.
+func accumulateEventHydration(r *LedgerRule, ev ObservationEvent, day, scene string) {
+	if r == nil {
+		return
+	}
+	if day != "" {
+		r.HydratedDays = addSortedUnique(r.HydratedDays, day)
+	}
+	obsEv := entry.Evidence{
+		Source:       ev.Source,
+		Ref:          scene,
+		Day:          day,
+		Role:         ev.Role,
+		Authority:    ev.Authority,
+		SessionClass: ev.SessionClass,
+		Workspace:    ev.Workspace,
+	}
+	if sc := entry.SceneTypeOfEvidence(obsEv); sc != "" {
+		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, sc)
+	}
+	if entry.IsNonS6UserQuoteEvidence(obsEv) {
+		if w := entry.ISOWeekOfDay(day); w != "" {
+			r.HydratedWeeks = addSortedUnique(r.HydratedWeeks, w)
+		}
+	}
 }
 
 func initialStatus(kind RuleKind, origin string, hard, userConfirmed bool) RuleStatus {
@@ -586,6 +720,12 @@ func AccountFromEntry(s *State, e *entry.Entry, rel, asOfDay string) AccountResu
 
 // AccountFromEntryWith is like AccountFromEntry, resolving externalized Evidence quotes via st when provided.
 func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDay string) AccountResult {
+	return AccountFromEntryWithPolicy(s, st, e, rel, asOfDay, DefaultPolicy())
+}
+
+// AccountFromEntryWithPolicy accounts an L0 entry into s under pol and hydrates multi-day/week/scene-type
+// sets into Hydrated* without mutating legacy DistinctDays or double-counting sightings (P0-3, N-1).
+func AccountFromEntryWithPolicy(s *State, st *store.State, e *entry.Entry, rel, asOfDay string, pol Policy) AccountResult {
 	if s == nil || e == nil || !e.Live() {
 		return AccountResult{}
 	}
@@ -610,13 +750,19 @@ func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDa
 		userConfirmed = false
 	}
 
-	day := e.Last
+	day := dayPrefix(e.Last)
 	scene := ""
 	quote := ""
+	var latestEv entry.Evidence
+	foundLatestEv := false
 	for i := len(e.Evidence) - 1; i >= 0; i-- {
 		ev := e.Evidence[i]
+		if !foundLatestEv && entry.IsNonS6UserQuoteEvidence(ev) {
+			latestEv = ev
+			foundLatestEv = true
+		}
 		if day == "" && ev.Day != "" {
-			day = ev.Day
+			day = dayPrefix(ev.Day)
 		}
 		if quote == "" {
 			if q := st.QuoteOf(ev); strings.TrimSpace(q) != "" {
@@ -627,32 +773,68 @@ func AccountFromEntryWith(s *State, st *store.State, e *entry.Entry, rel, asOfDa
 			scene = ev.Ref
 		}
 	}
+	if !foundLatestEv && len(e.Evidence) > 0 {
+		latestEv = e.Evidence[len(e.Evidence)-1]
+	}
 	if scope != "global" && scene == "" {
 		scene = scope
 	}
-	isViolation := e.Facet == entry.Interaction &&
+	isViolation := (e.Facet == entry.Interaction || e.Facet == entry.Judgement || e.Facet == entry.Workflow || e.Facet == entry.Tools) &&
 		(strings.EqualFold(e.Type, "correction") || strings.TrimSpace(e.Rejected) != "")
 	hard := (e.Seed != nil && e.Seed.Hard && origin == OriginSeedConfirmed) || e.Pinned
 
-	return Record(s, ObservationEvent{
-		EntryID:         e.ID,
-		LedgerRef:       e.LedgerRef,
-		Rel:             rel,
-		Kind:            kind,
-		Scope:           scope,
-		Text:            e.Shown(),
-		Exception:       e.Exception,
-		Day:             day,
-		Scene:           scene,
-		Quote:           quote,
-		Origin:          origin,
-		Hard:            hard,
-		GuardrailExempt: entry.IsGuardrailExempt(e),
-		Categories:      e.Cats(),
-		OriginSpace:     e.OriginSpace,
-		IsViolation:     isViolation,
-		UserConfirmed:   userConfirmed,
-	}, asOfDay)
+	res := RecordWithPolicy(s, ObservationEvent{
+		EntryID:            e.ID,
+		LedgerRef:          e.LedgerRef,
+		Rel:                rel,
+		Kind:               kind,
+		Scope:              scope,
+		Text:               e.Shown(),
+		Exception:          e.Exception,
+		Day:                day,
+		Scene:              scene,
+		Quote:              quote,
+		Origin:             origin,
+		Hard:               hard,
+		GuardrailExempt:    entry.IsGuardrailExempt(e),
+		Categories:         e.Cats(),
+		OriginSpace:        e.OriginSpace,
+		IsViolation:        isViolation,
+		UserConfirmed:      userConfirmed,
+		Source:             latestEv.Source,
+		SessionClass:       latestEv.SessionClass,
+		Authority:          latestEv.Authority,
+		Role:               latestEv.Role,
+		Workspace:          latestEv.Workspace,
+		Domain:             e.Domain,
+		MemoryClassV06:     entry.ClassifyMemoryClassV06(e),
+		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
+		IsAdhocShell:       entry.IsAdhocIncidentShell(e),
+	}, asOfDay, pol)
+
+	if res.RuleID != "" && !res.Tombstoned {
+		if r := s.Resolve(res.RuleID); r != nil {
+			HydrateFromEntry(r, st, e)
+			if pol.IsActive() && r.Status == StatusProposed {
+				asOf := dayPrefix(asOfDay)
+				if asOf == "" {
+					asOf = day
+				}
+				if ok, basis, _ := s.MeetsSchemeA(r, st, asOf); ok {
+					r.Status = StatusActive
+					if r.ConfirmedBy == "" {
+						r.ConfirmedBy = "evidence_auto"
+					}
+					if r.ConfirmedAt == "" {
+						r.ConfirmedAt = asOf
+					}
+					r.PromotionBasis = basis
+					res.Promoted = true
+				}
+			}
+		}
+	}
+	return res
 }
 
 // AbsorbSeed absorbs a seed rule or guardrail into the ledger under the v0.5 two-tier seed protocol (§3.1):
@@ -788,17 +970,9 @@ func (s *State) DemoteRule(id, at string) bool {
 	return true
 }
 
-// RetireRule retires a rule (e.g. user rejected it).
+// RetireRule retires a rule (e.g. user rejected it) and records a shared lineage tombstone (P0-8).
 func (s *State) RetireRule(id, at string) bool {
-	r := s.Resolve(id)
-	if r == nil {
-		return false
-	}
-	r.Status = StatusRetired
-	if at != "" {
-		s.UpdatedAt = at
-	}
-	return true
+	return s.RetireRuleWithTombstone(id, "ledger_retire", at, "retired")
 }
 
 // EditRuleText locks the rule wording as user-edited (T0); curation compression will not overwrite it.
@@ -833,6 +1007,18 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 		keep.EvidenceIDs = addUnique(keep.EvidenceIDs, d.EvidenceIDs...)
 		keep.DistinctDays = addSortedUnique(keep.DistinctDays, d.DistinctDays...)
 		keep.DistinctScenes = addSortedUnique(keep.DistinctScenes, d.DistinctScenes...)
+		keep.HydratedDays = addSortedUnique(keep.HydratedDays, d.HydratedDays...)
+		keep.HydratedWeeks = addSortedUnique(keep.HydratedWeeks, d.HydratedWeeks...)
+		keep.HydratedSceneTypes = addSortedUnique(keep.HydratedSceneTypes, d.HydratedSceneTypes...)
+		if d.PermissionPolarity == PermissionGrantOrRelax {
+			keep.PermissionPolarity = PermissionGrantOrRelax
+		} else if keep.PermissionPolarity == "" && d.PermissionPolarity != "" {
+			keep.PermissionPolarity = d.PermissionPolarity
+		}
+		if keep.PromotionBasis == nil && d.PromotionBasis != nil {
+			cp := *d.PromotionBasis
+			keep.PromotionBasis = &cp
+		}
 		keep.ViolationIDs = addUnique(keep.ViolationIDs, d.ViolationIDs...)
 		keep.ViolationDays = addSortedUnique(keep.ViolationDays, d.ViolationDays...)
 		for _, ve := range d.ViolationEvents {
@@ -901,10 +1087,21 @@ func (s *State) MergeRules(keepID string, dropIDs []string, mergedText, compactT
 	return nil
 }
 
-// CorroboratedS6Candidates returns stable, non-ops S6 assistant_note universal collaboration rules
-// that have earned safe ledger backflow (v0.5 §2.3): count >= 5 across >= 3 active days, or backed by
-// at least one T1 direct user evidence / user "right" verdict. S6 never receives UserOwned privilege.
+// CorroboratedS6Candidates returns S6 assistant_note rules eligible for controlled ledger backflow
+// under DefaultPolicy() (Option B-S6 enabled with all three hard conditions).
 func CorroboratedS6Candidates(st *store.State) []*entry.Entry {
+	return CorroboratedS6CandidatesWithPolicy(st, DefaultPolicy())
+}
+
+// CorroboratedS6CandidatesWithPolicy enforces Option B-S6's three mandatory conditions:
+//   - Controlled by pol.AllowS6CorroboratedFourFacets (true: 4 behavioral facets; false: Interaction only);
+//   - Condition 1 (hard): EVERY entry MUST carry >= 1 non-S6 direct user quote corroboration (or explicit
+//     user "right" verdict); uncorroborated S6 entries are strictly blocked regardless of count;
+//   - Condition 2 (hard): MUST pass IsAssistantReportingScript, IsAdhocIncidentShell, IsEphemeral, and
+//     v0.6 memory class screening (never env_procedure/ephemeral);
+//   - Condition 3 (hard): In shadow mode, callers record candidates in ShadowPromotionManifest only and
+//     never auto-promote them to standing.
+func CorroboratedS6CandidatesWithPolicy(st *store.State, pol Policy) []*entry.Entry {
 	if st == nil {
 		return nil
 	}
@@ -913,17 +1110,32 @@ func CorroboratedS6Candidates(st *store.State) []*entry.Entry {
 		if e == nil || !e.Live() || !entry.IsAssistantNote(e.Origin) {
 			continue
 		}
-		if e.Facet != entry.Interaction || entry.IsOpsRunbookEntry(e) || entry.ClassifyOpsRunbook(e) || entry.IsEphemeral(e) {
+		if pol.AllowS6CorroboratedFourFacets {
+			if !entry.IsWorkMethodFacet(e.Facet) {
+				continue
+			}
+		} else if e.Facet != entry.Interaction {
+			continue
+		}
+		if e.Predicate != "" {
+			continue
+		}
+		// Condition 2: strict S6 reporting-script, adhoc-incident-shell, ephemeral, and env_procedure gates.
+		if entry.IsAssistantReportingScript(e) || entry.IsAdhocIncidentShell(e) || entry.IsEphemeral(e) {
+			continue
+		}
+		mc := entry.ClassifyMemoryClassV06(e)
+		if !entry.IsGuardrailExempt(e) && mc != entry.ClassUniversalContract && mc != entry.ClassWorkflowPolicy {
 			continue
 		}
 		if len(e.Cats()) > 0 && !entry.IsGuardrailExempt(e) {
 			continue
 		}
-		highStability := e.Count >= 5 && len(e.ActiveDays) >= 3
-		corroborated := hasDirectT1OrUserVerdict(e)
-		if highStability || corroborated {
-			out = append(out, e)
+		// Condition 1: non-S6 user quote corroboration (or explicit user "right" verdict) is strictly mandatory.
+		if !hasNonS6UserQuoteForEntry(st, e) {
+			continue
 		}
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
@@ -934,18 +1146,23 @@ func CorroboratedS6Candidates(st *store.State) []*entry.Entry {
 	return out
 }
 
-func hasDirectT1OrUserVerdict(e *entry.Entry) bool {
+func hasNonS6UserQuoteForEntry(st *store.State, e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
 	for i := len(e.Verdicts) - 1; i >= 0; i-- {
 		if e.Verdicts[i].By == "user" {
 			return e.Verdicts[i].Mark == "right"
 		}
 	}
-	for _, ev := range e.Evidence {
-		if ev.Authority.IsDirectUser() {
+	for _, item := range expandEntryForHydration(st, e) {
+		if len(item.ObservedUserWeeks) > 0 {
 			return true
 		}
-		if ev.Source != entry.SrcMemory && ev.Source != "" && ev.Who == entry.WhoSelf && !ev.Reported {
-			return true
+		for _, ev := range item.Evidence {
+			if entry.IsNonS6UserQuoteEvidence(ev) {
+				return true
+			}
 		}
 	}
 	return false

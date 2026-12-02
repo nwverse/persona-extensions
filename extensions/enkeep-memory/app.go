@@ -1383,16 +1383,23 @@ func (a *app) reloadLedger() {
 	}
 }
 
+func (a *app) ledgerPolicy() ledger.Policy {
+	if a != nil && a.c != nil {
+		return a.c.Cfg.LedgerPolicy()
+	}
+	return ledger.DefaultPolicy()
+}
+
 func (a *app) ledgerResidentItems() []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportResident()
+		return ls.ExportResidentWithPolicy(nil, "", a.ledgerPolicy())
 	}
 	return nil
 }
 
 func (a *app) ledgerAllItems() []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportAll()
+		return ls.ExportAllWithPolicy(nil, "", a.ledgerPolicy())
 	}
 	return nil
 }
@@ -1492,6 +1499,7 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	if !skipModel {
 		m = a.c.Model
 	}
+	pol := a.ledgerPolicy()
 	res, err := ledger.Map(ctx, snap, ls, ledger.MapOptions{
 		Model:           m,
 		Tier:            model.Medium,
@@ -1500,6 +1508,7 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 		AsOfDay:         asOfDay,
 		Force:           force,
 		ReadOnlyEntries: true,
+		Policy:          &pol,
 		Logf:            a.logf,
 	})
 	if err != nil {

@@ -101,25 +101,16 @@ const (
 )
 
 // PermissionPolarity constants classify whether a rule grants/relaxes or restricts/verifies permissions (v0.6 P1-2).
-// Rules with PermissionGrantOrRelax (or unknown/empty polarity) must never auto-promote to standing.
+// Rules with PermissionGrantOrRelax (or unknown/empty polarity) must never auto-promote to standing or Band 0 hot slot.
 const (
-	PermissionGrantOrRelax     = "grant_or_relax"
-	PermissionRestrictOrVerify = "restrict_or_verify"
-	PermissionNeutral          = "neutral"
+	PermissionGrantOrRelax     = entry.PermissionGrantOrRelax
+	PermissionRestrictOrVerify = entry.PermissionRestrictOrVerify
+	PermissionNeutral          = entry.PermissionNeutral
 )
 
 // NormalizePermissionPolarity returns a canonical PermissionPolarity value, or "" if unknown.
 func NormalizePermissionPolarity(s string) string {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case PermissionGrantOrRelax:
-		return PermissionGrantOrRelax
-	case PermissionRestrictOrVerify:
-		return PermissionRestrictOrVerify
-	case PermissionNeutral:
-		return PermissionNeutral
-	default:
-		return ""
-	}
+	return entry.NormalizePermissionPolarity(s)
 }
 
 // PromotionBasis method constants record how a rule attained standing eligibility (v0.6 P0-2 / N-1).
@@ -513,9 +504,14 @@ func (s *State) Hash() [16]byte {
 	h := fnv.New128a()
 	rules := s.Sorted(nil)
 	for _, r := range rules {
-		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%t|%d|%d|%d|%s\n",
+		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%t|%d|%d|%d|%s|%d|%d|%d|%s|%s\n",
 			r.ID, r.Kind, r.Status, r.Scope, r.Text, r.CompactText,
-			r.GuardrailExempt, r.EvidenceCount, r.ViolationCount, r.RecentViol14d, r.MergedInto)
+			r.GuardrailExempt, r.EvidenceCount, r.ViolationCount, r.RecentViol14d, r.MergedInto,
+			len(r.HydratedDays), len(r.HydratedWeeks), len(r.HydratedSceneTypes),
+			r.PermissionPolarity, r.SupersedesRuleID)
+	}
+	for _, ts := range s.RejectedLineages {
+		fmt.Fprintf(h, "ts:%s|%s|%s\n", ts.LedgerRef, strings.Join(ts.EvidenceIDs, ","), ts.TextFingerprint)
 	}
 	copy(out[:], h.Sum(nil))
 	return out
