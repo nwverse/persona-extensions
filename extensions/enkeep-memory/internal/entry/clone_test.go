@@ -80,6 +80,11 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		GuardrailExempt: false,
 		TrustLevel:      "verified",
 		Updated:         "2026-11-10T00:00:00Z",
+
+		// v0.6 forward-compatible fields.
+		MemoryClassV06:     ClassWorkflowPolicy,
+		ObservedSceneTypes: []string{"assistant_chat", "human_session"},
+		ObservedUserWeeks:  []string{"2026-W44", "2026-W45"},
 	}
 	orig.SetGen(7)
 
@@ -149,6 +154,8 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.Export.Text = "mutated"
 	cp.Flags[0] = "mutated"
 	cp.Leverage.Reach = "mutated"
+	cp.ObservedSceneTypes[0] = "mutated"
+	cp.ObservedUserWeeks[0] = "2099-W01"
 	cp.Status = Dormant
 	cp.Text = "mutated"
 

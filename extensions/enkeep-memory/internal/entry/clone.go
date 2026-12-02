@@ -79,5 +79,11 @@ func (e *Entry) Clone() *Entry {
 		lv := *e.Leverage
 		cp.Leverage = &lv
 	}
+	if e.ObservedSceneTypes != nil {
+		cp.ObservedSceneTypes = slices.Clone(e.ObservedSceneTypes)
+	}
+	if e.ObservedUserWeeks != nil {
+		cp.ObservedUserWeeks = slices.Clone(e.ObservedUserWeeks)
+	}
 	return &cp
 }

@@ -194,8 +194,9 @@ class AgentTest(unittest.TestCase):
 
 
 class AgentTopicTest(unittest.TestCase):
-    """A group request carries its topic as the channel message's thread: the hub gives each topic a conversation of its
-    own. The key is the topic the answer goes into: the request's root, or the request itself when it opens the topic."""
+    """A request (group or direct chat) carries its topic/reply-chain root as the channel message's thread when
+    agent_group_topics is enabled: the hub gives each one a conversation of its own. The key is the root the answer
+    goes into: the request's root, or the request itself when it opens a new thread/chain."""
     setUp, handed, nothing_handed = AgentTest.setUp, AgentTest.handed, AgentTest.nothing_handed
 
     def test_a_request_outside_a_topic_opens_one(self):
@@ -217,9 +218,82 @@ class AgentTopicTest(unittest.TestCase):
         got = self.handed()["message"]
         self.assertEqual((got["text"], got["thread"]), ("再看看", "g1:m1"))
 
-    def test_a_direct_chat_has_no_thread(self):
-        self.c._on_live(message("m1", "c_me", 1, sender=ME, text="/agent 私聊", root="m0"))
-        self.assertNotIn("thread", self.handed()["message"])
+    def test_direct_chat_new_request_and_followup_use_thread(self):
+        # Top-level DM request opens its own thread keyed by <chat>:<msg_id>.
+        self.c._on_live(message("m1", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊新问题"))
+        got1 = self.handed()["message"]
+        self.assertEqual(got1["chat_id"], "c_dm")
+        self.assertEqual(got1["chat_kind"], "direct")
+        self.assertEqual(got1["thread"], "c_dm:m1")
+        self.assertNotIn("topic_id", got1)
+        self.c.channel_send({"ref": "r1", "text": "答复1", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(self.backend.sent[-1][2], "m1")
+
+        # Another independent top-level DM request gets a distinct thread key.
+        self.hub.got.clear()
+        self.c._on_live(message("m2", "c_dm", 2, kind="dm", sender=ME, text="/agent 另一个问题"))
+        got2 = self.handed()["message"]
+        self.assertEqual(got2["thread"], "c_dm:m2")
+        self.assertEqual(got2["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got2)
+
+        # Follow-up reply inside m1's chain (root="m1") continues c_dm:m1.
+        self.hub.got.clear()
+        self.c._on_live(message("m3", "c_dm", 3, kind="dm", sender=ME, text="/agent 接着追问", root="m1", parent="a1"))
+        got3 = self.handed()["message"]
+        self.assertEqual(got3["chat_id"], "c_dm")
+        self.assertEqual(got3["chat_kind"], "direct")
+        self.assertEqual(got3["thread"], "c_dm:m1")
+        self.assertNotIn("topic_id", got3)
+        self.c.channel_send({"ref": "r3", "text": "答复3", "kind": "answer", "reply_to": "m3"})
+        self.assertEqual(self.backend.sent[-1][2], "m1")
+
+        # Self-DM (chat with oneself) follows the same thread key rule.
+        self.hub.got.clear()
+        self.c._on_live(message("m4", "c_me", 1, kind="dm", sender=ME, text="/agent 给自己发", root="m0"))
+        got4 = self.handed()["message"]
+        self.assertEqual(got4["chat_id"], "c_me")
+        self.assertEqual(got4["chat_kind"], "direct")
+        self.assertEqual(got4["thread"], "c_me:m0")
+        self.assertNotIn("topic_id", got4)
+
+    def test_direct_chat_custom_prefix_self_mention_new_command_and_normalized_zero_root(self):
+        # Normalized DM message with root_id="0" cleans zero sentinel so thread uses msg_id.
+        m_zero = normalize(
+            {"msg_id": "dm1", "chat_id": "c_dm", "chat_type": 1, "position": 1, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 零根私聊", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "0", "parent_id": "0"},
+            lambda *_: "",
+        )
+        self.c._on_live(m_zero)
+        got = self.handed()["message"]
+        self.assertEqual(got["thread"], "c_dm:dm1")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got)
+
+        # /agent /new in a DM reply chain keeps that chain's thread so only that thread resets on the hub.
+        self.hub.got.clear()
+        self.c._on_live(message("dm2", "c_dm", 2, kind="dm", sender=ME, text="/agent /new", root="dm1", parent="a1"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"], got["chat_kind"]), ("/new", "c_dm:dm1", "direct"))
+        self.assertNotIn("topic_id", got)
+
+        # Self-mention in a DM follows the same thread key.
+        self.hub.got.clear()
+        m_at = message("dm3", "c_dm", 3, kind="dm", sender=ME, text="@Example 查一下", root="dm1")
+        m_at["mentions"] = [{"id": ME, "start": 0, "end": 8, "label": "@Example"}]
+        self.c._on_live(m_at)
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"], got["chat_kind"]), ("查一下", "c_dm:dm1", "direct"))
+        self.assertNotIn("topic_id", got)
+
+        # Custom agent_prefix in a DM follows the same thread key.
+        self.c.prefix = "/ai"
+        self.hub.got.clear()
+        self.c._on_live(message("dm4", "c_dm", 4, kind="dm", sender=ME, text="/ai 自定义前缀私聊"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["thread"], got["chat_kind"]), ("自定义前缀私聊", "c_dm:dm4", "direct"))
+        self.assertNotIn("topic_id", got)
 
     def test_the_setting_off_sends_no_thread(self):
         self.c.topics = False
@@ -251,7 +325,8 @@ class AgentTopicTest(unittest.TestCase):
         self.assertNotIn("chat_kind", got)
         self.assertNotIn("topic_id", got)
 
-        # Direct chats still emit direct routing.
+        # Direct chats (top-level, reply follow-up, and /new) also omit thread when agent_group_topics=False,
+        # routing to the channel's default target while preserving chat_kind="direct".
         self.hub.got.clear()
         self.c._on_live(message("m4", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊"))
         got = self.handed()["message"]
@@ -260,13 +335,28 @@ class AgentTopicTest(unittest.TestCase):
         self.assertNotIn("thread", got)
         self.assertNotIn("topic_id", got)
 
-    def test_direct_chat_emits_direct_routing_without_topic_or_legacy_thread(self):
+        self.hub.got.clear()
+        self.c._on_live(message("m5", "c_dm", 2, kind="dm", sender=ME, text="/agent 私聊追问", root="m4"))
+        got = self.handed()["message"]
+        self.assertEqual(got["chat_id"], "c_dm")
+        self.assertEqual(got["chat_kind"], "direct")
+        self.assertNotIn("thread", got)
+        self.assertNotIn("topic_id", got)
+
+        self.hub.got.clear()
+        self.c._on_live(message("m6", "c_dm", 3, kind="dm", sender=ME, text="/agent /new", root="m4"))
+        got = self.handed()["message"]
+        self.assertEqual((got["text"], got["chat_id"], got["chat_kind"]), ("/new", "c_dm", "direct"))
+        self.assertNotIn("thread", got)
+        self.assertNotIn("topic_id", got)
+
+    def test_direct_chat_emits_direct_routing_with_thread_and_without_topic_id(self):
         self.c._on_live(message("m1", "c_dm", 1, kind="dm", sender=ME, text="/agent 私聊提问"))
         got = self.handed()["message"]
         self.assertEqual(got["chat_id"], "c_dm")
         self.assertEqual(got["chat_kind"], "direct")
         self.assertNotIn("topic_id", got)
-        self.assertNotIn("thread", got)
+        self.assertEqual(got["thread"], "c_dm:m1")
 
         self.hub.got.clear()
         self.c._on_live(message("m2", "c_dm", 2, kind="dm", sender=ME, text="/agent 引用回复", root="m1"))
@@ -274,7 +364,7 @@ class AgentTopicTest(unittest.TestCase):
         self.assertEqual(got["chat_id"], "c_dm")
         self.assertEqual(got["chat_kind"], "direct")
         self.assertNotIn("topic_id", got)
-        self.assertNotIn("thread", got)
+        self.assertEqual(got["thread"], "c_dm:m1")
 
     def test_regular_group_emits_group_routing_and_keeps_legacy_thread(self):
         self.c._on_live(message("m1", "g_reg", 1, kind="group", sender=ME, text="/agent 群里普通消息"))
@@ -380,6 +470,8 @@ class AgentTopicTest(unittest.TestCase):
         self.assertIs(props["agent_group_topics"]["default"], True)
         self.assertIs(props["agent_reply_in_thread"]["default"], True)
         self.assertIn("agent_group_topics", props["agent_reply_in_thread"]["description"])
+        self.assertIn("私聊", props["agent_group_topics"]["title"])
+        self.assertIn("私聊", props["agent_group_topics"]["description"])
         self.assertIn("integrations_v2", props["agent_group_topics"]["description"])
         self.assertIn("thread_mode", props["agent_group_topics"]["description"])
 
@@ -862,7 +954,7 @@ class AgentReplyInThreadTest(unittest.TestCase):
         self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
         self.assertIn(("+", "m3", "DONE"), self.backend.reactions)
 
-        # Direct chat quoted follow-up also stays quoted to the follow-up message.
+        # Direct chat quoted follow-up also stays quoted to the follow-up message while keeping thread routing.
         self.hub.got.clear()
         m4 = normalize(
             {"msg_id": "m4", "chat_id": "c_dm", "chat_type": 1, "position": 4, "from_id": ME,
@@ -872,10 +964,31 @@ class AgentReplyInThreadTest(unittest.TestCase):
         )
         self.assertFalse(m4["in_topic"])
         self.c._on_live(m4)
-        self.handed()
+        got4 = self.handed()["message"]
+        self.assertEqual(got4["thread"], "c_dm:dm1")
+        self.assertEqual(got4["chat_kind"], "direct")
+        self.assertNotIn("topic_id", got4)
         self.c.channel_send({"ref": "r4", "text": "answer dm", "kind": "answer", "reply_to": "m4"})
         self.assertEqual(self.backend.sent_calls[-1]["root"], "m4")
         self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Turning agent_group_topics off omits thread in DM while keeping agent_reply_in_thread=False reply placement.
+        self.c.topics = False
+        self.hub.got.clear()
+        m5 = normalize(
+            {"msg_id": "m5", "chat_id": "c_dm", "chat_type": 1, "position": 5, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 关分对话", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm1", "parent_id": "dm_ans2"},
+            lambda *_: "",
+        )
+        self.c._on_live(m5)
+        got5 = self.handed()["message"]
+        self.assertNotIn("thread", got5)
+        self.assertEqual(got5["chat_kind"], "direct")
+        self.c.channel_send({"ref": "r5", "text": "answer dm off", "kind": "answer", "reply_to": "m5"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "m5")
+        self.assertFalse(self.backend.sent_calls[-1]["reply_in_thread"])
+        self.c.topics = True
 
         # With agent_reply_in_thread enabled (default), quoted follow-ups keep legacy root targeting in thread.
         self.c.reply_in_thread = True

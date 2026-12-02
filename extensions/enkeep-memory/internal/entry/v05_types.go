@@ -498,22 +498,23 @@ type PortraitExportView struct {
 // objective Facts/Commitments/Advice feed person:fact:<id> (general), while PortraitSummary, Inferred,
 // UserEvals, and attributed ReportedMentions feed person:portrait:<id> (relationships scene-gated).
 type PersonPortraitExport struct {
-	Person           string   `json:"person"` // "person:<id>"
-	Name             string   `json:"name"`
-	Aliases          []string `json:"aliases,omitempty"`
-	PortraitTier     string   `json:"portrait_tier,omitempty"` // focus | standard | normal | excluded
-	LocalOnly        bool     `json:"local_only,omitempty"`
-	Subjects         []string `json:"subjects,omitempty"`
-	PortraitSummary  string   `json:"portrait_summary,omitempty"`
-	Facts            []string `json:"facts,omitempty"`
-	Commitments      []string `json:"commitments,omitempty"`
-	Advice           string   `json:"advice,omitempty"`
-	Inferred         []string `json:"inferred,omitempty"`
-	UserEvals        []string `json:"user_evals,omitempty"`
-	ReportedMentions []string `json:"reported_mentions,omitempty"` // carries explicit speaker attribution
-	EvidenceIDs      []string `json:"evidence_ids,omitempty"`
-	OriginSpace      string   `json:"origin_space,omitempty"`
-	UpdatedAt        string   `json:"updated_at,omitempty"`
+	Person           string         `json:"person"` // "person:<id>"
+	Name             string         `json:"name"`
+	Aliases          []string       `json:"aliases,omitempty"`
+	DerivedAliases   []DerivedAlias `json:"derived_aliases,omitempty"` // read-only graph aliases for Subjects matching only
+	PortraitTier     string         `json:"portrait_tier,omitempty"`   // focus | standard | normal | excluded
+	LocalOnly        bool           `json:"local_only,omitempty"`
+	Subjects         []string       `json:"subjects,omitempty"`
+	PortraitSummary  string         `json:"portrait_summary,omitempty"`
+	Facts            []string       `json:"facts,omitempty"`
+	Commitments      []string       `json:"commitments,omitempty"`
+	Advice           string         `json:"advice,omitempty"`
+	Inferred         []string       `json:"inferred,omitempty"`
+	UserEvals        []string       `json:"user_evals,omitempty"`
+	ReportedMentions []string       `json:"reported_mentions,omitempty"` // carries explicit speaker attribution
+	EvidenceIDs      []string       `json:"evidence_ids,omitempty"`
+	OriginSpace      string         `json:"origin_space,omitempty"`
+	UpdatedAt        string         `json:"updated_at,omitempty"`
 }
 
 // ExitTrace disposition and exclusion reason constants (v0.5 §6.1).

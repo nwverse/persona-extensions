@@ -48,6 +48,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -1427,6 +1428,7 @@ func hardevalRun(args []string) error {
 		bk := fmt.Sprint(budget)
 		res.Score[bk], res.Chars[bk], res.PerQ[bk] = map[string]map[string]float64{}, map[string]int{}, map[string]map[string]int{}
 		for project, gq := range groups {
+			memguard.EnsureHeadroomThrottled()
 			f := all
 			if project != "" {
 				f = heFilter{leak: all.leak, units: all.units, project: project}

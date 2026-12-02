@@ -66,10 +66,34 @@ func packagedManifest(raw []byte) []byte {
 	return data
 }
 
+// isServeArgs reports whether CLI arguments (os.Args[1:]) invoke daemon/serve or manifest mode
+// rather than an offline batch CLI subcommand.
+func isServeArgs(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	switch args[0] {
+	case "serve", "manifest":
+		return true
+	default:
+		return false
+	}
+}
+
+// memguardConfigForArgs selects the 320 MiB daemon guardrail for serve/manifest mode and the
+// min(1536 MiB, 50% hostRAM) / GOGC=100 tier for offline batch CLI subcommands (hardeval, migrate-*, replay, etc.).
+// ENKEEP_MEMORY_LIMIT_MIB continues to override both tiers inside memguard.Apply.
+func memguardConfigForArgs(args []string, logf func(format string, args ...any)) memguard.Config {
+	if isServeArgs(args) {
+		return memguard.Config{Logf: logf}
+	}
+	return memguard.OfflineConfig(logf)
+}
+
 func main() {
-	memguard.Apply(memguard.Config{
-		Logf: func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) },
-	})
+	memguard.Apply(memguardConfigForArgs(os.Args[1:], func(f string, args ...any) {
+		log.Printf("enkeep-memory: "+f, args...)
+	}))
 	if len(os.Args) > 1 { // an offline command: the environment's ops terms (migrate-v04/v05 add the state's own file)
 		installOpsTerms("")
 	}

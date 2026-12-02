@@ -209,6 +209,7 @@ func (s *State) InternStrings() {
 		e.Sensitive = internStr(e.Sensitive)
 		e.OriginSpace = internStr(e.OriginSpace)
 		e.MemoryClass = entry.MemoryClass(internStr(string(e.MemoryClass)))
+		e.MemoryClassV06 = entry.MemoryClass(internStr(string(e.MemoryClassV06)))
 		e.Clock = entry.ClockKind(internStr(string(e.Clock)))
 		e.LedgerRef = internStr(e.LedgerRef)
 		e.TrustLevel = internStr(e.TrustLevel)
@@ -256,6 +257,14 @@ func (s *State) InternStrings() {
 		e.Kinds = compactSlice(e.Kinds)
 		for i := range e.Kinds {
 			e.Kinds[i] = internStr(e.Kinds[i])
+		}
+		e.ObservedSceneTypes = compactSlice(e.ObservedSceneTypes)
+		for i := range e.ObservedSceneTypes {
+			e.ObservedSceneTypes[i] = internStr(e.ObservedSceneTypes[i])
+		}
+		e.ObservedUserWeeks = compactSlice(e.ObservedUserWeeks)
+		for i := range e.ObservedUserWeeks {
+			e.ObservedUserWeeks[i] = internStr(e.ObservedUserWeeks[i])
 		}
 		e.Members = compactSlice(e.Members)
 		e.Counters = compactSlice(e.Counters)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 
@@ -317,5 +318,41 @@ func TestMigrateCommand(t *testing.T) {
 	}
 	if err := migrate(nil); err == nil {
 		t.Fatal("missing -state accepted")
+	}
+}
+
+func TestMemguardConfigForArgs(t *testing.T) {
+	// Daemon/serve and manifest invocations must keep default 320 MiB / GOGC=50 policy.
+	for _, args := range [][]string{nil, {}, {"serve"}, {"serve", "-extra"}, {"manifest"}} {
+		cfg := memguardConfigForArgs(args, nil)
+		if cfg.LimitMiB != 0 || cfg.GOGC != 0 {
+			t.Errorf("args=%v got LimitMiB=%d GOGC=%d, want 0/0 (serve default)", args, cfg.LimitMiB, cfg.GOGC)
+		}
+		limBytes, src := memguard.ComputeLimit(0, cfg.LimitMiB, 0)
+		if limBytes/memguard.MiB != memguard.DefaultLimitMiB || src != "default" {
+			t.Errorf("args=%v ComputeLimit = %dMiB (%s), want %dMiB (default)", args, limBytes/memguard.MiB, src, memguard.DefaultLimitMiB)
+		}
+	}
+
+	// Offline batch CLI subcommands receive the offline tier (min(1536, 50% hostRAM), GOGC=100)
+	// while still honoring ENKEEP_MEMORY_LIMIT_MIB as highest priority.
+	for _, sub := range []string{"hardeval", "migrate-v05", "migrate-v06", "replay", "review-bundle", "compact-state", "accept"} {
+		cfg := memguardConfigForArgs([]string{sub}, nil)
+		if cfg.LimitMiB < memguard.MinLimitMiB || cfg.LimitMiB > memguard.OfflineMaxLimitMiB {
+			t.Errorf("sub=%q LimitMiB=%d out of [%d, %d]", sub, cfg.LimitMiB, memguard.MinLimitMiB, memguard.OfflineMaxLimitMiB)
+		}
+		if cfg.GOGC != memguard.OfflineGOGC {
+			t.Errorf("sub=%q GOGC=%d, want %d", sub, cfg.GOGC, memguard.OfflineGOGC)
+		}
+		// Without env override, offline config takes effect.
+		limBytes, src := memguard.ComputeLimit(0, cfg.LimitMiB, 512*memguard.MiB)
+		if limBytes/memguard.MiB != int64(cfg.LimitMiB) || src != "config" {
+			t.Errorf("sub=%q without env ComputeLimit = %dMiB (%s), want %dMiB (config)", sub, limBytes/memguard.MiB, src, cfg.LimitMiB)
+		}
+		// With ENKEEP_MEMORY_LIMIT_MIB set, env still overrides offline config.
+		envBytes, envSrc := memguard.ComputeLimit(512, cfg.LimitMiB, 0)
+		if envBytes/memguard.MiB != 512 || envSrc != "env" {
+			t.Errorf("sub=%q with env=512 ComputeLimit = %dMiB (%s), want 512MiB (env)", sub, envBytes/memguard.MiB, envSrc)
+		}
 	}
 }
