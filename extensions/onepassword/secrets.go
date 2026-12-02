@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	op "github.com/1password/onepassword-sdk-go"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -54,11 +55,11 @@ func (a *app) secrets(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		// Words for a page or a card never have the user authorize op (quiet.go): Persona keeps the words it got, and
 		// shows the reference itself until op can answer without asking.
-		title, detail, err := a.describe(withQuiet(ctx), ref)
+		d, err := a.describe(withQuiet(ctx), ref)
 		if err != nil {
 			return nil, err
 		}
-		return wire.SecretsDescribeResult{Title: title, Detail: detail}, nil
+		return d, nil
 	case "resolve":
 		var in wire.SecretsResolveParams
 		if err := readSecrets(raw, &in, &in.Contribution); err != nil {
@@ -133,14 +134,26 @@ func parseReference(s string) (reference, bool) {
 	return r, true
 }
 
+// described is secrets.describe's answer: Persona's SecretsDescribeResult, with the item's websites and the field's
+// kind, which Persona checks before it fills a field in the browser (its docs/extensions/secret-providers.md "Filling
+// a page in the browser"). Kept here until the SDK copy has the fields.
+type described struct {
+	Title    string   `json:"title"`
+	Detail   string   `json:"detail,omitempty"`
+	Websites []string `json:"websites,omitempty"`
+	Kind     string   `json:"kind,omitempty"`
+}
+
 // describe names what a reference points at for people: "item › field", and the vault alone as the detail. The names
 // come from the item as 1Password has it (scrubbed of every value, as the tools' are), or from the reference itself when
-// it cannot be found (not found, more than one, an error of 1Password's): Persona shows these, it never decides anything
-// by them. When op on the computer would have to ask the user first (quiet.go), it answers not_signed_in instead, so
-// Persona keeps no words made from the reference alone and asks again later.
-func (a *app) describe(ctx context.Context, r reference) (title, detail string, err error) {
-	title, detail = joinNames(r.item, r.section, r.field), r.vault
-	vault, item, section, field, ok, err := a.lookup(ctx, r)
+// it cannot be found (not found, more than one, an error of 1Password's): Persona shows these. A found item also gives
+// its websites (scheme, host and path, as the tools list them) and the field's kind (fieldKind): a browser fill goes
+// only to a page of one of those sites, into a field of that kind; one not found gives neither, and Persona fills
+// nothing with it. When op on the computer would have to ask the user first (quiet.go), it answers not_signed_in
+// instead, so Persona keeps no words made from the reference alone and asks again later.
+func (a *app) describe(ctx context.Context, r reference) (described, error) {
+	d := described{Title: joinNames(r.item, r.section, r.field), Detail: r.vault}
+	f, ok, err := a.lookup(ctx, r)
 	a.mu.Lock()
 	token, t := a.token, textsFor(a.locale)
 	onComputer := a.machine != ""
@@ -150,12 +163,36 @@ func (a *app) describe(ctx context.Context, r reference) (title, detail string, 
 		if title == "" {
 			title, guide = t.opLocked, t.opLockedGuide
 		}
-		return "", "", &ext.Error{Code: "not_signed_in", Message: title + ". " + guide}
+		return described{}, &ext.Error{Code: "not_signed_in", Message: title + ". " + guide}
 	}
 	if ok {
-		title, detail = joinNames(item, section, field), vault
+		d.Title, d.Detail, d.Kind = joinNames(f.item, f.section, f.field), f.vault, fieldKind(f.fieldType)
+		for _, w := range f.websites {
+			if len(d.Websites) < describeWebsitesMost {
+				d.Websites = append(d.Websites, redact(w, token))
+			}
+		}
 	}
-	return oneLine(redact(title, token), describeTitleMost), oneLine(redact(detail, token), describeDetailMost), nil
+	d.Title, d.Detail = oneLine(redact(d.Title, token), describeTitleMost), oneLine(redact(d.Detail, token), describeDetailMost)
+	return d, nil
+}
+
+// describeWebsitesMost is the most websites describe gives (Persona's schema allows 50).
+const describeWebsitesMost = 50
+
+// fieldKind is what Persona may fill a field's value into: a one-time password's secret (otp: Persona fills the current
+// code, never the secret), a value 1Password keeps concealed (a password field only), or other text; "" for a type
+// it does not know.
+func fieldKind(fieldType string) string {
+	switch op.ItemFieldType(fieldType) {
+	case op.ItemFieldTypeTOTP:
+		return "otp"
+	case op.ItemFieldTypeConcealed, op.ItemFieldTypeCreditCardNumber, op.ItemFieldTypeSSHKey:
+		return "concealed"
+	case "":
+		return ""
+	}
+	return "text"
 }
 
 // joinNames is "item › field", or "item › section › field" when the section is needed to tell the field from another.
@@ -166,30 +203,37 @@ func joinNames(item, section, field string) string {
 	return item + " › " + section + " › " + field
 }
 
+// lookedUp is what lookup found of a reference: the names describe gives, the item's websites and the field's type.
+type lookedUp struct {
+	vault, item, section, field string
+	websites                    []string
+	fieldType                   string
+}
+
 // lookup finds a reference's vault, item and field by ID or by name (case aside; a name must match one only), and the
 // field's section when another field of the item has its name (two "password" fields in two sections read alike
 // otherwise on the card the user approves).
-func (a *app) lookup(ctx context.Context, r reference) (vault, item, section, field string, ok bool, err error) {
+func (a *app) lookup(ctx context.Context, r reference) (f lookedUp, ok bool, err error) {
 	// Through the cache (cache.go): a name the kept answers lack is looked up again once, as it may be new.
 	vaults, err := a.vaultsHaving(ctx, func(v vaultInfo) bool {
 		return v.ID == r.vault || strings.EqualFold(strings.TrimSpace(v.Title), r.vault)
 	})
 	if err != nil {
-		return "", "", "", "", false, err
+		return lookedUp{}, false, err
 	}
 	v, found := pick(vaults, r.vault, func(v vaultInfo) (string, string) { return v.ID, v.Title })
 	if !found {
-		return "", "", "", "", false, nil
+		return lookedUp{}, false, nil
 	}
 	items, err := a.itemsHaving(ctx, v.ID, func(it itemInfo) bool {
 		return it.ID == r.item || strings.EqualFold(strings.TrimSpace(it.Title), r.item)
 	})
 	if err != nil {
-		return "", "", "", "", false, err
+		return lookedUp{}, false, err
 	}
 	it, found := pick(items, r.item, func(it itemInfo) (string, string) { return it.ID, it.Title })
 	if !found {
-		return "", "", "", "", false, nil
+		return lookedUp{}, false, nil
 	}
 	// Names compare by their keys (nameKey): the kept names may be scrubbed of a value the reference spells out.
 	sectionKey, fieldKey := a.metaNameKey(r.section), a.metaNameKey(r.field)
@@ -200,7 +244,7 @@ func (a *app) lookup(ctx context.Context, r reference) (vault, item, section, fi
 		return inSection(f) && (f.ID == r.field || f.TitleKey == fieldKey)
 	})
 	if err != nil {
-		return "", "", "", "", false, err
+		return lookedUp{}, false, err
 	}
 	match := -1
 	for i, f := range d.Fields {
@@ -213,13 +257,13 @@ func (a *app) lookup(ctx context.Context, r reference) (vault, item, section, fi
 		}
 		if f.TitleKey == fieldKey {
 			if match >= 0 {
-				return "", "", "", "", false, nil // two fields of that name: 1Password would not resolve it either
+				return lookedUp{}, false, nil // two fields of that name: 1Password would not resolve it either
 			}
 			match = i
 		}
 	}
 	if match < 0 {
-		return "", "", "", "", false, nil
+		return lookedUp{}, false, nil
 	}
 	named := 0
 	for _, f := range d.Fields {
@@ -227,10 +271,12 @@ func (a *app) lookup(ctx context.Context, r reference) (vault, item, section, fi
 			named++
 		}
 	}
+	f = lookedUp{vault: clip(redact(v.Title, ""), describeDetailMost), item: d.Title, field: d.Fields[match].Title,
+		websites: d.Websites, fieldType: d.Fields[match].Type}
 	if named > 1 {
-		section = d.Fields[match].Section
+		f.section = d.Fields[match].Section
 	}
-	return clip(redact(v.Title, ""), describeDetailMost), d.Title, section, d.Fields[match].Title, true, nil
+	return f, true, nil
 }
 
 // pick is the one entry whose ID is want, else the only one whose name is want (case aside).
