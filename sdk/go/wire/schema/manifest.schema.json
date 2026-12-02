@@ -453,9 +453,32 @@
         "id": {"$ref": "#/$defs/ID"},
         "title": {"type": "string", "maxLength": 40, "description": "What the extension's contributions list calls it; the id when absent."},
         "dir": {"type": "string", "description": "The directory, relative to the package (or to the data directory with source data)."},
-        "source": {"$ref": "#/$defs/ContentSource"}
+        "source": {"$ref": "#/$defs/ContentSource"},
+        "programs": {
+          "type": "object", "minProperties": 1, "maxProperties": 2,
+          "propertyNames": {"$ref": "#/$defs/SkillProgramName"},
+          "additionalProperties": {
+            "type": "object", "minProperties": 1,
+            "propertyNames": {"pattern": "^(darwin|linux|windows)-[a-z0-9]+$"},
+            "additionalProperties": {"$ref": "#/$defs/PackagePath", "not": {"const": "personad"}},
+            "description": "One program's builds: a package path per platform, not the hub's own binary."
+          },
+          "description": "Programs the skill runs, by name (docs \"Programs in a skill\", #16265): each one package path per darwin-<arch>, linux-<arch> or windows-<arch>. The assistant's computer gets only its own platform's, at bin/<name> in the skill (bin/<name>.exe on Windows). At most 2; not with source data. Hubs before them refuse the manifest."
+        }
       },
-      "required": ["id", "dir"]
+      "required": ["id", "dir"],
+      "allOf": [
+        {"description": "programs: not for a skill from the data directory.", "anyOf": [
+          {"not": {"required": ["programs"]}},
+          {"not": {"required": ["source"], "properties": {"source": {"const": "data"}}}}
+        ]}
+      ]
+    },
+    "SkillProgramName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "not": {"pattern": "^(con|prn|aux|nul|com[0-9]|lpt[0-9])$"},
+      "description": "A skill program's name: its file in the skill's bin directory; not a name Windows keeps for a device."
     },
     "WebShellID": {
       "type": "string",
@@ -834,6 +857,18 @@
       },
       "required": ["id"]
     },
+    "ConnectorWritePolicy": {
+      "description": "One write action's policy (docs/extensions/connectors.md \"Write policies\").",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {"type": "string", "minLength": 1, "description": "The exact action name, the connector's id and _ first."},
+        "reversible": {"type": "boolean", "description": "What it does can be undone afterwards."},
+        "resource_arg": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$", "description": "The top-level string argument naming the resource it writes to."},
+        "ledger": {"type": "string", "enum": ["rulebook"], "description": "Its only effect is this hub-guarded ledger (needs reversible and resource_arg)."}
+      },
+      "required": ["action"]
+    },
     "ConnectorItem": {
       "description": "The connector protocol's manifest (docs/protocol/connector-protocol.md).",
       "type": "object",
@@ -846,6 +881,7 @@
         "agent_tools": {"type": "array", "items": {"type": "string"}},
         "unlisted": {"type": "array", "items": {"type": "string"}},
         "confirm_always": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "#/$defs/ConnectorWritePolicy"}},
         "poll_seconds": {"type": "integer", "minimum": 0},
         "kinds": {"type": "array", "items": {"type": "string"}},
         "kind_descriptions": {"type": "object", "additionalProperties": {"type": "string"}},

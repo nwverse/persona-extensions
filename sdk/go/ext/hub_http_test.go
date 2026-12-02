@@ -443,7 +443,7 @@ func TestHubHTTPTodosRoutes(t *testing.T) {
 	if !list.Partial || !list.ClosedHasMore || list.ClosedNextCursor != "closed_2" || len(list.Todos) != 1 {
 		t.Fatalf("ListTodos result = %+v", list)
 	}
-	if list.Todos[0].ExternalRun == nil || list.Todos[0].ExternalRun.Status != TodoExternalRunStatusRunning || !list.Todos[0].ExternalRun.Status.Valid() {
+	if list.Todos[0].ExternalRun == nil || list.Todos[0].ExternalRun.Status != wire.TodoEventExternalRunStatusRunning || !list.Todos[0].ExternalRun.Status.Valid() {
 		t.Fatalf("ListTodos external_run = %+v", list.Todos[0].ExternalRun)
 	}
 	if list.Todos[0].Responsible == nil || list.Todos[0].Responsible.Name != "ci-runner" {
@@ -558,10 +558,10 @@ func TestHubHTTPTodosRoutes(t *testing.T) {
 	}
 
 	// 7. PutTodoExternalRun (validated with DisallowUnknownFields)
-	extRun := TodoExternalRun{
+	extRun := wire.TodoEventExternalRun{
 		Source:    "ci",
 		RunID:     "run-42",
-		Status:    TodoExternalRunStatusDone,
+		Status:    wire.TodoEventExternalRunStatusDone,
 		Summary:   "Build green",
 		URL:       "https://ci.example.com/runs/42",
 		UpdatedAt: now,
@@ -881,7 +881,7 @@ func TestHubHTTPPathEscapingAndTraversalRejection(t *testing.T) {
 		if _, err := c.RecordTodoOutcome(ctx, bad, TodoOutcomeRequest{Question: "q", Choice: "c"}); err == nil {
 			t.Errorf("RecordTodoOutcome(%q) succeeded, want error", bad)
 		}
-		if _, err := c.PutTodoExternalRun(ctx, bad, TodoExternalRun{Source: "ci", RunID: "r", Status: TodoExternalRunStatusRunning, UpdatedAt: time.Now().UTC()}); err == nil {
+		if _, err := c.PutTodoExternalRun(ctx, bad, wire.TodoEventExternalRun{Source: "ci", RunID: "r", Status: wire.TodoEventExternalRunStatusRunning, UpdatedAt: time.Now().UTC()}); err == nil {
 			t.Errorf("PutTodoExternalRun(%q) succeeded, want error", bad)
 		}
 		if _, err := c.DeleteTodoExternalRun(ctx, bad); err == nil {
@@ -913,7 +913,7 @@ func TestHubHTTPPathEscapingAndTraversalRejection(t *testing.T) {
 			return err
 		}, "/api/v1/todos/" + wantEscaped + "/decisions"},
 		{"PutTodoExternalRun", func() error {
-			_, err := c.PutTodoExternalRun(ctx, tricky, TodoExternalRun{Source: "ci", RunID: "r", Status: TodoExternalRunStatusRunning, UpdatedAt: time.Now().UTC()})
+			_, err := c.PutTodoExternalRun(ctx, tricky, wire.TodoEventExternalRun{Source: "ci", RunID: "r", Status: wire.TodoEventExternalRunStatusRunning, UpdatedAt: time.Now().UTC()})
 			return err
 		}, "/api/v1/todos/" + wantEscaped + "/external-run"},
 		{"DeleteTodoExternalRun", func() error { _, err := c.DeleteTodoExternalRun(ctx, tricky); return err }, "/api/v1/todos/" + wantEscaped + "/external-run"},
@@ -1098,15 +1098,15 @@ func TestHubHTTPEnumValidation(t *testing.T) {
 		t.Error("unknown OutsideDecisionSourceKind should not be valid")
 	}
 
-	for _, s := range []TodoExternalRunStatus{
-		TodoExternalRunStatusRunning, TodoExternalRunStatusWaiting, TodoExternalRunStatusDone,
-		TodoExternalRunStatusFailed, TodoExternalRunStatusCancelled,
+	for _, s := range []wire.TodoEventExternalRunStatus{
+		wire.TodoEventExternalRunStatusRunning, wire.TodoEventExternalRunStatusWaiting, wire.TodoEventExternalRunStatusDone,
+		wire.TodoEventExternalRunStatusFailed, wire.TodoEventExternalRunStatusCancelled,
 	} {
 		if !s.Valid() {
 			t.Errorf("%q should be valid", s)
 		}
 	}
-	if TodoExternalRunStatus("unknown").Valid() {
-		t.Error("unknown TodoExternalRunStatus should not be valid")
+	if wire.TodoEventExternalRunStatus("unknown").Valid() {
+		t.Error("unknown wire.TodoEventExternalRunStatus should not be valid")
 	}
 }

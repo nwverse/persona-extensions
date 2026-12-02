@@ -428,6 +428,7 @@
         "agent_tools": {"type": "array", "items": {"type": "string"}},
         "unlisted": {"type": "array", "items": {"type": "string"}},
         "confirm_always": {"type": "array", "items": {"type": "string"}},
+        "write_policies": {"type": "array", "maxItems": 64, "description": "Promises about some write actions (docs/extensions/connectors.md \"Write policies\"): each exact action at most once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the same resource in one conversation for a short while; resource_arg: the top-level string argument naming that resource; ledger \"rulebook\": its only effect is the managed rulebook named by resource_arg, written through assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an action whose name sends, pays, deletes or touches credentials is refused.", "items": {"$ref": "manifest.schema.json#/$defs/ConnectorWritePolicy"}},
         "poll_seconds": {"type": "integer", "minimum": 0},
         "kinds": {"type": "array", "items": {"type": "string"}},
         "archive_sources": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
@@ -689,7 +690,8 @@
       "properties": {
         "supported": {"type": "boolean"},
         "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/ConnectorOutboundOption"}},
-        "canonical_target": {"type": "string", "maxLength": 256, "description": "Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to re-probe peer connectors in a second prepare phase."}
+        "canonical_target": {"type": "string", "maxLength": 256, "description": "Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to re-probe peer connectors in a second prepare phase."},
+        "reply_preview": {"type": "string", "maxLength": 240, "description": "Optional concise single-line preview of the replied-to message when reply_to was verified in this conversation."}
       },
       "required": ["supported"]
     },

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.5.4",
+  "version": "0.6.0",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -12,7 +12,7 @@
     "memory"
   ],
   "engines": {
-    "persona": ">=202611122324",
+    "persona": ">=202612020820",
     "extension_protocol": 1
   },
   "runtime": {
@@ -118,6 +118,26 @@
           "enkeep_mark_wrong",
           "enkeep_overview_run",
           "enkeep_people_manage"
+        ],
+        "write_policies": [
+          {
+            "action": "enkeep_rule_upsert",
+            "reversible": true,
+            "resource_arg": "rulebook",
+            "ledger": "rulebook"
+          },
+          {
+            "action": "enkeep_rule_import",
+            "reversible": true,
+            "resource_arg": "rulebook",
+            "ledger": "rulebook"
+          },
+          {
+            "action": "enkeep_rule_retire",
+            "reversible": true,
+            "resource_arg": "rulebook",
+            "ledger": "rulebook"
+          }
         ]
       }
     ]
@@ -347,6 +367,16 @@
         "title": "人物画像双通道私密出口",
         "description": "开启后，在客观事实通道之外额外导出带关系敏感标签（relationships）的人物综合画像供私有对话召回；关闭则仅导出客观事实与承诺",
         "default": true
+      },
+      "standing_auto_promote": {
+        "type": "string",
+        "title": "常驻自动晋升",
+        "description": "shadow（默认，影子模式）：账本规则自动晋升常驻、再犯自动升 [硬]、7 天热槽新规则三路都只记入影子晋升清单，不生效；active：通过全部安全闸的规则按 11-07 门槛自动生效。环境变量 ENKEEP_STANDING_AUTO_PROMOTE 优先",
+        "default": "shadow",
+        "enum": [
+          "shadow",
+          "active"
+        ]
       },
       "auto_apply_min_precision": {
         "type": "number",

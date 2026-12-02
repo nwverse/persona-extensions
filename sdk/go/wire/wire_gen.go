@@ -433,6 +433,10 @@ type SkillItem struct {
 	// The directory, relative to the package (or to the data directory with source data).
 	Dir    string `json:"dir"`
 	Source string `json:"source,omitempty"`
+	// Programs the skill runs, by name (docs "Programs in a skill", #16265): each one package path per darwin-<arch>,
+	// linux-<arch> or windows-<arch>. The assistant's computer gets only its own platform's, at bin/<name> in the skill
+	// (bin/<name>.exe on Windows). At most 2; not with source data. Hubs before them refuse the manifest.
+	Programs map[string]map[string]string `json:"programs,omitempty"`
 }
 
 // WebShellID: identifies one web_shells contribution within its extension.
@@ -873,21 +877,41 @@ type AgentFilterItem struct {
 	FirstMessagePrefixes []string `json:"first_message_prefixes,omitempty"`
 }
 
+// ConnectorWritePolicy: one write action's policy (docs/extensions/connectors.md "Write policies").
+type ConnectorWritePolicy struct {
+	// The exact action name, the connector's id and _ first.
+	Action string `json:"action"`
+	// What it does can be undone afterwards.
+	Reversible bool `json:"reversible,omitempty"`
+	// The top-level string argument naming the resource it writes to.
+	ResourceArg string `json:"resource_arg,omitempty"`
+	// Its only effect is this hub-guarded ledger (needs reversible and resource_arg).
+	Ledger string `json:"ledger,omitempty"`
+}
+
 // ConnectorItem: the connector protocol's manifest (docs/protocol/connector-protocol.md).
 type ConnectorItem struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	Capabilities     []string          `json:"capabilities"`
-	Hosts            []string          `json:"hosts,omitempty"`
-	AgentTools       []string          `json:"agent_tools,omitempty"`
-	Unlisted         []string          `json:"unlisted,omitempty"`
-	ConfirmAlways    []string          `json:"confirm_always,omitempty"`
-	PollSeconds      int               `json:"poll_seconds,omitempty"`
-	Kinds            []string          `json:"kinds,omitempty"`
-	KindDescriptions map[string]string `json:"kind_descriptions,omitempty"`
-	ArchiveSources   []string          `json:"archive_sources,omitempty"`
-	MetaDescription  string            `json:"meta_description,omitempty"`
-	CLI              string            `json:"cli,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Capabilities  []string `json:"capabilities"`
+	Hosts         []string `json:"hosts,omitempty"`
+	AgentTools    []string `json:"agent_tools,omitempty"`
+	Unlisted      []string `json:"unlisted,omitempty"`
+	ConfirmAlways []string `json:"confirm_always,omitempty"`
+	// Promises about some write actions (docs/extensions/connectors.md "Write policies"): each exact action at most
+	// once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the
+	// same resource in one conversation for a short while; resource_arg: the top-level string argument naming that
+	// resource; ledger "rulebook": its only effect is the managed rulebook named by resource_arg, written through
+	// assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation
+	// among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an
+	// action whose name sends, pays, deletes or touches credentials is refused.
+	WritePolicies    []ConnectorWritePolicy `json:"write_policies,omitempty"`
+	PollSeconds      int                    `json:"poll_seconds,omitempty"`
+	Kinds            []string               `json:"kinds,omitempty"`
+	KindDescriptions map[string]string      `json:"kind_descriptions,omitempty"`
+	ArchiveSources   []string               `json:"archive_sources,omitempty"`
+	MetaDescription  string                 `json:"meta_description,omitempty"`
+	CLI              string                 `json:"cli,omitempty"`
 	// The connector sends messages in the user's name by itself, not through the hub's write gate (a read tool that also
 	// replies, say). Its program may then record each one in the sent-as-user ledger with sent.record, and the install
 	// preview says so.
@@ -1859,8 +1883,10 @@ type TextLookupSavedResult struct {
 }
 
 // SecretPurpose: what a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a
-// launcher's or model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent
-// run after the user approved it on the phone, id the variable's name, machine and session the Agent's).
+// launcher's or model provider's key, id its name, machine the computer it goes to), agent_run (handed to one Agent
+// run after the user approved it on the phone, id the variable's name, machine and session the Agent's) or fill
+// (filled into a page in the browser after the user approved it on the phone, id the site's host, machine the
+// computer).
 type SecretPurpose struct {
 	Kind    string `json:"kind"`
 	ID      string `json:"id"`
@@ -1874,10 +1900,40 @@ type SecretsDescribeParams struct {
 	Reference    string `json:"reference"`
 }
 
-// SecretsDescribeResult: what secrets.describe answers: words for people (the item and field), never a value.
+// SecretsDescribeResult: what secrets.describe answers: words for people (the item and field), never a value. A
+// provider whose items keep websites says them too, with the field's kind: a fill in the browser goes only to a page
+// on one of the item's websites, and only into a field that fits its kind.
 type SecretsDescribeResult struct {
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitempty"`
+	// The item's websites, scheme, host and path only (never a user name, password, query or fragment); none for an item
+	// without any.
+	Websites []string        `json:"websites,omitempty"`
+	Kind     SecretFieldKind `json:"kind,omitempty"`
+}
+
+// SecretFieldKind: A referenced field's kind, which fields a browser fill may put its value into: concealed (a
+// password: a password field only), otp (a one-time password's secret: the current code goes in, never the secret) or
+// text (anything else).
+// A value this side does not know keeps its raw string and is not Valid.
+type SecretFieldKind string
+
+const (
+	SecretFieldKindConcealed SecretFieldKind = "concealed"
+	SecretFieldKindOtp       SecretFieldKind = "otp"
+	SecretFieldKindText      SecretFieldKind = "text"
+)
+
+// SecretFieldKinds are the values of SecretFieldKind, in order.
+var SecretFieldKinds = []SecretFieldKind{SecretFieldKindConcealed, SecretFieldKindOtp, SecretFieldKindText}
+
+// Valid reports whether v is one of SecretFieldKinds.
+func (v SecretFieldKind) Valid() bool {
+	switch v {
+	case SecretFieldKindConcealed, SecretFieldKindOtp, SecretFieldKindText:
+		return true
+	}
+	return false
 }
 
 // SecretsResolveParams: secrets.resolve's parameters: the reference and what it is resolved for. Only the manager
@@ -4219,19 +4275,27 @@ type ConnectorInitParams struct {
 // ConnectorManifest: what the program says it is: init's answer, and connector.manifest's. The fields are
 // ConnectorItem's (manifest.schema.json) with the protocol.
 type ConnectorManifest struct {
-	Protocol        int      `json:"protocol"`
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Capabilities    []string `json:"capabilities"`
-	Hosts           []string `json:"hosts,omitempty"`
-	AgentTools      []string `json:"agent_tools,omitempty"`
-	Unlisted        []string `json:"unlisted,omitempty"`
-	ConfirmAlways   []string `json:"confirm_always,omitempty"`
-	PollSeconds     int      `json:"poll_seconds,omitempty"`
-	Kinds           []string `json:"kinds,omitempty"`
-	ArchiveSources  []string `json:"archive_sources,omitempty"`
-	MetaDescription string   `json:"meta_description,omitempty"`
-	CLI             string   `json:"cli,omitempty"`
+	Protocol      int      `json:"protocol"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Capabilities  []string `json:"capabilities"`
+	Hosts         []string `json:"hosts,omitempty"`
+	AgentTools    []string `json:"agent_tools,omitempty"`
+	Unlisted      []string `json:"unlisted,omitempty"`
+	ConfirmAlways []string `json:"confirm_always,omitempty"`
+	// Promises about some write actions (docs/extensions/connectors.md "Write policies"): each exact action at most
+	// once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the
+	// same resource in one conversation for a short while; resource_arg: the top-level string argument naming that
+	// resource; ledger "rulebook": its only effect is the managed rulebook named by resource_arg, written through
+	// assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation
+	// among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an
+	// action whose name sends, pays, deletes or touches credentials is refused.
+	WritePolicies   []ConnectorWritePolicy `json:"write_policies,omitempty"`
+	PollSeconds     int                    `json:"poll_seconds,omitempty"`
+	Kinds           []string               `json:"kinds,omitempty"`
+	ArchiveSources  []string               `json:"archive_sources,omitempty"`
+	MetaDescription string                 `json:"meta_description,omitempty"`
+	CLI             string                 `json:"cli,omitempty"`
 }
 
 // ConnectorParams: the params of a call without any of its own (status, tools.list, actions.list, inbox.collect,
@@ -4579,6 +4643,8 @@ type ConnectorOutboundPrepareResult struct {
 	// Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to
 	// re-probe peer connectors in a second prepare phase.
 	CanonicalTarget string `json:"canonical_target,omitempty"`
+	// Optional concise single-line preview of the replied-to message when reply_to was verified in this conversation.
+	ReplyPreview string `json:"reply_preview,omitempty"`
 }
 
 // ConnectorOutboundSendParams: outbound.send delivers one message after explicit owner approval on the chosen sender
@@ -6504,6 +6570,27 @@ type TodoEventExternalRun struct {
 	UpdatedAt time.Time                  `json:"updated_at"`
 }
 
+// TodoListSectionCounts: the rows in each section of the To-dos list, every section named, 0 when empty.
+type TodoListSectionCounts struct {
+	NeedsYou     int `json:"needs_you"`
+	CanWait      int `json:"can_wait"`
+	Working      int `json:"working"`
+	Waiting      int `json:"waiting"`
+	Todo         int `json:"todo"`
+	JustFinished int `json:"just_finished"`
+	Someday      int `json:"someday"`
+	Done         int `json:"done"`
+}
+
+// TodoListCounts: the numbers of the To-dos list that GET /api/v1/todos answers with (counts): open to-dos except
+// Someday, those that need the owner, those in progress (Working and Waiting), and the rows per section.
+type TodoListCounts struct {
+	Open       int                   `json:"open"`
+	NeedsYou   int                   `json:"needs_you"`
+	InProgress int                   `json:"in_progress"`
+	Sections   TodoListSectionCounts `json:"sections"`
+}
+
 // TodoChangedEvent: event.todo.changed: a to-do was created or deleted, or its title, whether it is done (or failed
 // to start), its supervisor, the thread it is bound to, its external responsible party or its external workflow run
 // changed. Changes within about a second of each other are told once, as the to-do is at the end of them. title,
@@ -7160,11 +7247,46 @@ type AssistantRulebookWriters struct {
 	AppUI bool     `json:"app_ui,omitempty"`
 }
 
+// AssistantLedgerEntryID: an entry of the assistant's unified ledger, as assistant.entries.list and
+// assistant.entries.write name it.
+type AssistantLedgerEntryID string
+
+// String returns the ID as it is on the wire.
+func (v AssistantLedgerEntryID) String() string { return string(v) }
+
+// AssistantRulebookComputerID: the machine id of a computer a managed rulebook names.
+type AssistantRulebookComputerID string
+
+// String returns the ID as it is on the wire.
+func (v AssistantRulebookComputerID) String() string { return string(v) }
+
+// AssistantEntryWithdrawStatus: what assistant.entries.withdraw makes of an active rule: superseded retires it, wrong
+// marks it wrong.
+// A value this side does not know keeps its raw string and is not Valid.
+type AssistantEntryWithdrawStatus string
+
+const (
+	AssistantEntryWithdrawStatusSuperseded AssistantEntryWithdrawStatus = "superseded"
+	AssistantEntryWithdrawStatusWrong      AssistantEntryWithdrawStatus = "wrong"
+)
+
+// AssistantEntryWithdrawStatuses are the values of AssistantEntryWithdrawStatus, in order.
+var AssistantEntryWithdrawStatuses = []AssistantEntryWithdrawStatus{AssistantEntryWithdrawStatusSuperseded, AssistantEntryWithdrawStatusWrong}
+
+// Valid reports whether v is one of AssistantEntryWithdrawStatuses.
+func (v AssistantEntryWithdrawStatus) Valid() bool {
+	switch v {
+	case AssistantEntryWithdrawStatusSuperseded, AssistantEntryWithdrawStatusWrong:
+		return true
+	}
+	return false
+}
+
 // AssistantRulebookMaterialize: an optional read-only copy on one computer, named by slug only (never a path).
 type AssistantRulebookMaterialize struct {
-	Enabled    bool   `json:"enabled,omitempty"`
-	MachineID  string `json:"machine_id,omitempty"`
-	TargetSlug string `json:"target_slug,omitempty"`
+	Enabled    bool                        `json:"enabled,omitempty"`
+	MachineID  AssistantRulebookComputerID `json:"machine_id,omitempty"`
+	TargetSlug string                      `json:"target_slug,omitempty"`
 }
 
 // AssistantRulebookConfig: one managed rulebook the owner set up (assistant.rulebooks).
@@ -7196,38 +7318,38 @@ type AssistantRulebooksListResult struct {
 // expected_head_id must still be the newest entry of its chain; idempotency_key makes a repeat answer the first write
 // with deduplicated true.
 type AssistantEntriesWriteParams struct {
-	Entry          AssistantLedgerEntry `json:"entry"`
-	OwnerUIToken   string               `json:"owner_ui_token,omitempty"`
-	CallerSession  string               `json:"caller_session,omitempty"`
-	ReplaceIds     []string             `json:"replace_ids,omitempty"`
-	ExpectedHeadID string               `json:"expected_head_id,omitempty"`
-	IdempotencyKey string               `json:"idempotency_key,omitempty"`
+	Entry          AssistantLedgerEntry     `json:"entry"`
+	OwnerUIToken   string                   `json:"owner_ui_token,omitempty"`
+	CallerSession  string                   `json:"caller_session,omitempty"`
+	ReplaceIds     []AssistantLedgerEntryID `json:"replace_ids,omitempty"`
+	ExpectedHeadID AssistantLedgerEntryID   `json:"expected_head_id,omitempty"`
+	IdempotencyKey string                   `json:"idempotency_key,omitempty"`
 }
 
 type AssistantEntriesWriteResult struct {
-	Entry        AssistantLedgerEntry `json:"entry"`
-	ID           string               `json:"id"`
-	HeadID       string               `json:"head_id"`
-	ReplacedIds  []string             `json:"replaced_ids,omitempty"`
-	Deduplicated bool                 `json:"deduplicated,omitempty"`
+	Entry        AssistantLedgerEntry     `json:"entry"`
+	ID           AssistantLedgerEntryID   `json:"id"`
+	HeadID       AssistantLedgerEntryID   `json:"head_id"`
+	ReplacedIds  []AssistantLedgerEntryID `json:"replaced_ids,omitempty"`
+	Deduplicated bool                     `json:"deduplicated,omitempty"`
 }
 
 // AssistantEntriesWithdrawParams: assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark
 // wrong one active rule of a registered rulebook, with a reason.
 type AssistantEntriesWithdrawParams struct {
-	ID             string `json:"id"`
-	Status         string `json:"status"`
-	Reason         string `json:"reason"`
-	OwnerUIToken   string `json:"owner_ui_token,omitempty"`
-	CallerSession  string `json:"caller_session,omitempty"`
-	ExpectedHeadID string `json:"expected_head_id,omitempty"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	ID             AssistantLedgerEntryID       `json:"id"`
+	Status         AssistantEntryWithdrawStatus `json:"status"`
+	Reason         string                       `json:"reason"`
+	OwnerUIToken   string                       `json:"owner_ui_token,omitempty"`
+	CallerSession  string                       `json:"caller_session,omitempty"`
+	ExpectedHeadID AssistantLedgerEntryID       `json:"expected_head_id,omitempty"`
+	IdempotencyKey string                       `json:"idempotency_key,omitempty"`
 }
 
 type AssistantEntriesWithdrawResult struct {
-	Entry  AssistantLedgerEntry `json:"entry"`
-	ID     string               `json:"id"`
-	HeadID string               `json:"head_id"`
+	Entry  AssistantLedgerEntry   `json:"entry"`
+	ID     AssistantLedgerEntryID `json:"id"`
+	HeadID AssistantLedgerEntryID `json:"head_id"`
 }
 
 type AssistantEntriesChangedEvent struct {
@@ -9867,6 +9989,7 @@ var newDef = map[string]func() any{
 	"ErrorReportsItem":               func() any { return new(ErrorReportsItem) },
 	"TunnelItem":                     func() any { return new(TunnelItem) },
 	"AgentFilterItem":                func() any { return new(AgentFilterItem) },
+	"ConnectorWritePolicy":           func() any { return new(ConnectorWritePolicy) },
 	"ConnectorItem":                  func() any { return new(ConnectorItem) },
 	"TrackAttention":                 func() any { return new(TrackAttention) },
 	"TrackSidebar":                   func() any { return new(TrackSidebar) },
@@ -10263,6 +10386,8 @@ var newDef = map[string]func() any{
 	"TodoEventThread":                func() any { return new(TodoEventThread) },
 	"TodoEventResponsible":           func() any { return new(TodoEventResponsible) },
 	"TodoEventExternalRun":           func() any { return new(TodoEventExternalRun) },
+	"TodoListSectionCounts":          func() any { return new(TodoListSectionCounts) },
+	"TodoListCounts":                 func() any { return new(TodoListCounts) },
 	"TodoChangedEvent":               func() any { return new(TodoChangedEvent) },
 	"TodoEventDecision":              func() any { return new(TodoEventDecision) },
 	"TodoDecisionEvent":              func() any { return new(TodoDecisionEvent) },

@@ -623,10 +623,10 @@
       "required": ["saved"]
     },
     "SecretPurpose": {
-      "description": "What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's).",
+      "description": "What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to), agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's) or fill (filled into a page in the browser after the user approved it on the phone, id the site's host, machine the computer).",
       "type": "object",
       "properties": {
-        "kind": {"type": "string", "enum": ["extension", "launcher", "agent_run"]},
+        "kind": {"type": "string", "enum": ["extension", "launcher", "agent_run", "fill"]},
         "id": {"type": "string", "maxLength": 200},
         "machine": {"type": "string", "maxLength": 200},
         "session": {"type": "string", "maxLength": 200}
@@ -643,13 +643,21 @@
       "required": ["contribution", "reference"]
     },
     "SecretsDescribeResult": {
-      "description": "What secrets.describe answers: words for people (the item and field), never a value.",
+      "description": "What secrets.describe answers: words for people (the item and field), never a value. A provider whose items keep websites says them too, with the field's kind: a fill in the browser goes only to a page on one of the item's websites, and only into a field that fits its kind.",
       "type": "object",
       "properties": {
         "title": {"type": "string", "minLength": 1, "maxLength": 200},
-        "detail": {"type": "string", "maxLength": 200}
+        "detail": {"type": "string", "maxLength": 200},
+        "websites": {"type": "array", "maxItems": 50, "description": "The item's websites, scheme, host and path only (never a user name, password, query or fragment); none for an item without any.", "items": {"type": "string", "maxLength": 2048}},
+        "kind": {"$ref": "#/$defs/SecretFieldKind"}
       },
       "required": ["title"]
+    },
+    "SecretFieldKind": {
+      "description": "A referenced field's kind, which fields a browser fill may put its value into: concealed (a password: a password field only), otp (a one-time password's secret: the current code goes in, never the secret) or text (anything else).",
+      "type": "string",
+      "enum": ["concealed", "otp", "text"],
+      "x-enum": "closed"
     },
     "SecretsResolveParams": {
       "description": "secrets.resolve's parameters: the reference and what it is resolved for. Only the manager calls it.",

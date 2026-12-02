@@ -435,7 +435,7 @@ func (a *app) SetPauseBackground(paused bool) {
 	a.c.SetPauseBackground(paused)
 }
 
-// UpdateConfig hot-applies runtime scheduling & pause_background configuration updates.
+// UpdateConfig hot-applies runtime scheduling, pause_background and standing_auto_promote configuration updates.
 func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if a.c == nil {
 		return nil
@@ -448,7 +448,14 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	a.mu.Lock()
 	a.c.Cfg.DailyAt = cfg.DailyAt
 	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	// I-3: standing_auto_promote switches at once; cached resident extras were compiled under the old mode.
+	promoteChanged := a.c.Cfg.StandingAutoPromote != cfg.StandingAutoPromote
+	a.c.Cfg.StandingAutoPromote = cfg.StandingAutoPromote
 	a.mu.Unlock()
+	if promoteChanged {
+		a.invalidateMemoryCaches()
+		log.Printf("enkeep-memory: standing_auto_promote is now %s", a.standingPromoteMode())
+	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")
 	} else {

@@ -1133,6 +1133,10 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 	if len(st.DirtyRecordings) > 0 {
 		items = append(items, toned(fmt.Sprintf("待重读的更新录音：%d 条（将在下次日级整理中自动重读并替换旧结论）", len(st.DirtyRecordings)), wire.ToneCaution))
 	}
+	// I-3: standing_auto_promote state and the rules shadow mode holds back.
+	if ls := a.ledgerSnapshot(); ls != nil {
+		items = append(items, a.shadowStatusRow(tr{}, ls))
+	}
 	// I-8: Shared lineage tombstone & collateral hit observability on the health page.
 	tsHealth := a.tombstoneHealthSummary()
 	if tsHealth.TombstoneCount > 0 || tsHealth.CollateralCount > 0 || a.led != nil || a.portraitLoadedSnapshot() != nil {

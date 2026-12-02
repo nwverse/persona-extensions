@@ -70,8 +70,8 @@ func TestConformanceWithRulebooksHub(t *testing.T) {
 		stored.ExpiresAt = json.RawMessage("null")
 		return wire.AssistantEntriesWriteResult{
 			Entry:  stored,
-			ID:     stored.ID,
-			HeadID: stored.ID,
+			ID:     wire.AssistantLedgerEntryID(stored.ID),
+			HeadID: wire.AssistantLedgerEntryID(stored.ID),
 		}, nil
 	})
 
@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.5.4" {
-		t.Errorf("manifest version = %q, want 0.5.4", m.Version)
+	if m.Version != "0.6.0" {
+		t.Errorf("manifest version = %q, want 0.6.0", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -262,6 +262,10 @@ func TestManifestDefaults(t *testing.T) {
 		"auto_apply_kinds":             []any{"person_card"},
 		"focus_people_limit":           float64(d.FocusPeopleLimit),
 		"people_portrait_dual_channel": d.PeoplePortraitDualChannel,
+		"standing_auto_promote":        d.StandingAutoPromote,
+	}
+	if d.StandingAutoPromote != "shadow" {
+		t.Errorf("standing_auto_promote default %q, want shadow (I-3)", d.StandingAutoPromote)
 	}
 	if len(d.ModelPrimary) != 0 {
 		t.Errorf("model_primary default %v", d.ModelPrimary)

@@ -1,5 +1,30 @@
 # enkeep-memory changelog
 
+## 0.6.0
+
+- **Unified v0.6 memory architecture (PR-0 to PR-4).** Forward-compatible types and offline memory tiers,
+  the 11-07 tiered promotion engine with unified idempotent backfill, portrait lineage dedup with shared
+  rejection tombstones and read-only derived aliases, the elastic standing allocator with the managed-rulebook
+  dedup gate, and ExitTrace lineage penetration.
+- **`standing_auto_promote` shadow switch (default `shadow`).** In shadow mode automatic standing promotion,
+  automatic `[硬]` escalation and new Band 0 hot-slot rules are recorded in the shadow promotion manifest only;
+  `active` lets rules that pass every safety gate take effect. `ENKEEP_STANDING_AUTO_PROMOTE` overrides the setting; a
+  settings change applies at once and drops the cached resident extras. In shadow mode an automatic rule no longer
+  reaches Band 0 through its 14-day violation count alone.
+- **`enkeep-memory migrate-v06`.** `-dry` (optionally keeping the migrated copy in `-out-dir`), `-apply` (atomic,
+  idempotent: a second run writes nothing) and `-rollback`, which reverts to 0.5.4 semantics without losing data:
+  it strips every v0.6-only field, reverts automatic promotions by `PromotionBasis.Method` and
+  `violation_promoted` escalations, keeps legacy `memory_class = ops_runbook` for `env_procedure` /
+  `workflow_policy`, and keeps every entry, event, user edit and lineage tombstone written after the migration.
+  `-dry` and `-apply` export the shadow promotion manifest with the Stage A summary.
+- **Ledger page.** Each rule shows its promotion basis (ISO weeks, scene types, non-S6 quotes, source);
+  user/seed `[硬]` and `[硬·再犯升格]` (`violation_promoted`) get distinct badges, the latter with a one-tap
+  step-down; the ledger and health pages show the shadow mode state and how many rules wait in the shadow manifest.
+- **Rulebook write policies.** The `enkeep` connector declares `write_policies` for `enkeep_rule_upsert`,
+  `enkeep_rule_import` and `enkeep_rule_retire` (`reversible`, `resource_arg: "rulebook"`, `ledger: "rulebook"`),
+  so the hub runs a rulebook writer's call without a phone card. Hubs read manifests strictly, so the minimum hub
+  build moves to one that knows `write_policies`.
+
 ## 0.5.4
 
 - **Managed rulebook batch job queue and single-call bulk import tool (zero new hub permissions).**

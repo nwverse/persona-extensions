@@ -51,6 +51,7 @@ type extrasCacheKey struct {
 	ptTombstonesLen  int
 	rbCacheVersion   uint64
 	includeAllLedger bool
+	promoteMode      string // I-3 standing_auto_promote: shadow and active compile different extras
 }
 
 type exitTraceCacheKey struct {
@@ -313,6 +314,7 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool) (extrasCach
 		ptTombstonesLen:  ptTombLen,
 		rbCacheVersion:   a.rulebookCacheVersion(),
 		includeAllLedger: includeAllLedger,
+		promoteMode:      a.standingPromoteMode(),
 	}
 	return key, ov, led, pt
 }

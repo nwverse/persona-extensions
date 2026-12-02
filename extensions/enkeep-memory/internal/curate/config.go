@@ -2,6 +2,7 @@ package curate
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,11 +93,19 @@ func (c Config) FocusLimit() int {
 	return people.NormalizeFocusLimit(c.FocusPeopleLimit)
 }
 
+// StandingAutoPromoteEnv, when set, overrides the standing_auto_promote setting ("shadow" | "active"). Any value other
+// than "active" means shadow.
+const StandingAutoPromoteEnv = "ENKEEP_STANDING_AUTO_PROMOTE"
+
 // LedgerPolicy returns the resolved v0.6 ledger governance policy (default: shadow auto-promote + B-S6 gated).
+// standing_auto_promote resolves as: $ENKEEP_STANDING_AUTO_PROMOTE > the setting > "shadow" (I-3).
 func (c Config) LedgerPolicy() ledger.Policy {
 	pol := ledger.DefaultPolicy()
 	if strings.TrimSpace(c.StandingAutoPromote) != "" {
 		pol.StandingAutoPromoteMode = ledger.NormalizeStandingAutoPromoteMode(c.StandingAutoPromote)
+	}
+	if env := strings.TrimSpace(os.Getenv(StandingAutoPromoteEnv)); env != "" {
+		pol.StandingAutoPromoteMode = ledger.NormalizeStandingAutoPromoteMode(env)
 	}
 	if c.AllowS6CorroboratedFourFacets != nil {
 		pol.AllowS6CorroboratedFourFacets = *c.AllowS6CorroboratedFourFacets
@@ -112,7 +121,8 @@ func Defaults() Config {
 		ActivityDays: 3, Tiers: true, EngagedDays: 30, NoiseMembers: 200, MentionWindow: 15, AdmitAllBelowTokens: 20000, AIMinRelevance: 60,
 		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyKinds: []string{"person_card"}, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14,
 		FocusPeopleLimit: people.DefaultFocusLimit, PeoplePortraitDualChannel: true,
-		StaleDays: 30, ResidentBytes: 1400, FastMinutes: 10,
+		StandingAutoPromote: ledger.StandingAutoPromoteShadow,
+		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
 	}

@@ -674,8 +674,11 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				contractTxt = append(contractTxt, line)
 			}
-			// Recent high-violation or Band 0 hot-slot eligible ledger rules compete for Band 0 Hot Slot (§6.2, I-2).
-			if (r.HotSlotEligible || r.RecentViol14d >= 2) && hotPermOK {
+			// Band 0 Hot Slot (§6.2, I-2/I-3): the ledger's HotSlotEligible already applies the shadow switch; the
+			// RecentViol14d >= 2 shortcut is kept only for user/seed-confirmed rules, so in shadow mode an automatic
+			// rule never reaches Band 0 through its violation count alone.
+			confirmedHot := isUserOrSeed || r.HardReason == "user_confirmed" || r.HardReason == "seed_hard"
+			if (r.HotSlotEligible || (r.RecentViol14d >= 2 && confirmedHot)) && hotPermOK {
 				hc := cand
 				hc.Bucket = BucketHot
 				if hc.Hard && !strings.HasPrefix(hc.Text, hardTagPrefix) {

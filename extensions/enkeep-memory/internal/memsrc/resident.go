@@ -2664,3 +2664,10 @@ func QuoteWith(st *store.State, e *entry.Entry) string {
 
 // quoteMost is the longest quote a recalled line carries, in characters.
 const quoteMost = 80
+
+// HubRulebookDuplicate reports whether standing candidate c duplicates an active Hub managed rulebook rule (the
+// same check the pre-compilation dedup gate applies), with the matched rule reference. Offline audits (migrate-v06)
+// use it to verify that compiled standing carries 0 managed-rulebook duplicates.
+func HubRulebookDuplicate(c Candidate, rules []RulebookRule) (bool, string) {
+	return matchesHubRulebook(c, rules)
+}

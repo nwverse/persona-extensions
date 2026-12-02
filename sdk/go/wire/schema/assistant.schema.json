@@ -777,6 +777,25 @@
         }
       }
     },
+    "AssistantLedgerEntryID": {
+      "type": "string",
+      "x-id": "AssistantLedgerEntryID",
+      "description": "An entry of the assistant's unified ledger, as assistant.entries.list and assistant.entries.write name it."
+    },
+    "AssistantRulebookComputerID": {
+      "type": "string",
+      "x-id": "AssistantRulebookComputerID",
+      "description": "The machine id of a computer a managed rulebook names."
+    },
+    "AssistantEntryWithdrawStatus": {
+      "description": "What assistant.entries.withdraw makes of an active rule: superseded retires it, wrong marks it wrong.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "superseded",
+        "wrong"
+      ]
+    },
     "AssistantRulebookMaterialize": {
       "description": "An optional read-only copy on one computer, named by slug only (never a path).",
       "type": "object",
@@ -785,7 +804,7 @@
           "type": "boolean"
         },
         "machine_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantRulebookComputerID"
         },
         "target_slug": {
           "type": "string"
@@ -877,11 +896,11 @@
         "replace_ids": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AssistantLedgerEntryID"
           }
         },
         "expected_head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "idempotency_key": {
           "type": "string"
@@ -899,15 +918,15 @@
           "$ref": "#/$defs/AssistantLedgerEntry"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "replaced_ids": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AssistantLedgerEntryID"
           }
         },
         "deduplicated": {
@@ -925,14 +944,10 @@
       "type": "object",
       "properties": {
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "status": {
-          "type": "string",
-          "enum": [
-            "superseded",
-            "wrong"
-          ]
+          "$ref": "#/$defs/AssistantEntryWithdrawStatus"
         },
         "reason": {
           "type": "string"
@@ -944,7 +959,7 @@
           "type": "string"
         },
         "expected_head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "idempotency_key": {
           "type": "string"
@@ -964,10 +979,10 @@
           "$ref": "#/$defs/AssistantLedgerEntry"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         }
       },
       "required": [

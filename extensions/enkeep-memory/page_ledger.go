@@ -81,6 +81,7 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 	v.Sections = append(v.Sections, wire.Section{
 		Items: []wire.Component{
 			secondary(meta),
+			a.shadowStatusRow(t, ls),
 			button(t.s("立即刷新账本映射", "Refresh ledger mapping"), "ledger:map", ""),
 		},
 	})
@@ -94,7 +95,7 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 			ruleRows = append(ruleRows, secondary(t.f("还有 %d 条规则", "%d more rules", len(rules)-i)))
 			break
 		}
-		tag := t.ledgerKindTag(r.Kind, r.Status)
+		tag := t.ledgerRuleTag(r)
 		title := fmt.Sprintf("%s %s", tag, short(r.EffectiveText(), 96))
 		subParts := []string{
 			t.ledgerStatusLabel(r.Status),
@@ -117,6 +118,9 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 				slotText += " · " + t.exitReasonLabel(ti.ExcludeReason)
 			}
 			subParts = append(subParts, slotText)
+		}
+		if basis := t.promotionBasisText(r); basis != "" {
+			subParts = append(subParts, basis)
 		}
 		if r.UserEdited {
 			subParts = append(subParts, t.s("你改过", "edited"))
@@ -191,12 +195,14 @@ func ledgerRuleBadge(t tr, r *ledger.LedgerRule, ti entry.ExitTraceItem) *wire.B
 	}
 	if ti.Disposition == entry.ExitDispStanding {
 		if r.Status == ledger.StatusHard {
-			return &wire.Badge{Text: t.s("硬规则·常驻", "Hard·Standing"), Tone: wire.TonePositive}
+			return hardBadge(t, r, true)
 		}
 		return &wire.Badge{Text: t.s("常驻生效", "Standing"), Tone: wire.TonePositive}
 	}
 	switch r.Status {
-	case ledger.StatusHard, ledger.StatusActive:
+	case ledger.StatusHard:
+		return hardBadge(t, r, false)
+	case ledger.StatusActive:
 		return &wire.Badge{Text: t.ledgerStatusLabel(r.Status), Tone: wire.TonePositive}
 	case ledger.StatusProposed:
 		return &wire.Badge{Text: t.s("待确认", "Proposed"), Tone: wire.ToneCaution}
@@ -218,7 +224,7 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 	if r == nil {
 		return &wire.View{Title: t.s("不见了", "Gone"), Sections: []wire.Section{{Items: []wire.Component{empty(t.s("这条账本规则不见了", "This ledger rule is gone"))}}}}
 	}
-	v := &wire.View{Title: fmt.Sprintf("%s %s", t.ledgerKindTag(r.Kind, r.Status), r.ID)}
+	v := &wire.View{Title: fmt.Sprintf("%s %s", t.ledgerRuleTag(r), r.ID)}
 
 	info := []wire.Component{
 		{Type: wire.ComponentField, Name: "text", Label: t.ledgerKindLabel(r.Kind), Kind: wire.FieldKindMultiline, Value: short(r.Text, 1900)},
@@ -241,6 +247,12 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 		facts = append(facts, r.FirstSeen+" → "+r.LastEvidenceAt)
 	}
 	info = append(info, secondary(strings.Join(facts, " · ")))
+	if basis := t.promotionBasisText(r); basis != "" {
+		info = append(info, secondary(basis))
+	}
+	if line := t.hardOriginLine(r); line != "" {
+		info = append(info, secondary(line))
+	}
 
 	if r.Exception != "" {
 		info = append(info, secondary(t.s("例外：", "Exception: ")+short(r.Exception, 400)))
@@ -282,6 +294,9 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 	}
 	if r.Status != ledger.StatusHard && r.Status != ledger.StatusRetired {
 		acts = append(acts, button(t.s("升为硬规则 [硬]", "Promote to Hard"), "ledger:promote:"+r.ID, ""))
+	}
+	if isViolationPromotedHard(r) {
+		acts = append(acts, button(t.s("一键降级（撤销再犯升格，回到生效）", "Step down (undo escalation, back to active)"), "ledger:unhard:"+r.ID, ""))
 	}
 	if r.Status == ledger.StatusActive || r.Status == ledger.StatusHard {
 		acts = append(acts, button(t.s("降级（撤出常驻）", "Demote (out of standing)"), "ledger:demote:"+r.ID, ""))

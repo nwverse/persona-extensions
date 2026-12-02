@@ -249,7 +249,7 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		}
 	case strings.HasPrefix(act, "ledger:confirm:") || strings.HasPrefix(act, "ledger:promote:") ||
 		strings.HasPrefix(act, "ledger:demote:") || strings.HasPrefix(act, "ledger:retire:") ||
-		strings.HasPrefix(act, "ledger:edit:"):
+		strings.HasPrefix(act, "ledger:edit:") || strings.HasPrefix(act, "ledger:unhard:"):
 		verb, id, _ := strings.Cut(strings.TrimPrefix(act, "ledger:"), ":")
 		if verb == "edit" && strings.TrimSpace(values["text"]) == "" {
 			return t.s("规则正文不能是空的", "Rule text cannot be empty"), true, nil
@@ -290,6 +290,8 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				}
 			case "demote":
 				ok = ls.DemoteRule(id, today)
+			case "unhard":
+				ok = ls.StepDownHard(id, today)
 			case "retire":
 				if r := ls.Resolve(id); r != nil {
 					retiredRef = r.ID
@@ -326,6 +328,8 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				toast = t.s("已升级为 [硬] 硬规则，优先进入常驻", "Promoted to [Hard] rule for top standing priority")
 			case "demote":
 				toast = t.s("已降级并撤出常驻", "Rule demoted out of standing")
+			case "unhard":
+				toast = t.s("已撤销再犯升格，回到生效", "Escalation undone; the rule is active again")
 			case "retire":
 				toast = t.s("已标错并移出账本", "Rule retired from ledger")
 				if s.Open == "lr:"+id {

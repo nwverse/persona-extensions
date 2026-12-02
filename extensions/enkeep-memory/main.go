@@ -32,6 +32,9 @@
 //	                                       pre-compaction backup and Live Entries SHA-256 verification
 //	enkeep-memory rulebook-import -rulebook SLUG -input FILE [-dry | -apply] [-render-out PATH]
 //	                                       idempotently validate, preview, or import rules into a hub-managed rulebook
+//	enkeep-memory migrate-v06 -state DIR [-dry [-out-dir DIR] | -apply | -rollback] [-promote shadow|active]
+//	                                       idempotent v0.6 migration with a shadow promotion manifest, and the
+//	                                       lossless rollback to 0.5.4 semantics (migrate_v06.go)
 package main
 
 import (
@@ -203,6 +206,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "migrate-v05" {
 		if err := migrateV05Cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory migrate-v05:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-v06" {
+		if err := migrateV06Cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory migrate-v06:", err)
 			os.Exit(1)
 		}
 		return
