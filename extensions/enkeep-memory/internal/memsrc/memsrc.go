@@ -1587,7 +1587,10 @@ func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand ma
 			Rank:        rank,
 			Subjects:    subjs,
 		}
-		if wireStatus == "active" && !ops && (r.GuardrailExempt || (len(cats) == 0 && space == "")) {
+		// A proposed rule reaches standing only through Band 0: compileStanding admits it when the ledger marked it
+		// HotSlotEligible (which already applies the shadow switch), exactly as a candidate L0 Fast-Path entry.
+		liveOrHot := wireStatus == "active" || (status == entry.LedgerStatusProposed && r.HotSlotEligible)
+		if liveOrHot && !ops && (r.GuardrailExempt || (len(cats) == 0 && space == "")) {
 			if c, ok := stand[id]; ok {
 				e.Standing = true
 				e.Rank = c.rank

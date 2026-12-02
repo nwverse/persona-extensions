@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -225,6 +226,39 @@ func TestPR7ReviewBundleHonoursPromoteMode(t *testing.T) {
 	for _, txt := range []string{pr7SchemeAText, pr7HotText, pr7LegacyText} {
 		if strings.Contains(shadow, txt) {
 			t.Fatalf("shadow resident must hold back %q:\n%s", txt, shadow)
+		}
+	}
+}
+
+// memory.entries (PageWith and the hub's HubPageWith) marks a proposed Band 0 hot-slot rule as standing in active mode,
+// as compileStanding chose it; in shadow mode the ledger never marks it hot, so it stays a plain candidate.
+func TestPR7HubPageCarriesHotSlotRule(t *testing.T) {
+	st, ls := pr7Fixture()
+	standing := func(mode string, hub bool) map[string]bool {
+		extras := []memsrc.Extra{{LedgerItems: ls.ExportResidentWithPolicy(st, "", ledgerPolicyFor(mode))}}
+		p := memsrc.Params{Contribution: memorySourceID, Limit: memsrc.MaxLimit, ResidentBytes: 4096}
+		page := memsrc.PageWith
+		if hub {
+			page = memsrc.HubPageWith
+		}
+		res, _, err := page(st, nil, extras, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, e := range res.Entries {
+			if e.Standing {
+				out[e.ID] = true
+			}
+		}
+		return out
+	}
+	for _, hub := range []bool{false, true} {
+		if got := standing("active", hub); !got["lr-hot"] || !got["lr-scheme-a"] || got["lr-legacy"] {
+			t.Fatalf("active (hub=%v) standing = %v; want lr-hot and lr-scheme-a, never lr-legacy", hub, got)
+		}
+		if got := standing("shadow", hub); got["lr-hot"] || got["lr-scheme-a"] || got["lr-legacy"] {
+			t.Fatalf("shadow (hub=%v) standing = %v; want none of the automatic rules", hub, got)
 		}
 	}
 }

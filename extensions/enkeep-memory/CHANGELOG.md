@@ -40,6 +40,9 @@
   project the ledger with the day's state the way the resident exit does, instead of always using shadow without
   state, which hid Scheme A standing and Band 0 `[热]` rules in active mode. Time-sliced evaluations drop hydrated
   and observed weeks at or after the cutoff. Portrait builds also pass the state to the ledger projection.
+- **Band 0 `[热]` ledger rules reach `memory.entries`.** A proposed rule the resident compiler admits to the hot
+  slot (active mode only) is now marked standing on the page the hub reads; before, only active and hard ledger
+  rules could be, so a hot-slot correction was compiled but never delivered.
 
 ## 0.5.4
 
