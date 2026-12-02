@@ -24,7 +24,7 @@ Word, PowerPoint and Excel files from Markdown, JSON and CSV, and a look at what
 
 ## Commands
 
-The program is `<skill dir>/bin/office` (`bin\office.exe` on Windows), with the same commands and flags as `personad office`:
+The program is `<skill dir>/bin/office` (`bin/office.exe` on Windows; write the path with forward slashes there, `C:/…`, since Git Bash eats backslashes), with the same commands and flags as `personad office`:
 
 | Command | What it does |
 | --- | --- |

@@ -24,7 +24,7 @@
 
 ## 命令
 
-程序是 `<skill 目录>/bin/office`（Windows 上是 `bin\office.exe`），命令和参数与 `personad office` 相同：
+程序是 `<skill 目录>/bin/office`（Windows 上是 `bin/office.exe`；那里的路径用 / 分隔，比如 `C:/…`，Git Bash 会吃掉反斜杠），命令和参数与 `personad office` 相同：
 
 | 命令 | 做什么 |
 | --- | --- |
