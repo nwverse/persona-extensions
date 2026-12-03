@@ -16,7 +16,7 @@ import (
 
 const (
 	extensionID = "steam"
-	version     = "0.3.26"
+	version     = "0.3.27"
 	summaryID   = "steam-summary"
 )
 
