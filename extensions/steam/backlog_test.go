@@ -540,7 +540,7 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			// Verify library row shows positive ★ 5 badge for rating-only entry.
 			back := act(t, h, nav, detail, "back", nil)
 			libTab := act(t, h, nav, back, tabAction, map[string]string{tabField: tabLibrary})
-			libRaw, _ := json.Marshal(libTab.Sections[1])
+			libRaw, _ := json.Marshal(libTab.Sections[0])
 			contains(t, string(libRaw), `"badge":{"text":"★ 5","tone":"positive"}`)
 
 			// Opening from recentSection also displays the official Steam Last played date from owned cache.

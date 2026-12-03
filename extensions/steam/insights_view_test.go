@@ -65,9 +65,10 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 				t.Fatalf("insights fallback failed exttest.CheckView: %v", err)
 			}
 			assertNoPlayIconInView(t, "insights-fallback-"+tc.locale, &insights)
-			if len(insights.Sections[0].Items) != 2 || insights.Sections[0].Items[1].Key != "insights-subview" ||
-				insights.Sections[0].Items[1].Value != insightsViewRecap {
-				t.Fatalf("missing insights subview segmented switcher: %+v", insights.Sections[0].Items)
+			if insights.Tabs == nil || insights.Tabs.Value != tabInsights ||
+				len(insights.Sections[0].Items) != 1 || insights.Sections[0].Items[0].Key != "insights-subview" ||
+				insights.Sections[0].Items[0].Value != insightsViewRecap {
+				t.Fatalf("missing insights subview segmented switcher: tabs=%+v items=%+v", insights.Tabs, insights.Sections[0].Items)
 			}
 			if trend := findComponentByKey(insights, "recap-playtime-trend"); trend != nil {
 				t.Fatalf("trend chart should be omitted with < 2 snapshots: %+v", trend)
@@ -186,9 +187,9 @@ func TestInsightsRecapChartsAndProgressBilingual(t *testing.T) {
 				t.Fatalf("recap game click opened %q, want Fixture Quest", detail.Title)
 			}
 			back := act(t, h, nav, detail, "back", nil)
-			if back.Sections[0].Items[0].Value != tabInsights || back.Sections[0].Items[1].Value != insightsViewRecap ||
+			if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewRecap ||
 				back.Sections[1].Items[0].Value != string(recapAll) {
-				t.Fatalf("back from game detail did not restore Insights Recap (all): %+v", back.Sections[:2])
+				t.Fatalf("back from game detail did not restore Insights Recap (all): tabs=%+v sections=%+v", back.Tabs, back.Sections[:2])
 			}
 		})
 	}
@@ -323,8 +324,8 @@ func TestInsightsAchievementShowcaseAndSprintBoardBilingual(t *testing.T) {
 			}
 			contains(t, string(dRaw), "Almost There RPG", "Final Boss Sprint", "68.5%")
 			back := act(t, h, nav, detail, "back", nil)
-			if back.Sections[0].Items[0].Value != tabInsights || back.Sections[0].Items[1].Value != insightsViewAchievements {
-				t.Fatalf("back from sprint detail did not return to Insights Achievements: %+v", back.Sections[0])
+			if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewAchievements {
+				t.Fatalf("back from sprint detail did not return to Insights Achievements: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 			}
 		})
 	}
@@ -470,8 +471,8 @@ func TestInsightsValueLocalOnlyAndOnDemandHydrationBilingual(t *testing.T) {
 		t.Fatalf("value row click opened %q, want Marathon Epic", detail.Title)
 	}
 	back := act(t, h, navZH, detail, "back", nil)
-	if back.Sections[0].Items[0].Value != tabInsights || back.Sections[0].Items[1].Value != insightsViewValue {
-		t.Fatalf("back from value detail did not return to Insights Value: %+v", back.Sections[0])
+	if back.Tabs == nil || back.Tabs.Value != tabInsights || back.Sections[0].Items[0].Value != insightsViewValue {
+		t.Fatalf("back from value detail did not return to Insights Value: tabs=%+v sec0=%+v", back.Tabs, back.Sections[0])
 	}
 
 	// Invalid insights subview or hydrate action outside Insights tab is rejected cleanly.

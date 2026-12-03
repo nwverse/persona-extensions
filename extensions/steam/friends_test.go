@@ -273,7 +273,7 @@ func TestFriendsRadarPresence(t *testing.T) {
 		listHits.Load() != 1 || presenceHits.Load() != 2 {
 		t.Fatalf("the navigation summary did not use the cached, sorted active friends: %+v", section)
 	}
-	if !slices.ContainsFunc(view.Sections[1].Items, func(item wire.Component) bool {
+	if !slices.ContainsFunc(view.Sections[0].Items, func(item wire.Component) bool {
 		return item.Type == wire.ComponentButton && item.Title == "近期官方更新" && item.Action != nil && item.Action.ID == gameNewsAction
 	}) {
 		t.Fatal("the enabled radar hid the official updates entry")

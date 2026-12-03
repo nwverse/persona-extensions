@@ -803,6 +803,7 @@ func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageSt
 	country, _, targets, own := a.loadStoreContext(ctx, d, t, publicOnly)
 	view := &wire.View{
 		Title: "Steam",
+		Tabs:  workspaceTabs(t, tabStore, publicOnly),
 		Search: &wire.Search{
 			Placeholder: t.storeUI.searchPlaceholder,
 			Value:       st.StoreQuery,
@@ -811,9 +812,8 @@ func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageSt
 		State: ext.EncodeState(st),
 	}
 
-	sections := []wire.Section{workspaceNavSection(t, tabStore, publicOnly)}
 	discoverySections, refreshAfter := a.buildStoreDiscoverySections(ctx, epoch, t, st, st.StoreQuery, country, targets, own, refresh, true)
-	view.Sections = append(sections, discoverySections...)
+	view.Sections = discoverySections
 	view.RefreshAfter = refreshAfter
 	return view
 }

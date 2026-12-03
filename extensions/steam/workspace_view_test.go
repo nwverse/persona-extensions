@@ -42,19 +42,18 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("pageState too large: %d bytes", len(overview.State))
 			}
 
-			// Verify 5-tab segmented workspace bar.
-			navSeg := overview.Sections[0].Items[0]
-			if navSeg.Type != wire.ComponentSegmented || navSeg.Name != tabField || navSeg.Value != tabOverview || len(navSeg.Choices) != 5 {
-				t.Fatalf("expected 5-tab segmented bar on overview, got %+v", navSeg)
+			// Verify native wire.View.Tabs workspace bar.
+			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != 5 {
+				t.Fatalf("expected 5-tab native Tabs bar on overview, got %+v", overview.Tabs)
 			}
 			for i, want := range tc.wantTabs {
-				if navSeg.Choices[i].Title != want {
-					t.Errorf("tab[%d] title = %q, want %q", i, navSeg.Choices[i].Title, want)
+				if overview.Tabs.Items[i].Title != want {
+					t.Errorf("tab[%d] title = %q, want %q", i, overview.Tabs.Items[i].Title, want)
 				}
 			}
 
 			// Verify 4 key stats on Overview (Recent 2w, Owned, Wishlist discounted, Playing) and Quick Actions strip.
-			profileStats := overview.Sections[1].Items[1].Stats
+			profileStats := overview.Sections[0].Items[1].Stats
 			if len(profileStats) != 4 || profileStats[1].Value != "3" || profileStats[3].Value != "2" {
 				t.Fatalf("unexpected overview 4-stat grid: %+v", profileStats)
 			}
@@ -65,13 +64,13 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 			}
 
 			// Verify Wishlist Deals Spotlight strip + "View all wishlist" button switching to Wishlist tab.
-			spotlight := overview.Sections[2]
+			spotlight := overview.Sections[1]
 			if spotlight.Title != tc.txt.overviewUI.dealsSpotlight || !hasActionButton(overview, openWishlistAction) {
 				t.Fatalf("overview missing deals spotlight or view-all-wishlist button: %+v", spotlight)
 			}
 			fromSpotlight := act(t, h, nav, overview, openWishlistAction, nil)
-			if fromSpotlight.Sections[0].Items[0].Value != tabWishlist {
-				t.Fatalf("view-all-wishlist did not switch to wishlist tab: %+v", fromSpotlight.Sections[0].Items[0])
+			if fromSpotlight.Tabs == nil || fromSpotlight.Tabs.Value != tabWishlist {
+				t.Fatalf("view-all-wishlist did not switch to wishlist tab: %+v", fromSpotlight.Tabs)
 			}
 
 			// Visit every one of the 5 tabs and validate wire conformance & no play icon.
@@ -82,8 +81,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 					t.Fatalf("tab %s failed exttest.CheckView: %v", tab, err)
 				}
 				assertNoPlayIconInView(t, "tab-"+tab+"-"+tc.locale, &v)
-				if v.Sections[0].Items[0].Value != tab {
-					t.Fatalf("tab switch to %s rendered active value %q", tab, v.Sections[0].Items[0].Value)
+				if v.Tabs == nil || v.Tabs.Value != tab {
+					t.Fatalf("tab switch to %s rendered active tabs %+v", tab, v.Tabs)
 				}
 				if len(v.State) >= 2048 {
 					t.Fatalf("tab %s state exceeds 2048 bytes: %d", tab, len(v.State))
@@ -113,10 +112,9 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		} {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			pubOverview := viewAnswer(t, hPub, nav)
-			navSeg := pubOverview.Sections[0].Items[0]
-			if navSeg.Type != wire.ComponentSegmented || len(navSeg.Choices) != 3 ||
-				navSeg.Choices[0].Value != tabOverview || navSeg.Choices[1].Value != tabWishlist || navSeg.Choices[2].Value != tabStore {
-				t.Fatalf("public mode should show 3 tabs (overview/wishlist/store), got %+v", navSeg)
+			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 3 ||
+				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabWishlist || pubOverview.Tabs.Items[2].Value != tabStore {
+				t.Fatalf("public mode should show 3 native tabs (overview/wishlist/store), got %+v", pubOverview.Tabs)
 			}
 			pubStore := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabStore})
 			raw, _ := json.Marshal(pubStore)
@@ -173,7 +171,7 @@ func TestLibraryMultiDimensionFiltersBilingual(t *testing.T) {
 			lib := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
 
 			rowTitles := func(v wire.View) []string {
-				rows := componentRows(v.Sections[1])
+				rows := componentRows(v.Sections[0])
 				titles := make([]string, len(rows))
 				for i, r := range rows {
 					titles[i] = r.Title
@@ -251,7 +249,7 @@ func TestLibraryMultiDimensionFiltersBilingual(t *testing.T) {
 		hNoTags := startTestHost(t, f, fixtureID, "US", t.TempDir())
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en"}
 		lib := act(t, hNoTags, nav, viewAnswer(t, hNoTags, nav), tabAction, map[string]string{tabField: tabLibrary})
-		raw, _ := json.Marshal(lib.Sections[1])
+		raw, _ := json.Marshal(lib.Sections[0])
 		assertHidden(t, string(raw), `"name":"tag_filter"`)
 	})
 }
@@ -289,8 +287,8 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 
 			// Also verify Library tab exposes Tonight's Pick entry.
 			lib := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
-			if lib.Sections[1].Link == nil || lib.Sections[1].Link.Action.ID != tonightAction {
-				t.Fatalf("library tab missing Tonight's Pick link: %+v", lib.Sections[1].Link)
+			if lib.Sections[0].Link == nil || lib.Sections[0].Link.Action.ID != tonightAction {
+				t.Fatalf("library tab missing Tonight's Pick link: %+v", lib.Sections[0].Link)
 			}
 
 			// Open Tonight's Pick from Overview.
@@ -347,8 +345,8 @@ func TestTonightPickInteractiveSubViewBilingual(t *testing.T) {
 
 			// Back again returns to Overview.
 			backToOverview := act(t, h, nav, backToTonight, "back", nil)
-			if backToOverview.Sections[0].Items[0].Value != tabOverview {
-				t.Fatalf("back from Tonight's Pick did not return to overview: %+v", backToOverview.Sections[0])
+			if backToOverview.Tabs == nil || backToOverview.Tabs.Value != tabOverview {
+				t.Fatalf("back from Tonight's Pick did not return to overview: %+v", backToOverview.Tabs)
 			}
 		})
 	}
@@ -405,12 +403,12 @@ func TestConfiguredStoreTabOwnershipBadgesAndTargetsBilingual(t *testing.T) {
 				t.Fatalf("configured store tab failed exttest.CheckView: %v", err)
 			}
 			// firstApp should have "In Library" in Specials; switching to Top Sellers shows secondApp "On Wishlist" and 999 "-25%".
-			specialRows := componentRows(storeTab.Sections[1])
+			specialRows := componentRows(storeTab.Sections[0])
 			if len(specialRows) != 1 || specialRows[0].Badge == nil || specialRows[0].Badge.Text != tc.txt.storeUI.inLibraryBadge {
 				t.Fatalf("owned store item missing In Library badge: %+v", specialRows)
 			}
 			topSellersTab := act(t, h, nav, storeTab, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
-			topRows := componentRows(topSellersTab.Sections[1])
+			topRows := componentRows(topSellersTab.Sections[0])
 			if len(topRows) != 2 {
 				t.Fatalf("top sellers rows = %d, want 2: %+v", len(topRows), topRows)
 			}
@@ -691,11 +689,11 @@ func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
 		}
 		assertNoPlayIconInView(t, "wishlist-radar-"+locale, &wishTab)
 
-		// Expect 3 sections at default (all, page 0): Nav, Deal Radar Spotlight, Wishlist List.
-		if len(wishTab.Sections) != 3 {
-			t.Fatalf("expected 3 sections on default wishlist tab, got %d", len(wishTab.Sections))
+		// Expect 2 sections at default (all, page 0): Deal Radar Spotlight, Wishlist List (tabs are native on View.Tabs).
+		if len(wishTab.Sections) != 2 {
+			t.Fatalf("expected 2 sections on default wishlist tab, got %d", len(wishTab.Sections))
 		}
-		radar := wishTab.Sections[1]
+		radar := wishTab.Sections[0]
 		if radar.Title != txt.wishRadar.sectionTitle {
 			t.Fatalf("radar section title = %q, want %q", radar.Title, txt.wishRadar.sectionTitle)
 		}
@@ -733,7 +731,7 @@ func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
 		}
 
 		// Verify Wishlist filter bar segmented control in Wishlist list section.
-		wishListSec := wishTab.Sections[2]
+		wishListSec := wishTab.Sections[1]
 		if wishListSec.Items[0].Type != wire.ComponentSegmented || wishListSec.Items[0].Name != wishFilterField || len(wishListSec.Items[0].Choices) != 4 {
 			t.Fatalf("wishlist list missing 4-option segmented filter bar: %+v", wishListSec.Items[0])
 		}
@@ -747,23 +745,23 @@ func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
 		if err := exttest.CheckView(discRaw, false); err != nil {
 			t.Fatalf("discounted filter view failed exttest.CheckView: %v", err)
 		}
-		if len(discView.Sections) != 2 {
+		if len(discView.Sections) != 1 {
 			t.Fatalf("filtered wishlist view should hide Deal Radar spotlight, got %d sections", len(discView.Sections))
 		}
-		if got := len(componentRows(discView.Sections[1])); got != 5 {
+		if got := len(componentRows(discView.Sections[0])); got != 5 {
 			t.Fatalf("discounted filter returned %d items, want 5", got)
 		}
 
 		// Filter: target_met -> shows only Target Met Hit.
 		metView := act(t, h, nav, discView, wishFilterAction, map[string]string{wishFilterField: wishFilterTargetMet})
-		metRows := componentRows(metView.Sections[1])
+		metRows := componentRows(metView.Sections[0])
 		if len(metRows) != 1 || metRows[0].Title != "Target Met Hit" {
 			t.Fatalf("target_met filter = %+v, want [Target Met Hit]", metRows)
 		}
 
 		// Filter: has_target -> shows both Target Met Hit and Full Price Target.
 		hasTargetView := act(t, h, nav, metView, wishFilterAction, map[string]string{wishFilterField: wishFilterHasTarget})
-		hasTargetRows := componentRows(hasTargetView.Sections[1])
+		hasTargetRows := componentRows(hasTargetView.Sections[0])
 		if len(hasTargetRows) != 2 {
 			t.Fatalf("has_target filter returned %d items, want 2: %+v", len(hasTargetRows), hasTargetRows)
 		}
@@ -771,13 +769,13 @@ func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
 		// Opening detail from a filtered list and clicking Back preserves active filter.
 		d := act(t, h, nav, hasTargetView, hasTargetRows[0].Action.ID, nil)
 		back := act(t, h, nav, d, "back", nil)
-		if back.Sections[1].Items[0].Value != wishFilterHasTarget {
-			t.Fatalf("back from wishlist detail lost active wishlist filter: %+v", back.Sections[1].Items[0])
+		if back.Sections[0].Items[0].Value != wishFilterHasTarget {
+			t.Fatalf("back from wishlist detail lost active wishlist filter: %+v", back.Sections[0].Items[0])
 		}
 
 		// Switching back to "all" restores Deal Radar Spotlight.
 		allAgain := act(t, h, nav, back, wishFilterAction, map[string]string{wishFilterField: wishFilterAll})
-		if len(allAgain.Sections) != 3 || allAgain.Sections[1].Title != txt.wishRadar.sectionTitle {
+		if len(allAgain.Sections) != 2 || allAgain.Sections[0].Title != txt.wishRadar.sectionTitle {
 			t.Fatalf("switching back to all did not restore Deal Radar Spotlight: %+v", allAgain.Sections)
 		}
 
@@ -857,27 +855,27 @@ func TestWishlistDealRadarPublicModeAndPageReset(t *testing.T) {
 		t.Fatalf("public mode wishlist page 0 failed exttest.CheckView: %v", err)
 	}
 	// Deal Radar on page 0 prioritizes Target Met -> Deep 70 -> Deep 40.
-	if len(wishPage0.Sections) != 3 {
+	if len(wishPage0.Sections) != 2 {
 		t.Fatalf("public mode page 0 should show Deal Radar Spotlight, got %d sections", len(wishPage0.Sections))
 	}
-	radarRows := componentRows(wishPage0.Sections[1])
+	radarRows := componentRows(wishPage0.Sections[0])
 	if len(radarRows) != 3 || radarRows[0].Title != "Page Two Target Met" || radarRows[1].Title != "Deep 70 Deal" || radarRows[2].Title != "Deep 40 Deal" {
 		t.Fatalf("public mode Deal Radar ordering mismatch: %+v", radarRows)
 	}
 
 	// Go to page 1 (wishlist-next) -> Deal Radar Spotlight hides cleanly.
 	wishPage1 := act(t, h, nav, wishPage0, "wishlist-next", nil)
-	if len(wishPage1.Sections) != 2 {
+	if len(wishPage1.Sections) != 1 {
 		t.Fatalf("wishlist page 1 should hide Deal Radar Spotlight, got %d sections", len(wishPage1.Sections))
 	}
-	page1Rows := componentRows(wishPage1.Sections[1])
+	page1Rows := componentRows(wishPage1.Sections[0])
 	if len(page1Rows) != 2 {
 		t.Fatalf("wishlist page 1 should have 2 remaining items, got %d", len(page1Rows))
 	}
 
 	// Switch filter to "target_met" while on page 1 -> resets WishPage to 0 and shows Page Two Target Met.
 	metView := act(t, h, nav, wishPage1, wishFilterAction, map[string]string{wishFilterField: wishFilterTargetMet})
-	metRows := componentRows(metView.Sections[1])
+	metRows := componentRows(metView.Sections[0])
 	if len(metRows) != 1 || metRows[0].Title != "Page Two Target Met" {
 		t.Fatalf("filter change from page 1 did not reset WishPage to 0: %+v", metRows)
 	}
@@ -907,7 +905,7 @@ func TestWishlistDealRadarPublicModeAndPageReset(t *testing.T) {
 		} {
 			n := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			wt := act(t, hNone, n, viewAnswer(t, hNone, n), tabAction, map[string]string{tabField: tabWishlist})
-			if len(wt.Sections) != 3 || wt.Sections[1].Items[1].Text != tc.txt.wishRadar.noDealsHint {
+			if len(wt.Sections) != 2 || wt.Sections[0].Items[1].Text != tc.txt.wishRadar.noDealsHint {
 				t.Fatalf("no-deals radar missing hint text: %+v", wt.Sections)
 			}
 			for _, fCase := range []struct {
@@ -923,8 +921,8 @@ func TestWishlistDealRadarPublicModeAndPageReset(t *testing.T) {
 				if err := exttest.CheckView(fRaw, false); err != nil {
 					t.Fatalf("empty filter %s failed exttest.CheckView: %v", fCase.filter, err)
 				}
-				if len(fv.Sections[1].Items) < 2 || fv.Sections[1].Items[1].Type != wire.ComponentEmpty || fv.Sections[1].Items[1].Title != fCase.want {
-					t.Errorf("empty filter %s got %+v, want %q", fCase.filter, fv.Sections[1].Items, fCase.want)
+				if len(fv.Sections[0].Items) < 2 || fv.Sections[0].Items[1].Type != wire.ComponentEmpty || fv.Sections[0].Items[1].Title != fCase.want {
+					t.Errorf("empty filter %s got %+v, want %q", fCase.filter, fv.Sections[0].Items, fCase.want)
 				}
 			}
 		}
@@ -990,8 +988,8 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			contains(t, string(backDetailRaw), tc.txt.achievements, tc.txt.backlog.annotation, tc.txt.storeUI.openStorePageBtn)
 
 			backToLib := act(t, h, nav, backToDetail, "back", nil)
-			if backToLib.Sections[0].Items[0].Value != tabLibrary {
-				t.Fatalf("second back did not return to Library tab: %+v", backToLib.Sections[0])
+			if backToLib.Tabs == nil || backToLib.Tabs.Value != tabLibrary {
+				t.Fatalf("second back did not return to Library tab: %+v", backToLib.Tabs)
 			}
 
 			// 2. Recent game detail -> open-store-page-<appid> -> Back returns to Recent gameDetail.

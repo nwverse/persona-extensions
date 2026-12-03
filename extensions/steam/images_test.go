@@ -766,8 +766,8 @@ func TestFullVisualViewsAndUIImageConformance(t *testing.T) {
 	})
 	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
 	degradedView := viewAnswer(t, hBroken, nav)
-	if len(degradedView.Sections) != 4 {
-		t.Fatalf("CDN outage blocked or truncated page rendering: %d sections", len(degradedView.Sections))
+	if len(degradedView.Sections) != 3 || degradedView.Tabs == nil {
+		t.Fatalf("CDN outage blocked or truncated page rendering: %d sections, tabs=%+v", len(degradedView.Sections), degradedView.Tabs)
 	}
 	var img wire.UIImage
 	if err := hBroken.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: appHeaderRef(firstApp)}, &img); err == nil {

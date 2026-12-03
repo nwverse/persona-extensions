@@ -36,20 +36,21 @@ func validInsightsView(v string) bool {
 }
 
 func insightsNavSection(t *text, activeView string) wire.Section {
-	nav := workspaceNavSection(t, tabInsights, false)
-	nav.Items = append(nav.Items, wire.Component{
-		Type:   wire.ComponentSegmented,
-		Key:    "insights-subview",
-		Name:   insightsViewField,
-		Value:  activeView,
-		Action: &wire.Action{ID: insightsViewAction},
-		Choices: []wire.Choice{
-			{Value: insightsViewRecap, Title: t.insights.tabRecap},
-			{Value: insightsViewAchievements, Title: t.insights.tabAchievements},
-			{Value: insightsViewValue, Title: t.insights.tabValue},
-		},
-	})
-	return nav
+	return wire.Section{
+		Key: "steam-insights-nav",
+		Items: []wire.Component{{
+			Type:   wire.ComponentSegmented,
+			Key:    "insights-subview",
+			Name:   insightsViewField,
+			Value:  activeView,
+			Action: &wire.Action{ID: insightsViewAction},
+			Choices: []wire.Choice{
+				{Value: insightsViewRecap, Title: t.insights.tabRecap},
+				{Value: insightsViewAchievements, Title: t.insights.tabAchievements},
+				{Value: insightsViewValue, Title: t.insights.tabValue},
+			},
+		}},
+	}
 }
 
 func (a *app) insightsTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
@@ -209,6 +210,7 @@ func (a *app) insightsRecapTab(ctx context.Context, d *steamData, t *text, st pa
 
 	return &wire.View{
 		Title:    "Steam",
+		Tabs:     workspaceTabs(t, tabInsights, false),
 		State:    ext.EncodeState(st),
 		Sections: sections,
 	}
@@ -549,6 +551,7 @@ func (a *app) insightsAchievementsTab(ctx context.Context, d *steamData, t *text
 
 	return &wire.View{
 		Title:        "Steam",
+		Tabs:         workspaceTabs(t, tabInsights, false),
 		State:        ext.EncodeState(st),
 		Sections:     sections,
 		RefreshAfter: int(achievementsTTL.Seconds()),
@@ -625,6 +628,7 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 		}
 		return &wire.View{
 			Title:        "Steam",
+			Tabs:         workspaceTabs(t, tabInsights, false),
 			State:        ext.EncodeState(st),
 			Sections:     sections,
 			RefreshAfter: int(libraryTTL.Seconds()),
@@ -742,6 +746,7 @@ func (a *app) renderInsightsValueView(d *steamData, t *text, st pageState, owned
 
 	return &wire.View{
 		Title:        "Steam",
+		Tabs:         workspaceTabs(t, tabInsights, false),
 		State:        ext.EncodeState(st),
 		Sections:     sections,
 		RefreshAfter: int(libraryTTL.Seconds()),

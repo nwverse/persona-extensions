@@ -938,6 +938,7 @@ var english = text{
 			"wishlist_targets": {title: "Wishlist price targets", subtitle: "Per-game local price alert thresholds"},
 			"inbox":            {title: "Inbox alert state", subtitle: "Deduplication cursors and daily alert caps"},
 			"history":          {title: "Price & playtime history", subtitle: "Observed local lows and playtime recap baselines"},
+			"topics":           {title: "Saved game topics", subtitle: "Local game guides, searchable Wiki tables, and drill progress"},
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "Covers & avatars", subtitle: "Cached game artwork and player avatars"},
@@ -1502,6 +1503,7 @@ var chinese = text{
 			"wishlist_targets": {title: "愿望单目标价", subtitle: "每款游戏的本机降价目标提醒"},
 			"inbox":            {title: "收件箱提醒状态", subtitle: "已提醒记录与每日上限去重游标"},
 			"history":          {title: "价格与游玩历史", subtitle: "本机观测最低价与游玩复盘基线"},
+			"topics":           {title: "游戏专题", subtitle: "本机攻略、速查 Wiki 与练习题进度"},
 		},
 		cacheGroups: map[string]storageGroupText{
 			imageCacheDir:      {title: "封面与头像图片", subtitle: "本地缓存的游戏封面与玩家头像"},

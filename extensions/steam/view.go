@@ -619,8 +619,8 @@ func (a *app) page(ctx context.Context, t *text, st pageState, refresh bool) *wi
 	return a.accountPage(ctx, a.steamData, t, st, refresh)
 }
 
-func workspaceNavSection(t *text, activeTab string, publicOnly bool) wire.Section {
-	choices := []wire.Choice{
+func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
+	items := []wire.Tab{
 		{Value: tabOverview, Title: t.tabs.overview},
 		{Value: tabLibrary, Title: t.tabs.library},
 		{Value: tabWishlist, Title: t.tabs.wishlist},
@@ -628,22 +628,17 @@ func workspaceNavSection(t *text, activeTab string, publicOnly bool) wire.Sectio
 		{Value: tabInsights, Title: t.tabs.insights},
 	}
 	if publicOnly {
-		choices = []wire.Choice{
+		items = []wire.Tab{
 			{Value: tabOverview, Title: t.tabs.overview},
 			{Value: tabWishlist, Title: t.tabs.wishlist},
 			{Value: tabStore, Title: t.tabs.store},
 		}
 	}
-	return wire.Section{
-		Key: "steam-workspace-nav",
-		Items: []wire.Component{{
-			Type:    wire.ComponentSegmented,
-			Key:     "workspace-tabs",
-			Name:    tabField,
-			Value:   activeTab,
-			Action:  &wire.Action{ID: tabAction},
-			Choices: choices,
-		}},
+	return &wire.Tabs{
+		Name:   tabField,
+		Value:  activeTab,
+		Items:  items,
+		Action: wire.Action{ID: tabAction},
 	}
 }
 
@@ -713,7 +708,6 @@ func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st
 			}
 		}
 		sections := []wire.Section{
-			workspaceNavSection(t, tabOverview, true),
 			publicOverviewSection(t),
 		}
 		if spotlight, ids := wishlistDealsSpotlightSection(t, wishes, wishTargets); spotlight != nil {
@@ -726,6 +720,7 @@ func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st
 		}
 		return &wire.View{
 			Title:        "Steam",
+			Tabs:         workspaceTabs(t, tabOverview, true),
 			Sections:     sections,
 			State:        ext.EncodeState(st),
 			RefreshAfter: int(wishlistTTL.Seconds()),
@@ -816,7 +811,6 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 	profile.Footer = t.message(s.player.Issue, s.player.Stale)
 
 	sections := []wire.Section{
-		workspaceNavSection(t, tabOverview, false),
 		profile,
 	}
 	if spotlight, ids := wishlistDealsSpotlightSection(t, s.wishlist, wishTargets); spotlight != nil {
@@ -833,6 +827,7 @@ func (a *app) overviewTab(ctx context.Context, d *steamData, t *text, st pageSta
 		sections = append(sections, *friends)
 	}
 
+	view.Tabs = workspaceTabs(t, tabOverview, false)
 	view.Sections = sections
 	view.State = ext.EncodeState(st)
 	view.RefreshAfter = int(presenceTTL.Seconds())
@@ -873,7 +868,6 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 	}
 
 	sections := []wire.Section{
-		workspaceNavSection(t, tabLibrary, false),
 		library,
 	}
 	if lib.Data != nil {
@@ -884,6 +878,7 @@ func (a *app) libraryTab(ctx context.Context, d *steamData, t *text, st pageStat
 
 	return &wire.View{
 		Title: "Steam",
+		Tabs:  workspaceTabs(t, tabLibrary, false),
 		Search: &wire.Search{
 			Placeholder: t.search,
 			Value:       st.Query,
@@ -932,7 +927,7 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 	wl, visibleIDs := wishlistTabListSection(t, wishes, &st, wishTargets, histories, now)
 	wl.Link = &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}}
 
-	sections := []wire.Section{workspaceNavSection(t, tabWishlist, publicOnly)}
+	var sections []wire.Section
 	var artworkIDs []uint32
 	if st.WishFilter == wishFilterAll && st.WishPage == 0 {
 		if radar, ids := wishlistDealRadarSection(t, wishes, wishTargets, histories, now); radar != nil {
@@ -950,6 +945,7 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 	return &wire.View{
 		Title:        "Steam",
+		Tabs:         workspaceTabs(t, tabWishlist, publicOnly),
 		Sections:     sections,
 		State:        ext.EncodeState(st),
 		RefreshAfter: int(wishlistTTL.Seconds()),

@@ -321,7 +321,7 @@ func TestRecentOfficialUpdatesPageLoadsOnDemandAndReusesNews(t *testing.T) {
 	if f.hit(newsForAppPath) != 0 {
 		t.Fatal("the initial Steam page or card blocked on a news request")
 	}
-	entry := slices.IndexFunc(first.Sections[1].Items, func(item wire.Component) bool {
+	entry := slices.IndexFunc(first.Sections[0].Items, func(item wire.Component) bool {
 		return item.Type == wire.ComponentButton && item.Title == "近期官方更新" && item.Action != nil
 	})
 	if entry < 0 {
@@ -329,7 +329,7 @@ func TestRecentOfficialUpdatesPageLoadsOnDemandAndReusesNews(t *testing.T) {
 	}
 	lib := act(t, h, nav, first, tabAction, map[string]string{tabField: tabLibrary})
 	withQuery := act(t, h, nav, lib, "search", map[string]string{"q": "rally"})
-	news := act(t, h, nav, withQuery, first.Sections[1].Items[entry].Action.ID, nil)
+	news := act(t, h, nav, withQuery, first.Sections[0].Items[entry].Action.ID, nil)
 	if news.Title != "近期官方更新" || len(news.Sections) != 3 {
 		t.Fatalf("unexpected official updates view: %+v", news)
 	}

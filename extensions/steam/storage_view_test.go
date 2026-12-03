@@ -102,6 +102,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				"Wishlist price targets",
 				"Inbox alert state",
 				"Price & playtime history",
+				"Saved game topics",
 			},
 			cacheTitles: []string{
 				"Covers & avatars",
@@ -131,6 +132,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				"愿望单目标价",
 				"收件箱提醒状态",
 				"价格与游玩历史",
+				"游戏专题",
 			},
 			cacheTitles: []string{
 				"封面与头像图片",
@@ -163,6 +165,11 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				a.stores.prices.Observe(fixtureID, "US", now(), map[uint32]PriceQuote{
 					firstApp: {Currency: "USD", Final: 1499, DiscountPercent: 25},
 				}),
+				func() error {
+					name := "Fixture Quest"
+					_, err := a.stores.topics.Upsert(GameTopicUpdate{AppID: firstApp, GameName: &name}, now())
+					return err
+				}(),
 			} {
 				if err != nil {
 					t.Fatal(err)
@@ -185,7 +192,7 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 			}
 
 			essentialBefore := map[string][]byte{}
-			for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json", "prices.json"} {
+			for _, name := range []string{"backlog.json", "wishlist-targets.json", "events.json", "prices.json", topicSnapshotName + ".json"} {
 				raw, err := os.ReadFile(filepath.Join(dir, storeDirectory, name))
 				if err != nil {
 					t.Fatalf("read essential file %s: %v", name, err)
@@ -237,10 +244,10 @@ func TestStorageViewBilingualBreakdownAndClearFlow(t *testing.T) {
 				t.Fatal("storage view missing Clear cache, Adjust cache limit, or Back button")
 			}
 
-			// Verify deterministic Essential Data rows (4 groups).
+			// Verify deterministic Essential Data rows (5 groups).
 			essItems := storageView.Sections[1].Items
-			if len(essItems) != 4 {
-				t.Fatalf("essential section rows = %d, want 4", len(essItems))
+			if len(essItems) != 5 {
+				t.Fatalf("essential section rows = %d, want 5", len(essItems))
 			}
 			for i, wantTitle := range tc.essentialTitles {
 				if essItems[i].Title != wantTitle {
@@ -358,8 +365,8 @@ func TestStorageViewEntriesOnPublicAndUnconfiguredViews(t *testing.T) {
 
 		returned := act(t, h, nav, *clearRes.View, "back", nil)
 		checkPublicStoreView(t, returned)
-		if len(returned.Sections) != 3 || !hasActionButton(returned, storageAction) {
-			t.Fatalf("back from public storage did not return to public overview: sections=%d", len(returned.Sections))
+		if len(returned.Sections) != 2 || returned.Tabs == nil || !hasActionButton(returned, storageAction) {
+			t.Fatalf("back from public storage did not return to public overview: sections=%d tabs=%+v", len(returned.Sections), returned.Tabs)
 		}
 	})
 
