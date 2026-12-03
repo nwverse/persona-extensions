@@ -23,6 +23,13 @@ CONTEXT_LINES = 8
 # Refresh only stale group mute states, with a bounded number of upstream calls in one inbox poll.
 MUTE_REFRESH_SECONDS = 3600
 MUTE_REFRESH_MOST = 10
+# The user's own reactions on unanswered incoming messages: the newest few of a conversation are looked up, at most
+# this many per poll in one request, each again once its last read is this old. The hub decides what a reaction means.
+REACTION_CANDIDATES = 3
+REACTION_LOOKUP_MOST = 50
+REACTION_REFRESH_SECONDS = 120
+# The user's own reply handed to the hub as evidence, cut to this many characters.
+OWNER_REPLY_MOST = 1000
 # An archive call reads this many messages at most, whatever the number of chats it asks for.
 ARCHIVE_ROWS = 500
 THREAD_MOST = 50
@@ -1031,6 +1038,7 @@ class Connector:
 
     def inbox_collect(self, _):
         things, checked, now = [], 0, time.time()
+        asking = []  # (thing, unanswered incoming messages, newest first): a reaction of the user's may answer them
         since = now - INBOX_DAYS * 86400
         for chat in self.store.chats_since(since, INBOX_MOST):
             stale = now - (chat.get("checked_at") or 0) >= MUTE_REFRESH_SECONDS
@@ -1055,7 +1063,43 @@ class Connector:
                 thing = self._thing(chat, root, recent)
                 if thing:
                     things.append(thing)
+                    if not thing.get("done") and thing.get("tier") != "noise":
+                        asking.append((thing, _unanswered(recent)[:REACTION_CANDIDATES]))
+        self._attach_reactions(asking, now)
         return {"things": things}
+
+    def _attach_reactions(self, asking, now):
+        """Hands the user's own reaction on a conversation's unanswered messages to the hub as evidence (owner_response):
+        the newest such message's. Reads come from the store, refreshed when stale, in one bounded request per poll; a
+        failed request counts as no reaction this poll and is tried again on the next."""
+        ids = [m["id"] for _, msgs in asking for m in msgs]
+        if not ids:
+            return
+        known = self.store.owner_reactions(ids)
+        stale = [i for i in ids if now - known.get(i, ([], 0))[1] >= REACTION_REFRESH_SECONDS]
+        lookup = getattr(self.backend, "owner_reactions", None)
+        if stale and self._signed_in and lookup:
+            stale = stale[:REACTION_LOOKUP_MOST]
+            try:
+                read = lookup(stale) or {}
+                for i in stale:
+                    types = [str(t) for t in read.get(i) or [] if t]
+                    self.store.set_owner_reactions(i, types, now)
+                    known[i] = (types, now)
+            except Exception as e:
+                self._log("reading your reactions failed: %s" % type(e).__name__)
+                for i in stale:
+                    known.pop(i, None)
+        else:
+            for i in stale:
+                known.pop(i, None)
+        for thing, msgs in asking:
+            for m in msgs:
+                types = known.get(m["id"], ([], 0))[0]
+                if types:
+                    thing["owner_response"] = {"kind": "reaction", "reaction": types[0], "on": m["id"],
+                                               "position": "reaction:%s:%s" % (m["id"], types[0])}
+                    break
 
     def _thing(self, chat, root, recent):
         if not recent:
@@ -1074,7 +1118,19 @@ class Connector:
         kind = "dm" if dm else ("mention" if mentioned else "group")
         if last["mine"]:
             # Keep last absent on settlement: the hub uses it to recognize a reply it sent for a suggestion.
-            return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了"}, "fyi")
+            # owner_response hands the reply itself to the hub, which may judge whether it settles the request.
+            mine = []
+            for m in reversed(recent):
+                if not m["mine"]:
+                    break
+                mine.append(m)
+            mine.reverse()
+            reply = {"kind": "reply", "text": "\n".join(m["text"] for m in mine if m["text"])[:OWNER_REPLY_MOST],
+                     "at": rfc3339(last["at"]), "position": last_id}
+            if last.get("parent"):
+                reply["on"] = last["parent"]
+            return self._ruled({"thread": thread, "kind": kind, "done": "replied", "why": "你后来回复了",
+                                "owner_response": reply}, "fyi")
         opted_in = chat["id"] in self.inbox_triage_chats
         if kind == "group" and not opted_in and chat.get("mute") == "muted":
             return None
@@ -1329,6 +1385,17 @@ _UNKNOWN_SEND = "这条消息可能已经发出，没法确认，不要重发，
 UNKNOWN_SENDER = "飞书用户"
 # A direct chat whose other person is not known yet: only the user's own messages were seen in it.
 DM_UNKNOWN = "私聊（还不知道对方是谁）"
+
+
+def _unanswered(recent):
+    """The incoming messages after the user's own newest one, newest first (system lines are not anyone's)."""
+    out = []
+    for m in reversed(recent):
+        if m["mine"]:
+            break
+        if m.get("type") != "SYSTEM":
+            out.append(m)
+    return out
 
 
 def _title(chat):

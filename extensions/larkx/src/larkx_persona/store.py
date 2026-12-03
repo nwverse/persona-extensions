@@ -1,5 +1,5 @@
-"""What the program has seen, in SQLite in the plugin's data directory: status and inbox.collect answer from here without
-the network, and the archive's cursor is a row number."""
+"""What the program has seen, in SQLite in the plugin's data directory: status and inbox.collect answer from here (apart
+from the bounded mute and reaction refreshes), and the archive's cursor is a row number."""
 import json
 import os
 import sqlite3
@@ -20,6 +20,8 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, position);
 CREATE INDEX IF NOT EXISTS messages_topic ON messages (chat, root) WHERE root NOT IN ('', '0');
 CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT);
+CREATE TABLE IF NOT EXISTS reactions (
+  id TEXT PRIMARY KEY, mine TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL DEFAULT 0);
 """
 
 
@@ -161,7 +163,21 @@ class Store:
 
     def prune(self, before_at, upto_seq):
         """Deletes the messages from before before_at among rows up to upto_seq; how many went."""
-        return self._do("DELETE FROM messages WHERE at < ? AND seq <= ?", before_at, upto_seq)
+        gone = self._do("DELETE FROM messages WHERE at < ? AND seq <= ?", before_at, upto_seq)
+        self._do("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
+        return gone
+
+    def owner_reactions(self, ids):
+        """The user's own reactions last read for messages ids: {id: (reaction types, when read)}; unread ids are absent."""
+        if not ids:
+            return {}
+        rows = self._all("SELECT * FROM reactions WHERE id IN (%s)" % ",".join("?" * len(ids)), *ids)
+        return {r["id"]: (json.loads(r["mine"] or "[]"), r["checked_at"]) for r in rows}
+
+    def set_owner_reactions(self, msg_id, types, checked_at):
+        self._do("INSERT INTO reactions (id, mine, checked_at) VALUES (?, ?, ?)"
+                 " ON CONFLICT (id) DO UPDATE SET mine = excluded.mine, checked_at = excluded.checked_at",
+                 msg_id, json.dumps(list(types), ensure_ascii=False), checked_at)
 
     def name(self, key):
         row = self._one("SELECT name FROM names WHERE id = ?", key)

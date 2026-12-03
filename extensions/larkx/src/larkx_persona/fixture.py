@@ -20,6 +20,7 @@ class FixtureBackend:
         self._polls = 0
         self.sent = []
         self.reactions = []
+        self.owner_reacted = {}  # message id -> the user's own reaction types
 
     def prepare(self):
         pass
@@ -74,6 +75,9 @@ class FixtureBackend:
 
     def unreact(self, msg_id, key):
         self.reactions.append(("-", msg_id, key))
+
+    def owner_reactions(self, msg_ids):
+        return {i: list(self.owner_reacted.get(i, [])) for i in msg_ids}
 
     def upload(self, item):
         if item["kind"] == "image":

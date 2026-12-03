@@ -175,6 +175,29 @@ class MuteStateTest(unittest.TestCase):
                 self.assertEqual(backend.chat_info("6001"), {"name": "", "last_position": 0, "mute": "unknown"})
 
 
+class OwnerReactionsTest(unittest.TestCase):
+    def test_only_the_users_current_reactions_count(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._auth = mock.Mock(user_id=7001)
+        backend._client = mock.Mock()
+        backend._client.api.return_value = {"messageReactions": [
+            {"messageId": "m1", "reactions": [{"type": "OK", "userIds": ["7001", "7002"]},
+                                              {"type": "SMILE", "userIds": ["7002"]}]},
+            {"messageId": "m2", "reactions": [{"type": "DONE", "userIds": ["7002"]}]},
+            {"messageId": "m9", "reactions": [{"type": "OK", "userIds": ["7001"]}]},
+        ]}
+        self.assertEqual(backend.owner_reactions(["m1", "m2", "m3"]), {"m1": ["OK"], "m2": [], "m3": []})
+        backend._client.api.assert_called_once_with(
+            "reactions.PullReactionsRequest", {"messageIds": ["m1", "m2", "m3"], "fetchUsers": True})
+
+    def test_an_empty_answer_is_no_reactions(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._auth = mock.Mock(user_id="7001")
+        backend._client = mock.Mock()
+        backend._client.api.return_value = None
+        self.assertEqual(backend.owner_reactions(["m1"]), {"m1": []})
+
+
 @unittest.skipUnless(UPSTREAM and DEPS, "needs LARKX_UPSTREAM and LARKX_DEPS")
 class RealTest(unittest.TestCase):
     @classmethod
@@ -376,6 +399,28 @@ class RealTest(unittest.TestCase):
         content = self.P.TextContent(richText=rich)
         m = self.normalized(self.frame([self.message("9006", 4, content.SerializeToString())]))[0]
         self.assertEqual(m["mentions"], [])
+
+    def test_owner_reactions_ask_pull_reactions_and_read_its_answer(self):
+        from larkx_persona.real import RealBackend
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._auth = mock.Mock(user_id=7001)
+        backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+        answer = self.full_lark.reactions.PullReactionsResponse()
+        mine = answer.messageReactions.add(messageId="9001")
+        mine.reactions.add(type="OK", userIds=["7001", "7002"])
+        mine.reactions.add(type="SMILE", userIds=["7002"])
+        answer.messageReactions.add(messageId="9002").reactions.add(type="DONE", userIds=["7002"])
+        # A cancelled reaction is listed in the user's status but no longer among the reaction's users.
+        answer.selfReactionStatus.add(userId="7001", messageId="9002", reactionType="DONE", isCancelled=True)
+        response = self.P.Packet()
+        response.payload = answer.SerializeToString()
+        sent = []
+        backend._client._gateway_post = lambda packet: sent.append(packet) or response.SerializeToString()
+        self.assertEqual(backend.owner_reactions(["9001", "9002"]), {"9001": ["OK"], "9002": []})
+        self.assertEqual(sent[0].cmd, 24)
+        req = self.full_lark.reactions.PullReactionsRequest()
+        req.ParseFromString(sent[0].payload)
+        self.assertEqual((list(req.messageIds), req.fetchUsers), (["9001", "9002"], True))
 
     def test_an_explicit_mention_builds_an_at_element_and_notification_list(self):
         from larkx_persona.real import RealBackend

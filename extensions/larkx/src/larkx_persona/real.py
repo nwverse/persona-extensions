@@ -997,6 +997,22 @@ class RealBackend:
         """Takes the user's reaction key off a message (DELETE_REACTION)."""
         self._reaction(26, "DeleteReactionRequest", msg_id, key)
 
+    def owner_reactions(self, msg_ids):
+        """The user's own reactions on messages (PULL_REACTIONS): {message id: [reaction types]}, every asked id present.
+        Only reactions the user has on now count: Feishu lists a reaction's current users, a cancelled one is gone."""
+        me = str(self._auth.user_id)
+        out = {str(i): [] for i in msg_ids}
+        resp = self._client.api("reactions.PullReactionsRequest", {"messageIds": list(out), "fetchUsers": True})
+        for item in (resp or {}).get("messageReactions") or []:
+            msg_id = str(item.get("messageId") or "")
+            if msg_id not in out:
+                continue
+            for r in item.get("reactions") or []:
+                kind = str(r.get("type") or "")
+                if kind and me in [str(u) for u in r.get("userIds") or []] and kind not in out[msg_id]:
+                    out[msg_id].append(kind)
+        return out
+
     def _reaction(self, cmd, request, msg_id, key):
         from larkx.proto import builders
         from larkx.proto import lark_all_pb2 as L

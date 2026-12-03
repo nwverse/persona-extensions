@@ -45,6 +45,9 @@ class Backend:
         self.send_error = None
         self.reactions = []
         self.react_error = None
+        self.owner_reacted = {}
+        self.reaction_lookups = []
+        self.reaction_error = None
         self.chats = {}
         self.members = {}
         self.chat_members_calls = []
@@ -97,6 +100,12 @@ class Backend:
 
     def unreact(self, msg_id, key):
         self.reactions.append(("-", msg_id, key))
+
+    def owner_reactions(self, msg_ids):
+        self.reaction_lookups.append(list(msg_ids))
+        if self.reaction_error:
+            raise self.reaction_error
+        return {i: list(self.owner_reacted.get(i, [])) for i in msg_ids}
 
     def send(self, chat, text, root, mentions=(), reply_in_thread=True):
         if self.send_error:
@@ -192,6 +201,100 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(self.backend.chat_info_calls, [])
         self.c.on_message(message("m2", "c1", 2, sender=ME, text="好"))
         self.assertEqual(self.thing("c1")["done"], "replied")
+
+    def test_my_reaction_on_the_last_message_is_reported_as_evidence(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="收到请回复"))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        thing = self.thing("c1")
+        self.assertNotIn("done", thing)
+        self.assertEqual(thing["owner_response"],
+                         {"kind": "reaction", "reaction": "OK", "on": "m1", "position": "reaction:m1:OK"})
+        self.assertEqual(self.backend.reaction_lookups, [["m1"]])
+
+    def test_reactions_are_cached_and_read_again_once_stale(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        self.thing("c1")
+        self.thing("c1")
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.backend.owner_reacted["m1"] = ["THUMBSUP"]
+        later = time.time() + 1000
+        with mock.patch("larkx_persona.connector.time.time", return_value=later):
+            thing = self.thing("c1")
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertEqual(thing["owner_response"]["reaction"], "THUMBSUP")
+
+    def test_no_reaction_of_mine_means_no_evidence(self):
+        self.sign_in()
+        # Other people's and cancelled reactions never reach owner_reactions: the backend lists only the user's own.
+        self.c.on_message(message("m1", "c1", 1))
+        self.assertNotIn("owner_response", self.thing("c1"))
+
+    def test_a_reaction_on_an_answered_message_does_not_count(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="问题一"))
+        self.c.on_message(message("m2", "c1", 2, sender=ME, text="答一"))
+        self.c.on_message(message("m3", "c1", 3, text="问题二"))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        thing = self.thing("c1")
+        self.assertNotIn("owner_response", thing)
+        self.assertEqual(self.backend.reaction_lookups, [["m3"]])
+
+    def test_a_new_message_after_my_reaction_moves_the_thread_on(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="看一下"))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.assertEqual(self.thing("c1")["owner_response"]["on"], "m1")
+        self.c.on_message(message("m2", "c1", 2, text="还有这个"))
+        thing = self.thing("c1")
+        self.assertEqual(thing["last"], "2")
+        # The reaction is still the user's newest answer to the conversation, on an older unanswered message.
+        self.assertEqual(thing["owner_response"]["position"], "reaction:m1:OK")
+        self.backend.owner_reacted["m2"] = ["DONE"]
+        with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 1000):
+            self.assertEqual(self.thing("c1")["owner_response"]["on"], "m2")
+
+    def test_a_failed_reaction_read_changes_nothing(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        self.backend.reaction_error = RuntimeError("gateway")
+        thing = self.thing("c1")
+        self.assertNotIn("owner_response", thing)
+        self.assertNotIn("done", thing)
+        self.backend.reaction_error = None
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.assertEqual(self.thing("c1")["owner_response"]["on"], "m1")
+
+    def test_reaction_reads_are_bounded_per_poll(self):
+        self.sign_in()
+        for i in range(30):
+            chat = "c%d" % i
+            for j in range(3):
+                self.c.on_message(message("m%d_%d" % (i, j), chat, j + 1))
+        self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertEqual(len(self.backend.reaction_lookups[0]), 50)
+
+    def test_folded_group_noise_is_not_looked_up(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.thing("g1")
+        self.assertEqual(self.backend.reaction_lookups, [])
+
+    def test_my_reply_is_handed_over_with_its_words(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, text="初稿什么时候好"))
+        self.c.on_message(message("m2", "c1", 2, sender=ME, text="明天发你", parent="m1"))
+        self.c.on_message(message("m3", "c1", 3, sender=ME, text="今天在改"))
+        thing = self.thing("c1")
+        self.assertEqual(thing["done"], "replied")
+        self.assertNotIn("last", thing)
+        reply = thing["owner_response"]
+        self.assertEqual((reply["kind"], reply["text"], reply["position"]), ("reply", "明天发你\n今天在改", "3"))
+        self.assertNotIn("on", reply)
+        self.assertEqual(self.backend.reaction_lookups, [])
 
     def test_a_group_message_is_folded_and_a_mention_is_not(self):
         self.sign_in()
