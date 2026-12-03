@@ -1315,6 +1315,12 @@ type collabResult struct {
 	CasesFile             string                                  `json:"cases_file,omitempty"`
 	ProductionArmIncluded bool                                    `json:"production_arm_included,omitempty"`
 	PairedCI              map[string]map[string]PairedBootstrapCI `json:"paired_ci,omitempty"` // budget → "<arm>_vs_<base>" → CI
+
+	// v0.7 metrics foundation (all omitempty; zero impact on existing 0.6.2 per-incident outputs).
+	DatasetRole string                                 `json:"dataset_role,omitempty"` // dev_ab | frozen_readonly | rolling_holdout
+	SliceBy     string                                 `json:"slice_by,omitempty"`     // first_seen | ingested_at
+	Oracle      *CollabOracleReport                    `json:"oracle,omitempty"`
+	CAR         map[string]map[string]CollabCARMetrics `json:"car,omitempty"` // budget → arm → CAR
 }
 
 const collabDecisionsQueryPrompt = `你是这位用户的主 AI 助手。线上规则提示：涉及具体的人、项目、系统、机器、工具命令或账号，或者要在岔口上替用户选、派活、汇报、验收或问用户之前，先调 decisions_query(tag) 从记忆池查局部规矩、负责人和例外（tag 按空格拆词，所有词以子串同时匹配才命中，结果截断在 3072 字节；用单个实体/工具名如 task_plan、构建机、密码管理器、项目名、人名，或单个场合词如「派活」「汇报」「提问」「开工」「验收」「排期」「配置」「门禁」最容易命中）。
@@ -1565,7 +1571,11 @@ func collabRun(args []string) error {
 	cogDir := fs.String("cogpipe-dir", "", "the old pipeline's injected texts, one <YYYY-MM-DD>.md a build: each incident gets the last one before its day")
 	out := fs.String("out", "", "the directory collab-build wrote")
 	devCasesPath := fs.String("dev-cases", "", "optional path to an independent development-set JSON file (keeps tuning off the frozen holdout set)")
-	holdoutCasesPath := fs.String("holdout-cases", "", "optional frozen holdout collab.json path to verify zero ID overlap when -dev-cases is set")
+	rollingHoldoutPath := fs.String("rolling-holdout-cases", "", "optional path to the rolling holdout JSON file (v0.7 primary acceptance ruler; enforces zero overlap with -holdout-cases/-dev-cases)")
+	holdoutCasesPath := fs.String("holdout-cases", "", "optional frozen holdout collab.json path to verify zero ID overlap when -dev-cases or -rolling-holdout-cases is set")
+	datasetRoleFlag := fs.String("dataset-role", "", "explicit dataset role: dev_ab | frozen_readonly | rolling_holdout (auto-inferred from cases source when empty)")
+	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen (default) | ingested_at")
+	attrPath := fs.String("attribution", "", "optional failure-attribution.json path for Delivery vs CAR decomposition")
 	evalModeFlag := fs.String("eval-mode", evalModeV06, "evaluator mode: legacy (f0c6cbb3 parity) or v06 (frozen v0.6 evaluator with decisions-query-sim default and 4-tier recall)")
 	standingAllocFlag := fs.String("standing-alloc", "", "standing budget allocator for A/B tuning: v05 or v06 (defaults to v05 in legacy mode, v06 in v06 mode)")
 	cmd := fs.String("model-cmd", "claude", "the model command line")
@@ -1591,6 +1601,13 @@ func collabRun(args []string) error {
 	standingAlloc, err := parseStandingAlloc(*standingAllocFlag, evalMode)
 	if err != nil {
 		return err
+	}
+	sliceBy, err := parseSliceBy(*sliceByFlag)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*devCasesPath) != "" && strings.TrimSpace(*rollingHoldoutPath) != "" {
+		return errors.New("-dev-cases and -rolling-holdout-cases are mutually exclusive")
 	}
 	armsExplicit := false
 	fs.Visit(func(f *flag.Flag) {
@@ -1620,14 +1637,36 @@ func collabRun(args []string) error {
 		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
 		SourceState:            st,
 		PromoteMode:            promoteMode,
+		SliceBy:                sliceBy,
 	}
 	casesPath := filepath.Join(*out, "collab.json")
 	casesSource := "holdout"
+	var overlapRefs []string
 	if p := strings.TrimSpace(*devCasesPath); p != "" {
 		casesPath = p
 		casesSource = "dev"
+		if hp := strings.TrimSpace(*holdoutCasesPath); hp != "" {
+			overlapRefs = append(overlapRefs, hp)
+		}
+	} else if p := strings.TrimSpace(*rollingHoldoutPath); p != "" {
+		casesPath = p
+		casesSource = "rolling_holdout"
+		if hp := strings.TrimSpace(*holdoutCasesPath); hp != "" {
+			overlapRefs = append(overlapRefs, hp)
+		}
 	}
-	set, err := loadCollabCases(casesPath, strings.TrimSpace(*holdoutCasesPath))
+	datasetRole, err := parseDatasetRole(*datasetRoleFlag, casesSource)
+	if err != nil {
+		return err
+	}
+	set, err := readCollabSetFile(casesPath)
+	if err != nil {
+		return err
+	}
+	if err := checkDisjointIncidentIDsMulti(set.Incidents, overlapRefs); err != nil {
+		return err
+	}
+	attr, err := loadFailureAttribution(*attrPath)
 	if err != nil {
 		return err
 	}
@@ -1672,6 +1711,8 @@ func collabRun(args []string) error {
 		CasesSource:           casesSource,
 		CasesFile:             filepath.Base(casesPath),
 		ProductionArmIncluded: slices.Contains(armList, armDecisionsQuerySim),
+		DatasetRole:           datasetRole,
+		SliceBy:               sliceBy,
 	}
 	winByID := map[string]string{}
 	segN := map[string]int{}
@@ -1721,11 +1762,12 @@ func collabRun(args []string) error {
 				dayOv := ov
 				dayNames := names
 				if len(ovs) > 0 {
-					daySt = sliceStateBefore(st, d)
+					daySt = sliceStateBeforeWithMode(st, d, sliceBy)
 					dayOv = collabOverviewFor(ovs, d)
 					dayNames = collabNames(daySt)
 				}
 				dayF := collabDayFilter(byDay[d])
+				dayF.sliceBy = sliceBy
 				mems := collabMemoriesForRun(daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05, standingAlloc)
 				mem, incs := mems[arm], byDay[d]
 				var hubPage []memsrc.Entry
@@ -1821,6 +1863,12 @@ func collabRun(args []string) error {
 			}
 		}
 	}
+	if evalMode == evalModeV06 {
+		res.Oracle = computeCollabRunOracle(res, armList)
+		if attr != nil {
+			res.CAR = computeCollabCARFromAttribution(res, attr)
+		}
+	}
 	for name, v := range map[string]any{"collab-" + *label + ".json": res, "collab-memories-" + *label + ".json": samples,
 		"collab-responses-" + *label + ".json": responses} {
 		b, _ := json.MarshalIndent(v, "", " ")
@@ -1887,8 +1935,15 @@ func collabTable(r collabResult, arms []string) string {
 	fmt.Fprintf(&b, "collaboration evaluation, answer %s, judge %s, memory per incident (the day before), %d incidents × %d repeats\n",
 		r.Model, r.Judge, r.N, r.Repeats)
 	if r.EvalMode != "" || r.StandingAlloc != "" || r.CasesSource != "" {
-		fmt.Fprintf(&b, "evaluator: mode=%s | standing_alloc=%s | cases=%s | production_arm=%v\n",
-			r.EvalMode, r.StandingAlloc, r.CasesSource, r.ProductionArmIncluded)
+		extra := ""
+		if r.DatasetRole != "" {
+			extra += " | role=" + r.DatasetRole
+		}
+		if r.SliceBy != "" && r.SliceBy != sliceByFirstSeen {
+			extra += " | slice_by=" + r.SliceBy
+		}
+		fmt.Fprintf(&b, "evaluator: mode=%s | standing_alloc=%s | cases=%s | production_arm=%v%s\n",
+			r.EvalMode, r.StandingAlloc, r.CasesSource, r.ProductionArmIncluded, extra)
 	}
 	if r.V05 != nil {
 		v := r.V05
@@ -2001,6 +2056,9 @@ func collabTable(r collabResult, arms []string) string {
 					k, ci.N, 100*ci.MeanDelta, 100*ci.CILow, 100*ci.CIHigh, sig)
 			}
 		}
+	}
+	if len(r.CAR) > 0 || (r.Oracle != nil && r.Oracle.Overall.CellCount > 0) {
+		b.WriteString(formatCARAndOracleMarkdown(r.DatasetRole, r.CAR, r.Oracle))
 	}
 	return b.String()
 }

@@ -142,6 +142,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "memprof" {
+		if err := memprofCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory memprof:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "dryrun" {
 		if err := dryrun(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory dryrun:", err)

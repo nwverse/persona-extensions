@@ -24,6 +24,12 @@ import (
 // (YYYY-MM-DD) and evidence lines strictly before cutoff, with Count and Last recomputed so neither entry.Score,
 // entry.Hard nor L1 synthesis can peek at post-cutoff data (unified design §3.2).
 func sliceStateBefore(st *store.State, cutoff string) *store.State {
+	return sliceStateBeforeWithMode(st, cutoff, sliceByFirstSeen)
+}
+
+// sliceStateBeforeWithMode returns a shallow-cloned, time-clean view of st before cutoff (YYYY-MM-DD).
+// Under sliceByIngestedAt, entries with IngestedAt >= cutoff are also excluded (falling back to First when unset).
+func sliceStateBeforeWithMode(st *store.State, cutoff, sliceBy string) *store.State {
 	if st == nil || cutoff == "" {
 		return st
 	}
@@ -48,6 +54,11 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 	for id, e := range st.Entries {
 		if e == nil || (e.First != "" && e.First >= cutoff) {
 			continue
+		}
+		if isIngestedAtSlice(sliceBy) {
+			if d := heEntrySliceDay(e, sliceBy); d != "" && d >= cutoff {
+				continue
+			}
 		}
 		cp := *e
 		// Observed week sets are written over the full history (migrate-v06): drop weeks at or after cutoff.

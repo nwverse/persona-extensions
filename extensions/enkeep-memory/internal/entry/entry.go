@@ -383,6 +383,10 @@ type Entry struct {
 	ObservedSceneTypes []string    `json:"observed_scene_types,omitempty"`
 	ObservedUserWeeks  []string    `json:"observed_user_weeks,omitempty"`
 
+	// v0.7 forward-compatible ingestion date/timestamp (YYYY-MM-DD or RFC3339, omitempty; reserved for as-of
+	// ingestion-latency slicing in offline evaluation without altering production behavior).
+	IngestedAt string `json:"ingested_at,omitempty"`
+
 	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
 	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
 	gen uint64

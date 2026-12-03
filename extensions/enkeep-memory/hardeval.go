@@ -97,7 +97,7 @@ type heQuestions struct {
 
 func hardevalCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild [flags]")
+		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild|delivery-replay|f1-audit|eval-report [flags]")
 	}
 	switch args[0] {
 	case "build":
@@ -116,6 +116,12 @@ func hardevalCmd(args []string) error {
 		return hardevalStanding(args[1:])
 	case "l1-rebuild":
 		return hardevalL1Rebuild(args[1:])
+	case "delivery-replay":
+		return hardevalDeliveryReplay(args[1:])
+	case "f1-audit":
+		return hardevalF1Audit(args[1:])
+	case "eval-report":
+		return hardevalEvalReport(args[1:])
 	}
 	return fmt.Errorf("unknown hardeval step %q", args[0])
 }
@@ -367,11 +373,26 @@ type heFilter struct {
 	leak    map[string]bool
 	units   map[string]bool
 	project string
+	sliceBy string // "" or "first_seen" (default) | "ingested_at"
 }
 
 func (f heFilter) entryOut(st *store.State, e *entry.Entry, cutoff string) bool {
-	if f.leak[e.ID] || (cutoff != "" && e.First >= cutoff) {
+	return f.entryOutWithSlice(st, e, cutoff, f.sliceBy)
+}
+
+func (f heFilter) entryOutWithSlice(st *store.State, e *entry.Entry, cutoff, sliceBy string) bool {
+	if f.leak[e.ID] {
 		return true
+	}
+	if cutoff != "" {
+		if e.First >= cutoff {
+			return true
+		}
+		if isIngestedAtSlice(sliceBy) {
+			if d := heEntrySliceDay(e, sliceBy); d != "" && d >= cutoff {
+				return true
+			}
+		}
 	}
 	for _, u := range heUnits(e) {
 		if f.units[u] {
@@ -430,6 +451,8 @@ type heV05Options struct {
 	// PromoteMode is the standing_auto_promote policy ("shadow" | "active") the ledger export runs under, as the
 	// service's memory_source.go does; empty means shadow.
 	PromoteMode string
+	// SliceBy selects entry temporal slicing: "" / "first_seen" (default) or "ingested_at".
+	SliceBy string
 }
 
 func (o heV05Options) policy() ledger.Policy {
@@ -600,7 +623,7 @@ func sliceDayState(st *store.State, f heFilter, cutoff string, dropSensitive boo
 	}
 	base := st
 	if cutoff != "" {
-		base = sliceStateBefore(st, cutoff)
+		base = sliceStateBeforeWithMode(st, cutoff, f.sliceBy)
 	}
 	out := &store.State{
 		Version:      base.Version,
@@ -644,7 +667,7 @@ func slicePeopleStateBefore(st *store.State, f heFilter, cutoff string) *store.S
 	}
 	base := st
 	if cutoff != "" {
-		base = sliceStateBefore(st, cutoff)
+		base = sliceStateBeforeWithMode(st, cutoff, f.sliceBy)
 	}
 	out := &store.State{
 		Version:      base.Version,
@@ -1128,6 +1151,9 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 	fullSt := v05.SourceState
 	if fullSt == nil {
 		fullSt = st
+	}
+	if f.sliceBy == "" && v05.SliceBy != "" {
+		f.sliceBy = v05.SliceBy
 	}
 	daySt := sliceDayState(fullSt, f, day, true)
 
