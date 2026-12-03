@@ -59,36 +59,45 @@ const (
 )
 
 type pageState struct {
-	Tab            string      `json:"tab,omitempty"`
-	Query          string      `json:"query,omitempty"`
-	StoreQuery     string      `json:"store_query,omitempty"`
-	Sort           string      `json:"sort,omitempty"`
-	PlayStatus     string      `json:"play_status,omitempty"`
-	BacklogFilter  string      `json:"backlog_filter,omitempty"`
-	RatingFilter   string      `json:"rating_filter,omitempty"`
-	TagFilter      string      `json:"tag_filter,omitempty"`
-	RecentPage     int         `json:"recent_page,omitempty"`
-	LibraryPage    int         `json:"library_page,omitempty"`
-	WishFilter     string      `json:"wishlist_filter,omitempty"`
-	WishPage       int         `json:"wishlist_page,omitempty"`
-	AppID          uint32      `json:"appid,omitempty"`
-	From           string      `json:"from,omitempty"`
-	News           bool        `json:"news,omitempty"`
-	SetupGuide     bool        `json:"setup_guide,omitempty"`
-	Storage        bool        `json:"storage,omitempty"`
-	Tonight        bool        `json:"tonight,omitempty"`
-	TonightBudget  string      `json:"tonight_budget,omitempty"`
-	TonightMood    string      `json:"tonight_mood,omitempty"`
-	FriendCoopID   string      `json:"friend_coop_id,omitempty"`
-	FriendCoopName string      `json:"friend_coop_name,omitempty"`
-	BacklogAccount string      `json:"backlog_account,omitempty"`
-	TargetAccount  string      `json:"target_account,omitempty"`
-	Recap          recapPeriod `json:"recap,omitempty"`
+	Tab             string      `json:"tab,omitempty"`
+	Query           string      `json:"query,omitempty"`
+	StoreQuery      string      `json:"store_query,omitempty"`
+	StoreCategory   string      `json:"store_cat,omitempty"`
+	StorePlatform   string      `json:"store_plat,omitempty"`
+	StoreTag        string      `json:"store_tag,omitempty"`
+	StoreReturnFrom string      `json:"store_ret,omitempty"`
+	StoreRegions    bool        `json:"store_reg,omitempty"`
+	StoreAboutFull  bool        `json:"store_about,omitempty"`
+	Sort            string      `json:"sort,omitempty"`
+	PlayStatus      string      `json:"play_status,omitempty"`
+	BacklogFilter   string      `json:"backlog_filter,omitempty"`
+	RatingFilter    string      `json:"rating_filter,omitempty"`
+	TagFilter       string      `json:"tag_filter,omitempty"`
+	RecentPage      int         `json:"recent_page,omitempty"`
+	LibraryPage     int         `json:"library_page,omitempty"`
+	WishFilter      string      `json:"wishlist_filter,omitempty"`
+	WishPage        int         `json:"wishlist_page,omitempty"`
+	AppID           uint32      `json:"appid,omitempty"`
+	From            string      `json:"from,omitempty"`
+	News            bool        `json:"news,omitempty"`
+	SetupGuide      bool        `json:"setup_guide,omitempty"`
+	Storage         bool        `json:"storage,omitempty"`
+	Tonight         bool        `json:"tonight,omitempty"`
+	TonightBudget   string      `json:"tonight_budget,omitempty"`
+	TonightMood     string      `json:"tonight_mood,omitempty"`
+	FriendCoopID    string      `json:"friend_coop_id,omitempty"`
+	FriendCoopName  string      `json:"friend_coop_name,omitempty"`
+	BacklogAccount  string      `json:"backlog_account,omitempty"`
+	TargetAccount   string      `json:"target_account,omitempty"`
+	Recap           recapPeriod `json:"recap,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
 	st.AppID = 0
 	st.From = ""
+	st.StoreReturnFrom = ""
+	st.StoreRegions = false
+	st.StoreAboutFull = false
 	st.News = false
 	st.SetupGuide = false
 	st.Storage = false
@@ -266,8 +275,37 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.TonightMood != "" && !validTonightMood(st.TonightMood) {
 		return pageState{}, invalid(t.invalidPage)
 	}
+	if st.StoreCategory == "" {
+		st.StoreCategory = storeCatSpecials
+	}
+	if !validStoreCategory(st.StoreCategory) {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.StorePlatform == "" {
+		st.StorePlatform = storePlatformAll
+	}
+	if !validStorePlatform(st.StorePlatform) {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.StoreTag == "" {
+		st.StoreTag = storeTagAll
+	}
+	if !validStoreTag(st.StoreTag) {
+		return pageState{}, invalid(t.invalidPage)
+	}
 	if st.AppID == 0 {
 		st.From, st.BacklogAccount, st.TargetAccount = "", "", ""
+	}
+	if st.AppID == 0 || st.From != storeSection {
+		st.StoreReturnFrom = ""
+		st.StoreRegions = false
+		st.StoreAboutFull = false
+	} else if st.StoreReturnFrom != "" &&
+		st.StoreReturnFrom != recentSection &&
+		st.StoreReturnFrom != librarySection &&
+		st.StoreReturnFrom != wishSection &&
+		st.StoreReturnFrom != tonightSection {
+		return pageState{}, invalid(t.invalidPage)
 	}
 	st.Query = a.viewQuery(st.Query)
 	st.StoreQuery = a.viewQuery(st.StoreQuery)
@@ -338,7 +376,44 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		} else {
 			st.StoreQuery = ""
 		}
+		st.StorePlatform = storePlatformAll
+		st.StoreTag = storeTagAll
 		st.clearSubViews()
+	case storeClearFiltersAction:
+		st.StorePlatform = storePlatformAll
+		st.StoreTag = storeTagAll
+		st.clearSubViews()
+	case storeCategoryAction:
+		cat := r.Values[storeCategoryField]
+		if !validStoreCategory(cat) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.StoreCategory = cat
+		st.clearSubViews()
+	case storePlatformAction:
+		plat := r.Values[storePlatformField]
+		if !validStorePlatform(plat) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.StorePlatform = plat
+		st.clearSubViews()
+	case storeTagAction:
+		tag := r.Values[storeTagField]
+		if !validStoreTag(tag) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.StoreTag = tag
+		st.clearSubViews()
+	case storeRegionalPricesAction:
+		if st.AppID == 0 || st.From != storeSection {
+			return nil, invalid(t.invalidAction)
+		}
+		st.StoreRegions = !st.StoreRegions
+	case storeAboutToggleAction:
+		if st.AppID == 0 || st.From != storeSection {
+			return nil, invalid(t.invalidAction)
+		}
+		st.StoreAboutFull = !st.StoreAboutFull
 	case setupGuideAction:
 		st.clearSubViews()
 		st.SetupGuide = true
@@ -440,7 +515,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.TagFilter = ""
 		st.LibraryPage = 0
 	case "back":
-		if st.AppID != 0 && st.From == tonightSection {
+		if st.AppID != 0 && st.From == storeSection && st.StoreReturnFrom != "" {
+			appID, returnFrom := st.AppID, st.StoreReturnFrom
+			st.clearSubViews()
+			st.AppID, st.From = appID, returnFrom
+		} else if st.AppID != 0 && st.From == tonightSection {
 			st.clearSubViews()
 			st.Tonight = true
 		} else {
@@ -487,6 +566,18 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			}
 			st.clearSubViews()
 			st.FriendCoopID = friendID
+		} else if rawID, ok := strings.CutPrefix(r.Action, openStorePagePrefix); ok {
+			id, parseErr := strconv.ParseUint(rawID, 10, 32)
+			if parseErr != nil || id == 0 {
+				return nil, invalid(t.invalidAction)
+			}
+			returnFrom := ""
+			if st.AppID == uint32(id) &&
+				(st.From == recentSection || st.From == librarySection || st.From == wishSection || st.From == tonightSection) {
+				returnFrom = st.From
+			}
+			st.clearSubViews()
+			st.AppID, st.From, st.StoreReturnFrom = uint32(id), storeSection, returnFrom
 		} else {
 			from, rawID, ok := strings.Cut(r.Action, "-game-")
 			if from == "wish" {
@@ -1585,6 +1676,12 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 				Fit:    wire.ImageFitFill,
 			},
 			{Type: wire.ComponentStatGrid, Stats: stats},
+			{
+				Type:   wire.ComponentButton,
+				Key:    "open-store-page-" + appIDText(item.AppID),
+				Title:  t.storeUI.openStorePageBtn,
+				Action: &wire.Action{ID: openStorePagePrefix + appIDText(item.AppID)},
+			},
 			{Type: wire.ComponentLink, Title: t.store, URL: storeLink(item.AppID)},
 			{Type: wire.ComponentLink, Title: t.communityHub, URL: communityLink(item.AppID)},
 			button(t.back, "back"),
