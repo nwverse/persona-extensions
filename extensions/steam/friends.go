@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -25,7 +26,9 @@ const (
 	friendMaxStaleAge = 5 * time.Minute
 	friendBatchSize   = 100
 	maxFriends        = 2_000
-	pageFriendsShown  = 5
+	pageFriendsShown  = 8
+	coopViewLimit     = 20
+	friendCoopPrefix  = "friend-coop-"
 	maxOverlapFriends = 5
 	maxCoopScan       = 3 * storeBatchSize
 
@@ -355,35 +358,201 @@ func groupCurrentGames(page []player) []currentFriendGame {
 func (d *steamData) friendsSection(ctx context.Context, t *text, refresh bool) wire.Section {
 	a := d.readFriendActivity(ctx, true, refresh)
 	if a.players == nil {
-		return wire.Section{Title: t.friendsPlaying, Items: []wire.Component{empty(t.message(a.issue, false))}}
+		return wire.Section{
+			Title: t.coopUI.friendsRadarTitle,
+			Icon:  wire.NavIconPerson,
+			Items: []wire.Component{emptyWithIcon(t.message(a.issue, false), wire.NavIconPerson)},
+		}
 	}
-	section := wire.Section{Title: t.friendsPlaying, Footer: t.message(a.issue, a.stale)}
+	section := wire.Section{
+		Title:  t.coopUI.friendsRadarTitle,
+		Icon:   wire.NavIconPerson,
+		Footer: t.message(a.issue, a.stale),
+	}
 	if a.roster != nil && a.roster.Truncated {
 		section.Footer = joinText(section.Footer, t.message(problemFriendListCap, false))
 	}
-	for i, p := range a.players {
-		if !isPlaying(p) {
-			break
+	shown := 0
+	for _, p := range a.players {
+		rank := friendRank(p)
+		if rank > 1 {
+			break // Sorted: in-game (0), online (1), away/busy (2), offline (3), unknown (4).
 		}
-		if i == pageFriendsShown {
-			section.Footer = joinText(section.Footer, t.moreFriendsPlaying)
+		if shown == pageFriendsShown {
+			section.Footer = joinText(section.Footer, t.coopUI.moreActiveFriends)
 			break
 		}
 		name := p.Name
 		if name == "" {
 			name = t.unknownFriend
 		}
-		section.Items = append(section.Items, wire.Component{
-			Type:     wire.ComponentRow,
-			Title:    name,
-			Subtitle: t.gameName(p.PlayApp, p.Playing),
-			Avatar:   playerAvatar(&p, name),
-		})
+		row := wire.Component{
+			Type:   wire.ComponentRow,
+			Key:    "friend-" + p.SteamID,
+			Title:  name,
+			Avatar: playerAvatar(&p, name),
+			Action: &wire.Action{ID: friendCoopPrefix + p.SteamID},
+		}
+		if isPlaying(p) {
+			row.Subtitle = t.gameName(p.PlayApp, p.Playing)
+			row.Badge = &wire.Badge{Text: t.inGameBadge, Tone: wire.TonePositive}
+		} else {
+			stateLabel := t.states[p.State]
+			if stateLabel == "" {
+				stateLabel = t.states["online"]
+			}
+			row.Subtitle = stateLabel
+			row.Badge = &wire.Badge{Text: stateLabel, Color: "blue"}
+		}
+		section.Items = append(section.Items, row)
+		shown++
 	}
 	if len(section.Items) == 0 {
-		section.Items = []wire.Component{empty(t.noFriendsPlaying)}
+		section.Items = []wire.Component{emptyWithIcon(t.coopUI.noActiveFriends, wire.NavIconPerson)}
+	} else {
+		section.Footer = joinText(t.coopUI.friendsTapHint, section.Footer)
 	}
 	return section
+}
+
+func (a *app) friendCoopPage(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	epoch := d.cache.disk.generation()
+	view := &wire.View{Title: t.coopUI.title, State: ext.EncodeState(st)}
+	if !d.config.FriendsRadarEnabled || !d.hasKey() {
+		view.Sections = []wire.Section{{
+			Items: []wire.Component{
+				button(t.back, "back"),
+				emptyWithIcon(t.message(problemFriendsDisabled, false), wire.NavIconPerson),
+			},
+		}}
+		return view
+	}
+
+	friendID := st.FriendCoopID
+	friendName := st.FriendCoopName
+	var friendPlayer *player
+	if activity := d.readFriendActivity(ctx, true, refresh); activity.players != nil {
+		for i := range activity.players {
+			if activity.players[i].SteamID == friendID {
+				p := activity.players[i]
+				friendPlayer = &p
+				if p.Name != "" {
+					friendName = p.Name
+				}
+				break
+			}
+		}
+	}
+	if friendName == "" {
+		friendName = t.unknownFriend
+	}
+	view.Title = fmt.Sprintf(t.coopUI.titleWithFriend, friendName)
+
+	limit := coopViewLimit
+	coopOnly := true
+	out := make(map[string]any)
+	args := coopOverlapArgs{
+		listArgs: listArgs{Limit: &limit},
+		FriendID: &friendID,
+		CoopOnly: &coopOnly,
+	}
+	args.normalizeSelection()
+	d.coopOverlap(ctx, out, t, args)
+
+	games, _ := out["games"].([]sharedGame)
+	sharedCount, _ := out["shared_count"].(int)
+	friends, _ := out["friends"].([]overlapFriend)
+	available, _ := out["available"].(bool)
+
+	var friendVis string
+	if len(friends) > 0 {
+		friendVis = friends[0].Visibility
+	}
+
+	header := wire.Component{
+		Type:     wire.ComponentHeader,
+		Key:      "coop-friend-header",
+		Title:    friendName,
+		Subtitle: t.coopUI.subtitle,
+		Avatar:   playerAvatar(friendPlayer, friendName),
+	}
+	if friendPlayer != nil && isPlaying(*friendPlayer) {
+		header.Badges = []wire.Badge{{Text: t.inGameBadge, Tone: wire.TonePositive}}
+	}
+
+	summary := wire.Section{
+		Items: []wire.Component{
+			button(t.back, "back"),
+			header,
+		},
+	}
+	if available {
+		summary.Items = append(summary.Items, wire.Component{
+			Type: wire.ComponentStatGrid,
+			Key:  "coop-stats",
+			Stats: []wire.Stat{
+				{Label: t.coopUI.sharedCount, Value: fmt.Sprintf("%d", sharedCount)},
+				{Label: t.coopUI.coopCount, Value: fmt.Sprintf("%d", len(games))},
+			},
+		})
+	}
+	if warnings, ok := out["warnings"].([]toolWarning); ok {
+		seen := make(map[string]bool)
+		for _, w := range warnings {
+			if w.Message != "" && !seen[w.Message] {
+				summary.Footer = joinText(summary.Footer, w.Message)
+				seen[w.Message] = true
+			}
+		}
+	}
+
+	listSection := wire.Section{Title: t.coopUI.listSection, Icon: wire.NavIconList}
+	switch {
+	case friendVis == libraryHidden:
+		listSection.Items = []wire.Component{emptyWithIcon(t.coopUI.privateLibrary, wire.NavIconLock)}
+	case !available:
+		msg := summary.Footer
+		if msg == "" {
+			msg = t.message(problemNetwork, false)
+		}
+		listSection.Items = []wire.Component{emptyWithIcon(msg, wire.NavIconInfo)}
+	case len(games) == 0:
+		listSection.Items = []wire.Component{emptyWithIcon(t.coopUI.noSharedGames, wire.NavIconList)}
+	default:
+		var artworkIDs []uint32
+		for _, g := range games {
+			artworkIDs = append(artworkIDs, g.AppID)
+			id := appIDText(g.AppID)
+			subtitle := fmt.Sprintf(t.coopUI.combinedTime, t.playtime(g.TotalPlaytime))
+			if len(g.Categories) > 0 {
+				cats := g.Categories
+				if len(cats) > 3 {
+					cats = cats[:3]
+				}
+				subtitle = strings.Join(cats, " · ") + " · " + subtitle
+			} else if g.CoopSupport == coopUnknown {
+				subtitle = t.coopUI.coopUnknown + " · " + subtitle
+			}
+			row := wire.Component{
+				Type:      wire.ComponentRow,
+				Key:       "coop-game-" + id,
+				Title:     t.gameName(g.AppID, g.Name),
+				Subtitle:  subtitle,
+				Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(g.AppID), Aspect: wire.ThumbnailAspectWide},
+				Action:    &wire.Action{ID: librarySection + "-game-" + id},
+			}
+			if g.EveryonePlayed {
+				row.Badge = &wire.Badge{Text: t.coopUI.everyonePlayed, Tone: wire.TonePositive}
+			}
+			listSection.Items = append(listSection.Items, row)
+		}
+		if a.images != nil {
+			a.images.prewarmArtwork(artworkIDs, epoch)
+		}
+	}
+
+	view.Sections = []wire.Section{summary, listSection}
+	return view
 }
 
 type coopOverlapArgs struct {

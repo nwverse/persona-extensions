@@ -508,6 +508,75 @@ func (c steamClient) addPersonalAchievementRanks(out map[string]any, args listAr
 	}
 }
 
+type achievementHighlights struct {
+	progress       reading[achievementProgress]
+	easiestLocked  []rankedAchievement
+	recentUnlocked []rankedAchievement
+}
+
+func (a *app) readAchievementHighlights(ctx context.Context, appID uint32, language string, lockedLimit, unlockedLimit int) achievementHighlights {
+	p := a.publicData
+	var global reading[map[string]float64]
+	var schema reading[achievementSchema]
+	var personal achievementPersonalRead
+	var reads sync.WaitGroup
+	reads.Go(func() {
+		ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+		defer cancel()
+		global = p.rates.read(ctx, appIDText(appID), globalAchievementsTTL, false, func(ctx context.Context) (*map[string]float64, problem) {
+			ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+			defer cancel()
+			return p.client.globalAchievementRates(ctx, appID)
+		})
+	})
+	reads.Go(func() {
+		schema = a.hunterSchema(ctx, achievementSchemaKey{appID, language})
+	})
+	reads.Go(func() {
+		personal = a.hunterPersonal(ctx, appID)
+	})
+	reads.Wait()
+
+	out := achievementHighlights{progress: personal.progress}
+	states := personal.states()
+	if states == nil {
+		return out
+	}
+	var rates map[string]float64
+	if global.Data != nil {
+		rates = *global.Data
+	}
+	locked := make([]rankedAchievement, 0)
+	unlocked := make([]rankedAchievement, 0)
+	for id, state := range states {
+		var rate *float64
+		if value, ok := rates[id]; ok {
+			rate = &value
+		}
+		if !state.unlocked {
+			locked = append(locked, p.client.rankedAchievement(id, rate, 0, schema.Data))
+		} else if state.at > 0 {
+			unlocked = append(unlocked, p.client.rankedAchievement(id, rate, state.at, schema.Data))
+		}
+	}
+	slices.SortFunc(locked, compareGlobalRate)
+	slices.SortFunc(unlocked, func(a, b rankedAchievement) int {
+		if byTime := cmp.Compare(b.UnlockTime, a.UnlockTime); byTime != 0 {
+			return byTime
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	if len(locked) > lockedLimit {
+		locked = locked[:lockedLimit]
+	}
+	if len(unlocked) > unlockedLimit {
+		unlocked = unlocked[:unlockedLimit]
+	}
+	out.easiestLocked = locked
+	out.recentUnlocked = unlocked
+	return out
+}
+
 const (
 	gameNewsName     = "steam_game_news"
 	newsForAppPath   = "/ISteamNews/GetNewsForApp/v2/"

@@ -586,37 +586,93 @@ func compactConnectSection(t *text) wire.Section {
 	}
 }
 
-func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+type storeOwnership struct {
+	owned    map[uint32]struct{}
+	wishlist map[uint32]struct{}
+}
+
+func (a *app) loadStoreContext(ctx context.Context, d *steamData, t *text, publicOnly bool) (country, targetScope string, targets map[uint32]WishlistTarget, own storeOwnership) {
+	if d.setup != "" {
+		country = d.publicStoreCountry()
+		targetScope = publicTargetScope
+		if d.stores.targets != nil {
+			targets, _ = d.stores.targets.List(publicTargetScope)
+		}
+		return country, targetScope, targets, own
+	}
+
+	p := d.account(ctx, profileTTL, false)
+	steamID, _ := d.wishlistID(p)
+	targetScope = publicTargetScope
+	if validSteamID(steamID) {
+		targetScope = steamID
+	}
+
+	var wishes reading[wishList]
+	var wishCountry string
+	var lib reading[gameList]
+	var reads sync.WaitGroup
+	reads.Go(func() {
+		wishes, wishCountry = d.wishlistWithCountry(ctx, p, t.storeLanguage, false)
+	})
+	if !publicOnly && d.hasKey() {
+		reads.Go(func() {
+			lib = d.ownedGames(ctx, p, false)
+		})
+	}
+	reads.Wait()
+
+	country = wishCountry
+	if !validCountryCode(country) {
+		country = d.storeCountry(ctx, steamID)
+	}
+	if !validCountryCode(country) {
+		country = d.publicStoreCountry()
+	}
+
+	if wishes.Data != nil && len(wishes.Data.Items) > 0 {
+		own.wishlist = make(map[uint32]struct{}, len(wishes.Data.Items))
+		for _, item := range wishes.Data.Items {
+			own.wishlist[item.AppID] = struct{}{}
+		}
+	}
+	if lib.Data != nil && len(lib.Data.Games) > 0 {
+		own.owned = make(map[uint32]struct{}, len(lib.Data.Games))
+		for _, g := range lib.Data.Games {
+			own.owned[g.AppID] = struct{}{}
+		}
+	}
+	if d.stores.targets != nil {
+		targets, _ = d.stores.targets.List(targetScope)
+	}
+	return country, targetScope, targets, own
+}
+
+func (a *app) storeTabView(ctx context.Context, d *steamData, t *text, st pageState, refresh, publicOnly bool) *wire.View {
 	epoch := d.cache.disk.generation()
-	country := d.publicStoreCountry()
+	country, _, targets, own := a.loadStoreContext(ctx, d, t, publicOnly)
 	view := &wire.View{
 		Title: "Steam",
 		Search: &wire.Search{
 			Placeholder: t.storeUI.searchPlaceholder,
-			Value:       st.Query,
+			Value:       st.StoreQuery,
 			Action:      wire.Action{ID: "search"},
 		},
 		State: ext.EncodeState(st),
 	}
 
-	var targets map[uint32]WishlistTarget
-	if d.stores.targets != nil {
-		targets, _ = d.stores.targets.List(publicTargetScope)
-	}
-
-	sections := []wire.Section{compactConnectSection(t)}
-
-	if st.Query != "" {
+	sections := []wire.Section{workspaceNavSection(t, tabStore, publicOnly)}
+	if st.StoreQuery != "" {
 		var searchRes reading[publicStoreSearchResult]
 		if a.publicStore != nil {
-			searchRes = a.publicStore.fetchSearch(ctx, st.Query, country, t.storeLanguage, refresh)
+			searchRes = a.publicStore.fetchSearch(ctx, st.StoreQuery, country, t.storeLanguage, refresh)
 		} else {
 			searchRes = reading[publicStoreSearchResult]{Issue: problemNetwork}
 		}
 		if searchRes.Data != nil && a.images != nil {
 			a.images.recordArtworkAt(searchRes.Data.Artwork, epoch)
 		}
-		sections = append(sections, storeSearchSection(t, st.Query, searchRes, targets))
+		sections = append(sections, storeSearchSection(t, st.StoreQuery, searchRes, targets, own))
 		view.Sections = sections
 		return view
 	}
@@ -633,14 +689,18 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 	if highlights.Data != nil && (len(highlights.Data.Specials) > 0 || len(highlights.Data.TopSellers) > 0) {
 		staleNote := t.message(highlights.Issue, highlights.Stale)
 		if len(highlights.Data.Specials) > 0 {
-			sec := storeItemsSection(t, t.storeUI.specialsSection, wire.NavIconTag, "green", "store-special", highlights.Data.Specials, targets)
+			sec := storeItemsSection(t, t.storeUI.specialsSection, wire.NavIconTag, "green", "store-special", highlights.Data.Specials, targets, own)
+			sec.Link = &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}}
 			if staleNote != "" && len(highlights.Data.TopSellers) == 0 {
 				sec.Footer = staleNote
 			}
 			sections = append(sections, sec)
 		}
 		if len(highlights.Data.TopSellers) > 0 {
-			sec := storeItemsSection(t, t.storeUI.topSellersSection, wire.NavIconStar, "blue", "store-top", highlights.Data.TopSellers, targets)
+			sec := storeItemsSection(t, t.storeUI.topSellersSection, wire.NavIconStar, "blue", "store-top", highlights.Data.TopSellers, targets, own)
+			if len(highlights.Data.Specials) == 0 {
+				sec.Link = &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}}
+			}
 			if staleNote != "" {
 				sec.Footer = staleNote
 			}
@@ -675,7 +735,97 @@ func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st
 	return view
 }
 
-func storeSearchSection(t *text, query string, res reading[publicStoreSearchResult], targets map[uint32]WishlistTarget) wire.Section {
+func (a *app) publicStoreHomeView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
+	epoch := d.cache.disk.generation()
+	country := d.publicStoreCountry()
+	view := &wire.View{
+		Title: "Steam",
+		Search: &wire.Search{
+			Placeholder: t.storeUI.searchPlaceholder,
+			Value:       st.Query,
+			Action:      wire.Action{ID: "search"},
+		},
+		State: ext.EncodeState(st),
+	}
+
+	var targets map[uint32]WishlistTarget
+	if d.stores.targets != nil {
+		targets, _ = d.stores.targets.List(publicTargetScope)
+	}
+	var own storeOwnership
+
+	sections := []wire.Section{compactConnectSection(t)}
+
+	if st.Query != "" {
+		var searchRes reading[publicStoreSearchResult]
+		if a.publicStore != nil {
+			searchRes = a.publicStore.fetchSearch(ctx, st.Query, country, t.storeLanguage, refresh)
+		} else {
+			searchRes = reading[publicStoreSearchResult]{Issue: problemNetwork}
+		}
+		if searchRes.Data != nil && a.images != nil {
+			a.images.recordArtworkAt(searchRes.Data.Artwork, epoch)
+		}
+		sections = append(sections, storeSearchSection(t, st.Query, searchRes, targets, own))
+		view.Sections = sections
+		return view
+	}
+
+	var highlights reading[publicStoreHighlights]
+	if a.publicStore != nil {
+		highlights = a.publicStore.fetchHighlights(ctx, country, t.storeLanguage, refresh)
+	} else {
+		highlights = reading[publicStoreHighlights]{Issue: problemNetwork}
+	}
+	if highlights.Data != nil && a.images != nil {
+		a.images.recordArtworkAt(highlights.Data.Artwork, epoch)
+	}
+	if highlights.Data != nil && (len(highlights.Data.Specials) > 0 || len(highlights.Data.TopSellers) > 0) {
+		staleNote := t.message(highlights.Issue, highlights.Stale)
+		if len(highlights.Data.Specials) > 0 {
+			sec := storeItemsSection(t, t.storeUI.specialsSection, wire.NavIconTag, "green", "store-special", highlights.Data.Specials, targets, own)
+			if staleNote != "" && len(highlights.Data.TopSellers) == 0 {
+				sec.Footer = staleNote
+			}
+			sections = append(sections, sec)
+		}
+		if len(highlights.Data.TopSellers) > 0 {
+			sec := storeItemsSection(t, t.storeUI.topSellersSection, wire.NavIconStar, "blue", "store-top", highlights.Data.TopSellers, targets, own)
+			if staleNote != "" {
+				sec.Footer = staleNote
+			}
+			sections = append(sections, sec)
+		}
+		view.RefreshAfter = int(featuredHighlightsTTL.Seconds())
+	} else {
+		fallback := wire.Section{
+			Title:     t.storeUI.highlightsSection,
+			Icon:      wire.NavIconStar,
+			IconColor: "blue",
+			Items: []wire.Component{
+				{
+					Type:      wire.ComponentEmpty,
+					Key:       "store-highlights-empty",
+					Title:     t.storeUI.highlightsEmpty,
+					Detail:    t.message(highlights.Issue, highlights.Stale),
+					Icon:      wire.NavIconInfo,
+					IconColor: "gray",
+				},
+				{
+					Type:   wire.ComponentButton,
+					Key:    "store-highlights-retry",
+					Title:  t.storeUI.retry,
+					Action: &wire.Action{ID: "refresh"},
+				},
+			},
+		}
+		sections = append(sections, fallback)
+	}
+	view.Sections = sections
+	return view
+}
+
+func storeSearchSection(t *text, query string, res reading[publicStoreSearchResult], targets map[uint32]WishlistTarget, own storeOwnership) wire.Section {
 	title := fmt.Sprintf(t.storeUI.searchSectionQuery, truncateRunes(query, 40))
 	section := wire.Section{
 		Title:     title,
@@ -729,7 +879,7 @@ func storeSearchSection(t *text, query string, res reading[publicStoreSearchResu
 	}
 	for _, item := range res.Data.Items {
 		target, hasTarget := targets[item.AppID]
-		section.Items = append(section.Items, publicStoreRow(t, "store-search", item, target, hasTarget))
+		section.Items = append(section.Items, publicStoreRow(t, "store-search", item, target, hasTarget, own))
 	}
 	section.Items = append(section.Items, wire.Component{
 		Type:   wire.ComponentButton,
@@ -740,7 +890,7 @@ func storeSearchSection(t *text, query string, res reading[publicStoreSearchResu
 	return section
 }
 
-func storeItemsSection(t *text, title, icon, iconColor, keyPrefix string, items []publicStoreItem, targets map[uint32]WishlistTarget) wire.Section {
+func storeItemsSection(t *text, title, icon, iconColor, keyPrefix string, items []publicStoreItem, targets map[uint32]WishlistTarget, own storeOwnership) wire.Section {
 	section := wire.Section{
 		Title:     title,
 		Icon:      icon,
@@ -749,12 +899,12 @@ func storeItemsSection(t *text, title, icon, iconColor, keyPrefix string, items 
 	}
 	for _, item := range items {
 		target, hasTarget := targets[item.AppID]
-		section.Items = append(section.Items, publicStoreRow(t, keyPrefix, item, target, hasTarget))
+		section.Items = append(section.Items, publicStoreRow(t, keyPrefix, item, target, hasTarget, own))
 	}
 	return section
 }
 
-func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target WishlistTarget, hasTarget bool) wire.Component {
+func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target WishlistTarget, hasTarget bool, own storeOwnership) wire.Component {
 	id := appIDText(item.AppID)
 	row := wire.Component{
 		Type:      wire.ComponentRow,
@@ -780,9 +930,11 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 		row.Badge = &wire.Badge{Text: t.freeBadge, Tone: wire.TonePositive}
 	}
 
+	targetMet := false
 	if hasTarget {
 		targetHint := fmt.Sprintf(t.wishTarget.rowHint, formatCurrencyAmount(target.Currency, target.MaxUnits))
 		if wishlistTargetMet(item.Price, target, true) {
+			targetMet = true
 			row.Badge = &wire.Badge{Text: t.wishTarget.metBadge, Tone: wire.TonePositive}
 			if item.Price != nil && item.Price.DiscountPercent > 0 {
 				row.Subtitle = fmt.Sprintf(t.discount, item.Price.DiscountPercent) + " · " + targetHint
@@ -795,12 +947,32 @@ func publicStoreRow(t *text, keyPrefix string, item publicStoreItem, target Wish
 			row.Subtitle += " · " + targetHint
 		}
 	}
+
+	if _, isOwned := own.owned[item.AppID]; isOwned {
+		if item.Price != nil && item.Price.DiscountPercent > 0 && row.Subtitle == "" {
+			row.Subtitle = fmt.Sprintf(t.discount, item.Price.DiscountPercent)
+		}
+		row.Badge = &wire.Badge{Text: t.storeUI.inLibraryBadge, Color: "blue"}
+	} else if _, isWish := own.wishlist[item.AppID]; isWish {
+		if targetMet {
+			row.Subtitle = t.storeUI.onWishlistBadge + " · " + row.Subtitle
+		} else {
+			if item.Price != nil && item.Price.DiscountPercent > 0 && row.Subtitle == "" {
+				row.Subtitle = fmt.Sprintf(t.discount, item.Price.DiscountPercent)
+			}
+			row.Badge = &wire.Badge{Text: t.storeUI.onWishlistBadge, Color: "indigo"}
+		}
+	}
 	return row
 }
 
 func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
 	epoch := d.cache.disk.generation()
-	country := d.publicStoreCountry()
+	publicOnly := d.setup == "" && !d.hasKey()
+	country, targetScope, _, own := a.loadStoreContext(ctx, d, t, publicOnly)
+	if d.setup == "" && validSteamID(targetScope) {
+		st.TargetAccount = targetScope
+	}
 	view := &wire.View{Title: t.storeUI.detailTitle, State: ext.EncodeState(st)}
 	overview := wire.Section{
 		Title: t.wishTarget.marketOverview,
@@ -853,7 +1025,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 	var hasTarget bool
 	var targetErr error
 	if d.stores.targets != nil {
-		target, hasTarget, targetErr = d.stores.targets.Get(publicTargetScope, st.AppID)
+		target, hasTarget, targetErr = d.stores.targets.Get(targetScope, st.AppID)
 	}
 	var savedPtr *WishlistTarget
 	if hasTarget {
@@ -870,6 +1042,28 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		Aspect: wire.ImageAspectAuto,
 		Fit:    wire.ImageFitFill,
 	})
+
+	if _, isOwned := own.owned[st.AppID]; isOwned {
+		overview.Items = append(overview.Items, wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       "store-owned-" + appIDText(st.AppID),
+			Title:     t.storeUI.inLibraryBadge,
+			Subtitle:  t.storeUI.ownershipOwnedNote,
+			Icon:      wire.NavIconCheck,
+			IconColor: "blue",
+			Badge:     &wire.Badge{Text: t.storeUI.inLibraryBadge, Color: "blue"},
+		})
+	} else if _, isWish := own.wishlist[st.AppID]; isWish {
+		overview.Items = append(overview.Items, wire.Component{
+			Type:      wire.ComponentRow,
+			Key:       "store-wishlisted-" + appIDText(st.AppID),
+			Title:     t.storeUI.onWishlistBadge,
+			Subtitle:  t.storeUI.ownershipWishlistNote,
+			Icon:      wire.NavIconStar,
+			IconColor: "indigo",
+			Badge:     &wire.Badge{Text: t.storeUI.onWishlistBadge, Color: "indigo"},
+		})
+	}
 
 	if met {
 		overview.Items = append(overview.Items, wire.Component{
@@ -942,8 +1136,12 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		if hasTarget {
 			prefill = formatPriceInput(target.MaxUnits)
 		}
+		targetDesc := t.storeUI.targetDesc
+		if d.setup == "" {
+			targetDesc = t.storeUI.accountTargetDesc
+		}
 		targetSection.Items = append(targetSection.Items,
-			wire.Component{Type: wire.ComponentText, Text: t.storeUI.targetDesc, Style: "secondary"},
+			wire.Component{Type: wire.ComponentText, Text: targetDesc, Style: "secondary"},
 			wire.Component{
 				Type:        wire.ComponentField,
 				Kind:        wire.FieldKindNumber,
@@ -1008,11 +1206,30 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 	defer cancel()
 	d := a.steamData
 
-	if r.Action == wishlistTargetClearAction {
-		if issue := d.clearWishlistTarget(ctx, publicTargetScope, st.AppID); issue != "" {
+	targetScope := publicTargetScope
+	country := d.publicStoreCountry()
+	renderBack := func() *wire.View { return a.publicStorePage(ctx, d, t, st, false) }
+	if d.setup == "" {
+		if !validSteamID(st.TargetAccount) {
+			return nil, invalid(t.invalidAction)
+		}
+		id, issue := d.confirmedAccountID(ctx, true)
+		if issue != "" {
 			return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
 		}
-		return &wire.ActionResult{View: a.publicStorePage(ctx, d, t, st, false), Toast: t.wishTarget.cleared}, nil
+		if id != st.TargetAccount {
+			return nil, invalid(t.wishTarget.accountChanged)
+		}
+		targetScope = id
+		country = d.storeCountry(ctx, id)
+		renderBack = func() *wire.View { return a.accountPage(ctx, d, t, st, false) }
+	}
+
+	if r.Action == wishlistTargetClearAction {
+		if issue := d.clearWishlistTarget(ctx, targetScope, st.AppID); issue != "" {
+			return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
+		}
+		return &wire.ActionResult{View: renderBack(), Toast: t.wishTarget.cleared}, nil
 	}
 
 	units, ok := parsePriceUnits(r.Values[wishlistTargetPriceField])
@@ -1020,7 +1237,6 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		return nil, invalid(t.wishTarget.invalidPrice)
 	}
 
-	country := d.publicStoreCountry()
 	var detailPtr *publicStoreGameDetail
 	if a.publicStore != nil {
 		res := a.publicStore.fetchGameDetail(ctx, st.AppID, country, t.storeLanguage, false)
@@ -1033,7 +1249,7 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 	}
 	var savedPtr *WishlistTarget
 	if d.stores.targets != nil {
-		if existing, found, err := d.stores.targets.Get(publicTargetScope, st.AppID); err == nil && found {
+		if existing, found, err := d.stores.targets.Get(targetScope, st.AppID); err == nil && found {
 			savedPtr = &existing
 		}
 	}
@@ -1044,9 +1260,9 @@ func (a *app) storeTargetAction(ctx context.Context, r *ext.UIRequest, t *text, 
 		now = a.publicStore.now().UTC()
 	}
 	target := WishlistTarget{AppID: st.AppID, Currency: currency, MaxUnits: units, UpdatedAt: now}
-	if issue := d.saveWishlistTarget(ctx, publicTargetScope, target); issue != "" {
+	if issue := d.saveWishlistTarget(ctx, targetScope, target); issue != "" {
 		return nil, &ext.Error{Code: string(issue), Message: t.message(issue, false)}
 	}
 	toast := fmt.Sprintf(t.wishTarget.savedToast, formatCurrencyAmount(currency, units))
-	return &wire.ActionResult{View: a.publicStorePage(ctx, d, t, st, false), Toast: toast}, nil
+	return &wire.ActionResult{View: renderBack(), Toast: toast}, nil
 }

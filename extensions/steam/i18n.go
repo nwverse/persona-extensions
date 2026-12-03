@@ -28,6 +28,12 @@ type text struct {
 	problems                                                            map[problem]string
 
 	recentNews, noRecentNews, communityHub string
+	tabs                                   workspaceTabsText
+	overviewUI                             overviewUIText
+	libraryFilters                         libraryFilterText
+	tonight                                tonightText
+	coopUI                                 coopViewText
+	achDetail                              achievementDetailText
 	backlog                                backlogText
 	wishTarget                             wishlistTargetText
 	recap                                  recapText
@@ -149,29 +155,73 @@ type setupGuideText struct {
 }
 
 type publicStoreText struct {
-	connectSection     string
-	connectTitle       string
-	connectSubtitle    string
-	publicStoreBadge   string
-	setupSteps         string
-	searchPlaceholder  string
-	searchSection      string
-	searchSectionQuery string
-	noSearchResults    string
-	clearSearch        string
-	searchUnavailable  string
-	specialsSection    string
-	topSellersSection  string
-	highlightsSection  string
-	highlightsEmpty    string
-	retry              string
-	detailTitle        string
-	aboutSection       string
-	releaseDate        string
-	platforms          string
-	targetDesc         string
-	confirmClearTarget string
-	detailFallbackNote string
+	connectSection        string
+	connectTitle          string
+	connectSubtitle       string
+	publicStoreBadge      string
+	setupSteps            string
+	searchPlaceholder     string
+	searchSection         string
+	searchSectionQuery    string
+	noSearchResults       string
+	clearSearch           string
+	searchUnavailable     string
+	specialsSection       string
+	topSellersSection     string
+	highlightsSection     string
+	highlightsEmpty       string
+	retry                 string
+	detailTitle           string
+	aboutSection          string
+	releaseDate           string
+	platforms             string
+	targetDesc            string
+	accountTargetDesc     string
+	confirmClearTarget    string
+	detailFallbackNote    string
+	inLibraryBadge        string
+	onWishlistBadge       string
+	ownershipOwnedNote    string
+	ownershipWishlistNote string
+}
+
+type workspaceTabsText struct {
+	overview, library, wishlist, store, insights string
+}
+
+type overviewUIText struct {
+	playingCount, dealsSpotlight, viewAllWishlist string
+}
+
+type libraryFilterText struct {
+	backlogLabel                                                string
+	backlogAll, backlogPlaying, backlogCompleted, backlogPaused string
+	backlogWant, backlogUnmarked                                string
+	ratingAll, ratingRated, rating4Plus                         string
+	tagLabel, tagAll                                            string
+	applyFilters, clearFilters                                  string
+}
+
+type tonightText struct {
+	title, subtitle                                            string
+	budgetLabel, budget30m, budget2h, budget3h                 string
+	moodLabel, moodContinue, moodBacklog, moodShort, moodFresh string
+	picksSection, noPicks                                      string
+}
+
+type coopViewText struct {
+	title, titleWithFriend, subtitle          string
+	sharedCount, coopCount, listSection       string
+	combinedTime, everyonePlayed, coopUnknown string
+	noSharedGames, privateLibrary             string
+	friendsRadarTitle, friendsTapHint         string
+	noActiveFriends, moreActiveFriends        string
+}
+
+type achievementDetailText struct {
+	easiestLocked, recentUnlocked string
+	hiddenTitle, hiddenDetail     string
+	unlockedOn                    string
 }
 
 type recapText struct {
@@ -284,6 +334,73 @@ var english = text{
 	game: "App %d", playing: "Playing %s", unknown: "Status unavailable",
 	recentNews: "Recent official updates", noRecentNews: "No recent official game updates were found.",
 	communityHub: "Steam Community Hub",
+	tabs: workspaceTabsText{
+		overview: "Overview",
+		library:  "Library",
+		wishlist: "Wishlist",
+		store:    "Store",
+		insights: "Insights",
+	},
+	overviewUI: overviewUIText{
+		playingCount:    "Playing",
+		dealsSpotlight:  "Wishlist deals spotlight",
+		viewAllWishlist: "View all wishlist",
+	},
+	libraryFilters: libraryFilterText{
+		backlogLabel:     "Progress status",
+		backlogAll:       "All",
+		backlogPlaying:   "Playing",
+		backlogCompleted: "Completed",
+		backlogPaused:    "Paused",
+		backlogWant:      "Want",
+		backlogUnmarked:  "Unmarked",
+		ratingAll:        "All ratings",
+		ratingRated:      "Rated",
+		rating4Plus:      "4★+",
+		tagLabel:         "Local tag",
+		tagAll:           "All tags",
+		applyFilters:     "Apply filters",
+		clearFilters:     "Reset filters",
+	},
+	tonight: tonightText{
+		title:        "Tonight's Pick",
+		subtitle:     "Ranked locally from your playtime, recent activity, and backlog status.",
+		budgetLabel:  "Time budget",
+		budget30m:    "30m",
+		budget2h:     "1–2h",
+		budget3h:     "3h+",
+		moodLabel:    "Mood",
+		moodContinue: "Continue",
+		moodBacklog:  "Backlog",
+		moodShort:    "Quick",
+		moodFresh:    "Fresh",
+		picksSection: "Top picks for tonight",
+		noPicks:      "No matching games in your visible library for this mood.",
+	},
+	coopUI: coopViewText{
+		title:             "Shared co-op games",
+		titleWithFriend:   "Shared with %s",
+		subtitle:          "Games owned by both of you with multiplayer or co-op support.",
+		sharedCount:       "Shared games",
+		coopCount:         "Co-op / Multiplayer",
+		listSection:       "Play together",
+		combinedTime:      "Combined %s",
+		everyonePlayed:    "Both played",
+		coopUnknown:       "Multiplayer unverified",
+		noSharedGames:     "No shared multiplayer or co-op games were found with this friend.",
+		privateLibrary:    "This friend's Steam game library is private or unavailable.",
+		friendsRadarTitle: "Friends Radar",
+		friendsTapHint:    "Tap a friend to view shared co-op games.",
+		noActiveFriends:   "No friends are currently online or in game.",
+		moreActiveFriends: "More friends are online or in game.",
+	},
+	achDetail: achievementDetailText{
+		easiestLocked:  "Easiest locked achievements",
+		recentUnlocked: "Recently unlocked",
+		hiddenTitle:    "Hidden achievement",
+		hiddenDetail:   "Unlock to reveal details",
+		unlockedOn:     "Unlocked %s",
+	},
 	wishTarget: wishlistTargetText{
 		detailTitle:      "Wishlist game",
 		marketOverview:   "Price & store info",
@@ -319,7 +436,7 @@ var english = text{
 		noBaseline: "This period needs a start snapshot. Open the recap on another day to track playtime changes automatically.",
 		window:     "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
 		annotations: "Current local annotations", progress: "Backlog progress", backlog: "Backlog", movedInto: "%d moved in", consumption: "Backlog started or completed",
-		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All observed history"},
+		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All time"},
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
@@ -429,29 +546,34 @@ var english = text{
 		cardCountryBadge:    "Settings",
 	},
 	storeUI: publicStoreText{
-		connectSection:     "Public Store mode",
-		connectTitle:       "Browse Steam Store · No account needed",
-		connectSubtitle:    "Zero-account public Store mode — no Steam login session, zero ban risk. Paste your Steam profile URL or SteamID64 (and optional read-only Web API key) in Settings › Extensions › Steam to unlock Wishlist, Library, Playtime, and Achievements.",
-		publicStoreBadge:   "Public Store",
-		setupSteps:         "Setup steps",
-		searchPlaceholder:  "Search Steam Store games",
-		searchSection:      "Store search results",
-		searchSectionQuery: "Search · %s",
-		noSearchResults:    "No Steam Store games matched this search.",
-		clearSearch:        "Clear search",
-		searchUnavailable:  "Steam Store search is temporarily unavailable.",
-		specialsSection:    "Featured specials",
-		topSellersSection:  "Top sellers",
-		highlightsSection:  "Public Store highlights",
-		highlightsEmpty:    "Steam Store highlights are temporarily unavailable. You can still search games above or tap Refresh to retry.",
-		retry:              "Retry",
-		detailTitle:        "Store game",
-		aboutSection:       "About this game",
-		releaseDate:        "Release date",
-		platforms:          "Platforms",
-		targetDesc:         "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
-		confirmClearTarget: "Remove the local price target for this game?",
-		detailFallbackNote: "Showing basic Store info. Open the official Steam Store page for complete details.",
+		connectSection:        "Public Store mode",
+		connectTitle:          "Browse Steam Store · No account needed",
+		connectSubtitle:       "Zero-account public Store mode — no Steam login session, zero ban risk. Paste your Steam profile URL or SteamID64 (and optional read-only Web API key) in Settings › Extensions › Steam to unlock Wishlist, Library, Playtime, and Achievements.",
+		publicStoreBadge:      "Public Store",
+		setupSteps:            "Setup steps",
+		searchPlaceholder:     "Search Steam Store games",
+		searchSection:         "Store search results",
+		searchSectionQuery:    "Search · %s",
+		noSearchResults:       "No Steam Store games matched this search.",
+		clearSearch:           "Clear search",
+		searchUnavailable:     "Steam Store search is temporarily unavailable.",
+		specialsSection:       "Featured specials",
+		topSellersSection:     "Top sellers",
+		highlightsSection:     "Public Store highlights",
+		highlightsEmpty:       "Steam Store highlights are temporarily unavailable. You can still search games above or tap Refresh to retry.",
+		retry:                 "Retry",
+		detailTitle:           "Store game",
+		aboutSection:          "About this game",
+		releaseDate:           "Release date",
+		platforms:             "Platforms",
+		targetDesc:            "Saved locally on this device — no Steam account required. If the current Store price already meets your target, it is highlighted immediately here.",
+		accountTargetDesc:     "Saved locally for your Steam account. If the current Store price already meets your target, it is highlighted immediately here.",
+		confirmClearTarget:    "Remove the local price target for this game?",
+		detailFallbackNote:    "Showing basic Store info. Open the official Steam Store page for complete details.",
+		inLibraryBadge:        "In Library",
+		onWishlistBadge:       "On Wishlist",
+		ownershipOwnedNote:    "Already in your Steam library.",
+		ownershipWishlistNote: "On your Steam wishlist.",
 	},
 	storage: storageText{
 		title:            "Storage & cache",
@@ -609,6 +731,73 @@ var chinese = text{
 	game: "应用 %d", playing: "游戏中 · %s", unknown: "状态不可用",
 	recentNews: "近期官方更新", noRecentNews: "暂未找到近期官方游戏更新。",
 	communityHub: "Steam 社区中心",
+	tabs: workspaceTabsText{
+		overview: "总览",
+		library:  "游戏库",
+		wishlist: "愿望单",
+		store:    "商店",
+		insights: "洞察",
+	},
+	overviewUI: overviewUIText{
+		playingCount:    "正在游玩",
+		dealsSpotlight:  "愿望单折扣速览",
+		viewAllWishlist: "查看全部愿望单",
+	},
+	libraryFilters: libraryFilterText{
+		backlogLabel:     "进度状态",
+		backlogAll:       "全部",
+		backlogPlaying:   "在玩",
+		backlogCompleted: "通关",
+		backlogPaused:    "搁置",
+		backlogWant:      "想玩",
+		backlogUnmarked:  "未标注",
+		ratingAll:        "全部评分",
+		ratingRated:      "已评",
+		rating4Plus:      "4★+",
+		tagLabel:         "自定义标签",
+		tagAll:           "全部标签",
+		applyFilters:     "应用筛选",
+		clearFilters:     "重置筛选",
+	},
+	tonight: tonightText{
+		title:        "今晚玩什么",
+		subtitle:     "根据你的游玩时长、近期活跃与本机进度标注，在本地即时选游。",
+		budgetLabel:  "时间预算",
+		budget30m:    "30 分钟",
+		budget2h:     "1–2 小时",
+		budget3h:     "3 小时+",
+		moodLabel:    "偏好模式",
+		moodContinue: "继续玩",
+		moodBacklog:  "清吃灰",
+		moodShort:    "短局",
+		moodFresh:    "尝鲜",
+		picksSection: "今晚推荐",
+		noPicks:      "当前可见游戏库中没有符合此偏好的推荐游戏。",
+	},
+	coopUI: coopViewText{
+		title:             "共同联机游戏",
+		titleWithFriend:   "与 %s 的共同游戏",
+		subtitle:          "你与对方共同拥有、且支持联机或合作的游戏。",
+		sharedCount:       "共同拥有",
+		coopCount:         "可联机游戏",
+		listSection:       "一起开黑",
+		combinedTime:      "合计 %s",
+		everyonePlayed:    "双方都玩过",
+		coopUnknown:       "联机支持待确认",
+		noSharedGames:     "暂未找到与这位好友共同拥有的联机或合作游戏。",
+		privateLibrary:    "该好友的 Steam 游戏库为私密或暂不可访问。",
+		friendsRadarTitle: "好友开黑雷达",
+		friendsTapHint:    "点击好友即可查看共同联机游戏。",
+		noActiveFriends:   "当前没有在线或正在游玩的好友。",
+		moreActiveFriends: "还有其他在线或正在游玩的好友。",
+	},
+	achDetail: achievementDetailText{
+		easiestLocked:  "最容易冲的未解锁成就",
+		recentUnlocked: "近期解锁",
+		hiddenTitle:    "隐藏成就",
+		hiddenDetail:   "解锁后查看详情",
+		unlockedOn:     "解锁于 %s",
+	},
 	wishTarget: wishlistTargetText{
 		detailTitle:      "愿望单游戏详情",
 		marketOverview:   "价格与商店行情",
@@ -754,29 +943,34 @@ var chinese = text{
 		cardCountryBadge:    "需核对",
 	},
 	storeUI: publicStoreText{
-		connectSection:     "公开商店模式",
-		connectTitle:       "免账号浏览 Steam 商店",
-		connectSubtitle:    "当前处于零账号公开商店模式 —— 无需登录 Steam、零风控风险。前往「设置 › 扩展 › Steam」粘贴个人主页链接或 SteamID64（及可选只读 Web API 密钥），即可解锁愿望单、游戏库、游玩时长与成就。",
-		publicStoreBadge:   "公开商店",
-		setupSteps:         "查看获取步骤",
-		searchPlaceholder:  "搜索 Steam 商店游戏",
-		searchSection:      "商店搜索结果",
-		searchSectionQuery: "搜索 · %s",
-		noSearchResults:    "未找到匹配的 Steam 商店游戏。",
-		clearSearch:        "清除搜索",
-		searchUnavailable:  "Steam 商店搜索暂不可用。",
-		specialsSection:    "精选特惠",
-		topSellersSection:  "热销商品",
-		highlightsSection:  "公开商店精选",
-		highlightsEmpty:    "Steam 商店精选暂不可用，你仍可在上方搜索游戏或点击刷新重试。",
-		retry:              "重试",
-		detailTitle:        "商店游戏详情",
-		aboutSection:       "游戏简介",
-		releaseDate:        "发售日期",
-		platforms:          "支持平台",
-		targetDesc:         "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
-		confirmClearTarget: "确认清除这款游戏的本机目标价监控？",
-		detailFallbackNote: "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
+		connectSection:        "公开商店模式",
+		connectTitle:          "免账号浏览 Steam 商店",
+		connectSubtitle:       "当前处于零账号公开商店模式 —— 无需登录 Steam、零风控风险。前往「设置 › 扩展 › Steam」粘贴个人主页链接或 SteamID64（及可选只读 Web API 密钥），即可解锁愿望单、游戏库、游玩时长与成就。",
+		publicStoreBadge:      "公开商店",
+		setupSteps:            "查看获取步骤",
+		searchPlaceholder:     "搜索 Steam 商店游戏",
+		searchSection:         "商店搜索结果",
+		searchSectionQuery:    "搜索 · %s",
+		noSearchResults:       "未找到匹配的 Steam 商店游戏。",
+		clearSearch:           "清除搜索",
+		searchUnavailable:     "Steam 商店搜索暂不可用。",
+		specialsSection:       "精选特惠",
+		topSellersSection:     "热销商品",
+		highlightsSection:     "公开商店精选",
+		highlightsEmpty:       "Steam 商店精选暂不可用，你仍可在上方搜索游戏或点击刷新重试。",
+		retry:                 "重试",
+		detailTitle:           "商店游戏详情",
+		aboutSection:          "游戏简介",
+		releaseDate:           "发售日期",
+		platforms:             "支持平台",
+		targetDesc:            "仅保存在本机，无需连接 Steam 账号；若当前商店售价已达到目标价，将在此立即高亮提示。",
+		accountTargetDesc:     "保存在你当前 Steam 账号的本机目标价中；若当前商店售价已达到目标价，将在此立即高亮提示。",
+		confirmClearTarget:    "确认清除这款游戏的本机目标价监控？",
+		detailFallbackNote:    "当前显示基础商店信息，可前往 Steam 官方商店页查看完整详情。",
+		inLibraryBadge:        "已在库中",
+		onWishlistBadge:       "已在愿望单",
+		ownershipOwnedNote:    "这款游戏已在你的 Steam 游戏库中。",
+		ownershipWishlistNote: "这款游戏已在你的 Steam 愿望单中。",
 	},
 	storage: storageText{
 		title:            "存储与缓存",

@@ -18,6 +18,19 @@ const (
 	playStatusPlayed   = "played"
 	playStatusUnplayed = "unplayed"
 
+	backlogFilterAll       = "all"
+	backlogFilterPlaying   = "playing"
+	backlogFilterCompleted = "completed"
+	backlogFilterPaused    = "paused"
+	backlogFilterWant      = "want"
+	backlogFilterUnmarked  = "unmarked"
+
+	ratingFilterAll   = "all"
+	ratingFilterRated = "rated"
+	ratingFilter4Plus = "4plus"
+
+	maxLibraryFilterTags = 20
+
 	maxQueryRunes = 100
 	readBudget    = 18 * time.Second
 	httpTimeout   = 12 * time.Second
@@ -335,10 +348,61 @@ func libraryGames(list []game, query, sort string) []game {
 }
 
 func queryLibraryGames(list []game, query, sort, playStatus string) []game {
+	return filterLibraryGames(list, nil, query, sort, playStatus, backlogFilterAll, ratingFilterAll, "")
+}
+
+func matchesBacklogFilter(entry BacklogEntry, filter string) bool {
+	switch filter {
+	case "", backlogFilterAll:
+		return true
+	case backlogFilterPlaying:
+		return entry.Status == BacklogPlaying
+	case backlogFilterCompleted:
+		return entry.Status == BacklogCompleted
+	case backlogFilterPaused:
+		return entry.Status == BacklogPaused || entry.Status == BacklogDropped
+	case backlogFilterWant:
+		return entry.Status == BacklogQueued
+	case backlogFilterUnmarked:
+		return entry.Status == ""
+	default:
+		return false
+	}
+}
+
+func matchesRatingFilter(entry BacklogEntry, filter string) bool {
+	switch filter {
+	case "", ratingFilterAll:
+		return true
+	case ratingFilterRated:
+		return entry.Rating >= 1
+	case ratingFilter4Plus:
+		return entry.Rating >= 4
+	default:
+		return false
+	}
+}
+
+func matchesTagFilter(entry BacklogEntry, tag string) bool {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return true
+	}
+	return slices.ContainsFunc(entry.Tags, func(v string) bool {
+		return strings.EqualFold(strings.TrimSpace(v), tag)
+	})
+}
+
+func filterLibraryGames(list []game, entries map[uint32]BacklogEntry, query, sort, playStatus, backlogFilter, ratingFilter, tagFilter string) []game {
 	query = strings.ToLower(strings.TrimSpace(query))
 	matches := make([]game, 0, len(list))
 	for _, g := range list {
-		if matchesPlayStatus(g, playStatus) && (query == "" || strings.Contains(strings.ToLower(g.Name), query) || appIDText(g.AppID) == query) {
+		entry := entries[g.AppID]
+		if matchesPlayStatus(g, playStatus) &&
+			matchesBacklogFilter(entry, backlogFilter) &&
+			matchesRatingFilter(entry, ratingFilter) &&
+			matchesTagFilter(entry, tagFilter) &&
+			(query == "" || strings.Contains(strings.ToLower(g.Name), query) || appIDText(g.AppID) == query) {
 			matches = append(matches, g)
 		}
 	}
@@ -351,4 +415,54 @@ func queryLibraryGames(list []game, query, sort, playStatus string) []game {
 	}
 	slices.SortFunc(matches, compare)
 	return matches
+}
+
+func collectLibraryTags(list []game, entries map[uint32]BacklogEntry) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	type tagStat struct {
+		label string
+		count int
+	}
+	seen := make(map[string]*tagStat)
+	for _, g := range list {
+		entry, ok := entries[g.AppID]
+		if !ok || len(entry.Tags) == 0 {
+			continue
+		}
+		for _, raw := range entry.Tags {
+			tag := strings.TrimSpace(raw)
+			if tag == "" {
+				continue
+			}
+			key := strings.ToLower(tag)
+			if stat, exists := seen[key]; exists {
+				stat.count++
+			} else {
+				seen[key] = &tagStat{label: tag, count: 1}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	stats := make([]tagStat, 0, len(seen))
+	for _, s := range seen {
+		stats = append(stats, *s)
+	}
+	slices.SortFunc(stats, func(a, b tagStat) int {
+		if byCount := cmp.Compare(b.count, a.count); byCount != 0 {
+			return byCount
+		}
+		return strings.Compare(strings.ToLower(a.label), strings.ToLower(b.label))
+	})
+	if len(stats) > maxLibraryFilterTags {
+		stats = stats[:maxLibraryFilterTags]
+	}
+	out := make([]string, len(stats))
+	for i, s := range stats {
+		out[i] = s.label
+	}
+	return out
 }
