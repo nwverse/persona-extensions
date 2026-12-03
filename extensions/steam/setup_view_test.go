@@ -217,11 +217,11 @@ func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
 
 			// Wishlist remains interactive (both from spotlight and full Wishlist tab) and opens target-price detail view.
 			wishTab := act(t, h, nav, view, tabAction, map[string]string{tabField: tabWishlist})
-			wishRow := wishTab.Sections[1].Items[0]
-			if wishRow.Thumbnail == nil || wishRow.Action == nil {
+			wishRows := componentRows(wishTab.Sections[len(wishTab.Sections)-1])
+			if len(wishRows) == 0 || wishRows[0].Thumbnail == nil || wishRows[0].Action == nil {
 				t.Fatal("public mode wishlist row is missing thumbnail or tap action")
 			}
-			detail := act(t, h, nav, wishTab, wishRow.Action.ID, nil)
+			detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
 			detailRaw, _ := json.Marshal(detail)
 			contains(t, string(detailRaw), "Synthetic Adventure", wishlistTargetSaveAction)
 

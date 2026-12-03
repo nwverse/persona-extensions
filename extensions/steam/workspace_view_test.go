@@ -640,3 +640,288 @@ func TestEnrichedGameNewsPageSummaryToggleBilingual(t *testing.T) {
 		assertHidden(t, string(raw), "<b>", "<p>")
 	}
 }
+
+func TestWishlistDealRadarPrioritizationAndFilterBarBilingual(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	const (
+		appFullPrice uint32 = 4000001001
+		appDeep50    uint32 = 4000001002
+		appDeep80    uint32 = 4000001003
+		appLocalLow  uint32 = 4000001004
+		appGiveaway  uint32 = 4000001005
+		appTargetMet uint32 = 4000001006
+		appFreePlay  uint32 = 4000001007
+	)
+
+	seedRadarFixtures := func(t *testing.T, f *fakeSteam, dir string) {
+		t.Helper()
+		// Seed a higher prior observation for appLocalLow ($29.99 -> now $14.99 = new local low).
+		requireStoreOK(t, NewPriceHistoryStore(dir).Observe(fixtureID, "US", now.AddDate(0, 0, -7), map[uint32]PriceQuote{
+			appLocalLow: {Currency: "USD", Final: 2999, DiscountPercent: 0},
+		}))
+		// Save targets: appTargetMet ($9.99 <= $12.00, MET) and appFullPrice ($49.99 > $20.00, NOT met).
+		targets := NewWishlistTargetStore(dir)
+		requireStoreOK(t, targets.Set(fixtureID, WishlistTarget{AppID: appTargetMet, Currency: "USD", MaxUnits: 1200, UpdatedAt: now}))
+		requireStoreOK(t, targets.Set(fixtureID, WishlistTarget{AppID: appFullPrice, Currency: "USD", MaxUnits: 2000, UpdatedAt: now}))
+
+		seedInboxWishlist(t, f,
+			inboxFixtureGame{appFullPrice, 4999, 0, `{"name":"Full Price Target"}`},
+			inboxFixtureGame{appDeep50, 1499, 50, `{"name":"Half Off Title"}`},
+			inboxFixtureGame{appDeep80, 599, 80, `{"name":"Deepest 80 Sale"}`},
+			inboxFixtureGame{appLocalLow, 1499, 50, `{"name":"New Local Low Gem"}`},
+			inboxFixtureGame{appGiveaway, 0, 100, `{"name":"Weekend Giveaway","best_purchase_option":{"original_price_in_cents":"1999","is_free_to_keep":true,"free_to_keep_ends":2100000000}}`},
+			inboxFixtureGame{appTargetMet, 999, 25, `{"name":"Target Met Hit"}`},
+			inboxFixtureGame{appFreePlay, -1, 0, `{"name":"Always Free Arena","is_free":true}`},
+		)
+	}
+
+	verifyRadarAndFilters := func(t *testing.T, h *exttest.Host, locale string, txt *text) {
+		t.Helper()
+		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: locale}
+		overview := viewAnswer(t, h, nav)
+		wishTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+		raw, _ := json.Marshal(wishTab)
+		if err := exttest.CheckView(raw, false); err != nil {
+			t.Fatalf("wishlist tab failed exttest.CheckView: %v", err)
+		}
+		assertNoPlayIconInView(t, "wishlist-radar-"+locale, &wishTab)
+
+		// Expect 3 sections at default (all, page 0): Nav, Deal Radar Spotlight, Wishlist List.
+		if len(wishTab.Sections) != 3 {
+			t.Fatalf("expected 3 sections on default wishlist tab, got %d", len(wishTab.Sections))
+		}
+		radar := wishTab.Sections[1]
+		if radar.Title != txt.wishRadar.sectionTitle {
+			t.Fatalf("radar section title = %q, want %q", radar.Title, txt.wishRadar.sectionTitle)
+		}
+		// StatGrid: Total=7, Discounted=5, TargetMet=1, LocalLow=1, Free/Giveaway=2.
+		stats := radar.Items[0].Stats
+		if len(stats) != 5 || stats[0].Value != "7" || stats[1].Value != "5" || stats[2].Value != "1" || stats[3].Value != "1" || stats[4].Value != "2" {
+			t.Fatalf("unexpected deal radar stats: %+v", stats)
+		}
+		// Top 4 spotlight deals priority: Target Met -> Giveaway -> New Local Low -> Free (or Deepest Discount).
+		// With our 4-slot cap: Target Met, Weekend Giveaway, New Local Low Gem, Always Free Arena.
+		radarRows := componentRows(radar)
+		if len(radarRows) != 4 {
+			t.Fatalf("expected 4 spotlight deals, got %d: %+v", len(radarRows), radarRows)
+		}
+		wantRadar := []struct {
+			title string
+			badge string
+		}{
+			{"Target Met Hit", txt.wishTarget.metBadge},
+			{"Weekend Giveaway", txt.wishRadar.giveawayBadge},
+			{"New Local Low Gem", txt.wishRadar.localLowBadge},
+			{"Always Free Arena", txt.freeBadge},
+		}
+		for i, want := range wantRadar {
+			if radarRows[i].Title != want.title || radarRows[i].Badge == nil || radarRows[i].Badge.Text != want.badge ||
+				radarRows[i].Action == nil || !strings.HasPrefix(radarRows[i].Action.ID, "wish-game-") {
+				t.Errorf("radar row[%d] = %+v, want title=%q badge=%q", i, radarRows[i], want.title, want.badge)
+			}
+		}
+
+		// Direct click-through from Deal Radar row opens Wishlist detail.
+		radarDetail := act(t, h, nav, wishTab, radarRows[0].Action.ID, nil)
+		if radarDetail.Title != "Target Met Hit" {
+			t.Fatalf("deal radar click opened %q, want Target Met Hit", radarDetail.Title)
+		}
+
+		// Verify Wishlist filter bar segmented control in Wishlist list section.
+		wishListSec := wishTab.Sections[2]
+		if wishListSec.Items[0].Type != wire.ComponentSegmented || wishListSec.Items[0].Name != wishFilterField || len(wishListSec.Items[0].Choices) != 4 {
+			t.Fatalf("wishlist list missing 4-option segmented filter bar: %+v", wishListSec.Items[0])
+		}
+		if len(componentRows(wishListSec)) != 7 {
+			t.Fatalf("all filter should list all 7 wishlist items, got %d", len(componentRows(wishListSec)))
+		}
+
+		// Filter: discounted -> hides Deal Radar Spotlight, shows only 5 discounted items.
+		discView := act(t, h, nav, wishTab, wishFilterAction, map[string]string{wishFilterField: wishFilterDiscount})
+		discRaw, _ := json.Marshal(discView)
+		if err := exttest.CheckView(discRaw, false); err != nil {
+			t.Fatalf("discounted filter view failed exttest.CheckView: %v", err)
+		}
+		if len(discView.Sections) != 2 {
+			t.Fatalf("filtered wishlist view should hide Deal Radar spotlight, got %d sections", len(discView.Sections))
+		}
+		if got := len(componentRows(discView.Sections[1])); got != 5 {
+			t.Fatalf("discounted filter returned %d items, want 5", got)
+		}
+
+		// Filter: target_met -> shows only Target Met Hit.
+		metView := act(t, h, nav, discView, wishFilterAction, map[string]string{wishFilterField: wishFilterTargetMet})
+		metRows := componentRows(metView.Sections[1])
+		if len(metRows) != 1 || metRows[0].Title != "Target Met Hit" {
+			t.Fatalf("target_met filter = %+v, want [Target Met Hit]", metRows)
+		}
+
+		// Filter: has_target -> shows both Target Met Hit and Full Price Target.
+		hasTargetView := act(t, h, nav, metView, wishFilterAction, map[string]string{wishFilterField: wishFilterHasTarget})
+		hasTargetRows := componentRows(hasTargetView.Sections[1])
+		if len(hasTargetRows) != 2 {
+			t.Fatalf("has_target filter returned %d items, want 2: %+v", len(hasTargetRows), hasTargetRows)
+		}
+
+		// Opening detail from a filtered list and clicking Back preserves active filter.
+		d := act(t, h, nav, hasTargetView, hasTargetRows[0].Action.ID, nil)
+		back := act(t, h, nav, d, "back", nil)
+		if back.Sections[1].Items[0].Value != wishFilterHasTarget {
+			t.Fatalf("back from wishlist detail lost active wishlist filter: %+v", back.Sections[1].Items[0])
+		}
+
+		// Switching back to "all" restores Deal Radar Spotlight.
+		allAgain := act(t, h, nav, back, wishFilterAction, map[string]string{wishFilterField: wishFilterAll})
+		if len(allAgain.Sections) != 3 || allAgain.Sections[1].Title != txt.wishRadar.sectionTitle {
+			t.Fatalf("switching back to all did not restore Deal Radar Spotlight: %+v", allAgain.Sections)
+		}
+
+		// Reject invalid wishlist filter values cleanly.
+		badReq := nav
+		badReq.Action, badReq.State, badReq.Values = wishFilterAction, wishTab.State, map[string]string{wishFilterField: "bogus"}
+		var extErr *ext.Error
+		if err := h.Call("ui.action", badReq, nil); !errors.As(err, &extErr) || extErr.Code != "invalid" {
+			t.Fatalf("invalid wishlist filter value was accepted: %v", err)
+		}
+	}
+
+	t.Run("configured_api_key_mode", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		dir := t.TempDir()
+		seedRadarFixtures(t, f, dir)
+		h := startInboxTestHost(t, f, &app{}, func() time.Time { return now }, dir, "en", `"country_code":"US"`)
+		verifyRadarAndFilters(t, h, "en-US", &english)
+		verifyRadarAndFilters(t, h, "zh-Hans", &chinese)
+	})
+
+	t.Run("public_steamid_only_mode", func(t *testing.T) {
+		f := newFakeSteam(t, time.Second)
+		dir := t.TempDir()
+		seedRadarFixtures(t, f, dir)
+		t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
+		h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, func() time.Time { return now }), func(p *wire.InitializeParams) {
+			p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID))
+			p.Hub.Locale = "en"
+		})
+		verifyRadarAndFilters(t, h, "en-US", &english)
+		verifyRadarAndFilters(t, h, "zh-Hans", &chinese)
+		for _, path := range []string{vanityPath, playerPath, ownedPath, recentPath, achievementsPath, friendListPath} {
+			if f.hit(path) != 0 {
+				t.Errorf("public mode unexpectedly hit keyed endpoint %s", path)
+			}
+		}
+	})
+}
+
+func TestWishlistDealRadarPublicModeAndPageReset(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	f := newFakeSteam(t, time.Second)
+	dir := t.TempDir()
+
+	// Seed 14 wishlist items (> pageSize=12) so pagination works, with 1 target-met and 2 deeper discounts.
+	games := make([]inboxFixtureGame, 14)
+	for i := range games {
+		appID := uint32(4000002001 + i)
+		switch i {
+		case 0:
+			games[i] = inboxFixtureGame{appID, 1500, 70, `{"name":"Deep 70 Deal"}`}
+		case 1:
+			games[i] = inboxFixtureGame{appID, 1800, 40, `{"name":"Deep 40 Deal"}`}
+		case 13:
+			games[i] = inboxFixtureGame{appID, 500, 10, `{"name":"Page Two Target Met"}`}
+		default:
+			games[i] = inboxFixtureGame{appID, 2999, 0, fmt.Sprintf(`{"name":"Regular Title %02d"}`, i)}
+		}
+	}
+	seedInboxWishlist(t, f, games...)
+	requireStoreOK(t, NewWishlistTargetStore(dir).Set(fixtureID, WishlistTarget{
+		AppID: 4000002014, Currency: "USD", MaxUnits: 600, UpdatedAt: now,
+	}))
+
+	t.Setenv("PERSONA_EXTENSION_DATA_DIR", dir)
+	h := exttest.StartWith(t, manifest, serveSteam(t, &app{}, f.http, func() time.Time { return now }), func(p *wire.InitializeParams) {
+		p.Config = json.RawMessage(fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID))
+		p.Hub.Locale = "zh-Hans"
+	})
+
+	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
+	overview := viewAnswer(t, h, nav)
+	wishPage0 := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+	raw0, _ := json.Marshal(wishPage0)
+	if err := exttest.CheckView(raw0, false); err != nil {
+		t.Fatalf("public mode wishlist page 0 failed exttest.CheckView: %v", err)
+	}
+	// Deal Radar on page 0 prioritizes Target Met -> Deep 70 -> Deep 40.
+	if len(wishPage0.Sections) != 3 {
+		t.Fatalf("public mode page 0 should show Deal Radar Spotlight, got %d sections", len(wishPage0.Sections))
+	}
+	radarRows := componentRows(wishPage0.Sections[1])
+	if len(radarRows) != 3 || radarRows[0].Title != "Page Two Target Met" || radarRows[1].Title != "Deep 70 Deal" || radarRows[2].Title != "Deep 40 Deal" {
+		t.Fatalf("public mode Deal Radar ordering mismatch: %+v", radarRows)
+	}
+
+	// Go to page 1 (wishlist-next) -> Deal Radar Spotlight hides cleanly.
+	wishPage1 := act(t, h, nav, wishPage0, "wishlist-next", nil)
+	if len(wishPage1.Sections) != 2 {
+		t.Fatalf("wishlist page 1 should hide Deal Radar Spotlight, got %d sections", len(wishPage1.Sections))
+	}
+	page1Rows := componentRows(wishPage1.Sections[1])
+	if len(page1Rows) != 2 {
+		t.Fatalf("wishlist page 1 should have 2 remaining items, got %d", len(page1Rows))
+	}
+
+	// Switch filter to "target_met" while on page 1 -> resets WishPage to 0 and shows Page Two Target Met.
+	metView := act(t, h, nav, wishPage1, wishFilterAction, map[string]string{wishFilterField: wishFilterTargetMet})
+	metRows := componentRows(metView.Sections[1])
+	if len(metRows) != 1 || metRows[0].Title != "Page Two Target Met" {
+		t.Fatalf("filter change from page 1 did not reset WishPage to 0: %+v", metRows)
+	}
+	var st pageState
+	if err := json.Unmarshal([]byte(metView.State), &st); err != nil || st.WishPage != 0 || st.WishFilter != wishFilterTargetMet {
+		t.Fatalf("expected WishPage=0 and WishFilter=target_met, got %+v (err=%v)", st, err)
+	}
+
+	// Public mode never touches keyed Web API endpoints.
+	for _, path := range []string{vanityPath, playerPath, ownedPath, recentPath, achievementsPath, friendListPath} {
+		if f.hit(path) != 0 {
+			t.Errorf("public mode wishlist unexpectedly hit keyed endpoint %s", path)
+		}
+	}
+
+	// Verify empty filter states and no-deals Deal Radar hint validate cleanly in both locales.
+	t.Run("no_deals_and_empty_filter_states", func(t *testing.T) {
+		fNone := newFakeSteam(t, time.Second)
+		seedInboxWishlist(t, fNone, inboxFixtureGame{firstApp, 2999, 0, `{"name":"Full Price Only"}`})
+		hNone := startTestHost(t, fNone, fixtureID, "US", t.TempDir())
+		for _, tc := range []struct {
+			locale string
+			txt    *text
+		}{
+			{"en-US", &english},
+			{"zh-Hans", &chinese},
+		} {
+			n := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			wt := act(t, hNone, n, viewAnswer(t, hNone, n), tabAction, map[string]string{tabField: tabWishlist})
+			if len(wt.Sections) != 3 || wt.Sections[1].Items[1].Text != tc.txt.wishRadar.noDealsHint {
+				t.Fatalf("no-deals radar missing hint text: %+v", wt.Sections)
+			}
+			for _, fCase := range []struct {
+				filter string
+				want   string
+			}{
+				{wishFilterDiscount, tc.txt.wishRadar.emptyDiscounted},
+				{wishFilterTargetMet, tc.txt.wishRadar.emptyTargetMet},
+				{wishFilterHasTarget, tc.txt.wishRadar.emptyHasTarget},
+			} {
+				fv := act(t, hNone, n, wt, wishFilterAction, map[string]string{wishFilterField: fCase.filter})
+				fRaw, _ := json.Marshal(fv)
+				if err := exttest.CheckView(fRaw, false); err != nil {
+					t.Fatalf("empty filter %s failed exttest.CheckView: %v", fCase.filter, err)
+				}
+				if len(fv.Sections[1].Items) < 2 || fv.Sections[1].Items[1].Type != wire.ComponentEmpty || fv.Sections[1].Items[1].Title != fCase.want {
+					t.Errorf("empty filter %s got %+v, want %q", fCase.filter, fv.Sections[1].Items, fCase.want)
+				}
+			}
+		}
+	})
+}

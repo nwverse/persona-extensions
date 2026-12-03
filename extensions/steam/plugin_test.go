@@ -738,7 +738,7 @@ func TestWishlistRowShowsOnlyPositiveDiscount(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			v := viewAnswer(t, h, nav)
 			v = act(t, h, nav, v, tabAction, map[string]string{tabField: tabWishlist})
-			rows := v.Sections[1].Items
+			rows := componentRows(v.Sections[len(v.Sections)-1])
 			if sale := rows[0]; sale.Value != "$3.99" || sale.Badge == nil || sale.Badge.Text != tc.discount || sale.Badge.Tone != wire.TonePositive ||
 				sale.Thumbnail == nil || sale.Thumbnail.Aspect != wire.ThumbnailAspectWide {
 				t.Errorf("sale row should show the price, green discount badge and wide thumbnail, got %q, %+v, %+v", sale.Value, sale.Badge, sale.Thumbnail)
@@ -793,7 +793,11 @@ func TestWishlistNamesFollowLocaleAndCacheScope(t *testing.T) {
 			Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: locale,
 			State: ext.EncodeState(pageState{Tab: tabWishlist}),
 		})
-		return v.Sections[1].Items[0].Title
+		wishSec := v.Sections[len(v.Sections)-1]
+		if rows := componentRows(wishSec); len(rows) > 0 {
+			return rows[0].Title
+		}
+		return wishSec.Items[0].Title
 	}
 	if title := firstTitle(h, "ja-JP"); title != "Fixture Adventure" || lookups.Load() != 1 {
 		t.Fatalf("non-Chinese locale should reuse the English snapshot, got %q after %d requests", title, lookups.Load())
