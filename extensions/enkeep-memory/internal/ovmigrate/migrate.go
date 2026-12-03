@@ -300,7 +300,8 @@ func Migrate(in Input, opts Options) *Result {
 }
 
 // patternRoots splits p's evidence into the roots a migrated product rests on (abstract entries replaced by
-// passing classes) and reports the binding.
+// passing classes) and reports the binding. It reserves nothing: classUse counts committed rules only, and
+// migrateRule adds a rule's classes once the rule is written to the ledger.
 func patternRoots(st *store.State, p *overview.Pattern, text string, th ledger.ClassThresholds, classUse map[string]int) (evidence []string, bound []string, b ledger.ClassBinding) {
 	ids := append(slices.Clone(p.EvidenceIDs), p.CoveredIDs...)
 	var abs []string
@@ -325,9 +326,6 @@ func patternRoots(st *store.State, p *overview.Pattern, text string, th ledger.C
 	if len(abs) > 0 {
 		b = ledger.BindClasses(st, text, abs, th, classUse)
 		bound = slices.Clone(b.Bound)
-		for _, c := range bound {
-			classUse[c]++
-		}
 	}
 	return evidence, bound, b
 }
@@ -504,6 +502,9 @@ func migrateRule(st *store.State, ls *ledger.State, p *overview.Pattern, o Outco
 		return o
 	}
 	ls.Rules[id] = r
+	for _, c := range bound {
+		classUse[c]++ // the rule is committed: its classes now count toward MaxRulesPerClass
+	}
 	res.Stats.RulesNew++
 	switch r.Status {
 	case ledger.StatusHard:

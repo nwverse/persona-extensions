@@ -238,3 +238,40 @@ func TestMigrate_LineageCoveredByQualifiedRule(t *testing.T) {
 		}
 	}
 }
+
+// A pattern that ends up as a duplicate (or covered) creates no rule, so it reserves none of its classes: a later rule
+// may still bind a class while fewer than MaxRulesPerClass committed rules use it.
+func TestMigrate_ClassUseCountsCommittedRulesOnly(t *testing.T) {
+	const w = "Weigh reversible options before irreversible ones"
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"i-cls-c": {ID: "i-cls-c", Facet: entry.Judgement, Grain: entry.Class, Text: w,
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, Evidence: threeScenes("w")},
+		"i-abs-a": {ID: "i-abs-a", Facet: entry.Judgement, Grain: entry.Abstract, Text: "Decision habits",
+			Members: []string{"i-cls-c"}},
+	}, ActiveDays: []string{"2026-11-30"}}
+	ov := &overview.State{Version: 1, Patterns: map[string]*overview.Pattern{}}
+	for id, text := range map[string]string{"ov:1111111111": w, "ov:2222222222": w, "ov:3333333333": w + " first"} {
+		ov.Patterns[id] = &overview.Pattern{ID: id, Kind: overview.KindPrinciple, Facet: string(entry.Judgement),
+			Lifecycle: overview.Core, Text: text, EvidenceIDs: []string{"i-abs-a"}, Created: "2026-11-20",
+			ScenesCount: 3, SourcesCount: 4}
+	}
+	res := Migrate(Input{St: st, Overview: ov, Ledger: ledger.NewState(), Portrait: &portrait.Portrait{}},
+		Options{Today: "2026-11-30"})
+	if o := outcomeOf(t, res, "ov:2222222222"); o.CoveredBy != "synth_duplicate" {
+		t.Fatalf("second pattern outcome %+v, want a synth duplicate", o)
+	}
+	binding := 0
+	for _, r := range res.Ledger.Rules {
+		if slices.Contains(r.BoundClasses, "i-cls-c") {
+			binding++
+		}
+	}
+	if binding != 2 {
+		t.Fatalf("%d rules bind the class, want 2 (the duplicate must not use up a slot)", binding)
+	}
+	for _, rv := range res.Review {
+		if strings.HasPrefix(rv.Reason, "class_over_referenced") {
+			t.Fatalf("spurious review item %+v", rv)
+		}
+	}
+}
