@@ -54,6 +54,7 @@ func TestTopicComposeURLMatchesManifestPrompts(t *testing.T) {
 	}{
 		{topicBuildPromptID, topicBuildPromptText},
 		{topicRefreshPromptID, topicRefreshPromptText},
+		{mahjongReviewPromptID, mahjongReviewPromptText},
 	} {
 		manifestPrompt, ok := byID[tc.id]
 		if !ok {
