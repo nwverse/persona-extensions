@@ -275,6 +275,9 @@ func (f *fakeSteam) seed() {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"total": len(matches), "items": matches})
 	})
+	for _, id := range []uint32{firstApp, secondApp, thirdApp} {
+		f.reply(appReviewsPath+appIDText(id), http.StatusOK, `{"success":1,"query_summary":{"review_score_desc":"Very Positive","total_positive":90,"total_negative":10,"total_reviews":100}}`)
+	}
 }
 
 func TestSteamReads(t *testing.T) {

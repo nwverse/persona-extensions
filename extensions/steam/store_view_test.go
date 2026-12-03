@@ -2,14 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -51,6 +54,7 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 		setupBtn     string
 		specialsSec  string
 		topSellers   string
+		eventsSec    string
 		playtimeHint string
 	}{
 		{
@@ -61,6 +65,7 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			setupBtn:     "Setup steps",
 			specialsSec:  "Featured specials",
 			topSellers:   "Top sellers",
+			eventsSec:    "Steam Sales & Next Fest",
 			playtimeHint: "Always keep my total playtime private even if users can see my game details",
 		},
 		{
@@ -71,6 +76,7 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			setupBtn:     "查看获取步骤",
 			specialsSec:  "精选特惠",
 			topSellers:   "热销商品",
+			eventsSec:    "Steam 官方大促与新品节",
 			playtimeHint: "即使在我公开游戏详情时，仍将我的总游戏时间设为私密",
 		},
 	}
@@ -82,7 +88,7 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			checkPublicStoreView(t, home)
 			assertNoFields(t, home)
 
-			// Landing page must be compact (Connect Card + Featured Specials + Top Sellers), never a 5-section doc wall.
+			// Landing page must be compact (Connect Card + Store Discovery Browse + Sale Calendar).
 			if len(home.Sections) != 3 {
 				t.Fatalf("landing sections = %d, want 3", len(home.Sections))
 			}
@@ -95,17 +101,30 @@ func TestPublicStoreHomeAndSetupSubViewBilingual(t *testing.T) {
 			if !hasActionButton(home, openSettingsAction) || !hasActionButton(home, setupGuideAction) || !hasActionButton(home, storageAction) || !hasActionButton(home, "refresh") {
 				t.Fatal("connect card missing Open Settings, Setup steps, Storage & cache, or Refresh button")
 			}
+			if home.Sections[2].Title != tc.eventsSec {
+				t.Fatalf("calendar section title = %q, want %q", home.Sections[2].Title, tc.eventsSec)
+			}
 			homeRaw, _ := json.Marshal(home)
-			contains(t, string(homeRaw), tc.connectTitle, tc.settingsPath, tc.openSettings, tc.setupBtn, tc.specialsSec, tc.topSellers, "Synthetic Adventure", "-40%", "$3.99", "Zeta Rally", "$6.99")
+			contains(t, string(homeRaw), tc.connectTitle, tc.settingsPath, tc.openSettings, tc.setupBtn, tc.specialsSec, "Synthetic Adventure", "-40%", "$3.99")
 
 			// Verify highlight rows include cover thumbnails and detail actions.
-			specialRow := home.Sections[1].Items[0]
+			specialRows := componentRows(home.Sections[1])
+			if len(specialRows) != 1 {
+				t.Fatalf("special rows = %d, want 1", len(specialRows))
+			}
+			specialRow := specialRows[0]
 			if specialRow.Thumbnail == nil || specialRow.Thumbnail.Ref != appCapsuleRef(firstApp) {
 				t.Fatalf("special row thumbnail = %+v, want %s", specialRow.Thumbnail, appCapsuleRef(firstApp))
 			}
 			if specialRow.Action == nil || specialRow.Action.ID != storeSection+"-game-"+appIDText(firstApp) {
 				t.Fatalf("special row action = %+v", specialRow.Action)
 			}
+
+			// Switch Store category to Top Sellers and verify Zeta Rally appears without re-fetching.
+			topView := act(t, h, nav, home, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
+			checkPublicStoreView(t, topView)
+			topRaw, _ := json.Marshal(topView)
+			contains(t, string(topRaw), tc.topSellers, "Zeta Rally", "$6.99")
 
 			// Navigate to on-demand Setup Guide sub-view and verify full guidance + links + Open Settings + Back button.
 			guide := act(t, h, nav, home, setupGuideAction, nil)
@@ -203,21 +222,24 @@ func TestPublicStoreSearchFlowBilingual(t *testing.T) {
 			if len(matched.Sections) != 2 {
 				t.Fatalf("search results view has %d sections, want 2 (connect card + results)", len(matched.Sections))
 			}
-			resItems := matched.Sections[1].Items
-			if len(resItems) != 3 { // 2 app rows + clear search button
-				t.Fatalf("search results items = %d, want 3 (2 apps + clear button): %+v", len(resItems), resItems)
+			resRows := componentRows(matched.Sections[1])
+			if len(resRows) != 2 {
+				t.Fatalf("search results rows = %d, want 2: %+v", len(resRows), resRows)
 			}
-			if resItems[0].Thumbnail == nil || resItems[0].Thumbnail.Ref != appCapsuleRef(firstApp) {
-				t.Fatalf("first search row thumbnail = %+v", resItems[0].Thumbnail)
+			if !hasActionButton(matched, storeClearSearchAction) {
+				t.Fatal("search results missing Clear search button")
 			}
-			if resItems[0].Badge == nil || resItems[0].Badge.Text != "-50%" {
-				t.Fatalf("first search row discount badge = %+v, want -50%%", resItems[0].Badge)
+			if resRows[0].Thumbnail == nil || resRows[0].Thumbnail.Ref != appCapsuleRef(firstApp) {
+				t.Fatalf("first search row thumbnail = %+v", resRows[0].Thumbnail)
 			}
-			if resItems[0].Value != "$9.99" {
-				t.Fatalf("first search row price = %q, want $9.99", resItems[0].Value)
+			if resRows[0].Badge == nil || resRows[0].Badge.Text != "-50%" {
+				t.Fatalf("first search row discount badge = %+v, want -50%%", resRows[0].Badge)
 			}
-			if resItems[1].Value != tc.freeText {
-				t.Fatalf("second search row price = %q, want %q", resItems[1].Value, tc.freeText)
+			if resRows[0].Value != "$9.99" {
+				t.Fatalf("first search row price = %q, want $9.99", resRows[0].Value)
+			}
+			if resRows[1].Value != tc.freeText {
+				t.Fatalf("second search row price = %q, want %q", resRows[1].Value, tc.freeText)
 			}
 			rawMatched, _ := json.Marshal(matched)
 			if strings.Contains(string(rawMatched), "Ignored Bundle") {
@@ -299,11 +321,13 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 		if f.hit(featuredCategoriesPath) != 1 {
 			t.Fatalf("hits after first render = %d, want 1", f.hit(featuredCategoriesPath))
 		}
-		if len(v1.Sections[1].Items) != featuredCategoryLimit {
-			t.Fatalf("specials capped count = %d, want %d", len(v1.Sections[1].Items), featuredCategoryLimit)
+		if got := len(componentRows(v1.Sections[1])); got != featuredCategoryLimit {
+			t.Fatalf("specials capped count = %d, want %d", got, featuredCategoryLimit)
 		}
-		if len(v1.Sections[2].Items) != featuredCategoryLimit {
-			t.Fatalf("top sellers capped count = %d, want %d", len(v1.Sections[2].Items), featuredCategoryLimit)
+		v1Top := act(t, h, nav, v1, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
+		checkPublicStoreView(t, v1Top)
+		if got := len(componentRows(v1Top.Sections[1])); got != featuredCategoryLimit {
+			t.Fatalf("top sellers capped count = %d, want %d", got, featuredCategoryLimit)
 		}
 		raw1, _ := json.Marshal(v1)
 		if strings.Contains(string(raw1), "Skipped Bundle") {
@@ -352,8 +376,8 @@ func TestPublicStoreHighlightsCacheCappingAndGracefulDegradation(t *testing.T) {
 			v := viewAnswer(t, h, nav)
 			checkPublicStoreView(t, v)
 			assertNoFields(t, v)
-			if len(v.Sections) != 2 {
-				t.Fatalf("%s cold-failure sections = %d, want 2 (connect card + fallback)", tc.locale, len(v.Sections))
+			if len(v.Sections) < 2 || len(v.Sections) > 3 {
+				t.Fatalf("%s cold-failure sections = %d, want 2 or 3 (connect card + fallback + optional calendar)", tc.locale, len(v.Sections))
 			}
 			if v.Search == nil || !hasActionButton(v, setupGuideAction) || !hasActionButton(v, "refresh") {
 				t.Fatalf("%s cold failure broke Connect Card or Search", tc.locale)
@@ -586,4 +610,366 @@ func TestOpenSettingsActionReturnsNativeURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStoreCategoryBrowseQuickFiltersAndSaleCalendarBilingual(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	fixedNow := func() time.Time { return time.Date(2026, time.December, 20, 12, 0, 0, 0, time.UTC) }
+
+	f.handle(featuredCategoriesPath, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"specials": map[string]any{
+				"items": []map[string]any{
+					{"id": 1001, "type": 0, "name": "Special Deal Quest", "discounted": true, "discount_percent": 50, "original_price": 2000, "final_price": 1000, "currency": "USD"},
+					{"id": 1005, "type": 0, "name": "Giveaway Limited", "discounted": true, "discount_percent": 100, "original_price": 1500, "final_price": 0, "currency": "USD"},
+				},
+			},
+			"top_sellers": map[string]any{
+				"items": []map[string]any{
+					{"id": 1002, "type": 0, "name": "Top Seller Hit", "discounted": false, "discount_percent": 0, "original_price": 3000, "final_price": 3000, "currency": "USD"},
+					{"id": 1006, "type": 0, "name": "Free Arena", "discounted": false, "discount_percent": 0, "original_price": 0, "final_price": 0, "currency": "USD"},
+				},
+			},
+			"coming_soon": map[string]any{
+				"items": []map[string]any{
+					{"id": 1003, "type": 0, "name": "Upcoming Odyssey", "discounted": false, "discount_percent": 0, "original_price": nil, "final_price": 0, "currency": "USD"},
+				},
+			},
+			"new_releases": map[string]any{
+				"items": []map[string]any{
+					{"id": 1004, "type": 0, "name": "Fresh Launch RPG", "discounted": false, "discount_percent": 0, "original_price": 2499, "final_price": 2499, "currency": "USD"},
+				},
+			},
+		})
+	})
+
+	f.handle(storeSearchPath, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("deck_compatibility") != "2,3" {
+			t.Errorf("unexpected filtered search query: %s", q.Encode())
+		}
+		if q.Get("tags") == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success":      1,
+				"total_count":  1,
+				"results_html": `<a class="search_result_row" data-ds-appid="2002" data-ds-itemkey="App_2002"><span class="title">Deck Solo Hit</span></a>`,
+			})
+			return
+		}
+		if q.Get("tags") != storeTagCoop {
+			t.Errorf("unexpected tag filter in query: %s", q.Encode())
+		}
+		htmlBody := `<a class="search_result_row" data-ds-appid="2001" data-ds-itemkey="App_2001">
+			<span class="title">Deck Co-op Champions</span>
+			<span class="platform_img win"></span>
+			<div class="search_price_discount_combined" data-price-final="1499">
+				<div class="search_discount_block" data-discount="25"></div>
+				<div class="discount_final_price">$14.99</div>
+			</div>
+		</a>`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success":      1,
+			"total_count":  1,
+			"results_html": htmlBody,
+		})
+	})
+
+	h := startTimedPublicSteamHost(t, f, fixedNow, t.TempDir(), `{}`)
+
+	for _, tc := range []struct {
+		locale        string
+		txt           *text
+		activeEvent   string
+		activeBadge   string
+		upcomingEvent string
+	}{
+		{"en-US", &english, "Steam Winter Sale 2026", "Active · 16 days left", "Steam Spring Sale 2027"},
+		{"zh-Hans-CN", &chinese, "Steam 2026 冬季特卖", "进行中 · 剩 16 天", "Steam 2027 春季特卖"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			home := viewAnswer(t, h, nav)
+			checkPublicStoreView(t, home)
+			assertNoPlayIconInView(t, "store-hub-"+tc.locale, &home)
+
+			// Verify Sale & Next Fest calendar section (active Winter Sale + upcoming Spring Sale & Next Fest).
+			cal := home.Sections[len(home.Sections)-1]
+			if cal.Title != tc.txt.storeUI.eventsSection || len(cal.Items) != 3 {
+				t.Fatalf("unexpected sale calendar section: %+v", cal)
+			}
+			calRaw, _ := json.Marshal(cal)
+			contains(t, string(calRaw), tc.activeEvent, tc.activeBadge, tc.upcomingEvent, "2026-12-17 – 2027-01-04 (UTC)")
+
+			// Switch through all 5 categories backed by one cached featuredCategories snapshot.
+			categories := []struct {
+				cat      string
+				wantText string
+				wantSec  string
+			}{
+				{storeCatSpecials, "Special Deal Quest", tc.txt.storeUI.specialsSection},
+				{storeCatTopSellers, "Top Seller Hit", tc.txt.storeUI.topSellersSection},
+				{storeCatComingSoon, "Upcoming Odyssey", tc.txt.storeUI.comingSoonSection},
+				{storeCatNewReleases, "Fresh Launch RPG", tc.txt.storeUI.newReleasesSection},
+				{storeCatFree, "Giveaway Limited", tc.txt.storeUI.freeSection},
+			}
+			cur := home
+			for _, c := range categories {
+				cur = act(t, h, nav, cur, storeCategoryAction, map[string]string{storeCategoryField: c.cat})
+				checkPublicStoreView(t, cur)
+				assertNoPlayIconInView(t, "cat-"+c.cat+"-"+tc.locale, &cur)
+				if cur.Sections[1].Title != c.wantSec {
+					t.Fatalf("category %s section title = %q, want %q", c.cat, cur.Sections[1].Title, c.wantSec)
+				}
+				raw, _ := json.Marshal(cur.Sections[1])
+				contains(t, string(raw), c.wantText)
+				if c.cat == storeCatComingSoon {
+					contains(t, string(raw), tc.txt.wishTarget.comingSoon)
+				}
+				if c.cat == storeCatFree {
+					contains(t, string(raw), "Free Arena", "-100%")
+				}
+			}
+
+			// Apply Steam Deck + Co-op quick filters.
+			deckView := act(t, h, nav, cur, storePlatformAction, map[string]string{storePlatformField: storePlatformDeck})
+			// Because we only mock combined deck+coop, immediately switch tag to coop as well:
+			filtered := act(t, h, nav, deckView, storeTagAction, map[string]string{storeTagField: storeTagCoop})
+			checkPublicStoreView(t, filtered)
+			fRaw, _ := json.Marshal(filtered)
+			contains(t, string(fRaw), "Deck Co-op Champions", "$14.99", "-25%", tc.txt.storeUI.resetFilters)
+
+			// Reset filters returns to browse highlights cleanly.
+			reset := act(t, h, nav, filtered, storeClearSearchAction, nil)
+			checkPublicStoreView(t, reset)
+			if len(reset.Sections) != 3 {
+				t.Fatalf("reset filters sections = %d, want 3", len(reset.Sections))
+			}
+
+			// Invalid category, platform, and tag values are rejected cleanly.
+			for _, bad := range []struct {
+				action string
+				values map[string]string
+			}{
+				{storeCategoryAction, map[string]string{storeCategoryField: "invalid"}},
+				{storePlatformAction, map[string]string{storePlatformField: "console"}},
+				{storeTagAction, map[string]string{storeTagField: "999999"}},
+			} {
+				req := nav
+				req.Action, req.State, req.Values = bad.action, home.State, bad.values
+				var extErr *ext.Error
+				if err := h.Call("ui.action", req, nil); !errors.As(err, &extErr) || extErr.Code != "invalid" {
+					t.Errorf("expected invalid error for %s %v, got %v", bad.action, bad.values, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRichInPluginStorePageScreenshotsReviewsMarkdownRequirementsAndRegionalPricesBilingual(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	id := appIDText(firstApp)
+	ss1 := artworkPrefix(firstApp) + "hash1/ss_01.600x338.jpg"
+	ss2 := artworkPrefix(firstApp) + "hash2/ss_02.600x338.jpg"
+	ss3 := artworkPrefix(firstApp) + "hash3/ss_03.600x338.jpg"
+	longAbout := "<p>Explore a vast <b>clockwork</b> archipelago with friends.</p><p>" + strings.Repeat("Discover hidden ruins and ancient puzzles across floating islands. ", 25) + "</p>"
+
+	var regionalHits atomic.Int32
+	f.handle(appDetailsPath, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("filters") == "price_overview" {
+			regionalHits.Add(1)
+			cc := strings.ToUpper(q.Get("cc"))
+			type quote struct {
+				cur, finalFmt, initFmt string
+				final, init, disc      int
+			}
+			quotes := map[string]quote{
+				"CN": {"CNY", "¥58.00", "¥98.00", 5800, 9800, 41},
+				"HK": {"HKD", "HK$ 75.00", "HK$ 125.00", 7500, 12500, 40},
+				"JP": {"JPY", "¥ 1,200", "¥ 2,000", 120000, 200000, 40},
+				"US": {"USD", "$11.99", "$19.99", 1199, 1999, 40},
+			}
+			qt := quotes[cc]
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				id: map[string]any{
+					"success": true,
+					"data": map[string]any{
+						"price_overview": map[string]any{
+							"currency":          qt.cur,
+							"initial":           qt.init,
+							"final":             qt.final,
+							"discount_percent":  qt.disc,
+							"initial_formatted": qt.initFmt,
+							"final_formatted":   qt.finalFmt,
+						},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			id: map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"steam_appid":         firstApp,
+					"name":                "Synthetic Adventure",
+					"short_description":   "An <b>open-ended</b> sci-fi adventure.",
+					"about_the_game":      longAbout,
+					"header_image":        assetCDNBase + "/" + artworkPrefix(firstApp) + "header.jpg",
+					"developers":          []string{"Clockwork Studio"},
+					"publishers":          []string{"Horizon Games"},
+					"genres":              []map[string]any{{"id": "1", "description": "Action"}, {"id": "3", "description": "RPG"}},
+					"categories":          []map[string]any{{"id": 2, "description": "Single-player"}, {"id": 38, "description": "Online Co-op"}, {"id": 28, "description": "Full controller support"}, {"id": 22, "description": "Steam Achievements"}, {"id": 23, "description": "Steam Cloud"}, {"id": 30, "description": "Steam Workshop"}},
+					"platforms":           map[string]any{"windows": true, "mac": true, "linux": true},
+					"release_date":        map[string]any{"coming_soon": false, "date": "2026-08-15"},
+					"supported_languages": "English<strong>*</strong>, Simplified Chinese, Japanese",
+					"pc_requirements": map[string]any{
+						"minimum":     "<strong>OS:</strong> Windows 10<br><strong>Memory:</strong> 8 GB RAM",
+						"recommended": "<strong>OS:</strong> Windows 11<br><strong>Memory:</strong> 16 GB RAM",
+					},
+					"dlc": []uint32{5001, 5002},
+					"price_overview": map[string]any{
+						"currency":         "USD",
+						"initial":          1999,
+						"final":            1199,
+						"discount_percent": 40,
+						"final_formatted":  "$11.99",
+					},
+					"screenshots": []map[string]any{
+						{"path_thumbnail": assetCDNBase + "/" + ss1},
+						{"path_thumbnail": assetCDNBase + "/" + ss2},
+						{"path_thumbnail": assetCDNBase + "/" + ss3},
+					},
+				},
+			},
+		})
+	})
+	f.reply(appReviewsPath+id, http.StatusOK, `{"success":1,"query_summary":{"review_score_desc":"Overwhelmingly Positive","total_positive":950,"total_negative":50,"total_reviews":1000}}`)
+	f.handle(storeBrowsePath, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"response": map[string]any{
+				"store_items": []map[string]any{
+					{"appid": firstApp, "success": 1, "platforms": map[string]any{"steam_deck_compat_category": 3}},
+				},
+			},
+		})
+	})
+
+	a := &app{}
+	h := startPublicSteamHost(t, f, a, t.TempDir(), `{}`)
+
+	for _, tc := range []struct {
+		locale   string
+		txt      *text
+		wantDeck string
+		wantDLC  string
+		wantRev  string
+	}{
+		{"en-US", &english, "Verified", "2 DLCs", "1,000 reviews"},
+		{"zh-Hans-CN", &chinese, "已验证", "共 2 个 DLC", "1,000 篇评测"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			home := viewAnswer(t, h, nav)
+			detail := act(t, h, nav, home, storeSection+"-game-"+id, nil)
+			checkPublicStoreView(t, detail)
+			assertNoPlayIconInView(t, "rich-store-"+tc.locale, &detail)
+
+			// Before user clicks regional prices, zero price_overview calls are fired for this locale if first run.
+			if tc.locale == "en-US" && regionalHits.Load() != 0 {
+				t.Fatalf("regional prices were fetched eagerly before click: hits=%d", regionalHits.Load())
+			}
+
+			// Verify screenshot carousel with 3 verified screenshot refs registered in imageProxy.
+			var foundCarousel, foundMarkdown bool
+			for _, sec := range detail.Sections {
+				for _, item := range sec.Items {
+					if item.Type == wire.ComponentCarousel {
+						foundCarousel = true
+						if item.Width != wire.TileWidthWide || len(item.Tiles) != 3 {
+							t.Fatalf("unexpected screenshot carousel: width=%q tiles=%d", item.Width, len(item.Tiles))
+						}
+						wantRefs := []string{appScreenshotRef(firstApp, ss1), appScreenshotRef(firstApp, ss2), appScreenshotRef(firstApp, ss3)}
+						for i, tile := range item.Tiles {
+							if tile.Image == nil || tile.Image.Ref != wantRefs[i] {
+								t.Fatalf("tile[%d] ref = %+v, want %q", i, tile.Image, wantRefs[i])
+							}
+							if _, ok := a.images.resolveCandidates(tile.Image.Ref); !ok {
+								t.Fatalf("screenshot ref %q not registered in imageProxy", tile.Image.Ref)
+							}
+						}
+					}
+					if item.Type == wire.ComponentMarkdown {
+						foundMarkdown = true
+					}
+				}
+			}
+			if !foundCarousel {
+				t.Fatal("rich Store page missing screenshot ComponentCarousel")
+			}
+			if !foundMarkdown {
+				t.Fatal("rich Store page missing About ComponentMarkdown")
+			}
+
+			rawDetail, _ := json.Marshal(detail)
+			contains(t, string(rawDetail),
+				"$11.99", "95%", "Overwhelmingly Positive", tc.wantRev,
+				tc.wantDeck, "2026-08-15",
+				"Clockwork Studio", "Horizon Games", "Action · RPG",
+				"Windows · macOS · Linux",
+				tc.txt.storeUI.featSinglePlayer, tc.txt.storeUI.featOnlineCoop, tc.txt.storeUI.featControllerFull,
+				tc.txt.storeUI.featAchievements, tc.txt.storeUI.featCloud, tc.txt.storeUI.featWorkshop,
+				"English*, Simplified Chinese, Japanese", tc.wantDLC,
+				tc.txt.storeUI.pcReqMinimum, "Windows 10", "8 GB RAM",
+				tc.txt.storeUI.pcReqRecommended, "Windows 11", "16 GB RAM",
+				tc.txt.storeUI.showFullAbout, tc.txt.storeUI.compareRegionsBtn,
+			)
+
+			// Expand full About markdown and toggle back.
+			expanded := act(t, h, nav, detail, storeAboutToggleAction, nil)
+			checkPublicStoreView(t, expanded)
+			expRaw, _ := json.Marshal(expanded)
+			contains(t, string(expRaw), tc.txt.storeUI.collapseAbout)
+
+			// Trigger on-demand regional price comparison table (CN / HK / JP / US).
+			withRegions := act(t, h, nav, expanded, storeRegionalPricesAction, nil)
+			checkPublicStoreView(t, withRegions)
+			assertNoPlayIconInView(t, "rich-store-regions-"+tc.locale, &withRegions)
+			if regionalHits.Load() < 4 {
+				t.Fatalf("expected 4 regional quote requests (CN/HK/JP/US), got %d", regionalHits.Load())
+			}
+			var foundTable bool
+			for _, sec := range withRegions.Sections {
+				for _, item := range sec.Items {
+					if item.Type == wire.ComponentTable {
+						foundTable = true
+						if len(item.Columns) != 4 || len(item.Rows) != 4 {
+							t.Fatalf("unexpected regional price table: cols=%d rows=%d", len(item.Columns), len(item.Rows))
+						}
+					}
+				}
+			}
+			if !foundTable {
+				t.Fatal("regional price comparison missing ComponentTable")
+			}
+			regRaw, _ := json.Marshal(withRegions)
+			contains(t, string(regRaw), "¥58.00", "HK$ 75.00", "¥ 1,200", "$11.99", "-41%", tc.txt.storeUI.hideRegionsBtn)
+
+			// Toggle regional prices off again cleanly.
+			hidden := act(t, h, nav, withRegions, storeRegionalPricesAction, nil)
+			checkPublicStoreView(t, hidden)
+			hiddenRaw, _ := json.Marshal(hidden)
+			contains(t, string(hiddenRaw), tc.txt.storeUI.compareRegionsBtn)
+			assertHidden(t, string(hiddenRaw), "HK$ 75.00")
+		})
+	}
+
+	// Verify safeStoreMarkdown gracefully falls back to plain text on bare http:// or www. URLs.
+	t.Run("safeStoreMarkdown_non_https_fallback", func(t *testing.T) {
+		comp := safeStoreMarkdown("md-test", "Visit http://example.invalid or www.example.invalid for info.")
+		if comp.Type != wire.ComponentText {
+			t.Fatalf("expected ComponentText fallback for non-https bare URL, got %q", comp.Type)
+		}
+		checkPublicStoreView(t, wire.View{Title: "Steam", Sections: []wire.Section{{Items: []wire.Component{comp}}}})
+	})
 }

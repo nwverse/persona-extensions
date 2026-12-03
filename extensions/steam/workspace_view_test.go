@@ -404,16 +404,21 @@ func TestConfiguredStoreTabOwnershipBadgesAndTargetsBilingual(t *testing.T) {
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("configured store tab failed exttest.CheckView: %v", err)
 			}
-			// firstApp should have "In Library", secondApp "On Wishlist", 999 "-25%".
-			specialRow := storeTab.Sections[1].Items[0]
-			if specialRow.Badge == nil || specialRow.Badge.Text != tc.txt.storeUI.inLibraryBadge {
-				t.Fatalf("owned store item missing In Library badge: %+v", specialRow)
+			// firstApp should have "In Library" in Specials; switching to Top Sellers shows secondApp "On Wishlist" and 999 "-25%".
+			specialRows := componentRows(storeTab.Sections[1])
+			if len(specialRows) != 1 || specialRows[0].Badge == nil || specialRows[0].Badge.Text != tc.txt.storeUI.inLibraryBadge {
+				t.Fatalf("owned store item missing In Library badge: %+v", specialRows)
 			}
-			wishStoreRow := storeTab.Sections[2].Items[0]
+			topSellersTab := act(t, h, nav, storeTab, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
+			topRows := componentRows(topSellersTab.Sections[1])
+			if len(topRows) != 2 {
+				t.Fatalf("top sellers rows = %d, want 2: %+v", len(topRows), topRows)
+			}
+			wishStoreRow := topRows[0]
 			if wishStoreRow.Badge == nil || wishStoreRow.Badge.Text != tc.txt.storeUI.onWishlistBadge {
 				t.Fatalf("wishlisted store item missing On Wishlist badge: %+v", wishStoreRow)
 			}
-			unownedRow := storeTab.Sections[2].Items[1]
+			unownedRow := topRows[1]
 			if unownedRow.Badge == nil || unownedRow.Badge.Text != "-25%" {
 				t.Fatalf("unowned store item should keep discount badge -25%%: %+v", unownedRow)
 			}
@@ -924,4 +929,95 @@ func TestWishlistDealRadarPublicModeAndPageReset(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	id := appIDText(firstApp)
+	ss := artworkPrefix(firstApp) + "hash/ss_nav.600x338.jpg"
+	f.handle(appDetailsPath, func(w http.ResponseWriter, r *http.Request) {
+		app := r.URL.Query().Get("appids")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			app: map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"steam_appid":       firstApp,
+					"name":              "Synthetic Adventure",
+					"short_description": "Full in-plugin Store page opened from game detail.",
+					"about_the_game":    "<p>Detailed overview paragraph.</p>",
+					"developers":        []string{"Nav Studio"},
+					"release_date":      map[string]any{"coming_soon": false, "date": "2026-01-10"},
+					"platforms":         map[string]any{"windows": true, "mac": false, "linux": true},
+					"price_overview":    map[string]any{"currency": "USD", "initial": 699, "final": 399, "discount_percent": 40, "final_formatted": "$3.99"},
+					"screenshots":       []map[string]any{{"path_thumbnail": assetCDNBase + "/" + ss}},
+				},
+			},
+		})
+	})
+
+	h := startTestHost(t, f, fixtureID, "US", t.TempDir())
+
+	for _, tc := range []struct {
+		locale string
+		txt    *text
+	}{
+		{"en-US", &english},
+		{"zh-Hans", &chinese},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			overview := viewAnswer(t, h, nav)
+
+			// 1. Library -> gameDetail -> open-store-page-<appid> -> Back to gameDetail -> Back to Library.
+			lib := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
+			libDetail := act(t, h, nav, lib, librarySection+"-game-"+id, nil)
+			if !hasActionButton(libDetail, openStorePagePrefix+id) {
+				t.Fatalf("library gameDetail missing %q button", openStorePagePrefix+id)
+			}
+			libDetailRaw, _ := json.Marshal(libDetail)
+			contains(t, string(libDetailRaw), tc.txt.storeUI.openStorePageBtn)
+
+			storePage := act(t, h, nav, libDetail, openStorePagePrefix+id, nil)
+			storeRaw, _ := json.Marshal(storePage)
+			if err := exttest.CheckView(storeRaw, false); err != nil {
+				t.Fatalf("in-plugin store page from library failed exttest.CheckView: %v", err)
+			}
+			assertNoPlayIconInView(t, "store-from-lib-"+tc.locale, &storePage)
+			contains(t, string(storeRaw), "Full in-plugin Store page opened from game detail.", "Nav Studio", tc.txt.storeUI.inLibraryBadge, "90%")
+
+			backToDetail := act(t, h, nav, storePage, "back", nil)
+			backDetailRaw, _ := json.Marshal(backToDetail)
+			contains(t, string(backDetailRaw), tc.txt.achievements, tc.txt.backlog.annotation, tc.txt.storeUI.openStorePageBtn)
+
+			backToLib := act(t, h, nav, backToDetail, "back", nil)
+			if backToLib.Sections[0].Items[0].Value != tabLibrary {
+				t.Fatalf("second back did not return to Library tab: %+v", backToLib.Sections[0])
+			}
+
+			// 2. Recent game detail -> open-store-page-<appid> -> Back returns to Recent gameDetail.
+			recentDetail := act(t, h, nav, overview, recentSection+"-game-"+id, nil)
+			storeFromRecent := act(t, h, nav, recentDetail, openStorePagePrefix+id, nil)
+			backToRecentDetail := act(t, h, nav, storeFromRecent, "back", nil)
+			recentBackRaw, _ := json.Marshal(backToRecentDetail)
+			contains(t, string(recentBackRaw), tc.txt.recentTime, tc.txt.storeUI.openStorePageBtn)
+
+			// 3. Wishlist detail -> reusable open-store-page-<appid> hook -> Back returns to wishlistDetail.
+			wlTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+			wlDetail := act(t, h, nav, wlTab, "wish-game-"+id, nil)
+			storeFromWish := act(t, h, nav, wlDetail, openStorePagePrefix+id, nil)
+			backToWishDetail := act(t, h, nav, storeFromWish, "back", nil)
+			wishBackRaw, _ := json.Marshal(backToWishDetail)
+			contains(t, string(wishBackRaw), tc.txt.wishTarget.observedLow, tc.txt.wishTarget.sectionTitle)
+
+			// 4. Reject invalid open-store-page actions.
+			for _, badID := range []string{"0", "abc", "-1"} {
+				req := nav
+				req.Action, req.State = openStorePagePrefix+badID, libDetail.State
+				var extErr *ext.Error
+				if err := h.Call("ui.action", req, nil); !errors.As(err, &extErr) || extErr.Code != "invalid" {
+					t.Errorf("expected invalid error for %s, got %v", req.Action, err)
+				}
+			}
+		})
+	}
 }

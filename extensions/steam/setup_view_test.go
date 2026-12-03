@@ -100,7 +100,7 @@ func TestSetupOnboardingGuideBilingual(t *testing.T) {
 			home := viewAnswer(t, h, nav)
 			assertNoFields(t, home)
 			if len(home.Sections) != 3 {
-				t.Fatalf("unconfigured Store home has %d sections, want 3 (connect card + specials + top sellers)", len(home.Sections))
+				t.Fatalf("unconfigured Store home has %d sections, want 3 (connect card + store browse + sale calendar)", len(home.Sections))
 			}
 			if home.Search == nil || home.Search.Action.ID != "search" {
 				t.Fatalf("unconfigured Store home is missing in-page Store search: %+v", home.Search)
@@ -112,7 +112,10 @@ func TestSetupOnboardingGuideBilingual(t *testing.T) {
 				t.Fatal("unconfigured Store home is missing Open Settings, Setup steps, or Refresh button")
 			}
 			homeRaw, _ := json.Marshal(home)
-			contains(t, string(homeRaw), tc.settingsPath, "Synthetic Adventure", "Zeta Rally")
+			contains(t, string(homeRaw), tc.settingsPath, "Synthetic Adventure")
+			topSellers := act(t, h, nav, home, storeCategoryAction, map[string]string{storeCategoryField: storeCatTopSellers})
+			topRaw, _ := json.Marshal(topSellers)
+			contains(t, string(topRaw), "Zeta Rally")
 
 			// Open on-demand Setup Guide sub-view.
 			guide := act(t, h, nav, home, setupGuideAction, nil)
