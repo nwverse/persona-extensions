@@ -126,6 +126,66 @@ func TemplateQuotesWith(entries map[string]*Entry, quoteOf func(Evidence) string
 	return out
 }
 
+// TemplateRefs is e's share of TemplateQuotesWith: per template key of its S3 self lines, the units they came from.
+func TemplateRefs(e *Entry, quoteOf func(Evidence) string) map[string][]string {
+	if e == nil {
+		return nil
+	}
+	var out map[string][]string
+	for _, ev := range e.Evidence {
+		if ev.Source != SrcAgent || !selfLine(ev) {
+			continue
+		}
+		q := ev.Quote
+		if q == "" && quoteOf != nil {
+			q = quoteOf(ev)
+		}
+		k := templateKey(q)
+		if k == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string][]string{}
+		}
+		out[k] = append(out[k], ev.Ref)
+	}
+	return out
+}
+
+// TemplateQuotesMerged is TemplateQuotesWith over entries plus extra, the units per template key that entries kept
+// elsewhere (the cold tier) contribute: the result is the same as over all of them in one map.
+func TemplateQuotesMerged(entries map[string]*Entry, quoteOf func(Evidence) string, extra map[string][]string) map[string]bool {
+	if len(extra) == 0 {
+		return TemplateQuotesWith(entries, quoteOf)
+	}
+	refs := map[string]map[string]bool{}
+	for _, e := range entries {
+		for k, rs := range TemplateRefs(e, quoteOf) {
+			if refs[k] == nil {
+				refs[k] = map[string]bool{}
+			}
+			for _, r := range rs {
+				refs[k][r] = true
+			}
+		}
+	}
+	for k, rs := range extra {
+		if refs[k] == nil {
+			refs[k] = map[string]bool{}
+		}
+		for _, r := range rs {
+			refs[k][r] = true
+		}
+	}
+	out := map[string]bool{}
+	for k, r := range refs {
+		if len(r) >= TemplateSessions {
+			out[k] = true
+		}
+	}
+	return out
+}
+
 // TemplateOnly says whether every line of the user's behind e is a template (and there is one).
 func TemplateOnly(e *Entry, tpl map[string]bool) bool {
 	return TemplateOnlyWith(e, tpl, nil)

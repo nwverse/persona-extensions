@@ -314,6 +314,11 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 		return r, ErrBusy
 	}
 	defer c.St.Unlock()
+	releaseCold, cerr := c.holdCold()
+	if cerr != nil {
+		return r, cerr
+	}
+	defer releaseCold()
 	s := c.St.S
 	now := c.stamp()
 	today := c.today()

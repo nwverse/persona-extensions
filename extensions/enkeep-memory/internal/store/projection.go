@@ -182,101 +182,7 @@ func (s *State) InternStrings() {
 	}
 
 	for _, e := range s.Entries {
-		if e == nil {
-			continue
-		}
-		e.Facet = entry.Facet(internStr(string(e.Facet)))
-		e.Grain = entry.Grain(internStr(string(e.Grain)))
-		e.Status = entry.Status(internStr(string(e.Status)))
-		e.StatusAt = internStr(e.StatusAt)
-		e.Effective = internStr(e.Effective)
-		e.ValidFrom = internStr(e.ValidFrom)
-		e.ValidTo = internStr(e.ValidTo)
-		e.Origin = entry.Origin(internStr(string(e.Origin)))
-		e.OriginVersion = internStr(e.OriginVersion)
-		e.Type = internStr(e.Type)
-		e.Domain = internStr(e.Domain)
-		e.Person = internStr(e.Person)
-		e.Part = internStr(e.Part)
-		e.Subject = internStr(e.Subject)
-		e.Predicate = internStr(e.Predicate)
-		e.Target = internStr(e.Target)
-		e.Parent = internStr(e.Parent)
-		e.MergedInto = internStr(e.MergedInto)
-		e.First = internStr(e.First)
-		e.Last = internStr(e.Last)
-		e.Updated = internStr(e.Updated)
-		e.Sensitive = internStr(e.Sensitive)
-		e.OriginSpace = internStr(e.OriginSpace)
-		e.MemoryClass = entry.MemoryClass(internStr(string(e.MemoryClass)))
-		e.MemoryClassV06 = entry.MemoryClass(internStr(string(e.MemoryClassV06)))
-		e.Clock = entry.ClockKind(internStr(string(e.Clock)))
-		e.LedgerRef = internStr(e.LedgerRef)
-		e.TrustLevel = internStr(e.TrustLevel)
-		e.Impact.Moment = internStr(e.Impact.Moment)
-		e.Impact.Object = internStr(e.Impact.Object)
-
-		e.Evidence = compactNonNilSlice(e.Evidence)
-		for i := range e.Evidence {
-			ev := &e.Evidence[i]
-			ev.Source = internStr(ev.Source)
-			ev.Ref = internStr(ev.Ref)
-			ev.Day = internStr(ev.Day)
-			ev.Speaker = internStr(ev.Speaker)
-			ev.Who = internStr(ev.Who)
-			ev.Role = internStr(ev.Role)
-			ev.SessionClass = entry.SessionClass(internStr(string(ev.SessionClass)))
-			ev.Authority = entry.SpeakerAuthority(internStr(string(ev.Authority)))
-			ev.ReportedBy = internStr(ev.ReportedBy)
-			ev.Workspace = internStr(ev.Workspace)
-			ev.Space = internStr(ev.Space)
-			ev.SourceRev = internStr(ev.SourceRev)
-		}
-		e.Scopes = compactSlice(e.Scopes)
-		for i := range e.Scopes {
-			e.Scopes[i].Kind = internStr(e.Scopes[i].Kind)
-			e.Scopes[i].Name = internStr(e.Scopes[i].Name)
-		}
-		e.Categories = compactSlice(e.Categories)
-		for i := range e.Categories {
-			e.Categories[i].Name = internStr(e.Categories[i].Name)
-			e.Categories[i].By = internStr(e.Categories[i].By)
-		}
-		e.CatsRemoved = compactSlice(e.CatsRemoved)
-		for i := range e.CatsRemoved {
-			e.CatsRemoved[i] = internStr(e.CatsRemoved[i])
-		}
-		e.Flags = compactSlice(e.Flags)
-		for i := range e.Flags {
-			e.Flags[i] = internStr(e.Flags[i])
-		}
-		e.ActiveDays = compactSlice(e.ActiveDays)
-		for i := range e.ActiveDays {
-			e.ActiveDays[i] = internStr(e.ActiveDays[i])
-		}
-		e.Kinds = compactSlice(e.Kinds)
-		for i := range e.Kinds {
-			e.Kinds[i] = internStr(e.Kinds[i])
-		}
-		e.ObservedSceneTypes = compactSlice(e.ObservedSceneTypes)
-		for i := range e.ObservedSceneTypes {
-			e.ObservedSceneTypes[i] = internStr(e.ObservedSceneTypes[i])
-		}
-		e.ObservedUserWeeks = compactSlice(e.ObservedUserWeeks)
-		for i := range e.ObservedUserWeeks {
-			e.ObservedUserWeeks[i] = internStr(e.ObservedUserWeeks[i])
-		}
-		e.Members = compactSlice(e.Members)
-		e.Counters = compactSlice(e.Counters)
-		e.Situations = compactSlice(e.Situations)
-		for i := range e.Situations {
-			e.Situations[i] = internStr(e.Situations[i])
-		}
-		e.Verdicts = compactSlice(e.Verdicts)
-		for i := range e.Verdicts {
-			e.Verdicts[i].Mark = internStr(e.Verdicts[i].Mark)
-			e.Verdicts[i].By = internStr(e.Verdicts[i].By)
-		}
+		InternEntry(e)
 	}
 
 	for _, ct := range s.Contacts {
@@ -350,16 +256,7 @@ func (s *State) InternStrings() {
 	}
 
 	for _, d := range s.Digests {
-		if d == nil {
-			continue
-		}
-		d.Chat = internStr(d.Chat)
-		d.Day = internStr(d.Day)
-		d.Items = compactNonNilSlice(d.Items)
-		d.Points = compactNonNilSlice(d.Points)
-		for i := range d.Points {
-			d.Points[i].Evidence = internStoreEvidence(d.Points[i].Evidence)
-		}
+		internDigest(d)
 	}
 	for _, it := range s.Items {
 		internItem(it)
@@ -569,6 +466,8 @@ func (s *State) ReadProjection(now time.Time) *State {
 		Items:            s.Items,
 		Graph:            s.Graph,
 		quotes:           s.quotes,
+		coldTpl:          s.coldTpl,
+		coldPageable:     s.coldPageable,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]
@@ -882,4 +781,119 @@ func cloneGraph(g *Graph) *Graph {
 		}
 	}
 	return out
+}
+
+// internDigest interns a digest's strings and compacts its slices (InternStrings, and the streaming decode per digest).
+func internDigest(d *Digest) {
+	if d == nil {
+		return
+	}
+	d.Chat = internStr(d.Chat)
+	d.Day = internStr(d.Day)
+	d.Items = compactNonNilSlice(d.Items)
+	d.Points = compactNonNilSlice(d.Points)
+	for i := range d.Points {
+		d.Points[i].Evidence = internStoreEvidence(d.Points[i].Evidence)
+	}
+}
+
+// InternEntry interns e's high-repetition read-only strings and compacts its slices in place (the same pass
+// InternStrings applies to every entry at load time; the streaming decode applies it to each entry as it is read),
+// for entries loaded on demand from the cold tier too.
+func InternEntry(e *entry.Entry) {
+	if e == nil {
+		return
+	}
+	e.Facet = entry.Facet(internStr(string(e.Facet)))
+	e.Grain = entry.Grain(internStr(string(e.Grain)))
+	e.Status = entry.Status(internStr(string(e.Status)))
+	e.StatusAt = internStr(e.StatusAt)
+	e.Effective = internStr(e.Effective)
+	e.ValidFrom = internStr(e.ValidFrom)
+	e.ValidTo = internStr(e.ValidTo)
+	e.Origin = entry.Origin(internStr(string(e.Origin)))
+	e.OriginVersion = internStr(e.OriginVersion)
+	e.Type = internStr(e.Type)
+	e.Domain = internStr(e.Domain)
+	e.Person = internStr(e.Person)
+	e.Part = internStr(e.Part)
+	e.Subject = internStr(e.Subject)
+	e.Predicate = internStr(e.Predicate)
+	e.Target = internStr(e.Target)
+	e.Parent = internStr(e.Parent)
+	e.MergedInto = internStr(e.MergedInto)
+	e.First = internStr(e.First)
+	e.Last = internStr(e.Last)
+	e.Updated = internStr(e.Updated)
+	e.Sensitive = internStr(e.Sensitive)
+	e.OriginSpace = internStr(e.OriginSpace)
+	e.MemoryClass = entry.MemoryClass(internStr(string(e.MemoryClass)))
+	e.MemoryClassV06 = entry.MemoryClass(internStr(string(e.MemoryClassV06)))
+	e.Clock = entry.ClockKind(internStr(string(e.Clock)))
+	e.LedgerRef = internStr(e.LedgerRef)
+	e.TrustLevel = internStr(e.TrustLevel)
+	e.Impact.Moment = internStr(e.Impact.Moment)
+	e.Impact.Object = internStr(e.Impact.Object)
+
+	e.Evidence = compactNonNilSlice(e.Evidence)
+	for i := range e.Evidence {
+		ev := &e.Evidence[i]
+		ev.Source = internStr(ev.Source)
+		ev.Ref = internStr(ev.Ref)
+		ev.Day = internStr(ev.Day)
+		ev.Speaker = internStr(ev.Speaker)
+		ev.Who = internStr(ev.Who)
+		ev.Role = internStr(ev.Role)
+		ev.SessionClass = entry.SessionClass(internStr(string(ev.SessionClass)))
+		ev.Authority = entry.SpeakerAuthority(internStr(string(ev.Authority)))
+		ev.ReportedBy = internStr(ev.ReportedBy)
+		ev.Workspace = internStr(ev.Workspace)
+		ev.Space = internStr(ev.Space)
+		ev.SourceRev = internStr(ev.SourceRev)
+	}
+	e.Scopes = compactSlice(e.Scopes)
+	for i := range e.Scopes {
+		e.Scopes[i].Kind = internStr(e.Scopes[i].Kind)
+		e.Scopes[i].Name = internStr(e.Scopes[i].Name)
+	}
+	e.Categories = compactSlice(e.Categories)
+	for i := range e.Categories {
+		e.Categories[i].Name = internStr(e.Categories[i].Name)
+		e.Categories[i].By = internStr(e.Categories[i].By)
+	}
+	e.CatsRemoved = compactSlice(e.CatsRemoved)
+	for i := range e.CatsRemoved {
+		e.CatsRemoved[i] = internStr(e.CatsRemoved[i])
+	}
+	e.Flags = compactSlice(e.Flags)
+	for i := range e.Flags {
+		e.Flags[i] = internStr(e.Flags[i])
+	}
+	e.ActiveDays = compactSlice(e.ActiveDays)
+	for i := range e.ActiveDays {
+		e.ActiveDays[i] = internStr(e.ActiveDays[i])
+	}
+	e.Kinds = compactSlice(e.Kinds)
+	for i := range e.Kinds {
+		e.Kinds[i] = internStr(e.Kinds[i])
+	}
+	e.ObservedSceneTypes = compactSlice(e.ObservedSceneTypes)
+	for i := range e.ObservedSceneTypes {
+		e.ObservedSceneTypes[i] = internStr(e.ObservedSceneTypes[i])
+	}
+	e.ObservedUserWeeks = compactSlice(e.ObservedUserWeeks)
+	for i := range e.ObservedUserWeeks {
+		e.ObservedUserWeeks[i] = internStr(e.ObservedUserWeeks[i])
+	}
+	e.Members = compactSlice(e.Members)
+	e.Counters = compactSlice(e.Counters)
+	e.Situations = compactSlice(e.Situations)
+	for i := range e.Situations {
+		e.Situations[i] = internStr(e.Situations[i])
+	}
+	e.Verdicts = compactSlice(e.Verdicts)
+	for i := range e.Verdicts {
+		e.Verdicts[i].Mark = internStr(e.Verdicts[i].Mark)
+		e.Verdicts[i].By = internStr(e.Verdicts[i].By)
+	}
 }

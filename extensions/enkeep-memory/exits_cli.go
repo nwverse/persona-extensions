@@ -31,12 +31,9 @@ import (
 )
 
 func readState(path string) (*store.State, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	st := &store.State{}
-	return st, json.Unmarshal(raw, st)
+	// Streamed and interned (store.Load), with a cold tier beside the file merged back: never the whole file in memory
+	// beside its decoded state.
+	return store.Load(path)
 }
 
 // exitsCmd: enkeep-memory exits -state <state.json> -out <dir> [-projects <json: [{"id","name","aliases"}]>] [-lang zh]

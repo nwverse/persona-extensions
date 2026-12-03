@@ -23,6 +23,11 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 	}
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseCold, cerr := c.holdCold()
+	if cerr != nil {
+		return nil, cerr
+	}
+	defer releaseCold()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	var pendingDrainSeq uint64

@@ -76,6 +76,7 @@ func collabHubPoolFromBundle(bundle heV05DayBundle, budget int, e1Min bool) []me
 		}
 		after = res.After
 	}
+	memsrc.ClearPagePoolCache() // the read is complete: the cached pool must not keep the day's state alive
 	slices.SortStableFunc(all, func(x, y memsrc.Entry) int {
 		if x.Standing != y.Standing {
 			if x.Standing {

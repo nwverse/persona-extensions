@@ -1759,6 +1759,8 @@ func collabRun(args []string) error {
 	}
 	names := collabNames(st)
 	dqPools := newDQPoolCache(os.Stderr)
+	resCache := newCollabResidentCache()
+	memsByDay := map[string]map[string]string{} // budget/day → the arms' memories, the same for every arm
 	samples := map[string]string{}
 	responses := map[string]map[string]string{}
 	for _, bs := range strings.Split(*budgets, ",") {
@@ -1790,7 +1792,11 @@ func collabRun(args []string) error {
 				}
 				dayF := collabDayFilter(byDay[d])
 				dayF.sliceBy = sliceBy
-				mems := collabMemoriesForRunWithE1Min(daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05, standingAlloc, *e1MinFlag)
+				mems := memsByDay[bk+"/"+d]
+				if mems == nil {
+					mems = collabMemoriesShared(resCache, daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05, standingAlloc, *e1MinFlag)
+					memsByDay[bk+"/"+d] = mems
+				}
 				mem, incs := mems[arm], byDay[d]
 				var hubPage []memsrc.Entry
 				var dayIDF *h5BatchIDF
@@ -3849,18 +3855,47 @@ func evalAllocateStandingBudget(budget int) evalStandingBudget {
 }
 
 func collabMemoriesForRun(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string) map[string]string {
-	return collabMemoriesForRunWithE1Min(st, ov, cog, f, cutoff, budget, v05, standingAlloc, false)
+	return collabMemoriesShared(nil, st, ov, cog, f, cutoff, budget, v05, standingAlloc, false)
 }
 
 func collabMemoriesForRunWithE1Min(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string, e1Min bool) map[string]string {
-	mems := heMemoriesWithV05(st, ov, cog, f, cutoff, budget, v05)
-	if standingAlloc != standingAllocV06 {
+	return collabMemoriesShared(nil, st, ov, cog, f, cutoff, budget, v05, standingAlloc, e1Min)
+}
+
+// collabResidentCache shares, per day, the budget-independent v06 standing lines (the 0.5.1 compile at
+// memsrc.MaxResidentBytes on the day's bundle) across the budgets and arms of one run: each day's bundle is built
+// once for them instead of once per budget and arm. The lines are what collabMemoriesForRun would compute again.
+type collabResidentCache struct {
+	raw map[string][]string // cutoff day (and E1-min) → the lines
+}
+
+func newCollabResidentCache() *collabResidentCache {
+	return &collabResidentCache{raw: map[string][]string{}}
+}
+
+// collabMemoriesShared is collabMemoriesForRun reading and filling rc (nil: no sharing). The key is the cutoff day,
+// which fixes the day's state, filter and overview in every caller, with the E1-min switch.
+func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string, e1Min bool) map[string]string {
+	v06 := standingAlloc == standingAllocV06
+	mems := heMemoriesV05(st, ov, cog, f, cutoff, budget, v05, v06)
+	if !v06 {
 		return mems
 	}
 	var rawLines []string
 	if v05.enabled() {
-		bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
-		rawLines = compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes, e1Min)
+		cached, ok := []string(nil), false
+		if rc != nil {
+			cached, ok = rc.raw[collabResidentKey(cutoff, e1Min)]
+		}
+		if ok {
+			rawLines = cached
+		} else {
+			bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
+			rawLines = compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes, e1Min)
+			if rc != nil {
+				rc.raw[collabResidentKey(cutoff, e1Min)] = rawLines
+			}
+		}
 	} else {
 		wide := heMemoriesWithV05(st, ov, nil, f, cutoff, memsrc.MaxResidentBytes, heV05Options{})
 		for _, ln := range strings.Split(wide["resident"], "\n") {
@@ -3871,6 +3906,14 @@ func collabMemoriesForRunWithE1Min(st *store.State, ov *overview.State, cog []st
 	}
 	mems["resident"] = repackStandingLinesV06WithLayout(rawLines, budget, e1Min)
 	return mems
+}
+
+// collabResidentKey is collabResidentCache's key: the cutoff day, and whether the E1-min layout compiled the lines.
+func collabResidentKey(cutoff string, e1Min bool) string {
+	if e1Min {
+		return cutoff + "#e1min"
+	}
+	return cutoff
 }
 
 // repackStandingLinesV06 packs prioritized standing lines under evalAllocateStandingBudget(budget)

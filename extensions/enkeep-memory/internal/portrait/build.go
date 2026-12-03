@@ -1423,3 +1423,10 @@ func clipRunes(s string, n int) string {
 	r := []rune(s)
 	return string(r[:n]) + "…"
 }
+
+// EntryMayClaim reports whether a portrait build in lang would take a claim from e: the cold tier keeps such entries
+// hot, so a portrait refreshed from the hot tier alone sees every claim the full state would give it.
+func EntryMayClaim(st *store.State, e *entry.Entry, lang string) bool {
+	_, _, _, ok := claimFromEntry(st, e, lang)
+	return ok
+}

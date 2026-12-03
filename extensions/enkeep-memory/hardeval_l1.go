@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -30,6 +31,16 @@ func sliceStateBefore(st *store.State, cutoff string) *store.State {
 // sliceStateBeforeWithMode returns a shallow-cloned, time-clean view of st before cutoff (YYYY-MM-DD).
 // Under sliceByIngestedAt, entries with IngestedAt >= cutoff are also excluded (falling back to First when unset).
 func sliceStateBeforeWithMode(st *store.State, cutoff, sliceBy string) *store.State {
+	return sliceStateBeforeOpt(st, cutoff, sliceBy, false)
+}
+
+// sliceStateBeforeShared is sliceStateBeforeWithMode for readers that never change an entry: an entry the slice leaves
+// exactly as it is (reflect.DeepEqual) is st's own pointer, so only the entries the cutoff changes are copies.
+func sliceStateBeforeShared(st *store.State, cutoff, sliceBy string) *store.State {
+	return sliceStateBeforeOpt(st, cutoff, sliceBy, true)
+}
+
+func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *store.State {
 	if st == nil || cutoff == "" {
 		return st
 	}
@@ -116,6 +127,10 @@ func sliceStateBeforeWithMode(st *store.State, cutoff, sliceBy string) *store.St
 		}
 		if len(e.Members) > 0 {
 			cp.Members = slices.Clone(e.Members)
+		}
+		if share && reflect.DeepEqual(&cp, e) {
+			out.Entries[id] = e
+			continue
 		}
 		out.Entries[id] = &cp
 	}

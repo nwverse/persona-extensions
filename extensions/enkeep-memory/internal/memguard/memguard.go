@@ -34,8 +34,14 @@ const (
 	OfflineMaxLimitMiB = 1536
 	// OfflineHostRAMShare is the maximum fraction of host RAM granted to offline batch CLI subcommands.
 	OfflineHostRAMShare = 0.50
-	// OfflineGOGC uses Go's standard GC target for offline batch CLI throughput.
-	OfflineGOGC = 100
+	// OfflineGOGC is the offline batch CLI's GC target: a full evaluation over a large state peaks well under its soft
+	// limit at 50 (v0.7 PR-5); GOGC or ENKEEP_GOGC in the environment overrides it.
+	OfflineGOGC = 50
+	// OfflineDefaultLimitMiB is the offline batch CLI's default soft memory limit (below the host share); the
+	// headroom check still raises it when the live heap needs more. GOMEMLIMIT or ENKEEP_MEMORY_LIMIT_MIB overrides it.
+	OfflineDefaultLimitMiB = 380
+	// EnvGOGC overrides the GC target of the offline tier (the standard GOGC is honored as well).
+	EnvGOGC = "ENKEEP_GOGC"
 	// ReclaimCooldown prevents excessive runtime.GC + debug.FreeOSMemory bursts.
 	ReclaimCooldown = 30 * time.Second
 	// HeadroomEvalCooldown throttles continuous live-heap headroom checks on batch/stage paths.
@@ -141,8 +147,9 @@ func ComputeOfflineLimitMiB(hostMemBytes int64) int {
 	return halfMiB
 }
 
-// OfflineConfig returns the memory guardrail Config for offline batch CLI subcommands
-// (LimitMiB = min(1536, 50% hostRAM), GOGC = 100). ENKEEP_MEMORY_LIMIT_MIB still holds highest precedence in Apply.
+// OfflineConfig returns the memory guardrail Config for offline batch CLI subcommands: LimitMiB = min(380,
+// 50% hostRAM, 1536) unless GOMEMLIMIT names another, GOGC = 50 unless ENKEEP_GOGC or GOGC names another.
+// ENKEEP_MEMORY_LIMIT_MIB still holds highest precedence in Apply.
 func OfflineConfig(logf func(format string, args ...any)) Config {
 	mu.Lock()
 	readHost := readHostMemFn
@@ -151,11 +158,45 @@ func OfflineConfig(logf func(format string, args ...any)) Config {
 	if readHost != nil {
 		hostBytes = readHost()
 	}
+	limit := min(OfflineDefaultLimitMiB, ComputeOfflineLimitMiB(hostBytes))
+	if b, ok := parseGoMemLimit(os.Getenv("GOMEMLIMIT")); ok && b/MiB >= MinLimitMiB {
+		limit = int(b / MiB)
+	}
+	gogc := OfflineGOGC
+	for _, name := range []string{EnvGOGC, "GOGC"} {
+		if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name))); err == nil && n > 0 {
+			gogc = n
+			break
+		}
+	}
 	return Config{
-		LimitMiB: ComputeOfflineLimitMiB(hostBytes),
-		GOGC:     OfflineGOGC,
+		LimitMiB: limit,
+		GOGC:     gogc,
 		Logf:     logf,
 	}
+}
+
+// parseGoMemLimit reads a GOMEMLIMIT value (bytes, or with a B/KiB/MiB/GiB/TiB suffix); "off" and junk are not.
+func parseGoMemLimit(raw string) (int64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "off" {
+		return 0, false
+	}
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10}, {"B", 1}} {
+		if strings.HasSuffix(raw, u.suffix) {
+			raw, mult = strings.TrimSuffix(raw, u.suffix), u.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n * mult, true
 }
 
 // ReadCgroupMemoryLimit detects the Linux cgroup v2 or v1 memory limit in bytes (0 if unavailable, "max", or exceeding physical RAM).

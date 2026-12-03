@@ -1767,6 +1767,11 @@ func (c *Curator) RunPeople(ctx context.Context, from, to string, dry bool) (*st
 	}
 	c.St.Lock()
 	defer c.St.Unlock()
+	releaseCold, cerr := c.holdCold()
+	if cerr != nil {
+		return nil, cerr
+	}
+	defer releaseCold()
 	run := &store.Run{ID: fmt.Sprintf("people-%s-%d", to, c.now().Unix()), Kind: "people", Period: to,
 		Started: c.stamp(), DryRun: dry, Counts: map[string]int{}}
 	if err := c.PeopleCatchUp(ctx, from, to); err != nil {

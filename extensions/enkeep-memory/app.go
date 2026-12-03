@@ -204,6 +204,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
 	a.openLedger(st.Dir)   // v0.5 rule & guardrail ledger sidecar; missing file initializes smoothly
 	a.openPortrait(st.Dir) // v0.5 10-dimension self-portrait sidecar; missing file initializes smoothly
+	a.installColdKeep()    // the cold tier leaves hot what the ledger, overview and portrait rest on
 	a.c.OnPublish = a.onPublish
 	a.ensureLiveDeltaHooks()
 	st.Lock() // nothing runs yet: the health page's first snapshot
@@ -1596,6 +1597,13 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	if !a.readOnly {
 		a.c.St.Lock()
 		changed := false
+		linked := make([]string, 0, len(res.LinkedRefs))
+		for id := range res.LinkedRefs {
+			linked = append(linked, id)
+		}
+		if cerr := a.c.St.EnsureColdFor(linked...); cerr != nil {
+			log.Printf("enkeep-memory: ledger map sync: cold tier: %v", cerr)
+		}
 		for id, ref := range res.LinkedRefs {
 			if ref == "" {
 				continue
@@ -1849,6 +1857,9 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 		id := stripMemoryIDPrefix(rawID)
 		if id == "" {
 			continue
+		}
+		if a.c.St.S.Entries[id] == nil {
+			_, _ = a.c.St.FaultIn(id) // an entry the cold tier holds is marked like any other
 		}
 		if e := a.c.St.S.Entries[id]; e != nil {
 			if _, err := a.c.MarkWrongBy(id, markedBy, reason); err == nil {

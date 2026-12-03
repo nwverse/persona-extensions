@@ -126,3 +126,34 @@ func TestHubPageWithStandingUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Admission first (v0.7 PR-5): building the hub's pool from the admitted entries only gives the same items, order and
+// counts as building every entry's item and cutting afterwards, at both budgets, with a tight bound and with E1-min.
+func TestHubPoolAdmissionFirstMatchesFullBuild(t *testing.T) {
+	st := state()
+	for _, most := range []int{hubPoolMost, 2} {
+		old := hubPoolMost
+		hubPoolMost = most
+		for _, room := range []int{ClampResidentBytes(4096), ClampResidentBytes(16384)} {
+			for _, e1Min := range []bool{false, true} {
+				full, _, _ := buildPagePool(st, nil, nil, room, e1Min, false)
+				wantItems, wantCounts := hubPool(st, full, e1Min)
+				admitted, _, pre := buildPagePool(st, nil, nil, room, e1Min, true)
+				gotItems, gotCounts := hubPool(st, admitted, e1Min)
+				gotCounts.Withheld += pre
+				if len(gotItems) != len(wantItems) {
+					t.Fatalf("most %d room %d e1min %v: %d items, want %d", most, room, e1Min, len(gotItems), len(wantItems))
+				}
+				for i := range wantItems {
+					if gotItems[i].key() != wantItems[i].key() || gotItems[i].line != wantItems[i].line || gotItems[i].text != wantItems[i].text {
+						t.Fatalf("most %d room %d e1min %v: item %d = %+v, want %+v", most, room, e1Min, i, gotItems[i].key(), wantItems[i].key())
+					}
+				}
+				if gotCounts != wantCounts {
+					t.Fatalf("most %d room %d e1min %v: counts %+v, want %+v", most, room, e1Min, gotCounts, wantCounts)
+				}
+			}
+		}
+		hubPoolMost = old
+	}
+}

@@ -432,6 +432,10 @@ type State struct {
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar
+	// coldTpl is the cold tier's share of the template-line count (TemplateQuotes); coldPageable the number of cold
+	// entries memory.entries would have listed (never serialized).
+	coldTpl      map[string][]string
+	coldPageable int
 }
 
 // IsQuoteRedacted reports whether quote reference ref is suppressed by a redaction tombstone.
@@ -584,6 +588,17 @@ type Store struct {
 	// Lock-free LiveDelta append log (v0.7 D8); guarded solely by liveDeltaMu for lazy init.
 	liveDeltaMu sync.Mutex
 	liveDelta   *LiveDeltaLog
+
+	// Cold tier (coldtier.go): the committed generation, whether it is loaded into S, the passes holding it, the
+	// sidecar keep hook, the last re-tiering error and report.
+	cold       *segColdStore
+	coldLoaded bool
+	coldRefs   int
+	coldKeep   ColdKeepFunc
+	coldErr    error
+	coldStart  bool
+	coldSaving bool
+	lastRetier *ColdRetierReport
 }
 
 // LiveDelta returns the store's LiveDeltaLog, lazily initializing (and repairing any torn tail of)
@@ -647,8 +662,7 @@ func Open(dir string) (*Store, error) {
 	default:
 		st.S = &State{}
 		br := bufio.NewReaderSize(f, stateStreamBufSize)
-		dec := json.NewDecoder(br)
-		decErr := dec.Decode(st.S)
+		decErr := decodeStateStream(br, st.S)
 		closeErr := f.Close()
 		if decErr != nil {
 			return nil, decErr
@@ -665,6 +679,12 @@ func Open(dir string) (*Store, error) {
 		st.liveDelta = ld
 	}
 	_ = st.RecoverRotatingEvents()
+	if err := st.openColdTier(); err != nil {
+		return nil, err
+	}
+	if st.cold == nil {
+		st.coldLoaded = true // nothing cold: every entry is in state.json
+	}
 	return st, nil
 }
 
@@ -757,6 +777,8 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	}
 	out.init(now)
 	out.quotes = s.quotes
+	out.coldTpl = s.coldTpl
+	out.coldPageable = s.coldPageable
 	return out, nil
 }
 
@@ -787,6 +809,19 @@ func (s *Store) LockWithin(d time.Duration) bool {
 func (s *Store) Save() error {
 	if s.Dir == "" {
 		return nil
+	}
+	if s.cold != nil && s.coldLoaded && s.coldRefs == 0 && !s.coldSaving {
+		// A write outside a pass (a user action, a LiveDelta drain) brought the cold tier in: the save re-tiers, so
+		// the tier leaves memory again and state.json stays the hot one. A pass holding the tier re-tiers on release.
+		s.coldSaving = true
+		err := s.retierLocked("")
+		s.coldSaving = false
+		if err != nil {
+			return err
+		}
+		if !s.coldLoaded {
+			return nil // re-tiered: the smaller state.json is saved
+		}
 	}
 	if err := s.FlushEvents(); err != nil {
 		return err

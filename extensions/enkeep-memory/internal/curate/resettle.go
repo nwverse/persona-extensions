@@ -56,6 +56,11 @@ func (c *Curator) ResettleWithin(today string, apply bool, wait time.Duration) (
 		return ResettleReport{}, ErrBusy
 	}
 	defer c.St.Unlock()
+	releaseCold, cerr := c.holdCold()
+	if cerr != nil {
+		return ResettleReport{}, cerr
+	}
+	defer releaseCold()
 	r := ResettleReport{AsOf: today, Applied: apply, ActiveDays: len(c.St.S.ActiveDays)}
 	r.Before, r.StableBefore = statusCounts(c.St.S)
 	before := map[string]entry.Status{}

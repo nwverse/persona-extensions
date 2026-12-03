@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1962,32 +1963,74 @@ func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
 //  2. bigram Jaccard(core(x), core(c)) >= 0.45, OR
 //  3. bigram Overlap(core(x), core(c)) >= 0.60 with at least sameCoverageShared shared bigrams
 //     (or full canonical containment for very short lines).
+//
+// The texts are compared through their precomputed bigram sets (norm's *Sets functions, bit-identical to Jaccard,
+// Shared, Overlap and Contains on the texts): c's once per call, a chosen line's once per text (chosenCoverText),
+// instead of normalizing both texts again for every pair.
 func coveredByStanding(c Candidate, chosen []Candidate) (bool, string) {
-	tc := coldCore(c.Text)
-	tcStripped := StripStandingTag(strings.TrimSpace(c.Text))
+	var tc *coverText
 	for _, x := range chosen {
 		if sharesCoverageLineage(c, x) {
 			return true, x.ID
 		}
-		if tcStripped == "" {
+		if tc == nil {
+			tc = newCoverText(c.Text)
+		}
+		if tc.stripped == "" {
 			continue
 		}
-		txStripped := StripStandingTag(strings.TrimSpace(x.Text))
-		if norm.Jaccard(txStripped, tcStripped) >= sameRule {
+		tx := chosenCoverText(x.Text)
+		if norm.JaccardSets(tx.strippedSet, tc.strippedSet) >= sameRule {
 			return true, x.ID
 		}
-		tx := coldCore(x.Text)
-		if norm.Jaccard(tx, tc) >= sameRule {
+		if norm.JaccardSets(tx.coreSet, tc.coreSet) >= sameRule {
 			return true, x.ID
 		}
-		if norm.Shared(tx, tc) >= sameCoverageShared && norm.Overlap(tx, tc) >= sameCoverageOverlap {
+		if norm.SharedSets(tx.coreSet, tc.coreSet) >= sameCoverageShared && norm.OverlapSets(tx.coreSet, tc.coreSet) >= sameCoverageOverlap {
 			return true, x.ID
 		}
-		if utf8.RuneCountInString(norm.Q(tc)) >= 4 && norm.Contains(tx, tc) {
+		// norm.Contains(core(x), core(c)): the canonical forms (Canon is norm.Q of the text) contain one another.
+		if q := tc.coreSet.Canon(); utf8.RuneCountInString(q) >= 4 && strings.Contains(tx.coreSet.Canon(), q) {
 			return true, x.ID
 		}
 	}
 	return false, ""
+}
+
+// coverText is a text's forms as coveredByStanding compares them: the line without its standing tag, and the bigram
+// sets of that line and of its cold core.
+type coverText struct {
+	stripped    string
+	strippedSet norm.BigramSet
+	coreSet     norm.BigramSet
+}
+
+func newCoverText(text string) *coverText {
+	stripped := StripStandingTag(strings.TrimSpace(text))
+	return &coverText{stripped: stripped, strippedSet: norm.NewBigramSet(stripped), coreSet: norm.NewBigramSet(coldCore(text))}
+}
+
+// coverTextMax bounds coverTexts: a compile compares thousands of candidates with the same few hundred chosen lines.
+const coverTextMax = 4096
+
+// coverTexts memoizes the chosen lines' coverText by text (pure functions of the text, so any caller may share them).
+var coverTexts struct {
+	sync.Mutex
+	m map[string]*coverText
+}
+
+func chosenCoverText(text string) *coverText {
+	coverTexts.Lock()
+	defer coverTexts.Unlock()
+	if ct := coverTexts.m[text]; ct != nil {
+		return ct
+	}
+	if coverTexts.m == nil || len(coverTexts.m) >= coverTextMax {
+		coverTexts.m = make(map[string]*coverText)
+	}
+	ct := newCoverText(text)
+	coverTexts.m[text] = ct
+	return ct
 }
 
 // hasConditionalPoles reports whether a principle line already states balanced two-sided conditions ("两端：" or

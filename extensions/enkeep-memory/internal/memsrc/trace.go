@@ -452,7 +452,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 	}
 
-	tpl := entry.TemplateQuotesWith(st.Entries, st.QuoteOf)
+	tpl := st.TemplateQuotes()
 	now := nowFn()
 	views := collectV05Views(extras)
 

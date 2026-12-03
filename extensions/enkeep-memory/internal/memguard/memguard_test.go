@@ -415,16 +415,19 @@ func TestOfflineConfigAndEnvPriority(t *testing.T) {
 	readHostMemFn = func() int64 { return 2 * 1024 * MiB } // 50% -> 1024 MiB
 	mu.Unlock()
 
+	t.Setenv("GOGC", "")
+	t.Setenv(EnvGOGC, "")
+	t.Setenv("GOMEMLIMIT", "")
 	cfg := OfflineConfig(nil)
-	if cfg.LimitMiB != 1024 || cfg.GOGC != OfflineGOGC {
-		t.Fatalf("OfflineConfig(2GiB host) = %+v, want LimitMiB=1024 GOGC=%d", cfg, OfflineGOGC)
+	if cfg.LimitMiB != OfflineDefaultLimitMiB || cfg.GOGC != OfflineGOGC {
+		t.Fatalf("OfflineConfig(2GiB host) = %+v, want LimitMiB=%d GOGC=%d", cfg, OfflineDefaultLimitMiB, OfflineGOGC)
 	}
 
-	// Unset env: offline config wins with source="config" and GOGC=100.
+	// Unset env: offline config wins with source="config" and GOGC=50.
 	t.Setenv(EnvMemoryLimitMiB, "")
 	st := Apply(cfg)
-	if st.LimitMiB != 1024 || st.Source != "config" || st.GOGC != OfflineGOGC {
-		t.Fatalf("Apply(OfflineConfig) without env = %+v, want 1024MiB config GOGC=100", st)
+	if st.LimitMiB != OfflineDefaultLimitMiB || st.Source != "config" || st.GOGC != OfflineGOGC {
+		t.Fatalf("Apply(OfflineConfig) without env = %+v, want %dMiB config GOGC=%d", st, OfflineDefaultLimitMiB, OfflineGOGC)
 	}
 
 	// Explicit env override takes highest priority even when lower or higher than OfflineConfig.
@@ -442,8 +445,8 @@ func TestOfflineConfigAndEnvPriority(t *testing.T) {
 	// Below-minimum env is ignored and falls back to OfflineConfig.
 	t.Setenv(EnvMemoryLimitMiB, "64")
 	stFallback := Apply(cfg)
-	if stFallback.LimitMiB != 1024 || stFallback.Source != "config" {
-		t.Fatalf("Apply(OfflineConfig) with env=64 = %+v, want 1024MiB config", stFallback)
+	if stFallback.LimitMiB != OfflineDefaultLimitMiB || stFallback.Source != "config" {
+		t.Fatalf("Apply(OfflineConfig) with env=64 = %+v, want %dMiB config", stFallback, OfflineDefaultLimitMiB)
 	}
 
 	// Serve/default config (LimitMiB=0, GOGC=0) retains 320 MiB default / GOGC=50 when no small cgroup or env.

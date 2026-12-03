@@ -379,6 +379,10 @@ func (c *Curator) apply(ctx context.Context, p *store.Proposal, action string, a
 			return msg, nil // not kept by the hub: blocked again
 		}
 	case "portrait_fact", "guardrail_new", "rule_promote_hard", "rule_reconcile":
+		// These rewrite entries named in the change and the ones they rest on: every entry has to be at hand.
+		if err := c.St.EnsureColdFor(); err != nil {
+			return "", err
+		}
 		if err := c.applyHighLeverage(p, ch, run, durable); err != nil {
 			return "", err
 		}
@@ -984,6 +988,13 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		releaseDone = rel
 	}
 	defer releaseDone()
+	// What the source left in the cold tier goes too: the tier comes in, and its release writes a generation without it
+	// and removes the old segment files.
+	releaseCold, cerr := c.holdCold()
+	if cerr != nil {
+		return 0, cerr
+	}
+	defer releaseCold()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	from := func(ref string) bool {
@@ -1002,7 +1013,13 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		if endSeq, _, derr := c.drainLiveDeltaLocked(); derr == nil && endSeq > drainSeq {
 			drainSeq = endSeq
 		}
-		saveErr = c.St.Save()
+		if c.St.HasColdTier() {
+			// The cold generation without the source is committed before state.json shrinks: no crash can bring
+			// back from the old segments what was forgotten.
+			saveErr = c.St.RetierHeld()
+		} else {
+			saveErr = c.St.Save()
+		}
 	}
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)

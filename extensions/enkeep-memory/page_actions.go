@@ -564,6 +564,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				switch {
 				case strings.HasPrefix(k, "m:"):
 					id := strings.TrimPrefix(k, "m:")
+					if st.Entries[id] == nil {
+						_, _ = c.St.FaultIn(id) // marked from a page that listed it before it went cold
+					}
 					e := st.Entries[id]
 					if e == nil || lastMark(e.Verdicts) == v {
 						continue

@@ -244,6 +244,17 @@ func Pool(st *store.State, e *entry.Entry) bool { return pool(st, e) && !IsWeakR
 // whole and recalled on demand).
 func Pageable(st *store.State, e *entry.Entry) bool { return pool(st, e) }
 
+func init() {
+	// The cold tier counts, per entry it holds, whether the hub read would have withheld it (HubPageWith reports
+	// them beside the hot ones): pageable, answerable, not active. Cold entries are never standing.
+	store.ColdWithheld = func(st *store.State, e *entry.Entry) bool {
+		if e == nil || !Pageable(st, e) || !idRe.MatchString(e.ID) || Status(e) == "active" {
+			return false
+		}
+		return strings.TrimSpace(recall.Line(e)) != ""
+	}
+}
+
 func pool(st *store.State, e *entry.Entry) bool {
 	if !e.Live() {
 		return false
@@ -1125,9 +1136,11 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 			}
 		}
 	}
-	all, counts := buildPagePool(st, sum, extras, room, e1Min)
+	all, counts, withheld := buildPagePool(st, sum, extras, room, e1Min, hub)
 	if hub {
 		all, counts = hubPool(st, all, e1Min)
+		// The entries left out before the pool was built, and the cold tier's: hubPool's own count is of what it saw.
+		counts.Withheld += withheld + st.ColdPageable()
 	}
 	if pagePoolCache.st != st {
 		pagePoolCache.st = st
@@ -1142,12 +1155,20 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 	return all, counts
 }
 
-func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, e1Min bool) ([]item, Counts) {
+// buildPagePool builds the sorted pool. With admit set (the hub's read), a curated entry hubPool would withhold (not
+// standing, not active) is counted in withheld and left out at once instead of being built, sorted and dropped: the
+// kept items, their order and hubPool's cut are the same, without the transient pool of every entry.
+func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, e1Min, admit bool) ([]item, Counts, int) {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	all := make([]item, 0, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2+16)
-	var n Counts
 	stand := standingSet(st, extras, room, e1Min)
+	size := len(st.Entries)
+	if admit {
+		size = min(size, len(stand)+hubPoolMost)
+	}
+	all := make([]item, 0, size+len(extras)+len(views.ledger)+len(views.people)*2+16)
+	var n Counts
+	withheld := 0
 	seenIDs := make(map[string]bool, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2)
 	addItem := func(it item) {
 		id := it.id()
@@ -1175,8 +1196,14 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		if isEntryTombstoned(e, line, tombstones) {
 			continue
 		}
+		c, standing := stand[e.ID]
+		if admit && !standing && Status(e) != "active" {
+			seenIDs[e.ID] = true
+			withheld++
+			continue
+		}
 		it := item{e: e, rank: Rank(e), last: e.Last, line: line}
-		if c, ok := stand[e.ID]; ok {
+		if standing {
 			it.standing, it.rank, it.text = true, c.rank, c.text
 		}
 		seenIDs[e.ID] = true
@@ -1239,7 +1266,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		addItem(it)
 	}
 	sort.Slice(all, func(i, j int) bool { return before(all[i].key(), all[j].key()) })
-	return all, n
+	return all, n, withheld
 }
 
 // hubPool is the sorted pool all cut to what the hub uses (HubPageWith): standing entries, then the active ones, at most

@@ -152,6 +152,9 @@ func (c *Curator) drainLiveDeltaLocked() (drainSeq uint64, applied int, err erro
 	if c.St.S.AppliedLiveDelta == nil {
 		c.St.S.AppliedLiveDelta = map[string]string{}
 	}
+	if err := c.liveDeltaColdLocked(events); err != nil {
+		return 0, 0, err
+	}
 
 	// Track active tombstones dynamically in exact sequence order within this drain batch so
 	// mark_wrong followed by fast_observe never resurrects, while mark_wrong followed by restore allows it.
@@ -232,6 +235,37 @@ func (c *Curator) drainLiveDeltaLocked() (drainSeq uint64, applied int, err erro
 	}
 	store.PruneAppliedLiveDelta(c.St.S.AppliedLiveDelta)
 	return maxSeq, applied, nil
+}
+
+// liveDeltaColdLocked brings the cold tier in before a drain applies events that read or change entries the cold tier
+// may hold: a fast observation is matched against every entry, and a mark or a restore names entries that may be
+// cold. Already-applied events need nothing. The save that commits the drain re-tiers (Store.Save outside a pass).
+func (c *Curator) liveDeltaColdLocked(events []store.LiveDeltaEvent) error {
+	if !c.St.HasColdTier() || c.St.ColdLoaded() {
+		return nil
+	}
+	var ids []string
+	for _, ev := range events {
+		if c.St.S.AppliedLiveDelta[ev.EventID] != "" {
+			continue
+		}
+		switch ev.Kind {
+		case store.LiveDeltaFastObserve:
+			if ev.Entry != nil {
+				return c.St.EnsureColdFor()
+			}
+		case store.LiveDeltaMarkWrong, store.LiveDeltaRestore:
+			for _, id := range append(slices.Clone(ev.TargetIDs), ev.EvidenceIDs...) {
+				if id = stripLiveDeltaPrefix(id); id != "" {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return c.St.EnsureColdFor(ids...)
 }
 
 func (c *Curator) applyLiveDeltaMarkWrongLocked(ev store.LiveDeltaEvent) {

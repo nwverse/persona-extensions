@@ -38,3 +38,38 @@ func TestScoreCorrectionDays(t *testing.T) {
 		t.Error("repeated correction not above a single one")
 	}
 }
+
+// Split across two tiers (the cold tier keeps only its entries' template references), the template set is the one
+// over all entries in one map.
+func TestTemplateQuotesMergedMatchesOneMap(t *testing.T) {
+	brief := "deploy only after the checklist passes on staging"
+	ev := func(ref, q string) Evidence {
+		return Evidence{Source: SrcAgent, Ref: ref, Day: "2026-11-20", Who: WhoSelf, Quote: q}
+	}
+	all := map[string]*Entry{
+		"a": {ID: "a", Evidence: []Evidence{ev("agents/1", brief)}},
+		"b": {ID: "b", Evidence: []Evidence{ev("agents/2", brief)}},
+		"c": {ID: "c", Evidence: []Evidence{ev("agents/3", brief), ev("agents/3", "a line said once")}},
+		"d": {ID: "d", Evidence: []Evidence{ev("agents/4", "a line said once")}},
+	}
+	want := TemplateQuotesWith(all, nil)
+	hot := map[string]*Entry{"a": all["a"], "d": all["d"]}
+	extra := map[string][]string{}
+	for _, id := range []string{"b", "c"} {
+		for k, refs := range TemplateRefs(all[id], nil) {
+			extra[k] = append(extra[k], refs...)
+		}
+	}
+	got := TemplateQuotesMerged(hot, nil, extra)
+	if len(got) != len(want) || len(want) != 1 {
+		t.Fatalf("merged %v, want %v", got, want)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Fatalf("merged lacks %q", k)
+		}
+	}
+	if len(TemplateQuotesWith(hot, nil)) != 0 {
+		t.Fatal("the hot tier alone should not see the template")
+	}
+}

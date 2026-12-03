@@ -55,6 +55,11 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		return nil, err
 	}
 	defer releaseItems()
+	releaseCold, err := c.holdCold()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseCold()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	// v0.7 D8: drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).

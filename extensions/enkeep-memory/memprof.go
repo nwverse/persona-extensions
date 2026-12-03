@@ -1141,6 +1141,8 @@ func runMemprofOffline(stateDir, casesPath, budgetsSpec, armsSpec, promoteMode, 
 
 	// Stage 4: exact budget -> arm -> day loop (0 model calls).
 	dqPools := newDQPoolCache(nil)
+	resCache := newCollabResidentCache()
+	memsByDay := map[string]map[string]string{}
 	samples := map[string]string{}
 	peakCaptured := false
 	var peakHeapSeen uint64
@@ -1152,7 +1154,11 @@ func runMemprofOffline(stateDir, casesPath, budgetsSpec, armsSpec, promoteMode, 
 			for i, d := range days {
 				memguard.EnsureHeadroomThrottled()
 				dayF := collabDayFilter(byDay[d])
-				mems := collabMemoriesForRun(st, ov, nil, dayF, d, budget, v05, standingAlloc)
+				mems := memsByDay[bk+"/"+d]
+				if mems == nil {
+					mems = collabMemoriesShared(resCache, st, ov, nil, dayF, d, budget, v05, standingAlloc, false)
+					memsByDay[bk+"/"+d] = mems
+				}
 				samples[bk+"/"+arm+"/"+d] = mems[arm]
 				sMem := record(fmt.Sprintf("04_loop_%s_%s_%s_mems", bk, arm, d), false, "after collabMemoriesForRun")
 				if arm == armDecisionsQuerySim {

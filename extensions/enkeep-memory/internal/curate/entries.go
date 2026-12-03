@@ -1449,6 +1449,9 @@ func (c *Curator) Unfile(actionID, run string) error {
 // Merge folds one entry into another of the same facet: members, counter-examples and evidence move over, the
 // merged one is retired with MergedInto set. A pinned or user-edited entry is never merged away. Undo with Unmerge.
 func (c *Curator) Merge(fromID, intoID, why, run string) error {
+	if err := c.St.EnsureColdFor(fromID, intoID); err != nil {
+		return err
+	}
 	s := c.St.S
 	from, into := s.Entries[fromID], s.Entries[intoID]
 	if from == nil || into == nil || fromID == intoID {
@@ -1569,6 +1572,14 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 // Unmerge undoes a merge: the entry is live again with the members it had (those still filed under the other).
 // If the retired merged entry was archived to archive/entries-cold.jsonl, it is transparently restored on demand.
 func (c *Curator) Unmerge(id, run string) error {
+	if err := c.St.EnsureColdFor(id); err != nil {
+		return err
+	}
+	if e := c.St.S.Entries[id]; e != nil {
+		if err := c.St.EnsureColdFor(e.MergedInto); err != nil {
+			return err
+		}
+	}
 	s := c.St.S
 	e := s.Entries[id]
 	if e == nil {
@@ -1746,6 +1757,9 @@ const (
 // UserAct applies the user's change to an entry. Call it with the store's lock held. A hand-written entry's text is
 // the assistant's memory file: the user edits it there, not here.
 func (c *Curator) UserAct(id, act, value string) error {
+	if err := c.St.EnsureColdFor(id); err != nil {
+		return err
+	}
 	s := c.St.S
 	if s.Entries[id] == nil {
 		return fmt.Errorf("no entry %s", id)
@@ -1791,6 +1805,9 @@ func (c *Curator) UserAct(id, act, value string) error {
 // the user's phone. It takes the entry out of every exit and keeps it as a counter-example; the user can mark it
 // right on the page to bring it back. Call it with the store's lock held.
 func (c *Curator) MarkWrongBy(id, by, note string) (*entry.Entry, error) {
+	if err := c.St.EnsureColdFor(id); err != nil {
+		return nil, err
+	}
 	e := c.St.S.Entries[id]
 	if e == nil {
 		return nil, fmt.Errorf("no entry %s", id)

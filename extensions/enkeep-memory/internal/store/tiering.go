@@ -1261,7 +1261,7 @@ func (s *Store) scrubItemsSidecar(from func(ref string) bool) (removed int, extr
 // CompactState separates cold historical domains out of state.json into done-index.jsonl and archive/*
 // while preserving 100% of Live Entries, Run headers, pending proposals, and recent operational windows.
 // Call with the store's lock held.
-func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error) {
+func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retErr error) {
 	if s == nil || s.S == nil {
 		return nil, errors.New("nil store")
 	}
@@ -1269,6 +1269,26 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		asOf = s.referenceDay()
 	}
 	rep := &CompactStateReport{AsOf: asOf, DryRun: dry}
+	// The cold tier's entries and digest bodies come back first: archiving a digest whose body is in the cold tier, or
+	// leaving a cold entry out of the archive pass, would lose it. A real pass re-tiers on its way out.
+	if dry {
+		if !s.coldLoaded {
+			if err := s.loadColdLocked(); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		releaseCold, err := s.AcquireCold()
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			releaseCold()
+			if cerr := s.ColdErr(); cerr != nil && retErr == nil {
+				retErr = cerr
+			}
+		}()
+	}
 	st := s.S
 
 	// If already tiered, acquire Done and Items so compaction is cleanly idempotent.
@@ -1453,6 +1473,16 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 			}
 		}
 	}
+	// The exits' sidecars (ledger rules, overview patterns, portrait claims) and every entry a kept one points at stay
+	// too: the cold tier's own selection says which entries nothing needs (v0.7 PR-5).
+	var keep map[string]bool
+	if s.coldKeep != nil {
+		keep = s.coldKeep(st)
+	}
+	maySleep := map[string]bool{}
+	for _, id := range SelectCold(st, asOf, keep).Cold {
+		maySleep[id] = true
+	}
 	var coldEntries []*entry.Entry
 	var dropEntryIDs []string
 	dropEntrySet := map[string]bool{}
@@ -1460,7 +1490,7 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		if e == nil {
 			continue
 		}
-		if e.Live() || e.Deleted || isMarkedWrongEntry(e) || referenced[id] {
+		if e.Live() || e.Deleted || isMarkedWrongEntry(e) || referenced[id] || !maySleep[id] {
 			continue
 		}
 		if e.Status == entry.Retired || e.MergedInto != "" || e.ValidTo != "" {
