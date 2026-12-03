@@ -40,6 +40,7 @@ type steamStores struct {
 	playtime *PlaytimeSnapshotStore
 	cursors  *EventCursorStore
 	targets  *WishlistTargetStore
+	topics   *GameTopicStore
 }
 
 func newSteamStores(dataDir string) steamStores {
@@ -48,6 +49,7 @@ func newSteamStores(dataDir string) steamStores {
 		playtime: NewPlaytimeSnapshotStore(dataDir),
 		cursors:  NewEventCursorStore(dataDir),
 		targets:  NewWishlistTargetStore(dataDir),
+		topics:   NewGameTopicStore(dataDir),
 	}
 }
 
