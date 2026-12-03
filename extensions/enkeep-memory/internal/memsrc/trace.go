@@ -139,6 +139,7 @@ type v05Views struct {
 	hubRulebook []RulebookRule
 	tombstones  []entry.LineageTombstone
 	allocMode   string
+	e1Min       bool
 }
 
 func collectV05Views(extras []Extra) v05Views {
@@ -173,6 +174,8 @@ func collectV05Views(extras []Extra) v05Views {
 				})
 			case extraKindStandingAlloc:
 				v.allocMode = NormalizeStandingAllocMode(x.Group)
+			case extraKindE1Min:
+				v.e1Min = strings.EqualFold(strings.TrimSpace(x.Group), "true")
 			case extraKindTombstone:
 				ts := entry.LineageTombstone{
 					LedgerRef:       strings.TrimSpace(x.Group),
@@ -454,10 +457,12 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	views := collectV05Views(extras)
 
 	effOpts := CompileOptions{
-		AllocMode:   opts.AllocMode,
-		AsOfDay:     strings.TrimSpace(opts.AsOfDay),
-		HubRulebook: append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
-		Tombstones:  append(slices.Clone(views.tombstones), opts.Tombstones...),
+		AllocMode:         opts.AllocMode,
+		AsOfDay:           strings.TrimSpace(opts.AsOfDay),
+		HubRulebook:       append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
+		Tombstones:        append(slices.Clone(views.tombstones), opts.Tombstones...),
+		E1MinLayout:       opts.E1MinLayout || views.e1Min,
+		ResidentHardFirst: opts.ResidentHardFirst,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode

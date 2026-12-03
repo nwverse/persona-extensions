@@ -328,7 +328,7 @@ type RulebookRule struct {
 	Tags        []string
 }
 
-// ResidentOptions configures optional v0.6 standing compilation gates and allocator A/B selection.
+// ResidentOptions configures optional v0.6/v0.7 standing compilation gates, allocator A/B selection, and layout.
 type ResidentOptions struct {
 	// AllocMode selects StandingAllocV06 (default, empty) or StandingAllocV05 (legacy three-tier for M3 A/B).
 	AllocMode string
@@ -338,12 +338,19 @@ type ResidentOptions struct {
 	Tombstones []entry.LineageTombstone
 	// AsOfDay (YYYY-MM-DD) evaluates workflow_policy 60-day quiet decay; empty defaults to nowFn().
 	AsOfDay string
+	// E1MinLayout enables the v0.7 E1-min >4K standing slot order:
+	//   [热] -> [界] core (first maxGuard(4K)=4) -> [硬] (Band 2 hard items) -> [界] ext -> [画] -> [契] -> [原].
+	// Budgets <= BudgetTier4K always follow the exact 0.6.2 branch byte-for-byte. Default false.
+	E1MinLayout bool
+	// ResidentHardFirst stays false by default (frozen after Round 1 NO-GO adjudication).
+	ResidentHardFirst bool
 }
 
 const (
 	extraKindRulebookDedup = "rulebook_dedup"
 	extraKindStandingAlloc = "standing_alloc"
 	extraKindTombstone     = "lineage_tombstone"
+	extraKindE1Min         = "e1_min"
 )
 
 // NormalizeStandingAllocMode canonicalizes a standing allocator mode string ("v05" or "v06", defaulting to "v06").
@@ -392,6 +399,19 @@ func StandingAllocExtra(mode string) Extra {
 	return Extra{
 		L1Kind: extraKindStandingAlloc,
 		Group:  NormalizeStandingAllocMode(mode),
+	}
+}
+
+// E1MinExtra returns a carrier Extra enabling or disabling v0.7 E1-min pool hygiene and >4K standing layout
+// (default off; 100% compatible with the Hub memory.entries wire protocol).
+func E1MinExtra(enabled bool) Extra {
+	v := "false"
+	if enabled {
+		v = "true"
+	}
+	return Extra{
+		L1Kind: extraKindE1Min,
+		Group:  v,
 	}
 }
 
@@ -1348,19 +1368,60 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 		}
 	}
 
-	// Output order (§6.2): Band 0 (Hot) -> Band 1A ([界]) -> Band 1B ([画]) -> Band 2 ([硬]/[契]) -> Band 3 ([原]).
+	// Output order:
+	//   - Default (or total <= BudgetTier4K, exact 0.6.2 byte-for-byte parity):
+	//     Band 0 (Hot) -> Band 1A ([界]) -> Band 1B ([画]) -> Band 2 ([硬]/[契]) -> Band 3 ([原]).
+	//   - E1-min (opts.E1MinLayout && total > BudgetTier4K, with resident_hard_first=false):
+	//     Band 0 (Hot) -> Band 1A core (first maxGuard(4K)=4) -> Band 2 [硬] (primary hard items) ->
+	//     Band 1A ext -> Band 1B ([画]) -> Band 2 [契] -> Band 3 ([原]).
 	out := make([]Candidate, 0, len(hotChosen)+len(guardChosen)+len(profChosen)+len(contChosen)+len(princChosen))
-	out = append(out, hotChosen...)
-	out = append(out, guardChosen...)
-	for _, sec := range [][]Candidate{profChosen, contChosen, princChosen} {
-		for _, c := range sec {
-			if c.isPrimary() {
-				out = append(out, c)
+	if opts.E1MinLayout && total > BudgetTier4K {
+		coreN := min(len(guardChosen), AllocateStandingBudget(BudgetTier4K).MaxGuardrailLines)
+		orderedBand := func(sec []Candidate) []Candidate {
+			res := make([]Candidate, 0, len(sec))
+			for _, c := range sec {
+				if c.isPrimary() {
+					res = append(res, c)
+				}
+			}
+			for _, c := range sec {
+				if !c.isPrimary() {
+					res = append(res, c)
+				}
+			}
+			return res
+		}
+		profOrdered := orderedBand(profChosen)
+		contOrdered := orderedBand(contChosen)
+		princOrdered := orderedBand(princChosen)
+		var band2Hard, band2Cont []Candidate
+		for _, c := range contOrdered {
+			if chosenSlot[c.ID] == SlotBand2Hard && (!contHasPrimary || c.isPrimary()) {
+				band2Hard = append(band2Hard, c)
+			} else {
+				band2Cont = append(band2Cont, c)
 			}
 		}
-		for _, c := range sec {
-			if !c.isPrimary() {
-				out = append(out, c)
+		out = append(out, hotChosen...)
+		out = append(out, guardChosen[:coreN]...)
+		out = append(out, band2Hard...)
+		out = append(out, guardChosen[coreN:]...)
+		out = append(out, profOrdered...)
+		out = append(out, band2Cont...)
+		out = append(out, princOrdered...)
+	} else {
+		out = append(out, hotChosen...)
+		out = append(out, guardChosen...)
+		for _, sec := range [][]Candidate{profChosen, contChosen, princChosen} {
+			for _, c := range sec {
+				if c.isPrimary() {
+					out = append(out, c)
+				}
+			}
+			for _, c := range sec {
+				if !c.isPrimary() {
+					out = append(out, c)
+				}
 			}
 		}
 	}

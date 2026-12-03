@@ -1,0 +1,3583 @@
+{
+  "schema": "h5-min-recall-parity-v1",
+  "spec": "v0.7 H5-min per-call context-reranked decisions_query recall (§2.2, §2.3 & §6 Scheme 1A + B0)",
+  "constants": {
+    "k_call": 5,
+    "b_call": 1250,
+    "legacy_max_bytes": 3072,
+    "c4_c5_max_per_call": 1,
+    "query_max_bytes": 4096,
+    "r_ctx_tie_epsilon": 1e-12,
+    "sort_key": [
+      "fullMatch",
+      "matchedTerms",
+      "exactSubjectHits",
+      "r_ctx",
+      "score",
+      "rank",
+      "order"
+    ],
+    "summary_block_exact_subject_gate": true
+  },
+  "cases": [
+    {
+      "id": "case-01-single-word-ctx-beats-rank",
+      "category": "single_word_tag",
+      "description": "Single ASCII tag: context-relevant lower-rank entry outranks higher-rank off-topic entry via R_ctx",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Please verify the canary deployment script before shipping the release.",
+      "pool": [
+        {
+          "id": "w-high-offtopic",
+          "text": "Archive quarterly billing receipts after each release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 940,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "w-low-relevant",
+          "text": "Run the canary deployment script on staging before every release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 720,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-low-relevant",
+            "w-high-offtopic"
+          ],
+          "want_bytes": 119
+        }
+      ],
+      "want_concat_ids": [
+        "w-low-relevant",
+        "w-high-offtopic"
+      ],
+      "want_concat_bytes": 119
+    },
+    {
+      "id": "case-02-cjk-rare-idf-weighting",
+      "category": "single_word_tag",
+      "description": "Single CJK tag: rare domain CJK bigram yields higher IDF than frequent generic bigram",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "本次灰度回滚需要检查快照校验脚本",
+      "pool": [
+        {
+          "id": "w-common-1",
+          "text": "常规发布流程都要执行检查步骤",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "发布"
+          ]
+        },
+        {
+          "id": "w-common-2",
+          "text": "常规发布流程需要检查权限",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "发布"
+          ]
+        },
+        {
+          "id": "w-common-3",
+          "text": "常规发布流程要提前检查日志",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "发布"
+          ]
+        },
+        {
+          "id": "w-rare-hit",
+          "text": "发布遇异常立即触发灰度回滚并校验快照",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 760,
+          "subjects": [
+            "发布"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "发布",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-rare-hit",
+            "w-common-2",
+            "w-common-1",
+            "w-common-3"
+          ],
+          "want_bytes": 171
+        }
+      ],
+      "want_concat_ids": [
+        "w-rare-hit",
+        "w-common-2",
+        "w-common-1",
+        "w-common-3"
+      ],
+      "want_concat_bytes": 171
+    },
+    {
+      "id": "case-03-rctx-tie-breaks-to-score",
+      "category": "single_word_tag",
+      "description": "Equal R_ctx breaks ties by 0.6.2 lexical+rank score (exact subject hit +40 beats text-only hit)",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Prepare the telemetry pipeline rollout.",
+      "pool": [
+        {
+          "id": "w-text-only",
+          "text": "Verify telemetry pipeline alerts for alpha-job.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "alerts"
+          ]
+        },
+        {
+          "id": "w-exact-subj",
+          "text": "Verify telemetry pipeline quotas before starting.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "alpha-job"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "alpha-job",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-exact-subj",
+            "w-text-only"
+          ],
+          "want_bytes": 96
+        }
+      ],
+      "want_concat_ids": [
+        "w-exact-subj",
+        "w-text-only"
+      ],
+      "want_concat_bytes": 96
+    },
+    {
+      "id": "case-04-score-tie-breaks-to-rank",
+      "category": "single_word_tag",
+      "description": "Equal exactSubjectHits, R_ctx, and 0.6.2 score break ties by static rank descending",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Inspect nightly backup metrics.",
+      "pool": [
+        {
+          "id": "w-subj-lowrank",
+          "text": "Audit nightly backup storage usage.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 785,
+          "subjects": [
+            "storage-ops"
+          ]
+        },
+        {
+          "id": "w-text-highrank",
+          "text": "Audit nightly backup storage quota.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "other"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "storage",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-text-highrank",
+            "w-subj-lowrank"
+          ],
+          "want_bytes": 70
+        }
+      ],
+      "want_concat_ids": [
+        "w-text-highrank",
+        "w-subj-lowrank"
+      ],
+      "want_concat_bytes": 70
+    },
+    {
+      "id": "case-05-rank-tie-breaks-to-order",
+      "category": "single_word_tag",
+      "description": "Equal R_ctx, score, and rank break ties by extension pool order (earlier wins)",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Inspect scheduler heartbeat latency.",
+      "pool": [
+        {
+          "id": "w-first",
+          "text": "Record scheduler heartbeat latency during canary.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-second",
+          "text": "Record scheduler heartbeat latency during canary.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "canary"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "canary",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-first",
+            "w-second"
+          ],
+          "want_bytes": 98
+        }
+      ],
+      "want_concat_ids": [
+        "w-first",
+        "w-second"
+      ],
+      "want_concat_bytes": 98
+    },
+    {
+      "id": "case-06-rctx-uses-subjects-union",
+      "category": "single_word_tag",
+      "description": "R_ctx tokenizes both e.Text and e.Subjects, boosting an entry whose context token lives in Subjects",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check ledger migration steps for widget-core.",
+      "pool": [
+        {
+          "id": "w-no-ctx",
+          "text": "Standard checklist before tagging.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "checklist"
+          ]
+        },
+        {
+          "id": "w-subj-ctx",
+          "text": "Standard checklist before tagging.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 700,
+          "subjects": [
+            "checklist",
+            "widget-core",
+            "migration"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "checklist",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-subj-ctx",
+            "w-no-ctx"
+          ],
+          "want_bytes": 68
+        }
+      ],
+      "want_concat_ids": [
+        "w-subj-ctx",
+        "w-no-ctx"
+      ],
+      "want_concat_bytes": 68
+    },
+    {
+      "id": "case-07-zero-rctx-keeps-h5-caps",
+      "category": "single_word_tag",
+      "description": "Non-empty query with zero token overlap falls back to 0.6.2 order while keeping K_call=5 cap",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Unrelated astronomy nebula observation.",
+      "pool": [
+        {
+          "id": "w-item-1",
+          "text": "Rule number 01 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "module-gate"
+          ]
+        },
+        {
+          "id": "w-item-2",
+          "text": "Rule number 02 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "module-gate"
+          ]
+        },
+        {
+          "id": "w-item-3",
+          "text": "Rule number 03 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "module-gate"
+          ]
+        },
+        {
+          "id": "w-item-4",
+          "text": "Rule number 04 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "module-gate"
+          ]
+        },
+        {
+          "id": "w-item-5",
+          "text": "Rule number 05 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "module-gate"
+          ]
+        },
+        {
+          "id": "w-item-6",
+          "text": "Rule number 06 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "module-gate"
+          ]
+        },
+        {
+          "id": "w-item-7",
+          "text": "Rule number 07 for module-gate checks.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "subjects": [
+            "module-gate"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "module-gate",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-item-1",
+            "w-item-2",
+            "w-item-3",
+            "w-item-4",
+            "w-item-5"
+          ],
+          "want_bytes": 190
+        }
+      ],
+      "want_concat_ids": [
+        "w-item-1",
+        "w-item-2",
+        "w-item-3",
+        "w-item-4",
+        "w-item-5"
+      ],
+      "want_concat_bytes": 190
+    },
+    {
+      "id": "case-08-multiword-fullmatch-beats-rctx",
+      "category": "multi_word_tag",
+      "description": "Multi-word tag: fullMatch always outranks partial match regardless of higher R_ctx on partial",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Verify kubernetes ingress tls certificate rotation on cluster-north.",
+      "pool": [
+        {
+          "id": "w-partial-high-ctx",
+          "text": "Verify kubernetes ingress tls certificate rotation on cluster-north for deploy.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-full-low-ctx",
+          "text": "Keep deploy staging logs for seven days.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 700,
+          "subjects": [
+            "deploy",
+            "staging"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "deploy staging",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-full-low-ctx",
+            "w-partial-high-ctx"
+          ],
+          "want_bytes": 119
+        }
+      ],
+      "want_concat_ids": [
+        "w-full-low-ctx",
+        "w-partial-high-ctx"
+      ],
+      "want_concat_bytes": 119
+    },
+    {
+      "id": "case-09-multiword-matched-terms-count",
+      "category": "multi_word_tag",
+      "description": "3-word tag: 2-of-3 matchedTerms outranks 1-of-3 matchedTerms regardless of R_ctx",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Inspect database failover replica lag.",
+      "pool": [
+        {
+          "id": "w-1of3",
+          "text": "Inspect database failover replica lag for alpha.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "w-2of3",
+          "text": "Routine note mentioning alpha and beta.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 700,
+          "subjects": [
+            "alpha",
+            "beta"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "alpha beta gamma",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-2of3",
+            "w-1of3"
+          ],
+          "want_bytes": 87
+        }
+      ],
+      "want_concat_ids": [
+        "w-2of3",
+        "w-1of3"
+      ],
+      "want_concat_bytes": 87
+    },
+    {
+      "id": "case-10-multiword-rctx-among-fullmatches",
+      "category": "multi_word_tag",
+      "description": "Among multiple fullMatch entries for a multi-word tag, R_ctx breaks ties ahead of static rank",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Rotate signing keys before container image publication.",
+      "pool": [
+        {
+          "id": "w-full-hi-rank",
+          "text": "Release gate checklist for staging builds.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 940,
+          "subjects": [
+            "release",
+            "gate"
+          ]
+        },
+        {
+          "id": "w-full-hi-ctx",
+          "text": "Release gate must rotate signing keys before container image publication.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 740,
+          "subjects": [
+            "release",
+            "gate"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release gate",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-full-hi-ctx",
+            "w-full-hi-rank"
+          ],
+          "want_bytes": 115
+        }
+      ],
+      "want_concat_ids": [
+        "w-full-hi-ctx",
+        "w-full-hi-rank"
+      ],
+      "want_concat_bytes": 115
+    },
+    {
+      "id": "case-11-multiword-duplicate-terms-deduped",
+      "category": "multi_word_tag",
+      "description": "Duplicate terms in tag ('alpha ALPHA beta') are deduplicated by uniqueQueryTerms",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Review beta rollout criteria.",
+      "pool": [
+        {
+          "id": "w-ab",
+          "text": "Check alpha and beta rollout criteria.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "alpha",
+            "beta"
+          ]
+        },
+        {
+          "id": "w-a",
+          "text": "Check alpha logs only.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "alpha"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "alpha ALPHA beta",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-ab",
+            "w-a"
+          ],
+          "want_bytes": 60
+        }
+      ],
+      "want_concat_ids": [
+        "w-ab",
+        "w-a"
+      ],
+      "want_concat_bytes": 60
+    },
+    {
+      "id": "case-12-multiword-cross-field-match",
+      "category": "multi_word_tag",
+      "description": "Multi-word tag matches term1 in Subjects, term2 in Text, and term3 in Facet",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check workflow escalation matrix.",
+      "pool": [
+        {
+          "id": "w-cross",
+          "text": "Follow the escalation matrix carefully.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "oncall"
+          ]
+        },
+        {
+          "id": "w-single",
+          "text": "Follow the oncall rotation.",
+          "facet": "world",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "oncall"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "oncall escalation workflow",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-cross",
+            "w-single"
+          ],
+          "want_bytes": 66
+        }
+      ],
+      "want_concat_ids": [
+        "w-cross",
+        "w-single"
+      ],
+      "want_concat_bytes": 66
+    },
+    {
+      "id": "case-13-multiword-mixed-cjk-ascii",
+      "category": "multi_word_tag",
+      "description": "Mixed CJK + ASCII multi-word tag prioritizes fullMatch and ranks ties by mixed R_ctx",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "准备发布 canary 环境的灰度配置清单",
+      "pool": [
+        {
+          "id": "w-mix-1",
+          "text": "canary 分支合并前检查配置",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "canary",
+            "发布"
+          ]
+        },
+        {
+          "id": "w-mix-2",
+          "text": "canary 发布必须先核对灰度配置清单",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 750,
+          "subjects": [
+            "canary",
+            "发布"
+          ]
+        },
+        {
+          "id": "w-mix-3",
+          "text": "仅提及 canary 测试",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "canary"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "canary 发布",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-mix-2",
+            "w-mix-1",
+            "w-mix-3"
+          ],
+          "want_bytes": 103
+        }
+      ],
+      "want_concat_ids": [
+        "w-mix-2",
+        "w-mix-1",
+        "w-mix-3"
+      ],
+      "want_concat_bytes": 103
+    },
+    {
+      "id": "case-14-empty-query-legacy-3072b-knapsack",
+      "category": "empty_query_fallback",
+      "description": "Empty Q falls back to 0.6.2 3,072 B knapsack returning >5 entries and >1,250 B",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "",
+      "pool": [
+        {
+          "id": "w-leg-01",
+          "text": "Legacy fallback item 01: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 899,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-02",
+          "text": "Legacy fallback item 02: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 898,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-03",
+          "text": "Legacy fallback item 03: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 897,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-04",
+          "text": "Legacy fallback item 04: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 896,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-05",
+          "text": "Legacy fallback item 05: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 895,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-06",
+          "text": "Legacy fallback item 06: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 894,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-07",
+          "text": "Legacy fallback item 07: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 893,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-08",
+          "text": "Legacy fallback item 08: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 892,
+          "subjects": [
+            "fallback"
+          ]
+        },
+        {
+          "id": "w-leg-09",
+          "text": "Legacy fallback item 09: synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text synthetic payload text ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 891,
+          "subjects": [
+            "fallback"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "fallback",
+          "want_mode": "legacy",
+          "want_ids": [
+            "w-leg-01",
+            "w-leg-02",
+            "w-leg-03",
+            "w-leg-04",
+            "w-leg-05",
+            "w-leg-06",
+            "w-leg-07",
+            "w-leg-08",
+            "w-leg-09"
+          ],
+          "want_bytes": 2700
+        }
+      ],
+      "want_concat_ids": [
+        "w-leg-01",
+        "w-leg-02",
+        "w-leg-03",
+        "w-leg-04",
+        "w-leg-05",
+        "w-leg-06",
+        "w-leg-07",
+        "w-leg-08",
+        "w-leg-09"
+      ],
+      "want_concat_bytes": 2700
+    },
+    {
+      "id": "case-15-whitespace-query-triggers-legacy",
+      "category": "empty_query_fallback",
+      "description": "Whitespace-only Q ('  \\t\\n ') triggers legacy mode with 0.6.2 scoring",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "   \t\n  ",
+      "pool": [
+        {
+          "id": "w-hi",
+          "text": "High rank general rule for deploy.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-lo",
+          "text": "Low rank specific rule for deploy.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 720,
+          "subjects": [
+            "deploy"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "deploy",
+          "want_mode": "legacy",
+          "want_ids": [
+            "w-hi",
+            "w-lo"
+          ],
+          "want_bytes": 68
+        }
+      ],
+      "want_concat_ids": [
+        "w-hi",
+        "w-lo"
+      ],
+      "want_concat_bytes": 68
+    },
+    {
+      "id": "case-16-empty-query-still-dedups-standing",
+      "category": "empty_query_fallback",
+      "description": "Empty Q fallback STILL removes standing IDs and normalized standing texts before 0.6.2 packing",
+      "allowed_categories": [],
+      "standing_ids": [
+        "w-stand-id"
+      ],
+      "standing_texts": [
+        "Keep deployment checklists short and auditable."
+      ],
+      "query": "",
+      "pool": [
+        {
+          "id": "w-stand-id",
+          "text": "Standing by ID for deploy.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 980,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-stand-txt",
+          "text": "  keep   deployment checklists short and auditable. ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 970,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-keep",
+          "text": "Non-standing deploy verification step.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "deploy"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "deploy",
+          "want_mode": "legacy",
+          "want_ids": [
+            "w-keep"
+          ],
+          "want_bytes": 38
+        }
+      ],
+      "want_concat_ids": [
+        "w-keep"
+      ],
+      "want_concat_bytes": 38
+    },
+    {
+      "id": "case-17-empty-query-no-c4c5-quota",
+      "category": "empty_query_fallback",
+      "description": "Empty Q legacy fallback does not impose the H5-min C4+C5 <= 1 per-call cap",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "",
+      "pool": [
+        {
+          "id": "c4-1",
+          "text": "[待沉淀] Proposed staging check one for release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "c4-2",
+          "text": "[待沉淀] Proposed staging check two for release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "c4-3",
+          "text": "[待沉淀] Proposed staging check three for release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 805,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release",
+          "want_mode": "legacy",
+          "want_ids": [
+            "c4-1",
+            "c4-2",
+            "c4-3"
+          ],
+          "want_bytes": 155
+        }
+      ],
+      "want_concat_ids": [
+        "c4-1",
+        "c4-2",
+        "c4-3"
+      ],
+      "want_concat_bytes": 155
+    },
+    {
+      "id": "case-18-empty-query-no-turn-seen-across-calls",
+      "category": "empty_query_fallback",
+      "description": "Empty Q legacy fallback leaves turnSeen untouched across consecutive calls",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "",
+      "pool": [
+        {
+          "id": "w-a",
+          "text": "Release note alpha.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "w-b",
+          "text": "Release note beta.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release",
+          "want_mode": "legacy",
+          "want_ids": [
+            "w-a",
+            "w-b"
+          ],
+          "want_bytes": 37
+        },
+        {
+          "tag": "release",
+          "want_mode": "legacy",
+          "want_ids": [
+            "w-a",
+            "w-b"
+          ],
+          "want_bytes": 37
+        }
+      ],
+      "want_concat_ids": [
+        "w-a",
+        "w-b",
+        "w-a",
+        "w-b"
+      ],
+      "want_concat_bytes": 74
+    },
+    {
+      "id": "case-19-empty-query-3072b-skips-oversized",
+      "category": "empty_query_fallback",
+      "description": "Empty Q fallback skips an entry >3,072 B and packs smaller entries within 3,072 B",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "",
+      "pool": [
+        {
+          "id": "w-huge",
+          "text": "oversize xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "oversize"
+          ]
+        },
+        {
+          "id": "w-fit-1",
+          "text": "oversize compact rule one.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "oversize"
+          ]
+        },
+        {
+          "id": "w-fit-2",
+          "text": "oversize compact rule two.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "oversize"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "oversize",
+          "want_mode": "legacy",
+          "want_ids": [
+            "w-fit-1",
+            "w-fit-2"
+          ],
+          "want_bytes": 52
+        }
+      ],
+      "want_concat_ids": [
+        "w-fit-1",
+        "w-fit-2"
+      ],
+      "want_concat_bytes": 52
+    },
+    {
+      "id": "case-20-standing-dedup-by-id",
+      "category": "standing_dedup",
+      "description": "Entries whose ID is in standing_ids are excluded from H5-min recall",
+      "allowed_categories": [],
+      "standing_ids": [
+        "lr-001",
+        "lr-002"
+      ],
+      "standing_texts": [],
+      "query": "Check release freeze rules.",
+      "pool": [
+        {
+          "id": "lr-001",
+          "text": "Freeze prod releases on Friday.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "lr-002",
+          "text": "Verify rollback script before release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 940,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "w-003",
+          "text": "Attach build hash to release notes.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-003"
+          ],
+          "want_bytes": 35
+        }
+      ],
+      "want_concat_ids": [
+        "w-003"
+      ],
+      "want_concat_bytes": 35
+    },
+    {
+      "id": "case-21-standing-dedup-by-normalized-text",
+      "category": "standing_dedup",
+      "description": "Entries matching standing_texts after case-folding and whitespace collapse are excluded",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [
+        "Verify Rollback Plan Before Release"
+      ],
+      "query": "Prepare the release rollback plan.",
+      "pool": [
+        {
+          "id": "w-dup-text",
+          "text": "  verify   rollback\tplan\nbefore release ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "w-unique",
+          "text": "Notify reviewers after staging release passes.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-unique"
+          ],
+          "want_bytes": 46
+        }
+      ],
+      "want_concat_ids": [
+        "w-unique"
+      ],
+      "want_concat_bytes": 46
+    },
+    {
+      "id": "case-22-standing-dedup-does-not-burn-kcall-slots",
+      "category": "standing_dedup",
+      "description": "Standing-deduped entries are filtered before selection so all 5 K_call slots go to non-standing entries",
+      "allowed_categories": [],
+      "standing_ids": [
+        "s-1",
+        "s-2"
+      ],
+      "standing_texts": [],
+      "query": "Verify pipeline gate steps.",
+      "pool": [
+        {
+          "id": "s-1",
+          "text": "Pipeline gate standing rule 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 990,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "s-2",
+          "text": "Pipeline gate standing rule 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 985,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "w-ns-1",
+          "text": "Pipeline gate non-standing rule 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 895,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "w-ns-2",
+          "text": "Pipeline gate non-standing rule 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "w-ns-3",
+          "text": "Pipeline gate non-standing rule 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 885,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "w-ns-4",
+          "text": "Pipeline gate non-standing rule 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "w-ns-5",
+          "text": "Pipeline gate non-standing rule 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 875,
+          "subjects": [
+            "gate"
+          ]
+        },
+        {
+          "id": "w-ns-6",
+          "text": "Pipeline gate non-standing rule 6.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "gate"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "gate",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-ns-1",
+            "w-ns-2",
+            "w-ns-3",
+            "w-ns-4",
+            "w-ns-5"
+          ],
+          "want_bytes": 170
+        }
+      ],
+      "want_concat_ids": [
+        "w-ns-1",
+        "w-ns-2",
+        "w-ns-3",
+        "w-ns-4",
+        "w-ns-5"
+      ],
+      "want_concat_bytes": 170
+    },
+    {
+      "id": "case-23-pool-standing-flag-auto-deduped",
+      "category": "standing_dedup",
+      "description": "Pool entries marked standing=true are automatically added to standing dedup sets",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check audit log retention.",
+      "pool": [
+        {
+          "id": "st-flag",
+          "text": "Keep audit logs for 90 days.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 989,
+          "subjects": [
+            "audit"
+          ],
+          "standing": true
+        },
+        {
+          "id": "w-mirror-text",
+          "text": "keep audit logs for 90 days.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "audit"
+          ]
+        },
+        {
+          "id": "w-fresh",
+          "text": "Archive rotated audit logs weekly.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "audit"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "audit",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-fresh"
+          ],
+          "want_bytes": 34
+        }
+      ],
+      "want_concat_ids": [
+        "w-fresh"
+      ],
+      "want_concat_bytes": 34
+    },
+    {
+      "id": "case-24-standing-dedup-context-tag-escaping",
+      "category": "standing_dedup",
+      "description": "Standing line normalization escapes <persona-context tags identically to Hub ContextBody",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [
+        "Never echo <persona-context tags in replies."
+      ],
+      "query": "Check reply formatting for tags.",
+      "pool": [
+        {
+          "id": "w-escaped",
+          "text": "Never echo <persona-context tags in replies.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "tags"
+          ]
+        },
+        {
+          "id": "w-clean",
+          "text": "Use plain markdown bullets in tags summary.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "tags"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "tags",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-clean"
+          ],
+          "want_bytes": 43
+        }
+      ],
+      "want_concat_ids": [
+        "w-clean"
+      ],
+      "want_concat_bytes": 43
+    },
+    {
+      "id": "case-25-turn-seen-excludes-before-kcall-budget",
+      "category": "turn_dedup",
+      "description": "Two calls in one turn: IDs returned in call 1 are excluded before call 2 selection so call 2 gets 5 fresh entries",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Inspect cluster deployment pipeline health.",
+      "pool": [
+        {
+          "id": "w-both-1",
+          "text": "Shared cluster deployment rule 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 919,
+          "subjects": [
+            "cluster",
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-both-2",
+          "text": "Shared cluster deployment rule 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 918,
+          "subjects": [
+            "cluster",
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-both-3",
+          "text": "Shared cluster deployment rule 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 917,
+          "subjects": [
+            "cluster",
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-both-4",
+          "text": "Shared cluster deployment rule 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 916,
+          "subjects": [
+            "cluster",
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-both-5",
+          "text": "Shared cluster deployment rule 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 915,
+          "subjects": [
+            "cluster",
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-dep-1",
+          "text": "Deploy-only pipeline health check 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 859,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-dep-2",
+          "text": "Deploy-only pipeline health check 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 858,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-dep-3",
+          "text": "Deploy-only pipeline health check 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 857,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-dep-4",
+          "text": "Deploy-only pipeline health check 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 856,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-dep-5",
+          "text": "Deploy-only pipeline health check 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 855,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-dep-6",
+          "text": "Deploy-only pipeline health check 6.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 854,
+          "subjects": [
+            "deploy"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "cluster",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-both-1",
+            "w-both-2",
+            "w-both-3",
+            "w-both-4",
+            "w-both-5"
+          ],
+          "want_bytes": 165
+        },
+        {
+          "tag": "deploy",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-dep-1",
+            "w-dep-2",
+            "w-dep-3",
+            "w-dep-4",
+            "w-dep-5"
+          ],
+          "want_bytes": 180
+        }
+      ],
+      "want_concat_ids": [
+        "w-both-1",
+        "w-both-2",
+        "w-both-3",
+        "w-both-4",
+        "w-both-5",
+        "w-dep-1",
+        "w-dep-2",
+        "w-dep-3",
+        "w-dep-4",
+        "w-dep-5"
+      ],
+      "want_concat_bytes": 345
+    },
+    {
+      "id": "case-26-three-calls-15-entries-no-global-cap",
+      "category": "turn_dedup",
+      "description": "Three independent calls return 5+5+5=15 distinct entries in exact call order (0 cross-tag RRF, 0 global K=12 cap)",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check alpha, beta, and gamma service readiness.",
+      "pool": [
+        {
+          "id": "a-1",
+          "text": "Alpha service readiness check 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 879,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "a-2",
+          "text": "Alpha service readiness check 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 878,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "a-3",
+          "text": "Alpha service readiness check 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 877,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "a-4",
+          "text": "Alpha service readiness check 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 876,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "a-5",
+          "text": "Alpha service readiness check 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 875,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "a-6",
+          "text": "Alpha service readiness check 6.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 874,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "b-1",
+          "text": "Beta service readiness check 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 879,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "b-2",
+          "text": "Beta service readiness check 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 878,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "b-3",
+          "text": "Beta service readiness check 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 877,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "b-4",
+          "text": "Beta service readiness check 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 876,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "b-5",
+          "text": "Beta service readiness check 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 875,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "b-6",
+          "text": "Beta service readiness check 6.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 874,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "g-1",
+          "text": "Gamma service readiness check 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 879,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "g-2",
+          "text": "Gamma service readiness check 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 878,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "g-3",
+          "text": "Gamma service readiness check 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 877,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "g-4",
+          "text": "Gamma service readiness check 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 876,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "g-5",
+          "text": "Gamma service readiness check 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 875,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "g-6",
+          "text": "Gamma service readiness check 6.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 874,
+          "subjects": [
+            "gamma"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "alpha",
+          "want_mode": "turn",
+          "want_ids": [
+            "a-1",
+            "a-2",
+            "a-3",
+            "a-4",
+            "a-5"
+          ],
+          "want_bytes": 160
+        },
+        {
+          "tag": "beta",
+          "want_mode": "turn",
+          "want_ids": [
+            "b-1",
+            "b-2",
+            "b-3",
+            "b-4",
+            "b-5"
+          ],
+          "want_bytes": 155
+        },
+        {
+          "tag": "gamma",
+          "want_mode": "turn",
+          "want_ids": [
+            "g-1",
+            "g-2",
+            "g-3",
+            "g-4",
+            "g-5"
+          ],
+          "want_bytes": 160
+        }
+      ],
+      "want_concat_ids": [
+        "a-1",
+        "a-2",
+        "a-3",
+        "a-4",
+        "a-5",
+        "b-1",
+        "b-2",
+        "b-3",
+        "b-4",
+        "b-5",
+        "g-1",
+        "g-2",
+        "g-3",
+        "g-4",
+        "g-5"
+      ],
+      "want_concat_bytes": 475
+    },
+    {
+      "id": "case-27-oversized-skipped-not-marked-turn-seen",
+      "category": "turn_dedup",
+      "description": "An entry skipped by remaining byte cap in call 1 is NOT marked in turnSeen and can return in call 2",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check snapshot verification policy for module-x and module-y.",
+      "pool": [
+        {
+          "id": "w-fill-1",
+          "text": "module-x snapshot verification policy aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "module-x"
+          ]
+        },
+        {
+          "id": "w-shared-600",
+          "text": "module-x module-y snapshot verification policy bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "module-x",
+            "module-y"
+          ]
+        },
+        {
+          "id": "w-small",
+          "text": "module-x short check.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "module-x"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "module-x",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-fill-1",
+            "w-small"
+          ],
+          "want_bytes": 859
+        },
+        {
+          "tag": "module-y",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-shared-600"
+          ],
+          "want_bytes": 597
+        }
+      ],
+      "want_concat_ids": [
+        "w-fill-1",
+        "w-small",
+        "w-shared-600"
+      ],
+      "want_concat_bytes": 1456
+    },
+    {
+      "id": "case-28-c4c5-skipped-not-marked-turn-seen",
+      "category": "turn_dedup",
+      "description": "A second [待沉淀] entry skipped by C4+C5 quota in call 1 stays eligible for call 2",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check staging backup and restore procedures.",
+      "pool": [
+        {
+          "id": "c4-first",
+          "text": "[待沉淀] Staging backup checksum rule.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "backup"
+          ]
+        },
+        {
+          "id": "c4-second",
+          "text": "[待沉淀] Staging backup and restore rehearsal rule.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "backup",
+            "restore"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "backup",
+          "want_mode": "turn",
+          "want_ids": [
+            "c4-second"
+          ],
+          "want_bytes": 54
+        },
+        {
+          "tag": "restore",
+          "want_mode": "turn",
+          "want_ids": [],
+          "want_bytes": 0
+        }
+      ],
+      "want_concat_ids": [
+        "c4-second"
+      ],
+      "want_concat_bytes": 54
+    },
+    {
+      "id": "case-29-same-tag-twice-returns-next-page",
+      "category": "turn_dedup",
+      "description": "Calling the same tag twice in one turn returns ranks 1..5 then ranks 6..10 with zero overlap",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Inspect nightly smoke checks.",
+      "pool": [
+        {
+          "id": "w-smoke-01",
+          "text": "Nightly smoke check step 01.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 895,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-02",
+          "text": "Nightly smoke check step 02.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-03",
+          "text": "Nightly smoke check step 03.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 885,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-04",
+          "text": "Nightly smoke check step 04.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-05",
+          "text": "Nightly smoke check step 05.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 875,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-06",
+          "text": "Nightly smoke check step 06.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-07",
+          "text": "Nightly smoke check step 07.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 865,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-08",
+          "text": "Nightly smoke check step 08.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-09",
+          "text": "Nightly smoke check step 09.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 855,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-10",
+          "text": "Nightly smoke check step 10.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "smoke"
+          ]
+        },
+        {
+          "id": "w-smoke-11",
+          "text": "Nightly smoke check step 11.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 845,
+          "subjects": [
+            "smoke"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "smoke",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-smoke-01",
+            "w-smoke-02",
+            "w-smoke-03",
+            "w-smoke-04",
+            "w-smoke-05"
+          ],
+          "want_bytes": 140
+        },
+        {
+          "tag": "smoke",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-smoke-06",
+            "w-smoke-07",
+            "w-smoke-08",
+            "w-smoke-09",
+            "w-smoke-10"
+          ],
+          "want_bytes": 140
+        }
+      ],
+      "want_concat_ids": [
+        "w-smoke-01",
+        "w-smoke-02",
+        "w-smoke-03",
+        "w-smoke-04",
+        "w-smoke-05",
+        "w-smoke-06",
+        "w-smoke-07",
+        "w-smoke-08",
+        "w-smoke-09",
+        "w-smoke-10"
+      ],
+      "want_concat_bytes": 280
+    },
+    {
+      "id": "case-30-new-query-resets-turn-seen",
+      "category": "turn_dedup",
+      "description": "When Q changes fingerprint in a new turn (query_override), turnSeen resets and earlier IDs can return again",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Turn one: check canary metrics.",
+      "pool": [
+        {
+          "id": "w-m1",
+          "text": "Check canary metrics dashboard.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-m2",
+          "text": "Check canary error budget.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "canary"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "canary",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-m1",
+            "w-m2"
+          ],
+          "want_bytes": 57
+        },
+        {
+          "tag": "canary",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-m2",
+            "w-m1"
+          ],
+          "want_bytes": 57,
+          "query_override": "Turn two: verify canary error budget."
+        }
+      ],
+      "want_concat_ids": [
+        "w-m1",
+        "w-m2",
+        "w-m2",
+        "w-m1"
+      ],
+      "want_concat_bytes": 114
+    },
+    {
+      "id": "case-31-oversized-entry-skipped-smaller-packed",
+      "category": "oversized_skip",
+      "description": "Top entry >1,250 B is skipped while smaller entries below it are admitted within 1,250 B",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check migration script invariants.",
+      "pool": [
+        {
+          "id": "w-too-big",
+          "text": "migration script invariant zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 960,
+          "subjects": [
+            "migration"
+          ]
+        },
+        {
+          "id": "w-ok-1",
+          "text": "migration script dry-run invariant one.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "migration"
+          ]
+        },
+        {
+          "id": "w-ok-2",
+          "text": "migration script dry-run invariant two.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "migration"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "migration",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-ok-1",
+            "w-ok-2"
+          ],
+          "want_bytes": 78
+        }
+      ],
+      "want_concat_ids": [
+        "w-ok-1",
+        "w-ok-2"
+      ],
+      "want_concat_bytes": 78
+    },
+    {
+      "id": "case-32-exact-1250b-boundary-fit",
+      "category": "oversized_skip",
+      "description": "Exact 1,250 B sum (600 B + 650 B = 1,250 B) fits completely and stops at left==0",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Verify boundary budget packing.",
+      "pool": [
+        {
+          "id": "w-600",
+          "text": "boundary aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "boundary"
+          ]
+        },
+        {
+          "id": "w-650",
+          "text": "boundary bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "boundary"
+          ]
+        },
+        {
+          "id": "w-extra",
+          "text": "boundary tiny.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "boundary"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "boundary",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-600",
+            "w-650"
+          ],
+          "want_bytes": 1250
+        }
+      ],
+      "want_concat_ids": [
+        "w-600",
+        "w-650"
+      ],
+      "want_concat_bytes": 1250
+    },
+    {
+      "id": "case-33-1251b-rejected-1250b-accepted",
+      "category": "oversized_skip",
+      "description": "A 1,251 B entry exceeds B_call and is skipped; the next 1,250 B entry fits exactly",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Verify strict byte ceiling.",
+      "pool": [
+        {
+          "id": "w-1251",
+          "text": "ceiling aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "ceiling"
+          ]
+        },
+        {
+          "id": "w-1250",
+          "text": "ceiling bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "ceiling"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "ceiling",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-1250"
+          ],
+          "want_bytes": 1250
+        }
+      ],
+      "want_concat_ids": [
+        "w-1250"
+      ],
+      "want_concat_bytes": 1250
+    },
+    {
+      "id": "case-34-utf8-cjk-multibyte-counting",
+      "category": "oversized_skip",
+      "description": "UTF-8 byte counting for 3-byte CJK runes: two 630 B items exceed 1,250 B so second is skipped for a shorter third",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "检查多字节编码预算",
+      "pool": [
+        {
+          "id": "w-cjk-1",
+          "text": "编码预算甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "编码"
+          ]
+        },
+        {
+          "id": "w-cjk-2",
+          "text": "编码预算乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 910,
+          "subjects": [
+            "编码"
+          ]
+        },
+        {
+          "id": "w-cjk-3",
+          "text": "编码预算丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "编码"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "编码",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-cjk-1",
+            "w-cjk-3"
+          ],
+          "want_bytes": 1230
+        }
+      ],
+      "want_concat_ids": [
+        "w-cjk-1",
+        "w-cjk-3"
+      ],
+      "want_concat_bytes": 1230
+    },
+    {
+      "id": "case-35-kcall-5-stops-with-bytes-left",
+      "category": "oversized_skip",
+      "description": "K_call=5 stops selection even when total bytes are far below 1,250 B",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Verify short checklist items.",
+      "pool": [
+        {
+          "id": "w-short-1",
+          "text": "Short check 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 899,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-2",
+          "text": "Short check 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 898,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-3",
+          "text": "Short check 3.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 897,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-4",
+          "text": "Short check 4.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 896,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-5",
+          "text": "Short check 5.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 895,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-6",
+          "text": "Short check 6.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 894,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-7",
+          "text": "Short check 7.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 893,
+          "subjects": [
+            "short"
+          ]
+        },
+        {
+          "id": "w-short-8",
+          "text": "Short check 8.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 892,
+          "subjects": [
+            "short"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "short",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-short-1",
+            "w-short-2",
+            "w-short-3",
+            "w-short-4",
+            "w-short-5"
+          ],
+          "want_bytes": 70
+        }
+      ],
+      "want_concat_ids": [
+        "w-short-1",
+        "w-short-2",
+        "w-short-3",
+        "w-short-4",
+        "w-short-5"
+      ],
+      "want_concat_bytes": 70
+    },
+    {
+      "id": "case-36-c4c5-quota-caps-at-one",
+      "category": "c4_c5_quota",
+      "description": "Three [待沉淀] entries rank top-3: only #1 is admitted; #2 and #3 are skipped and regular entries fill slots 2..5",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Review canary deployment checklist.",
+      "pool": [
+        {
+          "id": "c4-1",
+          "text": "[待沉淀] Canary deployment rule one.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "c4-2",
+          "text": "[待沉淀] Canary deployment rule two.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 814,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "c4-3",
+          "text": "[待沉淀] Canary deployment rule three.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 813,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-1",
+          "text": "Regular canary deployment rule one.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-2",
+          "text": "Regular canary deployment rule two.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 799,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-3",
+          "text": "Regular canary deployment rule three.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 798,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-4",
+          "text": "Regular canary deployment rule four.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 797,
+          "subjects": [
+            "canary"
+          ]
+        },
+        {
+          "id": "w-5",
+          "text": "Regular canary deployment rule five.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 796,
+          "subjects": [
+            "canary"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "canary",
+          "want_mode": "turn",
+          "want_ids": [
+            "c4-1",
+            "w-1",
+            "w-2",
+            "w-3",
+            "w-4"
+          ],
+          "want_bytes": 182
+        }
+      ],
+      "want_concat_ids": [
+        "c4-1",
+        "w-1",
+        "w-2",
+        "w-3",
+        "w-4"
+      ],
+      "want_concat_bytes": 182
+    },
+    {
+      "id": "case-37-c1-7day-correction-exempt-from-c4c5-quota",
+      "category": "c4_c5_quota",
+      "description": "C1 [7日纠正] entries are exempt from the C4+C5<=1 cap while still counting toward K_call=5",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Review staging verification rules.",
+      "pool": [
+        {
+          "id": "c1-1",
+          "text": "[7日纠正] Staging verification rule A.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "staging"
+          ]
+        },
+        {
+          "id": "c1-2",
+          "text": "[7日纠正] Staging verification rule B.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 949,
+          "subjects": [
+            "staging"
+          ]
+        },
+        {
+          "id": "c4-1",
+          "text": "[待沉淀] Staging verification draft C.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "staging"
+          ]
+        },
+        {
+          "id": "c4-2",
+          "text": "[待沉淀] Staging verification draft D.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 814,
+          "subjects": [
+            "staging"
+          ]
+        },
+        {
+          "id": "w-1",
+          "text": "Active staging verification rule E.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "staging"
+          ]
+        },
+        {
+          "id": "w-2",
+          "text": "Active staging verification rule F.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 799,
+          "subjects": [
+            "staging"
+          ]
+        },
+        {
+          "id": "w-3",
+          "text": "Active staging verification rule G.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 798,
+          "subjects": [
+            "staging"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "staging",
+          "want_mode": "turn",
+          "want_ids": [
+            "c1-1",
+            "c1-2",
+            "c4-1",
+            "w-1",
+            "w-2"
+          ],
+          "want_bytes": 193
+        }
+      ],
+      "want_concat_ids": [
+        "c1-1",
+        "c1-2",
+        "c4-1",
+        "w-1",
+        "w-2"
+      ],
+      "want_concat_bytes": 193
+    },
+    {
+      "id": "case-38-oversized-c4c5-does-not-burn-quota",
+      "category": "c4_c5_quota",
+      "description": "An oversized [待沉淀] entry (>1,250 B) skipped by byte cap does not burn the 1 C4+C5 slot",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Review rollout draft rules.",
+      "pool": [
+        {
+          "id": "c4-huge",
+          "text": "[待沉淀] rollout draft qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "rollout"
+          ]
+        },
+        {
+          "id": "c4-small",
+          "text": "[待沉淀] rollout draft compact.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "rollout"
+          ]
+        },
+        {
+          "id": "w-reg",
+          "text": "Regular rollout rule.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "rollout"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "rollout",
+          "want_mode": "turn",
+          "want_ids": [
+            "c4-small",
+            "w-reg"
+          ],
+          "want_bytes": 55
+        }
+      ],
+      "want_concat_ids": [
+        "c4-small",
+        "w-reg"
+      ],
+      "want_concat_bytes": 55
+    },
+    {
+      "id": "case-39-c4c5-quota-is-per-call",
+      "category": "c4_c5_quota",
+      "description": "C4+C5 <= 1 applies independently per call: call 1 and call 2 may each admit 1 distinct [待沉淀] entry",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check alpha and beta draft policies.",
+      "pool": [
+        {
+          "id": "c4-a1",
+          "text": "[待沉淀] Alpha draft policy 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "c4-a2",
+          "text": "[待沉淀] Alpha draft policy 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 814,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "c4-b1",
+          "text": "[待沉淀] Beta draft policy 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "c4-b2",
+          "text": "[待沉淀] Beta draft policy 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 814,
+          "subjects": [
+            "beta"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "alpha",
+          "want_mode": "turn",
+          "want_ids": [
+            "c4-a1"
+          ],
+          "want_bytes": 33
+        },
+        {
+          "tag": "beta",
+          "want_mode": "turn",
+          "want_ids": [
+            "c4-b1"
+          ],
+          "want_bytes": 32
+        }
+      ],
+      "want_concat_ids": [
+        "c4-a1",
+        "c4-b1"
+      ],
+      "want_concat_bytes": 65
+    },
+    {
+      "id": "case-40-ascii-delimiter-splitting",
+      "category": "mixed_tokenization",
+      "description": "ASCII tokens split on _ . / - with len>=2: 'build_gate/v2.1-beta' yields build,gate,v2,beta (drops '1')",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Run build_gate/v2.1-beta checks now.",
+      "pool": [
+        {
+          "id": "w-single-digit",
+          "text": "Step 1 of release checklist.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "checklist"
+          ]
+        },
+        {
+          "id": "w-split-match",
+          "text": "Execute gate and v2 checklist for beta.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 750,
+          "subjects": [
+            "checklist"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "checklist",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-split-match",
+            "w-single-digit"
+          ],
+          "want_bytes": 67
+        }
+      ],
+      "want_concat_ids": [
+        "w-split-match",
+        "w-single-digit"
+      ],
+      "want_concat_bytes": 67
+    },
+    {
+      "id": "case-41-single-char-ascii-and-isolated-han-ignored",
+      "category": "mixed_tokenization",
+      "description": "Single-char ASCII ('a','x','1') and isolated Han between ASCII ('在Mac上') yield no spurious tokens",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "在Mac上运行x_1测试",
+      "pool": [
+        {
+          "id": "w-no-overlap",
+          "text": "在Linux上执行a_1步骤",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "步骤"
+          ]
+        },
+        {
+          "id": "w-mac-hit",
+          "text": "mac本地测试步骤清单",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 750,
+          "subjects": [
+            "步骤"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "步骤",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-mac-hit",
+            "w-no-overlap"
+          ],
+          "want_bytes": 53
+        }
+      ],
+      "want_concat_ids": [
+        "w-mac-hit",
+        "w-no-overlap"
+      ],
+      "want_concat_bytes": 53
+    },
+    {
+      "id": "case-42-mixed-cjk-ascii-boundary-no-cross-bigram",
+      "category": "mixed_tokenization",
+      "description": "Mixed CJK-ASCII string emits contiguous CJK bigrams and split ASCII words without cross-script bigrams",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "发布canary_ring-01脚本检查",
+      "pool": [
+        {
+          "id": "w-other",
+          "text": "准备脚本并检查",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 910,
+          "subjects": [
+            "脚本"
+          ]
+        },
+        {
+          "id": "w-exact-mix",
+          "text": "发布流程须调用canary的ring与01脚本检查",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 740,
+          "subjects": [
+            "脚本"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "脚本",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-exact-mix",
+            "w-other"
+          ],
+          "want_bytes": 72
+        }
+      ],
+      "want_concat_ids": [
+        "w-exact-mix",
+        "w-other"
+      ],
+      "want_concat_bytes": 72
+    },
+    {
+      "id": "case-43-visibility-gate-before-idf",
+      "category": "mixed_tokenization",
+      "description": "Sensitive entries outside allowed_categories are excluded before N/df calculation and never returned",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Review budget_ledger quarterly audit.",
+      "pool": [
+        {
+          "id": "sens-fin-1",
+          "text": "Private finance budget_ledger audit record 1.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 990,
+          "subjects": [
+            "audit"
+          ],
+          "categories": [
+            "finance"
+          ]
+        },
+        {
+          "id": "sens-fin-2",
+          "text": "Private finance budget_ledger audit record 2.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 985,
+          "subjects": [
+            "audit"
+          ],
+          "categories": [
+            "finance"
+          ]
+        },
+        {
+          "id": "w-pub-hi",
+          "text": "General audit process note.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "audit"
+          ]
+        },
+        {
+          "id": "w-pub-ctx",
+          "text": "Run budget_ledger check during public audit.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 760,
+          "subjects": [
+            "audit"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "audit",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-pub-ctx",
+            "w-pub-hi"
+          ],
+          "want_bytes": 71
+        }
+      ],
+      "want_concat_ids": [
+        "w-pub-ctx",
+        "w-pub-hi"
+      ],
+      "want_concat_bytes": 71
+    },
+    {
+      "id": "case-44-query-clipped-at-4096-bytes",
+      "category": "mixed_tokenization",
+      "description": "Query longer than 4,096 UTF-8 bytes is clipped at 4,096 B so tail tokens past 4 KiB do not affect R_ctx",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword prefixword tailsecretword",
+      "pool": [
+        {
+          "id": "w-hi-rank",
+          "text": "Standard release checklist item.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "release"
+          ]
+        },
+        {
+          "id": "w-tail-only",
+          "text": "Mention tailsecretword for release.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 750,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "release",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-hi-rank",
+            "w-tail-only"
+          ],
+          "want_bytes": 67
+        }
+      ],
+      "want_concat_ids": [
+        "w-hi-rank",
+        "w-tail-only"
+      ],
+      "want_concat_bytes": 67
+    },
+    {
+      "id": "case-45-empty-tag-with-nonempty-query",
+      "category": "mixed_tokenization",
+      "description": "Whitespace-only tag with non-empty Q returns 0 entries cleanly in turn mode",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Check release checklist.",
+      "pool": [
+        {
+          "id": "w-1",
+          "text": "Release checklist entry.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "release"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "   \t  ",
+          "want_mode": "turn",
+          "want_ids": [],
+          "want_bytes": 0
+        }
+      ],
+      "want_concat_ids": [],
+      "want_concat_bytes": 0
+    },
+    {
+      "id": "case-46-three-calls-over-3kb-no-global-truncation",
+      "category": "turn_dedup",
+      "description": "Three independent tag calls totaling 3,600 B (>3,072 B legacy cap) concatenate verbatim with zero global truncation or cross-tag fusion",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Verify alpha beta gamma rollout procedures.",
+      "pool": [
+        {
+          "id": "w-a1",
+          "text": "alpha rollout detail 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 899,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "w-a2",
+          "text": "alpha rollout detail 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 898,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "w-a3",
+          "text": "alpha rollout detail 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 897,
+          "subjects": [
+            "alpha"
+          ]
+        },
+        {
+          "id": "w-b1",
+          "text": "beta rollout detail 1 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 899,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "w-b2",
+          "text": "beta rollout detail 2 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 898,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "w-b3",
+          "text": "beta rollout detail 3 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 897,
+          "subjects": [
+            "beta"
+          ]
+        },
+        {
+          "id": "w-g1",
+          "text": "gamma rollout detail 1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 899,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "w-g2",
+          "text": "gamma rollout detail 2 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 898,
+          "subjects": [
+            "gamma"
+          ]
+        },
+        {
+          "id": "w-g3",
+          "text": "gamma rollout detail 3 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 897,
+          "subjects": [
+            "gamma"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "alpha",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-a1",
+            "w-a2",
+            "w-a3"
+          ],
+          "want_bytes": 1197
+        },
+        {
+          "tag": "beta",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-b1",
+            "w-b2",
+            "w-b3"
+          ],
+          "want_bytes": 1197
+        },
+        {
+          "tag": "gamma",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-g1",
+            "w-g2",
+            "w-g3"
+          ],
+          "want_bytes": 1197
+        }
+      ],
+      "want_concat_ids": [
+        "w-a1",
+        "w-a2",
+        "w-a3",
+        "w-b1",
+        "w-b2",
+        "w-b3",
+        "w-g1",
+        "w-g2",
+        "w-g3"
+      ],
+      "want_concat_bytes": 3591
+    },
+    {
+      "id": "case-47-summary-block-blocked-on-facet-collision",
+      "category": "summary_subject_gate",
+      "description": "Scheme 1A blocks portrait:* summary block on Facet='persona' collision when query tag 'persona' is not in fixed Subjects",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Verify persona service deployment pipeline and health checks.",
+      "pool": [
+        {
+          "id": "portrait:communication_cognition",
+          "text": "我的画像·沟通与认知：偏好简洁结论与明确部署清单。",
+          "facet": "persona",
+          "status": "active",
+          "rank": 980,
+          "subjects": [
+            "我的画像",
+            "沟通方式",
+            "认知模式"
+          ]
+        },
+        {
+          "id": "w-persona-deploy",
+          "text": "Run persona service health checks before switching traffic.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "persona"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "persona",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-persona-deploy"
+          ],
+          "want_bytes": 59
+        }
+      ],
+      "want_concat_ids": [
+        "w-persona-deploy"
+      ],
+      "want_concat_bytes": 59
+    },
+    {
+      "id": "case-48-summary-block-blocked-on-prose-substring",
+      "category": "summary_subject_gate",
+      "description": "Scheme 1A blocks portrait:overview and profile:workflow on prose substring hit ('成本') despite high static rank and R_ctx",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "本次灰度路由需要核对成本上限与超时降级配置。",
+      "pool": [
+        {
+          "id": "portrait:overview",
+          "text": "我的画像总览：关注工程质量、灰度路由与成本上限控制，偏好先验证超时降级配置。",
+          "facet": "persona",
+          "status": "active",
+          "rank": 990,
+          "subjects": [
+            "我的画像",
+            "我是谁",
+            "关于我",
+            "portrait",
+            "overview"
+          ]
+        },
+        {
+          "id": "profile:workflow",
+          "text": "用户侧写·处理流程与方式：上线前核对成本上限与超时降级配置。",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 990,
+          "subjects": [
+            "用户侧写",
+            "做事方式",
+            "处理流程",
+            "workflow"
+          ]
+        },
+        {
+          "id": "w-cost-rule",
+          "text": "灰度切换前必须核对单日成本预算。",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 780,
+          "subjects": [
+            "成本"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "成本",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-cost-rule"
+          ],
+          "want_bytes": 48
+        }
+      ],
+      "want_concat_ids": [
+        "w-cost-rule"
+      ],
+      "want_concat_bytes": 48
+    },
+    {
+      "id": "case-49-summary-block-admitted-on-exact-fixed-subject",
+      "category": "summary_subject_gate",
+      "description": "Scheme 1A rejects partial substring tag 'port' on summary blocks but admits exact case-folded fixed Subject hits ('PORTRAIT' and '用户侧写')",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Please summarize my portrait and user profile overview.",
+      "pool": [
+        {
+          "id": "portrait:overview",
+          "text": "我的画像总览：注重可验证交付与清晰边界。",
+          "facet": "persona",
+          "status": "active",
+          "rank": 990,
+          "subjects": [
+            "我的画像",
+            "我是谁",
+            "关于我",
+            "portrait",
+            "overview"
+          ]
+        },
+        {
+          "id": "profile:overview",
+          "text": "用户侧写汇总：偏好先给结论再附验证命令。",
+          "facet": "persona",
+          "status": "active",
+          "rank": 995,
+          "subjects": [
+            "用户侧写",
+            "我是怎样的人",
+            "关于我",
+            "profile",
+            "summary"
+          ]
+        },
+        {
+          "id": "w-port-check",
+          "text": "Verify listening port binding after restart.",
+          "facet": "tools",
+          "status": "active",
+          "rank": 790,
+          "subjects": [
+            "port"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "port",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-port-check"
+          ],
+          "want_bytes": 44
+        },
+        {
+          "tag": "PORTRAIT",
+          "want_mode": "turn",
+          "want_ids": [
+            "portrait:overview"
+          ],
+          "want_bytes": 60
+        },
+        {
+          "tag": "用户侧写",
+          "want_mode": "turn",
+          "want_ids": [
+            "profile:overview"
+          ],
+          "want_bytes": 60
+        }
+      ],
+      "want_concat_ids": [
+        "w-port-check",
+        "portrait:overview",
+        "profile:overview"
+      ],
+      "want_concat_bytes": 164
+    },
+    {
+      "id": "case-50-exact-subject-protects-concise-rule-over-verbose-rctx",
+      "category": "exact_subject_protection",
+      "description": "Variant B0 exactSubjectHits precedes unnormalized R_ctx: concise exact-subject rule outranks verbose body-only match with higher R_ctx, while equal exactSubjectHits still sorts by R_ctx",
+      "allowed_categories": [],
+      "standing_ids": [],
+      "standing_texts": [],
+      "query": "Run staging canary rollout checksum verification before deploy.",
+      "pool": [
+        {
+          "id": "w-verbose-body-only",
+          "text": "During staging canary rollout checksum verification, log every deploy step and archive staging canary rollout checksum verification artifacts.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "archive"
+          ]
+        },
+        {
+          "id": "w-exact-low-ctx",
+          "text": "Require green smoke gate before deploy.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "deploy"
+          ]
+        },
+        {
+          "id": "w-exact-high-ctx",
+          "text": "Verify canary checksum before every deploy.",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 740,
+          "subjects": [
+            "deploy"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "tag": "deploy",
+          "want_mode": "turn",
+          "want_ids": [
+            "w-exact-high-ctx",
+            "w-exact-low-ctx",
+            "w-verbose-body-only"
+          ],
+          "want_bytes": 224
+        }
+      ],
+      "want_concat_ids": [
+        "w-exact-high-ctx",
+        "w-exact-low-ctx",
+        "w-verbose-body-only"
+      ],
+      "want_concat_bytes": 224
+    }
+  ]
+}

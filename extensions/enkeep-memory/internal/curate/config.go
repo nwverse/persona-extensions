@@ -55,6 +55,8 @@ type Config struct {
 	// v0.6 standing auto-promotion shadow switch (I-3) and Option B-S6 four-facet switch.
 	StandingAutoPromote           string `json:"standing_auto_promote,omitempty"`             // "shadow" (default) | "active"
 	OverviewStanding              string `json:"overview_standing,omitempty"`                 // "shadow" (default) | "single" | "direct" (v0.7)
+	RecallE1Min                   bool   `json:"recall_e1_min,omitempty"`                     // v0.7 E1-min pool hygiene + >4K standing layout (default false)
+	ResidentHardFirst             bool   `json:"resident_hard_first,omitempty"`               // frozen false after Round 1 NO-GO adjudication
 	AllowS6CorroboratedFourFacets *bool  `json:"allow_s6_corroborated_four_facets,omitempty"` // default true (B-S6 3-condition gated)
 	BackfillDays                  int    `json:"backfill_days"`                               // the first-run replay's reach in days (4.1); 0: none
 	RerunRange                    string `json:"rerun_range"`                                 // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
@@ -147,6 +149,22 @@ func (c Config) OverviewStandingMode() string {
 		return NormalizeOverviewStanding(env)
 	}
 	return NormalizeOverviewStanding(c.OverviewStanding)
+}
+
+// RecallE1MinEnv, when set, overrides the recall_e1_min setting ("true"/"1"/"on" vs "false"/"0"/"off").
+const RecallE1MinEnv = "ENKEEP_RECALL_E1_MIN"
+
+// RecallE1MinEnabled resolves recall_e1_min as $ENKEEP_RECALL_E1_MIN > the setting > false (default off).
+func (c Config) RecallE1MinEnabled() bool {
+	if env := strings.ToLower(strings.TrimSpace(os.Getenv(RecallE1MinEnv))); env != "" {
+		switch env {
+		case "1", "true", "on", "yes":
+			return true
+		case "0", "false", "off", "no":
+			return false
+		}
+	}
+	return c.RecallE1Min
 }
 
 // Defaults are the settings when nothing is set.

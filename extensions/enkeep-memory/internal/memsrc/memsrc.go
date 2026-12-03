@@ -49,6 +49,8 @@ type Params struct {
 	After        string `json:"after,omitempty"`
 	// ResidentBytes is the room the standing set is chosen for (the resident_bytes setting; 0: ResidentBytes).
 	ResidentBytes int `json:"-"`
+	// E1Min enables v0.7 E1-min pool hygiene and >4K standing layout (default false; wire-invisible for 100% Hub compatibility).
+	E1Min bool `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -495,6 +497,16 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 // Subjects are the names whose mention brings the entry in: the person of a card, its object, the person or project
 // its impact is for, its scopes' names, skeleton endpoints, occasion words, and 1-hop skeleton neighbors (up to MaxSubjects).
 func Subjects(st *store.State, e *entry.Entry) []string {
+	return subjectsWithOptions(st, e, false)
+}
+
+// SubjectsE1Min computes Subjects with v0.7 E1-min hygiene: untyped SkeletonNeighbors fan-out is removed and
+// replaced with whitelisted same-project infrastructure edges only.
+func SubjectsE1Min(st *store.State, e *entry.Entry) []string {
+	return subjectsWithOptions(st, e, true)
+}
+
+func subjectsWithOptions(st *store.State, e *entry.Entry, e1Min bool) []string {
 	var out []string
 	var entityNames []string
 	add := func(s string) {
@@ -575,13 +587,273 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 	if len(out) < MaxSubjects && (((IsUserOwned(e) || isEnvProc) && (entry.KindOf(e) != "" || e.Facet == entry.Tools || isEnvProc)) || isOpenDecision) {
 		enrichUserOwnedSubjects(recall.Head(e)+" "+e.Exception+" "+e.Object+" "+e.Pitfall+" "+e.Fix, add)
 	}
-	// 1-hop skeleton neighbors (unified design §2.2): for entity-anchored rules and ops_runbooks, attach up to 4
-	// structural 1-hop neighbor names from the entity graph so querying a related project/person/repo surfaces the rule.
+	// 1-hop graph neighbors:
+	//   - Default (0.6.2): untyped recall.SkeletonNeighbors (up to 4).
+	//   - E1-min (v0.7 D13): remove untyped SkeletonNeighbors and attach only whitelisted same-project
+	//     infrastructure edges (runs_on, deployed_on, hosted_on, repo_of, part_of, uses_tool).
 	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(out) < MaxSubjects &&
 		(entityAnchoredRule(e) || entry.IsOpsRunbookEntry(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate))) {
-		for _, nb := range recall.SkeletonNeighbors(st, entityNames, 4) {
-			add(nb)
+		if e1Min {
+			for _, nb := range sameProjectInfraNeighbors(st, e, entityNames, 4) {
+				add(nb)
+			}
+		} else {
+			for _, nb := range recall.SkeletonNeighbors(st, entityNames, 4) {
+				add(nb)
+			}
 		}
+	}
+	return out
+}
+
+var (
+	// infraNeighborPredicates is the v0.7 D13 whitelist of same-project infrastructure relation predicates.
+	infraNeighborPredicates = map[string]bool{
+		"runs_on":     true,
+		"deployed_on": true,
+		"hosted_on":   true,
+		"repo_of":     true,
+		"part_of":     true,
+		"uses_tool":   true,
+	}
+	// infraNeighborNodeTypes restricts E1-min neighbor fan-out to infrastructure targets (never person/org/project).
+	infraNeighborNodeTypes = map[string]bool{
+		"repo":     true,
+		"system":   true,
+		"resource": true,
+		"machine":  true,
+		"service":  true,
+		"tool":     true,
+	}
+)
+
+type infraAdjEdge struct {
+	otherID   string
+	otherName string
+	otherType string
+}
+
+type infraNeighborIdx struct {
+	g          *store.Graph
+	nodes      int
+	assertions int
+	merges     int
+	byNorm     map[string][]string
+	adj        map[string][]infraAdjEdge
+	nodeProjs  map[string]map[string]bool // infra node root ID -> linked project root IDs
+}
+
+var infraIdxCache struct {
+	mu  sync.Mutex
+	idx *infraNeighborIdx
+}
+
+func getInfraNeighborIdx(g *store.Graph) *infraNeighborIdx {
+	if g == nil {
+		return nil
+	}
+	nNodes, nAsserts, nMerges := len(g.Nodes), len(g.Assertions), len(g.Merges)
+	infraIdxCache.mu.Lock()
+	if infraIdxCache.idx != nil && infraIdxCache.idx.g == g &&
+		infraIdxCache.idx.nodes == nNodes && infraIdxCache.idx.assertions == nAsserts &&
+		infraIdxCache.idx.merges == nMerges {
+		idx := infraIdxCache.idx
+		infraIdxCache.mu.Unlock()
+		return idx
+	}
+	infraIdxCache.mu.Unlock()
+
+	idx := buildInfraNeighborIdx(g, nNodes, nAsserts, nMerges)
+	infraIdxCache.mu.Lock()
+	infraIdxCache.idx = idx
+	infraIdxCache.mu.Unlock()
+	return idx
+}
+
+func isActiveInfraGraphNode(n *store.Node) bool {
+	if n == nil || n.MergedInto != "" || n.Status == "not_entity" || n.Status == "archived" {
+		return false
+	}
+	return !graph.IsDisallowedNodeType(n.Type)
+}
+
+func buildInfraNeighborIdx(g *store.Graph, nNodes, nAsserts, nMerges int) *infraNeighborIdx {
+	idx := &infraNeighborIdx{
+		g:          g,
+		nodes:      nNodes,
+		assertions: nAsserts,
+		merges:     nMerges,
+		byNorm:     map[string][]string{},
+		adj:        map[string][]infraAdjEdge{},
+		nodeProjs:  map[string]map[string]bool{},
+	}
+	addName := func(name, typ, rootID string) {
+		q := graph.NormKey(name, typ)
+		if utf8.RuneCountInString(q) < 2 {
+			return
+		}
+		if !slices.Contains(idx.byNorm[q], rootID) {
+			idx.byNorm[q] = append(idx.byNorm[q], rootID)
+		}
+	}
+	for id, n := range g.Nodes {
+		if n == nil || n.Status == "not_entity" || n.Status == "archived" || id == "me" {
+			continue
+		}
+		rootID := g.Resolve(id)
+		root := g.Nodes[rootID]
+		if rootID == "me" || !isActiveInfraGraphNode(root) {
+			continue
+		}
+		addName(n.Name, root.Type, rootID)
+		for _, a := range n.Aliases {
+			addName(a.Name, root.Type, rootID)
+		}
+	}
+	for _, ids := range idx.byNorm {
+		sort.Strings(ids)
+	}
+	assertionIDs := make([]string, 0, len(g.Assertions))
+	for aid := range g.Assertions {
+		assertionIDs = append(assertionIDs, aid)
+	}
+	sort.Strings(assertionIDs)
+	noteProj := func(infraID, projID string) {
+		if idx.nodeProjs[infraID] == nil {
+			idx.nodeProjs[infraID] = map[string]bool{}
+		}
+		idx.nodeProjs[infraID][projID] = true
+	}
+	for _, aid := range assertionIDs {
+		a := g.Assertions[aid]
+		if a == nil || (a.Status != "active" && a.Status != "candidate") {
+			continue
+		}
+		p := strings.ToLower(strings.TrimSpace(a.P))
+		if !infraNeighborPredicates[p] {
+			continue
+		}
+		sid, oid := g.Resolve(a.S), g.Resolve(a.O)
+		if sid == "" || oid == "" || sid == oid || sid == "me" || oid == "me" {
+			continue
+		}
+		sn, on := g.Nodes[sid], g.Nodes[oid]
+		if !isActiveInfraGraphNode(sn) || !isActiveInfraGraphNode(on) {
+			continue
+		}
+		sType := strings.ToLower(strings.TrimSpace(sn.Type))
+		oType := strings.ToLower(strings.TrimSpace(on.Type))
+		sName := graph.CanonicalName(sn.Name, sn.Type)
+		oName := graph.CanonicalName(on.Name, on.Type)
+		if sName == "" || oName == "" {
+			continue
+		}
+		if p != "uses_tool" {
+			if sType == "project" && infraNeighborNodeTypes[oType] {
+				noteProj(oid, sid)
+			} else if oType == "project" && infraNeighborNodeTypes[sType] {
+				noteProj(sid, oid)
+			}
+		}
+		if infraNeighborNodeTypes[oType] {
+			idx.adj[sid] = append(idx.adj[sid], infraAdjEdge{otherID: oid, otherName: oName, otherType: oType})
+		}
+		if infraNeighborNodeTypes[sType] {
+			idx.adj[oid] = append(idx.adj[oid], infraAdjEdge{otherID: sid, otherName: sName, otherType: sType})
+		}
+	}
+	return idx
+}
+
+// sameProjectInfraNeighbors returns up to limit distinct 1-hop infrastructure neighbors reachable via whitelisted
+// infrastructure predicates within the entry's own project scope (never crossing into other projects or people/orgs).
+func sameProjectInfraNeighbors(st *store.State, e *entry.Entry, entityNames []string, limit int) []string {
+	if st == nil || st.Graph == nil || limit <= 0 || len(entityNames) == 0 {
+		return nil
+	}
+	idx := getInfraNeighborIdx(st.Graph)
+	if idx == nil {
+		return nil
+	}
+	selfNorm := map[string]bool{}
+	for _, name := range entityNames {
+		if q := graph.NormKey(name, ""); q != "" {
+			selfNorm[q] = true
+		}
+	}
+	ownProjIDs := map[string]bool{}
+	if e != nil {
+		for _, sc := range e.Scopes {
+			if sc.Kind == entry.ScopeProject {
+				if q := graph.NormKey(sc.Name, "project"); q != "" {
+					for _, id := range idx.byNorm[q] {
+						if n := st.Graph.Nodes[id]; n != nil && strings.EqualFold(strings.TrimSpace(n.Type), "project") {
+							ownProjIDs[id] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, name := range entityNames {
+		if q := graph.NormKey(name, ""); q != "" {
+			for _, id := range idx.byNorm[q] {
+				if n := st.Graph.Nodes[id]; n != nil && strings.EqualFold(strings.TrimSpace(n.Type), "project") {
+					ownProjIDs[id] = true
+				}
+			}
+		}
+	}
+	seen := map[string]string{}
+	for _, name := range entityNames {
+		q := graph.NormKey(name, "")
+		if utf8.RuneCountInString(q) < 2 {
+			continue
+		}
+		for _, id := range idx.byNorm[q] {
+			if len(ownProjIDs) > 0 {
+				if n := st.Graph.Nodes[id]; n != nil && strings.EqualFold(strings.TrimSpace(n.Type), "project") && !ownProjIDs[id] {
+					continue
+				}
+			}
+			for _, ae := range idx.adj[id] {
+				if ae.otherID == "me" || ae.otherName == "" || !infraNeighborNodeTypes[ae.otherType] {
+					continue
+				}
+				if len(ownProjIDs) > 0 {
+					if projs := idx.nodeProjs[ae.otherID]; len(projs) > 0 {
+						sameProj := false
+						for pid := range projs {
+							if ownProjIDs[pid] {
+								sameProj = true
+								break
+							}
+						}
+						if !sameProj {
+							continue
+						}
+					}
+				}
+				oq := graph.NormKey(ae.otherName, ae.otherType)
+				if utf8.RuneCountInString(oq) < 2 || selfNorm[oq] {
+					continue
+				}
+				if prev, ok := seen[oq]; !ok || ae.otherName < prev {
+					seen[oq] = ae.otherName
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for _, name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }
@@ -710,7 +982,8 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 		from = &k
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
-	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub)
+	e1Min := p.E1Min || collectV05Views(extras).e1Min
+	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, e1Min)
 	start := 0
 	if from != nil {
 		start = sort.Search(len(all), func(i int) bool { return before(*from, all[i].key()) })
@@ -723,7 +996,7 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 			res.HasMore = true
 			break
 		}
-		x := entryOf(st, all[i])
+		x := entryOf(st, all[i], e1Min)
 		b, _ := json.Marshal(x)
 		if size+len(b)+1 > MaxBytes && len(res.Entries) > 0 {
 			res.HasMore = true
@@ -751,6 +1024,7 @@ type poolCacheKey struct {
 	smallHash          uint64
 	room               int
 	hub                bool
+	e1Min              bool
 	hubMost            int
 	today              string
 	hasSum             bool
@@ -800,6 +1074,10 @@ func ClearPagePoolCache() {
 	standingCache.Unlock()
 
 	recall.ClearSkeletonCache()
+
+	infraIdxCache.mu.Lock()
+	infraIdxCache.idx = nil
+	infraIdxCache.mu.Unlock()
 }
 
 // CacheRetained reports whether any package-level snapshot cache currently retains a state or graph pointer.
@@ -812,12 +1090,16 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	standingState = standingCache.st != nil || len(standingCache.set) > 0
 	standingCache.Unlock()
 
-	skeletonGraph = recall.SkeletonCacheRetained()
+	infraIdxCache.mu.Lock()
+	infraGraph := infraIdxCache.idx != nil && infraIdxCache.idx.g != nil
+	infraIdxCache.mu.Unlock()
+
+	skeletonGraph = recall.SkeletonCacheRetained() || infraGraph
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool) ([]item, Counts) {
-	key := makePoolCacheKey(st, sum, extras, room)
+func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub, e1Min bool) ([]item, Counts) {
+	key := makePoolCacheKey(st, sum, extras, room, e1Min)
 	if hub {
 		key.hub, key.hubMost = true, hubPoolMost
 	}
@@ -843,9 +1125,9 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 			}
 		}
 	}
-	all, counts := buildPagePool(st, sum, extras, room)
+	all, counts := buildPagePool(st, sum, extras, room, e1Min)
 	if hub {
-		all, counts = hubPool(st, all)
+		all, counts = hubPool(st, all, e1Min)
 	}
 	if pagePoolCache.st != st {
 		pagePoolCache.st = st
@@ -860,12 +1142,12 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 	return all, counts
 }
 
-func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int) ([]item, Counts) {
+func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, e1Min bool) ([]item, Counts) {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
 	all := make([]item, 0, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2+16)
 	var n Counts
-	stand := standingSet(st, extras, room)
+	stand := standingSet(st, extras, room, e1Min)
 	seenIDs := make(map[string]bool, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2)
 	addItem := func(it item) {
 		id := it.id()
@@ -910,7 +1192,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 			n.Backfilled++
 		}
 	}
-	for _, pit := range profileItems(sum, tombstones) {
+	for _, pit := range profileItems(sum, tombstones, e1Min) {
 		addItem(pit)
 	}
 	for _, x := range extras {
@@ -950,7 +1232,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 	for _, it := range ledgerPoolItems(st, views.ledger, stand, seenIDs) {
 		addItem(it)
 	}
-	for _, it := range portraitPoolItems(st, views.portrait, stand, seenIDs) {
+	for _, it := range portraitPoolItems(st, views.portrait, stand, seenIDs, e1Min) {
 		addItem(it)
 	}
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
@@ -961,12 +1243,17 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 }
 
 // hubPool is the sorted pool all cut to what the hub uses (HubPageWith): standing entries, then the active ones, at most
-// HubPoolMost in all's order; the counts are those of what is kept. all is not changed (it may be cached).
-func hubPool(st *store.State, all []item) ([]item, Counts) {
+// HubPoolMost in all's order; the counts are those of what is kept. When e1Min is true, weak relation entries are also
+// excluded to match Pool() hygiene. all is not changed (it may be cached).
+func hubPool(st *store.State, all []item, e1Min bool) ([]item, Counts) {
 	out := make([]item, 0, min(len(all), hubPoolMost))
 	var n Counts
 	for _, it := range all {
 		if !it.standing && it.status() != "active" {
+			n.Withheld++
+			continue
+		}
+		if e1Min && !it.standing && it.e != nil && IsWeakRelation(it.e) {
 			n.Withheld++
 			continue
 		}
@@ -1006,11 +1293,12 @@ func (it item) status() string {
 	return it.x.Status
 }
 
-func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int) poolCacheKey {
+func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int, e1Min bool) poolCacheKey {
 	k := poolCacheKey{
 		entriesLen: len(st.Entries),
 		smallHash:  smallStateFingerprint(st),
 		room:       room,
+		e1Min:      e1Min,
 		today:      nowFn().Format("2006-01-02"),
 		hasSum:     sum != nil,
 		extrasLen:  len(extras),
@@ -1417,9 +1705,11 @@ func clipUTF8BytesEllipsis(s string, maxBytes int) string {
 
 // maxPersonEntryBytes keeps person:fact and person:portrait bodies compact (<= 280 B each, v0.6 §3.5.2)
 // so Hub decisions_query (3,072 B truncation window) reliably fits multiple entities/people in one answer.
+// maxSummaryEntryBytes bounds portrait:* and profile:* summary recall bodies to <= 600 B under E1-min (v0.7 §2.1).
 const (
 	maxPersonEntryBytes       = 280
 	maxPersonExtraProjSubject = 3
+	maxSummaryEntryBytes      = 600
 )
 
 // formatBoundedPersonText joins prefix + parts with " | " under a strict UTF-8 byte budget using water-filling
@@ -1654,7 +1944,7 @@ var portraitDimMeta = map[string]struct {
 //   - portrait:overview & general portrait:<dim> (Standing=false, Categories=nil, Rank 965-990)
 //   - standing-selected Band 1A guardrails and Band 1B core positioning claims (Standing=true)
 //   - sensitive 4 dimensions -> portrait:cat:<cat>:<id> (100% Standing=false, exact sensitive Categories, Rank 920)
-func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool) []item {
+func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, e1Min bool) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -1728,9 +2018,13 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 
 	if bioOverview != "" && !seenIDs["portrait:overview"] && !localSeen["portrait:overview"] {
 		localSeen["portrait:overview"] = true
+		body := clip("我的画像总览："+bioOverview, MaxText)
+		if e1Min {
+			body = clipUTF8BytesEllipsis("我的画像总览："+bioOverview, maxSummaryEntryBytes)
+		}
 		e := Entry{
 			ID:       "portrait:overview",
-			Text:     clip("我的画像总览："+bioOverview, MaxText),
+			Text:     body,
 			Facet:    string(entry.Persona),
 			Status:   "active",
 			Standing: false,
@@ -1773,14 +2067,21 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 			continue
 		}
 		localSeen[id] = true
+		rawBody := meta.title + "：" + strings.Join(parts, "；") + "。"
+		body := clip(rawBody, MaxText)
+		subjs := collectBoundedSubjects(meta.subjects, extraSubj)
+		if e1Min {
+			body = clipUTF8BytesEllipsis(rawBody, maxSummaryEntryBytes)
+			subjs = collectBoundedSubjects(meta.subjects)
+		}
 		e := Entry{
 			ID:       id,
-			Text:     clip(meta.title+"："+strings.Join(parts, "；")+"。", MaxText),
+			Text:     body,
 			Facet:    string(entry.Persona),
 			Status:   "active",
 			Standing: false,
 			Rank:     meta.rank,
-			Subjects: collectBoundedSubjects(meta.subjects, extraSubj),
+			Subjects: subjs,
 		}
 		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last})
 	}
@@ -1811,16 +2112,23 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 		if last == "" {
 			last = day
 		}
+		rawBody := title + "：" + strings.TrimSpace(cl.Text)
+		body := clip(rawBody, MaxText)
+		subjs := collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects)
+		if e1Min {
+			body = clipUTF8BytesEllipsis(rawBody, maxSummaryEntryBytes)
+			subjs = collectBoundedSubjects(meta.subjects, []string{cat})
+		}
 		e := Entry{
 			ID:          id,
-			Text:        clip(title+"："+strings.TrimSpace(cl.Text), MaxText),
+			Text:        body,
 			Facet:       string(entry.Persona),
 			Status:      "active",
 			OriginSpace: validSpace(cl.OriginSpace),
 			Categories:  cats[:min(len(cats), MaxCats)],
 			Standing:    false, // HARD INVARIANT: sensitive portrait claims NEVER stand
 			Rank:        920,
-			Subjects:    collectBoundedSubjects(meta.subjects, []string{cat}, cl.Subjects),
+			Subjects:    subjs,
 		}
 		out = append(out, item{x: &e, standing: false, rank: e.Rank, last: last})
 	}
@@ -2019,7 +2327,7 @@ func profileTextMatchesTombstone(text string, tombstones []entry.LineageTombston
 // summaries, and sensitive category summaries) are never standing (unified design §2.1): they stay in the recallable
 // pool for on-demand lookup and UI views, with sensitive summaries carrying their exact categories and origin_space.
 // Any point or overview sentence hitting a shared lineage rejection tombstone (v0.6 P0-8) is suppressed.
-func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []item {
+func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone, e1Min bool) []item {
 	if sum == nil || sum.SourceCount == 0 {
 		return nil
 	}
@@ -2087,9 +2395,13 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		if len(keptRecent) > 0 {
 			text += " 近况：" + strings.Join(keptRecent[:min(len(keptRecent), 3)], "；")
 		}
+		body := clip(text, MaxText)
+		if e1Min {
+			body = clipUTF8BytesEllipsis(text, maxSummaryEntryBytes)
+		}
 		e := Entry{
 			ID:       "profile:overview",
-			Text:     clip(text, MaxText),
+			Text:     body,
 			Facet:    string(entry.Persona),
 			Status:   "active",
 			Standing: false, // longer than the hub's standing room (1536 bytes): recalled, never standing (beta.52)
@@ -2138,17 +2450,23 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 		b.WriteString("：")
 		b.WriteString(text)
 		subjs := append([]string(nil), facetKeywords[sec.Facet]...)
-		for _, s := range sec.Subjects {
-			if len(subjs) >= MaxSubjects {
-				break
+		if !e1Min {
+			for _, s := range sec.Subjects {
+				if len(subjs) >= MaxSubjects {
+					break
+				}
+				if !slices.Contains(subjs, s) {
+					subjs = append(subjs, clip(s, MaxSubject))
+				}
 			}
-			if !slices.Contains(subjs, s) {
-				subjs = append(subjs, clip(s, MaxSubject))
-			}
+		}
+		body := clip(b.String(), MaxText)
+		if e1Min {
+			body = clipUTF8BytesEllipsis(b.String(), maxSummaryEntryBytes)
 		}
 		e := Entry{
 			ID:       id,
-			Text:     clip(b.String(), MaxText),
+			Text:     body,
 			Facet:    string(sec.Facet),
 			Status:   "active",
 			Standing: false, // the overview entry is the standing one; each facet comes in by its subjects
@@ -2194,9 +2512,13 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 			}
 			b.WriteString(strings.Join(parts, "；") + "。")
 		}
+		body := clip(b.String(), MaxText)
+		if e1Min {
+			body = clipUTF8BytesEllipsis(b.String(), maxSummaryEntryBytes)
+		}
 		e := Entry{
 			ID:         id,
-			Text:       clip(b.String(), MaxText),
+			Text:       body,
 			Facet:      string(entry.Persona),
 			Status:     "active",
 			Categories: []string{sens.Category},
@@ -2214,7 +2536,7 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 
 // entryOf is what the protocol carries of an entry, with its categories and space (Tags). A space slug the protocol
 // would refuse is left out; the entry's categories still grade it.
-func entryOf(st *store.State, it item) Entry {
+func entryOf(st *store.State, it item, e1Min bool) Entry {
 	if it.x != nil {
 		return *it.x
 	}
@@ -2236,7 +2558,7 @@ func entryOf(st *store.State, it item) Entry {
 		}
 	}
 	x := Entry{ID: e.ID, Text: clip(text, MaxText), Status: Status(e), Standing: it.standing,
-		Rank: it.rank, Subjects: Subjects(st, e)}
+		Rank: it.rank, Subjects: subjectsWithOptions(st, e, e1Min)}
 	if f := string(e.Facet); facetRe.MatchString(f) {
 		x.Facet = f
 	}
@@ -2273,10 +2595,15 @@ var standingCache struct {
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, e1Min bool) map[string]standing {
 	var kb strings.Builder
 	kb.WriteString(strconv.Itoa(room))
 	kb.WriteByte('|')
+	if e1Min {
+		kb.WriteString("e1min=1|")
+	} else {
+		kb.WriteString("e1min=0|")
+	}
 	kb.WriteString(nowFn().Format("2006-01-02"))
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
@@ -2306,7 +2633,7 @@ func standingSet(st *store.State, extras []Extra, room int) map[string]standing 
 	if standingCache.st == st && standingCache.key == key {
 		return standingCache.set
 	}
-	set := workStandingSet(st, extras, room)
+	set := workStandingSet(st, extras, room, e1Min)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
 }
@@ -2319,8 +2646,8 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int) map[string]standing {
-	chosen, _ := compileStanding(st, extras, room, false)
+func workStandingSet(st *store.State, extras []Extra, room int, e1Min bool) map[string]standing {
+	chosen, _ := compileStandingWithOptions(st, extras, room, false, CompileOptions{E1MinLayout: e1Min})
 	out := make(map[string]standing, len(chosen))
 	hotIdx, standIdx := 0, 0
 	for _, c := range chosen {
