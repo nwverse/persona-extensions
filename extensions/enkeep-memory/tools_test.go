@@ -37,6 +37,9 @@ func toolApp(t *testing.T) (*app, *store.Store) {
 	now := time.Date(2026, 11, 9, 4, 0, 0, 0, time.UTC)
 	a := newApp()
 	a.c = &curate.Curator{Src: fx, Model: &stub.Model{}, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return now }}
+	// Mirror app.init: open the ledger sidecar against this store's directory before any tool call
+	// spawns the async warm-pool and live-delta drain workers, which lazily race on a.led otherwise.
+	a.openLedger(st.Dir)
 	t.Cleanup(a.Close)
 	return a, st
 }
