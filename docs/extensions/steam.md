@@ -2,6 +2,8 @@
 
 [Documentation](../README.md) · [Source](../../extensions/steam/README.md)
 
+Steam 0.3.19 adds the backend for richer Store pages, cached screenshots, regional prices, the event calendar, achievement progress, and library value. The corresponding screens are planned for later releases. [Issue #1608](https://github.com/nwverse/persona-extensions/issues/1608)
+
 Steam 0.3.16 delivers zero-account public Steam Store search, featured specials and top sellers, and Store game details with local price target monitoring directly on **Personal › Steam**, paired with a compact Connect card and an on-demand bilingual setup guide sub-view. Configuring a SteamID64 adds public wishlist artwork and per-game target prices; adding a personal Web API key enables the player avatar, recently played gallery, searchable and filterable library with last-played sorting and star ratings, achievement progress, local game annotations, and **Playtime recap**. **Recent official updates** shows up to five dated announcements for played games in the Web API key tier, and **Storage & cache** lets you inspect local data vs. rebuildable caches and clear caches safely from any mode. The Overview card opens the main page. The extension package ships the full-color Steam mark at `assets/icon.png` for Settings and Market surfaces and a transparent 256×256 thin-line monochrome outline template mark at `assets/nav-icon.png` for Persona navigation surfaces, while keeping `play` as the fallback icon for older Hubs. Friends Radar, wishlist alerts and gaming profile memory are optional.
 
 ## Setup
