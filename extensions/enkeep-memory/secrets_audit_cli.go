@@ -69,6 +69,10 @@ func auditSecretsCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	// The audit scans every entry: a cold tier is read in (read only; this tool never saves the state).
+	if _, err := holdColdCorpus(st); err != nil {
+		return err
+	}
 	scanRep, err := st.RedactExistingSecrets(time.Now().UTC(), !*apply)
 	if err != nil {
 		return err
@@ -107,6 +111,9 @@ func auditSecretsCmd(args []string) error {
 	if *apply {
 		st2, err := store.Open(*stateDir)
 		if err != nil {
+			return err
+		}
+		if _, err := holdColdCorpus(st2); err != nil {
 			return err
 		}
 		for _, e := range st2.S.Entries {

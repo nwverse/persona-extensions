@@ -271,7 +271,10 @@ func offline(args []string) error {
 			return err
 		}
 	}
-	x := export(st, len(dry.Writes))
+	x, err := export(st, len(dry.Writes))
+	if err != nil {
+		return err
+	}
 	x.Rules, x.Judgements, x.Patterns, x.Traits = st.S.Rules, st.S.Judgements, st.S.Patterns, st.S.Traits
 	x.Units = units(ctx, src, st)
 	for _, id := range sortedIDs(st.S.Graph.Assertions) {
@@ -379,11 +382,23 @@ type (
 	}
 )
 
-func export(st *store.Store, writes int) exportFile {
+func export(st *store.Store, writes int) (x exportFile, err error) {
+	// The export lists every entry and digest: the passes left the cold tier on disk, so read it in for the export
+	// and re-tier after (as a pass does, once the items are released). The export keeps its own pointers: re-tiering
+	// replaces a digest by its key shell and drops a cold entry from the map, it does not change either.
+	releaseCold, err := holdColdCorpus(st)
+	if err != nil {
+		return x, err
+	}
+	defer func() {
+		if rerr := releaseCold(); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
 	releaseItems, _ := st.AcquireItems()
 	defer releaseItems()
 	s := st.S
-	x := exportFile{Rejections: map[string]int{}, ByClass: map[string]int{}, Funnel: s.Funnel, Writes: writes}
+	x = exportFile{Rejections: map[string]int{}, ByClass: map[string]int{}, Funnel: s.Funnel, Writes: writes}
 	for _, it := range s.Items {
 		x.Items = append(x.Items, it)
 	}
@@ -422,7 +437,7 @@ func export(st *store.Store, writes int) exportFile {
 		x.ByClass[r.Class+"/"+r.Code]++
 		return nil
 	})
-	return x
+	return x, nil
 }
 
 // units reads again, from the source, the lines every daily and memory call was shown.

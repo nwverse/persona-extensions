@@ -81,6 +81,11 @@ func acceptCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	// The readings and the speaker audit range over every entry: a cold tier is read in, not left out.
+	releaseCold, err := holdColdCorpus(st)
+	if err != nil {
+		return err
+	}
 	var src kbsrc.Source
 	if *kb != "" {
 		if src, err = kbsrc.LoadFixture(*kb); err != nil {
@@ -143,6 +148,9 @@ func acceptCmd(args []string) error {
 	}
 	if *save {
 		if err := writeJSON(filepath.Join(*stateDir, prejudgeFile), rep.prejudge()); err != nil {
+			return err
+		}
+		if err := releaseCold(); err != nil {
 			return err
 		}
 		if err := st.Save(); err != nil {
