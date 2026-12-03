@@ -26,8 +26,11 @@ MUTE_REFRESH_MOST = 10
 # The user's own reactions on unanswered incoming messages: the newest few of a conversation are looked up, at most
 # this many per poll in one request, each again once its last read is this old. The hub decides what a reaction means.
 REACTION_CANDIDATES = 3
-REACTION_LOOKUP_MOST = 50
+REACTION_LOOKUP_MOST = 20
 REACTION_REFRESH_SECONDS = 120
+REACTION_OLD_SECONDS = 6 * 3600  # a message older than this is read again only every REACTION_OLD_REFRESH_SECONDS
+REACTION_OLD_REFRESH_SECONDS = 1800
+REACTION_KINDS = ("dm", "mention")  # conversations that can ask the user something; plain group topics never do
 # The user's own reply handed to the hub as evidence, cut to this many characters.
 OWNER_REPLY_MOST = 1000
 # An archive call reads this many messages at most, whatever the number of chats it asks for.
@@ -1135,22 +1138,32 @@ class Connector:
                 thing = self._thing(chat, root, recent)
                 if thing:
                     things.append(thing)
-                    if not thing.get("done") and thing.get("tier") != "noise":
+                    if not thing.get("done") and thing.get("tier") != "noise" and thing.get("kind") in REACTION_KINDS:
                         asking.append((thing, _unanswered(recent)[:REACTION_CANDIDATES]))
         self._attach_reactions(asking, now)
         return {"things": things}
 
     def _attach_reactions(self, asking, now):
         """Hands the user's own reaction on a conversation's unanswered messages to the hub as evidence (owner_response):
-        the newest such message's. Reads come from the store, refreshed when stale, in one bounded request per poll; a
-        failed request counts as no reaction this poll and is tried again on the next."""
+        the newest such message's. Only direct chats and conversations that mention the user are asked about. Reads come
+        from the store, refreshed when stale (older messages less often), in one bounded request per poll that takes the
+        longest unread first; a failed request counts as no reaction this poll and is tried again on the next."""
         ids = [m["id"] for _, msgs in asking for m in msgs]
         if not ids:
             return
         known = self.store.owner_reactions(ids)
-        stale = [i for i in ids if now - known.get(i, ([], 0))[1] >= REACTION_REFRESH_SECONDS]
+        sent = {m["id"]: m.get("at") or 0 for _, msgs in asking for m in msgs}
+
+        def due(i):
+            every = REACTION_OLD_REFRESH_SECONDS if now - sent[i] >= REACTION_OLD_SECONDS else REACTION_REFRESH_SECONDS
+            return now - known.get(i, ([], 0))[1] >= every
+
+        stale = [i for i in ids if due(i)]
         lookup = getattr(self.backend, "owner_reactions", None)
         if stale and self._signed_in and lookup:
+            # The longest unread first (never read before anything), newer messages before older ones: a bounded
+            # request per poll then reaches every candidate in turn instead of the same first ones each time.
+            stale.sort(key=lambda i: (known.get(i, ([], 0))[1], -sent[i]))
             stale = stale[:REACTION_LOOKUP_MOST]
             try:
                 read = lookup(stale) or {}

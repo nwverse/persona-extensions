@@ -279,7 +279,41 @@ class ConnectorTest(unittest.TestCase):
                 self.c.on_message(message("m%d_%d" % (i, j), chat, j + 1))
         self.c.inbox_collect({})
         self.assertEqual(len(self.backend.reaction_lookups), 1)
-        self.assertEqual(len(self.backend.reaction_lookups[0]), 50)
+        self.assertEqual(len(self.backend.reaction_lookups[0]), 20)
+
+    def test_every_candidate_is_read_in_turn(self):
+        # More candidates than one request takes: each poll reads the longest unread, so none is starved by the
+        # ones that happen to come first, even as earlier reads go stale again.
+        self.sign_in()
+        for i in range(30):
+            chat = "c%d" % i
+            for j in range(3):
+                self.c.on_message(message("m%d_%d" % (i, j), chat, j + 1))
+        t = time.time()
+        for k in range(5):
+            with mock.patch("larkx_persona.connector.time.time", return_value=t + k * 200):
+                self.c.inbox_collect({})
+        read = set(i for ids in self.backend.reaction_lookups for i in ids)
+        self.assertEqual(len(read), 90)
+
+    def test_plain_group_topics_are_not_looked_up(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0}
+        self.c.on_message(message("m1", "g1", 1, kind="group", text="大家看下"))
+        self.c.on_message(message("m2", "g2", 1, kind="group", text="@你 看下", at_me=True))
+        self.c.inbox_collect({})
+        self.assertEqual([i for ids in self.backend.reaction_lookups for i in ids], ["m2"])
+
+    def test_old_messages_are_read_again_less_often(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1, at=time.time() - 86400))
+        self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 600):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        with mock.patch("larkx_persona.connector.time.time", return_value=time.time() + 2000):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
 
     def test_folded_group_noise_is_not_looked_up(self):
         self.sign_in()
