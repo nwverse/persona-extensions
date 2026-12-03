@@ -643,6 +643,12 @@ func (a *app) wishlistDetail(ctx context.Context, d *steamData, t *text, st page
 
 	overview.Items = append(overview.Items,
 		wire.Component{Type: wire.ComponentStatGrid, Stats: []wire.Stat{priceStat, lowStat, regionStat}},
+		wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "open-store-page-" + appIDText(item.AppID),
+			Title:  t.storeUI.openStorePageBtn,
+			Action: &wire.Action{ID: openStorePagePrefix + appIDText(item.AppID)},
+		},
 		wire.Component{Type: wire.ComponentLink, Title: t.wishTarget.viewInStore, URL: storeLink(item.AppID)},
 		wire.Component{Type: wire.ComponentLink, Title: t.communityHub, URL: communityLink(item.AppID)},
 	)

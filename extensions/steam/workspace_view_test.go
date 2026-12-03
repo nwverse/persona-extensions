@@ -1001,13 +1001,21 @@ func TestCrossNavigationGameDetailToInPluginStorePageAndBackBilingual(t *testing
 			recentBackRaw, _ := json.Marshal(backToRecentDetail)
 			contains(t, string(recentBackRaw), tc.txt.recentTime, tc.txt.storeUI.openStorePageBtn)
 
-			// 3. Wishlist detail -> reusable open-store-page-<appid> hook -> Back returns to wishlistDetail.
+			// 3. Wishlist detail -> one-tap open-store-page-<appid> button -> Back returns to wishlistDetail.
 			wlTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
 			wlDetail := act(t, h, nav, wlTab, "wish-game-"+id, nil)
+			if !hasActionButton(wlDetail, openStorePagePrefix+id) {
+				t.Fatalf("wishlistDetail missing %q button", openStorePagePrefix+id)
+			}
+			wlDetailRaw, _ := json.Marshal(wlDetail)
+			if err := exttest.CheckView(wlDetailRaw, false); err != nil {
+				t.Fatalf("wishlistDetail with store page button failed exttest.CheckView: %v", err)
+			}
+			contains(t, string(wlDetailRaw), tc.txt.storeUI.openStorePageBtn)
 			storeFromWish := act(t, h, nav, wlDetail, openStorePagePrefix+id, nil)
 			backToWishDetail := act(t, h, nav, storeFromWish, "back", nil)
 			wishBackRaw, _ := json.Marshal(backToWishDetail)
-			contains(t, string(wishBackRaw), tc.txt.wishTarget.observedLow, tc.txt.wishTarget.sectionTitle)
+			contains(t, string(wishBackRaw), tc.txt.wishTarget.observedLow, tc.txt.wishTarget.sectionTitle, tc.txt.storeUI.openStorePageBtn)
 
 			// 4. Reject invalid open-store-page actions.
 			for _, badID := range []string{"0", "abc", "-1"} {
