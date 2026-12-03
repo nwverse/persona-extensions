@@ -69,7 +69,11 @@ jobs:
           fi
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # scripts/ci.sh runs the -race suite for every Go module and packages every extension.
+    # The grown inventory takes ~41 min on a hosted runner (check run 47147654597, green at
+    # 41m12s); the e35f880 publication push was canceled by the 45-minute limit while still
+    # packaging the final extensions (run 47148911038). Give the full portable suite room.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
