@@ -315,8 +315,10 @@ func (c *Curator) RerunStatus() RerunProgress {
 // reads the store, under its lock; done releases what Read took.
 func (c *Curator) Read() (st *store.State, at time.Time, done func()) {
 	if s := c.Live.Snapshot(); s != nil && s.State != nil {
-		return s.State, s.At, func() {}
+		eff, _, _ := c.EffectiveState(s.State)
+		return eff, s.At, func() {}
 	}
 	c.St.Lock()
-	return c.St.S, time.Time{}, c.St.Unlock
+	eff, _, _ := c.EffectiveState(c.St.S)
+	return eff, time.Time{}, c.St.Unlock
 }

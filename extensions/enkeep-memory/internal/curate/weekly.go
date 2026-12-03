@@ -88,10 +88,11 @@ func (w *weeklyRunner) currentStageProgress(fallback string) (stage, prog string
 	return stage, fmt.Sprintf("%d/%d", num, WeeklyTotalStages)
 }
 
-// commitLocked persists the current weekly state in strict atomic order (design §2.3.1):
-// 1) flush buffered model usage -> 2) FlushEvents -> 3) streaming atomic Save state.json ->
-// 4) atomic SaveWeeklyCheckpoint -> 5) optional stage-boundary Publish.
-// Caller MUST hold c.St.Lock().
+// commitLocked persists the current weekly state in strict atomic order (design §2.3.1 & v0.7 D8):
+// 1) drain LiveDelta (when publishing) -> 2) flush buffered model usage -> 3) FlushEvents ->
+// 4) streaming atomic Save state.json -> 5) atomic SaveWeeklyCheckpoint ->
+// 6) optional stage-boundary Publish -> 7) Truncate LiveDelta strictly after Publish.
+// Caller MUST hold c.runMu and c.St.Lock().
 func (w *weeklyRunner) commitLocked(publish bool) error {
 	w.usage.Flush(w.c.St)
 	w.cp.ModelCalls = w.totalModelCalls()
@@ -101,6 +102,14 @@ func (w *weeklyRunner) commitLocked(publish bool) error {
 	w.cp.UpdatedAt = now
 	if w.dry {
 		return nil
+	}
+	var drainSeq uint64
+	if publish {
+		var derr error
+		drainSeq, _, derr = w.c.drainLiveDeltaLocked()
+		if derr != nil {
+			return derr
+		}
 	}
 	if err := w.c.St.FlushEvents(); err != nil {
 		return err
@@ -114,6 +123,9 @@ func (w *weeklyRunner) commitLocked(publish bool) error {
 	}
 	if publish {
 		w.c.Publish()
+		if err := w.c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
+			return err
+		}
 	}
 	memguard.EnsureHeadroomThrottled()
 	return nil
@@ -1276,6 +1288,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	defer releaseItems()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
+	pendingDrainSeq, _, _ := c.drainLiveDeltaLocked()
 	owner := c.ownerNames(ctx)
 	k := c.knownEntities(ctx)
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}
@@ -1300,5 +1313,5 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		d.Ruleset = schema.Ruleset
 		replayed++
 	}
-	return replayed, c.St.Save()
+	return replayed, c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
 }

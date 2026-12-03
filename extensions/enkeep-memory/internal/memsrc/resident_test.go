@@ -268,16 +268,22 @@ func TestResidentContractPolarityGroupAndHardCap(t *testing.T) {
 	}
 }
 
-// Post-L1 unabsorbed universal interaction rules enter Bucket 0 (Hot Slot), while tools/ops_runbook rules are hard-banned.
+// Post-L1 unabsorbed universal interaction rules enter Bucket 0 (Hot Slot) only when passing
+// the v0.7 Band 0 secondary gate (direct self-correction or durable), while plain unflagged rules
+// and tools/ops_runbook rules are excluded.
 func TestUnabsorbedRuleHotSlotTransition(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	st := &store.State{Entries: map[string]*entry.Entry{
-		"i-new": {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
-		"i-old": {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior},
-		"t-ops": {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "共用机负载紧张时把编译门禁转到专用门禁机", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
+		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
+		"i-old":   {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "共用机负载紧张时把编译门禁转到专用门禁机", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 	}}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-new"], nil, "2026-11-15", now); !ok {
-		t.Fatal("new high-count universal interaction rule after l1LatestDay should enter hot slot")
+		t.Fatal("new durable high-count universal interaction rule after l1LatestDay should enter hot slot")
+	}
+	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-plain"], nil, "2026-11-15", now); ok {
+		t.Fatal("non-correction non-durable rule must be excluded by v0.7 Band 0 secondary gate")
 	}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-old"], nil, "2026-11-15", now); ok {
 		t.Fatal("rule first seen on or before l1LatestDay must not enter transitional hot slot")

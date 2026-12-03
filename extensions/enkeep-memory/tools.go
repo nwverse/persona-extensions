@@ -886,30 +886,68 @@ func (a *app) recallCounts() string {
 	return "enkeep_recall: " + strings.Join(parts, "; ") + "."
 }
 
-// markWrongTool answers enkeep_mark_wrong: each entry (or ledger rule / portrait claim) is marked wrong by the
-// assistant with the reason, written into shared lineage tombstones across ledger & portrait (Path C, v0.6 P0-8),
-// memory caches are invalidated immediately, exits are compiled without the entries, and state is saved.
+// markWrongTool answers enkeep_mark_wrong (v0.7 D8 lock-free LiveDelta fast path + Path C lineage writeback):
+//  1. Durably appends LiveDeltaMarkWrong event(s) to live-delta.jsonl WITHOUT acquiring c.runMu or c.St.Lock(),
+//     invalidating memory caches immediately so extension local exits suppress the targets in < 1s even while
+//     Daily/Weekly holds runMu.
+//  2. Non-blockingly attempts TryLockPrimary(): if idle, commits to L0 + ledger + portrait + withdraw + Save +
+//     Publish + Truncate immediately; if busy, schedules background drain and returns promptly with "Queued".
 func (a *app) markWrongTool(ctx context.Context, raw json.RawMessage) (string, error) {
 	ids, reason, err := markArgs(raw)
 	if err != nil {
 		return "", err
 	}
-	in := struct {
-		IDs    []string
-		Reason string
-	}{ids, reason}
-	if !a.c.St.LockWithin(toolWait) {
-		return a.queueMarks(in.IDs, in.Reason)
+	a.ensureLiveDeltaHooks()
+
+	// Step 1: Resolve lineage strictly lock-free and durably append to live-delta.jsonl (0 wait on runMu/St.Lock).
+	deltaEvs, unknown := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, ids, "assistant", reason, "")
+	appended, _, err := a.c.St.LiveDelta().AppendBatch(deltaEvs)
+	if err != nil {
+		return "", err
 	}
-	defer a.c.St.Unlock()
-	marked, missing, l0Changed := a.markWrongAndSyncLineageLocked(in.IDs, "assistant", in.Reason)
+	a.invalidateMemoryCaches()
+
+	// Step 2: Non-blocking primary commit when idle; otherwise leave LiveDelta active (<1s exit suppression)
+	// and schedule background drain once the active Daily/Weekly pass releases runMu/St.Lock().
+	unlock, ok := a.c.TryLockPrimary()
+	if !ok {
+		a.warmMemoryPoolAsync()
+		a.scheduleLiveDeltaDrain()
+		return a.queuedLiveDeltaMarkText(ids, unknown), nil
+	}
+
+	marked, missing, l0Changed := a.markWrongAndSyncLineageLocked(ids, "assistant", reason)
+	var maxSeq uint64
+	if len(appended) > 0 {
+		if a.c.St.S.AppliedLiveDelta == nil {
+			a.c.St.S.AppliedLiveDelta = map[string]string{}
+		}
+		for _, ev := range appended {
+			a.c.St.S.AppliedLiveDelta[ev.EventID] = ev.At
+			if ev.Seq > maxSeq {
+				maxSeq = ev.Seq
+			}
+		}
+	}
+	drainSeq, _, _ := a.c.DrainLiveDeltaLocked()
+	if drainSeq > maxSeq {
+		maxSeq = drainSeq
+	}
 	if l0Changed {
 		a.withdraw(ctx)
+	}
+	if l0Changed || maxSeq > 0 {
 		if err := a.c.St.Save(); err != nil {
+			unlock()
 			return "", err
 		}
 		a.c.Publish()
+		if err := a.c.TruncateLiveDeltaAfterPublish(maxSeq); err != nil {
+			a.logf("enkeep-memory: mark_wrong live-delta truncate: %v", err)
+		}
 	}
+	unlock()
+
 	if len(marked) > 0 {
 		a.invalidateMemoryCaches()
 		a.warmMemoryPoolAsync()

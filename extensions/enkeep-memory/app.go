@@ -65,6 +65,13 @@ type app struct {
 	memCacheMu             sync.RWMutex        // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
 	memCache               memorySourceCache   // immutable snapshot-keyed cache (memory_source.go)
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
+	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly (v0.7 D8)
+	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
+	deltaDrainMu           sync.Mutex          // protects singleflight background LiveDelta drainer & Close() wakeup
+	deltaDrainActive       bool                // true while runLiveDeltaDrainWorker is running
+	deltaDrainClosed       bool                // set by Close() before closing deltaCloseCh
+	deltaCloseCh           chan struct{}       // closed by Close() to unblock waiting LiveDelta drainer
+	deltaDrainWG           sync.WaitGroup      // tracks active runLiveDeltaDrainWorker goroutine
 	readOnly               bool                // the page subcommand draws views without changing state
 	pendingShown           map[string]struct{} // proposal ids displayed while the store lock was busy
 	flushingShown          bool                // one background worker is waiting to flush pendingShown
@@ -198,6 +205,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.openLedger(st.Dir)   // v0.5 rule & guardrail ledger sidecar; missing file initializes smoothly
 	a.openPortrait(st.Dir) // v0.5 10-dimension self-portrait sidecar; missing file initializes smoothly
 	a.c.OnPublish = a.onPublish
+	a.ensureLiveDeltaHooks()
 	st.Lock() // nothing runs yet: the health page's first snapshot
 	a.recalls = store.OpenRecall(st.Dir, st.S.Recall)
 	st.S.Recall = nil // moved to recall.json; dropped from state.json at its next save
@@ -213,6 +221,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	st.Unlock()
 	memguard.Reclaim("startup")
 	go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
+	a.scheduleLiveDeltaDrain()                  // replay any un-drained live-delta.jsonl left by a prior crash
 	go a.applyReruns()                          // rerun requests a pass's run left queued when the process stopped
 	go a.recover(ctx)
 	go a.migrate(ctx)
@@ -285,6 +294,14 @@ func (a *app) Close() {
 	}
 	a.rbJobsMu.Unlock()
 
+	a.deltaDrainMu.Lock()
+	a.deltaDrainClosed = true
+	if a.deltaCloseCh != nil {
+		close(a.deltaCloseCh)
+		a.deltaCloseCh = nil
+	}
+	a.deltaDrainMu.Unlock()
+
 	a.pubWG.Wait()
 	a.warmWG.Wait()
 	a.forgetWG.Wait()
@@ -292,6 +309,7 @@ func (a *app) Close() {
 	a.dirtyWG.Wait()
 	a.idleReclaimWG.Wait()
 	a.rbJobsWG.Wait()
+	a.deltaDrainWG.Wait()
 }
 
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
@@ -394,20 +412,26 @@ func (a *app) schedule(ctx context.Context) {
 	}
 }
 
-// fast runs the correction fast path (curate.RunFast) when no other run is in progress, holding the run slot while
-// it does.
+// fast runs the correction fast path (curate.RunFast) independently of a.running and c.runMu,
+// appending directly to live-delta.jsonl so real-time corrections reach Band 0 and local recall
+// immediately even while Daily/Weekly runs (v0.7 D8).
 func (a *app) fast(ctx context.Context) {
+	a.ensureLiveDeltaHooks()
 	a.mu.Lock()
-	if a.running != "" {
+	if a.fastRunning {
 		a.mu.Unlock()
 		return
 	}
-	a.running = "fast"
+	a.fastRunning = true
 	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.fastRunning = false
+		a.mu.Unlock()
+	}()
 	if _, err := a.c.RunFast(ctx); err != nil {
 		log.Printf("enkeep-memory: fast path: %v", err)
 	}
-	a.finishRun(nil)
 }
 
 func (a *app) backgroundPaused() bool {
@@ -537,6 +561,18 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	a.retryAfterPause()
+	// v0.7 D8: Fast-Path runs lock-free via LiveDelta and MUST NOT be blocked by Daily/Weekly/Backfill.
+	if every := time.Duration(c.Cfg.FastMinutes) * time.Minute; every > 0 {
+		a.mu.Lock()
+		due := nowFn().Sub(a.lastFast) >= every
+		if due {
+			a.lastFast = nowFn()
+		}
+		a.mu.Unlock()
+		if due {
+			a.fast(ctx)
+		}
+	}
 	// The first-run replay of the history (4.1) goes first, a day at a time, oldest first; a day that failed is
 	// tried again on the next start.
 	c.StartBackfill(now.Format("2006-01-02"))
@@ -576,14 +612,6 @@ func (a *app) tick(ctx context.Context) {
 	// The weekly report to the user, once the week's pass has run (weekly_report.go): not held back by reruns either.
 	if err := a.weeklyTick(ctx, time.Now()); err != nil {
 		log.Printf("enkeep-memory: weekly report: %v", err)
-	}
-	// The correction fast path (curate.RunFast): every fast_minutes, before the reruns (they are the low-priority
-	// queue; a correction is wanted in this hour, not after a backfill).
-	// It runs here, in the tick, when nothing else does: a look that finds nothing costs no model call and must not
-	// take a tick from the reruns.
-	if every := time.Duration(c.Cfg.FastMinutes) * time.Minute; every > 0 && nowFn().Sub(a.lastFast) >= every {
-		a.lastFast = nowFn()
-		a.fast(ctx)
 	}
 	// Merge any enkeep_rerun requests persisted while a previous pass held the lock before choosing the next day
 	// (so force-queued days jump ahead before the next normal day starts).
@@ -1681,7 +1709,8 @@ func isLedgerRuleIDStr(id string) bool {
 	return strings.HasPrefix(s, "lr-") || strings.HasPrefix(s, "lg-") || strings.HasPrefix(s, "lp-")
 }
 
-// sharedRejectedLineages returns the merged read-only slice of shared lineage tombstones across ledger & portrait.
+// sharedRejectedLineages returns the merged read-only slice of shared lineage tombstones across ledger,
+// portrait, and any un-drained LiveDelta tombstones/restores (v0.7 D8).
 func (a *app) sharedRejectedLineages() []entry.LineageTombstone {
 	var out []entry.LineageTombstone
 	if ls := a.ledgerSnapshot(); ls != nil && len(ls.RejectedLineages) > 0 {
@@ -1689,6 +1718,18 @@ func (a *app) sharedRejectedLineages() []entry.LineageTombstone {
 	}
 	if pt := a.portraitLoadedSnapshot(); pt != nil && len(pt.RejectedLineages) > 0 {
 		out = append(out, pt.RejectedLineages...)
+	}
+	if a.c != nil && a.c.St != nil {
+		var base *store.State
+		if snap := a.c.Live.Snapshot(); snap != nil {
+			base = snap.State
+		}
+		if base != nil {
+			_, added, restored := a.c.EffectiveState(base)
+			out = store.MergeLineageTombstones(out, added, restored)
+		} else if ldSnap := a.c.St.LiveDelta().Snapshot(); ldSnap != nil && (len(ldSnap.ActiveTombstones) > 0 || len(ldSnap.RestoredSpecs) > 0) {
+			out = store.MergeLineageTombstones(out, ldSnap.ActiveTombstones, ldSnap.RestoredSpecs)
+		}
 	}
 	return out
 }
@@ -1913,7 +1954,18 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 	}
 
 	if a.c != nil && a.c.St != nil {
-		if a.c.St.LockWithin(toolWait) {
+		a.ensureLiveDeltaHooks()
+		// Step 1 (v0.7 D8): durably append LiveDelta tombstone lock-free so local exits suppress immediately (< 1s).
+		deltaEvs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, candIDs, "hub_mark_wrong", reason, text)
+		appended, _, aerr := a.c.St.LiveDelta().AppendBatch(deltaEvs)
+		if aerr != nil {
+			a.logf("enkeep-memory: hub mark wrong live-delta append: %v", aerr)
+		}
+		a.invalidateMemoryCaches()
+
+		// Step 2: Try non-blocking primary commit; if Daily/Weekly holds runMu/St.Lock(), leave LiveDelta active
+		// and schedule background drain without blocking the Hub event handler.
+		if unlock, ok := a.c.TryLockPrimary(); ok {
 			marked, _, l0Changed := a.markWrongAndSyncLineageLocked(candIDs, "hub_mark_wrong", reason)
 			if len(marked) == 0 {
 				// No existing local entity matched by ID yet: still persist a lineage tombstone so future builds
@@ -1922,20 +1974,38 @@ func (a *app) handleHubMarkWrong(ctx context.Context, eventID, recordID, text, r
 				a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
 				a.syncPortraitRejectionLocked(ref, evIDs, text, "hub_mark_wrong", now, reason)
 			}
+			var maxSeq uint64
+			if len(appended) > 0 {
+				if a.c.St.S.AppliedLiveDelta == nil {
+					a.c.St.S.AppliedLiveDelta = map[string]string{}
+				}
+				for _, ev := range appended {
+					a.c.St.S.AppliedLiveDelta[ev.EventID] = ev.At
+					if ev.Seq > maxSeq {
+						maxSeq = ev.Seq
+					}
+				}
+			}
+			drainSeq, _, _ := a.c.DrainLiveDeltaLocked()
+			if drainSeq > maxSeq {
+				maxSeq = drainSeq
+			}
 			if l0Changed {
 				a.withdraw(ctx)
+			}
+			if l0Changed || maxSeq > 0 {
 				if err := a.c.St.Save(); err != nil {
 					a.logf("enkeep-memory: hub mark wrong save: %v", err)
 				} else {
 					a.c.Publish()
+					_ = a.c.TruncateLiveDeltaAfterPublish(maxSeq)
 				}
 			}
-			a.c.St.Unlock()
+			unlock()
 		} else {
-			// Store lock busy (e.g. daily pass in progress): queue L0 mark and immediately record tombstone in ledger.
-			if len(candIDs) > 0 {
-				_, _ = a.queueMarks(candIDs, reason)
-			}
+			// Primary writer busy (e.g. Daily/Weekly): LiveDelta already suppresses all local exits immediately;
+			// persist ledger tombstone now (own lock) and schedule background drain for primary state + portrait.
+			a.scheduleLiveDeltaDrain()
 			ref, evIDs := fallbackSpec()
 			a.syncLedgerRejection(ref, evIDs, text, "hub_mark_wrong", today, reason, "")
 		}

@@ -228,6 +228,10 @@ func allBlockedAgentSessions(e *entry.Entry) bool {
 }
 
 func (c *Curator) Observe(e *entry.Entry, run string) string {
+	return c.observePrimaryLocked(e, run, true)
+}
+
+func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelta bool) string {
 	s := c.St.S
 	if tombstoned(s, e.Facet, e.Text, e.Person) {
 		return ""
@@ -265,13 +269,21 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 		e.Clock = entry.ClockOf(e)
 	}
 	id := EntryID(e.Facet, e.Grain, e.Text, e.Person)
+	// v0.7 D8: check un-drained LiveDelta tombstones BEFORE creating or incrementing an entry so
+	// concurrent mark_wrong events arriving while Daily/Weekly runs never get resurrected.
+	if checkLiveDelta && c.isTombstonedByLiveDelta(e, id) {
+		return ""
+	}
 	now := c.stamp()
 	day := ""
 	if len(e.Evidence) > 0 {
 		day = e.Evidence[0].Day
 	}
 	if old := s.Entries[id]; old != nil {
-		if old.Deleted {
+		if old.Deleted || !old.Live() {
+			return ""
+		}
+		if checkLiveDelta && c.isTombstonedByLiveDelta(old, id) {
 			return ""
 		}
 		old = c.mutateEntry(id)
@@ -281,6 +293,9 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 		return id
 	}
 	if old := overlapTwin(s, e); old != nil {
+		if checkLiveDelta && c.isTombstonedByLiveDelta(old, old.ID) {
+			return ""
+		}
 		// The same observation from the next part of a long unit (daily/16 parts overlap): one more sighting of it.
 		old = c.mutateEntry(old.ID)
 		patch := mergeSightingDelta(old, e, day, false)

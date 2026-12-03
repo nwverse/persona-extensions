@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
@@ -23,19 +24,20 @@ import (
 const memorySourceID = "memory"
 
 type personPortraitsCacheKey struct {
-	st          *store.State
-	entriesLen  int
-	contactsLen int
-	mergesLen   int
-	graphMerges int
-	graphNodes  int
-	k14On       bool
-	k15On       bool
-	today       string
-	focusLimit  int
-	lang        string
-	dualChannel bool
-	gen         uint64
+	st           *store.State
+	entriesLen   int
+	contactsLen  int
+	mergesLen    int
+	graphMerges  int
+	graphNodes   int
+	k14On        bool
+	k15On        bool
+	today        string
+	focusLimit   int
+	lang         string
+	dualChannel  bool
+	gen          uint64
+	liveDeltaGen uint64
 }
 
 type extrasCacheKey struct {
@@ -54,6 +56,7 @@ type extrasCacheKey struct {
 	includeAllLedger bool
 	promoteMode      string // I-3 standing_auto_promote: shadow and active compile different extras
 	ovStanding       string // v0.7 overview_standing: single keeps overview patterns recall-only
+	liveDeltaGen     uint64 // v0.7 D8: bumps on any LiveDelta append or truncation
 }
 
 type exitTraceCacheKey struct {
@@ -99,7 +102,25 @@ func (a *app) invalidateMemoryCaches() {
 	a.memCache.exitCands = nil
 	a.memCache.exitTraces = nil
 	a.memCacheMu.Unlock()
+	if a.c != nil && a.c.St != nil {
+		a.c.St.LiveDelta().ClearOverlayCache()
+	}
 	memsrc.ClearPagePoolCache()
+}
+
+func (a *app) liveDeltaGen() uint64 {
+	if a == nil || a.c == nil || a.c.St == nil {
+		return 0
+	}
+	return a.c.St.LiveDelta().Gen()
+}
+
+func (a *app) effectiveState(base *store.State) *store.State {
+	if a == nil || a.c == nil || base == nil {
+		return base
+	}
+	eff, _, _ := a.c.EffectiveState(base)
+	return eff
 }
 
 // memory answers the hub's memory_sources calls (memory.entries, 0.2.0-beta.42): one page of the curated entries,
@@ -181,19 +202,20 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64) personPortraitsCac
 		graphNodes = len(st.Graph.Nodes)
 	}
 	return personPortraitsCacheKey{
-		st:          st,
-		entriesLen:  len(st.Entries),
-		contactsLen: len(st.Contacts),
-		mergesLen:   len(st.PersonMerges),
-		graphMerges: graphMerges,
-		graphNodes:  graphNodes,
-		k14On:       entry.On(st.Switches, entry.K14People),
-		k15On:       entry.On(st.Switches, entry.K15Inferred),
-		today:       today,
-		focusLimit:  focusLimit,
-		lang:        a.prefLang(),
-		dualChannel: dualChannel,
-		gen:         gen,
+		st:           st,
+		entriesLen:   len(st.Entries),
+		contactsLen:  len(st.Contacts),
+		mergesLen:    len(st.PersonMerges),
+		graphMerges:  graphMerges,
+		graphNodes:   graphNodes,
+		k14On:        entry.On(st.Switches, entry.K14People),
+		k15On:        entry.On(st.Switches, entry.K15Inferred),
+		today:        today,
+		focusLimit:   focusLimit,
+		lang:         a.prefLang(),
+		dualChannel:  dualChannel,
+		gen:          gen,
+		liveDeltaGen: a.liveDeltaGen(),
 	}
 }
 
@@ -318,6 +340,7 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool) (extrasCach
 		includeAllLedger: includeAllLedger,
 		promoteMode:      a.standingPromoteMode(),
 		ovStanding:       a.overviewStandingMode(),
+		liveDeltaGen:     a.liveDeltaGen(),
 	}
 	return key, ov, led, pt
 }
@@ -354,6 +377,7 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra
 			extras = overview.Exits(ov)
 		}
 	}
+	tombstones := a.sharedRejectedLineages()
 	var carrier memsrc.Extra
 	if led != nil {
 		pol := a.ledgerPolicy()
@@ -362,9 +386,15 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra
 		} else {
 			carrier.LedgerItems = led.ExportResidentWithPolicy(st, "", pol)
 		}
+		if len(tombstones) > 0 && len(carrier.LedgerItems) > 0 {
+			carrier.LedgerItems = filterLedgerItemsByTombstones(carrier.LedgerItems, tombstones)
+		}
 	}
 	if pt != nil {
 		pv := pt.ExportView()
+		if len(tombstones) > 0 && len(pv.Claims) > 0 {
+			pv.Claims = filterPortraitClaimsByTombstones(pv.Claims, tombstones)
+		}
 		if pv.BioOverview != "" || len(pv.Claims) > 0 {
 			carrier.Portrait = &pv
 		}
@@ -378,7 +408,7 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool) []memsrc.Extra
 	if rbRules := a.cachedRulebookDedupRules(); len(rbRules) > 0 {
 		extras = append(extras, memsrc.RulebookDedupExtras(rbRules)...)
 	}
-	if tombstones := a.sharedRejectedLineages(); len(tombstones) > 0 {
+	if len(tombstones) > 0 {
 		extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
 	}
 
@@ -403,6 +433,56 @@ func (a *app) memoryExtras(st *store.State) []memsrc.Extra {
 	return a.buildExtras(st, false)
 }
 
+func matchesAnyLineageTombstone(ledgerRef string, evIDs []string, texts []string, tombstones []entry.LineageTombstone) bool {
+	if len(tombstones) == 0 {
+		return false
+	}
+	for _, ts := range tombstones {
+		if ts.MatchesLineage(ledgerRef, evIDs) {
+			return true
+		}
+		if fp := norm.Q(ts.TextFingerprint); fp != "" {
+			for _, txt := range texts {
+				if tq := norm.Q(txt); tq != "" && tq == fp {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func filterLedgerItemsByTombstones(items []entry.ResidentLedgerItem, tombstones []entry.LineageTombstone) []entry.ResidentLedgerItem {
+	out := make([]entry.ResidentLedgerItem, 0, len(items))
+	for _, it := range items {
+		evIDs := append([]string{it.ID}, it.CoveredIDs...)
+		if matchesAnyLineageTombstone(it.ID, evIDs, []string{it.Text, it.CompactText}, tombstones) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func filterPortraitClaimsByTombstones(claims []entry.PortraitExportClaim, tombstones []entry.LineageTombstone) []entry.PortraitExportClaim {
+	out := make([]entry.PortraitExportClaim, 0, len(claims))
+	for _, cl := range claims {
+		ledgerRef := ""
+		for _, eid := range cl.EvidenceIDs {
+			if isLedgerRuleIDStr(eid) {
+				ledgerRef = eid
+				break
+			}
+		}
+		evIDs := append([]string{cl.ID}, cl.EvidenceIDs...)
+		if matchesAnyLineageTombstone(ledgerRef, evIDs, []string{cl.Text}, tombstones) {
+			continue
+		}
+		out = append(out, cl)
+	}
+	return out
+}
+
 // traceExtras returns the extras passed into memsrc.CompileResident / memsrc.TraceExits for ExitTrace audits.
 func (a *app) traceExtras(st *store.State) []memsrc.Extra {
 	return a.buildExtras(st, true)
@@ -414,11 +494,12 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	if st == nil {
 		return nil, nil
 	}
+	eff := a.effectiveState(st)
 	room := memsrc.ResidentBytes
 	if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
 		room = a.c.Cfg.ResidentBytes
 	}
-	extrasKey, _, _, _ := a.buildExtrasKey(st, true)
+	extrasKey, _, _, _ := a.buildExtrasKey(eff, true)
 	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room}
 
 	a.memCacheMu.RLock()
@@ -429,7 +510,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	cands, traces := memsrc.CompileResident(st, a.traceExtras(st), room)
+	cands, traces := memsrc.CompileResident(eff, a.traceExtras(eff), room)
 
 	a.memCacheMu.Lock()
 	if a.memCache.gen == extrasKey.ppKey.gen {
@@ -453,7 +534,8 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 	if p.ResidentBytes == 0 && a.c != nil {
 		p.ResidentBytes = a.c.Cfg.ResidentBytes
 	}
-	return memsrc.HubPageWith(snap.State, snap.Profile, a.memoryExtras(snap.State), p)
+	eff := a.effectiveState(snap.State)
+	return memsrc.HubPageWith(eff, snap.Profile, a.memoryExtras(eff), p)
 }
 
 // warmMemoryPoolForSnapshot builds the sorted memory.entries pool synchronously for snap if snap is still
@@ -467,11 +549,12 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		return
 	}
 	residentBytes := a.c.Cfg.ResidentBytes
-	extras := a.memoryExtras(snap.State)
+	eff := a.effectiveState(snap.State)
+	extras := a.memoryExtras(eff)
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
-	_, _, _ = memsrc.HubPageWith(snap.State, snap.Profile, extras, memsrc.Params{
+	_, _, _ = memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         1,
 		ResidentBytes: residentBytes,

@@ -1,0 +1,428 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+// ensureLiveDeltaHooks binds the host app's cache-invalidation and ledger/portrait tombstone
+// synchronization hooks onto a.c exactly once (safe under -race even in tests that skip a.init).
+func (a *app) ensureLiveDeltaHooks() {
+	if a == nil || a.c == nil {
+		return
+	}
+	a.deltaHooksOnce.Do(func() {
+		a.c.SetLiveDeltaHooks(
+			func() { a.invalidateMemoryCaches() },
+			a.onLiveDeltaTombstoneLocked,
+			a.onLiveDeltaRestoreLocked,
+		)
+	})
+}
+
+// onLiveDeltaTombstoneLocked runs inside curate.drainLiveDeltaLocked while holding c.runMu and c.St.Lock().
+// It propagates a LiveDelta mark_wrong event into shared lineage tombstones across ledger and portrait.
+func (a *app) onLiveDeltaTombstoneLocked(ev store.LiveDeltaEvent) {
+	if a == nil || a.c == nil || a.c.St == nil {
+		return
+	}
+	by := strings.TrimSpace(ev.MarkedBy)
+	if by == "" {
+		by = "assistant"
+	}
+	at := strings.TrimSpace(ev.At)
+	if at == "" {
+		at = time.Now().UTC().Format(time.RFC3339)
+	}
+	day := strings.TrimSpace(ev.Day)
+	if day == "" {
+		day = a.localDay()
+	}
+
+	// Enrich lineage from live primary state, ledger, and portrait where available.
+	ledgerRef := strings.TrimSpace(ev.LedgerRef)
+	textFP := strings.TrimSpace(ev.TextFingerprint)
+	var evIDs []string
+	addEv := func(raw string) {
+		if id := stripMemoryIDPrefix(raw); id != "" && !slices.Contains(evIDs, id) {
+			evIDs = append(evIDs, id)
+		}
+	}
+	for _, id := range ev.EvidenceIDs {
+		addEv(id)
+	}
+	var allTargets []string
+	for _, raw := range ev.TargetIDs {
+		id := stripMemoryIDPrefix(raw)
+		if id == "" {
+			continue
+		}
+		allTargets = append(allTargets, id)
+		if e := a.c.St.S.Entries[id]; e != nil {
+			addEv(e.ID)
+			for _, mid := range e.Members {
+				addEv(mid)
+			}
+			if ledgerRef == "" && strings.TrimSpace(e.LedgerRef) != "" {
+				ledgerRef = strings.TrimSpace(e.LedgerRef)
+			}
+			if textFP == "" && strings.TrimSpace(e.Text) != "" {
+				textFP = strings.TrimSpace(e.Text)
+			}
+		} else if isLedgerRuleIDStr(id) {
+			if ledgerRef == "" {
+				ledgerRef = id
+			}
+		} else if !strings.HasPrefix(id, "pt-") {
+			addEv(id)
+		}
+	}
+	if len(allTargets) > 0 {
+		// Resolve ledger/portrait targets so marking a rule or portrait claim ID also retires its counterpart.
+		if h := a.ensureLedger(); h != nil {
+			_ = h.Reload()
+		}
+		if ls := a.ledgerSnapshot(); ls != nil {
+			for _, id := range allTargets {
+				if r := ls.Resolve(id); r != nil {
+					if ledgerRef == "" {
+						ledgerRef = r.ID
+					}
+					for _, eid := range r.BaseEvidenceIDs() {
+						addEv(eid)
+						if e := a.c.St.S.Entries[eid]; e != nil && strings.TrimSpace(e.LedgerRef) == r.ID {
+							_, _ = a.c.MarkWrongBy(eid, by, ev.Reason)
+						}
+					}
+					if textFP == "" {
+						textFP = strings.TrimSpace(r.Text)
+					}
+				}
+			}
+		}
+		var pt *portrait.Portrait
+		if loaded, err := portrait.LoadExisting(a.c.St.Dir); err == nil && loaded != nil {
+			pt = loaded
+		} else {
+			pt = a.portraitLoadedSnapshot()
+		}
+		if pt != nil {
+			for _, id := range allTargets {
+				if cl, ok := pt.FindClaim(id); ok {
+					if ledgerRef == "" {
+						ledgerRef = portrait.ClaimLedgerRef(cl)
+					}
+					for _, eid := range portrait.ClaimBaseEvidenceIDs(cl) {
+						addEv(eid)
+					}
+					if textFP == "" {
+						textFP = strings.TrimSpace(cl.Shown())
+					}
+				}
+			}
+		}
+	}
+	evIDs = entry.NormalizeLineageIDs(evIDs)
+	if ledgerRef == "" && len(evIDs) == 0 && textFP == "" {
+		return
+	}
+	a.syncLedgerRejection(ledgerRef, evIDs, textFP, by, day, ev.Reason, "")
+	a.syncPortraitRejectionLocked(ledgerRef, evIDs, textFP, by, at, ev.Reason)
+}
+
+// onLiveDeltaRestoreLocked runs inside curate.drainLiveDeltaLocked while holding c.runMu and c.St.Lock().
+// It symmetrically removes matching shared lineage tombstones from ledger and portrait.
+func (a *app) onLiveDeltaRestoreLocked(ev store.LiveDeltaEvent) {
+	if a == nil || a.c == nil || a.c.St == nil {
+		return
+	}
+	ledgerRef := strings.TrimSpace(ev.LedgerRef)
+	textFP := strings.TrimSpace(ev.TextFingerprint)
+	var evIDs []string
+	addEv := func(raw string) {
+		if id := stripMemoryIDPrefix(raw); id != "" && !slices.Contains(evIDs, id) {
+			evIDs = append(evIDs, id)
+		}
+	}
+	for _, id := range ev.EvidenceIDs {
+		addEv(id)
+	}
+	for _, raw := range ev.TargetIDs {
+		id := stripMemoryIDPrefix(raw)
+		if id == "" {
+			continue
+		}
+		if e := a.c.St.S.Entries[id]; e != nil {
+			addEv(e.ID)
+			for _, mid := range e.Members {
+				addEv(mid)
+			}
+			if ledgerRef == "" && strings.TrimSpace(e.LedgerRef) != "" {
+				ledgerRef = strings.TrimSpace(e.LedgerRef)
+			}
+			if textFP == "" && strings.TrimSpace(e.Text) != "" {
+				textFP = strings.TrimSpace(e.Text)
+			}
+		} else if isLedgerRuleIDStr(id) {
+			if ledgerRef == "" {
+				ledgerRef = id
+			}
+		} else if !strings.HasPrefix(id, "pt-") {
+			addEv(id)
+		}
+	}
+	evIDs = entry.NormalizeLineageIDs(evIDs)
+	if ledgerRef == "" && len(evIDs) == 0 && textFP == "" {
+		return
+	}
+	if h := a.ensureLedger(); h != nil {
+		_ = h.Reload()
+		_ = h.Update(func(ls *ledger.State) (bool, error) {
+			return ls.RemoveLineageTombstone(ledgerRef, evIDs) > 0, nil
+		})
+	}
+	_ = a.mutatePortraitLocked(func(_ *store.State, pt *portrait.Portrait, _ string) (bool, error) {
+		return pt.RemoveLineageTombstone(ledgerRef, evIDs, textFP) > 0, nil
+	})
+	a.invalidateMemoryCaches()
+}
+
+// buildLiveDeltaTombstoneEvents resolves target lineages strictly lock-free (never acquiring c.runMu or c.St.Lock())
+// from the published snapshot (when present), ledger snapshot, and portrait snapshot, returning one LiveDeltaEvent
+// per unique ID plus any IDs absent from the last published snapshot.
+func (a *app) buildLiveDeltaTombstoneEvents(kind store.LiveDeltaKind, ids []string, markedBy, reason, fallbackText string) (evs []store.LiveDeltaEvent, unknown []string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	day := ""
+	if a.c != nil {
+		day = a.localDay()
+	}
+	var eff *store.State
+	hasSnap := false
+	if a.c != nil && a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+			hasSnap = true
+			eff, _, _ = a.c.EffectiveState(snap.State)
+		}
+	}
+	ls := a.ledgerSnapshot()
+	pt := a.portraitLoadedSnapshot()
+
+	seen := map[string]bool{}
+	for _, rawID := range ids {
+		id := stripMemoryIDPrefix(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+
+		var (
+			ledgerRef string
+			evIDs     []string
+			textFP    string
+			found     bool
+		)
+		addEv := func(s string) {
+			if s = stripMemoryIDPrefix(s); s != "" && !slices.Contains(evIDs, s) {
+				evIDs = append(evIDs, s)
+			}
+		}
+		if eff != nil {
+			if e := eff.Entries[id]; e != nil {
+				found = true
+				addEv(e.ID)
+				for _, mid := range e.Members {
+					addEv(mid)
+				}
+				ledgerRef = strings.TrimSpace(e.LedgerRef)
+				textFP = strings.TrimSpace(e.Text)
+			}
+		}
+		if ls != nil {
+			if r := ls.Resolve(id); r != nil {
+				found = true
+				if ledgerRef == "" {
+					ledgerRef = r.ID
+				}
+				for _, eid := range r.BaseEvidenceIDs() {
+					addEv(eid)
+				}
+				if textFP == "" {
+					textFP = strings.TrimSpace(r.Text)
+				}
+			}
+		}
+		if pt != nil {
+			if cl, ok := pt.FindClaim(id); ok {
+				found = true
+				if ledgerRef == "" {
+					ledgerRef = portrait.ClaimLedgerRef(cl)
+				}
+				for _, eid := range portrait.ClaimBaseEvidenceIDs(cl) {
+					addEv(eid)
+				}
+				if textFP == "" {
+					textFP = strings.TrimSpace(cl.Shown())
+				}
+			}
+		}
+		if !found {
+			if hasSnap {
+				unknown = append(unknown, id)
+			}
+			if isLedgerRuleIDStr(id) {
+				ledgerRef = id
+			} else if !strings.HasPrefix(id, "pt-") {
+				addEv(id)
+			}
+		}
+		if textFP == "" && strings.TrimSpace(fallbackText) != "" {
+			textFP = strings.TrimSpace(fallbackText)
+		}
+		evs = append(evs, store.LiveDeltaEvent{
+			Kind:            kind,
+			At:              now,
+			Day:             day,
+			TargetIDs:       []string{id},
+			LedgerRef:       ledgerRef,
+			EvidenceIDs:     entry.NormalizeLineageIDs(evIDs),
+			TextFingerprint: textFP,
+			MarkedBy:        markedBy,
+			Reason:          strings.TrimSpace(reason),
+		})
+	}
+	if len(evs) == 0 && strings.TrimSpace(fallbackText) != "" {
+		evs = append(evs, store.LiveDeltaEvent{
+			Kind:            kind,
+			At:              now,
+			Day:             day,
+			TextFingerprint: strings.TrimSpace(fallbackText),
+			MarkedBy:        markedBy,
+			Reason:          strings.TrimSpace(reason),
+		})
+	}
+	return evs, unknown
+}
+
+// scheduleLiveDeltaDrain starts a singleflight background worker that drains live-delta.jsonl into primary
+// state as soon as c.runMu and c.St.Lock() become free (without ever blocking the caller or deadlocking Close()).
+func (a *app) scheduleLiveDeltaDrain() {
+	if a == nil || a.c == nil || a.c.St == nil || a.readOnly {
+		return
+	}
+	a.ensureLiveDeltaHooks()
+	a.deltaDrainMu.Lock()
+	if a.deltaDrainClosed || a.deltaDrainActive {
+		a.deltaDrainMu.Unlock()
+		return
+	}
+	if a.deltaCloseCh == nil {
+		a.deltaCloseCh = make(chan struct{})
+	}
+	closeCh := a.deltaCloseCh
+	a.deltaDrainActive = true
+	a.deltaDrainWG.Add(1)
+	a.deltaDrainMu.Unlock()
+	go a.runLiveDeltaDrainWorker(closeCh)
+}
+
+func (a *app) runLiveDeltaDrainWorker(closeCh <-chan struct{}) {
+	defer func() {
+		a.deltaDrainMu.Lock()
+		a.deltaDrainActive = false
+		a.deltaDrainMu.Unlock()
+		a.deltaDrainWG.Done()
+	}()
+	t := time.NewTicker(15 * time.Millisecond)
+	defer t.Stop()
+	for {
+		if a.isClosed() {
+			return
+		}
+		pending, _ := a.c.St.LiveDelta().PendingUpTo()
+		if len(pending) == 0 {
+			return
+		}
+		if unlock, ok := a.c.TryLockPrimary(); ok {
+			err := a.drainLiveDeltaPrimaryLocked(context.Background())
+			unlock()
+			if err != nil {
+				a.logf("enkeep-memory: background live-delta drain: %v", err)
+			}
+			// Re-check once in case more events arrived before exiting.
+			if rem, _ := a.c.St.LiveDelta().PendingUpTo(); len(rem) == 0 {
+				return
+			}
+		}
+		select {
+		case <-closeCh:
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// drainLiveDeltaPrimaryLocked executes strict v0.7 D8 drain order while holding c.runMu + c.St.Lock():
+// Drain LiveDelta -> optional withdraw (when tombstones drained) -> Save primary state -> Publish -> Truncate LiveDelta.
+func (a *app) drainLiveDeltaPrimaryLocked(ctx context.Context) error {
+	a.ensureLiveDeltaHooks()
+	pending, _ := a.c.St.LiveDelta().PendingUpTo()
+	if len(pending) == 0 {
+		return nil
+	}
+	hasTombstone := false
+	for _, ev := range pending {
+		if ev.Kind == store.LiveDeltaMarkWrong {
+			hasTombstone = true
+			break
+		}
+	}
+	a.c.St.BeginEventBatch()
+	drainSeq, applied, err := a.c.DrainLiveDeltaLocked()
+	_ = a.c.St.EndEventBatch()
+	if err != nil {
+		return err
+	}
+	if drainSeq == 0 {
+		return nil
+	}
+	if hasTombstone && applied > 0 {
+		a.withdraw(ctx)
+	}
+	if err := a.c.St.Save(); err != nil {
+		return err
+	}
+	a.c.Publish()
+	if err := a.c.TruncateLiveDeltaAfterPublish(drainSeq); err != nil {
+		return err
+	}
+	a.invalidateMemoryCaches()
+	a.warmMemoryPoolAsync()
+	if a.hub != nil {
+		_ = a.hub.Invalidate("enkeep-memory")
+		_ = a.hub.Invalidate("enkeep-memory-today")
+	}
+	return nil
+}
+
+// queuedLiveDeltaMarkText formats the non-blocking response when mark_wrong took effect immediately in
+// LiveDelta while a background pass holds c.runMu or c.St.Lock().
+func (a *app) queuedLiveDeltaMarkText(ids, unknown []string) string {
+	what := "a curation pass"
+	if r := a.runningNow(); r != "" {
+		what = r
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "Queued (LiveDelta active — local exits suppressed immediately): %s is running and holds the state, so %d entr(ies) will be persisted to primary state (by assistant, with the reason) as soon as it ends.", what, len(ids))
+	if len(unknown) > 0 {
+		fmt.Fprintf(&out, " Not in the last snapshot (skipped then if still unknown): %s.", strings.Join(unknown, ", "))
+	}
+	return out.String()
+}

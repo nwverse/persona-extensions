@@ -57,6 +57,15 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	defer releaseItems()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
+	// v0.7 D8: drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
+	var pendingDrainSeq uint64
+	if !dry {
+		if seq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+			c.logf("daily %s start live-delta drain: %v", day, derr)
+		} else {
+			pendingDrainSeq = seq
+		}
+	}
 	// Snapshot pre-run Updated timestamps only on historical reruns (day < latestActiveDay) so Consolidate
 	// settles only touched entries at effectiveToday and never flips untouched dormant entries.
 	var histPrevUpdated map[string]string
@@ -81,10 +90,9 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		// the same wait as when the model is unavailable, instead of only at the next start.
 		perr := c.notePauseOf(day, err, "assistant")
 		if !dry {
-			if serr := c.St.Save(); serr != nil {
+			if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
 				return nil, serr
 			}
-			c.Publish()
 		}
 		return nil, perr
 	}
@@ -246,13 +254,15 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		}
 		live.progress(func(p *Progress) { p.Refused = len(run.Refusals) })
 		if !dry {
-			if err := c.St.Save(); err != nil { // checkpoint after every unit
-				return nil, err
-			}
 			if c.BackgroundPaused() {
 				live.progress(func(p *Progress) { p.Paused = true })
-				c.Publish()
+				if derr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); derr != nil {
+					return nil, derr
+				}
 				return nil, ErrBackgroundPaused
+			}
+			if err := c.St.Save(); err != nil { // checkpoint after every unit (no Publish -> do not truncate LiveDelta)
+				return nil, err
 			}
 		}
 	}
@@ -264,10 +274,9 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		}
 		err := c.notePause(day, downErr)
 		if !dry {
-			if serr := c.St.Save(); serr != nil {
+			if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
 				return nil, serr
 			}
-			c.Publish()
 		}
 		return nil, err
 	}
@@ -283,6 +292,12 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		c.MarkActive(day)
 	}
 	if !dry {
+		// v0.7 D8: drain any LiveDelta tombstones/fast observations that arrived during digestion before consolidation.
+		if midSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+			c.logf("daily %s pre-consolidate live-delta drain: %v", day, derr)
+		} else if midSeq > pendingDrainSeq {
+			pendingDrainSeq = midSeq
+		}
 		if _, err := c.Migrate(); err != nil {
 			run.Notes = append(run.Notes, "迁移旧判断层："+err.Error())
 		}
@@ -305,16 +320,23 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	}
 	tCons := time.Now()
 	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).
+	if !dry {
+		// v0.7 D8: drain any LiveDelta tombstones/fast observations before signals & exit compilation.
+		if midSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+			c.logf("daily %s pre-exits live-delta drain: %v", day, derr)
+		} else if midSeq > pendingDrainSeq {
+			pendingDrainSeq = midSeq
+		}
+	}
 	c.expire()
 	c.markCommitments(day, run)
 	if err := c.afterDaily(ctx, m, day, run, dry); err != nil { // signals and the ledger, then the exits (curate/exits.go)
 		// The hub held the model past a call's wait (model.ErrPaused): the day stays open, as when a unit could not
 		// be read; the next pass runs it again from here (what was kept is not asked again).
 		perr := c.notePause(day, err)
-		if serr := c.St.Save(); serr != nil {
+		if serr := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq); serr != nil {
 			return nil, serr
 		}
-		c.Publish()
 		return nil, perr
 	}
 	if !dry {
@@ -339,8 +361,8 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if dry {
 		return run, nil
 	}
-	err = c.St.Save()
-	c.Publish()
+	// v0.7 D8 strict commit order: Drain LiveDelta -> Write Primary State -> Publish -> Truncate LiveDelta.
+	err = c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
 	releaseDone()
 	memguard.Reclaim("daily")
 	return run, err

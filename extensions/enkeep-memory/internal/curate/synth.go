@@ -25,6 +25,10 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 	defer c.St.Unlock()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
+	var pendingDrainSeq uint64
+	if !dry {
+		pendingDrainSeq, _, _ = c.drainLiveDeltaLocked()
+	}
 	run := &store.Run{ID: fmt.Sprintf("synth-%s-%d", day, c.now().Unix()), Kind: "synth", Period: day,
 		Started: c.now().UTC().Format(time.RFC3339), DryRun: dry, Counts: map[string]int{}}
 	var m model.Model
@@ -58,8 +62,7 @@ func (c *Curator) RunSynth(ctx context.Context, day string, dry bool) (*store.Ru
 	if dry {
 		return run, nil
 	}
-	err := c.St.Save()
-	c.Publish()
+	err := c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
 	return run, err
 }
 
@@ -126,11 +129,18 @@ func (c *Curator) runSynthForWeekly(ctx context.Context, day, weeklyRunID string
 	if dry {
 		return run, nil
 	}
+	drainSeq, _, derr := c.drainLiveDeltaLocked()
+	if derr != nil {
+		return nil, derr
+	}
 	if err := c.St.FlushEvents(); err != nil {
 		return nil, err
 	}
 	err := c.St.Save()
 	c.Publish()
+	if err == nil {
+		err = c.truncateLiveDeltaAfterPublish(drainSeq)
+	}
 	return run, err
 }
 

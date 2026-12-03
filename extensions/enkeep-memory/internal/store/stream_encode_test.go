@@ -106,6 +106,12 @@ func buildFullSyntheticState() *State {
 			"m1/s1": {Title: "synth session", Agent: "worker", Project: "project-alpha", Started: t0, Updated: t1, First: "2026-11-20", Last: "2026-11-28", ItemsRead: 5},
 		},
 		FastSeen: map[string]int{"chats/team-alpha@2026-11-28": 12},
+		FastCueTelemetry: map[string]*FastCueDayStats{
+			"2026-11-28": {CueHits: 4, ObsKept: 3, ExpandedCueHits: 1, ExpandedObsKept: 1},
+		},
+		AppliedLiveDelta: map[string]string{
+			"ld-0123456789abcdef": "2026-11-28T05:00:00Z",
+		},
 		SessionHistory: map[string]*HistoryRead{
 			"2026-11-28": {At: "2026-11-28T03:30:00Z", Offered: true, Gaps: []HistoryGap{{Machine: "m1", Source: "S3", Runtime: "cli", Honored: true}}},
 		},

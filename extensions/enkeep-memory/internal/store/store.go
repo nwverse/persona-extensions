@@ -387,6 +387,10 @@ type State struct {
 	// FastSeen: the correction fast path's place in today's assistant conversations (0.2.0-beta.52), by
 	// "<unit ref>@<day>": the last line it looked at. Older days are dropped; the daily pass reads every day whole.
 	FastSeen map[string]int `json:"fast_seen,omitempty"`
+	// FastCueTelemetry tracks per-day fast_cue_hits -> obs_kept counts for the 7-day rolling precision gate (v0.7 D12).
+	FastCueTelemetry map[string]*FastCueDayStats `json:"fast_cue_telemetry,omitempty"`
+	// AppliedLiveDelta records event_ids already drained from live-delta.jsonl into primary state for crash-replay idempotency (v0.7 D8).
+	AppliedLiveDelta map[string]string `json:"applied_live_delta,omitempty"`
 	// SessionHistory: the days whose agent sessions the hub's session history (nwverse/persona#11529) could not
 	// list in full, by day, as the day's last completed pass found it: an older hub without history, or a machine or
 	// source that did not answer or vouch for the whole window. A day listed in full has no entry.
@@ -576,6 +580,29 @@ type Store struct {
 	itemsIdxMu   sync.RWMutex
 	itemsIdx     *fileOffsetIndex
 	quoteSidecar *QuoteSidecar
+
+	// Lock-free LiveDelta append log (v0.7 D8); guarded solely by liveDeltaMu for lazy init.
+	liveDeltaMu sync.Mutex
+	liveDelta   *LiveDeltaLog
+}
+
+// LiveDelta returns the store's LiveDeltaLog, lazily initializing (and repairing any torn tail of)
+// live-delta.jsonl on first use without requiring Store.Lock().
+func (s *Store) LiveDelta() *LiveDeltaLog {
+	if s == nil {
+		return nil
+	}
+	s.liveDeltaMu.Lock()
+	defer s.liveDeltaMu.Unlock()
+	if s.liveDelta == nil {
+		ld, _, err := OpenLiveDelta(s.Dir)
+		if err != nil {
+			// Fall back to an in-memory log if the directory is not writable so reads never panic.
+			ld, _, _ = OpenLiveDelta("")
+		}
+		s.liveDelta = ld
+	}
+	return s.liveDelta
 }
 
 const stateStreamBufSize = 256 * 1024
@@ -588,7 +615,7 @@ func cleanupOrphanTemps(dir string) {
 		filepath.Join(dir, "archive"),
 		filepath.Join(dir, "archive", "run-reports"),
 	}
-	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*"}
+	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*"}
 	for _, d := range dirs {
 		for _, pat := range patterns {
 			matches, err := filepath.Glob(filepath.Join(d, pat))
@@ -634,6 +661,9 @@ func Open(dir string) (*Store, error) {
 	st.S.InternStrings()
 	st.quoteSidecar = NewQuoteSidecar(st.quotesSidecarPath())
 	st.S.quotes = st.quoteSidecar
+	if ld, _, lerr := OpenLiveDelta(dir); lerr == nil {
+		st.liveDelta = ld
+	}
 	_ = st.RecoverRotatingEvents()
 	return st, nil
 }
@@ -967,6 +997,9 @@ func (s *Store) CompleteProposalWAL(id string) error {
 // PutRaw keeps a model's raw answer, for replay when the checks change.
 func (s *Store) PutRaw(key string, b []byte) (string, error) {
 	name := key + ".json"
+	if s.Dir == "" {
+		return name, nil
+	}
 	return name, writeAtomic(filepath.Join(s.Dir, "raw", name), b)
 }
 

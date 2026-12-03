@@ -447,6 +447,12 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 	if err := writeIntMapField(e, &comma, "fast_seen", s.FastSeen, true); err != nil {
 		return err
 	}
+	if err := writeMapField(e, &comma, "fast_cue_telemetry", s.FastCueTelemetry, true); err != nil {
+		return err
+	}
+	if err := writeStringMapField(e, &comma, "applied_live_delta", s.AppliedLiveDelta, true); err != nil {
+		return err
+	}
 	if err := writeMapField(e, &comma, "session_history", s.SessionHistory, true); err != nil {
 		return err
 	}

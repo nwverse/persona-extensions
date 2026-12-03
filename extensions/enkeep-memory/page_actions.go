@@ -432,6 +432,52 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				return t.s("正文不能是空的；要去掉这条请用「删掉」", "The text cannot be empty; use Delete to remove the entry"), true, nil
 			}
 		}
+		if verb == curate.ActRestore {
+			a.ensureLiveDeltaHooks()
+			deltaEvs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaRestore, []string{id}, "user", "", "")
+			appended, _, aerr := c.St.LiveDelta().AppendBatch(deltaEvs)
+			if aerr != nil {
+				return "", true, aerr
+			}
+			a.invalidateMemoryCaches()
+			if unlock, ok := c.TryLockPrimary(); ok {
+				err = c.UserAct(id, curate.ActRestore, "")
+				if err == nil {
+					for _, ev := range appended {
+						a.onLiveDeltaRestoreLocked(ev)
+						if c.St.S.AppliedLiveDelta == nil {
+							c.St.S.AppliedLiveDelta = map[string]string{}
+						}
+						c.St.S.AppliedLiveDelta[ev.EventID] = ev.At
+					}
+					var maxSeq uint64
+					for _, ev := range appended {
+						if ev.Seq > maxSeq {
+							maxSeq = ev.Seq
+						}
+					}
+					if drainSeq, _, _ := c.DrainLiveDeltaLocked(); drainSeq > maxSeq {
+						maxSeq = drainSeq
+					}
+					err = c.St.Save()
+					if err == nil {
+						c.Publish()
+						_ = c.TruncateLiveDeltaAfterPublish(maxSeq)
+					}
+				}
+				unlock()
+				if err == nil {
+					a.invalidateMemoryCaches()
+					a.warmMemoryPoolAsync()
+					toast = t.s("恢复了；已立即回到本地出口", "Restored; immediately active on local exits")
+				}
+			} else {
+				a.warmMemoryPoolAsync()
+				a.scheduleLiveDeltaDrain()
+				toast = t.s("已立即恢复；后台整理结束后同步写入主库", "Restored immediately via LiveDelta; primary state will persist after the active pass")
+			}
+			break
+		}
 		err = write(func(st *store.State) (bool, error) {
 			return verb == curate.ActDelete || verb == curate.ActCatAdd || verb == curate.ActCatRemove, c.UserAct(id, verb, value)
 		})
@@ -453,6 +499,61 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		})
 		toast = t.s("按你选的那条：另一条撤出出口，还留着", "Kept the one you picked; the other is withdrawn from the exits and kept")
 	case act == "mark":
+		// v0.7 D8: when marking entries wrong/right while Daily/Weekly holds runMu/St.Lock(), write lock-free
+		// to live-delta.jsonl so local exits update in < 1s without blocking UI actions.
+		hasSpeakerCheck := false
+		var wrongIDs, wrongUnsupIDs, rightIDs []string
+		for k, v := range values {
+			if v == "" || v == "none" {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(k, "s:"):
+				hasSpeakerCheck = true
+			case strings.HasPrefix(k, "m:"):
+				id := strings.TrimPrefix(k, "m:")
+				switch v {
+				case curate.ActWrong:
+					wrongIDs = append(wrongIDs, id)
+				case "unsupported":
+					wrongUnsupIDs = append(wrongUnsupIDs, id)
+				case curate.ActRight:
+					rightIDs = append(rightIDs, id)
+				}
+			}
+		}
+		if !hasSpeakerCheck && (len(wrongIDs)+len(wrongUnsupIDs)+len(rightIDs) > 0) {
+			a.ensureLiveDeltaHooks()
+			var batch []store.LiveDeltaEvent
+			if len(wrongIDs) > 0 {
+				evs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, wrongIDs, "user", "", "")
+				batch = append(batch, evs...)
+			}
+			if len(wrongUnsupIDs) > 0 {
+				evs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaMarkWrong, wrongUnsupIDs, "user", "unsupported", "")
+				batch = append(batch, evs...)
+			}
+			if len(rightIDs) > 0 {
+				evs, _ := a.buildLiveDeltaTombstoneEvents(store.LiveDeltaRestore, rightIDs, "user", "", "")
+				batch = append(batch, evs...)
+			}
+			if unlock, ok := c.TryLockPrimary(); !ok {
+				if _, _, aerr := c.St.LiveDelta().AppendBatch(batch); aerr != nil {
+					return "", true, aerr
+				}
+				a.invalidateMemoryCaches()
+				a.warmMemoryPoolAsync()
+				a.scheduleLiveDeltaDrain()
+				if len(wrongIDs)+len(wrongUnsupIDs) > 0 {
+					toast = t.s("记成不对：已立即撤出本地出口，后台整理结束后同步主库", "Marked wrong: suppressed immediately via LiveDelta; primary state will persist after the active pass")
+				} else {
+					toast = t.s("记下了：已立即生效，后台整理结束后同步主库", "Noted immediately via LiveDelta; primary state will persist after the active pass")
+				}
+				break
+			} else {
+				unlock()
+			}
+		}
 		n := 0
 		err = write(func(st *store.State) (bool, error) {
 			withdraw := false

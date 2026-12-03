@@ -75,13 +75,70 @@ type Curator struct {
 	// WeeklyHook, when set (primarily for tests), is invoked after each stage or batch checkpoint commit;
 	// returning an error aborts RunWeekly cleanly at that boundary without deleting weekly-checkpoint.json.
 	WeeklyHook func(stage string, cp *WeeklyCheckpoint) error
+	// OnLiveDeltaChange, when set, is called after any LiveDelta append or truncation (outside LiveDeltaLog.mu)
+	// so the host app can immediately invalidate memory caches.
+	OnLiveDeltaChange func()
+	// OnLiveDeltaTombstone and OnLiveDeltaRestore, when set, are called while draining LiveDelta under
+	// runMu + c.St.Lock() so the host app synchronizes ledger and portrait lineage tombstones cleanly.
+	OnLiveDeltaTombstone func(ev store.LiveDeltaEvent)
+	OnLiveDeltaRestore   func(ev store.LiveDeltaEvent)
+	// LiveDeltaBeforeTruncateHook, when set (primarily for crash-replay tests), runs strictly after primary
+	// state Save()+Publish() and before LiveDelta.TruncateThrough(drainSeq). Returning a non-nil error aborts
+	// truncation to simulate a process crash between primary persistence and LiveDelta truncation.
+	LiveDeltaBeforeTruncateHook func(drainSeq uint64) error
 
-	// runMu strictly serializes background write passes (RunDaily, RunWeekly, RunFast, RunSynth, Forget, Revalidate)
-	// so releasing c.St.Lock() between weekly stages/batches never lets concurrent background writers corrupt state
-	// or race on weekly-checkpoint.json, while foreground reads/UI/tools never contend on runMu.
-	runMu      sync.Mutex
+	// runMu strictly serializes primary background write passes (RunDaily, RunWeekly, RunSynth, Forget, Revalidate,
+	// and LiveDelta drain commits) so releasing c.St.Lock() between weekly stages/batches never lets concurrent
+	// primary writers corrupt state or race on weekly-checkpoint.json.
+	// Fast-Path (RunFast) and mark_wrong/restore append to live-delta.jsonl WITHOUT acquiring runMu (v0.7 D8).
+	runMu sync.Mutex
+	// fastMu serializes concurrent RunFast invocations against each other without ever contending on runMu.
+	fastMu     sync.Mutex
+	hooksMu    sync.RWMutex
 	pauseBg    atomic.Bool
 	pauseBgSet atomic.Bool
+}
+
+// SetLiveDeltaHooks installs LiveDelta change/tombstone/restore callbacks safely under hooksMu.
+func (c *Curator) SetLiveDeltaHooks(onChange func(), onTombstone, onRestore func(store.LiveDeltaEvent)) {
+	if c == nil {
+		return
+	}
+	c.hooksMu.Lock()
+	c.OnLiveDeltaChange = onChange
+	c.OnLiveDeltaTombstone = onTombstone
+	c.OnLiveDeltaRestore = onRestore
+	c.hooksMu.Unlock()
+}
+
+func (c *Curator) liveDeltaChangeHook() func() {
+	if c == nil {
+		return nil
+	}
+	c.hooksMu.RLock()
+	fn := c.OnLiveDeltaChange
+	c.hooksMu.RUnlock()
+	return fn
+}
+
+func (c *Curator) liveDeltaTombstoneHook() func(store.LiveDeltaEvent) {
+	if c == nil {
+		return nil
+	}
+	c.hooksMu.RLock()
+	fn := c.OnLiveDeltaTombstone
+	c.hooksMu.RUnlock()
+	return fn
+}
+
+func (c *Curator) liveDeltaRestoreHook() func(store.LiveDeltaEvent) {
+	if c == nil {
+		return nil
+	}
+	c.hooksMu.RLock()
+	fn := c.OnLiveDeltaRestore
+	c.hooksMu.RUnlock()
+	return fn
 }
 
 // CloneForIsolatedRun constructs a fresh Curator sharing read-only dependencies and configuration with c,

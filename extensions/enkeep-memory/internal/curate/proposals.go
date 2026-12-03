@@ -995,17 +995,26 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		}
 		return false
 	}
+	drainSeq, _, _ := c.drainLiveDeltaLocked()
 	removed, stateChanged := c.forgetWithStatus(from)
 	var saveErr error
-	if removed > 0 || stateChanged {
+	if removed > 0 || stateChanged || drainSeq > 0 {
+		if endSeq, _, derr := c.drainLiveDeltaLocked(); derr == nil && endSeq > drainSeq {
+			drainSeq = endSeq
+		}
 		saveErr = c.St.Save()
 	}
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	})
 	err = errors.Join(saveErr, backupErr)
-	if removed > 0 || stateChanged {
+	if removed > 0 || stateChanged || drainSeq > 0 {
 		c.Publish()
+		if saveErr == nil && drainSeq > 0 {
+			if terr := c.truncateLiveDeltaAfterPublish(drainSeq); terr != nil {
+				err = errors.Join(err, terr)
+			}
+		}
 	}
 	releaseDone()
 	if removed > 0 || stateChanged {

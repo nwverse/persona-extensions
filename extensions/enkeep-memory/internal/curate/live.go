@@ -142,6 +142,9 @@ func (c *Curator) Publish() {
 	c.Live.mu.Lock()
 	c.Live.snap = s
 	c.Live.mu.Unlock()
+	if c.St != nil {
+		c.St.LiveDelta().ClearOverlayCache()
+	}
 	if c.OnPublish != nil {
 		// OnPublish must stay O(1) and non-blocking (invalidate caches + enqueue async work) so Publish()
 		// never performs full scans or disk I/O while the caller holds c.St.Lock().

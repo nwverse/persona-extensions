@@ -543,7 +543,8 @@ func TestRunMuSerializesBackgroundTasks(t *testing.T) {
 	}
 
 	// While RunWeekly is inside m.Complete, launch RunDaily and RunFast concurrently:
-	// both MUST wait on runMu (never entering their critical sections while RunWeekly holds runMu).
+	// RunDaily MUST wait on runMu (serialized behind RunWeekly), while under v0.7 D8
+	// RunFast writes lock-free to LiveDelta and MUST NOT block on runMu.
 	dailyDone := make(chan struct{})
 	fastDone := make(chan struct{})
 	go func() {
@@ -582,12 +583,17 @@ func TestRunMuSerializesBackgroundTasks(t *testing.T) {
 		t.Fatal("foreground store lock/ReadProjection blocked while RunWeekly was in HTTP model call!")
 	}
 
-	// Confirm RunDaily and RunFast are still serialized behind RunWeekly's runMu.
+	// Confirm RunFast completes without blocking on RunWeekly's runMu (v0.7 D8 LiveDelta fast path).
+	select {
+	case <-fastDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("RunFast blocked on runMu while RunWeekly was in HTTP model call")
+	}
+
+	// Confirm RunDaily is still serialized behind RunWeekly's runMu.
 	select {
 	case <-dailyDone:
 		t.Fatal("RunDaily completed while RunWeekly still held runMu")
-	case <-fastDone:
-		t.Fatal("RunFast completed while RunWeekly still held runMu")
 	case <-time.After(50 * time.Millisecond):
 	}
 

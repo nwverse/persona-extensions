@@ -85,8 +85,8 @@ func (a *app) applyMarks(ctx context.Context) {
 	if !hasPending {
 		return
 	}
-	a.c.St.Lock()
-	defer a.c.St.Unlock()
+	unlock := a.c.LockPrimary()
+	defer unlock()
 	for {
 		a.marksMu.Lock()
 		q := a.readMarks()
@@ -104,13 +104,19 @@ func (a *app) applyMarks(ctx context.Context) {
 				l0Changed = true
 			}
 		}
-		if l0Changed {
-			a.withdraw(ctx)
+		drainSeq, _, _ := a.c.DrainLiveDeltaLocked()
+		if l0Changed || drainSeq > 0 {
+			if l0Changed {
+				a.withdraw(ctx)
+			}
 			if err := a.c.St.Save(); err != nil {
 				a.logf("enkeep-memory: queued marks: %v", err) // the queue stays: tried again at the next start
 				return
 			}
 			a.c.Publish()
+			if drainSeq > 0 {
+				_ = a.c.TruncateLiveDeltaAfterPublish(drainSeq)
+			}
 		}
 		if len(marked) > 0 {
 			a.invalidateMemoryCaches()

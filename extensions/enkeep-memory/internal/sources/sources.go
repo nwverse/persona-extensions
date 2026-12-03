@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -160,6 +161,19 @@ func With(src kbsrc.Source, hub hubapi.Hub, loc *time.Location) *Source {
 	s := &Source{Source: src, Hub: hub, Loc: loc}
 	s.reset()
 	return s
+}
+
+// CloneForFast returns an independent *Source sharing the underlying kbsrc.Source and hubapi.Hub
+// with fresh per-pass scratch maps so RunFast can read today's units concurrently with RunDaily/RunWeekly
+// without contending on or overwriting the background pass's cursors and session buffers (v0.7 D8).
+func (s *Source) CloneForFast() *Source {
+	if s == nil {
+		return nil
+	}
+	cp := With(s.Source, s.Hub, s.Loc)
+	cp.Logf = s.Logf
+	cp.Machine = maps.Clone(s.Machine)
+	return cp
 }
 
 func (s *Source) reset() {

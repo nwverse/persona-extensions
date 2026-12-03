@@ -645,9 +645,16 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 				continue
 			}
 		}
-		// Band 0 Hot Slot I-2 safety gate: adhoc shells, S6 reporting scripts, and grant_or_relax polarity never enter Band 0.
+		// Band 0 Hot Slot I-2 & v0.7 D12 safety gate: adhoc shells, S6 reporting scripts, ephemeral, and grant_or_relax polarity never enter Band 0.
 		if b == BucketHot {
 			stripped := StripStandingTag(c.Text)
+			if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) {
+				if c.ID != "" {
+					blockedHotDisp[c.ID] = entry.ExitDispExcluded
+					blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+				}
+				continue
+			}
 			if entry.IsAdhocIncidentShellText(stripped) {
 				if c.ID != "" {
 					blockedHotDisp[c.ID] = entry.ExitDispExcluded
@@ -2538,6 +2545,11 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 	if permPol == entry.PermissionGrantOrRelax {
 		return Candidate{}, false
 	}
+	// v0.7 D12 / Dispute 6 Band 0 secondary gate: only direct self-correction or durable=true entries pass,
+	// excluding one_off, ephemeral, adhoc_shell, and grant_or_relax so they never consume Band 0's 4 slots.
+	if !entry.PassesBand0SecondaryGate(e) {
+		return Candidate{}, false
+	}
 	if entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {
 		return Candidate{}, false
 	}
@@ -2586,6 +2598,9 @@ func UnabsorbedRuleHotCandidate(st *store.State, e *entry.Entry, tpl map[string]
 	}
 	permPol := entry.ClassifyEntryPermissionPolarity(e, "")
 	if permPol == entry.PermissionGrantOrRelax {
+		return Candidate{}, false
+	}
+	if !(e.Pinned && isUserOwned) && !entry.PassesBand0SecondaryGate(e) {
 		return Candidate{}, false
 	}
 	if !export.Usable(st, e) || entry.TemplateOnlyWith(e, tpl, st.QuoteOf) || (entry.CoveredBy(e) != "" && coverLive(st, e)) {

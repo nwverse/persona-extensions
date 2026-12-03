@@ -1104,6 +1104,30 @@ func (s *State) hotSlotCandidateCore(r *LedgerRule, st *store.State, asOfDay str
 	if blocked, _ := s.IsRuleBlockedBySafetyGates(r, st); blocked {
 		return false
 	}
+	// v0.7 D12 / Dispute 6 Band 0 secondary gate for non-user/seed-confirmed ledger rules:
+	// exclude rules backed solely by one_off entries, and require at least one backing entry passing the
+	// Band 0 secondary gate (direct self-correction or durable, excluding one_off/ephemeral/adhoc_shell/grant_or_relax)
+	// unless already standing-eligible with repeated recent violations.
+	if st != nil && !IsUserOrSeedConfirmed(r) {
+		if bks := backingEntriesForRule(r, st); len(bks) > 0 {
+			allOneOff := true
+			anyBand0Pass := false
+			for _, e := range bks {
+				if !entry.IsOneOffEntry(e) {
+					allOneOff = false
+				}
+				if entry.PassesBand0SecondaryGate(e) {
+					anyBand0Pass = true
+				}
+			}
+			if allOneOff {
+				return false
+			}
+			if r.Status == StatusProposed && !anyBand0Pass {
+				return false
+			}
+		}
+	}
 	prov := CollectRuleProvenance(r, st)
 	if !IsUserOrSeedConfirmed(r) && prov.NonS6UserQuotes < 1 {
 		return false
