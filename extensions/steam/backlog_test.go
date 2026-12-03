@@ -337,16 +337,17 @@ func TestBacklogViewStatusActions(t *testing.T) {
 	markAnswer(t, h, firstApp, `"status":"queued","note":"合成备注","tags":["单人"]`)
 	overview = act(t, h, nav, overview, "refresh", nil)
 	news := act(t, h, nav, overview, gameNewsAction, nil)
-	if news.Title != "近期官方更新" || len(news.Sections[0].Items) < 2 || news.Sections[0].Items[1].Type != wire.ComponentLink {
+	if news.Title != "近期官方更新" || len(news.Sections) < 2 || len(news.Sections[1].Items) < 2 || news.Sections[1].Items[1].Type != wire.ComponentLink {
 		t.Fatalf("the news page did not expose official update links: %+v", news)
 	}
 	overview = act(t, h, nav, news, "back", nil)
-	raw, err := json.Marshal(overview)
+	libView := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabLibrary})
+	raw, err := json.Marshal(libView)
 	requireStoreOK(t, err)
 	contains(t, string(raw), "吃灰盘点与标注", "从未打开", "试水不足 2 小时", "游玩至少 20 小时",
 		`{"label":"待玩","value":"1"}`, `"badge":{"text":"待玩"}`)
 
-	detail := act(t, h, nav, overview, "library-game-"+appIDText(firstApp), nil)
+	detail := act(t, h, nav, libView, "library-game-"+appIDText(firstApp), nil)
 	raw, err = json.Marshal(detail)
 	requireStoreOK(t, err)
 	contains(t, string(raw), "本机游戏标注", "合成备注", "单人", `"id":"backlog-save","submit":true`,
@@ -528,17 +529,18 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			if err := exttest.CheckView(raw, false); err != nil {
 				t.Fatalf("detail view after rating-only save failed exttest.CheckView: %v", err)
 			}
-			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in section 2.
+			// Official Steam date (2025-01-02) stays in section 0, local annotation date (2026-11-29) stays in the backlog section.
 			sec0, _ := json.Marshal(detail.Sections[0])
-			sec2, _ := json.Marshal(detail.Sections[2])
+			backlogSec, _ := json.Marshal(detail.Sections[len(detail.Sections)-1])
 			contains(t, string(sec0), "2025-01-02")
 			assertHidden(t, string(sec0), "2026-11-29")
-			contains(t, string(sec2), tc.wantUpdated, `"value":"5"`)
-			assertHidden(t, string(sec2), "2025-01-02")
+			contains(t, string(backlogSec), tc.wantUpdated, `"value":"5"`)
+			assertHidden(t, string(backlogSec), "2025-01-02")
 
 			// Verify library row shows positive ★ 5 badge for rating-only entry.
 			back := act(t, h, nav, detail, "back", nil)
-			libRaw, _ := json.Marshal(back.Sections[2])
+			libTab := act(t, h, nav, back, tabAction, map[string]string{tabField: tabLibrary})
+			libRaw, _ := json.Marshal(libTab.Sections[1])
 			contains(t, string(libRaw), `"badge":{"text":"★ 5","tone":"positive"}`)
 
 			// Opening from recentSection also displays the official Steam Last played date from owned cache.
@@ -601,9 +603,9 @@ func TestBacklogViewInPageRatingAndTimestamps(t *testing.T) {
 			// 2. Played game with RtimeLastPlayed == 0 + legacy annotation (no UpdatedAt).
 			detail2 := act(t, h, nav, overview, "library-game-"+appIDText(secondApp), nil)
 			sec0Unknown, _ := json.Marshal(detail2.Sections[0])
-			sec2Legacy, _ := json.Marshal(detail2.Sections[2])
+			backlogLegacy, _ := json.Marshal(detail2.Sections[len(detail2.Sections)-1])
 			contains(t, string(sec0Unknown), `"label":"`+tc.wantLastPlayed+`"`, `"value":"`+tc.wantUnknown+`"`)
-			contains(t, string(sec2Legacy), tc.wantUpdatedLegacy)
+			contains(t, string(backlogLegacy), tc.wantUpdatedLegacy)
 
 			// 3. Unplayed (0 min) game with RtimeLastPlayed == 0 displays explicit "Never played" / "未玩过".
 			detail3 := act(t, h, nav, overview, "library-game-"+appIDText(thirdApp), nil)

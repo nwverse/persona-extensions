@@ -358,7 +358,7 @@ func TestStorageViewEntriesOnPublicAndUnconfiguredViews(t *testing.T) {
 
 		returned := act(t, h, nav, *clearRes.View, "back", nil)
 		checkPublicStoreView(t, returned)
-		if len(returned.Sections) != 2 || !hasActionButton(returned, storageAction) {
+		if len(returned.Sections) != 3 || !hasActionButton(returned, storageAction) {
 			t.Fatalf("back from public storage did not return to public overview: sections=%d", len(returned.Sections))
 		}
 	})

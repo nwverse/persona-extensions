@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -214,7 +215,10 @@ func TestSteamLibraryMarksStaleSnapshotUntilRefreshCompletes(t *testing.T) {
 	contains(t, stale, title, `"dataset":"library"`, `"code":"stale_cache"`, `"stale":true`,
 		fmt.Sprintf(`"as_of":%q`, fetchedAt.Format(time.RFC3339)), english.stale)
 
-	nav := wire.UIParams{Contribution: extensionID, Locale: "en", Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12}
+	nav := wire.UIParams{
+		Contribution: extensionID, Locale: "en", Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12,
+		State: ext.EncodeState(pageState{Tab: tabLibrary}),
+	}
 	libraryFooter := func() string {
 		for _, section := range viewAnswer(t, h, nav).Sections {
 			if section.Title == english.library {

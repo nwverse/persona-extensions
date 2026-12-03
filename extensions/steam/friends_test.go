@@ -85,7 +85,7 @@ func TestFriendsRadarOptIn(t *testing.T) {
 			if !tc.enabled {
 				v := viewAnswer(t, h, wire.UIParams{Contribution: extensionID, Locale: tc.locale})
 				if slices.ContainsFunc(v.Sections, func(section wire.Section) bool {
-					return section.Title == textFor(tc.locale).friendsPlaying
+					return section.Title == textFor(tc.locale).coopUI.friendsRadarTitle || section.Title == textFor(tc.locale).friendsPlaying
 				}) || f.hit(playerPath) != 1 {
 					t.Fatal("disabled radar changed the Steam navigation page")
 				}
@@ -266,10 +266,14 @@ func TestFriendsRadarPresence(t *testing.T) {
 	nav := wire.UIParams{Contribution: extensionID, Locale: "zh-Hans"}
 	view := viewAnswer(t, h, nav)
 	section := view.Sections[len(view.Sections)-1]
-	if section.Title != "好友在玩" || len(section.Items) != 2 || section.Items[0].Subtitle != "Synthetic co-op game" || listHits.Load() != 1 || presenceHits.Load() != 2 {
-		t.Fatal("the navigation summary did not use the cached, sorted in-game results")
+	if section.Title != chinese.coopUI.friendsRadarTitle || len(section.Items) != 3 ||
+		section.Items[0].Subtitle != "Synthetic co-op game" || section.Items[0].Action == nil ||
+		section.Items[0].Action.ID != friendCoopPrefix+ids[0] ||
+		section.Items[2].Title != "Online Fixture" ||
+		listHits.Load() != 1 || presenceHits.Load() != 2 {
+		t.Fatalf("the navigation summary did not use the cached, sorted active friends: %+v", section)
 	}
-	if !slices.ContainsFunc(view.Sections[0].Items, func(item wire.Component) bool {
+	if !slices.ContainsFunc(view.Sections[1].Items, func(item wire.Component) bool {
 		return item.Type == wire.ComponentButton && item.Title == "近期官方更新" && item.Action != nil && item.Action.ID == gameNewsAction
 	}) {
 		t.Fatal("the enabled radar hid the official updates entry")

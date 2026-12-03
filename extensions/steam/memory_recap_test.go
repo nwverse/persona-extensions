@@ -114,33 +114,28 @@ func TestPlaytimeRecapPageLoadsOnDemand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, storeDirectory, "playtime-recap.json")); !os.IsNotExist(err) {
 		t.Fatalf("overview should skip recap history: %v", err)
 	}
-	var action string
-	for _, item := range first.Sections[0].Items {
-		if item.Title == "游玩复盘" && item.Type == wire.ComponentButton && item.Action != nil {
-			action = item.Action.ID
-		}
+	lib := act(t, h, nav, first, tabAction, map[string]string{tabField: tabLibrary})
+	filtered := act(t, h, nav, lib, "search", map[string]string{"q": "rally"})
+	insights := act(t, h, nav, filtered, tabAction, map[string]string{tabField: tabInsights})
+	if len(insights.Sections) < 2 || len(insights.Sections[1].Items) == 0 ||
+		insights.Sections[1].Items[0].Type != wire.ComponentSegmented ||
+		insights.Sections[1].Items[0].Value != "month" || len(insights.Sections[1].Items[0].Choices) != 4 {
+		t.Fatalf("invalid insights recap navigation: %+v", insights)
 	}
-	if action == "" {
-		t.Fatal("the overview is missing the recap button")
-	}
-	filtered := act(t, h, nav, first, "search", map[string]string{"q": "rally"})
-	recap := act(t, h, nav, filtered, action, nil)
-	if recap.Title != "游玩复盘" || recap.Filter == nil || recap.Filter.Value != "month" || len(recap.Filter.Choices) != 4 {
-		t.Fatalf("invalid recap navigation: %+v", recap)
-	}
-	raw, _ := json.Marshal(recap)
+	periodSeg := insights.Sections[1].Items[0]
+	raw, _ := json.Marshal(insights)
 	contains(t, string(raw), "周期起点快照", "自动累计", chinese.recentTime)
 	for _, period := range []string{"quarter", "year", "all", "month"} {
-		recap = act(t, h, nav, recap, recap.Filter.Action.ID, map[string]string{recap.Filter.Name: period})
-		if recap.Filter == nil || recap.Filter.Value != period {
+		insights = act(t, h, nav, insights, periodSeg.Action.ID, map[string]string{periodSeg.Name: period})
+		if insights.Sections[1].Items[0].Value != period {
 			t.Fatalf("period did not change to %s", period)
 		}
 	}
 	if f.hit(ownedPath) != 1 || f.hit(recentPath) != 1 || f.hit(wishlistPath) != 1 {
 		t.Fatal("recap period changes should reuse the library and recent cache")
 	}
-	if back := act(t, h, nav, recap, "back", nil); back.Search == nil || back.Search.Value != "rally" {
-		t.Fatal("returning from recap lost the parent page's search state")
+	if back := act(t, h, nav, insights, tabAction, map[string]string{tabField: tabLibrary}); back.Search == nil || back.Search.Value != "rally" {
+		t.Fatal("switching back from insights lost the library search state")
 	}
 }
 

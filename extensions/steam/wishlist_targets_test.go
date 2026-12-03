@@ -262,13 +262,14 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
 
 	overview := viewAnswer(t, h, nav)
-	wishRows := overview.Sections[3].Items
+	wishTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+	wishRows := wishTab.Sections[1].Items
 	if len(wishRows) != 3 || wishRows[0].Action == nil || wishRows[0].Action.ID != "wish-game-"+appIDText(firstApp) {
 		t.Fatalf("wishlist rows should be clickable with wish-game-<appid>, got %+v", wishRows)
 	}
 
 	// Open wishlist game detail page for firstApp.
-	detail := act(t, h, nav, overview, wishRows[0].Action.ID, nil)
+	detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
 	raw, err := json.Marshal(detail)
 	requireStoreOK(t, err)
 	contains(t, string(raw),
@@ -300,22 +301,22 @@ func TestWishlistDetailViewAndTargetPriceActions(t *testing.T) {
 	raw, _ = json.Marshal(detail)
 	contains(t, string(raw), `"value":"80.00"`, `"id":"wishlist-target-clear"`)
 
-	// Verify back to overview shows target hint without losing discount badge and retains wide thumbnail.
-	overview = act(t, h, nav, detail, "back", nil)
-	row0 := overview.Sections[3].Items[0]
+	// Verify back to wishlist tab shows target hint without losing discount badge and retains wide thumbnail.
+	wishTab = act(t, h, nav, detail, "back", nil)
+	row0 := wishTab.Sections[1].Items[0]
 	if row0.Badge == nil || row0.Badge.Text != "-40%" || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥80.00") ||
 		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Thumbnail.Aspect != wire.ThumbnailAspectWide || row0.Icon != "" {
 		t.Fatalf("unmet target row should keep -40%% badge, wide thumbnail, and target subtitle: %+v", row0)
 	}
 
 	// Save a target price that IS met (¥100.50 >= ¥99.00).
-	detail = act(t, h, nav, overview, row0.Action.ID, nil)
+	detail = act(t, h, nav, wishTab, row0.Action.ID, nil)
 	detail = act(t, h, nav, detail, wishlistTargetSaveAction, map[string]string{wishlistTargetPriceField: "100.5"})
 	raw, _ = json.Marshal(detail)
 	contains(t, string(raw), "已达到目标价", "已达目标价", `"value":"100.50"`)
 
-	overview = act(t, h, nav, detail, "back", nil)
-	row0 = overview.Sections[3].Items[0]
+	wishTab = act(t, h, nav, detail, "back", nil)
+	row0 = wishTab.Sections[1].Items[0]
 	if row0.Badge == nil || row0.Badge.Text != "已达目标价" || row0.Badge.Tone != wire.TonePositive ||
 		!strings.Contains(row0.Subtitle, "优惠 40%") || !strings.Contains(row0.Subtitle, "目标价 ≤ ¥100.50") ||
 		row0.Thumbnail == nil || row0.Thumbnail.Ref != appCapsuleRef(firstApp) || row0.Icon != "" {
@@ -417,7 +418,8 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	requireStoreOK(t, wire.CheckView(&overview))
 
 	// Wishlist row in auto-region mode should pick the JP/JPY legacy target and carry wide thumbnail + click action.
-	wishRows := overview.Sections[3].Items
+	wishTab := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabWishlist})
+	wishRows := wishTab.Sections[1].Items
 	if len(wishRows) != 2 || wishRows[0].Thumbnail == nil || !strings.HasPrefix(wishRows[0].Thumbnail.Ref, appCapsuleRef(firstApp)+":") ||
 		wishRows[0].Thumbnail.Aspect != wire.ThumbnailAspectWide || wishRows[0].Action == nil || wishRows[0].Action.ID != "wish-game-"+appIDText(firstApp) {
 		t.Fatalf("wishlist row missing Slice 3 thumbnail or Slice 4 action: %+v", wishRows)
@@ -425,7 +427,7 @@ func TestWishlistDetailAutoRegionAndArtworkFusion(t *testing.T) {
 	contains(t, wishRows[0].Subtitle, "JPY 1500.00")
 
 	// Open wishlist detail for priced game in auto-resolved JP region.
-	detail := act(t, h, nav, overview, wishRows[0].Action.ID, nil)
+	detail := act(t, h, nav, wishTab, wishRows[0].Action.ID, nil)
 	requireStoreOK(t, wire.CheckView(&detail))
 	if len(detail.Sections) < 2 || len(detail.Sections[0].Items) < 2 ||
 		detail.Sections[0].Items[0].Type != wire.ComponentButton ||

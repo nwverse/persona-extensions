@@ -197,11 +197,14 @@ func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			view := viewAnswer(t, h, nav)
 			assertNoFields(t, view)
-			if len(view.Sections) != 2 {
-				t.Fatalf("public mode overview has %d sections, want 2 (public card + wishlist)", len(view.Sections))
+			if len(view.Sections) != 3 {
+				t.Fatalf("public mode overview has %d sections, want 3 (tab bar + public card + deals spotlight)", len(view.Sections))
 			}
-			if view.Sections[0].Items[0].Type != wire.ComponentHeader {
-				t.Fatalf("public mode top section should start with header, got %q", view.Sections[0].Items[0].Type)
+			if view.Sections[0].Items[0].Type != wire.ComponentSegmented || len(view.Sections[0].Items[0].Choices) != 3 {
+				t.Fatalf("public mode top section should have 3-tab switcher, got %+v", view.Sections[0])
+			}
+			if view.Sections[1].Items[0].Type != wire.ComponentHeader {
+				t.Fatalf("public mode overview section should start with header, got %q", view.Sections[1].Items[0].Type)
 			}
 			if !hasLink(view, steamAPIKeyURL) || !hasLink(view, steamPrivacyURL) {
 				t.Fatal("public mode overview is missing API key or privacy official link")
@@ -212,12 +215,13 @@ func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
 			raw, _ := json.Marshal(view)
 			contains(t, string(raw), tc.modeTitle, tc.settingsPath, tc.playtimeHint, "localhost", "Synthetic Adventure", "-40%")
 
-			// Wishlist remains interactive and opens target-price detail view.
-			wishRow := view.Sections[1].Items[0]
+			// Wishlist remains interactive (both from spotlight and full Wishlist tab) and opens target-price detail view.
+			wishTab := act(t, h, nav, view, tabAction, map[string]string{tabField: tabWishlist})
+			wishRow := wishTab.Sections[1].Items[0]
 			if wishRow.Thumbnail == nil || wishRow.Action == nil {
 				t.Fatal("public mode wishlist row is missing thumbnail or tap action")
 			}
-			detail := act(t, h, nav, view, wishRow.Action.ID, nil)
+			detail := act(t, h, nav, wishTab, wishRow.Action.ID, nil)
 			detailRaw, _ := json.Marshal(detail)
 			contains(t, string(detailRaw), "Synthetic Adventure", wishlistTargetSaveAction)
 

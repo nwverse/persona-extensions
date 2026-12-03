@@ -647,36 +647,41 @@ func TestDeclarativeViews(t *testing.T) {
 	v := viewAnswer(t, h, nav)
 	raw, _ := json.Marshal(v)
 	contains(t, string(raw), "Playing Synthetic Adventure", "2 h 10 min", "Fixture Pilot", "-40%", "$3.99")
-	if len(v.Sections) != 5 || v.Sections[4].Title != english.backlog.title ||
-		v.Search == nil || v.Filter == nil ||
-		v.Sections[0].Items[0].Type != wire.ComponentHeader || v.Sections[0].Items[0].Avatar == nil ||
-		v.Sections[0].Items[1].Stats[1].Value != "3" ||
-		v.Sections[1].Items[0].Type != wire.ComponentGrid || len(v.Sections[1].Items[0].Tiles) != 2 {
-		t.Fatal("navigation is missing a section or a visual display control")
+	if len(v.Sections) != 4 ||
+		v.Sections[0].Items[0].Type != wire.ComponentSegmented || len(v.Sections[0].Items[0].Choices) != 5 ||
+		v.Sections[1].Items[0].Type != wire.ComponentHeader || v.Sections[1].Items[0].Avatar == nil ||
+		v.Sections[1].Items[1].Stats[1].Value != "3" ||
+		v.Sections[3].Items[0].Type != wire.ComponentGrid || len(v.Sections[3].Items[0].Tiles) != 2 {
+		t.Fatal("overview tab is missing workspace tabs, profile stats, deals spotlight, or recent gallery")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "steam-cache-v1", "profile.json")); err != nil {
 		t.Fatalf("configured environment did not receive the persistent cache: %v", err)
 	}
-	v = act(t, h, nav, v, v.Search.Action.ID, map[string]string{"q": "rally"})
-	library := v.Sections[2]
-	if len(library.Items) != 2 || library.Items[0].Type != wire.ComponentSegmented ||
-		library.Items[1].Title != "Zeta Rally" || library.Items[1].Thumbnail == nil || library.Items[1].Thumbnail.Aspect != wire.ThumbnailAspectWide {
-		t.Fatal("library search did not filter the displayed games with wide thumbnails")
+	// Switch to Library tab for search, sort, and backlog summary.
+	libView := act(t, h, nav, v, tabAction, map[string]string{tabField: tabLibrary})
+	if len(libView.Sections) != 3 || libView.Sections[2].Title != english.backlog.title || libView.Search == nil || libView.Filter == nil {
+		t.Fatal("library tab is missing backlog summary, search, or sort control")
 	}
-	v = act(t, h, nav, v, v.Filter.Action.ID, map[string]string{"q": "", "order": sortName})
-	if v.Filter.Value != sortName || v.Sections[2].Items[1].Title != "Alpha Café" {
+	libView = act(t, h, nav, libView, libView.Search.Action.ID, map[string]string{"q": "rally"})
+	libraryRows := componentRows(libView.Sections[1])
+	if len(libraryRows) != 1 || libraryRows[0].Title != "Zeta Rally" || libraryRows[0].Thumbnail == nil || libraryRows[0].Thumbnail.Aspect != wire.ThumbnailAspectWide {
+		t.Fatalf("library search did not filter the displayed games with wide thumbnails: %+v", libraryRows)
+	}
+	libView = act(t, h, nav, libView, libView.Filter.Action.ID, map[string]string{"q": "", "order": sortName})
+	libraryRows = componentRows(libView.Sections[1])
+	if libView.Filter.Value != sortName || len(libraryRows) < 2 || libraryRows[0].Title != "Alpha Café" {
 		t.Fatal("library name sort was not applied")
 	}
-	fromLibrary := act(t, h, nav, v, v.Sections[2].Items[2].Action.ID, nil)
-	fromRecent := act(t, h, nav, v, v.Sections[1].Items[0].Tiles[0].Action.ID, nil)
-	for _, detail := range []wire.View{fromLibrary, fromRecent} {
-		if len(detail.Sections) != 3 || detail.Sections[0].Items[0].Type != wire.ComponentImage || detail.Sections[0].Items[0].Src == nil {
-			t.Fatal("game detail is missing the top hero artwork")
+	fromLibrary := act(t, h, nav, libView, libraryRows[1].Action.ID, nil)
+	fromRecent := act(t, h, nav, v, v.Sections[3].Items[0].Tiles[0].Action.ID, nil)
+	for idx, detail := range []wire.View{fromLibrary, fromRecent} {
+		if len(detail.Sections) != 4 || detail.Sections[0].Items[0].Type != wire.ComponentImage || detail.Sections[0].Items[0].Src == nil {
+			t.Fatalf("game detail[%d] is missing the top hero artwork or sections (got %d)", idx, len(detail.Sections))
 		}
 		raw, _ := json.Marshal(detail)
 		contains(t, string(raw), "Synthetic Adventure", "2 of 3 unlocked", storeLink(firstApp))
 		back := act(t, h, nav, detail, "back", nil)
-		if back.Filter == nil || back.Filter.Value != sortName {
+		if idx == 0 && (back.Filter == nil || back.Filter.Value != sortName) {
 			t.Fatal("back lost the library state")
 		}
 	}
@@ -705,11 +710,21 @@ func TestDeclarativeViews(t *testing.T) {
 			t.Errorf("%s was not explicitly refreshed", path)
 		}
 	}
-	v = act(t, h, nav, v, "search", map[string]string{"q": f.key})
+	v = act(t, h, nav, libView, "search", map[string]string{"q": f.key})
 	raw, _ = json.Marshal(v)
 	if strings.Contains(string(raw), f.key) {
 		t.Fatal("search reflected the credential")
 	}
+}
+
+func componentRows(sec wire.Section) []wire.Component {
+	var rows []wire.Component
+	for _, item := range sec.Items {
+		if item.Type == wire.ComponentRow {
+			rows = append(rows, item)
+		}
+	}
+	return rows
 }
 
 func TestWishlistRowShowsOnlyPositiveDiscount(t *testing.T) {
@@ -720,8 +735,10 @@ func TestWishlistRowShowsOnlyPositiveDiscount(t *testing.T) {
 		{"zh-Hans", "-40%"},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
-			v := viewAnswer(t, h, wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale})
-			rows := v.Sections[3].Items
+			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
+			v := viewAnswer(t, h, nav)
+			v = act(t, h, nav, v, tabAction, map[string]string{tabField: tabWishlist})
+			rows := v.Sections[1].Items
 			if sale := rows[0]; sale.Value != "$3.99" || sale.Badge == nil || sale.Badge.Text != tc.discount || sale.Badge.Tone != wire.TonePositive ||
 				sale.Thumbnail == nil || sale.Thumbnail.Aspect != wire.ThumbnailAspectWide {
 				t.Errorf("sale row should show the price, green discount badge and wide thumbnail, got %q, %+v, %+v", sale.Value, sale.Badge, sale.Thumbnail)
@@ -772,8 +789,11 @@ func TestWishlistNamesFollowLocaleAndCacheScope(t *testing.T) {
 	contains(t, toolAnswer(t, h, "steam_wishlist", `{"limit":1}`), "Fixture Adventure")
 	firstTitle := func(h *exttest.Host, locale string) string {
 		t.Helper()
-		v := viewAnswer(t, h, wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: locale})
-		return v.Sections[3].Items[0].Title
+		v := viewAnswer(t, h, wire.UIParams{
+			Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: locale,
+			State: ext.EncodeState(pageState{Tab: tabWishlist}),
+		})
+		return v.Sections[1].Items[0].Title
 	}
 	if title := firstTitle(h, "ja-JP"); title != "Fixture Adventure" || lookups.Load() != 1 {
 		t.Fatalf("non-Chinese locale should reuse the English snapshot, got %q after %d requests", title, lookups.Load())
@@ -907,19 +927,28 @@ func TestNavigationPagerAndEmptySnapshots(t *testing.T) {
 	h := startTestHost(t, f, fixtureID, "", "")
 	p := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, Locale: "en", UIVersion: 12}
 	v := viewAnswer(t, h, p)
-	if v.Sections[1].Items[0].Title != english.noRecent || v.Sections[3].Items[0].Title != english.noWishes {
-		t.Fatal("explicit empty lists were treated as hidden")
+	if v.Sections[2].Items[0].Title != english.noRecent {
+		t.Fatalf("explicit empty recent list was treated as hidden: %+v", v.Sections[2])
 	}
-	if v.Sections[2].Items[0].Type != wire.ComponentSegmented || v.Sections[2].Items[1].Title != "Fixture 13" || v.Sections[2].Items[pageSize+1].Action.ID != "library-next" {
+	w := act(t, h, p, v, tabAction, map[string]string{tabField: tabWishlist})
+	if w.Sections[1].Items[0].Title != english.noWishes {
+		t.Fatalf("explicit empty wishlist was treated as hidden: %+v", w.Sections[1])
+	}
+	lib := act(t, h, p, v, tabAction, map[string]string{tabField: tabLibrary})
+	libRows := componentRows(lib.Sections[1])
+	if lib.Sections[1].Items[0].Type != wire.ComponentSegmented || len(libRows) != pageSize || libRows[0].Title != "Fixture 13" ||
+		lib.Sections[1].Items[len(lib.Sections[1].Items)-1].Action.ID != "library-next" {
 		t.Fatal("expected the first library page sorted by playtime")
 	}
-	v = act(t, h, p, v, "library-next", nil)
-	if len(v.Sections[2].Items) != 4 || v.Sections[2].Items[1].Title != "Fixture 01" ||
-		v.Sections[2].Items[3].Action.ID != "library-previous" {
+	lib = act(t, h, p, lib, "library-next", nil)
+	libRows = componentRows(lib.Sections[1])
+	if len(libRows) != 2 || libRows[0].Title != "Fixture 01" ||
+		lib.Sections[1].Items[len(lib.Sections[1].Items)-1].Action.ID != "library-previous" {
 		t.Fatal("expected only the remaining games on the last page")
 	}
-	v = act(t, h, p, v, "library-previous", nil)
-	if v.Sections[2].Items[1].Title != "Fixture 13" || f.hit(ownedPath) != 1 {
+	lib = act(t, h, p, lib, "library-previous", nil)
+	libRows = componentRows(lib.Sections[1])
+	if libRows[0].Title != "Fixture 13" || f.hit(ownedPath) != 1 {
 		t.Fatal("paging should reuse the local library")
 	}
 	contains(t, toolAnswer(t, h, "steam_wishlist", "{}"), `"wishlist_count":0`, `"items":[]`, `"discounted_count":0`)
@@ -967,10 +996,11 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			v := viewAnswer(t, h, nav)
+			v = act(t, h, nav, v, tabAction, map[string]string{tabField: tabLibrary})
 			if v.Filter == nil || len(v.Filter.Choices) != 3 || v.Filter.Choices[1].Value != sortLastPlayed || v.Filter.Choices[1].Title != tc.wantLastPlayedLabel {
 				t.Fatalf("missing last_played sort choice: %+v", v.Filter)
 			}
-			seg := v.Sections[2].Items[0]
+			seg := v.Sections[1].Items[0]
 			if seg.Type != wire.ComponentSegmented || seg.Name != playStatusField || seg.Value != playStatusAll ||
 				len(seg.Choices) != 3 || seg.Choices[2].Title != tc.wantUnplayedChoice {
 				t.Fatalf("unexpected play status segmented control: %+v", seg)
@@ -983,7 +1013,7 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 				t.Fatalf("sort did not switch to last_played: %+v", v.Filter)
 			}
 			// Under all + last_played: Delta Unplayed (highest rtime) then Beta Recent then Alpha Veteran.
-			rows := v.Sections[2].Items[1:]
+			rows := componentRows(v.Sections[1])
 			if rows[0].Title != "Delta Unplayed" || rows[1].Title != "Beta Recent" || rows[2].Title != "Alpha Veteran" {
 				t.Fatalf("unexpected last_played order under all: %q, %q, %q", rows[0].Title, rows[1].Title, rows[2].Title)
 			}
@@ -1000,15 +1030,16 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 			// Filter to Played: excludes 0-min Delta Unplayed and resets page from page 2 to page 0.
 			v = act(t, h, nav, v, "library-next", nil)
 			v = act(t, h, nav, v, playStatusAction, map[string]string{playStatusField: playStatusPlayed})
-			if v.Sections[2].Items[0].Value != playStatusPlayed || v.Sections[2].Items[1].Title != "Beta Recent" {
-				t.Fatalf("played filter did not exclude 0-min game or reset page: %+v", v.Sections[2].Items[:2])
+			rows = componentRows(v.Sections[1])
+			if v.Sections[1].Items[0].Value != playStatusPlayed || rows[0].Title != "Beta Recent" {
+				t.Fatalf("played filter did not exclude 0-min game or reset page: %+v", rows[:2])
 			}
-			raw, _ := json.Marshal(v.Sections[2])
+			raw, _ := json.Marshal(v.Sections[1])
 			assertHidden(t, string(raw), "Delta Unplayed")
 
 			// Verify 3★ (neutral tone) and 2★ (caution tone) badges and no last-played suffix when RtimeLastPlayed == 0.
 			var foundGamma, foundEpsilon, foundZeta bool
-			for _, item := range v.Sections[2].Items[1:] {
+			for _, item := range rows {
 				switch item.Title {
 				case "Gamma NoTimestamp":
 					foundGamma = true
@@ -1031,22 +1062,26 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 
 			// Filter to Unplayed: shows only 0-minute Delta Unplayed.
 			v = act(t, h, nav, v, playStatusAction, map[string]string{playStatusField: playStatusUnplayed})
-			if len(v.Sections[2].Items) != 2 || v.Sections[2].Items[1].Title != "Delta Unplayed" {
-				t.Fatalf("unplayed filter should show only 0-min games, got %+v", v.Sections[2].Items)
+			rows = componentRows(v.Sections[1])
+			if len(rows) != 1 || rows[0].Title != "Delta Unplayed" {
+				t.Fatalf("unplayed filter should show only 0-min games, got %+v", rows)
 			}
 
 			// Search + filter empty state keeps segmented control visible.
 			v = act(t, h, nav, v, "search", map[string]string{"q": "Beta"})
-			if len(v.Sections[2].Items) != 2 || v.Sections[2].Items[0].Type != wire.ComponentSegmented ||
-				v.Sections[2].Items[1].Type != wire.ComponentEmpty {
-				t.Fatalf("expected segmented control + empty state for empty search+filter, got %+v", v.Sections[2].Items)
+			if v.Sections[1].Items[0].Type != wire.ComponentSegmented {
+				t.Fatalf("expected segmented control to stay visible on empty search+filter, got %+v", v.Sections[1].Items)
+			}
+			lastItem := v.Sections[1].Items[len(v.Sections[1].Items)-1]
+			if lastItem.Type != wire.ComponentEmpty {
+				t.Fatalf("expected empty state at bottom of library section, got %+v", lastItem)
 			}
 			wantEmpty := english.noFilteredMatches
 			if tc.locale == "zh-Hans" {
 				wantEmpty = chinese.noFilteredMatches
 			}
-			if v.Sections[2].Items[1].Title != wantEmpty {
-				t.Fatalf("empty state = %q, want %q", v.Sections[2].Items[1].Title, wantEmpty)
+			if lastItem.Title != wantEmpty {
+				t.Fatalf("empty state = %q, want %q", lastItem.Title, wantEmpty)
 			}
 
 			// Reject invalid play-status action value.
@@ -1068,9 +1103,11 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 		h2 := startTestHost(t, f2, fixtureID, "", t.TempDir())
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans"}
 		v := viewAnswer(t, h2, nav)
+		v = act(t, h2, nav, v, tabAction, map[string]string{tabField: tabLibrary})
 		v = act(t, h2, nav, v, playStatusAction, map[string]string{playStatusField: playStatusUnplayed})
-		if len(v.Sections[2].Items) != 2 || v.Sections[2].Items[1].Title != chinese.noUnplayedGames {
-			t.Fatalf("expected noUnplayedGames empty state, got %+v", v.Sections[2].Items)
+		lastItem := v.Sections[1].Items[len(v.Sections[1].Items)-1]
+		if lastItem.Type != wire.ComponentEmpty || lastItem.Title != chinese.noUnplayedGames {
+			t.Fatalf("expected noUnplayedGames empty state, got %+v", lastItem)
 		}
 
 		f3 := newFakeSteam(t, time.Second)
@@ -1080,9 +1117,11 @@ func TestLibrarySortPlayStatusFilterAndRowDisplay(t *testing.T) {
 		h3 := startTestHost(t, f3, fixtureID, "", t.TempDir())
 		navEn := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en"}
 		v3 := viewAnswer(t, h3, navEn)
+		v3 = act(t, h3, navEn, v3, tabAction, map[string]string{tabField: tabLibrary})
 		v3 = act(t, h3, navEn, v3, playStatusAction, map[string]string{playStatusField: playStatusPlayed})
-		if len(v3.Sections[2].Items) != 2 || v3.Sections[2].Items[1].Title != english.noPlayedGames {
-			t.Fatalf("expected noPlayedGames empty state, got %+v", v3.Sections[2].Items)
+		lastItem3 := v3.Sections[1].Items[len(v3.Sections[1].Items)-1]
+		if lastItem3.Type != wire.ComponentEmpty || lastItem3.Title != english.noPlayedGames {
+			t.Fatalf("expected noPlayedGames empty state, got %+v", lastItem3)
 		}
 	})
 }

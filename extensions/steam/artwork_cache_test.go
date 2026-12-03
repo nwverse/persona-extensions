@@ -181,7 +181,7 @@ func TestArtworkPrewarmUsesVisibleLibraryPage(t *testing.T) {
 	})
 	nav := wire.UIParams{
 		Contribution: extensionID, Locale: "en", UIVersion: 12, Placement: wire.PlacementNavPage, Size: wire.SizeFull,
-		State: ext.EncodeState(pageState{Query: "fixture", Sort: sortName, PlayStatus: playStatusPlayed, LibraryPage: 1}),
+		State: ext.EncodeState(pageState{Tab: tabLibrary, Query: "fixture", Sort: sortName, PlayStatus: playStatusPlayed, LibraryPage: 1}),
 	}
 	visible := firstApp + pageSize
 	view := viewAnswer(t, h, nav)
