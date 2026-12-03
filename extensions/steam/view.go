@@ -28,6 +28,12 @@ const (
 	tabAction            = "tab"
 	tabField             = "tab"
 	openWishlistAction   = "open-wishlist"
+	wishFilterAction     = "wishlist-filter"
+	wishFilterField      = "wishlist_filter"
+	wishFilterAll        = "all"
+	wishFilterDiscount   = "discounted"
+	wishFilterTargetMet  = "target_met"
+	wishFilterHasTarget  = "has_target"
 	playStatusAction     = "play-status"
 	playStatusField      = "play_status"
 	ratingFilterAction   = "rating-filter"
@@ -63,6 +69,7 @@ type pageState struct {
 	TagFilter      string      `json:"tag_filter,omitempty"`
 	RecentPage     int         `json:"recent_page,omitempty"`
 	LibraryPage    int         `json:"library_page,omitempty"`
+	WishFilter     string      `json:"wishlist_filter,omitempty"`
 	WishPage       int         `json:"wishlist_page,omitempty"`
 	AppID          uint32      `json:"appid,omitempty"`
 	From           string      `json:"from,omitempty"`
@@ -113,6 +120,15 @@ func validBacklogFilter(v string) bool {
 func validRatingFilter(v string) bool {
 	switch v {
 	case ratingFilterAll, ratingFilterRated, ratingFilter4Plus:
+		return true
+	default:
+		return false
+	}
+}
+
+func validWishFilter(v string) bool {
+	switch v {
+	case wishFilterAll, wishFilterDiscount, wishFilterTargetMet, wishFilterHasTarget:
 		return true
 	default:
 		return false
@@ -238,6 +254,12 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if !validRatingFilter(st.RatingFilter) {
 		return pageState{}, invalid(t.invalidPage)
 	}
+	if st.WishFilter == "" {
+		st.WishFilter = wishFilterAll
+	}
+	if !validWishFilter(st.WishFilter) {
+		return pageState{}, invalid(t.invalidPage)
+	}
 	if st.TonightBudget != "" && !validTonightBudget(st.TonightBudget) {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -290,6 +312,12 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case openWishlistAction:
 		st.Tab = tabWishlist
 		st.clearSubViews()
+	case wishFilterAction:
+		wf := r.Values[wishFilterField]
+		if !validWishFilter(wf) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.WishFilter, st.WishPage = wf, 0
 	case "refresh":
 		refresh = true
 		st.clearSubViews()
@@ -786,26 +814,37 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 
 	wishes, wishCountry := d.wishlistWithCountry(ctx, p, t.storeLanguage, refresh)
 	var wishTargets map[uint32]WishlistTarget
+	var histories map[uint32]PriceHistory
 	if wishes.Data != nil {
 		if steamID, issue := d.wishlistID(p); issue == "" {
 			wishTargets, _ = d.effectiveWishlistTargetsForView(steamID, wishCountry, wishes.Data.Items)
-		}
-		if a.images != nil && st.WishPage > 0 {
-			start, end := window(len(wishes.Data.Items), &st.WishPage)
-			ids := make([]uint32, 0, end-start)
-			for _, item := range wishes.Data.Items[start:end] {
-				ids = append(ids, item.AppID)
-			}
-			a.images.prewarmArtwork(ids, epoch)
+			histories = d.wishlistPriceHistories(steamID, wishCountry, wishes.Data.Items)
 		}
 	}
 
-	wl := wishlistSection(t, wishes, &st, wishTargets)
+	now := d.wishlistNow()
+	wl, visibleIDs := wishlistTabListSection(t, wishes, &st, wishTargets, histories, now)
 	wl.Link = &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}}
+
+	sections := []wire.Section{workspaceNavSection(t, tabWishlist, publicOnly)}
+	var artworkIDs []uint32
+	if st.WishFilter == wishFilterAll && st.WishPage == 0 {
+		if radar, ids := wishlistDealRadarSection(t, wishes, wishTargets, histories, now); radar != nil {
+			sections = append(sections, *radar)
+			artworkIDs = append(artworkIDs, ids...)
+		}
+	}
+	sections = append(sections, wl)
+	if st.WishPage > 0 || st.WishFilter != wishFilterAll {
+		artworkIDs = append(artworkIDs, visibleIDs...)
+	}
+	if a.images != nil && len(artworkIDs) > 0 {
+		a.images.prewarmArtwork(artworkIDs, epoch)
+	}
 
 	return &wire.View{
 		Title:        "Steam",
-		Sections:     []wire.Section{workspaceNavSection(t, tabWishlist, publicOnly), wl},
+		Sections:     sections,
 		State:        ext.EncodeState(st),
 		RefreshAfter: int(wishlistTTL.Seconds()),
 	}

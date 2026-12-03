@@ -36,6 +36,8 @@ type text struct {
 	achDetail                              achievementDetailText
 	backlog                                backlogText
 	wishTarget                             wishlistTargetText
+	wishRadar                              wishlistRadarText
+	wishHistory                            wishlistHistoryText
 	recap                                  recapText
 	memory                                 memoryText
 	guide                                  setupGuideText
@@ -259,6 +261,44 @@ type wishlistTargetText struct {
 	rowHint, metBadge, metBannerTitle, metBannerDetail                string
 }
 
+type wishlistRadarText struct {
+	sectionTitle     string
+	statTotal        string
+	statDiscounted   string
+	statTargetMet    string
+	statLocalLow     string
+	statFree         string
+	noDealsHint      string
+	localLowBadge    string
+	giveawayBadge    string
+	filterAll        string
+	filterDiscounted string
+	filterTargetMet  string
+	filterHasTarget  string
+	emptyDiscounted  string
+	emptyTargetMet   string
+	emptyHasTarget   string
+}
+
+type wishlistHistoryText struct {
+	sectionTitle     string
+	observedSeries   string
+	targetSeries     string
+	chartDetail      string
+	collectingTitle  string
+	collectingDetail string
+	targetPrice      string
+	notSet           string
+	setTargetHint    string
+	targetMetBelow   string
+	targetGap        string
+	currencyMismatch string
+	observations     string
+	obsNone          string
+	obsSingle        string
+	obsRange         string
+}
+
 type storageGroupText struct {
 	title    string
 	subtitle string
@@ -430,6 +470,42 @@ var english = text{
 		metBadge:         "Target met",
 		metBannerTitle:   "Target price reached",
 		metBannerDetail:  "Current Steam Store price is at or below your target (%s).",
+	},
+	wishRadar: wishlistRadarText{
+		sectionTitle:     "Deal Radar spotlight",
+		statTotal:        "Wishlist",
+		statDiscounted:   "Discounted",
+		statTargetMet:    "Target met",
+		statLocalLow:     "Local low",
+		statFree:         "Free / Giveaway",
+		noDealsHint:      "No active wishlist deals right now. Open any game below to set a target price.",
+		localLowBadge:    "Local low",
+		giveawayBadge:    "Free",
+		filterAll:        "All",
+		filterDiscounted: "Discounted",
+		filterTargetMet:  "Target met",
+		filterHasTarget:  "Has target",
+		emptyDiscounted:  "No wishlist games are currently discounted.",
+		emptyTargetMet:   "No wishlist games have reached your target price yet.",
+		emptyHasTarget:   "No target prices set yet. Open any wishlist game to set one.",
+	},
+	wishHistory: wishlistHistoryText{
+		sectionTitle:     "Local price history",
+		observedSeries:   "Observed price",
+		targetSeries:     "Target price",
+		chartDetail:      "Observed %s to %s (%s)",
+		collectingTitle:  "Observing prices locally",
+		collectingDetail: "A price trend chart appears after 2 or more daily snapshots in this region.",
+		targetPrice:      "Target price",
+		notSet:           "Not set",
+		setTargetHint:    "Set below to track drops",
+		targetMetBelow:   "Target met · %s below",
+		targetGap:        "%s above target",
+		currencyMismatch: "Saved in %s",
+		observations:     "Snapshots",
+		obsNone:          "No snapshots yet",
+		obsSingle:        "Observed on %s",
+		obsRange:         "%s – %s",
 	},
 	recap: recapText{
 		title: "Playtime recap", period: "Period", invalidArgs: "Use month, quarter, year or all, with top_n from 1 to 20.",
@@ -827,6 +903,42 @@ var chinese = text{
 		metBadge:         "已达目标价",
 		metBannerTitle:   "已达到目标价",
 		metBannerDetail:  "当前 Steam 商店售价已低于或等于你设定的目标价（%s）。",
+	},
+	wishRadar: wishlistRadarText{
+		sectionTitle:     "促销雷达精选",
+		statTotal:        "愿望单总数",
+		statDiscounted:   "打折中",
+		statTargetMet:    "已达目标价",
+		statLocalLow:     "破本地低价",
+		statFree:         "限时免费 / 免费",
+		noDealsHint:      "当前愿望单暂无促销，点击下方任意游戏即可设置目标价持续追踪。",
+		localLowBadge:    "破本地低价",
+		giveawayBadge:    "限时免费",
+		filterAll:        "全部",
+		filterDiscounted: "打折中",
+		filterTargetMet:  "已达目标价",
+		filterHasTarget:  "已设目标价",
+		emptyDiscounted:  "当前愿望单中没有正在打折的游戏。",
+		emptyTargetMet:   "当前愿望单中还没有达到目标价的游戏。",
+		emptyHasTarget:   "还没有为愿望单游戏设置目标价，点击任意游戏即可设置。",
+	},
+	wishHistory: wishlistHistoryText{
+		sectionTitle:     "本机价格走势",
+		observedSeries:   "观测价格",
+		targetSeries:     "目标价",
+		chartDetail:      "观测区间 %s 至 %s（%s）",
+		collectingTitle:  "正在本机观测价格",
+		collectingDetail: "本机累计记录至少 2 次不同日期的同区报价后，将自动展示价格走势图。",
+		targetPrice:      "目标价",
+		notSet:           "未设置",
+		setTargetHint:    "可在下方设置降价提醒",
+		targetMetBelow:   "已达标 · 低于目标 %s",
+		targetGap:        "距目标还差 %s",
+		currencyMismatch: "已设为 %s 目标价",
+		observations:     "观测样本",
+		obsNone:          "暂未记录",
+		obsSingle:        "已记录 %s",
+		obsRange:         "%s 至 %s",
 	},
 	recap: recapText{
 		title: "游玩复盘", period: "周期", invalidArgs: "请选择 month、quarter、year 或 all，top_n 可设为 1–20。",
