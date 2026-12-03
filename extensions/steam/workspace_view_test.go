@@ -31,8 +31,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		txt      *text
 		wantTabs []string
 	}{
-		{"en-US", &english, []string{"Overview", "Library", "Wishlist", "Store", "Insights"}},
-		{"zh-Hans-CN", &chinese, []string{"总览", "游戏库", "愿望单", "商店", "洞察"}},
+		{"en-US", &english, []string{"Overview", "Library", "Wishlist", "Store", "Topics", "Insights"}},
+		{"zh-Hans-CN", &chinese, []string{"总览", "游戏库", "愿望单", "商店", "专题", "洞察"}},
 	} {
 		t.Run("configured/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
@@ -42,9 +42,9 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("pageState too large: %d bytes", len(overview.State))
 			}
 
-			// Verify native wire.View.Tabs workspace bar.
-			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != 5 {
-				t.Fatalf("expected 5-tab native Tabs bar on overview, got %+v", overview.Tabs)
+			// Verify native wire.View.Tabs workspace bar (6 tabs).
+			if overview.Tabs == nil || overview.Tabs.Name != tabField || overview.Tabs.Value != tabOverview || len(overview.Tabs.Items) != 6 {
+				t.Fatalf("expected 6-tab native Tabs bar on overview, got %+v", overview.Tabs)
 			}
 			for i, want := range tc.wantTabs {
 				if overview.Tabs.Items[i].Title != want {
@@ -73,8 +73,8 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 				t.Fatalf("view-all-wishlist did not switch to wishlist tab: %+v", fromSpotlight.Tabs)
 			}
 
-			// Visit every one of the 5 tabs and validate wire conformance & no play icon.
-			for _, tab := range []string{tabOverview, tabLibrary, tabWishlist, tabStore, tabInsights} {
+			// Visit every one of the 6 tabs and validate wire conformance & no play icon.
+			for _, tab := range []string{tabOverview, tabLibrary, tabWishlist, tabStore, tabTopics, tabInsights} {
 				v := act(t, h, nav, overview, tabAction, map[string]string{tabField: tab})
 				raw, _ := json.Marshal(v)
 				if err := exttest.CheckView(raw, false); err != nil {
@@ -112,9 +112,10 @@ func TestWorkspaceFiveTabsAndPublicTierBilingual(t *testing.T) {
 		} {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			pubOverview := viewAnswer(t, hPub, nav)
-			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 3 ||
-				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabWishlist || pubOverview.Tabs.Items[2].Value != tabStore {
-				t.Fatalf("public mode should show 3 native tabs (overview/wishlist/store), got %+v", pubOverview.Tabs)
+			if pubOverview.Tabs == nil || len(pubOverview.Tabs.Items) != 4 ||
+				pubOverview.Tabs.Items[0].Value != tabOverview || pubOverview.Tabs.Items[1].Value != tabWishlist ||
+				pubOverview.Tabs.Items[2].Value != tabStore || pubOverview.Tabs.Items[3].Value != tabTopics {
+				t.Fatalf("public mode should show 4 native tabs (overview/wishlist/store/topics), got %+v", pubOverview.Tabs)
 			}
 			pubStore := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabStore})
 			raw, _ := json.Marshal(pubStore)

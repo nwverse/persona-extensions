@@ -203,8 +203,8 @@ func TestPublicModeOverviewCardAndWishlistBilingual(t *testing.T) {
 			if len(view.Sections) != 2 {
 				t.Fatalf("public mode overview has %d sections, want 2 (public card + deals spotlight)", len(view.Sections))
 			}
-			if view.Tabs == nil || len(view.Tabs.Items) != 3 {
-				t.Fatalf("public mode should have 3 native tabs, got %+v", view.Tabs)
+			if view.Tabs == nil || len(view.Tabs.Items) != 4 {
+				t.Fatalf("public mode should have 4 native tabs, got %+v", view.Tabs)
 			}
 			if view.Sections[0].Items[0].Type != wire.ComponentHeader {
 				t.Fatalf("public mode overview section should start with header, got %q", view.Sections[0].Items[0].Type)

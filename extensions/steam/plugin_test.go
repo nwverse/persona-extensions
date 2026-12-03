@@ -649,7 +649,7 @@ func TestDeclarativeViews(t *testing.T) {
 	raw, _ := json.Marshal(v)
 	contains(t, string(raw), "Playing Synthetic Adventure", "2 h 10 min", "Fixture Pilot", "-40%", "$3.99")
 	if len(v.Sections) != 3 ||
-		v.Tabs == nil || len(v.Tabs.Items) != 5 || v.Tabs.Value != tabOverview ||
+		v.Tabs == nil || len(v.Tabs.Items) != 6 || v.Tabs.Value != tabOverview ||
 		v.Sections[0].Items[0].Type != wire.ComponentHeader || v.Sections[0].Items[0].Avatar == nil ||
 		v.Sections[0].Items[1].Stats[1].Value != "3" ||
 		v.Sections[2].Items[0].Type != wire.ComponentGrid || len(v.Sections[2].Items[0].Tiles) != 2 {

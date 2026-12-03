@@ -44,6 +44,7 @@ type text struct {
 	guide                                  setupGuideText
 	storeUI                                publicStoreText
 	storage                                storageText
+	topics                                 topicsText
 
 	inboxPrice, inboxGiveaway, inboxRelease, inboxDemo, inboxRoundup string
 	inboxGiveawayHint, inboxReleaseHint, inboxDemoHint               string
@@ -268,7 +269,7 @@ type publicStoreText struct {
 }
 
 type workspaceTabsText struct {
-	overview, library, wishlist, store, insights string
+	overview, library, wishlist, store, topics, insights string
 }
 
 type overviewUIText struct {
@@ -459,6 +460,95 @@ type storageText struct {
 	cacheGroups      map[string]storageGroupText
 }
 
+type topicsText struct {
+	hubTitle               string
+	hubSubtitle            string
+	localBadge             string
+	savedSection           string
+	emptyTitle             string
+	emptyDetail            string
+	storeUnavailable       string
+	countsFmt              string
+	updatedOn              string
+	startersSection        string
+	libraryStartersHeading string
+	starterPlaytimeFmt     string
+	aiBadge                string
+	showcaseHeading        string
+	showcaseBtnFmt         string
+	appIDLabel             string
+	appIDPlaceholder       string
+	appIDDetail            string
+	gameNameLabel          string
+	gameNamePlaceholder    string
+	buildCustomBtn         string
+	composeFooter          string
+	invalidAppID           string
+	contextSaveFailed      string
+
+	openTopicBtn  string
+	buildTopicBtn string
+	refreshWithAI string
+	topicNotFound string
+
+	modeSections string
+	modeTables   string
+	modeDrills   string
+	modeSources  string
+
+	patchStaleBadge     string
+	patchStaleTitle     string
+	patchStaleDetailFmt string
+	mahjongHookTitle    string
+	mahjongHookDetail   string
+	moduleBadge         string
+
+	sectionsListTitle string
+	activeSection     string
+	noSections        string
+	sectionKinds      map[string]string
+
+	wikiSearchPlaceholder string
+	wikiQueryBannerFmt    string
+	wikiClearSearch       string
+	noTables              string
+	noTableMatches        string
+	tableTruncatedFmt     string
+	tableTagsFmt          string
+
+	noDrills           string
+	drillQuestionLabel string
+	drillAttemptsLabel string
+	drillAccuracyLabel string
+	drillPerItemFmt    string
+	drillDifficultyFmt string
+	drillCorrectBadge  string
+	drillYourPickBadge string
+	drillCorrectTitle  string
+	drillWrongTitle    string
+	drillCorrectToast  string
+	drillWrongToast    string
+	drillPrevBtn       string
+	drillNextBtn       string
+	drillsListTitle    string
+	drillActiveBadge   string
+	drillAttemptFailed string
+
+	sourcesTitle        string
+	noSources           string
+	manageTitle         string
+	metaAppID           string
+	metaUpdated         string
+	metaSyncedNews      string
+	metaTags            string
+	metaModules         string
+	openGameDetailBtn   string
+	deleteTopicBtn      string
+	confirmDeleteTopic  string
+	deletedToast        string
+	deleteFailed        string
+}
+
 func (s *storageText) entryCount(n int) string {
 	if n == 1 && s.entryOne != "" {
 		return fmt.Sprintf(s.entryOne, n)
@@ -508,6 +598,7 @@ var english = text{
 		library:  "Library",
 		wishlist: "Wishlist",
 		store:    "Store",
+		topics:   "Topics",
 		insights: "Insights",
 	},
 	overviewUI: overviewUIText{
@@ -950,6 +1041,100 @@ var english = text{
 			friendsCacheGroup:  {title: "Friends Radar", subtitle: "Opt-in friend roster and presence snapshots"},
 		},
 	},
+	topics: topicsText{
+		hubTitle:               "Game Topics",
+		hubSubtitle:            "Structured guides, searchable Wiki tables, and interactive drills saved locally for zero-token reading and practice. Building or refreshing with AI explicitly opens Persona compose.",
+		localBadge:             "Local · 0 Token",
+		savedSection:           "Saved topics",
+		emptyTitle:             "No game topics saved yet",
+		emptyDetail:            "Browsing guides, searching Wiki tables, and practicing drills run 100% locally with zero tokens. Pick a game below to build your first topic with AI.",
+		storeUnavailable:       "Could not read saved game topics.",
+		countsFmt:              "%d sections · %d tables · %d drills",
+		updatedOn:              "Updated %s",
+		startersSection:        "Build a topic with AI",
+		libraryStartersHeading: "From your Steam library",
+		starterPlaytimeFmt:     "Total playtime %s · Build topic with AI",
+		aiBadge:                "AI",
+		showcaseHeading:        "Popular showcase games",
+		showcaseBtnFmt:         "Build: %s (%d)",
+		appIDLabel:             "Steam AppID or Store URL",
+		appIDPlaceholder:       "e.g. 646570",
+		appIDDetail:            "Enter any positive Steam AppID or Steam Store game URL.",
+		gameNameLabel:          "Game name (optional)",
+		gameNamePlaceholder:    "e.g. Slay the Spire",
+		buildCustomBtn:         "Build Topic with AI",
+		composeFooter:          "Tapping an AI build or refresh action saves local handoff context and opens Persona compose with the matching quick prompt.",
+		invalidAppID:           "Enter a valid positive Steam AppID or Steam Store /app/<id> URL.",
+		contextSaveFailed:      "Could not save local topic handoff context.",
+
+		openTopicBtn:  "Open Topic",
+		buildTopicBtn: "Build Topic with AI",
+		refreshWithAI: "Refresh topic with AI",
+		topicNotFound: "This game topic is no longer saved locally.",
+
+		modeSections: "Guide",
+		modeTables:   "Wiki Tables",
+		modeDrills:   "Drills",
+		modeSources:  "Sources",
+
+		patchStaleBadge:     "Update",
+		patchStaleTitle:     "New patch detected — refresh topic with AI",
+		patchStaleDetailFmt: "%s (%s) is newer than the last synced update (%s).",
+		mahjongHookTitle:    "Riichi Mahjong trainer module ready",
+		mahjongHookDetail:   "This topic enables the mahjong_trainer module. Its interactive 14-tile trainer UI lands next; sections, Wiki tables, and decision drills are ready to use below.",
+		moduleBadge:         "Module",
+
+		sectionsListTitle: "Chapters",
+		activeSection:     "Reading",
+		noSections:        "No guide chapters have been saved for this topic yet.",
+		sectionKinds: map[string]string{
+			"overview":     "Overview",
+			"builds":       "Builds",
+			"tips":         "Tips",
+			"achievements": "Achievements",
+			"custom":       "Guide",
+		},
+
+		wikiSearchPlaceholder: "Search Wiki tables by keyword",
+		wikiQueryBannerFmt:    "Filtered Wiki tables by %q",
+		wikiClearSearch:       "Clear search",
+		noTables:              "No Wiki reference tables have been saved for this topic yet.",
+		noTableMatches:        "No Wiki tables match %q.",
+		tableTruncatedFmt:     "Showing %d of %d columns and %d of %d rows. Use keyword search to narrow results.",
+		tableTagsFmt:          "Tags: %s",
+
+		noDrills:           "No decision drills have been saved for this topic yet.",
+		drillQuestionLabel: "Question",
+		drillAttemptsLabel: "Attempts",
+		drillAccuracyLabel: "Accuracy",
+		drillPerItemFmt:    "This drill: %d/%d correct",
+		drillDifficultyFmt: "Difficulty: %s",
+		drillCorrectBadge:  "Correct",
+		drillYourPickBadge: "Your pick",
+		drillCorrectTitle:  "Correct!",
+		drillWrongTitle:    "Not quite — best choice is %s.",
+		drillCorrectToast:  "Correct choice recorded.",
+		drillWrongToast:    "Attempt recorded. Check the explanation below.",
+		drillPrevBtn:       "Previous question",
+		drillNextBtn:       "Next question",
+		drillsListTitle:    "All drills",
+		drillActiveBadge:   "Current",
+		drillAttemptFailed: "Could not record drill attempt.",
+
+		sourcesTitle:       "Reference sources",
+		noSources:          "No external reference sources have been recorded for this topic.",
+		manageTitle:        "Topic details & actions",
+		metaAppID:          "Steam AppID",
+		metaUpdated:        "Last updated",
+		metaSyncedNews:     "Synced official news",
+		metaTags:           "Tags",
+		metaModules:        "Modules",
+		openGameDetailBtn:  "Open Game Detail",
+		deleteTopicBtn:     "Delete topic",
+		confirmDeleteTopic: "Delete this saved local game topic, including its guide chapters, Wiki tables, and drill stats?",
+		deletedToast:       "Game topic deleted.",
+		deleteFailed:       "Could not delete this game topic.",
+	},
 	inboxPrice: "Wishlist price alert", inboxGiveaway: "100% off", inboxRelease: "Released on Steam", inboxDemo: "Demo available",
 	inboxRoundup: "Top wishlist deals", inboxGiveawayHint: "Check the Steam Store page to claim this limited-time offer.",
 	inboxReleaseHint: "This wishlist game has launched. Open its Steam Store page for details.", inboxDemoHint: "Open the Steam Store page to try the free demo.",
@@ -1073,6 +1258,7 @@ var chinese = text{
 		library:  "游戏库",
 		wishlist: "愿望单",
 		store:    "商店",
+		topics:   "专题",
 		insights: "洞察",
 	},
 	overviewUI: overviewUIText{
@@ -1514,6 +1700,100 @@ var chinese = text{
 			publicCacheGroup:   {title: "公开商店浏览与搜索", subtitle: "精选特惠、热销榜单、搜索与商店详情"},
 			friendsCacheGroup:  {title: "好友开黑雷达", subtitle: "可选开启的好友名单与在线状态快照"},
 		},
+	},
+	topics: topicsText{
+		hubTitle:               "游戏专题",
+		hubSubtitle:            "本地持久化的结构化攻略、可搜索速查 Wiki 与互动练习台，浏览、检索与练习完全本地零 Token；仅在点击 AI 构建或刷新时打开 Persona 对话框。",
+		localBadge:             "本地 · 零 Token",
+		savedSection:           "已保存专题",
+		emptyTitle:             "还没有保存的游戏专题",
+		emptyDetail:            "阅读攻略、检索速查表与做决策练习均在本地运行、零 Token 消耗。从下方任选一款游戏，即可一键唤起 AI 生成首个专题。",
+		storeUnavailable:       "暂时无法读取本地游戏专题数据。",
+		countsFmt:              "%d 章节 · %d 速查表 · %d 练习题",
+		updatedOn:              "更新于 %s",
+		startersSection:        "一键用 AI 构建专题",
+		libraryStartersHeading: "来自你的 Steam 游戏库",
+		starterPlaytimeFmt:     "总游玩 %s · 用 AI 构建专题",
+		aiBadge:                "AI",
+		showcaseHeading:        "热门示例游戏",
+		showcaseBtnFmt:         "一键建专题：%s (%d)",
+		appIDLabel:             "Steam AppID 或商店链接",
+		appIDPlaceholder:       "例如 646570",
+		appIDDetail:            "输入任意正整数 Steam AppID 或 Steam 商店游戏链接。",
+		gameNameLabel:          "游戏名称（可选）",
+		gameNamePlaceholder:    "例如 杀戮尖塔",
+		buildCustomBtn:         "用 AI 构建专题",
+		composeFooter:          "点击 AI 构建或刷新会先写入本地上下文，再打开 Persona 对话框并填入对应的快捷指令。",
+		invalidAppID:           "请输入有效的正整数 Steam AppID 或包含 /app/<id> 的 Steam 商店链接。",
+		contextSaveFailed:      "暂时无法保存专题上下文。",
+
+		openTopicBtn:  "打开专题",
+		buildTopicBtn: "用 AI 构建专题",
+		refreshWithAI: "用 AI 刷新专题",
+		topicNotFound: "这个游戏专题在本地已不存在。",
+
+		modeSections: "攻略",
+		modeTables:   "速查表",
+		modeDrills:   "练习台",
+		modeSources:  "来源",
+
+		patchStaleBadge:     "有更新",
+		patchStaleTitle:     "检测到新补丁 — 建议用 AI 刷新专题",
+		patchStaleDetailFmt: "「%s」（%s）晚于本专题已同步的官方更新日期（%s）。",
+		mahjongHookTitle:    "已声明日麻练习模块",
+		mahjongHookDetail:   "本专题已启用 mahjong_trainer 模块；14 张何切交互练习台将在下一阶段接入，当前已可浏览攻略章节、速查表与决策练习题。",
+		moduleBadge:         "扩展模块",
+
+		sectionsListTitle: "章节目录",
+		activeSection:     "阅读中",
+		noSections:        "该专题尚未保存任何攻略章节。",
+		sectionKinds: map[string]string{
+			"overview":     "总览",
+			"builds":       "构筑",
+			"tips":         "技巧",
+			"achievements": "成就",
+			"custom":       "攻略",
+		},
+
+		wikiSearchPlaceholder: "按关键词搜索速查表",
+		wikiQueryBannerFmt:    "已按关键词 %q 过滤速查表",
+		wikiClearSearch:       "清除搜索",
+		noTables:              "该专题尚未保存任何速查 Wiki 表。",
+		noTableMatches:        "没有匹配 %q 的速查表内容。",
+		tableTruncatedFmt:     "当前展示 %d/%d 列、%d/%d 行，可使用关键词搜索缩小范围。",
+		tableTagsFmt:          "标签：%s",
+
+		noDrills:           "该专题尚未保存任何决策练习题。",
+		drillQuestionLabel: "当前题号",
+		drillAttemptsLabel: "累计作答",
+		drillAccuracyLabel: "总正确率",
+		drillPerItemFmt:    "本题战绩：%d/%d 正确",
+		drillDifficultyFmt: "难度：%s",
+		drillCorrectBadge:  "正解",
+		drillYourPickBadge: "你的选择",
+		drillCorrectTitle:  "回答正确！",
+		drillWrongTitle:    "回答有误 — 最佳选项为 %s。",
+		drillCorrectToast:  "回答正确，已记录练习成绩。",
+		drillWrongToast:    "已记录本次作答，可查看下方解析。",
+		drillPrevBtn:       "上一题",
+		drillNextBtn:       "下一题",
+		drillsListTitle:    "全部练习题",
+		drillActiveBadge:   "当前",
+		drillAttemptFailed: "暂时无法记录练习作答。",
+
+		sourcesTitle:       "参考来源",
+		noSources:          "该专题尚未记录外部参考来源。",
+		manageTitle:        "专题信息与管理",
+		metaAppID:          "Steam AppID",
+		metaUpdated:        "最后更新",
+		metaSyncedNews:     "已同步官方更新",
+		metaTags:           "标签",
+		metaModules:        "启用模块",
+		openGameDetailBtn:  "打开游戏详情",
+		deleteTopicBtn:     "删除专题",
+		confirmDeleteTopic: "确定要删除这个本地保存的游戏专题（含攻略章节、速查表与练习记录）吗？",
+		deletedToast:       "已删除该游戏专题。",
+		deleteFailed:       "暂时无法删除该游戏专题。",
 	},
 	inboxPrice: "愿望单价格提醒", inboxGiveaway: "喜加一", inboxRelease: "Steam 已发售", inboxDemo: "免费试玩已开放",
 	inboxRoundup: "愿望单大促精选", inboxGiveawayHint: "前往 Steam 商店页面查看并领取限时免费优惠。",

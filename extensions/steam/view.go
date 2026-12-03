@@ -91,6 +91,13 @@ type pageState struct {
 	TargetAccount   string      `json:"target_account,omitempty"`
 	Recap           recapPeriod `json:"recap,omitempty"`
 	InsightsView    string      `json:"insights_view,omitempty"`
+	TopicAppID      uint32      `json:"topic_appid,omitempty"`
+	TopicView       string      `json:"topic_view,omitempty"`
+	TopicSection    string      `json:"topic_sec,omitempty"`
+	TopicQuery      string      `json:"topic_q,omitempty"`
+	TopicDrillIdx   int         `json:"topic_drill,omitempty"`
+	TopicDrillPick  int         `json:"topic_pick,omitempty"`
+	TopicReturnFrom string      `json:"topic_ret,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
@@ -107,11 +114,18 @@ func (st *pageState) clearSubViews() {
 	st.FriendCoopName = ""
 	st.BacklogAccount = ""
 	st.TargetAccount = ""
+	st.TopicAppID = 0
+	st.TopicView = ""
+	st.TopicSection = ""
+	st.TopicQuery = ""
+	st.TopicDrillIdx = 0
+	st.TopicDrillPick = 0
+	st.TopicReturnFrom = ""
 }
 
 func validTab(tab string) bool {
 	switch tab {
-	case tabOverview, tabLibrary, tabWishlist, tabStore, tabInsights:
+	case tabOverview, tabLibrary, tabWishlist, tabStore, tabTopics, tabInsights:
 		return true
 	default:
 		return false
@@ -227,6 +241,9 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		}
 		subViews++
 	}
+	if st.TopicAppID != 0 {
+		subViews++
+	}
 	if subViews > 1 {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -311,8 +328,28 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.StoreReturnFrom != tonightSection {
 		return pageState{}, invalid(t.invalidPage)
 	}
+	if st.TopicView != "" && !validTopicView(st.TopicView) {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.TopicDrillIdx < 0 || st.TopicDrillIdx >= maxTopicDrills ||
+		st.TopicDrillPick < 0 || st.TopicDrillPick > maxTopicChoices {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.TopicAppID == 0 {
+		st.TopicView, st.TopicSection, st.TopicQuery, st.TopicReturnFrom = "", "", "", ""
+		st.TopicDrillIdx, st.TopicDrillPick = 0, 0
+	} else if st.TopicReturnFrom != "" &&
+		st.TopicReturnFrom != recentSection &&
+		st.TopicReturnFrom != librarySection &&
+		st.TopicReturnFrom != wishSection &&
+		st.TopicReturnFrom != storeSection &&
+		st.TopicReturnFrom != tonightSection {
+		return pageState{}, invalid(t.invalidPage)
+	}
 	st.Query = a.viewQuery(st.Query)
 	st.StoreQuery = a.viewQuery(st.StoreQuery)
+	st.TopicQuery = a.viewQuery(st.TopicQuery)
+	st.TopicSection = cleanText(st.TopicSection, maxTopicIDRunes)
 	st.TagFilter = a.viewTagFilter(st.TagFilter)
 	st.FriendCoopName = cleanText(st.FriendCoopName, nameRunes)
 	return st, nil
@@ -519,7 +556,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.TagFilter = ""
 		st.LibraryPage = 0
 	case "back":
-		if st.AppID != 0 && st.From == storeSection && st.StoreReturnFrom != "" {
+		if st.TopicAppID != 0 && st.TopicReturnFrom != "" {
+			appID, returnFrom := st.TopicAppID, st.TopicReturnFrom
+			st.clearSubViews()
+			st.AppID, st.From = appID, returnFrom
+		} else if st.AppID != 0 && st.From == storeSection && st.StoreReturnFrom != "" {
 			appID, returnFrom := st.AppID, st.StoreReturnFrom
 			st.clearSubViews()
 			st.AppID, st.From = appID, returnFrom
@@ -529,6 +570,48 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		} else {
 			st.clearSubViews()
 		}
+	case topicViewAction:
+		tv := r.Values[topicViewField]
+		if st.TopicAppID == 0 || !validTopicView(tv) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.TopicView = tv
+	case topicSearchAction:
+		if st.TopicAppID == 0 {
+			return nil, invalid(t.invalidAction)
+		}
+		st.TopicView = topicViewTables
+		st.TopicQuery = a.viewQuery(r.Values["q"])
+	case topicClearSearchAction:
+		if st.TopicAppID == 0 {
+			return nil, invalid(t.invalidAction)
+		}
+		st.TopicView = topicViewTables
+		st.TopicQuery = ""
+	case topicDrillPrevAction:
+		if st.TopicAppID == 0 {
+			return nil, invalid(t.invalidAction)
+		}
+		st.TopicView = topicViewDrills
+		if st.TopicDrillIdx > 0 {
+			st.TopicDrillIdx--
+		}
+		st.TopicDrillPick = 0
+	case topicDrillNextAction:
+		if st.TopicAppID == 0 {
+			return nil, invalid(t.invalidAction)
+		}
+		st.TopicView = topicViewDrills
+		if st.TopicDrillIdx+1 < maxTopicDrills {
+			st.TopicDrillIdx++
+		}
+		st.TopicDrillPick = 0
+	case topicRefreshAction:
+		return a.topicRefreshComposeAction(t, st)
+	case topicBuildSubmitAction:
+		return a.topicBuildSubmitComposeAction(r, t)
+	case topicDeleteAction:
+		return a.topicDeleteConfirmAction(ctx, t, st)
 	case gameNewsAction:
 		st.clearSubViews()
 		st.News = true
@@ -593,6 +676,49 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 			}
 			st.clearSubViews()
 			st.AppID, st.From, st.StoreReturnFrom = uint32(id), storeSection, returnFrom
+		} else if rawID, ok := strings.CutPrefix(r.Action, openTopicPrefix); ok {
+			id, parseErr := strconv.ParseUint(rawID, 10, 32)
+			if parseErr != nil || id == 0 {
+				return nil, invalid(t.invalidAction)
+			}
+			returnFrom := ""
+			if st.AppID == uint32(id) &&
+				(st.From == recentSection || st.From == librarySection || st.From == wishSection || st.From == storeSection || st.From == tonightSection) {
+				returnFrom = st.From
+			}
+			st.clearSubViews()
+			st.TopicAppID, st.TopicReturnFrom, st.TopicView = uint32(id), returnFrom, topicViewSections
+		} else if rawID, ok := strings.CutPrefix(r.Action, buildTopicPrefix); ok {
+			id, parseErr := strconv.ParseUint(rawID, 10, 32)
+			if parseErr != nil || id == 0 {
+				return nil, invalid(t.invalidAction)
+			}
+			return a.triggerTopicCompose(t, "topic_build", uint32(id), "", "")
+		} else if rawIdx, ok := strings.CutPrefix(r.Action, topicSelectSectionPrefix); ok {
+			idx, parseErr := strconv.Atoi(rawIdx)
+			if st.TopicAppID == 0 || parseErr != nil || idx < 0 || a.stores.topics == nil {
+				return nil, invalid(t.invalidAction)
+			}
+			topic, getErr := a.stores.topics.Get(st.TopicAppID, "")
+			if getErr != nil || topic == nil || idx >= len(topic.Sections) {
+				return nil, invalid(t.invalidAction)
+			}
+			st.TopicView = topicViewSections
+			st.TopicSection = topic.Sections[idx].ID
+		} else if rawIdx, ok := strings.CutPrefix(r.Action, topicDrillSelectPrefix); ok {
+			idx, parseErr := strconv.Atoi(rawIdx)
+			if st.TopicAppID == 0 || parseErr != nil || idx < 0 || idx >= maxTopicDrills {
+				return nil, invalid(t.invalidAction)
+			}
+			st.TopicView = topicViewDrills
+			st.TopicDrillIdx = idx
+			st.TopicDrillPick = 0
+		} else if rawChoice, ok := strings.CutPrefix(r.Action, topicDrillAnswerPrefix); ok {
+			choice, parseErr := strconv.Atoi(rawChoice)
+			if parseErr != nil {
+				return nil, invalid(t.invalidAction)
+			}
+			return a.topicDrillAnswerAction(t, st, choice)
 		} else {
 			from, rawID, ok := strings.Cut(r.Action, "-game-")
 			if from == "wish" {
@@ -625,6 +751,7 @@ func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
 		{Value: tabLibrary, Title: t.tabs.library},
 		{Value: tabWishlist, Title: t.tabs.wishlist},
 		{Value: tabStore, Title: t.tabs.store},
+		{Value: tabTopics, Title: t.tabs.topics},
 		{Value: tabInsights, Title: t.tabs.insights},
 	}
 	if publicOnly {
@@ -632,6 +759,7 @@ func workspaceTabs(t *text, activeTab string, publicOnly bool) *wire.Tabs {
 			{Value: tabOverview, Title: t.tabs.overview},
 			{Value: tabWishlist, Title: t.tabs.wishlist},
 			{Value: tabStore, Title: t.tabs.store},
+			{Value: tabTopics, Title: t.tabs.topics},
 		}
 	}
 	return &wire.Tabs{
@@ -657,6 +785,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	st.BacklogAccount, st.TargetAccount = "", ""
 
 	switch {
+	case st.TopicAppID != 0:
+		return a.topicDetailPage(d, t, st)
 	case st.News:
 		return a.gameNewsPage(ctx, d, t, st)
 	case st.Tonight:
@@ -682,6 +812,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 		return a.wishlistTab(ctx, d, t, st, refresh, false)
 	case tabStore:
 		return a.storeTabView(ctx, d, t, st, refresh, false)
+	case tabTopics:
+		return a.topicsTab(d, t, st, false)
 	case tabInsights:
 		return a.insightsTab(ctx, d, t, st, refresh)
 	default:
@@ -696,6 +828,8 @@ func (a *app) publicTierWorkspace(ctx context.Context, d *steamData, t *text, st
 		return a.storeTabView(ctx, d, t, st, refresh, true)
 	case tabWishlist:
 		return a.wishlistTab(ctx, d, t, st, refresh, true)
+	case tabTopics:
+		return a.topicsTab(d, t, st, true)
 	default:
 		st.Tab = tabOverview
 		epoch := d.cache.disk.generation()
@@ -1579,6 +1713,7 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 				Title:  t.storeUI.openStorePageBtn,
 				Action: &wire.Action{ID: openStorePagePrefix + appIDText(item.AppID)},
 			},
+			topicEntryButton(t, item.AppID, a.hasTopic(item.AppID)),
 			{Type: wire.ComponentLink, Title: t.store, URL: storeLink(item.AppID)},
 			{Type: wire.ComponentLink, Title: t.communityHub, URL: communityLink(item.AppID)},
 			button(t.back, "back"),
