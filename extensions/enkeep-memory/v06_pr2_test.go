@@ -38,6 +38,24 @@ func newV06PR2App(t *testing.T) *app {
 	return a
 }
 
+// waitWarmMemoryPool joins the standalone async pool-warm worker started by a portrait mutation.
+// The warm scan reads the live *entry.Entry values through the memory source without taking the
+// store lock, so a test that rewrites seeded entry fields directly must wait for the scan to
+// finish first; otherwise the race detector reports the concurrent field access.
+func waitWarmMemoryPool(t *testing.T, a *app) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		a.warmWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the async memory pool warm worker")
+	}
+}
+
 // TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge verifies v0.6 P0-8:
 // rejecting a portrait claim via UI Path A synchronously retires & counter-marks the matching
 // ledger rule, increments memCache.gen, drops the guardrail from memory.entries, and prevents
@@ -173,6 +191,9 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 			t.Fatalf("rejected guardrail still exported in memory.entries: %+v", e)
 		}
 	}
+	// The reject action started the async warm-pool scan; join it before rewriting the seeded
+	// entry's fields directly, since that scan reads the same Entry values without the store lock.
+	waitWarmMemoryPool(t, a)
 
 	// Now simulate reworded seed re-import via ledger.AbsorbSeed + reworded L0 seed entry + portrait.Build lineage merge.
 	const rewordedText = "Do not read concise technical review questions as anger or frustration"
