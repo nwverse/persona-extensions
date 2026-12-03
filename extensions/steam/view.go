@@ -91,13 +91,22 @@ type pageState struct {
 	TargetAccount   string      `json:"target_account,omitempty"`
 	Recap           recapPeriod `json:"recap,omitempty"`
 	InsightsView    string      `json:"insights_view,omitempty"`
-	TopicAppID      uint32      `json:"topic_appid,omitempty"`
-	TopicView       string      `json:"topic_view,omitempty"`
-	TopicSection    string      `json:"topic_sec,omitempty"`
-	TopicQuery      string      `json:"topic_q,omitempty"`
-	TopicDrillIdx   int         `json:"topic_drill,omitempty"`
-	TopicDrillPick  int         `json:"topic_pick,omitempty"`
-	TopicReturnFrom string      `json:"topic_ret,omitempty"`
+	TopicAppID         uint32      `json:"topic_appid,omitempty"`
+	TopicView          string      `json:"topic_view,omitempty"`
+	TopicSection       string      `json:"topic_sec,omitempty"`
+	TopicQuery         string      `json:"topic_q,omitempty"`
+	TopicDrillIdx      int         `json:"topic_drill,omitempty"`
+	TopicDrillPick     int         `json:"topic_pick,omitempty"`
+	TopicReturnFrom    string      `json:"topic_ret,omitempty"`
+	Mahjong            bool        `json:"mj,omitempty"`
+	MahjongMode        string      `json:"mj_mode,omitempty"`
+	MahjongHand        string      `json:"mj_hand,omitempty"`
+	MahjongPick        string      `json:"mj_pick,omitempty"`
+	MahjongSeed        int64       `json:"mj_seed,omitempty"`
+	MahjongAnalyzeHand string      `json:"mj_ah,omitempty"`
+	MahjongAnalyzeVis  string      `json:"mj_av,omitempty"`
+	MahjongReturnTopic uint32      `json:"mj_ret_topic,omitempty"`
+	MahjongReturnFrom  string      `json:"mj_ret_from,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
@@ -121,6 +130,15 @@ func (st *pageState) clearSubViews() {
 	st.TopicDrillIdx = 0
 	st.TopicDrillPick = 0
 	st.TopicReturnFrom = ""
+	st.Mahjong = false
+	st.MahjongMode = ""
+	st.MahjongHand = ""
+	st.MahjongPick = ""
+	st.MahjongSeed = 0
+	st.MahjongAnalyzeHand = ""
+	st.MahjongAnalyzeVis = ""
+	st.MahjongReturnTopic = 0
+	st.MahjongReturnFrom = ""
 }
 
 func validTab(tab string) bool {
@@ -244,6 +262,9 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 	if st.TopicAppID != 0 {
 		subViews++
 	}
+	if st.Mahjong {
+		subViews++
+	}
 	if subViews > 1 {
 		return pageState{}, invalid(t.invalidPage)
 	}
@@ -346,6 +367,26 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		st.TopicReturnFrom != tonightSection {
 		return pageState{}, invalid(t.invalidPage)
 	}
+	if st.MahjongMode != "" && !validMahjongMode(st.MahjongMode) {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if !st.Mahjong {
+		st.MahjongMode, st.MahjongHand, st.MahjongPick = "", "", ""
+		st.MahjongSeed = 0
+		st.MahjongAnalyzeHand, st.MahjongAnalyzeVis = "", ""
+		st.MahjongReturnTopic, st.MahjongReturnFrom = 0, ""
+	} else if st.MahjongReturnFrom != "" &&
+		st.MahjongReturnFrom != recentSection &&
+		st.MahjongReturnFrom != librarySection &&
+		st.MahjongReturnFrom != wishSection &&
+		st.MahjongReturnFrom != storeSection &&
+		st.MahjongReturnFrom != tonightSection {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	st.MahjongHand = cleanText(st.MahjongHand, 64)
+	st.MahjongPick = cleanText(st.MahjongPick, 8)
+	st.MahjongAnalyzeHand = cleanText(st.MahjongAnalyzeHand, 128)
+	st.MahjongAnalyzeVis = cleanText(st.MahjongAnalyzeVis, 256)
 	st.Query = a.viewQuery(st.Query)
 	st.StoreQuery = a.viewQuery(st.StoreQuery)
 	st.TopicQuery = a.viewQuery(st.TopicQuery)
@@ -556,7 +597,16 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.TagFilter = ""
 		st.LibraryPage = 0
 	case "back":
-		if st.TopicAppID != 0 && st.TopicReturnFrom != "" {
+		if st.Mahjong && st.MahjongReturnTopic != 0 {
+			topicID, retFrom := st.MahjongReturnTopic, st.MahjongReturnFrom
+			st.clearSubViews()
+			st.TopicAppID, st.TopicReturnFrom, st.TopicView = topicID, retFrom, topicViewSections
+		} else if st.Mahjong {
+			st.clearSubViews()
+			if a.steamData.setup == "" {
+				st.Tab = tabTopics
+			}
+		} else if st.TopicAppID != 0 && st.TopicReturnFrom != "" {
 			appID, returnFrom := st.TopicAppID, st.TopicReturnFrom
 			st.clearSubViews()
 			st.AppID, st.From = appID, returnFrom
@@ -612,6 +662,53 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		return a.topicBuildSubmitComposeAction(r, t)
 	case topicDeleteAction:
 		return a.topicDeleteConfirmAction(ctx, t, st)
+	case openMahjongAction:
+		retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
+		st.clearSubViews()
+		st.Mahjong = true
+		st.MahjongMode = mahjongModeTrainer
+		st.MahjongReturnTopic = retTopic
+		st.MahjongReturnFrom = retFrom
+		a.nextMahjongDrill(&st)
+	case mahjongModeAction:
+		mode := r.Values[mahjongModeField]
+		if !st.Mahjong || !validMahjongMode(mode) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.MahjongMode = mode
+		if mode == mahjongModeTrainer && st.MahjongHand == "" {
+			a.nextMahjongDrill(&st)
+		}
+	case mahjongNextHandAction:
+		if !st.Mahjong {
+			return nil, invalid(t.invalidAction)
+		}
+		st.MahjongMode = mahjongModeTrainer
+		a.nextMahjongDrill(&st)
+	case mahjongOpenInAnalyzerAction:
+		if !st.Mahjong || st.MahjongHand == "" {
+			return nil, invalid(t.invalidAction)
+		}
+		st.MahjongMode = mahjongModeAnalyzer
+		st.MahjongAnalyzeHand = st.MahjongHand
+		st.MahjongAnalyzeVis = ""
+	case mahjongAnalyzeSubmitAction:
+		if !st.Mahjong {
+			return nil, invalid(t.invalidAction)
+		}
+		st.MahjongMode = mahjongModeAnalyzer
+		st.MahjongAnalyzeHand = cleanText(strings.TrimSpace(r.Values[mahjongHandField]), 128)
+		st.MahjongAnalyzeVis = cleanText(strings.TrimSpace(r.Values[mahjongVisibleField]), 256)
+		return &wire.ActionResult{View: a.mahjongPage(a.steamData, t, st, true)}, nil
+	case mahjongAnalyzeClearAction:
+		if !st.Mahjong {
+			return nil, invalid(t.invalidAction)
+		}
+		st.MahjongMode = mahjongModeAnalyzer
+		st.MahjongAnalyzeHand = ""
+		st.MahjongAnalyzeVis = ""
+	case mahjongAskAIAction:
+		return a.mahjongAskAIAction(t, st)
 	case gameNewsAction:
 		st.clearSubViews()
 		st.News = true
@@ -719,6 +816,30 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 				return nil, invalid(t.invalidAction)
 			}
 			return a.topicDrillAnswerAction(t, st, choice)
+		} else if rawTile, ok := strings.CutPrefix(r.Action, mahjongDiscardPrefix); ok {
+			return a.mahjongDiscardAction(t, st, rawTile)
+		} else if missedHand, ok := strings.CutPrefix(r.Action, mahjongRetryMissedPrefix); ok {
+			if !st.Mahjong {
+				return nil, invalid(t.invalidAction)
+			}
+			analysis, parseErr := AnalyzeMahjongHand(missedHand, "")
+			if parseErr != nil {
+				return nil, invalid(t.invalidAction)
+			}
+			st.MahjongMode = mahjongModeTrainer
+			st.MahjongHand = analysis.Hand
+			st.MahjongPick = ""
+		} else if presetID, ok := strings.CutPrefix(r.Action, mahjongPresetPrefix); ok {
+			if !st.Mahjong {
+				return nil, invalid(t.invalidAction)
+			}
+			idx := slices.IndexFunc(mahjongClassicPresets, func(p mahjongPreset) bool { return p.id == presetID })
+			if idx < 0 {
+				return nil, invalid(t.invalidAction)
+			}
+			st.MahjongMode = mahjongModeAnalyzer
+			st.MahjongAnalyzeHand = mahjongClassicPresets[idx].hand
+			st.MahjongAnalyzeVis = mahjongClassicPresets[idx].visible
 		} else {
 			from, rawID, ok := strings.Cut(r.Action, "-game-")
 			if from == "wish" {
@@ -785,6 +906,8 @@ func (a *app) accountPage(ctx context.Context, d *steamData, t *text, st pageSta
 	st.BacklogAccount, st.TargetAccount = "", ""
 
 	switch {
+	case st.Mahjong:
+		return a.mahjongPage(d, t, st, false)
 	case st.TopicAppID != 0:
 		return a.topicDetailPage(d, t, st)
 	case st.News:

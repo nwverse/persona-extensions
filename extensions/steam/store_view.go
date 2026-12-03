@@ -661,6 +661,9 @@ func (a *app) publicStorePage(ctx context.Context, d *steamData, t *text, st pag
 	if st.SetupGuide {
 		return setupGuideView(t, ext.EncodeState(st), true)
 	}
+	if st.Mahjong {
+		return a.mahjongPage(d, t, st, false)
+	}
 	if st.TopicAppID != 0 {
 		return a.topicDetailPage(d, t, st)
 	}

@@ -249,8 +249,10 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 	epoch := d.cache.disk.generation()
 	var topics []GameTopicSummary
 	var listErr error
+	var mahjongStats MahjongPracticeStats
 	if d.stores.topics != nil {
 		topics, listErr = d.stores.topics.List()
+		mahjongStats, _ = d.stores.topics.MahjongStats()
 	}
 
 	var artworkIDs []uint32
@@ -392,12 +394,20 @@ func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *w
 		a.images.prewarmArtwork(artworkIDs, epoch)
 	}
 
+	toolsSection := wire.Section{
+		Key:       "topics-local-tools",
+		Title:     t.mahjong.hubSectionTitle,
+		Icon:      wire.NavIconExtension,
+		IconColor: "indigo",
+		Items:     []wire.Component{mahjongHubEntryRow(t, mahjongStats)},
+	}
+
 	st.Tab = tabTopics
 	return &wire.View{
 		Title:    "Steam",
 		Tabs:     workspaceTabs(t, tabTopics, publicOnly),
 		State:    ext.EncodeState(st),
-		Sections: []wire.Section{headerSection, savedSection, startersSection},
+		Sections: []wire.Section{headerSection, toolsSection, savedSection, startersSection},
 	}
 }
 
@@ -480,8 +490,7 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 		}
 	}
 
-	// Slice 3 hook: declare presence of mahjong_trainer without implementing the 14-tile trainer UI here.
-	if slices.Contains(topic.Modules, mahjongTrainerModule) {
+	if slices.Contains(topic.Modules, mahjongTrainerModule) || topic.AppID == mahjongSoulAppID {
 		overviewItems = append(overviewItems, wire.Component{
 			Type:      wire.ComponentRow,
 			Key:       "topic-module-mahjong-" + id,
@@ -489,7 +498,8 @@ func (a *app) topicDetailPage(d *steamData, t *text, st pageState) *wire.View {
 			Subtitle:  t.topics.mahjongHookDetail,
 			Icon:      wire.NavIconExtension,
 			IconColor: "indigo",
-			Badge:     &wire.Badge{Text: t.topics.moduleBadge, Color: "indigo"},
+			Badge:     &wire.Badge{Text: t.topics.localBadge, Tone: wire.TonePositive},
+			Action:    &wire.Action{ID: openMahjongAction},
 		})
 	}
 
