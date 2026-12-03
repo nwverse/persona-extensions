@@ -173,6 +173,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, apiError{Code: "already_executing", Error: err.Error()})
 	case errors.Is(err, ErrDuplicateProposal):
 		writeJSON(w, http.StatusConflict, apiError{Code: "duplicate", Error: err.Error()})
+	case errors.Is(err, ErrDeckFull):
+		writeJSON(w, http.StatusConflict, apiError{Code: "deck_full", Error: err.Error()})
 	case errors.Is(err, ErrInvalidTransition):
 		writeJSON(w, http.StatusConflict, apiError{Code: "invalid_transition", Error: err.Error()})
 	case errors.Is(err, ErrExpired):

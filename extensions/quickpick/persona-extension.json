@@ -30,7 +30,8 @@
   "permissions": {
     "hub": [
       "notify",
-      "assistant.events"
+      "assistant.events",
+      "agents.read"
     ]
   },
   "contributes": {

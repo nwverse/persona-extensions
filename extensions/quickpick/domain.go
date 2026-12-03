@@ -17,6 +17,7 @@ var (
 	ErrHighRiskRejected  = errors.New("high risk proposals are not allowed in quickpick")
 	ErrCategoryCooldown  = errors.New("category is currently in cooldown")
 	ErrDuplicateProposal = errors.New("duplicate active proposal")
+	ErrDeckFull          = errors.New("quickpick deck is full with higher-priority proposals")
 	ErrExpired           = errors.New("proposal has expired")
 	ErrInvalidTransition = errors.New("invalid proposal state transition")
 	ErrAlreadyExecuting  = errors.New("proposal is already executing and cannot be undone")

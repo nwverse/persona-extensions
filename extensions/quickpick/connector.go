@@ -125,6 +125,8 @@ func mapErrorCode(err error) string {
 		return "risk_rejected"
 	case errors.Is(err, ErrCategoryCooldown):
 		return "cooldown"
+	case errors.Is(err, ErrDeckFull):
+		return "deck_full"
 	case errors.Is(err, ErrDuplicateProposal), errors.Is(err, ErrAlreadyExecuting), errors.Is(err, ErrInvalidTransition):
 		return "conflict"
 	case errors.Is(err, ErrExpired):

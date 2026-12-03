@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -11,21 +14,94 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+// hubSession is the subset of fields returned by GET /api/v1/sessions under scope agents.read.
+type hubSession struct {
+	MachineID     string `json:"machine_id"`
+	SessionID     string `json:"session_id"`
+	Title         string `json:"title"`
+	Status        string `json:"status"`
+	State         string `json:"state"`
+	Starting      bool   `json:"starting"`
+	StartError    string `json:"start_error"`
+	TurnError     string `json:"turn_error"`
+	TurnErrorKind string `json:"turn_error_kind"`
+}
+
+// sessionReader looks up live session metadata from the Persona hub after a content-free agent.changed event.
+type sessionReader interface {
+	Session(ctx context.Context, machineID, sessionID string) (*hubSession, error)
+}
+
+type hubSessionClient struct {
+	baseURL string
+	token   string
+	client  *http.Client
+}
+
+func newHubSessionClient(baseURL, token string) *hubSessionClient {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	tok := strings.TrimSpace(token)
+	if base == "" || tok == "" {
+		return nil
+	}
+	return &hubSessionClient{
+		baseURL: base,
+		token:   tok,
+		client:  &http.Client{Timeout: 10 * time.Second},
+	}
+}
+
+func (c *hubSessionClient) Session(ctx context.Context, machineID, sessionID string) (*hubSession, error) {
+	if c == nil || c.baseURL == "" || c.token == "" {
+		return nil, nil
+	}
+	q := url.Values{"machine_id": {machineID}, "session_id": {sessionID}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/sessions?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, fmt.Errorf("GET /api/v1/sessions: HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Sessions []hubSession `json:"sessions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	for i := range out.Sessions {
+		s := &out.Sessions[i]
+		if s.SessionID == sessionID && (s.MachineID == "" || s.MachineID == machineID) {
+			return s, nil
+		}
+	}
+	return nil, nil
+}
+
 // Proposer ingests proactive proposals from assistant tools, hub events, and periodic digests.
 type Proposer struct {
 	store    *Store
 	hub      *ext.Hub
+	sessions sessionReader
 	now      func() time.Time
 	onUpdate func()
 }
 
-func NewProposer(store *Store, hub *ext.Hub, now func() time.Time, onUpdate func()) *Proposer {
+func NewProposer(store *Store, hub *ext.Hub, sessions sessionReader, now func() time.Time, onUpdate func()) *Proposer {
 	if now == nil {
 		now = time.Now
 	}
 	return &Proposer{
 		store:    store,
 		hub:      hub,
+		sessions: sessions,
 		now:      now,
 		onUpdate: onUpdate,
 	}
@@ -34,7 +110,10 @@ func NewProposer(store *Store, hub *ext.Hub, now func() time.Time, onUpdate func
 func (pr *Proposer) Propose(ctx context.Context, in ProposeInput) (Proposal, error) {
 	p, err := pr.store.AddProposal(in)
 	if err != nil {
-		return Proposal{}, err
+		return p, err
+	}
+	if p.Status != StatusPending {
+		return p, ErrDeckFull
 	}
 	if pr.onUpdate != nil {
 		pr.onUpdate()
@@ -53,13 +132,11 @@ func (pr *Proposer) Propose(ctx context.Context, in ProposeInput) (Proposal, err
 	return p, nil
 }
 
-// agentChangedEvent is the subset of fields read from hub event "agent.changed".
+// agentChangedEvent is the content-free payload delivered by the hub for "agent.changed".
 type agentChangedEvent struct {
-	Machine string `json:"machine"`
-	Session string `json:"session"`
-	Title   string `json:"title"`
-	State   string `json:"state"`
-	Error   string `json:"error"`
+	MachineID string `json:"machine_id"`
+	SessionID string `json:"session_id"`
+	Ended     bool   `json:"ended"`
 }
 
 // inboxChangedEvent is the subset of fields read from hub event "inbox.changed".
@@ -81,34 +158,36 @@ func (pr *Proposer) HandleEvent(ctx context.Context, method string, raw json.Raw
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return struct{}{}, nil
 		}
-		if !strings.EqualFold(ev.State, "stopped") && !strings.EqualFold(ev.State, "error") {
+		if ev.MachineID == "" || ev.SessionID == "" || !ev.Ended || pr.sessions == nil {
 			return struct{}{}, nil
 		}
-		if ev.Session == "" || !looksTransientError(ev.Error) {
+		sess, err := pr.sessions.Session(ctx, ev.MachineID, ev.SessionID)
+		if err != nil || sess == nil {
 			return struct{}{}, nil
 		}
-		title := ev.Title
-		if title == "" {
-			title = ev.Session
+		ok, errMsg := resumableTransientFailure(sess)
+		if !ok {
+			return struct{}{}, nil
 		}
+		title := nonEmpty(sess.Title, ev.SessionID)
 		exp := now.Add(4 * time.Hour)
 		_, _ = pr.Propose(ctx, ProposeInput{
-			DedupeKey:     fmt.Sprintf("agent_resume:%s:%s", ev.Machine, ev.Session),
+			DedupeKey:     fmt.Sprintf("agent_resume:%s:%s", ev.MachineID, ev.SessionID),
 			Category:      CategoryAgentResume,
 			TriggerReason: "Detected transient agent interruption",
 			Title:         "Resume stopped agent: " + truncateRunes(title, 28),
-			Subtitle:      ev.Machine + " · " + truncateRunes(ev.Error, 60),
+			Subtitle:      ev.MachineID + " · " + truncateRunes(errMsg, 60),
 			Actions: []string{
 				"Send a continue instruction to the paused agent session",
 				"Summarize test results quietly once completed",
 			},
-			Evidence:   "Last session error matched transient retryable failure: " + ev.Error,
+			Evidence:   "Last session error matched transient retryable failure: " + errMsg,
 			RiskLevel:  RiskLow,
 			Confidence: 93,
 			SavedMins:  10,
 			ExecSpec: ExecSpec{
 				Tool:   "agent.resume",
-				Target: ev.Machine + "/" + ev.Session,
+				Target: ev.MachineID + "/" + ev.SessionID,
 				Params: []ExecParam{{Key: "message", Value: "Continue from where you stopped."}},
 			},
 			ExpiresAt: &exp,
@@ -251,6 +330,28 @@ func (pr *Proposer) StartDigestLoop(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+func resumableTransientFailure(s *hubSession) (bool, string) {
+	if s == nil || s.Starting || strings.EqualFold(s.State, "working") || strings.EqualFold(s.Status, "working") {
+		return false, ""
+	}
+	errMsg := nonEmpty(s.TurnError, s.StartError)
+	switch strings.ToLower(strings.TrimSpace(s.TurnErrorKind)) {
+	case "transient", "no_output":
+		return true, nonEmpty(errMsg, "Transient agent interruption ("+strings.ToLower(strings.TrimSpace(s.TurnErrorKind))+")")
+	case "":
+		if strings.EqualFold(s.Status, "interrupted") {
+			return true, nonEmpty(errMsg, "Agent session was interrupted")
+		}
+		if looksTransientError(errMsg) {
+			return true, errMsg
+		}
+		return false, ""
+	default:
+		// Explicit non-transient kinds (user, usage_limit, unrecoverable, stopped) do not auto-propose resume.
+		return false, ""
+	}
 }
 
 func looksTransientError(msg string) bool {

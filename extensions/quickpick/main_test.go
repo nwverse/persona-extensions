@@ -235,7 +235,7 @@ func TestHTTPAPIStrictDecodingAndLifecycle(t *testing.T) {
 	a := &app{
 		store:    st,
 		executor: NewExecutor(st, nil, 5*time.Second, nil),
-		proposer: NewProposer(st, nil, time.Now, nil),
+		proposer: NewProposer(st, nil, nil, time.Now, nil),
 		now:      time.Now,
 	}
 	defer a.close()
@@ -332,8 +332,61 @@ func TestHTTPAPIStrictDecodingAndLifecycle(t *testing.T) {
 }
 
 func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
+	const hubToken = "test-hub-token"
+	var sessionQueries atomic.Int32
+	sessionsByKey := map[string]hubSession{
+		"mac-mini/sess_42": {
+			MachineID:     "mac-mini",
+			SessionID:     "sess_42",
+			Title:         "Unit tests",
+			Status:        "idle",
+			State:         "unread",
+			TurnError:     "API Error: 503 service temporarily unavailable",
+			TurnErrorKind: "transient",
+		},
+		"mac-mini/sess_user_err": {
+			MachineID:     "mac-mini",
+			SessionID:     "sess_user_err",
+			Title:         "Auth issue",
+			Status:        "idle",
+			State:         "needs_you",
+			TurnError:     "API Error: 401 unauthorized",
+			TurnErrorKind: "user",
+		},
+		"mac-mini/sess_interrupted": {
+			MachineID: "mac-mini",
+			SessionID: "sess_interrupted",
+			Title:     "Node reboot",
+			Status:    "interrupted",
+			State:     "offline",
+		},
+	}
+	hubHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+hubToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		sessionQueries.Add(1)
+		mid := r.URL.Query().Get("machine_id")
+		sid := r.URL.Query().Get("session_id")
+		var list []hubSession
+		if s, ok := sessionsByKey[mid+"/"+sid]; ok {
+			list = append(list, s)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"sessions": list})
+	}))
+	defer hubHTTP.Close()
+
 	a := newApp(time.Now, nil)
-	h := exttest.Start(t, authorManifest, exttest.Serve(t, a.program()))
+	h := exttest.StartWith(t, authorManifest, exttest.Serve(t, a.program()), func(p *wire.InitializeParams) {
+		p.Hub.URL = hubHTTP.URL
+		p.Hub.Token = hubToken
+	})
 	h.Answer("assistant.event", func(json.RawMessage) (any, error) {
 		return wire.AssistantEventResult{Delivery: wire.AssistantEventDeliveryQueued}, nil
 	})
@@ -379,16 +432,68 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 		t.Fatalf("tools.call quickpick_taste_summary: %+v %v", tasteRes, err)
 	}
 
-	// 4. Hub events proactively generate cards.
+	// 4. Hub events proactively generate cards using the real content-free agent.changed payload.
+	// ended=false must not trigger a hub lookup or create a card.
 	if _, err := a.proposer.HandleEvent(context.Background(), "agent.changed", json.RawMessage(`{
-		"machine": "mac-mini",
-		"session": "sess_42",
-		"title": "Unit tests",
-		"state": "stopped",
-		"error": "API Error: 503 service temporarily unavailable"
+		"machine_id": "mac-mini",
+		"session_id": "sess_42",
+		"ended": false
 	}`)); err != nil {
-		t.Fatalf("HandleEvent agent.changed: %v", err)
+		t.Fatalf("HandleEvent agent.changed ended=false: %v", err)
 	}
+	if sessionQueries.Load() != 0 {
+		t.Fatalf("ended=false should not query /api/v1/sessions, got %d queries", sessionQueries.Load())
+	}
+
+	// ended=true for a non-transient user error must not create a resume card.
+	if _, err := a.proposer.HandleEvent(context.Background(), "agent.changed", json.RawMessage(`{
+		"machine_id": "mac-mini",
+		"session_id": "sess_user_err",
+		"ended": true
+	}`)); err != nil {
+		t.Fatalf("HandleEvent agent.changed user_err: %v", err)
+	}
+
+	// Real hub protocol notification event.agent.changed {machine_id, session_id, ended: true}.
+	if err := h.Hear("event.agent.changed", map[string]any{
+		"machine_id": "mac-mini",
+		"session_id": "sess_42",
+		"ended":      true,
+	}); err != nil {
+		t.Fatalf("Hear event.agent.changed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var resumeCard *Proposal
+	for time.Now().Before(deadline) {
+		pending, _, _, _ := a.store.Deck()
+		for i := range pending {
+			if pending[i].DedupeKey == "agent_resume:mac-mini:sess_42" {
+				cp := pending[i]
+				resumeCard = &cp
+				break
+			}
+		}
+		if resumeCard != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if resumeCard == nil {
+		t.Fatalf("expected agent_resume proposal from real agent.changed event")
+	}
+	if resumeCard.ExecSpec.Target != "mac-mini/sess_42" || !strings.Contains(resumeCard.Title, "Unit tests") {
+		t.Fatalf("unexpected resume proposal: %+v", resumeCard)
+	}
+
+	// Interrupted session (empty turn_error_kind, status=interrupted) also triggers a resume card.
+	if _, err := a.proposer.HandleEvent(context.Background(), "agent.changed", json.RawMessage(`{
+		"machine_id": "mac-mini",
+		"session_id": "sess_interrupted",
+		"ended": true
+	}`)); err != nil {
+		t.Fatalf("HandleEvent agent.changed interrupted: %v", err)
+	}
+
 	if _, err := a.proposer.HandleEvent(context.Background(), "inbox.changed", json.RawMessage(`{
 		"item_id": "msg_99",
 		"source": "Lark",
@@ -429,8 +534,13 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 
 	// 6. Exercise ui.action: toggle evidence, defer with note, approve, undo.
 	pending, _, _, _ := a.store.Deck()
-	if len(pending) < 3 {
-		t.Fatalf("expected at least 3 proposals (1 tool + 2 events), got %d", len(pending))
+	if len(pending) != 4 {
+		t.Fatalf("expected 4 proposals (1 tool + 2 transient/interrupted agent.changed + 1 inbox.changed), got %d", len(pending))
+	}
+	for _, p := range pending {
+		if p.DedupeKey == "agent_resume:mac-mini:sess_user_err" {
+			t.Fatalf("non-transient user error session must not produce a proposal")
+		}
 	}
 	var actRes wire.ActionResult
 	if err := h.Call("ui.action", wire.UIParams{
@@ -454,5 +564,72 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 	}
 	if err := wire.CheckView(actRes.View); err != nil {
 		t.Fatalf("wire.CheckView after undo: %v", err)
+	}
+}
+
+func TestEvictedProposalReturnsExpiredAndDoesNotNotify(t *testing.T) {
+	a := newApp(time.Now, nil)
+	h := exttest.Start(t, authorManifest, exttest.Serve(t, a.program()), json.RawMessage(`{"max_pending":3}`))
+	var assistantEvents atomic.Int32
+	h.Answer("assistant.event", func(json.RawMessage) (any, error) {
+		assistantEvents.Add(1)
+		return wire.AssistantEventResult{Delivery: wire.AssistantEventDeliveryQueued}, nil
+	})
+
+	// Fill deck to capacity (max_pending = 3) with higher-priority cards.
+	for i, conf := range []int{99, 95, 90} {
+		in := sampleInput(CategoryCodeGuard, "High priority "+string(rune('A'+i)), conf, nil)
+		p, err := a.proposer.Propose(context.Background(), in)
+		if err != nil || p.Status != StatusPending {
+			t.Fatalf("seed proposal %d: status=%s err=%v", i, p.Status, err)
+		}
+	}
+	if got := assistantEvents.Load(); got != 3 {
+		t.Fatalf("expected 3 assistant.event notifications for seeded cards, got %d", got)
+	}
+
+	// Inserting a lower-priority card (even with confidence >= 85) is evicted immediately:
+	// AddProposal/Propose must report expired + ErrDeckFull and emit zero extra notifications.
+	low := sampleInput(CategoryFocus, "Lower priority card", 86, nil)
+	evicted, err := a.proposer.Propose(context.Background(), low)
+	if !errors.Is(err, ErrDeckFull) {
+		t.Fatalf("expected ErrDeckFull for evicted insertion, got %v", err)
+	}
+	if evicted.Status != StatusExpired {
+		t.Fatalf("expected returned evicted proposal status=%s, got %s", StatusExpired, evicted.Status)
+	}
+	if got := assistantEvents.Load(); got != 3 {
+		t.Fatalf("evicted proposal must not emit assistant.event, count=%d", got)
+	}
+	stored, err := a.store.Get(evicted.ID)
+	if err != nil || stored.Status != StatusExpired {
+		t.Fatalf("expected stored evicted proposal to be expired, got %+v %v", stored, err)
+	}
+	pending, _, _, err := a.store.Deck()
+	if err != nil || len(pending) != 3 {
+		t.Fatalf("expected 3 pending cards unchanged, got %d err=%v", len(pending), err)
+	}
+
+	// HTTP POST /api/v1/quickpick/propose must return 409 deck_full instead of 201.
+	httpBody := `{"category":"focus","trigger_reason":"test","title":"Low priority HTTP","actions":["step 1"],"risk_level":"low","confidence":86,"saved_mins":5,"exec_spec":{"tool":"focus.set"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/quickpick/propose", strings.NewReader(httpBody))
+	rec := httptest.NewRecorder()
+	a.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"deck_full"`) {
+		t.Fatalf("expected 409 deck_full on evicted HTTP propose, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Connector quickpick_propose must fail with error instead of reporting success.
+	var callRes wire.ConnectorCallResult
+	err = h.Call("connector.tools.call", wire.ConnectorCallParams{
+		Contribution: "quickpick",
+		Name:         toolPropose,
+		Args:         json.RawMessage(httpBody),
+	}, &callRes)
+	if err == nil {
+		t.Fatalf("expected connector quickpick_propose error on evicted insertion, got success: %+v", callRes)
+	}
+	if got := assistantEvents.Load(); got != 3 {
+		t.Fatalf("evicted HTTP/tool proposals must not emit assistant.event, count=%d", got)
 	}
 }

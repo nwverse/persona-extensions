@@ -224,18 +224,30 @@ func (s *Store) AddProposal(in ProposeInput) (Proposal, error) {
 	s.proposals = append([]Proposal{p}, s.proposals...)
 	s.evictExcessPendingLocked(now)
 
+	// Read back the real stored entry after eviction: if the deck was already full
+	// with higher-priority proposals, s.proposals[0] is now marked expired.
+	stored := s.proposals[0]
+	evicted := stored.Status != StatusPending
+
 	if err := s.saveProposalsLocked(); err != nil {
 		return Proposal{}, err
 	}
+	auditEvent := "proposed"
+	if evicted {
+		auditEvent = "evicted"
+	}
 	_ = s.appendAuditLocked(AuditEntry{
 		Timestamp:  now,
-		Event:      "proposed",
-		ProposalID: p.ID,
-		Status:     p.Status,
-		Tool:       p.ExecSpec.Tool,
-		Detail:     p.Title,
+		Event:      auditEvent,
+		ProposalID: stored.ID,
+		Status:     stored.Status,
+		Tool:       stored.ExecSpec.Tool,
+		Detail:     stored.Title,
 	})
-	return p.Clone(), nil
+	if evicted {
+		return stored.Clone(), ErrDeckFull
+	}
+	return stored.Clone(), nil
 }
 
 // evictExcessPendingLocked enforces cfg.MaxPending by expiring the lowest-priority pending items.

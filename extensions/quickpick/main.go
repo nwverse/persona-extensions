@@ -71,11 +71,13 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		return nil, err
 	}
 
+	sessions := newHubSessionClient(in.Hub.URL, in.Hub.Token)
+
 	a.mu.Lock()
 	a.hub = hub
 	a.store = store
 	a.executor = NewExecutor(store, a.runner, time.Duration(cfg.UndoWindowSeconds)*time.Second, a.syncUI)
-	a.proposer = NewProposer(store, hub, a.now, a.syncUI)
+	a.proposer = NewProposer(store, hub, sessions, a.now, a.syncUI)
 	a.mu.Unlock()
 
 	a.proposer.StartDigestLoop(ctx)
@@ -134,7 +136,13 @@ func (a *app) program() ext.Program {
 		Namespaces: map[string]ext.Handler{
 			ext.ConnectorNamespace: a.connectorHandler(),
 			"event": func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-				return a.proposer.HandleEvent(ctx, method, params)
+				a.mu.RLock()
+				pr := a.proposer
+				a.mu.RUnlock()
+				if pr == nil {
+					return struct{}{}, nil
+				}
+				return pr.HandleEvent(ctx, method, params)
 			},
 		},
 	}
