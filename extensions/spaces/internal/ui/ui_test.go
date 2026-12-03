@@ -649,8 +649,13 @@ func TestSpaceOverviewShowsEveryPart(t *testing.T) {
 	if head.Type != wire.ComponentHeader || head.Title != "项目与目标" {
 		t.Fatalf("header = %+v", head)
 	}
+	// The sample task due in seven days needs attention, before the types.
+	attn := v.Sections[1]
+	if attn.Title != "需要关注" || len(attn.Items) != 1 || attn.Items[0].Title != "写第 2 篇" {
+		t.Fatalf("attention = %+v", attn)
+	}
 	// The four type rows, then the button that adds a type.
-	types := v.Sections[1]
+	types := v.Sections[2]
 	if types.Title != "分类" || len(types.Items) != 5 || types.Items[4].Title != "新建分类" {
 		t.Fatalf("type rows = %+v", types)
 	}
@@ -849,12 +854,25 @@ func TestCardListsEntitiesInProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkView(t, "card", card, true)
-	if len(card.Sections) != 2 || card.Sections[1].Title != "正在进行" {
+	// The sample task due in seven days needs attention: it comes first and the section says so; the entries in
+	// progress fill the rest, the task not twice.
+	if len(card.Sections) != 2 || card.Sections[1].Title != "需要关注" {
 		t.Fatalf("card sections = %+v", card.Sections)
 	}
 	rows := card.Sections[1].Items
-	if len(rows) == 0 || len(rows) > cardRows {
+	if len(rows) != cardRows {
 		t.Fatalf("card rows = %d", len(rows))
+	}
+	if rows[0].Title != "写第 2 篇" || rows[0].Badge == nil || rows[0].Badge.Text != "还有 7 天" {
+		t.Fatalf("first card row = %+v %+v", rows[0], rows[0].Badge)
+	}
+	for _, r := range rows[1:] {
+		if r.Title == rows[0].Title {
+			t.Fatalf("entry listed twice: %q", r.Title)
+		}
+	}
+	if s := card.Sections[0].Items[0].Stats[2]; s.Label != "到期" || s.Value != "1" || s.Tone != wire.ToneCaution {
+		t.Fatalf("due stat = %+v", s)
 	}
 	for _, r := range rows {
 		if r.Action == nil || r.Action.Push == nil || r.Action.Push.UI != PageUI {
