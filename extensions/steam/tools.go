@@ -18,7 +18,7 @@ const (
 	pageProperties   = `"offset":{"type":"integer","minimum":0,"maximum":20000,"default":0},"limit":{"type":"integer","minimum":1,"maximum":50,"default":20}`
 )
 
-var tools = append([]wire.ConnectorTool{
+var tools = slices.Concat([]wire.ConnectorTool{
 	{
 		Name: "steam_profile", Description: "Read the configured Steam player's profile, visible presence, and visible owned game count with a Web API key.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
@@ -47,7 +47,7 @@ var tools = append([]wire.ConnectorTool{
 	wishlistDealsTool,
 	playtimeRecapTool,
 	storageStatsTool,
-}, backlogTools...)
+}, backlogTools, topicTools)
 
 type listArgs struct {
 	Offset int  `json:"offset"`
@@ -210,6 +210,8 @@ func (d *steamData) toolAccount(ctx context.Context, out map[string]any, t *text
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (wire.ConnectorCallResult, error) {
 	const badPaging = "Use an offset from 0 to 20000 and a limit from 1 to 50."
 	switch name {
+	case topicListTool, topicGetTool, topicContextTool, topicUpsertTool, topicDeleteTool, mahjongTool:
+		return encodeTopicTool(a.callTopicTool(name, raw))
 	case storageStatsName:
 		if !decodeArgs(raw, &struct{}{}) {
 			return wire.ConnectorCallResult{}, invalid("steam_storage_stats takes no arguments.")

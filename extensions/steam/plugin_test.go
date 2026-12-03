@@ -43,7 +43,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.25"
+	const release = "0.3.26"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -454,6 +454,7 @@ func TestProtocolTools(t *testing.T) {
 	want := []string{"steam_profile", "steam_recent_games", "steam_library", "steam_achievements", "steam_wishlist",
 		"steam_achievement_hunter", "steam_game_news", wishlistDealsName, playtimeRecapName, storageStatsName,
 		"steam_backlog_summary", "steam_backlog_mark", "steam_tonight_pick", "steam_pick_game",
+		"steam_topic_list", "steam_topic_get", "steam_topic_context", "steam_topic_upsert", "steam_topic_delete", "steam_mahjong_analyze",
 		"steam_store_tags", "steam_store_search", "steam_game_details"}
 	var names []string
 	for _, tool := range list.Tools {

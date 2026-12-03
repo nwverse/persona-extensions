@@ -307,6 +307,16 @@ func newKeyedCache[T any](env cacheEnv, kind string) keyedCache[T] {
 	return keyedCache[T]{cacheEnv: env, kind: kind, slots: make(map[string]*list.Element)}
 }
 
+func (c *keyedCache[T]) peek(key string, maxAge time.Duration) *T {
+	c.mu.Lock()
+	element := c.slots[key]
+	c.mu.Unlock()
+	if element != nil {
+		return element.Value.(*keyedSlot[T]).slot.peek(key, maxAge)
+	}
+	return newSlot[T](c.cacheEnv, keyedCacheName(c.kind, key)).peek(key, maxAge)
+}
+
 func (c *keyedCache[T]) read(ctx context.Context, key string, ttl time.Duration, refresh bool,
 	fetch func(context.Context) (*T, problem)) reading[T] {
 	c.mu.Lock()

@@ -32,13 +32,12 @@ const (
 //go:embed skills/steam-game-discovery/SKILL.md
 var discoverySkill []byte
 
-// The Hub reads this data contribution when rendering skills. Publish it only
-// while both the contribution switch and the discovery token gate are on.
-func syncDiscoverySkill(dataDir string, enabled bool) error {
+// Publish the skill where the Hub reads its data contribution while enabled.
+func syncSteamSkill(dataDir, skillDir, skillID string, content []byte, enabled bool) error {
 	if dataDir == "" {
 		return nil
 	}
-	dir := filepath.Join(dataDir, discoverySkillDir, discoverySkillID)
+	dir := filepath.Join(dataDir, skillDir, skillID)
 	path := filepath.Join(dir, "SKILL.md")
 	if !enabled {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -46,8 +45,8 @@ func syncDiscoverySkill(dataDir string, enabled bool) error {
 		}
 		return nil
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(discoverySkill)) {
-		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, discoverySkill) {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(content)) {
+		if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 			return nil
 		}
 	}
@@ -59,7 +58,7 @@ func syncDiscoverySkill(dataDir string, enabled bool) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, writeErr := f.Write(discoverySkill)
+	_, writeErr := f.Write(content)
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		return err
 	}

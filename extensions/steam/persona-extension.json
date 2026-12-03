@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "steam",
   "name": "Steam",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "icon": "assets/icon.png",
   "description": "Research Steam Store games, check public wishlist prices, and set local price targets. Add a personal Steam Web API key for read-only access to your library, recent playtime, achievements, and optional Friends Radar and gaming profile memory.",
   "publisher": "nwverse",
@@ -18,7 +18,7 @@
     }
   },
   "activation_events": ["on_startup"],
-  "off_by_default": ["skills/steam-game-discovery"],
+  "off_by_default": ["skills/steam-game-discovery", "skills/steam-game-guide"],
   "contributes": {
     "connectors": [{
       "id": "steam",
@@ -47,11 +47,30 @@
         "opens": "steam"
       }
     ],
-    "skills": [{
-      "id": "steam-game-discovery",
-      "dir": "assistant/steam-discovery-skills",
-      "source": "data"
-    }]
+    "skills": [
+      {"id": "steam-game-discovery", "dir": "assistant/steam-discovery-skills", "source": "data"},
+      {"id": "steam-game-guide", "dir": "assistant/steam-guide-skills", "source": "data"}
+    ],
+    "prompts": [
+      {
+        "id": "steam-topic-build",
+        "kind": "quick",
+        "title": "构建游戏专题",
+        "text": "请用 steam_topic_context 读取 topic_build 的游戏，结合可用的 Steam 游玩进度和可靠攻略来源，用 steam_topic_upsert 保存一个结构化专题。"
+      },
+      {
+        "id": "steam-topic-refresh",
+        "kind": "quick",
+        "title": "刷新游戏专题",
+        "text": "请用 steam_topic_context 读取 topic_refresh 的游戏。检查已有专题、近期官方更新和可用的成就进度，用 steam_topic_upsert 更新需要修订的内容。"
+      },
+      {
+        "id": "steam-mahjong-review",
+        "kind": "quick",
+        "title": "复盘日麻手牌",
+        "text": "请用 steam_topic_context 读取 mahjong_review 的手牌，先用 steam_mahjong_analyze 核对向听和有效进张，再结合已知局面说明何切建议。"
+      }
+    ]
   },
   "configuration": {
     "type": "object",
