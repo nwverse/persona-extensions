@@ -15,14 +15,19 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
+from larkx_persona import connector as connector_mod  # noqa: E402
+from larkx_persona import main as main_mod  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
     AGENT_PREFIX,
     AGENT_SUFFIX,
+    ARCHIVE_IDLE_SECONDS,
     DM_UNKNOWN,
     KEEP_DAYS,
+    PRUNE_SECONDS,
     Connector,
     _channel_routing,
     mention_request,
+    normalize_retention_days,
 )
 from larkx_persona.real import normalize  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
@@ -833,6 +838,100 @@ class ConnectorTest(unittest.TestCase):
         kept = [m["id"] for m in self.c.store.after(0, 10)]
         # m1 is old and archived; m2 is recent; m3 is old but the hub has not confirmed it yet.
         self.assertEqual(kept, ["m2", "m3"])
+
+    def test_normalize_retention_days_bounds_and_invalid_values(self):
+        self.assertEqual(normalize_retention_days(1), 1)
+        self.assertEqual(normalize_retention_days(7), 7)
+        self.assertEqual(normalize_retention_days(30), 30)
+        self.assertEqual(normalize_retention_days(365), 365)
+        for bad in (None, 0, -5, 366, True, False, "7", 7.5):
+            self.assertEqual(normalize_retention_days(bad), KEEP_DAYS, repr(bad))
+
+    def test_initialize_hands_message_retention_days_to_connector(self):
+        def init_days(config):
+            with tempfile.TemporaryDirectory() as data_dir, mock.patch.object(Connector, "start"):
+                plugin = main_mod.Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: Backend())
+                plugin.initialize({"protocol": main_mod.PROTOCOL, "extension": {"data_dir": data_dir}, "config": config})
+                try:
+                    return plugin.connector.retention_days
+                finally:
+                    plugin.connector.close()
+
+        self.assertEqual(init_days({}), KEEP_DAYS)
+        self.assertEqual(init_days({"message_retention_days": 7}), 7)
+        self.assertEqual(init_days({"message_retention_days": 0}), KEEP_DAYS)
+        self.assertEqual(init_days({"message_retention_days": True}), KEEP_DAYS)
+
+    def test_old_messages_are_pruned_without_archive_and_wiped_from_disk(self):
+        self.sign_in()
+        self.c.retention_days = 7
+        sentinel = "EXPIRED_LOCAL_PLAINTEXT_SENTINEL_94817"
+        old = time.time() - 9 * 86400
+        recent = time.time() - 2 * 86400
+        self.c.on_message(message("m_old", "c1", 1, text=sentinel, at=old))
+        self.c.on_message(message("m_new", "c1", 2, text="keep me", at=recent))
+        db_path = os.path.join(self.dir.name, "x.db")
+        with open(db_path, "rb") as f:
+            self.assertIn(sentinel.encode(), f.read())
+
+        self.c._prune()
+        kept = [m["id"] for m in self.c.store.after(0, 10)]
+        self.assertEqual(kept, ["m_new"])
+        # PRAGMA secure_delete = ON + VACUUM removes deleted plaintext bytes from the SQLite file on disk.
+        with open(db_path, "rb") as f:
+            self.assertNotIn(sentinel.encode(), f.read())
+
+    def test_archive_idle_falls_back_to_age_pruning(self):
+        self.sign_in()
+        self.c.retention_days = 7
+        old = time.time() - 10 * 86400
+        self.c.on_message(message("m1", "c1", 1, at=old))
+        self.c.on_message(message("m2", "c1", 2))
+        first = self.c.archive_changes({"cursor": "", "limit": 20})
+        self.c.on_message(message("m3", "c2", 1, at=old))
+        self.c.archive_changes({"cursor": first["next"], "limit": 20})
+        # While archiving is active, unarchived m3 is kept even though it is older than 7 days.
+        self.assertEqual([m["id"] for m in self.c.store.after(0, 10)], ["m2", "m3"])
+
+        # Once archiving has been idle past ARCHIVE_IDLE_SECONDS, periodic pruning deletes m3 by age.
+        self.c._last_archive_at = time.time() - ARCHIVE_IDLE_SECONDS - 1
+        self.c._last_prune = time.time() - PRUNE_SECONDS - 1
+        self.c._prune()
+        self.assertEqual([m["id"] for m in self.c.store.after(0, 10)], ["m2"])
+
+    def test_persisted_archive_cursor_protects_unarchived_rows_across_restart(self):
+        self.sign_in()
+        old = time.time() - 10 * 86400
+        self.c.on_message(message("m1", "c1", 1, at=old))
+        self.c.on_message(message("m2", "c1", 2))
+        first = self.c.archive_changes({"cursor": "", "limit": 20})
+        self.c.on_message(message("m3", "c2", 1, at=old))
+        self.c.archive_changes({"cursor": first["next"], "limit": 20})
+        # Simulate a restart with a shorter retention window while archiving is still active.
+        restarted = Connector(self.backend, self.c.store, self.hub, retention_days=7)
+        restarted._prune()
+        self.assertEqual([m["id"] for m in restarted.store.after(0, 10)], ["m2", "m3"])
+
+    def test_prune_loop_runs_after_startup_grace_and_stops_on_close(self):
+        old = time.time() - 10 * 86400
+        c = Connector(Backend(), self.c.store, self.hub, retention_days=7)
+        c.on_message(message("m_old", "c1", 1, at=old))
+        c.on_message(message("m_new", "c1", 2))
+        with mock.patch.object(connector_mod, "ARCHIVE_IDLE_SECONDS", 0.02), \
+                mock.patch.object(connector_mod, "PRUNE_SECONDS", 0.02):
+            t = threading.Thread(target=c._prune_loop, daemon=True)
+            t.start()
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                if [m["id"] for m in c.store.after(0, 10)] == ["m_new"]:
+                    break
+                time.sleep(0.01)
+            self.assertEqual([m["id"] for m in c.store.after(0, 10)], ["m_new"])
+            with c._worker_lock:
+                c._closed = True
+                c._close_event.set()
+            t.join(2.0)
+            self.assertFalse(t.is_alive())
 
     def test_a_page_of_a_pruned_chat_comes_from_the_server(self):
         self.sign_in()

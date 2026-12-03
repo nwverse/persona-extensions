@@ -28,10 +28,17 @@ ARCHIVE_ROWS = 500
 THREAD_MOST = 50
 THREAD_MEDIA_MOST = 4 << 20
 ARCHIVE_MEDIA_MOST = 20 << 20
-# Messages the archive has passed are kept this long, then deleted: the knowledge base has them, and a thread page reads
-# older ones from the server again. Looked at no more often than every PRUNE_SECONDS.
+# Local messages in larkx.db are kept for retention_days (default KEEP_DAYS, configurable via message_retention_days),
+# then deleted on a periodic loop every PRUNE_SECONDS. While knowledge-base archiving is active (archive.changes seen
+# within ARCHIVE_IDLE_SECONDS), only rows at or before the confirmed archive cursor are deleted; once archiving is off
+# or idle past ARCHIVE_IDLE_SECONDS, all messages older than retention_days are pruned regardless of cursor.
 KEEP_DAYS = 30
+RETENTION_DAYS_LEAST = 1
+RETENTION_DAYS_MOST = 365
 PRUNE_SECONDS = 3600
+ARCHIVE_IDLE_SECONDS = 300
+META_ARCHIVE_SEQ = "archive_seq"
+META_ARCHIVE_AT = "archive_seen_at"
 # Catching up after a reconnect: the chats that moved last, and how far back in each.
 CATCH_UP_CHATS = 30
 CATCH_UP_MESSAGES = 50
@@ -145,12 +152,35 @@ def local_time(at):
     return datetime.fromtimestamp(at).strftime("%m-%d %H:%M")
 
 
+def normalize_retention_days(value):
+    """The local message retention window (message_retention_days) in days; invalid values keep KEEP_DAYS."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return KEEP_DAYS
+    if value < RETENTION_DAYS_LEAST or value > RETENTION_DAYS_MOST:
+        return KEEP_DAYS
+    return value
+
+
+def _parse_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def media_ref(msg_id, key):
     return "m:%s:%s" % (msg_id, key)
 
 
 class Connector:
-    def __init__(self, backend, store, hub, rules="", suffix="", prefix=""):
+    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS):
         self.backend = backend
         # The user's own triage rules (setting triage_rules): handed over with every inbox item, the hub uses them
         # instead of its global ones. The hub reads at most 4000 characters.
@@ -158,6 +188,7 @@ class Connector:
         # The trigger prefix (setting agent_prefix). Blank or invalid values keep AGENT_PREFIX so ordinary messages
         # cannot accidentally trigger an agent reply.
         self.prefix = normalize_agent_prefix(prefix)
+        self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
         # answer is always marked as written by AI. Stripped after the cut too, since a message is matched against it
@@ -207,7 +238,13 @@ class Connector:
         self._last_event = 0.0
         self._last_sync = 0.0
         self._last_prune = 0.0
+        self._prune_lock = threading.Lock()
+        self._archived_seq = _parse_int(store.get_meta(META_ARCHIVE_SEQ))
+        self._last_archive_at = _parse_float(store.get_meta(META_ARCHIVE_AT))
+        self._meta_archive_seq = self._archived_seq
+        self._meta_archive_at = self._last_archive_at
         self._stop = threading.Event()
+        self._close_event = threading.Event()
         self._catch_stop = threading.Event()
         self._catch_queue = queue.Queue()
         self._catch_pending = False
@@ -230,6 +267,7 @@ class Connector:
         """Gets the program going behind the handshake: the hub does not wait for the dependencies or the sign-in."""
         threading.Thread(target=self._boot, daemon=True).start()
         threading.Thread(target=self._announce, daemon=True).start()
+        threading.Thread(target=self._prune_loop, name="larkx-prune", daemon=True).start()
 
     def _boot(self):
         try:
@@ -318,6 +356,7 @@ class Connector:
         with self._worker_lock:
             self._closed = True
             self._stop.set()
+            self._close_event.set()
             self._catch_stop.set()
             self._catch_queue.put(None)
         if self._catch_thread is not None:
@@ -1234,20 +1273,61 @@ class Connector:
             self._last_sync = time.time()
         return {"batches": [self._batch(c, batches[c]) for c in order if batches[c]], "next": str(seq) if seq else "", "more": more}
 
-    def _prune(self, archived):
-        """Deletes messages older than KEEP_DAYS that the archive has passed (row archived and before): a cursor the
-        hub hands back is one whose rows it has kept."""
-        now = time.time()
-        if not archived or now - self._last_prune < PRUNE_SECONDS:
-            return
-        self._last_prune = now
+    def _prune_loop(self):
+        thread = threading.current_thread()
+        with self._worker_lock:
+            if self._closed:
+                return
+            self._workers.add(thread)
         try:
-            gone = self.store.prune(now - KEEP_DAYS * 86400, archived)
-        except Exception as e:
-            self._log("pruning old messages failed: %s" % type(e).__name__)
-            return
-        if gone:
-            self._log("pruned %d archived messages older than %d days" % (gone, KEEP_DAYS))
+            # Wait one archive-idle grace window before the first background pass so an active hub archive loop can
+            # report its cursor after startup or upgrade before any unarchived rows are pruned by age.
+            if self._close_event.wait(min(ARCHIVE_IDLE_SECONDS, PRUNE_SECONDS)):
+                return
+            while not self._close_event.is_set():
+                self._prune()
+                if self._close_event.wait(PRUNE_SECONDS):
+                    return
+        finally:
+            with self._worker_lock:
+                self._workers.discard(thread)
+
+    def _prune(self, archived=None):
+        """Deletes local messages older than retention_days. While knowledge-base archiving is active (archive.changes
+        seen within ARCHIVE_IDLE_SECONDS), only rows at or before the confirmed archive cursor are deleted so nothing
+        is dropped before the hub archives it. When archiving is off or idle past ARCHIVE_IDLE_SECONDS, all messages
+        older than retention_days are pruned regardless of cursor."""
+        with self._prune_lock:
+            now = time.time()
+            if archived is not None:
+                self._archived_seq = archived
+                self._last_archive_at = now
+                if archived != self._meta_archive_seq or now - self._meta_archive_at >= 60:
+                    try:
+                        self.store.set_meta(META_ARCHIVE_SEQ, archived)
+                        self.store.set_meta(META_ARCHIVE_AT, now)
+                        self._meta_archive_seq = archived
+                        self._meta_archive_at = now
+                    except Exception as e:
+                        self._log("saving archive cursor failed: %s" % type(e).__name__)
+            archive_active = self._last_archive_at > 0 and (now - self._last_archive_at) < ARCHIVE_IDLE_SECONDS
+            if archive_active:
+                if self._archived_seq <= 0:
+                    return
+                upto_seq = self._archived_seq
+            else:
+                upto_seq = None
+            if now - self._last_prune < PRUNE_SECONDS:
+                return
+            self._last_prune = now
+            days = normalize_retention_days(self.retention_days)
+            try:
+                gone = self.store.prune(now - days * 86400, upto_seq)
+            except Exception as e:
+                self._log("pruning old messages failed: %s" % type(e).__name__)
+                return
+            if gone:
+                self._log("pruned %d local messages older than %d days" % (gone, days))
 
     def _batch(self, chat, rows):
         row = self.store.chat(chat) or {}

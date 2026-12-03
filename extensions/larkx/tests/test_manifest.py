@@ -30,5 +30,6 @@ class ManifestTest(unittest.TestCase):
             "command_hook_url": "advanced",
             "command_hook_context": "advanced",
             "command_hook_quote": "advanced",
+            "message_retention_days": "advanced",
         }
         self.assertEqual(actual, expected)

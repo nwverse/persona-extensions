@@ -459,8 +459,10 @@ class AgentTopicTest(unittest.TestCase):
                 "command_hook_url",
                 "command_hook_context",
                 "command_hook_quote",
+                "message_retention_days",
             ],
         )
+        self.assertEqual(props["message_retention_days"]["default"], 30)
         self.assertEqual(props["region"]["default"], "feishu")
         self.assertEqual(props["triage_rules"]["default"], "")
         self.assertEqual(props["agent_prefix"]["default"], AGENT_PREFIX)

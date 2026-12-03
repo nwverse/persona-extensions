@@ -20,6 +20,7 @@ CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, position);
 CREATE INDEX IF NOT EXISTS messages_topic ON messages (chat, root) WHERE root NOT IN ('', '0');
 CREATE TABLE IF NOT EXISTS names (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 """
 
 
@@ -30,6 +31,7 @@ class Store:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA secure_delete = ON")
         self._db.executescript(SCHEMA)
         # Databases from before self-mentions have no mention metadata column. Keep those messages inert.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}
@@ -159,9 +161,26 @@ class Store:
         """Up to limit messages kept after row seq, in the order they were kept."""
         return [_message(r) for r in self._all("SELECT * FROM messages WHERE seq > ? ORDER BY seq LIMIT ?", seq, limit)]
 
-    def prune(self, before_at, upto_seq):
-        """Deletes the messages from before before_at among rows up to upto_seq; how many went."""
-        return self._do("DELETE FROM messages WHERE at < ? AND seq <= ?", before_at, upto_seq)
+    def get_meta(self, key, default=""):
+        row = self._one("SELECT value FROM meta WHERE key = ?", key)
+        return row["value"] if row else default
+
+    def set_meta(self, key, value):
+        self._do("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                 key, str(value))
+
+    def prune(self, before_at, upto_seq=None):
+        """Deletes messages from before before_at (bounded by seq <= upto_seq when given); returns how many went."""
+        with self._lock:
+            if upto_seq is None:
+                cur = self._db.execute("DELETE FROM messages WHERE at < ?", (before_at,))
+            else:
+                cur = self._db.execute("DELETE FROM messages WHERE at < ? AND seq <= ?", (before_at, upto_seq))
+            gone = cur.rowcount
+            self._db.commit()
+            if gone > 0:
+                self._db.execute("VACUUM")
+            return gone
 
     def name(self, key):
         row = self._one("SELECT name FROM names WHERE id = ?", key)
