@@ -115,6 +115,7 @@ class Store:
 
     def inbox_topics(self, chat, since, limit):
         """Recent group messages partitioned by topic, with the empty key for chat-level traffic."""
+        # Ranked by time, not position: every reply inside a topic shares one non-positive position.
         rows = self._all(
             """
             WITH scoped AS (
@@ -127,7 +128,7 @@ class Store:
                 FROM messages AS m WHERE m.chat = ? AND m.at >= ? AND m.type != 'SYSTEM'
             ), ranked AS (
                 SELECT seq, topic, ROW_NUMBER() OVER (
-                    PARTITION BY topic ORDER BY position DESC, at DESC, seq DESC
+                    PARTITION BY topic ORDER BY at DESC, seq DESC
                 ) AS rank FROM scoped
             )
             SELECT messages.*, ranked.topic FROM ranked JOIN messages USING (seq)

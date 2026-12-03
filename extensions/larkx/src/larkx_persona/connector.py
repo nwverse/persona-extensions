@@ -1063,7 +1063,8 @@ class Connector:
         last = recent[-1]
         dm = chat["kind"] == "dm"
         thread = "%s:%s" % (chat["id"], root) if root else chat["id"]
-        last_id = str(last["position"] or last["id"])
+        # Only main-chat positions count up; topic replies share one non-positive position, so they use the message id.
+        last_id = str(last["position"] if last["position"] > 0 else last["id"])
         unanswered = []
         for m in reversed(recent):
             if m["mine"]:

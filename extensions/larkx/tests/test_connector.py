@@ -348,11 +348,37 @@ class ConnectorTest(unittest.TestCase):
         self.sign_in()
         normalized = normalize({"msg_id": "q1", "chat_id": "g1", "chat_type": 2, "scope": "topic",
                                 "msg_type_name": "TEXT", "position": 1, "content": "Can you help?",
-                                "at_me": True}, lambda *_: "")
+                                "at_me": True, "create_time": time.time() - 60 + 1}, lambda *_: "")
         self.c.on_message(normalized)
         self.assertEqual(self.thing("g1:q1")["last"], "1")
         self.c.on_message(message("q2", "g1", 2, kind="group", root="q1"))
         self.assertEqual(self.thing("g1:q1")["last"], "2")
+
+    def test_topic_replies_with_a_shared_non_positive_position_update_the_item(self):
+        # Feishu gives every reply in a topic the same non-positive position; only main-chat messages count up.
+        self.sign_in()
+        base = time.time() - 600
+        self.c.on_message(message("m1", "g1", 10, kind="group", text="Main chat note", at=base))
+        self.c.on_message(message("t1", "g1", 11, kind="group", text="Topic question", at=base + 10))
+        self.c.on_message(message("r1", "g1", -3, kind="group", text="First reply", at=base + 20, root="t1"))
+        self.c.on_message(message("m2", "g1", 12, kind="group", text="Later main chat note", at=base + 30))
+        self.c.on_message(message("r2", "g1", -3, kind="group", text="Second reply", at=base + 40, root="t1", at_me=True))
+
+        topics = self.c.store.inbox_topics("g1", 0, 8)
+        self.assertEqual([m["id"] for m in topics["t1"]], ["t1", "r1", "r2"])
+        self.assertEqual([m["id"] for m in topics[""]], ["m1", "m2"])
+
+        thing = self.thing("g1:t1")
+        self.assertEqual(thing["last"], "r2")
+        self.assertEqual(thing["kind"], "mention")
+        self.assertEqual(thing["preview"], "Second reply")
+        self.assertEqual(self.thing("g1")["last"], "12")
+
+        self.c.on_message(message("r3", "g1", -3, kind="group", sender="u_b", text="Third reply", at=base + 50, root="t1"))
+        thing = self.thing("g1:t1")
+        self.assertEqual(thing["last"], "r3")
+        self.assertEqual(thing["preview"], "Third reply")
+        self.assertIn({"key": "sender", "value": "u_b", "name": thing["sender"]}, thing["tags"])
 
     def test_a_stale_mute_state_is_refreshed_and_a_failure_falls_back_to_unknown(self):
         self.sign_in()
