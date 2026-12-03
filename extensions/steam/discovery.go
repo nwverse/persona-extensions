@@ -1193,6 +1193,7 @@ type discoveryReviews struct {
 type steamReviewSummary struct {
 	Total    *uint32 `json:"total_reviews"`
 	Positive *uint32 `json:"total_positive"`
+	Negative *uint32 `json:"total_negative"`
 	Label    string  `json:"review_score_desc"`
 }
 
@@ -1209,6 +1210,23 @@ func (s steamReviewSummary) stats() *discoveryReviews {
 }
 
 func (d *steamDiscovery) gameReviews(ctx context.Context, appID uint32, language string, end int64) (*discoveryReviews, problem) {
+	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
+	defer cancel()
+	summary, matching, issue := d.client.reviewSummary(ctx, appID, language, end)
+	if issue != "" {
+		return nil, issue
+	}
+	stats := summary.stats()
+	if stats == nil && matching != nil && *matching == 0 && summary.Total == nil {
+		stats = &discoveryReviews{}
+	}
+	if stats == nil || end != 0 && (matching == nil || stats.Count != *matching) {
+		return nil, problemResponse
+	}
+	return stats, ""
+}
+
+func (c steamClient) reviewSummary(ctx context.Context, appID uint32, language string, end int64) (steamReviewSummary, *uint32, problem) {
 	input := map[string]any{
 		"appid": appID, "filter": 1, "purchase_type": 0, "languages": []string{"all"}, "num_per_page": 1, "display_language": language,
 	}
@@ -1224,15 +1242,8 @@ func (d *steamDiscovery) gameReviews(ctx context.Context, appID uint32, language
 		} `json:"response"`
 	}
 	query := url.Values{"input_json": {string(payload)}}
-	if p := d.get(ctx, batchTimeout, reviewResponseBytes, apiBase+reviewsAPIPath, query, &reply); p != "" {
-		return nil, p
+	if issue := c.readBoundedJSON(ctx, apiBase+reviewsAPIPath, query, false, reviewResponseBytes, &reply); issue != "" {
+		return steamReviewSummary{}, nil, issue
 	}
-	stats := reply.Response.Summary.stats()
-	if stats == nil && reply.Response.Matching != nil && *reply.Response.Matching == 0 && reply.Response.Summary.Total == nil {
-		stats = &discoveryReviews{}
-	}
-	if stats == nil || end != 0 && (reply.Response.Matching == nil || stats.Count != *reply.Response.Matching) {
-		return nil, problemResponse
-	}
-	return stats, ""
+	return reply.Response.Summary, reply.Response.Matching, ""
 }

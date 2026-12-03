@@ -20,7 +20,7 @@ const (
 	cacheMaxSize   = 16 << 20
 	keyedFileLimit = 2 << 20
 	artworkFile    = "artwork_index.json"
-	artworkMaxSize = 2 << 20
+	artworkMaxSize = 5 << 20 // Artwork index with covers and up to six screenshot paths per app.
 	imageCacheDir  = "images"
 	imageDiskItems = 8192
 	gameCacheSize  = 16
@@ -43,31 +43,34 @@ const (
 )
 
 var cacheKinds = map[string]cacheKind{
-	"vanity.json":         {accountCacheGroup, 1, cacheMaxSize},
-	"profile.json":        {accountCacheGroup, 1, cacheMaxSize},
-	"library.json":        {accountCacheGroup, 1, cacheMaxSize},
-	"recent.json":         {accountCacheGroup, 1, cacheMaxSize},
-	"wishlist.json":       {wishlistCacheGroup, 1, cacheMaxSize},
-	"wish_ids.json":       {wishlistCacheGroup, 1, cacheMaxSize},
-	"friend_list.json":    {friendsCacheGroup, 1, cacheMaxSize},
-	"friend_state.json":   {friendsCacheGroup, 1, cacheMaxSize},
-	"achievements":        {gameCacheGroup, gameCacheSize, keyedFileLimit},
-	"achievement_history": {gameCacheGroup, gameCacheSize, cacheMaxSize},
-	"achievement_rates":   {gameCacheGroup, gameCacheSize, cacheMaxSize},
-	"achievement_schema":  {gameCacheGroup, gameCacheSize, cacheMaxSize},
-	"news":                {gameCacheGroup, gameCacheSize, keyedFileLimit},
-	"news_names":          {gameCacheGroup, gameCacheSize, keyedFileLimit},
-	"store_highlights":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"store_search":        {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"store_details":       {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"store_tags":          {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"store_categories":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"discovery_search":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"discovery_details":   {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"store_browse":        {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	"store_reviews":       {publicCacheGroup, storeCacheSize, keyedFileLimit},
-	artworkFile:           {artworkCacheGroup, 1, artworkMaxSize},
-	imageCacheDir:         {imageCacheDir, imageDiskItems, maxImageBytes + 8},
+	"vanity.json":           {accountCacheGroup, 1, cacheMaxSize},
+	"profile.json":          {accountCacheGroup, 1, cacheMaxSize},
+	"library.json":          {accountCacheGroup, 1, cacheMaxSize},
+	"recent.json":           {accountCacheGroup, 1, cacheMaxSize},
+	"wishlist.json":         {wishlistCacheGroup, 1, cacheMaxSize},
+	"wish_ids.json":         {wishlistCacheGroup, 1, cacheMaxSize},
+	"friend_list.json":      {friendsCacheGroup, 1, cacheMaxSize},
+	"friend_state.json":     {friendsCacheGroup, 1, cacheMaxSize},
+	"achievements":          {gameCacheGroup, gameCacheSize, keyedFileLimit},
+	"achievement_history":   {gameCacheGroup, gameCacheSize, cacheMaxSize},
+	"achievement_rates":     {gameCacheGroup, gameCacheSize, cacheMaxSize},
+	"achievement_schema":    {gameCacheGroup, gameCacheSize, cacheMaxSize},
+	"news":                  {gameCacheGroup, gameCacheSize, keyedFileLimit},
+	"news_names":            {gameCacheGroup, gameCacheSize, keyedFileLimit},
+	"store_highlights":      {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_search":          {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_details":         {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_rich_details":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_rich_reviews":    {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_regional_prices": {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_tags":            {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_categories":      {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"discovery_search":      {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"discovery_details":     {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_browse":          {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	"store_reviews":         {publicCacheGroup, storeCacheSize, keyedFileLimit},
+	artworkFile:             {artworkCacheGroup, 1, artworkMaxSize},
+	imageCacheDir:           {imageCacheDir, imageDiskItems, maxImageBytes + 8},
 }
 
 func cacheKindName(name string) string {

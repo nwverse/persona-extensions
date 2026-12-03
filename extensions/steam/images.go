@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -35,16 +36,19 @@ const (
 	coverFallbackTimeout = 4 * time.Second
 	coverMissTTL         = 30 * time.Second
 	avatarHashHexLength  = 40
+	maxStoreScreenshots  = 6
 
-	refAppHeader  = "app-header"
-	refAppCapsule = "app-capsule"
-	refAvatar     = "avatar"
+	refAppHeader     = "app-header"
+	refAppCapsule    = "app-capsule"
+	refAppScreenshot = "app-screenshot"
+	refAvatar        = "avatar"
 )
 
-// appArtwork holds verified relative Steam CDN paths extracted from StoreBrowse assets.
+// appArtwork holds verified paths relative to the Steam asset CDN.
 type appArtwork struct {
-	HeaderPath  string `json:"header_path,omitempty"`
-	CapsulePath string `json:"capsule_path,omitempty"`
+	HeaderPath      string                      `json:"header_path,omitempty"`
+	CapsulePath     string                      `json:"capsule_path,omitempty"`
+	ScreenshotPaths [maxStoreScreenshots]string `json:"screenshot_paths,omitzero"`
 }
 
 func (a appArtwork) path(capsule bool) string {
@@ -60,6 +64,35 @@ func appHeaderRef(appID uint32) string {
 
 func appCapsuleRef(appID uint32) string {
 	return refAppCapsule + ":" + appIDText(appID)
+}
+
+func appScreenshotRef(appID uint32, screenshotPath string) string {
+	if !validStoreScreenshotPath(appID, screenshotPath) {
+		return ""
+	}
+	hash := sha256.Sum256([]byte(screenshotPath))
+	return refAppScreenshot + ":" + appIDText(appID) + ":" + hex.EncodeToString(hash[:8])
+}
+
+func validStoreScreenshotPath(appID uint32, screenshotPath string) bool {
+	return appID != 0 && strings.HasPrefix(screenshotPath, artworkPrefix(appID)) && validStoreAssetPath(screenshotPath)
+}
+
+func extractStoreScreenshotPath(appID uint32, rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawPath != "" || u.Fragment != "" {
+		return ""
+	}
+	// Steam also returns its Akamai mirror. The common path is served only
+	// from assetCDNBase by the image proxy.
+	if u.Host != assetCDNHost && u.Host != "shared.akamai.steamstatic.com" {
+		return ""
+	}
+	candidate := storeAssetPath(u.Path)
+	if u.Path != "/"+candidate || !validStoreScreenshotPath(appID, candidate) {
+		return ""
+	}
+	return candidate
 }
 
 func avatarRef(hash string) string {
@@ -351,6 +384,24 @@ func (p *imageProxy) resolveCandidates(ref string) (imageCandidates, bool) {
 			candidates.urls = append(candidates.urls, assetCDNBase+"/"+path)
 		}
 		return candidates, true
+
+	case refAppScreenshot:
+		id, _, _ := strings.Cut(value, ":")
+		appID, ok := parseStrictAppID(id)
+		if !ok {
+			return imageCandidates{}, false
+		}
+		p.mu.Lock()
+		p.syncLocked()
+		paths, epoch := p.artwork[appID].art.ScreenshotPaths, p.epoch
+		p.mu.Unlock()
+		for _, path := range paths {
+			if path != "" && ref == appScreenshotRef(appID, path) {
+				p.disk.touch(artworkFile, epoch)
+				return imageCandidates{ref: ref, epoch: epoch, urls: []string{assetCDNBase + "/" + path}}, true
+			}
+		}
+		return imageCandidates{}, false
 
 	case refAvatar:
 		if !validAvatarHash(value) || value != strings.ToLower(value) {

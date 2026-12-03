@@ -44,9 +44,12 @@ type publicStoreItem struct {
 }
 
 type publicStoreHighlights struct {
-	Specials   []publicStoreItem
-	TopSellers []publicStoreItem
-	Artwork    map[uint32]appArtwork
+	Specials       []publicStoreItem
+	TopSellers     []publicStoreItem
+	ComingSoon     []publicStoreItem
+	NewReleases    []publicStoreItem
+	FreeHighlights []publicStoreItem
+	Artwork        map[uint32]appArtwork
 }
 
 type publicStoreSearchResult struct {
@@ -69,14 +72,17 @@ type publicStoreGameDetail struct {
 	Artwork          appArtwork
 }
 
-// publicStoreService handles zero-account, zero-key public Steam Store reads
-// for the unconfigured Steam page (store.steampowered.com only).
+// publicStoreService handles zero-account, zero-key public Steam Store reads.
 type publicStoreService struct {
 	client steamClient
 	cacheEnv
-	highlights keyedCache[publicStoreHighlights]
-	searches   keyedCache[publicStoreSearchResult]
-	details    keyedCache[publicStoreGameDetail]
+	highlights     keyedCache[publicStoreHighlights]
+	searches       keyedCache[publicStoreSearchResult]
+	details        keyedCache[publicStoreGameDetail]
+	richDetails    keyedCache[richStoreDetail]
+	reviews        keyedCache[storeReviewSummary]
+	regionalPrices keyedCache[storeRegionalPrice]
+	images         *imageProxy
 
 	mu         sync.Mutex
 	known      map[uint32]publicStoreItem
@@ -86,12 +92,15 @@ type publicStoreService struct {
 
 func newPublicStoreService(client *http.Client, env cacheEnv) *publicStoreService {
 	return &publicStoreService{
-		client:     steamClient{http: client},
-		cacheEnv:   env,
-		highlights: newKeyedCache[publicStoreHighlights](env, "store_highlights"),
-		searches:   newKeyedCache[publicStoreSearchResult](env, "store_search"),
-		details:    newKeyedCache[publicStoreGameDetail](env, "store_details"),
-		known:      make(map[uint32]publicStoreItem),
+		client:         steamClient{http: client},
+		cacheEnv:       env,
+		highlights:     newKeyedCache[publicStoreHighlights](env, "store_highlights"),
+		searches:       newKeyedCache[publicStoreSearchResult](env, "store_search"),
+		details:        newKeyedCache[publicStoreGameDetail](env, "store_details"),
+		richDetails:    newKeyedCache[richStoreDetail](env, "store_rich_details"),
+		reviews:        newKeyedCache[storeReviewSummary](env, "store_rich_reviews"),
+		regionalPrices: newKeyedCache[storeRegionalPrice](env, "store_regional_prices"),
+		known:          make(map[uint32]publicStoreItem),
 	}
 }
 
@@ -153,8 +162,11 @@ func (s *publicStoreService) fetchHighlights(ctx context.Context, country, langu
 		return s.loadFeaturedCategories(ctx, country, language)
 	})
 	if r.Data != nil {
+		s.rememberItems(r.Data.ComingSoon, epoch)
+		s.rememberItems(r.Data.NewReleases, epoch)
 		s.rememberItems(r.Data.Specials, epoch)
 		s.rememberItems(r.Data.TopSellers, epoch)
+		s.rememberItems(r.Data.FreeHighlights, epoch)
 	}
 	return r
 }
@@ -177,19 +189,22 @@ func (s *publicStoreService) loadFeaturedCategories(ctx context.Context, country
 		Items []featuredItemWire `json:"items"`
 	}
 	var reply struct {
-		Specials   *featuredBucketWire `json:"specials"`
-		TopSellers *featuredBucketWire `json:"top_sellers"`
+		Specials    *featuredBucketWire `json:"specials"`
+		TopSellers  *featuredBucketWire `json:"top_sellers"`
+		ComingSoon  *featuredBucketWire `json:"coming_soon"`
+		NewReleases *featuredBucketWire `json:"new_releases"`
 	}
 	params := url.Values{"cc": {country}, "l": {language}}
 	if issue := s.get(ctx, storeBase+featuredCategoriesPath, params, &reply); issue != "" {
 		return nil, issue
 	}
-	artwork := make(map[uint32]appArtwork)
-	parseBucket := func(bucket *featuredBucketWire) []publicStoreItem {
+	out := &publicStoreHighlights{Artwork: make(map[uint32]appArtwork)}
+	freeSeen := make(map[uint32]bool, featuredCategoryLimit)
+	parseBucket := func(bucket *featuredBucketWire, comingSoon, collectFree bool) []publicStoreItem {
 		if bucket == nil || len(bucket.Items) == 0 {
 			return nil
 		}
-		out := make([]publicStoreItem, 0, min(len(bucket.Items), featuredCategoryLimit))
+		items := make([]publicStoreItem, 0, min(len(bucket.Items), featuredCategoryLimit))
 		seen := make(map[uint32]bool, featuredCategoryLimit)
 		for _, raw := range bucket.Items {
 			// Steam type 0 denotes an App (1 = package, 2 = bundle).
@@ -212,7 +227,9 @@ func (s *publicStoreService) loadFeaturedCategories(ctx context.Context, country
 					discount = computeDiscountPercent(orig, *raw.FinalPrice)
 				}
 				if *raw.FinalPrice == 0 && orig == 0 && !raw.Discounted {
-					item.IsFree = true
+					// Coming Soon entries use a zero placeholder when no
+					// purchase option has been published.
+					item.IsFree = !comingSoon
 				} else {
 					item.Price = &storePrice{
 						Currency:        currency,
@@ -225,26 +242,36 @@ func (s *publicStoreService) loadFeaturedCategories(ctx context.Context, country
 					}
 				}
 			}
+			free := collectFree && len(out.FreeHighlights) < featuredCategoryLimit && !freeSeen[item.AppID] &&
+				(item.IsFree || item.Price != nil && item.Price.Final == 0 && item.Price.DiscountPercent == 100)
+			if len(items) == featuredCategoryLimit && !free {
+				continue
+			}
 			art := appArtwork{
 				HeaderPath:  extractStoreAssetPath(raw.HeaderImage),
 				CapsulePath: firstNonEmpty(extractStoreAssetPath(raw.SmallCapsuleImage), extractStoreAssetPath(raw.LargeCapsuleImage)),
 			}
 			if art.HeaderPath != "" || art.CapsulePath != "" {
 				item.Artwork = art
-				artwork[raw.ID] = mergeArtwork(artwork[raw.ID], art)
+				out.Artwork[raw.ID] = mergeArtwork(out.Artwork[raw.ID], art)
 			}
-			out = append(out, item)
-			if len(out) >= featuredCategoryLimit {
+			if len(items) < featuredCategoryLimit {
+				items = append(items, item)
+			}
+			if free {
+				out.FreeHighlights = append(out.FreeHighlights, item)
+				freeSeen[item.AppID] = true
+			}
+			if len(items) == featuredCategoryLimit && (!collectFree || len(out.FreeHighlights) == featuredCategoryLimit) {
 				break
 			}
 		}
-		return out
+		return items
 	}
-	out := &publicStoreHighlights{
-		Specials:   parseBucket(reply.Specials),
-		TopSellers: parseBucket(reply.TopSellers),
-		Artwork:    artwork,
-	}
+	out.Specials = parseBucket(reply.Specials, false, true)
+	out.TopSellers = parseBucket(reply.TopSellers, false, true)
+	out.ComingSoon = parseBucket(reply.ComingSoon, true, false)
+	out.NewReleases = parseBucket(reply.NewReleases, false, false)
 	return out, ""
 }
 
@@ -368,92 +395,16 @@ func (s *publicStoreService) fetchGameDetail(ctx context.Context, appID uint32, 
 }
 
 func (s *publicStoreService) loadAppDetail(ctx context.Context, appID uint32, country, language string) (*publicStoreGameDetail, problem) {
-	idText := appIDText(appID)
-	params := url.Values{
-		"appids":  {idText},
-		"cc":      {country},
-		"l":       {language},
-		"filters": {"basic,price_overview,release_date,platforms"},
-	}
-	var reply map[string]struct {
-		Success *bool           `json:"success"`
-		Data    json.RawMessage `json:"data"`
-	}
-	if issue := s.get(ctx, storeBase+appDetailsPath, params, &reply); issue != "" {
+	raw, issue := s.readAppDetails(ctx, appID, country, language, "basic,price_overview,release_date,platforms")
+	if issue != "" {
 		return nil, issue
 	}
-	entry, ok := reply[idText]
-	if !ok || entry.Success == nil {
+	var data storeBasicDetailsWire
+	if json.Unmarshal(raw, &data) != nil {
 		return nil, problemResponse
 	}
-	if !*entry.Success {
-		return nil, problemMissing
-	}
-	var data struct {
-		AppID            uint32 `json:"steam_appid"`
-		Name             string `json:"name"`
-		ShortDescription string `json:"short_description"`
-		HeaderImage      string `json:"header_image"`
-		IsFree           bool   `json:"is_free"`
-		ReleaseDate      *struct {
-			ComingSoon bool   `json:"coming_soon"`
-			Date       string `json:"date"`
-		} `json:"release_date"`
-		Platforms struct {
-			Windows bool `json:"windows"`
-			Mac     bool `json:"mac"`
-			Linux   bool `json:"linux"`
-		} `json:"platforms"`
-		PriceOverview *struct {
-			Currency        string  `json:"currency"`
-			Initial         *uint32 `json:"initial"`
-			Final           *uint32 `json:"final"`
-			DiscountPercent int     `json:"discount_percent"`
-			FinalFormatted  string  `json:"final_formatted"`
-		} `json:"price_overview"`
-	}
-	if json.Unmarshal(entry.Data, &data) != nil {
-		return nil, problemResponse
-	}
-	detail := &publicStoreGameDetail{
-		AppID:            appID,
-		Name:             s.client.text(data.Name),
-		ShortDescription: shortStoreDescription(data.ShortDescription),
-		IsFree:           data.IsFree,
-		Platforms:        storePlatforms(data.Platforms.Windows, data.Platforms.Mac, data.Platforms.Linux),
-	}
-	if data.ReleaseDate != nil {
-		detail.ComingSoon = data.ReleaseDate.ComingSoon
-		detail.ReleaseDate = cleanText(data.ReleaseDate.Date, 40)
-	}
-	if po := data.PriceOverview; po != nil && po.Final != nil {
-		currency := normalizeCurrency(po.Currency, country)
-		discount := clampDiscount(po.DiscountPercent)
-		var orig uint32
-		if po.Initial != nil {
-			orig = *po.Initial
-		}
-		if discount == 0 && orig > *po.Final && orig > 0 {
-			discount = computeDiscountPercent(orig, *po.Final)
-		}
-		formatted := s.client.text(po.FinalFormatted)
-		if formatted == "" {
-			formatted = formatCurrencyAmount(currency, *po.Final)
-		}
-		detail.Price = &storePrice{
-			Currency:        currency,
-			Final:           *po.Final,
-			FinalFormatted:  formatted,
-			DiscountPercent: discount,
-		}
-		if orig > *po.Final {
-			detail.OriginalUnits = orig
-		}
-	}
-	if header := extractStoreAssetPath(data.HeaderImage); header != "" {
-		detail.Artwork = appArtwork{HeaderPath: header}
-	}
-	return detail, ""
+	detail := s.basicStoreDetail(appID, country, data)
+	return &detail, ""
 }
 
 func extractStoreAssetPath(rawURL string) string {
@@ -465,12 +416,16 @@ func extractStoreAssetPath(rawURL string) string {
 	if err != nil || u.Scheme != "https" || u.User != nil {
 		return ""
 	}
+	return storeAssetPath(u.Path)
+}
+
+func storeAssetPath(path string) string {
 	const marker = "store_item_assets/steam/apps/"
-	idx := strings.Index(u.Path, marker)
+	idx := strings.Index(path, marker)
 	if idx < 0 {
 		return ""
 	}
-	candidate := u.Path[idx:]
+	candidate := path[idx:]
 	if !validStoreAssetPath(candidate) {
 		return ""
 	}

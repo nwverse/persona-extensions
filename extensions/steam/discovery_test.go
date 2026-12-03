@@ -20,8 +20,6 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-const appReviewsPath = "/appreviews/"
-
 func startDiscoveryHost(t *testing.T, f *fakeSteam, cfg, locale string, now func() time.Time) *exttest.Host {
 	t.Helper()
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())

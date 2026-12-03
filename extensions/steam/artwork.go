@@ -29,6 +29,11 @@ func checkedArtwork(appID uint32, art appArtwork) appArtwork {
 	if !strings.HasPrefix(art.CapsulePath, prefix) || !validStoreAssetPath(art.CapsulePath) {
 		art.CapsulePath = ""
 	}
+	for i, path := range art.ScreenshotPaths {
+		if !validStoreScreenshotPath(appID, path) {
+			art.ScreenshotPaths[i] = ""
+		}
+	}
 	return art
 }
 
@@ -113,6 +118,9 @@ func (p *imageProxy) acceptArtworkLocked(id uint32, art appArtwork) {
 	}
 	art.HeaderPath = prefer(prior.HeaderPath, art.HeaderPath)
 	art.CapsulePath = prefer(prior.CapsulePath, art.CapsulePath)
+	if art.ScreenshotPaths == ([maxStoreScreenshots]string{}) {
+		art.ScreenshotPaths = prior.ScreenshotPaths
+	}
 	if art == prior {
 		return
 	}
