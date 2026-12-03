@@ -39,6 +39,7 @@ type text struct {
 	wishRadar                              wishlistRadarText
 	wishHistory                            wishlistHistoryText
 	recap                                  recapText
+	insights                               insightsText
 	memory                                 memoryText
 	guide                                  setupGuideText
 	storeUI                                publicStoreText
@@ -310,6 +311,55 @@ type recapText struct {
 	topGames, addedTime, newGames, annotations     string
 	progress, backlog, movedInto, consumption      string
 	periods                                        map[recapPeriod]string
+}
+
+type insightsText struct {
+	tabRecap, tabAchievements, tabValue string
+
+	hoursUnit             string
+	trendTitle            string
+	trendSeries           string
+	trendFooter           string
+	topGamesSeries        string
+	backlogConsumedDetail string
+
+	achTitle             string
+	achScannedLabel      string
+	achCandidateDetail   string
+	achUnlockedLabel     string
+	achCompletionDetail  string
+	achPerfectedLabel    string
+	achSprintLabel       string
+	achScopeHint         string
+	achPartialNotice     string
+	perfectedTitle       string
+	perfectedSubtitle    string
+	perfectedEmpty       string
+	perfectedEmptyDetail string
+	sprintTitle          string
+	sprintSubtitle       string
+	sprintLeftBadge      string
+	sprintClickHint      string
+	sprintEmpty          string
+	sprintEmptyDetail    string
+
+	valueTitle             string
+	valuePricedLabel       string
+	valueUnpricedDetail    string
+	valueKnownTotalLabel   string
+	valueRegionDetail      string
+	valueBestRateLabel     string
+	valueRankedLabel       string
+	valueMinPlaytimeDetail string
+	hydrateValueButton     string
+	hydrateValueToast      string
+	valueCacheNote         string
+	valueAllCachedNote     string
+	valueRankingTitle      string
+	valueBestBadge         string
+	valueRankingFooter     string
+	valueEmptyTitle        string
+	valueEmptyDetail       string
 }
 
 type memoryText struct {
@@ -592,6 +642,53 @@ var english = text{
 		window:     "Observed %s through %s (UTC).", topGames: "Most played in this period", addedTime: "Playtime added", newGames: "New in library",
 		annotations: "Current local annotations", progress: "Backlog progress", backlog: "Backlog", movedInto: "%d moved in", consumption: "Backlog started or completed",
 		periods: map[recapPeriod]string{recapMonth: "Monthly", recapQuarter: "Quarterly", recapYear: "Yearly", recapAll: "All time"},
+	},
+	insights: insightsText{
+		tabRecap:               "Recap",
+		tabAchievements:        "Achievements",
+		tabValue:               "Value",
+		hoursUnit:              "h",
+		trendTitle:             "Playtime growth trend",
+		trendSeries:            "Added playtime",
+		trendFooter:            "%s → %s (UTC) · +%s",
+		topGamesSeries:         "Playtime",
+		backlogConsumedDetail:  "%d of %d backlog games started or completed",
+		achTitle:               "Achievement showcase",
+		achScannedLabel:        "Scanned games",
+		achCandidateDetail:     "Top %d recent & played",
+		achUnlockedLabel:       "Unlocked",
+		achCompletionDetail:    "%.0f%% across scanned",
+		achPerfectedLabel:      "100% Perfected",
+		achSprintLabel:         "Sprint (≥75%)",
+		achScopeHint:           "Scans up to 12 recently played and most-played games using cached progress.",
+		achPartialNotice:       "Progress loaded for %d of %d candidate games.",
+		perfectedTitle:         "100% Perfected showcase",
+		perfectedSubtitle:      "%d achievements · %s",
+		perfectedEmpty:         "No 100% perfected games among scanned titles yet.",
+		perfectedEmptyDetail:   "Complete every achievement in a recently played or top-played game to feature it here.",
+		sprintTitle:            "Achievement sprint board (≥75%)",
+		sprintSubtitle:         "%d / %d unlocked · %d left",
+		sprintLeftBadge:        "%d left",
+		sprintClickHint:        "Tap any game to open its detail page and view the easiest locked achievements.",
+		sprintEmpty:            "No games between 75% and 99% completion right now.",
+		sprintEmptyDetail:      "Play games close to completion to track your remaining achievements here.",
+		valueTitle:             "Library value & cost per hour",
+		valuePricedLabel:       "Cached prices",
+		valueUnpricedDetail:    "%d unpriced",
+		valueKnownTotalLabel:   "Known library value",
+		valueRegionDetail:      "%s · %s (cached)",
+		valueBestRateLabel:     "Best cost / hour",
+		valueRankedLabel:       "Ranked games",
+		valueMinPlaytimeDetail: "Played ≥ 1 h & paid",
+		hydrateValueButton:     "Fetch top games' prices",
+		hydrateValueToast:      "Updated cached prices for top played games (%d priced).",
+		valueCacheNote:         "Calculated from locally cached Steam Store prices with zero extra network requests on open.",
+		valueAllCachedNote:     "All visible library games have locally cached prices for this region.",
+		valueRankingTitle:      "Best value ranking",
+		valueBestBadge:         "Best value",
+		valueRankingFooter:     "Includes paid games with cached prices and at least 1 hour played. Tap a game for full details.",
+		valueEmptyTitle:        "No priced games with 1+ hour played in local cache yet.",
+		valueEmptyDetail:       "Click \"Fetch top games' prices\" above to look up current Store prices for your top played games.",
 	},
 	memory: memoryText{
 		favorites: "Most-played Steam games include %s.", genres: "Frequently played Steam genres include %s, based on available Store details.",
@@ -1109,6 +1206,53 @@ var chinese = text{
 		window:     "观测区间为 %s 至 %s（UTC）。", topGames: "周期内最常玩", addedTime: "新增游玩时长", newGames: "新入库游戏",
 		annotations: "当前本机标注", progress: "吃灰消化与进度", backlog: "待消化", movedInto: "%d 款移入", consumption: "吃灰消化率",
 		periods: map[recapPeriod]string{recapMonth: "月度", recapQuarter: "季度", recapYear: "年度", recapAll: "全部"},
+	},
+	insights: insightsText{
+		tabRecap:               "游玩复盘",
+		tabAchievements:        "成就冲刺",
+		tabValue:               "性价比",
+		hoursUnit:              "小时",
+		trendTitle:             "游玩时长走势",
+		trendSeries:            "累计新增时长",
+		trendFooter:            "%s → %s（UTC）· +%s",
+		topGamesSeries:         "游玩时长",
+		backlogConsumedDetail:  "已消化 %d / %d 款期初吃灰游戏",
+		achTitle:               "成就展示与冲刺",
+		achScannedLabel:        "已扫描游戏",
+		achCandidateDetail:     "最多 %d 款近期与常玩",
+		achUnlockedLabel:       "已解锁成就",
+		achCompletionDetail:    "已扫样本达成 %.0f%%",
+		achPerfectedLabel:      "100% 完美通关",
+		achSprintLabel:         "冲刺候选（≥75%）",
+		achScopeHint:           "从近期游玩与总时长最高的游戏里精选最多 12 款统计，优先复用本地缓存。",
+		achPartialNotice:       "已读取 %d / %d 款候选游戏的成就进度。",
+		perfectedTitle:         "100% 完美通关展示柜",
+		perfectedSubtitle:      "全 %d 项成就 · 游玩 %s",
+		perfectedEmpty:         "当前扫描的游戏中暂无 100% 全成就游戏。",
+		perfectedEmptyDetail:   "在近期游玩或常玩游戏中解锁全部成就后，会自动展示在这里。",
+		sprintTitle:            "成就冲刺榜（≥75%）",
+		sprintSubtitle:         "已解锁 %d / %d · 还差 %d 项",
+		sprintLeftBadge:        "差 %d 项",
+		sprintClickHint:        "点击任意游戏直达详情页，即可查看全球达成率最高的最易冲刺未解锁成就。",
+		sprintEmpty:            "当前没有处于 75%–99% 冲刺区间的游戏。",
+		sprintEmptyDetail:      "当常玩或近期游戏的成就进度达到 75% 及以上时，会自动进入冲刺榜。",
+		valueTitle:             "库值与单小时性价比",
+		valuePricedLabel:       "已缓存报价",
+		valueUnpricedDetail:    "%d 款暂无缓存价",
+		valueKnownTotalLabel:   "已知缓存库值",
+		valueRegionDetail:      "%s 区 · %s（本地缓存）",
+		valueBestRateLabel:     "最优单小时成本",
+		valueRankedLabel:       "上榜游戏",
+		valueMinPlaytimeDetail: "已玩 ≥ 1 小时且有标价",
+		hydrateValueButton:     "补充常玩游戏价格",
+		hydrateValueToast:      "已补充常玩游戏商店价格（当前已缓存 %d 款报价）。",
+		valueCacheNote:         "默认仅基于本地已缓存的 Steam 商店价格计算，打开页面不会发起额外网络请求。",
+		valueAllCachedNote:     "当前区域下可见游戏库已全部拥有本地缓存报价。",
+		valueRankingTitle:      "单小时性价比榜单",
+		valueBestBadge:         "最值回票价",
+		valueRankingFooter:     "按当前商店缓存价 ÷ 总游玩小时计算（仅统计已玩满 1 小时的付费游戏），点击可查看游戏详情。",
+		valueEmptyTitle:        "本地缓存中暂无已玩满 1 小时的计价游戏。",
+		valueEmptyDetail:       "点击上方「补充常玩游戏价格」，按需拉取最常玩游戏的商店价格即可生成榜单。",
 	},
 	memory: memoryText{
 		favorites: "Steam 最常玩的游戏包括 %s。", genres: "根据已有商店资料，Steam 常玩的游戏类型包括 %s。",

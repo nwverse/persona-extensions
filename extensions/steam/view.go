@@ -90,6 +90,7 @@ type pageState struct {
 	BacklogAccount  string      `json:"backlog_account,omitempty"`
 	TargetAccount   string      `json:"target_account,omitempty"`
 	Recap           recapPeriod `json:"recap,omitempty"`
+	InsightsView    string      `json:"insights_view,omitempty"`
 }
 
 func (st *pageState) clearSubViews() {
@@ -237,6 +238,9 @@ func (a *app) readState(r *ext.UIRequest, t *text) (pageState, error) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.Recap != "" && !slices.Contains(recapPeriods[:], st.Recap) {
+		return pageState{}, invalid(t.invalidPage)
+	}
+	if st.InsightsView != "" && !validInsightsView(st.InsightsView) {
 		return pageState{}, invalid(t.invalidPage)
 	}
 	if st.Sort == "" {
@@ -531,6 +535,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 	case recapAction:
 		st.clearSubViews()
 		st.Tab = tabInsights
+		st.InsightsView = insightsViewRecap
 		if st.Recap == "" {
 			st.Recap = recapMonth
 		}
@@ -539,7 +544,17 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		if st.Tab != tabInsights || !slices.Contains(recapPeriods[:], period) {
 			return nil, invalid(t.invalidAction)
 		}
+		st.InsightsView = insightsViewRecap
 		st.Recap = period
+	case insightsViewAction:
+		view := r.Values[insightsViewField]
+		if st.Tab != tabInsights || !validInsightsView(view) {
+			return nil, invalid(t.invalidAction)
+		}
+		st.clearSubViews()
+		st.InsightsView = view
+	case insightsHydrateValueAction:
+		return a.hydrateValueAction(ctx, r, t, st)
 	case "recent-next":
 		st.RecentPage++
 	case "recent-previous":
@@ -941,106 +956,6 @@ func (a *app) wishlistTab(ctx context.Context, d *steamData, t *text, st pageSta
 	}
 }
 
-func (a *app) insightsTab(ctx context.Context, d *steamData, t *text, st pageState, refresh bool) *wire.View {
-	period := st.Recap
-	if period == "" {
-		period = recapMonth
-		st.Recap = period
-	}
-	r := a.readPlaytimeRecap(ctx, d, t, period, defaultRecapTop, refresh)
-	choices := make([]wire.Choice, 0, len(recapPeriods))
-	for _, p := range recapPeriods {
-		choices = append(choices, wire.Choice{Value: string(p), Title: t.recap.periods[p]})
-	}
-
-	summary := wire.Section{
-		Title:  t.recap.title,
-		Icon:   wire.NavIconChart,
-		Link:   &wire.SectionLink{Title: t.refresh, Action: wire.Action{ID: "refresh"}},
-		Footer: r.Hint,
-		Items: []wire.Component{{
-			Type:    wire.ComponentSegmented,
-			Key:     "recap-period",
-			Name:    "period",
-			Value:   string(period),
-			Action:  &wire.Action{ID: recapPeriodAction},
-			Choices: choices,
-		}},
-	}
-
-	var stats []wire.Stat
-	if library := r.Library; library != nil {
-		if r.Truncated {
-			summary.Footer = joinText(summary.Footer, t.message(problemPartialLibrary, false))
-		}
-		stats = append(stats,
-			wire.Stat{Label: t.owned, Value: strconv.FormatUint(uint64(library.OwnedGames), 10)},
-			wire.Stat{Label: t.totalTime, Value: t.playtime(library.TotalMinutes)},
-			wire.Stat{Label: t.backlog.bucketTitle(neverPlayed), Value: strconv.FormatUint(uint64(library.UnplayedGames), 10)})
-	}
-	if r.Recent != nil {
-		stats = append(stats, wire.Stat{Label: t.recentTime, Value: t.playtime(r.Recent.Playtime)})
-	}
-	if len(stats) > 0 {
-		summary.Items = append(summary.Items, wire.Component{Type: wire.ComponentStatGrid, Stats: stats})
-	}
-	for _, warning := range r.Warnings {
-		summary.Footer = joinText(summary.Footer, warning.Message)
-	}
-
-	sections := []wire.Section{
-		workspaceNavSection(t, tabInsights, false),
-		summary,
-	}
-	if delta := r.Delta; delta != nil {
-		win := fmt.Sprintf(t.recap.window, delta.From.UTC().Format(time.DateOnly), delta.To.UTC().Format(time.DateOnly))
-		section := wire.Section{Title: t.recap.topGames, Footer: win, Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: []wire.Stat{
-			{Label: t.recap.addedTime, Value: t.playtime(delta.PlaytimeMinutes)},
-			{Label: t.recap.newGames, Value: strconv.Itoa(delta.NewGames)},
-		}}}}
-		addRecapGames(&section, t, delta.TopGames)
-		sections = append(sections, section)
-		if p := delta.Progress; p != nil {
-			pStats := make([]wire.Stat, 0, len(recapBuckets)+1)
-			for _, bucket := range recapBuckets {
-				label := t.backlog.statuses[BacklogStatus(bucket)]
-				if bucket == recapBacklog {
-					label = t.recap.backlog
-				}
-				pStats = append(pStats, wire.Stat{Label: label, Value: fmt.Sprintf("%+d", p.CountChanges[bucket]),
-					Detail: fmt.Sprintf(t.recap.movedInto, p.MovedInto[bucket])})
-			}
-			if p.Rate != nil {
-				pStats = append(pStats, wire.Stat{Label: t.recap.consumption, Value: fmt.Sprintf("%.0f%%", *p.Rate*100),
-					Detail: fmt.Sprintf("%d / %d", p.Consumed, p.AtStart)})
-			}
-			sections = append(sections, wire.Section{Title: t.recap.progress,
-				Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: pStats}}})
-		}
-	} else if r.Recent != nil {
-		section := wire.Section{Title: t.recent}
-		addRecapGames(&section, t, r.Recent.TopGames)
-		if len(section.Items) == 0 {
-			section.Items = []wire.Component{empty(t.noRecent)}
-		}
-		sections = append(sections, section)
-	}
-	if r.Annotations != nil {
-		aStats := make([]wire.Stat, 0, len(backlogStatuses))
-		for _, status := range backlogStatuses {
-			aStats = append(aStats, wire.Stat{Label: t.backlog.statuses[status], Value: strconv.Itoa(r.Annotations[status])})
-		}
-		sections = append(sections, wire.Section{Title: t.recap.annotations,
-			Items: []wire.Component{{Type: wire.ComponentStatGrid, Stats: aStats}}})
-	}
-
-	return &wire.View{
-		Title:    "Steam",
-		State:    ext.EncodeState(st),
-		Sections: sections,
-	}
-}
-
 func (a *app) privateProfileTabView(t *text, p reading[player], st pageState) *wire.View {
 	name := p.Data.Name
 	if name == "" {
@@ -1205,20 +1120,6 @@ func (a *app) gameNewsPage(ctx context.Context, d *steamData, t *text, st pageSt
 		a.images.prewarmArtwork(artworkIDs, epoch)
 	}
 	return &wire.View{Title: t.recentNews, State: ext.EncodeState(st), Sections: sections}
-}
-
-func addRecapGames(section *wire.Section, t *text, games []recapGame) {
-	for _, game := range games {
-		id := appIDText(game.AppID)
-		section.Items = append(section.Items, wire.Component{
-			Type:      wire.ComponentRow,
-			Key:       id,
-			Title:     game.Name,
-			Value:     t.playtime(uint64(game.Minutes)),
-			Thumbnail: &wire.Thumbnail{Ref: appCapsuleRef(game.AppID), Aspect: wire.ThumbnailAspectWide},
-			Action:    &wire.Action{ID: librarySection + "-game-" + id},
-		})
-	}
 }
 
 func (a *app) card(ctx context.Context, r *ext.UIRequest) (view *wire.View, err error) {
