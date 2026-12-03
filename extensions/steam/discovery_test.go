@@ -386,7 +386,9 @@ func TestDiscoverySkillFollowsBothSwitches(t *testing.T) {
 	}
 	if !slices.Contains(m.ActivationEvents, "on_startup") ||
 		!slices.Contains(m.OffByDefault, "skills/"+discoverySkillID) ||
-		!slices.Contains(m.Contributes.Skills, wire.SkillItem{ID: discoverySkillID, Dir: discoverySkillDir, Source: "data"}) {
+		!slices.ContainsFunc(m.Contributes.Skills, func(s wire.SkillItem) bool {
+			return s.ID == discoverySkillID && s.Dir == discoverySkillDir && s.Source == "data"
+		}) {
 		t.Fatal("the Hub must opt into the data-directory skill and start the runtime to reconcile it")
 	}
 	dir := t.TempDir()
