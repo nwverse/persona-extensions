@@ -51,6 +51,7 @@ type steamData struct {
 	progress    keyedCache[achievementProgress]
 	hunter      keyedCache[legacyAchievements]
 	storeBrowse keyedCache[map[uint32]storeBrowseItem]
+	publicStore *publicStoreService
 	cache       cacheEnv
 	images      *imageProxy
 	stores      steamStores
@@ -75,6 +76,7 @@ func newSteamData(cfg config, key, dir string, httpClient *http.Client, cache ca
 		progress:    newKeyedCache[achievementProgress](cache, "achievements"),
 		hunter:      newKeyedCache[legacyAchievements](cache, "achievement_history"),
 		storeBrowse: newKeyedCache[map[uint32]storeBrowseItem](cache, "store_browse"),
+		publicStore: newPublicStoreService(httpClient, cache),
 		cache:       cache,
 		stores:      newSteamStores(dir),
 	}

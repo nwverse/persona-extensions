@@ -161,6 +161,10 @@ func (d *cacheDisk) generation() uint64 {
 }
 
 func (d *cacheDisk) read(name string, epoch uint64) []byte {
+	return d.readFile(name, epoch, true)
+}
+
+func (d *cacheDisk) readFile(name string, epoch uint64, touch bool) []byte {
 	if d == nil || d.root == "" {
 		return nil
 	}
@@ -175,8 +179,25 @@ func (d *cacheDisk) read(name string, epoch uint64) []byte {
 		d.removeLocked(name)
 		return nil
 	}
-	d.touchLocked(entry)
+	if touch {
+		d.touchLocked(entry)
+	}
 	return raw
+}
+
+func (d *cacheDisk) names(kind string) []string {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var names []string
+	for name := range d.files {
+		if cacheKindName(name) == kind {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func readCacheFile(path string, limit int64) []byte {
