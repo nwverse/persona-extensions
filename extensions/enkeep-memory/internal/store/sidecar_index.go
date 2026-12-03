@@ -11,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/redact"
 )
 
 // byteSpan records the exact byte offset and length of one JSON value or JSONL record on disk.
@@ -376,17 +379,36 @@ type QuoteRecord struct {
 	Q string `json:"q"`
 }
 
+// QuoteRedactionTombstone marks a legacy quote reference as redacted without rewriting quotes-v3.jsonl
+// or state.json in place (v0.7 D15 / P1-8). No raw secret or quote text is ever persisted here.
+type QuoteRedactionTombstone struct {
+	QuoteRef string `json:"quote_ref"`
+	Reason   string `json:"reason,omitempty"`
+	Redacted bool   `json:"redacted"`
+	At       string `json:"at,omitempty"`
+}
+
 // QuoteSidecar provides concurrency-safe, sub-millisecond ReadAt lookups and low-allocation appends
 // for externalized entry.Evidence quotes stored in quotes-v3.jsonl without pinning quote texts on the heap.
 type QuoteSidecar struct {
-	path string
-	mu   sync.RWMutex
-	idx  *fileOffsetIndex
+	path          string
+	redactionPath string
+	mu            sync.RWMutex
+	idx           *fileOffsetIndex
+
+	redMu     sync.RWMutex
+	redLoaded bool
+	redRefs   map[string]bool
 }
 
-// NewQuoteSidecar creates a QuoteSidecar backed by path (quotes-v3.jsonl).
+// NewQuoteSidecar creates a QuoteSidecar backed by path (quotes-v3.jsonl) and a companion
+// append-only quote-redactions.jsonl tombstone sidecar in the same directory.
 func NewQuoteSidecar(path string) *QuoteSidecar {
-	return &QuoteSidecar{path: path}
+	redPath := ""
+	if path != "" {
+		redPath = filepath.Join(filepath.Dir(path), "quote-redactions.jsonl")
+	}
+	return &QuoteSidecar{path: path, redactionPath: redPath}
 }
 
 // Path returns the underlying quotes-v3.jsonl file path.
@@ -397,7 +419,15 @@ func (qs *QuoteSidecar) Path() string {
 	return qs.path
 }
 
-// Invalidate drops the cached byte-offset index so the next Lookup or AppendBatch re-scans from disk.
+// RedactionPath returns the companion quote-redactions.jsonl tombstone path.
+func (qs *QuoteSidecar) RedactionPath() string {
+	if qs == nil {
+		return ""
+	}
+	return qs.redactionPath
+}
+
+// Invalidate drops the cached byte-offset and redaction-tombstone indices so the next read re-scans disk.
 func (qs *QuoteSidecar) Invalidate() {
 	if qs == nil {
 		return
@@ -405,6 +435,140 @@ func (qs *QuoteSidecar) Invalidate() {
 	qs.mu.Lock()
 	qs.idx = nil
 	qs.mu.Unlock()
+
+	qs.redMu.Lock()
+	qs.redLoaded = false
+	qs.redRefs = nil
+	qs.redMu.Unlock()
+}
+
+func (qs *QuoteSidecar) ensureRedactionsLoaded() {
+	if qs == nil || qs.redactionPath == "" {
+		return
+	}
+	qs.redMu.RLock()
+	loaded := qs.redLoaded
+	qs.redMu.RUnlock()
+	if loaded {
+		return
+	}
+	qs.redMu.Lock()
+	defer qs.redMu.Unlock()
+	if qs.redLoaded {
+		return
+	}
+	refs := map[string]bool{}
+	f, err := os.Open(qs.redactionPath)
+	if err == nil {
+		br := bufio.NewReaderSize(f, 32*1024)
+		for {
+			line, rerr := readRawLine(br)
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				var rec QuoteRedactionTombstone
+				if json.Unmarshal(trimmed, &rec) == nil && rec.Redacted && strings.TrimSpace(rec.QuoteRef) != "" {
+					refs[strings.TrimSpace(rec.QuoteRef)] = true
+				}
+			}
+			if errors.Is(rerr, io.EOF) || rerr != nil {
+				break
+			}
+		}
+		_ = f.Close()
+	}
+	qs.redRefs = refs
+	qs.redLoaded = true
+}
+
+// IsRedacted reports whether ref has an active redaction tombstone in quote-redactions.jsonl.
+func (qs *QuoteSidecar) IsRedacted(ref string) bool {
+	if qs == nil || ref == "" {
+		return false
+	}
+	qs.ensureRedactionsLoaded()
+	qs.redMu.RLock()
+	hit := qs.redRefs[ref]
+	qs.redMu.RUnlock()
+	return hit
+}
+
+// RedactedRefs returns a copy of all tombstoned quote references currently recorded.
+func (qs *QuoteSidecar) RedactedRefs() map[string]bool {
+	out := map[string]bool{}
+	if qs == nil {
+		return out
+	}
+	qs.ensureRedactionsLoaded()
+	qs.redMu.RLock()
+	for k := range qs.redRefs {
+		out[k] = true
+	}
+	qs.redMu.RUnlock()
+	return out
+}
+
+// AppendRedactions durably appends new redaction tombstones to quote-redactions.jsonl without touching
+// quotes-v3.jsonl. Already-tombstoned quote_refs are skipped idempotently.
+func (qs *QuoteSidecar) AppendRedactions(tombstones []QuoteRedactionTombstone) (int, error) {
+	if qs == nil || qs.redactionPath == "" || len(tombstones) == 0 {
+		return 0, nil
+	}
+	qs.ensureRedactionsLoaded()
+	qs.redMu.Lock()
+	defer qs.redMu.Unlock()
+
+	if qs.redRefs == nil {
+		qs.redRefs = map[string]bool{}
+	}
+	var fresh []QuoteRedactionTombstone
+	seen := map[string]bool{}
+	for _, ts := range tombstones {
+		ref := strings.TrimSpace(ts.QuoteRef)
+		if ref == "" || qs.redRefs[ref] || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		ts.QuoteRef = ref
+		ts.Redacted = true
+		fresh = append(fresh, ts)
+	}
+	if len(fresh) == 0 {
+		return 0, nil
+	}
+	sort.Slice(fresh, func(i, j int) bool { return fresh[i].QuoteRef < fresh[j].QuoteRef })
+
+	if err := os.MkdirAll(filepath.Dir(qs.redactionPath), 0o700); err != nil {
+		return 0, err
+	}
+	f, err := os.OpenFile(qs.redactionPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	bw := bufio.NewWriterSize(f, 32*1024)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	for _, ts := range fresh {
+		if err := enc.Encode(ts); err != nil {
+			_ = f.Close()
+			return 0, err
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		_ = f.Close()
+		return 0, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
+		return 0, err
+	}
+	for _, ts := range fresh {
+		qs.redRefs[ts.QuoteRef] = true
+	}
+	qs.redLoaded = true
+	return len(fresh), nil
 }
 
 // scanJSONLQuoteSpans streams a quotes-v3.jsonl file and builds a key -> byteSpan index in O(keys) memory.
@@ -483,8 +647,12 @@ func extractQuoteRecordKey(trimmed []byte) (string, bool) {
 }
 
 // Lookup fetches the original quote text for ref using the cached byte-offset index and ReadAt.
+// Tombstoned quote references (quote-redactions.jsonl) are suppressed and return ("", false, nil).
 func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	if qs == nil || qs.path == "" || ref == "" {
+		return "", false, nil
+	}
+	if qs.IsRedacted(ref) {
 		return "", false, nil
 	}
 	f, err := os.Open(qs.path)
@@ -647,7 +815,7 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 	addedSpans := make([]addedSpan, 0, len(toAdd))
 	for _, k := range toAdd {
 		lineBuf.Reset()
-		rec := QuoteRecord{K: k, Q: quotes[k]}
+		rec := QuoteRecord{K: k, Q: redact.Redact(quotes[k])}
 		if err := enc.Encode(&rec); err != nil {
 			_ = f.Close()
 			return 0, err

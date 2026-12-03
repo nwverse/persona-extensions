@@ -353,6 +353,75 @@ func expandEntryForHydration(st *store.State, root *entry.Entry) []*entry.Entry 
 	return out
 }
 
+// hasDistinctCrossDomainEvents reports whether items contain genuine cross-domain provenance across at least two
+// distinct events. Each canonical quote event (day, ref, norm.Q(quote)) collapses to a single primary domain (work
+// wins on legacy work+life splits) so one sentence split into work and life copies can never fabricate cross_domain.
+func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
+	if len(items) == 0 {
+		return false
+	}
+	domainByEvent := map[string]string{}
+	record := func(eventKey, domain string) {
+		if eventKey == "" || (domain != entry.Work && domain != entry.Life) {
+			return
+		}
+		if prev, exists := domainByEvent[eventKey]; !exists {
+			domainByEvent[eventKey] = domain
+		} else if prev != entry.Work && domain == entry.Work {
+			// Legacy work+life split on the exact same event collapses to one primary domain.
+			domainByEvent[eventKey] = entry.Work
+		}
+	}
+	for _, item := range items {
+		if item == nil || (item.Domain != entry.Work && item.Domain != entry.Life) {
+			continue
+		}
+		recordedEv := false
+		for _, ev := range item.Evidence {
+			if ev.Reported || ev.Source == entry.SrcMemory ||
+				ev.Authority == entry.AuthAutomatedDispatch || ev.SessionClass == entry.SessionScheduled {
+				continue
+			}
+			d := dayPrefix(ev.Day)
+			ref := strings.TrimSpace(ev.Ref)
+			q := ev.Quote
+			if q == "" && st != nil {
+				q = st.QuoteOf(ev)
+			}
+			nq := norm.Q(q)
+			var key string
+			switch {
+			case nq != "":
+				key = "q|" + d + "|" + ref + "|" + nq
+			case ref != "" && ev.N > 0:
+				key = fmt.Sprintf("n|%s|%s|%d", d, ref, ev.N)
+			case d != "" || ref != "":
+				key = "e|" + item.ID + "|" + d + "|" + ref
+			}
+			if key != "" {
+				record(key, item.Domain)
+				recordedEv = true
+			}
+		}
+		if !recordedEv {
+			key := "entry|" + item.ID + "|" + dayPrefix(item.First) + "|" + dayPrefix(item.Last)
+			record(key, item.Domain)
+		}
+	}
+	hasWork, hasLife := false, false
+	for _, dom := range domainByEvent {
+		if dom == entry.Work {
+			hasWork = true
+		} else if dom == entry.Life {
+			hasLife = true
+		}
+		if hasWork && hasLife {
+			return true
+		}
+	}
+	return false
+}
+
 // HydrateFromEntry merges multi-day, user-quote ISO-week, and SceneType provenance from L0 entry e (penetrating
 // abstract->members when e is Abstract without own Evidence) strictly into r's v0.6 omitempty Hydrated* sets.
 //
@@ -367,14 +436,10 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 	prevWeeks := len(r.HydratedWeeks)
 	prevScenes := len(r.HydratedSceneTypes)
 
-	domains := map[string]bool{}
 	workspaces := map[string]bool{}
 	var addDays, addWeeks, addScenes []string
 
 	for _, item := range expanded {
-		if item.Domain != "" {
-			domains[item.Domain] = true
-		}
 		for _, d := range item.ActiveDays {
 			if dp := dayPrefix(d); dp != "" {
 				addDays = append(addDays, dp)
@@ -407,7 +472,7 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			}
 		}
 	}
-	if len(domains) >= 2 {
+	if hasDistinctCrossDomainEvents(st, expanded) {
 		addScenes = append(addScenes, entry.SceneCrossDomain)
 	}
 	if len(workspaces) >= 2 {
@@ -473,16 +538,14 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 	}
 	roots := backingEntriesForRule(r, st)
 	changed := false
-	domains := map[string]bool{}
+	var allExpanded []*entry.Entry
 	workspaces := map[string]bool{}
 	for _, e := range roots {
 		if HydrateFromEntry(r, st, e) {
 			changed = true
 		}
 		for _, item := range expandEntryForHydration(st, e) {
-			if item.Domain != "" {
-				domains[item.Domain] = true
-			}
+			allExpanded = append(allExpanded, item)
 			for _, ev := range item.Evidence {
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
@@ -492,9 +555,18 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 			}
 		}
 	}
-	if len(domains) >= 2 && !slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) {
-		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneCrossDomain)
-		changed = true
+	if len(allExpanded) > 0 {
+		if hasDistinctCrossDomainEvents(st, allExpanded) {
+			if !slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) {
+				r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneCrossDomain)
+				changed = true
+			}
+		} else if slices.Contains(r.HydratedSceneTypes, entry.SceneCrossDomain) {
+			r.HydratedSceneTypes = slices.DeleteFunc(slices.Clone(r.HydratedSceneTypes), func(sc string) bool {
+				return sc == entry.SceneCrossDomain
+			})
+			changed = true
+		}
 	}
 	if len(workspaces) >= 2 && !slices.Contains(r.HydratedSceneTypes, entry.SceneMultiWorkspace) {
 		r.HydratedSceneTypes = addSortedUnique(r.HydratedSceneTypes, entry.SceneMultiWorkspace)
@@ -742,7 +814,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 
 	// Inspect backing entries in st (including 1-hop abstract->members).
 	roots := backingEntriesForRule(r, st)
-	domains := map[string]bool{}
+	var allExpanded []*entry.Entry
 	workspaces := map[string]bool{}
 	for _, root := range roots {
 		if entry.IsAssistantNote(root.Origin) {
@@ -755,9 +827,7 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 			p.HighStart = true
 		}
 		for _, item := range expandEntryForHydration(st, root) {
-			if item.Domain != "" {
-				domains[item.Domain] = true
-			}
+			allExpanded = append(allExpanded, item)
 			for _, d := range item.ActiveDays {
 				if dp := dayPrefix(d); dp != "" {
 					p.Days = addSortedUnique(p.Days, dp)
@@ -798,8 +868,14 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 			}
 		}
 	}
-	if len(domains) >= 2 {
-		p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneCrossDomain)
+	if len(allExpanded) > 0 {
+		if hasDistinctCrossDomainEvents(st, allExpanded) {
+			p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneCrossDomain)
+		} else {
+			p.SceneTypes = slices.DeleteFunc(p.SceneTypes, func(sc string) bool {
+				return sc == entry.SceneCrossDomain
+			})
+		}
 	}
 	if len(workspaces) >= 2 {
 		p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneMultiWorkspace)

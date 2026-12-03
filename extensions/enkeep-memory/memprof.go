@@ -609,9 +609,20 @@ type memprofProdReport struct {
 	ModuleEstimates   []memprofModuleEstimate `json:"module_estimates"`
 	DropAblation      []memprofDropStep       `json:"drop_ablation"`
 	SchemeBPrimeEst   memprofBPrimeSummary    `json:"scheme_b_prime_summary"`
+	CacheClearCheck   *memprofCacheClearCheck `json:"cache_clear_check,omitempty"`
 	SteadyTopFuncs    []memprofSite           `json:"steady_top_funcs"`
 	SteadyTopPkgs     []memprofSite           `json:"steady_top_pkgs"`
 	ProfileFiles      []string                `json:"profile_files,omitempty"`
+}
+
+type memprofCacheClearCheck struct {
+	BeforePoolState     bool `json:"before_pool_state"`
+	BeforeStandingState bool `json:"before_standing_state"`
+	BeforeSkeletonGraph bool `json:"before_skeleton_graph"`
+	AfterPoolState      bool `json:"after_pool_state"`
+	AfterStandingState  bool `json:"after_standing_state"`
+	AfterSkeletonGraph  bool `json:"after_skeleton_graph"`
+	RetainedAfterClear  int  `json:"retained_after_clear"`
 }
 
 type memprofBPrimeSummary struct {
@@ -832,7 +843,33 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	runtime.KeepAlive(pt)
 	runtime.KeepAlive(prof)
 
+	// Populate recall.skelCache on proj.Graph too so ClearPagePoolCache verifies all three snapshot caches.
+	if proj.Graph != nil && len(proj.Graph.Nodes) > 0 {
+		_ = recall.SkeletonNeighbors(proj, []string{"_"}, 1)
+	}
+	beforePool, beforeStanding, beforeSkel := memsrc.CacheRetained()
+
 	memsrc.ClearPagePoolCache()
+	afterPool, afterStanding, afterSkel := memsrc.CacheRetained()
+	retainedAfter := 0
+	if afterPool {
+		retainedAfter++
+	}
+	if afterStanding {
+		retainedAfter++
+	}
+	if afterSkel {
+		retainedAfter++
+	}
+	rep.CacheClearCheck = &memprofCacheClearCheck{
+		BeforePoolState:     beforePool,
+		BeforeStandingState: beforeStanding,
+		BeforeSkeletonGraph: beforeSkel,
+		AfterPoolState:      afterPool,
+		AfterStandingState:  afterStanding,
+		AfterSkeletonGraph:  afterSkel,
+		RetainedAfterClear:  retainedAfter,
+	}
 	dPool := recordDrop("drop_pagePoolCache_2slots", 2)
 
 	extras = nil
@@ -841,11 +878,8 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	dExtras := recordDrop("drop_extras_and_standing", rep.Standing16KLines)
 
 	proj = nil
-	// Evict package-level snapshot caches (memsrc.standingCache and recall.skelCache) that otherwise
-	// keep proj and proj.Graph pinned until the next snapshot call, so subsequent drop steps measure true live heap.
-	_, _, _ = memsrc.HubPageWith(&store.State{}, nil, nil, memsrc.Params{Contribution: memorySourceID, Limit: 1})
-	memsrc.ClearPagePoolCache()
-	_ = recall.SkeletonNeighbors(&store.State{Graph: &store.Graph{}}, []string{"_"}, 1)
+	// All package-level snapshot caches (pagePoolCache, standingCache, recall.skelCache) were synchronously cleared
+	// by memsrc.ClearPagePoolCache() above without any dummy queries.
 	_ = recordDrop("drop_read_projection_and_pkg_caches", 1)
 
 	led = nil

@@ -53,6 +53,11 @@ func syntheticPortraitState() *store.State {
 				Origin:          entry.SelfReport,
 				GuardrailExempt: true,
 				Categories:      []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-28",
+					Who: entry.WhoSelf, Role: "user", Quote: "我说话简洁直接，不要误判为不耐烦",
+					Authority: entry.AuthDirectSelfStatement,
+				}},
 			},
 			// 2. General 5 dimensions (confirmed).
 			"id-1": {
@@ -77,11 +82,21 @@ func syntheticPortraitState() *store.State {
 					SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
+			"think-1-leaf": {
+				ID: "think-1-leaf", Facet: entry.Judgement, Grain: entry.Action, Type: "decision",
+				Text: "技术提案先看边界和基准数据", Status: entry.Candidate, Count: 1, Last: "2026-11-26",
+				Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAssistant, Ref: "chats/persona-2", Day: "2026-11-26",
+					Who: entry.WhoSelf, Role: "user", Quote: "评审方案先看模块边界、基准测试数据和小步灰度",
+				}},
+			},
 			"think-1": {
 				ID: "think-1", Facet: entry.Judgement, Grain: entry.Abstract, Type: "decision",
 				Text:   "评审技术提案时注重模块边界清晰、基准测试数据与小步灰度方案",
 				Status: entry.Stable, Count: 5, Kinds: []string{"S1", "S8"}, Last: "2026-11-26",
-				Origin: entry.Behavior,
+				Origin:  entry.Behavior,
+				Members: []string{"think-1-leaf"},
 				Leverage: &entry.Leverage{
 					Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting, Dimension: "thinking",
 				},
@@ -91,12 +106,31 @@ func syntheticPortraitState() *store.State {
 				Text:   "偏好高密度书面表达与直奔主题的异步沟通节奏",
 				Status: entry.Stable, Count: 4, Kinds: []string{"S1"}, Last: "2026-11-25",
 				Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAssistant, Ref: "chats/persona-3", Day: "2026-11-25",
+					Who: entry.WhoSelf, Role: "user", Quote: "书面沟通直接说重点，异步同步最高效",
+					Authority: entry.AuthDirectSelfStatement,
+				}},
 			},
 			"life-1": {
 				ID: "life-1", Facet: entry.Persona, Grain: entry.Class, Type: "interests", Domain: entry.Life,
 				Text:   "业余喜欢阅读科普图书和周末山地徒步",
 				Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-24",
 				Origin: entry.Behavior,
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAssistant, Ref: "chats/persona-4", Day: "2026-11-24",
+					Who: entry.WhoSelf, Role: "user", Quote: "周末一般去山地徒步，平时看科普书",
+					Authority: entry.AuthDirectSelfStatement,
+				}},
+			},
+			"lg-1-backing": {
+				ID: "lg-1-backing", Facet: entry.Interaction, Grain: entry.Action, Type: "guardrail",
+				Text: "工作讨论不主动带入健康话题", Status: entry.Candidate, Count: 1, Last: "2026-11-28",
+				Origin: entry.Behavior, LedgerRef: "lg-1",
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAssistant, Ref: "chats/persona-5", Day: "2026-11-28",
+					Who: entry.WhoSelf, Role: "user", Quote: "我没提健康话题时工作里别带进来",
+				}},
 			},
 			// 3. Single high-confidence direct self-statement (Count=1, Candidate, Reach=one_off):
 			// MUST NOT be killed by IsUnreliableOneOff, MUST land in proposed (not confirmed).
@@ -202,6 +236,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 			ID: "lg-1", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
 			Text: "未主动提起健康话题时不要在工作讨论中带入", GuardrailExempt: true,
 			EvidenceCount: 2, LastEvidenceAt: "2026-11-28",
+			CoveredIDs: []string{"lg-1-backing"},
 		},
 		{
 			// Ordinary collaboration rule from ledger must NOT enter portrait.json.

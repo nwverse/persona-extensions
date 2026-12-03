@@ -784,13 +784,36 @@ var pagePoolCache struct {
 	entries []poolCacheEntry
 }
 
-// ClearPagePoolCache releases any cached *store.State and sorted pool references immediately so old snapshots
-// become eligible for GC right after Publish instead of waiting for the next memory.entries RPC.
+// ClearPagePoolCache releases any cached *store.State, standing set, and recall skeleton graph references
+// immediately so old snapshots become eligible for GC right after Publish instead of waiting for the next RPC
+// (v0.7 PR-1 / PR-0 §4.2 fix).
 func ClearPagePoolCache() {
 	pagePoolCache.mu.Lock()
 	pagePoolCache.st = nil
 	pagePoolCache.entries = nil
 	pagePoolCache.mu.Unlock()
+
+	standingCache.Lock()
+	standingCache.st = nil
+	standingCache.key = ""
+	standingCache.set = nil
+	standingCache.Unlock()
+
+	recall.ClearSkeletonCache()
+}
+
+// CacheRetained reports whether any package-level snapshot cache currently retains a state or graph pointer.
+func CacheRetained() (poolState, standingState, skeletonGraph bool) {
+	pagePoolCache.mu.RLock()
+	poolState = pagePoolCache.st != nil || len(pagePoolCache.entries) > 0
+	pagePoolCache.mu.RUnlock()
+
+	standingCache.Lock()
+	standingState = standingCache.st != nil || len(standingCache.set) > 0
+	standingCache.Unlock()
+
+	skeletonGraph = recall.SkeletonCacheRetained()
+	return poolState, standingState, skeletonGraph
 }
 
 func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool) ([]item, Counts) {

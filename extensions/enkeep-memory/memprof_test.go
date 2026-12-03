@@ -133,6 +133,9 @@ func TestMemprofProdAndOfflineEndToEnd(t *testing.T) {
 	if len(rep.Prod.DropAblation) < 10 {
 		t.Fatalf("expected >=10 sequential drop ablation steps, got %d", len(rep.Prod.DropAblation))
 	}
+	if rep.Prod.CacheClearCheck == nil || rep.Prod.CacheClearCheck.RetainedAfterClear != 0 {
+		t.Fatalf("expected ClearPagePoolCache to retain 0 snapshot pointers, got %+v", rep.Prod.CacheClearCheck)
+	}
 	if len(rep.Prod.ProfileFiles) == 0 {
 		t.Fatalf("expected at least one written prod .heap.pprof file")
 	}

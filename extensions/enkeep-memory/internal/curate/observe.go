@@ -622,9 +622,73 @@ func runtimeName(q string) bool {
 
 // observation is one observation checked: the entry to keep, or the rejection.
 type observation struct {
-	e    *entry.Entry
-	rej  string
-	note string // what the rejection is about, for the log (the detail no line has)
+	e              *entry.Entry
+	rej            string
+	note           string // what the rejection is about, for the log (the detail no line has)
+	domainInferred bool   // true when o.Domain was absent and deterministically inferred
+}
+
+func isPersonalLifeSpace(space string) bool {
+	s := strings.ToLower(strings.TrimSpace(space))
+	if s == "" {
+		return false
+	}
+	if len(entry.SpaceDefaults(s)) > 0 {
+		return true
+	}
+	switch s {
+	case "life", "personal", "family", "home", "finance", "emotion", "relationships":
+		return true
+	}
+	return false
+}
+
+func isLifePersonaType(f entry.Facet, typ string) bool {
+	if f != entry.Persona {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "interest", "interests", "hobby", "hobbies", "lifestyle", "non_work", "non_work_interests",
+		"health", "family", "personal", "emotion", "finance":
+		return true
+	}
+	return false
+}
+
+// inferObservationDomain deterministically infers work vs life when a model leaves domain blank (v0.7 D12).
+// Invalid non-empty enum values remain strictly rejected by checkObservation.
+func inferObservationDomain(u *Unit, f entry.Facet, sessionCls entry.SessionClass, o schema.Observation) string {
+	src := ""
+	kind := ""
+	space := ""
+	hasProject := false
+	if u != nil {
+		src = unitCode(u)
+		kind = strings.ToLower(strings.TrimSpace(u.Meta.Kind))
+		space = strings.TrimSpace(u.Meta.Space)
+		hasProject = len(u.Meta.Projects) > 0
+	}
+	// Rule 1: coding-agent / tool segments / todos / ledger / code review / named work project -> work.
+	if src == entry.SrcTools || src == entry.SrcTodo || src == entry.SrcLedger ||
+		(src == entry.SrcAgent && sessionCls != entry.SessionDirectHuman) ||
+		kind == "segments" || kind == "code" ||
+		(hasProject && !isPersonalLifeSpace(space)) {
+		return entry.Work
+	}
+	// Rule 2: personal life space or non-work-method sensitive/interest payload -> life.
+	if !entry.IsWorkMethodFacet(f) {
+		if isPersonalLifeSpace(space) || isLifePersonaType(f, o.Type) {
+			return entry.Life
+		}
+		if sens := strings.TrimSpace(o.Sensitive); sens != "" && entry.CategoryOf(sens) != "" {
+			return entry.Life
+		}
+		if len(entry.PayloadCategories(f, o.Text, o.Situation, o.Choice, o.Why)) > 0 {
+			return entry.Life
+		}
+	}
+	// Rule 3: default to work.
+	return entry.Work
 }
 
 // checkObservation runs every check but the wording on one observation and builds its entry.
@@ -639,8 +703,20 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		// own words put together (nothing added); without the fields it stays a schema rejection.
 		o.Text = textFromFields(f, o, c.language())
 	}
-	if !f.Valid() || f == entry.World || strings.TrimSpace(o.Text) == "" || (o.Domain != entry.Work && o.Domain != entry.Life) ||
+	if !f.Valid() || f == entry.World || strings.TrimSpace(o.Text) == "" ||
 		!slices.Contains([]string{"high", "medium", "low"}, o.Confidence) {
+		return bad(verify.Schema)
+	}
+	sessionCls := UnitSessionClass(u, c.state())
+	rawDomain := strings.ToLower(strings.TrimSpace(o.Domain))
+	domainInferred := false
+	switch rawDomain {
+	case entry.Work, entry.Life:
+		o.Domain = rawDomain
+	case "":
+		o.Domain = inferObservationDomain(u, f, sessionCls, o)
+		domainInferred = true
+	default:
 		return bad(verify.Schema)
 	}
 	for _, p := range obsFields(&o) {
@@ -654,7 +730,6 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	}
 	origin := unitOrigin(u.Ref)
 	src := unitCode(u)
-	sessionCls := UnitSessionClass(u, c.state())
 	isAgentOrTools := src == entry.SrcAgent || src == entry.SrcTools || u.Meta.Kind == "agent" || u.Meta.Kind == "segments"
 	if (IsScheduledUnit(*u) || sessionCls == entry.SessionScheduled) && (f == entry.Workflow || f == entry.Persona || f == entry.Judgement || f == entry.Interaction) {
 		return bad(obsCronPrompt)
@@ -911,7 +986,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		e.Flags = append(e.Flags, verify.LowConfidence)
 	}
 	e.Clock = entry.ClockOf(e)
-	return observation{e: e}
+	return observation{e: e, domainInferred: domainInferred}
 }
 
 func hasDirectUserCorrection(w *verify.Window, kept []obsEvidence, o schema.Observation) bool {
@@ -995,22 +1070,223 @@ func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewrit
 	return done
 }
 
+// quoteEventKey returns the canonical (day, ref, norm.Q(quote)) identity for single-primary-domain enforcement.
+func quoteEventKey(day, ref, quote string) string {
+	d := strings.TrimSpace(day)
+	if len(d) >= 10 {
+		d = d[:10]
+	}
+	r := strings.TrimSpace(ref)
+	q := norm.Q(quote)
+	if d == "" || r == "" || q == "" {
+		return ""
+	}
+	return d + "\x00" + r + "\x00" + q
+}
+
+func entryQuoteEventKeys(st *store.State, e *entry.Entry) []string {
+	if e == nil || len(e.Evidence) == 0 {
+		return nil
+	}
+	var out []string
+	for _, ev := range e.Evidence {
+		q := ev.Quote
+		if q == "" && st != nil {
+			q = st.QuoteOf(ev)
+		}
+		if k := quoteEventKey(ev.Day, ev.Ref, q); k != "" && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func existingPrimaryDomainsForUnit(st *store.State, day, ref string) map[string]string {
+	out := map[string]string{}
+	if st == nil || day == "" || ref == "" {
+		return out
+	}
+	d := day
+	if len(d) >= 10 {
+		d = d[:10]
+	}
+	for _, id := range sortedKeys(st.Entries) {
+		e := st.Entries[id]
+		if e == nil || !e.Live() || (e.Domain != entry.Work && e.Domain != entry.Life) {
+			continue
+		}
+		if e.First != "" && d < e.First {
+			continue
+		}
+		if e.Last != "" && d > e.Last {
+			continue
+		}
+		for _, ev := range e.Evidence {
+			evDay := strings.TrimSpace(ev.Day)
+			if len(evDay) >= 10 {
+				evDay = evDay[:10]
+			}
+			if evDay != d || strings.TrimSpace(ev.Ref) != ref {
+				continue
+			}
+			if k := quoteEventKey(evDay, ev.Ref, st.QuoteOf(ev)); k != "" {
+				if prev, exists := out[k]; !exists || (prev != entry.Work && e.Domain == entry.Work) {
+					out[k] = e.Domain
+				}
+			}
+		}
+	}
+	return out
+}
+
+func resolvePrimaryDomainForEvent(u *Unit, cands []*entry.Entry) string {
+	hasWork := false
+	hasLife := false
+	hasWorkMethod := false
+	hasLifePersonal := false
+	space := ""
+	if u != nil {
+		space = strings.TrimSpace(u.Meta.Space)
+	}
+	for _, e := range cands {
+		if e == nil {
+			continue
+		}
+		if e.Domain == entry.Work {
+			hasWork = true
+		} else if e.Domain == entry.Life {
+			hasLife = true
+		}
+		if entry.IsWorkMethodFacet(e.Facet) {
+			hasWorkMethod = true
+		} else if len(e.Cats()) > 0 || isPersonalLifeSpace(space) || isLifePersonaType(e.Facet, e.Type) {
+			hasLifePersonal = true
+		}
+	}
+	if hasWork && !hasLife {
+		return entry.Work
+	}
+	if hasLife && !hasWork {
+		return entry.Life
+	}
+	if hasWorkMethod {
+		return entry.Work
+	}
+	if hasLifePersonal {
+		return entry.Life
+	}
+	return entry.Work
+}
+
+func sameQuoteEventTwin(a, b *entry.Entry, domainConflicted bool) bool {
+	if a == nil || b == nil || a.Facet != b.Facet || a.Person != b.Person {
+		return false
+	}
+	if norm.Q(a.Text) == norm.Q(b.Text) {
+		return true
+	}
+	if norm.Q(a.Choice) != "" && norm.Q(a.Choice) == norm.Q(b.Choice) {
+		return true
+	}
+	if norm.Jaccard(a.Text, b.Text) >= 0.45 || norm.Overlap(a.Text, b.Text) >= 0.65 {
+		return true
+	}
+	if domainConflicted && strings.EqualFold(strings.TrimSpace(a.Type), strings.TrimSpace(b.Type)) {
+		return true
+	}
+	return false
+}
+
 // ingestObservations checks a daily/8 answer's observations and keeps what passes as entries. The wording was
 // asked for again already (fixWording): what is still not in the language is dropped.
 func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier string, obs []schema.Observation, owner []string,
 	rewritten map[string]bool, done *store.Done, run *store.Run) {
 	lang := c.language()
+	checked := make([]observation, len(obs))
+	origDomain := make([]string, len(obs))
+	eventCands := map[string][]*entry.Entry{}
 	for i, o := range obs {
 		r := c.checkObservation(w, u, k, tier, o)
 		if r.rej == "" {
-			checked := o
-			checked.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
-			if rej := wordingCheck(obsFields(&checked), lang, owner); rej != "" {
+			co := o
+			co.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
+			if rej := wordingCheck(obsFields(&co), lang, owner); rej != "" {
 				r = observation{rej: rej}
 			} else if rewritten[fmt.Sprintf("o%d", i)] {
 				r.e.Flags = append(r.e.Flags, flagRewritten)
 				run.Counts["obs_rewritten"]++
 			}
+		}
+		if r.rej == "" && r.domainInferred {
+			run.Counts["obs_domain_inferred"]++
+		}
+		checked[i] = r
+		if r.rej == "" && r.e != nil {
+			origDomain[i] = r.e.Domain
+			for _, ek := range entryQuoteEventKeys(c.state(), r.e) {
+				eventCands[ek] = append(eventCands[ek], r.e)
+			}
+		}
+	}
+
+	// Enforce single primary domain per (day, ref, norm.Q(quote)) across existing state and this batch.
+	primaryByEvent := existingPrimaryDomainsForUnit(c.state(), u.Day, u.Ref)
+	eventConflicted := map[string]bool{}
+	for ek, cands := range eventCands {
+		seenDom := map[string]bool{}
+		for _, cand := range cands {
+			seenDom[cand.Domain] = true
+		}
+		if prev, exists := primaryByEvent[ek]; exists {
+			seenDom[prev] = true
+		} else {
+			primaryByEvent[ek] = resolvePrimaryDomainForEvent(u, cands)
+		}
+		if len(seenDom) >= 2 {
+			eventConflicted[ek] = true
+		}
+	}
+
+	type keptRef struct {
+		e *entry.Entry
+	}
+	keptByEvent := map[string][]keptRef{}
+	for i, o := range obs {
+		r := checked[i]
+		if r.rej != "" || r.e == nil {
+			c.keepObservation(u, o, r, done, run)
+			continue
+		}
+		eks := entryQuoteEventKeys(c.state(), r.e)
+		conflicted := false
+		for _, ek := range eks {
+			if pd := primaryByEvent[ek]; pd != "" && r.e.Domain != pd {
+				r.e.Domain = pd
+				run.Counts["obs_domain_unified"]++
+			}
+			if eventConflicted[ek] {
+				conflicted = true
+			}
+		}
+		// Collapse duplicate work+life split twins citing the exact same (day, ref, norm.Q(quote)).
+		dup := false
+		for _, ek := range eks {
+			for _, prev := range keptByEvent[ek] {
+				if sameQuoteEventTwin(prev.e, r.e, conflicted || origDomain[i] != prev.e.Domain) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				break
+			}
+		}
+		if dup {
+			run.Counts["obs_domain_deduped"]++
+			continue
+		}
+		for _, ek := range eks {
+			keptByEvent[ek] = append(keptByEvent[ek], keptRef{e: r.e})
 		}
 		c.keepObservation(u, o, r, done, run)
 	}

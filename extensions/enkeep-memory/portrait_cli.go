@@ -41,22 +41,41 @@ func portraitRefreshCmd(args []string) error {
 		return err
 	}
 	type summary struct {
-		Run        int    `json:"run"`
-		Mode       string `json:"mode"`
-		Confirmed  int    `json:"confirmed"`
-		Guardrails int    `json:"guardrails"`
-		Proposed   int    `json:"proposed"`
-		Sensitive  int    `json:"sensitive"`
-		Bio        bool   `json:"bio_overview"`
-		BasisHash  string `json:"basis_hash"`
+		Run                      int    `json:"run"`
+		Mode                     string `json:"mode"`
+		Confirmed                int    `json:"confirmed"`
+		Guardrails               int    `json:"guardrails"`
+		Proposed                 int    `json:"proposed"`
+		Sensitive                int    `json:"sensitive"`
+		ConfirmedNonSensNoQuotes int    `json:"confirmed_non_sensitive_without_quotes"`
+		Bio                      bool   `json:"bio_overview"`
+		BasisHash                string `json:"basis_hash"`
 	}
 	read := func(run int) (summary, error) {
 		pt, err := portrait.LoadExisting(*stateDir)
 		if err != nil || pt == nil {
 			return summary{Run: run}, err
 		}
+		noQ := 0
+		for _, sec := range pt.Sections {
+			if sec.Group == portrait.GroupSensitive {
+				continue
+			}
+			for _, cl := range sec.Claims {
+				if cl.Status != "confirmed" || len(cl.Categories) > 0 {
+					continue
+				}
+				if cl.SourceKind == portrait.SourceUserEdited || cl.SourceKind == portrait.SourceSeedConfirmed {
+					continue
+				}
+				if len(cl.Quotes) == 0 {
+					noQ++
+				}
+			}
+		}
 		return summary{Run: run, Mode: pt.Mode, Confirmed: pt.ConfirmedCount, Guardrails: pt.GuardrailCount,
-			Proposed: pt.ProposedCount, Sensitive: pt.SensitiveCount, Bio: pt.BioOverview != "", BasisHash: pt.BasisHash}, nil
+			Proposed: pt.ProposedCount, Sensitive: pt.SensitiveCount, ConfirmedNonSensNoQuotes: noQ,
+			Bio: pt.BioOverview != "", BasisHash: pt.BasisHash}, nil
 	}
 	var out []summary
 	before, err := read(0)

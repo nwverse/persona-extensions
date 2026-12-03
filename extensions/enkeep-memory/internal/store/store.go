@@ -430,13 +430,28 @@ type State struct {
 	quotes *QuoteSidecar
 }
 
+// IsQuoteRedacted reports whether quote reference ref is suppressed by a redaction tombstone.
+func (s *State) IsQuoteRedacted(ref string) bool {
+	if s == nil || s.quotes == nil || ref == "" {
+		return false
+	}
+	return s.quotes.IsRedacted(ref)
+}
+
 // QuoteOf transparently returns ev.Quote when inline, or loads it on demand from quotes-v3.jsonl via ev.QuoteRef.
-// Always returns "" when no quote exists or no sidecar is attached; safe for concurrent readers on published snapshots.
+// Always returns "" when no quote exists, when no sidecar is attached, or when the quote is suppressed by a
+// redaction tombstone (quote-redactions.jsonl); safe for concurrent readers on published snapshots.
 func (s *State) QuoteOf(ev entry.Evidence) string {
 	if ev.Quote != "" {
+		if s != nil && s.quotes != nil && s.quotes.IsRedacted(entry.QuoteRefFor(ev.Quote)) {
+			return ""
+		}
 		return ev.Quote
 	}
 	if ev.QuoteRef == "" || s == nil || s.quotes == nil {
+		return ""
+	}
+	if s.quotes.IsRedacted(ev.QuoteRef) {
 		return ""
 	}
 	q, ok, err := s.quotes.Lookup(ev.QuoteRef)

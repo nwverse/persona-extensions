@@ -149,6 +149,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "audit-secrets" {
+		if err := auditSecretsCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory audit-secrets:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "dryrun" {
 		if err := dryrun(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory dryrun:", err)

@@ -264,9 +264,10 @@ func RecordWithPolicy(s *State, ev ObservationEvent, asOfDay string, pol Policy)
 		eid := resolveLegacySightingID(r.EvidenceIDs, r.DistinctDays, r.DistinctScenes, baseEntryID, day, scene, evID)
 		vid := resolveLegacySightingID(r.ViolationIDs, r.ViolationDays, r.DistinctScenes, baseEntryID, day, scene, evID)
 		// One correction split into several L0 entries (e.g. a work and a life copy of the same message) carries the
-		// same (day, quote): it is one violation, so the new sighting reuses the stored event's ID.
+		// same (day, quote): it is one violation and one evidence sighting, so reuse the stored event's ID for both.
 		if owner := violationKeyOwner(r.ViolationEvents, SightingEvent{ID: vid, Day: day, Quote: clipRunes(ev.Quote, 140)}); owner != "" {
 			vid = owner
+			eid = owner
 		}
 		r.EvidenceIDs = addUnique(r.EvidenceIDs, eid)
 		r.EvidenceCount = max(r.EvidenceCount, len(r.EvidenceIDs))

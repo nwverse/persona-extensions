@@ -66,6 +66,22 @@ var skelCache struct {
 	idx *skeletonIdx
 }
 
+// ClearSkeletonCache drops the cached 1-hop skeleton graph index so old *store.Graph snapshots
+// become eligible for GC immediately when caches are invalidated (v0.7 PR-1 / PR-0 §4.2 fix).
+func ClearSkeletonCache() {
+	skelCache.mu.Lock()
+	skelCache.idx = nil
+	skelCache.mu.Unlock()
+}
+
+// SkeletonCacheRetained reports whether skelCache currently holds a cached graph snapshot pointer.
+func SkeletonCacheRetained() bool {
+	skelCache.mu.Lock()
+	retained := skelCache.idx != nil && skelCache.idx.g != nil
+	skelCache.mu.Unlock()
+	return retained
+}
+
 func graphSnapshotCounts(g *store.Graph) (nodes, assertions, merges, undone, archived int) {
 	nodes = len(g.Nodes)
 	assertions = len(g.Assertions)

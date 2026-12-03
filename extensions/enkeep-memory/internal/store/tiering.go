@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/redact"
 )
 
 const (
@@ -331,6 +332,10 @@ func (s *Store) externalizeInlineQuotesLocked() error {
 		for i := range e.Evidence {
 			if q := e.Evidence[i].Quote; q != "" {
 				hasInline = true
+				rawRef := entry.QuoteRefFor(q)
+				if !s.S.IsQuoteRedacted(rawRef) {
+					q = redact.Redact(q)
+				}
 				ref := entry.QuoteRefFor(q)
 				if newQuotes == nil {
 					newQuotes = map[string]string{}
@@ -357,6 +362,10 @@ func (s *Store) externalizeInlineQuotesLocked() error {
 		}
 		for i := range e.Evidence {
 			if q := e.Evidence[i].Quote; q != "" {
+				rawRef := entry.QuoteRefFor(q)
+				if !s.S.IsQuoteRedacted(rawRef) {
+					q = redact.Redact(q)
+				}
 				e.Evidence[i].QuoteRef = entry.QuoteRefFor(q)
 				e.Evidence[i].Quote = ""
 			}
@@ -1474,6 +1483,10 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		for i := range e.Evidence {
 			if q := e.Evidence[i].Quote; q != "" {
 				hasInline = true
+				rawRef := entry.QuoteRefFor(q)
+				if !st.IsQuoteRedacted(rawRef) {
+					q = redact.Redact(q)
+				}
 				ref := entry.QuoteRefFor(q)
 				hotInlineQuotes[ref] = q
 				rep.QuotesExternalized++
@@ -1638,6 +1651,10 @@ func (s *Store) CompactState(asOf string, dry bool) (*CompactStateReport, error)
 		}
 		for i := range e.Evidence {
 			if q := e.Evidence[i].Quote; q != "" {
+				rawRef := entry.QuoteRefFor(q)
+				if !st.IsQuoteRedacted(rawRef) {
+					q = redact.Redact(q)
+				}
 				e.Evidence[i].QuoteRef = entry.QuoteRefFor(q)
 				e.Evidence[i].Quote = ""
 			}

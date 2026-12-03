@@ -114,9 +114,9 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 		}
 	}
 
-	// 2. Sync guardrails and cognitive patterns from ledger projections (v0.5 §4.3).
+	// 2. Sync guardrails and cognitive patterns from ledger projections (v0.5 §4.3, v0.7 D14 quote hydration).
 	for _, lr := range opts.LedgerItems {
-		cl, prio, wt, ok := claimFromLedgerItem(lr, lang)
+		cl, prio, wt, ok := claimFromLedgerItem(st, lr, lang)
 		if !ok {
 			continue
 		}
@@ -171,6 +171,9 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 		for k := range raw {
 			cl := raw[k].claim
 			cl = applyExistingAndTombstones(cl, existingByID, existingAll, p)
+			if len(cl.Quotes) == 0 && st != nil {
+				cl.Quotes = hydrateQuotesForClaim(st, claimLookupIDs(cl), MaxQuotesPerClaim)
+			}
 			enforceClaimInvariants(&cl, spec)
 			raw[k].claim = cl
 		}
@@ -239,11 +242,18 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 			}
 			kept = append(kept, cl)
 		}
-		// Final belt-and-suspenders tombstone pass across kept claims.
+		// Final belt-and-suspenders tombstone & mandatory quote gate pass across kept claims.
 		for k := range kept {
 			kept[k] = enforceTombstoneOnClaim(kept[k], p)
+			if len(kept[k].Quotes) == 0 && st != nil {
+				kept[k].Quotes = hydrateQuotesForClaim(st, claimLookupIDs(kept[k]), MaxQuotesPerClaim)
+			}
 			enforceClaimInvariants(&kept[k], spec)
+			enforceConfirmedQuoteGate(&kept[k], spec)
 		}
+		sort.SliceStable(kept, func(a, b int) bool {
+			return statusOrder(kept[a].Status) < statusOrder(kept[b].Status)
+		})
 		sec.Claims = kept
 		sec.Summary = buildSectionSummary(sec, zh)
 		basisClaims = append(basisClaims, kept...)
@@ -252,9 +262,9 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 	if p.DataThrough == "" && maxDataDay != "" {
 		p.DataThrough = maxDataDay
 	}
-	// Deterministic BioOverview is composed STRICTLY from confirmed claims in the 5 general dimensions
+	// Deterministic BioOverview & BioSentences are composed STRICTLY from confirmed claims in the 5 general dimensions
 	// (0 sensitive claims, 0 proposed claims, 0 ops/collab rules).
-	p.BioOverview = buildDeterministicBioOverview(p, zh)
+	p.BioOverview, p.BioSentences = buildDeterministicBio(p, zh)
 	p.recount()
 	p.BasisHash = computeBasisHash(lang, basisClaims, p.RejectedLineages)
 	return p
@@ -727,6 +737,195 @@ func effectivePortraitCategories(e *entry.Entry, text string, guardrail bool) []
 	return cats
 }
 
+// claimLookupIDs returns all entry and ledger IDs associated with cl for quote hydration.
+func claimLookupIDs(cl PortraitClaim) []string {
+	out := make([]string, 0, len(cl.EvidenceIDs)+1)
+	if ref := strings.TrimSpace(cl.LedgerRef); ref != "" {
+		out = append(out, ref)
+	}
+	out = append(out, cl.EvidenceIDs...)
+	return out
+}
+
+// isClaimExemptFromMandatoryQuote reports whether cl is exempt from the v0.7 D14 mandatory quote gate:
+// user hand-edited claims, explicitly confirmed seeds, and sensitive dimensions are exempt.
+func isClaimExemptFromMandatoryQuote(cl PortraitClaim, spec DimSpec) bool {
+	if spec.Group == GroupSensitive || len(cl.Categories) > 0 {
+		return true
+	}
+	if cl.SourceKind == SourceUserEdited || hasUserEditedText(cl) || cl.SourceKind == SourceSeedConfirmed {
+		return true
+	}
+	return false
+}
+
+// enforceConfirmedQuoteGate ensures no non-sensitive confirmed claim (except user-edited and confirmed seeds)
+// lacks backing quotes (v0.7 D14). Claims with zero quotes are demoted to proposed until real quotes arrive.
+func enforceConfirmedQuoteGate(cl *PortraitClaim, spec DimSpec) {
+	if cl == nil || cl.Status != entry.PortraitStatusConfirmed {
+		return
+	}
+	if isClaimExemptFromMandatoryQuote(*cl, spec) {
+		return
+	}
+	if len(cl.Quotes) == 0 {
+		cl.Status = entry.PortraitStatusProposed
+	}
+}
+
+// hydrateQuotesForClaim resolves up to n representative, deduplicated backing quotes from st for evIDs,
+// penetrating class/abstract Members (up to 3 hops, cycle-safe) and ledger_synced backing entries (v0.7 D14).
+// Genuine non-S6 direct user quotes (entry.IsNonS6UserQuoteEvidence) are prioritized before confirmed-seed /
+// self-report user quotes; S6 assistant notes, reported third-party quotes, and automated dispatches are excluded.
+func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuote {
+	if st == nil || len(evIDs) == 0 {
+		return nil
+	}
+	if n <= 0 {
+		n = MaxQuotesPerClaim
+	}
+	const maxDepth = 3
+
+	type queueNode struct {
+		id    string
+		depth int
+	}
+	var queue []queueNode
+	enqueued := map[string]bool{}
+	enqueue := func(raw string, depth int) {
+		id := baseEntryID(raw)
+		if id == "" || enqueued[id] {
+			return
+		}
+		if st.Entries[id] != nil {
+			enqueued[id] = true
+			queue = append(queue, queueNode{id: id, depth: depth})
+			return
+		}
+		// Reverse-lookup ledger rule IDs against live entries linked via e.LedgerRef.
+		if isLedgerRuleID(id) {
+			var linked []string
+			for eid, e := range st.Entries {
+				if e != nil && strings.TrimSpace(e.LedgerRef) == id && !enqueued[eid] {
+					linked = append(linked, eid)
+				}
+			}
+			sort.Strings(linked)
+			for _, eid := range linked {
+				enqueued[eid] = true
+				queue = append(queue, queueNode{id: eid, depth: depth})
+			}
+		}
+	}
+	for _, raw := range evIDs {
+		enqueue(raw, 0)
+	}
+
+	type candQuote struct {
+		tier  int // 0 = IsNonS6UserQuoteEvidence, 1 = non-S6 confirmed-seed/self-report/WhoSelf fallback
+		quote PortraitQuote
+		normQ string
+	}
+	var cands []candQuote
+	seenNorm := map[string]int{} // normQ -> index in cands
+
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		e := st.Entries[cur.id]
+		if e == nil {
+			continue
+		}
+		for _, ev := range e.Evidence {
+			q := strings.TrimSpace(st.QuoteOf(ev))
+			if q == "" {
+				continue
+			}
+			tier := -1
+			switch {
+			case entry.IsNonS6UserQuoteEvidence(ev):
+				tier = 0
+			case !ev.Reported && ev.Source != entry.SrcMemory &&
+				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled &&
+				(ev.Authority == entry.AuthUserConfirmedSeed || ev.Who == entry.WhoSelf || e.Origin == entry.SelfReport):
+				tier = 1
+			default:
+				continue
+			}
+			cleaned := clipRunes(cleanLine(q), 180)
+			nq := norm.Q(cleaned)
+			if nq == "" {
+				continue
+			}
+			pq := PortraitQuote{
+				Text:   cleaned,
+				Ref:    ev.Ref,
+				Day:    ev.Day,
+				Source: ev.Source,
+			}
+			if idx, dup := seenNorm[nq]; dup {
+				// Keep the higher-priority tier or newer day for the same normalized quote.
+				prev := cands[idx]
+				if tier < prev.tier || (tier == prev.tier && pq.Day > prev.quote.Day) {
+					cands[idx] = candQuote{tier: tier, quote: pq, normQ: nq}
+				}
+				continue
+			}
+			seenNorm[nq] = len(cands)
+			cands = append(cands, candQuote{tier: tier, quote: pq, normQ: nq})
+		}
+		if cur.depth < maxDepth && len(e.Members) > 0 {
+			for _, mid := range e.Members {
+				enqueue(mid, cur.depth+1)
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].tier != cands[j].tier {
+			return cands[i].tier < cands[j].tier
+		}
+		if cands[i].quote.Day != cands[j].quote.Day {
+			return cands[i].quote.Day > cands[j].quote.Day
+		}
+		if cands[i].quote.Ref != cands[j].quote.Ref {
+			return cands[i].quote.Ref < cands[j].quote.Ref
+		}
+		return cands[i].quote.Text < cands[j].quote.Text
+	})
+
+	// Pass 1: prefer diverse (source, ref) provenance; Pass 2: fill up to n in recency order.
+	out := make([]PortraitQuote, 0, min(n, len(cands)))
+	usedIdx := make([]bool, len(cands))
+	seenSrcRef := map[string]bool{}
+	for i, c := range cands {
+		if len(out) >= n {
+			break
+		}
+		sr := c.quote.Source + "|" + c.quote.Ref
+		if sr != "|" && seenSrcRef[sr] {
+			continue
+		}
+		if sr != "|" {
+			seenSrcRef[sr] = true
+		}
+		usedIdx[i] = true
+		out = append(out, c.quote)
+	}
+	for i, c := range cands {
+		if len(out) >= n {
+			break
+		}
+		if usedIdx[i] {
+			continue
+		}
+		out = append(out, c.quote)
+	}
+	return out
+}
+
 func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim, int, int, bool) {
 	if e == nil || !e.Live() {
 		return PortraitClaim{}, 0, 0, false
@@ -885,21 +1084,8 @@ func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim
 		return PortraitClaim{}, 0, 0, false
 	}
 
-	// Build quotes for provenance expansion.
-	var quotes []PortraitQuote
-	for i := len(e.Evidence) - 1; i >= 0 && len(quotes) < MaxQuotesPerClaim; i-- {
-		ev := e.Evidence[i]
-		q := strings.TrimSpace(st.QuoteOf(ev))
-		if q == "" {
-			continue
-		}
-		quotes = append(quotes, PortraitQuote{
-			Text:   clipRunes(cleanLine(q), 180),
-			Ref:    ev.Ref,
-			Day:    ev.Day,
-			Source: ev.Source,
-		})
-	}
+	// Build quotes for provenance expansion, penetrating class/abstract Members (v0.7 D14).
+	quotes := hydrateQuotesForClaim(st, []string{e.ID}, MaxQuotesPerClaim)
 
 	updated := e.Last
 	if updated == "" {
@@ -931,7 +1117,7 @@ func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim
 	return cl, priority, weight, true
 }
 
-func claimFromLedgerItem(lr entry.ResidentLedgerItem, lang string) (PortraitClaim, int, int, bool) {
+func claimFromLedgerItem(st *store.State, lr entry.ResidentLedgerItem, lang string) (PortraitClaim, int, int, bool) {
 	if lr.Status == entry.LedgerStatusDemoted || lr.Status == entry.LedgerStatusRetired {
 		return PortraitClaim{}, 0, 0, false
 	}
@@ -970,6 +1156,7 @@ func claimFromLedgerItem(lr entry.ResidentLedgerItem, lang string) (PortraitClai
 	if lr.ID != "" && !slices.Contains(evIDs, lr.ID) {
 		evIDs = append([]string{lr.ID}, evIDs...)
 	}
+	quotes := hydrateQuotesForClaim(st, evIDs, MaxQuotesPerClaim)
 	cl := PortraitClaim{
 		ID:              ClaimID(dim, text),
 		Dimension:       dim,
@@ -980,6 +1167,7 @@ func claimFromLedgerItem(lr entry.ResidentLedgerItem, lang string) (PortraitClai
 		GuardrailExempt: dim == entry.PortraitDimGuardrails,
 		EvidenceIDs:     evIDs,
 		Subjects:        slices.Clone(lr.Subjects),
+		Quotes:          quotes,
 		UpdatedAt:       lr.LastEvidenceAt,
 		LedgerRef:       strings.TrimSpace(lr.ID),
 	}
@@ -1127,16 +1315,18 @@ func buildSectionSummary(sec *DimensionSection, zh bool) string {
 	return strings.Join(parts, "; ") + "."
 }
 
-// buildDeterministicBioOverview builds a 3–5 sentence "who I am" overview strictly from confirmed claims
-// in the 5 general dimensions (never sensitive dimensions, never proposed/rejected claims, never ops/collab rules).
-func buildDeterministicBioOverview(p *Portrait, zh bool) string {
+// buildDeterministicBio builds a 3–5 sentence "who I am" overview and sentence-level claim bindings strictly from
+// confirmed claims in the 5 general dimensions (never sensitive dims, proposed/rejected claims, or ops/collab rules).
+func buildDeterministicBio(p *Portrait, zh bool) (string, []BioSentence) {
 	var sentences []string
+	var bound []BioSentence
 	for _, dim := range GeneralDims {
 		sec, ok := p.Section(dim)
 		if !ok {
 			continue
 		}
 		var picked []string
+		var pickedIDs []string
 		for _, cl := range sec.Claims {
 			if cl.Status != entry.PortraitStatusConfirmed || len(cl.Categories) > 0 {
 				continue
@@ -1146,6 +1336,9 @@ func buildDeterministicBioOverview(p *Portrait, zh bool) string {
 				continue
 			}
 			picked = append(picked, txt)
+			if cl.ID != "" {
+				pickedIDs = append(pickedIDs, cl.ID)
+			}
 			if len(picked) >= 2 {
 				break
 			}
@@ -1153,22 +1346,31 @@ func buildDeterministicBioOverview(p *Portrait, zh bool) string {
 		if len(picked) == 0 {
 			continue
 		}
+		var sent string
 		if zh {
-			sentences = append(sentences, strings.Join(picked, "，")+"。")
+			sent = strings.Join(picked, "，") + "。"
 		} else {
-			sentences = append(sentences, strings.Join(picked, "; ")+".")
+			sent = strings.Join(picked, "; ") + "."
 		}
+		sentences = append(sentences, sent)
+		bound = append(bound, BioSentence{Text: sent, ClaimIDs: pickedIDs})
 		if len(sentences) >= 5 {
 			break
 		}
 	}
 	if len(sentences) == 0 {
-		return ""
+		return "", nil
 	}
 	if zh {
-		return strings.Join(sentences, "")
+		return strings.Join(sentences, ""), bound
 	}
-	return strings.Join(sentences, " ")
+	return strings.Join(sentences, " "), bound
+}
+
+// buildDeterministicBioOverview retains the text-only helper for callers needing only the concatenated overview.
+func buildDeterministicBioOverview(p *Portrait, zh bool) string {
+	ov, _ := buildDeterministicBio(p, zh)
+	return ov
 }
 
 func computeBasisHash(lang string, claims []PortraitClaim, tombstones []entry.LineageTombstone) string {
