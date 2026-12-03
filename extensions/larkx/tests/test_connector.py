@@ -912,14 +912,16 @@ class ConnectorTest(unittest.TestCase):
         restarted._prune()
         self.assertEqual([m["id"] for m in restarted.store.after(0, 10)], ["m2", "m3"])
 
-    def test_prune_loop_runs_after_startup_grace_and_stops_on_close(self):
+    def test_announce_prunes_after_startup_grace_and_stops_on_close(self):
         old = time.time() - 10 * 86400
         c = Connector(Backend(), self.c.store, self.hub, retention_days=7)
         c.on_message(message("m_old", "c1", 1, at=old))
         c.on_message(message("m_new", "c1", 2))
-        with mock.patch.object(connector_mod, "ARCHIVE_IDLE_SECONDS", 0.02), \
-                mock.patch.object(connector_mod, "PRUNE_SECONDS", 0.02):
-            t = threading.Thread(target=c._prune_loop, daemon=True)
+        c._dirty.clear()
+        with mock.patch.object(connector_mod, "ARCHIVE_IDLE_SECONDS", 0.05), \
+                mock.patch.object(connector_mod, "PRUNE_SECONDS", 0.05), \
+                mock.patch.object(connector_mod, "CHANGED_SECONDS", 0.01):
+            t = threading.Thread(target=c._announce, daemon=True)
             t.start()
             deadline = time.time() + 2.0
             while time.time() < deadline:
@@ -930,8 +932,18 @@ class ConnectorTest(unittest.TestCase):
             with c._worker_lock:
                 c._closed = True
                 c._close_event.set()
+                c._dirty.set()
             t.join(2.0)
             self.assertFalse(t.is_alive())
+
+    def test_announce_respects_startup_grace_when_message_arrives_early(self):
+        old = time.time() - 10 * 86400
+        c = Connector(Backend(), self.c.store, self.hub, retention_days=7)
+        c._started_at = time.time()
+        c.on_message(message("m_old", "c1", 1, at=old))
+        c._prune()
+        # Still inside ARCHIVE_IDLE_SECONDS after startup with no archive cursor yet: do not prune early.
+        self.assertEqual([m["id"] for m in c.store.after(0, 10)], ["m_old"])
 
     def test_a_page_of_a_pruned_chat_comes_from_the_server(self):
         self.sign_in()

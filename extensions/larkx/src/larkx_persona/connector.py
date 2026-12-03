@@ -238,6 +238,7 @@ class Connector:
         self._last_event = 0.0
         self._last_sync = 0.0
         self._last_prune = 0.0
+        self._started_at = 0.0
         self._prune_lock = threading.Lock()
         self._archived_seq = _parse_int(store.get_meta(META_ARCHIVE_SEQ))
         self._last_archive_at = _parse_float(store.get_meta(META_ARCHIVE_AT))
@@ -267,7 +268,6 @@ class Connector:
         """Gets the program going behind the handshake: the hub does not wait for the dependencies or the sign-in."""
         threading.Thread(target=self._boot, daemon=True).start()
         threading.Thread(target=self._announce, daemon=True).start()
-        threading.Thread(target=self._prune_loop, name="larkx-prune", daemon=True).start()
 
     def _boot(self):
         try:
@@ -357,6 +357,7 @@ class Connector:
             self._closed = True
             self._stop.set()
             self._close_event.set()
+            self._dirty.set()
             self._catch_stop.set()
             self._catch_queue.put(None)
         if self._catch_thread is not None:
@@ -817,17 +818,49 @@ class Connector:
         if name or chat["kind"] != "dm":
             self.store.name_chat(m["chat"], name or "飞书群")
 
+    def _next_prune_wait(self):
+        now = time.time()
+        with self._prune_lock:
+            if self._last_archive_at == 0 and self._started_at > 0:
+                grace_left = (self._started_at + ARCHIVE_IDLE_SECONDS) - now
+                if grace_left > 0:
+                    return min(grace_left, PRUNE_SECONDS)
+            if self._last_prune <= 0:
+                if self._last_archive_at > 0:
+                    idle_left = (self._last_archive_at + ARCHIVE_IDLE_SECONDS) - now
+                    if idle_left > 0:
+                        return min(idle_left, PRUNE_SECONDS)
+                return 0.0
+            return max(0.0, (self._last_prune + PRUNE_SECONDS) - now)
+
     def _announce(self):
-        """Tells the hub something moved, at most every CHANGED_SECONDS."""
-        while True:
-            self._dirty.wait()
-            self._dirty.clear()
-            for scope in ("inbox", "chats"):
-                try:
-                    self.hub.emit("connector.changed", {"contribution": ID, "scope": scope})
-                except Exception:
+        """Tells the hub something moved, at most every CHANGED_SECONDS, and prunes expired local messages."""
+        thread = threading.current_thread()
+        with self._worker_lock:
+            if self._closed:
+                return
+            self._workers.add(thread)
+        with self._prune_lock:
+            if not self._started_at:
+                self._started_at = time.time()
+        try:
+            while not self._closed:
+                notified = self._dirty.wait(self._next_prune_wait())
+                if self._closed:
                     return
-            time.sleep(CHANGED_SECONDS)
+                if notified:
+                    self._dirty.clear()
+                    for scope in ("inbox", "chats"):
+                        try:
+                            self.hub.emit("connector.changed", {"contribution": ID, "scope": scope})
+                        except Exception:
+                            return
+                    if self._close_event.wait(CHANGED_SECONDS):
+                        return
+                self._prune()
+        finally:
+            with self._worker_lock:
+                self._workers.discard(thread)
 
     def _log(self, line):
         self.hub.log(line)
@@ -1273,25 +1306,6 @@ class Connector:
             self._last_sync = time.time()
         return {"batches": [self._batch(c, batches[c]) for c in order if batches[c]], "next": str(seq) if seq else "", "more": more}
 
-    def _prune_loop(self):
-        thread = threading.current_thread()
-        with self._worker_lock:
-            if self._closed:
-                return
-            self._workers.add(thread)
-        try:
-            # Wait one archive-idle grace window before the first background pass so an active hub archive loop can
-            # report its cursor after startup or upgrade before any unarchived rows are pruned by age.
-            if self._close_event.wait(min(ARCHIVE_IDLE_SECONDS, PRUNE_SECONDS)):
-                return
-            while not self._close_event.is_set():
-                self._prune()
-                if self._close_event.wait(PRUNE_SECONDS):
-                    return
-        finally:
-            with self._worker_lock:
-                self._workers.discard(thread)
-
     def _prune(self, archived=None):
         """Deletes local messages older than retention_days. While knowledge-base archiving is active (archive.changes
         seen within ARCHIVE_IDLE_SECONDS), only rows at or before the confirmed archive cursor are deleted so nothing
@@ -1316,6 +1330,8 @@ class Connector:
                     return
                 upto_seq = self._archived_seq
             else:
+                if self._last_archive_at == 0 and self._started_at > 0 and (now - self._started_at) < ARCHIVE_IDLE_SECONDS:
+                    return
                 upto_seq = None
             if now - self._last_prune < PRUNE_SECONDS:
                 return
