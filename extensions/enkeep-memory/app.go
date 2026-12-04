@@ -1465,7 +1465,11 @@ func (a *app) reloadLedger() {
 
 func (a *app) ledgerPolicy() ledger.Policy {
 	if a != nil && a.c != nil {
-		return a.c.Cfg.LedgerPolicy()
+		// UpdateConfig writes Cfg under a.mu while background work (the publish worker) reads the policy.
+		a.mu.Lock()
+		cfg := a.c.Cfg
+		a.mu.Unlock()
+		return cfg.LedgerPolicy()
 	}
 	return ledger.DefaultPolicy()
 }

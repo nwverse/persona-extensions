@@ -33,11 +33,14 @@ func act(f entry.Facet, text, ref, day, quote string) *entry.Entry {
 // funcModel answers each request with what answer returns for its step and decoded input.
 type funcModel struct {
 	answer func(step string, in map[string]any) any
+	mu     sync.Mutex // consolidation asks from several workers at once
 	reqs   []model.Request
 }
 
 func (m *funcModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
+	m.mu.Lock()
 	m.reqs = append(m.reqs, r)
+	m.mu.Unlock()
 	var in map[string]any
 	_ = json.Unmarshal([]byte(r.User), &in)
 	b, _ := json.Marshal(m.answer(r.Step, in))
