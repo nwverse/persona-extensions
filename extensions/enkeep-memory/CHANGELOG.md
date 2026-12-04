@@ -1,5 +1,29 @@
 # enkeep-memory changelog
 
+## 0.7.0
+
+- **Hot/cold storage tiering (Scheme B′) and memory reduction (`V7-5`).** Large states (`>= 20,000` entries or with
+  an existing cold generation) tier retired, dormant, and older/low-signal candidate entries with their evidence and
+  digest bodies into SHA-256-verified append-only segments under `cold/` (`cold/manifest.json`), while keeping hot
+  state, exit sidecars, and transitive references in `state.json` (which remains readable by `0.6.2`). Added
+  streaming `state.json` decode with string interning, admission-first hub page pool construction, weekly compaction,
+  offline peak memory fixes, and the `tier-cold` CLI (`-dry`, `-compact`, `-verify`, `-rehydrate`; disable with
+  `ENKEEP_COLD_TIER=off`).
+- **Overview single-source foundation and 7-day shadow dual compilation (`V7-3`).** Added `migrate-v07` (`-dry` /
+  `-apply`), append-only `entity-versions.jsonl` (`ValidFrom` slicing), Depth-1 class-binding governance (never
+  binding abstract nodes, committed-rule class quota), unified `CollectRuleProvenanceV07` day/week/scene accounting,
+  and `overview_standing` defaulting to `shadow` (writing daily anonymous diffs to `shadow-standing/<day>.json`
+  for 7-day review before cut-over to `single`).
+- **Lock-free LiveDelta concurrency closure and Band 0 secondary gate (`V7-4`).** `RunFast` appends extracted
+  observations, Band 0 hot-slot tags, and cursors to `live-delta.jsonl` without blocking on `runMu` or primary store
+  locks, opportunistically draining when idle; added the Band 0 secondary admission gate.
+- **Correctness fixes (`V7-1`).** Improved quote hydration, secret rejection tombstones, and cache clearing across
+  updates and rollbacks.
+- **Offline evaluation and default-off recall foundations (`V7-0`, `PR-2a`).** Added `hardeval delivery-replay`,
+  `f1-audit`, CAR/oracle metrics, and `memprof` heap attribution; merged default-off `recall_e1_min` (`false`),
+  frozen `resident_hard_first` (`false`), and offline H5-min parity fixtures with Tier C unchanged and zero live
+  recall behavior change by default.
+
 ## 0.6.2
 
 - **One correction counts as one violation.** A correction the extraction split into several L0 entries (a work

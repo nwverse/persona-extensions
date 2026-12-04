@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.6.2" {
-		t.Errorf("manifest version = %q, want 0.6.2", m.Version)
+	if m.Version != "0.7.0" {
+		t.Errorf("manifest version = %q, want 0.7.0", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -266,6 +266,17 @@ func TestManifestDefaults(t *testing.T) {
 	}
 	if d.StandingAutoPromote != "shadow" {
 		t.Errorf("standing_auto_promote default %q, want shadow (I-3)", d.StandingAutoPromote)
+	}
+	t.Setenv(curate.OverviewStandingEnv, "")
+	t.Setenv(curate.RecallE1MinEnv, "")
+	if got := d.OverviewStandingMode(); got != curate.OverviewStandingShadow {
+		t.Errorf("overview_standing default %q, want %q", got, curate.OverviewStandingShadow)
+	}
+	if d.RecallE1Min || d.RecallE1MinEnabled() {
+		t.Errorf("recall_e1_min must default false (off)")
+	}
+	if d.ResidentHardFirst {
+		t.Errorf("resident_hard_first must default false (frozen)")
 	}
 	if len(d.ModelPrimary) != 0 {
 		t.Errorf("model_primary default %v", d.ModelPrimary)
