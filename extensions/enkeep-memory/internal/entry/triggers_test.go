@@ -161,3 +161,63 @@ func TestTriggerToWire_SizeCapAndLocalFieldStripping(t *testing.T) {
 		t.Fatal("demoted TriggerSpec must produce nil WireTriggerSpec")
 	}
 }
+
+func TestComputeTriggerBasis_BoundedChronologicalAnchors(t *testing.T) {
+	if MaxTriggerBasisAnchorQuotes != 3 {
+		t.Fatalf("expected MaxTriggerBasisAnchorQuotes=3, got %d", MaxTriggerBasisAnchorQuotes)
+	}
+	base := TriggerBasisFields{
+		Text:               "变更上线前必须完成灰度验证与回滚预案检查。",
+		Situation:          "production rollout gate",
+		Object:             "canary-gate",
+		ExplicitExceptions: []string{"除非是在沙盒演练模式"},
+		TriggerQuotes: []string{
+			"先做灰度验证再切生产流量。",
+			"Before flipping traffic, verify canary-gate metrics.",
+			"上线前把回滚预案写清楚。",
+		},
+	}
+	h3 := ComputeTriggerBasis(base)
+
+	// Appending 4th..6th routine recurrence quotes (even ones sorting alphabetically earlier) MUST NOT alter Basis.
+	withMore := base
+	withMore.TriggerQuotes = append(append([]string(nil), base.TriggerQuotes...),
+		"aaa fourth recurrence quote after compilation",
+		"第四次正常复现的对话原话",
+		"000 sixth recurrence quote",
+	)
+	if got := ComputeTriggerBasis(withMore); got != h3 {
+		t.Fatalf("appending quotes beyond K=3 mutated Basis: got %s want %s", got, h3)
+	}
+
+	// Duplicate quotes before reaching K=3 must be deduplicated cleanly before applying the K=3 cap.
+	withDup := base
+	withDup.TriggerQuotes = []string{
+		base.TriggerQuotes[0],
+		base.TriggerQuotes[0],
+		base.TriggerQuotes[1],
+		base.TriggerQuotes[2],
+		"extra quote ignored after 3 unique anchors",
+	}
+	if got := ComputeTriggerBasis(withDup); got != h3 {
+		t.Fatalf("duplicate anchor quotes before K=3 changed Basis: got %s want %s", got, h3)
+	}
+
+	// Genuine semantic changes (Text, Situation, Object, ExplicitExceptions, or first K=3 anchor) MUST alter Basis.
+	changedText := base
+	changedText.Text = "Updated semantic wording for rollout gate."
+	if ComputeTriggerBasis(changedText) == h3 {
+		t.Fatal("changing Text must change Basis")
+	}
+	changedExc := base
+	changedExc.ExplicitExceptions = append([]string(nil), base.ExplicitExceptions...)
+	changedExc.ExplicitExceptions = append(changedExc.ExplicitExceptions, "unless hotfix emergency")
+	if ComputeTriggerBasis(changedExc) == h3 {
+		t.Fatal("changing ExplicitExceptions must change Basis")
+	}
+	changedAnchor := base
+	changedAnchor.TriggerQuotes = []string{base.TriggerQuotes[0], base.TriggerQuotes[1], "different third anchor"}
+	if ComputeTriggerBasis(changedAnchor) == h3 {
+		t.Fatal("changing one of the first K=3 anchors must change Basis")
+	}
+}

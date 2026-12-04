@@ -341,11 +341,7 @@ func TestTriggerBoundary_CheckBasisPerIncidentDay(t *testing.T) {
 				Status: entry.Stable, Origin: entry.Behavior, First: "2026-06-01", Last: "2026-06-15", Count: 2, Tagged: true,
 				Evidence: []entry.Evidence{
 					{
-						Source: entry.SrcAssistant, Ref: "chats/s2", Day: "2026-06-01", N: 1,
-						Who: entry.WhoSelf, Authority: entry.AuthDirectSelfCorrection,
-						Quote: "Run schema-lint first.",
-					},
-					{
+						// First verbatim anchor quote arrives post-split on 2026-06-15, genuinely mutating Basis on 2026-06-16.
 						Source: entry.SrcAssistant, Ref: "chats/s3", Day: "2026-06-15", N: 1,
 						Who: entry.WhoSelf, Authority: entry.AuthDirectSelfCorrection,
 						Quote: "Also check schema-lint warnings on migration.",
@@ -402,5 +398,60 @@ func TestTriggerBoundary_CheckBasisPerIncidentDay(t *testing.T) {
 	}
 	if repPerDay.GateChecks["basis_mismatch_le_20pct"] {
 		t.Fatalf("expected 25%% Basis mismatch rate to fail <=20%% gate")
+	}
+}
+
+func TestBackfillTriggersCLI_BatchSizeFlag(t *testing.T) {
+	dir := setupSyntheticBackfillStateDir(t, 30)
+	tmp := t.TempDir()
+	callLog := filepath.Join(tmp, "calls")
+	fakePi := filepath.Join(tmp, "fake-pi-batch")
+	script := fmt.Sprintf(`#!/bin/sh
+echo call >> %q
+echo '{"items":[]}'
+`, callLog)
+	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake pi: %v", err)
+	}
+
+	// Default batch size 25: 30 rules -> 2 calls.
+	repDefault, err := runBackfillTriggers(context.Background(), backfillTriggersConfig{
+		StateArg:   dir,
+		DryRun:     true,
+		AsOfDay:    "2026-06-10",
+		ModelName:  "synthetic-haiku-5-5",
+		PiProvider: "synthetic-gw",
+		PiCommand:  fakePi,
+		MaxCalls:   10,
+		Quiet:      true,
+	})
+	if err != nil {
+		t.Fatalf("default batch size run: %v", err)
+	}
+	if repDefault.ModelCalls != 2 {
+		t.Fatalf("expected 2 batches for 30 rules at default batch size 25, got %d", repDefault.ModelCalls)
+	}
+
+	// Explicit -batch-size 10 via CLI command: 30 rules -> 3 calls.
+	if err := os.Remove(callLog); err != nil {
+		t.Fatalf("reset call log: %v", err)
+	}
+	outPath := filepath.Join(tmp, "batch10-report.json")
+	if err := backfillTriggersCmd([]string{
+		"-state", dir,
+		"-dry-run",
+		"-as-of", "2026-06-10",
+		"-model", "synthetic-haiku-5-5",
+		"-pi-provider", "synthetic-gw",
+		"-pi-cmd", fakePi,
+		"-batch-size", "10",
+		"-max-calls", "10",
+		"-out", outPath,
+	}); err != nil {
+		t.Fatalf("backfillTriggersCmd -batch-size 10: %v", err)
+	}
+	callsRaw, _ := os.ReadFile(callLog)
+	if n := strings.Count(string(callsRaw), "call"); n != 3 {
+		t.Fatalf("expected 3 calls for 30 rules with -batch-size 10, got %d", n)
 	}
 }

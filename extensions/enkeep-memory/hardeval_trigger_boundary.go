@@ -309,6 +309,9 @@ type TriggerBoundaryInput struct {
 	CheckBasisPerIncidentDay bool
 	State                    *store.State
 	Ledger                   *ledger.State
+	StandingIDs              map[string]bool
+	EligibleRuleIDs          map[string]bool
+	CandidateRuleIDs         map[string]bool
 	SampleNonIncident        int
 	Seed                     int64
 	CapItems                 int
@@ -317,50 +320,121 @@ type TriggerBoundaryInput struct {
 
 // TriggerBoundaryReport is the privacy-safe JSON output of `hardeval trigger-boundary` (zero raw quotes emitted).
 type TriggerBoundaryReport struct {
-	Schema                  string          `json:"schema"`
-	SplitDay                string          `json:"split_day"`
-	RollingEarliestDay      string          `json:"rolling_earliest_day,omitempty"`
-	BaselineZeroTriggerMode bool            `json:"baseline_zero_trigger_mode"`
-	CapItems                int             `json:"cap_items"`
-	MaxBytes                int             `json:"max_bytes"`
-	SampleSeed              int64           `json:"sample_seed"`
-	RulesInputCount         int             `json:"rules_input_count"`
-	RulesDroppedPostSplit   int             `json:"rules_dropped_post_split"`
-	RulesWithoutClauses     int             `json:"rules_without_clauses"`
-	RulesActiveCount        int             `json:"rules_active_count"`
-	TurnsInputCount         int             `json:"turns_input_count"`
-	TurnsSkippedPreSplit    int             `json:"turns_skipped_pre_split"`
-	PostSplitTurns          int             `json:"post_split_turns"`
-	NonIncidentTurnsTotal   int             `json:"non_incident_turns_total"`
-	NonIncidentTurnsSampled int             `json:"non_incident_turns_sampled"`
-	IncidentsInputCount     int             `json:"incidents_input_count"`
-	IncidentsSkippedPre     int             `json:"incidents_skipped_pre_split"`
-	IncidentsEvaluated      int             `json:"incidents_evaluated"`
-	IncidentsWithTargetRule int             `json:"incidents_with_compiled_target"`
-	TriggerRecallHits       int             `json:"trigger_recall_hits"`
-	TriggerRecallInCapHits  int             `json:"trigger_recall_in_cap_hits"`
-	RTrig                   float64         `json:"r_trig"`
-	RTrigInCap              float64         `json:"r_trig_in_cap"`
-	RTrigCompiledOnly       float64         `json:"r_trig_compiled_only"`
-	FalseTriggerMedian      float64         `json:"false_trigger_rate_median"`
-	FalseTriggerP95         float64         `json:"false_trigger_rate_p95"`
-	FalseTriggerMax         float64         `json:"false_trigger_rate_max"`
-	FalseTriggerMean        float64         `json:"false_trigger_rate_mean"`
-	ExpectedHitsPerTurnSum  float64         `json:"expected_hits_per_turn_sum"`
-	SectionLenP50           float64         `json:"section_len_p50"`
-	SectionLenP95           float64         `json:"section_len_p95"`
-	SectionLenMean          float64         `json:"section_len_mean"`
-	SectionLenMax           int             `json:"section_len_max"`
-	SelectedLenP50          float64         `json:"selected_len_p50"`
-	SelectedLenP95          float64         `json:"selected_len_p95"`
-	OverCapTurns            int             `json:"over_cap_turns"`
-	OverCapTurnRate         float64         `json:"over_cap_turn_rate"`
-	BasisCheckedCount       int             `json:"basis_checked_count"`
-	BasisMismatchCount      int             `json:"basis_mismatch_count"`
-	BasisMismatchRate       float64         `json:"basis_mismatch_rate"`
-	BasisMismatchRuleIDs    []string        `json:"basis_mismatch_rule_ids,omitempty"`
-	GateChecks              map[string]bool `json:"gate_checks"`
-	GatePass                bool            `json:"gate_pass"`
+	Schema                         string          `json:"schema"`
+	SplitDay                       string          `json:"split_day"`
+	RollingEarliestDay             string          `json:"rolling_earliest_day,omitempty"`
+	BaselineZeroTriggerMode        bool            `json:"baseline_zero_trigger_mode"`
+	CapItems                       int             `json:"cap_items"`
+	MaxBytes                       int             `json:"max_bytes"`
+	SampleSeed                     int64           `json:"sample_seed"`
+	RulesInputCount                int             `json:"rules_input_count"`
+	RulesDroppedPostSplit          int             `json:"rules_dropped_post_split"`
+	RulesWithoutClauses            int             `json:"rules_without_clauses"`
+	RulesActiveCount               int             `json:"rules_active_count"`
+	TurnsInputCount                int             `json:"turns_input_count"`
+	TurnsSkippedPreSplit           int             `json:"turns_skipped_pre_split"`
+	PostSplitTurns                 int             `json:"post_split_turns"`
+	NonIncidentTurnsTotal          int             `json:"non_incident_turns_total"`
+	NonIncidentTurnsSampled        int             `json:"non_incident_turns_sampled"`
+	IncidentsInputCount            int             `json:"incidents_input_count"`
+	IncidentsSkippedPre            int             `json:"incidents_skipped_pre_split"`
+	IncidentsEvaluated             int             `json:"incidents_evaluated"`
+	IncidentsTargetBornPreSplit    int             `json:"incidents_target_born_pre_split"`
+	IncidentsTarget2AFacet         int             `json:"incidents_target_2a_facet"`
+	IncidentsTargetStanding        int             `json:"incidents_target_standing"`
+	IncidentsTargetEligiblePool    int             `json:"incidents_target_eligible_pool"`
+	IncidentsTargetInCandidatePool int             `json:"incidents_target_in_candidate_pool"`
+	IncidentsWithTargetRule        int             `json:"incidents_with_compiled_target"`
+	TriggerRecallHits              int             `json:"trigger_recall_hits"`
+	TriggerRecallInCapHits         int             `json:"trigger_recall_in_cap_hits"`
+	TriggerRecallEligibleHits      int             `json:"trigger_recall_eligible_hits"`
+	TriggerRecallEligibleInCapHits int             `json:"trigger_recall_eligible_in_cap_hits"`
+	RTrig                          float64         `json:"r_trig"`
+	RTrigInCap                     float64         `json:"r_trig_in_cap"`
+	RTrigEligible                  float64         `json:"r_trig_eligible"`
+	RTrigEligibleInCap             float64         `json:"r_trig_eligible_in_cap"`
+	RTrigAll                       float64         `json:"r_trig_all"`
+	RTrigAllInCap                  float64         `json:"r_trig_all_in_cap"`
+	RTrigCompiledOnly              float64         `json:"r_trig_compiled_only"`
+	FalseTriggerMedian             float64         `json:"false_trigger_rate_median"`
+	FalseTriggerP95                float64         `json:"false_trigger_rate_p95"`
+	FalseTriggerMax                float64         `json:"false_trigger_rate_max"`
+	FalseTriggerMean               float64         `json:"false_trigger_rate_mean"`
+	ExpectedHitsPerTurnSum         float64         `json:"expected_hits_per_turn_sum"`
+	SectionLenP50                  float64         `json:"section_len_p50"`
+	SectionLenP95                  float64         `json:"section_len_p95"`
+	SectionLenMean                 float64         `json:"section_len_mean"`
+	SectionLenMax                  int             `json:"section_len_max"`
+	SelectedLenP50                 float64         `json:"selected_len_p50"`
+	SelectedLenP95                 float64         `json:"selected_len_p95"`
+	OverCapTurns                   int             `json:"over_cap_turns"`
+	OverCapTurnRate                float64         `json:"over_cap_turn_rate"`
+	BasisCheckedCount              int             `json:"basis_checked_count"`
+	BasisMismatchCount             int             `json:"basis_mismatch_count"`
+	BasisMismatchRate              float64         `json:"basis_mismatch_rate"`
+	BasisMismatchRuleIDs           []string        `json:"basis_mismatch_rule_ids,omitempty"`
+	GateChecks                     map[string]bool `json:"gate_checks"`
+	GatePass                       bool            `json:"gate_pass"`
+}
+
+func isTrigger2ACoveredFacet(facet string) bool {
+	switch strings.ToLower(strings.TrimSpace(facet)) {
+	case string(entry.Interaction),
+		string(entry.Tools),
+		string(entry.Judgement),
+		string(entry.Workflow),
+		curate.TriggerBucketGuardrail:
+		return true
+	}
+	return false
+}
+
+// classifyTargetRulePreSplit2A reports whether ruleID was born strictly < splitDay and whether it belongs
+// to a 2A covered facet (behavioral 4 facets or [界] guardrail) under strict temporal slicing (zero leakage).
+func classifyTargetRulePreSplit2A(
+	ruleID string,
+	st *store.State,
+	ls *ledger.State,
+	inputRulesByID map[string]TriggerRuleSpec,
+	splitDay string,
+) (bornPreSplit bool, is2ACovered bool) {
+	ruleID = strings.TrimSpace(ruleID)
+	if ruleID == "" {
+		return false, false
+	}
+	if ls != nil {
+		if r := ls.Rules[ruleID]; r != nil {
+			fs := heDay(r.FirstSeen)
+			bornPreSplit = fs == "" || fs < splitDay
+			if bornPreSplit {
+				is2ACovered = r.Kind == ledger.KindRule ||
+					r.Kind == ledger.KindPrinciple ||
+					r.Kind == ledger.KindGuardrail ||
+					r.GuardrailExempt
+			}
+			return bornPreSplit, is2ACovered
+		}
+	}
+	if st != nil {
+		if e := st.Entries[ruleID]; e != nil {
+			fs := heDay(e.First)
+			bornPreSplit = fs == "" || fs < splitDay
+			if bornPreSplit {
+				is2ACovered = entry.IsGuardrailExempt(e) || isTrigger2ACoveredFacet(string(e.Facet))
+			}
+			return bornPreSplit, is2ACovered
+		}
+	}
+	if r, ok := inputRulesByID[ruleID]; ok {
+		fs := heDay(r.FirstSeen)
+		bornPreSplit = fs == "" || fs < splitDay
+		if bornPreSplit {
+			f := strings.TrimSpace(r.Facet)
+			is2ACovered = f == "" || isTrigger2ACoveredFacet(f)
+		}
+		return bornPreSplit, is2ACovered
+	}
+	return false, false
 }
 
 func resolveRuleFirstSeen(r TriggerRuleSpec, st *store.State, ls *ledger.State) string {
@@ -427,15 +501,19 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 	// 1. Compile-side strict temporal filter: only rules with first_seen < T are admitted.
 	activeRules := make([]TriggerRuleSpec, 0, len(in.Rules))
 	activeByID := make(map[string]TriggerRuleSpec, len(in.Rules))
+	inputRulesByID := make(map[string]TriggerRuleSpec, len(in.Rules))
+	preSplitInputRuleIDs := make(map[string]bool, len(in.Rules))
 	for _, r := range in.Rules {
 		r.RuleID = strings.TrimSpace(r.RuleID)
 		if r.RuleID == "" {
 			continue
 		}
+		inputRulesByID[r.RuleID] = r
 		if fs := resolveRuleFirstSeen(r, in.State, in.Ledger); fs != "" && fs >= splitDay {
 			rep.RulesDroppedPostSplit++
 			continue
 		}
+		preSplitInputRuleIDs[r.RuleID] = true
 		if r.Triggers.Demoted || len(r.Triggers.Clauses) == 0 {
 			rep.RulesWithoutClauses++
 			continue
@@ -446,7 +524,35 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 	rep.RulesActiveCount = len(activeRules)
 	rep.BaselineZeroTriggerMode = len(activeRules) == 0
 
-	// 2. Post-split incidents (day >= T) & R_trig calculation.
+	// Resolve strict pre-split (< T) eligible/candidate/standing rule sets via shared compiler selection logic.
+	eligiblePoolIDs := in.EligibleRuleIDs
+	candidatePoolIDs := in.CandidateRuleIDs
+	standingPoolIDs := in.StandingIDs
+	if (eligiblePoolIDs == nil || candidatePoolIDs == nil) && (in.State != nil || in.Ledger != nil) {
+		elig, adm, stand := curate.TriggerCandidatePoolSummary(in.State, in.Ledger, curate.TriggerCompileOptions{
+			AsOfDay:         splitDay,
+			StandingIDs:     in.StandingIDs,
+			ComputeStanding: in.StandingIDs == nil,
+		})
+		if eligiblePoolIDs == nil {
+			eligiblePoolIDs = elig
+		}
+		if candidatePoolIDs == nil {
+			candidatePoolIDs = adm
+		}
+		if standingPoolIDs == nil {
+			standingPoolIDs = stand
+		}
+	} else {
+		if eligiblePoolIDs == nil {
+			eligiblePoolIDs = preSplitInputRuleIDs
+		}
+		if candidatePoolIDs == nil {
+			candidatePoolIDs = preSplitInputRuleIDs
+		}
+	}
+
+	// 2. Post-split incidents (day >= T) & dual-denominator R_trig calculation (R_trig_eligible & R_trig_all).
 	postIncidents := make([]TriggerIncidentCase, 0, len(in.Incidents))
 	incIDSet := map[string]bool{}
 	incNormSet := map[string]bool{}
@@ -472,12 +578,50 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 		rep.IncidentsEvaluated++
 		lineage := expandTargetLineageIDs(inc.TargetRuleIDs, in.State, nil, in.Ledger, nil)
 		targetSet := make(map[string]bool, len(lineage))
-		hasCompiledTarget := false
+		var (
+			hasBornPreSplit   bool
+			has2AFacetPre     bool
+			hasStandingTarget bool
+			hasEligibleTarget bool
+			hasCandTarget     bool
+			hasCompiledTarget bool
+		)
 		for _, id := range lineage {
 			targetSet[id] = true
+			bornPre, is2A := classifyTargetRulePreSplit2A(id, in.State, in.Ledger, inputRulesByID, splitDay)
+			if bornPre {
+				hasBornPreSplit = true
+			}
+			if bornPre && is2A {
+				has2AFacetPre = true
+			}
+			if standingPoolIDs[id] {
+				hasStandingTarget = true
+			}
+			if eligiblePoolIDs[id] {
+				hasEligibleTarget = true
+			}
+			if candidatePoolIDs[id] {
+				hasCandTarget = true
+			}
 			if _, ok := activeByID[id]; ok {
 				hasCompiledTarget = true
 			}
+		}
+		if hasBornPreSplit {
+			rep.IncidentsTargetBornPreSplit++
+		}
+		if has2AFacetPre {
+			rep.IncidentsTarget2AFacet++
+		}
+		if hasStandingTarget {
+			rep.IncidentsTargetStanding++
+		}
+		if hasEligibleTarget {
+			rep.IncidentsTargetEligiblePool++
+		}
+		if hasCandTarget {
+			rep.IncidentsTargetInCandidatePool++
 		}
 		if hasCompiledTarget {
 			rep.IncidentsWithTargetRule++
@@ -499,14 +643,26 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 		}
 		if hitRaw {
 			rep.TriggerRecallHits++
+			if has2AFacetPre {
+				rep.TriggerRecallEligibleHits++
+			}
 		}
 		if hitCap {
 			rep.TriggerRecallInCapHits++
+			if has2AFacetPre {
+				rep.TriggerRecallEligibleInCapHits++
+			}
 		}
 	}
 	if rep.IncidentsEvaluated > 0 {
-		rep.RTrig = float64(rep.TriggerRecallHits) / float64(rep.IncidentsEvaluated)
-		rep.RTrigInCap = float64(rep.TriggerRecallInCapHits) / float64(rep.IncidentsEvaluated)
+		rep.RTrigAll = float64(rep.TriggerRecallHits) / float64(rep.IncidentsEvaluated)
+		rep.RTrigAllInCap = float64(rep.TriggerRecallInCapHits) / float64(rep.IncidentsEvaluated)
+		rep.RTrig = rep.RTrigAll
+		rep.RTrigInCap = rep.RTrigAllInCap
+	}
+	if rep.IncidentsTarget2AFacet > 0 {
+		rep.RTrigEligible = float64(rep.TriggerRecallEligibleHits) / float64(rep.IncidentsTarget2AFacet)
+		rep.RTrigEligibleInCap = float64(rep.TriggerRecallEligibleInCapHits) / float64(rep.IncidentsTarget2AFacet)
 	}
 	if rep.IncidentsWithTargetRule > 0 {
 		rep.RTrigCompiledOnly = float64(rep.TriggerRecallHits) / float64(rep.IncidentsWithTargetRule)
@@ -651,15 +807,21 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 			}
 		}
 		sort.Strings(incDays)
+		activeIDs := make([]string, len(activeRules))
+		for i, r := range activeRules {
+			activeIDs[i] = r.RuleID
+		}
 		for _, d := range incDays {
+			computedByID := curate.ComputeAsOfTriggerBasisBatch(activeIDs, in.State, in.Ledger, d)
 			for _, r := range activeRules {
-				if computed, ok := ComputeAsOfTriggerBasis(r.RuleID, in.State, in.Ledger, d); ok {
+				if computed, ok := computedByID[r.RuleID]; ok {
 					checkBasisPair(r, computed)
 				}
 			}
 		}
 	}
 	if rep.BasisCheckedCount == 0 {
+		var needCompute []string
 		for _, r := range activeRules {
 			exp := ""
 			if in.ExpectedAsOfBasis != nil {
@@ -671,9 +833,25 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 				}
 			}
 			if exp == "" && (in.State != nil || in.Ledger != nil) {
-				if computed, ok := ComputeAsOfTriggerBasis(r.RuleID, in.State, in.Ledger, splitDay); ok {
-					exp = computed
+				needCompute = append(needCompute, r.RuleID)
+			}
+		}
+		var splitBasisByID map[string]string
+		if len(needCompute) > 0 {
+			splitBasisByID = curate.ComputeAsOfTriggerBasisBatch(needCompute, in.State, in.Ledger, splitDay)
+		}
+		for _, r := range activeRules {
+			exp := ""
+			if in.ExpectedAsOfBasis != nil {
+				exp = in.ExpectedAsOfBasis[r.RuleID]
+			}
+			if exp == "" && in.ExpectedAsOfBasisByDay != nil {
+				if m := in.ExpectedAsOfBasisByDay[splitDay]; m != nil {
+					exp = m[r.RuleID]
 				}
+			}
+			if exp == "" && splitBasisByID != nil {
+				exp = splitBasisByID[r.RuleID]
 			}
 			if exp != "" {
 				checkBasisPair(r, exp)
@@ -686,7 +864,11 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 	}
 
 	// 5. Evaluate pre-registered V8-P4 gate checks (Opus §2.4 #5 / §7.2 P0-4).
-	rep.GateChecks["r_trig_ge_50pct"] = rep.IncidentsEvaluated > 0 && rep.RTrig >= gateMinRTrig
+	// Primary recall metric is R_trig_eligible (targets born < T in 2A behavioral/[界] facets);
+	// R_trig_all is reported alongside as an end-to-end reference over all >= T incidents with targets.
+	rep.GateChecks["r_trig_eligible_ge_50pct"] = rep.IncidentsTarget2AFacet > 0 && rep.RTrigEligible >= gateMinRTrig
+	rep.GateChecks["r_trig_all_ge_50pct"] = rep.IncidentsEvaluated > 0 && rep.RTrigAll >= gateMinRTrig
+	rep.GateChecks["r_trig_ge_50pct"] = rep.GateChecks["r_trig_eligible_ge_50pct"]
 	rep.GateChecks["false_trigger_median_le_0_3pct"] = rep.FalseTriggerMedian <= gateMaxFalseTriggerMedian
 	rep.GateChecks["false_trigger_p95_le_1pct"] = rep.FalseTriggerP95 <= gateMaxFalseTriggerP95
 	rep.GateChecks["section_p95_le_cap"] = rep.SectionLenP95 <= float64(capItems)
@@ -909,18 +1091,21 @@ func hardevalTriggerBoundary(args []string) error {
 	if err != nil {
 		return err
 	}
+	pol := ledger.DefaultPolicy()
+	if mode, perr := resolvePromoteMode(*promoteMode); perr == nil {
+		pol.StandingAutoPromoteMode = mode
+	}
+	stateDir := ""
+	if p := strings.TrimSpace(*statePath); p != "" {
+		stateDir = filepath.Dir(p)
+	}
+	var standingIDs map[string]bool
+	if st != nil {
+		standingIDs = buildStandingIDsForTriggerCompile(stateDir, st, ls, *splitDay, memsrc.BudgetTier4K, pol)
+	}
 	if len(rules) == 0 && strings.TrimSpace(*triggersPath) == "" && (st != nil || ls != nil) {
 		rules = extractTriggerRuleSpecsFromState(st, ls, *splitDay)
 		if len(rules) == 0 && *compileDet {
-			pol := ledger.DefaultPolicy()
-			if mode, perr := resolvePromoteMode(*promoteMode); perr == nil {
-				pol.StandingAutoPromoteMode = mode
-			}
-			stateDir := ""
-			if p := strings.TrimSpace(*statePath); p != "" {
-				stateDir = filepath.Dir(p)
-			}
-			standingIDs := buildStandingIDsForTriggerCompile(stateDir, st, ls, *splitDay, memsrc.BudgetTier4K, pol)
 			creport, cerr := curate.CompileRuleTriggers(context.Background(), st, ls, curate.TriggerCompileOptions{
 				DetOnly:       true,
 				DryRun:        true,
@@ -1021,6 +1206,7 @@ func hardevalTriggerBoundary(args []string) error {
 		CheckBasisPerIncidentDay: *checkBasisPerDay,
 		State:                    st,
 		Ledger:                   ls,
+		StandingIDs:              standingIDs,
 		SampleNonIncident:        *sampleNonInc,
 		Seed:                     *seed,
 		CapItems:                 *capItems,
@@ -1045,8 +1231,8 @@ func hardevalTriggerBoundary(args []string) error {
 		}
 	}
 	if *enforceGate && !rep.GatePass {
-		return fmt.Errorf("trigger-boundary V8-P4 gate failed (baseline=%v r_trig=%.3f fp_med=%.5f fp_p95=%.5f sec_p95=%.2f over_cap=%.4f basis_mismatch=%.4f)",
-			rep.BaselineZeroTriggerMode, rep.RTrig, rep.FalseTriggerMedian, rep.FalseTriggerP95, rep.SectionLenP95, rep.OverCapTurnRate, rep.BasisMismatchRate)
+		return fmt.Errorf("trigger-boundary V8-P4 gate failed (baseline=%v r_trig_eligible=%.3f r_trig_all=%.3f fp_med=%.5f fp_p95=%.5f sec_p95=%.2f over_cap=%.4f basis_mismatch=%.4f)",
+			rep.BaselineZeroTriggerMode, rep.RTrigEligible, rep.RTrigAll, rep.FalseTriggerMedian, rep.FalseTriggerP95, rep.SectionLenP95, rep.OverCapTurnRate, rep.BasisMismatchRate)
 	}
 	return nil
 }

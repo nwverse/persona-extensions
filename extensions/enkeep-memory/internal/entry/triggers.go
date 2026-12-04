@@ -14,17 +14,18 @@ import (
 
 // Trigger wire and compilation bounds (Opus v0.8 final §2.3, §7.2 P0-1/P0-2/P0-3, §7.4 HC-1).
 const (
-	TriggerSpecVersion  = 1
-	MaxTriggerClauses   = 4
-	MaxTriggerAll       = 3
-	MaxTriggerAny       = 4
-	MaxTriggerAnti      = 3
-	MinTriggerTermRunes = 2
-	MaxTriggerTermRunes = 24
-	MinTriggerCJKRunes  = 3 // standalone CJK term >= 3 runes; 2-rune CJK only allowed with >=2 All terms
-	MaxTriggerWireBytes = 280
-	MinTriggerPriority  = 0
-	MaxTriggerPriority  = 1000
+	TriggerSpecVersion          = 1
+	MaxTriggerClauses           = 4
+	MaxTriggerAll               = 3
+	MaxTriggerAny               = 4
+	MaxTriggerAnti              = 3
+	MinTriggerTermRunes         = 2
+	MaxTriggerTermRunes         = 24
+	MinTriggerCJKRunes          = 3 // standalone CJK term >= 3 runes; 2-rune CJK only allowed with >=2 All terms
+	MaxTriggerWireBytes         = 280
+	MaxTriggerBasisAnchorQuotes = 3 // bounded earliest chronological anchor quotes hashed into TriggerSpec.Basis
+	MinTriggerPriority          = 0
+	MaxTriggerPriority          = 1000
 
 	// TriggerSource* identify how a rule's TriggerSpec was produced (D9: single source per rule, never coexist).
 	TriggerSourceModel       = "model"
@@ -112,7 +113,9 @@ func (w *WireTriggerSpec) Clone() *WireTriggerSpec {
 
 // TriggerBasisFields defines the canonical as-of rule fields hashed into TriggerSpec.Basis (Opus §2.4).
 // ExplicitExceptions must ONLY contain user-explicit exceptions grounded in verbatim user quotes (P0-2).
-// TriggerQuotes must ONLY contain as-of pre-cutoff local trigger-context excerpts (never exported on wire).
+// TriggerQuotes must ONLY contain as-of pre-cutoff local trigger-context excerpts ordered chronologically
+// ascending (earliest first, never exported on wire). At most MaxTriggerBasisAnchorQuotes (K=3) earliest
+// unique quotes are hashed into Basis so routine post-compilation recurrences do not cause fake Basis drift.
 type TriggerBasisFields struct {
 	Text               string
 	Situation          string
@@ -121,9 +124,11 @@ type TriggerBasisFields struct {
 	TriggerQuotes      []string
 }
 
-// ComputeTriggerBasis computes the canonical SHA-256 hex digest of a rule's as-of trigger basis fields.
+// ComputeTriggerBasis computes the canonical SHA-256 hex digest of a rule's as-of trigger basis fields:
+// stable semantic fields (Text, Situation, Object, ExplicitExceptions) plus at most
+// MaxTriggerBasisAnchorQuotes (K=3) earliest chronologically ordered TriggerQuotes.
 func ComputeTriggerBasis(f TriggerBasisFields) string {
-	normList := func(in []string) []string {
+	normSorted := func(in []string) []string {
 		seen := map[string]bool{}
 		var out []string
 		for _, s := range in {
@@ -137,8 +142,28 @@ func ComputeTriggerBasis(f TriggerBasisFields) string {
 		sort.Strings(out)
 		return out
 	}
-	excs := normList(f.ExplicitExceptions)
-	quotes := normList(f.TriggerQuotes)
+	// Preserve chronological input order while deduplicating and bounding to the earliest K=3 anchors,
+	// then sort the bounded set canonically so ties on the same timestamp remain order-independent
+	// while quotes beyond K=3 never alter the digest.
+	boundAnchorQuotes := func(in []string, limit int) []string {
+		seen := map[string]bool{}
+		var out []string
+		for _, s := range in {
+			s = strings.TrimSpace(s)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	excs := normSorted(f.ExplicitExceptions)
+	quotes := boundAnchorQuotes(f.TriggerQuotes, MaxTriggerBasisAnchorQuotes)
 
 	h := sha256.New()
 	writeField := func(name, val string) {

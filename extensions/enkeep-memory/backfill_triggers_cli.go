@@ -50,6 +50,7 @@ type backfillTriggersConfig struct {
 	MaxPopulation  int
 	MaxRuleRate    float64
 	MaxTotalRate   float64
+	BatchSize      int
 	ForceRecompile bool
 	OutPath        string
 	ExportTriggers string
@@ -808,6 +809,7 @@ func runBackfillTriggers(ctx context.Context, cfg backfillTriggersConfig) (*cura
 		MaxPopulation:  cfg.MaxPopulation,
 		MaxRuleRate:    cfg.MaxRuleRate,
 		MaxTotalRate:   cfg.MaxTotalRate,
+		BatchSize:      cfg.BatchSize,
 		ForceRecompile: cfg.ForceRecompile,
 	}
 	if !cfg.Quiet {
@@ -881,6 +883,7 @@ func backfillTriggersCmd(args []string) error {
 	maxPop := fs.Int("max-pop", curate.DefaultTriggerMaxPopulation, "population hard cap (default 400)")
 	maxRate := fs.Float64("max-rate", curate.DefaultTriggerMaxRuleRate, "per-rule max trigger rate p_hat_i (default 0.005)")
 	maxTotalRate := fs.Float64("max-total-rate", curate.DefaultTriggerMaxTotalRate, "global max expected triggers per turn sum(p_hat_i) (default 2.5)")
+	batchSize := fs.Int("batch-size", curate.DefaultTriggerBatchSize, "rules per model compile batch (default 25; ~16 calls for 400 rules)")
 	force := fs.Bool("force", false, "ignore Basis cache and recompile all admitted non-user rules")
 	outPath := fs.String("out", "", "optional path (0600) to write privacy-safe JSON compile report")
 	exportPath := fs.String("export-triggers", "", "optional path (0600) to write compiled TriggerRuleSpec JSON for hardeval trigger-boundary")
@@ -916,6 +919,7 @@ func backfillTriggersCmd(args []string) error {
 		MaxPopulation:  *maxPop,
 		MaxRuleRate:    *maxRate,
 		MaxTotalRate:   *maxTotalRate,
+		BatchSize:      *batchSize,
 		ForceRecompile: *force,
 		OutPath:        *outPath,
 		ExportTriggers: *exportPath,

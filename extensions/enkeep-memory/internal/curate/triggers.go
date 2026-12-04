@@ -30,21 +30,31 @@ var triggerCompilePrompt string
 var triggerCompileSchema []byte
 
 // TriggerCompilePromptVersion identifies the trigger-compiler prompt revision.
-const TriggerCompilePromptVersion = "triggers/1"
+const TriggerCompilePromptVersion = "triggers/2"
+
+// TriggerCompilePrompt returns the embedded system prompt used by RuleTriggerCompiler.
+func TriggerCompilePrompt() string { return triggerCompilePrompt }
 
 // Budgeted DNF compiler hard bounds (Opus v0.8 final §2.3, §6.2, §7.2 P0-1/P0-2/P0-3).
 const (
 	DefaultTriggerMaxPopulation    = 400   // P0-1: N <= 400
-	DefaultTriggerMaxFacetShare    = 0.40  // P0-1 & §6.2: each behavioral facet <= 40%
+	DefaultTriggerMaxFacetShare    = 0.40  // P0-1 & §6.2: absolute per-facet hard cap floor(0.40 * maxPop) = 160
 	DefaultTriggerGuardrailReserve = 40    // §6.2: dedicated [界] quota (at least 1 reserved)
 	DefaultTriggerMaxRuleRate      = 0.005 // P0-3: p̂_i <= 0.5%
 	DefaultTriggerMaxTotalRate     = 2.5   // P0-3: Σ p̂_i <= 2.5 rules/turn
 	DefaultTriggerBatchSize        = 25
-	DefaultTriggerMaxTokens        = 4000
+	DefaultTriggerMaxTokens        = 8192
 
 	TriggerBucketGuardrail = "guardrail"
 	TriggerOwnerLedger     = "ledger"
 	TriggerOwnerEntry      = "entry"
+
+	// Candidate admission priority tiers:
+	// explicit corrections/violations > hard/user-confirmed constraints > explicit behavioral rules.
+	triggerAdmitNone         = 0
+	triggerAdmitExplicitRule = 1
+	triggerAdmitExplicitHard = 2
+	triggerAdmitCorrection   = 3
 )
 
 var behavioralTriggerFacets = []string{
@@ -101,6 +111,7 @@ type TriggerCompileReport struct {
 	StandingExcludedCount     int                   `json:"standing_excluded_count"`
 	LedgerOwnedEntriesSkipped int                   `json:"ledger_owned_entries_skipped"`
 	EligibleBeforeCap         int                   `json:"eligible_before_cap"`
+	PerFacetCap               int                   `json:"per_facet_cap,omitempty"`
 	AdmittedTotal             int                   `json:"admitted_total"`
 	AdmittedBehavioralTotal   int                   `json:"admitted_behavioral_total"`
 	AdmittedByFacet           map[string]int        `json:"admitted_by_facet"`
@@ -345,35 +356,144 @@ func exceptionCorroboratedByUserQuotes(exc string, explicitQuoteClauses []string
 	return false
 }
 
-// collectEntryQuotesAndExceptions gathers as-of (< cutoffDay) non-S6 self quotes, preceding correction turns,
-// and strictly user-explicit exception clauses for e (including Members up to depth 2).
-func collectEntryQuotesAndExceptions(
+// datedTriggerQuote represents one pre-cutoff trigger-context excerpt tagged with its chronological
+// timestamp so Basis always anchors to the earliest MaxTriggerBasisAnchorQuotes (K=3) unique excerpts.
+type datedTriggerQuote struct {
+	Day   string
+	N     int
+	Seq   int
+	Kind  int // 0=correction prior/violation, 1=preceding user turn, 2=correction quote, 3=general self quote
+	Quote string
+}
+
+// selectBoundedAnchorQuotes sorts items chronologically ascending (empty days last), anchors to the
+// earliest chronological day d0 (so rules born with 1-2 quotes before T do not falsely drift when later-day
+// recurrences arrive), and returns at most limit (K=3) unique anchor quotes from d0 in chronological order.
+func selectBoundedAnchorQuotes(items []datedTriggerQuote, limit int) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	cp := slices.Clone(items)
+	sortKeyDay := func(d string) string {
+		if d == "" {
+			return "9999-99-99"
+		}
+		return d
+	}
+	slices.SortStableFunc(cp, func(a, b datedTriggerQuote) int {
+		if c := strings.Compare(sortKeyDay(a.Day), sortKeyDay(b.Day)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.N, b.N); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Quote, b.Quote)
+	})
+	anchorDay := sortKeyDay(cp[0].Day)
+	seen := map[string]bool{}
+	var out []string
+	for _, it := range cp {
+		if sortKeyDay(it.Day) != anchorDay {
+			break
+		}
+		q := strings.TrimSpace(it.Quote)
+		if q == "" || seen[q] {
+			continue
+		}
+		seen[q] = true
+		out = append(out, q)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// selectPromptContextQuotes builds up to limit strictly pre-cutoff quotes for the model prompt,
+// starting with the rule's Basis anchor quotes followed by the most recent distinct pre-cutoff quotes
+// so the model sees maximal phrasing diversity without altering Basis stability.
+func selectPromptContextQuotes(anchors []string, allDated []datedTriggerQuote, limit int) []string {
+	if limit <= 0 {
+		limit = 5
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, limit)
+	for _, q := range anchors {
+		q = strings.TrimSpace(q)
+		if q == "" || seen[q] {
+			continue
+		}
+		seen[q] = true
+		out = append(out, q)
+		if len(out) >= limit {
+			return out
+		}
+	}
+	if len(allDated) == 0 {
+		return out
+	}
+	cp := slices.Clone(allDated)
+	slices.SortStableFunc(cp, func(a, b datedTriggerQuote) int {
+		// Most recent pre-cutoff day first for extra diversity slots, deterministic tie-breaks.
+		if c := strings.Compare(b.Day, a.Day); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.N, a.N); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.Seq, a.Seq); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Quote, b.Quote)
+	})
+	for _, it := range cp {
+		q := strings.TrimSpace(it.Quote)
+		if q == "" || seen[q] {
+			continue
+		}
+		seen[q] = true
+		out = append(out, q)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// collectEntryDatedQuotes gathers strictly pre-cutoff (< cutoffDay) non-S6 self quotes and preceding
+// correction turns for e (including Members up to depth 2) with chronological ordering metadata.
+func collectEntryDatedQuotes(
 	st *store.State,
 	idx *triggerContextIndex,
 	e *entry.Entry,
 	cutoffDay string,
-) (triggerQuotes []string, explicitExceptions []string) {
+) []datedTriggerQuote {
 	if e == nil {
-		return nil, nil
+		return nil
 	}
 	cut := triggerDayPrefix(cutoffDay)
-	seenQ := map[string]bool{}
-	seenE := map[string]bool{}
-	addQ := func(s string) {
+	var dated []datedTriggerQuote
+	addQ := func(day string, n, seq, kind int, s string) {
 		s = strings.TrimSpace(s)
-		if s == "" || seenQ[s] {
+		if s == "" {
 			return
 		}
-		seenQ[s] = true
-		triggerQuotes = append(triggerQuotes, s)
-	}
-	addExc := func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" || seenE[s] {
-			return
-		}
-		seenE[s] = true
-		explicitExceptions = append(explicitExceptions, s)
+		dated = append(dated, datedTriggerQuote{
+			Day:   day,
+			N:     n,
+			Seq:   seq,
+			Kind:  kind,
+			Quote: s,
+		})
 	}
 
 	visited := map[string]bool{}
@@ -390,18 +510,18 @@ func collectEntryQuotesAndExceptions(
 		}
 		if idx != nil {
 			for _, c := range idx.corrByEntry[x.ID] {
-				if p := strings.TrimSpace(c.Prior); p != "" {
-					addQ(p)
-				}
 				d := triggerDayPrefix(c.Day)
+				if d == "" {
+					d = triggerDayPrefix(c.At)
+				}
+				if p := strings.TrimSpace(c.Prior); p != "" {
+					addQ(d, c.N, c.Seq, 0, p)
+				}
 				if prev := idx.findPrecedingUserTurn(c.Ref, d, c.N, c.Seq, c.Quote); prev != "" {
-					addQ(prev)
+					addQ(d, c.N, c.Seq, 1, prev)
 				}
 				if q := strings.TrimSpace(c.Quote); q != "" {
-					addQ(q)
-					for _, ec := range extractExplicitExceptionClauses(q) {
-						addExc(ec)
-					}
+					addQ(d, c.N, c.Seq, 2, q)
 				}
 			}
 		}
@@ -422,16 +542,18 @@ func collectEntryQuotesAndExceptions(
 			} else {
 				q = strings.TrimSpace(ev.Quote)
 			}
-			if idx != nil && (ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(x.Type, "correction")) {
+			isCorrEv := ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(x.Type, "correction")
+			if idx != nil && isCorrEv {
 				if prev := idx.findPrecedingUserTurn(ev.Ref, d, ev.N, ev.Seq, q); prev != "" {
-					addQ(prev)
+					addQ(d, ev.N, ev.Seq, 1, prev)
 				}
 			}
 			if q != "" {
-				addQ(q)
-				for _, ec := range extractExplicitExceptionClauses(q) {
-					addExc(ec)
+				kind := 3
+				if isCorrEv {
+					kind = 2
 				}
+				addQ(d, ev.N, ev.Seq, kind, q)
 			}
 		}
 		if depth < 2 && st != nil {
@@ -441,6 +563,39 @@ func collectEntryQuotesAndExceptions(
 		}
 	}
 	walk(e, 0)
+	return dated
+}
+
+// collectEntryQuotesAndExceptions gathers bounded earliest K=3 (< cutoffDay) non-S6 self anchor quotes
+// and strictly user-explicit exception clauses grounded in stable user fields or those bounded anchors.
+func collectEntryQuotesAndExceptions(
+	st *store.State,
+	idx *triggerContextIndex,
+	e *entry.Entry,
+	cutoffDay string,
+) (triggerQuotes []string, explicitExceptions []string) {
+	if e == nil {
+		return nil, nil
+	}
+	triggerQuotes = selectBoundedAnchorQuotes(
+		collectEntryDatedQuotes(st, idx, e, cutoffDay),
+		entry.MaxTriggerBasisAnchorQuotes,
+	)
+
+	seenE := map[string]bool{}
+	addExc := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seenE[s] {
+			return
+		}
+		seenE[s] = true
+		explicitExceptions = append(explicitExceptions, s)
+	}
+	for _, q := range triggerQuotes {
+		for _, ec := range extractExplicitExceptionClauses(q) {
+			addExc(ec)
+		}
+	}
 
 	// User-explicit exceptions from Entry.User / T0 direct self-authored text ONLY (never curator-inferred Exception).
 	if e.User != nil && strings.TrimSpace(e.User.Text) != "" {
@@ -456,18 +611,20 @@ func collectEntryQuotesAndExceptions(
 		addExc(exc)
 	}
 
-	sort.Strings(triggerQuotes)
 	sort.Strings(explicitExceptions)
 	return triggerQuotes, explicitExceptions
 }
 
-// buildLedgerBasisFields extracts canonical as-of TriggerBasisFields for a LedgerRule strictly < cutoffDay.
+// buildLedgerBasisFields extracts canonical as-of TriggerBasisFields for a LedgerRule strictly < cutoffDay,
+// along with non-global scopes and up to 5 strictly pre-cutoff promptQuotes (anchors first) for model compilation.
+// Backing entries are ordered chronologically by (First, ID) ascending so Situation/Object remain stable as
+// later recurrences arrive, and Basis TriggerQuotes are bounded to the earliest anchor day (<= K=3).
 func buildLedgerBasisFields(
 	st *store.State,
 	idx *triggerContextIndex,
 	r *ledger.LedgerRule,
 	cutoffDay string,
-) (entry.TriggerBasisFields, []string) {
+) (entry.TriggerBasisFields, []string, []string) {
 	cut := triggerDayPrefix(cutoffDay)
 	fields := entry.TriggerBasisFields{
 		Text: strings.TrimSpace(r.Text),
@@ -480,15 +637,55 @@ func buildLedgerBasisFields(
 		scopes = append(scopes, sc)
 	}
 
-	seenQ := map[string]bool{}
-	seenE := map[string]bool{}
-	addQ := func(s string) {
-		s = strings.TrimSpace(s)
-		if s != "" && !seenQ[s] {
-			seenQ[s] = true
-			fields.TriggerQuotes = append(fields.TriggerQuotes, s)
+	var datedQuotes []datedTriggerQuote
+	for _, ve := range r.ViolationEvents {
+		d := triggerDayPrefix(ve.Day)
+		if cut != "" && d != "" && d >= cut {
+			continue
+		}
+		if q := strings.TrimSpace(ve.Quote); q != "" {
+			datedQuotes = append(datedQuotes, datedTriggerQuote{
+				Day:   d,
+				Kind:  0,
+				Quote: q,
+			})
 		}
 	}
+
+	type chronEntry struct {
+		first string
+		id    string
+		e     *entry.Entry
+	}
+	var baseEntries []chronEntry
+	if st != nil {
+		for _, eid := range r.BaseEvidenceIDs() {
+			e := st.Entries[eid]
+			if e == nil {
+				continue
+			}
+			f := triggerDayPrefix(e.First)
+			if cut != "" && f != "" && f >= cut {
+				continue
+			}
+			baseEntries = append(baseEntries, chronEntry{first: f, id: eid, e: e})
+		}
+	}
+	slices.SortStableFunc(baseEntries, func(a, b chronEntry) int {
+		af, bf := a.first, b.first
+		if af == "" {
+			af = "9999-99-99"
+		}
+		if bf == "" {
+			bf = "9999-99-99"
+		}
+		if c := strings.Compare(af, bf); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
+	})
+
+	seenE := map[string]bool{}
 	addExc := func(s string) {
 		s = strings.TrimSpace(s)
 		if s != "" && !seenE[s] {
@@ -497,42 +694,22 @@ func buildLedgerBasisFields(
 		}
 	}
 
-	for _, ve := range r.ViolationEvents {
-		d := triggerDayPrefix(ve.Day)
-		if cut != "" && d != "" && d >= cut {
-			continue
-		}
-		if q := strings.TrimSpace(ve.Quote); q != "" {
-			addQ(q)
-			for _, ec := range extractExplicitExceptionClauses(q) {
-				addExc(ec)
-			}
-		}
+	var anchorBaseDay string
+	if len(baseEntries) > 0 {
+		anchorBaseDay = baseEntries[0].first
 	}
-
-	baseIDs := r.BaseEvidenceIDs()
-	sort.Strings(baseIDs)
-	for _, eid := range baseIDs {
-		if st == nil {
-			break
-		}
-		e := st.Entries[eid]
-		if e == nil {
-			continue
-		}
-		if cut != "" {
-			if f := triggerDayPrefix(e.First); f != "" && f >= cut {
-				continue
+	for i, ce := range baseEntries {
+		e := ce.e
+		if i < entry.MaxTriggerBasisAnchorQuotes && ce.first == anchorBaseDay {
+			if fields.Situation == "" && strings.TrimSpace(e.Situation) != "" {
+				fields.Situation = strings.TrimSpace(e.Situation)
 			}
-		}
-		if fields.Situation == "" && strings.TrimSpace(e.Situation) != "" {
-			fields.Situation = strings.TrimSpace(e.Situation)
-		}
-		if fields.Object == "" {
-			if o := strings.TrimSpace(e.Object); o != "" {
-				fields.Object = o
-			} else if io := strings.TrimSpace(e.Impact.Object); io != "" && utf8.RuneCountInString(io) <= 24 {
-				fields.Object = io
+			if fields.Object == "" {
+				if o := strings.TrimSpace(e.Object); o != "" {
+					fields.Object = o
+				} else if io := strings.TrimSpace(e.Impact.Object); io != "" && utf8.RuneCountInString(io) <= 24 {
+					fields.Object = io
+				}
 			}
 		}
 		for _, sc := range e.Scopes {
@@ -540,11 +717,24 @@ func buildLedgerBasisFields(
 				scopes = append(scopes, sc.Name)
 			}
 		}
-		qs, excs := collectEntryQuotesAndExceptions(st, idx, e, cut)
-		for _, q := range qs {
-			addQ(q)
+		datedQuotes = append(datedQuotes, collectEntryDatedQuotes(st, idx, e, cut)...)
+		if i < entry.MaxTriggerBasisAnchorQuotes && ce.first == anchorBaseDay {
+			if e.User != nil && strings.TrimSpace(e.User.Text) != "" {
+				for _, ec := range extractExplicitExceptionClauses(e.User.Text) {
+					addExc(ec)
+				}
+				if exc := strings.TrimSpace(e.Exception); exc != "" {
+					addExc(exc)
+				}
+			} else if (e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding) && strings.TrimSpace(e.Exception) != "" {
+				addExc(e.Exception)
+			}
 		}
-		for _, ec := range excs {
+	}
+
+	fields.TriggerQuotes = selectBoundedAnchorQuotes(datedQuotes, entry.MaxTriggerBasisAnchorQuotes)
+	for _, q := range fields.TriggerQuotes {
+		for _, ec := range extractExplicitExceptionClauses(q) {
 			addExc(ec)
 		}
 	}
@@ -561,44 +751,64 @@ func buildLedgerBasisFields(
 		addExc(exc)
 	}
 
-	sort.Strings(fields.TriggerQuotes)
 	sort.Strings(fields.ExplicitExceptions)
-	return fields, scopes
+	promptQuotes := selectPromptContextQuotes(fields.TriggerQuotes, datedQuotes, 5)
+	return fields, scopes, promptQuotes
 }
 
-// buildEntryBasisFields extracts canonical as-of TriggerBasisFields for an Entry strictly < cutoffDay.
+// buildEntryBasisFields extracts canonical as-of TriggerBasisFields for an Entry strictly < cutoffDay,
+// along with non-global scopes and up to 5 strictly pre-cutoff promptQuotes (anchors first) for model compilation.
 func buildEntryBasisFields(
 	st *store.State,
 	idx *triggerContextIndex,
 	e *entry.Entry,
 	cutoffDay string,
-) (entry.TriggerBasisFields, []string) {
+) (entry.TriggerBasisFields, []string, []string) {
 	obj := strings.TrimSpace(e.Object)
 	if obj == "" {
 		if io := strings.TrimSpace(e.Impact.Object); io != "" && utf8.RuneCountInString(io) <= 24 {
 			obj = io
 		}
 	}
-	qs, excs := collectEntryQuotesAndExceptions(st, idx, e, cutoffDay)
+	allDated := collectEntryDatedQuotes(st, idx, e, cutoffDay)
+	qs := selectBoundedAnchorQuotes(allDated, entry.MaxTriggerBasisAnchorQuotes)
+	_, excs := collectEntryQuotesAndExceptions(st, idx, e, cutoffDay)
 	var scopes []string
 	for _, sc := range e.Scopes {
 		if sc.Kind != entry.ScopeGlobal && strings.TrimSpace(sc.Name) != "" {
 			scopes = append(scopes, sc.Name)
 		}
 	}
+	promptQuotes := selectPromptContextQuotes(qs, allDated, 5)
 	return entry.TriggerBasisFields{
 		Text:               strings.TrimSpace(e.Shown()),
 		Situation:          strings.TrimSpace(e.Situation),
 		Object:             obj,
 		ExplicitExceptions: excs,
 		TriggerQuotes:      qs,
-	}, scopes
+	}, scopes, promptQuotes
 }
 
 // ComputeAsOfTriggerBasis computes the canonical as-of Basis hash for ruleID strictly before cutoffDay (YYYY-MM-DD),
 // shared by RuleTriggerCompiler, backfill-triggers CLI, and hardeval trigger-boundary (zero Basis drift).
 func ComputeAsOfTriggerBasis(ruleID string, st *store.State, ls *ledger.State, cutoffDay string) (string, bool) {
 	return computeAsOfTriggerBasisWithIndex(ruleID, st, ls, buildTriggerContextIndex(st, cutoffDay), cutoffDay)
+}
+
+// ComputeAsOfTriggerBasisBatch computes canonical as-of Basis hashes for multiple ruleIDs at cutoffDay
+// while building the pre-cutoff context index only once (identical output to ComputeAsOfTriggerBasis).
+func ComputeAsOfTriggerBasisBatch(ruleIDs []string, st *store.State, ls *ledger.State, cutoffDay string) map[string]string {
+	out := make(map[string]string, len(ruleIDs))
+	if len(ruleIDs) == 0 {
+		return out
+	}
+	idx := buildTriggerContextIndex(st, cutoffDay)
+	for _, id := range ruleIDs {
+		if b, ok := computeAsOfTriggerBasisWithIndex(id, st, ls, idx, cutoffDay); ok {
+			out[strings.TrimSpace(id)] = b
+		}
+	}
+	return out
 }
 
 func computeAsOfTriggerBasisWithIndex(
@@ -616,7 +826,7 @@ func computeAsOfTriggerBasisWithIndex(
 	if ls != nil {
 		if r := ls.Rules[ruleID]; r != nil {
 			if cut == "" || triggerDayPrefix(r.FirstSeen) == "" || triggerDayPrefix(r.FirstSeen) < cut {
-				fields, _ := buildLedgerBasisFields(st, idx, r, cut)
+				fields, _, _ := buildLedgerBasisFields(st, idx, r, cut)
 				return entry.ComputeTriggerBasis(fields), true
 			}
 		}
@@ -624,7 +834,7 @@ func computeAsOfTriggerBasisWithIndex(
 	if st != nil {
 		if e := st.Entries[ruleID]; e != nil {
 			if cut == "" || triggerDayPrefix(e.First) == "" || triggerDayPrefix(e.First) < cut {
-				fields, _ := buildEntryBasisFields(st, idx, e, cut)
+				fields, _, _ := buildEntryBasisFields(st, idx, e, cut)
 				return entry.ComputeTriggerBasis(fields), true
 			}
 		}
@@ -632,19 +842,50 @@ func computeAsOfTriggerBasisWithIndex(
 	return "", false
 }
 
-// hasRealEntryCorrectionEvidence checks P0-1: >= 1 real non-S6 correction or violation evidence strictly < cutoffDay.
-// Pure S6 assistant notes and AI-inferred entries without direct non-S6 correction evidence return false.
-func hasRealEntryCorrectionEvidence(
+func isBehavioralRuleMemoryClass(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	mc := e.MemoryClassV06
+	if mc == "" {
+		mc = e.MemoryClass
+	}
+	switch mc {
+	case entry.ClassUniversalContract,
+		entry.ClassWorkflowPolicy,
+		entry.ClassEnvProcedure,
+		entry.ClassOpsRunbook,
+		entry.ClassPrinciple:
+		return true
+	}
+	return false
+}
+
+// assessEntryTriggerEligibility classifies an Entry's trigger admission tier strictly < cutoffDay:
+//   - triggerAdmitCorrection (3): >= 1 real non-S6 correction/violation evidence (highest priority).
+//   - triggerAdmitExplicitHard (2): non-inferred, non-reported hard/user-owned/user-confirmed/seed-hard
+//     or guardrail-clock behavioral rule grounded by direct user evidence.
+//   - triggerAdmitExplicitRule (1): non-inferred, non-reported explicit behavioral rule class
+//     (universal_contract/workflow_policy/env_procedure/ops_runbook/principle) grounded by direct non-S6
+//     WhoSelf verbatim quote(s) (AuthDirectSelfStatement, consolidated Class/Abstract, or repeated >=2 self quotes).
+//   - triggerAdmitNone (0): inferred guesses, reported/third-party-only items, pure S6 assistant notes without
+//     non-S6 direct self corroboration, untyped bare preferences, or zero-evidence entries are rejected.
+func assessEntryTriggerEligibility(
 	st *store.State,
 	idx *triggerContextIndex,
 	e *entry.Entry,
 	cutoffDay string,
-) (ok bool, violCount int) {
+) (admitTier int, violCount int) {
 	if e == nil {
-		return false, 0
+		return triggerAdmitNone, 0
 	}
 	cut := triggerDayPrefix(cutoffDay)
 	visited := map[string]bool{}
+	var (
+		directSelfStmtCount    int
+		userConfirmedSeedCount int
+		strictSelfQuoteCount   int
+	)
 
 	var check func(x *entry.Entry, depth int)
 	check = func(x *entry.Entry, depth int) {
@@ -659,7 +900,10 @@ func hasRealEntryCorrectionEvidence(
 		}
 		hasNonS6Self := false
 		for _, ev := range x.Evidence {
-			if ev.Reported || ev.Source == entry.SrcMemory || ev.Authority == entry.AuthAIInferred {
+			if ev.Reported || ev.Source == entry.SrcMemory ||
+				ev.Authority == entry.AuthAIInferred ||
+				ev.Authority == entry.AuthAutomatedDispatch ||
+				ev.Authority == entry.AuthReportedByOther {
 				continue
 			}
 			d := triggerDayPrefix(ev.Day)
@@ -671,6 +915,17 @@ func hasRealEntryCorrectionEvidence(
 			}
 			if ev.Authority == entry.AuthDirectSelfCorrection {
 				violCount++
+			}
+			if ev.Who == entry.WhoSelf || ev.Authority.IsDirectUser() {
+				if ev.HasQuote() {
+					strictSelfQuoteCount++
+				}
+				switch ev.Authority {
+				case entry.AuthUserConfirmedSeed:
+					userConfirmedSeedCount++
+				case entry.AuthDirectSelfStatement:
+					directSelfStmtCount++
+				}
 			}
 		}
 		if idx != nil {
@@ -697,18 +952,58 @@ func hasRealEntryCorrectionEvidence(
 		}
 	}
 	check(e, 0)
-	return violCount > 0, violCount
+
+	isS6Origin := entry.IsAssistantNote(e.Origin)
+	if violCount > 0 && !isS6Origin {
+		return triggerAdmitCorrection, violCount
+	}
+	if e.Inferred || e.ReportedOnly {
+		return triggerAdmitNone, 0
+	}
+	if isS6Origin {
+		if isBehavioralRuleMemoryClass(e) && strictSelfQuoteCount > 0 &&
+			(directSelfStmtCount > 0 || strictSelfQuoteCount >= 2 || violCount > 0) {
+			return triggerAdmitExplicitRule, 0
+		}
+		return triggerAdmitNone, 0
+	}
+	isUserConfirmedSeed := e.TrustLevel == entry.SeedTrustUserConfirmed ||
+		(e.Seed != nil && e.Seed.Hard) ||
+		userConfirmedSeedCount > 0
+	if entry.IsTrueUserOwned(e) || isUserConfirmedSeed {
+		return triggerAdmitExplicitHard, 0
+	}
+	if isBehavioralRuleMemoryClass(e) && strictSelfQuoteCount > 0 &&
+		(directSelfStmtCount > 0 || e.Grain == entry.Class || e.Grain == entry.Abstract || e.Count >= 2 || strictSelfQuoteCount >= 2) {
+		return triggerAdmitExplicitRule, 0
+	}
+	return triggerAdmitNone, 0
 }
 
-// hasRealLedgerCorrectionEvidence checks P0-1 for a LedgerRule: >= 1 real non-S6 correction/violation strictly < cutoffDay.
-func hasRealLedgerCorrectionEvidence(
+// hasRealEntryCorrectionEvidence checks P0-1: >= 1 real non-S6 correction/violation evidence strictly < cutoffDay.
+func hasRealEntryCorrectionEvidence(
+	st *store.State,
+	idx *triggerContextIndex,
+	e *entry.Entry,
+	cutoffDay string,
+) (ok bool, violCount int) {
+	tier, vc := assessEntryTriggerEligibility(st, idx, e, cutoffDay)
+	return tier == triggerAdmitCorrection && vc > 0, vc
+}
+
+// assessLedgerTriggerEligibility classifies a LedgerRule's trigger admission tier strictly < cutoffDay:
+//   - triggerAdmitCorrection (3): >= 1 real non-S6 correction/violation evidence strictly < cutoffDay.
+//   - triggerAdmitExplicitHard (2): hard, user-authored, user-edited, or user/seed-confirmed ledger rule
+//     with non-S6 backing (never pure uncorroborated S6 clues).
+//   - triggerAdmitNone (0): uncorroborated clues or rules lacking explicit backing/violation evidence.
+func assessLedgerTriggerEligibility(
 	st *store.State,
 	idx *triggerContextIndex,
 	r *ledger.LedgerRule,
 	cutoffDay string,
-) (ok bool, violCount int) {
+) (admitTier int, violCount int) {
 	if r == nil {
-		return false, 0
+		return triggerAdmitNone, 0
 	}
 	cut := triggerDayPrefix(cutoffDay)
 	hasNonS6Backing := r.Origin != ledger.OriginCorroboratedClue
@@ -722,7 +1017,7 @@ func hasRealLedgerCorrectionEvidence(
 		if st != nil && baseID != "" {
 			if e := st.Entries[baseID]; e != nil && entry.IsAssistantNote(e.Origin) {
 				// Ignore pure S6-only notes without non-S6 corroboration.
-				if eOK, _ := hasRealEntryCorrectionEvidence(st, idx, e, cut); !eOK {
+				if eTier, _ := assessEntryTriggerEligibility(st, idx, e, cut); eTier == triggerAdmitNone {
 					continue
 				}
 			}
@@ -776,7 +1071,29 @@ func hasRealLedgerCorrectionEvidence(
 		}
 	}
 
-	return hasNonS6Backing && violCount > 0, violCount
+	if hasNonS6Backing && violCount > 0 {
+		return triggerAdmitCorrection, violCount
+	}
+	if hasNonS6Backing && (r.Status == ledger.StatusHard ||
+		r.UserEdited ||
+		r.Origin == ledger.OriginUserAuthored ||
+		r.Origin == ledger.OriginSeedConfirmed ||
+		r.ConfirmedBy == "user" ||
+		r.ConfirmedBy == "seed") {
+		return triggerAdmitExplicitHard, 0
+	}
+	return triggerAdmitNone, 0
+}
+
+// hasRealLedgerCorrectionEvidence checks P0-1 for a LedgerRule: >= 1 real non-S6 correction/violation strictly < cutoffDay.
+func hasRealLedgerCorrectionEvidence(
+	st *store.State,
+	idx *triggerContextIndex,
+	r *ledger.LedgerRule,
+	cutoffDay string,
+) (ok bool, violCount int) {
+	tier, vc := assessLedgerTriggerEligibility(st, idx, r, cutoffDay)
+	return tier == triggerAdmitCorrection && vc > 0, vc
 }
 
 func ledgerRuleTriggerBucket(r *ledger.LedgerRule, st *store.State) (bucket string, facet string, ok bool) {
@@ -836,23 +1153,25 @@ func entryTriggerBucket(e *entry.Entry) (bucket string, facet string, ok bool) {
 }
 
 type triggerCandidate struct {
-	ruleID     string
-	owner      string // TriggerOwnerLedger | TriggerOwnerEntry
-	bucket     string // behavioral facet or TriggerBucketGuardrail
-	facet      string
-	firstSeen  string
-	lastSeen   string
-	rank       int
-	priority   int
-	violCount  int
-	evCount    int
-	textBytes  int
-	fields     entry.TriggerBasisFields
-	scopes     []string
-	basis      string
-	existing   *entry.TriggerSpec
-	ledgerRule *ledger.LedgerRule
-	entryObj   *entry.Entry
+	ruleID       string
+	owner        string // TriggerOwnerLedger | TriggerOwnerEntry
+	bucket       string // behavioral facet or TriggerBucketGuardrail
+	facet        string
+	admitTier    int // triggerAdmitCorrection (3) > triggerAdmitExplicitHard (2) > triggerAdmitExplicitRule (1)
+	firstSeen    string
+	lastSeen     string
+	rank         int
+	priority     int
+	violCount    int
+	evCount      int
+	textBytes    int
+	fields       entry.TriggerBasisFields
+	promptQuotes []string // up to 5 strictly pre-cutoff quotes fed to the model (anchors first)
+	scopes       []string
+	basis        string
+	existing     *entry.TriggerSpec
+	ledgerRule   *ledger.LedgerRule
+	entryObj     *entry.Entry
 }
 
 func computeLedgerPriority(r *ledger.LedgerRule, violCount int) int {
@@ -871,7 +1190,7 @@ func computeEntryPriority(e *entry.Entry, violCount int, asOfDay string) int {
 	base := 480
 	if entry.IsGuardrailExempt(e) {
 		base = 840
-	} else if entry.IsTrueUserOwned(e) {
+	} else if entry.IsTrueUserOwned(e) || e.TrustLevel == entry.SeedTrustUserConfirmed || (e.Seed != nil && e.Seed.Hard) {
 		base = 650
 	} else if e.Grain == entry.Class || e.Grain == entry.Abstract {
 		base = 560
@@ -883,7 +1202,11 @@ func computeEntryPriority(e *entry.Entry, violCount int, asOfDay string) int {
 
 func sortTriggerCandidates(cands []*triggerCandidate) {
 	slices.SortStableFunc(cands, func(a, b *triggerCandidate) int {
-		// Ledger owners ahead of plain entries, then priority desc, violation count desc, recency desc, ID asc.
+		// Priority order: explicit correction/violation (3) > hard/user-confirmed (2) > explicit behavioral rule (1),
+		// then ledger owners ahead of entries, then priority desc, violCount desc, evCount desc, recency desc, ID asc.
+		if c := cmp.Compare(b.admitTier, a.admitTier); c != 0 {
+			return c
+		}
 		aLed := a.owner == TriggerOwnerLedger
 		bLed := b.owner == TriggerOwnerLedger
 		if aLed != bLed {
@@ -908,17 +1231,38 @@ func sortTriggerCandidates(cands []*triggerCandidate) {
 	})
 }
 
-// selectTriggerPopulation enforces Opus P0-1 & §6.2:
+// computeBehavioralPerFacetCap returns the absolute hard cap per behavioral facet:
+// floor(maxFacetShare * maxPop) (e.g. 160 when maxPop=400 and maxFacetShare=0.40), bounded by behBudget.
+// Using an absolute cap tied to maxPop prevents scarce facets from collapsing the overall population.
+func computeBehavioralPerFacetCap(maxPop int, maxFacetShare float64, behBudget int) int {
+	if behBudget <= 0 {
+		return 0
+	}
+	if maxFacetShare <= 0 || maxFacetShare >= 1.0 || maxPop <= 0 {
+		return behBudget
+	}
+	perFacetCap := int(math.Floor(maxFacetShare*float64(maxPop) + 1e-12))
+	if perFacetCap < 1 {
+		perFacetCap = 1
+	}
+	if perFacetCap > behBudget {
+		perFacetCap = behBudget
+	}
+	return perFacetCap
+}
+
+// selectTriggerPopulation enforces Opus P0-1 & §6.2 without relative-share population collapse:
 //   - Hard cap N <= maxPop (default 400).
-//   - Dedicated [界] guardrail reserve (never crowded out by behavioral facets and excluded from 4-facet ratio).
-//   - Behavioral 4-facet equal-share allocation with hard invariant: each behavioral facet <= maxFacetShare (40%)
-//     whenever >= 3 behavioral facets are populated (otherwise each facet capped at max(1, behBudget/4)).
+//   - Dedicated [界] guardrail reserve (never crowded out by behavioral facets and excluded from 4-facet cap).
+//   - Behavioral 4-facet absolute ceiling <= floor(maxFacetShare * maxPop) (160 when maxPop=400),
+//     allocated via equal-share water-filling that fills scarce facets first and distributes remaining
+//     slots equally across populated facets until each reaches the per-facet cap or total reaches maxPop.
 func selectTriggerPopulation(
 	all []*triggerCandidate,
 	maxPop int,
 	maxFacetShare float64,
 	guardrailReserve int,
-) ([]*triggerCandidate, map[string]int, int, float64) {
+) ([]*triggerCandidate, map[string]int, int, float64, int) {
 	byBucket := map[string][]*triggerCandidate{}
 	for _, c := range all {
 		byBucket[c.bucket] = append(byBucket[c.bucket], c)
@@ -945,69 +1289,59 @@ func selectTriggerPopulation(
 	if behBudget < 0 {
 		behBudget = 0
 	}
+	perFacetCap := computeBehavioralPerFacetCap(maxPop, maxFacetShare, behBudget)
 
-	// 2. Equal-share water-filling across the 4 behavioral facets up to behBudget.
-	avail := make(map[string]int, 4)
-	alloc := make(map[string]int, 4)
-	nonEmpty := 0
+	// 2. Scarce-first equal-share water-filling across the 4 behavioral facets bounded by effCap[f] = min(avail[f], perFacetCap).
+	effCap := make(map[string]int, len(behavioralTriggerFacets))
+	alloc := make(map[string]int, len(behavioralTriggerFacets))
 	for _, f := range behavioralTriggerFacets {
-		avail[f] = len(byBucket[f])
-		if avail[f] > 0 {
-			nonEmpty++
-		}
+		effCap[f] = min(len(byBucket[f]), perFacetCap)
 	}
 
-	if behBudget > 0 && nonEmpty > 0 {
-		if nonEmpty < 3 {
-			// Fewer than 3 populated behavioral facets cannot satisfy <=40% relative share with positive counts;
-			// bound each facet to an equal quarter share of behBudget so no single facet hoards the cap.
-			perFacetCap := max(1, behBudget/len(behavioralTriggerFacets))
-			rem := behBudget
-			for _, f := range behavioralTriggerFacets {
-				take := min(avail[f], min(perFacetCap, rem))
-				alloc[f] = take
-				rem -= take
+	rem := behBudget
+	for rem > 0 {
+		var active []string
+		for _, f := range behavioralTriggerFacets {
+			if alloc[f] < effCap[f] {
+				active = append(active, f)
 			}
-		} else {
-			// Water-fill equally across populated behavioral facets.
-			rem := behBudget
-			for rem > 0 {
-				var active []string
-				for _, f := range behavioralTriggerFacets {
-					if alloc[f] < avail[f] {
-						active = append(active, f)
-					}
-				}
-				if len(active) == 0 {
-					break
-				}
-				share := rem / len(active)
-				if share == 0 {
-					for _, f := range active {
-						if rem == 0 {
-							break
-						}
-						alloc[f]++
-						rem--
-					}
-					break
-				}
-				progressed := false
-				for _, f := range active {
-					room := avail[f] - alloc[f]
-					take := min(room, share)
-					alloc[f] += take
-					rem -= take
-					if take > 0 {
-						progressed = true
-					}
-				}
-				if !progressed {
-					break
-				}
+		}
+		if len(active) == 0 {
+			break
+		}
+		// Prioritize scarce facets (smallest remaining capacity first, then deterministic facet order)
+		// so scarce facets are filled first and receive tie-break remainders first.
+		slices.SortStableFunc(active, func(a, b string) int {
+			roomA := effCap[a] - alloc[a]
+			roomB := effCap[b] - alloc[b]
+			if c := cmp.Compare(roomA, roomB); c != 0 {
+				return c
 			}
-			// Enforce hard per-facet ceiling: count[f] <= maxFacetShare * totalBeh (strictly <= 40%).
-			enforceBehavioralFacetCeiling(alloc, maxFacetShare)
+			return strings.Compare(a, b)
+		})
+		share := rem / len(active)
+		if share == 0 {
+			for _, f := range active {
+				if rem == 0 {
+					break
+				}
+				alloc[f]++
+				rem--
+			}
+			break
+		}
+		progressed := false
+		for _, f := range active {
+			room := effCap[f] - alloc[f]
+			take := min(room, share)
+			alloc[f] += take
+			rem -= take
+			if take > 0 {
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
 		}
 	}
 
@@ -1022,39 +1356,7 @@ func selectTriggerPopulation(
 		selected = append(selected, byBucket[f][:n]...)
 	}
 	maxShare := computeMaxFacetShare(admittedByFacet, behTotal)
-	return selected, admittedByFacet, len(selectedGuardrails), maxShare
-}
-
-// enforceBehavioralFacetCeiling decrements the largest behavioral facet until every facet satisfies
-// count[f] <= maxShare * total (for >= 3 non-empty facets and maxShare >= 1/3).
-func enforceBehavioralFacetCeiling(counts map[string]int, maxShare float64) {
-	if maxShare <= 0 || maxShare >= 1.0 {
-		return
-	}
-	for {
-		total := 0
-		nonEmpty := 0
-		maxFacet := ""
-		maxCount := 0
-		for _, f := range behavioralTriggerFacets {
-			c := counts[f]
-			total += c
-			if c > 0 {
-				nonEmpty++
-			}
-			if c > maxCount {
-				maxCount = c
-				maxFacet = f
-			}
-		}
-		if nonEmpty < 3 || total == 0 || maxCount <= 1 {
-			return
-		}
-		if float64(maxCount) <= maxShare*float64(total)+1e-12 {
-			return
-		}
-		counts[maxFacet]--
-	}
+	return selected, admittedByFacet, len(selectedGuardrails), maxShare, perFacetCap
 }
 
 func computeMaxFacetShare(byFacet map[string]int, total int) float64 {
@@ -1627,9 +1929,12 @@ func compileTriggersWithModelBatch(
 		Rules: make([]triggerModelRuleInput, 0, len(batch)),
 	}
 	for _, c := range batch {
-		quotes := c.fields.TriggerQuotes
+		quotes := c.promptQuotes
+		if len(quotes) == 0 {
+			quotes = c.fields.TriggerQuotes
+		}
 		if len(quotes) > 5 {
-			quotes = quotes[len(quotes)-5:]
+			quotes = quotes[:5]
 		}
 		payload.Rules = append(payload.Rules, triggerModelRuleInput{
 			RuleID:             c.ruleID,
@@ -1737,6 +2042,260 @@ func CompileRuleTriggers(
 	return NewRuleTriggerCompiler(opts).Compile(ctx, st, ls)
 }
 
+type triggerSelectionResult struct {
+	ctxIdx                    *triggerContextIndex
+	standingIDs               map[string]bool
+	standingExcludedCount     int
+	ledgerOwnedEntriesSkipped int
+	staleEntryTriggersCleared int
+	eligible                  []*triggerCandidate
+	admitted                  []*triggerCandidate
+	admittedByFacet           map[string]int
+	admittedGuardrails        int
+	admittedMaxFacetShare     float64
+	perFacetCap               int
+}
+
+func collectAndSelectTriggerCandidates(
+	st *store.State,
+	ls *ledger.State,
+	opts TriggerCompileOptions,
+	cut string,
+	maxPop int,
+	maxShare float64,
+	gReserve int,
+) triggerSelectionResult {
+	res := triggerSelectionResult{
+		admittedByFacet: map[string]int{},
+	}
+
+	// 1. Standing set (P0-1: standing rules are excluded from situational triggers).
+	standingIDs := opts.StandingIDs
+	if standingIDs == nil && opts.ComputeStanding && st != nil {
+		room := opts.ResidentBytes
+		if room <= 0 {
+			room = memsrc.BudgetTier4K
+		}
+		pol := ledger.DefaultPolicy()
+		if opts.LedgerPolicy != nil {
+			pol = opts.LedgerPolicy.Normalized()
+		}
+		var extras []memsrc.Extra
+		if ls != nil {
+			extras = append(extras, memsrc.Extra{
+				LedgerItems: ls.ExportResidentWithPolicy(st, cut, pol),
+			})
+		}
+		standingIDs = memsrc.StandingIDs(st, extras, room, cut)
+	}
+	res.standingIDs = standingIDs
+
+	// 2. Build pre-cutoff local context index and historical user-turn replay corpus.
+	ctxIdx := buildTriggerContextIndex(st, cut)
+	res.ctxIdx = ctxIdx
+
+	// 3. Collect live ledger-covered entry IDs for D5 single ownership.
+	ledgerCoveredIDs := map[string]bool{}
+	if ls != nil {
+		for _, r := range ls.Rules {
+			if r == nil || r.MergedInto != "" || !r.Status.Live() {
+				continue
+			}
+			ledgerCoveredIDs[r.ID] = true
+			for _, bid := range r.BaseEvidenceIDs() {
+				ledgerCoveredIDs[bid] = true
+			}
+		}
+	}
+
+	// 4. Gather P0-1 eligible candidates (LedgerRule first, then non-ledger-owned Entry).
+	var eligible []*triggerCandidate
+
+	if ls != nil {
+		rules := ls.Sorted(func(r *ledger.LedgerRule) bool {
+			if r == nil || r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
+				return false
+			}
+			if ls.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
+				return false
+			}
+			// Only active/hard ledger rules correspond to wire "active" (stable/shifting); proposed is candidate.
+			return r.Status == ledger.StatusActive || r.Status == ledger.StatusHard
+		})
+		for _, r := range rules {
+			if cut != "" {
+				if fs := triggerDayPrefix(r.FirstSeen); fs != "" && fs >= cut {
+					continue
+				}
+			}
+			if standingIDs[r.ID] {
+				res.standingExcludedCount++
+				continue
+			}
+			bucket, facet, ok := ledgerRuleTriggerBucket(r, st)
+			if !ok {
+				continue
+			}
+			admitTier, violCount := assessLedgerTriggerEligibility(st, ctxIdx, r, cut)
+			if admitTier == triggerAdmitNone {
+				continue
+			}
+			fields, scopes, promptQuotes := buildLedgerBasisFields(st, ctxIdx, r, cut)
+			basis := entry.ComputeTriggerBasis(fields)
+			lastSeen := triggerDayPrefix(r.LastEvidenceAt)
+			if lv := triggerDayPrefix(r.LastViolationAt); lv > lastSeen {
+				lastSeen = lv
+			}
+			rank := 910
+			if r.Status == ledger.StatusHard {
+				rank = 945
+			} else if r.Kind == ledger.KindGuardrail {
+				rank = 935
+			}
+			eligible = append(eligible, &triggerCandidate{
+				ruleID:       r.ID,
+				owner:        TriggerOwnerLedger,
+				bucket:       bucket,
+				facet:        facet,
+				admitTier:    admitTier,
+				firstSeen:    triggerDayPrefix(r.FirstSeen),
+				lastSeen:     lastSeen,
+				rank:         rank,
+				priority:     computeLedgerPriority(r, violCount),
+				violCount:    violCount,
+				evCount:      r.EvidenceCount,
+				textBytes:    len(strings.TrimSpace(r.EffectiveText())),
+				fields:       fields,
+				promptQuotes: promptQuotes,
+				scopes:       scopes,
+				basis:        basis,
+				existing:     r.Triggers.Clone(),
+				ledgerRule:   r,
+			})
+		}
+	}
+
+	if st != nil {
+		entryIDs := make([]string, 0, len(st.Entries))
+		for id := range st.Entries {
+			entryIDs = append(entryIDs, id)
+		}
+		sort.Strings(entryIDs)
+		for _, id := range entryIDs {
+			e := st.Entries[id]
+			if e == nil || !e.Live() {
+				continue
+			}
+			// D5 single ownership: skip entries owned by a ledger rule.
+			if strings.TrimSpace(e.LedgerRef) != "" || ledgerCoveredIDs[e.ID] {
+				res.ledgerOwnedEntriesSkipped++
+				if !opts.DryRun && e.Triggers != nil {
+					target := e
+					if opts.MutateEntry != nil {
+						if mut := opts.MutateEntry(e.ID); mut != nil {
+							target = mut
+						}
+					}
+					target.Triggers = nil
+					res.staleEntryTriggersCleared++
+				}
+				continue
+			}
+			if e.Status != entry.Stable && e.Status != entry.Shifting {
+				continue
+			}
+			if entry.IsEphemeral(e) {
+				continue
+			}
+			if cut != "" {
+				if fs := triggerDayPrefix(e.First); fs != "" && fs >= cut {
+					continue
+				}
+			}
+			if standingIDs[e.ID] {
+				res.standingExcludedCount++
+				continue
+			}
+			bucket, facet, ok := entryTriggerBucket(e)
+			if !ok {
+				continue
+			}
+			admitTier, violCount := assessEntryTriggerEligibility(st, ctxIdx, e, cut)
+			if admitTier == triggerAdmitNone {
+				continue
+			}
+			fields, scopes, promptQuotes := buildEntryBasisFields(st, ctxIdx, e, cut)
+			basis := entry.ComputeTriggerBasis(fields)
+			eligible = append(eligible, &triggerCandidate{
+				ruleID:       e.ID,
+				owner:        TriggerOwnerEntry,
+				bucket:       bucket,
+				facet:        facet,
+				admitTier:    admitTier,
+				firstSeen:    triggerDayPrefix(e.First),
+				lastSeen:     triggerDayPrefix(e.Last),
+				rank:         memsrc.RankAsOf(e, cut),
+				priority:     computeEntryPriority(e, violCount, cut),
+				violCount:    violCount,
+				evCount:      e.Count,
+				textBytes:    len(strings.TrimSpace(e.Shown())),
+				fields:       fields,
+				promptQuotes: promptQuotes,
+				scopes:       scopes,
+				basis:        basis,
+				existing:     e.Triggers.Clone(),
+				entryObj:     e,
+			})
+		}
+	}
+
+	res.eligible = eligible
+	// 5. Enforce population cap N <= maxPop, absolute per-facet cap <= floor(0.40 * maxPop)
+	//    with scarce-first equal-share water-filling, and dedicated [界] reserve (P0-1 / §6.2).
+	admitted, admByFacet, admGuardrails, admMaxShare, perFacetCap := selectTriggerPopulation(eligible, maxPop, maxShare, gReserve)
+	res.admitted = admitted
+	res.admittedByFacet = admByFacet
+	res.admittedGuardrails = admGuardrails
+	res.admittedMaxFacetShare = admMaxShare
+	res.perFacetCap = perFacetCap
+	return res
+}
+
+// TriggerCandidatePoolSummary returns read-only sets of pre-cutoff eligible rule IDs (before N<=400 cap)
+// and admitted trigger candidate pool rule IDs (after water-filling & absolute per-facet cap), plus the
+// standing ID set, using the exact same eligibility and selection logic as RuleTriggerCompiler (zero drift).
+func TriggerCandidatePoolSummary(
+	st *store.State,
+	ls *ledger.State,
+	opts TriggerCompileOptions,
+) (eligibleIDs map[string]bool, admittedIDs map[string]bool, standingIDs map[string]bool) {
+	opts.DryRun = true
+	maxPop := opts.MaxPopulation
+	if maxPop <= 0 {
+		maxPop = DefaultTriggerMaxPopulation
+	}
+	maxShare := opts.MaxFacetShare
+	if maxShare <= 0 {
+		maxShare = DefaultTriggerMaxFacetShare
+	}
+	gReserve := opts.GuardrailReserve
+	if gReserve <= 0 {
+		gReserve = DefaultTriggerGuardrailReserve
+	}
+	cut := triggerDayPrefix(opts.AsOfDay)
+	sel := collectAndSelectTriggerCandidates(st, ls, opts, cut, maxPop, maxShare, gReserve)
+
+	eligibleIDs = make(map[string]bool, len(sel.eligible))
+	for _, c := range sel.eligible {
+		eligibleIDs[c.ruleID] = true
+	}
+	admittedIDs = make(map[string]bool, len(sel.admitted))
+	for _, c := range sel.admitted {
+		admittedIDs[c.ruleID] = true
+	}
+	return eligibleIDs, admittedIDs, sel.standingIDs
+}
+
 func compileRuleTriggers(
 	ctx context.Context,
 	st *store.State,
@@ -1785,28 +2344,13 @@ func compileRuleTriggers(
 		ActiveByFacet:   map[string]int{},
 	}
 
-	// 1. Standing set (P0-1: standing rules are excluded from situational triggers).
-	standingIDs := opts.StandingIDs
-	if standingIDs == nil && opts.ComputeStanding && st != nil {
-		room := opts.ResidentBytes
-		if room <= 0 {
-			room = memsrc.BudgetTier4K
-		}
-		pol := ledger.DefaultPolicy()
-		if opts.LedgerPolicy != nil {
-			pol = opts.LedgerPolicy.Normalized()
-		}
-		var extras []memsrc.Extra
-		if ls != nil {
-			extras = append(extras, memsrc.Extra{
-				LedgerItems: ls.ExportResidentWithPolicy(st, cut, pol),
-			})
-		}
-		standingIDs = memsrc.StandingIDs(st, extras, room, cut)
-	}
+	sel := collectAndSelectTriggerCandidates(st, ls, opts, cut, maxPop, maxShare, gReserve)
+	rep.StandingExcludedCount = sel.standingExcludedCount
+	rep.LedgerOwnedEntriesSkipped = sel.ledgerOwnedEntriesSkipped
+	rep.StaleEntryTriggersCleared = sel.staleEntryTriggersCleared
+	rep.EligibleBeforeCap = len(sel.eligible)
+	rep.PerFacetCap = sel.perFacetCap
 
-	// 2. Build pre-cutoff local context index and historical user-turn replay corpus.
-	ctxIdx := buildTriggerContextIndex(st, cut)
 	var loweredCorpus []string
 	if len(opts.CorpusTurns) > 0 {
 		loweredCorpus = make([]string, 0, len(opts.CorpusTurns))
@@ -1816,170 +2360,16 @@ func compileRuleTriggers(
 			}
 		}
 	} else {
-		loweredCorpus = ctxIdx.corpusTurns
+		loweredCorpus = sel.ctxIdx.corpusTurns
 	}
 	rep.CorpusTurnsCount = len(loweredCorpus)
 
-	// 3. Collect live ledger-covered entry IDs for D5 single ownership.
-	ledgerCoveredIDs := map[string]bool{}
-	if ls != nil {
-		for _, r := range ls.Rules {
-			if r == nil || r.MergedInto != "" || !r.Status.Live() {
-				continue
-			}
-			ledgerCoveredIDs[r.ID] = true
-			for _, bid := range r.BaseEvidenceIDs() {
-				ledgerCoveredIDs[bid] = true
-			}
-		}
-	}
-
-	// 4. Gather P0-1 eligible candidates (LedgerRule first, then non-ledger-owned Entry).
-	var eligible []*triggerCandidate
-
-	if ls != nil {
-		rules := ls.Sorted(func(r *ledger.LedgerRule) bool {
-			if r == nil || r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
-				return false
-			}
-			if ls.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text) {
-				return false
-			}
-			// Only active/hard ledger rules correspond to wire "active" (stable/shifting); proposed is candidate.
-			return r.Status == ledger.StatusActive || r.Status == ledger.StatusHard
-		})
-		for _, r := range rules {
-			if cut != "" {
-				if fs := triggerDayPrefix(r.FirstSeen); fs != "" && fs >= cut {
-					continue
-				}
-			}
-			if standingIDs[r.ID] {
-				rep.StandingExcludedCount++
-				continue
-			}
-			bucket, facet, ok := ledgerRuleTriggerBucket(r, st)
-			if !ok {
-				continue
-			}
-			corrOK, violCount := hasRealLedgerCorrectionEvidence(st, ctxIdx, r, cut)
-			if !corrOK {
-				continue
-			}
-			fields, scopes := buildLedgerBasisFields(st, ctxIdx, r, cut)
-			basis := entry.ComputeTriggerBasis(fields)
-			lastSeen := triggerDayPrefix(r.LastEvidenceAt)
-			if lv := triggerDayPrefix(r.LastViolationAt); lv > lastSeen {
-				lastSeen = lv
-			}
-			rank := 910
-			if r.Status == ledger.StatusHard {
-				rank = 945
-			} else if r.Kind == ledger.KindGuardrail {
-				rank = 935
-			}
-			eligible = append(eligible, &triggerCandidate{
-				ruleID:     r.ID,
-				owner:      TriggerOwnerLedger,
-				bucket:     bucket,
-				facet:      facet,
-				firstSeen:  triggerDayPrefix(r.FirstSeen),
-				lastSeen:   lastSeen,
-				rank:       rank,
-				priority:   computeLedgerPriority(r, violCount),
-				violCount:  violCount,
-				evCount:    r.EvidenceCount,
-				textBytes:  len(strings.TrimSpace(r.EffectiveText())),
-				fields:     fields,
-				scopes:     scopes,
-				basis:      basis,
-				existing:   r.Triggers.Clone(),
-				ledgerRule: r,
-			})
-		}
-	}
-
-	if st != nil {
-		entryIDs := make([]string, 0, len(st.Entries))
-		for id := range st.Entries {
-			entryIDs = append(entryIDs, id)
-		}
-		sort.Strings(entryIDs)
-		for _, id := range entryIDs {
-			e := st.Entries[id]
-			if e == nil || !e.Live() {
-				continue
-			}
-			// D5 single ownership: skip entries owned by a ledger rule.
-			if strings.TrimSpace(e.LedgerRef) != "" || ledgerCoveredIDs[e.ID] {
-				rep.LedgerOwnedEntriesSkipped++
-				if !opts.DryRun && e.Triggers != nil {
-					target := e
-					if opts.MutateEntry != nil {
-						if mut := opts.MutateEntry(e.ID); mut != nil {
-							target = mut
-						}
-					}
-					target.Triggers = nil
-					rep.StaleEntryTriggersCleared++
-				}
-				continue
-			}
-			if e.Status != entry.Stable && e.Status != entry.Shifting {
-				continue
-			}
-			if entry.IsEphemeral(e) || entry.IsAssistantNote(e.Origin) {
-				continue
-			}
-			if cut != "" {
-				if fs := triggerDayPrefix(e.First); fs != "" && fs >= cut {
-					continue
-				}
-			}
-			if standingIDs[e.ID] {
-				rep.StandingExcludedCount++
-				continue
-			}
-			bucket, facet, ok := entryTriggerBucket(e)
-			if !ok {
-				continue
-			}
-			corrOK, violCount := hasRealEntryCorrectionEvidence(st, ctxIdx, e, cut)
-			if !corrOK {
-				continue
-			}
-			fields, scopes := buildEntryBasisFields(st, ctxIdx, e, cut)
-			basis := entry.ComputeTriggerBasis(fields)
-			eligible = append(eligible, &triggerCandidate{
-				ruleID:    e.ID,
-				owner:     TriggerOwnerEntry,
-				bucket:    bucket,
-				facet:     facet,
-				firstSeen: triggerDayPrefix(e.First),
-				lastSeen:  triggerDayPrefix(e.Last),
-				rank:      memsrc.RankAsOf(e, cut),
-				priority:  computeEntryPriority(e, violCount, cut),
-				violCount: violCount,
-				evCount:   e.Count,
-				textBytes: len(strings.TrimSpace(e.Shown())),
-				fields:    fields,
-				scopes:    scopes,
-				basis:     basis,
-				existing:  e.Triggers.Clone(),
-				entryObj:  e,
-			})
-		}
-	}
-
-	rep.EligibleBeforeCap = len(eligible)
-
-	// 5. Enforce population cap N <= 400, 4-facet <= 40% balance, and dedicated [界] reserve (P0-1 / §6.2).
-	admitted, admByFacet, admGuardrails, admMaxShare := selectTriggerPopulation(eligible, maxPop, maxShare, gReserve)
+	admitted := sel.admitted
 	rep.AdmittedTotal = len(admitted)
-	rep.AdmittedByFacet = admByFacet
-	rep.AdmittedGuardrails = admGuardrails
-	rep.AdmittedBehavioralTotal = len(admitted) - admGuardrails
-	rep.AdmittedMaxFacetShare = admMaxShare
+	rep.AdmittedByFacet = sel.admittedByFacet
+	rep.AdmittedGuardrails = sel.admittedGuardrails
+	rep.AdmittedBehavioralTotal = len(admitted) - sel.admittedGuardrails
+	rep.AdmittedMaxFacetShare = sel.admittedMaxFacetShare
 
 	// 6. Partition admitted candidates into Basis cache hits vs. needing compilation (D8/D9).
 	compiledSpecs := make([]*entry.TriggerSpec, len(admitted))
@@ -2160,12 +2550,12 @@ func compileRuleTriggers(
 		rep.DemotedBudgetCount++
 	}
 
-	// 10. Post-budget behavioral facet balance check (when >= 3 behavioral facets have active rules,
-	//     ensure no behavioral facet exceeds 40% of active behavioral triggers either).
-	for {
+	// 10. Post-budget behavioral facet ceiling check: enforce the same absolute per-facet hard cap
+	//     <= floor(maxShare * maxPop) so active behavioral counts never exceed the per-facet cap
+	//     and scarce facets never collapse the active population.
+	activePerFacetCap := sel.perFacetCap
+	for activePerFacetCap > 0 {
 		activeFacetCounts := map[string]int{}
-		behTotal := 0
-		nonEmpty := 0
 		maxFacet := ""
 		maxCount := 0
 		for i, sp := range compiledSpecs {
@@ -2177,18 +2567,14 @@ func compileRuleTriggers(
 				continue
 			}
 			activeFacetCounts[b]++
-			behTotal++
 		}
 		for _, f := range behavioralTriggerFacets {
-			if activeFacetCounts[f] > 0 {
-				nonEmpty++
-			}
 			if activeFacetCounts[f] > maxCount {
 				maxCount = activeFacetCounts[f]
 				maxFacet = f
 			}
 		}
-		if nonEmpty < 3 || behTotal == 0 || maxCount <= 1 || float64(maxCount) <= maxShare*float64(behTotal)+1e-12 {
+		if maxCount <= activePerFacetCap || maxFacet == "" {
 			break
 		}
 		// Demote the lowest-priority (highest EstRate tie-break) active rule in maxFacet.
