@@ -1,5 +1,31 @@
 # enkeep-memory changelog
 
+## 0.7.1
+
+- **Hot/cold storage slimming (Scheme B″-min) and streaming cold-tier Daily consolidation (`PR-X1`, `PR-X1b`).**
+  Added read-only `MemberSummary` projections on hot parent entries to cut `Members`/`Counters` transitive hot
+  closures, unified `people` hot boundaries with on-demand cold person lookup via the v2 `person_index` segment,
+  replaced duplicated 4K/16K page pools with a shared compact pool (`compactItem` + per-room standing overlay),
+  persisted `min_reader_version` for explicit downgrade safety (`tier-cold -rehydrate` clears it cleanly), and
+  switched Daily consolidation and re-tiering to stream cold segments in bounded batches instead of loading the full
+  cold tier into memory.
+- **Overview standing migration Policy propagation (`PR-X6` P1, `#1650`).** Propagated the active standing `Policy`
+  into both `RunShadowStanding` and `syncOverviewSingleSource` migration calls (reading ledger policy outside the
+  handler lock to preserve lock ordering), eliminating false `scheme_a_swallowed_new` diffs in shadow dual
+  compilation.
+- **`memory.entries` and `RunFast` hot-path optimization (`PR-X6` P2).**
+  - `QuoteSidecar`: reused a single read-only file handle via `ReadAt`, throttled `os.Stat` checks to 1s on indexed
+    hits, and added a bounded 4,096-entry (`< 1.5 MiB`) LRU cache.
+  - `RunFast`: persisted cursor-only runs (`0` new observations) to an atomic `0600` `fast-seen.json` sidecar instead
+    of rewriting `state.json` or invalidating memory caches, restricted fast fetches to `chats`/`agents` via
+    `RecentForKinds`, and made `schedule()` non-blocking while primary passes hold store locks.
+  - Hub paging: added an O(1) fast-path cache key for `pagePoolView`, singleflight deduplication for cold pool /
+    extras / person portraits builds, `ctx.Err()` cancellation checks inside paging loops, and snapshot-scoped
+    backfill tag caching for untagged entries.
+- **Cleanup and offline evaluation hygiene (`PR-X0`, `PR-X2`, `PR-X3`/`X3b`, `PR-X4`, `PR-X5`).** Removed unshipped
+  dead paths (`E1-min`, `H5-min`, and literal DNF code) and added offline Hub/counterfactual evaluation mirrors with
+  zero change to default runtime settings (`standing_auto_promote`, `resident_bytes`, `overview_standing=shadow`).
+
 ## 0.7.0
 
 - **Hot/cold storage tiering (Scheme B′) and memory reduction (`V7-5`).** Large states (`>= 20,000` entries or with
