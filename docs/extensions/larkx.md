@@ -4,7 +4,7 @@
 
 This extension (id `larkx`) reaches Feishu as the user, next to the hub's own `lark-cli` integration (nwverse/persona#1487). It runs [LarkAgentX](https://github.com/cv-cat/LarkAgentX), a Python library for the Feishu web client, as a connector program: the user signs in with a QR code, every message arrives over the web client's long connection, the assistant can send as the user after a confirmation on the phone, and a trigger prefix (`/agent` by default, configurable via `agent_prefix`) or a self-mention in any chat hands a request to the assistant. It is an ordinary connector and channel program (Persona's `docs/connector-protocol.md` and `docs/extensions/channels.md`), so the hub needs no change.
 
-This page describes version 0.4.13. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.16. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -76,6 +76,8 @@ The machine the hub runs on needs Python 3.9 or newer with pip. Install the exte
 **Writes.** `confirm_always: ["larkx_*"]`: even an `allow` in `connector_gate` is held for the phone confirmation, so the assistant cannot send as the user without them. The confirmation names the recipient, quotes the message a reply answers, lists every picture and file to be sent, and shows the full text. A direct chat seen only through the user's own messages says it does not know the other person yet. A reply the user sends from the app goes through `inbox.reply`, where pressing send is the confirmation.
 
 Each send runs at most once per `request_id` (actions) or `client_id` (replies); an action without a `request_id` is refused. When the result is unknown (the request failed, or the answer has no message id), the program returns an error and never retries, because the message may have gone out.
+
+**Scoped Agent communication.** Version 0.4.16 adds the hub-authorized `outbound_send` transport for existing conversation ids. See [transport behavior and limits](../../extensions/larkx/README.md#scoped-agent-communication-0416). The hub setting stays off until approved, and a scoped grant is still required. This transport is separate from the existing `confirm_always` tool path; it does not relax that gate.
 
 **Nothing is marked read.** LarkAgentX's own `lark listen` marks handled messages read; this extension does not, so unread counts in Feishu stay as they are.
 
