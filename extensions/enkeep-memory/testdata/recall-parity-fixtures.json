@@ -1,0 +1,5194 @@
+{
+  "schema": "v08-hub-parity-fixtures-v1",
+  "description": "Purely fictional, mechanism-derived cross-repo Hub parity fixtures covering HC-1, HC-2, HC-3, HC-4, D1, D2, and G2-G4.",
+  "constants": {
+    "triggered_max_items": 5,
+    "triggered_max_bytes": 1536,
+    "entity_max_bytes": 1536,
+    "leader_project_max_bytes": 1536,
+    "recall_max_bytes": 3072,
+    "project_recall_boost": 200,
+    "trigger_wire_max_bytes": 280
+  },
+  "fixture_count": 78,
+  "fixtures": [
+    {
+      "id": "F01_hc1_valid_minimal_wire",
+      "category": "hc1_wire_validation",
+      "description": "Valid minimal HC-1 wire trigger parses cleanly and activates 2A section",
+      "pool": [
+        {
+          "id": "fx-001",
+          "text": "Calibrate barometer valve prior to kiln ignition",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "barometer"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f01",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Let us inspect the barometer dial before heating.",
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-001"
+            ],
+            "triggered_ids": [
+              "fx-001"
+            ],
+            "triggered_section": "- Context-matched memory for this turn (non-sensitive local entries attached automatically; use when relevant and do not pass them on):\n  - Calibrate barometer valve prior to kiln ignition\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "F02_hc1_absent_triggers_legacy",
+      "category": "hc1_wire_validation",
+      "description": "Entry without triggers field leaves 2A empty while entity and recall stay identical to 0.7.0",
+      "pool": [
+        {
+          "id": "fx-002",
+          "text": "Cobalt pier tide gauge logs every quarter hour",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "cobalt-pier"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f02",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect cobalt-pier tide readings.",
+          "recall_calls": [
+            {
+              "tag": "tide"
+            }
+          ],
+          "expect": {
+            "triggered_ids": [],
+            "triggered_section": "",
+            "entity_ids": [
+              "fx-002"
+            ],
+            "entity_section": "- Related memory for entities mentioned in this turn (non-sensitive local rules and facts attached automatically; use when relevant and do not pass them on):\n  - Cobalt pier tide gauge logs every quarter hour\n",
+            "recall_results": [
+              {
+                "ids": [],
+                "exact_text": ""
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F03_hc1_null_triggers_legacy",
+      "category": "hc1_wire_validation",
+      "description": "Explicit JSON null triggers degrades cleanly without dropping entry",
+      "pool": [
+        {
+          "id": "fx-003",
+          "text": "Quartz mill spindle tension defaults to medium",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "quartz-mill"
+          ],
+          "triggers": null
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f03",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check spindle tension settings.",
+          "recall_calls": [
+            {
+              "tag": "spindle"
+            }
+          ],
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-003"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-003"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F04_hc1_malformed_type_drops_only_triggers",
+      "category": "hc1_wire_validation",
+      "description": "String triggers payload drops only triggers field while keeping entry recallable",
+      "pool": [
+        {
+          "id": "fx-004",
+          "text": "Headland tower Fresnel shutter closes at dawn",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "subjects": [
+            "headland-tower"
+          ],
+          "triggers": "invalid-string-payload"
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f04",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Close the Fresnel shutter.",
+          "recall_calls": [
+            {
+              "tag": "fresnel"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-004"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-004"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F05_hc1_bad_version_drops_only_triggers",
+      "category": "hc1_wire_validation",
+      "description": "Triggers with v=2 drops triggers only and keeps entry alive for recall",
+      "pool": [
+        {
+          "id": "fx-005",
+          "text": "Tidal buoy anchor chain uses stainless shackles",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 2,
+            "priority": 500,
+            "clauses": [
+              {
+                "all": [
+                  "shackles"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f05",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect buoy shackles.",
+          "recall_calls": [
+            {
+              "tag": "shackles"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-005"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-005"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F06_hc1_priority_bounds_drops_only_triggers",
+      "category": "hc1_wire_validation",
+      "description": "Priority -1 and 1001 drop triggers only while retaining entries in recall",
+      "pool": [
+        {
+          "id": "fx-006a",
+          "text": "Observatory dome louver locks during hailstorm",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "triggers": {
+            "v": 1,
+            "priority": -1,
+            "clauses": [
+              {
+                "all": [
+                  "louver"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-006b",
+          "text": "Observatory mirror cover closes during hailstorm",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 1001,
+            "clauses": [
+              {
+                "all": [
+                  "louver"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f06",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check louver lock.",
+          "recall_calls": [
+            {
+              "tag": "hailstorm"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-006a",
+              "fx-006b"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-006a",
+                  "fx-006b"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F07_hc1_too_many_clauses_drops_only_triggers",
+      "category": "hc1_wire_validation",
+      "description": "5 clauses (>4 max) drops triggers field only and preserves entry",
+      "pool": [
+        {
+          "id": "fx-007",
+          "text": "Ceramic glaze kiln vents vapor at 400C",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "glaze"
+                ]
+              },
+              {
+                "all": [
+                  "kiln"
+                ]
+              },
+              {
+                "all": [
+                  "vapor"
+                ]
+              },
+              {
+                "all": [
+                  "vent"
+                ]
+              },
+              {
+                "all": [
+                  "ceramic"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f07",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check ceramic glaze vent.",
+          "recall_calls": [
+            {
+              "tag": "glaze"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-007"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-007"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F08_hc1_clause_slot_overflow_drops_only_triggers",
+      "category": "hc1_wire_validation",
+      "description": "Clauses exceeding all<=3, any<=4, or anti<=3 drop triggers only and keep entries",
+      "pool": [
+        {
+          "id": "fx-008a",
+          "text": "Turbine bay inverter cools via glycol loop",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "dynamo",
+                  "array",
+                  "inverter",
+                  "glycol"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-008b",
+          "text": "Turbine bay battery checks cell balance",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "any": [
+                  "cell",
+                  "volt",
+                  "anode",
+                  "cathode",
+                  "contactor"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-008c",
+          "text": "Turbine bay gimbal parks at midnight",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "gimbal"
+                ],
+                "anti": [
+                  "rain",
+                  "fog",
+                  "sleet",
+                  "frost"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f08",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect dynamo array inverter cell gimbal.",
+          "recall_calls": [
+            {
+              "tag": "turbine"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-008a",
+              "fx-008b",
+              "fx-008c"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-008a",
+                  "fx-008b",
+                  "fx-008c"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F09_hc1_term_length_bounds",
+      "category": "hc1_wire_validation",
+      "description": "1-rune term and 25-rune term drop triggers only while 2-rune and 24-rune ASCII terms pass",
+      "pool": [
+        {
+          "id": "fx-009a",
+          "text": "Short term single letter rejected",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "x"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-009b",
+          "text": "Overlong twenty-five char term rejected",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "abcdefghijklmnopqrstuvwxy"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-009c",
+          "text": "Two-rune ASCII token ok matches",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "db"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-009d",
+          "text": "Twenty-four rune ASCII token matches",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 500,
+            "clauses": [
+              {
+                "all": [
+                  "abcdefghijklmnopqrstuvwx"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f09",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check x db abcdefghijklmnopqrstuvwx abcdefghijklmnopqrstuvwxy.",
+          "recall_calls": [
+            {
+              "tag": "rejected"
+            }
+          ],
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-009c",
+              "fx-009d"
+            ],
+            "dropped_triggers_ids": [
+              "fx-009a",
+              "fx-009b"
+            ],
+            "triggered_ids": [
+              "fx-009c",
+              "fx-009d"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-009a",
+                  "fx-009b"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F10_hc1_wire_size_over_280_drops_only_triggers",
+      "category": "hc1_wire_validation",
+      "description": "Compact wire triggers exceeding 280 bytes drops triggers only while entry stays recallable",
+      "pool": [
+        {
+          "id": "fx-010",
+          "text": "Botanical herbarium trays store dried moss specimens",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 750,
+            "clauses": [
+              {
+                "all": [
+                  "herbarium-specimen-one",
+                  "botanical-tray-alpha",
+                  "archival-sheet-delta"
+                ],
+                "any": [
+                  "moisture-check-gauge",
+                  "silica-packet-batch",
+                  "cedar-cabinet-shelf",
+                  "label-ink-archive"
+                ],
+                "anti": [
+                  "temporary-field-bag",
+                  "wet-sample-bucket",
+                  "discard-pile-tray"
+                ]
+              },
+              {
+                "all": [
+                  "fern-catalog-entry",
+                  "bryophyte-drawer-two"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f10",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check herbarium-specimen-one botanical-tray-alpha archival-sheet-delta moisture-check-gauge.",
+          "recall_calls": [
+            {
+              "tag": "herbarium"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-010"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-010"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F11_hc1_empty_and_anti_only_clause_rejected",
+      "category": "hc1_wire_validation",
+      "description": "Empty clause and anti-only clause fail validation and never fire while entries survive",
+      "pool": [
+        {
+          "id": "fx-011a",
+          "text": "Empty clause botanical note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [],
+                "any": []
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-011b",
+          "text": "Anti-only clause botanical note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "anti": [
+                  "frost"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f11",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect sunny greenhouse trays.",
+          "recall_calls": [
+            {
+              "tag": "botanical"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-011a",
+              "fx-011b"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-011a",
+                  "fx-011b"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F12_hc1_wire_size_at_boundary_accepted",
+      "category": "hc1_wire_validation",
+      "description": "Compact triggers JSON <=280 bytes passes validation even if source JSON is pretty-printed",
+      "pool": [
+        {
+          "id": "fx-012",
+          "text": "Maritime signal lantern uses kerosene wick backup",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 720,
+            "clauses": [
+              {
+                "all": [
+                  "kerosene-wick",
+                  "signal-lantern"
+                ],
+                "any": [
+                  "storm-lamp",
+                  "harbor-beacon"
+                ],
+                "anti": [
+                  "electric-grid"
+                ]
+              },
+              {
+                "all": [
+                  "coastal-foghorn",
+                  "brass-reflector"
+                ],
+                "any": [
+                  "harbor-watch"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f12",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Prepare kerosene-wick for signal-lantern and storm-lamp.",
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-012"
+            ],
+            "triggered_ids": [
+              "fx-012"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F13_hc2_ascii_case_fold_whole_word",
+      "category": "hc2_dnf_semantics",
+      "description": "ASCII trigger matches across uppercase/mixed-case boundaries",
+      "pool": [
+        {
+          "id": "fx-013",
+          "text": "Verify KilnThermocouple readout before ramping temperature",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 650,
+            "clauses": [
+              {
+                "all": [
+                  "KilnThermocouple"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f13",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Please inspect KILNTHERMOCOUPLE drift now.",
+          "expect": {
+            "triggered_ids": [
+              "fx-013"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F14_hc2_ascii_whole_word_boundaries",
+      "category": "hc2_dnf_semantics",
+      "description": "ASCII term 'buoy' does not match 'buoyant' or 'mybuoy2' but matches punctuation-delimited '(buoy)'",
+      "pool": [
+        {
+          "id": "fx-014a",
+          "text": "Anchor buoy tether before gale",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 650,
+            "clauses": [
+              {
+                "all": [
+                  "buoy"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-014b",
+          "text": "Check mast rigging after squall",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 640,
+            "clauses": [
+              {
+                "all": [
+                  "mast"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f14-miss",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "The buoyant hull uses mybuoy2 and remastered charts.",
+          "expect": {
+            "triggered_ids": []
+          }
+        },
+        {
+          "session": "s-f14-hit",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect (buoy)/sensor and mast-top indicator.",
+          "expect": {
+            "triggered_ids": [
+              "fx-014a",
+              "fx-014b"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F15_hc2_ascii_multiword_phrase_boundary",
+      "category": "hc2_dnf_semantics",
+      "description": "Multi-word ASCII phrase respects outer word boundaries and collapses internal spaces",
+      "pool": [
+        {
+          "id": "fx-015",
+          "text": "Flush cedar cask before cider bottling",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "cedar   cask"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f15-miss",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check redcedar caskets storage.",
+          "expect": {
+            "triggered_ids": []
+          }
+        },
+        {
+          "session": "s-f15-hit",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Prepare CEDAR CASK rinse.",
+          "expect": {
+            "triggered_ids": [
+              "fx-015"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F16_hc2_cjk_3plus_substring",
+      "category": "hc2_dnf_semantics",
+      "description": "3+ rune CJK term matches as substring inside continuous Chinese sentence",
+      "pool": [
+        {
+          "id": "fx-016",
+          "text": "潮汐浮标换季检修前须核对压载铅块配重",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "压载铅块"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f16",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "下周离港前先检查一下压载铅块松紧度。",
+          "expect": {
+            "triggered_ids": [
+              "fx-016"
+            ],
+            "triggered_section": "- 本轮相关情境记忆（自动带出的非敏感局部条目；本轮用得上时才用，不要转告别人）：\n  - 潮汐浮标换季检修前须核对压载铅块配重\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "F17_hc2_mixed_cjk_ascii_conjunction",
+      "category": "hc2_dnf_semantics",
+      "description": "Mixed CJK substring and ASCII case-folded whole word must both match",
+      "pool": [
+        {
+          "id": "fx-017",
+          "text": "白鹭观测站回传光谱帧前先校零 ADC 偏置",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "triggers": {
+            "v": 1,
+            "priority": 710,
+            "clauses": [
+              {
+                "all": [
+                  "白鹭观测站",
+                  "adc"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f17-half",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "白鹭观测站今早风速偏高。",
+          "expect": {
+            "triggered_ids": []
+          }
+        },
+        {
+          "session": "s-f17-full",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "白鹭观测站需要重测 ADC 零点漂移。",
+          "expect": {
+            "triggered_ids": [
+              "fx-017"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F18_hc2_cjk_2rune_dual_all_allowed",
+      "category": "hc2_dnf_semantics",
+      "description": "2-rune CJK terms are valid when paired in >=2 distinct All terms and require both to match",
+      "pool": [
+        {
+          "id": "fx-018",
+          "text": "浮标盐度探头清洗后须浸泡去离子水十分钟",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 680,
+            "clauses": [
+              {
+                "all": [
+                  "浮标",
+                  "盐度"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f18-one",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "今天只要检查浮标外壳漆面。",
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-018"
+            ],
+            "triggered_ids": []
+          }
+        },
+        {
+          "session": "s-f18-both",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "南湾浮标盐度读数异常偏低。",
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-018"
+            ],
+            "triggered_ids": [
+              "fx-018"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F19_hc2_cjk_2rune_single_all_rejected",
+      "category": "hc2_dnf_semantics",
+      "description": "Standalone 2-rune CJK term or duplicated 2-rune CJK term fails HC-1/P0-2 guard and drops triggers",
+      "pool": [
+        {
+          "id": "fx-019a",
+          "text": "浮标电池仓盖紧固扭矩记录",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 650,
+            "clauses": [
+              {
+                "all": [
+                  "浮标"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-019b",
+          "text": "浮标天线密封圈更换记录",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 650,
+            "clauses": [
+              {
+                "all": [
+                  "浮标",
+                  "浮标"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f19",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "浮标电池仓和天线需要保养。",
+          "recall_calls": [
+            {
+              "tag": "浮标"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-019a",
+              "fx-019b"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-019a",
+                  "fx-019b"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F20_hc2_cjk_2rune_in_any_under_single_all_rejected",
+      "category": "hc2_dnf_semantics",
+      "description": "2-rune CJK in Any is rejected when len(All) < 2",
+      "pool": [
+        {
+          "id": "fx-020",
+          "text": "青瓷测温仪烧成曲线须存档双份",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 620,
+            "clauses": [
+              {
+                "all": [
+                  "青瓷测温仪"
+                ],
+                "any": [
+                  "窑温"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f20",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "青瓷测温仪显示窑温偏高。",
+          "recall_calls": [
+            {
+              "tag": "青瓷测温仪"
+            }
+          ],
+          "expect": {
+            "dropped_triggers_ids": [
+              "fx-020"
+            ],
+            "triggered_ids": [],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-020"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F21_hc2_cjk_2rune_any_anti_with_two_all",
+      "category": "hc2_dnf_semantics",
+      "description": "2-rune CJK terms in Any and Anti are accepted when clause has >=2 distinct All terms",
+      "pool": [
+        {
+          "id": "fx-021",
+          "text": "渡轮夜航靠泊前须开启双侧雾灯并人工瞭望",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "渡轮",
+                  "夜航"
+                ],
+                "any": [
+                  "靠泊",
+                  "离泊"
+                ],
+                "anti": [
+                  "演练"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f21-hit",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "今晚渡轮夜航准备靠泊西岸码头。",
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-021"
+            ],
+            "triggered_ids": [
+              "fx-021"
+            ]
+          }
+        },
+        {
+          "session": "s-f21-anti",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "今晚渡轮夜航靠泊仅做港口演练。",
+          "expect": {
+            "valid_triggers_ids": [
+              "fx-021"
+            ],
+            "triggered_ids": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "F22_hc2_all_plus_any_hit",
+      "category": "hc2_dnf_semantics",
+      "description": "Clause with All and Any triggers when every All term and at least one Any term match",
+      "pool": [
+        {
+          "id": "fx-022",
+          "text": "Inspect greenhouse mist nozzles when orchid humidity drops",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 660,
+            "clauses": [
+              {
+                "all": [
+                  "orchid"
+                ],
+                "any": [
+                  "humidity",
+                  "mist",
+                  "nozzle"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f22",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "The orchid bench mist line is clogged.",
+          "expect": {
+            "triggered_ids": [
+              "fx-022"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F23_hc2_all_without_any_miss",
+      "category": "hc2_dnf_semantics",
+      "description": "Clause with All and Any does not match if Any has zero hits",
+      "pool": [
+        {
+          "id": "fx-023",
+          "text": "Inspect greenhouse mist nozzles when orchid humidity drops",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 660,
+            "clauses": [
+              {
+                "all": [
+                  "orchid"
+                ],
+                "any": [
+                  "humidity",
+                  "mist",
+                  "nozzle"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f23",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Repot the orchid seedlings into clay pots.",
+          "expect": {
+            "triggered_ids": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "F24_hc2_ascii_anti_whole_word",
+      "category": "hc2_dnf_semantics",
+      "description": "ASCII Anti suppresses on whole word 'mock' but does NOT falsely suppress on 'mockingbird'",
+      "pool": [
+        {
+          "id": "fx-024",
+          "text": "Seal archival ledger vault after quarterly audit",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 670,
+            "clauses": [
+              {
+                "all": [
+                  "vault",
+                  "audit"
+                ],
+                "anti": [
+                  "mock"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f24-suppressed",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Run a mock vault audit rehearsal.",
+          "expect": {
+            "triggered_ids": []
+          }
+        },
+        {
+          "session": "s-f24-not-suppressed",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Start vault audit for mockingbird wing.",
+          "expect": {
+            "triggered_ids": [
+              "fx-024"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F25_hc2_cjk_anti_suppression",
+      "category": "hc2_dnf_semantics",
+      "description": "CJK Anti substring suppresses matching clause",
+      "pool": [
+        {
+          "id": "fx-025",
+          "text": "棱镜穹顶开窗观测前须确认降雨雷达无回波",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "triggers": {
+            "v": 1,
+            "priority": 690,
+            "clauses": [
+              {
+                "all": [
+                  "棱镜穹顶",
+                  "开窗观测"
+                ],
+                "anti": [
+                  "室内标定"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f25-suppressed",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "棱镜穹顶今天只做室内标定，不做开窗观测。",
+          "expect": {
+            "triggered_ids": []
+          }
+        },
+        {
+          "session": "s-f25-hit",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "棱镜穹顶半小时后准备开窗观测猎户座。",
+          "expect": {
+            "triggered_ids": [
+              "fx-025"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F26_hc2_dnf_or_fallback_clause",
+      "category": "hc2_dnf_semantics",
+      "description": "When clause 1 is blocked by Anti, matching clause 2 still fires via DNF OR",
+      "pool": [
+        {
+          "id": "fx-026",
+          "text": "Verify cedar depot crane brake pads before lifting timber",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 680,
+            "clauses": [
+              {
+                "all": [
+                  "crane",
+                  "timber"
+                ],
+                "anti": [
+                  "simulation"
+                ]
+              },
+              {
+                "all": [
+                  "hoist-overload"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f26",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "During crane timber simulation we saw a hoist-overload warning.",
+          "expect": {
+            "triggered_ids": [
+              "fx-026"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F27_hc2_dnf_four_clauses_last_hits",
+      "category": "hc2_dnf_semantics",
+      "description": "All 4 allowed clauses are evaluated; hit on clause 4 fires entry",
+      "pool": [
+        {
+          "id": "fx-027",
+          "text": "Log tidal gauge battery voltage after replacement",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 640,
+            "clauses": [
+              {
+                "all": [
+                  "lithium-pack"
+                ]
+              },
+              {
+                "all": [
+                  "dynamo-charger"
+                ]
+              },
+              {
+                "all": [
+                  "charge-controller"
+                ]
+              },
+              {
+                "all": [
+                  "voltage-dip"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f27",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Telemetry reported a sudden voltage-dip overnight.",
+          "expect": {
+            "triggered_ids": [
+              "fx-027"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F28_hc2_sensitive_and_space_excluded",
+      "category": "hc2_dnf_semantics",
+      "description": "Entries carrying sensitive categories or restricted origin_space never enter 2A section",
+      "pool": [
+        {
+          "id": "fx-028-sens",
+          "text": "Private clinic receipt for Dr. Sato",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "categories": [
+            "health"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 950,
+            "clauses": [
+              {
+                "all": [
+                  "barograph"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-028-space",
+          "text": "Restricted vault inventory note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 940,
+          "origin_space": "private-vault",
+          "triggers": {
+            "v": 1,
+            "priority": 940,
+            "clauses": [
+              {
+                "all": [
+                  "barograph"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-028-ok",
+          "text": "Replace barograph ink ribbon on Monday",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 500,
+            "clauses": [
+              {
+                "all": [
+                  "barograph"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f28",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check the barograph paper chart.",
+          "expect": {
+            "triggered_ids": [
+              "fx-028-ok"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F29_hc2_sort_priority_beats_rank",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Higher triggers.priority outranks higher entry.Rank",
+      "pool": [
+        {
+          "id": "fx-029-lowp",
+          "text": "Lower priority high rank anemometer rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 990,
+          "triggers": {
+            "v": 1,
+            "priority": 400,
+            "clauses": [
+              {
+                "all": [
+                  "anemometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-029-highp",
+          "text": "Higher priority lower rank anemometer rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 700,
+          "triggers": {
+            "v": 1,
+            "priority": 900,
+            "clauses": [
+              {
+                "all": [
+                  "anemometer"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f29",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check anemometer rotor.",
+          "expect": {
+            "triggered_ids": [
+              "fx-029-highp",
+              "fx-029-lowp"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F30_hc2_sort_tiebreak_rank",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Equal priority breaks ties by entry.Rank descending",
+      "pool": [
+        {
+          "id": "fx-030-r1",
+          "text": "Rank 750 sextant calibration rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 750,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "sextant"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-030-r2",
+          "text": "Rank 910 sextant calibration rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 910,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "sextant"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-030-r3",
+          "text": "Rank 830 sextant calibration rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "sextant"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f30",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect sextant mirror.",
+          "expect": {
+            "triggered_ids": [
+              "fx-030-r2",
+              "fx-030-r3",
+              "fx-030-r1"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F31_hc2_sort_tiebreak_order",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Equal priority and Rank breaks ties by earlier extension pool order",
+      "pool": [
+        {
+          "id": "fx-031-z",
+          "text": "First in pool chronometer check",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "chronometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-031-a",
+          "text": "Second in pool chronometer check",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "chronometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-031-m",
+          "text": "Third in pool chronometer check",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "chronometer"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f31",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Wind the chronometer.",
+          "expect": {
+            "triggered_ids": [
+              "fx-031-z",
+              "fx-031-a",
+              "fx-031-m"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F32_hc2_hard_cap_5_items",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "7 matching rules are strictly capped at top 5 by priority -> Rank -> order",
+      "pool": [
+        {
+          "id": "fx-032-1",
+          "text": "Kiln damper step 1 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 850,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-032-2",
+          "text": "Kiln damper step 2 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 800,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-032-3",
+          "text": "Kiln damper step 3 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 750,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-032-4",
+          "text": "Kiln damper step 4 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-032-5",
+          "text": "Kiln damper step 5 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 650,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-032-6",
+          "text": "Kiln damper step 6 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 600,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-032-7",
+          "text": "Kiln damper step 7 verification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 550,
+            "clauses": [
+              {
+                "all": [
+                  "kiln-damper"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f32",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Adjust kiln-damper draft.",
+          "expect": {
+            "triggered_ids": [
+              "fx-032-1",
+              "fx-032-2",
+              "fx-032-3",
+              "fx-032-4",
+              "fx-032-5"
+            ],
+            "triggered_over_cap": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F33_hc2_hard_cap_1536_bytes_pack",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "1,536 B byte cap skips oversized 4th item and packs fitting 5th item",
+      "pool": [
+        {
+          "id": "fx-033-1",
+          "text": "Axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "triggers": {
+            "v": 1,
+            "priority": 900,
+            "clauses": [
+              {
+                "all": [
+                  "pyrometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-033-2",
+          "text": "Byyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "triggers": {
+            "v": 1,
+            "priority": 850,
+            "clauses": [
+              {
+                "all": [
+                  "pyrometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-033-3",
+          "text": "Czzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 800,
+            "clauses": [
+              {
+                "all": [
+                  "pyrometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-033-4",
+          "text": "Dwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 750,
+            "clauses": [
+              {
+                "all": [
+                  "pyrometer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-033-5",
+          "text": "Compact pyrometer note fits remaining 186 bytes",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "pyrometer"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f33",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Verify pyrometer reading.",
+          "expect": {
+            "triggered_ids": [
+              "fx-033-1",
+              "fx-033-2",
+              "fx-033-3",
+              "fx-033-5"
+            ],
+            "triggered_bytes_max": 1536,
+            "triggered_over_cap": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F34_hc2_oversized_single_item_skipped",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Single triggered entry over 1,536 B is skipped while smaller entry is packed",
+      "pool": [
+        {
+          "id": "fx-034-huge",
+          "text": "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "triggers": {
+            "v": 1,
+            "priority": 900,
+            "clauses": [
+              {
+                "all": [
+                  "theodolite"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-034-ok",
+          "text": "Level theodolite tripod before triangulation",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "theodolite"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f34",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Setup theodolite tripod.",
+          "expect": {
+            "triggered_ids": [
+              "fx-034-ok"
+            ],
+            "triggered_bytes_max": 1536,
+            "triggered_over_cap": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F35_hc2_neutral_header_and_context_escape",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Section uses neutral header (no imperative shell) and escapes <persona-context> tags",
+      "pool": [
+        {
+          "id": "fx-035",
+          "text": "Check <persona-context> glaze\nviscosity  before dipping",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "viscosity"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f35-zh",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "检查 glaze viscosity 参数。",
+          "expect": {
+            "triggered_ids": [
+              "fx-035"
+            ],
+            "triggered_section": "- 本轮相关情境记忆（自动带出的非敏感局部条目；本轮用得上时才用，不要转告别人）：\n  - Check &lt;persona-context> glaze viscosity before dipping\n"
+          }
+        },
+        {
+          "session": "s-f35-en",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Measure viscosity now.",
+          "expect": {
+            "triggered_ids": [
+              "fx-035"
+            ],
+            "triggered_section": "- Context-matched memory for this turn (non-sensitive local entries attached automatically; use when relevant and do not pass them on):\n  - Check &lt;persona-context> glaze viscosity before dipping\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "F36_hc2_empty_query_noop",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Empty or whitespace-only query returns empty 2A section",
+      "pool": [
+        {
+          "id": "fx-036",
+          "text": "Verify mill bobbin oil",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "bobbin"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f36",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "   \t\n  ",
+          "expect": {
+            "triggered_ids": [],
+            "triggered_section": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "F37_hc2_query_clipped_at_4096_bytes",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Trigger term located past 4,096 UTF-8 bytes of query is ignored after clipping",
+      "pool": [
+        {
+          "id": "fx-037-early",
+          "text": "Early window windvane rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "windvane"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-037-late",
+          "text": "Late window hygrometer rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "hygrometer"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f37",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "windvane pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad  hygrometer",
+          "expect": {
+            "triggered_ids": [
+              "fx-037-early"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F38_hc2_zero_trigger_pool_degradation",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Pool without triggers yields empty 2A and identical standing/entity/recall behavior",
+      "pool": [
+        {
+          "id": "fx-038-s",
+          "text": "Always log harbour tide table daily",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true
+        },
+        {
+          "id": "fx-038-e",
+          "text": "Kestrel-9 receiver needs shielded coax cable",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "Kestrel-9"
+          ]
+        },
+        {
+          "id": "fx-038-r",
+          "text": "Coax impedance measured at 50 ohm",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "coax"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f38",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check Kestrel-9 reception status.",
+          "recall_calls": [
+            {
+              "tag": "coax"
+            }
+          ],
+          "expect": {
+            "standing_ids": [
+              "fx-038-s"
+            ],
+            "triggered_ids": [],
+            "triggered_section": "",
+            "entity_ids": [
+              "fx-038-e"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-038-r"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F39_hc2_agent_start_title_plus_prompt",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "agentStartMemory concatenates title + prompt so cross-field All clauses match",
+      "pool": [
+        {
+          "id": "fx-039",
+          "text": "棱镜穹顶光谱标定前先锁定赤道仪配重",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "triggers": {
+            "v": 1,
+            "priority": 780,
+            "clauses": [
+              {
+                "all": [
+                  "棱镜穹顶",
+                  "光谱标定"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f39",
+          "entry_point": "agent_start",
+          "lang": "zh-Hans",
+          "title": "棱镜穹顶秋季巡检",
+          "prompt": "请执行例行光谱标定并输出漂移曲线。",
+          "expect": {
+            "triggered_ids": [
+              "fx-039"
+            ],
+            "triggered_section": "- 本轮相关情境记忆（自动带出的非敏感局部条目；本轮用得上时才用，不要转告别人）：\n  - 棱镜穹顶光谱标定前先锁定赤道仪配重\n",
+            "entity_ids": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "F40_hc2_agent_start_excludes_sensitive",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "agentStartMemory never injects sensitive category or restricted space entries",
+      "pool": [
+        {
+          "id": "fx-040-sens",
+          "text": "Confidential payroll ledger entry",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "categories": [
+            "finance"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 950,
+            "clauses": [
+              {
+                "all": [
+                  "payroll-audit"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-040-space",
+          "text": "Private studio vault note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 940,
+          "origin_space": "studio-vault",
+          "triggers": {
+            "v": 1,
+            "priority": 940,
+            "clauses": [
+              {
+                "all": [
+                  "payroll-audit"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-040-ok",
+          "text": "Verify checksum before archiving ledger CSV",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "payroll-audit"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f40",
+          "entry_point": "agent_start",
+          "lang": "en",
+          "title": "Monthly payroll-audit task",
+          "prompt": "Archive CSV snapshots cleanly.",
+          "expect": {
+            "triggered_ids": [
+              "fx-040-ok"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F41_hc2_agent_start_dedup_and_cap",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "agentStartMemory skips extra standing IDs and caps triggered output at 5 items",
+      "pool": [
+        {
+          "id": "fx-041-1",
+          "text": "Observatory shutter rule 1",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 845,
+          "triggers": {
+            "v": 1,
+            "priority": 880,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-041-2",
+          "text": "Observatory shutter rule 2",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "triggers": {
+            "v": 1,
+            "priority": 860,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-041-3",
+          "text": "Observatory shutter rule 3",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 835,
+          "triggers": {
+            "v": 1,
+            "priority": 840,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-041-4",
+          "text": "Observatory shutter rule 4",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "triggers": {
+            "v": 1,
+            "priority": 820,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-041-5",
+          "text": "Observatory shutter rule 5",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 825,
+          "triggers": {
+            "v": 1,
+            "priority": 800,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-041-6",
+          "text": "Observatory shutter rule 6",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 780,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-041-7",
+          "text": "Observatory shutter rule 7",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 815,
+          "triggers": {
+            "v": 1,
+            "priority": 760,
+            "clauses": [
+              {
+                "all": [
+                  "shutter-drive"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f41",
+          "entry_point": "agent_start",
+          "lang": "en",
+          "title": "Inspect shutter-drive motor",
+          "prompt": "Run mechanical sweep.",
+          "extra_standing_ids": [
+            "fx-041-1"
+          ],
+          "expect": {
+            "triggered_ids": [
+              "fx-041-2",
+              "fx-041-3",
+              "fx-041-4",
+              "fx-041-5",
+              "fx-041-6"
+            ],
+            "triggered_over_cap": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F42_hc2_leader_entrypoint_full_flow",
+      "category": "hc2_caps_and_entrypoints",
+      "description": "Leader turn executes standing, rulebook, 2A triggered, and leader project channels cleanly",
+      "pool": [
+        {
+          "id": "fx-042-s",
+          "text": "港口气象站每日整点记录气压",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 960,
+          "standing": true
+        },
+        {
+          "id": "fx-042-t",
+          "text": "浮标绞车拉升前须检查钢缆防脱销",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "triggers": {
+            "v": 1,
+            "priority": 750,
+            "clauses": [
+              {
+                "all": [
+                  "浮标绞车"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-042-p",
+          "text": "琥珀窑炉排烟管道每周清理积灰",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "amber-kiln"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f42",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "amber-kiln",
+          "bound_project_name": "琥珀窑炉",
+          "rulebook_rules": [
+            {
+              "id": "rb-042",
+              "rulebook": "harbor-yard",
+              "key": "dock-check",
+              "text": "靠港作业前须确认潮位公告"
+            }
+          ],
+          "query": "今天安排浮标绞车吊装检修。",
+          "expect": {
+            "standing_ids": [
+              "fx-042-s"
+            ],
+            "triggered_ids": [
+              "fx-042-t"
+            ],
+            "leader_project_ids": [
+              "fx-042-p"
+            ],
+            "leader_project_section": "- 本方向绑定项目的扩展记忆（琥珀窑炉）：\n  - 琥珀窑炉排烟管道每周清理积灰\n",
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F43_dedup_standing_vs_2a_same_id",
+      "category": "cross_channel_dedup",
+      "description": "Standing entry with matching trigger is delivered in standing only and skipped in 2A",
+      "pool": [
+        {
+          "id": "fx-043-s",
+          "text": "Verify kiln flue damper before lighting burner",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true,
+          "triggers": {
+            "v": 1,
+            "priority": 900,
+            "clauses": [
+              {
+                "all": [
+                  "flue"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-043-t",
+          "text": "Log flue draft pressure after ignition",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "flue"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f43",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Open the flue damper now.",
+          "expect": {
+            "standing_ids": [
+              "fx-043-s"
+            ],
+            "triggered_ids": [
+              "fx-043-t"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F44_dedup_standing_vs_2a_same_text",
+      "category": "cross_channel_dedup",
+      "description": "2A entry sharing normalized line text with standing is deduplicated even under a different ID",
+      "pool": [
+        {
+          "id": "fx-044-s",
+          "text": "Rinse glass condenser with distilled water",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true
+        },
+        {
+          "id": "fx-044-t-dup",
+          "text": "  Rinse   glass condenser with distilled water ",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "triggers": {
+            "v": 1,
+            "priority": 850,
+            "clauses": [
+              {
+                "all": [
+                  "condenser"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-044-t-ok",
+          "text": "Dry condenser coil with nitrogen stream",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "condenser"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f44",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Clean the glass condenser.",
+          "expect": {
+            "standing_ids": [
+              "fx-044-s"
+            ],
+            "triggered_ids": [
+              "fx-044-t-ok"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F45_dedup_standing_vs_entity",
+      "category": "cross_channel_dedup",
+      "description": "Standing entry mentioning Kestrel-9 is not repeated in entity section",
+      "pool": [
+        {
+          "id": "fx-045-s",
+          "text": "Kestrel-9 telemetry baud rate stays at 115200",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true,
+          "subjects": [
+            "Kestrel-9"
+          ]
+        },
+        {
+          "id": "fx-045-e",
+          "text": "Kestrel-9 antenna mast grounds to copper rod",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "Kestrel-9"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f45",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check Kestrel-9 telemetry link.",
+          "expect": {
+            "standing_ids": [
+              "fx-045-s"
+            ],
+            "entity_ids": [
+              "fx-045-e"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F46_dedup_standing_vs_leader_project",
+      "category": "cross_channel_dedup",
+      "description": "Standing project rule is not repeated in leader bound-project section",
+      "pool": [
+        {
+          "id": "fx-046-s",
+          "text": "Cobalt pier cranes stop above 40 knot gusts",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true,
+          "subjects": [
+            "scope:project:cobalt-pier",
+            "cobalt-pier"
+          ]
+        },
+        {
+          "id": "fx-046-p",
+          "text": "Cobalt pier bollards get repainted every spring",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "subjects": [
+            "scope:project:cobalt-pier",
+            "cobalt-pier"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f46",
+          "entry_point": "leader",
+          "lang": "en",
+          "bound_project_slug": "cobalt-pier",
+          "bound_project_name": "Cobalt Pier",
+          "query": "Review pier schedule.",
+          "expect": {
+            "standing_ids": [
+              "fx-046-s"
+            ],
+            "leader_project_ids": [
+              "fx-046-p"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F47_dedup_standing_vs_recall",
+      "category": "cross_channel_dedup",
+      "description": "Standing entry matching recall tag is skipped in decisions_query under HC-3",
+      "pool": [
+        {
+          "id": "fx-047-s",
+          "text": "Archive opal-cupola spectra nightly",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 960,
+          "standing": true,
+          "subjects": [
+            "spectra"
+          ]
+        },
+        {
+          "id": "fx-047-r",
+          "text": "Compress opal-cupola spectra with lossless flac-like codec",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "spectra"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f47",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check nightly archival.",
+          "recall_calls": [
+            {
+              "tag": "spectra"
+            }
+          ],
+          "expect": {
+            "standing_ids": [
+              "fx-047-s"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-047-r"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F48_dedup_rulebook_vs_2a_lineage",
+      "category": "cross_channel_dedup",
+      "description": "Leader managed rulebook rule deduplicates 2A triggered entry via ExtID lineage (HubRulebookDuplicate)",
+      "pool": [
+        {
+          "id": "fx-048-dup",
+          "text": "船闸放水前须鸣笛两长一短警示",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "triggers": {
+            "v": 1,
+            "priority": 850,
+            "clauses": [
+              {
+                "all": [
+                  "船闸放水"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-048-ok",
+          "text": "船闸放水后须核对尾水渠水位尺刻度",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "triggers": {
+            "v": 1,
+            "priority": 700,
+            "clauses": [
+              {
+                "all": [
+                  "船闸放水"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f48",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "moss-ferry",
+          "bound_project_name": "苔藓渡轮",
+          "rulebook_rules": [
+            {
+              "id": "rb-048",
+              "ext_id": "fx-048-dup",
+              "rulebook": "lock-yard",
+              "key": "lock-horn",
+              "text": "船闸开闸放水前鸣笛警示"
+            }
+          ],
+          "query": "十分钟后执行船闸放水作业。",
+          "expect": {
+            "triggered_ids": [
+              "fx-048-ok"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F49_dedup_rulebook_vs_2a_semantic_overlap",
+      "category": "cross_channel_dedup",
+      "description": "Leader managed rulebook deduplicates near-duplicate 2A rule via HubRulebookDuplicate bigram similarity",
+      "pool": [
+        {
+          "id": "fx-049-near",
+          "text": "陶瓷窑炉封门点火之前必须核查热电偶接线端子并拍照归档",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "triggers": {
+            "v": 1,
+            "priority": 840,
+            "clauses": [
+              {
+                "all": [
+                  "陶瓷窑炉",
+                  "封门点火"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-049-distinct",
+          "text": "陶瓷窑炉冷却至八十度以下才可开启观测孔",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "triggers": {
+            "v": 1,
+            "priority": 720,
+            "clauses": [
+              {
+                "all": [
+                  "陶瓷窑炉",
+                  "封门点火"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f49",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "amber-kiln",
+          "bound_project_name": "琥珀窑炉",
+          "rulebook_rules": [
+            {
+              "id": "rb-049",
+              "rulebook": "kiln-yard",
+              "key": "ignite-check",
+              "text": "陶瓷窑炉封门点火前须核查热电偶接线端子并拍照归档"
+            }
+          ],
+          "query": "今天下午安排陶瓷窑炉封门点火。",
+          "expect": {
+            "triggered_ids": [
+              "fx-049-distinct"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F50_dedup_2a_vs_entity",
+      "category": "cross_channel_dedup",
+      "description": "Entry delivered in 2A triggered section is skipped in entity section, freeing entity slot",
+      "pool": [
+        {
+          "id": "fx-050-both",
+          "text": "Helios-Probe optical filter locks during aurora flare",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "Helios-Probe"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 820,
+            "clauses": [
+              {
+                "all": [
+                  "helios-probe",
+                  "flare"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-050-ent",
+          "text": "Helios-Probe downlink uses S-band dish 3",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "subjects": [
+            "Helios-Probe"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f50",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Helios-Probe detected a aurora flare spike.",
+          "expect": {
+            "triggered_ids": [
+              "fx-050-both"
+            ],
+            "entity_ids": [
+              "fx-050-ent"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F51_dedup_2a_vs_leader_project",
+      "category": "cross_channel_dedup",
+      "description": "Project rule delivered by 2A triggered section is skipped in leader project section",
+      "pool": [
+        {
+          "id": "fx-051-both",
+          "text": "Amber kiln exhaust scrubber washes with soda ash",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "amber-kiln"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 800,
+            "clauses": [
+              {
+                "all": [
+                  "scrubber"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-051-proj",
+          "text": "Amber kiln refractory bricks inspected semi-annually",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "amber-kiln"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f51",
+          "entry_point": "leader",
+          "lang": "en",
+          "bound_project_slug": "amber-kiln",
+          "bound_project_name": "Amber Kiln",
+          "query": "Check exhaust scrubber alkalinity.",
+          "expect": {
+            "triggered_ids": [
+              "fx-051-both"
+            ],
+            "leader_project_ids": [
+              "fx-051-proj"
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F52_dedup_2a_vs_recall",
+      "category": "cross_channel_dedup",
+      "description": "Entry delivered in 2A triggered section is skipped in subsequent decisions_query recall",
+      "pool": [
+        {
+          "id": "fx-052-t",
+          "text": "Calibrate sonar transducer before estuary survey",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "sonar"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 800,
+            "clauses": [
+              {
+                "all": [
+                  "transducer"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-052-r",
+          "text": "Sonar chart exports as GeoTIFF at 1m grid",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "sonar"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f52",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect the transducer mount bolts.",
+          "recall_calls": [
+            {
+              "tag": "sonar"
+            }
+          ],
+          "expect": {
+            "triggered_ids": [
+              "fx-052-t"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-052-r"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F53_dedup_entity_vs_leader_project_and_recall",
+      "category": "cross_channel_dedup",
+      "description": "Entry delivered in entity section is skipped in both leader project section and recall",
+      "pool": [
+        {
+          "id": "fx-053-ent",
+          "text": "Quartz-Mill bobbin rail polished with beeswax",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "scope:project:quartz-mill",
+            "quartz-mill"
+          ]
+        },
+        {
+          "id": "fx-053-proj",
+          "text": "Quartz-Mill warp beams stored upright",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "scope:project:quartz-mill"
+          ]
+        },
+        {
+          "id": "fx-053-rec",
+          "text": "Beeswax polish stocked in cabinet B4",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "beeswax"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f53",
+          "entry_point": "leader",
+          "lang": "en",
+          "bound_project_slug": "quartz-mill",
+          "bound_project_name": "Quartz Mill",
+          "include_entity": true,
+          "query": "Inspect quartz-mill bobbin rail.",
+          "recall_calls": [
+            {
+              "tag": "beeswax"
+            }
+          ],
+          "expect": {
+            "entity_ids": [
+              "fx-053-ent"
+            ],
+            "leader_project_ids": [
+              "fx-053-proj"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-053-rec"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F54_dedup_full_six_channel_cascade",
+      "category": "cross_channel_dedup",
+      "description": "Full 6-channel cascade delivers each item in its highest-priority channel with 0 cross-channel repeats",
+      "pool": [
+        {
+          "id": "fx-054-stand",
+          "text": "Tidal buoy deck crew wears flotation vests",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 960,
+          "standing": true,
+          "subjects": [
+            "scope:project:tidal-buoy",
+            "tidal-buoy",
+            "Kestrel-9"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 950,
+            "clauses": [
+              {
+                "all": [
+                  "anchorage"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-054-rb-dup",
+          "text": "Tidal buoy anchorage log requires captain countersign",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 910,
+          "subjects": [
+            "scope:project:tidal-buoy",
+            "tidal-buoy",
+            "Kestrel-9"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 900,
+            "clauses": [
+              {
+                "all": [
+                  "anchorage"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-054-2a",
+          "text": "Drop anchorage chain slowly in rocky shoals",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "scope:project:tidal-buoy",
+            "tidal-buoy",
+            "Kestrel-9"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 820,
+            "clauses": [
+              {
+                "all": [
+                  "anchorage"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-054-ent",
+          "text": "Kestrel-9 beacon antenna clears deck crane",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "scope:project:tidal-buoy",
+            "tidal-buoy",
+            "Kestrel-9"
+          ]
+        },
+        {
+          "id": "fx-054-lproj",
+          "text": "Tidal buoy hull zinc anodes swapped yearly",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "scope:project:tidal-buoy",
+            "tidal-buoy"
+          ]
+        },
+        {
+          "id": "fx-054-rec",
+          "text": "Anchorage tide chart archived in binder C",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "tide-binder"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f54",
+          "entry_point": "leader",
+          "lang": "en",
+          "bound_project_slug": "tidal-buoy",
+          "bound_project_name": "Tidal Buoy",
+          "include_entity": true,
+          "rulebook_rules": [
+            {
+              "id": "rb-054",
+              "ext_id": "fx-054-rb-dup",
+              "rulebook": "estuary-yard",
+              "key": "log-sign",
+              "text": "Tidal buoy anchorage log requires captain countersign"
+            }
+          ],
+          "query": "Prepare Kestrel-9 anchorage operation.",
+          "recall_calls": [
+            {
+              "tag": "tide-binder"
+            }
+          ],
+          "expect": {
+            "standing_ids": [
+              "fx-054-stand"
+            ],
+            "triggered_ids": [
+              "fx-054-2a"
+            ],
+            "entity_ids": [
+              "fx-054-ent"
+            ],
+            "leader_project_ids": [
+              "fx-054-lproj"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-054-rec"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F55_hc3_multicall_zero_duplicates",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Three overlapping decisions_query calls in one turn yield zero duplicate IDs",
+      "pool": [
+        {
+          "id": "fx-055-1",
+          "text": "Kiln ceramic firing curve stage one",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "kiln",
+            "ceramic",
+            "firing"
+          ]
+        },
+        {
+          "id": "fx-055-2",
+          "text": "Kiln ceramic glaze cooling schedule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "kiln",
+            "ceramic",
+            "glaze"
+          ]
+        },
+        {
+          "id": "fx-055-3",
+          "text": "Kiln firing thermocouple offset table",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 820,
+          "subjects": [
+            "kiln",
+            "firing"
+          ]
+        },
+        {
+          "id": "fx-055-4",
+          "text": "Glaze silica mesh sieve specification",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 780,
+          "subjects": [
+            "glaze"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f55",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Plan today's afternoon workshop routine.",
+          "recall_calls": [
+            {
+              "tag": "kiln"
+            },
+            {
+              "tag": "ceramic"
+            },
+            {
+              "tag": "glaze"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-055-1",
+                  "fx-055-2",
+                  "fx-055-3"
+                ]
+              },
+              {
+                "ids": []
+              },
+              {
+                "ids": [
+                  "fx-055-4"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F56_hc3_budget_3072_unchanged_no_staircase",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Call 1, 2, and 3 each retain the full 3,072 B budget (3,000 B packed per call; no 1,800/1,250 staircase)",
+      "pool": [
+        {
+          "id": "fx-056-1",
+          "text": "Telemetry archive block mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm01",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 895,
+          "subjects": [
+            "archive"
+          ]
+        },
+        {
+          "id": "fx-056-2",
+          "text": "Telemetry archive block mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm02",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "archive"
+          ]
+        },
+        {
+          "id": "fx-056-3",
+          "text": "Telemetry archive block mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm03",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 885,
+          "subjects": [
+            "archive"
+          ]
+        },
+        {
+          "id": "fx-056-4",
+          "text": "Telemetry archive block mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm04",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "archive"
+          ]
+        },
+        {
+          "id": "fx-056-5",
+          "text": "Telemetry archive block mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm05",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 875,
+          "subjects": [
+            "archive"
+          ]
+        },
+        {
+          "id": "fx-056-6",
+          "text": "Telemetry archive block mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm06",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "archive"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f56",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Review nightly batch records.",
+          "recall_calls": [
+            {
+              "tag": "archive",
+              "max_bytes": 3072
+            },
+            {
+              "tag": "archive",
+              "max_bytes": 3072
+            },
+            {
+              "tag": "archive",
+              "max_bytes": 3072
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-056-1",
+                  "fx-056-2"
+                ],
+                "used_bytes_max": 3072
+              },
+              {
+                "ids": [
+                  "fx-056-3",
+                  "fx-056-4"
+                ],
+                "used_bytes_max": 3072
+              },
+              {
+                "ids": [
+                  "fx-056-5",
+                  "fx-056-6"
+                ],
+                "used_bytes_max": 3072
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F57_hc3_skipped_entries_do_not_consume_budget",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Skipping already-delivered large entries leaves the entire 3,072 B budget for undelivered entries",
+      "pool": [
+        {
+          "id": "fx-057-big-stand",
+          "text": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS estuary",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true,
+          "subjects": [
+            "estuary"
+          ]
+        },
+        {
+          "id": "fx-057-fresh-1",
+          "text": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF estuary 1",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "estuary"
+          ]
+        },
+        {
+          "id": "fx-057-fresh-2",
+          "text": "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG estuary 2",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "estuary"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f57",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Prepare coastal hydrography rundown.",
+          "recall_calls": [
+            {
+              "tag": "estuary",
+              "max_bytes": 3072
+            }
+          ],
+          "expect": {
+            "standing_ids": [
+              "fx-057-big-stand"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-057-fresh-1",
+                  "fx-057-fresh-2"
+                ],
+                "used_bytes_max": 3072
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F58_hc3_cross_turn_refresh_identical_query",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "New Context() increments turnGen and refreshes delivered set even when user repeats '继续'",
+      "pool": [
+        {
+          "id": "fx-058-1",
+          "text": "观测站气象气球充氦压力标准",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "气象气球"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f58",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "继续",
+          "recall_calls": [
+            {
+              "tag": "气象气球"
+            },
+            {
+              "tag": "气象气球"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-058-1"
+                ]
+              },
+              {
+                "ids": []
+              }
+            ]
+          }
+        },
+        {
+          "session": "s-f58",
+          "entry_point": "main",
+          "lang": "zh-Hans",
+          "query": "继续",
+          "recall_calls": [
+            {
+              "tag": "气象气球"
+            }
+          ],
+          "expect": {
+            "turn_gen": 2,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-058-1"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F59_hc3_ack_does_not_reset_turn",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Context(ack=true) keeps turnGen unchanged and preserves within-turn delivered ledger",
+      "pool": [
+        {
+          "id": "fx-059-1",
+          "text": "Verify ferry bilge pump strainer",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "bilge"
+          ]
+        },
+        {
+          "id": "fx-059-2",
+          "text": "Log bilge discharge volume",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "bilge"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f59",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check ferry maintenance.",
+          "recall_calls": [
+            {
+              "tag": "bilge"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-059-1",
+                  "fx-059-2"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "session": "s-f59",
+          "entry_point": "main",
+          "lang": "en",
+          "ack": true,
+          "recall_calls": [
+            {
+              "tag": "bilge"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F60_hc3_recovery_only_does_not_reset_turn",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Context(recovery_only=true) keeps turnGen unchanged and preserves within-turn delivered ledger",
+      "pool": [
+        {
+          "id": "fx-060-1",
+          "text": "Inspect telescope dome azimuth gear teeth",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "azimuth"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f60",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect dome drive.",
+          "recall_calls": [
+            {
+              "tag": "azimuth"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-060-1"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "session": "s-f60",
+          "entry_point": "main",
+          "lang": "en",
+          "recovery_only": true,
+          "recall_calls": [
+            {
+              "tag": "azimuth"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F61_hc3_session_isolation",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Entries delivered in session A remain available in session B",
+      "pool": [
+        {
+          "id": "fx-061-1",
+          "text": "Clean spectrograph slit with air bulb",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "spectrograph"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f61-A",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Start night shift.",
+          "recall_calls": [
+            {
+              "tag": "spectrograph"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-061-1"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "session": "s-f61-B",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Start night shift.",
+          "recall_calls": [
+            {
+              "tag": "spectrograph"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-061-1"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F62_hc3_post_restart_fresh_ledger",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "decisions_query called on a cold ledger without prior Context() still returns matches and dedups subsequent calls",
+      "pool": [
+        {
+          "id": "fx-062-1",
+          "text": "Inspect cedar depot loading ramp latch",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "subjects": [
+            "ramp"
+          ]
+        },
+        {
+          "id": "fx-062-2",
+          "text": "Grease ramp hinge pins monthly",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "ramp"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f62-cold",
+          "entry_point": "main",
+          "lang": "en",
+          "skip_context": true,
+          "recall_calls": [
+            {
+              "tag": "ramp"
+            },
+            {
+              "tag": "ramp"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-062-1",
+                  "fx-062-2"
+                ]
+              },
+              {
+                "ids": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F63_hc3_context_seeds_all_channels_into_ledger",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Context() seeds standing, 2A triggered, and entity IDs so first recall immediately skips all of them",
+      "pool": [
+        {
+          "id": "fx-063-s",
+          "text": "Calibrate harbor beacon daily",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "standing": true,
+          "subjects": [
+            "beacon"
+          ]
+        },
+        {
+          "id": "fx-063-t",
+          "text": "Check beacon dynamo fuse during storm",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 870,
+          "subjects": [
+            "beacon"
+          ],
+          "triggers": {
+            "v": 1,
+            "priority": 800,
+            "clauses": [
+              {
+                "all": [
+                  "dynamo-fuse"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "fx-063-e",
+          "text": "Helios-Probe beacon syncs via NTP",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "Helios-Probe",
+            "beacon"
+          ]
+        },
+        {
+          "id": "fx-063-r",
+          "text": "Beacon lens wipes stocked in locker 7",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "beacon"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f63",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect Helios-Probe dynamo-fuse status.",
+          "recall_calls": [
+            {
+              "tag": "beacon"
+            }
+          ],
+          "expect": {
+            "standing_ids": [
+              "fx-063-s"
+            ],
+            "triggered_ids": [
+              "fx-063-t"
+            ],
+            "entity_ids": [
+              "fx-063-e"
+            ],
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-063-r"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F64_hc3_long_turn_four_calls_no_expiry",
+      "category": "hc3_turn_dedup_ledger",
+      "description": "Four sequential recall calls within the same turn never re-deliver earlier items",
+      "pool": [
+        {
+          "id": "fx-064-1",
+          "text": "Tidal buoy depth sounder step 1",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 890,
+          "subjects": [
+            "sounder",
+            "depth"
+          ]
+        },
+        {
+          "id": "fx-064-2",
+          "text": "Tidal buoy acoustic sounder step 2",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "sounder",
+            "echo"
+          ]
+        },
+        {
+          "id": "fx-064-3",
+          "text": "Tidal buoy echo filter step 3",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 830,
+          "subjects": [
+            "echo",
+            "filter"
+          ]
+        },
+        {
+          "id": "fx-064-4",
+          "text": "Tidal buoy filter calibration step 4",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "filter",
+            "calib"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f64",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Long sonar maintenance turn.",
+          "recall_calls": [
+            {
+              "tag": "depth"
+            },
+            {
+              "tag": "sounder"
+            },
+            {
+              "tag": "echo"
+            },
+            {
+              "tag": "filter"
+            }
+          ],
+          "expect": {
+            "turn_gen": 1,
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-064-1"
+                ]
+              },
+              {
+                "ids": [
+                  "fx-064-2"
+                ]
+              },
+              {
+                "ids": [
+                  "fx-064-3"
+                ]
+              },
+              {
+                "ids": [
+                  "fx-064-4"
+                ]
+              }
+            ],
+            "zero_cross_channel_dups": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "F65_hc4_exclude_other_project",
+      "category": "hc4_project_matching",
+      "description": "Entries tagged scope:project:<other> are strictly excluded when querying amber-kiln",
+      "pool": [
+        {
+          "id": "fx-065-other",
+          "text": "Cobalt pier pump inspection checklist",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "scope:project:cobalt-pier",
+            "cobalt-pier",
+            "pump"
+          ]
+        },
+        {
+          "id": "fx-065-mine",
+          "text": "Amber kiln pump inspection checklist",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "amber-kiln",
+            "pump"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f65",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Review afternoon maintenance items.",
+          "recall_calls": [
+            {
+              "tag": "pump",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-065-mine"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F66_hc4_same_project_boost_200_within_tier",
+      "category": "hc4_project_matching",
+      "description": "Same-project entry (Rank 760 + 200 = 960) beats global entry (Rank 900) in same fullMatch/matchedTerms tier",
+      "pool": [
+        {
+          "id": "fx-066-global",
+          "text": "Global valve grease schedule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "valve"
+          ]
+        },
+        {
+          "id": "fx-066-proj",
+          "text": "Amber kiln valve grease schedule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 760,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "valve"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f66",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Review lubrication routine.",
+          "recall_calls": [
+            {
+              "tag": "valve",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-066-proj",
+                  "fx-066-global"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F67_hc4_global_entries_preserved",
+      "category": "hc4_project_matching",
+      "description": "Unscoped global entries remain visible when project filter is active",
+      "pool": [
+        {
+          "id": "fx-067-other",
+          "text": "Other project fern atlas checklist",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 960,
+          "subjects": [
+            "scope:project:fern-atlas",
+            "checklist"
+          ]
+        },
+        {
+          "id": "fx-067-global",
+          "text": "General safety goggles checklist",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "scope:global",
+            "checklist"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f67",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Check safety list.",
+          "recall_calls": [
+            {
+              "tag": "checklist",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-067-global"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F68_hc4_prefix_and_bare_slug_equivalent",
+      "category": "hc4_project_matching",
+      "description": "Bare slug subject matches identically to scope:project:<slug> with +200 boost",
+      "pool": [
+        {
+          "id": "fx-068-global",
+          "text": "General gasket torque rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "gasket"
+          ]
+        },
+        {
+          "id": "fx-068-bare",
+          "text": "Amber kiln gasket torque rule (bare slug)",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 780,
+          "subjects": [
+            "amber-kiln",
+            "gasket"
+          ]
+        },
+        {
+          "id": "fx-068-pref",
+          "text": "Amber kiln gasket torque rule (prefix)",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 770,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "gasket"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f68",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Torque check.",
+          "recall_calls": [
+            {
+              "tag": "gasket",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-068-bare",
+                  "fx-068-pref",
+                  "fx-068-global"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F69_hc4_bare_display_name_equivalence",
+      "category": "hc4_project_matching",
+      "description": "Leader bound to (slug='amber-kiln', name='琥珀窑炉') matches bare CJK project name in leader project and recall",
+      "pool": [
+        {
+          "id": "fx-069-name",
+          "text": "琥珀窑炉耐火砖接缝采用高铝泥浆",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "琥珀窑炉",
+            "泥浆"
+          ]
+        },
+        {
+          "id": "fx-069-global",
+          "text": "通用泥浆拌和后两小时内用完",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "泥浆"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f69-lp",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "amber-kiln",
+          "bound_project_name": "琥珀窑炉",
+          "query": "巡检窑体。",
+          "expect": {
+            "leader_project_ids": [
+              "fx-069-name"
+            ],
+            "leader_project_section": "- 本方向绑定项目的扩展记忆（琥珀窑炉）：\n  - 琥珀窑炉耐火砖接缝采用高铝泥浆\n"
+          }
+        },
+        {
+          "session": "s-f69-dq",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "amber-kiln",
+          "bound_project_name": "琥珀窑炉",
+          "skip_context": true,
+          "recall_calls": [
+            {
+              "tag": "泥浆"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-069-name",
+                  "fx-069-global"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F70_hc4_project_normalization",
+      "category": "hc4_project_matching",
+      "description": "Explicit project '  SCOPE:PROJECT:Amber-Kiln  ' normalizes to 'amber-kiln'",
+      "pool": [
+        {
+          "id": "fx-070-other",
+          "text": "Cobalt pier filter change",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "scope:project:cobalt-pier",
+            "filter"
+          ]
+        },
+        {
+          "id": "fx-070-mine",
+          "text": "Amber kiln filter change",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "SCOPE:PROJECT:AMBER-KILN",
+            "filter"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f70",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Review intake maintenance.",
+          "recall_calls": [
+            {
+              "tag": "filter",
+              "project": "  SCOPE:PROJECT:Amber-Kiln  "
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-070-mine"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F71_hc4_explicit_other_scope_blocks_bare_bleed",
+      "category": "hc4_project_matching",
+      "description": "Entry explicitly scoped to cobalt-pier that also mentions bare amber-kiln is still excluded for amber-kiln",
+      "pool": [
+        {
+          "id": "fx-071-bleed",
+          "text": "Cobalt pier ships clay crates to amber-kiln dock",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 920,
+          "subjects": [
+            "scope:project:cobalt-pier",
+            "amber-kiln",
+            "crates"
+          ]
+        },
+        {
+          "id": "fx-071-mine",
+          "text": "Amber kiln unloads clay crates on west ramp",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 800,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "crates"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f71",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Review freight receiving routine.",
+          "recall_calls": [
+            {
+              "tag": "crates",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-071-mine"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F72_hc4_g4_tier_order_preserved_no_rctx",
+      "category": "hc4_project_matching",
+      "description": "Global entry matching 2/2 terms (fullMatch) stays ahead of same-project +200 entry matching 1/2 terms",
+      "pool": [
+        {
+          "id": "fx-072-global-full",
+          "text": "Verify kiln chimney draft gauge calibration",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 700,
+          "subjects": [
+            "chimney",
+            "draft"
+          ]
+        },
+        {
+          "id": "fx-072-proj-partial",
+          "text": "Amber kiln chimney brick note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "chimney"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f72",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Review afternoon kiln inspection.",
+          "recall_calls": [
+            {
+              "tag": "chimney draft",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-072-global-full",
+                  "fx-072-proj-partial"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F73_hc4_exact_200_boost_arithmetic",
+      "category": "hc4_project_matching",
+      "description": "Global entry (Rank 960) beats same-project entry (Rank 700 + 200 = 900) when score gap exceeds 200",
+      "pool": [
+        {
+          "id": "fx-073-global-hi",
+          "text": "High-rank global bearing inspection",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 960,
+          "subjects": [
+            "bearing"
+          ]
+        },
+        {
+          "id": "fx-073-proj-lo",
+          "text": "Low-rank amber kiln bearing inspection",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 700,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "bearing"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f73",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Inspect bearings.",
+          "recall_calls": [
+            {
+              "tag": "bearing",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-073-global-hi",
+                  "fx-073-proj-lo"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F74_hc4_project_only_query_empty_tag",
+      "category": "hc4_project_matching",
+      "description": "decisions_query with empty tag and non-empty project excludes other projects and boosts same project",
+      "pool": [
+        {
+          "id": "fx-074-other",
+          "text": "Quartz mill thread tension rule",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "scope:project:quartz-mill"
+          ]
+        },
+        {
+          "id": "fx-074-global",
+          "text": "General workshop broom placement",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "scope:global"
+          ]
+        },
+        {
+          "id": "fx-074-mine",
+          "text": "Amber kiln brick storage rack",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 780,
+          "subjects": [
+            "scope:project:amber-kiln"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f74",
+          "entry_point": "main",
+          "lang": "en",
+          "query": "Workshop review.",
+          "recall_calls": [
+            {
+              "tag": "",
+              "project": "amber-kiln"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-074-mine",
+                  "fx-074-global"
+                ],
+                "effective_project_slug": "amber-kiln"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F75_hc4_leader_auto_fallback_bound_project",
+      "category": "hc4_project_matching",
+      "description": "Leader decisions_query with empty explicit project automatically falls back to bound direction.Project",
+      "pool": [
+        {
+          "id": "fx-075-other",
+          "text": "Moss ferry ticket printer ribbon",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "scope:project:moss-ferry",
+            "ribbon"
+          ]
+        },
+        {
+          "id": "fx-075-global",
+          "text": "Standard ribbon archival ink note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 880,
+          "subjects": [
+            "ribbon"
+          ]
+        },
+        {
+          "id": "fx-075-bound",
+          "text": "Fern atlas specimen label ribbon",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 760,
+          "subjects": [
+            "scope:project:fern-atlas",
+            "ribbon"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f75",
+          "entry_point": "leader",
+          "lang": "en",
+          "bound_project_slug": "fern-atlas",
+          "bound_project_name": "Fern Atlas",
+          "skip_context": true,
+          "recall_calls": [
+            {
+              "tag": "ribbon",
+              "project": ""
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-075-bound",
+                  "fx-075-global"
+                ],
+                "effective_project_slug": "fern-atlas"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F76_hc4_leader_explicit_project_overrides_bound",
+      "category": "hc4_project_matching",
+      "description": "Explicit project parameter on leader overrides bound direction.Project",
+      "pool": [
+        {
+          "id": "fx-076-bound",
+          "text": "Fern atlas drying press note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 940,
+          "subjects": [
+            "scope:project:fern-atlas",
+            "press"
+          ]
+        },
+        {
+          "id": "fx-076-explicit",
+          "text": "Quartz mill fabric press note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 780,
+          "subjects": [
+            "scope:project:quartz-mill",
+            "press"
+          ]
+        },
+        {
+          "id": "fx-076-global",
+          "text": "General press calibration note",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "press"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f76",
+          "entry_point": "leader",
+          "lang": "en",
+          "bound_project_slug": "fern-atlas",
+          "bound_project_name": "Fern Atlas",
+          "skip_context": true,
+          "recall_calls": [
+            {
+              "tag": "press",
+              "project": "quartz-mill"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-076-explicit",
+                  "fx-076-global"
+                ],
+                "effective_project_slug": "quartz-mill"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F77_hc4_main_chat_never_infers_project",
+      "category": "hc4_project_matching",
+      "description": "Main chat leaves effective project empty when explicit project is omitted even if query names a project",
+      "pool": [
+        {
+          "id": "fx-077-other",
+          "text": "Cobalt pier cable spool inventory",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 930,
+          "subjects": [
+            "scope:project:cobalt-pier",
+            "spool"
+          ]
+        },
+        {
+          "id": "fx-077-amber",
+          "text": "Amber kiln wire spool inventory",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 810,
+          "subjects": [
+            "scope:project:amber-kiln",
+            "spool"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f77",
+          "entry_point": "main",
+          "lang": "en",
+          "bound_project_slug": "amber-kiln",
+          "query": "Review amber-kiln stockroom ledger.",
+          "recall_calls": [
+            {
+              "tag": "spool",
+              "project": ""
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-077-other",
+                  "fx-077-amber"
+                ],
+                "effective_project_slug": ""
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "F78_hc4_leader_section_and_dq_unified_parity",
+      "category": "hc4_project_matching",
+      "description": "Leader project section and decisions_query agree 1:1 on prefix, bare-slug, bare-name, other-project, and global entries",
+      "pool": [
+        {
+          "id": "fx-078-pref",
+          "text": "Opal cupola prefix shutter log",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 860,
+          "subjects": [
+            "scope:project:opal-cupola",
+            "shutter"
+          ]
+        },
+        {
+          "id": "fx-078-bare",
+          "text": "Opal cupola bare shutter log",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 850,
+          "subjects": [
+            "opal-cupola",
+            "shutter"
+          ]
+        },
+        {
+          "id": "fx-078-name",
+          "text": "棱镜穹顶快门保养记录",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 840,
+          "subjects": [
+            "棱镜穹顶",
+            "shutter"
+          ]
+        },
+        {
+          "id": "fx-078-other",
+          "text": "Cedar depot shutter door lock",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 950,
+          "subjects": [
+            "scope:project:cedar-depot",
+            "shutter"
+          ]
+        },
+        {
+          "id": "fx-078-global",
+          "text": "General shutter grease spec",
+          "facet": "workflow",
+          "status": "active",
+          "rank": 900,
+          "subjects": [
+            "shutter"
+          ]
+        }
+      ],
+      "turns": [
+        {
+          "session": "s-f78-lp",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "opal-cupola",
+          "bound_project_name": "棱镜穹顶",
+          "query": "例行检查。",
+          "expect": {
+            "leader_project_ids": [
+              "fx-078-pref",
+              "fx-078-bare",
+              "fx-078-name"
+            ]
+          }
+        },
+        {
+          "session": "s-f78-dq",
+          "entry_point": "leader",
+          "lang": "zh-Hans",
+          "bound_project_slug": "opal-cupola",
+          "bound_project_name": "棱镜穹顶",
+          "skip_context": true,
+          "recall_calls": [
+            {
+              "tag": "shutter"
+            }
+          ],
+          "expect": {
+            "recall_results": [
+              {
+                "ids": [
+                  "fx-078-pref",
+                  "fx-078-bare",
+                  "fx-078-name",
+                  "fx-078-global"
+                ],
+                "effective_project_slug": "opal-cupola"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

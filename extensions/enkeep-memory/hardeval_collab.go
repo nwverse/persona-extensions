@@ -4620,18 +4620,20 @@ type dev58AttributionRow struct {
 }
 
 type carPreflightRoundMetrics struct {
-	Round                   string  `json:"round"`
-	TagPlanSHA256           string  `json:"tag_plan_sha256"`
-	CasesTotal              int     `json:"cases_total"`
-	CasesWithTags           int     `json:"cases_with_tags"`
-	TotalTagCalls           int     `json:"total_tag_calls"`
-	Arm0RecallMeanLines     float64 `json:"arm0_recall_mean_lines"`
-	Arm0RecallMeanBytes     float64 `json:"arm0_recall_mean_bytes"`
-	Arm0EntityMeanLines     float64 `json:"arm0_entity_mean_lines"`
-	Arm0EntityMeanBytes     float64 `json:"arm0_entity_mean_bytes"`
-	Arm0WeakRelInRecall     int     `json:"arm0_weak_rel_in_recall"`
-	Arm0PortraitSummaryHits int     `json:"arm0_portrait_summary_hits"`
-	Arm0StandingDupInRecall int     `json:"arm0_standing_dup_in_recall"`
+	Round                   string                  `json:"round"`
+	TagPlanSHA256           string                  `json:"tag_plan_sha256"`
+	CasesTotal              int                     `json:"cases_total"`
+	CasesWithTags           int                     `json:"cases_with_tags"`
+	TotalTagCalls           int                     `json:"total_tag_calls"`
+	Arm0RecallMeanLines     float64                 `json:"arm0_recall_mean_lines"`
+	Arm0RecallMeanBytes     float64                 `json:"arm0_recall_mean_bytes"`
+	Arm0EntityMeanLines     float64                 `json:"arm0_entity_mean_lines"`
+	Arm0EntityMeanBytes     float64                 `json:"arm0_entity_mean_bytes"`
+	Arm0WeakRelInRecall     int                     `json:"arm0_weak_rel_in_recall"`
+	Arm0PortraitSummaryHits int                     `json:"arm0_portrait_summary_hits"`
+	Arm0StandingDupInRecall int                     `json:"arm0_standing_dup_in_recall"`
+	Arm0WithinTurnDups      *hubWithinTurnDupCounts `json:"arm0_within_turn_dups,omitempty"`
+	Arm0MaxCallBytes        int                     `json:"arm0_max_call_bytes,omitempty"`
 	// Attribution coverage (computed when -attribution is supplied)
 	S0AttrCount              int     `json:"s0_attr_count"`
 	S0Arm0UnionCount         int     `json:"s0_arm0_union_count"`
@@ -4641,6 +4643,20 @@ type carPreflightRoundMetrics struct {
 	Arm0RecallTargetMeanRank float64 `json:"arm0_recall_target_mean_rank"`
 	// v0.8 rank-aware delivery metrics (EDR, PDR@5, PDR@10, MRR_delivery, SNR_lines, per-facet EDR)
 	Arm0DeliveryMetrics *RankAwareDeliveryMetrics `json:"arm0_delivery_metrics,omitempty"`
+	// Arm-V8 (HC-2 2A triggered section + HC-3 turn dedup + HC-4 H1 project match; P0-12: zero extra variables)
+	ArmV8RecallMeanLines      float64                   `json:"arm_v8_recall_mean_lines,omitempty"`
+	ArmV8RecallMeanBytes      float64                   `json:"arm_v8_recall_mean_bytes,omitempty"`
+	ArmV8EntityMeanLines      float64                   `json:"arm_v8_entity_mean_lines,omitempty"`
+	ArmV8EntityMeanBytes      float64                   `json:"arm_v8_entity_mean_bytes,omitempty"`
+	ArmV8MaxCallBytes         int                       `json:"arm_v8_max_call_bytes,omitempty"`
+	ArmV8WithinTurnDups       *hubWithinTurnDupCounts   `json:"arm_v8_within_turn_dups,omitempty"`
+	ArmV8TriggeredStats       *hubTriggeredSectionStats `json:"arm_v8_triggered_stats,omitempty"`
+	ArmV8S0UnionCount         int                       `json:"arm_v8_s0_union_count,omitempty"`
+	ArmV8WorldPeopleS0Count   int                       `json:"arm_v8_world_people_s0_count,omitempty"`
+	ArmV8RecallTargetHits     int                       `json:"arm_v8_recall_target_hits,omitempty"`
+	ArmV8RecallTargetMeanRank float64                   `json:"arm_v8_recall_target_mean_rank,omitempty"`
+	ArmV8DeliveryMetrics      *RankAwareDeliveryMetrics `json:"arm_v8_delivery_metrics,omitempty"`
+	ArmV8VsArm0Delta          *carPreflightArmDelta     `json:"arm_v8_vs_arm0_delta,omitempty"`
 }
 
 type carPreflightResidentDayCheck struct {
@@ -4660,6 +4676,8 @@ type carPreflightReport struct {
 	P1Arm0EntityMirrorOn    bool                           `json:"p1_arm0_entity_mirror_on"`
 	P5ZeroRewritesOrHeaders bool                           `json:"p5_zero_rewrites_or_headers"`
 	P5Arm016KFirstHardMean  float64                        `json:"p5_arm0_16k_first_hard_mean"`
+	ArmV8Enabled            bool                           `json:"arm_v8_enabled,omitempty"`
+	ArmV8PerCallBudgetBytes int                            `json:"arm_v8_per_call_budget_bytes,omitempty"`
 	ResidentDays            []carPreflightResidentDayCheck `json:"resident_days"`
 	Rounds                  []carPreflightRoundMetrics     `json:"rounds"`
 	ServeParity             *carPreflightServeParityReport `json:"serve_parity,omitempty"`
@@ -4773,6 +4791,8 @@ func collabCarPreflight(args []string) error {
 	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen | ingested_at")
 	exportDaySlicesDir := fs.String("export-day-slices", "", "optional directory to export per-day sliced snapshot dirs for offline serve parity verification")
 	verifyServeBin := fs.String("verify-serve-bin", "", "optional path to enkeep-memory binary for live offline serve -as-of JSON-RPC isomorphism verification")
+	armV8Flag := fs.Bool("arm-v8", false, "also run v0.8 mirror Arm-V8 (HC-2 2A triggered section + HC-3 turn dedup + HC-4 H1 project match) alongside Arm-0")
+	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for HC-4 recall evaluation")
 	outDir := fs.String("out", "", "output directory for exported Arm-0 memories and preflight-report.json")
 	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
@@ -4780,6 +4800,10 @@ func collabCarPreflight(args []string) error {
 	}
 	if strings.TrimSpace(*statePath) == "" || strings.TrimSpace(*casesSpec) == "" || strings.TrimSpace(*outDir) == "" {
 		return errors.New("-state, -cases, and -out are required")
+	}
+	projectMap, err := loadProjectMapFile(*projectMapPath)
+	if err != nil {
+		return err
 	}
 	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
 	if err != nil {
@@ -4900,11 +4924,18 @@ func collabCarPreflight(args []string) error {
 		CasesCount:              len(incs),
 		P1Arm0EntityMirrorOn:    true,
 		P5ZeroRewritesOrHeaders: true,
+		ArmV8Enabled:            *armV8Flag,
+	}
+	if *armV8Flag {
+		report.ArmV8PerCallBudgetBytes = hubRecallMaxBytes
 	}
 
 	// Build per-day standing sets & Hub pools once and reuse across rounds (1 day in RAM at a time).
 	arm0MemByRound := make([]map[string]string, len(roundPlans))
 	arm0EntByRound := make([]map[string]string, len(roundPlans))
+	armV8MemByRound := make([]map[string]string, len(roundPlans))
+	armV8TrigByRound := make([]map[string]string, len(roundPlans))
+	armV8EntByRound := make([]map[string]string, len(roundPlans))
 	roundMetrics := make([]carPreflightRoundMetrics, len(roundPlans))
 	arm0RecallRankSum := make([]int, len(roundPlans))
 	arm0RecallLinesSum := make([]int, len(roundPlans))
@@ -4912,10 +4943,29 @@ func collabCarPreflight(args []string) error {
 	arm0EntLinesSum := make([]int, len(roundPlans))
 	arm0EntBytesSum := make([]int, len(roundPlans))
 	arm0RankCases := make([][]DeliveryRankCaseInput, len(roundPlans))
+	arm0DupsByRound := make([]hubWithinTurnDupCounts, len(roundPlans))
+	armV8RecallRankSum := make([]int, len(roundPlans))
+	armV8RecallLinesSum := make([]int, len(roundPlans))
+	armV8RecallBytesSum := make([]int, len(roundPlans))
+	armV8EntLinesSum := make([]int, len(roundPlans))
+	armV8EntBytesSum := make([]int, len(roundPlans))
+	armV8RankCases := make([][]DeliveryRankCaseInput, len(roundPlans))
+	armV8DupsByRound := make([]hubWithinTurnDupCounts, len(roundPlans))
+	armV8TrigStats := make([]hubTriggeredSectionStats, len(roundPlans))
 
 	for ri, rp := range roundPlans {
 		arm0MemByRound[ri] = map[string]string{}
 		arm0EntByRound[ri] = map[string]string{}
+		if *armV8Flag {
+			armV8MemByRound[ri] = map[string]string{}
+			armV8TrigByRound[ri] = map[string]string{}
+			armV8EntByRound[ri] = map[string]string{}
+			armV8TrigStats[ri] = hubTriggeredSectionStats{
+				MaxItemsCap:    hubTriggeredMaxItems,
+				MaxBytesCap:    hubTriggeredMaxBytes,
+				ZeroCapsBreach: true,
+			}
+		}
 		roundMetrics[ri] = carPreflightRoundMetrics{
 			Round:         rp.name,
 			TagPlanSHA256: rp.sha256,
@@ -5005,6 +5055,11 @@ func collabCarPreflight(args []string) error {
 			arm0MemByRound[ri]["4096/resident/"+d] = res4A0
 			arm0MemByRound[ri]["16384/resident/"+d] = res16A0
 			arm0MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+d] = res16A0
+			if *armV8Flag {
+				armV8MemByRound[ri]["4096/resident/"+d] = res4A0
+				armV8MemByRound[ri]["16384/resident/"+d] = res16A0
+				armV8MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+d] = res16A0
+			}
 
 			for _, inc := range dayIncs {
 				tags := rp.tags[inc.ID]
@@ -5034,6 +5089,66 @@ func collabCarPreflight(args []string) error {
 				arm0MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+inc.ID] = "tags=" + strings.Join(tags, ", ") + "\n" + entSecA0 + recA0
 				arm0EntByRound[ri][inc.ID] = entSecA0
 
+				var v8Res hubArmV8TurnResult
+				if *armV8Flag {
+					a0Dup, a0MaxCall := hubRecallArm0PerCallStats(poolA0, tags, hubVisible, standIDsA0, standTextsA0, entHitsA0, decisionsQueryMaxBytes)
+					arm0DupsByRound[ri].Add(a0Dup)
+					if a0MaxCall > roundMetrics[ri].Arm0MaxCallBytes {
+						roundMetrics[ri].Arm0MaxCallBytes = a0MaxCall
+					}
+					expProj := ""
+					if projectMap != nil {
+						expProj = projectMap[inc.ID]
+					}
+					v8Res = hubReplayTurnArmV8(
+						fmt.Sprintf("car-%s-%s", rp.name, inc.ID),
+						poolA0,
+						hubVisible,
+						nil,
+						res16A0Lines,
+						inc.Situation,
+						tags,
+						expProj,
+						nil,
+						hubRecallMaxBytes,
+					)
+					armV8RecallLinesSum[ri] += len(v8Res.RecallHits)
+					armV8RecallBytesSum[ri] += v8Res.RecallBytes
+					armV8EntLinesSum[ri] += len(v8Res.Context.EntityEntries)
+					armV8EntBytesSum[ri] += v8Res.Context.EntityBytes
+					if v8Res.MaxCallBytes > roundMetrics[ri].ArmV8MaxCallBytes {
+						roundMetrics[ri].ArmV8MaxCallBytes = v8Res.MaxCallBytes
+					}
+					armV8DupsByRound[ri].Add(v8Res.DupCounts)
+
+					ts := &armV8TrigStats[ri]
+					trigN := len(v8Res.Context.TriggeredEntries)
+					trigB := v8Res.Context.TriggeredBytes
+					ts.RawTotalHits += v8Res.Context.TriggeredRawHits
+					if trigN > 0 {
+						ts.ActiveTurns++
+						ts.TotalItems += trigN
+						ts.TotalBytes += trigB
+					}
+					if trigN > ts.MaxItems {
+						ts.MaxItems = trigN
+					}
+					if trigB > ts.MaxBytes {
+						ts.MaxBytes = trigB
+					}
+					if v8Res.Context.TriggeredOverCap {
+						ts.OverCapTurns++
+					}
+					if trigN > hubTriggeredMaxItems || trigB > hubTriggeredMaxBytes {
+						ts.ZeroCapsBreach = false
+					}
+
+					armV8MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+inc.ID] = "tags=" + strings.Join(tags, ", ") + "\n" +
+						v8Res.Context.TriggeredSection + v8Res.Context.EntitySection + v8Res.RecallText
+					armV8TrigByRound[ri][inc.ID] = v8Res.Context.TriggeredSection
+					armV8EntByRound[ri][inc.ID] = v8Res.Context.EntitySection
+				}
+
 				// Delivery coverage, target rank, and v0.8 rank-aware delivery metrics (EDR, PDR@5, PDR@10, MRR_delivery, SNR_lines, per-facet EDR).
 				var caseTargetIDs []string
 				var attrRow *dev58AttributionRow
@@ -5054,6 +5169,17 @@ func collabCarPreflight(args []string) error {
 						EntityLines:     expandEntryLineCoverage(st, ls, ov, entHitsA0),
 						RecallLines:     expandEntryLineCoverage(st, ls, ov, hitsA0),
 					})
+					if *armV8Flag {
+						armV8RankCases[ri] = append(armV8RankCases[ri], DeliveryRankCaseInput{
+							CaseID:          inc.ID,
+							Facets:          facets,
+							TargetIDs:       caseTargetIDs,
+							StandingCovered: standCovA0,
+							TriggeredLines:  expandEntryLineCoverage(st, ls, ov, v8Res.Context.TriggeredEntries),
+							EntityLines:     expandEntryLineCoverage(st, ls, ov, v8Res.Context.EntityEntries),
+							RecallLines:     expandEntryLineCoverage(st, ls, ov, v8Res.RecallHits),
+						})
+					}
 				}
 				if attrRow != nil {
 					arow := *attrRow
@@ -5077,8 +5203,11 @@ func collabCarPreflight(args []string) error {
 							}
 							return false
 						}
-						unionCov := func(standCov map[string]bool, recHits, entHits []memsrc.Entry) map[string]bool {
-							ids := append(collectIDs(recHits), collectIDs(entHits)...)
+						unionCov := func(standCov map[string]bool, sets ...[]memsrc.Entry) map[string]bool {
+							var ids []string
+							for _, s := range sets {
+								ids = append(ids, collectIDs(s)...)
+							}
 							cov := expandDeliveredIDs(st, ls, ov, ids)
 							for k := range standCov {
 								cov[k] = true
@@ -5115,6 +5244,29 @@ func collabCarPreflight(args []string) error {
 								arm0RecallRankSum[ri] += pos + 1
 							}
 						}
+
+						if *armV8Flag {
+							covV8 := unionCov(standCovA0, v8Res.Context.TriggeredEntries, v8Res.Context.EntityEntries, v8Res.RecallHits)
+							if hitAny(covV8) {
+								roundMetrics[ri].ArmV8S0UnionCount++
+								if isWP {
+									roundMetrics[ri].ArmV8WorldPeopleS0Count++
+								}
+							}
+							if len(v8Res.Context.TriggeredEntries) > 0 {
+								tcov := expandDeliveredIDs(st, ls, ov, collectIDs(v8Res.Context.TriggeredEntries))
+								if hitAny(tcov) {
+									armV8TrigStats[ri].TargetHits++
+								}
+							}
+							for pos, h := range v8Res.RecallHits {
+								hcov := expandDeliveredIDs(st, ls, ov, []string{h.ID})
+								if hitAny(hcov) {
+									roundMetrics[ri].ArmV8RecallTargetHits++
+									armV8RecallRankSum[ri] += pos + 1
+								}
+							}
+						}
 					}
 				}
 			}
@@ -5141,12 +5293,40 @@ func collabCarPreflight(args []string) error {
 			dm0 := computeRankAwareDeliveryMetrics(arm0RankCases[ri])
 			m.Arm0DeliveryMetrics = &dm0
 		}
+		if *armV8Flag {
+			d0 := arm0DupsByRound[ri]
+			m.Arm0WithinTurnDups = &d0
+			d8 := armV8DupsByRound[ri]
+			m.ArmV8WithinTurnDups = &d8
+			m.ArmV8RecallMeanLines = float64(armV8RecallLinesSum[ri]) / nTagged
+			m.ArmV8RecallMeanBytes = float64(armV8RecallBytesSum[ri]) / nTagged
+			m.ArmV8EntityMeanLines = float64(armV8EntLinesSum[ri]) / nCases
+			m.ArmV8EntityMeanBytes = float64(armV8EntBytesSum[ri]) / nCases
+			if m.ArmV8RecallTargetHits > 0 {
+				m.ArmV8RecallTargetMeanRank = float64(armV8RecallRankSum[ri]) / float64(m.ArmV8RecallTargetHits)
+			}
+			ts := armV8TrigStats[ri]
+			ts.MeanItems = float64(ts.TotalItems) / nCases
+			ts.MeanBytes = float64(ts.TotalBytes) / nCases
+			m.ArmV8TriggeredStats = &ts
+			if len(armV8RankCases[ri]) > 0 {
+				dm8 := computeRankAwareDeliveryMetrics(armV8RankCases[ri])
+				m.ArmV8DeliveryMetrics = &dm8
+			}
+			m.ArmV8VsArm0Delta = computeCarPreflightArmDelta(m.Arm0DeliveryMetrics, m.ArmV8DeliveryMetrics, m.Arm0WithinTurnDups, m.ArmV8WithinTurnDups)
+		}
 		report.Rounds = append(report.Rounds, *m)
 
-		for fn, payload := range map[string]any{
+		exports := map[string]any{
 			fmt.Sprintf("arm0-%s-memories.json", rp.name):        arm0MemByRound[ri],
 			fmt.Sprintf("arm0-%s-entity-sections.json", rp.name): arm0EntByRound[ri],
-		} {
+		}
+		if *armV8Flag {
+			exports[fmt.Sprintf("armv8-%s-memories.json", rp.name)] = armV8MemByRound[ri]
+			exports[fmt.Sprintf("armv8-%s-triggered-sections.json", rp.name)] = armV8TrigByRound[ri]
+			exports[fmt.Sprintf("armv8-%s-entity-sections.json", rp.name)] = armV8EntByRound[ri]
+		}
+		for fn, payload := range exports {
 			raw, err := json.MarshalIndent(payload, "", " ")
 			if err != nil {
 				return err

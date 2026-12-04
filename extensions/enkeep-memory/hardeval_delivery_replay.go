@@ -525,41 +525,49 @@ func loadTagPlanFromRun(runDir, cacheDir, memoriesPath, tagPlanPath, mdl string,
 
 // deliveryReplayCaseReport holds per-incident 0-model replay diagnostics (strictly anonymized: no raw quotes or tags).
 type deliveryReplayCaseReport struct {
-	ID                  string              `json:"id"`
-	Day                 string              `json:"day"`
-	HasPriorMemory      bool                `json:"has_prior_memory"`
-	TargetCategories    []string            `json:"target_categories,omitempty"`
-	TargetIDs           []string            `json:"target_ids,omitempty"`
-	LineageIDsCount     int                 `json:"lineage_ids_count"`
-	AdmittedToPool      bool                `json:"admitted_to_pool"`
-	AdmittedIDs         []string            `json:"admitted_ids,omitempty"`
-	WithheldIDs         []string            `json:"withheld_ids,omitempty"`
-	WithheldReasons     map[string]string   `json:"withheld_reasons,omitempty"`
-	TagCount            int                 `json:"tag_count"`
-	TagTraces           []hubRecallTagTrace `json:"tag_traces,omitempty"`
-	BestMatchedTerms    int                 `json:"best_matched_terms"`
-	BestTotalTerms      int                 `json:"best_total_terms"`
-	BestFullMatch       bool                `json:"best_full_match"`
-	BestWindowRank      int                 `json:"best_window_rank"` // 1-based; 0 = did not match any term
-	BestScore           int                 `json:"best_score"`
-	BestEntryRank       int                 `json:"best_entry_rank"`
-	BestTargetID        string              `json:"best_target_id,omitempty"`
-	BestByteStart       int                 `json:"best_byte_start,omitempty"`
-	BestByteEnd         int                 `json:"best_byte_end,omitempty"`
-	TruncatedAtByte     int                 `json:"truncated_at_byte,omitempty"` // byte offset if skipped by maxBytes
-	SkippedByBudget     bool                `json:"skipped_by_budget,omitempty"`
-	DeliveredInStanding bool                `json:"delivered_in_standing"`
-	DeliveredInRecall   bool                `json:"delivered_in_recall"`
-	Delivered           bool                `json:"delivered"`
-	DeliveredRate       float64             `json:"delivered_rate"` // mean across repeats
-	DeliveredIDs        []string            `json:"delivered_ids,omitempty"`
-	RecallBytes         int                 `json:"recall_bytes"`
-	RecallHitCount      int                 `json:"recall_hit_count"`
-	RecallTierCCount    int                 `json:"recall_tier_c_count"`
-	RecallTierCShare    float64             `json:"recall_tier_c_share"`
-	BaselineDelivered   *bool               `json:"baseline_delivered,omitempty"`
-	Displaced           bool                `json:"displaced,omitempty"`
-	Gained              bool                `json:"gained,omitempty"`
+	ID                   string                  `json:"id"`
+	Day                  string                  `json:"day"`
+	HasPriorMemory       bool                    `json:"has_prior_memory"`
+	TargetCategories     []string                `json:"target_categories,omitempty"`
+	TargetIDs            []string                `json:"target_ids,omitempty"`
+	LineageIDsCount      int                     `json:"lineage_ids_count"`
+	AdmittedToPool       bool                    `json:"admitted_to_pool"`
+	AdmittedIDs          []string                `json:"admitted_ids,omitempty"`
+	WithheldIDs          []string                `json:"withheld_ids,omitempty"`
+	WithheldReasons      map[string]string       `json:"withheld_reasons,omitempty"`
+	TagCount             int                     `json:"tag_count"`
+	TagTraces            []hubRecallTagTrace     `json:"tag_traces,omitempty"`
+	BestMatchedTerms     int                     `json:"best_matched_terms"`
+	BestTotalTerms       int                     `json:"best_total_terms"`
+	BestFullMatch        bool                    `json:"best_full_match"`
+	BestWindowRank       int                     `json:"best_window_rank"` // 1-based; 0 = did not match any term
+	BestScore            int                     `json:"best_score"`
+	BestEntryRank        int                     `json:"best_entry_rank"`
+	BestTargetID         string                  `json:"best_target_id,omitempty"`
+	BestByteStart        int                     `json:"best_byte_start,omitempty"`
+	BestByteEnd          int                     `json:"best_byte_end,omitempty"`
+	TruncatedAtByte      int                     `json:"truncated_at_byte,omitempty"` // byte offset if skipped by maxBytes
+	SkippedByBudget      bool                    `json:"skipped_by_budget,omitempty"`
+	DeliveredInStanding  bool                    `json:"delivered_in_standing"`
+	DeliveredInTriggered bool                    `json:"delivered_in_triggered,omitempty"`
+	DeliveredInEntity    bool                    `json:"delivered_in_entity,omitempty"`
+	DeliveredInRecall    bool                    `json:"delivered_in_recall"`
+	Delivered            bool                    `json:"delivered"`
+	DeliveredRate        float64                 `json:"delivered_rate"` // mean across repeats
+	DeliveredIDs         []string                `json:"delivered_ids,omitempty"`
+	TriggeredHitCount    int                     `json:"triggered_hit_count,omitempty"`
+	TriggeredBytes       int                     `json:"triggered_bytes,omitempty"`
+	EntityHitCount       int                     `json:"entity_hit_count,omitempty"`
+	EntityBytes          int                     `json:"entity_bytes,omitempty"`
+	RecallBytes          int                     `json:"recall_bytes"`
+	RecallHitCount       int                     `json:"recall_hit_count"`
+	RecallTierCCount     int                     `json:"recall_tier_c_count"`
+	RecallTierCShare     float64                 `json:"recall_tier_c_share"`
+	MaxCallBytes         int                     `json:"max_call_bytes,omitempty"`
+	WithinTurnDups       *hubWithinTurnDupCounts `json:"within_turn_dups,omitempty"`
+	BaselineDelivered    *bool                   `json:"baseline_delivered,omitempty"`
+	Displaced            bool                    `json:"displaced,omitempty"`
+	Gained               bool                    `json:"gained,omitempty"`
 }
 
 // deliveryReplayBudgetSummary summarizes one budget's 0-model replay and V7-2 gate checks.
@@ -576,6 +584,8 @@ type deliveryReplayBudgetSummary struct {
 	DeliveredAnyRepeatCount   int                        `json:"delivered_any_repeat_count"`
 	DeliveredMeanCount        float64                    `json:"delivered_mean_count"`
 	DeliveredStandingCount    int                        `json:"delivered_standing_count"`
+	DeliveredTriggeredCount   int                        `json:"delivered_triggered_count,omitempty"`
+	DeliveredEntityCount      int                        `json:"delivered_entity_count,omitempty"`
 	DeliveredRecallCount      int                        `json:"delivered_recall_count"`
 	MatchedButTruncatedCount  int                        `json:"matched_but_truncated_count"`
 	AdmittedButUnmatchedCount int                        `json:"admitted_but_unmatched_count"`
@@ -592,6 +602,11 @@ type deliveryReplayBudgetSummary struct {
 	DisplacedIDs              []string                   `json:"displaced_ids,omitempty"`
 	GainedIDs                 []string                   `json:"gained_ids,omitempty"`
 	RetainedIDs               []string                   `json:"retained_ids,omitempty"`
+	PerCallBudgetBytes        int                        `json:"per_call_budget_bytes,omitempty"`
+	MaxCallBytes              int                        `json:"max_call_bytes,omitempty"`
+	WithinTurnDups            *hubWithinTurnDupCounts    `json:"within_turn_dups,omitempty"`
+	Arm0WithinTurnDups        *hubWithinTurnDupCounts    `json:"arm0_within_turn_dups,omitempty"`
+	TriggeredStats            *hubTriggeredSectionStats  `json:"triggered_stats,omitempty"`
 	DeliveryMetrics           *RankAwareDeliveryMetrics  `json:"delivery_metrics,omitempty"`
 	GatePass                  bool                       `json:"gate_pass"`
 	GateChecks                map[string]bool            `json:"gate_checks"`
@@ -605,6 +620,7 @@ type inboxDayPair struct {
 
 type deliveryReplayReport struct {
 	Label            string                                 `json:"label"`
+	ArmMode          string                                 `json:"arm_mode,omitempty"`
 	TagSource        string                                 `json:"tag_source"`
 	TargetResolution string                                 `json:"target_resolution,omitempty"`
 	Model            string                                 `json:"model,omitempty"`
@@ -1146,6 +1162,8 @@ func hardevalDeliveryReplay(args []string) error {
 	gateMaxTierCMed := fs.Float64("gate-max-tierc-median", 0.50, "V7-2 gate threshold: maximum median Tier C share in non-empty tag windows")
 	gateMaxInboxTierC := fs.Int("gate-max-inbox-tierc", 1, "V7-2 gate threshold: maximum Tier C items in Inbox 1 KiB window")
 	enforceGate := fs.Bool("enforce-gate", false, "return non-zero error if any V7-2 gate threshold fails")
+	armV8Flag := fs.Bool("arm-v8", false, "run v0.8 mirror Arm-V8 (HC-2 2A triggered section + HC-3 turn dedup + HC-4 H1 project match)")
+	projectMapPath := fs.String("project-map", "", "optional JSON mapping incident_id -> explicit project slug for HC-4 recall")
 	outDir := fs.String("out", "", "optional directory to write delivery-replay-<label>.{json,md}")
 	label := fs.String("label", "replay", "output label")
 	promoteModeFlag := addPromoteModeFlag(fs)
@@ -1154,6 +1172,10 @@ func hardevalDeliveryReplay(args []string) error {
 	}
 	if strings.TrimSpace(*statePath) == "" {
 		return errors.New("-state is required")
+	}
+	projectMap, err := loadProjectMapFile(*projectMapPath)
+	if err != nil {
+		return err
 	}
 	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
 	if err != nil {
@@ -1259,8 +1281,13 @@ func hardevalDeliveryReplay(args []string) error {
 		SliceBy:                sliceBy,
 	}
 
+	armMode := "arm-0"
+	if *armV8Flag {
+		armMode = "arm-v8"
+	}
 	rep := deliveryReplayReport{
 		Label:       *label,
+		ArmMode:     armMode,
 		TagSource:   plan.Source,
 		Model:       plan.Model,
 		Repeats:     plan.Repeats,
@@ -1281,6 +1308,9 @@ func hardevalDeliveryReplay(args []string) error {
 	budgetRankCases := make(map[string][]DeliveryRankCaseInput, len(budgets))
 	budgetPoolSizeSum := make(map[string]int, len(budgets))
 	budgetPoolTierCSum := make(map[string]int, len(budgets))
+	budgetDups := make(map[string]*hubWithinTurnDupCounts, len(budgets))
+	budgetArm0Dups := make(map[string]*hubWithinTurnDupCounts, len(budgets))
+	budgetTrigStats := make(map[string]*hubTriggeredSectionStats, len(budgets))
 
 	for _, bk := range budgets {
 		budget := 0
@@ -1290,7 +1320,17 @@ func hardevalDeliveryReplay(args []string) error {
 			TotalIncidents:       len(set.Incidents),
 			WithheldReasonCounts: map[string]int{},
 			InboxByDay:           map[string]inboxDayPair{},
+			PerCallBudgetBytes:   *maxBytes,
 			GateChecks:           map[string]bool{},
+		}
+		budgetDups[bk] = &hubWithinTurnDupCounts{}
+		if *armV8Flag {
+			budgetArm0Dups[bk] = &hubWithinTurnDupCounts{}
+			budgetTrigStats[bk] = &hubTriggeredSectionStats{
+				MaxItemsCap:    hubTriggeredMaxItems,
+				MaxBytesCap:    hubTriggeredMaxBytes,
+				ZeroCapsBreach: true,
+			}
 		}
 		if strings.TrimSpace(*baselinePath) != "" {
 			bd, src, berr := loadBaselineReplayDelivered(*baselinePath, bk)
@@ -1405,6 +1445,8 @@ func hardevalDeliveryReplay(args []string) error {
 				standingText = mems["resident"]
 			}
 			standingNorm := norm.Q(standingText)
+			standingLines := splitNonEmptyLines(standingText)
+			standIDsMap, standTextsMap := standingIDsAndTextsFromPool(pool, nil, standingLines)
 
 			poolByID := make(map[string]memsrc.Entry, len(pool))
 			dayTierC := 0
@@ -1489,22 +1531,76 @@ func hardevalDeliveryReplay(args []string) error {
 				delRepeats := 0
 				anyRepeatDel := false
 				var repeat0Hits []memsrc.Entry
+				var repeat0TrigHits []memsrc.Entry
+				var repeat0EntHits []memsrc.Entry
 				for r := 0; r < plan.Repeats; r++ {
 					rk := fmt.Sprint(r)
 					tags := plan.Budgets[bk][rk][inc.ID]
-					recText, hits, tagTraces := hubRecallWithTrace(pool, tags, hubVisible, tierOf, *maxBytes)
+					var recText string
+					var hits []memsrc.Entry
+					var tagTraces []hubRecallTagTrace
+					var trigHits, entHits []memsrc.Entry
+					var repDups hubWithinTurnDupCounts
+					var repMaxCallBytes int
+					var v8Turn hubArmV8TurnResult
+
+					if *armV8Flag {
+						expProj := ""
+						if projectMap != nil {
+							expProj = projectMap[inc.ID]
+						}
+						v8Turn = hubReplayTurnArmV8(
+							fmt.Sprintf("replay-%s-r%d-%s", bk, r, inc.ID),
+							pool,
+							hubVisible,
+							nil,
+							standingLines,
+							inc.Situation,
+							tags,
+							expProj,
+							tierOf,
+							*maxBytes,
+						)
+						recText = v8Turn.RecallText
+						hits = v8Turn.RecallHits
+						tagTraces = v8Turn.CallTagTraces
+						trigHits = v8Turn.Context.TriggeredEntries
+						entHits = v8Turn.Context.EntityEntries
+						repDups = v8Turn.DupCounts
+						repMaxCallBytes = v8Turn.MaxCallBytes
+					} else {
+						recText, hits, tagTraces = hubRecallWithTrace(pool, tags, hubVisible, tierOf, *maxBytes)
+						_, a0Ent, _ := hubMainEntityMemorySection(pool, hubVisible, standIDsMap, standTextsMap, inc.Situation, hubMainEntityMaxBytes)
+						repDups, repMaxCallBytes = hubRecallArm0PerCallStats(pool, tags, hubVisible, standIDsMap, standTextsMap, a0Ent, *maxBytes)
+					}
 					if r == 0 {
 						repeat0Hits = hits
+						repeat0TrigHits = trigHits
+						repeat0EntHits = entHits
 					}
 					repDelRecall := false
+					repDelTrig := false
+					repDelEnt := false
 					var repDelIDs []string
+					for _, h := range trigHits {
+						if lineageSet[h.ID] {
+							repDelTrig = true
+							repDelIDs = append(repDelIDs, h.ID)
+						}
+					}
+					for _, h := range entHits {
+						if lineageSet[h.ID] {
+							repDelEnt = true
+							repDelIDs = append(repDelIDs, h.ID)
+						}
+					}
 					for _, h := range hits {
 						if lineageSet[h.ID] {
 							repDelRecall = true
 							repDelIDs = append(repDelIDs, h.ID)
 						}
 					}
-					if cr.DeliveredInStanding || repDelRecall {
+					if cr.DeliveredInStanding || repDelTrig || repDelEnt || repDelRecall {
 						delRepeats++
 						anyRepeatDel = true
 					}
@@ -1518,6 +1614,46 @@ func hardevalDeliveryReplay(args []string) error {
 						cr.TagTraces = tagTraces
 						cr.RecallBytes = len(recText)
 						cr.RecallHitCount = len(hits)
+						cr.MaxCallBytes = repMaxCallBytes
+						dCopy := repDups
+						cr.WithinTurnDups = &dCopy
+						budgetDups[bk].Add(repDups)
+						if repMaxCallBytes > sum.MaxCallBytes {
+							sum.MaxCallBytes = repMaxCallBytes
+						}
+						if *armV8Flag {
+							_, a0Ent, _ := hubMainEntityMemorySection(pool, hubVisible, standIDsMap, standTextsMap, inc.Situation, hubMainEntityMaxBytes)
+							a0Dup, _ := hubRecallArm0PerCallStats(pool, tags, hubVisible, standIDsMap, standTextsMap, a0Ent, *maxBytes)
+							budgetArm0Dups[bk].Add(a0Dup)
+							cr.TriggeredHitCount = len(trigHits)
+							cr.TriggeredBytes = v8Turn.Context.TriggeredBytes
+							cr.EntityHitCount = len(entHits)
+							cr.EntityBytes = v8Turn.Context.EntityBytes
+							cr.DeliveredInTriggered = repDelTrig
+							cr.DeliveredInEntity = repDelEnt
+							ts := budgetTrigStats[bk]
+							ts.RawTotalHits += v8Turn.Context.TriggeredRawHits
+							if len(trigHits) > 0 {
+								ts.ActiveTurns++
+								ts.TotalItems += len(trigHits)
+								ts.TotalBytes += v8Turn.Context.TriggeredBytes
+							}
+							if len(trigHits) > ts.MaxItems {
+								ts.MaxItems = len(trigHits)
+							}
+							if v8Turn.Context.TriggeredBytes > ts.MaxBytes {
+								ts.MaxBytes = v8Turn.Context.TriggeredBytes
+							}
+							if v8Turn.Context.TriggeredOverCap {
+								ts.OverCapTurns++
+							}
+							if len(trigHits) > hubTriggeredMaxItems || v8Turn.Context.TriggeredBytes > hubTriggeredMaxBytes {
+								ts.ZeroCapsBreach = false
+							}
+							if repDelTrig {
+								ts.TargetHits++
+							}
+						}
 						tierCHits := 0
 						for _, h := range hits {
 							if tierOf(h) == poolTierC {
@@ -1560,7 +1696,7 @@ func hardevalDeliveryReplay(args []string) error {
 						}
 					}
 				}
-				cr.Delivered = cr.DeliveredInStanding || cr.DeliveredInRecall
+				cr.Delivered = cr.DeliveredInStanding || cr.DeliveredInTriggered || cr.DeliveredInEntity || cr.DeliveredInRecall
 				cr.DeliveredRate = float64(delRepeats) / float64(max(1, plan.Repeats))
 
 				if hasPrior {
@@ -1578,6 +1714,12 @@ func hardevalDeliveryReplay(args []string) error {
 					sum.DeliveredMeanCount += cr.DeliveredRate
 					if cr.DeliveredInStanding {
 						sum.DeliveredStandingCount++
+					}
+					if cr.DeliveredInTriggered {
+						sum.DeliveredTriggeredCount++
+					}
+					if cr.DeliveredInEntity {
+						sum.DeliveredEntityCount++
 					}
 					if cr.DeliveredInRecall {
 						sum.DeliveredRecallCount++
@@ -1622,6 +1764,28 @@ func hardevalDeliveryReplay(args []string) error {
 							standCov[tid] = true
 						}
 					}
+					trigCov := expandEntryLineCoverage(dayBundle.daySt, slicedLedger, dayBundle.dayOv, repeat0TrigHits)
+					for idx, h := range repeat0TrigHits {
+						if lineageSet[h.ID] {
+							if trigCov[idx] == nil {
+								trigCov[idx] = map[string]bool{}
+							}
+							for _, tid := range targetIDs {
+								trigCov[idx][tid] = true
+							}
+						}
+					}
+					entCov := expandEntryLineCoverage(dayBundle.daySt, slicedLedger, dayBundle.dayOv, repeat0EntHits)
+					for idx, h := range repeat0EntHits {
+						if lineageSet[h.ID] {
+							if entCov[idx] == nil {
+								entCov[idx] = map[string]bool{}
+							}
+							for _, tid := range targetIDs {
+								entCov[idx][tid] = true
+							}
+						}
+					}
 					recCov := expandEntryLineCoverage(dayBundle.daySt, slicedLedger, dayBundle.dayOv, repeat0Hits)
 					for idx, h := range repeat0Hits {
 						if lineageSet[h.ID] {
@@ -1638,6 +1802,8 @@ func hardevalDeliveryReplay(args []string) error {
 						Facets:          resolveTargetFacets(st, ls, ov, targetIDs),
 						TargetIDs:       targetIDs,
 						StandingCovered: standCov,
+						TriggeredLines:  trigCov,
+						EntityLines:     entCov,
 						RecallLines:     recCov,
 					})
 				}
@@ -1678,6 +1844,23 @@ func hardevalDeliveryReplay(args []string) error {
 			sum.TierCShareMedian = sortedPercentile(shares, 0.50)
 			sum.TierCShareP90 = sortedPercentile(shares, 0.90)
 			sum.TierCShareMax = shares[len(shares)-1]
+		}
+		if d := budgetDups[bk]; d != nil {
+			dc := *d
+			sum.WithinTurnDups = &dc
+		}
+		if *armV8Flag {
+			if d0 := budgetArm0Dups[bk]; d0 != nil {
+				dc0 := *d0
+				sum.Arm0WithinTurnDups = &dc0
+			}
+			if ts := budgetTrigStats[bk]; ts != nil {
+				tsc := *ts
+				denom := float64(max(1, sum.TotalIncidents))
+				tsc.MeanItems = float64(tsc.TotalItems) / denom
+				tsc.MeanBytes = float64(tsc.TotalBytes) / denom
+				sum.TriggeredStats = &tsc
+			}
 		}
 		if rcases := budgetRankCases[bk]; len(rcases) > 0 {
 			dm := computeRankAwareDeliveryMetrics(rcases)
@@ -1734,8 +1917,8 @@ func formatDeliveryReplayMarkdown(rep deliveryReplayReport, minDel, maxDisp int,
 		fmt.Fprintf(&b, " | target_resolution: `%s`", rep.TargetResolution)
 	}
 	fmt.Fprintf(&b, "\n")
-	fmt.Fprintf(&b, "- promote_mode: `%s` | slice_by: `%s` | recall_max_bytes: %d | inbox_window_bytes: %d\n",
-		rep.PromoteMode, rep.SliceBy, rep.MaxBytes, rep.InboxBytes)
+	fmt.Fprintf(&b, "- arm_mode: `%s` | promote_mode: `%s` | slice_by: `%s` | recall_max_bytes: %d | inbox_window_bytes: %d\n",
+		rep.ArmMode, rep.PromoteMode, rep.SliceBy, rep.MaxBytes, rep.InboxBytes)
 
 	var bks []string
 	for bk := range rep.ByBudget {
@@ -1755,6 +1938,16 @@ func formatDeliveryReplayMarkdown(rep deliveryReplayReport, minDel, maxDisp int,
 		if dm := s.DeliveryMetrics; dm != nil && dm.CasesWithTargets > 0 {
 			fmt.Fprintf(&b, "| rank-aware delivery (n=%d) | EDR=%.1f%%, PDR@5=%.1f%%, PDR@10=%.1f%%, MRR=%.4f, SNR_lines=%.3f (%d/%d) |\n",
 				dm.CasesWithTargets, 100*dm.EDR, 100*dm.PDR5, 100*dm.PDR10, dm.MRRDelivery, dm.SNRLines, dm.DynamicTargetLines, dm.DynamicTotalLines)
+		}
+		if s.WithinTurnDups != nil {
+			fmt.Fprintf(&b, "| within-turn duplicates (stand/trig/ent/cross/total) | %d / %d / %d / %d / **%d** (max_call_bytes=%d / %d) |\n",
+				s.WithinTurnDups.StandingInRecall, s.WithinTurnDups.TriggeredInRecall, s.WithinTurnDups.EntityInRecall,
+				s.WithinTurnDups.CrossCallInRecall, s.WithinTurnDups.Total, s.MaxCallBytes, s.PerCallBudgetBytes)
+		}
+		if s.TriggeredStats != nil {
+			fmt.Fprintf(&b, "| 2A triggered section | active_turns=%d, mean_items=%.2f (max=%d/%d), mean_bytes=%.1f (max=%d/%d), over_cap=%d, target_hits=%d |\n",
+				s.TriggeredStats.ActiveTurns, s.TriggeredStats.MeanItems, s.TriggeredStats.MaxItems, s.TriggeredStats.MaxItemsCap,
+				s.TriggeredStats.MeanBytes, s.TriggeredStats.MaxBytes, s.TriggeredStats.MaxBytesCap, s.TriggeredStats.OverCapTurns, s.TriggeredStats.TargetHits)
 		}
 		fmt.Fprintf(&b, "| admitted but not delivered (truncated / unmatched) | %d / %d |\n",
 			s.MatchedButTruncatedCount, s.AdmittedButUnmatchedCount)
