@@ -1238,16 +1238,10 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 // compileV05ResidentLines compiles the real 0.5.1 four-section standing set via memsrc.HubPageWith (identical to
 // online memory_source.go), returning "- <text>" lines in exact Band 0 -> [界] -> [画] -> [硬]/[契] -> [原] order.
 func compileV05ResidentLines(daySt *store.State, extras []memsrc.Extra, budget int) []string {
-	return compileV05ResidentLinesWithE1Min(daySt, extras, budget, false)
-}
-
-// compileV05ResidentLinesWithE1Min is compileV05ResidentLines with an explicit E1-min switch (default false).
-func compileV05ResidentLinesWithE1Min(daySt *store.State, extras []memsrc.Extra, budget int, e1Min bool) []string {
 	res, _, err := memsrc.HubPageWith(daySt, nil, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         memsrc.MaxLimit,
 		ResidentBytes: budget,
-		E1Min:         e1Min,
 	})
 	// The day's state is read once: the page-pool and standing caches would keep it (and its pool) alive into the
 	// next day's build.

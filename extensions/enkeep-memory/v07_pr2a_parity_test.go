@@ -8,171 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
-
-type recallParityFixtureFile struct {
-	Schema    string                   `json:"schema"`
-	Spec      string                   `json:"spec"`
-	Constants map[string]any           `json:"constants"`
-	Cases     []recallParityCaseRecord `json:"cases"`
-}
-
-type recallParityCaseRecord struct {
-	ID                string                `json:"id"`
-	Category          string                `json:"category"`
-	Description       string                `json:"description"`
-	AllowedCategories []string              `json:"allowed_categories"`
-	StandingIDs       []string              `json:"standing_ids"`
-	StandingTexts     []string              `json:"standing_texts"`
-	Query             string                `json:"query"`
-	Pool              []memsrc.Entry        `json:"pool"`
-	Calls             []recallParityCallRec `json:"calls"`
-	WantConcatIDs     []string              `json:"want_concat_ids"`
-	WantConcatBytes   int                   `json:"want_concat_bytes"`
-}
-
-type recallParityCallRec struct {
-	Tag           string   `json:"tag"`
-	WantMode      string   `json:"want_mode"`
-	WantIDs       []string `json:"want_ids"`
-	WantBytes     int      `json:"want_bytes"`
-	QueryOverride string   `json:"query_override,omitempty"`
-}
-
-func TestH5MinGoldenParityFixtures(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "recall-parity-fixtures.json"))
-	if err != nil {
-		t.Fatalf("read golden parity fixtures: %v", err)
-	}
-	var doc recallParityFixtureFile
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal golden parity fixtures: %v", err)
-	}
-	if doc.Schema != "h5-min-recall-parity-v1" {
-		t.Fatalf("unexpected fixture schema %q", doc.Schema)
-	}
-	if len(doc.Cases) < 50 {
-		t.Fatalf("expected >= 50 parity fixture cases, got %d", len(doc.Cases))
-	}
-
-	requiredCategories := []string{
-		"single_word_tag",
-		"multi_word_tag",
-		"empty_query_fallback",
-		"standing_dedup",
-		"turn_dedup",
-		"oversized_skip",
-		"c4_c5_quota",
-		"mixed_tokenization",
-		"summary_subject_gate",
-		"exact_subject_protection",
-	}
-	catCounts := map[string]int{}
-	seenCaseIDs := map[string]bool{}
-	verifiedMultiCallOver3KB := false
-
-	for _, tc := range doc.Cases {
-		if seenCaseIDs[tc.ID] {
-			t.Fatalf("duplicate fixture case id %q", tc.ID)
-		}
-		seenCaseIDs[tc.ID] = true
-		catCounts[tc.Category]++
-
-		t.Run(tc.ID, func(t *testing.T) {
-			allowed := map[string]bool{}
-			for _, c := range tc.AllowedCategories {
-				if c = strings.ToLower(strings.TrimSpace(c)); c != "" {
-					allowed[c] = true
-				}
-			}
-			visible := func(e memsrc.Entry) bool { return hubEntryCategoriesAllowed(e, allowed) }
-			standIDs, standTexts := standingIDsAndTextsFromPool(tc.Pool, tc.StandingIDs, tc.StandingTexts)
-
-			// 1. Direct per-call execution via h5TurnSession + h5MinRecallCall.
-			idf := newH5BatchIDF(tc.Pool, visible)
-			sess := newH5TurnSession()
-			var concatIDs []string
-			concatBytes := 0
-			tags := make([]string, len(tc.Calls))
-			hasQueryOverride := false
-			for i, wantCall := range tc.Calls {
-				tags[i] = wantCall.Tag
-				q := tc.Query
-				if wantCall.QueryOverride != "" {
-					q = wantCall.QueryOverride
-					hasQueryOverride = true
-				}
-				turnSeen := sess.seenForQuery(q)
-				got := h5MinRecallCall(tc.Pool, idf, visible, standIDs, standTexts, turnSeen, q, wantCall.Tag)
-				if got.Mode != wantCall.WantMode {
-					t.Fatalf("call[%d] tag=%q mode=%q want %q", i, wantCall.Tag, got.Mode, wantCall.WantMode)
-				}
-				if !slices.Equal(got.ReturnedIDs, wantCall.WantIDs) {
-					t.Fatalf("call[%d] tag=%q ids=%v want %v", i, wantCall.Tag, got.ReturnedIDs, wantCall.WantIDs)
-				}
-				if got.Bytes != wantCall.WantBytes {
-					t.Fatalf("call[%d] tag=%q bytes=%d want %d", i, wantCall.Tag, got.Bytes, wantCall.WantBytes)
-				}
-				if got.Mode == h5MinModeTurn {
-					if len(got.ReturnedIDs) > h5MinMaxItemsPerCall {
-						t.Fatalf("call[%d] exceeded K_call=%d: %d", i, h5MinMaxItemsPerCall, len(got.ReturnedIDs))
-					}
-					if got.Bytes > h5MinMaxBytesPerCall {
-						t.Fatalf("call[%d] exceeded B_call=%d: %d", i, h5MinMaxBytesPerCall, got.Bytes)
-					}
-					if got.C4C5Selected > h5MinMaxC4C5PerCall {
-						t.Fatalf("call[%d] exceeded C4+C5 quota=%d: %d", i, h5MinMaxC4C5PerCall, got.C4C5Selected)
-					}
-				}
-				concatIDs = append(concatIDs, got.ReturnedIDs...)
-				concatBytes += got.Bytes
-			}
-			if !slices.Equal(concatIDs, tc.WantConcatIDs) {
-				t.Fatalf("concat ids=%v want %v", concatIDs, tc.WantConcatIDs)
-			}
-			if concatBytes != tc.WantConcatBytes {
-				t.Fatalf("concat bytes=%d want %d", concatBytes, tc.WantConcatBytes)
-			}
-
-			// 2. For single-turn cases, verify hubRecallH5MinTurn has ZERO cross-tag fusion and ZERO global truncation:
-			//    its returned sequence must equal literal per-call sequential concatenation.
-			if !hasQueryOverride {
-				_, turnHits, turnCalls := hubRecallH5MinTurn(tc.Pool, idf, visible, standIDs, standTexts, tc.Query, tags)
-				if len(turnCalls) != len(tc.Calls) {
-					t.Fatalf("turnCalls=%d want %d", len(turnCalls), len(tc.Calls))
-				}
-				gotTurnIDs := make([]string, len(turnHits))
-				gotTurnBytes := 0
-				for i, h := range turnHits {
-					gotTurnIDs[i] = h.ID
-					gotTurnBytes += len(strings.TrimSpace(h.Text))
-				}
-				if !slices.Equal(gotTurnIDs, concatIDs) || gotTurnBytes != concatBytes {
-					t.Fatalf("hubRecallH5MinTurn diverged from literal per-call concatenation: ids=%v (want %v) bytes=%d (want %d)",
-						gotTurnIDs, concatIDs, gotTurnBytes, concatBytes)
-				}
-			}
-			if len(tc.Calls) >= 3 && concatBytes > h5MinLegacyMaxBytes {
-				verifiedMultiCallOver3KB = true
-			}
-		})
-	}
-
-	for _, cat := range requiredCategories {
-		if catCounts[cat] == 0 {
-			t.Errorf("golden parity fixtures missing required category %q", cat)
-		}
-	}
-	if !verifiedMultiCallOver3KB {
-		t.Error("expected at least one multi-call fixture proving zero global 3KB truncation across independent calls")
-	}
-}
 
 func TestHubMainEntityMemorySectionMirror(t *testing.T) {
 	pool := []memsrc.Entry{
@@ -223,23 +64,6 @@ func TestHubMainEntityMemorySectionMirror(t *testing.T) {
 	_, bHits, bUsed := hubMainEntityMemorySection(budgetPool, nil, map[string]bool{}, map[string]bool{}, "Aurora", 100)
 	if len(bHits) != 1 || bHits[0].ID != "e-fit" || bUsed != len("Aurora short fact") {
 		t.Fatalf("entity section budget pack failed: hits=%v used=%d", bHits, bUsed)
-	}
-}
-
-func TestCurateConfigRecallE1MinDefaultsOff(t *testing.T) {
-	t.Setenv(curate.RecallE1MinEnv, "")
-	cfg := curate.Defaults()
-	if cfg.RecallE1Min || cfg.ResidentHardFirst || cfg.RecallE1MinEnabled() {
-		t.Fatalf("expected RecallE1Min and ResidentHardFirst default false, got %+v", cfg)
-	}
-	t.Setenv(curate.RecallE1MinEnv, "true")
-	if !cfg.RecallE1MinEnabled() {
-		t.Fatal("expected ENKEEP_RECALL_E1_MIN=true to enable RecallE1MinEnabled")
-	}
-	t.Setenv(curate.RecallE1MinEnv, "false")
-	cfg.RecallE1Min = true
-	if cfg.RecallE1MinEnabled() {
-		t.Fatal("expected ENKEEP_RECALL_E1_MIN=false to override config field")
 	}
 }
 
@@ -407,33 +231,24 @@ func TestCollabCarPreflightEndToEndSynthetic(t *testing.T) {
 	if rep.DaysCount != 1 || rep.CasesCount != 1 {
 		t.Fatalf("unexpected counts: %+v", rep)
 	}
-	if !rep.P1ZeroCrossTagFusion || !rep.P1ZeroGlobalTruncation || !rep.P1Arm0EntityMirrorOn || !rep.P1ArmR2EntityMirrorOn {
-		t.Fatalf("P1 flags not all true: %+v", rep)
+	if !rep.P1Arm0EntityMirrorOn || !rep.P5ZeroRewritesOrHeaders {
+		t.Fatalf("preflight invariant flags not true: %+v", rep)
 	}
-	if rep.P5Days4KByteEqual != 1 || rep.P5DaysHub4KByteEqual != 1 || rep.P5Days16KPermByteTopEqual != 1 || rep.P5DaysHub16KPermByteTop != 1 {
-		t.Fatalf("P5 resident checks failed: %+v", rep)
-	}
-	if rep.P5ArmR216KFirstHardMax == 0 || rep.P5ArmR216KFirstHardMax > 6 {
-		t.Fatalf("P5 16K first [硬] row=%d (want 1..6)", rep.P5ArmR216KFirstHardMax)
+	if len(rep.ResidentDays) != 1 || rep.ResidentDays[0].Res4KBytes == 0 || rep.ResidentDays[0].Hub4KBytes == 0 || rep.ResidentDays[0].Res16KBytes == 0 || rep.ResidentDays[0].Hub16KBytes == 0 {
+		t.Fatalf("unexpected resident day summary: %+v", rep.ResidentDays)
 	}
 	if len(rep.Rounds) != 2 {
 		t.Fatalf("expected 2 rounds (r0, r1), got %d", len(rep.Rounds))
 	}
 	for _, rm := range rep.Rounds {
-		if rm.ArmR2WeakRelInRecall != 0 || rm.ArmR2StandingDupInRecall != 0 {
-			t.Errorf("round %s leaked weak=%d or standing_dup=%d", rm.Round, rm.ArmR2WeakRelInRecall, rm.ArmR2StandingDupInRecall)
+		if rm.S0Arm0UnionCount != 1 || rm.S0AttrCount != 1 || rm.WorldPeopleS0Arm0Count != 1 {
+			t.Errorf("round %s failed Arm-0 S0 coverage: %+v", rm.Round, rm)
 		}
-		if rm.ArmR2PerCallCapPassRate != 1.0 || rm.ArmR2PerCallC4C5PassRate != 1.0 {
-			t.Errorf("round %s cap pass rate failed: cap=%v c4c5=%v", rm.Round, rm.ArmR2PerCallCapPassRate, rm.ArmR2PerCallC4C5PassRate)
+		if rm.Arm0RecallTargetHits == 0 {
+			t.Errorf("round %s expected Arm-0 target hit in recall: %+v", rm.Round, rm)
 		}
-		if rm.ArmR2RetainedOnS0Arm0 != 1 || rm.ArmR2RetainedOnS0Attr != 1 || rm.WorldPeopleRetainedOnS0Arm0 != 1 {
-			t.Errorf("round %s failed S0 retention: %+v", rm.Round, rm)
-		}
-		if rm.ArmR2RecallTargetMeanRnk != 1.0 {
-			t.Errorf("round %s expected w-target at rank 1 via R_ctx, got %.2f", rm.Round, rm.ArmR2RecallTargetMeanRnk)
-		}
-		if rm.Arm0EntityMeanLines <= 0 || rm.ArmR2EntityMeanLines <= 0 {
-			t.Errorf("round %s expected entity section mirror hits in both arms: arm0=%.2f armr2=%.2f", rm.Round, rm.Arm0EntityMeanLines, rm.ArmR2EntityMeanLines)
+		if rm.Arm0EntityMeanLines <= 0 {
+			t.Errorf("round %s expected entity section mirror hits in Arm-0: arm0=%.2f", rm.Round, rm.Arm0EntityMeanLines)
 		}
 	}
 

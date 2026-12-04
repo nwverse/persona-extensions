@@ -2,18 +2,13 @@ package main
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
-	"math"
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
@@ -37,19 +32,14 @@ const (
 // The answer is in the hub's batch order: entries that are not active are dropped, ids seen before are dropped (the
 // first counts), then standing first and higher ranks first, stable among equals.
 func collabHubPoolAllWithV05(st *store.State, ov *overview.State, f heFilter, day string, budget int, v05 heV05Options) []memsrc.Entry {
-	return collabHubPoolAllWithV05E1Min(st, ov, f, day, budget, v05, false)
-}
-
-// collabHubPoolAllWithV05E1Min mirrors collabHubPoolAllWithV05 with an explicit E1-min switch (default false).
-func collabHubPoolAllWithV05E1Min(st *store.State, ov *overview.State, f heFilter, day string, budget int, v05 heV05Options, e1Min bool) []memsrc.Entry {
 	if !v05.enabled() {
 		return collabHubPage1WithV05(st, ov, f, day, budget, v05)
 	}
 	bundle := buildHeV05DayBundle(st, ov, f, day, v05, true)
-	return collabHubPoolFromBundle(bundle, budget, e1Min)
+	return collabHubPoolFromBundle(bundle, budget)
 }
 
-func collabHubPoolFromBundle(bundle heV05DayBundle, budget int, e1Min bool) []memsrc.Entry {
+func collabHubPoolFromBundle(bundle heV05DayBundle, budget int) []memsrc.Entry {
 	var all []memsrc.Entry
 	seen := map[string]bool{}
 	after := ""
@@ -59,7 +49,6 @@ func collabHubPoolFromBundle(bundle heV05DayBundle, budget int, e1Min bool) []me
 			Limit:         hubRecallPageLimit,
 			After:         after,
 			ResidentBytes: budget,
-			E1Min:         e1Min,
 		})
 		if err != nil {
 			break
@@ -261,17 +250,10 @@ func hubRecallScore(e memsrc.Entry, terms []string) (matched, subjectHits, exact
 	return matched, subjectHits, exactSubjectHits
 }
 
-// --- H5-min 1:1 per-call recall mirror and Hub mainEntityMemorySection mirror (v0.7 §2.2 & §2.3) ---
+// --- Hub mainEntityMemorySection mirror (<= 1,536 B, memory_entity.go) ---
 
 const (
-	h5MinMaxItemsPerCall = 5
-	h5MinMaxBytesPerCall = 1250
-	h5MinLegacyMaxBytes  = 3072
-	h5MinMaxC4C5PerCall  = 1
-	h5MinQueryMaxBytes   = 4096
-	h5MinRCtxTieEpsilon  = 1e-12
-	h5MinModeTurn        = "turn"
-	h5MinModeLegacy      = "legacy"
+	hubQueryMaxBytes = 4096
 
 	// hubMainEntityMaxBytes mirrors Hub memoryMainEntityMax (memory_entity.go).
 	hubMainEntityMaxBytes = 1536
@@ -295,8 +277,8 @@ func normalizeHubMemoryLine(text string) string {
 	return strings.ToLower(hubOneLine(hubContextBody(text)))
 }
 
-// h5ClipUTF8Bytes truncates s to at most maxBytes UTF-8 bytes without splitting multi-byte runes.
-func h5ClipUTF8Bytes(s string, maxBytes int) string {
+// hubClipUTF8Bytes truncates s to at most maxBytes UTF-8 bytes without splitting multi-byte runes.
+func hubClipUTF8Bytes(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
@@ -305,151 +287,6 @@ func h5ClipUTF8Bytes(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut]
-}
-
-// h5QueryFingerprint computes a stable SHA-256 fingerprint of the clipped, trimmed turn query Q so
-// turnSeen rotates whenever the turn query changes.
-func h5QueryFingerprint(query string) string {
-	q := strings.TrimSpace(h5ClipUTF8Bytes(query, h5MinQueryMaxBytes))
-	if q == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(q))
-	return hex.EncodeToString(sum[:])
-}
-
-// h5Tokenize extracts the deterministic sorted unique token set for H5-min R_ctx IDF scoring (§2.2):
-//   - CJK consecutive bigrams over contiguous unicode.Han rune runs (length >= 2);
-//   - ASCII lowercase alphanumeric words split on any non-[A-Za-z0-9] delimiter (including _ . / -), length >= 2.
-func h5Tokenize(s string) []string {
-	if s == "" {
-		return nil
-	}
-	seen := map[string]struct{}{}
-	var asciiBuf []byte
-	flushASCII := func() {
-		if len(asciiBuf) >= 2 {
-			seen[string(asciiBuf)] = struct{}{}
-		}
-		asciiBuf = asciiBuf[:0]
-	}
-	var prevHan rune
-	for _, r := range s {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			prevHan = 0
-			asciiBuf = append(asciiBuf, byte(r-'A'+'a'))
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			prevHan = 0
-			asciiBuf = append(asciiBuf, byte(r))
-		case unicode.Is(unicode.Han, r):
-			flushASCII()
-			if prevHan != 0 {
-				seen[string([]rune{prevHan, r})] = struct{}{}
-			}
-			prevHan = r
-		default:
-			flushASCII()
-			prevHan = 0
-		}
-	}
-	flushASCII()
-	if len(seen) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(seen))
-	for tok := range seen {
-		out = append(out, tok)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// h5EntryTokenSet builds toks(e.Text ∪ e.Subjects), tokenizing each subject independently so adjacent
-// subjects never form synthetic cross-subject CJK bigrams.
-func h5EntryTokenSet(e memsrc.Entry) map[string]struct{} {
-	toks := map[string]struct{}{}
-	for _, w := range h5Tokenize(e.Text) {
-		toks[w] = struct{}{}
-	}
-	for _, subj := range hubRecallSubjects(e) {
-		for _, w := range h5Tokenize(subj) {
-			toks[w] = struct{}{}
-		}
-	}
-	return toks
-}
-
-// h5BatchIDF caches document count N, document frequencies df(w), and per-entry token sets over the visible
-// entries of one Hub batch generation (§2.2 step 6).
-type h5BatchIDF struct {
-	n         int
-	df        map[string]int
-	entryToks []map[string]struct{}
-}
-
-func newH5BatchIDF(pool []memsrc.Entry, visible func(memsrc.Entry) bool) *h5BatchIDF {
-	idx := &h5BatchIDF{
-		df:        map[string]int{},
-		entryToks: make([]map[string]struct{}, len(pool)),
-	}
-	for i, e := range pool {
-		if visible != nil && !visible(e) {
-			continue
-		}
-		idx.n++
-		toks := h5EntryTokenSet(e)
-		idx.entryToks[i] = toks
-		for w := range toks {
-			idx.df[w]++
-		}
-	}
-	return idx
-}
-
-// rCtx computes R_ctx(e, Q) = Σ_{w ∈ toks(Q) ∩ toks(e.Text ∪ e.Subjects)} ln((N+1)/(df(w)+0.5))
-// iterating sorted qToks for bit-for-bit floating-point determinism.
-func (idx *h5BatchIDF) rCtx(entryIdx int, qToks []string) float64 {
-	if idx == nil || idx.n == 0 || entryIdx < 0 || entryIdx >= len(idx.entryToks) || len(qToks) == 0 {
-		return 0
-	}
-	toks := idx.entryToks[entryIdx]
-	if len(toks) == 0 {
-		return 0
-	}
-	nPlus1 := float64(idx.n + 1)
-	var sum float64
-	for _, w := range qToks {
-		if _, ok := toks[w]; ok {
-			sum += math.Log(nPlus1 / (float64(idx.df[w]) + 0.5))
-		}
-	}
-	return sum
-}
-
-// isH5SummaryBlockID reports whether id is a portrait:* or profile:* summary block subject to Scheme 1A
-// explicit fixed-Subjects gating (individual standing portrait:claim:* entries are excluded).
-func isH5SummaryBlockID(id string) bool {
-	return strings.HasPrefix(id, "profile:") || (strings.HasPrefix(id, "portrait:") && !strings.HasPrefix(id, "portrait:claim:"))
-}
-
-// h5HasExactSubjectMatch reports whether at least one lowercased query term matches an entry's normalized
-// fixed Subjects by exact case-folded equality (ignoring Facet and body text substrings).
-func h5HasExactSubjectMatch(e memsrc.Entry, terms []string) bool {
-	tags := hubRecallSubjects(e)
-	for _, term := range terms {
-		if slices.Contains(tags, term) {
-			return true
-		}
-	}
-	return false
-}
-
-// isH5TierCC4C5 reports whether e is a Tier C C4/C5 entry ([待沉淀]) subject to the per-call <= 1 quota.
-// C1 ([7日纠正]) entries are exempt from the C4+C5 quota while still counting toward K_call and B_call (§1.5, §2.2).
-func isH5TierCC4C5(e memsrc.Entry) bool {
-	t := strings.TrimSpace(e.Text)
-	return strings.HasPrefix(t, "[待沉淀]") || strings.HasPrefix(t, "[待沉淀规矩]")
 }
 
 // standingIDsAndTextsFromPool builds standing dedup sets from e.Standing entries in pool plus optional extra IDs/texts,
@@ -482,281 +319,6 @@ func standingIDsAndTextsFromPool(pool []memsrc.Entry, extraIDs, extraTexts []str
 	}
 	return ids, texts
 }
-
-// h5RecallCallResult records the exact output and telemetry of one independent decisions_query(tag) H5-min call.
-type h5RecallCallResult struct {
-	Tag          string         `json:"tag"`
-	Mode         string         `json:"recall_query_mode"`
-	Hits         []memsrc.Entry `json:"-"`
-	ReturnedIDs  []string       `json:"returned_ids"`
-	Bytes        int            `json:"bytes"`
-	Candidates   int            `json:"candidates"`
-	C4C5Selected int            `json:"c4_c5_selected"`
-}
-
-// h5TurnSession maintains per-session turnSeen state keyed by Q's fingerprint, matching §2.2 cache rules.
-type h5TurnSession struct {
-	queryFP string
-	seen    map[string]bool
-}
-
-func newH5TurnSession() *h5TurnSession {
-	return &h5TurnSession{seen: map[string]bool{}}
-}
-
-func (s *h5TurnSession) seenForQuery(query string) map[string]bool {
-	fp := h5QueryFingerprint(query)
-	if fp == "" {
-		return nil
-	}
-	if s.queryFP != fp {
-		s.queryFP = fp
-		s.seen = map[string]bool{}
-	}
-	if s.seen == nil {
-		s.seen = map[string]bool{}
-	}
-	return s.seen
-}
-
-// h5MinRecallCall implements the authoritative §2.2 + §6 (Scheme 1A + B0) H5-min algorithm for ONE independent
-// decisions_query(tag) call:
-//  1. visibility gating (visible);
-//  2. standing deduplication by ID and normalized text (standingIDs, standingTexts);
-//  3. if Q is empty: fall back to 0.6.2 3,072 B knapsack (mode="legacy") without K_call/B_call/C4+C5/turnSeen;
-//  4. turn deduplication: drop IDs already in turnSeen;
-//  5. terms = uniqueQueryTerms(tag); for portrait:*/profile:* summary blocks enforce Scheme 1A explicit exact
-//     fixed-Subjects match; filter to candidates matching >= 1 term;
-//  6. sort descending: fullMatch -> matchedTerms -> exactSubjectHits -> R_ctx(e, Q) -> 0.6.2 score -> rank -> order;
-//  7. sequential pack: skip oversized entry, stop at K_call=5 or B_call=1,250 B, enforce C4+C5 ([待沉淀]) <= 1;
-//  8. record returned IDs in turnSeen; mode="turn".
-func h5MinRecallCall(
-	pool []memsrc.Entry,
-	idf *h5BatchIDF,
-	visible func(memsrc.Entry) bool,
-	standingIDs, standingTexts map[string]bool,
-	turnSeen map[string]bool,
-	query, tag string,
-) h5RecallCallResult {
-	qTrim := strings.TrimSpace(h5ClipUTF8Bytes(query, h5MinQueryMaxBytes))
-	terms := hubRecallTerms(tag)
-	if qTrim == "" {
-		res := h5RecallCallResult{Tag: tag, Mode: h5MinModeLegacy}
-		if len(terms) == 0 {
-			return res
-		}
-		type legacyScored struct {
-			e            memsrc.Entry
-			fullMatch    bool
-			matchedTerms int
-			score        int
-			order        int
-		}
-		var cands []legacyScored
-		for i, e := range pool {
-			if visible != nil && !visible(e) {
-				continue
-			}
-			if standingIDs[e.ID] {
-				continue
-			}
-			if normText := normalizeHubMemoryLine(e.Text); normText != "" && standingTexts[normText] {
-				continue
-			}
-			m, subj, exact := hubRecallScore(e, terms)
-			if m == 0 {
-				continue
-			}
-			cands = append(cands, legacyScored{
-				e:            e,
-				fullMatch:    m == len(terms),
-				matchedTerms: m,
-				score:        exact*40 + subj*15 + m*10 + e.Rank,
-				order:        len(pool) - 1 - i,
-			})
-		}
-		slices.SortStableFunc(cands, func(x, y legacyScored) int {
-			if x.fullMatch != y.fullMatch {
-				if x.fullMatch {
-					return -1
-				}
-				return 1
-			}
-			if c := cmp.Compare(y.matchedTerms, x.matchedTerms); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(y.score, x.score); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(y.e.Rank, x.e.Rank); c != 0 {
-				return c
-			}
-			return cmp.Compare(y.order, x.order)
-		})
-		res.Candidates = len(cands)
-		left := h5MinLegacyMaxBytes
-		for _, c := range cands {
-			text := strings.TrimSpace(c.e.Text)
-			if len(text) > left {
-				continue
-			}
-			left -= len(text)
-			res.Bytes += len(text)
-			res.Hits = append(res.Hits, c.e)
-			res.ReturnedIDs = append(res.ReturnedIDs, c.e.ID)
-			if isH5TierCC4C5(c.e) {
-				res.C4C5Selected++
-			}
-			if left == 0 {
-				break
-			}
-		}
-		return res
-	}
-
-	res := h5RecallCallResult{Tag: tag, Mode: h5MinModeTurn}
-	if len(terms) == 0 {
-		return res
-	}
-	if idf == nil {
-		idf = newH5BatchIDF(pool, visible)
-	}
-	qToks := h5Tokenize(qTrim)
-
-	type scored struct {
-		e                memsrc.Entry
-		fullMatch        bool
-		matchedTerms     int
-		exactSubjectHits int
-		rCtx             float64
-		score            int
-		order            int
-	}
-	var cands []scored
-	for i, e := range pool {
-		if visible != nil && !visible(e) {
-			continue
-		}
-		if standingIDs[e.ID] {
-			continue
-		}
-		if normText := normalizeHubMemoryLine(e.Text); normText != "" && standingTexts[normText] {
-			continue
-		}
-		if turnSeen != nil && turnSeen[e.ID] {
-			continue
-		}
-		if isH5SummaryBlockID(e.ID) && !h5HasExactSubjectMatch(e, terms) {
-			continue
-		}
-		m, subj, exact := hubRecallScore(e, terms)
-		if m == 0 {
-			continue
-		}
-		cands = append(cands, scored{
-			e:                e,
-			fullMatch:        m == len(terms),
-			matchedTerms:     m,
-			exactSubjectHits: exact,
-			rCtx:             idf.rCtx(i, qToks),
-			score:            exact*40 + subj*15 + m*10 + e.Rank,
-			order:            len(pool) - 1 - i,
-		})
-	}
-	slices.SortStableFunc(cands, func(x, y scored) int {
-		if x.fullMatch != y.fullMatch {
-			if x.fullMatch {
-				return -1
-			}
-			return 1
-		}
-		if c := cmp.Compare(y.matchedTerms, x.matchedTerms); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(y.exactSubjectHits, x.exactSubjectHits); c != 0 {
-			return c
-		}
-		if math.Abs(x.rCtx-y.rCtx) > h5MinRCtxTieEpsilon {
-			return cmp.Compare(y.rCtx, x.rCtx)
-		}
-		if c := cmp.Compare(y.score, x.score); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(y.e.Rank, x.e.Rank); c != 0 {
-			return c
-		}
-		return cmp.Compare(y.order, x.order)
-	})
-
-	res.Candidates = len(cands)
-	left := h5MinMaxBytesPerCall
-	c4c5Count := 0
-	for _, c := range cands {
-		if len(res.Hits) >= h5MinMaxItemsPerCall || left == 0 {
-			break
-		}
-		isC4C5 := isH5TierCC4C5(c.e)
-		if isC4C5 && c4c5Count >= h5MinMaxC4C5PerCall {
-			continue
-		}
-		text := strings.TrimSpace(c.e.Text)
-		if len(text) > left {
-			continue
-		}
-		left -= len(text)
-		res.Bytes += len(text)
-		res.Hits = append(res.Hits, c.e)
-		res.ReturnedIDs = append(res.ReturnedIDs, c.e.ID)
-		if isC4C5 {
-			c4c5Count++
-		}
-	}
-	res.C4C5Selected = c4c5Count
-	if turnSeen != nil {
-		for _, h := range res.Hits {
-			turnSeen[h.ID] = true
-		}
-	}
-	return res
-}
-
-// hubRecallH5MinTurn executes one independent h5MinRecallCall per frozen tag in order and concatenates results
-// directly with ZERO cross-tag fusion and ZERO global truncation (1:1 online-offline isomorphism, §2.3).
-func hubRecallH5MinTurn(
-	pool []memsrc.Entry,
-	idf *h5BatchIDF,
-	visible func(memsrc.Entry) bool,
-	standingIDs, standingTexts map[string]bool,
-	query string,
-	tags []string,
-) (string, []memsrc.Entry, []h5RecallCallResult) {
-	if len(tags) == 0 {
-		return "", nil, nil
-	}
-	if idf == nil && strings.TrimSpace(query) != "" {
-		idf = newH5BatchIDF(pool, visible)
-	}
-	sess := newH5TurnSession()
-	turnSeen := sess.seenForQuery(query)
-	var lines []string
-	var hits []memsrc.Entry
-	calls := make([]h5RecallCallResult, 0, len(tags))
-	for _, rawTag := range tags {
-		callRes := h5MinRecallCall(pool, idf, visible, standingIDs, standingTexts, turnSeen, query, rawTag)
-		calls = append(calls, callRes)
-		for _, h := range callRes.Hits {
-			text := strings.TrimSpace(h.Text)
-			lines = append(lines, fmt.Sprintf("- [%s] %s", h.ID, text))
-			hits = append(hits, h)
-		}
-	}
-	if len(lines) == 0 {
-		return "", nil, calls
-	}
-	return strings.Join(lines, "\n") + "\n", hits, calls
-}
-
-// --- Hub mainEntityMemorySection mirror (<= 1,536 B, memory_entity.go) ---
 
 // hubGenericEntityStopwords mirrors Hub memory_entity.go genericEntityStopwords 1:1.
 var hubGenericEntityStopwords = map[string]bool{
@@ -872,7 +434,7 @@ func hubMatchEntityInQuery(queryLower, subject string) (int, bool) {
 }
 
 // hubMainEntityMemorySection mirrors Hub memory_entity.go mainEntityMemorySection (<= 1,536 B, non-sensitive only,
-// standing-deduped, ordered by hitCount -> longestHit -> Rank -> Hub order). Used in both Arm-0 and Arm-R2 (§2.1, P0-3).
+// standing-deduped, ordered by hitCount -> longestHit -> Rank -> Hub order).
 func hubMainEntityMemorySection(
 	pool []memsrc.Entry,
 	visible func(memsrc.Entry) bool,
@@ -880,7 +442,7 @@ func hubMainEntityMemorySection(
 	query string,
 	maxBytes int,
 ) (string, []memsrc.Entry, int) {
-	qTrim := strings.TrimSpace(h5ClipUTF8Bytes(query, h5MinQueryMaxBytes))
+	qTrim := strings.TrimSpace(hubClipUTF8Bytes(query, hubQueryMaxBytes))
 	if qTrim == "" {
 		return "", nil, 0
 	}

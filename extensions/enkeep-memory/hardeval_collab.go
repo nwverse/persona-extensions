@@ -1593,8 +1593,6 @@ func collabRun(args []string) error {
 	budgets := fs.String("budgets", "1400,4096", "memory budgets in bytes")
 	repeats := fs.Int("repeats", 3, "times each arm answers (and is judged), averaged")
 	recallBytes := fs.Int("recall", 2048, "bytes of recall per incident for the recall arms (recall: the standing set and what the incident's names bring in; recall-noent: the same without the world and people entries)")
-	e1MinFlag := fs.Bool("e1-min", false, "enable v0.7 E1-min pool hygiene and >4K standing layout (default false)")
-	h5MinFlag := fs.Bool("h5-min", false, "enable v0.7 H5-min per-call context-reranked decisions_query mirror (default false)")
 	entityMirrorFlag := fs.Bool("entity-section-mirror", false, "mirror Hub mainEntityMemorySection (<=1536 B) in decisions-query-sim (default false)")
 	tagPlanPath := fs.String("tag-plan", "", "optional frozen tag-plan JSON file for zero-planner-call decisions-query-sim replay")
 	exportMemoriesOnlyFlag := fs.Bool("export-memories-only", false, "export collab-memories-<label>.json with 0 model calls (requires -tag-plan when decisions-query-sim is active)")
@@ -1794,12 +1792,11 @@ func collabRun(args []string) error {
 				dayF.sliceBy = sliceBy
 				mems := memsByDay[bk+"/"+d]
 				if mems == nil {
-					mems = collabMemoriesShared(resCache, daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05, standingAlloc, *e1MinFlag)
+					mems = collabMemoriesShared(resCache, daySt, dayOv, collabCogFor(cogs, d), dayF, d, budget, v05, standingAlloc)
 					memsByDay[bk+"/"+d] = mems
 				}
 				mem, incs := mems[arm], byDay[d]
 				var hubPage []memsrc.Entry
-				var dayIDF *h5BatchIDF
 				var standIDs, standTexts map[string]bool
 				switch arm {
 				case "recall", "recall-noent":
@@ -1814,18 +1811,11 @@ func collabRun(args []string) error {
 					mem = mems["resident"]
 					// The hub recalls over its complete read of memory.entries (every page), not page 1. Built once
 					// per budget and day, reused across that day's incidents and repeats.
-					poolKey := bk + "/" + d
-					if *e1MinFlag {
-						poolKey += "/e1min"
-					}
-					hubPage = dqPools.get(poolKey, func() []memsrc.Entry {
-						return collabHubPoolAllWithV05E1Min(daySt, dayOv, dayF, d, budget, v05, *e1MinFlag)
+					hubPage = dqPools.get(bk+"/"+d, func() []memsrc.Entry {
+						return collabHubPoolAllWithV05(daySt, dayOv, dayF, d, budget, v05)
 					})
-					if *h5MinFlag || *entityMirrorFlag {
+					if *entityMirrorFlag {
 						standIDs, standTexts = standingIDsAndTextsFromPool(hubPage, nil, strings.Split(mem, "\n"))
-					}
-					if *h5MinFlag {
-						dayIDF = newH5BatchIDF(hubPage, nil)
 					}
 				}
 				bytes += len(mem) * len(incs)
@@ -1846,12 +1836,7 @@ func collabRun(args []string) error {
 						runIncs = slices.Clone(incs)
 						for i := range runIncs {
 							tags := tagsByID[runIncs[i].ID]
-							var rec string
-							if *h5MinFlag {
-								rec, _, _ = hubRecallH5MinTurn(hubPage, dayIDF, nil, standIDs, standTexts, runIncs[i].Situation, tags)
-							} else {
-								rec, _ = hubRecallAll(hubPage, tags, decisionsQueryMaxBytes)
-							}
+							rec, _ := hubRecallAll(hubPage, tags, decisionsQueryMaxBytes)
 							var entSec string
 							if *entityMirrorFlag {
 								entSec, _, _ = hubMainEntityMemorySection(hubPage, nil, standIDs, standTexts, runIncs[i].Situation, hubMainEntityMaxBytes)
@@ -3855,18 +3840,14 @@ func evalAllocateStandingBudget(budget int) evalStandingBudget {
 }
 
 func collabMemoriesForRun(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string) map[string]string {
-	return collabMemoriesShared(nil, st, ov, cog, f, cutoff, budget, v05, standingAlloc, false)
-}
-
-func collabMemoriesForRunWithE1Min(st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string, e1Min bool) map[string]string {
-	return collabMemoriesShared(nil, st, ov, cog, f, cutoff, budget, v05, standingAlloc, e1Min)
+	return collabMemoriesShared(nil, st, ov, cog, f, cutoff, budget, v05, standingAlloc)
 }
 
 // collabResidentCache shares, per day, the budget-independent v06 standing lines (the 0.5.1 compile at
 // memsrc.MaxResidentBytes on the day's bundle) across the budgets and arms of one run: each day's bundle is built
 // once for them instead of once per budget and arm. The lines are what collabMemoriesForRun would compute again.
 type collabResidentCache struct {
-	raw map[string][]string // cutoff day (and E1-min) → the lines
+	raw map[string][]string // cutoff day → the lines
 }
 
 func newCollabResidentCache() *collabResidentCache {
@@ -3874,8 +3855,8 @@ func newCollabResidentCache() *collabResidentCache {
 }
 
 // collabMemoriesShared is collabMemoriesForRun reading and filling rc (nil: no sharing). The key is the cutoff day,
-// which fixes the day's state, filter and overview in every caller, with the E1-min switch.
-func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string, e1Min bool) map[string]string {
+// which fixes the day's state, filter and overview in every caller.
+func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview.State, cog []string, f heFilter, cutoff string, budget int, v05 heV05Options, standingAlloc string) map[string]string {
 	v06 := standingAlloc == standingAllocV06
 	mems := heMemoriesV05(st, ov, cog, f, cutoff, budget, v05, v06)
 	if !v06 {
@@ -3885,15 +3866,15 @@ func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview
 	if v05.enabled() {
 		cached, ok := []string(nil), false
 		if rc != nil {
-			cached, ok = rc.raw[collabResidentKey(cutoff, e1Min)]
+			cached, ok = rc.raw[cutoff]
 		}
 		if ok {
 			rawLines = cached
 		} else {
 			bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
-			rawLines = compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes, e1Min)
+			rawLines = compileV05ResidentLines(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes)
 			if rc != nil {
-				rc.raw[collabResidentKey(cutoff, e1Min)] = rawLines
+				rc.raw[cutoff] = rawLines
 			}
 		}
 	} else {
@@ -3904,26 +3885,14 @@ func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview
 			}
 		}
 	}
-	mems["resident"] = repackStandingLinesV06WithLayout(rawLines, budget, e1Min)
+	mems["resident"] = repackStandingLinesV06(rawLines, budget)
 	return mems
-}
-
-// collabResidentKey is collabResidentCache's key: the cutoff day, and whether the E1-min layout compiled the lines.
-func collabResidentKey(cutoff string, e1Min bool) string {
-	if e1Min {
-		return cutoff + "#e1min"
-	}
-	return cutoff
 }
 
 // repackStandingLinesV06 packs prioritized standing lines under evalAllocateStandingBudget(budget)
 // with Pass A band caps and Pass B zero-waste spillover (Band 2 -> Band 3 -> Band 1A, never breaching
 // Band 1B hard cap) while strictly enforcing rendered byte length <= budget (Opus §8.5 I-9).
 func repackStandingLinesV06(rawLines []string, budget int) string {
-	return repackStandingLinesV06WithLayout(rawLines, budget, false)
-}
-
-func repackStandingLinesV06WithLayout(rawLines []string, budget int, e1MinLayout bool) string {
 	alloc := evalAllocateStandingBudget(budget)
 	var hotPool, guardPool, profPool, hardPool, contPool, princPool []string
 	seenInput := map[string]bool{}
@@ -4042,34 +4011,11 @@ func repackStandingLinesV06WithLayout(rawLines []string, budget int, e1MinLayout
 	}
 
 	var ordered []string
-	if e1MinLayout && alloc.Total > evalBudget4K {
-		// v0.7 E1-min >4K standing slot order (§1.4, §2.1):
-		// [热] -> [界] core (first maxGuard(4K)=4) -> [硬] (Band 2 hard items) -> [界] ext -> [画] -> [契] -> [原].
-		// Budgets <= 4K never enter this branch (byte-for-byte 0.6.2 parity).
-		coreN := min(len(band1A), evalAllocateStandingBudget(evalBudget4K).MaxGuardrailLines)
-		var band2Hard, band2Cont []string
-		for _, ln := range band2 {
-			body := strings.TrimSpace(strings.TrimPrefix(ln, "- "))
-			if strings.HasPrefix(body, memsrc.HardTag) {
-				band2Hard = append(band2Hard, ln)
-			} else {
-				band2Cont = append(band2Cont, ln)
-			}
-		}
-		ordered = append(ordered, band0...)
-		ordered = append(ordered, band1A[:coreN]...)
-		ordered = append(ordered, band2Hard...)
-		ordered = append(ordered, band1A[coreN:]...)
-		ordered = append(ordered, band1B...)
-		ordered = append(ordered, band2Cont...)
-		ordered = append(ordered, band3...)
-	} else {
-		ordered = append(ordered, band0...)
-		ordered = append(ordered, band1A...)
-		ordered = append(ordered, band1B...)
-		ordered = append(ordered, band2...)
-		ordered = append(ordered, band3...)
-	}
+	ordered = append(ordered, band0...)
+	ordered = append(ordered, band1A...)
+	ordered = append(ordered, band1B...)
+	ordered = append(ordered, band2...)
+	ordered = append(ordered, band3...)
 	if len(ordered) == 0 {
 		return ""
 	}
@@ -4500,7 +4446,7 @@ func collabPeopleDelivery(args []string) error {
 	return nil
 }
 
-// --- v0.7-PR2a CAR Round 2 0-model preflight exporter (hardeval car-preflight) ---
+// --- 0-model baseline preflight exporter (hardeval car-preflight) ---
 
 type frozenTagPlan struct {
 	SHA256 string
@@ -4664,88 +4610,46 @@ type dev58AttributionRow struct {
 }
 
 type carPreflightRoundMetrics struct {
-	Round                     string   `json:"round"`
-	TagPlanSHA256             string   `json:"tag_plan_sha256"`
-	CasesTotal                int      `json:"cases_total"`
-	CasesWithTags             int      `json:"cases_with_tags"`
-	TotalTagCalls             int      `json:"total_tag_calls"`
-	Arm0RecallMeanLines       float64  `json:"arm0_recall_mean_lines"`
-	Arm0RecallMeanBytes       float64  `json:"arm0_recall_mean_bytes"`
-	Arm0EntityMeanLines       float64  `json:"arm0_entity_mean_lines"`
-	Arm0EntityMeanBytes       float64  `json:"arm0_entity_mean_bytes"`
-	ArmR2RecallMeanLines      float64  `json:"armr2_recall_mean_lines"`
-	ArmR2RecallMeanBytes      float64  `json:"armr2_recall_mean_bytes"`
-	ArmR2EntityMeanLines      float64  `json:"armr2_entity_mean_lines"`
-	ArmR2EntityMeanBytes      float64  `json:"armr2_entity_mean_bytes"`
-	ArmR2PerCallMaxItems      int      `json:"armr2_per_call_max_items"`
-	ArmR2PerCallMaxBytes      int      `json:"armr2_per_call_max_bytes"`
-	ArmR2PerCallCapPassCount  int      `json:"armr2_per_call_cap_pass_count"`
-	ArmR2PerCallCapPassRate   float64  `json:"armr2_per_call_cap_pass_rate"`
-	ArmR2PerCallC4C5PassRate  float64  `json:"armr2_per_call_c4_c5_pass_rate"`
-	ArmR2StandingDupInRecall  int      `json:"armr2_standing_dup_in_recall"`
-	ArmR2WeakRelInRecall      int      `json:"armr2_weak_rel_in_recall"`
-	ArmR2PortraitUnexplicit   int      `json:"armr2_portrait_unexplicit_in_recall"`
-	ArmR2PortraitExplicit     int      `json:"armr2_portrait_explicit_in_recall"`
-	ArmR2PortraitUnexpDetails []string `json:"armr2_portrait_unexplicit_details,omitempty"`
-	Arm0WeakRelInRecall       int      `json:"arm0_weak_rel_in_recall"`
-	Arm0PortraitSummaryHits   int      `json:"arm0_portrait_summary_hits"`
-	Arm0StandingDupInRecall   int      `json:"arm0_standing_dup_in_recall"`
-	// P3 S_0 retention (computed when -attribution is supplied)
-	S0AttrCount                  int      `json:"s0_attr_count"`
-	S0Arm0UnionCount             int      `json:"s0_arm0_union_count"`
-	ArmR2RetainedOnS0Attr        int      `json:"armr2_retained_on_s0_attr"`
-	ArmR2RetainedOnS0Arm0        int      `json:"armr2_retained_on_s0_arm0"`
-	ArmR2LostFromS0Arm0          []string `json:"armr2_lost_from_s0_arm0,omitempty"`
-	ArmR2LostFromS0Attr          []string `json:"armr2_lost_from_s0_attr,omitempty"`
-	WorldPeopleS0Arm0Count       int      `json:"world_people_s0_arm0_count"`
-	WorldPeopleRetainedOnS0Arm0  int      `json:"world_people_retained_on_s0_arm0"`
-	WorldPeopleS0AttrCount       int      `json:"world_people_s0_attr_count"`
-	WorldPeopleRetainedOnS0Attr  int      `json:"world_people_retained_on_s0_attr"`
-	WorldPeopleLostIDs           []string `json:"world_people_lost_ids,omitempty"`
-	LegacyFallbackRetainedS0Arm0 int      `json:"legacy_fallback_retained_on_s0_arm0"`
-	LegacyFallbackRetainedS0Attr int      `json:"legacy_fallback_retained_on_s0_attr"`
-	// P4 target rank inside recall
+	Round                   string  `json:"round"`
+	TagPlanSHA256           string  `json:"tag_plan_sha256"`
+	CasesTotal              int     `json:"cases_total"`
+	CasesWithTags           int     `json:"cases_with_tags"`
+	TotalTagCalls           int     `json:"total_tag_calls"`
+	Arm0RecallMeanLines     float64 `json:"arm0_recall_mean_lines"`
+	Arm0RecallMeanBytes     float64 `json:"arm0_recall_mean_bytes"`
+	Arm0EntityMeanLines     float64 `json:"arm0_entity_mean_lines"`
+	Arm0EntityMeanBytes     float64 `json:"arm0_entity_mean_bytes"`
+	Arm0WeakRelInRecall     int     `json:"arm0_weak_rel_in_recall"`
+	Arm0PortraitSummaryHits int     `json:"arm0_portrait_summary_hits"`
+	Arm0StandingDupInRecall int     `json:"arm0_standing_dup_in_recall"`
+	// Attribution coverage (computed when -attribution is supplied)
+	S0AttrCount              int     `json:"s0_attr_count"`
+	S0Arm0UnionCount         int     `json:"s0_arm0_union_count"`
+	WorldPeopleS0Arm0Count   int     `json:"world_people_s0_arm0_count"`
+	WorldPeopleS0AttrCount   int     `json:"world_people_s0_attr_count"`
 	Arm0RecallTargetHits     int     `json:"arm0_recall_target_hits"`
 	Arm0RecallTargetMeanRank float64 `json:"arm0_recall_target_mean_rank"`
-	ArmR2RecallTargetHits    int     `json:"armr2_recall_target_hits"`
-	ArmR2RecallTargetMeanRnk float64 `json:"armr2_recall_target_mean_rank"`
 }
 
 type carPreflightResidentDayCheck struct {
 	Day                    string `json:"day"`
-	Res4KByteEqual         bool   `json:"res_4k_byte_equal"`
-	Hub4KByteEqual         bool   `json:"hub_4k_byte_equal"`
-	Res16KPermEqual        bool   `json:"res_16k_perm_equal"`
-	Res16KByteEqual        bool   `json:"res_16k_byte_equal"`
-	Res16KTopPrefixEqual   bool   `json:"res_16k_top_prefix_equal"`
+	Res4KBytes             int    `json:"res_4k_bytes"`
+	Hub4KBytes             int    `json:"hub_4k_bytes"`
+	Res16KBytes            int    `json:"res_16k_bytes"`
+	Hub16KBytes            int    `json:"hub_16k_bytes"`
 	Res16KArm0FirstHardRow int    `json:"res_16k_arm0_first_hard_row"`
-	Res16KArmR2FirstHard   int    `json:"res_16k_armr2_first_hard_row"`
-	Hub16KPermEqual        bool   `json:"hub_16k_perm_equal"`
-	Hub16KByteEqual        bool   `json:"hub_16k_byte_equal"`
-	Hub16KTopPrefixEqual   bool   `json:"hub_16k_top_prefix_equal"`
 	Hub16KArm0FirstHardRow int    `json:"hub_16k_arm0_first_hard_row"`
-	Hub16KArmR2FirstHard   int    `json:"hub_16k_armr2_first_hard_row"`
 }
 
 type carPreflightReport struct {
-	Schema                    string                         `json:"schema"`
-	DaysCount                 int                            `json:"days_count"`
-	CasesCount                int                            `json:"cases_count"`
-	P1ZeroCrossTagFusion      bool                           `json:"p1_zero_cross_tag_fusion"`
-	P1ZeroGlobalTruncation    bool                           `json:"p1_zero_global_truncation"`
-	P1Arm0EntityMirrorOn      bool                           `json:"p1_arm0_entity_mirror_on"`
-	P1ArmR2EntityMirrorOn     bool                           `json:"p1_armr2_entity_mirror_on"`
-	P5ResidentHardFirstOff    bool                           `json:"p5_resident_hard_first_off"`
-	P5ZeroRewritesOrHeaders   bool                           `json:"p5_zero_rewrites_or_headers"`
-	P5Days4KByteEqual         int                            `json:"p5_days_4k_byte_equal"`
-	P5DaysHub4KByteEqual      int                            `json:"p5_days_hub_4k_byte_equal"`
-	P5Days16KPermByteTopEqual int                            `json:"p5_days_16k_perm_byte_top_equal"`
-	P5DaysHub16KPermByteTop   int                            `json:"p5_days_hub_16k_perm_byte_top_equal"`
-	P5Arm016KFirstHardMean    float64                        `json:"p5_arm0_16k_first_hard_mean"`
-	P5ArmR216KFirstHardMean   float64                        `json:"p5_armr2_16k_first_hard_mean"`
-	P5ArmR216KFirstHardMax    int                            `json:"p5_armr2_16k_first_hard_max"`
-	ResidentDays              []carPreflightResidentDayCheck `json:"resident_days"`
-	Rounds                    []carPreflightRoundMetrics     `json:"rounds"`
+	Schema                  string                         `json:"schema"`
+	DaysCount               int                            `json:"days_count"`
+	CasesCount              int                            `json:"cases_count"`
+	P1Arm0EntityMirrorOn    bool                           `json:"p1_arm0_entity_mirror_on"`
+	P5ZeroRewritesOrHeaders bool                           `json:"p5_zero_rewrites_or_headers"`
+	P5Arm016KFirstHardMean  float64                        `json:"p5_arm0_16k_first_hard_mean"`
+	ResidentDays            []carPreflightResidentDayCheck `json:"resident_days"`
+	Rounds                  []carPreflightRoundMetrics     `json:"rounds"`
 }
 
 func isSummaryPortraitOrProfileID(id string) bool {
@@ -4754,20 +4658,6 @@ func isSummaryPortraitOrProfileID(id string) bool {
 	}
 	if strings.HasPrefix(id, "portrait:") && !strings.HasPrefix(id, "portrait:claim:") {
 		return true
-	}
-	return false
-}
-
-func isExplicitSummarySubjectHit(e memsrc.Entry, tags []string) bool {
-	subjs := hubRecallSubjects(e)
-	for _, rawTag := range tags {
-		for _, term := range hubRecallTerms(rawTag) {
-			for _, s := range subjs {
-				if s == term {
-					return true
-				}
-			}
-		}
 	}
 	return false
 }
@@ -4790,45 +4680,6 @@ func splitNonEmptyLines(s string) []string {
 		}
 	}
 	return out
-}
-
-func linesSamePermutation(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	sa := slices.Clone(a)
-	sb := slices.Clone(b)
-	sort.Strings(sa)
-	sort.Strings(sb)
-	return slices.Equal(sa, sb)
-}
-
-func topHotAndCoreGuardEqual(a, b []string) bool {
-	prefix := func(lines []string) []string {
-		var out []string
-		guard := 0
-		sawGuard := false
-		for _, ln := range lines {
-			body := strings.TrimSpace(strings.TrimPrefix(ln, "- "))
-			switch {
-			case strings.HasPrefix(body, memsrc.GuardrailTag):
-				sawGuard = true
-				if guard < 4 {
-					out = append(out, ln)
-					guard++
-				} else {
-					return out
-				}
-			case !sawGuard && !strings.HasPrefix(body, memsrc.ProfileTag) && !strings.HasPrefix(body, memsrc.PrincipleTag):
-				// Band 0 hot-slot lines precede Band 1A guardrails (may carry [热]/[近期]/[硬] or plain pinned text).
-				out = append(out, ln)
-			default:
-				return out
-			}
-		}
-		return out
-	}
-	return slices.Equal(prefix(a), prefix(b))
 }
 
 func expandDeliveredIDs(st *store.State, ls *ledger.State, ov *overview.State, baseIDs []string) map[string]bool {
@@ -4893,8 +4744,8 @@ func isWorldOrPeopleTarget(st *store.State, targetIDs []string) bool {
 	return false
 }
 
-// collabCarPreflight exports 0-model Arm-0 and Arm-R2 4K/16K memories (gate/check.py compatible) and
-// computes §3.1 P1–P5 preflight metrics over frozen tag plan(s) and optional dev58 attribution.
+// collabCarPreflight exports 0-model baseline Arm-0 4K/16K memories and computes preflight
+// metrics over frozen tag plan(s) and optional attribution.
 func collabCarPreflight(args []string) error {
 	fs := flag.NewFlagSet("hardeval car-preflight", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
@@ -4905,9 +4756,9 @@ func collabCarPreflight(args []string) error {
 	casesSpec := fs.String("cases", "", "comma-separated collab case JSON file paths (deduplicated by incident ID)")
 	tagPlanR0Path := fs.String("tag-plan-r0", "", "frozen r0 tag-plan JSON path (or collab-memories JSON)")
 	tagPlanR1Path := fs.String("tag-plan-r1", "", "optional frozen r1 tag-plan JSON path")
-	attrPath := fs.String("attribution", "", "optional dev58_attribution.json path for P3/P4 metrics")
+	attrPath := fs.String("attribution", "", "optional dev58_attribution.json path for delivery metrics")
 	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen | ingested_at")
-	outDir := fs.String("out", "", "output directory for exported Arm-0 / Arm-R2 memories and preflight-report.json")
+	outDir := fs.String("out", "", "output directory for exported Arm-0 memories and preflight-report.json")
 	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -5029,40 +4880,26 @@ func collabCarPreflight(args []string) error {
 	}
 
 	report := carPreflightReport{
-		Schema:                  "v07-car-r2-preflight-v1",
+		Schema:                  "car-preflight-v1",
 		DaysCount:               len(days),
 		CasesCount:              len(incs),
-		P1ZeroCrossTagFusion:    true,
-		P1ZeroGlobalTruncation:  true,
 		P1Arm0EntityMirrorOn:    true,
-		P1ArmR2EntityMirrorOn:   true,
-		P5ResidentHardFirstOff:  true,
 		P5ZeroRewritesOrHeaders: true,
 	}
 
 	// Build per-day standing sets & Hub pools once and reuse across rounds (1 day in RAM at a time).
 	arm0MemByRound := make([]map[string]string, len(roundPlans))
-	armR2MemByRound := make([]map[string]string, len(roundPlans))
 	arm0EntByRound := make([]map[string]string, len(roundPlans))
-	armR2EntByRound := make([]map[string]string, len(roundPlans))
 	roundMetrics := make([]carPreflightRoundMetrics, len(roundPlans))
 	arm0RecallRankSum := make([]int, len(roundPlans))
-	armR2RecallRankSum := make([]int, len(roundPlans))
 	arm0RecallLinesSum := make([]int, len(roundPlans))
 	arm0RecallBytesSum := make([]int, len(roundPlans))
 	arm0EntLinesSum := make([]int, len(roundPlans))
 	arm0EntBytesSum := make([]int, len(roundPlans))
-	armR2RecallLinesSum := make([]int, len(roundPlans))
-	armR2RecallBytesSum := make([]int, len(roundPlans))
-	armR2EntLinesSum := make([]int, len(roundPlans))
-	armR2EntBytesSum := make([]int, len(roundPlans))
-	armR2C4C5Pass := make([]int, len(roundPlans))
 
 	for ri, rp := range roundPlans {
 		arm0MemByRound[ri] = map[string]string{}
-		armR2MemByRound[ri] = map[string]string{}
 		arm0EntByRound[ri] = map[string]string{}
-		armR2EntByRound[ri] = map[string]string{}
 		roundMetrics[ri] = carPreflightRoundMetrics{
 			Round:         rp.name,
 			TagPlanSHA256: rp.sha256,
@@ -5070,106 +4907,65 @@ func collabCarPreflight(args []string) error {
 		}
 	}
 
-	arm0FirstHardSum, armR2FirstHardSum, firstHardDays := 0, 0, 0
+	arm0FirstHardSum, firstHardDays := 0, 0
 	for _, d := range days {
 		memguard.EnsureHeadroomThrottled()
 		dayIncs := byDay[d]
 		dayF := collabDayFilter(dayIncs)
 		dayF.sliceBy = sliceBy
 
-		// 4K and 16K resident comparison via both repackStandingLinesV06WithLayout and direct memsrc.HubPageWith.
+		// 4K and 16K resident compilation via both repackStandingLinesV06 and direct memsrc.HubPageWith.
 		// Reuse a single day bundle per day to avoid redundant full-state copies.
 		bundle := buildHeV05DayBundle(st, ov, dayF, d, v05, false)
-		hub4A0 := strings.Join(compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, evalBudget4K, false), "\n")
-		hub4R2 := strings.Join(compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, evalBudget4K, true), "\n")
-		hub16A0Lines := compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, evalBudgetMax, false)
-		hub16R2Lines := compileV05ResidentLinesWithE1Min(bundle.daySt, bundle.extras, evalBudgetMax, true)
+		hub4A0 := strings.Join(compileV05ResidentLines(bundle.daySt, bundle.extras, evalBudget4K), "\n")
+		hub16A0Lines := compileV05ResidentLines(bundle.daySt, bundle.extras, evalBudgetMax)
 
-		var res4A0, res4R2, res16A0, res16R2 string
+		var res4A0, res16A0 string
 		if v05.enabled() {
-			res4A0 = repackStandingLinesV06WithLayout(hub16A0Lines, evalBudget4K, false)
-			res4R2 = repackStandingLinesV06WithLayout(hub16R2Lines, evalBudget4K, true)
-			res16A0 = repackStandingLinesV06WithLayout(hub16A0Lines, evalBudgetMax, false)
-			res16R2 = repackStandingLinesV06WithLayout(hub16R2Lines, evalBudgetMax, true)
+			res4A0 = repackStandingLinesV06(hub16A0Lines, evalBudget4K)
+			res16A0 = repackStandingLinesV06(hub16A0Lines, evalBudgetMax)
 		} else {
-			res4A0 = collabMemoriesForRunWithE1Min(st, ov, nil, dayF, d, evalBudget4K, v05, standingAllocV06, false)["resident"]
-			res4R2 = collabMemoriesForRunWithE1Min(st, ov, nil, dayF, d, evalBudget4K, v05, standingAllocV06, true)["resident"]
-			res16A0 = collabMemoriesForRunWithE1Min(st, ov, nil, dayF, d, evalBudgetMax, v05, standingAllocV06, false)["resident"]
-			res16R2 = collabMemoriesForRunWithE1Min(st, ov, nil, dayF, d, evalBudgetMax, v05, standingAllocV06, true)["resident"]
+			res4A0 = collabMemoriesForRun(st, ov, nil, dayF, d, evalBudget4K, v05, standingAllocV06)["resident"]
+			res16A0 = collabMemoriesForRun(st, ov, nil, dayF, d, evalBudgetMax, v05, standingAllocV06)["resident"]
 		}
 
 		res16A0Lines := splitNonEmptyLines(res16A0)
-		res16R2Lines := splitNonEmptyLines(res16R2)
 
 		dc := carPreflightResidentDayCheck{
 			Day:                    d,
-			Res4KByteEqual:         res4A0 == res4R2,
-			Hub4KByteEqual:         hub4A0 == hub4R2,
-			Res16KPermEqual:        linesSamePermutation(res16A0Lines, res16R2Lines),
-			Res16KByteEqual:        len(res16A0) == len(res16R2),
-			Res16KTopPrefixEqual:   topHotAndCoreGuardEqual(res16A0Lines, res16R2Lines),
+			Res4KBytes:             len(res4A0),
+			Hub4KBytes:             len(hub4A0),
+			Res16KBytes:            len(res16A0),
+			Hub16KBytes:            len(strings.Join(hub16A0Lines, "\n")),
 			Res16KArm0FirstHardRow: firstHardRow(res16A0Lines),
-			Res16KArmR2FirstHard:   firstHardRow(res16R2Lines),
-			Hub16KPermEqual:        linesSamePermutation(hub16A0Lines, hub16R2Lines),
-			Hub16KByteEqual:        len(strings.Join(hub16A0Lines, "\n")) == len(strings.Join(hub16R2Lines, "\n")),
-			Hub16KTopPrefixEqual:   topHotAndCoreGuardEqual(hub16A0Lines, hub16R2Lines),
 			Hub16KArm0FirstHardRow: firstHardRow(hub16A0Lines),
-			Hub16KArmR2FirstHard:   firstHardRow(hub16R2Lines),
 		}
-		if dc.Res4KByteEqual {
-			report.P5Days4KByteEqual++
-		}
-		if dc.Hub4KByteEqual {
-			report.P5DaysHub4KByteEqual++
-		}
-		if dc.Res16KPermEqual && dc.Res16KByteEqual && dc.Res16KTopPrefixEqual {
-			report.P5Days16KPermByteTopEqual++
-		}
-		if dc.Hub16KPermEqual && dc.Hub16KByteEqual && dc.Hub16KTopPrefixEqual {
-			report.P5DaysHub16KPermByteTop++
-		}
-		if dc.Res16KArmR2FirstHard > 0 {
+		if dc.Res16KArm0FirstHardRow > 0 {
 			arm0FirstHardSum += dc.Res16KArm0FirstHardRow
-			armR2FirstHardSum += dc.Res16KArmR2FirstHard
 			firstHardDays++
-			if dc.Res16KArmR2FirstHard > report.P5ArmR216KFirstHardMax {
-				report.P5ArmR216KFirstHardMax = dc.Res16KArmR2FirstHard
-			}
 		}
 		report.ResidentDays = append(report.ResidentDays, dc)
 
-		// Build day Hub pools once (Arm-0 vs Arm-R2), sharing a single full day bundle.
-		var poolA0, poolR2 []memsrc.Entry
+		// Build day Hub pool once (Arm-0), sharing a single full day bundle.
+		var poolA0 []memsrc.Entry
 		if v05.enabled() {
 			fullBundle := buildHeV05DayBundle(st, ov, dayF, d, v05, true)
-			poolA0 = collabHubPoolFromBundle(fullBundle, evalBudgetMax, false)
-			poolR2 = collabHubPoolFromBundle(fullBundle, evalBudgetMax, true)
+			poolA0 = collabHubPoolFromBundle(fullBundle, evalBudgetMax)
 		} else {
-			poolA0 = collabHubPoolAllWithV05E1Min(st, ov, dayF, d, evalBudgetMax, v05, false)
-			poolR2 = collabHubPoolAllWithV05E1Min(st, ov, dayF, d, evalBudgetMax, v05, true)
+			poolA0 = collabHubPoolAllWithV05(st, ov, dayF, d, evalBudgetMax, v05)
 		}
-		idfR2 := newH5BatchIDF(poolR2, nil)
 
 		standIDsA0, standTextsA0 := standingIDsAndTextsFromPool(poolA0, nil, res16A0Lines)
-		standIDsR2, standTextsR2 := standingIDsAndTextsFromPool(poolR2, nil, res16R2Lines)
-		var standListA0, standListR2 []string
+		var standListA0 []string
 		for id := range standIDsA0 {
 			standListA0 = append(standListA0, id)
 		}
-		for id := range standIDsR2 {
-			standListR2 = append(standListR2, id)
-		}
 		standCovA0 := expandDeliveredIDs(st, ls, ov, standListA0)
-		standCovR2 := expandDeliveredIDs(st, ls, ov, standListR2)
 
 		for ri, rp := range roundPlans {
 			arm0MemByRound[ri]["4096/resident/"+d] = res4A0
 			arm0MemByRound[ri]["16384/resident/"+d] = res16A0
 			arm0MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+d] = res16A0
-
-			armR2MemByRound[ri]["4096/resident/"+d] = res4R2
-			armR2MemByRound[ri]["16384/resident/"+d] = res16R2
-			armR2MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+d] = res16R2
 
 			for _, inc := range dayIncs {
 				tags := rp.tags[inc.ID]
@@ -5178,7 +4974,7 @@ func collabCarPreflight(args []string) error {
 				}
 				roundMetrics[ri].TotalTagCalls += len(tags)
 
-				// Arm-0: 0.6.2 recall + Hub mainEntityMemorySection mirror.
+				// Arm-0: baseline Hub recall + Hub mainEntityMemorySection mirror.
 				recA0, hitsA0 := hubRecallAll(poolA0, tags, decisionsQueryMaxBytes)
 				entSecA0, entHitsA0, entBytesA0 := hubMainEntityMemorySection(poolA0, nil, standIDsA0, standTextsA0, inc.Situation, hubMainEntityMaxBytes)
 				arm0RecallLinesSum[ri] += len(hitsA0)
@@ -5199,50 +4995,7 @@ func collabCarPreflight(args []string) error {
 				arm0MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+inc.ID] = "tags=" + strings.Join(tags, ", ") + "\n" + entSecA0 + recA0
 				arm0EntByRound[ri][inc.ID] = entSecA0
 
-				// Arm-R2: E1-min + H5-min strict per-call recall + Hub mainEntityMemorySection mirror.
-				recR2, hitsR2, callsR2 := hubRecallH5MinTurn(poolR2, idfR2, nil, standIDsR2, standTextsR2, inc.Situation, tags)
-				entSecR2, entHitsR2, entBytesR2 := hubMainEntityMemorySection(poolR2, nil, standIDsR2, standTextsR2, inc.Situation, hubMainEntityMaxBytes)
-				armR2RecallLinesSum[ri] += len(hitsR2)
-				for _, h := range hitsR2 {
-					armR2RecallBytesSum[ri] += len(strings.TrimSpace(h.Text))
-					if standIDsR2[h.ID] || standTextsR2[normalizeHubMemoryLine(h.Text)] {
-						roundMetrics[ri].ArmR2StandingDupInRecall++
-					}
-					if orig := st.Entries[h.ID]; orig != nil && memsrc.IsWeakRelation(orig) {
-						roundMetrics[ri].ArmR2WeakRelInRecall++
-					}
-					if isSummaryPortraitOrProfileID(h.ID) {
-						if isExplicitSummarySubjectHit(h, tags) {
-							roundMetrics[ri].ArmR2PortraitExplicit++
-						} else {
-							roundMetrics[ri].ArmR2PortraitUnexplicit++
-							roundMetrics[ri].ArmR2PortraitUnexpDetails = append(roundMetrics[ri].ArmR2PortraitUnexpDetails, fmt.Sprintf("%s:%s", inc.ID, h.ID))
-						}
-					}
-				}
-				for _, cr := range callsR2 {
-					if len(cr.Hits) > roundMetrics[ri].ArmR2PerCallMaxItems {
-						roundMetrics[ri].ArmR2PerCallMaxItems = len(cr.Hits)
-					}
-					if cr.Bytes > roundMetrics[ri].ArmR2PerCallMaxBytes {
-						roundMetrics[ri].ArmR2PerCallMaxBytes = cr.Bytes
-					}
-					if len(cr.Hits) <= h5MinMaxItemsPerCall && cr.Bytes <= h5MinMaxBytesPerCall {
-						roundMetrics[ri].ArmR2PerCallCapPassCount++
-					}
-					if cr.C4C5Selected <= h5MinMaxC4C5PerCall {
-						armR2C4C5Pass[ri]++
-					}
-				}
-				armR2EntLinesSum[ri] += len(entHitsR2)
-				armR2EntBytesSum[ri] += entBytesR2
-				armR2MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+inc.ID] = "tags=" + strings.Join(tags, ", ") + "\n" + entSecR2 + recR2
-				armR2EntByRound[ri][inc.ID] = entSecR2
-
-				// Legacy empty-Q fallback (Q="") on Arm-R2 pool for P3 diagnostic reporting.
-				_, hitsLegacy, _ := hubRecallH5MinTurn(poolR2, idfR2, nil, standIDsR2, standTextsR2, "", tags)
-
-				// P3 & P4 metrics against attribution target_ids.
+				// Delivery coverage and target rank against attribution target_ids.
 				if attrFile != nil {
 					if arow, ok := attrFile.Cases[inc.ID]; ok && len(arow.TargetIDs) > 0 {
 						tset := map[string]bool{}
@@ -5273,68 +5026,33 @@ func collabCarPreflight(args []string) error {
 							return cov
 						}
 						covA0 := unionCov(standCovA0, hitsA0, entHitsA0)
-						covR2 := unionCov(standCovR2, hitsR2, entHitsR2)
-						covLeg := unionCov(standCovR2, hitsLegacy, entHitsR2)
 
 						inS0Arm0 := hitAny(covA0)
 						inS0Attr := arow.DeliveredR0
 						if rp.name == "r1" {
 							inS0Attr = arow.DeliveredR1
 						}
-						inR2 := hitAny(covR2)
-						inLeg := hitAny(covLeg)
 						isWP := isWorldOrPeopleTarget(st, arow.TargetIDs)
 
 						if inS0Arm0 {
 							roundMetrics[ri].S0Arm0UnionCount++
-							if inR2 {
-								roundMetrics[ri].ArmR2RetainedOnS0Arm0++
-							} else {
-								roundMetrics[ri].ArmR2LostFromS0Arm0 = append(roundMetrics[ri].ArmR2LostFromS0Arm0, inc.ID)
-							}
-							if inLeg {
-								roundMetrics[ri].LegacyFallbackRetainedS0Arm0++
-							}
 							if isWP {
 								roundMetrics[ri].WorldPeopleS0Arm0Count++
-								if inR2 {
-									roundMetrics[ri].WorldPeopleRetainedOnS0Arm0++
-								} else {
-									roundMetrics[ri].WorldPeopleLostIDs = append(roundMetrics[ri].WorldPeopleLostIDs, inc.ID)
-								}
 							}
 						}
 						if inS0Attr {
 							roundMetrics[ri].S0AttrCount++
-							if inR2 {
-								roundMetrics[ri].ArmR2RetainedOnS0Attr++
-							} else {
-								roundMetrics[ri].ArmR2LostFromS0Attr = append(roundMetrics[ri].ArmR2LostFromS0Attr, inc.ID)
-							}
-							if inLeg {
-								roundMetrics[ri].LegacyFallbackRetainedS0Attr++
-							}
 							if isWP {
 								roundMetrics[ri].WorldPeopleS0AttrCount++
-								if inR2 {
-									roundMetrics[ri].WorldPeopleRetainedOnS0Attr++
-								}
 							}
 						}
 
-						// P4: 1-based rank of every matched target hit inside recall.
+						// 1-based rank of every matched target hit inside recall.
 						for pos, h := range hitsA0 {
 							hcov := expandDeliveredIDs(st, ls, ov, []string{h.ID})
 							if hitAny(hcov) {
 								roundMetrics[ri].Arm0RecallTargetHits++
 								arm0RecallRankSum[ri] += pos + 1
-							}
-						}
-						for pos, h := range hitsR2 {
-							hcov := expandDeliveredIDs(st, ls, ov, []string{h.ID})
-							if hitAny(hcov) {
-								roundMetrics[ri].ArmR2RecallTargetHits++
-								armR2RecallRankSum[ri] += pos + 1
 							}
 						}
 					}
@@ -5346,7 +5064,6 @@ func collabCarPreflight(args []string) error {
 
 	if firstHardDays > 0 {
 		report.P5Arm016KFirstHardMean = float64(arm0FirstHardSum) / float64(firstHardDays)
-		report.P5ArmR216KFirstHardMean = float64(armR2FirstHardSum) / float64(firstHardDays)
 	}
 
 	nCases := float64(max(1, len(incs)))
@@ -5357,27 +5074,14 @@ func collabCarPreflight(args []string) error {
 		m.Arm0RecallMeanBytes = float64(arm0RecallBytesSum[ri]) / nTagged
 		m.Arm0EntityMeanLines = float64(arm0EntLinesSum[ri]) / nCases
 		m.Arm0EntityMeanBytes = float64(arm0EntBytesSum[ri]) / nCases
-		m.ArmR2RecallMeanLines = float64(armR2RecallLinesSum[ri]) / nTagged
-		m.ArmR2RecallMeanBytes = float64(armR2RecallBytesSum[ri]) / nTagged
-		m.ArmR2EntityMeanLines = float64(armR2EntLinesSum[ri]) / nCases
-		m.ArmR2EntityMeanBytes = float64(armR2EntBytesSum[ri]) / nCases
-		if m.TotalTagCalls > 0 {
-			m.ArmR2PerCallCapPassRate = float64(m.ArmR2PerCallCapPassCount) / float64(m.TotalTagCalls)
-			m.ArmR2PerCallC4C5PassRate = float64(armR2C4C5Pass[ri]) / float64(m.TotalTagCalls)
-		}
 		if m.Arm0RecallTargetHits > 0 {
 			m.Arm0RecallTargetMeanRank = float64(arm0RecallRankSum[ri]) / float64(m.Arm0RecallTargetHits)
-		}
-		if m.ArmR2RecallTargetHits > 0 {
-			m.ArmR2RecallTargetMeanRnk = float64(armR2RecallRankSum[ri]) / float64(m.ArmR2RecallTargetHits)
 		}
 		report.Rounds = append(report.Rounds, *m)
 
 		for fn, payload := range map[string]any{
-			fmt.Sprintf("arm0-%s-memories.json", rp.name):         arm0MemByRound[ri],
-			fmt.Sprintf("armr2-%s-memories.json", rp.name):        armR2MemByRound[ri],
-			fmt.Sprintf("arm0-%s-entity-sections.json", rp.name):  arm0EntByRound[ri],
-			fmt.Sprintf("armr2-%s-entity-sections.json", rp.name): armR2EntByRound[ri],
+			fmt.Sprintf("arm0-%s-memories.json", rp.name):        arm0MemByRound[ri],
+			fmt.Sprintf("arm0-%s-entity-sections.json", rp.name): arm0EntByRound[ri],
 		} {
 			raw, err := json.MarshalIndent(payload, "", " ")
 			if err != nil {

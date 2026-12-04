@@ -1156,7 +1156,7 @@ func runMemprofOffline(stateDir, casesPath, budgetsSpec, armsSpec, promoteMode, 
 				dayF := collabDayFilter(byDay[d])
 				mems := memsByDay[bk+"/"+d]
 				if mems == nil {
-					mems = collabMemoriesShared(resCache, st, ov, nil, dayF, d, budget, v05, standingAlloc, false)
+					mems = collabMemoriesShared(resCache, st, ov, nil, dayF, d, budget, v05, standingAlloc)
 					memsByDay[bk+"/"+d] = mems
 				}
 				samples[bk+"/"+arm+"/"+d] = mems[arm]
