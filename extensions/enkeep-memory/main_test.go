@@ -330,6 +330,12 @@ func TestMigrateCommand(t *testing.T) {
 }
 
 func TestMemguardConfigForArgs(t *testing.T) {
+	// Isolate from ambient CI runner env vars (e.g. GOMEMLIMIT=2048MiB on backfill slots).
+	t.Setenv("GOMEMLIMIT", "")
+	t.Setenv("GOGC", "")
+	t.Setenv(memguard.EnvGOGC, "")
+	t.Setenv(memguard.EnvMemoryLimitMiB, "")
+
 	// Daemon/serve and manifest invocations must keep default 320 MiB / GOGC=50 policy.
 	for _, args := range [][]string{nil, {}, {"serve"}, {"serve", "-extra"}, {"manifest"}} {
 		cfg := memguardConfigForArgs(args, nil)
