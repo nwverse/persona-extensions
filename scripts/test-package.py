@@ -6,8 +6,11 @@ __pycache__ directory are planted under skills/ and assistant/, and the built ta
 
 Run: python3 -I scripts/test-package.py
 """
+import base64
+import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import platform
 import shutil
@@ -301,6 +304,160 @@ class PreSectionHubCompatibilityTests(unittest.TestCase):
             config_form.check(with_section, allow_section=False)
         with self.assertRaises(ValueError):
             _assert_pre_section_strict_schema(with_section['configuration'])
+
+
+class WebBundlePackageTests(unittest.TestCase):
+    """Deterministic web/static/<id>/ and web/privileged/<id>/ packaging, per-file SHA-256 manifests, and safety checks."""
+
+    EXT_ID = 'web-demo'
+    TINY_PNG = (
+        b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+        b'\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01'
+        b'\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82'
+    )
+
+    def _stage_ext(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / 'scripts').mkdir()
+        for name in ('package.sh', 'manifest.py', 'catalog.py', 'config_form.py', 'icons.py'):
+            shutil.copy2(REPO / 'scripts' / name, tmp / 'scripts' / name)
+        src = tmp / 'extensions' / self.EXT_ID
+        (src / 'assets').mkdir(parents=True)
+        (src / 'assets' / 'marker.txt').write_text('keep-assets-untouched\n')
+        m = {
+            'manifest_version': 1,
+            'id': self.EXT_ID,
+            'name': 'Web Demo',
+            'version': '1.0.0',
+            'publisher': 'nwverse',
+            'engines': {'persona': '>=202612021428'},
+        }
+        (src / manifest.NEW).write_text(json.dumps(m))
+        return tmp, src
+
+    def _run_package(self, tmp):
+        return subprocess.run(
+            ['bash', 'scripts/package.sh', self.EXT_ID],
+            cwd=tmp,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def test_generates_deterministic_manifests_for_static_and_privileged_without_leaking_assets(self):
+        tmp, src = self._stage_ext()
+        b64_png = base64.b64encode(self.TINY_PNG).decode('ascii')
+
+        static_dir = src / 'web' / 'static' / 'board'
+        static_dir.mkdir(parents=True)
+        (static_dir / 'index.html').write_text('<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css"><script src="app.js"></script>')
+        (static_dir / 'styles.css').write_text('body { margin: 0; color: #fff; }\n')
+        (static_dir / 'app.js').write_text(f'const sprite = {{ data: "data:image/png;base64,{b64_png}" }};\n')
+
+        priv_dir = src / 'web' / 'privileged' / 'inspector'
+        priv_dir.mkdir(parents=True)
+        (priv_dir / 'index.html').write_text('<!doctype html><meta charset="utf-8"><script src="panel.js"></script>')
+        (priv_dir / 'panel.js').write_text('const state = { ready: true };\n')
+
+        r = self._run_package(tmp)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+
+        tarball = tmp / 'dist' / f'{self.EXT_ID}-1.0.0.tar.gz'
+        with tarfile.open(tarball, 'r:gz') as t:
+            members = {
+                n.name.split('/', 1)[1]: t.extractfile(n).read()
+                for n in t.getmembers()
+                if n.isfile() and '/' in n.name
+            }
+
+        # Assets directory stays completely untouched and free of web bundle files.
+        self.assertEqual(
+            sorted(k for k in members if k.startswith('assets/')),
+            ['assets/marker.txt'],
+        )
+        self.assertIn('web/static/board/web-manifest.json', members)
+        self.assertIn('web/privileged/inspector/web-manifest.json', members)
+
+        static_manifest = json.loads(members['web/static/board/web-manifest.json'].decode('utf-8'))
+        self.assertEqual(static_manifest['schema_version'], 1)
+        self.assertEqual(static_manifest['id'], 'board')
+        self.assertEqual(static_manifest['tier'], 'static')
+        self.assertEqual(static_manifest['entry'], 'index.html')
+        self.assertEqual(static_manifest['clients'], ['web'])
+        self.assertEqual(static_manifest['fallback_ui'], self.EXT_ID)
+        expected_paths = ['app.js', 'index.html', 'styles.css']
+        self.assertEqual([f['path'] for f in static_manifest['files']], expected_paths)
+        for entry in static_manifest['files']:
+            raw = members[f"web/static/board/{entry['path']}"]
+            self.assertEqual(entry['bytes'], len(raw))
+            self.assertEqual(entry['sha256'], hashlib.sha256(raw).hexdigest())
+
+        priv_manifest = json.loads(members['web/privileged/inspector/web-manifest.json'].decode('utf-8'))
+        self.assertEqual(priv_manifest['tier'], 'privileged')
+        self.assertEqual([f['path'] for f in priv_manifest['files']], ['index.html', 'panel.js'])
+
+        # Validating a committed matching web-manifest.json succeeds identically.
+        (static_dir / 'web-manifest.json').write_bytes(members['web/static/board/web-manifest.json'])
+        r2 = self._run_package(tmp)
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+
+    def test_rejects_symlinks_cross_layer_unregistered_and_forbidden_patterns(self):
+        cases = [
+            ('symlink', lambda d: os.symlink(d / 'index.html', d / 'link.js'), 'symlink'),
+            ('cross-layer traversal', lambda d: (d / 'app.js').write_text('const p = "../other/x.js";\n'), 'cross-layer'),
+            ('assets reference', lambda d: (d / 'app.js').write_text('const p = "/assets/icon.png";\n'), 'cross-layer'),
+            ('remote url', lambda d: (d / 'index.html').write_text('<script src="https://example.invalid/a.js"></script>'), 'remote URL'),
+            ('eval', lambda d: (d / 'app.js').write_text('eval("1+1");\n'), 'eval()'),
+            ('form element', lambda d: (d / 'index.html').write_text('<form><button>Go</button></form>'), '<form>'),
+            ('password input', lambda d: (d / 'index.html').write_text('<input type="password" />'), 'password'),
+            ('canvas drawImage', lambda d: (d / 'app.js').write_text('ctx.drawImage(img, 0, 0);\n'), 'drawImage'),
+            ('sync layout read', lambda d: (d / 'app.js').write_text('const r = el.getBoundingClientRect();\n'), 'synchronous layout'),
+            ('svg data uri', lambda d: (d / 'app.js').write_text('const u = "data:image/svg+xml;base64,PHN2Zz4=";\n'), 'unverified data URI'),
+        ]
+        for label, mutate, expected_err in cases:
+            with self.subTest(case=label):
+                tmp, src = self._stage_ext()
+                bundle = src / 'web' / 'static' / 'sample'
+                bundle.mkdir(parents=True)
+                (bundle / 'index.html').write_text('<!doctype html><meta charset="utf-8"><script src="app.js"></script>')
+                (bundle / 'app.js').write_text('const ok = true;\n')
+                mutate(bundle)
+                r = self._run_package(tmp)
+                self.assertNotEqual(r.returncode, 0, f'{label} unexpectedly passed')
+                self.assertIn(expected_err, r.stderr + r.stdout)
+
+    def test_rejects_unregistered_file_when_manifest_is_committed(self):
+        tmp, src = self._stage_ext()
+        bundle = src / 'web' / 'static' / 'sample'
+        bundle.mkdir(parents=True)
+        index_bytes = b'<!doctype html><meta charset="utf-8">'
+        (bundle / 'index.html').write_bytes(index_bytes)
+        (bundle / 'web-manifest.json').write_text(json.dumps({
+            'schema_version': 1,
+            'id': 'sample',
+            'tier': 'static',
+            'entry': 'index.html',
+            'clients': ['web'],
+            'fallback_ui': self.EXT_ID,
+            'files': [{
+                'path': 'index.html',
+                'sha256': hashlib.sha256(index_bytes).hexdigest(),
+                'bytes': len(index_bytes),
+            }],
+        }))
+        (bundle / 'sneaky.js').write_text('const x = 1;\n')
+        r = self._run_package(tmp)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('unregistered file', r.stderr + r.stdout)
+
+    def test_extension_without_web_dir_has_zero_web_entries(self):
+        tmp, _ = self._stage_ext()
+        r = self._run_package(tmp)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        with tarfile.open(tmp / 'dist' / f'{self.EXT_ID}-1.0.0.tar.gz', 'r:gz') as t:
+            names = [n.name for n in t.getmembers()]
+        self.assertFalse([n for n in names if '/web/' in n or n.endswith('/web')])
 
 
 if __name__ == '__main__':
