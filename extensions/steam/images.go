@@ -524,6 +524,9 @@ func (p *imageProxy) fetchOne(ctx context.Context, target string) ([]byte, strin
 }
 
 func (a *app) image(ctx context.Context, r *ext.ImageRequest) (*wire.UIImage, error) {
+	if isMahjongImageRef(r.Ref) {
+		return a.serveMahjongImage(r.Ref)
+	}
 	if a.images == nil {
 		return nil, &ext.Error{Code: "unavailable", Message: "Steam artwork is unavailable."}
 	}
