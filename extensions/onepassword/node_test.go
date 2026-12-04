@@ -438,7 +438,7 @@ func TestTheComputersTroublesAreSaidOnce(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		a, _ := onComputer(t, newFakeCLI())
 		_, err := secretsCall(t, a, "resolve", map[string]any{"reference": "op://Dev/Nothing here/credential"})
-		if codeOf(err) != "not_found" {
+		if codeOf(err) != "not_found" || strings.Contains(err.Error(), "Move Item") { // op on a computer reads every vault
 			t.Fatalf("resolve: %v", err)
 		}
 	})

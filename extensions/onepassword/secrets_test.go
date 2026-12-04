@@ -192,6 +192,11 @@ func TestResolveGivesTheValueAndCodedErrors(t *testing.T) {
 			assertNoSecrets(t, c.ref, err.Error())
 		}
 	}
+	// Not found by a service account: the error says where the item may be and how to move it where it is read.
+	if _, err := secretsCall(t, a, "resolve", map[string]any{"reference": refMissing}); err == nil ||
+		!strings.Contains(err.Error(), "never reads a Personal, Private or Employee vault") || !strings.Contains(err.Error(), "Edit › Move Item") {
+		t.Fatalf("not found: %v", err)
+	}
 	_, err := secretsCall(t, a, "resolve", map[string]any{"reference": refLimited})
 	var e *ext.Error
 	if !errors.As(err, &e) || string(e.Data) != fmt.Sprintf(`{"retry_after":%d}`, int(rateWindow.Seconds())) {

@@ -12,9 +12,11 @@ type texts struct {
 	checkNotToken, checkRefused, says                                    string
 	// the secret provider (secrets.go): its errors, and the page's list of uses
 	secretNoToken, secretNotFound, secretEmpty, secretInvalid string
-	usesTitle, usesFooter, noUses, noUsesDetail               string
-	useExtension, useLauncher, useAgent, useOn                string
-	bySettings, byRule, byDevice                              string
+	// secretMove follows secretNotFound for a service account: what puts an item where it can read it
+	secretMove                                  string
+	usesTitle, usesFooter, noUses, noUsesDetail string
+	useExtension, useLauncher, useAgent, useOn  string
+	bySettings, byRule, byDevice                string
 	// op on one of the user's computers (#376): node.go
 	opConnectedDetail, opVaultsFooter, opNoVaultsDetail, opRateLimitedGuide string
 	opSetUpTitle                                                            string
@@ -32,7 +34,7 @@ var locales = map[string]*texts{
 		setUpTitle:     "Set it up",
 		setUpSteps: []string{
 			"1. Sign in on 1Password.com, select Developer in the sidebar and create a service account.",
-			"2. Grant it only the vaults Persona may look into, with read access.",
+			"2. Grant it only the vaults Persona may look into, with read access. They can't be changed later, and a Personal, Private or Employee vault can't be granted: keep what Persona may use in a vault of its own.",
 			"3. Copy the token (it starts with ops_) and paste it into this extension's settings. Persona checks it with 1Password before saving.",
 		},
 		canTitle: "What the assistant can do",
@@ -41,9 +43,9 @@ var locales = map[string]*texts{
 			"See which fields an item has, and each field's op:// reference.",
 			"Passwords, keys, notes and one-time codes never reach the assistant, and nothing here can change your vaults.",
 		},
-		vaultsTitle: "Vaults", vaultsFooter: "Change which vaults these are on 1Password.com, in the service account's settings.",
+		vaultsTitle: "Vaults", vaultsFooter: "1Password doesn't let a service account's vaults change after it is created. To use an item from another vault, move it into one of these: a service account never reads a Personal, Private or Employee vault.",
 		items: "%d items", moreVaults: "%d more vaults not shown.", noVaults: "No vaults",
-		noVaultsDetail:    "The service account can't read any vault yet. Grant it vaults on 1Password.com.",
+		noVaultsDetail:    "The service account can't read any vault, and 1Password doesn't let its vaults change after it is created: create a new one on 1Password.com with the vaults Persona may read, and paste its token into this extension's settings.",
 		unreachable:       "Can't reach 1Password",
 		unreachableGuide:  "Check that the hub can reach 1Password, then check again.",
 		refused:           "1Password refused the token",
@@ -56,6 +58,7 @@ var locales = map[string]*texts{
 		checkRefused:      "1Password did not accept this token: %s",
 		secretNoToken:     "1Password isn't set up: add a service account token, or pick a computer with op, in the 1Password extension's settings.",
 		secretNotFound:    "1Password has no such vault, item or field here: %s",
+		secretMove:        "If the item is in another vault (a service account never reads a Personal, Private or Employee vault), move it into one Persona can read: in 1Password on a Mac, select it, then Edit › Move Item; on an iPhone or 1Password.com, open it, then ⋯ › Move.",
 		secretEmpty:       "This field is empty in 1Password.",
 		secretInvalid:     "This is not a 1Password reference Persona can read: write it as op://vault/item/field.",
 		usesTitle:         "Used by Persona",
@@ -97,7 +100,7 @@ var locales = map[string]*texts{
 		setUpTitle:     "設定方法",
 		setUpSteps: []string{
 			"1. 1Password.com にサインインし、サイドバーの「開発者」からサービスアカウントを作成します。",
-			"2. Persona に見せてよい保管庫だけを、読み取り権限で割り当てます。",
+			"2. Persona に見せてよい保管庫だけを、読み取り権限で割り当てます。あとから変更できず、個人用（Personal・Private・Employee）の保管庫は割り当てられないため、Persona に使わせるものは専用の保管庫に入れておきます。",
 			"3. トークン（ops_ で始まります）をコピーし、この拡張機能の設定に貼り付けます。保存前に 1Password で確認します。",
 		},
 		canTitle: "アシスタントにできること",
@@ -106,9 +109,9 @@ var locales = map[string]*texts{
 			"アイテムにどんなフィールドがあるかと、各フィールドの op:// 参照を見る。",
 			"パスワード・キー・メモ・ワンタイムコードがアシスタントに渡ることはなく、保管庫を変更することもありません。",
 		},
-		vaultsTitle: "保管庫", vaultsFooter: "対象の保管庫は 1Password.com のサービスアカウント設定で変更できます。",
+		vaultsTitle: "保管庫", vaultsFooter: "1Password では、作成後にサービスアカウントの保管庫を変更できません。ほかの保管庫のアイテムを使うには、ここにある保管庫のどれかに移動してください。個人用（Personal・Private・Employee）の保管庫はサービスアカウントから読み取れません。",
 		items: "%d 件のアイテム", moreVaults: "ほかに %d 件の保管庫があります。", noVaults: "保管庫がありません",
-		noVaultsDetail:    "サービスアカウントが読み取れる保管庫がまだありません。1Password.com で保管庫を割り当ててください。",
+		noVaultsDetail:    "サービスアカウントが読み取れる保管庫がありません。1Password では作成後に保管庫を変更できないため、Persona に読ませる保管庫を選んで 1Password.com で新しいサービスアカウントを作り、そのトークンをこの拡張機能の設定に貼り付けてください。",
 		unreachable:       "1Password に接続できません",
 		unreachableGuide:  "hub から 1Password に接続できるか確認してから、もう一度確認してください。",
 		refused:           "1Password がトークンを拒否しました",
@@ -121,6 +124,7 @@ var locales = map[string]*texts{
 		checkRefused:      "1Password がこのトークンを受け付けませんでした：%s",
 		secretNoToken:     "1Password が設定されていません。1Password 拡張機能の設定で、サービスアカウントトークンを入力するか、op のあるコンピュータを選んでください。",
 		secretNotFound:    "該当する保管庫・アイテム・フィールドが 1Password に見つかりません：%s",
+		secretMove:        "アイテムがほかの保管庫にある場合は（個人用の Personal・Private・Employee 保管庫はサービスアカウントから読み取れません）、Persona が読める保管庫に移動してください。Mac の 1Password ではアイテムを選んで「編集」›「アイテムを移動」（Edit › Move Item）、iPhone や 1Password.com ではアイテムを開いて「⋯」›「移動」（Move）です。",
 		secretEmpty:       "このフィールドは 1Password で空です。",
 		secretInvalid:     "Persona が読める 1Password の参照ではありません。op://保管庫/アイテム/フィールド の形で書いてください。",
 		usesTitle:         "Persona による使用",
@@ -162,7 +166,7 @@ var locales = map[string]*texts{
 		setUpTitle:     "怎么设置",
 		setUpSteps: []string{
 			"1. 登录 1Password.com，在侧边栏选「开发者」，创建一个服务账号。",
-			"2. 只把 Persona 可以查看的保险库授权给它，给「读取」权限即可。",
+			"2. 只把 Persona 可以查看的保险库授权给它，给「读取」权限即可。授权以后不能再改，也授权不了个人保险库（Personal、Private、Employee），所以要给 Persona 用的条目放进一个单独的保险库。",
 			"3. 复制令牌（以 ops_ 开头），粘贴到这个扩展的设置里。保存前会先向 1Password 检查一次。",
 		},
 		canTitle: "助手能做什么",
@@ -171,9 +175,9 @@ var locales = map[string]*texts{
 			"看一个条目有哪些字段，以及每个字段的 op:// 引用。",
 			"密码、密钥、备注和一次性验证码从不交给助手，也不会改动你的保险库。",
 		},
-		vaultsTitle: "保险库", vaultsFooter: "要换哪些保险库，在 1Password.com 这个服务账号的设置里改。",
+		vaultsTitle: "保险库", vaultsFooter: "1Password 不允许改服务账号建好后能读哪些保险库。要用别的保险库里的条目，就把它移进这里的某个保险库；个人保险库（Personal、Private、Employee）服务账号永远读不到。",
 		items: "%d 个条目", moreVaults: "还有 %d 个保险库没有列出。", noVaults: "没有保险库",
-		noVaultsDetail:    "这个服务账号还读不到任何保险库。去 1Password.com 给它授权保险库。",
+		noVaultsDetail:    "这个服务账号读不到任何保险库，而且 1Password 不允许事后再给它加保险库：去 1Password.com 新建一个服务账号，建的时候选好 Persona 可以读的保险库，再把它的令牌填进这个扩展的设置。",
 		unreachable:       "连不上 1Password",
 		unreachableGuide:  "确认 hub 能访问 1Password，然后重新检查。",
 		refused:           "1Password 拒绝了这个令牌",
@@ -186,6 +190,7 @@ var locales = map[string]*texts{
 		checkRefused:      "1Password 不接受这个令牌：%s",
 		secretNoToken:     "1Password 还没设置：去 1Password 扩展的设置里填服务账号令牌，或者选一台装了 op 的电脑。",
 		secretNotFound:    "1Password 里找不到对应的保险库、条目或字段：%s",
+		secretMove:        "如果条目在别的保险库里（服务账号永远读不到个人保险库 Personal、Private、Employee），把它移进 Persona 能读的保险库：Mac 上的 1Password 选中条目，点菜单「编辑」›「移动项目」（Edit › Move Item）；iPhone 或 1Password.com 上打开条目，点「⋯」›「移动」（Move）。",
 		secretEmpty:       "这个字段在 1Password 里是空的。",
 		secretInvalid:     "这不是 Persona 能读的 1Password 引用：写成 op://保险库/条目/字段。",
 		usesTitle:         "Persona 的取用",

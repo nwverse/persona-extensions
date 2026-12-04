@@ -394,7 +394,11 @@ func (a *app) secretError(err error, t *texts) error {
 	case hasAny(err, "more than one"):
 		return &ext.Error{Code: "refused", Message: fmt.Sprintf(t.says, says)}
 	case notFound(err):
-		return &ext.Error{Code: "not_found", Message: fmt.Sprintf(t.secretNotFound, says)}
+		msg := fmt.Sprintf(t.secretNotFound, says)
+		if !onComputer { // a service account reads only the vaults it was made with: the item may be in another
+			msg += " " + t.secretMove
+		}
+		return &ext.Error{Code: "not_found", Message: msg}
 	case hasAny(err, "could not be parsed", "invalid character", "invalid query parameter", "invalid format"):
 		return &ext.Error{Code: "refused", Message: t.secretInvalid}
 	}
