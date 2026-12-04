@@ -257,9 +257,6 @@ type LedgerRule struct {
 	// v0.7 (omitempty; ignored by 0.6 readers): up to MaxBoundClasses depth-1 classes the rule rests on in place of an
 	// abstract umbrella entry, each checked against the rule's wording on its own (BindClasses).
 	BoundClasses []string `json:"bound_classes,omitempty"`
-
-	// v0.8 (omitempty; Opus D5 single ownership): compiled budgeted DNF triggers owned exclusively by this ledger rule.
-	Triggers *entry.TriggerSpec `json:"triggers,omitempty"`
 }
 
 // EffectiveText returns CompactText when present, otherwise Text.
@@ -519,20 +516,11 @@ func (s *State) Hash() [16]byte {
 	h := fnv.New128a()
 	rules := s.Sorted(nil)
 	for _, r := range rules {
-		trigBasis, trigSource, trigPriority, trigClauses, trigDemoted := "", "", 0, 0, false
-		if r.Triggers != nil {
-			trigBasis = r.Triggers.Basis
-			trigSource = r.Triggers.Source
-			trigPriority = r.Triggers.Priority
-			trigClauses = len(r.Triggers.Clauses)
-			trigDemoted = r.Triggers.Demoted
-		}
-		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%t|%d|%d|%d|%s|%d|%d|%d|%s|%s|%s|%s|%d|%d|%t\n",
+		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%t|%d|%d|%d|%s|%d|%d|%d|%s|%s\n",
 			r.ID, r.Kind, r.Status, r.Scope, r.Text, r.CompactText,
 			r.GuardrailExempt, r.EvidenceCount, r.ViolationCount, r.RecentViol14d, r.MergedInto,
 			len(r.HydratedDays), len(r.HydratedWeeks), len(r.HydratedSceneTypes),
-			r.PermissionPolarity, r.SupersedesRuleID,
-			trigBasis, trigSource, trigPriority, trigClauses, trigDemoted)
+			r.PermissionPolarity, r.SupersedesRuleID)
 	}
 	for _, ts := range s.RejectedLineages {
 		fmt.Fprintf(h, "ts:%s|%s|%s\n", ts.LedgerRef, strings.Join(ts.EvidenceIDs, ","), ts.TextFingerprint)

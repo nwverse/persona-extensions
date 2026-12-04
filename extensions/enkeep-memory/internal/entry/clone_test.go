@@ -85,15 +85,6 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		MemoryClassV06:     ClassWorkflowPolicy,
 		ObservedSceneTypes: []string{"assistant_chat", "human_session"},
 		ObservedUserWeeks:  []string{"2026-W44", "2026-W45"},
-		// v0.8 budgeted DNF trigger spec.
-		Triggers: &TriggerSpec{
-			V:        1,
-			Priority: 780,
-			Basis:    "basis-clone-1",
-			Source:   TriggerSourceModel,
-			EstRate:  0.001,
-			Clauses:  []TriggerClause{{All: []string{"rollout", "checklist"}, Any: []string{"staging"}, Anti: []string{"dryrun"}}},
-		},
 		MemberSummary: &MemberSummary{
 			Resolved:          2,
 			AllTagged:         true,
@@ -206,10 +197,6 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.Leverage.Reach = "mutated"
 	cp.ObservedSceneTypes[0] = "mutated"
 	cp.ObservedUserWeeks[0] = "2099-W01"
-	cp.Triggers.Priority = 1
-	cp.Triggers.Clauses[0].All[0] = "mutated"
-	cp.Triggers.Clauses[0].Any[0] = "mutated"
-	cp.Triggers.Clauses[0].Anti[0] = "mutated"
 	cp.MemberSummary.BackfillCats[0] = "mutated"
 	cp.MemberSummary.DeadMembers[0] = "mutated"
 	cp.MemberSummary.GrandLineageIDs[0] = "mutated"
@@ -268,5 +255,65 @@ func TestEventPatchMarshalAndEmpty(t *testing.T) {
 	}
 	if decoded.Parent == nil || *decoded.Parent != "j-parent" || !decoded.Recount || *decoded.Text != "a < b & c > d" {
 		t.Fatalf("unexpected decoded patch: %+v", decoded)
+	}
+}
+
+// TestEntryResidualTriggersJSONRoundtrip verifies Opus §6.3 P0-10 acceptance #5:
+// an older state JSON entry carrying a residual "triggers" key unmarshals cleanly via encoding/json
+// without losing any other field and omits "triggers" on re-serialization.
+func TestEntryResidualTriggersJSONRoundtrip(t *testing.T) {
+	orig := &Entry{
+		ID:                 "j-legacy-trig",
+		Facet:              Workflow,
+		Grain:              Class,
+		Status:             Stable,
+		Text:               "Always inspect harbor tide chart before casting off.",
+		Object:             "harbor-chart",
+		Count:              5,
+		First:              "2026-10-01",
+		Last:               "2026-11-20",
+		Tagged:             true,
+		LedgerRef:          "lr-harbor-1",
+		Scopes:             []Scope{{Kind: ScopeProject, Name: "amber-kiln"}},
+		Evidence:           []Evidence{{Source: SrcChat, Ref: "chats/demo-1", Day: "2026-11-20", Quote: "check chart first"}},
+		ObservedSceneTypes: []string{"assistant_chat"},
+		ObservedUserWeeks:  []string{"2026-W47"},
+	}
+	cleanRaw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal clean entry: %v", err)
+	}
+	var legacyMap map[string]any
+	if err := json.Unmarshal(cleanRaw, &legacyMap); err != nil {
+		t.Fatalf("unmarshal to map: %v", err)
+	}
+	legacyMap["triggers"] = map[string]any{
+		"v":        1,
+		"priority": 820,
+		"basis":    "legacy-basis-hash",
+		"source":   "model",
+		"est_rate": 0.002,
+		"clauses": []map[string]any{
+			{"all": []string{"harbor", "chart"}, "any": []string{"tide"}, "anti": []string{"archive"}},
+		},
+	}
+	legacyRaw, err := json.Marshal(legacyMap)
+	if err != nil {
+		t.Fatalf("marshal legacy entry with triggers: %v", err)
+	}
+
+	var decoded Entry
+	if err := json.Unmarshal(legacyRaw, &decoded); err != nil {
+		t.Fatalf("unmarshal legacy entry with residual triggers failed: %v", err)
+	}
+	roundtripRaw, err := json.Marshal(&decoded)
+	if err != nil {
+		t.Fatalf("re-marshal decoded entry: %v", err)
+	}
+	if strings.Contains(string(roundtripRaw), `"triggers"`) {
+		t.Fatalf("re-marshaled entry must drop residual triggers key: %s", roundtripRaw)
+	}
+	if string(roundtripRaw) != string(cleanRaw) {
+		t.Fatalf("roundtrip entry mismatch (loss detected):\ngot:  %s\nwant: %s", roundtripRaw, cleanRaw)
 	}
 }

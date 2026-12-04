@@ -105,16 +105,15 @@ type Result struct {
 
 // Entry is one entry (wire.MemoryEntry).
 type Entry struct {
-	ID          string                 `json:"id"`
-	Text        string                 `json:"text"`
-	Facet       string                 `json:"facet,omitempty"`
-	Status      string                 `json:"status"`
-	OriginSpace string                 `json:"origin_space,omitempty"`
-	Categories  []string               `json:"categories,omitempty"`
-	Standing    bool                   `json:"standing,omitempty"`
-	Rank        int                    `json:"rank,omitempty"`
-	Subjects    []string               `json:"subjects,omitempty"`
-	Triggers    *entry.WireTriggerSpec `json:"triggers,omitempty"`
+	ID          string   `json:"id"`
+	Text        string   `json:"text"`
+	Facet       string   `json:"facet,omitempty"`
+	Status      string   `json:"status"`
+	OriginSpace string   `json:"origin_space,omitempty"`
+	Categories  []string `json:"categories,omitempty"`
+	Standing    bool     `json:"standing,omitempty"`
+	Rank        int      `json:"rank,omitempty"`
+	Subjects    []string `json:"subjects,omitempty"`
 }
 
 // ErrBadAfter is an after this source did not give.
@@ -130,13 +129,12 @@ var (
 // the profile summary's, the overview's, the ledger's, or the portrait's. Used for the small per-room standing
 // slice; non-standing items live in the shared compactItem base pool (24 B/item, zero cached line string).
 type item struct {
-	e           *entry.Entry
-	x           *Entry
-	standing    bool
-	ledgerOwned bool // D5: true when curated entry has a live ledger owner (LedgerRef or CoveredIDs)
-	rank        int
-	last        string
-	text        string // a curated standing entry's pre-formatted line; empty for non-standing entries (formatted lazily in entryOf)
+	e        *entry.Entry
+	x        *Entry
+	standing bool
+	rank     int
+	last     string
+	text     string // a curated standing entry's pre-formatted line; empty for non-standing entries (formatted lazily in entryOf)
 }
 
 // compactExtra wraps a synthetic Entry and its last-seen day for the small non-curated share of the base pool.
@@ -146,9 +144,8 @@ type compactExtra struct {
 }
 
 const (
-	compactActive      uint8 = 1 << 0
-	compactBackfilled  uint8 = 1 << 1
-	compactLedgerOwned uint8 = 1 << 2 // D5: curated entry has a live ledger owner (LedgerRef or CoveredIDs)
+	compactActive     uint8 = 1 << 0
+	compactBackfilled uint8 = 1 << 1
 )
 
 // compactItem is a 24-byte non-standing pool record shared across 4K and 16K resident budgets (v0.8 B″-min).
@@ -1080,23 +1077,6 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay string) *poolBase {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	// D5 single ownership: track all curated entry IDs owned by a live exported ledger rule so wire triggers
-	// are emitted strictly from the LedgerRule and never duplicated on covered Entry items.
-	ledgerCoveredIDs := make(map[string]bool, len(views.ledger)*2)
-	for _, r := range views.ledger {
-		status := strings.ToLower(strings.TrimSpace(r.Status))
-		if status != entry.LedgerStatusActive && status != entry.LedgerStatusHard && status != entry.LedgerStatusProposed {
-			continue
-		}
-		if id := strings.TrimSpace(r.ID); id != "" {
-			ledgerCoveredIDs[id] = true
-		}
-		for _, cid := range r.CoveredIDs {
-			if cid = strings.TrimSpace(cid); cid != "" {
-				ledgerCoveredIDs[cid] = true
-			}
-		}
-	}
 	size := len(st.Entries)
 	if hub {
 		size = min(size, hubPoolMost+64)
@@ -1148,9 +1128,6 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		}
 		if !Tagged(st, e) {
 			flags |= compactBackfilled
-		}
-		if strings.TrimSpace(e.LedgerRef) != "" || ledgerCoveredIDs[e.ID] {
-			flags |= compactLedgerOwned
 		}
 		items = append(items, compactItem{
 			e:     e,
@@ -1206,9 +1183,6 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 	e.Subjects = collectBoundedSubjects(e.Subjects)
 	e.Rank = min(max(e.Rank, 0), 1000)
 	e.Standing = false
-	if e.Triggers != nil {
-		e.Triggers = entry.NormalizeWireTriggerSpec(e.Triggers)
-	}
 	if e.Status == "" {
 		e.Status = "active"
 	}
@@ -1295,7 +1269,6 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 					promotedIDs[e.ID] = true
 				}
 				e.Standing, e.Rank, e.Text = true, c.rank, c.text
-				e.Triggers = nil
 				if x.GuardrailExempt {
 					e.Categories = nil
 					e.OriginSpace = ""
@@ -1514,7 +1487,6 @@ func smallStateFingerprint(st *store.State) uint64 {
 			hashString(h, e.Last)
 			hashInt(h, e.Count)
 			hashString(h, e.LedgerRef)
-			hashTriggerSpec(h, e.Triggers)
 		}
 		acc ^= h.Sum64()
 	}
@@ -1566,41 +1538,6 @@ func hashStrings(h hash.Hash, ss []string) {
 	}
 }
 
-func hashTriggerSpec(h hash.Hash, ts *entry.TriggerSpec) {
-	if ts == nil {
-		hashBool(h, false)
-		return
-	}
-	hashBool(h, true)
-	hashInt(h, ts.V)
-	hashInt(h, ts.Priority)
-	hashString(h, ts.Basis)
-	hashString(h, ts.Source)
-	hashBool(h, ts.Demoted)
-	hashInt(h, len(ts.Clauses))
-	for _, cl := range ts.Clauses {
-		hashStrings(h, cl.All)
-		hashStrings(h, cl.Any)
-		hashStrings(h, cl.Anti)
-	}
-}
-
-func hashWireTriggerSpec(h hash.Hash, wt *entry.WireTriggerSpec) {
-	if wt == nil {
-		hashBool(h, false)
-		return
-	}
-	hashBool(h, true)
-	hashInt(h, wt.V)
-	hashInt(h, wt.Priority)
-	hashInt(h, len(wt.Clauses))
-	for _, cl := range wt.Clauses {
-		hashStrings(h, cl.All)
-		hashStrings(h, cl.Any)
-		hashStrings(h, cl.Anti)
-	}
-}
-
 func profileFingerprint(sum *profile.Summary) [16]byte {
 	h := fnv.New128a()
 	hashInt(h, sum.SourceCount)
@@ -1645,7 +1582,6 @@ func extrasFingerprint(extras []Extra) [16]byte {
 		hashBool(h, e.Standing)
 		hashInt(h, e.Rank)
 		hashStrings(h, e.Subjects)
-		hashWireTriggerSpec(h, e.Triggers)
 		hashString(h, x.Last)
 		hashInt(h, x.Score)
 		hashString(h, x.Kind)
@@ -1694,7 +1630,6 @@ func ledgerFingerprint(items []entry.ResidentLedgerItem) [16]byte {
 		hashString(h, r.LastEvidenceAt)
 		hashString(h, r.LastViolationAt)
 		hashBool(h, r.UserEdited)
-		hashTriggerSpec(h, r.Triggers)
 	}
 	var out [16]byte
 	h.Sum(out[:0])
@@ -2096,10 +2031,6 @@ func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand ma
 				e.Categories = nil
 				e.OriginSpace = ""
 			}
-		}
-		// D5 single ownership: non-standing ledger rules export their own validated wire TriggerSpec.
-		if !e.Standing && r.Triggers != nil {
-			e.Triggers = r.Triggers.ToWire()
 		}
 		lastDay := clipDay(r.LastEvidenceAt)
 		if lv := clipDay(r.LastViolationAt); lv > lastDay {
@@ -2694,9 +2625,8 @@ func entryOfCompact(st *store.State, ci compactItem) Entry {
 		return ci.cx.x
 	}
 	return entryOf(st, item{
-		e:           ci.e,
-		rank:        int(ci.rank),
-		ledgerOwned: ci.flags&compactLedgerOwned != 0,
+		e:    ci.e,
+		rank: int(ci.rank),
 	})
 }
 
@@ -2730,10 +2660,6 @@ func entryOf(st *store.State, it item) Entry {
 		x.OriginSpace = space
 	}
 	x.Categories = cats[:min(len(cats), MaxCats)]
-	// D5 single ownership: curated entries carry wire triggers ONLY when non-standing and without ledger ownership.
-	if !it.standing && !it.ledgerOwned && strings.TrimSpace(e.LedgerRef) == "" && e.Triggers != nil {
-		x.Triggers = e.Triggers.ToWire()
-	}
 	return x
 }
 
@@ -2799,17 +2725,6 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string) map[
 	set := workStandingSet(st, extras, room, asOf)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
-}
-
-// StandingIDs returns the set of entry and ledger IDs currently chosen into the standing set for room and asOfDay.
-// Callers such as RuleTriggerCompiler use this to guarantee standing rules are excluded from situational triggers (P0-1).
-func StandingIDs(st *store.State, extras []Extra, room int, asOfDay string) map[string]bool {
-	set := standingSet(st, extras, ClampResidentBytes(room), asOfDay)
-	out := make(map[string]bool, len(set))
-	for id := range set {
-		out[id] = true
-	}
-	return out
 }
 
 // ResidentMostFor is how many lines a room holds: ResidentMost for the default, one more per 120 bytes beyond it.

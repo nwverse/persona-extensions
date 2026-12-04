@@ -387,10 +387,6 @@ type Entry struct {
 	// ingestion-latency slicing in offline evaluation without altering production behavior).
 	IngestedAt string `json:"ingested_at,omitempty"`
 
-	// v0.8 budgeted DNF situational triggers (Opus P0-1/P0-2/P0-3/D5). Single ownership: only populated when
-	// the entry has no owning LedgerRule (LedgerRef == ""); wire export strips local-only Basis/Source/EstRate.
-	Triggers *TriggerSpec `json:"triggers,omitempty"`
-
 	// MemberSummary is a read-only projection of Members/Counters materialized on hot entries when cold tiering
 	// moves lower-grain members off the hot heap (v0.8 B″-min). Omitted when all members are in memory.
 	MemberSummary *MemberSummary `json:"member_summary,omitempty"`

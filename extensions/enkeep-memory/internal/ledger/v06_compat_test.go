@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -164,5 +166,88 @@ func TestV06LedgerForwardCompatibleFieldIsolation(t *testing.T) {
 	cpr.HydratedDays[0] = "2099-01-01"
 	if st.Rules["lr-0123456789"].HydratedDays[0] != "2026-11-01" {
 		t.Fatal("mutating cloned HydratedDays mutated original")
+	}
+}
+
+// TestLedgerResidualTriggersLoadSaveRoundtrip verifies Opus §6.3 P0-10 acceptance #5:
+// an older ledger-state.json carrying a residual "triggers" key loads cleanly via LoadState,
+// preserves every other rule field across SaveState/LoadState roundtrip with 0 loss, and omits "triggers".
+func TestLedgerResidualTriggersLoadSaveRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	clean := NewState()
+	clean.UpdatedAt = "2026-11-20T00:00:00Z"
+	clean.Rules["lr-legacy-1"] = &LedgerRule{
+		ID:                 "lr-legacy-1",
+		Kind:               KindRule,
+		Scope:              "project:amber-kiln",
+		Polarity:           "check",
+		Text:               "Check amber-kiln pyrometer zero-point before firing.",
+		CompactText:        "Check pyrometer zero-point before firing",
+		Status:             StatusActive,
+		Origin:             OriginExtracted,
+		ConfirmedBy:        "evidence_auto",
+		EvidenceIDs:        []string{"t-1", "t-2"},
+		EvidenceCount:      2,
+		DistinctDays:       []string{"2026-11-10", "2026-11-20"},
+		DistinctScenes:     []string{"chats/kiln-1"},
+		Subjects:           []string{"amber-kiln", "pyrometer"},
+		FirstSeen:          "2026-11-10",
+		LastEvidenceAt:     "2026-11-20",
+		HydratedDays:       []string{"2026-11-10", "2026-11-20"},
+		HydratedWeeks:      []string{"2026-W46", "2026-W47"},
+		HydratedSceneTypes: []string{"assistant_chat"},
+		PermissionPolarity: PermissionRestrictOrVerify,
+	}
+	cleanBytes, err := json.Marshal(clean)
+	if err != nil {
+		t.Fatalf("marshal clean ledger: %v", err)
+	}
+
+	// Inject residual "triggers" key onto lr-legacy-1 as an older snapshot might contain.
+	var doc map[string]any
+	if err := json.Unmarshal(cleanBytes, &doc); err != nil {
+		t.Fatalf("unmarshal to map: %v", err)
+	}
+	rulesMap := doc["rules"].(map[string]any)
+	ruleObj := rulesMap["lr-legacy-1"].(map[string]any)
+	ruleObj["triggers"] = map[string]any{
+		"v":        1,
+		"priority": 850,
+		"basis":    "legacy-ledger-basis",
+		"source":   "model",
+		"clauses":  []map[string]any{{"all": []string{"pyrometer", "firing"}}},
+	}
+	legacyBytes, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal legacy ledger: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, File), legacyBytes, 0o600); err != nil {
+		t.Fatalf("write legacy ledger: %v", err)
+	}
+
+	loaded, err := LoadState(dir)
+	if err != nil {
+		t.Fatalf("LoadState with residual triggers failed: %v", err)
+	}
+	if err := SaveState(dir, loaded); err != nil {
+		t.Fatalf("SaveState roundtrip failed: %v", err)
+	}
+	savedRaw, err := os.ReadFile(filepath.Join(dir, File))
+	if err != nil {
+		t.Fatalf("read saved ledger: %v", err)
+	}
+	if strings.Contains(string(savedRaw), `"triggers"`) {
+		t.Fatalf("saved ledger must drop residual triggers key: %s", savedRaw)
+	}
+	reloaded, err := LoadState(dir)
+	if err != nil {
+		t.Fatalf("reload saved ledger: %v", err)
+	}
+	reloadedBytes, err := json.Marshal(reloaded)
+	if err != nil {
+		t.Fatalf("marshal reloaded ledger: %v", err)
+	}
+	if string(reloadedBytes) != string(cleanBytes) {
+		t.Fatalf("ledger roundtrip loss detected:\ngot:  %s\nwant: %s", reloadedBytes, cleanBytes)
 	}
 }

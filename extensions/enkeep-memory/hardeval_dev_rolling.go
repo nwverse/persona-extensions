@@ -26,15 +26,13 @@ import (
 
 // DeliveryRankCaseInput describes one incident's target set and delivered memory layers:
 //   - Layer 1: Standing (global resident set)
-//   - Layer 2A: TurnTriggeredRules (situational DNF-triggered rules, 1-based display order)
-//   - Layer 2B: EntitySection (entity-triggered section, 1-based display order)
+//   - Layer 2: EntitySection (entity-triggered section, 1-based display order)
 //   - Layer 3: Recall (concatenated decisions_query lines, 1-based display order)
 type DeliveryRankCaseInput struct {
 	CaseID          string
 	Facets          []string
 	TargetIDs       []string
 	StandingCovered map[string]bool
-	TriggeredLines  []map[string]bool
 	EntityLines     []map[string]bool
 	RecallLines     []map[string]bool
 }
@@ -51,16 +49,15 @@ type FacetDeliveryMetrics struct {
 }
 
 // RankAwareDeliveryMetrics holds the pre-registered v0.8 rank-aware delivery metrics:
-//   - EDR: Effective Delivery Rate (target hit in Standing ∪ Triggered ∪ Entity ∪ Recall)
-//   - PDR@5 / PDR@10: Prominent Delivery Rate (hit in Standing / Triggered / Entity, or Recall lines 1..5 / 1..10)
-//   - MRR_delivery: Mean Reciprocal Rank (r=1 for Standing/Triggered/Entity; r=earliest 1-based Recall pos; 0 if missed)
-//   - SNR_lines: total target-matching dynamic lines / total injected dynamic lines (Triggered + Entity + Recall)
+//   - EDR: Effective Delivery Rate (target hit in Standing ∪ Entity ∪ Recall)
+//   - PDR@5 / PDR@10: Prominent Delivery Rate (hit in Standing / Entity, or Recall lines 1..5 / 1..10)
+//   - MRR_delivery: Mean Reciprocal Rank (r=1 for Standing/Entity; r=earliest 1-based Recall pos; 0 if missed)
+//   - SNR_lines: total target-matching dynamic lines / total injected dynamic lines (Entity + Recall)
 //   - ByFacet: per-facet EDR / PDR@5 / PDR@10 / MRR_delivery breakdown
 type RankAwareDeliveryMetrics struct {
 	CasesWithTargets   int                             `json:"cases_with_targets"`
 	DeliveredCount     int                             `json:"delivered_count"`
 	StandingHits       int                             `json:"standing_hits"`
-	TriggeredHits      int                             `json:"triggered_hits"`
 	EntityHits         int                             `json:"entity_hits"`
 	RecallOnlyHits     int                             `json:"recall_only_hits"`
 	EDR                float64                         `json:"edr"`
@@ -208,14 +205,6 @@ func computeRankAwareDeliveryMetrics(cases []DeliveryRankCaseInput) RankAwareDel
 		m.CasesWithTargets++
 
 		inStanding := lineHitsTarget(c.StandingCovered, targets)
-		inTriggered := false
-		for _, cov := range c.TriggeredLines {
-			m.DynamicTotalLines++
-			if lineHitsTarget(cov, targets) {
-				inTriggered = true
-				m.DynamicTargetLines++
-			}
-		}
 		inEntity := false
 		for _, cov := range c.EntityLines {
 			m.DynamicTotalLines++
@@ -235,7 +224,7 @@ func computeRankAwareDeliveryMetrics(cases []DeliveryRankCaseInput) RankAwareDel
 			}
 		}
 
-		inProminentSection := inStanding || inTriggered || inEntity
+		inProminentSection := inStanding || inEntity
 		delivered := inProminentSection || earliestRecallPos > 0
 		pdr5 := inProminentSection || (earliestRecallPos > 0 && earliestRecallPos <= 5)
 		pdr10 := inProminentSection || (earliestRecallPos > 0 && earliestRecallPos <= 10)
@@ -253,9 +242,6 @@ func computeRankAwareDeliveryMetrics(cases []DeliveryRankCaseInput) RankAwareDel
 		}
 		if inStanding {
 			m.StandingHits++
-		}
-		if inTriggered {
-			m.TriggeredHits++
 		}
 		if inEntity {
 			m.EntityHits++
