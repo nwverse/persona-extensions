@@ -100,10 +100,58 @@ func TestHubProgramProtocolNoMac(t *testing.T) {
 		t.Errorf("connector.status %s carries via with no Mac picked; want it omitted", st.Result)
 	}
 
-	// An E3/E4 method is unknown_method in this slice.
+	// E4: the subscription catalog and the read-tool list are declarations served without a picked Mac (they make
+	// no nodes.call). The catalog has the one imessage source with the four read-only short tools; tools.list has
+	// the three full-named assistant tools, byte-shaped from the embedded parity list.
 	catalog := s.call(t, "3", "connector.catalog.list", map[string]any{"contribution": "imessage"})
-	if catalog.Error == nil || catalog.Error.Code != "unknown_method" {
-		t.Fatalf("connector.catalog.list = %+v, want unknown_method", catalog.Error)
+	if catalog.Error != nil {
+		t.Fatalf("connector.catalog.list error: %+v; stderr: %s", catalog.Error, s.stderr.String())
+	}
+	var cat struct {
+		Sources []struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Tools []struct {
+				Name     string `json:"name"`
+				ReadOnly bool   `json:"read_only"`
+			} `json:"tools"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(catalog.Result, &cat); err != nil {
+		t.Fatalf("decode catalog %s: %v", catalog.Result, err)
+	}
+	if len(cat.Sources) != 1 || cat.Sources[0].ID != "imessage" || cat.Sources[0].Name != "信息" {
+		t.Fatalf("catalog sources = %+v", cat.Sources)
+	}
+	var catalogNames []string
+	for _, tool := range cat.Sources[0].Tools {
+		catalogNames = append(catalogNames, tool.Name)
+		if !tool.ReadOnly {
+			t.Errorf("catalog tool %q is not read_only", tool.Name)
+		}
+	}
+	if got := strings.Join(catalogNames, ","); got != "chats,read,search,inbox_things" {
+		t.Fatalf("catalog tools = %q, want chats,read,search,inbox_things", got)
+	}
+
+	tools := s.call(t, "4", "connector.tools.list", map[string]any{"contribution": "imessage"})
+	if tools.Error != nil {
+		t.Fatalf("connector.tools.list error: %+v; stderr: %s", tools.Error, s.stderr.String())
+	}
+	var toolList struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(tools.Result, &toolList); err != nil {
+		t.Fatalf("decode tools %s: %v", tools.Result, err)
+	}
+	var toolNames []string
+	for _, tool := range toolList.Tools {
+		toolNames = append(toolNames, tool.Name)
+	}
+	if got := strings.Join(toolNames, ","); got != "imessage_chats,imessage_read,imessage_search" {
+		t.Fatalf("tools.list names = %q", got)
 	}
 
 	s.closeAndWait(t)

@@ -132,7 +132,8 @@ func (c *Conn) MachineOnline(id string) {
 
 // Handle is the ext.Program "connector" namespace handler: method is without the "connector." prefix the SDK strips.
 // E2 implements status and machines.online; E3 adds inbox.collect and archive.changes (the Inbox memory and the
-// ROWID-cursor archive batches ported from persona.go). The tools/catalog methods are E4 and answer unknown_method.
+// ROWID-cursor archive batches ported from persona.go); E4 adds tools.list/tools.call (the three read tools and
+// their text/JSON answers) and catalog.list/catalog.call (the subscription source catalog and inbox_things).
 func (c *Conn) Handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	// A connector program with one contribution routes only its own id, as ext.Methods.For("imessage") does; the
 	// conformance harness and the hub both call status with the contribution named.
@@ -166,6 +167,14 @@ func (c *Conn) Handle(ctx context.Context, method string, params json.RawMessage
 			return nil, err
 		}
 		return wire.ConnectorChangesResult{Batches: batches, Next: next, More: more}, nil
+	case "tools.list":
+		return c.handleToolsList()
+	case "tools.call":
+		return c.handleToolsCall(ctx, params)
+	case "catalog.list":
+		return c.handleCatalogList(ctx)
+	case "catalog.call":
+		return c.handleCatalogCall(ctx, params)
 	default:
 		return nil, ext.UnknownMethod("connector." + method)
 	}

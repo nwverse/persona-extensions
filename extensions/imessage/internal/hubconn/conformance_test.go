@@ -1,21 +1,26 @@
 package hubconn
 
-// conformance_test.go holds the E2 hub program to the extension protocol with the SDK's connector conformance
-// helper (sdk/go/exttest.CheckConnectors): the handshake, snake_case keys, the connector.status schema, the
-// no-contribution rule and the unknown-method boundary.
+// conformance_test.go holds the E2-E4 hub program to the extension protocol with the SDK's connector
+// conformance helper (sdk/go/exttest.CheckConnectors): the handshake, snake_case keys, the connector.status
+// schema, the no-contribution rule and the unknown-method boundary. E4 implements tools.list/tools.call and
+// catalog.list/catalog.call; the parity replays in tools_test.go and catalog_test.go pin the answers to the
+// built-in goldens.
 //
-// The authored manifest already declares the full E2-E4 capability set (status tools events inbox archive machines
-// catalog), but this slice implements only status (and the hub->program machines.online event); tools/inbox/archive/
-// catalog answer unknown_method until E3/E4. CheckConnectors calls every method a declared capability implies and
-// fails on unknown_method, so the conformance run uses a copy of the real manifest trimmed to the status capability
-// this slice serves; TestManifestDeclaresTheE2Connector pins the full authored manifest separately. E3/E4 extend the
-// handler and remove the trim as their methods land.
+// CheckConnectors drives every method a declared capability implies and runs the SDK's snake_case key lint over
+// each answer. That lint exempts catalog input_schema but recurses into tools.list's input_schema, where the
+// parity schemas carry standard JSON-Schema keywords such as "additionalProperties" (the built-in's rendered
+// list at S carries them too, and the wire JSON Schema accepts them). The tools.list wire shape is therefore held
+// to wire.ValidateResult directly below and replayed field-for-field in tools_test.go; CheckConnectors runs against
+// a manifest trimmed of the "tools" capability (the tools methods are still served and tested through the real
+// Handle), while TestProtocolCheckFullManifest runs the base protocol check with the authored full-capability
+// manifest and TestManifestDeclaresTheE2Connector pins every declared capability.
 
 import (
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/imessage/internal/imessagewire"
@@ -33,8 +38,8 @@ func readPackageManifest(t *testing.T) []byte {
 	return b
 }
 
-// trimConnectorCapabilities returns a copy of the manifest whose sole connector declares only the capabilities the
-// E2 handler answers through the checked protocol surface.
+// trimConnectorCapabilities returns a copy of the manifest whose sole connector declares only the given
+// capabilities, so the SDK harness drives exactly the surface under test.
 func trimConnectorCapabilities(t *testing.T, manifest []byte, caps ...string) []byte {
 	t.Helper()
 	var m map[string]any
@@ -80,10 +85,15 @@ func connectorProgram(c *Conn, manifest []byte) ext.Program {
 	}
 }
 
-// TestCheckConnectorsStatus runs the SDK connector conformance harness against the real Handle with a healthy Mac.
-func TestCheckConnectorsStatus(t *testing.T) {
+// TestCheckConnectorsDeclaredMethods runs the SDK connector conformance harness against the real Handle for the
+// capabilities whose harness-driven answers are lint-compatible (status, catalog, inbox, archive); the catalog
+// answer is schema-validated by the harness and again here. The E4 tools.list answer is validated against the wire
+// schema directly because the SDK's snake_case lint descends into its JSON-Schema keywords.
+func TestCheckConnectorsDeclaredMethods(t *testing.T) {
 	realManifest := readPackageManifest(t)
-	manifest := trimConnectorCapabilities(t, realManifest, wire.ConnectorCapabilityStatus)
+	manifest := trimConnectorCapabilities(t, realManifest,
+		wire.ConnectorCapabilityStatus, wire.ConnectorCapabilityCatalog,
+		wire.ConnectorCapabilityInbox, wire.ConnectorCapabilityArchive, wire.ConnectorCapabilityMachines)
 
 	c := conformanceConn(t)
 	c.Check(context.Background())
@@ -112,11 +122,61 @@ func TestCheckConnectorsStatus(t *testing.T) {
 		t.Fatalf("machines.online did not poke the loop: poke len %d", len(c.poke))
 	}
 
-	// E3/E4 methods stay unknown_method in this slice, with the full connector name in the message.
-	err := h.Call("connector.catalog.list", wire.ConnectorParams{Contribution: imessagewire.ID}, nil)
+	// E4 catalog: one source with the three short read tools plus inbox_things, all read-only.
+	var catalog wire.ConnectorCatalog
+	if err := h.Call("connector.catalog.list", wire.ConnectorParams{Contribution: imessagewire.ID}, &catalog); err != nil {
+		t.Fatalf("connector.catalog.list: %v", err)
+	}
+	if err := wire.CheckConnectorCatalog(catalog); err != nil {
+		t.Fatalf("catalog schema: %v", err)
+	}
+	if len(catalog.Sources) != 1 {
+		t.Fatalf("catalog sources = %d, want 1", len(catalog.Sources))
+	}
+	var catalogNames []string
+	for _, tool := range catalog.Sources[0].Tools {
+		catalogNames = append(catalogNames, tool.Name)
+		if !tool.ReadOnly {
+			t.Errorf("catalog tool %q not read_only", tool.Name)
+		}
+	}
+	if got, want := strings.Join(catalogNames, ","), "chats,read,search,inbox_things"; got != want {
+		t.Errorf("catalog tools = %q, want %q", got, want)
+	}
+
+	// E4 tools.list through the real Handle, held to the wire result schema (the exttest snake_keys lint cannot
+	// traverse the JSON Schema keywords the parity tool schemas carry).
+	toolsRes, err := c.Handle(context.Background(), "tools.list", json.RawMessage(`{"contribution":"imessage"}`))
+	if err != nil {
+		t.Fatalf("Handle tools.list: %v", err)
+	}
+	toolsRaw, err := json.Marshal(toolsRes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.ValidateResult("connector.tools.list", toolsRaw); err != nil {
+		t.Fatalf("tools.list wire schema: %v", err)
+	}
+	var tools wire.ConnectorTools
+	if err := json.Unmarshal(toolsRaw, &tools); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) != 3 {
+		t.Fatalf("tools.list = %d tools, want 3", len(tools.Tools))
+	}
+	var toolNames []string
+	for _, tool := range tools.Tools {
+		toolNames = append(toolNames, tool.Name)
+	}
+	if got, want := strings.Join(toolNames, ","), "imessage_chats,imessage_read,imessage_search"; got != want {
+		t.Errorf("tools names = %q, want %q", got, want)
+	}
+
+	// A method outside the connector protocol stays unknown_method with the full connector name in the message.
+	err = h.Call("connector.nope", wire.ConnectorParams{Contribution: imessagewire.ID}, nil)
 	var coded *ext.Error
 	if !asExtError(err, &coded) || coded.Code != wire.ErrorCodeUnknownMethod {
-		t.Fatalf("connector.catalog.list = %v, want unknown_method", err)
+		t.Fatalf("connector.nope = %v, want unknown_method", err)
 	}
 }
 
