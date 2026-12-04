@@ -451,6 +451,45 @@ class WebBundlePackageTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('unregistered file', r.stderr + r.stdout)
 
+    def test_validates_platform_clients_enum(self):
+        tmp, src = self._stage_ext()
+        bundle = src / 'web' / 'static' / 'sample'
+        bundle.mkdir(parents=True)
+        index_bytes = b'<!doctype html><meta charset="utf-8">'
+        (bundle / 'index.html').write_bytes(index_bytes)
+        file_entry = {
+            'path': 'index.html',
+            'sha256': hashlib.sha256(index_bytes).hexdigest(),
+            'bytes': len(index_bytes),
+        }
+
+        def write_manifest(clients):
+            (bundle / 'web-manifest.json').write_text(json.dumps({
+                'schema_version': 1,
+                'id': 'sample',
+                'tier': 'static',
+                'entry': 'index.html',
+                'clients': clients,
+                'fallback_ui': self.EXT_ID,
+                'files': [file_entry],
+            }))
+
+        # All four standard Persona Platform enum values are accepted.
+        write_manifest(['web', 'ios', 'mac', 'android'])
+        r_ok = self._run_package(tmp)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr + r_ok.stdout)
+        with tarfile.open(tmp / 'dist' / f'{self.EXT_ID}-1.0.0.tar.gz', 'r:gz') as t:
+            packed = json.loads(t.extractfile(f'{self.EXT_ID}/web/static/sample/web-manifest.json').read().decode('utf-8'))
+        self.assertEqual(packed['clients'], ['web', 'ios', 'mac', 'android'])
+
+        # Non-standard or duplicate client values are rejected.
+        for bad_clients in (['desktop'], ['mobile'], ['web', 'desktop'], ['web', 'web'], []):
+            with self.subTest(clients=bad_clients):
+                write_manifest(bad_clients)
+                r_bad = self._run_package(tmp)
+                self.assertNotEqual(r_bad.returncode, 0, f'{bad_clients!r} unexpectedly accepted')
+                self.assertIn('invalid clients', r_bad.stderr + r_bad.stdout)
+
     def test_extension_without_web_dir_has_zero_web_entries(self):
         tmp, _ = self._stage_ext()
         r = self._run_package(tmp)

@@ -42,7 +42,7 @@ ext_id = sys.argv[3]
 web_root = src / "web"
 
 ALLOWED_TIERS = ("static", "privileged")
-ALLOWED_CLIENTS = {"web", "desktop", "mobile"}
+ALLOWED_CLIENTS = {"web", "ios", "mac", "android"}
 PAGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 TEXT_EXTS = {".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".json", ".svg", ".txt", ".xml"}
 CODE_EXTS = {".html", ".htm", ".css", ".js", ".mjs", ".cjs"}
