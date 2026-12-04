@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"os/user"
@@ -32,8 +33,10 @@ import (
 )
 
 const (
-	// opTimeout is the longest one op run may take: long enough for the user to approve op in the 1Password app.
-	opTimeout = 60 * time.Second
+	// opTimeout is the longest one op run may take: long enough for the user to approve op in the 1Password app,
+	// while staying strictly below Persona extension host's 30s default RPC call timeout so unattended prompts return
+	// a structured locked error instead of triggering host timeout strikes and process restarts.
+	opTimeout = 25 * time.Second
 	// mostOpOutput is the most of op's output read (an item with many fields is a few hundred KB at most).
 	mostOpOutput = 8 << 20
 )
@@ -73,7 +76,11 @@ func newNodeApp() *nodeApp {
 	n.run = func(ctx context.Context, args ...string) ([]byte, error) {
 		out, err := runOp(ctx, args...)
 		if err == nil && len(args) > 0 && args[0] != "--version" && args[0] != "whoami" {
+			fresh := n.keepaliveStarted.IsZero() || n.keepaliveBlocked
 			n.noteAuthorization(time.Now())
+			if fresh {
+				log.Printf("op authorized pid=%d", os.Getpid())
+			}
 		}
 		return out, err
 	}
@@ -131,6 +138,7 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 		limit = min(limit, time.Duration(in.WithinMS)*time.Millisecond-handoffMargin)
 	}
 	if limit <= 0 {
+		log.Printf("op.%s quiet=%t failed code=%s reason=no_time_left", method, in.Quiet, codeLocked)
 		return nil, &ext.Error{Code: codeLocked, Message: "no time left to ask op"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -138,61 +146,91 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	if method == "status" { // asks the app nothing, so it never waits behind a prompt
 		return n.status(ctx), nil
 	}
+	start := time.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if ctx.Err() != nil { // waited behind another op call until the caller gave up
+		log.Printf("op.%s quiet=%t failed code=%s reason=busy_timeout elapsed_ms=%d", method, in.Quiet, codeLocked, time.Since(start).Milliseconds())
 		return nil, &ext.Error{Code: codeLocked, Message: "op was busy with an earlier request that waited for the 1Password app"}
 	}
 	if in.Quiet && method != "store" {
-		if err := n.authorized(ctx); err != nil {
+		if err, cause := n.checkAuthorized(ctx); err != nil {
+			log.Printf("op.%s quiet=true authorized=false code=%s cause=%s reason=%q elapsed_ms=%d prompt=none",
+				method, opCode(err), opCode(cause), safeLogReason(cause), time.Since(start).Milliseconds())
 			return nil, err
 		}
 	}
+	var res any
+	var err error
 	switch method {
 	case "vaults":
-		return n.vaults(ctx)
+		res, err = n.vaults(ctx)
 	case "items":
 		if !opID.MatchString(in.Vault) {
 			return nil, &ext.Error{Code: "invalid", Message: "a vault ID"}
 		}
-		return n.items(ctx, in.Vault)
+		res, err = n.items(ctx, in.Vault)
 	case "item":
 		if !opID.MatchString(in.Vault) || !opID.MatchString(in.Item) {
 			return nil, &ext.Error{Code: "invalid", Message: "a vault ID and an item ID"}
 		}
-		return n.item(ctx, in.Vault, in.Item)
+		res, err = n.item(ctx, in.Vault, in.Item)
 	case "read":
 		if _, ok := parseReference(in.Reference); !ok {
 			return nil, &ext.Error{Code: "invalid", Message: "an op:// reference"}
 		}
-		out, err := n.run(ctx, "read", "--no-newline", "--", strings.TrimSpace(in.Reference))
-		if err != nil {
-			return nil, err
+		out, rerr := n.run(ctx, "read", "--no-newline", "--", strings.TrimSpace(in.Reference))
+		if rerr != nil {
+			err = rerr
+			break
 		}
 		if !utf8.Valid(out) { // a file's bytes, say: JSON would mangle them, so none is handed on
 			clear(out)
-			return nil, &ext.Error{Code: codeRefused, Message: "this field's value is not text"}
+			err = &ext.Error{Code: codeRefused, Message: "this field's value is not text"}
+			break
 		}
-		return map[string]string{"value": string(out)}, nil
+		res = map[string]string{"value": string(out)}
+	default:
+		return nil, ext.UnknownMethod("op." + method)
 	}
-	return nil, ext.UnknownMethod("op." + method)
+	if err != nil {
+		log.Printf("op.%s quiet=%t failed code=%s reason=%q elapsed_ms=%d",
+			method, in.Quiet, opCode(err), safeLogReason(err), time.Since(start).Milliseconds())
+		return nil, err
+	}
+	return res, nil
 }
 
 // authorized is nil while op may run without the 1Password app asking the user: op whoami never prompts, and answers
 // the account only while this program's authorization holds (10 idle minutes, 12 hours, until the app locks). Not, it
 // is codeLocked at once (op missing stays codeMissing). whoami's identity output is discarded.
 func (n *nodeApp) authorized(ctx context.Context) error {
+	err, _ := n.checkAuthorized(ctx)
+	return err
+}
+
+func (n *nodeApp) checkAuthorized(ctx context.Context) (err, cause error) {
 	c, cancel := context.WithTimeout(ctx, authorizedTimeout)
 	defer cancel()
-	out, err := n.run(c, "whoami", "--format", "json")
+	out, cause := n.run(c, "whoami", "--format", "json")
 	clear(out)
+	if cause == nil {
+		return nil, nil
+	}
+	if opCode(cause) == codeMissing {
+		return cause, cause
+	}
+	return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet (locked, lapsed, or restarted); no desktop prompt was triggered"}, cause
+}
+
+// safeLogReason strips quoted names and op:// references from an error message so node logs stay diagnostic without
+// leaking item/vault names or secret references.
+func safeLogReason(err error) string {
 	if err == nil {
-		return nil
+		return ""
 	}
-	if opCode(err) == codeMissing {
-		return err
-	}
-	return &ext.Error{Code: codeLocked, Message: "1Password has not authorized op now, and this ask may not prompt: an earlier answer stands in"}
+	s := quoted.ReplaceAllString(err.Error(), `""`)
+	return oneLine(s, 160)
 }
 
 // authorizedTimeout bounds op whoami (it answers in milliseconds: it asks the app nothing the user sees).
@@ -543,7 +581,7 @@ func runOpInput(ctx context.Context, input []byte, args ...string) ([]byte, erro
 	}
 	clear(stdout.Bytes())
 	if ctx.Err() != nil {
-		return nil, &ext.Error{Code: codeLocked, Message: "op got no answer from the 1Password app in time"}
+		return nil, &ext.Error{Code: codeLocked, Message: "op got no answer from the 1Password app in time (authorization prompt timed out or app locked)"}
 	}
 	if input != nil {
 		// Classify the failure code from op's stderr, immediately wipe stderr bytes, and return only a fixed

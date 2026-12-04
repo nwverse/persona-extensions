@@ -29,6 +29,13 @@ mapping without duplicate custom fields, and `edit` field deletion and in-place 
 `LOGIN` items). See [phone-approved writes](../../docs/extensions/onepassword.md#phone-approved-writes) for local file
 input, supported categories, restrictions and authorization expiry. The metadata query tools remain read-only.
 
+Version 0.4.8 resolves the desktop `op` authorization deadlock and misreported errors: cached metadata tool reads stay
+quiet while cold cache misses (`onepassword_item`) can trigger a bounded desktop authorization prompt (25s, below the
+30s host RPC timeout); `secrets.describe` and `secrets.resolve` report `locked` instead of `not_signed_in` when `op`
+lacks desktop authorization (and `secrets.describe` accepts optional `quiet: false`); the Connection page surfaces an
+unauthorized warning instead of falsely showing Connected from cached vaults; and failure/fallback paths emit
+secret-free diagnostic logs to stderr.
+
 Version 0.4.5 preserves previously authorized metadata across Hub restarts in the connector's encrypted secret
 storage, including original acquisition times and the private name index. A different computer/token or **Check
 again** clears it. Failed or corrupt records are never used as an authorized answer. No field values, CLI sessions

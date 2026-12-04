@@ -391,7 +391,7 @@ func TestTheComputersTroublesAreSaidOnce(t *testing.T) {
 			t.Fatalf("page: %s", text)
 		}
 		_, err := secretsCall(t, a, "resolve", map[string]any{"reference": "op://Dev/GitHub token/credential"})
-		if codeOf(err) != "not_signed_in" || !strings.Contains(err.Error(), "1Password on that computer is locked") {
+		if codeOf(err) != codeLocked || !strings.Contains(err.Error(), "1Password on that computer is locked") {
 			t.Fatalf("resolve: %v", err)
 		}
 		if st := a.status(); st["state"] != "ok" { // a dismissed prompt is routine: the tools stay offered

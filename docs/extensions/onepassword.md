@@ -4,11 +4,11 @@
 
 This extension (id `onepassword`) connects Persona to your 1Password vaults, either those you grant to a 1Password [service account](https://developer.1password.com/docs/service-accounts/) or those of the account the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is signed in to on one of your computers. The assistant gets three read-only tools: the vaults it can read, item search by title, tag or website, and one item's fields with each field's `op://` [secret reference](https://developer.1password.com/docs/cli/secret-reference-syntax/). No tool returns a secret value, and the query tools never change your vaults. Phone-approved storage is a separate manager-owned flow, described below. It is also Persona's secret provider for `op://` references: when one of Persona's settings holds a reference, or you approve handing one to an Agent run, Persona's manager asks this extension for the value.
 
-This page describes version 0.4.7. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.8. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
-| `connectors` | `onepassword` (1Password) | Capabilities `status` and `tools`; no actions, no Inbox. Exposes read-only metadata tools (`onepassword_vaults`, `onepassword_search`, `onepassword_item`) via `agent_tools` to both the assistant and verified coding agents, never returning values and never triggering desktop approval prompts. |
+| `connectors` | `onepassword` (1Password) | Capabilities `status` and `tools`; no actions, no Inbox. Exposes read-only metadata tools (`onepassword_vaults`, `onepassword_search`, `onepassword_item`) via `agent_tools` to both the assistant and verified coding agents, never returning values; cached reads stay quiet (no desktop prompts), while cold misses may prompt once within a bounded timeout. |
 | `ui` | `connection` (连接, `extension_page`) | The connection page, a row in the extension's details. |
 | `secret_providers` | `vault` (1Password, scheme `op`) | Describes and resolves `op://` references for Persona's manager; see [Secret provider](#secret-provider). |
 
@@ -202,13 +202,23 @@ answers `locked` at once instead of showing a prompt nobody answers.
 
 - **Values**: Persona keeps a launcher's key and an extension's secret sealed once resolved and never asks again for
   them; when it asks again for a value it may have changed (after a phone-approved write) it sends `quiet: true`, and
-  the extension answers `not_signed_in` at once while `op` is not authorized, so Persona keeps using the value it has.
-- **Words** (`secrets.describe`) are always quiet: they never prompt. While `op` is not authorized and nothing about the
-  item is kept here, the answer is `not_signed_in`, so Persona keeps no words made from the reference alone and shows
-  the reference; Persona keeps the words it got, sealed, so this happens at most until the first authorized look.
-- **Vault tools** (`onepassword_vaults`, `onepassword_search`, `onepassword_item`): always quiet, even on a cold cache miss or right after a phone-approved write clears metadata. When `op` is not authorized, cached metadata answers if available; otherwise the tool fails fast with `locked` and never prompts the desktop app.
+  the extension answers `locked` at once while `op` is not authorized, so Persona keeps using the value it has.
+- **Words** (`secrets.describe`) default to quiet: passive settings/card lookups never prompt. Callers with no fallback
+  may pass `quiet: false` to allow a desktop authorization prompt. While `op` is not authorized and nothing about the
+  item is kept here, the answer is `locked` (not `not_signed_in`), so Persona keeps no words made from the reference
+  alone and reports the real authorization state rather than telling the user 1Password is signed out.
+- **Vault tools** (`onepassword_vaults`, `onepassword_search`, `onepassword_item`): cached reads stay quiet (`op whoami`
+  first, falling back to kept metadata with zero desktop prompts). Cold cache misses (such as an uncached
+  `onepassword_item`) have nothing to fall back on and may trigger the 1Password Desktop authorization prompt once,
+  bounded to 25 seconds (strictly below Persona's 30-second plugin RPC timeout so unattended prompts return a structured
+  `locked` error instead of causing host timeout strikes and restarts).
+- **Connection page**: opening the page stays quiet when cached vaults exist and shows an unauthorized warning banner
+  above the cached vaults instead of falsely showing Connected; clicking **Check again** runs interactively to trigger
+  desktop authorization.
 - **Phone-approved writes** (`secrets.store`): both `describe` and `commit` check `op whoami` first inside the resident node. When 1Password is locked or CLI authorization has lapsed, they fail fast with `locked` without triggering an unattended desktop approval prompt or waiting for a timeout, and raw `op` stderr never leaves the write path.
-- Only an ask explicitly initiated for a fresh connection check (the connection page's **Check again**) or an uncached first secret value resolution (`secrets.resolve` without `quiet`) may ask the user to authorize `op`.
+- **Failure diagnostics**: both the resident node process and hub process write secret-free structured lines to stderr
+  (captured by Persona's node/hub logs) when quiet `op whoami` checks fail, non-quiet `op` calls fail or time out,
+  metadata reads fall back to cache, or `keepalive` pauses. No secret values, item names or `op://` references are logged.
 
 The Mac setting is **1Password › Settings › Security › Auto-lock**, including **Lock after the device is idle for**;
 lock-on-sleep/screensaver/user-switch and administrator policies can also apply. These are distinct from CLI idle

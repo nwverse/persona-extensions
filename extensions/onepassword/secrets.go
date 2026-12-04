@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -53,10 +54,18 @@ func (a *app) secrets(ctx context.Context, method string, raw json.RawMessage) (
 		if !ok || a.validate(ctx, in.Reference) != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "not a 1Password reference (op://vault/item/[section/]field)"}
 		}
-		// Words for a page or a card never have the user authorize op (quiet.go): Persona keeps the words it got, and
-		// shows the reference itself until op can answer without asking.
-		d, err := a.describe(withQuiet(ctx), ref)
+		// Words for a page or a card default to quiet (quiet.go) so passive UI never prompts; callers that require
+		// fresh item metadata with no fallback (such as browser fill checks) may pass {"quiet": false}.
+		var hint struct {
+			Quiet *bool `json:"quiet"`
+		}
+		describeCtx := withQuiet(ctx)
+		if json.Unmarshal(raw, &hint) == nil && hint.Quiet != nil && !*hint.Quiet {
+			describeCtx = withInteractive(ctx)
+		}
+		d, err := a.describe(describeCtx, ref)
 		if err != nil {
+			log.Printf("secrets.describe failed quiet=%t code=%s", isQuiet(describeCtx), opCode(err))
 			return nil, err
 		}
 		return d, nil
@@ -77,6 +86,7 @@ func (a *app) secrets(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		value, err := a.resolve(ctx, in.Reference)
 		if err != nil {
+			log.Printf("secrets.resolve failed quiet=%t code=%s", isQuiet(ctx), opCode(err))
 			return nil, err
 		}
 		return wire.SecretsResolveResult{Value: value}, nil
@@ -159,11 +169,19 @@ func (a *app) describe(ctx context.Context, r reference) (described, error) {
 	onComputer := a.machine != ""
 	a.mu.Unlock()
 	if err != nil && onComputer && needsUser(err) {
+		code := opCode(err)
 		title, guide, _ := opWords(t, err)
 		if title == "" {
 			title, guide = t.opLocked, t.opLockedGuide
 		}
-		return described{}, &ext.Error{Code: "not_signed_in", Message: title + ". " + guide}
+		outCode := "not_signed_in"
+		switch code {
+		case codeLocked, "":
+			outCode = codeLocked
+		case "offline":
+			outCode = "offline"
+		}
+		return described{}, &ext.Error{Code: outCode, Message: title + ". " + guide}
 	}
 	if ok {
 		d.Title, d.Detail, d.Kind = joinNames(f.item, f.section, f.field), f.vault, fieldKind(f.fieldType)
@@ -347,6 +365,8 @@ func (a *app) secretError(err error, t *texts) error {
 		switch {
 		case code == "offline":
 			return errors.New(title + ". " + guide)
+		case code == codeLocked:
+			return &ext.Error{Code: codeLocked, Message: title + ". " + guide}
 		case needsUser:
 			return &ext.Error{Code: "not_signed_in", Message: title + ". " + guide}
 		case code == codeNotFound:

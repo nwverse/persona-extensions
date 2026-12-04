@@ -11,14 +11,26 @@ package main
 import "context"
 
 type quietKey struct{}
+type interactiveKey struct{}
 
 // withQuiet marks ctx's asks as quiet: op on the computer must not prompt for them.
 func withQuiet(ctx context.Context) context.Context { return context.WithValue(ctx, quietKey{}, true) }
 
 func isQuiet(ctx context.Context) bool { q, _ := ctx.Value(quietKey{}).(bool); return q }
 
-// quietIfKept is ctx made quiet when get finds something kept to answer instead.
+// withInteractive marks ctx as an explicit user-initiated refresh/check that may prompt op even when older
+// metadata is kept in cache (for example the Connection page's Check again action).
+func withInteractive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interactiveKey{}, true)
+}
+
+func isInteractive(ctx context.Context) bool { i, _ := ctx.Value(interactiveKey{}).(bool); return i }
+
+// quietIfKept is ctx made quiet when get finds something kept to answer instead, unless ctx is explicitly interactive.
 func quietIfKept[T any](a *app, ctx context.Context, get func(*metaCache) (kept[T], bool)) context.Context {
+	if isInteractive(ctx) {
+		return ctx
+	}
 	a.metaMu.Lock()
 	_, ok := get(&a.meta)
 	a.metaMu.Unlock()

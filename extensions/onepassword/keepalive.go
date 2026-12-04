@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"time"
 )
 
@@ -36,6 +37,7 @@ func (n *nodeApp) keepalive(ctx context.Context) {
 				cancel()
 				if err != nil {
 					n.keepaliveBlocked = true
+					log.Printf("op.keepalive failed code=%s (pausing background refresh until next authorized call)", opCode(err))
 				} else {
 					n.keepaliveAt = now
 				}

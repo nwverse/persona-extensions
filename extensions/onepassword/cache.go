@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,13 @@ func (a *app) limited() (bool, error) {
 		return true, a.rateErr
 	}
 	return false, nil
+}
+
+// lockedNow reports whether the most recent 1Password call failed because op on the computer is locked or unauthorized.
+func (a *app) lockedNow() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastErr != nil && a.errKind == errLocked
 }
 
 // forgetMeta empties the cache; a read that started before it keeps nothing it got.
@@ -95,6 +103,7 @@ func cachedRead[T any](ctx context.Context, a *app, again bool, get func(*metaCa
 		// Refused for the limit just now, or op on the computer would have to ask the user (quiet.go): what is kept
 		// answers instead, however old.
 		if ok && (kindOf(err) == errRate || needsUser(err)) {
+			log.Printf("metadata cache fallback: code=%s cache_age=%s", opCode(err), now.Sub(k.at).Round(time.Second))
 			if err := a.saveMeta(ctx, gen); err != nil {
 				return zero, err
 			}

@@ -32,7 +32,7 @@ func (a *app) page() ext.Page {
 					return nil, err
 				}
 			}
-			return &wire.ActionResult{View: a.view(ctx, r)}, nil
+			return &wire.ActionResult{View: a.view(withInteractive(ctx), r)}, nil
 		},
 	}
 }
@@ -108,6 +108,12 @@ func (a *app) view(ctx context.Context, r *ext.UIRequest) *wire.View {
 		conn.Items = []wire.Component{
 			{Type: wire.ComponentRow, Title: t.rateLimited, Icon: "warning", Tone: "danger"},
 			{Type: wire.ComponentText, Text: rateGuide},
+			{Type: wire.ComponentButton, Title: t.checkAgain, Action: &wire.Action{ID: "refresh"}},
+		}
+	} else if machine != "" && a.lockedNow() { // cached vaults answered quietly while op lacks authorization: show warning, not Connected
+		conn.Items = []wire.Component{
+			{Type: wire.ComponentRow, Title: t.opLocked, Icon: "warning", Tone: "danger"},
+			{Type: wire.ComponentText, Text: t.opLockedGuide},
 			{Type: wire.ComponentButton, Title: t.checkAgain, Action: &wire.Action{ID: "refresh"}},
 		}
 	}

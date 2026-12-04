@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -216,16 +217,17 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "tools.list":
 		return map[string]any{"tools": readTools}, nil
 	case "tools.call":
-		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 28*time.Second)
 		defer cancel()
-		// Metadata tools never trigger a desktop approval prompt (even on a cold cache miss or right after
-		// secret_store clears metadata): when op is locked or authorization lapsed, cached metadata answers if
-		// available, otherwise a clear non-prompting error is returned immediately.
-		text, err := a.callTool(withQuiet(ctx), in.Name, in.Args)
+		// Cached metadata tools stay quiet via quietIfKept (zero desktop prompts while answering from cache).
+		// Cold cache misses (such as an uncached onepassword_item) have nothing to fall back on and may trigger
+		// the 1Password Desktop authorization prompt once (bounded below Persona host's 30s RPC timeout).
+		text, err := a.callTool(ctx, in.Name, in.Args)
 		if err != nil {
 			a.mu.Lock()
 			onComputer, t := a.machine != "", textsFor(a.locale)
 			a.mu.Unlock()
+			log.Printf("tool %s failed on_computer=%t code=%s", in.Name, onComputer, opCode(err))
 			if onComputer && needsUser(err) {
 				code := opCode(err)
 				title, guide, ok := opWords(t, err)
@@ -235,7 +237,11 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 				if code == "" {
 					code = codeLocked
 				}
-				return nil, &ext.Error{Code: code, Message: title + ". " + guide + " (no desktop prompt was triggered)"}
+				msg := title + ". " + guide
+				if strings.Contains(err.Error(), "no desktop prompt was triggered") {
+					msg += " (no desktop prompt was triggered)"
+				}
+				return nil, &ext.Error{Code: code, Message: msg}
 			}
 			return nil, err
 		}

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -47,7 +48,7 @@ func storeError(err error) error {
 	if errors.As(err, &e) {
 		switch e.Code {
 		case codeLocked:
-			return &ext.Error{Code: codeLocked, Message: "1Password on the resident computer is locked or op is not authorized; unlock 1Password and authorize op before retrying (no desktop prompt was triggered)"}
+			return &ext.Error{Code: codeLocked, Message: "1Password on the resident computer is locked or op is not authorized for this process yet; unlock 1Password and authorize op before retrying (no desktop prompt was triggered)"}
 		case codeNotSignedIn:
 			return &ext.Error{Code: codeNotSignedIn, Message: "1Password CLI (op) is not signed in on the resident computer"}
 		case codeMissing:
@@ -306,11 +307,13 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 }
 func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire.SecretStoreTarget, string, error) {
 	// Never trigger an unattended desktop prompt during describe: verify desktop authorization first via op whoami.
-	if err := n.authorized(ctx); err != nil {
+	if err, cause := n.checkAuthorized(ctx); err != nil {
+		log.Printf("op.store phase=describe authorized=false code=%s cause=%s prompt=none", opCode(err), opCode(cause))
 		return t, "", storeError(err)
 	}
 	vaults, err := n.vaults(ctx)
 	if err != nil {
+		log.Printf("op.store phase=describe failed code=%s", opCode(err))
 		return t, "", storeError(err)
 	}
 	v, ok := pick(vaults, t.Vault, func(v op.VaultOverview) (string, string) { return v.ID, v.Title })
@@ -324,6 +327,7 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 		}
 		it, err := n.item(ctx, t.Vault, t.Item)
 		if err != nil {
+			log.Printf("op.store phase=describe_item failed code=%s", opCode(err))
 			return t, "", storeError(err)
 		}
 		t.Title = it.Title
@@ -335,9 +339,10 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 // Edits refuse items carrying passkeys or attachments because CLI JSON templates cannot safely preserve them.
 func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals []storeValue) (any, error) {
 	// Verify desktop authorization before running any op read/write so a lock or idle expiry during card approval
-	// fails fast with codeLocked instead of triggering an unattended desktop prompt or waiting 60s to time out.
+	// fails fast with codeLocked instead of triggering an unattended desktop prompt or waiting to time out.
 	if n.run != nil {
-		if err := n.authorized(ctx); err != nil {
+		if err, cause := n.checkAuthorized(ctx); err != nil {
+			log.Printf("op.store phase=commit authorized=false code=%s cause=%s prompt=none", opCode(err), opCode(cause))
 			return nil, storeError(err)
 		}
 	}
@@ -605,6 +610,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	}
 	out, err := run(ctx, template, args...)
 	if err != nil {
+		log.Printf("op.store phase=commit failed code=%s", opCode(err))
 		return nil, storeError(err)
 	}
 	defer clear(out)
