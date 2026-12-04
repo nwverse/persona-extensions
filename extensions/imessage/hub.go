@@ -72,8 +72,14 @@ func hubProgram() ext.Program {
 				Nodes:       hubconn.HubNodeCaller(hub),
 				Name:        func() string { return namer.Name(machineID) },
 				ResolveName: namer.Resolve,
+				// E3: the Watch loop's connector.changed events reach the hub through the SDK notification;
+				// the hub then collects inbox.collect and pulls archive.changes for the scopes.
+				Changed: func(scope string) error {
+					return hub.ConnectorChanged(about.ID, scope)
+				},
 			})
 			go conn.Run(ctx)
+			go conn.Watch(ctx)
 			return nil, nil
 		},
 		Namespaces: map[string]ext.Handler{
