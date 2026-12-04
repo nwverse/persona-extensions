@@ -1,0 +1,73 @@
+{
+  "source": "7f4f1e1a3b0a78347c147ca66e22c1e609464541",
+  "source_note": "S is nwverse/persona origin/main at the time of the E1 port; it is the merge commit of T16271-2 (#22741, the opt-in parity golden writer) and already contains T16271-1 (#22632, the imessagewire contract) and T16271-3 (#22643, the node built-in hand-off). The parity goldens under testdata/parity were generated from this exact commit.",
+  "imports": {
+    "github.com/nwverse/persona/server/internal/imessagewire": "github.com/nwverse/persona-extensions/extensions/imessage/internal/imessagewire",
+    "github.com/nwverse/persona/server/internal/connectorwire": "github.com/nwverse/persona-extensions/extensions/imessage/internal/connectorwire",
+    "github.com/nwverse/persona/server/internal/textfmt": "github.com/nwverse/persona-extensions/extensions/imessage/internal/textfmt",
+    "github.com/nwverse/persona/server/internal/lazyre": "github.com/nwverse/persona-extensions/extensions/imessage/internal/lazyre"
+  },
+  "files": [
+    {"src": "server/internal/modules/imessage/reader.go", "dst": "internal/imessage/reader.go"},
+    {"src": "server/internal/modules/imessage/reader_chats.go", "dst": "internal/imessage/reader_chats.go"},
+    {"src": "server/internal/modules/imessage/reader_messages.go", "dst": "internal/imessage/reader_messages.go"},
+    {"src": "server/internal/modules/imessage/contacts.go", "dst": "internal/imessage/contacts.go"},
+    {"src": "server/internal/modules/imessage/typedstream.go", "dst": "internal/imessage/typedstream.go"},
+    {"src": "server/internal/modules/imessage/changes.go", "dst": "internal/imessage/changes.go"},
+    {"src": "server/internal/modules/imessage/reader_test.go", "dst": "internal/imessage/reader_test.go"},
+    {"src": "server/internal/modules/imessage/changes_test.go", "dst": "internal/imessage/changes_test.go"},
+    {"src": "server/internal/modules/imessage/typedstream_test.go", "dst": "internal/imessage/typedstream_test.go"},
+    {"src": "server/internal/modules/imessage/firstline_test.go", "dst": "internal/imessage/firstline_test.go"},
+    {"src": "server/internal/modules/imessage/multi_chat_test.go", "dst": "internal/imessage/multi_chat_test.go"},
+    {"src": "server/internal/imessagewire/reader.go", "dst": "internal/imessagewire/reader.go"},
+    {"src": "server/internal/lazyre/lazyre.go", "dst": "internal/lazyre/lazyre.go"},
+    {"src": "server/internal/lazyre/gate.go", "dst": "internal/lazyre/gate.go"},
+    {"src": "server/internal/lazyre/gate_test.go", "dst": "internal/lazyre/gate_test.go"},
+    {"src": "server/internal/modules/imessage/testdata/home/Library/Application Support/AddressBook/Sources/S1/AddressBook-v22.abcddb", "dst": "testdata/home/Library/Application Support/AddressBook/Sources/S1/AddressBook-v22.abcddb"},
+    {"src": "server/internal/modules/imessage/testdata/home/Library/Messages/chat.db", "dst": "testdata/home/Library/Messages/chat.db"},
+    {"src": "server/internal/modules/imessage/testdata/gen/addressbook-schema.sql", "dst": "testdata/gen/addressbook-schema.sql"},
+    {"src": "server/internal/modules/imessage/testdata/gen/blobs.json", "dst": "testdata/gen/blobs.json"},
+    {"src": "server/internal/modules/imessage/testdata/gen/blobs.swift", "dst": "testdata/gen/blobs.swift"},
+    {"src": "server/internal/modules/imessage/testdata/gen/chat-schema.sql", "dst": "testdata/gen/chat-schema.sql"},
+    {"src": "server/internal/modules/imessage/testdata/gen/make.py", "dst": "testdata/gen/make.py"}
+  ],
+  "links": [
+    {"path": "internal/imessage/testdata", "target": "../../testdata", "why": "The verbatim ported tests open the synthetic fixture at the package-relative path testdata/home and testdata/gen (Go runs a package's tests with the package directory as cwd). The canonical fixture tree lives at the extension root testdata/ (the parity goldens and the E2-E4 hub tests read ../../testdata), so this symlink makes the byte-identical copied tests resolve the same tree without duplicating the synthetic databases."}
+  ],
+  "repoEdits": [
+    {"path": "../../icon-sources.json", "why": "Added the icons.imessage provenance record (same Persona-app icon bytes and shared 'persona' source as office and voice) so scripts/manifest.py check and scripts/test-icons.py pass for the new manifest; E5's final manifest step owns tags, l10n, README and the engines floor and may re-pin this record."}
+  ],
+  "new": [
+    {"dst": "go.mod", "why": "The extension's own Go module (module github.com/nwverse/persona-extensions/extensions/imessage, go 1.27.1), with replace directives for the repository's copied SDK (../../sdk/go) and pluginkit (../../pluginkit), exactly as extensions/onepassword/go.mod."},
+    {"dst": "main.go", "why": "The package entry point: `imessage node` runs the Mac reader program through ext.Main; any other argument prints the usage to stderr and exits 2. E2 adds the default hub connector program."},
+    {"dst": "node.go", "why": "The Mac node program: ext.Program with the embedded manifest's id/version (pluginkit.PackagedManifest, as onepassword) and the single `connector` namespace. The SDK strips the namespace before the handler, so the handler re-adds `connector.` and calls internal/imessage.Serve with mac = (runtime.GOOS == darwin). It logs nothing."},
+    {"dst": "node_test.go", "why": "Drives the built node binary as a subprocess over the extension JSON-lines protocol (initialize then connector.list against the synthetic home with HOME pointed at it) and asserts the program writes nothing to stderr on successful calls; also checks the usage exit for an unknown argument."},
+    {"dst": "assets/icon.png", "why": "The official Persona app icon, byte-identical to the one the office and voice packages already register in ../../icon-sources.json (sha256 75e0d3f9…, 1024x1024, pinned persona commit ba975136). scripts/manifest.py check requires every extension manifest to declare an attributed, registry-provenanced icon, so the icon E5's final manifest step plans for is added here with its icon-sources.json imessage record; E5 keeps or re-pins it with the rest of the final manifest."},
+    {"dst": "assets/LICENSE", "why": "The Persona MIT license file the shared icon-sources.json 'persona' source names (license_file assets/LICENSE); the icon validator requires it inside every extension using that source, as office and voice carry."},
+    {"dst": "persona-extension.json", "why": "Draft manifest for the stacked feature branch (not published): id imessage, the built-in's name/description and machines configuration verbatim from persona extmgr/imessage_extension.go, darwin-only node commands for both architectures with args [node], the machines property and the files/macos_privacy node permissions, plus the registered Persona icon required by the repository checks. The final contributes.connectors, l10n, tags, homepage, hub permissions and the engines floor are E5 (E2 adds the hub runtime command and connector contribution)."},
+    {"dst": "internal/imessage/serve.go", "why": "Serve is the package's replacement for the built-in module's unexported serveLocalConnector: the same parameter parsing, method set, day clamping and dispatch to Reader, with the three mapped failures returned as *ext.Error carrying the wire codes the built-in's *rpc.Error carried (no_permission with the reader's own status text, no_chat with 'no such conversation', unknown method with the same message); other errors pass through. NewReader builds the production Reader from HOME and the node's PERSONA_NODE_VIA / PERSONA_NODE_PRIVACY_PROGRAM environment."},
+    {"dst": "internal/imessage/serve_test.go", "why": "The cases of persona's dropped node_test.go (non-Mac list, missing connector id, the denied-sqlite guide and no_permission code, chat/older/changes/search reads, no_chat code, unknown method and malformed params, huge-day clamp) adapted from *rpc.Error to *ext.Error codes."},
+    {"dst": "internal/imessage/parity_test.go", "why": "Replays every testdata/parity/reader/*.json golden (written by T16271-2 from the built-in at source S) through Serve against the copied synthetic home and compares the decoded result JSON or the error code+message byte-semantically; also runs every case with PERSONA_EXTENSION_DATA pointed at an empty directory and asserts nothing is written there."},
+    {"dst": "internal/imessagewire/errors.go", "why": "The reader contract's id and the two sentinel read errors the ported reader names (ErrNoPermission, ErrNoChat), with the exact messages from persona's server/internal/imessagewire/imessagewire.go at S. The rest of that package (the Remote interface, Config, Detail, Caller) is hub-side and arrives with E2-E4; reader.go itself is copied verbatim."},
+    {"dst": "internal/connectorwire/states.go", "why": "The three connector state string constants the copied reader tests compare against (StateOK, StateNotConfigured, StateNoPermission), with persona's exact values from server/internal/connectorwire/connector.go. The full connectorwire package is hub-side and is ported in later slices as needed."},
+    {"dst": "internal/textfmt/cut.go", "why": "Cut and runePrefix copied verbatim from persona server/internal/textfmt/textfmt.go at S; the reader's firstLine clips sqlite error text to 200 runes with whole-rune boundaries."}
+  ],
+  "dropped": [
+    {"src": "server/internal/modules/imessage/module.go", "why": "The in-process Persona module registration (module lifecycle, prompts and SPI wiring); the package is a standalone extension program, not a server module."},
+    {"src": "server/internal/modules/imessage/module.json", "why": "The built-in module's manifest; the package has its own persona-extension.json."},
+    {"src": "server/internal/modules/imessage/module_test.go", "why": "Tests the dropped module registration."},
+    {"src": "server/internal/modules/imessage/remote.go", "why": "The hub-side Remote (status/check/detail and the manager's connector interface); ported to the package hub program in E2."},
+    {"src": "server/internal/modules/imessage/remote_test.go", "why": "Tests the dropped hub Remote; E2 adds its parity tests against testdata/parity/hub."},
+    {"src": "server/internal/modules/imessage/persona.go", "why": "The hub-side Inbox/knowledge-base/tool logic (Collect, Watch, Changes mapping, Call); ported in E3-E4."},
+    {"src": "server/internal/modules/imessage/persona_test.go", "why": "Tests the dropped hub logic; its canned cases feed the committed hub goldens."},
+    {"src": "server/internal/modules/imessage/persona_json.go", "why": "The hub-side CallJSON/subscription answer shaping; ported in E4."},
+    {"src": "server/internal/modules/imessage/persona_json_test.go", "why": "Tests the dropped JSON answers; the same cases are recorded in testdata/parity/hub/tool_calls.json for E4."},
+    {"src": "server/internal/modules/imessage/inbox_things_test.go", "why": "Tests the dropped Inbox catalog path; covered by the hub catalog golden for E4."},
+    {"src": "server/internal/modules/imessage/kinds_test.go", "why": "Tests hub-side conversation kind classification used by the dropped Remote/persona code; the reader's own kind handling is covered by the copied reader and parity tests."},
+    {"src": "server/internal/modules/imessage/conformance_test.go", "why": "The built-in module's SPI conformance test against persona's module harness; the package runs the SDK exttest conformance in E2."},
+    {"src": "server/internal/modules/imessage/node.go", "why": "The built-in node's serveLocalConnector/ServeLocal composition against persona's rpc and proto packages; replaced by internal/imessage/serve.go plus the package main node.go."},
+    {"src": "server/internal/modules/imessage/node_test.go", "why": "The built-in node dispatch tests against *rpc.Error; adapted to *ext.Error in the new internal/imessage/serve_test.go."},
+    {"src": "server/internal/modules/imessage/real_test.go", "why": "An opt-in tool that reads the real Messages home; the package's verification never reads real messages (only the synthetic testdata/home)."},
+    {"src": "server/internal/lazyre/guard_test.go", "why": "It walks persona's own tree (internal/ and cmd/) for package-level regexp.MustCompile; this module is a program of its own and keeps lazyre's behavior tests (gate_test.go)."}
+  ]
+}
