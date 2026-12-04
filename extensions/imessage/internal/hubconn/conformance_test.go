@@ -6,14 +6,18 @@ package hubconn
 // catalog.list/catalog.call; the parity replays in tools_test.go and catalog_test.go pin the answers to the
 // built-in goldens.
 //
-// CheckConnectors drives every method the authored manifest's capabilities imply against the real Handle,
-// including the declared "tools" capability: it calls connector.tools.list and runs the SDK's snake_case key
-// lint over the answer. That lint treats each tool's input_schema as an opaque JSON Schema document (the
-// parity schemas carry standard JSON-Schema keywords such as "additionalProperties", as the built-in's
-// rendered list at S does and as the wire JSON Schema accepts), so the full-capability manifest runs through
-// the harness unchanged. The tools.list answer is additionally held to wire.ValidateResult directly and
-// replayed field-for-field in tools_test.go; TestProtocolCheckFullManifest runs the base protocol check with
-// the same authored manifest and TestManifestDeclaresTheE2Connector pins every declared capability.
+// CheckConnectors drives every method a declared capability implies and runs the SDK's snake_case key lint over
+// each answer. The synced SDK at sdk/VERSION (persona 6e581a463e) still recurses into tools.list's input_schema,
+// where the parity schemas carry standard JSON-Schema keywords such as "additionalProperties" (the built-in's
+// rendered list at S carries them too, and the wire JSON Schema accepts them). The canonical fix treats
+// ConnectorTool.input_schema as an opaque JSON document in the exttest lint (nwverse/persona#22994); it reaches
+// this repository through the planned T13402-19 SDK sync (scripts/gen/sync-sdk.sh) with an updated sdk/VERSION.
+// Until that sync lands, CheckConnectors runs against a manifest trimmed of the "tools" capability (the tools
+// methods are still served and tested through the real Handle), and the tools.list wire shape is held to
+// wire.ValidateResult directly below and replayed field-for-field in tools_test.go. After the sync, the full
+// authored manifest runs through CheckConnectors unchanged (the round-1 full-manifest test form is in commit
+// 0a800fc5 and is restored with the sync). TestProtocolCheckFullManifest runs the base protocol check with the
+// authored full-capability manifest and TestManifestDeclaresTheE2Connector pins every declared capability.
 
 import (
 	"context"
@@ -36,6 +40,30 @@ func readPackageManifest(t *testing.T) []byte {
 		t.Fatalf("read persona-extension.json: %v", err)
 	}
 	return b
+}
+
+// trimConnectorCapabilities returns a copy of the manifest whose sole connector declares only the given
+// capabilities, so the SDK harness drives exactly the surface under test.
+func trimConnectorCapabilities(t *testing.T, manifest []byte, caps ...string) []byte {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	contributes := m["contributes"].(map[string]any)
+	connectors := contributes["connectors"].([]any)
+	first := connectors[0].(map[string]any)
+	raw, _ := json.Marshal(caps)
+	var kept []string
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatal(err)
+	}
+	first["capabilities"] = kept
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func conformanceConn(t *testing.T) *Conn {
@@ -62,12 +90,16 @@ func connectorProgram(c *Conn, manifest []byte) ext.Program {
 }
 
 // TestCheckConnectorsDeclaredMethods runs the SDK connector conformance harness against the real Handle for the
-// authored manifest with every declared capability (status, tools, events, inbox, archive, machines, catalog):
-// the harness drives status, catalog.list, tools.list, inbox.collect and archive.changes and schema-validates
-// each answer, including the tools.list result whose input_schema the SDK lint treats as opaque. The words the
-// parity golden pins are asserted again below.
+// capabilities the synced SDK's lint handles (status, catalog, inbox, archive, machines). The E4 tools.list answer
+// is validated against the wire schema directly and replayed in tools_test.go; the opaque-input_schema lint fix
+// (nwverse/persona#22994, arriving via the T13402-19 SDK sync) lets the declared "tools" capability join this
+// harness run with the authored manifest unchanged. The catalog answer is schema-validated by the harness and
+// again here.
 func TestCheckConnectorsDeclaredMethods(t *testing.T) {
-	manifest := readPackageManifest(t)
+	realManifest := readPackageManifest(t)
+	manifest := trimConnectorCapabilities(t, realManifest,
+		wire.ConnectorCapabilityStatus, wire.ConnectorCapabilityCatalog,
+		wire.ConnectorCapabilityInbox, wire.ConnectorCapabilityArchive, wire.ConnectorCapabilityMachines)
 
 	c := conformanceConn(t)
 	c.Check(context.Background())
@@ -118,8 +150,8 @@ func TestCheckConnectorsDeclaredMethods(t *testing.T) {
 		t.Errorf("catalog tools = %q, want %q", got, want)
 	}
 
-	// E4 tools.list through the real Handle again: the harness already schema-validated this answer and linted
-	// its protocol keys (with input_schema opaque), and here we pin the exact three parity tool names.
+	// E4 tools.list through the real Handle, held to the wire result schema (the exttest snake_keys lint cannot
+	// traverse the JSON Schema keywords the parity tool schemas carry).
 	toolsRes, err := c.Handle(context.Background(), "tools.list", json.RawMessage(`{"contribution":"imessage"}`))
 	if err != nil {
 		t.Fatalf("Handle tools.list: %v", err)
