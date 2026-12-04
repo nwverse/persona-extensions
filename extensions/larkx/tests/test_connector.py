@@ -63,6 +63,7 @@ class Backend:
         self.poll = "waiting"
         self.finish_error = None
         self.saver = None
+        self.linked_done = threading.Event()
 
     def prepare(self):
         pass
@@ -96,6 +97,7 @@ class Backend:
 
     def listen(self, on_message, on_link, stop):
         on_link("up")
+        self.linked_done.set()
         stop.wait()
 
     def react(self, msg_id, key):
@@ -186,9 +188,12 @@ class ConnectorTest(unittest.TestCase):
         self.addCleanup(self.c.close)
 
     def sign_in(self):
+        self.backend.linked_done.clear()
         self.c._ready.set()
         self.backend.poll = "done"
         self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.assertTrue(self.backend.linked_done.wait(5))
+        self.c._catch_queue.join()
         self.addCleanup(lambda: None)
 
     def thing(self, thread):
