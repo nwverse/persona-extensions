@@ -151,7 +151,8 @@ func TestMahjongI18nFormatVerbsAndSegmentedLimits(t *testing.T) {
 }
 
 func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
-	// 1. Configured mode: Topics Hub entry (before any topic exists) + Mahjong Soul Topic Detail (AppID 1329410) + Back navigation.
+	// 1. Configured mode: Topics Hub -> Mahjong Soul cover tile -> Mahjong Soul immersive landing page (with live 3D table preview)
+	// -> Mahjong Table Trainer / WWYD Analyzer -> Back to Mahjong Soul page -> Back to Topics Hub.
 	t.Run("configured_hub_and_topic_detail", func(t *testing.T) {
 		f := newFakeSteam(t, time.Second)
 		dir := t.TempDir()
@@ -178,12 +179,40 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			checkPublicStoreView(t, hub)
 			assertNoPlayIconInView(t, "topics-hub-mj-"+tc.locale, &hub)
 
-			toolRow := findComponentByKey(hub, "topics-tool-mahjong")
-			if toolRow == nil || toolRow.Title != tc.txt.mahjong.hubCardTitle || toolRow.Action == nil || toolRow.Action.ID != openMahjongAction {
-				t.Fatalf("Topics Hub missing Mahjong native tool card (%s): %+v", tc.locale, toolRow)
+			// Standalone top-level tool row must be gone; entry is via Mahjong Soul 16:9 game cover tile.
+			if findComponentByKey(hub, "topics-tool-mahjong") != nil {
+				t.Fatal("legacy topics-tool-mahjong row should be removed")
+			}
+			msTile := findTileByKey(hub, "topics-featured-grid", "topic-tile-1329410")
+			if msTile == nil || msTile.Badge == nil || msTile.Badge.Text != tc.txt.topics.mahjongTableBadge ||
+				msTile.Action == nil || msTile.Action.ID != openTopicPrefix+"1329410" {
+				t.Fatalf("Topics Hub missing Mahjong Soul cover tile (%s): %+v", tc.locale, msTile)
 			}
 
-			trainer := act(t, h, nav, hub, openMahjongAction, nil)
+			// Tap Mahjong Soul cover -> unbuilt immersive landing page with live 3D Mahjong Soul table preview.
+			landing := act(t, h, nav, hub, openTopicPrefix+"1329410", nil)
+			checkPublicStoreView(t, landing)
+			assertNoPlayIconInView(t, "mahjong-landing-"+tc.locale, &landing)
+			preview := findComponentByKey(landing, "topic-mahjong-preview")
+			if preview == nil || preview.Type != wire.ComponentImage || !preview.NoZoom ||
+				preview.Src == nil || !strings.HasPrefix(preview.Src.Ref, refMahjongBoard+":p:") {
+				t.Fatalf("Mahjong Soul landing missing live table preview (%s): %+v", tc.locale, preview)
+			}
+			// Verify the embedded table preview ref serves a real rendered PNG via ui.image.
+			var previewImg wire.UIImage
+			if err := h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: preview.Src.Ref, Width: 1280}, &previewImg); err != nil {
+				t.Fatalf("ui.image(%q) failed: %v", preview.Src.Ref, err)
+			}
+			if checked, err := wire.CheckImage(&previewImg); err != nil || checked.Mime != "image/png" {
+				t.Fatalf("ui.image(%q) invalid PNG: %v", preview.Src.Ref, err)
+			}
+			if findComponentByKey(landing, "topic-mahjong-open-trainer") == nil ||
+				findComponentByKey(landing, "topic-mahjong-open-analyzer") == nil {
+				t.Fatalf("Mahjong Soul landing missing trainer/WWYD launch buttons (%s)", tc.locale)
+			}
+
+			// Enter Mahjong Table Trainer from Mahjong Soul landing page.
+			trainer := act(t, h, nav, landing, openMahjongAction, nil)
 			checkPublicStoreView(t, trainer)
 			assertNoPlayIconInView(t, "mahjong-trainer-"+tc.locale, &trainer)
 			assertNoLegacyMahjongTextRows(t, trainer)
@@ -196,11 +225,26 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			}
 			assertAllMahjongImagesServePNG(t, h, trainer)
 
-			// Back returns cleanly to Topics Hub.
-			backHub := act(t, h, nav, trainer, "back", nil)
+			// First Back returns to Mahjong Soul landing page; second Back returns to Topics Hub.
+			backLanding := act(t, h, nav, trainer, "back", nil)
+			checkPublicStoreView(t, backLanding)
+			if findComponentByKey(backLanding, "topic-mahjong-preview") == nil {
+				t.Fatalf("Back from trainer did not return to Mahjong Soul landing page (%s)", tc.locale)
+			}
+			// Direct jump into WWYD Analyzer also returns cleanly to Mahjong Soul landing page.
+			wwyd := act(t, h, nav, backLanding, openMahjongAnalyzerAction, nil)
+			checkPublicStoreView(t, wwyd)
+			if findComponentByKey(wwyd, "mahjong-analyzer-empty") == nil {
+				t.Fatalf("direct open-mahjong-analyzer did not open Analyzer mode (%s)", tc.locale)
+			}
+			backLanding2 := act(t, h, nav, wwyd, "back", nil)
+			if findComponentByKey(backLanding2, "topic-mahjong-preview") == nil {
+				t.Fatalf("Back from direct WWYD did not return to Mahjong Soul landing page (%s)", tc.locale)
+			}
+			backHub := act(t, h, nav, backLanding2, "back", nil)
 			checkPublicStoreView(t, backHub)
-			if backHub.Tabs == nil || backHub.Tabs.Value != tabTopics || findComponentByKey(backHub, "topics-tool-mahjong") == nil {
-				t.Fatalf("Back from trainer did not return to Topics Hub (%s): %+v", tc.locale, backHub.Tabs)
+			if backHub.Tabs == nil || backHub.Tabs.Value != tabTopics || findTileByKey(backHub, "topics-featured-grid", "topic-tile-1329410") == nil {
+				t.Fatalf("Second Back did not return to Topics Hub (%s): %+v", tc.locale, backHub.Tabs)
 			}
 		}
 
@@ -209,7 +253,7 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 		}
 
 		// Save a Mahjong Soul topic (AppID 1329410) WITHOUT explicitly declaring mahjong_trainer module:
-		// Topic Detail must still show the clickable trainer hook row and Back must return to Topic Detail.
+		// Topic Detail must still showcase the live Mahjong table preview and Back must return to Topic Detail.
 		msName := "Mahjong Soul"
 		if _, err := a.stores.topics.Upsert(GameTopicUpdate{
 			AppID:    mahjongSoulAppID,
@@ -230,9 +274,10 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			detail := act(t, h, nav, hub, openTopicPrefix+appIDText(mahjongSoulAppID), nil)
 			checkPublicStoreView(t, detail)
 
-			hookRow := findComponentByKey(detail, "topic-module-mahjong-"+appIDText(mahjongSoulAppID))
-			if hookRow == nil || hookRow.Title != tc.txt.topics.mahjongHookTitle || hookRow.Action == nil || hookRow.Action.ID != openMahjongAction {
-				t.Fatalf("Mahjong Soul Topic Detail missing clickable trainer row (%s): %+v", tc.locale, hookRow)
+			if findComponentByKey(detail, "topic-mahjong-preview") == nil ||
+				findComponentByKey(detail, "topic-mahjong-open-trainer") == nil ||
+				findComponentByKey(detail, "topic-section-md-"+appIDText(mahjongSoulAppID)) == nil {
+				t.Fatalf("saved Mahjong Soul Topic Detail missing table showcase or guide markdown (%s)", tc.locale)
 			}
 
 			trainer := act(t, h, nav, detail, openMahjongAction, nil)
@@ -244,7 +289,8 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			// First Back returns to Mahjong Soul Topic Detail, second Back returns to Topics Hub.
 			backDetail := act(t, h, nav, trainer, "back", nil)
 			checkPublicStoreView(t, backDetail)
-			if findComponentByKey(backDetail, "topic-module-mahjong-"+appIDText(mahjongSoulAppID)) == nil {
+			if findComponentByKey(backDetail, "topic-mahjong-preview") == nil ||
+				findComponentByKey(backDetail, "topic-section-md-"+appIDText(mahjongSoulAppID)) == nil {
 				t.Fatalf("Back from trainer did not return to Mahjong Soul Topic Detail (%s)", tc.locale)
 			}
 			backHub := act(t, h, nav, backDetail, "back", nil)
@@ -255,7 +301,7 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 		}
 	})
 
-	// 2. Public SteamID-only mode (no Web API key): Topics Hub exposes Mahjong Trainer with zero keyed calls.
+	// 2. Public SteamID-only mode (no Web API key): Topics Hub -> Mahjong Soul cover -> table -> Back -> Back with zero keyed calls.
 	t.Run("public_steamid_only_mode", func(t *testing.T) {
 		fPub := newFakeSteam(t, time.Second)
 		pubDir := t.TempDir()
@@ -267,16 +313,26 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			pubOverview := viewAnswer(t, hPub, nav)
 			pubTopics := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabTopics})
 			checkPublicStoreView(t, pubTopics)
-			if findComponentByKey(pubTopics, "topics-tool-mahjong") == nil {
-				t.Fatalf("public mode Topics Hub missing Mahjong entry (%s)", loc)
+			if findTileByKey(pubTopics, "topics-featured-grid", "topic-tile-1329410") == nil {
+				t.Fatalf("public mode Topics Hub missing Mahjong Soul cover tile (%s)", loc)
 			}
-			trainer := act(t, hPub, nav, pubTopics, openMahjongAction, nil)
+			msPage := act(t, hPub, nav, pubTopics, openTopicPrefix+"1329410", nil)
+			checkPublicStoreView(t, msPage)
+			if findComponentByKey(msPage, "topic-mahjong-preview") == nil {
+				t.Fatalf("public mode Mahjong Soul page missing table preview (%s)", loc)
+			}
+			trainer := act(t, hPub, nav, msPage, openMahjongAction, nil)
 			checkPublicStoreView(t, trainer)
 			assertNoPlayIconInView(t, "public-mahjong-"+loc, &trainer)
-			backTopics := act(t, hPub, nav, trainer, "back", nil)
+			backMS := act(t, hPub, nav, trainer, "back", nil)
+			checkPublicStoreView(t, backMS)
+			if findComponentByKey(backMS, "topic-mahjong-preview") == nil {
+				t.Fatalf("public mode Back did not return to Mahjong Soul page (%s)", loc)
+			}
+			backTopics := act(t, hPub, nav, backMS, "back", nil)
 			checkPublicStoreView(t, backTopics)
 			if backTopics.Tabs == nil || backTopics.Tabs.Value != tabTopics {
-				t.Fatalf("public mode Back did not return to Topics Hub (%s)", loc)
+				t.Fatalf("public mode second Back did not return to Topics Hub (%s)", loc)
 			}
 		}
 		for _, path := range []string{vanityPath, playerPath, ownedPath, recentPath, achievementsPath, friendListPath} {
@@ -286,18 +342,20 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 		}
 	})
 
-	// 3. Zero-account unconfigured mode ({}): Store Detail -> Mahjong Soul Topic -> Trainer -> Back -> Back.
+	// 3. Zero-account unconfigured mode ({}): Store Detail -> Mahjong Soul (unbuilt AND saved) -> Trainer -> Back -> Back.
 	t.Run("unconfigured_store_topic_to_trainer_and_back", func(t *testing.T) {
 		fZero := newFakeSteam(t, time.Second)
+		fZero.reply(appReviewsPath+appIDText(mahjongSoulAppID), http.StatusOK,
+			`{"success":1,"query_summary":{"review_score_desc":"Mostly Positive","total_positive":800,"total_negative":200,"total_reviews":1000}}`)
 		fZero.handle(appDetailsPath, func(w http.ResponseWriter, r *http.Request) {
 			appID := r.URL.Query().Get("appids")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				appID: map[string]any{
 					"success": true,
 					"data": map[string]any{
-						"steam_appid":       firstApp,
-						"name":              "Mahjong Test Game",
-						"short_description": "Fixture game with mahjong_trainer module.",
+						"steam_appid":       mahjongSoulAppID,
+						"name":              "Mahjong Soul",
+						"short_description": "Fixture Mahjong Soul store page.",
 						"release_date":      map[string]any{"coming_soon": false, "date": "2026-01-10"},
 						"platforms":         map[string]any{"windows": true},
 					},
@@ -307,33 +365,34 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 		zDir := t.TempDir()
 		aZero := &app{}
 		hZero := startPublicSteamHost(t, fZero, aZero, zDir, `{}`)
-		nm := "Mahjong Test Game"
-		if _, err := aZero.stores.topics.Upsert(GameTopicUpdate{
-			AppID:    firstApp,
-			GameName: &nm,
-			Modules:  []string{mahjongTrainerModule},
-			Sections: []TopicSection{{ID: "s1", Title: "Guide", Kind: "overview", Markdown: "Efficiency basics."}},
-		}, time.Now().UTC()); err != nil {
-			t.Fatal(err)
-		}
 
+		// Even with ZERO saved topics, opening Mahjong Soul from Store Detail shows the Mahjong Hub button and embedded table preview!
 		nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "zh-Hans-CN"}
 		home := viewAnswer(t, hZero, nav)
-		sd := act(t, hZero, nav, home, storeSection+"-game-"+appIDText(firstApp), nil)
-		td := act(t, hZero, nav, sd, openTopicPrefix+appIDText(firstApp), nil)
+		sd := act(t, hZero, nav, home, openStorePagePrefix+appIDText(mahjongSoulAppID), nil)
+		checkPublicStoreView(t, sd)
+		msEntry := findComponentByKey(sd, "open-topic-"+appIDText(mahjongSoulAppID))
+		if msEntry == nil || msEntry.Title != chinese.topics.openMahjongHubBtn {
+			t.Fatalf("unconfigured store detail missing Mahjong Hub entry button: %+v", msEntry)
+		}
+		td := act(t, hZero, nav, sd, openTopicPrefix+appIDText(mahjongSoulAppID), nil)
+		checkPublicStoreView(t, td)
+		if findComponentByKey(td, "topic-mahjong-preview") == nil {
+			t.Fatal("unconfigured Mahjong Soul landing missing table preview")
+		}
 		trainer := act(t, hZero, nav, td, openMahjongAction, nil)
 		checkPublicStoreView(t, trainer)
 		if findComponentByKey(trainer, "mahjong-board") == nil {
-			t.Fatal("unconfigured mode failed to open Mahjong Trainer from topic detail")
+			t.Fatal("unconfigured mode failed to open Mahjong Trainer from Mahjong Soul landing")
 		}
 		backTD := act(t, hZero, nav, trainer, "back", nil)
 		checkPublicStoreView(t, backTD)
-		if findComponentByKey(backTD, "topic-module-mahjong-"+appIDText(firstApp)) == nil {
-			t.Fatal("unconfigured mode Back did not return to topic detail")
+		if findComponentByKey(backTD, "topic-mahjong-preview") == nil {
+			t.Fatal("unconfigured mode Back did not return to Mahjong Soul landing")
 		}
 		backSD := act(t, hZero, nav, backTD, "back", nil)
 		checkPublicStoreView(t, backSD)
-		if findComponentByKey(backSD, "store-hero-"+appIDText(firstApp)) == nil {
+		if findComponentByKey(backSD, "store-hero-"+appIDText(mahjongSoulAppID)) == nil {
 			t.Fatal("unconfigured mode second Back did not return to Store detail")
 		}
 	})
@@ -352,7 +411,8 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 
 	overview := viewAnswer(t, h, navEN)
 	hub := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
-	trainer := act(t, h, navEN, hub, openMahjongAction, nil)
+	msPage := act(t, h, navEN, hub, openTopicPrefix+"1329410", nil)
+	trainer := act(t, h, navEN, msPage, openMahjongAction, nil)
 	checkPublicStoreView(t, trainer)
 	if len(trainer.State) >= 2048 {
 		t.Fatalf("trainer state too large: %d", len(trainer.State))
@@ -508,12 +568,19 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 	}
 	assertAllMahjongImagesServePNG(t, h, wwydView)
 
-	// Return to Topics Hub and verify live stats summary appears on the Mahjong entry card.
-	backHub := act(t, h, navEN, wwydView, "back", nil)
+	// Return to Mahjong Soul page (verifying compact practice StatGrid) and then Topics Hub (verifying live stats subtitle on cover tile).
+	backMS := act(t, h, navEN, wwydView, "back", nil)
+	checkPublicStoreView(t, backMS)
+	showcaseStats := findComponentByKey(backMS, "topic-mahjong-stats")
+	if showcaseStats == nil || len(showcaseStats.Stats) != 4 ||
+		showcaseStats.Stats[0].Value != "2" || showcaseStats.Stats[1].Value != "50%" {
+		t.Fatalf("Mahjong Soul showcase missing live practice StatGrid: %+v", showcaseStats)
+	}
+	backHub := act(t, h, navEN, backMS, "back", nil)
 	checkPublicStoreView(t, backHub)
-	toolRow := findComponentByKey(backHub, "topics-tool-mahjong")
-	if toolRow == nil || !strings.Contains(toolRow.Value, "2") || !strings.Contains(toolRow.Value, "50%") {
-		t.Fatalf("Topics Hub Mahjong card missing live stats value: %+v", toolRow)
+	msTile := findTileByKey(backHub, "topics-featured-grid", "topic-tile-1329410")
+	if msTile == nil || !strings.Contains(msTile.Subtitle, "2") || !strings.Contains(msTile.Subtitle, "50%") {
+		t.Fatalf("Topics Hub Mahjong Soul cover tile missing live stats subtitle: %+v", msTile)
 	}
 }
 
@@ -528,7 +595,8 @@ func TestMahjongWWYDAnalyzerPresetsVisible13TileAndErrorsBilingual(t *testing.T)
 	navEN := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: "en-US"}
 	overview := viewAnswer(t, h, navEN)
 	hub := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
-	trainer := act(t, h, navEN, hub, openMahjongAction, nil)
+	msPage := act(t, h, navEN, hub, openTopicPrefix+"1329410", nil)
+	trainer := act(t, h, navEN, msPage, openMahjongAction, nil)
 
 	for _, tc := range []struct {
 		locale string

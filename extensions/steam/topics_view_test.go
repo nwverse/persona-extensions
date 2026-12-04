@@ -103,8 +103,9 @@ func TestTopicsI18nFormatVerbsAndSegmentedLimits(t *testing.T) {
 	}{
 		{"countsFmt", english.topics.countsFmt, chinese.topics.countsFmt},
 		{"updatedOn", english.topics.updatedOn, chinese.topics.updatedOn},
-		{"starterPlaytimeFmt", english.topics.starterPlaytimeFmt, chinese.topics.starterPlaytimeFmt},
-		{"showcaseBtnFmt", english.topics.showcaseBtnFmt, chinese.topics.showcaseBtnFmt},
+		{"libraryTilePlaytimeFmt", english.topics.libraryTilePlaytimeFmt, chinese.topics.libraryTilePlaytimeFmt},
+		{"playtimeBadgeFmt", english.topics.playtimeBadgeFmt, chinese.topics.playtimeBadgeFmt},
+		{"landingPlaytimeDetailFmt", english.topics.landingPlaytimeDetailFmt, chinese.topics.landingPlaytimeDetailFmt},
 		{"patchStaleDetailFmt", english.topics.patchStaleDetailFmt, chinese.topics.patchStaleDetailFmt},
 		{"wikiQueryBannerFmt", english.topics.wikiQueryBannerFmt, chinese.topics.wikiQueryBannerFmt},
 		{"noTableMatches", english.topics.noTableMatches, chinese.topics.noTableMatches},
@@ -121,7 +122,20 @@ func TestTopicsI18nFormatVerbsAndSegmentedLimits(t *testing.T) {
 	}
 }
 
-func TestTopicsHubEmptyPopulatedAndStartersBilingual(t *testing.T) {
+func findTileByKey(v wire.View, gridKey, tileKey string) *wire.Tile {
+	grid := findComponentByKey(v, gridKey)
+	if grid == nil || grid.Type != wire.ComponentGrid {
+		return nil
+	}
+	for i := range grid.Tiles {
+		if grid.Tiles[i].Key == tileKey {
+			return &grid.Tiles[i]
+		}
+	}
+	return nil
+}
+
+func TestTopicsHubGalleryDeduplicationAndLandingBilingual(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	dir := t.TempDir()
 	now, _ := syntheticClock()
@@ -150,28 +164,93 @@ func TestTopicsHubEmptyPopulatedAndStartersBilingual(t *testing.T) {
 		{"en-US", &english, "Slay the Spire", "Mahjong Soul"},
 		{"zh-Hans-CN", &chinese, "杀戮尖塔", "雀魂麻将"},
 	} {
-		t.Run("empty_hub/"+tc.locale, func(t *testing.T) {
+		t.Run("gallery_hub/"+tc.locale, func(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			hub := act(t, h, nav, overview, tabAction, map[string]string{tabField: tabTopics})
 			checkPublicStoreView(t, hub)
-			assertNoPlayIconInView(t, "topics-empty-"+tc.locale, &hub)
+			assertNoPlayIconInView(t, "topics-gallery-"+tc.locale, &hub)
 			if hub.Tabs == nil || hub.Tabs.Value != tabTopics || len(hub.Tabs.Items) != 6 {
 				t.Fatalf("topics tab header mismatch: %+v", hub.Tabs)
 			}
-			raw, _ := json.Marshal(hub)
-			contains(t, string(raw), tc.txt.topics.hubTitle, tc.txt.topics.localBadge, tc.txt.topics.emptyTitle, tc.spire, tc.mSoul)
+			// Legacy standalone tool row and plain-text showcase buttons must be removed.
+			if findComponentByKey(hub, "topics-tool-mahjong") != nil ||
+				findComponentByKey(hub, "topic-starter-646570") != nil ||
+				findComponentByKey(hub, "topic-starter-1329410") != nil {
+				t.Fatal("legacy top-level Mahjong tool row or plain-text showcase buttons should be removed")
+			}
+			for _, sec := range hub.Sections {
+				if sec.Key == "topics-local-tools" {
+					t.Fatal("legacy topics-local-tools section should be removed")
+				}
+			}
 
-			// Verify cached library starter picks appear with zero extra Steam requests.
-			if starter := findComponentByKey(hub, "topic-starter-lib-"+appIDText(firstApp)); starter == nil ||
-				starter.Thumbnail == nil || starter.Thumbnail.Ref != appCapsuleRef(firstApp) {
-				t.Fatalf("expected cached library starter row for firstApp, got %+v", starter)
+			// Gallery Section 1: Featured & built game hubs rendered as 16:9 cover tiles.
+			featuredGrid := findComponentByKey(hub, "topics-featured-grid")
+			if featuredGrid == nil || featuredGrid.Type != wire.ComponentGrid || featuredGrid.MaxColumns != 3 || len(featuredGrid.Tiles) != 2 {
+				t.Fatalf("expected 3-col featured ComponentGrid with 2 tiles, got %+v", featuredGrid)
 			}
-			if findComponentByKey(hub, "topic-starter-646570") == nil || findComponentByKey(hub, "topic-starter-1329410") == nil {
-				t.Fatalf("missing showcase quick-start buttons for 646570 and 1329410")
+			msTile := findTileByKey(hub, "topics-featured-grid", "topic-tile-1329410")
+			if msTile == nil || msTile.Title != tc.mSoul || msTile.Image == nil || !strings.HasPrefix(msTile.Image.Ref, appHeaderRef(mahjongSoulAppID)) ||
+				msTile.Action == nil || msTile.Action.ID != openTopicPrefix+"1329410" ||
+				msTile.Badge == nil || msTile.Badge.Text != tc.txt.topics.mahjongTableBadge {
+				t.Fatalf("unexpected Mahjong Soul gallery tile: %+v", msTile)
 			}
+			spireTile := findTileByKey(hub, "topics-featured-grid", "topic-tile-646570")
+			if spireTile == nil || spireTile.Title != tc.spire || spireTile.Image == nil || !strings.HasPrefix(spireTile.Image.Ref, appHeaderRef(646570)) ||
+				spireTile.Action == nil || spireTile.Action.ID != openTopicPrefix+"646570" {
+				t.Fatalf("unexpected Slay the Spire gallery tile: %+v", spireTile)
+			}
+
+			// Gallery Section 2: Cached Steam library games as 16:9 cover tiles entering game landing page.
+			libGrid := findComponentByKey(hub, "topics-library-grid")
+			if libGrid == nil || libGrid.Type != wire.ComponentGrid || libGrid.MaxColumns != 3 {
+				t.Fatalf("expected 3-col library ComponentGrid, got %+v", libGrid)
+			}
+			libTile := findTileByKey(hub, "topics-library-grid", "topic-lib-tile-"+appIDText(firstApp))
+			if libTile == nil || libTile.Image == nil || !strings.HasPrefix(libTile.Image.Ref, appHeaderRef(firstApp)) ||
+				libTile.Action == nil || libTile.Action.ID != openTopicPrefix+appIDText(firstApp) {
+				t.Fatalf("expected cached library cover tile for firstApp, got %+v", libTile)
+			}
+
+			// Lightweight bottom custom AppID/URL form remains present.
 			if findComponentByKey(hub, "topic-build-appid") == nil || findComponentByKey(hub, "topic-build-name") == nil ||
 				findComponentByKey(hub, "topic-build-submit") == nil {
 				t.Fatalf("missing custom AppID/game-name build form")
+			}
+
+			// Clicking an unbuilt featured game cover opens its immersive landing page (not an AI compose redirect).
+			spireLanding := act(t, h, nav, hub, openTopicPrefix+"646570", nil)
+			checkPublicStoreView(t, spireLanding)
+			assertNoPlayIconInView(t, "spire-landing-"+tc.locale, &spireLanding)
+			if len(spireLanding.Sections) == 0 || spireLanding.Sections[0].Link == nil || spireLanding.Sections[0].Link.Action.ID != "back" {
+				t.Fatalf("unbuilt landing page missing compact Back SectionLink: %+v", spireLanding.Sections[0].Link)
+			}
+			if findComponentByKey(spireLanding, "topic-back") != nil {
+				t.Fatal("legacy full-width topic-back button should be removed")
+			}
+			hero := findComponentByKey(spireLanding, "topic-hero-646570")
+			if hero == nil || hero.Type != wire.ComponentImage || !hero.NoZoom || hero.Aspect != wire.ImageAspectWide ||
+				hero.Src == nil || !strings.HasPrefix(hero.Src.Ref, appHeaderRef(646570)) {
+				t.Fatalf("unbuilt landing missing wide NoZoom hero banner: %+v", hero)
+			}
+			if findComponentByKey(spireLanding, "build-topic-646570") == nil ||
+				findComponentByKey(spireLanding, "topic-open-store-646570") == nil {
+				t.Fatal("unbuilt landing missing AI build or store page actions")
+			}
+			if findComponentByKey(spireLanding, "topic-open-game-646570") != nil {
+				t.Fatal("unowned featured game landing should not show owned playtime detail row")
+			}
+			backHub := act(t, h, nav, spireLanding, "back", nil)
+			checkPublicStoreView(t, backHub)
+			if backHub.Tabs == nil || backHub.Tabs.Value != tabTopics {
+				t.Fatalf("Back from unbuilt landing did not return to Topics Hub: %+v", backHub.Tabs)
+			}
+
+			// Clicking an owned cached library game cover opens its landing page WITH playtime badge & detail link.
+			ownedLanding := act(t, h, nav, hub, openTopicPrefix+appIDText(firstApp), nil)
+			checkPublicStoreView(t, ownedLanding)
+			if findComponentByKey(ownedLanding, "topic-open-game-"+appIDText(firstApp)) == nil {
+				t.Fatal("owned library game landing missing Open Playtime & Achievements action")
 			}
 		})
 	}
@@ -180,16 +259,17 @@ func TestTopicsHubEmptyPopulatedAndStartersBilingual(t *testing.T) {
 		t.Fatal("Topics Hub unexpectedly triggered network calls")
 	}
 
-	// Showcase one-tap AI build persists ActiveTopicContext and opens exact compose URL.
+	// Clicking AI Build on an unbuilt game landing page persists ActiveTopicContext and opens exact compose URL.
 	hubEN := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
-	buildRes := actionResult(t, h, navEN, hubEN, buildTopicPrefix+"646570", nil)
+	spireLanding := act(t, h, navEN, hubEN, openTopicPrefix+"646570", nil)
+	buildRes := actionResult(t, h, navEN, spireLanding, buildTopicPrefix+"646570", nil)
 	wantBuildURL := topicComposeURL(topicBuildPromptID, topicBuildPromptText)
 	if buildRes.OpenURL != wantBuildURL {
-		t.Fatalf("showcase build OpenURL = %q, want %q", buildRes.OpenURL, wantBuildURL)
+		t.Fatalf("landing build OpenURL = %q, want %q", buildRes.OpenURL, wantBuildURL)
 	}
 	ctxSaved, err := a.stores.topics.Context()
 	if err != nil || ctxSaved == nil || ctxSaved.Kind != "topic_build" || ctxSaved.AppID != 646570 || ctxSaved.GameName != "Slay the Spire" {
-		t.Fatalf("unexpected ActiveTopicContext after showcase build: %+v, err=%v", ctxSaved, err)
+		t.Fatalf("unexpected ActiveTopicContext after landing build: %+v, err=%v", ctxSaved, err)
 	}
 
 	// Custom form build supports both raw AppID and Steam Store URL + custom game name.
@@ -213,31 +293,50 @@ func TestTopicsHubEmptyPopulatedAndStartersBilingual(t *testing.T) {
 		t.Fatalf("expected invalid error for bad AppID input, got %v", err)
 	}
 
-	// Seed a persisted topic and verify rich saved row on Topics Hub.
-	gameName := "Slay the Spire"
-	subtitle := "Deckbuilding roguelike reference"
+	// Seed a persisted topic for Slay the Spire (646570) and firstApp: verify deduplication across featured & library grids.
+	spireName := "Slay the Spire"
+	spireSub := "Deckbuilding roguelike reference"
 	_, err = a.stores.topics.Upsert(GameTopicUpdate{
 		AppID:    646570,
-		GameName: &gameName,
-		Subtitle: &subtitle,
+		GameName: &spireName,
+		Subtitle: &spireSub,
 		Sections: []TopicSection{{ID: "s1", Title: "Ironclad Basics", Kind: "builds", Markdown: "Focus on exhaust synergies."}},
 		Tables:   []TopicTable{{ID: "t1", Title: "Boss Relics", Columns: []string{"Relic", "Effect"}, Rows: [][]string{{"Snecko Eye", "Draw 2"}}}},
 		Drills:   []TopicDrill{{ID: "d1", Title: "Act 1 Pick", Prompt: "Pick a card", Choices: []string{"Pommel Strike", "Skip"}, AnswerIndex: 0}},
 	}, now())
 	if err != nil {
-		t.Fatalf("seed topic: %v", err)
+		t.Fatalf("seed spire topic: %v", err)
+	}
+	firstName := "Synthetic Adventure"
+	_, err = a.stores.topics.Upsert(GameTopicUpdate{
+		AppID:    firstApp,
+		GameName: &firstName,
+		Sections: []TopicSection{{ID: "s1", Title: "Start", Kind: "overview", Markdown: "Guide body."}},
+	}, now().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("seed firstApp topic: %v", err)
 	}
 
 	hubPop := act(t, h, navEN, overview, tabAction, map[string]string{tabField: tabTopics})
 	checkPublicStoreView(t, hubPop)
-	row := findComponentByKey(hubPop, "topic-row-646570")
-	if row == nil || row.Title != "Slay the Spire" || row.Thumbnail == nil || row.Thumbnail.Ref != appCapsuleRef(646570) ||
-		row.Action == nil || row.Action.ID != openTopicPrefix+"646570" || row.Value == "" {
-		t.Fatalf("unexpected saved topic row: %+v", row)
+	popFeatured := findComponentByKey(hubPop, "topics-featured-grid")
+	if popFeatured == nil || len(popFeatured.Tiles) != 3 {
+		t.Fatalf("expected 3 deduplicated tiles (firstApp, 646570, 1329410), got %+v", popFeatured)
 	}
-	contains(t, row.Subtitle, "Deckbuilding roguelike reference", "1 sections · 1 tables · 1 drills")
+	savedSpireTile := findTileByKey(hubPop, "topics-featured-grid", "topic-tile-646570")
+	if savedSpireTile == nil || savedSpireTile.Title != "Slay the Spire" ||
+		savedSpireTile.Badge == nil || savedSpireTile.Badge.Text != english.topics.readyBadge ||
+		savedSpireTile.Action == nil || savedSpireTile.Action.ID != openTopicPrefix+"646570" ||
+		savedSpireTile.Value == "" {
+		t.Fatalf("unexpected saved Slay the Spire tile: %+v", savedSpireTile)
+	}
+	contains(t, savedSpireTile.Subtitle, "1 sections · 1 tables · 1 drills")
+	// firstApp is now in Featured & Built grid, so it must NOT duplicate in Library grid.
+	if findTileByKey(hubPop, "topics-library-grid", "topic-lib-tile-"+appIDText(firstApp)) != nil {
+		t.Fatal("saved topic firstApp should be deduplicated out of topics-library-grid")
+	}
 
-	// Public SteamID-only mode (no Web API key) exposes 4 tabs including Topics and works with zero keyed requests.
+	// Public SteamID-only mode (no Web API key) exposes 4 tabs including Topics gallery with zero keyed requests.
 	t.Run("public_mode_4_tabs", func(t *testing.T) {
 		fPub := newFakeSteam(t, time.Second)
 		pubDir := t.TempDir()
@@ -252,8 +351,12 @@ func TestTopicsHubEmptyPopulatedAndStartersBilingual(t *testing.T) {
 			pubTopics := act(t, hPub, nav, pubOverview, tabAction, map[string]string{tabField: tabTopics})
 			checkPublicStoreView(t, pubTopics)
 			assertNoPlayIconInView(t, "public-topics-"+loc, &pubTopics)
-			if findComponentByKey(pubTopics, "topic-starter-646570") == nil {
-				t.Fatalf("public mode topics hub missing showcase starter")
+			if findTileByKey(pubTopics, "topics-featured-grid", "topic-tile-1329410") == nil ||
+				findTileByKey(pubTopics, "topics-featured-grid", "topic-tile-646570") == nil {
+				t.Fatalf("public mode topics hub missing featured game cover tiles")
+			}
+			if findComponentByKey(pubTopics, "topics-library-grid") != nil {
+				t.Fatal("public mode should not show Steam library gallery grid")
 			}
 		}
 		for _, path := range []string{vanityPath, playerPath, ownedPath, recentPath, achievementsPath, friendListPath} {
@@ -375,14 +478,33 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 				t.Fatalf("topic detail state too large: %d", len(detail.State))
 			}
 
-			// Verify Patch Staleness Hint banner and Slice 3 mahjong_trainer hook row appear with 0 network news calls.
+			// Verify wide NoZoom hero, compact Back SectionLink, Patch Staleness Hint banner, and embedded Mahjong Showcase section.
+			if len(detail.Sections) == 0 || detail.Sections[0].Link == nil || detail.Sections[0].Link.Action.ID != "back" {
+				t.Fatalf("topic detail missing compact Back SectionLink: %+v", detail.Sections[0].Link)
+			}
+			if findComponentByKey(detail, "topic-back") != nil {
+				t.Fatal("legacy full-width topic-back button should be removed")
+			}
+			hero := findComponentByKey(detail, "topic-hero-"+appIDText(firstApp))
+			if hero == nil || hero.Type != wire.ComponentImage || !hero.NoZoom || hero.Aspect != wire.ImageAspectWide {
+				t.Fatalf("topic detail missing wide NoZoom hero banner: %+v", hero)
+			}
 			staleRow := findComponentByKey(detail, "topic-patch-stale-"+appIDText(firstApp))
 			if staleRow == nil || staleRow.Title != tc.txt.topics.patchStaleTitle || staleRow.Action == nil || staleRow.Action.ID != topicRefreshAction {
 				t.Fatalf("missing patch staleness hint banner: %+v", staleRow)
 			}
 			contains(t, staleRow.Subtitle, "Patch 2.4 Balance Update")
-			if hookRow := findComponentByKey(detail, "topic-module-mahjong-"+appIDText(firstApp)); hookRow == nil || hookRow.Title != tc.txt.topics.mahjongHookTitle {
-				t.Fatalf("missing Slice 3 mahjong_trainer placeholder row: %+v", hookRow)
+			if findComponentByKey(detail, "topic-module-mahjong-"+appIDText(firstApp)) != nil {
+				t.Fatal("legacy plain-text topic-module-mahjong row should be replaced by Mahjong showcase")
+			}
+			preview := findComponentByKey(detail, "topic-mahjong-preview")
+			if preview == nil || preview.Type != wire.ComponentImage || !preview.NoZoom ||
+				preview.Src == nil || !strings.HasPrefix(preview.Src.Ref, refMahjongBoard+":p:") {
+				t.Fatalf("missing embedded Mahjong table preview image: %+v", preview)
+			}
+			if findComponentByKey(detail, "topic-mahjong-open-trainer") == nil ||
+				findComponentByKey(detail, "topic-mahjong-open-analyzer") == nil {
+				t.Fatal("missing Mahjong trainer / WWYD analyzer buttons in showcase section")
 			}
 
 			// 1. Guide/Sections mode: switch from section 0 to section 1.
@@ -549,8 +671,11 @@ func TestTopicDetailGuideWikiDrillsPatchAndDeleteBilingual(t *testing.T) {
 	if delRes.View.Tabs == nil || delRes.View.Tabs.Value != tabTopics {
 		t.Fatalf("delete topic did not return to Topics Hub: %+v", delRes.View.Tabs)
 	}
-	if findComponentByKey(*delRes.View, "topics-empty") == nil {
-		t.Fatal("Topics Hub should show empty state after deleting the only topic")
+	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-"+appIDText(firstApp)) != nil {
+		t.Fatal("deleted topic firstApp should no longer appear in Featured & Built gallery")
+	}
+	if findTileByKey(*delRes.View, "topics-featured-grid", "topic-tile-1329410") == nil {
+		t.Fatal("Topics Hub should still display built-in featured game cover tiles after delete")
 	}
 	afterDel, err := a.stores.topics.Get(firstApp, "")
 	if err != nil || afterDel != nil {
@@ -599,28 +724,53 @@ func TestTopicEntryPointsInGameDetailAndStoreDetailBilingual(t *testing.T) {
 			nav := wire.UIParams{Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage, UIVersion: 12, Locale: tc.locale}
 			overview := viewAnswer(t, h, nav)
 
-			// 1. gameDetail shows "Build Topic with AI" when no topic exists.
+			// 1. gameDetail has NoZoom hero and enters the immersive game hub landing page (open-topic-<id>), with Back returning to gameDetail.
 			gd := act(t, h, nav, overview, recentSection+"-game-"+id, nil)
 			checkPublicStoreView(t, gd)
-			buildBtn := findComponentByKey(gd, "build-topic-"+id)
-			if buildBtn == nil || buildBtn.Title != tc.txt.topics.buildTopicBtn || buildBtn.Action.ID != buildTopicPrefix+id {
-				t.Fatalf("gameDetail missing Build Topic button: %+v", buildBtn)
+			gdHero := findComponentByKey(gd, "hero-"+id)
+			if gdHero == nil || !gdHero.NoZoom {
+				t.Fatalf("gameDetail hero banner should have NoZoom=true: %+v", gdHero)
 			}
-			res := actionResult(t, h, nav, gd, buildBtn.Action.ID, nil)
+			hubBtn := findComponentByKey(gd, "open-topic-"+id)
+			if hubBtn == nil || hubBtn.Title != tc.txt.topics.openGameHubBtn || hubBtn.Action.ID != openTopicPrefix+id {
+				t.Fatalf("gameDetail missing Open Game Topic Hub button: %+v", hubBtn)
+			}
+			landing := act(t, h, nav, gd, hubBtn.Action.ID, nil)
+			checkPublicStoreView(t, landing)
+			if findComponentByKey(landing, "topic-hero-"+id) == nil || findComponentByKey(landing, "build-topic-"+id) == nil {
+				t.Fatal("gameDetail -> open-topic did not render immersive unbuilt landing page")
+			}
+			res := actionResult(t, h, nav, landing, buildTopicPrefix+id, nil)
 			if res.OpenURL != wantBuildURL {
-				t.Fatalf("gameDetail build OpenURL = %q, want %q", res.OpenURL, wantBuildURL)
+				t.Fatalf("landing build OpenURL = %q, want %q", res.OpenURL, wantBuildURL)
+			}
+			backGD := act(t, h, nav, landing, "back", nil)
+			checkPublicStoreView(t, backGD)
+			if findComponentByKey(backGD, "open-topic-"+id) == nil || findComponentByKey(backGD, "open-store-page-"+id) == nil {
+				t.Fatal("Back from unbuilt landing did not return to gameDetail")
 			}
 
-			// 2. publicStoreGameDetailView shows "Build Topic with AI" when no topic exists.
+			// 2. publicStoreGameDetailView has NoZoom hero and enters the immersive game hub landing page, with Back returning to store detail.
 			sd := act(t, h, nav, gd, openStorePagePrefix+id, nil)
 			checkPublicStoreView(t, sd)
-			storeBuildBtn := findComponentByKey(sd, "build-topic-"+id)
-			if storeBuildBtn == nil || storeBuildBtn.Title != tc.txt.topics.buildTopicBtn || storeBuildBtn.Action.ID != buildTopicPrefix+id {
-				t.Fatalf("store detail missing Build Topic button: %+v", storeBuildBtn)
+			sdHero := findComponentByKey(sd, "store-hero-"+id)
+			if sdHero == nil || !sdHero.NoZoom {
+				t.Fatalf("store detail hero banner should have NoZoom=true: %+v", sdHero)
 			}
-			res2 := actionResult(t, h, nav, sd, storeBuildBtn.Action.ID, nil)
+			storeHubBtn := findComponentByKey(sd, "open-topic-"+id)
+			if storeHubBtn == nil || storeHubBtn.Title != tc.txt.topics.openGameHubBtn || storeHubBtn.Action.ID != openTopicPrefix+id {
+				t.Fatalf("store detail missing Open Game Topic Hub button: %+v", storeHubBtn)
+			}
+			landing2 := act(t, h, nav, sd, storeHubBtn.Action.ID, nil)
+			checkPublicStoreView(t, landing2)
+			res2 := actionResult(t, h, nav, landing2, buildTopicPrefix+id, nil)
 			if res2.OpenURL != wantBuildURL {
-				t.Fatalf("store detail build OpenURL = %q, want %q", res2.OpenURL, wantBuildURL)
+				t.Fatalf("store detail landing build OpenURL = %q, want %q", res2.OpenURL, wantBuildURL)
+			}
+			backSD := act(t, h, nav, landing2, "back", nil)
+			checkPublicStoreView(t, backSD)
+			if findComponentByKey(backSD, "store-hero-"+id) == nil || findComponentByKey(backSD, "open-topic-"+id) == nil {
+				t.Fatal("Back from unbuilt landing did not return to publicStoreGameDetailView")
 			}
 		})
 	}
