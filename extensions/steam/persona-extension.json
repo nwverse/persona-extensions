@@ -99,7 +99,7 @@
             {"path": "assets/tiles/back.webp", "sha256": "0a5faf9631bd7b89848ce8d6ebde6771b012e98c572ef1c59b5cc6efe74fb28e", "bytes": 1064},
             {"path": "index.html", "sha256": "8fcd709e35c7027b762b07ff9ecc6160c15c8891e1cf7ca30e2cb702e1cd114f", "bytes": 4811},
             {"path": "solver.js", "sha256": "9c0e4d61d181c90a107b2d6c968f8e979d6d20d07cc406291b80e3a2cd5c7e25", "bytes": 18992},
-            {"path": "styles.css", "sha256": "81c4fb7b028f6cef08d7f98baad14ea8e2a0197223f35373337a1cb26313c08c", "bytes": 31453}
+            {"path": "styles.css", "sha256": "e03ebe0ebff18e2785c84a2c148b87bdca9b4462a08ae79357abb75007f6b2f4", "bytes": 31527}
           ]
         }
       }
