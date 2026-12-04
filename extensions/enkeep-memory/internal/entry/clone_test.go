@@ -85,6 +85,16 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		MemoryClassV06:     ClassWorkflowPolicy,
 		ObservedSceneTypes: []string{"assistant_chat", "human_session"},
 		ObservedUserWeeks:  []string{"2026-W44", "2026-W45"},
+
+		// v0.8 budgeted DNF trigger spec.
+		Triggers: &TriggerSpec{
+			V:        1,
+			Priority: 780,
+			Basis:    "basis-clone-1",
+			Source:   TriggerSourceModel,
+			EstRate:  0.001,
+			Clauses:  []TriggerClause{{All: []string{"rollout", "checklist"}, Any: []string{"staging"}, Anti: []string{"dryrun"}}},
+		},
 	}
 	orig.SetGen(7)
 
@@ -156,6 +166,10 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.Leverage.Reach = "mutated"
 	cp.ObservedSceneTypes[0] = "mutated"
 	cp.ObservedUserWeeks[0] = "2099-W01"
+	cp.Triggers.Priority = 1
+	cp.Triggers.Clauses[0].All[0] = "mutated"
+	cp.Triggers.Clauses[0].Any[0] = "mutated"
+	cp.Triggers.Clauses[0].Anti[0] = "mutated"
 	cp.Status = Dormant
 	cp.Text = "mutated"
 

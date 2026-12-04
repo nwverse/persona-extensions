@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
@@ -1627,9 +1628,11 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 			if ref == "" {
 				continue
 			}
-			if live := a.c.St.S.Entries[id]; live != nil && live.LedgerRef != ref {
+			if live := a.c.St.S.Entries[id]; live != nil && (live.LedgerRef != ref || live.Triggers != nil) {
 				live = a.c.St.MutateEntry(id)
 				live.LedgerRef = ref
+				// D5 single ownership: once owned by a LedgerRule, entry-level triggers are cleared.
+				live.Triggers = nil
 				changed = true
 			}
 		}
@@ -1645,6 +1648,143 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 		a.c.St.Unlock()
 	}
 	return res, nil
+}
+
+// compileIncrementalTriggers runs the shared budgeted DNF trigger compiler (Opus D8: exact same
+// curate.CompileRuleTriggers & Basis cache as `backfill-triggers`) on a read-only snapshot (never
+// holding store.Lock during model calls), then persists updates atomically under a short lock.
+func (a *app) compileIncrementalTriggers(ctx context.Context, asOfDay string, detOnly bool) (*curate.TriggerCompileReport, error) {
+	if a == nil || a.c == nil || a.c.St == nil {
+		return nil, errors.New("curator not ready")
+	}
+	if a.readOnly {
+		return nil, errors.New("read-only mode")
+	}
+	h := a.ensureLedger()
+	var ls *ledger.State
+	if h != nil {
+		_ = h.Reload()
+		ls = h.Snapshot().Clone()
+	}
+
+	snap, err := a.snapshotState()
+	if err != nil {
+		a.c.St.Lock()
+		snap = a.c.St.ReadProjection(time.Now())
+		a.c.St.Unlock()
+	}
+	pol := a.ledgerPolicy()
+	room := memsrc.ClampResidentBytes(a.c.Cfg.ResidentBytes)
+	extras := a.buildExtras(snap, false, asOfDay)
+	standingIDs := memsrc.StandingIDs(snap, extras, room, asOfDay)
+
+	var m model.Model
+	if !detOnly {
+		m = a.c.Model
+	}
+	rep, err := curate.CompileRuleTriggers(ctx, snap, ls, curate.TriggerCompileOptions{
+		Model:         m,
+		Tier:          model.Small,
+		DetOnly:       detOnly,
+		DryRun:        true,
+		AsOfDay:       asOfDay,
+		StandingIDs:   standingIDs,
+		ResidentBytes: room,
+		LedgerPolicy:  &pol,
+		Logf:          a.logf,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Collect live ledger-covered entry IDs for D5 cleanup.
+	ledgerCovered := map[string]bool{}
+	if ls != nil {
+		for _, r := range ls.Rules {
+			if r == nil || r.MergedInto != "" || !r.Status.Live() {
+				continue
+			}
+			ledgerCovered[r.ID] = true
+			for _, bid := range r.BaseEvidenceIDs() {
+				ledgerCovered[bid] = true
+			}
+		}
+	}
+
+	ledgerChanged := false
+	entryUpdates := map[string]*entry.TriggerSpec{}
+	for _, c := range rep.Compiled {
+		if c.Owner == curate.TriggerOwnerLedger && ls != nil {
+			if r := ls.Rules[c.RuleID]; r != nil {
+				oldJSON, _ := json.Marshal(r.Triggers)
+				newJSON, _ := json.Marshal(c.Spec)
+				if string(oldJSON) != string(newJSON) {
+					r.Triggers = c.Spec.Clone()
+					ledgerChanged = true
+					rep.PersistedUpdates++
+				}
+			}
+		} else if c.Owner == curate.TriggerOwnerEntry {
+			entryUpdates[c.RuleID] = c.Spec.Clone()
+		}
+	}
+
+	stateChanged := false
+	a.c.St.Lock()
+	for id, spec := range entryUpdates {
+		live := a.c.St.S.Entries[id]
+		if live == nil || !live.Live() {
+			continue
+		}
+		if strings.TrimSpace(live.LedgerRef) != "" || ledgerCovered[id] {
+			if live.Triggers != nil {
+				mut := a.c.St.MutateEntry(id)
+				mut.Triggers = nil
+				stateChanged = true
+				rep.StaleEntryTriggersCleared++
+			}
+			continue
+		}
+		oldJSON, _ := json.Marshal(live.Triggers)
+		newJSON, _ := json.Marshal(spec)
+		if string(oldJSON) != string(newJSON) {
+			mut := a.c.St.MutateEntry(id)
+			mut.Triggers = spec.Clone()
+			stateChanged = true
+			rep.PersistedUpdates++
+		}
+	}
+	// Clear any stale triggers on entries that acquired LedgerRef.
+	for id, live := range a.c.St.S.Entries {
+		if live != nil && live.Triggers != nil && (strings.TrimSpace(live.LedgerRef) != "" || ledgerCovered[id]) {
+			mut := a.c.St.MutateEntry(id)
+			mut.Triggers = nil
+			stateChanged = true
+			rep.StaleEntryTriggersCleared++
+		}
+	}
+	if stateChanged {
+		if serr := a.c.St.Save(); serr != nil {
+			a.c.St.Unlock()
+			return rep, fmt.Errorf("save state after trigger compile: %w", serr)
+		}
+		a.c.Publish()
+	}
+	a.c.St.Unlock()
+
+	if h != nil && ls != nil && ledgerChanged {
+		ls.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		if uerr := h.Update(func(cur *ledger.State) (bool, error) {
+			*cur = *ls
+			return true, nil
+		}); uerr != nil {
+			return rep, fmt.Errorf("save ledger after trigger compile: %w", uerr)
+		}
+	}
+	if stateChanged || ledgerChanged {
+		a.invalidateMemoryCaches()
+	}
+	return rep, nil
 }
 
 // runPostWeeklyLedgerMap executes S12b_ledger_map inside RunWeekly under weekly-checkpoint.json protection.

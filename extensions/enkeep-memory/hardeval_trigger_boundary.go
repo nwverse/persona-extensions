@@ -3,8 +3,7 @@ package main
 import (
 	"bufio"
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,8 +16,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -40,21 +41,11 @@ const (
 	gateMaxBasisMismatchRate  = 0.20  // 20.0%
 )
 
-// TriggerClauseSpec is one conjunctive clause in a rule's DNF trigger specification (HC-1 / X3 compatible).
-type TriggerClauseSpec struct {
-	All  []string `json:"all,omitempty"`
-	Any  []string `json:"any,omitempty"`
-	Anti []string `json:"anti,omitempty"`
-}
+// TriggerClauseSpec aliases the canonical entry.TriggerClause (HC-1 / X3).
+type TriggerClauseSpec = entry.TriggerClause
 
-// TriggerSpec is the wire/storage contract for situational rule triggers (HC-1 / X3 compatible).
-type TriggerSpec struct {
-	V        int                 `json:"v,omitempty"`
-	Priority int                 `json:"priority,omitempty"` // 0..1000
-	Clauses  []TriggerClauseSpec `json:"clauses,omitempty"`
-	Basis    string              `json:"basis,omitempty"`
-	Source   string              `json:"source,omitempty"`
-}
+// TriggerSpec aliases the canonical entry.TriggerSpec (HC-1 / X3).
+type TriggerSpec = entry.TriggerSpec
 
 // TriggerRuleSpec binds one compiled rule's trigger spec to its rule metadata for offline boundary measurement.
 type TriggerRuleSpec struct {
@@ -83,121 +74,18 @@ func (r TriggerRuleSpec) effectiveTextBytes() int {
 	return len(strings.TrimSpace(r.Text))
 }
 
-// TriggerBasisFields defines the as-of rule fields hashed into TriggerSpec.Basis (Opus §2.4 as-of leak guard).
-type TriggerBasisFields struct {
-	Text               string
-	Situation          string
-	Object             string
-	ExplicitExceptions []string
-	TriggerQuotes      []string
-}
+// TriggerBasisFields aliases the canonical entry.TriggerBasisFields (Opus §2.4 as-of leak guard).
+type TriggerBasisFields = entry.TriggerBasisFields
 
 // ComputeTriggerBasis computes the canonical SHA-256 hex digest of a rule's as-of trigger basis fields.
 func ComputeTriggerBasis(f TriggerBasisFields) string {
-	normList := func(in []string) []string {
-		seen := map[string]bool{}
-		var out []string
-		for _, s := range in {
-			s = strings.TrimSpace(s)
-			if s == "" || seen[s] {
-				continue
-			}
-			seen[s] = true
-			out = append(out, s)
-		}
-		sort.Strings(out)
-		return out
-	}
-	excs := normList(f.ExplicitExceptions)
-	quotes := normList(f.TriggerQuotes)
-
-	h := sha256.New()
-	writeField := func(name, val string) {
-		fmt.Fprintf(h, "%s=%d:%s\x00", name, len(val), val)
-	}
-	writeField("text", strings.TrimSpace(f.Text))
-	writeField("situation", strings.TrimSpace(f.Situation))
-	writeField("object", strings.TrimSpace(f.Object))
-	writeField("exceptions", strings.Join(excs, "\x1f"))
-	writeField("quotes", strings.Join(quotes, "\x1f"))
-	return hex.EncodeToString(h.Sum(nil))
+	return entry.ComputeTriggerBasis(f)
 }
 
-// ComputeAsOfTriggerBasis computes the as-of Basis hash for ruleID strictly before cutoffDay (YYYY-MM-DD)
-// using available state.json and/or ledger-state.json fields.
+// ComputeAsOfTriggerBasis delegates to curate.ComputeAsOfTriggerBasis so trigger-boundary checks
+// the exact same as-of Basis hash produced by RuleTriggerCompiler and backfill-triggers (zero drift).
 func ComputeAsOfTriggerBasis(ruleID string, st *store.State, ls *ledger.State, cutoffDay string) (string, bool) {
-	ruleID = strings.TrimSpace(ruleID)
-	if ruleID == "" {
-		return "", false
-	}
-	cut := heDay(cutoffDay)
-	var fields TriggerBasisFields
-	found := false
-
-	collectEntryQuotes := func(e *entry.Entry) {
-		if e == nil || st == nil {
-			return
-		}
-		for _, ev := range e.Evidence {
-			d := heDay(ev.Day)
-			if cut != "" && d != "" && d >= cut {
-				continue
-			}
-			if ev.Who != "" && ev.Who != entry.WhoSelf {
-				continue
-			}
-			if q := strings.TrimSpace(st.QuoteOf(ev)); q != "" {
-				fields.TriggerQuotes = append(fields.TriggerQuotes, q)
-			}
-		}
-	}
-
-	if ls != nil {
-		if r := ls.Rules[ruleID]; r != nil {
-			if cut == "" || heDay(r.FirstSeen) == "" || heDay(r.FirstSeen) < cut {
-				found = true
-				fields.Text = strings.TrimSpace(r.Text)
-				if fields.Text == "" {
-					fields.Text = strings.TrimSpace(r.CompactText)
-				}
-				if exc := strings.TrimSpace(r.Exception); exc != "" {
-					fields.ExplicitExceptions = append(fields.ExplicitExceptions, exc)
-				}
-				for _, evID := range r.EvidenceIDs {
-					base := ledger.BaseEntryID(evID)
-					if st != nil {
-						if e := st.Entries[base]; e != nil {
-							if cut != "" && heDay(e.First) != "" && heDay(e.First) >= cut {
-								continue
-							}
-							if fields.Object == "" && strings.TrimSpace(e.Object) != "" {
-								fields.Object = strings.TrimSpace(e.Object)
-							}
-							if fields.Situation == "" && strings.TrimSpace(e.Situation) != "" {
-								fields.Situation = strings.TrimSpace(e.Situation)
-							}
-							collectEntryQuotes(e)
-						}
-					}
-				}
-			}
-		}
-	}
-	if !found && st != nil {
-		if e := st.Entries[ruleID]; e != nil {
-			if cut == "" || heDay(e.First) == "" || heDay(e.First) < cut {
-				found = true
-				fields.Text = strings.TrimSpace(e.Shown())
-				fields.Situation = strings.TrimSpace(e.Situation)
-				fields.Object = strings.TrimSpace(e.Object)
-				collectEntryQuotes(e)
-			}
-		}
-	}
-	if !found {
-		return "", false
-	}
-	return ComputeTriggerBasis(fields), true
+	return curate.ComputeAsOfTriggerBasis(ruleID, st, ls, cutoffDay)
 }
 
 func normalizeBasisDigest(raw string) string {
@@ -207,75 +95,127 @@ func normalizeBasisDigest(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
-// triggerTermMatches applies Opus §2.3 #4 / HC-2 matching semantics:
-//   - ASCII terms: case-insensitive whole-word match (reusing Hub entity/recall matcher)
-//   - CJK / non-ASCII terms: case-insensitive substring match
+// triggerTermMatches delegates to the canonical entry.TriggerTermMatches (Opus §2.3 #4 / HC-2).
 func triggerTermMatches(textLower, rawTerm string) bool {
-	termLower := strings.ToLower(strings.TrimSpace(rawTerm))
-	if termLower == "" || textLower == "" {
-		return false
-	}
-	if hubIsASCIIString(termLower) {
-		return hubMatchASCIIWholeWord(textLower, termLower)
-	}
-	return strings.Contains(textLower, termLower)
+	return entry.TriggerTermMatches(textLower, rawTerm)
 }
 
-// evalTriggerClause evaluates a single conjunctive clause (All AND optional Any AND NOT Anti).
-// A clause with no non-empty All or Any terms never matches.
+// evalTriggerClause delegates to the canonical entry.EvalTriggerClause.
 func evalTriggerClause(textLower string, c TriggerClauseSpec) bool {
-	hasPositive := false
-	for _, t := range c.All {
-		if strings.TrimSpace(t) == "" {
-			continue
-		}
-		hasPositive = true
-		if !triggerTermMatches(textLower, t) {
-			return false
-		}
-	}
-	hasAny := false
-	anyMatched := false
-	for _, t := range c.Any {
-		if strings.TrimSpace(t) == "" {
-			continue
-		}
-		hasPositive = true
-		hasAny = true
-		if triggerTermMatches(textLower, t) {
-			anyMatched = true
-			break
-		}
-	}
-	if !hasPositive || (hasAny && !anyMatched) {
-		return false
-	}
-	for _, t := range c.Anti {
-		if strings.TrimSpace(t) == "" {
-			continue
-		}
-		if triggerTermMatches(textLower, t) {
-			return false
-		}
-	}
-	return true
+	return entry.EvalTriggerClause(textLower, c)
 }
 
-// evalTriggerSpec evaluates a rule's DNF TriggerSpec against a user turn text.
+// evalTriggerSpec delegates to the canonical entry.EvalTriggerSpec.
 func evalTriggerSpec(text string, spec TriggerSpec) bool {
-	if len(spec.Clauses) == 0 {
-		return false
-	}
-	textLower := strings.ToLower(strings.TrimSpace(text))
-	if textLower == "" {
-		return false
-	}
-	for _, cl := range spec.Clauses {
-		if evalTriggerClause(textLower, cl) {
-			return true
+	return entry.EvalTriggerSpec(text, spec)
+}
+
+// extractTriggerRuleSpecsFromState directly reads real persisted X3 TriggerSpec & Basis from ledger-state.json
+// and state.json (enforcing D5 single ownership: LedgerRule owns triggers; Entry only when LedgerRef=="" and
+// not covered by a live LedgerRule). Requires no manually constructed triggers file.
+func extractTriggerRuleSpecsFromState(st *store.State, ls *ledger.State, splitDay string) []TriggerRuleSpec {
+	cut := heDay(splitDay)
+	var out []TriggerRuleSpec
+	order := 0
+	ledgerCovered := map[string]bool{}
+
+	if ls != nil {
+		for _, r := range ls.Rules {
+			if r == nil || r.MergedInto != "" || !r.Status.Live() {
+				continue
+			}
+			ledgerCovered[r.ID] = true
+			for _, bid := range r.BaseEvidenceIDs() {
+				ledgerCovered[bid] = true
+			}
+		}
+		for _, r := range ls.Sorted(func(r *ledger.LedgerRule) bool {
+			return r != nil && r.MergedInto == "" && (r.Status == ledger.StatusActive || r.Status == ledger.StatusHard)
+		}) {
+			if r.Triggers == nil {
+				continue
+			}
+			w := r.Triggers.ToWire()
+			if w == nil || len(w.Clauses) == 0 {
+				continue
+			}
+			order++
+			rank := 910
+			if r.Status == ledger.StatusHard {
+				rank = 945
+			} else if r.Kind == ledger.KindGuardrail {
+				rank = 935
+			}
+			facet := string(entry.Interaction)
+			if r.Kind == ledger.KindGuardrail || r.GuardrailExempt {
+				facet = string(entry.Persona)
+			} else if r.Kind == ledger.KindPrinciple {
+				facet = string(entry.Judgement)
+			}
+			out = append(out, TriggerRuleSpec{
+				RuleID:    r.ID,
+				FirstSeen: heDay(r.FirstSeen),
+				Rank:      rank,
+				Order:     order,
+				Facet:     facet,
+				TextBytes: len(strings.TrimSpace(r.EffectiveText())),
+				Basis:     r.Triggers.Basis,
+				Triggers: entry.TriggerSpec{
+					V:            w.V,
+					Priority:     w.Priority,
+					Clauses:      w.Clauses,
+					Basis:        r.Triggers.Basis,
+					Source:       r.Triggers.Source,
+					EstRate:      r.Triggers.EstRate,
+					Demoted:      r.Triggers.Demoted,
+					DemoteReason: r.Triggers.DemoteReason,
+				},
+			})
 		}
 	}
-	return false
+
+	if st != nil {
+		ids := make([]string, 0, len(st.Entries))
+		for id := range st.Entries {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			e := st.Entries[id]
+			if e == nil || !e.Live() || e.Triggers == nil {
+				continue
+			}
+			// D5 single ownership: ledger-owned entries never emit triggers.
+			if strings.TrimSpace(e.LedgerRef) != "" || ledgerCovered[e.ID] {
+				continue
+			}
+			w := e.Triggers.ToWire()
+			if w == nil || len(w.Clauses) == 0 {
+				continue
+			}
+			order++
+			out = append(out, TriggerRuleSpec{
+				RuleID:    e.ID,
+				FirstSeen: heDay(e.First),
+				Rank:      memsrc.RankAsOf(e, cut),
+				Order:     order,
+				Facet:     string(e.Facet),
+				TextBytes: len(strings.TrimSpace(e.Shown())),
+				Basis:     e.Triggers.Basis,
+				Triggers: entry.TriggerSpec{
+					V:            w.V,
+					Priority:     w.Priority,
+					Clauses:      w.Clauses,
+					Basis:        e.Triggers.Basis,
+					Source:       e.Triggers.Source,
+					EstRate:      e.Triggers.EstRate,
+					Demoted:      e.Triggers.Demoted,
+					DemoteReason: e.Triggers.DemoteReason,
+				},
+			})
+		}
+	}
+	return out
 }
 
 // select2ASection evaluates rules on text, sorts hits by HC-2 order (priority desc, rank desc, order asc, id asc),
@@ -289,7 +229,7 @@ func select2ASection(text string, rules []TriggerRuleSpec, capItems, maxBytes in
 		return nil, nil, false
 	}
 	for _, r := range rules {
-		if len(r.Triggers.Clauses) == 0 {
+		if r.Triggers.Demoted || len(r.Triggers.Clauses) == 0 {
 			continue
 		}
 		hit := false
@@ -495,7 +435,7 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 			rep.RulesDroppedPostSplit++
 			continue
 		}
-		if len(r.Triggers.Clauses) == 0 {
+		if r.Triggers.Demoted || len(r.Triggers.Clauses) == 0 {
 			rep.RulesWithoutClauses++
 			continue
 		}
@@ -911,7 +851,9 @@ func hardevalTriggerBoundary(args []string) error {
 	fs := flag.NewFlagSet("hardeval trigger-boundary", flag.ContinueOnError)
 	splitDay := fs.String("split-day", "", "required temporal split day T (YYYY-MM-DD): compile < T, measure >= T")
 	rollingEarliest := fs.String("rolling-earliest-day", "", "optional earliest rolling dev day (YYYY-MM-DD); enforces split-day < rolling-earliest-day")
-	triggersPath := fs.String("triggers", "", "optional compiled trigger rules JSON (omit or empty for baseline zero-trigger dry run)")
+	triggersPath := fs.String("triggers", "", "optional compiled trigger rules JSON (when omitted, reads persisted X3 TriggerSpec from -state/-ledger, or compiles in-memory with -compile-det)")
+	compileDet := fs.Bool("compile-det", false, "when -triggers is omitted and no persisted triggers exist in -state/-ledger, compile in-memory with 0-model det-only RuleTriggerCompiler strictly < split-day")
+	promoteMode := addPromoteModeFlag(fs)
 	turnsPath := fs.String("turns", "", "optional user turns JSON/JSONL (if omitted, extracts dated self turns from -state)")
 	statePath := fs.String("state", "", "optional read-only copy of state.json (for self-turn extraction, lineage, and as-of Basis)")
 	ledgerPath := fs.String("ledger", "", "optional read-only copy of ledger-state.json (for FirstSeen, lineage, and as-of Basis)")
@@ -946,6 +888,32 @@ func hardevalTriggerBoundary(args []string) error {
 	rules, err := loadTriggerRuleSpecsFile(*triggersPath)
 	if err != nil {
 		return err
+	}
+	if len(rules) == 0 && strings.TrimSpace(*triggersPath) == "" && (st != nil || ls != nil) {
+		rules = extractTriggerRuleSpecsFromState(st, ls, *splitDay)
+		if len(rules) == 0 && *compileDet {
+			pol := ledger.DefaultPolicy()
+			if mode, perr := resolvePromoteMode(*promoteMode); perr == nil {
+				pol.StandingAutoPromoteMode = mode
+			}
+			stateDir := ""
+			if p := strings.TrimSpace(*statePath); p != "" {
+				stateDir = filepath.Dir(p)
+			}
+			standingIDs := buildStandingIDsForTriggerCompile(stateDir, st, ls, *splitDay, memsrc.BudgetTier4K, pol)
+			creport, cerr := curate.CompileRuleTriggers(context.Background(), st, ls, curate.TriggerCompileOptions{
+				DetOnly:       true,
+				DryRun:        true,
+				AsOfDay:       *splitDay,
+				StandingIDs:   standingIDs,
+				ResidentBytes: memsrc.BudgetTier4K,
+				LedgerPolicy:  &pol,
+			})
+			if cerr != nil {
+				return fmt.Errorf("in-memory det-only trigger compile: %w", cerr)
+			}
+			rules = compiledRulesToBoundarySpecs(creport.Compiled)
+		}
 	}
 	var turns []TriggerUserTurn
 	if strings.TrimSpace(*turnsPath) != "" {

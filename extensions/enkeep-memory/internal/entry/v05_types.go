@@ -419,13 +419,14 @@ type ResidentLedgerItem struct {
 	UserEdited      bool     `json:"user_edited,omitempty"`       // T0 user-edited wording lock
 
 	// v0.6 standing qualification, Band 0 hot-slot, conflict, and ranking metadata (all omitempty).
-	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // I-1: legacy StatusActive failing Scheme A (stays recall/hot-slot only)
-	HotSlotEligible      bool    `json:"hot_slot_eligible,omitempty"`     // I-2/I-3: 7-day Band 0 high-start correction passing all safety & shadow gates
-	RankScore            float64 `json:"rank_score,omitempty"`            // 11-07 tie-breaking rank score (never a promotion threshold)
-	PermissionPolarity   string  `json:"permission_polarity,omitempty"`   // grant_or_relax | restrict_or_verify | neutral
-	SupersedesRuleID     string  `json:"supersedes_rule_id,omitempty"`    // 11-07 conflict-winner chain
-	DemotedByConflict    bool    `json:"demoted_by_conflict,omitempty"`   // loser in 11-07 conflict resolution
-	MemoryClassV06       string  `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
+	StandingDisqualified bool         `json:"standing_disqualified,omitempty"` // I-1: legacy StatusActive failing Scheme A (stays recall/hot-slot only)
+	HotSlotEligible      bool         `json:"hot_slot_eligible,omitempty"`     // I-2/I-3: 7-day Band 0 high-start correction passing all safety & shadow gates
+	RankScore            float64      `json:"rank_score,omitempty"`            // 11-07 tie-breaking rank score (never a promotion threshold)
+	PermissionPolarity   string       `json:"permission_polarity,omitempty"`   // grant_or_relax | restrict_or_verify | neutral
+	SupersedesRuleID     string       `json:"supersedes_rule_id,omitempty"`    // 11-07 conflict-winner chain
+	DemotedByConflict    bool         `json:"demoted_by_conflict,omitempty"`   // loser in 11-07 conflict resolution
+	MemoryClassV06       string       `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
+	Triggers             *TriggerSpec `json:"triggers,omitempty"`              // v0.8 D5: ledger-owned DNF triggers
 }
 
 // EffectiveText returns the curated compact wording when present, falling back to full Text.

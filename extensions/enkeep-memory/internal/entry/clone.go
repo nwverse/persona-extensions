@@ -85,5 +85,8 @@ func (e *Entry) Clone() *Entry {
 	if e.ObservedUserWeeks != nil {
 		cp.ObservedUserWeeks = slices.Clone(e.ObservedUserWeeks)
 	}
+	if e.Triggers != nil {
+		cp.Triggers = e.Triggers.Clone()
+	}
 	return &cp
 }

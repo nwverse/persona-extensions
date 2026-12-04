@@ -258,6 +258,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "backfill-triggers" {
+		if err := backfillTriggersCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory backfill-triggers:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	a := newApp()
 	if len(os.Args) > 1 && os.Args[1] == "serve" {
 		fs := flag.NewFlagSet("serve", flag.ContinueOnError)

@@ -183,6 +183,7 @@ func toResidentItemWith(s *State, st *store.State, r *LedgerRule, asOfDay string
 		SupersedesRuleID:     r.SupersedesRuleID,
 		DemotedByConflict:    IsSupersededByLiveRule(s, r.ID),
 		MemoryClassV06:       string(RuleMemoryClassV06(r, st)),
+		Triggers:             r.Triggers.Clone(),
 	}
 }
 

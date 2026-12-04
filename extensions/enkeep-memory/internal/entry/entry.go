@@ -387,6 +387,10 @@ type Entry struct {
 	// ingestion-latency slicing in offline evaluation without altering production behavior).
 	IngestedAt string `json:"ingested_at,omitempty"`
 
+	// v0.8 budgeted DNF situational triggers (Opus P0-1/P0-2/P0-3/D5). Single ownership: only populated when
+	// the entry has no owning LedgerRule (LedgerRef == ""); wire export strips local-only Basis/Source/EstRate.
+	Triggers *TriggerSpec `json:"triggers,omitempty"`
+
 	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
 	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
 	gen uint64

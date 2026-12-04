@@ -40,7 +40,47 @@ const (
 	MaxAfter    = 512
 	// MaxBytes: a page ends before its answer passes this (the hub's limit is 1 MB; room for the envelope).
 	MaxBytes = 900 << 10
+	// ProjectScopePrefix is the H1 project-scope subject marker consumed by Hub projectScopeMatch (Opus P0-5 / G1).
+	ProjectScopePrefix = "scope:project:"
 )
+
+// NormalizeProjectSlug canonicalizes a project scope name to match Hub normalizeRecallProject
+// (trim, strip any leading project:/scope:project: prefixes, lowercase).
+func NormalizeProjectSlug(raw string) string {
+	s := strings.TrimSpace(raw)
+	for {
+		low := strings.ToLower(s)
+		switch {
+		case strings.HasPrefix(low, ProjectScopePrefix):
+			s = strings.TrimSpace(s[len(ProjectScopePrefix):])
+		case strings.HasPrefix(low, "project:"):
+			s = strings.TrimSpace(s[len("project:"):])
+		default:
+			s = strings.ToLower(strings.TrimSpace(s))
+			if s == "" || s == "global" {
+				return ""
+			}
+			return s
+		}
+	}
+}
+
+// ProjectScopeSubject builds the bounded H1 subject tag "scope:project:<slug>" (<= MaxSubject bytes)
+// for a ScopeProject name, returning "" when raw yields no valid project slug.
+func ProjectScopeSubject(raw string) string {
+	slug := NormalizeProjectSlug(raw)
+	if slug == "" {
+		return ""
+	}
+	return clipUTF8Bytes(ProjectScopePrefix+slug, MaxSubject)
+}
+
+func isProjectScopeSubject(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return len(trimmed) > len(ProjectScopePrefix) &&
+		strings.EqualFold(trimmed[:len(ProjectScopePrefix)], ProjectScopePrefix) &&
+		NormalizeProjectSlug(trimmed) != ""
+}
 
 // Params is memory.entries' parameters (wire.MemoryEntriesParams; local until the SDK copy carries the types).
 type Params struct {
@@ -65,15 +105,16 @@ type Result struct {
 
 // Entry is one entry (wire.MemoryEntry).
 type Entry struct {
-	ID          string   `json:"id"`
-	Text        string   `json:"text"`
-	Facet       string   `json:"facet,omitempty"`
-	Status      string   `json:"status"`
-	OriginSpace string   `json:"origin_space,omitempty"`
-	Categories  []string `json:"categories,omitempty"`
-	Standing    bool     `json:"standing,omitempty"`
-	Rank        int      `json:"rank,omitempty"`
-	Subjects    []string `json:"subjects,omitempty"`
+	ID          string                 `json:"id"`
+	Text        string                 `json:"text"`
+	Facet       string                 `json:"facet,omitempty"`
+	Status      string                 `json:"status"`
+	OriginSpace string                 `json:"origin_space,omitempty"`
+	Categories  []string               `json:"categories,omitempty"`
+	Standing    bool                   `json:"standing,omitempty"`
+	Rank        int                    `json:"rank,omitempty"`
+	Subjects    []string               `json:"subjects,omitempty"`
+	Triggers    *entry.WireTriggerSpec `json:"triggers,omitempty"`
 }
 
 // ErrBadAfter is an after this source did not give.
@@ -87,13 +128,14 @@ var (
 
 // item is a pooled entry with its order key: a curated entry (e), or one made elsewhere in the extension (x): the profile summary's or the overview's patterns.
 type item struct {
-	e        *entry.Entry
-	x        *Entry
-	standing bool
-	rank     int
-	last     string
-	text     string // a curated standing entry's pre-formatted line; empty for non-standing entries (formatted lazily in entryOf)
-	line     string // cached strings.TrimSpace(recall.Line(e)) computed once during pool build
+	e           *entry.Entry
+	x           *Entry
+	standing    bool
+	ledgerOwned bool // D5: true when curated entry has a live ledger owner (LedgerRef or CoveredIDs)
+	rank        int
+	last        string
+	text        string // a curated standing entry's pre-formatted line; empty for non-standing entries (formatted lazily in entryOf)
+	line        string // cached strings.TrimSpace(recall.Line(e)) computed once during pool build
 }
 
 // Extra is an entry made elsewhere in the extension (the periodic overview's L1 principles and contracts,
@@ -533,16 +575,19 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 }
 
 // Subjects are the names whose mention brings the entry in: the person of a card, its object, the person or project
-// its impact is for, its scopes' names, skeleton endpoints, occasion words, and 1-hop skeleton neighbors (up to MaxSubjects).
+// its impact is for, its scopes' names (plus H1 "scope:project:<slug>" markers for ScopeProject, preserving bare names),
+// skeleton endpoints, occasion words, and 1-hop skeleton neighbors (up to MaxSubjects, reserving 1 slot for
+// scope:project:<slug> via collectBoundedSubjects).
 func Subjects(st *store.State, e *entry.Entry) []string {
-	var out []string
+	var regular []string
+	var projectScopeTags []string
 	var entityNames []string
 	add := func(s string) {
 		s = strings.TrimSpace(s)
-		if s == "" || len(out) >= MaxSubjects || slices.Contains(out, s) {
+		if s == "" || len(regular) >= MaxSubjects || slices.Contains(regular, s) {
 			return
 		}
-		out = append(out, clipUTF8Bytes(s, MaxSubject))
+		regular = append(regular, clipUTF8Bytes(s, MaxSubject))
 	}
 	addEntity := func(s string) {
 		s = strings.TrimSpace(s)
@@ -586,6 +631,11 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 	for _, sc := range e.Scopes {
 		if sc.Kind != entry.ScopeGlobal {
 			addEntity(sc.Name)
+			if sc.Kind == entry.ScopeProject {
+				if ps := ProjectScopeSubject(sc.Name); ps != "" {
+					projectScopeTags = append(projectScopeTags, ps)
+				}
+			}
 		}
 	}
 	if e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate) {
@@ -612,18 +662,18 @@ func Subjects(st *store.State, e *entry.Entry) []string {
 		addEntity(e.Target)
 	}
 	isEnvProc := entry.IsOpsRunbookEntry(e) || e.EffectiveMemoryClass() == entry.ClassEnvProcedure
-	if len(out) < MaxSubjects && (((IsUserOwned(e) || isEnvProc) && (entry.KindOf(e) != "" || e.Facet == entry.Tools || isEnvProc)) || isOpenDecision) {
+	if len(regular) < MaxSubjects && (((IsUserOwned(e) || isEnvProc) && (entry.KindOf(e) != "" || e.Facet == entry.Tools || isEnvProc)) || isOpenDecision) {
 		enrichUserOwnedSubjects(recall.Head(e)+" "+e.Exception+" "+e.Object+" "+e.Pitfall+" "+e.Fix, add)
 	}
 	// 1-hop skeleton neighbors (unified design §2.2): for entity-anchored rules and ops_runbooks, attach up to 4
 	// structural 1-hop neighbor names from the entity graph so querying a related project/person/repo surfaces the rule.
-	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(out) < MaxSubjects &&
+	if st != nil && st.Graph != nil && len(entityNames) > 0 && len(regular) < MaxSubjects &&
 		(entityAnchoredRule(e) || entry.IsOpsRunbookEntry(e) || (e.Facet == entry.World && entry.IsSkeletonPredicate(e.Predicate))) {
 		for _, nb := range recall.SkeletonNeighbors(st, entityNames, 4) {
 			add(nb)
 		}
 	}
-	return out
+	return collectBoundedSubjects(regular, projectScopeTags)
 }
 
 var (
@@ -910,6 +960,23 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
 	stand := standingSet(st, extras, room, asOfDay)
+	// D5 single ownership: track all curated entry IDs owned by a live exported ledger rule so wire triggers
+	// are emitted strictly from the LedgerRule and never duplicated on covered Entry items.
+	ledgerCoveredIDs := make(map[string]bool, len(views.ledger)*2)
+	for _, r := range views.ledger {
+		status := strings.ToLower(strings.TrimSpace(r.Status))
+		if status != entry.LedgerStatusActive && status != entry.LedgerStatusHard && status != entry.LedgerStatusProposed {
+			continue
+		}
+		if id := strings.TrimSpace(r.ID); id != "" {
+			ledgerCoveredIDs[id] = true
+		}
+		for _, cid := range r.CoveredIDs {
+			if cid = strings.TrimSpace(cid); cid != "" {
+				ledgerCoveredIDs[cid] = true
+			}
+		}
+	}
 	size := len(st.Entries)
 	if admit {
 		size = min(size, len(stand)+hubPoolMost)
@@ -950,7 +1017,13 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 			withheld++
 			continue
 		}
-		it := item{e: e, rank: RankAsOf(e, asOfDay), last: e.Last, line: line}
+		it := item{
+			e:           e,
+			ledgerOwned: strings.TrimSpace(e.LedgerRef) != "" || ledgerCoveredIDs[e.ID],
+			rank:        RankAsOf(e, asOfDay),
+			last:        e.Last,
+			line:        line,
+		}
 		if standing {
 			it.standing, it.rank, it.text = true, c.rank, c.text
 		}
@@ -983,13 +1056,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 			e.OriginSpace = ""
 		}
 		e.Categories = e.Categories[:min(len(e.Categories), MaxCats)]
-		var subj []string
-		for _, s := range e.Subjects {
-			if s = strings.TrimSpace(s); s != "" && len(subj) < MaxSubjects {
-				subj = append(subj, clip(s, MaxSubject))
-			}
-		}
-		e.Subjects = subj
+		e.Subjects = collectBoundedSubjects(e.Subjects)
 		e.Rank = min(max(e.Rank, 0), 1000)
 		e.Standing = false
 		if c, ok := stand[e.ID]; ok {
@@ -998,6 +1065,11 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 				e.Categories = nil
 				e.OriginSpace = ""
 			}
+		}
+		if e.Standing {
+			e.Triggers = nil
+		} else if e.Triggers != nil {
+			e.Triggers = entry.NormalizeWireTriggerSpec(e.Triggers)
 		}
 		if e.Status == "" {
 			e.Status = "active"
@@ -1183,6 +1255,8 @@ func smallStateFingerprint(st *store.State) uint64 {
 			hashString(h, e.Updated)
 			hashString(h, e.Last)
 			hashInt(h, e.Count)
+			hashString(h, e.LedgerRef)
+			hashTriggerSpec(h, e.Triggers)
 		}
 		acc ^= h.Sum64()
 	}
@@ -1234,6 +1308,41 @@ func hashStrings(h hash.Hash, ss []string) {
 	}
 }
 
+func hashTriggerSpec(h hash.Hash, ts *entry.TriggerSpec) {
+	if ts == nil {
+		hashBool(h, false)
+		return
+	}
+	hashBool(h, true)
+	hashInt(h, ts.V)
+	hashInt(h, ts.Priority)
+	hashString(h, ts.Basis)
+	hashString(h, ts.Source)
+	hashBool(h, ts.Demoted)
+	hashInt(h, len(ts.Clauses))
+	for _, cl := range ts.Clauses {
+		hashStrings(h, cl.All)
+		hashStrings(h, cl.Any)
+		hashStrings(h, cl.Anti)
+	}
+}
+
+func hashWireTriggerSpec(h hash.Hash, wt *entry.WireTriggerSpec) {
+	if wt == nil {
+		hashBool(h, false)
+		return
+	}
+	hashBool(h, true)
+	hashInt(h, wt.V)
+	hashInt(h, wt.Priority)
+	hashInt(h, len(wt.Clauses))
+	for _, cl := range wt.Clauses {
+		hashStrings(h, cl.All)
+		hashStrings(h, cl.Any)
+		hashStrings(h, cl.Anti)
+	}
+}
+
 func profileFingerprint(sum *profile.Summary) [16]byte {
 	h := fnv.New128a()
 	hashInt(h, sum.SourceCount)
@@ -1278,6 +1387,7 @@ func extrasFingerprint(extras []Extra) [16]byte {
 		hashBool(h, e.Standing)
 		hashInt(h, e.Rank)
 		hashStrings(h, e.Subjects)
+		hashWireTriggerSpec(h, e.Triggers)
 		hashString(h, x.Last)
 		hashInt(h, x.Score)
 		hashString(h, x.Kind)
@@ -1326,6 +1436,7 @@ func ledgerFingerprint(items []entry.ResidentLedgerItem) [16]byte {
 		hashString(h, r.LastEvidenceAt)
 		hashString(h, r.LastViolationAt)
 		hashBool(h, r.UserEdited)
+		hashTriggerSpec(h, r.Triggers)
 	}
 	var out [16]byte
 	h.Sum(out[:0])
@@ -1415,15 +1526,38 @@ func validSpace(space string) string {
 	return ""
 }
 
+// collectBoundedSubjects deduplicates and bounds subjects to MaxSubjects (16) and MaxSubject (80 B).
+// When any input carries a valid H1 "scope:project:<slug>" marker (Opus P0-5 / G1), at least 1 slot is
+// strictly reserved for the primary project-scope marker so entity/occasion names can never crowd it out.
 func collectBoundedSubjects(raws ...[]string) []string {
+	var reservedProjectScope string
+	for _, list := range raws {
+		for _, s := range list {
+			if isProjectScopeSubject(s) {
+				if ps := ProjectScopeSubject(s); ps != "" {
+					reservedProjectScope = ps
+					break
+				}
+			}
+		}
+		if reservedProjectScope != "" {
+			break
+		}
+	}
+
 	var out []string
 	seen := map[string]bool{}
+	hasProjectScope := false
 	add := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" || len(out) >= MaxSubjects {
 			return
 		}
+		isPS := isProjectScopeSubject(s)
 		clipped := clipUTF8Bytes(s, MaxSubject)
+		if isPS {
+			clipped = ProjectScopeSubject(s)
+		}
 		if clipped == "" {
 			return
 		}
@@ -1431,12 +1565,25 @@ func collectBoundedSubjects(raws ...[]string) []string {
 		if seen[k] {
 			return
 		}
+		// Reserve the final slot for reservedProjectScope until a scope:project:<slug> subject is placed.
+		if !isPS && reservedProjectScope != "" && !hasProjectScope && len(out) >= MaxSubjects-1 {
+			return
+		}
 		seen[k] = true
 		out = append(out, clipped)
+		if isPS {
+			hasProjectScope = true
+		}
 	}
 	for _, list := range raws {
 		for _, s := range list {
 			add(s)
+		}
+	}
+	if reservedProjectScope != "" && !hasProjectScope && len(out) < MaxSubjects {
+		k := strings.ToLower(reservedProjectScope)
+		if !seen[k] {
+			out = append(out, reservedProjectScope)
 		}
 	}
 	return out
@@ -1646,17 +1793,28 @@ func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand ma
 		}
 
 		var scopeTags []string
+		var projectScopeTags []string
 		if sc := strings.TrimSpace(r.Scope); sc != "" && !strings.EqualFold(sc, "global") {
-			for _, p := range []string{"project:", "runtime:", "object:"} {
-				sc = strings.TrimPrefix(sc, p)
+			scLower := strings.ToLower(sc)
+			isProjectScope := strings.HasPrefix(scLower, "project:") || strings.HasPrefix(scLower, ProjectScopePrefix)
+			bare := sc
+			for _, p := range []string{ProjectScopePrefix, "project:", "runtime:", "object:"} {
+				if len(bare) >= len(p) && strings.EqualFold(bare[:len(p)], p) {
+					bare = strings.TrimSpace(bare[len(p):])
+				}
 			}
-			if sc != "" {
-				scopeTags = append(scopeTags, sc)
+			if bare != "" {
+				scopeTags = append(scopeTags, bare)
+				if isProjectScope {
+					if ps := ProjectScopeSubject(bare); ps != "" {
+						projectScopeTags = append(projectScopeTags, ps)
+					}
+				}
 			}
 		}
 		var enriched []string
 		enrichUserOwnedSubjects(rawText+" "+r.Exception, func(s string) { enriched = append(enriched, s) })
-		subjs := collectBoundedSubjects(r.Subjects, scopeTags, enriched)
+		subjs := collectBoundedSubjects(r.Subjects, scopeTags, enriched, projectScopeTags)
 
 		e := Entry{
 			ID:          id,
@@ -1680,6 +1838,10 @@ func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand ma
 				e.Categories = nil
 				e.OriginSpace = ""
 			}
+		}
+		// D5 single ownership: non-standing ledger rules export their own validated wire TriggerSpec.
+		if !e.Standing && r.Triggers != nil {
+			e.Triggers = r.Triggers.ToWire()
 		}
 		lastDay := clipDay(r.LastEvidenceAt)
 		if lv := clipDay(r.LastViolationAt); lv > lastDay {
@@ -2302,6 +2464,10 @@ func entryOf(st *store.State, it item) Entry {
 		x.OriginSpace = space
 	}
 	x.Categories = cats[:min(len(cats), MaxCats)]
+	// D5 single ownership: curated entries carry wire triggers ONLY when non-standing and without ledger ownership.
+	if !it.standing && !it.ledgerOwned && strings.TrimSpace(e.LedgerRef) == "" && e.Triggers != nil {
+		x.Triggers = e.Triggers.ToWire()
+	}
 	return x
 }
 
@@ -2367,6 +2533,17 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string) map[
 	set := workStandingSet(st, extras, room, asOf)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
+}
+
+// StandingIDs returns the set of entry and ledger IDs currently chosen into the standing set for room and asOfDay.
+// Callers such as RuleTriggerCompiler use this to guarantee standing rules are excluded from situational triggers (P0-1).
+func StandingIDs(st *store.State, extras []Extra, room int, asOfDay string) map[string]bool {
+	set := standingSet(st, extras, ClampResidentBytes(room), asOfDay)
+	out := make(map[string]bool, len(set))
+	for id := range set {
+		out[id] = true
+	}
+	return out
 }
 
 // ResidentMostFor is how many lines a room holds: ResidentMost for the default, one more per 120 bytes beyond it.

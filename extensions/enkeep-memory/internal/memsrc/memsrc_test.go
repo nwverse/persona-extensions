@@ -358,7 +358,7 @@ func TestSubjectsHangRules(t *testing.T) {
 	e := &entry.Entry{ID: "j-1", Facet: entry.Judgement, Text: "with user-b, settle by a call, not by text",
 		Impact: entry.Impact{Moment: "reply_person", Action: "proposes a call", Object: "user-b"},
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-x"}, {Kind: entry.ScopeGlobal}}}
-	if got := Subjects(st, e); !slices.Equal(got, []string{"user-b", "project-x"}) {
+	if got := Subjects(st, e); !slices.Equal(got, []string{"user-b", "project-x", "scope:project:project-x"}) {
 		t.Fatalf("subjects = %v", got)
 	}
 }
