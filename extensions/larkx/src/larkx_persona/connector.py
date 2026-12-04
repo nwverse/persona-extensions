@@ -20,9 +20,9 @@ SECRETS = "connector.secrets."
 INBOX_DAYS = 3
 INBOX_MOST = 200
 CONTEXT_LINES = 8
-# Refresh only stale group mute states, with a bounded number of upstream calls in one inbox poll.
-MUTE_REFRESH_SECONDS = 3600
-MUTE_REFRESH_MOST = 10
+# Refresh stale or unknown group mute states in bounded batches (PullChatsByIdsRequest).
+MUTE_REFRESH_SECONDS = 300
+MUTE_REFRESH_MOST = 20
 # The user's own reactions on unanswered incoming messages: the newest few of a conversation are looked up, at most
 # this many per poll in one request, each again once its last read is this old. The hub decides what a reaction means.
 REACTION_CANDIDATES = 3
@@ -250,6 +250,7 @@ class Connector:
         self._last_prune = 0.0
         self._started_at = 0.0
         self._prune_lock = threading.Lock()
+        self._mute_lock = threading.Lock()
         self._archived_seq = _parse_int(store.get_meta(META_ARCHIVE_SEQ))
         self._last_archive_at = _parse_float(store.get_meta(META_ARCHIVE_AT))
         self._meta_archive_seq = self._archived_seq
@@ -426,7 +427,10 @@ class Connector:
             if self._catch_stop.is_set():
                 return
             try:
-                newest = self.backend.chat_info(chat["id"]).get("last_position") or 0
+                info = self.backend.chat_info(chat["id"]) or {}
+                if chat.get("kind") == "group":
+                    self._record_mute(chat["id"], info)
+                newest = info.get("last_position") or 0
                 known = self.store.newest_position(chat["id"])
                 if known and newest > known:
                     first = max(known + 1, newest - CATCH_UP_MESSAGES + 1)
@@ -820,13 +824,74 @@ class Connector:
             self.store.name_chat(m["chat"], sender_name)
             return
         try:
-            name = self.backend.chat_info(m["chat"]).get("name")
+            info = self.backend.chat_info(m["chat"]) or {}
         except Exception:
-            name = ""
+            info = {}
+        name = info.get("name") or ""
+        if chat["kind"] == "group":
+            self._record_mute(m["chat"], info)
         # A direct chat seen only through the user's own messages (the chat with oneself among them) keeps no name: a
         # placeholder would stay for good, and a confirmation must not name a recipient it does not know.
         if name or chat["kind"] != "dm":
             self.store.name_chat(m["chat"], name or "飞书群")
+
+    def _record_mute(self, chat_id, info, now=None):
+        """Persists a verified mute state already returned with chat_info without masking unknown states."""
+        mute = (info or {}).get("mute")
+        if mute in ("muted", "normal"):
+            self.store.mute_chat(chat_id, mute, time.time() if now is None else now)
+
+    def _refresh_mutes(self, chats, now=None):
+        """Refreshes stale or unknown group mute states in one bounded batch (or per-chat fallback)."""
+        if not self._signed_in or not chats:
+            return
+        now = time.time() if now is None else now
+        with self._mute_lock:
+            if not self._signed_in:
+                return
+            due, seen = [], set()
+            for chat in chats:
+                if not chat:
+                    continue
+                cid = chat["id"] if isinstance(chat, dict) else chat
+                if not cid or cid in seen:
+                    continue
+                seen.add(cid)
+                row = self.store.chat(cid)
+                if row is None or row.get("kind") != "group":
+                    continue
+                if now - (row.get("checked_at") or 0) >= MUTE_REFRESH_SECONDS:
+                    due.append(row)
+            if not due:
+                return
+            # Unknown states first, then longest-unchecked, breaking ties by newest activity.
+            due.sort(key=lambda r: (r.get("mute") != "unknown", r.get("checked_at") or 0, -(r.get("last_at") or 0)))
+            target_ids = [r["id"] for r in due[:MUTE_REFRESH_MOST]]
+            batch_lookup = getattr(self.backend, "chat_infos", None)
+            if batch_lookup:
+                try:
+                    infos = batch_lookup(target_ids) or {}
+                except Exception as e:
+                    self._log("checking the chat mute state failed: %s" % type(e).__name__)
+                    for cid in target_ids:
+                        self.store.mute_chat(cid, "unknown", now)
+                    return
+                for cid in target_ids:
+                    mute = (infos.get(cid) or {}).get("mute") or "unknown"
+                    if mute not in ("muted", "normal", "unknown"):
+                        mute = "unknown"
+                    self.store.mute_chat(cid, mute, now)
+                return
+            for cid in target_ids:
+                # A failed check is unknown for this cycle and backs off until the next refresh window.
+                mute = "unknown"
+                try:
+                    mute = (self.backend.chat_info(cid) or {}).get("mute") or "unknown"
+                    if mute not in ("muted", "normal", "unknown"):
+                        mute = "unknown"
+                except Exception as e:
+                    self._log("checking the chat mute state failed: %s" % type(e).__name__)
+                self.store.mute_chat(cid, mute, now)
 
     def _next_prune_wait(self):
         now = time.time()
@@ -1112,23 +1177,13 @@ class Connector:
     # inbox
 
     def inbox_collect(self, _):
-        things, checked, now = [], 0, time.time()
+        things, now = [], time.time()
         asking = []  # (thing, unanswered incoming messages, newest first): a reaction of the user's may answer them
         since = now - INBOX_DAYS * 86400
-        for chat in self.store.chats_since(since, INBOX_MOST):
-            stale = now - (chat.get("checked_at") or 0) >= MUTE_REFRESH_SECONDS
-            if self._signed_in and chat["kind"] == "group" and stale and checked < MUTE_REFRESH_MOST:
-                checked += 1
-                # A failed check is unknown for this poll and backs off until the next refresh window.
-                mute = "unknown"
-                try:
-                    mute = (self.backend.chat_info(chat["id"]) or {}).get("mute") or "unknown"
-                    if mute not in ("muted", "normal", "unknown"):
-                        mute = "unknown"
-                except Exception as e:
-                    self._log("checking the chat mute state failed: %s" % type(e).__name__)
-                self.store.mute_chat(chat["id"], mute, now)
-                chat = self.store.chat(chat["id"]) or dict(chat, mute=mute, checked_at=now)
+        chats = self.store.chats_since(since, INBOX_MOST)
+        self._refresh_mutes(chats, now)
+        for chat in chats:
+            chat = self.store.chat(chat["id"]) or chat
             if chat["kind"] == "dm":
                 recent = self.store.messages(chat["id"], 0, CONTEXT_LINES)
                 scopes = {"": [m for m in recent if m["type"] != "SYSTEM"]}
@@ -1297,7 +1352,10 @@ class Connector:
         if not end:
             # Nothing kept (older messages are pruned): the newest page, up to the chat's last message.
             try:
-                end = (self.backend.chat_info(thread).get("last_position") or 0) + 1
+                info = self.backend.chat_info(thread) or {}
+                if (self.store.chat(thread) or {}).get("kind") == "group":
+                    self._record_mute(thread, info)
+                end = (info.get("last_position") or 0) + 1
             except Exception as e:
                 self._log("reading the chat failed: %s" % type(e).__name__)
                 return rows
@@ -1371,9 +1429,11 @@ class Connector:
             seq = m["seq"]
             if m["type"] != "SYSTEM" and m["at"] and (m["text"] or m["media"]):
                 batches[m["chat"]].append(m)
+        active = [c for c in order if batches[c]]
+        self._refresh_mutes(active)
         with self._lock:
             self._last_sync = time.time()
-        return {"batches": [self._batch(c, batches[c]) for c in order if batches[c]], "next": str(seq) if seq else "", "more": more}
+        return {"batches": [self._batch(c, batches[c]) for c in active], "next": str(seq) if seq else "", "more": more}
 
     def _prune(self, archived=None):
         """Deletes local messages older than retention_days. While knowledge-base archiving is active (archive.changes
@@ -1417,9 +1477,13 @@ class Connector:
     def _batch(self, chat, rows):
         row = self.store.chat(chat) or {}
         rows = sorted(rows, key=lambda m: (m["at"], m["position"]))
-        info = {"id": chat, "name": _title(row), "kind": row.get("kind") or "group", "updated_at": rfc3339(rows[-1]["at"])}
-        if row.get("mute") in ("muted", "normal"):
-            info["muted"] = row["mute"] == "muted"
+        kind = row.get("kind") or "group"
+        info = {"id": chat, "name": _title(row), "kind": kind, "updated_at": rfc3339(rows[-1]["at"])}
+        if kind == "group":
+            # Fail closed when a group's mute state is unknown: omitting muted makes the hub treat the group as
+            # normal (RuleGroup), whereas muted=True prevents whole-group ingestion while personal rules (mentions,
+            # mine) still keep relevant messages.
+            info["muted"] = row.get("mute") != "normal"
         return {
             "chat": info,
             "messages": [_archive_message(m) for m in rows],

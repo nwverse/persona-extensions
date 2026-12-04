@@ -1042,11 +1042,25 @@ class RealBackend:
         return [normalize(m, self._extract_key) for m in self._client.pull_history(chat, positions)]
 
     def chat_info(self, chat):
-        info = self._client.get_chat_info(chat)
-        if not isinstance(info, dict):
-            info = {}
-        return {"name": info.get("name") or "", "last_position": int(info.get("lastMessagePosition") or 0),
-                "mute": mute_state(info)}
+        return _chat_info(self._client.get_chat_info(chat))
+
+    def chat_infos(self, chat_ids):
+        """Batch chat metadata lookup (PullChatsByIdsRequest): every requested id is present in the result."""
+        ids = [str(cid) for cid in dict.fromkeys(chat_ids) if cid]
+        if not ids:
+            return {}
+        resp = self._client.api("chats.PullChatsByIdsRequest", {"chatIds": ids})
+        chats = (resp or {}).get("chats")
+        by_id = {}
+        if isinstance(chats, dict):
+            for key, info in chats.items():
+                if not isinstance(info, dict):
+                    continue
+                by_id[str(key)] = info
+                cid = str(info.get("id") or "")
+                if cid:
+                    by_id.setdefault(cid, info)
+        return {cid: _chat_info(by_id.get(cid)) for cid in ids}
 
     def user_name(self, user, chat):
         return self._client.get_user_name(user, chat)
@@ -1227,6 +1241,16 @@ def _remind_state(value):
     if type(value) is not bool:
         return None
     return "normal" if value else "muted"
+
+
+def _chat_info(info):
+    if not isinstance(info, dict):
+        info = {}
+    return {
+        "name": info.get("name") or "",
+        "last_position": int(info.get("lastMessagePosition") or 0),
+        "mute": mute_state(info),
+    }
 
 
 def mute_state(info):

@@ -174,6 +174,33 @@ class MuteStateTest(unittest.TestCase):
                 backend._client.get_chat_info.return_value = empty
                 self.assertEqual(backend.chat_info("6001"), {"name": "", "last_position": 0, "mute": "unknown"})
 
+    def test_chat_infos_batches_pull_chats_by_ids_and_handles_missing_entries(self):
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock()
+        self.assertEqual(backend.chat_infos([]), {})
+        backend._client.api.assert_not_called()
+
+        backend._client.api.return_value = {
+            "chats": {
+                "6001": {"id": "6001", "name": "安静群", "lastMessagePosition": 12, "userSetting": {"isRemind": False}},
+                "6002": {"id": "6002", "name": "项目群", "lastMessagePosition": 34, "userSetting": {"isRemind": True}},
+                "6003": {"id": "6003", "name": "未返回提醒状态", "lastMessagePosition": 5},
+            },
+            "unauthorizedChatIds": ["6004"],
+        }
+        got = backend.chat_infos(["6001", "6002", "6003", "6004", "6001"])
+        backend._client.api.assert_called_once_with(
+            "chats.PullChatsByIdsRequest", {"chatIds": ["6001", "6002", "6003", "6004"]})
+        self.assertEqual(got, {
+            "6001": {"name": "安静群", "last_position": 12, "mute": "muted"},
+            "6002": {"name": "项目群", "last_position": 34, "mute": "normal"},
+            "6003": {"name": "未返回提醒状态", "last_position": 5, "mute": "unknown"},
+            "6004": {"name": "", "last_position": 0, "mute": "unknown"},
+        })
+
+        backend._client.api.return_value = None
+        self.assertEqual(backend.chat_infos(["6001"]), {"6001": {"name": "", "last_position": 0, "mute": "unknown"}})
+
 
 class OwnerReactionsTest(unittest.TestCase):
     def test_only_the_users_current_reactions_count(self):

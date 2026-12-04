@@ -351,31 +351,114 @@ class ConnectorTest(unittest.TestCase):
         self.sign_in()
         self.backend.chats["g1"] = {"name": "安静群", "last_position": 0, "mute": "muted"}
         self.c.on_message(message("m1", "g1", 1, kind="group"))
-        self.backend.chat_info_calls.clear()
-        self.assertEqual(self.c.inbox_collect({})["things"], [])
+        # _name_chat already fetched chat_info for the new group and persisted its verified mute state.
+        self.assertEqual(self.backend.chat_info_calls, ["g1"])
         row = self.c.store.chat("g1")
         self.assertEqual(row["mute"], "muted")
         self.assertGreater(row["checked_at"], 0)
-        self.assertEqual(self.backend.chat_info_calls, ["g1"])
         self.assertEqual(self.c.inbox_collect({})["things"], [])
         self.assertEqual(self.backend.chat_info_calls, ["g1"])
         batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
         self.assertEqual(len(batches), 1)
         self.assertTrue(batches[0]["chat"]["muted"])
         self.assertEqual([m["id"] for m in batches[0]["messages"]], ["m1"])
+        self.assertEqual(self.backend.chat_info_calls, ["g1"])
 
-    def test_archive_chat_muted_is_present_only_when_known(self):
+    def test_archive_refreshes_unknown_group_mute_states_and_fails_closed(self):
         self.sign_in()
         for i, state in enumerate(("muted", "normal", "unknown")):
             chat = "g%d" % i
             self.backend.chats[chat] = {"name": "群%d" % i, "last_position": 0, "mute": state}
             self.c.on_message(message("m%d" % i, chat, 1, kind="group"))
-            self.c.store.mute_chat(chat, state, time.time())
+            # Simulate an unverified group (e.g. migrated store or failed initial naming lookup).
+            self.c.store.mute_chat(chat, "unknown", 0)
+        self.c.on_message(message("mdm", "d1", 1, kind="dm"))
+        self.backend.chat_info_calls.clear()
+
         batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
         by_id = {b["chat"]["id"]: b["chat"] for b in batches}
+        self.assertEqual(set(self.backend.chat_info_calls), {"g0", "g1", "g2"})
         self.assertIs(by_id["g0"]["muted"], True)
         self.assertIs(by_id["g1"]["muted"], False)
-        self.assertNotIn("muted", by_id["g2"])
+        # Still unknown after lookup -> fail closed so the hub never ingests it as an unmuted RuleGroup.
+        self.assertIs(by_id["g2"]["muted"], True)
+        self.assertNotIn("muted", by_id["d1"])
+        self.assertEqual(self.c.store.chat("g0")["mute"], "muted")
+        self.assertEqual(self.c.store.chat("g1")["mute"], "normal")
+        self.assertEqual(self.c.store.chat("g2")["mute"], "unknown")
+        self.assertGreater(self.c.store.chat("g2")["checked_at"], 0)
+
+    def test_archive_fails_closed_when_mute_lookup_fails_or_signed_out(self):
+        # Signed out: cannot query upstream; archive fails closed without marking checked_at fresh.
+        self.c.on_message(message("m1", "g1", 1, kind="group"))
+        self.c.store.mute_chat("g1", "unknown", 0)
+        batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], True)
+        self.assertEqual(self.c.store.chat("g1")["checked_at"], 0)
+
+        # Signed in, but upstream lookup fails: falls back to unknown, backs off, and still reports muted=True.
+        self.sign_in()
+        self.backend.chats["g2"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.c.on_message(message("m2", "g2", 1, kind="group"))
+        self.c.store.mute_chat("g2", "unknown", 0)
+        with mock.patch.object(self.backend, "chat_info", side_effect=RuntimeError("offline")):
+            batches = self.c.archive_changes({"cursor": "1", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], True)
+        row = self.c.store.chat("g2")
+        self.assertEqual(row["mute"], "unknown")
+        self.assertGreater(row["checked_at"], 0)
+
+    def test_archive_uses_batch_chat_infos_and_respects_refresh_cap(self):
+        self.sign_in()
+        batch_calls = []
+
+        def fake_chat_infos(chat_ids):
+            batch_calls.append(list(chat_ids))
+            return {cid: dict(self.backend.chats.get(cid, {"name": "", "last_position": 0, "mute": "unknown"}))
+                    for cid in chat_ids}
+
+        self.backend.chat_infos = fake_chat_infos
+        for i, state in enumerate(("normal", "muted", "normal")):
+            chat = "g%d" % i
+            self.backend.chats[chat] = {"name": "群%d" % i, "last_position": 0, "mute": state}
+            self.c.on_message(message("m%d" % i, chat, 1, kind="group", at=time.time() - 100 + i))
+            self.c.store.mute_chat(chat, "unknown", 0)
+        self.backend.chat_info_calls.clear()
+
+        with mock.patch("larkx_persona.connector.MUTE_REFRESH_MOST", 2):
+            batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
+        # One batch RPC covering at most MUTE_REFRESH_MOST chats (newest activity first when all checked_at=0).
+        self.assertEqual(len(batch_calls), 1)
+        self.assertEqual(batch_calls[0], ["g2", "g1"])
+        self.assertEqual(self.backend.chat_info_calls, [])
+        by_id = {b["chat"]["id"]: b["chat"] for b in batches}
+        self.assertIs(by_id["g2"]["muted"], False)
+        self.assertIs(by_id["g1"]["muted"], True)
+        # g0 exceeded the per-call cap and remained unknown -> fails closed as muted=True rather than leaking.
+        self.assertIs(by_id["g0"]["muted"], True)
+        self.assertEqual(self.c.store.chat("g0")["mute"], "unknown")
+
+    def test_mute_state_changes_refresh_within_shortened_window_including_older_chats(self):
+        self.sign_in()
+        self.assertLessEqual(connector_mod.MUTE_REFRESH_SECONDS, 300)
+        stale_at = time.time() - connector_mod.MUTE_REFRESH_SECONDS - 1
+        old_msg_at = time.time() - (connector_mod.INBOX_DAYS + 2) * 86400
+        self.backend.chats["g1"] = {"name": "项目群", "last_position": 0, "mute": "normal"}
+        self.c.on_message(message("m1", "g1", 1, kind="group", at=old_msg_at))
+        self.c.store.mute_chat("g1", "normal", stale_at)
+        # User mutes the group after >INBOX_DAYS of inactivity: archive_changes refreshes it before reporting.
+        self.backend.chats["g1"]["mute"] = "muted"
+        batches = self.c.archive_changes({"cursor": "", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], True)
+        self.assertEqual(self.c.store.chat("g1")["mute"], "muted")
+
+        # User unmutes the group: after the shortened refresh window, archive_changes reports muted=False.
+        self.c.store.mute_chat("g1", "muted", time.time() - connector_mod.MUTE_REFRESH_SECONDS - 1)
+        self.backend.chats["g1"]["mute"] = "normal"
+        self.c.on_message(message("m2", "g1", 2, kind="group"))
+        batches = self.c.archive_changes({"cursor": "1", "limit": 20})["batches"]
+        self.assertIs(batches[0]["chat"]["muted"], False)
+        self.assertEqual(self.c.store.chat("g1")["mute"], "normal")
 
     def test_a_mention_in_a_muted_group_is_still_triaged(self):
         self.sign_in()
@@ -556,6 +639,25 @@ class ConnectorTest(unittest.TestCase):
             self.c.inbox_collect({})
             self.assertEqual(len(self.backend.chat_info_calls), 4)
         self.assertTrue(all(self.c.store.chat("g%d" % i)["mute"] == "unknown" for i in range(4)))
+
+    def test_inbox_mute_refresh_prioritizes_unknown_and_longest_unchecked_first(self):
+        self.sign_in()
+        now = time.time()
+        for i in range(3):
+            chat = "g%d" % i
+            self.backend.chats[chat] = {"name": "群%d" % i, "last_position": 0, "mute": "normal"}
+            self.c.on_message(message("m%d" % i, chat, 1, kind="group", at=now - 100 + i))
+        # g0: known but oldest checked; g1: known and newer stale; g2: unknown.
+        self.c.store.mute_chat("g0", "normal", now - 2000)
+        self.c.store.mute_chat("g1", "normal", now - 500)
+        self.c.store.mute_chat("g2", "unknown", now - 400)
+        self.backend.chat_info_calls.clear()
+
+        with mock.patch("larkx_persona.connector.MUTE_REFRESH_MOST", 2):
+            self.c.inbox_collect({})
+            self.assertEqual(self.backend.chat_info_calls, ["g2", "g0"])
+            self.c.inbox_collect({})
+            self.assertEqual(self.backend.chat_info_calls, ["g2", "g0", "g1"])
 
     def test_an_old_chat_database_gets_unknown_mute_state(self):
         path = os.path.join(self.dir.name, "before-mute.db")
