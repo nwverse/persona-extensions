@@ -963,8 +963,8 @@ func (c *Curator) cardInput(today string) people.Input {
 	due, overdue := CommitmentsDue(s, today)
 	in := people.Input{Entries: s.Entries, Contacts: s.Contacts, Merges: s.PersonMerges, Switches: s.Switches, Rhythm: s.Rhythm,
 		Today: today, Names: func(p string) string { return c.personName(speaker.PersonID(p)) },
-		QuoteOf: s.QuoteOf,
-		Due:     map[string]bool{}, Overdue: map[string]bool{}}
+		QuoteOf: s.QuoteOf, ColdForPerson: s.ColdEntriesForPerson, ColdEntryByID: s.ColdEntryByID,
+		Due: map[string]bool{}, Overdue: map[string]bool{}}
 	for _, e := range due {
 		in.Due[e.ID] = true
 	}
@@ -1341,6 +1341,10 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 	}
 	seen := map[string]bool{}
 	in := c.cardInput(today)
+	if loader := s.NewColdPersonLoader(); loader != nil {
+		defer loader.Close()
+		in.ColdForPerson = loader.ForPerson
+	}
 	idx := people.NewCardIndex(in)
 	inferred := entry.On(s.Switches, entry.K15Inferred)
 	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {

@@ -391,6 +391,10 @@ type Entry struct {
 	// the entry has no owning LedgerRule (LedgerRef == ""); wire export strips local-only Basis/Source/EstRate.
 	Triggers *TriggerSpec `json:"triggers,omitempty"`
 
+	// MemberSummary is a read-only projection of Members/Counters materialized on hot entries when cold tiering
+	// moves lower-grain members off the hot heap (v0.8 B″-min). Omitted when all members are in memory.
+	MemberSummary *MemberSummary `json:"member_summary,omitempty"`
+
 	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
 	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
 	gen uint64

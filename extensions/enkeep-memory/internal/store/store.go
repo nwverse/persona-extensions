@@ -339,6 +339,10 @@ type Usage struct {
 // State is everything.
 type State struct {
 	Version int `json:"version"`
+	// MinReaderVersion is the minimum store reader version required to interpret this state.json
+	// safely (P0-10). Written by v0.8+ cold tiering (CurrentReaderVersion) and cleared on rehydrate;
+	// readers whose CurrentReaderVersion < MinReaderVersion fail explicitly instead of silently degrading.
+	MinReaderVersion int `json:"min_reader_version,omitempty"`
 	// SourceClean is what the one-off clean of a state written before source roles did (Version 1 → 2).
 	SourceClean *SourceClean          `json:"source_clean,omitempty"`
 	Installed   string                `json:"installed"`
@@ -433,9 +437,10 @@ type State struct {
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar
 	// coldTpl is the cold tier's share of the template-line count (TemplateQuotes); coldPageable the number of cold
-	// entries memory.entries would have listed (never serialized).
+	// entries memory.entries would have listed; coldStore is the committed cold tier for on-demand reads (never serialized).
 	coldTpl      map[string][]string
 	coldPageable int
+	coldStore    ColdStore
 }
 
 // AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves
@@ -688,6 +693,9 @@ func Open(dir string) (*Store, error) {
 		if closeErr != nil {
 			return nil, closeErr
 		}
+		if err := checkMinReaderVersion(st.S.MinReaderVersion); err != nil {
+			return nil, err
+		}
 	}
 	st.S.init(st.Now())
 	st.S.InternStrings()
@@ -797,6 +805,7 @@ func (s *State) Clone(now time.Time) (*State, error) {
 	out.quotes = s.quotes
 	out.coldTpl = s.coldTpl
 	out.coldPageable = s.coldPageable
+	out.coldStore = s.coldStore
 	return out, nil
 }
 
@@ -1183,6 +1192,17 @@ func (s *State) Proposal(id string) *Proposal {
 // Version is the state's version: 2 since every cited line records its role and nothing rests on the assistant's,
 // an agent's or a bot's words. A state of an older version is cleaned once when the extension starts (SourceClean).
 const Version = 2
+
+// CurrentReaderVersion is the highest state.json min_reader_version this binary understands (P0-10).
+// v2 introduces B″-min MemberSummary projections and cold format v2 person_index.
+const CurrentReaderVersion = 2
+
+func checkMinReaderVersion(minVer int) error {
+	if minVer > CurrentReaderVersion {
+		return fmt.Errorf("state.json: min_reader_version %d exceeds reader version %d (upgrade binary or run tier-cold -rehydrate with the newer binary)", minVer, CurrentReaderVersion)
+	}
+	return nil
+}
 
 // SourceClean is the one-off clean of an older state: what it held before and after, what went, by layer and
 // category ("memory:agent", "item:assistant"…), and where the state was backed up first.

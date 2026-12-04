@@ -126,7 +126,9 @@ var (
 	spaceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
 
-// item is a pooled entry with its order key: a curated entry (e), or one made elsewhere in the extension (x): the profile summary's or the overview's patterns.
+// item is a pooled entry with its order key: a curated entry (e), or one made elsewhere in the extension (x):
+// the profile summary's, the overview's, the ledger's, or the portrait's. Used for the small per-room standing
+// slice; non-standing items live in the shared compactItem base pool (24 B/item, zero cached line string).
 type item struct {
 	e           *entry.Entry
 	x           *Entry
@@ -135,7 +137,45 @@ type item struct {
 	rank        int
 	last        string
 	text        string // a curated standing entry's pre-formatted line; empty for non-standing entries (formatted lazily in entryOf)
-	line        string // cached strings.TrimSpace(recall.Line(e)) computed once during pool build
+}
+
+// compactExtra wraps a synthetic Entry and its last-seen day for the small non-curated share of the base pool.
+type compactExtra struct {
+	x    Entry
+	last string
+}
+
+const (
+	compactActive      uint8 = 1 << 0
+	compactBackfilled  uint8 = 1 << 1
+	compactLedgerOwned uint8 = 1 << 2 // D5: curated entry has a live ledger owner (LedgerRef or CoveredIDs)
+)
+
+// compactItem is a 24-byte non-standing pool record shared across 4K and 16K resident budgets (v0.8 B″-min).
+// Curated entries reference *entry.Entry directly without caching formatted line strings (computed lazily in entryOf).
+type compactItem struct {
+	e     *entry.Entry
+	cx    *compactExtra
+	rank  int32
+	flags uint8
+}
+
+func (ci compactItem) id() string {
+	if ci.cx != nil {
+		return ci.cx.x.ID
+	}
+	return ci.e.ID
+}
+
+func (ci compactItem) last() string {
+	if ci.cx != nil {
+		return ci.cx.last
+	}
+	return ci.e.Last
+}
+
+func (ci compactItem) key() key {
+	return key{S: false, R: int(ci.rank), L: ci.last(), I: ci.id()}
 }
 
 // Extra is an entry made elsewhere in the extension (the periodic overview's L1 principles and contracts,
@@ -470,6 +510,12 @@ func tagged(st *store.State, e *entry.Entry, depth int) bool {
 	if len(e.Members) == 0 || depth > 2 {
 		return e.Tagged
 	}
+	if depth == 0 && e.MemberSummary != nil {
+		if e.MemberSummary.Resolved > 0 {
+			return e.MemberSummary.AllTagged
+		}
+		return e.Tagged
+	}
 	n := 0
 	for _, id := range e.Members {
 		m := st.Entries[id]
@@ -548,21 +594,28 @@ func backfill(st *store.State, e *entry.Entry, depth int) ([]string, string) {
 		}
 	}
 	if !workMethod && depth < 2 {
-		for _, id := range e.Members {
-			m := st.Entries[id]
-			if m == nil {
-				continue
-			}
-			var mc []string
-			var ms string
-			if Tagged(st, m) {
-				mc, ms = m.Cats(), m.OriginSpace
-			} else {
-				mc, ms = backfill(st, m, depth+1)
-			}
-			add(mc)
+		if depth == 0 && e.MemberSummary != nil {
+			add(e.MemberSummary.BackfillCats)
 			if space == "" {
-				space = ms
+				space = e.MemberSummary.BackfillSpace
+			}
+		} else {
+			for _, id := range e.Members {
+				m := st.Entries[id]
+				if m == nil {
+					continue
+				}
+				var mc []string
+				var ms string
+				if Tagged(st, m) {
+					mc, ms = m.Cats(), m.OriginSpace
+				} else {
+					mc, ms = backfill(st, m, depth+1)
+				}
+				add(mc)
+				if space == "" {
+					space = ms
+				}
 			}
 		}
 	}
@@ -801,46 +854,75 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
-	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay)
-	start := 0
-	if from != nil {
-		start = sort.Search(len(all), func(i int) bool { return before(*from, all[i].key()) })
-	}
+	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay)
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
 	size := 64
-	for i := start; i < len(all); i++ {
+	emit := func(x Entry, k key) bool {
 		if len(res.Entries) == limit {
 			res.HasMore = true
-			break
+			return false
 		}
-		x := entryOf(st, all[i])
 		b, _ := json.Marshal(x)
 		if size+len(b)+1 > MaxBytes && len(res.Entries) > 0 {
 			res.HasMore = true
-			break
+			return false
 		}
 		size += len(b) + 1
 		res.Entries = append(res.Entries, x)
-		k, _ := json.Marshal(all[i].key())
-		if a := base64.RawURLEncoding.EncodeToString(k); len(a) <= MaxAfter {
+		kb, _ := json.Marshal(k)
+		if a := base64.RawURLEncoding.EncodeToString(kb); len(a) <= MaxAfter {
 			res.After = a
 		}
+		return true
 	}
+
+	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
+	// Standing items always have S=true and strictly precede all base.items (S=false).
+	if from == nil || from.S {
+		startStand := 0
+		if from != nil {
+			startStand = sort.Search(len(view.standing), func(i int) bool { return before(*from, view.standing[i].key()) })
+		}
+		for i := startStand; i < len(view.standing); i++ {
+			if !emit(entryOf(st, view.standing[i]), view.standing[i].key()) {
+				goto done
+			}
+		}
+		for i := 0; i < view.baseEnd; i++ {
+			ci := base.items[i]
+			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
+				continue
+			}
+			if !emit(entryOfCompact(st, ci), ci.key()) {
+				goto done
+			}
+		}
+	} else {
+		startBase := sort.Search(view.baseEnd, func(i int) bool { return before(*from, base.items[i].key()) })
+		for i := startBase; i < view.baseEnd; i++ {
+			ci := base.items[i]
+			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
+				continue
+			}
+			if !emit(entryOfCompact(st, ci), ci.key()) {
+				goto done
+			}
+		}
+	}
+done:
 	if !res.HasMore {
 		res.After = ""
 	}
-	return res, n, nil
+	return res, view.counts, nil
 }
 
-// poolCacheKey identifies a built sorted page pool for a given *store.State.
-// Content hashes for sum, extras, and v0.5 read-only views (LedgerItems, Portrait, PersonPortraits) prevent stale
-// hits both when callers allocate fresh slices with identical content (allowing O(1) cache hits across pages) and
-// when callers mutate slices/structs in place (forcing a rebuild).
-type poolCacheKey struct {
+// poolBaseKey identifies the room-independent non-standing compact base pool for a given *store.State.
+// 4K and 16K resident budgets share one base pool (24 B/item, zero cached line strings) and keep only a tiny
+// per-room standing overlay (poolRoomView) on top.
+type poolBaseKey struct {
 	entriesLen         int
 	smallHash          uint64
-	room               int
 	hub                bool
 	hubMost            int
 	today              string
@@ -858,21 +940,41 @@ type poolCacheKey struct {
 	tombstonesHash     [16]byte
 }
 
-type poolCacheEntry struct {
-	key    poolCacheKey
-	all    []item
-	counts Counts
+// poolBase holds the sorted, immutable non-standing compactItem slice shared across resident budgets.
+type poolBase struct {
+	key             poolBaseKey
+	items           []compactItem
+	withheldCurated int
+	withheldExtra   int
 }
 
-const maxPoolCache = 2
+// poolRoomView holds the small per-room standing overlay (typically 20-100 items) over a shared poolBase.
+type poolRoomView struct {
+	room        int
+	standing    []item
+	promotedIDs map[string]bool
+	baseEnd     int
+	counts      Counts
+}
 
-// pagePoolCache caches the sorted item pool and Counts for the active snapshot *store.State so paginated
-// memory.entries RPCs (hundreds of pages over the same snapshot) do not re-scan and re-sort all entries per page.
-// Switching to a new *store.State (after Publish) replaces the active state and releases the old snapshot for GC.
+type poolBaseEntry struct {
+	base  *poolBase
+	views []*poolRoomView
+}
+
+const (
+	maxPoolCache     = 2
+	maxPoolBaseCache = 2
+)
+
+// pagePoolCache caches the shared compact non-standing base pool and per-room standing views for the active
+// snapshot *store.State so paginated 4K and 16K memory.entries RPCs share one compact base instead of duplicating
+// ~17K items and cached line strings across rooms. Switching to a new *store.State replaces the active state and
+// releases the old snapshot for GC.
 var pagePoolCache struct {
-	mu      sync.RWMutex
-	st      *store.State
-	entries []poolCacheEntry
+	mu    sync.RWMutex
+	st    *store.State
+	bases []poolBaseEntry
 }
 
 // ClearPagePoolCache releases any cached *store.State, standing set, and recall skeleton graph references
@@ -881,7 +983,7 @@ var pagePoolCache struct {
 func ClearPagePoolCache() {
 	pagePoolCache.mu.Lock()
 	pagePoolCache.st = nil
-	pagePoolCache.entries = nil
+	pagePoolCache.bases = nil
 	pagePoolCache.mu.Unlock()
 
 	standingCache.Lock()
@@ -896,7 +998,7 @@ func ClearPagePoolCache() {
 // CacheRetained reports whether any package-level snapshot cache currently retains a state or graph pointer.
 func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	pagePoolCache.mu.RLock()
-	poolState = pagePoolCache.st != nil || len(pagePoolCache.entries) > 0
+	poolState = pagePoolCache.st != nil || len(pagePoolCache.bases) > 0
 	pagePoolCache.mu.RUnlock()
 
 	standingCache.Lock()
@@ -907,19 +1009,25 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string) ([]item, Counts) {
-	key := makePoolCacheKey(st, sum, extras, room, asOfDay)
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string) (*poolBase, *poolRoomView) {
+	bkey := makePoolBaseKey(st, sum, extras, asOfDay)
 	if hub {
-		key.hub, key.hubMost = true, hubPoolMost
+		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}
 
 	pagePoolCache.mu.RLock()
 	if pagePoolCache.st == st {
-		for i := range pagePoolCache.entries {
-			if pagePoolCache.entries[i].key == key {
-				all, counts := pagePoolCache.entries[i].all, pagePoolCache.entries[i].counts
-				pagePoolCache.mu.RUnlock()
-				return all, counts
+		for i := range pagePoolCache.bases {
+			be := &pagePoolCache.bases[i]
+			if be.base.key == bkey {
+				for _, v := range be.views {
+					if v.room == room {
+						base, view := be.base, v
+						pagePoolCache.mu.RUnlock()
+						return base, view
+					}
+				}
+				break
 			}
 		}
 	}
@@ -927,39 +1035,51 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 
 	pagePoolCache.mu.Lock()
 	defer pagePoolCache.mu.Unlock()
-	if pagePoolCache.st == st {
-		for i := range pagePoolCache.entries {
-			if pagePoolCache.entries[i].key == key {
-				return pagePoolCache.entries[i].all, pagePoolCache.entries[i].counts
-			}
-		}
-	}
-	all, counts, withheld := buildPagePool(st, sum, extras, room, hub, asOfDay)
-	if hub {
-		all, counts = hubPool(st, all)
-		// The entries left out before the pool was built, and the cold tier's: hubPool's own count is of what it saw.
-		counts.Withheld += withheld + st.ColdPageable()
-	}
 	if pagePoolCache.st != st {
 		pagePoolCache.st = st
-		pagePoolCache.entries = pagePoolCache.entries[:0]
+		pagePoolCache.bases = nil
 	}
-	if len(pagePoolCache.entries) >= maxPoolCache {
-		copy(pagePoolCache.entries, pagePoolCache.entries[1:])
-		pagePoolCache.entries[len(pagePoolCache.entries)-1] = poolCacheEntry{key: key, all: all, counts: counts}
+	baseIdx := -1
+	for i := range pagePoolCache.bases {
+		if pagePoolCache.bases[i].base.key == bkey {
+			baseIdx = i
+			for _, v := range pagePoolCache.bases[i].views {
+				if v.room == room {
+					return pagePoolCache.bases[i].base, v
+				}
+			}
+			break
+		}
+	}
+	if baseIdx < 0 {
+		base := buildPoolBase(st, sum, extras, hub, asOfDay)
+		base.key = bkey
+		if len(pagePoolCache.bases) >= maxPoolBaseCache {
+			copy(pagePoolCache.bases, pagePoolCache.bases[1:])
+			pagePoolCache.bases[len(pagePoolCache.bases)-1] = poolBaseEntry{base: base}
+			baseIdx = len(pagePoolCache.bases) - 1
+		} else {
+			pagePoolCache.bases = append(pagePoolCache.bases, poolBaseEntry{base: base})
+			baseIdx = len(pagePoolCache.bases) - 1
+		}
+	}
+	be := &pagePoolCache.bases[baseIdx]
+	view := buildPoolRoomView(st, be.base, sum, extras, room, hub, asOfDay)
+	if len(be.views) >= maxPoolCache {
+		copy(be.views, be.views[1:])
+		be.views[len(be.views)-1] = view
 	} else {
-		pagePoolCache.entries = append(pagePoolCache.entries, poolCacheEntry{key: key, all: all, counts: counts})
+		be.views = append(be.views, view)
 	}
-	return all, counts
+	return be.base, view
 }
 
-// buildPagePool builds the sorted pool. With admit set (the hub's read), a curated entry hubPool would withhold (not
-// standing, not active) is counted in withheld and left out at once instead of being built, sorted and dropped: the
-// kept items, their order and hubPool's cut are the same, without the transient pool of every entry.
-func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, admit bool, asOfDay string) ([]item, Counts, int) {
+// buildPoolBase builds the room-independent sorted compactItem base pool (24 B/item, zero cached line strings).
+// With hub set, non-active items are counted in withheldCurated/withheldExtra and omitted from items; any item
+// later promoted into a room's standing set is surfaced by buildPoolRoomView and adjusts Withheld accordingly.
+func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay string) *poolBase {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay)
 	// D5 single ownership: track all curated entry IDs owned by a live exported ledger rule so wire triggers
 	// are emitted strictly from the LedgerRule and never duplicated on covered Entry items.
 	ledgerCoveredIDs := make(map[string]bool, len(views.ledger)*2)
@@ -978,28 +1098,33 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		}
 	}
 	size := len(st.Entries)
-	if admit {
-		size = min(size, len(stand)+hubPoolMost)
+	if hub {
+		size = min(size, hubPoolMost+64)
 	}
-	all := make([]item, 0, size+len(extras)+len(views.ledger)+len(views.people)*2+16)
-	var n Counts
-	withheld := 0
+	items := make([]compactItem, 0, size+len(extras)+len(views.ledger)+len(views.people)*2+16)
 	seenIDs := make(map[string]bool, len(st.Entries)+len(extras)+len(views.ledger)+len(views.people)*2)
-	addItem := func(it item) {
+	withheldCurated := 0
+	withheldExtra := 0
+
+	addSynthetic := func(it item) {
 		id := it.id()
 		if id == "" || seenIDs[id] {
 			return
 		}
 		seenIDs[id] = true
-		all = append(all, it)
-		n.Entries++
-		if it.status() == "active" {
-			n.Active++
+		active := it.status() == "active"
+		if hub && !active {
+			withheldExtra++
+			return
 		}
-		if it.standing {
-			n.Standing++
+		var flags uint8
+		if active {
+			flags |= compactActive
 		}
+		cx := &compactExtra{x: *it.x, last: it.last}
+		items = append(items, compactItem{cx: cx, rank: int32(it.rank), flags: flags})
 	}
+
 	for _, e := range st.Entries {
 		if !Pageable(st, e) || !idRe.MatchString(e.ID) {
 			continue
@@ -1011,116 +1136,250 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 		if isEntryTombstoned(e, line, tombstones) {
 			continue
 		}
-		c, standing := stand[e.ID]
-		if admit && !standing && Status(e) != "active" {
-			seenIDs[e.ID] = true
-			withheld++
+		seenIDs[e.ID] = true
+		active := Status(e) == "active"
+		if hub && !active {
+			withheldCurated++
 			continue
 		}
-		it := item{
-			e:           e,
-			ledgerOwned: strings.TrimSpace(e.LedgerRef) != "" || ledgerCoveredIDs[e.ID],
-			rank:        RankAsOf(e, asOfDay),
-			last:        e.Last,
-			line:        line,
-		}
-		if standing {
-			it.standing, it.rank, it.text = true, c.rank, c.text
-		}
-		seenIDs[e.ID] = true
-		all = append(all, it)
-		n.Entries++
-		if Status(e) == "active" {
-			n.Active++
-		}
-		if it.standing {
-			n.Standing++
+		var flags uint8
+		if active {
+			flags |= compactActive
 		}
 		if !Tagged(st, e) {
-			n.Backfilled++
+			flags |= compactBackfilled
 		}
+		if strings.TrimSpace(e.LedgerRef) != "" || ledgerCoveredIDs[e.ID] {
+			flags |= compactLedgerOwned
+		}
+		items = append(items, compactItem{
+			e:     e,
+			rank:  int32(RankAsOf(e, asOfDay)),
+			flags: flags,
+		})
 	}
 	for _, pit := range profileItems(sum, tombstones) {
-		addItem(pit)
+		addSynthetic(pit)
 	}
 	for _, x := range extras {
-		e := x.Entry
-		if !idRe.MatchString(e.ID) || strings.TrimSpace(e.Text) == "" || st.Entries[e.ID] != nil || strings.HasPrefix(e.ID, "profile:") || seenIDs[e.ID] {
+		e, ok := normalizeExtraEntry(st, x, seenIDs)
+		if !ok {
 			continue
 		}
-		e.Text = clip(strings.TrimSpace(e.Text), MaxText)
-		if !facetRe.MatchString(e.Facet) {
-			e.Facet = ""
-		}
-		if !spaceRe.MatchString(e.OriginSpace) {
-			e.OriginSpace = ""
-		}
-		e.Categories = e.Categories[:min(len(e.Categories), MaxCats)]
-		e.Subjects = collectBoundedSubjects(e.Subjects)
-		e.Rank = min(max(e.Rank, 0), 1000)
-		e.Standing = false
-		if c, ok := stand[e.ID]; ok {
-			e.Standing, e.Rank, e.Text = true, c.rank, c.text
-			if x.GuardrailExempt {
-				e.Categories = nil
-				e.OriginSpace = ""
-			}
-		}
-		if e.Standing {
-			e.Triggers = nil
-		} else if e.Triggers != nil {
-			e.Triggers = entry.NormalizeWireTriggerSpec(e.Triggers)
-		}
-		if e.Status == "" {
-			e.Status = "active"
-		}
-		addItem(item{x: &e, standing: e.Standing, rank: e.Rank, last: x.Last})
+		addSynthetic(item{x: &e, standing: false, rank: e.Rank, last: x.Last})
 	}
-	for _, it := range ledgerPoolItems(st, views.ledger, stand, seenIDs) {
-		addItem(it)
+	for _, it := range ledgerPoolItems(st, views.ledger, nil, seenIDs) {
+		addSynthetic(it)
 	}
-	for _, it := range portraitPoolItems(st, views.portrait, stand, seenIDs) {
-		addItem(it)
+	for _, it := range portraitPoolItems(st, views.portrait, nil, seenIDs) {
+		addSynthetic(it)
 	}
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
-		addItem(it)
+		addSynthetic(it)
 	}
-	sort.Slice(all, func(i, j int) bool { return before(all[i].key(), all[j].key()) })
-	return all, n, withheld
+	sort.Slice(items, func(i, j int) bool { return before(items[i].key(), items[j].key()) })
+	if cap(items) > len(items) {
+		trimmed := make([]compactItem, len(items))
+		copy(trimmed, items)
+		items = trimmed
+	}
+	return &poolBase{
+		items:           items,
+		withheldCurated: withheldCurated,
+		withheldExtra:   withheldExtra,
+	}
 }
 
-// hubPool is the sorted pool all cut to what the hub uses (HubPageWith): standing entries, then the active ones, at most
-// HubPoolMost in all's order; the counts are those of what is kept. all is not changed (it may be cached).
-func hubPool(st *store.State, all []item) ([]item, Counts) {
-	out := make([]item, 0, min(len(all), hubPoolMost))
+func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Entry, bool) {
+	e := x.Entry
+	if !idRe.MatchString(e.ID) || strings.TrimSpace(e.Text) == "" || st.Entries[e.ID] != nil || strings.HasPrefix(e.ID, "profile:") || seenIDs[e.ID] {
+		return Entry{}, false
+	}
+	e.Text = clip(strings.TrimSpace(e.Text), MaxText)
+	if !facetRe.MatchString(e.Facet) {
+		e.Facet = ""
+	}
+	if !spaceRe.MatchString(e.OriginSpace) {
+		e.OriginSpace = ""
+	}
+	e.Categories = e.Categories[:min(len(e.Categories), MaxCats)]
+	e.Subjects = collectBoundedSubjects(e.Subjects)
+	e.Rank = min(max(e.Rank, 0), 1000)
+	e.Standing = false
+	if e.Triggers != nil {
+		e.Triggers = entry.NormalizeWireTriggerSpec(e.Triggers)
+	}
+	if e.Status == "" {
+		e.Status = "active"
+	}
+	return e, true
+}
+
+// buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string) *poolRoomView {
+	views := collectV05Views(extras)
+	tombstones := collectRejectedLineages(extras)
+	stand := standingSet(st, extras, room, asOfDay)
+
+	var standingItems []item
+	var promotedIDs map[string]bool
+	promotedWithheld := 0
+
+	if len(stand) > 0 {
+		standingItems = make([]item, 0, len(stand))
+		promotedIDs = make(map[string]bool, len(stand))
+		// Track ID precedence matching buildPoolBase (curated -> profile -> extras -> ledger -> portrait)
+		// without allocating an O(len(st.Entries)) map.
+		taken := make(map[string]bool, len(stand)+len(extras)+len(views.ledger)+16)
+
+		// 1. Curated entries promoted to standing.
+		for id, c := range stand {
+			e := st.Entries[id]
+			if e == nil || !Pageable(st, e) || !idRe.MatchString(e.ID) {
+				continue
+			}
+			line := strings.TrimSpace(recall.Line(e))
+			if line == "" || isEntryTombstoned(e, line, tombstones) {
+				continue
+			}
+			taken[id] = true
+			if hub && Status(e) != "active" {
+				promotedWithheld++
+			} else {
+				promotedIDs[id] = true
+			}
+			standingItems = append(standingItems, item{
+				e:        e,
+				standing: true,
+				rank:     c.rank,
+				last:     e.Last,
+				text:     c.text,
+			})
+		}
+
+		// Record any profile item IDs (typically <= 16) so later synthetic layers respect precedence.
+		for _, pit := range profileItems(sum, tombstones) {
+			if id := pit.id(); id != "" {
+				taken[id] = true
+			}
+		}
+
+		// Check whether a non-curated ID is shadowed by an existing valid curated entry.
+		shadowedByCurated := func(id string) bool {
+			if taken[id] {
+				return true
+			}
+			e := st.Entries[id]
+			if e == nil || !Pageable(st, e) || !idRe.MatchString(e.ID) {
+				return false
+			}
+			line := strings.TrimSpace(recall.Line(e))
+			if line == "" || isEntryTombstoned(e, line, tombstones) {
+				return false
+			}
+			taken[id] = true
+			return true
+		}
+
+		// 2. Extras (overview contracts/principles) promoted to standing.
+		for _, x := range extras {
+			e, ok := normalizeExtraEntry(st, x, taken)
+			if !ok {
+				continue
+			}
+			taken[e.ID] = true
+			if c, ok := stand[e.ID]; ok {
+				if hub && e.Status != "active" {
+					promotedWithheld++
+				} else {
+					promotedIDs[e.ID] = true
+				}
+				e.Standing, e.Rank, e.Text = true, c.rank, c.text
+				e.Triggers = nil
+				if x.GuardrailExempt {
+					e.Categories = nil
+					e.OriginSpace = ""
+				}
+				standingItems = append(standingItems, item{x: &e, standing: true, rank: e.Rank, last: x.Last})
+			}
+		}
+
+		// 3. Ledger items promoted to standing (also record valid ledger IDs in taken for portrait precedence).
+		for _, it := range ledgerPoolItems(st, views.ledger, stand, taken) {
+			id := it.id()
+			if id == "" || shadowedByCurated(id) {
+				continue
+			}
+			taken[id] = true
+			if it.standing {
+				if hub && it.status() != "active" {
+					promotedWithheld++
+				} else {
+					promotedIDs[id] = true
+				}
+				standingItems = append(standingItems, it)
+			}
+		}
+
+		// 4. Portrait standing claims (only emitted when present in stand; not in base.items).
+		for _, it := range portraitPoolItems(st, views.portrait, stand, taken) {
+			id := it.id()
+			if id == "" || !it.standing || shadowedByCurated(id) {
+				continue
+			}
+			taken[id] = true
+			standingItems = append(standingItems, it)
+		}
+
+		sort.Slice(standingItems, func(i, j int) bool { return before(standingItems[i].key(), standingItems[j].key()) })
+	}
+
 	var n Counts
-	for _, it := range all {
-		if !it.standing && it.status() != "active" {
-			n.Withheld++
-			continue
+	if hub {
+		n.Withheld = base.withheldCurated + base.withheldExtra - promotedWithheld + st.ColdPageable()
+		if len(standingItems) > hubPoolMost {
+			n.Capped += len(standingItems) - hubPoolMost
+			standingItems = standingItems[:hubPoolMost]
 		}
-		if len(out) == hubPoolMost {
-			n.Capped++
-			continue
-		}
-		out = append(out, it)
+	}
+	for _, it := range standingItems {
 		n.Entries++
+		n.Standing++
 		if it.status() == "active" {
 			n.Active++
-		}
-		if it.standing {
-			n.Standing++
 		}
 		if it.e != nil && !Tagged(st, it.e) {
 			n.Backfilled++
 		}
 	}
-	if cap(out) > len(out) {
-		trimmed := make([]item, len(out))
-		copy(trimmed, out)
-		out = trimmed
+	baseEnd := 0
+	for i, ci := range base.items {
+		if len(promotedIDs) > 0 && promotedIDs[ci.id()] {
+			continue
+		}
+		if hub && n.Entries >= hubPoolMost {
+			n.Capped++
+			continue
+		}
+		n.Entries++
+		if ci.flags&compactActive != 0 {
+			n.Active++
+		}
+		if ci.flags&compactBackfilled != 0 {
+			n.Backfilled++
+		}
+		baseEnd = i + 1
 	}
-	return out, n
+	if len(promotedIDs) == 0 {
+		promotedIDs = nil
+	}
+	return &poolRoomView{
+		room:        room,
+		standing:    standingItems,
+		promotedIDs: promotedIDs,
+		baseEnd:     baseEnd,
+		counts:      n,
+	}
 }
 
 // status is the protocol status the item is answered with (entryOf: Status for a curated entry, its own for one made
@@ -1135,11 +1394,10 @@ func (it item) status() string {
 	return it.x.Status
 }
 
-func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int, asOfDay string) poolCacheKey {
-	k := poolCacheKey{
+func makePoolBaseKey(st *store.State, sum *profile.Summary, extras []Extra, asOfDay string) poolBaseKey {
+	k := poolBaseKey{
 		entriesLen: len(st.Entries),
 		smallHash:  smallStateFingerprint(st),
-		room:       room,
 		today:      asOfDay,
 		hasSum:     sum != nil,
 		extrasLen:  len(extras),
@@ -2431,6 +2689,17 @@ func profileItems(sum *profile.Summary, tombstones []entry.LineageTombstone) []i
 	return out
 }
 
+func entryOfCompact(st *store.State, ci compactItem) Entry {
+	if ci.cx != nil {
+		return ci.cx.x
+	}
+	return entryOf(st, item{
+		e:           ci.e,
+		rank:        int(ci.rank),
+		ledgerOwned: ci.flags&compactLedgerOwned != 0,
+	})
+}
+
 // entryOf is what the protocol carries of an entry, with its categories and space (Tags). A space slug the protocol
 // would refuse is left out; the entry's categories still grade it.
 func entryOf(st *store.State, it item) Entry {
@@ -2440,10 +2709,7 @@ func entryOf(st *store.State, it item) Entry {
 	e := it.e
 	text := it.text
 	if text == "" {
-		line := it.line
-		if line == "" {
-			line = strings.TrimSpace(recall.Line(e))
-		}
+		line := strings.TrimSpace(recall.Line(e))
 		if !it.standing {
 			if q := QuoteWith(st, e); q != "" {
 				text = clip(line, MaxText-utf8.RuneCountInString(q)-1) + " " + q

@@ -34,6 +34,19 @@ type BuildOptions struct {
 // Build deterministically compiles the 10-dimension Portrait from st and opts.
 // It never calls a model and never mutates st.
 func Build(st *store.State, opts BuildOptions) *Portrait {
+	p, _ := buildWithKeep(st, opts, false)
+	return p
+}
+
+// KeepEntryIDs returns the exact set of st.Entries IDs that contribute to Build(st, opts) (surviving claims,
+// merged duplicate claims, claims that suppress re-attachment of Existing entries, and the latest-day entry when
+// opts.DataThrough is empty). Used by v0.8 B″-min sidecar keep tightening to avoid pinning dropped candidates.
+func KeepEntryIDs(st *store.State, opts BuildOptions) map[string]bool {
+	_, keep := buildWithKeep(st, opts, true)
+	return keep
+}
+
+func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portrait, map[string]bool) {
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -49,6 +62,19 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 	p.Day = now.UTC().Format("2006-01-02")
 	p.DataThrough = strings.TrimSpace(opts.DataThrough)
 	p.Mode = ModeDeterministic
+
+	var keep map[string]bool
+	if collectKeep {
+		keep = map[string]bool{}
+	}
+	keepID := func(id string) {
+		if !collectKeep || id == "" {
+			return
+		}
+		if b := baseEntryID(id); b != "" {
+			keep[b] = true
+		}
+	}
 
 	// Seed shared lineage rejection tombstones from Existing and external ledger tombstones (v0.6 P0-8).
 	if opts.Existing != nil {
@@ -79,20 +105,23 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 	}
 
 	type rawClaim struct {
-		claim    PortraitClaim
-		priority int
-		weight   int
+		claim      PortraitClaim
+		priority   int
+		weight     int
+		srcEntryID string
 	}
 	byDim := map[string][]rawClaim{}
 	maxDataDay := p.DataThrough
+	maxDayEntryID := ""
 
-	recordDay := func(day string) {
+	recordDay := func(day, entryID string) {
 		day = strings.TrimSpace(day)
 		if len(day) >= 10 {
 			day = day[:10]
 		}
 		if len(day) == 10 && day > maxDataDay {
 			maxDataDay = day
+			maxDayEntryID = entryID
 		}
 	}
 
@@ -109,8 +138,8 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 			if !ok {
 				continue
 			}
-			recordDay(e.Last)
-			byDim[cl.Dimension] = append(byDim[cl.Dimension], rawClaim{claim: cl, priority: prio, weight: wt})
+			recordDay(e.Last, id)
+			byDim[cl.Dimension] = append(byDim[cl.Dimension], rawClaim{claim: cl, priority: prio, weight: wt, srcEntryID: id})
 		}
 	}
 
@@ -120,21 +149,28 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 		if !ok {
 			continue
 		}
-		recordDay(lr.LastEvidenceAt)
+		recordDay(lr.LastEvidenceAt, "")
 		byDim[cl.Dimension] = append(byDim[cl.Dimension], rawClaim{claim: cl, priority: prio, weight: wt})
 	}
 
 	// 3. Re-attach any user-authored/edited claims from Existing that no longer have a matching state entry.
-	seenFromBuild := map[string]bool{}
-	var allBuilt []PortraitClaim
+	seenFromBuild := map[string]string{} // claim ID -> srcEntryID (or "non-entry")
+	type builtRef struct {
+		claim      PortraitClaim
+		srcEntryID string
+	}
+	var allBuilt []builtRef
 	for _, list := range byDim {
 		for _, rc := range list {
-			seenFromBuild[rc.claim.ID] = true
-			allBuilt = append(allBuilt, rc.claim)
+			if _, exists := seenFromBuild[rc.claim.ID]; !exists {
+				seenFromBuild[rc.claim.ID] = rc.srcEntryID
+			}
+			allBuilt = append(allBuilt, builtRef{claim: rc.claim, srcEntryID: rc.srcEntryID})
 		}
 	}
 	for id, old := range existingByID {
-		if seenFromBuild[id] {
+		if srcID, ok := seenFromBuild[id]; ok {
+			keepID(srcID)
 			continue
 		}
 		if old.Status == entry.PortraitStatusRejected {
@@ -146,7 +182,8 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 		// Skip re-attaching if a rebuilt claim in the same dimension already covers this lineage.
 		covered := false
 		for _, built := range allBuilt {
-			if built.Dimension == old.Dimension && (claimsShareLedgerRef(built, old) || claimsShareEvidenceHalf(built, old)) {
+			if built.claim.Dimension == old.Dimension && (claimsShareLedgerRef(built.claim, old) || claimsShareEvidenceHalf(built.claim, old)) {
+				keepID(built.srcEntryID)
 				covered = true
 				break
 			}
@@ -217,6 +254,7 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 				}
 			}
 			if len(matchIdxs) > 0 {
+				keepID(rc.srcEntryID)
 				first := matchIdxs[0]
 				merged := mergeDuplicateClaims(kept[first], cl)
 				for _, extraIdx := range matchIdxs[1:] {
@@ -246,6 +284,7 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 			if cl.Status == entry.PortraitStatusRejected && len(kept) >= MaxClaimsPerDim*2 {
 				continue
 			}
+			keepID(rc.srcEntryID)
 			kept = append(kept, cl)
 		}
 		// Final belt-and-suspenders tombstone & mandatory quote gate pass across kept claims.
@@ -256,6 +295,11 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 			}
 			enforceClaimInvariants(&kept[k], spec)
 			enforceConfirmedQuoteGate(&kept[k], spec)
+			if collectKeep {
+				for _, eid := range ClaimBaseEvidenceIDs(kept[k]) {
+					keepID(eid)
+				}
+			}
 		}
 		sort.SliceStable(kept, func(a, b int) bool {
 			return statusOrder(kept[a].Status) < statusOrder(kept[b].Status)
@@ -267,13 +311,14 @@ func Build(st *store.State, opts BuildOptions) *Portrait {
 
 	if p.DataThrough == "" && maxDataDay != "" {
 		p.DataThrough = maxDataDay
+		keepID(maxDayEntryID)
 	}
 	// Deterministic BioOverview & BioSentences are composed STRICTLY from confirmed claims in the 5 general dimensions
 	// (0 sensitive claims, 0 proposed claims, 0 ops/collab rules).
 	p.BioOverview, p.BioSentences = buildDeterministicBio(p, zh)
 	p.recount()
 	p.BasisHash = computeBasisHash(lang, basisClaims, p.RejectedLineages)
-	return p
+	return p, keep
 }
 
 func statusOrder(s string) int {
@@ -880,8 +925,44 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 			cands = append(cands, candQuote{tier: tier, quote: pq, normQ: nq})
 		}
 		if cur.depth < maxDepth && len(e.Members) > 0 {
+			missingMember := false
 			for _, mid := range e.Members {
-				enqueue(mid, cur.depth+1)
+				if st.Entries[mid] != nil {
+					enqueue(mid, cur.depth+1)
+				} else {
+					missingMember = true
+				}
+			}
+			if missingMember && e.MemberSummary != nil {
+				for _, mpq := range e.MemberSummary.PortraitQuotes {
+					if cur.depth+mpq.Depth > maxDepth {
+						continue
+					}
+					q := strings.TrimSpace(st.QuoteOf(entry.Evidence{Quote: mpq.Quote, QuoteRef: mpq.QuoteRef}))
+					if q == "" {
+						continue
+					}
+					cleaned := clipRunes(cleanLine(q), 180)
+					nq := norm.Q(cleaned)
+					if nq == "" {
+						continue
+					}
+					pq := PortraitQuote{
+						Text:   cleaned,
+						Ref:    mpq.Ref,
+						Day:    mpq.Day,
+						Source: mpq.Source,
+					}
+					if idx, dup := seenNorm[nq]; dup {
+						prev := cands[idx]
+						if mpq.Tier < prev.tier || (mpq.Tier == prev.tier && pq.Day > prev.quote.Day) {
+							cands[idx] = candQuote{tier: mpq.Tier, quote: pq, normQ: nq}
+						}
+						continue
+					}
+					seenNorm[nq] = len(cands)
+					cands = append(cands, candQuote{tier: mpq.Tier, quote: pq, normQ: nq})
+				}
 			}
 		}
 	}

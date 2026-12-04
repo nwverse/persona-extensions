@@ -260,10 +260,38 @@ func count(st *store.State, ids []string, cutoff string) tally {
 			add(&t.scenes, "s:"+ev.group)
 			add(&t.groups, ev.group)
 			add(&t.sources, ev.key)
-			add(&t.uniqueQuotes, ev.quoteKey)
+			add(&t.uniqueQuotes, entry.QuoteNormHash(ev.quoteKey))
 			add(&t.weeks, isoWeek(ev.day))
 			if ev.day > t.last {
 				t.last = ev.day
+			}
+		}
+		if e.MemberSummary != nil && e.MemberSummary.Overview != nil {
+			ov := e.MemberSummary.Overview
+			for _, pt := range ov.Projects {
+				if cutoff == "" || pt.MinDay < cutoff {
+					add(&t.scenes, "p:"+pt.Name)
+					add(&t.projects, pt.Name)
+				}
+			}
+			for _, pl := range ov.People {
+				if cutoff == "" || pl.MinDay < cutoff {
+					add(&t.people, pl.Name)
+				}
+			}
+			for _, src := range ov.Sources {
+				if src.Day == "" || (cutoff != "" && src.Day >= cutoff) {
+					continue
+				}
+				quoted = true
+				add(&t.scenes, "s:"+src.Group)
+				add(&t.groups, src.Group)
+				add(&t.sources, src.Ref+"@"+src.Day)
+				add(&t.uniqueQuotes, src.QuoteHash)
+				add(&t.weeks, isoWeek(src.Day))
+				if src.Day > t.last {
+					t.last = src.Day
+				}
 			}
 		}
 		for _, p := range projects(e) {
@@ -335,6 +363,22 @@ func contractHard(st *store.State, ids []string, cutoff string) (hard bool, viol
 			if isCorr {
 				corrDays[ev.Day] = true
 				if contractHardCue.MatchString(st.QuoteOf(ev)) {
+					cueHits++
+				}
+			}
+		}
+		if depth == 0 && e.MemberSummary != nil && e.MemberSummary.Overview != nil {
+			ov := e.MemberSummary.Overview
+			if ov.HasUserConfirmed {
+				userConfirmed = true
+			}
+			for _, d := range ov.CorrDays {
+				if d != "" && (cutoff == "" || d < cutoff) {
+					corrDays[d] = true
+				}
+			}
+			for _, d := range ov.CueDays {
+				if d != "" && (cutoff == "" || d < cutoff) {
 					cueHits++
 				}
 			}

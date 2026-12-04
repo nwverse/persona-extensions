@@ -99,7 +99,7 @@ func TestMemprofProdAndOfflineEndToEnd(t *testing.T) {
 	outDir := t.TempDir()
 	err := memprofCmd([]string{
 		"-state-dir", snapDir,
-		"-mode", "both",
+		"-mode", "all",
 		"-memguard", "none",
 		"-cases", casesPath,
 		"-budgets", "4096,16384",
@@ -121,8 +121,11 @@ func TestMemprofProdAndOfflineEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		t.Fatalf("unmarshal memprof json: %v", err)
 	}
-	if rep.Prod == nil || rep.Offline == nil {
-		t.Fatalf("expected both prod and offline sections in memprof report")
+	if rep.Prod == nil || rep.Daily == nil || rep.Offline == nil {
+		t.Fatalf("expected prod, daily, and offline sections in memprof report")
+	}
+	if len(rep.Daily.Stages) < 6 || rep.Daily.FullEntriesAfterCold != 3 {
+		t.Fatalf("unexpected daily memprof stages=%d entries=%d", len(rep.Daily.Stages), rep.Daily.FullEntriesAfterCold)
 	}
 	if len(rep.Prod.Stages) < 7 {
 		t.Fatalf("expected >=7 prod stages, got %d", len(rep.Prod.Stages))

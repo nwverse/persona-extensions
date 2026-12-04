@@ -33,6 +33,10 @@ func NonS6UserQuoteCount(st *store.State, e *entry.Entry) int {
 			}
 		}
 	}
+	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
+		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
+		n += e.MemberSummary.Ledger.Hydrate.NonS6Quotes
+	}
 	return n
 }
 

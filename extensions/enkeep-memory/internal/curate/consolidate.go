@@ -118,6 +118,27 @@ func overlaps(a, b []entry.Scope) bool {
 	return false
 }
 
+// SimulateDailyReadOnlyPass exercises the read-only in-memory matching/grouping workload of a Daily
+// consolidation pass (pending action scan + candidatePool lookups) over a full in-memory State after
+// AcquireCold without mutating s or calling any model (used by memprof -mode daily, P0-9).
+func SimulateDailyReadOnlyPass(s *store.State, day string) (pendingActions, candidateMatches int) {
+	if s == nil {
+		return 0, 0
+	}
+	byFacet := pending(s, day)
+	for _, f := range entry.Facets {
+		as := byFacet[f]
+		pendingActions += len(as)
+		for i, a := range as {
+			if i >= 64 {
+				break
+			}
+			candidateMatches += len(candidatePool(s, a))
+		}
+	}
+	return pendingActions, candidateMatches
+}
+
 // candidatePool is what an action may be filed under: entries of its facet and scope (for a person's card line, of
 // the same person; for a fact, the facts about the same subject), the user's own and the hand-written ones included,
 // and deleted ones (filing into one drops the action: the same content again).

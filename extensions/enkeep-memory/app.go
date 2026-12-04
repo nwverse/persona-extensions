@@ -61,6 +61,7 @@ type app struct {
 	rerunsMu               sync.Mutex          // the queued reruns' file (rerun_queue.go)
 	done                   []doneWrite         // the last actions.do answers by request id (tools.go doOnce)
 	ov                     *overview.Holder    // the periodic overview's state (overview_app.go); nil: off
+	ledMu                  sync.RWMutex        // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
 	led                    *ledger.Holder      // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
 	portraitMu             sync.RWMutex        // protects portraitSnap
 	portraitSnap           *portrait.Portrait  // cached portrait.json snapshot for lock-free UI & memory.entries reads
@@ -1407,36 +1408,56 @@ func (a *app) openLedger(dir string) {
 		log.Printf("enkeep-memory: ledger state not read, ledger off until fixed: %v", err)
 		return
 	}
+	a.ledMu.Lock()
 	a.led = h
+	a.ledMu.Unlock()
 }
 
 func (a *app) ensureLedger() *ledger.Holder {
-	if a.led != nil {
-		return a.led
+	a.ledMu.RLock()
+	h := a.led
+	a.ledMu.RUnlock()
+	if h != nil {
+		return h
 	}
 	if a.c != nil && a.c.St != nil && a.c.St.Dir != "" {
 		a.openLedger(a.c.St.Dir)
 	}
-	return a.led
+	a.ledMu.RLock()
+	h = a.led
+	a.ledMu.RUnlock()
+	return h
+}
+
+func (a *app) ledgerHolder() *ledger.Holder {
+	if a == nil {
+		return nil
+	}
+	a.ledMu.RLock()
+	h := a.led
+	a.ledMu.RUnlock()
+	return h
 }
 
 func (a *app) ledgerSnapshot() *ledger.State {
-	if a.led == nil {
+	h := a.ledgerHolder()
+	if h == nil {
 		return nil
 	}
-	return a.led.Snapshot()
+	return h.Snapshot()
 }
 
 func (a *app) reloadLedger() {
-	if a.led == nil {
+	h := a.ledgerHolder()
+	if h == nil {
 		return
 	}
-	prev := a.ledgerSnapshot()
-	if err := a.led.Reload(); err != nil {
+	prev := h.Snapshot()
+	if err := h.Reload(); err != nil {
 		log.Printf("enkeep-memory: ledger reload: %v", err)
 		return
 	}
-	next := a.ledgerSnapshot()
+	next := h.Snapshot()
 	if next != prev && (prev == nil || next == nil || prev.UpdatedAt != next.UpdatedAt || len(prev.Rules) != len(next.Rules)) {
 		a.invalidateMemoryCaches()
 	}

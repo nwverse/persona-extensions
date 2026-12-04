@@ -88,5 +88,8 @@ func (e *Entry) Clone() *Entry {
 	if e.Triggers != nil {
 		cp.Triggers = e.Triggers.Clone()
 	}
+	if e.MemberSummary != nil {
+		cp.MemberSummary = e.MemberSummary.Clone()
+	}
 	return &cp
 }

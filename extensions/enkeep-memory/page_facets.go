@@ -670,8 +670,10 @@ func (a *app) peopleCardInput(st *store.State, today string) people.Input {
 			}
 			return strings.TrimPrefix(p, "person:")
 		},
-		Due:     map[string]bool{},
-		Overdue: map[string]bool{},
+		Due:           map[string]bool{},
+		Overdue:       map[string]bool{},
+		ColdForPerson: st.ColdEntriesForPerson,
+		ColdEntryByID: st.ColdEntryByID,
 	}
 	for _, e := range st.Entries {
 		if e == nil || !e.Live() || e.Commitment == nil || e.Commitment.Done != "" {
@@ -800,6 +802,10 @@ func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Se
 	}
 
 	in := a.peopleCardInput(st, today)
+	if loader := st.NewColdPersonLoader(); loader != nil {
+		defer loader.Close()
+		in.ColdForPerson = loader.ForPerson
+	}
 	idx := people.NewCardIndex(in)
 	focusList := people.FocusRoster(st.Contacts, focusLimit, today)
 	allRanked := people.Ranked(st.Contacts)

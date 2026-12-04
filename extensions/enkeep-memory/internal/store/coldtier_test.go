@@ -85,7 +85,7 @@ func TestColdTierRoundTripIsLossless(t *testing.T) {
 	}
 	rep := st.LastRetier()
 	st.Unlock()
-	wantCold := []string{"e-cand-low", "e-cand-old", "e-dormant", "e-retired"}
+	wantCold := []string{"e-cand-low", "e-cand-old", "e-dormant", "e-member", "e-retired"}
 	if rep == nil || rep.ColdEntries != len(wantCold) {
 		t.Fatalf("retier report = %+v, want %d cold", rep, len(wantCold))
 	}
@@ -94,10 +94,16 @@ func TestColdTierRoundTripIsLossless(t *testing.T) {
 			t.Fatalf("%s still hot after re-tiering", id)
 		}
 	}
-	for _, id := range []string{"e-stable", "e-cand-high", "e-cand-pinned", "e-member", "e-class", "e-kept"} {
+	for _, id := range []string{"e-stable", "e-cand-high", "e-cand-pinned", "e-class", "e-kept"} {
 		if st.S.Entries[id] == nil {
 			t.Fatalf("%s left the hot tier", id)
 		}
+	}
+	if st.S.Entries["e-class"].MemberSummary == nil {
+		t.Fatal("e-class missing MemberSummary after member moved to cold")
+	}
+	if st.S.MinReaderVersion != CurrentReaderVersion {
+		t.Fatalf("MinReaderVersion = %d, want %d", st.S.MinReaderVersion, CurrentReaderVersion)
 	}
 	if d := st.S.Digests["chats/team-alpha@2026-11-28"]; d == nil || d.Points != nil || d.Items != nil || d.Key != "k1" {
 		t.Fatalf("digest body not externalized with its key kept: %+v", d)
@@ -488,11 +494,21 @@ func TestColdEligibleRules(t *testing.T) {
 			e.Flags = []string{"durable"}
 			return e
 		}(), false},
-		{"people card stays", func() *entry.Entry {
-			e := coldTestEntry("g", entry.Dormant, "2026-01-01")
+		{"stable people stays", func() *entry.Entry {
+			e := coldTestEntry("g-stable", entry.Stable, "2026-01-01")
 			e.Facet = entry.People
 			return e
 		}(), false},
+		{"dormant people goes cold", func() *entry.Entry {
+			e := coldTestEntry("g-dormant", entry.Dormant, "2026-01-01")
+			e.Facet = entry.People
+			return e
+		}(), true},
+		{"retired people goes cold", func() *entry.Entry {
+			e := coldTestEntry("g-retired", entry.Retired, "2026-01-01")
+			e.Facet = entry.People
+			return e
+		}(), true},
 		{"ledger-linked stays", func() *entry.Entry {
 			e := coldTestEntry("h", entry.Dormant, "2026-01-01")
 			e.LedgerRef = "R-1"

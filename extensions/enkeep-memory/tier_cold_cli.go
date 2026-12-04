@@ -26,9 +26,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -353,6 +355,7 @@ func tierColdExits(dir, promoteMode string) (map[string]string, error) {
 	if len(proj.Contacts) > 0 {
 		carrier.PersonPortraits = exportPersonPortraitsFromState(proj, day, 0, "zh-Hans", true)
 		out["person_portraits"] = jsonSHA256(carrier.PersonPortraits)
+		out["longtail_person_cards"] = hashLongTailPersonCards(proj, day, "zh-Hans")
 	}
 	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
 		extras = append(extras, carrier)
@@ -414,6 +417,66 @@ func rejectedLineagesOf(ls *ledger.State) []entry.LineageTombstone {
 		return nil
 	}
 	return ls.RejectedLineages
+}
+
+// hashLongTailPersonCards builds and renders every non-Focus contact card (reading cold people entries on demand via
+// the v2 person_index segment) and returns the SHA-256 of the deterministic concatenation of cards and rendered pages.
+func hashLongTailPersonCards(st *store.State, day, lang string) string {
+	if st == nil || len(st.Contacts) == 0 {
+		return ""
+	}
+	in := people.Input{
+		Entries:       st.Entries,
+		Contacts:      st.Contacts,
+		Merges:        st.PersonMerges,
+		GraphMerges:   graph.PersonMergesFromGraph(st),
+		Switches:      st.Switches,
+		Rhythm:        st.Rhythm,
+		QuoteOf:       st.QuoteOf,
+		Today:         day,
+		ColdForPerson: st.ColdEntriesForPerson,
+		ColdEntryByID: st.ColdEntryByID,
+	}
+	if loader := st.NewColdPersonLoader(); loader != nil {
+		defer loader.Close()
+		in.ColdForPerson = loader.ForPerson
+	}
+	idx := people.NewCardIndex(in)
+	focusKeys := map[string]bool{}
+	for _, ct := range people.FocusRoster(st.Contacts, people.DefaultFocusLimit, day) {
+		if ct == nil {
+			continue
+		}
+		focusKeys[idx.Key(ct.Person)] = true
+	}
+	h := sha256.New()
+	seen := map[string]bool{}
+	for _, ct := range people.Ranked(st.Contacts) {
+		if ct == nil {
+			continue
+		}
+		key := idx.Key(ct.Person)
+		if focusKeys[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		card := idx.BuildCard(ct.Person)
+		if card == nil {
+			continue
+		}
+		page := people.RenderPage(card, people.Options{Inferred: true, Today: day, Lang: lang})
+		// Compare every card field affecting rendered output (Actions counts dead retired entries that
+		// CompactState may archive out of state.json; live lines, quotes, pending, hidden, and RenderPage must match 100%).
+		cp := *card
+		cp.Actions = 0
+		b1, _ := json.Marshal(&cp)
+		b2, _ := json.Marshal(page)
+		h.Write(b1)
+		h.Write([]byte{'\n'})
+		h.Write(b2)
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // tierColdUnion is the content of a state directory read in full (store.Load: hot and cold merged).

@@ -2443,6 +2443,9 @@ func standingForbidden(st *store.State, e *entry.Entry) bool {
 	}
 	// For non-work facets, also block if any live member is sensitive or space-confined.
 	if st != nil && !entry.IsWorkMethodFacet(e.Facet) {
+		if e.MemberSummary != nil && e.MemberSummary.ColdSensitiveLive {
+			return true
+		}
 		for _, mid := range e.Members {
 			if m := st.Entries[mid]; m != nil && m.Live() {
 				if mc, ms, _ := Tags(st, m); len(mc) > 0 || ms != "" {

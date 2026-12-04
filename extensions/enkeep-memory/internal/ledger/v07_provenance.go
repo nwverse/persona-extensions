@@ -209,6 +209,56 @@ func CollectLeafProvenanceV07(st *store.State, roots []string) RuleProvenanceV07
 			}
 		}
 	}
+	// Supplement with cold direct leaf events projected on hot Class roots (MemberSummary).
+	if st != nil {
+		seenRoot := map[string]bool{}
+		for _, id := range roots {
+			b := BaseEntryID(id)
+			if b == "" || seenRoot[b] {
+				continue
+			}
+			seenRoot[b] = true
+			root := st.Entries[b]
+			if root == nil || root.Grain != entry.Class || root.MemberSummary == nil || root.MemberSummary.Ledger == nil {
+				continue
+			}
+			for _, ml := range root.MemberSummary.Ledger.Leaves {
+				if st.Entries[ml.LeafID] != nil {
+					continue // hot leaf already scanned above
+				}
+				key := ml.Day + "|" + ml.Ref
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				p.Events = append(p.Events, LeafEvent{Day: ml.Day, Ref: ml.Ref, LeafID: ml.LeafID, SceneType: ml.SceneType})
+				p.Days = addSortedUnique(p.Days, ml.Day)
+				if w := entry.ISOWeekOfDay(ml.Day); w != "" {
+					p.UserWeeks = addSortedUnique(p.UserWeeks, w)
+				}
+				if ml.SceneType != "" {
+					p.SceneTypes = addSortedUnique(p.SceneTypes, ml.SceneType)
+				}
+				qid := ml.LeafID
+				if ml.QuoteRef != "" {
+					qid = ml.QuoteRef
+				}
+				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+					p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+				}
+				if ml.Workspace != "" {
+					workspaces[ml.Workspace] = true
+				}
+				if !slices.Contains(p.Leaves, ml.LeafID) {
+					p.Leaves = append(p.Leaves, ml.LeafID)
+				}
+				if ml.Domain != "" {
+					domains[ml.Domain] = true
+				}
+			}
+		}
+		sort.Strings(p.Leaves)
+	}
 	if len(domains) >= 2 {
 		p.SceneTypes = addSortedUnique(p.SceneTypes, entry.SceneCrossDomain)
 	}
@@ -351,7 +401,9 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 			if st != nil {
 				ident = norm.Q(st.QuoteOf(ev))
 			}
-			if ident == "" {
+			if ident != "" {
+				ident = "qh:" + entry.QuoteNormHash(ident)
+			} else {
 				ident = "ref:" + strings.TrimSpace(ev.Ref)
 			}
 			key := d + "|" + ident
@@ -362,6 +414,44 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 			events = append(events, SightingEvent{ID: CanonicalSightingID(leaf.ID, d, ev.Ref), Day: d})
 			if from == "" || d >= from {
 				inWindow[d] = true
+			}
+		}
+	}
+	if st != nil {
+		seenRoot := map[string]bool{}
+		for _, id := range roots {
+			b := BaseEntryID(id)
+			if b == "" || seenRoot[b] {
+				continue
+			}
+			seenRoot[b] = true
+			root := st.Entries[b]
+			if root == nil || root.Grain != entry.Class || root.MemberSummary == nil || root.MemberSummary.Ledger == nil {
+				continue
+			}
+			for _, ml := range root.MemberSummary.Ledger.Leaves {
+				if !ml.IsCorr || st.Entries[ml.LeafID] != nil {
+					continue
+				}
+				d := ml.Day
+				if len(d) != 10 || (asOf != "" && d > asOf) {
+					continue
+				}
+				ident := ""
+				if ml.QuoteHash != "" {
+					ident = "qh:" + ml.QuoteHash
+				} else {
+					ident = "ref:" + strings.TrimSpace(ml.Ref)
+				}
+				key := d + "|" + ident
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				events = append(events, SightingEvent{ID: CanonicalSightingID(ml.LeafID, d, ml.Ref), Day: d})
+				if from == "" || d >= from {
+					inWindow[d] = true
+				}
 			}
 		}
 	}
@@ -434,6 +524,17 @@ func ScoreClasses(st *store.State, text string, roots []string, th ClassThreshol
 			j, o := norm.Jaccard(text, ct), norm.Overlap(text, ct)
 			cands = append(cands, ClassCandidate{ClassID: mid, AbstractID: b, Jaccard: round3(j), Overlap: round3(o),
 				Pass: th.Pass(j, o), Boundary: th.Boundary(j, o)})
+		}
+		if a.MemberSummary != nil && a.MemberSummary.Ledger != nil {
+			for _, cc := range a.MemberSummary.Ledger.ClassCands {
+				if seen[cc.ID] {
+					continue
+				}
+				seen[cc.ID] = true
+				j, o := norm.Jaccard(text, cc.Text), norm.Overlap(text, cc.Text)
+				cands = append(cands, ClassCandidate{ClassID: cc.ID, AbstractID: b, Jaccard: round3(j), Overlap: round3(o),
+					Pass: th.Pass(j, o), Boundary: th.Boundary(j, o)})
+			}
 		}
 	}
 	sort.Slice(cands, func(i, j int) bool {

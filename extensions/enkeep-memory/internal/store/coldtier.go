@@ -18,44 +18,49 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 )
 
-// Cold tier (v0.7 scheme B′): a zero-dependency two-tier layout of the curated entries.
+// Cold tier (v0.8 scheme B″-min): a zero-dependency two-tier layout of the curated entries.
 //
 // The hot state.json keeps what the exits (memory.entries, the standing compile, the ledger and portrait views) can
 // reach: stable and shifting entries, everything the user owns, pinned, edited, marked or tied to the ledger, the
-// high-signal recent candidates, and every entry any of those (or the ledger, overview and portrait sidecars, through
-// the keep hook) points at. Retired, dormant, older and low-signal candidates move with their evidence into append-only
-// segment files under cold/; the bodies of the recent day digests move there too, their keys staying hot as the
-// idempotency marks. cold/manifest.json names the generation and every segment with its SHA-256; a new generation is
-// written in full (segments first, then the manifest by atomic rename) before state.json shrinks, so a crash at any
-// point leaves either the old or the new tier readable, and an id found both in state.json and in a segment is always
-// taken from state.json (hot wins).
+// high-signal recent candidates, and sidecar-referenced or parent/merge-referenced entries. Members and Counters
+// transitive closures are broken via compact read-only MemberSummary projections on hot parent entries. People entries
+// follow the unified hot boundary, with cold person cards resolved on demand via the v2 person_index segment.
+// Retired, dormant, older and low-signal candidates move with their evidence into append-only segment files under
+// cold/; the bodies of the recent day digests move there too, their keys staying hot as the idempotency marks.
+// cold/manifest.json names the generation and every segment with its SHA-256; a new generation is written in full
+// (segments first, then the manifest by atomic rename) before state.json shrinks, so a crash at any point leaves
+// either the old or the new tier readable, and an id found both in state.json and in a segment is always taken from
+// state.json (hot wins).
 //
-// state.json keeps the 0.6.2 shape: an older binary reads it as a smaller state and starts; the segments are files it
-// does not know. Curation passes that match, merge, settle or forget entries load the cold tier back (AcquireCold) and
-// re-tier on release; the exits read the hot tier only.
+// Hot state.json records min_reader_version so older or incompatible readers fail explicitly instead of silently
+// degrading. Running tier-cold -rehydrate merges every cold entry and digest body back into a single-file state.json,
+// clears MemberSummary and min_reader_version, and removes the cold tier for lossless rollback.
 
 const (
 	// ColdDirName is the cold tier's directory beside state.json.
 	ColdDirName = "cold"
 	// ColdManifestName is the cold tier's manifest file in ColdDirName.
 	ColdManifestName = "manifest.json"
-	// ColdFormatVersion is the manifest and segment format version.
-	ColdFormatVersion = 1
+	// ColdFormatVersion is the manifest and segment format version (v2 adds person_index only).
+	ColdFormatVersion = 2
 	// ColdCandidateHotDays is how long a low-signal candidate stays hot after it was last seen.
 	ColdCandidateHotDays = 30
 	// ColdPolicyName names the selection rule written into the manifest.
-	ColdPolicyName = "b-prime-v1"
+	ColdPolicyName = "b-double-prime-min-v2"
 	// ColdTierMinEntries is the entry count from which a release writes the first cold generation by itself: a
 	// smaller state stays a single file (the tier pays off only for large states). ENKEEP_COLD_TIER=on starts it at
 	// any size; once a generation exists every release re-tiers.
 	ColdTierMinEntries = 20000
 
-	coldKindEntries  = "entries"
-	coldKindEvidence = "evidence"
-	coldKindDigests  = "digest_bodies"
-	coldKindTemplate = "template_refs"
+	coldKindEntries     = "entries"
+	coldKindEvidence    = "evidence"
+	coldKindDigests     = "digest_bodies"
+	coldKindTemplate    = "template_refs"
+	coldKindPersonIndex = "person_index"
 
 	coldSegMaxLine = 64 << 20
 )
@@ -76,6 +81,7 @@ type ColdCounts struct {
 	Evidence     int            `json:"evidence"`
 	DigestBodies int            `json:"digest_bodies"`
 	TemplateKeys int            `json:"template_keys"`
+	PersonKeys   int            `json:"person_keys,omitempty"`
 	// Pageable counts the cold entries memory.entries would have listed and the hub left out (live candidate and
 	// dormant entries): what the hub read's "withheld" figure reports beside the hot ones.
 	Pageable int `json:"pageable"`
@@ -121,6 +127,7 @@ type EntryView interface {
 type ColdStore interface {
 	Manifest() *ColdManifest
 	LookupEntry(id string) (*entry.Entry, bool, error)
+	LookupPersonEntries(persons []string, aliasTokens map[string]bool) ([]*entry.Entry, error)
 	StreamEntries(fn func(e *entry.Entry) error) error
 	StreamDigestBodies(fn func(key string, points []Point, items []string) error) error
 }
@@ -139,6 +146,22 @@ type coldDigestRec struct {
 type coldTemplateRec struct {
 	K    string   `json:"k"`
 	Refs []string `json:"refs"`
+}
+
+// coldPersonLoc records one cold entry's exact byte ranges inside the entries and evidence segments.
+type coldPersonLoc struct {
+	ID string `json:"id"`
+	EO int64  `json:"eo"`
+	EL int    `json:"el"`
+	VO int64  `json:"vo,omitempty"`
+	VL int    `json:"vl,omitempty"`
+}
+
+// coldPersonRec is one line of the v2 person_index segment (sorted by P).
+type coldPersonRec struct {
+	P    string          `json:"p"`
+	N    string          `json:"n,omitempty"`
+	Locs []coldPersonLoc `json:"locs"`
 }
 
 // segColdStore is the segment-file ColdStore.
@@ -255,6 +278,242 @@ func (c *segColdStore) LookupEntry(id string) (*entry.Entry, bool, error) {
 	return found, true, nil
 }
 
+// LookupPersonEntries fetches all cold entries (with evidence) matching any ref in persons or canonical alias token
+// in aliasTokens using the v2 person_index segment without retaining any index in memory.
+func (c *segColdStore) LookupPersonEntries(persons []string, aliasTokens map[string]bool) ([]*entry.Entry, error) {
+	if c == nil || c.man == nil || (len(persons) == 0 && len(aliasTokens) == 0) {
+		return nil, nil
+	}
+	if c.man.segment(coldKindPersonIndex) == nil {
+		return nil, nil
+	}
+	pSet := make(map[string]bool, len(persons))
+	for _, p := range persons {
+		if p != "" {
+			pSet[p] = true
+		}
+	}
+	seenID := map[string]bool{}
+	var locs []coldPersonLoc
+	err := c.streamSegment(coldKindPersonIndex, false, func(line []byte) error {
+		var rec coldPersonRec
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return err
+		}
+		if !pSet[rec.P] && (len(aliasTokens) == 0 || rec.N == "" || !aliasTokens[rec.N]) {
+			return nil
+		}
+		for _, loc := range rec.Locs {
+			if loc.ID == "" || seenID[loc.ID] {
+				continue
+			}
+			seenID[loc.ID] = true
+			locs = append(locs, loc)
+		}
+		return nil
+	})
+	if err != nil || len(locs) == 0 {
+		return nil, err
+	}
+	return c.readEntriesByLocs(locs, nil, nil)
+}
+
+func (c *segColdStore) readEntriesByLocs(locs []coldPersonLoc, entryFile, evFile *os.File) ([]*entry.Entry, error) {
+	if len(locs) == 0 {
+		return nil, nil
+	}
+	entSeg := c.man.segment(coldKindEntries)
+	if entSeg == nil {
+		return nil, nil
+	}
+	if entryFile == nil {
+		f, err := os.Open(c.path(entSeg))
+		if err != nil {
+			return nil, fmt.Errorf("cold tier: open %s: %w", entSeg.File, err)
+		}
+		defer f.Close()
+		entryFile = f
+	}
+	needEv := false
+	for _, loc := range locs {
+		if loc.VL > 0 {
+			needEv = true
+			break
+		}
+	}
+	if needEv && evFile == nil {
+		if evSeg := c.man.segment(coldKindEvidence); evSeg != nil {
+			f, err := os.Open(c.path(evSeg))
+			if err != nil {
+				return nil, fmt.Errorf("cold tier: open %s: %w", evSeg.File, err)
+			}
+			defer f.Close()
+			evFile = f
+		}
+	}
+	// Sort by entry offset for sequential ReadAt locality.
+	sorted := slices.Clone(locs)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].EO < sorted[j].EO })
+	out := make([]*entry.Entry, 0, len(sorted))
+	var buf []byte
+	for _, loc := range sorted {
+		if loc.EL <= 0 || loc.EL > coldSegMaxLine {
+			continue
+		}
+		if cap(buf) < loc.EL {
+			buf = make([]byte, loc.EL)
+		} else {
+			buf = buf[:loc.EL]
+		}
+		if _, err := entryFile.ReadAt(buf, loc.EO); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("cold tier: read entry %s: %w", loc.ID, err)
+		}
+		e := &entry.Entry{}
+		if err := json.Unmarshal(bytes.TrimSpace(buf), e); err != nil {
+			return nil, fmt.Errorf("cold tier: decode entry %s: %w", loc.ID, err)
+		}
+		if loc.VL > 0 && loc.VL <= coldSegMaxLine && evFile != nil {
+			if cap(buf) < loc.VL {
+				buf = make([]byte, loc.VL)
+			} else {
+				buf = buf[:loc.VL]
+			}
+			if _, err := evFile.ReadAt(buf, loc.VO); err != nil && !errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("cold tier: read evidence %s: %w", loc.ID, err)
+			}
+			var rec coldEvidenceRec
+			if err := json.Unmarshal(bytes.TrimSpace(buf), &rec); err != nil {
+				return nil, fmt.Errorf("cold tier: decode evidence %s: %w", loc.ID, err)
+			}
+			e.Evidence = rec.Evidence
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// ColdPersonLoader holds a transient in-memory view of the v2 person_index segment and read-only handles to the
+// entries/evidence segments for batch person-card reads (people.List, verification) without retaining steady-state RAM.
+type ColdPersonLoader struct {
+	cs        *segColdStore
+	byPerson  map[string][]coldPersonLoc
+	byNorm    map[string][]coldPersonLoc
+	entryFile *os.File
+	evFile    *os.File
+}
+
+// NewColdPersonLoader prepares a short-lived batch reader over s's v2 person_index segment. Call Close when done.
+// Returns nil when no cold person_index is present.
+func (s *State) NewColdPersonLoader() *ColdPersonLoader {
+	if s == nil || s.coldStore == nil {
+		return nil
+	}
+	cs, ok := s.coldStore.(*segColdStore)
+	if !ok || cs == nil || cs.man == nil || cs.man.segment(coldKindPersonIndex) == nil {
+		return nil
+	}
+	byPerson := map[string][]coldPersonLoc{}
+	byNorm := map[string][]coldPersonLoc{}
+	if err := cs.streamSegment(coldKindPersonIndex, false, func(line []byte) error {
+		var rec coldPersonRec
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return err
+		}
+		byPerson[rec.P] = rec.Locs
+		if rec.N != "" {
+			byNorm[rec.N] = append(byNorm[rec.N], rec.Locs...)
+		}
+		return nil
+	}); err != nil {
+		return nil
+	}
+	l := &ColdPersonLoader{cs: cs, byPerson: byPerson, byNorm: byNorm}
+	if seg := cs.man.segment(coldKindEntries); seg != nil {
+		if f, err := os.Open(cs.path(seg)); err == nil {
+			l.entryFile = f
+		}
+	}
+	if seg := cs.man.segment(coldKindEvidence); seg != nil {
+		if f, err := os.Open(cs.path(seg)); err == nil {
+			l.evFile = f
+		}
+	}
+	return l
+}
+
+// ForPerson loads cold entries belonging to persons or aliasTokens using the cached person_index offsets.
+func (l *ColdPersonLoader) ForPerson(persons []string, aliasTokens map[string]bool) []*entry.Entry {
+	if l == nil || l.cs == nil || (len(persons) == 0 && len(aliasTokens) == 0) {
+		return nil
+	}
+	seenID := map[string]bool{}
+	var locs []coldPersonLoc
+	add := func(list []coldPersonLoc) {
+		for _, loc := range list {
+			if loc.ID == "" || seenID[loc.ID] {
+				continue
+			}
+			seenID[loc.ID] = true
+			locs = append(locs, loc)
+		}
+	}
+	for _, p := range persons {
+		add(l.byPerson[p])
+	}
+	for tok := range aliasTokens {
+		add(l.byNorm[tok])
+	}
+	if len(locs) == 0 {
+		return nil
+	}
+	out, err := l.cs.readEntriesByLocs(locs, l.entryFile, l.evFile)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// Close releases open file handles and references held by l.
+func (l *ColdPersonLoader) Close() {
+	if l == nil {
+		return
+	}
+	if l.entryFile != nil {
+		_ = l.entryFile.Close()
+		l.entryFile = nil
+	}
+	if l.evFile != nil {
+		_ = l.evFile.Close()
+		l.evFile = nil
+	}
+	l.byPerson = nil
+	l.byNorm = nil
+}
+
+// ColdEntriesForPerson fetches cold-tier entries belonging to persons or aliasTokens on demand (zero steady RAM).
+func (s *State) ColdEntriesForPerson(persons []string, aliasTokens map[string]bool) []*entry.Entry {
+	if s == nil || s.coldStore == nil {
+		return nil
+	}
+	entries, err := s.coldStore.LookupPersonEntries(persons, aliasTokens)
+	if err != nil {
+		return nil
+	}
+	return entries
+}
+
+// ColdEntryByID resolves a single entry from the cold tier on demand (nil when absent or no cold tier exists).
+func (s *State) ColdEntryByID(id string) *entry.Entry {
+	if s == nil || s.coldStore == nil || id == "" {
+		return nil
+	}
+	e, ok, err := s.coldStore.LookupEntry(id)
+	if err != nil || !ok {
+		return nil
+	}
+	return e
+}
+
 // StreamEntries calls fn with every cold entry, its evidence attached, in id order. Evidence records are read side
 // by side with the entries (both segments are sorted by id), so memory stays at one entry at a time.
 func (c *segColdStore) StreamEntries(fn func(e *entry.Entry) error) error {
@@ -350,8 +609,8 @@ func (s *Store) openColdTier() error {
 	if err := json.Unmarshal(b, &man); err != nil {
 		return fmt.Errorf("cold tier: manifest: %w", err)
 	}
-	if man.Version != ColdFormatVersion {
-		return fmt.Errorf("cold tier: manifest version %d is not %d", man.Version, ColdFormatVersion)
+	if man.Version < 1 || man.Version > ColdFormatVersion {
+		return fmt.Errorf("cold tier: manifest version %d is not supported (supported: 1..%d)", man.Version, ColdFormatVersion)
 	}
 	cs := &segColdStore{dir: s.coldDir(), man: &man}
 	tpl := map[string][]string{}
@@ -369,8 +628,15 @@ func (s *Store) openColdTier() error {
 	}); err != nil {
 		return err
 	}
+	// Verify v2 person_index integrity on open without retaining it in memory (0 steady RAM).
+	if man.segment(coldKindPersonIndex) != nil {
+		if err := cs.streamSegment(coldKindPersonIndex, true, func([]byte) error { return nil }); err != nil {
+			return err
+		}
+	}
 	s.cold = cs
 	if s.S != nil {
+		s.S.coldStore = cs
 		s.S.coldTpl = tpl
 		s.S.coldPageable = man.Counts.Pageable
 	}
@@ -516,7 +782,11 @@ func (s *Store) loadColdLocked() error {
 		cp.Items = compactNonNilSlice(rec.Items)
 		s.S.Digests[k] = &cp
 	}
-	// Every cold entry is in memory now: the hot map alone is the whole corpus until the next re-tiering.
+	// Every cold entry is in memory now: clear read-only MemberSummary projections and cold-tier metadata so the
+	// hot map alone is the whole corpus until the next re-tiering (0-loss round-trip).
+	s.clearMemberSummariesLocked()
+	s.S.MinReaderVersion = 0
+	s.S.coldStore = nil
 	s.S.coldTpl = nil
 	s.S.coldPageable = 0
 	s.coldLoaded = true
@@ -603,8 +873,6 @@ func ColdHotReason(e *entry.Entry, asOf string) string {
 		return "guardrail"
 	case e.Origin != "" && e.Origin != entry.Behavior:
 		return "origin"
-	case e.Facet == entry.People:
-		return "people"
 	case !e.Live():
 		return ""
 	}
@@ -635,8 +903,9 @@ type ColdSelection struct {
 	HotWhy   map[string]int // why entries other than stable and shifting ones are not eligible
 }
 
-// SelectCold applies ColdEligible on asOf and keeps hot every entry a hot entry points at (parent, members,
-// counters, the entry covering it, the one it merged into), every id keep names, and closes over those references.
+// SelectCold applies ColdEligible on asOf and keeps hot every entry a hot entry points at via upward/merge
+// lineage (parent, merged_into, covered_by), every id keep names, and closes over those references.
+// Downward Members and Counters closures are intentionally cut (v0.8 B″-min) and covered by MemberSummary.
 func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 	sel := ColdSelection{ByReason: map[string]int{}, Kept: map[string]int{}, HotWhy: map[string]int{}}
 	if st == nil {
@@ -672,10 +941,7 @@ func SelectCold(st *State, asOf string, keep map[string]bool) ColdSelection {
 		id := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
 		e := st.Entries[id]
-		refs := make([]string, 0, 4+len(e.Members)+len(e.Counters))
-		refs = append(refs, e.Parent, e.MergedInto, entry.CoveredBy(e))
-		refs = append(refs, e.Members...)
-		refs = append(refs, e.Counters...)
+		refs := [3]string{e.Parent, e.MergedInto, entry.CoveredBy(e)}
 		for _, r := range refs {
 			if r != "" && !hot[r] && st.Entries[r] != nil {
 				sel.Kept["referenced"]++
@@ -778,7 +1044,12 @@ func (s *Store) Rehydrate() error {
 }
 
 func (s *Store) dropColdTierLocked() error {
-	// Everything is in memory: this save writes it all to state.json, it must not re-tier it.
+	// Everything is in memory: clear MemberSummary & MinReaderVersion and write a clean single-file state.json.
+	s.clearMemberSummariesLocked()
+	s.S.MinReaderVersion = 0
+	s.S.coldStore = nil
+	s.S.coldTpl = nil
+	s.S.coldPageable = 0
 	s.coldSaving = true
 	err := s.Save()
 	s.coldSaving = false
@@ -787,8 +1058,6 @@ func (s *Store) dropColdTierLocked() error {
 	}
 	old := s.cold
 	s.cold = nil
-	s.S.coldTpl = nil
-	s.S.coldPageable = 0
 	s.coldLoaded = true
 	if old != nil {
 		if err := os.Remove(filepath.Join(old.dir, ColdManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -813,6 +1082,7 @@ type ColdRetierReport struct {
 	HotWhy       map[string]int `json:"hot_why,omitempty"`
 	DigestBodies int            `json:"digest_bodies"`
 	TemplateKeys int            `json:"template_keys"`
+	PersonKeys   int            `json:"person_keys,omitempty"`
 	Rewritten    []string       `json:"rewritten_segments,omitempty"`
 	Unchanged    bool           `json:"unchanged,omitempty"`
 }
@@ -899,31 +1169,92 @@ func (s *Store) retierLocked(asOf string) error {
 	sort.Strings(tplKeys)
 	man.Counts.TemplateKeys = len(tplKeys)
 
+	type segRange struct {
+		off int64
+		n   int
+	}
+	entryLoc := make(map[string]segRange, len(coldEntries))
+	evLoc := make(map[string]segRange, len(coldEntries))
+	coldByID := make(map[string]*entry.Entry, len(coldEntries))
+	for _, e := range coldEntries {
+		coldByID[e.ID] = e
+	}
+
+	// Build person -> cold entry ID sets for the v2 person_index segment (only new segment in cold format v2).
+	personIDs := map[string]map[string]bool{}
+	addPersonEntry := func(p, id string) {
+		if p == "" || id == "" || coldByID[id] == nil {
+			return
+		}
+		if personIDs[p] == nil {
+			personIDs[p] = map[string]bool{}
+		}
+		personIDs[p][id] = true
+	}
+	for _, e := range coldEntries {
+		if e.Facet == entry.People && e.Person != "" {
+			addPersonEntry(e.Person, e.ID)
+			if e.Grain != entry.Action {
+				for _, mid := range e.Members {
+					addPersonEntry(e.Person, mid)
+				}
+			}
+			for _, f := range e.Flags {
+				if cid, ok := strings.CutPrefix(f, people.FlagConflict); ok {
+					addPersonEntry(e.Person, cid)
+				}
+			}
+		}
+		if cm := e.Commitment; cm != nil {
+			if cm.From == entry.WhoSelf && cm.To != "" {
+				addPersonEntry(cm.To, e.ID)
+			}
+			if cm.To == entry.WhoSelf && cm.From != "" {
+				addPersonEntry(cm.From, e.ID)
+			}
+		}
+	}
+	personKeys := make([]string, 0, len(personIDs))
+	for p := range personIDs {
+		personKeys = append(personKeys, p)
+	}
+	sort.Strings(personKeys)
+	man.Counts.PersonKeys = len(personKeys)
+
 	writers := []struct {
 		kind  string
 		n     int
 		write func(w io.Writer) error
 	}{
 		{coldKindEntries, len(coldEntries), func(w io.Writer) error {
+			var off int64
 			for _, e := range coldEntries {
 				cp := *e
+				cp.MemberSummary = nil
 				if len(cp.Evidence) > 0 {
 					cp.Evidence = nil // in the evidence segment; an absent or empty list stays as it was
 				}
-				if err := writeColdLine(w, &cp); err != nil {
+				n, err := writeColdLineN(w, &cp)
+				if err != nil {
 					return err
 				}
+				entryLoc[e.ID] = segRange{off: off, n: n}
+				off += int64(n)
 			}
 			return nil
 		}},
 		{coldKindEvidence, 0, func(w io.Writer) error {
+			var off int64
 			for _, e := range coldEntries {
 				if len(e.Evidence) == 0 {
 					continue
 				}
-				if err := writeColdLine(w, coldEvidenceRec{ID: e.ID, Evidence: e.Evidence}); err != nil {
+				n, err := writeColdLineN(w, coldEvidenceRec{ID: e.ID, Evidence: e.Evidence})
+				if err != nil {
 					return err
 				}
+				evLoc[e.ID] = segRange{off: off, n: n}
+				off += int64(n)
 			}
 			return nil
 		}},
@@ -939,6 +1270,34 @@ func (s *Store) retierLocked(asOf string) error {
 		{coldKindTemplate, len(tplKeys), func(w io.Writer) error {
 			for _, k := range tplKeys {
 				if err := writeColdLine(w, coldTemplateRec{K: k, Refs: tplRefs[k]}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{coldKindPersonIndex, len(personKeys), func(w io.Writer) error {
+			for _, p := range personKeys {
+				ids := personIDs[p]
+				locs := make([]coldPersonLoc, 0, len(ids))
+				for id := range ids {
+					er, ok := entryLoc[id]
+					if !ok {
+						continue
+					}
+					loc := coldPersonLoc{ID: id, EO: er.off, EL: er.n}
+					if vr, ok := evLoc[id]; ok {
+						loc.VO = vr.off
+						loc.VL = vr.n
+					}
+					locs = append(locs, loc)
+				}
+				sort.Slice(locs, func(i, j int) bool { return locs[i].EO < locs[j].EO })
+				rec := coldPersonRec{
+					P:    p,
+					N:    norm.Q(people.CanonicalName(p)),
+					Locs: locs,
+				}
+				if err := writeColdLine(w, rec); err != nil {
 					return err
 				}
 			}
@@ -972,7 +1331,7 @@ func (s *Store) retierLocked(asOf string) error {
 		man.Segments = append(man.Segments, seg)
 	}
 
-	unchanged := oldMan != nil && len(rep.Rewritten) == 0
+	unchanged := oldMan != nil && oldMan.Version == ColdFormatVersion && len(rep.Rewritten) == 0
 	if unchanged {
 		man = oldMan
 		rep.Unchanged = true
@@ -988,7 +1347,17 @@ func (s *Store) retierLocked(asOf string) error {
 		}
 	}
 
-	// The new generation is committed: drop what it holds from memory, then shrink state.json.
+	// Materialize read-only MemberSummary projections on hot entries whose Members/Counters are moving to cold
+	// before dropping cold entries from s.S.Entries (CoW-safe via MutateEntry).
+	hot := make(map[string]bool, len(s.S.Entries)-len(sel.Cold))
+	for id, e := range s.S.Entries {
+		if e != nil && coldByID[id] == nil {
+			hot[id] = true
+		}
+	}
+	s.materializeMemberSummariesLocked(hot)
+
+	// The new generation is committed: drop what it holds from memory, record min_reader_version, then shrink state.json.
 	for _, id := range sel.Cold {
 		delete(s.S.Entries, id)
 	}
@@ -1000,7 +1369,9 @@ func (s *Store) retierLocked(asOf string) error {
 	for k, refs := range tplRefs {
 		tpl[k] = refs
 	}
+	s.S.MinReaderVersion = CurrentReaderVersion
 	s.cold = &segColdStore{dir: s.coldDir(), man: man}
+	s.S.coldStore = s.cold
 	s.S.coldTpl = tpl
 	s.S.coldPageable = man.Counts.Pageable
 	s.coldLoaded = false
@@ -1009,6 +1380,7 @@ func (s *Store) retierLocked(asOf string) error {
 	rep.ColdEntries = man.Counts.Entries
 	rep.DigestBodies = man.Counts.DigestBodies
 	rep.TemplateKeys = man.Counts.TemplateKeys
+	rep.PersonKeys = man.Counts.PersonKeys
 	s.lastRetier = rep
 	if err := s.Save(); err != nil {
 		return err
@@ -1028,14 +1400,20 @@ func (s *Store) retierLocked(asOf string) error {
 }
 
 func writeColdLine(w io.Writer, v any) error {
+	_, err := writeColdLineN(w, v)
+	return err
+}
+
+func writeColdLineN(w io.Writer, v any) (int, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		return err
+		return 0, err
 	}
-	_, err := w.Write(buf.Bytes())
-	return err
+	b := buf.Bytes()
+	n, err := w.Write(b)
+	return n, err
 }
 
 // writeColdSegment writes one segment to a temporary file; when its bytes equal the previous generation's segment of
@@ -1259,6 +1637,9 @@ func Load(path string) (*State, error) {
 	}
 	if closeErr != nil {
 		return nil, closeErr
+	}
+	if err := checkMinReaderVersion(st.MinReaderVersion); err != nil {
+		return nil, err
 	}
 	st.InternStrings()
 	qPath := filepath.Join(filepath.Dir(path), QuotesSidecarFile)

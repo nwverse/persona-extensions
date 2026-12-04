@@ -25,7 +25,8 @@ func buildFullSyntheticState() *State {
 	t0 := time.Date(2026, 11, 20, 8, 30, 0, 0, time.UTC)
 	t1 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	return &State{
-		Version: Version,
+		Version:          Version,
+		MinReaderVersion: CurrentReaderVersion,
 		SourceClean: &SourceClean{
 			At: "2026-11-01T00:00:00Z", MemoryBefore: 10, MemoryAfter: 8,
 			ItemsBefore: 5, ItemsAfter: 4, Removed: map[string]int{"bot": 2},

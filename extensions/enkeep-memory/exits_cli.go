@@ -318,14 +318,16 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		return nil, fmt.Errorf("load portrait: %w", err)
 	}
 	peopleIn := people.Input{
-		Entries:     st.Entries,
-		Contacts:    st.Contacts,
-		Merges:      st.PersonMerges,
-		GraphMerges: graph.PersonMergesFromGraph(st),
-		Switches:    st.Switches,
-		Rhythm:      st.Rhythm,
-		QuoteOf:     st.QuoteOf,
-		Today:       today,
+		Entries:       st.Entries,
+		Contacts:      st.Contacts,
+		Merges:        st.PersonMerges,
+		GraphMerges:   graph.PersonMergesFromGraph(st),
+		Switches:      st.Switches,
+		Rhythm:        st.Rhythm,
+		QuoteOf:       st.QuoteOf,
+		Today:         today,
+		ColdForPerson: st.ColdEntriesForPerson,
+		ColdEntryByID: st.ColdEntryByID,
 	}
 	cardIdx := people.NewCardIndex(peopleIn)
 	var ppExports []entry.PersonPortraitExport
@@ -922,14 +924,16 @@ func renderEntitiesV04(st *store.State, cardIdx *people.CardIndex, today string,
 	ranked := people.Ranked(st.Contacts)
 	if cardIdx == nil {
 		cardIdx = people.NewCardIndex(people.Input{
-			Entries:     st.Entries,
-			Contacts:    st.Contacts,
-			Merges:      st.PersonMerges,
-			GraphMerges: graph.PersonMergesFromGraph(st),
-			Switches:    st.Switches,
-			Rhythm:      st.Rhythm,
-			QuoteOf:     st.QuoteOf,
-			Today:       today,
+			Entries:       st.Entries,
+			Contacts:      st.Contacts,
+			Merges:        st.PersonMerges,
+			GraphMerges:   graph.PersonMergesFromGraph(st),
+			Switches:      st.Switches,
+			Rhythm:        st.Rhythm,
+			QuoteOf:       st.QuoteOf,
+			Today:         today,
+			ColdForPerson: st.ColdEntriesForPerson,
+			ColdEntryByID: st.ColdEntryByID,
 		})
 	}
 	seenKey := map[string]bool{}

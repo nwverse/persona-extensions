@@ -184,6 +184,11 @@ type Input struct {
 	// Due and Overdue are the open commitments due soon and possibly overdue (curate.CommitmentsDue): the ledger is
 	// kept there, the card only shows it.
 	Due, Overdue map[string]bool
+	// ColdForPerson (optional) loads cold-tier entries belonging to persons or aliasTokens (plus cold members of
+	// those cold classes) on demand via the v2 cold person_index without retaining them in memory.
+	ColdForPerson func(persons []string, aliasTokens map[string]bool) []*entry.Entry
+	// ColdEntryByID (optional) resolves a single cold entry by ID when not present in Entries or ColdForPerson.
+	ColdEntryByID func(id string) *entry.Entry
 }
 
 func (in Input) quoteOf(ev entry.Evidence) string {
@@ -615,8 +620,24 @@ func (idx *CardIndex) BuildCard(person string) *Card {
 			}
 		}
 	}
+	var coldByID map[string]*entry.Entry
+	if idx.in.ColdForPerson != nil {
+		if coldEntries := idx.in.ColdForPerson(persons, aliasTokens); len(coldEntries) > 0 {
+			coldByID = make(map[string]*entry.Entry, len(coldEntries))
+			for _, ce := range coldEntries {
+				if ce == nil || ce.ID == "" || idx.in.Entries[ce.ID] != nil {
+					continue // hot wins
+				}
+				coldByID[ce.ID] = ce
+				if !seen[ce.ID] && OfWithAliases(ce, persons, aliasTokens) {
+					seen[ce.ID] = true
+					matched = append(matched, indexedEntry{id: ce.ID, e: ce})
+				}
+			}
+		}
+	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].id < matched[j].id })
-	return buildCardWithMatched(idx.in, idx.merges, persons, aliases, merge, matched)
+	return buildCardWithMatched(idx.in, idx.merges, persons, aliases, merge, matched, coldByID)
 }
 
 // BuildCard assembles the card of a person (and of everyone merged or alias-bound with them).
@@ -624,17 +645,35 @@ func BuildCard(in Input, person string) *Card {
 	merges := allMerges(in)
 	persons, aliases, aliasTokens, merge := expandAliasGroup(in, merges, person)
 	var matched []indexedEntry
+	seen := map[string]bool{}
 	for id, e := range in.Entries {
 		if e == nil || !OfWithAliases(e, persons, aliasTokens) {
 			continue
 		}
+		seen[id] = true
 		matched = append(matched, indexedEntry{id: id, e: e})
 	}
+	var coldByID map[string]*entry.Entry
+	if in.ColdForPerson != nil {
+		if coldEntries := in.ColdForPerson(persons, aliasTokens); len(coldEntries) > 0 {
+			coldByID = make(map[string]*entry.Entry, len(coldEntries))
+			for _, ce := range coldEntries {
+				if ce == nil || ce.ID == "" || in.Entries[ce.ID] != nil {
+					continue // hot wins
+				}
+				coldByID[ce.ID] = ce
+				if !seen[ce.ID] && OfWithAliases(ce, persons, aliasTokens) {
+					seen[ce.ID] = true
+					matched = append(matched, indexedEntry{id: ce.ID, e: ce})
+				}
+			}
+		}
+	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].id < matched[j].id })
-	return buildCardWithMatched(in, merges, persons, aliases, merge, matched)
+	return buildCardWithMatched(in, merges, persons, aliases, merge, matched, coldByID)
 }
 
-func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases []string, merge string, matched []indexedEntry) *Card {
+func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases []string, merge string, matched []indexedEntry, coldByID map[string]*entry.Entry) *Card {
 	c := &Card{Person: persons[0], Persons: persons, Merge: merge, Aliases: aliases, Parts: map[string][]Line{}}
 	for _, m := range merges {
 		if m.ID == merge && m.Name != "" {
@@ -744,7 +783,7 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 		if !folded {
 			c.Pending++
 		}
-		l := lineOf(in, e, persons)
+		l := lineOf(in, e, persons, coldByID)
 		l.Pending = !folded
 		c.Parts[l.Section] = append(c.Parts[l.Section], l)
 	}
@@ -842,33 +881,31 @@ func FormatReportedQuote(q Quote) string {
 }
 
 // lineOf turns an entry into a card line: its counts from its own evidence and its members'.
-func lineOf(in Input, e *entry.Entry, persons []string) Line {
+func lineOf(in Input, e *entry.Entry, persons []string, coldByID map[string]*entry.Entry) Line {
 	l := Line{ID: e.ID, Section: SectionOf(e), Part: e.Part, Dim: e.Type, Grain: string(e.Grain), Text: e.Shown(),
 		Evidence: max(e.Count, 1), Inferred: e.Inferred || e.Part == entry.PartInferred, UserEdited: e.User != nil,
 		Sensitive: strings.Join(e.Cats(), ","), First: e.First, Last: e.Last, ValidFrom: e.ValidFrom, ValidTo: e.ValidTo, Commitment: e.Commitment}
 	if l.Part == "" {
 		l.Part = entry.PartFact
 	}
-	evs := slices.Clone(e.Evidence)
-	allReported := e.Grain == entry.Action && e.ReportedOnly
-	if e.Grain != entry.Action {
-		allReported = len(e.Members) > 0
+	lookupLocal := func(id string) *entry.Entry {
+		if id == "" {
+			return nil
+		}
+		if x := in.Entries[id]; x != nil {
+			return x
+		}
+		if coldByID != nil {
+			return coldByID[id]
+		}
+		return nil
+	}
+	useMemberSummary := false
+	if e.Grain != entry.Action && e.MemberSummary != nil && e.MemberSummary.People != nil {
 		for _, id := range e.Members {
-			m := in.Entries[id]
-			if m == nil || m.Deleted {
-				continue
-			}
-			evs = append(evs, m.Evidence...)
-			if !m.ReportedOnly && !slices.ContainsFunc(m.Evidence, func(ev entry.Evidence) bool { return IsReportedEvidence(ev, persons) }) {
-				allReported = false
-			} else if !m.ReportedOnly {
-				// Member has at least one non-reported evidence line? Check explicitly.
-				for _, mev := range m.Evidence {
-					if !IsReportedEvidence(mev, persons) {
-						allReported = false
-						break
-					}
-				}
+			if lookupLocal(id) == nil {
+				useMemberSummary = true
+				break
 			}
 		}
 	}
@@ -878,42 +915,13 @@ func lineOf(in Input, e *entry.Entry, persons []string) Line {
 			l.ReportedBy = append(l.ReportedBy, sp)
 		}
 	}
-	for _, ev := range evs {
-		l.Lines++
-		if IsReportedEvidence(ev, persons) {
-			l.Reported++
-			addSpeaker(resolveSpeakerName(in, ev))
-		}
-	}
-	l.ReportedOnly = allReported || (l.Lines > 0 && l.Reported == l.Lines)
-	if (l.ReportedOnly || l.Reported > 0) && len(l.ReportedBy) == 0 {
-		for _, ev := range evs {
-			if sp := resolveSpeakerName(in, ev); sp != "" {
-				addSpeaker(sp)
-			}
-		}
-		if len(l.ReportedBy) == 0 {
-			l.ReportedBy = []string{"他人"}
-		}
-	}
-	l.Few = l.Evidence < FewEvidence
-	for _, f := range e.Flags {
-		if id, ok := strings.CutPrefix(f, FlagConflict); ok {
-			if x := in.Entries[id]; x != nil && x.Live() {
-				l.Conflicts = append(l.Conflicts, id)
-			}
-		}
-	}
-	// The user's words are shown as said; other lines show a few of the lines they rest on.
-	limit := 3
-	for i := len(evs) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
-		ev := evs[i]
+	appendQuote := func(ev entry.Evidence) {
 		qText := in.quoteOf(ev)
 		if strings.TrimSpace(qText) == "" {
-			continue
+			return
 		}
 		if l.Part == entry.PartUserEval && ev.Who != entry.WhoSelf {
-			continue
+			return
 		}
 		isRep := IsReportedEvidence(ev, persons)
 		sp := ""
@@ -929,6 +937,101 @@ func lineOf(in Input, e *entry.Entry, persons []string) Line {
 			SpeakerName: sp,
 			Reported:    isRep,
 		})
+	}
+	limit := 3
+	if useMemberSummary {
+		mp := e.MemberSummary.People
+		for _, ev := range e.Evidence {
+			l.Lines++
+			if IsReportedEvidence(ev, persons) {
+				l.Reported++
+				addSpeaker(resolveSpeakerName(in, ev))
+			}
+		}
+		l.Lines += mp.Lines
+		l.Reported += mp.Reported
+		for _, sp := range mp.ReportedBy {
+			addSpeaker(sp)
+		}
+		allReported := mp.AllReported
+		l.ReportedOnly = allReported || (l.Lines > 0 && l.Reported == l.Lines)
+		if (l.ReportedOnly || l.Reported > 0) && len(l.ReportedBy) == 0 {
+			for _, ev := range e.Evidence {
+				if sp := resolveSpeakerName(in, ev); sp != "" {
+					addSpeaker(sp)
+				}
+			}
+			for _, sp := range mp.FallbackSpeakers {
+				addSpeaker(sp)
+			}
+			if len(l.ReportedBy) == 0 {
+				l.ReportedBy = []string{"他人"}
+			}
+		}
+		for i := len(mp.TailQuotes) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
+			appendQuote(mp.TailQuotes[i])
+		}
+		for i := len(e.Evidence) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
+			appendQuote(e.Evidence[i])
+		}
+	} else {
+		evs := slices.Clone(e.Evidence)
+		allReported := e.Grain == entry.Action && e.ReportedOnly
+		if e.Grain != entry.Action {
+			allReported = len(e.Members) > 0
+			for _, id := range e.Members {
+				m := lookupLocal(id)
+				if m == nil || m.Deleted {
+					continue
+				}
+				evs = append(evs, m.Evidence...)
+				if !m.ReportedOnly && !slices.ContainsFunc(m.Evidence, func(ev entry.Evidence) bool { return IsReportedEvidence(ev, persons) }) {
+					allReported = false
+				} else if !m.ReportedOnly {
+					// Member has at least one non-reported evidence line? Check explicitly.
+					for _, mev := range m.Evidence {
+						if !IsReportedEvidence(mev, persons) {
+							allReported = false
+							break
+						}
+					}
+				}
+			}
+		}
+		for _, ev := range evs {
+			l.Lines++
+			if IsReportedEvidence(ev, persons) {
+				l.Reported++
+				addSpeaker(resolveSpeakerName(in, ev))
+			}
+		}
+		l.ReportedOnly = allReported || (l.Lines > 0 && l.Reported == l.Lines)
+		if (l.ReportedOnly || l.Reported > 0) && len(l.ReportedBy) == 0 {
+			for _, ev := range evs {
+				if sp := resolveSpeakerName(in, ev); sp != "" {
+					addSpeaker(sp)
+				}
+			}
+			if len(l.ReportedBy) == 0 {
+				l.ReportedBy = []string{"他人"}
+			}
+		}
+		// The user's words are shown as said; other lines show a few of the lines they rest on.
+		for i := len(evs) - 1; i >= 0 && len(l.Quotes) < limit; i-- {
+			appendQuote(evs[i])
+		}
+	}
+	l.Few = l.Evidence < FewEvidence
+	for _, f := range e.Flags {
+		if id, ok := strings.CutPrefix(f, FlagConflict); ok {
+			x := lookupLocal(id)
+			if x == nil && in.ColdEntryByID != nil {
+				x = in.ColdEntryByID(id)
+			}
+			if x != nil && x.Live() {
+				l.Conflicts = append(l.Conflicts, id)
+			}
+		}
 	}
 	if cm := e.Commitment; cm != nil {
 		switch {

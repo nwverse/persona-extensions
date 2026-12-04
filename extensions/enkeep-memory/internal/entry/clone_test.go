@@ -85,7 +85,6 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		MemoryClassV06:     ClassWorkflowPolicy,
 		ObservedSceneTypes: []string{"assistant_chat", "human_session"},
 		ObservedUserWeeks:  []string{"2026-W44", "2026-W45"},
-
 		// v0.8 budgeted DNF trigger spec.
 		Triggers: &TriggerSpec{
 			V:        1,
@@ -94,6 +93,47 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 			Source:   TriggerSourceModel,
 			EstRate:  0.001,
 			Clauses:  []TriggerClause{{All: []string{"rollout", "checklist"}, Any: []string{"staging"}, Anti: []string{"dryrun"}}},
+		},
+		MemberSummary: &MemberSummary{
+			Resolved:          2,
+			AllTagged:         true,
+			BackfillCats:      []string{"work"},
+			BackfillSpace:     "work",
+			ColdSensitiveLive: true,
+			DeadMembers:       []string{"j-act-old"},
+			GrandLineageIDs:   []string{"j-grand-1"},
+			LiveCounters:      1,
+			DeadCounters:      []string{"j-cnt-old"},
+			PortraitQuotes:    []MemberPortraitQuote{{Tier: 0, Depth: 1, Ref: "chats/team-1", Day: "2026-11-01", Source: SrcChat, Quote: "check first"}},
+			People: &MemberPeopleSummary{
+				Lines:            2,
+				Reported:         1,
+				ReportedBy:       []string{"Alex"},
+				FallbackSpeakers: []string{"Alex"},
+				TailQuotes:       []Evidence{{Source: SrcChat, Ref: "chats/team-1", Day: "2026-11-01", Quote: "tail quote"}},
+			},
+			Overview: &MemberOverviewSummary{
+				Sources:  []MemberOverviewSource{{Day: "2026-11-01", Ref: "chats/team-1", Group: "messages", QuoteHash: "0123456789abcdef"}},
+				Projects: []MemberDayTag{{Name: "project-alpha", MinDay: "2026-11-01"}},
+				People:   []MemberDayTag{{Name: "person:alice", MinDay: "2026-11-01"}},
+				CorrDays: []string{"2026-11-01"},
+				CueDays:  []string{"2026-11-01"},
+				CorrRefs: []string{"chats/team-1@2026-11-01"},
+			},
+			Ledger: &MemberLedgerSummary{
+				Leaves:     []MemberLeafEvent{{Day: "2026-11-01", LeafID: "j-act-1", QuoteHash: "0123456789abcdef"}},
+				ClassCands: []MemberClassCand{{ID: "j-cls-1", Text: "class wording"}},
+				Hydrate: &MemberLedgerHydrate{
+					Days:         []string{"2026-11-01"},
+					Weeks:        []string{"2026-W44"},
+					Scenes:       []string{"human_session"},
+					Workspaces:   []string{"ws-a"},
+					QuoteIDs:     []string{"j-act-1"},
+					NonS6Quotes:  1,
+					DayPairs:     []string{"j-act-1|2026-11-01"},
+					DomainEvents: []MemberDomainEvent{{Key: "e|j-act-1|2026-11-01|chats/team-1", Domain: Work}},
+				},
+			},
 		},
 	}
 	orig.SetGen(7)
@@ -170,6 +210,20 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.Triggers.Clauses[0].All[0] = "mutated"
 	cp.Triggers.Clauses[0].Any[0] = "mutated"
 	cp.Triggers.Clauses[0].Anti[0] = "mutated"
+	cp.MemberSummary.BackfillCats[0] = "mutated"
+	cp.MemberSummary.DeadMembers[0] = "mutated"
+	cp.MemberSummary.GrandLineageIDs[0] = "mutated"
+	cp.MemberSummary.DeadCounters[0] = "mutated"
+	cp.MemberSummary.PortraitQuotes[0].Quote = "mutated"
+	cp.MemberSummary.People.ReportedBy[0] = "mutated"
+	cp.MemberSummary.People.TailQuotes[0].Quote = "mutated"
+	cp.MemberSummary.Overview.Sources[0].Day = "2099-01-01"
+	cp.MemberSummary.Overview.Projects[0].Name = "mutated"
+	cp.MemberSummary.Overview.CorrDays[0] = "2099-01-01"
+	cp.MemberSummary.Ledger.Leaves[0].LeafID = "mutated"
+	cp.MemberSummary.Ledger.ClassCands[0].Text = "mutated"
+	cp.MemberSummary.Ledger.Hydrate.Days[0] = "2099-01-01"
+	cp.MemberSummary.Ledger.Hydrate.DomainEvents[0].Domain = Life
 	cp.Status = Dormant
 	cp.Text = "mutated"
 

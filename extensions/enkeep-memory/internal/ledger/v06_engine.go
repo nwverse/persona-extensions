@@ -373,7 +373,16 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
 		}
 	}
 	for _, item := range items {
-		if item == nil || (item.Domain != entry.Work && item.Domain != entry.Life) {
+		if item == nil {
+			continue
+		}
+		if item.Grain == entry.Abstract && len(item.Evidence) == 0 &&
+			item.MemberSummary != nil && item.MemberSummary.Ledger != nil && item.MemberSummary.Ledger.Hydrate != nil {
+			for _, de := range item.MemberSummary.Ledger.Hydrate.DomainEvents {
+				record(de.Key, de.Domain)
+			}
+		}
+		if item.Domain != entry.Work && item.Domain != entry.Life {
 			continue
 		}
 		recordedEv := false
@@ -392,7 +401,7 @@ func hasDistinctCrossDomainEvents(st *store.State, items []*entry.Entry) bool {
 			var key string
 			switch {
 			case nq != "":
-				key = "q|" + d + "|" + ref + "|" + nq
+				key = "q|" + d + "|" + ref + "|" + entry.QuoteNormHash(nq)
 			case ref != "" && ev.N > 0:
 				key = fmt.Sprintf("n|%s|%s|%d", d, ref, ev.N)
 			case d != "" || ref != "":
@@ -468,6 +477,18 @@ func HydrateFromEntry(r *LedgerRule, st *store.State, e *entry.Entry) bool {
 			ws := strings.TrimSpace(ev.Workspace)
 			if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
 				ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+				workspaces[ws] = true
+			}
+		}
+	}
+	if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
+		e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
+		h := e.MemberSummary.Ledger.Hydrate
+		addDays = append(addDays, h.Days...)
+		addWeeks = append(addWeeks, h.Weeks...)
+		addScenes = append(addScenes, h.Scenes...)
+		for _, ws := range h.Workspaces {
+			if ws != "" {
 				workspaces[ws] = true
 			}
 		}
@@ -550,6 +571,14 @@ func HydrateRule(r *LedgerRule, st *store.State) bool {
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
 					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					workspaces[ws] = true
+				}
+			}
+		}
+		if e.Grain == entry.Abstract && len(e.Evidence) == 0 &&
+			e.MemberSummary != nil && e.MemberSummary.Ledger != nil && e.MemberSummary.Ledger.Hydrate != nil {
+			for _, ws := range e.MemberSummary.Ledger.Hydrate.Workspaces {
+				if ws != "" {
 					workspaces[ws] = true
 				}
 			}
@@ -863,6 +892,32 @@ func CollectRuleProvenance(r *LedgerRule, st *store.State) RuleProvenance {
 				ws := strings.TrimSpace(ev.Workspace)
 				if ws != "" && ev.Source != entry.SrcMemory && !ev.Reported &&
 					ev.Authority != entry.AuthAutomatedDispatch && ev.SessionClass != entry.SessionScheduled {
+					workspaces[ws] = true
+				}
+			}
+		}
+		if root.Grain == entry.Abstract && len(root.Evidence) == 0 &&
+			root.MemberSummary != nil && root.MemberSummary.Ledger != nil && root.MemberSummary.Ledger.Hydrate != nil {
+			h := root.MemberSummary.Ledger.Hydrate
+			p.UserWeeks = addSortedUnique(p.UserWeeks, h.Weeks...)
+			p.SceneTypes = addSortedUnique(p.SceneTypes, h.Scenes...)
+			p.NonS6UserQuotes += h.NonS6Quotes
+			if h.HighStart {
+				p.HighStart = true
+			}
+			for _, qid := range h.QuoteIDs {
+				if len(p.QuoteIDs) < MaxPromotionQuoteIDs {
+					p.QuoteIDs = addUnique(p.QuoteIDs, qid)
+				}
+			}
+			for _, pair := range h.DayPairs {
+				eventPairs[pair] = true
+				if _, dp, ok := strings.Cut(pair, "|"); ok && dp != "" {
+					p.Days = addSortedUnique(p.Days, dp)
+				}
+			}
+			for _, ws := range h.Workspaces {
+				if ws != "" {
 					workspaces[ws] = true
 				}
 			}

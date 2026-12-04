@@ -1139,7 +1139,7 @@ func (a *app) healthV05Section(st *store.State) (wire.Section, bool) {
 	}
 	// I-8: Shared lineage tombstone & collateral hit observability on the health page.
 	tsHealth := a.tombstoneHealthSummary()
-	if tsHealth.TombstoneCount > 0 || tsHealth.CollateralCount > 0 || a.led != nil || a.portraitLoadedSnapshot() != nil {
+	if tsHealth.TombstoneCount > 0 || tsHealth.CollateralCount > 0 || a.ledgerHolder() != nil || a.portraitLoadedSnapshot() != nil {
 		badge := &wire.Badge{Text: "正常 (连坐 0)", Tone: wire.TonePositive}
 		if tsHealth.CollateralCount > 0 {
 			badge = &wire.Badge{Text: fmt.Sprintf("告警 · 连坐 %d", tsHealth.CollateralCount), Tone: wire.ToneDanger}

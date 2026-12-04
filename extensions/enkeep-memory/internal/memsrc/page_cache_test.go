@@ -14,16 +14,7 @@ import (
 )
 
 func resetAllCaches() {
-	pagePoolCache.mu.Lock()
-	pagePoolCache.st = nil
-	pagePoolCache.entries = nil
-	pagePoolCache.mu.Unlock()
-
-	standingCache.Lock()
-	standingCache.st = nil
-	standingCache.key = ""
-	standingCache.set = nil
-	standingCache.Unlock()
+	ClearPagePoolCache()
 }
 
 func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Extra) {

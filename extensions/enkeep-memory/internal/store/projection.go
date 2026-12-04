@@ -441,6 +441,7 @@ func (s *State) ReadProjection(now time.Time) *State {
 	}
 	out := &State{
 		Version:          s.Version,
+		MinReaderVersion: s.MinReaderVersion,
 		Installed:        s.Installed,
 		SeedsHash:        s.SeedsHash,
 		NextPattern:      s.NextPattern,
@@ -468,6 +469,7 @@ func (s *State) ReadProjection(now time.Time) *State {
 		quotes:           s.quotes,
 		coldTpl:          s.coldTpl,
 		coldPageable:     s.coldPageable,
+		coldStore:        s.coldStore,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]
@@ -896,4 +898,5 @@ func InternEntry(e *entry.Entry) {
 		e.Verdicts[i].Mark = internStr(e.Verdicts[i].Mark)
 		e.Verdicts[i].By = internStr(e.Verdicts[i].By)
 	}
+	internMemberSummary(e.MemberSummary)
 }

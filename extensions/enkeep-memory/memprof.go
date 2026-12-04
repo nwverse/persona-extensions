@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
@@ -46,6 +47,9 @@ type memprofStageSample struct {
 	HeapReleasedMiB   float64 `json:"heap_released_mib"`
 	HeapSysBytes      uint64  `json:"heap_sys_bytes"`
 	HeapSysMiB        float64 `json:"heap_sys_mib"`
+	HeapIdleUnrelMiB  float64 `json:"heap_idle_unreleased_mib"`
+	NonHeapSysMiB     float64 `json:"non_heap_sys_mib"`
+	LinuxEquivRSSMiB  float64 `json:"linux_equiv_rss_mib"`
 	StackInuseMiB     float64 `json:"stack_inuse_mib"`
 	MSpanMCacheMiB    float64 `json:"mspan_mcache_mib"`
 	SysBytes          uint64  `json:"sys_bytes"`
@@ -81,6 +85,15 @@ func sampleMemprofStage(stage string, start time.Time, forceGC bool, note string
 			hwm = osHWM
 		}
 	}
+	var idleUnrel uint64
+	if ms.HeapIdle > ms.HeapReleased {
+		idleUnrel = ms.HeapIdle - ms.HeapReleased
+	}
+	var nonHeapSys uint64
+	if ms.Sys > ms.HeapSys {
+		nonHeapSys = ms.Sys - ms.HeapSys
+	}
+	linuxEquiv := ms.HeapInuse + idleUnrel + nonHeapSys
 	return memprofStageSample{
 		Stage:             stage,
 		ElapsedMs:         time.Since(start).Milliseconds(),
@@ -94,6 +107,9 @@ func sampleMemprofStage(stage string, start time.Time, forceGC bool, note string
 		HeapReleasedMiB:   toMiB(ms.HeapReleased),
 		HeapSysBytes:      ms.HeapSys,
 		HeapSysMiB:        toMiB(ms.HeapSys),
+		HeapIdleUnrelMiB:  toMiB(idleUnrel),
+		NonHeapSysMiB:     toMiB(nonHeapSys),
+		LinuxEquivRSSMiB:  toMiB(linuxEquiv),
 		StackInuseMiB:     toMiB(ms.StackInuse),
 		MSpanMCacheMiB:    toMiB(ms.MSpanInuse + ms.MCacheInuse),
 		SysBytes:          ms.Sys,
@@ -381,6 +397,57 @@ func (w *memprofSizeWalker) entrySize(e *entry.Entry) (bodyBytes, evBytes uint64
 	if e.Leverage != nil {
 		bodyBytes += uint64(unsafe.Sizeof(*e.Leverage)) + w.str(e.Leverage.Principle) + w.str(e.Leverage.Reach) + w.str(e.Leverage.Horizon) + w.str(e.Leverage.Dimension) + w.str(e.Leverage.Hint)
 	}
+	if ms := e.MemberSummary; ms != nil {
+		bodyBytes += uint64(unsafe.Sizeof(*ms)) + w.str(ms.BackfillSpace) +
+			w.strSlice(ms.BackfillCats) + w.strSlice(ms.DeadMembers) + w.strSlice(ms.GrandLineageIDs) + w.strSlice(ms.DeadCounters)
+		if ms.PortraitQuotes != nil {
+			bodyBytes += uint64(cap(ms.PortraitQuotes)) * uint64(unsafe.Sizeof(entry.MemberPortraitQuote{}))
+			for i := range ms.PortraitQuotes {
+				q := &ms.PortraitQuotes[i]
+				bodyBytes += w.str(q.QuoteRef) + w.str(q.Quote) + w.str(q.Ref) + w.str(q.Day) + w.str(q.Source)
+			}
+		}
+		if p := ms.People; p != nil {
+			bodyBytes += uint64(unsafe.Sizeof(*p)) + w.strSlice(p.ReportedBy) + w.strSlice(p.FallbackSpeakers) + w.entryEvidenceSlice(p.TailQuotes)
+		}
+		if ov := ms.Overview; ov != nil {
+			bodyBytes += uint64(unsafe.Sizeof(*ov)) + w.strSlice(ov.CorrDays) + w.strSlice(ov.CueDays) + w.strSlice(ov.CorrRefs)
+			bodyBytes += uint64(cap(ov.Sources)) * uint64(unsafe.Sizeof(entry.MemberOverviewSource{}))
+			for i := range ov.Sources {
+				s := &ov.Sources[i]
+				bodyBytes += w.str(s.Day) + w.str(s.Ref) + w.str(s.Group) + w.str(s.QuoteHash)
+			}
+			bodyBytes += uint64(cap(ov.Projects)) * uint64(unsafe.Sizeof(entry.MemberDayTag{}))
+			for i := range ov.Projects {
+				bodyBytes += w.str(ov.Projects[i].Name) + w.str(ov.Projects[i].MinDay)
+			}
+			bodyBytes += uint64(cap(ov.People)) * uint64(unsafe.Sizeof(entry.MemberDayTag{}))
+			for i := range ov.People {
+				bodyBytes += w.str(ov.People[i].Name) + w.str(ov.People[i].MinDay)
+			}
+		}
+		if lg := ms.Ledger; lg != nil {
+			bodyBytes += uint64(unsafe.Sizeof(*lg))
+			bodyBytes += uint64(cap(lg.Leaves)) * uint64(unsafe.Sizeof(entry.MemberLeafEvent{}))
+			for i := range lg.Leaves {
+				lv := &lg.Leaves[i]
+				bodyBytes += w.str(lv.Day) + w.str(lv.Ref) + w.str(lv.LeafID) + w.str(lv.SceneType) +
+					w.str(lv.Domain) + w.str(lv.Workspace) + w.str(lv.QuoteRef) + w.str(lv.QuoteHash)
+			}
+			bodyBytes += uint64(cap(lg.ClassCands)) * uint64(unsafe.Sizeof(entry.MemberClassCand{}))
+			for i := range lg.ClassCands {
+				bodyBytes += w.str(lg.ClassCands[i].ID) + w.str(lg.ClassCands[i].Text)
+			}
+			if h := lg.Hydrate; h != nil {
+				bodyBytes += uint64(unsafe.Sizeof(*h)) + w.strSlice(h.Days) + w.strSlice(h.Weeks) + w.strSlice(h.Scenes) +
+					w.strSlice(h.Workspaces) + w.strSlice(h.QuoteIDs) + w.strSlice(h.DayPairs)
+				bodyBytes += uint64(cap(h.DomainEvents)) * uint64(unsafe.Sizeof(entry.MemberDomainEvent{}))
+				for i := range h.DomainEvents {
+					bodyBytes += w.str(h.DomainEvents[i].Key) + w.str(h.DomainEvents[i].Domain)
+				}
+			}
+		}
+	}
 	evBytes = w.entryEvidenceSlice(e.Evidence)
 	return bodyBytes, evBytes
 }
@@ -658,6 +725,31 @@ type memprofOfflineReport struct {
 	ProfileFiles      []string             `json:"profile_files,omitempty"`
 }
 
+type memprofDailyReport struct {
+	GuardrailLimitMiB      int                  `json:"guardrail_limit_mib"`
+	GuardrailGOGC          int                  `json:"guardrail_gogc"`
+	HotEntries             int                  `json:"hot_entries"`
+	FullEntriesAfterCold   int                  `json:"full_entries_after_cold"`
+	ColdEntriesLoaded      int                  `json:"cold_entries_loaded"`
+	DoneLoaded             int                  `json:"done_loaded"`
+	ItemsLoaded            int                  `json:"items_loaded"`
+	PendingActions         int                  `json:"pending_actions"`
+	CandidateMatches       int                  `json:"candidate_matches"`
+	DrySelectCold          int                  `json:"dry_select_cold"`
+	Stages                 []memprofStageSample `json:"stages"`
+	PeakStage              memprofStageSample   `json:"peak_stage"`
+	PeakHeapAllocMiB       float64              `json:"peak_heap_alloc_mib"`
+	PeakHeapInuseMiB       float64              `json:"peak_heap_inuse_mib"`
+	PeakLinuxEquivRSSMiB   float64              `json:"peak_linux_equiv_rss_mib"`
+	PeakSysMiB             float64              `json:"peak_sys_mib"`
+	PeakVmRSSMiB           float64              `json:"peak_vm_rss_mib"`
+	PeakVmHWMMiB           float64              `json:"peak_vm_hwm_mib"`
+	TriggersUnfreeze240MiB bool                 `json:"triggers_unfreeze_240mib"`
+	PeakTopFuncs           []memprofSite        `json:"peak_top_funcs"`
+	PeakTopPkgs            []memprofSite        `json:"peak_top_pkgs"`
+	ProfileFiles           []string             `json:"profile_files,omitempty"`
+}
+
 type memprofFullReport struct {
 	Mode        string                `json:"mode"`
 	GOOS        string                `json:"goos"`
@@ -665,6 +757,7 @@ type memprofFullReport struct {
 	GoVersion   string                `json:"go_version"`
 	PromoteMode string                `json:"promote_mode"`
 	Prod        *memprofProdReport    `json:"prod,omitempty"`
+	Daily       *memprofDailyReport   `json:"daily,omitempty"`
 	Offline     *memprofOfflineReport `json:"offline,omitempty"`
 }
 
@@ -781,11 +874,12 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 		}
 	}
 
-	// Stage 6: HubPageWith 4K (populates pagePoolCache slot 2, maxPoolCache = 2).
+	// Stage 6: HubPageWith 4K (shares compact poolBase with 16K and adds room view slot 2).
 	_, cnt4k, err := memsrc.HubPageWith(proj, prof, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         hubRecallPageLimit,
 		ResidentBytes: evalBudget4K,
+		AsOfDay:       asOfDay,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("HubPageWith 4K: %w", err)
@@ -1026,6 +1120,205 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	return rep, nil
 }
 
+// runMemprofDaily measures heap and OS peak memory across a strictly read-only, zero-model Daily consolidation
+// lifecycle including AcquireDone, AcquireItems, AcquireCold (while the hot ReadProjection and 4K/16K page pool
+// remain live as in production serve), read-only consolidation/selection scan, and post-pass reclaim (P0-9).
+func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writePprof bool) (*memprofDailyReport, error) {
+	t0 := time.Now()
+	stateFile := filepath.Join(stateDir, "state.json")
+	fi, err := os.Stat(stateFile)
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", stateFile, err)
+	}
+	rep := &memprofDailyReport{}
+	if applyServeGuard {
+		memguard.Apply(memguard.Config{LimitMiB: memguard.DefaultLimitMiB, GOGC: memguard.DefaultGOGC})
+		memguard.PrepareStartupLimit(fi.Size())
+		rep.GuardrailLimitMiB = memguard.DefaultLimitMiB
+		rep.GuardrailGOGC = memguard.DefaultGOGC
+	} else {
+		mg := memguard.Current()
+		rep.GuardrailLimitMiB = mg.LimitMiB
+		rep.GuardrailGOGC = mg.GOGC
+	}
+
+	var peakSample memprofStageSample
+	record := func(stage string, forceGC bool, note string) memprofStageSample {
+		s := sampleMemprofStage(stage, t0, forceGC, note)
+		rep.Stages = append(rep.Stages, s)
+		if s.HeapAllocMiB > rep.PeakHeapAllocMiB {
+			rep.PeakHeapAllocMiB = s.HeapAllocMiB
+		}
+		if s.HeapInuseMiB > rep.PeakHeapInuseMiB {
+			rep.PeakHeapInuseMiB = s.HeapInuseMiB
+		}
+		if s.LinuxEquivRSSMiB > rep.PeakLinuxEquivRSSMiB {
+			rep.PeakLinuxEquivRSSMiB = s.LinuxEquivRSSMiB
+		}
+		if s.SysMiB > rep.PeakSysMiB {
+			rep.PeakSysMiB = s.SysMiB
+		}
+		if s.VmRSSMiB > rep.PeakVmRSSMiB {
+			rep.PeakVmRSSMiB = s.VmRSSMiB
+		}
+		if s.VmHWMMiB > rep.PeakVmHWMMiB {
+			rep.PeakVmHWMMiB = s.VmHWMMiB
+		}
+		if s.HeapInuseBytes >= peakSample.HeapInuseBytes {
+			peakSample = s
+			rep.PeakStage = s
+		}
+		return s
+	}
+
+	memsrc.ClearPagePoolCache()
+	record("00_daily_baseline_empty", true, "before store.Open")
+
+	// Stage 1: bring process into exact production serve steady state before Daily starts.
+	st, err := store.Open(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("store.Open: %w", err)
+	}
+	// Guarantee strictly read-only execution: NoEvents disables retier disk writes on release.
+	st.NoEvents = true
+	if applyServeGuard {
+		memguard.ConvergeAfterStartup()
+	}
+	rep.HotEntries = len(st.S.Entries)
+
+	var led *ledger.State
+	if lh, err := ledger.Open(stateDir); err == nil && lh != nil {
+		led = lh.Snapshot()
+	}
+	var ov *overview.State
+	if oh, err := overview.Open(stateDir); err == nil && oh != nil {
+		ov = oh.Snapshot()
+	}
+	pt, _ := portrait.LoadExisting(stateDir)
+	prof, _ := profile.Load(stateDir)
+
+	st.Lock()
+	proj := st.ReadProjection(time.Now())
+	st.Unlock()
+	asOfDay := latestActiveDay(proj)
+
+	var extras []memsrc.Extra
+	if ov != nil {
+		extras = overview.Exits(ov)
+	}
+	var carrier memsrc.Extra
+	if led != nil {
+		carrier.LedgerItems = led.ExportResidentWithPolicy(proj, asOfDay, ledgerPolicyFor(promoteMode))
+	}
+	if pt != nil {
+		pv := pt.ExportView()
+		if pv.BioOverview != "" || len(pv.Claims) > 0 {
+			carrier.Portrait = &pv
+		}
+	}
+	if len(proj.Contacts) > 0 {
+		carrier.PersonPortraits = exportPersonPortraitsFromState(proj, asOfDay, 0, "zh-Hans", true)
+	}
+	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		extras = append(extras, carrier)
+	}
+	for _, budget := range []int{evalBudgetMax, evalBudget4K} {
+		if _, _, err := memsrc.HubPageWith(proj, prof, extras, memsrc.Params{
+			Contribution:  memorySourceID,
+			Limit:         hubRecallPageLimit,
+			ResidentBytes: budget,
+			AsOfDay:       asOfDay,
+		}); err != nil {
+			return nil, fmt.Errorf("HubPageWith %d: %w", budget, err)
+		}
+	}
+	record("01_prod_steady_pre_daily", true, fmt.Sprintf("hot=%d proj+4K/16K pool live", rep.HotEntries))
+
+	// Stage 2-4: exact RunDaily acquire sequence (AcquireDone -> AcquireItems -> AcquireCold) while proj stays live.
+	st.Lock()
+	relDone, err := st.AcquireDone()
+	if err != nil {
+		st.Unlock()
+		return nil, fmt.Errorf("AcquireDone: %w", err)
+	}
+	rep.DoneLoaded = len(st.S.Done)
+	record("02_daily_acquire_done", false, fmt.Sprintf("done=%d", rep.DoneLoaded))
+
+	relItems, err := st.AcquireItems()
+	if err != nil {
+		relDone()
+		st.Unlock()
+		return nil, fmt.Errorf("AcquireItems: %w", err)
+	}
+	rep.ItemsLoaded = len(st.S.Items)
+	record("03_daily_acquire_items", false, fmt.Sprintf("items=%d", rep.ItemsLoaded))
+
+	relCold, err := st.AcquireCold()
+	if err != nil {
+		relItems()
+		relDone()
+		st.Unlock()
+		return nil, fmt.Errorf("AcquireCold: %w", err)
+	}
+	rep.FullEntriesAfterCold = len(st.S.Entries)
+	rep.ColdEntriesLoaded = rep.FullEntriesAfterCold - rep.HotEntries
+	record("04_daily_acquire_cold_no_gc", false, fmt.Sprintf("entries=%d (+%d cold) digests=%d", rep.FullEntriesAfterCold, rep.ColdEntriesLoaded, len(st.S.Digests)))
+	record("04b_daily_acquire_cold_post_gc", true, "full corpus live alongside hot ReadProjection")
+
+	// Stage 5: read-only Daily consolidation & re-tier selection scan (0 mutations, 0 model calls).
+	rep.PendingActions, rep.CandidateMatches = curate.SimulateDailyReadOnlyPass(st.S, asOfDay)
+	keep := coldKeepIDs(st.S, led, ov, pt, coldKeepLangs("zh-Hans"))
+	sel := store.SelectCold(st.S, asOfDay, keep)
+	rep.DrySelectCold = len(sel.Cold)
+	record("05_daily_consolidate_select_no_gc", false, fmt.Sprintf("pending=%d matches=%d select_cold=%d", rep.PendingActions, rep.CandidateMatches, rep.DrySelectCold))
+	record("05b_daily_consolidate_select_post_gc", true, "post daily read-only consolidate + SelectCold")
+
+	rep.PeakTopFuncs, rep.PeakTopPkgs, _ = captureMemProfileTop(20)
+	if writePprof && outDir != "" {
+		p := filepath.Join(outDir, "daily-peak.heap.pprof")
+		if writeHeapProfileFile(p) == nil {
+			rep.ProfileFiles = append(rep.ProfileFiles, filepath.Base(p))
+		}
+	}
+
+	// Keep prod steady structures alive across the entire Daily pass, matching real serve.
+	runtime.KeepAlive(proj)
+	runtime.KeepAlive(extras)
+	runtime.KeepAlive(led)
+	runtime.KeepAlive(ov)
+	runtime.KeepAlive(pt)
+	runtime.KeepAlive(prof)
+
+	// Stage 6: release Daily acquires (NoEvents=true prevents any disk write), drop cold from memory and reclaim.
+	relCold()
+	relItems()
+	relDone()
+	st.Unlock()
+	keep = nil
+	sel = store.ColdSelection{}
+	proj = nil
+	extras = nil
+	memsrc.ClearPagePoolCache()
+	st = nil
+	memguard.Reclaim("daily")
+
+	// Re-open hot-only steady state to verify post-Daily return to steady heap.
+	stPost, err := store.Open(stateDir)
+	if err == nil {
+		stPost.NoEvents = true
+		projPost := stPost.ReadProjection(time.Now())
+		record("06_daily_post_reclaim_hot_steady", true, fmt.Sprintf("hot=%d after daily release + reclaim", len(projPost.Entries)))
+		runtime.KeepAlive(projPost)
+		runtime.KeepAlive(stPost)
+	} else {
+		record("06_daily_post_reclaim", true, "after daily release + reclaim")
+	}
+
+	rep.TriggersUnfreeze240MiB = rep.PeakVmHWMMiB >= 240.0
+	debug.FreeOSMemory()
+	return rep, nil
+}
+
 func runMemprofOffline(stateDir, casesPath, budgetsSpec, armsSpec, promoteMode, standingAlloc, outDir string, includeOverview, writePprof bool) (*memprofOfflineReport, error) {
 	t0 := time.Now()
 	memguard.Apply(memguard.OfflineConfig(nil))
@@ -1213,7 +1506,7 @@ func containsStr(xs []string, s string) bool {
 func memprofCmd(args []string) error {
 	fs := flag.NewFlagSet("memprof", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "", "path to a read-only copy of a snapshot state directory (required)")
-	mode := fs.String("mode", "prod", "profiling mode: prod | offline | both")
+	mode := fs.String("mode", "prod", "profiling mode: prod | daily | offline | both | all")
 	memguardMode := fs.String("memguard", "auto", "memguard policy: auto (serve for prod, offline for offline) | serve | offline | none")
 	casesPath := fs.String("cases", "", "path to collab.json (required for -mode offline or both)")
 	budgetsSpec := fs.String("budgets", "4096,16384", "budgets for offline profiling")
@@ -1231,11 +1524,11 @@ func memprofCmd(args []string) error {
 		return errors.New("-state-dir is required (use a temporary copy of the snapshot directory)")
 	}
 	m := strings.ToLower(strings.TrimSpace(*mode))
-	if m != "prod" && m != "offline" && m != "both" {
-		return fmt.Errorf("invalid -mode %q (want prod, offline, or both)", *mode)
+	if m != "prod" && m != "daily" && m != "offline" && m != "both" && m != "all" {
+		return fmt.Errorf("invalid -mode %q (want prod, daily, offline, both, or all)", *mode)
 	}
-	if (m == "offline" || m == "both") && strings.TrimSpace(*casesPath) == "" {
-		return errors.New("-cases is required when -mode is offline or both")
+	if (m == "offline" || m == "both" || m == "all") && strings.TrimSpace(*casesPath) == "" {
+		return errors.New("-cases is required when -mode is offline, both, or all")
 	}
 	promoteMode, err := resolvePromoteMode(*promoteModeFlag)
 	if err != nil {
@@ -1259,7 +1552,7 @@ func memprofCmd(args []string) error {
 		PromoteMode: promoteMode,
 	}
 
-	if m == "prod" || m == "both" {
+	if m == "prod" || m == "both" || m == "all" {
 		applyServe := *memguardMode == "auto" || *memguardMode == "serve"
 		pr, err := runMemprofProd(*stateDir, promoteMode, *outDir, applyServe, *writePprof)
 		if err != nil {
@@ -1267,7 +1560,15 @@ func memprofCmd(args []string) error {
 		}
 		rep.Prod = pr
 	}
-	if m == "offline" || m == "both" {
+	if m == "daily" || m == "all" {
+		applyServe := *memguardMode == "auto" || *memguardMode == "serve"
+		dr, err := runMemprofDaily(*stateDir, promoteMode, *outDir, applyServe, *writePprof)
+		if err != nil {
+			return err
+		}
+		rep.Daily = dr
+	}
+	if m == "offline" || m == "both" || m == "all" {
 		or, err := runMemprofOffline(*stateDir, *casesPath, *budgetsSpec, *armsSpec, promoteMode, standingAlloc, *outDir, *includeOverview, *writePprof)
 		if err != nil {
 			return err
@@ -1303,10 +1604,10 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 		fmt.Fprintf(&b, "- `state.json` disk size: **%.2f MiB** | `hubPool(16K)`: %d entries (%d withheld) | standing(16K): %d lines\n",
 			p.StateFileMiB, p.Pool16KEntries, p.Pool16KWithheld, p.Standing16KLines)
 		fmt.Fprintf(&b, "\n### Stage-by-stage memory progression\n\n")
-		fmt.Fprintf(&b, "| stage | ms | HeapAlloc (MiB) | HeapInuse (MiB) | Sys (MiB) | NextGC (MiB) | NumGC | VmRSS (MiB) | VmHWM (MiB) | note |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
+		fmt.Fprintf(&b, "| stage | ms | HeapAlloc (MiB) | HeapInuse (MiB) | LinuxEquivRSS (MiB) | Sys (MiB) | NextGC (MiB) | NumGC | VmRSS (MiB) | VmHWM (MiB) | note |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
 		for _, s := range p.Stages {
-			fmt.Fprintf(&b, "| `%s` | %d | %.2f | %.2f | %.2f | %.2f | %d | %.2f | %.2f | %s |\n",
-				s.Stage, s.ElapsedMs, s.HeapAllocMiB, s.HeapInuseMiB, s.SysMiB, s.NextGCMiB, s.NumGC, s.VmRSSMiB, s.VmHWMMiB, s.Note)
+			fmt.Fprintf(&b, "| `%s` | %d | %.2f | %.2f | %.2f | %.2f | %.2f | %d | %.2f | %.2f | %s |\n",
+				s.Stage, s.ElapsedMs, s.HeapAllocMiB, s.HeapInuseMiB, s.LinuxEquivRSSMiB, s.SysMiB, s.NextGCMiB, s.NumGC, s.VmRSSMiB, s.VmHWMMiB, s.Note)
 		}
 
 		fmt.Fprintf(&b, "\n### Entries breakdown by (status, grain) [pointer-deduplicated walker]\n\n")
@@ -1338,6 +1639,29 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 			fmt.Fprintf(&b, "\n### Top live allocation sites at steady state (`runtime.MemProfile`)\n\n")
 			fmt.Fprintf(&b, "| function | inuse (MiB) | objects | cumulative alloc (MiB) |\n|---|---:|---:|---:|\n")
 			for _, f := range p.SteadyTopFuncs[:min(12, len(p.SteadyTopFuncs))] {
+				fmt.Fprintf(&b, "| `%s` | %.2f | %d | %.2f |\n", f.Function, f.InUseMiB, f.InUseObjects, f.AllocMiB)
+			}
+		}
+	}
+
+	if d := rep.Daily; d != nil {
+		fmt.Fprintf(&b, "\n## Daily consolidation path (`GOMEMLIMIT=%d MiB`, `GOGC=%d`, read-only / 0 model calls)\n\n", d.GuardrailLimitMiB, d.GuardrailGOGC)
+		fmt.Fprintf(&b, "- hot entries: %d | full entries after `AcquireCold`: %d (+%d cold) | `Done`: %d | `Items`: %d | pending: %d | dry `SelectCold`: %d\n",
+			d.HotEntries, d.FullEntriesAfterCold, d.ColdEntriesLoaded, d.DoneLoaded, d.ItemsLoaded, d.PendingActions, d.DrySelectCold)
+		fmt.Fprintf(&b, "- **peaks**: HeapAlloc **%.2f MiB**, HeapInuse **%.2f MiB**, LinuxEquivRSS **%.2f MiB**, Sys **%.2f MiB**, VmRSS **%.2f MiB**, VmHWM **%.2f MiB** (peak stage: `%s`, triggers §5.5 >=240 MiB: `%v`)\n",
+			d.PeakHeapAllocMiB, d.PeakHeapInuseMiB, d.PeakLinuxEquivRSSMiB, d.PeakSysMiB, d.PeakVmRSSMiB, d.PeakVmHWMMiB, d.PeakStage.Stage, d.TriggersUnfreeze240MiB)
+
+		fmt.Fprintf(&b, "\n### Daily stage-by-stage memory progression\n\n")
+		fmt.Fprintf(&b, "| stage | ms | HeapAlloc (MiB) | HeapInuse (MiB) | LinuxEquivRSS (MiB) | Sys (MiB) | NumGC | VmRSS (MiB) | VmHWM (MiB) | note |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n")
+		for _, s := range d.Stages {
+			fmt.Fprintf(&b, "| `%s` | %d | %.2f | %.2f | %.2f | %.2f | %d | %.2f | %.2f | %s |\n",
+				s.Stage, s.ElapsedMs, s.HeapAllocMiB, s.HeapInuseMiB, s.LinuxEquivRSSMiB, s.SysMiB, s.NumGC, s.VmRSSMiB, s.VmHWMMiB, s.Note)
+		}
+
+		if len(d.PeakTopFuncs) > 0 {
+			fmt.Fprintf(&b, "\n### Top live allocation sites at Daily peak (`runtime.MemProfile`)\n\n")
+			fmt.Fprintf(&b, "| function | inuse (MiB) | objects | cumulative alloc (MiB) |\n|---|---:|---:|---:|\n")
+			for _, f := range d.PeakTopFuncs[:min(12, len(d.PeakTopFuncs))] {
 				fmt.Fprintf(&b, "| `%s` | %.2f | %d | %.2f |\n", f.Function, f.InUseMiB, f.InUseObjects, f.AllocMiB)
 			}
 		}

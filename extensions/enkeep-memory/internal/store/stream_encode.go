@@ -348,6 +348,9 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 	if err := writeIntField(e, &comma, "version", s.Version, false); err != nil {
 		return err
 	}
+	if err := writeIntField(e, &comma, "min_reader_version", s.MinReaderVersion, true); err != nil {
+		return err
+	}
 	if err := writePtrField(e, &comma, "source_clean", s.SourceClean, true); err != nil {
 		return err
 	}
