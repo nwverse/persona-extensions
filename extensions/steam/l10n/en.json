@@ -333,6 +333,6 @@
       "description": "Get your personal key at steamcommunity.com/dev/apikey. Add it for read-only access to your library, playtime, and achievements. Leave it blank for public wishlist access with a SteamID64 or numeric profile URL."
     }
   },
-  "ui": {"steam": "Steam", "steam-summary": "Steam overview"},
+  "ui": {"steam": "Steam", "steam-summary": "Steam overview", "mahjong-table": "Mahjong Soul Table"},
   "groups": {"personal": "Personal"}
 }

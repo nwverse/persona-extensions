@@ -7,7 +7,6 @@
   "use strict";
 
   const Solver = globalThis.MahjongSolver;
-  const Sprites = globalThis.MahjongTileSprites;
 
   const I18N = {
     zh: {
@@ -25,7 +24,7 @@
       doraActual: "宝牌",
       shantenWin: "和了 AGARI",
       shantenTenpai: "听牌 TENPAI",
-      shantenN: function (n) { return n + "向听"; },
+      shantenN: (n) => n + "向听",
       statStreak: "连对",
       statAccuracy: "命中率",
       statHands: "已练",
@@ -37,7 +36,7 @@
       riverVisibleTitle: "可见牌 / 牌河（点击牌面移除）",
       riverVisibleEmpty: "可见牌 / 牌河 · 切换下方目标即可点牌加入",
       trayPromptPre: "悬停抬牌 · 点击手牌直接切出（支持 ←/→ 与 Enter）",
-      trayHoverPre: function (name) { return "当前悬停：" + name + " — 点击切出"; },
+      trayHoverPre: (name) => "当前悬停：" + name + " — 点击切出",
       trayOptimal: "★ 最优切牌",
       traySuboptimal: function (delta, shDelta) {
         if (shDelta > 0) {
@@ -46,11 +45,10 @@
         return "可优化 (少 " + delta + " 枚进张)";
       },
       trayCutPrefix: "切 ",
-      trayUkeireSummary: function (cnt, kinds) { return cnt + " 枚 · " + kinds + " 种"; },
+      trayUkeireSummary: (cnt, kinds) => cnt + " 枚 · " + kinds + " 种",
       trayNoImproving: "无有效进张",
       tray13Label: "13张听/进张预览",
-      trayWinLabel: "已和了！点击任意牌查看退回听牌或重选",
-      trayNeedMore: function (n) { return "再从下方选牌盘添加 " + n + " 张手牌即可实时分析"; },
+      trayNeedMore: (n) => "再从下方选牌盘添加 " + n + " 张手牌即可实时分析",
       crownOptimal: "最优",
       markCut: "已切",
       kbdSelect: "选牌",
@@ -63,12 +61,11 @@
       openInWWYD: "转到何切深度分析",
       rankOptimal: "★ 最优",
       rankPicked: "你的选择",
-      sameShantenTitle: "维持向听候选",
-      backtrackToggle: function (n, open) { return (open ? "收起" : "展开") + "退向听候选 (" + n + " 种)"; },
+      backtrackToggle: (n, open) => (open ? "收起" : "展开") + "退向听候选 (" + n + " 种)",
       pickerTitle: "看图选牌盘",
       pickerSub: "点击立体牌面加入牌桌（手牌满14张时将替换摸牌），点击手牌或牌河即可移除",
-      targetHand: function (n) { return "手牌 (" + n + "/14)"; },
-      targetVisible: function (n) { return "可见牌 / 牌河 (" + n + ")"; },
+      targetHand: (n) => "手牌 (" + n + "/14)",
+      targetVisible: (n) => "可见牌 / 牌河 (" + n + ")",
       undo: "撤销",
       clear: "清空",
       presets: "经典牌例",
@@ -80,17 +77,10 @@
       wwydResultTitle13: "13张有效进张分析",
       wwydResultSub14: "悬停手牌或点击下方候选行，实时查看立体进张牌面与余张",
       wwydResultSub13: "再点选 1 张牌作为摸牌，即可查看全部 14 张切牌排行",
-      waitingPrompt: function (have) { return "当前手牌 " + have + " 张，请继续点击上方选牌盘补足至 13 或 14 张。"; },
+      waitingPrompt: (have) => "当前手牌 " + have + " 张，请继续点击上方选牌盘补足至 13 或 14 张。",
       handEmptyHint: "点击下方 37 种立体牌面组建手牌",
       kindsUnit: "种",
       tilesUnit: "枚",
-      presetList: [
-        { id: "classic", label: "经典一向听", hand: "456m24p45s1122233z", visible: "3p" },
-        { id: "pinfu", label: "平和两面", hand: "23406m3467p45678s", visible: "5m2s" },
-        { id: "chiitoi", label: "七对子听牌", hand: "1122m3344p5566s17z", visible: "7z" },
-        { id: "kokushi", label: "国士十三面", hand: "129m19p19s1234567z", visible: "" },
-        { id: "chinitsu", label: "赤五清一色", hand: "11234067889m234p", visible: "1m4m7m" },
-      ],
     },
     en: {
       brandTitle: "Mahjong Soul Table",
@@ -107,7 +97,7 @@
       doraActual: "Dora",
       shantenWin: "AGARI",
       shantenTenpai: "TENPAI",
-      shantenN: function (n) { return n + "-Shanten"; },
+      shantenN: (n) => n + "-Shanten",
       statStreak: "Streak",
       statAccuracy: "Hit Rate",
       statHands: "Hands",
@@ -119,7 +109,7 @@
       riverVisibleTitle: "Visible / River / Dora (click a tile to remove)",
       riverVisibleEmpty: "Visible / River · Switch target below to add visible tiles",
       trayPromptPre: "Hover to lift · Click any tile directly on the table to discard (←/→ + Enter)",
-      trayHoverPre: function (name) { return "Hovering: " + name + " — Click to discard"; },
+      trayHoverPre: (name) => "Hovering: " + name + " — Click to discard",
       trayOptimal: "★ Optimal Discard!",
       traySuboptimal: function (delta, shDelta) {
         if (shDelta > 0) {
@@ -128,11 +118,10 @@
         return "Suboptimal (-" + delta + " ukeire)";
       },
       trayCutPrefix: "Cut ",
-      trayUkeireSummary: function (cnt, kinds) { return cnt + " tiles · " + kinds + " kinds"; },
+      trayUkeireSummary: (cnt, kinds) => cnt + " tiles · " + kinds + " kinds",
       trayNoImproving: "No improving draws",
       tray13Label: "13-Tile Improving Draws",
-      trayWinLabel: "Winning hand (Agari)! Click a tile to adjust or compare.",
-      trayNeedMore: function (n) { return "Pick " + n + " more tile(s) from the visual palette below to analyze"; },
+      trayNeedMore: (n) => "Pick " + n + " more tile(s) from the visual palette below to analyze",
       crownOptimal: "BEST",
       markCut: "CUT",
       kbdSelect: "Select",
@@ -145,12 +134,11 @@
       openInWWYD: "Inspect in WWYD",
       rankOptimal: "★ Best",
       rankPicked: "Your Cut",
-      sameShantenTitle: "Same-Shanten Candidates",
-      backtrackToggle: function (n, open) { return (open ? "Hide " : "Show ") + "Backtracking Candidates (" + n + ")"; },
+      backtrackToggle: (n, open) => (open ? "Hide " : "Show ") + "Backtracking Candidates (" + n + ")",
       pickerTitle: "Visual 37-Tile Picker",
       pickerSub: "Click any tile sprite to add (replaces the 14th tsumo tile when full); click hand or river tiles to remove",
-      targetHand: function (n) { return "Hand (" + n + "/14)"; },
-      targetVisible: function (n) { return "Visible / River (" + n + ")"; },
+      targetHand: (n) => "Hand (" + n + "/14)",
+      targetVisible: (n) => "Visible / River (" + n + ")",
       undo: "Undo",
       clear: "Clear",
       presets: "Classic Presets",
@@ -162,32 +150,26 @@
       wwydResultTitle13: "13-Tile Ukeire Analysis",
       wwydResultSub14: "Hover any tile in hand or click a row below to preview visual improving draws",
       wwydResultSub13: "Pick 1 more tile as your tsumo draw for full 14-tile discard rankings",
-      waitingPrompt: function (have) { return have + " tiles in hand — pick up to 13 or 14 tiles from the palette above."; },
+      waitingPrompt: (have) => have + " tiles in hand — pick up to 13 or 14 tiles from the palette above.",
       handEmptyHint: "Click tiles in the 37-tile visual palette below to build a hand",
       kindsUnit: "kinds",
       tilesUnit: "tiles",
-      presetList: [
-        { id: "classic", label: "Classic 1-Shanten", hand: "456m24p45s1122233z", visible: "3p" },
-        { id: "pinfu", label: "Pinfu Ryanmen", hand: "23406m3467p45678s", visible: "5m2s" },
-        { id: "chiitoi", label: "Chiitoitsu Tenpai", hand: "1122m3344p5566s17z", visible: "7z" },
-        { id: "kokushi", label: "13-Way Kokushi", hand: "129m19p19s1234567z", visible: "" },
-        { id: "chinitsu", label: "Red-5 Chinitsu", hand: "11234067889m234p", visible: "1m4m7m" },
-      ],
     },
   };
 
-  const TILE_NAMES_ZH = {
-    "0m": "赤五万", "1m": "一万", "2m": "二万", "3m": "三万", "4m": "四万", "5m": "五万", "6m": "六万", "7m": "七万", "8m": "八万", "9m": "九万",
-    "0p": "赤五筒", "1p": "一筒", "2p": "二筒", "3p": "三筒", "4p": "四筒", "5p": "五筒", "6p": "六筒", "7p": "七筒", "8p": "八筒", "9p": "九筒",
-    "0s": "赤五索", "1s": "一索", "2s": "二索", "3s": "三索", "4s": "四索", "5s": "五索", "6s": "六索", "7s": "七索", "8s": "八索", "9s": "九索",
-    "1z": "東", "2z": "南", "3z": "西", "4z": "北", "5z": "白", "6z": "發", "7z": "中",
-  };
+  const WWYD_PRESETS = [
+    { id: "classic", zh: "经典一向听", en: "Classic 1-Shanten", hand: "456m24p45s1122233z", visible: "3p" },
+    { id: "pinfu", zh: "平和两面", en: "Pinfu Ryanmen", hand: "23406m3467p45678s", visible: "5m2s" },
+    { id: "chiitoi", zh: "七对子听牌", en: "Chiitoitsu Tenpai", hand: "1122m3344p5566s17z", visible: "7z" },
+    { id: "kokushi", zh: "国士十三面", en: "13-Way Kokushi", hand: "129m19p19s1234567z", visible: "" },
+    { id: "chinitsu", zh: "赤五清一色", en: "Red-5 Chinitsu", hand: "11234067889m234p", visible: "1m4m7m" },
+  ];
 
-  const TILE_NAMES_EN = {
-    "0m": "Red 5m", "1m": "1m", "2m": "2m", "3m": "3m", "4m": "4m", "5m": "5m", "6m": "6m", "7m": "7m", "8m": "8m", "9m": "9m",
-    "0p": "Red 5p", "1p": "1p", "2p": "2p", "3p": "3p", "4p": "4p", "5p": "5p", "6p": "6p", "7p": "7p", "8p": "8p", "9p": "9p",
-    "0s": "Red 5s", "1s": "1s", "2s": "2s", "3s": "3s", "4s": "4s", "5s": "5s", "6s": "6s", "7s": "7s", "8s": "8s", "9s": "9s",
-    "1z": "East", "2z": "South", "3z": "West", "4z": "North", "5z": "White", "6z": "Green", "7z": "Red",
+  const NUMBER_NAMES_ZH = ["赤五", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+  const SUIT_NAMES_ZH = { m: "万", p: "筒", s: "索" };
+  const HONOR_NAMES = {
+    zh: ["東", "南", "西", "北", "白", "發", "中"],
+    en: ["East", "South", "West", "North", "White", "Green", "Red"],
   };
 
   const PALETTE_ROWS = [
@@ -239,6 +221,25 @@
     return node;
   }
 
+  function div(className, content) {
+    return el("div", { className }, content);
+  }
+
+  function span(className, content) {
+    return el("span", { className }, content);
+  }
+
+  function actionButton(className, text, onClick, disabled) {
+    return el("button", { type: "button", className, text, onClick, disabled });
+  }
+
+  function cardHeader(title, subtitle, aside) {
+    return div("card-header", [
+      el("div", null, [el("h2", { className: "card-title", text: title }), div("card-sub", subtitle)]),
+      aside,
+    ]);
+  }
+
   function clearNode(node) {
     while (node.firstChild) {
       node.removeChild(node.firstChild);
@@ -246,13 +247,17 @@
   }
 
   function tileName(tok, lang) {
-    return (lang === "en" ? TILE_NAMES_EN : TILE_NAMES_ZH)[tok] || tok;
+    const [rank, suit] = tok;
+    if (suit === "z") return HONOR_NAMES[lang][Number(rank) - 1] || tok;
+    if (!SUIT_NAMES_ZH[suit]) return tok;
+    if (lang === "en") return rank === "0" ? "Red 5" + suit : tok;
+    return NUMBER_NAMES_ZH[Number(rank)] + SUIT_NAMES_ZH[suit];
   }
 
-  function spriteImg(tok, className, altText) {
+  function spriteImg(tok, className) {
     return el("img", {
-      src: Sprites[tok] || Sprites.back,
-      alt: altText || tok,
+      src: "assets/tiles/" + tok + ".webp",
+      alt: tileName(tok, state.lang),
       className: className,
       draggable: "false",
     });
@@ -327,17 +332,10 @@
   }
 
   function loadWWYDPreset(presetId) {
-    const list = I18N.zh.presetList;
-    let found = list[0];
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].id === presetId) {
-        found = list[i];
-        break;
-      }
-    }
+    const found = WWYD_PRESETS.find(preset => preset.id === presetId) || WWYD_PRESETS[0];
     pushWWYDUndo();
     state.wwydHand = Solver.parseTiles(found.hand).tokens;
-    state.wwydVisible = Solver.parseTiles(found.visible || "").tokens;
+    state.wwydVisible = Solver.parseTiles(found.visible).tokens;
     state.wwydHoverTile = null;
     state.wwydLockedTile = null;
     state.wwydShowBacktrack = false;
@@ -392,9 +390,9 @@
   }
 
   function renderUkeireMiniStrip(ukeireTiles) {
-    const strip = el("div", { className: "ukeire-tile-strip" });
+    const strip = div("ukeire-tile-strip");
     if (!ukeireTiles || ukeireTiles.length === 0) {
-      strip.appendChild(el("span", { className: "no-ukeire-note", text: t().trayNoImproving }));
+      strip.appendChild(span("no-ukeire-note", t().trayNoImproving));
       return strip;
     }
     for (let i = 0; i < ukeireTiles.length; i++) {
@@ -403,8 +401,8 @@
         className: "ukeire-mini-card",
         title: tileName(u.code, state.lang) + " ×" + u.remaining,
       }, [
-        spriteImg(u.code, "ukeire-mini-img", tileName(u.code, state.lang)),
-        el("span", { className: "count-pill " + countBadgeClass(u.remaining), text: "×" + u.remaining }),
+        spriteImg(u.code, "ukeire-mini-img"),
+        span("count-pill " + countBadgeClass(u.remaining), "×" + u.remaining),
       ]);
       strip.appendChild(card);
     }
@@ -463,7 +461,7 @@
     if (wall.childNodes.length === 13) return;
     clearNode(wall);
     for (let i = 0; i < 13; i++) {
-      wall.appendChild(spriteImg("back", "opp-wall-tile", ""));
+      wall.appendChild(spriteImg("back", "opp-wall-tile"));
     }
   }
 
@@ -505,49 +503,34 @@
     clearNode(doraActual);
     const actualDoraTok = Solver.doraFromIndicator(doraInd);
     doraActual.appendChild(document.createTextNode(tr.doraActual + ": "));
-    doraActual.appendChild(spriteImg(actualDoraTok, "dora-mini-img", tileName(actualDoraTok, state.lang)));
+    doraActual.appendChild(spriteImg(actualDoraTok, "dora-mini-img"));
     doraActual.appendChild(document.createTextNode(tileName(actualDoraTok, state.lang)));
 
     const deadWall = document.getElementById("dead-wall");
     clearNode(deadWall);
     for (let i = 0; i < 5; i++) {
       if (i === 2) {
-        deadWall.appendChild(spriteImg(doraInd, "dead-wall-tile is-dora-ind", tileName(doraInd, state.lang)));
+        deadWall.appendChild(spriteImg(doraInd, "dead-wall-tile is-dora-ind"));
       } else {
-        deadWall.appendChild(spriteImg("back", "dead-wall-tile", ""));
+        deadWall.appendChild(spriteImg("back", "dead-wall-tile"));
       }
     }
 
     const stats = document.getElementById("plaque-stats");
     clearNode(stats);
+    const putStat = (label, value, accent = "") => {
+      stats.appendChild(span("stat-item", [label + " ", span("stat-val" + accent, value)]));
+    };
     if (isTrainer) {
       const rate = state.totalPlayed > 0 ? Math.round((state.totalHits / state.totalPlayed) * 100) + "%" : "—";
-      stats.appendChild(el("span", { className: "stat-item" }, [
-        tr.statStreak + " ",
-        el("span", { className: "stat-val accent-gold", text: String(state.streak) }),
-      ]));
-      stats.appendChild(el("span", { className: "stat-item" }, [
-        tr.statAccuracy + " ",
-        el("span", { className: "stat-val accent-emerald", text: rate }),
-      ]));
-      stats.appendChild(el("span", { className: "stat-item" }, [
-        tr.statHands + " ",
-        el("span", { className: "stat-val", text: String(state.totalPlayed) }),
-      ]));
+      putStat(tr.statStreak, state.streak, " accent-gold");
+      putStat(tr.statAccuracy, rate, " accent-emerald");
+      putStat(tr.statHands, state.totalPlayed);
     } else {
       const optCount = wwydAnalysis && wwydAnalysis.mode === 14 ? optimalTileSet(wwydAnalysis).size : 0;
-      stats.appendChild(el("span", { className: "stat-item" }, [
-        tr.statHandCount + " ",
-        el("span", { className: "stat-val accent-gold", text: state.wwydHand.length + "/14" }),
-      ]));
-      stats.appendChild(el("span", { className: "stat-item" }, [
-        tr.statVisibleCount + " ",
-        el("span", { className: "stat-val", text: String(state.wwydVisible.length) }),
-      ]));
-      stats.appendChild(el("span", { className: "stat-item" }, [
-        tr.statOptimalCount + " ",
-        el("span", { className: "stat-val accent-emerald", text: optCount > 0 ? optCount + " " + tr.kindsUnit : "—" }),
-      ]));
+      putStat(tr.statHandCount, state.wwydHand.length + "/14", " accent-gold");
+      putStat(tr.statVisibleCount, state.wwydVisible.length);
+      putStat(tr.statOptimalCount, optCount > 0 ? optCount + " " + tr.kindsUnit : "—", " accent-emerald");
     }
   }
 
@@ -559,19 +542,17 @@
     if (state.mode === "trainer") {
       if (state.chosenIdx === null || !state.drill) {
         river.classList.remove("has-tiles");
-        river.appendChild(el("span", { className: "river-header-note", text: tr.riverPromptTrainer }));
+        river.appendChild(span("river-header-note", tr.riverPromptTrainer));
         return;
       }
       river.classList.add("has-tiles");
       const chosenTok = state.drill.tokens[state.chosenIdx];
       const chosenOpt = findDiscardOption(state.drill.analysis, Solver.codeToTile(chosenTok));
       const isBest = chosenOpt && chosenOpt.best;
-      river.appendChild(el("span", { className: "river-header-note", text: tr.riverChosenTitle }));
-      const wrap = el("div", {
-        className: "river-tile-wrap " + (isBest ? "is-chosen-best" : "is-chosen"),
-      }, [
-        spriteImg(chosenTok, "river-tile-img", tileName(chosenTok, state.lang)),
-        el("span", { className: "river-tag", text: tileName(chosenTok, state.lang) }),
+      river.appendChild(span("river-header-note", tr.riverChosenTitle));
+      const wrap = div("river-tile-wrap " + (isBest ? "is-chosen-best" : "is-chosen"), [
+        spriteImg(chosenTok, "river-tile-img"),
+        span("river-tag", tileName(chosenTok, state.lang)),
       ]);
       river.appendChild(wrap);
       return;
@@ -580,12 +561,12 @@
     // WWYD mode: display visible/river tiles, clickable to remove
     if (state.wwydVisible.length === 0) {
       river.classList.remove("has-tiles");
-      river.appendChild(el("span", { className: "river-header-note", text: tr.riverVisibleEmpty }));
+      river.appendChild(span("river-header-note", tr.riverVisibleEmpty));
       return;
     }
     river.classList.add("has-tiles");
-    river.appendChild(el("span", { className: "river-header-note", text: tr.riverVisibleTitle }));
-    const grid = el("div", { className: "river-grid" });
+    river.appendChild(span("river-header-note", tr.riverVisibleTitle));
+    const grid = div("river-grid");
     for (let i = 0; i < state.wwydVisible.length; i++) {
       const idx = i;
       const tok = state.wwydVisible[idx];
@@ -601,12 +582,28 @@
           renderAll();
         },
       }, [
-        spriteImg(tok, "river-tile-img", tileName(tok, state.lang)),
+        spriteImg(tok, "river-tile-img"),
         el("span", { className: "river-remove-hint", text: "×", "aria-hidden": "true" }),
       ]);
       grid.appendChild(btn);
     }
     river.appendChild(grid);
+  }
+
+  function appendDiscardPreview(tray, tok, option, verdict) {
+    const tr = t();
+    const name = tileName(tok, state.lang);
+    tray.appendChild(div("tray-summary", [
+      verdict,
+      div("tray-cut-badge", [
+        spriteImg(tok, "tray-cut-img"),
+        div("tray-cut-meta", [
+          span("tray-cut-title", tr.trayCutPrefix + name + " → " + shantenText(option.shanten)),
+          span("tray-cut-sub", tr.trayUkeireSummary(option.ukeire_count, option.ukeire_tiles.length)),
+        ]),
+      ]),
+    ]));
+    tray.appendChild(renderUkeireMiniStrip(option.ukeire_tiles));
   }
 
   function renderUkeireTray(wwydAnalysis) {
@@ -619,9 +616,9 @@
         tray.classList.add("is-idle");
         const hoverTok = state.trainerHoveredIdx !== null ? state.drill.tokens[state.trainerHoveredIdx] : null;
         const msg = hoverTok ? tr.trayHoverPre(tileName(hoverTok, state.lang)) : tr.trayPromptPre;
-        const row = el("div", { className: "tray-hint-row" });
+        const row = div("tray-hint-row");
         if (hoverTok) {
-          row.appendChild(spriteImg(hoverTok, "tray-cut-img", tileName(hoverTok, state.lang)));
+          row.appendChild(spriteImg(hoverTok, "tray-cut-img"));
         }
         row.appendChild(el("span", { text: msg }));
         tray.appendChild(row);
@@ -647,28 +644,15 @@
       }
       const previewOpt = findDiscardOption(analysis, previewTile) || chosenOpt;
 
-      const summary = el("div", { className: "tray-summary" });
+      let verdict;
       if (chosenOpt && chosenOpt.best) {
-        summary.appendChild(el("span", { className: "verdict-pill verdict-optimal", text: tr.trayOptimal }));
+        verdict = span("verdict-pill verdict-optimal", tr.trayOptimal);
       } else if (chosenOpt) {
         const shDelta = chosenOpt.shanten - bestOpt.shanten;
         const ukDelta = bestOpt.ukeire_count - chosenOpt.ukeire_count;
-        summary.appendChild(el("span", {
-          className: "verdict-pill verdict-suboptimal",
-          text: tr.traySuboptimal(ukDelta, shDelta),
-        }));
+        verdict = span("verdict-pill verdict-suboptimal", tr.traySuboptimal(ukDelta, shDelta));
       }
-
-      summary.appendChild(el("div", { className: "tray-cut-badge" }, [
-        spriteImg(previewTok, "tray-cut-img", tileName(previewTok, state.lang)),
-        el("div", { className: "tray-cut-meta" }, [
-          el("span", { className: "tray-cut-title", text: tr.trayCutPrefix + tileName(previewTok, state.lang) + " → " + shantenText(previewOpt.shanten) }),
-          el("span", { className: "tray-cut-sub", text: tr.trayUkeireSummary(previewOpt.ukeire_count, previewOpt.ukeire_tiles.length) }),
-        ]),
-      ]));
-
-      tray.appendChild(summary);
-      tray.appendChild(renderUkeireMiniStrip(previewOpt.ukeire_tiles));
+      appendDiscardPreview(tray, previewTok, previewOpt, verdict);
       return;
     }
 
@@ -676,17 +660,17 @@
     if (!wwydAnalysis) {
       tray.classList.add("is-idle");
       const need = Math.max(0, 13 - state.wwydHand.length);
-      tray.appendChild(el("div", { className: "tray-hint-row", text: tr.trayNeedMore(need) }));
+      tray.appendChild(div("tray-hint-row", tr.trayNeedMore(need)));
       return;
     }
 
     tray.classList.remove("is-idle");
     if (wwydAnalysis.mode === 13) {
-      tray.appendChild(el("div", { className: "tray-summary" }, [
-        el("span", { className: "shanten-pill " + shantenClass(wwydAnalysis.shanten), text: shantenText(wwydAnalysis.shanten) }),
-        el("div", { className: "tray-cut-meta" }, [
-          el("span", { className: "tray-cut-title", text: tr.tray13Label }),
-          el("span", { className: "tray-cut-sub", text: tr.trayUkeireSummary(wwydAnalysis.ukeire_count, wwydAnalysis.ukeire_tiles.length) }),
+      tray.appendChild(div("tray-summary", [
+        span("shanten-pill " + shantenClass(wwydAnalysis.shanten), shantenText(wwydAnalysis.shanten)),
+        div("tray-cut-meta", [
+          span("tray-cut-title", tr.tray13Label),
+          span("tray-cut-sub", tr.trayUkeireSummary(wwydAnalysis.ukeire_count, wwydAnalysis.ukeire_tiles.length)),
         ]),
       ]));
       tray.appendChild(renderUkeireMiniStrip(wwydAnalysis.ukeire_tiles));
@@ -703,21 +687,13 @@
     const opt = findDiscardOption(wwydAnalysis, activeTile) || wwydAnalysis.discards[0];
     const tok = findTokenInHand(state.wwydHand, opt.discard) || opt.discard_code;
 
-    const summary = el("div", { className: "tray-summary" });
+    let verdict;
     if (wwydAnalysis.shanten < 0) {
-      summary.appendChild(el("span", { className: "verdict-pill verdict-optimal", text: tr.shantenWin }));
+      verdict = span("verdict-pill verdict-optimal", tr.shantenWin);
     } else if (opt.best) {
-      summary.appendChild(el("span", { className: "verdict-pill verdict-optimal", text: tr.rankOptimal }));
+      verdict = span("verdict-pill verdict-optimal", tr.rankOptimal);
     }
-    summary.appendChild(el("div", { className: "tray-cut-badge" }, [
-      spriteImg(tok, "tray-cut-img", tileName(tok, state.lang)),
-      el("div", { className: "tray-cut-meta" }, [
-        el("span", { className: "tray-cut-title", text: tr.trayCutPrefix + tileName(tok, state.lang) + " → " + shantenText(opt.shanten) }),
-        el("span", { className: "tray-cut-sub", text: tr.trayUkeireSummary(opt.ukeire_count, opt.ukeire_tiles.length) }),
-      ]),
-    ]));
-    tray.appendChild(summary);
-    tray.appendChild(renderUkeireMiniStrip(opt.ukeire_tiles));
+    appendDiscardPreview(tray, tok, opt, verdict);
   }
 
   function findTokenInHand(tokens, tileIdx) {
@@ -738,7 +714,7 @@
     const tokens = isTrainer ? (state.drill ? state.drill.tokens : []) : state.wwydHand;
 
     if (tokens.length === 0) {
-      row.appendChild(el("div", { className: "hand-empty-slot", text: tr.handEmptyHint }));
+      row.appendChild(div("hand-empty-slot", tr.handEmptyHint));
       return;
     }
 
@@ -770,7 +746,7 @@
         }
       }
 
-      const children = [spriteImg(tok, "hand-tile-img", tileName(tok, state.lang))];
+      const children = [spriteImg(tok, "hand-tile-img")];
       if (showOptimal && optSet.has(tileIdx)) {
         children.push(el("span", { className: "tile-crown", text: "★ " + tr.crownOptimal, "aria-hidden": "true" }));
       }
@@ -870,7 +846,7 @@
     const tr = t();
     const discards = analysis.discards || [];
     if (discards.length === 0) {
-      return el("div", { className: "no-ukeire-note", text: tr.trayNoImproving });
+      return div("no-ukeire-note", tr.trayNoImproving);
     }
 
     const bestShanten = discards[0].shanten;
@@ -898,12 +874,12 @@
 
       const badges = [];
       if (d.best) {
-        badges.push(el("span", { className: "rank-badge rank-best", text: tr.rankOptimal }));
+        badges.push(span("rank-badge rank-best", tr.rankOptimal));
       } else {
-        badges.push(el("span", { className: "rank-badge rank-normal", text: "#" + entry.rank }));
+        badges.push(span("rank-badge rank-normal", "#" + entry.rank));
       }
       if (isPicked) {
-        badges.push(el("span", { className: "rank-badge rank-picked", text: tr.rankPicked }));
+        badges.push(span("rank-badge rank-picked", tr.rankPicked));
       }
 
       const pct = Math.min(100, Math.round((d.ukeire_count / maxUkeire) * 100));
@@ -914,42 +890,35 @@
           options.onSelectTile(d.discard);
         },
       }, [
-        el("div", { className: "cand-rank-col" }, badges),
-        spriteImg(tok, "cand-tile-img", tileName(tok, state.lang)),
-        el("div", { className: "cand-meter-col" }, [
-          el("div", { className: "cand-meter-top" }, [
-            el("span", { className: "shanten-pill " + shantenClass(d.shanten), text: shantenText(d.shanten) }),
-            el("span", {
-              className: "cand-ukeire-num",
-              text: d.ukeire_count + " " + tr.tilesUnit + " (" + d.ukeire_tiles.length + (state.lang === "en" ? " " : "") + tr.kindsUnit + ")",
-            }),
+        div("cand-rank-col", badges),
+        spriteImg(tok, "cand-tile-img"),
+        div("cand-meter-col", [
+          div("cand-meter-top", [
+            span("shanten-pill " + shantenClass(d.shanten), shantenText(d.shanten)),
+            span("cand-ukeire-num", d.ukeire_count + " " + tr.tilesUnit + " (" + d.ukeire_tiles.length + (state.lang === "en" ? " " : "") + tr.kindsUnit + ")"),
           ]),
-          el("div", { className: "ukeire-bar-track" }, [
+          div("ukeire-bar-track", [
             el("div", { className: "ukeire-bar-fill", style: { width: pct + "%" } }),
           ]),
         ]),
-        el("div", { className: "cand-tiles-col" }, [renderUkeireMiniStrip(d.ukeire_tiles)]),
+        div("cand-tiles-col", [renderUkeireMiniStrip(d.ukeire_tiles)]),
       ]);
     }
 
     const wrap = el("div");
-    const sameList = el("div", { className: "ranking-list" });
+    const sameList = div("ranking-list");
     for (let i = 0; i < sameShanten.length; i++) {
       sameList.appendChild(buildRow(sameShanten[i], false));
     }
     wrap.appendChild(sameList);
 
     if (backtrack.length > 0) {
-      const group = el("div", { className: "backtrack-group" });
-      const toggleBtn = el("button", {
-        type: "button",
-        className: "backtrack-toggle",
-        text: tr.backtrackToggle(backtrack.length, options.showBacktrack),
-        onClick: options.onToggleBacktrack,
-      });
+      const group = div("backtrack-group");
+      const label = tr.backtrackToggle(backtrack.length, options.showBacktrack);
+      const toggleBtn = actionButton("backtrack-toggle", label, options.onToggleBacktrack);
       group.appendChild(toggleBtn);
       if (options.showBacktrack) {
-        const bList = el("div", { className: "backtrack-list" });
+        const bList = div("backtrack-list");
         for (let j = 0; j < backtrack.length; j++) {
           bList.appendChild(buildRow(backtrack[j], true));
         }
@@ -966,20 +935,20 @@
     clearNode(panel);
 
     if (state.chosenIdx === null || !state.drill) {
-      const card = el("div", { className: "jade-card" }, [
-        el("div", { className: "trainer-pre-strip" }, [
-          el("div", { className: "kbd-hints" }, [
-            el("span", { className: "kbd-item" }, [el("span", { className: "kbd", text: "← / →" }), tr.kbdSelect]),
-            el("span", { className: "kbd-item" }, [el("span", { className: "kbd", text: "Enter" }), tr.kbdDiscard]),
-            el("span", { className: "kbd-item" }, [el("span", { className: "kbd", text: "N" }), tr.kbdNext]),
+      const card = div("jade-card", [
+        div("trainer-pre-strip", [
+          div("kbd-hints", [
+            span("kbd-item", [span("kbd", "← / →"), tr.kbdSelect]),
+            span("kbd-item", [span("kbd", "Enter"), tr.kbdDiscard]),
+            span("kbd-item", [span("kbd", "N"), tr.kbdNext]),
           ]),
-          el("div", { className: "history-dots" }, [
-            el("span", { className: "card-sub", text: tr.recentStreak + ":" }),
+          div("history-dots", [
+            span("card-sub", tr.recentStreak + ":"),
           ].concat(
             state.history.length === 0
-              ? [el("span", { className: "card-sub", text: "—" })]
+              ? [span("card-sub", "—")]
               : state.history.map(function (hit) {
-                  return el("span", { className: "history-dot " + (hit ? "is-hit" : "is-miss") });
+                  return span("history-dot " + (hit ? "is-hit" : "is-miss"));
                 })
           )),
         ]),
@@ -989,46 +958,25 @@
     }
 
     const chosenTile = Solver.codeToTile(state.drill.tokens[state.chosenIdx]);
-    const card = el("div", { className: "jade-card" }, [
-      el("div", { className: "card-header" }, [
-        el("div", null, [
-          el("h2", { className: "card-title", text: tr.comparisonTitle }),
-          el("div", { className: "card-sub", text: tr.comparisonSub }),
-        ]),
-        el("div", { className: "btn-row" }, [
-          el("button", {
-            type: "button",
-            className: "btn-secondary",
-            text: tr.retryHand,
-            onClick: function () {
-              state.chosenIdx = null;
-              state.trainerPreviewTile = null;
-              renderAll();
-            },
-          }),
-          el("button", {
-            type: "button",
-            className: "btn-secondary",
-            text: tr.openInWWYD,
-            onClick: function () {
-              pushWWYDUndo();
-              state.wwydHand = state.drill.tokens.slice();
-              state.wwydVisible = state.drill.visibleTokens.slice();
-              state.wwydHoverTile = null;
-              state.wwydLockedTile = null;
-              state.wwydPresetId = "";
-              state.mode = "wwyd";
-              renderAll();
-            },
-          }),
-          el("button", {
-            type: "button",
-            className: "hud-btn-primary",
-            text: tr.nextHand,
-            onClick: nextHandAction,
-          }),
-        ]),
-      ]),
+    const card = div("jade-card", [
+      cardHeader(tr.comparisonTitle, tr.comparisonSub, div("btn-row", [
+        actionButton("btn-secondary", tr.retryHand, () => {
+          state.chosenIdx = null;
+          state.trainerPreviewTile = null;
+          renderAll();
+        }),
+        actionButton("btn-secondary", tr.openInWWYD, () => {
+          pushWWYDUndo();
+          state.wwydHand = state.drill.tokens.slice();
+          state.wwydVisible = state.drill.visibleTokens.slice();
+          state.wwydHoverTile = null;
+          state.wwydLockedTile = null;
+          state.wwydPresetId = "";
+          state.mode = "wwyd";
+          renderAll();
+        }),
+        actionButton("hud-btn-primary", tr.nextHand, nextHandAction),
+      ])),
       renderRankingBlock(state.drill.analysis, {
         handTokens: state.drill.tokens,
         pickedTile: chosenTile,
@@ -1055,95 +1003,64 @@
     const usage = countUsage(state.wwydHand, state.wwydVisible);
 
     // 1. Visual 37-Tile Palette Card
-    const pickerCard = el("div", { className: "jade-card" });
+    const pickerCard = div("jade-card");
 
-    pickerCard.appendChild(el("div", { className: "card-header" }, [
-      el("div", null, [
-        el("h2", { className: "card-title", text: tr.pickerTitle }),
-        el("div", { className: "card-sub", text: tr.pickerSub }),
-      ]),
-      el("div", { className: "btn-row" }, [
-        el("button", {
-          type: "button",
-          className: "btn-secondary",
-          text: tr.undo,
-          disabled: state.wwydUndo.length === 0,
-          onClick: function () {
-            const prev = state.wwydUndo.pop();
-            if (!prev) return;
-            state.wwydHand = prev.hand;
-            state.wwydVisible = prev.visible;
-            state.wwydHoverTile = null;
-            state.wwydLockedTile = null;
-            state.wwydError = "";
-            renderAll();
-          },
-        }),
-        el("button", {
-          type: "button",
-          className: "btn-secondary",
-          text: tr.clear,
-          onClick: function () {
-            pushWWYDUndo();
-            if (state.wwydTarget === "hand") {
-              state.wwydHand = [];
-            } else {
-              state.wwydVisible = [];
-            }
-            state.wwydHoverTile = null;
-            state.wwydLockedTile = null;
-            state.wwydPresetId = "";
-            state.wwydError = "";
-            renderAll();
-          },
-        }),
-      ]),
-    ]));
+    pickerCard.appendChild(cardHeader(tr.pickerTitle, tr.pickerSub, div("btn-row", [
+      actionButton("btn-secondary", tr.undo, () => {
+        const prev = state.wwydUndo.pop();
+        if (!prev) return;
+        state.wwydHand = prev.hand;
+        state.wwydVisible = prev.visible;
+        state.wwydHoverTile = null;
+        state.wwydLockedTile = null;
+        state.wwydError = "";
+        renderAll();
+      }, state.wwydUndo.length === 0),
+      actionButton("btn-secondary", tr.clear, () => {
+        pushWWYDUndo();
+        if (state.wwydTarget === "hand") {
+          state.wwydHand = [];
+        } else {
+          state.wwydVisible = [];
+        }
+        state.wwydHoverTile = null;
+        state.wwydLockedTile = null;
+        state.wwydPresetId = "";
+        state.wwydError = "";
+        renderAll();
+      }),
+    ])));
 
     // Target selector + classic presets
-    pickerCard.appendChild(el("div", { className: "picker-toolbar" }, [
-      el("div", { className: "target-switch", role: "group" }, [
-        el("button", {
-          type: "button",
-          className: "target-btn" + (state.wwydTarget === "hand" ? " is-active" : ""),
-          text: tr.targetHand(state.wwydHand.length),
-          onClick: function () {
-            state.wwydTarget = "hand";
+    const targetButtons = [
+      ["hand", tr.targetHand(state.wwydHand.length)],
+      ["visible", tr.targetVisible(state.wwydVisible.length)],
+    ].map(([target, label]) => {
+      const style = "target-btn" + (state.wwydTarget === target ? " is-active" : "");
+      return actionButton(style, label, () => {
+        state.wwydTarget = target;
+        renderAll();
+      });
+    });
+    pickerCard.appendChild(div("picker-toolbar", [
+      el("div", { className: "target-switch", role: "group" }, targetButtons),
+      el("div", { className: "preset-row", style: { marginBottom: "0" } }, [
+        span("preset-label", tr.presets + ":"),
+        ...WWYD_PRESETS.map(preset => {
+          const style = "preset-chip" + (state.wwydPresetId === preset.id ? " is-active" : "");
+          return actionButton(style, preset[state.lang], () => {
+            loadWWYDPreset(preset.id);
             renderAll();
-          },
-        }),
-        el("button", {
-          type: "button",
-          className: "target-btn" + (state.wwydTarget === "visible" ? " is-active" : ""),
-          text: tr.targetVisible(state.wwydVisible.length),
-          onClick: function () {
-            state.wwydTarget = "visible";
-            renderAll();
-          },
+          });
         }),
       ]),
-      el("div", { className: "preset-row", style: { marginBottom: "0" } }, [
-        el("span", { className: "preset-label", text: tr.presets + ":" }),
-      ].concat(
-        tr.presetList.map(function (preset) {
-          return el("button", {
-            type: "button",
-            className: "preset-chip" + (state.wwydPresetId === preset.id ? " is-active" : ""),
-            text: preset.label,
-            onClick: function () {
-              loadWWYDPreset(preset.id);
-              renderAll();
-            },
-          });
-        })
-      )),
     ]));
 
     // 4-suit visual tile grid (37 tiles)
-    const grid = el("div", { className: "palette-grid" });
+    const grid = div("palette-grid");
     for (let s = 0; s < PALETTE_ROWS.length; s++) {
       const suitTokens = PALETTE_ROWS[s];
-      const tilesWrap = el("div", { className: "palette-tiles" });
+      const tilesWrap = div("palette-tiles");
       for (let i = 0; i < suitTokens.length; i++) {
         const tok = suitTokens[i];
         const rem = remainingForPalette(tok, usage);
@@ -1177,14 +1094,14 @@
             renderAll();
           },
         }, [
-          spriteImg(tok, "palette-tile-img", tileName(tok, state.lang)),
-          el("span", { className: remClass, text: String(rem) }),
+          spriteImg(tok, "palette-tile-img"),
+          span(remClass, String(rem)),
         ]);
         tilesWrap.appendChild(btn);
       }
 
-      grid.appendChild(el("div", { className: "palette-suit-row" }, [
-        el("span", { className: "suit-tag", text: tr.suitNames[s] }),
+      grid.appendChild(div("palette-suit-row", [
+        span("suit-tag", tr.suitNames[s]),
         tilesWrap,
       ]));
     }
@@ -1238,71 +1155,49 @@
       if (ev.key === "Enter") applyMPSZInputs();
     });
 
-    pickerCard.appendChild(el("div", { className: "mpsz-sync-bar" }, [
-      el("div", { className: "mpsz-field" }, [
-        el("span", { className: "mpsz-label", text: tr.mpszHandLabel }),
+    pickerCard.appendChild(div("mpsz-sync-bar", [
+      div("mpsz-field", [
+        span("mpsz-label", tr.mpszHandLabel),
         handInput,
       ]),
-      el("div", { className: "mpsz-field" }, [
-        el("span", { className: "mpsz-label", text: tr.mpszVisibleLabel }),
+      div("mpsz-field", [
+        span("mpsz-label", tr.mpszVisibleLabel),
         visInput,
       ]),
-      el("button", {
-        type: "button",
-        className: "btn-secondary",
-        text: tr.mpszApply,
-        onClick: applyMPSZInputs,
-      }),
+      actionButton("btn-secondary", tr.mpszApply, applyMPSZInputs),
     ]));
 
     if (state.wwydError) {
-      pickerCard.appendChild(el("div", { className: "mpsz-error", text: state.wwydError }));
+      pickerCard.appendChild(div("mpsz-error", state.wwydError));
     }
 
     panel.appendChild(pickerCard);
 
     // 2. Graphical WWYD Results Card
-    const resultCard = el("div", { className: "jade-card" });
+    const resultCard = div("jade-card");
     if (!wwydAnalysis) {
-      resultCard.appendChild(el("div", { className: "waiting-banner" }, [
+      resultCard.appendChild(div("waiting-banner", [
         el("span", { text: tr.waitingPrompt(state.wwydHand.length) }),
-        el("button", {
-          type: "button",
-          className: "hud-btn-primary",
-          text: tr.random14,
-          onClick: nextHandAction,
-        }),
+        actionButton("hud-btn-primary", tr.random14, nextHandAction),
       ]));
       panel.appendChild(resultCard);
       return;
     }
 
-    if (wwydAnalysis.mode === 13) {
-      resultCard.appendChild(el("div", { className: "card-header" }, [
-        el("div", null, [
-          el("h2", { className: "card-title", text: tr.wwydResultTitle13 }),
-          el("div", { className: "card-sub", text: tr.wwydResultSub13 }),
-        ]),
-        el("span", { className: "shanten-pill " + shantenClass(wwydAnalysis.shanten), text: shantenText(wwydAnalysis.shanten) }),
-      ]));
+    const hasDraw = wwydAnalysis.mode === 14;
+    resultCard.appendChild(cardHeader(
+      hasDraw ? tr.wwydResultTitle14 : tr.wwydResultTitle13,
+      hasDraw ? tr.wwydResultSub14 : tr.wwydResultSub13,
+      span("shanten-pill " + shantenClass(wwydAnalysis.shanten), shantenText(wwydAnalysis.shanten)),
+    ));
+    if (!hasDraw) {
       resultCard.appendChild(el("div", { className: "tray-summary", style: { marginBottom: "10px" } }, [
-        el("span", {
-          className: "cand-ukeire-num",
-          text: tr.trayUkeireSummary(wwydAnalysis.ukeire_count, wwydAnalysis.ukeire_tiles.length),
-        }),
+        span("cand-ukeire-num", tr.trayUkeireSummary(wwydAnalysis.ukeire_count, wwydAnalysis.ukeire_tiles.length)),
       ]));
       resultCard.appendChild(renderUkeireMiniStrip(wwydAnalysis.ukeire_tiles));
       panel.appendChild(resultCard);
       return;
     }
-
-    resultCard.appendChild(el("div", { className: "card-header" }, [
-      el("div", null, [
-        el("h2", { className: "card-title", text: tr.wwydResultTitle14 }),
-        el("div", { className: "card-sub", text: tr.wwydResultSub14 }),
-      ]),
-      el("span", { className: "shanten-pill " + shantenClass(wwydAnalysis.shanten), text: shantenText(wwydAnalysis.shanten) }),
-    ]));
 
     resultCard.appendChild(renderRankingBlock(wwydAnalysis, {
       handTokens: state.wwydHand,
