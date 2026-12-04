@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -65,6 +66,48 @@ type exitTraceCacheKey struct {
 	room      int
 }
 
+// sfGroup is a lightweight stdlib-only singleflight coalescer preventing duplicate concurrent cold
+// rebuilds of cachedPersonPortraits and buildExtras without introducing external dependencies.
+type sfCall[V any] struct {
+	wg  sync.WaitGroup
+	val V
+}
+
+type sfGroup[K comparable, V any] struct {
+	mu    sync.Mutex
+	calls map[K]*sfCall[V]
+}
+
+func (g *sfGroup[K, V]) Do(key K, fn func() V) V {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[K]*sfCall[V])
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		c.wg.Wait()
+		return c.val
+	}
+	c := &sfCall[V]{}
+	c.wg.Add(1)
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		c.wg.Done()
+	}()
+	c.val = fn()
+	return c.val
+}
+
+type (
+	personPortraitsSF = sfGroup[personPortraitsCacheKey, []entry.PersonPortraitExport]
+	extrasBuildSF     = sfGroup[extrasCacheKey, []memsrc.Extra]
+)
+
 type memorySourceCache struct {
 	gen              uint64
 	ppKey            personPortraitsCacheKey
@@ -74,6 +117,8 @@ type memorySourceCache struct {
 	memKey           extrasCacheKey
 	memValid         bool
 	memExtras        []memsrc.Extra
+	memExtrasGen     uint64
+	memBuilds        uint64
 	traceExtrasKey   extrasCacheKey
 	traceExtrasValid bool
 	traceExtras      []memsrc.Extra
@@ -131,6 +176,11 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	if method != "entries" {
 		return nil, ext.UnknownMethod("memory." + method)
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	var p memsrc.Params
 	if err := strictDecode(raw, &p); err != nil {
 		return nil, &ext.Error{Code: "invalid", Message: "invalid memory.entries parameters: " + err.Error()}
@@ -141,7 +191,7 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	if p.Limit < 1 || p.Limit > memsrc.MaxLimit || len(p.After) > memsrc.MaxAfter {
 		return nil, &ext.Error{Code: "invalid", Message: fmt.Sprintf("limit is 1 to %d, after at most %d bytes", memsrc.MaxLimit, memsrc.MaxAfter)}
 	}
-	res, _, err := a.memoryPage(p)
+	res, _, err := a.memoryPageCtx(ctx, p)
 	if errors.Is(err, memsrc.ErrBadAfter) {
 		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
@@ -235,18 +285,28 @@ func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey
 	}
 	a.memCacheMu.RUnlock()
 
-	items := exportPersonPortraitsFromState(st, key.today, key.focusLimit, key.lang, key.dualChannel)
+	return a.ppSF.Do(key, func() []entry.PersonPortraitExport {
+		a.memCacheMu.RLock()
+		if a.memCache.ppValid && a.memCache.ppKey == key {
+			items := a.memCache.ppItems
+			a.memCacheMu.RUnlock()
+			return items
+		}
+		a.memCacheMu.RUnlock()
 
-	a.memCacheMu.Lock()
-	// Store only if no invalidation occurred while building.
-	if a.memCache.gen == key.gen {
-		a.memCache.ppKey = key
-		a.memCache.ppItems = items
-		a.memCache.ppValid = true
-		a.memCache.ppBuilds++
-	}
-	a.memCacheMu.Unlock()
-	return items
+		items := exportPersonPortraitsFromState(st, key.today, key.focusLimit, key.lang, key.dualChannel)
+
+		a.memCacheMu.Lock()
+		// Store only if no invalidation occurred while building.
+		if a.memCache.gen == key.gen {
+			a.memCache.ppKey = key
+			a.memCache.ppItems = items
+			a.memCache.ppValid = true
+			a.memCache.ppBuilds++
+		}
+		a.memCacheMu.Unlock()
+		return items
+	})
 }
 
 // rulebookCacheVersion reads the monotonic version of the in-memory Hub rulebook cache without
@@ -373,70 +433,103 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 	}
 	a.memCacheMu.RUnlock()
 
-	var extras []memsrc.Extra
-	if ov != nil {
-		if key.ovStanding == curate.OverviewStandingSingle {
-			// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
-			// the portrait they were handed to (migrate-v07).
-			extras = overview.ExitsRecallOnly(nil, ov)
-		} else {
-			extras = overview.Exits(ov)
-		}
-	}
-	tombstones := a.sharedRejectedLineages()
-	var carrier memsrc.Extra
-	if led != nil {
-		pol := a.ledgerPolicy()
+	return a.extrasSF.Do(key, func() []memsrc.Extra {
+		a.memCacheMu.RLock()
 		if includeAllLedger {
-			carrier.LedgerItems = led.ExportAllWithPolicy(st, asOfDay, pol)
+			if a.memCache.traceExtrasValid && a.memCache.traceExtrasKey == key {
+				cached := a.memCache.traceExtras
+				a.memCacheMu.RUnlock()
+				return cached
+			}
 		} else {
-			carrier.LedgerItems = led.ExportResidentWithPolicy(st, asOfDay, pol)
+			if a.memCache.memValid && a.memCache.memKey == key {
+				cached := a.memCache.memExtras
+				a.memCacheMu.RUnlock()
+				return cached
+			}
 		}
-		if len(tombstones) > 0 && len(carrier.LedgerItems) > 0 {
-			carrier.LedgerItems = filterLedgerItemsByTombstones(carrier.LedgerItems, tombstones)
-		}
-	}
-	if pt != nil {
-		pv := pt.ExportView()
-		if len(tombstones) > 0 && len(pv.Claims) > 0 {
-			pv.Claims = filterPortraitClaimsByTombstones(pv.Claims, tombstones)
-		}
-		if pv.BioOverview != "" || len(pv.Claims) > 0 {
-			carrier.Portrait = &pv
-		}
-	}
-	if st != nil && len(st.Contacts) > 0 {
-		carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey)
-	}
-	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
-		extras = append(extras, carrier)
-	}
-	if rbRules := a.cachedRulebookDedupRules(); len(rbRules) > 0 {
-		extras = append(extras, memsrc.RulebookDedupExtras(rbRules)...)
-	}
-	if len(tombstones) > 0 {
-		extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
-	}
+		a.memCacheMu.RUnlock()
 
-	a.memCacheMu.Lock()
-	if a.memCache.gen == key.ppKey.gen {
-		if includeAllLedger {
-			a.memCache.traceExtrasKey = key
-			a.memCache.traceExtras = extras
-			a.memCache.traceExtrasValid = true
-		} else {
-			a.memCache.memKey = key
-			a.memCache.memExtras = extras
-			a.memCache.memValid = true
+		var extras []memsrc.Extra
+		if ov != nil {
+			if key.ovStanding == curate.OverviewStandingSingle {
+				// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
+				// the portrait they were handed to (migrate-v07).
+				extras = overview.ExitsRecallOnly(nil, ov)
+			} else {
+				extras = overview.Exits(ov)
+			}
 		}
-	}
-	a.memCacheMu.Unlock()
-	return extras
+		tombstones := a.sharedRejectedLineages()
+		var carrier memsrc.Extra
+		if led != nil {
+			pol := a.ledgerPolicy()
+			if includeAllLedger {
+				carrier.LedgerItems = led.ExportAllWithPolicy(st, asOfDay, pol)
+			} else {
+				carrier.LedgerItems = led.ExportResidentWithPolicy(st, asOfDay, pol)
+			}
+			if len(tombstones) > 0 && len(carrier.LedgerItems) > 0 {
+				carrier.LedgerItems = filterLedgerItemsByTombstones(carrier.LedgerItems, tombstones)
+			}
+		}
+		if pt != nil {
+			pv := pt.ExportView()
+			if len(tombstones) > 0 && len(pv.Claims) > 0 {
+				pv.Claims = filterPortraitClaimsByTombstones(pv.Claims, tombstones)
+			}
+			if pv.BioOverview != "" || len(pv.Claims) > 0 {
+				carrier.Portrait = &pv
+			}
+		}
+		if st != nil && len(st.Contacts) > 0 {
+			carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey)
+		}
+		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+			extras = append(extras, carrier)
+		}
+		if rbRules := a.cachedRulebookDedupRules(); len(rbRules) > 0 {
+			extras = append(extras, memsrc.RulebookDedupExtras(rbRules)...)
+		}
+		if len(tombstones) > 0 {
+			extras = append(extras, memsrc.LineageTombstoneExtras(tombstones)...)
+		}
+
+		a.memCacheMu.Lock()
+		if a.memCache.gen == key.ppKey.gen {
+			if includeAllLedger {
+				a.memCache.traceExtrasKey = key
+				a.memCache.traceExtras = extras
+				a.memCache.traceExtrasValid = true
+			} else {
+				a.memCache.memKey = key
+				a.memCache.memExtras = extras
+				a.memCache.memValid = true
+				a.memCache.memBuilds++
+				a.memCache.memExtrasGen++
+			}
+		}
+		a.memCacheMu.Unlock()
+		return extras
+	})
 }
 
 // memoryExtras returns the extras passed into memsrc.HubPageWith for live memory.entries RPCs.
 func (a *app) memoryExtras(st *store.State, asOfDay string) []memsrc.Extra {
 	return a.buildExtras(st, false, asOfDay)
+}
+
+// memoryExtrasWithGen returns the cached immutable extras slice along with its monotonic generation
+// so memsrc.HubPageWithContext can take the O(1) pointer/gen fast path even on page 1.
+func (a *app) memoryExtrasWithGen(st *store.State, asOfDay string) ([]memsrc.Extra, uint64) {
+	extras := a.buildExtras(st, false, asOfDay)
+	a.memCacheMu.RLock()
+	var gen uint64
+	if a.memCache.memValid && len(a.memCache.memExtras) == len(extras) && (len(extras) == 0 || &a.memCache.memExtras[0] == &extras[0]) {
+		gen = a.memCache.memExtrasGen
+	}
+	a.memCacheMu.RUnlock()
+	return extras, gen
 }
 
 func matchesAnyLineageTombstone(ledgerRef string, evIDs []string, texts []string, tombstones []entry.LineageTombstone) bool {
@@ -534,6 +627,15 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 // read (memsrc.HubPageWith, 0.4.3 / 0.5.1): only the entries the hub uses, at most memsrc.HubPoolMost, so a complete read
 // never passes the hub's page bound.
 func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
+	return a.memoryPageCtx(context.Background(), p)
+}
+
+func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result, memsrc.Counts, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return memsrc.Result{}, memsrc.Counts{}, err
+		}
+	}
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State == nil {
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
@@ -547,7 +649,14 @@ func (a *app) memoryPage(p memsrc.Params) (memsrc.Result, memsrc.Counts, error) 
 		asOfDay = a.serviceAsOfDay()
 	}
 	p.AsOfDay = asOfDay
-	return memsrc.HubPageWith(eff, snap.Profile, a.memoryExtras(eff, asOfDay), p)
+	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
+	p.ExtrasGen = extrasGen
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return memsrc.Result{}, memsrc.Counts{}, err
+		}
+	}
+	return memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
 }
 
 // warmMemoryPoolForSnapshot builds the sorted memory.entries pool synchronously for snap if snap is still
@@ -563,7 +672,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	residentBytes := a.c.Cfg.ResidentBytes
 	eff := a.effectiveState(snap.State)
 	asOfDay := a.serviceAsOfDay()
-	extras := a.memoryExtras(eff, asOfDay)
+	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
@@ -572,6 +681,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		Limit:         1,
 		ResidentBytes: residentBytes,
 		AsOfDay:       asOfDay,
+		ExtrasGen:     extrasGen,
 	})
 }
 

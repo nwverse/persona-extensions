@@ -387,13 +387,29 @@ func (c *Curator) units(ctx context.Context, day string) ([]Unit, error) {
 
 // unitsWhere is units, only those keep (by kind and id) wants read; nil: every one.
 func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id string) bool) ([]Unit, error) {
+	return c.unitsWhereForKinds(ctx, day, nil, keep)
+}
+
+// unitsWhereForKinds is unitsWhere restricted to kinds at the source Recent query level (nil: all kinds).
+func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, error) {
 	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
 	if err != nil {
 		return nil, err
 	}
 	// The next local midnight, not start+24h: a day is 23 or 25 hours long when daylight saving time changes.
 	end := start.AddDate(0, 0, 1)
-	entries, err := c.Src.Recent(ctx, start, time.Time{})
+	var entries []wire.KBEntry
+	if len(kinds) > 0 {
+		if kr, ok := c.Src.(interface {
+			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
+		}); ok {
+			entries, err = kr.RecentForKinds(ctx, start, time.Time{}, kinds)
+		} else {
+			entries, err = c.Src.Recent(ctx, start, time.Time{})
+		}
+	} else {
+		entries, err = c.Src.Recent(ctx, start, time.Time{})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("kb.recent: %w", err)
 	}

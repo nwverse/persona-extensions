@@ -62,8 +62,9 @@ func TestRunFast(t *testing.T) {
 	if n, _ := c.RunFast(ctx); n != 0 || m.Calls["daily"] != calls {
 		t.Errorf("read again without new lines: %d", n)
 	}
-	if c.St.S.FastSeen["chats/persona-1@2026-11-09"] == 0 || len(c.St.S.ActiveDays) != 0 {
-		t.Errorf("seen %v, active %v", c.St.S.FastSeen, c.St.S.ActiveDays)
+	seen, _ := c.St.FastSeenOverlay()
+	if seen["chats/persona-1@2026-11-09"] == 0 || len(c.St.S.ActiveDays) != 0 {
+		t.Errorf("seen %v, active %v", seen, c.St.S.ActiveDays)
 	}
 	// Any newly observed interaction/tools correction rule from RunFast is tagged fast_hot:<day> for the hot slot.
 	for _, e := range c.St.S.Entries {
@@ -131,29 +132,40 @@ func TestRunFastSkipsSaveWhenUnchanged(t *testing.T) {
 	c := &Curator{Src: fx, Model: m, St: st, Cfg: Defaults(), Loc: time.UTC, Now: func() time.Time { return now }}
 	ctx := context.Background()
 
-	// First call advances FastSeen and saves state.json.
-	if n, err := c.RunFast(ctx); err != nil || n != 0 {
-		t.Fatalf("first RunFast: n=%d err=%v", n, err)
+	// Save an initial state.json so we can prove pure FastSeen updates NEVER rewrite state.json.
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
 	}
 	statePath := filepath.Join(storeDir, "state.json")
+	fastSeenPath := filepath.Join(storeDir, store.FastSeenFile)
 	past := time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(statePath, past, past); err != nil {
 		t.Fatalf("chtimes state.json: %v", err)
 	}
 
-	// Second call with no new lines must NOT rewrite state.json.
+	// First call advances FastSeen into lightweight fast-seen.json and MUST NOT rewrite state.json.
+	if n, err := c.RunFast(ctx); err != nil || n != 0 {
+		t.Fatalf("first RunFast: n=%d err=%v", n, err)
+	}
+	if fi, err := os.Stat(statePath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("state.json was unexpectedly rewritten on pure FastSeen update: err=%v mtime=%v want=%v", err, fi.ModTime(), past)
+	}
+	if err := os.Chtimes(fastSeenPath, past, past); err != nil {
+		t.Fatalf("chtimes fast-seen.json: %v", err)
+	}
+
+	// Second call with no new lines must NOT rewrite fast-seen.json OR state.json.
 	if n, err := c.RunFast(ctx); err != nil || n != 0 {
 		t.Fatalf("second RunFast: n=%d err=%v", n, err)
 	}
-	fi, err := os.Stat(statePath)
-	if err != nil {
-		t.Fatalf("stat state.json: %v", err)
+	if fi, err := os.Stat(fastSeenPath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("fast-seen.json was unexpectedly rewritten when nothing changed: err=%v mtime=%v want=%v", err, fi.ModTime(), past)
 	}
-	if !fi.ModTime().Equal(past) {
-		t.Fatalf("state.json was unexpectedly rewritten when nothing changed: got mtime %v, want %v", fi.ModTime(), past)
+	if fi, err := os.Stat(statePath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("state.json was unexpectedly rewritten when nothing changed: err=%v mtime=%v want=%v", err, fi.ModTime(), past)
 	}
 
-	// Appending a new line advances FastSeen and DOES persist state.json.
+	// Appending a new non-cue line advances fast-seen.json while keeping state.json writes at 0.
 	write(day, "# 2026-11-09\n\n- 09:00 我: 看看日志\n- 09:01 助手: 好的\n- 09:02 我: 知道了\n")
 	if fx, err = kbsrc.LoadFixture(dir); err != nil {
 		t.Fatal(err)
@@ -162,12 +174,20 @@ func TestRunFastSkipsSaveWhenUnchanged(t *testing.T) {
 	if n, err := c.RunFast(ctx); err != nil || n != 0 {
 		t.Fatalf("third RunFast: n=%d err=%v", n, err)
 	}
-	fi, err = os.Stat(statePath)
-	if err != nil {
-		t.Fatalf("stat state.json after new line: %v", err)
+	if fi, err := os.Stat(fastSeenPath); err != nil || fi.ModTime().Equal(past) {
+		t.Fatalf("fast-seen.json was not updated after FastSeen advanced: err=%v", err)
 	}
-	if fi.ModTime().Equal(past) {
-		t.Fatalf("state.json was not saved after FastSeen advanced")
+	if fi, err := os.Stat(statePath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("state.json was unexpectedly rewritten on pure FastSeen advance: err=%v mtime=%v want=%v", err, fi.ModTime(), past)
+	}
+
+	// Restart (store.Open) unions fast-seen.json with state.json so cursors are never lost.
+	re, err := store.Open(storeDir)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	if got := re.S.FastSeen["chats/persona-1@2026-11-09"]; got < 3 {
+		t.Fatalf("FastSeen cursor lost across restart: got %d, want >= 3 (map=%v)", got, re.S.FastSeen)
 	}
 }
 
@@ -235,11 +255,12 @@ func TestRunFastCoversSessionDirectHumanDecisionsAndCorrections(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("RunFast read %d sessions, want 2 (s-human-dec + s-human-corr; s-dispatched skipped)", n)
 	}
-	if c.St.S.FastSeen["agents/m1/s-human-dec@2026-11-09"] == 0 || c.St.S.FastSeen["agents/m1/s-human-corr@2026-11-09"] == 0 {
-		t.Errorf("FastSeen missing SessionDirectHuman S3 sessions: %v", c.St.S.FastSeen)
+	seen, _ := c.St.FastSeenOverlay()
+	if seen["agents/m1/s-human-dec@2026-11-09"] == 0 || seen["agents/m1/s-human-corr@2026-11-09"] == 0 {
+		t.Errorf("FastSeen missing SessionDirectHuman S3 sessions: %v", seen)
 	}
-	if c.St.S.FastSeen["agents/m1/s-dispatched@2026-11-09"] != 0 {
-		t.Errorf("dispatched S3 session should be skipped by RunFast: %v", c.St.S.FastSeen)
+	if seen["agents/m1/s-dispatched@2026-11-09"] != 0 {
+		t.Errorf("dispatched S3 session should be skipped by RunFast: %v", seen)
 	}
 	// Repeating with no new lines reads 0.
 	if n2, err := c.RunFast(context.Background()); err != nil || n2 != 0 {

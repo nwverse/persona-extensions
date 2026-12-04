@@ -197,6 +197,12 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if effectiveSeen == nil {
 		effectiveSeen = map[string]int{}
 	}
+	fsSeen, fsCue := c.St.FastSeenOverlay()
+	for k, v := range fsSeen {
+		if v > effectiveSeen[k] {
+			effectiveSeen[k] = v
+		}
+	}
 	staleFastSeen := false
 	for k := range effectiveSeen {
 		if !strings.HasSuffix(k, "@"+day) {
@@ -206,17 +212,19 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	}
 	reads := effectiveSeen["@reads@"+day]
 	if reads >= fastMost {
-		c.fastMu.Unlock()
 		if staleFastSeen {
-			if err := c.tryPruneStaleFastSeen(day); err != nil {
+			if err := c.St.RecordFastSeen(day, nil, nil); err != nil {
+				c.fastMu.Unlock()
 				return 0, err
 			}
 		}
+		c.fastMu.Unlock()
 		return 0, nil
 	}
 
 	// Evaluate v0.7 D12 / Dispute 6 7-day rolling precision gate (< 30% auto-disables expanded cues).
-	precReport := store.EvaluateFastCuePrecision(base.FastCueTelemetry, day)
+	telemetry := mergeFastCueTelemetry(base.FastCueTelemetry, fsCue)
+	precReport := store.EvaluateFastCuePrecision(telemetry, day)
 	expandedEnabled := !precReport.ExpandedDisabled
 
 	// Build an isolated staging store + curator so RunFast NEVER contends on c.St.S or RunDaily's sources.Source.
@@ -232,7 +240,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	stageC.Collect = stageCollect
 	stageC.collectBegin(day)
 
-	units, err := stageC.unitsWhere(ctx, day, func(kind, id string) bool {
+	units, err := stageC.unitsWhereForKinds(ctx, day, []string{"chats", srcs.KindAgents}, func(kind, id string) bool {
 		return (kind == "chats" && strings.HasPrefix(id, "persona-")) || kind == srcs.KindAgents
 	})
 	if err != nil {
@@ -408,46 +416,79 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		})
 	}
 
-	// Step A: Durably append to live-delta.jsonl WITHOUT acquiring c.runMu or c.St.Lock().
-	if len(deltaBatch) > 0 {
-		if _, _, err := c.St.LiveDelta().AppendBatch(deltaBatch); err != nil {
-			c.fastMu.Unlock()
-			return n, err
+	hasObserve := false
+	for _, ev := range deltaBatch {
+		if ev.Kind == store.LiveDeltaFastObserve {
+			hasObserve = true
+			break
 		}
-		if fn := c.liveDeltaChangeHook(); fn != nil {
-			fn()
+	}
+
+	// P2-B: Pure cursor / cue-stat updates (0 substantive LiveDeltaFastObserve entries) NEVER touch
+	// live-delta.jsonl, liveDeltaChangeHook() (invalidateMemoryCaches), state.json, Publish, or Reclaim.
+	// Cursors are atomically persisted to the lightweight fast-seen.json sidecar and synced on the next
+	// substantive write or daily pass.
+	if !hasObserve {
+		if len(seenUpdates) > 0 || cueHits > 0 || staleFastSeen {
+			var cueDelta *store.FastCueDelta
+			if cueHits > 0 {
+				cueDelta = &store.FastCueDelta{
+					Day:             day,
+					CueHits:         cueHits,
+					ObsKept:         obsKeptTotal,
+					ExpandedCueHits: expCueHits,
+					ExpandedObsKept: expObsKeptTotal,
+				}
+			}
+			if err := c.St.RecordFastSeen(day, seenUpdates, cueDelta); err != nil {
+				c.fastMu.Unlock()
+				return n, err
+			}
 		}
+		c.fastMu.Unlock()
+		return n, nil
+	}
+
+	// Step A: Durably append substantive observations (plus cursors/telemetry) to live-delta.jsonl
+	// WITHOUT acquiring c.runMu or c.St.Lock().
+	if _, _, err := c.St.LiveDelta().AppendBatch(deltaBatch); err != nil {
+		c.fastMu.Unlock()
+		return n, err
+	}
+	if len(seenUpdates) > 0 || staleFastSeen {
+		_ = c.St.RecordFastSeen(day, seenUpdates, nil)
+	}
+	if fn := c.liveDeltaChangeHook(); fn != nil {
+		fn()
 	}
 	c.fastMu.Unlock()
 
 	// Step B: Opportunistic non-blocking drain ONLY when idle (both runMu and St.Lock immediately free).
 	// If Daily/Weekly holds runMu, return immediately; LiveDelta already serves all exits and will be
 	// drained atomically on the next primary commit.
-	if len(deltaBatch) > 0 || staleFastSeen {
-		if err := c.tryDrainFastRun(day, run, usage, n > 0, staleFastSeen); err != nil {
-			return n, err
-		}
+	if err := c.tryDrainFastRun(day, run, usage, n > 0, staleFastSeen); err != nil {
+		return n, err
 	}
 	return n, nil
 }
 
-func (c *Curator) tryPruneStaleFastSeen(day string) error {
-	unlock, ok := c.TryLockPrimary()
-	if !ok {
-		return nil
+func mergeFastCueTelemetry(base, extra map[string]*store.FastCueDayStats) map[string]*store.FastCueDayStats {
+	if len(extra) == 0 {
+		return base
 	}
-	defer unlock()
-	dirty := false
-	for k := range c.St.S.FastSeen {
-		if !strings.HasSuffix(k, "@"+day) {
-			delete(c.St.S.FastSeen, k)
-			dirty = true
+	out := make(map[string]*store.FastCueDayStats, len(base)+len(extra))
+	for d, st := range base {
+		if st != nil {
+			cp := *st
+			out[d] = &cp
 		}
 	}
-	if !dirty {
-		return nil
+	for d, st := range extra {
+		if st != nil {
+			out = store.RecordFastCueDayStats(out, d, st.CueHits, st.ObsKept, st.ExpandedCueHits, st.ExpandedObsKept)
+		}
 	}
-	return c.St.Save()
+	return out
 }
 
 func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsage, recordRun, pruneStale bool) error {
@@ -490,4 +531,12 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 }
 
 // fastReads is how many conversations the fast path read today.
-func (c *Curator) fastReads(day string) int { return c.St.S.FastSeen["@reads@"+day] }
+func (c *Curator) fastReads(day string) int {
+	n := c.St.S.FastSeen["@reads@"+day]
+	if fsSeen, _ := c.St.FastSeenOverlay(); fsSeen != nil {
+		if v := fsSeen["@reads@"+day]; v > n {
+			n = v
+		}
+	}
+	return n
+}

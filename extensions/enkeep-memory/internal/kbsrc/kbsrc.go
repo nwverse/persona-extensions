@@ -147,7 +147,12 @@ func (h Hub) Get(ctx context.Context, kind, id string) (wire.KBDetail, error) {
 }
 
 func (h Hub) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
-	p := wire.KBRecentParams{Since: since.UTC().Format(time.RFC3339), Limit: 200}
+	return h.RecentForKinds(ctx, since, until, nil)
+}
+
+// RecentForKinds queries kb.recent restricted to kinds (nil or empty queries all KB kinds).
+func (h Hub) RecentForKinds(ctx context.Context, since, until time.Time, kinds []string) ([]wire.KBEntry, error) {
+	p := wire.KBRecentParams{Since: since.UTC().Format(time.RFC3339), Kinds: kinds, Limit: 200}
 	if !until.IsZero() {
 		p.Until = until.UTC().Format(time.RFC3339)
 	}

@@ -66,6 +66,8 @@ type app struct {
 	portraitSnap           *portrait.Portrait  // cached portrait.json snapshot for lock-free UI & memory.entries reads
 	memCacheMu             sync.RWMutex        // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
 	memCache               memorySourceCache   // immutable snapshot-keyed cache (memory_source.go)
+	ppSF                   personPortraitsSF   // singleflight guard for cold PersonPortraits rebuilds
+	extrasSF               extrasBuildSF       // singleflight guard for cold buildExtras rebuilds
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
 	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly (v0.7 D8)
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
@@ -317,6 +319,9 @@ func (a *app) Close() {
 	a.idleReclaimWG.Wait()
 	a.rbJobsWG.Wait()
 	a.deltaDrainWG.Wait()
+	if a.c != nil && a.c.St != nil {
+		_ = a.c.St.Close()
+	}
 }
 
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
@@ -560,15 +565,13 @@ func (a *app) tick(ctx context.Context) {
 	}
 	now := nowFn().In(c.Loc)
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-	a.releaseProfiles(ctx)
 	// The model was unavailable to the last pass: nothing that needs it starts before the next try (State.ModelPause).
-	// Then the day that could not run is tried again: by the replay from where it stopped, by rerun_range or the
-	// daily pass as their own rules say.
-	if _, wait := c.ModelWait(nowFn()); wait {
+	// Read non-blockingly (TryLock else published snapshot) so schedule() never stalls RunFast during Daily/Weekly.
+	if _, wait := a.modelWaitNonBlocking(nowFn()); wait {
 		return
 	}
 	a.retryAfterPause()
-	// v0.7 D8: Fast-Path runs lock-free via LiveDelta and MUST NOT be blocked by Daily/Weekly/Backfill.
+	// v0.7 D8 / v0.8 P2-B: Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
 	if every := time.Duration(c.Cfg.FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
 		due := nowFn().Sub(a.lastFast) >= every
@@ -580,9 +583,15 @@ func (a *app) tick(ctx context.Context) {
 			a.fast(ctx)
 		}
 	}
+	// Only one primary pass may run at a time; return immediately while a primary pass is active so schedule()
+	// never blocks on a.c.St.Lock() and keeps firing RunFast on cadence.
+	if a.runningNow() != "" {
+		return
+	}
+	a.releaseProfiles(ctx)
 	// The first-run replay of the history (4.1) goes first, a day at a time, oldest first; a day that failed is
 	// tried again on the next start.
-	c.StartBackfill(now.Format("2006-01-02"))
+	c.TryStartBackfill(now.Format("2006-01-02"))
 	if next := a.backfillNext(); next != "" && !a.attempted("backfill@"+next) {
 		a.start(ctx, "backfill", next)
 		return
@@ -626,8 +635,11 @@ func (a *app) tick(ctx context.Context) {
 	// rerun_range: only completed local days are rerun, one at a time with the current daily prompt. An early daily
 	// must not suppress the formal pass after the day ends. Each day runs only once per prompt.
 	// The days asked for by the enkeep_rerun tool (State.RerunQueue) run the same way.
-	c.St.Lock()
+	if !c.St.TryLock() {
+		return
+	}
 	days := c.RerunPlan()
+	forced := slices.Clone(c.St.S.ForceReruns)
 	c.St.Unlock()
 	today := now.Format("2006-01-02")
 	for i, day := range days {
@@ -637,9 +649,6 @@ func (a *app) tick(ctx context.Context) {
 		}
 	}
 	// Days queued with force (enkeep_rerun force) run first, although they carry the current prompt's marker.
-	c.St.Lock()
-	forced := slices.Clone(c.St.S.ForceReruns)
-	c.St.Unlock()
 	for _, day := range forced {
 		if day < today && !a.attempted(day) {
 			a.start(ctx, "daily", day)
@@ -694,14 +703,55 @@ func (a *app) pruneRerunQueue() {
 	}
 }
 
-// backfillNext is the next day of the first-run replay, or "" when there is none to run.
-func (a *app) backfillNext() string {
-	a.c.St.Lock()
-	defer a.c.St.Unlock()
-	if b := a.c.St.S.Backfill; b != nil && b.Finished == "" {
-		return b.Next
+// withStateNonBlocking reads the live state via TryLock when uncontended (zero staleness) and falls back
+// to the lock-free published read-only snapshot when a background run holds a.c.St.Lock().
+func (a *app) withStateNonBlocking(fn func(s *store.State)) bool {
+	if a == nil || a.c == nil || a.c.St == nil {
+		return false
 	}
-	return ""
+	if a.c.St.TryLock() {
+		defer a.c.St.Unlock()
+		fn(a.c.St.S)
+		return true
+	}
+	if a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+			fn(snap.State)
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) modelWaitNonBlocking(now time.Time) (time.Time, bool) {
+	var (
+		next time.Time
+		wait bool
+	)
+	a.withStateNonBlocking(func(s *store.State) {
+		p := s.ModelPause
+		if p == nil {
+			return
+		}
+		t, err := time.Parse(time.RFC3339, p.NextTry)
+		if err != nil {
+			return
+		}
+		next, wait = t, now.Before(t)
+	})
+	return next, wait
+}
+
+// backfillNext is the next day of the first-run replay, or "" when there is none to run.
+// Uses TryLock with read-only published snapshot fallback so schedule() never blocks RunFast during Daily/Weekly.
+func (a *app) backfillNext() string {
+	var next string
+	a.withStateNonBlocking(func(s *store.State) {
+		if b := s.Backfill; b != nil && b.Finished == "" {
+			next = b.Next
+		}
+	})
+	return next
 }
 
 func (a *app) reran(day string) bool {
@@ -789,32 +839,35 @@ func (a *app) attempted(day string) bool {
 }
 
 func (a *app) ran(kind, period string) bool {
-	a.c.St.Lock()
-	defer a.c.St.Unlock()
-	for _, r := range a.c.St.S.Runs {
-		if r.Kind != kind || r.Period != period || r.Finished == "" || r.DryRun {
-			continue
-		}
-		if kind == "daily" {
-			if _, ok := a.validDailyFinishLocked(r, period); !ok {
+	done := false
+	a.withStateNonBlocking(func(s *store.State) {
+		for _, r := range s.Runs {
+			if r.Kind != kind || r.Period != period || r.Finished == "" || r.DryRun {
 				continue
 			}
-			return true
-		}
-		if kind == "synth" {
-			started, startErr := time.Parse(time.RFC3339, r.Started)
-			finished, finishErr := time.Parse(time.RFC3339, r.Finished)
-			day, dayErr := time.ParseInLocation("2006-01-02", period, a.c.Loc)
-			if startErr != nil || finishErr != nil || dayErr != nil {
-				continue // an unknown time does not prove the synth completed
+			if kind == "daily" {
+				if _, ok := a.validDailyFinishLocked(r, period); !ok {
+					continue
+				}
+				done = true
+				return
 			}
-			if finished.Before(started) || started.Before(day.AddDate(0, 0, 1)) {
-				continue // an unfinished or inverted run is not the formal completion for this period
+			if kind == "synth" {
+				started, startErr := time.Parse(time.RFC3339, r.Started)
+				finished, finishErr := time.Parse(time.RFC3339, r.Finished)
+				day, dayErr := time.ParseInLocation("2006-01-02", period, a.c.Loc)
+				if startErr != nil || finishErr != nil || dayErr != nil {
+					continue // an unknown time does not prove the synth completed
+				}
+				if finished.Before(started) || started.Before(day.AddDate(0, 0, 1)) {
+					continue // an unfinished or inverted run is not the formal completion for this period
+				}
 			}
+			done = true
+			return
 		}
-		return true
-	}
-	return false
+	})
+	return done
 }
 
 // start runs a pass in the background; one at a time.
@@ -1361,9 +1414,9 @@ func (a *app) migrate(ctx context.Context) {
 }
 
 // releaseProfiles asks the hub whether it takes person profiles (at most once a day, only while a card waits;
-// curate.CheckProfileCapability writes nothing to anyone) and lets the waiting cards through when it does.
+// curate.TryCheckProfileCapability writes nothing to anyone) and lets the waiting cards through when it does.
 func (a *app) releaseProfiles(ctx context.Context) {
-	a.c.CheckProfileCapability(ctx)
+	a.c.TryCheckProfileCapability(ctx)
 	if !a.c.St.TryLock() {
 		return // a run holds the state: the next tick
 	}

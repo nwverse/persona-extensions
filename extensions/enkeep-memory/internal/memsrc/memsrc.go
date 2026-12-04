@@ -6,6 +6,7 @@
 package memsrc
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -18,8 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
@@ -93,6 +96,9 @@ type Params struct {
 	// (Band 0 hot-slot TTL, 60-day workflow_policy decay, ops_runbook decay, stale passing edges).
 	// Empty defaults to nowFn().Format("2006-01-02"). Wire-invisible (json:"-").
 	AsOfDay string `json:"-"`
+	// ExtrasGen is an optional monotonic generation identifying an immutable cached extras slice from
+	// memory_source.go so pagePoolView can take its O(1) pointer fast path even on page 1. Wire-invisible (json:"-").
+	ExtrasGen uint64 `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -535,9 +541,61 @@ func tagged(st *store.State, e *entry.Entry, depth int) bool {
 // (memory.entries is read-only). Space: before 0.2.0-beta.40 no unit carried its space, so such an entry is answered
 // from the main space unless it or a member says otherwise; what it is about still tags it (a health matter is
 // health wherever it was said), and the hub never carries a sensitive entry outside its track.
+const maxBackfillTagsCache = 65536
+
+type cachedTagResult struct {
+	cats  []string
+	space string
+}
+
+// backfillTagsCache caches Tags(st, e) backfill regex results for untagged entries (Tagged == false)
+// within one immutable large snapshot *store.State (len(st.Entries) > smallStateFingerprintMax).
+// Cleared by ClearPagePoolCache() and replaced automatically on snapshot switch.
+var backfillTagsCache struct {
+	mu   sync.RWMutex
+	gen  uint64
+	st   *store.State
+	vals map[*entry.Entry]cachedTagResult
+}
+
+var (
+	backfillTagsHits   atomic.Int64
+	backfillTagsMisses atomic.Int64
+)
+
 func Tags(st *store.State, e *entry.Entry) (cats []string, space string, backfilled bool) {
 	if Tagged(st, e) {
 		return e.Cats(), e.OriginSpace, false
+	}
+	if st != nil && len(st.Entries) > smallStateFingerprintMax {
+		backfillTagsCache.mu.RLock()
+		gen := backfillTagsCache.gen
+		if backfillTagsCache.st == st {
+			if res, ok := backfillTagsCache.vals[e]; ok {
+				backfillTagsCache.mu.RUnlock()
+				backfillTagsHits.Add(1)
+				return res.cats, res.space, true
+			}
+		}
+		backfillTagsCache.mu.RUnlock()
+
+		backfillTagsMisses.Add(1)
+		cats, space = backfill(st, e, 0)
+		if len(cats) > 0 {
+			cats = cats[:len(cats):len(cats)]
+		}
+		backfillTagsCache.mu.Lock()
+		if backfillTagsCache.gen == gen {
+			if backfillTagsCache.st != st {
+				backfillTagsCache.st = st
+				backfillTagsCache.vals = make(map[*entry.Entry]cachedTagResult, 256)
+			}
+			if len(backfillTagsCache.vals) < maxBackfillTagsCache {
+				backfillTagsCache.vals[e] = cachedTagResult{cats: cats, space: space}
+			}
+		}
+		backfillTagsCache.mu.Unlock()
+		return cats, space, true
 	}
 	cats, space = backfill(st, e, 0)
 	return cats, space, true
@@ -828,7 +886,12 @@ func PageWithProfile(st *store.State, sum *profile.Summary, p Params) (Result, C
 // id, facet or space the protocol would refuse, or whose text is empty or taken, is left out; its text, categories and
 // subjects are cut to the protocol's bounds.
 func PageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (Result, Counts, error) {
-	return pageWith(st, sum, extras, p, false)
+	return pageWithCtx(context.Background(), st, sum, extras, p, false)
+}
+
+// PageWithContext is PageWith honoring ctx cancellation before pool lookup and within the paging loop.
+func PageWithContext(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, p Params) (Result, Counts, error) {
+	return pageWithCtx(ctx, st, sum, extras, p, false)
 }
 
 // HubPageWith is PageWith as the hub's memory.entries is answered: only what the hub uses. The hub keeps only entries
@@ -836,10 +899,20 @@ func PageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (
 // Inbox see any of them), so candidate and dormant entries are left out unless they are in the standing set, and the
 // pool is cut to HubPoolMost in the page order. Everything else (order, standing set, texts, cursors) is PageWith's.
 func HubPageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params) (Result, Counts, error) {
-	return pageWith(st, sum, extras, p, true)
+	return pageWithCtx(context.Background(), st, sum, extras, p, true)
 }
 
-func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, hub bool) (Result, Counts, error) {
+// HubPageWithContext is HubPageWith honoring ctx cancellation before pool lookup and within the paging loop.
+func HubPageWithContext(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, p Params) (Result, Counts, error) {
+	return pageWithCtx(ctx, st, sum, extras, p, true)
+}
+
+func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, p Params, hub bool) (Result, Counts, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return Result{}, Counts{}, err
+		}
+	}
 	var from *key
 	if p.After != "" {
 		b, err := base64.RawURLEncoding.DecodeString(p.After)
@@ -851,7 +924,12 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
-	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay)
+	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return Result{}, Counts{}, err
+		}
+	}
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
 	size := 64
@@ -882,11 +960,21 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 			startStand = sort.Search(len(view.standing), func(i int) bool { return before(*from, view.standing[i].key()) })
 		}
 		for i := startStand; i < len(view.standing); i++ {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return Result{}, Counts{}, err
+				}
+			}
 			if !emit(entryOf(st, view.standing[i]), view.standing[i].key()) {
 				goto done
 			}
 		}
 		for i := 0; i < view.baseEnd; i++ {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return Result{}, Counts{}, err
+				}
+			}
 			ci := base.items[i]
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
@@ -898,6 +986,11 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 	} else {
 		startBase := sort.Search(view.baseEnd, func(i int) bool { return before(*from, base.items[i].key()) })
 		for i := startBase; i < view.baseEnd; i++ {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return Result{}, Counts{}, err
+				}
+			}
 			ci := base.items[i]
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
@@ -954,9 +1047,66 @@ type poolRoomView struct {
 	counts      Counts
 }
 
+type poolFastKey struct {
+	st         *store.State
+	entriesLen int
+	sum        *profile.Summary
+	extrasPtr  *Extra
+	extrasLen  int
+	extrasGen  uint64
+	hub        bool
+	hubMost    int
+	asOfDay    string
+}
+
+func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay string) poolFastKey {
+	var ep *Extra
+	if len(extras) > 0 {
+		ep = unsafe.SliceData(extras)
+	}
+	hm := 0
+	if hub {
+		hm = hubPoolMost
+	}
+	return poolFastKey{
+		st:         st,
+		entriesLen: len(st.Entries),
+		sum:        sum,
+		extrasPtr:  ep,
+		extrasLen:  len(extras),
+		extrasGen:  extrasGen,
+		hub:        hub,
+		hubMost:    hm,
+		asOfDay:    asOfDay,
+	}
+}
+
 type poolBaseEntry struct {
-	base  *poolBase
-	views []*poolRoomView
+	base     *poolBase
+	views    []*poolRoomView
+	fastKeys []poolFastKey
+}
+
+func (be *poolBaseEntry) hasFastKey(fk poolFastKey) bool {
+	for i := range be.fastKeys {
+		if be.fastKeys[i] == fk {
+			return true
+		}
+	}
+	return false
+}
+
+func (be *poolBaseEntry) addFastKey(fk poolFastKey) {
+	if be.hasFastKey(fk) {
+		return
+	}
+	const maxFastKeys = 4
+	if len(be.fastKeys) >= maxFastKeys {
+		copy(be.fastKeys, be.fastKeys[1:])
+		be.fastKeys[len(be.fastKeys)-1] = fk
+		return
+	}
+	be.fastKeys = append(be.fastKeys, fk)
 }
 
 const (
@@ -970,18 +1120,94 @@ const (
 // releases the old snapshot for GC.
 var pagePoolCache struct {
 	mu    sync.RWMutex
+	gen   uint64
 	st    *store.State
 	bases []poolBaseEntry
 }
 
-// ClearPagePoolCache releases any cached *store.State, standing set, and recall skeleton graph references
-// immediately so old snapshots become eligible for GC right after Publish instead of waiting for the next RPC
-// (v0.7 PR-1 / PR-0 §4.2 fix).
+var (
+	poolFastPathHits atomic.Int64
+	poolHashComputes atomic.Int64
+	poolBaseBuilds   atomic.Int64
+)
+
+// PagePoolCacheStats returns monotonic diagnostic counters for pagePoolView fast-path hits,
+// full FNV-128a hash computations, and cold poolBase builds.
+func PagePoolCacheStats() (fastHits, hashComputes, baseBuilds int64) {
+	return poolFastPathHits.Load(), poolHashComputes.Load(), poolBaseBuilds.Load()
+}
+
+type poolSFCall[V any] struct {
+	wg  sync.WaitGroup
+	val V
+}
+
+type poolSFGroup[K comparable, V any] struct {
+	mu    sync.Mutex
+	calls map[K]*poolSFCall[V]
+}
+
+func (g *poolSFGroup[K, V]) Do(key K, fn func() V) V {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[K]*poolSFCall[V])
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		c.wg.Wait()
+		return c.val
+	}
+	c := &poolSFCall[V]{}
+	c.wg.Add(1)
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		c.wg.Done()
+	}()
+	c.val = fn()
+	return c.val
+}
+
+type poolBaseBuildKey struct {
+	st  *store.State
+	key poolBaseKey
+}
+
+type poolViewBuildKey struct {
+	st   *store.State
+	key  poolBaseKey
+	room int
+}
+
+type poolPair struct {
+	base *poolBase
+	view *poolRoomView
+}
+
+var (
+	poolBaseSF poolSFGroup[poolBaseBuildKey, *poolBase]
+	poolViewSF poolSFGroup[poolViewBuildKey, poolPair]
+)
+
+// ClearPagePoolCache releases any cached *store.State, standing set, backfill Tags cache, and recall skeleton
+// graph references immediately so old snapshots become eligible for GC right after Publish instead of waiting
+// for the next RPC (v0.7 PR-1 / PR-0 §4.2 fix).
 func ClearPagePoolCache() {
 	pagePoolCache.mu.Lock()
+	pagePoolCache.gen++
 	pagePoolCache.st = nil
 	pagePoolCache.bases = nil
 	pagePoolCache.mu.Unlock()
+
+	backfillTagsCache.mu.Lock()
+	backfillTagsCache.gen++
+	backfillTagsCache.st = nil
+	backfillTagsCache.vals = nil
+	backfillTagsCache.mu.Unlock()
 
 	standingCache.Lock()
 	standingCache.st = nil
@@ -998,6 +1224,12 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	poolState = pagePoolCache.st != nil || len(pagePoolCache.bases) > 0
 	pagePoolCache.mu.RUnlock()
 
+	backfillTagsCache.mu.RLock()
+	if backfillTagsCache.st != nil || len(backfillTagsCache.vals) > 0 {
+		poolState = true
+	}
+	backfillTagsCache.mu.RUnlock()
+
 	standingCache.Lock()
 	standingState = standingCache.st != nil || len(standingCache.set) > 0
 	standingCache.Unlock()
@@ -1006,13 +1238,47 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string) (*poolBase, *poolRoomView) {
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool) (*poolBase, *poolRoomView) {
+	// For large immutable snapshots (> 64 entries):
+	//   - Continuation pages (After != "") and callers passing an immutable ExtrasGen take the O(1)
+	//     pointer/header fast path, skipping full FNV-128a hashing on pages 2..95 (and repeat reads);
+	//   - Direct page-1 calls with ExtrasGen == 0 still hash once so tests that mutate sum/extras in place
+	//     invalidate immediately.
+	recordFast := len(st.Entries) > smallStateFingerprintMax
+	useFast := recordFast && (extrasGen != 0 || continuation)
+	var fkey poolFastKey
+	if recordFast {
+		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay)
+	}
+	if useFast {
+		pagePoolCache.mu.RLock()
+		if pagePoolCache.st == st {
+			for i := range pagePoolCache.bases {
+				be := &pagePoolCache.bases[i]
+				if be.hasFastKey(fkey) {
+					for _, v := range be.views {
+						if v.room == room {
+							base, view := be.base, v
+							pagePoolCache.mu.RUnlock()
+							poolFastPathHits.Add(1)
+							return base, view
+						}
+					}
+					break
+				}
+			}
+		}
+		pagePoolCache.mu.RUnlock()
+	}
+
+	poolHashComputes.Add(1)
 	bkey := makePoolBaseKey(st, sum, extras, asOfDay)
 	if hub {
 		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}
 
 	pagePoolCache.mu.RLock()
+	gen := pagePoolCache.gen
 	if pagePoolCache.st == st {
 		for i := range pagePoolCache.bases {
 			be := &pagePoolCache.bases[i]
@@ -1020,7 +1286,20 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				for _, v := range be.views {
 					if v.room == room {
 						base, view := be.base, v
+						needRecordFast := recordFast && !be.hasFastKey(fkey)
 						pagePoolCache.mu.RUnlock()
+						if needRecordFast {
+							pagePoolCache.mu.Lock()
+							if pagePoolCache.gen == gen && pagePoolCache.st == st {
+								for j := range pagePoolCache.bases {
+									if pagePoolCache.bases[j].base == base {
+										pagePoolCache.bases[j].addFastKey(fkey)
+										break
+									}
+								}
+							}
+							pagePoolCache.mu.Unlock()
+						}
 						return base, view
 					}
 				}
@@ -1030,45 +1309,105 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 	}
 	pagePoolCache.mu.RUnlock()
 
-	pagePoolCache.mu.Lock()
-	defer pagePoolCache.mu.Unlock()
-	if pagePoolCache.st != st {
-		pagePoolCache.st = st
-		pagePoolCache.bases = nil
-	}
-	baseIdx := -1
-	for i := range pagePoolCache.bases {
-		if pagePoolCache.bases[i].base.key == bkey {
-			baseIdx = i
-			for _, v := range pagePoolCache.bases[i].views {
-				if v.room == room {
-					return pagePoolCache.bases[i].base, v
+	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
+	// and duplicate concurrent misses coalesce into one build.
+	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room}, func() poolPair {
+		// Re-check cache in case another singleflight build just installed it.
+		pagePoolCache.mu.RLock()
+		curGen := pagePoolCache.gen
+		var existingBase *poolBase
+		if pagePoolCache.st == st {
+			for i := range pagePoolCache.bases {
+				be := &pagePoolCache.bases[i]
+				if be.base.key == bkey {
+					existingBase = be.base
+					for _, v := range be.views {
+						if v.room == room {
+							base, view := be.base, v
+							pagePoolCache.mu.RUnlock()
+							return poolPair{base: base, view: view}
+						}
+					}
+					break
 				}
 			}
-			break
 		}
-	}
-	if baseIdx < 0 {
-		base := buildPoolBase(st, sum, extras, hub, asOfDay)
-		base.key = bkey
-		if len(pagePoolCache.bases) >= maxPoolBaseCache {
-			copy(pagePoolCache.bases, pagePoolCache.bases[1:])
-			pagePoolCache.bases[len(pagePoolCache.bases)-1] = poolBaseEntry{base: base}
-			baseIdx = len(pagePoolCache.bases) - 1
-		} else {
-			pagePoolCache.bases = append(pagePoolCache.bases, poolBaseEntry{base: base})
-			baseIdx = len(pagePoolCache.bases) - 1
+		pagePoolCache.mu.RUnlock()
+
+		base := existingBase
+		if base == nil {
+			base = poolBaseSF.Do(poolBaseBuildKey{st: st, key: bkey}, func() *poolBase {
+				pagePoolCache.mu.RLock()
+				if pagePoolCache.st == st {
+					for i := range pagePoolCache.bases {
+						if pagePoolCache.bases[i].base.key == bkey {
+							b := pagePoolCache.bases[i].base
+							pagePoolCache.mu.RUnlock()
+							return b
+						}
+					}
+				}
+				pagePoolCache.mu.RUnlock()
+
+				poolBaseBuilds.Add(1)
+				b := buildPoolBase(st, sum, extras, hub, asOfDay)
+				b.key = bkey
+				return b
+			})
 		}
-	}
-	be := &pagePoolCache.bases[baseIdx]
-	view := buildPoolRoomView(st, be.base, sum, extras, room, hub, asOfDay)
-	if len(be.views) >= maxPoolCache {
-		copy(be.views, be.views[1:])
-		be.views[len(be.views)-1] = view
-	} else {
-		be.views = append(be.views, view)
-	}
-	return be.base, view
+
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay)
+
+		pagePoolCache.mu.Lock()
+		if pagePoolCache.gen == curGen {
+			if pagePoolCache.st != st {
+				pagePoolCache.st = st
+				pagePoolCache.bases = nil
+			}
+			baseIdx := -1
+			for i := range pagePoolCache.bases {
+				if pagePoolCache.bases[i].base.key == bkey {
+					baseIdx = i
+					break
+				}
+			}
+			if baseIdx < 0 {
+				pbe := poolBaseEntry{base: base}
+				if recordFast {
+					pbe.addFastKey(fkey)
+				}
+				if len(pagePoolCache.bases) >= maxPoolBaseCache {
+					copy(pagePoolCache.bases, pagePoolCache.bases[1:])
+					pagePoolCache.bases[len(pagePoolCache.bases)-1] = pbe
+					baseIdx = len(pagePoolCache.bases) - 1
+				} else {
+					pagePoolCache.bases = append(pagePoolCache.bases, pbe)
+					baseIdx = len(pagePoolCache.bases) - 1
+				}
+			} else if recordFast {
+				pagePoolCache.bases[baseIdx].addFastKey(fkey)
+			}
+			be := &pagePoolCache.bases[baseIdx]
+			foundView := false
+			for _, v := range be.views {
+				if v.room == room {
+					foundView = true
+					break
+				}
+			}
+			if !foundView {
+				if len(be.views) >= maxPoolCache {
+					copy(be.views, be.views[1:])
+					be.views[len(be.views)-1] = view
+				} else {
+					be.views = append(be.views, view)
+				}
+			}
+		}
+		pagePoolCache.mu.Unlock()
+		return poolPair{base: base, view: view}
+	})
+	return pair.base, pair.view
 }
 
 // buildPoolBase builds the room-independent sorted compactItem base pool (24 B/item, zero cached line strings).

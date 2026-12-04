@@ -38,7 +38,10 @@ func (a *app) overviewStandingMode() string {
 	if a == nil || a.c == nil {
 		return curate.OverviewStandingShadow
 	}
-	return a.c.Cfg.OverviewStandingMode()
+	a.mu.Lock()
+	cfg := a.c.Cfg
+	a.mu.Unlock()
+	return cfg.OverviewStandingMode()
 }
 
 // ShadowStanding is one day's comparison of the 0.6 and the single-source standing sets: counts, invariants and
@@ -88,7 +91,7 @@ func RunShadowStanding(in ShadowInput) *ShadowRun {
 		before, beforePt = withoutSynth(in.Ledger, in.Portrait)
 	}
 	mig := ovmigrate.Migrate(ovmigrate.Input{St: in.St, Overview: in.Overview, Ledger: before, Portrait: beforePt},
-		ovmigrate.Options{Today: in.Day, Thresholds: in.Thresholds, RebindLedger: true})
+		ovmigrate.Options{Today: in.Day, Thresholds: in.Thresholds, Policy: in.Policy, RebindLedger: true})
 	oldIn := ovmigrate.CompileInput{St: in.St, Overview: in.Overview, Ledger: before, Portrait: beforePt, Policy: in.Policy,
 		Room: in.Room, Rulebook: in.Rulebook}
 	newIn := oldIn
@@ -215,12 +218,14 @@ func (a *app) syncOverviewSingleSource(st *store.State) {
 	if h == nil {
 		return
 	}
+	// Read policy outside h.Update to avoid nesting a.mu inside the ledger holder lock (#1650).
+	pol := a.ledgerPolicy()
 	dir := a.c.St.Dir
 	var mig *ovmigrate.Result
 	err := h.Update(func(s *ledger.State) (bool, error) {
 		pt, _ := portrait.LoadExisting(dir)
 		mig = ovmigrate.Migrate(ovmigrate.Input{St: st, Overview: a.ov.Snapshot(), Ledger: s, Portrait: pt},
-			ovmigrate.Options{Today: latestActiveDay(st), RebindLedger: true})
+			ovmigrate.Options{Today: latestActiveDay(st), Policy: pol, RebindLedger: true})
 		if mig.Stats.RulesNew == 0 && len(mig.Rebinds) == 0 {
 			return false, nil
 		}

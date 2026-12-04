@@ -791,3 +791,80 @@ func TestCountGetMinutesRecapMetaAndExcludesProjects(t *testing.T) {
 		t.Fatalf("S8/people must not be inflated by people Get lookups: %+v", ppl)
 	}
 }
+
+type spyHub struct {
+	hub
+	sessionsCalls     int
+	interactionsCalls int
+	todosCalls        int
+	aboutCalls        int
+	memoriesCalls     int
+	ledgerCalls       int
+}
+
+func (s *spyHub) Sessions(ctx context.Context, since time.Time) ([]hubapi.Session, error) {
+	s.sessionsCalls++
+	return s.hub.Sessions(ctx, since)
+}
+
+func (s *spyHub) Interactions(ctx context.Context, q hubapi.InteractionsQuery) ([]hubapi.Interaction, error) {
+	s.interactionsCalls++
+	return s.hub.Interactions(ctx, q)
+}
+
+func (s *spyHub) Todos(ctx context.Context, since time.Time) ([]hubapi.Todo, error) {
+	s.todosCalls++
+	return s.hub.Todos(ctx, since)
+}
+
+func (s *spyHub) AboutMe(ctx context.Context) (string, error) {
+	s.aboutCalls++
+	return s.hub.AboutMe(ctx)
+}
+
+func (s *spyHub) Memories(ctx context.Context, include bool) ([]hubapi.MemoryFile, error) {
+	s.memoriesCalls++
+	return s.hub.Memories(ctx, include)
+}
+
+func (s *spyHub) Ledger(ctx context.Context, q hubapi.LedgerQuery) ([]hubapi.LedgerEntry, error) {
+	s.ledgerCalls++
+	return nil, nil
+}
+
+// TestRecentForKindsSkipsUnrequestedSources verifies P2-B: RunFast's RecentForKinds(["chats", "agents"])
+// only fetches chats and agent sessions without invoking asks, todos, about, assistant.memory, ledger,
+// or recording privacy lookups.
+func TestRecentForKindsSkipsUnrequestedSources(t *testing.T) {
+	k := &kb{
+		entries: []wire.KBEntry{
+			{Kind: "chats", ID: "persona-1", Name: "Assistant", Updated: at(3, 10)},
+			{Kind: "recordings", ID: "rec-1", Name: "Meeting", Updated: at(3, 11)},
+			{Kind: "docs", ID: "doc-1", Name: "Notes", Updated: at(3, 12)},
+		},
+	}
+	sh := &spyHub{}
+	s := With(k, sh, time.UTC)
+	s.Begin(&store.State{}, "2026-11-03")
+
+	got, err := s.RecentForKinds(context.Background(), day3, time.Time{}, []string{"chats", KindAgents})
+	if err != nil {
+		t.Fatalf("RecentForKinds: %v", err)
+	}
+	r := refs(got)
+	if !r["chats/persona-1"] || !r["agents/m1/s1"] {
+		t.Fatalf("missing expected chats/agents in %v", r)
+	}
+	for ref := range r {
+		if !strings.HasPrefix(ref, "chats/") && !strings.HasPrefix(ref, "agents/") {
+			t.Fatalf("unexpected non-chat/agent entry %q returned by RecentForKinds", ref)
+		}
+	}
+	if sh.sessionsCalls != 1 {
+		t.Fatalf("Sessions calls = %d, want 1", sh.sessionsCalls)
+	}
+	if sh.interactionsCalls != 0 || sh.todosCalls != 0 || sh.aboutCalls != 0 || sh.memoriesCalls != 0 || sh.ledgerCalls != 0 {
+		t.Fatalf("RecentForKinds unexpectedly queried skipped sources: asks=%d todos=%d about=%d mem=%d ledger=%d",
+			sh.interactionsCalls, sh.todosCalls, sh.aboutCalls, sh.memoriesCalls, sh.ledgerCalls)
+	}
+}

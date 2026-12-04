@@ -10,9 +10,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/redact"
@@ -388,13 +390,159 @@ type QuoteRedactionTombstone struct {
 	At       string `json:"at,omitempty"`
 }
 
+const (
+	quoteSidecarStatInterval     = time.Second
+	quoteSidecarLRUMaxEntries    = 4096
+	quoteSidecarLRUMaxBytes      = 1280 * 1024 // < 1.5 MiB total including map/node overhead
+	quoteSidecarLRUMaxValueBytes = 64 * 1024
+)
+
+type quoteLRUNode struct {
+	key  string
+	val  string
+	size int
+	prev *quoteLRUNode
+	next *quoteLRUNode
+}
+
+// quoteLRU is a bounded, concurrency-safe LRU cache for QuoteSidecar lookups.
+// Lock order invariant: quoteLRU.mu is strictly a leaf lock.
+type quoteLRU struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxBytes   int
+	curBytes   int
+	items      map[string]*quoteLRUNode
+	head       *quoteLRUNode
+	tail       *quoteLRUNode
+}
+
+func (l *quoteLRU) get(key string) (string, bool) {
+	l.mu.Lock()
+	node := l.items[key]
+	if node == nil {
+		l.mu.Unlock()
+		return "", false
+	}
+	l.moveToFrontLocked(node)
+	val := node.val
+	l.mu.Unlock()
+	return val, true
+}
+
+func (l *quoteLRU) put(key, val string) {
+	sz := len(key) + len(val)
+	if sz > quoteSidecarLRUMaxValueBytes {
+		return
+	}
+	l.mu.Lock()
+	if l.items == nil {
+		l.items = make(map[string]*quoteLRUNode)
+	}
+	if node := l.items[key]; node != nil {
+		l.curBytes += sz - node.size
+		node.val = val
+		node.size = sz
+		l.moveToFrontLocked(node)
+		l.evictLocked()
+		l.mu.Unlock()
+		return
+	}
+	node := &quoteLRUNode{key: key, val: val, size: sz}
+	l.items[key] = node
+	l.curBytes += sz
+	l.pushFrontLocked(node)
+	l.evictLocked()
+	l.mu.Unlock()
+}
+
+func (l *quoteLRU) delete(key string) {
+	l.mu.Lock()
+	if node := l.items[key]; node != nil {
+		l.removeLocked(node)
+		delete(l.items, key)
+		l.curBytes -= node.size
+	}
+	l.mu.Unlock()
+}
+
+func (l *quoteLRU) clear() {
+	l.mu.Lock()
+	l.items = nil
+	l.head = nil
+	l.tail = nil
+	l.curBytes = 0
+	l.mu.Unlock()
+}
+
+func (l *quoteLRU) len() int {
+	l.mu.Lock()
+	n := len(l.items)
+	l.mu.Unlock()
+	return n
+}
+
+func (l *quoteLRU) pushFrontLocked(n *quoteLRUNode) {
+	n.prev = nil
+	n.next = l.head
+	if l.head != nil {
+		l.head.prev = n
+	} else {
+		l.tail = n
+	}
+	l.head = n
+}
+
+func (l *quoteLRU) removeLocked(n *quoteLRUNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		l.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		l.tail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (l *quoteLRU) moveToFrontLocked(n *quoteLRUNode) {
+	if l.head == n {
+		return
+	}
+	l.removeLocked(n)
+	l.pushFrontLocked(n)
+}
+
+func (l *quoteLRU) evictLocked() {
+	for l.tail != nil && ((l.maxEntries > 0 && len(l.items) > l.maxEntries) || (l.maxBytes > 0 && l.curBytes > l.maxBytes)) {
+		old := l.tail
+		l.removeLocked(old)
+		delete(l.items, old.key)
+		l.curBytes -= old.size
+	}
+}
+
 // QuoteSidecar provides concurrency-safe, sub-millisecond ReadAt lookups and low-allocation appends
 // for externalized entry.Evidence quotes stored in quotes-v3.jsonl without pinning quote texts on the heap.
+// It reuses a single read-only *os.File (POSIX ReadAt is concurrency-safe), throttles os.Stat change detection
+// to 1s (actively refreshed on AppendBatch), and keeps a bounded 4,096-entry (<1.5 MiB) LRU cache.
 type QuoteSidecar struct {
 	path          string
 	redactionPath string
 	mu            sync.RWMutex
 	idx           *fileOffsetIndex
+	idxGen        uint64
+	file          *os.File
+	lastStat      time.Time
+	statInterval  time.Duration
+	nowFn         func() time.Time
+	openCount     atomic.Int64
+	statCount     atomic.Int64
+
+	lru quoteLRU
 
 	redMu     sync.RWMutex
 	redLoaded bool
@@ -408,7 +556,62 @@ func NewQuoteSidecar(path string) *QuoteSidecar {
 	if path != "" {
 		redPath = filepath.Join(filepath.Dir(path), "quote-redactions.jsonl")
 	}
-	return &QuoteSidecar{path: path, redactionPath: redPath}
+	qs := &QuoteSidecar{
+		path:          path,
+		redactionPath: redPath,
+		statInterval:  quoteSidecarStatInterval,
+		lru: quoteLRU{
+			maxEntries: quoteSidecarLRUMaxEntries,
+			maxBytes:   quoteSidecarLRUMaxBytes,
+		},
+	}
+	runtime.SetFinalizer(qs, func(q *QuoteSidecar) { _ = q.Close() })
+	return qs
+}
+
+func (qs *QuoteSidecar) now() time.Time {
+	if qs != nil && qs.nowFn != nil {
+		return qs.nowFn()
+	}
+	return time.Now()
+}
+
+func (qs *QuoteSidecar) closeHandleLocked() error {
+	if qs.file == nil {
+		return nil
+	}
+	err := qs.file.Close()
+	qs.file = nil
+	return err
+}
+
+// Close releases the reused read-only file handle and clears the in-memory index and LRU cache.
+// Safe to call multiple times or concurrently; subsequent Lookups lazily reopen on demand.
+func (qs *QuoteSidecar) Close() error {
+	if qs == nil {
+		return nil
+	}
+	qs.mu.Lock()
+	err := qs.closeHandleLocked()
+	qs.idx = nil
+	qs.idxGen++
+	qs.lastStat = time.Time{}
+	qs.lru.clear()
+	qs.mu.Unlock()
+	return err
+}
+
+func (qs *QuoteSidecar) openHandles() int {
+	if qs == nil {
+		return 0
+	}
+	qs.mu.RLock()
+	n := 0
+	if qs.file != nil {
+		n = 1
+	}
+	qs.mu.RUnlock()
+	return n
 }
 
 // Path returns the underlying quotes-v3.jsonl file path.
@@ -427,13 +630,18 @@ func (qs *QuoteSidecar) RedactionPath() string {
 	return qs.redactionPath
 }
 
-// Invalidate drops the cached byte-offset and redaction-tombstone indices so the next read re-scans disk.
+// Invalidate drops the cached file handle, byte-offset index, LRU cache, and redaction-tombstone
+// index so the next read re-opens and re-scans disk.
 func (qs *QuoteSidecar) Invalidate() {
 	if qs == nil {
 		return
 	}
 	qs.mu.Lock()
+	_ = qs.closeHandleLocked()
 	qs.idx = nil
+	qs.idxGen++
+	qs.lastStat = time.Time{}
+	qs.lru.clear()
 	qs.mu.Unlock()
 
 	qs.redMu.Lock()
@@ -566,6 +774,7 @@ func (qs *QuoteSidecar) AppendRedactions(tombstones []QuoteRedactionTombstone) (
 	}
 	for _, ts := range fresh {
 		qs.redRefs[ts.QuoteRef] = true
+		qs.lru.delete(ts.QuoteRef)
 	}
 	qs.redLoaded = true
 	return len(fresh), nil
@@ -646,7 +855,8 @@ func extractQuoteRecordKey(trimmed []byte) (string, bool) {
 	return "", false
 }
 
-// Lookup fetches the original quote text for ref using the cached byte-offset index and ReadAt.
+// Lookup fetches the original quote text for ref using the bounded LRU cache, reused read-only *os.File,
+// throttled 1s os.Stat change check, and byte-offset index with concurrent-safe POSIX ReadAt.
 // Tombstoned quote references (quote-redactions.jsonl) are suppressed and return ("", false, nil).
 func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	if qs == nil || qs.path == "" || ref == "" {
@@ -655,85 +865,165 @@ func (qs *QuoteSidecar) Lookup(ref string) (string, bool, error) {
 	if qs.IsRedacted(ref) {
 		return "", false, nil
 	}
-	f, err := os.Open(qs.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return "", false, err
+	now := qs.now()
+	interval := qs.statInterval
+	if interval <= 0 {
+		interval = quoteSidecarStatInterval
 	}
 
+	// Fast path under RLock: within the 1s stat throttle window, serve from LRU or concurrent ReadAt.
 	qs.mu.RLock()
-	if qs.idx.matches(fi) {
-		span, ok := qs.idx.spans[ref]
-		qs.mu.RUnlock()
-		if !ok {
-			return "", false, nil
+	if qs.file != nil && qs.idx != nil && !qs.lastStat.IsZero() && now.Sub(qs.lastStat) < interval {
+		if q, ok := qs.lru.get(ref); ok {
+			qs.mu.RUnlock()
+			return q, true, nil
 		}
-		return readQuoteAtSpan(f, span)
+		if span, ok := qs.idx.spans[ref]; ok {
+			gen := qs.idxGen
+			buf, rerr := readSpanBytes(qs.file, span)
+			qs.mu.RUnlock()
+			if rerr != nil {
+				return "", false, rerr
+			}
+			return qs.decodeAndCacheQuote(ref, buf, gen)
+		}
 	}
 	qs.mu.RUnlock()
 
+	// Slow path: initial open, >= 1s stat refresh, or span miss (detects out-of-band file creation/replacement).
 	qs.mu.Lock()
-	if qs.idx.matches(fi) {
-		span, ok := qs.idx.spans[ref]
-		qs.mu.Unlock()
-		if !ok {
-			return "", false, nil
+	if qs.file != nil && qs.idx != nil && !qs.lastStat.IsZero() && now.Sub(qs.lastStat) < interval {
+		if q, ok := qs.lru.get(ref); ok {
+			qs.mu.Unlock()
+			return q, true, nil
 		}
-		return readQuoteAtSpan(f, span)
+		if span, ok := qs.idx.spans[ref]; ok {
+			gen := qs.idxGen
+			buf, rerr := readSpanBytes(qs.file, span)
+			qs.mu.Unlock()
+			if rerr != nil {
+				return "", false, rerr
+			}
+			return qs.decodeAndCacheQuote(ref, buf, gen)
+		}
 	}
-	fi2, err := f.Stat()
+
+	qs.statCount.Add(1)
+	fi, err := os.Stat(qs.path)
+	if errors.Is(err, os.ErrNotExist) {
+		_ = qs.closeHandleLocked()
+		qs.idx = nil
+		qs.idxGen++
+		qs.lastStat = now
+		qs.lru.clear()
+		qs.mu.Unlock()
+		return "", false, nil
+	}
 	if err != nil {
 		qs.mu.Unlock()
 		return "", false, err
 	}
-	if qs.idx.matches(fi2) {
+
+	if qs.file != nil && qs.idx.matches(fi) {
+		qs.lastStat = now
+		if q, ok := qs.lru.get(ref); ok {
+			qs.mu.Unlock()
+			return q, true, nil
+		}
 		span, ok := qs.idx.spans[ref]
-		qs.mu.Unlock()
 		if !ok {
+			qs.mu.Unlock()
 			return "", false, nil
 		}
-		return readQuoteAtSpan(f, span)
+		gen := qs.idxGen
+		buf, rerr := readSpanBytes(qs.file, span)
+		qs.mu.Unlock()
+		if rerr != nil {
+			return "", false, rerr
+		}
+		return qs.decodeAndCacheQuote(ref, buf, gen)
 	}
-	spans, err := scanJSONLQuoteSpans(f)
+
+	nf, err := os.Open(qs.path)
+	if errors.Is(err, os.ErrNotExist) {
+		_ = qs.closeHandleLocked()
+		qs.idx = nil
+		qs.idxGen++
+		qs.lastStat = now
+		qs.lru.clear()
+		qs.mu.Unlock()
+		return "", false, nil
+	}
 	if err != nil {
 		qs.mu.Unlock()
 		return "", false, err
 	}
-	fresh := &fileOffsetIndex{
+	qs.openCount.Add(1)
+
+	fi2, err := nf.Stat()
+	if err != nil {
+		_ = nf.Close()
+		qs.mu.Unlock()
+		return "", false, err
+	}
+	spans, err := scanJSONLQuoteSpans(nf)
+	if err != nil {
+		_ = nf.Close()
+		qs.mu.Unlock()
+		return "", false, err
+	}
+	sameFile := qs.idx != nil && os.SameFile(fi2, qs.idx.fi) && fi2.Size() >= qs.idx.size
+	_ = qs.closeHandleLocked()
+	qs.file = nf
+	qs.idx = &fileOffsetIndex{
 		fi:      fi2,
 		size:    fi2.Size(),
 		modTime: fi2.ModTime(),
 		spans:   spans,
 	}
-	qs.idx = fresh
-	span, ok := fresh.spans[ref]
-	qs.mu.Unlock()
+	qs.idxGen++
+	qs.lastStat = now
+	if !sameFile {
+		qs.lru.clear()
+	}
+	span, ok := qs.idx.spans[ref]
 	if !ok {
+		qs.mu.Unlock()
 		return "", false, nil
 	}
-	return readQuoteAtSpan(f, span)
+	gen := qs.idxGen
+	buf, rerr := readSpanBytes(qs.file, span)
+	qs.mu.Unlock()
+	if rerr != nil {
+		return "", false, rerr
+	}
+	return qs.decodeAndCacheQuote(ref, buf, gen)
 }
 
-func readQuoteAtSpan(f *os.File, span byteSpan) (string, bool, error) {
+func readSpanBytes(f *os.File, span byteSpan) ([]byte, error) {
 	if span.length <= 0 {
-		return "", false, nil
+		return nil, nil
 	}
 	buf := make([]byte, span.length)
 	if _, err := io.ReadFull(io.NewSectionReader(f, span.off, int64(span.length)), buf); err != nil {
-		return "", false, err
+		return nil, err
+	}
+	return buf, nil
+}
+
+func (qs *QuoteSidecar) decodeAndCacheQuote(ref string, buf []byte, gen uint64) (string, bool, error) {
+	if len(buf) == 0 {
+		return "", false, nil
 	}
 	var rec QuoteRecord
 	if err := json.Unmarshal(buf, &rec); err != nil {
 		return "", false, err
 	}
+	qs.mu.RLock()
+	if qs.idxGen == gen {
+		qs.lru.put(ref, rec.Q)
+	}
+	qs.mu.RUnlock()
 	return rec.Q, true, nil
 }
 
@@ -753,22 +1043,40 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 			if oerr != nil {
 				return 0, oerr
 			}
-			spans, serr := scanJSONLQuoteSpans(f)
-			_ = f.Close()
+			qs.openCount.Add(1)
+			fi2, serr := f.Stat()
 			if serr != nil {
+				_ = f.Close()
 				return 0, serr
 			}
+			spans, serr := scanJSONLQuoteSpans(f)
+			if serr != nil {
+				_ = f.Close()
+				return 0, serr
+			}
+			sameFile := qs.idx != nil && os.SameFile(fi2, qs.idx.fi) && fi2.Size() >= qs.idx.size
+			_ = qs.closeHandleLocked()
+			qs.file = f
 			qs.idx = &fileOffsetIndex{
-				fi:      fi,
-				size:    fi.Size(),
-				modTime: fi.ModTime(),
+				fi:      fi2,
+				size:    fi2.Size(),
+				modTime: fi2.ModTime(),
 				spans:   spans,
+			}
+			qs.idxGen++
+			qs.lastStat = qs.now()
+			if !sameFile {
+				qs.lru.clear()
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	} else {
+		_ = qs.closeHandleLocked()
 		qs.idx = nil
+		qs.idxGen++
+		qs.lastStat = time.Time{}
+		qs.lru.clear()
 	}
 
 	var toAdd []string
@@ -858,9 +1166,46 @@ func (qs *QuoteSidecar) AppendBatch(quotes map[string]string) (int, error) {
 		qs.idx.fi = fiAfter
 		qs.idx.size = fiAfter.Size()
 		qs.idx.modTime = fiAfter.ModTime()
+		needReopen := qs.file == nil
+		if !needReopen {
+			if curFI, cerr := qs.file.Stat(); cerr != nil || !os.SameFile(curFI, fiAfter) {
+				needReopen = true
+			}
+		}
+		if needReopen {
+			_ = qs.closeHandleLocked()
+			if nf, oerr := os.Open(qs.path); oerr == nil {
+				qs.file = nf
+				qs.openCount.Add(1)
+			}
+		}
+		qs.lastStat = qs.now()
+	} else if statErr == nil && fiBefore.Size() == 0 {
+		spans := make(map[string]byteSpan, len(addedSpans))
+		for _, as := range addedSpans {
+			spans[as.k] = as.span
+		}
+		_ = qs.closeHandleLocked()
+		if nf, oerr := os.Open(qs.path); oerr == nil {
+			qs.file = nf
+			qs.openCount.Add(1)
+		}
+		qs.idx = &fileOffsetIndex{
+			fi:      fiAfter,
+			size:    fiAfter.Size(),
+			modTime: fiAfter.ModTime(),
+			spans:   spans,
+		}
+		qs.idxGen++
+		qs.lru.clear()
+		qs.lastStat = qs.now()
 	} else {
-		// Newly created or replaced file: let next Lookup lazily index cleanly.
+		// Newly created or replaced file: let next Lookup lazily reopen and index cleanly.
+		_ = qs.closeHandleLocked()
 		qs.idx = nil
+		qs.idxGen++
+		qs.lru.clear()
+		qs.lastStat = time.Time{}
 	}
 	return len(toAdd), nil
 }

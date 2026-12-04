@@ -24,6 +24,19 @@ func (c *Curator) StartBackfill(today string) {
 	c.PlanBackfill(addDays(today, -c.Cfg.BackfillDays), addDays(today, -1))
 }
 
+// TryStartBackfill is StartBackfill without blocking on c.St.Lock() when a run already holds the store.
+func (c *Curator) TryStartBackfill(today string) bool {
+	if !c.St.TryLock() {
+		return false
+	}
+	defer c.St.Unlock()
+	if c.St.S.Backfill != nil || c.Cfg.BackfillDays <= 0 {
+		return true
+	}
+	c.PlanBackfill(addDays(today, -c.Cfg.BackfillDays), addDays(today, -1))
+	return true
+}
+
 // PlanBackfill sets the replay's range (the caller holds the lock). A range already planned is kept: progress
 // resumes from where it stopped.
 func (c *Curator) PlanBackfill(from, to string) {
