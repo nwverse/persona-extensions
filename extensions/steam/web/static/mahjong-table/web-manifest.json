@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "mahjong-table",
+  "tier": "static",
+  "entry": "index.html",
+  "clients": [
+    "web"
+  ],
+  "fallback_ui": "steam",
+  "files": [
+    {
+      "path": "app.js",
+      "sha256": "11701cfc5b47548019fd7ef4bde2c2f80b6494930d4888bcaa7e1a20c8af8e78",
+      "bytes": 56219
+    },
+    {
+      "path": "index.html",
+      "sha256": "989a396cabcb5b459fb46b99d35956127421e24b47e7f18e3bf702b2d860ff09",
+      "bytes": 4846
+    },
+    {
+      "path": "solver.js",
+      "sha256": "9c0e4d61d181c90a107b2d6c968f8e979d6d20d07cc406291b80e3a2cd5c7e25",
+      "bytes": 18992
+    },
+    {
+      "path": "styles.css",
+      "sha256": "2ccd13fcb34ac14b282a8d48bed1ba5044df2821fcf6ef354249fe8dccae07d6",
+      "bytes": 31736
+    },
+    {
+      "path": "tiles.js",
+      "sha256": "22ca6ec8bde9d011dcb0099bb99511e28ab3db88ffa138c3070e6cd96d2a80a8",
+      "bytes": 149020
+    }
+  ]
+}

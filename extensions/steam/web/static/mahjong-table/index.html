@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mahjong Soul Table &amp; WWYD Analyzer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="top-hud" role="banner">
+      <div class="hud-brand">
+        <span class="brand-crest" aria-hidden="true">雀</span>
+        <div class="brand-titles">
+          <h1 id="brand-title" class="brand-title">雀魂牌效台</h1>
+          <span id="brand-sub" class="brand-sub">离线立直麻将 · 1:1 沉浸牌桌</span>
+        </div>
+      </div>
+
+      <nav class="mode-switch" role="tablist" aria-label="Mode">
+        <button id="tab-trainer" type="button" role="tab" class="mode-btn is-active" aria-selected="true">牌效练习</button>
+        <button id="tab-wwyd" type="button" role="tab" class="mode-btn" aria-selected="false">何切分析</button>
+      </nav>
+
+      <div class="hud-actions">
+        <button id="btn-red5" type="button" class="hud-chip is-on" aria-pressed="true">
+          <span class="red-dot" aria-hidden="true"></span>
+          <span id="label-red5">赤五</span>
+        </button>
+        <button id="btn-next" type="button" class="hud-btn-primary">下一手</button>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="btn-lang-zh" type="button" class="lang-btn is-active">中文</button>
+          <button id="btn-lang-en" type="button" class="lang-btn">EN</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-stage">
+      <section class="table-section" aria-label="Mahjong Table">
+        <div class="table-frame">
+          <span class="corner-ornament corner-tl" aria-hidden="true"></span>
+          <span class="corner-ornament corner-tr" aria-hidden="true"></span>
+          <span class="corner-ornament corner-bl" aria-hidden="true"></span>
+          <span class="corner-ornament corner-br" aria-hidden="true"></span>
+
+          <div class="table-felt">
+            <div class="table-top-edge">
+              <div id="opp-wall" class="opp-wall" aria-hidden="true"></div>
+              <div class="opp-seat-tag">
+                <span class="seat-wind-mini">西</span>
+                <span class="seat-score-mini">25000</span>
+              </div>
+            </div>
+
+            <div class="table-mid-band">
+              <div class="side-seat side-left" aria-hidden="true">
+                <span class="seat-wind-mini">北</span>
+                <span class="seat-score-mini">25000</span>
+              </div>
+
+              <div class="center-plaque" role="region" aria-label="Round Display">
+                <div class="plaque-top-row">
+                  <div class="round-wrap">
+                    <span id="seat-wind" class="seat-wind-badge">東</span>
+                    <span id="round-label" class="round-label">東一局</span>
+                  </div>
+                  <span id="shanten-badge" class="shanten-pill shanten-1">1向听</span>
+                  <div class="wall-left-wrap">
+                    <span id="wall-left-label" class="wall-left-key">余牌</span>
+                    <span id="wall-left-num" class="wall-left-val">70</span>
+                  </div>
+                </div>
+
+                <div class="plaque-dora-row">
+                  <div class="dora-label-col">
+                    <span id="dora-title" class="dora-title">宝牌指示</span>
+                    <span id="dora-actual" class="dora-actual">宝牌: 6m</span>
+                  </div>
+                  <div id="dead-wall" class="dead-wall"></div>
+                </div>
+
+                <div id="plaque-stats" class="plaque-stats"></div>
+              </div>
+
+              <div class="side-seat side-right" aria-hidden="true">
+                <span class="seat-wind-mini">南</span>
+                <span class="seat-score-mini">25000</span>
+              </div>
+            </div>
+
+            <div class="river-stage">
+              <div id="river-zone" class="river-zone" aria-label="Discard River"></div>
+            </div>
+
+            <div class="ukeire-stage">
+              <div id="ukeire-tray" class="ukeire-tray" aria-live="polite"></div>
+            </div>
+
+            <div class="hand-stage">
+              <div id="hand-row" class="hand-row" role="list" aria-label="Player Hand"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="trainer-panel" class="lower-panel" aria-label="Trainer Details"></section>
+      <section id="wwyd-panel" class="lower-panel is-hidden" aria-label="WWYD Visual Tile Picker and Analysis"></section>
+    </main>
+  </div>
+
+  <script src="tiles.js"></script>
+  <script src="solver.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
