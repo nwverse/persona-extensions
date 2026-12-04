@@ -10,6 +10,27 @@
     "extension_protocol": 1,
     "persona": ">=202612040000"
   },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/imessage-linux-amd64",
+      "linux-arm64": "bin/imessage-linux-arm64",
+      "darwin-amd64": "bin/imessage-darwin-amd64",
+      "darwin-arm64": "bin/imessage-darwin-arm64"
+    }
+  },
+  "permissions": {
+    "hub": ["machines.read"]
+  },
+  "contributes": {
+    "connectors": [
+      {
+        "id": "imessage",
+        "name": "信息",
+        "capabilities": ["status", "tools", "events", "inbox", "archive", "machines", "catalog"],
+        "kinds": ["dm", "group"]
+      }
+    ]
+  },
   "node": {
     "command": {
       "darwin-amd64": "bin/imessage-darwin-amd64",

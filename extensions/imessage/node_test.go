@@ -65,7 +65,9 @@ func buildNodeBinary(t *testing.T) string {
 
 func TestUsageOnUnknownArgument(t *testing.T) {
 	bin := buildNodeBinary(t)
-	for _, args := range [][]string{nil, {"hub"}, {"--help"}} {
+	// E2 made the no-argument invocation the hub connector program (covered by TestHubProgramProtocolAndStatus);
+	// only arguments the dispatcher does not know are usage errors.
+	for _, args := range [][]string{{"hub"}, {"--help"}, {"bogus"}} {
 		cmd := exec.Command(bin, args...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -78,8 +80,8 @@ func TestUsageOnUnknownArgument(t *testing.T) {
 		if !asExitError(err, &exitErr) || exitErr.ExitCode() != 2 {
 			t.Errorf("args %v: err=%v, want exit code 2", args, err)
 		}
-		if got := stderr.String(); got != "usage: imessage node\n" {
-			t.Errorf("args %v: stderr = %q, want %q", args, got, "usage: imessage node\n")
+		if got := stderr.String(); got != "usage: imessage [node|manifest]\n" {
+			t.Errorf("args %v: stderr = %q, want %q", args, got, "usage: imessage [node|manifest]\n")
 		}
 	}
 }
