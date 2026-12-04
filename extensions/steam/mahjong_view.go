@@ -111,19 +111,6 @@ func (a *app) nextMahjongDrill(st *pageState) MahjongAnalysis {
 	return fallback
 }
 
-func mahjongSuitIconColor(suit int) string {
-	switch suit {
-	case 0:
-		return "red"
-	case 1:
-		return "blue"
-	case 2:
-		return "green"
-	default:
-		return "indigo"
-	}
-}
-
 func mahjongShantenTone(shanten int) string {
 	switch {
 	case shanten <= 0:
@@ -174,8 +161,8 @@ func formatMahjongShantenShort(t *text, shanten int) string {
 var (
 	zhRankDigits = [...]string{"一", "二", "三", "四", "五", "六", "七", "八", "九"}
 	zhSuitNames  = [...]string{"万", "筒", "索"}
+	enSuitNames  = [...]string{"Manzu", "Pinzu", "Souzu"}
 	enHonorNames = [...]string{"East", "South", "West", "North", "Haku", "Hatsu", "Chun"}
-	enHonorShort = [...]string{"E", "S", "W", "N", "Wh", "Gr", "Rd"}
 	zhHonorNames = [...]string{"东", "南", "西", "北", "白", "发", "中"}
 )
 
@@ -198,10 +185,9 @@ func formatMahjongTile(t *text, tile MahjongTile) string {
 	return code
 }
 
-func formatMahjongTileCompact(t *text, tile MahjongTile) string {
+func formatMahjongTileCardTitle(t *text, tile MahjongTile) string {
 	suit := int(tile) / 9
 	rank := int(tile) % 9
-	code := tile.String()
 	if t.storeLanguage == "schinese" {
 		if suit == 3 && rank < len(zhHonorNames) {
 			return zhHonorNames[rank]
@@ -209,62 +195,41 @@ func formatMahjongTileCompact(t *text, tile MahjongTile) string {
 		if suit < 3 && rank < len(zhRankDigits) {
 			return zhRankDigits[rank] + zhSuitNames[suit]
 		}
-		return code
 	}
-	if suit == 3 && rank < len(enHonorShort) {
-		return fmt.Sprintf("%s(%s)", code, enHonorShort[rank])
-	}
-	return code
+	return tile.String()
 }
 
-func formatMahjongSuitDisplay(t *text, hand MahjongHand, suit int) (display, mpsz string) {
-	start := suit * 9
-	end := min(start+9, mahjongTileTypes)
-	var tiles []string
-	var digits strings.Builder
-	for rank := 0; rank < end-start; rank++ {
-		n := hand[start+rank]
-		if n == 0 {
-			continue
-		}
-		tile := MahjongTile(start + rank)
-		label := formatMahjongTileCompact(t, tile)
-		for range n {
-			tiles = append(tiles, label)
-			digits.WriteByte('1' + byte(rank))
-		}
+func formatMahjongTileCardSubtitle(t *text, tile MahjongTile) string {
+	suit := int(tile) / 9
+	rank := int(tile) % 9
+	if t.storeLanguage == "schinese" {
+		return tile.String()
 	}
-	if len(tiles) == 0 {
-		return "", ""
+	if suit == 3 && rank < len(enHonorNames) {
+		return enHonorNames[rank]
 	}
-	digits.WriteByte(mahjongSuits[suit])
-	return strings.Join(tiles, " "), digits.String()
+	if suit < 3 {
+		return enSuitNames[suit]
+	}
+	return ""
 }
 
-func mahjongHandSuitRows(t *text, keyPrefix string, hand MahjongHand) []wire.Component {
-	suitLabels := [4]string{
-		t.mahjong.suitMan,
-		t.mahjong.suitPin,
-		t.mahjong.suitSou,
-		t.mahjong.suitHonors,
+func mahjongBoardComponent(key, mode, rawHand, pickCode, rawVisible, alt, caption string) wire.Component {
+	ref, w, h := mahjongBoardRef(mode, rawHand, pickCode, rawVisible)
+	return wire.Component{
+		Type: wire.ComponentImage,
+		Key:  key,
+		Src: &wire.ImageSource{
+			Ref:    ref,
+			Width:  w,
+			Height: h,
+		},
+		Alt:     truncateRunes(alt, 200),
+		Caption: truncateRunes(caption, 2000),
+		Aspect:  wire.ImageAspectAuto,
+		Fit:     wire.ImageFitFit,
+		NoZoom:  true,
 	}
-	rows := make([]wire.Component, 0, 4)
-	for suit := range 4 {
-		display, mpsz := formatMahjongSuitDisplay(t, hand, suit)
-		if display == "" {
-			continue
-		}
-		rows = append(rows, wire.Component{
-			Type:      wire.ComponentRow,
-			Key:       fmt.Sprintf("%s-suit-%c", keyPrefix, mahjongSuits[suit]),
-			Title:     suitLabels[suit],
-			Subtitle:  mpsz,
-			Value:     truncateRunes(display, 180),
-			Icon:      wire.NavIconList,
-			IconColor: mahjongSuitIconColor(suit),
-		})
-	}
-	return rows
 }
 
 func formatMahjongUkeireTiles(tiles []MahjongUkeire) string {
@@ -345,6 +310,35 @@ func analyzeMahjong13TileHand(hand, visible MahjongHand) (shanten int, ukeireCou
 	return shanten, ukeireCount, ukeireTiles
 }
 
+func mahjongTrainerStatGrid(t *text, stats MahjongPracticeStats) wire.Component {
+	m := t.mahjong
+	hitRateStat := wire.Stat{Label: m.statHitRate, Value: "—"}
+	if stats.TotalAttempts > 0 {
+		pct := float64(stats.OptimalHits) * 100 / float64(stats.TotalAttempts)
+		hitRateStat.Value = fmt.Sprintf("%.0f%%", pct)
+		hitRateStat.Detail = fmt.Sprintf("%d / %d", stats.OptimalHits, stats.TotalAttempts)
+		if pct >= 70 {
+			hitRateStat.Tone = wire.TonePositive
+		} else {
+			hitRateStat.Tone = wire.ToneCaution
+		}
+	}
+	streakStat := wire.Stat{Label: m.statStreak, Value: strconv.Itoa(stats.CurrentStreak)}
+	if stats.CurrentStreak > 0 {
+		streakStat.Tone = wire.TonePositive
+	}
+	return wire.Component{
+		Type: wire.ComponentStatGrid,
+		Key:  "mahjong-stats",
+		Stats: []wire.Stat{
+			{Label: m.statAttempts, Value: strconv.Itoa(stats.TotalAttempts)},
+			hitRateStat,
+			streakStat,
+			{Label: m.statBestStreak, Value: strconv.Itoa(stats.BestStreak)},
+		},
+	}
+}
+
 func (a *app) mahjongPage(d *steamData, t *text, st pageState, analyzeAttempted bool) *wire.View {
 	mode := normalizedMahjongMode(st.MahjongMode)
 	st.MahjongMode = mode
@@ -355,34 +349,29 @@ func (a *app) mahjongPage(d *steamData, t *text, st pageState, analyzeAttempted 
 		stats, _ = d.stores.topics.MahjongStats()
 	}
 
-	headerSection := wire.Section{
-		Key: "mahjong-header-section",
-		Items: []wire.Component{
-			{
-				Type:     wire.ComponentHeader,
-				Key:      "mahjong-header",
-				Title:    m.pageTitle,
-				Subtitle: m.pageSubtitle,
-				Badges:   []wire.Badge{{Text: t.topics.localBadge, Tone: wire.TonePositive}},
-			},
-			{
-				Type:   wire.ComponentButton,
-				Key:    "mahjong-back",
-				Title:  t.back,
-				Action: &wire.Action{ID: "back"},
-			},
-			{
-				Type:   wire.ComponentSegmented,
-				Key:    "mahjong-mode",
-				Name:   mahjongModeField,
-				Value:  mode,
-				Action: &wire.Action{ID: mahjongModeAction},
-				Choices: []wire.Choice{
-					{Value: mahjongModeTrainer, Title: m.modeTrainer},
-					{Value: mahjongModeAnalyzer, Title: m.modeAnalyzer},
-				},
+	headerItems := []wire.Component{
+		{
+			Type:   wire.ComponentSegmented,
+			Key:    "mahjong-mode",
+			Name:   mahjongModeField,
+			Value:  mode,
+			Action: &wire.Action{ID: mahjongModeAction},
+			Choices: []wire.Choice{
+				{Value: mahjongModeTrainer, Title: m.modeTrainer},
+				{Value: mahjongModeAnalyzer, Title: m.modeAnalyzer},
 			},
 		},
+	}
+	if mode == mahjongModeTrainer {
+		headerItems = append(headerItems, mahjongTrainerStatGrid(t, stats))
+	}
+
+	headerSection := wire.Section{
+		Key:   "mahjong-header-section",
+		Title: m.pageTitle,
+		Icon:  wire.NavIconExtension,
+		Link:  &wire.SectionLink{Title: t.back, Action: wire.Action{ID: "back"}},
+		Items: headerItems,
 	}
 
 	sections := []wire.Section{headerSection}
@@ -412,55 +401,6 @@ func (a *app) mahjongTrainerSections(t *text, st *pageState, stats MahjongPracti
 	}
 	hand, _ := ParseMahjongHand(analysis.Hand)
 
-	hitRateStat := wire.Stat{Label: m.statHitRate, Value: "—"}
-	if stats.TotalAttempts > 0 {
-		pct := float64(stats.OptimalHits) * 100 / float64(stats.TotalAttempts)
-		hitRateStat.Value = fmt.Sprintf("%.0f%%", pct)
-		hitRateStat.Detail = fmt.Sprintf("%d / %d", stats.OptimalHits, stats.TotalAttempts)
-		if pct >= 70 {
-			hitRateStat.Tone = wire.TonePositive
-		} else {
-			hitRateStat.Tone = wire.ToneCaution
-		}
-	}
-	streakStat := wire.Stat{Label: m.statStreak, Value: strconv.Itoa(stats.CurrentStreak)}
-	if stats.CurrentStreak > 0 {
-		streakStat.Tone = wire.TonePositive
-	}
-	statsSection := wire.Section{
-		Key: "mahjong-stats-section",
-		Items: []wire.Component{{
-			Type: wire.ComponentStatGrid,
-			Key:  "mahjong-stats",
-			Stats: []wire.Stat{
-				{Label: m.statAttempts, Value: strconv.Itoa(stats.TotalAttempts)},
-				hitRateStat,
-				streakStat,
-				{Label: m.statBestStreak, Value: strconv.Itoa(stats.BestStreak)},
-			},
-		}},
-	}
-
-	handItems := []wire.Component{{
-		Type:      wire.ComponentRow,
-		Key:       "mahjong-hand-summary",
-		Title:     formatMahjongShanten(t, analysis.Shanten),
-		Subtitle:  m.mpszCodeLabel + ": " + analysis.Hand,
-		Value:     analysis.Hand,
-		Icon:      wire.NavIconExtension,
-		IconColor: "indigo",
-		Badge:     &wire.Badge{Text: m.tiles14Badge, Tone: mahjongShantenTone(analysis.Shanten)},
-	}}
-	handItems = append(handItems, mahjongHandSuitRows(t, "mahjong-trainer", hand)...)
-	handSection := wire.Section{
-		Key:   "mahjong-hand-section",
-		Title: m.handSectionTitle,
-		Icon:  wire.NavIconStar,
-		Items: handItems,
-	}
-
-	out := []wire.Section{statsSection, handSection}
-
 	var pickedTile *MahjongTile
 	var pickedOpt *MahjongDiscard
 	if st.MahjongPick != "" {
@@ -478,46 +418,67 @@ func (a *app) mahjongTrainerSections(t *text, st *pageState, stats MahjongPracti
 		}
 	}
 
+	boardMode := "p"
+	pickCode := ""
+	if pickedTile != nil {
+		boardMode = "r"
+		pickCode = pickedTile.String()
+	}
+	shantenLabel := formatMahjongShanten(t, analysis.Shanten)
+	boardAlt := fmt.Sprintf("%s — %s", shantenLabel, analysis.Hand)
+	boardCaption := fmt.Sprintf("%s · %s: %s", shantenLabel, m.mpszCodeLabel, analysis.Hand)
+
+	tableSection := wire.Section{
+		Key:   "mahjong-table-section",
+		Title: fmt.Sprintf("%s · %s", m.handSectionTitle, formatMahjongShantenShort(t, analysis.Shanten)),
+		Icon:  wire.NavIconStar,
+		Link:  &wire.SectionLink{Title: m.nextHandBtn, Action: wire.Action{ID: mahjongNextHandAction}},
+		Items: []wire.Component{
+			mahjongBoardComponent("mahjong-board", boardMode, analysis.Hand, pickCode, "", boardAlt, boardCaption),
+		},
+	}
+
+	out := []wire.Section{tableSection}
+
 	if pickedOpt == nil {
-		// Unanswered state: render clickable discard options in canonical tile order.
-		pickItems := make([]wire.Component, 0, mahjongHandSize+1)
+		// Unanswered state: render clickable 16:9 Mahjong tile card grid in canonical tile order.
+		tiles := make([]wire.Tile, 0, mahjongHandSize)
 		for tileIdx, count := range hand {
 			if count == 0 {
 				continue
 			}
 			tile := MahjongTile(tileIdx)
 			code := tile.String()
-			title := fmt.Sprintf(m.discardChoiceFmt, formatMahjongTile(t, tile))
-			val := code
-			if count > 1 {
-				title = fmt.Sprintf(m.discardChoiceMultiFmt, formatMahjongTile(t, tile), count)
-				val = fmt.Sprintf("×%d", count)
+			card := wire.Tile{
+				Key:      "mahjong-pick-" + code,
+				Title:    formatMahjongTileCardTitle(t, tile),
+				Subtitle: formatMahjongTileCardSubtitle(t, tile),
+				Image: &wire.ImageSource{
+					Ref:    mahjongTileRef(tile, ""),
+					Width:  mahjongTileCardWidth,
+					Height: mahjongTileCardHeight,
+				},
+				Action: &wire.Action{ID: mahjongDiscardPrefix + code},
 			}
-			pickItems = append(pickItems, wire.Component{
-				Type:      wire.ComponentRow,
-				Key:       "mahjong-pick-" + code,
-				Title:     title,
-				Value:     val,
-				Icon:      wire.NavIconList,
-				IconColor: mahjongSuitIconColor(tileIdx / 9),
-				Action:    &wire.Action{ID: mahjongDiscardPrefix + code},
-			})
+			if count > 1 {
+				card.Badge = &wire.Badge{Text: fmt.Sprintf("×%d", count), Tone: wire.ToneNeutral}
+			}
+			tiles = append(tiles, card)
 		}
-		pickItems = append(pickItems, wire.Component{
-			Type:   wire.ComponentButton,
-			Key:    "mahjong-skip-hand",
-			Title:  m.nextHandBtn,
-			Action: &wire.Action{ID: mahjongNextHandAction},
-		})
 		out = append(out, wire.Section{
 			Key:    "mahjong-picker-section",
 			Title:  m.pickDiscardTitle,
 			Icon:   wire.NavIconBolt,
 			Footer: m.pickDiscardFooter,
-			Items:  pickItems,
+			Items: []wire.Component{{
+				Type:       wire.ComponentGrid,
+				Key:        "mahjong-picker-grid",
+				MaxColumns: 6,
+				Tiles:      tiles,
+			}},
 		})
 	} else {
-		// Answered state: vivid feedback callout + full ranked discard comparison table + action buttons.
+		// Answered state: crisp verdict row + primary actions + full ranked discard comparison table.
 		bestOpt := analysis.Discards[0]
 		feedbackRow := wire.Component{
 			Type: wire.ComponentRow,
@@ -547,7 +508,6 @@ func (a *app) mahjongTrainerSections(t *text, st *pageState, stats MahjongPracti
 			Icon:  wire.NavIconCheck,
 			Items: []wire.Component{
 				feedbackRow,
-				mahjongDiscardTable(t, "mahjong-discard-table", analysis, pickedTile, 0),
 				{
 					Type:   wire.ComponentButton,
 					Key:    "mahjong-next-hand",
@@ -566,6 +526,7 @@ func (a *app) mahjongTrainerSections(t *text, st *pageState, stats MahjongPracti
 					Title:  m.askAIBtn,
 					Action: &wire.Action{ID: mahjongAskAIAction},
 				},
+				mahjongDiscardTable(t, "mahjong-discard-table", analysis, pickedTile, 0),
 			},
 		})
 	}
@@ -752,24 +713,21 @@ func mahjongAnalyzerSections(t *text, st pageState, analyzeAttempted bool) []wir
 			summaryStats = append(summaryStats, wire.Stat{Label: m.statVisibleDeducted, Value: strconv.Itoa(visibleCount)})
 		}
 
+		shantenLabel := formatMahjongShanten(t, analysis.Shanten)
+		boardAlt := fmt.Sprintf("%s — %s", shantenLabel, analysis.Hand)
+		boardCaption := fmt.Sprintf("%s · %s: %s", shantenLabel, m.mpszCodeLabel, analysis.Hand)
+		if visibleCount > 0 {
+			boardCaption = fmt.Sprintf("%s · %s", boardCaption, fmt.Sprintf(m.visibleDeductedNote, visibleCount, visible.MPSZ()))
+		}
+
 		resultItems := []wire.Component{
+			mahjongBoardComponent("mahjong-analyzer-board", "w", st.MahjongAnalyzeHand, "", st.MahjongAnalyzeVis, boardAlt, boardCaption),
 			{
 				Type:  wire.ComponentStatGrid,
 				Key:   "mahjong-analyzer-stats",
 				Stats: summaryStats,
 			},
-			{
-				Type:      wire.ComponentRow,
-				Key:       "mahjong-analyzer-hand",
-				Title:     analysis.Hand,
-				Subtitle:  formatMahjongShanten(t, analysis.Shanten),
-				Value:     m.tiles14Badge,
-				Icon:      wire.NavIconExtension,
-				IconColor: "indigo",
-				Badge:     &wire.Badge{Text: formatMahjongShantenShort(t, analysis.Shanten), Tone: mahjongShantenTone(analysis.Shanten)},
-			},
 		}
-		resultItems = append(resultItems, mahjongHandSuitRows(t, "mahjong-analyzer", hand)...)
 		if visibleCount > 0 {
 			resultItems = append(resultItems, wire.Component{
 				Type:  wire.ComponentText,
@@ -806,24 +764,18 @@ func mahjongAnalyzerSections(t *text, st pageState, analyzeAttempted bool) []wir
 	if visibleCount > 0 {
 		summaryStats = append(summaryStats, wire.Stat{Label: m.statVisibleDeducted, Value: strconv.Itoa(visibleCount)})
 	}
+	shanten13Label := formatMahjongShanten(t, shanten)
+	board13Alt := fmt.Sprintf("%s — %s", shanten13Label, hand.MPSZ())
+	board13Caption := fmt.Sprintf("%s (%s) · %s: %s", shanten13Label, m.tiles13Badge, m.mpszCodeLabel, hand.MPSZ())
+
 	resultItems := []wire.Component{
+		mahjongBoardComponent("mahjong-analyzer-board", "w", st.MahjongAnalyzeHand, "", st.MahjongAnalyzeVis, board13Alt, board13Caption),
 		{
 			Type:  wire.ComponentStatGrid,
 			Key:   "mahjong-analyzer-stats",
 			Stats: summaryStats,
 		},
-		{
-			Type:      wire.ComponentRow,
-			Key:       "mahjong-analyzer-hand",
-			Title:     hand.MPSZ(),
-			Subtitle:  formatMahjongShanten(t, shanten),
-			Value:     m.tiles13Badge,
-			Icon:      wire.NavIconExtension,
-			IconColor: "indigo",
-			Badge:     &wire.Badge{Text: formatMahjongShantenShort(t, shanten), Tone: mahjongShantenTone(shanten)},
-		},
 	}
-	resultItems = append(resultItems, mahjongHandSuitRows(t, "mahjong-analyzer", hand)...)
 	if visibleCount > 0 {
 		resultItems = append(resultItems, wire.Component{
 			Type:  wire.ComponentText,

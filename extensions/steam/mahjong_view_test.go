@@ -13,8 +13,63 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+func mahjongHandFromBoard(t *testing.T, v wire.View, key string) string {
+	t.Helper()
+	comp := findComponentByKey(v, key)
+	if comp == nil || comp.Type != wire.ComponentImage || comp.Src == nil {
+		t.Fatalf("missing Mahjong board ComponentImage %q: %+v", key, comp)
+	}
+	if comp.Aspect != wire.ImageAspectAuto || comp.Fit != wire.ImageFitFit || !comp.NoZoom {
+		t.Fatalf("board %q must use aspect=auto, fit=fit, no_zoom=true; got %+v", key, comp)
+	}
+	parts := strings.Split(strings.TrimPrefix(comp.Src.Ref, refMahjongBoard+":"), ":")
+	if len(parts) != 4 || parts[1] == "" {
+		t.Fatalf("unexpected board ref %q", comp.Src.Ref)
+	}
+	return parts[1]
+}
+
+func assertNoLegacyMahjongTextRows(t *testing.T, v wire.View) {
+	t.Helper()
+	for _, sec := range v.Sections {
+		for _, item := range sec.Items {
+			if item.Key == "mahjong-back" || item.Key == "mahjong-hand-summary" || item.Key == "mahjong-analyzer-hand" {
+				t.Fatalf("legacy component %q should be removed from redesigned view", item.Key)
+			}
+			if strings.HasPrefix(item.Key, "mahjong-trainer-suit-") || strings.HasPrefix(item.Key, "mahjong-analyzer-suit-") {
+				t.Fatalf("legacy plain-text suit row %q should be removed", item.Key)
+			}
+			if item.Type == wire.ComponentRow && strings.HasPrefix(item.Key, "mahjong-pick-") {
+				t.Fatalf("legacy vertical discard row %q should be replaced by ComponentGrid", item.Key)
+			}
+		}
+	}
+}
+
+func assertAllMahjongImagesServePNG(t *testing.T, h *exttest.Host, v wire.View) {
+	t.Helper()
+	refs := wire.ImageRefs(&v)
+	if len(refs) == 0 {
+		t.Fatal("expected Mahjong view to emit ui.image refs")
+	}
+	for _, ref := range refs {
+		var img wire.UIImage
+		if err := h.Call("ui.image", wire.UIImageParams{Contribution: extensionID, Ref: ref, Width: 1280}, &img); err != nil {
+			t.Fatalf("ui.image(%q) failed: %v", ref, err)
+		}
+		checked, err := wire.CheckImage(&img)
+		if err != nil {
+			t.Fatalf("ui.image(%q) failed wire.CheckImage: %v", ref, err)
+		}
+		if checked.Mime != "image/png" {
+			t.Fatalf("ui.image(%q) mime = %q, want image/png", ref, checked.Mime)
+		}
+	}
+}
 
 func TestMahjongReviewPromptMatchesManifest(t *testing.T) {
 	raw, err := os.ReadFile("persona-extension.json")
@@ -131,9 +186,15 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 			trainer := act(t, h, nav, hub, openMahjongAction, nil)
 			checkPublicStoreView(t, trainer)
 			assertNoPlayIconInView(t, "mahjong-trainer-"+tc.locale, &trainer)
-			if findComponentByKey(trainer, "mahjong-stats") == nil || findComponentByKey(trainer, "mahjong-hand-summary") == nil {
-				t.Fatalf("trainer view missing stats or hand summary (%s)", tc.locale)
+			assertNoLegacyMahjongTextRows(t, trainer)
+			if len(trainer.Sections) == 0 || trainer.Sections[0].Link == nil || trainer.Sections[0].Link.Action.ID != "back" {
+				t.Fatalf("header section missing sleek Back SectionLink (%s): %+v", tc.locale, trainer.Sections[0].Link)
 			}
+			if findComponentByKey(trainer, "mahjong-stats") == nil || findComponentByKey(trainer, "mahjong-board") == nil ||
+				findComponentByKey(trainer, "mahjong-picker-grid") == nil {
+				t.Fatalf("trainer view missing stats, board image, or picker grid (%s)", tc.locale)
+			}
+			assertAllMahjongImagesServePNG(t, h, trainer)
 
 			// Back returns cleanly to Topics Hub.
 			backHub := act(t, h, nav, trainer, "back", nil)
@@ -176,7 +237,7 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 
 			trainer := act(t, h, nav, detail, openMahjongAction, nil)
 			checkPublicStoreView(t, trainer)
-			if findComponentByKey(trainer, "mahjong-hand-summary") == nil {
+			if findComponentByKey(trainer, "mahjong-board") == nil {
 				t.Fatalf("opening trainer from Mahjong Soul Topic Detail failed (%s)", tc.locale)
 			}
 
@@ -262,7 +323,7 @@ func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 		td := act(t, hZero, nav, sd, openTopicPrefix+appIDText(firstApp), nil)
 		trainer := act(t, hZero, nav, td, openMahjongAction, nil)
 		checkPublicStoreView(t, trainer)
-		if findComponentByKey(trainer, "mahjong-hand-summary") == nil {
+		if findComponentByKey(trainer, "mahjong-board") == nil {
 			t.Fatal("unconfigured mode failed to open Mahjong Trainer from topic detail")
 		}
 		backTD := act(t, hZero, nav, trainer, "back", nil)
@@ -305,27 +366,48 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 		t.Fatalf("unexpected initial stats: %+v", statsComp)
 	}
 
-	// Read active drill hand from view and verify exact analysis.
-	handSummary := findComponentByKey(trainer, "mahjong-hand-summary")
-	if handSummary == nil || handSummary.Value == "" {
-		t.Fatalf("missing active drill hand summary: %+v", handSummary)
-	}
-	hand1 := handSummary.Value
+	// Read active drill hand from board image ref and verify 6-column clickable tile ComponentGrid.
+	assertNoLegacyMahjongTextRows(t, trainer)
+	hand1 := mahjongHandFromBoard(t, trainer, "mahjong-board")
 	analysis1, err := AnalyzeMahjongHand(hand1, "")
 	if err != nil {
 		t.Fatalf("generated drill hand %q failed AnalyzeMahjongHand: %v", hand1, err)
 	}
 	bestDiscard1 := analysis1.Discards[0].Discard.String()
-	if findComponentByKey(trainer, "mahjong-pick-"+bestDiscard1) == nil {
-		t.Fatalf("missing clickable discard row for best tile %s", bestDiscard1)
+	grid := findComponentByKey(trainer, "mahjong-picker-grid")
+	if grid == nil || grid.Type != wire.ComponentGrid || grid.MaxColumns != 6 || len(grid.Tiles) != len(analysis1.Discards) {
+		t.Fatalf("expected 6-column ComponentGrid with %d tiles, got %+v", len(analysis1.Discards), grid)
 	}
+	var foundBestTile bool
+	for _, tileCard := range grid.Tiles {
+		if tileCard.Image == nil || !strings.HasPrefix(tileCard.Image.Ref, refMahjongTile+":") ||
+			tileCard.Image.Width != mahjongTileCardWidth || tileCard.Image.Height != mahjongTileCardHeight {
+			t.Fatalf("picker tile missing 16:9 mahjong-tile image: %+v", tileCard)
+		}
+		if tileCard.Action != nil && tileCard.Action.ID == mahjongDiscardPrefix+bestDiscard1 {
+			foundBestTile = true
+		}
+	}
+	if !foundBestTile {
+		t.Fatalf("picker grid missing clickable tile for best discard %s", bestDiscard1)
+	}
+	assertAllMahjongImagesServePNG(t, h, trainer)
 
-	// Pick the optimal discard -> verify positive feedback, table, and persisted stats.
+	// Pick the optimal discard -> verify revealed board image, positive feedback, table, and persisted stats.
 	optRes := actionResult(t, h, navEN, trainer, mahjongDiscardPrefix+bestDiscard1, nil)
 	if optRes.View == nil || optRes.Toast != english.mahjong.optimalToast {
 		t.Fatalf("unexpected optimal discard result: %+v", optRes)
 	}
 	checkPublicStoreView(t, *optRes.View)
+	assertNoLegacyMahjongTextRows(t, *optRes.View)
+	optBoard := findComponentByKey(*optRes.View, "mahjong-board")
+	if optBoard == nil || optBoard.Src == nil || !strings.HasPrefix(optBoard.Src.Ref, refMahjongBoard+":r:"+hand1+":"+bestDiscard1+":") {
+		t.Fatalf("post-discard board did not switch to revealed mode: %+v", optBoard)
+	}
+	if findComponentByKey(*optRes.View, "mahjong-picker-grid") != nil {
+		t.Fatal("answered state should hide picker grid")
+	}
+	assertAllMahjongImagesServePNG(t, h, *optRes.View)
 	fbOpt := findComponentByKey(*optRes.View, "mahjong-feedback")
 	if fbOpt == nil || fbOpt.Badge == nil || fbOpt.Badge.Tone != wire.TonePositive {
 		t.Fatalf("expected green positive feedback callout, got %+v", fbOpt)
@@ -369,7 +451,7 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 	if findComponentByKey(nextView, "mahjong-feedback") != nil {
 		t.Fatal("Next Hand did not clear previous feedback")
 	}
-	hand2 := findComponentByKey(nextView, "mahjong-hand-summary").Value
+	hand2 := mahjongHandFromBoard(t, nextView, "mahjong-board")
 	if hand2 == "" || hand2 == hand1 {
 		t.Fatalf("Next Hand did not advance drill hand: got %q (prev %q)", hand2, hand1)
 	}
@@ -388,6 +470,8 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 		t.Fatalf("unexpected suboptimal discard result: %+v", subRes)
 	}
 	checkPublicStoreView(t, *subRes.View)
+	assertNoLegacyMahjongTextRows(t, *subRes.View)
+	assertAllMahjongImagesServePNG(t, h, *subRes.View)
 	fbSub := findComponentByKey(*subRes.View, "mahjong-feedback")
 	if fbSub == nil || fbSub.Badge == nil || fbSub.Badge.Tone != wire.ToneDanger {
 		t.Fatalf("expected suboptimal warning callout, got %+v", fbSub)
@@ -405,22 +489,24 @@ func TestMahjongTrainerLifecycleAndPersistenceBilingual(t *testing.T) {
 	// Tap missed hand row -> reloads that exact hand unanswered for retry!
 	retryView := act(t, h, navEN, *subRes.View, mahjongRetryMissedPrefix+hand2, nil)
 	checkPublicStoreView(t, retryView)
-	if got := findComponentByKey(retryView, "mahjong-hand-summary").Value; got != hand2 {
+	if got := mahjongHandFromBoard(t, retryView, "mahjong-board"); got != hand2 {
 		t.Fatalf("retry missed hand loaded %q, want %q", got, hand2)
 	}
 	if findComponentByKey(retryView, "mahjong-feedback") != nil {
 		t.Fatal("retry missed hand should start unanswered")
 	}
 
-	// Analyze in WWYD from answered view -> loads exact hand in Analyzer mode.
+	// Analyze in WWYD from answered view -> loads exact hand in Analyzer mode with live board image.
 	wwydView := act(t, h, navEN, *subRes.View, mahjongOpenInAnalyzerAction, nil)
 	checkPublicStoreView(t, wwydView)
+	assertNoLegacyMahjongTextRows(t, wwydView)
 	if findComponentByKey(wwydView, "mahjong-analyzer-table") == nil {
 		t.Fatal("Analyze in WWYD did not open Analyzer with ranked discard table")
 	}
-	if got := findComponentByKey(wwydView, "mahjong-analyzer-hand").Title; got != hand2 {
+	if got := mahjongHandFromBoard(t, wwydView, "mahjong-analyzer-board"); got != hand2 {
 		t.Fatalf("Analyze in WWYD loaded %q, want %q", got, hand2)
 	}
+	assertAllMahjongImagesServePNG(t, h, wwydView)
 
 	// Return to Topics Hub and verify live stats summary appears on the Mahjong entry card.
 	backHub := act(t, h, navEN, wwydView, "back", nil)
@@ -467,17 +553,24 @@ func TestMahjongWWYDAnalyzerPresetsVisible13TileAndErrorsBilingual(t *testing.T)
 				}
 			}
 
-			// 1. Tap Kokushi Musou preset -> 0-shanten 13-sided wait (39 ukeire after cutting 2m).
+			// 1. Tap Kokushi Musou preset -> 0-shanten 13-sided wait (39 ukeire after cutting 2m) + live board image.
 			kokushi := act(t, h, nav, analyzer, mahjongPresetPrefix+"kokushi", nil)
 			checkPublicStoreView(t, kokushi)
+			assertNoLegacyMahjongTextRows(t, kokushi)
+			assertAllMahjongImagesServePNG(t, h, kokushi)
 			kTable := findComponentByKey(kokushi, "mahjong-analyzer-table")
 			if kTable == nil || len(kTable.Rows) == 0 || !strings.Contains(kTable.Rows[0][0], "2m") || !strings.Contains(kTable.Rows[0][2], "39") {
 				t.Fatalf("Kokushi preset table mismatch: %+v", kTable)
 			}
 
-			// 2. Tap Chiitoi vs Standard preset (includes red five 0m) -> normalized cleanly without error.
+			// 2. Tap Chiitoi vs Standard preset (includes red five 0m) -> normalized cleanly & preserves 0m on table.
 			chiitoi := act(t, h, nav, analyzer, mahjongPresetPrefix+"chiitoi", nil)
 			checkPublicStoreView(t, chiitoi)
+			assertNoLegacyMahjongTextRows(t, chiitoi)
+			if gotHand := mahjongHandFromBoard(t, chiitoi, "mahjong-analyzer-board"); !strings.Contains(gotHand, "0") {
+				t.Fatalf("expected red five preserved in board ref, got %q", gotHand)
+			}
+			assertAllMahjongImagesServePNG(t, h, chiitoi)
 			if findComponentByKey(chiitoi, "mahjong-analyzer-table") == nil {
 				t.Fatal("Chiitoi red-5 preset failed to analyze")
 			}
@@ -488,6 +581,8 @@ func TestMahjongWWYDAnalyzerPresetsVisible13TileAndErrorsBilingual(t *testing.T)
 				mahjongVisibleField: "33m666m",
 			})
 			checkPublicStoreView(t, withVis)
+			assertNoLegacyMahjongTextRows(t, withVis)
+			assertAllMahjongImagesServePNG(t, h, withVis)
 			visNote := findComponentByKey(withVis, "mahjong-visible-note")
 			if visNote == nil || !strings.Contains(visNote.Text, "5") || !strings.Contains(visNote.Text, "33666m") {
 				t.Fatalf("expected visible tiles deduction note, got %+v", visNote)
@@ -508,6 +603,11 @@ func TestMahjongWWYDAnalyzerPresetsVisible13TileAndErrorsBilingual(t *testing.T)
 				mahjongVisibleField: "33m",
 			})
 			checkPublicStoreView(t, hand13)
+			assertNoLegacyMahjongTextRows(t, hand13)
+			if got := mahjongHandFromBoard(t, hand13, "mahjong-analyzer-board"); got != "12345m456p789s11z" {
+				t.Fatalf("13-tile analyzer board hand = %q", got)
+			}
+			assertAllMahjongImagesServePNG(t, h, hand13)
 			t13 := findComponentByKey(hand13, "mahjong-analyzer-13-table")
 			if t13 == nil || len(t13.Rows) != 2 {
 				t.Fatalf("expected 13-tile improving tiles table with 2 waits (3m, 6m), got %+v", t13)
@@ -566,7 +666,7 @@ func TestMahjongAskAITacticalReviewLoop(t *testing.T) {
 	trainer := act(t, h, nav, hub, openMahjongAction, nil)
 
 	// 1. From Trainer (after answering): persists ActiveTopicContext with user's chosen discard + exact OpenURL.
-	hand1 := findComponentByKey(trainer, "mahjong-hand-summary").Value
+	hand1 := mahjongHandFromBoard(t, trainer, "mahjong-board")
 	analysis1, err := AnalyzeMahjongHand(hand1, "")
 	if err != nil {
 		t.Fatal(err)
