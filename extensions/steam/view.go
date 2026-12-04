@@ -670,6 +670,13 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		st.MahjongReturnTopic = retTopic
 		st.MahjongReturnFrom = retFrom
 		a.nextMahjongDrill(&st)
+	case openMahjongAnalyzerAction:
+		retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
+		st.clearSubViews()
+		st.Mahjong = true
+		st.MahjongMode = mahjongModeAnalyzer
+		st.MahjongReturnTopic = retTopic
+		st.MahjongReturnFrom = retFrom
 	case mahjongModeAction:
 		mode := r.Values[mahjongModeField]
 		if !st.Mahjong || !validMahjongMode(mode) {
@@ -1828,6 +1835,7 @@ func (a *app) gameDetail(ctx context.Context, d *steamData, t *text, st pageStat
 				Alt:    truncateRunes(view.Title, 200),
 				Aspect: wire.ImageAspectAuto,
 				Fit:    wire.ImageFitFill,
+				NoZoom: true,
 			},
 			{Type: wire.ComponentStatGrid, Stats: stats},
 			{

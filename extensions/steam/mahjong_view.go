@@ -18,6 +18,7 @@ const (
 	mahjongModeAnalyzer = "analyzer"
 
 	openMahjongAction           = "open-mahjong-trainer"
+	openMahjongAnalyzerAction   = "open-mahjong-analyzer"
 	mahjongModeAction           = "mahjong-mode"
 	mahjongModeField            = "mahjong_mode"
 	mahjongNextHandAction       = "mahjong-next-hand"
@@ -310,7 +311,7 @@ func analyzeMahjong13TileHand(hand, visible MahjongHand) (shanten int, ukeireCou
 	return shanten, ukeireCount, ukeireTiles
 }
 
-func mahjongTrainerStatGrid(t *text, stats MahjongPracticeStats) wire.Component {
+func mahjongStatGrid(t *text, key string, stats MahjongPracticeStats) wire.Component {
 	m := t.mahjong
 	hitRateStat := wire.Stat{Label: m.statHitRate, Value: "—"}
 	if stats.TotalAttempts > 0 {
@@ -329,7 +330,7 @@ func mahjongTrainerStatGrid(t *text, stats MahjongPracticeStats) wire.Component 
 	}
 	return wire.Component{
 		Type: wire.ComponentStatGrid,
-		Key:  "mahjong-stats",
+		Key:  key,
 		Stats: []wire.Stat{
 			{Label: m.statAttempts, Value: strconv.Itoa(stats.TotalAttempts)},
 			hitRateStat,
@@ -337,6 +338,10 @@ func mahjongTrainerStatGrid(t *text, stats MahjongPracticeStats) wire.Component 
 			{Label: m.statBestStreak, Value: strconv.Itoa(stats.BestStreak)},
 		},
 	}
+}
+
+func mahjongTrainerStatGrid(t *text, stats MahjongPracticeStats) wire.Component {
+	return mahjongStatGrid(t, "mahjong-stats", stats)
 }
 
 func (a *app) mahjongPage(d *steamData, t *text, st pageState, analyzeAttempted bool) *wire.View {
@@ -922,23 +927,4 @@ func (a *app) mahjongAskAIAction(t *text, st pageState) (*wire.ActionResult, err
 	return &wire.ActionResult{
 		OpenURL: topicComposeURL(mahjongReviewPromptID, mahjongReviewPromptText),
 	}, nil
-}
-
-func mahjongHubEntryRow(t *text, stats MahjongPracticeStats) wire.Component {
-	m := t.mahjong
-	row := wire.Component{
-		Type:      wire.ComponentRow,
-		Key:       "topics-tool-mahjong",
-		Title:     m.hubCardTitle,
-		Subtitle:  m.hubCardSubtitle,
-		Icon:      wire.NavIconExtension,
-		IconColor: "indigo",
-		Badge:     &wire.Badge{Text: t.topics.localBadge, Tone: wire.TonePositive},
-		Action:    &wire.Action{ID: openMahjongAction},
-	}
-	if stats.TotalAttempts > 0 {
-		pct := float64(stats.OptimalHits) * 100 / float64(stats.TotalAttempts)
-		row.Value = fmt.Sprintf(m.hubStatsFmt, stats.TotalAttempts, pct)
-	}
-	return row
 }

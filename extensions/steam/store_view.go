@@ -1402,6 +1402,7 @@ func (a *app) publicStoreGameDetailView(ctx context.Context, d *steamData, t *te
 		Alt:    truncateRunes(view.Title, 200),
 		Aspect: wire.ImageAspectAuto,
 		Fit:    wire.ImageFitFill,
+		NoZoom: true,
 	})
 
 	if _, isOwned := own.owned[st.AppID]; isOwned {
