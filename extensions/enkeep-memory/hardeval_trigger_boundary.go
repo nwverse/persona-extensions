@@ -299,19 +299,20 @@ type TriggerIncidentCase struct {
 
 // TriggerBoundaryInput configures an offline counterfactual boundary evaluation (0-model, read-only).
 type TriggerBoundaryInput struct {
-	SplitDay               string
-	RollingEarliestDay     string
-	Rules                  []TriggerRuleSpec
-	Turns                  []TriggerUserTurn
-	Incidents              []TriggerIncidentCase
-	ExpectedAsOfBasis      map[string]string
-	ExpectedAsOfBasisByDay map[string]map[string]string
-	State                  *store.State
-	Ledger                 *ledger.State
-	SampleNonIncident      int
-	Seed                   int64
-	CapItems               int
-	MaxBytes               int
+	SplitDay                 string
+	RollingEarliestDay       string
+	Rules                    []TriggerRuleSpec
+	Turns                    []TriggerUserTurn
+	Incidents                []TriggerIncidentCase
+	ExpectedAsOfBasis        map[string]string
+	ExpectedAsOfBasisByDay   map[string]map[string]string
+	CheckBasisPerIncidentDay bool
+	State                    *store.State
+	Ledger                   *ledger.State
+	SampleNonIncident        int
+	Seed                     int64
+	CapItems                 int
+	MaxBytes                 int
 }
 
 // TriggerBoundaryReport is the privacy-safe JSON output of `hardeval trigger-boundary` (zero raw quotes emitted).
@@ -639,6 +640,24 @@ func evaluateTriggerBoundary(in TriggerBoundaryInput) (TriggerBoundaryReport, er
 				}
 			}
 		}
+	} else if in.CheckBasisPerIncidentDay && len(postIncidents) > 0 && (in.State != nil || in.Ledger != nil) {
+		seenDays := map[string]bool{}
+		var incDays []string
+		for _, inc := range postIncidents {
+			d := heDay(inc.Day)
+			if d != "" && !seenDays[d] {
+				seenDays[d] = true
+				incDays = append(incDays, d)
+			}
+		}
+		sort.Strings(incDays)
+		for _, d := range incDays {
+			for _, r := range activeRules {
+				if computed, ok := ComputeAsOfTriggerBasis(r.RuleID, in.State, in.Ledger, d); ok {
+					checkBasisPair(r, computed)
+				}
+			}
+		}
 	}
 	if rep.BasisCheckedCount == 0 {
 		for _, r := range activeRules {
@@ -860,6 +879,7 @@ func hardevalTriggerBoundary(args []string) error {
 	incidentsSpec := fs.String("incidents", "", "optional comma-separated collab case JSON paths for R_trig measurement")
 	attrPath := fs.String("attribution", "", "optional dev58_attribution.json path supplying per-incident target_ids")
 	asOfBasisPath := fs.String("asof-basis", "", "optional JSON mapping rule_id->basis or day->rule_id->basis")
+	checkBasisPerDay := fs.Bool("check-basis-per-day", false, "when -asof-basis is omitted, compute canonical as-of Basis across every unique post-split incident cutoff day")
 	sampleNonInc := fs.Int("sample-non-incident", 0, "optional random sample size for non-incident turns (0 = use all)")
 	seed := fs.Int64("seed", defaultTriggerSeed, "deterministic RNG seed for non-incident turn sampling")
 	capItems := fs.Int("cap", defaultTriggerCapItems, "2A section max rules hard cap")
@@ -991,19 +1011,20 @@ func hardevalTriggerBoundary(args []string) error {
 	}
 
 	rep, err := evaluateTriggerBoundary(TriggerBoundaryInput{
-		SplitDay:               *splitDay,
-		RollingEarliestDay:     *rollingEarliest,
-		Rules:                  rules,
-		Turns:                  turns,
-		Incidents:              incidents,
-		ExpectedAsOfBasis:      basisFlat,
-		ExpectedAsOfBasisByDay: basisByDay,
-		State:                  st,
-		Ledger:                 ls,
-		SampleNonIncident:      *sampleNonInc,
-		Seed:                   *seed,
-		CapItems:               *capItems,
-		MaxBytes:               *maxBytes,
+		SplitDay:                 *splitDay,
+		RollingEarliestDay:       *rollingEarliest,
+		Rules:                    rules,
+		Turns:                    turns,
+		Incidents:                incidents,
+		ExpectedAsOfBasis:        basisFlat,
+		ExpectedAsOfBasisByDay:   basisByDay,
+		CheckBasisPerIncidentDay: *checkBasisPerDay,
+		State:                    st,
+		Ledger:                   ls,
+		SampleNonIncident:        *sampleNonInc,
+		Seed:                     *seed,
+		CapItems:                 *capItems,
+		MaxBytes:                 *maxBytes,
 	})
 	if err != nil {
 		return err
