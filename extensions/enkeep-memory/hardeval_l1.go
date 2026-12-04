@@ -62,6 +62,7 @@ func sliceStateBeforeOpt(st *store.State, cutoff, sliceBy string, share bool) *s
 		Graph:        sliceGraphBefore(st.Graph, cutoff),
 		Entries:      make(map[string]*entry.Entry, len(st.Entries)),
 	}
+	out.ShareQuoteSidecar(st)
 	for id, e := range st.Entries {
 		if e == nil || (e.First != "" && e.First >= cutoff) {
 			continue

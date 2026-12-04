@@ -336,7 +336,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	v05Extras := overview.Exits(ov)
 	{
 		var carrier memsrc.Extra
-		if items := ledState.ExportResidentWithPolicy(st, "", pol); len(items) > 0 {
+		if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
 			carrier.LedgerItems = items
 		}
 		if ptExisting != nil {
@@ -1111,7 +1111,7 @@ func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, 
 			Now:         refTime,
 			Lang:        lang,
 			DataThrough: today,
-			LedgerItems: ls.ExportResidentWithPolicy(st, "", pol),
+			LedgerItems: ls.ExportResidentWithPolicy(st, today, pol),
 		})
 	}
 	if pt != nil {
@@ -1128,7 +1128,7 @@ func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, 
 	traceExtras := overview.Exits(ov)
 	{
 		var carrier memsrc.Extra
-		if items := ls.ExportAllWithPolicy(st, "", pol); len(items) > 0 {
+		if items := ls.ExportAllWithPolicy(st, today, pol); len(items) > 0 {
 			carrier.LedgerItems = items
 		}
 		if pt != nil {

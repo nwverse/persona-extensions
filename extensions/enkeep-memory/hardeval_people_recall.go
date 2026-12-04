@@ -35,7 +35,7 @@ func collabHubPoolAllWithV05(st *store.State, ov *overview.State, f heFilter, da
 	if !v05.enabled() {
 		return collabHubPage1WithV05(st, ov, f, day, budget, v05)
 	}
-	bundle := buildHeV05DayBundle(st, ov, f, day, v05, true)
+	bundle := buildHeV05DayBundle(st, ov, f, day, asOfDayForCutoff(st, day), v05)
 	return collabHubPoolFromBundle(bundle, budget)
 }
 
@@ -49,6 +49,7 @@ func collabHubPoolFromBundle(bundle heV05DayBundle, budget int) []memsrc.Entry {
 			Limit:         hubRecallPageLimit,
 			After:         after,
 			ResidentBytes: budget,
+			AsOfDay:       bundle.asOfDay,
 		})
 		if err != nil {
 			break
@@ -78,9 +79,16 @@ func collabHubPoolFromBundle(bundle heV05DayBundle, budget int) []memsrc.Entry {
 	return all
 }
 
+// hubVisible mirrors Hub's nonSensitiveExtensionEntries visibility gate (memory_entity.go:142-170):
+// entries carrying any sensitive category or restricted origin_space are hidden in ordinary non-sensitive
+// collaboration scenes while remaining tagged in the extension's single-source wire export.
+func hubVisible(e memsrc.Entry) bool {
+	return len(e.Categories) == 0 && strings.TrimSpace(e.OriginSpace) == ""
+}
+
 // hubRecallScoped simulates the hub's decisions_query recall over the extension's cached entries
 // (memory_extension_source.go recallExtensionMemory) with strict scene-level category gating:
-//   - visibility first: an entry carrying any category outside allowedCategories is never scored;
+//   - visibility first: an entry carrying any category outside allowedCategories or restricted origin_space is never scored;
 //   - an entry is a candidate when at least one query term occurs in its subjects (tags), facet, text or categories;
 //   - candidates order: all terms matched first, more matched terms, then score (exact subject hits*40 + subject
 //     hits*15 + matched terms*10 + rank), then rank, then the hub's assembled order (most important first);
@@ -94,14 +102,15 @@ func hubRecallScoped(pool []memsrc.Entry, tags, allowedCategories []string, maxB
 			allowed[c] = true
 		}
 	}
-	return hubRecall(pool, tags, func(e memsrc.Entry) bool { return hubEntryCategoriesAllowed(e, allowed) }, maxBytes)
+	return hubRecall(pool, tags, func(e memsrc.Entry) bool {
+		return strings.TrimSpace(e.OriginSpace) == "" && hubEntryCategoriesAllowed(e, allowed)
+	}, maxBytes)
 }
 
-// hubRecallAll is hubRecallScoped without a scene category gate, for the collab decisions-query-sim arm: its pool
-// (collabHubPoolAllWithV05) already drops sensitive entries, and the arm runs in the owner's own assistant
-// conversation, as its page-1 predecessor did.
+// hubRecallAll is hubRecallScoped with hubVisible (non-sensitive, non-restricted-space visibility),
+// matching Hub single-point visibility gating over the extension's single-source tagged export.
 func hubRecallAll(pool []memsrc.Entry, tags []string, maxBytes int) (string, []memsrc.Entry) {
-	return hubRecall(pool, tags, nil, maxBytes)
+	return hubRecall(pool, tags, hubVisible, maxBytes)
 }
 
 // hubRecall is the hub's ranked decisions_query recall over pool; visible (nil: every entry) is applied before scoring.

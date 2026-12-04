@@ -135,9 +135,9 @@ func TestHubPoolAdmissionFirstMatchesFullBuild(t *testing.T) {
 		old := hubPoolMost
 		hubPoolMost = most
 		for _, room := range []int{ClampResidentBytes(4096), ClampResidentBytes(16384)} {
-			full, _, _ := buildPagePool(st, nil, nil, room, false)
+			full, _, _ := buildPagePool(st, nil, nil, room, false, "")
 			wantItems, wantCounts := hubPool(st, full)
-			admitted, _, pre := buildPagePool(st, nil, nil, room, true)
+			admitted, _, pre := buildPagePool(st, nil, nil, room, true, "")
 			gotItems, gotCounts := hubPool(st, admitted)
 			gotCounts.Withheld += pre
 			if len(gotItems) != len(wantItems) {

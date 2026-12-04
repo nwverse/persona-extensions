@@ -739,9 +739,10 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	if ov != nil {
 		extras = overview.Exits(ov)
 	}
+	asOfDay := latestActiveDay(proj)
 	var carrier memsrc.Extra
 	if led != nil {
-		carrier.LedgerItems = led.ExportResidentWithPolicy(proj, "", ledgerPolicyFor(promoteMode))
+		carrier.LedgerItems = led.ExportResidentWithPolicy(proj, asOfDay, ledgerPolicyFor(promoteMode))
 	}
 	if pt != nil {
 		pv := pt.ExportView()
@@ -750,12 +751,12 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 		}
 	}
 	if len(proj.Contacts) > 0 {
-		carrier.PersonPortraits = exportPersonPortraitsFromState(proj, latestActiveDay(proj), 0, "zh-Hans", true)
+		carrier.PersonPortraits = exportPersonPortraitsFromState(proj, asOfDay, 0, "zh-Hans", true)
 	}
 	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
 		extras = append(extras, carrier)
 	}
-	standingCands, standingTraces := memsrc.CompileResident(proj, extras, evalBudgetMax)
+	standingCands, standingTraces := memsrc.CompileResidentWithOptions(proj, extras, evalBudgetMax, memsrc.CompileOptions{AsOfDay: asOfDay})
 	rep.Standing16KLines = len(standingCands)
 	rep.Stages = append(rep.Stages, sampleMemprofStage("04_compile_standing_16k", t0, true, fmt.Sprintf("standing_lines=%d traces=%d", len(standingCands), len(standingTraces))))
 
@@ -764,6 +765,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 		Contribution:  memorySourceID,
 		Limit:         hubRecallPageLimit,
 		ResidentBytes: evalBudgetMax,
+		AsOfDay:       asOfDay,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("HubPageWith 16K: %w", err)

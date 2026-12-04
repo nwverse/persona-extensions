@@ -107,7 +107,7 @@ func TestPR7DayBundleHonoursPromoteMode(t *testing.T) {
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
 	const day = "2026-10-28"
 
-	active := pr7Items(buildHeV05DayBundle(st, nil, f, day, heV05Options{Ledger: ls, SourceState: st, PromoteMode: "active"}, true).ledgerItems)
+	active := pr7Items(buildHeV05DayBundle(st, nil, f, day, prevDay(day), heV05Options{Ledger: ls, SourceState: st, PromoteMode: "active"}).ledgerItems)
 	sa, ok := active["lr-scheme-a"]
 	if !ok || sa.StandingDisqualified {
 		t.Fatalf("active: Scheme A promotion must reach standing, got present=%v %+v", ok, sa)
@@ -121,7 +121,7 @@ func TestPR7DayBundleHonoursPromoteMode(t *testing.T) {
 	}
 
 	for _, mode := range []string{"shadow", ""} {
-		shadow := pr7Items(buildHeV05DayBundle(st, nil, f, day, heV05Options{Ledger: ls, SourceState: st, PromoteMode: mode}, true).ledgerItems)
+		shadow := pr7Items(buildHeV05DayBundle(st, nil, f, day, prevDay(day), heV05Options{Ledger: ls, SourceState: st, PromoteMode: mode}).ledgerItems)
 		if sa, ok := shadow["lr-scheme-a"]; !ok || !sa.StandingDisqualified {
 			t.Fatalf("shadow(%q): Scheme A promotion must be held back from standing, got present=%v %+v", mode, ok, sa)
 		}
@@ -148,7 +148,7 @@ func TestPR7DayBundleActiveHasNoFutureLeak(t *testing.T) {
 	st, ls := pr7Fixture()
 	st.Entries["i-sa"].ObservedUserWeeks = []string{"2026-W41", "2026-W42", "2026-W43"}
 	f := heFilter{leak: map[string]bool{}, units: map[string]bool{}}
-	items := pr7Items(buildHeV05DayBundle(st, nil, f, "2026-10-20", heV05Options{Ledger: ls, SourceState: st, PromoteMode: "active"}, true).ledgerItems)
+	items := pr7Items(buildHeV05DayBundle(st, nil, f, "2026-10-20", prevDay("2026-10-20"), heV05Options{Ledger: ls, SourceState: st, PromoteMode: "active"}).ledgerItems)
 	if sa, ok := items["lr-scheme-a"]; ok && !sa.StandingDisqualified {
 		t.Fatalf("Scheme A standing leaked a week at or after the cutoff: %+v", sa)
 	}

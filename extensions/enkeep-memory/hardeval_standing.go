@@ -24,6 +24,7 @@ func hardevalStanding(args []string) error {
 	ledgerPath := fs.String("ledger", "", "optional v0.5 ledger-state.json (read only)")
 	portraitPath := fs.String("portrait", "", "optional v0.5 portrait.json (read only)")
 	includePeopleFlag := fs.Bool("include-people-portraits", false, "include Focus people dual-channel exports in memory.entries pool (defaults to true when -ledger or -portrait is set)")
+	asOfFlag := fs.String("as-of", "", "explicit as-of evaluation day (YYYY-MM-DD; default: latest active day in state)")
 	room := fs.Int("room", 4096, "the standing room in bytes (resident_bytes)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -60,9 +61,13 @@ func hardevalStanding(args []string) error {
 		IncludePeoplePortraits: parseIncludePeopleFlag(fs, *includePeopleFlag, *ledgerPath, *portraitPath),
 		SourceState:            st,
 	}
+	asOfDay := heDay(*asOfFlag)
+	if asOfDay == "" {
+		asOfDay = asOfDayForCutoff(st, "")
+	}
 	var extras []memsrc.Extra
 	if v05.enabled() {
-		bundle := buildHeV05DayBundle(st, ov, heFilter{}, "", v05, false)
+		bundle := buildHeV05DayBundle(st, ov, heFilter{}, "", asOfDay, v05)
 		extras = bundle.extras
 	} else if ov != nil {
 		extras = overview.Exits(ov)
@@ -70,7 +75,7 @@ func hardevalStanding(args []string) error {
 	var standing []memsrc.Entry
 	after := ""
 	for {
-		r, _, err := memsrc.PageWith(st, nil, extras, memsrc.Params{Contribution: "memory", Limit: memsrc.MaxLimit, After: after, ResidentBytes: *room})
+		r, _, err := memsrc.PageWith(st, nil, extras, memsrc.Params{Contribution: "memory", Limit: memsrc.MaxLimit, After: after, ResidentBytes: *room, AsOfDay: asOfDay})
 		if err != nil {
 			return err
 		}

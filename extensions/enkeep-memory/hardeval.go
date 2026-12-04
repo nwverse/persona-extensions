@@ -97,7 +97,7 @@ type heQuestions struct {
 
 func hardevalCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild|delivery-replay|f1-audit|eval-report|car-preflight [flags]")
+		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild|delivery-replay|f1-audit|eval-report|car-preflight|dev-rolling|trigger-boundary [flags]")
 	}
 	switch args[0] {
 	case "build":
@@ -124,6 +124,10 @@ func hardevalCmd(args []string) error {
 		return hardevalEvalReport(args[1:])
 	case "car-preflight":
 		return collabCarPreflight(args[1:])
+	case "dev-rolling":
+		return hardevalDevRolling(args[1:])
+	case "trigger-boundary":
+		return hardevalTriggerBoundary(args[1:])
 	}
 	return fmt.Errorf("unknown hardeval step %q", args[0])
 }
@@ -482,13 +486,28 @@ func (o heV05Options) focusLimit() int {
 // heV05DayBundle holds the time-clean, leak-filtered v0.5 inputs and assembled memsrc extras for one evaluation day.
 type heV05DayBundle struct {
 	daySt                   *store.State
+	dayOv                   *overview.State
+	dayLedger               *ledger.State
 	extras                  []memsrc.Extra
+	asOfDay                 string
 	ledgerItems             []entry.ResidentLedgerItem
 	portrait                *portrait.Portrait
 	personPortraits         []entry.PersonPortraitExport
 	ledgerEffectiveCount    int
 	portraitConfirmedNonSen int
 	peopleExportedCount     int
+}
+
+// asOfDayForCutoff resolves the explicit as-of day (YYYY-MM-DD) for an evaluation cutoff:
+// prevDay(cutoff) when cutoff is non-empty, or latestActiveDay(st) (falling back to yesterday) when cutoff is empty.
+func asOfDayForCutoff(st *store.State, cutoff string) string {
+	if d := prevDay(cutoff); d != "" {
+		return d
+	}
+	if d := latestActiveDay(st); d != "" {
+		return d
+	}
+	return prevDay(time.Now().Format("2006-01-02"))
 }
 
 func heDay(ts string) string {
@@ -602,23 +621,8 @@ func sliceContactsBefore(contacts map[string]*entry.Contact, cutoff string) map[
 	return out
 }
 
-func hasUserSensitiveCategory(e *entry.Entry) bool {
-	if e == nil {
-		return false
-	}
-	for _, c := range e.Categories {
-		if c.By == entry.ByUser {
-			if cn := entry.CategoryOf(c.Name); cn != "" && !slices.Contains(e.CatsRemoved, cn) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// heTimeSlice is the time-clean copy (strictly before cutoff, when non-empty) both day slices filter: one copy per
-// cutoff day serves the resident's state and the people state alike. Their readers never change an entry, so an entry
-// the cutoff leaves as it is stays the source state's own (sliceStateBeforeShared).
+// heTimeSlice is the time-clean copy (strictly before cutoff, when non-empty) that feeds day state slicing.
+// Readers never mutate an entry, so entries untouched by cutoff share pointers with st (sliceStateBeforeShared).
 func heTimeSlice(st *store.State, f heFilter, cutoff string) *store.State {
 	if st == nil || cutoff == "" {
 		return st
@@ -626,10 +630,10 @@ func heTimeSlice(st *store.State, f heFilter, cutoff string) *store.State {
 	return sliceStateBeforeShared(st, cutoff, f.sliceBy)
 }
 
-// sliceDayStateFrom builds a time-clean, leak-filtered store.State from base, the heTimeSlice of st at cutoff.
-// When dropSensitive is true, sensitive and restricted-space entries are excluded while preserving pure
-// anti-misread guardrails (GuardrailExempt && CanExemptGuardrail without ByUser sensitive tags).
-func sliceDayStateFrom(st, base *store.State, f heFilter, cutoff string, dropSensitive bool) *store.State {
+// sliceDayStateFrom builds a time-clean, leak-filtered store.State from base (the heTimeSlice of st at cutoff).
+// All pre-cutoff entries retain their Categories and OriginSpace tags identically to the online serve path;
+// scene-level visibility and sensitive gating are enforced downstream by memsrc standing compilation and Hub visible().
+func sliceDayStateFrom(st, base *store.State, f heFilter, cutoff string) *store.State {
 	if st == nil || base == nil {
 		return &store.State{Entries: map[string]*entry.Entry{}}
 	}
@@ -645,6 +649,7 @@ func sliceDayStateFrom(st, base *store.State, f heFilter, cutoff string, dropSen
 		Graph:        base.Graph,
 		Entries:      make(map[string]*entry.Entry, len(base.Entries)),
 	}
+	out.ShareQuoteSidecar(base)
 	for id, e := range base.Entries {
 		if e == nil || f.entryOut(base, e, cutoff) {
 			continue
@@ -652,64 +657,7 @@ func sliceDayStateFrom(st, base *store.State, f heFilter, cutoff string, dropSen
 		if orig := st.Entries[id]; orig != nil && f.entryOut(st, orig, cutoff) {
 			continue
 		}
-		if dropSensitive {
-			if entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e) {
-				if hasUserSensitiveCategory(e) {
-					continue
-				}
-			} else if len(e.Cats()) > 0 || e.OriginSpace != "" {
-				continue
-			}
-		}
 		out.Entries[id] = e
-	}
-	return out
-}
-
-// slicePeopleStateFrom builds a time-clean, leak-filtered store.State for Focus people dual-channel exports from base,
-// the heTimeSlice of st at cutoff, keeping pre-cutoff People entries (including relationships-tagged
-// PartUserEval/PartInferred/PartPortraitSummary) while dropping non-relationships sensitive categories
-// (finance/health/emotion/legal_id) and restricted spaces.
-func slicePeopleStateFrom(st, base *store.State, f heFilter, cutoff string) *store.State {
-	if st == nil || base == nil {
-		return &store.State{Entries: map[string]*entry.Entry{}}
-	}
-	out := &store.State{
-		Version:      base.Version,
-		Onboarding:   base.Onboarding,
-		Contacts:     base.Contacts,
-		PersonMerges: base.PersonMerges,
-		Switches:     base.Switches,
-		Rhythm:       base.Rhythm,
-		Types:        base.Types,
-		ActiveDays:   base.ActiveDays,
-		Graph:        base.Graph,
-		Entries:      make(map[string]*entry.Entry, len(base.Entries)),
-	}
-	for id, e := range base.Entries {
-		if e == nil || f.entryOut(base, e, cutoff) || e.OriginSpace != "" {
-			continue
-		}
-		if orig := st.Entries[id]; orig != nil && f.entryOut(st, orig, cutoff) {
-			continue
-		}
-		if e.Facet == entry.People {
-			blocked := false
-			for _, cat := range e.Cats() {
-				if cat != entry.CatRelationships {
-					blocked = true
-					break
-				}
-			}
-			if blocked {
-				continue
-			}
-			out.Entries[id] = e
-			continue
-		}
-		if e.Commitment != nil && len(e.Cats()) == 0 {
-			out.Entries[id] = e
-		}
 	}
 	return out
 }
@@ -744,12 +692,19 @@ func ledgerSightingExcluded(id string, fullSt *store.State, f heFilter, cutoff s
 //   - Strips post-cutoff evidence/violation/counter sightings and recomputes RecentViol14d as of cutoff-1d so
 //     future violations cannot leak into Band 0 Hot Slot or hard promotions.
 func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff string) *ledger.State {
+	return sliceLedgerBeforeAsOf(ls, fullSt, f, cutoff, prevDay(cutoff))
+}
+
+func sliceLedgerBeforeAsOf(ls *ledger.State, fullSt *store.State, f heFilter, cutoff, asOfDay string) *ledger.State {
 	if ls == nil || len(ls.Rules) == 0 {
 		return nil
 	}
 	out := ledger.NewState()
 	out.Version = ls.Version
-	asOf := prevDay(cutoff)
+	asOf := heDay(asOfDay)
+	if asOf == "" {
+		asOf = prevDay(cutoff)
+	}
 
 	for id, r := range ls.Rules {
 		if r == nil || r.MergedInto != "" || r.Status == ledger.StatusRetired || r.Status == ledger.StatusDemoted {
@@ -988,11 +943,15 @@ func sliceLedgerBefore(ls *ledger.State, fullSt *store.State, f heFilter, cutoff
 }
 
 // slicePortraitBefore returns a time-clean, leak-filtered clone of pt strictly before cutoff (YYYY-MM-DD).
-// When dropSensitive is true, the four private dimensions (emotion_stress, relationships_family,
-// health_lifestyle, finance_legal) are omitted so ordinary non-sensitive collaboration scenes never surface them.
-func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger, slicedLedger *ledger.State, f heFilter, cutoff string, dropSensitive bool) *portrait.Portrait {
+// All 10 portrait dimensions retain their tags identically to the online serve path; memsrc exports the four
+// private dimensions as Standing=false with exact Categories and Hub visible() enforces scene gating.
+func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger, slicedLedger *ledger.State, f heFilter, cutoff, asOfDay string) *portrait.Portrait {
 	if pt == nil {
 		return nil
+	}
+	asOf := heDay(asOfDay)
+	if asOf == "" {
+		asOf = prevDay(cutoff)
 	}
 	out := portrait.New(pt.Lang)
 	out.Version = pt.Version
@@ -1002,7 +961,7 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 	out.DataThrough = pt.DataThrough
 	out.BasisHash = pt.BasisHash
 	if cutoff != "" && heDay(out.DataThrough) >= cutoff {
-		out.DataThrough = prevDay(cutoff)
+		out.DataThrough = asOf
 	}
 
 	totalConfirmedGeneral := 0
@@ -1011,9 +970,6 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 	for _, sec := range pt.Sections {
 		spec, ok := portrait.DimSpecOf(sec.Dimension)
 		if !ok {
-			continue
-		}
-		if dropSensitive && spec.Group == portrait.GroupSensitive {
 			continue
 		}
 		dstSec, _ := out.Section(spec.Key)
@@ -1122,7 +1078,7 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 				case earliestBacking != "":
 					cp.UpdatedAt = earliestBacking
 				default:
-					cp.UpdatedAt = prevDay(cutoff)
+					cp.UpdatedAt = asOf
 				}
 			}
 			dstSec.Claims = append(dstSec.Claims, cp)
@@ -1143,16 +1099,10 @@ func slicePortraitBefore(pt *portrait.Portrait, fullSt *store.State, fullLedger,
 	return out
 }
 
-func focusTodayFor(st *store.State, cutoff string) string {
-	if cutoff != "" {
-		return prevDay(cutoff)
-	}
-	return latestActiveDay(st)
-}
-
-// buildHeV05DayBundle assembles the exact 0.5.1 time-clean state and memsrc.Extra slice (overview.Exits + carrier
-// carrying LedgerItems, Portrait, and Focus PersonPortraits), matching online memory_source.go.
-func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day string, v05 heV05Options, dropSensitive bool) heV05DayBundle {
+// buildHeV05DayBundle assembles the single-source time-clean state and memsrc.Extra slice (overview.Exits + carrier
+// carrying LedgerItems, Portrait, and Focus PersonPortraits) as of explicit asOfDay, 1:1 isomorphic to online
+// memory_source.go (v0.8 P0-11 / D4: zero extension-side sensitive pre-filtering; Hub visible() gates scenes).
+func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff, asOfDay string, v05 heV05Options) heV05DayBundle {
 	fullSt := v05.SourceState
 	if fullSt == nil {
 		fullSt = st
@@ -1160,15 +1110,19 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 	if f.sliceBy == "" && v05.SliceBy != "" {
 		f.sliceBy = v05.SliceBy
 	}
-	// One time slice per day backs the day's state and the people state.
-	sliced := heTimeSlice(fullSt, f, day)
-	daySt := sliceDayStateFrom(fullSt, sliced, f, day, true)
+	sliced := heTimeSlice(fullSt, f, cutoff)
+	daySt := sliceDayStateFrom(fullSt, sliced, f, cutoff)
+	asOf := heDay(asOfDay)
+	if asOf == "" {
+		asOf = asOfDayForCutoff(daySt, cutoff)
+	}
 
 	var extras []memsrc.Extra
+	var cleanOv *overview.State
 	if ov != nil {
-		cleanOv := &overview.State{Patterns: map[string]*overview.Pattern{}}
+		cleanOv = &overview.State{Patterns: map[string]*overview.Pattern{}}
 		for id, p := range ov.Patterns {
-			if p != nil && p.Used() && len(p.Categories) == 0 && p.OriginSpace == "" && !f.patternOut(fullSt, p, day) {
+			if p != nil && p.Used() && !f.patternOut(fullSt, p, cutoff) {
 				cleanOv.Patterns[id] = p
 			}
 		}
@@ -1177,25 +1131,18 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 
 	var bundle heV05DayBundle
 	bundle.daySt = daySt
+	bundle.dayOv = cleanOv
+	bundle.asOfDay = asOf
 
 	var carrier memsrc.Extra
 	var slicedLedger *ledger.State
 	if v05.Ledger != nil {
-		slicedLedger = sliceLedgerBefore(v05.Ledger, fullSt, f, day)
+		slicedLedger = sliceLedgerBeforeAsOf(v05.Ledger, fullSt, f, cutoff, asOf)
+		bundle.dayLedger = slicedLedger
 		if slicedLedger != nil {
-			// Same projection as the service (memory_source.go): the day's time-clean state backs the rule
-			// provenance and the configured policy gates Scheme A standing and Band 0 hot-slot admission.
-			items := slicedLedger.ExportResidentWithPolicy(daySt, prevDay(day), v05.policy())
-			if dropSensitive {
-				filtered := make([]entry.ResidentLedgerItem, 0, len(items))
-				for _, it := range items {
-					if !it.GuardrailExempt && (len(it.Categories) > 0 || strings.TrimSpace(it.OriginSpace) != "") {
-						continue
-					}
-					filtered = append(filtered, it)
-				}
-				items = filtered
-			}
+			// Single-source projection identical to memory_source.go: export all eligible items with full
+			// Categories and OriginSpace intact as of the explicit asOfDay.
+			items := slicedLedger.ExportResidentWithPolicy(daySt, asOf, v05.policy())
 			carrier.LedgerItems = items
 			bundle.ledgerItems = items
 			bundle.ledgerEffectiveCount = len(items)
@@ -1203,7 +1150,7 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 	}
 
 	if v05.Portrait != nil {
-		slicedPt := slicePortraitBefore(v05.Portrait, fullSt, v05.Ledger, slicedLedger, f, day, dropSensitive)
+		slicedPt := slicePortraitBefore(v05.Portrait, fullSt, v05.Ledger, slicedLedger, f, cutoff, asOf)
 		bundle.portrait = slicedPt
 		if slicedPt != nil {
 			pv := slicedPt.ExportView()
@@ -1219,8 +1166,7 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 	}
 
 	if v05.IncludePeoplePortraits {
-		peopleSt := slicePeopleStateFrom(fullSt, sliced, f, day)
-		pp := exportPersonPortraitsFromState(peopleSt, focusTodayFor(peopleSt, day), v05.focusLimit(), v05.lang(), true)
+		pp := exportPersonPortraitsFromState(daySt, asOf, v05.focusLimit(), v05.lang(), true)
 		if len(pp) > 0 {
 			carrier.PersonPortraits = pp
 			bundle.personPortraits = pp
@@ -1237,11 +1183,12 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, day st
 
 // compileV05ResidentLines compiles the real 0.5.1 four-section standing set via memsrc.HubPageWith (identical to
 // online memory_source.go), returning "- <text>" lines in exact Band 0 -> [界] -> [画] -> [硬]/[契] -> [原] order.
-func compileV05ResidentLines(daySt *store.State, extras []memsrc.Extra, budget int) []string {
+func compileV05ResidentLines(daySt *store.State, extras []memsrc.Extra, budget int, asOfDay string) []string {
 	res, _, err := memsrc.HubPageWith(daySt, nil, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         memsrc.MaxLimit,
 		ResidentBytes: budget,
+		AsOfDay:       asOfDay,
 	})
 	// The day's state is read once: the page-pool and standing caches would keep it (and its pool) alive into the
 	// next day's build.
@@ -1408,8 +1355,8 @@ func heMemoriesV05(st *store.State, ov *overview.State, cog []string, f heFilter
 		if skipV05Resident {
 			return mem
 		}
-		bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
-		mem["resident"] = heFit(compileV05ResidentLines(bundle.daySt, bundle.extras, budget), memsrc.ClampResidentBytes(budget))
+		bundle := buildHeV05DayBundle(st, ov, f, cutoff, asOfDayForCutoff(st, cutoff), v05)
+		mem["resident"] = heFit(compileV05ResidentLines(bundle.daySt, bundle.extras, budget, bundle.asOfDay), memsrc.ClampResidentBytes(budget))
 		return mem
 	}
 	resCands := append(slices.Clone(l0Cands), ovCands...)

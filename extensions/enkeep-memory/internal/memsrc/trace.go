@@ -450,7 +450,6 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	}
 
 	tpl := st.TemplateQuotes()
-	now := nowFn()
 	views := collectV05Views(extras)
 
 	effOpts := CompileOptions{
@@ -463,9 +462,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		effOpts.AllocMode = views.allocMode
 	}
 	effOpts.AllocMode = NormalizeStandingAllocMode(effOpts.AllocMode)
-	if effOpts.AsOfDay == "" {
-		effOpts.AsOfDay = now.Format("2006-01-02")
-	}
+	asOfDay, now := resolveAsOf(effOpts.AsOfDay)
+	effOpts.AsOfDay = asOfDay
 
 	hasMainProfile, hasMainPrinciple, hasMainContract := false, false, false
 	l1LatestDay := ""

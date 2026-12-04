@@ -478,7 +478,12 @@ func TestHardEvalV05HubPage1AndDecisionsQueryHitsPortraitAndFocusPerson(t *testi
 			}
 		}
 		if strings.HasPrefix(e.ID, "portrait:cat:") {
-			t.Errorf("sensitive self-portrait entry %s should not enter ordinary collaboration page", e.ID)
+			if e.Standing || len(e.Categories) == 0 {
+				t.Errorf("sensitive self-portrait entry %s must be tagged non-standing (single-source export): %+v", e.ID, e)
+			}
+			if hubVisible(e) {
+				t.Errorf("sensitive self-portrait entry %s must be hidden by hubVisible", e.ID)
+			}
 		}
 	}
 
@@ -507,9 +512,18 @@ func TestHardEvalV05HubPage1AndDecisionsQueryHitsPortraitAndFocusPerson(t *testi
 		t.Errorf("hubDecisionsQuery leaked sensitive portrait dims:\n%s", dqPortrait)
 	}
 
+	// Ordinary non-sensitive scene: person:fact hits while relationships-tagged person:portrait is scene-gated.
 	dqPerson := hubDecisionsQuery(page, []string{"占位同事甲"}, decisionsQueryMaxBytes)
-	if !strings.Contains(dqPerson, "[person:portrait:p-alpha]") || !strings.Contains(dqPerson, "[person:fact:p-alpha]") {
-		t.Errorf("hubDecisionsQuery missed Focus person dual-channel entries:\n%s", dqPerson)
+	if !strings.Contains(dqPerson, "[person:fact:p-alpha]") {
+		t.Errorf("hubDecisionsQuery missed Focus person objective fact entry:\n%s", dqPerson)
+	}
+	if strings.Contains(dqPerson, "[person:portrait:p-alpha]") {
+		t.Errorf("ordinary non-sensitive hubDecisionsQuery leaked relationships-tagged person portrait:\n%s", dqPerson)
+	}
+	// Private 1:1 scene with relationships allowed: both person:portrait and person:fact hit cleanly.
+	dqPersonPrivate, _ := hubRecallScoped(page, []string{"占位同事甲"}, []string{entry.CatRelationships}, decisionsQueryMaxBytes)
+	if !strings.Contains(dqPersonPrivate, "[person:portrait:p-alpha]") || !strings.Contains(dqPersonPrivate, "[person:fact:p-alpha]") {
+		t.Errorf("private 1:1 hubRecallScoped missed Focus person dual-channel entries:\n%s", dqPersonPrivate)
 	}
 
 	dqProjRule := hubDecisionsQuery(page, []string{"示例服务 灰度"}, decisionsQueryMaxBytes)

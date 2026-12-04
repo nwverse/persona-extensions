@@ -438,6 +438,24 @@ type State struct {
 	coldPageable int
 }
 
+// AttachQuoteSidecar attaches a read-only QuoteSidecar at path to s (used by offline loaders so QuoteOf resolves
+// externalized quotes identically to online Store.Open without modifying files on disk).
+func (s *State) AttachQuoteSidecar(path string) {
+	if s == nil || path == "" {
+		return
+	}
+	s.quotes = NewQuoteSidecar(path)
+}
+
+// ShareQuoteSidecar shares src's attached QuoteSidecar with s (used by time-sliced state projections so QuoteOf
+// stays 1:1 isomorphic to the live serve state).
+func (s *State) ShareQuoteSidecar(src *State) {
+	if s == nil || src == nil {
+		return
+	}
+	s.quotes = src.quotes
+}
+
 // IsQuoteRedacted reports whether quote reference ref is suppressed by a redaction tombstone.
 func (s *State) IsQuoteRedacted(ref string) bool {
 	if s == nil || s.quotes == nil || ref == "" {

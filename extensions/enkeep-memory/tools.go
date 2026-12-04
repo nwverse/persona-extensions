@@ -803,10 +803,16 @@ func (a *app) modelText() string {
 // localDay is the local day in the curator's time zone.
 func (a *app) localDay() string {
 	now := time.Now
-	if a.c.Now != nil {
-		now = a.c.Now
+	loc := time.Local
+	if a != nil && a.c != nil {
+		if a.c.Now != nil {
+			now = a.c.Now
+		}
+		if a.c.Loc != nil {
+			loc = a.c.Loc
+		}
 	}
-	return now().In(a.c.Loc).Format("2006-01-02")
+	return now().In(loc).Format("2006-01-02")
 }
 
 // span says a list of days briefly: "2026-10-29..2026-11-13 (16)" when they follow each other, else the list.

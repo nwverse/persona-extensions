@@ -43,9 +43,12 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -255,7 +258,24 @@ func main() {
 		}
 		return
 	}
-	ext.Main(program(newApp()))
+	a := newApp()
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+		asOf := fs.String("as-of", "", "explicit as-of evaluation day (YYYY-MM-DD); empty uses yesterday in local timezone")
+		if err := fs.Parse(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory serve:", err)
+			os.Exit(2)
+		}
+		if d := strings.TrimSpace(*asOf); d != "" {
+			if _, err := time.Parse("2006-01-02", d); err != nil {
+				fmt.Fprintf(os.Stderr, "enkeep-memory serve: invalid -as-of %q (want YYYY-MM-DD): %v\n", d, err)
+				os.Exit(2)
+			}
+			a.asOfDay = d
+			a.readOnly = true
+		}
+	}
+	ext.Main(program(a))
 }
 
 func program(a *app) ext.Program {

@@ -592,6 +592,7 @@ type deliveryReplayBudgetSummary struct {
 	DisplacedIDs              []string                   `json:"displaced_ids,omitempty"`
 	GainedIDs                 []string                   `json:"gained_ids,omitempty"`
 	RetainedIDs               []string                   `json:"retained_ids,omitempty"`
+	DeliveryMetrics           *RankAwareDeliveryMetrics  `json:"delivery_metrics,omitempty"`
 	GatePass                  bool                       `json:"gate_pass"`
 	GateChecks                map[string]bool            `json:"gate_checks"`
 	Cases                     []deliveryReplayCaseReport `json:"cases"`
@@ -1069,6 +1070,7 @@ func paginatePoolFromBundle(bundle heV05DayBundle, budget int) []memsrc.Entry {
 			Limit:         hubRecallPageLimit,
 			After:         after,
 			ResidentBytes: budget,
+			AsOfDay:       bundle.asOfDay,
 		})
 		if err != nil {
 			break
@@ -1276,6 +1278,7 @@ func hardevalDeliveryReplay(args []string) error {
 	budgetSums := make(map[string]*deliveryReplayBudgetSummary, len(budgets))
 	budgetBaseDel := make(map[string]map[string]bool, len(budgets))
 	budgetTierCShares := make(map[string][]float64, len(budgets))
+	budgetRankCases := make(map[string][]DeliveryRankCaseInput, len(budgets))
 	budgetPoolSizeSum := make(map[string]int, len(budgets))
 	budgetPoolTierCSum := make(map[string]int, len(budgets))
 
@@ -1318,19 +1321,18 @@ func hardevalDeliveryReplay(args []string) error {
 		memguard.EnsureHeadroomThrottled()
 		dayF := collabDayFilter(byDay[d])
 		dayF.sliceBy = sliceBy
-		poolBundle := buildHeV05DayBundle(st, ov, dayF, d, v05, true)
+		dayBundle := buildHeV05DayBundle(st, ov, dayF, d, asOfDayForCutoff(st, d), v05)
 		var slicedLedger *ledger.State
 		if v05.Ledger != nil {
-			slicedLedger = sliceLedgerBefore(v05.Ledger, st, dayF, d)
+			slicedLedger = sliceLedgerBeforeAsOf(v05.Ledger, st, dayF, d, dayBundle.asOfDay)
 		}
 		var resRawLines []string
 		if standingAlloc == standingAllocV06 && v05.enabled() {
-			resBundle := buildHeV05DayBundle(st, ov, dayF, d, v05, false)
-			resRawLines = compileV05ResidentLines(resBundle.daySt, resBundle.extras, memsrc.MaxResidentBytes)
+			resRawLines = compileV05ResidentLines(dayBundle.daySt, dayBundle.extras, memsrc.MaxResidentBytes, dayBundle.asOfDay)
 		}
 
 		tierOf := func(e memsrc.Entry) string {
-			return classifyPoolEntryTier(e, poolBundle.daySt, slicedLedger)
+			return classifyPoolEntryTier(e, dayBundle.daySt, slicedLedger)
 		}
 
 		// Resolve per-incident targets once per day (independent of budget).
@@ -1369,7 +1371,7 @@ func hardevalDeliveryReplay(args []string) error {
 			if len(targetIDs) > 0 {
 				resolvedTargetsOut[inc.ID] = slices.Clone(targetIDs)
 			}
-			lineageIDs := expandTargetLineageIDs(targetIDs, st, poolBundle.daySt, ls, slicedLedger)
+			lineageIDs := expandTargetLineageIDs(targetIDs, st, dayBundle.daySt, ls, slicedLedger)
 			lineageSet := make(map[string]bool, len(lineageIDs))
 			for _, lid := range lineageIDs {
 				lineageSet[lid] = true
@@ -1391,7 +1393,7 @@ func hardevalDeliveryReplay(args []string) error {
 
 			var pool []memsrc.Entry
 			if v05.enabled() {
-				pool = paginatePoolFromBundle(poolBundle, budget)
+				pool = paginatePoolFromBundle(dayBundle, budget)
 			} else {
 				pool = collabHubPoolAllWithV05(st, ov, dayF, d, budget, v05)
 			}
@@ -1453,7 +1455,7 @@ func hardevalDeliveryReplay(args []string) error {
 						}
 					} else {
 						cr.WithheldIDs = append(cr.WithheldIDs, tid)
-						reason := diagnoseWithheldReason(tid, st, poolBundle.daySt, ls, slicedLedger, dayF, d, sliceBy)
+						reason := diagnoseWithheldReason(tid, st, dayBundle.daySt, ls, slicedLedger, dayF, d, sliceBy)
 						cr.WithheldReasons[tid] = reason
 						if hasPrior {
 							sum.WithheldReasonCounts[reason]++
@@ -1475,7 +1477,7 @@ func hardevalDeliveryReplay(args []string) error {
 					}
 				}
 				if !cr.DeliveredInStanding && len(lineageIDs) > 0 {
-					if targetInStandingText(lineageIDs, standingNorm, poolBundle.daySt, slicedLedger) {
+					if targetInStandingText(lineageIDs, standingNorm, dayBundle.daySt, slicedLedger) {
 						cr.DeliveredInStanding = true
 					}
 				}
@@ -1486,10 +1488,14 @@ func hardevalDeliveryReplay(args []string) error {
 
 				delRepeats := 0
 				anyRepeatDel := false
+				var repeat0Hits []memsrc.Entry
 				for r := 0; r < plan.Repeats; r++ {
 					rk := fmt.Sprint(r)
 					tags := plan.Budgets[bk][rk][inc.ID]
-					recText, hits, tagTraces := hubRecallWithTrace(pool, tags, nil, tierOf, *maxBytes)
+					recText, hits, tagTraces := hubRecallWithTrace(pool, tags, hubVisible, tierOf, *maxBytes)
+					if r == 0 {
+						repeat0Hits = hits
+					}
 					repDelRecall := false
 					var repDelIDs []string
 					for _, h := range hits {
@@ -1603,6 +1609,38 @@ func hardevalDeliveryReplay(args []string) error {
 					}
 				}
 				sum.Cases = append(sum.Cases, cr)
+				if len(targetIDs) > 0 {
+					var standIDs []string
+					for _, e := range pool {
+						if e.Standing && hubVisible(e) {
+							standIDs = append(standIDs, e.ID)
+						}
+					}
+					standCov := expandDeliveredIDs(dayBundle.daySt, slicedLedger, dayBundle.dayOv, standIDs)
+					if cr.DeliveredInStanding {
+						for _, tid := range targetIDs {
+							standCov[tid] = true
+						}
+					}
+					recCov := expandEntryLineCoverage(dayBundle.daySt, slicedLedger, dayBundle.dayOv, repeat0Hits)
+					for idx, h := range repeat0Hits {
+						if lineageSet[h.ID] {
+							if recCov[idx] == nil {
+								recCov[idx] = map[string]bool{}
+							}
+							for _, tid := range targetIDs {
+								recCov[idx][tid] = true
+							}
+						}
+					}
+					budgetRankCases[bk] = append(budgetRankCases[bk], DeliveryRankCaseInput{
+						CaseID:          inc.ID,
+						Facets:          resolveTargetFacets(st, ls, ov, targetIDs),
+						TargetIDs:       targetIDs,
+						StandingCovered: standCov,
+						RecallLines:     recCov,
+					})
+				}
 			}
 		}
 	}
@@ -1640,6 +1678,10 @@ func hardevalDeliveryReplay(args []string) error {
 			sum.TierCShareMedian = sortedPercentile(shares, 0.50)
 			sum.TierCShareP90 = sortedPercentile(shares, 0.90)
 			sum.TierCShareMax = shares[len(shares)-1]
+		}
+		if rcases := budgetRankCases[bk]; len(rcases) > 0 {
+			dm := computeRankAwareDeliveryMetrics(rcases)
+			sum.DeliveryMetrics = &dm
 		}
 
 		// Evaluate V7-2 0-model gate criteria (Opus §3 dispute 3 & §4.4).
@@ -1710,6 +1752,10 @@ func formatDeliveryReplayMarkdown(rep deliveryReplayReport, minDel, maxDisp int,
 		fmt.Fprintf(&b, "| prior-memory admitted / withheld | %d / %d |\n", s.AdmittedPriorCount, s.WithheldPriorCount)
 		fmt.Fprintf(&b, "| delivered (repeat-0 / any-repeat / mean) | **%d** / %d / %.2f (standing=%d, recall=%d) |\n",
 			s.DeliveredRepeat0Count, s.DeliveredAnyRepeatCount, s.DeliveredMeanCount, s.DeliveredStandingCount, s.DeliveredRecallCount)
+		if dm := s.DeliveryMetrics; dm != nil && dm.CasesWithTargets > 0 {
+			fmt.Fprintf(&b, "| rank-aware delivery (n=%d) | EDR=%.1f%%, PDR@5=%.1f%%, PDR@10=%.1f%%, MRR=%.4f, SNR_lines=%.3f (%d/%d) |\n",
+				dm.CasesWithTargets, 100*dm.EDR, 100*dm.PDR5, 100*dm.PDR10, dm.MRRDelivery, dm.SNRLines, dm.DynamicTargetLines, dm.DynamicTotalLines)
+		}
 		fmt.Fprintf(&b, "| admitted but not delivered (truncated / unmatched) | %d / %d |\n",
 			s.MatchedButTruncatedCount, s.AdmittedButUnmatchedCount)
 		fmt.Fprintf(&b, "| tag window Tier C share (median / p90 / max, n=%d) | %.1f%% / %.1f%% / %.1f%% |\n",

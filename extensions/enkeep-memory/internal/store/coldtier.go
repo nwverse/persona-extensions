@@ -1261,6 +1261,10 @@ func Load(path string) (*State, error) {
 		return nil, closeErr
 	}
 	st.InternStrings()
+	qPath := filepath.Join(filepath.Dir(path), QuotesSidecarFile)
+	if _, err := os.Stat(qPath); err == nil {
+		st.AttachQuoteSidecar(qPath)
+	}
 	if st.Entries == nil {
 		return st, nil
 	}

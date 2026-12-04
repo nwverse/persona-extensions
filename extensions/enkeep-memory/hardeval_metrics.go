@@ -16,6 +16,7 @@ import (
 
 const (
 	datasetRoleDevAB          = "dev_ab"
+	datasetRoleDevRolling     = "dev_rolling"
 	datasetRoleFrozenReadonly = "frozen_readonly"
 	datasetRoleRollingHoldout = "rolling_holdout"
 
@@ -27,6 +28,8 @@ func inferDatasetRole(casesSource string) string {
 	switch strings.ToLower(strings.TrimSpace(casesSource)) {
 	case "dev":
 		return datasetRoleDevAB
+	case "dev_rolling", "dev-rolling":
+		return datasetRoleDevRolling
 	case "rolling_holdout", "rolling-holdout":
 		return datasetRoleRollingHoldout
 	default:
@@ -38,10 +41,10 @@ func parseDatasetRole(raw, casesSource string) (string, error) {
 	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "":
 		return inferDatasetRole(casesSource), nil
-	case datasetRoleDevAB, datasetRoleFrozenReadonly, datasetRoleRollingHoldout:
+	case datasetRoleDevAB, datasetRoleDevRolling, datasetRoleFrozenReadonly, datasetRoleRollingHoldout:
 		return s, nil
 	default:
-		return "", fmt.Errorf("invalid -dataset-role %q (want %q, %q, or %q)", raw, datasetRoleDevAB, datasetRoleFrozenReadonly, datasetRoleRollingHoldout)
+		return "", fmt.Errorf("invalid -dataset-role %q (want %q, %q, %q, or %q)", raw, datasetRoleDevAB, datasetRoleDevRolling, datasetRoleFrozenReadonly, datasetRoleRollingHoldout)
 	}
 }
 
@@ -49,6 +52,8 @@ func datasetRoleBanner(role string) string {
 	switch role {
 	case datasetRoleDevAB:
 		return "DEV A/B DRIVER (parameter tuning & A/B experiments allowed)"
+	case datasetRoleDevRolling:
+		return "DEV ROLLING EXPANSION SET (tuning & A/B experiments allowed; strictly disjoint from frozen holdout)"
 	case datasetRoleRollingHoldout:
 		return "ROLLING HOLDOUT PRIMARY RULER (acceptance gate)"
 	case datasetRoleFrozenReadonly:

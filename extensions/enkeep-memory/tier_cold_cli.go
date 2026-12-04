@@ -341,7 +341,7 @@ func tierColdExits(dir, promoteMode string) (map[string]string, error) {
 	}
 	var carrier memsrc.Extra
 	if led != nil {
-		carrier.LedgerItems = led.ExportResidentWithPolicy(proj, "", ledgerPolicyFor(promoteMode))
+		carrier.LedgerItems = led.ExportResidentWithPolicy(proj, day, ledgerPolicyFor(promoteMode))
 		out["ledger_export"] = jsonSHA256(carrier.LedgerItems)
 	}
 	if pt != nil {
@@ -359,7 +359,7 @@ func tierColdExits(dir, promoteMode string) (map[string]string, error) {
 	}
 	out["template_quotes"] = jsonSHA256(sortedKeysOf(proj.TemplateQuotes()))
 	for _, budget := range []int{evalBudget4K, evalBudgetMax} {
-		cands, _ := memsrc.CompileResident(proj, extras, budget)
+		cands, _ := memsrc.CompileResidentWithOptions(proj, extras, budget, memsrc.CompileOptions{AsOfDay: day})
 		out[fmt.Sprintf("resident_%d", budget)] = jsonSHA256(cands)
 		h := sha256.New()
 		after := ""
@@ -371,6 +371,7 @@ func tierColdExits(dir, promoteMode string) (map[string]string, error) {
 				Limit:         memsrc.MaxLimit,
 				After:         after,
 				ResidentBytes: budget,
+				AsOfDay:       day,
 			})
 			if err != nil {
 				return nil, err

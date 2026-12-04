@@ -49,6 +49,10 @@ type Params struct {
 	After        string `json:"after,omitempty"`
 	// ResidentBytes is the room the standing set is chosen for (the resident_bytes setting; 0: ResidentBytes).
 	ResidentBytes int `json:"-"`
+	// AsOfDay (YYYY-MM-DD) is the explicit evaluation day for time-dependent standing/decay rules
+	// (Band 0 hot-slot TTL, 60-day workflow_policy decay, ops_runbook decay, stale passing edges).
+	// Empty defaults to nowFn().Format("2006-01-02"). Wire-invisible (json:"-").
+	AsOfDay string `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -207,10 +211,30 @@ func userConfirmedRight(e *entry.Entry) bool {
 	return false
 }
 
+// resolveAsOf normalizes an explicit YYYY-MM-DD as-of day into (day, time.Time), falling back to nowFn() when empty or invalid.
+func resolveAsOf(asOfDay string) (string, time.Time) {
+	d := strings.TrimSpace(asOfDay)
+	if len(d) > 10 {
+		d = d[:10]
+	}
+	if len(d) == 10 {
+		if t, err := time.Parse("2006-01-02", d); err == nil {
+			return d, t
+		}
+	}
+	now := nowFn()
+	return now.Format("2006-01-02"), now
+}
+
 // IsWeakRelation says whether e is a low-value relation triple: a noise edge, or a passing edge not seen for
 // staleDays (see noisePredicates). Weak triples are answered by memory.entries ranked last and kept out of Pool. The
 // skeleton edges are never weak.
 func IsWeakRelation(e *entry.Entry) bool {
+	return IsWeakRelationAsOf(e, nowFn())
+}
+
+// IsWeakRelationAsOf evaluates IsWeakRelation against an explicit reference timestamp asOf.
+func IsWeakRelationAsOf(e *entry.Entry, asOf time.Time) bool {
 	if e == nil || e.Facet != entry.World || e.Predicate == "" {
 		return false
 	}
@@ -219,7 +243,7 @@ func IsWeakRelation(e *entry.Entry) bool {
 	case noisePredicates[p]:
 	case passingPredicates[p]:
 		last, err := time.Parse("2006-01-02", e.Last)
-		if err == nil && nowFn().Sub(last) <= staleDays*24*time.Hour {
+		if err == nil && asOf.Sub(last) <= staleDays*24*time.Hour {
 			return false
 		}
 	default:
@@ -295,13 +319,18 @@ func Status(e *entry.Entry) string {
 //   - Weak relation triples rank last (<= 9).
 //   - Standing entries receive their own ranks (995..989 down) in workStandingSet.
 func Rank(e *entry.Entry) int {
+	return RankAsOf(e, nowFn().Format("2006-01-02"))
+}
+
+// RankAsOf evaluates Rank with an explicit asOfDay (YYYY-MM-DD) for ops_runbook decay.
+func RankAsOf(e *entry.Entry, asOfDay string) int {
 	if e.Pinned {
 		return 1000
 	}
 	active := Status(e) == "active"
 	if active && entry.IsOpsRunbookEntry(e) {
 		base := 840 + min(100, entry.Score(e))
-		today := nowFn().Format("2006-01-02")
+		today, _ := resolveAsOf(asOfDay)
 		w := entry.OpsRunbookWeightForKnown(e, today)
 		return max(0, min(940, int(float64(base)*w)))
 	}
@@ -721,7 +750,8 @@ func pageWith(st *store.State, sum *profile.Summary, extras []Extra, p Params, h
 		from = &k
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
-	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub)
+	asOfDay, _ := resolveAsOf(p.AsOfDay)
+	all, n := pagePool(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay)
 	start := 0
 	if from != nil {
 		start = sort.Search(len(all), func(i int) bool { return before(*from, all[i].key()) })
@@ -827,8 +857,8 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool) ([]item, Counts) {
-	key := makePoolCacheKey(st, sum, extras, room)
+func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string) ([]item, Counts) {
+	key := makePoolCacheKey(st, sum, extras, room, asOfDay)
 	if hub {
 		key.hub, key.hubMost = true, hubPoolMost
 	}
@@ -854,7 +884,7 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 			}
 		}
 	}
-	all, counts, withheld := buildPagePool(st, sum, extras, room, hub)
+	all, counts, withheld := buildPagePool(st, sum, extras, room, hub, asOfDay)
 	if hub {
 		all, counts = hubPool(st, all)
 		// The entries left out before the pool was built, and the cold tier's: hubPool's own count is of what it saw.
@@ -876,10 +906,10 @@ func pagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, h
 // buildPagePool builds the sorted pool. With admit set (the hub's read), a curated entry hubPool would withhold (not
 // standing, not active) is counted in withheld and left out at once instead of being built, sorted and dropped: the
 // kept items, their order and hubPool's cut are the same, without the transient pool of every entry.
-func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, admit bool) ([]item, Counts, int) {
+func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room int, admit bool, asOfDay string) ([]item, Counts, int) {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room)
+	stand := standingSet(st, extras, room, asOfDay)
 	size := len(st.Entries)
 	if admit {
 		size = min(size, len(stand)+hubPoolMost)
@@ -920,7 +950,7 @@ func buildPagePool(st *store.State, sum *profile.Summary, extras []Extra, room i
 			withheld++
 			continue
 		}
-		it := item{e: e, rank: Rank(e), last: e.Last, line: line}
+		it := item{e: e, rank: RankAsOf(e, asOfDay), last: e.Last, line: line}
 		if standing {
 			it.standing, it.rank, it.text = true, c.rank, c.text
 		}
@@ -1033,12 +1063,12 @@ func (it item) status() string {
 	return it.x.Status
 }
 
-func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int) poolCacheKey {
+func makePoolCacheKey(st *store.State, sum *profile.Summary, extras []Extra, room int, asOfDay string) poolCacheKey {
 	k := poolCacheKey{
 		entriesLen: len(st.Entries),
 		smallHash:  smallStateFingerprint(st),
 		room:       room,
-		today:      nowFn().Format("2006-01-02"),
+		today:      asOfDay,
 		hasSum:     sum != nil,
 		extrasLen:  len(extras),
 	}
@@ -2300,11 +2330,12 @@ var standingCache struct {
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string) map[string]standing {
+	asOf, _ := resolveAsOf(asOfDay)
 	var kb strings.Builder
 	kb.WriteString(strconv.Itoa(room))
 	kb.WriteByte('|')
-	kb.WriteString(nowFn().Format("2006-01-02"))
+	kb.WriteString(asOf)
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
 	kb.WriteByte('|')
@@ -2333,7 +2364,7 @@ func standingSet(st *store.State, extras []Extra, room int) map[string]standing 
 	if standingCache.st == st && standingCache.key == key {
 		return standingCache.set
 	}
-	set := workStandingSet(st, extras, room)
+	set := workStandingSet(st, extras, room, asOf)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
 }
@@ -2346,8 +2377,8 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int) map[string]standing {
-	chosen, _ := compileStanding(st, extras, room, false)
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay string) map[string]standing {
+	chosen, _ := compileStandingWithOptions(st, extras, room, false, CompileOptions{AsOfDay: asOfDay})
 	out := make(map[string]standing, len(chosen))
 	hotIdx, standIdx := 0, 0
 	for _, c := range chosen {

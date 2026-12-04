@@ -1391,11 +1391,12 @@ func collabHubPage1(st *store.State, ov *overview.State, f heFilter, day string,
 // person:fact:* / person:portrait:* are queryable via hubDecisionsQuery while remaining strictly Standing=false.
 func collabHubPage1WithV05(st *store.State, ov *overview.State, f heFilter, day string, budget int, v05 heV05Options) []memsrc.Entry {
 	if v05.enabled() {
-		bundle := buildHeV05DayBundle(st, ov, f, day, v05, true)
+		bundle := buildHeV05DayBundle(st, ov, f, day, asOfDayForCutoff(st, day), v05)
 		res, _, err := memsrc.HubPageWith(bundle.daySt, nil, bundle.extras, memsrc.Params{
 			Contribution:  memorySourceID,
 			Limit:         memsrc.MaxLimit,
 			ResidentBytes: budget,
+			AsOfDay:       bundle.asOfDay,
 		})
 		if err != nil {
 			return nil
@@ -1449,7 +1450,7 @@ func hubDecisionsQuery(page []memsrc.Entry, tags []string, maxBytes int) string 
 			continue
 		}
 		for _, e := range page {
-			if matched[e.ID] {
+			if matched[e.ID] || !hubVisible(e) {
 				continue
 			}
 			if hubEntryMatchesTerms(e, terms) {
@@ -1540,7 +1541,7 @@ func computeCollabV05Summary(st *store.State, ov *overview.State, ovs map[string
 		if len(ovs) > 0 {
 			dayOv = collabOverviewFor(ovs, d)
 		}
-		bundle := buildHeV05DayBundle(st, dayOv, collabDayFilter(byDay[d]), d, v05, true)
+		bundle := buildHeV05DayBundle(st, dayOv, collabDayFilter(byDay[d]), d, asOfDayForCutoff(st, d), v05)
 		ledN := bundle.ledgerEffectiveCount
 		ptN := bundle.portraitConfirmedNonSen
 		ppN := bundle.peopleExportedCount
@@ -1839,7 +1840,7 @@ func collabRun(args []string) error {
 							rec, _ := hubRecallAll(hubPage, tags, decisionsQueryMaxBytes)
 							var entSec string
 							if *entityMirrorFlag {
-								entSec, _, _ = hubMainEntityMemorySection(hubPage, nil, standIDs, standTexts, runIncs[i].Situation, hubMainEntityMaxBytes)
+								entSec, _, _ = hubMainEntityMemorySection(hubPage, hubVisible, standIDs, standTexts, runIncs[i].Situation, hubMainEntityMaxBytes)
 							}
 							runIncs[i].EntitySection = entSec
 							runIncs[i].Recall = rec
@@ -2665,8 +2666,11 @@ func recallNonStandingV05(fullSt, cleanSt *store.State, ov *overview.State, bund
 
 	var cands []scoredRule
 
-	// 1. Non-standing active/hard ledger rules (including project/runtime-scoped rules).
+	// 1. Non-standing active/hard ledger rules (including project/runtime-scoped rules, excluding sensitive/space-gated).
 	for _, lr := range bundle.ledgerItems {
+		if !lr.GuardrailExempt && (len(lr.Categories) > 0 || strings.TrimSpace(lr.OriginSpace) != "") {
+			continue
+		}
 		head := strings.TrimSpace(lr.EffectiveText())
 		if head == "" || strings.Contains(standing, heClip(head, 24)) {
 			continue
@@ -2736,6 +2740,9 @@ func recallNonStandingV05(fullSt, cleanSt *store.State, ov *overview.State, bund
 	if cleanSt != nil {
 		for _, e := range cleanSt.Entries {
 			if e == nil || f.entryOut(cleanSt, e, day) || !entry.IsTrueUserOwned(e) || !e.Live() || !memsrc.Pool(cleanSt, e) {
+				continue
+			}
+			if cats, space, _ := memsrc.Tags(cleanSt, e); len(cats) > 0 || space != "" {
 				continue
 			}
 			head := strings.TrimSpace(recall.Head(e))
@@ -2926,9 +2933,9 @@ func (idx collabNameIndex) recallTwoLayerWithMode(st *store.State, ov *overview.
 	if fullSt == nil {
 		fullSt = st
 	}
-	bundle := buildHeV05DayBundle(st, ov, f, day, v05, true)
+	bundle := buildHeV05DayBundle(st, ov, f, day, asOfDayForCutoff(st, day), v05)
 	cleanSt := bundle.daySt
-	today := prevDay(day)
+	today := bundle.asOfDay
 
 	var out []string
 	seen := map[string]bool{}
@@ -3599,6 +3606,9 @@ func (idx collabNameIndex) recallDenoised(cleanSt *store.State, f heFilter, day,
 			if e == nil {
 				continue
 			}
+			if cats, space, _ := memsrc.Tags(cleanSt, e); len(cats) > 0 || space != "" {
+				continue
+			}
 			isEnt := e.Facet == entry.World || e.Facet == entry.People
 			if f.entryOut(cleanSt, e, day) || (isEnt && (!entities || !entOK)) {
 				continue
@@ -3871,8 +3881,8 @@ func collabMemoriesShared(rc *collabResidentCache, st *store.State, ov *overview
 		if ok {
 			rawLines = cached
 		} else {
-			bundle := buildHeV05DayBundle(st, ov, f, cutoff, v05, false)
-			rawLines = compileV05ResidentLines(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes)
+			bundle := buildHeV05DayBundle(st, ov, f, cutoff, asOfDayForCutoff(st, cutoff), v05)
+			rawLines = compileV05ResidentLines(bundle.daySt, bundle.extras, memsrc.MaxResidentBytes, bundle.asOfDay)
 			if rc != nil {
 				rc.raw[cutoff] = rawLines
 			}
@@ -4629,6 +4639,8 @@ type carPreflightRoundMetrics struct {
 	WorldPeopleS0AttrCount   int     `json:"world_people_s0_attr_count"`
 	Arm0RecallTargetHits     int     `json:"arm0_recall_target_hits"`
 	Arm0RecallTargetMeanRank float64 `json:"arm0_recall_target_mean_rank"`
+	// v0.8 rank-aware delivery metrics (EDR, PDR@5, PDR@10, MRR_delivery, SNR_lines, per-facet EDR)
+	Arm0DeliveryMetrics *RankAwareDeliveryMetrics `json:"arm0_delivery_metrics,omitempty"`
 }
 
 type carPreflightResidentDayCheck struct {
@@ -4650,6 +4662,7 @@ type carPreflightReport struct {
 	P5Arm016KFirstHardMean  float64                        `json:"p5_arm0_16k_first_hard_mean"`
 	ResidentDays            []carPreflightResidentDayCheck `json:"resident_days"`
 	Rounds                  []carPreflightRoundMetrics     `json:"rounds"`
+	ServeParity             *carPreflightServeParityReport `json:"serve_parity,omitempty"`
 }
 
 func isSummaryPortraitOrProfileID(id string) bool {
@@ -4758,6 +4771,8 @@ func collabCarPreflight(args []string) error {
 	tagPlanR1Path := fs.String("tag-plan-r1", "", "optional frozen r1 tag-plan JSON path")
 	attrPath := fs.String("attribution", "", "optional dev58_attribution.json path for delivery metrics")
 	sliceByFlag := fs.String("slice-by", sliceByFirstSeen, "entry temporal slicing field: first_seen | ingested_at")
+	exportDaySlicesDir := fs.String("export-day-slices", "", "optional directory to export per-day sliced snapshot dirs for offline serve parity verification")
+	verifyServeBin := fs.String("verify-serve-bin", "", "optional path to enkeep-memory binary for live offline serve -as-of JSON-RPC isomorphism verification")
 	outDir := fs.String("out", "", "output directory for exported Arm-0 memories and preflight-report.json")
 	promoteModeFlag := addPromoteModeFlag(fs)
 	if err := fs.Parse(args); err != nil {
@@ -4896,6 +4911,7 @@ func collabCarPreflight(args []string) error {
 	arm0RecallBytesSum := make([]int, len(roundPlans))
 	arm0EntLinesSum := make([]int, len(roundPlans))
 	arm0EntBytesSum := make([]int, len(roundPlans))
+	arm0RankCases := make([][]DeliveryRankCaseInput, len(roundPlans))
 
 	for ri, rp := range roundPlans {
 		arm0MemByRound[ri] = map[string]string{}
@@ -4907,6 +4923,12 @@ func collabCarPreflight(args []string) error {
 		}
 	}
 
+	var serveParity *carPreflightServeParityReport
+	var arm0ParityJaccSum float64
+	if strings.TrimSpace(*verifyServeBin) != "" {
+		serveParity = &carPreflightServeParityReport{}
+	}
+
 	arm0FirstHardSum, firstHardDays := 0, 0
 	for _, d := range days {
 		memguard.EnsureHeadroomThrottled()
@@ -4915,10 +4937,16 @@ func collabCarPreflight(args []string) error {
 		dayF.sliceBy = sliceBy
 
 		// 4K and 16K resident compilation via both repackStandingLinesV06 and direct memsrc.HubPageWith.
-		// Reuse a single day bundle per day to avoid redundant full-state copies.
-		bundle := buildHeV05DayBundle(st, ov, dayF, d, v05, false)
-		hub4A0 := strings.Join(compileV05ResidentLines(bundle.daySt, bundle.extras, evalBudget4K), "\n")
-		hub16A0Lines := compileV05ResidentLines(bundle.daySt, bundle.extras, evalBudgetMax)
+		// Build a single full tagged day bundle per day (identical to online memory_source.go; P0-11 / D4)
+		// and reuse it across standing compilation and Hub recall pools.
+		bundle := buildHeV05DayBundle(st, ov, dayF, d, asOfDayForCutoff(st, d), v05)
+		if sliceRoot := strings.TrimSpace(*exportDaySlicesDir); sliceRoot != "" {
+			if err := writeCarPreflightDaySliceDir(filepath.Join(sliceRoot, d), *statePath, d, bundle); err != nil {
+				return fmt.Errorf("export day slice %s: %w", d, err)
+			}
+		}
+		hub4A0 := strings.Join(compileV05ResidentLines(bundle.daySt, bundle.extras, evalBudget4K, bundle.asOfDay), "\n")
+		hub16A0Lines := compileV05ResidentLines(bundle.daySt, bundle.extras, evalBudgetMax, bundle.asOfDay)
 
 		var res4A0, res16A0 string
 		if v05.enabled() {
@@ -4946,11 +4974,10 @@ func collabCarPreflight(args []string) error {
 		}
 		report.ResidentDays = append(report.ResidentDays, dc)
 
-		// Build day Hub pool once (Arm-0), sharing a single full day bundle.
+		// Build day Hub pool once (Arm-0) from the exact same single-source day bundle.
 		var poolA0 []memsrc.Entry
 		if v05.enabled() {
-			fullBundle := buildHeV05DayBundle(st, ov, dayF, d, v05, true)
-			poolA0 = collabHubPoolFromBundle(fullBundle, evalBudgetMax)
+			poolA0 = collabHubPoolFromBundle(bundle, evalBudgetMax)
 		} else {
 			poolA0 = collabHubPoolAllWithV05(st, ov, dayF, d, evalBudgetMax, v05)
 		}
@@ -4961,6 +4988,18 @@ func collabCarPreflight(args []string) error {
 			standListA0 = append(standListA0, id)
 		}
 		standCovA0 := expandDeliveredIDs(st, ls, ov, standListA0)
+
+		if serveParity != nil {
+			if err := verifyDayServeParity(
+				strings.TrimSpace(*verifyServeBin), *statePath, d, promoteMode,
+				bundle, hub4A0, poolA0,
+				standIDsA0, standTextsA0,
+				dayIncs, roundPlans[0].tags,
+				serveParity, &arm0ParityJaccSum,
+			); err != nil {
+				return fmt.Errorf("verify-serve-bin parity failed on %s: %w", d, err)
+			}
+		}
 
 		for ri, rp := range roundPlans {
 			arm0MemByRound[ri]["4096/resident/"+d] = res4A0
@@ -4976,7 +5015,7 @@ func collabCarPreflight(args []string) error {
 
 				// Arm-0: baseline Hub recall + Hub mainEntityMemorySection mirror.
 				recA0, hitsA0 := hubRecallAll(poolA0, tags, decisionsQueryMaxBytes)
-				entSecA0, entHitsA0, entBytesA0 := hubMainEntityMemorySection(poolA0, nil, standIDsA0, standTextsA0, inc.Situation, hubMainEntityMaxBytes)
+				entSecA0, entHitsA0, entBytesA0 := hubMainEntityMemorySection(poolA0, hubVisible, standIDsA0, standTextsA0, inc.Situation, hubMainEntityMaxBytes)
 				arm0RecallLinesSum[ri] += len(hitsA0)
 				for _, h := range hitsA0 {
 					arm0RecallBytesSum[ri] += len(strings.TrimSpace(h.Text))
@@ -4995,9 +5034,30 @@ func collabCarPreflight(args []string) error {
 				arm0MemByRound[ri]["16384/"+armDecisionsQuerySim+"/"+inc.ID] = "tags=" + strings.Join(tags, ", ") + "\n" + entSecA0 + recA0
 				arm0EntByRound[ri][inc.ID] = entSecA0
 
-				// Delivery coverage and target rank against attribution target_ids.
+				// Delivery coverage, target rank, and v0.8 rank-aware delivery metrics (EDR, PDR@5, PDR@10, MRR_delivery, SNR_lines, per-facet EDR).
+				var caseTargetIDs []string
+				var attrRow *dev58AttributionRow
 				if attrFile != nil {
 					if arow, ok := attrFile.Cases[inc.ID]; ok && len(arow.TargetIDs) > 0 {
+						rCopy := arow
+						attrRow = &rCopy
+						caseTargetIDs = arow.TargetIDs
+					}
+				}
+				if len(caseTargetIDs) > 0 {
+					facets := resolveTargetFacets(st, ls, ov, caseTargetIDs)
+					arm0RankCases[ri] = append(arm0RankCases[ri], DeliveryRankCaseInput{
+						CaseID:          inc.ID,
+						Facets:          facets,
+						TargetIDs:       caseTargetIDs,
+						StandingCovered: standCovA0,
+						EntityLines:     expandEntryLineCoverage(st, ls, ov, entHitsA0),
+						RecallLines:     expandEntryLineCoverage(st, ls, ov, hitsA0),
+					})
+				}
+				if attrRow != nil {
+					arow := *attrRow
+					if len(arow.TargetIDs) > 0 {
 						tset := map[string]bool{}
 						for _, tid := range arow.TargetIDs {
 							tset[tid] = true
@@ -5077,6 +5137,10 @@ func collabCarPreflight(args []string) error {
 		if m.Arm0RecallTargetHits > 0 {
 			m.Arm0RecallTargetMeanRank = float64(arm0RecallRankSum[ri]) / float64(m.Arm0RecallTargetHits)
 		}
+		if len(arm0RankCases[ri]) > 0 {
+			dm0 := computeRankAwareDeliveryMetrics(arm0RankCases[ri])
+			m.Arm0DeliveryMetrics = &dm0
+		}
 		report.Rounds = append(report.Rounds, *m)
 
 		for fn, payload := range map[string]any{
@@ -5093,6 +5157,20 @@ func collabCarPreflight(args []string) error {
 		}
 	}
 
+	if serveParity != nil {
+		if serveParity.Arm0CallsTotal > 0 {
+			serveParity.Arm0Jaccard = arm0ParityJaccSum / float64(serveParity.Arm0CallsTotal)
+		} else {
+			serveParity.Arm0Jaccard = 1.0
+		}
+		serveParity.FullIsomorphismPass = serveParity.DaysTotal > 0 &&
+			serveParity.Days4KStandingExact == serveParity.DaysTotal &&
+			serveParity.DaysArm0PoolExact == serveParity.DaysTotal &&
+			serveParity.Arm0CasesExact == serveParity.CasesTotal &&
+			serveParity.Arm0Jaccard == 1.0
+		report.ServeParity = serveParity
+	}
+
 	rawRep, err := json.MarshalIndent(report, "", " ")
 	if err != nil {
 		return err
@@ -5101,5 +5179,64 @@ func collabCarPreflight(args []string) error {
 		return err
 	}
 	fmt.Println(string(rawRep))
+	return nil
+}
+
+// writeCarPreflightDaySliceDir writes a self-contained, time-clean day snapshot directory matching bundle
+// so offline `enkeep-memory serve -as-of <bundle.asOfDay>` can be verified directly against car-preflight.
+func writeCarPreflightDaySliceDir(dayDir, srcStatePath, day string, bundle heV05DayBundle) error {
+	if err := os.MkdirAll(dayDir, 0o700); err != nil {
+		return err
+	}
+	writeJSON := func(name string, v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("marshal %s: %w", name, err)
+		}
+		return os.WriteFile(filepath.Join(dayDir, name), b, 0o600)
+	}
+	if bundle.daySt != nil {
+		if err := writeJSON("state.json", bundle.daySt); err != nil {
+			return err
+		}
+	}
+	if bundle.dayLedger != nil {
+		if err := writeJSON(ledger.File, bundle.dayLedger); err != nil {
+			return err
+		}
+	}
+	if bundle.portrait != nil {
+		if err := writeJSON(portrait.FileName, bundle.portrait); err != nil {
+			return err
+		}
+	}
+	if bundle.dayOv != nil {
+		if err := writeJSON(overview.File, bundle.dayOv); err != nil {
+			return err
+		}
+	}
+	// Match hardeval's sum == nil by keeping an empty profile-summary.json (source_count == 0 -> no profileItems).
+	if err := os.WriteFile(filepath.Join(dayDir, "profile-summary.json"), []byte(`{"source_count":0}`), 0o600); err != nil {
+		return err
+	}
+	if err := writeJSON("slice-meta.json", map[string]string{"day": day, "as_of_day": bundle.asOfDay}); err != nil {
+		return err
+	}
+	if srcStatePath != "" {
+		srcQuotes := filepath.Join(filepath.Dir(srcStatePath), store.QuotesSidecarFile)
+		if fi, err := os.Stat(srcQuotes); err == nil && !fi.IsDir() {
+			dstQuotes := filepath.Join(dayDir, store.QuotesSidecarFile)
+			_ = os.Remove(dstQuotes)
+			if err := os.Link(srcQuotes, dstQuotes); err != nil {
+				raw, rerr := os.ReadFile(srcQuotes)
+				if rerr != nil {
+					return rerr
+				}
+				if werr := os.WriteFile(dstQuotes, raw, 0o600); werr != nil {
+					return werr
+				}
+			}
+		}
+	}
 	return nil
 }

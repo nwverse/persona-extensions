@@ -46,6 +46,7 @@ type app struct {
 	member                 bool         // a member hub of a group: the curator runs only on the centre
 	changed                int          // kb.changed events since start
 	dataDir                string       // the extension's data directory (trials leave their report there)
+	asOfDay                string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
 	lastTrial              string       // the last trial's summary (dryrun_hub.go)
 	source                 kbsrc.Source // tests can inject a source before init; production uses the hub
 	hubAPI                 hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
@@ -208,27 +209,31 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.c.OnPublish = a.onPublish
 	a.ensureLiveDeltaHooks()
 	st.Lock() // nothing runs yet: the health page's first snapshot
-	a.recalls = store.OpenRecall(st.Dir, st.S.Recall)
-	st.S.Recall = nil // moved to recall.json; dropped from state.json at its next save
-	if prev, err := profile.Load(st.Dir); err == nil && prev == nil && len(st.S.Entries) > 0 {
-		lang := cfg.Language
-		if lang == "" {
-			lang = in.Hub.Locale
+	if !a.readOnly {
+		a.recalls = store.OpenRecall(st.Dir, st.S.Recall)
+		st.S.Recall = nil // moved to recall.json; dropped from state.json at its next save
+		if prev, err := profile.Load(st.Dir); err == nil && prev == nil && len(st.S.Entries) > 0 {
+			lang := cfg.Language
+			if lang == "" {
+				lang = in.Hub.Locale
+			}
+			_ = profile.Save(st.Dir, profile.BuildWith(st.S, a.c.ProfileInput, time.Now(), lang))
 		}
-		_ = profile.Save(st.Dir, profile.BuildWith(st.S, a.c.ProfileInput, time.Now(), lang))
+		a.seedPortraitAtStart(st.S, st.Dir)
 	}
-	a.seedPortraitAtStart(st.S, st.Dir)
 	a.c.Publish()
 	st.Unlock()
 	memguard.Reclaim("startup")
-	go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
-	a.scheduleLiveDeltaDrain()                  // replay any un-drained live-delta.jsonl left by a prior crash
-	go a.applyReruns()                          // rerun requests a pass's run left queued when the process stopped
-	go a.recover(ctx)
-	go a.migrate(ctx)
-	if !a.member {
-		go a.schedule(ctx)
-		a.startRulebookJobWorker(ctx)
+	if !a.readOnly {
+		go a.applyMarks(context.WithoutCancel(ctx)) // marks a pass's run left queued when the process stopped
+		a.scheduleLiveDeltaDrain()                  // replay any un-drained live-delta.jsonl left by a prior crash
+		go a.applyReruns()                          // rerun requests a pass's run left queued when the process stopped
+		go a.recover(ctx)
+		go a.migrate(ctx)
+		if !a.member {
+			go a.schedule(ctx)
+			a.startRulebookJobWorker(ctx)
+		}
 	}
 	go func() {
 		<-ctx.Done()
@@ -1443,12 +1448,26 @@ func (a *app) ledgerPolicy() ledger.Policy {
 	return ledger.DefaultPolicy()
 }
 
+// serviceAsOfDay returns the explicit as-of day (YYYY-MM-DD) for the service exit path:
+// when `serve -as-of` is explicitly provided it returns that day; otherwise it returns yesterday
+// (today - 1 day) in the curator's local timezone so online and offline cutoff slices share one
+// explicit as-of definition without any environment variable override (v0.8 P0-11 / D4).
+func (a *app) serviceAsOfDay() string {
+	if a != nil && a.asOfDay != "" {
+		return a.asOfDay
+	}
+	if a == nil || a.c == nil {
+		return prevDay(time.Now().Format("2006-01-02"))
+	}
+	return prevDay(a.localDay())
+}
+
 // ledgerResidentItems projects the ledger for portrait builds exactly as memory_source.go projects it for the
 // resident exit: st backs each rule's provenance (Scheme A quotes, scene types, high-start corrections) so
 // StandingQualified and HotSlotEligible agree with the live exit under the same policy.
 func (a *app) ledgerResidentItems(st *store.State) []entry.ResidentLedgerItem {
 	if ls := a.ledgerSnapshot(); ls != nil {
-		return ls.ExportResidentWithPolicy(st, "", a.ledgerPolicy())
+		return ls.ExportResidentWithPolicy(st, a.serviceAsOfDay(), a.ledgerPolicy())
 	}
 	return nil
 }
