@@ -54,6 +54,8 @@ type Program struct {
 	Shortcuts map[string]Shortcut
 	// RoutineFacts collects the day's facts and report sections by manifest contribution ID.
 	RoutineFacts map[string]RoutineFactsCollector
+	// InboxScopes answers inbox_scope.list and inbox_scope.channels by manifest contribution ID.
+	InboxScopes map[string]InboxScopes
 	// ModelChannels answers model_channel.describe by manifest contribution ID.
 	ModelChannels map[string]ModelChannelDescriber
 	// HTTP, if set, is served on the socket the hub gives (runtime.http in the manifest) by Main.
@@ -289,6 +291,9 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 	}
 	if ns == "routine_facts" && s.prog.RoutineFacts != nil {
 		return s.collectRoutineFacts(ctx, rest, params)
+	}
+	if ns == "inbox_scope" && s.prog.InboxScopes != nil {
+		return s.inboxScope(ctx, rest, params)
 	}
 	if ns == ModelChannelNamespace && s.prog.ModelChannels != nil {
 		return s.describeModelChannel(ctx, rest, params)

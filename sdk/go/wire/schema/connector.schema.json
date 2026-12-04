@@ -457,9 +457,53 @@
         "guide_url": {"type": "string", "format": "uri", "description": "Optional HTTPS page the App may open for the fix; never a secret."},
         "missing_scopes": {"type": "array", "items": {"type": "string"}, "description": "Permissions the connector can identify as absent."},
         "last_sync": {"type": "string", "format": "date-time"},
-        "last_event": {"type": "string", "format": "date-time"}
+        "last_event": {"type": "string", "format": "date-time"},
+        "sync_health": {"type": "array", "items": {"$ref": "#/$defs/SyncHealth"}, "description": "Latest observations of individual synchronization stages."}
       },
       "required": ["state"]
+    },
+    "SyncState": {
+      "description": "Synchronization outcome for one stage.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["healthy", "partial_failure", "reconnect", "disabled", "degraded"]
+    },
+    "SyncStage": {
+      "description": "Independently observed stage of a source's synchronization.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["inbox_accounts", "inbox_account", "inbox_folders", "inbox_summaries", "inbox_body",
+               "archive_accounts", "archive_account", "archive_folders", "archive_summaries", "archive_gap", "archive_body",
+               "full", "incremental", "subscription"]
+    },
+    "SyncReadCode": {
+      "description": "Redacted reason for a synchronization outcome.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["failed", "timeout", "rate_limited", "login_refused", "body_unavailable"]
+    },
+    "SyncSubject": {
+      "description": "Opaque account or binding identifier. It carries neither a display name nor an address.",
+      "type": "string",
+      "x-id": "SyncSubject"
+    },
+    "SyncHealth": {
+      "description": "Latest synchronization outcome for one stage of a source or one of its accounts or bindings.",
+      "type": "object",
+      "properties": {
+        "subject": {"$ref": "#/$defs/SyncSubject"},
+        "stage": {"$ref": "#/$defs/SyncStage"},
+        "state": {"$ref": "#/$defs/SyncState"},
+        "code": {"$ref": "#/$defs/SyncReadCode"},
+        "last_attempt_at": {"type": "string", "format": "date-time"},
+        "last_success_at": {"type": "string", "format": "date-time"},
+        "failure_since": {"type": "string", "format": "date-time"},
+        "failures": {"type": "integer", "minimum": 0, "description": "Consecutive blocking failures. A source can cap the count at its threshold."},
+        "sustained": {"type": "boolean", "description": "The stage has an active sustained outage or needs reconnection."},
+        "last_p0_at": {"type": "string", "format": "date-time", "description": "Latest P0 notification, if any."},
+        "last_p1_at": {"type": "string", "format": "date-time", "description": "Latest P1 notification, if any."}
+      },
+      "required": ["stage", "state"]
     },
     "ConnectorTool": {
       "description": "A read tool (tools.list) or a write (actions.list): its name starts with <connector id>_.",
@@ -895,6 +939,7 @@
         "label": {"type": "string"},
         "title": {"type": "string"},
         "sender": {"type": "string"},
+        "preview_media": {"type": "array", "items": {"$ref": "#/$defs/ConnectorThreadMedia"}},
         "preview": {"type": "string"},
         "context": {"type": "string", "description": "The thread as text, for triage, drafting and the AI twin."},
         "at": {"type": "string", "format": "date-time"},
@@ -917,9 +962,32 @@
         "id": {"type": "string"},
         "meta": {"description": "An event's own state, kept and handed back by the hub as it is."},
         "parent": {"$ref": "#/$defs/ConnectorThingParent"},
-        "owner_promise": {"$ref": "#/$defs/ConnectorOwnerPromise"}
+        "owner_promise": {"$ref": "#/$defs/ConnectorOwnerPromise"},
+        "owner_response": {"$ref": "#/$defs/ConnectorOwnerResponse"},
+        "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
       },
       "required": ["thread", "kind"]
+    },
+    "ConnectorChannelID": {
+      "type": "string",
+      "x-id": "ConnectorChannelID",
+      "description": "A connector's own id of one of its conversations: stable for it, compared only with ids of the same connector."
+    },
+    "ConnectorChannelKind": {
+      "description": "What a channel is. A kind the hub does not know is kept as other.",
+      "type": "string",
+      "enum": ["direct", "group", "topic", "mail", "webhook", "schedule", "repo", "doc", "other"],
+      "x-enum": "closed"
+    },
+    "ConnectorThingChannel": {
+      "description": "The conversation of the connector a thing came from (a chat, a mailbox, a webhook), when one connector fronts several. The item keeps and lists it: the apps may group by it and an Inbox scope names it by id (docs \"Channels and scopes\"). One that does not hold (an id past 128 bytes, a name past 80 characters) is left out; the thing is still taken.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "x-id": "ConnectorChannelID", "minLength": 1, "maxLength": 128, "description": "Stable for the conversation within this connector."},
+        "kind": {"$ref": "#/$defs/ConnectorChannelKind"},
+        "name": {"type": "string", "maxLength": 80, "description": "What people read; the apps show the id without one."}
+      },
+      "required": ["id", "kind"]
     },
     "ConnectorOwnerPromise": {
       "description": "A follow-up the owner promised in a reply in a selected Lark group's topic, on a thing of kind owner_promise (docs/assistant/inbox.md \"Owner promise reminders in selected Lark groups\"). Only the built-in lark-cli source sends it: the hub ignores it from an extension, and reminds the owner privately when no to-do covers the promise.",
@@ -931,6 +999,25 @@
         "model": {"type": "boolean", "description": "The reply is not an explicit promise: the Inbox triage model decides, from the request (needs request_id and the thing's context), whether it is one."}
       },
       "required": ["chat_id", "topic_id"]
+    },
+    "ConnectorOwnerResponse": {
+      "description": "What the owner did in the source after the thread's newest incoming messages, as evidence (docs/assistant/inbox.md \"Handled elsewhere\"): a reply (with done replied) or a reaction (on an ordinary thing, no done). The hub asks the Inbox triage model what it means for an open Needs you item instead of filing it on the report; a hub that does not know the field ignores it.",
+      "type": "object",
+      "properties": {
+        "kind": {"$ref": "#/$defs/ConnectorOwnerResponseKind"},
+        "text": {"type": "string", "description": "The owner's reply text, for a reply; the hub keeps the first 1000 characters."},
+        "reaction": {"type": "string", "description": "The reaction type, for a reaction (for example OK)."},
+        "on": {"type": "string", "description": "The message the reply answers or the reaction is on, when known."},
+        "at": {"type": "string", "format": "date-time", "description": "When the owner responded, when known."},
+        "position": {"type": "string", "description": "A stable mark of this response: the hub records it once it files the item, so moving the item back is never undone by the same response."}
+      },
+      "required": ["kind", "position"]
+    },
+    "ConnectorOwnerResponseKind": {
+      "description": "What the owner did: reply (wrote in the thread) or reaction (reacted to a message).",
+      "type": "string",
+      "enum": ["reply", "reaction"],
+      "x-enum": "closed"
     },
     "ConnectorLarkChatID": {
       "type": "string",

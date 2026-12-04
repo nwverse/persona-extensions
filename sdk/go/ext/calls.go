@@ -80,6 +80,11 @@ const OffloadNamespace = "offload"
 // contribution. A provider answers them with ext.Methods under this namespace.
 const CloudNamespace = "cloud"
 
+// CodeIntelNamespace is the code_intelligence extension point's: the manager asks code_intel.status, definition,
+// implementation, references, hover and symbols (schema/extension/code_intelligence.schema.json), with the
+// code_intelligence item's id as the contribution. A provider answers them with ext.Methods under this namespace.
+const CodeIntelNamespace = "code_intel"
+
 // SentNamespace is the hub's own namespace for the sent-as-user ledger: RecordSent is sent.record.
 const SentNamespace = "sent"
 
