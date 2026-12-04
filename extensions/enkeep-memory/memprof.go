@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -725,17 +727,48 @@ type memprofOfflineReport struct {
 	ProfileFiles      []string             `json:"profile_files,omitempty"`
 }
 
+type memprofDailyParity struct {
+	MatchPending          bool   `json:"match_pending"`
+	MatchCandidateMatches bool   `json:"match_candidate_matches"`
+	MatchHitSetSHA256     bool   `json:"match_hit_set_sha256"`
+	MatchColdKeep         bool   `json:"match_cold_keep"`
+	MatchSelectCold       bool   `json:"match_select_cold"`
+	StreamPending         int    `json:"stream_pending"`
+	RefPending            int    `json:"ref_pending"`
+	StreamMatches         int    `json:"stream_matches"`
+	RefMatches            int    `json:"ref_matches"`
+	StreamHitSetSHA256    string `json:"stream_hit_set_sha256"`
+	RefHitSetSHA256       string `json:"ref_hit_set_sha256"`
+	StreamColdKeepCount   int    `json:"stream_cold_keep_count"`
+	RefColdKeepCount      int    `json:"ref_cold_keep_count"`
+	StreamColdKeepSHA256  string `json:"stream_cold_keep_sha256"`
+	RefColdKeepSHA256     string `json:"ref_cold_keep_sha256"`
+	StreamSelectColdCount int    `json:"stream_select_cold_count"`
+	RefSelectColdCount    int    `json:"ref_select_cold_count"`
+	StreamSelectSHA256    string `json:"stream_select_sha256"`
+	RefSelectSHA256       string `json:"ref_select_sha256"`
+	AllEqual              bool   `json:"all_equal"`
+}
+
 type memprofDailyReport struct {
 	GuardrailLimitMiB      int                  `json:"guardrail_limit_mib"`
 	GuardrailGOGC          int                  `json:"guardrail_gogc"`
+	StreamingColdPass      bool                 `json:"streaming_cold_pass"`
 	HotEntries             int                  `json:"hot_entries"`
 	FullEntriesAfterCold   int                  `json:"full_entries_after_cold"`
 	ColdEntriesLoaded      int                  `json:"cold_entries_loaded"`
+	ColdEntriesOnDisk      int                  `json:"cold_entries_on_disk"`
+	ColdBatchesRead        int                  `json:"cold_batches_read"`
+	ColdEntriesScanned     int                  `json:"cold_entries_scanned"`
+	MaxBatchEntries        int                  `json:"max_batch_entries"`
 	DoneLoaded             int                  `json:"done_loaded"`
 	ItemsLoaded            int                  `json:"items_loaded"`
 	PendingActions         int                  `json:"pending_actions"`
 	CandidateMatches       int                  `json:"candidate_matches"`
+	HitSetSHA256           string               `json:"hit_set_sha256,omitempty"`
+	ColdKeepCount          int                  `json:"cold_keep_count"`
 	DrySelectCold          int                  `json:"dry_select_cold"`
+	Parity                 *memprofDailyParity  `json:"parity,omitempty"`
 	Stages                 []memprofStageSample `json:"stages"`
 	PeakStage              memprofStageSample   `json:"peak_stage"`
 	PeakHeapAllocMiB       float64              `json:"peak_heap_alloc_mib"`
@@ -1120,10 +1153,32 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	return rep, nil
 }
 
+func hashStringSet(m map[string]bool) string {
+	ks := make([]string, 0, len(m))
+	for k, ok := range m {
+		if ok {
+			ks = append(ks, k)
+		}
+	}
+	sort.Strings(ks)
+	return hashStringSlice(ks)
+}
+
+func hashStringSlice(xs []string) string {
+	h := sha256.New()
+	for _, x := range xs {
+		_, _ = h.Write([]byte(x))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // runMemprofDaily measures heap and OS peak memory across a strictly read-only, zero-model Daily consolidation
-// lifecycle including AcquireDone, AcquireItems, AcquireCold (while the hot ReadProjection and 4K/16K page pool
-// remain live as in production serve), read-only consolidation/selection scan, and post-pass reclaim (P0-9).
-func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writePprof bool) (*memprofDailyReport, error) {
+// lifecycle matching production RunDaily (PR-X1b): AcquireDone -> AcquireItems during Digest, immediate release
+// of digest-only sidecars before Consolidation, bounded-batch Streaming Cold Pass (no AcquireCold), streaming
+// coldKeepIDs + SelectColdStreaming, and post-pass reclaim, while hot ReadProjection and 4K/16K page pool remain
+// live throughout (exact serve steady state).
+func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writePprof, verifyParity bool) (*memprofDailyReport, error) {
 	t0 := time.Now()
 	stateFile := filepath.Join(stateDir, "state.json")
 	fi, err := os.Stat(stateFile)
@@ -1143,6 +1198,19 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 	}
 
 	var peakSample memprofStageSample
+	capturePeakSite := func(s memprofStageSample) {
+		if s.HeapInuseBytes >= peakSample.HeapInuseBytes {
+			peakSample = s
+			rep.PeakStage = s
+			rep.PeakTopFuncs, rep.PeakTopPkgs, _ = captureMemProfileTop(20)
+			if writePprof && outDir != "" {
+				p := filepath.Join(outDir, "daily-peak.heap.pprof")
+				if writeHeapProfileFile(p) == nil && !containsStr(rep.ProfileFiles, filepath.Base(p)) {
+					rep.ProfileFiles = append(rep.ProfileFiles, filepath.Base(p))
+				}
+			}
+		}
+	}
 	record := func(stage string, forceGC bool, note string) memprofStageSample {
 		s := sampleMemprofStage(stage, t0, forceGC, note)
 		rep.Stages = append(rep.Stages, s)
@@ -1179,12 +1247,17 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 	if err != nil {
 		return nil, fmt.Errorf("store.Open: %w", err)
 	}
-	// Guarantee strictly read-only execution: NoEvents disables retier disk writes on release.
+	// Guarantee strictly read-only execution: NoEvents disables sidecar/retier disk writes on release.
 	st.NoEvents = true
 	if applyServeGuard {
 		memguard.ConvergeAfterStartup()
 	}
 	rep.HotEntries = len(st.S.Entries)
+	if man := st.ColdManifest(); man != nil {
+		rep.ColdEntriesOnDisk = man.Counts.Entries
+	}
+	rep.FullEntriesAfterCold = rep.HotEntries
+	rep.ColdEntriesLoaded = 0
 
 	var led *ledger.State
 	if lh, err := ledger.Open(stateDir); err == nil && lh != nil {
@@ -1232,9 +1305,10 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 			return nil, fmt.Errorf("HubPageWith %d: %w", budget, err)
 		}
 	}
-	record("01_prod_steady_pre_daily", true, fmt.Sprintf("hot=%d proj+4K/16K pool live", rep.HotEntries))
+	record("01_prod_steady_pre_daily", true, fmt.Sprintf("hot=%d cold_disk=%d proj+4K/16K pool live", rep.HotEntries, rep.ColdEntriesOnDisk))
 
-	// Stage 2-4: exact RunDaily acquire sequence (AcquireDone -> AcquireItems -> AcquireCold) while proj stays live.
+	// Stage 2-3: RunDaily Stage 2 digest sidecar sequence (AcquireDone -> AcquireItems) while proj stays live,
+	// then release both digest-only sidecars right before Stage 3 consolidation (matching RunDaily PR-X1b).
 	st.Lock()
 	relDone, err := st.AcquireDone()
 	if err != nil {
@@ -1242,7 +1316,8 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 		return nil, fmt.Errorf("AcquireDone: %w", err)
 	}
 	rep.DoneLoaded = len(st.S.Done)
-	record("02_daily_acquire_done", false, fmt.Sprintf("done=%d", rep.DoneLoaded))
+	sDone := record("02_daily_acquire_done", false, fmt.Sprintf("done=%d", rep.DoneLoaded))
+	capturePeakSite(sDone)
 
 	relItems, err := st.AcquireItems()
 	if err != nil {
@@ -1251,35 +1326,48 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 		return nil, fmt.Errorf("AcquireItems: %w", err)
 	}
 	rep.ItemsLoaded = len(st.S.Items)
-	record("03_daily_acquire_items", false, fmt.Sprintf("items=%d", rep.ItemsLoaded))
+	sItems := record("03_daily_acquire_items", false, fmt.Sprintf("items=%d", rep.ItemsLoaded))
+	capturePeakSite(sItems)
 
-	relCold, err := st.AcquireCold()
-	if err != nil {
-		relItems()
-		relDone()
-		st.Unlock()
-		return nil, fmt.Errorf("AcquireCold: %w", err)
+	// Stage 3b: release digest-only sidecars before streaming consolidation (exact RunDaily Stage 2->3 boundary).
+	relItems()
+	relDone()
+	if st.HasColdTier() && !st.ColdLoaded() {
+		runtime.GC()
 	}
-	rep.FullEntriesAfterCold = len(st.S.Entries)
-	rep.ColdEntriesLoaded = rep.FullEntriesAfterCold - rep.HotEntries
-	record("04_daily_acquire_cold_no_gc", false, fmt.Sprintf("entries=%d (+%d cold) digests=%d", rep.FullEntriesAfterCold, rep.ColdEntriesLoaded, len(st.S.Digests)))
-	record("04b_daily_acquire_cold_post_gc", true, "full corpus live alongside hot ReadProjection")
+	record("03b_daily_release_digest_sidecars", false, "Items+Done released before streaming consolidation")
 
-	// Stage 5: read-only Daily consolidation & re-tier selection scan (0 mutations, 0 model calls).
-	rep.PendingActions, rep.CandidateMatches = curate.SimulateDailyReadOnlyPass(st.S, asOfDay)
+	// Stage 4: streaming read-only Daily consolidation pass (0 AcquireCold, 0 mutations, 0 model calls).
+	passStats := curate.SimulateDailyReadOnlyPassDetailed(st.S, asOfDay)
+	rep.StreamingColdPass = passStats.Streaming
+	rep.PendingActions = passStats.PendingActions
+	rep.CandidateMatches = passStats.CandidateMatches
+	rep.HitSetSHA256 = passStats.HitSetSHA256
+	rep.ColdBatchesRead = passStats.ColdBatchesRead
+	rep.ColdEntriesScanned = passStats.ColdEntriesScanned
+	rep.MaxBatchEntries = passStats.MaxBatchEntries
+	sCons := record("04_daily_streaming_consolidate_no_gc", false,
+		fmt.Sprintf("streaming=%v pending=%d matches=%d batches=%d max_batch=%d",
+			passStats.Streaming, passStats.PendingActions, passStats.CandidateMatches, passStats.ColdBatchesRead, passStats.MaxBatchEntries))
+	capturePeakSite(sCons)
+	record("04b_daily_streaming_consolidate_post_gc", true, "post streaming daily read-only consolidate")
+
+	// Stage 5: streaming coldKeepIDs + SelectColdStreaming (0 AcquireCold, 0 mutations).
 	keep := coldKeepIDs(st.S, led, ov, pt, coldKeepLangs("zh-Hans"))
-	sel := store.SelectCold(st.S, asOfDay, keep)
-	rep.DrySelectCold = len(sel.Cold)
-	record("05_daily_consolidate_select_no_gc", false, fmt.Sprintf("pending=%d matches=%d select_cold=%d", rep.PendingActions, rep.CandidateMatches, rep.DrySelectCold))
-	record("05b_daily_consolidate_select_post_gc", true, "post daily read-only consolidate + SelectCold")
-
-	rep.PeakTopFuncs, rep.PeakTopPkgs, _ = captureMemProfileTop(20)
-	if writePprof && outDir != "" {
-		p := filepath.Join(outDir, "daily-peak.heap.pprof")
-		if writeHeapProfileFile(p) == nil {
-			rep.ProfileFiles = append(rep.ProfileFiles, filepath.Base(p))
-		}
+	rep.ColdKeepCount = len(keep)
+	sel, err := store.SelectColdStreaming(st.S, asOfDay, keep)
+	if err != nil {
+		st.Unlock()
+		return nil, fmt.Errorf("SelectColdStreaming: %w", err)
 	}
+	rep.DrySelectCold = len(sel.Cold)
+	sSel := record("05_daily_streaming_select_no_gc", false,
+		fmt.Sprintf("keep=%d select_cold=%d hot_entries=%d", rep.ColdKeepCount, rep.DrySelectCold, len(st.S.Entries)))
+	capturePeakSite(sSel)
+	record("05b_daily_streaming_select_post_gc", true, "post streaming coldKeepIDs + SelectColdStreaming")
+
+	streamKeepHash := hashStringSet(keep)
+	streamSelHash := hashStringSlice(sel.Cold)
 
 	// Keep prod steady structures alive across the entire Daily pass, matching real serve.
 	runtime.KeepAlive(proj)
@@ -1289,10 +1377,6 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 	runtime.KeepAlive(pt)
 	runtime.KeepAlive(prof)
 
-	// Stage 6: release Daily acquires (NoEvents=true prevents any disk write), drop cold from memory and reclaim.
-	relCold()
-	relItems()
-	relDone()
 	st.Unlock()
 	keep = nil
 	sel = store.ColdSelection{}
@@ -1314,7 +1398,53 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 		record("06_daily_post_reclaim", true, "after daily release + reclaim")
 	}
 
-	rep.TriggersUnfreeze240MiB = rep.PeakVmHWMMiB >= 240.0
+	rep.TriggersUnfreeze240MiB = rep.PeakVmHWMMiB >= 240.0 || rep.PeakLinuxEquivRSSMiB >= 240.0
+
+	// Optional parity check (only when explicitly requested; runs after memory sampling so it never affects peaks).
+	if verifyParity {
+		stRef, rerr := store.Open(stateDir)
+		if rerr != nil {
+			return nil, fmt.Errorf("parity store.Open: %w", rerr)
+		}
+		stRef.NoEvents = true
+		stRef.Lock()
+		relRef, aerr := stRef.AcquireCold()
+		if aerr != nil {
+			stRef.Unlock()
+			return nil, fmt.Errorf("parity AcquireCold: %w", aerr)
+		}
+		refStats := curate.SimulateDailyReadOnlyPassDetailed(stRef.S, asOfDay)
+		refKeep := coldKeepIDs(stRef.S, led, ov, pt, coldKeepLangs("zh-Hans"))
+		refSel := store.SelectCold(stRef.S, asOfDay, refKeep)
+		relRef()
+		stRef.Unlock()
+		refKeepHash := hashStringSet(refKeep)
+		refSelHash := hashStringSlice(refSel.Cold)
+		p := &memprofDailyParity{
+			MatchPending:          passStats.PendingActions == refStats.PendingActions,
+			MatchCandidateMatches: passStats.CandidateMatches == refStats.CandidateMatches,
+			MatchHitSetSHA256:     passStats.HitSetSHA256 == refStats.HitSetSHA256,
+			MatchColdKeep:         len(refKeep) == rep.ColdKeepCount && streamKeepHash == refKeepHash,
+			MatchSelectCold:       len(refSel.Cold) == rep.DrySelectCold && streamSelHash == refSelHash,
+			StreamPending:         passStats.PendingActions,
+			RefPending:            refStats.PendingActions,
+			StreamMatches:         passStats.CandidateMatches,
+			RefMatches:            refStats.CandidateMatches,
+			StreamHitSetSHA256:    passStats.HitSetSHA256,
+			RefHitSetSHA256:       refStats.HitSetSHA256,
+			StreamColdKeepCount:   rep.ColdKeepCount,
+			RefColdKeepCount:      len(refKeep),
+			StreamColdKeepSHA256:  streamKeepHash,
+			RefColdKeepSHA256:     refKeepHash,
+			StreamSelectColdCount: rep.DrySelectCold,
+			RefSelectColdCount:    len(refSel.Cold),
+			StreamSelectSHA256:    streamSelHash,
+			RefSelectSHA256:       refSelHash,
+		}
+		p.AllEqual = p.MatchPending && p.MatchCandidateMatches && p.MatchHitSetSHA256 && p.MatchColdKeep && p.MatchSelectCold
+		rep.Parity = p
+	}
+
 	debug.FreeOSMemory()
 	return rep, nil
 }
@@ -1514,6 +1644,7 @@ func memprofCmd(args []string) error {
 	standingAllocFlag := fs.String("standing-alloc", standingAllocV06, "standing allocator for offline profiling: v05 | v06")
 	includeOverview := fs.Bool("include-overview", false, "include overview-state.json in offline profiling (default false = strict zero-leak)")
 	writePprof := fs.Bool("write-pprof", true, "write .heap.pprof files into -out")
+	dailyVerifyParity := fs.Bool("daily-verify-parity", false, "after daily memprof, verify 100% parity against full AcquireCold reference pass")
 	outDir := fs.String("out", "", "optional directory to write memprof-<label>.{json,md} and .heap.pprof files")
 	label := fs.String("label", "run", "output report label")
 	promoteModeFlag := addPromoteModeFlag(fs)
@@ -1562,7 +1693,7 @@ func memprofCmd(args []string) error {
 	}
 	if m == "daily" || m == "all" {
 		applyServe := *memguardMode == "auto" || *memguardMode == "serve"
-		dr, err := runMemprofDaily(*stateDir, promoteMode, *outDir, applyServe, *writePprof)
+		dr, err := runMemprofDaily(*stateDir, promoteMode, *outDir, applyServe, *writePprof, *dailyVerifyParity)
 		if err != nil {
 			return err
 		}
@@ -1646,8 +1777,15 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 
 	if d := rep.Daily; d != nil {
 		fmt.Fprintf(&b, "\n## Daily consolidation path (`GOMEMLIMIT=%d MiB`, `GOGC=%d`, read-only / 0 model calls)\n\n", d.GuardrailLimitMiB, d.GuardrailGOGC)
-		fmt.Fprintf(&b, "- hot entries: %d | full entries after `AcquireCold`: %d (+%d cold) | `Done`: %d | `Items`: %d | pending: %d | dry `SelectCold`: %d\n",
-			d.HotEntries, d.FullEntriesAfterCold, d.ColdEntriesLoaded, d.DoneLoaded, d.ItemsLoaded, d.PendingActions, d.DrySelectCold)
+		fmt.Fprintf(&b, "- streaming_cold_pass: `%v` | hot entries: %d | cold on disk: %d (loaded: %d) | batches: %d (max_batch: %d) | `Done`: %d | `Items`: %d | pending: %d | matches: %d | dry `SelectCold`: %d (keep: %d)\n",
+			d.StreamingColdPass, d.HotEntries, d.ColdEntriesOnDisk, d.ColdEntriesLoaded, d.ColdBatchesRead, d.MaxBatchEntries, d.DoneLoaded, d.ItemsLoaded, d.PendingActions, d.CandidateMatches, d.DrySelectCold, d.ColdKeepCount)
+		if d.HitSetSHA256 != "" {
+			fmt.Fprintf(&b, "- hit_set_sha256: `%s`\n", d.HitSetSHA256)
+		}
+		if d.Parity != nil {
+			fmt.Fprintf(&b, "- parity vs full `AcquireCold`: **all_equal=`%v`** (pending=%v matches=%v hit_set=%v keep=%v select_cold=%v)\n",
+				d.Parity.AllEqual, d.Parity.MatchPending, d.Parity.MatchCandidateMatches, d.Parity.MatchHitSetSHA256, d.Parity.MatchColdKeep, d.Parity.MatchSelectCold)
+		}
 		fmt.Fprintf(&b, "- **peaks**: HeapAlloc **%.2f MiB**, HeapInuse **%.2f MiB**, LinuxEquivRSS **%.2f MiB**, Sys **%.2f MiB**, VmRSS **%.2f MiB**, VmHWM **%.2f MiB** (peak stage: `%s`, triggers §5.5 >=240 MiB: `%v`)\n",
 			d.PeakHeapAllocMiB, d.PeakHeapInuseMiB, d.PeakLinuxEquivRSSMiB, d.PeakSysMiB, d.PeakVmRSSMiB, d.PeakVmHWMMiB, d.PeakStage.Stage, d.TriggersUnfreeze240MiB)
 

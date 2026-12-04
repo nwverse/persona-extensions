@@ -58,18 +58,19 @@ func (s *Store) materializeMemberSummariesLocked(hot map[string]bool) {
 	}
 	sort.Strings(hotIDs)
 
+	lookup := func(id string) *entry.Entry { return st.Entries[id] }
 	for _, id := range hotIDs {
 		e := st.Entries[id]
 		if e == nil {
 			continue
 		}
-		if !hasColdMemberOrCounter(st, hot, e) {
+		if !hasColdMemberOrCounterWith(lookup, hot, e) {
 			if e.MemberSummary != nil {
 				s.MutateEntry(id).MemberSummary = nil
 			}
 			continue
 		}
-		ms := buildEntryMemberSummary(st, hot, e, getAllMerges)
+		ms := buildEntryMemberSummaryWith(st, hot, e, getAllMerges, lookup)
 		if ms != nil && !ms.IsEmpty() {
 			internMemberSummary(ms)
 			s.MutateEntry(id).MemberSummary = ms
@@ -92,9 +93,9 @@ func (s *Store) clearMemberSummariesLocked() {
 	}
 }
 
-func hasColdMemberOrCounter(st *State, hot map[string]bool, root *entry.Entry) bool {
+func hasColdMemberOrCounterWith(lookup func(string) *entry.Entry, hot map[string]bool, root *entry.Entry) bool {
 	for _, cid := range root.Counters {
-		if !hot[cid] && st.Entries[cid] != nil {
+		if !hot[cid] && lookup(cid) != nil {
 			return true
 		}
 	}
@@ -117,7 +118,7 @@ func hasColdMemberOrCounter(st *State, hot map[string]bool, root *entry.Entry) b
 			if mid == "" || seen[mid] {
 				continue
 			}
-			m := st.Entries[mid]
+			m := lookup(mid)
 			if m == nil {
 				continue
 			}
@@ -133,7 +134,7 @@ func hasColdMemberOrCounter(st *State, hot map[string]bool, root *entry.Entry) b
 	return false
 }
 
-func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, getAllMerges func() []entry.PersonMerge) *entry.MemberSummary {
+func buildEntryMemberSummaryWith(st *State, hot map[string]bool, e *entry.Entry, getAllMerges func() []entry.PersonMerge, lookup func(string) *entry.Entry) *entry.MemberSummary {
 	ms := &entry.MemberSummary{}
 
 	// 1. Tagging & backfill & sensitivity (memsrc.Tagged / memsrc.Tags / standingForbidden).
@@ -141,12 +142,12 @@ func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, get
 		resolved := 0
 		allTagged := true
 		for _, mid := range e.Members {
-			m := st.Entries[mid]
+			m := lookup(mid)
 			if m == nil {
 				continue
 			}
 			resolved++
-			if !summaryTagged(st, m, 1) {
+			if !summaryTagged(lookup, m, 1) {
 				allTagged = false
 			}
 		}
@@ -156,15 +157,15 @@ func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, get
 		}
 		workMethod := entry.IsWorkMethodFacet(e.Facet)
 		if !workMethod {
-			if !summaryTagged(st, e, 0) {
+			if !summaryTagged(lookup, e, 0) {
 				var cats []string
 				space := ""
 				for _, mid := range e.Members {
-					m := st.Entries[mid]
+					m := lookup(mid)
 					if m == nil {
 						continue
 					}
-					mc, msp := summaryTags(st, m, 1)
+					mc, msp := summaryTags(lookup, m, 1)
 					for _, c := range mc {
 						if c != "" && !slices.Contains(cats, c) {
 							cats = append(cats, c)
@@ -181,11 +182,11 @@ func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, get
 				if hot[mid] {
 					continue
 				}
-				m := st.Entries[mid]
+				m := lookup(mid)
 				if m == nil || !m.Live() {
 					continue
 				}
-				mc, msp := summaryTags(st, m, 0)
+				mc, msp := summaryTags(lookup, m, 0)
 				if len(mc) > 0 || msp != "" {
 					ms.ColdSensitiveLive = true
 					break
@@ -199,7 +200,7 @@ func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, get
 		if hot[mid] {
 			continue
 		}
-		m := st.Entries[mid]
+		m := lookup(mid)
 		if m == nil || !m.Live() {
 			if !slices.Contains(ms.DeadMembers, mid) {
 				ms.DeadMembers = append(ms.DeadMembers, mid)
@@ -218,7 +219,7 @@ func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, get
 	}
 	if len(e.Counters) > 0 {
 		for _, cid := range e.Counters {
-			c := st.Entries[cid]
+			c := lookup(cid)
 			if c != nil && c.Live() {
 				ms.LiveCounters++
 			} else if !hot[cid] && !slices.Contains(ms.DeadCounters, cid) {
@@ -229,30 +230,30 @@ func buildEntryMemberSummary(st *State, hot map[string]bool, e *entry.Entry, get
 
 	// 3. Portrait quote hydration from cold direct members (depth 1..3).
 	if e.Facet != entry.People && e.Facet != entry.World && e.Facet != entry.Tools && len(e.Members) > 0 {
-		ms.PortraitQuotes = buildPortraitMemberQuotes(st, hot, e)
+		ms.PortraitQuotes = buildPortraitMemberQuotes(st, hot, e, lookup)
 	}
 
 	// 4. People card line projection (Facet==People && Grain!=Action).
-	if e.Facet == entry.People && e.Grain != entry.Action && hasDirectColdMember(st, hot, e) {
-		ms.People = buildPeopleMemberSummary(st, e, getAllMerges())
+	if e.Facet == entry.People && e.Grain != entry.Action && hasDirectColdMember(lookup, hot, e) {
+		ms.People = buildPeopleMemberSummary(st, e, getAllMerges(), lookup)
 	}
 
 	// 5. Overview recount / contractHard / violations projection (cold descendants within depth 2).
 	if (e.Facet != entry.People || e.Part == entry.PartFact || e.Part == entry.PartCommitment) && len(e.Members) > 0 {
-		ms.Overview = buildOverviewMemberSummary(st, hot, e)
+		ms.Overview = buildOverviewMemberSummary(st, hot, e, lookup)
 	}
 
 	// 6. Ledger provenance & hydration & class scoring projection (direct cold members).
-	if (e.Grain == entry.Class || e.Grain == entry.Abstract) && hasDirectColdMember(st, hot, e) {
-		ms.Ledger = buildLedgerMemberSummary(st, hot, e)
+	if (e.Grain == entry.Class || e.Grain == entry.Abstract) && hasDirectColdMember(lookup, hot, e) {
+		ms.Ledger = buildLedgerMemberSummary(st, hot, e, lookup)
 	}
 
 	return ms
 }
 
-func hasDirectColdMember(st *State, hot map[string]bool, e *entry.Entry) bool {
+func hasDirectColdMember(lookup func(string) *entry.Entry, hot map[string]bool, e *entry.Entry) bool {
 	for _, mid := range e.Members {
-		if !hot[mid] && st.Entries[mid] != nil {
+		if !hot[mid] && lookup(mid) != nil {
 			return true
 		}
 	}
@@ -261,17 +262,17 @@ func hasDirectColdMember(st *State, hot map[string]bool, e *entry.Entry) bool {
 
 // --- 1. Tagging helpers mirroring memsrc.Tagged / memsrc.Tags ---
 
-func summaryTagged(st *State, e *entry.Entry, depth int) bool {
+func summaryTagged(lookup func(string) *entry.Entry, e *entry.Entry, depth int) bool {
 	if len(e.Members) == 0 || depth > 2 {
 		return e.Tagged
 	}
 	n := 0
 	for _, id := range e.Members {
-		m := st.Entries[id]
+		m := lookup(id)
 		if m == nil {
 			continue
 		}
-		if !summaryTagged(st, m, depth+1) {
+		if !summaryTagged(lookup, m, depth+1) {
 			return false
 		}
 		n++
@@ -279,14 +280,14 @@ func summaryTagged(st *State, e *entry.Entry, depth int) bool {
 	return n > 0 || e.Tagged
 }
 
-func summaryTags(st *State, e *entry.Entry, depth int) ([]string, string) {
-	if summaryTagged(st, e, 0) {
+func summaryTags(lookup func(string) *entry.Entry, e *entry.Entry, depth int) ([]string, string) {
+	if summaryTagged(lookup, e, 0) {
 		return e.Cats(), e.OriginSpace
 	}
-	return summaryBackfill(st, e, depth)
+	return summaryBackfill(lookup, e, depth)
 }
 
-func summaryBackfill(st *State, e *entry.Entry, depth int) ([]string, string) {
+func summaryBackfill(lookup func(string) *entry.Entry, e *entry.Entry, depth int) ([]string, string) {
 	if entry.IsGuardrailExempt(e) && entry.CanExemptGuardrail(e) {
 		var cats []string
 		for _, c := range e.Categories {
@@ -330,16 +331,16 @@ func summaryBackfill(st *State, e *entry.Entry, depth int) ([]string, string) {
 	}
 	if !workMethod && depth < 2 {
 		for _, id := range e.Members {
-			m := st.Entries[id]
+			m := lookup(id)
 			if m == nil {
 				continue
 			}
 			var mc []string
 			var msp string
-			if summaryTagged(st, m, 0) {
+			if summaryTagged(lookup, m, 0) {
 				mc, msp = m.Cats(), m.OriginSpace
 			} else {
-				mc, msp = summaryBackfill(st, m, depth+1)
+				mc, msp = summaryBackfill(lookup, m, depth+1)
 			}
 			add(mc)
 			if space == "" {
@@ -375,7 +376,7 @@ func summaryClipRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry) []entry.MemberPortraitQuote {
+func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry, lookup func(string) *entry.Entry) []entry.MemberPortraitQuote {
 	type qnode struct {
 		id    string
 		depth int
@@ -383,7 +384,7 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 	var queue []qnode
 	enqueued := map[string]bool{root.ID: true}
 	for _, mid := range root.Members {
-		if mid == "" || hot[mid] || enqueued[mid] || st.Entries[mid] == nil {
+		if mid == "" || hot[mid] || enqueued[mid] || lookup(mid) == nil {
 			continue
 		}
 		enqueued[mid] = true
@@ -403,7 +404,7 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 
 	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
-		e := st.Entries[cur.id]
+		e := lookup(cur.id)
 		if e == nil {
 			continue
 		}
@@ -453,7 +454,7 @@ func buildPortraitMemberQuotes(st *State, hot map[string]bool, root *entry.Entry
 		}
 		if cur.depth < 3 && len(e.Members) > 0 {
 			for _, mid := range e.Members {
-				if mid == "" || enqueued[mid] || st.Entries[mid] == nil {
+				if mid == "" || enqueued[mid] || lookup(mid) == nil {
 					continue
 				}
 				enqueued[mid] = true
@@ -662,12 +663,12 @@ func summaryResolveSpeakerName(st *State, ev entry.Evidence) string {
 	return "他人"
 }
 
-func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMerge) *entry.MemberPeopleSummary {
+func buildPeopleMemberSummary(st *State, e *entry.Entry, merges []entry.PersonMerge, lookup func(string) *entry.Entry) *entry.MemberPeopleSummary {
 	persons := expandPersonGroupForSummary(st, merges, e.Person)
 	allReported := len(e.Members) > 0
 	var evs []entry.Evidence
 	for _, id := range e.Members {
-		m := st.Entries[id]
+		m := lookup(id)
 		if m == nil || m.Deleted {
 			continue
 		}
@@ -776,7 +777,7 @@ func summaryLastUserMarkRight(e *entry.Entry) bool {
 	return false
 }
 
-func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entry) *entry.MemberOverviewSummary {
+func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entry, lookup func(string) *entry.Entry) *entry.MemberOverviewSummary {
 	var ov entry.MemberOverviewSummary
 	seenWalk := map[string]bool{root.ID: true}
 	seenSrc := map[entry.MemberOverviewSource]bool{}
@@ -875,14 +876,14 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 		}
 		childUnreach := unreachableHot || !hot[x.ID]
 		for _, mid := range x.Members {
-			if m := st.Entries[mid]; m != nil && m.Live() {
+			if m := lookup(mid); m != nil && m.Live() {
 				walk(m, depth+1, childUnreach, assistNow)
 			}
 		}
 	}
 	rootAssist := entry.IsAssistantNote(root.Origin)
 	for _, mid := range root.Members {
-		if m := st.Entries[mid]; m != nil && m.Live() {
+		if m := lookup(mid); m != nil && m.Live() {
 			walk(m, 1, !hot[mid], rootAssist)
 		}
 	}
@@ -937,7 +938,7 @@ func summaryClassText(e *entry.Entry) string {
 	return strings.Join(parts, " ")
 }
 
-func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry) *entry.MemberLedgerSummary {
+func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry, lookup func(string) *entry.Entry) *entry.MemberLedgerSummary {
 	var lg entry.MemberLedgerSummary
 
 	switch root.Grain {
@@ -953,7 +954,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry)
 		}
 		sort.Strings(mids)
 		for _, mid := range mids {
-			m := st.Entries[mid]
+			m := lookup(mid)
 			if m == nil || !m.Live() || m.Grain == entry.Abstract {
 				continue
 			}
@@ -996,7 +997,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry)
 				continue
 			}
 			seenID[mid] = true
-			m := st.Entries[mid]
+			m := lookup(mid)
 			if m == nil {
 				continue
 			}
@@ -1008,7 +1009,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry)
 			}
 		}
 		if len(root.Evidence) == 0 {
-			hyd := buildAbstractHydrateSummary(st, hot, root)
+			hyd := buildAbstractHydrateSummary(st, hot, root, lookup)
 			if hyd != nil {
 				lg.Hydrate = hyd
 			}
@@ -1021,7 +1022,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry)
 	return &lg
 }
 
-func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Entry) *entry.MemberLedgerHydrate {
+func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Entry, lookup func(string) *entry.Entry) *entry.MemberLedgerHydrate {
 	days := map[string]bool{}
 	weeks := map[string]bool{}
 	scenes := map[string]bool{}
@@ -1037,7 +1038,7 @@ func buildAbstractHydrateSummary(st *State, hot map[string]bool, root *entry.Ent
 		if mid == "" || hot[mid] || seen[mid] {
 			continue
 		}
-		m := st.Entries[mid]
+		m := lookup(mid)
 		if m == nil {
 			continue
 		}

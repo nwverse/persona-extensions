@@ -237,14 +237,13 @@ func (c *Curator) drainLiveDeltaLocked() (drainSeq uint64, applied int, err erro
 	return maxSeq, applied, nil
 }
 
-// liveDeltaColdLocked brings the cold tier in before a drain applies events that read or change entries the cold tier
-// may hold: a fast observation is matched against every entry, and a mark or a restore names entries that may be
-// cold. Already-applied events need nothing. The save that commits the drain re-tiers (Store.Save outside a pass).
+// liveDeltaColdLocked faults in ONLY the specific cold entries referenced by pending LiveDelta events
+// (never loading the whole cold tier). Observe handles cold exact-id hits via LookupColdOnly as well.
 func (c *Curator) liveDeltaColdLocked(events []store.LiveDeltaEvent) error {
 	if !c.St.HasColdTier() || c.St.ColdLoaded() {
 		return nil
 	}
-	var ids []string
+	ids := map[string]bool{}
 	for _, ev := range events {
 		if c.St.S.AppliedLiveDelta[ev.EventID] != "" {
 			continue
@@ -252,12 +251,22 @@ func (c *Curator) liveDeltaColdLocked(events []store.LiveDeltaEvent) error {
 		switch ev.Kind {
 		case store.LiveDeltaFastObserve:
 			if ev.Entry != nil {
-				return c.St.EnsureColdFor()
+				id := ev.Entry.ID
+				if id == "" {
+					g := ev.Entry.Grain
+					if g == "" {
+						g = entry.Action
+					}
+					id = EntryID(ev.Entry.Facet, g, ev.Entry.Text, ev.Entry.Person)
+				}
+				if id != "" && c.St.S.Entries[id] == nil {
+					ids[id] = true
+				}
 			}
 		case store.LiveDeltaMarkWrong, store.LiveDeltaRestore:
 			for _, id := range append(slices.Clone(ev.TargetIDs), ev.EvidenceIDs...) {
-				if id = stripLiveDeltaPrefix(id); id != "" {
-					ids = append(ids, id)
+				if id = stripLiveDeltaPrefix(id); id != "" && c.St.S.Entries[id] == nil {
+					ids[id] = true
 				}
 			}
 		}
@@ -265,7 +274,8 @@ func (c *Curator) liveDeltaColdLocked(events []store.LiveDeltaEvent) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return c.St.EnsureColdFor(ids...)
+	_, err := c.St.FaultInBatch(ids)
+	return err
 }
 
 func (c *Curator) applyLiveDeltaMarkWrongLocked(ev store.LiveDeltaEvent) {

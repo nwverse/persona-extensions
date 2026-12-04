@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -49,17 +50,28 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if err != nil {
 		return nil, err
 	}
-	defer releaseDone()
+	doneReleased := false
+	dropDone := func() {
+		if !doneReleased {
+			doneReleased = true
+			releaseDone()
+		}
+	}
+	defer dropDone()
 	releaseItems, err := c.St.AcquireItems()
 	if err != nil {
 		return nil, err
 	}
-	defer releaseItems()
-	releaseCold, err := c.holdCold()
-	if err != nil {
-		return nil, err
+	itemsReleased := false
+	dropItems := func() {
+		if !itemsReleased {
+			itemsReleased = true
+			releaseItems()
+		}
 	}
-	defer releaseCold()
+	defer dropItems()
+	// PR-X1b (Opus §5.4-§5.5): RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
+	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 	// v0.7 D8: drain pending LiveDelta events at the start of primary writes (do NOT truncate until Save+Publish).
@@ -288,6 +300,13 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if m != nil && !dry {
 		c.clearPause()
 	}
+	// Release digest-only sidecars (Items + Done) immediately after Stage 2 digestion so their ~23 MiB heap
+	// never overlaps with Stage 3 streaming consolidation or re-tiering (PR-X1b).
+	dropItems()
+	dropDone()
+	if c.St.HasColdTier() && !c.St.ColdLoaded() {
+		runtime.GC()
+	}
 	tDigest := time.Now()
 	// 3. Consolidation (design 5.0): the day's new entries recalled, judged and filed, counted, statuses settled.
 	// Only a day the model really read counts as active (design v2 D.5, E4): a day without a model, or one whose
@@ -366,9 +385,25 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if dry {
 		return run, nil
 	}
-	// v0.7 D8 strict commit order: Drain LiveDelta -> Write Primary State -> Publish -> Truncate LiveDelta.
-	err = c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
-	releaseDone()
+	// v0.7 D8 strict commit order: Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
+	endSeq, _, derr := c.drainLiveDeltaLocked()
+	if derr != nil {
+		return run, derr
+	}
+	drainSeq := max(pendingDrainSeq, endSeq)
+	switch {
+	case c.St.HasColdTier() && !c.St.ColdLoaded():
+		err = c.St.RetierStreaming("")
+	case !c.St.HasColdTier() && (store.ColdForced() || len(c.St.S.Entries) >= store.ColdTierMinEntries):
+		err = c.St.Retier("")
+	default:
+		err = c.St.Save()
+	}
+	if err != nil {
+		return run, err
+	}
+	c.Publish()
+	err = c.truncateLiveDeltaAfterPublish(drainSeq)
 	memguard.Reclaim("daily")
 	return run, err
 }
@@ -1941,46 +1976,56 @@ func (c *Curator) soleRecordingCandidates(recRef string, ver recordingVersionInf
 	if c == nil || c.St == nil || c.St.S == nil {
 		return nil
 	}
-	var out []*entry.Entry
-	for _, id := range sortedKeys(c.St.S.Entries) {
-		e := c.St.S.Entries[id]
+	matches := func(e *entry.Entry) bool {
 		if e == nil || e.Deleted || e.Status != entry.Candidate {
-			continue
+			return false
 		}
 		if e.Facet != entry.World && e.Facet != entry.People {
-			continue
+			return false
 		}
 		if entry.IsTrueUserOwned(e) || e.Pinned || e.Origin == entry.Seed || len(e.Evidence) == 0 {
-			continue
+			return false
 		}
-		soleAndOlder := true
 		for _, ev := range e.Evidence {
 			if ev.Ref != recRef {
-				soleAndOlder = false
-				break
+				return false
 			}
 			switch {
 			case ver.MinutesVersion > 0:
 				if ev.MinutesVersion > ver.MinutesVersion {
-					soleAndOlder = false
+					return false
 				} else if ev.MinutesVersion == ver.MinutesVersion &&
 					(ver.SourceRev == "" || ev.SourceRev == "" || ev.SourceRev == ver.SourceRev) {
-					soleAndOlder = false
+					return false
 				}
 			case ver.SourceRev != "":
 				if ev.SourceRev == ver.SourceRev {
-					soleAndOlder = false
+					return false
 				}
 			case dirty || hasPriorDone:
 				// Recording flagged dirty or previously digested with different content.
 			default:
-				soleAndOlder = false
-			}
-			if !soleAndOlder {
-				break
+				return false
 			}
 		}
-		if soleAndOlder {
+		return true
+	}
+	if c.St.HasColdTier() && !c.St.ColdLoaded() {
+		coldHits := map[string]bool{}
+		_ = c.St.S.StreamColdEntries(true, func(e *entry.Entry) error {
+			if matches(e) {
+				coldHits[e.ID] = true
+			}
+			return nil
+		})
+		if len(coldHits) > 0 {
+			_, _ = c.St.FaultInBatch(coldHits)
+		}
+	}
+	var out []*entry.Entry
+	for _, id := range sortedKeys(c.St.S.Entries) {
+		e := c.St.S.Entries[id]
+		if matches(e) {
 			out = append(out, e)
 		}
 	}

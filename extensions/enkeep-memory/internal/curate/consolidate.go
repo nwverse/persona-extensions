@@ -73,18 +73,24 @@ type CardFiler interface {
 	CardClass(s *store.State, a *entry.Entry) (classID string, fresh *entry.Entry, ok bool)
 }
 
+// isPendingAction reports whether e is an unfiled, live action seen by day that is neither standalone nor a
+// counter-example. Shared by both full-corpus pending() and the streaming Daily consolidation pass.
+func isPendingAction(e *entry.Entry, day string) bool {
+	if e == nil || e.Grain != entry.Action || !e.Live() || e.Parent != "" || e.First > day {
+		return false
+	}
+	return !slices.ContainsFunc(e.Flags, func(f string) bool {
+		_, counter := cutPrefix(f, flagCounterOf)
+		return f == flagStandalone || counter
+	})
+}
+
 // pending are the action entries not looked at yet, seen by day, by facet: not filed, not a counter-example, not a
 // one-off already, live. World relations are classes already and are not pending.
 func pending(s *store.State, day string) map[entry.Facet][]*entry.Entry {
 	out := map[entry.Facet][]*entry.Entry{}
 	for _, e := range s.Entries {
-		if e.Grain != entry.Action || !e.Live() || e.Parent != "" || e.First > day {
-			continue
-		}
-		if slices.ContainsFunc(e.Flags, func(f string) bool {
-			_, counter := cutPrefix(f, flagCounterOf)
-			return f == flagStandalone || counter
-		}) {
+		if !isPendingAction(e, day) {
 			continue
 		}
 		out[e.Facet] = append(out[e.Facet], e)
@@ -118,25 +124,41 @@ func overlaps(a, b []entry.Scope) bool {
 	return false
 }
 
-// SimulateDailyReadOnlyPass exercises the read-only in-memory matching/grouping workload of a Daily
-// consolidation pass (pending action scan + candidatePool lookups) over a full in-memory State after
-// AcquireCold without mutating s or calling any model (used by memprof -mode daily, P0-9).
+// SimulateDailyReadOnlyPass exercises the read-only matching/grouping workload of a Daily consolidation pass
+// (pending action scan + candidatePool lookups) without mutating s or calling any model (used by memprof -mode daily).
+// When s has an unloaded on-disk cold tier, it streams cold entries in fixed batches without calling AcquireCold.
 func SimulateDailyReadOnlyPass(s *store.State, day string) (pendingActions, candidateMatches int) {
-	if s == nil {
-		return 0, 0
+	st := SimulateDailyReadOnlyPassDetailed(s, day)
+	return st.PendingActions, st.CandidateMatches
+}
+
+// isCandidateFor reports whether existing entry e is in action a's candidatePool (single source of truth shared by
+// candidatePool and the streaming Daily cold pass so fuzzy matching and filing semantics stay 100% identical).
+func isCandidateFor(e, a *entry.Entry) bool {
+	if e == nil || a == nil || e.ID == a.ID || e.Facet != a.Facet || e.MergedInto != "" || e.ValidTo != "" || e.Status == entry.Retired {
+		return false
 	}
-	byFacet := pending(s, day)
-	for _, f := range entry.Facets {
-		as := byFacet[f]
-		pendingActions += len(as)
-		for i, a := range as {
-			if i >= 64 {
-				break
-			}
-			candidateMatches += len(candidatePool(s, a))
+	own := e.Origin != entry.Behavior && e.Origin != ""
+	switch a.Facet {
+	case entry.World:
+		// facts about the same subject seen before it, and the subject's relations (a fact may end one)
+		if e.First > a.First || (a.Subject != "" && e.Subject != a.Subject) || e.Grain == entry.Abstract ||
+			(e.Grain == entry.Class && (e.Predicate == "" || a.Subject == "")) {
+			return false
+		}
+	case entry.People:
+		if e.Person != a.Person || (e.Grain != entry.Class && !own) {
+			return false
+		}
+	default:
+		if e.Grain != entry.Class && !own {
+			return false
 		}
 	}
-	return pendingActions, candidateMatches
+	if a.Facet != entry.World && a.Facet != entry.People && !overlaps(e.Scopes, a.Scopes) {
+		return false
+	}
+	return true
 }
 
 // candidatePool is what an action may be filed under: entries of its facet and scope (for a person's card line, of
@@ -145,32 +167,25 @@ func SimulateDailyReadOnlyPass(s *store.State, day string) (pendingActions, cand
 func candidatePool(s *store.State, a *entry.Entry) []*entry.Entry {
 	var out []*entry.Entry
 	for _, e := range s.Entries {
-		if e.ID == a.ID || e.Facet != a.Facet || e.MergedInto != "" || e.ValidTo != "" || e.Status == entry.Retired {
-			continue
-		}
-		own := e.Origin != entry.Behavior && e.Origin != ""
-		switch a.Facet {
-		case entry.World:
-			// facts about the same subject seen before it, and the subject's relations (a fact may end one)
-			if e.First > a.First || (a.Subject != "" && e.Subject != a.Subject) || e.Grain == entry.Abstract ||
-				(e.Grain == entry.Class && (e.Predicate == "" || a.Subject == "")) {
-				continue
-			}
-		case entry.People:
-			if e.Person != a.Person || (e.Grain != entry.Class && !own) {
-				continue
-			}
-		default:
-			if e.Grain != entry.Class && !own {
-				continue
-			}
-		}
-		if a.Facet != entry.World && a.Facet != entry.People && !overlaps(e.Scopes, a.Scopes) {
+		if !isCandidateFor(e, a) {
 			continue
 		}
 		out = append(out, e)
 	}
 	return out
+}
+
+// recallScore computes the consolidation candidate ranking score for existing entry e against action a.
+// Shared by full-corpus recall() and streamingRecallAcc so candidate selection is bit-for-bit identical.
+func recallScore(a *entry.Entry, aBigrams norm.BigramSet, aObjQ string, e *entry.Entry) float64 {
+	v := 3 * norm.JaccardSets(aBigrams, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+	if a.Object != "" && aObjQ == norm.Q(e.Object) {
+		v += 2
+	}
+	if e.Origin == entry.SelfReport {
+		v += 1 // few, and often in another language: shown first among equals
+	}
+	return v + 0.5*math.Log1p(float64(e.Count))
 }
 
 // recall picks the existing entries an action is compared with. A facet with few entries shows all of them; beyond
@@ -185,26 +200,12 @@ func recall(s *store.State, a *entry.Entry, top int) []*entry.Entry {
 		if a.Object != "" {
 			aObjQ = norm.Q(a.Object)
 		}
-		type scoredCand struct {
-			e     *entry.Entry
-			score float64
-		}
 		scored := make([]scoredCand, len(pool))
 		for i, e := range pool {
-			v := 3 * norm.JaccardSets(aBigrams, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
-			if a.Object != "" && aObjQ == norm.Q(e.Object) {
-				v += 2
-			}
-			if e.Origin == entry.SelfReport {
-				v += 1 // few, and often in another language: shown first among equals
-			}
-			scored[i] = scoredCand{e: e, score: v + 0.5*math.Log1p(float64(e.Count))}
+			scored[i] = scoredCand{e: e, score: recallScore(a, aBigrams, aObjQ, e)}
 		}
 		sort.SliceStable(scored, func(i, j int) bool {
-			if scored[i].score != scored[j].score {
-				return scored[i].score > scored[j].score
-			}
-			return scored[i].e.ID < scored[j].e.ID
+			return scoredCandBetter(scored[i], scored[j])
 		})
 		for i, sc := range scored {
 			pool[i] = sc.e
@@ -324,6 +325,9 @@ func (c *Curator) consolidateUnlocked(ctx context.Context, m model.Model, day st
 }
 
 func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string, run *store.Run, touched map[string]bool, lockStore, checkPause bool) error {
+	if c.St != nil && c.St.HasColdTier() && !c.St.ColdLoaded() {
+		return c.consolidateStreamingExec(ctx, m, day, run, touched, lockStore, checkPause)
+	}
 	var consTouched map[string]bool
 	if touched != nil {
 		consTouched = make(map[string]bool, len(touched))

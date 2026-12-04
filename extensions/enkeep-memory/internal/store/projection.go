@@ -298,6 +298,7 @@ func (s *Store) MutateEntry(id string) *entry.Entry {
 	if e == nil {
 		return nil
 	}
+	s.markColdDirtyLocked(id)
 	if s.publishedGen == 0 || e.Gen() > s.publishedGen {
 		return e
 	}
@@ -317,6 +318,7 @@ func (s *Store) PutNewEntry(e *entry.Entry) {
 		e.SetGen(s.publishedGen + 1)
 	}
 	s.S.Entries[e.ID] = e
+	s.markColdDirtyLocked(e.ID)
 }
 
 // MutateGraph returns a writable *Graph under the Copy-on-Write contract: if a published snapshot shares the

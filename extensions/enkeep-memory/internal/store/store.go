@@ -612,8 +612,9 @@ type Store struct {
 	liveDeltaMu sync.Mutex
 	liveDelta   *LiveDeltaLog
 
-	// Cold tier (coldtier.go): the committed generation, whether it is loaded into S, the passes holding it, the
-	// sidecar keep hook, the last re-tiering error and report.
+	// Cold tier (coldtier.go, streaming_cold.go): the committed generation, whether it is loaded into S, the passes
+	// holding it, the sidecar keep hook, the last re-tiering error and report, and dirty hot ids mutated while cold
+	// stayed unloaded.
 	cold       *segColdStore
 	coldLoaded bool
 	coldRefs   int
@@ -621,6 +622,7 @@ type Store struct {
 	coldErr    error
 	coldStart  bool
 	coldSaving bool
+	coldDirty  map[string]bool
 	lastRetier *ColdRetierReport
 }
 

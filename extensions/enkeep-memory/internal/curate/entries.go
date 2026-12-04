@@ -279,7 +279,21 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 	if len(e.Evidence) > 0 {
 		day = e.Evidence[0].Day
 	}
-	if old := s.Entries[id]; old != nil {
+	old := s.Entries[id]
+	if old == nil && c.St.HasColdTier() && !c.St.ColdLoaded() {
+		if coldOld, ok, err := c.St.LookupColdOnly(id); err == nil && ok && coldOld != nil {
+			if coldOld.Deleted || !coldOld.Live() {
+				return ""
+			}
+			if checkLiveDelta && c.isTombstonedByLiveDelta(coldOld, id) {
+				return ""
+			}
+			store.InternEntry(coldOld)
+			c.putNewEntry(coldOld)
+			old = coldOld
+		}
+	}
+	if old != nil {
 		if old.Deleted || !old.Live() {
 			return ""
 		}

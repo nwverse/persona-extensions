@@ -29,6 +29,29 @@ type BuildOptions struct {
 	Existing *Portrait
 	// RejectedLineages optionally supplies shared lineage rejection tombstones from ledger-state.json (v0.6 P0-8).
 	RejectedLineages []entry.LineageTombstone
+	// ExtraEntries optionally supplies streaming-discovered cold candidate entries without copying st.Entries.
+	ExtraEntries []*entry.Entry
+}
+
+// EntryProducesClaim reports whether e yields a portrait claim in any of langs under st's switches/onboarding.
+// Used by streaming cold-tier keep selection to inspect cold entries one at a time without loading the cold tier.
+func EntryProducesClaim(st *store.State, e *entry.Entry, langs []string) bool {
+	if st == nil || e == nil {
+		return false
+	}
+	if len(langs) == 0 {
+		langs = []string{"zh-Hans"}
+	}
+	for _, lang := range langs {
+		l := strings.TrimSpace(lang)
+		if l == "" {
+			l = "zh-Hans"
+		}
+		if _, _, _, ok := claimFromEntry(st, e, l); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Build deterministically compiles the 10-dimension Portrait from st and opts.
@@ -125,15 +148,30 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 	}
 
-	// 1. Collect from store.State entries.
+	// 1. Collect from store.State entries (plus any streaming-discovered ExtraEntries not already hot).
 	if st != nil {
-		ids := make([]string, 0, len(st.Entries))
+		var extraByID map[string]*entry.Entry
+		ids := make([]string, 0, len(st.Entries)+len(opts.ExtraEntries))
 		for id := range st.Entries {
 			ids = append(ids, id)
+		}
+		for _, e := range opts.ExtraEntries {
+			if e != nil && e.ID != "" && st.Entries[e.ID] == nil {
+				if extraByID == nil {
+					extraByID = make(map[string]*entry.Entry, len(opts.ExtraEntries))
+				}
+				if extraByID[e.ID] == nil {
+					extraByID[e.ID] = e
+					ids = append(ids, e.ID)
+				}
+			}
 		}
 		sort.Strings(ids)
 		for _, id := range ids {
 			e := st.Entries[id]
+			if e == nil && extraByID != nil {
+				e = extraByID[id]
+			}
 			cl, prio, wt, ok := claimFromEntry(st, e, lang)
 			if !ok {
 				continue

@@ -1902,6 +1902,24 @@ func CommitmentsDue(s *store.State, today string) (due, overdue []*entry.Entry) 
 // markCommitments flags past-due commitments with no sign of being done as possibly overdue, and takes the flag off
 // one that has since been done or moved; the status is left as it is. It returns how many are due soon and overdue.
 func (c *Curator) markCommitments(today string, run *store.Run) (due, overdue int) {
+	if c.St != nil && c.St.HasColdTier() && !c.St.ColdLoaded() {
+		coldCommitIDs := map[string]bool{}
+		_ = c.St.S.StreamColdEntryBatches(store.DefaultColdStreamBatchSize, false, func(batch []*entry.Entry) error {
+			for _, e := range batch {
+				if e == nil {
+					continue
+				}
+				if (e.Commitment != nil && e.Live() && e.Commitment.Done == "" && e.Commitment.Due != "") ||
+					slices.Contains(e.Flags, PossiblyOverdue) {
+					coldCommitIDs[e.ID] = true
+				}
+			}
+			return nil
+		})
+		if len(coldCommitIDs) > 0 {
+			_, _ = c.St.FaultInBatch(coldCommitIDs)
+		}
+	}
 	d, o := CommitmentsDue(c.St.S, today)
 	late := map[string]bool{}
 	now := c.now().UTC().Format(time.RFC3339)

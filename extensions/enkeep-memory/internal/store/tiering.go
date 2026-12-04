@@ -202,7 +202,9 @@ func (s *Store) AcquireItems() (func(), error) {
 			s.itemsRefs--
 		}
 		if s.itemsRefs == 0 {
-			_ = s.saveItemsSidecarLocked()
+			if !s.NoEvents {
+				_ = s.saveItemsSidecarLocked()
+			}
 			s.S.Items = map[string]*Item{}
 		}
 	}, nil
@@ -581,7 +583,9 @@ func (s *Store) AcquireDone() (func(), error) {
 			s.doneRefs--
 		}
 		if s.doneRefs == 0 {
-			_ = s.saveDoneIndexLocked()
+			if !s.NoEvents {
+				_ = s.saveDoneIndexLocked()
+			}
 			s.S.Done = map[string]*Done{}
 			s.doneArchived = nil
 		}

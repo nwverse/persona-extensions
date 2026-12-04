@@ -69,15 +69,29 @@ func legacyStatus(st string) entry.Status {
 	return entry.Candidate
 }
 
-// legacyIDs maps each migrated legacy id to its entry.
+// legacyIDs maps each migrated legacy id to its entry (including cold entries when tiered).
 func legacyIDs(s *store.State) map[string]string {
 	out := map[string]string{}
-	for id, e := range s.Entries {
+	add := func(e *entry.Entry) {
+		if e == nil {
+			return
+		}
 		for _, f := range e.Flags {
 			if l, ok := cutPrefix(f, flagLegacy); ok {
-				out[l] = id
+				out[l] = e.ID
 			}
 		}
+	}
+	for _, e := range s.Entries {
+		add(e)
+	}
+	if s.HasColdStore() && (len(s.Judgements) > 0 || len(s.Patterns) > 0 || len(s.Traits) > 0 || len(s.Rules) > 0 || len(s.LegacyMemory) > 0) {
+		_ = s.StreamColdEntryBatches(store.DefaultColdStreamBatchSize, false, func(batch []*entry.Entry) error {
+			for _, e := range batch {
+				add(e)
+			}
+			return nil
+		})
 	}
 	return out
 }

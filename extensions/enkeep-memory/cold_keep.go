@@ -42,6 +42,7 @@ func coldKeepIDs(st *store.State, ls *ledger.State, ov *overview.State, pt *port
 			add(r.ViolationIDs)
 		}
 	}
+	var retiredCheckIDs map[string]bool
 	if ov != nil {
 		for _, p := range ov.Patterns {
 			if p == nil {
@@ -49,16 +50,22 @@ func coldKeepIDs(st *store.State, ls *ledger.State, ov *overview.State, pt *port
 			}
 			if p.Lifecycle == overview.Retired {
 				if st != nil {
-					for _, id := range p.EvidenceIDs {
-						if e := st.Entries[id]; e != nil && memsrc.Pool(st, e) && !e.Inferred {
-							keep[id] = true
+					checkRetired := func(ids []string) {
+						for _, id := range ids {
+							if e := st.Entries[id]; e != nil {
+								if memsrc.Pool(st, e) && !e.Inferred {
+									keep[id] = true
+								}
+							} else if id != "" && st.HasColdStore() {
+								if retiredCheckIDs == nil {
+									retiredCheckIDs = map[string]bool{}
+								}
+								retiredCheckIDs[id] = true
+							}
 						}
 					}
-					for _, id := range p.CounterIDs {
-						if e := st.Entries[id]; e != nil && memsrc.Pool(st, e) && !e.Inferred {
-							keep[id] = true
-						}
-					}
+					checkRetired(p.EvidenceIDs)
+					checkRetired(p.CounterIDs)
 				}
 				continue
 			}
@@ -79,6 +86,52 @@ func coldKeepIDs(st *store.State, ls *ledger.State, ov *overview.State, pt *port
 	}
 	if st != nil {
 		day := latestActiveDay(st)
+		groups := focusPeopleGroups(st, day)
+		var extraPortraitCold []*entry.Entry
+		var coldConflictCheck map[string]bool
+
+		addFocusPeopleHot(st, groups, keep, &coldConflictCheck)
+
+		if st.HasColdStore() {
+			_ = st.StreamColdEntries(true, func(e *entry.Entry) error {
+				if retiredCheckIDs != nil && retiredCheckIDs[e.ID] {
+					if memsrc.Pool(st, e) && !e.Inferred {
+						keep[e.ID] = true
+					}
+				}
+				if portrait.EntryProducesClaim(st, e, langs) {
+					extraPortraitCold = append(extraPortraitCold, e)
+				}
+				if len(groups) > 0 && matchFocusPeopleEntry(e, groups) {
+					keep[e.ID] = true
+					for _, f := range e.Flags {
+						if cid, ok := strings.CutPrefix(f, people.FlagConflict); ok && cid != "" {
+							if x := st.Entries[cid]; x != nil {
+								if x.Live() {
+									keep[cid] = true
+								}
+							} else {
+								if coldConflictCheck == nil {
+									coldConflictCheck = map[string]bool{}
+								}
+								coldConflictCheck[cid] = true
+							}
+						}
+					}
+				}
+				return nil
+			})
+			if len(coldConflictCheck) > 0 {
+				if resolved, err := st.LookupColdBatch(coldConflictCheck, false); err == nil {
+					for cid, x := range resolved {
+						if x != nil && x.Live() {
+							keep[cid] = true
+						}
+					}
+				}
+			}
+		}
+
 		var rej []entry.LineageTombstone
 		if ls != nil {
 			rej = ls.RejectedLineages
@@ -99,25 +152,29 @@ func coldKeepIDs(st *store.State, ls *ledger.State, ov *overview.State, pt *port
 					LedgerItems:      litems,
 					Existing:         pt,
 					RejectedLineages: rej,
+					ExtraEntries:     extraPortraitCold,
 				}) {
 					keep[id] = true
 				}
 			}
 		}
-		addFocusPeopleKeep(st, day, keep)
 	}
 	return keep
 }
 
-// addFocusPeopleKeep retains live card-visible entries of the Focus Roster hot so ExportPersonPortraits runs
-// strictly from the hot tier while non-Focus long-tail people entries move to cold (resolved via person_index).
-func addFocusPeopleKeep(st *store.State, day string, keep map[string]bool) {
+type focusPersonGroup struct {
+	persons     []string
+	aliasTokens map[string]bool
+	name        string
+}
+
+func focusPeopleGroups(st *store.State, day string) []focusPersonGroup {
 	if st == nil || len(st.Contacts) == 0 {
-		return
+		return nil
 	}
 	roster := people.FocusRoster(st.Contacts, people.DefaultFocusLimit, day)
 	if len(roster) == 0 {
-		return
+		return nil
 	}
 	in := people.Input{
 		Entries:     st.Entries,
@@ -130,12 +187,7 @@ func addFocusPeopleKeep(st *store.State, day string, keep map[string]bool) {
 		Today:       day,
 	}
 	idx := people.NewCardIndex(in)
-	type focusGroup struct {
-		persons     []string
-		aliasTokens map[string]bool
-		name        string
-	}
-	var groups []focusGroup
+	var groups []focusPersonGroup
 	seenKey := map[string]bool{}
 	for _, ct := range roster {
 		if ct == nil {
@@ -147,44 +199,64 @@ func addFocusPeopleKeep(st *store.State, day string, keep map[string]bool) {
 		}
 		seenKey[key] = true
 		persons, _, aliasTokens, _ := idx.ExpandGroup(ct.Person)
-		groups = append(groups, focusGroup{
+		groups = append(groups, focusPersonGroup{
 			persons:     persons,
 			aliasTokens: aliasTokens,
 			name:        idx.DisplayName(ct.Person),
 		})
 	}
-	if len(groups) == 0 {
+	return groups
+}
+
+func matchFocusPeopleEntry(e *entry.Entry, groups []focusPersonGroup) bool {
+	if e == nil || !e.Live() {
+		return false
+	}
+	if e.Facet != entry.People && e.Commitment == nil {
+		return false
+	}
+	for _, g := range groups {
+		if !people.OfWithAliases(e, g.persons, g.aliasTokens) {
+			continue
+		}
+		if e.Commitment == nil && !e.Pinned && e.User == nil {
+			if entry.IsEphemeral(e) || entry.IsGenericPeopleNoise(e, g.name) {
+				continue
+			}
+		}
+		folded := e.Grain != entry.Action || e.Commitment != nil || e.Part == people.PartAdvice || e.Part == people.PartPortraitSummary
+		if !folded && (e.Parent != "" || slices.Contains(e.Flags, people.Standalone)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// addFocusPeopleHot retains live card-visible hot entries of the Focus Roster and records any cold
+// conflict targets to check during the streaming cold pass.
+func addFocusPeopleHot(st *store.State, groups []focusPersonGroup, keep map[string]bool, coldConflictCheck *map[string]bool) {
+	if st == nil || len(groups) == 0 {
 		return
 	}
 	for id, e := range st.Entries {
-		if e == nil || !e.Live() {
+		if !matchFocusPeopleEntry(e, groups) {
 			continue
 		}
-		if e.Facet != entry.People && e.Commitment == nil {
-			continue
-		}
-		for _, g := range groups {
-			if !people.OfWithAliases(e, g.persons, g.aliasTokens) {
-				continue
-			}
-			if e.Commitment == nil && !e.Pinned && e.User == nil {
-				if entry.IsEphemeral(e) || entry.IsGenericPeopleNoise(e, g.name) {
-					continue
-				}
-			}
-			folded := e.Grain != entry.Action || e.Commitment != nil || e.Part == people.PartAdvice || e.Part == people.PartPortraitSummary
-			if !folded && (e.Parent != "" || slices.Contains(e.Flags, people.Standalone)) {
-				continue
-			}
-			keep[id] = true
-			for _, f := range e.Flags {
-				if cid, ok := strings.CutPrefix(f, people.FlagConflict); ok {
-					if x := st.Entries[cid]; x != nil && x.Live() {
+		keep[id] = true
+		for _, f := range e.Flags {
+			if cid, ok := strings.CutPrefix(f, people.FlagConflict); ok && cid != "" {
+				if x := st.Entries[cid]; x != nil {
+					if x.Live() {
 						keep[cid] = true
 					}
+				} else if st.HasColdStore() {
+					if *coldConflictCheck == nil {
+						*coldConflictCheck = map[string]bool{}
+					}
+					(*coldConflictCheck)[cid] = true
 				}
 			}
-			break
 		}
 	}
 }
