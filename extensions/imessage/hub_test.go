@@ -87,6 +87,18 @@ func TestHubProgramProtocolNoMac(t *testing.T) {
 	if status.State != "not_configured" || status.Error != wantNoMacText {
 		t.Fatalf("status = %+v, want not_configured + %q", status, wantNoMacText)
 	}
+	// With no Mac the name is empty; the response must omit account/via rather than render the malformed
+	// " 上的「信息」" suffix the unconditional name append produced.
+	var rawStatus map[string]json.RawMessage
+	if err := json.Unmarshal(st.Result, &rawStatus); err != nil {
+		t.Fatalf("decode raw status %s: %v", st.Result, err)
+	}
+	if _, ok := rawStatus["account"]; ok {
+		t.Errorf("connector.status %s carries account with no Mac picked; want it omitted", st.Result)
+	}
+	if _, ok := rawStatus["via"]; ok {
+		t.Errorf("connector.status %s carries via with no Mac picked; want it omitted", st.Result)
+	}
 
 	// An E3/E4 method is unknown_method in this slice.
 	catalog := s.call(t, "3", "connector.catalog.list", map[string]any{"contribution": "imessage"})

@@ -50,15 +50,19 @@ type Detail struct {
 	AI bool `json:"ai"`
 }
 
-// Status returns the kept status with the display fields filled in, exactly as Remote.Status did: Account and Via
-// use the Mac's name ("<name> 上的「信息」"), while the raw node via (launchd|ssh) stays in Conn.via for Detail.
+// Status returns the kept status with the display fields filled in, exactly as Remote.Status did when a Mac is
+// named: Account and Via use the Mac's name ("<name> 上的「信息」"), while the raw node via (launchd|ssh) stays in
+// Conn.via for Detail. With no Mac picked the name is empty; Account/Via are left zero so the omitempty tags omit
+// them instead of emitting the malformed " 上的「信息」" suffix the unconditional append would produce.
 func (c *Conn) Status(context.Context) Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.status
 	st.Guide = c.guide
-	st.Account = c.name()
-	st.Via = c.name() + " 上的「信息」"
+	if name := c.name(); name != "" {
+		st.Account = name
+		st.Via = name + " 上的「信息」"
+	}
 	return st
 }
 

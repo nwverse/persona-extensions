@@ -73,9 +73,16 @@ func New(cfg Config) *Conn {
 		resolveName: cfg.ResolveName,
 		poke:        make(chan struct{}, 1),
 	}
-	// The built-in NewRemote starts in the same neutral "asking" state; the first Check (Run calls it at once)
-	// replaces it.
-	c.status = Status{State: StateError, Error: "正在问 " + c.name() + "…"}
+	if cfg.Machine == "" {
+		// No Mac is picked: install the setup state synchronously. hub.go starts Run (whose first Check sets the
+		// same value) asynchronously, so a connector.status arriving immediately after initialize must not observe
+		// the neutral "asking" error state first.
+		c.status = Status{State: StateNotConfigured, Error: noMacText}
+	} else {
+		// The built-in NewRemote starts in the same neutral "asking" state; the first Check (Run calls it at once)
+		// replaces it with the Mac's real status.
+		c.status = Status{State: StateError, Error: "正在问 " + c.name() + "…"}
+	}
 	return c
 }
 

@@ -143,13 +143,47 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
-// TestNoMacPicked covers the configuration with config.machines[0] absent: the setup state and words, and no
-// nodes.call at all.
+// TestNewNoMacStartsInSetupState holds the startup race fix: when no Mac is picked, New installs the
+// not_configured setup state synchronously, so a connector.status arriving immediately after initialize (before
+// Run's asynchronous first Check) already answers the required setup state and words. The production name closure
+// for an empty machine id returns "" (MachineNamer.Name("") is ""), so the wire status must also omit account/via
+// instead of emitting the malformed " 上的「信息」" suffix.
+func TestNewNoMacStartsInSetupState(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		c := New(Config{Machine: ""}) // no Name injection: the default closure returns cfg.Machine ("")
+		st := c.Status(context.Background())
+		if st.State != StateNotConfigured || st.Error != noMacText {
+			t.Fatalf("iteration %d: immediate status = %+v, want not_configured + %q", i, st, noMacText)
+		}
+		if st.Account != "" || st.Via != "" {
+			t.Fatalf("iteration %d: display fields = account=%q via=%q, want empty", i, st.Account, st.Via)
+		}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := wire["account"]; ok {
+			t.Fatalf("iteration %d: wire status %s must omit account for an empty Mac name", i, raw)
+		}
+		if _, ok := wire["via"]; ok {
+			t.Fatalf("iteration %d: wire status %s must omit via for an empty Mac name", i, raw)
+		}
+	}
+}
+
+// TestNoMacPicked covers the production configuration with config.machines[0] absent: the setup state and words,
+// no nodes.call at all, and the empty-name metadata path (account/via absent from the wire JSON). The production
+// Name closure is namer.Name(machineID), which is "" for an empty id; injecting a display name here is not
+// production-like and previously masked the malformed " 上的「信息」" via.
 func TestNoMacPicked(t *testing.T) {
 	var calls atomic.Int32
 	c := New(Config{
 		Machine: "",
-		Name:    testName(),
+		// Name omitted: New's default closure returns cfg.Machine, the production empty-name path.
 		Nodes: func(context.Context, string, string, any, any) error {
 			calls.Add(1)
 			return nil
@@ -164,15 +198,29 @@ func TestNoMacPicked(t *testing.T) {
 	if st.Error != noMacText {
 		t.Errorf("error = %q, want %q", st.Error, noMacText)
 	}
-	if st.Account != testMacName || st.Via != testMacName+" 上的「信息」" {
-		t.Errorf("display fields: account=%q via=%q", st.Account, st.Via)
+	if st.Account != "" || st.Via != "" {
+		t.Errorf("display fields: account=%q via=%q, want empty", st.Account, st.Via)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wire["account"]; ok {
+		t.Errorf("settled no-Mac wire status %s must omit account", raw)
+	}
+	if _, ok := wire["via"]; ok {
+		t.Errorf("settled no-Mac wire status %s must omit via", raw)
 	}
 	if calls.Load() != 0 {
 		t.Errorf("no-Mac check made %d nodes.call calls, want 0", calls.Load())
 	}
 	d := c.Detail(context.Background())
-	if d.Status != StateNotConfigured || d.Error != noMacText || d.Machine != testMacName {
-		t.Errorf("Detail = %+v", d)
+	if d.Status != StateNotConfigured || d.Error != noMacText || d.Machine != "" {
+		t.Errorf("Detail = %+v, want not_configured + setup text + empty machine", d)
 	}
 }
 
