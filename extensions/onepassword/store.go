@@ -306,10 +306,17 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 	return nil, storeFailure()
 }
 func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire.SecretStoreTarget, string, error) {
-	// Never trigger an unattended desktop prompt during describe: verify desktop authorization first via op whoami.
+	// Never trigger an unattended desktop prompt during describe: verify desktop authorization first.
 	if err, cause := n.checkAuthorized(ctx); err != nil {
 		log.Printf("op.store phase=describe authorized=false code=%s cause=%s prompt=none", opCode(err), opCode(cause))
 		return t, "", storeError(err)
+	}
+	// When relying on the in-process lease (whoami unsupported), cap describe reads to quietOpTimeout so a newly
+	// locked desktop app fails fast and invalidates the lease instead of stalling for the full opTimeout.
+	if n.whoami == whoamiUnsupported {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, quietOpTimeout)
+		defer cancel()
 	}
 	vaults, err := n.vaults(ctx)
 	if err != nil {
@@ -344,6 +351,19 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 		if err, cause := n.checkAuthorized(ctx); err != nil {
 			log.Printf("op.store phase=commit authorized=false code=%s cause=%s prompt=none", opCode(err), opCode(cause))
 			return nil, storeError(err)
+		}
+		// When relying on the in-process lease (whoami unsupported), verify the desktop app is still unlocked with
+		// a bounded read-only probe before mutating 1Password, so a lock during card approval fails fast without
+		// stalling for opTimeout or risking an uncertain write.
+		if n.whoami == whoamiUnsupported {
+			c, cancel := context.WithTimeout(ctx, quietOpTimeout)
+			out, err := n.execOp(c, "vault", "list", "--format", "json")
+			clear(out)
+			cancel()
+			if err != nil {
+				log.Printf("op.store phase=commit probe=vault_list failed code=%s", opCode(err))
+				return nil, storeError(err)
+			}
 		}
 	}
 	item := map[string]json.RawMessage{}

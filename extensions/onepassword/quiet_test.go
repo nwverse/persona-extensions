@@ -518,10 +518,43 @@ func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
 		t.Fatalf("calls after lease invalidation still prompted: %v", p)
 	}
 
-	// 7. 12-hour hard cap stops quiet/store/keepalive without prompting.
+	// 7. Lock during card approval in lease mode: commit's bounded read-only pre-probe fails fast, invalidates
+	//    the lease, and never calls write.
 	cli.set(true)
 	if _, err := n.handle(context.Background(), "item", itemRaw); err != nil {
 		t.Fatalf("second re-authorize: %v", err)
+	}
+	prepOut2, err := n.handle(context.Background(), "store", prepRaw)
+	if err != nil {
+		t.Fatalf("second store prepare: %v", err)
+	}
+	keyRes2 := prepOut2.(wire.SecretStoreResult)
+	sealed2 := sealForNode(t, keyRes2.Key, keyRes2.KeyID, []storeValue{{Name: "credential", Value: []byte("never-written")}})
+	commitRaw2, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "commit", Machine: "box", Session: "s1", Target: canonTarget, KeyID: keyRes2.KeyID, Sealed: sealed2,
+	})
+	writeCalled := false
+	origWrite := n.write
+	n.write = func(ctx context.Context, in []byte, args ...string) ([]byte, error) {
+		writeCalled = true
+		return origWrite(ctx, in, args...)
+	}
+	cli.set(false)
+	if _, err := n.handle(context.Background(), "store", commitRaw2); opCode(err) != codeLocked {
+		t.Fatalf("store commit after lock mid-lease: %v", err)
+	}
+	if writeCalled {
+		t.Fatal("store commit invoked write runner even though app locked mid-lease")
+	}
+	if !n.keepaliveBlocked {
+		t.Fatal("failed commit pre-probe did not invalidate lease")
+	}
+	n.write = origWrite
+
+	// 8. 12-hour hard cap stops quiet/store/keepalive without prompting.
+	cli.set(true)
+	if _, err := n.handle(context.Background(), "item", itemRaw); err != nil {
+		t.Fatalf("third re-authorize: %v", err)
 	}
 	cli.set(false)
 	cli.clearAsked()
