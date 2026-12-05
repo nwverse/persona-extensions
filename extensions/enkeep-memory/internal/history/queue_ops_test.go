@@ -1,0 +1,258 @@
+package history
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+func testTypedQueue(t *testing.T) (*TypedQueue, string) {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewTypedQueue(s.QueueLog()), s.Path("queue.jsonl")
+}
+
+func qItem(chat, day, fp, batch string) QueueItem {
+	return QueueItem{Chat: chat, Day: day, Fingerprint: fp, Era: EraHistory, Source: "synthetic", Batch: batch}
+}
+
+func TestTypedQueueDedupScheduleAckSkipCompact(t *testing.T) {
+	q, path := testTypedQueue(t)
+
+	i1 := qItem("c1", "2025-06-15", "fp-1", "b1")
+	added, err := q.EnqueueIfNew(i1)
+	if err != nil || !added {
+		t.Fatalf("enqueue i1: added=%v err=%v", added, err)
+	}
+	// Identical (chat, day, fp) pending -> suppressed.
+	added, err = q.EnqueueIfNew(i1)
+	if err != nil || added {
+		t.Fatalf("duplicate must be suppressed: added=%v err=%v", added, err)
+	}
+	// Same chat/day but a new fingerprint -> distinct item.
+	i2 := qItem("c1", "2025-06-15", "fp-2", "b1")
+	if added, err := q.EnqueueIfNew(i2); err != nil || !added {
+		t.Fatalf("new fp enqueue: added=%v err=%v", added, err)
+	}
+	i3 := qItem("c2", "2025-06-14", "fp-3", "b1")
+	if added, err := q.EnqueueIfNew(i3); err != nil || !added {
+		t.Fatalf("c2 enqueue: added=%v err=%v", added, err)
+	}
+
+	pending, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 3 {
+		t.Fatalf("pending = %d, want 3", len(pending))
+	}
+	if pending[0].Kind != QueueKindEnqueued || pending[0].EnqueuedAt == "" {
+		t.Fatalf("envelope defaults not applied: %+v", pending[0])
+	}
+
+	// Newest-day-first stable scheduling.
+	batch, err := q.DequeueBatch(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != 2 || batch[0].Fingerprint != "fp-1" || batch[1].Fingerprint != "fp-2" {
+		t.Fatalf("DequeueBatch(2) order = %+v", batch)
+	}
+	all, err := q.DequeueBatch(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all[0].Day != "2025-06-15" || all[2].Day != "2025-06-14" {
+		t.Fatalf("full dequeue order wrong: %+v", all)
+	}
+
+	// Ack i1 removes exactly that key.
+	if err := q.Ack(i1); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := q.PendingCount(); n != 2 {
+		t.Fatalf("after ack pending = %d, want 2", n)
+	}
+	// Skip i3 with a reason.
+	if err := q.Skip(i3, "outside lane scope"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := q.PendingCount(); n != 1 {
+		t.Fatalf("after skip pending = %d, want 1", n)
+	}
+	remaining, _ := q.Pending()
+	if remaining[0].Fingerprint != "fp-2" {
+		t.Fatalf("remaining = %+v", remaining)
+	}
+
+	// Compaction rewrites the log to one enqueue line per pending key.
+	kept, err := q.Compact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 {
+		t.Fatalf("compact kept = %d, want 1", kept)
+	}
+	if lines, err := os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	} else if countLines(string(lines)) != 1 {
+		t.Fatalf("compacted queue must have 1 line, got %d", countLines(string(lines)))
+	}
+	if n, _ := q.PendingCount(); n != 1 {
+		t.Fatalf("pending after compact = %d, want 1", n)
+	}
+
+	// An acked key can be enqueued again (terminal event closed the cycle).
+	if added, err := q.EnqueueIfNew(i1); err != nil || !added {
+		t.Fatalf("re-enqueue after ack: added=%v err=%v", added, err)
+	}
+	if n, _ := q.PendingCount(); n != 2 {
+		t.Fatalf("pending after re-enqueue = %d, want 2", n)
+	}
+}
+
+func TestTypedQueueRepairTornTail(t *testing.T) {
+	q, path := testTypedQueue(t)
+	if _, err := q.EnqueueIfNew(qItem("c1", "2025-06-15", "fp-1", "b")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte(`{"chat":"c2","day":"2025-06-1`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	repaired, err := q.RepairTornTail()
+	if err != nil || !repaired {
+		t.Fatalf("repair = %v,%v", repaired, err)
+	}
+	pending, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Chat != "c1" {
+		t.Fatalf("after repair pending = %+v", pending)
+	}
+}
+
+func TestTypedQueueConcurrentRace(t *testing.T) {
+	q, _ := testTypedQueue(t)
+	const goroutines = 8
+	const perG = 40
+	var enqueued, acked int64
+	var wg sync.WaitGroup
+
+	// Writers: unique (chat, day, fp) keys, a deterministic subset acked, plus readers.
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < perG; i++ {
+				item := qItem("chat-"+strconv.Itoa(g), "2025-06-15", "fp-"+strconv.Itoa(i), "race-batch")
+				added, err := q.EnqueueIfNew(item)
+				if err != nil {
+					t.Errorf("enqueue: %v", err)
+					return
+				}
+				if !added {
+					t.Errorf("unique item must be enqueued")
+					return
+				}
+				atomic.AddInt64(&enqueued, 1)
+				if i%3 == 0 {
+					if err := q.Ack(item); err != nil {
+						t.Errorf("ack: %v", err)
+						return
+					}
+					atomic.AddInt64(&acked, 1)
+				}
+				if _, err := q.Pending(); err != nil {
+					t.Errorf("pending: %v", err)
+					return
+				}
+				if _, err := q.DequeueBatch(5); err != nil {
+					t.Errorf("dequeue: %v", err)
+					return
+				}
+			}
+		}(g)
+	}
+	// A compactor racing the writers exercises the mutex + atomic rewrite path.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if _, err := q.Compact(); err != nil {
+				t.Errorf("compact: %v", err)
+				return
+			}
+		}
+	}()
+	// Pure readers that never mutate.
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				if _, err := q.Pending(); err != nil {
+					t.Errorf("reader pending: %v", err)
+					return
+				}
+				if _, err := q.DequeueBatch(3); err != nil {
+					t.Errorf("reader dequeue: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// After all goroutines join, one final compaction must preserve exactly the set of
+	// unique enqueued keys minus the acked keys (compaction never changes the pending set).
+	kept, err := q.Compact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPending := int(enqueued - acked)
+	if kept != wantPending {
+		t.Fatalf("final compact kept=%d, want %d (enqueued=%d acked=%d)", kept, wantPending, enqueued, acked)
+	}
+	n, err := q.PendingCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != wantPending {
+		t.Fatalf("PendingCount=%d want %d", n, wantPending)
+	}
+}
+
+func countLines(s string) int {
+	n := 0
+	for _, r := range s {
+		if r == '\n' {
+			n++
+		}
+	}
+	return n
+}
+
+// Ensure the queue path lives under the history root as designed.
+func TestTypedQueuePathUnderHistoryDir(t *testing.T) {
+	q, path := testTypedQueue(t)
+	if filepath.Base(path) != "queue.jsonl" {
+		t.Fatalf("queue path = %q", path)
+	}
+	if filepath.Base(filepath.Dir(path)) != "history" {
+		t.Fatalf("queue must live under history/: %q", path)
+	}
+	_ = q
+}
