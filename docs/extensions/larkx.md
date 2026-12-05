@@ -79,6 +79,8 @@ With `agent_reply_in_thread` off, answers to requests outside a topic quote the 
 
 Each send runs at most once per `request_id` (actions) or `client_id` (replies); an action without a `request_id` is refused. When the result is unknown (the request failed, or the answer has no message id), the program returns an error and never retries, because the message may have gone out.
 
+**Scoped Agent communication.** Version 0.4.16 adds the hub-authorized `outbound_send` transport for existing conversation ids. See [transport behavior and limits](../../extensions/larkx/README.md#scoped-agent-communication-0416). The hub setting stays off until approved, and a scoped grant is still required. This transport is separate from the existing `confirm_always` tool path; it does not relax that gate.
+
 **Nothing is marked read.** LarkAgentX's own `lark listen` marks handled messages read; this extension does not, so unread counts in Feishu stay as they are.
 
 ## Markdown rich-text sending

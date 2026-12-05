@@ -1049,6 +1049,17 @@ class RealBackend:
     def chat_info(self, chat):
         return _chat_info(self._client.get_chat_info(chat))
 
+    def outbound_chat(self, chat):
+        """Read-only destination proof from the signed-in account, never inferred from cached messages."""
+        info = self._client.get_chat_info(chat)
+        if not isinstance(info, dict) or str(info.get("id") or "") != chat:
+            return {"scope": "unknown"}
+        kind = info.get("type")
+        scope = "owner_dm" if (type(kind) is int and kind == 1) or kind == "P2P" else "unknown"
+        if (type(kind) is int and kind in (2, 3)) or kind in ("GROUP", "TOPIC_GROUP"):
+            scope = "group"
+        return {"scope": scope, "name": info.get("name") or ""}
+
     def chat_infos(self, chat_ids):
         """Batch chat metadata lookup (PullChatsByIdsRequest): every requested id is present in the result."""
         ids = [str(cid) for cid in dict.fromkeys(chat_ids) if cid]
