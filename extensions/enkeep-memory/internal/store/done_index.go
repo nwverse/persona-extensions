@@ -164,14 +164,14 @@ func (s *Store) invalidateDoneIndex() {
 	if s == nil {
 		return
 	}
-	s.doneIdxMu.Lock()
+	s.doneMu.Lock()
 	s.doneIdx = nil
-	s.doneIdxMu.Unlock()
+	s.doneMu.Unlock()
 }
 
 // ensureDoneIndex returns the cached offset index, rebuilding it when the hot file
-// changed or is missing. Callers normally hold the Store lock; the index has its own leaf
-// mutex so point reads are safe regardless.
+// changed or is missing. The returned index's maps are only safe to read while holding
+// s.doneMu.RLock (append flushes mutate the hot span map in place under the write lock).
 func (s *Store) ensureDoneIndex() (*doneOffsetIndex, error) {
 	path := s.doneIndexPath()
 	fi, statErr := os.Stat(path)
@@ -180,12 +180,19 @@ func (s *Store) ensureDoneIndex() (*doneOffsetIndex, error) {
 	}
 	hotMissing := errors.Is(statErr, os.ErrNotExist)
 
-	s.doneIdxMu.Lock()
-	defer s.doneIdxMu.Unlock()
-	if s.doneIdx != nil {
-		if s.doneIdx.hotMissing == hotMissing && (hotMissing || s.doneIdx.matches(fi)) {
-			return s.doneIdx, nil
-		}
+	s.doneMu.RLock()
+	cur := s.doneIdx
+	if cur != nil && cur.hotMissing == hotMissing && (hotMissing || cur.matches(fi)) {
+		s.doneMu.RUnlock()
+		return cur, nil
+	}
+	s.doneMu.RUnlock()
+
+	s.doneMu.Lock()
+	defer s.doneMu.Unlock()
+	// Double-check after acquiring the write lock: another goroutine may have rebuilt.
+	if s.doneIdx != nil && s.doneIdx.hotMissing == hotMissing && (hotMissing || s.doneIdx.matches(fi)) {
+		return s.doneIdx, nil
 	}
 
 	idx := &doneOffsetIndex{hotMissing: hotMissing, spans: map[string]byteSpan{}, archives: map[string]string{}}
@@ -221,6 +228,63 @@ func (s *Store) ensureDoneIndex() (*doneOffsetIndex, error) {
 	idx.archives = archives
 	s.doneIdx = idx
 	return idx, nil
+}
+
+// doneHotSpan is one hot-index entry snapshot (key + byte span).
+type doneHotSpan struct {
+	key  string
+	span byteSpan
+}
+
+// doneHotSnapshot returns a copy of the current hot span entries under the leaf read
+// lock, so callers can iterate and do file I/O without holding the lock and without
+// racing an append flush that adds spans to the live map.
+func (s *Store) doneHotSnapshot() []doneHotSpan {
+	s.doneMu.RLock()
+	defer s.doneMu.RUnlock()
+	idx := s.doneIdx
+	if idx == nil || idx.hotMissing || len(idx.spans) == 0 {
+		return nil
+	}
+	out := make([]doneHotSpan, 0, len(idx.spans))
+	for k, sp := range idx.spans {
+		out = append(out, doneHotSpan{key: k, span: sp})
+	}
+	return out
+}
+
+// doneOverlaySnapshot returns a copy of the overlay records and key set under the leaf
+// read lock. The returned *Done pointers are shared (callers in production hold the
+// Store lock and own State mutation); the slice/map themselves are safe to iterate after
+// the lock is released.
+func (s *Store) doneOverlaySnapshot() ([]*Done, map[string]bool) {
+	s.doneMu.RLock()
+	defer s.doneMu.RUnlock()
+	keys := make(map[string]bool, len(s.S.Done))
+	recs := make([]*Done, 0, len(s.S.Done))
+	for k, d := range s.S.Done {
+		if d != nil {
+			keys[k] = true
+			recs = append(recs, d)
+		}
+	}
+	return recs, keys
+}
+
+// readDoneSpanFromFile decodes one record at span from an already-open hot file handle.
+func readDoneSpanFromFile(f *os.File, span byteSpan) (*Done, error) {
+	if span.length <= 0 {
+		return nil, nil
+	}
+	buf := make([]byte, span.length)
+	if _, err := io.ReadFull(io.NewSectionReader(f, span.off, int64(span.length)), buf); err != nil {
+		return nil, err
+	}
+	var d Done
+	if err := json.Unmarshal(bytes.TrimSpace(buf), &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
 }
 
 func readDoneAtSpan(path string, span byteSpan) (*Done, error) {
@@ -273,22 +337,55 @@ func (s *Store) readArchivedDone(segmentBase, key string) (*Done, error) {
 
 // DoneGet resolves one Done record by key with bounded memory: the live overlay map first
 // (records written this process), then the byte-offset index of done-index.jsonl (one
-// ReadAt + decode), then the archive monthly segment that owns the key.
+// ReadAt + decode), then the archive monthly segment that owns the key. All in-memory
+// map reads happen under doneMu.RLock; file I/O runs after the lock is released.
 func (s *Store) DoneGet(key string) (*Done, bool, error) {
 	if s == nil || s.S == nil || key == "" {
 		return nil, false, nil
 	}
+	hasIndex := s.HasDoneIndex()
+
+	var idxPtr *doneOffsetIndex
+	s.doneMu.RLock()
 	if d := s.S.Done[key]; d != nil {
+		s.doneMu.RUnlock()
 		return d, true, nil
 	}
-	if !s.HasDoneIndex() {
+	var span byteSpan
+	hasSpan := false
+	var seg string
+	hasSeg := false
+	idxPtr = s.doneIdx
+	if idxPtr != nil {
+		if sp, ok := idxPtr.spans[key]; ok {
+			span, hasSpan = sp, true
+		}
+		if sg, ok := idxPtr.archives[key]; ok {
+			seg, hasSeg = sg, true
+		}
+	}
+	s.doneMu.RUnlock()
+
+	if !hasIndex {
 		return nil, false, nil
 	}
-	idx, err := s.ensureDoneIndex()
-	if err != nil {
-		return nil, false, err
+	// The index may not be built yet; ensure builds it and refreshes the cached maps.
+	if idxPtr == nil && !hasSpan && !hasSeg {
+		if _, err := s.ensureDoneIndex(); err != nil {
+			return nil, false, err
+		}
+		s.doneMu.RLock()
+		if idx := s.doneIdx; idx != nil {
+			if sp, ok := idx.spans[key]; ok {
+				span, hasSpan = sp, true
+			}
+			if sg, ok := idx.archives[key]; ok {
+				seg, hasSeg = sg, true
+			}
+		}
+		s.doneMu.RUnlock()
 	}
-	if span, ok := idx.spans[key]; ok {
+	if hasSpan {
 		d, err := readDoneAtSpan(s.doneIndexPath(), span)
 		if err != nil {
 			return nil, false, err
@@ -297,7 +394,7 @@ func (s *Store) DoneGet(key string) (*Done, bool, error) {
 			return d, true, nil
 		}
 	}
-	if seg, ok := idx.archives[key]; ok {
+	if hasSeg {
 		d, err := s.readArchivedDone(seg, key)
 		if err != nil {
 			return nil, false, err
@@ -315,22 +412,38 @@ func (s *Store) DoneHas(key string) (bool, error) {
 	return ok, err
 }
 
-// DoneCount returns the number of effective Done keys (hot index keys plus archive-only
-// keys), for diagnostics and memory reports.
+// DoneCount returns the number of effective unique Done keys across the live overlay,
+// the hot done-index spans and the archive segment key map (overlay wins; hot overrides
+// archive), for diagnostics and memory reports. All map reads are under doneMu.RLock.
 func (s *Store) DoneCount() (int, error) {
 	if s == nil || s.S == nil {
 		return 0, nil
 	}
 	if !s.HasDoneIndex() {
-		return len(s.S.Done), nil
+		s.doneMu.RLock()
+		n := len(s.S.Done)
+		s.doneMu.RUnlock()
+		return n, nil
 	}
-	idx, err := s.ensureDoneIndex()
-	if err != nil {
+	if _, err := s.ensureDoneIndex(); err != nil {
 		return 0, err
 	}
-	n := len(idx.spans)
-	for k := range idx.archives {
-		if _, hot := idx.spans[k]; !hot {
+	s.doneMu.RLock()
+	defer s.doneMu.RUnlock()
+	n := len(s.S.Done) // overlay keys are the newest and always count
+	if idx := s.doneIdx; idx != nil {
+		for k := range idx.spans {
+			if _, overlay := s.S.Done[k]; !overlay {
+				n++
+			}
+		}
+		for k := range idx.archives {
+			if _, hot := idx.spans[k]; hot {
+				continue
+			}
+			if _, overlay := s.S.Done[k]; overlay {
+				continue
+			}
 			n++
 		}
 	}
@@ -352,23 +465,18 @@ func (s *Store) DoneHasChat(chat, step string) (bool, error) {
 }
 
 // RangeDone streams the effective Done set in O(1) record memory: the current overlay
-// snapshot first, then the latest hot-index record per key via ReadAt, then archive
-// segments line by line (keys already present in the hot index or overlay are skipped).
-// Returning ErrStopStream from fn stops the scan cleanly.
+// snapshot first, then the latest hot-index record per key via a single shared file
+// handle (ReadAt per span — no per-record open/close), then archive segments line by
+// line. Keys present in the overlay or hot index are skipped; archive keys are de-duplicated
+// across monthly segments (a key may be copied into more than one segment by rewrites).
+// All map snapshots are taken under doneMu.RLock and the lock is released before file I/O
+// and before invoking fn, so a callback that calls PutDone/Save (append flush) cannot
+// race or corrupt the iteration. Returning ErrStopStream from fn stops the scan cleanly.
 func (s *Store) RangeDone(fn func(*Done) error) error {
 	if s == nil || s.S == nil || fn == nil {
 		return nil
 	}
-	// Snapshot the overlay so records added by the callback (e.g. Revalidate persisting a
-	// refreshed Ruleset via PutDone) are not visited twice by map iteration.
-	overlay := make([]*Done, 0, len(s.S.Done))
-	overlayKeys := map[string]bool{}
-	for k, d := range s.S.Done {
-		if d != nil {
-			overlay = append(overlay, d)
-			overlayKeys[k] = true
-		}
-	}
+	overlay, overlayKeys := s.doneOverlaySnapshot()
 	for _, d := range overlay {
 		if err := fn(d); err != nil {
 			if errors.Is(err, ErrStopStream) {
@@ -380,25 +488,40 @@ func (s *Store) RangeDone(fn func(*Done) error) error {
 	if !s.HasDoneIndex() {
 		return nil
 	}
-	idx, err := s.ensureDoneIndex()
-	if err != nil {
+	if _, err := s.ensureDoneIndex(); err != nil {
 		return err
 	}
-	for key, span := range idx.spans {
-		if overlayKeys[key] {
-			continue
-		}
-		d, err := readDoneAtSpan(s.doneIndexPath(), span)
+	hot := s.doneHotSnapshot()
+	hotKeys := make(map[string]bool, len(hot))
+	for _, h := range hot {
+		hotKeys[h.key] = true
+	}
+	if len(hot) > 0 {
+		f, err := os.Open(s.doneIndexPath())
 		if err != nil {
 			return err
 		}
-		if d == nil {
-			continue
-		}
-		if err := fn(d); err != nil {
-			if errors.Is(err, ErrStopStream) {
-				return nil
+		for _, h := range hot {
+			if overlayKeys[h.key] {
+				continue
 			}
+			d, rerr := readDoneSpanFromFile(f, h.span)
+			if rerr != nil {
+				_ = f.Close()
+				return rerr
+			}
+			if d == nil {
+				continue
+			}
+			if err := fn(d); err != nil {
+				_ = f.Close()
+				if errors.Is(err, ErrStopStream) {
+					return nil
+				}
+				return err
+			}
+		}
+		if err := f.Close(); err != nil {
 			return err
 		}
 	}
@@ -407,15 +530,22 @@ func (s *Store) RangeDone(fn func(*Done) error) error {
 		return err
 	}
 	sort.Strings(segs)
+	// seenArchive de-duplicates the same key across segments; hot/overlay keys are
+	// already represented by newer records and are skipped.
+	seenArchive := map[string]bool{}
 	for _, seg := range segs {
 		err := streamGzipJSONL(seg, func(line []byte) error {
 			var d Done
 			if err := json.Unmarshal(line, &d); err != nil {
 				return nil
 			}
-			if _, hot := idx.spans[d.Key]; hot || overlayKeys[d.Key] {
+			if d.Key == "" {
 				return nil
 			}
+			if hotKeys[d.Key] || overlayKeys[d.Key] || seenArchive[d.Key] {
+				return nil
+			}
+			seenArchive[d.Key] = true
 			return fn(&d)
 		})
 		if err != nil {
@@ -430,11 +560,15 @@ func (s *Store) RangeDone(fn func(*Done) error) error {
 
 // PutDone upserts a Done record into the live overlay and marks it for the next durable
 // append flush. All production Done writes go through here (or direct inline-map writes
-// in non-tiered test stores, which Save persists via state.json as before).
+// in non-tiered test stores, which Save persists via state.json as before). The overlay
+// and dirty maps are guarded by doneMu so concurrent DoneGet/RangeDone/DoneCount readers
+// stay race-free.
 func (s *Store) PutDone(d *Done) {
 	if s == nil || s.S == nil || d == nil || d.Key == "" {
 		return
 	}
+	s.doneMu.Lock()
+	defer s.doneMu.Unlock()
 	if s.S.Done == nil {
 		s.S.Done = map[string]*Done{}
 	}
@@ -465,19 +599,31 @@ func encodeDoneLine(d *Done, cutoffShown string) ([]byte, error) {
 
 // flushDoneOverlayLocked appends all dirty overlay Done records to done-index.jsonl as
 // an upsert log (the offset index updates in place; the next compaction rewrites a
-// de-duplicated, Shown-stripped sorted file). Call with the Store lock held.
+// de-duplicated, Shown-stripped sorted file). Production callers hold the Store lock; the
+// Done subsystem leaf write lock is held for the whole append+commit so that concurrent
+// index rebuilds cannot scan/truncate a file mid-append and concurrent readers never see
+// a half-updated index.
 func (s *Store) flushDoneOverlayLocked() error {
-	if s == nil || s.Dir == "" || s.S == nil || len(s.doneDirty) == 0 {
+	if s == nil || s.Dir == "" || s.S == nil {
 		return nil
 	}
-	keys := make([]string, 0, len(s.doneDirty))
+	s.doneMu.Lock()
+	defer s.doneMu.Unlock()
+	if len(s.doneDirty) == 0 {
+		return nil
+	}
+	type pending struct {
+		key string
+		d   *Done
+	}
+	var pend []pending
 	for k := range s.doneDirty {
-		if s.S.Done[k] != nil {
-			keys = append(keys, k)
+		if d := s.S.Done[k]; d != nil {
+			pend = append(pend, pending{k, d})
 		}
 	}
-	sort.Strings(keys)
-	if len(keys) == 0 {
+	sort.Slice(pend, func(i, j int) bool { return pend[i].key < pend[j].key })
+	if len(pend) == 0 {
 		s.doneDirty = map[string]struct{}{}
 		return nil
 	}
@@ -501,9 +647,8 @@ func (s *Store) flushDoneOverlayLocked() error {
 		span byteSpan
 	}
 	var appended []appendedSpan
-	for _, k := range keys {
-		d := s.S.Done[k]
-		line, err := encodeDoneLine(d, cutoffShown)
+	for _, p := range pend {
+		line, err := encodeDoneLine(p.d, cutoffShown)
 		if err != nil {
 			_ = f.Close()
 			return err
@@ -518,7 +663,7 @@ func (s *Store) flushDoneOverlayLocked() error {
 		// The encoded line ends with exactly one '\n'; the span covers the JSON bytes.
 		recLen := int64(len(bytes.TrimRight(line, "\r\n")))
 		if recLen <= math.MaxInt32 {
-			appended = append(appended, appendedSpan{key: k, span: byteSpan{off: start, length: int32(recLen)}})
+			appended = append(appended, appendedSpan{key: p.key, span: byteSpan{off: start, length: int32(recLen)}})
 		}
 	}
 	if err := f.Sync(); err != nil {
@@ -529,12 +674,9 @@ func (s *Store) flushDoneOverlayLocked() error {
 		return err
 	}
 	_ = SyncDir(filepath.Dir(path))
-	// Update the cached index in place so subsequent point queries see the appended
-	// records without a full rescan.
-	s.doneIdxMu.Lock()
+	// Commit the new spans under the same write lock (held for the whole flush).
 	if s.doneIdx != nil && !s.doneIdx.hotMissing {
-		fi, serr := os.Stat(path)
-		if serr == nil {
+		if fi, serr := os.Stat(path); serr == nil {
 			s.doneIdx.fi = fi
 			s.doneIdx.size = fi.Size()
 			s.doneIdx.modTime = fi.ModTime()
@@ -547,9 +689,8 @@ func (s *Store) flushDoneOverlayLocked() error {
 	} else {
 		s.doneIdx = nil
 	}
-	s.doneIdxMu.Unlock()
-	for _, k := range keys {
-		delete(s.doneDirty, k)
+	for _, p := range pend {
+		delete(s.doneDirty, p.key)
 	}
 	return nil
 }
@@ -571,6 +712,7 @@ func (s *Store) ScrubDoneByChat(match func(chat string) bool) (dropped []*Done, 
 	if s == nil || s.S == nil || match == nil {
 		return nil, 0, nil
 	}
+	s.doneMu.Lock()
 	for k, d := range s.S.Done {
 		if d != nil && match(d.Chat) {
 			dropped = append(dropped, d)
@@ -580,6 +722,7 @@ func (s *Store) ScrubDoneByChat(match func(chat string) bool) (dropped []*Done, 
 			}
 		}
 	}
+	s.doneMu.Unlock()
 	if !s.HasDoneIndex() {
 		return dropped, 0, nil
 	}
@@ -651,8 +794,7 @@ func (s *Store) partitionDoneForCompact(doneShownCut, doneArchCut string, hadDon
 		}
 		return coldByMonth, hot, nil
 	}
-	idx, err := s.ensureDoneIndex()
-	if err != nil {
+	if _, err := s.ensureDoneIndex(); err != nil {
 		return nil, nil, err
 	}
 	overlay := map[string]*Done{}
@@ -661,15 +803,26 @@ func (s *Store) partitionDoneForCompact(doneShownCut, doneArchCut string, hadDon
 			overlay[k] = d
 		}
 	}
-	for key, span := range idx.spans {
-		if _, ok := overlay[key]; ok {
-			continue
+	hotSpans := s.doneHotSnapshot()
+	if len(hotSpans) > 0 {
+		f, err := os.Open(s.doneIndexPath())
+		if err != nil {
+			return nil, nil, err
 		}
-		d, rerr := readDoneAtSpan(s.doneIndexPath(), span)
-		if rerr != nil {
-			return nil, nil, rerr
+		for _, h := range hotSpans {
+			if _, ok := overlay[h.key]; ok {
+				continue
+			}
+			d, rerr := readDoneSpanFromFile(f, h.span)
+			if rerr != nil {
+				_ = f.Close()
+				return nil, nil, rerr
+			}
+			consider(d, false)
 		}
-		consider(d, false)
+		if err := f.Close(); err != nil {
+			return nil, nil, err
+		}
 	}
 	for k, d := range overlay {
 		consider(d, inlineDoneKeys[k])

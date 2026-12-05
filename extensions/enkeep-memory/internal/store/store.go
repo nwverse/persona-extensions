@@ -601,12 +601,13 @@ type Store struct {
 	evRotateMax    int64
 
 	// On-demand tiered Done index, v3 Items sidecar, and Quotes sidecar state (managed in tiering.go & sidecar_index.go).
-	doneRefs     int
-	doneArchived map[string]bool
-	// H1 Done byte-offset index (done_index.go): derived key->span cache and the overlay
-	// keys waiting for the append flush. doneIdxMu is a leaf lock; Store.mu guards the
-	// overlay/dirty maps and the acquisition refcount as before.
-	doneIdxMu    sync.RWMutex
+	doneRefs int
+	// doneMu is the leaf RWMutex for the Done subsystem (done_index.go): it guards the
+	// derived offset index pointer/maps and the in-process overlay (S.Done) / doneDirty
+	// maps used by the Done query and append helpers. Production callers also hold
+	// Store.mu for the coarse State lock; the leaf lock keeps index queries safe under
+	// concurrent readers and append flushes (exercised by the -race tests).
+	doneMu       sync.RWMutex
 	doneIdx      *doneOffsetIndex
 	doneDirty    map[string]struct{}
 	itemsRefs    int

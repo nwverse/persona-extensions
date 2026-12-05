@@ -597,11 +597,20 @@ func (s *Store) AcquireDone() (func(), error) {
 			if !s.NoEvents {
 				_ = s.flushDoneOverlayLocked()
 			}
-			s.S.Done = map[string]*Done{}
-			s.doneDirty = map[string]struct{}{}
-			s.doneArchived = nil
+			s.resetDoneOverlay()
 		}
 	}, nil
+}
+
+// resetDoneOverlay drops the in-process Done overlay and dirty set after the outermost
+// acquisition or after CompactState has rewritten the sidecars. The derived offset index
+// is kept unless the caller invalidated it after a file rewrite; the next query rebuilds
+// it if needed.
+func (s *Store) resetDoneOverlay() {
+	s.doneMu.Lock()
+	s.S.Done = map[string]*Done{}
+	s.doneDirty = map[string]struct{}{}
+	s.doneMu.Unlock()
 }
 
 func internDone(d *Done) {
@@ -1593,22 +1602,13 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	} else {
 		st.Items = map[string]*Item{}
 	}
-	// Mark archived done keys so Save/releaseDone keeps them out of done-index.jsonl and state.json.
-	if s.doneArchived == nil {
-		s.doneArchived = map[string]bool{}
-	}
-	for _, list := range coldDoneByMonth {
-		for _, d := range list {
-			s.doneArchived[d.Key] = true
-		}
-	}
-	if s.doneRefs > 0 {
-		st.Done = hotDone
-	} else {
-		// done-index.jsonl was just written above; clear st.Done so Save does not redundantly reload it.
-		st.Done = map[string]*Done{}
-		s.doneArchived = nil
-	}
+	// PR-R1 P0-2: done-index.jsonl and the monthly archives were just rewritten and the
+	// offset index invalidated. Never re-materialize the whole hot partition into
+	// st.Done (that would put the full table back on the heap and defeat H1), and drop
+	// the overlay/dirty set so the Save() below cannot append dirty keys as duplicate
+	// lines. The nested AcquireDone release (doneRefs still > 0 here) must not flush a
+	// stale overlay either; the outer acquisition's release sees an empty dirty set.
+	s.resetDoneOverlay()
 
 	rep.LiveEntriesAfter = 0
 	for _, e := range st.Entries {
