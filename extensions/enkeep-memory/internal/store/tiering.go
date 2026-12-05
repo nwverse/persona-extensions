@@ -559,16 +559,27 @@ func writeItemsSidecarAtomic(path string, items map[string]*Item) error {
 	return nil
 }
 
-// AcquireDone transparently loads done-index.jsonl (plus cold archive/done-*.jsonl.gz) into s.S.Done
-// when tiering is active, and returns a release function that persists updates and frees s.S.Done from heap
-// when the outermost acquisition finishes. For non-tiered legacy states, AcquireDone is a zero-cost no-op.
+// AcquireDone activates the Done sidecar for a run. Since PR-H1 it no longer bulk-loads
+// done-index.jsonl plus every archive segment into s.S.Done: a key->byte-offset index
+// (done_index.go) serves point queries through DoneGet and full scans through RangeDone,
+// keeping heap bounded at 150k+ records. s.S.Done stays the small overlay of records
+// written or updated during the acquisition (PutDone); the outermost release flushes those
+// as streaming append upserts and drops the overlay. For non-tiered legacy states (no
+// done-index and no archive segments) AcquireDone is a zero-cost no-op and s.S.Done remains
+// the full inline map persisted inside state.json.
 // Call with the store's lock held.
 func (s *Store) AcquireDone() (func(), error) {
 	if s == nil || s.S == nil || !s.HasDoneIndex() {
 		return func() {}, nil
 	}
 	if s.doneRefs == 0 {
-		if err := s.loadDoneIntoState(); err != nil {
+		if s.S.Done == nil {
+			s.S.Done = map[string]*Done{}
+		}
+		if s.doneDirty == nil {
+			s.doneDirty = map[string]struct{}{}
+		}
+		if _, err := s.ensureDoneIndex(); err != nil {
 			return func() {}, err
 		}
 	}
@@ -584,67 +595,13 @@ func (s *Store) AcquireDone() (func(), error) {
 		}
 		if s.doneRefs == 0 {
 			if !s.NoEvents {
-				_ = s.saveDoneIndexLocked()
+				_ = s.flushDoneOverlayLocked()
 			}
 			s.S.Done = map[string]*Done{}
+			s.doneDirty = map[string]struct{}{}
 			s.doneArchived = nil
 		}
 	}, nil
-}
-
-func (s *Store) loadDoneIntoState() error {
-	if s.S.Done == nil {
-		s.S.Done = map[string]*Done{}
-	}
-	// Preserve any in-memory entries added before AcquireDone was called.
-	inMem := s.S.Done
-	loaded := make(map[string]*Done, len(inMem))
-	archived := map[string]bool{}
-
-	segs, err := filepath.Glob(filepath.Join(s.archiveDir(), "done-*.jsonl.gz"))
-	if err != nil {
-		return err
-	}
-	sort.Strings(segs)
-	for _, seg := range segs {
-		if err := streamGzipJSONL(seg, func(line []byte) error {
-			var d Done
-			if err := json.Unmarshal(line, &d); err != nil {
-				return err
-			}
-			if d.Key != "" {
-				internDone(&d)
-				loaded[d.Key] = &d
-				archived[d.Key] = true
-			}
-			return nil
-		}); err != nil {
-			return fmt.Errorf("load %s: %w", filepath.Base(seg), err)
-		}
-	}
-	if err := streamPlainJSONL(s.doneIndexPath(), func(line []byte) error {
-		var d Done
-		if err := json.Unmarshal(line, &d); err != nil {
-			return err
-		}
-		if d.Key != "" {
-			internDone(&d)
-			loaded[d.Key] = &d
-			delete(archived, d.Key)
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("load done-index.jsonl: %w", err)
-	}
-	for k, v := range inMem {
-		if v != nil {
-			loaded[k] = v
-			delete(archived, k)
-		}
-	}
-	s.S.Done = loaded
-	s.doneArchived = archived
-	return nil
 }
 
 func internDone(d *Done) {
@@ -656,65 +613,14 @@ func internDone(d *Done) {
 	d.Tier = internStr(d.Tier)
 }
 
+// saveDoneIndexIfLoaded persists overlay Done writes at Save() checkpoints. Under the H1
+// index the durable path is an append-only upsert log (flushDoneOverlayLocked); the
+// de-duplicated, Shown-stripped sorted rewrite is CompactState's job.
 func (s *Store) saveDoneIndexIfLoaded() error {
-	if s.doneRefs > 0 {
-		return s.saveDoneIndexLocked()
-	}
-	if len(s.S.Done) == 0 {
+	if s == nil || s.Dir == "" || !s.HasDoneIndex() {
 		return nil
 	}
-	// Caller added entries to s.S.Done while done-index was not loaded: merge them safely.
-	extra := s.S.Done
-	s.S.Done = map[string]*Done{}
-	if err := s.loadDoneIntoState(); err != nil {
-		s.S.Done = extra
-		return err
-	}
-	for k, v := range extra {
-		if v != nil {
-			s.S.Done[k] = v
-			delete(s.doneArchived, k)
-		}
-	}
-	err := s.saveDoneIndexLocked()
-	s.S.Done = map[string]*Done{}
-	s.doneArchived = nil
-	return err
-}
-
-func (s *Store) saveDoneIndexLocked() error {
-	if s.Dir == "" {
-		return nil
-	}
-	cutoffShown := addDaysStr(s.referenceDay(), -HotDoneShownDays)
-	var keys []string
-	for k, d := range s.S.Done {
-		if d == nil {
-			continue
-		}
-		if s.doneArchived != nil && s.doneArchived[k] {
-			continue
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return writePlainJSONLAtomic(s.doneIndexPath(), func(enc *json.Encoder) error {
-		for _, k := range keys {
-			d := s.S.Done[k]
-			if d.Day != "" && cutoffShown != "" && d.Day < cutoffShown && len(d.Shown) > 0 {
-				cp := *d
-				cp.Shown = nil
-				if err := enc.Encode(&cp); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := enc.Encode(d); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return s.flushDoneOverlayLocked()
 }
 
 func (s *Store) referenceDay() string {
@@ -936,6 +842,8 @@ func (s *Store) ScrubColdArchivesWithQuotes(from func(ref string) bool, droppedD
 				err = errors.Join(err, rerr)
 			}
 		}
+		// The archive key->segment index is now stale; rebuild on the next Done query.
+		s.invalidateDoneIndex()
 	}
 
 	// 2. archive/digests-*.jsonl.gz
@@ -1352,31 +1260,11 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 		}
 	}
 
-	// 2. Done (all moved out of state.json -> done-index.jsonl; >30d strip Shown; >90d -> archive/done-YYYY-MM.jsonl.gz)
-	coldDoneByMonth := map[string][]*Done{}
-	hotDone := map[string]*Done{}
-	for k, d := range st.Done {
-		if d == nil {
-			continue
-		}
-		if s.doneArchived != nil && s.doneArchived[k] {
-			continue
-		}
-		cp := *d
-		if cp.Day != "" && cp.Day < doneShownCut && len(cp.Shown) > 0 {
-			cp.Shown = nil
-			rep.DoneShownStripped++
-		}
-		if cp.Day != "" && cp.Day < doneArchCut {
-			m := monthOfDay(cp.Day)
-			coldDoneByMonth[m] = append(coldDoneByMonth[m], &cp)
-			rep.DoneArchived++
-		} else {
-			hotDone[k] = &cp
-		}
-		if !hadDoneIndex || inlineDoneKeys[k] {
-			rep.DoneMoved++
-		}
+	// 2. Done (all moved out of state.json -> done-index.jsonl; >30d strip Shown; >90d -> archive/done-YYYY-MM.jsonl.gz).
+	// PR-H1: the partition streams the byte-offset index instead of the fully loaded map.
+	coldDoneByMonth, hotDone, err := s.partitionDoneForCompact(doneShownCut, doneArchCut, hadDoneIndex, inlineDoneKeys, rep)
+	if err != nil {
+		return nil, err
 	}
 
 	// 3. Items (> 60d and terminal status -> archive/items-cold.jsonl.gz; all remaining v3 Items -> items-v3.json)
@@ -1633,6 +1521,9 @@ func (s *Store) CompactState(asOf string, dry bool) (_ *CompactStateReport, retE
 	}); err != nil {
 		return nil, fmt.Errorf("write done-index.jsonl: %w", err)
 	}
+	// The atomic rename changed identity/size; drop the H1 offset index so the next
+	// AcquireDone rebuilds spans and archive keys from the new layout.
+	s.invalidateDoneIndex()
 
 	// Write items-v3.json sidecar (always created so HasItemsSidecar activates tiering cleanly).
 	if err := writeItemsSidecarAtomic(s.itemsSidecarPath(), hotItems); err != nil {

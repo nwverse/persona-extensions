@@ -986,7 +986,14 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 			}
 			body := schema.Must(in)
 			key := hash("weekly", week, body, schema.WeeklyPrompt)[:20]
-			needModel := m != nil && c.St.S.Done[key] == nil
+			_, doneOK, doneErr := c.St.DoneGet(key)
+			if doneErr != nil {
+				releaseDone()
+				releaseItems()
+				c.St.Unlock()
+				return doneErr
+			}
+			needModel := m != nil && !doneOK
 			jobs = append(jobs, clusterJob{ids: ids, reqBody: body, key: key, needModel: needModel})
 		}
 	}
@@ -1050,7 +1057,7 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 		if jb.needModel {
 			if jb.rawResp != "" {
 				raw, _ := c.St.PutRaw(jb.key, []byte(jb.rawResp))
-				c.St.S.Done[jb.key] = &store.Done{Key: jb.key, Step: "weekly", Day: week, At: c.now().UTC().Format(time.RFC3339), Raw: raw, Prompt: schema.WeeklyPrompt, Ruleset: schema.Ruleset}
+				c.St.PutDone(&store.Done{Key: jb.key, Step: "weekly", Day: week, At: c.now().UTC().Format(time.RFC3339), Raw: raw, Prompt: schema.WeeklyPrompt, Ruleset: schema.Ruleset})
 			} else {
 				if jb.modelErr != nil && !errors.Is(jb.modelErr, model.ErrUnavailable) {
 					run.Notes = append(run.Notes, "周级合并：模型出错 "+jb.modelErr.Error())
@@ -1328,18 +1335,20 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	owner := c.ownerNames(ctx)
 	k := c.knownEntities(ctx)
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}
-	for _, d := range c.St.S.Done {
+	// PR-H1: stream the indexed Done set instead of the fully loaded map; each replayed
+	// record's refreshed Ruleset is upserted through PutDone and flushed at release.
+	rangeErr := c.St.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" || d.Ruleset == schema.Ruleset {
-			continue
+			return nil
 		}
 		raw, err := c.St.Raw(d.Raw)
 		if err != nil {
-			continue
+			return nil
 		}
 		kind, id, _ := strings.Cut(d.Chat, "/")
 		u, ok, err := c.unit(ctx, kind, wire.KBEntry{ID: id}, d.Day)
 		if err != nil || !ok {
-			continue
+			return nil
 		}
 		dec := triage.Decision{Chat: d.Chat, Shown: map[int]bool{}, Tier: d.Tier}
 		for _, n := range d.Shown {
@@ -1347,7 +1356,12 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 		}
 		c.ingest(c.builder(d.Day, owner), &u, dec, owner, k, string(raw), d, run, c.storedRewrite(d))
 		d.Ruleset = schema.Ruleset
+		c.St.PutDone(d)
 		replayed++
+		return nil
+	})
+	if rangeErr != nil {
+		return replayed, rangeErr
 	}
 	return replayed, c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
 }

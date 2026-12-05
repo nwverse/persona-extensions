@@ -664,8 +664,12 @@ func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u
 
 func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack) error {
 	req, key := c.digestRequest(b, u, d, owner, k)
-	if done := c.St.S.Done[key]; done != nil {
-		if c.replayForcedWithTrack(b, u, d, owner, k, done, run, recTrack) {
+	cached, doneOK, doneErr := c.St.DoneGet(key)
+	if doneErr != nil {
+		return doneErr
+	}
+	if doneOK {
+		if c.replayForcedWithTrack(b, u, d, owner, k, cached, run, recTrack) {
 			return nil
 		}
 		run.Counts["digest_unchanged"]++
@@ -700,7 +704,7 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 		return out, true
 	}
 	c.ingestWithTrack(b, u, d, owner, k, resp.Text, done, run, fix, recTrack)
-	c.St.S.Done[key] = done
+	c.St.PutDone(done)
 	run.Counts["digested"]++
 	return nil
 }
@@ -1899,12 +1903,7 @@ func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingD
 	dirty := c.St != nil && c.St.S != nil && c.St.S.DirtyRecordings[recID] != ""
 	hasPriorDone := false
 	if c.St != nil && c.St.S != nil {
-		for _, dn := range c.St.S.Done {
-			if dn != nil && dn.Step == "daily" && dn.Chat == u.Ref {
-				hasPriorDone = true
-				break
-			}
-		}
+		hasPriorDone, _ = c.St.DoneHasChat(u.Ref, "daily")
 	}
 	prior := c.soleRecordingCandidates(u.Ref, ver, upgraded || dirty, hasPriorDone)
 	return &recordingDigestTrack{

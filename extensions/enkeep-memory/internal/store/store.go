@@ -603,6 +603,12 @@ type Store struct {
 	// On-demand tiered Done index, v3 Items sidecar, and Quotes sidecar state (managed in tiering.go & sidecar_index.go).
 	doneRefs     int
 	doneArchived map[string]bool
+	// H1 Done byte-offset index (done_index.go): derived key->span cache and the overlay
+	// keys waiting for the append flush. doneIdxMu is a leaf lock; Store.mu guards the
+	// overlay/dirty maps and the acquisition refcount as before.
+	doneIdxMu    sync.RWMutex
+	doneIdx      *doneOffsetIndex
+	doneDirty    map[string]struct{}
 	itemsRefs    int
 	itemsIdxMu   sync.RWMutex
 	itemsIdx     *fileOffsetIndex
