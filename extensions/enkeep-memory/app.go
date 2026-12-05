@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
@@ -124,6 +125,12 @@ type app struct {
 	rbJobsWG               sync.WaitGroup         // tracks active rulebook-jobs polling goroutine
 	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
 	mainSessionResolver    func(context.Context) (string, error)
+
+	// History Lane H2 sidecar root (history/ under the data dir), lazily opened only when
+	// history_lane.enabled is true and a chats kb.changed hint arrives. Nil until then, so
+	// a default install creates no history/ directory and performs zero sidecar writes.
+	histMu    sync.Mutex
+	histStore *history.Store
 }
 
 const (
@@ -1236,7 +1243,12 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 		a.mu.Lock()
 		a.changed++
 		a.mu.Unlock()
-		var e wire.KBChangedEvent
+		// The wire event is {kind, id, what}; decode a superset that also accepts an
+		// optional source hint so future/extended payloads can filter at event time.
+		var e struct {
+			wire.KBChangedEvent
+			Source string `json:"source"`
+		}
 		if len(params) > 0 && json.Unmarshal(params, &e) == nil {
 			kind := strings.ToLower(strings.TrimSpace(e.Kind))
 			if (kind == "recordings" || kind == "recording") && strings.TrimSpace(e.ID) != "" {
@@ -1248,6 +1260,9 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 				}
 				a.markRecordingDirty(strings.TrimSpace(e.ID), reason)
 			}
+			// H2 History Lane: durable chats message-change hint. Disabled by default and
+			// fully best-effort; the watermark/fingerprint reconciliation is authoritative.
+			a.noteHistoryDirty(e.KBChangedEvent, e.Source)
 		}
 	case hubapi.LedgerChanged:
 		// An owner's "wrong" mark or managed rulebook update on a ledger entry: forget cached ledger reads and
