@@ -97,6 +97,40 @@ them, and adds to what the day admitted rather than replace it. On a hub with se
 the day's archived, finished and offline sessions (scheduled runs left out); `enkeep_rerun_status` names the days,
 machines and sources the history could not list in full, or says the hub has none.
 
+## History lane configuration (`history_lane`)
+
+The History Lane is the planned unattended channel for digesting older KB chats (for example
+imported message histories from chat sources) in low-peak windows, with its own queue,
+watermarks, sub-rate limits and historical-era lifecycle. The current release lands the
+**H0 configuration framework** and the **H1 memory foundation** (a byte-offset Done index and
+the `history/` sidecar storage primitives); the discovery, queue and execution passes arrive in
+later changes. The block is therefore registered but inert: `enabled` defaults to `false`, and
+upgrading changes no existing behaviour.
+
+The settings form exposes one nested `history_lane` object (also accepted as the raw
+`history_lane` JSON configuration):
+
+| Key | Default | Meaning and validation |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch. The lane is not scheduled until the execution passes ship and this is turned on. |
+| `shadow` | `true` | Shadow mode: discover, reconcile and enqueue only — no model calls and no memory writes. Run it for the observation period and compare queued `(chat, day)` counts with the KB day files before turning shadow off. |
+| `sources` | `[]` | KB chats source ids the lane covers (for example `lark`, `openwechat`); empty or `["*"]` covers every chats source. Matching is case-insensitive; duplicates are de-duplicated. There is no separate chat-group allow list: group participation is decided upstream by the KB selection/archive configuration. |
+| `history_horizon` | `""` | Epoch boundary day `YYYY-MM-DD`; evidence dated at or before it is historical era. Empty means no boundary. The extension ships no personal date; each deployment sets its own real-time-data start. Malformed dates are refused at config parse. |
+| `windows` | `["00:30-02:45", "13:00-17:00"]` | Local low-peak windows as `HH:MM-HH:MM` with end after start (same-day ranges; at most 8). The lane starts only inside a window. An explicit empty list means no automatic window; malformed windows are refused. |
+| `max_concurrency` | `2` | Lane model-call concurrency sub-limit; clamped to `1..4` (the process-wide cap is 4). |
+| `max_rpm` | `8` | Lane calls-per-minute sub-limit; clamped to `1..20` (the process-wide cap is 20). |
+| `max_calls_per_night` | `800` | Per-night model-call budget; `0` = unlimited; clamped to `0..10000`. |
+| `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget in bytes; `0` = unlimited; clamped to `0..1 GiB`. |
+| `max_days_per_night` | `60` | Per-night `(chat, day)` budget; `0` = unlimited; clamped to `0..1000`. |
+
+Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows and
+source ids make `ParseConfig` reject the configuration (the hub shows the error instead of
+starting the lane with a wrong schedule). The H1 Done index keeps the existing
+`done-index.jsonl` format and builds a key-to-byte-offset index automatically on first use, so
+no migration is needed; the `history/` directory holds the lane's future sidecars (durable
+append logs, per-chat watermarks, monthly raw archives and cold digest-key logs) and never
+grows `state.json`.
+
 ## Development
 
 See the extension's [README](../../extensions/enkeep-memory/README.md) for the offline replay and acceptance tools.

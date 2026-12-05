@@ -74,6 +74,10 @@ type Config struct {
 	ModelShort     string   `json:"model_short"`      // claude-haiku-5-5
 	ModelLongAbove int      `json:"model_long_above"` // 16000
 	ModelTimeout   int      `json:"model_timeout"`    // 180 seconds each candidate may take
+
+	// HistoryLane is the H0 configuration block for the opt-in KB history backfill lane
+	// (default disabled; see history_config.go and docs/extensions/enkeep-memory.md).
+	HistoryLane HistoryLaneConfig `json:"history_lane"`
 }
 
 // Route is the model route the settings ask for; nil: every call on the purpose's model.
@@ -161,6 +165,7 @@ func Defaults() Config {
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
+		HistoryLane: DefaultHistoryLane(),
 	}
 }
 
@@ -190,6 +195,12 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 			}
 		}
 	}
+	// H0 History Lane block: refuse malformed dates/windows/source ids, then clamp the
+	// numeric sub-limits into the process-wide guardrails. The block defaults to disabled.
+	if err := c.HistoryLane.Validate(); err != nil {
+		return c, err
+	}
+	c.HistoryLane = c.HistoryLane.Normalize()
 	return c, nil
 }
 

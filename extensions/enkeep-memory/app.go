@@ -472,6 +472,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	a.mu.Lock()
 	a.c.Cfg.DailyAt = cfg.DailyAt
 	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	// H0 History Lane block is parsed and normalized on every config update so later
+	// PRs (H2/H3) read the fresh values; the lane is not scheduled until those land.
+	a.c.Cfg.HistoryLane = cfg.HistoryLane
 	// I-3: standing_auto_promote switches at once; cached resident extras were compiled under the old mode.
 	promoteChanged := a.c.Cfg.StandingAutoPromote != cfg.StandingAutoPromote
 	a.c.Cfg.StandingAutoPromote = cfg.StandingAutoPromote

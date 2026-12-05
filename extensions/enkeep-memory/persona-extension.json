@@ -477,6 +477,110 @@
         "default": 180,
         "minimum": 10,
         "maximum": 300
+      },
+      "history_lane": {
+        "type": "object",
+        "title": "历史回补通道（History Lane，前置框架）",
+        "description": "把知识库中较早的历史聊天（如导入的微信、飞书记录）在低峰窗口定期自动消化进记忆的通道配置。当前版本只落地配置框架与 Done 索引内存改造，通道执行逻辑在后续版本启用；默认关闭，开启后先以影子模式只发现和排队、不调用模型。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。",
+        "default": {
+          "enabled": false,
+          "shadow": true,
+          "sources": [],
+          "history_horizon": "",
+          "windows": [
+            "00:30-02:45",
+            "13:00-17:00"
+          ],
+          "max_concurrency": 2,
+          "max_rpm": 8,
+          "max_calls_per_night": 800,
+          "max_bytes_per_night": 31457280,
+          "max_days_per_night": 60
+        },
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "启用历史回补通道",
+            "description": "默认关闭：升级后行为与之前完全一致。开启后通道才会在配置的低峰窗口工作（执行逻辑随后续版本开放）",
+            "default": false
+          },
+          "shadow": {
+            "type": "boolean",
+            "title": "影子观察模式",
+            "description": "开启（默认）时只做发现、对账与入队，不调用模型、不写记忆；核对入队的（会话，日期）数量与知识库日文件一致后再关闭影子模式",
+            "default": true
+          },
+          "sources": {
+            "type": "array",
+            "title": "参与历史通道的知识库来源",
+            "description": "来源 id 列表（如 lark、openwechat）；留空或填 * 表示覆盖全部 chats 来源。群聊筛选不在此配置，统一由上游知识库选择规则决定",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "history_horizon": {
+            "type": "string",
+            "title": "历史纪元分界日",
+            "description": "形如 2025-01-01：早于该日期的证据标记为历史纪元，只作过往佐证、不直接晋升当前规则；留空表示不设分界。请按自己的实时数据起点填写",
+            "default": "",
+            "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "windows": {
+            "type": "array",
+            "title": "低峰执行窗口",
+            "description": "本地时间窗口，形如 HH:MM-HH:MM（结束晚于开始）；通道只在窗口内启动。默认 00:30-02:45（避开 03:30 日级整理）与 13:00-17:00；最多 8 个；留空列表表示不自动执行",
+            "items": {
+              "type": "string",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9)$"
+            },
+            "default": [
+              "00:30-02:45",
+              "13:00-17:00"
+            ],
+            "maxItems": 8
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "title": "历史通道子并发上限",
+            "description": "历史通道自己的模型调用并发上限，默认 2；钳制在 1..4（不超过全进程并发上限）",
+            "default": 2,
+            "minimum": 1,
+            "maximum": 4
+          },
+          "max_rpm": {
+            "type": "integer",
+            "title": "历史通道每分钟调用上限",
+            "description": "历史通道自己的每分钟调用数上限，默认 8；钳制在 1..20（不超过全进程限速）",
+            "default": 8,
+            "minimum": 1,
+            "maximum": 20
+          },
+          "max_calls_per_night": {
+            "type": "integer",
+            "title": "每晚模型调用预算",
+            "description": "每个夜间窗口最多发起的模型调用数，默认 800；0 表示不限；钳制在 0..10000",
+            "default": 800,
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "max_bytes_per_night": {
+            "type": "integer",
+            "title": "每晚读入知识库文本字节预算",
+            "description": "每个夜间窗口最多读入的 KB 文本字节数，默认 31457280（30 MiB）；0 表示不限；钳制在 0..1073741824（1 GiB）",
+            "default": 31457280,
+            "minimum": 0,
+            "maximum": 1073741824
+          },
+          "max_days_per_night": {
+            "type": "integer",
+            "title": "每晚处理日期预算",
+            "description": "每个夜间窗口最多处理的（会话，日期）天数，默认 60；0 表示不限；钳制在 0..1000",
+            "default": 60,
+            "minimum": 0,
+            "maximum": 1000
+          }
+        }
       }
     }
   },
