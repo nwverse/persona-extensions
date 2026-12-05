@@ -343,14 +343,22 @@ func (c *Curator) checkSpeakers(day string, units []Unit) {
 		if day <= last && r == round {
 			continue // counted already
 		}
-		if r != round {
-			n, un = 0, 0
-		}
-		n += total[key]
-		un += unres[key]
-		s.Cursors[cursor] = fmt.Sprintf("%s|%s|%d|%d", round, day, n, un)
-		if n > 0 {
-			st.Unresolved = float64(un) / float64(n)
+		if r != "" && round < r {
+			// An older attribution round arriving after a newer one (e.g. a History Lane
+			// backfill day) shares this single per-source cursor slot. Never overwrite the
+			// newer round's cumulative counts with the old round's; the old round's checks
+			// are still sampled below. The cursor advances again when the current round
+			// sees a later day.
+		} else {
+			if r != round {
+				n, un = 0, 0
+			}
+			n += total[key]
+			un += unres[key]
+			s.Cursors[cursor] = fmt.Sprintf("%s|%s|%d|%d", round, day, n, un)
+			if n > 0 {
+				st.Unresolved = float64(un) / float64(n)
+			}
 		}
 		// Sample: the round's checks of the source, plus today's candidates, keep the marked ones and the lowest
 		// hashes up to SpeakerSample.

@@ -3,6 +3,7 @@ package curate
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -380,5 +381,77 @@ func TestCommitmentsDueAndOverdue(t *testing.T) {
 	c.markCommitments("2026-11-11", run)
 	if slices.Contains(late.Flags, PossiblyOverdue) {
 		t.Error("a commitment done since is still flagged")
+	}
+}
+
+// The per-source speaker cursor is a single slot ("speaker/<source key>"). A History Lane
+// backfill processes old dates after the current round has accumulated counts; an older
+// round must not overwrite the newer round's cursor or its unresolved ratio. The current
+// round still accumulates on a later day afterwards.
+func TestSpeakerCursorOlderRoundDoesNotClobberCurrent(t *testing.T) {
+	c, _ := newCurator(t, nil, "shadow")
+	cursorKey := "speaker/S8/lark"
+	mkMixed := func(day string, n int) []Unit {
+		u := Unit{Ref: "chats/lark-grp-c", Entity: "chats", Meta: kbsrc.Meta{ID: "lark-grp-c", Source: "lark", Kind: "group"}, Day: day,
+			Who: map[int]string{}, WhoWhy: map[int]string{}}
+		for i := 1; i <= n; i++ {
+			u.Lines = append(u.Lines, norm.Line{N: i, Speaker: "person-b", Body: "line"})
+			switch {
+			case i%10 == 0:
+				u.Who[i], u.WhoWhy[i] = "", "ambiguous"
+			case i%2 == 0:
+				u.Who[i], u.WhoWhy[i] = entry.WhoSelf, "self"
+			default:
+				u.Who[i], u.WhoWhy[i] = "person:p1", "unique"
+			}
+		}
+		return []Unit{u}
+	}
+	mkResolved := func(day string, n int) []Unit {
+		u := Unit{Ref: "chats/lark-grp-c", Entity: "chats", Meta: kbsrc.Meta{ID: "lark-grp-c", Source: "lark", Kind: "group"}, Day: day,
+			Who: map[int]string{}, WhoWhy: map[int]string{}}
+		for i := 1; i <= n; i++ {
+			u.Lines = append(u.Lines, norm.Line{N: i, Speaker: "person-b", Body: "old history line"})
+			u.Who[i], u.WhoWhy[i] = "person:p1", "unique"
+		}
+		return []Unit{u}
+	}
+
+	newDay := "2026-12-04"
+	oldDay := "2025-06-15"
+	if !(roundOf(oldDay) < roundOf(newDay)) {
+		t.Fatalf("test setup: old round %s must precede new round %s", roundOf(oldDay), roundOf(newDay))
+	}
+
+	// Current round accumulates 50 lines with 5 unresolved -> 0.1.
+	c.checkSpeakers(newDay, mkMixed(newDay, 50))
+	before := c.St.S.Cursors[cursorKey]
+	if r, last, n, un := parseSpeakerCursor(before); r != roundOf(newDay) || last != newDay || n != 50 || un != 5 {
+		t.Fatalf("current-round cursor = %q (parsed %s %s %d %d)", before, r, last, n, un)
+	}
+	st := c.St.S.Sources["S8/lark"]
+	if st == nil || st.Unresolved != 0.1 {
+		t.Fatalf("current unresolved ratio = %+v, want 0.1", st)
+	}
+
+	// An old history day with 10 fully resolved lines would reset the slot to the old
+	// round with ratio 0 if it were allowed to overwrite.
+	c.checkSpeakers(oldDay, mkResolved(oldDay, 10))
+	if got := c.St.S.Cursors[cursorKey]; got != before {
+		t.Fatalf("older round overwrote the current cursor:\nbefore=%q\nafter =%q", before, got)
+	}
+	if st.Unresolved != 0.1 {
+		t.Fatalf("older round overwrote unresolved ratio: %v, want 0.1", st.Unresolved)
+	}
+
+	// A later day in the current round still accumulates on the preserved cursor.
+	laterDay := "2026-12-05"
+	if roundOf(laterDay) != roundOf(newDay) {
+		t.Fatalf("test setup: %s and %s should share a round", newDay, laterDay)
+	}
+	c.checkSpeakers(laterDay, mkMixed(laterDay, 50))
+	want := fmt.Sprintf("%s|%s|%d|%d", roundOf(newDay), laterDay, 100, 10)
+	if got := c.St.S.Cursors[cursorKey]; got != want {
+		t.Fatalf("current-round accumulation after old-day intrusion: got %q want %q", got, want)
 	}
 }
