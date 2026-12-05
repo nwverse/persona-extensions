@@ -89,18 +89,21 @@ func (l *AppendOnlyLog) Stream(fn func(line []byte) error) error {
 	br := bufio.NewReaderSize(f, 256*1024)
 	for {
 		line, err := readLineBounded(br)
-		if errors.Is(err, io.EOF) {
-			return nil
+		// A final record without a trailing newline is returned together with io.EOF;
+		// process the data first, otherwise the last line is silently dropped.
+		if len(line) > 0 {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				if fnErr := fn(trimmed); fnErr != nil {
+					if errors.Is(fnErr, ErrStopStream) {
+						return nil
+					}
+					return fnErr
+				}
+			}
 		}
 		if err != nil {
-			return err
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
-		if err := fn(trimmed); err != nil {
-			if errors.Is(err, ErrStopStream) {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err

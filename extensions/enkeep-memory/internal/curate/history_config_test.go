@@ -192,8 +192,11 @@ func TestHistoryLaneSourceAllowedAndEra(t *testing.T) {
 	if !ok || ht.Format(HistoryDayLayout) != horizon {
 		t.Fatalf("Horizon() = %v %v", ht, ok)
 	}
-	if !h.IsHistoryDay("2024-12-31") || !h.IsHistoryDay("2025-01-01") {
-		t.Error("days at or before the horizon are history era")
+	if !h.IsHistoryDay("2024-12-31") {
+		t.Error("the day before the horizon is history era")
+	}
+	if h.IsHistoryDay("2025-01-01") {
+		t.Error("the horizon day itself is the start of the current period, not history (strict before)")
 	}
 	if h.IsHistoryDay("2025-01-02") {
 		t.Error("days after the horizon are current era")

@@ -115,22 +115,24 @@ func (a *MonthlyRawArchive) StreamMonth(month string, fn func(RawEntry) error) e
 	br := bufio.NewReaderSize(gz, 256*1024)
 	for {
 		line, err := readLineBounded(br)
-		if errors.Is(err, io.EOF) {
-			return nil
+		// Process a final newline-less record before treating io.EOF as end-of-stream.
+		if len(line) > 0 {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				var e RawEntry
+				if err := json.Unmarshal(trimmed, &e); err != nil {
+					return fmt.Errorf("decode raw archive %s line: %w", month, err)
+				}
+				if fnErr := fn(e); fnErr != nil {
+					if errors.Is(fnErr, ErrStopStream) {
+						return nil
+					}
+					return fnErr
+				}
+			}
 		}
 		if err != nil {
-			return err
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
-		var e RawEntry
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return fmt.Errorf("decode raw archive %s line: %w", month, err)
-		}
-		if err := fn(e); err != nil {
-			if errors.Is(err, ErrStopStream) {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err

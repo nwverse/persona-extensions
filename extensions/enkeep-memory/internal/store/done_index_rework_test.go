@@ -262,8 +262,12 @@ func TestDoneCountUnionAndArchiveDedup(t *testing.T) {
 	}
 
 	seen := map[string]int{}
+	archDupDay := ""
 	if err := st.RangeDone(func(d *Done) error {
 		seen[d.Key]++
+		if d.Key == "arch-dup" {
+			archDupDay = d.Day
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -276,6 +280,10 @@ func TestDoneCountUnionAndArchiveDedup(t *testing.T) {
 		if seen[k] != 1 {
 			t.Errorf("key %q yielded %d times, want exactly 1", k, seen[k])
 		}
+	}
+	// Latest segment (done-2025-02) must win for the cross-segment duplicate key.
+	if archDupDay != "2025-02-02" {
+		t.Fatalf("arch-dup resolved Day=%q, want newest-segment record 2025-02-02", archDupDay)
 	}
 }
 

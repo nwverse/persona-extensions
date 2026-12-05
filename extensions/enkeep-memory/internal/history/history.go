@@ -29,7 +29,7 @@ import (
 // DirName is the sidecar directory name inside the extension data directory.
 const DirName = "history"
 
-var monthRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}$`)
+var monthRe = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])$`)
 
 // validMonth reports whether m is a YYYY-MM month key (calendar correctness of the month
 // number is checked by the caller's date parsing where needed; the regex keeps paths safe).

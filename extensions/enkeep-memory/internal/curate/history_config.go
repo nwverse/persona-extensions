@@ -212,9 +212,12 @@ func (h HistoryLaneConfig) Horizon() (time.Time, bool) {
 	return t, true
 }
 
-// IsHistoryDay reports whether day (YYYY-MM-DD) is at or before the configured horizon.
-// With no horizon configured it returns false: without an explicit boundary nothing is
-// classified as historical era by the configuration layer.
+// IsHistoryDay reports whether day (YYYY-MM-DD) is strictly before the configured
+// horizon. Per the History Lane design (§5.3/§5.7) and the manifest description, evidence
+// dated earlier than the boundary is historical era; the horizon day itself is the first
+// day of the current real-time period and is NOT historical. With no horizon configured
+// it returns false: without an explicit boundary nothing is classified as historical era
+// by the configuration layer.
 func (h HistoryLaneConfig) IsHistoryDay(day string) bool {
 	horizon, ok := h.Horizon()
 	if !ok {
@@ -224,7 +227,7 @@ func (h HistoryLaneConfig) IsHistoryDay(day string) bool {
 	if err != nil {
 		return false
 	}
-	return !d.After(horizon)
+	return d.Before(horizon)
 }
 
 // SourceAllowed reports whether a KB chats source id is covered by the lane's source list.

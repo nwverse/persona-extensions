@@ -250,6 +250,8 @@ func (s *Store) doneHotSnapshot() []doneHotSpan {
 	for k, sp := range idx.spans {
 		out = append(out, doneHotSpan{key: k, span: sp})
 	}
+	// Ascending offsets make the single-handle ReadAt scan a sequential read.
+	sort.Slice(out, func(i, j int) bool { return out[i].span.off < out[j].span.off })
 	return out
 }
 
@@ -530,10 +532,13 @@ func (s *Store) RangeDone(fn func(*Done) error) error {
 		return err
 	}
 	sort.Strings(segs)
-	// seenArchive de-duplicates the same key across segments; hot/overlay keys are
-	// already represented by newer records and are skipped.
+	// Scan newest month segment first: seenArchive then makes the latest segment's
+	// record win for a key copied into several segments (matching DoneGet's
+	// key->latest-segment index). Hot/overlay keys are already represented by newer
+	// records and are skipped.
 	seenArchive := map[string]bool{}
-	for _, seg := range segs {
+	for si := len(segs) - 1; si >= 0; si-- {
+		seg := segs[si]
 		err := streamGzipJSONL(seg, func(line []byte) error {
 			var d Done
 			if err := json.Unmarshal(line, &d); err != nil {
