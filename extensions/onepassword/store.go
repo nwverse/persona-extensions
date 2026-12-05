@@ -353,7 +353,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	title := t.Title
 	args := []string{"item", "create", "-", "--vault", t.Vault, "--format", "json", "--reveal"}
 	if t.Operation == "edit" {
-		raw, err := n.run(ctx, "item", "get", t.Item, "--vault", t.Vault, "--format", "json", "--reveal")
+		raw, err := n.execOp(ctx, "item", "get", t.Item, "--vault", t.Vault, "--format", "json", "--reveal")
 		if err != nil {
 			return nil, storeError(err)
 		}
@@ -610,11 +610,15 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	}
 	out, err := run(ctx, template, args...)
 	if err != nil {
+		n.noteAuthFailure(err)
 		log.Printf("op.store phase=commit failed code=%s", opCode(err))
 		return nil, storeError(err)
 	}
 	defer clear(out)
-	n.noteAuthorization(time.Now())
+	n.noteAuthorization(n.clock())
+	if n.whoami == whoamiUnknown && n.run != nil {
+		n.probeWhoami(ctx)
+	}
 	var saved cliItem
 	defer func() {
 		for _, f := range saved.Fields {

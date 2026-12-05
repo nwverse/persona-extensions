@@ -37,6 +37,9 @@ const (
 	// while staying strictly below Persona extension host's 30s default RPC call timeout so unattended prompts return
 	// a structured locked error instead of triggering host timeout strikes and process restarts.
 	opTimeout = 25 * time.Second
+	// quietOpTimeout bounds quiet data commands when using the in-process authorization lease (on CLIs where
+	// `op whoami` does not reflect desktop app integration) so a newly locked app fails fast and invalidates the lease.
+	quietOpTimeout = 5 * time.Second
 	// mostOpOutput is the most of op's output read (an item with many fields is a few hundred KB at most).
 	mostOpOutput = 8 << 20
 )
@@ -65,26 +68,52 @@ type nodeApp struct {
 	mu               sync.Mutex // one op at a time, so the app asks the user once
 	run              runner
 	write            func(context.Context, []byte, ...string) ([]byte, error)
+	now              func() time.Time
 	storeKeys        map[string]storeKey
 	keepaliveAt      time.Time
 	keepaliveStarted time.Time
 	keepaliveBlocked bool
+	whoami           whoamiMode
 }
 
 func newNodeApp() *nodeApp {
-	n := &nodeApp{}
-	n.run = func(ctx context.Context, args ...string) ([]byte, error) {
-		out, err := runOp(ctx, args...)
-		if err == nil && len(args) > 0 && args[0] != "--version" && args[0] != "whoami" {
-			fresh := n.keepaliveStarted.IsZero() || n.keepaliveBlocked
-			n.noteAuthorization(time.Now())
-			if fresh {
-				log.Printf("op authorized pid=%d", os.Getpid())
-			}
-		}
-		return out, err
+	return &nodeApp{run: runOp}
+}
+
+// execOp runs an authenticated op data command under n.mu, updating the resident process's authorization lease
+// and performing a one-time non-prompting capability probe of `op whoami` after the first successful data call.
+func (n *nodeApp) execOp(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := n.run(ctx, args...)
+	if err != nil {
+		n.noteAuthFailure(err)
+		return nil, err
 	}
-	return n
+	fresh := n.keepaliveStarted.IsZero() || n.keepaliveBlocked
+	n.noteAuthorization(n.clock())
+	if fresh {
+		log.Printf("op authorized pid=%d", os.Getpid())
+	}
+	if n.whoami == whoamiUnknown {
+		n.probeWhoami(ctx)
+	}
+	return out, nil
+}
+
+// probeWhoami checks once per process lifetime whether `op whoami --format json` reflects desktop app authorization
+// immediately after a real op data command has succeeded. It never prompts the user.
+func (n *nodeApp) probeWhoami(ctx context.Context) {
+	c, cancel := context.WithTimeout(ctx, authorizedTimeout)
+	defer cancel()
+	out, err := n.run(c, "whoami", "--format", "json")
+	clear(out)
+	switch {
+	case err == nil:
+		n.whoami = whoamiSupported
+	case opCode(err) == codeNotSignedIn:
+		n.whoami = whoamiUnsupported
+		log.Printf("op.auth whoami=unsupported cause=not_signed_in mode=process_lease idle=%s hard=%s",
+			authIdleWindow, authHardWindow)
+	}
 }
 
 func nodeProgram(n *nodeApp) ext.Program {
@@ -159,6 +188,11 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 				method, opCode(err), opCode(cause), safeLogReason(cause), time.Since(start).Milliseconds())
 			return nil, err
 		}
+		if n.whoami == whoamiUnsupported {
+			var qcancel context.CancelFunc
+			ctx, qcancel = context.WithTimeout(ctx, quietOpTimeout)
+			defer qcancel()
+		}
 	}
 	var res any
 	var err error
@@ -179,7 +213,7 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 		if _, ok := parseReference(in.Reference); !ok {
 			return nil, &ext.Error{Code: "invalid", Message: "an op:// reference"}
 		}
-		out, rerr := n.run(ctx, "read", "--no-newline", "--", strings.TrimSpace(in.Reference))
+		out, rerr := n.execOp(ctx, "read", "--no-newline", "--", strings.TrimSpace(in.Reference))
 		if rerr != nil {
 			err = rerr
 			break
@@ -210,14 +244,24 @@ func (n *nodeApp) authorized(ctx context.Context) error {
 }
 
 func (n *nodeApp) checkAuthorized(ctx context.Context) (err, cause error) {
+	now := n.clock()
+	if n.whoami == whoamiUnsupported {
+		if n.authValid(now) {
+			return nil, nil
+		}
+		return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet (locked, lapsed, or restarted); no desktop prompt was triggered"},
+			&ext.Error{Code: codeLocked, Message: n.leaseFailureReason(now)}
+	}
 	c, cancel := context.WithTimeout(ctx, authorizedTimeout)
 	defer cancel()
 	out, cause := n.run(c, "whoami", "--format", "json")
 	clear(out)
 	if cause == nil {
+		n.whoami = whoamiSupported
 		return nil, nil
 	}
 	if opCode(cause) == codeMissing {
+		n.keepaliveBlocked = true
 		return cause, cause
 	}
 	return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet (locked, lapsed, or restarted); no desktop prompt was triggered"}, cause
@@ -302,7 +346,7 @@ func (t *cliTime) UnmarshalJSON(b []byte) error {
 }
 
 func (n *nodeApp) vaults(ctx context.Context) ([]op.VaultOverview, error) {
-	out, err := n.run(ctx, "vault", "list", "--format", "json")
+	out, err := n.execOp(ctx, "vault", "list", "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +371,7 @@ func (n *nodeApp) vaults(ctx context.Context) ([]op.VaultOverview, error) {
 const unknownCount = ^uint32(0)
 
 func (n *nodeApp) items(ctx context.Context, vault string) ([]op.ItemOverview, error) {
-	out, err := n.run(ctx, "item", "list", "--vault", vault, "--format", "json")
+	out, err := n.execOp(ctx, "item", "list", "--vault", vault, "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +396,7 @@ func (n *nodeApp) items(ctx context.Context, vault string) ([]op.ItemOverview, e
 }
 
 func (n *nodeApp) item(ctx context.Context, vault, item string) (op.Item, error) {
-	out, err := n.run(ctx, "item", "get", item, "--vault", vault, "--format", "json")
+	out, err := n.execOp(ctx, "item", "get", item, "--vault", vault, "--format", "json")
 	if err != nil {
 		return op.Item{}, err
 	}

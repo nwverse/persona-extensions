@@ -29,6 +29,12 @@ mapping without duplicate custom fields, and `edit` field deletion and in-place 
 `LOGIN` items). See [phone-approved writes](../../docs/extensions/onepassword.md#phone-approved-writes) for local file
 input, supported categories, restrictions and authorization expiry. The metadata query tools remain read-only.
 
+Version 0.4.10 fixes desktop app integration CLIs where `op whoami --format json` returns `account is not signed in`
+even while the resident `onepassword node` process is authorized: after the first successful `op` data call, the node
+probes `op whoami` once and, when unsupported, tracks its own bounded per-process authorization lease (9m idle / 12h
+hard cap, invalidated on lock/error) for quiet metadata refreshes and `op.store` (`secret_store`) pre-checks, and
+refreshes keepalive with `op vault list --format json` instead of `op whoami`.
+
 Version 0.4.8 resolves the desktop `op` authorization deadlock and misreported errors: cached metadata tool reads stay
 quiet while cold cache misses (`onepassword_item`) can trigger a bounded desktop authorization prompt (25s, below the
 30s host RPC timeout); `secrets.describe` and `secrets.resolve` report `locked` instead of `not_signed_in` when `op`

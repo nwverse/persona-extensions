@@ -248,7 +248,7 @@ func TestTheComputerTakesOnlyIDsAndReferences(t *testing.T) {
 	if err != nil || res.(map[string]string)["value"] != secretValues[1] {
 		t.Fatalf("read: %v", err)
 	}
-	if ran := cli.ran(); ran[len(ran)-1] != "read --no-newline -- op://Dev/GitHub token/credential" {
+	if ran := cli.ran(); len(ran) == 0 || ran[0] != "read --no-newline -- op://Dev/GitHub token/credential" {
 		t.Fatalf("read ran %q", ran)
 	}
 }
