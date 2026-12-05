@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/imessage/internal/imessagewire"
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const testMacName = "Studio Mac"
@@ -511,12 +512,30 @@ func TestHandleDispatch(t *testing.T) {
 			t.Fatalf("wrong contribution error = %v", err)
 		}
 	}
-	if _, err := c.Handle(ctx, "catalog.list", json.RawMessage(`{"contribution":"imessage"}`)); err == nil {
-		t.Fatal("catalog.list is E4 and must be unknown_method in E2")
+	// E4: catalog.list and tools.list are served from the embedded declarations without a Mac call.
+	catRes, err := c.Handle(ctx, "catalog.list", json.RawMessage(`{"contribution":"imessage"}`))
+	if err != nil {
+		t.Fatalf("catalog.list: %v", err)
+	}
+	cat, ok := catRes.(wire.ConnectorCatalog)
+	if !ok || len(cat.Sources) != 1 || len(cat.Sources[0].Tools) != 4 {
+		t.Fatalf("catalog.list result = %+v ok=%v", catRes, ok)
+	}
+	toolsRes, err := c.Handle(ctx, "tools.list", json.RawMessage(`{"contribution":"imessage"}`))
+	if err != nil {
+		t.Fatalf("tools.list: %v", err)
+	}
+	tools, ok := toolsRes.(wire.ConnectorTools)
+	if !ok || len(tools.Tools) != 3 || tools.Tools[0].Name != toolChats {
+		t.Fatalf("tools.list result = %+v ok=%v", toolsRes, ok)
+	}
+	// A method the connector does not implement stays unknown_method with the full connector name.
+	if _, err := c.Handle(ctx, "catalog.nope", json.RawMessage(`{"contribution":"imessage"}`)); err == nil {
+		t.Fatal("catalog.nope must be unknown_method")
 	} else {
 		var coded *ext.Error
-		if !errors.As(err, &coded) || coded.Code != "unknown_method" || coded.Message != "unknown method connector.catalog.list" {
-			t.Fatalf("catalog.list error = %+v", err)
+		if !errors.As(err, &coded) || coded.Code != "unknown_method" || coded.Message != "unknown method connector.catalog.nope" {
+			t.Fatalf("catalog.nope error = %+v", err)
 		}
 	}
 	if _, err := c.Handle(ctx, "machines.online", json.RawMessage(`{"contribution":"imessage","machine":"m-studio"}`)); err != nil {
