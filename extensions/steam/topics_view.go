@@ -317,6 +317,22 @@ func mahjongShowcaseSection(t *text, stats MahjongPracticeStats) wire.Section {
 	}
 }
 
+func (a *app) openMahjongFromTopic(ctx context.Context, r *ext.UIRequest, t *text, st pageState) *wire.ActionResult {
+	if strings.EqualFold(r.Platform, wire.PlatformWeb) {
+		return &wire.ActionResult{Push: &wire.Push{UI: "mahjong-table"}}
+	}
+	retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
+	st.clearSubViews()
+	st.Mahjong = true
+	st.MahjongMode = mahjongModeAnalyzer
+	st.MahjongReturnTopic, st.MahjongReturnFrom = retTopic, retFrom
+	if r.Action == openMahjongAction {
+		st.MahjongMode = mahjongModeTrainer
+		a.nextMahjongDrill(&st)
+	}
+	return &wire.ActionResult{View: a.page(ctx, t, st, false)}
+}
+
 func (a *app) topicsTab(d *steamData, t *text, st pageState, publicOnly bool) *wire.View {
 	epoch := d.cache.disk.generation()
 	var topics []GameTopicSummary

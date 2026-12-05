@@ -49,9 +49,7 @@
       {
         "id": "mahjong-table",
         "title": "雀魂牌桌",
-        "placement": "nav_page",
-        "icon": "star",
-        "group": {"id": "personal", "title": "个人"},
+        "placement": "extension_page",
         "clients": ["web"],
         "fallback_ui": "steam",
         "web_bundle": {
