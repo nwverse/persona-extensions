@@ -142,10 +142,14 @@ truncated chat persists a resume checkpoint in `watermark.json` (`resume_day` pl
 `scan_messages` / `scan_last_at` snapshot) without advancing `messages` / `last_at`; the
 next round continues the `prev` chain from the next unread day, so even a chat with more
 than 60 days of messages converges over fixed-budget rounds (the regression test runs
-2+2+1 day scans with `max_days_per_night=2`). If the meta snapshot moved before the resume
-round, the checkpoint is discarded and the new top is re-walked. A chat watermark advances
-to `scanned=true` only after its whole chain is scanned and its fingerprints and queue
-items are durable, so a budget truncation or crash never skips older days.
+2+2+1 day scans with `max_days_per_night=2`). The resume checkpoint is honored
+unconditionally so an active long chat finishes its older chain instead of restarting at
+the newest window every night; if the newest meta moved while that old chain was being
+resumed, the completed old snapshot is watermarked as `scanned` and the new top segment is
+picked up on the next round (the dirty hint stays unconsumed until then). A chat watermark
+advances to `scanned=true` against the current meta only after its whole chain is scanned
+and its fingerprints and queue items are durable, so a budget truncation or crash never
+skips older days.
 `DiscoverReport` exposes every counter (scanned chats, dirty hits, source skips,
 new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaired dayfp
 logs and pending queue depth), which is what the `shadow=true` observation run reconciles

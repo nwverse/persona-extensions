@@ -43,9 +43,15 @@ type ChatLocateResult struct {
 	Enqueued      int
 	Superseded    int
 
-	// Complete is true only when the whole reachable prev chain was walked to its end and
-	// every fingerprint/queue write for the chat is durable.
+	// Complete is true only when the whole reachable prev chain was walked to its end
+	// against the current meta snapshot and every fingerprint/queue write for the chat is
+	// durable.
 	Complete bool
+	// SnapshotMoved is true when the chain finished against an older scan snapshot while
+	// current meta already moved at the top: the old snapshot is watermarked as scanned but
+	// Complete stays false so the caller keeps the dirty hint and the next round covers the
+	// new top.
+	SnapshotMoved bool
 	// Truncated is true when the run budget stopped the walk with chain remaining; WM then
 	// carries ResumeDay for the next round.
 	Truncated bool
@@ -103,15 +109,17 @@ func LocateChat(
 		return res, nil
 	}
 
-	// Decide the walk start: a valid resume checkpoint for the SAME meta snapshot continues
-	// at the next unread older day. If meta moved since the interrupted scan, discard the
-	// resume and re-walk from the new top; the watermark is not advanced to the new meta
-	// until that full walk completes (guards against mid-chain inserts).
+	// Decide the walk start. A valid resume checkpoint is ALWAYS honored: the interrupted
+	// scan was walking toward older days and its snapshot (ScanMessages/ScanLastAt) is the
+	// chain being covered. Re-checking current meta here and restarting from the newest top
+	// would re-walk the recent budget window every night for an active long chat (a chat
+	// gaining one message per day would never reach its older history). Meta movement at the
+	// top is handled at chain completion (see below): the finished old snapshot is
+	// watermarked and the new top is picked up on the next round.
 	scanMessages := meta.Messages
 	scanLastAt := formatInstant(meta.LastAt)
 	day := ""
-	if priorWM.ResumeDay != "" && ValidDay(priorWM.ResumeDay) &&
-		meta.Messages == priorWM.ScanMessages && SameInstant(meta.LastAt, priorWM.ScanLastAt) {
+	if priorWM.ResumeDay != "" && ValidDay(priorWM.ResumeDay) {
 		day = priorWM.ResumeDay
 		scanMessages = priorWM.ScanMessages
 		scanLastAt = priorWM.ScanLastAt
@@ -267,14 +275,35 @@ func LocateChat(
 		return res, nil
 	}
 
-	// Whole chain scanned (or empty chat handled above): advance the watermark to the
-	// current meta snapshot and clear any resume state.
-	res.Complete = true
+	// The chain reached its oldest day. The walk covered the snapshot recorded when the scan
+	// started (possibly across several resume rounds). If current meta still matches that
+	// snapshot, advance the watermark to current meta and clear resume state.
+	snapshotCurrent := meta.Messages == scanMessages && SameInstant(meta.LastAt, scanLastAt)
+	if snapshotCurrent {
+		res.Complete = true
+		res.WM = ChatWatermark{
+			Source:    meta.Source,
+			CheckedAt: nowRFC,
+			Messages:  meta.Messages,
+			LastAt:    formatInstant(meta.LastAt),
+			Scanned:   true,
+		}
+		return res, nil
+	}
+
+	// Meta moved at the top while the old chain was being scanned across rounds (for example
+	// the active chat gained a new day each night). Persist the COMPLETED OLD SNAPSHOT as
+	// scanned so the finished old chain is not re-walked, but report Complete=false: the
+	// caller keeps the dirty hint and does not consume it; the next round sees the
+	// count/last-at mismatch and re-walks the new top segment (which resumes again if its
+	// own budget truncates). Never advance to the unverified new meta here.
+	res.SnapshotMoved = true
+	res.Complete = false
 	res.WM = ChatWatermark{
 		Source:    meta.Source,
 		CheckedAt: nowRFC,
-		Messages:  meta.Messages,
-		LastAt:    formatInstant(meta.LastAt),
+		Messages:  scanMessages,
+		LastAt:    scanLastAt,
 		Scanned:   true,
 	}
 	return res, nil

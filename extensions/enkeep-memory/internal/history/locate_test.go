@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -238,11 +239,18 @@ func TestLocateChatBudgetResumeConvergesFixedBudget(t *testing.T) {
 	}
 }
 
+// TestLocateChatResumeInvalidatedByMetaChange covers the round-2 P0 closure: an active
+// long chat gains a new top day while the old chain is still being resumed under a fixed
+// per-round budget. The resume checkpoint is honored unconditionally, so the old chain is
+// finished first (2+2+1 scans across three MaxDays=2 rounds). Only at chain end does the
+// moved meta matter: the completed OLD snapshot is watermarked as scanned with
+// Complete=false (dirty retained), and the following round walks the new top and advances
+// to the new meta.
 func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
 	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 	kb := newFakeKB()
-	meta := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 5, LastAt: time.Date(2025, 6, 5, 10, 0, 0, 0, time.UTC)}
-	kb.metas["chat-a"] = meta
+	metaV1 := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 5, LastAt: time.Date(2025, 6, 5, 10, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = metaV1
 	kb.setChain("chat-a", map[string][]string{
 		"2025-06-01": {"day one"}, "2025-06-02": {"day two"},
 		"2025-06-03": {"day three"}, "2025-06-04": {"day four"},
@@ -251,25 +259,72 @@ func TestLocateChatResumeInvalidatedByMetaChange(t *testing.T) {
 	store := h2TestStore(t)
 	q := NewTypedQueue(store.QueueLog())
 	cfg := h2Cfg(now)
+	v1Stamp := metaV1.LastAt.UTC().Format(time.RFC3339Nano)
 
-	// Round 1 truncates after the two newest days, checkpoint at 06-03.
-	r1 := locateRound(t, kb, store, q, cfg, meta, ChatWatermark{}, nil, 2, now)
-	if r1.WM.ResumeDay != "2025-06-03" {
-		t.Fatalf("r1 resume = %q", r1.WM.ResumeDay)
+	// Round 1 (MaxDays=2, meta v1): newest two old-chain days scanned, checkpoint 06-03.
+	r1 := locateRound(t, kb, store, q, cfg, metaV1, ChatWatermark{}, nil, 2, now)
+	if r1.DaysScan != 2 || r1.WM.ResumeDay != "2025-06-03" || r1.WM.ScanMessages != 5 {
+		t.Fatalf("r1 resume state wrong: days=%d wm=%+v", r1.DaysScan, r1.WM)
 	}
-	// Meta moved (a new message at the top) before the resume round: the checkpoint must be
-	// discarded and the walk restart from the new top, not continue at 06-03.
-	newMeta := meta
-	newMeta.Messages = 6
-	newMeta.LastAt = time.Date(2025, 6, 6, 9, 0, 0, 0, time.UTC)
-	kb.metas["chat-a"] = newMeta
+
+	// A new message arrives at the top before round 2: meta v2 with a new 06-06 day.
+	metaV2 := KBMeta{ID: "chat-a", Source: "synthetic", Messages: 6, LastAt: time.Date(2025, 6, 6, 9, 0, 0, 0, time.UTC)}
+	kb.metas["chat-a"] = metaV2
 	kb.addDay("chat-a", "2025-06-06", []string{"day six new top"}, "2025-06-05")
-	r2 := locateRound(t, kb, store, q, cfg, newMeta, r1.WM, nil, 0, now)
-	if r2.StartDay != "2025-06-06" {
-		t.Fatalf("meta change must restart at new top, StartDay=%q", r2.StartDay)
+
+	// Round 2 (MaxDays=2, meta v2): the checkpoint is honored unconditionally; resume at
+	// 06-03, scan 06-03/06-02, checkpoint advances to 06-01; snapshot stays v1.
+	r2 := locateRound(t, kb, store, q, cfg, metaV2, r1.WM, nil, 2, now)
+	if r2.StartDay != "2025-06-03" {
+		t.Fatalf("r2 must unconditionally resume at checkpoint, StartDay=%q", r2.StartDay)
 	}
-	if r2.WM.Scanned != true || r2.WM.Messages != 6 {
-		t.Fatalf("unlimited round completes and advances to new meta: %+v", r2.WM)
+	if r2.DaysScan != 2 || r2.WM.ResumeDay != "2025-06-01" ||
+		r2.WM.ScanMessages != 5 || r2.WM.ScanLastAt != v1Stamp {
+		t.Fatalf("r2 resume state wrong: days=%d wm=%+v", r2.DaysScan, r2.WM)
+	}
+
+	// Round 3 (MaxDays=2): resume at 06-01 and reach the old chain end. Current meta is v2
+	// while the scan snapshot is v1, so the old snapshot is persisted as scanned but the
+	// result is not Complete (the new top is left for the next round).
+	r3 := locateRound(t, kb, store, q, cfg, metaV2, r2.WM, nil, 2, now)
+	if r3.DaysScan != 1 || r3.Complete || !r3.SnapshotMoved {
+		t.Fatalf("r3 should finish the old chain with snapshot-moved outcome: %+v", r3)
+	}
+	if !r3.WM.Scanned || r3.WM.Messages != 5 || r3.WM.LastAt != v1Stamp || r3.WM.ResumeDay != "" {
+		t.Fatalf("r3 must persist the completed old snapshot as scanned: %+v", r3.WM)
+	}
+
+	// The five old-chain days were each read exactly once in chain order; the new 06-06
+	// top was never read during the three resume rounds.
+	wantOldCalls := []string{
+		"chat-a/2025-06-05", "chat-a/2025-06-04",
+		"chat-a/2025-06-03", "chat-a/2025-06-02",
+		"chat-a/2025-06-01",
+	}
+	if got := kb.dayCallsSnapshot(); !slices.Equal(got, wantOldCalls) {
+		t.Fatalf("old chain calls = %v, want %v", got, wantOldCalls)
+	}
+
+	// Round 4 (next round, unlimited budget): the scanned old-snapshot watermark versus
+	// meta v2 drives a fresh top walk; the new 06-06 day is discovered and the watermark
+	// advances to the new meta.
+	r4 := locateRound(t, kb, store, q, cfg, metaV2, r3.WM, nil, 0, now)
+	if !r4.Complete || r4.SnapshotMoved {
+		t.Fatalf("r4 should complete against current meta: %+v", r4)
+	}
+	if !r4.WM.Scanned || r4.WM.Messages != 6 || r4.WM.LastAt == "" || r4.WM.ResumeDay != "" {
+		t.Fatalf("r4 must advance to the new meta: %+v", r4.WM)
+	}
+	if r4.NewDays != 1 || r4.Enqueued != 1 {
+		t.Fatalf("r4 should discover/enqueue only the new top day: %+v", r4)
+	}
+	calls := kb.dayCallsSnapshot()
+	round4Calls := calls[len(wantOldCalls):]
+	if len(round4Calls) == 0 || round4Calls[0] != "chat-a/2025-06-06" {
+		t.Fatalf("round4 must start at the new top day 06-06; round4 calls=%v", round4Calls)
+	}
+	if n, _ := q.PendingCount(); n != 6 {
+		t.Fatalf("queue pending = %d, want 6 (five old-chain days + new top)", n)
 	}
 }
 

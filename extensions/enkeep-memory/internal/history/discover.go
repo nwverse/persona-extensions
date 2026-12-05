@@ -381,10 +381,10 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		}
 		rep.ChatsChecked++
 		wm, hasWM := wms[p.id]
-		// P0-5: uniform change test — a zero meta LastAt never counts as a change against a
-		// stamped watermark; a non-zero meta time differs from the stamp when not equal.
+		// P0 (round 2): any non-scanned record must go through location; a Scanned=false
+		// lightweight marker or checkpoint must never be mistaken for an unchanged chat.
 		lastChanged := !meta.LastAt.IsZero() && !SameInstant(meta.LastAt, wm.LastAt)
-		needsLocate := wm.ResumeDay != "" || !hasWM || meta.Messages != wm.Messages || lastChanged
+		needsLocate := !hasWM || !wm.Scanned || wm.ResumeDay != "" || meta.Messages != wm.Messages || lastChanged
 		if !needsLocate {
 			rep.ChatsUnchanged++
 			wms[p.id] = ChatWatermark{

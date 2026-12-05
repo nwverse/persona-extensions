@@ -89,17 +89,48 @@ func (t *TypedQueue) RepairTornTail() (bool, error) {
 	return repaired, err
 }
 
+// chatDayKey indexes pending queue keys by (chat, day) for O(1) same-day supersede.
+func chatDayKey(chat, day string) string { return chat + "\x00" + day }
+
 // queueReplay is the derived pending state of the event log.
 type queueReplay struct {
 	items map[string]QueueItem // key -> latest enqueued item still pending
 	order []string             // first-seen key order (may repeat across re-enqueue cycles)
+	// byChatDay maps chatDayKey(chat, day) to the set of pending QueueKeys for that day,
+	// making same-(chat,day) supersession an O(1) lookup instead of scanning all pending.
+	byChatDay map[string]map[string]struct{}
+}
+
+// addIndexLocked records key under its (chat, day) index.
+func (r *queueReplay) addIndex(key string, it QueueItem) {
+	cd := chatDayKey(it.Chat, it.Day)
+	set, ok := r.byChatDay[cd]
+	if !ok {
+		set = map[string]struct{}{}
+		r.byChatDay[cd] = set
+	}
+	set[key] = struct{}{}
+}
+
+// removeIndexLocked removes key from its (chat, day) index and drops empty sets.
+func (r *queueReplay) removeIndex(key string, it QueueItem) {
+	cd := chatDayKey(it.Chat, it.Day)
+	if set, ok := r.byChatDay[cd]; ok {
+		delete(set, key)
+		if len(set) == 0 {
+			delete(r.byChatDay, cd)
+		}
+	}
 }
 
 // replayQueue streams the whole queue log and folds enqueue/ack/skip events. Acknowledged
 // or skipped keys leave the pending set; a later enqueue re-adds them. Empty/unknown kinds
 // are treated as enqueued so raw H1-era records remain readable.
 func replayQueue(q *Queue) (*queueReplay, error) {
-	r := &queueReplay{items: map[string]QueueItem{}}
+	r := &queueReplay{
+		items:     map[string]QueueItem{},
+		byChatDay: map[string]map[string]struct{}{},
+	}
 	err := q.Range(func(raw json.RawMessage) error {
 		var it QueueItem
 		if err := json.Unmarshal(raw, &it); err != nil {
@@ -111,12 +142,16 @@ func replayQueue(q *Queue) (*queueReplay, error) {
 		}
 		switch it.Kind {
 		case QueueKindAcked, QueueKindSkipped:
-			delete(r.items, key)
+			if _, pending := r.items[key]; pending {
+				delete(r.items, key)
+				r.removeIndex(key, it)
+			}
 		default: // enqueued (including records written without a kind)
 			if _, exists := r.items[key]; !exists {
 				r.order = append(r.order, key)
 			}
 			r.items[key] = it
+			r.addIndex(key, it)
 		}
 		return nil
 	})
@@ -239,6 +274,7 @@ func (t *TypedQueue) EnqueueIfNew(item QueueItem) (bool, error) {
 	}
 	r.items[key] = item
 	r.order = append(r.order, key)
+	r.addIndex(key, item)
 	t.refreshStatLocked()
 	return true, nil
 }
@@ -249,7 +285,7 @@ func (t *TypedQueue) EnqueueIfNew(item QueueItem) (bool, error) {
 // QueuePending counts align 1:1 with the latest discovered day content. It returns false
 // (without writing anything) when the exact same (chat, day, fingerprint) is already
 // pending; otherwise it reports whether the enqueue event was appended and how many older
-// pending items were superseded.
+// pending items were superseded. The same-day lookup uses the byChatDay index (O(1)).
 func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -262,12 +298,17 @@ func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
 		return false, 0, nil
 	}
 	var old []QueueItem
-	for _, cur := range r.pendingList() {
-		if cur.Chat == item.Chat && cur.Day == item.Day && cur.Fingerprint != item.Fingerprint {
+	for oldKey := range r.byChatDay[chatDayKey(item.Chat, item.Day)] {
+		cur, ok := r.items[oldKey]
+		if !ok {
+			continue
+		}
+		if cur.Fingerprint != item.Fingerprint {
 			old = append(old, cur)
 		}
 	}
 	for _, prev := range old {
+		prevKey := QueueKey(prev.Chat, prev.Day, prev.Fingerprint)
 		ev := prev
 		ev.Kind = QueueKindSkipped
 		ev.Reason = SkipReasonSuperseded
@@ -275,7 +316,8 @@ func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
 		if err := t.q.Enqueue(ev); err != nil {
 			return false, len(old), err
 		}
-		delete(r.items, QueueKey(prev.Chat, prev.Day, prev.Fingerprint))
+		delete(r.items, prevKey)
+		r.removeIndex(prevKey, prev)
 	}
 	item.Kind = QueueKindEnqueued
 	if item.EnqueuedAt == "" {
@@ -286,6 +328,7 @@ func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
 	}
 	r.items[key] = item
 	r.order = append(r.order, key)
+	r.addIndex(key, item)
 	t.refreshStatLocked()
 	return true, len(old), nil
 }
@@ -315,7 +358,9 @@ func (t *TypedQueue) appendTerminalLocked(item QueueItem, kind, reason string) e
 		return err
 	}
 	if t.cache != nil {
-		delete(t.cache.items, QueueKey(item.Chat, item.Day, item.Fingerprint))
+		key := QueueKey(item.Chat, item.Day, item.Fingerprint)
+		delete(t.cache.items, key)
+		t.cache.removeIndex(key, item)
 	}
 	t.refreshStatLocked()
 	return nil
@@ -334,7 +379,11 @@ func (t *TypedQueue) Compact() (int, error) {
 	}
 	pending := r.pendingList()
 	lines := make([][]byte, 0, len(pending))
-	next := &queueReplay{items: map[string]QueueItem{}, order: make([]string, 0, len(pending))}
+	next := &queueReplay{
+		items:     map[string]QueueItem{},
+		order:     make([]string, 0, len(pending)),
+		byChatDay: map[string]map[string]struct{}{},
+	}
 	for _, it := range pending {
 		it.Kind = QueueKindEnqueued
 		it.Reason = ""
@@ -347,6 +396,7 @@ func (t *TypedQueue) Compact() (int, error) {
 		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
 		next.items[key] = it
 		next.order = append(next.order, key)
+		next.addIndex(key, it)
 	}
 	if err := rewriteJSONLAtomic(t.q.Log().Path(), lines); err != nil {
 		return 0, err
