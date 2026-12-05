@@ -1404,6 +1404,348 @@ func TestAgentRunningTooLongIsInterruptedAndTimesOut(t *testing.T) {
 	}
 }
 
+func TestWatchMissingSessionAfterOfflineFailsAsLost(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		offlineFor time.Duration
+	}{
+		{name: "returns after grace", offlineFor: lostSessionAfter + dispatchInterval},
+		{name: "returns within grace", offlineFor: refreshInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			zero := 0
+			task := r.enqueue(EnqueueInput{MaxRetries: &zero})
+			r.tick()
+			sid := r.task(task.ID).Exec.SessionID
+			r.hub.machines[0].Online = false
+			delete(r.hub.sessions, sid)
+			r.now = r.now.Add(refreshInterval)
+			r.tick()
+			offlineAt := r.now
+			if got := r.task(task.ID); got.Exec == nil || got.Exec.OfflineSince == nil || !got.Exec.OfflineSince.Equal(offlineAt) {
+				t.Fatalf("offline timestamp was not recorded at %v: %+v", offlineAt, got.Exec)
+			}
+
+			if tc.offlineFor > lostSessionAfter {
+				r.now = offlineAt.Add(lostSessionAfter - dispatchInterval)
+				r.tick()
+				if got := r.task(task.ID); got.State != StateRunning {
+					t.Fatalf("attempt ended while the machine was still offline: %+v", got)
+				}
+			}
+			r.hub.machines[0].Online = true
+			r.now = offlineAt.Add(tc.offlineFor - dispatchInterval)
+			r.d.refreshMachines(t.Context())
+			r.tick()
+
+			if tc.offlineFor < lostSessionAfter {
+				if got := r.task(task.ID); got.State != StateRunning {
+					t.Fatalf("attempt ended before the grace period: %+v", got)
+				}
+				r.now = offlineAt.Add(lostSessionAfter - dispatchInterval)
+				r.tick()
+				if got := r.task(task.ID); got.State != StateRunning {
+					t.Fatalf("attempt ended at the grace period boundary: %+v", got)
+				}
+				r.tick()
+			}
+			if got := r.task(task.ID); got.State != StateFailed || got.FailureReason != "lost" || got.AttemptNo != 1 {
+				t.Fatalf("missing session did not fail as lost after grace: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDispatcherFailsOverOfflineAttempt(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	const unreachable, alternate = "machine-2", "machine-3"
+	r.cfg.Machines = append(r.cfg.Machines, unreachable, alternate)
+	r.hub.machines = append(r.hub.machines, hubMachine{ID: unreachable, Online: true}, hubMachine{ID: alternate, Online: true})
+	r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
+		if method == "ats.probe_launcher" {
+			*out.(*probeLauncherResult) = probeLauncherResult{Reachable: machine != unreachable}
+			return nil
+		}
+		return r.nodes.Call(ctx, machine, method, params, out)
+	})
+	zero := 0
+	task := r.enqueue(EnqueueInput{AgentType: AgentCodex, Launcher: alternate + "=backup,primary", MaxRetries: &zero})
+	r.tick()
+	first := r.task(task.ID).Exec
+	r.hub.machines[0].Online = false
+	r.now = r.now.Add(refreshInterval)
+	r.tick()
+	offlineAt := r.now
+	r.now = offlineAt.Add(5*time.Minute - 2*dispatchInterval)
+	r.tick()
+	if got := r.task(task.ID); got.State != StateRunning || got.AttemptNo != 1 {
+		t.Fatalf("attempt changed before the default five-minute grace: %+v", got)
+	}
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateRunning || got.AttemptNo != 2 || got.Exec == nil ||
+		got.Exec.MachineID != alternate || got.Exec.Launcher != "backup" {
+		t.Fatalf("task did not immediately move to a healthy alternate: %+v", got)
+	}
+	if got.Attempts[0].ErrorClass != "machine_offline" || got.NotBefore != nil || got.RetriesLeft != 0 {
+		t.Fatalf("unexpected failure or retry budget: %+v", got)
+	}
+	if !slices.Equal(r.hub.interrupts, []string{first.SessionID}) ||
+		!slices.Equal(r.hub.detached, []string{"todo_1/" + first.SessionID}) ||
+		!slices.Equal(r.hub.attached, []string{"todo_1/" + first.SessionID, "todo_1/" + got.Exec.SessionID}) {
+		t.Fatalf("interrupted %v, detached %v, attached %v", r.hub.interrupts, r.hub.detached, r.hub.attached)
+	}
+	if r.hub.created[1].AgentType != AgentCodex {
+		t.Fatalf("failover changed the selected engine: %+v", r.hub.created[1])
+	}
+}
+
+func TestDispatcherUsesConfiguredOfflineGraceAndRefreshesSlots(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		override time.Duration
+		grace    time.Duration
+	}{
+		{name: "configured", grace: 2 * time.Minute},
+		{name: "override", override: 2 * dispatchInterval, grace: 2 * dispatchInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			r.cfg.OfflineFailoverMinutes = 2
+			r.d.offlineFailoverAfter = tc.override
+			const alternate = "machine-2"
+			r.cfg.Machines = append(r.cfg.Machines, alternate)
+			r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate})
+			task := r.enqueue(EnqueueInput{})
+			r.tick()
+			r.hub.set("session-1", func(s *hubSession) { s.State = "unknown" })
+			r.tick()
+			offlineAt := r.now
+			r.hub.machines[1].Online = true
+
+			r.now = offlineAt.Add(tc.grace - 2*dispatchInterval)
+			r.tick()
+			if got := r.task(task.ID); got.Exec == nil || got.AttemptNo != 1 || got.Exec.OfflineSince == nil || !got.Exec.OfflineSince.Equal(offlineAt) {
+				t.Fatalf("unknown session did not wait through the grace period: %+v", got)
+			}
+			r.tick()
+			if got := r.task(task.ID); got.Exec == nil || got.Exec.MachineID != alternate || got.AttemptNo != 2 {
+				t.Fatalf("newly online alternate was not picked at %v: %+v", tc.grace, got)
+			}
+		})
+	}
+}
+
+func TestDispatcherOfflineWaitsWithoutEligibleAlternate(t *testing.T) {
+	for _, reason := range []string{"pinned", "offline", "disabled", "busy", "degraded", "unreachable launcher", "hook cooldown"} {
+		t.Run(reason, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			r.d.offlineFailoverAfter = dispatchInterval
+			const alternate = "machine-2"
+			r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: reason != "offline"})
+			if reason != "disabled" {
+				r.cfg.Machines = append(r.cfg.Machines, alternate)
+			}
+			in := EnqueueInput{}
+			switch reason {
+			case "pinned":
+				in.Machine = "sTuDiO"
+			case "degraded":
+				r.cfg.Launcher = alternate + "=primary"
+			case "unreachable launcher":
+				in.Launcher = "primary"
+			}
+			r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
+				if method == "ats.probe_launcher" {
+					*out.(*probeLauncherResult) = probeLauncherResult{Reachable: machine != alternate}
+					return nil
+				}
+				return r.nodes.Call(ctx, machine, method, params, out)
+			})
+			task := r.enqueue(in)
+			if reason == "hook cooldown" {
+				failed := r.enqueue(EnqueueInput{Machine: alternate})
+				_, att, err := r.q.LeaseTask(failed.ID, "test-worker", alternate, r.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.q.CompleteAttempt(CompleteAttemptInput{
+					TaskID: failed.ID, FenceToken: att.FenceToken, WorkerID: att.WorkerID,
+					Outcome: StateFailed, ErrorClass: hostHookFailureClass, Now: r.now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.tick()
+			if reason == "busy" {
+				busy := r.enqueue(EnqueueInput{Machine: alternate})
+				r.tick()
+				if got := r.task(busy.ID); got.State != StateRunning {
+					t.Fatalf("alternate slot was not occupied: %+v", got)
+				}
+			}
+			r.hub.set("session-1", func(s *hubSession) { s.State = "offline" })
+			r.tick()
+			offlineAt := r.now
+			r.tick()
+			r.tick()
+			got := r.task(task.ID)
+			if got.State != StateRunning || got.AttemptNo != 1 || got.RetriesLeft != task.RetriesLeft ||
+				got.Exec == nil || got.Exec.OfflineSince == nil || !got.Exec.OfflineSince.Equal(offlineAt) ||
+				len(got.Reports) != 0 || len(r.hub.detached) != 0 {
+				t.Fatalf("offline attempt did not keep waiting: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDispatcherOfflineRecoveryKeepsCloseoutWaiting(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	task := r.enqueue(EnqueueInput{AcceptanceCommand: "true"})
+	r.tick()
+	r.hub.turnEnds("session-1", "blocked", "<closeout status=\"blocked\">\nmissing: Repository access\n</closeout>")
+	r.tick()
+	r.tick()
+	r.hub.set("session-1", func(s *hubSession) { s.Status = "offline" })
+	r.tick()
+	before := r.task(task.ID)
+	if before.State != StateNeedsInput || before.Exec == nil || before.Exec.OfflineSince == nil {
+		t.Fatalf("expected the blocked attempt to wait offline: %+v", before)
+	}
+	changed := false
+	r.d.changed = func() { changed = true }
+	r.hub.set("session-1", func(s *hubSession) { s.Status = "" })
+	r.tick()
+	got := r.task(task.ID)
+	if !changed || got.State != StateNeedsInput || got.Exec == nil || got.Exec.OfflineSince != nil ||
+		got.Exec.Waiting != before.Exec.Waiting || slices.Contains(r.nodes.calls, "ats.accept") {
+		t.Fatalf("recovery lost the blocked closeout or its update: %+v, changed=%t", got, changed)
+	}
+}
+
+func TestDispatcherWaitsToPrepareUntilMachineRecovers(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	r.d.offlineFailoverAfter = dispatchInterval
+	r.hub.machines[0].Online = false
+	task := r.enqueue(EnqueueInput{})
+	if _, _, err := r.q.LeaseTask(task.ID, "test-worker", testMachine, r.now); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	if got := r.task(task.ID); got.Exec == nil || got.Exec.Phase != PhasePreparing ||
+		got.Exec.OfflineSince == nil || slices.Contains(r.nodes.calls, "ats.prepare") {
+		t.Fatalf("offline machine started preparing: %+v, calls=%v", got, r.nodes.calls)
+	}
+	r.hub.machines[0].Online = true
+	r.tick()
+	if got := r.task(task.ID); got.Exec == nil || got.Exec.Phase != PhaseWorking || got.Exec.OfflineSince != nil || got.AttemptNo != 1 {
+		t.Fatalf("preparation did not resume after reconnecting: %+v", got)
+	}
+}
+
+func TestDispatcherOfflineDuringAcceptance(t *testing.T) {
+	for _, scenario := range []string{"fails over", "machine recovers", "result arrives"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			r.d.offlineFailoverAfter = dispatchInterval
+			const alternate = "machine-2"
+			r.cfg.Machines = append(r.cfg.Machines, alternate)
+			r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
+			zero := 0
+			task := r.enqueue(EnqueueInput{AcceptanceCommand: "true", MaxRetries: &zero})
+			result := acceptResult{TaskID: task.ID, Attempt: 1, ExitCode: 0}
+			r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
+				if method == "ats.accept" || method == "ats.accept_status" {
+					return nil
+				}
+				if method == "ats.release" && scenario == "fails over" {
+					r.d.onAccepted(result)
+				}
+				return r.nodes.Call(ctx, machine, method, params, out)
+			})
+			r.tick()
+			r.hub.turnEnds("session-1", "done", "Completed the task.")
+			r.tick()
+			r.tick()
+			r.hub.machines[0].Online = false
+			r.now = r.now.Add(refreshInterval)
+			r.tick()
+			if got := r.task(task.ID); got.Exec == nil || got.Exec.Phase != PhaseAccepting || got.Exec.OfflineSince == nil {
+				t.Fatalf("expected acceptance to wait offline: %+v", got)
+			}
+			switch scenario {
+			case "machine recovers":
+				r.hub.machines[0].Online = true
+			case "result arrives":
+				r.d.onAccepted(result)
+			}
+			r.tick()
+			got := r.task(task.ID)
+			switch scenario {
+			case "fails over":
+				if got.Exec == nil || got.Exec.MachineID != alternate || got.AttemptNo != 2 ||
+					got.Attempts[0].ErrorClass != "machine_offline" || !slices.Equal(r.hub.detached, []string{"todo_1/session-1"}) {
+					t.Fatalf("offline acceptance did not fail over: %+v", got)
+				}
+			case "machine recovers":
+				if got.Exec == nil || got.Exec.Phase != PhaseAccepting || got.Exec.OfflineSince != nil || got.AttemptNo != 1 {
+					t.Fatalf("acceptance did not resume in the original attempt: %+v", got)
+				}
+				return
+			case "result arrives":
+				if got.State != StateSucceeded || got.Verdict != VerdictPass || got.AttemptNo != 1 {
+					t.Fatalf("reported acceptance result was not used: %+v", got)
+				}
+			}
+			if len(r.d.accepted) != 0 {
+				t.Fatalf("acceptance result survived completion: %v", r.d.accepted)
+			}
+			r.d.onAccepted(result)
+			if len(r.d.accepted) != 0 {
+				t.Fatalf("late acceptance result was kept: %v", r.d.accepted)
+			}
+		})
+	}
+}
+
+type unavailableSessionHub struct{ *fakeHub }
+
+func (unavailableSessionHub) Session(context.Context, string, string) (*hubSession, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestDispatcherOfflineTimesOutAtDeadline(t *testing.T) {
+	for _, scenario := range []string{"session remains offline", "session API errors"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			zero := 0
+			r.cfg.TaskTimeoutMinutes = 6
+			const alternate = "machine-2"
+			r.cfg.Machines = append(r.cfg.Machines, alternate)
+			r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
+			task := r.enqueue(EnqueueInput{MaxRetries: &zero})
+			r.tick()
+			e := r.task(task.ID).Exec
+			r.hub.set(e.SessionID, func(s *hubSession) { s.State = "offline" })
+			r.tick()
+			if scenario == "session API errors" {
+				r.d.api = unavailableSessionHub{r.hub}
+			}
+			r.now = e.PhaseSince.Add(r.cfg.taskTimeout() - dispatchInterval)
+			r.tick()
+			got := r.task(task.ID)
+			if got.State != StateFailed || got.FailureReason != "timeout" || got.AttemptNo != 1 {
+				t.Fatalf("offline attempt did not time out before failover: %+v", got)
+			}
+			if !slices.Equal(r.hub.interrupts, []string{e.SessionID}) {
+				t.Fatalf("timed-out session was not interrupted: %v", r.hub.interrupts)
+			}
+		})
+	}
+}
+
 func TestWatchContinuesInterruptedTurnInSameSession(t *testing.T) {
 	r := newRig(t)
 	task := r.enqueue(EnqueueInput{})
@@ -1480,6 +1822,46 @@ func TestWatchTripsBreakerOnStartupGatewayError(t *testing.T) {
 	r.tick()
 	if got := r.task(task.ID); got.Exec == nil || got.Exec.Launcher != "backup" || got.AttemptNo != 2 {
 		t.Fatalf("expected the retry to use the backup launcher, got %+v", got)
+	}
+}
+
+func TestWatchTripsBreakerOnStartupNetworkError(t *testing.T) {
+	for _, turnError := range []string{
+		"No internet route",
+		"EHOSTUNREACH",
+		"ENETUNREACH",
+		"ECONNREFUSED",
+		"ETIMEDOUT",
+		"Request timed out",
+		"Context Deadline Exceeded",
+	} {
+		t.Run(turnError, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
+				if method == "ats.probe_launcher" {
+					*out.(*probeLauncherResult) = probeLauncherResult{Reachable: true}
+					return nil
+				}
+				return r.nodes.Call(ctx, machine, method, params, out)
+			})
+			r.cfg.Launcher = "primary|backup"
+			task := r.enqueue(EnqueueInput{})
+			r.tick()
+			if got := r.task(task.ID); got.Exec == nil || got.Exec.Launcher != "primary" {
+				t.Fatalf("expected the primary launcher to start, got %+v", got)
+			}
+			r.hub.turnFails("session-1", "error-1", turnError)
+			r.tick()
+			got := r.task(task.ID)
+			if got.State != StateQueued || got.FailureReason != "gateway_error" || got.NotBefore == nil || len(r.hub.messages) != 0 {
+				t.Fatalf("startup gateway error should end the attempt: %+v messages=%+v", got, r.hub.messages)
+			}
+			r.now = *got.NotBefore
+			r.tick()
+			if got := r.task(task.ID); got.Exec == nil || got.Exec.Launcher != "backup" || got.AttemptNo != 2 {
+				t.Fatalf("expected the retry to use the backup launcher, got %+v", got)
+			}
+		})
 	}
 }
 
@@ -1619,7 +2001,7 @@ func TestWatchDoesNotResendWhenContinuationStateCannotBeSaved(t *testing.T) {
 	savedFile := r.q.dataFile
 	r.q.dataFile = filepath.Join(t.TempDir(), "missing", "queue.json")
 	current := r.task(task.ID)
-	r.d.watch(t.Context(), current, current.Attempts[0])
+	r.d.watch(t.Context(), current, current.Attempts[0], func() bool { return r.d.refreshMachines(t.Context()) })
 	r.q.dataFile = savedFile
 	r.tick()
 	if got := r.task(task.ID); got.State != StateFailed || got.FailureReason != "infra_error" ||
