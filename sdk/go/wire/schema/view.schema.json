@@ -64,7 +64,9 @@
         "layout": {"$ref": "#/$defs/Layout", "x-since": 4},
         "review": {"$ref": "#/$defs/Review", "x-since": 5},
         "fallback": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Plain text for an assistant card: required by CheckAssistantView; not required for extension views."},
-        "pages": {"type": "object", "additionalProperties": {"$ref": "#/$defs/View"}, "description": "Assistant card details keyed by page name; at most 8. A detail page cannot contain pages itself. Push.page refers to this root map."}
+        "pages": {"type": "object", "additionalProperties": {"$ref": "#/$defs/View"}, "description": "Assistant card details keyed by page name; at most 8. A detail page cannot contain pages itself. Push.page refers to this root map."},
+        "model": {"$ref": "#/$defs/DataModel", "x-since": 14, "description": "Bounded client-local reactive data store (UI version 14): max 32 KB UTF-8, max 128 keys recursively, max depth 4, max array length 256, finite leaf primitives only."},
+        "display_mode": {"$ref": "#/$defs/ViewDisplayMode", "x-since": 14, "description": "Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen."}
       },
       "required": ["sections"]
     },
@@ -119,7 +121,12 @@
         {"$ref": "#/$defs/CarouselComponent"},
         {"$ref": "#/$defs/GraphComponent"},
         {"$ref": "#/$defs/SceneComponent"},
-        {"$ref": "#/$defs/MapComponent"}
+        {"$ref": "#/$defs/MapComponent"},
+        {"$ref": "#/$defs/CellStripComponent"},
+        {"$ref": "#/$defs/MatrixGridComponent"},
+        {"$ref": "#/$defs/DiagramComponent"},
+        {"$ref": "#/$defs/FormulaComponent"},
+        {"$ref": "#/$defs/ControlBarComponent"}
       ]
     },
     "TextComponent": {
@@ -128,7 +135,7 @@
       "properties": {
         "type": {"const": "text"},
         "key": {"type": "string", "maxLength": 128, "x-since": 3},
-        "text": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "text": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
         "style": {"$ref": "#/$defs/TextStyle"}
       },
       "required": ["type", "text"]
@@ -139,12 +146,12 @@
       "properties": {
         "type": {"const": "metric"},
         "key": {"type": "string", "maxLength": 128, "x-since": 3},
-        "label": {"type": "string", "minLength": 1, "maxLength": 2000},
-        "value": {"type": "string", "minLength": 1, "maxLength": 2000},
-        "detail": {"type": "string", "maxLength": 2000},
-        "tone": {"$ref": "#/$defs/Tone"},
+        "label": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
+        "value": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
+        "detail": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "tone": {"$ref": "#/$defs/BindableTone", "x-legacy-type": "string"},
         "icon": {"$ref": "#/$defs/NavIcon", "x-since": 6},
-        "icon_color": {"$ref": "#/$defs/Color", "x-since": 6},
+        "icon_color": {"$ref": "#/$defs/BindableColor", "x-since": 6, "x-legacy-type": "string"},
         "spark": {"$ref": "#/$defs/Spark", "x-since": 6}
       },
       "required": ["type", "label", "value"]
@@ -155,11 +162,11 @@
       "properties": {
         "type": {"const": "progress"},
         "key": {"type": "string", "maxLength": 128, "x-since": 3},
-        "label": {"type": "string", "minLength": 1, "maxLength": 2000},
-        "ratio": {"type": "number", "minimum": 0, "maximum": 1, "x-go-pointer": true},
+        "label": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
+        "ratio": {"$ref": "#/$defs/BindableNumber", "minimum": 0, "maximum": 1, "x-go-pointer": true, "x-legacy-type": "number"},
         "style": {"$ref": "#/$defs/ProgressStyle", "description": "A drawing hint; omitted means bar. Apple Home Screen widgets (small, medium and large) draw ring as a ring; other surfaces draw a bar. Apps that do not recognize this field keep drawing a bar. Native stream does not accept this field."},
-        "detail": {"type": "string", "maxLength": 2000},
-        "tone": {"$ref": "#/$defs/Tone"}
+        "detail": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "tone": {"$ref": "#/$defs/BindableTone", "x-legacy-type": "string"}
       },
       "required": ["type", "label", "ratio"]
     },
@@ -169,9 +176,9 @@
       "properties": {
         "type": {"const": "row"},
         "key": {"type": "string", "maxLength": 128, "x-since": 3},
-        "title": {"type": "string", "minLength": 1, "maxLength": 2000},
-        "subtitle": {"type": "string", "maxLength": 2000},
-        "value": {"type": "string", "maxLength": 2000},
+        "title": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
+        "subtitle": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "value": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
         "badge": {"$ref": "#/$defs/Badge"},
         "action": {"$ref": "#/$defs/Action"},
         "icon": {"$ref": "#/$defs/NavIcon", "x-since": 3, "description": "At most one of icon, avatar and thumbnail."},
@@ -1020,6 +1027,11 @@
         "updated_at": {
           "type": "string",
           "format": "date-time"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/ViewSensitivity",
+          "x-since": 14,
+          "description": "Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing."
         }
       },
       "required": [
@@ -1160,8 +1172,10 @@
         "pop": {"type": "boolean", "description": "Assistant only: return one page within the card."},
         "push": {"$ref": "#/$defs/Push", "x-since": 3,
           "description": "Open a page on top of this one instead of calling ui.action (an app of UI version 3; an older one calls ui.action with id)."},
-        "values": {"type": "object", "maxProperties": 8, "additionalProperties": {"type": "string", "maxLength": 2000}, "x-since": 4,
-          "description": "Values the action carries (UI version 4): sent with the page's and the component's values, these winning on a name they share. An older app sends none."}
+        "set": {"$ref": "#/$defs/SetActionTarget", "x-since": 14,
+          "description": "Local DataModel mutation map (UI version 14). Mutually exclusive with reply/open/push/pop; cannot combine with confirm or submit; never consumes persistent reply."},
+        "values": {"type": "object", "maxProperties": 8, "additionalProperties": {"$ref": "#/$defs/BindableString"}, "x-since": 4, "x-legacy-type": "map:string",
+          "description": "Values the action carries (UI version 4; BindableString entries in UI version 14): sent with the page's and the component's values, these winning on a name they share. An older app sends none."}
       },
       "required": ["id"]
     },
@@ -1248,9 +1262,9 @@
     "Badge": {
       "type": "object",
       "properties": {
-        "text": {"type": "string", "maxLength": 2000},
-        "tone": {"$ref": "#/$defs/Tone"},
-        "color": {"$ref": "#/$defs/Color", "x-since": 6}
+        "text": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "tone": {"$ref": "#/$defs/BindableTone", "x-legacy-type": "string"},
+        "color": {"$ref": "#/$defs/BindableColor", "x-since": 6, "x-legacy-type": "string"}
       },
       "required": ["text"]
     },
@@ -1291,10 +1305,10 @@
     "Stat": {
       "type": "object",
       "properties": {
-        "label": {"type": "string", "minLength": 1},
-        "value": {"type": "string", "minLength": 1},
-        "detail": {"type": "string"},
-        "tone": {"$ref": "#/$defs/Tone"},
+        "label": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
+        "value": {"$ref": "#/$defs/BindableString", "minLength": 1, "x-legacy-type": "string"},
+        "detail": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "tone": {"$ref": "#/$defs/BindableTone", "x-legacy-type": "string"},
         "spark": {"$ref": "#/$defs/Spark", "x-since": 6}
       },
       "required": ["label", "value"]
@@ -1364,6 +1378,315 @@
       "type": "object",
       "properties": {"label": {"type": "string"}, "value": {"type": "number"}, "note": {"type": "string"}},
       "required": ["label", "value"]
+    },
+    "ViewDisplayMode": {
+      "description": "Presentation mode for an assistant or extension card (UI version 14).",
+      "type": "string",
+      "x-since": 14,
+      "enum": ["inline", "side_panel", "fullscreen"]
+    },
+    "ViewSensitivity": {
+      "description": "Fail-closed context sensitivity classification for assistant HTML/MCP cards (UI version 14).",
+      "type": "string",
+      "x-since": 14,
+      "enum": ["sensitive", "non_sensitive"]
+    },
+    "DataModel": {
+      "description": "Bounded client-local reactive data store for UI version 14 (max 32 KB UTF-8, <= 128 keys total recursively, max depth 4, max array length 256, leaf primitives only).",
+      "type": "object",
+      "x-since": 14,
+      "maxProperties": 128,
+      "additionalProperties": true
+    },
+    "ExprOp": {
+      "description": "Exact allowlist of 28 deterministic pure expression operators (UI version 14).",
+      "type": "string",
+      "x-since": 14,
+      "enum": [
+        "add", "sub", "mul", "div", "mod", "round", "clamp", "min", "max",
+        "eq", "ne", "lt", "lte", "gt", "gte", "and", "or", "not", "if",
+        "fmt", "concat", "fixed", "percent",
+        "get", "len", "map", "index", "lookup"
+      ]
+    },
+    "ExprArg": {
+      "description": "One element of an $expr S-expression array (operator name, scalar literal, or nested $expr call) (UI version 14).",
+      "x-since": 14,
+      "x-opaque": "An $expr array holds an allowlisted operator name followed by JSON scalar literals or recursive $expr AST nodes validated by CheckExpr."
+    },
+    "ExprCall": {
+      "description": "Deterministic allowlisted expression call node (UI version 14): {\"$expr\": [op, ...args]} (array length 1..16, max AST depth 8, max 200 nodes).",
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "required": ["$expr"],
+      "properties": {
+        "$expr": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {"$ref": "#/$defs/ExprArg"}
+        }
+      }
+    },
+    "ExprNode": {
+      "description": "Deterministic allowlisted expression AST node (max AST depth 8, max 200 nodes). Form: {\"$expr\": [op, ...args]} or JSON scalar.",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"$ref": "#/$defs/ExprCall"},
+        {"type": "string", "maxLength": 2000},
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "null"}
+      ]
+    },
+    "BindableString": {
+      "description": "String literal (<= 2000 chars) or $expr binding (UI version 14).",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "maxLength": 2000,
+      "oneOf": [
+        {"type": "string"},
+        {"$ref": "#/$defs/ExprCall"}
+      ]
+    },
+    "BindableNumber": {
+      "description": "Finite number literal or $expr binding (UI version 14).",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"type": "number"},
+        {"$ref": "#/$defs/ExprCall"}
+      ]
+    },
+    "BindableBoolean": {
+      "description": "Boolean literal or $expr binding (UI version 14).",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"type": "boolean"},
+        {"$ref": "#/$defs/ExprCall"}
+      ]
+    },
+    "BindableTone": {
+      "description": "Semantic Tone or $expr binding (UI version 14).",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"$ref": "#/$defs/Tone"},
+        {"$ref": "#/$defs/ExprCall"}
+      ]
+    },
+    "BindableColor": {
+      "description": "Named Color or $expr binding (UI version 14).",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"$ref": "#/$defs/Color"},
+        {"$ref": "#/$defs/ExprCall"}
+      ]
+    },
+    "SetActionTarget": {
+      "description": "Local DataModel mutation map (UI version 14). Mutates 1..16 keys in View.model locally with zero Hub roundtrip and never consumes persistent reply.",
+      "type": "object",
+      "x-since": 14,
+      "minProperties": 1,
+      "maxProperties": 16,
+      "additionalProperties": {"$ref": "#/$defs/ExprNode"}
+    },
+    "CellID": {
+      "description": "Stable identifier of a cell within a cell_strip or matrix_grid (UI version 14).",
+      "type": "string",
+      "x-id": "CellID",
+      "x-since": 14,
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "CellItem": {
+      "description": "One cell of a cell_strip or matrix_grid (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "id": {"$ref": "#/$defs/CellID"},
+        "label": {"$ref": "#/$defs/BindableString", "minLength": 1},
+        "value": {"$ref": "#/$defs/BindableString"},
+        "tone": {"$ref": "#/$defs/BindableTone"},
+        "color": {"$ref": "#/$defs/BindableColor"},
+        "active": {"$ref": "#/$defs/BindableBoolean"},
+        "width_ratio": {"$ref": "#/$defs/BindableNumber"}
+      },
+      "required": ["label"]
+    },
+    "CellStripComponent": {
+      "description": "A horizontal strip of proportional or uniform cells for byte masks, SIMD lanes, cache lines and traffic splits (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "type": {"const": "cell_strip"},
+        "key": {"type": "string", "maxLength": 128},
+        "title": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "caption": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "cells": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/CellItem"}}
+      },
+      "required": ["type", "cells"]
+    },
+    "MatrixGridComponent": {
+      "description": "A 2D grid of cells with optional row and column labels for matrices, attention weights and memory layouts (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "type": {"const": "matrix_grid"},
+        "key": {"type": "string", "maxLength": 128},
+        "title": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "columns": {"type": "integer", "minimum": 1, "maximum": 16, "x-go-field": "MatrixColumns"},
+        "row_labels": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/BindableString"}},
+        "col_labels": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/BindableString"}},
+        "cells": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/CellItem"}}
+      },
+      "required": ["type", "columns", "cells"]
+    },
+    "DiagramNodeKind": {
+      "description": "Allowlisted vector primitive kind inside a diagram component (UI version 14).",
+      "type": "string",
+      "x-since": 14,
+      "x-enum": "closed",
+      "enum": ["rect", "circle", "line", "path", "text", "group"]
+    },
+    "DiagramTextAnchor": {
+      "description": "Horizontal text alignment inside a diagram node (UI version 14).",
+      "type": "string",
+      "x-since": 14,
+      "enum": ["start", "middle", "end"]
+    },
+    "DiagramNode": {
+      "description": "One declarative vector node inside a diagram component (UI version 14). No scripts, external href/url() or foreignObject.",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "kind": {"$ref": "#/$defs/DiagramNodeKind"},
+        "x": {"$ref": "#/$defs/BindableNumber"},
+        "y": {"$ref": "#/$defs/BindableNumber"},
+        "x2": {"$ref": "#/$defs/BindableNumber"},
+        "y2": {"$ref": "#/$defs/BindableNumber"},
+        "w": {"$ref": "#/$defs/BindableNumber"},
+        "h": {"$ref": "#/$defs/BindableNumber"},
+        "r": {"$ref": "#/$defs/BindableNumber"},
+        "rx": {"$ref": "#/$defs/BindableNumber"},
+        "d": {"type": "string", "maxLength": 4096},
+        "text": {"$ref": "#/$defs/BindableString"},
+        "text_anchor": {"$ref": "#/$defs/DiagramTextAnchor"},
+        "fill_tone": {"$ref": "#/$defs/BindableTone"},
+        "fill_color": {"$ref": "#/$defs/BindableColor"},
+        "stroke_tone": {"$ref": "#/$defs/BindableTone"},
+        "stroke_color": {"$ref": "#/$defs/BindableColor"},
+        "stroke_width": {"$ref": "#/$defs/BindableNumber"},
+        "opacity": {"$ref": "#/$defs/BindableNumber"},
+        "children": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/DiagramNode"}}
+      },
+      "required": ["kind"]
+    },
+    "DiagramComponent": {
+      "description": "An allowlisted declarative vector diagram rendered natively on every client (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "type": {"const": "diagram"},
+        "key": {"type": "string", "maxLength": 128},
+        "alt": {"type": "string", "minLength": 1, "maxLength": 300},
+        "view_box": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}},
+        "aspect": {"$ref": "#/$defs/ImageAspect"},
+        "nodes": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/DiagramNode"}, "x-go-field": "DiagramNodes"}
+      },
+      "required": ["type", "alt", "view_box", "nodes"]
+    },
+    "FormulaTermKind": {
+      "description": "Node kind inside a structured formula component (UI version 14).",
+      "type": "string",
+      "x-since": 14,
+      "x-enum": "closed",
+      "enum": ["symbol", "op", "value", "fraction", "group"]
+    },
+    "FormulaTerm": {
+      "description": "One structured term of a formula (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "kind": {"$ref": "#/$defs/FormulaTermKind"},
+        "text": {"$ref": "#/$defs/BindableString"},
+        "sub": {"$ref": "#/$defs/BindableString"},
+        "sup": {"$ref": "#/$defs/BindableString"},
+        "tone": {"$ref": "#/$defs/BindableTone"},
+        "color": {"$ref": "#/$defs/BindableColor"},
+        "num": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/FormulaTerm"}},
+        "den": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/FormulaTerm"}},
+        "children": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/FormulaTerm"}}
+      },
+      "required": ["kind"]
+    },
+    "FormulaComponent": {
+      "description": "A structured mathematical or compute formula block with live $expr-bound values (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "type": {"const": "formula"},
+        "key": {"type": "string", "maxLength": 128},
+        "title": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"},
+        "terms": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/FormulaTerm"}},
+        "caption": {"$ref": "#/$defs/BindableString", "x-legacy-type": "string"}
+      },
+      "required": ["type", "terms"]
+    },
+    "ControlBarKind": {
+      "description": "Control bar interaction kind (UI version 14): pills or slider.",
+      "type": "string",
+      "x-since": 14,
+      "enum": ["pills", "slider"]
+    },
+    "ControlBarValue": {
+      "description": "Scalar value assigned to View.model by a control_bar option (UI version 14).",
+      "x-since": 14,
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"type": "string", "maxLength": 2000},
+        {"type": "number"},
+        {"type": "boolean"}
+      ]
+    },
+    "ControlBarOption": {
+      "description": "One selectable pill option of a control_bar (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 40},
+        "value": {"$ref": "#/$defs/ControlBarValue"}
+      },
+      "required": ["label", "value"]
+    },
+    "ControlBarComponent": {
+      "description": "A client-local reactive control bar (pills or slider) bound to a View.model key with zero Hub roundtrip (UI version 14).",
+      "type": "object",
+      "x-since": 14,
+      "properties": {
+        "type": {"const": "control_bar"},
+        "key": {"type": "string", "maxLength": 128},
+        "kind": {"$ref": "#/$defs/ControlBarKind"},
+        "label": {"type": "string", "maxLength": 80},
+        "bind": {"type": "string", "minLength": 1, "maxLength": 64},
+        "options": {"type": "array", "minItems": 2, "maxItems": 8, "items": {"$ref": "#/$defs/ControlBarOption"}},
+        "min": {"type": "number", "x-go-pointer": true},
+        "max": {"type": "number", "x-go-pointer": true},
+        "step": {"type": "number", "x-go-pointer": true, "description": "Positive step size (> 0, checked by the hub)."},
+        "unit": {"type": "string", "maxLength": 16}
+      },
+      "required": ["type", "kind", "bind"]
     }
   }
 }

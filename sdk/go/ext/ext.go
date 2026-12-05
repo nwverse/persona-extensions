@@ -54,6 +54,9 @@ type Program struct {
 	Shortcuts map[string]Shortcut
 	// RoutineFacts collects the day's facts and report sections by manifest contribution ID.
 	RoutineFacts map[string]RoutineFactsCollector
+	// Schedules runs one occurrence of a declared schedules job by manifest contribution ID (schedule.run, #13402).
+	// The host calls a runner only for a job its scheduler owns; hosts without the schedules point never call it.
+	Schedules map[string]ScheduleRunner
 	// InboxScopes answers inbox_scope.list and inbox_scope.channels by manifest contribution ID.
 	InboxScopes map[string]InboxScopes
 	// ModelChannels answers model_channel.describe by manifest contribution ID.
@@ -86,6 +89,23 @@ func (i *Init) Config(v any) error {
 		return nil
 	}
 	return json.Unmarshal(i.InitializeParams.Config, v)
+}
+
+// On reports whether the hub told the program that the contribution id of extension point point is active this run.
+// A hub from before initialize carried active sends none (i.Active is nil); the program was started for all its
+// contributions then, so On returns true. Otherwise it reports whether i.Active[point] contains id. Use it before
+// sending an alert with a category: skip a category the owner switched off, which keeps the mute working on an
+// older hub that does not enforce extension_notify_categories itself.
+func (i *Init) On(point, id string) bool {
+	if i == nil || i.Active == nil {
+		return true
+	}
+	for _, active := range i.Active[point] {
+		if active == id {
+			return true
+		}
+	}
+	return false
 }
 
 // Hub is the hub, for a program's calls and events.
@@ -291,6 +311,9 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 	}
 	if ns == "routine_facts" && s.prog.RoutineFacts != nil {
 		return s.collectRoutineFacts(ctx, rest, params)
+	}
+	if ns == "schedule" && s.prog.Schedules != nil {
+		return s.runSchedule(ctx, rest, params)
 	}
 	if ns == "inbox_scope" && s.prog.InboxScopes != nil {
 		return s.inboxScope(ctx, rest, params)

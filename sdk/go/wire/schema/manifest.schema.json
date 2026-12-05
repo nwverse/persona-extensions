@@ -425,6 +425,7 @@
         "assistant": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AssistantItem"}},
         "mcp_servers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/MCPServerItem"}},
         "mcp_tools": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/MCPToolItem"}},
+        "prompt_sections": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"$ref": "#/$defs/PromptSectionItem"}},
         "ui": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UIItem"}},
         "track_kinds": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TrackKindItem"}},
         "agent_sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/AgentSourceItem"}},
@@ -450,6 +451,7 @@
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
         "web_shells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebShellItem"}},
+        "web_surfaces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebSurfaceItem"}},
         "cloud_hosts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CloudHostItem"}},
         "code_intelligence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CodeIntelligenceItem"}},
         "messaging": {"type": "array", "minItems": 1, "items": {"$ref": "messaging.schema.json#/$defs/MessagingItem"}}
@@ -516,6 +518,28 @@
       },
       "required": ["id", "name", "dir"]
     },
+    "WebSurfaceID": {
+      "type": "string",
+      "x-id": "WebSurfaceID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one web_surfaces contribution within its extension."
+    },
+    "WebSurfaceItem": {
+      "description": "A read-only Web surface for the credential-free HTML runtime. Settings v2 must be enabled on the owning manager.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/WebSurfaceID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 40},
+        "description": {"type": "string", "maxLength": 200},
+        "dir": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$",
+          "description": "A package-relative directory of local files, including index.html."
+        }
+      },
+      "required": ["id", "name", "dir"]
+    },
     "ContentSource": {
       "description": "Where a skill's or a prompt's files are: package (the default) or data, the extension's data directory, which its program writes and upgrades keep.",
       "type": "string",
@@ -553,17 +577,77 @@
     },
     "HexColor": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
     "ThemeItem": {
-      "description": "A theme (Theme Color): the design system's role colors for light and dark; the apps check the contrast and do not offer one that fails.",
+      "description": "A theme with role colors for light and dark. Themes declaring static content tokens are offered only in Settings v2.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
         "name": {"type": "string", "minLength": 1, "maxLength": 20},
         "light": {"$ref": "#/$defs/ThemeColors"},
-        "dark": {"$ref": "#/$defs/ThemeColors"}
+        "dark": {"$ref": "#/$defs/ThemeColors"},
+        "tokens": {"$ref": "#/$defs/ThemeTokens"}
       },
       "required": ["id", "name", "light", "dark"]
     },
+    "ThemeTokens": {
+      "description": "Settings v2 tokens for ordinary content and message bubbles. Persona owns the appearance and placement of approval cards, identity chrome, and recovery controls.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "colors": {"$ref": "#/$defs/ThemeTokenColors"},
+        "radii": {"$ref": "#/$defs/ThemeTokenRadii"},
+        "shadow": {"$ref": "#/$defs/ThemeShadow"},
+        "border_strength": {"$ref": "#/$defs/ThemeBorderStrength"},
+        "density": {"$ref": "#/$defs/ThemeDensity"},
+        "typography": {"$ref": "#/$defs/ThemeTypography"},
+        "bubble_style": {"$ref": "#/$defs/ThemeBubbleStyle"}
+      }
+    },
+    "ThemeTokenColors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "light": {"$ref": "#/$defs/ThemeTokenPalette"},
+        "dark": {"$ref": "#/$defs/ThemeTokenPalette"}
+      },
+      "required": ["light", "dark"]
+    },
+    "ThemeTokenPalette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content": {"$ref": "#/$defs/ThemeTextSurface"},
+        "bubble": {"$ref": "#/$defs/ThemeTextSurface"}
+      },
+      "required": ["content"]
+    },
+    "ThemeTextSurface": {
+      "description": "An opaque surface and its text colors. The hub requires each text color to have at least 4.5:1 contrast against this surface.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": {"$ref": "#/$defs/HexColor"},
+        "text": {"$ref": "#/$defs/HexColor"},
+        "muted_text": {"$ref": "#/$defs/HexColor"}
+      },
+      "required": ["surface", "text"]
+    },
+    "ThemeTokenRadii": {
+      "description": "Panel and message-bubble corner radii in logical pixels.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "panel": {"type": "integer", "minimum": 0, "maximum": 24},
+        "bubble": {"type": "integer", "minimum": 0, "maximum": 24}
+      },
+      "required": ["panel", "bubble"]
+    },
+    "ThemeShadow": {"type": "string", "enum": ["none", "subtle", "raised"]},
+    "ThemeBorderStrength": {"type": "string", "enum": ["subtle", "standard", "strong"]},
+    "ThemeDensity": {"type": "string", "enum": ["compact", "comfortable", "spacious"]},
+    "ThemeTypography": {"type": "string", "enum": ["system", "sans", "serif"]},
+    "ThemeBubbleStyle": {"type": "string", "enum": ["filled", "outlined", "plain"]},
     "LookID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$", "description": "A look's id: also a persona package's (the apps cache by it)."},
     "BuiltinLook": {"type": "string", "enum": ["persona"], "description": "The look every app draws itself: Mochi (the default)."},
     "LookTexts": {
@@ -1229,6 +1313,35 @@
         "agents": {"type": "boolean", "description": "The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or one under extension dev. Without it only the assistant's conversations get it."}
       },
       "required": ["id", "description", "input_schema", "access"]
+    },
+    "PromptSectionContributionID": {
+      "type": "string",
+      "x-id": "PromptSectionContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one prompt section within its extension."
+    },
+    "PromptSectionItem": {
+      "description": "A section of the assistant's instructions, static Markdown in one package file per language (docs/extensions/extensions.md \"Assistant prompt sections (`prompt_sections`, #13401)\"). At most 3 per extension; the manifest and its files are checked at install, and rendering into the assistant's instructions comes in a following #13401 PR.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/PromptSectionContributionID"},
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$"},
+          "additionalProperties": {"type": "string", "pattern": "\\.md$"},
+          "description": "The section's .md file in the package by language (zh-Hans, en, ja); zh-Hans or en is required. Each file is a regular UTF-8 file inside the package and at most 6 KB."
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/MCPToolName"},
+          "description": "Tools of this extension's mcp_tools the section is about: the section is included only while all of them are switched on. Every name must be one of this manifest's mcp_tools."
+        }
+      },
+      "required": ["id", "files"]
     },
     "UIItem": {
       "description": "A place in the apps the extension draws (docs \"UI slots\").",

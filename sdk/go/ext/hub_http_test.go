@@ -316,6 +316,37 @@ func TestHubHTTPNotifyRoute(t *testing.T) {
 	}
 }
 
+func TestHubHTTPNotifyCategory(t *testing.T) {
+	const token = "pext_notify_category_fixture"
+	var bodies []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"sent": true})
+	}))
+	defer srv.Close()
+
+	c, err := NewHubHTTPClient(srv.URL, token, WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendNotify(context.Background(), NotifyRequest{Title: "Reminder", Category: "reminders"}); err != nil {
+		t.Fatalf("SendNotify with category: %v", err)
+	}
+	if _, err := c.SendNotify(context.Background(), NotifyRequest{Title: "Plain alert"}); err != nil {
+		t.Fatalf("SendNotify without category: %v", err)
+	}
+	if got := bodies[0]["category"]; got != "reminders" {
+		t.Fatalf("the category must marshal as \"category\", got body %#v", bodies[0])
+	}
+	if _, ok := bodies[1]["category"]; ok {
+		t.Fatalf("an empty category must be omitted, got body %#v", bodies[1])
+	}
+}
+
 func TestHubHTTPTodosRoutes(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	const token = "pext_todos_fixture"

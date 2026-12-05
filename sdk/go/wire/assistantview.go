@@ -184,14 +184,24 @@ func sortedPageNames(pages map[string]View) []string {
 }
 
 func checkAssistantAction(a *Action, pages map[string]View) error {
+	hasSet := a.Set != nil && len(a.Set.AdditionalProperties) > 0
 	n := 0
-	for _, yes := range []bool{a.Reply != "", a.Open != "", a.Push != nil, a.Pop} {
+	for _, yes := range []bool{a.Reply != "", a.Open != "", a.Push != nil, a.Pop, hasSet} {
 		if yes {
 			n++
 		}
 	}
 	if n != 1 {
-		return errors.New("choose exactly one of reply, open, push or pop")
+		return errors.New("choose exactly one of reply, open, push, pop or set")
+	}
+	if hasSet {
+		if a.Confirm != "" {
+			return errors.New("set cannot use confirm")
+		}
+		if a.Submit {
+			return errors.New("set cannot use submit")
+		}
+		return checkActionV14(a)
 	}
 	if a.Submit && a.Reply == "" {
 		return errors.New("submit requires reply")
