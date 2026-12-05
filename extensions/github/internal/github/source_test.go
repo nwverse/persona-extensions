@@ -101,8 +101,8 @@ func TestChoosingASource(t *testing.T) {
 	if scopes, _ := c.Scopes(); len(MissingScopes(scopes)) == 0 {
 		t.Fatalf("public_repo only and nothing missing: %v", scopes)
 	}
-	if string(sec.data) != `{}` {
-		t.Fatalf("the device token stayed: %s", sec.data)
+	if string(sec.data) != `{}` || sec.saves != 1 {
+		t.Fatalf("switching to a machine kept %s after %d saves, want {} after 1", sec.data, sec.saves)
 	}
 	c.UseDevice()
 	c.check(ctx)

@@ -13,8 +13,11 @@ import (
 )
 
 type memSecrets struct {
-	mu   sync.Mutex
-	data []byte
+	mu         sync.Mutex
+	data       []byte
+	saves      int
+	saveErr    error
+	beforeSave func()
 }
 
 func (m *memSecrets) Load(context.Context) ([]byte, error) {
@@ -23,8 +26,15 @@ func (m *memSecrets) Load(context.Context) ([]byte, error) {
 	return m.data, nil
 }
 func (m *memSecrets) Save(_ context.Context, d []byte) error {
+	if m.beforeSave != nil {
+		m.beforeSave()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.saves++
+	if m.saveErr != nil {
+		return m.saveErr
+	}
 	m.data = d
 	return nil
 }
@@ -120,6 +130,9 @@ func TestDeviceLogin(t *testing.T) {
 	if kept.Token != "gho_example" || strings.Contains(string(sec.data), "client_id") {
 		t.Fatalf("kept %s", sec.data)
 	}
+	if sec.saves != 1 {
+		t.Fatalf("device login made %d saves, want 1", sec.saves)
+	}
 
 	// A hub started again signs in from what it kept.
 	c2 := New(Config{}, "", nil)
@@ -138,12 +151,18 @@ func TestDeviceLogin(t *testing.T) {
 	if kept.Token != "" {
 		t.Fatalf("after logout %+v", kept)
 	}
+	if sec.saves != 2 {
+		t.Fatalf("device login and logout made %d saves, want 2", sec.saves)
+	}
 	if st := c.Status(ctx); st.State != connector.StateNotSignedIn {
 		t.Fatalf("signed out: %+v", st)
 	}
 	// Signing in again starts at the code.
 	if p, _ = c.LoginStep(ctx, "", nil); p.Kind != connector.PromptDeviceCode {
 		t.Fatalf("again %+v", p)
+	}
+	if p, err = c.LoginStep(ctx, "device", nil); err != nil || !p.Done || sec.saves != 3 {
+		t.Fatalf("signing back in with the same token: done=%t, saves=%d, err=%v", p.Done, sec.saves, err)
 	}
 	mu.Lock()
 	if codes != 2 {
@@ -152,6 +171,28 @@ func TestDeviceLogin(t *testing.T) {
 	mu.Unlock()
 	if strings.Contains(string(sec.data), "dc1") {
 		t.Fatal("the device code was kept")
+	}
+}
+
+func TestDeviceSaveUsesReloadedBaseline(t *testing.T) {
+	ctx := context.Background()
+	c := New(Config{}, "", nil)
+	first := &memSecrets{data: []byte(`{"token":"synthetic-first"}`)}
+	second := &memSecrets{data: []byte(`{"token":"synthetic-second"}`)}
+	c.UseSecrets(first)
+	_ = c.deviceState(ctx)
+	c.UseSecrets(second)
+	if err := c.saveDevice(ctx, func(d *deviceLogin) { d.Token = "synthetic-second" }); err != nil {
+		t.Fatal(err)
+	}
+	if second.saves != 0 {
+		t.Fatalf("save repeated the value read after rebinding the store: %d", second.saves)
+	}
+	if err := c.saveDevice(ctx, func(d *deviceLogin) { d.Token = "synthetic-first" }); err != nil {
+		t.Fatal(err)
+	}
+	if first.saves != 0 || second.saves != 1 {
+		t.Fatalf("changing the rebound store made %d and %d saves, want 0 and 1", first.saves, second.saves)
 	}
 }
 

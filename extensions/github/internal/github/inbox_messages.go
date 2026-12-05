@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -71,52 +72,56 @@ func (c *Connector) previousMessageLast(ctx context.Context, thread, account str
 	return c.deviceState(ctx).InboxMessages[key].Last
 }
 
-// Save before publishing or consuming the notification. A failed store write must be retried, not silently
-// acknowledged. The existing sealed login record survives extension restarts; each account has its own cursor.
-func (c *Connector) rememberMessageLast(ctx context.Context, thread, account, last string) error {
-	if !strings.HasPrefix(last, messageLastPrefix) {
+type messageCursorUpdate struct {
+	last       string
+	notifiedAt time.Time
+}
+
+// Save the round's cursors before publishing their items or consuming their notifications.
+func (c *Connector) saveMessageCursors(ctx context.Context, updates map[string]messageCursorUpdate, now time.Time, gen uint64) error {
+	if len(updates) == 0 {
 		return nil
 	}
-	key, now := messageRecordKey(thread, account), time.Now().UTC()
-	c.inbox.mu.Lock()
-	record := c.inbox.messages[key]
-	c.inbox.mu.Unlock()
-	if record.Last == last && now.Sub(record.Seen) < 24*time.Hour {
-		return nil
-	}
-	c.deviceState(ctx)
+	c.saving.Lock()
+	defer c.saving.Unlock()
+	d := c.loadDevice(ctx)
 	c.mu.Lock()
-	none, loaded := c.secrets == nil, c.devLoaded
+	current, configured, loaded := c.authGen == gen, c.secrets != nil, c.devLoaded
 	c.mu.Unlock()
-	record = inboxMessageRecord{Last: last, Seen: now}
-	if !none {
-		if !loaded {
-			return errors.New("the GitHub message cursor store could not be read")
-		}
-		if err := c.saveDevice(ctx, func(d *deviceLogin) {
-			if d.InboxMessages == nil {
-				d.InboxMessages = map[string]inboxMessageRecord{}
-			}
-			d.InboxMessages[key] = record
-			for key, old := range d.InboxMessages {
-				if now.Sub(old.Seen) > forgetAfter {
-					delete(d.InboxMessages, key)
-				}
-			}
-		}); err != nil {
-			return err
-		}
+	if !current {
+		return nil
 	}
-	c.inbox.mu.Lock()
-	defer c.inbox.mu.Unlock()
-	if c.inbox.messages == nil {
-		c.inbox.messages = map[string]inboxMessageRecord{}
+	if !configured {
+		c.inbox.mu.Lock()
+		c.inbox.messages = updateMessageCursors(c.inbox.messages, updates, now)
+		c.inbox.mu.Unlock()
+		return nil
 	}
-	c.inbox.messages[key] = record
-	for key, old := range c.inbox.messages {
+	if !loaded {
+		return errors.New("the GitHub message cursor store could not be read")
+	}
+	d.InboxMessages = updateMessageCursors(maps.Clone(d.InboxMessages), updates, now)
+	return c.saveDeviceState(ctx, d)
+}
+
+func updateMessageCursors(records map[string]inboxMessageRecord, updates map[string]messageCursorUpdate, now time.Time) map[string]inboxMessageRecord {
+	if records == nil {
+		records = make(map[string]inboxMessageRecord, len(updates))
+	}
+	for key, update := range updates {
+		old := records[key]
+		age := now.Sub(old.Seen)
+		// Keep Seen on replay. A newer notification can refresh it daily, and a cursor needed by this
+		// round must survive the retention pass even if it has been idle for more than eight days.
+		if old.Last == update.last && age <= forgetAfter && (age < 24*time.Hour || !update.notifiedAt.After(old.Seen)) {
+			continue
+		}
+		records[key] = inboxMessageRecord{Last: update.last, Seen: now}
+	}
+	for key, old := range records {
 		if now.Sub(old.Seen) > forgetAfter {
-			delete(c.inbox.messages, key)
+			delete(records, key)
 		}
 	}
-	return nil
+	return records
 }

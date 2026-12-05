@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,10 @@ func (c *Connector) UseSecrets(s connector.Secrets) {
 	c.secrets = s
 	c.dev, c.devLoaded = deviceLogin{}, false
 	c.mu.Unlock()
+	c.savedDev = nil
+	c.inbox.mu.Lock()
+	c.inbox.messages = nil
+	c.inbox.mu.Unlock()
 }
 
 // deviceState is what the secrets keep, read once.
@@ -75,6 +80,7 @@ func (c *Connector) loadDevice(ctx context.Context) deviceLogin {
 			return d
 		}
 	}
+	c.savedDev = bytes.Clone(raw)
 	c.mu.Lock()
 	c.dev, c.devLoaded = d, true
 	c.mu.Unlock()
@@ -86,18 +92,30 @@ func (c *Connector) saveDevice(ctx context.Context, change func(*deviceLogin)) e
 	c.saving.Lock()
 	defer c.saving.Unlock()
 	d := c.loadDevice(ctx)
-	c.mu.Lock()
-	s := c.secrets
 	d.InboxMessages = maps.Clone(d.InboxMessages)
 	change(&d)
+	return c.saveDeviceState(ctx, d)
+}
+
+// saveDeviceState runs under saving, with d prepared from the current state.
+func (c *Connector) saveDeviceState(ctx context.Context, d deviceLogin) error {
+	c.mu.Lock()
+	s := c.secrets
 	c.mu.Unlock()
 	if s == nil {
 		return errors.New("no secrets store")
 	}
-	raw, _ := json.Marshal(d)
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(raw, c.savedDev) {
+		return nil
+	}
 	if err := s.Save(ctx, raw); err != nil {
 		return err
 	}
+	c.savedDev = bytes.Clone(raw)
 	c.mu.Lock()
 	c.dev, c.devLoaded = d, true
 	c.mu.Unlock()

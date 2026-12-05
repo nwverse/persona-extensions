@@ -122,6 +122,7 @@ type Connector struct {
 	devLoaded bool
 	pending   *devicePending
 	saving    sync.Mutex
+	savedDev  []byte // bytes last loaded or successfully saved, guarded by saving
 
 	lists listCache // pagedata.go: the page's lists
 
