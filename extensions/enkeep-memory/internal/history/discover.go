@@ -96,25 +96,26 @@ type DiscoverReport struct {
 	DirtyHits      int `json:"dirty_hits"`
 	DirtyNotListed int `json:"dirty_not_listed"`
 
-	// Candidates is the planned check set before the kb.get cap; KBGets is the meta reads
-	// actually performed; DeferredGetBudget is the number of candidates left for next round
-	// because the MaxKBGets cap was reached.
+	// Candidates is the planned check set after list-level source filtering and before the
+	// kb.get cap; KBGets is the meta reads actually performed; DeferredGetBudget is the
+	// number of candidates left for next round because the MaxKBGets cap was reached.
 	Candidates        int `json:"candidates"`
 	KBGets            int `json:"kb_gets"`
 	MaxKBGets         int `json:"max_kb_gets"`
 	DeferredGetBudget int `json:"deferred_get_budget"`
 
-	// SourceSkipped counts candidates whose authoritative KB meta source is outside the
-	// configured source allow-list (their dirty hints are consumed).
+	// SourceSkipped counts chats outside the configured source allow-list, whether filtered
+	// from the list source (zero kb.get) or from authoritative meta after kb.get.
 	SourceSkipped int `json:"source_skipped"`
-	// ChatsChecked is successful meta reads that entered reconciliation.
+	// ChatsChecked is successful meta reads that passed the source filter and entered
+	// reconciliation.
 	ChatsChecked int `json:"chats_checked"`
 	// ChatsUnchanged is chats whose meta matched the watermark (no chain walk needed).
 	ChatsUnchanged int `json:"chats_unchanged"`
 	// ChatsLocated is chats that entered the prev-chain locator.
 	ChatsLocated int `json:"chats_located"`
 	// ChatsTruncated / ChatsStartMissing / ChatsChainGap count incomplete locator outcomes
-	// (those chats keep their watermark and dirty hint).
+	// (those chats keep their watermark resume state and dirty hint).
 	ChatsTruncated    int `json:"chats_truncated"`
 	ChatsStartMissing int `json:"chats_start_missing"`
 	ChatsChainGap     int `json:"chats_chain_gap"`
@@ -129,6 +130,9 @@ type DiscoverReport struct {
 	UnchangedDays    int `json:"unchanged_days"`
 	BootstrapSkipped int `json:"bootstrap_skipped"`
 	Enqueued         int `json:"enqueued"`
+	// SupersededDays counts older pending (chat, day) fingerprints terminated by a newer
+	// fingerprint for the same day.
+	SupersededDays int `json:"superseded_days"`
 
 	// Read accounting and budget state.
 	BytesRead       int  `json:"bytes_read"`
@@ -138,16 +142,19 @@ type DiscoverReport struct {
 	// Sidecar maintenance outcomes.
 	RepairedDirtyTail bool `json:"repaired_dirty_tail"`
 	RepairedQueueTail bool `json:"repaired_queue_tail"`
-	DirtyCompacted    int  `json:"dirty_compacted"`
-	DirtyRemaining    int  `json:"dirty_remaining"`
-	QueuePending      int  `json:"queue_pending"`
+	// DayFPRepaired is the number of monthly dayfp logs whose torn tail was repaired on
+	// first load this round.
+	DayFPRepaired  int `json:"dayfp_repaired_months"`
+	DirtyCompacted int `json:"dirty_compacted"`
+	DirtyRemaining int `json:"dirty_remaining"`
+	QueuePending   int `json:"queue_pending"`
 }
 
 const maxReportErrors = 20
 
 // plannedChat is one candidate after reconciliation planning. Priority orders the bounded
-// meta-read pass: 0 dirty hints first, then first-seen/last-at-changed chats, then
-// rotation-only chats; ties break by chat id for a deterministic round.
+// meta-read pass: 0 dirty hints / resumable chats first, then first-seen/last-at-changed
+// chats, then rotation-only chats; ties break by chat id for a deterministic round.
 type plannedChat struct {
 	id       string
 	priority int
@@ -156,12 +163,16 @@ type plannedChat struct {
 // RunDiscover runs one H2 discovery/reconciliation round:
 //
 //  1. self-heal torn sidecar tails and load the merged dirty set + watermarks;
-//  2. one full kb.list kind=chats pass and plan candidates from dirty hits, watermark
-//     changes and the stable 1/7 rotation bucket;
-//  3. bounded kb.get meta reads (≤ MaxKBGets), authoritative source filtering;
-//  4. for growth/first-seen chats, LocateChat walks the prev chain with the byte/day budget
-//     and writes fingerprints + typed queue items;
-//  5. persist watermarks only for fully scanned chats, compact consumed dirty ids, report.
+//  2. one full kb.list kind=chats pass; list-source allow-list filtering happens here with
+//     zero kb.get (P0-1 starvation fix), and candidates are planned from dirty hits,
+//     watermark changes, resume checkpoints and the stable 1/7 rotation bucket;
+//  3. bounded kb.get meta reads (≤ MaxKBGets) with strict authoritative source filtering
+//     and lightweight skip watermarks for out-of-scope sources;
+//  4. for growth/first-seen/resume chats, LocateChat walks the prev chain with the
+//     byte/day budget and a run-scoped monthly fingerprint cache, writing fingerprints and
+//     typed queue items with resume checkpoints on truncation;
+//  5. persist watermarks (advanced only for fully scanned chats), compact consumed dirty ids
+//     under the scan-start SeenAt snapshot, report.
 //
 // Fatal setup/list/watermark errors return a non-nil error (the report may be partial);
 // per-chat errors are counted in the report and do not abort the round.
@@ -178,8 +189,9 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		logf = func(string, ...any) {}
 	}
 	now := cfg.Now
+	nowRFC := now.UTC().Format(time.RFC3339Nano)
 	rep := &DiscoverReport{
-		StartedAt: now.UTC().Format(time.RFC3339Nano),
+		StartedAt: nowRFC,
 		Batch:     cfg.BatchID,
 		Shadow:    cfg.Shadow,
 		MaxKBGets: cfg.MaxKBGets,
@@ -192,8 +204,10 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		logf(format, args...)
 	}
 
+	// Singleton sidecars from the Store so the event path and this run share locks/caches.
 	dirty := deps.Store.DirtySet()
-	queue := NewTypedQueue(deps.Store.QueueLog())
+	queue := deps.Store.TypedQueue()
+	fpCache := NewDayFPCache(deps.Store)
 
 	// 1. Torn-tail self-heal before any streaming read.
 	if repaired, err := dirty.RepairTornTail(); err != nil {
@@ -232,6 +246,10 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	bucket := cfg.Bucket()
 	rep.RotationBucket = bucket
 	planned := map[string]*plannedChat{}
+	// consumed collects chat ids the round reconciled or resolved as out-of-scope/gone;
+	// their dirty hints are compacted against the scan-start SeenAt snapshot. Declared
+	// before planning so list-level source skips can mark consumption too.
+	consumed := map[string]bool{}
 	addPlanned := func(id string, priority int) {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -246,13 +264,52 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 			p.priority = priority
 		}
 	}
+	// markSourceSkip records a lightweight watermark for an out-of-scope source: only
+	// Source+CheckedAt, Scanned stays false so opening the allow-list later re-admits it.
+	markSourceSkip := func(id, source string) {
+		rep.SourceSkipped++
+		wms[id] = ChatWatermark{Source: source, CheckedAt: nowRFC}
+	}
+	// sourceFiltered ids must not be re-added by the dirty-id planning loop below: a dirty
+	// hint for an out-of-scope chat still has to respect the source allow-list (P0-1).
+	sourceFiltered := map[string]bool{}
 
 	for _, c := range chats {
-		if StableBucket(c.ID, cfg.BucketMod) == bucket {
+		inBucket := StableBucket(c.ID, cfg.BucketMod) == bucket
+		if inBucket {
 			rep.RotationChats++
+		}
+		// P0-1 ①: filter on the list-projected source before spending any kb.get. This is
+		// what prevents a deployment with sources=["openwechat"] from burning the 400-get
+		// cap on the hundreds of github/lark/mail chats every night.
+		if c.Source != "" && !cfg.SourceAllowed(c.Source) {
+			markSourceSkip(c.ID, c.Source)
+			sourceFiltered[c.ID] = true
+			consumed[c.ID] = true
+			continue
+		}
+		// Compatibility for list rows without a source (older Hub / Fixture): a prior
+		// meta-stage source filter left a lightweight skip marker; honor it without a get.
+		if wm, hasWM := wms[c.ID]; hasWM && !wm.Scanned && wm.Source != "" && !cfg.SourceAllowed(wm.Source) {
+			markSourceSkip(c.ID, wm.Source)
+			sourceFiltered[c.ID] = true
+			consumed[c.ID] = true
+			continue
+		}
+		if inBucket {
 			addPlanned(c.ID, 2)
 		}
 		wm, hasWM := wms[c.ID]
+		if hasWM && !wm.Scanned && wm.ResumeDay == "" {
+			// A lightweight source-skip marker whose source is now allowed (or an empty
+			// source under an allow-all matcher): re-admit for a meta read so opening the
+			// allow-list automatically brings the chat back (P0-1 ③).
+			addPlanned(c.ID, 1)
+		}
+		if wm.ResumeDay != "" {
+			// A budget-truncated chain must resume even if meta looks unchanged.
+			addPlanned(c.ID, 0)
+		}
 		switch {
 		case !hasWM:
 			addPlanned(c.ID, 1)
@@ -269,8 +326,12 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		} else {
 			rep.DirtyNotListed++
 		}
-		// Every dirty id is a priority-0 candidate; dirty ids absent from the listing are
-		// still meta-read directly (and resolved as not-found when the chat is gone).
+		// Every dirty id is a priority-0 candidate unless planning already filtered it by
+		// source; dirty ids absent from the listing are still meta-read directly (and
+		// resolved as not-found or source-filtered after kb.get).
+		if sourceFiltered[id] {
+			continue
+		}
 		addPlanned(id, 0)
 	}
 
@@ -292,7 +353,6 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 
 	// 3+4. Meta reads and location.
 	budget := &RunBudget{MaxBytes: cfg.MaxBytesPerNight, MaxDays: cfg.MaxDaysPerNight}
-	consumed := map[string]bool{}
 	for _, p := range ordered {
 		if err := ctx.Err(); err != nil {
 			return rep, err
@@ -311,33 +371,35 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if meta.ID == "" {
 			meta.ID = p.id
 		}
-		// Authoritative source filter from KB metadata (the event usually carried no source).
-		if meta.Source != "" && !cfg.SourceAllowed(meta.Source) {
-			rep.SourceSkipped++
+		// P0-1 ②: authoritative source filter with no empty-source bypass. The matcher is
+		// the configured allow-list (an empty list or "*" allows every source).
+		if !cfg.SourceAllowed(meta.Source) {
+			markSourceSkip(p.id, meta.Source)
 			consumed[p.id] = true
 			logf("history: skip chat %q source %q outside allow-list", p.id, meta.Source)
 			continue
 		}
 		rep.ChatsChecked++
 		wm, hasWM := wms[p.id]
-		// Locate whenever the chat has no watermark (first-seen bootstrap), the cumulative
-		// message count moved, or the stamped last_at differs. A zero meta LastAt against an
-		// existing stamp is not treated as a change (older/partial meta).
-		lastChanged := !meta.LastAt.IsZero() && wm.LastAt != "" && !SameInstant(meta.LastAt, wm.LastAt)
-		needsLocate := !hasWM || meta.Messages != wm.Messages || lastChanged
+		// P0-5: uniform change test — a zero meta LastAt never counts as a change against a
+		// stamped watermark; a non-zero meta time differs from the stamp when not equal.
+		lastChanged := !meta.LastAt.IsZero() && !SameInstant(meta.LastAt, wm.LastAt)
+		needsLocate := wm.ResumeDay != "" || !hasWM || meta.Messages != wm.Messages || lastChanged
 		if !needsLocate {
 			rep.ChatsUnchanged++
 			wms[p.id] = ChatWatermark{
+				Source:    meta.Source,
 				Messages:  meta.Messages,
-				LastAt:    meta.LastAt.UTC().Format(time.RFC3339Nano),
-				CheckedAt: now.UTC().Format(time.RFC3339Nano),
+				LastAt:    formatInstant(meta.LastAt),
+				CheckedAt: nowRFC,
+				Scanned:   true,
 			}
 			consumed[p.id] = true
 			continue
 		}
 
 		rep.ChatsLocated++
-		res, lerr := LocateChat(ctx, deps.KB, deps.Store, queue, cfg, meta, deps.Covered, budget, cfg.BatchID, now)
+		res, lerr := LocateChat(ctx, deps.KB, queue, cfg, meta, wm, deps.Covered, budget, fpCache, cfg.BatchID, now)
 		if lerr != nil {
 			addError("locate chat %q: %v", p.id, lerr)
 			continue
@@ -347,6 +409,7 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		rep.UnchangedDays += res.UnchangedDays
 		rep.BootstrapSkipped += res.BootstrapSkip
 		rep.Enqueued += res.Enqueued
+		rep.SupersededDays += res.Superseded
 		if res.Truncated {
 			rep.ChatsTruncated++
 			rep.BudgetTruncated = true
@@ -357,19 +420,17 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 		if res.ChainGap {
 			rep.ChatsChainGap++
 		}
+		// Persist the locator's watermark transition (advanced record, resume checkpoint or
+		// unchanged prior record).
+		wms[p.id] = res.WM
 		if res.Complete && !res.StartMissing && !res.ChainGap {
-			// Red line: advance the watermark only after the whole prev chain was scanned
-			// and every fingerprint/queue write is durable (LocateChat fsyncs each append).
-			wms[p.id] = ChatWatermark{
-				Messages:  meta.Messages,
-				LastAt:    meta.LastAt.UTC().Format(time.RFC3339Nano),
-				CheckedAt: now.UTC().Format(time.RFC3339Nano),
-			}
+			// Red line: the watermark is advanced only after the whole prev chain was
+			// scanned and every fingerprint/queue write is durable (LocateChat fsyncs).
 			consumed[p.id] = true
 		}
 		if res.Truncated {
-			// Budget exhausted mid-chain: stop the round; every unprocessed candidate and
-			// the truncated chat's dirty hint survive.
+			// Budget exhausted mid-chain: stop the round; the resume checkpoint in wms and
+			// the retained dirty hint drive convergence next round.
 			break
 		}
 	}
@@ -377,13 +438,20 @@ func RunDiscover(ctx context.Context, deps DiscoverDeps) (*DiscoverReport, error
 	rep.BytesRead = budget.Bytes
 	rep.DaysProcessed = budget.Days
 	rep.BudgetTruncated = rep.BudgetTruncated || budget.Truncated
+	rep.DayFPRepaired = fpCache.RepairCount()
 
-	// 5. Persist watermarks (only completed/unchanged entries changed in the map).
+	// 5. Persist watermarks (advanced/resume/skip entries all live in the map).
 	if err := deps.Store.Watermarks().Save(wms); err != nil {
 		return rep, fmt.Errorf("save watermarks: %w", err)
 	}
 
-	kept, removed, err := dirty.Compact(consumed)
+	// Compact the dirty set against the scan-start SeenAt snapshot so a hint that arrived
+	// during this round for an already-consumed chat is preserved (P0-3 ②).
+	consumedSnapshot := make(map[string]string, len(consumed))
+	for id := range consumed {
+		consumedSnapshot[id] = dirtyMap[id].SeenAt
+	}
+	kept, removed, err := dirty.Compact(consumedSnapshot)
 	if err != nil {
 		return rep, fmt.Errorf("compact dirty set: %w", err)
 	}

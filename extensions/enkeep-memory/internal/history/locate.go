@@ -20,13 +20,16 @@ const (
 )
 
 // CoveredFunc reports whether a (chat, day) was already digested by the existing pipeline
-// (the app wires it to Store.RangeDone matching Done.Chat/Done.Day, i.e. completed daily
-// runs and Done keys). Bootstrap days that are already covered get a fingerprint record but
+// (the app wires it to a once-per-run set built from Store.RangeDone matching daily Done
+// records' Chat/Day). Bootstrap days that are already covered get a fingerprint record but
 // are not enqueued, so first enablement never re-queues the recent period the daily lane
 // already processed.
 type CoveredFunc func(chatRef, day string) (bool, error)
 
-// ChatLocateResult is the per-chat outcome of the prev-chain walk.
+// ChatLocateResult is the per-chat outcome of the prev-chain walk. WM is the watermark
+// state the caller should persist for this chat: an advanced Scanned record on full
+// completion, a resume checkpoint when the budget truncated the walk, or the prior
+// watermark unchanged for a chain gap / missing start.
 type ChatLocateResult struct {
 	Chat      string
 	StartDay  string
@@ -38,63 +41,97 @@ type ChatLocateResult struct {
 	UnchangedDays int
 	BootstrapSkip int
 	Enqueued      int
+	Superseded    int
 
-	// Complete is true only when the whole prev chain was walked to its end and every
-	// fingerprint/queue write for the chat is durable. RunDiscover advances the chat
-	// watermark only when Complete is true.
+	// Complete is true only when the whole reachable prev chain was walked to its end and
+	// every fingerprint/queue write for the chat is durable.
 	Complete bool
-	// Truncated is true when the run budget stopped the walk with chain remaining.
+	// Truncated is true when the run budget stopped the walk with chain remaining; WM then
+	// carries ResumeDay for the next round.
 	Truncated bool
 	// StartMissing is true when the resolved start day has no KB day file.
 	StartMissing bool
 	// ChainGap is true when a prev link points at a day that cannot be read; the chain
 	// cannot be proven fully scanned, so the watermark must not advance.
 	ChainGap bool
+
+	// WM is the watermark record to save for the chat.
+	WM ChatWatermark
 }
 
-// LocateChat walks one chat's day chain from its last-at day along kb.day prev links,
-// fingerprints every day, classifies against the monthly DayFP log, applies first-boot
-// coverage bootstrap and enqueues new/changed (chat, day) pairs. It stops gracefully at the
-// run budget; a truncated or gapped result leaves Complete=false so the caller keeps the old
-// watermark and the dirty hint for a later round.
+// LocateChat walks one chat's day chain. It resumes from priorWM.ResumeDay when a previous
+// round truncated the same meta snapshot; otherwise it starts at meta.LastAt's day and
+// walks kb.day prev links newest-to-oldest, fingerprinting every day, classifying against
+// the run's monthly DayFPCache, applying first-boot coverage bootstrap and enqueuing
+// new/changed (chat, day) pairs (superseding older fingerprints of the same day).
 //
-// Write ordering per changed day: the queue envelope is made durable first (idempotent
-// EnqueueIfNew), then the new fingerprint record is appended. A crash between the two is
-// self-healing on retry: a missing fingerprint makes the day look new again and the
-// idempotent enqueue suppresses the duplicate; a present fingerprint means the enqueue already
-// happened. Both writes complete before the caller advances the chat watermark.
+// Budget truncation persists a resume checkpoint (never advancing Messages/LastAt); a
+// completed chain advances the watermark only when the scan snapshot is the current meta.
+// Write ordering per changed day: the queue envelope (with supersede) is made durable
+// first, then the new fingerprint record is appended; a crash between the two self-heals
+// on retry via the fingerprint classification and idempotent/superseding queue operations.
 func LocateChat(
 	ctx context.Context,
 	reader KBReader,
-	store *Store,
 	queue *TypedQueue,
 	cfg DiscoverConfig,
 	meta KBMeta,
+	priorWM ChatWatermark,
 	covered CoveredFunc,
 	budget *RunBudget,
+	fp *DayFPCache,
 	batchID string,
 	now time.Time,
 ) (*ChatLocateResult, error) {
-	res := &ChatLocateResult{Chat: meta.ID}
+	res := &ChatLocateResult{Chat: meta.ID, WM: priorWM}
+	nowRFC := now.UTC().Format(time.RFC3339Nano)
 	loc := cfg.DayLoc
 	if loc == nil {
 		loc = time.UTC
 	}
-	start := meta.LastAt.In(loc)
-	if start.IsZero() {
-		start = cfg.Now.In(loc)
-		if start.IsZero() {
-			start = now.In(loc)
+
+	// P0-5: a chat with no messages and no last_at has no day chain to walk; treat it as
+	// fully scanned with a zero-value watermark instead of reading today and looping on
+	// StartMissing forever.
+	if meta.Messages == 0 && meta.LastAt.IsZero() {
+		res.Complete = true
+		res.WM = ChatWatermark{
+			Source:    meta.Source,
+			CheckedAt: nowRFC,
+			Scanned:   true,
 		}
+		return res, nil
 	}
-	startDay := start.Format(DayLayout)
-	res.StartDay = startDay
-	if !ValidDay(startDay) {
-		return res, errors.New("history: invalid start day " + startDay)
+
+	// Decide the walk start: a valid resume checkpoint for the SAME meta snapshot continues
+	// at the next unread older day. If meta moved since the interrupted scan, discard the
+	// resume and re-walk from the new top; the watermark is not advanced to the new meta
+	// until that full walk completes (guards against mid-chain inserts).
+	scanMessages := meta.Messages
+	scanLastAt := formatInstant(meta.LastAt)
+	day := ""
+	if priorWM.ResumeDay != "" && ValidDay(priorWM.ResumeDay) &&
+		meta.Messages == priorWM.ScanMessages && SameInstant(meta.LastAt, priorWM.ScanLastAt) {
+		day = priorWM.ResumeDay
+		scanMessages = priorWM.ScanMessages
+		scanLastAt = priorWM.ScanLastAt
+	} else {
+		start := meta.LastAt.In(loc)
+		if start.IsZero() {
+			start = cfg.Now.In(loc)
+			if start.IsZero() {
+				start = now.In(loc)
+			}
+		}
+		day = start.Format(DayLayout)
+	}
+	res.StartDay = day
+	if !ValidDay(day) {
+		return res, errors.New("history: invalid start day " + day)
 	}
 
 	visited := map[string]bool{}
-	day := startDay
+	var resumeNext string
 	for day != "" {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -111,15 +148,17 @@ func LocateChat(
 		visited[day] = true
 
 		if !budget.DayAllowed() {
+			// `day` itself is the next unread day: persist it as the resume point.
+			resumeNext = day
 			res.Truncated = true
 			budget.Truncated = true
-			return res, nil
+			break
 		}
 
 		page, err := reader.ReadDay(ctx, meta.ID, day)
 		if err != nil {
 			if errors.Is(err, ErrDayNotFound) {
-				if res.DaysScan == 0 {
+				if res.DaysScan == 0 && priorWM.ResumeDay == "" {
 					res.StartMissing = true
 					return res, nil
 				}
@@ -130,24 +169,20 @@ func LocateChat(
 		}
 
 		lines := CanonicalDayLines(page.Messages)
-		fp := FingerprintDay(meta.ID, day, lines, now)
+		fpRec := FingerprintDay(meta.ID, day, lines, now)
 		budget.Days++
-		budget.Bytes += fp.Bytes
+		budget.Bytes += fpRec.Bytes
 		res.DaysScan++
-		res.BytesRead += fp.Bytes
+		res.BytesRead += fpRec.Bytes
 
-		fpLog, err := store.DayFPLog(day[:7])
-		if err != nil {
-			return res, err
-		}
-		prev, hadPrev, err := LatestDayFingerprint(fpLog, meta.ID, day)
+		prev, hadPrev, err := fp.Latest(meta.ID, day)
 		if err != nil {
 			return res, err
 		}
 
 		class := DayNew
 		if hadPrev {
-			if prev.Fingerprint == fp.Fingerprint && prev.Lines == fp.Lines {
+			if prev.Fingerprint == fpRec.Fingerprint && prev.Lines == fpRec.Lines {
 				class = DayUnchanged
 			} else {
 				class = DayAppended
@@ -170,51 +205,85 @@ func LocateChat(
 				// First fingerprint for an already-digested day: record the fingerprint so
 				// future scans compare, but do not queue it (bootstrap self-heal).
 				res.BootstrapSkip++
-				if err := fpLog.AppendJSON(fp); err != nil {
+				if err := fp.Append(fpRec); err != nil {
 					return res, err
 				}
 				break
 			}
-			added, err := enqueueDay(queue, meta, day, fp, cfg, batchID, now)
+			added, superseded, err := enqueueDay(queue, meta, day, fpRec, cfg, batchID, now)
 			if err != nil {
 				return res, err
 			}
-			if err := fpLog.AppendJSON(fp); err != nil {
+			if err := fp.Append(fpRec); err != nil {
 				return res, err
 			}
 			if added {
 				res.Enqueued++
 			}
+			res.Superseded += superseded
 		case DayAppended:
 			res.AppendedDays++
-			// Changed content on a previously seen day always re-enters the queue; the H3
-			// Done-key cache makes unchanged units zero-model anyway.
-			added, err := enqueueDay(queue, meta, day, fp, cfg, batchID, now)
+			// Changed content on a previously seen day always re-enters the queue with
+			// supersession of the older pending fingerprint; the H3 Done-key cache makes
+			// unchanged units zero-model anyway.
+			added, superseded, err := enqueueDay(queue, meta, day, fpRec, cfg, batchID, now)
 			if err != nil {
 				return res, err
 			}
-			if err := fpLog.AppendJSON(fp); err != nil {
+			if err := fp.Append(fpRec); err != nil {
 				return res, err
 			}
 			if added {
 				res.Enqueued++
 			}
+			res.Superseded += superseded
 		}
 
 		if page.Prev == "" {
 			res.Complete = true
-			return res, nil
+			break
 		}
 		day = page.Prev
 	}
+
+	if res.Truncated {
+		// Never advance Messages/LastAt: keep the last committed watermark values and store
+		// the resume checkpoint plus the scan snapshot for next round.
+		res.WM = ChatWatermark{
+			Source:       meta.Source,
+			CheckedAt:    nowRFC,
+			Messages:     priorWM.Messages,
+			LastAt:       priorWM.LastAt,
+			Scanned:      false,
+			ResumeDay:    resumeNext,
+			ScanMessages: scanMessages,
+			ScanLastAt:   scanLastAt,
+		}
+		return res, nil
+	}
+	if res.ChainGap || res.StartMissing {
+		// Keep the prior watermark untouched; the caller retains the dirty hint.
+		res.WM = priorWM
+		return res, nil
+	}
+
+	// Whole chain scanned (or empty chat handled above): advance the watermark to the
+	// current meta snapshot and clear any resume state.
 	res.Complete = true
+	res.WM = ChatWatermark{
+		Source:    meta.Source,
+		CheckedAt: nowRFC,
+		Messages:  meta.Messages,
+		LastAt:    formatInstant(meta.LastAt),
+		Scanned:   true,
+	}
 	return res, nil
 }
 
-// enqueueDay builds the typed envelope and performs the idempotent pending dedup. It
-// reports whether a new queue event was appended (false when an identical item is already
-// pending, e.g. a crash-heal retry after the queue write but before the fingerprint append).
-func enqueueDay(queue *TypedQueue, meta KBMeta, day string, fp DayFingerprint, cfg DiscoverConfig, batchID string, now time.Time) (bool, error) {
+// enqueueDay builds the typed envelope and performs superseding idempotent enqueue. It
+// reports whether a new queue event was appended and how many older pending items for the
+// same (chat, day) were superseded.
+func enqueueDay(queue *TypedQueue, meta KBMeta, day string, fp DayFingerprint, cfg DiscoverConfig, batchID string, now time.Time) (added bool, superseded int, err error) {
 	item := QueueItem{
 		Chat:        meta.ID,
 		Day:         day,
@@ -225,7 +294,7 @@ func enqueueDay(queue *TypedQueue, meta KBMeta, day string, fp DayFingerprint, c
 		Batch:       batchID,
 		Kind:        QueueKindEnqueued,
 	}
-	return queue.EnqueueIfNew(item)
+	return queue.EnqueueSuperseding(item)
 }
 
 // eraForDay classifies a day against the configured horizon; see IsHistoryDay.

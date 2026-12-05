@@ -110,36 +110,49 @@ func (a *app) RunHistoryDiscover(ctx context.Context) (*history.DiscoverReport, 
 	if a.c == nil || a.c.St == nil {
 		return nil, errors.New("enkeep-memory: history discover requires an initialized app")
 	}
+	// Config and the hub timezone are read under the app lock (UpdateConfig and init both
+	// publish through a.mu); hubLoc is effectively immutable after init but the lock keeps the
+	// race contract explicit.
 	a.mu.Lock()
 	hl := a.c.Cfg.HistoryLane
+	loc := a.hubLoc
 	a.mu.Unlock()
+	if loc == nil {
+		loc = time.UTC
+	}
 
 	hs, err := a.historyStore()
 	if err != nil {
 		return nil, err
 	}
-	loc := a.hubLoc
-	if loc == nil {
-		loc = time.UTC
-	}
 
-	// alreadyCovered: a completed daily Done record for the exact (chat, day). Done.Chat is
-	// the unit Ref "chats/<kb-id>" for chat units; accept the raw id too for records written
-	// by other paths. RangeDone streams the indexed effective set in O(1) memory and stops
-	// early on match.
+	// alreadyCovered is evaluated only for first-sight days. Load the effective Done set
+	// once per run (O(N) streaming through the indexed hot log and archive segments) into
+	// an O(1) (chat, day) set, normalizing the Unit.Ref "chats/<id>" prefix; without a
+	// DayNew the callback is never invoked and no Done scan happens.
+	var coveredSet map[string]struct{}
+	coveredLoaded := false
 	covered := func(chatRef, day string) (bool, error) {
-		found := false
-		err := a.c.St.RangeDone(func(d *store.Done) error {
-			if d == nil || d.Day != day {
+		if !coveredLoaded {
+			coveredSet = map[string]struct{}{}
+			err := a.c.St.RangeDone(func(d *store.Done) error {
+				if d == nil || d.Day == "" {
+					return nil
+				}
+				normChat := strings.TrimPrefix(d.Chat, "chats/")
+				coveredSet[normChat+"\x00"+d.Day] = struct{}{}
+				if d.Chat != normChat && d.Chat != "" {
+					coveredSet[d.Chat+"\x00"+d.Day] = struct{}{}
+				}
 				return nil
+			})
+			if err != nil {
+				return false, err
 			}
-			if d.Chat == chatRef || d.Chat == "chats/"+chatRef {
-				found = true
-				return store.ErrStopStream
-			}
-			return nil
-		})
-		return found, err
+			coveredLoaded = true
+		}
+		_, ok := coveredSet[chatRef+"\x00"+day]
+		return ok, nil
 	}
 
 	cfg := history.DiscoverConfig{

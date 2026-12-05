@@ -65,25 +65,87 @@ func FingerprintDay(chat, day string, lines []string, now time.Time) DayFingerpr
 	}
 }
 
-// LatestDayFingerprint streams the month fingerprint log for day and returns the last record
-// matching (chat, day). A missing log or no matching record yields (nil, false, nil).
-func LatestDayFingerprint(log *AppendOnlyLog, chat, day string) (*DayFingerprint, bool, error) {
-	var latest *DayFingerprint
-	err := log.Stream(func(line []byte) error {
+// DayFPKey is the (chat, day) identity inside a monthly fingerprint log.
+func DayFPKey(chat, day string) string { return chat + "\x00" + day }
+
+// MonthDayFP is the in-memory latest-fingerprint index for one month log.
+type MonthDayFP struct {
+	log    *AppendOnlyLog
+	latest map[string]DayFingerprint // DayFPKey(chat, day) -> latest record
+}
+
+// DayFPCache is a per-RunDiscover-run cache of monthly day-fingerprint logs: each month is
+// read from disk at most once (streamed into a (chat,day) -> latest map), torn tails are
+// repaired on first load (P1-1), and appends update the index synchronously so later days
+// in the same run see the just-written fingerprint. A new run builds a fresh cache and
+// reloads the durable log, so cross-run state stays correct.
+type DayFPCache struct {
+	store   *Store
+	months  map[string]*MonthDayFP
+	repairs int
+}
+
+// NewDayFPCache creates an empty run-scoped cache.
+func NewDayFPCache(store *Store) *DayFPCache {
+	return &DayFPCache{store: store, months: map[string]*MonthDayFP{}}
+}
+
+// RepairCount returns how many monthly logs had a torn tail repaired during this run.
+func (c *DayFPCache) RepairCount() int { return c.repairs }
+
+// month loads (or returns cached) the month index.
+func (c *DayFPCache) month(month string) (*MonthDayFP, error) {
+	if m, ok := c.months[month]; ok {
+		return m, nil
+	}
+	log, err := c.store.DayFPLog(month)
+	if err != nil {
+		return nil, err
+	}
+	repaired, err := log.RepairTornTail()
+	if err != nil {
+		return nil, err
+	}
+	if repaired {
+		c.repairs++
+	}
+	m := &MonthDayFP{log: log, latest: map[string]DayFingerprint{}}
+	if err := log.Stream(func(line []byte) error {
 		var rec DayFingerprint
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return err
 		}
-		if rec.Chat == chat && rec.Day == day {
-			latest = &rec
-		}
+		m.latest[DayFPKey(rec.Chat, rec.Day)] = rec
 		return nil
-	})
+	}); err != nil {
+		return nil, err
+	}
+	c.months[month] = m
+	return m, nil
+}
+
+// Latest returns the latest fingerprint record for (chat, day) in its month log.
+func (c *DayFPCache) Latest(chat, day string) (*DayFingerprint, bool, error) {
+	m, err := c.month(day[:7])
 	if err != nil {
 		return nil, false, err
 	}
-	if latest == nil {
+	rec, ok := m.latest[DayFPKey(chat, day)]
+	if !ok {
 		return nil, false, nil
 	}
-	return latest, true, nil
+	return &rec, true, nil
+}
+
+// Append persists a fingerprint record and updates the month index.
+func (c *DayFPCache) Append(rec DayFingerprint) error {
+	m, err := c.month(rec.Day[:7])
+	if err != nil {
+		return err
+	}
+	if err := m.log.AppendJSON(rec); err != nil {
+		return err
+	}
+	m.latest[DayFPKey(rec.Chat, rec.Day)] = rec
+	return nil
 }

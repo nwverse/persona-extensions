@@ -37,18 +37,35 @@ func validMonth(m string) bool {
 	return monthRe.MatchString(m)
 }
 
-// Store roots every History Lane sidecar under <dataDir>/history.
+// Store roots every History Lane sidecar under <dataDir>/history. The sidecar primitives
+// are process-wide singletons per Store: callers (the app event path and a discovery run in
+// the same process) must share one mutex per log/queue, otherwise two DirtySet/TypedQueue
+// instances would serialize their appends and compactions on different locks and a compaction
+// rename could race an append.
 type Store struct {
 	root string
+
+	dirtyLog   *AppendOnlyLog
+	dirtySet   *DirtySet
+	queueLog   *Queue
+	typedQueue *TypedQueue
+	watermarks *WatermarkStore
 }
 
-// Open creates (if needed) the history sidecar root with owner-only permissions.
+// Open creates (if needed) the history sidecar root with owner-only permissions and builds
+// the cached sidecar singletons.
 func Open(dataDir string) (*Store, error) {
 	root := filepath.Join(dataDir, DirName)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	return &Store{root: root}, nil
+	s := &Store{root: root}
+	s.dirtyLog = NewAppendOnlyLog(s.Path("dirty.jsonl"))
+	s.dirtySet = NewDirtySet(s.dirtyLog)
+	s.queueLog = NewQueue(s.Path("queue.jsonl"))
+	s.typedQueue = NewTypedQueue(s.queueLog)
+	s.watermarks = NewWatermarkStore(s.Path("watermark.json"))
+	return s, nil
 }
 
 // Root returns the sidecar root directory.
@@ -60,22 +77,34 @@ func (s *Store) Path(elem ...string) string {
 }
 
 // DirtyLog is the persistent kb.changed hint set (dirty chat ids), one JSON record per
-// append; the H2 layer merges repeated ids.
+// append; the H2 layer merges repeated ids. The same instance is shared with DirtySet.
 func (s *Store) DirtyLog() *AppendOnlyLog {
-	return NewAppendOnlyLog(s.Path("dirty.jsonl"))
+	return s.dirtyLog
 }
 
-// QueueLog is the persistent (chat, day, fingerprint, ...) work queue.
+// DirtySet is the typed, concurrency-safe dirty set over the cached DirtyLog.
+func (s *Store) DirtySet() *DirtySet {
+	return s.dirtySet
+}
+
+// QueueLog is the persistent (chat, day, fingerprint, ...) work queue primitive; the same
+// instance is shared with TypedQueue.
 func (s *Store) QueueLog() *Queue {
-	return NewQueue(s.Path("queue.jsonl"))
+	return s.queueLog
+}
+
+// TypedQueue is the typed envelope queue over the cached QueueLog.
+func (s *Store) TypedQueue() *TypedQueue {
+	return s.typedQueue
 }
 
 // Watermarks is the per-chat watermark sidecar.
 func (s *Store) Watermarks() *WatermarkStore {
-	return NewWatermarkStore(s.Path("watermark.json"))
+	return s.watermarks
 }
 
-// DayFPLog returns the monthly day-fingerprint log for month (YYYY-MM).
+// DayFPLog returns the monthly day-fingerprint log for month (YYYY-MM). A distinct log
+// instance per month is fine: the run-scoped DayFPCache owns and reuses it for one round.
 func (s *Store) DayFPLog(month string) (*AppendOnlyLog, error) {
 	if !validMonth(month) {
 		return nil, ErrBadMonth

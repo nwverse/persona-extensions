@@ -18,6 +18,7 @@ type fakeKB struct {
 	getErr   map[string]error
 	dayErr   map[string]error
 	gets     int
+	getCalls []string
 	dayCalls []string
 }
 
@@ -45,6 +46,7 @@ func (f *fakeKB) GetChatMeta(_ context.Context, chatID string) (KBMeta, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gets++
+	f.getCalls = append(f.getCalls, chatID)
 	if err, ok := f.getErr[chatID]; ok {
 		return KBMeta{}, err
 	}
@@ -53,6 +55,14 @@ func (f *fakeKB) GetChatMeta(_ context.Context, chatID string) (KBMeta, error) {
 		return KBMeta{}, ErrKBChatNotFound
 	}
 	return m, nil
+}
+
+func (f *fakeKB) getCallsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.getCalls))
+	copy(out, f.getCalls)
+	return out
 }
 
 func (f *fakeKB) ReadDay(_ context.Context, chatID, day string) (KBDay, error) {
@@ -83,6 +93,14 @@ func (f *fakeKB) dayCallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.dayCalls)
+}
+
+func (f *fakeKB) dayCallsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.dayCalls))
+	copy(out, f.dayCalls)
+	return out
 }
 
 // setChain installs a day chain for one chat. days maps day -> canonical message texts in

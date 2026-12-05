@@ -66,37 +66,6 @@ func TestFingerprintDayStableAndSensitive(t *testing.T) {
 	}
 }
 
-func TestLatestDayFingerprint(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	log, err := s.DayFPLog("2025-06")
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
-	first := FingerprintDay("c1", "2025-06-15", []string{"a"}, now)
-	second := FingerprintDay("c1", "2025-06-15", []string{"a", "b"}, now)
-	other := FingerprintDay("c2", "2025-06-15", []string{"x"}, now)
-	for _, rec := range []DayFingerprint{first, other, second} {
-		if err := log.AppendJSON(rec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	latest, ok, err := LatestDayFingerprint(log, "c1", "2025-06-15")
-	if err != nil || !ok {
-		t.Fatalf("latest: ok=%v err=%v", ok, err)
-	}
-	if latest.Fingerprint != second.Fingerprint || latest.Lines != 2 {
-		t.Fatalf("latest must be the last matching record: %+v", latest)
-	}
-	if _, ok, err := LatestDayFingerprint(log, "c1", "2025-06-14"); err != nil || ok {
-		t.Fatalf("missing day should be (nil,false,nil), got ok=%v err=%v", ok, err)
-	}
-}
-
 func TestStableBucketAndNightBucket(t *testing.T) {
 	// Stable: same id always maps to the same bucket; distribution spreads a sample.
 	b1 := StableBucket("openwechat.alice", 7)

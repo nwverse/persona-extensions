@@ -2,6 +2,7 @@ package history
 
 import (
 	"encoding/json"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -9,13 +10,18 @@ import (
 
 // Typed queue event kinds persisted in history/queue.jsonl over the H1 Queue primitive.
 // Every line is a QueueItem envelope; the Kind discriminates the lifecycle event. H2 only
-// produces "enqueued" events (and the Ack/Skip operations the H3 executor will use); the
-// replay below understands all three so the queue is a real event log from day one.
+// produces "enqueued" events (plus the "superseded" skip written when a newer fingerprint
+// for the same (chat, day) replaces a pending one); the replay below understands all three
+// so the queue is a real event log from day one.
 const (
 	QueueKindEnqueued = "enqueued"
 	QueueKindAcked    = "acked"
 	QueueKindSkipped  = "skipped"
 )
+
+// SkipReasonSuperseded marks a pending (chat, day, old-fingerprint) item terminated by a
+// newer fingerprint for the same (chat, day).
+const SkipReasonSuperseded = "superseded"
 
 // Era labels stamped on every queued (chat, day) pair. The epoch boundary comes from
 // history_lane.history_horizon via DiscoverConfig; H4 owns the lifecycle semantics.
@@ -50,12 +56,19 @@ func QueueKey(chat, day, fingerprint string) string {
 }
 
 // TypedQueue wraps the H1 durable Queue JSONL with typed envelopes, idempotent enqueue,
-// new-to-old scheduling, terminal Ack/Skip events and compaction. All mutating operations
-// serialize on mu; the underlying AppendOnlyLog also has its own write lock, and reads are
-// streaming so concurrent callers are safe under -race.
+// newest-to-oldest scheduling, terminal Ack/Skip events, supersession and compaction.
+//
+// The folded pending state is cached in memory under mu and reused for O(1) dedup; the
+// cache is invalidated when the file's size/modtime changes outside this instance (another
+// Store/process), while this instance's own mutations update the cache incrementally and
+// refresh the stat. Every read and mutation takes mu, so concurrent callers are race-free.
 type TypedQueue struct {
 	q  *Queue
 	mu sync.Mutex
+
+	cache     *queueReplay
+	cacheSize int64
+	cacheMod  time.Time
 }
 
 // NewTypedQueue wraps an H1 Queue (typically Store.QueueLog()).
@@ -66,11 +79,14 @@ func NewTypedQueue(q *Queue) *TypedQueue {
 // Queue returns the underlying H1 queue primitive.
 func (t *TypedQueue) Queue() *Queue { return t.q }
 
-// RepairTornTail self-heals a partial final append.
+// RepairTornTail self-heals a partial final append and drops the cached replay so the next
+// read reloads the repaired file.
 func (t *TypedQueue) RepairTornTail() (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.q.RepairTornTail()
+	repaired, err := t.q.RepairTornTail()
+	t.cache = nil
+	return repaired, err
 }
 
 // queueReplay is the derived pending state of the event log.
@@ -90,7 +106,7 @@ func replayQueue(q *Queue) (*queueReplay, error) {
 			return err
 		}
 		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
-		if key == "\x00\x00" || it.Chat == "" || it.Day == "" {
+		if it.Chat == "" || it.Day == "" {
 			return nil
 		}
 		switch it.Kind {
@@ -125,46 +141,48 @@ func (r *queueReplay) pendingList() []QueueItem {
 	return out
 }
 
-// EnqueueIfNew appends an enqueued event unless the same (chat, day, fingerprint) is already
-// pending. It reports whether a new event was appended. The item's Kind is forced to
-// enqueued and EnqueuedAt defaults to now.
-func (t *TypedQueue) EnqueueIfNew(item QueueItem) (bool, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	replay, err := replayQueue(t.q)
+// statMatchesLocked reports whether the file on disk still matches the cached stat.
+// Callers hold t.mu.
+func (t *TypedQueue) statMatchesLocked() bool {
+	fi, err := os.Stat(t.q.Log().Path())
 	if err != nil {
-		return false, err
+		return false
 	}
-	key := QueueKey(item.Chat, item.Day, item.Fingerprint)
-	if _, pending := replay.items[key]; pending {
-		return false, nil
-	}
-	item.Kind = QueueKindEnqueued
-	if item.EnqueuedAt == "" {
-		item.EnqueuedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	if err := t.q.Enqueue(item); err != nil {
-		return false, err
-	}
-	return true, nil
+	return fi.Size() == t.cacheSize && fi.ModTime().Equal(t.cacheMod)
 }
 
-// Pending returns all currently pending items in enqueue (oldest-first) order. The read
-// takes the same mutex as mutations so a streaming replay never observes an append in
-// flight or a compaction rename mid-read.
-func (t *TypedQueue) Pending() ([]QueueItem, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.pendingLocked()
+// refreshStatLocked records the current file stat as the cache's baseline. Callers hold t.mu.
+func (t *TypedQueue) refreshStatLocked() {
+	if fi, err := os.Stat(t.q.Log().Path()); err == nil {
+		t.cacheSize = fi.Size()
+		t.cacheMod = fi.ModTime()
+	}
 }
 
-// pendingLocked replays the log; callers must hold t.mu.
-func (t *TypedQueue) pendingLocked() ([]QueueItem, error) {
-	replay, err := replayQueue(t.q)
+// replayLocked returns the folded pending state, reloading from disk when the cache is
+// absent or the file changed externally. Callers hold t.mu.
+func (t *TypedQueue) replayLocked() (*queueReplay, error) {
+	if t.cache != nil && t.statMatchesLocked() {
+		return t.cache, nil
+	}
+	r, err := replayQueue(t.q)
 	if err != nil {
 		return nil, err
 	}
-	return replay.pendingList(), nil
+	t.cache = r
+	t.refreshStatLocked()
+	return r, nil
+}
+
+// Pending returns all currently pending items in enqueue (oldest-first) order.
+func (t *TypedQueue) Pending() ([]QueueItem, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, err := t.replayLocked()
+	if err != nil {
+		return nil, err
+	}
+	return r.pendingList(), nil
 }
 
 // PendingCount returns the number of pending (not acked/skipped) items.
@@ -178,16 +196,17 @@ func (t *TypedQueue) PendingCount() (int, error) {
 
 // DequeueBatch returns up to n pending items scheduled newest-day-first (design §5.1:
 // stable dequeue from newest day to oldest). Equal days keep enqueue order (stable sort).
-// n <= 0 returns all.
-// Dequeue is a read-only view: the H3 executor claims items by processing them and then calls
-// Ack/Skip, so a crash between dequeue and ack leaves the item pending for the next round.
+// n <= 0 returns all. Dequeue is a read-only view: the H3 executor claims items by
+// processing them and then calls Ack/Skip, so a crash between dequeue and ack leaves the
+// item pending for the next round.
 func (t *TypedQueue) DequeueBatch(n int) ([]QueueItem, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pending, err := t.pendingLocked()
+	r, err := t.replayLocked()
 	if err != nil {
 		return nil, err
 	}
+	pending := r.pendingList()
 	sort.SliceStable(pending, func(i, j int) bool {
 		return pending[i].Day > pending[j].Day
 	})
@@ -197,40 +216,125 @@ func (t *TypedQueue) DequeueBatch(n int) ([]QueueItem, error) {
 	return pending, nil
 }
 
+// EnqueueIfNew appends an enqueued event unless the same (chat, day, fingerprint) is already
+// pending. It reports whether a new event was appended. The item's Kind is forced to
+// enqueued and EnqueuedAt defaults to now.
+func (t *TypedQueue) EnqueueIfNew(item QueueItem) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, err := t.replayLocked()
+	if err != nil {
+		return false, err
+	}
+	key := QueueKey(item.Chat, item.Day, item.Fingerprint)
+	if _, pending := r.items[key]; pending {
+		return false, nil
+	}
+	item.Kind = QueueKindEnqueued
+	if item.EnqueuedAt == "" {
+		item.EnqueuedAt = nowRFC3339Nano()
+	}
+	if err := t.q.Enqueue(item); err != nil {
+		return false, err
+	}
+	r.items[key] = item
+	r.order = append(r.order, key)
+	t.refreshStatLocked()
+	return true, nil
+}
+
+// EnqueueSuperseding enqueues item and first terminates every pending item with the same
+// (Chat, Day) but a different fingerprint by appending a durable skipped event with reason
+// "superseded". This keeps at most one latest pending item per (chat, day), so Shadow
+// QueuePending counts align 1:1 with the latest discovered day content. It returns false
+// (without writing anything) when the exact same (chat, day, fingerprint) is already
+// pending; otherwise it reports whether the enqueue event was appended and how many older
+// pending items were superseded.
+func (t *TypedQueue) EnqueueSuperseding(item QueueItem) (bool, int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	r, err := t.replayLocked()
+	if err != nil {
+		return false, 0, err
+	}
+	key := QueueKey(item.Chat, item.Day, item.Fingerprint)
+	if _, pending := r.items[key]; pending {
+		return false, 0, nil
+	}
+	var old []QueueItem
+	for _, cur := range r.pendingList() {
+		if cur.Chat == item.Chat && cur.Day == item.Day && cur.Fingerprint != item.Fingerprint {
+			old = append(old, cur)
+		}
+	}
+	for _, prev := range old {
+		ev := prev
+		ev.Kind = QueueKindSkipped
+		ev.Reason = SkipReasonSuperseded
+		ev.EventAt = nowRFC3339Nano()
+		if err := t.q.Enqueue(ev); err != nil {
+			return false, len(old), err
+		}
+		delete(r.items, QueueKey(prev.Chat, prev.Day, prev.Fingerprint))
+	}
+	item.Kind = QueueKindEnqueued
+	if item.EnqueuedAt == "" {
+		item.EnqueuedAt = nowRFC3339Nano()
+	}
+	if err := t.q.Enqueue(item); err != nil {
+		return false, len(old), err
+	}
+	r.items[key] = item
+	r.order = append(r.order, key)
+	t.refreshStatLocked()
+	return true, len(old), nil
+}
+
 // Ack appends a durable acked event for the item's identity.
 func (t *TypedQueue) Ack(item QueueItem) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	ev := item
-	ev.Kind = QueueKindAcked
-	ev.EventAt = nowRFC3339Nano()
-	return t.q.Enqueue(ev)
+	return t.appendTerminalLocked(item, QueueKindAcked, "")
 }
 
 // Skip appends a durable skipped event with a short reason.
 func (t *TypedQueue) Skip(item QueueItem, reason string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.appendTerminalLocked(item, QueueKindSkipped, reason)
+}
+
+// appendTerminalLocked appends a terminal event and folds it into the cached state.
+// Callers hold t.mu.
+func (t *TypedQueue) appendTerminalLocked(item QueueItem, kind, reason string) error {
 	ev := item
-	ev.Kind = QueueKindSkipped
+	ev.Kind = kind
 	ev.Reason = reason
 	ev.EventAt = nowRFC3339Nano()
-	return t.q.Enqueue(ev)
+	if err := t.q.Enqueue(ev); err != nil {
+		return err
+	}
+	if t.cache != nil {
+		delete(t.cache.items, QueueKey(item.Chat, item.Day, item.Fingerprint))
+	}
+	t.refreshStatLocked()
+	return nil
 }
 
 // Compact rewrites queue.jsonl as one enqueued record per currently pending key, dropping
 // all terminal events and superseded duplicates. It returns the number of pending records
 // kept. The pending set is preserved exactly; the rewrite is atomic and serialized against
-// every typed mutation.
+// every typed mutation, and the in-memory cache is rebuilt from the rewritten file.
 func (t *TypedQueue) Compact() (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	replay, err := replayQueue(t.q)
+	r, err := t.replayLocked()
 	if err != nil {
 		return 0, err
 	}
-	pending := replay.pendingList()
+	pending := r.pendingList()
 	lines := make([][]byte, 0, len(pending))
+	next := &queueReplay{items: map[string]QueueItem{}, order: make([]string, 0, len(pending))}
 	for _, it := range pending {
 		it.Kind = QueueKindEnqueued
 		it.Reason = ""
@@ -240,10 +344,15 @@ func (t *TypedQueue) Compact() (int, error) {
 			return 0, err
 		}
 		lines = append(lines, b)
+		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
+		next.items[key] = it
+		next.order = append(next.order, key)
 	}
 	if err := rewriteJSONLAtomic(t.q.Log().Path(), lines); err != nil {
 		return 0, err
 	}
+	t.cache = next
+	t.refreshStatLocked()
 	return len(lines), nil
 }
 

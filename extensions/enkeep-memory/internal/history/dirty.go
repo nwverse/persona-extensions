@@ -34,11 +34,6 @@ func NewDirtySet(log *AppendOnlyLog) *DirtySet {
 	return &DirtySet{log: log}
 }
 
-// DirtySet returns the typed dirty set rooted at <history>/dirty.jsonl.
-func (s *Store) DirtySet() *DirtySet {
-	return NewDirtySet(s.DirtyLog())
-}
-
 // Log exposes the underlying append log (path/repair/count).
 func (d *DirtySet) Log() *AppendOnlyLog { return d.log }
 
@@ -101,12 +96,15 @@ func (d *DirtySet) mergedLocked() (map[string]DirtyRecord, error) {
 	return out, nil
 }
 
-// Compact rewrites dirty.jsonl keeping the merged latest record for every chat id NOT in
-// consumed. It returns the number of kept ids and the number of consumed (removed) ids.
-// Consumed ids are exactly those the round fully reconciled (including source-filtered and
-// not-found chats); ids that were never checked because of a budget cap or a transient error
-// must not be passed in consumed and therefore survive for the next round.
-func (d *DirtySet) Compact(consumed map[string]bool) (kept int, removed int, err error) {
+// Compact rewrites dirty.jsonl keeping the merged latest record for every chat id not
+// consumed at the scan-start snapshot. consumedSnapshot maps a consumed chat id to the
+// SeenAt of the record the round merged before its (potentially long) KB reconciliation.
+// If the current file's latest record for that id carries a newer SeenAt — a kb.changed
+// hint arrived while the round was scanning — the id is kept (the new event must survive
+// for the next round). Ids absent from consumedSnapshot are always kept. It returns the
+// number of kept and removed merged ids. The rewrite is atomic and serialized against
+// Append on the same DirtySet mutex.
+func (d *DirtySet) Compact(consumedSnapshot map[string]string) (kept int, removed int, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	merged, err := d.mergedLocked()
@@ -121,9 +119,13 @@ func (d *DirtySet) Compact(consumed map[string]bool) (kept int, removed int, err
 	lines := make([][]byte, 0, len(ids))
 	for _, id := range ids {
 		rec := merged[id]
-		if consumed[id] {
-			removed++
-			continue
+		if snapshotSeen, consumed := consumedSnapshot[id]; consumed {
+			// Remove only the exact record this round reconciled. A newer SeenAt means a
+			// concurrent/later event landed during the scan and must not be deleted.
+			if rec.SeenAt == snapshotSeen {
+				removed++
+				continue
+			}
 		}
 		b, merr := json.Marshal(rec)
 		if merr != nil {

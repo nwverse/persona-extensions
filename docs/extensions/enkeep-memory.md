@@ -124,13 +124,32 @@ completed daily `Done` record as fingerprint-only bootstrap (no queue item); unc
 are stamped `era=history` when before `history_horizon` (otherwise `current`) and enqueued to
 the typed `history/queue.jsonl` envelope with idempotent `(chat, day, fingerprint)`
 de-duplication, newest-day-first stable `DequeueBatch`, durable `Ack`/`Skip` events and
-atomic compaction. The round stops gracefully at the `max_bytes_per_night` /
-`max_days_per_night` budgets; a chat watermark advances only after its whole `prev` chain
-is scanned and its fingerprints and queue items are durable, so a budget truncation or
-crash never skips older days. `DiscoverReport` exposes every counter (scanned chats, dirty
-hits, source skips, new/appended/bootstrap/enqueued days, bytes read, truncation and
-pending queue depth), which is what the `shadow=true` observation run reconciles against the
-KB day files.
+atomic compaction. When a newer fingerprint for an already-pending `(chat, day)` is found
+(a message appended after the first scan), the older pending item is closed with a durable
+`skipped` event of reason `superseded` before the new fingerprint is enqueued, so each
+`(chat, day)` has at most one latest pending item and the Shadow queue count aligns 1:1
+with the newest discovered day content.
+
+Source filtering is applied twice so the 400-`kb.get` round cap cannot be starved by
+hundreds of out-of-scope chats: the list-projected `source` is filtered during planning
+(zero RPC), and the authoritative `meta.source` is checked after `kb.get`. Out-of-scope
+chats receive a lightweight watermark marker (`source` + `checked_at`, `scanned=false`)
+that avoids re-spending `kb.get` on later rounds; opening the source allow-list later makes
+those markers re-enter planning.
+
+The round stops gracefully at the `max_bytes_per_night` / `max_days_per_night` budgets. A
+truncated chat persists a resume checkpoint in `watermark.json` (`resume_day` plus the
+`scan_messages` / `scan_last_at` snapshot) without advancing `messages` / `last_at`; the
+next round continues the `prev` chain from the next unread day, so even a chat with more
+than 60 days of messages converges over fixed-budget rounds (the regression test runs
+2+2+1 day scans with `max_days_per_night=2`). If the meta snapshot moved before the resume
+round, the checkpoint is discarded and the new top is re-walked. A chat watermark advances
+to `scanned=true` only after its whole chain is scanned and its fingerprints and queue
+items are durable, so a budget truncation or crash never skips older days.
+`DiscoverReport` exposes every counter (scanned chats, dirty hits, source skips,
+new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaired dayfp
+logs and pending queue depth), which is what the `shadow=true` observation run reconciles
+against the KB day files.
 
 The settings form exposes one nested `history_lane` object (also accepted as the raw
 `history_lane` JSON configuration):

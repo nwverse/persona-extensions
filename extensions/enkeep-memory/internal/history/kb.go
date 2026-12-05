@@ -94,15 +94,33 @@ func StableBucket(chatID string, mod int) int {
 	return int(h.Sum64() % uint64(mod))
 }
 
-// NightBucket returns the rotation bucket selected for t: the UTC day count since the epoch
-// modulo mod. Consecutive calendar nights advance the bucket by one and the cycle is exactly
-// mod nights (the year boundary is irrelevant because the count is continuous).
+// NightBucket returns the rotation bucket selected for t: the non-negative UTC day count
+// since the epoch modulo mod. Consecutive calendar nights advance the bucket by one and the
+// cycle is exactly mod nights (the year boundary is irrelevant because the count is
+// continuous). Negative times (before 1970) are folded to a non-negative day count.
 func NightBucket(t time.Time, mod int) int {
 	if mod <= 0 {
 		mod = RotationBuckets
 	}
-	return int(t.UTC().Unix()/86400) % mod
+	days := t.UTC().Unix() / 86400
+	if days < 0 {
+		days = -days
+	}
+	return int(days % int64(mod))
 }
+
+// FormatInstant renders a time as RFC3339Nano UTC for watermark stamps. A zero time
+// formats to the empty string so a chat with no last_at never pollutes watermark.json with
+// the Go zero-year timestamp.
+func FormatInstant(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// formatInstant is the package-local shorthand used by the discovery/location layer.
+func formatInstant(t time.Time) string { return FormatInstant(t) }
 
 // ValidDay reports whether s is a strict YYYY-MM-DD calendar day.
 func ValidDay(s string) bool {

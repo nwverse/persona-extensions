@@ -161,8 +161,8 @@ func TestHistoryKBChangedDirtyWiringAndDiscoverLoop(t *testing.T) {
 	if wm, ok := wms["h2-open-dm"]; !ok || wm.Messages != 3 {
 		t.Fatalf("watermark for h2-open-dm wrong: %+v ok=%v", wm, ok)
 	}
-	if _, ok := wms["h2-lark-dm"]; ok {
-		t.Fatal("source-skipped chat must not be watermarked")
+	if wm, ok := wms["h2-lark-dm"]; !ok || wm.Source != "lark" || wm.Scanned || wm.Messages != 0 {
+		t.Fatalf("source-skipped chat must get a lightweight Scanned=false marker: %+v ok=%v", wm, ok)
 	}
 	mergedAfter, _ := hs.DirtySet().Merged()
 	if len(mergedAfter) != 0 {

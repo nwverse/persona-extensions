@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +116,66 @@ func TestTypedQueueDedupScheduleAckSkipCompact(t *testing.T) {
 	}
 	if n, _ := q.PendingCount(); n != 2 {
 		t.Fatalf("pending after re-enqueue = %d, want 2", n)
+	}
+}
+
+func TestTypedQueueEnqueueSuperseding(t *testing.T) {
+	q, path := testTypedQueue(t)
+	old := qItem("c1", "2025-06-15", "fp-old", "b1")
+	newFP := qItem("c1", "2025-06-15", "fp-new", "b1")
+	otherDay := qItem("c1", "2025-06-14", "fp-day", "b1")
+	if added, err := q.EnqueueIfNew(old); err != nil || !added {
+		t.Fatalf("enqueue old: added=%v err=%v", added, err)
+	}
+	if added, err := q.EnqueueIfNew(otherDay); err != nil || !added {
+		t.Fatalf("enqueue other day: added=%v err=%v", added, err)
+	}
+
+	// A newer fingerprint for the same (chat, day) supersedes the old pending item.
+	added, superseded, err := q.EnqueueSuperseding(newFP)
+	if err != nil || !added || superseded != 1 {
+		t.Fatalf("supersede enqueue: added=%v superseded=%d err=%v", added, superseded, err)
+	}
+	pending, err := q.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("pending = %d, want 2 (new fp for 06-15 + 06-14)", len(pending))
+	}
+	byDayFP := map[string]string{}
+	for _, it := range pending {
+		byDayFP[it.Day] = it.Fingerprint
+	}
+	if byDayFP["2025-06-15"] != "fp-new" {
+		t.Fatalf("06-15 must keep only the newest fingerprint: %+v", byDayFP)
+	}
+	if byDayFP["2025-06-14"] != "fp-day" {
+		t.Fatalf("other day must be untouched: %+v", byDayFP)
+	}
+	// The log must contain a durable superseded skip event for the old fingerprint.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"reason":"superseded"`) || !strings.Contains(string(raw), "fp-old") {
+		t.Fatalf("superseded skip event for fp-old missing from queue log:\n%s", raw)
+	}
+	// Re-enqueueing the exact same new fingerprint is a no-op (no extra supersede).
+	added, superseded, err = q.EnqueueSuperseding(newFP)
+	if err != nil || added || superseded != 0 {
+		t.Fatalf("identical fp must dedup: added=%v superseded=%d err=%v", added, superseded, err)
+	}
+	if n, _ := q.PendingCount(); n != 2 {
+		t.Fatalf("pending count after dedup = %d, want 2", n)
+	}
+	// Compaction leaves exactly the two latest pending enqueue records.
+	kept, err := q.Compact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 2 {
+		t.Fatalf("compact kept=%d, want 2", kept)
 	}
 }
 

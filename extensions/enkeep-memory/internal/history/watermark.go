@@ -10,12 +10,32 @@ import (
 )
 
 // ChatWatermark is the per-chat reconciliation watermark (design §5.2): the KB meta
-// message count at last check, the chat's last message time and when the check ran.
+// message count at last complete scan, the chat's last message time and when the check ran.
 // Count growth is the cheap signal that a chat has new days to locate.
+//
+// The optional fields are all omitempty so watermark.json written by H2 round 1 stays
+// readable:
+//   - Source records the KB source id observed for the chat (list or meta). A lightweight
+//     source-filter skip record sets Source+CheckedAt with Scanned=false, so a restrictive
+//     source allow-list does not re-spend kb.get on the same out-of-scope chat every round;
+//     opening the allow-list later makes Scanned=false chats re-enter planning.
+//   - Scanned is true only after the whole prev chain was scanned and Messages/LastAt
+//     reflect the meta snapshot.
+//   - ResumeDay is the next oldest day still to scan when a round budget truncated the
+//     prev-chain walk; ScanMessages/ScanLastAt are the meta snapshot that scan started from.
+//     On the next round the walk resumes at ResumeDay; if meta moved since the snapshot the
+//     resume is discarded and the new top is re-walked instead (never advancing the watermark
+//     to an unverified snapshot).
 type ChatWatermark struct {
 	Messages  int64  `json:"messages"`
 	LastAt    string `json:"last_at,omitempty"`
 	CheckedAt string `json:"checked_at,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Scanned   bool   `json:"scanned,omitempty"`
+
+	ResumeDay    string `json:"resume_day,omitempty"`
+	ScanMessages int64  `json:"scan_messages,omitempty"`
+	ScanLastAt   string `json:"scan_last_at,omitempty"`
 }
 
 // WatermarkStore is the atomic JSON sidecar history/watermark.json mapping chat id to
