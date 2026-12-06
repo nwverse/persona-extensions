@@ -101,6 +101,7 @@ func TestPollReplayedMessageCursorsSkipSaveAfterRestart(t *testing.T) {
 func TestPollFailedMessageCursorBatchRetries(t *testing.T) {
 	ctx := context.Background()
 	f, c := cursorSaveFixture(t)
+	c.now = func() time.Time { return time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC) }
 	store := &memSecrets{data: []byte(`{"token":"synthetic-login"}`)}
 	c.UseSecrets(store)
 	f.mu.Lock()

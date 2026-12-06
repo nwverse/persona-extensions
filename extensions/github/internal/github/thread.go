@@ -63,6 +63,11 @@ func (c *Connector) cachedGet(ctx context.Context, path string, out any) error {
 
 // cachedGetLink is cachedGet that also answers the Link header of the answer it used.
 func (c *Connector) cachedGetLink(ctx context.Context, path string, out any) (string, error) {
+	return c.getWithETag(ctx, path, out, threadFresh)
+}
+
+// getWithETag revalidates a cached response once it reaches fresh. A zero interval always revalidates.
+func (c *Connector) getWithETag(ctx context.Context, path string, out any, fresh time.Duration) (string, error) {
 	gen := c.authGeneration()
 	e := &c.etags
 	e.mu.Lock()
@@ -73,7 +78,7 @@ func (c *Connector) cachedGetLink(ctx context.Context, path string, out any) (st
 	var hdr http.Header
 	if old != nil {
 		old.used = time.Now()
-		if time.Since(old.at) < threadFresh {
+		if fresh > 0 && time.Since(old.at) < fresh {
 			body, link := old.body, old.link
 			e.mu.Unlock()
 			return link, decodeBody(path, body, out)
@@ -87,8 +92,8 @@ func (c *Connector) cachedGetLink(ctx context.Context, path string, out any) (st
 		return "", err
 	}
 	link := h.Get("Link")
+	e.mu.Lock()
 	if c.authGeneration() == gen {
-		e.mu.Lock()
 		if code == http.StatusNotModified && old != nil {
 			old.at = time.Now()
 			if link == "" { // a 304 may still say the list has grown: page 1's body is the same, its last page is not
@@ -109,11 +114,13 @@ func (c *Connector) cachedGetLink(ctx context.Context, path string, out any) (st
 				}
 				delete(e.m, oldest)
 			}
+		} else {
+			delete(e.m, path)
 		}
-		e.mu.Unlock()
 	} else if code == http.StatusNotModified && old != nil {
 		body = old.body
 	}
+	e.mu.Unlock()
 	return link, decodeBody(path, body, out)
 }
 

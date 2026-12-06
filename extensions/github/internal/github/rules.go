@@ -90,16 +90,20 @@ func (c *Connector) options() InboxOptions {
 
 // Options are the inbox's choices as the app shows them (defaults filled in).
 func (c *Connector) Options() json.RawMessage {
-	o := c.options()
-	o.CI = o.ci()
-	if o.IgnoreBranches == nil {
-		o.IgnoreBranches = DefaultIgnoreBranches
-	}
+	o := c.options().withDefaults()
 	if o.MutedRepos == nil {
 		o.MutedRepos = []string{}
 	}
 	b, _ := json.Marshal(o)
 	return b
+}
+
+func (o InboxOptions) withDefaults() InboxOptions {
+	o.CI = o.ci()
+	if o.IgnoreBranches == nil {
+		o.IgnoreBranches = DefaultIgnoreBranches
+	}
+	return o
 }
 
 // SetOptions takes the user's choices; the notifications are read again under them at the next poll, and the hub
@@ -112,18 +116,25 @@ func (c *Connector) SetOptions(raw json.RawMessage) error {
 	if err := o.check(); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.opts = o
-	c.mu.Unlock()
 	st := &c.inbox
 	st.mu.Lock()
+	defer st.mu.Unlock()
+	c.mu.Lock()
+	old, next := c.opts.withDefaults(), o.withDefaults()
+	c.opts = o
+	c.mu.Unlock()
+	if old.CI == next.CI && slices.Equal(old.MutedRepos, next.MutedRepos) && slices.Equal(old.IgnoreBranches, next.IgnoreBranches) {
+		return nil
+	}
+	st.optionsGen++
+	st.dirty = st.dirty || len(st.seen) != 0
 	st.seen, st.fullAt = map[string]string{}, time.Time{}
 	for thread, t := range st.things {
 		if why := c.over(thread, o); why != "" && t.Done == "" {
 			t.Done, t.Why = connector.DoneRead, why
+			st.dirty = true
 		}
 	}
-	st.mu.Unlock()
 	return nil
 }
 
@@ -241,26 +252,26 @@ func (c *Connector) myOpenPR(ctx context.Context, repo, branch, me string) (int,
 
 // describeCI makes a failed CI run into its branch's item, with the tier the options give; ok false: not for the
 // inbox (a branch the user does not want).
-func (c *Connector) describeCI(ctx context.Context, n notification, run ciRun, me string, o InboxOptions) (connector.InboxThing, bool, error) {
+func (c *Connector) describeCI(ctx context.Context, n notification, run ciRun, me string, o InboxOptions) (connector.InboxThing, *ciMeta, error) {
 	repo := n.Repository.FullName
 	t := connector.InboxThing{Kind: "ci_failed", Label: "CI 失败", Sender: "GitHub Actions", Preview: n.Subject.Title, At: n.UpdatedAt,
 		Title: ciItemTitle(repo, run.branch), URL: n.Repository.HTMLURL + "/actions?query=" + url.QueryEscape("branch:"+run.branch),
 		Avatar: c.ownerAvatar(n)}
 	def, err := c.defaultBranch(ctx, repo)
 	if err != nil {
-		return t, false, err
+		return t, nil, err
 	}
 	pr := 0
 	switch {
 	case run.branch == def:
 		t.Tier, t.Why = connector.TierAction, "规则：默认分支的 CI 失败"
 	case o.ci() == CIDefaultBranch:
-		return t, false, nil
+		return t, nil, nil
 	case o.ci() == CIAll:
 		t.Tier, t.Why = connector.TierAction, "规则：CI 失败（设置为全部提醒）"
 	default: // mine
 		if pr, err = c.myOpenPR(ctx, repo, run.branch, me); err != nil {
-			return t, false, err
+			return t, nil, err
 		}
 		if pr > 0 {
 			t.Tier, t.Why = connector.TierAction, "规则：你开着的 PR 的 CI 失败"
@@ -269,20 +280,14 @@ func (c *Connector) describeCI(ctx context.Context, n notification, run ciRun, m
 		}
 	}
 	t.Context = ciContext(repo, run.branch, pr, n.Subject.Title)
-	st := &c.inbox
-	st.mu.Lock()
-	if st.ci == nil {
-		st.ci = map[string]*ciMeta{}
-	}
-	st.ci[ciThread(repo, run.branch)] = &ciMeta{repo: repo, branch: run.branch, pr: pr, checked: time.Now()}
-	st.mu.Unlock()
-	return t, true, nil
+	return t, &ciMeta{repo: repo, branch: run.branch, pr: pr, checked: time.Now()}, nil
 }
 
 // followUpCI checks open CI items (at most ciChecks, each every ciRecheck). The branch green again (no workflow's
 // newest run failed), the branch deleted, the PR merged or closed ends the item; a newer failed run joins it, since
 // GitHub notifies only the account that started a run.
 func (c *Connector) followUpCI(ctx context.Context) bool {
+	gen := c.authGeneration()
 	st := &c.inbox
 	st.mu.Lock()
 	var due []string
@@ -299,23 +304,29 @@ func (c *Connector) followUpCI(ctx context.Context) bool {
 			break
 		}
 		st.mu.Lock()
-		m := *st.ci[thread]
-		st.ci[thread].checked = time.Now()
+		meta := st.ci[thread]
+		if meta == nil || c.authGeneration() != gen {
+			st.mu.Unlock()
+			continue
+		}
+		m := *meta
+		meta.checked = time.Now()
 		st.mu.Unlock()
 		check, err := c.ciCheck(ctx, m, time.Now())
 		if err != nil {
 			continue
 		}
 		st.mu.Lock()
-		if t := st.things[thread]; t != nil && t.Done == "" {
+		if t := st.things[thread]; c.authGeneration() == gen && t != nil && t.Done == "" {
 			switch {
 			case check.over != "":
 				t.Done, t.Why, moved = connector.DoneRead, check.over, true
+				st.dirty = true
 			case check.failed.at.After(t.At):
 				t.At, t.Last = check.failed.at, check.failed.at.UTC().Format(time.RFC3339)
 				t.Preview = check.failed.workflow + " workflow run failed for " + m.branch + " branch" // as GitHub titles its notification
 				t.Context = ciContext(m.repo, m.branch, m.pr, t.Preview)
-				moved = true
+				moved, st.dirty = true, true
 			}
 		}
 		st.mu.Unlock()

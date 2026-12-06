@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,11 +25,19 @@ type inboxState struct {
 	things       map[string]*connector.InboxThing // by thread
 	seen         map[string]string                // notification id -> the updated_at already read
 	lastModified string                           // of the last notifications answer, for If-Modified-Since
-	fullAt       time.Time                        // the last read without If-Modified-Since
+	lastPoll     time.Time                        // start of the last successful notification scan
+	fullAt       time.Time                        // start of the last full scan
 	ci           map[string]*ciMeta               // CI items, by thread (rules.go)
 	repos        map[string]repoMeta              // repositories' default branches (rules.go)
 	messages     map[string]inboxMessageRecord
+	optionsGen   uint64
+	loadedFor    string
+	loadedScope  string
+	restored     bool
+	dirty        bool
 }
+
+const pollOverlap = 5 * time.Second
 
 var (
 	pollDefault       = 60 * time.Second   // when GitHub does not say (X-Poll-Interval)
@@ -84,56 +93,61 @@ func (c *Connector) Watch(ctx context.Context, changed func(connector.Scope)) er
 // due, and returns how long GitHub wants the next poll to wait and whether a thing changed. They come 50 to a page,
 // newest first: poll follows the pages up to notificationPages (only the first while requests run low).
 func (c *Connector) poll(ctx context.Context) (time.Duration, bool, error) {
+	started := c.now()
 	gen := c.authGeneration()
 	st := &c.inbox
 	st.mu.Lock()
+	c.restoreInboxLocked()
+	optionsGen := st.optionsGen
 	hdr := http.Header{}
-	full := time.Since(st.fullAt) >= fullEvery
-	if !full && st.lastModified != "" {
-		hdr.Set("If-Modified-Since", st.lastModified)
+	path := "/notifications?per_page=50"
+	full := st.lastPoll.IsZero() || started.Before(st.lastPoll) || started.Sub(st.fullAt) >= fullEvery
+	if !full {
+		path += "&since=" + url.QueryEscape(st.lastPoll.Add(-pollOverlap).UTC().Format(time.RFC3339))
+		if st.lastModified != "" {
+			hdr.Set("If-Modified-Since", st.lastModified)
+		}
 	}
 	st.mu.Unlock()
 
 	var ns []notification
-	code, h, err := c.request(ctx, http.MethodGet, "/notifications?per_page=50", hdr, nil, &ns)
+	code, h, err := c.request(ctx, http.MethodGet, path, hdr, nil, &ns)
 	if err != nil {
 		return 0, false, err
 	}
-	whole := true // every unread notification read: those not among them can be marked read elsewhere
+	complete := code != http.StatusNotModified
 	for page, ph := 1, h; code != http.StatusNotModified; page++ {
 		next, more := nextPage(ph, c.api)
 		if !more {
 			break
 		}
 		if next == "" || page == notificationPages || c.ratesLow() {
-			whole = false
+			complete = false
 			break
 		}
 		var batch []notification
-		if _, ph, err = c.request(ctx, http.MethodGet, next, nil, nil, &batch); err != nil {
-			whole = false // what was read still comes in; the rest next time
+		var pageCode int
+		pageCode, ph, err = c.request(ctx, http.MethodGet, next, nil, nil, &batch)
+		if err != nil || pageCode == http.StatusNotModified {
+			complete = false // what was read still comes in; the rest next time
 			break
 		}
 		ns = append(ns, batch...)
 	}
 	wait := pollDefault
-	if s, err := strconv.Atoi(h.Get("X-Poll-Interval")); err == nil && s > 0 {
+	if s, parseErr := strconv.Atoi(h.Get("X-Poll-Interval")); parseErr == nil && s > 0 {
 		wait = time.Duration(s) * time.Second
-	}
-	if code == http.StatusNotModified {
-		if c.authGeneration() != gen {
-			return wait, false, nil
-		}
-		// No notification moved; open CI items are still followed up when due (followUpCI paces each one).
-		return wait, c.followUpCI(ctx), nil
 	}
 	if c.authGeneration() != gen {
 		return wait, false, nil
 	}
 
-	moved, retry := c.applyNotifications(ctx, ns, whole, c.now(), gen)
+	var moved, retry, moreDetails bool
+	if code != http.StatusNotModified {
+		moved, retry, moreDetails = c.applyNotifications(ctx, ns, full && complete, started, gen, optionsGen)
+	}
 	st.mu.Lock()
-	if c.authGeneration() != gen {
+	if c.authGeneration() != gen || st.optionsGen != optionsGen {
 		st.mu.Unlock()
 		return wait, false, nil
 	}
@@ -143,30 +157,52 @@ func (c *Connector) poll(ctx context.Context) (time.Duration, bool, error) {
 		st.mu.Unlock()
 		return wait, false, nil
 	}
-	st.lastModified = h.Get("Last-Modified")
-	if full {
-		st.fullAt = time.Now()
+	switch {
+	case code == http.StatusNotModified:
+		st.lastPoll = started
+	case (complete && !moreDetails) || (full && err == nil):
+		st.lastPoll, st.lastModified = started, h.Get("Last-Modified")
+		if full {
+			st.fullAt = started
+		}
+	default:
+		// Keep the old watermark and retry missing pages or budgeted details without a validator.
+		st.lastModified = ""
 	}
 	st.mu.Unlock()
+	// Open CI items are followed up even when the notifications return 304.
 	if c.followUpCI(ctx) {
 		moved = true
 	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if c.authGeneration() != gen || st.optionsGen != optionsGen {
+		return wait, false, nil
+	}
+	if code == http.StatusNotModified {
+		st.pruneInboxThings(started, nil, false)
+	}
+	c.saveInboxLocked()
+	moved = moved || st.restored
+	st.restored = false
 	return wait, moved, nil
 }
 
 // applyNotifications reads the threads that moved (at most maxDetails, none while requests run low) and, when ns
 // is every unread notification (whole), marks those no longer unread as read elsewhere. A cursor store failure
 // leaves the round unpublished and asks poll to fetch the notifications again.
-func (c *Connector) applyNotifications(ctx context.Context, ns []notification, whole bool, now time.Time, gen uint64) (moved, retry bool) {
+func (c *Connector) applyNotifications(ctx context.Context, ns []notification, whole bool, now time.Time, gen, optionsGen uint64) (moved, retry, moreDetails bool) {
 	st := &c.inbox
 	me := c.Status(ctx).Account
 	budget := maxDetails
-	if c.ratesLow() {
+	low := c.ratesLow()
+	if low {
 		budget = 0
 	}
 	unread := map[string]bool{}
 	seen := map[string]string{}
 	pending := map[string]*connector.InboxThing{}
+	pendingCI := map[string]*ciMeta{}
 	o, f := c.options(), c.inboxFilter()
 	for _, n := range ns {
 		if o.muted(n.Repository.FullName) {
@@ -205,7 +241,11 @@ func (c *Connector) applyNotifications(ctx context.Context, ns []notification, w
 		if older {
 			seen[n.ID] = stamp
 		}
-		if known || older || budget == 0 {
+		if known || older {
+			continue
+		}
+		if budget == 0 {
+			moreDetails = !low
 			continue
 		}
 		budget--
@@ -216,18 +256,23 @@ func (c *Connector) applyNotifications(ctx context.Context, ns []notification, w
 			// A run of the branch that did not fail (succeeded, cancelled): after a success the follow-up checks in
 			// this poll whether the branch's item is over (followUpCI: every workflow's newest run).
 			seen[n.ID] = stamp
-			st.mu.Lock()
-			if m := st.ci[thread]; m != nil && run.status == "succeeded" {
-				m.checked = time.Time{}
+			if run.status == "succeeded" {
+				if meta := pendingCI[thread]; meta != nil {
+					meta.checked = time.Time{}
+				} else {
+					pendingCI[thread] = nil // Check the existing item again if it is open.
+				}
 			}
-			st.mu.Unlock()
 			continue
 		case kind == "ci_failed":
-			var ok bool
-			thing, ok, err = c.describeCI(ctx, n, run, me, o)
-			if err == nil && !ok {
-				seen[n.ID] = stamp
-				continue
+			var meta *ciMeta
+			thing, meta, err = c.describeCI(ctx, n, run, me, o)
+			if err == nil {
+				if meta == nil {
+					seen[n.ID] = stamp
+					continue
+				}
+				pendingCI[thread] = meta
 			}
 		default:
 			var last string
@@ -255,39 +300,81 @@ func (c *Connector) applyNotifications(ctx context.Context, ns []notification, w
 		}
 	}
 	if err := c.saveMessageCursors(ctx, cursors, now.UTC(), gen); err != nil {
-		return false, true
+		return false, true, false
 	}
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if c.authGeneration() != gen {
-		return false, false
+	if c.authGeneration() != gen || st.optionsGen != optionsGen {
+		return false, false, false
 	}
 	if st.things == nil {
-		st.things, st.seen = map[string]*connector.InboxThing{}, map[string]string{}
+		st.things = map[string]*connector.InboxThing{}
+	}
+	if st.seen == nil {
+		st.seen = map[string]string{}
 	}
 	for id, stamp := range seen {
-		st.seen[id] = stamp
+		if st.seen[id] != stamp {
+			st.seen[id], st.dirty = stamp, true
+		}
 	}
 	for thread, thing := range pending {
 		st.things[thread] = thing
 	}
+	for thread, meta := range pendingCI {
+		if meta != nil {
+			if st.ci == nil {
+				st.ci = map[string]*ciMeta{}
+			}
+			st.ci[thread] = meta
+		} else if known := st.ci[thread]; known != nil {
+			known.checked = time.Time{}
+		}
+	}
 	moved = len(pending) != 0
+	st.dirty = st.dirty || moved
+	if whole {
+		st.pruneInboxSeen(now, ns)
+	}
+	reconciled := st.pruneInboxThings(now, unread, whole)
+	return moved || reconciled, false, moreDetails
+}
+
+func (st *inboxState) pruneInboxSeen(now time.Time, ns []notification) {
+	listed := make(map[string]bool, len(ns))
+	for _, n := range ns {
+		listed[n.ID] = true
+	}
+	for id, stamp := range st.seen {
+		if listed[id] {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, stamp); err != nil || now.Sub(at) > forgetAfter {
+			delete(st.seen, id)
+			st.dirty = true
+		}
+	}
+}
+
+func (st *inboxState) pruneInboxThings(now time.Time, unread map[string]bool, whole bool) (moved bool) {
 	for thread, t := range st.things {
-		if unread[thread] && !t.Read && t.Done == "" {
-			// An eligible notification that is still open on GitHub is unfinished
-			// remote work, not stale local history. Keep it even when its timestamp
-			// predates retention. Read/completed history keeps the old expiry path.
+		if !t.Read && t.Done == "" && (!whole || unread[thread]) {
+			// An open item may predate retention. Only a full scan can confirm
+			// that its notification is gone.
 			continue
 		}
 		switch {
 		case now.Sub(t.At) > forgetAfter:
 			delete(st.things, thread)
+			delete(st.ci, thread)
+			st.dirty = true
 		case whole && !unread[thread] && !t.Read && t.Done == "":
 			t.Read, moved = true, true
+			st.dirty = true
 		}
 	}
-	return moved, false
+	return moved
 }
 
 var linkNext = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
@@ -414,14 +501,14 @@ func (c *Connector) describe(ctx context.Context, n notification, me, previousLa
 	if pr {
 		path = fmt.Sprintf("/repos/%s/pulls/%s", repo, number)
 	}
-	if _, err := c.Get(ctx, path, &it); err != nil {
+	if _, err := c.getWithETag(ctx, path, &it, 0); err != nil {
 		return t, err
 	}
 	if pr { // a PR's conversation comments are counted on its issue
 		var iss struct {
 			Comments int `json:"comments"`
 		}
-		if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/issues/%s", repo, number), &iss); err != nil {
+		if _, err := c.getWithETag(ctx, fmt.Sprintf("/repos/%s/issues/%s", repo, number), &iss, 0); err != nil {
 			return t, err
 		}
 		it.Comments = iss.Comments
@@ -429,7 +516,7 @@ func (c *Connector) describe(ctx context.Context, n notification, me, previousLa
 	var moves, messages []move
 	var cs []comment
 	page := max(1, (it.Comments+99)/100)
-	if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/issues/%s/comments?per_page=100&page=%d", repo, number, page), &cs); err != nil {
+	if _, err := c.getWithETag(ctx, fmt.Sprintf("/repos/%s/issues/%s/comments?per_page=100&page=%d", repo, number, page), &cs, 0); err != nil {
 		return t, err
 	}
 	for _, cm := range cs {
@@ -444,7 +531,7 @@ func (c *Connector) describe(ctx context.Context, n notification, me, previousLa
 		var rs []comment
 		for page := 1; page <= reviewPages; page++ {
 			var p []comment
-			if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/pulls/%s/reviews?per_page=100&page=%d", repo, number, page), &p); err != nil {
+			if _, err := c.getWithETag(ctx, fmt.Sprintf("/repos/%s/pulls/%s/reviews?per_page=100&page=%d", repo, number, page), &p, 0); err != nil {
 				return t, err
 			}
 			if rs = append(rs, p...); len(p) < 100 {
@@ -558,11 +645,14 @@ func firstLine(s string) string {
 	return s
 }
 
-// Collect is every thing seen lately, from memory (Watch keeps it).
+// Collect returns the recent things restored at startup and kept up to date by Watch.
 func (c *Connector) Collect(context.Context) ([]connector.InboxThing, error) {
 	st := &c.inbox
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if c.dataDir != "" && !c.restoreInboxLocked() {
+		return []connector.InboxThing{}, nil
+	}
 	out := make([]connector.InboxThing, 0, len(st.things))
 	for _, t := range st.things {
 		out = append(out, c.stamped(*t))
@@ -588,8 +678,9 @@ func (c *Connector) Reply(ctx context.Context, r connector.InboxReply) error {
 	c.forget(m[1], n)
 	st := &c.inbox
 	st.mu.Lock()
-	if t := st.things[thread]; t != nil {
+	if t := st.things[thread]; t != nil && t.Done != connector.DoneReplied {
 		t.Done = connector.DoneReplied
+		st.dirty = true
 	}
 	st.mu.Unlock()
 	return nil
