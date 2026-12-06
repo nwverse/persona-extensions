@@ -387,14 +387,37 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	rep.BaselineHistoryItems = len(historyItems)
 	scoped := filterPilotScope(historyItems, cfg)
 
-	// Planning scan: walk a BOUNDED window of the baseline order and extract
-	// only lightweight priority signals. Each day's full KBDay text is used
-	// for the scan and then released (never retained in a dayCache), so the
-	// planning phase cannot pin hundreds of day pages against the 240 MiB
+	// Shadow rounds make cumulative progress across a large backlog: exclude
+	// units that already have an extraction-done marker BEFORE bounding the
+	// scan window. Otherwise, when the backlog exceeds RankScanLimit and the
+	// first window is already done, later units could never enter the scan and
+	// done units would still be re-read for signals. A done-lookup error fails
+	// open (the unit stays eligible) so a sidecar hiccup cannot stall the lane.
+	eligible := scoped
+	if cfg.Mode == ModeShadow {
+		filtered := make([]QueueItem, 0, len(scoped))
+		for _, it := range scoped {
+			has, herr := done.Has(QueueKey(it.Chat, it.Day, it.Fingerprint))
+			if herr != nil {
+				addError("done filter %s: %v", it.Chat, herr)
+				filtered = append(filtered, it)
+				continue
+			}
+			if !has {
+				filtered = append(filtered, it)
+			}
+		}
+		eligible = filtered
+	}
+
+	// Planning scan: walk a BOUNDED window of the eligible baseline order and
+	// extract only lightweight priority signals. Each day's full KBDay text is
+	// used for the scan and then released (never retained in a dayCache), so
+	// the planning phase cannot pin hundreds of day pages against the 240 MiB
 	// yield line. The four-level ranker then promotes high-priority units
 	// (correction/conflict, core-slot vacancy, event lexicon) from anywhere in
 	// the scan window before the execution cut.
-	scanWindow := scoped
+	scanWindow := eligible
 	if len(scanWindow) > cfg.RankScanLimit {
 		scanWindow = scanWindow[:cfg.RankScanLimit]
 	}
@@ -426,25 +449,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		}
 		return QueuePrioritySignal{}
 	}
-	rankedScanned := RankQueueDetailed(scanWindow, signalFn, cfg.EventPriorityEnabled)
-
-	// Shadow rounds must make cumulative progress: units that already have an
-	// extraction-done marker are not re-executed (their archived answers are
-	// re-settled via ReplayArchiveMonth or picked up by a later pilot/active
-	// mode transition). This lets many shadow rounds cover a large backlog
-	// without replaying the same first batch or appending duplicate markers.
-	ranked := make([]RankedQueueItem, 0, len(rankedScanned))
-	for _, r := range rankedScanned {
-		if cfg.Mode == ModeShadow {
-			has, herr := done.Has(QueueKey(r.Item.Chat, r.Item.Day, r.Item.Fingerprint))
-			if herr != nil {
-				addError("done filter %s: %v", r.Item.Chat, herr)
-			} else if has {
-				continue
-			}
-		}
-		ranked = append(ranked, r)
-	}
+	ranked := RankQueueDetailed(scanWindow, signalFn, cfg.EventPriorityEnabled)
 	if len(ranked) > cfg.MaxUnitsPerRun {
 		ranked = ranked[:cfg.MaxUnitsPerRun]
 	}

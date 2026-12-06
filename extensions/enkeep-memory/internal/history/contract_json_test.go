@@ -42,12 +42,12 @@ func TestExtractContractJSONFencesAndProse(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("extractContractJSON = %q, want %q", got, tc.want)
 			}
-			p, err := parseContractObservations(tc.raw)
-			if err != nil {
-				t.Fatalf("parseContractObservations: %v", err)
+			obs, _, perr := parseContractObservations(tc.raw)
+			if perr != nil {
+				t.Fatalf("parseContractObservations: %v", perr)
 			}
-			if tc.name == "json fence" && len(p) != 1 {
-				t.Fatalf("fenced answer parsed %d observations, want 1", len(p))
+			if tc.name == "json fence" && len(obs) != 1 {
+				t.Fatalf("fenced answer parsed %d observations, want 1", len(obs))
 			}
 		})
 	}

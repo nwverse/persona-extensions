@@ -38,9 +38,13 @@ func enqueueBacklog(t *testing.T, hs *Store, n int, specialIndex int, specialTex
 }
 
 func shadowConfig() ExecConfig {
+	// A manual clock with an instant-advancing fake sleep keeps RPM-window
+	// waits deterministic when a round exceeds MaxRPM (e.g. 50/10 units).
+	clk := newManualClock()
 	cfg := DefaultExecConfig()
 	cfg.Mode = ModeShadow
-	cfg.Now = fixedClock()
+	cfg.Now = clk.now
+	cfg.Sleep = fakeSleep(clk)
 	cfg.MemorySample = func() int64 { return 100 }
 	cfg.Model = &fakeCaller{answer: `{"observations":[]}`}
 	return cfg
@@ -57,7 +61,7 @@ func TestShadowRoundsCoverBacklogWithoutDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	const n, perRound = 120, 50
-	kb, q, items := enqueueBacklog(t, hs, n, -1, "")
+	kb, q, _ := enqueueBacklog(t, hs, n, -1, "")
 	cfg := shadowConfig()
 	cfg.MaxUnitsPerRun = perRound
 	cfg.RankScanLimit = 500
@@ -173,5 +177,78 @@ func TestRunExecuteRankScanPromotesEarlyHighPriority(t *testing.T) {
 	if !found {
 		t.Fatalf("high-priority unit at baseline position %d was not promoted into the top %d: outcomes=%+v",
 			special, cfg.MaxUnitsPerRun, rep.Outcomes)
+	}
+}
+
+// TestShadowDoneFilterBeforeScanWindow is the P2 boundary regression: with 15
+// pending units, RankScanLimit=10 and the first 10 already shadow-done, the
+// next shadow round must filter done units BEFORE the scan slice, scan and
+// execute the remaining 5, and never re-read the done units' days.
+func TestShadowDoneFilterBeforeScanWindow(t *testing.T) {
+	hs, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n, doneCount, scanLimit = 15, 10, 10
+	kb, q, items := enqueueBacklog(t, hs, n, -1, "")
+	done := hs.ExtractDone()
+	for i := 0; i < doneCount; i++ {
+		it := items[i]
+		if err := done.Append(ExtractDoneRecord{
+			Key: QueueKey(it.Chat, it.Day, it.Fingerprint), Chat: it.Chat, Day: it.Day,
+			Fingerprint: it.Fingerprint, Mode: string(ModeShadow), At: "2026-12-05T00:00:00Z",
+			Month: it.Day[:7], ArchiveKey: ArchiveKeyFor(it.Chat, it.Day, it.Fingerprint),
+		}); err != nil {
+			t.Fatalf("seed done marker %d: %v", i, err)
+		}
+	}
+
+	cfg := shadowConfig()
+	cfg.MaxUnitsPerRun = 10
+	cfg.RankScanLimit = scanLimit
+	rep, rerr := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if rerr != nil {
+		t.Fatalf("RunExecute: %v", rerr)
+	}
+	if rep.Scanned != n-doneCount {
+		t.Errorf("scanned = %d, want %d (done filtered before scan window)", rep.Scanned, n-doneCount)
+	}
+	if rep.Planned != n-doneCount {
+		t.Fatalf("planned = %d, want %d", rep.Planned, n-doneCount)
+	}
+	if len(rep.Outcomes) != n-doneCount {
+		t.Fatalf("outcomes = %d, want %d", len(rep.Outcomes), n-doneCount)
+	}
+	executed := map[string]bool{}
+	for _, oc := range rep.Outcomes {
+		executed[oc.Key] = true
+	}
+	for i := doneCount; i < n; i++ {
+		key := QueueKey(items[i].Chat, items[i].Day, items[i].Fingerprint)
+		if !executed[key] {
+			t.Errorf("remaining unit %d (%s) was not advanced", i, items[i].Chat)
+		}
+	}
+	for i := 0; i < doneCount; i++ {
+		key := QueueKey(items[i].Chat, items[i].Day, items[i].Fingerprint)
+		if executed[key] {
+			t.Errorf("already-done unit %d was re-executed", i)
+		}
+	}
+	// Each remaining day is read once for the scan and once for execution;
+	// done units must produce zero KB reads this round.
+	calls := kb.dayCallsSnapshot()
+	if len(calls) != 2*(n-doneCount) {
+		t.Errorf("KB day reads = %d, want %d; calls=%v", len(calls), 2*(n-doneCount), calls)
+	}
+	for _, call := range calls {
+		for i := 0; i < doneCount; i++ {
+			if call == items[i].Chat+"/"+items[i].Day {
+				t.Errorf("done unit %s was re-read during the round", call)
+			}
+		}
+	}
+	if pc, _ := q.PendingCount(); pc != n {
+		t.Fatalf("shadow must not Ack; pending=%d want %d", pc, n)
 	}
 }
