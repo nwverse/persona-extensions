@@ -1771,8 +1771,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -2581,6 +2581,19 @@ export interface View {
   model?: DataModel;
   /** Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen. */
   display_mode?: ViewDisplayMode;
+  /**
+   * An assistant card's few numbers that say it at a glance (#23000), in the order drawn: a client that folds the
+   * card (a pinned card's bar) shows them beside its title, and keeps them on top as the open card's index. Absent
+   * for none. The card's root only: a detail page carries none, and extension views leave it out.
+   */
+  counts?: ViewCount[];
+  /**
+   * An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for the
+   * owner that no app of theirs has opened the card since, and clears it once one does (the card's action `opened`)
+   * or nothing is left for them on it, so every device shows the same. Clients only read it. Absent for false. The
+   * card's root only: a detail page carries none, and extension views leave it out.
+   */
+  needs_look?: boolean;
 }
 
 export interface Section {
@@ -3653,6 +3666,34 @@ export interface AssistantView {
   updated_at: string;
   /** Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing. */
   sensitivity?: ViewSensitivity;
+  /**
+   * Where the card is pinned in its conversation besides where it was shown; absent for none. A conversation has at
+   * most one pinned card.
+   */
+  pin?: AssistantViewPin;
+}
+
+/**
+ * Where a live card is pinned in its conversation (#23000): top, a bar under the conversation's header that opens to
+ * the card, in place of the card in the transcript. A client that does not draw the bar, or does not know the value,
+ * draws the card where it was shown.
+ */
+export type AssistantViewPin = "top";
+export const ASSISTANT_VIEW_PINS: readonly AssistantViewPin[] = ["top"];
+
+/** A AssistantViewPin this app does not know, kept as it came. */
+export interface UnknownAssistantViewPin {
+  unknown: string;
+}
+
+/** A raw AssistantViewPin: one this app knows, or UnknownAssistantViewPin with the raw value. */
+export function parseAssistantViewPin(raw: string): AssistantViewPin | UnknownAssistantViewPin {
+  const known = ASSISTANT_VIEW_PINS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAssistantViewPin = { unknown: raw };
+  return unknown;
 }
 
 export interface ViewAction {
@@ -3875,6 +3916,16 @@ export interface TableColumn {
 export interface EmptyButton {
   title: string;
   action: Action;
+}
+
+/**
+ * One of an assistant card's counts (#23000): how many there are of one thing the card lists, its short label and its
+ * named color. The hub's words and color: a client draws them as they come, never counting the card's rows itself.
+ */
+export interface ViewCount {
+  label: string;
+  count: number;
+  color?: Color;
 }
 
 export interface Badge {
@@ -6018,6 +6069,12 @@ export interface ConnectorInboxThing {
   /** An event's own state, kept and handed back by the hub as it is. */
   meta?: unknown;
   parent?: ConnectorThingParent;
+  release_entity?: ConnectorReleaseEntity;
+  /**
+   * Previous threads of this same connector, explicitly migrated to this release entity without replaying delivery
+   * ledgers.
+   */
+  release_legacy_threads?: string[];
   owner_promise?: ConnectorOwnerPromise;
   owner_response?: ConnectorOwnerResponse;
   channel?: ConnectorThingChannel;
@@ -6191,6 +6248,27 @@ export interface ConnectorThingExtra {
 export interface ConnectorThingGroup {
   batch: string;
   new: string[];
+}
+
+/**
+ * The original provider release identifier, kept as a string: leading zeroes and values larger than a JavaScript
+ * integer are preserved.
+ */
+export type ConnectorReleaseID = string & { readonly __brand: "ConnectorReleaseID" };
+/** A ConnectorReleaseID from its raw string. */
+export function connectorReleaseID(raw: string): ConnectorReleaseID {
+  return raw as ConnectorReleaseID;
+}
+
+/**
+ * A verified release identity. All four nonempty strings participate in identity; scope is the provider namespace,
+ * workspace or service. Omit when unverified or ambiguous. Older hosts ignore it.
+ */
+export interface ConnectorReleaseEntity {
+  platform: string;
+  site: string;
+  scope: string;
+  id: ConnectorReleaseID;
 }
 
 /**

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "crates",
   "name": "Rust Crates",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "icon": "assets/icon.png",
   "description": "Search Rust crates on the official crates.io JSON API. Compare default versions, licenses, release dates, download activity, documentation and repository links. Get an exact-version cargo add command without executing it.",
   "publisher": "nwverse",
@@ -21,7 +21,7 @@
     "source": {
       "entry": "src/index.ts",
       "bundle": "build/crates.mjs",
-      "sha256": "badd99409f13978cce515efbd40f000190d5930c2ea2a76d233de1201b0c0007"
+      "sha256": "c2b9f085f568665ccbc06e590e4a5ad26c729b9ffeb6bc7343e4be57ac199b5e"
     }
   },
   "contributes": {

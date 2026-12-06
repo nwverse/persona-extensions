@@ -66,7 +66,9 @@
         "fallback": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Plain text for an assistant card: required by CheckAssistantView; not required for extension views."},
         "pages": {"type": "object", "additionalProperties": {"$ref": "#/$defs/View"}, "description": "Assistant card details keyed by page name; at most 8. A detail page cannot contain pages itself. Push.page refers to this root map."},
         "model": {"$ref": "#/$defs/DataModel", "x-since": 14, "description": "Bounded client-local reactive data store (UI version 14): max 32 KB UTF-8, max 128 keys recursively, max depth 4, max array length 256, finite leaf primitives only."},
-        "display_mode": {"$ref": "#/$defs/ViewDisplayMode", "x-since": 14, "description": "Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen."}
+        "display_mode": {"$ref": "#/$defs/ViewDisplayMode", "x-since": 14, "description": "Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen."},
+        "counts": {"type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/ViewCount"}, "description": "An assistant card's few numbers that say it at a glance (#23000), in the order drawn: a client that folds the card (a pinned card's bar) shows them beside its title, and keeps them on top as the open card's index. Absent for none. The card's root only: a detail page carries none, and extension views leave it out."},
+        "needs_look": {"type": "boolean", "description": "An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for the owner that no app of theirs has opened the card since, and clears it once one does (the card's action `opened`) or nothing is left for them on it, so every device shows the same. Clients only read it. Absent for false. The card's root only: a detail page carries none, and extension views leave it out."}
       },
       "required": ["sections"]
     },
@@ -1032,6 +1034,10 @@
           "$ref": "#/$defs/ViewSensitivity",
           "x-since": 14,
           "description": "Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing."
+        },
+        "pin": {
+          "$ref": "#/$defs/AssistantViewPin",
+          "description": "Where the card is pinned in its conversation besides where it was shown; absent for none. A conversation has at most one pinned card."
         }
       },
       "required": [
@@ -1042,6 +1048,12 @@
         "created_at",
         "updated_at"
       ]
+    },
+    "AssistantViewPin": {
+      "description": "Where a live card is pinned in its conversation (#23000): top, a bar under the conversation's header that opens to the card, in place of the card in the transcript. A client that does not draw the bar, or does not know the value, draws the card where it was shown.",
+      "type": "string",
+      "enum": ["top"],
+      "x-enum": "closed"
     },
     "ViewAction": {
       "type": "object",
@@ -1258,6 +1270,16 @@
         "action": {"$ref": "#/$defs/Action"}
       },
       "required": ["title", "action"]
+    },
+    "ViewCount": {
+      "description": "One of an assistant card's counts (#23000): how many there are of one thing the card lists, its short label and its named color. The hub's words and color: a client draws them as they come, never counting the card's rows itself.",
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": 40},
+        "count": {"type": "integer", "minimum": 0, "maximum": 9999},
+        "color": {"$ref": "#/$defs/Color"}
+      },
+      "required": ["label", "count"]
     },
     "Badge": {
       "type": "object",

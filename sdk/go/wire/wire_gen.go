@@ -1751,10 +1751,11 @@ const (
 	HubCapabilityInboxGroupState = "inbox_group_state"
 	HubCapabilityToolImages      = "tool_images"
 	HubCapabilityToolViews       = "tool_views"
+	HubCapabilityReleaseEntities = "release_entities"
 )
 
 // HubCapabilities are the values of HubCapability, in order.
-var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views"}
+var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities"}
 
 // InitializeParams: what the hub sends first. The extension is under extension; hubs before the rename (#1844) send
 // it as plugin, newer hubs send both.
@@ -2659,6 +2660,15 @@ type View struct {
 	Model *DataModel `json:"model,omitempty"`
 	// Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen.
 	DisplayMode string `json:"display_mode,omitempty"`
+	// An assistant card's few numbers that say it at a glance (#23000), in the order drawn: a client that folds the card
+	// (a pinned card's bar) shows them beside its title, and keeps them on top as the open card's index. Absent for
+	// none. The card's root only: a detail page carries none, and extension views leave it out.
+	Counts []ViewCount `json:"counts,omitempty"`
+	// An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for the
+	// owner that no app of theirs has opened the card since, and clears it once one does (the card's action `opened`) or
+	// nothing is left for them on it, so every device shows the same. Clients only read it. Absent for false. The card's
+	// root only: a detail page carries none, and extension views leave it out.
+	NeedsLook bool `json:"needs_look,omitempty"`
 }
 
 type Section struct {
@@ -3496,6 +3506,31 @@ type AssistantView struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 	// Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing.
 	Sensitivity string `json:"sensitivity,omitempty"`
+	// Where the card is pinned in its conversation besides where it was shown; absent for none. A conversation has at
+	// most one pinned card.
+	Pin AssistantViewPin `json:"pin,omitempty"`
+}
+
+// AssistantViewPin: where a live card is pinned in its conversation (#23000): top, a bar under the conversation's
+// header that opens to the card, in place of the card in the transcript. A client that does not draw the bar, or does
+// not know the value, draws the card where it was shown.
+// A value this side does not know keeps its raw string and is not Valid.
+type AssistantViewPin string
+
+const (
+	AssistantViewPinTop AssistantViewPin = "top"
+)
+
+// AssistantViewPins are the values of AssistantViewPin, in order.
+var AssistantViewPins = []AssistantViewPin{AssistantViewPinTop}
+
+// Valid reports whether v is one of AssistantViewPins.
+func (v AssistantViewPin) Valid() bool {
+	switch v {
+	case AssistantViewPinTop:
+		return true
+	}
+	return false
 }
 
 type ViewAction struct {
@@ -3790,6 +3825,15 @@ type TableColumn struct {
 type EmptyButton struct {
 	Title  string `json:"title"`
 	Action Action `json:"action"`
+}
+
+// ViewCount: one of an assistant card's counts (#23000): how many there are of one thing the card lists, its short
+// label and its named color. The hub's words and color: a client draws them as they come, never counting the card's
+// rows itself.
+type ViewCount struct {
+	Label string `json:"label"`
+	Count int    `json:"count"`
+	Color string `json:"color,omitempty"`
 }
 
 type Badge struct {
@@ -5989,9 +6033,13 @@ type ConnectorInboxThing struct {
 	// An event's own state, kept and handed back by the hub as it is.
 	Meta          json.RawMessage         `json:"meta,omitempty"`
 	Parent        *ConnectorThingParent   `json:"parent,omitempty"`
-	OwnerPromise  *ConnectorOwnerPromise  `json:"owner_promise,omitempty"`
-	OwnerResponse *ConnectorOwnerResponse `json:"owner_response,omitempty"`
-	Channel       *ConnectorThingChannel  `json:"channel,omitempty"`
+	ReleaseEntity *ConnectorReleaseEntity `json:"release_entity,omitempty"`
+	// Previous threads of this same connector, explicitly migrated to this release entity without replaying delivery
+	// ledgers.
+	ReleaseLegacyThreads []string                `json:"release_legacy_threads,omitempty"`
+	OwnerPromise         *ConnectorOwnerPromise  `json:"owner_promise,omitempty"`
+	OwnerResponse        *ConnectorOwnerResponse `json:"owner_response,omitempty"`
+	Channel              *ConnectorThingChannel  `json:"channel,omitempty"`
 }
 
 // ConnectorChannelID: A connector's own id of one of its conversations: stable for it, compared only with ids of the
@@ -6144,6 +6192,22 @@ type ConnectorThingExtra struct {
 type ConnectorThingGroup struct {
 	Batch string   `json:"batch"`
 	New   []string `json:"new"`
+}
+
+// ConnectorReleaseID: the original provider release identifier, kept as a string: leading zeroes and values larger
+// than a JavaScript integer are preserved.
+type ConnectorReleaseID string
+
+// String returns the ID as it is on the wire.
+func (v ConnectorReleaseID) String() string { return string(v) }
+
+// ConnectorReleaseEntity: A verified release identity. All four nonempty strings participate in identity; scope is
+// the provider namespace, workspace or service. Omit when unverified or ambiguous. Older hosts ignore it.
+type ConnectorReleaseEntity struct {
+	Platform string             `json:"platform"`
+	Site     string             `json:"site"`
+	Scope    string             `json:"scope"`
+	ID       ConnectorReleaseID `json:"id"`
 }
 
 // ConnectorThingParent: what the thing grew out of: kind inbox (an item's id), todo (a todo's id), session (a coding
@@ -11976,6 +12040,7 @@ var newDef = map[string]func() any{
 	"Thumbnail":                      func() any { return new(Thumbnail) },
 	"TableColumn":                    func() any { return new(TableColumn) },
 	"EmptyButton":                    func() any { return new(EmptyButton) },
+	"ViewCount":                      func() any { return new(ViewCount) },
 	"Badge":                          func() any { return new(Badge) },
 	"Choice":                         func() any { return new(Choice) },
 	"ChartSeries":                    func() any { return new(ChartSeries) },
@@ -12112,6 +12177,7 @@ var newDef = map[string]func() any{
 	"ConnectorTag":                   func() any { return new(ConnectorTag) },
 	"ConnectorThingExtra":            func() any { return new(ConnectorThingExtra) },
 	"ConnectorThingGroup":            func() any { return new(ConnectorThingGroup) },
+	"ConnectorReleaseEntity":         func() any { return new(ConnectorReleaseEntity) },
 	"ConnectorThingParent":           func() any { return new(ConnectorThingParent) },
 	"ConnectorInboxReply":            func() any { return new(ConnectorInboxReply) },
 	"ConnectorInboxMention":          func() any { return new(ConnectorInboxMention) },

@@ -962,6 +962,8 @@
         "id": {"type": "string"},
         "meta": {"description": "An event's own state, kept and handed back by the hub as it is."},
         "parent": {"$ref": "#/$defs/ConnectorThingParent"},
+        "release_entity": {"$ref": "#/$defs/ConnectorReleaseEntity"},
+        "release_legacy_threads": {"type": "array", "items": {"type": "string"}, "description": "Previous threads of this same connector, explicitly migrated to this release entity without replaying delivery ledgers."},
         "owner_promise": {"$ref": "#/$defs/ConnectorOwnerPromise"},
         "owner_response": {"$ref": "#/$defs/ConnectorOwnerResponse"},
         "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
@@ -1068,6 +1070,24 @@
         "new": {"type": "array", "items": {"type": "string"}}
       },
       "required": ["batch", "new"]
+    },
+    "ConnectorReleaseID": {
+      "type": "string",
+      "x-id": "ConnectorReleaseID",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "The original provider release identifier, kept as a string: leading zeroes and values larger than a JavaScript integer are preserved."
+    },
+    "ConnectorReleaseEntity": {
+      "type": "object",
+      "description": "A verified release identity. All four nonempty strings participate in identity; scope is the provider namespace, workspace or service. Omit when unverified or ambiguous. Older hosts ignore it.",
+      "required": ["platform", "site", "scope", "id"],
+      "properties": {
+        "platform": {"type": "string"},
+        "site": {"type": "string"},
+        "scope": {"type": "string"},
+        "id": {"$ref": "#/$defs/ConnectorReleaseID"}
+      }
     },
     "ConnectorThingParent": {
       "description": "What the thing grew out of: kind inbox (an item's id), todo (a todo's id), session (a coding Agent's <machine>/<session>) or agent (a personal Agent's <source>:<sessionKey>).",
