@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.3
+
+- **Publishes the manifest changes merged after 0.7.2 under a new version.** `0.7.2` was pushed to the package
+  registry by the run for `#1684`. `#1685` then changed the manifest's `configuration` and kept `0.7.2`, so the main
+  publication refused it again (`new-version archive manifest differs from source`). `0.7.3` carries the same code as
+  the current source. What it adds over `0.7.2` is WP-1.4 (`#1685`): the `settle_v2` switch wiring, the corrections
+  log and the shadow comparison.
+
 ## 0.7.2
 
 - **Publishes the History Lane foundation under a new version.** `0.7.1` was already pushed to the package registry
