@@ -341,6 +341,14 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		if err := c.consolidateWithTouched(ctx, cm, day, run, histTouched); err != nil {
 			return nil, err
 		}
+		// WP-1.4 settle_v2 wiring (default off = no-op). Runs after the legacy
+		// consolidation so it sees the final statuses; shadow is read-only and
+		// writes the sanitized comparison report, on applies settler closures and
+		// current statuses through the COW entry API before exits are compiled.
+		if _, err := c.RunSettleV2(day, run); err != nil {
+			c.logf("daily %s settle_v2: %v", day, err)
+			run.Counts["settle_v2_error"]++
+		}
 	}
 	tCons := time.Now()
 	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).

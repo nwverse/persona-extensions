@@ -433,6 +433,17 @@
           "core15"
         ]
       },
+      "settle_v2": {
+        "type": "string",
+        "title": "新结算器开关（WP-1.4）",
+        "description": "off（默认）：完全沿用现有频次晋升与结算，条目状态与所有出口行为逐字节不变，回滚只需保持 off。shadow：旧结算器照常运行、现网条目与出口完全不变；同时只读运行 WP-1.2 纯函数结算器（核心槽保险丝、通道分级、双键墓碑、有效时间），每个日跑产出结构化新旧对照（run 遥测 + 状态目录 settle-v2-shadow.json 脱敏摘要，不含引文原文），供影子期人工逐条核查 disputed 与翻转。on：state/event/plan 类核心槽条目改由新结算器裁决当前值与关闭区间（经 COW 写入 ValidTo/Status，不再走频次晋升），同一核心槽已有确定性当前值后，W0 过渡 seed 条目自动置关闭时间并退出常驻（记录保留不删除）；rule/trait 规矩与特质仍走原晋升通道。enkeep_mark_wrong 标错与页面标对/取消标错在任何档位都向状态目录 corrections.jsonl 追加双键墓碑/撤销事件，重跑来源日旧值不复活（I-5）；shadow/on 下事实类纠正还会触发纠正快通道并写入 correct 事件。环境变量 ENKEEP_SETTLE_V2=off|shadow|on 优先于本设置（离线/影子评测用），未知值回落 off。 / WP-1.4 deterministic settler switch: off (default, zero behavior change) | shadow (read-only old-vs-new comparison report) | on (state/event/plan core slots adjudicated by the pure settler; rules and traits keep the legacy promotion). The append-only corrections.jsonl double-key tombstone log is written by mark-wrong and page verdict changes in every mode.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
       "fast_minutes": {
         "type": "integer",
         "title": "纠正快通道间隔（分钟）",

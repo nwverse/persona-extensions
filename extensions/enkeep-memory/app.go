@@ -493,6 +493,11 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	// exit-trace cache key carries it.
 	standingProfileChanged := a.c.Cfg.StandingProfile != cfg.StandingProfile
 	a.c.Cfg.StandingProfile = cfg.StandingProfile
+	// WP-1.4: settle_v2 hot-applies (off|shadow|on; the ENKEEP_SETTLE_V2 env override is
+	// resolved at read time by Config.SettleV2Mode). The next daily pass and fast run pick
+	// it up; no exit cache keys on the mode because off preserves the old entry states.
+	settleV2Changed := a.c.Cfg.SettleV2 != cfg.SettleV2
+	a.c.Cfg.SettleV2 = cfg.SettleV2
 	a.mu.Unlock()
 	if promoteChanged || ovStandingChanged || standingProfileChanged {
 		a.invalidateMemoryCaches()
@@ -505,6 +510,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if standingProfileChanged {
 		log.Printf("enkeep-memory: standing_profile is now %s", a.standingProfile())
+	}
+	if settleV2Changed {
+		log.Printf("enkeep-memory: settle_v2 is now %s", cfg.SettleV2Mode())
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")
@@ -1976,6 +1984,10 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 	ls := a.ledgerSnapshot()
 
 	var specs []lineageSpec
+	// tombEntries are the entries that actually received a NEW wrong verdict in
+	// this call; the WP-1.4 corrections.jsonl double-key tombstone sync uses them
+	// (an entry already marked wrong is a no-op and must not duplicate events).
+	var tombEntries []*entry.Entry
 	for _, rawID := range ids {
 		id := stripMemoryIDPrefix(rawID)
 		if id == "" {
@@ -1985,8 +1997,13 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 			_, _ = a.c.St.FaultIn(id) // an entry the cold tier holds is marked like any other
 		}
 		if e := a.c.St.S.Entries[id]; e != nil {
-			if _, err := a.c.MarkWrongBy(id, markedBy, reason); err == nil {
+			verdictsBefore := len(e.Verdicts)
+			markedE, err := a.c.MarkWrongBy(id, markedBy, reason)
+			if err == nil {
 				l0Changed = true
+				if markedE != nil && len(markedE.Verdicts) > verdictsBefore {
+					tombEntries = append(tombEntries, markedE)
+				}
 				line := recall.Line(e)
 				specs = append(specs, lineageSpec{
 					LedgerRef:   strings.TrimSpace(e.LedgerRef),
@@ -2045,6 +2062,12 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 		a.syncLedgerRejection(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, today, reason, "")
 		a.syncPortraitRejectionLocked(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, now, reason)
 	}
+	// WP-1.4 I-5: persist double-key tombstones (value fingerprint + primary
+	// evidence coordinate) for slot-identifiable entries. This runs for the
+	// enkeep_mark_wrong tool, the marks-queue drain and Hub mark-wrong events
+	// alike; it is unconditional on settle_v2 so marks made while the switch
+	// is off still protect replays once shadow/on is enabled.
+	a.syncCorrectionTombstonesForEntries(tombEntries)
 	if len(specs) > 0 || l0Changed {
 		a.invalidateMemoryCaches()
 	}

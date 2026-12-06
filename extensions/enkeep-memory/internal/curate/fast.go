@@ -37,6 +37,31 @@ var fastDecisionCue = regexp.MustCompile(`就按(这个|这样|此)定|就这么
 // obs_kept / fast_cue_hits < 30% (store.FastCueMinPrecision).
 var fastExpandedCue = regexp.MustCompile(`不要这样|下次直接|请改成|注意不要|(?i)\b(please )?(always|never) [a-z]+( [a-z]+){0,5} instead\b|\bplease don't\b|\bnext time,? (always|never|directly)\b`)
 
+// fastFactCue is the WP-1.4 fact-class correction trigger (master plan §6
+// WP-1.4 item 4). It is consulted ONLY when settle_v2 is shadow/on, so in the
+// default off mode non-correction traffic pays no regex cost. The patterns are
+// high-precision change/contrast/current-state phrases bound to the locked core
+// slot vocabulary (career, identity, location, family, contact…); a hit only
+// admits the unit to the existing bounded fast digestion (fastMost/FastSeen
+// caps unchanged), and FastFactCorrectionEvents decides whether a durable
+// corrections.jsonl event is actually written from the digested entries.
+var fastFactCue = regexp.MustCompile(`(?i)` +
+	// explicit contrast correction: "不是 P6，现在是 P7" / "并非 A，而是 B"
+	`(不是|并非|再也不是|已经不是)[^。！？!?\n]{0,24}(而是|现在|目前|如今|其实是|是)` +
+	// core slot noun + change verb
+	`|(职级|级别|职称|岗位|职位|职务|角色|雇主|就职公司|所在公司|任职公司|团队|部门|所在城市|居住城市|现居|城市|老家|家乡|籍贯|出生年份?|出生年月|最高学历|学历|学位|母语|主要语言|婚姻状态|婚姻状况|伴侣状态|子女|孩子|主要项目|核心项目|主项目|联系渠道|联系方式|常用联系方式|姓名|别名|昵称)` +
+	`[^。！？!?\n]{0,12}(改成|改为|换成|换了|变更为|调整为|现在是|目前是|如今是|已经是|升到|升为|调到|调去|搬到|搬去|入职|离职|加入)` +
+	// direct current self statement that can conflict with a core slot current
+	`|(我|本人)[^。！？!?\n]{0,16}(现在|目前|如今|最近)[^。！？!?\n]{0,12}(在|住在|工作于|任职于|担任|入职|加入|搬到|调到|是)` +
+	// English equivalents
+	`|(level|title|role|employer|company|team|department|city|hometown|birth year|education|degree|native language|primary language|marital status|partner status|dependents|children|primary project|contact channel|phone|email|name|alias|nickname)[^.\n]{0,16}(is now|now (at|in|a)|changed to|switched to|moved to|joined|left|not )`)
+
+// MatchesFastFactCue reports whether a self line carries a fact-class correction
+// or a direct current core-slot statement (WP-1.4 fast expansion).
+func MatchesFastFactCue(body string) bool {
+	return fastFactCue.MatchString(body)
+}
+
 func matchesFastCue(body string, includeDecisions bool) bool {
 	matched, _ := MatchesFastCue(body, includeDecisions, true)
 	return matched
@@ -274,6 +299,13 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		deltaBatch      []store.LiveDeltaEvent
 	)
 
+	// WP-1.4: the fact-class cue expansion and corrections.jsonl writing are
+	// active only under settle_v2 shadow/on. In off mode the per-line fact
+	// matcher is never consulted (short-circuit) and no correction events are
+	// derived, so regular non-correction traffic has zero added cost.
+	factCueEnabled := c.Cfg.SettleV2Active()
+	factCueHits := 0
+
 	for i := range units {
 		u := &units[i]
 		code := unitCode(u)
@@ -292,7 +324,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		key := u.Ref + "@" + day
 		last := effectiveSeen[key]
 		top := last
-		hitBase, hitExpanded := false, false
+		hitBase, hitExpanded, hitFact := false, false, false
 		for _, l := range u.Lines {
 			if l.N <= last {
 				continue
@@ -306,13 +338,18 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 						hitBase = true
 					}
 				}
+				// WP-1.4 fact-class correction/direct core-slot statement cue.
+				if factCueEnabled && MatchesFastFactCue(l.Body) {
+					hitFact = true
+					factCueHits++
+				}
 			}
 		}
 		if top != last {
 			effectiveSeen[key] = top
 			seenUpdates[key] = top
 		}
-		hit := hitBase || hitExpanded
+		hit := hitBase || hitExpanded || hitFact
 		expandedOnly := hitExpanded && !hitBase
 		if !hit || reads+n >= fastMost {
 			continue
@@ -378,6 +415,26 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 			})
 		}
 		n++
+	}
+
+	// WP-1.4 (settle_v2 shadow/on only): derive fact-class correction events
+	// from the isolated fast digest against the pre-fast effective state and
+	// durably append them to corrections.jsonl. The events tombstone the old
+	// core-slot value fingerprint and replay as C1 claims in the nightly settle;
+	// this is what lets a fact correction reach the log within the fast interval
+	// instead of waiting for the daily pass. Best-effort: a log error is logged
+	// and never blocks the LiveDelta observation path.
+	if factCueEnabled {
+		if corrEvs := FastFactCorrectionEvents(base, stageSt.S, nowRFC); len(corrEvs) > 0 {
+			if _, cerr := store.AppendCorrectionEvents(c.St.Dir, corrEvs); cerr != nil {
+				c.logf("fast path corrections.jsonl append: %v", cerr)
+			} else {
+				run.Counts["fast_fact_corrections"] = len(corrEvs)
+			}
+		}
+		if factCueHits > 0 {
+			run.Counts["fast_fact_cue_hits"] = factCueHits
+		}
 	}
 
 	if n > 0 {
