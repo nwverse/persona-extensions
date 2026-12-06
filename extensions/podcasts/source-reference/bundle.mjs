@@ -61,14 +61,18 @@ var ExtensionStorage = class {
     return this.hub.call("storage.blob.delete", params);
   }
 };
+var CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 function storageBytes(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError("storage bytes must be a Uint8Array");
   if (bytes.length > 65536) throw new RangeError("storage values and chunks are at most 64 KiB");
   let binary = "";
   for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
   return btoa(binary);
 }
 function storageValue(value) {
+  if (typeof value !== "string") throw new TypeError("noncanonical storage base64");
   if (value.length > 87384) throw new RangeError("storage value exceeds the encoded bound");
+  if (!CANONICAL_BASE64.test(value)) throw new TypeError("noncanonical storage base64");
   const binary = atob(value), bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
   if (bytes.length > 65536 || storageBytes(bytes) !== value) throw new TypeError("noncanonical storage base64");
   return bytes;
@@ -78,6 +82,8 @@ function storageValue(value) {
 var callbackTag = Symbol("callback");
 function stringValues(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key, item]) => key.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -133,6 +139,12 @@ var Grid = native("grid");
 var Carousel = native("carousel");
 var Graph = native("graph");
 var Scene = native("scene");
+var Map2 = native("map");
+var CellStrip = native("cell_strip");
+var MatrixGrid = native("matrix_grid");
+var Diagram = native("diagram");
+var Formula = native("formula");
+var ControlBar = native("control_bar");
 
 // ../../sdk/ts/src/hooks.ts
 var context;
@@ -216,7 +228,7 @@ var fields = {
   header: ["title", "subtitle", "badges", "facts", "avatar"],
   breadcrumb: ["crumbs"],
   file_tree: ["entries", "selected", "action", "expand"],
-  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url"],
+  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"],
   composer: ["name", "placeholder", "value", "buttons"],
@@ -225,7 +237,12 @@ var fields = {
   carousel: ["title", "tiles", "width"],
   graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
   scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
-  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"]
+  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
+  cell_strip: ["title", "caption", "cells"],
+  matrix_grid: ["title", "columns", "row_labels", "col_labels", "cells"],
+  diagram: ["alt", "view_box", "aspect", "nodes"],
+  formula: ["title", "terms", "caption"],
+  control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"]
 };
 function pathPart(parent, ...segments) {
   return parent + segments.map((segment) => `${segment.length}:${segment}`).join("");
@@ -337,9 +354,14 @@ var Renderer = class {
         const identity = JSON.stringify([key, slot]);
         if (registrations.size >= this.limits.callbacks) throw new Error("UI callback limit exceeded");
         const id2 = previousActions.get(identity) ?? `cb.${globalThis.crypto.randomUUID()}`;
-        const options = lower(cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
-        if (Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
-        if (options.push && (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name)))) throw new Error("assistant-only action");
+        const options = lower(cb.options === void 0 ? {} : cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
+        const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!isRecord(options) || Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
+        if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
+        if (options.push !== void 0) {
+          if (!isRecord(options.push)) throw new Error("invalid callback action options");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+        }
         const action = { ...options, id: id2 };
         registrations.set(id2, { identity, key, action, callback: cb });
         return action;
@@ -412,7 +434,7 @@ var Renderer = class {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);
@@ -835,7 +857,7 @@ function withExactParams(handler) {
 }
 
 // persona-extension.json
-var persona_extension_default = { manifest_version: 1, id: "podcasts", name: "Podcasts \u64AD\u5BA2", version: "0.1.6", icon: "assets/icon.png", description: "\u641C\u7D22\u516C\u5F00\u64AD\u5BA2\uFF0C\u67E5\u770B\u8282\u76EE\u548C\u8FD1\u671F\u5355\u96C6\uFF0C\u628A\u60F3\u542C\u7684\u8282\u76EE\u4FDD\u5B58\u5230\u672C\u5730\u6536\u542C\u6E05\u5355\u3002\u901A\u8FC7 Apple \u516C\u5F00\u76EE\u5F55\u83B7\u53D6\u5143\u6570\u636E\uFF0C\u65E0\u9700\u8D26\u53F7\uFF1B\u4E0D\u4E0B\u8F7D\u5A92\u4F53\uFF0C\u4E0D\u63A7\u5236\u64AD\u653E\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/podcasts/README.md", tags: ["\u64AD\u5BA2", "\u5355\u96C6", "\u6536\u542C\u6E05\u5355", "Apple Podcasts"], engines: { persona: ">=202611101800", extension_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/podcasts.mjs", sha256: "" } }, contributes: { connectors: [{ id: "podcasts", name: "Podcasts", capabilities: ["status", "tools"], hosts: ["itunes.apple.com"], agent_tools: ["podcasts_*"] }], ui: [{ id: "podcasts", title: "\u53D1\u73B0\u64AD\u5BA2", placement: "nav_page", icon: "music" }] }, permissions: { network: ["itunes.apple.com"], storage: { keys: ["subscriptions"] } } };
+var persona_extension_default = { manifest_version: 1, id: "podcasts", name: "Podcasts \u64AD\u5BA2", version: "0.1.7", icon: "assets/icon.png", description: "\u641C\u7D22\u516C\u5F00\u64AD\u5BA2\uFF0C\u67E5\u770B\u8282\u76EE\u548C\u8FD1\u671F\u5355\u96C6\uFF0C\u628A\u60F3\u542C\u7684\u8282\u76EE\u4FDD\u5B58\u5230\u672C\u5730\u6536\u542C\u6E05\u5355\u3002\u901A\u8FC7 Apple \u516C\u5F00\u76EE\u5F55\u83B7\u53D6\u5143\u6570\u636E\uFF0C\u65E0\u9700\u8D26\u53F7\uFF1B\u4E0D\u4E0B\u8F7D\u5A92\u4F53\uFF0C\u4E0D\u63A7\u5236\u64AD\u653E\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/podcasts/README.md", tags: ["\u64AD\u5BA2", "\u5355\u96C6", "\u6536\u542C\u6E05\u5355", "Apple Podcasts"], engines: { persona: ">=202611101800", extension_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/podcasts.mjs", sha256: "" } }, contributes: { connectors: [{ id: "podcasts", name: "Podcasts", capabilities: ["status", "tools"], hosts: ["itunes.apple.com"], agent_tools: ["podcasts_*"] }], ui: [{ id: "podcasts", title: "\u53D1\u73B0\u64AD\u5BA2", placement: "nav_page", icon: "music" }] }, permissions: { network: ["itunes.apple.com"], storage: { keys: ["subscriptions"] } } };
 
 // src/model.ts
 var limits = Object.freeze({ request: 12e3, page: 18e3, tool: 18e3, response: 2 << 20, fresh: 15 * 6e4, cache: 48, cacheBytes: 2 << 20, gap: 350 });

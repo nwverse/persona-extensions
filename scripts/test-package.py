@@ -332,6 +332,9 @@ class WebBundlePackageTests(unittest.TestCase):
             'version': '1.0.0',
             'publisher': 'nwverse',
             'engines': {'persona': '>=202612021428'},
+            'contributes': {'ui': [
+                {'id': self.EXT_ID, 'title': 'Fallback', 'placement': 'nav_page'},
+            ]},
         }
         (src / manifest.NEW).write_text(json.dumps(m))
         return tmp, src
@@ -345,20 +348,51 @@ class WebBundlePackageTests(unittest.TestCase):
             timeout=120,
         )
 
-    def test_generates_deterministic_manifests_for_static_and_privileged_without_leaking_assets(self):
+    def _declare_bundle(self, src, bundle, clients=('web',)):
+        path = src / manifest.NEW
+        m = json.loads(path.read_bytes())
+        files = []
+        for file in sorted(p for p in bundle.rglob('*') if p.is_file()):
+            raw = file.read_bytes()
+            files.append({
+                'path': file.relative_to(bundle).as_posix(),
+                'sha256': hashlib.sha256(raw).hexdigest(),
+                'bytes': len(raw),
+            })
+        m['contributes']['ui'].append({
+            'id': bundle.name,
+            'title': bundle.name.title(),
+            'placement': 'nav_page',
+            'clients': list(clients),
+            'fallback_ui': self.EXT_ID,
+            'web_bundle': {'tier': bundle.parent.name, 'entry': 'index.html', 'files': files},
+        })
+        path.write_text(json.dumps(m))
+
+    def test_packages_exactly_the_static_and_privileged_files_in_the_extension_manifest(self):
         tmp, src = self._stage_ext()
         b64_png = base64.b64encode(self.TINY_PNG).decode('ascii')
 
         static_dir = src / 'web' / 'static' / 'board'
         static_dir.mkdir(parents=True)
-        (static_dir / 'index.html').write_text('<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css"><script src="app.js"></script>')
+        (static_dir / 'assets').mkdir()
+        (static_dir / 'assets/tile.png').write_bytes(self.TINY_PNG)
+        (static_dir / 'index.html').write_text(
+            '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="styles.css">'
+            '<img src="assets/tile.png"><script src="app.js"></script>'
+        )
         (static_dir / 'styles.css').write_text('body { margin: 0; color: #fff; }\n')
-        (static_dir / 'app.js').write_text(f'const sprite = {{ data: "data:image/png;base64,{b64_png}" }};\n')
+        (static_dir / 'app.js').write_text(
+            f'const inline = "data:image/png;base64,{b64_png}";\n'
+            'const tile = "./assets/tile.png";\n'
+        )
 
         priv_dir = src / 'web' / 'privileged' / 'inspector'
         priv_dir.mkdir(parents=True)
         (priv_dir / 'index.html').write_text('<!doctype html><meta charset="utf-8"><script src="panel.js"></script>')
         (priv_dir / 'panel.js').write_text('const state = { ready: true };\n')
+        self._declare_bundle(src, static_dir)
+        self._declare_bundle(src, priv_dir)
 
         r = self._run_package(tmp)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
@@ -376,33 +410,27 @@ class WebBundlePackageTests(unittest.TestCase):
             sorted(k for k in members if k.startswith('assets/')),
             ['assets/marker.txt'],
         )
-        self.assertIn('web/static/board/web-manifest.json', members)
-        self.assertIn('web/privileged/inspector/web-manifest.json', members)
+        self.assertEqual(members[manifest.OLD], members[manifest.NEW])
+        packaged = json.loads(members[manifest.NEW])
+        self.assertEqual(packaged, json.loads((src / manifest.NEW).read_bytes()))
+        expected = {
+            'board': ('static', ['app.js', 'assets/tile.png', 'index.html', 'styles.css']),
+            'inspector': ('privileged', ['index.html', 'panel.js']),
+        }
+        for item in packaged['contributes']['ui'][1:]:
+            tier, paths = expected[item['id']]
+            prefix = f"web/{tier}/{item['id']}/"
+            bundle = item['web_bundle']
+            self.assertEqual(bundle['tier'], tier)
+            self.assertEqual(bundle['entry'], 'index.html')
+            self.assertEqual([f['path'] for f in bundle['files']], paths)
+            self.assertEqual(sorted(n for n in members if n.startswith(prefix)), [prefix + p for p in paths])
+            for entry in bundle['files']:
+                raw = members[prefix + entry['path']]
+                self.assertEqual(entry['bytes'], len(raw))
+                self.assertEqual(entry['sha256'], hashlib.sha256(raw).hexdigest())
 
-        static_manifest = json.loads(members['web/static/board/web-manifest.json'].decode('utf-8'))
-        self.assertEqual(static_manifest['schema_version'], 1)
-        self.assertEqual(static_manifest['id'], 'board')
-        self.assertEqual(static_manifest['tier'], 'static')
-        self.assertEqual(static_manifest['entry'], 'index.html')
-        self.assertEqual(static_manifest['clients'], ['web'])
-        self.assertEqual(static_manifest['fallback_ui'], self.EXT_ID)
-        expected_paths = ['app.js', 'index.html', 'styles.css']
-        self.assertEqual([f['path'] for f in static_manifest['files']], expected_paths)
-        for entry in static_manifest['files']:
-            raw = members[f"web/static/board/{entry['path']}"]
-            self.assertEqual(entry['bytes'], len(raw))
-            self.assertEqual(entry['sha256'], hashlib.sha256(raw).hexdigest())
-
-        priv_manifest = json.loads(members['web/privileged/inspector/web-manifest.json'].decode('utf-8'))
-        self.assertEqual(priv_manifest['tier'], 'privileged')
-        self.assertEqual([f['path'] for f in priv_manifest['files']], ['index.html', 'panel.js'])
-
-        # Validating a committed matching web-manifest.json succeeds identically.
-        (static_dir / 'web-manifest.json').write_bytes(members['web/static/board/web-manifest.json'])
-        r2 = self._run_package(tmp)
-        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-
-    def test_rejects_symlinks_cross_layer_unregistered_and_forbidden_patterns(self):
+    def test_rejects_symlinks_cross_layer_and_forbidden_patterns(self):
         cases = [
             ('symlink', lambda d: os.symlink(d / 'index.html', d / 'link.js'), 'symlink'),
             ('cross-layer traversal', lambda d: (d / 'app.js').write_text('const p = "../other/x.js";\n'), 'cross-layer'),
@@ -422,73 +450,83 @@ class WebBundlePackageTests(unittest.TestCase):
                 bundle.mkdir(parents=True)
                 (bundle / 'index.html').write_text('<!doctype html><meta charset="utf-8"><script src="app.js"></script>')
                 (bundle / 'app.js').write_text('const ok = true;\n')
+                self._declare_bundle(src, bundle)
                 mutate(bundle)
                 r = self._run_package(tmp)
                 self.assertNotEqual(r.returncode, 0, f'{label} unexpectedly passed')
                 self.assertIn(expected_err, r.stderr + r.stdout)
 
-    def test_rejects_unregistered_file_when_manifest_is_committed(self):
-        tmp, src = self._stage_ext()
-        bundle = src / 'web' / 'static' / 'sample'
-        bundle.mkdir(parents=True)
-        index_bytes = b'<!doctype html><meta charset="utf-8">'
-        (bundle / 'index.html').write_bytes(index_bytes)
-        (bundle / 'web-manifest.json').write_text(json.dumps({
-            'schema_version': 1,
-            'id': 'sample',
-            'tier': 'static',
-            'entry': 'index.html',
-            'clients': ['web'],
-            'fallback_ui': self.EXT_ID,
-            'files': [{
-                'path': 'index.html',
-                'sha256': hashlib.sha256(index_bytes).hexdigest(),
-                'bytes': len(index_bytes),
-            }],
-        }))
-        (bundle / 'sneaky.js').write_text('const x = 1;\n')
-        r = self._run_package(tmp)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn('unregistered file', r.stderr + r.stdout)
+    def test_rejects_drift_between_declarations_and_files(self):
+        for case, message in (
+            ('undeclared', 'without any web_bundle declaration'),
+            ('missing directory', 'missing declared bundle directories'),
+            ('extra directory', 'undeclared bundle'),
+            ('sidecar', 'unregistered file'),
+            ('missing file', 'declared file(s) missing'),
+            ('changed contents', 'digest/bytes/order mismatch'),
+            ('wrong byte count', 'digest/bytes/order mismatch'),
+            ('wrong order', 'digest/bytes/order mismatch'),
+        ):
+            with self.subTest(case=case):
+                tmp, src = self._stage_ext()
+                bundle = src / 'web/static/sample'
+                bundle.mkdir(parents=True)
+                (bundle / 'index.html').write_text('<!doctype html><main>Page</main>')
+                (bundle / 'app.js').write_text('const page = 1;\n')
+                if case != 'undeclared':
+                    self._declare_bundle(src, bundle)
+                if case == 'missing directory':
+                    shutil.rmtree(bundle)
+                if case == 'extra directory':
+                    bundle.with_name('other').mkdir()
+                if case == 'sidecar':
+                    (bundle / 'web-manifest.json').write_text('{}')
+                if case == 'missing file':
+                    (bundle / 'app.js').unlink()
+                if case == 'changed contents':
+                    (bundle / 'app.js').write_text('const page = 2;\n')
+                if case in ('wrong byte count', 'wrong order'):
+                    path = src / manifest.NEW
+                    m = json.loads(path.read_bytes())
+                    files = m['contributes']['ui'][-1]['web_bundle']['files']
+                    if case == 'wrong byte count':
+                        files[0]['bytes'] += 1
+                    else:
+                        files.reverse()
+                    path.write_text(json.dumps(m))
+                r = self._run_package(tmp)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(message, r.stderr + r.stdout)
 
     def test_validates_platform_clients_enum(self):
         tmp, src = self._stage_ext()
         bundle = src / 'web' / 'static' / 'sample'
         bundle.mkdir(parents=True)
-        index_bytes = b'<!doctype html><meta charset="utf-8">'
-        (bundle / 'index.html').write_bytes(index_bytes)
-        file_entry = {
-            'path': 'index.html',
-            'sha256': hashlib.sha256(index_bytes).hexdigest(),
-            'bytes': len(index_bytes),
-        }
-
-        def write_manifest(clients):
-            (bundle / 'web-manifest.json').write_text(json.dumps({
-                'schema_version': 1,
-                'id': 'sample',
-                'tier': 'static',
-                'entry': 'index.html',
-                'clients': clients,
-                'fallback_ui': self.EXT_ID,
-                'files': [file_entry],
-            }))
-
-        # All four standard Persona Platform enum values are accepted.
-        write_manifest(['web', 'ios', 'mac', 'android'])
+        (bundle / 'index.html').write_text('<!doctype html><meta charset="utf-8">')
+        schema = json.loads((REPO / 'sdk/go/wire/schema/view.schema.json').read_bytes())
+        platforms = schema['$defs']['Platform']['enum']
+        self._declare_bundle(src, bundle, platforms)
+        path = src / manifest.NEW
+        m = json.loads(path.read_bytes())
         r_ok = self._run_package(tmp)
         self.assertEqual(r_ok.returncode, 0, r_ok.stderr + r_ok.stdout)
         with tarfile.open(tmp / 'dist' / f'{self.EXT_ID}-1.0.0.tar.gz', 'r:gz') as t:
-            packed = json.loads(t.extractfile(f'{self.EXT_ID}/web/static/sample/web-manifest.json').read().decode('utf-8'))
-        self.assertEqual(packed['clients'], ['web', 'ios', 'mac', 'android'])
+            packed = json.load(t.extractfile(f'{self.EXT_ID}/{manifest.NEW}'))
+        self.assertEqual(packed['contributes']['ui'][-1]['clients'], platforms)
 
-        # Non-standard or duplicate client values are rejected.
-        for bad_clients in (['desktop'], ['mobile'], ['web', 'desktop'], ['web', 'web'], []):
+        for bad_clients in (['desktop'], ['mobile'], ['web', 'desktop'], ['web', 'web'], [], None):
             with self.subTest(clients=bad_clients):
-                write_manifest(bad_clients)
+                m['contributes']['ui'][-1]['clients'] = bad_clients
+                path.write_text(json.dumps(m))
                 r_bad = self._run_package(tmp)
                 self.assertNotEqual(r_bad.returncode, 0, f'{bad_clients!r} unexpectedly accepted')
                 self.assertIn('invalid clients', r_bad.stderr + r_bad.stdout)
+        m['clients'] = ['ios']
+        m['contributes']['ui'][-1]['clients'] = ['web']
+        path.write_text(json.dumps(m))
+        r_bad = self._run_package(tmp)
+        self.assertNotEqual(r_bad.returncode, 0)
+        self.assertIn('invalid clients', r_bad.stderr + r_bad.stdout)
 
     def test_extension_without_web_dir_has_zero_web_entries(self):
         tmp, _ = self._stage_ext()

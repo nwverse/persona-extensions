@@ -56,9 +56,24 @@ type Config struct {
 	StandingAutoPromote           string `json:"standing_auto_promote,omitempty"`             // "shadow" (default) | "active"
 	OverviewStanding              string `json:"overview_standing,omitempty"`                 // "shadow" (default) | "single" | "direct" (v0.7)
 	AllowS6CorroboratedFourFacets *bool  `json:"allow_s6_corroborated_four_facets,omitempty"` // default true (B-S6 3-condition gated)
-	BackfillDays                  int    `json:"backfill_days"`                               // the first-run replay's reach in days (4.1); 0: none
-	RerunRange                    string `json:"rerun_range"`                                 // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
-	StaleDays                     int    `json:"stale_days"`                                  // 30
+	// StandingProfile is the WP-1.5 standing nucleus profile (persona-extension.json
+	// "standing_profile"): "" / "legacy" keeps the v05/v06 band allocator byte-identical;
+	// "core15" selects the deterministic <=15-rule core with standing_bytes=8192 and welded
+	// subjects. memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
+	// memsrc.NormalizeStandingProfile canonicalizes unknown values to legacy.
+	StandingProfile string `json:"standing_profile,omitempty"`
+	// SettleV2 is the WP-1.4 new-settler switch (persona-extension.json
+	// "settle_v2"): "" / "off" keeps the legacy frequency promotion and every
+	// existing behavior byte-identical; "shadow" runs the pure settle package
+	// read-only alongside the old pipeline and writes a sanitized diff report;
+	// "on" lets state/event/plan core-slot entries be adjudicated by settle.Settle
+	// with COW-persisted closures. SettleV2Mode resolves the ENKEEP_SETTLE_V2
+	// environment override first (offline/shadow evaluation); unknown values
+	// normalize to off.
+	SettleV2     string `json:"settle_v2,omitempty"`
+	BackfillDays int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
+	RerunRange   string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
+	StaleDays    int    `json:"stale_days"`    // 30
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -74,6 +89,10 @@ type Config struct {
 	ModelShort     string   `json:"model_short"`      // claude-haiku-5-5
 	ModelLongAbove int      `json:"model_long_above"` // 16000
 	ModelTimeout   int      `json:"model_timeout"`    // 180 seconds each candidate may take
+
+	// HistoryLane is the H0 configuration block for the opt-in KB history backfill lane
+	// (default disabled; see history_config.go and docs/extensions/enkeep-memory.md).
+	HistoryLane HistoryLaneConfig `json:"history_lane"`
 }
 
 // Route is the model route the settings ask for; nil: every call on the purpose's model.
@@ -158,9 +177,12 @@ func Defaults() Config {
 		Graph: true, BackfillDays: DefaultBackfillDays, AutoApplyKinds: []string{"person_card"}, AutoApplyMinPrecision: 0.95, ProposalExpiryDays: 14,
 		FocusPeopleLimit: people.DefaultFocusLimit, PeoplePortraitDualChannel: true,
 		StandingAutoPromote: ledger.StandingAutoPromoteShadow,
+		StandingProfile:     "legacy",
+		SettleV2:            SettleV2Off,
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,
+		HistoryLane: DefaultHistoryLane(),
 	}
 }
 
@@ -190,6 +212,12 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 			}
 		}
 	}
+	// H0 History Lane block: refuse malformed dates/windows/source ids, then clamp the
+	// numeric sub-limits into the process-wide guardrails. The block defaults to disabled.
+	if err := c.HistoryLane.Validate(); err != nil {
+		return c, err
+	}
+	c.HistoryLane = c.HistoryLane.Normalize()
 	return c, nil
 }
 

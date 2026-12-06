@@ -87,6 +87,35 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 	}
 	sessions, err := o.Hub.Sessions(ctx, g.Start)
 	if !missing("sessions", err) {
+		// S4 must scan history too: the live list only holds each runtime's recent sessions (often the
+		// last 7 days / 80 rows), so a session archived or expired before a backfill/rerun is absent from
+		// it. Merge sessions.history (the same merge sources.agentEntries does), deduplicated by
+		// machine/session id with live rows first. A hub without History, or a history read that fails,
+		// degrades to the live list and never interrupts the live scan.
+		if hh, ok := o.Hub.(hubapi.HistoryHub); ok {
+			h, herr := hh.History(ctx, g.Start, time.Time{})
+			switch {
+			case herr != nil:
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				g.Missing = append(g.Missing, "history: "+herr.Error())
+				o.logf("signals: history: %v", herr)
+			default:
+				seen := make(map[string]bool, len(sessions)+len(h.Sessions))
+				for _, s := range sessions {
+					seen[s.Machine+"/"+s.ID] = true
+				}
+				for _, hs := range h.Sessions {
+					key := hs.Machine + "/" + hs.ID
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					sessions = append(sessions, hs)
+				}
+			}
+		}
 		sort.Slice(sessions, func(i, j int) bool { return sessions[i].Started.Before(sessions[j].Started) })
 		for _, s := range sessions {
 			if s.Updated.Before(g.Start) || !s.Started.Before(g.End) {

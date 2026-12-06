@@ -144,21 +144,62 @@ func (s *Source) Day(ctx context.Context, chat, day string) (wire.KBDayResult, e
 // Recent adds the conversations active in [since, until). A reader that cannot be read now is reported and left
 // out: the other sources still go through.
 func (s *Source) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
-	out, err := s.Source.Recent(ctx, since, until)
+	return s.RecentForKinds(ctx, since, until, nil)
+}
+
+// RecentForKinds is Recent restricted to the requested kinds (nil or empty behaves identically to Recent).
+// Assistant conversations are only queried when "chats" is requested (or kinds is empty).
+func (s *Source) RecentForKinds(ctx context.Context, since, until time.Time, kinds []string) ([]wire.KBEntry, error) {
+	var (
+		out []wire.KBEntry
+		err error
+	)
+	if len(kinds) == 0 {
+		out, err = s.Source.Recent(ctx, since, until)
+	} else {
+		if kr, ok := s.Source.(interface {
+			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
+		}); ok {
+			out, err = kr.RecentForKinds(ctx, since, until, kinds)
+		} else {
+			raw, rerr := s.Source.Recent(ctx, since, until)
+			err = rerr
+			if err == nil {
+				want := make(map[string]bool, len(kinds))
+				for _, k := range kinds {
+					want[k] = true
+				}
+				for _, e := range raw {
+					if want[e.Kind] {
+						out = append(out, e)
+					}
+				}
+			}
+		}
+	}
 	if err != nil {
 		return out, err
 	}
-	cs, err := s.R.Conversations(ctx, since, until)
-	if err != nil {
-		s.logf("Persona conversations not read: %v", err)
-		return out, nil
+	wantChats := len(kinds) == 0
+	for _, k := range kinds {
+		if k == "chats" {
+			wantChats = true
+			break
+		}
 	}
-	s.mu.Lock()
-	for _, c := range cs {
-		s.known[Prefix+c.ID] = c
-		out = append(out, s.entry(c))
+	if wantChats {
+		cs, cerr := s.R.Conversations(ctx, since, until)
+		if cerr != nil {
+			s.logf("Persona conversations not read: %v", cerr)
+			return out, nil
+		}
+		s.mu.Lock()
+		for _, c := range cs {
+			s.known[Prefix+c.ID] = c
+			out = append(out, s.entry(c))
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
 	return out, nil
 }

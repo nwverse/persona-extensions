@@ -97,6 +97,88 @@ them, and adds to what the day admitted rather than replace it. On a hub with se
 the day's archived, finished and offline sessions (scheduled runs left out); `enkeep_rerun_status` names the days,
 machines and sources the history could not list in full, or says the hub has none.
 
+## History lane configuration (`history_lane`)
+
+The History Lane is the planned unattended channel for digesting older KB chats (for example
+imported message histories from chat sources) in low-peak windows, with its own queue,
+watermarks, sub-rate limits and historical-era lifecycle. The landed foundation is **H0**
+(the `history_lane` configuration block), **H1** (a byte-offset Done index and the
+`history/` sidecar storage primitives) and **H2** (the discovery, day-fingerprint location
+and typed de-duplication queue layer). The model-calling executor, the scheduled night
+trigger/window yielding and the era lifecycle settlement arrive in later changes (H3/H4);
+nothing in the tick schedule invokes the lane yet, so the block stays inert in production:
+`enabled` defaults to `false`, and with it off the `kb.changed` path performs no
+`history/` disk write and existing behaviour is unchanged.
+
+The H2 discovery layer (`internal/history`, entry point `RunDiscover`) runs a zero-model
+reconciliation round: durable `kb.changed` chats message hints are appended to
+`history/dirty.jsonl` only while the lane is enabled and the event source passes
+`source_allowed` (a source-less event is recorded and filtered again from KB metadata); one
+paged `kb.list kind=chats` pass plans candidates from the merged dirty set, per-chat
+watermark changes and a stable FNV hash bucket covering one seventh of chats per night; at
+most 400 `kb.get` meta reads are spent per round (overflow defers to the next round), and
+each candidate chat walks `kb.day` `prev` links from its last-at day, fingerprinting every
+day by line count plus a SHA-256 of normalized line text in `history/dayfp/YYYY-MM.jsonl`
+as `unchanged` / `new_day` / `appended`. First boot treats days already covered by a
+completed daily `Done` record as fingerprint-only bootstrap (no queue item); uncovered days
+are stamped `era=history` when before `history_horizon` (otherwise `current`) and enqueued to
+the typed `history/queue.jsonl` envelope with idempotent `(chat, day, fingerprint)`
+de-duplication, newest-day-first stable `DequeueBatch`, durable `Ack`/`Skip` events and
+atomic compaction. When a newer fingerprint for an already-pending `(chat, day)` is found
+(a message appended after the first scan), the older pending item is closed with a durable
+`skipped` event of reason `superseded` before the new fingerprint is enqueued, so each
+`(chat, day)` has at most one latest pending item and the Shadow queue count aligns 1:1
+with the newest discovered day content.
+
+Source filtering is applied twice so the 400-`kb.get` round cap cannot be starved by
+hundreds of out-of-scope chats: the list-projected `source` is filtered during planning
+(zero RPC), and the authoritative `meta.source` is checked after `kb.get`. Out-of-scope
+chats receive a lightweight watermark marker (`source` + `checked_at`, `scanned=false`)
+that avoids re-spending `kb.get` on later rounds; opening the source allow-list later makes
+those markers re-enter planning.
+
+The round stops gracefully at the `max_bytes_per_night` / `max_days_per_night` budgets. A
+truncated chat persists a resume checkpoint in `watermark.json` (`resume_day` plus the
+`scan_messages` / `scan_last_at` snapshot) without advancing `messages` / `last_at`; the
+next round continues the `prev` chain from the next unread day, so even a chat with more
+than 60 days of messages converges over fixed-budget rounds (the regression test runs
+2+2+1 day scans with `max_days_per_night=2`). The resume checkpoint is honored
+unconditionally so an active long chat finishes its older chain instead of restarting at
+the newest window every night; if the newest meta moved while that old chain was being
+resumed, the completed old snapshot is watermarked as `scanned` and the new top segment is
+picked up on the next round (the dirty hint stays unconsumed until then). A chat watermark
+advances to `scanned=true` against the current meta only after its whole chain is scanned
+and its fingerprints and queue items are durable, so a budget truncation or crash never
+skips older days.
+`DiscoverReport` exposes every counter (scanned chats, dirty hits, source skips,
+new/appended/bootstrap/superseded/enqueued days, bytes read, truncation, repaired dayfp
+logs and pending queue depth), which is what the `shadow=true` observation run reconciles
+against the KB day files.
+
+The settings form exposes one nested `history_lane` object (also accepted as the raw
+`history_lane` JSON configuration):
+
+| Key | Default | Meaning and validation |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch for the H2 dirty-hint recording and the wired `RunDiscover` entry. The automatic night schedule and the model executor (H3) are not wired yet, so enabling today only activates the event-side dirty set and any explicit discovery invocation; it never changes the daily path. |
+| `shadow` | `true` | Shadow mode: discover, reconcile and enqueue only — no model calls and no memory writes. Run it for the observation period and compare queued `(chat, day)` counts with the KB day files before turning shadow off. |
+| `sources` | `[]` | KB chats source ids the lane covers (for example `lark`, `openwechat`); empty or `["*"]` covers every chats source. Matching is case-insensitive; duplicates are de-duplicated. There is no separate chat-group allow list: group participation is decided upstream by the KB selection/archive configuration. |
+| `history_horizon` | `""` | Epoch boundary day `YYYY-MM-DD`; evidence dated strictly before it is historical era, and the boundary day itself is the first day of the current real-time period. Empty means no boundary. The extension ships no personal date; each deployment sets its own real-time-data start. Malformed dates are refused at config parse. |
+| `windows` | `["00:30-02:45", "13:00-17:00"]` | Local low-peak windows as `HH:MM-HH:MM` with end after start (same-day ranges; at most 8). The lane starts only inside a window. An explicit empty list means no automatic window; malformed windows are refused. |
+| `max_concurrency` | `2` | Lane model-call concurrency sub-limit; clamped to `1..4` (the process-wide cap is 4). |
+| `max_rpm` | `8` | Lane calls-per-minute sub-limit; clamped to `1..20` (the process-wide cap is 20). |
+| `max_calls_per_night` | `800` | Per-night model-call budget; `0` = unlimited; clamped to `0..10000`. |
+| `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget in bytes; `0` = unlimited; clamped to `0..1 GiB`. |
+| `max_days_per_night` | `60` | Per-night `(chat, day)` budget; `0` = unlimited; clamped to `0..1000`. |
+
+Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows and
+source ids make `ParseConfig` reject the configuration (the hub shows the error instead of
+starting the lane with a wrong schedule). The H1 Done index keeps the existing
+`done-index.jsonl` format and builds a key-to-byte-offset index automatically on first use, so
+no migration is needed; the `history/` directory holds the lane sidecars (`dirty.jsonl`,
+typed `queue.jsonl`, `watermark.json`, monthly `dayfp/` fingerprints, monthly raw archives
+and cold digest-key logs) and never grows `state.json`.
+
 ## Development
 
 See the extension's [README](../../extensions/enkeep-memory/README.md) for the offline replay and acceptance tools.

@@ -4,7 +4,7 @@
 
 This extension (id `onepassword`) connects Persona to your 1Password vaults, either those you grant to a 1Password [service account](https://developer.1password.com/docs/service-accounts/) or those of the account the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is signed in to on one of your computers. The assistant gets three read-only tools: the vaults it can read, item search by title, tag or website, and one item's fields with each field's `op://` [secret reference](https://developer.1password.com/docs/cli/secret-reference-syntax/). No tool returns a secret value, and the query tools never change your vaults. Phone-approved storage is a separate manager-owned flow, described below. It is also Persona's secret provider for `op://` references: when one of Persona's settings holds a reference, or you approve handing one to an Agent run, Persona's manager asks this extension for the value.
 
-This page describes version 0.4.8. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.10. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -188,7 +188,9 @@ available.
 
 Desktop authorization is **not permanent**: 10 minutes of CLI inactivity, a hard 12-hour limit even with activity,
 and any App lock revoke it. The same resident process refreshes a previously successful foreground authorization
-with `op whoami` after five minutes of inactivity and discards all output. It stops on a failed refresh and before
+after five minutes of inactivity and discards all output (using `op whoami`, or `op vault list --format json` on
+Desktop App Integration CLIs where `op whoami` always returns `account is not signed in` without an `OP_SESSION*`
+token). It stops on a failed refresh and before
 its observed 12-hour window; it never changes lock settings or approves prompts. The App locking, a process restart,
 or an already older authorization can still require a new desktop approval. A lock may make one background refresh
 ask for authorization; failed refreshes are not retried until a foreground call succeeds.
@@ -196,9 +198,10 @@ ask for authorization; failed refreshes are not retried until a foreground call 
 ### Authorized once, never prompted on everyday asks
 
 Because the authorization lapses (above), an everyday ask that has an earlier answer to fall back on never runs an `op`
-command that could prompt (nwverse/persona#17636). Such an ask is *quiet*: the program on the computer first runs
-`op whoami`, which never prompts and answers the account only while the authorization holds, and when it does not it
-answers `locked` at once instead of showing a prompt nobody answers.
+command that could prompt (nwverse/persona#17636). Such an ask is *quiet*: the program on the computer checks
+authorization before running `op` (via `op whoami`, or via its bounded in-process desktop authorization lease once a
+one-time post-authorization probe detects that `op whoami` does not reflect Desktop App Integration on this CLI), and
+when unauthorized it answers `locked` at once instead of showing a prompt nobody answers.
 
 - **Values**: Persona keeps a launcher's key and an extension's secret sealed once resolved and never asks again for
   them; when it asks again for a value it may have changed (after a phone-approved write) it sends `quiet: true`, and

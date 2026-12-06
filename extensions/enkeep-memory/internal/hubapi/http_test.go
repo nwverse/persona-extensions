@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/sdk/go/ext"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // fakeHub answers the routes as the hub writes them (placeholder data only) and records the queries it got.
@@ -350,94 +354,277 @@ func TestHTTPItemsFoldsUnfoldedWork(t *testing.T) {
 	}
 }
 
-// v0.5 §1.4: Fold=true && After=0 MUST NOT send after_seq=0, multi-page folded sessions paginate cleanly
-// advancing past Fold.Through, and hitting maxItemPages with more_after=true reports Truncated=true.
-func TestHTTPItemsFoldAfterZeroOmittedAndPagination(t *testing.T) {
-	var mu sync.Mutex
-	var rawQueries []string
-	var mode string
+// itemQueryRecorder records the raw query strings a test server received.
+type itemQueryRecorder struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (r *itemQueryRecorder) add(q string) {
+	r.mu.Lock()
+	r.queries = append(r.queries, q)
+	r.mu.Unlock()
+}
+
+func (r *itemQueryRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.queries...)
+}
+
+func (r *itemQueryRecorder) reset() {
+	r.mu.Lock()
+	r.queries = nil
+	r.mu.Unlock()
+}
+
+// nodeLikeLongSession serves total synthetic raw items with the real Jarvis Hub/Node and runtime-sdk
+// page() semantics:
+//   - without after_seq: the reverse tail branch returns the last 80 raw items, has_more=true when earlier
+//     items exist, and NO more_after (the shape that silently truncated every >80-item session);
+//   - with after_seq (0 included): forward paging from seq>after, cut at pageSize, more_after=true while
+//     items remain.
+func nodeLikeLongSession(t *testing.T, total, pageSize int) (*httptest.Server, *itemQueryRecorder) {
+	t.Helper()
+	rec := &itemQueryRecorder{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		rawQueries = append(rawQueries, r.URL.RawQuery)
-		m := mode
-		mu.Unlock()
+		rec.add(r.URL.RawQuery)
 		ts := "2026-11-20T10:00:00Z"
-		after := r.URL.Query().Get("after_seq")
-		switch m {
-		case "multi":
-			switch after {
-			case "":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"items": []map[string]any{
-						{"id": "1", "seq": 1, "ts": ts, "role": "user", "kind": "text", "text": "turn one"},
-						{"id": "2", "seq": 2, "ts": ts, "role": "assistant", "kind": "fold", "fold": map[string]any{"items": 10, "tools": 4, "through_seq": 15}},
-					},
-					"more_after": true,
-				})
-			case "15":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"items": []map[string]any{
-						{"id": "16", "seq": 16, "ts": ts, "role": "user", "kind": "text", "text": "turn two"},
-						{"id": "17", "seq": 17, "ts": ts, "role": "assistant", "kind": "text", "text": "reply two"},
-					},
-					"more_after": false,
-				})
-			default:
-				w.WriteHeader(400)
-				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unexpected after_seq " + after, "code": "bad_request"})
-			}
-		case "truncate":
-			seq := 1
-			if after == "1" {
-				seq = 2
-			} else if after == "2" {
-				seq = 3
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{
-					{"id": "x", "seq": seq, "ts": ts, "role": "user", "kind": "text", "text": "long turn"},
-				},
-				"more_after": true,
+		all := make([]map[string]any, 0, total)
+		for seq := 1; seq <= total; seq++ {
+			all = append(all, map[string]any{
+				"id":   fmt.Sprintf("item-%03d", seq),
+				"seq":  seq,
+				"ts":   ts,
+				"role": "user",
+				"kind": "text",
+				"text": fmt.Sprintf("synthetic long-session turn %03d with placeholder words", seq),
 			})
 		}
+		q := r.URL.Query()
+		if !q.Has("after_seq") {
+			start := total - 80 // node f.Page(0, 80) / runtime-sdk: the tail 80
+			if start < 0 {
+				start = 0
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items":    all[start:],
+				"has_more": start > 0,
+			})
+			return
+		}
+		after, _ := strconv.Atoi(q.Get("after_seq"))
+		var rest []map[string]any
+		for _, it := range all {
+			if it["seq"].(int) > after {
+				rest = append(rest, it)
+			}
+		}
+		cut := pageSize
+		if cut > len(rest) {
+			cut = len(rest)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items":      rest[:cut],
+			"has_more":   false,
+			"more_after": cut < len(rest),
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, rec
+}
+
+// A1 regression: a session with 100 raw items (> the tail-80 cut) is read completely on the first read and on
+// a historical rerun: the first request carries after_seq=0, pages advance through every seq, nothing is
+// truncated and the earliest and latest turns both come back.
+func TestHTTPItemsLongSessionForwardFullRead(t *testing.T) {
+	const total = 100
+	srv, rec := nodeLikeLongSession(t, total, 25)
+	h := &HTTP{Base: srv.URL, Token: "tok-placeholder"}
+
+	// The mock faithfully speaks the real tail branch: a request without after_seq gets only the last 80.
+	resp, err := http.Get(srv.URL + "/api/v1/sessions/m1/long/items?fold_work=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tail struct {
+		Items     []map[string]any `json:"items"`
+		HasMore   bool             `json:"has_more"`
+		MoreAfter bool             `json:"more_after"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tail); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if len(tail.Items) != 80 || !tail.HasMore || tail.MoreAfter {
+		t.Fatalf("tail mock must return last 80 with has_more and no more_after: n=%d has_more=%v more_after=%v",
+			len(tail.Items), tail.HasMore, tail.MoreAfter)
+	}
+	if firstSeq, ok := tail.Items[0]["seq"].(float64); !ok || int(firstSeq) != 21 {
+		t.Fatalf("tail page must start at seq 21, got %v", tail.Items[0]["seq"])
+	}
+
+	rec.reset()
+	page, err := h.ItemsPaged(context.Background(), "m1", "long", ItemsQuery{Fold: true, After: 0})
+	if err != nil {
+		t.Fatalf("ItemsPaged first read: %v", err)
+	}
+	if page.Truncated || page.Pages != 4 || len(page.Items) != total {
+		t.Fatalf("long session full read: truncated=%v pages=%d items=%d", page.Truncated, page.Pages, len(page.Items))
+	}
+	joined := ""
+	for _, it := range page.Items {
+		joined += it.Text + "\n"
+	}
+	if !strings.Contains(joined, "turn 001") || !strings.Contains(joined, "turn 100") {
+		t.Fatal("the earliest or latest turns are missing: the session was truncated")
+	}
+	wantAfter := []string{"0", "25", "50", "75"}
+	qs := rec.snapshot()
+	if len(qs) != len(wantAfter) {
+		t.Fatalf("want %d forward requests, got %v", len(wantAfter), qs)
+	}
+	for i, raw := range qs {
+		q, err := url.ParseQuery(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Get("fold_work") != "1" || q.Get("after_seq") != wantAfter[i] {
+			t.Fatalf("request %d query %q: want fold_work=1 after_seq=%s", i, raw, wantAfter[i])
+		}
+	}
+
+	// A historical backfill/rerun starts from After=0 again and must pull the whole session too.
+	rec.reset()
+	page2, err := h.ItemsPaged(context.Background(), "m1", "long", ItemsQuery{Fold: true})
+	if err != nil {
+		t.Fatalf("ItemsPaged rerun: %v", err)
+	}
+	if page2.Truncated || len(page2.Items) != total {
+		t.Fatalf("rerun full read: truncated=%v items=%d", page2.Truncated, len(page2.Items))
+	}
+	for _, raw := range rec.snapshot() {
+		q, _ := url.ParseQuery(raw)
+		if !q.Has("after_seq") {
+			t.Fatalf("rerun request omitted after_seq and would hit the tail-80 branch: %q", raw)
+		}
+	}
+}
+
+// Hitting maxItemPages while more_after stays true reports Truncated=true (the pagination cap observability),
+// and the forward pages resume after the last seen seq.
+func TestHTTPItemsForwardPaginationCap(t *testing.T) {
+	rec := &itemQueryRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.add(r.URL.RawQuery)
+		after, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{
+				{"id": "x", "seq": after + 1, "ts": "2026-11-20T10:00:00Z", "role": "user", "kind": "text", "text": "long turn"},
+			},
+			"more_after": true,
+		})
 	}))
 	t.Cleanup(srv.Close)
 	h := &HTTP{Base: srv.URL, Token: "tok-placeholder"}
 
-	mode = "multi"
-	page, err := h.ItemsPaged(context.Background(), "m1", "s-long", ItemsQuery{Fold: true, After: 0})
-	if err != nil {
-		t.Fatalf("ItemsPaged multi: %v", err)
-	}
-	if page.Truncated || page.Pages != 2 || len(page.Items) != 4 {
-		t.Fatalf("multi page result: truncated=%v pages=%d items=%d", page.Truncated, page.Pages, len(page.Items))
-	}
-	mu.Lock()
-	qs := append([]string(nil), rawQueries...)
-	rawQueries = nil
-	mu.Unlock()
-	if len(qs) != 2 {
-		t.Fatalf("expected 2 requests, got %v", qs)
-	}
-	q0, _ := url.ParseQuery(qs[0])
-	if q0.Get("fold_work") != "1" || q0.Has("after_seq") {
-		t.Fatalf("first folded page with After=0 must omit after_seq, got %q", qs[0])
-	}
-	q1, _ := url.ParseQuery(qs[1])
-	if q1.Get("after_seq") != "15" || q1.Get("fold_work") != "1" {
-		t.Fatalf("second page must resume after Fold.Through=15, got %q", qs[1])
-	}
-
-	// Truncation observability when hitting page cap while more_after remains true.
 	oldMax := maxItemPages
 	maxItemPages = 3
 	t.Cleanup(func() { maxItemPages = oldMax })
-	mode = "truncate"
 	trunc, err := h.ItemsPaged(context.Background(), "m1", "s-cap", ItemsQuery{Fold: true, After: 0})
 	if err != nil {
 		t.Fatalf("ItemsPaged truncate: %v", err)
 	}
 	if !trunc.Truncated || trunc.Pages != 3 || len(trunc.Items) != 3 {
 		t.Fatalf("expected Truncated=true at cap 3, got %+v", trunc)
+	}
+	qs := rec.snapshot()
+	if len(qs) != 3 {
+		t.Fatalf("expected 3 requests, got %v", qs)
+	}
+	q0, _ := url.ParseQuery(qs[0])
+	if q0.Get("after_seq") != "0" {
+		t.Fatalf("first request must forward from after_seq=0, got %q", qs[0])
+	}
+	q1, _ := url.ParseQuery(qs[1])
+	if q1.Get("after_seq") != "1" {
+		t.Fatalf("second page must resume after seq 1, got %q", qs[1])
+	}
+}
+
+// A4: an empty agent field is no longer hard-coded to claude. An explicit agent wins; runtime/source metadata
+// is the fallback; a row with no attribution stays empty so other runtimes are not mis-counted as Claude Code.
+func TestHTTPSessionAgentAttributionFallback(t *testing.T) {
+	cases := []struct {
+		name string
+		row  map[string]any
+		want string
+	}{
+		{"explicit agent wins", map[string]any{"machine_id": "m1", "session_id": "a", "agent": "codex", "updated_at": "2026-11-20T10:00:00Z"}, "codex"},
+		{"runtime field fallback", map[string]any{"machine_id": "m1", "session_id": "b", "agent": "", "runtime": "dsh", "updated_at": "2026-11-20T10:00:00Z"}, "dsh"},
+		{"source field fallback", map[string]any{"machine_id": "m1", "session_id": "c", "source": "runtime", "updated_at": "2026-11-20T10:00:00Z"}, "runtime"},
+		{"no attribution stays empty", map[string]any{"machine_id": "m1", "session_id": "d", "updated_at": "2026-11-20T10:00:00Z"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var row hubSession
+			raw, _ := json.Marshal(tc.row)
+			if err := json.Unmarshal(raw, &row); err != nil {
+				t.Fatal(err)
+			}
+			if got := row.session().Agent; got != tc.want {
+				t.Errorf("agent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"sessions": []map[string]any{
+			{"machine_id": "m1", "session_id": "e1", "agent": "", "runtime": "agy", "updated_at": "2026-11-20T10:00:00Z"},
+			{"machine_id": "m1", "session_id": "e2", "updated_at": "2026-11-20T10:00:00Z"},
+		}, "has_more": false})
+	}))
+	t.Cleanup(srv.Close)
+	h := &HTTP{Base: srv.URL, Token: "tok-placeholder"}
+	ss, err := h.Sessions(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]string{}
+	for _, s := range ss {
+		byID[s.ID] = s.Agent
+	}
+	if byID["e1"] != "agy" || byID["e2"] != "" {
+		t.Fatalf("live-list agent attribution = %v, want e1=agy e2=\"\"", byID)
+	}
+}
+
+// A4 for history rows: an empty agent falls back to history_runtime (the external runtime id) and then
+// history_source; a row with neither stays empty.
+func TestHTTPHistoryAgentFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sessions": []map[string]any{
+				{"machine_id": "m1", "session_id": "h-dsh", "title": "archived dsh session", "updated_at": "2026-11-20T10:00:00Z",
+					"history_source": "runtime", "history_runtime": "dsh", "active_at": "2026-11-20T09:00:00Z"},
+				{"machine_id": "m1", "session_id": "h-cc", "title": "claude history row", "updated_at": "2026-11-20T10:00:00Z",
+					"history_source": "claude"},
+				{"machine_id": "m1", "session_id": "h-blank", "title": "row without agent metadata", "updated_at": "2026-11-20T10:00:00Z"},
+			},
+			"history": map[string]any{"complete": true, "sources": []any{}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	h := &HTTP{Base: srv.URL, Token: "tok-placeholder"}
+	got, err := h.History(context.Background(), time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC), time.Time{})
+	if err != nil || !got.Offered {
+		t.Fatalf("History: offered=%v err=%v", got.Offered, err)
+	}
+	byID := map[string]string{}
+	for _, s := range got.Sessions {
+		byID[s.ID] = s.Agent
+	}
+	if byID["h-dsh"] != "dsh" || byID["h-cc"] != "claude" || byID["h-blank"] != "" {
+		t.Fatalf("history agent attribution = %v, want h-dsh=dsh h-cc=claude h-blank=\"\"", byID)
 	}
 }

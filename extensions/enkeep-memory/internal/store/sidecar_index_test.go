@@ -342,3 +342,147 @@ func TestSidecarOffsetIndexLookupInvalidateAndRace(t *testing.T) {
 		t.Fatalf("final concurrent LookupQuote failed: got=%q ok=%v err=%v", got, ok, err)
 	}
 }
+
+func countOSOpenFDsForPath(path string) (int, bool) {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return 0, false
+	}
+	cleanTarget := filepath.Clean(path)
+	n := 0
+	for _, e := range entries {
+		link, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
+		if err == nil && filepath.Clean(link) == cleanTarget {
+			n++
+		}
+	}
+	return n, true
+}
+
+// TestQuoteSidecarReuseHandleThrottleStatBoundedLRUAndConcurrent1000 verifies P2-A:
+//   - 1,000 concurrent Lookups return 100% identical quotes while reusing a single read-only fd (<= 1);
+//   - os.Stat change checks are throttled within 1s;
+//   - AppendBatch makes newly appended quotes immediately visible without exceeding 1 open handle;
+//   - Bounded LRU stays <= 4,096 entries and < 1.5 MiB under > 4,096 distinct keys;
+//   - Close() releases the handle cleanly.
+func TestQuoteSidecarReuseHandleThrottleStatBoundedLRUAndConcurrent1000(t *testing.T) {
+	dir := t.TempDir()
+	qPath := filepath.Join(dir, QuotesSidecarFile)
+	qs := NewQuoteSidecar(qPath)
+	defer func() { _ = qs.Close() }()
+
+	// Seed 64 initial synthetic quotes via AppendBatch.
+	const seedN = 64
+	seedQuotes := make(map[string]string, seedN)
+	refs := make([]string, seedN)
+	wants := make([]string, seedN)
+	for i := 0; i < seedN; i++ {
+		q := fmt.Sprintf("synthetic reusable handle quote #%03d for concurrent verification", i)
+		ref := entry.QuoteRefFor(q)
+		seedQuotes[ref] = q
+		refs[i] = ref
+		wants[i] = q
+	}
+	if added, err := qs.AppendBatch(seedQuotes); err != nil || added != seedN {
+		t.Fatalf("seed AppendBatch: added=%d err=%v", added, err)
+	}
+	if h := qs.openHandles(); h > 1 {
+		t.Fatalf("expected <= 1 open handle after seed AppendBatch, got %d", h)
+	}
+	opensBefore := qs.openCount.Load()
+	statsBefore := qs.statCount.Load()
+
+	// 1,000 concurrent Lookups across 10 workers (100 lookups each).
+	const workers = 10
+	const perWorker = 100
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				idx := (worker*perWorker + i) % seedN
+				got, ok, err := qs.Lookup(refs[idx])
+				if err != nil || !ok || got != wants[idx] {
+					select {
+					case errCh <- fmt.Errorf("worker %d iter %d: got=%q ok=%v err=%v want=%q", worker, i, got, ok, err, wants[idx]):
+					default:
+					}
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		t.Fatal(err)
+	default:
+	}
+
+	if opensDelta := qs.openCount.Load() - opensBefore; opensDelta > 1 {
+		t.Fatalf("1,000 concurrent Lookups reopened file %d times, want <= 1", opensDelta)
+	}
+	if statsDelta := qs.statCount.Load() - statsBefore; statsDelta > 2 {
+		t.Fatalf("1,000 concurrent Lookups executed %d os.Stat calls within 1s, want <= 2", statsDelta)
+	}
+	if h := qs.openHandles(); h > 1 {
+		t.Fatalf("expected <= 1 open handle after 1,000 concurrent Lookups, got %d", h)
+	}
+	if osFDs, ok := countOSOpenFDsForPath(qPath); ok && osFDs > 1 {
+		t.Fatalf("OS /proc/self/fd shows %d open handles for %s, want <= 1", osFDs, qPath)
+	}
+
+	// AppendBatch must make a brand-new quote immediately visible (no 1s wait) with <= 1 handle.
+	freshQuote := "synthetic freshly appended quote immediately visible after AppendBatch"
+	freshRef := entry.QuoteRefFor(freshQuote)
+	if added, err := qs.AppendBatch(map[string]string{freshRef: freshQuote}); err != nil || added != 1 {
+		t.Fatalf("fresh AppendBatch: added=%d err=%v", added, err)
+	}
+	if got, ok, err := qs.Lookup(freshRef); err != nil || !ok || got != freshQuote {
+		t.Fatalf("fresh Lookup after AppendBatch: got=%q ok=%v err=%v want=%q", got, ok, err, freshQuote)
+	}
+	if h := qs.openHandles(); h > 1 {
+		t.Fatalf("expected <= 1 open handle after AppendBatch + Lookup, got %d", h)
+	}
+	if osFDs, ok := countOSOpenFDsForPath(qPath); ok && osFDs > 1 {
+		t.Fatalf("OS /proc/self/fd shows %d open handles after AppendBatch, want <= 1", osFDs)
+	}
+
+	// Bounded LRU check: populate > 4,096 distinct quotes and verify cap <= 4,096 and bytes <= 1.25 MiB.
+	const totalDistinct = quoteSidecarLRUMaxEntries + 128
+	bulk := make(map[string]string, totalDistinct)
+	bulkRefs := make([]string, 0, totalDistinct)
+	for i := 0; i < totalDistinct; i++ {
+		q := fmt.Sprintf("synthetic bounded lru payload #%05d", i)
+		r := entry.QuoteRefFor(q)
+		bulk[r] = q
+		bulkRefs = append(bulkRefs, r)
+	}
+	if _, err := qs.AppendBatch(bulk); err != nil {
+		t.Fatalf("bulk AppendBatch: %v", err)
+	}
+	for _, r := range bulkRefs {
+		if _, ok, err := qs.Lookup(r); err != nil || !ok {
+			t.Fatalf("bulk Lookup(%s): ok=%v err=%v", r, ok, err)
+		}
+	}
+	if gotLen := qs.lru.len(); gotLen > quoteSidecarLRUMaxEntries {
+		t.Fatalf("LRU length %d exceeds bound %d", gotLen, quoteSidecarLRUMaxEntries)
+	}
+	qs.lru.mu.Lock()
+	curBytes := qs.lru.curBytes
+	qs.lru.mu.Unlock()
+	if curBytes > quoteSidecarLRUMaxBytes {
+		t.Fatalf("LRU bytes %d exceeds bound %d", curBytes, quoteSidecarLRUMaxBytes)
+	}
+
+	// Close releases the handle cleanly.
+	if err := qs.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if h := qs.openHandles(); h != 0 {
+		t.Fatalf("expected 0 open handles after Close(), got %d", h)
+	}
+}

@@ -66,6 +66,35 @@ interaction or judgement.
 - language: the target language (a BCP 47 tag such as zh-Hans, en, ja).
 - user_word: the word for the user in the target language.
 - graph: when true, also give mentions and assertions.
+- recording_lexicon (optional, present ONLY for recording/transcript units): a compact deterministic block (<=1024 bytes) of the user's known high-frequency entity names, aliases and project names. Use it to resolve homophone or near-homophone mistranscriptions of proper names and numbers in the transcript; when the sound and context do not match a lexicon entry, keep the transcription as written and set `unc: true`. The verbatim quotes in `evidence` are never rewritten to match the lexicon.
+
+## Extraction filters (apply while reading the whole unit; no extra calls)
+
+The unit is the whole session day (or the admitted window). Read every line of the unit before producing any item, and apply these three filters inside this single extraction:
+
+1. **Whole-window self-repair (G9).** When the same speaker corrects themself on the spot — a withdrawn half-sentence ("不是 P6……我是说 P7", "搞错了，应该是另一个名字"), a restart, or a later turn by the same person that supersedes an earlier wording — emit ONLY the final wording as the observation or value. Never emit the retracted first half as its own item and never keep both versions as separate entries. When the final wording explicitly frames the result as a change from an old value to a new value, set `chg: true`. Different speakers are different sources: keep each speaker's final statement under its own attribution; never merge one person's correction into another person's line.
+2. **Context isolation (G10).** Tag every observation with `ctx`:
+   - `real` (the default when absent): the speaker states something as fact about themself, their work or the world;
+   - `hypothetical`: a supposition, a scenario, a "what if" or a conditional plan that is not asserted as true;
+   - `quote`: words the speaker attributes to someone else or copies from another message or document (a quotation, a relayed line);
+   - `test`: test, demo or probe instructions, synthetic fixtures, sandbox or evaluation content;
+   - `joke`: jokes, banter, irony or wordplay not meant as a statement;
+   - `fiction`: lines of or about fictional characters, plot or role-play.
+   Non-real observations are still returned in the answer so the raw answer stays on record for audit, but they MUST carry the accurate `ctx`; the program deterministically filters them before any entry is written. Never disguise a hypothetical, quote, test, joke or fiction line as `real`.
+3. **Recording lexicon correction (recording units only).** When `recording_lexicon` is present, use the listed names, aliases and project names to correct homophone and near-homophone errors in transcribed proper names and numbers at the assertion layer. If a match is doubtful, or a name or number cannot be resolved, leave the transcription as written and set `unc: true`. Original lines and citations are preserved exactly; never alter a quote.
+
+### Contract v2 fields on every observation (all optional, backward compatible)
+
+Every observation may additionally carry the fields below. Old answers without them remain valid; leave a field empty or omit it when it does not apply.
+
+- `kind`: the assertion's lifecycle type, one of `state` (a current value held over an interval), `event` (a dated happening, never superseded), `plan` (a plan whose deadline or expiry is `vt.t`), `rule` (a rule with a review or expiry date in `vt.t`), `trait` (a held trait or view; a new wording with `chg` supersedes), `relation` (a relationship held over an interval). Empty/absent means an untyped observation and keeps the legacy behavior. Choose the kind from what the assertion is, not from the facet.
+- `vt`: the all-kind valid-time block `{f, t, p, b}`, identical for every `kind`:
+  - `f` / `t`: the inclusive start and exclusive end, each written `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; an empty bound means open.
+  - `p`: the bound precision: `day` | `month` | `year` | `unknown`.
+  - `b`: where the time comes from: `stated` (the words explicitly state the effective date), `event` (the date is the event's own date), `calendar` (derived from a calendar entry), `observed` (no effective date was stated; it degenerates to the day the line was said).
+  - **The statement day and the effective day are separate.** When the speaker states an effective date ("我明年三月起负责这个项目", "从 2026-04 开始职级是 P8"), write that date in `vt.f` with `vt.b: "stated"` and the matching `vt.p` (`month` for `2027-03`, `day` for an exact day, `year` for a year only); never overwrite it with the unit's observation day. When no effective date is stated, omit `vt` or use the observation day only with `vt.b: "observed"`. Apply this rule uniformly to every attribute — career level, role, team, location, birth year, relationship status, project — with no attribute-specific hard-coded cases.
+- `qual`: the caliber or mapping qualifier verbatim when the statement carries one (applicable conditions, the standard or mapping basis, e.g. "按公司职级口径", "自然年口径", "不含外包编制"). Keep the original phrasing; the slot rendering carries it.
+- `ctx`, `chg`, `unc`: as defined in the filters above. Set `chg: true` only when the words explicitly express a change from one value to another ("从 A 变成 B", "不是 X 了，现在是 Y", "改到……"); a first mention or a plain new value is not a change. Set `unc: true` when the value contains a proper name or number that the speech transcription renders uncertain (a homophone, a garbled digit, an unclear name), including after a lexicon attempt.
 
 ## Language
 
@@ -113,7 +142,9 @@ transactions or per-charge ledger history.
 ### observations (one concrete thing seen, for one facet)
 Each observation is one thing seen in this unit, for one facet. Every observation has text: one sentence that stands
 on its own, also when the facet's fields (situation, choice, pitfall…) are filled; the fields do not replace it. Fill
-the fields the facet uses, leave the others empty.
+the fields the facet uses, leave the others empty. Also fill the optional contract-v2 fields `kind`, `vt`, `qual`,
+`ctx`, `chg` and `unc` whenever the lines support them, following "Extraction filters" and "Contract v2 fields" above;
+they are optional and never replace the facet fields.
 
 Which facet, when two seem to fit:
 - something the user asks of the AI, again and again or as a standing request ("list my calendars merged by time"),

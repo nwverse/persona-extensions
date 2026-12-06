@@ -1,0 +1,335 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// DayClassification is the result of comparing a scanned day's fingerprint with the latest
+// record in history/dayfp/YYYY-MM.jsonl.
+type DayClassification string
+
+const (
+	// DayUnchanged: the day was seen before with the same line count and text hash.
+	DayUnchanged DayClassification = "unchanged"
+	// DayNew: no prior fingerprint record for (chat, day) (first sight, including bootstrap).
+	DayNew DayClassification = "new_day"
+	// DayAppended: a prior fingerprint exists but the content hash/lines changed.
+	DayAppended DayClassification = "appended"
+)
+
+// CoveredFunc reports whether a (chat, day) was already digested by the existing pipeline
+// (the app wires it to a once-per-run set built from Store.RangeDone matching daily Done
+// records' Chat/Day). Bootstrap days that are already covered get a fingerprint record but
+// are not enqueued, so first enablement never re-queues the recent period the daily lane
+// already processed.
+type CoveredFunc func(chatRef, day string) (bool, error)
+
+// ChatLocateResult is the per-chat outcome of the prev-chain walk. WM is the watermark
+// state the caller should persist for this chat: an advanced Scanned record on full
+// completion, a resume checkpoint when the budget truncated the walk, or the prior
+// watermark unchanged for a chain gap / missing start.
+type ChatLocateResult struct {
+	Chat      string
+	StartDay  string
+	DaysScan  int
+	BytesRead int
+
+	NewDays       int
+	AppendedDays  int
+	UnchangedDays int
+	BootstrapSkip int
+	Enqueued      int
+	Superseded    int
+
+	// Complete is true only when the whole reachable prev chain was walked to its end
+	// against the current meta snapshot and every fingerprint/queue write for the chat is
+	// durable.
+	Complete bool
+	// SnapshotMoved is true when the chain finished against an older scan snapshot while
+	// current meta already moved at the top: the old snapshot is watermarked as scanned but
+	// Complete stays false so the caller keeps the dirty hint and the next round covers the
+	// new top.
+	SnapshotMoved bool
+	// Truncated is true when the run budget stopped the walk with chain remaining; WM then
+	// carries ResumeDay for the next round.
+	Truncated bool
+	// StartMissing is true when the resolved start day has no KB day file.
+	StartMissing bool
+	// ChainGap is true when a prev link points at a day that cannot be read; the chain
+	// cannot be proven fully scanned, so the watermark must not advance.
+	ChainGap bool
+
+	// WM is the watermark record to save for the chat.
+	WM ChatWatermark
+}
+
+// LocateChat walks one chat's day chain. It resumes from priorWM.ResumeDay when a previous
+// round truncated the same meta snapshot; otherwise it starts at meta.LastAt's day and
+// walks kb.day prev links newest-to-oldest, fingerprinting every day, classifying against
+// the run's monthly DayFPCache, applying first-boot coverage bootstrap and enqueuing
+// new/changed (chat, day) pairs (superseding older fingerprints of the same day).
+//
+// Budget truncation persists a resume checkpoint (never advancing Messages/LastAt); a
+// completed chain advances the watermark only when the scan snapshot is the current meta.
+// Write ordering per changed day: the queue envelope (with supersede) is made durable
+// first, then the new fingerprint record is appended; a crash between the two self-heals
+// on retry via the fingerprint classification and idempotent/superseding queue operations.
+func LocateChat(
+	ctx context.Context,
+	reader KBReader,
+	queue *TypedQueue,
+	cfg DiscoverConfig,
+	meta KBMeta,
+	priorWM ChatWatermark,
+	covered CoveredFunc,
+	budget *RunBudget,
+	fp *DayFPCache,
+	batchID string,
+	now time.Time,
+) (*ChatLocateResult, error) {
+	res := &ChatLocateResult{Chat: meta.ID, WM: priorWM}
+	nowRFC := now.UTC().Format(time.RFC3339Nano)
+	loc := cfg.DayLoc
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	// P0-5: a chat with no messages and no last_at has no day chain to walk; treat it as
+	// fully scanned with a zero-value watermark instead of reading today and looping on
+	// StartMissing forever.
+	if meta.Messages == 0 && meta.LastAt.IsZero() {
+		res.Complete = true
+		res.WM = ChatWatermark{
+			Source:    meta.Source,
+			CheckedAt: nowRFC,
+			Scanned:   true,
+		}
+		return res, nil
+	}
+
+	// Decide the walk start. A valid resume checkpoint is ALWAYS honored: the interrupted
+	// scan was walking toward older days and its snapshot (ScanMessages/ScanLastAt) is the
+	// chain being covered. Re-checking current meta here and restarting from the newest top
+	// would re-walk the recent budget window every night for an active long chat (a chat
+	// gaining one message per day would never reach its older history). Meta movement at the
+	// top is handled at chain completion (see below): the finished old snapshot is
+	// watermarked and the new top is picked up on the next round.
+	scanMessages := meta.Messages
+	scanLastAt := formatInstant(meta.LastAt)
+	day := ""
+	if priorWM.ResumeDay != "" && ValidDay(priorWM.ResumeDay) {
+		day = priorWM.ResumeDay
+		scanMessages = priorWM.ScanMessages
+		scanLastAt = priorWM.ScanLastAt
+	} else {
+		start := meta.LastAt.In(loc)
+		if start.IsZero() {
+			start = cfg.Now.In(loc)
+			if start.IsZero() {
+				start = now.In(loc)
+			}
+		}
+		day = start.Format(DayLayout)
+	}
+	res.StartDay = day
+	if !ValidDay(day) {
+		return res, errors.New("history: invalid start day " + day)
+	}
+
+	visited := map[string]bool{}
+	var resumeNext string
+	for day != "" {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if !ValidDay(day) {
+			res.ChainGap = true
+			return res, nil
+		}
+		if visited[day] {
+			// Defensive: a malformed prev chain must not loop forever.
+			res.ChainGap = true
+			return res, nil
+		}
+		visited[day] = true
+
+		if !budget.DayAllowed() {
+			// `day` itself is the next unread day: persist it as the resume point.
+			resumeNext = day
+			res.Truncated = true
+			budget.Truncated = true
+			break
+		}
+
+		page, err := reader.ReadDay(ctx, meta.ID, day)
+		if err != nil {
+			if errors.Is(err, ErrDayNotFound) {
+				if res.DaysScan == 0 && priorWM.ResumeDay == "" {
+					res.StartMissing = true
+					return res, nil
+				}
+				res.ChainGap = true
+				return res, nil
+			}
+			return res, err
+		}
+
+		lines := CanonicalDayLines(page.Messages)
+		fpRec := FingerprintDay(meta.ID, day, lines, now)
+		budget.Days++
+		budget.Bytes += fpRec.Bytes
+		res.DaysScan++
+		res.BytesRead += fpRec.Bytes
+
+		prev, hadPrev, err := fp.Latest(meta.ID, day)
+		if err != nil {
+			return res, err
+		}
+
+		class := DayNew
+		if hadPrev {
+			if prev.Fingerprint == fpRec.Fingerprint && prev.Lines == fpRec.Lines {
+				class = DayUnchanged
+			} else {
+				class = DayAppended
+			}
+		}
+
+		switch class {
+		case DayUnchanged:
+			res.UnchangedDays++
+		case DayNew:
+			res.NewDays++
+			coveredDay := false
+			if covered != nil {
+				coveredDay, err = covered(meta.ID, day)
+				if err != nil {
+					return res, err
+				}
+			}
+			if coveredDay {
+				// First fingerprint for an already-digested day: record the fingerprint so
+				// future scans compare, but do not queue it (bootstrap self-heal).
+				res.BootstrapSkip++
+				if err := fp.Append(fpRec); err != nil {
+					return res, err
+				}
+				break
+			}
+			added, superseded, err := enqueueDay(queue, meta, day, fpRec, cfg, batchID, now)
+			if err != nil {
+				return res, err
+			}
+			if err := fp.Append(fpRec); err != nil {
+				return res, err
+			}
+			if added {
+				res.Enqueued++
+			}
+			res.Superseded += superseded
+		case DayAppended:
+			res.AppendedDays++
+			// Changed content on a previously seen day always re-enters the queue with
+			// supersession of the older pending fingerprint; the H3 Done-key cache makes
+			// unchanged units zero-model anyway.
+			added, superseded, err := enqueueDay(queue, meta, day, fpRec, cfg, batchID, now)
+			if err != nil {
+				return res, err
+			}
+			if err := fp.Append(fpRec); err != nil {
+				return res, err
+			}
+			if added {
+				res.Enqueued++
+			}
+			res.Superseded += superseded
+		}
+
+		if page.Prev == "" {
+			res.Complete = true
+			break
+		}
+		day = page.Prev
+	}
+
+	if res.Truncated {
+		// Never advance Messages/LastAt: keep the last committed watermark values and store
+		// the resume checkpoint plus the scan snapshot for next round.
+		res.WM = ChatWatermark{
+			Source:       meta.Source,
+			CheckedAt:    nowRFC,
+			Messages:     priorWM.Messages,
+			LastAt:       priorWM.LastAt,
+			Scanned:      false,
+			ResumeDay:    resumeNext,
+			ScanMessages: scanMessages,
+			ScanLastAt:   scanLastAt,
+		}
+		return res, nil
+	}
+	if res.ChainGap || res.StartMissing {
+		// Keep the prior watermark untouched; the caller retains the dirty hint.
+		res.WM = priorWM
+		return res, nil
+	}
+
+	// The chain reached its oldest day. The walk covered the snapshot recorded when the scan
+	// started (possibly across several resume rounds). If current meta still matches that
+	// snapshot, advance the watermark to current meta and clear resume state.
+	snapshotCurrent := meta.Messages == scanMessages && SameInstant(meta.LastAt, scanLastAt)
+	if snapshotCurrent {
+		res.Complete = true
+		res.WM = ChatWatermark{
+			Source:    meta.Source,
+			CheckedAt: nowRFC,
+			Messages:  meta.Messages,
+			LastAt:    formatInstant(meta.LastAt),
+			Scanned:   true,
+		}
+		return res, nil
+	}
+
+	// Meta moved at the top while the old chain was being scanned across rounds (for example
+	// the active chat gained a new day each night). Persist the COMPLETED OLD SNAPSHOT as
+	// scanned so the finished old chain is not re-walked, but report Complete=false: the
+	// caller keeps the dirty hint and does not consume it; the next round sees the
+	// count/last-at mismatch and re-walks the new top segment (which resumes again if its
+	// own budget truncates). Never advance to the unverified new meta here.
+	res.SnapshotMoved = true
+	res.Complete = false
+	res.WM = ChatWatermark{
+		Source:    meta.Source,
+		CheckedAt: nowRFC,
+		Messages:  scanMessages,
+		LastAt:    scanLastAt,
+		Scanned:   true,
+	}
+	return res, nil
+}
+
+// enqueueDay builds the typed envelope and performs superseding idempotent enqueue. It
+// reports whether a new queue event was appended and how many older pending items for the
+// same (chat, day) were superseded.
+func enqueueDay(queue *TypedQueue, meta KBMeta, day string, fp DayFingerprint, cfg DiscoverConfig, batchID string, now time.Time) (added bool, superseded int, err error) {
+	item := QueueItem{
+		Chat:        meta.ID,
+		Day:         day,
+		Fingerprint: fp.Fingerprint,
+		Era:         eraForDay(day, cfg.Horizon),
+		Source:      meta.Source,
+		EnqueuedAt:  now.UTC().Format(time.RFC3339Nano),
+		Batch:       batchID,
+		Kind:        QueueKindEnqueued,
+	}
+	return queue.EnqueueSuperseding(item)
+}
+
+// eraForDay classifies a day against the configured horizon; see IsHistoryDay.
+func eraForDay(day, horizon string) string {
+	if IsHistoryDay(day, horizon) {
+		return EraHistory
+	}
+	return EraCurrent
+}

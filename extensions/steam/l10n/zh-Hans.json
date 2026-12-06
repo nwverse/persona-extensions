@@ -335,7 +335,8 @@
   },
   "ui": {
     "steam": "Steam",
-    "steam-summary": "Steam 概况"
+    "steam-summary": "Steam 概况",
+    "mahjong-table": "雀魂牌桌"
   },
   "groups": {
     "personal": "个人"

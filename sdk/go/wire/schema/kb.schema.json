@@ -524,6 +524,7 @@
         "projects": {"type": "array", "items": {"type": "string"}},
         "merge_into": {"type": "string", "description": "Refused (conflict) when the user or another extension holds anything on the project folded away; no before."},
         "profile": {"$ref": "#/$defs/KBPersonProfile", "x-go-pointer": true, "description": "People only: this extension's own profile of the person, replacing the one it wrote before (one with no items removes it). Nobody else's profile, nor pinned or note, is touched; before.profile is the one replaced. A profile breaking a rule is invalid_params and nothing is written."},
+        "communication_style": {"type": "string", "x-go-pointer": true, "description": "Chats and people only: concise, bounded note on how the owner communicates with this contact or conversation; an empty string clears it."},
         "evidence": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/KBEvidence"}, "description": "Kept as the provenance of the fields this write holds."},
         "unlock": {"type": "array", "items": {"type": "string"}, "description": "Fields this extension holds, handed back to the built-in pipeline; unlocking pinned clears it."}
       },

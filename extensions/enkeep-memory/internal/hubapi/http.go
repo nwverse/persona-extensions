@@ -154,16 +154,30 @@ type hubSession struct {
 	Subagent  bool      `json:"is_subagent"`
 	ByPersona bool      `json:"started_by_persona"`
 	ByJarvis  bool      `json:"started_by_jarvis"`
+	// Runtime and Source are optional launcher metadata some list rows carry directly (the runtime id,
+	// or the source that listed the row). History rows use history_runtime/history_source (historyRow).
+	Runtime string `json:"runtime"`
+	Source  string `json:"source"`
+}
+
+// resolveAgent returns the first non-empty agent attribution among the explicit agent field and the
+// runtime/source fallbacks. An empty result stays empty: the caller tags an agent only when one is known,
+// instead of misattributing rows without an agent field (other runtimes, or hubs that leave it blank) to
+// Claude Code.
+func resolveAgent(candidates ...string) string {
+	for _, c := range candidates {
+		if c = strings.TrimSpace(c); c != "" {
+			return c
+		}
+	}
+	return ""
 }
 
 func (s hubSession) session() Session {
-	out := Session{Machine: s.Machine, ID: s.ID, Title: s.Title, Agent: s.Agent, Cwd: s.Cwd, Started: s.Started,
+	out := Session{Machine: s.Machine, ID: s.ID, Title: s.Title, Agent: resolveAgent(s.Agent, s.Runtime, s.Source), Cwd: s.Cwd, Started: s.Started,
 		Updated: s.Updated, Status: s.Status, Assistant: s.Assistant, Health: IsHealth(s.Assistant, s.Space),
 		Space:     spaceOf(s.Assistant, s.Space),
 		ByPersona: s.ByPersona || s.ByJarvis}
-	if out.Agent == "" {
-		out.Agent = "claude"
-	}
 	out.Project = s.Repo
 	if out.Project == "" {
 		out.Project = s.Cwd
@@ -360,9 +374,13 @@ func (h *HTTP) ItemsPaged(ctx context.Context, machine, session string, q ItemsQ
 	if q.Through > 0 {
 		v.Set("from_seq", strconv.Itoa(q.From))
 		v.Set("through_seq", strconv.Itoa(q.Through))
-	} else if q.After > 0 || !q.Fold {
-		// v0.5 §1.4: omit after_seq when Fold=true && After=0 so the hub performs server-side folding
-		// instead of degrading into unfolded full raw pages and hitting page caps.
+	} else {
+		// Always send after_seq, including 0. A request that omits after_seq makes the hub/node take the
+		// reverse tail branch (the last 80 raw items, answered with has_more but no more_after), which
+		// silently truncates every session with more than 80 raw items for every runtime. after_seq=0
+		// selects the forward branch (f.After(0, 500) / runtime-sdk page()), and items() follows
+		// more_after until the end. The forward branch returns unfolded pages, so FoldWork is applied
+		// locally below when q.Fold is set.
 		v.Set("after_seq", strconv.Itoa(q.After))
 	}
 	if q.Limit > 0 {

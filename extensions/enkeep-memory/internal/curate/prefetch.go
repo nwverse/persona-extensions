@@ -56,7 +56,9 @@ func (c *Curator) prefetch(ctx context.Context, metered *model.Metered, admitted
 	var reqs []model.Request
 	seen := map[string]bool{}
 	add := func(r model.Request, key string) {
-		if c.St.S.Done[key] != nil {
+		// H1: point query through the byte-offset Done index; on a read error queue the
+		// call anyway — the sequential digest pass re-checks and reports the error.
+		if ok, err := c.St.DoneHas(key); err == nil && ok {
 			return
 		}
 		if rk := requestKey(r); !seen[rk] {

@@ -150,6 +150,73 @@ func TestMahjongI18nFormatVerbsAndSegmentedLimits(t *testing.T) {
 	}
 }
 
+func TestMahjongEntryActionsByPlatform(t *testing.T) {
+	f := newFakeSteam(t, time.Second)
+	cfg := fmt.Sprintf(`{"steam_id":%q,"country_code":"US"}`, fixtureID)
+	h := startPublicSteamHost(t, f, &app{}, t.TempDir(), cfg)
+	for _, client := range []struct {
+		name     string
+		platform string
+		wantPush bool
+	}{
+		{name: "web", platform: "web", wantPush: true},
+		{name: "mixed-case web", platform: "Web", wantPush: true},
+		{name: "ios", platform: "ios"},
+		{name: "mac", platform: "mac"},
+		{name: "android", platform: "android"},
+		{name: "unspecified"},
+	} {
+		t.Run(client.name, func(t *testing.T) {
+			nav := wire.UIParams{
+				Contribution: extensionID, Size: wire.SizeFull, Placement: wire.PlacementNavPage,
+				UIVersion: 12, Platform: client.platform,
+			}
+			home := viewAnswer(t, h, nav)
+			hub := act(t, h, nav, home, tabAction, map[string]string{tabField: tabTopics})
+			tile := findTileByKey(hub, "topics-featured-grid", "topic-tile-1329410")
+			if tile == nil || tile.Action == nil {
+				t.Fatal("missing Mahjong Soul game entry")
+			}
+			landing := act(t, h, nav, hub, tile.Action.ID, nil)
+			for _, entry := range []struct {
+				buttonKey string
+				viewKey   string
+			}{
+				{buttonKey: "topic-mahjong-open-trainer", viewKey: "mahjong-board"},
+				{buttonKey: "topic-mahjong-open-analyzer", viewKey: "mahjong-analyzer-empty"},
+			} {
+				t.Run(entry.buttonKey, func(t *testing.T) {
+					button := findComponentByKey(landing, entry.buttonKey)
+					if button == nil || button.Action == nil {
+						t.Fatalf("missing action on %s", entry.buttonKey)
+					}
+					params := nav
+					params.Action, params.State = button.Action.ID, landing.State
+					var result wire.ActionResult
+					if err := h.Call("ui.action", params, &result); err != nil {
+						t.Fatal(err)
+					}
+					if client.wantPush {
+						if result.Push == nil || result.Push.UI != "mahjong-table" || result.View != nil {
+							t.Fatalf("want Mahjong Web subpage push, got push %+v, view present %t", result.Push, result.View != nil)
+						}
+						return
+					}
+					if result.Push != nil || result.View == nil {
+						t.Fatalf("want declarative view, got push %+v, view present %t", result.Push, result.View != nil)
+					}
+					if err := wire.CheckView(result.View); err != nil {
+						t.Fatal(err)
+					}
+					if findComponentByKey(*result.View, entry.viewKey) == nil {
+						t.Fatalf("missing declarative component %q", entry.viewKey)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestMahjongEntryPointsConfiguredAndPublicModesBilingual(t *testing.T) {
 	// 1. Configured mode: Topics Hub -> Mahjong Soul cover tile -> Mahjong Soul immersive landing page (with live 3D table preview)
 	// -> Mahjong Table Trainer / WWYD Analyzer -> Back to Mahjong Soul page -> Back to Topics Hub.

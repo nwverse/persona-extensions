@@ -43,7 +43,7 @@ func TestManifestAndTranslations(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	const release = "0.3.31"
+	const release = "0.3.33"
 	if m.Version != release || version != release {
 		t.Fatalf("manifest version = %q, runtime version = %q, want %q", m.Version, version, release)
 	}
@@ -52,7 +52,7 @@ func TestManifestAndTranslations(t *testing.T) {
 		!slices.Equal(m.Permissions.Network, []string{apiHost, storeHost, assetCDNHost, avatarCDNHost}) {
 		t.Fatal("runtime manifest differs from the extension contract")
 	}
-	if m.Contributes == nil || len(m.Contributes.Connectors) != 1 || len(m.Contributes.UI) != 2 {
+	if m.Contributes == nil || len(m.Contributes.Connectors) != 1 || len(m.Contributes.UI) != 3 {
 		t.Fatal("missing contribution declarations")
 	}
 	if sources := m.Contributes.MemorySources; len(sources) != 1 || sources[0].ID != memorySourceID || sources[0].Name == "" {
@@ -65,11 +65,19 @@ func TestManifestAndTranslations(t *testing.T) {
 		!slices.Equal(m.ActivationEvents, []string{wire.ActivationEventOnStartup}) {
 		t.Fatalf("connector %+v", c)
 	}
-	page, card := m.Contributes.UI[0], m.Contributes.UI[1]
+	page, card, mahjong := m.Contributes.UI[0], m.Contributes.UI[1], m.Contributes.UI[2]
 	if page.ID != extensionID || page.Placement != wire.PlacementNavPage || page.Icon != "play" ||
 		page.Group == nil || page.Group.ID != "personal" || page.Group.Title != "个人" ||
 		card.ID != summaryID || card.Placement != wire.PlacementOverviewCard || card.Opens != page.ID {
 		t.Fatal("navigation and card declarations do not match")
+	}
+	if mahjong.ID != "mahjong-table" || mahjong.Title != "雀魂牌桌" || mahjong.Placement != wire.PlacementExtensionPage ||
+		mahjong.Icon != "" || mahjong.Group != nil {
+		t.Fatalf("invalid Mahjong subpage: %+v", mahjong)
+	}
+	if bundle := mahjong.WebBundle; !slices.Equal(mahjong.Clients, []string{"web"}) || mahjong.FallbackUI != page.ID ||
+		bundle == nil || bundle.Tier != wire.WebBundleTierStatic || bundle.Entry != "index.html" || len(bundle.Files) == 0 {
+		t.Fatalf("invalid Mahjong Web bundle: %+v", mahjong)
 	}
 	if m.Auth != nil || len(m.Secrets) != 1 || m.Secrets[0].Name != keyName || m.Secrets[0].Required {
 		t.Fatal("Steam must declare only the optional Web API key")
@@ -134,7 +142,7 @@ func TestManifestAndTranslations(t *testing.T) {
 			t.Fatal(err)
 		}
 		if translation.Name == "" || translation.Description == "" || translation.UI[page.ID] == "" ||
-			translation.UI[card.ID] == "" || translation.Groups[page.Group.ID] == "" {
+			translation.UI[card.ID] == "" || translation.UI[mahjong.ID] == "" || translation.Groups[page.Group.ID] == "" {
 			t.Errorf("incomplete %s manifest translations", lang)
 		}
 		if _, exists := translation.Configuration["auth_mode"]; exists {
@@ -187,7 +195,7 @@ func TestManifestSettingsLayout(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if want := ">=202611250000"; m.Engines.Persona != want {
+	if want := ">=202612041932"; m.Engines.Persona != want {
 		t.Errorf("engines.persona = %q, want %q", m.Engines.Persona, want)
 	}
 	wantSections := map[string]string{
@@ -269,7 +277,19 @@ func bilingualCountryLabel(first, second string, chineseFirst bool) bool {
 func TestSetupAndProtocolConformance(t *testing.T) {
 	f := newFakeSteam(t, time.Second)
 	t.Setenv("PERSONA_EXTENSION_DATA_DIR", t.TempDir())
-	exttest.Check(t, manifest, serveSteam(t, &app{}, f.http, time.Now), json.RawMessage(`{}`))
+	var runtime wire.Manifest
+	if err := json.Unmarshal(manifest, &runtime); err != nil {
+		t.Fatal(err)
+	}
+	// Core serves sealed Web pages itself. exttest.Check calls ui.render for every supplied UI item.
+	runtime.Contributes.UI = slices.DeleteFunc(runtime.Contributes.UI, func(item wire.UIItem) bool {
+		return item.WebBundle != nil
+	})
+	declarative, err := json.Marshal(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exttest.Check(t, declarative, serveSteam(t, &app{}, f.http, time.Now), json.RawMessage(`{}`))
 	if f.hit(playerPath) != 0 || f.hit(wishlistPath) != 0 {
 		t.Fatal("an unconfigured account still triggered a request")
 	}

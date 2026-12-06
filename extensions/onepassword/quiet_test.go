@@ -328,3 +328,252 @@ func TestFailureDiagnosticsAndTimeoutBounds(t *testing.T) {
 	assertNoCLIValues(t, "diagnostic logs", logs)
 	assertNoSecrets(t, "diagnostic logs", logs)
 }
+
+// desktopIntegrationCLI simulates 1Password CLI v2 with Desktop App Integration (no OP_SESSION*):
+// `op whoami --format json` ALWAYS returns `account is not signed in`, while data commands (`vault list`,
+// `item list`, `item get`, `read`) succeed immediately without prompting once this process is authorized,
+// and prompt/fail when unauthorized or locked.
+type desktopIntegrationCLI struct {
+	*fakeCLI
+	mu         sync.Mutex
+	authorized bool
+	prompts    []string
+	whoamis    int
+}
+
+func (d *desktopIntegrationCLI) run(ctx context.Context, args ...string) ([]byte, error) {
+	d.mu.Lock()
+	authorized := d.authorized
+	key := strings.Join(args, " ")
+	if args[0] == "whoami" {
+		d.whoamis++
+		d.mu.Unlock()
+		return nil, opError("[ERROR] 2026/12/04 22:00:05 account is not signed in")
+	}
+	if !authorized && key != "--version" {
+		d.prompts = append(d.prompts, key)
+	}
+	d.mu.Unlock()
+	if authorized || key == "--version" {
+		return d.fakeCLI.run(ctx, args...)
+	}
+	return nil, opError("[ERROR] 2026/12/04 22:00:05 authorization prompt dismissed, please try again")
+}
+
+func (d *desktopIntegrationCLI) set(authorized bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.authorized = authorized
+}
+
+func (d *desktopIntegrationCLI) asked() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.prompts...)
+}
+
+func (d *desktopIntegrationCLI) clearAsked() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.prompts = nil
+}
+
+// Regression test for desktop app integration CLIs where `op whoami` always returns `account is not signed in`
+// even while this resident process is authorized: once a foreground call succeeds, nodeApp detects whoamiUnsupported
+// and uses its process-observed authorization lease for quiet refreshes, op.store describe/commit, and vault-list
+// keepalive, while still failing fast with zero prompts before authorization, after idle/hard expiry, or after lock.
+func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(oldOut)
+
+	cli := &desktopIntegrationCLI{fakeCLI: newFakeCLI(), authorized: false}
+	now := time.Date(2026, 12, 4, 22, 0, 0, 0, time.UTC)
+	n := &nodeApp{
+		run: cli.run,
+		now: func() time.Time { return now },
+		write: func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+			if !cli.authorized {
+				return nil, opError("[ERROR] 2026/12/04 22:00:05 authorization prompt dismissed, please try again")
+			}
+			return []byte(fmtItemCreatedJSON()), nil
+		},
+	}
+
+	// 1. Before first authorization: quiet reads and op.store describe fail fast with codeLocked and zero prompts.
+	quietVaults, _ := json.Marshal(map[string]any{"quiet": true})
+	if _, err := n.handle(context.Background(), "vaults", quietVaults); opCode(err) != codeLocked {
+		t.Fatalf("quiet vaults before auth: %v", err)
+	}
+	descRaw, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "describe", Machine: "box", Session: "s1",
+		Target: wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "New key", Category: "API_CREDENTIAL",
+			Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}},
+	})
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+		t.Fatalf("store describe before auth: %v", err)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("unauthorized quiet/store calls prompted: %v", p)
+	}
+
+	// 2. Foreground authorization succeeds (e.g. cold onepassword_item): probes whoami once and switches to process lease.
+	cli.set(true)
+	itemRaw, _ := json.Marshal(map[string]any{"vault": fixVault, "item": fixItem})
+	if _, err := n.handle(context.Background(), "item", itemRaw); err != nil {
+		t.Fatalf("foreground item while authorized: %v", err)
+	}
+	if n.whoami != whoamiUnsupported {
+		t.Fatalf("whoami mode = %v, want whoamiUnsupported", n.whoami)
+	}
+	cli.mu.Lock()
+	whoamisAfterProbe := cli.whoamis
+	cli.mu.Unlock()
+
+	// 3. Immediately after authorization (even though op whoami still returns not_signed_in):
+	//    quiet vaults/item refresh AND op.store describe/commit all succeed with zero extra whoami subprocesses.
+	if _, err := n.handle(context.Background(), "vaults", quietVaults); err != nil {
+		t.Fatalf("quiet vaults while authorized in lease mode: %v", err)
+	}
+	descOut, err := n.handle(context.Background(), "store", descRaw)
+	if err != nil {
+		t.Fatalf("store describe while authorized in lease mode: %v", err)
+	}
+	canonTarget := descOut.(wire.SecretStoreResult).Target
+	prepRaw, _ := json.Marshal(wire.SecretStoreParams{Phase: "prepare", Machine: "box", Session: "s1", Target: canonTarget})
+	prepOut, err := n.handle(context.Background(), "store", prepRaw)
+	if err != nil {
+		t.Fatalf("store prepare: %v", err)
+	}
+	keyRes := prepOut.(wire.SecretStoreResult)
+	sealed := sealForNode(t, keyRes.Key, keyRes.KeyID, []storeValue{{Name: "credential", Value: []byte("lease-test-val")}})
+	commitRaw, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "commit", Machine: "box", Session: "s1", Target: canonTarget, KeyID: keyRes.KeyID, Sealed: sealed,
+	})
+	if _, err := n.handle(context.Background(), "store", commitRaw); err != nil {
+		t.Fatalf("store commit while authorized in lease mode: %v", err)
+	}
+	cli.mu.Lock()
+	extraWhoamis := cli.whoamis - whoamisAfterProbe
+	cli.mu.Unlock()
+	if extraWhoamis != 0 {
+		t.Fatalf("lease mode ran %d extra whoami subprocesses, want 0", extraWhoamis)
+	}
+
+	// 4. Keepalive at +6 minutes uses `vault list` (not whoami) and refreshes the idle lease window.
+	now = now.Add(6 * time.Minute)
+	beforeKeepalive := len(cli.ran())
+	n.keepaliveTick(context.Background(), now)
+	if n.keepaliveBlocked {
+		t.Fatal("vault-list keepalive unexpectedly paused while authorized")
+	}
+	if ran := cli.ran()[beforeKeepalive:]; len(ran) != 1 || ran[0] != "vault list --format json" {
+		t.Fatalf("keepalive ran %v, want [vault list --format json]", ran)
+	}
+	// Another +6 minutes (12m since initial call, 6m since keepalive): lease is still valid!
+	now = now.Add(6 * time.Minute)
+	if _, err := n.handle(context.Background(), "vaults", quietVaults); err != nil {
+		t.Fatalf("quiet vaults after keepalive refresh: %v", err)
+	}
+
+	// 5. Idle expiry (+10 minutes without keepalive): quiet & store fail fast with codeLocked and zero prompts.
+	cli.set(false)
+	cli.clearAsked()
+	now = now.Add(10 * time.Minute)
+	if _, err := n.handle(context.Background(), "vaults", quietVaults); opCode(err) != codeLocked {
+		t.Fatalf("quiet vaults after idle expiry: %v", err)
+	}
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+		t.Fatalf("store describe after idle expiry: %v", err)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("expired lease prompted desktop app: %v", p)
+	}
+
+	// 6. Re-authorize, then simulate 1Password App locking mid-lease: first failure invalidates the lease so
+	//    subsequent quiet, store, and keepalive calls fail fast with zero further prompts.
+	cli.set(true)
+	if _, err := n.handle(context.Background(), "item", itemRaw); err != nil {
+		t.Fatalf("re-authorize item: %v", err)
+	}
+	cli.set(false)
+	cli.clearAsked()
+	if _, err := n.handle(context.Background(), "vaults", quietVaults); opCode(err) != codeLocked {
+		t.Fatalf("first call after lock: %v", err)
+	}
+	if !n.keepaliveBlocked {
+		t.Fatal("locked error did not invalidate process lease")
+	}
+	cli.clearAsked()
+	if _, err := n.handle(context.Background(), "vaults", quietVaults); opCode(err) != codeLocked {
+		t.Fatalf("subsequent quiet call after lock: %v", err)
+	}
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+		t.Fatalf("subsequent store call after lock: %v", err)
+	}
+	now = now.Add(6 * time.Minute)
+	n.keepaliveTick(context.Background(), now)
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("calls after lease invalidation still prompted: %v", p)
+	}
+
+	// 7. Lock during card approval in lease mode: commit's bounded read-only pre-probe fails fast, invalidates
+	//    the lease, and never calls write.
+	cli.set(true)
+	if _, err := n.handle(context.Background(), "item", itemRaw); err != nil {
+		t.Fatalf("second re-authorize: %v", err)
+	}
+	prepOut2, err := n.handle(context.Background(), "store", prepRaw)
+	if err != nil {
+		t.Fatalf("second store prepare: %v", err)
+	}
+	keyRes2 := prepOut2.(wire.SecretStoreResult)
+	sealed2 := sealForNode(t, keyRes2.Key, keyRes2.KeyID, []storeValue{{Name: "credential", Value: []byte("never-written")}})
+	commitRaw2, _ := json.Marshal(wire.SecretStoreParams{
+		Phase: "commit", Machine: "box", Session: "s1", Target: canonTarget, KeyID: keyRes2.KeyID, Sealed: sealed2,
+	})
+	writeCalled := false
+	origWrite := n.write
+	n.write = func(ctx context.Context, in []byte, args ...string) ([]byte, error) {
+		writeCalled = true
+		return origWrite(ctx, in, args...)
+	}
+	cli.set(false)
+	if _, err := n.handle(context.Background(), "store", commitRaw2); opCode(err) != codeLocked {
+		t.Fatalf("store commit after lock mid-lease: %v", err)
+	}
+	if writeCalled {
+		t.Fatal("store commit invoked write runner even though app locked mid-lease")
+	}
+	if !n.keepaliveBlocked {
+		t.Fatal("failed commit pre-probe did not invalidate lease")
+	}
+	n.write = origWrite
+
+	// 8. 12-hour hard cap stops quiet/store/keepalive without prompting.
+	cli.set(true)
+	if _, err := n.handle(context.Background(), "item", itemRaw); err != nil {
+		t.Fatalf("third re-authorize: %v", err)
+	}
+	cli.set(false)
+	cli.clearAsked()
+	now = now.Add(12 * time.Hour)
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+		t.Fatalf("store describe after 12h cap: %v", err)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("12h cap prompted: %v", p)
+	}
+
+	logs := buf.String()
+	if !strings.Contains(logs, "op.auth whoami=unsupported cause=not_signed_in mode=process_lease") {
+		t.Errorf("missing process_lease diagnostic log:\n%s", logs)
+	}
+	assertNoCLIValues(t, "lease logs", logs)
+	assertNoSecrets(t, "lease logs", logs)
+}
+
+func fmtItemCreatedJSON() string {
+	return `{"id":"i` + strings.Repeat("d", 25) + `","title":"New key","category":"API_CREDENTIAL","vault":{"id":"` + fixVault + `"},"fields":[{"id":"credential","type":"CONCEALED","label":"credential","value":"lease-test-val"}]}`
+}

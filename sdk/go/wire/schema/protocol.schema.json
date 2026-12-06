@@ -115,7 +115,7 @@
       "required": ["ok"]
     },
     "HubRole": {"type": "string", "enum": ["center", "member"]},
-    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views"]},
+    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities"]},
     "InitializeParams": {
       "description": "What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.",
       "type": "object",
@@ -844,7 +844,8 @@
         "extension": {"type": "string"},
         "ui": {"type": "string"},
         "state": {"type": "string"},
-        "actions": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/NotifyAction"}}
+        "actions": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/NotifyAction"}},
+        "category": {"$ref": "manifest.schema.json#/$defs/NotificationCategoryID", "description": "The extension's notification category id (one of its manifest notification_categories), when the alert named one (#13402). Older hubs omit it and older apps ignore it. Declared after actions so the generated positional constructors keep the historical (extension, ui, state, actions) parameter order."}
       },
       "required": ["extension"]
     }

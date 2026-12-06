@@ -124,6 +124,13 @@ func (h *HTTP) History(ctx context.Context, since, until time.Time) (History, er
 				continue
 			}
 			se := row.session()
+			if se.Agent == "" {
+				// A history row may omit the agent field: history_runtime names the external runtime id
+				// (e.g. dsh, agy, cursor-cli) and history_source names the listing source (claude, codex,
+				// runtime). Fall back to them rather than leaving the row unattributed or defaulting to
+				// Claude Code inside session().
+				se.Agent = resolveAgent(row.Runtime, row.Source)
+			}
 			if !row.ActiveAt.IsZero() {
 				se.Updated = row.ActiveAt // archiving may move updated_at; the last activity is what dates the session
 			}

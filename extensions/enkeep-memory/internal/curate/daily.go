@@ -341,6 +341,14 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		if err := c.consolidateWithTouched(ctx, cm, day, run, histTouched); err != nil {
 			return nil, err
 		}
+		// WP-1.4 settle_v2 wiring (default off = no-op). Runs after the legacy
+		// consolidation so it sees the final statuses; shadow is read-only and
+		// writes the sanitized comparison report, on applies settler closures and
+		// current statuses through the COW entry API before exits are compiled.
+		if _, err := c.RunSettleV2(day, run); err != nil {
+			c.logf("daily %s settle_v2: %v", day, err)
+			run.Counts["settle_v2_error"]++
+		}
 	}
 	tCons := time.Now()
 	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).
@@ -650,8 +658,22 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	}
 	key := hash("daily", u.Ref, u.Day, sig.String(), schema.DailyPrompt, lang)[:20]
 	userJSON := schema.Must(in)
-	if digest := c.loadLedger().Digest(ledger.DefaultDigestMaxRules); digest != "" {
+	digest := c.loadLedger().Digest(ledger.DefaultDigestMaxRules)
+	// WP-1.3 filter 3: the <=1 KiB entity lexicon is injected ONLY for recording
+	// (speech-to-text) units. chats/docs/meetings/events and every other unit get
+	// zero injection and zero added tokens; the builder is deterministic and
+	// pure over the persisted state.
+	lexicon := ""
+	if isRecordingUnit(u) {
+		lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+	}
+	switch {
+	case digest != "" && lexicon != "":
+		userJSON = schema.Must(dailyInputWithLedgerLexicon{DailyInput: in, LedgerDigest: digest, RecordingLexicon: lexicon})
+	case digest != "":
 		userJSON = schema.Must(dailyInputWithLedger{DailyInput: in, LedgerDigest: digest})
+	case lexicon != "":
+		userJSON = schema.Must(dailyInputWithLexicon{DailyInput: in, RecordingLexicon: lexicon})
 	}
 	return model.Request{Step: "daily", Tier: tier(c.Cfg.DailyTier), System: prompts.Daily,
 		User: userJSON, MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
@@ -664,8 +686,12 @@ func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u
 
 func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack) error {
 	req, key := c.digestRequest(b, u, d, owner, k)
-	if done := c.St.S.Done[key]; done != nil {
-		if c.replayForcedWithTrack(b, u, d, owner, k, done, run, recTrack) {
+	cached, doneOK, doneErr := c.St.DoneGet(key)
+	if doneErr != nil {
+		return doneErr
+	}
+	if doneOK {
+		if c.replayForcedWithTrack(b, u, d, owner, k, cached, run, recTrack) {
 			return nil
 		}
 		run.Counts["digest_unchanged"]++
@@ -700,7 +726,7 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 		return out, true
 	}
 	c.ingestWithTrack(b, u, d, owner, k, resp.Text, done, run, fix, recTrack)
-	c.St.S.Done[key] = done
+	c.St.PutDone(done)
 	run.Counts["digested"]++
 	return nil
 }
@@ -755,6 +781,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 
 	current := schema.DailyAtLeast(done.Prompt, 8) // daily/8: observations, impact, language and K13 checks
 	var rewritten map[string]bool
+	var v2 []extractObsNorm
 	if current {
 		// The answer as a whole against its schema: counted (the hub asks again for one that does not conform; a
 		// model run any other way does not), then every item is checked on its own all the same.
@@ -764,7 +791,12 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 		} else {
 			run.Counts["answer_conforming"]++
 		}
-		rewritten = c.fixWording(&out, owner, fix, run)
+		// WP-1.3 contract v2 is parsed once here, before wording repair: NonReal
+		// observations are deterministically dropped by G10 in ingestObservations,
+		// so fixWording must not spend a rewrite model call on them. The same
+		// aligned slice is passed to ingestObservations below.
+		v2 = parseExtractV2Observations(text, len(out.Observations))
+		rewritten = c.fixWording(&out, owner, fix, run, v2)
 	}
 	w := c.window(u, d.Shown, owner)
 	if k != nil {
@@ -883,7 +915,9 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	c.ingestJudgements(w, u, tier, out.Judgements, done, run)
 	c.ingestRules(w, u, tier, out.Rules, done, run)
 	if current {
-		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run)
+		// v2 was parsed before wording repair (and NonReal items were skipped by
+		// fixWording); ingestObservations applies the G10 hard filter and projection.
+		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
 	if c.Cfg.Graph {
 		c.ingestGraph(b, w, u, out, k, done, run)
@@ -1874,8 +1908,23 @@ type recordingDigestTrack struct {
 	observedIDs map[string]bool
 }
 
+// isRecordingUnit reports whether u is a recording/transcript unit. The standard
+// signals are the KB entity kind and the "recordings/" Ref (which unitCode maps to
+// source S11); the adapter meta kind aliases ("recording" / "recordings") are also
+// accepted so a recording unit with a non-standard Ref cannot bypass the I-9
+// no-correction guard in observe.go (round-1 review P1).
 func isRecordingUnit(u *Unit) bool {
-	return u != nil && (u.Entity == "recordings" || strings.HasPrefix(u.Ref, "recordings/"))
+	if u == nil {
+		return false
+	}
+	if u.Entity == "recordings" || strings.HasPrefix(u.Ref, "recordings/") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Meta.Kind)) {
+	case "recording", "recordings":
+		return true
+	}
+	return false
 }
 
 func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingDigestTrack {
@@ -1899,12 +1948,7 @@ func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingD
 	dirty := c.St != nil && c.St.S != nil && c.St.S.DirtyRecordings[recID] != ""
 	hasPriorDone := false
 	if c.St != nil && c.St.S != nil {
-		for _, dn := range c.St.S.Done {
-			if dn != nil && dn.Step == "daily" && dn.Chat == u.Ref {
-				hasPriorDone = true
-				break
-			}
-		}
+		hasPriorDone, _ = c.St.DoneHasChat(u.Ref, "daily")
 	}
 	prior := c.soleRecordingCandidates(u.Ref, ver, upgraded || dirty, hasPriorDone)
 	return &recordingDigestTrack{

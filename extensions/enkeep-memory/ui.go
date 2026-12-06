@@ -560,13 +560,19 @@ func (a *app) homeAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 		s.Open, s.FB = "", ""
 	case act == "mem:confirm" || act == "mem:reject":
 		mark := map[bool]string{true: curate.ActRight, false: curate.ActWrong}[act == "mem:confirm"]
+		memID := strings.TrimPrefix(s.Open, "e:")
 		c.St.Lock()
-		if err = c.UserAct(strings.TrimPrefix(s.Open, "e:"), mark, ""); err == nil {
+		if err = c.UserAct(memID, mark, ""); err == nil {
 			c.Recount()
 			err = c.St.Save()
 			toast = map[bool]string{true: "确认了", false: "标了不对：这一条撤出所有出口，留作反例"}[act == "mem:confirm"]
 		}
 		c.St.Unlock()
+		// WP-1.4 I-5: page confirm/reject writes the matching correction
+		// tombstone/untombstone event to corrections.jsonl.
+		if err == nil {
+			a.syncCorrectionVerdictIDs([]string{memID}, mark)
+		}
 	case strings.HasPrefix(act, "judge:"):
 		err = c.Judge(s.Open, strings.TrimPrefix(act, "judge:"))
 		toast = "记下了"

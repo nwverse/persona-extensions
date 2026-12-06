@@ -3,11 +3,11 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"math/rand"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 type jsParityRequest struct {
@@ -274,35 +276,20 @@ process.stdout.write(JSON.stringify(out));
 }
 
 func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
-	bundleDir := filepath.Join("web", "static", "mahjong-table")
-	manifestRaw, err := os.ReadFile(filepath.Join(bundleDir, "web-manifest.json"))
-	if err != nil {
-		t.Fatalf("read web-manifest.json: %v", err)
+	const pageID = "mahjong-table"
+	bundleDir := filepath.Join("web", "static", pageID)
+	var m wire.Manifest
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatal(err)
 	}
-
-	var webManifest struct {
-		SchemaVersion int      `json:"schema_version"`
-		ID            string   `json:"id"`
-		Tier          string   `json:"tier"`
-		Entry         string   `json:"entry"`
-		Clients       []string `json:"clients"`
-		FallbackUI    string   `json:"fallback_ui"`
-		Files         []struct {
-			Path   string `json:"path"`
-			SHA256 string `json:"sha256"`
-			Bytes  int    `json:"bytes"`
-		} `json:"files"`
+	idx := slices.IndexFunc(m.Contributes.UI, func(item wire.UIItem) bool { return item.ID == pageID })
+	if idx < 0 || m.Contributes.UI[idx].WebBundle == nil {
+		t.Fatal("missing mahjong-table web bundle declaration")
 	}
-	if err := json.Unmarshal(manifestRaw, &webManifest); err != nil {
-		t.Fatalf("parse web-manifest.json: %v", err)
-	}
-	if webManifest.SchemaVersion != 1 || webManifest.ID != "mahjong-table" || webManifest.Tier != "static" ||
-		webManifest.Entry != "index.html" || !slices.Equal(webManifest.Clients, []string{"web"}) || webManifest.FallbackUI != "steam" {
-		t.Fatalf("unexpected web-manifest metadata: %+v", webManifest)
-	}
+	files := m.Contributes.UI[idx].WebBundle.Files
 
 	var actualPaths []string
-	err = filepath.WalkDir(bundleDir, func(path string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(bundleDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -316,11 +303,7 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
-		if rel == "web-manifest.json" {
-			return nil
-		}
-		actualPaths = append(actualPaths, rel)
+		actualPaths = append(actualPaths, filepath.ToSlash(rel))
 		return nil
 	})
 	if err != nil {
@@ -328,8 +311,8 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 	}
 	slices.Sort(actualPaths)
 
-	if len(webManifest.Files) != len(actualPaths) {
-		t.Fatalf("manifest lists %d files, disk has %d (%v)", len(webManifest.Files), len(actualPaths), actualPaths)
+	if len(files) != len(actualPaths) {
+		t.Fatalf("manifest lists %d files, disk has %d (%v)", len(files), len(actualPaths), actualPaths)
 	}
 
 	forbidden := []*regexp.Regexp{
@@ -343,9 +326,15 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 		regexp.MustCompile(`\b(?:getBoundingClientRect|offsetWidth|offsetHeight|clientWidth|clientHeight)\b`),
 		regexp.MustCompile(`\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b`),
 		regexp.MustCompile(`\bfetch\s*\(`),
+		regexp.MustCompile(`(?i)data:image/`),
 	}
 
-	for i, entry := range webManifest.Files {
+	tiles := make(map[string]bool, len(mahjongAssetNames))
+	for _, name := range mahjongAssetNames {
+		tiles["assets/tiles/"+name+".webp"] = true
+	}
+	totalBytes := 0
+	for i, entry := range files {
 		if entry.Path != actualPaths[i] {
 			t.Fatalf("file order/path mismatch at %d: manifest=%q actual=%q", i, entry.Path, actualPaths[i])
 		}
@@ -354,53 +343,28 @@ func TestMahjongWebBundleIntegrityAndSafety(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != entry.SHA256 || len(data) != entry.Bytes {
+		if hex.EncodeToString(sum[:]) != entry.Sha256 || int64(len(data)) != entry.Bytes {
 			t.Fatalf("digest/bytes mismatch for %s", entry.Path)
 		}
-		text := string(data)
+		totalBytes += len(data)
+		if strings.HasPrefix(entry.Path, "assets/tiles/") {
+			if !tiles[entry.Path] || http.DetectContentType(data) != "image/webp" {
+				t.Errorf("unexpected or invalid WebP tile %s", entry.Path)
+			}
+			delete(tiles, entry.Path)
+			continue
+		}
 		for _, re := range forbidden {
-			if re.MatchString(text) {
+			if re.Match(data) {
 				t.Errorf("forbidden pattern %q found in %s", re.String(), entry.Path)
 			}
 		}
 	}
 
-	// Verify all 38 embedded data:image/png sprites in tiles.js match mahjong_assets/*.png byte-for-byte.
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatalf("node is required to verify embedded tile sprites: %v", err)
+	if len(tiles) != 0 {
+		t.Errorf("missing WebP tiles: %v", tiles)
 	}
-	tilesPath, err := filepath.Abs(filepath.Join(bundleDir, "tiles.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command(nodeBin, "-e", "process.stdout.write(JSON.stringify(require(process.argv[1])))", tilesPath).Output()
-	if err != nil {
-		t.Fatalf("load tiles.js via node: %v", err)
-	}
-	var sprites map[string]string
-	if err := json.Unmarshal(out, &sprites); err != nil {
-		t.Fatalf("decode tiles.js output: %v", err)
-	}
-	if len(sprites) != len(mahjongAssetNames) {
-		t.Fatalf("tiles.js exports %d sprites, want %d", len(sprites), len(mahjongAssetNames))
-	}
-	const prefix = "data:image/png;base64,"
-	for _, name := range mahjongAssetNames {
-		uri, ok := sprites[name]
-		if !ok || !strings.HasPrefix(uri, prefix) {
-			t.Fatalf("missing or invalid data URI for sprite %q", name)
-		}
-		gotBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, prefix))
-		if err != nil {
-			t.Fatalf("decode base64 for %q: %v", name, err)
-		}
-		wantBytes, err := mahjongAssetsFS.ReadFile("mahjong_assets/" + name + ".png")
-		if err != nil {
-			t.Fatalf("read embedded mahjong asset %q: %v", name, err)
-		}
-		if !bytes.Equal(gotBytes, wantBytes) {
-			t.Errorf("sprite %q in tiles.js differs from mahjong_assets/%s.png", name, name)
-		}
+	if totalBytes > 145_000 {
+		t.Errorf("web bundle is %d bytes, limit is 145,000", totalBytes)
 	}
 }

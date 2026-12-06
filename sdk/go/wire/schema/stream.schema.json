@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "stream.schema.json",
   "title": "Extension native UI stream protocol",
-  "description": "Native UI stream protocol 1 (#5956). Server-only JSX execution, manager-owned sessions and native snapshots/deltas over the existing authenticated app WebSocket. Engine activation remains subject to independent sandbox gates. Empty deltas may retain a version for unchanged non-event work or advance exactly one to consume every accepted/ambiguous callback, including no-UI-change writes.",
+  "description": "Native UI stream protocol 1 (#5956) and assistant UI v14 Surface Patch stream protocol 2. Protocol 1 covers server-only JSX execution, manager-owned sessions and native snapshots/deltas over the existing authenticated app WebSocket. Protocol 2 covers incremental JSONL assistant surface patching (surface_begin, patch_model, patch_section, patch_item, surface_commit, surface_abort) with surface_id, monotonic seq, and read-only lock on persistent reply/open actions until surface_commit passes CheckAssistantView and registration.",
   "$defs": {
     "UIStreamItem": {
       "$ref": "view.schema.json#/$defs/Component",
@@ -1400,6 +1400,338 @@
         "view"
       ],
       "description": "Source-process native render revision, independent of manager-owned wire revisions. Validate original JSON before fitting; never trust source recipients or owners."
+    },
+    "SurfaceID": {
+      "type": "string",
+      "x-id": "SurfaceID",
+      "x-since": 14,
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Opaque stable identifier of a stream protocol 2 surface (UI version 14). Never an authority claim or a credential."
+    },
+    "SurfaceStreamSeq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "x-go-type": "int64",
+      "x-since": 14,
+      "description": "Strictly monotonic per-surface frame sequence number for stream protocol 2."
+    },
+    "SurfaceBeginFrame": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "surface_begin"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "seq": {
+          "$ref": "#/$defs/SurfaceStreamSeq"
+        },
+        "ui_version": {
+          "type": "integer",
+          "minimum": 14,
+          "maximum": 14
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "fallback": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "display_mode": {
+          "$ref": "view.schema.json#/$defs/ViewDisplayMode"
+        },
+        "model": {
+          "$ref": "view.schema.json#/$defs/DataModel"
+        }
+      },
+      "required": [
+        "op",
+        "protocol",
+        "surface_id",
+        "seq",
+        "ui_version",
+        "fallback"
+      ],
+      "description": "Opens a stream protocol 2 surface in read-only mode (persistent reply/open actions locked until surface_commit passes CheckAssistantView and registration)."
+    },
+    "SurfacePatchModelFrame": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "patch_model"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "seq": {
+          "$ref": "#/$defs/SurfaceStreamSeq"
+        },
+        "patch": {
+          "$ref": "view.schema.json#/$defs/DataModel"
+        }
+      },
+      "required": [
+        "op",
+        "protocol",
+        "surface_id",
+        "seq",
+        "patch"
+      ],
+      "description": "Applies an RFC 7396 Merge Patch subset to View.model while enforcing UI v14 DataModel budgets and prototype-key rejection."
+    },
+    "SurfacePatchSectionFrame": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "patch_section"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "seq": {
+          "$ref": "#/$defs/SurfaceStreamSeq"
+        },
+        "section_key": {
+          "$ref": "#/$defs/UIStreamKey"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "footer": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "before_section": {
+          "$ref": "#/$defs/UIStreamKey"
+        },
+        "remove": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "op",
+        "protocol",
+        "surface_id",
+        "seq",
+        "section_key"
+      ],
+      "description": "Creates, updates, reorders or removes a keyed section in a stream protocol 2 surface."
+    },
+    "SurfacePatchItemFrame": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "patch_item"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "seq": {
+          "$ref": "#/$defs/SurfaceStreamSeq"
+        },
+        "section_key": {
+          "$ref": "#/$defs/UIStreamKey"
+        },
+        "item_key": {
+          "$ref": "#/$defs/UIStreamKey"
+        },
+        "before_item": {
+          "$ref": "#/$defs/UIStreamKey"
+        },
+        "item": {
+          "$ref": "view.schema.json#/$defs/Component"
+        },
+        "remove": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "op",
+        "protocol",
+        "surface_id",
+        "seq",
+        "section_key",
+        "item_key"
+      ],
+      "description": "Atomically inserts, replaces or removes a complete component node by section_key and item_key (never partial property merges)."
+    },
+    "SurfaceCommitFrame": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "surface_commit"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "seq": {
+          "$ref": "#/$defs/SurfaceStreamSeq"
+        },
+        "registered": {
+          "type": "boolean",
+          "description": "Set true by the Hub only after CheckAssistantView and durable registration succeed, lifting the read-only lock on persistent reply/open actions."
+        },
+        "view_key": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "version": {
+          "$ref": "#/$defs/UIStreamVersion"
+        }
+      },
+      "required": [
+        "op",
+        "protocol",
+        "surface_id",
+        "seq"
+      ],
+      "description": "Finalizes a stream protocol 2 surface, triggering full CheckAssistantView validation and registration."
+    },
+    "SurfaceAbortFrame": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "surface_abort"
+        },
+        "protocol": {
+          "type": "integer",
+          "const": 2
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "seq": {
+          "$ref": "#/$defs/SurfaceStreamSeq"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "fallback": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "op",
+        "protocol",
+        "surface_id",
+        "seq"
+      ],
+      "description": "Aborts a stream protocol 2 surface safely to plain-text fallback while keeping persistent actions locked."
+    },
+    "SurfaceStreamFrame": {
+      "x-since": 14,
+      "x-discriminator": "op",
+      "x-unknown-policy": "reject",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SurfaceBeginFrame"
+        },
+        {
+          "$ref": "#/$defs/SurfacePatchModelFrame"
+        },
+        {
+          "$ref": "#/$defs/SurfacePatchSectionFrame"
+        },
+        {
+          "$ref": "#/$defs/SurfacePatchItemFrame"
+        },
+        {
+          "$ref": "#/$defs/SurfaceCommitFrame"
+        },
+        {
+          "$ref": "#/$defs/SurfaceAbortFrame"
+        }
+      ],
+      "description": "One JSONL frame of stream protocol 2 (UI version 14) carrying surface_id and monotonic seq."
+    },
+    "SurfaceStreamEnvelopeType": {
+      "type": "string",
+      "x-since": 14,
+      "x-enum": "closed",
+      "enum": [
+        "assistant_surface_stream"
+      ],
+      "description": "WebSocket event type of a stream protocol 2 surface envelope."
+    },
+    "SurfaceStreamEnvelope": {
+      "type": "object",
+      "x-since": 14,
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/SurfaceStreamEnvelopeType"
+        },
+        "conversation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "surface_id": {
+          "$ref": "#/$defs/SurfaceID"
+        },
+        "readonly": {
+          "type": "boolean",
+          "description": "True while streaming or aborted; becomes false only on a Hub-verified surface_commit with registered: true."
+        },
+        "frame": {
+          "$ref": "#/$defs/SurfaceStreamFrame"
+        }
+      },
+      "required": [
+        "type",
+        "conversation",
+        "surface_id",
+        "readonly"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "frame"
+          ]
+        }
+      ],
+      "description": "Hub-relayed WebSocket envelope for assistant stream protocol 2 surface updates."
     }
   }
 }

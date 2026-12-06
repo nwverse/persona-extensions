@@ -601,8 +601,15 @@ type Store struct {
 	evRotateMax    int64
 
 	// On-demand tiered Done index, v3 Items sidecar, and Quotes sidecar state (managed in tiering.go & sidecar_index.go).
-	doneRefs     int
-	doneArchived map[string]bool
+	doneRefs int
+	// doneMu is the leaf RWMutex for the Done subsystem (done_index.go): it guards the
+	// derived offset index pointer/maps and the in-process overlay (S.Done) / doneDirty
+	// maps used by the Done query and append helpers. Production callers also hold
+	// Store.mu for the coarse State lock; the leaf lock keeps index queries safe under
+	// concurrent readers and append flushes (exercised by the -race tests).
+	doneMu       sync.RWMutex
+	doneIdx      *doneOffsetIndex
+	doneDirty    map[string]struct{}
 	itemsRefs    int
 	itemsIdxMu   sync.RWMutex
 	itemsIdx     *fileOffsetIndex
@@ -611,6 +618,10 @@ type Store struct {
 	// Lock-free LiveDelta append log (v0.7 D8); guarded solely by liveDeltaMu for lazy init.
 	liveDeltaMu sync.Mutex
 	liveDelta   *LiveDeltaLog
+
+	// Lightweight atomic fast-seen.json sidecar (v0.8 PR-X6 P2-B); guarded solely by its own leaf mutex.
+	fastSeenInitMu sync.Mutex
+	fastSeen       *fastSeenStore
 
 	// Cold tier (coldtier.go, streaming_cold.go): the committed generation, whether it is loaded into S, the passes
 	// holding it, the sidecar keep hook, the last re-tiering error and report, and dirty hot ids mutated while cold
@@ -655,7 +666,7 @@ func cleanupOrphanTemps(dir string) {
 		filepath.Join(dir, "archive"),
 		filepath.Join(dir, "archive", "run-reports"),
 	}
-	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*"}
+	patterns := []string{".tmp-*", ".state-tmp-*", ".events-tmp-*", ".checkpoint-tmp-*", ".live-delta-tmp-*", ".fast-seen-tmp-*"}
 	for _, d := range dirs {
 		for _, pat := range patterns {
 			matches, err := filepath.Glob(filepath.Join(d, pat))
@@ -700,6 +711,7 @@ func Open(dir string) (*Store, error) {
 		}
 	}
 	st.S.init(st.Now())
+	st.loadFastSeenOnOpen()
 	st.S.InternStrings()
 	st.quoteSidecar = NewQuoteSidecar(st.quotesSidecarPath())
 	st.S.quotes = st.quoteSidecar
@@ -815,6 +827,17 @@ func (s *State) Clone(now time.Time) (*State, error) {
 func (s *Store) Lock()   { s.mu.Lock() }
 func (s *Store) Unlock() { s.mu.Unlock() }
 
+// Close releases any long-lived sidecar file handles held by the store (such as QuoteSidecar).
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	if s.quoteSidecar != nil {
+		return s.quoteSidecar.Close()
+	}
+	return nil
+}
+
 // TryLock takes the lock only if nobody holds it.
 func (s *Store) TryLock() bool { return s.mu.TryLock() }
 
@@ -873,6 +896,8 @@ func (s *Store) Save() error {
 			return err
 		}
 	}
+	s.syncFastSeenBeforeSaveLocked()
+	var saveErr error
 	if hasDone || hasItems {
 		// Never re-inline tiered Done or v3 Items back into state.json; keep in-memory maps intact for active callers.
 		cp := *s.S
@@ -882,9 +907,14 @@ func (s *Store) Save() error {
 		if hasItems {
 			cp.Items = nil
 		}
-		return writeJSONAtomic(path, &cp)
+		saveErr = writeJSONAtomic(path, &cp)
+	} else {
+		saveErr = writeJSONAtomic(path, s.S)
 	}
-	return writeJSONAtomic(path, s.S)
+	if saveErr == nil {
+		s.markFastSeenSyncedAfterSaveLocked()
+	}
+	return saveErr
 }
 
 // EditBackups applies edit to the raw JSON of every automatic state backup and atomically writes changed results.

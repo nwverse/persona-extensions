@@ -274,17 +274,20 @@ func TestForgetActiveAndArchivedEvents(t *testing.T) {
 		}
 		t.Fatalf("replay after archived+active Forget diverged from hydrated state")
 	}
-	// Verify tiered Done kept wechat and erased lark.
+	// Verify tiered Done kept wechat and erased lark (PR-H1: via the offset index).
 	c.St.Lock()
 	rel, err := c.St.AcquireDone()
 	if err != nil {
 		c.St.Unlock()
 		t.Fatal(err)
 	}
-	if c.St.S.Done["d-lark"] != nil || c.St.S.Done["d-wechat"] == nil {
+	larkDone, larkOK, larkErr := c.St.DoneGet("d-lark")
+	wechatDone, wechatOK, wechatErr := c.St.DoneGet("d-wechat")
+	if larkErr != nil || wechatErr != nil || larkOK || !wechatOK || wechatDone == nil {
 		rel()
 		c.St.Unlock()
-		t.Fatalf("tiered Done scrub mismatch: %+v", c.St.S.Done)
+		t.Fatalf("tiered Done scrub mismatch: lark=(%v,%v,%v) wechat=(%v,%v,%v)",
+			larkDone, larkOK, larkErr, wechatDone, wechatOK, wechatErr)
 	}
 	rel()
 	c.St.Unlock()

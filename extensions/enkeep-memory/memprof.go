@@ -1315,7 +1315,7 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 		st.Unlock()
 		return nil, fmt.Errorf("AcquireDone: %w", err)
 	}
-	rep.DoneLoaded = len(st.S.Done)
+	rep.DoneLoaded, _ = st.DoneCount()
 	sDone := record("02_daily_acquire_done", false, fmt.Sprintf("done=%d", rep.DoneLoaded))
 	capturePeakSite(sDone)
 

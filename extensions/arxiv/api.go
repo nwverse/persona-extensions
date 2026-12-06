@@ -33,6 +33,9 @@ func (c *client) query(ctx context.Context, query string, recent bool, start int
 
 const maxQueryChars = 200
 
+// allCategories matches every paper: the search for recent submissions when no topic is given.
+const allCategories = "cat:*"
+
 // queryRange asks for count papers from start in one request.
 func (c *client) queryRange(ctx context.Context, query string, recent bool, start, count int) (feed, error) {
 	if len([]rune(query)) > maxQueryChars || strings.ContainsRune(query, 0) {
@@ -46,7 +49,13 @@ func (c *client) queryRange(ctx context.Context, query string, recent bool, star
 	}
 	q := url.Values{"start": {strconv.Itoa(start)}, "max_results": {strconv.Itoa(count)}}
 	if recent {
-		q.Set("search_query", "all:"+query)
+		// arXiv answers HTTP 400 to a field with an empty term (all:), so recent submissions with no topic ask for
+		// every category instead.
+		if strings.TrimSpace(query) == "" {
+			q.Set("search_query", allCategories)
+		} else {
+			q.Set("search_query", "all:"+query)
+		}
 		q.Set("sortBy", "submittedDate")
 		q.Set("sortOrder", "descending")
 	} else {

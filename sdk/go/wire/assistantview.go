@@ -123,6 +123,9 @@ func CheckAssistantView(v *View) error {
 		if len(page.Pages) > 0 {
 			return fmt.Errorf("pages.%s: detail pages refer to the root pages; do not nest pages", name)
 		}
+		if len(page.Counts) > 0 || page.NeedsLook {
+			return fmt.Errorf("pages.%s: counts and needs_look belong on the card's root, not a detail page", name)
+		}
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -184,14 +187,24 @@ func sortedPageNames(pages map[string]View) []string {
 }
 
 func checkAssistantAction(a *Action, pages map[string]View) error {
+	hasSet := a.Set != nil && len(a.Set.AdditionalProperties) > 0
 	n := 0
-	for _, yes := range []bool{a.Reply != "", a.Open != "", a.Push != nil, a.Pop} {
+	for _, yes := range []bool{a.Reply != "", a.Open != "", a.Push != nil, a.Pop, hasSet} {
 		if yes {
 			n++
 		}
 	}
 	if n != 1 {
-		return errors.New("choose exactly one of reply, open, push or pop")
+		return errors.New("choose exactly one of reply, open, push, pop or set")
+	}
+	if hasSet {
+		if a.Confirm != "" {
+			return errors.New("set cannot use confirm")
+		}
+		if a.Submit {
+			return errors.New("set cannot use submit")
+		}
+		return checkActionV14(a)
 	}
 	if a.Submit && a.Reply == "" {
 		return errors.New("submit requires reply")
@@ -338,6 +351,14 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 	if len(v.Pages) > 0 {
 		drop("pages")
 		v.Pages = nil
+	}
+	if len(v.Counts) > 0 {
+		drop("counts")
+		v.Counts = nil
+	}
+	if v.NeedsLook {
+		drop("needs_look")
+		v.NeedsLook = false
 	}
 	if v.Search != nil && assistantOnlyAction(&v.Search.Action, keepPageNavigation) {
 		drop("assistant_action")
