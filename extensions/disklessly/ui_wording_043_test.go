@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -317,7 +318,7 @@ func TestUnreachableComputerIsNotAFullnessWarning(t *testing.T) {
 			}
 		}
 	}
-	if header == nil || len(header.Badges) != 2 || header.Badges[1] != *offlineBadge() || header.Badges[0].Tone != wire.TonePositive {
+	if header == nil || len(header.Badges) != 2 || !reflect.DeepEqual(header.Badges[1], *offlineBadge()) || header.Badges[0].Tone != wire.TonePositive {
 		t.Fatalf("header: %+v", header)
 	}
 	if tbl := findComponentByKey(items, "items-tbl-offline-box"); tbl == nil || !strings.HasPrefix(tbl.Caption, "上次检查时，") {
