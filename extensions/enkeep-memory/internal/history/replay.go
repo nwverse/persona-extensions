@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -78,12 +79,30 @@ func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts Repla
 		population = pop
 	}
 
+	// Index extraction-done markers by archive key so replay reconstructs the
+	// ORIGINAL queue identity (real Fingerprint), keeping projected Entry IDs
+	// byte-identical to the original RunExecute pass. Append order means the
+	// last marker for an archive key wins.
+	doneByArchiveKey := map[string]ExtractDoneRecord{}
+	_ = hs.ExtractDoneLog().Stream(func(line []byte) error {
+		var rec ExtractDoneRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return nil
+		}
+		if rec.ArchiveKey != "" {
+			doneByArchiveKey[rec.ArchiveKey] = rec
+		}
+		return nil
+	})
+
 	err = arch.StreamMonth(month, func(e RawEntry) error {
 		rep.RawEntries++
-		// The archive key carries chat/day; reconstruct a queue identity. The
-		// fingerprint is not stored on RawEntry, so replay ids are derived from
-		// chat/day/archive key deterministically within the replay.
 		item := QueueItem{Chat: e.Chat, Day: e.Day, Fingerprint: "replay-" + e.Key}
+		if rec, ok := doneByArchiveKey[e.Key]; ok && rec.Fingerprint != "" {
+			item.Chat = rec.Chat
+			item.Day = rec.Day
+			item.Fingerprint = rec.Fingerprint
+		}
 		p, perr := ProjectUnit(item, e.Text, nowRFC)
 		if perr != nil {
 			return perr

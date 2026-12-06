@@ -984,7 +984,9 @@ func (c *Curator) noteActiveDays(day string) {
 	}
 	for _, e := range s.Entries {
 		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
+			// I-8 (Wave 3): era=history evidence days never enter the global
+			// active-day set, including on the non-streaming consolidation path.
+			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
 					add(o.day)
 				}

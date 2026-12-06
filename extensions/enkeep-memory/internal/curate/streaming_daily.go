@@ -1145,7 +1145,7 @@ type tallyLeaf struct {
 
 func makeTallyLeaf(e *entry.Entry) *tallyLeaf {
 	return &tallyLeaf{
-		occ:     occurrences(e),
+		occ:     HistoryFreeOccurrences(e),
 		kinds:   slices.Clone(e.Kinds),
 		scopes:  slices.Clone(e.Scopes),
 		members: slices.Clone(e.Members),
@@ -1181,7 +1181,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 					continue
 				}
 				if m.Grain == entry.Action {
-					addOcc(occurrences(m), m.Kinds)
+					addOcc(HistoryFreeOccurrences(m), m.Kinds)
 				} else {
 					walkMembers(m.Members, depth+1)
 				}
@@ -1200,7 +1200,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 		}
 	}
 	if e.Grain == entry.Action || len(e.Members) == 0 || e.Origin != entry.Behavior {
-		addOcc(occurrences(e), e.Kinds)
+		addOcc(HistoryFreeOccurrences(e), e.Kinds)
 	}
 	walkMembers(e.Members, 0)
 	if e.Grain == entry.Action && e.Count > len(t.For) {
@@ -1210,7 +1210,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range occurrences(m) {
+			for _, o := range HistoryFreeOccurrences(m) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}

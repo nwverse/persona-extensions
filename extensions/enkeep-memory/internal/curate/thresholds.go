@@ -93,13 +93,16 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	if e.Status == entry.Retired || !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
 	}
-	// I-8 (Wave 3): a contract rule/trait supported only by era=history
-	// evidence never reaches Stable through frequency promotion, no matter how
-	// many historical recurrence days the tally carries. The entry and its raw
-	// answer stay on record as a dated historical interval; the H3 executor's
-	// own settlement applies the slot-side I-8 rules in internal/settle.
-	if HistoryOnlyRuleOrTrait(e) {
-		return Decision{Status: entry.Candidate, Why: "history-era evidence excluded from rule/trait frequency promotion (I-8)"}, false
+	// I-8 (Wave 3, P0-1 review): an entry whose evidence is entirely
+	// era=history must never reach Stable through the legacy curate.Settle
+	// shortcuts — frequency promotion, SelfFact/PersonFact, the durable flag,
+	// oneShot or the Clock A guardrail branch. The ONLY path that promotes a
+	// history-derived stable slot is the new pure settler in internal/settle
+	// (stable empty-slot fill with the era mark), driven by the H3 executor.
+	// Mixed live+history entries are not blocked here; their tally already
+	// excludes history occurrences via HistoryFreeOccurrences.
+	if EntryAllHistoryEvidence(e) {
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
 	}
 	clock := entry.ClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)

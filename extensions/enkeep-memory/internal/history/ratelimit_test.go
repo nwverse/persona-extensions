@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -136,4 +137,78 @@ func TestModelGateAcquireContextCancel(t *testing.T) {
 		t.Fatal("expected context cancellation error")
 	}
 	rel()
+}
+
+// TestSlidingRPMAtomicUnderConcurrency runs many concurrent waiters against a
+// limit-4 window with an instant-advancing fake clock and an admission hook
+// that records the post-append in-window count. The check-and-append is atomic
+// under the limiter mutex, so the admitted count must never exceed the limit
+// (the all-lane -race run also validates no data race).
+func TestSlidingRPMAtomicUnderConcurrency(t *testing.T) {
+	clk := newManualClock()
+	var maxAdmitted atomic.Int32
+	rpm := newSlidingRPMWindow(4, clk.now, time.Hour, func(inWindow int) {
+		for {
+			cur := maxAdmitted.Load()
+			if int32(inWindow) <= cur || maxAdmitted.CompareAndSwap(cur, int32(inWindow)) {
+				return
+			}
+		}
+	})
+	const workers = 32
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := rpm.wait(context.Background(), fakeSleep(clk)); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent rpm wait: %v", err)
+	}
+	if got := maxAdmitted.Load(); got > 4 {
+		t.Fatalf("RPM window admitted %d concurrent tokens, cap is 4 (TOCTOU)", got)
+	}
+	if got := maxAdmitted.Load(); got != 4 {
+		t.Logf("peak in-window admissions = %d (cap 4; clock advancement ages windows)", got)
+	}
+}
+
+// TestModelGateCancelDuringRPMReleasesSem verifies the Acquire order
+// (semaphore first, RPM second): when the RPM wait fails on a cancelled
+// context, the held concurrency slot is released and no RPM quota is recorded.
+func TestModelGateCancelDuringRPMReleasesSem(t *testing.T) {
+	clk := newManualClock()
+	rpm := newSlidingRPMWindow(1, clk.now, time.Minute, nil)
+	gate := &ModelGate{
+		sem:   make(chan struct{}, 4),
+		rpm:   rpm,
+		now:   clk.now,
+		sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	}
+	// Consume the single RPM token at t0.
+	if err := rpm.wait(context.Background(), fakeSleep(clk)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := gate.Acquire(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if got := len(gate.sem); got != 0 {
+		t.Fatalf("semaphore leaked %d slots after RPM cancellation", got)
+	}
+	rpm.mu.Lock()
+	calls := len(rpm.calls)
+	rpm.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("cancelled RPM attempt recorded %d calls, want 1", calls)
+	}
 }

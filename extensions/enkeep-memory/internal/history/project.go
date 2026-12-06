@@ -220,12 +220,69 @@ func projectObservation(item QueueItem, idx int, o contractObsWire, nowRFC strin
 	return e
 }
 
+// extractContractJSON extracts the outermost balanced JSON object from a model
+// answer that may be wrapped in a ```json fence or surrounded by prose. It
+// scans from the first '{' and respects JSON strings, escapes and nested
+// braces (unlike a naive first-'{'/last-'}' slice, a '}' inside a string does
+// not close the object). When no balanced object is found it returns the
+// trimmed raw text so the caller's Unmarshal reports the failure.
+func extractContractJSON(raw string) string {
+	s := strings.TrimSpace(raw)
+	// Strip a leading markdown code fence if present (```json ... ``` or ```).
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+			s = strings.TrimSpace(s[nl+1:])
+		}
+		if strings.HasSuffix(s, "```") {
+			s = strings.TrimSpace(s[:len(s)-3])
+		}
+	}
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return strings.TrimSpace(raw)
+	}
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[start : i+1]
+			}
+		}
+	}
+	// No balanced object: fall back to the first-brace-to-last-brace slice.
+	end := strings.LastIndexByte(s, '}')
+	if end > start {
+		return s[start : end+1]
+	}
+	return strings.TrimSpace(raw)
+}
+
 // parseContractObservations decodes the observations array leniently.
 func parseContractObservations(raw string) ([]contractObsWire, int, error) {
 	var head struct {
 		Observations []json.RawMessage `json:"observations"`
 	}
-	if err := json.Unmarshal([]byte(raw), &head); err != nil {
+	if err := json.Unmarshal([]byte(extractContractJSON(raw)), &head); err != nil {
 		return nil, 0, err
 	}
 	out := make([]contractObsWire, 0, len(head.Observations))

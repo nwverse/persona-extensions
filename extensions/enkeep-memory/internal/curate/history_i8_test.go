@@ -193,3 +193,177 @@ func containsDay(days []string, want string) bool {
 	}
 	return false
 }
+
+// TestI8P01NonStreamingNoteActiveDays verifies the legacy (non-streaming)
+// Curator.noteActiveDays path also excludes era=history days (P0-1).
+func TestI8P01NonStreamingNoteActiveDays(t *testing.T) {
+	s := &store.State{
+		Entries: map[string]*entry.Entry{
+			"e-hist": {
+				ID: "e-hist", Grain: entry.Action, First: "2015-01-01",
+				Evidence: []entry.Evidence{
+					synthHistoryEvidence("2015-02-01"),
+					{Source: entry.SrcChat, Ref: "chats/synth-history-3", Day: "2015-03-01", Era: entry.EraHistory},
+				},
+			},
+			"e-live": {
+				ID: "e-live", Grain: entry.Action, First: "2024-01-01",
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcChat, Ref: "chats/synth-live", Day: "2024-02-01", Who: entry.WhoSelf, Role: "user"},
+				},
+			},
+		},
+	}
+	c := &Curator{St: &store.Store{S: s}}
+	c.noteActiveDays("2026-12-05")
+	joined := strings.Join(s.ActiveDays, ",")
+	if strings.Contains(joined, "2015-") {
+		t.Fatalf("non-streaming noteActiveDays leaked history days: %v", s.ActiveDays)
+	}
+	if !containsDay(s.ActiveDays, "2024-02-01") {
+		t.Fatalf("live day missing: %v", s.ActiveDays)
+	}
+}
+
+// TestI8P01TallyExcludesHistoryOccurrences covers mixed rule/trait entries and
+// Class/Abstract aggregation over history members (P0-1).
+func TestI8P01TallyExcludesHistoryOccurrences(t *testing.T) {
+	mixedRule := &entry.Entry{
+		ID: "e-mixed-rule", Facet: entry.Interaction, Grain: entry.Action,
+		Kind: entry.KindRule, Status: entry.Candidate, Origin: entry.Behavior,
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/synth-live", Day: "2024-05-01", Who: entry.WhoSelf, Role: "user"},
+			synthHistoryEvidence("2015-01-01"),
+			{Source: entry.SrcChat, Ref: "chats/synth-history-2", Day: "2015-02-01", Era: entry.EraHistory},
+		},
+		First: "2015-01-01", Last: "2024-05-01",
+	}
+	s := &store.State{Entries: map[string]*entry.Entry{"e-mixed-rule": mixedRule}}
+	tl := tally(s, mixedRule)
+	if len(tl.For) != 1 || tl.For[0].day != "2024-05-01" {
+		t.Fatalf("mixed rule tally.For = %+v, want only the live occurrence", tl.For)
+	}
+	if len(tl.Days) != 1 || tl.Days[0] != "2024-05-01" {
+		t.Fatalf("mixed rule tally.Days = %v, want only the live day", tl.Days)
+	}
+	// With only one live recurrence (below StableK=2), the legacy Settle must
+	// not promote the mixed rule using the history days.
+	d, _ := Settle(s, mixedRule, tl, "2026-12-05")
+	if d.Status == entry.Stable {
+		t.Fatalf("mixed rule promoted to Stable via history days: %+v", d)
+	}
+
+	// A mixed live+history TRAIT is filtered the same way: history recurrence
+	// days must not count toward its promotion.
+	mixedTrait := &entry.Entry{
+		ID: "e-mixed-trait", Facet: entry.Persona, Grain: entry.Action,
+		Kind: entry.KindTrait, Status: entry.Candidate, Origin: entry.Behavior,
+		Type: "opinion",
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/synth-live-t", Day: "2024-06-01", Who: entry.WhoSelf, Role: "user"},
+			synthHistoryEvidence("2015-06-01"),
+		},
+	}
+	st := &store.State{Entries: map[string]*entry.Entry{"e-mixed-trait": mixedTrait}}
+	tt := tally(st, mixedTrait)
+	for _, o := range tt.For {
+		if strings.HasPrefix(o.day, "2015-") {
+			t.Fatalf("mixed trait tally included history occurrence %+v", o)
+		}
+	}
+	dt, _ := Settle(st, mixedTrait, tt, "2026-12-05")
+	if dt.Status == entry.Stable {
+		t.Fatalf("mixed trait promoted to Stable via history days: %+v", dt)
+	}
+
+	// A Class aggregating a history-only action member must not count the
+	// member's historical days toward its tally/promotion.
+	histMember := &entry.Entry{
+		ID: "e-hist-member", Facet: entry.Interaction, Grain: entry.Action,
+		Status: entry.Candidate, Origin: entry.Behavior,
+		Evidence: []entry.Evidence{
+			synthHistoryEvidence("2016-04-01"),
+			{Source: entry.SrcChat, Ref: "chats/synth-history-4", Day: "2016-05-01", Era: entry.EraHistory},
+		},
+	}
+	class := &entry.Entry{
+		ID: "e-class", Facet: entry.Interaction, Grain: entry.Class,
+		Status: entry.Candidate, Origin: entry.Behavior, Members: []string{"e-hist-member"},
+	}
+	s2 := &store.State{Entries: map[string]*entry.Entry{
+		"e-class":       class,
+		"e-hist-member": histMember,
+	}}
+	tc := tally(s2, class)
+	for _, o := range tc.For {
+		if strings.HasPrefix(o.day, "2016-") {
+			t.Fatalf("class tally included history member occurrence %+v", o)
+		}
+	}
+	for _, d := range tc.Days {
+		if strings.HasPrefix(d, "2016-") {
+			t.Fatalf("class tally days included history day %s", d)
+		}
+	}
+	dc, _ := Settle(s2, class, tc, "2026-12-05")
+	if dc.Status == entry.Stable {
+		t.Fatalf("class with only history members promoted to Stable: %+v", dc)
+	}
+}
+
+// TestI8P01PureHistoryBlocksAllLegacyShortcuts verifies the broad gate blocks
+// pure-history entries regardless of which legacy promotion shortcut would
+// otherwise fire (SelfFact/PersonFact/durable/oneShot/frequency).
+func TestI8P01PureHistoryBlocksAllLegacyShortcuts(t *testing.T) {
+	histQuote := func(day string) entry.Evidence {
+		e := synthHistoryEvidence(day)
+		e.Quote = "synthetic historical statement carrying enough words"
+		return e
+	}
+	cases := map[string]*entry.Entry{
+		"self_fact": {
+			ID: "e-h-self", Facet: entry.Persona, Grain: entry.Action, Type: "current_work",
+			Status: entry.Candidate, Origin: entry.Behavior,
+			Evidence: []entry.Evidence{histQuote("2015-01-01")},
+		},
+		"one_shot_world": {
+			ID: "e-h-one", Facet: entry.World, Grain: entry.Action,
+			Status: entry.Candidate, Origin: entry.Behavior,
+			Evidence: []entry.Evidence{histQuote("2015-02-01")},
+		},
+		"durable_rule": {
+			ID: "e-h-durable", Facet: entry.Interaction, Grain: entry.Action,
+			Kind: entry.KindRule, Status: entry.Candidate, Origin: entry.Behavior,
+			Flags:    []string{"durable"},
+			Evidence: []entry.Evidence{histQuote("2015-03-01")},
+		},
+		"frequency_rich": {
+			ID: "e-h-freq", Facet: entry.Judgement, Grain: entry.Action,
+			Status: entry.Candidate, Origin: entry.Behavior,
+			Evidence: []entry.Evidence{
+				histQuote("2015-01-01"), histQuote("2015-02-01"), histQuote("2015-03-01"),
+				histQuote("2015-04-01"), histQuote("2015-05-01"),
+			},
+			First: "2015-01-01", Last: "2015-05-01", Count: 5,
+		},
+	}
+	richTally := Tally{
+		For: []occurrence{
+			{ref: "c1", day: "2015-01-01"}, {ref: "c2", day: "2015-02-01"},
+			{ref: "c3", day: "2015-03-01"}, {ref: "c4", day: "2015-04-01"},
+			{ref: "c5", day: "2015-05-01"},
+		},
+		Days: []string{"2015-01-01", "2015-02-01", "2015-03-01", "2015-04-01", "2015-05-01"},
+	}
+	for name, e := range cases {
+		t.Run(name, func(t *testing.T) {
+			d, _ := Settle(&store.State{}, e, richTally, "2026-12-05")
+			if d.Status != entry.Candidate {
+				t.Fatalf("pure-history %s promoted to %s (why=%q)", name, d.Status, d.Why)
+			}
+			if !strings.Contains(d.Why, "I-8") {
+				t.Fatalf("block reason %q must cite I-8", d.Why)
+			}
+		})
+	}
+}

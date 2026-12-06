@@ -498,8 +498,12 @@ func occurrences(e *entry.Entry) []occurrence {
 
 // recountOwn sets an entry's counts from its own evidence (an action, or a hand-written entry before anything is
 // filed under it). Count is kept when it is higher: evidence is trimmed, sightings are not forgotten.
+//
+// I-8 (Wave 3): occurrences anchored only by era=history evidence are excluded
+// from the active-day/session/frequency tally so the one-pass historical
+// backfill cannot promote rules/traits or move the live active-day math.
 func recountOwn(e *entry.Entry) {
-	occ := occurrences(e)
+	occ := HistoryFreeOccurrences(e)
 	e.Count = max(e.Count, len(occ))
 	e.Chances = max(e.Chances, e.Count)
 	e.Kinds = evidenceKinds(e.Evidence)
@@ -555,7 +559,9 @@ func unionScopes(a, b []entry.Scope) []entry.Scope {
 func tally(s *store.State, e *entry.Entry) Tally {
 	var t Tally
 	addFor := func(x *entry.Entry) {
-		for _, o := range occurrences(x) {
+		// I-8: history-era evidence never contributes to frequency/active-day
+		// tallies for rules, traits or aggregated classes.
+		for _, o := range HistoryFreeOccurrences(x) {
 			if !slices.Contains(t.For, o) {
 				t.For = append(t.For, o)
 			}
@@ -592,7 +598,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range occurrences(m) {
+			for _, o := range HistoryFreeOccurrences(m) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}

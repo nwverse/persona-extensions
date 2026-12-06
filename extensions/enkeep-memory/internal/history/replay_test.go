@@ -129,3 +129,51 @@ func TestReplayRuleChangeAliasZeroModel(t *testing.T) {
 		t.Fatal("repeated replay not deterministic")
 	}
 }
+
+// TestReplayArchiveMonthEntryIDsAlignWithExecute (P1-2) verifies that
+// ReplayArchiveMonth reconstructs the original queue fingerprint from the
+// extract-done index, so replayed Entry IDs are byte-identical to the
+// original RunExecute projection.
+func TestReplayArchiveMonthEntryIDsAlignWithExecute(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 1)
+	kb.addDay("synth-chat-1", "2010-01-01", []string{"09:00 Me: I have a degree in Computer Science and graduated in 2010."}, "")
+	caller := &fakeCaller{answer: synthEduAnswer}
+	sink := &memorySink{}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Now = fixedClock()
+	cfg.Model = caller
+	cfg.Sink = sink
+	cfg.MemorySample = func() int64 { return 100 }
+	if _, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg}); err != nil {
+		t.Fatalf("RunExecute: %v", err)
+	}
+	execIDs := map[string]bool{}
+	for _, p := range sink.snapshot() {
+		for _, e := range p.Entries {
+			execIDs[e.ID] = true
+		}
+	}
+	if len(execIDs) != 1 {
+		t.Fatalf("expected 1 executed entry, got %d", len(execIDs))
+	}
+
+	rep, err := ReplayArchiveMonth(context.Background(), hs, "2010-01", ReplayOptions{AsOf: "2026-12-05"})
+	if err != nil {
+		t.Fatalf("ReplayArchiveMonth: %v", err)
+	}
+	replayIDs := map[string]bool{}
+	for _, p := range rep.ProjectionsOut {
+		for _, e := range p.Entries {
+			replayIDs[e.ID] = true
+		}
+	}
+	if len(replayIDs) != len(execIDs) {
+		t.Fatalf("replay produced %d ids %v, execute produced %v", len(replayIDs), replayIDs, execIDs)
+	}
+	for id := range execIDs {
+		if !replayIDs[id] {
+			t.Fatalf("replay Entry ID %s does not match original execution (replay=%v)", id, replayIDs)
+		}
+	}
+}

@@ -35,27 +35,40 @@ func realSleep(ctx context.Context, d time.Duration) error {
 }
 
 // slidingRPM is a deterministic sliding-window requests-per-minute limiter.
-// It is safe for concurrent use.
+// It is safe for concurrent use. The admit hook (test-only) is invoked while
+// the mutex is held immediately after a token is appended, with the new
+// in-window count.
 type slidingRPM struct {
 	mu     sync.Mutex
 	limit  int
 	window time.Duration
 	now    ClockFunc
 	calls  []time.Time
+	admit  func(inWindow int)
 }
 
 func newSlidingRPM(limit int, now ClockFunc) *slidingRPM {
+	return newSlidingRPMWindow(limit, now, rpmWindow, nil)
+}
+
+func newSlidingRPMWindow(limit int, now ClockFunc, window time.Duration, admit func(int)) *slidingRPM {
 	if limit <= 0 {
 		limit = DefaultExecRPM
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &slidingRPM{limit: limit, window: rpmWindow, now: now}
+	if window <= 0 {
+		window = rpmWindow
+	}
+	return &slidingRPM{limit: limit, window: window, now: now, admit: admit}
 }
 
 // wait blocks (via sleep) until a token is available, then records the call.
-// The sleep function is injected so tests never wait real minutes.
+// The availability check and the append happen in ONE critical section, so
+// concurrent waiters can never both pass the limit check and overshoot the
+// RPM cap (TOCTOU fix). The sleep function is injected so tests never wait
+// real minutes.
 func (r *slidingRPM) wait(ctx context.Context, sleep SleepFunc) error {
 	if sleep == nil {
 		sleep = realSleep
@@ -71,22 +84,21 @@ func (r *slidingRPM) wait(ctx context.Context, sleep SleepFunc) error {
 			}
 		}
 		r.calls = kept
-		var wait time.Duration
-		if len(r.calls) >= r.limit {
-			// The oldest recorded call ages out at oldest + window.
-			wait = r.calls[0].Add(r.window).Sub(now)
-			if wait < 0 {
-				wait = 0
+		if len(r.calls) < r.limit {
+			r.calls = append(r.calls, now)
+			if r.admit != nil {
+				r.admit(len(r.calls))
 			}
-		}
-		r.mu.Unlock()
-
-		if wait <= 0 {
-			r.mu.Lock()
-			r.calls = append(r.calls, r.now())
 			r.mu.Unlock()
 			return nil
 		}
+		// The oldest recorded call ages out at oldest + window.
+		wait := r.calls[0].Add(r.window).Sub(now)
+		if wait < 0 {
+			wait = 0
+		}
+		r.mu.Unlock()
+
 		if err := sleep(ctx, wait); err != nil {
 			return err
 		}
@@ -97,6 +109,9 @@ func (r *slidingRPM) wait(ctx context.Context, sleep SleepFunc) error {
 //   - a buffered semaphore caps in-flight calls at MaxConcurrency (default 2);
 //   - a sliding one-minute window caps calls at MaxRPM (default 8).
 //
+// Acquire takes the concurrency slot FIRST and then the RPM token. If the RPM
+// wait fails (e.g. context cancellation), the concurrency slot is released so
+// a cancelled attempt leaks neither a semaphore slot nor an RPM quota.
 // Acquire returns a release function the caller defers. The gate performs no
 // I/O itself; the clock and sleep are injectable for deterministic tests.
 type ModelGate struct {
@@ -126,21 +141,19 @@ func NewModelGate(maxConcurrency, maxRPM int, now ClockFunc, sleep SleepFunc) *M
 // Concurrency returns the configured in-flight cap.
 func (g *ModelGate) Concurrency() int { return cap(g.sem) }
 
-// Acquire waits for an RPM token and then for a concurrency slot. On success
-// the returned release must be called when the model call finishes.
+// Acquire waits for a concurrency slot and then an RPM token. On success the
+// returned release must be called when the model call finishes.
 func (g *ModelGate) Acquire(ctx context.Context) (func(), error) {
-	if err := g.rpm.wait(ctx, g.sleep); err != nil {
-		return nil, err
-	}
 	select {
 	case g.sem <- struct{}{}:
-		return func() { <-g.sem }, nil
 	case <-ctx.Done():
-		// RPM token was consumed; the sliding window records it only inside
-		// wait() on success, so a cancellation before the semaphore does not
-		// leave a recorded call.
 		return nil, ctx.Err()
 	}
+	if err := g.rpm.wait(ctx, g.sleep); err != nil {
+		<-g.sem
+		return nil, err
+	}
+	return func() { <-g.sem }, nil
 }
 
 // activeCalls is a test/observability helper reporting the current semaphore

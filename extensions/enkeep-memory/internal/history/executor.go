@@ -81,9 +81,18 @@ type ExecConfig struct {
 	MemoryYieldMiB int64
 	MemorySample   MemorySampler
 
-	// MaxUnitsPerRun bounds the ranked batch of one round (default 60, aligned
-	// with the H0 MaxDaysPerNight default). Remaining items stay pending.
+	// MaxUnitsPerRun bounds the ranked EXECUTION batch of one round (default
+	// 60, aligned with the H0 MaxDaysPerNight default). Remaining items stay
+	// pending for later rounds.
 	MaxUnitsPerRun int
+
+	// RankScanLimit bounds the larger deterministic SCAN window used to compute
+	// WP-3.2 priority signals before the four-level ranking and the top
+	// MaxUnitsPerRun execution cut. It defaults to max(MaxUnitsPerRun*8, 500):
+	// enough to lift early high-priority units out of a multi-year backlog,
+	// while each scanned day's full text is released immediately so the
+	// planning phase never retains hundreds of KBDay pages in memory.
+	RankScanLimit int
 
 	// Pilot scope (ModePilot): only items whose month is in PilotMonths or
 	// whose chat is in PilotChats are processed. Empty lists mean no
@@ -165,6 +174,9 @@ func (c ExecConfig) withDefaults() ExecConfig {
 	if c.MaxUnitsPerRun <= 0 {
 		c.MaxUnitsPerRun = 60
 	}
+	if c.RankScanLimit <= 0 {
+		c.RankScanLimit = max(c.MaxUnitsPerRun*8, 500)
+	}
 	if c.Language == "" {
 		c.Language = "en"
 	}
@@ -213,6 +225,7 @@ type ExecReport struct {
 	DeferredWindow    bool `json:"deferred_window"`
 
 	BaselineHistoryItems int `json:"baseline_history_items"`
+	Scanned              int `json:"scanned"`
 	Planned              int `json:"planned"`
 	Processed            int `json:"processed"`
 	Shadow               int `json:"shadow"`
@@ -374,30 +387,26 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	rep.BaselineHistoryItems = len(historyItems)
 	scoped := filterPilotScope(historyItems, cfg)
 
-	// Bound the planning/processing batch to the per-run budget, taking the
-	// queue's stable baseline order (newest-day-first) as the candidate window.
-	candidates := scoped
-	if len(candidates) > cfg.MaxUnitsPerRun {
-		candidates = candidates[:cfg.MaxUnitsPerRun]
+	// Planning scan: walk a BOUNDED window of the baseline order and extract
+	// only lightweight priority signals. Each day's full KBDay text is used
+	// for the scan and then released (never retained in a dayCache), so the
+	// planning phase cannot pin hundreds of day pages against the 240 MiB
+	// yield line. The four-level ranker then promotes high-priority units
+	// (correction/conflict, core-slot vacancy, event lexicon) from anywhere in
+	// the scan window before the execution cut.
+	scanWindow := scoped
+	if len(scanWindow) > cfg.RankScanLimit {
+		scanWindow = scanWindow[:cfg.RankScanLimit]
 	}
-	if len(candidates) == 0 {
-		return finish(), nil
-	}
-
-	// Planning pass: read each candidate day once (cached for processing),
-	// compute deterministic priority signals and rank the batch.
-	dayCache := map[string]KBDay{}
-	signalFn := func(it QueueItem) QueuePrioritySignal {
+	rep.Scanned = len(scanWindow)
+	signals := make(map[string]QueuePrioritySignal, len(scanWindow))
+	for _, it := range scanWindow {
 		key := QueueKey(it.Chat, it.Day, it.Fingerprint)
-		day, ok := dayCache[key]
-		if !ok {
-			d, derr := deps.KB.ReadDay(ctx, it.Chat, it.Day)
-			if derr != nil {
-				addError("read day for ranking %s/%s: %v", it.Chat, it.Day, derr)
-				return QueuePrioritySignal{}
-			}
-			day = d
-			dayCache[key] = d
+		day, derr := deps.KB.ReadDay(ctx, it.Chat, it.Day)
+		if derr != nil {
+			addError("scan day for priority %s/%s: %v", it.Chat, it.Day, derr)
+			signals[key] = QueuePrioritySignal{}
+			continue
 		}
 		text := strings.Join(CanonicalDayLines(day.Messages), "\n")
 		sig := ScanEventSignals(text)
@@ -408,10 +417,41 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		if cfg.VacantSlots != nil {
 			ps.CoreSlotVacancy = UnitCoreVacancy(text, cfg.VacantSlots())
 		}
-		return ps
+		signals[key] = ps
+		// day and text are local to this iteration and become unreachable here.
 	}
-	ranked := RankQueueDetailed(candidates, signalFn, cfg.EventPriorityEnabled)
+	signalFn := func(it QueueItem) QueuePrioritySignal {
+		if s, ok := signals[QueueKey(it.Chat, it.Day, it.Fingerprint)]; ok {
+			return s
+		}
+		return QueuePrioritySignal{}
+	}
+	rankedScanned := RankQueueDetailed(scanWindow, signalFn, cfg.EventPriorityEnabled)
+
+	// Shadow rounds must make cumulative progress: units that already have an
+	// extraction-done marker are not re-executed (their archived answers are
+	// re-settled via ReplayArchiveMonth or picked up by a later pilot/active
+	// mode transition). This lets many shadow rounds cover a large backlog
+	// without replaying the same first batch or appending duplicate markers.
+	ranked := make([]RankedQueueItem, 0, len(rankedScanned))
+	for _, r := range rankedScanned {
+		if cfg.Mode == ModeShadow {
+			has, herr := done.Has(QueueKey(r.Item.Chat, r.Item.Day, r.Item.Fingerprint))
+			if herr != nil {
+				addError("done filter %s: %v", r.Item.Chat, herr)
+			} else if has {
+				continue
+			}
+		}
+		ranked = append(ranked, r)
+	}
+	if len(ranked) > cfg.MaxUnitsPerRun {
+		ranked = ranked[:cfg.MaxUnitsPerRun]
+	}
 	rep.Planned = len(ranked)
+	if len(ranked) == 0 {
+		return finish(), nil
+	}
 
 	gate := NewModelGate(cfg.MaxConcurrency, cfg.MaxRPM, cfg.Now, cfg.Sleep)
 	var modelCalls atomic.Int64
@@ -420,6 +460,12 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	var memPeak atomic.Int64
 	var memYields atomic.Int64
 	memPeak.Store(rep.MemoryPeakMiB)
+	// commitMu serializes the state-touching tail (population read + settle +
+	// sink commit + queue Ack) across workers. The production store.State is
+	// not thread-safe and two workers settling the same slot must observe each
+	// other's committed population; the slow model calls and archive appends
+	// stay concurrent outside this lock.
+	var commitMu sync.Mutex
 
 	processOne := func(r RankedQueueItem) UnitOutcome {
 		it := r.Item
@@ -430,20 +476,13 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		// Per-unit memory check: yield and leave the item pending.
 		if yield, miB := guard.ShouldYield(); yield {
 			ys.trigger("memory_pressure")
-			for {
-				cur := memPeak.Load()
-				if miB <= cur || memPeak.CompareAndSwap(cur, miB) {
-					break
-				}
-			}
+			recordMemPeak(&memPeak, miB)
 			memYields.Add(1)
 			oc.Status = "yielded"
 			oc.Reason = "memory_pressure"
 			return oc
 		}
-		if miB := cfg.MemorySample(); miB > memPeak.Load() {
-			memPeak.Store(miB)
-		}
+		recordMemPeak(&memPeak, cfg.MemorySample())
 		// Per-unit daily-lane yield signal.
 		if cfg.YieldCheck != nil {
 			if y, reason := cfg.YieldCheck(ctx); y {
@@ -467,11 +506,14 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		var raw string
 		replayed := false
 		archiveKey := ArchiveKeyFor(it.Chat, it.Day, it.Fingerprint)
+		var existingRec ExtractDoneRecord
+		hadDone := false
 
 		// 1. Extraction-done marker → zero-model archive replay.
 		if rec, has, derr := done.Latest(it.Chat, it.Day, it.Fingerprint); derr != nil {
 			addError("done lookup %s: %v", oc.Key, derr)
 		} else if has {
+			existingRec, hadDone = rec, true
 			if text, aerr := loadArchivedAnswer(deps.Store, rec.Month, rec.ArchiveKey); aerr == nil && text != "" {
 				raw = text
 				replayed = true
@@ -489,15 +531,13 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 				oc.Error = "history executor: model caller not configured"
 				return oc
 			}
-			day, ok := dayCache[oc.Key]
-			if !ok {
-				d, derr := deps.KB.ReadDay(ctx, it.Chat, it.Day)
-				if derr != nil {
-					oc.Status = "error"
-					oc.Error = derr.Error()
-					return oc
-				}
-				day = d
+			// Only the selected batch's days are read here (the planning scan
+			// released its copies); at most MaxUnitsPerRun reads per round.
+			day, derr := deps.KB.ReadDay(ctx, it.Chat, it.Day)
+			if derr != nil {
+				oc.Status = "error"
+				oc.Error = derr.Error()
+				return oc
 			}
 			in := BuildDailyInput(it, day, "", cfg.Language)
 			req, rerr := RenderContractRequest(it, in)
@@ -553,6 +593,13 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			return oc
 		}
 
+		// 4-6. State-touching tail serialized across workers: population read,
+		// pure settlement, done marker, sink commit and queue Ack all run under
+		// commitMu so the non-thread-safe production store sees a consistent
+		// order and two workers on the same slot observe each other's commit.
+		commitMu.Lock()
+		defer commitMu.Unlock()
+
 		// 4. Settle through the shared pure settler with the existing population.
 		var population []*entry.Entry
 		if cfg.Population != nil {
@@ -576,21 +623,27 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		oc.Current = cur
 		oc.Historical = hist
 
-		// 5. Durable extraction-done marker (separate from queue ack).
-		doneRec := ExtractDoneRecord{
-			Key: oc.Key, Chat: it.Chat, Day: it.Day, Fingerprint: it.Fingerprint,
-			Batch: it.Batch, Mode: string(cfg.Mode), At: nowRFCUnit,
-			Month: month, ArchiveKey: archiveKey, AnswerBytes: len(raw),
-			Observations: p.Observations, NonRealFiltered: p.NonRealFiltered,
-			Entries: len(p.Entries), Slots: len(p.SlotResults),
-			ModelCalls: oc.ModelCalls, Replayed: replayed,
+		// 5. Durable extraction-done marker (separate from queue ack). A fresh
+		// extraction always records one; a replay only records a mode-transition
+		// marker (e.g. shadow -> pilot/active) so repeated same-mode replays do
+		// not append duplicate lines.
+		appendMarker := !replayed || (hadDone && existingRec.Mode != string(cfg.Mode))
+		if appendMarker {
+			doneRec := ExtractDoneRecord{
+				Key: oc.Key, Chat: it.Chat, Day: it.Day, Fingerprint: it.Fingerprint,
+				Batch: it.Batch, Mode: string(cfg.Mode), At: nowRFCUnit,
+				Month: month, ArchiveKey: archiveKey, AnswerBytes: len(raw),
+				Observations: p.Observations, NonRealFiltered: p.NonRealFiltered,
+				Entries: len(p.Entries), Slots: len(p.SlotResults),
+				ModelCalls: oc.ModelCalls, Replayed: replayed,
+			}
+			if derr := done.Append(doneRec); derr != nil {
+				oc.Status = "error"
+				oc.Error = "write done marker: " + derr.Error()
+				return oc
+			}
+			doneMarked.Add(1)
 		}
-		if derr := done.Append(doneRec); derr != nil {
-			oc.Status = "error"
-			oc.Error = "write done marker: " + derr.Error()
-			return oc
-		}
-		doneMarked.Add(1)
 
 		// 6. Commit to memory state only outside shadow; then Ack the queue.
 		if cfg.Mode == ModeShadow {
@@ -722,11 +775,14 @@ func loadArchivedAnswer(store *Store, month, key string) (string, error) {
 	return found, nil
 }
 
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
+// recordMemPeak atomically raises the shared peak-memory counter to miB.
+func recordMemPeak(peak *atomic.Int64, miB int64) {
+	for {
+		cur := peak.Load()
+		if miB <= cur || peak.CompareAndSwap(cur, miB) {
+			return
+		}
 	}
-	return b
 }
 
 // sortedOutcomeKeys is a test/report helper kept for deterministic ordering
