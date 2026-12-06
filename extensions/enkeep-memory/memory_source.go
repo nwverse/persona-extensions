@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -190,6 +191,11 @@ func (a *app) invalidateMemoryCaches() {
 		a.c.St.LiveDelta().ClearOverlayCache()
 	}
 	memsrc.ClearPagePoolCache()
+	// Drop the process-local W2 freeze dedup cache; the on-disk freeze ledger
+	// and frozen surface remain the durable same-day snapshot.
+	a.w2FreezeMu.Lock()
+	a.w2FreezeCache = nil
+	a.w2FreezeMu.Unlock()
 }
 
 func (a *app) liveDeltaGen() uint64 {
@@ -876,10 +882,11 @@ func w2IsSelfCoreSlot(slot string) bool {
 	return ok
 }
 
-// w2CoreCorrectionSeq counts append-only correction-log events touching the
-// user's self core slots. It is the monotonic C0/C1 break signal for the
-// WP-2.3 freeze gate (correct/tombstone/untombstone events all append in order;
-// a new core event means the frozen projection may be stale).
+// w2CoreCorrectionSeq counts append-only freeze-breaking correction-log events
+// touching the user's self core slots: explicit correct (C1), tombstone and
+// untombstone governance events. Ordinary typed chat fluctuations never append
+// to corrections.jsonl, so they do not advance this sequence; the companion
+// memsrc.CoreCorrectionSignature narrows the content break to C0/C1 currents.
 func w2CoreCorrectionSeq(dir string) int {
 	evs, _, err := store.LoadCorrections(dir)
 	if err != nil {
@@ -887,6 +894,11 @@ func w2CoreCorrectionSeq(dir string) int {
 	}
 	n := 0
 	for _, ev := range evs {
+		switch ev.Type {
+		case settle.CorrectionCorrect, settle.CorrectionTombstone, settle.CorrectionUntombstone:
+		default:
+			continue
+		}
 		if w2IsSelfCoreSlot(ev.Slot) {
 			n++
 		}
@@ -1234,8 +1246,12 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 					if n == nil || n.Type != "task" || n.MergedInto != "" {
 						continue
 					}
+					// Only tasks explicitly attributed to THIS project count.
+					// A task without a project attribute is unattributed and must
+					// not be counted into every project (round-1 P0-1); tasks
+					// attributed to another project are skipped too.
 					proj := strings.TrimSpace(n.Attrs["project"])
-					if proj != "" && !strings.EqualFold(proj, name) {
+					if proj == "" || !strings.EqualFold(proj, name) {
 						continue
 					}
 					switch strings.ToLower(strings.TrimSpace(n.Attrs["status"])) {
@@ -1262,13 +1278,54 @@ func buildW2AtlasInput(st *store.State, ov *overview.State, led *ledger.State, l
 	return in
 }
 
+// w2FreezeCacheEntry is the process-local dedup of one frozen W2 surface for a
+// freeze key (natural day + core correction sequence + memory-cache generation).
+type w2FreezeCacheEntry struct {
+	key     string
+	surface *memsrc.W2Surface
+}
+
+// memCacheGeneration returns the monotonic memory-cache generation under its
+// RLock. It is a cheap state-revision signal: invalidateMemoryCaches bumps it
+// and clears the W2 freeze cache.
+func (a *app) memCacheGeneration() uint64 {
+	if a == nil {
+		return 0
+	}
+	a.memCacheMu.RLock()
+	defer a.memCacheMu.RUnlock()
+	return a.memCache.gen
+}
+
 // w2FrozenSurface compiles the W2 surface for the current state and applies the
-// WP-2.3 freeze gate. On a same-day reuse decision with a readable frozen
-// sidecar it returns a surface carrying the frozen wire entries (the fresh
-// structured reports are still built for the caller's diagnostics); on publish
-// it persists the ledger and the frozen entries atomically.
+// WP-2.3 freeze gate. Concurrent memory.entries pages serialize on
+// w2FreezeMu and reuse the process-local cache for the same freeze key, so a
+// 38-page hub read compiles once instead of 38 times and cannot race the freeze
+// sidecars. Only the first call per key compiles and persists; a new day, a
+// new core C0/C1 correction event, or a cache invalidation is a cache miss.
 func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.W2Surface, error) {
 	dir := strings.TrimSpace(a.c.St.Dir)
+	corrSeq := w2CoreCorrectionSeq(dir)
+	gen := a.memCacheGeneration()
+	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10)
+
+	a.w2FreezeMu.Lock()
+	defer a.w2FreezeMu.Unlock()
+	if a.w2FreezeCache != nil && a.w2FreezeCache.key == cacheKey && a.w2FreezeCache.surface != nil {
+		return a.w2FreezeCache.surface, nil
+	}
+
+	served, err := a.compileAndFreezeW2Surface(st, day, extras, dir, corrSeq)
+	if err != nil {
+		return nil, err
+	}
+	a.w2FreezeCache = &w2FreezeCacheEntry{key: cacheKey, surface: served}
+	return served, nil
+}
+
+// compileAndFreezeW2Surface runs the full deterministic projection and applies
+// the durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
+func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int) (*memsrc.W2Surface, error) {
 	lang := a.prefLang()
 	slotInputs := w2SlotInputsFromState(st, dir, day)
 	var ovSnap *overview.State
@@ -1287,14 +1344,18 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 		Atlas:          atlasIn,
 		CoreCandidates: coreCands,
 	})
+	// The same-day freeze break tracks only C0/C1-grade core changes (the
+	// append-only correction sequence only advances on
+	// correct/tombstone/untombstone governance events). Ordinary C2 typed
+	// fluctuations do not move this signature and keep the frozen snapshot.
+	coreSig := memsrc.CoreCorrectionSignature(slotInputs)
 
-	corrSeq := w2CoreCorrectionSeq(dir)
 	ledger, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
 		log.Printf("enkeep-memory: load resident-freeze ledger: %v", err)
 		ledger = &memsrc.FreezeLedger{}
 	}
-	dec := ledger.Evaluate(day, surf.CoreSig, corrSeq)
+	dec := ledger.Evaluate(day, coreSig, corrSeq)
 	if !dec.Publish {
 		if frozen, ferr := memsrc.LoadFrozenSurface(dir); ferr == nil && frozen != nil && frozen.Day == day && len(frozen.Entries) > 0 {
 			surf.Entries = frozen.Entries
@@ -1306,7 +1367,7 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 	}
 
 	nowRFC := time.Now().UTC().Format(time.RFC3339)
-	ledger.Commit(day, surf.CoreSig, surf.SurfaceHash, nowRFC, corrSeq, dec.Reason)
+	ledger.Commit(day, coreSig, surf.SurfaceHash, nowRFC, corrSeq, dec.Reason)
 	if err := memsrc.SaveFreezeLedger(dir, ledger); err != nil {
 		log.Printf("enkeep-memory: save resident-freeze ledger: %v", err)
 	}

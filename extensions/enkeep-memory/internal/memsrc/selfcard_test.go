@@ -210,3 +210,24 @@ func TestCoreSlotSignatureCoversNonProjectedSlots(t *testing.T) {
 		t.Fatal("signature must include non-projected core slot changes")
 	}
 }
+
+// Round-1 P0-2B: the narrow freeze signature tracks only C0/C1 currents; a
+// change between two ordinary C2 typed values must not move it, while a C1
+// correction or C0 confirmation must.
+func TestCoreCorrectionSignatureOnlyTracksC0C1(t *testing.T) {
+	mk := func(ch entry.Channel, value string) []SelfCardSlotInput {
+		return []SelfCardSlotInput{w2TestSlotInput("loc.city",
+			w2TestCurrent("loc.city", value, "q", "2026-11", ch, true))}
+	}
+	c2a := CoreCorrectionSignature(mk(entry.ChannelTyped, "Riverton"))
+	c2b := CoreCorrectionSignature(mk(entry.ChannelTyped, "Lakeview"))
+	if c2a != c2b {
+		t.Fatal("C2 typed value changes must not move the C0/C1 freeze signature")
+	}
+	if c1 := CoreCorrectionSignature(mk(entry.ChannelCorrect, "Lakeview")); c1 == c2a {
+		t.Fatal("a C1 correction must move the C0/C1 freeze signature")
+	}
+	if c0 := CoreCorrectionSignature(mk(entry.ChannelConfirm, "Riverton")); c0 == c2a {
+		t.Fatal("a C0 confirmation must move the C0/C1 freeze signature")
+	}
+}

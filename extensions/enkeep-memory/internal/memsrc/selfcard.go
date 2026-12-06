@@ -246,37 +246,42 @@ func projectSlotValue(spec settle.SlotSpec, cvs []settle.CurrentValue, zh bool) 
 	return value, qual, source
 }
 
-// renderSelfCardLine renders one wire line. The qualifier and source tag are
-// parenthesized caliber/source suffixes; when either is empty the corresponding
-// segment is omitted (the WP-2.4 gate counts the structured missing field).
-func renderSelfCardLine(label, value, qual, source string, zh bool) string {
-	var b strings.Builder
-	b.WriteString(label)
+// renderSelfCardLineBounded renders one wire line within maxBytes while
+// preserving the complete label prefix and the full qual/source suffix. Only
+// the middle slot value is UTF-8-safe truncated (with an ellipsis when too
+// long), so a long value can never clip the caliber/source labels off the
+// rendered Text (round-1 P0-3A).
+func renderSelfCardLineBounded(label, value, qual, source string, zh bool, maxBytes int) string {
+	prefix := label
 	if zh {
-		b.WriteString("：")
+		prefix += "："
 	} else {
-		b.WriteString(": ")
+		prefix += ": "
 	}
-	b.WriteString(value)
-	var tail []string
+	var parts []string
 	if q := strings.TrimSpace(qual); q != "" {
-		tail = append(tail, q)
+		parts = append(parts, q)
 	}
 	if s := strings.TrimSpace(source); s != "" {
-		tail = append(tail, s)
+		parts = append(parts, s)
 	}
-	if len(tail) > 0 {
+	tail := ""
+	if len(parts) > 0 {
 		if zh {
-			b.WriteString("（")
-			b.WriteString(strings.Join(tail, " · "))
-			b.WriteString("）")
+			tail = "（" + strings.Join(parts, " · ") + "）"
 		} else {
-			b.WriteString(" (")
-			b.WriteString(strings.Join(tail, "; "))
-			b.WriteString(")")
+			tail = " (" + strings.Join(parts, "; ") + ")"
 		}
 	}
-	return b.String()
+	valueRoom := maxBytes - len(prefix) - len(tail)
+	clipped := value
+	switch {
+	case valueRoom <= 0:
+		clipped = ""
+	case len(value) > valueRoom:
+		clipped = clipUTF8BytesEllipsis(value, valueRoom)
+	}
+	return prefix + clipped + tail
 }
 
 // BuildSelfCard projects the locked projected core slots from settled
@@ -314,8 +319,22 @@ func BuildSelfCard(inputs []SelfCardSlotInput, lang string) SelfCard {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
+		// P0-3B: legacy confirmed slots (e.g. an old city/team row) may carry
+		// no explicit caliber. A deterministic semantic fallback keeps every
+		// card line stably qualified; the WP-2.4 gate still rejects a
+		// hand-built line whose Qual/SourceLabel fields are empty.
+		if strings.TrimSpace(qual) == "" {
+			if zh {
+				qual = "现行口径"
+			} else {
+				qual = "current"
+			}
+		}
 		label := selfCardLabel(spec.Slot, lang)
-		text := clipUTF8BytesEllipsis(renderSelfCardLine(label, value, qual, source, zh), SelfCardLineMaxBytes)
+		// P0-3A: truncate only the middle value. The label prefix and the
+		// full "(qual · source)" suffix are reserved in the byte budget, so
+		// the rendered Text always retains the caliber and source labels.
+		text := renderSelfCardLineBounded(label, value, qual, source, zh, SelfCardLineMaxBytes)
 		wire := len(text) + residentOverhead
 		if len(card.Lines) >= SelfCardMaxLines || bytes+wire > SelfCardMaxBytes {
 			card.DroppedSlots = append(card.DroppedSlots, spec.Slot)
@@ -358,6 +377,42 @@ func CoreSlotSignature(inputs []SelfCardSlotInput) string {
 		h.Write([]byte{0})
 		for _, cv := range in.Decision.Current {
 			if !cv.Confirmed {
+				continue
+			}
+			h.Write([]byte(strings.TrimSpace(cv.Value)))
+			h.Write([]byte{0x1f})
+		}
+		h.Write([]byte{0xff})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// CoreCorrectionSignature is the narrow freeze-break signature: it hashes only
+// adjudicated current core-slot values whose winning channel is C0 confirm or
+// C1 correct. Ordinary C2 typed (and lower) intraday fluctuations do not move
+// it, so they keep the same-day frozen snapshot; a C0 confirmation or a C1
+// correction that changes a core value moves it and breaks the freeze
+// (round-1 P0-2B). It covers all 15 core rows, including the non-projected
+// sensitive family slots.
+func CoreCorrectionSignature(inputs []SelfCardSlotInput) string {
+	h := sha256.New()
+	keys := make([]string, 0, len(inputs))
+	byKey := map[string]SelfCardSlotInput{}
+	for _, in := range inputs {
+		key := strings.ToLower(settle.StripNamespace(in.Spec.Slot))
+		keys = append(keys, key)
+		byKey[key] = in
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		in := byKey[key]
+		h.Write([]byte(key))
+		h.Write([]byte{0})
+		for _, cv := range in.Decision.Current {
+			if !cv.Confirmed {
+				continue
+			}
+			if cv.Channel != entry.ChannelConfirm && cv.Channel != entry.ChannelCorrect {
 				continue
 			}
 			h.Write([]byte(strings.TrimSpace(cv.Value)))

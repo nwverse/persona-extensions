@@ -124,13 +124,12 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 
 	coreRules := append([]Candidate(nil), in.CoreCandidates...)
 	coreEntries := make([]Entry, 0, len(coreRules))
-	coreBytes := 0
 	for i, c := range coreRules {
 		text := strings.TrimSpace(c.Text)
 		if text == "" {
 			continue
 		}
-		e := Entry{
+		coreEntries = append(coreEntries, Entry{
 			ID:       c.ID,
 			Text:     text,
 			Facet:    c.Facet,
@@ -138,9 +137,7 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 			Standing: true,
 			Rank:     W2CoreRankBase - i,
 			Subjects: Core15WeldSubjects(c.Subjects, c.AnchorTerms),
-		}
-		coreEntries = append(coreEntries, e)
-		coreBytes += len(e.Text) + residentOverhead
+		})
 	}
 
 	selfEntries := make([]Entry, 0, len(card.Lines))
@@ -172,10 +169,27 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 	entries = append(entries, coreEntries...)
 	entries = append(entries, atlasEntries...)
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Rank > entries[j].Rank })
+	// P1-1: deterministic outer 8192 B backstop. The per-segment caps
+	// (self 1200, core 1600 via SelectCore15, atlas 4096) already keep the
+	// normal assembly under the limit; this trims lowest-priority tails if a
+	// future input ever exceeds the outer cap: atlas non-tool rows first
+	// (the two data-guide lines are preserved), then core tail rows.
+	entries = enforceW2OuterCap(entries)
 
-	selfBytes := card.Bytes
-	atlasBytes := atlas.Bytes
-	total := selfBytes + coreBytes + atlasBytes
+	var seg [3]int
+	total := 0
+	for _, e := range entries {
+		sz := len(e.Text) + residentOverhead
+		total += sz
+		switch {
+		case strings.HasPrefix(e.ID, "w2:selfcard:"):
+			seg[0] += sz
+		case strings.HasPrefix(e.ID, "w2:atlas:"):
+			seg[2] += sz
+		default:
+			seg[1] += sz
+		}
+	}
 
 	surf := &W2Surface{
 		AsOf:          strings.TrimSpace(in.AsOfDay),
@@ -185,12 +199,65 @@ func CompileW2Surface(in W2CompileInput) *W2Surface {
 		CoreRules:     coreRules,
 		CoreValues:    coreValues,
 		Entries:       entries,
-		SegmentBytes:  [3]int{selfBytes, coreBytes, atlasBytes},
+		SegmentBytes:  seg,
 		ResidentBytes: total,
 		CoreSig:       CoreSlotSignature(in.SlotInputs),
 	}
 	surf.SurfaceHash = hashW2Surface(surf)
 	return surf
+}
+
+// w2AtlasEntrySection parses the section tag from a W2 atlas entry ID of the
+// form "w2:atlas:<section>:<nn>".
+func w2AtlasEntrySection(id string) string {
+	rest, ok := strings.CutPrefix(id, "w2:atlas:")
+	if !ok {
+		return ""
+	}
+	section, _, _ := strings.Cut(rest, ":")
+	return section
+}
+
+// enforceW2OuterCap trims rank-sorted W2 entries from the lowest-priority tail
+// until the wire measure is at most GateResidentBytesLimit. Removal order:
+// atlas non-tool rows (newest/lowest atlas ranks first), then core rows, then
+// any remaining atlas rows (including the two tool guides), then self-card
+// rows as a last resort. It never removes an entry while the total already
+// fits.
+func enforceW2OuterCap(entries []Entry) []Entry {
+	wire := func(es []Entry) int {
+		n := 0
+		for _, e := range es {
+			n += len(e.Text) + residentOverhead
+		}
+		return n
+	}
+	for wire(entries) > GateResidentBytesLimit && len(entries) > 0 {
+		idx := -1
+		// 1. Last atlas entry that is not a tool-guide line.
+		for i := len(entries) - 1; i >= 0; i-- {
+			id := entries[i].ID
+			if strings.HasPrefix(id, "w2:atlas:") && w2AtlasEntrySection(id) != "tools" {
+				idx = i
+				break
+			}
+		}
+		// 2. Last core entry (core IDs are raw rule/entry ids without the w2: prefix).
+		if idx < 0 {
+			for i := len(entries) - 1; i >= 0; i-- {
+				if !strings.HasPrefix(entries[i].ID, "w2:") {
+					idx = i
+					break
+				}
+			}
+		}
+		// 3. Any remaining tail entry (atlas tools, then self card).
+		if idx < 0 {
+			idx = len(entries) - 1
+		}
+		entries = append(entries[:idx], entries[idx+1:]...)
+	}
+	return entries
 }
 
 // hashW2Surface fingerprints the emitted wire entries (id + text + rank).
@@ -326,9 +393,15 @@ func RunExitGate(surf *W2Surface) ExitGateReport {
 		var absent []string
 		if strings.TrimSpace(l.Qual) == "" {
 			absent = append(absent, "qual")
+		} else if !strings.Contains(l.Text, strings.TrimSpace(l.Qual)) {
+			// The structured field is present but the rendered wire line lost
+			// it to truncation (round-1 P0-3A backstop).
+			absent = append(absent, "qual_in_text")
 		}
 		if strings.TrimSpace(l.SourceLabel) == "" {
 			absent = append(absent, "source_label")
+		} else if !strings.Contains(l.Text, strings.TrimSpace(l.SourceLabel)) {
+			absent = append(absent, "source_label_in_text")
 		}
 		if len(absent) > 0 {
 			missing++

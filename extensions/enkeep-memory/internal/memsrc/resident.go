@@ -2978,6 +2978,11 @@ func SelectCore15(cands []Candidate) []Candidate {
 		pool = append(pool, c)
 	}
 	sort.SliceStable(pool, func(i, j int) bool { return core15Less(pool[i], pool[j]) })
+	// Round-1 P1-2: collapse the same rule arriving through multiple carriers
+	// (a curated state entry and a ledger item with verbatim-identical text)
+	// before the count/byte caps, so a duplicate cannot occupy two of the 15
+	// nucleus slots. The first (highest-priority) occurrence is kept.
+	pool = core15DedupCarriers(pool)
 
 	chosen := pool
 	if len(chosen) > Core15MaxRules {
@@ -3000,6 +3005,93 @@ func SelectCore15(cands []Candidate) []Candidate {
 		break
 	}
 	return chosen
+}
+
+// core15DedupCarriers removes cross-carrier duplicates from a priority-sorted
+// candidate list, keeping the first (highest-priority) occurrence. Two
+// candidates are the same rule when their rendered bodies match after stripping
+// leading section tags and normalizing whitespace / full-half-width
+// punctuation, or when they share a non-empty LedgerRef. This fixes the
+// offline-drill defect where the state and ledger carriers of one rule were
+// both selected and occupied two of the 15 slots (round-1 P1-2).
+func core15DedupCarriers(cs []Candidate) []Candidate {
+	bodySeen := map[string]bool{}
+	refSeen := map[string]bool{}
+	out := make([]Candidate, 0, len(cs))
+	for _, c := range cs {
+		bodyKey := core15DedupBodyKey(c.Text)
+		refKey := strings.ToLower(strings.TrimSpace(c.LedgerRef))
+		if bodyKey != "" && bodySeen[bodyKey] {
+			continue
+		}
+		if refKey != "" && refSeen[refKey] {
+			continue
+		}
+		if bodyKey != "" {
+			bodySeen[bodyKey] = true
+		}
+		if refKey != "" {
+			refSeen[refKey] = true
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// core15DedupBodyKey normalizes a rendered rule line for duplicate detection:
+// repeated leading section tags ([界]/[硬]/[原]/[契]/[画]) are stripped,
+// full-width punctuation and the ideographic space are folded to ASCII,
+// whitespace runs collapse and the result is lower-cased.
+func core15DedupBodyKey(text string) string {
+	t := strings.TrimSpace(text)
+	tags := []string{GuardrailTag, HardTag, PrincipleTag, ProfileTag, "[契]"}
+	for {
+		stripped := false
+		for _, tag := range tags {
+			if strings.HasPrefix(t, tag) {
+				t = strings.TrimSpace(strings.TrimPrefix(t, tag))
+				stripped = true
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	var b strings.Builder
+	for _, r := range t {
+		switch r {
+		case '　':
+			r = ' '
+		case '（':
+			r = '('
+		case '）':
+			r = ')'
+		case '：':
+			r = ':'
+		case '，':
+			r = ','
+		case '。':
+			r = '.'
+		case '；':
+			r = ';'
+		case '！':
+			r = '!'
+		case '？':
+			r = '?'
+		case '、':
+			r = ','
+		case '【':
+			r = '['
+		case '】':
+			r = ']'
+		case '“', '”':
+			r = '"'
+		case '‘', '’':
+			r = '\''
+		}
+		b.WriteRune(r)
+	}
+	return strings.ToLower(strings.Join(strings.Fields(b.String()), " "))
 }
 
 // Core15WeldSubjects deterministically welds subject terms onto a rule or fact record for the

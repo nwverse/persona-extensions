@@ -17,10 +17,10 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -116,24 +116,45 @@ func TestExitGateCLIHappyPath(t *testing.T) {
 	}
 }
 
-func TestExitGateCLILabelFailureReturnsSentinel(t *testing.T) {
+// TestExitGateCLIEmptyQualGetsFallback verifies the P0-3B semantic fallback:
+// a real legacy slot entry without an explicit Qual no longer fails the gate
+// through the pipeline — BuildSelfCard fills the deterministic "current"
+// caliber (English surface), and the rendered line keeps the source label.
+// The gate's hard rejection of a hand-built deficient line is covered in the
+// memsrc package TestExitGateFailureChecks.
+func TestExitGateCLIEmptyQualGetsFallback(t *testing.T) {
 	dir := w2CLIStateDir(t, false)
 	rep, err := runExitGate(dir, "en", "2026-12-05")
 	if err != nil {
 		t.Fatalf("runExitGate: %v", err)
 	}
-	// The name entry has an empty qualifier while the birth anchor keeps its
-	// own qualifier, so exactly one self-card line is missing labels.
-	if rep.Pass || rep.SelfCardLabelMissing != 1 {
-		t.Fatalf("expected 1 missing-label line and overall fail, got pass=%v missing=%d", rep.Pass, rep.SelfCardLabelMissing)
+	if !rep.Pass {
+		for _, c := range rep.Checks {
+			if !c.Pass {
+				t.Errorf("check %s failed: %s %v", c.ID, c.Message, c.Failures)
+			}
+		}
+		t.Fatalf("empty-qual legacy fixture should be healed by the qual fallback, report=%+v", rep)
 	}
 	c := w2CheckByName(rep, "selfcard_labels")
-	if c == nil || c.Pass || c.Actual != 1 || len(c.Failures) == 0 {
-		t.Fatalf("selfcard_labels check detail wrong: %+v", c)
+	if c == nil || !c.Pass || c.Actual != 0 {
+		t.Fatalf("selfcard_labels check should pass after fallback: %+v", c)
 	}
-	err = exitGateCmd([]string{"-state", dir, "-lang", "en"})
-	if !errors.Is(err, ErrExitGateFailed) {
-		t.Fatalf("exitGateCmd failure error = %v, want ErrExitGateFailed", err)
+
+	// The CLI command prints the report and returns nil on a passing gate.
+	if err := exitGateCmd([]string{"-state", dir, "-lang", "en", "-today", "2026-12-05"}); err != nil {
+		t.Fatalf("exitGateCmd on healed fixture: %v", err)
+	}
+}
+
+// TestExitGateCmdMissingStateErrors verifies the CLI's error/non-zero path for
+// an unreadable state (main maps any returned error to exit code 1).
+func TestExitGateCmdMissingStateErrors(t *testing.T) {
+	if err := exitGateCmd([]string{"-state", t.TempDir(), "-lang", "en"}); err == nil {
+		t.Fatal("exitGateCmd on a directory without state.json must fail")
+	}
+	if err := exitGateCmd(nil); err == nil {
+		t.Fatal("exitGateCmd without -state must fail")
 	}
 }
 
@@ -413,4 +434,185 @@ func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
 	if !strings.Contains(line, "Ada Lovelace-Khan") {
 		t.Fatalf("self-card line missing corrected value: %q (dropped=%v)", line, card.DroppedSlots)
 	}
+}
+
+// TestBuildW2AtlasProjectTaskCounts is the round-1 P0-1 regression: task nodes
+// without an explicit project attribute must not be counted into every project,
+// and tasks attributed to another project must not leak across rows.
+func TestBuildW2AtlasProjectTaskCounts(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Exits = &entry.Exits{Projects: []entry.KBProject{
+		{ID: "p-atlas", Name: "Atlas Map"},
+		{ID: "p-other", Name: "Other Project"},
+	}}
+	st.S.Graph = &store.Graph{Nodes: map[string]*store.Node{
+		"t-atlas-done":   {ID: "t-atlas-done", Type: "task", Name: "atlas done", Status: "active", Attrs: map[string]string{"project": "Atlas Map", "status": "done"}},
+		"t-atlas-open":   {ID: "t-atlas-open", Type: "task", Name: "atlas open", Status: "active", Attrs: map[string]string{"project": "Atlas Map", "status": "open"}},
+		"t-unattributed": {ID: "t-unattributed", Type: "task", Name: "no project attr", Status: "active", Attrs: map[string]string{}},
+		"t-other-open":   {ID: "t-other-open", Type: "task", Name: "other open", Status: "active", Attrs: map[string]string{"project": "Other Project", "status": "open"}},
+		"t-merged":       {ID: "t-merged", Type: "task", Name: "merged", Status: "active", MergedInto: "n-1", Attrs: map[string]string{"project": "Atlas Map", "status": "open"}},
+	}}
+
+	in := buildW2AtlasInput(st.S, nil, nil, "en")
+	counts := map[string]memsrc.AtlasProjectRow{}
+	for _, p := range in.Projects {
+		counts[p.Name] = p
+	}
+	atlas, ok := counts["Atlas Map"]
+	if !ok {
+		t.Fatalf("Atlas Map project row missing: %+v", in.Projects)
+	}
+	if atlas.Active != 1 || atlas.Archived != 1 {
+		t.Fatalf("Atlas Map counts = active %d archived %d, want 1/1 (unattributed/other/merged excluded)", atlas.Active, atlas.Archived)
+	}
+	other, ok := counts["Other Project"]
+	if !ok {
+		t.Fatalf("Other Project row missing: %+v", in.Projects)
+	}
+	if other.Active != 1 || other.Archived != 0 {
+		t.Fatalf("Other Project counts = active %d archived %d, want 1/0", other.Active, other.Archived)
+	}
+}
+
+// TestW2FreezeConcurrentPagesSinglePublish is the round-1 P0-2A regression:
+// concurrent memory.entries-style W2 builds must serialize on the freeze lock,
+// share one cached surface and persist the freeze ledger exactly once.
+func TestW2FreezeConcurrentPagesSinglePublish(t *testing.T) {
+	t.Setenv(curate.SelfcardAtlasEnv, "")
+	a, st := toolApp(t)
+	st.S.Entries = map[string]*entry.Entry{
+		"e-name": {
+			ID: "e-name", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
+			Text: "My name is Ada Lovelace", Target: "Ada Lovelace", Qual: "synthetic caliber",
+			Flags: []string{"slot:identity.name"},
+			Evidence: []entry.Evidence{{
+				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-name", Day: "2026-11-02",
+				Ch: entry.ChannelTyped,
+			}},
+		},
+	}
+	a.c.Live = &curate.Live{}
+	a.c.Publish()
+	day := a.serviceAsOfDay()
+
+	const n = 8
+	var wg sync.WaitGroup
+	surfaces := make([]*memsrc.W2Surface, n)
+	errs := make([]error, n)
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer wg.Done()
+			surfaces[i], errs[i] = a.w2FrozenSurface(st.S, day, nil)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent w2FrozenSurface %d: %v", i, err)
+		}
+		if surfaces[i] == nil {
+			t.Fatalf("concurrent call %d returned nil surface", i)
+		}
+	}
+	firstIDs := w2EntryIDs(surfaces[0])
+	for i := 1; i < n; i++ {
+		if got := w2EntryIDs(surfaces[i]); strings.Join(got, ",") != strings.Join(firstIDs, ",") {
+			t.Fatalf("concurrent surface %d ids differ: %v vs %v", i, got, firstIDs)
+		}
+	}
+	ledger, err := memsrc.LoadFreezeLedger(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger.PublishCount != 1 {
+		t.Fatalf("concurrent builds must publish exactly once, got count=%d", ledger.PublishCount)
+	}
+}
+
+// TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot is the round-1 P0-2B
+// regression: an intraday C2 typed fill of a previously empty core slot does
+// not advance the correction sequence or move the C0/C1 signature; even after
+// a cache invalidation forces a rebuild, the durable same-day freeze is reused
+// and the new low-channel value is not served.
+func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
+	t.Setenv(curate.SelfcardAtlasEnv, "")
+	a, st := toolApp(t)
+	st.S.Entries = map[string]*entry.Entry{
+		"e-birth": {
+			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
+			Text: "I was born in 1990", Target: "1990", Qual: "stated birth year anchor",
+			Flags: []string{"slot:bio.birth_year"},
+			Evidence: []entry.Evidence{{
+				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",
+				Ch: entry.ChannelConfirm,
+			}},
+		},
+	}
+	a.c.Live = &curate.Live{}
+	a.c.Publish()
+	day := a.serviceAsOfDay()
+
+	first, err := a.w2FrozenSurface(st.S, day, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w2SurfaceHasValue(first, "Riverton") {
+		t.Fatal("initial surface must not contain the later city value")
+	}
+	ledger1, _ := memsrc.LoadFreezeLedger(st.Dir)
+	if ledger1.PublishCount != 1 {
+		t.Fatalf("initial publish count=%d want 1", ledger1.PublishCount)
+	}
+
+	// A same-day ordinary C2 typed statement fills an empty core slot. This is
+	// not a C0/C1 correction and writes no corrections.jsonl event.
+	st.S.Entries["e-city"] = &entry.Entry{
+		ID: "e-city", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
+		Text: "I live in Riverton", Target: "Riverton", Qual: "typed self report",
+		Flags: []string{"slot:loc.city"},
+		Evidence: []entry.Evidence{{
+			Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-city", Day: "2026-11-05",
+			Ch: entry.ChannelTyped,
+		}},
+	}
+	a.c.Publish()
+	// Simulate a write-path cache invalidation (marks/page actions/live delta
+	// all call invalidateMemoryCaches): the process cache is dropped, so the
+	// next read rebuilds and must still honor the durable same-day freeze.
+	a.invalidateMemoryCaches()
+
+	second, err := a.w2FrozenSurface(st.S, day, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w2SurfaceHasValue(second, "Riverton") {
+		t.Fatal("a same-day C2-only fluctuation must not break the frozen snapshot")
+	}
+	ledger2, _ := memsrc.LoadFreezeLedger(st.Dir)
+	if ledger2.PublishCount != 1 {
+		t.Fatalf("C2-only intraday change must not republish, count=%d", ledger2.PublishCount)
+	}
+}
+
+func w2EntryIDs(s *memsrc.W2Surface) []string {
+	ids := make([]string, 0, len(s.Entries))
+	for _, e := range s.Entries {
+		ids = append(ids, e.ID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func w2SurfaceHasValue(s *memsrc.W2Surface, value string) bool {
+	for _, e := range s.Entries {
+		if strings.Contains(e.Text, value) {
+			return true
+		}
+	}
+	return false
 }

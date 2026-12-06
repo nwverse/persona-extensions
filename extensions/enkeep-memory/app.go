@@ -37,38 +37,46 @@ import (
 )
 
 type app struct {
-	mu                     sync.Mutex
-	c                      *curate.Curator
-	hub                    *ext.Hub
-	running                string // the run in progress, if any
-	lastErr                string
-	paused                 []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
-	tried                  []string     // days a daily run started since this process did
-	member                 bool         // a member hub of a group: the curator runs only on the centre
-	changed                int          // kb.changed events since start
-	dataDir                string       // the extension's data directory (trials leave their report there)
-	asOfDay                string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
-	lastTrial              string       // the last trial's summary (dryrun_hub.go)
-	source                 kbsrc.Source // tests can inject a source before init; production uses the hub
-	hubAPI                 hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
-	hubLoc                 *time.Location
-	rt                     string // the assistant's runtime, cached (page_v4.go)
-	rtAt                   time.Time
-	exitDir                string              // where the exit files are when not in the store's directory (the page subcommand)
-	route                  *model.Route        // the model route; nil: every call on the purpose's model (model_route "purpose")
-	recalls                *store.RecallLog    // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
-	marksMu                sync.Mutex          // the queued marks' file (marks.go)
-	rerunsMu               sync.Mutex          // the queued reruns' file (rerun_queue.go)
-	done                   []doneWrite         // the last actions.do answers by request id (tools.go doOnce)
-	ov                     *overview.Holder    // the periodic overview's state (overview_app.go); nil: off
-	ledMu                  sync.RWMutex        // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
-	led                    *ledger.Holder      // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
-	portraitMu             sync.RWMutex        // protects portraitSnap
-	portraitSnap           *portrait.Portrait  // cached portrait.json snapshot for lock-free UI & memory.entries reads
-	memCacheMu             sync.RWMutex        // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
-	memCache               memorySourceCache   // immutable snapshot-keyed cache (memory_source.go)
-	ppSF                   personPortraitsSF   // singleflight guard for cold PersonPortraits rebuilds
-	extrasSF               extrasBuildSF       // singleflight guard for cold buildExtras rebuilds
+	mu           sync.Mutex
+	c            *curate.Curator
+	hub          *ext.Hub
+	running      string // the run in progress, if any
+	lastErr      string
+	paused       []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
+	tried        []string     // days a daily run started since this process did
+	member       bool         // a member hub of a group: the curator runs only on the centre
+	changed      int          // kb.changed events since start
+	dataDir      string       // the extension's data directory (trials leave their report there)
+	asOfDay      string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
+	lastTrial    string       // the last trial's summary (dryrun_hub.go)
+	source       kbsrc.Source // tests can inject a source before init; production uses the hub
+	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
+	hubLoc       *time.Location
+	rt           string // the assistant's runtime, cached (page_v4.go)
+	rtAt         time.Time
+	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
+	route        *model.Route       // the model route; nil: every call on the purpose's model (model_route "purpose")
+	recalls      *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
+	marksMu      sync.Mutex         // the queued marks' file (marks.go)
+	rerunsMu     sync.Mutex         // the queued reruns' file (rerun_queue.go)
+	done         []doneWrite        // the last actions.do answers by request id (tools.go doOnce)
+	ov           *overview.Holder   // the periodic overview's state (overview_app.go); nil: off
+	ledMu        sync.RWMutex       // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
+	led          *ledger.Holder     // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
+	portraitMu   sync.RWMutex       // protects portraitSnap
+	portraitSnap *portrait.Portrait // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	memCacheMu   sync.RWMutex       // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
+	memCache     memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
+	ppSF         personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
+	extrasSF     extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
+	// WP-2.3 frozen W2 surface: w2FreezeMu serializes compilation and the
+	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
+	// the pool) cannot race the ledger or rebuild the surface per page.
+	// w2FreezeCache is the process-local dedup for one freeze key;
+	// invalidateMemoryCaches clears it (the disk sidecars stay the durable
+	// same-day freeze across restarts).
+	w2FreezeMu             sync.Mutex
+	w2FreezeCache          *w2FreezeCacheEntry
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
 	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly (v0.7 D8)
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
