@@ -316,9 +316,12 @@ func TestHistoryLaneMemoryYieldMiB(t *testing.T) {
 	if d.MemoryYieldMiB != 240 {
 		t.Errorf("DefaultHistoryLane.MemoryYieldMiB = %d, want 240", d.MemoryYieldMiB)
 	}
-	if d.MemoryYieldMiB != int(history.DefaultMemoryYieldMiB) || history.DefaultMemoryYieldMiB != 240 {
+	if d.MemoryYieldMiB != int(history.DefaultMemoryYieldMiB) {
 		t.Errorf("config default %d must track history.DefaultMemoryYieldMiB=%d",
 			d.MemoryYieldMiB, history.DefaultMemoryYieldMiB)
+	}
+	if history.DefaultMemoryYieldMiB != 240 {
+		t.Errorf("history.DefaultMemoryYieldMiB = %d, want 240", history.DefaultMemoryYieldMiB)
 	}
 	if HistoryMemoryYieldMin != 128 || HistoryMemoryYieldMax != 1024 {
 		t.Errorf("yield bounds = %d..%d, want 128..1024", HistoryMemoryYieldMin, HistoryMemoryYieldMax)

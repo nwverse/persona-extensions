@@ -267,8 +267,11 @@ func TestNewMemoryGuardDefaultWiresLiveSampler(t *testing.T) {
 	if g.gate != defaultMemoryReclaimGate {
 		t.Fatal("default guard must share the process-wide cooldown gate")
 	}
-	if d := g.gate.cooldown; d != DefaultMemoryReclaimCooldown || d != 30*time.Second {
-		t.Errorf("cooldown = %v, want 30s", d)
+	if g.gate.cooldown != 30*time.Second {
+		t.Errorf("gate cooldown = %v, want 30s", g.gate.cooldown)
+	}
+	if DefaultMemoryReclaimCooldown != 30*time.Second {
+		t.Errorf("DefaultMemoryReclaimCooldown = %v, want 30s", DefaultMemoryReclaimCooldown)
 	}
 	// Smoke test of the real sampler: must return a non-negative MiB value on
 	// every platform (Linux reads VmRSS; other platforms use HeapInuse+StackInuse).
