@@ -868,3 +868,91 @@ func TestRecentForKindsSkipsUnrequestedSources(t *testing.T) {
 			sh.interactionsCalls, sh.todosCalls, sh.aboutCalls, sh.memoriesCalls, sh.ledgerCalls)
 	}
 }
+
+// A5 regression: a runtime that omits ts on some records (a synthetic cursor-cli-like shape) must not
+// have those items silently dropped. A zero-timestamp item inherits the previous valid item's timestamp so
+// it stays in its day and keeps order; the line prefix carries the inherited time.
+func TestAgentDayZeroTimestampInheritsPrevious(t *testing.T) {
+	h := &hub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "nots", Title: "no-ts runtime session", Agent: "cursor-cli",
+			Started: at(3, 8), Updated: at(3, 11)}},
+		items: []hubapi.Item{
+			{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "please fix the flaky retry test"},
+			{Seq: 2, At: at(3, 9), Kind: hubapi.KindToolUse, Tool: "Bash", Text: `{"command":"go test ./..."}`, Call: "a"},
+			{Seq: 3, At: time.Time{}, Kind: hubapi.KindAgent, Text: "the retry now backs off exponentially"},
+			{Seq: 4, At: at(3, 10), Kind: hubapi.KindUser, Text: "thanks for the fix"},
+		},
+	}
+	s := With(&kb{}, h, time.UTC)
+	st := &store.State{}
+	if got := agentRefs(t, s, st, "2026-11-03"); !got["agents/m1/nots"] {
+		t.Fatalf("session not listed: %v", got)
+	}
+	lines := dayLines(t, s, "agents/m1/nots", "2026-11-03")
+	var zeroReply string
+	for _, l := range lines {
+		if strings.Contains(l, "the retry now backs off exponentially") {
+			zeroReply = l
+		}
+	}
+	if zeroReply == "" {
+		t.Fatalf("zero-timestamp agent reply was silently dropped:\n%v", lines)
+	}
+	if !strings.HasPrefix(zeroReply, "09:00") {
+		t.Fatalf("zero-ts line should inherit the previous item's 09:00 timestamp, got %q", zeroReply)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "please fix the flaky retry test") || !strings.Contains(joined, "thanks for the fix") {
+		t.Fatalf("neighboring turns missing:\n%s", joined)
+	}
+}
+
+// A5: when the first item of a read has no timestamp and there is no previous item, the session's valid
+// UpdatedAt is the fallback so the leading reply is still read and dated.
+func TestAgentDayLeadingZeroUsesSessionUpdated(t *testing.T) {
+	h := &hub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "lead", Title: "leading zero ts session", Agent: "cursor-cli",
+			Started: at(3, 8), Updated: at(3, 11)}},
+		items: []hubapi.Item{
+			{Seq: 1, At: time.Time{}, Kind: hubapi.KindAgent, Text: "leading zero timestamp reply text"},
+			{Seq: 2, At: at(3, 12), Kind: hubapi.KindUser, Text: "got it"},
+		},
+	}
+	s := With(&kb{}, h, time.UTC)
+	st := &store.State{}
+	if got := agentRefs(t, s, st, "2026-11-03"); !got["agents/m1/lead"] {
+		t.Fatalf("session not listed: %v", got)
+	}
+	lines := dayLines(t, s, "agents/m1/lead", "2026-11-03")
+	var lead string
+	for _, l := range lines {
+		if strings.Contains(l, "leading zero timestamp reply text") {
+			lead = l
+		}
+	}
+	if lead == "" {
+		t.Fatalf("leading zero-ts reply dropped:\n%v", lines)
+	}
+	if !strings.HasPrefix(lead, "11:00") {
+		t.Fatalf("leading zero-ts line should fall back to session UpdatedAt 11:00, got %q", lead)
+	}
+}
+
+// A5: a zero-timestamp item with neither a previous valid timestamp nor a session UpdatedAt is the only case
+// dropped (nothing can date it); the pass still returns no error.
+func TestAgentDayZeroTimestampDroppedWhenNoTimeAtAll(t *testing.T) {
+	h := &hub{items: []hubapi.Item{
+		{Seq: 1, At: time.Time{}, Kind: hubapi.KindAgent, Text: "undatable ghost line"},
+	}}
+	s := With(&kb{}, h, time.UTC)
+	s.sessions["m1/zero"] = hubapi.Session{Machine: "m1", ID: "zero"}
+	lines, err := s.agentDay(context.Background(), "m1/zero", "2026-11-03")
+	if err != nil {
+		t.Fatalf("agentDay: %v", err)
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "undatable ghost line") {
+			t.Fatalf("an undatable zero-ts item must be dropped, got line %q", l)
+		}
+	}
+}

@@ -33,6 +33,11 @@ func (e *Entry) Clone() *Entry {
 		cm := *e.Commitment
 		cp.Commitment = &cm
 	}
+	if e.Vt != nil {
+		// ValidTime holds only strings, so a struct copy is a full deep copy.
+		vt := *e.Vt
+		cp.Vt = &vt
+	}
 	if e.Categories != nil {
 		cp.Categories = slices.Clone(e.Categories)
 	}

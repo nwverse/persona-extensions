@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -778,5 +779,120 @@ func TestSampleWeek(t *testing.T) {
 	b := SampleWeek(st, "2026-W02", []string{day})
 	if len(a) != 30 || strings.Join(a, ",") != strings.Join(b, ",") || len(st.Samples["corrections/2026-W02"]) != 30 {
 		t.Fatalf("sample %v", a)
+	}
+}
+
+// historyFakeHub wraps the scripted fakeHub and adds session history (the HistoryHub interface), with a
+// scripted result or failure and a call counter.
+type historyFakeHub struct {
+	*fakeHub
+	hist      hubapi.History
+	histErr   error
+	histCalls int
+}
+
+func (h *historyFakeHub) History(context.Context, time.Time, time.Time) (hubapi.History, error) {
+	h.histCalls++
+	return h.hist, h.histErr
+}
+
+// A3 regression: S4 gather merges sessions.history into the live session list, deduplicates by
+// machine/session id, reads the history-only session's items and lets its user words reach the day's
+// messages (the friction/correction scan). A session present in both lists is scanned once.
+func TestGatherMergesHistorySessions(t *testing.T) {
+	histOnly := hubapi.Session{Machine: "m1", ID: "h-arch", Title: "archived placeholder dsh session", Agent: "dsh",
+		Started: time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC), Updated: at(120),
+		Archived: true, HistorySource: "runtime", HistoryRuntime: "dsh"}
+	live := hubapi.Session{Machine: "m1", ID: "s-live", Title: "live placeholder claude session", Agent: "claude",
+		Started: at(10), Updated: at(20)}
+	fh := &fakeHub{
+		sessions: []hubapi.Session{live},
+		full: map[string][]hubapi.Item{
+			"s-live": {
+				{Seq: 1, At: at(30), Kind: kUser, Text: "please keep the retry budget small"},
+				{Seq: 2, At: at(31), Kind: kAgent, Text: "noted, the retry budget stays bounded"},
+			},
+			"h-arch": {
+				{Seq: 1, At: at(60), Kind: kUser, Text: "the retry backoff should be exponential"},
+				{Seq: 2, At: at(61), Kind: kAgent, Text: "agree, I will add exponential backoff"},
+			},
+		},
+	}
+	h := &historyFakeHub{
+		fakeHub: fh,
+		hist:    hubapi.History{Offered: true, Sessions: []hubapi.Session{histOnly, live}}, // live duplicated: dedup
+	}
+	g, err := gather(context.Background(), Options{Hub: h, Loc: time.UTC}, day, &side{})
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	refs := map[string]int{}
+	for _, s := range g.Sessions {
+		refs[s.Ref]++
+	}
+	if refs["agents/m1/h-arch"] != 1 {
+		t.Errorf("history-only session must be merged exactly once, refs=%v", refs)
+	}
+	if refs["agents/m1/s-live"] != 1 {
+		t.Errorf("live session must survive dedup exactly once, refs=%v", refs)
+	}
+	fh.mu.Lock()
+	var asked []string
+	for _, q := range fh.queries {
+		asked = append(asked, q.Session)
+	}
+	fh.mu.Unlock()
+	if !slices.Contains(asked, "h-arch") {
+		t.Errorf("items were not read for the history-only session: %v", asked)
+	}
+	var texts []string
+	for _, m := range g.userMsgs() {
+		texts = append(texts, m.Text)
+	}
+	if !slices.Contains(texts, "the retry backoff should be exponential") {
+		t.Errorf("the archived/history session's user message did not reach the S4 scan: %v", texts)
+	}
+	if h.histCalls != 1 {
+		t.Errorf("History asked %d times, want 1", h.histCalls)
+	}
+}
+
+// A3 tolerance: when History fails, gather keeps the live sessions and records the gap in Missing instead
+// of failing the whole S4 pass. A hub without History (the plain fakeHub) keeps working as before.
+func TestGatherHistoryFailureDegradesToLive(t *testing.T) {
+	fh := &fakeHub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "s-live", Title: "live placeholder session",
+			Started: at(10), Updated: at(20)}},
+		full: map[string][]hubapi.Item{
+			"s-live": {{Seq: 1, At: at(30), Kind: kUser, Text: "a plain live question"}},
+		},
+	}
+	var logged []string
+	h := &historyFakeHub{fakeHub: fh, histErr: fmt.Errorf("history unavailable (placeholder)")}
+	g, err := gather(context.Background(), Options{Hub: h, Loc: time.UTC,
+		Logf: func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }}, day, &side{})
+	if err != nil {
+		t.Fatalf("gather with history failure: %v", err)
+	}
+	if len(g.Sessions) != 1 || g.Sessions[0].Ref != "agents/m1/s-live" {
+		t.Fatalf("live sessions must survive a history failure: %+v", g.Sessions)
+	}
+	noted := false
+	for _, m := range g.Missing {
+		if strings.Contains(m, "history") {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Errorf("history failure must be recorded in Missing: %v (log=%v)", g.Missing, logged)
+	}
+
+	// A hub client that does not implement HistoryHub (the existing scripted fake) is unchanged.
+	g2, err := gather(context.Background(), Options{Hub: &fakeHub{
+		sessions: []hubapi.Session{{Machine: "m1", ID: "s-plain", Title: "plain hub session", Started: at(10), Updated: at(20)}},
+		full:     map[string][]hubapi.Item{"s-plain": {{Seq: 1, At: at(30), Kind: kUser, Text: "another question"}}},
+	}, Loc: time.UTC}, day, &side{})
+	if err != nil || len(g2.Sessions) != 1 || g2.Sessions[0].Ref != "agents/m1/s-plain" {
+		t.Fatalf("hub without History must scan live only: g=%+v err=%v", g2.Sessions, err)
 	}
 }

@@ -60,6 +60,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 		ValidFrom:       "2026-11-01",
 		ValidTo:         "",
 		Effective:       "2026-11-01",
+		Vt:              &ValidTime{F: "2026-11", T: "2026-12", P: VTPrecMonth, B: VTBasisStated},
 		Origin:          Behavior,
 		OriginVersion:   "0.5.1",
 		MemoryClass:     ClassPrinciple,
@@ -195,6 +196,7 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.Export.Text = "mutated"
 	cp.Flags[0] = "mutated"
 	cp.Leverage.Reach = "mutated"
+	cp.Vt.F = "2099-01"
 	cp.ObservedSceneTypes[0] = "mutated"
 	cp.ObservedUserWeeks[0] = "2099-W01"
 	cp.MemberSummary.BackfillCats[0] = "mutated"

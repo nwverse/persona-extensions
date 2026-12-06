@@ -165,6 +165,47 @@ const (
 	HardTag      = hardTagPrefix
 )
 
+// WP-1.5 standing profile (final master plan §5.1–§5.3 and §6 WP-1.5, Wave 1 track B):
+//
+//   - StandingProfileLegacy ("legacy", default) keeps the v05/v06 band allocator, budgets, output
+//     structure and serialization exactly as before; switching back is a rollback.
+//   - StandingProfileCore15 ("core15") replaces the standing nucleus with a deterministic selection of
+//     at most Core15MaxRules current rules/guardrails under the locked five-level priority cascade,
+//     a 1,600 B rule-segment cap and the 8,192 B total standing cap. The answer declares
+//     standing_bytes=8192 so the Hub caps the channel at 8192 regardless of the owner setting.
+//
+// The selected list is runtime data derived from each entry's pin/priority metadata; no personal rule
+// text or concrete roster is ever written into this repository.
+const (
+	StandingProfileLegacy = "legacy"
+	StandingProfileCore15 = "core15"
+
+	// StandingProfileEnv overrides the resolved profile, following the extension's existing
+	// ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE env-override convention.
+	StandingProfileEnv = "ENKEEP_STANDING_PROFILE"
+
+	Core15MaxRules            = 15
+	Core15RuleBudgetBytes     = 1600
+	Core15TotalBudgetBytes    = 8192
+	Core15ViolationWindowDays = 60
+
+	// Core15RankBase is the top wire rank assigned in priority order (15 lines -> 990..976), keeping
+	// the core15 order identical to the selector order through the standing-first rank sort.
+	Core15RankBase = 990
+
+	// Core15Slot is the ExitTrace slot label for a core15 nucleus line.
+	Core15Slot = "core15"
+)
+
+// NormalizeStandingProfile canonicalizes the WP-1.5 standing profile; empty or unknown values default
+// to legacy so every existing caller and serialized output stays unchanged.
+func NormalizeStandingProfile(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), StandingProfileCore15) {
+		return StandingProfileCore15
+	}
+	return StandingProfileLegacy
+}
+
 // ClampResidentBytes bounds a resident_bytes setting to [MinResidentBytes, MaxResidentBytes]; 0 or less means the
 // default ResidentBytes.
 func ClampResidentBytes(n int) int {
@@ -332,7 +373,13 @@ type RulebookRule struct {
 // ResidentOptions configures optional v0.6 standing compilation gates and allocator A/B selection.
 type ResidentOptions struct {
 	// AllocMode selects StandingAllocV06 (default, empty) or StandingAllocV05 (legacy three-tier for M3 A/B).
+	// The reserved value StandingProfileCore15 also selects the WP-1.5 core15 selector through the
+	// compileStandingWithOptions effective-options projection (which copies AllocMode).
 	AllocMode string
+	// StandingProfile selects the WP-1.5 nucleus explicitly ("" / "legacy" keeps the v05/v06 allocator;
+	// "core15" runs the deterministic <=15-rule priority selection). Direct ResidentWithinWithOptions callers
+	// use this field; the memory.entries page path threads the resolved profile via Params and AllocMode.
+	StandingProfile string
 	// HubRulebook holds the active read-only snapshot from rulebook.Cache for pre-compile dedup (P0-4, V8①).
 	HubRulebook []RulebookRule
 	// Tombstones holds shared lineage rejection tombstones enforced across all bands including Band 0 (P0-8, I-2).
@@ -348,11 +395,17 @@ const (
 )
 
 // NormalizeStandingAllocMode canonicalizes a standing allocator mode string ("v05" or "v06", defaulting to "v06").
+// The reserved WP-1.5 profile value "core15" passes through so the profile survives the
+// compileStandingWithOptions effective-options projection and reaches the core15 branch.
 func NormalizeStandingAllocMode(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), StandingAllocV05) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case StandingAllocV05:
 		return StandingAllocV05
+	case StandingProfileCore15:
+		return StandingProfileCore15
+	default:
+		return StandingAllocV06
 	}
-	return StandingAllocV06
 }
 
 // RulebookDedupExtras wraps read-only active Hub rulebook rules into carrier Extras (with empty Entry.ID so
@@ -478,6 +531,12 @@ type Candidate struct {
 	RankScore          float64  // 11-07 tie-breaking rank score
 	DemotedByConflict  bool     // 11-07 conflict loser (0.5x rank demotion)
 	ViolationDays      int      // distinct violation days for Tier 1 [硬] sorting
+	RecentViol60d      int      // violations/counter-examples in the last 60 days (WP-1.5 core15 final sort key)
+	// AnchorTerms carries structured object anchors projected from a curated entry's fields
+	// (Object / Impact.Object / Scopes / World subject-target). It is read ONLY by the WP-1.5
+	// core15 no-anchor ranking key; the legacy allocator never reads it, so legacy selection is
+	// unchanged. Synthetic/direct callers may instead populate Subjects.
+	AnchorTerms []string
 }
 
 // polarityShareOf returns the anti-monopoly polarity cap within Band 2:
@@ -595,6 +654,14 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 	}
 	if asOfDay == "" {
 		asOfDay = nowFn().Format("2006-01-02")
+	}
+
+	// WP-1.5 core15 profile: a separate deterministic selector with its own safety gates and hard caps.
+	// The legacy v05/v06 path below is untouched for ""/"legacy", so legacy selection and serialization
+	// stay byte-identical. The profile arrives either via ResidentOptions.StandingProfile (direct callers
+	// and tests) or via AllocMode="core15" (the memory.entries page path through compileStandingWithOptions).
+	if NormalizeStandingProfile(opts.StandingProfile) == StandingProfileCore15 || allocMode == StandingProfileCore15 {
+		return core15Resident(cands, asOfDay, wantTrace, opts)
 	}
 
 	var (
@@ -2546,6 +2613,7 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 		EvidenceIDs:        evIDs,
 		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
 		PermissionPolarity: entry.ClassifyEntryPermissionPolarity(e, ""),
+		AnchorTerms:        core15EntryAnchorTerms(e),
 	}, true
 }
 
@@ -2586,6 +2654,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 			EvidenceIDs:        evIDs,
 			MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
 			PermissionPolarity: permPol,
+			AnchorTerms:        core15EntryAnchorTerms(e),
 		}, true
 	}
 	if permPol == entry.PermissionGrantOrRelax {
@@ -2613,6 +2682,7 @@ func HotSlotCandidate(st *store.State, e *entry.Entry, tpl map[string]bool, now 
 		EvidenceIDs:        evIDs,
 		MemoryClassV06:     string(entry.ClassifyMemoryClassV06(e)),
 		PermissionPolarity: permPol,
+		AnchorTerms:        core15EntryAnchorTerms(e),
 	}, true
 }
 
@@ -2731,4 +2801,420 @@ const quoteMost = 80
 // use it to verify that compiled standing carries 0 managed-rulebook duplicates.
 func HubRulebookDuplicate(c Candidate, rules []RulebookRule) (bool, string) {
 	return matchesHubRulebook(c, rules)
+}
+
+// ---------------------------------------------------------------------------
+// WP-1.5 core15 standing nucleus (final master plan §5.3, §6 WP-1.5).
+//
+// This is a deterministic, I/O-free selector: it only ranks the Candidate metadata the compilation
+// already projected (pin/edit flags, guardrail band, hard+user-confirmed, structured subjects anchors,
+// violation counters). The chosen roster is runtime data and must never be statically written into
+// the repository. The legacy v05/v06 path above is unchanged for the default "legacy" profile.
+// ---------------------------------------------------------------------------
+
+// core15IsRuleCandidate reports whether c belongs to the core-nucleus candidate universe: current
+// rules and anti-misread boundaries (plus pinned/hard sovereign entries), excluding pure [画] profile
+// and [原] principle lines, which Wave 2 (WP-2.1/2.2) projects into the self card and memory map.
+func core15IsRuleCandidate(c Candidate) bool {
+	if c.Pinned || c.GuardrailExempt || c.Hard {
+		return true
+	}
+	switch c.bucket() {
+	case BucketHot, BucketGuardrail, BucketContract:
+		return true
+	}
+	if c.Kind == entry.KindRules {
+		return true
+	}
+	t := strings.TrimSpace(c.Text)
+	return strings.HasPrefix(t, GuardrailTag) || strings.HasPrefix(t, hardTagPrefix) || strings.HasPrefix(t, "[契]")
+}
+
+// core15IsGuardrail identifies the existing [界] anti-misread band (tag, bucket, or exemption flag).
+func core15IsGuardrail(c Candidate) bool {
+	return c.Bucket == BucketGuardrail || c.GuardrailExempt ||
+		strings.HasPrefix(strings.TrimSpace(c.Text), GuardrailTag)
+}
+
+// core15HardUserConfirmed reports a hard rule that carries a user confirmation signal: a confirmed
+// seed, the user_confirmed hard reason, or a genuinely user-owned projection (ledger user-edited /
+// user-authored, curated IsTrueUserOwned).
+func core15HardUserConfirmed(c Candidate) bool {
+	if !c.Hard && !strings.HasPrefix(strings.TrimSpace(c.Text), hardTagPrefix) {
+		return false
+	}
+	return c.SeedConfirmed ||
+		strings.EqualFold(strings.TrimSpace(c.HardReason), "user_confirmed") ||
+		c.UserOwned
+}
+
+// core15HasObjectAnchor reports whether the candidate carries structured object terms (tool, project,
+// person alias, or other tag), either projected on Subjects (ledger/L1 tags or direct callers) or on
+// AnchorTerms (curated entry fields). Anchored rules are deferred out of the unanchored core and reach
+// the Hub per-turn entity segment through their welded subjects (§5.2).
+func core15HasObjectAnchor(c Candidate) bool {
+	return len(Core15AnchorTerms(c)) > 0
+}
+
+// Core15AnchorTerms merges the candidate's structured subject tags and curated-entry anchor projection,
+// bounded/deduped by the same WP-1.5 subject contract.
+func Core15AnchorTerms(c Candidate) []string {
+	return Core15WeldSubjects(c.Subjects, c.AnchorTerms)
+}
+
+// core15Violations60 returns the recorded violation/counter-example count for the last 60 days.
+// RecentViol60d is the explicit window projection; when the legacy compiler only populated the
+// cumulative/14-day counters, RecentViol14d is a strict subset of the 60-day window and serves as a
+// deterministic lower-bound key. Zero means no recorded recent counter; the stable input order then
+// decides ties, exactly as §5.3 requires.
+func core15Violations60(c Candidate) int {
+	if c.RecentViol60d > 0 {
+		return c.RecentViol60d
+	}
+	return c.RecentViol14d
+}
+
+// core15Less implements the locked §5.3 priority cascade as a lexicographic descending key:
+//
+//	1a. user-pinned; 1b. user hand-edited / user-authored / user-owned;
+//	2. [界] guardrail band;
+//	3. hard rule confirmed by the user;
+//	4. no concrete object anchor first (anchored rules defer to the subjects tail);
+//	5. last-60-day violation count descending.
+//
+// sort.SliceStable preserves the candidate input order for fully equal keys, giving a reproducible
+// total order without any clock or randomness.
+func core15Less(a, b Candidate) bool {
+	if a.Pinned != b.Pinned {
+		return a.Pinned
+	}
+	if a.UserOwned != b.UserOwned {
+		return a.UserOwned
+	}
+	ag, bg := core15IsGuardrail(a), core15IsGuardrail(b)
+	if ag != bg {
+		return ag
+	}
+	ah, bh := core15HardUserConfirmed(a), core15HardUserConfirmed(b)
+	if ah != bh {
+		return ah
+	}
+	an, bn := core15HasObjectAnchor(a), core15HasObjectAnchor(b)
+	if an != bn {
+		return !an // unanchored (anchor=false) ranks before anchored (anchor=true)
+	}
+	av, bv := core15Violations60(a), core15Violations60(b)
+	if av != bv {
+		return av > bv
+	}
+	// Final deterministic tiebreak by ID: the candidate assembly order on the wantTrace=false page
+	// path comes from map iteration and is not stable across runs. Equal priority/violation keys must
+	// still yield a reproducible roster for identical state (§5.3 "保证确定性可复现").
+	if a.ID != b.ID {
+		return a.ID < b.ID
+	}
+	return false
+}
+
+// core15EntryAnchorTerms projects the structured object anchors of a curated entry (the same fields
+// Subjects() reads for the wire subjects) into candidate metadata for the core15 no-anchor key. It is
+// a read-only projection used solely by the core15 selector.
+func core15EntryAnchorTerms(e *entry.Entry) []string {
+	if e == nil {
+		return nil
+	}
+	var terms []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || slices.Contains(terms, s) {
+			return
+		}
+		terms = append(terms, clipUTF8Bytes(s, MaxSubject))
+	}
+	add(e.Object)
+	if o := strings.TrimSpace(e.Impact.Object); utf8.RuneCountInString(o) <= 24 {
+		add(o)
+	}
+	for _, sc := range e.Scopes {
+		if sc.Kind != entry.ScopeGlobal {
+			add(sc.Name)
+		}
+	}
+	if e.Facet == entry.World {
+		add(e.Subject)
+		add(e.Target)
+	}
+	return terms
+}
+
+func core15LineSize(c Candidate) int { return len(c.Text) + residentOverhead }
+
+// Core15RuleBytes sums the rendered wire size (line bytes plus the Hub's "- " / newline overhead)
+// of the chosen core-rule lines — the 1,600 B rule-segment budget measure.
+func Core15RuleBytes(cs []Candidate) int {
+	n := 0
+	for _, c := range cs {
+		n += core15LineSize(c)
+	}
+	return n
+}
+
+// Core15TotalBytes is the total standing-set byte measure under the 8,192 B outer cap. In WP-1.5
+// the core nucleus is the whole standing set (self card and map are Wave 2), so it equals
+// Core15RuleBytes today; the separate helper keeps the outer invariant explicit.
+func Core15TotalBytes(cs []Candidate) int { return Core15RuleBytes(cs) }
+
+// SelectCore15 is the pure WP-1.5 core-nucleus selector. It filters to current rule/guardrail
+// candidates, sorts by the priority cascade, applies the hard count cap (15), then enforces the
+// 1,600 B rule-segment and 8,192 B total caps by dropping lowest-priority tail lines. A single
+// oversize head line is clipped UTF-8-safely so the hard byte invariants always hold (production
+// candidate lines are already section-clipped). It performs no I/O and reads no clock.
+func SelectCore15(cands []Candidate) []Candidate {
+	pool := make([]Candidate, 0, len(cands))
+	for _, c := range cands {
+		if strings.TrimSpace(c.Text) == "" || !core15IsRuleCandidate(c) {
+			continue
+		}
+		pool = append(pool, c)
+	}
+	sort.SliceStable(pool, func(i, j int) bool { return core15Less(pool[i], pool[j]) })
+
+	chosen := pool
+	if len(chosen) > Core15MaxRules {
+		chosen = slices.Clone(chosen[:Core15MaxRules])
+	}
+	for Core15RuleBytes(chosen) > Core15RuleBudgetBytes {
+		if len(chosen) > 1 {
+			chosen = chosen[:len(chosen)-1] // drop the lowest-priority tail line
+			continue
+		}
+		chosen[0].Text = clipUTF8Bytes(chosen[0].Text, Core15RuleBudgetBytes-residentOverhead)
+		break
+	}
+	for Core15TotalBytes(chosen) > Core15TotalBudgetBytes {
+		if len(chosen) > 1 {
+			chosen = chosen[:len(chosen)-1]
+			continue
+		}
+		chosen[0].Text = clipUTF8Bytes(chosen[0].Text, Core15TotalBudgetBytes-residentOverhead)
+		break
+	}
+	return chosen
+}
+
+// Core15WeldSubjects deterministically welds subject terms onto a rule or fact record for the
+// Hub per-turn entity segment (§5.2). Inputs are existing structured fields/tags (object, tool,
+// project, person aliases). The result strictly satisfies the wire limits: at most MaxSubjects
+// (16) terms, each at most MaxSubject (80) bytes, UTF-8 safe, trimmed, non-empty, deduplicated
+// case-insensitively with first-occurrence order preserved. It never invents terms.
+//
+// H1 project-scope protection (P1 review fix): when any input carries a valid
+// "scope:project:<slug>" marker, one of the 16 slots is reserved for it exactly as
+// collectBoundedSubjects does, so a prefix of 16 ordinary terms can never crowd the project
+// scope tag out of the final list.
+func Core15WeldSubjects(raws ...[]string) []string {
+	// Find the first valid project-scope marker up front and canonicalize it (slug normalization
+	// + 80-byte bound), mirroring collectBoundedSubjects' reservedProjectScope scan.
+	var reservedScope string
+	for _, list := range raws {
+		for _, raw := range list {
+			if isProjectScopeSubject(strings.TrimSpace(raw)) {
+				reservedScope = ProjectScopeSubject(raw)
+				break
+			}
+		}
+		if reservedScope != "" {
+			break
+		}
+	}
+
+	out := make([]string, 0, MaxSubjects)
+	seen := make(map[string]bool)
+	ordinaryCount := 0
+	hasScope := false
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" || len(out) >= MaxSubjects {
+			return
+		}
+		isScope := isProjectScopeSubject(s)
+		if isScope {
+			s = ProjectScopeSubject(s)
+		} else {
+			s = clipUTF8Bytes(s, MaxSubject)
+		}
+		if strings.TrimSpace(s) == "" {
+			return
+		}
+		key := strings.ToLower(s)
+		if seen[key] {
+			return
+		}
+		// While the reserved scope has not been placed yet, ordinary terms may use at most
+		// MaxSubjects-1 slots so the final slot stays free for the project-scope marker.
+		if !isScope && reservedScope != "" && !hasScope && ordinaryCount >= MaxSubjects-1 {
+			return
+		}
+		seen[key] = true
+		out = append(out, s)
+		if isScope {
+			hasScope = true
+		} else {
+			ordinaryCount++
+		}
+	}
+	for _, list := range raws {
+		for _, raw := range list {
+			add(raw)
+		}
+	}
+	// Ensure the reserved scope marker is present even if its occurrence was deduplicated or the
+	// reservation window was consumed; make room by dropping the last ordinary term if full.
+	if reservedScope != "" && !hasScope {
+		key := strings.ToLower(reservedScope)
+		if !seen[key] {
+			if len(out) >= MaxSubjects {
+				out = out[:MaxSubjects-1]
+			}
+			seen[key] = true
+			out = append(out, reservedScope)
+		}
+	}
+	return out
+}
+
+// core15Resident runs the core15 profile over the already-assembled candidate pool: it applies the
+// same shared safety gates as the legacy compiler (lineage tombstones, Hub rulebook dedup,
+// workflow_policy 60-day decay, Band 0 hot-slot safety), then the pure SelectCore15 ordering/caps.
+// With wantTrace it returns deterministic ExitTraceItems for every input candidate, mirroring the
+// legacy trace dispositions so ExitTrace audits and the exits CLI keep working in core15 mode.
+func core15Resident(cands []Candidate, asOfDay string, wantTrace bool, opts ResidentOptions) ([]Candidate, []entry.ExitTraceItem) {
+	blockedByTombstone := map[string]bool{}
+	blockedByRulebook := map[string]string{}
+	blockedByDecay := map[string]bool{}
+	blockedHotDisp := map[string]string{}
+	blockedHotReason := map[string]string{}
+
+	gated := make([]Candidate, 0, len(cands))
+	allInput := make([]Candidate, 0, len(cands))
+	for _, c := range cands {
+		if strings.TrimSpace(c.Text) == "" {
+			continue
+		}
+		c.Bucket = c.bucket()
+		if wantTrace {
+			allInput = append(allInput, c)
+		}
+		// Shared lineage tombstone gate (P0-8 / I-2): blocks every core15 candidate.
+		if len(opts.Tombstones) > 0 && matchesLineageTombstone(c, opts.Tombstones) {
+			if c.ID != "" {
+				blockedByTombstone[c.ID] = true
+			}
+			continue
+		}
+		// Pre-compilation Hub rulebook.Cache dedup gate (P0-4 / V8①).
+		if len(opts.HubRulebook) > 0 {
+			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
+				if c.ID != "" {
+					blockedByRulebook[c.ID] = ref
+				}
+				continue
+			}
+		}
+		// workflow_policy 60-day quiet decay (P1-4).
+		if c.isWorkflowPolicy() && c.Last != "" && asOfDay != "" {
+			if age, ok := entry.AgeDays(c.Last, asOfDay); ok && age >= WorkflowPolicyDecayDays {
+				if c.ID != "" {
+					blockedByDecay[c.ID] = true
+				}
+				continue
+			}
+		}
+		// Hot-slot safety gates identical to the legacy Band 0 entry.
+		if c.Bucket == BucketHot {
+			stripped := StripStandingTag(c.Text)
+			if strings.EqualFold(strings.TrimSpace(c.MemoryClassV06), string(entry.ClassEphemeral)) ||
+				entry.IsAdhocIncidentShellText(stripped) {
+				if c.ID != "" {
+					blockedHotDisp[c.ID] = entry.ExitDispExcluded
+					blockedHotReason[c.ID] = entry.ExitReasonEphemeralExpired
+				}
+				continue
+			}
+			if entry.IsAssistantReportingScriptText(stripped) {
+				if c.ID != "" {
+					blockedHotDisp[c.ID] = entry.ExitDispExcluded
+					blockedHotReason[c.ID] = entry.ExitReasonUntrustedAgentOnly
+				}
+				continue
+			}
+			if !(c.Pinned && c.UserOwned) {
+				effPol := entry.ClassifyPermissionPolarity(stripped, c.PermissionPolarity)
+				if effPol == entry.PermissionGrantOrRelax {
+					if c.ID != "" {
+						blockedHotDisp[c.ID] = entry.ExitDispRecallOnly
+						blockedHotReason[c.ID] = entry.ExitReasonPendingUserConfirm
+					}
+					continue
+				}
+			}
+		}
+		gated = append(gated, c)
+	}
+
+	chosen := SelectCore15(gated)
+	chosenIDs := make(map[string]bool, len(chosen))
+	for _, c := range chosen {
+		chosenIDs[c.ID] = true
+	}
+
+	if !wantTrace {
+		return chosen, nil
+	}
+
+	traces := make([]entry.ExitTraceItem, 0, len(allInput))
+	tracedID := map[string]bool{}
+	for _, c := range allInput {
+		if c.ID == "" || tracedID[c.ID] {
+			continue
+		}
+		tracedID[c.ID] = true
+		kind := c.TraceKind
+		if kind == "" {
+			switch {
+			case c.Bucket == BucketGuardrail || c.GuardrailExempt:
+				kind = TraceKindGuardrail
+			case c.FromLedger:
+				kind = TraceKindLedgerRule
+			default:
+				kind = TraceKindEntry
+			}
+		}
+		tr := entry.ExitTraceItem{ID: c.ID, Kind: kind, Text: tracePreview(c.Text)}
+		switch {
+		case chosenIDs[c.ID]:
+			tr.Disposition = entry.ExitDispStanding
+			tr.Slot = Core15Slot
+		case blockedByTombstone[c.ID]:
+			tr.Disposition = entry.ExitDispExcluded
+			tr.ExcludeReason = entry.ExitReasonDemotedByCounter
+		case blockedByRulebook[c.ID] != "":
+			tr.Disposition = entry.ExitDispCoveredByStanding
+			tr.CoveredBy = blockedByRulebook[c.ID]
+		case blockedByDecay[c.ID]:
+			tr.Disposition = entry.ExitDispRecallOnly
+			tr.ExcludeReason = entry.ExitReasonEphemeralExpired
+		case blockedHotReason[c.ID] != "":
+			tr.Disposition = blockedHotDisp[c.ID]
+			if tr.Disposition == "" {
+				tr.Disposition = entry.ExitDispRecallOnly
+			}
+			tr.ExcludeReason = blockedHotReason[c.ID]
+		default:
+			tr.Disposition = entry.ExitDispRecallOnly
+			tr.ExcludeReason = entry.ExitReasonBudgetFull
+		}
+		traces = append(traces, tr)
+	}
+	return chosen, traces
 }

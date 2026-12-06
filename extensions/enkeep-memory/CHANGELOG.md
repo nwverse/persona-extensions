@@ -1,5 +1,18 @@
 # enkeep-memory changelog
 
+## 0.7.2
+
+- **Publishes the History Lane foundation under a new version.** `0.7.1` was already pushed to the package registry
+  before `#1670` changed the manifest, and a pushed version cannot be replaced, so the main publication refused the
+  changed `0.7.1` (`new-version archive manifest differs from source`). `0.7.2` carries the same code as the current
+  source:
+  - **History Lane H0 + H1 (`#1670`).** The `history_lane` settings block (off by default, `shadow` on), its
+    validation and docs; a byte-offset index over `done-index.jsonl` so daily runs read Done records on demand
+    instead of loading them all; streaming append upserts for Done records; and the `history/` sidecar primitives.
+  - **History Lane H2 (`#1672`).** Event-driven dirty set from `kb.changed`, KB discovery and reconciliation
+    planning, day fingerprints with `prev`-chain location and first-boot bootstrap, and a durable de-duplication
+    queue. With `history_lane.enabled` off (the default), nothing changes.
+
 ## 0.7.1
 
 - **Hot/cold storage slimming (Scheme B″-min) and streaming cold-tier Daily consolidation (`PR-X1`, `PR-X1b`).**

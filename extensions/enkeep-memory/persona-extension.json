@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -422,6 +422,27 @@
         "default": 1400,
         "minimum": 800,
         "maximum": 16384
+      },
+      "standing_profile": {
+        "type": "string",
+        "title": "常驻核档位",
+        "description": "legacy（默认）：沿用现有分带常驻选择、预算与输出，行为与旧版完全一致，切回即回滚。core15：按终审方案 WP-1.5 用确定性五级优先级挑选常驻核（钉住/亲手改过 → [界] 底线 → 用户确认的硬规则 → 无对象锚 → 近 60 天违反数），硬帽 15 条、规矩段 1600 B、整段 8192 B，并在应答中声明 standing_bytes=8192；未入选的现行规矩全部保留为非常驻并焊接 subjects（每条 ≤16 个、每个 ≤80 字符）供每轮实体召回。运行时可用环境变量 ENKEEP_STANDING_PROFILE=core15 覆盖",
+        "default": "legacy",
+        "enum": [
+          "legacy",
+          "core15"
+        ]
+      },
+      "settle_v2": {
+        "type": "string",
+        "title": "新结算器开关（WP-1.4）",
+        "description": "off（默认）：完全沿用现有频次晋升与结算，条目状态与所有出口行为逐字节不变，回滚只需保持 off。shadow：旧结算器照常运行、现网条目与出口完全不变；同时只读运行 WP-1.2 纯函数结算器（核心槽保险丝、通道分级、双键墓碑、有效时间），每个日跑产出结构化新旧对照（run 遥测 + 状态目录 settle-v2-shadow.json 脱敏摘要，不含引文原文），供影子期人工逐条核查 disputed 与翻转。on：state/event/plan 类核心槽条目改由新结算器裁决当前值与关闭区间（经 COW 写入 ValidTo/Status，不再走频次晋升），同一核心槽已有确定性当前值后，W0 过渡 seed 条目自动置关闭时间并退出常驻（记录保留不删除）；rule/trait 规矩与特质仍走原晋升通道。enkeep_mark_wrong 标错与页面标对/取消标错在任何档位都向状态目录 corrections.jsonl 追加双键墓碑/撤销事件，重跑来源日旧值不复活（I-5）；shadow/on 下事实类纠正还会触发纠正快通道并写入 correct 事件。环境变量 ENKEEP_SETTLE_V2=off|shadow|on 优先于本设置（离线/影子评测用），未知值回落 off。 / WP-1.4 deterministic settler switch: off (default, zero behavior change) | shadow (read-only old-vs-new comparison report) | on (state/event/plan core slots adjudicated by the pure settler; rules and traits keep the legacy promotion). The append-only corrections.jsonl double-key tombstone log is written by mark-wrong and page verdict changes in every mode.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
       },
       "fast_minutes": {
         "type": "integer",

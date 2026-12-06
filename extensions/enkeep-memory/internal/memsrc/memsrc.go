@@ -99,6 +99,10 @@ type Params struct {
 	// ExtrasGen is an optional monotonic generation identifying an immutable cached extras slice from
 	// memory_source.go so pagePoolView can take its O(1) pointer fast path even on page 1. Wire-invisible (json:"-").
 	ExtrasGen uint64 `json:"-"`
+	// StandingProfile selects the WP-1.5 standing nucleus ("" / "legacy" = the unchanged v05/v06
+	// selection; "core15" = the deterministic <=15-rule core with standing_bytes=8192). Set server-side
+	// from the extension configuration/environment; wire-invisible (json:"-").
+	StandingProfile string `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -107,6 +111,11 @@ type Result struct {
 	Tagged  bool    `json:"tagged"`
 	HasMore bool    `json:"has_more"`
 	After   string  `json:"after,omitempty"`
+	// StandingBytes declares the standing-channel byte budget the program wants the Hub to carry
+	// (wire.MemoryEntriesResult.standing_bytes). The legacy profile leaves it 0 so the field is
+	// omitted and behavior is unchanged; the WP-1.5 core15 profile declares Core15TotalBudgetBytes
+	// (8192), which the Hub caps at 8192 regardless of the owner's 4096/8192/16384 setting.
+	StandingBytes int `json:"standing_bytes,omitempty"`
 }
 
 // Entry is one entry (wire.MemoryEntry).
@@ -924,7 +933,8 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	}
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
-	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil)
+	profile := NormalizeStandingProfile(p.StandingProfile)
+	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile)
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -932,8 +942,19 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	}
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
+	// WP-1.5: core15 explicitly declares the 8192 B standing channel; legacy leaves StandingBytes 0
+	// so omitempty drops the field and the wire answer is unchanged.
+	if profile == StandingProfileCore15 {
+		res.StandingBytes = Core15TotalBudgetBytes
+	}
 	size := 64
 	emit := func(x Entry, k key) bool {
+		// WP-1.5 §5.2: in core15 mode every emitted rule/fact carries deterministically welded,
+		// wire-compliant subjects (the existing Subjects() extraction already feeds the same terms;
+		// this final weld enforces the 16 x 80 contract and dedup/order on the wire boundary).
+		if profile == StandingProfileCore15 {
+			x.Subjects = Core15WeldSubjects(x.Subjects)
+		}
 		if len(res.Entries) == limit {
 			res.HasMore = true
 			return false
@@ -1041,6 +1062,7 @@ type poolBase struct {
 // poolRoomView holds the small per-room standing overlay (typically 20-100 items) over a shared poolBase.
 type poolRoomView struct {
 	room        int
+	profile     string // WP-1.5 standing profile ("legacy" | "core15"); views are cached per room AND profile
 	standing    []item
 	promotedIDs map[string]bool
 	baseEnd     int
@@ -1057,9 +1079,10 @@ type poolFastKey struct {
 	hub        bool
 	hubMost    int
 	asOfDay    string
+	profile    string
 }
 
-func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay string) poolFastKey {
+func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile string) poolFastKey {
 	var ep *Extra
 	if len(extras) > 0 {
 		ep = unsafe.SliceData(extras)
@@ -1078,6 +1101,7 @@ func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extr
 		hub:        hub,
 		hubMost:    hm,
 		asOfDay:    asOfDay,
+		profile:    NormalizeStandingProfile(profile),
 	}
 }
 
@@ -1178,9 +1202,10 @@ type poolBaseBuildKey struct {
 }
 
 type poolViewBuildKey struct {
-	st   *store.State
-	key  poolBaseKey
-	room int
+	st      *store.State
+	key     poolBaseKey
+	room    int
+	profile string
 }
 
 type poolPair struct {
@@ -1238,7 +1263,8 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool) (*poolBase, *poolRoomView) {
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string) (*poolBase, *poolRoomView) {
+	profile = NormalizeStandingProfile(profile)
 	// For large immutable snapshots (> 64 entries):
 	//   - Continuation pages (After != "") and callers passing an immutable ExtrasGen take the O(1)
 	//     pointer/header fast path, skipping full FNV-128a hashing on pages 2..95 (and repeat reads);
@@ -1248,7 +1274,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 	useFast := recordFast && (extrasGen != 0 || continuation)
 	var fkey poolFastKey
 	if recordFast {
-		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay)
+		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay, profile)
 	}
 	if useFast {
 		pagePoolCache.mu.RLock()
@@ -1257,7 +1283,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				be := &pagePoolCache.bases[i]
 				if be.hasFastKey(fkey) {
 					for _, v := range be.views {
-						if v.room == room {
+						if v.room == room && v.profile == profile {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							poolFastPathHits.Add(1)
@@ -1284,7 +1310,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[i]
 			if be.base.key == bkey {
 				for _, v := range be.views {
-					if v.room == room {
+					if v.room == room && v.profile == profile {
 						base, view := be.base, v
 						needRecordFast := recordFast && !be.hasFastKey(fkey)
 						pagePoolCache.mu.RUnlock()
@@ -1311,7 +1337,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 
 	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
 	// and duplicate concurrent misses coalesce into one build.
-	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room}, func() poolPair {
+	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile}, func() poolPair {
 		// Re-check cache in case another singleflight build just installed it.
 		pagePoolCache.mu.RLock()
 		curGen := pagePoolCache.gen
@@ -1322,7 +1348,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				if be.base.key == bkey {
 					existingBase = be.base
 					for _, v := range be.views {
-						if v.room == room {
+						if v.room == room && v.profile == profile {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							return poolPair{base: base, view: view}
@@ -1356,7 +1382,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			})
 		}
 
-		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay)
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile)
 
 		pagePoolCache.mu.Lock()
 		if pagePoolCache.gen == curGen {
@@ -1390,7 +1416,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[baseIdx]
 			foundView := false
 			for _, v := range be.views {
-				if v.room == room {
+				if v.room == room && v.profile == profile {
 					foundView = true
 					break
 				}
@@ -1529,10 +1555,11 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
-func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string) *poolRoomView {
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string) *poolRoomView {
+	profile = NormalizeStandingProfile(profile)
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay)
+	stand := standingSet(st, extras, room, asOfDay, profile)
 
 	var standingItems []item
 	var promotedIDs map[string]bool
@@ -1687,6 +1714,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	}
 	return &poolRoomView{
 		room:        room,
+		profile:     profile,
 		standing:    standingItems,
 		promotedIDs: promotedIDs,
 		baseEnd:     baseEnd,
@@ -3027,12 +3055,15 @@ var standingCache struct {
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int, asOfDay string) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string) map[string]standing {
+	profile = NormalizeStandingProfile(profile)
 	asOf, _ := resolveAsOf(asOfDay)
 	var kb strings.Builder
 	kb.WriteString(strconv.Itoa(room))
 	kb.WriteByte('|')
 	kb.WriteString(asOf)
+	kb.WriteByte('|')
+	kb.WriteString(profile)
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
 	kb.WriteByte('|')
@@ -3061,7 +3092,7 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string) map[
 	if standingCache.st == st && standingCache.key == key {
 		return standingCache.set
 	}
-	set := workStandingSet(st, extras, room, asOf)
+	set := workStandingSet(st, extras, room, asOf, profile)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
 }
@@ -3074,9 +3105,25 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int, asOfDay string) map[string]standing {
-	chosen, _ := compileStandingWithOptions(st, extras, room, false, CompileOptions{AsOfDay: asOfDay})
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string) map[string]standing {
+	profile = NormalizeStandingProfile(profile)
+	opts := CompileOptions{AsOfDay: asOfDay}
+	if profile == StandingProfileCore15 {
+		// The compileStandingWithOptions effective-options projection copies AllocMode (and the
+		// carrier-derived alloc mode) but not the newer StandingProfile field; the reserved
+		// "core15" alloc mode is the channel that reaches residentWithinWithTrace's core15 branch.
+		opts.AllocMode = StandingProfileCore15
+	}
+	chosen, _ := compileStandingWithOptions(st, extras, room, false, opts)
 	out := make(map[string]standing, len(chosen))
+	if profile == StandingProfileCore15 {
+		// Assign ranks in selector priority order (descending) so the page's standing-first rank
+		// sort emits the core15 order unchanged; at most Core15MaxRules lines -> ranks >= 976.
+		for i, c := range chosen {
+			out[c.ID] = standing{rank: Core15RankBase - i, text: c.Text}
+		}
+		return out
+	}
 	hotIdx, standIdx := 0, 0
 	for _, c := range chosen {
 		if c.Bucket == BucketHot {

@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
@@ -202,6 +203,19 @@ type Evidence struct {
 	Space          string           `json:"space,omitempty"`
 	SourceRev      string           `json:"source_rev,omitempty"`
 	MinutesVersion int              `json:"minutes_version,omitempty"`
+	// WP-1.1 channel/envelope provenance (locked master plan §4.1, §4.3), all optional
+	// with omitempty so legacy evidence rows round-trip unchanged.
+	// Ch is the five-level channel (ChannelConfirm…ChannelDerived). It is normally left
+	// empty and derived purely from Source plus authority/unit metadata by ChannelOf;
+	// it is persisted only when a source adapter has more exact channel information.
+	// The I-9 speech floor in ChannelOf keeps S11 recordings on ChannelASR even when a
+	// stale or wrong explicit value is present.
+	Ch Channel `json:"ch,omitempty"`
+	// Chg marks that the line expresses a change from one value to another.
+	Chg bool `json:"chg,omitempty"`
+	// Unc marks that the value contains proper names or numbers uncertain in a
+	// speech transcription; such a row must not fill a core slot alone.
+	Unc bool `json:"unc,omitempty"`
 }
 
 // HasQuote reports whether ev carries a quote either inline or externalized in quotes-v3.jsonl.
@@ -275,6 +289,59 @@ type ExportText struct {
 	Withheld bool `json:"withheld,omitempty"`
 }
 
+// EntryKind is the WP-1.1 envelope kind of an Entry (locked master plan §4.1,
+// 2026-12-05 final master plan). The empty value is a legacy entry: it carries none
+// of the new envelope fields and every existing behavior stays byte-for-byte
+// unchanged. The six kinds share one ValidTime structure and differ only in lifecycle
+// policy (master plan §4.2).
+type EntryKind string
+
+const (
+	KindState    EntryKind = "state"    // a current slot value held over an interval
+	KindEvent    EntryKind = "event"    // a dated happening; never superseded or decayed
+	KindPlan     EntryKind = "plan"     // a plan whose deadline/expiry is vt.t
+	KindRule     EntryKind = "rule"     // a rule with a review/expiry date in vt.t
+	KindTrait    EntryKind = "trait"    // a held trait or view; a new wording with chg supersedes
+	KindRelation EntryKind = "relation" // a relationship held over an interval
+)
+
+// EntryKinds lists all six envelope kinds in canonical order.
+var EntryKinds = []EntryKind{KindState, KindEvent, KindPlan, KindRule, KindTrait, KindRelation}
+
+// Valid reports whether k is one of the six locked envelope kinds.
+func (k EntryKind) Valid() bool {
+	return slices.Contains(EntryKinds, k)
+}
+
+// ValidTime is the all-kind valid-time block of the WP-1.1 envelope (master plan
+// §4.2): one structure, one set of primitives for every EntryKind, with no
+// rank-specific or age-specific fields. F and T are the inclusive start and the
+// exclusive end, each written at one of three precisions: "YYYY", "YYYY-MM" or
+// "YYYY-MM-DD"; an empty bound means open. The observation time stays the evidence
+// row's Day; "when said" and "valid from" are deliberately separate.
+type ValidTime struct {
+	F string `json:"f,omitempty"` // valid from (inclusive): YYYY | YYYY-MM | YYYY-MM-DD
+	T string `json:"t,omitempty"` // valid to (exclusive): same precision; empty = open
+	P string `json:"p,omitempty"` // precision: day | month | year | unknown
+	B string `json:"b,omitempty"` // basis: stated | event | calendar | observed
+}
+
+// ValidTime precision values (ValidTime.P).
+const (
+	VTPrecDay     = "day"
+	VTPrecMonth   = "month"
+	VTPrecYear    = "year"
+	VTPrecUnknown = "unknown"
+)
+
+// ValidTime basis values (ValidTime.B): where the interval bounds came from.
+const (
+	VTBasisStated   = "stated"   // the words state the effective date
+	VTBasisEvent    = "event"    // the event's own date
+	VTBasisCalendar = "calendar" // derived from a calendar entry
+	VTBasisObserved = "observed" // not stated; degenerates to the observation day
+)
+
 // Entry is one thing learned, in any facet and grain. Facet-specific fields are empty where they do not apply.
 type Entry struct {
 	ID    string `json:"id"`
@@ -287,6 +354,15 @@ type Entry struct {
 	Type string `json:"type,omitempty"`
 	// Text is the body in the target language. Quotes in Evidence stay as said.
 	Text string `json:"text"`
+
+	// WP-1.1 envelope (master plan §4.1): optional kind, the all-kind valid-time block
+	// and the caliber qualifier kept verbatim for slot rendering. Every field is
+	// omitempty so legacy state files load and re-serialize byte-for-byte identical and
+	// old entries keep their exact behavior. Evidence.Era is deliberately NOT added in
+	// this PR: it arrives together with the Wave 3 stamping executor (WP-3.1).
+	Kind EntryKind  `json:"kind,omitempty"`
+	Vt   *ValidTime `json:"vt,omitempty"`
+	Qual string     `json:"qual,omitempty"`
 
 	// ③④① situation, choice and reason; ② object, approach and pitfall.
 	Situation string `json:"situation,omitempty"` // the fork, the kind of situation or occasion

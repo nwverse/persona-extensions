@@ -14,6 +14,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 const marksFile = "marks-queue.json"
@@ -153,4 +158,117 @@ func (a *app) applyMarks(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// --- WP-1.4 corrections.jsonl double-key verdict events (I-5) ---------------
+
+// appendCorrectionEvents durably appends correction events to the state
+// directory's corrections.jsonl. Failures are logged only: the mark/verdict
+// itself has already been applied and must not be rolled back by a log I/O
+// problem; the next pass and the marks queue still converge.
+func (a *app) appendCorrectionEvents(evs []settle.CorrectionEvent) {
+	if a == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" || len(evs) == 0 {
+		return
+	}
+	n, err := store.AppendCorrectionEvents(a.c.St.Dir, evs)
+	if err != nil {
+		a.logf("enkeep-memory: corrections.jsonl append failed: %v", err)
+		return
+	}
+	a.logf("enkeep-memory: corrections.jsonl +%d verdict event(s)", n)
+}
+
+// syncCorrectionTombstonesForEntries writes one CorrectionTombstone per entry
+// that just received a new wrong verdict and resolves to a slot. It is called
+// from markWrongAndSyncLineageLocked with the primary lock held (tool, queued
+// marks and Hub mark-wrong paths all funnel through it). By is tool because the
+// assistant/tool records the mark; the event carries ValueFP and the primary
+// evidence coordinate so replayed old values never resurrect (I-5).
+func (a *app) syncCorrectionTombstonesForEntries(entries []*entry.Entry) {
+	if len(entries) == 0 {
+		return
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	evs := make([]settle.CorrectionEvent, 0, len(entries))
+	for _, e := range entries {
+		ev, ok := curate.CorrectionEventForVerdict(e, curate.ActWrong, at, settle.CorrectionByTool)
+		if !ok {
+			continue
+		}
+		evs = append(evs, ev)
+	}
+	a.appendCorrectionEvents(evs)
+}
+
+// syncCorrectionVerdictIDs handles the page verdict buttons (v4 "mark" action
+// and the memory detail confirm/reject): ActWrong appends a double-key
+// tombstone; ActRight (cancelling a wrong mark / marking right) appends the
+// matching CorrectionUntombstone so the settler revokes the keys in append
+// order. Entry resolution is lock-free via the last published COW snapshot
+// (with a non-blocking TryLock fallback) so the busy LiveDelta branch — taken
+// while a Daily pass holds the primary lock for tens of minutes — never blocks
+// the UI request. A verdict does not change slot/value/evidence coordinates,
+// so the published entry projection is sufficient for the event keys.
+func (a *app) syncCorrectionVerdictIDs(ids []string, mark string) {
+	if a == nil || a.c == nil || a.c.St == nil || a.c.St.Dir == "" || len(ids) == 0 {
+		return
+	}
+	mark = strings.TrimSpace(mark)
+	if mark != curate.ActWrong && mark != curate.ActRight {
+		return
+	}
+	seen := map[string]bool{}
+	want := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := stripMemoryIDPrefix(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		want = append(want, id)
+	}
+	resolved := map[string]bool{}
+	var entries []*entry.Entry
+	// Lock-free read of the published effective snapshot (same path the fast
+	// snapshot and LiveDelta lineage resolution use).
+	if a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+			if eff, _, _ := a.c.EffectiveState(snap.State); eff != nil {
+				for _, id := range want {
+					if e := eff.Entries[id]; e != nil {
+						entries = append(entries, e)
+						resolved[id] = true
+					}
+				}
+			}
+		}
+	}
+	// Fallback for ids absent from the snapshot (no published generation yet,
+	// or an entry newer than the last publish): take the store lock only when it
+	// is immediately free; never wait behind a long-running pass.
+	if len(resolved) < len(want) && a.c.St.TryLock() {
+		for _, id := range want {
+			if resolved[id] {
+				continue
+			}
+			if e := a.c.St.S.Entries[id]; e != nil {
+				entries = append(entries, e)
+				resolved[id] = true
+			}
+		}
+		a.c.St.Unlock()
+	}
+	if len(entries) == 0 {
+		return
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	evs := make([]settle.CorrectionEvent, 0, len(entries))
+	for _, e := range entries {
+		ev, ok := curate.CorrectionEventForVerdict(e, mark, at, settle.CorrectionByTool)
+		if !ok {
+			continue
+		}
+		evs = append(evs, ev)
+	}
+	a.appendCorrectionEvents(evs)
 }
