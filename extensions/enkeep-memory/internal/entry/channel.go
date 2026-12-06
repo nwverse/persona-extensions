@@ -5,8 +5,8 @@ import "strings"
 // Channel is the WP-1.1 evidence channel (locked master plan §4.3): the deterministic,
 // zero-model classification of how one evidence row's words reached the memory. The
 // channel bounds what a single evidence row may do to a slot (fill, flip, challenge).
-// ChannelOf derives it from the source code, the persisted authority and unit metadata;
-// it is never taken from a model self-report (invariant I-1).
+// ChannelOf derives it from the source code, the persisted authority, session class and
+// unit metadata; it is never taken from a model self-report (invariant I-1).
 type Channel string
 
 const (
@@ -24,8 +24,8 @@ const (
 	// matter how explicit a "not A, but B" correction cue the transcript contains.
 	ChannelASR Channel = "asr"
 	// ChannelDerived is C4: someone else's relayed speech, assistant/agent lines, topic
-	// pages, summaries, inference and every other low-tier source: a challenger only,
-	// never closing a slot or writing authority back.
+	// pages, project summaries, notes, ledger rows, summaries, inference and every other
+	// low-tier source: a challenger only, never closing a slot or writing authority back.
 	ChannelDerived Channel = "derived"
 )
 
@@ -76,47 +76,153 @@ const evidenceRoleUser = "user"
 // UnitMeta is the minimal unit-level context ChannelOf needs beyond the per-line
 // fields already carried on Evidence (Source, Ref, Authority, SessionClass, Who, Role,
 // Reported). It is a pure data projection: the curator adapts curate.Unit into it at
-// the call site (Ref prefix and kbsrc.Meta), and the settle package may pass the zero
-// value because Ref already carries the unit-kind prefix for persisted rows.
+// the call site (Ref prefix / Entity and kbsrc.Meta), and the settle package may pass
+// the zero value because Ref already carries the unit-kind prefix for persisted rows.
 type UnitMeta struct {
-	// Kind is the unit's coarse kind, using the curator unit vocabulary
-	// ("chats", "events", "meetings", "recordings", "todos", "asks", "agents",
-	// "about", "memory", "ledger", "sent", "docs") or a chat transport kind
-	// ("dm", "group", "bot", "mail"). Empty when unknown.
+	// Kind is the unit's coarse kind, using the curator/KB unit vocabulary
+	// ("chats", "events", "meetings", "recordings", "recording", "todos", "asks",
+	// "agents", "about", "memory", "ledger", "sent", "docs", "people", "contacts",
+	// "projects", "topics") or a chat transport kind ("dm", "group", "bot", "mail").
+	// Empty when unknown.
 	Kind string
 	// Transcribed marks the cited line/unit as adapter-produced speech-to-text,
 	// for example a chat voice message whose archive carries a transcription marker
-	// (master plan §7.2). Recording units are already identified by
-	// Evidence.Source == SrcRecording and the "recordings/" Ref prefix and need no flag.
+	// (master plan §7.2). Recording units are also identified by
+	// Evidence.Source == SrcRecording, the "recordings/" Ref prefix or Kind.
 	Transcribed bool
 }
 
-// ChannelOf derives the channel of one evidence row. It is a pure function: no I/O,
-// no model, no clock. The precedence is the locked §4.3 table plus invariant I-9:
-//
-//  1. Speech floor — S11 recordings, the "recordings/" Ref prefix or an adapter
-//     transcription mark always yield ChannelASR. No explicit channel or authority can
-//     lift a speech row to correct/typed/confirm (I-9, G15).
-//  2. Explicit channel — a valid ev.Ch persisted by a source adapter with more exact
-//     information is honored, subject to the speech floor above.
-//  3. C0 confirm — AuthUserConfirmedSeed, the structured source codes S2 (ask-card
-//     answers), S5 (to-do decisions), S9 (knowledge-base people/projects/relations),
-//     and calendar event units ("events/" Ref prefix or UnitMeta.Kind == "events").
-//  4. C1 correct — correction-level direct-self authority on a non-speech source.
-//  5. C2 typed — the resolved user's own user-role line (Role "" is legacy evidence
-//     written before roles were recorded; Who == WhoSelf is the resolved attribution).
-//  6. C4 derived — every remaining source: reported speech, AI/agent/bot lines,
-//     assistant notes, automated dispatch, ledger rows, summaries, unknown sources.
-func ChannelOf(ev Evidence, meta UnitMeta) Channel {
-	src := strings.TrimSpace(ev.Source)
-	ref := strings.TrimSpace(ev.Ref)
+// normalizeChannelInputs trims and lower-cases the free-text metadata once.
+func normalizeChannelInputs(ev Evidence, meta UnitMeta) (src, ref, kind string) {
+	src = strings.TrimSpace(ev.Source)
+	ref = strings.TrimSpace(ev.Ref)
+	kind = strings.ToLower(strings.TrimSpace(meta.Kind))
+	return src, ref, kind
+}
 
-	// 1. I-9 hard floor: speech-derived evidence is always C3.
-	if src == SrcRecording || meta.Transcribed || strings.HasPrefix(ref, "recordings/") {
+// isSpeechSource reports whether the row's words come from a recording or an
+// adapter-marked transcription (the C3/I-9 population). Any of the four independent
+// signals suffices: the S11 source code, the "recordings/" Ref prefix, the unit kind
+// (both the KB list kind "recordings" and the adapter shorthand "recording"), or an
+// explicit transcription mark.
+func isSpeechSource(src, ref, kind string, meta UnitMeta) bool {
+	return src == SrcRecording ||
+		strings.HasPrefix(ref, "recordings/") ||
+		kind == "recordings" || kind == "recording" ||
+		meta.Transcribed
+}
+
+// isDerivedLocation reports structural KB/unit locations whose material is a
+// derived page or summary rather than a structured identity/credential: topic pages
+// and project summaries are C4 challengers even when their source code is S9
+// (review finding P0-2; master plan §4.3 and the W0 P-1 ordering fix).
+func isDerivedLocation(ref, kind string) bool {
+	return strings.HasPrefix(ref, "topics/") ||
+		strings.HasPrefix(ref, "projects/") ||
+		kind == "topics" || kind == "topic" ||
+		kind == "projects" || kind == "project"
+}
+
+// isKBIdentity reports whether an S9 knowledge-base row is a structured identity /
+// contact credential (C0): a people card ref, the kb.owner anchor, or a people/
+// contacts unit kind. Everything else under S9 (relations, topic/project pages,
+// unknown shapes) stays conservative C4.
+func isKBIdentity(ref, kind string) bool {
+	if strings.HasPrefix(ref, "people/") || ref == "kb.owner" || strings.HasPrefix(ref, "kb.owner/") {
+		return true
+	}
+	switch kind {
+	case "people", "person", "contacts", "contact":
+		return true
+	}
+	return false
+}
+
+// hasDerivedTaint reports the hard ceiling conditions under which an evidence row
+// can never be classified above C4 derived, regardless of an explicit ev.Ch or a
+// high-looking authority value (invariant I-1: caller/adapter-supplied channel and
+// trust labels cannot override structural provenance; I-6: non-direct-human contexts
+// do not write self slots). The conditions are:
+//   - the line is attributed as someone else's report (Reported or
+//     AuthReportedByOther);
+//   - its authority is AI inference or automated dispatch;
+//   - its session class is untrusted (coding_agent / dispatched_task / meta_dev /
+//     scheduled);
+//   - it sits on a topic/project derived location;
+//   - its source is an assistant memory note (S6), a tool segment (S4) or the
+//     structured ledger (S12), unless the row carries AuthUserConfirmedSeed (a
+//     user-confirmed import stays C0; round-1 P0-3② clarification);
+//   - it is an agent session (S3) without an explicit SessionDirectHuman class —
+//     this covers legacy S3 rows whose SessionClass is empty (aligned with the
+//     legacy fallback in v05_types.go isUntrustedAgentEvidence).
+func hasDerivedTaint(ev Evidence, src, ref, kind string) bool {
+	if ev.Reported {
+		return true
+	}
+	switch ev.Authority {
+	case AuthReportedByOther, AuthAIInferred, AuthAutomatedDispatch:
+		return true
+	}
+	if ev.SessionClass.IsUntrusted() {
+		return true
+	}
+	if isDerivedLocation(ref, kind) {
+		return true
+	}
+	switch src {
+	case SrcMemory, SrcTools, SrcLedger:
+		// A user-confirmed seed authority is the one C0-grade exception on these
+		// derived source codes; the Reported/session/location guards above still
+		// apply and the speech floor is evaluated separately first.
+		return ev.Authority != AuthUserConfirmedSeed
+	case SrcAgent:
+		return ev.SessionClass != SessionDirectHuman
+	}
+	return false
+}
+
+// ChannelOf derives the channel of one evidence row. It is a pure function: no I/O,
+// no model, no clock. The precedence is the locked §4.3 table plus invariants I-1,
+// I-6 and I-9, hardened by the round-1 PR #1678 review:
+//
+//  1. Hard structural guards run BEFORE any explicit channel or authority:
+//     - Speech floor (I-9): a recording/transcript row is always C3 asr; if it also
+//     carries a derived taint (relayed, AI/automated, untrusted session, derived
+//     location) it is C4 derived. It can never be lifted to C0/C1/C2.
+//     - Derived ceiling (I-1/I-6): any row with a derived taint is C4 derived; an
+//     explicit ev.Ch cannot raise it.
+//  2. Explicit channel — a valid ev.Ch persisted by a source adapter with more exact
+//     information is honored only for structurally clean rows.
+//  3. C0 confirm — AuthUserConfirmedSeed, the structured source codes S2 (ask-card
+//     answers) and S5 (to-do decisions), S9 knowledge-base identity rows
+//     (people/kb.owner/contacts; topic/project pages and other S9 shapes are already
+//     capped C4), and calendar event units ("events/" ref or Kind == "events").
+//  4. C1 correct — correction-level direct-self authority on a clean non-speech row
+//     (the observe layer with the I-9 fix never assigns this to S11).
+//  5. C2 typed — the resolved user's own user-role line in a direct-human context
+//     (Role "" is legacy evidence written before roles were recorded; Who == WhoSelf
+//     is the resolved attribution; untrusted sessions and derived sources were
+//     already capped).
+//  6. C4 derived — every remaining source.
+func ChannelOf(ev Evidence, meta UnitMeta) Channel {
+	src, ref, kind := normalizeChannelInputs(ev, meta)
+
+	speech := isSpeechSource(src, ref, kind, meta)
+	tainted := hasDerivedTaint(ev, src, ref, kind)
+
+	// 1. Hard floors and ceilings outrank every persisted label.
+	if speech {
+		if tainted {
+			return ChannelDerived
+		}
 		return ChannelASR
 	}
+	if tainted {
+		return ChannelDerived
+	}
 
-	// 2. An explicit adapter channel is the most exact per-line information.
+	// 2. An explicit adapter channel is the most exact per-line information, but only
+	//    for rows that pass the structural guards above.
 	if ch := Channel(strings.TrimSpace(string(ev.Ch))); ch.Valid() {
 		return ch
 	}
@@ -126,15 +232,19 @@ func ChannelOf(ev Evidence, meta UnitMeta) Channel {
 		return ChannelConfirm
 	}
 	switch src {
-	case SrcAsk, SrcTodo, SrcKB:
+	case SrcAsk, SrcTodo:
 		return ChannelConfirm
+	case SrcKB:
+		if isKBIdentity(ref, kind) {
+			return ChannelConfirm
+		}
+		return ChannelDerived
 	}
-	if meta.Kind == "events" || strings.HasPrefix(ref, "events/") {
+	if kind == "events" || strings.HasPrefix(ref, "events/") {
 		return ChannelConfirm
 	}
 
-	// 4. C1 direct self correction. The observe layer with the I-9 fix never assigns
-	// AuthDirectSelfCorrection to S11 rows; the speech floor above is the second guard.
+	// 4. C1 direct self correction.
 	if ev.Authority == AuthDirectSelfCorrection {
 		return ChannelCorrect
 	}

@@ -1878,8 +1878,23 @@ type recordingDigestTrack struct {
 	observedIDs map[string]bool
 }
 
+// isRecordingUnit reports whether u is a recording/transcript unit. The standard
+// signals are the KB entity kind and the "recordings/" Ref (which unitCode maps to
+// source S11); the adapter meta kind aliases ("recording" / "recordings") are also
+// accepted so a recording unit with a non-standard Ref cannot bypass the I-9
+// no-correction guard in observe.go (round-1 review P1).
 func isRecordingUnit(u *Unit) bool {
-	return u != nil && (u.Entity == "recordings" || strings.HasPrefix(u.Ref, "recordings/"))
+	if u == nil {
+		return false
+	}
+	if u.Entity == "recordings" || strings.HasPrefix(u.Ref, "recordings/") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Meta.Kind)) {
+	case "recording", "recordings":
+		return true
+	}
+	return false
 }
 
 func (c *Curator) beginRecordingDigest(ctx context.Context, u *Unit) *recordingDigestTrack {

@@ -121,3 +121,76 @@ func TestTypedChatCorrectionStillReachesCorrectChannel(t *testing.T) {
 		t.Fatalf("control channel = %q, want %q", ch, entry.ChannelCorrect)
 	}
 }
+
+// TestP1NonStandardRefRecordingGuard is the round-1 P1 defense: a recording unit
+// whose Ref does not use the standard "recordings/" prefix (so unitCode maps it to
+// the default S8 chat source) but whose Entity/Meta.Kind identify it as a recording
+// must still be denied AuthDirectSelfCorrection and must derive ChannelASR when the
+// unit kind is passed to ChannelOf.
+func TestP1NonStandardRefRecordingGuard(t *testing.T) {
+	// Variant A: Entity == "recordings" and Meta.Kind == "recording" alias.
+	u := &Unit{
+		Ref:    "kb/synth-nonstandard-rec-a", // deliberately not "recordings/..."
+		Entity: "recordings",
+		Day:    "2026-12-05",
+		Meta:   kbsrc.Meta{ID: "synth-nonstandard-rec-a", Kind: "recording"},
+		Lines:  []norm.Line{{N: 1, Speaker: norm.Me, Body: synthG15CorrectionQuote}},
+		Who:    map[int]string{1: entry.WhoSelf},
+	}
+	if src := unitCode(u); src != entry.SrcChat {
+		t.Fatalf("precondition: non-standard ref should default to SrcChat, got %q", src)
+	}
+	if !isRecordingUnit(u) {
+		t.Fatal("isRecordingUnit must detect the recording via Entity/Meta.Kind")
+	}
+	ev := deriveOneEvidence(t, u, synthG15CorrectionQuote, false)
+	if ev.Source != entry.SrcChat {
+		t.Fatalf("evidence source = %q (unitCode default), want SrcChat", ev.Source)
+	}
+	if ev.Authority == entry.AuthDirectSelfCorrection {
+		t.Fatalf("P1 violated: non-standard-ref recording got correction authority %q", ev.Authority)
+	}
+	if ev.Authority != entry.AuthDirectSelfStatement {
+		t.Fatalf("authority = %q, want %q", ev.Authority, entry.AuthDirectSelfStatement)
+	}
+	if ch := entry.ChannelOf(ev, entry.UnitMeta{Kind: u.Meta.Kind}); ch != entry.ChannelASR {
+		t.Fatalf("P1 channel via meta.Kind = %q, want asr", ch)
+	}
+	if ch := entry.ChannelOf(ev, entry.UnitMeta{Kind: u.Entity}); ch != entry.ChannelASR {
+		t.Fatalf("P1 channel via Entity kind = %q, want asr", ch)
+	}
+
+	// Variant B: only Entity marks the recording (empty Meta.Kind).
+	u2 := &Unit{
+		Ref:    "archive/synth-nonstandard-rec-b",
+		Entity: "recordings",
+		Day:    "2026-12-05",
+		Meta:   kbsrc.Meta{ID: "synth-nonstandard-rec-b"},
+		Lines:  []norm.Line{{N: 1, Speaker: norm.Me, Body: synthG15PlainCorrection}},
+		Who:    map[int]string{1: entry.WhoSelf},
+	}
+	if !isRecordingUnit(u2) {
+		t.Fatal("isRecordingUnit must detect recording via Entity alone")
+	}
+	ev2 := deriveOneEvidence(t, u2, synthG15PlainCorrection, true)
+	if ev2.Authority == entry.AuthDirectSelfCorrection {
+		t.Fatalf("P1 variant B violated: flagged correction on Entity-recordings unit got %q", ev2.Authority)
+	}
+
+	// Control: a plain chat unit with the same correction cue still upgrades.
+	chat := &Unit{
+		Ref:    "chats/synth-p1-control",
+		Entity: "chats",
+		Day:    "2026-12-05",
+		Meta:   kbsrc.Meta{ID: "synth-p1-control", Kind: "dm"},
+		Lines:  []norm.Line{{N: 1, Speaker: norm.Me, Body: synthG15CorrectionQuote}},
+		Who:    map[int]string{1: entry.WhoSelf},
+	}
+	if isRecordingUnit(chat) {
+		t.Fatal("plain dm chat must not be detected as a recording unit")
+	}
+	ev3 := deriveOneEvidence(t, chat, synthG15CorrectionQuote, false)
+	if ev3.Authority != entry.AuthDirectSelfCorrection {
+		t.Fatalf("P1 control authority = %q, want %q", ev3.Authority, entry.AuthDirectSelfCorrection)
+	}
+}

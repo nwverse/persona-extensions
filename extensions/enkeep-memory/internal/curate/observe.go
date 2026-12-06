@@ -425,12 +425,18 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			// speech-to-text. Even a first-person line carrying an explicit correction
 			// mark or a correction cue ("not A, but B", "搞错了") must never receive the
 			// highest AuthDirectSelfCorrection level: it stays AuthDirectSelfStatement
-			// (the recording's own direct statement) and ChannelOf maps the S11 source
-			// to ChannelASR regardless of the cue. The correction level is reserved for
-			// non-speech direct human lines. The speaker resolver already assigns only
-			// AuthDirectSelfStatement to recording self lines, so this branch is the
-			// single remaining upgrade path.
-			if src != entry.SrcRecording && sessionCls != entry.SessionMetaDev && (isCorrection || fastCue.MatchString(e.Quote)) {
+			// (the recording's own direct statement) and ChannelOf maps the recording
+			// source to ChannelASR regardless of the cue. The correction level is
+			// reserved for non-speech direct human lines. The speaker resolver already
+			// assigns only AuthDirectSelfStatement to recording self lines, so this
+			// branch is the single remaining upgrade path.
+			//
+			// Round-1 P1 defense: isRecordingUnit detects recording units by every
+			// available signal — the S11 source / standard "recordings/" Ref, the KB
+			// entity kind and the adapter meta kind aliases — so a recording unit with
+			// a non-standard Ref that unitCode() maps to another source code cannot
+			// bypass the guard.
+			if !isRecordingUnit(u) && sessionCls != entry.SessionMetaDev && (isCorrection || fastCue.MatchString(e.Quote)) {
 				x.Authority = entry.AuthDirectSelfCorrection
 			} else {
 				x.Authority = entry.AuthDirectSelfStatement
