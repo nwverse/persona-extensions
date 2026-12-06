@@ -97,6 +97,28 @@ them, and adds to what the day admitted rather than replace it. On a hub with se
 the day's archived, finished and offline sessions (scheduled runs left out); `enkeep_rerun_status` names the days,
 machines and sources the history could not list in full, or says the hub has none.
 
+## Daily pass build performance and progress logs
+
+The daily pass builds one model request per admitted unit part before dispatching the concurrent
+prefetch calls. Since 0.7.7 the request build is linear in the day's text plus the chat membership
+rather than repeating full text normalization for every member of large group chats: the canonical
+form of the assembled shown-line body is computed once per request and each member name once, with
+the same matching rules as before (canonical speaker match, a two-rune minimum for body name
+matches, NFKC/case/punctuation-insensitive comparison). The compact ledger digest injected into
+daily requests is memoized by the ledger file's modification time and size, so the ledger state
+file is read and parsed at most once per change instead of once per request part. Prefetch also
+computes the durable Done key from the shared line signature before serializing the full request,
+so parts already digested are skipped without building JSON or hashing the request. These changes
+keep every built request byte-identical to 0.7.6 for the same inputs (the Done key and the model
+request key are unchanged), while removing the repeated normalization and parse work.
+
+The previously silent request-build phase now emits sanitized progress lines (counts of units,
+parts, skipped-done and unique calls plus elapsed seconds; never message text or names): a
+read-and-triage boundary line in `RunDaily`, throttled `prefetch-build progress` lines (every 50
+units or 15 seconds), a `prefetch-build done` summary, and the `prefetched …` summary with both
+the call phase and build elapsed times. The existing end-of-day line keeps the per-stage wall
+times (read/triage, digest, consolidate, signals/exits).
+
 ## History lane configuration (`history_lane`)
 
 The History Lane is the unattended channel for digesting older KB chats (for example

@@ -237,9 +237,11 @@ func whoOf(u *Unit, k *known, l norm.Line, kind string) string {
 		if k == nil {
 			return ""
 		}
+		// Canonicalize the line's speaker once; the member loop compares each member name against it.
+		qSpeaker := norm.Q(l.Speaker)
 		var hit []string
 		for _, pid := range u.Meta.People {
-			if name := k.people[pid]; name != "" && norm.Q(name) == norm.Q(l.Speaker) {
+			if name := k.people[pid]; name != "" && norm.Q(name) == qSpeaker {
 				hit = append(hit, pid)
 			}
 		}

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -214,11 +217,12 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	})
 
 	tTriage := time.Now()
+	c.logf("daily %s stage read+triage done: units=%d admitted=%d elapsed=%.1fs", day, len(units), len(admitted), tTriage.Sub(t0).Seconds())
 	// 2. Digest every admitted unit, most valuable first. With Workers > 1 the calls are made concurrently first;
 	// the answers are then taken in this same order, so everything the answers change stays single-threaded.
 	b := c.builder(day, owner)
 	if m != nil && !modelDown && c.Workers > 1 {
-		m = c.prefetch(ctx, metered, admitted, byRef, b, owner, known)
+		m = c.prefetch(ctx, day, metered, admitted, byRef, b, owner, known)
 	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {
@@ -628,19 +632,18 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 		if d.Shown[l.N] {
 			who := whoOf(u, k, l, kind)
 			in.Lines = append(in.Lines, schema.MsgLine{N: l.N, Time: l.Time, Speaker: l.Speaker, Text: l.Body, Who: who})
-			fmt.Fprintf(&sig, "%d\x00%s\x00%s\x00%s\n", l.N, l.Speaker, l.Body, who)
+			appendDailySigLine(&sig, l, who)
 			speakers[norm.Q(l.Speaker)] = true
 			bodies.WriteString(l.Body + "\n")
 		}
 	}
 	// Known entities: the people who spoke or are named in the lines (a card takes what others say of someone too),
-	// the projects of this chat, the chat itself.
+	// the projects of this chat, the chat itself. dailyKnownPeople canonicalizes the assembled body at most once;
+	// the previous loop called norm.Contains(text, name) per member, and each call re-ran full NFKC + rune
+	// filtering over the whole body — O(members*|body|) per request, once in the prefetch build and again in the
+	// sequential pass (the 0.7.7 daily build CPU hotspot on large group chats).
 	text := bodies.String()
-	for _, pid := range u.Meta.People {
-		if name := k.people[pid]; name != "" && (speakers[norm.Q(name)] || (utf8.RuneCountInString(name) >= 2 && norm.Contains(text, name))) {
-			in.Known = append(in.Known, schema.Entity{ID: "people/" + pid, Type: "person", Name: name})
-		}
-	}
+	in.Known = append(in.Known, dailyKnownPeople(u.Meta.People, k, speakers, text)...)
 	for _, pid := range u.Meta.Projects {
 		if name := k.projects[pid]; name != "" {
 			in.Known = append(in.Known, schema.Entity{ID: "projects/" + pid, Type: "project", Name: name})
@@ -658,7 +661,9 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	}
 	key := hash("daily", u.Ref, u.Day, sig.String(), schema.DailyPrompt, lang)[:20]
 	userJSON := schema.Must(in)
-	digest := c.loadLedger().Digest(ledger.DefaultDigestMaxRules)
+	// Reuse the mtime+size-cached digest: every part of every admitted unit used to re-read and
+	// re-unmarshal ledger-state.json (~486 KiB) here, hundreds of times per daily pass.
+	digest := c.ledgerDigest()
 	// WP-1.3 filter 3: the <=1 KiB entity lexicon is injected ONLY for recording
 	// (speech-to-text) units. chats/docs/meetings/events and every other unit get
 	// zero injection and zero added tokens; the builder is deterministic and
@@ -677,6 +682,84 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	}
 	return model.Request{Step: "daily", Tier: tier(c.Cfg.DailyTier), System: prompts.Daily,
 		User: userJSON, MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
+}
+
+// appendDailySigLine writes one shown line into the signature that feeds the Done key. The exact
+// format is shared by digestRequest and the lightweight dailyDoneKey path in prefetch so the early
+// DoneHas check can never compute a different key than the sequential digestWithTrack pass.
+func appendDailySigLine(sig *strings.Builder, l norm.Line, who string) {
+	fmt.Fprintf(sig, "%d\x00%s\x00%s\x00%s\n", l.N, l.Speaker, l.Body, who)
+}
+
+// dailyKind resolves the kind used for speaker attribution, identical to digestRequest's fallback:
+// the meta kind wins; when it is empty the entity plural is trimmed to its singular form.
+func dailyKind(u *Unit) string {
+	if u.Meta.Kind != "" {
+		return u.Meta.Kind
+	}
+	return strings.TrimSuffix(u.Entity, "s")
+}
+
+// dailyLineSignature builds the per-line signature string for one decision's shown lines.
+func dailyLineSignature(u *Unit, d triage.Decision, k *known, kind string) string {
+	var sig strings.Builder
+	for _, l := range u.Lines {
+		if d.Shown[l.N] {
+			appendDailySigLine(&sig, l, whoOf(u, k, l, kind))
+		}
+	}
+	return sig.String()
+}
+
+// dailyDoneKey computes only the Done key of a daily part (the hash of ref, day, line signature
+// and prompt/language), without building the request JSON, ledger digest or lexicon. prefetch uses
+// it for the early DoneHas skip; the returned key is byte-identical to digestRequest's key
+// (covered by TestDailyKeyMatchesDigestRequestKey).
+func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
+	lang := c.language()
+	return hash("daily", u.Ref, u.Day, dailyLineSignature(u, d, k, dailyKind(u)), schema.DailyPrompt, lang)[:20]
+}
+
+// dailyKnownPeople returns the people entities a daily request injects: each member whose canonical
+// name matches a shown speaker, or whose name (at least two raw runes) occurs in the canonical form
+// of the assembled shown-line body. The predicate is exactly the old inline expression
+//
+//	speakers[norm.Q(name)] || (utf8.RuneCountInString(name) >= 2 && norm.Contains(text, name))
+//
+// but the body is canonicalized at most once per call (lazily, only when a member needs the substring
+// test) and each name is canonicalized once, turning O(members*|body|) repeated normalization into
+// O(|body| + members*|name|). Iteration order and the one-entity-per-member append are unchanged.
+func dailyKnownPeople(ids []string, k *known, speakers map[string]bool, text string) []schema.Entity {
+	var people map[string]string
+	if k != nil {
+		people = k.people
+	}
+	var out []schema.Entity
+	canonText := ""
+	canonReady := false
+	for _, pid := range ids {
+		name := people[pid]
+		if name == "" {
+			continue
+		}
+		qName := norm.Q(name)
+		if speakers[qName] {
+			out = append(out, schema.Entity{ID: "people/" + pid, Type: "person", Name: name})
+			continue
+		}
+		// norm.Contains(text, name) is Q(name) != "" && strings.Contains(Q(text), Q(name)); the
+		// raw rune-count gate is evaluated before the substring test exactly as before.
+		if utf8.RuneCountInString(name) >= 2 && qName != "" {
+			if !canonReady {
+				canonText = norm.Q(text)
+				canonReady = true
+			}
+			if strings.Contains(canonText, qName) {
+				out = append(out, schema.Entity{ID: "people/" + pid, Type: "person", Name: name})
+			}
+		}
+	}
+	return out
 }
 
 // digest is the daily call for one unit (or one part of a unit the model refused whole).
@@ -1504,6 +1587,58 @@ func (c *Curator) loadLedger() *ledger.State {
 		return ledger.NewState()
 	}
 	return ls
+}
+
+// ledgerDigestCache memoizes the compact ledger digest across the digestRequest calls of a daily
+// pass (and across passes in the long-lived serve). The cache key is the ledger-state.json
+// (mtime, size): ledger.SaveState replaces the file atomically, so every ledger change changes the
+// mtime (nanosecond resolution on the supported Linux/macOS filesystems) and usually the size too,
+// and the next digest call reloads and re-parses. While the file is unchanged the cached digest is
+// byte-identical to a fresh load + Digest, which keeps prefetch-built and sequential-built request
+// keys identical. A stat/load failure is never cached, so a transient error retries on the next call.
+type ledgerDigestCache struct {
+	mu     sync.Mutex
+	dir    string
+	mod    time.Time
+	size   int64
+	digest string
+	valid  bool
+}
+
+// ledgerDigest returns ledger.State.Digest(DefaultDigestMaxRules) for the current ledger file,
+// memoized by file mtime+size (see ledgerDigestCache).
+func (c *Curator) ledgerDigest() string {
+	if c == nil || c.St == nil || c.St.Dir == "" {
+		return ledger.NewState().Digest(ledger.DefaultDigestMaxRules)
+	}
+	lc := &c.ledgerDigestMemo
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	path := filepath.Join(c.St.Dir, ledger.File)
+	fi, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// LoadState treats a missing file as an empty initialized state, whose digest is "".
+			lc.dir, lc.mod, lc.size, lc.digest, lc.valid = c.St.Dir, time.Time{}, 0, "", true
+			return ""
+		}
+		return c.loadLedger().Digest(ledger.DefaultDigestMaxRules)
+	}
+	if lc.valid && lc.dir == c.St.Dir && lc.mod.Equal(fi.ModTime()) && lc.size == fi.Size() {
+		return lc.digest
+	}
+	ls, err := ledger.LoadState(c.St.Dir)
+	if err != nil {
+		c.logf("ledger load: %v", err)
+		return ledger.NewState().Digest(ledger.DefaultDigestMaxRules)
+	}
+	d := ls.Digest(ledger.DefaultDigestMaxRules)
+	lc.dir = c.St.Dir
+	lc.mod = fi.ModTime()
+	lc.size = fi.Size()
+	lc.digest = d
+	lc.valid = true
+	return d
 }
 
 func (c *Curator) saveLedger(ls *ledger.State, dry bool) {

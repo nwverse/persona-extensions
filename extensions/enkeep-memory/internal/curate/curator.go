@@ -62,6 +62,11 @@ type Curator struct {
 	Hub hubapi.Hub
 	// ledger caches the ledger's by=user quotes for ledgerFresh (relays.go); made on first use.
 	ledger *ledgerCache
+	// ledgerDigestMemo memoizes the compact ledger digest injected into daily requests, keyed by the
+	// ledger-state.json mtime+size, so the hundreds of digestRequest calls in one daily pass parse the
+	// file at most once per change (0.7.7 build-path CPU fix). Value field: Curator is always used by
+	// pointer and the memo's mutex must not be copied after first use.
+	ledgerDigestMemo ledgerDigestCache
 	// who caches what speaker resolution reads from the knowledge base (curate/speakers.go).
 	who *whoCache
 	// Collect is the sources' ledger (State.Sources, Cursors, ActiveDays); nil: none kept.

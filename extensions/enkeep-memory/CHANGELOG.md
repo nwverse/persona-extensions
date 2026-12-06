@@ -1,5 +1,42 @@
 # enkeep-memory changelog
 
+## 0.7.7
+
+- **Remove the O(members × body) CPU hotspot in the daily request build.** When a daily unit's
+  request was built, every member of a large chat was tested against the assembled shown-line
+  body with `norm.Contains(text, name)`; each call re-ran full Unicode NFKC normalization and
+  rune filtering over the whole body (tens of KiB) for that one name. On chats with hundreds to
+  over a thousand members this made the serial prefetch request-build phase burn roughly one core
+  for close to three hours on a day whose total chat input was under 1 MiB, with no model calls
+  and no progress logs, and the same work was repeated by the sequential digest pass. The body is
+  now canonicalized at most once per request (lazily, only when a member needs the substring
+  test) and each member name is canonicalized once; the predicate is otherwise exactly the old
+  one (speaker canonical match, the two-rune raw-name gate, `Q(name) != ""`, ordered substring),
+  so the injected `Known` people and every request byte are unchanged. The speaker lookup in
+  `whoOf` likewise canonicalizes the line speaker once per line instead of per member.
+- **Parse the ledger digest at most once per file change.** `digestRequest` called
+  `loadLedger().Digest(...)` for every part of every admitted unit, each time reading and
+  JSON-unmarshalling `ledger-state.json` (~486 KiB). A new mtime+size-keyed memo on the Curator
+  returns the identical digest bytes while the file is unchanged and reloads after an atomic
+  ledger save; stat/load failures are not cached. Direct callers of `loadLedger` are unchanged.
+- **Skip already-done parts before building the full request.** Prefetch now computes the
+  lightweight Done key from the shared line signature first and asks the Done index; a key that
+  already exists skips `digestRequest` entirely (JSON serialization, ledger digest, lexicon and
+  request-key hashing). The key helper shares the exact signature format with `digestRequest`, and
+  a regression test asserts the lightweight key and the two passes' `requestKey` values are
+  byte-identical across small, NFKC and multi-part large units.
+- **Make the build phase observable.** `RunDaily` logs the read+triage boundary with unit/admitted
+  counts and elapsed time; prefetch logs throttled build progress (every 50 units or 15 seconds,
+  counts and seconds only — no chat text or names), a build-done summary with parts/skipped/unique
+  calls and build elapsed, and the prefetch call summary now carries the call-phase and build
+  elapsed times. The end-of-day stage timing line is unchanged.
+- Tests: new `internal/curate/daily_prefetch_perf_077_test.go` covering predicate equivalence
+  against the pre-fix oracle (NFKC, case, punctuation, single-rune exclusion, speaker/body hits,
+  order and one-append-per-member), `digestRequest` integration, key/`requestKey` byte equality
+  including split parts, prefetch early Done skip with a control, ledger memo equivalence and
+  invalidation, a 500-member × ~64 KiB scale guard, and old-vs-new benchmarks
+  (`BenchmarkKnownPeopleOldLoop077` / `BenchmarkKnownPeopleNewLoop077`).
+
 ## 0.7.6
 
 - **Fix the History Lane memory guard latching on the lifetime peak.** The
