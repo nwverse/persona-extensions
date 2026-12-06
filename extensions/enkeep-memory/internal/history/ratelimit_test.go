@@ -78,32 +78,38 @@ func TestModelGateConcurrencyCap(t *testing.T) {
 	r2()
 }
 
-func TestModelGateRPMSlidingWindow(t *testing.T) {
+func TestSlidingRPMWindow(t *testing.T) {
 	clk := newManualClock()
-	gate := NewModelGate(8, 8, clk.now, fakeSleep(clk))
+	// Test the RPM window directly: the combined ModelGate also has a
+	// concurrency semaphore, so holding eight Acquire slots and requesting a
+	// ninth would correctly block on the semaphore and is not an RPM test.
+	rpm := newSlidingRPM(8, clk.now)
 	ctx := context.Background()
-	rels := make([]func(), 0, 8)
 	for i := 0; i < 8; i++ {
-		rel, err := gate.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire %d: %v", i, err)
+		if err := rpm.wait(ctx, fakeSleep(clk)); err != nil {
+			t.Fatalf("rpm token %d: %v", i, err)
 		}
-		rels = append(rels, rel)
 	}
 	before := clk.now()
 	// The ninth token must wait until the oldest call ages out of the
 	// one-minute window: the fake sleep advances the manual clock by 60s.
-	rel9, err := gate.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("ninth acquire: %v", err)
+	if err := rpm.wait(ctx, fakeSleep(clk)); err != nil {
+		t.Fatalf("ninth rpm token: %v", err)
 	}
 	after := clk.now()
 	if d := after.Sub(before); d < 59*time.Second {
 		t.Fatalf("ninth call waited %v, want ~60s sliding window", d)
 	}
-	rel9()
-	for _, r := range rels {
-		r()
+}
+
+func TestModelGateRPMSubLimitWired(t *testing.T) {
+	// The gate constructs its RPM limiter with the configured limit.
+	gate := NewModelGate(2, 3, nil, nil)
+	if gate.rpm.limit != 3 {
+		t.Fatalf("gate rpm limit = %d, want 3", gate.rpm.limit)
+	}
+	if gate.Concurrency() != 2 {
+		t.Fatalf("gate concurrency = %d, want 2", gate.Concurrency())
 	}
 }
 

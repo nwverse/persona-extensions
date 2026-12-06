@@ -270,16 +270,65 @@ func ProjectUnit(item QueueItem, rawAnswer, nowRFC string) (*UnitProjection, err
 	return p, nil
 }
 
+// slotFlagPrefix is the explicit deterministic slot marker an entry may carry
+// in Flags ("slot:self|career.level" or "slot:career.level"); it mirrors the
+// curate bridge's slotFlagPrefix.
+const slotFlagPrefix = "slot:"
+
+// historySlotNamespace maps an Entry.Subject value to the settle namespace
+// prefix, mirroring curate.slotNamespace without importing curate.
+func historySlotNamespace(subject string) string {
+	s := strings.ToLower(strings.TrimSpace(subject))
+	switch s {
+	case "", "self", "me", "myself", "i", "我", "本人", "自己", "用户":
+		return "self"
+	default:
+		return settle.CanonicalSlotKey(s)
+	}
+}
+
+// finalizeHistorySlotKey canonicalizes a slot key, qualifies a bare core name
+// with the self namespace and resolves the static slot spec through the shared
+// settle table (namespace-aware, so "person:<id>|career.level" stays generic).
+func finalizeHistorySlotKey(key string) (string, settle.SlotSpec, bool) {
+	canon := settle.CanonicalSlotKey(key)
+	if !strings.Contains(canon, "|") {
+		if _, ok := settle.CoreSlot(canon); ok {
+			canon = "self|" + canon
+		}
+	}
+	spec := settle.SpecForSlot(canon, settle.SlotSpec{})
+	return canon, spec, true
+}
+
 // resolveHistorySlot is the history-package-local deterministic slot inference
-// for projected entries. It mirrors the high-precision guards of the curate
-// bridge (curate.ResolveEntrySlot / coreSlotHint) without importing curate
-// (the history package stays dependency-free of curate by architecture). It is
-// used only to feed the shared settle package; persistence-side slot identity
-// remains owned by the curate bridge when the entries enter the state.
+// for entries participating in settlement. It mirrors the priority order of
+// the curate bridge (curate.ResolveEntrySlot / coreSlotHint) without importing
+// curate (the history package stays dependency-free of curate by architecture):
+// explicit "slot:" flag first, structured Subject+Predicate second, and the
+// guarded high-precision text-cue fallback for freshly projected observations
+// whose slot identity lives in their text. It feeds the shared settle package;
+// persistence-side slot identity remains owned by the curate bridge when the
+// entries enter the state.
 func resolveHistorySlot(e *entry.Entry) (string, settle.SlotSpec, bool) {
 	if e == nil {
 		return "", settle.SlotSpec{}, false
 	}
+	for _, f := range e.Flags {
+		if strings.HasPrefix(f, slotFlagPrefix) {
+			if key := strings.TrimSpace(strings.TrimPrefix(f, slotFlagPrefix)); key != "" {
+				return finalizeHistorySlotKey(key)
+			}
+		}
+	}
+	if p := strings.TrimSpace(e.Predicate); p != "" {
+		key := p
+		if !strings.Contains(p, "|") {
+			key = historySlotNamespace(e.Subject) + "|" + p
+		}
+		return finalizeHistorySlotKey(key)
+	}
+	// Weak text-cue fallback for contract observations.
 	if e.Facet != entry.Persona && e.Facet != entry.World {
 		return "", settle.SlotSpec{}, false
 	}
@@ -297,11 +346,7 @@ func resolveHistorySlot(e *entry.Entry) (string, settle.SlotSpec, bool) {
 		cues := coreSlotCueMatchers[group.Slot]
 		for _, c := range cues {
 			if c.matches(signal) {
-				spec, ok := settle.CoreSlot(group.Slot)
-				if !ok {
-					spec = settle.SlotSpec{Slot: group.Slot, Cardinality: settle.CardinalityMulti}
-				}
-				return "self|" + group.Slot, spec, true
+				return finalizeHistorySlotKey("self|" + group.Slot)
 			}
 		}
 	}

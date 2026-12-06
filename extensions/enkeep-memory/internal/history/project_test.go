@@ -126,7 +126,8 @@ func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
 	}
 	live := &entry.Entry{
 		ID: "live-level", Facet: entry.World, Grain: entry.Action, Kind: entry.KindState,
-		Type: "career.level", Text: "Staff Engineer", Target: "Staff Engineer",
+		Type: "career.level", Subject: "self", Predicate: "career.level",
+		Text: "Staff Engineer", Target: "Staff Engineer",
 		Status: entry.Stable, Origin: entry.Behavior,
 		Vt:       &entry.ValidTime{F: "2024-03", P: "month", B: "stated"},
 		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-live", Day: "2024-03-01", N: 1, Who: entry.WhoSelf, Role: "user"}},
