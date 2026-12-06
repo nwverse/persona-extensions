@@ -33,8 +33,11 @@ func TestEventLexiconInventory(t *testing.T) {
 		}
 		seen[w.Surface] = true
 		langCount[w.Language]++
-		if w.Language == "en" && w.re == nil {
-			t.Fatalf("English word %q missing matcher", w.Surface)
+		if w.Language == "en" && countLatinSurface(" "+w.Surface+" ", w.Surface) != 1 {
+			t.Fatalf("English word %q must match itself at word boundaries", w.Surface)
+		}
+		if w.Language == "zh" && !strings.Contains(" "+w.Surface+" ", w.Surface) {
+			t.Fatalf("Chinese word %q must be a substring of itself", w.Surface)
 		}
 	}
 	if langCount["en"] < 40 || langCount["zh"] < 30 {

@@ -30,22 +30,54 @@ const (
 )
 
 // EventWord is one generic milestone trigger surface. Latin surfaces match on
-// word/phrase boundaries case-insensitively; CJK surfaces match as substrings.
+// ASCII word/phrase boundaries case-insensitively (matched by the manual
+// boundary counter below because Go's RE2 has no lookahead); CJK surfaces
+// match as substrings.
 type EventWord struct {
 	Surface  string `json:"surface"`
 	Language string `json:"language"` // "en" | "zh"
 	Category string `json:"category"`
 	cjk      bool
-	re       *regexp.Regexp
 }
 
-// ew builds one lexicon entry and compiles its matcher.
-func ew(surface, language, category string) EventWord {
-	w := EventWord{Surface: surface, Language: language, Category: category, cjk: language == "zh"}
-	if !w.cjk {
-		w.re = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])` + regexp.QuoteMeta(surface) + `(?![A-Za-z0-9])`)
+// isLatinWordByte reports whether b is an ASCII word character for boundary
+// purposes (letters, digits, underscore and hyphen), mirroring the curate
+// layer's latinTokenMatch boundary rule.
+func isLatinWordByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-'
+}
+
+// countLatinSurface counts non-overlapping case-insensitive occurrences of
+// surface in text with ASCII word boundaries at both ends. A multibyte UTF-8
+// byte adjacent to the surface is treated as a boundary (e.g. a CJK character
+// next to an English trigger).
+func countLatinSurface(text, surface string) int {
+	if surface == "" {
+		return 0
 	}
-	return w
+	t := strings.ToLower(text)
+	s := strings.ToLower(surface)
+	n, idx := 0, 0
+	for {
+		i := strings.Index(t[idx:], s)
+		if i < 0 {
+			break
+		}
+		start := idx + i
+		end := start + len(s)
+		beforeOK := start == 0 || !isLatinWordByte(t[start-1])
+		afterOK := end >= len(t) || !isLatinWordByte(t[end])
+		if beforeOK && afterOK {
+			n++
+		}
+		idx = end
+	}
+	return n
+}
+
+// ew builds one lexicon entry.
+func ew(surface, language, category string) EventWord {
+	return EventWord{Surface: surface, Language: language, Category: category, cjk: language == "zh"}
 }
 
 // eventLexicon is the locked generic vocabulary (about 60+ trigger words and
@@ -277,10 +309,7 @@ func (w EventWord) matchCount(text string) int {
 	if w.cjk {
 		return strings.Count(text, w.Surface)
 	}
-	if w.re == nil {
-		return 0
-	}
-	return len(w.re.FindAllString(text, -1))
+	return countLatinSurface(text, w.Surface)
 }
 
 // ScanEventSignals runs the full deterministic WP-3.2 scan over one unit's
@@ -330,22 +359,17 @@ func ScanCorrectionConflict(text string) bool {
 type textCue struct {
 	surface string
 	cjk     bool
-	re      *regexp.Regexp
 }
 
 func newTextCue(surface string) textCue {
-	c := textCue{surface: surface, cjk: isCJKSurface(surface)}
-	if !c.cjk {
-		c.re = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])` + regexp.QuoteMeta(surface) + `(?![A-Za-z0-9])`)
-	}
-	return c
+	return textCue{surface: surface, cjk: isCJKSurface(surface)}
 }
 
 func (c textCue) matches(text string) bool {
 	if c.cjk {
 		return strings.Contains(text, c.surface)
 	}
-	return c.re != nil && c.re.MatchString(text)
+	return countLatinSurface(text, c.surface) > 0
 }
 
 func isCJKSurface(s string) bool {
