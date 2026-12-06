@@ -648,20 +648,7 @@ func (c *Connector) threadPerson(p person) *connector.ThreadPerson {
 		tp.Name = "(deleted user)"
 		return tp
 	}
-	if p.AvatarURL != "" {
-		u, err := url.Parse(p.AvatarURL)
-		if err == nil {
-			tp.Avatar = "avatar:" + p.Login + ":" + cmp.Or(u.Query().Get("v"), "1")
-			c.etags.mu.Lock()
-			// the connector runs for weeks: like the logs map, the map is dropped whole at the bound
-			// (a missing avatar is looked up again in Media via /users/<login>).
-			if c.etags.avatars == nil || len(c.etags.avatars) >= etagKeep {
-				c.etags.avatars = map[string]string{}
-			}
-			c.etags.avatars[p.Login] = p.AvatarURL
-			c.etags.mu.Unlock()
-		}
-	}
+	tp.Avatar = c.avatarRef(p.Login, p.AvatarURL)
 	return tp
 }
 

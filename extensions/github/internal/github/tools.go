@@ -81,8 +81,9 @@ func (c *Connector) Call(ctx context.Context, name string, args json.RawMessage)
 }
 
 type user struct {
-	Login string `json:"login"`
-	Type  string `json:"type"` // User | Bot
+	Login     string `json:"login"`
+	Type      string `json:"type"`       // User | Bot
+	AvatarURL string `json:"avatar_url"` // for the inbox row's picture (inbox_avatar.go)
 }
 
 func (u user) String() string {

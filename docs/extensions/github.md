@@ -19,6 +19,8 @@ Switching the extension on turns on what the hub already did before (the connect
   - `author`: new comments or reviews on your own PR or issue;
   - `ci_failed`: a failing GitHub Actions run of yours, followed up until the branch is green, merged or deleted.
 
+  Each item carries a picture for its row (nwverse/persona#10931): the latest actor other than you on the PR or issue (a comment or a review, else whoever opened it). When every move is your own, it shows the repository owner's picture (the organisation's or the person's). A CI failure, and a Discussion or commit item, whose moves are not read, also shows the repository owner's. The picture is the connector's avatar media ref, served without the thread page having been opened.
+
   Each item carries a fallback tier from the connector's rules: a review request is "needs you", a bot's comment is "FYI", and a person's ordinary comment falls back to "FYI". Items therefore never wait for a triage model. Your own rules (`triage_rules`) win over the inbox's global rules. Muted repositories, which CI failures to flag and which branches to ignore are connector options. You change them in the app (Settings → Connectors → GitHub), and the hub hands them to the extension.
 
   What comes in at all is yours to choose (nwverse/persona#3178):
