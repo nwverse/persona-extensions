@@ -423,6 +423,16 @@
         "minimum": 800,
         "maximum": 16384
       },
+      "standing_profile": {
+        "type": "string",
+        "title": "常驻核档位",
+        "description": "legacy（默认）：沿用现有分带常驻选择、预算与输出，行为与旧版完全一致，切回即回滚。core15：按终审方案 WP-1.5 用确定性五级优先级挑选常驻核（钉住/亲手改过 → [界] 底线 → 用户确认的硬规则 → 无对象锚 → 近 60 天违反数），硬帽 15 条、规矩段 1600 B、整段 8192 B，并在应答中声明 standing_bytes=8192；未入选的现行规矩全部保留为非常驻并焊接 subjects（每条 ≤16 个、每个 ≤80 字符）供每轮实体召回。运行时可用环境变量 ENKEEP_STANDING_PROFILE=core15 覆盖",
+        "default": "legacy",
+        "enum": [
+          "legacy",
+          "core15"
+        ]
+      },
       "fast_minutes": {
         "type": "integer",
         "title": "纠正快通道间隔（分钟）",

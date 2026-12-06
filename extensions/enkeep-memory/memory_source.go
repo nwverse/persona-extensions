@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,33 @@ import (
 
 // memorySourceID is the memory_sources contribution's id (persona-extension.json).
 const memorySourceID = "memory"
+
+// standingProfile resolves the WP-1.5 standing nucleus profile for memory.entries and ExitTrace
+// compilation. The shipped manifest declares the standing_profile switch (default "legacy", enum
+// legacy|core15). The in-process configuration projection lives in internal/curate/config.go, which
+// the Wave 1 track-B file boundary for this package does not modify (the parallel track owns the
+// shared Config surface for settle_v2); this resolver therefore follows the extension's established
+// env-override convention used by ENKEEP_OVERVIEW_STANDING and ENKEEP_STANDING_AUTO_PROMOTE:
+// ENKEEP_STANDING_PROFILE wins when set, otherwise the safe default "legacy". Once the curate.Config
+// field is added, read a.c.Cfg.StandingProfile here with the same env precedence; the memsrc layer
+// already accepts the profile explicitly through Params/ResidentOptions.
+func (a *app) standingProfile() string {
+	if v := strings.TrimSpace(os.Getenv(memsrc.StandingProfileEnv)); v != "" {
+		return memsrc.NormalizeStandingProfile(v)
+	}
+	return memsrc.StandingProfileLegacy
+}
+
+// standingAllocMode maps the resolved profile onto the memsrc selection mode channel that
+// compileStandingWithOptions projects into ResidentOptions (its effective-options copy carries
+// AllocMode but not the newer StandingProfile field). Legacy returns "" so the default v06 allocator
+// and any carrier alloc-mode A/B selection behave exactly as before.
+func (a *app) standingAllocMode() string {
+	if a.standingProfile() == memsrc.StandingProfileCore15 {
+		return memsrc.StandingProfileCore15
+	}
+	return ""
+}
 
 type personPortraitsCacheKey struct {
 	st           *store.State
@@ -64,6 +93,7 @@ type extrasCacheKey struct {
 type exitTraceCacheKey struct {
 	extrasKey extrasCacheKey
 	room      int
+	profile   string // WP-1.5 standing profile (legacy | core15)
 }
 
 // sfGroup is a lightweight stdlib-only singleflight coalescer preventing duplicate concurrent cold
@@ -599,8 +629,9 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 		room = a.c.Cfg.ResidentBytes
 	}
 	asOfDay := a.serviceAsOfDay()
+	profile := a.standingProfile()
 	extrasKey, _, _, _ := a.buildExtrasKey(eff, true, asOfDay)
-	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room}
+	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
 
 	a.memCacheMu.RLock()
 	if a.memCache.exitValid && a.memCache.exitKey == ek {
@@ -610,7 +641,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, memsrc.CompileOptions{AsOfDay: asOfDay})
+	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, memsrc.CompileOptions{AsOfDay: asOfDay, AllocMode: a.standingAllocMode()})
 
 	a.memCacheMu.Lock()
 	if a.memCache.gen == extrasKey.ppKey.gen {
@@ -649,6 +680,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 		asOfDay = a.serviceAsOfDay()
 	}
 	p.AsOfDay = asOfDay
+	p.StandingProfile = a.standingProfile()
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
@@ -677,11 +709,12 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		return
 	}
 	_, _, _ = memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
-		Contribution:  memorySourceID,
-		Limit:         1,
-		ResidentBytes: residentBytes,
-		AsOfDay:       asOfDay,
-		ExtrasGen:     extrasGen,
+		Contribution:    memorySourceID,
+		Limit:           1,
+		ResidentBytes:   residentBytes,
+		AsOfDay:         asOfDay,
+		ExtrasGen:       extrasGen,
+		StandingProfile: a.standingProfile(),
 	})
 }
 
