@@ -75,6 +75,7 @@ type historyConfigSummary struct {
 	MaxTokens        int      `json:"max_tokens"`
 	MaxConcurrency   int      `json:"max_concurrency"`
 	MaxRPM           int      `json:"max_rpm"`
+	MemoryYieldMiB   int      `json:"memory_yield_mib"`
 	MaxCallsPerNight int      `json:"max_calls_per_night"`
 	MaxBytesPerNight int      `json:"max_bytes_per_night"`
 	MaxDaysPerNight  int      `json:"max_days_per_night"`
@@ -97,6 +98,7 @@ func newHistoryConfigSummary(hl curate.HistoryLaneConfig, source string) history
 		MaxTokens:        hl.MaxTokens,
 		MaxConcurrency:   hl.MaxConcurrency,
 		MaxRPM:           hl.MaxRPM,
+		MemoryYieldMiB:   hl.MemoryYieldMiB,
 		MaxCallsPerNight: hl.MaxCallsPerNight,
 		MaxBytesPerNight: hl.MaxBytesPerNight,
 		MaxDaysPerNight:  hl.MaxDaysPerNight,

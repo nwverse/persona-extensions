@@ -563,3 +563,78 @@ func TestRunHistoryExecutePilotScopeFiltersMonths(t *testing.T) {
 		t.Fatalf("the out-of-scope month item must remain pending, got %+v", pending)
 	}
 }
+
+// TestRunHistoryExecuteMemoryYieldMiBPassthrough verifies the configured
+// history_lane.memory_yield_mib reaches the engine guard. A custom threshold
+// sitting between the injected sampler value and the hardcoded 240 default must
+// drive the pre-run memory yield; a higher threshold must let the shadow round
+// run. The injected sampler is a pure deterministic port (no real GC).
+func TestRunHistoryExecuteMemoryYieldMiBPassthrough(t *testing.T) {
+	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+
+	// threshold=200, fixed sample=210: with the value wired through, the run
+	// must pre-yield on memory_pressure; the old hardcoded 240 would pass 210.
+	a, _ := newQueuedH2App(t, curate.HistoryModeShadow)
+	a.c.Cfg.HistoryLane.MemoryYieldMiB = 200
+	a.histSeams = &historyRunSeams{
+		Caller:       &wiringFakeCaller{},
+		Sink:         &wiringRecordingSink{},
+		Now:          func() time.Time { return pinned },
+		MemorySample: func() int64 { return 210 },
+	}
+	rep, err := a.RunHistoryExecute(t.Context())
+	if err != nil {
+		t.Fatalf("custom low threshold run: %v", err)
+	}
+	if !rep.Yielded || rep.YieldReason != "memory_pressure" {
+		t.Fatalf("threshold=200 sample=210 must pre-yield memory_pressure: %+v", rep)
+	}
+	if rep.MemoryPeakMiB != 210 || rep.ModelCalls != 0 {
+		t.Fatalf("yield report wrong: peak=%d model_calls=%d rep=%+v", rep.MemoryPeakMiB, rep.ModelCalls, rep)
+	}
+
+	// threshold=400, fixed sample=300: below the custom line, so the shadow
+	// round processes the one queued synthetic unit through the fake caller.
+	a2, _ := newQueuedH2App(t, curate.HistoryModeShadow)
+	fake := &wiringFakeCaller{}
+	a2.c.Cfg.HistoryLane.MemoryYieldMiB = 400
+	a2.histSeams = &historyRunSeams{
+		Caller:       fake,
+		Sink:         &wiringRecordingSink{},
+		Now:          func() time.Time { return pinned },
+		MemorySample: func() int64 { return 300 },
+	}
+	rep2, err := a2.RunHistoryExecute(t.Context())
+	if err != nil {
+		t.Fatalf("custom high threshold run: %v", err)
+	}
+	if rep2.Yielded {
+		t.Fatalf("threshold=400 sample=300 must not yield: %+v", rep2)
+	}
+	if rep2.ModelCalls != 1 || rep2.Shadow != 1 {
+		t.Fatalf("expected one shadow unit processed, model_calls=%d shadow=%d rep=%+v",
+			rep2.ModelCalls, rep2.Shadow, rep2)
+	}
+	if fake.calls.Load() != 1 {
+		t.Fatalf("fake caller calls = %d, want 1", fake.calls.Load())
+	}
+}
+
+// TestHistoryLaneConfigSignatureIncludesMemoryYield proves memory_yield_mib is
+// part of the lane config signature so a hot change rebuilds the mounted
+// bundle and the value is observable in the signature/log.
+func TestHistoryLaneConfigSignatureIncludesMemoryYield(t *testing.T) {
+	hl := curate.DefaultHistoryLane()
+	if hl.MemoryYieldMiB != 240 {
+		t.Fatalf("default memory_yield_mib = %d, want 240", hl.MemoryYieldMiB)
+	}
+	sig := historyLaneConfigSignature(hl)
+	if !strings.Contains(sig, "mem_yield=240") {
+		t.Fatalf("signature %q must contain mem_yield=240", sig)
+	}
+	hl2 := hl
+	hl2.MemoryYieldMiB = 300
+	if historyLaneConfigSignature(hl2) == sig {
+		t.Fatal("changing memory_yield_mib must change the lane config signature")
+	}
+}

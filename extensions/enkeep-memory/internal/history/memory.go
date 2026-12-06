@@ -4,79 +4,189 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // W3 memory/yield discipline (locked master plan §6 W3 gate 4 and §7.3 red
 // lines): the history lane runs only as a low-priority background pass. Before
-// the run and before every unit it samples process peak memory; when the peak
-// exceeds MemoryYieldMiB (locked 240 MiB) it stops dispatching new units and
-// yields back to the daily lane. A separate injected YieldFunc carries the
-// seamless daily-run / pause signal so the two heavy lanes never overlap.
+// the run and before every unit it samples the process's CURRENT resident
+// memory; when the live RSS exceeds MemoryYieldMiB (locked 240 MiB default) it
+// stops dispatching new units and yields back to the daily lane. A separate
+// injected YieldFunc carries the seamless daily-run / pause signal so the two
+// heavy lanes never overlap.
+//
+// The sampler reads VmRSS from /proc/self/status on Linux — the live resident
+// set, which falls back after a heavy extraction pass — and NOT VmHWM, the
+// lifetime peak that only rises and would stay above the yield line for the
+// rest of the process lifetime after one large daily run. When the real sample
+// is over the line, the default guard performs one throttled GC plus
+// FreeOSMemory reclamation and re-samples once before declaring pressure.
 
 // DefaultMemoryYieldMiB is the hard yield line for the history executor. The
 // W3 gate target is a nightly peak ≤220 MiB; 240 MiB is the explicit
 // "active yield" threshold from the task contract.
 const DefaultMemoryYieldMiB int64 = 240
 
-// MemorySampler returns the process peak resident memory in whole MiB.
+// DefaultMemoryReclaimCooldown throttles best-effort memory reclamation: a
+// reclaim + confirming re-sample runs at most once per cooldown window while
+// RSS stays over the yield line. The gate is shared across guard instances
+// (the executor builds one guard per round), so the cooldown spans rounds.
+const DefaultMemoryReclaimCooldown = 30 * time.Second
+
+// MemorySampler returns the process current resident memory in whole MiB.
 type MemorySampler func() int64
 
+// MemoryReclaimer releases as much idle heap and returned OS pages as
+// possible before the confirming re-sample. Production wires
+// runtime.GC + debug.FreeOSMemory; tests inject a deterministic counter.
+type MemoryReclaimer func()
+
+// memoryReclaimGate serializes and throttles reclaim attempts. acquire stamps
+// the gate when a reclaim may run at now; it returns false when the previous
+// reclaim is still inside the cooldown. A successful acquire records now as
+// the last reclaim time.
+type memoryReclaimGate struct {
+	mu       sync.Mutex
+	last     time.Time
+	cooldown time.Duration
+}
+
+func (g *memoryReclaimGate) acquire(now time.Time) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cooldown > 0 && !g.last.IsZero() && now.Sub(g.last) < g.cooldown {
+		return false
+	}
+	g.last = now
+	return true
+}
+
+// defaultMemoryReclaimGate is the process-wide throttle for the real sampling
+// path. It is shared by every guard built with a nil sampler.
+var defaultMemoryReclaimGate = &memoryReclaimGate{cooldown: DefaultMemoryReclaimCooldown}
+
+// defaultMemoryReclaim is the production reclaim hook: a full GC followed by
+// returning freed pages to the kernel.
+func defaultMemoryReclaim() {
+	runtime.GC()
+	debug.FreeOSMemory()
+}
+
 // MemoryGuard evaluates the yield threshold against an injectable sampler.
+//
+// The zero-value-ish construction path is NewMemoryGuard: a nil sampler selects
+// the real live-RSS sampler together with the throttled GC recheck; a non-nil
+// sampler is treated as a deterministic injected port and is judged on its
+// single sample with no real GC (the optional reclaim hook stays nil unless a
+// test or caller wires one explicitly).
 type MemoryGuard struct {
 	thresholdMiB int64
 	sample       MemorySampler
+
+	// reclaim is the optional best-effort release hook run after an
+	// over-threshold sample and before the confirming re-sample. Nil means
+	// the guard declares pressure from the single sample (the injected
+	// deterministic path).
+	reclaim MemoryReclaimer
+	// now is the clock for the reclaim cooldown (defaults to time.Now).
+	now func() time.Time
+	// gate throttles reclaim attempts. Nil means every over-threshold check
+	// may run the reclaim hook (hand-built test guards usually supply a gate).
+	gate *memoryReclaimGate
 }
 
 // NewMemoryGuard builds a guard. A non-positive threshold falls back to the
-// locked 240 MiB; a nil sampler uses DefaultPeakMemoryMiB.
+// locked 240 MiB. A nil sampler uses DefaultCurrentMemoryMiB (live VmRSS on
+// Linux) and wires the production throttled GC recheck; a non-nil sampler is
+// used as-is and never triggers a real GC.
 func NewMemoryGuard(thresholdMiB int64, sample MemorySampler) *MemoryGuard {
 	if thresholdMiB <= 0 {
 		thresholdMiB = DefaultMemoryYieldMiB
 	}
-	if sample == nil {
-		sample = DefaultPeakMemoryMiB
+	g := &MemoryGuard{
+		thresholdMiB: thresholdMiB,
+		now:          time.Now,
 	}
-	return &MemoryGuard{thresholdMiB: thresholdMiB, sample: sample}
+	if sample == nil {
+		g.sample = DefaultCurrentMemoryMiB
+		g.reclaim = defaultMemoryReclaim
+		g.gate = defaultMemoryReclaimGate
+	} else {
+		g.sample = sample
+	}
+	return g
 }
 
-// ShouldYield reports whether peak memory is strictly above the threshold and
-// returns the sampled MiB value for the report.
+// ShouldYield reports whether current memory is strictly above the threshold
+// and returns the sampled MiB value for the report. On the real sampling path
+// an over-threshold reading triggers at most one cooldown-throttled reclaim
+// followed by one confirming re-sample; the returned value is the post-reclaim
+// sample when a recheck ran.
 func (g *MemoryGuard) ShouldYield() (bool, int64) {
 	if g == nil {
 		return false, 0
 	}
 	miB := g.sample()
+	if miB <= g.thresholdMiB {
+		return false, miB
+	}
+	if g.reclaim != nil {
+		now := time.Now()
+		if g.now != nil {
+			now = g.now()
+		}
+		if g.gate == nil || g.gate.acquire(now) {
+			g.reclaim()
+			miB = g.sample()
+		}
+	}
 	return miB > g.thresholdMiB, miB
+}
+
+// Sample returns the guard's underlying sampler value without any reclaim or
+// threshold judgement; the executor uses it for per-unit peak recording.
+func (g *MemoryGuard) Sample() int64 {
+	if g == nil || g.sample == nil {
+		return 0
+	}
+	return g.sample()
 }
 
 // Threshold returns the configured yield threshold in MiB.
 func (g *MemoryGuard) Threshold() int64 { return g.thresholdMiB }
 
-// DefaultPeakMemoryMiB samples the process peak RSS: VmHWM from
-// /proc/self/status on Linux (the CI gate and production Linux hosts),
-// falling back to runtime MemStats.Sys on other platforms (macOS reports the
-// OS-obtained footprint; tests inject their own sampler regardless).
-func DefaultPeakMemoryMiB() int64 {
-	if v, ok := procStatusPeakRSSMiB(); ok {
+// DefaultCurrentMemoryMiB samples the process's CURRENT resident memory in
+// whole MiB: VmRSS from /proc/self/status on Linux (the CI gate and
+// production Linux hosts), falling back to the live Go heap/stack in-use
+// estimate (HeapInuse+StackInuse) on other platforms. It deliberately avoids
+// MemStats.Sys (reserved/virtual address space that does not fall back) and
+// the Linux VmHWM lifetime peak. Tests inject their own sampler regardless.
+func DefaultCurrentMemoryMiB() int64 {
+	if v, ok := procStatusFieldMiB("VmRSS:"); ok {
 		return v
 	}
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	return int64(ms.Sys / (1 << 20))
+	return int64((ms.HeapInuse + ms.StackInuse) / (1 << 20))
 }
 
-// procStatusPeakRSSMiB parses VmHWM (peak resident set size, kB) from
-// /proc/self/status. It returns (0, false) when the file or field is absent.
-func procStatusPeakRSSMiB() (int64, bool) {
-	b, err := os.ReadFile("/proc/self/status")
-	if err != nil {
-		return 0, false
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if !strings.HasPrefix(line, "VmHWM:") {
+// parseProcStatusFieldMiB parses one "Field:   <kB> kB" line from Linux
+// /proc/self/status content and returns the value in whole MiB (kB/1024).
+// The field argument is the exact line prefix including the colon (for
+// example "VmRSS:"); the trailing colon keeps sibling fields such as
+// "VmRSSAnon:" from matching. It returns (0, false) when the field is absent
+// or its value is not a positive integer.
+func parseProcStatusFieldMiB(content, field string) (int64, bool) {
+	for _, line := range strings.Split(content, "\n") {
+		if !strings.HasPrefix(line, field) {
 			continue
 		}
 		fields := strings.Fields(line)
@@ -90,6 +200,15 @@ func procStatusPeakRSSMiB() (int64, bool) {
 		return kB / 1024, true
 	}
 	return 0, false
+}
+
+// procStatusFieldMiB reads /proc/self/status and parses the named field.
+func procStatusFieldMiB(field string) (int64, bool) {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0, false
+	}
+	return parseProcStatusFieldMiB(string(b), field)
 }
 
 // YieldFunc is the injected cooperation signal. It returns yield=true with a
