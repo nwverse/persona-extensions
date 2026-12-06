@@ -47,6 +47,7 @@ func TestHardeningSourcesTabStatsBoundedAtSix(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(coldDir, "entry-unconfirmed.jsonl"), newest, newest)
 
 	a := newApp(t.TempDir())
+	defer a.scans.Wait()
 	a.now = func() time.Time { return t0 }
 	if err := a.db().update(func(st *State, _ time.Time) error {
 		st.ColdTextDirs = []string{coldDir}
@@ -69,6 +70,7 @@ func TestHardeningSourcesTabStatsBoundedAtSix(t *testing.T) {
 
 func TestHardeningOversizedStateAndLongCodePassCheckView(t *testing.T) {
 	a := newApp(t.TempDir())
+	defer a.scans.Wait()
 	a.now = func() time.Time { return t0 }
 
 	// 1. Oversized Query / HitID / EditRecipeID in incoming state.
@@ -154,6 +156,7 @@ func TestHardeningOversizedStateAndLongCodePassCheckView(t *testing.T) {
 
 func TestHardeningDenseDetailTablesAndSourcesPassCheckView(t *testing.T) {
 	a := newApp(t.TempDir())
+	defer a.scans.Wait()
 	a.now = func() time.Time { return t0 }
 
 	// Seed a dense LastRun with 120 machines, empty hit title, >2000-rune snippets, 120 snippets, 120 correlated refs.

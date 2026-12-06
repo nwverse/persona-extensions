@@ -203,6 +203,7 @@ func TestRestoreArchivedRunsDisklessly(t *testing.T) {
 func TestArchivedHitsInUIAndMCP(t *testing.T) {
 	st, _, missingPath := seedColdFixtures(t)
 	a := newApp(t.TempDir())
+	defer a.scans.Wait()
 	a.now = func() time.Time { return t0 }
 	_ = a.db().update(func(s *State, _ time.Time) error {
 		s.SessionDirs, s.RepoDirs, s.ColdTextDirs = st.SessionDirs, st.RepoDirs, st.ColdTextDirs
@@ -210,7 +211,7 @@ func TestArchivedHitsInUIAndMCP(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	v, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(page{Query: "zephyrquill"})}})
+	v, err := renderSettled(ctx, a, page{Query: "zephyrquill"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,11 +338,12 @@ func TestUnconfirmedIndexIsNotOfferedForRestore(t *testing.T) {
 	}
 
 	a := newApp(t.TempDir())
+	defer a.scans.Wait()
 	a.now = func() time.Time { return t0 }
 	_ = a.db().update(func(s *State, _ time.Time) error { *s = *st; return nil })
 	ctx := context.Background()
 	for _, p := range []page{{Query: "quasarvellum"}, {Mode: modeHit, HitID: "session:sess-pending-01", Query: "quasarvellum"}} {
-		v, err := a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p)}})
+		v, err := renderSettled(ctx, a, p)
 		if err != nil {
 			t.Fatal(err)
 		}
