@@ -35,6 +35,7 @@ type ExtConfig struct {
 	ReadonlyPermissionMode string   `json:"readonly_permission_mode"`
 	WritePermissionMode    string   `json:"write_permission_mode"`
 	TaskTimeoutMinutes     int      `json:"task_timeout_minutes"`
+	OfflineFailoverMinutes int      `json:"offline_failover_minutes"`
 	AcceptTimeoutMinutes   int      `json:"acceptance_timeout_minutes"`
 	MaxQueued              int      `json:"max_queued"`
 	MaxRetries             int      `json:"max_retries"`
@@ -48,7 +49,7 @@ type ExtConfig struct {
 func defaultExtConfig() ExtConfig {
 	return ExtConfig{
 		ParallelPerMachine: 1, ReadonlyPermissionMode: "plan", WritePermissionMode: "acceptEdits",
-		TaskTimeoutMinutes: 120, AcceptTimeoutMinutes: 10,
+		TaskTimeoutMinutes: 120, OfflineFailoverMinutes: 5, AcceptTimeoutMinutes: 10,
 		MaxQueued: 100, MaxRetries: 2, ReserveHeadroomPct: 30,
 	}
 }
@@ -77,6 +78,13 @@ func (c ExtConfig) taskTimeout() time.Duration {
 		m = 120
 	}
 	return time.Duration(min(m, 24*60)) * time.Minute
+}
+
+func (c ExtConfig) offlineFailover() time.Duration {
+	if m := c.OfflineFailoverMinutes; m > 0 {
+		return time.Duration(min(max(m, 1), 60)) * time.Minute
+	}
+	return 5 * time.Minute
 }
 
 func (c ExtConfig) acceptTimeout() time.Duration {

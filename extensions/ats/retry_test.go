@@ -47,6 +47,13 @@ func TestTurnErrorClass(t *testing.T) {
 		{"", "no route to host", "gateway_error"},
 		{"", "dial tcp", "gateway_error"},
 		{"", "i/o timeout", "gateway_error"},
+		{"", "No Internet Route", "gateway_error"},
+		{"", "connect EHOSTUNREACH", "gateway_error"},
+		{"", "connect ENETUNREACH", "gateway_error"},
+		{"", "connect ECONNREFUSED", "gateway_error"},
+		{"", "connect ETIMEDOUT", "gateway_error"},
+		{"", "Request Timed Out", "gateway_error"},
+		{"", "context deadline exceeded", "gateway_error"},
 		// Words that only look like the above.
 		{"", "the limited edition build failed to generate", "task_failed"},
 		{"", "could not read the author field of the commit", "task_failed"},
