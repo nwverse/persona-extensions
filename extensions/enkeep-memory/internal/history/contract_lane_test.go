@@ -89,8 +89,11 @@ func TestModelContractCallerDefaultCeilingAndErrors(t *testing.T) {
 	if _, err := caller.CallContract(context.Background(), ContractRequest{Step: "daily"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := cap.reqs[0].MaxTokens; got != HistoryLaneDefaultMaxTokens || got != 16384 {
-		t.Errorf("zero MaxTokens fallback = %d, want 16384", got)
+	if got := cap.reqs[0].MaxTokens; got != HistoryLaneDefaultMaxTokens {
+		t.Errorf("zero MaxTokens fallback = %d, want %d", got, HistoryLaneDefaultMaxTokens)
+	}
+	if HistoryLaneDefaultMaxTokens != 16384 {
+		t.Fatalf("lane default max tokens constant = %d, want 16384", HistoryLaneDefaultMaxTokens)
 	}
 
 	if _, err := (&ModelContractCaller{}).CallContract(context.Background(), ContractRequest{}); !errors.Is(err, ErrContractModelMissing) {

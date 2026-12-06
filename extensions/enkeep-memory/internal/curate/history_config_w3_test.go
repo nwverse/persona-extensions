@@ -121,13 +121,13 @@ func TestHistoryLaneW3ValidateEnumsAndModel(t *testing.T) {
 		t.Error("effort=ultra must fail validation")
 	}
 	for _, mode := range []string{"off", "shadow", "pilot", "active", "  Pilot "} {
-		h := base
-		h.Mode = mode
-		if err := h.Validate(); err != nil {
+		hm := base
+		hm.Mode = mode
+		if err := hm.Validate(); err != nil {
 			t.Errorf("mode %q should validate: %v", mode, err)
 		}
 	}
-	h := base
+	h = base
 	h.Mode = "review"
 	if err := h.Validate(); err == nil {
 		t.Error("mode=review must fail validation")

@@ -238,28 +238,34 @@ func TestSelectCore15HardFloorWinnerOrder(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		cands = append(cands, hfGuard(i))
 	}
-	// Seven protected hard rules with controlled keys.
+	// Seven protected hard rules with controlled keys. The floor comparator is
+	// lexicographic: violation frequency descending is the primary key, the
+	// no-object-anchor flag breaks equal frequencies, then stable ID.
 	cands = append(cands,
-		hfHardLedger("hf-order-a", 0, 3, false), // rank 3, unanchored, id a
-		hfHardLedger("hf-order-b", 9, 9, false), // rank 9 -> top
-		hfHardLedger("hf-order-c", 5, 5, true),  // rank 5 but anchored -> after unanchored rank-5/3
-		hfHardTagged("hf-order-d", false, 5),    // rank 5, unanchored, id d
-		hfHardTagged("hf-order-e", true, 0),     // confirmed -> protected via confirmation, rank 0
-		hfHardLedger("hf-order-f", 4, 4, false), // rank 4 unanchored
-		hfHardLedger("hf-order-g", 3, 3, false), // rank 3 unanchored, id g
+		hfHardLedger("hf-order-a", 0, 3, false), // frequency 3, unanchored, id a
+		hfHardLedger("hf-order-b", 9, 9, false), // frequency 9 -> top
+		hfHardLedger("hf-order-c", 5, 5, true),  // frequency 5, anchored (loses only the tie with d)
+		hfHardTagged("hf-order-d", false, 5),    // frequency 5, unanchored -> before c
+		hfHardTagged("hf-order-e", true, 0),     // confirmed -> protected, frequency 0
+		hfHardLedger("hf-order-f", 4, 4, false), // frequency 4 unanchored
+		hfHardLedger("hf-order-g", 3, 3, false), // frequency 3, unanchored, id g (loses ID tie to a)
 	)
 	got := SelectCore15(cands)
 	ids := hfIDSet(got)
-	// The five floor winners by core15HardFloorLess: b(9), then rank5 unanchored d
-	// before anchored c, then f(4), then rank3 unanchored a(id a) before g(id g).
-	for _, want := range []string{"hf-order-b", "hf-order-d", "hf-order-f", "hf-order-a", "hf-order-g"} {
+	// The five reserved seats go to the comparator's top five: b(9), d(5 unanch),
+	// c(5 anchored), f(4), a(3, ID before g).
+	for _, want := range []string{"hf-order-b", "hf-order-d", "hf-order-c", "hf-order-f", "hf-order-a"} {
 		if !ids[want] {
 			t.Errorf("floor winner %s missing from roster %v", want, wp15CandidateIDs(got))
 		}
 	}
-	// Anchored rank-5 c and the confirmed rank-0 e lose the floor competition
-	// (they may still enter via the cascade fill, but the floor swap only reserves
-	// five seats; assert the roster cap and budget regardless).
+	// The sixth/seventh protected rules (g loses the ID tie; e has the lowest
+	// frequency) do not take a reserved seat; the quota cut fills exactly 15.
+	for _, excluded := range []string{"hf-order-g", "hf-order-e"} {
+		if ids[excluded] {
+			t.Errorf("lower-priority floor candidate %s unexpectedly in roster %v", excluded, wp15CandidateIDs(got))
+		}
+	}
 	if len(got) != Core15MaxRules {
 		t.Errorf("roster count = %d, want %d", len(got), Core15MaxRules)
 	}
