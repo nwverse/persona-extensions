@@ -98,8 +98,34 @@ type CurrentValue struct {
 	Confirmed bool `json:"confirmed"`
 	// SingleASR marks a single speech-transcription source ("语音·待核").
 	SingleASR bool `json:"single_asr,omitempty"`
+	// Era stamps the evidence epoch of the winning group. It is empty for the
+	// live daily lane and entry.EraHistory for an I-8 stable empty-slot fill
+	// produced by the Wave 3 history executor; the Vt block carries the
+	// historical date mark. Volatile history values never reach Current.
+	Era string `json:"era,omitempty"`
 	// Sources are the distinct evidence coordinates behind the value.
 	Sources []EvidenceCoord `json:"sources,omitempty"`
+}
+
+// HistoricalValue is one settled history-era interval under invariant I-8
+// (Wave 3 G16). It is retained as a dated, replayable record (the executor
+// persists the underlying entries and raw answers) but it is never projected as
+// the present value of a volatile core slot and never replaces an existing live
+// current. For a stable slot whose present is empty, the channel-qualified
+// history winner is promoted into Decision.Current with Era=history instead;
+// everything else lands here. Confirmed mirrors CurrentValue.Confirmed so
+// callers can tell a channel-qualified historical anchor from a C3 candidate.
+type HistoricalValue struct {
+	Slot      string           `json:"slot"`
+	Value     string           `json:"value"`
+	RecordID  string           `json:"record_id,omitempty"`
+	Kind      entry.EntryKind  `json:"kind,omitempty"`
+	Vt        *entry.ValidTime `json:"vt,omitempty"`
+	Qual      string           `json:"qual,omitempty"`
+	Channel   entry.Channel    `json:"channel,omitempty"`
+	Confirmed bool             `json:"confirmed"`
+	Era       string           `json:"era"`
+	Sources   []EvidenceCoord  `json:"sources,omitempty"`
 }
 
 // DisputedValue is a challenger that the fuse/channel rules refused to close
@@ -128,6 +154,11 @@ type Decision struct {
 	Closed   []ClosedInterval `json:"closed"`
 	Disputed []DisputedValue  `json:"disputed"`
 	Dropped  []DroppedRecord  `json:"dropped"`
+	// Historical holds I-8 history-era interval views that must not become the
+	// present current (volatile slots, or stable slots already owned by live
+	// evidence). Stable empty-slot history fills are promoted into Current with
+	// Era=entry.EraHistory and are not duplicated here.
+	Historical []HistoricalValue `json:"historical"`
 }
 
 // CanonicalSlotKey normalizes a slot key for fingerprinting and namespace

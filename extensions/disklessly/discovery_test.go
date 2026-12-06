@@ -53,6 +53,78 @@ Host worker
 	}
 }
 
+func TestDiscoveryFiltersGitUserAndForgeSubdomainsWithoutProbing(t *testing.T) {
+	home := discoveryHome(t, `Host github.com
+ HostName ssh.github.com
+ Port 443
+ User git
+ ProxyCommand nc -X 5 -x 127.0.0.1:1080 %h %p
+Host work-repos
+ HostName repos.example.com
+ User git
+Host custom-forge
+ HostName scm.example.net
+ User=GIT
+Host gist-alias
+ HostName gist.github.com
+Host bb-alt
+ HostName altssh.bitbucket.org
+Host srht
+ HostName git.sr.ht
+Host aws-cc
+ HostName git-codecommit.us-east-1.amazonaws.com
+Host gcp-csr
+ HostName source.developers.google.com
+Host azure-vs
+ HostName vs-ssh.visualstudio.com
+Host gitea-host
+ HostName gitea.example.org
+Host forgejo-host
+ HostName forgejo.example.org
+Host github-runner
+ HostName 192.0.2.20
+ User ubuntu
+Host code
+ HostName 192.0.2.21
+ User dev
+`)
+	var probed []string
+	st := &State{
+		Machines: []*Machine{
+			{ID: "work-repos", Host: "work-repos", Source: "ssh-config", Enabled: true},
+			{ID: "github.com", Host: "github.com", Source: "ssh-config", Enabled: true},
+		},
+		shellCheck: func(m *Machine) bool {
+			probed = append(probed, m.Host)
+			return true
+		},
+	}
+	if n := st.DiscoverMachines(home, t0); n != 2 {
+		t.Fatalf("added=%d want 2 (github-runner, code); machines=%+v", n, st.Machines)
+	}
+	for _, kept := range []string{"github-runner", "code"} {
+		if st.machine(kept) == nil {
+			t.Errorf("expected real host %q to be kept", kept)
+		}
+	}
+	for _, skipped := range []string{
+		"github.com", "work-repos", "custom-forge", "gist-alias", "bb-alt",
+		"srht", "aws-cc", "gcp-csr", "azure-vs", "gitea-host", "forgejo-host",
+	} {
+		if st.machine(skipped) != nil {
+			t.Errorf("expected git host %q to be filtered out", skipped)
+		}
+		for _, p := range probed {
+			if p == skipped {
+				t.Errorf("shellCheck should never have probed git host %q", skipped)
+			}
+		}
+	}
+	if !isGitHost("git@private-scm.example.com") {
+		t.Error("expected git@user host to be recognized as a git host")
+	}
+}
+
 func TestDiscoveryDeduplicatesConnectionAndKeepsFirstAlias(t *testing.T) {
 	home := discoveryHome(t, `Host nl40 l40
  HostName 192.0.2.10

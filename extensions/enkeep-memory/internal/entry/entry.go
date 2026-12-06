@@ -216,7 +216,21 @@ type Evidence struct {
 	// Unc marks that the value contains proper names or numbers uncertain in a
 	// speech transcription; such a row must not fill a core slot alone.
 	Unc bool `json:"unc,omitempty"`
+	// Era is the provenance epoch stamp of this evidence line (locked master
+	// plan §4.1, invariant I-8, Wave 3 WP-3.1). Empty means the live daily
+	// lane; EraHistory ("history") is stamped on every evidence row produced by
+	// the H3 history executor from the one-pass 6-7 year backfill. History-era
+	// evidence is isolated: it never counts toward active days and never joins
+	// rule/trait frequency promotion; volatile core slots are never turned by
+	// it, while stable empty slots may be filled with a historical date mark.
+	// omitempty keeps legacy state.json files (which have no era field)
+	// loading and re-serializing byte-for-byte identical.
+	Era string `json:"era,omitempty"`
 }
+
+// Era labels the evidence epoch (master plan §4.1 / I-8). The empty string is
+// the default live-lane era; EraHistory marks the Wave 3 historical backfill.
+const EraHistory = "history"
 
 // HasQuote reports whether ev carries a quote either inline or externalized in quotes-v3.jsonl.
 func (ev Evidence) HasQuote() bool {
@@ -358,8 +372,8 @@ type Entry struct {
 	// WP-1.1 envelope (master plan §4.1): optional kind, the all-kind valid-time block
 	// and the caliber qualifier kept verbatim for slot rendering. Every field is
 	// omitempty so legacy state files load and re-serialize byte-for-byte identical and
-	// old entries keep their exact behavior. Evidence.Era is deliberately NOT added in
-	// this PR: it arrives together with the Wave 3 stamping executor (WP-3.1).
+	// old entries keep their exact behavior. The Evidence.Era field arrived with the
+	// Wave 3 stamping executor (WP-3.1, invariant I-8); see EraHistory.
 	Kind EntryKind  `json:"kind,omitempty"`
 	Vt   *ValidTime `json:"vt,omitempty"`
 	Qual string     `json:"qual,omitempty"`

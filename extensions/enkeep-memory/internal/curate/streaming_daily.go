@@ -541,7 +541,11 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 }
 
 func (c *Curator) noteActiveDaysStreaming(day string) {
-	c.noteActiveDays(day)
+	// I-8 (Wave 3): the hot-entry active-day fold uses the history-era predicate
+	// so days anchored only by era=history evidence never enter the global
+	// active-day set. The legacy c.noteActiveDays fold is intentionally not
+	// called here because it counts every evidence row without the era gate.
+	noteActiveDaysHistoryAware(c.St.S, day)
 	s := c.St.S
 	if !s.HasColdStore() {
 		return
@@ -558,7 +562,9 @@ func (c *Curator) noteActiveDaysStreaming(day string) {
 	}
 	_ = s.StreamColdEntries(true, func(e *entry.Entry) error {
 		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
+			// I-8: history-stamped evidence rows are excluded from the cold
+			// active-day fold as well.
+			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
 					add(o.day)
 				}
@@ -1139,7 +1145,7 @@ type tallyLeaf struct {
 
 func makeTallyLeaf(e *entry.Entry) *tallyLeaf {
 	return &tallyLeaf{
-		occ:     occurrences(e),
+		occ:     HistoryFreeOccurrences(e),
 		kinds:   slices.Clone(e.Kinds),
 		scopes:  slices.Clone(e.Scopes),
 		members: slices.Clone(e.Members),
@@ -1175,7 +1181,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 					continue
 				}
 				if m.Grain == entry.Action {
-					addOcc(occurrences(m), m.Kinds)
+					addOcc(HistoryFreeOccurrences(m), m.Kinds)
 				} else {
 					walkMembers(m.Members, depth+1)
 				}
@@ -1194,7 +1200,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 		}
 	}
 	if e.Grain == entry.Action || len(e.Members) == 0 || e.Origin != entry.Behavior {
-		addOcc(occurrences(e), e.Kinds)
+		addOcc(HistoryFreeOccurrences(e), e.Kinds)
 	}
 	walkMembers(e.Members, 0)
 	if e.Grain == entry.Action && e.Count > len(t.For) {
@@ -1204,7 +1210,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range occurrences(m) {
+			for _, o := range HistoryFreeOccurrences(m) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}
