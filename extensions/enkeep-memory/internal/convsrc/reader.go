@@ -134,7 +134,9 @@ type hubConversationsResult struct {
 type Hub struct{ H *ext.Hub }
 
 func (h Hub) Conversations(ctx context.Context, since, until time.Time) ([]Conversation, error) {
-	p := wire.AssistantConversationsParams{Since: since.UTC().Format(time.RFC3339), Limit: 200}
+	// Include archived conversations: without the flag the hub lists only live conversations, so every
+	// archived Persona assistant conversation (all runtimes) is missed by daily, backfill and rerun reads.
+	p := wire.AssistantConversationsParams{Since: since.UTC().Format(time.RFC3339), Limit: 200, IncludeArchived: true}
 	if !until.IsZero() {
 		p.Until = until.UTC().Format(time.RFC3339)
 	}

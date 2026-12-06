@@ -626,10 +626,32 @@ func scopesOf(f entry.Facet, scope, object string, k *known) []entry.Scope {
 	return []entry.Scope{{Kind: entry.ScopeProject, Name: scope}}
 }
 
-// runtimeName says whether a canonical scope names an assistant or agent runtime.
+// runtimeName says whether a canonical scope names an assistant or agent runtime. q is the canonical form
+// from norm.Q (lower-cased, whitespace/punctuation removed), so the candidates are canonical tokens too; the
+// prefix match covers each runtime's variants and suffixed ids (claude-code, cursor-cli, dsh-files, pi-web,
+// traex, grok-chat, antigravity-desktop, managed-agents…). Every runtime Persona can launch or read is listed:
+// a missing id made its rules fall into ScopeProject instead of ScopeRuntime.
 func runtimeName(q string) bool {
-	for _, r := range []string{"persona", "助手", "assistant", "claudecode", "claude", "codex", "cursor", "gemini", "agent", "pi"} {
-		if q == r || strings.HasPrefix(q, r) {
+	for _, r := range []string{
+		"persona", "助手", "assistant",
+		"claudecode", "claude",
+		"codex",
+		"agy", "antigravity",
+		"dsh",
+		"pi",
+		"trae", "traex",
+		"omp",
+		"opencode",
+		"grok",
+		"hermes",
+		"paseo",
+		"cursor",
+		"managedagents",
+		"gemini", "amp",
+		"agent",
+	} {
+		rq := norm.Q(r)
+		if q == rq || strings.HasPrefix(q, rq) {
 			return true
 		}
 	}
