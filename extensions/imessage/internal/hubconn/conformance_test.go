@@ -23,12 +23,14 @@ package hubconn
 // is not snake_case`, and with the synced fix it passes against the authored manifest unchanged.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/imessage/internal/imessagewire"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -233,6 +235,151 @@ func TestManifestDeclaresTheE2Connector(t *testing.T) {
 	}
 	if !equalStrings(m.Node.Args, []string{"node"}) || m.Node.Machines != "machines" {
 		t.Errorf("node args/machines = %v/%q", m.Node.Args, m.Node.Machines)
+	}
+}
+
+// TestManifestE5PublicationAndL10n pins the final E5 publication manifest fields (engines floor, tags, homepage,
+// icon, single-property darwin machines config with x-confirm, darwin-only node permissions with no secrets/network/http)
+// and validates l10n/en.json and l10n/ja.json against the hub's allowed Translation schema.
+func TestManifestE5PublicationAndL10n(t *testing.T) {
+	var m struct {
+		Homepage string   `json:"homepage"`
+		Icon     string   `json:"icon"`
+		Tags     []string `json:"tags"`
+		Engines  struct {
+			ExtensionProtocol int    `json:"extension_protocol"`
+			Persona           string `json:"persona"`
+		} `json:"engines"`
+		Runtime struct {
+			Mode string `json:"mode"`
+			RPC  string `json:"rpc"`
+			HTTP bool   `json:"http"`
+		} `json:"runtime"`
+		Permissions struct {
+			Hub     []string `json:"hub"`
+			Network []string `json:"network"`
+		} `json:"permissions"`
+		Node struct {
+			Command     map[string]string `json:"command"`
+			Args        []string          `json:"args"`
+			Machines    string            `json:"machines"`
+			HTTP        bool              `json:"http"`
+			Secrets     []string          `json:"secrets"`
+			Permissions struct {
+				Files        bool     `json:"files"`
+				MacOSPrivacy bool     `json:"macos_privacy"`
+				Network      []string `json:"network"`
+			} `json:"permissions"`
+		} `json:"node"`
+		Configuration struct {
+			Type       string                     `json:"type"`
+			Properties map[string]json.RawMessage `json:"properties"`
+		} `json:"configuration"`
+	}
+	if err := json.Unmarshal(readPackageManifest(t), &m); err != nil {
+		t.Fatal(err)
+	}
+	const wantHomepage = "https://github.com/nwverse/persona-extensions/blob/main/extensions/imessage/README.md"
+	if m.Homepage != wantHomepage {
+		t.Errorf("homepage = %q, want %q", m.Homepage, wantHomepage)
+	}
+	if m.Icon != "assets/icon.png" {
+		t.Errorf("icon = %q, want assets/icon.png", m.Icon)
+	}
+	if wantTags := []string{"信息", "iMessage", "短信", "Mac"}; !equalStrings(m.Tags, wantTags) {
+		t.Errorf("tags = %v, want %v", m.Tags, wantTags)
+	}
+	if m.Engines.ExtensionProtocol != 1 || m.Engines.Persona != ">=202612060546" {
+		t.Errorf("engines = %+v, want protocol=1 persona=>=202612060546", m.Engines)
+	}
+	if m.Runtime.Mode == "deno" || m.Runtime.RPC == "none" || m.Runtime.HTTP {
+		t.Errorf("runtime = %+v, want non-deno RPC without HTTP", m.Runtime)
+	}
+	if !equalStrings(m.Permissions.Hub, []string{"machines.read"}) || len(m.Permissions.Network) != 0 {
+		t.Errorf("permissions = %+v, want hub=[machines.read] no network", m.Permissions)
+	}
+	if len(m.Node.Command) != 2 || m.Node.Command["darwin-amd64"] == "" || m.Node.Command["darwin-arm64"] == "" {
+		t.Errorf("node.command = %v, want darwin-amd64 and darwin-arm64 only", m.Node.Command)
+	}
+	if m.Node.HTTP || len(m.Node.Secrets) != 0 || len(m.Node.Permissions.Network) != 0 ||
+		!m.Node.Permissions.Files || !m.Node.Permissions.MacOSPrivacy {
+		t.Errorf("node permissions/flags = %+v, want files+macos_privacy only", m.Node)
+	}
+	if m.Configuration.Type != "object" || len(m.Configuration.Properties) != 1 || len(m.Configuration.Properties["machines"]) == 0 {
+		t.Fatalf("configuration.properties keys = %d, want only machines", len(m.Configuration.Properties))
+	}
+	var machines struct {
+		Type        string `json:"type"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		XConfirm    string `json:"x-confirm"`
+		UniqueItems bool   `json:"uniqueItems"`
+		MaxItems    int    `json:"maxItems"`
+		Items       struct {
+			Type   string   `json:"type"`
+			Format string   `json:"format"`
+			XOS    []string `json:"x-os"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(m.Configuration.Properties["machines"], &machines); err != nil {
+		t.Fatal(err)
+	}
+	const wantConfirm = "Persona 会在这台 Mac 上运行「信息」扩展的读取程序：用这台 Mac 已给 Persona 的「完全磁盘访问权限」只读「信息」和通讯录，不发送消息、不标记已读。"
+	if machines.Type != "array" || machines.Items.Type != "string" || machines.Items.Format != "machine" ||
+		!equalStrings(machines.Items.XOS, []string{"darwin"}) || !machines.UniqueItems || machines.MaxItems != 1 {
+		t.Errorf("machines property = %+v", machines)
+	}
+	if machines.XConfirm != wantConfirm {
+		t.Errorf("machines.x-confirm = %q, want %q", machines.XConfirm, wantConfirm)
+	}
+
+	type fieldText struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Confirm     string `json:"confirm"`
+	}
+	type translation struct {
+		Name          string                `json:"name"`
+		Description   string                `json:"description"`
+		Configuration map[string]*fieldText `json:"configuration"`
+	}
+	wantNames := map[string]string{
+		"en": "Messages (iMessage)",
+		"ja": "メッセージ（iMessage）",
+	}
+	for lang, wantName := range wantNames {
+		path := filepath.Join("..", "..", "l10n", lang+".json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if len(raw) > 64<<10 {
+			t.Errorf("%s larger than 64 KiB", path)
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		var tr translation
+		if err := dec.Decode(&tr); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if tr.Name != wantName {
+			t.Errorf("%s name = %q, want %q", path, tr.Name, wantName)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(tr.Name)); n == 0 || n > 40 {
+			t.Errorf("%s name rune count = %d, want 1..40", path, n)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(tr.Description)); n == 0 || n > 2000 {
+			t.Errorf("%s description rune count = %d, want 1..2000", path, n)
+		}
+		mf := tr.Configuration["machines"]
+		if len(tr.Configuration) != 1 || mf == nil {
+			t.Fatalf("%s configuration = %+v, want only machines", path, tr.Configuration)
+		}
+		for field, text := range map[string]string{"title": mf.Title, "description": mf.Description, "confirm": mf.Confirm} {
+			if n := utf8.RuneCountInString(strings.TrimSpace(text)); n == 0 || n > 2000 {
+				t.Errorf("%s configuration.machines.%s rune count = %d, want 1..2000", path, field, n)
+			}
+		}
 	}
 }
 

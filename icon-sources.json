@@ -1373,7 +1373,7 @@
       "width": 1024,
       "height": 1024,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native Messages reader package (the built-in imessage connector moved to an official package), not the logo of an external service."
+      "usage": "Official Persona app branding for the Persona-native Messages reader (the built-in imessage connector moved to a package), not the logo of an external service."
     }
   }
 }
