@@ -361,25 +361,27 @@ func isCJKSurface(s string) bool {
 // cues. This table is queue-ordering signal only (WP-3.2): it never writes
 // entries and never settles slots; the authoritative slot inference for
 // persisted entries stays in the curate/settle layer.
-var coreSlotPriorityCues = []struct {
+type slotCueGroup struct {
 	Slot string
 	Cues []string
-}{
-	{"identity.name", {"my name is", "real name", "姓名", "全名", "真实姓名"}},
-	{"identity.aliases", {"nickname", "alias", "曾用名", "昵称", "别名", "英文名"}},
-	{"bio.birth_year", {"birth year", "born in", "出生年", "出生于", "出生年月"}},
-	{"bio.hometown", {"hometown", "老家", "家乡", "籍贯", "故乡"}},
-	{"edu.highest", {"highest education", "education level", "degree in", "学历", "最高学历", "学位", "毕业于"}},
-	{"career.employer", {"employer", "work for", "joined the company", "就职公司", "所在公司", "任职公司", "入职"}},
-	{"career.level", {"job level", "career level", "promoted to", "职级", "级别", "职称", "晋升", "升职"}},
-	{"career.role", {"job title", "current role", "岗位", "职位", "职务"}},
-	{"career.team", {"my team", "current team", "department", "所在团队", "所在部门", "团队"}},
-	{"loc.city", {"live in", "based in", "moved to", "所在城市", "居住城市", "现居", "住在"}},
-	{"lang.primary", {"native language", "primary language", "mother tongue", "母语", "主要语言", "第一语言"}},
-	{"family.partner_status", {"partner status", "marital status", "got married", "married", "婚姻状态", "已婚", "未婚", "结婚", "离婚"}},
-	{"family.dependents", {"dependents", "my children", "my kids", "子女", "孩子", "儿子", "女儿"}},
-	{"work.primary_project", {"primary project", "main project", "核心项目", "主要项目", "主项目"}},
-	{"contact.primary_channel", {"primary channel", "contact channel", "主要联系渠道", "联系渠道", "常用联系方式"}},
+}
+
+var coreSlotPriorityCues = []slotCueGroup{
+	{Slot: "identity.name", Cues: []string{"my name is", "real name", "姓名", "全名", "真实姓名"}},
+	{Slot: "identity.aliases", Cues: []string{"nickname", "alias", "曾用名", "昵称", "别名", "英文名"}},
+	{Slot: "bio.birth_year", Cues: []string{"birth year", "born in", "出生年", "出生于", "出生年月"}},
+	{Slot: "bio.hometown", Cues: []string{"hometown", "老家", "家乡", "籍贯", "故乡"}},
+	{Slot: "edu.highest", Cues: []string{"highest education", "education level", "degree in", "graduated from", "学历", "最高学历", "学位", "毕业于"}},
+	{Slot: "career.employer", Cues: []string{"employer", "work for", "joined the company", "就职公司", "所在公司", "任职公司", "入职"}},
+	{Slot: "career.level", Cues: []string{"job level", "career level", "promoted to", "职级", "级别", "职称", "晋升", "升职"}},
+	{Slot: "career.role", Cues: []string{"job title", "current role", "岗位", "职位", "职务"}},
+	{Slot: "career.team", Cues: []string{"my team", "current team", "department", "所在团队", "所在部门", "团队"}},
+	{Slot: "loc.city", Cues: []string{"live in", "based in", "moved to", "所在城市", "居住城市", "现居", "住在"}},
+	{Slot: "lang.primary", Cues: []string{"native language", "primary language", "mother tongue", "母语", "主要语言", "第一语言"}},
+	{Slot: "family.partner_status", Cues: []string{"partner status", "marital status", "got married", "married", "婚姻状态", "已婚", "未婚", "结婚", "离婚"}},
+	{Slot: "family.dependents", Cues: []string{"dependents", "my children", "my kids", "子女", "孩子", "儿子", "女儿"}},
+	{Slot: "work.primary_project", Cues: []string{"primary project", "main project", "核心项目", "主要项目", "主项目"}},
+	{Slot: "contact.primary_channel", Cues: []string{"primary channel", "contact channel", "主要联系渠道", "联系渠道", "常用联系方式"}},
 }
 
 var coreSlotCueMatchers = func() map[string][]textCue {

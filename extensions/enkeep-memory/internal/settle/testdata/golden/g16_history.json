@@ -222,7 +222,7 @@
         "current": [],
         "historical": [],
         "closed": [
-          {"id": "hist-employer-bad", "valid_to": "2026-12-01"}
+          {"id": "hist-employer-bad", "valid_to": "2010-05-01"}
         ],
         "dropped": [
           {"id": "hist-employer-bad", "reason": "tombstone"}
