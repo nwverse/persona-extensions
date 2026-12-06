@@ -525,10 +525,11 @@ func correctionCandidates(corrections []CorrectionEvent) []Record {
 // content (slices are sorted before return).
 func Settle(in Input) Decision {
 	d := Decision{
-		Current:  []CurrentValue{},
-		Closed:   []ClosedInterval{},
-		Disputed: []DisputedValue{},
-		Dropped:  []DroppedRecord{},
+		Current:    []CurrentValue{},
+		Closed:     []ClosedInterval{},
+		Disputed:   []DisputedValue{},
+		Dropped:    []DroppedRecord{},
+		Historical: []HistoricalValue{},
 	}
 	asOf := TimePoint(in.AsOf)
 	spec := SpecForSlot(in.Slot, in.Spec)
@@ -582,23 +583,31 @@ func Settle(in Input) Decision {
 		kept = append(kept, cand)
 	}
 
-	// 5. Time-slice BEFORE grouping (P0-1): future (not yet effective) and
-	//    expired records must not contribute their channel weight, independent
-	//    coordinates, chg cue or representative to a current-as-of group.
-	liveRecords := make([]Record, 0, len(kept))
-	for _, rec := range kept {
+	// 5. Partition the I-8 history era first (Wave 3): records stamped
+	// era=history by the H3 executor are adjudicated separately under the
+	// history isolation policy (see history_era.go). The live lane then
+	// time-slices BEFORE grouping (P0-1): future (not yet effective) and
+	// expired records must not contribute their channel weight, independent
+	// coordinates, chg cue or representative to a current-as-of group.
+	normalKept, historyKept := partitionHistoryRecords(kept)
+	liveRecords := make([]Record, 0, len(normalKept))
+	for _, rec := range normalKept {
 		if Valid(rec.Vt, asOf) {
 			liveRecords = append(liveRecords, rec)
 		}
 	}
 	live := groupRecords(liveRecords, in.EntityAliases)
 
-	// 6. Adjudicate by cardinality.
+	// 6. Adjudicate the live lane by cardinality.
 	if spec.IsSingle() {
 		adjudicateSingle(in.Slot, live, &d)
 	} else {
 		adjudicateMulti(in.Slot, live, &d)
 	}
+
+	// 6b. I-8 history-era adjudication: volatile history never becomes current;
+	//     stable empty slots may be filled with an era-stamped historical value.
+	adjudicateHistoryEra(&d, in.Slot, spec, historyKept, in.AsOf, in.EntityAliases)
 
 	// 7. Closures implied by active correction tombstones: the tombstoned
 	//    records' intervals end at the correcting event day (I-4/I-5). Indices
@@ -619,6 +628,7 @@ func Settle(in Input) Decision {
 		return d.Disputed[i].Reason < d.Disputed[j].Reason
 	})
 	sort.Slice(d.Dropped, func(i, j int) bool { return d.Dropped[i].ID < d.Dropped[j].ID })
+	sortHistorical(d.Historical)
 	return d
 }
 

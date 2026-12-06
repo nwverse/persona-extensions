@@ -93,6 +93,14 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	if e.Status == entry.Retired || !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
 	}
+	// I-8 (Wave 3): a contract rule/trait supported only by era=history
+	// evidence never reaches Stable through frequency promotion, no matter how
+	// many historical recurrence days the tally carries. The entry and its raw
+	// answer stay on record as a dated historical interval; the H3 executor's
+	// own settlement applies the slot-side I-8 rules in internal/settle.
+	if HistoryOnlyRuleOrTrait(e) {
+		return Decision{Status: entry.Candidate, Why: "history-era evidence excluded from rule/trait frequency promotion (I-8)"}, false
+	}
 	clock := entry.ClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
 	inRecent := func(o occurrence) bool { return len(recent) == 0 || o.day >= recent[0] && o.day <= today }
@@ -324,4 +332,107 @@ func tallyDays(t Tally) []string {
 		out = append(out, o.day)
 	}
 	return out
+}
+
+// ---------------------------------------------------------------------------
+// I-8 history-era isolation (locked master plan §4.3 invariant I-8, G16,
+// Wave 3 WP-3.1). The H3 history executor stamps every evidence row of the
+// entries it produces with entry.EraHistory. These predicates are the curate
+// side of the invariant: history evidence never counts toward the user's
+// active-day set and never feeds rule/trait frequency promotion. The slot
+// adjudication half (volatile slots not turned, stable empty slots filled with
+// a historical mark) lives in internal/settle/history_era.go.
+// ---------------------------------------------------------------------------
+
+// EvidenceIsHistory reports whether one evidence row carries the Wave 3
+// history-era stamp. The empty era (the live daily lane and every legacy row)
+// is not history.
+func EvidenceIsHistory(ev entry.Evidence) bool {
+	return ev.Era == entry.EraHistory
+}
+
+// EntryAllHistoryEvidence reports whether e has at least one evidence row and
+// every row is stamped era=history (the shape of an entry produced wholesale by
+// the H3 executor). A mixed or unstamped entry returns false so the gate never
+// isolates ordinary live entries by accident.
+func EntryAllHistoryEvidence(e *entry.Entry) bool {
+	if e == nil || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Era != entry.EraHistory {
+			return false
+		}
+	}
+	return true
+}
+
+// HistoryFreeOccurrences is occurrences(e) with the I-8 era predicate applied:
+// distinct (ref, day) occurrences anchored only by non-history evidence rows.
+// History-stamped rows are skipped, so a historical (unit, day) never counts as
+// a live active day or as a recurrence for promotion. Dedup keeps the same
+// "one per entry, session and day" semantics as occurrences.
+func HistoryFreeOccurrences(e *entry.Entry) []occurrence {
+	if e == nil {
+		return nil
+	}
+	var out []occurrence
+	seen := map[occurrence]bool{}
+	for _, ev := range e.Evidence {
+		if ev.Era == entry.EraHistory {
+			continue
+		}
+		o := occurrence{ref: ev.Ref, day: ev.Day}
+		if ev.Day != "" && !seen[o] {
+			seen[o] = true
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// HistoryOnlyRuleOrTrait reports whether e is a contract-v2 rule or trait whose
+// entire evidence set is history-era. Such an entry must not reach Stable via
+// the recurrence/frequency channel (I-8: historical repetitions of a rule-like
+// or trait-like statement are dated past records, not current rules/traits).
+func HistoryOnlyRuleOrTrait(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.Kind != entry.KindRule && e.Kind != entry.KindTrait {
+		return false
+	}
+	return EntryAllHistoryEvidence(e)
+}
+
+// noteActiveDaysHistoryAware is the I-8 variant of Curator.noteActiveDays used
+// by the streaming daily consolidation path: it inserts the distinct days of
+// action entries' NON-history occurrences into the global state.ActiveDays set.
+// History-era days are never inserted, so the one-pass 6-7 year backfill cannot
+// move the live lane's recent-window, quiet-day or dormancy math. The H3
+// executor itself never invokes the daily active-day path.
+func noteActiveDaysHistoryAware(s *store.State, day string) {
+	if s == nil {
+		return
+	}
+	add := func(d string) {
+		if d == "" || len(d) != 10 {
+			return
+		}
+		i := sort.SearchStrings(s.ActiveDays, d)
+		if i < len(s.ActiveDays) && s.ActiveDays[i] == d {
+			return
+		}
+		s.ActiveDays = slices.Insert(s.ActiveDays, i, d)
+	}
+	for _, e := range s.Entries {
+		if e == nil || e.Grain != entry.Action || e.First > day {
+			continue
+		}
+		for _, o := range HistoryFreeOccurrences(e) {
+			if o.day <= day {
+				add(o.day)
+			}
+		}
+	}
 }

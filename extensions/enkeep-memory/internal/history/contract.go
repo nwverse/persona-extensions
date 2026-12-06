@@ -1,0 +1,157 @@
+package history
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+)
+
+// WP-3.1 extraction contract reuse (locked master plan §6 WP-3.1): the H3
+// executor does NOT define a second prompt or answer cache. Every fresh
+// extraction uses the exact WP-1.3 daily contract — the embedded
+// internal/prompts/daily.md prompt and daily.schema.json — through the same
+// model.Model routing the daily lane uses. Raw answers are packed into the
+// existing monthly archive (rawarchive.go); there is no new answer cache.
+
+// HistoryDailyMaxTokens mirrors the daily lane's per-unit answer ceiling. It
+// is a conservative fixed ceiling for the history contract call; the schema
+// and prompt keep the unit budget (≤12 observations, ≤8 facts).
+const HistoryDailyMaxTokens = 12000
+
+// ContractRequest is the rendered WP-1.3 daily contract handed to a
+// ContractCaller. The executor's rate gate wraps the CallContract invocation.
+type ContractRequest struct {
+	Step      string          `json:"step"`
+	System    string          `json:"system"`
+	UserJSON  string          `json:"user_json"`
+	Schema    json.RawMessage `json:"schema"`
+	MaxTokens int             `json:"max_tokens"`
+	// Identity fields for logging/report correlation (not sent separately).
+	Chat string `json:"-"`
+	Day  string `json:"-"`
+}
+
+// ContractCaller is the model-call port the executor depends on. The production
+// adapter is ModelContractCaller over model.Model; tests inject a fake that
+// returns synthetic contract JSON and counts calls.
+type ContractCaller interface {
+	CallContract(ctx context.Context, req ContractRequest) (rawAnswer string, err error)
+}
+
+// ModelContractCaller adapts the extension's routed model.Model to the H3
+// contract port. It uses the same "daily" step, prompt and schema as the live
+// daily digest, so history extraction is contract-identical to WP-1.3.
+type ModelContractCaller struct {
+	Model     model.Model
+	MaxTokens int
+	// Tier overrides the call tier; zero defaults to model.Small (the daily
+	// digest class per model.Request documentation).
+	Tier model.Tier
+}
+
+// CallContract implements ContractCaller.
+func (c *ModelContractCaller) CallContract(ctx context.Context, req ContractRequest) (string, error) {
+	if c == nil || c.Model == nil {
+		return "", ErrContractModelMissing
+	}
+	maxTokens := c.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = HistoryDailyMaxTokens
+	}
+	tier := c.Tier
+	if tier == "" {
+		tier = model.Small
+	}
+	resp, err := c.Model.Complete(ctx, model.Request{
+		Step:      req.Step,
+		Tier:      tier,
+		System:    req.System,
+		User:      req.UserJSON,
+		MaxTokens: maxTokens,
+		Schema:    req.Schema,
+	})
+	if err != nil {
+		return "", err
+	}
+	return resp.Text, nil
+}
+
+// ErrContractModelMissing is returned when the production caller has no model.
+var ErrContractModelMissing = contractError("history: contract model is not configured")
+
+type contractError string
+
+func (e contractError) Error() string { return string(e) }
+
+// BuildDailyInput maps one H2 queue unit and its KB day into the WP-1.3
+// schema.DailyInput. The KB day's normalized line text already carries the
+// speaker prefix the curator parser uses (see KBMessage.Text); the contract
+// prompt documents those prefixes directly. language is a BCP-47 tag
+// ("en", "zh-Hans"); the production wiring passes the configured target
+// language, tests pass "en".
+func BuildDailyInput(item QueueItem, day KBDay, kind, language string) schema.DailyInput {
+	if language == "" {
+		language = "en"
+	}
+	lines := make([]schema.MsgLine, 0, len(day.Messages))
+	for _, m := range day.Messages {
+		// Reuse the daily lane's deterministic line parser: KB row text has the
+		// "HH:MM speaker: body" prefix; unparseable rows keep their full text.
+		l := norm.Parse(m.N, m.Text)
+		lines = append(lines, schema.MsgLine{N: m.N, Time: l.Time, Speaker: l.Speaker, Text: l.Body})
+	}
+	if kind == "" {
+		kind = item.Source
+	}
+	return schema.DailyInput{
+		Day:      item.Day,
+		Chat:     item.Chat,
+		ChatName: item.Chat,
+		Kind:     kind,
+		Source:   item.Source,
+		Lines:    lines,
+		Language: language,
+		UserWord: UserWordFor(language),
+		Graph:    false,
+	}
+}
+
+// UserWordFor returns the prompt's word for the user in the target language.
+// It is a small deterministic subset of the curate norm.UserWord mapping for
+// the languages the history fixtures and deployments use; unknown tags fall
+// back to the English "the user".
+func UserWordFor(language string) string {
+	switch {
+	case len(language) >= 2 && (language[:2] == "zh" || language == "zh-Hans" || language == "zh-Hant"):
+		return "用户"
+	case len(language) >= 2 && language[:2] == "ja":
+		return "ユーザー"
+	case len(language) >= 2 && language[:2] == "ko":
+		return "사용자"
+	default:
+		return "the user"
+	}
+}
+
+// RenderContractRequest renders the fixed WP-1.3 prompt/schema request for
+// one daily input. The returned request's System/Schema are the embedded
+// contract bytes (identical for every caller and replay).
+func RenderContractRequest(item QueueItem, in schema.DailyInput) (ContractRequest, error) {
+	userJSON, err := json.Marshal(in)
+	if err != nil {
+		return ContractRequest{}, err
+	}
+	return ContractRequest{
+		Step:      "daily",
+		System:    prompts.Daily,
+		UserJSON:  string(userJSON),
+		Schema:    append(json.RawMessage(nil), prompts.DailySchema...),
+		MaxTokens: HistoryDailyMaxTokens,
+		Chat:      item.Chat,
+		Day:       item.Day,
+	}, nil
+}

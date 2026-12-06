@@ -1,0 +1,120 @@
+package history
+
+import (
+	"context"
+	"errors"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+)
+
+// Zero-model replay (locked master plan §1.3/§6 W3 gate 3): because every
+// raw contract answer is packed in the monthly archive and every projection is
+// deterministic, changing a settlement rule (the pure settler, the core slot
+// table input, aliases or corrections) and re-settling a pilot month costs
+// ZERO model calls. ReplayArchiveMonth streams the archived RawEntries,
+// re-projects each answer and re-runs the shared settler with the supplied
+// policy. It never calls ContractCaller and never writes state; callers may
+// feed the resulting projections to a sink or inspect the decisions.
+
+// ErrStoreMissing is returned by replay/purge entry points without a Store.
+var ErrStoreMissing = errors.New("history: store is required")
+
+// ReplayOptions controls one month replay.
+type ReplayOptions struct {
+	// AsOf is the deterministic settlement day (YYYY-MM-DD or RFC3339).
+	AsOf string
+	// NowRFC stamps projected entries' Updated field; defaults to a fixed
+	// deterministic value when empty so replay output is stable.
+	NowRFC string
+	// Corrections is the correction/tombstone log for settlement.
+	Corrections []settle.CorrectionEvent
+	// Aliases is the deterministic value-normalization alias map.
+	Aliases map[string]string
+	// Population is the existing entry population (live + committed) settled
+	// alongside each archived unit's records; nil settles each unit alone.
+	Population SlotPopulationProvider
+}
+
+// ReplayMonthReport aggregates a month replay.
+type ReplayMonthReport struct {
+	Month          string            `json:"month"`
+	RawEntries     int               `json:"raw_entries"`
+	Projections    int               `json:"projections"`
+	Entries        int               `json:"entries"`
+	SlotResults    int               `json:"slot_results"`
+	CurrentValues  int               `json:"current_values"`
+	Historical     int               `json:"historical_values"`
+	Dropped        int               `json:"dropped"`
+	ModelCalls     int               `json:"model_calls"` // always 0
+	ProjectionsOut []*UnitProjection `json:"-"`
+}
+
+// ReplayArchiveMonth re-settles every archived answer of one YYYY-MM month.
+// A missing month is not an error and yields an empty report.
+func ReplayArchiveMonth(ctx context.Context, hs *Store, month string, opts ReplayOptions) (*ReplayMonthReport, error) {
+	if hs == nil {
+		return nil, ErrStoreMissing
+	}
+	if opts.AsOf == "" {
+		opts.AsOf = "1970-01-01"
+	}
+	nowRFC := opts.NowRFC
+	if nowRFC == "" {
+		nowRFC = opts.AsOf + "T00:00:00Z"
+	}
+	rep := &ReplayMonthReport{Month: month, ModelCalls: 0, ProjectionsOut: []*UnitProjection{}}
+
+	arch, err := hs.RawArchive()
+	if err != nil {
+		return nil, err
+	}
+	var population []*entry.Entry
+	if opts.Population != nil {
+		pop, perr := opts.Population.SlotPopulation(ctx)
+		if perr != nil {
+			return nil, perr
+		}
+		population = pop
+	}
+
+	err = arch.StreamMonth(month, func(e RawEntry) error {
+		rep.RawEntries++
+		// The archive key carries chat/day; reconstruct a queue identity. The
+		// fingerprint is not stored on RawEntry, so replay ids are derived from
+		// chat/day/archive key deterministically within the replay.
+		item := QueueItem{Chat: e.Chat, Day: e.Day, Fingerprint: "replay-" + e.Key}
+		p, perr := ProjectUnit(item, e.Text, nowRFC)
+		if perr != nil {
+			return perr
+		}
+		SettleUnitProjection(p, population, opts.Corrections, asOfDay(opts.AsOf), opts.Aliases)
+		rep.Projections++
+		rep.Entries += len(p.Entries)
+		rep.SlotResults += len(p.SlotResults)
+		for _, sr := range p.SlotResults {
+			rep.CurrentValues += len(sr.Decision.Current)
+			rep.Historical += len(sr.Decision.Historical)
+			rep.Dropped += len(sr.Decision.Dropped)
+		}
+		rep.ProjectionsOut = append(rep.ProjectionsOut, p)
+		return nil
+	})
+	if err != nil {
+		return rep, err
+	}
+	return rep, nil
+}
+
+// ReplaySettlementAt re-projects and re-settles one archived answer text with
+// no model call and no existing population (unit-local settlement). It is the
+// smallest zero-model replay primitive used by rule-change tests.
+func ReplaySettlementAt(item QueueItem, rawAnswer, asOf string, corrections []settle.CorrectionEvent, aliases map[string]string) (*UnitProjection, error) {
+	nowRFC := asOf + "T00:00:00Z"
+	p, err := ProjectUnit(item, rawAnswer, nowRFC)
+	if err != nil {
+		return nil, err
+	}
+	SettleUnitProjection(p, nil, corrections, asOfDay(asOf), aliases)
+	return p, nil
+}
