@@ -501,10 +501,17 @@ type recordingLexTerm struct {
 // contact's computed Score, falling back to total dealing ties) and known
 // project names/aliases (ranked by how many entries reference the project).
 // Terms are de-duplicated by normalized key and sorted by (weight desc, text
-// asc), then joined and hard-capped at budgetBytes on a UTF-8 rune boundary so
-// the result is always valid UTF-8 and never exceeds the budget. A non-positive
-// budget defaults to DefaultRecordingLexiconBytes (1024). The function is pure
-// over the given state and never invokes a model or touches the network.
+// asc), then packed as WHOLE terms in priority order: a term is appended only
+// when it together with its leading separator fits budgetBytes, and packing
+// stops at the first term that does not fit. The output therefore never
+// contains a truncated half name that could mislead ASR proper-noun correction;
+// it is always valid UTF-8 and never exceeds the budget. Only in the degenerate
+// case where the first (highest-priority) term alone exceeds the budget and
+// nothing was packed does a rune-boundary prefix fallback keep the block
+// non-empty and UTF-8 legal (with the production 1024-byte budget and the
+// per-term rune cap this never triggers). A non-positive budget defaults to
+// DefaultRecordingLexiconBytes (1024). The function is pure over the given
+// state and never invokes a model or touches the network.
 func buildRecordingLexicon(st *store.State, budgetBytes int) string {
 	if budgetBytes <= 0 {
 		budgetBytes = DefaultRecordingLexiconBytes
@@ -513,16 +520,31 @@ func buildRecordingLexicon(st *store.State, budgetBytes int) string {
 	if len(terms) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(terms))
+	var b strings.Builder
+	used := 0
 	for _, t := range terms {
-		parts = append(parts, t.text)
+		termBytes := len(t.text)
+		need := termBytes
+		if b.Len() > 0 {
+			need += len(recordingLexSeparator)
+		}
+		if used+need > budgetBytes {
+			// Stop at the first term that cannot fit whole: later terms have
+			// lower priority and the budget is exhausted for this ordering.
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteString(recordingLexSeparator)
+			used += len(recordingLexSeparator)
+		}
+		b.WriteString(t.text)
+		used += termBytes
 	}
-	joined := strings.Join(parts, recordingLexSeparator)
-	if len(joined) <= budgetBytes {
-		return joined
+	if out := b.String(); out != "" {
+		return out
 	}
-	cut := truncateUTF8AtBytes(joined, budgetBytes)
-	return strings.TrimSuffix(cut, recordingLexSeparator)
+	// Degenerate fallback: the first term alone is larger than the budget.
+	return truncateUTF8AtBytes(terms[0].text, budgetBytes)
 }
 
 // collectRecordingLexTerms gathers, de-duplicates and deterministically orders

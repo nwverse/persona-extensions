@@ -773,6 +773,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 
 	current := schema.DailyAtLeast(done.Prompt, 8) // daily/8: observations, impact, language and K13 checks
 	var rewritten map[string]bool
+	var v2 []extractObsNorm
 	if current {
 		// The answer as a whole against its schema: counted (the hub asks again for one that does not conform; a
 		// model run any other way does not), then every item is checked on its own all the same.
@@ -782,7 +783,12 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 		} else {
 			run.Counts["answer_conforming"]++
 		}
-		rewritten = c.fixWording(&out, owner, fix, run)
+		// WP-1.3 contract v2 is parsed once here, before wording repair: NonReal
+		// observations are deterministically dropped by G10 in ingestObservations,
+		// so fixWording must not spend a rewrite model call on them. The same
+		// aligned slice is passed to ingestObservations below.
+		v2 = parseExtractV2Observations(text, len(out.Observations))
+		rewritten = c.fixWording(&out, owner, fix, run, v2)
 	}
 	w := c.window(u, d.Shown, owner)
 	if k != nil {
@@ -901,9 +907,8 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	c.ingestJudgements(w, u, tier, out.Judgements, done, run)
 	c.ingestRules(w, u, tier, out.Rules, done, run)
 	if current {
-		// WP-1.3 contract v2: tolerant parse of the optional kind/vt/qual/ctx/chg/unc
-		// fields, aligned by observation index. Legacy answers yield all-zero norms.
-		v2 := parseExtractV2Observations(text, len(out.Observations))
+		// v2 was parsed before wording repair (and NonReal items were skipped by
+		// fixWording); ingestObservations applies the G10 hard filter and projection.
 		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
 	if c.Cfg.Graph {

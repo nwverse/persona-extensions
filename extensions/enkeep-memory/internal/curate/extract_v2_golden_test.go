@@ -653,18 +653,25 @@ func goldenCases() []goldenCase {
 			},
 		},
 		{
-			id: "G-D03", group: "D", title: "tiny budget truncates Chinese text on a rune boundary",
+			id: "G-D03", group: "D", title: "budget packing stops at a whole-term boundary (no half word, UTF-8 safe)",
 			unit: gChatUnit("synth-d03", "dm", gL(1, "合成单元 D03")),
 			setup: func(s *store.State) {
-				s.Contacts["person:synth-d03"] = &entry.Contact{Person: "person:synth-d03", Name: "合成联系人名称甲乙丙丁", Score: 1}
+				// Short high-priority term sorts first; the long term would cross
+				// the 20-byte budget together with its separator and must be skipped
+				// as a whole rather than cut into a半截残词.
+				s.Contacts["person:synth-d03-a"] = &entry.Contact{Person: "person:synth-d03-a", Name: "合成甲", Score: 10}
+				s.Contacts["person:synth-d03-b"] = &entry.Contact{Person: "person:synth-d03-b", Name: "合成联系人名称甲乙丙丁", Score: 1}
 			},
 			check: func(t *testing.T, c *Curator, _ *store.Run, _ *Unit) {
-				lex := buildRecordingLexicon(c.St.S, 10)
-				if len([]byte(lex)) > 10 || !utf8.ValidString(lex) {
-					t.Fatalf("D03: unsafe truncation lex=%q bytes=%d valid=%v", lex, len([]byte(lex)), utf8.ValidString(lex))
+				lex := buildRecordingLexicon(c.St.S, 20)
+				if len([]byte(lex)) > 20 || !utf8.ValidString(lex) {
+					t.Fatalf("D03: budget violation lex=%q bytes=%d valid=%v", lex, len([]byte(lex)), utf8.ValidString(lex))
 				}
-				if !strings.HasPrefix(lex, "合成") {
-					t.Fatalf("D03: rune-safe prefix expected, got %q", lex)
+				if lex != "合成甲" {
+					t.Fatalf("D03: expected only the whole first term %q, got %q", "合成甲", lex)
+				}
+				if strings.Contains(lex, "联系人") {
+					t.Fatalf("D03: long term must not appear even as a fragment: %q", lex)
 				}
 			},
 		},

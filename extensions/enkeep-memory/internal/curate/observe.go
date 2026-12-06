@@ -1034,7 +1034,10 @@ func isMetaDevSoftwareSpec(o schema.Observation) bool {
 // whose wording is not mainly in the target language, or speaks of the user as "I", "owner" or by name, are asked
 // for once more (fix, one call for the answer); the rewritten wording replaces the old in out. It returns which were
 // rewritten ("f<i>" for facts, "o<i>" for observations). Whatever is still wrong is rejected by the checks after.
-func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run) map[string]bool {
+// v2 carries the WP-1.3 context tags: observations explicitly tagged non-real
+// are filtered by G10 before entry conversion, so they are never sent to the
+// wording-rewrite model (no wasted call, no rewrite_calls pollution).
+func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run, v2 []extractObsNorm) map[string]bool {
 	lang := c.language()
 	in := schema.RewriteInput{Language: lang, UserWord: norm.UserWord(lang)}
 	add := func(i int, fields map[string]*string) {
@@ -1054,6 +1057,9 @@ func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewrit
 		add(-1-i, factFields(&out.Facts[i])) // facts are numbered below zero
 	}
 	for i := range out.Observations {
+		if i < len(v2) && v2[i].NonReal {
+			continue // G10: dropped before any Entry; do not rewrite its wording
+		}
 		add(i, obsFields(&out.Observations[i]))
 	}
 	done := map[string]bool{}
@@ -1327,7 +1333,11 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 		for _, ek := range eks {
 			keptByEvent[ek] = append(keptByEvent[ek], keptRef{e: r.e})
 		}
-		c.keepObservation(u, o, r, done, run, v2[i])
+		var nv extractObsNorm
+		if i < len(v2) {
+			nv = v2[i]
+		}
+		c.keepObservation(u, o, r, done, run, nv)
 	}
 }
 
@@ -1371,21 +1381,43 @@ func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, 
 // fillExtractV2Envelope back-fills missing WP-1.3 envelope fields on a stored
 // entry after a sighting merge. It is conservative first-writer-wins and never
 // changes an existing kind/vt/qual (that is settlement semantics, WP-1.4).
+//
+// Every write goes through c.mutateEntry (store.MutateEntry): when a COW
+// snapshot has been published and the entry belongs to a published generation
+// it is deep-cloned and installed before mutation, and the cold-tier dirty mark
+// is set. Reading c.St.S.Entries[id] directly and mutating that pointer would
+// either modify a published read-only snapshot in place (data race) or skip
+// the dirty tracking that persists the update.
 func (c *Curator) fillExtractV2Envelope(id string, nv extractObsNorm) {
 	if c == nil || c.St == nil || c.St.S == nil || id == "" {
 		return
 	}
-	e := c.St.S.Entries[id]
+	existing := c.St.S.Entries[id]
+	if existing == nil {
+		return
+	}
+	// Read-only need check against the current map pointer; the actual write
+	// target is the COW-writable copy returned by mutateEntry.
+	needKind := nv.Kind != "" && existing.Kind == ""
+	needVT := nv.Vt != nil && existing.Vt == nil
+	needQual := nv.Qual != "" && existing.Qual == ""
+	if !needKind && !needVT && !needQual {
+		return
+	}
+	e := c.mutateEntry(id)
 	if e == nil {
 		return
 	}
-	if nv.Kind != "" && e.Kind == "" {
+	if needKind {
 		e.Kind = nv.Kind
 	}
-	if nv.Vt != nil && e.Vt == nil {
-		e.Vt = nv.Vt
+	if needVT {
+		// Copy the ValidTime block so the stored entry never shares the
+		// per-ingest normalized norm's pointer.
+		vt := *nv.Vt
+		e.Vt = &vt
 	}
-	if nv.Qual != "" && e.Qual == "" {
+	if needQual {
 		e.Qual = nv.Qual
 	}
 }
