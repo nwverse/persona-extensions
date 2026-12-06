@@ -12,10 +12,10 @@ On startup and on demand, Disklessly merges machines from:
 
 1. **This machine (`local`)**: always present and enabled first.
 2. **Persona machine configuration**: `~/.persona/config.json` and `~/.config/persona/config.json` (`machines` or `nodes`).
-3. **OpenSSH client configuration**: concrete `Host` blocks in `~/.ssh/config` (wildcard patterns such as `*` apply as defaults; negated or wildcard tokens are skipped).
+3. **OpenSSH client configuration**: concrete `Host` blocks in `~/.ssh/config` (wildcard patterns such as `*` apply as defaults; negated or wildcard tokens, git hosting domains and subdomains such as `github.com` / `gist.github.com` / `gitlab.com` / `bitbucket.org`, and git-only `User git` entries are skipped).
 4. **Manual SSH nodes**: added or edited from the page or with `disklessly_machine_upsert`.
 
-Each machine's root volume (`/System/Volumes/Data` on macOS, `/` on Linux) is evaluated into a health watermark:
+Each machine's local storage (`/System/Volumes/Data` on macOS; local writable mounted filesystems via `df -l -T -B1 -P` on Linux, excluding pseudo/network/boot/container mounts and deduplicating bind mounts by block device, with per-mount entries in `mounts` and combined totals in `mount`) is evaluated into a health watermark (using the worst health level across the aggregate totals and each local mount):
 
 | Level | Condition | Badge & progress bar |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Each machine's root volume (`/System/Volumes/Data` on macOS, `/` on Linux) is ev
 
 A scan runs a single read-only POSIX shell probe locally (`/bin/sh`) or over OpenSSH (`BatchMode=yes`, `ConnectTimeout=12`). When the target host has the `disklessly` CLI installed (looked up in `$DISKLESSLY_BIN`, then `PATH`, then `~/.disklessly/bin/disklessly`, `~/.local/bin/disklessly`, `/usr/local/bin/disklessly`, `/opt/homebrew/bin/disklessly` and `/Applications/Disklessly.app/Contents/MacOS/disklessly`; see [Install the disklessly CLI](#install-the-disklessly-cli)), its version is recorded and the probe also reads `disklessly --json sessions` (the CLI's own cold-session plan), `disklessly --json sessions status` (backup backend reachability, index counts and archived bytes). After every successful scan of a machine with the CLI, the extension refreshes that machine's cold index (see below). Without the CLI the built-in shell probe still measures caches and estimates hot and cold sessions, but cold sessions are not archivable.
 
-The probe has 90 seconds. It reads the root volume first and sizes caches after it, so a machine whose caches take longer to size (a large Go module cache or `~/.npm`) still gets its watermark: the scan is kept as partial (`partial` and `partial_reason` on the scan, `partial` on `disklessly_machines_status`), the page and the overview card say the caches were not fully sized, the items and totals cover only what was sized in time, and the cold index is not refreshed from it. When the time is up, the shell is killed and the run returns within a few seconds even if a `du` or `find` it started is still running. A probe that stopped before its `df` line was complete has no watermark and fails as before.
+The probe defaults to 90 seconds (overridable via `DISKLESSLY_PROBE_TIMEOUT`, e.g. `180s` or `3m`, clamped to `5s`–`30m`). It reads the local disk volumes first and sizes caches after them; when `timeout` (or `gtimeout`) is available, each cache/log sizing command is bounded individually (default 15 seconds, overridable via `DISKLESSLY_DIR_TIMEOUT`) so one huge directory under idle I/O skips with `partial` instead of starving later caches, Docker and session checks. If the whole probe still runs out of time after reading the disk volumes, the watermark is kept as partial (`partial` and `partial_reason` on the scan, `partial` on `disklessly_machines_status`), the page and the overview card say the caches were not fully sized, the items and totals cover only what was sized in time, and the cold index is not refreshed from it. When the time is up, the local process group is terminated so no orphaned `du` or `find` keeps saturating disk I/O, and the run returns promptly. A probe that stopped before its `df` section was complete has no watermark and fails as before.
 
 | Category | ID | What it probes | Safety |
 | --- | --- | --- | --- |

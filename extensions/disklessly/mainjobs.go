@@ -22,7 +22,7 @@ func (a *app) startScan(id string) (bool, coldJob, error) {
 			return "", err
 		}
 		if s.Partial {
-			return fmt.Sprintf("检查完了：系统盘用了 %.0f%%；缓存太多，%d 秒内没算完，能腾出多少只算了一部分", usedPercent(s), int(probeTimeout/time.Second)), nil
+			return fmt.Sprintf("检查完了：系统盘用了 %.0f%%；缓存太多，%d 秒内没算完，能腾出多少只算了一部分", usedPercent(s), int(effectiveProbeTimeout()/time.Second)), nil
 		}
 		return fmt.Sprintf("检查完了：系统盘用了 %.0f%%，可以腾出 %s，什么都没删", usedPercent(s), FormatBytes(s.ReclaimableBytes)), nil
 	})
