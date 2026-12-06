@@ -1,12 +1,16 @@
 package curate
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -205,4 +209,466 @@ func (c *Curator) MergeTypes(f entry.Facet, into string, from ...string) error {
 		}
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// WP-1.3 extraction contract v2 (locked master plan §4.1–§4.3, §6): optional
+// structured fields on daily observations — kind / vt / qual / ctx / chg / unc —
+// plus the deterministic recording-unit lexicon injection.
+//
+// Every new wire field is optional. Parsing is tolerant by construction: an
+// unknown enum value normalizes to the empty/safe default and a malformed item
+// never fails the whole answer batch, so old model answers and already-cached
+// raw answers (which lack every field) deserialize and ingest exactly as before.
+// The new fields are projected onto entry.Entry / entry.Evidence only after the
+// existing observation checks pass; the settle_v2 wiring (WP-1.4) is untouched.
+// ---------------------------------------------------------------------------
+
+// Context tags (master plan §4.3 filter 2 / invariant I-6 / G10). Only the five
+// non-real tags are hard-filtered before an Entry is written; "real" and an
+// absent/invalid tag default to the real context.
+const (
+	extractCtxReal         = "real"
+	extractCtxHypothetical = "hypothetical"
+	extractCtxQuote        = "quote"
+	extractCtxTest         = "test"
+	extractCtxJoke         = "joke"
+	extractCtxFiction      = "fiction"
+)
+
+// DefaultRecordingLexiconBytes is the hard budget for the recording-only entity
+// lexicon block injected into the daily extraction user message (§4.3 filter 3).
+const DefaultRecordingLexiconBytes = 1024
+
+// recordingLexSeparator joins lexicon terms; the Chinese enumeration comma is
+// three UTF-8 bytes and keeps the block readable for ASR correction.
+const recordingLexSeparator = "、"
+
+// extractVTWire is the wire shape of an observation's optional vt block; its JSON
+// tags mirror entry.ValidTime exactly (f/t bounds, p precision, b basis).
+type extractVTWire struct {
+	F string `json:"f,omitempty"`
+	T string `json:"t,omitempty"`
+	P string `json:"p,omitempty"`
+	B string `json:"b,omitempty"`
+}
+
+// extractObsV2Wire is the optional v2 envelope of one daily observation.
+type extractObsV2Wire struct {
+	Kind string         `json:"kind"`
+	Vt   *extractVTWire `json:"vt"`
+	Qual string         `json:"qual"`
+	Ctx  string         `json:"ctx"`
+	Chg  bool           `json:"chg"`
+	Unc  bool           `json:"unc"`
+}
+
+// extractObsNorm is the validated, normalized v2 view aligned to one
+// schema.Observation index. Zero values mean "not annotated / legacy behavior".
+type extractObsNorm struct {
+	Kind    entry.EntryKind  // one of the six envelope kinds; "" when absent/invalid
+	Vt      *entry.ValidTime // nil when no usable time block
+	Qual    string           // caliber qualifier, kept verbatim apart from outer trim
+	Ctx     string           // normalized ctx token ("" = absent/invalid -> real default)
+	NonReal bool             // Ctx is one of hypothetical|quote|test|joke|fiction
+	Chg     bool             // the line explicitly frames a change A -> B
+	Unc     bool             // a proper name/number in the value is transcription-uncertain
+}
+
+// parseExtractV2Observations extracts the optional WP-1.3 fields from a raw daily
+// answer, aligned by index with schema.DailyOutput.Observations (n is that
+// slice's length). It never returns an error: observations are decoded one by
+// one from raw messages so a single malformed item cannot sink the batch.
+func parseExtractV2Observations(text string, n int) []extractObsNorm {
+	out := make([]extractObsNorm, n)
+	var raw struct {
+		Observations []json.RawMessage `json:"observations"`
+	}
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		return out
+	}
+	for i, msg := range raw.Observations {
+		if i >= n {
+			break
+		}
+		out[i] = normalizeExtractObs(msg)
+	}
+	return out
+}
+
+// normalizeExtractObs decodes one observation's v2 envelope with a lenient
+// fallback for type-mismatched fields (e.g. "chg": "yes").
+func normalizeExtractObs(msg json.RawMessage) extractObsNorm {
+	var w extractObsV2Wire
+	if err := json.Unmarshal(msg, &w); err != nil {
+		return lenientExtractObs(msg)
+	}
+	ctx := normalizeExtractCtx(w.Ctx)
+	return extractObsNorm{
+		Kind:    normalizeExtractKind(w.Kind),
+		Vt:      normalizeExtractVT(w.Vt),
+		Qual:    strings.TrimSpace(w.Qual),
+		Ctx:     ctx,
+		NonReal: ctxNonReal(ctx),
+		Chg:     w.Chg,
+		Unc:     w.Unc,
+	}
+}
+
+// lenientExtractObs best-effort reads the v2 fields from a loosely typed object
+// when the strict struct decode failed.
+func lenientExtractObs(msg json.RawMessage) extractObsNorm {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(msg, &m); err != nil {
+		return extractObsNorm{}
+	}
+	var n extractObsNorm
+	if raw, ok := m["kind"]; ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			n.Kind = normalizeExtractKind(s)
+		}
+	}
+	if raw, ok := m["qual"]; ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			n.Qual = strings.TrimSpace(s)
+		}
+	}
+	if raw, ok := m["ctx"]; ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			n.Ctx = normalizeExtractCtx(s)
+			n.NonReal = ctxNonReal(n.Ctx)
+		}
+	}
+	if raw, ok := m["chg"]; ok {
+		var b bool
+		if json.Unmarshal(raw, &b) == nil {
+			n.Chg = b
+		}
+	}
+	if raw, ok := m["unc"]; ok {
+		var b bool
+		if json.Unmarshal(raw, &b) == nil {
+			n.Unc = b
+		}
+	}
+	if raw, ok := m["vt"]; ok {
+		var vt extractVTWire
+		if json.Unmarshal(raw, &vt) == nil {
+			n.Vt = normalizeExtractVT(&vt)
+		}
+	}
+	return n
+}
+
+// normalizeExtractKind maps a wire kind to the locked six-kind enum; anything
+// else (including the legacy fact-subtype words) degrades to empty.
+func normalizeExtractKind(s string) entry.EntryKind {
+	k := entry.EntryKind(strings.ToLower(strings.TrimSpace(s)))
+	if k.Valid() {
+		return k
+	}
+	return ""
+}
+
+// normalizeExtractCtx lowercases/trims the context tag and accepts only the six
+// locked tokens; an absent or invalid value becomes "" which the filter treats
+// as the real default (fail open for ingestion, preserving legacy behavior).
+func normalizeExtractCtx(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case extractCtxReal, extractCtxHypothetical, extractCtxQuote, extractCtxTest, extractCtxJoke, extractCtxFiction:
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return ""
+	}
+}
+
+// ctxNonReal reports whether a normalized context token is one of the five
+// non-real contexts that must never become an Entry (G10 / I-6).
+func ctxNonReal(ctx string) bool {
+	switch ctx {
+	case extractCtxHypothetical, extractCtxQuote, extractCtxTest, extractCtxJoke, extractCtxFiction:
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeExtractVT validates and canonicalizes the time block. Malformed date
+// bounds are dropped individually; an invalid precision is inferred from the
+// finest surviving bound; an invalid basis is dropped. A block with no usable
+// content returns nil so the entry keeps Vt unset (legacy serialization).
+func normalizeExtractVT(v *extractVTWire) *entry.ValidTime {
+	if v == nil {
+		return nil
+	}
+	out := &entry.ValidTime{}
+	f, fp := normalizeVTBound(v.F)
+	t, tp := normalizeVTBound(v.T)
+	out.F, out.T = f, t
+	out.P = normalizeVTPrec(v.P, fp, tp)
+	out.B = normalizeVTBasis(v.B)
+	if out.F == "" && out.T == "" && out.P == "" && out.B == "" {
+		return nil
+	}
+	return out
+}
+
+// normalizeVTBound accepts exactly YYYY, YYYY-MM or YYYY-MM-DD with a real
+// calendar date and returns the canonical string plus its precision.
+func normalizeVTBound(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	layouts := []struct {
+		layout    string
+		precision string
+	}{
+		{"2006-01-02", entry.VTPrecDay},
+		{"2006-01", entry.VTPrecMonth},
+		{"2006", entry.VTPrecYear},
+	}
+	for _, l := range layouts {
+		if len(s) == len(l.layout) {
+			if _, err := time.Parse(l.layout, s); err == nil {
+				return s, l.precision
+			}
+		}
+	}
+	return "", ""
+}
+
+// normalizeVTPrec validates the precision enum; on an invalid/empty explicit
+// value it infers the precision from the finest bound present.
+func normalizeVTPrec(p string, boundPrec ...string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case entry.VTPrecDay, entry.VTPrecMonth, entry.VTPrecYear, entry.VTPrecUnknown:
+		return strings.ToLower(strings.TrimSpace(p))
+	}
+	for _, want := range []string{entry.VTPrecDay, entry.VTPrecMonth, entry.VTPrecYear} {
+		if slices.Contains(boundPrec, want) {
+			return want
+		}
+	}
+	return ""
+}
+
+// normalizeVTBasis validates the time-basis enum.
+func normalizeVTBasis(b string) string {
+	switch strings.ToLower(strings.TrimSpace(b)) {
+	case entry.VTBasisStated, entry.VTBasisEvent, entry.VTBasisCalendar, entry.VTBasisObserved:
+		return strings.ToLower(strings.TrimSpace(b))
+	default:
+		return ""
+	}
+}
+
+// applyExtractV2 projects the normalized v2 envelope onto a checked entry and
+// stamps the observation-level chg/unc flags onto every evidence row the entry
+// carries. It is a pure field projection: empty normalized values leave the
+// legacy entry and its evidence untouched, so old answers have zero regression.
+func applyExtractV2(e *entry.Entry, nv extractObsNorm) {
+	if e == nil {
+		return
+	}
+	if nv.Kind != "" {
+		e.Kind = nv.Kind
+	}
+	if nv.Vt != nil {
+		e.Vt = nv.Vt
+	}
+	if nv.Qual != "" {
+		e.Qual = nv.Qual
+	}
+	for i := range e.Evidence {
+		e.Evidence[i].Chg = nv.Chg
+		e.Evidence[i].Unc = nv.Unc
+	}
+}
+
+// recordingLexTerm is one candidate lexicon surface with its deterministic
+// importance weight (higher first).
+type recordingLexTerm struct {
+	text   string
+	weight int
+}
+
+// buildRecordingLexicon builds the deterministic recording-unit entity lexicon
+// block from the persisted state: contact names and aliases (ranked by the
+// contact's computed Score, falling back to total dealing ties) and known
+// project names/aliases (ranked by how many entries reference the project).
+// Terms are de-duplicated by normalized key and sorted by (weight desc, text
+// asc), then joined and hard-capped at budgetBytes on a UTF-8 rune boundary so
+// the result is always valid UTF-8 and never exceeds the budget. A non-positive
+// budget defaults to DefaultRecordingLexiconBytes (1024). The function is pure
+// over the given state and never invokes a model or touches the network.
+func buildRecordingLexicon(st *store.State, budgetBytes int) string {
+	if budgetBytes <= 0 {
+		budgetBytes = DefaultRecordingLexiconBytes
+	}
+	terms := collectRecordingLexTerms(st)
+	if len(terms) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(terms))
+	for _, t := range terms {
+		parts = append(parts, t.text)
+	}
+	joined := strings.Join(parts, recordingLexSeparator)
+	if len(joined) <= budgetBytes {
+		return joined
+	}
+	cut := truncateUTF8AtBytes(joined, budgetBytes)
+	return strings.TrimSuffix(cut, recordingLexSeparator)
+}
+
+// collectRecordingLexTerms gathers, de-duplicates and deterministically orders
+// the lexicon candidates.
+func collectRecordingLexTerms(st *store.State) []recordingLexTerm {
+	if st == nil {
+		return nil
+	}
+	byKey := map[string]*recordingLexTerm{}
+	add := func(text string, weight int) {
+		text = strings.TrimSpace(text)
+		if text == "" || utf8.RuneCountInString(text) > maxRecordingLexRunes {
+			return
+		}
+		key := norm.Q(text)
+		if key == "" {
+			key = strings.ToLower(text)
+		}
+		if t, ok := byKey[key]; ok {
+			if weight > t.weight {
+				t.weight = weight
+			}
+			return
+		}
+		if weight <= 0 {
+			weight = 1
+		}
+		byKey[key] = &recordingLexTerm{text: text, weight: weight}
+	}
+	// Contacts: the focus roster / address book with names and bound aliases.
+	for _, id := range sortedKeys(st.Contacts) {
+		c := st.Contacts[id]
+		if c == nil {
+			continue
+		}
+		w := c.Score
+		if w <= 0 {
+			for _, n := range c.Ties {
+				w += n
+			}
+		}
+		add(c.Name, w)
+		for _, alias := range c.Aliases {
+			add(alias, w)
+		}
+	}
+	// Projects: the KB project snapshot the last compile matched exits against.
+	if st.Exits != nil {
+		for _, p := range st.Exits.Projects {
+			w := recordingProjectWeight(st, p)
+			add(p.Name, w)
+			for _, alias := range p.Aliases {
+				add(alias, w)
+			}
+		}
+	}
+	terms := make([]recordingLexTerm, 0, len(byKey))
+	for _, t := range byKey {
+		terms = append(terms, *t)
+	}
+	slices.SortFunc(terms, func(a, b recordingLexTerm) int {
+		if a.weight != b.weight {
+			return b.weight - a.weight
+		}
+		return strings.Compare(a.text, b.text)
+	})
+	return terms
+}
+
+// maxRecordingLexRunes bounds a single lexicon surface: a "name" longer than
+// this is a sentence fragment, not an entity alias.
+const maxRecordingLexRunes = 40
+
+// recordingProjectWeight scores a project by the number of live entries whose
+// payload references its id, name or aliases (frequency/importance signal).
+func recordingProjectWeight(st *store.State, p entry.KBProject) int {
+	w := 1
+	needles := []string{strings.TrimSpace(p.Name)}
+	if id := strings.TrimSpace(p.ID); utf8.RuneCountInString(id) >= 2 {
+		needles = append(needles, id)
+	}
+	for _, a := range p.Aliases {
+		if a = strings.TrimSpace(a); a != "" {
+			needles = append(needles, a)
+		}
+	}
+	for _, e := range st.Entries {
+		if e == nil || e.Deleted {
+			continue
+		}
+		var blob strings.Builder
+		blob.WriteString(e.Object)
+		blob.WriteByte('\n')
+		blob.WriteString(e.Subject)
+		blob.WriteByte('\n')
+		blob.WriteString(e.Target)
+		blob.WriteByte('\n')
+		blob.WriteString(e.Person)
+		for _, sc := range e.Scopes {
+			blob.WriteByte('\n')
+			blob.WriteString(sc.Name)
+		}
+		q := norm.Q(blob.String())
+		for _, n := range needles {
+			if n != "" && norm.Q(n) != "" && strings.Contains(q, norm.Q(n)) {
+				w++
+				break
+			}
+		}
+	}
+	return w
+}
+
+// truncateUTF8AtBytes returns s cut to at most max bytes, backing off any
+// incomplete UTF-8 rune at the cut so the result is always valid UTF-8.
+func truncateUTF8AtBytes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	cut := s[:max]
+	for len(cut) > 0 {
+		r, size := utf8.DecodeLastRuneInString(cut)
+		if r == utf8.RuneError && size == 1 {
+			cut = cut[:len(cut)-1]
+			continue
+		}
+		break
+	}
+	return cut
+}
+
+// dailyInputWithLexicon wraps DailyInput with the recording-only lexicon block.
+// Like dailyInputWithLedger it adds one omitempty JSON field; non-recording
+// units never construct it, so their request JSON is unchanged.
+type dailyInputWithLexicon struct {
+	schema.DailyInput
+	RecordingLexicon string `json:"recording_lexicon,omitempty"`
+}
+
+// dailyInputWithLedgerLexicon carries both the ledger digest and the recording
+// lexicon when a recording unit also has active ledger rules.
+type dailyInputWithLedgerLexicon struct {
+	schema.DailyInput
+	LedgerDigest     string `json:"ledger_digest,omitempty"`
+	RecordingLexicon string `json:"recording_lexicon,omitempty"`
 }

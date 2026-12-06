@@ -51,11 +51,12 @@ const (
 	obsLanguage        = "LANGUAGE"              // the wording is not mainly in the target language, even rewritten
 	obsSelfWord        = "SELF_WORD"             // the wording calls the user "I", "我", "owner"… even rewritten
 	obsCronPrompt      = "CRON_PROMPT"           // automated cron/scheduled/batch-patrol prompt (T3 noise)
+	obsNonRealContext  = "NON_REAL_CONTEXT"      // WP-1.3 G10/I-6: ctx is hypothetical|quote|test|joke|fiction; raw answer kept, no Entry
 )
 
 // ObsRejectCodes lists the codes of this file in report order.
 var ObsRejectCodes = []string{obsFacetNotAllowed, obsNotSelf, obsAgreementOnly, obsNotToAI, obsPersonUnknown, obsUnattributed,
-	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, verify.SecretFound, impactMoment, impactAction, impactObject}
+	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, obsNonRealContext, verify.SecretFound, impactMoment, impactAction, impactObject}
 
 // Flags an entry may carry from the daily pass.
 const (
@@ -1215,21 +1216,40 @@ func sameQuoteEventTwin(a, b *entry.Entry, domainConflicted bool) bool {
 // ingestObservations checks a daily/8 answer's observations and keeps what passes as entries. The wording was
 // asked for again already (fixWording): what is still not in the language is dropped.
 func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier string, obs []schema.Observation, owner []string,
-	rewritten map[string]bool, done *store.Done, run *store.Run) {
+	rewritten map[string]bool, done *store.Done, run *store.Run, v2 []extractObsNorm) {
 	lang := c.language()
 	checked := make([]observation, len(obs))
 	origDomain := make([]string, len(obs))
 	eventCands := map[string][]*entry.Entry{}
 	for i, o := range obs {
+		var nv extractObsNorm
+		if i < len(v2) {
+			nv = v2[i]
+		}
+		// WP-1.3 G10 / invariant I-6 hard filter: an observation explicitly tagged
+		// hypothetical|quote|test|joke|fiction is kept in the raw stored answer for
+		// audit (PutRaw happens before ingest) but never reaches checkObservation,
+		// so no Entry is built or updated. Absent/invalid ctx defaults to real.
+		if nv.NonReal {
+			checked[i] = observation{rej: obsNonRealContext, note: nv.Ctx}
+			run.Counts["obs_filtered_ctx"]++
+			run.Counts["obs_filtered_ctx:"+nv.Ctx]++
+			continue
+		}
 		r := c.checkObservation(w, u, k, tier, o)
 		if r.rej == "" {
 			co := o
 			co.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
 			if rej := wordingCheck(obsFields(&co), lang, owner); rej != "" {
 				r = observation{rej: rej}
-			} else if rewritten[fmt.Sprintf("o%d", i)] {
-				r.e.Flags = append(r.e.Flags, flagRewritten)
-				run.Counts["obs_rewritten"]++
+			} else {
+				if rewritten[fmt.Sprintf("o%d", i)] {
+					r.e.Flags = append(r.e.Flags, flagRewritten)
+					run.Counts["obs_rewritten"]++
+				}
+				// Project the optional contract-v2 envelope onto the entry and its
+				// evidence rows (kind/vt/qual -> Entry; chg/unc -> Evidence).
+				applyExtractV2(r.e, nv)
 			}
 		}
 		if r.rej == "" && r.domainInferred {
@@ -1269,7 +1289,11 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 	for i, o := range obs {
 		r := checked[i]
 		if r.rej != "" || r.e == nil {
-			c.keepObservation(u, o, r, done, run)
+			var nv extractObsNorm
+			if i < len(v2) {
+				nv = v2[i]
+			}
+			c.keepObservation(u, o, r, done, run, nv)
 			continue
 		}
 		eks := entryQuoteEventKeys(c.state(), r.e)
@@ -1303,7 +1327,7 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 		for _, ek := range eks {
 			keptByEvent[ek] = append(keptByEvent[ek], keptRef{e: r.e})
 		}
-		c.keepObservation(u, o, r, done, run)
+		c.keepObservation(u, o, r, done, run, v2[i])
 	}
 }
 
@@ -1319,7 +1343,7 @@ func problemText(code string) string {
 }
 
 // keepObservation records one checked observation: the entry, or its rejection.
-func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, done *store.Done, run *store.Run) {
+func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, done *store.Done, run *store.Run, nv extractObsNorm) {
 	facet := strings.TrimSpace(o.Facet)
 	if r.rej != "" {
 		c.reject(done, "obs:"+facet, r.rej, withMissing(o.Text, r.note), u.Day)
@@ -1327,12 +1351,43 @@ func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, 
 		run.Counts["obs_rejected:"+r.rej]++
 		return
 	}
-	if id := c.Observe(r.e, run.ID); id == "" {
+	id := c.Observe(r.e, run.ID)
+	if id == "" {
 		run.Counts["obs_tombstoned"]++
 		return
 	}
+	// WP-1.3 passthrough on the update path: when the observation merged into an
+	// existing entry (same facet/grain/text/person), the sighting merge appends
+	// evidence but does not own envelope conflict resolution (the settle_v2
+	// switch and Succeed/fuse logic are WP-1.4). Fill kind/vt/qual only where
+	// the stored entry still lacks them, so the contract fields reach updated
+	// entries too; an existing envelope is never overwritten here. The
+	// observation-level chg/unc flags travel with the appended evidence rows.
+	c.fillExtractV2Envelope(id, nv)
 	run.Counts["obs_kept"]++
 	run.Counts["obs:"+facet]++
+}
+
+// fillExtractV2Envelope back-fills missing WP-1.3 envelope fields on a stored
+// entry after a sighting merge. It is conservative first-writer-wins and never
+// changes an existing kind/vt/qual (that is settlement semantics, WP-1.4).
+func (c *Curator) fillExtractV2Envelope(id string, nv extractObsNorm) {
+	if c == nil || c.St == nil || c.St.S == nil || id == "" {
+		return
+	}
+	e := c.St.S.Entries[id]
+	if e == nil {
+		return
+	}
+	if nv.Kind != "" && e.Kind == "" {
+		e.Kind = nv.Kind
+	}
+	if nv.Vt != nil && e.Vt == nil {
+		e.Vt = nv.Vt
+	}
+	if nv.Qual != "" && e.Qual == "" {
+		e.Qual = nv.Qual
+	}
 }
 
 // worldEntry makes the ⑤ entry of a fact kept by the daily pass (daily/8): the claim, its kind, what it is about, its

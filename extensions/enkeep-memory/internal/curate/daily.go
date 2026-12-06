@@ -650,8 +650,22 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	}
 	key := hash("daily", u.Ref, u.Day, sig.String(), schema.DailyPrompt, lang)[:20]
 	userJSON := schema.Must(in)
-	if digest := c.loadLedger().Digest(ledger.DefaultDigestMaxRules); digest != "" {
+	digest := c.loadLedger().Digest(ledger.DefaultDigestMaxRules)
+	// WP-1.3 filter 3: the <=1 KiB entity lexicon is injected ONLY for recording
+	// (speech-to-text) units. chats/docs/meetings/events and every other unit get
+	// zero injection and zero added tokens; the builder is deterministic and
+	// pure over the persisted state.
+	lexicon := ""
+	if isRecordingUnit(u) {
+		lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+	}
+	switch {
+	case digest != "" && lexicon != "":
+		userJSON = schema.Must(dailyInputWithLedgerLexicon{DailyInput: in, LedgerDigest: digest, RecordingLexicon: lexicon})
+	case digest != "":
 		userJSON = schema.Must(dailyInputWithLedger{DailyInput: in, LedgerDigest: digest})
+	case lexicon != "":
+		userJSON = schema.Must(dailyInputWithLexicon{DailyInput: in, RecordingLexicon: lexicon})
 	}
 	return model.Request{Step: "daily", Tier: tier(c.Cfg.DailyTier), System: prompts.Daily,
 		User: userJSON, MaxTokens: dailyMaxTokens, Schema: prompts.DailySchema}, key
@@ -887,7 +901,10 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	c.ingestJudgements(w, u, tier, out.Judgements, done, run)
 	c.ingestRules(w, u, tier, out.Rules, done, run)
 	if current {
-		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run)
+		// WP-1.3 contract v2: tolerant parse of the optional kind/vt/qual/ctx/chg/unc
+		// fields, aligned by observation index. Legacy answers yield all-zero norms.
+		v2 := parseExtractV2Observations(text, len(out.Observations))
+		c.ingestObservations(w, u, k, tier, out.Observations, owner, rewritten, done, run, v2)
 	}
 	if c.Cfg.Graph {
 		c.ingestGraph(b, w, u, out, k, done, run)
