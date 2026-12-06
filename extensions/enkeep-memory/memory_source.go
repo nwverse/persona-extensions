@@ -27,17 +27,22 @@ import (
 const memorySourceID = "memory"
 
 // standingProfile resolves the WP-1.5 standing nucleus profile for memory.entries and ExitTrace
-// compilation. The shipped manifest declares the standing_profile switch (default "legacy", enum
-// legacy|core15). The in-process configuration projection lives in internal/curate/config.go, which
-// the Wave 1 track-B file boundary for this package does not modify (the parallel track owns the
-// shared Config surface for settle_v2); this resolver therefore follows the extension's established
-// env-override convention used by ENKEEP_OVERVIEW_STANDING and ENKEEP_STANDING_AUTO_PROMOTE:
-// ENKEEP_STANDING_PROFILE wins when set, otherwise the safe default "legacy". Once the curate.Config
-// field is added, read a.c.Cfg.StandingProfile here with the same env precedence; the memsrc layer
-// already accepts the profile explicitly through Params/ResidentOptions.
+// compilation. Precedence (highest first):
+//  1. ENKEEP_STANDING_PROFILE environment override (ops/testing, same convention as
+//     ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE);
+//  2. the saved Persona settings value a.c.Cfg.StandingProfile (the manifest
+//     configuration.standing_profile switch, hot-applied by app.UpdateConfig);
+//  3. the safe default "legacy", which keeps the v05/v06 allocator and wire output unchanged.
+//
+// The receiver and its Curator are nil-safe so unit tests can call the resolver on a bare app.
 func (a *app) standingProfile() string {
 	if v := strings.TrimSpace(os.Getenv(memsrc.StandingProfileEnv)); v != "" {
 		return memsrc.NormalizeStandingProfile(v)
+	}
+	if a != nil && a.c != nil {
+		if v := strings.TrimSpace(a.c.Cfg.StandingProfile); v != "" {
+			return memsrc.NormalizeStandingProfile(v)
+		}
 	}
 	return memsrc.StandingProfileLegacy
 }

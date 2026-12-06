@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -304,6 +305,71 @@ func TestWP15WeldSubjectsContract(t *testing.T) {
 	// Empty inputs yield nil/empty, never a phantom subject.
 	if empty := Core15WeldSubjects(nil, []string{"  ", ""}); len(empty) != 0 {
 		t.Fatalf("empty weld = %v", empty)
+	}
+}
+
+// TestWP15WeldSubjectsProjectScopeReservation is the P1 review regression: 16 ordinary terms ahead of
+// one H1 "scope:project:<slug>" marker must not crowd the project scope tag out of the 16-slot wire
+// list. The welder reserves the final slot for the scope marker (same contract as
+// collectBoundedSubjects): 15 ordinary terms + the scope tag survive, order preserved.
+func TestWP15WeldSubjectsProjectScopeReservation(t *testing.T) {
+	ordinary := make([]string, 16)
+	for i := 0; i < 16; i++ {
+		ordinary[i] = fmt.Sprintf("scope-ordinary-synth-%02d", i)
+	}
+	scope := "scope:project:synth-project"
+
+	got := Core15WeldSubjects(ordinary, []string{scope})
+	wp15SubjectsCompliant(t, got)
+	if len(got) != MaxSubjects {
+		t.Fatalf("welded count = %d, want %d (15 ordinary + reserved scope)", len(got), MaxSubjects)
+	}
+	if got[len(got)-1] != scope {
+		t.Fatalf("reserved scope tag not kept at the final slot: %v", got)
+	}
+	foundScope := false
+	for _, s := range got {
+		if s == scope {
+			foundScope = true
+		}
+	}
+	if !foundScope {
+		t.Fatalf("project scope marker %q was dropped: %v", scope, got)
+	}
+	// The 16th ordinary term (index 15) must yield its slot to the reserved scope; the first 15 stay.
+	for i := 0; i < 15; i++ {
+		want := fmt.Sprintf("scope-ordinary-synth-%02d", i)
+		if got[i] != want {
+			t.Fatalf("got[%d] = %q, want %q (order preserved)", i, got[i], want)
+		}
+	}
+	for _, s := range got {
+		if s == "scope-ordinary-synth-15" {
+			t.Fatalf("16th ordinary term should be truncated to reserve the scope slot: %v", got)
+		}
+	}
+
+	// Scope-first ordering must also keep the marker and fill the remaining 15 slots with ordinary terms.
+	gotFirst := Core15WeldSubjects([]string{scope}, ordinary)
+	wp15SubjectsCompliant(t, gotFirst)
+	if len(gotFirst) != MaxSubjects || gotFirst[0] != scope {
+		t.Fatalf("scope-first weld = %v, want scope at head and %d terms", gotFirst, MaxSubjects)
+	}
+	if !slices.Contains(gotFirst, "scope-ordinary-synth-14") {
+		t.Fatalf("scope-first weld lost ordinary terms: %v", gotFirst)
+	}
+
+	// The reservation must still canonicalize an unprefixed-ish alias form and stay byte-bounded.
+	gotCanon := Core15WeldSubjects(ordinary, []string{"scope:project:" + strings.Repeat("p", 120)})
+	wp15SubjectsCompliant(t, gotCanon)
+	var canonScope string
+	for _, s := range gotCanon {
+		if isProjectScopeSubject(s) {
+			canonScope = s
+		}
+	}
+	if canonScope == "" || len(canonScope) > MaxSubject {
+		t.Fatalf("canonical scope marker missing or too long: %q", canonScope)
 	}
 }
 

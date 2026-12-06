@@ -1,14 +1,15 @@
 package main
 
-// WP-1.5 standing_profile switch wiring tests. The manifest declares the switch (default legacy,
-// enum legacy|core15); the app resolver follows the extension's env-override convention until the
-// shared curate.Config projection carries the field (the WP-1.5 file boundary keeps internal/curate
-// untouched in this PR). All values here are synthetic.
+// WP-1.5 standing_profile switch wiring tests (round-1 P0 rework). The manifest declares the
+// switch (default legacy, enum legacy|core15); curate.Config carries the saved value and
+// app.UpdateConfig hot-applies it; the resolver precedence is ENKEEP_STANDING_PROFILE env >
+// a.c.Cfg.StandingProfile > legacy, nil-safe. All values here are synthetic.
 
 import (
 	"encoding/json"
 	"testing"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 )
 
@@ -17,7 +18,7 @@ func TestWP15StandingProfileResolver(t *testing.T) {
 
 	t.Setenv(memsrc.StandingProfileEnv, "")
 	if got := a.standingProfile(); got != memsrc.StandingProfileLegacy {
-		t.Fatalf("empty env profile = %q, want legacy", got)
+		t.Fatalf("empty env/profile = %q, want legacy", got)
 	}
 	if got := a.standingAllocMode(); got != "" {
 		t.Fatalf("legacy alloc mode = %q, want empty (default v06 path)", got)
@@ -39,6 +40,70 @@ func TestWP15StandingProfileResolver(t *testing.T) {
 	t.Setenv(memsrc.StandingProfileEnv, "bogus")
 	if got := a.standingProfile(); got != memsrc.StandingProfileLegacy {
 		t.Fatalf("unknown env profile = %q, want legacy", got)
+	}
+}
+
+// TestWP15StandingProfileConfigPrecedence proves the Persona settings value alone (no env) drives
+// the resolver — the P0 broken-link regression the round-1 review required.
+func TestWP15StandingProfileConfigPrecedence(t *testing.T) {
+	t.Setenv(memsrc.StandingProfileEnv, "")
+
+	// Nil Curator is safe and falls back to legacy.
+	if got := (&app{}).standingProfile(); got != memsrc.StandingProfileLegacy {
+		t.Fatalf("bare app profile = %q, want legacy", got)
+	}
+
+	// Saved configuration standing_profile=core15 takes effect with no environment override.
+	cfgApp := &app{c: &curate.Curator{Cfg: curate.Config{StandingProfile: memsrc.StandingProfileCore15}}}
+	if got := cfgApp.standingProfile(); got != memsrc.StandingProfileCore15 {
+		t.Fatalf("config core15 profile = %q, want core15", got)
+	}
+	if got := cfgApp.standingAllocMode(); got != memsrc.StandingProfileCore15 {
+		t.Fatalf("config core15 alloc mode = %q", got)
+	}
+
+	// Unknown config value normalizes to legacy.
+	badApp := &app{c: &curate.Curator{Cfg: curate.Config{StandingProfile: "not-a-profile"}}}
+	if got := badApp.standingProfile(); got != memsrc.StandingProfileLegacy {
+		t.Fatalf("unknown config profile = %q, want legacy", got)
+	}
+
+	// Explicit env overrides the saved configuration.
+	t.Setenv(memsrc.StandingProfileEnv, memsrc.StandingProfileLegacy)
+	if got := cfgApp.standingProfile(); got != memsrc.StandingProfileLegacy {
+		t.Fatalf("env must override config: got %q, want legacy", got)
+	}
+}
+
+// TestWP15UpdateConfigAppliesStandingProfile exercises the config.changed hot-apply path used by
+// the Persona settings page: the parsed standing_profile is copied onto the live Curator config and
+// the resolver immediately reports the new profile.
+func TestWP15UpdateConfigAppliesStandingProfile(t *testing.T) {
+	t.Setenv(memsrc.StandingProfileEnv, "")
+	a := &app{c: &curate.Curator{}}
+
+	if err := a.UpdateConfig(json.RawMessage(`{"standing_profile":"core15"}`)); err != nil {
+		t.Fatalf("UpdateConfig(core15): %v", err)
+	}
+	if a.c.Cfg.StandingProfile != memsrc.StandingProfileCore15 {
+		t.Fatalf("live Cfg.StandingProfile = %q, want core15", a.c.Cfg.StandingProfile)
+	}
+	if got := a.standingProfile(); got != memsrc.StandingProfileCore15 {
+		t.Fatalf("resolver after config update = %q, want core15", got)
+	}
+	if got := a.standingAllocMode(); got != memsrc.StandingProfileCore15 {
+		t.Fatalf("alloc mode after config update = %q", got)
+	}
+
+	// Switching back to legacy hot-applies as well (rollback via the settings switch).
+	if err := a.UpdateConfig(json.RawMessage(`{"standing_profile":"legacy"}`)); err != nil {
+		t.Fatalf("UpdateConfig(legacy): %v", err)
+	}
+	if a.c.Cfg.StandingProfile != memsrc.StandingProfileLegacy {
+		t.Fatalf("live Cfg.StandingProfile = %q, want legacy", a.c.Cfg.StandingProfile)
+	}
+	if got := a.standingProfile(); got != memsrc.StandingProfileLegacy {
+		t.Fatalf("resolver after rollback = %q, want legacy", got)
 	}
 }
 

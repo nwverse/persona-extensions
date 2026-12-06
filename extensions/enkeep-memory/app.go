@@ -488,8 +488,13 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	// v0.7: overview_standing switches at once too (the extras cache key carries the mode).
 	ovStandingChanged := a.c.Cfg.OverviewStanding != cfg.OverviewStanding
 	a.c.Cfg.OverviewStanding = cfg.OverviewStanding
+	// WP-1.5: standing_profile hot-applies so the Persona settings switch takes effect on the
+	// next memory.entries read; the memsrc pool/standing caches key on the profile and the
+	// exit-trace cache key carries it.
+	standingProfileChanged := a.c.Cfg.StandingProfile != cfg.StandingProfile
+	a.c.Cfg.StandingProfile = cfg.StandingProfile
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged {
 		a.invalidateMemoryCaches()
 	}
 	if promoteChanged {
@@ -497,6 +502,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if ovStandingChanged {
 		log.Printf("enkeep-memory: overview_standing is now %s", a.overviewStandingMode())
+	}
+	if standingProfileChanged {
+		log.Printf("enkeep-memory: standing_profile is now %s", a.standingProfile())
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

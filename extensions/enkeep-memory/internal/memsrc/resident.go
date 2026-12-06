@@ -3007,28 +3007,77 @@ func SelectCore15(cands []Candidate) []Candidate {
 // project, person aliases). The result strictly satisfies the wire limits: at most MaxSubjects
 // (16) terms, each at most MaxSubject (80) bytes, UTF-8 safe, trimmed, non-empty, deduplicated
 // case-insensitively with first-occurrence order preserved. It never invents terms.
+//
+// H1 project-scope protection (P1 review fix): when any input carries a valid
+// "scope:project:<slug>" marker, one of the 16 slots is reserved for it exactly as
+// collectBoundedSubjects does, so a prefix of 16 ordinary terms can never crowd the project
+// scope tag out of the final list.
 func Core15WeldSubjects(raws ...[]string) []string {
-	out := make([]string, 0, MaxSubjects)
-	seen := make(map[string]bool)
+	// Find the first valid project-scope marker up front and canonicalize it (slug normalization
+	// + 80-byte bound), mirroring collectBoundedSubjects' reservedProjectScope scan.
+	var reservedScope string
 	for _, list := range raws {
 		for _, raw := range list {
-			if len(out) >= MaxSubjects {
-				return out
+			if isProjectScopeSubject(strings.TrimSpace(raw)) {
+				reservedScope = ProjectScopeSubject(raw)
+				break
 			}
-			s := strings.TrimSpace(raw)
-			if s == "" {
-				continue
-			}
+		}
+		if reservedScope != "" {
+			break
+		}
+	}
+
+	out := make([]string, 0, MaxSubjects)
+	seen := make(map[string]bool)
+	ordinaryCount := 0
+	hasScope := false
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" || len(out) >= MaxSubjects {
+			return
+		}
+		isScope := isProjectScopeSubject(s)
+		if isScope {
+			s = ProjectScopeSubject(s)
+		} else {
 			s = clipUTF8Bytes(s, MaxSubject)
-			if strings.TrimSpace(s) == "" {
-				continue
-			}
-			key := strings.ToLower(s)
-			if seen[key] {
-				continue
+		}
+		if strings.TrimSpace(s) == "" {
+			return
+		}
+		key := strings.ToLower(s)
+		if seen[key] {
+			return
+		}
+		// While the reserved scope has not been placed yet, ordinary terms may use at most
+		// MaxSubjects-1 slots so the final slot stays free for the project-scope marker.
+		if !isScope && reservedScope != "" && !hasScope && ordinaryCount >= MaxSubjects-1 {
+			return
+		}
+		seen[key] = true
+		out = append(out, s)
+		if isScope {
+			hasScope = true
+		} else {
+			ordinaryCount++
+		}
+	}
+	for _, list := range raws {
+		for _, raw := range list {
+			add(raw)
+		}
+	}
+	// Ensure the reserved scope marker is present even if its occurrence was deduplicated or the
+	// reservation window was consumed; make room by dropping the last ordinary term if full.
+	if reservedScope != "" && !hasScope {
+		key := strings.ToLower(reservedScope)
+		if !seen[key] {
+			if len(out) >= MaxSubjects {
+				out = out[:MaxSubjects-1]
 			}
 			seen[key] = true
-			out = append(out, s)
+			out = append(out, reservedScope)
 		}
 	}
 	return out
