@@ -161,7 +161,12 @@ func (g *MemoryGuard) Sample() int64 {
 }
 
 // Threshold returns the configured yield threshold in MiB.
-func (g *MemoryGuard) Threshold() int64 { return g.thresholdMiB }
+func (g *MemoryGuard) Threshold() int64 {
+	if g == nil {
+		return 0
+	}
+	return g.thresholdMiB
+}
 
 // DefaultCurrentMemoryMiB samples the process's CURRENT resident memory in
 // whole MiB: VmRSS from /proc/self/status on Linux (the CI gate and
