@@ -1,4 +1,4 @@
-// Command cursor-cloud is the Persona extension for the Cursor Cloud Agents API (v0).
+// Command cursor-cloud is the Persona extension for the Cursor Cloud Agents API v1.
 package main
 
 import (

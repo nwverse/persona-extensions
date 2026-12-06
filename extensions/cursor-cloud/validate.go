@@ -38,9 +38,19 @@ func decode(raw json.RawMessage, out any) error {
 	return nil
 }
 
+// validID accepts a v1 agent id (bc-<uuid>): letters, digits, '-' and '_' only, so "..", "/", whitespace and control
+// characters never reach a request path.
 func validID(id string) error {
 	if !idPattern.MatchString(id) {
 		return errors.New("invalid Cursor agent id (expected something like bc-00000000-0000-0000-0000-000000000001)")
+	}
+	return nil
+}
+
+// validRunID accepts a v1 run id (run-<uuid>) under the same rules.
+func validRunID(id string) error {
+	if !idPattern.MatchString(id) {
+		return errors.New("invalid Cursor run id (expected something like run-00000000-0000-0000-0000-000000000001)")
 	}
 	return nil
 }
@@ -84,14 +94,40 @@ func validRepository(raw string) error {
 }
 
 func validPRURL(raw string) error {
+	_, err := prRepository(raw)
+	return err
+}
+
+// prRepository checks https://<host>/<owner>/<repo>/pull/<number> and returns the repository URL
+// https://<host>/<owner>/<repo>, which v1 requires next to prUrl on the same repos entry.
+func prRepository(raw string) (string, error) {
 	u, err := validHTTPS(raw, "pull request URL")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !strings.Contains(u.Path, "/pull/") {
-		return errors.New("pull request URL must look like https://github.com/<owner>/<repo>/pull/<number>")
+	const want = "pull request URL must look like https://github.com/<owner>/<repo>/pull/<number>"
+	parts := strings.Split(strings.TrimSuffix(u.Path, "/"), "/")
+	if len(parts) != 5 || parts[0] != "" || parts[1] == "" || parts[2] == "" || parts[3] != "pull" || !digits(parts[4]) {
+		return "", errors.New(want)
 	}
-	return nil
+	for _, p := range parts[1:3] {
+		if p == "." || p == ".." || strings.ContainsAny(p, "%\\") {
+			return "", errors.New(want)
+		}
+	}
+	return "https://" + u.Host + "/" + parts[1] + "/" + parts[2], nil
+}
+
+func digits(s string) bool {
+	if s == "" || len(s) > 12 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func validPrompt(text string) error {
@@ -109,9 +145,21 @@ func validPrompt(text string) error {
 	return nil
 }
 
+// validArtifactPath accepts the relative path cursorcloud_artifacts lists (such as artifacts/screenshot.png).
 func validArtifactPath(path string) error {
-	if !strings.HasPrefix(path, "/") || len(path) > 1024 || strings.Contains(path, "..") || strings.ContainsAny(path, "\x00\r\n") {
-		return errors.New("artifact path must be an absolutePath from cursorcloud_artifacts")
+	bad := path == "" || len(path) > 1024 || strings.HasPrefix(path, "/") || strings.Contains(path, "\\") || strings.Contains(path, "://")
+	for _, seg := range strings.Split(path, "/") {
+		if seg == ".." || seg == "." || seg == "" {
+			bad = true
+		}
+	}
+	for _, r := range path {
+		if r < 32 || r == 0x7f {
+			bad = true
+		}
+	}
+	if bad {
+		return errors.New("artifact path must be a relative path from cursorcloud_artifacts, such as artifacts/screenshot.png")
 	}
 	return nil
 }

@@ -20,7 +20,7 @@ func TestSetupGuideManifest(t *testing.T) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		if about.Version != "0.1.1" || !m.SettingsCheck {
+		if about.Version != "0.2.0" || !m.SettingsCheck {
 			t.Fatalf("%s: version %s, settings_check %v", name, about.Version, m.SettingsCheck)
 		}
 		g := m.SetupGuide
@@ -50,11 +50,14 @@ func TestSetupGuideManifest(t *testing.T) {
 		if strings.Join(links, " ") != dashboardURL+" "+dashboardURL+" "+docsURL {
 			t.Fatalf("%s: links %v", name, links)
 		}
-		if !strings.Contains(g.Steps[2].Description, "GET /v0/me") || !strings.Contains(g.Steps[2].Title, "Cursor API Key") {
+		if !strings.Contains(g.Summary, "v1") || !strings.Contains(g.Steps[0].Description, "Fine-grained") || !strings.Contains(g.Steps[0].Description, "Service Account") {
+			t.Fatalf("%s: the guide must name API v1 and the key kinds: %+v", name, g)
+		}
+		if !strings.Contains(g.Steps[2].Description, "GET /v1/me") || !strings.Contains(g.Steps[2].Title, "Cursor API Key") || strings.Contains(string(raw), "/v0/") {
 			t.Fatalf("step 3 must say where to paste the key and that saving checks it: %+v", g.Steps[2])
 		}
 		sec := m.Secrets[0]
-		if sec.Section != "connection" || string(sec.Hint) != `"last4"` || !strings.Contains(sec.Description, "GET /v0/me") {
+		if sec.Section != "connection" || string(sec.Hint) != `"last4"` || !strings.Contains(sec.Description, "GET /v1/me") {
 			t.Fatalf("%s: secret %+v", name, sec)
 		}
 	}
@@ -100,10 +103,11 @@ func check(t *testing.T, a *app, params map[string]any) wire.SettingsCheckResult
 	return res
 }
 
-// noLeak fails when text carries the key, its Basic token, a 6-character prefix or suffix of either, or a secret.
+// noLeak fails when text carries the key, its Bearer header, its Basic token, a 6-character prefix or suffix of any,
+// or a secret.
 func noLeak(t *testing.T, text, key string, more ...string) {
 	t.Helper()
-	for _, s := range append([]string{key, basicToken(key)}, more...) {
+	for _, s := range append([]string{key, "Bearer " + key, basicToken(key)}, more...) {
 		parts := []string{s}
 		if len(s) >= 6 {
 			parts = append(parts, s[:6], s[len(s)-6:])
@@ -125,8 +129,8 @@ func TestSettingsCheck(t *testing.T) {
 		t.Fatalf("good key: %+v", res)
 	}
 	reqs := f.reqs()
-	if len(reqs) != 1 || reqs[0].Method != "GET" || reqs[0].Path != "/v0/me" || reqs[0].Auth != "Basic "+basicToken(testKey) {
-		t.Fatalf("a check is one GET /v0/me with the candidate key: %+v", reqs)
+	if len(reqs) != 1 || reqs[0].Method != "GET" || reqs[0].Path != "/v1/me" || reqs[0].Auth != "Bearer "+testKey {
+		t.Fatalf("a check is one GET /v1/me with the candidate key: %+v", reqs)
 	}
 	if c, _ := a.api(); c.key != "" {
 		t.Fatal("a check must not replace the running key")
@@ -134,20 +138,29 @@ func TestSettingsCheck(t *testing.T) {
 
 	wrong := "key_wrong_synthetic_value_42"
 	res := check(t, a, map[string]any{"config": cfg, "secrets": map[string]string{"api_key": wrong}})
-	if res.Ok || !strings.Contains(res.Error, "401/403") {
+	if res.Ok || !strings.Contains(res.Error, "401/403") || !strings.Contains(res.Error, "无效或已撤销") {
 		t.Fatalf("401: %+v", res)
 	}
 	noLeak(t, res.Error, wrong)
-	f.set("GET /v0/me", func(w http.ResponseWriter, r *http.Request) {
+	f.set("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"message":"key ` + testKey + ` lacks access"}}`))
 	})
 	res = check(t, a, map[string]any{"config": cfg, "secrets": map[string]string{"api_key": testKey}})
-	if res.Ok || !strings.Contains(res.Error, "401/403") {
+	if res.Ok || !strings.Contains(res.Error, "401/403") || !strings.Contains(res.Error, "Fine-grained API Key 需要勾选 Cloud Agents API 权限") {
 		t.Fatalf("403: %+v", res)
 	}
 	noLeak(t, res.Error, testKey)
-	f.set("GET /v0/me", func(w http.ResponseWriter, r *http.Request) {
+	f.set("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"feature_unavailable","message":"Bearer ` + testKey + ` not allowed"}}`))
+	})
+	res = check(t, a, map[string]any{"config": cfg, "secrets": map[string]string{"api_key": testKey}})
+	if res.Ok || !strings.Contains(res.Error, "403 feature_unavailable") {
+		t.Fatalf("403 code: %+v", res)
+	}
+	noLeak(t, res.Error, testKey)
+	f.set("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":{"message":"echo ` + testKey + `"}}`))
 	})
@@ -156,7 +169,7 @@ func TestSettingsCheck(t *testing.T) {
 		t.Fatalf("500: %+v", res)
 	}
 	noLeak(t, res.Error, testKey)
-	f.set("GET /v0/me", nil)
+	f.set("GET /v1/me", nil)
 
 	before := len(f.reqs())
 	for _, bad := range []string{"key_synthetic 0123", "key_synthetic\n0123", "key_synthetic\t0123", "key_synthetic\x7f0123"} {
@@ -193,6 +206,9 @@ func TestSettingsCheck(t *testing.T) {
 	if res := check(t, a, map[string]any{"config": map[string]any{"default_ref": "main..x"}, "secrets": map[string]string{}}); res.Ok {
 		t.Fatal("bad default_ref accepted")
 	}
+	if res := check(t, a, map[string]any{"config": map[string]any{"default_model": "bad model"}, "secrets": map[string]string{"api_key": testKey}}); res.Ok || !strings.Contains(res.Error, "默认模型") {
+		t.Fatalf("bad default_model accepted: %+v", res)
+	}
 	if len(f.reqs()) != before {
 		t.Fatal("a malformed setting reached the network")
 	}
@@ -221,7 +237,7 @@ func TestSettingsCheckTimeout(t *testing.T) {
 	release := make(chan struct{})
 	f := newFakeCursor(t)
 	t.Cleanup(func() { close(release) })
-	f.set("GET /v0/me", func(w http.ResponseWriter, r *http.Request) {
+	f.set("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-release:
 		case <-r.Context().Done():
@@ -343,7 +359,7 @@ func TestNotConfiguredViewsGuide(t *testing.T) {
 		t.Fatal("the setup views sent a request")
 	}
 	zh := strings.Join(textsFor("zh-Hans").setupStep, "")
-	if !strings.Contains(zh, "设置 › 扩展 › Cursor Cloud Agents") || !strings.Contains(zh, "GET /v0/me") {
+	if !strings.Contains(zh, "设置 › 扩展 › Cursor Cloud Agents") || !strings.Contains(zh, "GET /v1/me") {
 		t.Fatal("zh steps must name the settings and the check")
 	}
 }

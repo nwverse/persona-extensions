@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -24,7 +26,14 @@ const (
 	convMessages  = 12
 	convItemsMost = 120
 	cardRecent    = 3
+	runProbe      = 5 // latest runs read for the list: the newest ACTIVE agents only, never one per agent
 )
+
+// probeBudget bounds the parallel run reads of the list and the card.
+var probeBudget = 4 * time.Second
+
+// nowFunc is the clock the list groups by; tests replace it.
+var nowFunc = time.Now
 
 type pageState struct {
 	Mode string `json:"m,omitempty"`
@@ -143,7 +152,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if err != nil {
 		return nil, a.scrub(err)
 	}
-	return listView(t, st, agents, more), nil
+	return listView(t, st, agents, a.probeRuns(ctx, c, agents, runProbe), more, nowFunc()), nil
 }
 
 // recent reads up to n agents, newest first, following nextCursor; more reports whether Cursor has further pages.
@@ -157,7 +166,7 @@ func (a *app) recent(ctx context.Context, c *client, n int) ([]agent, bool, erro
 		if err != nil {
 			return nil, false, err
 		}
-		for _, ag := range res.Agents {
+		for _, ag := range res.Items {
 			if ag.ID == "" || seen[ag.ID] || len(out) == n {
 				continue
 			}
@@ -165,7 +174,7 @@ func (a *app) recent(ctx context.Context, c *client, n int) ([]agent, bool, erro
 			out = append(out, ag)
 		}
 		next := res.NextCursor
-		if next == "" || next == cursor || validCursor(next) != nil || len(res.Agents) == 0 {
+		if next == "" || next == cursor || validCursor(next) != nil || len(res.Items) == 0 {
 			return out, false, nil
 		}
 		cursor = next
@@ -173,8 +182,47 @@ func (a *app) recent(ctx context.Context, c *client, n int) ([]agent, bool, erro
 	return out, true, nil
 }
 
-func statusTone(status string) string {
-	switch statusGroup(status) {
+// probeRuns reads the latest run of at most n of the newest ACTIVE agents, in parallel and within probeBudget, so a
+// list of up to 250 agents costs at most n extra requests rather than one per agent. Failures only leave a row without
+// its run status.
+func (a *app) probeRuns(ctx context.Context, c *client, agents []agent, n int) map[string]run {
+	type job struct{ id, runID string }
+	var jobs []job
+	for _, ag := range agents {
+		if len(jobs) == n {
+			break
+		}
+		if ag.Status == "ACTIVE" && validID(ag.ID) == nil && ag.LatestRunID != "" && validRunID(ag.LatestRunID) == nil {
+			jobs = append(jobs, job{ag.ID, ag.LatestRunID})
+		}
+	}
+	out := map[string]run{}
+	if len(jobs) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeBudget)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := c.run(ctx, j.id, j.runID)
+			if err != nil || r.Status == "" {
+				return
+			}
+			mu.Lock()
+			out[j.id] = r
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+func statusTone(group string) string {
+	switch group {
 	case "running":
 		return wire.ToneCaution
 	case "finished":
@@ -205,41 +253,82 @@ func repoLabel(raw string) string {
 	return raw
 }
 
-func agentRow(t *texts, ag agent) wire.Component {
+func parseTime(s string) time.Time {
+	at, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
+// shortTime renders an RFC 3339 time as 2006-01-02 15:04 UTC, or the raw (clipped) text when it does not parse.
+func shortTime(s string) string {
+	if at := parseTime(s); !at.IsZero() {
+		return at.UTC().Format("2006-01-02 15:04") + " UTC"
+	}
+	return clipText(oneLine(s), 40)
+}
+
+func runBadge(status string) *wire.Badge {
+	text := clipText(oneLine(status), 40)
+	if text == "" {
+		text = "UNKNOWN"
+	}
+	return &wire.Badge{Text: text, Tone: statusTone(runStatusGroup(status))}
+}
+
+// agentRow shows the latest run's status when it was probed, else the agent's lifecycle status.
+func agentRow(t *texts, ag agent, r *run) wire.Component {
 	var parts []string
-	if ag.Source.Repository != "" {
-		parts = append(parts, repoLabel(ag.Source.Repository))
-	} else if ag.Source.PRURL != "" {
-		parts = append(parts, repoLabel(ag.Source.PRURL))
+	for _, repo := range ag.Repos[:min(len(ag.Repos), 1)] {
+		parts = append(parts, repoLabel(repo.URL))
 	}
-	if ag.Target.BranchName != "" {
-		parts = append(parts, ag.Target.BranchName)
+	if ag.Env.Type != "" && ag.Env.Type != "cloud" {
+		parts = append(parts, ag.Env.Type)
 	}
-	if ag.Target.PRURL != "" {
-		parts = append(parts, "PR")
+	if ag.UpdatedAt != "" {
+		parts = append(parts, t.updated+" "+shortTime(ag.UpdatedAt))
 	}
-	status := ag.Status
-	if status == "" {
-		status = "UNKNOWN"
+	badge := &wire.Badge{Text: clipText(oneLine(ag.Status), 40), Tone: wire.ToneNeutral}
+	if badge.Text == "" {
+		badge.Text = "UNKNOWN"
+	}
+	if r != nil {
+		badge = runBadge(r.Status)
 	}
 	return wire.Component{Type: wire.ComponentRow, Key: boundedKey("agent-", ag.ID), Title: agentName(t, ag),
 		Subtitle: clipText(oneLine(strings.Join(parts, " · ")), 500),
-		Badge:    &wire.Badge{Text: clipText(status, 40), Tone: statusTone(ag.Status)},
+		Badge:    badge,
 		Action:   &wire.Action{ID: "detail", Values: map[string]string{"id": ag.ID}}}
 }
 
-func listView(t *texts, st pageState, agents []agent, more bool) *wire.View {
+// listView groups agents by lifecycle (ACTIVE / ARCHIVED) and, for active ones, by whether they changed in the last
+// 24 hours; within a group Cursor's newest-first order is kept.
+func listView(t *texts, st pageState, agents []agent, runs map[string]run, more bool, now time.Time) *wire.View {
 	groups := map[string][]wire.Component{}
 	for _, ag := range agents {
 		if validID(ag.ID) != nil {
 			continue
 		}
-		g := statusGroup(ag.Status)
-		groups[g] = append(groups[g], agentRow(t, ag))
+		var r *run
+		if v, ok := runs[ag.ID]; ok {
+			r = &v
+		}
+		g := "other"
+		switch ag.Status {
+		case "ACTIVE":
+			g = "earlier"
+			if at := parseTime(ag.UpdatedAt); !at.IsZero() && now.Sub(at) < 24*time.Hour {
+				g = "recent"
+			}
+		case "ARCHIVED":
+			g = "archived"
+		}
+		groups[g] = append(groups[g], agentRow(t, ag, r))
 	}
 	v := &wire.View{Title: t.title, State: ext.EncodeState(st)}
 	v.Sections = append(v.Sections, wire.Section{Key: "actions", Items: []wire.Component{{Type: wire.ComponentButton, Title: t.refresh, Action: &wire.Action{ID: "refresh"}}}})
-	for _, g := range []struct{ key, title string }{{"running", t.running}, {"attention", t.attention}, {"finished", t.finished}, {"other", t.other}} {
+	for _, g := range []struct{ key, title string }{{"recent", t.activeRecent}, {"earlier", t.activeEarlier}, {"archived", t.archived}, {"other", t.other}} {
 		if rows := groups[g.key]; len(rows) > 0 {
 			v.Sections = append(v.Sections, wire.Section{Key: g.key, Title: fmt.Sprintf("%s (%d)", g.title, len(rows)), Items: rows})
 		}
@@ -254,6 +343,15 @@ func listView(t *texts, st pageState, agents []agent, more bool) *wire.View {
 	return v
 }
 
+// detailData is what the detail view shows: the agent, its latest run and a bounded read of that run's stream.
+type detailData struct {
+	agent     agent
+	run       *run
+	runErr    error
+	stream    *streamRead
+	streamErr error
+}
+
 func (a *app) detail(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
 	c, _ := a.api()
@@ -262,38 +360,74 @@ func (a *app) detail(ctx context.Context, r *ext.UIRequest, st pageState) (*wire
 	if err != nil {
 		return nil, a.scrub(err)
 	}
-	msgs, convErr := c.conversation(ctx, st.ID)
-	if convErr != nil && !errors.Is(convErr, errNotFound) {
-		a.record(convErr)
+	d := detailData{agent: ag}
+	if ag.LatestRunID != "" && validRunID(ag.LatestRunID) == nil {
+		rn, err := c.run(ctx, st.ID, ag.LatestRunID)
+		if err != nil {
+			d.runErr = err
+		} else {
+			d.run = &rn
+		}
+		s, err := c.streamRun(ctx, st.ID, ag.LatestRunID, pageStream)
+		if err != nil {
+			d.streamErr = err
+		} else {
+			d.stream = &s
+		}
 	}
-	return detailView(t, st, ag, msgs, convErr), nil
+	return detailView(t, st, d), nil
 }
 
-func detailView(t *texts, st pageState, ag agent, msgs []message, convErr error) *wire.View {
-	items := []wire.Component{
-		{Type: wire.ComponentText, Text: clipText(t.status+": "+oneLine(ag.Status), wire.StringMost)},
+func textItem(text string) wire.Component {
+	return wire.Component{Type: wire.ComponentText, Text: clipText(oneLine(text), wire.StringMost)}
+}
+
+func yesNoText(t *texts, v *bool) string {
+	switch {
+	case v == nil:
+		return t.notSet
+	case *v:
+		return t.yes
 	}
-	if ag.Source.Repository != "" {
-		line := t.repository + ": " + ag.Source.Repository
-		if ag.Source.Ref != "" {
-			line += " @ " + ag.Source.Ref
+	return t.no
+}
+
+func detailView(t *texts, st pageState, d detailData) *wire.View {
+	ag := d.agent
+	items := []wire.Component{textItem(t.status + ": " + ag.Status)}
+	if ag.Env.Type != "" {
+		env := ag.Env.Type
+		if ag.Env.Name != "" {
+			env += " (" + ag.Env.Name + ")"
 		}
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(oneLine(line), wire.StringMost)})
+		items = append(items, textItem(t.env+": "+env))
 	}
-	if ag.Target.BranchName != "" {
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(oneLine(t.branch+": "+ag.Target.BranchName), wire.StringMost)})
+	for i, repo := range ag.Repos {
+		if i == 5 {
+			break
+		}
+		line := t.repository + ": " + repo.URL
+		if repo.StartingRef != "" {
+			line += " @ " + repo.StartingRef
+		}
+		items = append(items, textItem(line))
+		if link := safeLink(repo.PRURL); link != "" {
+			items = append(items, wire.Component{Type: wire.ComponentLink, Key: fmt.Sprintf("source-pr-%d", i), Title: t.sourcePR, URL: link})
+		}
+	}
+	if ag.WorkOnCurrentBranch != nil || ag.AutoCreatePR != nil {
+		items = append(items, textItem(t.workOnCurrent+": "+yesNoText(t, ag.WorkOnCurrentBranch)+" · "+t.autoPR+": "+yesNoText(t, ag.AutoCreatePR)))
 	}
 	if ag.CreatedAt != "" {
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(oneLine(t.created+": "+ag.CreatedAt), wire.StringMost), Style: wire.TextStyleSecondary})
+		c := textItem(t.created + ": " + shortTime(ag.CreatedAt))
+		c.Style = wire.TextStyleSecondary
+		items = append(items, c)
 	}
-	if link := safeLink(ag.Target.PRURL); link != "" {
-		items = append(items, wire.Component{Type: wire.ComponentLink, Title: t.openPR, URL: link})
-	}
-	if link := safeLink(ag.Target.URL); link != "" {
-		items = append(items, wire.Component{Type: wire.ComponentLink, Title: t.openCursor, URL: link})
+	if link := safeLink(ag.URL); link != "" {
+		items = append(items, wire.Component{Type: wire.ComponentLink, Key: "cursor", Title: t.openCursor, URL: link})
 	}
 	items = append(items, wire.Component{Type: wire.ComponentButton, Title: t.refresh, Action: &wire.Action{ID: "refresh"}})
-	if active(ag.Status) {
+	if d.run != nil && runActive(d.run.Status) {
 		items = append(items, wire.Component{Type: wire.ComponentButton, Title: t.stop, Action: &wire.Action{ID: "stop", Confirm: t.stopConfirm}})
 	}
 	items = append(items,
@@ -301,30 +435,88 @@ func detailView(t *texts, st pageState, ag agent, msgs []message, convErr error)
 		wire.Component{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}})
 	v := &wire.View{Title: agentName(t, ag), State: ext.EncodeState(st), Sections: []wire.Section{{Key: "agent", Items: items}}}
 	used := len(items)
-	if strings.TrimSpace(ag.Summary) != "" {
-		s := capComponents(textComponents(ag.Summary), maxTextItems)
+
+	runItems := []wire.Component{}
+	switch {
+	case ag.LatestRunID == "":
+		runItems = append(runItems, wire.Component{Type: wire.ComponentEmpty, Title: t.noRun})
+	case d.run == nil:
+		runItems = append(runItems, wire.Component{Type: wire.ComponentText, Text: t.runError, Style: wire.TextStyleSecondary})
+	default:
+		rn := d.run
+		title := clipText(oneLine(rn.ID), 200)
+		if title == "" {
+			title = clipText(oneLine(ag.LatestRunID), 200)
+		}
+		runItems = append(runItems, wire.Component{Type: wire.ComponentRow, Key: "run", Title: title,
+			Subtitle: clipText(oneLine(t.started+" "+shortTime(rn.CreatedAt)), 500),
+			Badge:    runBadge(rn.Status)})
+		if rn.DurationMs != nil {
+			runItems = append(runItems, textItem(t.duration+": "+(time.Duration(*rn.DurationMs)*time.Millisecond).Round(time.Second).String()))
+		}
+		if rn.Git != nil {
+			for i, br := range rn.Git.Branches {
+				if i == 5 {
+					break
+				}
+				line := t.branch + ": " + br.RepoURL
+				if br.Branch != "" {
+					line += " @ " + br.Branch
+				}
+				runItems = append(runItems, textItem(line))
+				if link := safeLink(br.PRURL); link != "" {
+					runItems = append(runItems, wire.Component{Type: wire.ComponentLink, Key: fmt.Sprintf("pr-%d", i), Title: t.openPR, URL: link})
+				}
+			}
+		}
+	}
+	used += len(runItems)
+	v.Sections = append(v.Sections, wire.Section{Key: "run", Title: t.latestRun, Items: runItems})
+
+	result := ""
+	if d.run != nil {
+		result = d.run.Result
+	}
+	if result == "" && d.stream != nil {
+		result = d.stream.Result
+	}
+	if strings.TrimSpace(result) != "" {
+		s := capComponents(textComponents(result), maxTextItems)
 		used += len(s)
-		v.Sections = append(v.Sections, wire.Section{Key: "summary", Title: t.summary, Items: s})
+		v.Sections = append(v.Sections, wire.Section{Key: "result", Title: t.result, Items: s})
+	}
+
+	if ag.LatestRunID == "" {
+		return v
 	}
 	conv := wire.Section{Key: "conversation", Title: t.conversation}
-	limit := min(convItemsMost, maxViewItems-used)
+	limit := min(convItemsMost, maxViewItems-used-1)
 	switch {
-	case convErr != nil:
+	case d.streamErr != nil:
 		conv.Items = []wire.Component{{Type: wire.ComponentText, Text: t.conversationError, Style: wire.TextStyleSecondary}}
-	case len(msgs) == 0:
+	case d.stream == nil || len(d.stream.Messages) == 0:
 		conv.Items = []wire.Component{{Type: wire.ComponentEmpty, Title: t.noMessage}}
 	default:
+		msgs := d.stream.Messages
 		for _, m := range msgs[max(0, len(msgs)-convMessages):] {
-			who := t.agent
-			if m.Type == "user_message" {
-				who = t.you
+			switch m.Kind {
+			case "tool", "error":
+				conv.Items = append(conv.Items, wire.Component{Type: wire.ComponentText, Text: clipText("· "+m.Text, wire.StringMost), Style: wire.TextStyleSecondary})
+			default:
+				conv.Items = append(conv.Items, wire.Component{Type: wire.ComponentText, Text: t.agent, Style: wire.TextStyleSecondary})
+				conv.Items = append(conv.Items, capComponents(textComponents(clipText(m.Text, 6000)), 12)...)
 			}
-			conv.Items = append(conv.Items, wire.Component{Type: wire.ComponentText, Text: who, Style: wire.TextStyleSecondary})
-			conv.Items = append(conv.Items, capComponents(textComponents(clipText(m.Text, 6000)), 12)...)
 		}
 		if len(conv.Items) > limit {
 			conv.Items = conv.Items[len(conv.Items)-limit:]
 		}
+	}
+	if d.stream != nil && !d.stream.Done && limit > 0 {
+		note := t.streamPartial
+		if runActive(d.stream.Status) || (d.run != nil && runActive(d.run.Status)) {
+			note = t.streamLive
+		}
+		conv.Items = append(conv.Items, wire.Component{Type: wire.ComponentText, Text: note, Style: wire.TextStyleSecondary})
 	}
 	if len(conv.Items) > 0 && limit > 0 {
 		v.Sections = append(v.Sections, conv)
@@ -332,7 +524,8 @@ func detailView(t *texts, st pageState, ag agent, msgs []message, convErr error)
 	return v
 }
 
-// card is the Overview card: counts by status over the latest agents and the most recent few with quick links.
+// card is the Overview card: lifecycle counts over the latest 100 agents and the newest few, the active ones with
+// their latest run status (at most cardRecent extra requests).
 func (a *app) card(ctx context.Context, r *ext.UIRequest) *wire.View {
 	t := textsFor(r.Locale)
 	c, _ := a.api()
@@ -347,39 +540,46 @@ func (a *app) card(ctx context.Context, r *ext.UIRequest) *wire.View {
 	if err != nil {
 		return notice(t.title, clipText(c.redact(err.Error()), 500))
 	}
+	shown := res.Items[:min(len(res.Items), cardRecent)]
+	runs := a.probeRuns(ctx, c, shown, cardRecent)
 	counts := map[string]int{}
-	for _, ag := range res.Agents {
-		counts[statusGroup(ag.Status)]++
+	for _, ag := range res.Items {
+		counts[ag.Status]++
+	}
+	running := 0
+	for _, rn := range runs {
+		if runActive(rn.Status) {
+			running++
+		}
 	}
 	stats := []wire.Stat{
-		{Label: t.runningStat, Value: fmt.Sprint(counts["running"]), Tone: wire.ToneCaution},
-		{Label: t.finishedStat, Value: fmt.Sprint(counts["finished"]), Tone: wire.TonePositive},
-		{Label: t.attentionStat, Value: fmt.Sprint(counts["attention"]), Tone: wire.ToneDanger},
+		{Label: t.activeStat, Value: fmt.Sprint(counts["ACTIVE"]), Tone: wire.TonePositive},
+		{Label: t.runningStat, Value: fmt.Sprint(running), Tone: wire.ToneCaution},
+		{Label: t.archivedStat, Value: fmt.Sprint(counts["ARCHIVED"]), Tone: wire.ToneNeutral},
 	}
-	if counts["running"] == 0 {
+	if counts["ACTIVE"] == 0 {
 		stats[0].Tone = wire.ToneNeutral
 	}
-	if counts["attention"] == 0 {
-		stats[2].Tone = wire.ToneNeutral
+	if running == 0 {
+		stats[1].Tone = wire.ToneNeutral
 	}
 	items := []wire.Component{{Type: wire.ComponentStatGrid, Stats: stats}}
-	if len(res.Agents) == 0 {
+	if len(res.Items) == 0 {
 		items = append(items, wire.Component{Type: wire.ComponentEmpty, Title: t.noAgents})
 	}
-	for i, ag := range res.Agents {
-		if i == cardRecent {
-			break
+	for _, ag := range shown {
+		var rp *run
+		if v, ok := runs[ag.ID]; ok {
+			rp = &v
 		}
-		row := agentRow(t, ag)
+		row := agentRow(t, ag, rp)
 		row.Action = nil
-		if link := safeLink(ag.Target.PRURL); link != "" {
-			row.Action = &wire.Action{ID: "open", Open: link}
-		} else if link := safeLink(ag.Target.URL); link != "" {
+		if link := safeLink(ag.URL); link != "" {
 			row.Action = &wire.Action{ID: "open", Open: link}
 		}
 		items = append(items, row)
 	}
-	return &wire.View{Title: t.title, Sections: []wire.Section{{Title: fmt.Sprintf(t.latest, len(res.Agents)), Items: items}}}
+	return &wire.View{Title: t.title, Sections: []wire.Section{{Title: fmt.Sprintf(t.latest, len(res.Items)), Items: items}}}
 }
 
 func capComponents(items []wire.Component, n int) []wire.Component {

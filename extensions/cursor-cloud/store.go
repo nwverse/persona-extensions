@@ -136,6 +136,6 @@ func (s *writeStore) write() error {
 // definite reports an error after which Cursor certainly did not apply the change, so the same request may be retried.
 func definite(err error) bool {
 	var api *apiError
-	return errors.Is(err, errNoKey) || errors.Is(err, errToken) || errors.Is(err, errNotFound) || errors.Is(err, errRateLimited) ||
+	return errors.Is(err, errNoKey) || errors.Is(err, errToken) || errors.Is(err, errForbidden) || errors.Is(err, errNoRun) || errors.Is(err, errNotFound) || errors.Is(err, errRateLimited) ||
 		errors.Is(err, errForeignHost) || errors.As(err, &api) && api.Status >= 400 && api.Status < 500
 }

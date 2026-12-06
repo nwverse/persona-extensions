@@ -23,15 +23,15 @@ const (
 
 // keyGuide is the connector status's guide while no working key is saved.
 var keyGuide = []string{
-	"在 Cursor 控制台 Integrations › User API Keys（或 Service Accounts）创建一把 API Key，生成后只显示一次，立即复制",
+	"在 Cursor 控制台的 API Keys 里创建一把用户 API Key（Fine-grained Key 要勾选 Cloud Agents API 权限，并覆盖要操作的仓库），或用团队的 Service Account Key；Key 只显示一次，立即复制",
 	"在 Cursor 控制台连接 GitHub，并授权云端代理要操作的仓库或组织",
-	"到「设置 › 扩展 › Cursor Cloud Agents」的「连接 › Cursor API Key」粘贴并保存；保存前会自动调用 GET /v0/me 验证",
-	"不要把 Key 发在聊天里；Key 失效或被撤销时在同一处更换",
+	"到「设置 › 扩展 › Cursor Cloud Agents」的「连接 › Cursor API Key」粘贴并保存；保存前会自动调用 Cloud Agents API v1 的 GET /v1/me 验证",
+	"不要把 Key 发在聊天里；Key 失效、被撤销或权限不够时在同一处更换",
 }
 
 // settings answers settings.check. The hub sends the configuration and every secret as the change would leave them
 // (the saved key included when only the configuration changes) and saves only when the answer is ok. A key or proxy
-// that differs from the running one is tried with one read-only GET /v0/me through a client of its own; a change of
+// that differs from the running one is tried with one read-only GET /v1/me through a client of its own; a change of
 // the other settings alone is only checked for shape, so a Cursor outage never blocks it.
 func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if method != "check" {
@@ -52,6 +52,9 @@ func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) 
 	if _, err := parseProxy(cfg.Proxy); err != nil {
 		// parseProxy's own words may quote the proxy's user name; these never quote the value.
 		return checkFail("代理格式不对：请填 http://主机:端口 或 https://主机:端口（可带 用户名:密码@），不带路径、查询或 #"), nil
+	}
+	if model := strings.TrimSpace(cfg.DefaultModel); model != "" && validModel(model) != nil {
+		return checkFail("默认模型不是有效的模型 id（字母或数字开头，只能用字母、数字和 ._:-，最多 128 个字符）；可以填 cursorcloud_models 列出的 id 或 default"), nil
 	}
 	if ref := strings.TrimSpace(cfg.DefaultRef); ref != "" && validRef(ref, "ref") != nil {
 		return checkFail("默认基准分支不是有效的分支名或提交（只能用字母、数字和 ._/@+-，不能含 .. 或以 / 结尾）"), nil
@@ -77,17 +80,31 @@ func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) 
 	return checkFail(c.redact(checkWords(ctx, err, strings.TrimSpace(cfg.Proxy) != ""))), nil
 }
 
+// forbiddenCode is " <code>" from an errForbidden that carries Cursor's error code, else "".
+func forbiddenCode(err error) string {
+	text := err.Error()
+	if i := strings.LastIndex(text, "("); i >= 0 && strings.HasSuffix(text, ")") {
+		code := text[i+1 : len(text)-1]
+		if code != "" && len(code) <= 80 && !strings.ContainsAny(code, " :") {
+			return " " + code
+		}
+	}
+	return ""
+}
+
 func checkFail(msg string) wire.SettingsCheckResult {
 	return wire.SettingsCheckResult{Ok: false, Error: clipText(oneLine(msg), 280)}
 }
 
-// checkWords says in one sentence why GET /v0/me failed. Network details are clipped and never carry the key, its
-// Basic token or proxy credentials (the caller redacts them once more).
+// checkWords says in one sentence why GET /v1/me failed. Network details are clipped and never carry the key, its
+// Bearer or Basic form or proxy credentials (the caller redacts them once more).
 func checkWords(ctx context.Context, err error, viaProxy bool) string {
 	var ae *apiError
 	switch {
 	case errors.Is(err, errToken):
-		return "Cursor 拒绝了这把 API Key（401/403）：Key 无效、已撤销或没有权限。请在 Cursor 控制台 Integrations 重新创建并完整复制"
+		return "Cursor 拒绝了这把 API Key（401/403 · 401）：Key 无效或已撤销（服务账号 Key 也可能缺少 agent 权限）。请在 Cursor 控制台重新创建并完整复制后再保存"
+	case errors.Is(err, errForbidden):
+		return "Cursor 认出了这把 Key 但不允许调用 Cloud Agents API（401/403 · 403" + forbiddenCode(err) + "）：Fine-grained API Key 需要勾选 Cloud Agents API 权限，或账号套餐 / 功能未开通。请在 Cursor 控制台调整权限或换一把 Key"
 	case errors.Is(err, errRateLimited):
 		return "Cursor 限流了（429），Key 没能验证：过一会儿再保存"
 	case ctx.Err() != nil:

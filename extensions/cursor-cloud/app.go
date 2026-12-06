@@ -85,9 +85,16 @@ func (a *app) record(err error) {
 	defer a.mu.Unlock()
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
-	} else if !errors.Is(err, errNotFound) {
+	} else if !requestOnly(err) {
 		a.lastErr = err
 	}
+}
+
+// requestOnly reports an error about one request's target or state (no such agent, no run, a 409 conflict), which says
+// nothing about the connection.
+func requestOnly(err error) bool {
+	var ae *apiError
+	return errors.Is(err, errNotFound) || errors.Is(err, errNoRun) || errors.As(err, &ae) && ae.Status == 409
 }
 
 func (a *app) status() map[string]any {
