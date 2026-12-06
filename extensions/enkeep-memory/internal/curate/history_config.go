@@ -74,6 +74,15 @@ type HistoryLaneConfig struct {
 	MaxCallsPerNight int `json:"max_calls_per_night"`
 	MaxBytesPerNight int `json:"max_bytes_per_night"`
 	MaxDaysPerNight  int `json:"max_days_per_night"`
+	// PilotMonths scopes mode=pilot execution to these YYYY-MM months (the engine's
+	// PilotMonths allow-list). PilotMonths and PilotChats together must be non-empty
+	// for an enabled pilot config: an empty scope would make filterPilotScope admit
+	// the whole backlog and commit it to state.
+	PilotMonths []string `json:"pilot_months"`
+	// PilotChats scopes mode=pilot execution to these exact KB chat ids (the engine's
+	// PilotChats allow-list). The status surface reports only the count, never the
+	// chat ids, to avoid leaking conversation identifiers.
+	PilotChats []string `json:"pilot_chats"`
 }
 
 const (
@@ -125,6 +134,12 @@ const (
 	HistoryBytesBudgetCap   = 1 << 30 // 1 GiB
 	HistoryDaysBudgetCap    = 1000
 	HistorySourceNameMaxLen = 64
+
+	// Pilot scope bounds. An enabled mode=pilot config must name at least one
+	// pilot month or pilot chat; the lists are bounded and de-duplicated.
+	HistoryPilotMaxMonths  = 24
+	HistoryPilotMaxChats   = 64
+	HistoryPilotChatMaxLen = 128
 )
 
 var (
@@ -135,6 +150,12 @@ var (
 	// rejects whitespace, control characters and path/URL separators beyond the
 	// single "/" used by provider-prefixed ids.
 	historyModelIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$`)
+	// historyPilotMonthRe is the strict YYYY-MM pilot month key (calendar-correct
+	// month number).
+	historyPilotMonthRe = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])$`)
+	// historyPilotChatRe accepts non-empty chat ids without whitespace or control
+	// characters, bounded to HistoryPilotChatMaxLen bytes.
+	historyPilotChatRe = regexp.MustCompile(`^[^\s\x00-\x1f]{1,128}$`)
 )
 
 // NormalizeHistoryMode canonicalizes a history_lane.mode value; empty or unknown
@@ -260,7 +281,74 @@ func (h HistoryLaneConfig) Validate() error {
 			return fmt.Errorf("history_lane.sources[%d]: invalid source id %q", i, src)
 		}
 	}
+	if len(h.PilotMonths) > HistoryPilotMaxMonths {
+		return fmt.Errorf("history_lane.pilot_months: at most %d months, got %d", HistoryPilotMaxMonths, len(h.PilotMonths))
+	}
+	for i, m := range h.PilotMonths {
+		if !historyPilotMonthRe.MatchString(strings.TrimSpace(m)) {
+			return fmt.Errorf("history_lane.pilot_months[%d]: want YYYY-MM, got %q", i, m)
+		}
+	}
+	if len(h.PilotChats) > HistoryPilotMaxChats {
+		return fmt.Errorf("history_lane.pilot_chats: at most %d chats, got %d", HistoryPilotMaxChats, len(h.PilotChats))
+	}
+	for i, c := range h.PilotChats {
+		ct := strings.TrimSpace(c)
+		if ct == "" || len(ct) > HistoryPilotChatMaxLen || !historyPilotChatRe.MatchString(ct) {
+			return fmt.Errorf("history_lane.pilot_chats[%d]: invalid chat id %q", i, c)
+		}
+	}
+	// Fail closed: an enabled pilot with no scope would make the engine's
+	// filterPilotScope admit the entire backlog and commit it to state.
+	if h.Enabled && NormalizeHistoryMode(h.Mode) == HistoryModePilot &&
+		len(h.PilotMonths) == 0 && len(h.PilotChats) == 0 {
+		return fmt.Errorf("history_lane.mode=pilot requires at least one pilot_months or pilot_chats scope (an empty scope would process the whole backlog)")
+	}
 	return nil
+}
+
+// normalizeHistoryPilotMonths trims, validates, de-duplicates (first occurrence)
+// and caps the pilot month allow-list.
+func normalizeHistoryPilotMonths(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, m := range in {
+		m = strings.TrimSpace(m)
+		if !historyPilotMonthRe.MatchString(m) || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+		if len(out) >= HistoryPilotMaxMonths {
+			break
+		}
+	}
+	return out
+}
+
+// normalizeHistoryPilotChats trims, validates, de-duplicates (exact id, first
+// occurrence) and caps the pilot chat allow-list.
+func normalizeHistoryPilotChats(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, c := range in {
+		c = strings.TrimSpace(c)
+		if c == "" || len(c) > HistoryPilotChatMaxLen || !historyPilotChatRe.MatchString(c) || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+		if len(out) >= HistoryPilotMaxChats {
+			break
+		}
+	}
+	return out
 }
 
 // Normalize returns a copy with trimmed values, de-duplicated sources/windows and numeric
@@ -315,6 +403,8 @@ func (h HistoryLaneConfig) Normalize() HistoryLaneConfig {
 	h.MaxCallsPerNight = clampHistoryInt(h.MaxCallsPerNight, 0, HistoryCallsBudgetCap, DefaultHistoryCallsPerNight)
 	h.MaxBytesPerNight = clampHistoryInt(h.MaxBytesPerNight, 0, HistoryBytesBudgetCap, DefaultHistoryBytesPerNight)
 	h.MaxDaysPerNight = clampHistoryInt(h.MaxDaysPerNight, 0, HistoryDaysBudgetCap, DefaultHistoryDaysPerNight)
+	h.PilotMonths = normalizeHistoryPilotMonths(h.PilotMonths)
+	h.PilotChats = normalizeHistoryPilotChats(h.PilotChats)
 	return h
 }
 

@@ -336,3 +336,160 @@ func TestHardFloorScenarioPassesW2ExitGate(t *testing.T) {
 		t.Errorf("gate resident bytes %d > %d", rep.ResidentBytes, GateResidentBytesLimit)
 	}
 }
+
+// hfCandidateByID returns the chosen candidate with id (ok=false when absent).
+func hfCandidateByID(cs []Candidate, id string) (Candidate, bool) {
+	for _, c := range cs {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Candidate{}, false
+}
+
+// TestSelectCore15HardGuardrailsDoNotSaturateFloorOrDoubleTag is the P0-1
+// regression for the production assembly shape: a kind="guardrail",
+// status="hard" ledger boundary is projected with Bucket=BucketGuardrail,
+// GuardrailExempt=true, a "[界]" line AND Hard=true (SeedConfirmed=true). Such
+// lines must count as the [界] layer only: they must not saturate the hard
+// floor quota (which would disable the swap for real [硬] rules) and tag
+// alignment must never emit a "[硬] [界]" double tag.
+func TestSelectCore15HardGuardrailsDoNotSaturateFloorOrDoubleTag(t *testing.T) {
+	cands := make([]Candidate, 0, 20)
+	for i := 0; i < 12; i++ {
+		cands = append(cands, Candidate{
+			ID:              fmt.Sprintf("hg-hard-guard-%02d", i),
+			Text:            GuardrailTag + fmt.Sprintf("Synthetic hard guardrail boundary %02d: generic anti-misread wording.", i),
+			Kind:            "rules",
+			Bucket:          BucketGuardrail,
+			Facet:           "persona",
+			L1:              true,
+			FromLedger:      true,
+			GuardrailExempt: true,
+			Hard:            true, // production trace.go sets Hard for status=hard regardless of kind
+			SeedConfirmed:   true,
+			HardReason:      "user_confirmed",
+			LedgerRef:       fmt.Sprintf("lr-hg-guard-%02d", i),
+			TraceKind:       TraceKindGuardrail,
+		})
+	}
+	// Six genuine non-[界] hard rules, including high-frequency violation-promoted
+	// extracted rules with no user confirmation.
+	cands = append(cands,
+		hfHardLedger("hg-real-ext-1", 4, 5, false),
+		hfHardLedger("hg-real-ext-2", 2, 3, false),
+		hfHardLedger("hg-real-ext-3", 0, 3, false),
+		hfHardTagged("hg-real-conf-1", true, 0),
+		hfHardTagged("hg-real-conf-2", true, 0),
+		hfHardTagged("hg-real-tagged-1", false, 2),
+	)
+
+	// Predicate-level pin: a production-shape hard guardrail is NOT a protected
+	// hard rule, while a violation-promoted extracted hard rule is.
+	if core15ProtectedHard(cands[0]) {
+		t.Fatal("a Hard=true [界] guardrail must not be classified as a protected hard rule")
+	}
+	if !core15ProtectedHard(hfHardLedger("hg-pred-ext", 1, 3, false)) {
+		t.Fatal("a high-frequency extracted hard rule must be protected")
+	}
+
+	got := SelectCore15(cands)
+	ids := hfIDSet(got)
+	realHard := []string{
+		"hg-real-ext-1", "hg-real-ext-2", "hg-real-ext-3",
+		"hg-real-conf-1", "hg-real-conf-2", "hg-real-tagged-1",
+	}
+	selectedReal := 0
+	for _, id := range realHard {
+		if ids[id] {
+			selectedReal++
+		}
+	}
+	if selectedReal < Core15HardFloorSeats {
+		t.Fatalf("only %d non-[界] hard rules selected, want >= %d; roster=%v",
+			selectedReal, Core15HardFloorSeats, wp15CandidateIDs(got))
+	}
+	if len(got) > Core15MaxRules {
+		t.Fatalf("roster count %d > %d", len(got), Core15MaxRules)
+	}
+	if b := Core15RuleBytes(got); b > Core15RuleBudgetBytes {
+		t.Fatalf("rule bytes %d > %d", b, Core15RuleBudgetBytes)
+	}
+	// No double-tag pollution anywhere in the output.
+	for _, c := range got {
+		txt := strings.TrimSpace(c.Text)
+		if strings.Contains(txt, HardTag) && strings.Contains(txt, GuardrailTag) {
+			t.Errorf("double section tag on %s: %q", c.ID, txt)
+		}
+		if strings.HasPrefix(txt, HardTag) && strings.Contains(txt, GuardrailTag) {
+			t.Errorf("[硬] prefix applied to a [界] line %s: %q", c.ID, txt)
+		}
+	}
+	// Surviving hard guardrails keep only their [界] marker and were not re-tagged.
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("hg-hard-guard-%02d", i)
+		if c, ok := hfCandidateByID(got, id); ok {
+			txt := strings.TrimSpace(c.Text)
+			if !strings.HasPrefix(txt, GuardrailTag) || strings.HasPrefix(txt, HardTag) {
+				t.Errorf("hard guardrail %s retagged wrongly: %q", id, txt)
+			}
+		}
+	}
+}
+
+// TestSelectCore15ByteCapInvariantKeepsPinned is the P0-2 regression: ten
+// ~220-byte protected hard rules (~2.2 KB) plus one short non-Hard Pinned line
+// exceed the 1600 B rule segment. Tiered tail trimming must restore the hard byte
+// invariant without deleting the user pin (and must never "clip" a short head
+// line as a no-op and break the cap).
+func TestSelectCore15ByteCapInvariantKeepsPinned(t *testing.T) {
+	cands := make([]Candidate, 0, 11)
+	for i := 0; i < 10; i++ {
+		body := fmt.Sprintf("Synthetic byte-budget protected hard rule %02d: ", i) + strings.Repeat("x", 180)
+		cands = append(cands, Candidate{
+			ID:             fmt.Sprintf("hb-hard-%02d", i),
+			Text:           body,
+			Kind:           "rules",
+			Bucket:         BucketContract,
+			Facet:          "interaction",
+			Hard:           true,
+			HardReason:     "violation_promoted",
+			LedgerRef:      fmt.Sprintf("lr-hb-%02d", i),
+			RecentViol14d:  5,
+			ViolationCount: 8,
+			TraceKind:      TraceKindLedgerRule,
+		})
+	}
+	cands = append(cands, Candidate{
+		ID: "hb-pin", Text: "Synthetic pinned non-hard rule: always keep this line.",
+		Kind: "rules", Bucket: BucketHot, Facet: "interaction", Pinned: true, UserOwned: true,
+	})
+
+	got := SelectCore15(cands)
+	if len(got) == 0 {
+		t.Fatal("empty roster")
+	}
+	if b := Core15RuleBytes(got); b > Core15RuleBudgetBytes {
+		t.Fatalf("rule segment bytes %d > hard cap %d (invariant broken); roster=%v",
+			b, Core15RuleBudgetBytes, wp15CandidateIDs(got))
+	}
+	if b := Core15TotalBytes(got); b > Core15TotalBudgetBytes {
+		t.Fatalf("total bytes %d > outer cap %d", b, Core15TotalBudgetBytes)
+	}
+	ids := hfIDSet(got)
+	if !ids["hb-pin"] {
+		t.Fatalf("user Pinned line was dropped by byte trimming; roster=%v", wp15CandidateIDs(got))
+	}
+	if !got[0].Pinned {
+		t.Errorf("pinned line should remain first, got %+v", got[0])
+	}
+	if len(got) > Core15MaxRules {
+		t.Fatalf("count %d > %d", len(got), Core15MaxRules)
+	}
+	// The input really was over budget and trimming removed lines (otherwise the
+	// test would not exercise the tiered path).
+	if Core15RuleBytes(cands) <= Core15RuleBudgetBytes {
+		t.Fatalf("precondition: fixture should exceed %d bytes, got %d",
+			Core15RuleBudgetBytes, Core15RuleBytes(cands))
+	}
+}

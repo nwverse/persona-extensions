@@ -181,6 +181,8 @@ The settings form exposes one nested `history_lane` object (also accepted as the
 | `max_calls_per_night` | `800` | Per-night model-call budget enforced by the scheduler across rounds; `0` = unlimited; clamped to `0..10000`. |
 | `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget used by discovery; `0` = unlimited; clamped to `0..1 GiB`. |
 | `max_days_per_night` | `60` | Per-night `(chat, day)` discovery budget; `0` = unlimited; clamped to `0..1000`. |
+| `pilot_months` | `[]` | `mode=pilot` scope: only these strict `YYYY-MM` months are processed (max 24, trimmed/deduped). At least one of `pilot_months`/`pilot_chats` is required for an enabled pilot; an empty scope is refused by config validation and again at run time so the engine's empty-allow-list "admit all" path can never commit the whole backlog. |
+| `pilot_chats` | `[]` | `mode=pilot` scope: only these exact KB chat ids are processed (each ≤128 chars, max 64, trimmed/deduped). The `history-status` summary reports only `pilot_chats_count`, never the ids. |
 
 Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows,
 mode/effort enums, model ids and out-of-range `max_tokens` make `ParseConfig` reject the

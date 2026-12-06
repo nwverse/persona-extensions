@@ -142,7 +142,8 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 	// A config overlay is parsed through the same validation/normalization.
 	cfgPath := filepath.Join(t.TempDir(), "history-config.json")
 	cfg := `{"history_lane":{"enabled":true,"mode":"pilot","model":"synth-cli-model",
-		"effort":"medium","max_tokens":20000,"max_concurrency":4,"max_rpm":20}}`
+		"effort":"medium","max_tokens":20000,"max_concurrency":4,"max_rpm":20,
+		"pilot_months":["2025-06","2025-06"],"pilot_chats":["synth-cli-chat-1"]}}`
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +155,12 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 		rep2.Config.Model != "synth-cli-model" || rep2.Config.Effort != "medium" ||
 		rep2.Config.MaxTokens != 20000 || rep2.Config.MaxConcurrency != 4 || rep2.Config.MaxRPM != 20 {
 		t.Errorf("overlay config summary wrong: %+v", rep2.Config)
+	}
+	if len(rep2.Config.PilotMonths) != 1 || rep2.Config.PilotMonths[0] != "2025-06" {
+		t.Errorf("pilot_months summary = %v, want deduped [2025-06]", rep2.Config.PilotMonths)
+	}
+	if rep2.Config.PilotChatsCount != 1 {
+		t.Errorf("pilot_chats_count = %d, want 1 (ids must not be echoed)", rep2.Config.PilotChatsCount)
 	}
 
 	// The flag wrapper runs and emits valid JSON (stdout is captured by the test harness).

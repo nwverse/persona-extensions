@@ -157,8 +157,17 @@ func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 		}
 		defer release()
 	}
-	if h.Route.Enabled() || h.Route != nil && len(r.Models) > 0 {
+	if h.Route != nil && (h.Route.Enabled() || len(r.Models) > 0) {
 		return h.Route.complete(ctx, r, h.chained, h.legacy)
+	}
+	if h.Route == nil && len(r.Models) > 0 {
+		// A call carrying its own candidate chain (for example the History Lane's
+		// dedicated model) without a configured route must still send "models"
+		// through model.complete instead of falling into the legacy purpose-model
+		// path and silently dropping the override. A transient zero Route supplies
+		// the chain machinery; r.Models replaces its empty chain inside complete.
+		rt := &Route{}
+		return rt.complete(ctx, r, h.chained, h.legacy)
 	}
 	return h.legacy(ctx, r)
 }

@@ -10,6 +10,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,8 +20,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 const wiringSynthAnswer = `{
@@ -244,6 +248,8 @@ func TestRunHistoryExecuteShadowWiring(t *testing.T) {
 // exactly it while preserving the raw archive and done marker.
 func TestRunHistoryExecutePilotCommitAndPurgeIntegration(t *testing.T) {
 	a, st := newQueuedH2App(t, curate.HistoryModePilot)
+	// Scope the pilot to the queued unit's month (the P1-1 fail-closed rule).
+	a.c.Cfg.HistoryLane.PilotMonths = []string{"2025-06"}
 	fake := &wiringFakeCaller{}
 	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 	// No sink override: the production historyStateSink persists through the store.
@@ -378,5 +384,182 @@ func TestMaybeRunHistoryDisabledAndEnabledHook(t *testing.T) {
 	}
 	if fake.calls.Load() != 1 {
 		t.Fatalf("scheduled round caller calls = %d, want 1", fake.calls.Load())
+	}
+}
+
+// TestHistoryLaneRouteIndependentForDedicatedModel is the P0-3 regression: a
+// dedicated lane model must get a fresh Route (independent candidate chain and
+// independent legacy-until state) even when the online Curator has no main
+// route; an empty lane model inherits the main route.
+func TestHistoryLaneRouteIndependentForDedicatedModel(t *testing.T) {
+	main := &model.Route{Primary: []string{"main-sonnet"}, Short: "main-haiku"}
+	hl := curate.DefaultHistoryLane()
+	hl.Model = "vendor/synth-ssd"
+
+	rt := historyLaneRoute(hl, main)
+	if rt == main {
+		t.Fatal("dedicated lane model must build an independent Route, not reuse the main route")
+	}
+	if len(rt.Primary) != 1 || rt.Primary[0] != "vendor/synth-ssd" {
+		t.Fatalf("lane route Primary = %v, want [vendor/synth-ssd]", rt.Primary)
+	}
+	// A nil main route must still yield a usable lane route.
+	rtNilMain := historyLaneRoute(hl, nil)
+	if rtNilMain == nil || len(rtNilMain.Primary) != 1 || rtNilMain.Primary[0] != "vendor/synth-ssd" {
+		t.Fatalf("lane route with nil main = %+v", rtNilMain)
+	}
+	// No lane model: inherit the main route unchanged.
+	inherit := curate.DefaultHistoryLane()
+	if got := historyLaneRoute(inherit, main); got != main {
+		t.Error("empty history_lane.model must inherit the main route")
+	}
+
+	// Full bundle assembly with a stub Hub transport stores the independent
+	// route on the lane Hub and the private limiter on the same Hub.
+	a := newApp()
+	a.hub = &ext.Hub{}
+	a.c = &curate.Curator{Extension: "enkeep-memory"}
+	caller := a.historyLaneCaller(hl)
+	mc, ok := caller.(*history.ModelContractCaller)
+	if !ok {
+		t.Fatalf("caller type %T", caller)
+	}
+	laneHub, ok := mc.Model.(model.Hub)
+	if !ok {
+		t.Fatalf("lane model transport = %T, want model.Hub", mc.Model)
+	}
+	if laneHub.Route == nil || laneHub.Route != rt && laneHub.Route.Primary[0] != "vendor/synth-ssd" {
+		t.Fatalf("lane Hub route not configured: %+v", laneHub.Route)
+	}
+	if laneHub.Route == a.route {
+		t.Fatal("lane Hub must not share the (nil) main route instance")
+	}
+	if laneHub.Limit != a.histBundle.lim || laneHub.Limit == model.Shared() {
+		t.Fatal("lane Hub must use the bundle's private limiter")
+	}
+}
+
+// TestRunHistoryExecutePilotEmptyScopeRefused is the P1-1 runtime defense: an
+// enabled pilot with neither pilot_months nor pilot_chats must fail rather than
+// admit and commit the whole backlog.
+func TestRunHistoryExecutePilotEmptyScopeRefused(t *testing.T) {
+	a, _ := newQueuedH2App(t, curate.HistoryModePilot)
+	_, err := a.RunHistoryExecute(t.Context())
+	if err == nil {
+		t.Fatal("empty-scope pilot must be refused at run time")
+	}
+	if !strings.Contains(err.Error(), "pilot") {
+		t.Fatalf("error %q should mention pilot scope", err.Error())
+	}
+}
+
+// writePilotScopeFixture builds a small synthetic KB fixture with days in two
+// scoped months (2024-03, 2025-09) and one out-of-scope month (2025-06).
+func writePilotScopeFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	mkChat := func(chat string, days map[string]string) {
+		dir := filepath.Join(root, "chats", chat)
+		if err := os.MkdirAll(filepath.Join(dir, "messages"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		meta := `{"source":"synth-im","kind":"dm","name":"Synthetic ` + chat + `","messages":` +
+			strconv.Itoa(len(days)) + `,"last_at":"2026-01-01T00:00:00Z"}`
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(meta), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for day, content := range days {
+			if err := os.WriteFile(filepath.Join(dir, "messages", day+".md"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mkChat("ps-chat-a", map[string]string{
+		"2024-03-10": "- 09:00 Me: synthetic scoped month one line\n",
+		"2025-09-12": "- 09:00 Me: synthetic scoped month two line\n",
+	})
+	mkChat("ps-chat-b", map[string]string{
+		"2025-06-15": "- 09:00 Me: synthetic out-of-scope month line\n",
+	})
+	return root
+}
+
+// TestRunHistoryExecutePilotScopeFiltersMonths verifies the pilot month
+// allow-list is wired end to end: only the two scoped units are extracted,
+// committed and Acked; the out-of-scope month stays pending and untouched.
+func TestRunHistoryExecutePilotScopeFiltersMonths(t *testing.T) {
+	fx, err := kbsrc.LoadFixture(writePilotScopeFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := curate.Defaults()
+	cfg.HistoryLane.Enabled = true
+	cfg.HistoryLane.Mode = curate.HistoryModePilot
+	cfg.HistoryLane.PilotMonths = []string{"2024-03", "2025-09"}
+	cfg.HistoryLane.HistoryHorizon = "2026-03-01"
+	cfg.HistoryLane.MaxBytesPerNight = 0
+	cfg.HistoryLane.MaxDaysPerNight = 0
+	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	a := newApp()
+	a.c = &curate.Curator{Src: fx, St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return pinned }}
+	t.Cleanup(a.Close)
+
+	hs, err := history.Open(st.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []history.QueueItem{
+		{Chat: "ps-chat-a", Day: "2024-03-10", Fingerprint: "fp-ps-1", Era: history.EraHistory, Source: "synth-im", Batch: "ps-test", EnqueuedAt: "2026-12-01T00:00:00Z", Kind: history.QueueKindEnqueued},
+		{Chat: "ps-chat-a", Day: "2025-09-12", Fingerprint: "fp-ps-2", Era: history.EraHistory, Source: "synth-im", Batch: "ps-test", EnqueuedAt: "2026-12-01T00:01:00Z", Kind: history.QueueKindEnqueued},
+		{Chat: "ps-chat-b", Day: "2025-06-15", Fingerprint: "fp-ps-3", Era: history.EraHistory, Source: "synth-im", Batch: "ps-test", EnqueuedAt: "2026-12-01T00:02:00Z", Kind: history.QueueKindEnqueued},
+	}
+	for _, it := range items {
+		if _, err := hs.TypedQueue().EnqueueIfNew(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fake := &wiringFakeCaller{}
+	sink := &wiringRecordingSink{}
+	a.histSeams = &historyRunSeams{
+		Caller:       fake,
+		Sink:         sink,
+		Now:          func() time.Time { return pinned },
+		MemorySample: func() int64 { return 12 },
+	}
+	rep, err := a.RunHistoryExecute(t.Context())
+	if err != nil {
+		t.Fatalf("scoped pilot execute: %v", err)
+	}
+	if rep.Planned != 2 || rep.Processed != 2 || rep.Acked != 2 || fake.calls.Load() != 2 {
+		t.Fatalf("scoped pilot counts wrong: planned=%d processed=%d acked=%d calls=%d report=%+v",
+			rep.Planned, rep.Processed, rep.Acked, fake.calls.Load(), rep)
+	}
+	commits, modes := sink.snapshot()
+	if len(commits) != 2 {
+		t.Fatalf("sink commits = %d, want 2", len(commits))
+	}
+	for _, m := range modes {
+		if m != history.ModePilot {
+			t.Fatalf("commit mode = %s, want pilot", m)
+		}
+	}
+	counts, err := hs.TypedQueue().EventCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Pending != 1 || counts.AckedEvents != 2 {
+		t.Fatalf("queue counts = %+v, want pending=1 acked=2", counts)
+	}
+	pending, err := hs.TypedQueue().Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Fingerprint != "fp-ps-3" {
+		t.Fatalf("the out-of-scope month item must remain pending, got %+v", pending)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -93,7 +94,12 @@ func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCal
 	lim := &model.Limiter{Concurrent: hl.MaxConcurrency, PerMinute: hl.MaxRPM}
 	var transport model.Model
 	if a.hub != nil && a.c != nil {
-		laneHub := model.Hub{H: a.hub, Extension: a.c.Extension, Route: a.route, Limit: lim}
+		laneHub := model.Hub{
+			H:         a.hub,
+			Extension: a.c.Extension,
+			Route:     historyLaneRoute(hl, a.route),
+			Limit:     lim,
+		}
 		transport = laneHub
 	}
 	caller := &history.ModelContractCaller{
@@ -104,6 +110,28 @@ func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCal
 	}
 	a.histBundle = &historyLaneBundle{sig: sig, lim: lim, caller: caller}
 	return caller
+}
+
+// historyLaneRoute builds the route the lane Hub uses. When a dedicated lane model
+// is configured it returns a FRESH Route whose only primary candidate is that
+// model: this (a) keeps the override effective even when the online Curator has no
+// main route (a nil main route would otherwise make Hub drop Request.Models and
+// fall back to the purpose model), and (b) gives the lane its own legacy-until
+// degradation state instead of sharing the main route's. Stats/Logf are shared
+// with the main route when present so lane attempts stay in the same route report
+// and log lines; the candidate chain and legacy state stay independent. When no
+// lane model is set the lane inherits the main route (nil means the purpose model).
+func historyLaneRoute(hl curate.HistoryLaneConfig, mainRoute *model.Route) *model.Route {
+	laneModel := strings.TrimSpace(hl.Model)
+	if laneModel == "" {
+		return mainRoute
+	}
+	rt := &model.Route{Primary: []string{laneModel}}
+	if mainRoute != nil {
+		rt.Stats = mainRoute.Stats
+		rt.Logf = mainRoute.Logf
+	}
+	return rt
 }
 
 // historyLanguage resolves the contract BCP-47 language from config/hub locale,
@@ -231,6 +259,15 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 			Errors:     []string{},
 		}, nil
 	}
+	// Runtime fail-closed defense for pilot scope: ParseConfig already rejects an
+	// enabled pilot with no scope, but tests/direct callers and hot config paths
+	// can reach here with a raw struct. The engine's filterPilotScope admits the
+	// whole queue when both allow-lists are empty, which would commit the entire
+	// backlog to state.json; refuse instead.
+	if historyExecMode(hl.Mode) == history.ModePilot &&
+		len(hl.PilotMonths) == 0 && len(hl.PilotChats) == 0 {
+		return nil, errors.New("enkeep-memory: history_lane mode=pilot requires pilot_months or pilot_chats scope; refusing to process the full backlog")
+	}
 
 	hs, err := a.historyStore()
 	if err != nil {
@@ -285,6 +322,8 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 		InWindow:             func(at time.Time) bool { return hl.InWindow(at, loc) },
 		YieldCheck:           a.historyYieldCheck,
 		VacantSlots:          nil, // tier-2 vacancy signal stays off until the W4 slot projection is wired
+		PilotMonths:          hl.PilotMonths,
+		PilotChats:           hl.PilotChats,
 		Corrections:          corrections,
 		Aliases:              nil,
 		Sink:                 sink,

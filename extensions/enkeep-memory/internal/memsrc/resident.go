@@ -2976,12 +2976,45 @@ func Core15RuleBytes(cs []Candidate) int {
 // Core15RuleBytes today; the separate helper keeps the outer invariant explicit.
 func Core15TotalBytes(cs []Candidate) int { return Core15RuleBytes(cs) }
 
+// core15OtherSectionTag reports the leading non-hard section tag of a rendered
+// core line ("[界]", "[画]", "[原]", "[契]", "[热]" and the legacy Chinese
+// bracket forms), or "" when the line has no such prefix. A line carrying one of
+// these belongs to another layer and must never receive a [硬] prefix.
+func core15OtherSectionTag(text string) string {
+	t := strings.TrimSpace(text)
+	for _, tag := range []string{
+		GuardrailTag, ProfileTag, PrincipleTag, "[契]", "[热]",
+		"【边界】", "【护栏】", "【画像】", "【原则】",
+	} {
+		if strings.HasPrefix(t, tag) {
+			return tag
+		}
+	}
+	return ""
+}
+
 // core15IsHardMarked reports whether c belongs to the hard-rule layer: the Hard flag
 // (a ledger rule projected with status="hard", including violation-promoted extracted
 // rules) or a leading [硬] marker already present in the rendered line (hard rules
 // produced by overview/state carriers).
+//
+// The anti-misread guardrail layer is excluded FIRST: production assembly can project
+// a kind="guardrail", status="hard" ledger boundary with Bucket=BucketGuardrail,
+// GuardrailExempt=true, a "[界]" line AND Hard=true (and SeedConfirmed=true). Such a
+// line is a [界] boundary, not a [硬] hard rule; counting it as hard would both
+// saturate the floor quota with guardrails (disabling the swap for real hard rules)
+// and make tag alignment emit a "[硬] [界]" double tag.
 func core15IsHardMarked(c Candidate) bool {
-	return c.Hard || strings.HasPrefix(strings.TrimSpace(c.Text), hardTagPrefix)
+	t := strings.TrimSpace(c.Text)
+	// The [界] anti-misread layer owns the line even when its ledger carrier has
+	// status="hard" and Hard=true; reclassifying it as a hard rule would saturate
+	// the floor quota with guardrails and make tag alignment emit a "[硬] [界]"
+	// double tag. Other non-hard section prefixes ("[契]", "[画]", "[原]", ...)
+	// likewise keep their layer.
+	if core15IsGuardrail(c) || core15OtherSectionTag(t) != "" {
+		return false
+	}
+	return c.Hard || strings.HasPrefix(t, hardTagPrefix) || strings.HasPrefix(t, "【硬】")
 }
 
 // core15ProtectedHard is the generic hard-rule floor class. It covers every ACTIVE hard
@@ -3157,30 +3190,59 @@ func SelectCore15(cands []Candidate) []Candidate {
 
 	chosen := core15QuotaCut(pool)
 	core15ApplyHardTags(chosen)
-	// Byte-cap trimming is floor-aware: drop the lowest-priority tail line that is
-	// not a protected hard rule first, so the quota guarantee survives budget pressure.
-	dropTailForBytes := func() bool {
-		for i := len(chosen) - 1; i >= 0; i-- {
-			if core15ProtectedHard(chosen[i]) {
+	// Byte caps are inviolable hard invariants. Tiered tail removal protects
+	// user pins and the hard-rule floor as long as possible; only a single
+	// oversize surviving line is clipped UTF-8-safely.
+	chosen = core15EnforceByteCap(chosen, Core15RuleBudgetBytes)
+	chosen = core15EnforceByteCap(chosen, Core15TotalBudgetBytes)
+	return chosen
+}
+
+// core15ByteTailIndex selects the index of the lowest-priority line to remove
+// when a core15 byte cap is exceeded. The tiered policy is:
+//
+//  1. the tail-most line that is neither user-Pinned nor a protected hard rule
+//     (ordinary cascade tail; the quota floor and pins survive budget pressure);
+//  2. the tail-most line that is not Pinned (under extreme size pressure a
+//     protected hard rule may be dropped before any user pin);
+//  3. the tail-most line overall (every remaining line is Pinned: the byte cap
+//     is an inviolable invariant and outranks pin retention in this pathological
+//     case).
+//
+// It returns -1 only for an empty set.
+func core15ByteTailIndex(chosen []Candidate) int {
+	for i := len(chosen) - 1; i >= 0; i-- {
+		c := chosen[i]
+		if !c.Pinned && !core15ProtectedHard(c) {
+			return i
+		}
+	}
+	for i := len(chosen) - 1; i >= 0; i-- {
+		if !chosen[i].Pinned {
+			return i
+		}
+	}
+	if len(chosen) > 0 {
+		return len(chosen) - 1
+	}
+	return -1
+}
+
+// core15EnforceByteCap shrinks chosen until its rendered wire measure is at
+// most budget bytes, removing one tier-selected tail line per iteration. When a
+// single line remains and itself exceeds the budget it is clipped UTF-8-safely
+// to budget-residentOverhead so the returned roster always satisfies the cap.
+func core15EnforceByteCap(chosen []Candidate, budget int) []Candidate {
+	for Core15RuleBytes(chosen) > budget {
+		if len(chosen) > 1 {
+			if idx := core15ByteTailIndex(chosen); idx >= 0 {
+				chosen = append(chosen[:idx], chosen[idx+1:]...)
 				continue
 			}
-			chosen = append(chosen[:i], chosen[i+1:]...)
-			return true
 		}
-		return false
-	}
-	for Core15RuleBytes(chosen) > Core15RuleBudgetBytes {
-		if len(chosen) > 1 && dropTailForBytes() {
-			continue
+		if len(chosen) == 1 {
+			chosen[0].Text = clipUTF8Bytes(chosen[0].Text, budget-residentOverhead)
 		}
-		chosen[0].Text = clipUTF8Bytes(chosen[0].Text, Core15RuleBudgetBytes-residentOverhead)
-		break
-	}
-	for Core15TotalBytes(chosen) > Core15TotalBudgetBytes {
-		if len(chosen) > 1 && dropTailForBytes() {
-			continue
-		}
-		chosen[0].Text = clipUTF8Bytes(chosen[0].Text, Core15TotalBudgetBytes-residentOverhead)
 		break
 	}
 	return chosen

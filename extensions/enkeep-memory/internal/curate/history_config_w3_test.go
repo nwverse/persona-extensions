@@ -5,6 +5,7 @@ package curate
 // gate. All values are synthetic; no deployment model id or personal data appears.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -224,5 +225,82 @@ func TestHistoryLaneW3ParseConfigNewBlock(t *testing.T) {
 	if dh.Mode != HistoryModeShadow || dh.Effort != HistoryEffortLow ||
 		dh.MaxTokens != DefaultHistoryMaxTokens || dh.MaxConcurrency != 2 || dh.MaxRPM != 8 {
 		t.Fatalf("omitted W3 fields should default: %+v", dh)
+	}
+}
+
+// TestHistoryLanePilotScopeValidation is the P1-1 config-side regression: an
+// enabled pilot with no month/chat scope is refused (the engine would otherwise
+// admit the whole backlog), while shadow/active and a properly scoped pilot pass.
+func TestHistoryLanePilotScopeValidation(t *testing.T) {
+	emptyPilot := DefaultHistoryLane()
+	emptyPilot.Enabled = true
+	emptyPilot.Mode = HistoryModePilot
+	if err := emptyPilot.Validate(); err == nil {
+		t.Fatal("enabled mode=pilot with empty pilot_months/pilot_chats must fail Validate")
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"enabled":true,"mode":"pilot"}}`)); err == nil {
+		t.Fatal("ParseConfig must reject an unscoped pilot")
+	}
+
+	// Shadow does not require a scope.
+	shadow := DefaultHistoryLane()
+	shadow.Enabled = true
+	shadow.Mode = HistoryModeShadow
+	if err := shadow.Validate(); err != nil {
+		t.Fatalf("shadow must not require pilot scope: %v", err)
+	}
+
+	// A malformed month in an otherwise scoped pilot is refused.
+	scoped := DefaultHistoryLane()
+	scoped.Enabled = true
+	scoped.Mode = HistoryModePilot
+	scoped.PilotMonths = []string{"2024-03", "bad"}
+	scoped.PilotChats = []string{"chat-1"}
+	if err := scoped.Validate(); err == nil {
+		t.Fatal("a malformed pilot month must fail Validate")
+	}
+
+	// A clean scoped pilot validates and Normalize trims/dedups/caps.
+	clean := DefaultHistoryLane()
+	clean.Enabled = true
+	clean.Mode = HistoryModePilot
+	clean.PilotMonths = []string{"2024-03", "2025-09", "2024-03", " 2025-09 "}
+	clean.PilotChats = []string{"chat-1", "chat-2", "chat-1", "  chat-2 "}
+	if err := clean.Validate(); err != nil {
+		t.Fatalf("clean scoped pilot should validate: %v", err)
+	}
+	n := clean.Normalize()
+	if len(n.PilotMonths) != 2 || n.PilotMonths[0] != "2024-03" || n.PilotMonths[1] != "2025-09" {
+		t.Errorf("pilot months normalize = %v, want [2024-03 2025-09]", n.PilotMonths)
+	}
+	if len(n.PilotChats) != 2 || n.PilotChats[0] != "chat-1" || n.PilotChats[1] != "chat-2" {
+		t.Errorf("pilot chats normalize = %v, want [chat-1 chat-2]", n.PilotChats)
+	}
+
+	// Invalid month format and over-cap lists are refused.
+	badMonth := DefaultHistoryLane()
+	badMonth.Enabled = true
+	badMonth.Mode = HistoryModePilot
+	badMonth.PilotMonths = []string{"2024-13"}
+	if err := badMonth.Validate(); err == nil {
+		t.Error("pilot month 2024-13 must fail validation")
+	}
+	tooManyMonths := DefaultHistoryLane()
+	tooManyMonths.Enabled = true
+	tooManyMonths.Mode = HistoryModePilot
+	for i := 0; i < HistoryPilotMaxMonths+1; i++ {
+		tooManyMonths.PilotMonths = append(tooManyMonths.PilotMonths, fmt.Sprintf("2025-%02d", i%12+1))
+	}
+	if err := tooManyMonths.Validate(); err == nil {
+		t.Errorf("more than %d pilot months must fail validation", HistoryPilotMaxMonths)
+	}
+	tooManyChats := DefaultHistoryLane()
+	tooManyChats.Enabled = true
+	tooManyChats.Mode = HistoryModePilot
+	for i := 0; i < HistoryPilotMaxChats+1; i++ {
+		tooManyChats.PilotChats = append(tooManyChats.PilotChats, fmt.Sprintf("chat-%03d", i))
+	}
+	if err := tooManyChats.Validate(); err == nil {
+		t.Errorf("more than %d pilot chats must fail validation", HistoryPilotMaxChats)
 	}
 }

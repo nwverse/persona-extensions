@@ -81,6 +81,8 @@ type historyConfigSummary struct {
 	Windows          []string `json:"windows"`
 	Sources          []string `json:"sources"`
 	HistoryHorizon   string   `json:"history_horizon,omitempty"`
+	PilotMonths      []string `json:"pilot_months"`
+	PilotChatsCount  int      `json:"pilot_chats_count"`
 }
 
 func newHistoryConfigSummary(hl curate.HistoryLaneConfig, source string) historyConfigSummary {
@@ -101,6 +103,8 @@ func newHistoryConfigSummary(hl curate.HistoryLaneConfig, source string) history
 		Windows:          hl.Windows,
 		Sources:          hl.Sources,
 		HistoryHorizon:   hl.HistoryHorizon,
+		PilotMonths:      hl.PilotMonths,
+		PilotChatsCount:  len(hl.PilotChats),
 	}
 }
 

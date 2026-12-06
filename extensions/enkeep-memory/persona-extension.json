@@ -526,7 +526,9 @@
           "max_rpm": 8,
           "max_calls_per_night": 800,
           "max_bytes_per_night": 31457280,
-          "max_days_per_night": 60
+          "max_days_per_night": 60,
+          "pilot_months": [],
+          "pilot_chats": []
         },
         "properties": {
           "enabled": {
@@ -650,6 +652,28 @@
             "default": 60,
             "minimum": 0,
             "maximum": 1000
+          },
+          "pilot_months": {
+            "type": "array",
+            "title": "试点月份 / Pilot months",
+            "description": "mode=pilot 时仅处理这些 YYYY-MM 月份（严格匹配，最多 24 个，自动去重）；与 pilot_chats 至少填写一项。空范围的 pilot 会被配置校验与运行时双重拒绝，防止把全量历史写入状态。 / Pilot-only YYYY-MM months (max 24, deduped); at least one of pilot_months/pilot_chats is required for mode=pilot.",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+            },
+            "default": [],
+            "maxItems": 24
+          },
+          "pilot_chats": {
+            "type": "array",
+            "title": "试点会话 / Pilot chats",
+            "description": "mode=pilot 时仅处理这些知识库会话 id（精确匹配，每项最长 128，最多 64 个，自动去重）；与 pilot_months 至少填写一项。状态输出只报告数量，不回显会话名。 / Pilot-only KB chat ids (max 64, deduped); at least one pilot scope is required for mode=pilot.",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "default": [],
+            "maxItems": 64
           }
         }
       }
