@@ -48,3 +48,15 @@ List your own commands, such as `/todo` and `/note`, in **/命令 Hook** (`comma
 ## Pushes
 
 Turn on the channel's "Send notifications here too" (推送也发到这里) or "Sync main chat" (同步主对话) switch in the app to get what comes after an answer, such as a background task's report. Pushes go only to your own Feishu chat with yourself, never to a group or anybody else's chat, and end with the AI-answer marker.
+
+## Scoped Agent communication (0.4.16)
+
+The `outbound_send` connector capability integrates with the hub's owner-approved sender flow and scoped Agent communication grants ([core integration](https://github.com/nwverse/persona/pull/22499)). Adding this capability may require approving the extension upgrade. It does not enable the hub's default-off Agent communication setting or create a grant.
+
+`connector.outbound.prepare` is read-only: it verifies an **existing conversation id**, offers the signed-in user identity, and classifies the verified destination as `owner_dm` or `group`. It never creates a private chat from a person id, searches for a substitute, or guesses from cached messages. Unknown targets and signed-out accounts return a disabled option. Use a conversation id from `larkx_chats`; person ids from search are not conversation ids.
+
+`connector.outbound.send` rechecks the selected account, destination and chat scope, then sends once per `request_key`. Claims and confirmed delivery references survive restarts in the existing extension database. A missing response or message id is `unknown`; that request is never resent automatically. Reusing a confirmed key for different content is refused. Explicit numeric person mentions are supported; everyone mentions, quoted replies and thread replies are refused by this transport. Existing phone-confirmed tools and `/agent` replies retain their behavior.
+
+The hub checks the exact Agent session, recipient allowlist, expiry, revocation, task lifetime and group permission before calling this transport and records its audit. The connector does not create or enlarge grants. `thread.page` already reads the conversation's locally received messages, including new long-connection events; it does not mark messages read. It is not a promise of an immediate remote-history refresh during connection loss.
+
+Tests use synthetic backends only. Installing, activating the hub setting, creating a grant and sending to a real recipient are separate owner-approved steps; source/mock test success is not live end-to-end acceptance.

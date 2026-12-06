@@ -35,6 +35,7 @@
           "archive",
           "login",
           "threads",
+          "outbound_send",
           "fallback"
         ],
         "confirm_always": [
