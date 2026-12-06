@@ -47,7 +47,7 @@ func validID(id string) error {
 
 func validModel(model string) error {
 	if !modelPattern.MatchString(model) {
-		return errors.New("invalid model id; use one from cursor_cloud_models or \"default\"")
+		return errors.New("invalid model id; use one from cursorcloud_models or \"default\"")
 	}
 	return nil
 }
@@ -111,7 +111,7 @@ func validPrompt(text string) error {
 
 func validArtifactPath(path string) error {
 	if !strings.HasPrefix(path, "/") || len(path) > 1024 || strings.Contains(path, "..") || strings.ContainsAny(path, "\x00\r\n") {
-		return errors.New("artifact path must be an absolutePath from cursor_cloud_artifacts")
+		return errors.New("artifact path must be an absolutePath from cursorcloud_artifacts")
 	}
 	return nil
 }

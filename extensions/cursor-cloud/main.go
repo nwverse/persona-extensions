@@ -33,5 +33,5 @@ func program(a *app) ext.Program {
 			pageUI: {Render: a.render, Action: a.action},
 			cardUI: {Render: a.render},
 		},
-		Namespaces: map[string]ext.Handler{"connector": a.connector}}
+		Namespaces: map[string]ext.Handler{"connector": a.connector, "settings": a.settings}}
 }

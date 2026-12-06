@@ -171,18 +171,18 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("network: %v", m.Permissions.Network)
 	}
 	conn := m.Contributes.Connectors[0]
-	if conn.ID != connectorID || !slices.Equal(conn.Capabilities, []string{"status", "tools", "actions"}) || !slices.Equal(conn.AgentTools, []string{"cursor_cloud_*"}) {
+	if conn.ID != connectorID || !slices.Equal(conn.Capabilities, []string{"status", "tools", "actions"}) || !slices.Equal(conn.AgentTools, []string{"cursorcloud_*"}) {
 		t.Fatalf("connector: %+v", conn)
 	}
 	var actions []string
 	for _, a := range actionTools {
 		actions = append(actions, a.Name)
 	}
-	if !slices.Equal(conn.ConfirmAlways, actions) || !slices.Equal(actions, []string{"cursor_cloud_launch", "cursor_cloud_followup", "cursor_cloud_stop", "cursor_cloud_delete"}) {
+	if !slices.Equal(conn.ConfirmAlways, actions) || !slices.Equal(actions, []string{"cursorcloud_launch", "cursorcloud_followup", "cursorcloud_stop", "cursorcloud_delete"}) {
 		t.Fatalf("every state change must be confirmed: confirm_always %v, actions %v", conn.ConfirmAlways, actions)
 	}
 	for _, r := range readTools {
-		if slices.Contains(conn.ConfirmAlways, r.Name) || !strings.HasPrefix(r.Name, "cursor_cloud_") {
+		if slices.Contains(conn.ConfirmAlways, r.Name) || !strings.HasPrefix(r.Name, "cursorcloud_") {
 			t.Fatalf("read tool %s", r.Name)
 		}
 	}
@@ -216,14 +216,14 @@ func TestBasicAuthAndEveryReadEndpoint(t *testing.T) {
 		want string
 		path string
 	}{
-		{"cursor_cloud_me", map[string]any{}, "Synthetic key", "/v0/me"},
-		{"cursor_cloud_models", nil, "composer-2", "/v0/models"},
-		{"cursor_cloud_repositories", map[string]any{}, testRepo, "/v0/repositories"},
-		{"cursor_cloud_list", map[string]any{"limit": 2}, "next_cursor: page-2", "/v0/agents"},
-		{"cursor_cloud_get", map[string]any{"id": agentID}, "status: RUNNING", "/v0/agents/" + agentID},
-		{"cursor_cloud_conversation", map[string]any{"id": agentID}, "untrusted", "/v0/agents/" + agentID + "/conversation"},
-		{"cursor_cloud_artifacts", map[string]any{"id": agentID}, "/opt/cursor/artifacts/screenshot.png", "/v0/agents/" + agentID + "/artifacts"},
-		{"cursor_cloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/cursor/artifacts/screenshot.png"}, "https://artifacts.example.com/", "/v0/agents/" + agentID + "/artifacts/download"},
+		{"cursorcloud_me", map[string]any{}, "Synthetic key", "/v0/me"},
+		{"cursorcloud_models", nil, "composer-2", "/v0/models"},
+		{"cursorcloud_repositories", map[string]any{}, testRepo, "/v0/repositories"},
+		{"cursorcloud_list", map[string]any{"limit": 2}, "next_cursor: page-2", "/v0/agents"},
+		{"cursorcloud_get", map[string]any{"id": agentID}, "status: RUNNING", "/v0/agents/" + agentID},
+		{"cursorcloud_conversation", map[string]any{"id": agentID}, "untrusted", "/v0/agents/" + agentID + "/conversation"},
+		{"cursorcloud_artifacts", map[string]any{"id": agentID}, "/opt/cursor/artifacts/screenshot.png", "/v0/agents/" + agentID + "/artifacts"},
+		{"cursorcloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/cursor/artifacts/screenshot.png"}, "https://artifacts.example.com/", "/v0/agents/" + agentID + "/artifacts/download"},
 	}
 	for _, c := range cases {
 		text, err := call(t, a, c.tool, c.args)
@@ -246,7 +246,7 @@ func TestBasicAuthAndEveryReadEndpoint(t *testing.T) {
 	if q := reqs[len(reqs)-1].Query; q != "path=%2Fopt%2Fcursor%2Fartifacts%2Fscreenshot.png" {
 		t.Fatalf("download query %q", q)
 	}
-	if text, _ := call(t, a, "cursor_cloud_list", map[string]any{"cursor": "page-2", "pr_url": testRepo + "/pull/1"}); !strings.Contains(text, agentID3) {
+	if text, _ := call(t, a, "cursorcloud_list", map[string]any{"cursor": "page-2", "pr_url": testRepo + "/pull/1"}); !strings.Contains(text, agentID3) {
 		t.Fatal(text)
 	}
 	if q := f.reqs()[len(f.reqs())-1].Query; !strings.Contains(q, "cursor=page-2") || !strings.Contains(q, "prUrl=https%3A%2F%2Fgithub.com%2Fexample%2Fdemo%2Fpull%2F1") {
@@ -254,10 +254,10 @@ func TestBasicAuthAndEveryReadEndpoint(t *testing.T) {
 	}
 	// The repositories list is cached: Cursor allows 5 calls a minute.
 	before := len(f.reqs())
-	if _, err := call(t, a, "cursor_cloud_repositories", nil); err != nil || len(f.reqs()) != before {
+	if _, err := call(t, a, "cursorcloud_repositories", nil); err != nil || len(f.reqs()) != before {
 		t.Fatalf("repositories not cached: %v", err)
 	}
-	if _, err := call(t, a, "cursor_cloud_repositories", map[string]any{"refresh": true}); err != nil || len(f.reqs()) != before+1 {
+	if _, err := call(t, a, "cursorcloud_repositories", map[string]any{"refresh": true}); err != nil || len(f.reqs()) != before+1 {
 		t.Fatalf("refresh ignored: %v", err)
 	}
 	if a.status()["state"] != "ok" {
@@ -268,7 +268,7 @@ func TestBasicAuthAndEveryReadEndpoint(t *testing.T) {
 func TestWrongKeyIsNotSignedInAndNeverEchoed(t *testing.T) {
 	f := newFakeCursor(t)
 	a := f.app("key_wrong_synthetic_value")
-	_, err := call(t, a, "cursor_cloud_me", nil)
+	_, err := call(t, a, "cursorcloud_me", nil)
 	if !errors.Is(err, errToken) {
 		t.Fatal(err)
 	}
@@ -280,10 +280,10 @@ func TestWrongKeyIsNotSignedInAndNeverEchoed(t *testing.T) {
 func TestMissingKeySendsNothing(t *testing.T) {
 	f := newFakeCursor(t)
 	a := f.app("")
-	if _, err := call(t, a, "cursor_cloud_list", nil); !errors.Is(err, errNoKey) {
+	if _, err := call(t, a, "cursorcloud_list", nil); !errors.Is(err, errNoKey) {
 		t.Fatal(err)
 	}
-	if _, err := do(t, a, "r1", "cursor_cloud_stop", map[string]any{"id": agentID}); !errors.Is(err, errNoKey) {
+	if _, err := do(t, a, "r1", "cursorcloud_stop", map[string]any{"id": agentID}); !errors.Is(err, errNoKey) {
 		t.Fatal(err)
 	}
 	if len(f.reqs()) != 0 {
@@ -294,7 +294,7 @@ func TestMissingKeySendsNothing(t *testing.T) {
 	}
 	for _, contribution := range []string{pageUI, cardUI} {
 		v, err := a.render(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Contribution: contribution, Locale: "en"}})
-		if err != nil || !strings.Contains(v.Sections[0].Items[0].Title, "API key") {
+		if err != nil || !strings.Contains(v.Sections[0].Items[0].Title+v.Sections[0].Items[0].Detail, "API key") {
 			t.Fatalf("%s: %v %+v", contribution, err, v)
 		}
 		if err := wire.CheckView(v); err != nil {
@@ -314,7 +314,7 @@ func TestKeyIsRedactedFromErrorsStatusAndLogs(t *testing.T) {
 		fmt.Fprintf(w, `{"error":{"code":"validation_error","message":"bad key %s token %s"}}`, testKey, token)
 	})
 	a := f.app(testKey)
-	raw, _ := json.Marshal(map[string]any{"name": "cursor_cloud_get", "args": map[string]any{"id": agentID}})
+	raw, _ := json.Marshal(map[string]any{"name": "cursorcloud_get", "args": map[string]any{"id": agentID}})
 	_, err := a.connector(t.Context(), "tools.call", raw)
 	if err == nil || !strings.Contains(err.Error(), "validation_error") {
 		t.Fatal(err)
@@ -346,17 +346,17 @@ func TestRedirectsAreRefusedAndKeyStaysOnHost(t *testing.T) {
 		http.Redirect(w, r, other.URL+"/v0/models", http.StatusTemporaryRedirect)
 	})
 	a := f.app(testKey)
-	if _, err := call(t, a, "cursor_cloud_models", nil); !errors.Is(err, errRedirect) {
+	if _, err := call(t, a, "cursorcloud_models", nil); !errors.Is(err, errRedirect) {
 		t.Fatalf("redirect not refused: %v", err)
 	}
 	// The artifact link points elsewhere; it is returned, never fetched.
-	if _, err := call(t, a, "cursor_cloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/cursor/artifacts/screenshot.png"}); err != nil {
+	if _, err := call(t, a, "cursorcloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/cursor/artifacts/screenshot.png"}); err != nil {
 		t.Fatal(err)
 	}
 	f.set("GET /v0/agents/"+agentID+"/artifacts/download", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"url":%q,"expiresAt":"2026-01-15T11:17:00Z"}`, "http://artifacts.example.com/x")
 	})
-	if _, err := call(t, a, "cursor_cloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/cursor/artifacts/x"}); err == nil {
+	if _, err := call(t, a, "cursorcloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/cursor/artifacts/x"}); err == nil {
 		t.Fatal("a non-https artifact link was returned")
 	}
 	mu.Lock()
@@ -396,10 +396,10 @@ func TestProxy(t *testing.T) {
 	f := newFakeCursor(t)
 	c := newClient(f.srv.URL, testKey, "socks5://user:s3cretpw@proxy.example.com:1080")
 	a := &app{client: c, receipts: newWriteStore("")}
-	if _, err := call(t, a, "cursor_cloud_me", nil); err == nil || strings.Contains(err.Error(), "s3cretpw") {
+	if _, err := call(t, a, "cursorcloud_me", nil); err == nil || strings.Contains(err.Error(), "s3cretpw") {
 		t.Fatalf("bad proxy: %v", err)
 	}
-	if _, err := do(t, a, "r1", "cursor_cloud_stop", map[string]any{"id": agentID}); err == nil {
+	if _, err := do(t, a, "r1", "cursorcloud_stop", map[string]any{"id": agentID}); err == nil {
 		t.Fatal("bad proxy write accepted")
 	}
 	if len(f.reqs()) != 0 {
@@ -426,17 +426,17 @@ func TestToolInputValidation(t *testing.T) {
 		tool string
 		args any
 	}{
-		{"cursor_cloud_get", map[string]any{"id": "../me"}},
-		{"cursor_cloud_get", map[string]any{"id": "bc_1/stop"}},
-		{"cursor_cloud_get", map[string]any{"id": ""}},
-		{"cursor_cloud_get", map[string]any{"id": agentID, "extra": 1}},
-		{"cursor_cloud_list", map[string]any{"limit": 101}},
-		{"cursor_cloud_list", map[string]any{"cursor": "a b"}},
-		{"cursor_cloud_list", map[string]any{"pr_url": "http://github.com/example/demo/pull/1"}},
-		{"cursor_cloud_conversation", map[string]any{"id": agentID, "limit": 0.5}},
-		{"cursor_cloud_artifact_url", map[string]any{"id": agentID, "path": "relative.png"}},
-		{"cursor_cloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/../etc/passwd"}},
-		{"cursor_cloud_nope", nil},
+		{"cursorcloud_get", map[string]any{"id": "../me"}},
+		{"cursorcloud_get", map[string]any{"id": "bc_1/stop"}},
+		{"cursorcloud_get", map[string]any{"id": ""}},
+		{"cursorcloud_get", map[string]any{"id": agentID, "extra": 1}},
+		{"cursorcloud_list", map[string]any{"limit": 101}},
+		{"cursorcloud_list", map[string]any{"cursor": "a b"}},
+		{"cursorcloud_list", map[string]any{"pr_url": "http://github.com/example/demo/pull/1"}},
+		{"cursorcloud_conversation", map[string]any{"id": agentID, "limit": 0.5}},
+		{"cursorcloud_artifact_url", map[string]any{"id": agentID, "path": "relative.png"}},
+		{"cursorcloud_artifact_url", map[string]any{"id": agentID, "path": "/opt/../etc/passwd"}},
+		{"cursorcloud_nope", nil},
 	}
 	for _, b := range bad {
 		if _, err := call(t, a, b.tool, b.args); err == nil {
@@ -447,22 +447,22 @@ func TestToolInputValidation(t *testing.T) {
 		name string
 		args any
 	}{
-		{"cursor_cloud_launch", map[string]any{"repository": testRepo}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": "https://user:pw@github.com/example/demo"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": "http://github.com/example/demo"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": "https://github.com/example"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "ref": "main..evil"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "branch_name": "-rf"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "model": "bad model"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "pr_url": testRepo + "/pull/1"}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "auto_branch": false}},
-		{"cursor_cloud_launch", map[string]any{"prompt": "x\x00", "repository": testRepo}},
-		{"cursor_cloud_launch", map[string]any{"prompt": strings.Repeat("x", maxPrompt+1), "repository": testRepo}},
-		{"cursor_cloud_followup", map[string]any{"id": agentID, "prompt": "  "}},
-		{"cursor_cloud_stop", map[string]any{"id": "bc 1"}},
-		{"cursor_cloud_delete", map[string]any{}},
-		{"cursor_cloud_unknown", map[string]any{"id": agentID}},
+		{"cursorcloud_launch", map[string]any{"repository": testRepo}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": "https://user:pw@github.com/example/demo"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": "http://github.com/example/demo"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": "https://github.com/example"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "ref": "main..evil"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "branch_name": "-rf"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "model": "bad model"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "pr_url": testRepo + "/pull/1"}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x", "repository": testRepo, "auto_branch": false}},
+		{"cursorcloud_launch", map[string]any{"prompt": "x\x00", "repository": testRepo}},
+		{"cursorcloud_launch", map[string]any{"prompt": strings.Repeat("x", maxPrompt+1), "repository": testRepo}},
+		{"cursorcloud_followup", map[string]any{"id": agentID, "prompt": "  "}},
+		{"cursorcloud_stop", map[string]any{"id": "bc 1"}},
+		{"cursorcloud_delete", map[string]any{}},
+		{"cursorcloud_unknown", map[string]any{"id": agentID}},
 	}
 	for _, b := range badActions {
 		raw, _ := json.Marshal(map[string]any{"name": b.name, "args": b.args})
@@ -473,7 +473,7 @@ func TestToolInputValidation(t *testing.T) {
 			t.Errorf("do %s %v accepted", b.name, b.args)
 		}
 	}
-	if _, err := a.connector(t.Context(), "actions.do", []byte(`{"name":"cursor_cloud_stop","args":{"id":"`+agentID+`"}}`)); err == nil {
+	if _, err := a.connector(t.Context(), "actions.do", []byte(`{"name":"cursorcloud_stop","args":{"id":"`+agentID+`"}}`)); err == nil {
 		t.Fatal("actions.do without request_id accepted")
 	}
 	if n := len(f.reqs()); n != 0 {
@@ -485,7 +485,7 @@ func TestLaunchDefaultsAndBody(t *testing.T) {
 	f := newFakeCursor(t)
 	a := f.app(testKey)
 	// The manifest default for auto_create_pr is true.
-	text, err := do(t, a, "launch-1", "cursor_cloud_launch", map[string]any{"prompt": "Translate docs/ into Japanese", "repository": testRepo})
+	text, err := do(t, a, "launch-1", "cursorcloud_launch", map[string]any{"prompt": "Translate docs/ into Japanese", "repository": testRepo})
 	if err != nil || !strings.Contains(text, agentID) || !strings.Contains(text, "https://cursor.com/agents?id=") {
 		t.Fatalf("%q %v", text, err)
 	}
@@ -497,7 +497,7 @@ func TestLaunchDefaultsAndBody(t *testing.T) {
 	// Configured defaults fill model and ref; explicit arguments win.
 	no := false
 	a.cfg = config{DefaultModel: "composer-2", DefaultRef: "develop", DefaultAutoCreatePR: &no}
-	if _, err := do(t, a, "launch-2", "cursor_cloud_launch", map[string]any{"prompt": "Add i18n keys", "repository": testRepo, "branch_name": "feature/i18n"}); err != nil {
+	if _, err := do(t, a, "launch-2", "cursorcloud_launch", map[string]any{"prompt": "Add i18n keys", "repository": testRepo, "branch_name": "feature/i18n"}); err != nil {
 		t.Fatal(err)
 	}
 	last = f.reqs()[len(f.reqs())-1]
@@ -505,7 +505,7 @@ func TestLaunchDefaultsAndBody(t *testing.T) {
 	if !jsonEqual(last.Body, want) {
 		t.Fatalf("%v", last.Body)
 	}
-	if _, err := do(t, a, "launch-3", "cursor_cloud_launch", map[string]any{"prompt": "Review", "pr_url": testRepo + "/pull/1", "model": "default", "auto_create_pr": true, "auto_branch": false, "open_as_cursor_github_app": true, "skip_reviewer_request": true}); err != nil {
+	if _, err := do(t, a, "launch-3", "cursorcloud_launch", map[string]any{"prompt": "Review", "pr_url": testRepo + "/pull/1", "model": "default", "auto_create_pr": true, "auto_branch": false, "open_as_cursor_github_app": true, "skip_reviewer_request": true}); err != nil {
 		t.Fatal(err)
 	}
 	last = f.reqs()[len(f.reqs())-1]
@@ -513,7 +513,7 @@ func TestLaunchDefaultsAndBody(t *testing.T) {
 	if !jsonEqual(last.Body, want) {
 		t.Fatalf("%v", last.Body)
 	}
-	raw, _ := json.Marshal(map[string]any{"name": "cursor_cloud_launch", "args": map[string]any{"prompt": "Add i18n keys", "repository": testRepo}})
+	raw, _ := json.Marshal(map[string]any{"name": "cursorcloud_launch", "args": map[string]any{"prompt": "Add i18n keys", "repository": testRepo}})
 	out, err := a.connector(t.Context(), "actions.describe", raw)
 	summary := out.(map[string]any)["summary"].(string)
 	if err != nil || !strings.Contains(summary, testRepo) || !strings.Contains(summary, "develop") || !strings.Contains(summary, "composer-2") || !strings.Contains(summary, "Open a PR when done: no") {
@@ -536,12 +536,12 @@ func TestWritesAndIdempotentReceipts(t *testing.T) {
 	}
 	a := &app{client: newClient(f.srv.URL, testKey, ""), receipts: store}
 	for _, c := range []struct{ name, method, path string }{
-		{"cursor_cloud_followup", "POST", "/v0/agents/" + agentID + "/followup"},
-		{"cursor_cloud_stop", "POST", "/v0/agents/" + agentID + "/stop"},
-		{"cursor_cloud_delete", "DELETE", "/v0/agents/" + agentID},
+		{"cursorcloud_followup", "POST", "/v0/agents/" + agentID + "/followup"},
+		{"cursorcloud_stop", "POST", "/v0/agents/" + agentID + "/stop"},
+		{"cursorcloud_delete", "DELETE", "/v0/agents/" + agentID},
 	} {
 		args := map[string]any{"id": agentID}
-		if c.name == "cursor_cloud_followup" {
+		if c.name == "cursorcloud_followup" {
 			args["prompt"] = "Also update the changelog"
 		}
 		first, err := do(t, a, "req-"+c.name, c.name, args)
@@ -553,7 +553,7 @@ func TestWritesAndIdempotentReceipts(t *testing.T) {
 		if last.Method != c.method || last.Path != c.path {
 			t.Fatalf("%s sent %s %s", c.name, last.Method, last.Path)
 		}
-		if c.name == "cursor_cloud_followup" && !jsonEqual(last.Body, map[string]any{"prompt": map[string]any{"text": "Also update the changelog"}}) {
+		if c.name == "cursorcloud_followup" && !jsonEqual(last.Body, map[string]any{"prompt": map[string]any{"text": "Also update the changelog"}}) {
 			t.Fatal(last.Body)
 		}
 		again, err := do(t, a, "req-"+c.name, c.name, args)
@@ -561,7 +561,7 @@ func TestWritesAndIdempotentReceipts(t *testing.T) {
 			t.Fatalf("replay of %s sent again: %v", c.name, err)
 		}
 	}
-	if _, err := do(t, a, "req-cursor_cloud_stop", "cursor_cloud_stop", map[string]any{"id": agentID2}); err == nil {
+	if _, err := do(t, a, "req-cursorcloud_stop", "cursorcloud_stop", map[string]any{"id": agentID2}); err == nil {
 		t.Fatal("a request id was reused for other parameters")
 	}
 	// Receipts survive a restart and store no prompt text.
@@ -578,19 +578,19 @@ func TestWritesAndIdempotentReceipts(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		fmt.Fprint(w, `{"error":{"code":"agent_not_running","message":"agent is not running"}}`)
 	})
-	if _, err := do(t, a, "stop-2", "cursor_cloud_stop", map[string]any{"id": agentID}); err == nil || !strings.Contains(err.Error(), "agent_not_running") {
+	if _, err := do(t, a, "stop-2", "cursorcloud_stop", map[string]any{"id": agentID}); err == nil || !strings.Contains(err.Error(), "agent_not_running") {
 		t.Fatal(err)
 	}
 	f.set("POST /v0/agents/"+agentID+"/stop", nil)
-	if _, err := do(t, a, "stop-2", "cursor_cloud_stop", map[string]any{"id": agentID}); err != nil {
+	if _, err := do(t, a, "stop-2", "cursorcloud_stop", map[string]any{"id": agentID}); err != nil {
 		t.Fatalf("retry after a definite failure: %v", err)
 	}
 	f.set("POST /v0/agents/"+agentID+"/stop", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) })
-	if _, err := do(t, a, "stop-3", "cursor_cloud_stop", map[string]any{"id": agentID}); err == nil || !strings.Contains(err.Error(), "unknown") {
+	if _, err := do(t, a, "stop-3", "cursorcloud_stop", map[string]any{"id": agentID}); err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatal(err)
 	}
 	f.set("POST /v0/agents/"+agentID+"/stop", nil)
-	if _, err := do(t, a, "stop-3", "cursor_cloud_stop", map[string]any{"id": agentID}); err == nil {
+	if _, err := do(t, a, "stop-3", "cursorcloud_stop", map[string]any{"id": agentID}); err == nil {
 		t.Fatal("an unknown outcome was retried blindly")
 	}
 }

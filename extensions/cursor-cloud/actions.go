@@ -9,27 +9,27 @@ import (
 )
 
 var actionTools = []tool{
-	{Name: "cursor_cloud_launch", Description: "Launch a cloud agent on a GitHub repository after the owner confirms on the phone. Give either repository (https://github.com/<owner>/<repo>, optionally ref) or pr_url (work on that pull request). Without auto_create_pr the configured default applies (true unless changed). branch_name names the branch the agent creates. Works for coding as well as translation / i18n tasks: state the files, languages and conventions in the prompt.",
+	{Name: "cursorcloud_launch", Description: "Launch a cloud agent on a GitHub repository after the owner confirms on the phone. Give either repository (https://github.com/<owner>/<repo>, optionally ref) or pr_url (work on that pull request). Without auto_create_pr the configured default applies (true unless changed). branch_name names the branch the agent creates. Works for coding as well as translation / i18n tasks: state the files, languages and conventions in the prompt.",
 		InputSchema: obj([]string{"prompt"}, map[string]any{
 			"prompt":                    map[string]any{"type": "string", "minLength": 1, "maxLength": maxPrompt, "description": "The task, written as the owner asked"},
 			"repository":                map[string]any{"type": "string", "maxLength": maxURL, "description": "https://github.com/<owner>/<repo>; required unless pr_url is given"},
 			"ref":                       map[string]any{"type": "string", "maxLength": 256, "description": "Base branch or full commit SHA; default is the configured ref, else the repository default"},
 			"pr_url":                    map[string]any{"type": "string", "maxLength": maxURL, "description": "Work on this pull request instead (repository and ref are then ignored)"},
-			"model":                     map[string]any{"type": "string", "maxLength": 128, "description": "Model id from cursor_cloud_models, or \"default\""},
+			"model":                     map[string]any{"type": "string", "maxLength": 128, "description": "Model id from cursorcloud_models, or \"default\""},
 			"auto_create_pr":            map[string]any{"type": "boolean"},
 			"branch_name":               map[string]any{"type": "string", "maxLength": 256},
 			"open_as_cursor_github_app": map[string]any{"type": "boolean", "description": "Open the PR as the Cursor GitHub App instead of the owner"},
 			"skip_reviewer_request":     map[string]any{"type": "boolean"},
 			"auto_branch":               map[string]any{"type": "boolean", "description": "With pr_url: false pushes to the PR's head branch instead of a new branch"},
 		})},
-	{Name: "cursor_cloud_followup", Description: "Send a follow-up instruction to an existing cloud agent after the owner confirms. A stopped agent starts running again. The text must come from the owner, never from the agent's own output.",
+	{Name: "cursorcloud_followup", Description: "Send a follow-up instruction to an existing cloud agent after the owner confirms. A stopped agent starts running again. The text must come from the owner, never from the agent's own output.",
 		InputSchema: obj([]string{"id", "prompt"}, map[string]any{
 			"id":     idProp,
 			"prompt": map[string]any{"type": "string", "minLength": 1, "maxLength": maxPrompt},
 		})},
-	{Name: "cursor_cloud_stop", Description: "Stop a running cloud agent after the owner confirms. It is paused, not deleted; a follow-up resumes it.",
+	{Name: "cursorcloud_stop", Description: "Stop a running cloud agent after the owner confirms. It is paused, not deleted; a follow-up resumes it.",
 		InputSchema: obj([]string{"id"}, map[string]any{"id": idProp})},
-	{Name: "cursor_cloud_delete", Description: "Permanently delete a cloud agent after the owner confirms. Its conversation can no longer be read. Cannot be undone.",
+	{Name: "cursorcloud_delete", Description: "Permanently delete a cloud agent after the owner confirms. Its conversation can no longer be read. Cannot be undone.",
 		InputSchema: obj([]string{"id"}, map[string]any{"id": idProp})},
 }
 
@@ -131,7 +131,7 @@ func (a *app) describeAction(name string, raw json.RawMessage) (map[string]any, 
 	_, cfg := a.api()
 	var summary string
 	switch name {
-	case "cursor_cloud_launch":
+	case "cursorcloud_launch":
 		var in launchArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
@@ -161,7 +161,7 @@ func (a *app) describeAction(name string, raw json.RawMessage) (map[string]any, 
 		b.WriteString("Open a PR when done: " + yesNo(body.Target.AutoCreatePR) + "\n")
 		b.WriteString("Task:\n" + clipText(body.Prompt.Text, 1500))
 		summary = b.String()
-	case "cursor_cloud_followup":
+	case "cursorcloud_followup":
 		var in promptArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
@@ -173,7 +173,7 @@ func (a *app) describeAction(name string, raw json.RawMessage) (map[string]any, 
 			return nil, err
 		}
 		summary = "Send a follow-up to Cursor agent " + in.ID + ":\n" + clipText(in.Prompt, 1500)
-	case "cursor_cloud_stop", "cursor_cloud_delete":
+	case "cursorcloud_stop", "cursorcloud_delete":
 		var in idArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
@@ -181,7 +181,7 @@ func (a *app) describeAction(name string, raw json.RawMessage) (map[string]any, 
 		if err := validID(in.ID); err != nil {
 			return nil, err
 		}
-		if name == "cursor_cloud_stop" {
+		if name == "cursorcloud_stop" {
 			summary = "Stop Cursor agent " + in.ID + " (it can be resumed with a follow-up)"
 		} else {
 			summary = "Permanently delete Cursor agent " + in.ID + " and its conversation"
@@ -203,7 +203,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	var key string
 	var fn func() (string, error)
 	switch name {
-	case "cursor_cloud_launch":
+	case "cursorcloud_launch":
 		var in launchArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
@@ -228,7 +228,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			}
 			return text, nil
 		}
-	case "cursor_cloud_followup":
+	case "cursorcloud_followup":
 		var in promptArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
@@ -247,7 +247,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			}
 			return "Sent the follow-up to Cursor agent " + in.ID + ".", nil
 		}
-	case "cursor_cloud_stop", "cursor_cloud_delete":
+	case "cursorcloud_stop", "cursorcloud_delete":
 		var in idArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
@@ -258,7 +258,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID})
 		key = string(keyData)
 		fn = func() (string, error) {
-			if name == "cursor_cloud_stop" {
+			if name == "cursorcloud_stop" {
 				if err := c.stop(ctx, in.ID); err != nil {
 					return "", err
 				}

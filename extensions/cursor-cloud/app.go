@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +107,9 @@ func (a *app) status() map[string]any {
 		case out["state"] == "ok":
 			out["state"] = "error"
 		}
+	}
+	if st := out["state"]; st == "not_configured" || st == "not_signed_in" {
+		out["guide"], out["guide_url"] = slices.Clone(keyGuide), dashboardURL
 	}
 	if !a.lastOK.IsZero() {
 		out["last_sync"] = a.lastOK

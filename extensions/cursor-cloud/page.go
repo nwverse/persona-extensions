@@ -80,7 +80,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			return nil, errors.New("open an agent first")
 		}
 		raw, _ := json.Marshal(idArgs{ID: st.ID})
-		if _, err := a.doAction(ctx, "ui-"+r.Action+":"+randomID(), "cursor_cloud_"+r.Action, raw); err != nil {
+		if _, err := a.doAction(ctx, "ui-"+r.Action+":"+randomID(), "cursorcloud_"+r.Action, raw); err != nil {
 			return nil, a.scrub(err)
 		}
 		if r.Action == "delete" {
@@ -101,6 +101,29 @@ func notice(title, text string) *wire.View {
 	return &wire.View{Title: title, Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: clipText(text, wire.StringMost)}}}}}
 }
 
+// setupView is what the page and the card show before a key is saved: what to do, in steps, and where. The card keeps
+// to the short version with the two links.
+func setupView(t *texts, card bool) *wire.View {
+	links := []wire.Component{
+		{Type: wire.ComponentLink, Key: "dashboard", Title: t.openDashboard, URL: dashboardURL},
+		{Type: wire.ComponentLink, Key: "docs", Title: t.openDocs, URL: docsURL},
+	}
+	head := wire.Component{Type: wire.ComponentEmpty, Key: "setup", Title: t.setupTitle, Detail: t.missingKey, Icon: "settings"}
+	if card {
+		return &wire.View{Title: t.title, Sections: []wire.Section{{Key: "setup", Items: append([]wire.Component{head}, links...)}}}
+	}
+	head.Detail = t.setupDetail
+	steps := make([]wire.Component, 0, len(t.setupStep))
+	for i, step := range t.setupStep {
+		steps = append(steps, wire.Component{Type: wire.ComponentText, Key: fmt.Sprintf("step-%d", i+1), Text: step})
+	}
+	return &wire.View{Title: t.title, Sections: []wire.Section{
+		{Key: "setup", Items: []wire.Component{head}},
+		{Key: "steps", Title: t.setupSteps, Items: steps},
+		{Key: "links", Items: links},
+	}}
+}
+
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
 	c, _ := a.api()
@@ -108,7 +131,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return notice(t.title, c.redact(c.err.Error())), nil
 	}
 	if c.key == "" {
-		return notice(t.title, t.missingKey), nil
+		return setupView(t, false), nil
 	}
 	if st.Mode == "detail" {
 		return a.detail(ctx, r, st)
@@ -317,7 +340,7 @@ func (a *app) card(ctx context.Context, r *ext.UIRequest) *wire.View {
 		return notice(t.title, c.redact(c.err.Error()))
 	}
 	if c.key == "" {
-		return notice(t.title, t.missingKey)
+		return setupView(t, true)
 	}
 	res, err := c.list(ctx, 100, "", "")
 	a.record(err)
