@@ -193,3 +193,67 @@ func TestWP14MarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
 		t.Fatalf("non-slot mark: events=%d issues=%d", len(events), issues)
 	}
 }
+
+// P1 round-1: an imported Seed core-slot entry whose evidence carries no
+// Ref/Day coordinate must still produce a tombstone when enkeep_mark_wrong
+// marks it wrong, and the page mark-right action must append the matching
+// untombstone with the same deterministic fallback coordinate and value FP.
+func TestWP14R1MarkWrongSeedWithoutCoordWritesTombstoneAndUntombstone(t *testing.T) {
+	a, st := toolApp(t)
+	const id = "i-wp14-r1-seed-nocoord"
+	seed := &entry.Entry{
+		ID: id, Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
+		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
+		MemoryClass: entry.ClassCoreProfile, Type: "fact",
+		Text:    "合成 R1 W0 过渡职级条目（无聊天证据坐标）",
+		Subject: "self", Predicate: "career.level", Target: "P7",
+		First: "2026-12-01", Last: "2026-12-01",
+		Flags: []string{"seed:enkeep/r1-nocoord", "portrait_dim:identity_stage"},
+		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "r1-nocoord", Kind: "fact", Confirmed: "2026-12-01"},
+		// Evidence row exists but carries no coordinate (the P1 shape).
+		Evidence: []entry.Evidence{{Source: "seed", Who: entry.WhoSelf, Role: "user",
+			Authority: entry.AuthUserConfirmedSeed, Quote: "合成 seed 原话"}},
+	}
+	st.S.Entries[id] = seed
+
+	if _, err := call(t, a, "enkeep_mark_wrong", map[string]any{
+		"ids":    []string{id},
+		"reason": "合成标错无坐标 seed",
+	}); err != nil {
+		t.Fatalf("mark_wrong seed: %v", err)
+	}
+	events, issues, err := store.LoadCorrections(st.Dir)
+	if err != nil || issues != 0 {
+		t.Fatalf("load corrections: err=%v issues=%d", err, issues)
+	}
+	if len(events) != 1 || events[0].Type != settle.CorrectionTombstone || events[0].By != settle.CorrectionByTool {
+		t.Fatalf("want 1 tool tombstone, got %+v", events)
+	}
+	tomb := events[0]
+	if tomb.Slot != "self|career.level" || tomb.ValueFP != settle.Fingerprint("self|career.level", "P7") {
+		t.Fatalf("tombstone slot/fp wrong: %+v", tomb)
+	}
+	if tomb.Ref.Ref != "seed/"+id || tomb.Ref.Day != "2026-12-01" || tomb.Ref.Source != "seed" {
+		t.Fatalf("fallback seed coordinate wrong: %+v", tomb.Ref)
+	}
+	if reason := settle.ValidateCorrection(tomb); reason != "" {
+		t.Fatalf("fallback tombstone invalid: %s", reason)
+	}
+
+	// Page cancel / mark right -> matching untombstone.
+	if _, handled, err := a.v4Action(context.Background(), &page{}, "mark",
+		map[string]string{"m:" + id: curate.ActRight}, tr{en: true}); err != nil || !handled {
+		t.Fatalf("page mark right: handled=%v err=%v", handled, err)
+	}
+	events, issues, err = store.LoadCorrections(st.Dir)
+	if err != nil || issues != 0 || len(events) != 2 {
+		t.Fatalf("after untombstone want 2 events/0 issues, got %d events issues=%d err=%v", len(events), issues, err)
+	}
+	un := events[1]
+	if un.Type != settle.CorrectionUntombstone {
+		t.Fatalf("second event must be untombstone, got %s", un.Type)
+	}
+	if un.ValueFP != tomb.ValueFP || un.Ref.Ref != tomb.Ref.Ref || un.Ref.Day != tomb.Ref.Day {
+		t.Fatalf("untombstone keys must match tombstone: un=%+v tomb=%+v", un, tomb)
+	}
+}

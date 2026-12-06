@@ -130,14 +130,19 @@ type coreSlotAlias struct {
 }
 
 // coreSlotAliases is deliberately high-precision: every token names one of the
-// 15 locked slots. It is the fallback inference for WP-1.3 envelope entries
+// 15 locked slots with an explicit attribute phrase. Bare generic words
+// ("团队"/"城市"/"team"/"alias"…) are intentionally excluded: substring
+// matching them against ordinary opinion/portrait sentences ("用户看重团队
+// 分工清晰", "喜欢海边城市") would drag a viewpoint into a fuse-protected
+// single-value core slot and let it collide with the real slot value (P0-3
+// round-1 review). It is the fallback inference for WP-1.3 envelope entries
 // and W0 transition seeds whose slot identity lives in their text/type rather
-// than in structured Subject/Predicate fields.
+// than in structured Subject/Predicate fields; the structured slot: flag and
+// Subject+Predicate paths in ResolveEntrySlot remain the primary routes.
 var coreSlotAliases = []coreSlotAlias{
 	{"姓名", "identity.name", true}, {"全名", "identity.name", true}, {"真实姓名", "identity.name", true},
 	{"real name", "identity.name", false}, {"my name is", "identity.name", false},
 	{"别名", "identity.aliases", true}, {"昵称", "identity.aliases", true}, {"曾用名", "identity.aliases", true}, {"英文名", "identity.aliases", true},
-	{"alias", "identity.aliases", false}, {"nickname", "identity.aliases", false},
 	{"出生年份", "bio.birth_year", true}, {"出生年", "bio.birth_year", true}, {"出生于", "bio.birth_year", true}, {"出生年月", "bio.birth_year", true},
 	{"birth year", "bio.birth_year", false}, {"born in", "bio.birth_year", false},
 	{"家乡", "bio.hometown", true}, {"老家", "bio.hometown", true}, {"籍贯", "bio.hometown", true}, {"故乡", "bio.hometown", true},
@@ -148,19 +153,19 @@ var coreSlotAliases = []coreSlotAlias{
 	{"employer", "career.employer", false},
 	{"职级", "career.level", true}, {"级别", "career.level", true}, {"职称", "career.level", true}, {"职业等级", "career.level", true},
 	{"job level", "career.level", false}, {"career level", "career.level", false},
-	{"岗位", "career.role", true}, {"职位", "career.role", true}, {"职务", "career.role", true}, {"担任", "career.role", true},
+	{"岗位", "career.role", true}, {"职位", "career.role", true}, {"职务", "career.role", true},
 	{"job title", "career.role", false},
-	{"所在团队", "career.team", true}, {"团队", "career.team", true}, {"部门", "career.team", true},
-	{"team", "career.team", false}, {"department", "career.team", false},
-	{"所在城市", "loc.city", true}, {"居住城市", "loc.city", true}, {"现居", "loc.city", true}, {"住在", "loc.city", true}, {"城市", "loc.city", true},
+	{"所在团队", "career.team", true}, {"当前团队", "career.team", true}, {"所在部门", "career.team", true},
+	{"my team", "career.team", false}, {"current team", "career.team", false},
+	{"所在城市", "loc.city", true}, {"居住城市", "loc.city", true}, {"现居", "loc.city", true}, {"住在", "loc.city", true},
 	{"live in", "loc.city", false}, {"based in", "loc.city", false},
 	{"母语", "lang.primary", true}, {"主要语言", "lang.primary", true}, {"第一语言", "lang.primary", true},
 	{"native language", "lang.primary", false}, {"primary language", "lang.primary", false},
 	{"婚姻状态", "family.partner_status", true}, {"婚姻状况", "family.partner_status", true}, {"婚恋状态", "family.partner_status", true},
 	{"已婚", "family.partner_status", true}, {"未婚", "family.partner_status", true}, {"伴侣状态", "family.partner_status", true},
 	{"partner status", "family.partner_status", false}, {"marital status", "family.partner_status", false},
-	{"子女", "family.dependents", true}, {"孩子", "family.dependents", true}, {"小孩", "family.dependents", true},
-	{"dependents", "family.dependents", false}, {"children", "family.dependents", false},
+	{"子女", "family.dependents", true},
+	{"dependents", "family.dependents", false},
 	{"主要项目", "work.primary_project", true}, {"核心项目", "work.primary_project", true}, {"主项目", "work.primary_project", true}, {"负责的项目", "work.primary_project", true},
 	{"primary project", "work.primary_project", false}, {"main project", "work.primary_project", false},
 	{"主要联系渠道", "contact.primary_channel", true}, {"联系渠道", "contact.primary_channel", true}, {"常用联系方式", "contact.primary_channel", true}, {"首选联系方式", "contact.primary_channel", true},
@@ -224,9 +229,26 @@ func finalizeSlotResolution(key string, e *entry.Entry) SlotResolution {
 // coreSlotHint applies the static alias table to machine-readable entry
 // signals. It only considers self-facing facets (Persona/World): the core table
 // is the user's self table, and work-method facets must not be pulled into it
-// by coincidental vocabulary (e.g. "编程语言").
+// by coincidental vocabulary (e.g. "编程语言"). It is the WEAK text fallback
+// only: explicit slot: flags and structured Subject/Predicate are resolved
+// before this function and bypass these guards. Pure opinions/evaluations and
+// model-inferred readings are excluded from weak alias guessing (P0-3
+// round-1 review) so a viewpoint sentence containing a generic attribute word
+// can never be dragged into a fuse-protected single-value core slot.
 func coreSlotHint(e *entry.Entry) (string, bool) {
 	if e.Facet != entry.Persona && e.Facet != entry.World {
+		return "", false
+	}
+	// Lifecycle kinds that never belong to the core-slot settlement channel.
+	if e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
+		return "", false
+	}
+	// High-noise inferred/opinion material: only explicit structure may bind it
+	// to a core slot.
+	if e.Inferred || e.Part == entry.PartInferred {
+		return "", false
+	}
+	if e.Facet == entry.Persona && strings.Contains(strings.ToLower(strings.TrimSpace(e.Type)), "value") {
 		return "", false
 	}
 	var signal strings.Builder
@@ -351,14 +373,22 @@ func NewCorrectionEventID(prefix string) string {
 //   - ActRight  -> CorrectionUntombstone carrying the same two keys so the
 //     earlier tombstone is revoked in append order.
 //
-// Entries without a slot or without a usable ref/day coordinate yield ok=false
-// (nothing to persist; the mark itself still succeeds).
+// Entries without a slot yield ok=false. Entries whose evidence lacks a
+// Ref/Day coordinate (e.g. imported W0 seeds) get a stable deterministic
+// fallback coordinate derived from the entry identity (P1 round-1 review), so
+// marking a seed core-slot entry wrong still persists the tombstone; the value
+// fingerprint remains the strong I-5 key and is identical across the paired
+// tombstone/untombstone.
 func CorrectionEventForVerdict(e *entry.Entry, mark, at string, by settle.CorrectionBy) (settle.CorrectionEvent, bool) {
 	res, ok := ResolveEntrySlot(e)
 	if !ok {
 		return settle.CorrectionEvent{}, false
 	}
 	coord, row := primaryEvidenceCoord(e)
+	if strings.TrimSpace(coord.Ref) == "" || strings.TrimSpace(coord.Day) == "" {
+		coord = fallbackVerdictCoord(e, at)
+		row = nil
+	}
 	if strings.TrimSpace(coord.Ref) == "" || strings.TrimSpace(coord.Day) == "" {
 		return settle.CorrectionEvent{}, false
 	}
@@ -387,9 +417,52 @@ func CorrectionEventForVerdict(e *entry.Entry, mark, at string, by settle.Correc
 	return ev, true
 }
 
+// firstCoordDate returns the first YYYY-MM-DD prefix among the given date
+// strings (empty when none carries a day-precision prefix).
+func firstCoordDate(vals ...string) string {
+	for _, v := range vals {
+		v = strings.TrimSpace(v)
+		if len(v) >= 10 && v[4] == '-' && v[7] == '-' {
+			return v[:10]
+		}
+	}
+	return ""
+}
+
+// fallbackVerdictCoord synthesizes the stable double-key coordinate for
+// entries that have no chat evidence coordinate (imported seeds and legacy
+// rows). Seed entries use the "seed/<id>" namespace (matching seed evidence
+// Ref convention "seed/<source>/<id>"); other entries use "entry/<id>".
+// The day prefers the entry's First/Last dates and falls back to the event
+// timestamp day.
+func fallbackVerdictCoord(e *entry.Entry, at string) settle.CorrectionRef {
+	refPrefix := "entry/"
+	source := ""
+	if e != nil && e.Origin == entry.Seed {
+		refPrefix = "seed/"
+		source = "seed"
+	}
+	id := ""
+	if e != nil {
+		id = strings.TrimSpace(e.ID)
+	}
+	day := ""
+	if e != nil {
+		day = firstCoordDate(e.First, e.Last)
+	}
+	if day == "" && len(strings.TrimSpace(at)) >= 10 {
+		day = strings.TrimSpace(at)[:10]
+	}
+	return settle.CorrectionRef{Source: source, Ref: refPrefix + id, Day: day}
+}
+
 // EntryToSettleRecord is the pure entry -> settle.Record projection. The
 // Evidence slice and the ValidTime block are copied so the settler's read-only
-// adjudication never aliases persisted state.
+// adjudication never aliases persisted state. The legacy frozen ValidTo field
+// (which every exit and Entry.Live honor) is back-filled into the envelope
+// Vt.T when the new block lacks an end bound, so an interval closed by the
+// legacy/v2 path is time-excluded on every later settlement (P0-2 round-1:
+// without this, a closed entry re-entered as an open record and oscillated).
 func EntryToSettleRecord(e *entry.Entry, res SlotResolution) settle.Record {
 	rec := settle.Record{
 		ID:    e.ID,
@@ -402,6 +475,20 @@ func EntryToSettleRecord(e *entry.Entry, res SlotResolution) settle.Record {
 	if e.Vt != nil {
 		vt := *e.Vt
 		rec.Vt = &vt
+	}
+	if end := strings.TrimSpace(e.ValidTo); end != "" {
+		bound, prec := normalizeVTBound(end)
+		if bound == "" {
+			bound, prec = end, entry.VTPrecDay
+		}
+		if rec.Vt == nil {
+			rec.Vt = &entry.ValidTime{T: bound, P: prec}
+		} else if strings.TrimSpace(rec.Vt.T) == "" {
+			rec.Vt.T = bound
+			if strings.TrimSpace(rec.Vt.P) == "" {
+				rec.Vt.P = prec
+			}
+		}
 	}
 	return rec
 }
@@ -539,6 +626,32 @@ func regularSupportsCurrent(g *settleSlotGroup, d settle.Decision) bool {
 // mode off returns (nil, nil) with zero side effects. shadow is strictly
 // read-only on entries; on applies decisions through the COW entry API. The
 // returned report is the structured ShadowReport; telemetry is merged into run.
+// settleV2EntryEligible reports whether an persisted entry may participate in
+// the v2 settlement population. Historical counter-examples (deleted, last
+// verdict wrong, retired/merged/interval-ended) and W0 seeds already retired by
+// the v2 pass are excluded so they cannot be resurrected as current values on
+// a later run (P0-2 round-1). The correction-log tombstone path still drops
+// live replayed records that match an active double-key tombstone inside
+// settle.Settle.
+func settleV2EntryEligible(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.Deleted {
+		return false
+	}
+	if slices.Contains(e.Flags, flagSettleV2W0Retired) {
+		return false
+	}
+	if n := len(e.Verdicts); n > 0 && e.Verdicts[n-1].Mark == ActWrong {
+		return false
+	}
+	// Live() covers Deleted/Retired/MergedInto/ValidTo!="" and a last wrong
+	// verdict; the explicit checks above give precise intent and cover the
+	// W0-retired flag before status flips.
+	return e.Live()
+}
+
 func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, error) {
 	mode := c.Cfg.SettleV2Mode()
 	if mode == SettleV2Off {
@@ -565,12 +678,18 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 	}
 	rep.Totals.CorrectionIssues = corrIssues
 
-	// Deterministic slot groups over the hot entry map (sorted IDs).
+	// Deterministic slot groups over the hot entry map (sorted IDs). Only
+	// currently-live entries are settlement candidates: Deleted entries,
+	// entries carrying a wrong verdict (pre-WP-1.4 counter-examples that may
+	// have no corrections.jsonl event), Retired/merged/interval-ended rows and
+	// already-retired W0 seeds must never be re-adjudicated back into a current
+	// value (P0-2 round-1 resurrection guard). This mirrors the legacy
+	// settleSubset population guard.
 	groups := map[string]*settleSlotGroup{}
 	var slotOrder []string
 	for _, id := range sortedKeys(c.St.S.Entries) {
 		e := c.St.S.Entries[id]
-		if e == nil {
+		if !settleV2EntryEligible(e) {
 			continue
 		}
 		// rule/trait keep the legacy promotion channel entirely.
@@ -719,9 +838,14 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 
 	// 1. Closures implied by the fold and by active tombstones (I-4: intervals
 	//    end; records are never deleted).
+	closedIDs := map[string]bool{}
 	for _, ci := range d.Closed {
-		if c.applySettleClosure(ci, runID, "", run) {
+		closedIDs[ci.ID] = true
+		switch c.applySettleClosure(ci, runID, "") {
+		case settleClosureApplied:
 			rep.Totals.AppliedClosed++
+		case settleClosureSkippedUserOwned:
+			rep.Totals.SkippedUserOwned++
 		}
 	}
 
@@ -729,6 +853,8 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 	//    the same winning value (a value group can merge several entries, e.g.
 	//    the W0 seed and the regular line that now corroborates it). A C3-only
 	//    unconfirmed candidate stays Candidate (it must not reach the self card).
+	//    Records closed in step 1 or already carrying the W0-retired flag are
+	//    never promoted back (P0-2 round-1 oscillation guard).
 	for _, cv := range d.Current {
 		target := entry.Stable
 		if !cv.Confirmed {
@@ -738,8 +864,14 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 			if settle.NormalizeValue(rec.Value, nil) != settle.NormalizeValue(cv.Value, nil) {
 				continue
 			}
+			if closedIDs[rec.ID] {
+				continue
+			}
 			e := c.St.S.Entries[rec.ID]
-			if e == nil || e.Status == target {
+			if e == nil || slices.Contains(e.Flags, flagSettleV2W0Retired) {
+				continue
+			}
+			if e.Status == target {
 				continue
 			}
 			c.setStatusWithPatch(e, target, "settle_v2 adjudicated current", runID, nil)
@@ -758,9 +890,11 @@ func (c *Curator) applySettleDecision(g *settleSlotGroup, d settle.Decision, day
 				continue
 			}
 			ci := settle.ClosedInterval{ID: e.ID, ValidTo: day}
-			if c.applySettleClosure(ci, runID, flagSettleV2W0Retired, run) {
+			switch c.applySettleClosure(ci, runID, flagSettleV2W0Retired) {
+			case settleClosureApplied:
 				rep.Totals.W0Retired++
-				addRunCount(run, "settle_v2_w0_seed_retired")
+			case settleClosureSkippedUserOwned:
+				rep.Totals.SkippedUserOwned++
 			}
 		}
 	}
@@ -772,33 +906,49 @@ func addRunCount(run *store.Run, key string) {
 	}
 }
 
-// applySettleClosure ends one entry's interval via the legacy ValidTo field
-// (which Entry.Live() and every exit already honor) plus Status=retired and a
-// v2 EvInvalid patch. User-pinned or user-edited entries are never auto-closed
-// by the curator (same guard as Curator.Invalidate); such skips are counted.
-func (c *Curator) applySettleClosure(ci settle.ClosedInterval, runID, addFlag string, run *store.Run) bool {
+// settleClosureStatus is the outcome of one v2 closure attempt.
+type settleClosureStatus int
+
+const (
+	settleClosureMissing settleClosureStatus = iota
+	settleClosureNoop
+	settleClosureApplied
+	settleClosureSkippedUserOwned
+)
+
+// applySettleClosure ends one entry's interval. It syncs BOTH the legacy
+// ValidTo field (which Entry.Live() and every exit honor) and the envelope
+// Vt.T block (the settler's time slice reads only Vt), sets Status=retired and
+// records a v2 EvInvalid patch, so a closed entry is time-excluded and cannot
+// oscillate or be pulled back to Stable on the next run (P0-2 round-1).
+// User-pinned or user-edited entries are never auto-closed by the curator
+// (same guard as Curator.Invalidate); the skip is reported for telemetry.
+func (c *Curator) applySettleClosure(ci settle.ClosedInterval, runID, addFlag string) settleClosureStatus {
 	e := c.St.S.Entries[ci.ID]
 	if e == nil {
-		return false
+		return settleClosureMissing
 	}
 	if e.Pinned || e.User != nil {
-		addRunCount(run, "settle_v2_closure_skipped_user_owned")
-		return false
+		return settleClosureSkippedUserOwned
 	}
 	validTo := strings.TrimSpace(ci.ValidTo)
 	if validTo == "" {
 		validTo = c.now().Format("2006-01-02")
 	}
-	if e.ValidTo == validTo && e.Status == entry.Retired {
-		return false
+	bound, prec := normalizeVTBound(validTo)
+	if bound == "" {
+		bound, prec = validTo, entry.VTPrecDay
+	}
+	if e.ValidTo == bound && e.Status == entry.Retired && e.Vt != nil && strings.TrimSpace(e.Vt.T) == bound {
+		return settleClosureNoop
 	}
 	e = c.mutateEntry(ci.ID)
 	if e == nil {
-		return false
+		return settleClosureMissing
 	}
 	now := c.stamp()
 	patch := &entry.EventPatch{
-		ValidTo:  entry.StrPtr(validTo),
+		ValidTo:  entry.StrPtr(bound),
 		Status:   entry.StatusPtr(entry.Retired),
 		StatusAt: entry.StrPtr(now),
 	}
@@ -806,12 +956,24 @@ func (c *Curator) applySettleClosure(ci settle.ClosedInterval, runID, addFlag st
 		e.Flags = append(e.Flags, addFlag)
 		patch.FlagsAdd = []string{addFlag}
 	}
-	e.ValidTo = validTo
+	// Sync the envelope valid-time end so EntryToSettleRecord and settle.Valid
+	// exclude this interval on every later settlement.
+	if e.Vt == nil {
+		e.Vt = &entry.ValidTime{T: bound, P: prec}
+	} else {
+		vt := *e.Vt
+		vt.T = bound
+		if strings.TrimSpace(vt.P) == "" {
+			vt.P = prec
+		}
+		e.Vt = &vt
+	}
+	e.ValidTo = bound
 	e.Status = entry.Retired
 	e.StatusAt = now
 	e.Updated = now
 	c.commitPatchAt(entry.EvInvalid, e, "", "settle_v2 closure", runID, now, patch)
-	return true
+	return settleClosureApplied
 }
 
 // --- sanitized on-disk shadow summary -------------------------------------
@@ -938,32 +1100,40 @@ func WriteSettleShadowSummary(dir string, rep *SettleV2Report) error {
 
 // FastFactCorrectionEvents compares the pre-fast effective state (base) with
 // the entries the isolated fast digest produced (staged) and emits one
-// CorrectionCorrect event per core slot whose value a self-bound fast output
-// conflicts with. The event tombstones the old value fingerprint and carries
-// the new value as a C1-grade replay claim; the nightly settle replays the log
-// and applies the fuse. Only core slots are considered here (the requirement's
-// "现有核心槽当前值冲突"); non-core fact flow stays on the existing path.
+// CorrectionCorrect event per fuse-protected SINGLE core slot whose value a
+// qualifying new self evidence row conflicts with. The event tombstones the
+// old value fingerprint and carries the new value as a replay claim; the
+// nightly settle replays the log and applies the fuse.
+//
+// Round-1 P0-1 guards (I-1/I-2/I-9):
+//   - only core single-cardinality slots are considered (multi slots coexist
+//     and must not have an old member tombstoned by a new value);
+//   - only this run's new output is inspected: a brand-new staged entry id, or
+//     the trailing evidence rows appended to an id already in base; stock
+//     entries with no new evidence are ignored;
+//   - the backing row must be the user's own, in a trusted direct session,
+//     non-speech, and derive via entry.ChannelOf to C1 correct or a
+//     change-cued C2 typed row. C3 recordings (I-9 floor), C4 derived and
+//     untrusted-session rows, and a single non-chg C2 row never qualify.
 func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle.CorrectionEvent {
 	if base == nil || staged == nil {
 		return []settle.CorrectionEvent{}
 	}
+	// Base slot incumbents: live eligible core-single entries only.
 	baseIncumbent := map[string]*entry.Entry{}
 	for _, id := range sortedKeys(base.Entries) {
 		e := base.Entries[id]
-		if e == nil {
+		if !settleV2EntryEligible(e) {
 			continue
 		}
 		res, ok := ResolveEntrySlot(e)
-		if !ok || !res.Core {
+		if !ok || !res.Core || !res.Spec.IsSingle() {
 			continue
 		}
-		if cur := legacySlotIncumbent([]*entry.Entry{e}); cur != nil {
-			// Merge per slot with the same ranking used by the daily report.
-			if existing, ok := baseIncumbent[res.Slot]; !ok {
-				baseIncumbent[res.Slot] = e
-			} else if best := legacySlotIncumbent([]*entry.Entry{existing, e}); best != nil {
-				baseIncumbent[res.Slot] = best
-			}
+		if existing, ok := baseIncumbent[res.Slot]; !ok {
+			baseIncumbent[res.Slot] = e
+		} else if best := legacySlotIncumbent([]*entry.Entry{existing, e}); best != nil {
+			baseIncumbent[res.Slot] = best
 		}
 	}
 
@@ -979,7 +1149,21 @@ func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle
 			continue
 		}
 		res, ok := ResolveEntrySlot(e)
-		if !ok || !res.Core || seenSlot[res.Slot] {
+		if !ok || !res.Core || !res.Spec.IsSingle() || seenSlot[res.Slot] {
+			continue
+		}
+		// Only this fast run's new output: a new entry id, or newly appended
+		// trailing evidence rows on an existing id.
+		var newRows []entry.Evidence
+		if baseE := base.Entries[id]; baseE == nil {
+			newRows = e.Evidence
+		} else if len(e.Evidence) > len(baseE.Evidence) {
+			newRows = e.Evidence[len(baseE.Evidence):]
+		} else {
+			continue
+		}
+		qual := qualifyingFastCorrectionRow(newRows)
+		if qual == nil || strings.TrimSpace(qual.Ref) == "" || strings.TrimSpace(qual.Day) == "" {
 			continue
 		}
 		old := baseIncumbent[res.Slot]
@@ -990,23 +1174,6 @@ func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle
 		if settle.NormalizeValue(oldRes.Value, nil) == settle.NormalizeValue(res.Value, nil) {
 			continue // same value: no correction
 		}
-		var selfRow *entry.Evidence
-		for i := range e.Evidence {
-			ev := &e.Evidence[i]
-			if ev.Who != entry.WhoSelf {
-				continue
-			}
-			if selfRow == nil {
-				selfRow = ev
-			}
-			if ev.Chg || entry.ChannelOf(*ev, entry.UnitMeta{}) == entry.ChannelCorrect {
-				selfRow = ev
-				break
-			}
-		}
-		if selfRow == nil || strings.TrimSpace(selfRow.Ref) == "" || strings.TrimSpace(selfRow.Day) == "" {
-			continue
-		}
 		ev := settle.CorrectionEvent{
 			ID:       NewCorrectionEventID("fc"),
 			At:       nowRFC,
@@ -1014,9 +1181,9 @@ func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle
 			Slot:     res.Slot,
 			ValueFP:  settle.Fingerprint(res.Slot, oldRes.Value),
 			NewValue: res.Value,
-			Quote:    clipCorrectionQuote(selfRow.Quote),
+			Quote:    clipCorrectionQuote(qual.Quote),
 			Ref: settle.CorrectionRef{
-				Source: selfRow.Source, Ref: selfRow.Ref, Day: selfRow.Day, N: selfRow.N,
+				Source: qual.Source, Ref: qual.Ref, Day: qual.Day, N: qual.N,
 			},
 			By: settle.CorrectionByUser,
 		}
@@ -1032,4 +1199,64 @@ func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle
 		events = append(events, p.ev)
 	}
 	return events
+}
+
+// qualifyingFastCorrectionRow returns the first newly-added evidence row that
+// is allowed to back a fast-path CorrectionCorrect event. ChannelOf is the
+// single channel authority: it floors recording/transcript rows to ChannelASR
+// (I-9, never C1) and caps relayed/AI/untrusted-session/derived locations to
+// ChannelDerived (I-1). A plain single C2 typed row without a change cue does
+// not meet the I-2 fuse and is rejected here.
+func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
+	for i := range rows {
+		ev := &rows[i]
+		if ev.Who != entry.WhoSelf {
+			continue
+		}
+		if ev.SessionClass.IsUntrusted() {
+			continue
+		}
+		src := strings.TrimSpace(ev.Source)
+		ref := strings.TrimSpace(ev.Ref)
+		if src == entry.SrcRecording || strings.HasPrefix(ref, "recordings/") {
+			continue
+		}
+		ch := entry.ChannelOf(*ev, entry.UnitMeta{})
+		if ch == entry.ChannelCorrect || (ch == entry.ChannelTyped && ev.Chg) {
+			return ev
+		}
+	}
+	return nil
+}
+
+// recordFastFactCorrections derives fast fact correction events and applies
+// the settle_v2 mode gate (P0-1 round-1):
+//   - on:   persist the events to corrections.jsonl (best-effort) and count
+//     them in run.Counts["fast_fact_corrections"];
+//   - shadow: never touch the authoritative log; record only the derived count
+//     in run.Counts["fast_fact_corrections_shadow"] so the shadow run's
+//     telemetry can show what the on path would have written;
+//   - off:  the caller does not invoke this (fact cue expansion is disabled).
+//
+// The explicit mark-wrong/page verdict events in marks.go bypass this gate and
+// persist in every mode by design (I-5).
+func (c *Curator) recordFastFactCorrections(base, staged *store.State, run *store.Run, nowRFC string) {
+	corrEvs := FastFactCorrectionEvents(base, staged, nowRFC)
+	switch c.Cfg.SettleV2Mode() {
+	case SettleV2On:
+		if len(corrEvs) == 0 {
+			return
+		}
+		if _, err := store.AppendCorrectionEvents(c.St.Dir, corrEvs); err != nil {
+			c.logf("fast path corrections.jsonl append: %v", err)
+			return
+		}
+		if run != nil && run.Counts != nil {
+			run.Counts["fast_fact_corrections"] = len(corrEvs)
+		}
+	case SettleV2Shadow:
+		if run != nil && run.Counts != nil {
+			run.Counts["fast_fact_corrections_shadow"] = len(corrEvs)
+		}
+	}
 }

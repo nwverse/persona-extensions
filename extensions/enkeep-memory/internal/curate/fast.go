@@ -417,21 +417,13 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		n++
 	}
 
-	// WP-1.4 (settle_v2 shadow/on only): derive fact-class correction events
-	// from the isolated fast digest against the pre-fast effective state and
-	// durably append them to corrections.jsonl. The events tombstone the old
-	// core-slot value fingerprint and replay as C1 claims in the nightly settle;
-	// this is what lets a fact correction reach the log within the fast interval
-	// instead of waiting for the daily pass. Best-effort: a log error is logged
-	// and never blocks the LiveDelta observation path.
+	// WP-1.4 fact-class correction derivation + mode gate (see
+	// recordFastFactCorrections): only on persists to corrections.jsonl;
+	// shadow records the derived count as telemetry and never writes the
+	// authoritative log. The explicit mark-wrong/page verdict tombstones in
+	// marks.go are independent and persist in every mode.
 	if factCueEnabled {
-		if corrEvs := FastFactCorrectionEvents(base, stageSt.S, nowRFC); len(corrEvs) > 0 {
-			if _, cerr := store.AppendCorrectionEvents(c.St.Dir, corrEvs); cerr != nil {
-				c.logf("fast path corrections.jsonl append: %v", cerr)
-			} else {
-				run.Counts["fast_fact_corrections"] = len(corrEvs)
-			}
-		}
+		c.recordFastFactCorrections(base, stageSt.S, run, nowRFC)
 		if factCueHits > 0 {
 			run.Counts["fast_fact_cue_hits"] = factCueHits
 		}

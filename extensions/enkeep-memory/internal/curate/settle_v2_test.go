@@ -636,4 +636,342 @@ func TestWP14RunFastFactCueGatedByMode(t *testing.T) {
 	if seen["chats/persona-1@2026-11-09"] < 3 {
 		t.Fatalf("fact unit cursor not advanced: %v", seen)
 	}
+	// P0-1 round-1: shadow must never persist fast-derived CorrectionCorrect
+	// events to the authoritative corrections.jsonl.
+	if _, err := os.Stat(filepath.Join(stShadow.Dir, store.CorrectionsFile)); !os.IsNotExist(err) {
+		t.Fatalf("shadow RunFast must not write corrections.jsonl, stat err=%v", err)
+	}
+	// The shadow telemetry key is recorded on the fast run when it is persisted
+	// (the minimal stub fixture may keep no observations and thus not append the
+	// run to S.Runs; the mode-gate unit test TestWP14R1FastCorrectionModeGate
+	// asserts the key is set on the run passed by RunFast). If a fast run is
+	// present, its shadow count must be zero for this empty-base fixture.
+	for _, r := range stShadow.S.Runs {
+		if r.Kind == "fast" && r.Counts != nil {
+			if v, ok := r.Counts["fast_fact_corrections_shadow"]; ok && v != 0 {
+				t.Fatalf("fast_fact_corrections_shadow = %d, want 0", v)
+			}
+		}
+	}
+}
+
+// --- Round-1 review rework regressions (P0-1/P0-2/P0-3) -------------------
+
+func wp14R1BaseState() *store.State {
+	base := &store.State{Entries: map[string]*entry.Entry{}}
+	old := wp14LevelEntry("e-r1-base-level", "P6", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/r1-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
+	base.Entries[old.ID] = old
+	return base
+}
+
+func wp14R1StagedSlot(id, slot, value string, evs ...entry.Evidence) *store.State {
+	e := &entry.Entry{
+		ID: id, Facet: entry.Persona, Grain: entry.Action, Type: "career.level",
+		Text: "合成 R1 槽位 " + id, Subject: "self", Predicate: slot, Target: value,
+		Status: entry.Candidate, First: "2026-12-04", Last: "2026-12-05", Evidence: evs,
+	}
+	return &store.State{Entries: map[string]*entry.Entry{id: e}}
+}
+
+func wp14R1SelfRow(src, ref, day string, n int, mod func(*entry.Evidence)) entry.Evidence {
+	return wp14Evidence(src, ref, day, n, entry.WhoSelf, "user", mod)
+}
+
+// P0-1: FastFactCorrectionEvents must enforce the channel/fuse/single-slot/
+// new-output guards so C3 ASR, plain C2, untrusted sessions, C4 derived,
+// multi slots and stock entries never produce a CorrectionCorrect.
+func TestWP14R1FastFactCorrectionGuards(t *testing.T) {
+	const now = "2026-12-05T08:00:00Z"
+	base := wp14R1BaseState()
+	cases := []struct {
+		name  string
+		slot  string
+		value string
+		evs   []entry.Evidence
+		want  int
+	}{
+		{"c3 asr recording", "career.level", "P7", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcRecording, "recordings/r1-rec", "2026-12-05", 1, nil)}, 0},
+		{"plain c2 without chg", "career.level", "P7", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/r1-c2", "2026-12-05", 1, nil)}, 0},
+		{"untrusted meta-dev session chg c2", "career.level", "P7", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/r1-meta", "2026-12-05", 1, func(ev *entry.Evidence) {
+				ev.SessionClass = entry.SessionMetaDev
+				ev.Chg = true
+			})}, 0},
+		{"c4 derived assistant row", "career.level", "P7", []entry.Evidence{
+			wp14Evidence(entry.SrcAssistant, "chats/r1-ai", "2026-12-05", 1, "", "assistant",
+				func(ev *entry.Evidence) { ev.Authority = entry.AuthAIInferred })}, 0},
+		{"c2 with chg qualifies", "career.level", "P7", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/r1-chg", "2026-12-05", 2, func(ev *entry.Evidence) { ev.Chg = true })}, 1},
+		{"c1 direct correction qualifies", "career.level", "P8", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/r1-c1", "2026-12-05", 3,
+				func(ev *entry.Evidence) { ev.Authority = entry.AuthDirectSelfCorrection })}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			staged := wp14R1StagedSlot("e-r1-staged-"+tc.name, tc.slot, tc.value, tc.evs...)
+			evs := FastFactCorrectionEvents(base, staged, now)
+			if len(evs) != tc.want {
+				t.Fatalf("want %d events got %d: %+v", tc.want, len(evs), evs)
+			}
+			if tc.want == 1 {
+				if evs[0].ValueFP != settle.Fingerprint("self|career.level", "P6") {
+					t.Fatalf("old value fingerprint wrong: %s", evs[0].ValueFP)
+				}
+				if evs[0].NewValue != tc.value || evs[0].Type != settle.CorrectionCorrect ||
+					evs[0].By != settle.CorrectionByUser {
+					t.Fatalf("event payload wrong: %+v", evs[0])
+				}
+				if reason := settle.ValidateCorrection(evs[0]); reason != "" {
+					t.Fatalf("generated event invalid: %s", reason)
+				}
+			}
+		})
+	}
+
+	// Multi core slot: a new alias value must not tombstone the old member.
+	multiBase := &store.State{Entries: map[string]*entry.Entry{}}
+	oldAlias := &entry.Entry{
+		ID: "e-r1-old-alias", Facet: entry.Persona, Subject: "self", Predicate: "identity.aliases",
+		Target: "合成旧别名", Status: entry.Stable,
+		Evidence: []entry.Evidence{wp14Evidence(entry.SrcChat, "chats/r1-alias-old", "2026-11-01", 1, entry.WhoSelf, "user", nil)},
+	}
+	multiBase.Entries[oldAlias.ID] = oldAlias
+	multiStaged := wp14R1StagedSlot("e-r1-new-alias", "identity.aliases", "合成新别名",
+		wp14R1SelfRow(entry.SrcChat, "chats/r1-alias-new", "2026-12-05", 1,
+			func(ev *entry.Evidence) { ev.Chg = true }))
+	if evs := FastFactCorrectionEvents(multiBase, multiStaged, now); len(evs) != 0 {
+		t.Fatalf("multi core slot must not emit correction events: %+v", evs)
+	}
+
+	// Stock entry already in base with no new evidence rows must not re-trigger.
+	stockStaged := &store.State{Entries: map[string]*entry.Entry{}}
+	stock := wp14LevelEntry("e-r1-base-level", "P6", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/r1-base", "2026-11-01", 1, entry.WhoSelf, "user", nil))
+	stockStaged.Entries[stock.ID] = stock
+	if evs := FastFactCorrectionEvents(base, stockStaged, now); len(evs) != 0 {
+		t.Fatalf("stock entry without new evidence must not trigger: %+v", evs)
+	}
+}
+
+// P0-1 mode gate: shadow records telemetry but never writes corrections.jsonl;
+// on persists the derived event and counts it.
+func TestWP14R1FastCorrectionModeGate(t *testing.T) {
+	const now = "2026-12-05T08:00:00Z"
+	base := wp14R1BaseState()
+	staged := wp14R1StagedSlot("e-r1-gate-new", "career.level", "P7",
+		wp14R1SelfRow(entry.SrcChat, "chats/r1-gate", "2026-12-05", 1,
+			func(ev *entry.Evidence) { ev.Chg = true }))
+
+	cShadow, _ := newCurator(t, nil, "review")
+	cShadow.Cfg.SettleV2 = SettleV2Shadow
+	runShadow := wp14Run()
+	cShadow.recordFastFactCorrections(base, staged, runShadow, now)
+	if _, err := os.Stat(filepath.Join(cShadow.St.Dir, store.CorrectionsFile)); !os.IsNotExist(err) {
+		t.Fatalf("shadow gate must not write corrections.jsonl: stat err=%v", err)
+	}
+	if runShadow.Counts["fast_fact_corrections_shadow"] != 1 {
+		t.Fatalf("shadow count = %d want 1 (counts=%v)", runShadow.Counts["fast_fact_corrections_shadow"], runShadow.Counts)
+	}
+
+	cOn, _ := newCurator(t, nil, "review")
+	cOn.Cfg.SettleV2 = SettleV2On
+	runOn := wp14Run()
+	cOn.recordFastFactCorrections(base, staged, runOn, now)
+	evs, issues, err := store.LoadCorrections(cOn.St.Dir)
+	if err != nil || issues != 0 || len(evs) != 1 {
+		t.Fatalf("on gate should persist 1 event: evs=%d issues=%d err=%v", len(evs), issues, err)
+	}
+	if runOn.Counts["fast_fact_corrections"] != 1 {
+		t.Fatalf("on count = %d want 1 (counts=%v)", runOn.Counts["fast_fact_corrections"], runOn.Counts)
+	}
+}
+
+// P0-3: bare generic words must not bind ordinary opinion sentences to core
+// slots; high-precision attribute phrases still resolve.
+func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
+	bare := []string{
+		"用户在意团队分工清晰，看重协作与归属",
+		"喜欢去海边城市放松，偏爱慢节奏",
+		"她重视部门协作与沟通",
+		"他担任过多个不同角色",
+		"家里孩子还小，需要陪伴",
+		"两个小孩的日常很热闹",
+		"the team values clear ownership",
+		"the department ships weekly",
+		"my alias is an old handle",
+		"a nickname stuck since school",
+	}
+	for _, text := range bare {
+		e := &entry.Entry{ID: "e-r1-bare", Facet: entry.Persona, Text: text}
+		if res, ok := ResolveEntrySlot(e); ok {
+			t.Errorf("bare generic text %q must not resolve a core slot, got %+v", text, res)
+		}
+	}
+	precise := []struct {
+		text string
+		slot string
+	}{
+		{"当前职级是 L4", "self|career.level"},
+		{"所在团队是合成推荐组", "self|career.team"},
+		{"现居合成海滨城", "self|loc.city"},
+		{"我的别名是合成小码", "self|identity.aliases"},
+		{"当前所在部门是合成平台部", "self|career.team"},
+	}
+	for _, tc := range precise {
+		e := &entry.Entry{ID: "e-r1-precise", Facet: entry.Persona, Text: tc.text}
+		res, ok := ResolveEntrySlot(e)
+		if !ok || res.Slot != tc.slot || !res.Core {
+			t.Errorf("precise text %q should resolve %s, got ok=%v res=%+v", tc.text, tc.slot, ok, res)
+		}
+	}
+	// Model-inferred readings never use the weak text alias.
+	inf := &entry.Entry{ID: "e-r1-inf", Facet: entry.Persona, Inferred: true, Text: "推断其职级可能是 P7"}
+	if _, ok := ResolveEntrySlot(inf); ok {
+		t.Fatal("inferred entry must not bind a core slot via text alias")
+	}
+}
+
+// P0-2①: closures sync e.Vt.T and a second day neither oscillates nor
+// re-closes the retired entries.
+func TestWP14R1ClosureSyncsVtAndTwoDayIdempotent(t *testing.T) {
+	c, _ := newCurator(t, nil, "review")
+	c.Cfg.SettleV2 = SettleV2On
+	oldWrong := wp14LevelEntry("e-r1-day-old", "P6", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/r1-day-old", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	w0 := &entry.Entry{
+		ID: "e-r1-day-w0", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
+		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed, MemoryClass: entry.ClassCoreProfile,
+		Type: "fact", Text: "合成 R1 W0 过渡职级", Subject: "self", Predicate: "career.level", Target: "P7",
+		First: "2026-12-01", Last: "2026-12-01",
+		Flags: []string{"seed:enkeep/r1-w0", "portrait_dim:identity_stage"},
+		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "r1-w0", Kind: "fact", Confirmed: "2026-12-01", Expiring: "role"},
+		Evidence: []entry.Evidence{wp14Evidence("seed", "seed/enkeep/r1-w0", "2026-12-01", 0, entry.WhoSelf, "user",
+			func(ev *entry.Evidence) { ev.Authority = entry.AuthUserConfirmedSeed })},
+		Verdicts: []entry.Verdict{{Mark: "right", At: "2026-12-01T00:00:00Z", By: "user"}},
+	}
+	reg := wp14LevelEntry("e-r1-day-reg", "P7", entry.Candidate, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/r1-day-reg", "2026-12-02", 1, entry.WhoSelf, "user",
+			func(ev *entry.Evidence) { ev.Chg = true }))
+	reg.Vt = &entry.ValidTime{F: "2026-12-02", P: entry.VTPrecDay, B: entry.VTBasisStated}
+	for _, e := range []*entry.Entry{oldWrong, w0, reg} {
+		c.St.PutNewEntry(e)
+	}
+
+	run1 := wp14Run()
+	rep1, err := c.RunSettleV2("2026-12-05", run1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep1.Totals.AppliedClosed != 1 || rep1.Totals.W0Retired != 1 {
+		t.Fatalf("day1 totals wrong: %+v", rep1.Totals)
+	}
+	gotOld := c.St.S.Entries[oldWrong.ID]
+	if gotOld.Vt == nil || gotOld.Vt.T != "2026-12-01" {
+		t.Fatalf("old closure must sync Vt.T=2026-12-01, got Vt=%+v", gotOld.Vt)
+	}
+	gotW0 := c.St.S.Entries[w0.ID]
+	if gotW0.Vt == nil || gotW0.Vt.T != "2026-12-05" {
+		t.Fatalf("W0 retirement must sync Vt.T=2026-12-05, got Vt=%+v", gotW0.Vt)
+	}
+	if gotW0.Status != entry.Retired || !slices.Contains(gotW0.Flags, flagSettleV2W0Retired) {
+		t.Fatalf("W0 seed not retired/flagged: status=%s flags=%v", gotW0.Status, gotW0.Flags)
+	}
+	if gotReg := c.St.S.Entries[reg.ID]; gotReg.Status != entry.Stable {
+		t.Fatalf("regular current should be stable after day1: %s", gotReg.Status)
+	}
+
+	// Day 2: closed/retired rows are filtered; no flip-back and no re-close.
+	run2 := wp14Run()
+	rep2, err := c.RunSettleV2("2026-12-06", run2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Totals.Slots != 1 || rep2.Totals.Records != 1 {
+		t.Fatalf("day2 should settle only the live regular entry: %+v", rep2.Totals)
+	}
+	if rep2.Totals.Closed != 0 || rep2.Totals.AppliedClosed != 0 || rep2.Totals.W0Retired != 0 {
+		t.Fatalf("day2 must not re-close anything: %+v", rep2.Totals)
+	}
+	if got := c.St.S.Entries[oldWrong.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-01" {
+		t.Fatalf("old entry oscillated: status=%s vt=%+v", got.Status, got.Vt)
+	}
+	if got := c.St.S.Entries[w0.ID]; got.Status != entry.Retired || got.Vt.T != "2026-12-05" {
+		t.Fatalf("W0 seed oscillated: status=%s vt=%+v", got.Status, got.Vt)
+	}
+	if got := c.St.S.Entries[reg.ID]; got.Status != entry.Stable {
+		t.Fatalf("regular current must stay stable: %s", got.Status)
+	}
+	if run2.Counts["settle_v2_applied_closed"] != 0 {
+		t.Fatalf("day2 applied_closed count = %d", run2.Counts["settle_v2_applied_closed"])
+	}
+}
+
+// P0-2②: Deleted entries and pre-WP-1.4 wrong-verdict counter-examples (no
+// corrections.jsonl event) are never resurrected by RunSettleV2.
+func TestWP14R1RunSettleV2SkipsDeletedAndPreWrong(t *testing.T) {
+	c, _ := newCurator(t, nil, "review")
+	c.Cfg.SettleV2 = SettleV2On
+	dead := wp14LevelEntry("e-r1-deleted", "P5", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/r1-dead", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	dead.Deleted = true
+	preWrong := wp14LevelEntry("e-r1-prewrong", "P4", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/r1-prewrong", "2026-10-02", 1, entry.WhoSelf, "user", nil))
+	preWrong.Verdicts = []entry.Verdict{{Mark: ActWrong, At: "2026-11-01T00:00:00Z", By: "user"}}
+	live := wp14LevelEntry("e-r1-live", "P7", entry.Stable, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/r1-live", "2026-12-04", 1, entry.WhoSelf, "user", nil))
+	for _, e := range []*entry.Entry{dead, preWrong, live} {
+		c.St.PutNewEntry(e)
+	}
+	rep, err := c.RunSettleV2("2026-12-05", wp14Run())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Slots) != 1 || rep.Slots[0].Records != 1 {
+		t.Fatalf("only the live entry should be settled: %+v", rep.Slots)
+	}
+	sr := rep.Slots[0]
+	if len(sr.NewCurrent) != 1 || sr.NewCurrent[0].Value != "P7" {
+		t.Fatalf("current wrong: %+v", sr.NewCurrent)
+	}
+	if len(sr.Closed) != 0 {
+		t.Fatalf("dead/wrong entries must not produce closures: %+v", sr.Closed)
+	}
+	if c.St.S.Entries[dead.ID].Deleted != true {
+		t.Fatal("deleted entry was mutated")
+	}
+	if got := c.St.S.Entries[preWrong.ID]; len(got.Verdicts) != 1 || got.Verdicts[0].Mark != ActWrong {
+		t.Fatalf("pre-wrong entry must be untouched: %+v", got.Verdicts)
+	}
+}
+
+// P0-2③: a skipped user-owned closure accumulates in both the report total
+// and the run telemetry exactly once.
+func TestWP14R1SkippedUserOwnedCounted(t *testing.T) {
+	c, _ := newCurator(t, nil, "review")
+	c.Cfg.SettleV2 = SettleV2On
+	pinned := wp14LevelEntry("e-r1-pinned", "P6", entry.Stable, "",
+		wp14Evidence(entry.SrcChat, "chats/r1-pinned", "2026-10-01", 1, entry.WhoSelf, "user", nil))
+	pinned.Pinned = true
+	challenger := wp14LevelEntry("e-r1-chall", "P7", entry.Candidate, entry.KindState,
+		wp14Evidence(entry.SrcChat, "chats/r1-chall", "2026-12-04", 1, entry.WhoSelf, "user",
+			func(ev *entry.Evidence) { ev.Chg = true }))
+	c.St.PutNewEntry(pinned)
+	c.St.PutNewEntry(challenger)
+	run := wp14Run()
+	rep, err := c.RunSettleV2("2026-12-05", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Totals.SkippedUserOwned != 1 {
+		t.Fatalf("rep.Totals.SkippedUserOwned = %d want 1", rep.Totals.SkippedUserOwned)
+	}
+	if run.Counts["settle_v2_closure_skipped_user_owned"] != 1 {
+		t.Fatalf("run skip count = %d want 1 (counts=%v)", run.Counts["settle_v2_closure_skipped_user_owned"], run.Counts)
+	}
+	if got := c.St.S.Entries[pinned.ID]; got.ValidTo != "" || got.Status != entry.Stable {
+		t.Fatalf("pinned entry must remain open/stable: validTo=%q status=%s", got.ValidTo, got.Status)
+	}
 }
