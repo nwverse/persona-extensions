@@ -74,6 +74,17 @@ type Config struct {
 	BackfillDays int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
 	RerunRange   string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
 	StaleDays    int    `json:"stale_days"`    // 30
+	// SelfcardAtlas is the WP-2 Wave-2 consumption-layer switch
+	// (persona-extension.json "selfcard_atlas"), a plain boolean defaulting
+	// to false. When false (the locked default) the memory.entries surface, the
+	// exit compilation and every existing behavior stay byte-identical. When
+	// true the first block is the frozen W2 surface: self card projected from
+	// settle core-slot currents (WP-2.1), the value-free memory atlas (WP-2.2,
+	// I-7), the <=15-rule core nucleus, and the once-per-day freeze with
+	// C0/C1 correction break (WP-2.3); the exit-gate CLI audits the same
+	// surface (WP-2.4). SelfcardAtlasOn resolves the ENKEEP_SELFCARD_ATLAS
+	// environment override first (offline/gate evaluation).
+	SelfcardAtlas bool `json:"selfcard_atlas"`
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400
@@ -111,6 +122,27 @@ func (c Config) Route() *model.Route {
 // FocusLimit returns the clamped Focus Roster limit (default 25, range 5..100).
 func (c Config) FocusLimit() int {
 	return people.NormalizeFocusLimit(c.FocusPeopleLimit)
+}
+
+// SelfcardAtlasEnv overrides the selfcard_atlas boolean setting for offline
+// evaluation and gate runs, following the extension's env-override convention.
+// Truthy tokens: 1, true, on, yes; falsy: 0, false, off, no. Any other value
+// is ignored and the saved setting is used.
+const SelfcardAtlasEnv = "ENKEEP_SELFCARD_ATLAS"
+
+// SelfcardAtlasOn resolves the effective WP-2 switch: the environment override
+// wins when it carries a recognized boolean token; otherwise the saved
+// persona setting (default false).
+func (c Config) SelfcardAtlasOn() bool {
+	if env := strings.TrimSpace(os.Getenv(SelfcardAtlasEnv)); env != "" {
+		switch strings.ToLower(env) {
+		case "1", "true", "on", "yes":
+			return true
+		case "0", "false", "off", "no":
+			return false
+		}
+	}
+	return c.SelfcardAtlas
 }
 
 // StandingAutoPromoteEnv, when set, overrides the standing_auto_promote setting ("shadow" | "active"). Any value other
@@ -179,6 +211,7 @@ func Defaults() Config {
 		StandingAutoPromote: ledger.StandingAutoPromoteShadow,
 		StandingProfile:     "legacy",
 		SettleV2:            SettleV2Off,
+		SelfcardAtlas:       false,
 		StaleDays:           30, ResidentBytes: 1400, FastMinutes: 10,
 		ModelRoute: "chain", ModelLong: "claude-sonnet-5-5",
 		ModelShort: "claude-haiku-5-5", ModelLongAbove: 16000, ModelTimeout: 180,

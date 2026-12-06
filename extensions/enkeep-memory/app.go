@@ -498,8 +498,13 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	// it up; no exit cache keys on the mode because off preserves the old entry states.
 	settleV2Changed := a.c.Cfg.SettleV2 != cfg.SettleV2
 	a.c.Cfg.SettleV2 = cfg.SettleV2
+	// WP-2: selfcard_atlas hot-applies as a plain boolean. Toggling it swaps the
+	// memory.entries standing prefix between the legacy/core15 surface and the
+	// frozen W2 self-card + atlas surface, so the memory caches must drop.
+	selfcardAtlasChanged := a.c.Cfg.SelfcardAtlas != cfg.SelfcardAtlas
+	a.c.Cfg.SelfcardAtlas = cfg.SelfcardAtlas
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged || standingProfileChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged {
 		a.invalidateMemoryCaches()
 	}
 	if promoteChanged {
@@ -513,6 +518,9 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if settleV2Changed {
 		log.Printf("enkeep-memory: settle_v2 is now %s", cfg.SettleV2Mode())
+	}
+	if selfcardAtlasChanged {
+		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

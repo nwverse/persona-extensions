@@ -444,6 +444,12 @@
           "on"
         ]
       },
+      "selfcard_atlas": {
+        "type": "boolean",
+        "title": "自我卡与无值记忆地图（WP-2 消费层）",
+        "description": "false（默认）：记忆出口保持现有常驻选择与输出，行为零变化，回滚只需保持关闭。true：首块改为终审方案 Wave 2 的冻结三段——自我卡严格由 WP-1.2 结算器核心槽表中标记投射的当前槽值投影生成（≤12 行、≤1200 B，一槽一行，每行带口径限定语与通道+生效年月来源标签，disputed 与未确认转写候选不出现，出生年只渲染锚点不随年改写）；无值记忆地图作为低 rank 常驻条目（≤4 KB：按年时间线骨架含年份/原件量/记录量/事件句柄且敏感类别只露占位、头部实体与别名目录、项目名与状态计数、≤10 行规矩簇目录只放簇名与条数、2 行取数指引），地图任何行不含任何核心槽当前值（子串级清洗与出口审计双保险，不变量 I-7）；常驻集每天至多发布一次并随日跑更新，同一自然日无核心槽 C0/C1 纠正时复用冻结快照、不因次要条目波动重发，核心槽收到确认/纠正立即破冰重发。出口审计 CLI（enkeep-memory exit-gate）对常驻总字节 ≤8192、常驻规矩 ≤15、地图槽值泄漏 0、自我卡口径与来源标签缺漏 0 四项做确定性硬核查并输出结构化结果与非零退出码。建议在 standing_profile=core15 与 settle_v2=on 稳定后再开启。环境变量 ENKEEP_SELFCARD_ATLAS=1|0 优先于本设置（离线/门禁评测用）。 / WP-2 consumption layer switch (default false, zero behavior change): when on, the standing first block is the frozen self-card projected from settle core-slot currents, the value-free memory atlas (I-7 zero slot-value substring leaks), and the <=15-rule core nucleus; the resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections; the exit-gate CLI enforces the four deterministic hard checks.",
+        "default": false
+      },
       "fast_minutes": {
         "type": "integer",
         "title": "纠正快通道间隔（分钟）",

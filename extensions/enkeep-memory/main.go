@@ -197,11 +197,12 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "exits" || os.Args[1] == "recall" || os.Args[1] == "review-bundle") {
+	if len(os.Args) > 1 && (os.Args[1] == "exits" || os.Args[1] == "recall" || os.Args[1] == "review-bundle" || os.Args[1] == "exit-gate") {
 		cmd := map[string]func([]string) error{
 			"exits":         exitsCmd,
 			"recall":        recallCmd,
 			"review-bundle": reviewBundleCmd,
+			"exit-gate":     exitGateCmd,
 		}[os.Args[1]]
 		if err := cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)

@@ -103,6 +103,13 @@ type Params struct {
 	// selection; "core15" = the deterministic <=15-rule core with standing_bytes=8192). Set server-side
 	// from the extension configuration/environment; wire-invisible (json:"-").
 	StandingProfile string `json:"-"`
+	// W2 is the optional WP-2 frozen first-block surface (self card + core
+	// nucleus + value-free atlas) compiled by CompileW2Surface and frozen by
+	// the WP-2.3 gate in memory_source.go. When non-nil with entries, the page's
+	// standing prefix is the W2 surface instead of the allocator standing set;
+	// nil (the default, including selfcard_atlas=false) keeps the legacy path
+	// byte-identical. Wire-invisible (json:"-").
+	W2 *W2Surface `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -939,6 +946,12 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
 		}
+	}
+	// WP-2 Wave-2 consumption surface: when the app supplies a compiled frozen
+	// self-card + core + atlas surface, emit it as the standing prefix. The
+	// default (p.W2 == nil) is the untouched legacy/core15 path.
+	if p.W2 != nil && len(p.W2.Entries) > 0 {
+		return pageWithW2(ctx, st, base, view, p, p.W2, hub)
 	}
 	// Every entry's categories and space are decided (Tags), so the page keeps the protocol's promise: tagged.
 	res := Result{Entries: []Entry{}, Tagged: true}
