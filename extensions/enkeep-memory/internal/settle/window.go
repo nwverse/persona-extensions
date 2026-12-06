@@ -22,20 +22,24 @@ func primaryLine(rec Record) (entry.Evidence, bool) {
 	return best, true
 }
 
-// windowKey identifies one "same unit, same speaker, same slot" recast chain
-// inside an extraction window (G9 / 整理期过滤 1).
+// windowKey identifies one "same unit, same day, same speaker, same slot"
+// recast chain inside an extraction window (G9 / 整理期过滤 1). Day is part of
+// the key: one long-lived chat unit (same Ref) spans many days, and normal
+// cross-day evolution must not be folded as an in-window recast (round-1 P0-3).
 type windowKey struct {
 	slot string
 	ref  string
+	day  string
 	who  string
 }
 
 // collapseWindowRecasts implements the deterministic in-window final-word
 // normalization (G9): when the same speaker recasts the same slot inside one
-// unit (same evidence Ref), only the record anchored on the latest line number
-// survives; earlier recast records are folded away without becoming disputes.
-// Records without evidence rows are always kept. Output preserves input order
-// among the kept winners, which keeps settlement deterministic.
+// unit on the same day (same evidence Ref and Day), only the record anchored
+// on the latest line number survives; earlier recast records are folded away
+// without becoming disputes. Records without evidence rows are always kept.
+// Output preserves input order among the kept winners, which keeps settlement
+// deterministic.
 //
 // The extraction prompt is still expected to emit only the final wording; this
 // is the deterministic backstop the plan requires at the settlement boundary.
@@ -46,7 +50,7 @@ func collapseWindowRecasts(recs []Record) []Record {
 		if !ok {
 			continue
 		}
-		k := windowKey{slot: CanonicalSlotKey(rec.Slot), ref: ev.Ref, who: ev.Who}
+		k := windowKey{slot: CanonicalSlotKey(rec.Slot), ref: ev.Ref, day: ev.Day, who: ev.Who}
 		cur, exists := winner[k]
 		if !exists {
 			winner[k] = i

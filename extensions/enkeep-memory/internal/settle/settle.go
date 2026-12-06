@@ -88,9 +88,15 @@ func buildTombstoneState(corrections []CorrectionEvent) tombstoneState {
 }
 
 // hits reports whether rec matches an active tombstone by either key (I-5).
+// The value key is checked for both the raw normalized value and the
+// entity-alias-normalized value, so an alias surface form cannot bypass a
+// fingerprint tombstone written under the canonical value (round-1 P1).
 // It returns the matched event index and true when hit.
-func (st tombstoneState) hit(slot string, rec Record) (int, bool) {
+func (st tombstoneState) hit(slot string, rec Record, aliases map[string]string) (int, bool) {
 	if idx, ok := st.fpEvent[Fingerprint(slot, rec.Value)]; ok {
+		return idx, true
+	}
+	if idx, ok := st.fpEvent[Fingerprint(slot, NormalizeValue(rec.Value, aliases))]; ok {
 		return idx, true
 	}
 	for _, ev := range rec.Evs {
@@ -99,6 +105,22 @@ func (st tombstoneState) hit(slot string, rec Record) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// correctionsForSlot scopes the append-only correction log to one settlement
+// slot. A full corrections.jsonl is shared by every slot; without this filter
+// another slot's correct event would inject a C1 candidate here and a
+// cross-slot coordinate tombstone could kill this slot's line (round-1 P0-1).
+// An event with an empty Slot is treated as unscoped and kept, matching
+// recordInSlot's convention.
+func correctionsForSlot(corrections []CorrectionEvent, slot string) []CorrectionEvent {
+	out := make([]CorrectionEvent, 0, len(corrections))
+	for _, c := range corrections {
+		if recordInSlot(c.Slot, slot) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // eventDay returns the deterministic day coordinate of a correction event:
@@ -242,6 +264,7 @@ type valueGroup struct {
 	hasC0        bool
 	hasC1        bool
 	chgC2        bool
+	hasChgAny    bool
 	hasStrongRow bool
 	indepCoords  map[indepCoord]bool
 	rep          *Record
@@ -303,6 +326,9 @@ func (g *valueGroup) addRow(rc rowClaim) {
 		if rc.ev.Chg {
 			g.chgC2 = true
 		}
+	}
+	if rc.ev.Chg {
+		g.hasChgAny = true
 	}
 	if w >= entry.ChannelTyped.Weight() {
 		g.hasStrongRow = true
@@ -370,30 +396,55 @@ func sortGroupsChronological(groups []*valueGroup) []*valueGroup {
 	return out
 }
 
-// canFlip evaluates the I-2 core single-slot fuse plus the I-3 channel-order
-// guard. It returns the refusal reason when the challenger must not close the
-// incumbent.
+// canFlip evaluates the I-2 core single-slot fuse together with the I-3
+// channel-order and valid-time rules (round-1 P0-2 correction). It returns
+// the refusal reason when the challenger must not close the incumbent.
+//
+// Order of checks:
+//  1. A pure C3/C4 challenger (no C0/C1/C2 row) can never close any current,
+//     regardless of date or count — the speech/derived floor (G1/G2/G6/G15).
+//  2. The I-2 four sufficient conditions must hold: one C0, one C1, one
+//     chg=true C2, or two independent (ref/day) evidences with at least one
+//     C2+ row.
+//  3. For a strictly lower channel tier than the incumbent, I-3 blocks a
+//     same-period contradiction; but a LATER effective interval succeeds by
+//     valid time (§4.2, e.g. a later C2+chg replacing an old C0 seed), and
+//     a direct C1 correction may override a same-period C0 credential.
 func canFlip(challenger, incumbent *valueGroup) (bool, string) {
-	// I-3: a strictly lower channel tier can never close a higher-tier current,
-	// no matter how late its observation/effective day is.
-	if challenger.bestWeight < incumbent.bestWeight {
+	// 1. Pure speech/derived claims are permanent challengers only.
+	if !challenger.hasStrongRow {
 		return false, "lower_channel"
 	}
-	// I-2 four sufficient conditions.
-	if challenger.hasC0 { // ① one C0 confirm
-		return true, ""
+	// 2. I-2 four sufficient conditions.
+	fuseOK := challenger.hasC0 || challenger.hasC1 || challenger.chgC2 ||
+		(len(challenger.indepCoords) >= 2) // hasStrongRow already guarantees a C2+ row
+	if !fuseOK {
+		return false, "fuse_not_met"
 	}
-	if challenger.hasC1 { // ② one C1 correct
-		return true, ""
+	// 3. Channel-order guard for a strictly lower tier.
+	if challenger.bestWeight < incumbent.bestWeight {
+		if challenger.start > incumbent.start || challenger.hasC1 {
+			return true, ""
+		}
+		return false, "lower_channel"
 	}
-	if challenger.chgC2 { // ③ one C2 typed with chg=true
-		return true, ""
+	return true, ""
+}
+
+// groupAllowsSuccession wires the §4.2 six-kind lifecycle policy into the
+// single-slot fold (round-1 P0-4): closing the incumbent's interval is only
+// allowed when CanSucceed permits the old kind to be succeeded by the
+// challenger. Event and plan intervals are never closed by a successor; a
+// trait without a change cue coexists. For traits the change cue may live on
+// any supporting row of the challenger group, not only its representative.
+func groupAllowsSuccession(cur, challenger *valueGroup) bool {
+	if CanSucceed(cur.rep.Kind, challenger.rep) {
+		return true
 	}
-	// ④ two independent (ref or day differ) evidence rows, at least one ≥ C2.
-	if len(challenger.indepCoords) >= 2 && challenger.hasStrongRow {
-		return true, ""
+	if cur.rep.Kind == entry.KindTrait && challenger.hasChgAny {
+		return true
 	}
-	return false, "fuse_not_met"
+	return false
 }
 
 func coordsOfGroup(g *valueGroup) []EvidenceCoord {
@@ -491,14 +542,16 @@ func Settle(in Input) Decision {
 	}
 	working := collapseWindowRecasts(scoped)
 
-	// 2. Replay the correction log into active double-key tombstones.
-	ts := buildTombstoneState(in.Corrections)
+	// 2. Scope the shared correction log to this slot first (P0-1), then replay
+	//    it into active double-key tombstones in append order.
+	slotCorr := correctionsForSlot(in.Corrections, in.Slot)
+	ts := buildTombstoneState(slotCorr)
 
 	// 3. Entry filters (I-5, I-6, the uncertain single-ASR rule).
-	kept := make([]Record, 0, len(working)+len(in.Corrections))
+	kept := make([]Record, 0, len(working)+len(slotCorr))
 	tombstoned := make([]Record, 0)
 	for _, rec := range working {
-		if _, hit := ts.hit(in.Slot, rec); hit {
+		if _, hit := ts.hit(in.Slot, rec, in.EntityAliases); hit {
 			d.Dropped = append(d.Dropped, DroppedRecord{ID: rec.ID, Reason: DropTombstone})
 			tombstoned = append(tombstoned, rec)
 			continue
@@ -519,19 +572,26 @@ func Settle(in Input) Decision {
 	}
 
 	// 4. Correction `correct` events contribute their new value as C1 claims.
-	kept = append(kept, correctionCandidates(in.Corrections)...)
+	//    A candidate whose new value is itself under an active (e.g. later)
+	//    tombstone is suppressed and reported as a tombstone drop (P0-1).
+	for _, cand := range correctionCandidates(slotCorr) {
+		if _, hit := ts.hit(in.Slot, cand, in.EntityAliases); hit {
+			d.Dropped = append(d.Dropped, DroppedRecord{ID: cand.ID, Reason: DropTombstone})
+			continue
+		}
+		kept = append(kept, cand)
+	}
 
-	// 5. Group by normalized value and keep only groups valid at AsOf.
-	allGroups := groupRecords(kept, in.EntityAliases)
-	live := make([]*valueGroup, 0, len(allGroups))
-	for _, g := range allGroups {
-		for _, rec := range g.recs {
-			if Valid(rec.Vt, asOf) {
-				live = append(live, g)
-				break
-			}
+	// 5. Time-slice BEFORE grouping (P0-1): future (not yet effective) and
+	//    expired records must not contribute their channel weight, independent
+	//    coordinates, chg cue or representative to a current-as-of group.
+	liveRecords := make([]Record, 0, len(kept))
+	for _, rec := range kept {
+		if Valid(rec.Vt, asOf) {
+			liveRecords = append(liveRecords, rec)
 		}
 	}
+	live := groupRecords(liveRecords, in.EntityAliases)
 
 	// 6. Adjudicate by cardinality.
 	if spec.IsSingle() {
@@ -541,10 +601,11 @@ func Settle(in Input) Decision {
 	}
 
 	// 7. Closures implied by active correction tombstones: the tombstoned
-	// records' intervals end at the correcting event day (I-4/I-5).
+	//    records' intervals end at the correcting event day (I-4/I-5). Indices
+	//    refer to the slot-scoped correction slice.
 	for _, rec := range tombstoned {
-		if idx, ok := ts.hit(in.Slot, rec); ok && idx >= 0 && idx < len(in.Corrections) {
-			d.Closed = append(d.Closed, ClosedInterval{ID: rec.ID, ValidTo: eventDay(in.Corrections[idx])})
+		if idx, ok := ts.hit(in.Slot, rec, in.EntityAliases); ok && idx >= 0 && idx < len(slotCorr) {
+			d.Closed = append(d.Closed, ClosedInterval{ID: rec.ID, ValidTo: eventDay(slotCorr[idx])})
 		}
 	}
 
@@ -591,6 +652,14 @@ func adjudicateSingle(slot string, live []*valueGroup, d *Decision) {
 			continue
 		}
 		ok, reason := canFlip(g, cur)
+		if ok && !groupAllowsSuccession(cur, g) {
+			// The fuse passed but the incumbent kind's lifecycle policy forbids
+			// succession (event/plan never closed; trait without a change cue
+			// coexists): keep cur as Current and surface the newcomer as a
+			// lifecycle-refused challenger instead of writing Closed (P0-4).
+			d.Disputed = append(d.Disputed, disputedFromGroup(slot, g, "lifecycle_policy"))
+			continue
+		}
 		if ok {
 			validTo := g.successionStart()
 			for _, id := range cur.recIDs {
