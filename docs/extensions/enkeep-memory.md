@@ -112,8 +112,15 @@ hook is a zero-cost no-op, no `history/` directory is opened by the scheduler an
 existing behaviour is unchanged. When enabled, scheduled rounds run a throttled
 discovery reconciliation followed by one executor round inside the configured
 low-peak windows, yielding to the daily/weekly/backfill passes and to
-`pause_background`, stopping at the 240 MiB peak-memory line and at the per-night call
-budget. `shadow` extracts, archives raw answers and writes extract-done markers but
+`pause_background`, stopping at the configurable live-resident-memory line
+(`memory_yield_mib`, default 240 MiB). Since 0.7.6 the guard samples Linux
+`VmRSS` (the current resident set, which falls back after a heavy pass) rather
+than the lifetime `VmHWM` peak that only rises and could latch the lane shut
+for the whole process lifetime after one large daily run; when the live sample
+is over the line it runs one 30-second-throttled `runtime.GC` +
+`debug.FreeOSMemory` reclamation and re-samples once, yielding only if the
+post-reclaim RSS is still over the threshold; rounds also stop at the per-night
+call budget. `shadow` extracts, archives raw answers and writes extract-done markers but
 never writes memory state or Acks the queue; `pilot`/`active` commit `era=history`
 entries through the locked store path and Ack processed units.
 
@@ -178,6 +185,7 @@ The settings form exposes one nested `history_lane` object (also accepted as the
 | `max_tokens` | `16384` | Per-call output ceiling for the WP-1.3 contract. The form accepts `4096..32768`; normalization raises positive values below `8192` to the contract safety floor and caps at `32768`; `0`/missing takes `16384`. Values outside `4096..32768` are refused at parse. |
 | `max_concurrency` | `2` | Lane private-limiter concurrency; clamped to `1..8`. The lane mounts its own `model.Limiter` (never the process-wide shared 4/20 limiter), so the validated ramp `2 → 3 → 4` and headroom to `8` need no code change. |
 | `max_rpm` | `8` | Lane private-limiter calls-per-minute; clamped to `1..60`. Staged ramp `8 → 12 → 20`; the conservative default stays `8`. |
+| `memory_yield_mib` | `240` | Live resident-memory yield line in MiB. The guard reads Linux `VmRSS` (current RSS, which falls after a heavy pass) instead of the lifetime `VmHWM`; an over-line reading triggers one throttled (30 s cooldown, shared across rounds) `runtime.GC` + `debug.FreeOSMemory` and a single confirming re-sample, and the round yields only if RSS stays over the line. `0`/missing normalizes to the locked default `240`; explicit values must be `128..1024` or `ParseConfig` rejects them. The effective value is in the `history-status` config summary, the round-done log (`mem_yield_mib`) and the lane config signature. |
 | `max_calls_per_night` | `800` | Per-night model-call budget enforced by the scheduler across rounds; `0` = unlimited; clamped to `0..10000`. |
 | `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget used by discovery; `0` = unlimited; clamped to `0..1 GiB`. |
 | `max_days_per_night` | `60` | Per-night `(chat, day)` discovery budget; `0` = unlimited; clamped to `0..1000`. |
@@ -185,8 +193,9 @@ The settings form exposes one nested `history_lane` object (also accepted as the
 | `pilot_chats` | `[]` | `mode=pilot` scope: only these exact KB chat ids are processed (each ≤128 chars, max 64, trimmed/deduped). The `history-status` summary reports only `pilot_chats_count`, never the ids. |
 
 Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows,
-mode/effort enums, model ids and out-of-range `max_tokens` make `ParseConfig` reject the
-configuration (the hub shows the error instead of starting the lane with a wrong schedule).
+mode/effort enums, model ids and out-of-range `max_tokens` / `memory_yield_mib` (non-zero
+values outside `128..1024`) make `ParseConfig` reject the configuration (the hub shows the
+error instead of starting the lane with a wrong schedule or a disabled memory guard).
 The H1 Done index keeps the existing `done-index.jsonl` format and builds a key-to-byte-offset
 index automatically on first use, so no migration is needed; the `history/` directory holds
 the lane sidecars (`dirty.jsonl`, typed `queue.jsonl`, `watermark.json`, monthly `dayfp/`

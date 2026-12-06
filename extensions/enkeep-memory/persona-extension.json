@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -508,7 +508,7 @@
       "history_lane": {
         "type": "object",
         "title": "历史回补通道（History Lane）/ History backfill lane",
-        "description": "把知识库中较早的历史聊天（如导入的聊天记录）在低峰窗口定期自动消化进记忆的通道。0.7.5 起执行器已接入生产生命周期：默认 enabled=false、mode=shadow，升级后零执行、零后台开销；开启后严格联动低峰窗口、夜预算、日跑让路、240 MiB 内存让出与 Wave 3 四级事件优先级。shadow 只落原始应答与 extract-done 标记、不写状态、不 Ack 队列；pilot/active 才经安全持久化写入带 era=history 隔离的条目。通道使用独立模型链与独立限流器，不与在线日跑共享。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。 / Digests older KB chats in low-peak windows. Dark by default (enabled=false, mode=shadow); the executor, independent model chain and private limiter are wired in 0.7.5.",
+        "description": "把知识库中较早的历史聊天（如导入的聊天记录）在低峰窗口定期自动消化进记忆的通道。0.7.5 起执行器已接入生产生命周期：默认 enabled=false、mode=shadow，升级后零执行、零后台开销；开启后严格联动低峰窗口、夜预算、日跑让路、实时 VmRSS 内存让出（默认 240 MiB，可用 memory_yield_mib 在 128..1024 调整；0.7.6 起采样当前驻留而非只升不降的终身峰值 VmHWM，超线时先做带 30 秒冷却的 GC 与归还内存复测）与 Wave 3 四级事件优先级。shadow 只落原始应答与 extract-done 标记、不写状态、不 Ack 队列；pilot/active 才经安全持久化写入带 era=history 隔离的条目。通道使用独立模型链与独立限流器，不与在线日跑共享。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。 / Digests older KB chats in low-peak windows. Dark by default (enabled=false, mode=shadow); the executor, independent model chain and private limiter are wired in 0.7.5. In 0.7.6 the memory guard samples live VmRSS instead of the lifetime VmHWM, runs one throttled GC + FreeOSMemory recheck before yielding, and the yield line is configurable via memory_yield_mib (default 240 MiB, accepted 128..1024; 0 means the default).",
         "default": {
           "enabled": false,
           "mode": "shadow",
@@ -524,6 +524,7 @@
           "max_tokens": 16384,
           "max_concurrency": 2,
           "max_rpm": 8,
+          "memory_yield_mib": 240,
           "max_calls_per_night": 800,
           "max_bytes_per_night": 31457280,
           "max_days_per_night": 60,
@@ -628,6 +629,14 @@
             "default": 8,
             "minimum": 1,
             "maximum": 60
+          },
+          "memory_yield_mib": {
+            "type": "integer",
+            "title": "历史通道内存让出阈值 / Lane memory yield threshold",
+            "description": "历史通道在每轮开跑前与每个单元前采样进程当前实时驻留内存（Linux 读 /proc/self/status 的 VmRSS，会随重任务结束回落；不再使用只升不降的终身峰值 VmHWM）。读到超过该阈值时，先执行一次带 30 秒冷却的 runtime.GC 与归还 OS 内存（FreeOSMemory）并复测一次 VmRSS，仍超线才让出本轮、把单元留待后续轮次。默认 240 MiB；表单接受 128..1024；配置填 0 或留空取默认 240（配置校验允许 0，超出 128..1024 的非零值拒绝）。history-status 输出该有效值，轮次日志与通道配置签名包含该值。 / Live-RSS yield line in MiB (default 240; form range 128..1024; 0/empty means the 240 default). The guard samples current VmRSS rather than the lifetime VmHWM and runs one 30-second-throttled GC + FreeOSMemory recheck before yielding; the effective value is shown by history-status and carried in the lane signature/log.",
+            "default": 240,
+            "minimum": 128,
+            "maximum": 1024
           },
           "max_calls_per_night": {
             "type": "integer",

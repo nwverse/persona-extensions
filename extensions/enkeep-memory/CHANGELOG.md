@@ -1,5 +1,44 @@
 # enkeep-memory changelog
 
+## 0.7.6
+
+- **Fix the History Lane memory guard latching on the lifetime peak.** The
+  guard sampled Linux `/proc/self/status` `VmHWM`, the process lifetime peak
+  resident set that only rises: after one heavy daily extraction pushed the
+  peak above the locked 240 MiB line, `VmHWM` stayed above it for the rest of
+  the process lifetime, so every later history-lane round exited at the
+  pre-run memory check with zero units (`memory_pressure`). The default
+  sampler now reads the live `VmRSS` field through the independently testable
+  `parseProcStatusFieldMiB(content, field)` parser (the trailing colon keeps
+  sibling fields such as `VmRSSAnon` from matching); non-Linux platforms use
+  the live `HeapInuse + StackInuse` estimate instead of `MemStats.Sys`. When
+  the real sample is over the threshold, the default guard runs one
+  cooldown-throttled (30 s, process-wide shared gate) `runtime.GC()` +
+  `debug.FreeOSMemory()` and re-samples once; the round yields only if the
+  post-reclaim RSS is still over the line. The reclaim hook and clock are
+  optional struct fields, so tests that inject a custom `MemorySampler` stay
+  fully deterministic and never trigger a real GC; the cooldown and
+  recover/still-over paths are covered by new unit tests.
+- **New optional `history_lane.memory_yield_mib` configuration.** The yield
+  line is no longer hardcoded at the wiring layer: `HistoryLaneConfig` gains
+  `memory_yield_mib` (`memory_yield_mib,omitempty`); `0`/omitted normalizes to
+  the locked `history.DefaultMemoryYieldMiB` (240), and `Validate` accepts `0`
+  (default) or `128..1024`, rejecting out-of-range values. The value is passed
+  into `history.ExecConfig.MemoryYieldMiB` / `NewMemoryGuard`, included in the
+  lane config signature and the round-done log (`mem_yield_mib=`), exposed by
+  `history-status` (`config.memory_yield_mib`), and added to the manifest
+  schema with bilingual descriptions (default 240, range 128..1024). The
+  default behavior (240 MiB) is unchanged for existing installs.
+- Tests: new `internal/history/memory_test.go` (VmRSS parsing with VmHWM
+  ignored, sibling/malformed fields, reclaim-then-recover, still-over yield,
+  30 s cooldown skipping repeat reclaim, concurrent gate, injected-sampler
+  purity, default wiring); `internal/curate/history_config_w3_test.go`
+  (default 240 tracking the engine constant, 128/1024 boundaries, invalid
+  values, Normalize and ParseConfig); `history_wiring_test.go` (custom
+  threshold passthrough in both directions and signature inclusion);
+  `history_cli_test.go` (status exposes the effective value and rejects an
+  out-of-range overlay).
+
 ## 0.7.5
 
 - **History Lane W3 app wiring and independent routing/limits.** The Wave 3 executor

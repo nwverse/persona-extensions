@@ -77,7 +77,9 @@ type ExecConfig struct {
 	MaxConcurrency int
 	MaxRPM         int
 
-	// Memory yield threshold in MiB (default 240) and optional sampler.
+	// Memory yield threshold in MiB (default 240). MemorySample is the
+	// optional deterministic sampler port; nil selects the production live
+	// VmRSS sampler with the throttled GC recheck inside NewMemoryGuard.
 	MemoryYieldMiB int64
 	MemorySample   MemorySampler
 
@@ -131,17 +133,17 @@ type ExecConfig struct {
 }
 
 // DefaultExecConfig returns the engine config with the locked safe defaults:
-// shadow mode (no state writes), concurrency 2, RPM 8, 240 MiB yield,
-// 60 units/run, WP-3.2 priority ordering on, English contract language.
-// Callers override Mode and the ports as needed; the production app wiring
-// maps curate.HistoryLaneConfig onto this struct.
+// shadow mode (no state writes), concurrency 2, RPM 8, 240 MiB live-RSS yield
+// with the throttled GC recheck (a nil MemorySample selects the production
+// sampler inside NewMemoryGuard), 60 units/run, WP-3.2 priority ordering on,
+// English contract language. Callers override Mode and the ports as needed;
+// the production app wiring maps curate.HistoryLaneConfig onto this struct.
 func DefaultExecConfig() ExecConfig {
 	return ExecConfig{
 		Mode:                 ModeShadow,
 		MaxConcurrency:       DefaultExecConcurrency,
 		MaxRPM:               DefaultExecRPM,
 		MemoryYieldMiB:       DefaultMemoryYieldMiB,
-		MemorySample:         DefaultPeakMemoryMiB,
 		MaxUnitsPerRun:       60,
 		EventPriorityEnabled: true,
 		Language:             "en",
@@ -168,9 +170,9 @@ func (c ExecConfig) withDefaults() ExecConfig {
 	if c.MemoryYieldMiB <= 0 {
 		c.MemoryYieldMiB = DefaultMemoryYieldMiB
 	}
-	if c.MemorySample == nil {
-		c.MemorySample = DefaultPeakMemoryMiB
-	}
+	// MemorySample stays nil when the caller did not inject a sampler;
+	// NewMemoryGuard then selects DefaultCurrentMemoryMiB (live VmRSS) plus
+	// the throttled GC recheck. A non-nil injected sampler stays pure.
 	if c.MaxUnitsPerRun <= 0 {
 		c.MaxUnitsPerRun = 60
 	}
@@ -358,7 +360,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		rep.YieldReason = "memory_pressure"
 		rep.MemoryPeakMiB = miB
 		rep.MemoryYields = 1
-		logf("history executor: peak memory %d MiB > %d; yielding before run", miB, guard.Threshold())
+		logf("history executor: resident memory %d MiB > %d; yielding before run", miB, guard.Threshold())
 		return finish(), nil
 	} else {
 		rep.MemoryPeakMiB = miB
@@ -487,7 +489,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			oc.Reason = "memory_pressure"
 			return oc
 		}
-		recordMemPeak(&memPeak, cfg.MemorySample())
+		recordMemPeak(&memPeak, guard.Sample())
 		// Per-unit daily-lane yield signal.
 		if cfg.YieldCheck != nil {
 			if y, reason := cfg.YieldCheck(ctx); y {

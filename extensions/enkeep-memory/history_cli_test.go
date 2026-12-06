@@ -135,14 +135,14 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 	}
 	if rep.Config.ConfigSource != "shipped_defaults" || rep.Config.Enabled ||
 		rep.Config.Mode != "shadow" || rep.Config.Effort != "low" || rep.Config.MaxTokens != 16384 ||
-		rep.Config.MaxConcurrency != 2 || rep.Config.MaxRPM != 8 {
+		rep.Config.MaxConcurrency != 2 || rep.Config.MaxRPM != 8 || rep.Config.MemoryYieldMiB != 240 {
 		t.Errorf("default config summary wrong: %+v", rep.Config)
 	}
 
 	// A config overlay is parsed through the same validation/normalization.
 	cfgPath := filepath.Join(t.TempDir(), "history-config.json")
 	cfg := `{"history_lane":{"enabled":true,"mode":"pilot","model":"synth-cli-model",
-		"effort":"medium","max_tokens":20000,"max_concurrency":4,"max_rpm":20,
+		"effort":"medium","max_tokens":20000,"max_concurrency":4,"max_rpm":20,"memory_yield_mib":300,
 		"pilot_months":["2025-06","2025-06"],"pilot_chats":["synth-cli-chat-1"]}}`
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -153,8 +153,18 @@ func TestHistoryStatusCLIReport(t *testing.T) {
 	}
 	if !rep2.Config.Enabled || rep2.Config.Mode != "pilot" || !rep2.Config.ModelSet ||
 		rep2.Config.Model != "synth-cli-model" || rep2.Config.Effort != "medium" ||
-		rep2.Config.MaxTokens != 20000 || rep2.Config.MaxConcurrency != 4 || rep2.Config.MaxRPM != 20 {
+		rep2.Config.MaxTokens != 20000 || rep2.Config.MaxConcurrency != 4 || rep2.Config.MaxRPM != 20 ||
+		rep2.Config.MemoryYieldMiB != 300 {
 		t.Errorf("overlay config summary wrong: %+v", rep2.Config)
+	}
+
+	// An out-of-range memory_yield_mib is refused through the same ParseConfig path.
+	badCfgPath := filepath.Join(t.TempDir(), "history-config-bad.json")
+	if err := os.WriteFile(badCfgPath, []byte(`{"history_lane":{"memory_yield_mib":50}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runHistoryStatus(dir, badCfgPath); err == nil {
+		t.Error("history-status with memory_yield_mib=50 must fail config validation")
 	}
 	if len(rep2.Config.PilotMonths) != 1 || rep2.Config.PilotMonths[0] != "2025-06" {
 		t.Errorf("pilot_months summary = %v, want deduped [2025-06]", rep2.Config.PilotMonths)

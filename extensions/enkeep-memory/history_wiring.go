@@ -10,8 +10,9 @@ package main
 //     curate.HistoryLaneConfig: the lane's dedicated model chain and PRIVATE
 //     model.Limiter (never model.Shared), the store-backed KB reader, the durable
 //     history sidecar, the state sink and the slot population provider, the
-//     low-peak window gate, the daily-run/pause yield signal and the 240 MiB
-//     memory guard (inside the engine).
+//     low-peak window gate, the daily-run/pause yield signal and the live-RSS
+//     memory guard (default 240 MiB, configurable via memory_yield_mib, with
+//     a throttled GC recheck; inside the engine).
 //   - maybeRunHistory is the scheduler hook called after each primary-pass tick.
 //     It is a strict no-op (no sidecar open, no goroutine) when
 //     history_lane.enabled is false (the default) or mode is "off".
@@ -51,8 +52,10 @@ type historyRunSeams struct {
 	Population history.SlotPopulationProvider
 	Now        func() time.Time
 	Sleep      history.SleepFunc
-	// MemorySample overrides the process peak-memory sampler (tests inject a low
-	// fixed value so the 240 MiB yield never fires under -race instrumentation).
+	// MemorySample overrides the current-RSS memory sampler (tests inject a low
+	// fixed value so the yield never fires under -race instrumentation). When
+	// nil the engine's guard uses the live VmRSS sampler with the throttled GC
+	// recheck; an injected sampler stays pure and never triggers a real GC.
 	MemorySample history.MemorySampler
 	// AfterRound, when set, is invoked (with the round report and error) after a
 	// scheduled runHistoryRound finishes; tests use it to synchronize.
@@ -70,8 +73,8 @@ type historyLaneBundle struct {
 }
 
 func historyLaneConfigSignature(hl curate.HistoryLaneConfig) string {
-	return fmt.Sprintf("mode=%s|model=%s|effort=%s|max_tokens=%d|conc=%d|rpm=%d",
-		hl.Mode, hl.Model, hl.Effort, hl.MaxTokens, hl.MaxConcurrency, hl.MaxRPM)
+	return fmt.Sprintf("mode=%s|model=%s|effort=%s|max_tokens=%d|conc=%d|rpm=%d|mem_yield=%d",
+		hl.Mode, hl.Model, hl.Effort, hl.MaxTokens, hl.MaxConcurrency, hl.MaxRPM, hl.MemoryYieldMiB)
 }
 
 // historyLaneCaller returns the mounted ContractCaller for hl, building the dedicated
@@ -309,12 +312,15 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 	}
 
 	cfg := history.ExecConfig{
-		Mode:                 historyExecMode(hl.Mode),
-		Now:                  now,
-		Sleep:                sleep,
-		MaxConcurrency:       hl.MaxConcurrency,
-		MaxRPM:               hl.MaxRPM,
-		MemoryYieldMiB:       history.DefaultMemoryYieldMiB,
+		Mode:           historyExecMode(hl.Mode),
+		Now:            now,
+		Sleep:          sleep,
+		MaxConcurrency: hl.MaxConcurrency,
+		MaxRPM:         hl.MaxRPM,
+		// hl is normalized by ParseConfig (0 -> 240, explicit 128..1024);
+		// ExecConfig.withDefaults/NewMemoryGuard also normalize a zero value
+		// for direct callers and tests.
+		MemoryYieldMiB:       int64(hl.MemoryYieldMiB),
 		MemorySample:         memorySample,
 		MaxUnitsPerRun:       60,
 		EventPriorityEnabled: true, // Wave 3 four-level ranking (correction/conflict, vacancy, event lexicon)
@@ -402,6 +408,11 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 		a.histMu.Unlock()
 	}()
 	seams := a.histSeams
+	// Snapshot the lane config for the round-done log (the executor itself
+	// re-reads the same block inside RunHistoryExecute).
+	a.mu.Lock()
+	hl := a.c.Cfg.HistoryLane
+	a.mu.Unlock()
 
 	// Throttled discovery (production path only; tests drive RunHistoryExecute directly).
 	a.histMu.Lock()
@@ -426,10 +437,10 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 		}
 		a.histMu.Unlock()
 		log.Printf("enkeep-memory history: round done mode=%s scanned=%d planned=%d processed=%d shadow=%d "+
-			"replayed=%d archived=%d done=%d acked=%d yielded=%t reason=%s model_calls=%d errors=%d",
+			"replayed=%d archived=%d done=%d acked=%d yielded=%t reason=%s model_calls=%d errors=%d mem_yield_mib=%d",
 			rep.Mode, rep.Scanned, rep.Planned, rep.Processed, rep.Shadow, rep.Replayed,
 			rep.Archived, rep.DoneMarked, rep.Acked, rep.Yielded, rep.YieldReason,
-			rep.ModelCalls, len(rep.Errors))
+			rep.ModelCalls, len(rep.Errors), hl.MemoryYieldMiB)
 	}
 	if seams != nil && seams.AfterRound != nil {
 		seams.AfterRound(rep, err)

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 )
 
 func TestHistoryLaneW3Defaults(t *testing.T) {
@@ -302,5 +304,81 @@ func TestHistoryLanePilotScopeValidation(t *testing.T) {
 	}
 	if err := tooManyChats.Validate(); err == nil {
 		t.Errorf("more than %d pilot chats must fail validation", HistoryPilotMaxChats)
+	}
+}
+
+// TestHistoryLaneMemoryYieldMiB covers the optional memory_yield_mib knob
+// added in 0.7.6: zero/omitted resolves to the locked 240 MiB engine default,
+// explicit values are accepted only in 128..1024 and anything else is refused.
+func TestHistoryLaneMemoryYieldMiB(t *testing.T) {
+	// The shipped Go default and the engine constant must agree.
+	d := DefaultHistoryLane()
+	if d.MemoryYieldMiB != 240 {
+		t.Errorf("DefaultHistoryLane.MemoryYieldMiB = %d, want 240", d.MemoryYieldMiB)
+	}
+	if d.MemoryYieldMiB != int(history.DefaultMemoryYieldMiB) {
+		t.Errorf("config default %d must track history.DefaultMemoryYieldMiB=%d",
+			d.MemoryYieldMiB, history.DefaultMemoryYieldMiB)
+	}
+	if history.DefaultMemoryYieldMiB != 240 {
+		t.Errorf("history.DefaultMemoryYieldMiB = %d, want 240", history.DefaultMemoryYieldMiB)
+	}
+	if HistoryMemoryYieldMin != 128 || HistoryMemoryYieldMax != 1024 {
+		t.Errorf("yield bounds = %d..%d, want 128..1024", HistoryMemoryYieldMin, HistoryMemoryYieldMax)
+	}
+
+	// Validate: 0 means "take the default" and is always accepted; the
+	// boundaries are inclusive; out-of-range and negative values are refused.
+	valid := []int{0, 128, 240, 300, 1024}
+	for _, v := range valid {
+		h := DefaultHistoryLane()
+		h.MemoryYieldMiB = v
+		if err := h.Validate(); err != nil {
+			t.Errorf("memory_yield_mib=%d should validate: %v", v, err)
+		}
+	}
+	invalid := []int{-1, 1, 127, 1025, 2048, 100000}
+	for _, v := range invalid {
+		h := DefaultHistoryLane()
+		h.MemoryYieldMiB = v
+		if err := h.Validate(); err == nil {
+			t.Errorf("memory_yield_mib=%d must be rejected (want 0 or %d..%d)",
+				v, HistoryMemoryYieldMin, HistoryMemoryYieldMax)
+		}
+	}
+
+	// Normalize maps the zero/absent value to the locked default and keeps
+	// explicit in-range values untouched.
+	if got := (HistoryLaneConfig{MemoryYieldMiB: 0}).Normalize().MemoryYieldMiB; got != 240 {
+		t.Errorf("Normalize(0) = %d, want 240", got)
+	}
+	if got := (HistoryLaneConfig{MemoryYieldMiB: -7}).Normalize().MemoryYieldMiB; got != 240 {
+		t.Errorf("Normalize(-7) = %d, want 240", got)
+	}
+	if got := (HistoryLaneConfig{MemoryYieldMiB: 400}).Normalize().MemoryYieldMiB; got != 400 {
+		t.Errorf("Normalize(400) = %d, want 400", got)
+	}
+
+	// ParseConfig end-to-end: omitted field -> default 240; explicit value
+	// passes through; an out-of-range value fails parsing.
+	cfg, err := ParseConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParseConfig({}): %v", err)
+	}
+	if cfg.HistoryLane.MemoryYieldMiB != 240 {
+		t.Errorf("omitted memory_yield_mib parsed as %d, want 240", cfg.HistoryLane.MemoryYieldMiB)
+	}
+	cfg, err = ParseConfig([]byte(`{"history_lane":{"memory_yield_mib":300}}`))
+	if err != nil {
+		t.Fatalf("ParseConfig(memory_yield_mib=300): %v", err)
+	}
+	if cfg.HistoryLane.MemoryYieldMiB != 300 {
+		t.Errorf("explicit memory_yield_mib = %d, want 300", cfg.HistoryLane.MemoryYieldMiB)
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"memory_yield_mib":50}}`)); err == nil {
+		t.Error("memory_yield_mib=50 must be rejected by ParseConfig")
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"memory_yield_mib":2000}}`)); err == nil {
+		t.Error("memory_yield_mib=2000 must be rejected by ParseConfig")
 	}
 }
