@@ -143,19 +143,26 @@ func TestParseConfigHistoryLane(t *testing.T) {
 		t.Fatalf("omitted history_lane should take defaults: %+v", c.HistoryLane)
 	}
 	// Partial block overrides only given fields; numeric extremes are clamped.
-	raw := `{"history_lane":{"enabled":true,"shadow":false,"history_horizon":"2026-03-01",
-		"sources":["lark"],"windows":["01:00-02:00"],"max_concurrency":50,"max_rpm":50,
+	// The W3 widens the lane's PRIVATE limiter caps to concurrency 8 / RPM 60
+	// (defaults stay 2 / 8); max_tokens below the 8192 contract floor is raised.
+	raw := `{"history_lane":{"enabled":true,"shadow":false,"mode":"pilot",
+		"model":"synth-lane-model-2026","effort":"low","max_tokens":4096,
+		"history_horizon":"2026-03-01",
+		"sources":["lark"],"windows":["01:00-02:00"],"max_concurrency":50,"max_rpm":999,
 		"max_calls_per_night":50000,"max_bytes_per_night":2000000000,"max_days_per_night":5000}}`
 	c, err = ParseConfig([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := c.HistoryLane
-	if !h.Enabled || h.Shadow || h.HistoryHorizon != "2026-03-01" ||
+	if !h.Enabled || h.Shadow || h.Mode != HistoryModePilot ||
+		h.Model != "synth-lane-model-2026" || h.Effort != HistoryEffortLow ||
+		h.MaxTokens != HistoryMaxTokensFloor ||
+		h.HistoryHorizon != "2026-03-01" ||
 		len(h.Sources) != 1 || h.Sources[0] != "lark" || len(h.Windows) != 1 || h.Windows[0] != "01:00-02:00" {
 		t.Fatalf("partial override lost: %+v", h)
 	}
-	if h.MaxConcurrency != 4 || h.MaxRPM != 20 || h.MaxCallsPerNight != 10000 ||
+	if h.MaxConcurrency != HistoryConcurrencyCap || h.MaxRPM != HistoryRPMCap || h.MaxCallsPerNight != 10000 ||
 		h.MaxBytesPerNight != 1<<30 || h.MaxDaysPerNight != 1000 {
 		t.Fatalf("clamp via ParseConfig wrong: %+v", h)
 	}
@@ -165,6 +172,18 @@ func TestParseConfigHistoryLane(t *testing.T) {
 	}
 	if _, err := ParseConfig([]byte(`{"history_lane":{"windows":["25:00-26:00"]}}`)); err == nil {
 		t.Error("bad window must make ParseConfig fail")
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"mode":"banana"}}`)); err == nil {
+		t.Error("bad mode must make ParseConfig fail")
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"effort":"ultra"}}`)); err == nil {
+		t.Error("bad effort must make ParseConfig fail")
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"model":"bad model id!"}}`)); err == nil {
+		t.Error("bad model id must make ParseConfig fail")
+	}
+	if _, err := ParseConfig([]byte(`{"history_lane":{"max_tokens":100}}`)); err == nil {
+		t.Error("max_tokens outside 4096..32768 must make ParseConfig fail")
 	}
 }
 

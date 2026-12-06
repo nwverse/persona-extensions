@@ -99,16 +99,23 @@ machines and sources the history could not list in full, or says the hub has non
 
 ## History lane configuration (`history_lane`)
 
-The History Lane is the planned unattended channel for digesting older KB chats (for example
+The History Lane is the unattended channel for digesting older KB chats (for example
 imported message histories from chat sources) in low-peak windows, with its own queue,
-watermarks, sub-rate limits and historical-era lifecycle. The landed foundation is **H0**
+watermarks, sub-rate limits and historical-era lifecycle. The landed layers are **H0**
 (the `history_lane` configuration block), **H1** (a byte-offset Done index and the
-`history/` sidecar storage primitives) and **H2** (the discovery, day-fingerprint location
-and typed de-duplication queue layer). The model-calling executor, the scheduled night
-trigger/window yielding and the era lifecycle settlement arrive in later changes (H3/H4);
-nothing in the tick schedule invokes the lane yet, so the block stays inert in production:
-`enabled` defaults to `false`, and with it off the `kb.changed` path performs no
-`history/` disk write and existing behaviour is unchanged.
+`history/` sidecar storage primitives), **H2** (the discovery, day-fingerprint location
+and typed de-duplication queue layer) and **H3/W3** (the WP-1.3 contract executor, the
+four-level event-priority scan, I-8 era isolation, the production schedule mounting, the
+independent model chain/limiter and the ops CLI). The lane stays dark by default:
+`enabled` defaults to `false` and `mode` defaults to `shadow`; with it off the tick
+hook is a zero-cost no-op, no `history/` directory is opened by the scheduler and
+existing behaviour is unchanged. When enabled, scheduled rounds run a throttled
+discovery reconciliation followed by one executor round inside the configured
+low-peak windows, yielding to the daily/weekly/backfill passes and to
+`pause_background`, stopping at the 240 MiB peak-memory line and at the per-night call
+budget. `shadow` extracts, archives raw answers and writes extract-done markers but
+never writes memory state or Acks the queue; `pilot`/`active` commit `era=history`
+entries through the locked store path and Ack processed units.
 
 The H2 discovery layer (`internal/history`, entry point `RunDiscover`) runs a zero-model
 reconciliation round: durable `kb.changed` chats message hints are appended to
@@ -160,24 +167,51 @@ The settings form exposes one nested `history_lane` object (also accepted as the
 
 | Key | Default | Meaning and validation |
 | --- | --- | --- |
-| `enabled` | `false` | Master switch for the H2 dirty-hint recording and the wired `RunDiscover` entry. The automatic night schedule and the model executor (H3) are not wired yet, so enabling today only activates the event-side dirty set and any explicit discovery invocation; it never changes the daily path. |
-| `shadow` | `true` | Shadow mode: discover, reconcile and enqueue only — no model calls and no memory writes. Run it for the observation period and compare queued `(chat, day)` counts with the KB day files before turning shadow off. |
+| `enabled` | `false` | Master switch for the dirty-hint recording, discovery and the scheduled executor. Default off: upgrading changes nothing. |
+| `mode` | `shadow` | Executor mode: `off` (no execution), `shadow` (extract + archive + done markers only; no state writes, no Ack), `pilot` (commit pilot scope and Ack), `active` (full queue under the per-run budget and gates). Unknown values normalize to `shadow`; invalid strings are refused at config parse. |
+| `shadow` | `true` | Legacy H0/H2 observation flag carried in discovery reports; execution mode is governed by `mode`. |
 | `sources` | `[]` | KB chats source ids the lane covers (for example `lark`, `openwechat`); empty or `["*"]` covers every chats source. Matching is case-insensitive; duplicates are de-duplicated. There is no separate chat-group allow list: group participation is decided upstream by the KB selection/archive configuration. |
 | `history_horizon` | `""` | Epoch boundary day `YYYY-MM-DD`; evidence dated strictly before it is historical era, and the boundary day itself is the first day of the current real-time period. Empty means no boundary. The extension ships no personal date; each deployment sets its own real-time-data start. Malformed dates are refused at config parse. |
 | `windows` | `["00:30-02:45", "13:00-17:00"]` | Local low-peak windows as `HH:MM-HH:MM` with end after start (same-day ranges; at most 8). The lane starts only inside a window. An explicit empty list means no automatic window; malformed windows are refused. |
-| `max_concurrency` | `2` | Lane model-call concurrency sub-limit; clamped to `1..4` (the process-wide cap is 4). |
-| `max_rpm` | `8` | Lane calls-per-minute sub-limit; clamped to `1..20` (the process-wide cap is 20). |
-| `max_calls_per_night` | `800` | Per-night model-call budget; `0` = unlimited; clamped to `0..10000`. |
-| `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget in bytes; `0` = unlimited; clamped to `0..1 GiB`. |
-| `max_days_per_night` | `60` | Per-night `(chat, day)` budget; `0` = unlimited; clamped to `0..1000`. |
+| `model` | `""` | Dedicated History Lane model id sent as the call's single `models` candidate, overriding the main route's Sonnet/Haiku chain for lane calls only; the online daily route is untouched. Empty inherits the main route. Accepted charset is letters/digits and `._:/+-`, at most 200 chars; no deployment-specific model id is shipped. |
+| `effort` | `low` | Reasoning-effort hint (`""`, `low`, `medium`, `high`) for the lane chain; the validated backfill parameter is `low`. The current `model.complete` wire has no per-call effort field, so the value is carried on the extension request and validated until the wire supports it. |
+| `max_tokens` | `16384` | Per-call output ceiling for the WP-1.3 contract. The form accepts `4096..32768`; normalization raises positive values below `8192` to the contract safety floor and caps at `32768`; `0`/missing takes `16384`. Values outside `4096..32768` are refused at parse. |
+| `max_concurrency` | `2` | Lane private-limiter concurrency; clamped to `1..8`. The lane mounts its own `model.Limiter` (never the process-wide shared 4/20 limiter), so the validated ramp `2 → 3 → 4` and headroom to `8` need no code change. |
+| `max_rpm` | `8` | Lane private-limiter calls-per-minute; clamped to `1..60`. Staged ramp `8 → 12 → 20`; the conservative default stays `8`. |
+| `max_calls_per_night` | `800` | Per-night model-call budget enforced by the scheduler across rounds; `0` = unlimited; clamped to `0..10000`. |
+| `max_bytes_per_night` | `31457280` (30 MiB) | Per-night KB text read budget used by discovery; `0` = unlimited; clamped to `0..1 GiB`. |
+| `max_days_per_night` | `60` | Per-night `(chat, day)` discovery budget; `0` = unlimited; clamped to `0..1000`. |
 
-Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows and
-source ids make `ParseConfig` reject the configuration (the hub shows the error instead of
-starting the lane with a wrong schedule). The H1 Done index keeps the existing
-`done-index.jsonl` format and builds a key-to-byte-offset index automatically on first use, so
-no migration is needed; the `history/` directory holds the lane sidecars (`dirty.jsonl`,
-typed `queue.jsonl`, `watermark.json`, monthly `dayfp/` fingerprints, monthly raw archives
-and cold digest-key logs) and never grows `state.json`.
+Numeric out-of-range values are clamped to the safe bounds above; malformed dates, windows,
+mode/effort enums, model ids and out-of-range `max_tokens` make `ParseConfig` reject the
+configuration (the hub shows the error instead of starting the lane with a wrong schedule).
+The H1 Done index keeps the existing `done-index.jsonl` format and builds a key-to-byte-offset
+index automatically on first use, so no migration is needed; the `history/` directory holds
+the lane sidecars (`dirty.jsonl`, typed `queue.jsonl`, `watermark.json`, monthly `dayfp/`
+fingerprints, `extract-done.jsonl`, monthly raw archives and cold digest-key logs) and never
+grows `state.json`.
+
+Three controlled CLI subcommands support stage-0 shadow/pilot acceptance and rollback inside
+the data directory (structured JSON on stdout; run `history-purge` with the extension stopped):
+
+- `enkeep-memory history-status -state <data dir> [-config <config.json>]` — queue
+  pending/acked/skipped counts, extract-done count, monthly raw-archive statistics and the
+  effective config summary (no rule text or answers).
+- `enkeep-memory history-purge -state <data dir> [-dry-run]` — removes entries whose every
+  evidence row is `era=history` (the pilot/active write shape) via `PurgeHistoryEra`; mixed-era
+  and live entries are kept and counted; raw monthly archives and extract-done markers are
+  preserved.
+- `enkeep-memory history-replay -state <data dir> -month YYYY-MM [-dry-run] [-as-of YYYY-MM-DD]`
+  — zero-model re-projection and re-settlement of one archived month for rule-change
+  verification; it never writes state.
+
+The core15 resident nucleus also gained a generic hard-rule floor: active hard rules
+(`status="hard"` ledger rules including violation-promoted extracted rules with recent
+14-day violations or cumulative count ≥ 3, and `[硬]`-marked active rules) receive
+deterministic reserved seats ordered by violation frequency, no-object-anchor and stable ID,
+so a single `[界]` boundary layer cannot monopolize the 15 seats / 1600 B segment; the
+`≤15` count, `≤1600 B` rule segment, `≤8192 B` outer cap and cross-carrier dedup invariants
+are unchanged.
 
 ## Development
 

@@ -8,8 +8,10 @@ import (
 
 // Default H3 lane rate limits (locked master plan §3.4 / task contract):
 // at most 2 concurrent model requests and at most 8 model requests per minute.
-// These are the lane's own sub-limits and stay at or below the process-wide
-// model guardrails (curate.HistoryConcurrencyCap=4, HistoryRPMCap=20).
+// These are the lane's conservative DEFAULTS (curate.DefaultHistoryLane); the
+// configuration hard caps for the lane's own private limiter/gate are widened to
+// concurrency 8 / RPM 60 (curate.HistoryConcurrencyCap/HistoryRPMCap) so the
+// validated staged ramp 2/8 -> 3/12 -> 4/20 can be applied by configuration only.
 const (
 	DefaultExecConcurrency = 2
 	DefaultExecRPM         = 8

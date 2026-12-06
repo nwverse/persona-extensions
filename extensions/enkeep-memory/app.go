@@ -139,6 +139,18 @@ type app struct {
 	// a default install creates no history/ directory and performs zero sidecar writes.
 	histMu    sync.Mutex
 	histStore *history.Store
+	// histBundle is the mounted lane model chain (dedicated model override + private
+	// model.Limiter), rebuilt only when the lane routing/limit signature changes.
+	histBundle *historyLaneBundle
+	// histRunning guards one in-process executor round at a time; histNightKey/
+	// histNightCalls implement the per-night model-call budget across rounds;
+	// histLastDiscover throttles the scheduled discovery reconciliation.
+	histRunning      bool
+	histNightKey     string
+	histNightCalls   int
+	histLastDiscover time.Time
+	// histSeams overrides the production ports in tests (fake caller/sink/population/clock).
+	histSeams *historyRunSeams
 }
 
 const (
@@ -431,6 +443,10 @@ func (a *app) schedule(ctx context.Context) {
 	defer t.Stop()
 	for {
 		a.tick(ctx)
+		// W3 History Lane: after primary-pass scheduling, launch a low-priority
+		// lane round when enabled/in-window; the hook itself is a zero-cost no-op
+		// for the default disabled config and yields to any primary pass.
+		a.maybeRunHistory(ctx)
 		select {
 		case <-ctx.Done():
 			return

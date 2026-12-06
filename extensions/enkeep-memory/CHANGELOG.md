@@ -1,5 +1,36 @@
 # enkeep-memory changelog
 
+## 0.7.5
+
+- **History Lane W3 app wiring and independent routing/limits.** The Wave 3 executor
+  (`RunExecute`, `PurgeHistoryEra`, `ReplayArchiveMonth` from 0.7.4) is now mounted in
+  the production lifecycle. `history_lane` gains `mode` (`off|shadow|pilot|active`,
+  default `shadow`), `model` (a dedicated lane model id that overrides the main
+  Sonnet/Haiku route chain for lane calls only; empty inherits the route), `effort`
+  (`""|low|medium|high`, default `low`) and `max_tokens` (default 16384, accepted
+  4096..32768 with an 8192 contract floor). The lane's concurrency/RPM hard caps are
+  widened from 4/20 to 8/60 while the conservative defaults stay 2/8, enabling the
+  validated staged ramp 2/8 → 3/12 → 4/20 without a code change. The lane mounts its own
+  `model.Limiter` on a dedicated Hub transport and never uses the process-wide shared
+  4/20 limiter; the online daily route is untouched. Scheduled rounds honor the
+  low-peak windows, the per-night call budget, the daily-run/pause yield signal and the
+  engine's 240 MiB memory yield; shadow mode only archives raw answers and writes
+  extract-done markers (no state writes, no queue Ack), while pilot/active commit
+  era=history entries through the locked store path under the I-8 isolation. New
+  `history-status`, `history-purge` (`-dry-run`) and `history-replay` (`-month`,
+  `-dry-run`, `-as-of`) CLI subcommands emit structured JSON for stage-0 acceptance and
+  one-click rollback; purge preserves raw monthly archives and done markers.
+- **Core15 hard-rule floor (generic quota balance).** `SelectCore15` now guarantees
+  deterministic seats for active hard rules — `status="hard"` ledger rules including
+  high-frequency violation-promoted extracted rules (recent 14-day violations or
+  cumulative count ≥ 3, even without user confirmation) and lines carrying the `[硬]`
+  marker — so a single `[界]` anti-misread layer can no longer monopolize the 15-seat /
+  1600 B nucleus. Pinned lines stay first; floor candidates are ordered by violation
+  frequency, then no-object-anchor, then stable ID; remaining seats fill by the locked
+  cascade; the ≤15 count, ≤1600 B rule segment, ≤8192 B outer cap and cross-carrier
+  dedup invariants are preserved with floor-aware byte trimming and deterministic
+  `[硬]` tagging of hard-layer lines. Covered by new synthetic de-identified tests.
+
 ## 0.7.4
 
 - **Wave 2 consumption layer (`#1687`).** Adds the `selfcard_atlas` switch (default off). When enabled, the

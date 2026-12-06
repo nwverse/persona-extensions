@@ -38,6 +38,13 @@ type Request struct {
 	// size's fallback): the periodic overview asks for named models only (internal/overview). A hub without
 	// "models" still runs the call on the purpose's model, as for every routed call.
 	Models []string
+	// Effort is an optional reasoning-effort hint ("low"|"medium"|"high") for calls that opt into it
+	// (the History Lane's dedicated SSD chain). The current model.complete wire
+	// (wire.ModelCompleteParams in the copied SDK) has no per-call effort field, so Hub.params
+	// does not send it today; the value is carried on the Request for logging, validation and
+	// future wire support, and hub-side model-channel effort wiring applies the configured
+	// effort per channel. It never changes the wire protocol or breaks older hubs.
+	Effort string
 }
 
 // Response is a call's answer and what it cost.

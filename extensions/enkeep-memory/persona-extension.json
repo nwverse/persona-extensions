@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-memory",
   "name": "enkeep 记忆",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "icon": "assets/icon.png",
   "description": "从你在 Persona 里的对话、Agent 会话、卡片问答和消息来源里，整理你和 AI 怎么打交道、AI 怎么用工具、你的默认判断和做事方式、你的人和事、你自己，以及和你有来往的人；每条都带出处，你可以改、删、点对错。",
   "publisher": "nwverse",
@@ -507,10 +507,11 @@
       },
       "history_lane": {
         "type": "object",
-        "title": "历史回补通道（History Lane，前置框架）",
-        "description": "把知识库中较早的历史聊天（如导入的微信、飞书记录）在低峰窗口定期自动消化进记忆的通道配置。当前版本只落地配置框架与 Done 索引内存改造，通道执行逻辑在后续版本启用；默认关闭，开启后先以影子模式只发现和排队、不调用模型。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。",
+        "title": "历史回补通道（History Lane）/ History backfill lane",
+        "description": "把知识库中较早的历史聊天（如导入的聊天记录）在低峰窗口定期自动消化进记忆的通道。0.7.5 起执行器已接入生产生命周期：默认 enabled=false、mode=shadow，升级后零执行、零后台开销；开启后严格联动低峰窗口、夜预算、日跑让路、240 MiB 内存让出与 Wave 3 四级事件优先级。shadow 只落原始应答与 extract-done 标记、不写状态、不 Ack 队列；pilot/active 才经安全持久化写入带 era=history 隔离的条目。通道使用独立模型链与独立限流器，不与在线日跑共享。群聊是否进入知识库由上游知识库的选择/归档开关统一决定，这里不另设群聊白名单。 / Digests older KB chats in low-peak windows. Dark by default (enabled=false, mode=shadow); the executor, independent model chain and private limiter are wired in 0.7.5.",
         "default": {
           "enabled": false,
+          "mode": "shadow",
           "shadow": true,
           "sources": [],
           "history_horizon": "",
@@ -518,6 +519,9 @@
             "00:30-02:45",
             "13:00-17:00"
           ],
+          "model": "",
+          "effort": "low",
+          "max_tokens": 16384,
           "max_concurrency": 2,
           "max_rpm": 8,
           "max_calls_per_night": 800,
@@ -527,15 +531,55 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "title": "启用历史回补通道",
-            "description": "默认关闭：升级后行为与之前完全一致。开启后通道才会在配置的低峰窗口工作（执行逻辑随后续版本开放）",
+            "title": "启用历史回补通道 / Enable history lane",
+            "description": "默认关闭：升级后行为与之前完全一致，不打开 history 侧车、不启动任何后台轮次。开启且 mode 非 off 后，通道才会在配置的低峰窗口工作。 / Default off: zero execution and zero sidecar writes until enabled.",
             "default": false
+          },
+          "mode": {
+            "type": "string",
+            "title": "通道运行模式 / Lane mode",
+            "description": "off：完全不执行；shadow（默认）：调用模型抽取、归档原始应答并写 extract-done 标记，但不写记忆状态、不 Ack 队列，用于阶段 0 影子验收；pilot：仅处理试点范围并写入状态、Ack 队列；active：处理整个队列（受每轮单位预算与全部让路门禁约束）。未知值按 shadow 处理。 / off|shadow (extract+archive only)|pilot (commit pilot scope)|active (full queue).",
+            "default": "shadow",
+            "enum": [
+              "off",
+              "shadow",
+              "pilot",
+              "active"
+            ]
           },
           "shadow": {
             "type": "boolean",
-            "title": "影子观察模式",
-            "description": "开启（默认）时只做发现、对账与入队，不调用模型、不写记忆；核对入队的（会话，日期）数量与知识库日文件一致后再关闭影子模式",
+            "title": "影子观察标记（旧字段）/ Legacy shadow flag",
+            "description": "H0/H2 遗留字段，发现报告仍携带该标记；执行模式以 mode 为准。默认 true。 / Legacy H0/H2 flag; execution mode is governed by mode.",
             "default": true
+          },
+          "model": {
+            "type": "string",
+            "title": "历史通道专用模型 ID / Lane model id",
+            "description": "历史通道专用模型候选 ID（Hub model.complete 的 models 链只走这一个模型，覆盖在线主路由的 Sonnet/Haiku 链；在线日跑不受影响）。留空表示继承主路由模型链。公开包不内置任何具体部署模型 ID；经影子 A/B 验收的 SSD 模型由部署配置填写，例如由运维在 Hub 配置中填入验收通过的模型 ID。字符限字母数字与 ._:/+-，最长 200。 / Dedicated model id for the lane; empty inherits the main route. No deployment-specific id is shipped.",
+            "default": "",
+            "maxLength": 200,
+            "pattern": "^$|^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$"
+          },
+          "effort": {
+            "type": "string",
+            "title": "推理深度 / Reasoning effort",
+            "description": "历史通道模型调用的推理深度提示：空串=Hub/模型通道默认；low（默认，A/B 验收建议）、medium、high。当前 model.complete wire 尚无逐调用 effort 字段，该值随请求校验与记录，Hub 侧通道 effort 配置生效。 / Effort hint (default low per the validated backfill parameters); carried on the extension request until the wire supports it.",
+            "default": "low",
+            "enum": [
+              "",
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "max_tokens": {
+            "type": "integer",
+            "title": "单次回答输出上限 / Max output tokens",
+            "description": "历史通道 WP-1.3 契约单次回答的输出 token 上限，默认 16384。表单接受 4096..32768；归一化时低于 8192 的正值会提升到 8192 的契约安全下限，高于 32768 钳到 32768；0/缺省取 16384。 / Per-call output ceiling; default 16384; accepted 4096..32768 with an 8192 contract floor after normalization.",
+            "default": 16384,
+            "minimum": 4096,
+            "maximum": 32768
           },
           "sources": {
             "type": "array",
@@ -569,19 +613,19 @@
           },
           "max_concurrency": {
             "type": "integer",
-            "title": "历史通道子并发上限",
-            "description": "历史通道自己的模型调用并发上限，默认 2；钳制在 1..4（不超过全进程并发上限）",
+            "title": "历史通道子并发上限 / Lane concurrency",
+            "description": "历史通道私有限流器的并发上限，默认 2（锁定的保守值）；钳制在 1..8。通道使用独立 model.Limiter，不与在线日跑共享 4/20 全局限流；影子直连验证后可按 2→3→4 分档放大，最高 8。 / Private lane limiter concurrency; default 2, clamped 1..8 for staged ramp.",
             "default": 2,
             "minimum": 1,
-            "maximum": 4
+            "maximum": 8
           },
           "max_rpm": {
             "type": "integer",
-            "title": "历史通道每分钟调用上限",
-            "description": "历史通道自己的每分钟调用数上限，默认 8；钳制在 1..20（不超过全进程限速）",
+            "title": "历史通道每分钟调用上限 / Lane RPM",
+            "description": "历史通道私有限流器的每分钟调用数上限，默认 8；钳制在 1..60。验证后可按 8→12→20 分档放大，最高 60；默认保守值不变。 / Private lane limiter calls-per-minute; default 8, clamped 1..60.",
             "default": 8,
             "minimum": 1,
-            "maximum": 20
+            "maximum": 60
           },
           "max_calls_per_night": {
             "type": "integer",

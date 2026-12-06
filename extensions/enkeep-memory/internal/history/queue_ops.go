@@ -229,6 +229,48 @@ func (t *TypedQueue) PendingCount() (int, error) {
 	return len(p), nil
 }
 
+// QueueEventCounts is the durable event-log tally for the history-status ops
+// surface: the number of enqueued (including legacy kind-less) events, terminal
+// acked and skipped events ever appended, plus the folded current pending count.
+// It ranges the log once and is safe for concurrent use.
+type QueueEventCounts struct {
+	Pending        int `json:"pending"`
+	EnqueuedEvents int `json:"enqueued_events"`
+	AckedEvents    int `json:"acked_events"`
+	SkippedEvents  int `json:"skipped_events"`
+}
+
+// EventCounts folds the queue event log into lifecycle totals.
+func (t *TypedQueue) EventCounts() (QueueEventCounts, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var c QueueEventCounts
+	err := t.q.Range(func(raw json.RawMessage) error {
+		var it QueueItem
+		if err := json.Unmarshal(raw, &it); err != nil {
+			return nil // a torn/partial tail is repaired separately by RunExecute
+		}
+		switch it.Kind {
+		case QueueKindAcked:
+			c.AckedEvents++
+		case QueueKindSkipped:
+			c.SkippedEvents++
+		default:
+			c.EnqueuedEvents++
+		}
+		return nil
+	})
+	if err != nil {
+		return c, err
+	}
+	r, err := t.replayLocked()
+	if err != nil {
+		return c, err
+	}
+	c.Pending = len(r.pendingList())
+	return c, nil
+}
+
 // DequeueBatch returns up to n pending items scheduled newest-day-first (design §5.1:
 // stable dequeue from newest day to oldest). Equal days keep enqueue order (stable sort).
 // n <= 0 returns all. Dequeue is a read-only view: the H3 executor claims items by

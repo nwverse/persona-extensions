@@ -7,20 +7,29 @@ import (
 	"time"
 )
 
-// HistoryLaneConfig is the H0 configuration block for the opt-in KB history backfill lane
+// HistoryLaneConfig is the configuration block for the opt-in KB history backfill lane
 // (the "History Lane" design: periodic unattended digestion of older KB chats such as
-// imported message histories). PR-H0 ships only the configuration shape, defaults and
-// validation; discovery, the persistent queue and the run executor land in later PRs.
+// imported message histories). The block is registered in persona-extension.json as the
+// single nested "history_lane" configuration object because the hub's configuration form
+// subset allows one level of object fields with scalar or string-array values.
 //
-// Zero behaviour change for existing installs: Defaults sets Enabled=false, and nothing in
-// the scheduling path reads the block yet. The block is registered in persona-extension.json
-// as the single nested "history_lane" configuration object because the hub's configuration
-// form subset allows one level of object fields with scalar or string-array values.
+// Zero behaviour change for existing installs: Defaults sets Enabled=false and
+// Mode=HistoryModeShadow, and the production scheduler only mounts the executor when
+// Enabled is true and Mode is not HistoryModeOff. The lane runs on its own model chain
+// (Model overrides the main route's Sonnet/Haiku chain when set) and its own
+// model.Limiter, so it never contends with the online daily pass's shared limiter.
 type HistoryLaneConfig struct {
 	// Enabled turns the lane on. Default false: the lane is delivered dark first.
 	Enabled bool `json:"enabled"`
-	// Shadow, when Enabled, makes the lane discover and enqueue dirty (chat, day) pairs
-	// without any model calls or writes to memory. Default true for the observation period.
+	// Mode selects the executor operating mode: "off" (no execution at all),
+	// "shadow" (extract/archive/mark done but never write state or Ack the queue;
+	// the default), "pilot" (commit only the configured pilot scope) or "active"
+	// (full queue under the per-run budget and gates). Unknown values normalize to
+	// the conservative "shadow".
+	Mode string `json:"mode"`
+	// Shadow is the legacy H0/H2 observation flag. Discovery still carries it in its
+	// report; execution mode is governed by Mode. Kept for backward-compatible saved
+	// configurations and the discovery shadow marker.
 	Shadow bool `json:"shadow"`
 	// Sources filters the KB chats sources the lane covers (source ids as reported by the
 	// KB layer, e.g. "lark" or "openwechat"). Empty or ["*"] covers every chats source.
@@ -34,14 +43,34 @@ type HistoryLaneConfig struct {
 	// Windows are local wall-clock low-peak execution windows as "HH:MM-HH:MM"; the lane
 	// only starts inside one. Empty list means no automatic window.
 	Windows []string `json:"windows"`
-	// MaxConcurrency is the lane's own model-call concurrency sub-limit (default 2), kept
-	// at or below the process-wide model concurrency.
+	// Model is the history lane's dedicated model id (a candidate the Hub's model.complete
+	// "models" chain tries first and alone for lane calls). Empty string inherits the main
+	// route's Sonnet/Haiku chain. The public manifest ships no concrete deployment model
+	// id; the validated SSD candidate is supplied by deployment configuration.
+	Model string `json:"model"`
+	// Effort is the reasoning effort hint for the lane's model calls: "" (hub/channel
+	// default), "low" (the locked history-backfill default), "medium" or "high". The
+	// current model.complete wire (wire.ModelCompleteParams) has no per-call effort field,
+	// so the value is carried on model.Request and logged/validated but not yet sent on
+	// the wire; hub-side channel effort wiring applies it through the model channel.
+	Effort string `json:"effort"`
+	// MaxTokens is the per-answer output ceiling for the lane's WP-1.3 contract calls.
+	// Default 16384. The configuration acceptance range is 4096..32768; Normalize raises
+	// values below HistoryMaxTokensFloor (8192) to the contract safety floor and caps at
+	// HistoryMaxTokensMax.
+	MaxTokens int `json:"max_tokens"`
+	// MaxConcurrency is the lane's own model-call concurrency sub-limit (default 2).
+	// The lane mounts a PRIVATE model.Limiter with this value; the hard cap is widened to
+	// 8 so a validated direct-connection shadow can ramp 2 -> 3 -> 4 (and up to 8)
+	// without a code change. The conservative default stays 2.
 	MaxConcurrency int `json:"max_concurrency"`
-	// MaxRPM is the lane's own calls-per-minute sub-limit (default 8), kept at or below
-	// the process-wide rate limit.
+	// MaxRPM is the lane's own calls-per-minute sub-limit (default 8), likewise enforced by
+	// the lane's private limiter. Hard cap widened to 60 for the staged ramp 8 -> 12 -> 20.
 	MaxRPM int `json:"max_rpm"`
 	// MaxCallsPerNight, MaxBytesPerNight and MaxDaysPerNight are the per-night budgets;
-	// zero means that budget is unlimited. The lane stops at the first budget reached.
+	// zero means that budget is unlimited. The scheduler stops launching new rounds once
+	// the night's call budget is reached; discovery applies the byte/day budgets when
+	// enqueueing. The lane stops at the first budget reached.
 	MaxCallsPerNight int `json:"max_calls_per_night"`
 	MaxBytesPerNight int `json:"max_bytes_per_night"`
 	MaxDaysPerNight  int `json:"max_days_per_night"`
@@ -52,6 +81,28 @@ const (
 	HistoryDayLayout = "2006-01-02"
 	// HistoryWindowLayout is the "HH:MM" wall-clock format used inside windows.
 	HistoryWindowLayout = "15:04"
+
+	// History lane operating modes (the executor's shadow/pilot/active modes plus
+	// the explicit off switch). Unknown mode strings normalize to shadow.
+	HistoryModeOff    = "off"
+	HistoryModeShadow = "shadow"
+	HistoryModePilot  = "pilot"
+	HistoryModeActive = "active"
+
+	// Reasoning effort hints for the lane model chain.
+	HistoryEffortLow    = "low"
+	HistoryEffortMedium = "medium"
+	HistoryEffortHigh   = "high"
+
+	// MaxTokens defaults and bounds for the lane's WP-1.3 contract calls. The
+	// manifest accepts the outer 4096..32768 range; the structured daily contract
+	// needs at least 8192 output room, so Normalize raises smaller positive values
+	// to HistoryMaxTokensFloor.
+	DefaultHistoryMaxTokens = 16384
+	HistoryMaxTokensMin     = 4096
+	HistoryMaxTokensFloor   = 8192
+	HistoryMaxTokensMax     = 32768
+	HistoryModelMaxLen      = 200
 
 	// Default low-peak windows from the History Lane design (§5.4): after the 03:30 daily
 	// run's buffer, and the afternoon low-peak block.
@@ -64,27 +115,76 @@ const (
 	DefaultHistoryBytesPerNight = 30 << 20 // 30 MiB of KB text read per night
 	DefaultHistoryDaysPerNight  = 60
 
-	// Hard caps keep the sub-limits inside the process-wide model guardrails
-	// (≤4 concurrent, ≤20 calls/min) and bound the budget fields.
-	HistoryConcurrencyCap   = 4
-	HistoryRPMCap           = 20
+	// Hard caps for the lane's PRIVATE limiter. The lane no longer shares the
+	// process-wide 4/20 limiter (it mounts its own model.Limiter), so the caps can
+	// be widened for the validated staged ramp (2/8 -> 3/12 -> 4/20, headroom to
+	// 8/60) while the defaults stay the conservative locked 2/8.
+	HistoryConcurrencyCap   = 8
+	HistoryRPMCap           = 60
 	HistoryCallsBudgetCap   = 10000
 	HistoryBytesBudgetCap   = 1 << 30 // 1 GiB
 	HistoryDaysBudgetCap    = 1000
 	HistorySourceNameMaxLen = 64
 )
 
-var historySourceNameRe = regexp.MustCompile(`^[A-Za-z0-9_.*-]+$`)
+var (
+	historySourceNameRe = regexp.MustCompile(`^[A-Za-z0-9_.*-]+$`)
+	// historyModelIDRe accepts the model id vocabulary the Hub model.complete
+	// "models" chain uses: provider/model ids, bare model names and optional
+	// tag/suffix segments (e.g. "vendor/model-name-20261128"). It deliberately
+	// rejects whitespace, control characters and path/URL separators beyond the
+	// single "/" used by provider-prefixed ids.
+	historyModelIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$`)
+)
 
-// DefaultHistoryLane returns the H0 defaults. The horizon is intentionally empty: the
+// NormalizeHistoryMode canonicalizes a history_lane.mode value; empty or unknown
+// values safely default to the most conservative execution mode (shadow).
+func NormalizeHistoryMode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case HistoryModeOff:
+		return HistoryModeOff
+	case HistoryModePilot:
+		return HistoryModePilot
+	case HistoryModeActive:
+		return HistoryModeActive
+	case HistoryModeShadow, "":
+		return HistoryModeShadow
+	default:
+		return HistoryModeShadow
+	}
+}
+
+// ValidHistoryEffort reports whether e is an accepted effort hint ("" means the
+// hub/channel default and is always accepted).
+func ValidHistoryEffort(e string) bool {
+	switch strings.ToLower(strings.TrimSpace(e)) {
+	case "", HistoryEffortLow, HistoryEffortMedium, HistoryEffortHigh:
+		return true
+	default:
+		return false
+	}
+}
+
+// HistoryExecutionEnabled reports whether the mounted scheduler may run the
+// executor for this config: the lane must be explicitly enabled and its mode
+// must not be "off". Default config (Enabled=false, mode=shadow) is false.
+func (h HistoryLaneConfig) HistoryExecutionEnabled() bool {
+	return h.Enabled && NormalizeHistoryMode(h.Mode) != HistoryModeOff
+}
+
+// DefaultHistoryLane returns the H0/W3 defaults. The horizon is intentionally empty: the
 // mechanism is generic and the epoch date is a deployment decision, not a public default.
 func DefaultHistoryLane() HistoryLaneConfig {
 	return HistoryLaneConfig{
 		Enabled:          false,
+		Mode:             HistoryModeShadow,
 		Shadow:           true,
 		Sources:          nil,
 		HistoryHorizon:   "",
 		Windows:          []string{DefaultHistoryWindowNight, DefaultHistoryWindowAfter},
+		Model:            "",
+		Effort:           HistoryEffortLow,
+		MaxTokens:        DefaultHistoryMaxTokens,
 		MaxConcurrency:   DefaultHistoryConcurrency,
 		MaxRPM:           DefaultHistoryRPM,
 		MaxCallsPerNight: DefaultHistoryCallsPerNight,
@@ -116,14 +216,32 @@ func ParseHistoryWindow(w string) (startMin, endMin int, ok bool) {
 }
 
 // Validate checks the human-authored shape of the block. Numeric out-of-range values are
-// clamped by Normalize rather than rejected; malformed dates and windows are refused so a
-// bad configuration cannot silently schedule the lane at the wrong time.
+// clamped by Normalize rather than rejected (except MaxTokens outside the outer acceptance
+// range, which is refused so a typo cannot silently shrink the contract room); malformed
+// dates, windows, mode/effort enums and model ids are refused so a bad configuration cannot
+// silently schedule the lane at the wrong time or call an unknown model chain.
 func (h HistoryLaneConfig) Validate() error {
 	if horizon := strings.TrimSpace(h.HistoryHorizon); horizon != "" {
 		t, err := time.Parse(HistoryDayLayout, horizon)
 		if err != nil || t.Format(HistoryDayLayout) != horizon {
 			return fmt.Errorf("history_lane.history_horizon: want YYYY-MM-DD, got %q", h.HistoryHorizon)
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(h.Mode)) {
+	case "", HistoryModeOff, HistoryModeShadow, HistoryModePilot, HistoryModeActive:
+	default:
+		return fmt.Errorf("history_lane.mode: want one of off|shadow|pilot|active, got %q", h.Mode)
+	}
+	if !ValidHistoryEffort(h.Effort) {
+		return fmt.Errorf("history_lane.effort: want one of \"\"|low|medium|high, got %q", h.Effort)
+	}
+	if model := strings.TrimSpace(h.Model); model != "" {
+		if len(model) > HistoryModelMaxLen || !historyModelIDRe.MatchString(model) {
+			return fmt.Errorf("history_lane.model: invalid model id %q (at most %d chars, letters/digits and ._:/+- only)", model, HistoryModelMaxLen)
+		}
+	}
+	if h.MaxTokens != 0 && (h.MaxTokens < HistoryMaxTokensMin || h.MaxTokens > HistoryMaxTokensMax) {
+		return fmt.Errorf("history_lane.max_tokens: want %d..%d, got %d", HistoryMaxTokensMin, HistoryMaxTokensMax, h.MaxTokens)
 	}
 	if len(h.Windows) > DefaultHistoryMaxWindows {
 		return fmt.Errorf("history_lane.windows: at most %d windows, got %d", DefaultHistoryMaxWindows, len(h.Windows))
@@ -150,6 +268,17 @@ func (h HistoryLaneConfig) Validate() error {
 // field was absent (nil); an explicit empty list stays empty (no scheduled window).
 func (h HistoryLaneConfig) Normalize() HistoryLaneConfig {
 	h.HistoryHorizon = strings.TrimSpace(h.HistoryHorizon)
+	h.Mode = NormalizeHistoryMode(h.Mode)
+	h.Model = strings.TrimSpace(h.Model)
+	h.Effort = strings.ToLower(strings.TrimSpace(h.Effort))
+	if !ValidHistoryEffort(h.Effort) {
+		h.Effort = HistoryEffortLow
+	}
+	if h.MaxTokens <= 0 {
+		h.MaxTokens = DefaultHistoryMaxTokens
+	} else {
+		h.MaxTokens = clampHistoryInt(h.MaxTokens, HistoryMaxTokensFloor, HistoryMaxTokensMax, DefaultHistoryMaxTokens)
+	}
 
 	if h.Sources != nil {
 		seen := map[string]bool{}

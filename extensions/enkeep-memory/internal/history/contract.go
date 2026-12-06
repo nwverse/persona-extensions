@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -17,10 +18,15 @@ import (
 // model.Model routing the daily lane uses. Raw answers are packed into the
 // existing monthly archive (rawarchive.go); there is no new answer cache.
 
-// HistoryDailyMaxTokens mirrors the daily lane's per-unit answer ceiling. It
-// is a conservative fixed ceiling for the history contract call; the schema
-// and prompt keep the unit budget (≤12 observations, ≤8 facts).
+// HistoryDailyMaxTokens mirrors the daily lane's per-unit answer ceiling used when no
+// lane-specific ceiling is configured. It is the fallback for direct callers of the
+// adapter; the production W3 wiring always passes HistoryLaneConfig.MaxTokens
+// (default 16384, contract floor 8192).
 const HistoryDailyMaxTokens = 12000
+
+// HistoryLaneDefaultMaxTokens is the lane's own default answer ceiling (the validated
+// SSD/history-backfill parameter from the 2026-12-05 A/B decision).
+const HistoryLaneDefaultMaxTokens = 16384
 
 // ContractRequest is the rendered WP-1.3 daily contract handed to a
 // ContractCaller. The executor's rate gate wraps the CallContract invocation.
@@ -48,6 +54,15 @@ type ContractCaller interface {
 type ModelContractCaller struct {
 	Model     model.Model
 	MaxTokens int
+	// LaneModel, when non-empty, is the History Lane's dedicated model id. Every
+	// contract request then carries Models: []string{LaneModel}, which overrides
+	// the main Route's Sonnet/Haiku chain for THIS caller only; the online
+	// Curator's model is untouched. Empty inherits the configured route.
+	LaneModel string
+	// Effort is the optional reasoning-effort hint ("low"|"medium"|"high") passed
+	// on model.Request. The current model.complete wire has no per-call effort
+	// field, so model.Hub does not send it yet (see model.Request.Effort).
+	Effort string
 	// Tier overrides the call tier; zero defaults to model.Small (the daily
 	// digest class per model.Request documentation).
 	Tier model.Tier
@@ -60,20 +75,28 @@ func (c *ModelContractCaller) CallContract(ctx context.Context, req ContractRequ
 	}
 	maxTokens := c.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = HistoryDailyMaxTokens
+		maxTokens = HistoryLaneDefaultMaxTokens
 	}
 	tier := c.Tier
 	if tier == "" {
 		tier = model.Small
 	}
-	resp, err := c.Model.Complete(ctx, model.Request{
+	mr := model.Request{
 		Step:      req.Step,
 		Tier:      tier,
 		System:    req.System,
 		User:      req.UserJSON,
 		MaxTokens: maxTokens,
 		Schema:    req.Schema,
-	})
+		Effort:    c.Effort,
+	}
+	// A dedicated lane model is an explicit single-candidate chain: the Hub tries
+	// exactly that model via model.complete's "models" field and never falls back
+	// to the online route chain for the lane call.
+	if lane := strings.TrimSpace(c.LaneModel); lane != "" {
+		mr.Models = []string{lane}
+	}
+	resp, err := c.Model.Complete(ctx, mr)
 	if err != nil {
 		return "", err
 	}

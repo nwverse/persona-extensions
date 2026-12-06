@@ -195,6 +195,18 @@ const (
 
 	// Core15Slot is the ExitTrace slot label for a core15 nucleus line.
 	Core15Slot = "core15"
+
+	// Core15HardFloorSeats is the deterministic quota reserved for active hard rules
+	// (status=hard ledger rules including high-frequency violation-promoted extracted
+	// rules, and lines carrying the [硬] marker) when the cascade cut would otherwise
+	// let a single [界] anti-misread layer monopolize the 15 seats / 1600 B segment.
+	// It is a selection floor, not a static roster: the chosen rules are runtime data
+	// and the floor only swaps in hard rules the plain cascade cut excluded.
+	Core15HardFloorSeats = 5
+	// Core15HardViolationPromoteCount is the cumulative violation count that qualifies
+	// an extracted hard rule for the floor even without user confirmation (the ledger's
+	// own violation-promotion threshold class).
+	Core15HardViolationPromoteCount = 3
 )
 
 // NormalizeStandingProfile canonicalizes the WP-1.5 standing profile; empty or unknown values default
@@ -2964,11 +2976,170 @@ func Core15RuleBytes(cs []Candidate) int {
 // Core15RuleBytes today; the separate helper keeps the outer invariant explicit.
 func Core15TotalBytes(cs []Candidate) int { return Core15RuleBytes(cs) }
 
-// SelectCore15 is the pure WP-1.5 core-nucleus selector. It filters to current rule/guardrail
-// candidates, sorts by the priority cascade, applies the hard count cap (15), then enforces the
-// 1,600 B rule-segment and 8,192 B total caps by dropping lowest-priority tail lines. A single
-// oversize head line is clipped UTF-8-safely so the hard byte invariants always hold (production
-// candidate lines are already section-clipped). It performs no I/O and reads no clock.
+// core15IsHardMarked reports whether c belongs to the hard-rule layer: the Hard flag
+// (a ledger rule projected with status="hard", including violation-promoted extracted
+// rules) or a leading [硬] marker already present in the rendered line (hard rules
+// produced by overview/state carriers).
+func core15IsHardMarked(c Candidate) bool {
+	return c.Hard || strings.HasPrefix(strings.TrimSpace(c.Text), hardTagPrefix)
+}
+
+// core15ProtectedHard is the generic hard-rule floor class. It covers every ACTIVE hard
+// rule that carries a sovereignty or real-violation signal: user-confirmed hard rules
+// (seed/user-owned/user_confirmed), hard rules with a recent 14-day violation
+// (RecentViol14d > 0), or hard rules with a high cumulative violation count
+// (ViolationCount >= Core15HardViolationPromoteCount). High-frequency violation-promoted
+// extracted rules with SeedConfirmed=false/UserOwned=false qualify here even though the
+// plain §5.3 cascade ranks them below the user-confirmed hard tier; this is the
+// structural gap the W1 high-density drill exposed (a repeatedly violated hard boundary
+// was pushed out of the 15-seat nucleus by a monopoly of [界] guardrail lines).
+//
+// The predicate is purely structural over projected metadata: it contains no personal
+// wording and applies identically to any deployment's synthetic or real ledger.
+func core15ProtectedHard(c Candidate) bool {
+	if !core15IsHardMarked(c) {
+		return false
+	}
+	return core15HardUserConfirmed(c) || c.RecentViol14d > 0 || c.ViolationCount >= Core15HardViolationPromoteCount
+}
+
+// core15HardFloorViolations is the deterministic violation-frequency key for ordering
+// the reserved hard seats: the strongest projected recent/cumulative counter.
+func core15HardFloorViolations(c Candidate) int {
+	return max(c.RecentViol60d, c.RecentViol14d, c.ViolationCount)
+}
+
+// core15HardFloorLess orders the guaranteed hard-floor candidates by the task-locked
+// key: violation frequency descending, then no-object-anchor first (unanchored hub
+// rules reach the per-turn segment through the nucleus; anchored ones defer to subjects),
+// then stable ID ascending. sort.SliceStable is not relied upon for the final tie because
+// ID is the explicit last key.
+func core15HardFloorLess(a, b Candidate) bool {
+	if av, bv := core15HardFloorViolations(a), core15HardFloorViolations(b); av != bv {
+		return av > bv
+	}
+	an, bn := core15HasObjectAnchor(a), core15HasObjectAnchor(b)
+	if an != bn {
+		return !an
+	}
+	return a.ID < b.ID
+}
+
+// core15QuotaCut applies the count cap (Core15MaxRules) with the hard-rule floor.
+// ranked is the deduped pool in the locked §5.3 cascade order. The returned roster is
+// kept in cascade order so the existing priority presentation (pinned -> user-owned ->
+// [界] -> confirmed hard -> anchor/violation keys) is unchanged whenever no floor swap
+// is needed. When the plain top-15 would admit fewer than Core15HardFloorSeats
+// protected hard rules, the highest-priority hard-floor candidates outside the cut are
+// swapped in for the lowest-priority non-protected tail members (pinned lines are never
+// displaced). The result never exceeds Core15MaxRules.
+func core15QuotaCut(ranked []Candidate) []Candidate {
+	if len(ranked) <= Core15MaxRules {
+		return slices.Clone(ranked)
+	}
+	base := slices.Clone(ranked[:Core15MaxRules])
+	protectedInBase := map[string]bool{}
+	for _, c := range base {
+		if core15ProtectedHard(c) {
+			protectedInBase[c.ID] = true
+		}
+	}
+	need := Core15HardFloorSeats - len(protectedInBase)
+	if need <= 0 {
+		return base
+	}
+	// Hard candidates outside the plain cut, ordered by the dedicated floor key.
+	var outside []Candidate
+	for _, c := range ranked[Core15MaxRules:] {
+		if core15ProtectedHard(c) {
+			outside = append(outside, c)
+		}
+	}
+	sort.SliceStable(outside, func(i, j int) bool { return core15HardFloorLess(outside[i], outside[j]) })
+	// Choose the floor winners first; only actual swaps displace base members.
+	winners := make([]Candidate, 0, need)
+	winnerIDs := map[string]bool{}
+	for _, c := range outside {
+		if len(winners) >= need {
+			break
+		}
+		if protectedInBase[c.ID] || winnerIDs[c.ID] {
+			continue
+		}
+		winnerIDs[c.ID] = true
+		winners = append(winners, c)
+	}
+	if len(winners) == 0 {
+		return base
+	}
+	// Removable base members, tail-first: never a pinned line or an already
+	// admitted protected hard rule.
+	var removable []int
+	for i := len(base) - 1; i >= 0; i-- {
+		c := base[i]
+		if c.Pinned || core15ProtectedHard(c) {
+			continue
+		}
+		removable = append(removable, i)
+	}
+	if len(removable) < len(winners) {
+		winners = winners[:len(removable)]
+	}
+	if len(winners) == 0 {
+		return base
+	}
+	remove := map[string]bool{}
+	for k := 0; k < len(winners); k++ {
+		remove[base[removable[k]].ID] = true
+	}
+	chosen := make([]Candidate, 0, Core15MaxRules)
+	for _, c := range base {
+		if remove[c.ID] {
+			continue
+		}
+		chosen = append(chosen, c)
+	}
+	chosen = append(chosen, winners...)
+	// Restore the locked cascade presentation order for the merged roster.
+	sort.SliceStable(chosen, func(i, j int) bool { return core15Less(chosen[i], chosen[j]) })
+	if len(chosen) > Core15MaxRules {
+		chosen = slices.Clone(chosen[:Core15MaxRules])
+	}
+	return chosen
+}
+
+// core15ApplyHardTags deterministically prefixes the [硬] marker to chosen hard-layer
+// lines that the assembly projected without one (ledger status=hard contract lines get
+// their tag in the legacy allocator, not in the core15 assembly). Candidates already
+// carrying the marker (or a legacy 【硬】 form normalized by StripStandingTag) are left
+// alone; the byte budgets are measured after tagging so the caps stay exact.
+func core15ApplyHardTags(chosen []Candidate) {
+	for i := range chosen {
+		c := &chosen[i]
+		t := strings.TrimSpace(c.Text)
+		if !core15IsHardMarked(*c) {
+			continue
+		}
+		if strings.HasPrefix(t, hardTagPrefix) {
+			continue
+		}
+		if strings.HasPrefix(t, "【硬】") {
+			c.Text = hardTagPrefix + strings.TrimSpace(strings.TrimPrefix(t, "【硬】"))
+			continue
+		}
+		c.Text = hardTagPrefix + t
+	}
+}
+
+// SelectCore15 is the pure WP-1.5 core-nucleus selector with the W3 hard-rule floor. It
+// filters to current rule/guardrail candidates, sorts by the priority cascade, collapses
+// cross-carrier duplicates, applies the count cap with the generic hard-rule quota
+// balance (core15QuotaCut), stamps the [硬] layer marker, then enforces the 1,600 B
+// rule-segment and 8,192 B total caps by dropping lowest-priority tail lines while
+// preserving protected hard rules as long as any non-protected tail remains. A single
+// oversize head line is clipped UTF-8-safely so the hard byte invariants always hold
+// (production candidate lines are already section-clipped). It performs no I/O and reads
+// no clock.
 func SelectCore15(cands []Candidate) []Candidate {
 	pool := make([]Candidate, 0, len(cands))
 	for _, c := range cands {
@@ -2984,21 +3155,29 @@ func SelectCore15(cands []Candidate) []Candidate {
 	// nucleus slots. The first (highest-priority) occurrence is kept.
 	pool = core15DedupCarriers(pool)
 
-	chosen := pool
-	if len(chosen) > Core15MaxRules {
-		chosen = slices.Clone(chosen[:Core15MaxRules])
+	chosen := core15QuotaCut(pool)
+	core15ApplyHardTags(chosen)
+	// Byte-cap trimming is floor-aware: drop the lowest-priority tail line that is
+	// not a protected hard rule first, so the quota guarantee survives budget pressure.
+	dropTailForBytes := func() bool {
+		for i := len(chosen) - 1; i >= 0; i-- {
+			if core15ProtectedHard(chosen[i]) {
+				continue
+			}
+			chosen = append(chosen[:i], chosen[i+1:]...)
+			return true
+		}
+		return false
 	}
 	for Core15RuleBytes(chosen) > Core15RuleBudgetBytes {
-		if len(chosen) > 1 {
-			chosen = chosen[:len(chosen)-1] // drop the lowest-priority tail line
+		if len(chosen) > 1 && dropTailForBytes() {
 			continue
 		}
 		chosen[0].Text = clipUTF8Bytes(chosen[0].Text, Core15RuleBudgetBytes-residentOverhead)
 		break
 	}
 	for Core15TotalBytes(chosen) > Core15TotalBudgetBytes {
-		if len(chosen) > 1 {
-			chosen = chosen[:len(chosen)-1]
+		if len(chosen) > 1 && dropTailForBytes() {
 			continue
 		}
 		chosen[0].Text = clipUTF8Bytes(chosen[0].Text, Core15TotalBudgetBytes-residentOverhead)
