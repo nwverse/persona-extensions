@@ -149,7 +149,8 @@ func TestParseConfigHistoryLane(t *testing.T) {
 		"model":"synth-lane-model-2026","effort":"low","max_tokens":4096,
 		"history_horizon":"2026-03-01",
 		"sources":["lark"],"windows":["01:00-02:00"],"max_concurrency":50,"max_rpm":999,
-		"max_calls_per_night":50000,"max_bytes_per_night":2000000000,"max_days_per_night":5000}}`
+		"max_calls_per_night":50000,"max_bytes_per_night":2000000000,"max_days_per_night":5000,
+		"pilot_months":["2026-03"]}}`
 	c, err = ParseConfig([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -159,6 +160,7 @@ func TestParseConfigHistoryLane(t *testing.T) {
 		h.Model != "synth-lane-model-2026" || h.Effort != HistoryEffortLow ||
 		h.MaxTokens != HistoryMaxTokensFloor ||
 		h.HistoryHorizon != "2026-03-01" ||
+		len(h.PilotMonths) != 1 || h.PilotMonths[0] != "2026-03" ||
 		len(h.Sources) != 1 || h.Sources[0] != "lark" || len(h.Windows) != 1 || h.Windows[0] != "01:00-02:00" {
 		t.Fatalf("partial override lost: %+v", h)
 	}
