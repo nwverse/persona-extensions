@@ -199,7 +199,11 @@ func TestRunExecutePilotEndToEnd(t *testing.T) {
 		}
 	}
 
-	months, err := hs.RawArchive().Months()
+	arch, err := hs.RawArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	months, err := arch.Months()
 	if err != nil {
 		t.Fatal(err)
 	}
