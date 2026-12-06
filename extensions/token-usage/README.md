@@ -23,7 +23,9 @@ On startup the program pulls the last 7 days once, then the last 24 hours every 
 
 ## What is stored
 
-One JSON file in the extension's data directory, guarded by an exclusive `flock`, summed per day, machine, model and launcher and kept for 400 days. The budgets live in a second file in the same directory. Both are refused rather than overwritten when they are not valid JSON of the expected format.
+Usage is kept for 400 calendar days in one compact JSON file in the extension's data directory. Minute buckets cover the latest recorded date and the preceding eight calendar days. Older dates retain hourly totals per machine, model and launcher. A write takes an exclusive `flock` and replaces the file atomically when usage changes. The first such write also upgrades a legacy minute-only file.
+
+Budgets live in a second file in the same directory. Invalid or unsupported files are left untouched.
 
 ## Budgets and alerts
 

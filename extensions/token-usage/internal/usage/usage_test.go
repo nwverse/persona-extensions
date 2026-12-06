@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -73,5 +75,50 @@ func TestNames(t *testing.T) {
 	models, machines, _ := Names(sample())
 	if len(models) != 2 || models[0] != "alpha" || len(machines) != 2 {
 		t.Fatalf("models %v machines %v", models, machines)
+	}
+}
+
+func TestCompactionPreservesSummaries(t *testing.T) {
+	s := store.Open("")
+	now := today()
+	start := now.AddDate(0, 0, -9)
+	old := []store.Bucket{
+		{Minute: start.Add(10 * time.Minute).Unix(), Model: "alpha", Launcher: "cli", Input: 10, CacheWrite: 20, CacheRead: 30, Output: 40, Requests: 2},
+		{Minute: start.Add(25 * time.Minute).Unix(), Model: "alpha", Launcher: "cli", Input: 50, CacheWrite: 60, CacheRead: 70, Output: 80, Requests: 3},
+	}
+	if _, err := s.Merge("m1", old, loc); err != nil {
+		t.Fatal(err)
+	}
+	f := Filter{Model: "alpha", Launcher: "cli"}
+	var week, month Range
+	var hours []Hour
+	if err := s.View(func(st *store.State) error {
+		week = Summarize(st, now, 7, loc, f)
+		month = Summarize(st, now, 30, loc, f)
+		hours = ModelHours(st, "alpha", loc)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// This bucket advances the retention window without contributing to the filtered totals.
+	if _, err := s.Merge("m1", []store.Bucket{{Minute: now.Unix(), Model: "beta", Input: 1}}, loc); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.View(func(st *store.State) error {
+		if n := len(st.Days[0].Buckets); n != 1 {
+			t.Errorf("old day has %d buckets, want one after compaction", n)
+		}
+		if got := Summarize(st, now, 7, loc, f); !reflect.DeepEqual(got, week) {
+			t.Errorf("weekly summary = %+v, want %+v", got, week)
+		}
+		if got := Summarize(st, now, 30, loc, f); !reflect.DeepEqual(got, month) {
+			t.Errorf("monthly summary = %+v, want %+v", got, month)
+		}
+		if got := ModelHours(st, "alpha", loc); !slices.Equal(got, hours) {
+			t.Errorf("model hours = %+v, want %+v", got, hours)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
