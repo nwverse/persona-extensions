@@ -1,5 +1,22 @@
 # enkeep-memory changelog
 
+## 0.7.4
+
+- **Wave 2 consumption layer (`#1687`).** Adds the `selfcard_atlas` switch (default off). When enabled, the
+  resident first block is the frozen Wave-2 surface: a self card projected strictly from the WP-1.2 settler's
+  core-slot current values (≤12 lines / 1.2 KB, each line carrying a caliber qualifier and a channel/year-month
+  source label; disputed and unconfirmed speech candidates excluded; the birth-year anchor rendered as-is), a
+  value-free memory atlas (≤4 KB per-year timeline skeleton, entity/alias directory, project counts, ≤10
+  rule-cluster directory rows and two data-fetch guides; invariant I-7 enforced by build-time substring
+  sanitization and the exit gate), and the ≤15-rule core nucleus with cross-carrier duplicate removal. The
+  resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections, with a mutex-protected
+  process cache so concurrent pages compile once. The new `enkeep-memory exit-gate` CLI runs four deterministic
+  hard checks (resident bytes ≤8192, resident rules ≤15, atlas slot-value leaks 0, self-card labels complete)
+  with structured JSON and a non-zero exit. With the switch off, behavior is unchanged.
+- **Wave 3 History Lane executor (`#1688`).** Lands the H3 history executor, the event-priority word scan and
+  I-8 isolation on top of the H0–H2 queue/fingerprint/dedup foundation; the history lane stays disabled by
+  default (`history_lane.enabled=false`).
+
 ## 0.7.3
 
 - **Publishes the manifest changes merged after 0.7.2 under a new version.** `0.7.2` was pushed to the package
