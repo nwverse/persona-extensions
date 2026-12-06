@@ -354,9 +354,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 	// Daily-lane / pause yield pre-check.
 	ys := &yieldState{}
 	if cfg.YieldCheck != nil {
-		if y, reason, err := cfg.YieldCheck(ctx); err != nil {
-			addError("yield check: %v", err)
-		} else if y {
+		if y, reason := cfg.YieldCheck(ctx); y {
 			rep.Yielded = true
 			rep.YieldReason = reason
 			return finish(), nil
@@ -448,7 +446,7 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 		}
 		// Per-unit daily-lane yield signal.
 		if cfg.YieldCheck != nil {
-			if y, reason, err := cfg.YieldCheck(ctx); err == nil && y {
+			if y, reason := cfg.YieldCheck(ctx); y {
 				ys.trigger(reason)
 				oc.Status = "yielded"
 				oc.Reason = reason
