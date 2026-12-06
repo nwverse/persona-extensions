@@ -62,9 +62,9 @@ type Config struct {
 	// subjects. memory_source.go resolves it with ENKEEP_STANDING_PROFILE env precedence and
 	// memsrc.NormalizeStandingProfile canonicalizes unknown values to legacy.
 	StandingProfile string `json:"standing_profile,omitempty"`
-	BackfillDays                  int    `json:"backfill_days"`                               // the first-run replay's reach in days (4.1); 0: none
-	RerunRange                    string `json:"rerun_range"`                                 // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
-	StaleDays                     int    `json:"stale_days"`                                  // 30
+	BackfillDays    int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
+	RerunRange      string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
+	StaleDays       int    `json:"stale_days"`    // 30
 	// ResidentBytes is the room the standing set is chosen for (0.2.0-beta.52): the hub's standing room for the
 	// extension, 1400 while the hub gives 1536 after its ledger; raise it when the hub gives more.
 	ResidentBytes int `json:"resident_bytes"` // 1400

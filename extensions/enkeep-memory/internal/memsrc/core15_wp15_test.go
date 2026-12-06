@@ -62,13 +62,13 @@ func wp15SubjectsCompliant(t *testing.T, subs []string) {
 
 func TestWP15NormalizeStandingProfile(t *testing.T) {
 	cases := map[string]string{
-		"":          StandingProfileLegacy,
-		"legacy":    StandingProfileLegacy,
-		"LEGACY":    StandingProfileLegacy,
-		"core15":    StandingProfileCore15,
-		" Core15 ":  StandingProfileCore15,
-		"core-15":   StandingProfileLegacy,
-		"anything":  StandingProfileLegacy,
+		"":         StandingProfileLegacy,
+		"legacy":   StandingProfileLegacy,
+		"LEGACY":   StandingProfileLegacy,
+		"core15":   StandingProfileCore15,
+		" Core15 ": StandingProfileCore15,
+		"core-15":  StandingProfileLegacy,
+		"anything": StandingProfileLegacy,
 	}
 	for in, want := range cases {
 		if got := NormalizeStandingProfile(in); got != want {
@@ -136,14 +136,14 @@ func TestWP15SelectCore15PriorityCascade(t *testing.T) {
 
 	got := SelectCore15(cands)
 	want := []string{
-		"c-pin",         // 1a pinned
-		"c-edit",        // 1b hand-edited / user-owned
-		"c-guard",       // 2 [界] guardrail band
-		"c-hardconf",    // 3 hard + user-confirmed
+		"c-pin",        // 1a pinned
+		"c-edit",       // 1b hand-edited / user-owned
+		"c-guard",      // 2 [界] guardrail band
+		"c-hardconf",   // 3 hard + user-confirmed
 		"c-noanchor-v", // 4 unanchored, then 5 violations desc (5)
-		"c-hardunconf",  //    unanchored, violations 2
-		"c-plain",       //    unanchored, no records -> id tiebreak
-		"c-anchored",    // 4 anchored -> deferred to subjects tail despite 9 violations
+		"c-hardunconf", //    unanchored, violations 2
+		"c-plain",      //    unanchored, no records -> id tiebreak
+		"c-anchored",   // 4 anchored -> deferred to subjects tail despite 9 violations
 	}
 	if ids := wp15CandidateIDs(got); strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("order = %v\nwant  %v", ids, want)
@@ -464,7 +464,7 @@ func TestWP15HubPageCore15Wire(t *testing.T) {
 	res, _, err := HubPageWithContext(context.Background(), st, nil, nil, Params{
 		Contribution:    "memory",
 		Limit:           500,
-		ResidentBytes:    Core15TotalBudgetBytes,
+		ResidentBytes:   Core15TotalBudgetBytes,
 		AsOfDay:         "2026-12-05",
 		StandingProfile: StandingProfileCore15,
 	})
