@@ -188,8 +188,16 @@ func TestBuildSelfCardBudgetAlwaysHolds(t *testing.T) {
 		t.Fatalf("byte cap violated: %d > %d", card.Bytes, SelfCardMaxBytes)
 	}
 	for _, l := range card.Lines {
-		if len(l.Text) > SelfCardLineMaxBytes+4 { // ellipsis clip is UTF-8 safe at the bound
-			t.Fatalf("line %s too long: %d bytes", l.Slot, len(l.Text))
+		// Round-1 P0-3 contract under adversarial inflation: the full caliber
+		// and source suffix must survive in Text (only the middle value is
+		// truncated). The per-line 240 B target bounds the value region when
+		// the suffix is normally sized; the segment caps above are the hard
+		// outer invariants.
+		if !strings.Contains(l.Text, l.Qual) {
+			t.Errorf("line %s lost its full qualifier in Text (%d bytes)", l.Slot, len(l.Text))
+		}
+		if l.SourceLabel != "" && !strings.Contains(l.Text, l.SourceLabel) {
+			t.Errorf("line %s lost its source label in Text", l.Slot)
 		}
 	}
 }
