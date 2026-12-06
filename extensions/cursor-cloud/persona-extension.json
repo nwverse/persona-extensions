@@ -1,0 +1,70 @@
+{
+  "manifest_version": 1,
+  "id": "cursor-cloud",
+  "name": "Cursor Cloud Agents",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "在 Persona 里用 Cursor 官方 Cloud Agents API（v0）派云端编码代理：看连接、可用模型和 GitHub 仓库，在指定仓库和分支上发起编码或翻译 / 国际化任务（可自动开 PR），查看状态、对话和产物，追加指令、停止或删除。发起、追加、停止和删除都要在手机上确认。API Key 加密存在 hub，只发往 api.cursor.com；产物下载只给出 Cursor 返回的临时链接，不带 Key 去访问别的主机。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/cursor-cloud/README.md",
+  "tags": ["Cursor", "编程", "云端代理", "研发"],
+  "engines": {"plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/cursor-cloud-linux-amd64",
+      "linux-arm64": "bin/cursor-cloud-linux-arm64",
+      "darwin-arm64": "bin/cursor-cloud-darwin-arm64",
+      "darwin-amd64": "bin/cursor-cloud-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [{
+      "id": "cursorcloud", "name": "Cursor Cloud Agents", "capabilities": ["status", "tools", "actions"],
+      "hosts": ["cursor.com"], "agent_tools": ["cursor_cloud_*"],
+      "confirm_always": ["cursor_cloud_launch", "cursor_cloud_followup", "cursor_cloud_stop", "cursor_cloud_delete"]
+    }],
+    "ui": [
+      {"id": "cursor-cloud", "title": "Cursor 云端代理", "placement": "nav_page", "icon": "list"},
+      {"id": "cursor-cloud-card", "title": "Cursor 云端代理 · 概况", "placement": "overview_card", "opens": "cursor-cloud"}
+    ],
+    "assistant": [
+      {"id": "cursor-cloud", "skills": ["skills/cursor-cloud"]}
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "default_model": {
+        "type": "string",
+        "title": "默认模型",
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        "description": "发起任务没指定模型时用哪个（Cursor 的模型 id，比如 cursor_cloud_models 列出的那些，或 default）。空着由 Cursor 决定：先用你的默认模型，再用团队的默认模型"
+      },
+      "default_ref": {
+        "type": "string",
+        "title": "默认基准分支",
+        "maxLength": 256,
+        "description": "发起任务没指定 ref 时从哪个分支或提交开始。空着用仓库的默认分支"
+      },
+      "default_auto_create_pr": {
+        "type": "boolean",
+        "title": "完成后自动开 PR",
+        "default": true,
+        "description": "发起任务没说要不要开 PR 时，代理完成后是否自动开一个 Pull Request"
+      },
+      "proxy": {
+        "type": "string",
+        "title": "代理",
+        "maxLength": 1024,
+        "description": "hub 这台机器连不上 api.cursor.com 时填一个 http:// 或 https:// 代理（可带 用户名:密码@），所有请求都走它；填错了每个请求都失败，不会绕过它直连。空着按环境设置直连"
+      }
+    }
+  },
+  "secrets": [{
+    "name": "api_key", "title": "Cursor API Key",
+    "description": "在 Cursor 控制台的 API Keys 页面创建；只作为 HTTP Basic 认证发往 https://api.cursor.com，不会记进日志或显示出来",
+    "required": true
+  }],
+  "permissions": {"network": ["api.cursor.com"]}
+}

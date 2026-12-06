@@ -1363,6 +1363,17 @@
       "height": 1024,
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for the Persona-native Office files extension (the generator of personad office and its built-in persona-office skill), not the logo of an external service."
+    },
+    "cursor-cloud": {
+      "path": "assets/icon.png",
+      "source_id": "raycast",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/cursor-agents/assets/icon.png",
+      "sha256": "cba6e258cf9e27fd95a2e2b035d37e3c48226818552ec89af894d2d2e760a29f",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Anysphere, Inc.",
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
     }
   }
 }
