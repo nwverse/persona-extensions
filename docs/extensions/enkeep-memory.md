@@ -119,6 +119,18 @@ units or 15 seconds), a `prefetch-build done` summary, and the `prefetched …` 
 the call phase and build elapsed times. The existing end-of-day line keeps the per-stage wall
 times (read/triage, digest, consolidate, signals/exits).
 
+Since 0.7.9, the recording-unit entity lexicon (`buildRecordingLexicon`) uses an inverted single
+pass over live entries (`scoreRecordingProjects`) so each entry blob and each project/contact term
+is NFKC-normalized at most once per build while producing byte-identical output for any given
+state. Because the lexicon depends only on persisted state rather than the individual unit,
+`RunDaily` computes it at most once at Stage 2 entry (only when admitted units include a recording)
+and shares that pre-digest snapshot across concurrent prefetch and sequential digestion (and across
+`Workers == 1` and `Workers > 1`), preventing mid-run 1 KiB cutoff rank flips from invalidating
+prefetched recording calls. Hub persisted keys (`Done`, raw archives, cursors, reruns) do not
+include the lexicon; offline/evaluation model caches (`-cache` / `-model-dir`) hash the full
+request user payload, so replaying an older `Workers == 1` offline cache may see a one-time miss on
+affected recording units with no steady-state regression.
+
 ## Read-refusal isolation and daily failure backoff
 
 Since 0.7.8, a platform read refusal on one conversation or entity (`bad_request`, `forbidden`,

@@ -164,10 +164,11 @@ func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
 }
 
 // TestRecordingLexiconMatchesPreFixBaseline asserts byte-for-byte equality against
-// testdata/recording_lexicon_baseline.json, which was independently verified against the unmodified
-// pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c on branch
-// baseline/recording-lexicon-20261207 (commit 4e17fdce7c0a162ecee4c643c3afdb1ba2b537e1,
-// CI run persona-extensions-baseline_recording-lexicon-20261207-20261207T181207Z-tn4pcvgk).
+// testdata/recording_lexicon_baseline.json, which was verified prior to merge against the
+// unmodified pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c
+// (verification commit 4e17fdce7c0a162ecee4c643c3afdb1ba2b537e1, CI run
+// persona-extensions-baseline_recording-lexicon-20261207-20261207T181207Z-tn4pcvgk;
+// temporary evidence branch deleted after merge).
 func TestRecordingLexiconMatchesPreFixBaseline(t *testing.T) {
 	baselinePath := filepath.Join("testdata", "recording_lexicon_baseline.json")
 	raw, err := os.ReadFile(baselinePath)
@@ -178,7 +179,7 @@ func TestRecordingLexiconMatchesPreFixBaseline(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatalf("parse baseline %s: %v", baselinePath, err)
 	}
-	const wantPrefix = "verified against the pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c"
+	const wantPrefix = "verified prior to merge against the unmodified pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c"
 	if !strings.HasPrefix(want.VerifiedAgainst, wantPrefix) {
 		t.Fatalf("baseline verified_against = %q, want prefix %q", want.VerifiedAgainst, wantPrefix)
 	}
