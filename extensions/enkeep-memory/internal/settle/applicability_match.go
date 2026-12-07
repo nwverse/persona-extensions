@@ -34,9 +34,10 @@ type SessionFacts struct {
 	// main conversation is checked against the system only (its space slug,
 	// e.g. a configured "main" space, does not conflict with business spaces).
 	MainConversation bool `json:"main_conversation,omitempty"`
-	// Actor is who is doing in the current session. Empty means the session
-	// actor is unknown; an actor-limited or actor-excluded entry is then shown
-	// with ActorUnverified=true instead of being hidden (ruling R7).
+	// Actor is who is doing in the current session. Empty or unrecognized
+	// values (outside main/leader/worker/background; RE1-F9) are treated as
+	// unknown; an actor-limited or actor-excluded entry is then shown with
+	// ActorUnverified=true instead of being hidden (ruling R7).
 	Actor ActorRole `json:"actor,omitempty"`
 	// Now is the deterministic current moment at one of the locked
 	// precisions: "YYYY", "YYYY-MM" or "YYYY-MM-DD".
@@ -105,6 +106,12 @@ type MatchResult struct {
 func Match(a Applicability, f SessionFacts) MatchResult {
 	r := MatchResult{Shown: true, Citations: cloneCitations(a.Citations)}
 	actor := normalizeActorRole(f.Actor)
+	if actor != "" && !isKnownActorRole(actor) {
+		// RE1-F9: an unrecognized session actor role (outside the four locked
+		// roles main/leader/worker/background) is treated as unknown/empty so
+		// it carries with ActorUnverified rather than hiding as actor_mismatch.
+		actor = ""
+	}
 
 	sessNode := sessionPlaceNode(f)
 	sessSysUnknown := sessNode.kind == placeKindSystemUnknown

@@ -87,11 +87,10 @@ func TestReviewM1ReachEveryTurnNeverWidensPlace(t *testing.T) {
 	// D: person fact with imported workspace + project reach: unlimited and
 	// no binding nodes; the workspace survives only in UsedAt.
 	d := ComputeApplicability(ApplicabilityInput{
-		ID:            "m1-d",
-		PersonFact:    true,
-		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
-		KnownProjects: []string{"old-ws"},
-		Reach:         entry.ReachProject,
+		ID:         "m1-d",
+		PersonFact: true,
+		Scopes:     []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
+		Reach:      entry.ReachProject,
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/m1-d", Day: "2026-11-12", Workspace: "old-ws",
 		}},
@@ -494,12 +493,11 @@ func TestReviewM4PlaceGeometry(t *testing.T) {
 // share one system key, and case is normalized.
 func TestReviewM5SeedOnlyOrigins(t *testing.T) {
 	// 1. Seed-only project scope must carry the seed system and stay isolated
-	//    from the persona main conversation (no leak).
+	//    from the persona main conversation (no leak), even without KnownProjects (RE1-F8).
 	seedProject := ComputeApplicability(ApplicabilityInput{
-		ID:            "m5-1",
-		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
-		KnownProjects: []string{"old-ws"},
-		Seed:          &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
+		ID:     "m5-1",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
+		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 	})
 	if len(seedProject.Place.LimitedTo) != 1 || seedProject.Place.LimitedTo[0].System != "legacy-archive" {
 		t.Fatalf("M5.1 LimitedTo=%+v want legacy-archive/old-ws", seedProject.Place.LimitedTo)
@@ -529,10 +527,9 @@ func TestReviewM5SeedOnlyOrigins(t *testing.T) {
 	// 3. seed/<origin> ref and <origin> source spellings unify to one key;
 	//    no "seed:" prefix may appear in the JSON output.
 	unified := ComputeApplicability(ApplicabilityInput{
-		ID:            "m5-3",
-		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
-		KnownProjects: []string{"old-ws"},
-		Seed:          &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
+		ID:     "m5-3",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
+		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
 		Evidence: []entry.Evidence{
 			{Source: "seed", Ref: "seed/legacy-archive/r1", Day: "2026-11-10"},
 			{Source: "legacy-archive", Ref: "archive/ws-1", Day: "2026-11-18", Workspace: "old-ws"},
@@ -737,9 +734,8 @@ func containsString(ss []string, want string) bool {
 func TestReviewN1CoarseSessionChecksSystem(t *testing.T) {
 	now := "2026-12-06"
 	foreign := ComputeApplicability(ApplicabilityInput{
-		ID:            "n1-foreign",
-		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
-		KnownProjects: []string{"old-ws"},
+		ID:     "n1-foreign",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Evidence: []entry.Evidence{{
 			Source: "legacy-archive", Ref: "archive/n1", Day: "2026-11-10", Workspace: "old-ws",
 		}},
@@ -1061,9 +1057,8 @@ func TestReviewN5UnlocatedEvidenceSeedAndMainSpaces(t *testing.T) {
 
 	// M5 minor ②: legacy evidence + persona HereToo must NOT pollute scopeSystem.
 	legacyWidened := ComputeApplicability(ApplicabilityInput{
-		ID:            "m5-no-pollute",
-		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
-		KnownProjects: []string{"old-ws"},
+		ID:     "m5-no-pollute",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Evidence: []entry.Evidence{{
 			Source: "legacy-archive", Ref: "archive/np", Day: "2026-11-10", Workspace: "old-ws",
 		}},
@@ -1211,11 +1206,13 @@ func TestReviewN6UnverifiedMarksAndMinorFixes(t *testing.T) {
 	}
 }
 
-// TestReviewRE1F1ScopeProjectRequiresKnownProjects pins RE1-F1 (final review
-// 9.3 #1): entry.ScopeProject only binds a place limit when its name matches
-// the caller-supplied KnownProjects list. Unresolved references, person names,
-// machine names, and calls with nil/empty KnownProjects stay unstated (shown
-// without note in their origin project; shown with citation in other projects).
+// TestReviewRE1F1ScopeProjectRequiresKnownProjects pins RE1-F1 and RE1-F8:
+// entry.ScopeProject binds a place limit when its normalized name matches
+// KnownProjects, matches a code-stamped Evidence.Workspace on the entry, or
+// the entry comes from an imported Seed (Seed != nil). Unresolved references,
+// person names, machine names, and unbacked names with nil KnownProjects stay
+// unstated (shown without note in their origin project; shown with citation
+// in other projects).
 func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
 	now := "2026-12-06"
 	known := []string{"project-alpha", "project-beta"}
@@ -1263,19 +1260,84 @@ func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
 		})
 	}
 
-	// Nil KnownProjects safe default: never hide on an unverified ScopeProject.
-	noList := ComputeApplicability(ApplicabilityInput{
+	// RE1-F8: nil KnownProjects STILL binds when the ScopeProject name matches
+	// a code-stamped Evidence.Workspace on this entry (rule 2).
+	nilListBackedByEv := ComputeApplicability(ApplicabilityInput{
 		ID:     "re1-f1-nil-list",
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f1-nil", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/re1-f1-nil", Day: "2026-12-01", Workspace: "Project-Alpha",
 		}},
 	})
-	if noList.Place.Value != TriUnstated || !containsString(noList.Place.Basis, "scope_name_unresolved_to_condition") {
-		t.Fatalf("nil KnownProjects: value=%q basis=%v, want unstated+unresolved basis", noList.Place.Value, noList.Place.Basis)
+	if nilListBackedByEv.Place.Value != TriLimited || !containsPlace(nilListBackedByEv.Place.LimitedTo, Place{System: SystemPersona, Project: "project-alpha"}) {
+		t.Fatalf("nil KnownProjects + matching evidence workspace: value=%q limited=%+v, want limited(project-alpha)",
+			nilListBackedByEv.Place.Value, nilListBackedByEv.Place.LimitedTo)
 	}
-	if got := Match(noList, betaSess); !got.Shown || !got.Cite {
-		t.Errorf("nil KnownProjects must not hide beta: shown=%v cite=%v", got.Shown, got.Cite)
+	if got := Match(nilListBackedByEv, alphaSess); !got.Shown {
+		t.Errorf("nil KnownProjects + matching workspace in alpha should show: %s", got.Detail)
+	}
+	if got := Match(nilListBackedByEv, betaSess); got.Shown || got.Reason != HidePlaceMismatch {
+		t.Errorf("nil KnownProjects + matching workspace in beta: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+	}
+
+	// Nil KnownProjects with NO matching evidence Workspace and NO Seed stays unstated.
+	nilListUnbacked := ComputeApplicability(ApplicabilityInput{
+		ID:     "re1-f8-nil-unbacked",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-beta"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/re1-f8-unbacked", Day: "2026-12-01",
+		}},
+	})
+	if nilListUnbacked.Place.Value != TriUnstated || !containsString(nilListUnbacked.Place.Basis, "scope_name_unresolved_to_condition") {
+		t.Fatalf("nil KnownProjects unbacked: value=%q basis=%v, want unstated+unresolved",
+			nilListUnbacked.Place.Value, nilListUnbacked.Place.Basis)
+	}
+
+	// RE1-F8: C17 shape (seed-only, nil KnownProjects) stays limited and hidden in main.
+	mainSess := reviewSession(Place{System: SystemPersona}, true, ActorMain, now)
+	c17NilList := ComputeApplicability(ApplicabilityInput{
+		ID:     "re1-f8-c17-nil",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
+		Seed:   &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
+	})
+	if c17NilList.Place.Value != TriLimited || !containsPlace(c17NilList.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
+		t.Fatalf("RE1-F8 C17 nil list: value=%q limited=%+v, want limited(legacy-archive/old-ws)",
+			c17NilList.Place.Value, c17NilList.Place.LimitedTo)
+	}
+	if got := Match(c17NilList, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
+		t.Errorf("RE1-F8 C17 nil list in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+	}
+
+	// RE1-F8: C2 shape (legacy evidence workspace, nil KnownProjects) stays limited and hidden in main.
+	c2NilList := ComputeApplicability(ApplicabilityInput{
+		ID:     "re1-f8-c2-nil",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-workspace-alpha"}},
+		Evidence: []entry.Evidence{{
+			Source: "legacy-archive", Ref: "archive/ws-c2", Day: "2026-11-18", Workspace: "old-workspace-alpha",
+		}},
+	})
+	if c2NilList.Place.Value != TriLimited || !containsPlace(c2NilList.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-workspace-alpha"}) {
+		t.Fatalf("RE1-F8 C2 nil list: value=%q limited=%+v, want limited(legacy-archive/old-workspace-alpha)",
+			c2NilList.Place.Value, c2NilList.Place.LimitedTo)
+	}
+	if got := Match(c2NilList, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
+		t.Errorf("RE1-F8 C2 nil list in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
+	}
+
+	// RE1-F8: M5-1 input with current-system-only KnownProjects (no legacy workspace names)
+	// MUST stay limited and hidden in the main conversation via rule 3 (Seed != nil).
+	m5OnlyCurrentKnown := ComputeApplicability(ApplicabilityInput{
+		ID:            "re1-f8-m5-current-only",
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
+		KnownProjects: []string{"project-alpha", "project-beta"},
+		Seed:          &entry.SeedInfo{Source: "legacy-archive", ID: "r1", Kind: "rule", Confirmed: "2026-11-10"},
+	})
+	if m5OnlyCurrentKnown.Place.Value != TriLimited || !containsPlace(m5OnlyCurrentKnown.Place.LimitedTo, Place{System: "legacy-archive", Project: "old-ws"}) {
+		t.Fatalf("RE1-F8 M5-1 with current-only KnownProjects: value=%q limited=%+v",
+			m5OnlyCurrentKnown.Place.Value, m5OnlyCurrentKnown.Place.LimitedTo)
+	}
+	if got := Match(m5OnlyCurrentKnown, mainSess); got.Shown || got.Reason != HidePlaceMismatch {
+		t.Errorf("RE1-F8 M5-1 with current-only KnownProjects in main: shown=%v reason=%q want place_mismatch", got.Shown, got.Reason)
 	}
 
 	// Known project name (case-insensitive) continues to bind as limited.
@@ -1284,7 +1346,7 @@ func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
 		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
 		KnownProjects: []string{"Project-Alpha"},
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f1-known", Day: "2026-12-01", Workspace: "project-alpha",
+			Source: entry.SrcAssistant, Ref: "chats/re1-f1-known", Day: "2026-12-01",
 		}},
 	})
 	if knownApp.Place.Value != TriLimited || !containsPlace(knownApp.Place.LimitedTo, Place{System: SystemPersona, Project: "project-alpha"}) {
@@ -1316,21 +1378,27 @@ func TestReviewRE1F1ScopeProjectRequiresKnownProjects(t *testing.T) {
 		t.Errorf("mixed basis=%v want both project_scope and scope_name_unresolved_to_condition", mixed.Place.Basis)
 	}
 
-	// ApplicabilityFromEntry forwards KnownProjects cleanly (both set and nil).
-	e := &entry.Entry{
-		ID:     "re1-f1-entry",
-		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-		Evidence: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/re1-f1-e", Day: "2026-12-01", Workspace: "project-alpha",
-		}},
+	// ApplicabilityFromEntry forwards KnownProjects cleanly: unbacked scope
+	// binds when KnownProjects names it and stays unstated when nil; a scope
+	// backed by Evidence.Workspace binds even when KnownProjects is nil.
+	eUnbacked := &entry.Entry{
+		ID:       "re1-f1-entry-unbacked",
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/re1-f1-e", Day: "2026-12-01"}},
 	}
-	fromWithList := ComputeApplicability(ApplicabilityFromEntry(e, false, nil, known))
-	if fromWithList.Place.Value != TriLimited {
+	if fromWithList := ComputeApplicability(ApplicabilityFromEntry(eUnbacked, false, nil, known)); fromWithList.Place.Value != TriLimited {
 		t.Errorf("adapter with KnownProjects: value=%q want limited", fromWithList.Place.Value)
 	}
-	fromNilList := ComputeApplicability(ApplicabilityFromEntry(e, false, nil, nil))
-	if fromNilList.Place.Value != TriUnstated {
-		t.Errorf("adapter with nil KnownProjects: value=%q want unstated", fromNilList.Place.Value)
+	if fromNilList := ComputeApplicability(ApplicabilityFromEntry(eUnbacked, false, nil, nil)); fromNilList.Place.Value != TriUnstated {
+		t.Errorf("adapter unbacked with nil KnownProjects: value=%q want unstated", fromNilList.Place.Value)
+	}
+	eBacked := &entry.Entry{
+		ID:       "re1-f8-entry-backed",
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/re1-f8-e", Day: "2026-12-01", Workspace: "project-alpha"}},
+	}
+	if fromBackedNil := ComputeApplicability(ApplicabilityFromEntry(eBacked, false, nil, nil)); fromBackedNil.Place.Value != TriLimited {
+		t.Errorf("adapter workspace-backed with nil KnownProjects: value=%q want limited", fromBackedNil.Place.Value)
 	}
 }
 
@@ -1550,5 +1618,62 @@ func TestReviewRE1F6AddressedActorsKnownRolesOnly(t *testing.T) {
 	}
 	if !containsString(unknownCorr.Actor.Basis, "actor_correction_role_unknown") {
 		t.Errorf("RE1-F6 actor corr basis=%v missing actor_correction_role_unknown", unknownCorr.Actor.Basis)
+	}
+}
+
+// TestReviewRE1F9UnknownSessionActorTreatedAsEmpty pins RE1-F9 (incremental
+// review 10.2): an unrecognized SessionFacts.Actor (outside main/leader/
+// worker/background, such as "assistant") is treated as empty/unknown so it
+// carries with ActorUnverified instead of hiding with actor_mismatch.
+func TestReviewRE1F9UnknownSessionActorTreatedAsEmpty(t *testing.T) {
+	now := "2026-12-06"
+	unknownSess := reviewSession(Place{System: SystemPersona}, false, "assistant", now)
+
+	// 1. Actor-limited entry -> shown + ActorUnverified (not actor_mismatch).
+	limited := ComputeApplicability(ApplicabilityInput{
+		ID:              "re1-f9-limited",
+		AddressedActors: []ActorRole{ActorWorker},
+	})
+	gotLim := Match(limited, unknownSess)
+	if !gotLim.Shown || !gotLim.ActorUnverified {
+		t.Errorf("RE1-F9 limited vs session actor=assistant: shown=%v unverified=%v reason=%q, want shown+actor_unverified",
+			gotLim.Shown, gotLim.ActorUnverified, gotLim.Reason)
+	}
+
+	// 2. Actor-excluded entry -> shown + ActorUnverified.
+	excluded := ComputeApplicability(ApplicabilityInput{
+		ID: "re1-f9-excluded",
+		Corrections: []ApplicabilityCorrection{{
+			ID: "ax1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, Actor: ActorWorker,
+		}},
+	})
+	gotExcl := Match(excluded, unknownSess)
+	if !gotExcl.Shown || !gotExcl.ActorUnverified {
+		t.Errorf("RE1-F9 excluded vs session actor=assistant: shown=%v unverified=%v reason=%q, want shown+actor_unverified",
+			gotExcl.Shown, gotExcl.ActorUnverified, gotExcl.Reason)
+	}
+
+	// 3. Global actor ExcludeAll with a later lift -> shown + ActorUnverified;
+	//    without a lift -> still hidden (excluded for every actor).
+	liftedAll := ComputeApplicability(ApplicabilityInput{
+		ID: "re1-f9-lifted-all",
+		Corrections: []ApplicabilityCorrection{
+			{ID: "na1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, All: true},
+			{ID: "hw1", Type: ApplicabilityHereToo, Dimension: CorrectionDimensionActor, Actor: ActorWorker},
+		},
+	})
+	if got := Match(liftedAll, unknownSess); !got.Shown || !got.ActorUnverified {
+		t.Errorf("RE1-F9 lifted ExcludeAll vs actor=assistant: shown=%v unverified=%v want shown+actor_unverified",
+			got.Shown, got.ActorUnverified)
+	}
+	pureAll := ComputeApplicability(ApplicabilityInput{
+		ID: "re1-f9-pure-all",
+		Corrections: []ApplicabilityCorrection{
+			{ID: "na1", Type: ApplicabilityNotHere, Dimension: CorrectionDimensionActor, All: true},
+		},
+	})
+	if got := Match(pureAll, unknownSess); got.Shown || got.Reason != HideActorCorrected {
+		t.Errorf("RE1-F9 unlifted ExcludeAll vs actor=assistant: shown=%v reason=%q want actor_corrected",
+			got.Shown, got.Reason)
 	}
 }

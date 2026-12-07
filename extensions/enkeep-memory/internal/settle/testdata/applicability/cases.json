@@ -26,7 +26,6 @@
       "input": {
         "id": "c2",
         "scopes": [ { "kind": "project", "name": "old-workspace-alpha" } ],
-        "known_projects": [ "old-workspace-alpha" ],
         "evidence": [
           { "source": "legacy-archive", "ref": "archive/ws-c2", "day": "2026-11-18", "workspace": "old-workspace-alpha" }
         ]
@@ -297,7 +296,6 @@
       "input": {
         "id": "c17",
         "scopes": [ { "kind": "project", "name": "old-ws" } ],
-        "known_projects": [ "old-ws" ],
         "seed": { "source": "legacy-archive", "id": "r1", "kind": "rule", "confirmed": "2026-11-10", "imported": "2026-11-30T00:00:00Z", "text": "Synthetic seed rule." }
       },
       "want": { "place_value": "limited", "place_limited": [ { "system": "legacy-archive", "project": "old-ws" } ] },
@@ -385,7 +383,6 @@
       "input": {
         "id": "c24",
         "scopes": [ { "kind": "project", "name": "old-ws" } ],
-        "known_projects": [ "old-ws" ],
         "evidence": [
           { "source": "legacy-archive", "ref": "archive/c24", "day": "2026-11-10", "workspace": "old-ws" }
         ]
@@ -521,6 +518,17 @@
       "sessions": [
         { "name": "worker-not-hidden", "facts": { "place": { "system": "persona" }, "actor": "worker", "now": "2026-12-06" }, "want_shown": true },
         { "name": "main-not-hidden", "facts": { "place": { "system": "persona" }, "main_conversation": true, "actor": "main", "now": "2026-12-06" }, "want_shown": true }
+      ]
+    },
+    {
+      "id": "C34-unknown-session-actor-carried-unverified",
+      "input": {
+        "id": "c34",
+        "addressed_actors": [ "worker" ]
+      },
+      "want": { "actor_value": "limited", "actor_limited": [ "worker" ] },
+      "sessions": [
+        { "name": "unrecognized-session-actor-unverified", "facts": { "place": { "system": "persona" }, "actor": "assistant", "now": "2026-12-06" }, "want_shown": true, "want_actor_unverified": true }
       ]
     }
   ]

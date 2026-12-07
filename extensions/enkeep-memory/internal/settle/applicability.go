@@ -147,19 +147,27 @@ type ApplicabilityInput struct {
 	PersonFact bool `json:"person_fact,omitempty"`
 
 	// KnownProjects lists the caller's known project/workspace names (just like
-	// MainSpaceNames, supplied by the caller rather than hard-coded; RE1-F1).
-	// Persisted entry.ScopeProject historically acted as a fallback bucket for
-	// any non-global/runtime/object scope text (unresolved references such as
-	// "this workspace", person names, machine names, or conversation labels).
-	// A ScopeProject therefore binds a place limit only when its normalized
-	// name appears in KnownProjects; otherwise it stays unstated with the basis
-	// code "scope_name_unresolved_to_condition".
+	// MainSpaceNames, supplied by the caller rather than hard-coded; RE1-F1,
+	// RE1-F8). Persisted entry.ScopeProject historically acted as a fallback
+	// bucket for any non-global/runtime/object scope text (unresolved
+	// references such as "this workspace", person names, machine names, or
+	// conversation labels). A ScopeProject therefore binds a place limit when
+	// its normalized name satisfies any of three resolution paths (RE1-F8):
+	//   1. it matches KnownProjects (normalized via normCoord);
+	//   2. it matches any Evidence[i].Workspace on this entry (code-stamped,
+	//      normalized via the same normCoord); or
+	//   3. Seed != nil (the entry comes from an imported seed archive whose
+	//      project:<name> scope is structured provenance). Known trade-off of
+	//      (3): if a seed entry later merges a model-authored fallback
+	//      ScopeProject, that name is also treated as resolved; offline E6
+	//      reconciliation audits this rather than E1.
 	//
-	// Safe default when KnownProjects is nil or empty: under "exclusion
-	// requires evidence", no ScopeProject name can be verified as a real
-	// project without a caller-supplied list, so every ScopeProject stays
-	// unstated rather than hiding entries on an unverified string. ReachProject
-	// uses code-stamped Evidence.Workspace and is unaffected.
+	// Any ScopeProject name that satisfies none of (1)-(3) does not bind a
+	// limit, stays unstated, and records "scope_name_unresolved_to_condition"
+	// in Basis. When KnownProjects is nil or empty, paths (2) and (3) still
+	// resolve code-stamped evidence workspaces and imported seed scopes, while
+	// unverified model-authored strings cannot hide entries. ReachProject uses
+	// code-stamped Evidence.Workspace directly and is unaffected.
 	KnownProjects []string `json:"known_projects,omitempty"`
 
 	// MainSpaceNames lists the space slugs that denote the main conversation
@@ -455,12 +463,24 @@ func ComputeApplicability(in ApplicabilityInput) Applicability {
 }
 
 // knownProjectNameSet builds the normalized set of caller-verified project or
-// workspace names (RE1-F1). A nil/empty list yields an empty set so no
-// unverified ScopeProject string can exclude entries.
+// workspace names (RE1-F1/RE1-F8).
 func knownProjectNameSet(names []string) map[string]bool {
 	out := map[string]bool{}
 	for _, n := range names {
 		if k := normCoord(n); k != "" {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// evidenceWorkspaceSet builds the normalized set of code-stamped Workspace
+// coordinates present on an entry's evidence rows, using the same normCoord
+// normalization as knownProjectNameSet (RE1-F8).
+func evidenceWorkspaceSet(evs []entry.Evidence) map[string]bool {
+	out := map[string]bool{}
+	for _, ev := range evs {
+		if k := normCoord(ev.Workspace); k != "" {
 			out[k] = true
 		}
 	}
@@ -567,6 +587,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 	baseNodes := make([]Place, 0)
 	basis := make([]string, 0)
 	baseUnlimited := false
+	evWorkspaces := evidenceWorkspaceSet(in.Evidence)
 
 	for _, sc := range in.Scopes {
 		switch normCoord(sc.Kind) {
@@ -584,12 +605,15 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownP
 			if name == "" {
 				continue
 			}
-			if !knownProjects[normCoord(name)] {
-				// RE1-F1: legacy scopesOf falls back to ScopeProject for any
-				// non-global/runtime/object text (unresolved references,
-				// person names, machine names). Without a matching known
-				// project name, leave the condition in the sentence and keep
-				// place unstated rather than hiding on an unverified string.
+			normName := normCoord(name)
+			resolved := knownProjects[normName] || evWorkspaces[normName] || in.Seed != nil
+			if !resolved {
+				// RE1-F1 / RE1-F8: legacy scopesOf falls back to ScopeProject
+				// for any non-global/runtime/object text (unresolved
+				// references, person names, machine names). Only names backed
+				// by KnownProjects, a code-stamped Evidence.Workspace on this
+				// entry, or an imported Seed archive bind; all others stay in
+				// the condition sentence with place unstated.
 				basis = append(basis, "scope_name_unresolved_to_condition")
 				continue
 			}
@@ -866,9 +890,14 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 //     record that distinction; owned by E6).
 //   - corrections: the entry's applicability correction events in append order.
 //   - knownProjects: caller-supplied known project/workspace names used to
-//     verify entry.ScopeProject entries (RE1-F1). Passing nil/empty leaves
-//     every ScopeProject unresolved (safe default: never excludes without a
-//     verified project list).
+//     verify entry.ScopeProject entries alongside code-stamped
+//     Evidence.Workspace coordinates and imported Seed entries (RE1-F1/RE1-F8).
+//     A ScopeProject binds when its normalized name is in knownProjects, equals
+//     any Evidence[i].Workspace on the entry, or the entry has Seed != nil
+//     (known trade-off: a fallback ScopeProject merged onto a seed entry also
+//     binds; audited offline in E6). Passing nil/empty still resolves evidence
+//     workspaces and seed scopes while leaving unverified fallback strings
+//     unstated.
 //
 // Fields left unset by this adapter (supplied by later E2/E5/E6 wiring;
 // RE1-F5): AddressedActors, TodoEnd, TimeUnlimitedStated, MainSpaceNames.

@@ -464,16 +464,15 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 		t.Fatalf("loaded %d entries, want 3", len(state.Entries))
 	}
 
-	knownProjects := []string{"old-workspace-alpha", "project-alpha"}
-
 	// 1) Legacy default global: the adapter is told the global scope is the
 	// old default fill (U1); it must compute unstated and keep the seed
-	// origin as a citation place.
+	// origin as a citation place. KnownProjects is nil so legacy workspace
+	// entries below rely strictly on evidence Workspace / Seed rules (RE1-F8).
 	legacyGlobal := state.Entries["synth-old-global-default"]
 	if legacyGlobal == nil {
 		t.Fatal("missing synth-old-global-default")
 	}
-	in := ApplicabilityFromEntry(legacyGlobal, true, nil, knownProjects)
+	in := ApplicabilityFromEntry(legacyGlobal, true, nil, nil)
 	app1 := ComputeApplicability(in)
 	app2 := ComputeApplicability(in)
 	b1, err := json.Marshal(app1)
@@ -502,7 +501,7 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 	// 2) Old workspace-scoped entry under another system: hidden even in the
 	// current main conversation (the six legacy cases of the design).
 	legacyWS := state.Entries["synth-old-workspace-rule"]
-	wsApp := ComputeApplicability(ApplicabilityFromEntry(legacyWS, false, nil, knownProjects))
+	wsApp := ComputeApplicability(ApplicabilityFromEntry(legacyWS, false, nil, nil))
 	if wsApp.Place.Value != TriLimited {
 		t.Errorf("legacy workspace value = %q, want limited", wsApp.Place.Value)
 	}
@@ -515,7 +514,7 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 
 	// 3) Current project entry with leverage and stamped session class.
 	current := state.Entries["synth-current-project-rule"]
-	curApp := ComputeApplicability(ApplicabilityFromEntry(current, false, nil, knownProjects))
+	curApp := ComputeApplicability(ApplicabilityFromEntry(current, false, nil, nil))
 	if curApp.Place.Value != TriLimited {
 		t.Errorf("current project value = %q, want limited", curApp.Place.Value)
 	}
