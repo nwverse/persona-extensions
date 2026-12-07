@@ -89,21 +89,21 @@ var readTools = []tool{
 }
 
 type spacesArgs struct {
-	Limit  *int   `json:"limit"`
-	Cursor string `json:"cursor"`
+	Limit  *int    `json:"limit"`
+	Cursor *string `json:"cursor"`
 }
 
 type sessionsArgs struct {
-	SpaceID      string `json:"space_id"`
-	UpdatedSince string `json:"updated_since"`
-	Cursor       string `json:"cursor"`
-	Limit        *int   `json:"limit"`
+	SpaceID      *string `json:"space_id"`
+	UpdatedSince *string `json:"updated_since"`
+	Cursor       *string `json:"cursor"`
+	Limit        *int    `json:"limit"`
 }
 
 type messagesArgs struct {
-	SessionID string `json:"session_id"`
-	Before    string `json:"before"`
-	Limit     *int   `json:"limit"`
+	SessionID string  `json:"session_id"`
+	Before    *string `json:"before"`
+	Limit     *int    `json:"limit"`
 }
 
 func decode(raw json.RawMessage, out any) error {
@@ -133,14 +133,24 @@ func chooseLimit(value *int, fallback int) (int, error) {
 	return *value, nil
 }
 
-func validateCursorArgument(value, name string) error {
-	if value == "" {
-		return nil
+func validateCursorArgument(value *string, name string) (string, error) {
+	if value == nil {
+		return "", nil
 	}
-	if !validCursor(value) {
-		return fmt.Errorf("%s must be an opaque base64url cursor of at most %d characters", name, maxCursorChars)
+	if !validCursor(*value) {
+		return "", fmt.Errorf("%s must be an opaque base64url cursor of at most %d characters", name, maxCursorChars)
 	}
-	return nil
+	return *value, nil
+}
+
+func optionalSpaceID(value *string) (string, error) {
+	if value == nil {
+		return "", nil
+	}
+	if !validOpaqueID(*value) {
+		return "", errors.New("space_id must be one opaque Enkeep ID")
+	}
+	return *value, nil
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
@@ -161,10 +171,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err != nil {
 			return "", err
 		}
-		if err := validateCursorArgument(in.Cursor, "cursor"); err != nil {
+		cursor, err := validateCursorArgument(in.Cursor, "cursor")
+		if err != nil {
 			return "", err
 		}
-		page, err := c.spaces(ctx, limit, in.Cursor)
+		page, err := c.spaces(ctx, limit, cursor)
 		a.record(err)
 		if err != nil {
 			return "", err
@@ -186,18 +197,23 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if err != nil {
 			return "", err
 		}
-		if in.SpaceID != "" && !validOpaqueID(in.SpaceID) {
-			return "", errors.New("space_id must be one opaque Enkeep ID")
-		}
-		if err := validateCursorArgument(in.Cursor, "cursor"); err != nil {
-			return "", err
-		}
-		since, err := normalizeUpdatedSince(in.UpdatedSince)
+		spaceID, err := optionalSpaceID(in.SpaceID)
 		if err != nil {
 			return "", err
 		}
+		cursor, err := validateCursorArgument(in.Cursor, "cursor")
+		if err != nil {
+			return "", err
+		}
+		since := ""
+		if in.UpdatedSince != nil {
+			since, err = normalizeUpdatedSince(*in.UpdatedSince)
+			if err != nil {
+				return "", err
+			}
+		}
 		page, err := c.sessions(ctx, sessionQuery{
-			SpaceID: in.SpaceID, UpdatedSince: since, Cursor: in.Cursor, Limit: limit,
+			SpaceID: spaceID, UpdatedSince: since, Cursor: cursor, Limit: limit,
 		})
 		a.record(err)
 		if err != nil {
@@ -223,10 +239,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if !validOpaqueID(in.SessionID) {
 			return "", errors.New("session_id must be one opaque Enkeep ID")
 		}
-		if err := validateCursorArgument(in.Before, "before"); err != nil {
+		before, err := validateCursorArgument(in.Before, "before")
+		if err != nil {
 			return "", err
 		}
-		page, err := c.sessionMessages(ctx, in.SessionID, limit, in.Before)
+		page, err := c.sessionMessages(ctx, in.SessionID, limit, before)
 		a.record(err)
 		if err != nil {
 			return "", err

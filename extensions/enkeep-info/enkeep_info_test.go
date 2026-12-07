@@ -530,28 +530,30 @@ func TestInvalidOpaqueIDsAreRejected(t *testing.T) {
 		strings.Repeat("a", maxIDChars+1),
 	}
 	for _, id := range badIDs {
-		if id != "" { // space_id is optional on sessions
-			args, _ := json.Marshal(map[string]string{"space_id": id})
-			if _, err := callTool(t, a, toolSessions, string(args)); err == nil {
-				t.Fatalf("sessions accepted invalid space_id %q", id)
-			}
+		args, _ := json.Marshal(map[string]string{"space_id": id})
+		if _, err := callTool(t, a, toolSessions, string(args)); err == nil {
+			t.Fatalf("sessions accepted invalid space_id %q", id)
 		}
-		args, _ := json.Marshal(map[string]string{"session_id": id})
+		args, _ = json.Marshal(map[string]string{"session_id": id})
 		if _, err := callTool(t, a, toolMessages, string(args)); err == nil {
 			t.Fatalf("messages accepted invalid session_id %q", id)
 		}
 	}
-	for _, cursor := range []string{"bad.cursor", "has space", strings.Repeat("a", maxCursorChars+1)} {
+	for _, cursor := range []string{"", "bad.cursor", "has space", strings.Repeat("a", maxCursorChars+1)} {
 		args, _ := json.Marshal(map[string]string{"cursor": cursor})
 		if _, err := callTool(t, a, toolSpaces, string(args)); err == nil {
 			t.Fatalf("spaces accepted invalid cursor %q", cursor)
 		}
 	}
-	for _, since := range []string{"not-a-time", "2026-12-01T00:00:00", "2026-12-01T00:00:00+08:00:bad"} {
+	for _, since := range []string{"", "not-a-time", "2026-12-01T00:00:00", "2026-12-01T00:00:00+08:00:bad"} {
 		args, _ := json.Marshal(map[string]string{"updated_since": since})
 		if _, err := callTool(t, a, toolSessions, string(args)); err == nil {
 			t.Fatalf("sessions accepted invalid updated_since %q", since)
 		}
+	}
+	beforeArgs, _ := json.Marshal(map[string]string{"session_id": testSessionID, "before": ""})
+	if _, err := callTool(t, a, toolMessages, string(beforeArgs)); err == nil {
+		t.Fatal("messages accepted an explicitly empty before cursor")
 	}
 	if got := log.count(); got != 0 {
 		t.Fatalf("invalid arguments triggered %d HTTP requests", got)

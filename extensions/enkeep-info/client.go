@@ -390,14 +390,14 @@ func validOpaqueID(value string) bool {
 
 func validCursor(value string) bool {
 	if value == "" {
-		return true
+		return false
 	}
 	return len(value) <= maxCursorChars && cursorPattern.MatchString(value)
 }
 
 func normalizeUpdatedSince(value string) (string, error) {
 	if value == "" {
-		return "", nil
+		return "", errors.New("updated_since must be an RFC 3339 timestamp")
 	}
 	t, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
