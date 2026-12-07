@@ -64,6 +64,18 @@ func (n nodeAPI) resolve(ctx context.Context, reference string) (string, error) 
 	return out.Value, n.ask(ctx, "op.read", map[string]any{"reference": reference}, &out)
 }
 
+// authorize asks the resident node to run the explicit, prompt-capable authorization action. Unlike ask, it never
+// adds quiet: this is the user-initiated Check again path, even when the calling context is otherwise quiet.
+func (n nodeAPI) authorize(ctx context.Context) (authorizeResult, error) {
+	params := map[string]any{}
+	if d, ok := ctx.Deadline(); ok {
+		params["within_ms"] = max(time.Until(d).Milliseconds(), 1)
+	}
+	var out authorizeResult
+	err := n.call(ctx, n.machine, "op.authorize", params, &out)
+	return out, err
+}
+
 // opStatus asks the computer whether op is installed (op --version: asking the 1Password app nothing).
 func (n nodeAPI) opStatus(ctx context.Context) (nodeStatus, error) {
 	var out nodeStatus
@@ -89,6 +101,8 @@ func opWords(t *texts, err error) (title, guide string, ok bool) {
 		return t.opNoAccount, t.opNoAccountGuide, true
 	case codeLocked:
 		return t.opLocked, t.opLockedGuide, true
+	case codeAuthorizationRequired:
+		return t.opAuthorizationRequired, t.opAuthorizationRequiredGuide, true
 	case "offline":
 		return t.opOffline, t.opOfflineGuide, true
 	}

@@ -583,3 +583,98 @@ func TestAFieldOpWritesAsAnObjectIsScrubbedToo(t *testing.T) {
 		t.Fatalf("item: %s", b)
 	}
 }
+
+// A cold process's explicit authorize runs exactly one prompt-capable vault-list probe, ignores a stray quiet flag,
+// seeds the lease, and is idempotent while that lease is valid.
+func TestAuthorizeSeedsLeaseOnceAndIsIdempotent(t *testing.T) {
+	cli := newFakeCLI()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	n := &nodeApp{run: cli.run, now: func() time.Time { return now }, whoami: whoamiUnsupported}
+
+	got, err := n.handle(context.Background(), "authorize", json.RawMessage(`{"quiet":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.(authorizeResult)
+	if res.State != authStateAuthorized || !res.Prompt || res.Code != "" {
+		t.Fatalf("authorize result: %+v", res)
+	}
+	if !n.authValid(now) || n.connectionState() != authStateAuthorized {
+		t.Fatal("successful authorize did not seed a valid lease")
+	}
+	if ran := cli.ran(); len(ran) != 1 || ran[0] != "vault list --format json" {
+		t.Fatalf("authorize ran %v, want exactly one vault list", ran)
+	}
+
+	got, err = n.handle(context.Background(), "authorize", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = got.(authorizeResult)
+	if res.State != authStateAuthorized || res.Prompt || res.Reason != "lease_valid" {
+		t.Fatalf("idempotent authorize result: %+v", res)
+	}
+	if ran := cli.ran(); len(ran) != 1 {
+		t.Fatalf("idempotent authorize ran op again: %v", ran)
+	}
+}
+
+// A prompt that never completes returns awaiting_approval and leaves the process cold; a following quiet read
+// fails at the gate without running any data command.
+func TestAuthorizeTimeoutAwaitingApprovalDoesNotSeedLease(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	n := &nodeApp{now: func() time.Time { return now }, whoami: whoamiUnsupported}
+	n.run = func(ctx context.Context, _ ...string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	got, err := n.handle(ctx, "authorize", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("authorize timeout took %v", elapsed)
+	}
+	res := got.(authorizeResult)
+	if res.State != authStateAwaitingApproval || res.Reason != "prompt_timeout" || !res.Prompt {
+		t.Fatalf("timeout result: %+v", res)
+	}
+	if n.authValid(now) || !n.keepaliveStarted.IsZero() {
+		t.Fatal("timed-out authorize seeded a lease")
+	}
+
+	cli := newFakeCLI()
+	n.run = cli.run
+	quiet, _ := json.Marshal(map[string]any{"quiet": true})
+	if _, err := n.handle(context.Background(), "vaults", quiet); opCode(err) != codeLocked {
+		t.Fatalf("quiet vaults after authorize timeout: %v", err)
+	}
+	if ran := cli.ran(); len(ran) != 0 {
+		t.Fatalf("quiet read after authorize timeout ran op: %v", ran)
+	}
+}
+
+// The Hub-side authorize call is explicitly non-quiet even if its context carries the quiet marker.
+func TestNodeAPIAuthorizeIsNeverQuiet(t *testing.T) {
+	var method string
+	var params map[string]any
+	api := nodeAPI{machine: "m1", call: func(_ context.Context, _, m string, p, out any) error {
+		method = m
+		params = p.(map[string]any)
+		*(out.(*authorizeResult)) = authorizeResult{State: authStateAwaitingApproval}
+		return nil
+	}}
+	res, err := api.authorize(withQuiet(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "op.authorize" || res.State != authStateAwaitingApproval {
+		t.Fatalf("authorize call: method=%q res=%+v", method, res)
+	}
+	if _, present := params["quiet"]; present {
+		t.Fatalf("authorize params carried quiet: %v", params)
+	}
+}

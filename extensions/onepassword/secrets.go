@@ -176,7 +176,7 @@ func (a *app) describe(ctx context.Context, r reference) (described, error) {
 		}
 		outCode := "not_signed_in"
 		switch code {
-		case codeLocked, "":
+		case codeLocked, codeAuthorizationRequired, "":
 			outCode = codeLocked
 		case "offline":
 			outCode = "offline"
@@ -365,7 +365,7 @@ func (a *app) secretError(err error, t *texts) error {
 		switch {
 		case code == "offline":
 			return errors.New(title + ". " + guide)
-		case code == codeLocked:
+		case code == codeLocked || code == codeAuthorizationRequired:
 			return &ext.Error{Code: codeLocked, Message: title + ". " + guide}
 		case needsUser:
 			return &ext.Error{Code: "not_signed_in", Message: title + ". " + guide}
