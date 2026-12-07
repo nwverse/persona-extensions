@@ -74,7 +74,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"self_report_global",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport, Count: 1,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 			},
@@ -82,7 +82,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"self_report_defaulted_global",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport, Count: 1,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 			},
@@ -90,7 +90,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"onboarding_global",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.FromOnboarding,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.FromOnboarding, Count: 1,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "onboarding/1", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 			},
@@ -98,7 +98,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"current_system_confirmed_global_seed",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Seed,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Seed, Count: 1,
 				TrustLevel: entry.SeedTrustUserConfirmed,
 				Seed:       &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-11-01"},
 				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
@@ -147,7 +147,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"external_platform_confirmed_global_seed",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Seed,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Seed, Count: 1,
 				TrustLevel: entry.SeedTrustUserConfirmed,
 				Seed:       &entry.SeedInfo{Source: "legacy_platform", ID: "S-ext", Kind: "rule", Confirmed: "2026-11-01"},
 				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
@@ -174,7 +174,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"coexisting_concrete_and_global",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport, Count: 1,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}, {Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
 				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/c", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
 			},
@@ -182,7 +182,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		{
 			"history_channel_self_report",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport, Count: 1,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/h", Day: "2024-05-01", Era: entry.EraHistory, Who: entry.WhoSelf, Role: "user"}},
 			},
@@ -302,7 +302,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 	//    members (SelfReport/FromOnboarding/current-system Seed), never from behavior flags.
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"act-eg": {
-			ID: "act-eg", Facet: entry.Interaction, Grain: entry.Action,
+			ID: "act-eg", Facet: entry.Interaction, Grain: entry.Action, Count: 1,
 			Origin:   entry.SelfReport,
 			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
@@ -343,7 +343,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 	mkUnlimitedOnboarding := func(id, ref, day string) *entry.Entry {
 		return &entry.Entry{
-			ID: id, Facet: entry.Interaction, Grain: entry.Action,
+			ID: id, Facet: entry.Interaction, Grain: entry.Action, Count: 1,
 			Text: "Always include rollback steps", Origin: entry.FromOnboarding,
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Evidence: []entry.Evidence{{
@@ -355,7 +355,7 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 	}
 	mkUnlimitedAboutMe := func(id string) *entry.Entry {
 		return &entry.Entry{
-			ID: id, Facet: entry.Interaction, Grain: entry.Action,
+			ID: id, Facet: entry.Interaction, Grain: entry.Action, Count: 1,
 			Text: "Always include rollback steps", Origin: entry.SelfReport,
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Evidence: []entry.Evidence{{
@@ -701,7 +701,7 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 
 		// Seed with future Effective start + live entry without start (both open end) -> merges cleanly and clears Seed.Effective on candidate.
 		seedEff := &entry.Entry{
-			ID: "tm-seed", Facet: entry.Interaction, Grain: entry.Action,
+			ID: "tm-seed", Facet: entry.Interaction, Grain: entry.Action, Count: 1,
 			Text: "Always include rollback steps", Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 			Seed:     &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-10-01", Effective: "2027-06-01"},
 			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},

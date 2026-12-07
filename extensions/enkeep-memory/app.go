@@ -165,13 +165,10 @@ const (
 func newApp() *app { return &app{} }
 
 func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
-	cfg, err := curate.ParseConfig(in.InitializeParams.Config)
+	cfg, err := parseAppConfig(in.InitializeParams.Config)
 	if err != nil {
 		return nil, err
 	}
-	rawApplicabilityMerge := cfg.ApplicabilityMerge
-	cfg.ApplicabilityMerge = foldConfiguredApplicabilityMerge(cfg.ApplicabilityMerge)
-	cfg.ApplicabilityMergeCoercedFromConfig = curate.NormalizeApplicabilityMerge(rawApplicabilityMerge) == curate.ApplicabilityMergeOn
 	info := in.Info()
 	dir := info.DataDir
 	if dir == "" { // a hub always gives one; without it (tests, a remote run) the state lives in a fresh temp dir
@@ -502,14 +499,11 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if a.c == nil {
 		return nil
 	}
-	cfg, err := curate.ParseConfig(raw)
+	cfg, err := parseAppConfig(raw)
 	if err != nil {
 		return err
 	}
 	wasPaused := a.c.BackgroundPaused()
-	rawApplicabilityMerge := cfg.ApplicabilityMerge
-	cfg.ApplicabilityMerge = foldConfiguredApplicabilityMerge(cfg.ApplicabilityMerge)
-	cfg.ApplicabilityMergeCoercedFromConfig = curate.NormalizeApplicabilityMerge(rawApplicabilityMerge) == curate.ApplicabilityMergeOn
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
 	dailyAtChanged := a.c.Cfg.DailyAt != cfg.DailyAt
@@ -1864,16 +1858,32 @@ func noteApplicabilityMergeOnFolded() {
 	})
 }
 
-// foldConfiguredApplicabilityMerge runs a configured applicability_merge on as
-// shadow; any other value is kept as given. The app applies it right after
-// parsing the configuration (at start and on every update), so the curator
-// and every other reader of the configuration get the folded value.
-func foldConfiguredApplicabilityMerge(raw string) string {
+// parseAppConfig parses raw extension configuration and folds any configured
+// applicability_merge="on" to "shadow" in one shared place so app.init,
+// app.UpdateConfig, and app-layer tests all exercise the exact same clamping
+// path.
+func parseAppConfig(raw json.RawMessage) (curate.Config, error) {
+	cfg, err := curate.ParseConfig(raw)
+	if err != nil {
+		return curate.Config{}, err
+	}
+	cfg.ApplicabilityMerge, cfg.ApplicabilityMergeCoercedFromConfig = foldConfiguredApplicabilityMergeWithFlag(cfg.ApplicabilityMerge)
+	return cfg, nil
+}
+
+func foldConfiguredApplicabilityMergeWithFlag(raw string) (mode string, coerced bool) {
 	if curate.NormalizeApplicabilityMerge(raw) != curate.ApplicabilityMergeOn {
-		return raw
+		return raw, false
 	}
 	noteApplicabilityMergeOnFolded()
-	return curate.ApplicabilityMergeShadow
+	return curate.ApplicabilityMergeShadow, true
+}
+
+// foldConfiguredApplicabilityMerge runs a configured applicability_merge on as
+// shadow; any other value is kept as given.
+func foldConfiguredApplicabilityMerge(raw string) string {
+	mode, _ := foldConfiguredApplicabilityMergeWithFlag(raw)
+	return mode
 }
 
 // applicabilityMergeMode is the applicability_merge the app runs. on is not

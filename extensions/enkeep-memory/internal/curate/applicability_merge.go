@@ -55,6 +55,7 @@ var (
 	applicabilityMergeOnCoercedEnvCount    atomic.Int64
 	applicabilityMergeOnCoercedConfigCount atomic.Int64
 	shadowDecisionPanicCount               atomic.Int64
+	shadowEvictedPanicCount                atomic.Int64
 )
 
 // ApplicabilityMergeOnCoercedCount returns the total number of times an
@@ -86,6 +87,14 @@ func RecordApplicabilityMergeConfigCoercion() {
 // or recording recovered from a panic without interrupting legacy execution.
 func ShadowDecisionPanicCount() int64 {
 	return shadowDecisionPanicCount.Load()
+}
+
+// ShadowEvictedPanicCount returns how many recovered shadow panics belonged to
+// un-flushed per-run collectors evicted when active collectors exceeded the
+// active cap (recorded separately from ShadowDecisionPanicCount so panics are
+// never double-counted).
+func ShadowEvictedPanicCount() int64 {
+	return shadowEvictedPanicCount.Load()
 }
 
 // NormalizeApplicabilityMerge canonicalizes raw applicability_merge switch
@@ -217,13 +226,16 @@ type PeriodicSuggestionRecord struct {
 	EvidenceDigest  string             `json:"evidence_digest,omitempty"`
 }
 
-// CurateShadowSnapshot is one append-only per-run snapshot line in
+// CurateShadowSnapshot is one append-only snapshot line in
 // applicability-merge-shadow-curate.jsonl (sanitized: IDs, scopes, enum labels,
-// and per-run entry-set counts only; never accumulated across runs).
+// and bounded per-flush/per-run counts only). Detail lines ("merge_diff") are
+// capped per run across all flushes; each flush appends one "run_summary" line
+// tagged with its 1-based flush_seq within run_id.
 type CurateShadowSnapshot struct {
 	Timestamp                           string               `json:"timestamp"`
 	Kind                                string               `json:"kind"` // "run_summary" | "merge_diff"
 	RunID                               string               `json:"run_id,omitempty"`
+	FlushSeq                            int                  `json:"flush_seq,omitempty"`
 	ShadowDecisionsTotal                int                  `json:"shadow_decisions_total,omitempty"`
 	ShadowDecisionsDiff                 int                  `json:"shadow_decisions_diff,omitempty"`
 	ShadowDetailLinesWritten            int                  `json:"shadow_detail_lines_written,omitempty"`
@@ -800,32 +812,32 @@ func evidenceMatchesBirthChannel(origin entry.Origin, ev entry.Evidence) bool {
 }
 
 // evidenceMatchesEntryBirthChannel conservatively requires at least one
-// evidence row, zero truncated sightings (Count <= distinct (Ref, Day) rows
-// retained on e), and EVERY evidence row on e (including history-era rows) to
-// come from e.Origin's own birth channel. If e has no evidence, has truncated
-// sightings whose channels can no longer be verified, or has absorbed any
-// cross-channel row (including a history-channel behavior sighting merged onto
-// an empty-scope about-me host), it returns false ("unknown") without storing
-// new fields.
+// evidence row, every evidence row on e (including history-era rows) to match
+// e.Origin's own birth channel and carry non-empty Ref and Day, and zero
+// truncated non-history sightings (Count > 0 and Count <= distinct non-history
+// (Ref, Day) sightings retained on e, matching recountOwn / HistoryFreeOccurrences).
+// If e has no evidence, any row missing Ref or Day, any cross-channel row
+// (including a history-channel behavior sighting), or missing/truncated Count,
+// it returns false ("unknown") without storing new fields.
 func evidenceMatchesEntryBirthChannel(e *entry.Entry) bool {
 	if e == nil || len(e.Evidence) == 0 {
 		return false
 	}
-	if e.Count > 0 {
-		seen := make(map[string]struct{}, len(e.Evidence))
-		for _, ev := range e.Evidence {
-			seen[strings.ToLower(strings.TrimSpace(ev.Ref))+"@"+strings.TrimSpace(ev.Day)] = struct{}{}
-		}
-		if e.Count > len(seen) {
-			return false
-		}
-	}
+	set := make(map[string]struct{}, len(e.Evidence))
 	for _, ev := range e.Evidence {
 		if !evidenceMatchesBirthChannel(e.Origin, ev) {
 			return false
 		}
+		ref, day := strings.TrimSpace(ev.Ref), strings.TrimSpace(ev.Day)
+		if ref == "" || day == "" {
+			return false
+		}
+		if strings.TrimSpace(ev.Era) == entry.EraHistory {
+			continue
+		}
+		set[strings.ToLower(ref)+"@"+day] = struct{}{}
 	}
-	return true
+	return e.Count > 0 && e.Count <= len(set)
 }
 
 // channelBornExplicitGlobal computes live from e's own persisted origin fields
@@ -1259,14 +1271,68 @@ func (rc *curateShadowRunCollector) buildHistogramAndCappedUpper() (upper map[st
 	return upper, hist
 }
 
+type shadowRunBudgetKey struct {
+	curator *Curator
+	runID   string
+}
+
+type shadowRunBudget struct {
+	detailWritten int
+	flushSeq      int
+	seq           uint64
+}
+
 var (
-	activeShadowRunMu       sync.Mutex
-	activeShadowRuns        = map[*Curator]*curateShadowRunCollector{}
-	activeShadowRunSeq      uint64
-	shadowRecordHookForTest func()
+	activeShadowRunMu        sync.Mutex
+	activeShadowRuns         = map[*Curator]*curateShadowRunCollector{}
+	activeShadowRunSeq       uint64
+	activeShadowRunBudgets   = map[shadowRunBudgetKey]*shadowRunBudget{}
+	activeShadowRunBudgetSeq uint64
+	shadowRecordHookForTest  func()
+	shadowCloneHookForTest   func()
 )
 
-func (c *Curator) getOrSwapShadowRunCollector(runID string) (cur *curateShadowRunCollector, flushedPrev *curateShadowRunCollector) {
+// getOrCreateShadowRunBudgetLocked returns the per-(Curator, runID) detail-cap
+// and flush-sequence budget under activeShadowRunMu, retaining at most
+// maxShadowActiveRunCollectors recent runs so mid-run flushes never reset the
+// per-run merge_diff line cap.
+func getOrCreateShadowRunBudgetLocked(c *Curator, runID string) *shadowRunBudget {
+	key := shadowRunBudgetKey{curator: c, runID: runID}
+	if b, ok := activeShadowRunBudgets[key]; ok {
+		activeShadowRunBudgetSeq++
+		b.seq = activeShadowRunBudgetSeq
+		return b
+	}
+	if len(activeShadowRunBudgets) >= maxShadowActiveRunCollectors {
+		var oldestKey shadowRunBudgetKey
+		var oldestSeq uint64
+		first := true
+		for k, v := range activeShadowRunBudgets {
+			if first || v.seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.seq
+				first = false
+			}
+		}
+		if !first {
+			delete(activeShadowRunBudgets, oldestKey)
+		}
+	}
+	activeShadowRunBudgetSeq++
+	b := &shadowRunBudget{seq: activeShadowRunBudgetSeq}
+	activeShadowRunBudgets[key] = b
+	return b
+}
+
+func (c *Curator) nextShadowRunFlushSeq(runID string) int {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	b := getOrCreateShadowRunBudgetLocked(c, runID)
+	b.flushSeq++
+	return b.flushSeq
+}
+
+func (c *Curator) getOrSwapShadowRunCollector(runID string) (cur, flushedPrev *curateShadowRunCollector, evictedCurator *Curator, evictedCol *curateShadowRunCollector) {
 	activeShadowRunMu.Lock()
 	defer activeShadowRunMu.Unlock()
 	if existing, ok := activeShadowRuns[c]; ok {
@@ -1274,28 +1340,46 @@ func (c *Curator) getOrSwapShadowRunCollector(runID string) (cur *curateShadowRu
 			if existing.runID == "" && runID != "" {
 				existing.runID = runID
 			}
-			return existing, nil
+			return existing, nil, nil, nil
 		}
 		flushedPrev = existing
 		delete(activeShadowRuns, c)
 	}
 	if len(activeShadowRuns) >= maxShadowActiveRunCollectors {
 		var oldestKey *Curator
-		var oldestSeq uint64
+		var oldestCol *curateShadowRunCollector
 		for k, v := range activeShadowRuns {
-			if oldestKey == nil || v.seq < oldestSeq {
+			if oldestKey == nil || v.seq < oldestCol.seq {
 				oldestKey = k
-				oldestSeq = v.seq
+				oldestCol = v
 			}
 		}
 		if oldestKey != nil {
 			delete(activeShadowRuns, oldestKey)
+			evictedCurator = oldestKey
+			evictedCol = oldestCol
 		}
 	}
 	activeShadowRunSeq++
 	cur = newCurateShadowRunCollector(runID, activeShadowRunSeq)
 	activeShadowRuns[c] = cur
-	return cur, flushedPrev
+	return cur, flushedPrev, evictedCurator, evictedCol
+}
+
+func flushEvictedShadowCollector(evictedCurator *Curator, evictedCol *curateShadowRunCollector) {
+	if evictedCol == nil || evictedCol.empty() {
+		return
+	}
+	defer func() { _ = recover() }()
+	if evictedCol.decisionPanics > 0 {
+		shadowEvictedPanicCount.Add(int64(evictedCol.decisionPanics))
+		if evictedCurator != nil {
+			evictedCurator.logf("curate: flushing evicted shadow collector (run=%s, panics=%d)", evictedCol.runID, evictedCol.decisionPanics)
+		}
+	}
+	if evictedCurator != nil {
+		evictedCurator.writeShadowRunSummarySnapshot(evictedCol.runID, evictedCol, nil)
+	}
 }
 
 func (c *Curator) takeShadowRunCollector() *curateShadowRunCollector {
@@ -1306,21 +1390,112 @@ func (c *Curator) takeShadowRunCollector() *curateShadowRunCollector {
 	return col
 }
 
+func (c *Curator) incrementShadowCollectorPanic(runID string) (evictedCurator *Curator, evictedCol *curateShadowRunCollector) {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	col, ok := activeShadowRuns[c]
+	if !ok {
+		if len(activeShadowRuns) >= maxShadowActiveRunCollectors {
+			var oldestKey *Curator
+			var oldestCol *curateShadowRunCollector
+			for k, v := range activeShadowRuns {
+				if oldestKey == nil || v.seq < oldestCol.seq {
+					oldestKey = k
+					oldestCol = v
+				}
+			}
+			if oldestKey != nil {
+				delete(activeShadowRuns, oldestKey)
+				evictedCurator = oldestKey
+				evictedCol = oldestCol
+			}
+		}
+		activeShadowRunSeq++
+		col = newCurateShadowRunCollector(runID, activeShadowRunSeq)
+		activeShadowRuns[c] = col
+	}
+	col.decisionPanics++
+	return evictedCurator, evictedCol
+}
+
+func trackShadowGroupSigsLocked(col *curateShadowRunCollector, grp, s1, s2 string) int {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	return col.trackGroupSigs(grp, s1, s2)
+}
+
+func (c *Curator) recordShadowMergeCountsLocked(col *curateShadowRunCollector, runID string, dec ApplicabilityMergeDecision, bucket string, scopeDiff, levDiff, decisionDiff bool) bool {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	col.decisionsTotal++
+	col.mergeCellCounts[string(dec.Cell)]++
+	col.reachCompareCounts[bucket]++
+	if !dec.Merge && dec.Reason != KeepSeparateNone {
+		col.keepSeparateReasons[string(dec.Reason)]++
+	}
+	if scopeDiff {
+		col.scopeMergeDiffs++
+	}
+	if levDiff {
+		col.leverageMergeDiffs++
+	}
+	if !decisionDiff {
+		return false
+	}
+	col.decisionsDiff++
+	budgetRunID := runID
+	if budgetRunID == "" && col != nil {
+		budgetRunID = col.runID
+	}
+	budget := getOrCreateShadowRunBudgetLocked(c, budgetRunID)
+	if budget.detailWritten < maxShadowDetailLinesPerRun {
+		budget.detailWritten++
+		col.detailLinesWritten++
+		return true
+	}
+	col.detailLinesDropped++
+	return false
+}
+
+func recordWeeklyAvoidedLocked(col *curateShadowRunCollector, action string, count int) {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	col.weeklyAvoided[action] += count
+}
+
 func (c *Curator) recordShadowPanic(runID string, rec any) {
 	defer func() { _ = recover() }()
 	shadowDecisionPanicCount.Add(1)
 	if c != nil {
-		activeShadowRunMu.Lock()
-		col, ok := activeShadowRuns[c]
-		if !ok {
-			activeShadowRunSeq++
-			col = newCurateShadowRunCollector(runID, activeShadowRunSeq)
-			activeShadowRuns[c] = col
-		}
-		col.decisionPanics++
-		activeShadowRunMu.Unlock()
+		evictedCurator, evictedCol := c.incrementShadowCollectorPanic(runID)
+		flushEvictedShadowCollector(evictedCurator, evictedCol)
 		c.logf("curate: shadow evaluation/recording recovered panic: %v", rec)
 	}
+}
+
+// cloneEntriesForShadow clones host and incoming before legacy mutation inside
+// the shadow panic-recovery boundary so clone faults can never interrupt legacy
+// Observe or Merge execution.
+func (c *Curator) cloneEntriesForShadow(runID string, host, incoming *entry.Entry) (hostSnap, incomingSnap *entry.Entry, ok bool) {
+	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
+		return nil, nil, false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			c.recordShadowPanic(runID, r)
+			hostSnap, incomingSnap, ok = nil, nil, false
+		}
+	}()
+	if shadowCloneHookForTest != nil {
+		shadowCloneHookForTest()
+	}
+	if host != nil {
+		hostSnap = host.Clone()
+	}
+	if incoming != nil {
+		incomingSnap = incoming.Clone()
+	}
+	return hostSnap, incomingSnap, true
 }
 
 func (c *Curator) writeShadowRunSummarySnapshot(runID string, runCol *curateShadowRunCollector, settleCol *curateShadowSettleCollector) {
@@ -1346,6 +1521,7 @@ func (c *Curator) writeShadowRunSummarySnapshot(runID string, runCol *curateShad
 	} else if runCol != nil && runCol.runID != "" {
 		snap.RunID = runCol.runID
 	}
+	snap.FlushSeq = c.nextShadowRunFlushSeq(snap.RunID)
 	panics := 0
 	if runCol != nil {
 		panics = runCol.decisionPanics
@@ -1376,7 +1552,8 @@ func (c *Curator) writeShadowRunSummarySnapshot(runID string, runCol *curateShad
 
 // FlushShadowRun finalizes and releases any active per-run shadow collector
 // for c, writing shadow_decision_panic to run.Counts (when run is non-nil) and
-// appending one bounded "run_summary" line to applicability-merge-shadow-curate.jsonl.
+// appending one bounded "run_summary" line (with per-run flush_seq) to
+// applicability-merge-shadow-curate.jsonl.
 func (c *Curator) FlushShadowRun(run *store.Run) {
 	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
 		return
@@ -1454,10 +1631,11 @@ func (c *Curator) evalAndRecordShadowMerge(runID, targetID string, hostSnap, inc
 		shadowRecordHookForTest()
 	}
 
-	col, prev := c.getOrSwapShadowRunCollector(runID)
+	col, prev, evictedCurator, evictedCol := c.getOrSwapShadowRunCollector(runID)
 	if prev != nil {
 		c.writeShadowRunSummarySnapshot(prev.runID, prev, nil)
 	}
+	flushEvictedShadowCollector(evictedCurator, evictedCol)
 
 	var grp string
 	var grpUpper int
@@ -1465,9 +1643,7 @@ func (c *Curator) evalAndRecordShadowMerge(runID, targetID string, hostSnap, inc
 		grp = SameTextGroupID(targetID)
 		s1 := EntryDecisionSignature(hostSnap, opts)
 		s2 := EntryDecisionSignature(incomingSnap, opts)
-		activeShadowRunMu.Lock()
-		grpUpper = col.trackGroupSigs(grp, s1, s2)
-		activeShadowRunMu.Unlock()
+		grpUpper = trackShadowGroupSigsLocked(col, grp, s1, s2)
 	}
 
 	scopeDiff := !scopesEqual(legacyScopes, cmpScopes)
@@ -1483,31 +1659,7 @@ func (c *Curator) evalAndRecordShadowMerge(runID, targetID string, hostSnap, inc
 	decisionDiff := !dec.Merge || scopeDiff || levDiff
 	bucket := reachCompareBucket(leverageReachOf(hostSnap), leverageReachOf(incomingSnap))
 
-	writeDetail := false
-	activeShadowRunMu.Lock()
-	col.decisionsTotal++
-	col.mergeCellCounts[string(dec.Cell)]++
-	col.reachCompareCounts[bucket]++
-	if !dec.Merge && dec.Reason != KeepSeparateNone {
-		col.keepSeparateReasons[string(dec.Reason)]++
-	}
-	if scopeDiff {
-		col.scopeMergeDiffs++
-	}
-	if levDiff {
-		col.leverageMergeDiffs++
-	}
-	if decisionDiff {
-		col.decisionsDiff++
-		if col.detailLinesWritten < maxShadowDetailLinesPerRun {
-			col.detailLinesWritten++
-			writeDetail = true
-		} else {
-			col.detailLinesDropped++
-		}
-	}
-	activeShadowRunMu.Unlock()
-
+	writeDetail := c.recordShadowMergeCountsLocked(col, runID, dec, bucket, scopeDiff, levDiff, decisionDiff)
 	if !writeDetail {
 		return
 	}
@@ -1555,11 +1707,10 @@ func (c *Curator) recordWeeklyShadowMutationAvoided(runID, action string, count 
 			c.recordShadowPanic(runID, r)
 		}
 	}()
-	col, prev := c.getOrSwapShadowRunCollector(runID)
+	col, prev, evictedCurator, evictedCol := c.getOrSwapShadowRunCollector(runID)
 	if prev != nil {
 		c.writeShadowRunSummarySnapshot(prev.runID, prev, nil)
 	}
-	activeShadowRunMu.Lock()
-	col.weeklyAvoided[action] += count
-	activeShadowRunMu.Unlock()
+	flushEvictedShadowCollector(evictedCurator, evictedCol)
+	recordWeeklyAvoidedLocked(col, action, count)
 }

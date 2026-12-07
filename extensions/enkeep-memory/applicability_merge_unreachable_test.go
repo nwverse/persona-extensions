@@ -15,6 +15,9 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // applicability_merge "on" is not open from outside the code: written in the
@@ -49,14 +52,29 @@ func TestApplicabilityMergeAppRunsOnAsShadow(t *testing.T) {
 	}
 
 	// Folded where the configuration is parsed, so the curator reads shadow
-	// too: at start and on every update.
+	// too: at real app.init start and on every UpdateConfig hot-reload.
 	folded = applicabilityMergeOnFolded.Load()
-	cfg.ApplicabilityMerge = foldConfiguredApplicabilityMerge(cfg.ApplicabilityMerge)
-	if got := cfg.ApplicabilityMergeMode(); got != curate.ApplicabilityMergeShadow {
-		t.Fatalf("folded configuration on: Cfg.ApplicabilityMergeMode() = %q, want shadow", got)
+	initApp := newApp()
+	in := &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Protocol:  ext.Protocol,
+			Hub:       wire.HubInfo{Role: wire.HubRoleMember, Locale: "en", Timezone: "UTC"},
+			Extension: &wire.ExtensionInfo{ID: "enkeep-memory", DataDir: t.TempDir()},
+			Config:    json.RawMessage(`{"pause_background":true,"applicability_merge":"on"}`),
+		},
+	}
+	if _, err := initApp.init(context.Background(), in, nil); err != nil {
+		t.Fatalf("app.init with applicability_merge=on: %v", err)
+	}
+	t.Cleanup(initApp.Close)
+	if got := initApp.c.Cfg.ApplicabilityMergeMode(); got != curate.ApplicabilityMergeShadow {
+		t.Fatalf("app.init configuration on: Cfg.ApplicabilityMergeMode() = %q, want shadow", got)
+	}
+	if !initApp.c.Cfg.ApplicabilityMergeCoercedFromConfig {
+		t.Fatal("app.init configuration on: expected ApplicabilityMergeCoercedFromConfig=true")
 	}
 	if applicabilityMergeOnFolded.Load() <= folded {
-		t.Fatal("a folded configuration on was not counted")
+		t.Fatal("a folded configuration on in app.init was not counted")
 	}
 	for _, raw := range []string{curate.ApplicabilityMergeOff, curate.ApplicabilityMergeShadow, ""} {
 		if got := foldConfiguredApplicabilityMerge(raw); got != raw {
@@ -69,6 +87,9 @@ func TestApplicabilityMergeAppRunsOnAsShadow(t *testing.T) {
 	}
 	if got := u.c.Cfg.ApplicabilityMergeMode(); got != curate.ApplicabilityMergeShadow {
 		t.Fatalf("configuration update to on: curator mode %q, want shadow", got)
+	}
+	if !u.c.Cfg.ApplicabilityMergeCoercedFromConfig {
+		t.Fatal("configuration update to on: expected ApplicabilityMergeCoercedFromConfig=true")
 	}
 
 	t.Setenv(curate.ApplicabilityMergeEnv, curate.ApplicabilityMergeOn)
@@ -99,11 +120,20 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		runCounts   map[string]int
 	}
 
+	// store.Save writes state.json via internal/store/stream_encode.go
+	// (writeMapStreaming), which iterates Go maps (State.Entries, etc.) directly
+	// without sorting keys to avoid extra memory allocation during streaming
+	// encoding — so map key order on disk varies across runs even under off.
+	// UseNumber preserves exact integer precision (>2^53) while json.Marshal
+	// deterministically sorts map keys; events.jsonl and ledger-state.json stay
+	// raw-byte compared below.
 	canonicalJSON := func(t *testing.T, raw []byte) []byte {
 		t.Helper()
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
 		var v any
-		if err := json.Unmarshal(raw, &v); err != nil {
-			t.Fatalf("canonicalJSON unmarshal: %v", err)
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("canonicalJSON decode: %v", err)
 		}
 		out, err := json.Marshal(v)
 		if err != nil {
@@ -126,13 +156,10 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		st.S.Installed = fixedNow.UTC().Format(time.RFC3339)
 		t.Cleanup(func() { _ = st.Close() })
 
-		cfg, err := curate.ParseConfig(json.RawMessage(cfgJSON))
+		cfg, err := parseAppConfig(json.RawMessage(cfgJSON))
 		if err != nil {
-			t.Fatalf("ParseConfig: %v", err)
+			t.Fatalf("parseAppConfig: %v", err)
 		}
-		rawAM := cfg.ApplicabilityMerge
-		cfg.ApplicabilityMerge = foldConfiguredApplicabilityMerge(cfg.ApplicabilityMerge)
-		cfg.ApplicabilityMergeCoercedFromConfig = curate.NormalizeApplicabilityMerge(rawAM) == curate.ApplicabilityMergeOn
 
 		a := &app{
 			c: &curate.Curator{

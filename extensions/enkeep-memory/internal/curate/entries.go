@@ -373,16 +373,16 @@ func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, wit
 	newParty := scopePartyOf(e)
 
 	var hostSnap, incomingSnap *entry.Entry
+	var shadowSnapOK bool
 	if isShadow && recordShadow && c != nil {
-		hostSnap = old.Clone()
-		incomingSnap = e.Clone()
+		hostSnap, incomingSnap, shadowSnapOK = c.cloneEntriesForShadow(runID, old, e)
 	}
 
 	mergeSighting(old, e, day)
 	if withScopes {
 		old.Scopes, old.ScopeDefaulted = accumulateScopesForMode(mode, oldParty, newParty)
 	}
-	if isShadow && recordShadow && c != nil {
+	if shadowSnapOK {
 		c.evalAndRecordShadowMerge(runID, old.ID, hostSnap, incomingSnap, oldParty, newParty, withScopes, old.Scopes, old.Leverage)
 	}
 
@@ -1518,9 +1518,9 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	mode := c.applicabilityMergeMode()
 	isShadow := mode == ApplicabilityMergeShadow
 	var intoSnap, fromSnap *entry.Entry
+	var shadowSnapOK bool
 	if isShadow {
-		intoSnap = into.Clone()
-		fromSnap = from.Clone()
+		intoSnap, fromSnap, shadowSnapOK = c.cloneEntriesForShadow(run, into, from)
 	}
 
 	from = c.mutateEntry(fromID)
@@ -1568,7 +1568,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		intoPatch.Tagged = sigPatch.Tagged
 	}
 	into.Scopes, into.ScopeDefaulted = accumulateScopesForMode(mode, intoParty, fromParty)
-	if isShadow {
+	if shadowSnapOK {
 		c.evalAndRecordShadowMerge(run, into.ID, intoSnap, fromSnap, intoParty, fromParty, true, into.Scopes, into.Leverage)
 	}
 	if len(into.Members) > 0 {

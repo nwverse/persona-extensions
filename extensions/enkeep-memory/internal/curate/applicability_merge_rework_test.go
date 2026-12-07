@@ -232,7 +232,7 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 	}
 
 	aboutGlobalDefaulted := &entry.Entry{
-		ID: "ab-glob-def", Facet: entry.Interaction, Grain: entry.Action,
+		ID: "ab-glob-def", Facet: entry.Interaction, Grain: entry.Action, Count: 1,
 		Text: "Keep answers concise", Origin: entry.SelfReport,
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
@@ -423,9 +423,22 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 		if app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(gotMrg, EntryLegacyDefaultGlobal(gotMrg), nil, nil)); app.Place.Value != settle.TriUnstated {
 			t.Fatalf("about-me empty host + history behavior Merge Place.Value = %q, want unstated", app.Place.Value)
 		}
-		// History-era row from the birth channel itself ("about/") alongside a live about/ row still qualifies.
+		// History-era row from the birth channel itself ("about/") alongside a live about/ row still qualifies when Count matches non-history sightings (Count=1).
 		aboutWithOwnHist := &entry.Entry{
 			ID: "ab-own-hist", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Count: 1,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"},
+				{Source: entry.SrcAbout, Ref: "about/me-legacy", Day: "2024-06-01", Era: entry.EraHistory, Who: entry.WhoSelf, Role: "user"},
+			},
+		}
+		if !EntryHasExplicitGlobal(aboutWithOwnHist) {
+			t.Fatal("SelfReport with only about/ rows (1 live + 1 history-era about/ row, Count=1) must still qualify as explicit global")
+		}
+		// History-era row must NOT inflate the non-history retained count to mask a truncated sighting (Count=2 with only 1 live + 1 history row -> false).
+		aboutHistMasksTrunc := &entry.Entry{
+			ID: "ab-hist-trunc", Facet: entry.Interaction, Grain: entry.Action,
 			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Count: 2,
 			Evidence: []entry.Evidence{
@@ -433,10 +446,40 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 				{Source: entry.SrcAbout, Ref: "about/me-legacy", Day: "2024-06-01", Era: entry.EraHistory, Who: entry.WhoSelf, Role: "user"},
 			},
 		}
-		if !EntryHasExplicitGlobal(aboutWithOwnHist) {
-			t.Fatal("SelfReport with only about/ rows (including a history-era about/ row) must still qualify as explicit global")
+		if EntryHasExplicitGlobal(aboutHistMasksTrunc) {
+			t.Fatal("SelfReport with Count=2, 1 live row, and 1 history row must return false (history row cannot mask truncated live sighting)")
 		}
-		// Truncated evidence (Count > retained distinct sightings) and empty evidence conservatively return false.
+		// Any row missing Ref (even with valid Source=S7 and Count=1) must return false.
+		aboutEmptyRef := &entry.Entry{
+			ID: "ab-empty-ref", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Count:    1,
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+		}
+		if EntryHasExplicitGlobal(aboutEmptyRef) {
+			t.Fatal("SelfReport with Source=S7, empty Ref, and Count=1 must conservatively return false")
+		}
+		// Any row missing Day must return false.
+		aboutEmptyDay := &entry.Entry{
+			ID: "ab-empty-day", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Count:    1,
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "", Who: entry.WhoSelf, Role: "user"}},
+		}
+		if EntryHasExplicitGlobal(aboutEmptyDay) {
+			t.Fatal("SelfReport with empty Day must conservatively return false")
+		}
+		// Missing Count (Count=0) cannot verify truncation -> conservatively return false.
+		aboutZeroCount := &entry.Entry{
+			ID: "ab-zero-count", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Count:    0,
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+		}
+		if EntryHasExplicitGlobal(aboutZeroCount) {
+			t.Fatal("SelfReport with Count=0 must conservatively return false")
+		}
+		// Truncated evidence (Count > retained distinct non-history sightings) and empty evidence conservatively return false.
 		aboutTrunc := &entry.Entry{
 			ID: "ab-trunc", Facet: entry.Interaction, Grain: entry.Action,
 			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
@@ -624,7 +667,7 @@ func (f stubModelFunc) Complete(ctx context.Context, r model.Request) (model.Res
 func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 	mkEntry := func(id string, origin entry.Origin, scopes []entry.Scope, def bool, evs []entry.Evidence) *entry.Entry {
 		return &entry.Entry{
-			ID: id, Facet: entry.Interaction, Grain: entry.Action,
+			ID: id, Facet: entry.Interaction, Grain: entry.Action, Count: len(evs),
 			Text: "Follow deployment checklist", Origin: origin, OriginVersion: "daily/21@rules/5",
 			Scopes: scopes, ScopeDefaulted: def, Evidence: evs,
 		}
@@ -965,6 +1008,98 @@ func TestShadowPanicRecoveryCoversRecordingAndReportsRunCounts(t *testing.T) {
 	if last.Kind != "run_summary" || last.ShadowDecisionPanics == nil || *last.ShadowDecisionPanics != 2 {
 		t.Fatalf("expected run_summary with shadow_decision_panic=2, got %+v", last)
 	}
+
+	// 3. Cloning panic before Observe/Merge mutation is also recovered inside the
+	//    shadow boundary without interrupting legacy mutations.
+	beforeCloneGlobal := ShadowDecisionPanicCount()
+	prevCloneHook := shadowCloneHookForTest
+	shadowCloneHookForTest = func() {
+		panic("injected shadow clone panic")
+	}
+	t.Cleanup(func() { shadowCloneHookForTest = prevCloneHook })
+
+	idC := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Keep clone panics isolated",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/cp1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-clone-panic")
+	idC2 := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Keep clone panics isolated",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/cp2", Day: "2026-11-12", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-clone-panic")
+	if idC != idC2 || c.St.S.Entries[idC].Count != 2 {
+		t.Fatalf("Observe interrupted by shadow clone panic: idC=%q idC2=%q count=%d", idC, idC2, c.St.S.Entries[idC].Count)
+	}
+	shadowCloneHookForTest = nil
+	cloneRun := &store.Run{ID: "run-clone-panic", Counts: map[string]int{}}
+	c.FlushShadowRun(cloneRun)
+	if cloneRun.Counts["shadow_decision_panic"] != 1 || ShadowDecisionPanicCount() != beforeCloneGlobal+1 {
+		t.Fatalf("expected clone panic count=1 (global=%d->%d), got run.Counts=%+v", beforeCloneGlobal, ShadowDecisionPanicCount(), cloneRun.Counts)
+	}
+
+	// 4. Evicting an un-flushed collector past maxShadowActiveRunCollectors flushes
+	//    its run_summary with its panic count and increments ShadowEvictedPanicCount
+	//    without double-counting ShadowDecisionPanicCount.
+	activeShadowRunMu.Lock()
+	clear(activeShadowRuns)
+	activeShadowRunMu.Unlock()
+	beforeEvictGlobal := ShadowDecisionPanicCount()
+	beforeEvictCounter := ShadowEvictedPanicCount()
+	var curators []*Curator
+	for i := 0; i <= maxShadowActiveRunCollectors; i++ {
+		ci, _ := newCurator(t, nil, "shadow")
+		ci.Cfg.Language = "en"
+		ci.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+		ci.Now = func() time.Time { return fixedNow }
+		curators = append(curators, ci)
+		t.Cleanup(func() { ci.FlushShadowRun(&store.Run{ID: "cleanup"}) })
+	}
+	// Inject 1 panic on the oldest un-flushed curator (curators[0]).
+	shadowRecordHookForTest = func() { panic("evicted collector panic") }
+	curators[0].Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Eviction panic rule",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/ev0a", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-evict-0")
+	curators[0].Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Eviction panic rule",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/ev0b", Day: "2026-11-11", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-evict-0")
+	shadowRecordHookForTest = nil
+	// Trigger normal shadow merges on curators[1..maxShadowActiveRunCollectors] to evict curators[0].
+	for i := 1; i <= maxShadowActiveRunCollectors; i++ {
+		rid := fmt.Sprintf("run-evict-%d", i)
+		txt := fmt.Sprintf("Eviction filler rule %d", i)
+		curators[i].Observe(&entry.Entry{
+			Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/ev%da", i), Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+		}, rid)
+		curators[i].Observe(&entry.Entry{
+			Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/ev%db", i), Day: "2026-11-11", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+		}, rid)
+	}
+	if ShadowEvictedPanicCount() != beforeEvictCounter+1 {
+		t.Fatalf("ShadowEvictedPanicCount = %d, want %d", ShadowEvictedPanicCount(), beforeEvictCounter+1)
+	}
+	if ShadowDecisionPanicCount() != beforeEvictGlobal+1 {
+		t.Fatalf("ShadowDecisionPanicCount must not double-count on eviction: got %d, want %d", ShadowDecisionPanicCount(), beforeEvictGlobal+1)
+	}
+	evictSnaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(curators[0].St.Dir, ApplicabilityMergeShadowFile))
+	if len(evictSnaps) == 0 || evictSnaps[len(evictSnaps)-1].Kind != "run_summary" ||
+		evictSnaps[len(evictSnaps)-1].ShadowDecisionPanics == nil || *evictSnaps[len(evictSnaps)-1].ShadowDecisionPanics != 1 {
+		t.Fatalf("evicted oldest collector must flush run_summary with shadow_decision_panic=1, got %+v", evictSnaps)
+	}
 }
 
 // TestShadowBoundedMemoryAndDiskDetailCap verifies per-run collector bounds:
@@ -1055,6 +1190,68 @@ func TestShadowBoundedMemoryAndDiskDetailCap(t *testing.T) {
 	}
 	if len(summary.SameTextGroupSigUpperBound) > maxShadowDiffSamples {
 		t.Fatalf("SameTextGroupSigUpperBound len = %d exceeds sample cap %d", len(summary.SameTextGroupSigUpperBound), maxShadowDiffSamples)
+	}
+	if summary.FlushSeq != 1 {
+		t.Fatalf("single-flush run_summary FlushSeq = %d, want 1", summary.FlushSeq)
+	}
+
+	// Multi-flush within the SAME run_id: flushing twice (40 differing merges +
+	// FlushShadowRun + 40 differing merges + FlushShadowRun) MUST keep total
+	// merge_diff detail lines across the whole run <= maxShadowDetailLinesPerRun (64)
+	// and tag each run_summary with incrementing flush_seq (1, 2).
+	c2, _ := newCurator(t, nil, "shadow")
+	c2.Cfg.Language = "en"
+	c2.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+	c2.Now = func() time.Time { return fixedNow }
+	emitDiffBatch := func(prefix string, count int) {
+		for i := 0; i < count; i++ {
+			txt := fmt.Sprintf("Multi-flush rule %s-%03d", prefix, i)
+			c2.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+				Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/mf-%s-a-%d", prefix, i), Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+			}, "run-multi-flush")
+			c2.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+				Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/mf-%s-b-%d", prefix, i), Day: "2026-11-11", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user"}},
+			}, "run-multi-flush")
+		}
+	}
+	mfRun := &store.Run{ID: "run-multi-flush", Counts: map[string]int{}}
+	emitDiffBatch("w1", 40)
+	c2.FlushShadowRun(mfRun)
+	emitDiffBatch("w2", 40)
+	c2.FlushShadowRun(mfRun)
+
+	mfSnaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c2.St.Dir, ApplicabilityMergeShadowFile))
+	mfDetailCount := 0
+	var mfSummaries []CurateShadowSnapshot
+	for _, sn := range mfSnaps {
+		switch sn.Kind {
+		case "merge_diff":
+			mfDetailCount++
+		case "run_summary":
+			mfSummaries = append(mfSummaries, sn)
+		}
+	}
+	if mfDetailCount != maxShadowDetailLinesPerRun {
+		t.Fatalf("multi-flush same run_id merge_diff lines = %d, want per-run cap %d", mfDetailCount, maxShadowDetailLinesPerRun)
+	}
+	if len(mfSummaries) != 2 {
+		t.Fatalf("multi-flush run_summary count = %d, want 2", len(mfSummaries))
+	}
+	if mfSummaries[0].FlushSeq != 1 || mfSummaries[1].FlushSeq != 2 {
+		t.Fatalf("multi-flush FlushSeq = [%d, %d], want [1, 2]", mfSummaries[0].FlushSeq, mfSummaries[1].FlushSeq)
+	}
+	sumDecisions := mfSummaries[0].ShadowDecisionsTotal + mfSummaries[1].ShadowDecisionsTotal
+	sumWritten := mfSummaries[0].ShadowDetailLinesWritten + mfSummaries[1].ShadowDetailLinesWritten
+	sumDropped := mfSummaries[0].ShadowDetailLinesDropped + mfSummaries[1].ShadowDetailLinesDropped
+	if sumDecisions != 80 || sumWritten != maxShadowDetailLinesPerRun || sumDropped != 80-maxShadowDetailLinesPerRun {
+		t.Fatalf("multi-flush summary sums = (decisions=%d, written=%d, dropped=%d), want (80, %d, %d)",
+			sumDecisions, sumWritten, sumDropped, maxShadowDetailLinesPerRun, 80-maxShadowDetailLinesPerRun)
 	}
 }
 
@@ -1484,8 +1681,12 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 	})
 
 	// 3. Cards path: cardDerive, cardAdvice, cardPortraitSummary (cards.go).
+	//    In shadow mode, cards paths only call accumulateScopesForMode/recountWithMode
+	//    (dispatching directly to legacy scope accumulation) and never invoke
+	//    Observe/Merge shadow decision recording or settlement; therefore 0 shadow
+	//    sidecar lines and 0 panics are expected.
 	t.Run("cards", func(t *testing.T) {
-		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, resolvedMode string, run *store.Run, snaps []CurateShadowSnapshot) {
 			t.Setenv(ApplicabilityMergeEnv, envMode)
 			c, _ := newCurator(t, nil, "shadow")
 			c.Cfg.Language = "en"
@@ -1513,19 +1714,32 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			}
 			c.St.S.Entries[line.ID] = line
 			c.cardDerive(line)
-			run := &store.Run{ID: "cards-parity", Counts: map[string]int{}}
+			run = &store.Run{ID: "cards-parity", Counts: map[string]int{}}
 			c.cardAdvice("person:alex", []string{"person:alex"}, "Keep release updates short and focused", run)
 			c.cardAdvice("person:alex", []string{"person:alex"}, "Send concise release checklists first", run)
 			c.cardPortraitSummary("person:alex", []string{"person:alex"}, "Coordinates release ops across projects", run)
-			return marshalStateAndEvents(t, c)
+			c.FlushShadowRun(run)
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, c.applicabilityMergeMode(), run, snaps
 		}
-		offE, offEv := runPath(ApplicabilityMergeOff, "")
+		offE, offEv, _, _, _ := runPath(ApplicabilityMergeOff, "")
 		for _, tc := range []struct{ name, cfg, env string }{
 			{"shadow", ApplicabilityMergeShadow, ""},
 			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
 		} {
-			gotE, gotEv := runPath(tc.cfg, tc.env)
+			gotE, gotEv, mode, run, snaps := runPath(tc.cfg, tc.env)
 			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if mode != ApplicabilityMergeShadow {
+				t.Fatalf("%s: cards resolved mode = %q, want shadow", tc.name, mode)
+			}
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: cards expected shadow_decision_panic=0, got %+v", tc.name, run.Counts)
+			}
+			// Cards paths only invoke accumulateScopesForMode/recountWithMode and never emit shadow merge/settle decisions.
+			if len(snaps) != 0 {
+				t.Fatalf("%s: cards expected 0 shadow sidecar lines (no merge/settle decisions), got %+v", tc.name, snaps)
+			}
 		}
 	})
 
@@ -1621,8 +1835,10 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 	})
 
 	// 5. Forget path: Observe + File + forgetWithStatus (entries.go + proposals.go).
+	//    forgetWithStatus only calls recountWithMode (dispatching to legacy under
+	//    shadow) and emits zero shadow merge/settle decisions of its own.
 	t.Run("forget", func(t *testing.T) {
-		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, resolvedMode string, run *store.Run, snaps []CurateShadowSnapshot) {
 			t.Setenv(ApplicabilityMergeEnv, envMode)
 			c, _ := newCurator(t, nil, "shadow")
 			c.Cfg.Language = "en"
@@ -1646,24 +1862,41 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			if _, _, err := c.forgetWithStatus(func(ref string) bool { return ref == "chats/drop-f" }); err != nil {
 				t.Fatalf("forgetWithStatus: %v", err)
 			}
-			return marshalStateAndEvents(t, c)
+			run = &store.Run{ID: "r-f1", Counts: map[string]int{}}
+			c.FlushShadowRun(run)
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, c.applicabilityMergeMode(), run, snaps
 		}
-		offE, offEv := runPath(ApplicabilityMergeOff, "")
+		offE, offEv, _, _, _ := runPath(ApplicabilityMergeOff, "")
 		for _, tc := range []struct{ name, cfg, env string }{
 			{"shadow", ApplicabilityMergeShadow, ""},
 			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
 		} {
-			gotE, gotEv := runPath(tc.cfg, tc.env)
+			gotE, gotEv, mode, run, snaps := runPath(tc.cfg, tc.env)
 			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if mode != ApplicabilityMergeShadow {
+				t.Fatalf("%s: forget resolved mode = %q, want shadow", tc.name, mode)
+			}
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: forget expected shadow_decision_panic=0, got %+v", tc.name, run.Counts)
+			}
+			// forgetWithStatus (and first-time Observe creation) do not run shadow merge/settle decisions.
+			if len(snaps) != 0 {
+				t.Fatalf("%s: forget expected 0 shadow sidecar lines (no merge/settle decisions), got %+v", tc.name, snaps)
+			}
 		}
 	})
 
 	// 6. Seeds path: ImportSeeds (seeds.go).
+	//    ImportSeeds writes seed entries directly via putNewEntry (no Observe/Merge
+	//    shadow merge evaluation or settlement), so shadow emits 0 sidecar lines
+	//    and 0 applies:* flags.
 	t.Run("seeds", func(t *testing.T) {
 		seedStub := stubModelFunc(func(_ context.Context, _ model.Request) (model.Response, error) {
 			return model.Response{Text: `{"items":[{"i":0,"category":""},{"i":1,"category":""}]}`, Model: "stub"}, nil
 		})
-		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, resolvedMode string, run *store.Run, snaps []CurateShadowSnapshot) {
 			t.Setenv(ApplicabilityMergeEnv, envMode)
 			c, _ := newCurator(t, seedStub, "shadow")
 			c.Cfg.Language = "en"
@@ -1687,15 +1920,81 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			}, true, 0); err != nil {
 				t.Fatalf("ImportSeeds legacy_platform: %v", err)
 			}
-			return marshalStateAndEvents(t, c)
+			run = &store.Run{ID: "seeds-parity", Counts: map[string]int{}}
+			c.FlushShadowRun(run)
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, c.applicabilityMergeMode(), run, snaps
 		}
-		offE, offEv := runPath(ApplicabilityMergeOff, "")
+		offE, offEv, _, _, _ := runPath(ApplicabilityMergeOff, "")
 		for _, tc := range []struct{ name, cfg, env string }{
 			{"shadow", ApplicabilityMergeShadow, ""},
 			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
 		} {
-			gotE, gotEv := runPath(tc.cfg, tc.env)
+			gotE, gotEv, mode, run, snaps := runPath(tc.cfg, tc.env)
 			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if mode != ApplicabilityMergeShadow {
+				t.Fatalf("%s: seeds resolved mode = %q, want shadow", tc.name, mode)
+			}
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: seeds expected shadow_decision_panic=0, got %+v", tc.name, run.Counts)
+			}
+			// ImportSeeds inserts via putNewEntry and emits zero shadow merge/settle decisions.
+			if len(snaps) != 0 {
+				t.Fatalf("%s: seeds expected 0 shadow sidecar lines (no merge/settle decisions), got %+v", tc.name, snaps)
+			}
+		}
+	})
+
+	// 7. Migrate path: Migrate (migrate.go:215 Pattern recountWithMode, :234 Trait recountWithMode).
+	//    Migrate only calls recountWithMode (dispatching to legacy under shadow) and
+	//    emits zero shadow merge/settle decisions.
+	t.Run("migrate", func(t *testing.T) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, resolvedMode string, run *store.Run, snaps []CurateShadowSnapshot) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = cfgMode
+			c.Now = func() time.Time { return fixedNow }
+			c.St.S.Judgements["j-m1"] = &store.Judgement{
+				ID: "j-m1", Dimension: "决策", Claim: "Check rollout diff before merging",
+				Choice: "Check rollout diff", Day: "2026-11-10", Prompt: "daily/7",
+				Evidence: []store.Evidence{{Chat: "chats/persona-m1", Day: "2026-11-10", Role: "user", Quote: "Check rollout diff"}},
+			}
+			c.St.S.Patterns["p-m1"] = &store.Pattern{
+				ID: "p-m1", Dimension: "决策", Name: "rollout-check", Definition: "Verify diffs before rollout",
+				Members: []string{"j-m1"}, FirstSeen: "2026-11-10", LastSeen: "2026-11-10", Status: "active",
+			}
+			c.St.S.Traits["t-m1"] = &store.Trait{
+				ID: "t-m1", Name: "careful-rollout", Definition: "Prefers explicit rollout verification",
+				Patterns: []string{"p-m1"}, FirstSeen: "2026-11-10", LastSeen: "2026-11-10",
+			}
+			if _, err := c.Migrate(); err != nil {
+				t.Fatalf("Migrate: %v", err)
+			}
+			run = &store.Run{ID: "migrate-parity", Counts: map[string]int{}}
+			c.FlushShadowRun(run)
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, c.applicabilityMergeMode(), run, snaps
+		}
+		offE, offEv, _, _, _ := runPath(ApplicabilityMergeOff, "")
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv, mode, run, snaps := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if mode != ApplicabilityMergeShadow {
+				t.Fatalf("%s: migrate resolved mode = %q, want shadow", tc.name, mode)
+			}
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: migrate expected shadow_decision_panic=0, got %+v", tc.name, run.Counts)
+			}
+			// Migrate only invokes recountWithMode on migrated Pattern/Trait classes and emits zero shadow merge/settle decisions.
+			if len(snaps) != 0 {
+				t.Fatalf("%s: migrate expected 0 shadow sidecar lines (no merge/settle decisions), got %+v", tc.name, snaps)
+			}
 		}
 	})
 }
