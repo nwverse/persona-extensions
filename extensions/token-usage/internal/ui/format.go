@@ -50,11 +50,15 @@ func digits(n, unit int64) string {
 
 // formatChange writes the change of now against before as a signed percent. A before of zero has no percent.
 func formatChange(now, before int64) (text, tone string) {
+	return formatChangeFor(now, before, zhTexts)
+}
+
+func formatChangeFor(now, before int64, tr *texts) (text, tone string) {
 	if before <= 0 {
 		if now > 0 {
-			return "之前无用量", "neutral"
+			return tr.noPrior, "neutral"
 		}
-		return "持平", "neutral"
+		return tr.flat, "neutral"
 	}
 	pct := (float64(now) - float64(before)) / float64(before) * 100
 	switch {
@@ -63,7 +67,7 @@ func formatChange(now, before int64) (text, tone string) {
 	case pct < -0.5:
 		return fmt.Sprintf("%.0f%%", pct), "positive"
 	default:
-		return "持平", "neutral"
+		return tr.flat, "neutral"
 	}
 }
 
@@ -86,16 +90,24 @@ func formatRatio(used, limit int64) (text, tone string) {
 // launcherName is how a launcher with no name is shown: a session opened straight from a terminal (the skill's
 // reading), kept apart from 其他, which is the rest of a ranking past its top entries.
 func launcherName(name string) string {
+	return launcherNameFor(name, zhTexts)
+}
+
+func launcherNameFor(name string, tr *texts) string {
 	if name == "" {
-		return "终端直接打开"
+		return tr.launcherDirect
 	}
 	return name
 }
 
 // modelName is how a model with no name is shown.
 func modelName(name string) string {
+	return modelNameFor(name, zhTexts)
+}
+
+func modelNameFor(name string, tr *texts) string {
 	if name == "" {
-		return "（未命名）"
+		return tr.unnamedModel
 	}
 	return name
 }

@@ -18,6 +18,7 @@ const (
 
 // Card draws the overview card: today's total against the seven-day daily average, and the model that used the most.
 func (a *App) Card(r *ext.UIRequest) (*wire.View, error) {
+	tr := textsFor(localeOf(r))
 	var view *wire.View
 	err := a.st.View(func(st *store.State) error {
 		now, loc := a.now(), a.loc()
@@ -25,17 +26,17 @@ func (a *App) Card(r *ext.UIRequest) (*wire.View, error) {
 		week := usage.Summarize(st, now, 7, loc, usage.Filter{})
 		average := week.Total.Total() / 7
 
-		text, tone := formatChange(today.Total.Total(), average)
-		top := "还没有用量"
+		text, tone := formatChangeFor(today.Total.Total(), average, tr)
+		top := tr.noUsageYet
 		if len(today.Models) > 0 && today.Models[0].Total() > 0 {
-			top = clipRunes(modelName(today.Models[0].Name), 200) + " " + formatTokens(today.Models[0].Total())
+			top = clipRunes(modelNameFor(today.Models[0].Name, tr), 200) + " " + formatTokens(today.Models[0].Total())
 		}
 		view = &wire.View{
-			Title: CardTitle,
+			Title: tr.cardTitle,
 			Sections: []wire.Section{{Items: []wire.Component{
-				{Type: wire.ComponentMetric, Label: "今天", Value: formatTokens(today.Total.Total()),
-					Detail: "7 日均 " + formatTokens(average) + " · " + text, Tone: tone},
-				{Type: wire.ComponentText, Text: "最高 " + top},
+				{Type: wire.ComponentMetric, Label: tr.today, Value: formatTokens(today.Total.Total()),
+					Detail: tr.sevenDayAvg + formatTokens(average) + " · " + text, Tone: tone},
+				{Type: wire.ComponentText, Text: tr.topLabel + top},
 			}}},
 			State: ext.EncodeState(pageState{Tab: tabOverview}),
 		}

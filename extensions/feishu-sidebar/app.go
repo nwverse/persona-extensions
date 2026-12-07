@@ -22,6 +22,7 @@ type app struct {
 	mu     sync.RWMutex
 	cfg    Config
 	hubURL string // the hub's public address ("" until the user sets it)
+	locale string
 }
 
 func newApp() *app { return &app{} }
@@ -35,6 +36,7 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 	a.mu.Lock()
 	a.cfg = cfg
 	a.hubURL = strings.TrimSpace(cfg.HubURL)
+	a.locale = in.Hub.Locale
 	a.mu.Unlock()
 	return nil, nil
 }
@@ -58,16 +60,20 @@ func (a *app) defaultPath() string {
 
 // status answers connector.status from memory: the address is set or not, and whether it can be one.
 func (a *app) status() map[string]any {
+	a.mu.RLock()
+	locale := a.locale
+	a.mu.RUnlock()
+	tr := textsFor(locale)
 	hubURL, _ := a.snapshot()
 	if hubURL == "" {
-		return map[string]any{"state": "not_configured", "error": "还没有 hub 的对外地址",
-			"guide": []string{"在这个扩展的设置里填「hub 对外地址」（飞书内置浏览器能访问到的地址）"}}
+		return map[string]any{"state": "not_configured", "error": tr.statusNoHubErr,
+			"guide": []string{tr.statusNoHubGuide}}
 	}
 	if _, err := normalizeBase(hubURL); err != nil {
-		return map[string]any{"state": "error", "error": err.Error(),
-			"guide": []string{"在扩展设置里把「hub 对外地址」改成 http(s) 地址"}}
+		return map[string]any{"state": "error", "error": tr.formatLinkError(err),
+			"guide": []string{tr.statusBadHubGuide}}
 	}
-	return map[string]any{"state": "ok", "account": "不用账号，不需要飞书应用"}
+	return map[string]any{"state": "ok", "account": tr.statusAccount}
 }
 
 // connector answers the connector namespace: status and the assistant's tool.

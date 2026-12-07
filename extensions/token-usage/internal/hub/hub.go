@@ -126,9 +126,25 @@ func NotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
+// ErrorKind identifies the user-facing category of a hub.Error so callers can localize the message.
+type ErrorKind string
+
+const (
+	ErrKindNoAccess    ErrorKind = "no_access"
+	ErrKindUnreachable ErrorKind = "unreachable"
+	ErrKindBadAddress  ErrorKind = "bad_address"
+	ErrKindCutOff      ErrorKind = "cut_off"
+	ErrKindBadAnswer   ErrorKind = "bad_answer"
+	ErrKindRefused     ErrorKind = "refused"
+	ErrKindTooOld      ErrorKind = "too_old"
+	ErrKindBusy        ErrorKind = "busy"
+	ErrKindOther       ErrorKind = "other"
+)
+
 // Error is a failed call told for the user: Error() says what happened and what to do, in plain words, without the
 // technical detail; Detail is that detail (status, body, network error) for the log.
 type Error struct {
+	Kind    ErrorKind
 	Status  int // the HTTP status, 0 when there was no answer
 	Message string
 	Detail  string
@@ -163,13 +179,13 @@ func statusError(status int, body string) *Error {
 	e := &Error{Status: status, Detail: fmt.Sprintf("HTTP %d：%s", status, body)}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		e.Message = msgRefused
+		e.Kind, e.Message = ErrKindRefused, msgRefused
 	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented:
-		e.Message = msgTooOld
+		e.Kind, e.Message = ErrKindTooOld, msgTooOld
 	case status >= 500 || status == http.StatusTooManyRequests:
-		e.Message = fmt.Sprintf(msgBusy, status)
+		e.Kind, e.Message = ErrKindBusy, fmt.Sprintf(msgBusy, status)
 	default:
-		e.Message = fmt.Sprintf(msgOther, status)
+		e.Kind, e.Message = ErrKindOther, fmt.Sprintf(msgOther, status)
 	}
 	return e
 }
@@ -189,7 +205,7 @@ func (c *Client) ReportPull(r PullReport) {
 // all answers that error at once, so the page can say so before any round.
 func (c *Client) LastPull() PullReport {
 	if !c.Usable() {
-		return PullReport{Err: &Error{Message: msgNoAccess, Detail: "no hub address or token"}}
+		return PullReport{Err: &Error{Kind: ErrKindNoAccess, Message: msgNoAccess, Detail: "no hub address or token"}}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -334,19 +350,19 @@ func (c *Client) post(ctx context.Context, path string, body any) error {
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	if !c.Usable() {
-		return &Error{Message: msgNoAccess, Detail: "no hub address or token"}
+		return &Error{Kind: ErrKindNoAccess, Message: msgNoAccess, Detail: "no hub address or token"}
 	}
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return &Error{Message: msgBadAnswer, Detail: "encode request: " + err.Error()}
+			return &Error{Kind: ErrKindBadAnswer, Message: msgBadAnswer, Detail: "encode request: " + err.Error()}
 		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
 	if err != nil {
-		return &Error{Message: msgBadAddress, Detail: err.Error()}
+		return &Error{Kind: ErrKindBadAddress, Message: msgBadAddress, Detail: err.Error()}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if body != nil {
@@ -354,23 +370,23 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return &Error{Message: msgUnreachable, Detail: err.Error()}
+		return &Error{Kind: ErrKindUnreachable, Message: msgUnreachable, Detail: err.Error()}
 	}
 	defer resp.Body.Close()
 	const maxBody = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return &Error{Status: resp.StatusCode, Message: msgCutOff, Detail: "read body: " + err.Error()}
+		return &Error{Kind: ErrKindCutOff, Status: resp.StatusCode, Message: msgCutOff, Detail: "read body: " + err.Error()}
 	}
 	if resp.StatusCode >= 300 {
 		return statusError(resp.StatusCode, clipBytes(strings.TrimSpace(string(raw)), 200))
 	}
 	if len(raw) > maxBody {
-		return &Error{Status: resp.StatusCode, Message: msgBadAnswer, Detail: "response too large (>8 MiB)"}
+		return &Error{Kind: ErrKindBadAnswer, Status: resp.StatusCode, Message: msgBadAnswer, Detail: "response too large (>8 MiB)"}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return &Error{Status: resp.StatusCode, Message: msgBadAnswer,
+			return &Error{Kind: ErrKindBadAnswer, Status: resp.StatusCode, Message: msgBadAnswer,
 				Detail: "decode answer: " + err.Error() + "：" + clipBytes(strings.TrimSpace(string(raw)), 200)}
 		}
 	}

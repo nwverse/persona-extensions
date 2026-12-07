@@ -34,6 +34,7 @@ type app struct {
 	site *site
 
 	mu        sync.Mutex
+	locale    string
 	lastOK    time.Time
 	lastErr   error
 	lastErrAt time.Time
@@ -52,6 +53,7 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 	cfg.MinScore = max(cfg.MinScore, 0)
 	a.mu.Lock()
 	a.cfg = cfg
+	a.locale = in.Hub.Locale
 	a.mu.Unlock()
 	return nil, nil
 }
@@ -97,7 +99,7 @@ type connectorStatus struct {
 func (a *app) status() connectorStatus {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := connectorStatus{State: "ok", Account: "公开内容，不用账号"}
+	st := connectorStatus{State: "ok", Account: textsFor(a.locale).account}
 	if !a.lastOK.IsZero() {
 		at := a.lastOK
 		st.LastSync = &at

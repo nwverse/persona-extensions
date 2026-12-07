@@ -16,6 +16,14 @@ var (
 	errBadPath  = errors.New("path 要是站内相对路径（以 / 开头、不是完整 URL、不含 ..）")
 )
 
+type badBaseURLError struct {
+	raw string
+}
+
+func (e *badBaseURLError) Error() string {
+	return fmt.Sprintf("「%s」不是 http(s) 地址", e.raw)
+}
+
 func hasControlChar(s string) bool {
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f {
@@ -33,15 +41,15 @@ func normalizeBase(raw string) (string, error) {
 		return "", errNoHubURL
 	}
 	if hasControlChar(raw) {
-		return "", fmt.Errorf("「%s」不是 http(s) 地址", clip(raw, 80))
+		return "", &badBaseURLError{raw: clip(raw, 80)}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil ||
 		u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, "?#") {
-		return "", fmt.Errorf("「%s」不是 http(s) 地址", clip(raw, 80))
+		return "", &badBaseURLError{raw: clip(raw, 80)}
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("「%s」不是 http(s) 地址", clip(raw, 80))
+		return "", &badBaseURLError{raw: clip(raw, 80)}
 	}
 	return strings.TrimRight(raw, "/"), nil
 }
