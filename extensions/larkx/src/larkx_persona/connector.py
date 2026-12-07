@@ -656,7 +656,7 @@ class Connector:
         existing_root = (request.get("root") or "").strip()
         if existing_root == "0":
             existing_root = ""
-        in_topic = bool(request.get("in_topic"))
+        in_topic = self._in_topic(request, existing_root)
         reply_in_thread = in_topic or self.reply_in_thread
         if in_topic:
             target_root = existing_root or request["id"]
@@ -670,6 +670,27 @@ class Connector:
         )
         self._react_done(request["id"])
         return out
+
+    def _in_topic(self, request, root):
+        """Whether a request was written inside an existing topic: its answer then goes under that topic's root, never
+        under the request itself (Feishu refuses a topic opened under a message already inside one). Besides the stored
+        flag, a reply with a negative position is a topic reply (a direct chat's too, and rows stored before the flag
+        covered those), and so is any reply in a topic group, whose replies carry positive positions like main-stream
+        quotes and are told apart only by the chat's mode."""
+        if request.get("in_topic"):
+            return True
+        if not root or root == request["id"]:
+            return False
+        if (request.get("position") or 0) < 0:
+            return True
+        is_thread_chat = getattr(self.backend, "is_thread_chat", None)
+        if is_thread_chat is None:
+            return False
+        try:
+            return bool(is_thread_chat(request["chat"]))
+        except Exception as e:
+            self._log("reading a chat's topic mode failed: %s" % type(e).__name__)
+            return False
 
     def _react(self, msg_id, key, remove=False):
         """Puts (or takes off) one of the user's own reactions on a message. Best effort: a backend without reactions,
@@ -709,6 +730,11 @@ class Connector:
         except Exception as e:
             self._log("channel send failed: %s" % type(e).__name__)
             msg_id = None
+        else:
+            if not msg_id:
+                # The backend turned the send down or could not confirm it without raising: say so, never silently.
+                self._log("channel send failed: no message id (%s)" % (
+                    ("in a thread" if reply_in_thread else "quoting a message") if root else "top level"))
         if not msg_id:
             raise RpcError(_UNKNOWN_SEND)
         self.store.finish_send(key, str(msg_id))

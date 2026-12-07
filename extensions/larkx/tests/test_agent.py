@@ -955,6 +955,119 @@ class AgentReplyInThreadTest(unittest.TestCase):
                         self.assertEqual(self.backend.sent_calls[-1]["root"], root)
                         self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
 
+    def test_followup_inside_a_direct_chat_topic_answers_in_that_topic(self):
+        # Turn 1: a top-level request in the chat with oneself opens a topic under it.
+        self.c._on_live(message("dm_root", "c_me", 1, kind="dm", sender=ME, text="/agent test"))
+        self.handed()
+        self.c.channel_send({"ref": "r_root", "text": "收到", "kind": "answer", "reply_to": "dm_root"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_root")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+        # Turn 2: a follow-up written inside that topic. Feishu gives topic replies a negative position and the topic's
+        # root; the decoder leaves a direct chat without topic scope or anchor.
+        self.hub.got.clear()
+        followup = normalize(
+            {"msg_id": "dm_followup", "chat_id": "c_me", "chat_type": 1, "position": -3, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent test2", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm_root", "parent_id": "dm_root"},
+            lambda *_: "",
+        )
+        self.assertTrue(followup["in_topic"])
+        self.assertEqual(followup["topic_id"], "")
+        self.c._on_live(followup)
+        got = self.handed()["message"]
+        self.assertEqual((got["id"], got["chat_kind"]), ("dm_followup", "direct"))
+        self.assertNotIn("topic_id", got)
+        # The answer goes under the topic's root, never under the follow-up itself (Feishu rejects a topic opened
+        # under a message that is already inside one), whatever the reply settings are.
+        for threading_enabled in (True, False):
+            self.c.reply_in_thread = threading_enabled
+            for target in ("request", "quoted"):
+                with self.subTest(reply_in_thread=threading_enabled, quoted_reply_target=target):
+                    self.c.quoted_reply_target = target
+                    self.c.channel_send({"ref": "r_followup_%s_%s" % (threading_enabled, target), "text": "在",
+                                         "kind": "answer", "reply_to": "dm_followup"})
+                    self.assertEqual(self.backend.sent_calls[-1]["chat"], "c_me")
+                    self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_root")
+                    self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+        self.assertIn(("+", "dm_followup", "DONE"), self.backend.reactions)
+
+    def test_a_direct_chat_main_stream_quote_is_not_a_topic_reply(self):
+        quote = normalize(
+            {"msg_id": "dm_quote", "chat_id": "c_me", "chat_type": 1, "position": 7, "from_id": ME,
+             "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 引用", "create_time": time.time(),
+             "scope": "chat", "anchor": "", "root_id": "dm_root", "parent_id": "dm_root"},
+            lambda *_: "",
+        )
+        self.assertFalse(quote["in_topic"])
+        self.c._on_live(quote)
+        self.handed()
+        self.c.channel_send({"ref": "r_quote", "text": "好的", "kind": "answer", "reply_to": "dm_quote"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_quote")
+
+    def test_followup_inside_a_topic_group_topic_answers_under_its_root(self):
+        # In a topic group a reply carries a positive position and anchor == root, like a regular group's main-stream
+        # quote: only the chat's mode tells them apart.
+        self.backend.is_thread_chat = lambda chat: chat == "g_topic"
+        for chat, msg_id in (("g_topic", "tg_reply"), ("g1", "g_quote")):
+            request = normalize(
+                {"msg_id": msg_id, "chat_id": chat, "chat_type": 2, "position": 12, "from_id": ME,
+                 "msg_type": 4, "msg_type_name": "TEXT", "content": "/agent 追问", "create_time": time.time(),
+                 "scope": "topic", "anchor": "t_root", "root_id": "t_root", "parent_id": "t_root"},
+                lambda *_: "",
+            )
+            self.assertFalse(request["in_topic"])
+            self.hub.got.clear()
+            self.c._on_live(request)
+            self.handed()
+        self.c.channel_send({"ref": "r_tg", "text": "在", "kind": "answer", "reply_to": "tg_reply"})
+        self.assertEqual((self.backend.sent_calls[-1]["chat"], self.backend.sent_calls[-1]["root"]), ("g_topic", "t_root"))
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+        # A regular group's main-stream quote keeps the configured placement (default: under the request).
+        self.c.channel_send({"ref": "r_quote", "text": "在", "kind": "answer", "reply_to": "g_quote"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "g_quote")
+
+    def test_a_stored_topic_reply_without_the_flag_still_answers_under_its_root(self):
+        # Rows a version without the direct-chat rule stored: in_topic false, but the topic-reply position.
+        self.c._on_live(message("dm_old", "c_me", -3, kind="dm", sender=ME, text="/agent 旧行", root="dm_root",
+                                parent="dm_root", in_topic=False))
+        self.handed()
+        self.c.channel_send({"ref": "r_old", "text": "在", "kind": "answer", "reply_to": "dm_old"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "dm_root")
+        self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_a_failing_chat_mode_lookup_is_logged_and_keeps_the_configured_placement(self):
+        logged = []
+        self.hub.log = logged.append
+
+        def broken(chat):
+            raise ConnectionError("down")
+        self.backend.is_thread_chat = broken
+        self.c._on_live(message("g_q", "g1", 5, kind="group", sender=ME, text="/agent 引用", root="g_root",
+                                parent="g_root"))
+        self.handed()
+        self.c.channel_send({"ref": "r_q", "text": "在", "kind": "answer", "reply_to": "g_q"})
+        self.assertEqual(self.backend.sent_calls[-1]["root"], "g_q")
+        self.assertIn("reading a chat's topic mode failed: ConnectionError", logged)
+
+    def test_a_send_without_a_message_id_is_logged_not_silent(self):
+        logged = []
+        self.hub.log = logged.append
+        self.c._on_live(message("m1", "c_me", 1, kind="dm", sender=ME, text="/agent test"))
+        self.handed()
+        self.backend.send_result = None
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "r_none", "text": "答复", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual([x for x in logged if x.startswith("channel send failed")],
+                         ["channel send failed: no message id (in a thread)"])
+        # A send that raises is logged with its error type.
+        logged.clear()
+        self.backend.send_result = "m_new"
+        self.backend.send_error = ConnectionError("gateway 502")
+        with self.assertRaises(RpcError):
+            self.c.channel_send({"ref": "r_raise", "text": "答复", "kind": "answer", "reply_to": "m1"})
+        self.assertIn("channel send failed: ConnectionError", logged)
+
     def test_disabled_quoted_followup_stays_in_main_chat_and_quotes_followup(self):
         self.c.reply_in_thread = False
         # Turn 1: non-topic group request -> quoted reply in main chat, no thread opened.

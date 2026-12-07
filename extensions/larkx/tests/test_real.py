@@ -332,7 +332,8 @@ class RealTest(unittest.TestCase):
             (2, -3, "", True, "9000"),  # Regular group topic reply.
             (2, 42, "9002", True, "9002"),  # A distinct thread ID is folded into the decoder's anchor.
             (3, 42, "", True, "9000"),  # Native topic group.
-            (1, 42, "", False, ""),  # Direct chat.
+            (1, 42, "", False, ""),  # Direct chat main-stream quote.
+            (1, -3, "", True, ""),  # Direct chat topic reply: in the topic, but no group topic routing.
         ):
             with self.subTest(chat_type=chat_type, position=position, thread_id=thread_id):
                 reply = self.message("9003", 4, self.text("好"), chat_type=chat_type, root="9000")

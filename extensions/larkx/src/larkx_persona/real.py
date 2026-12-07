@@ -517,7 +517,10 @@ def normalize(msg, extract_key):
     main_stream_quote = (
         chat_type == 2 and position > 0 and bool(root) and root != msg_id and anchor in ("", root, msg_id)
     )
-    in_topic = (
+    # The decoder gives a direct chat no topic scope or anchor, but a reply inside one of its topics has a negative
+    # position like a group topic reply, while a main-stream quote keeps a positive one.
+    dm_topic_reply = chat_type == 1 and position < 0 and bool(root) and root != msg_id
+    in_topic = dm_topic_reply or (
         chat_type != 1
         and (
             (chat_type == 3 and name != "SYSTEM")
@@ -1048,6 +1051,10 @@ class RealBackend:
 
     def chat_info(self, chat):
         return _chat_info(self._client.get_chat_info(chat))
+
+    def is_thread_chat(self, chat):
+        """Whether chat is a topic group, from LarkAgentX's per-chat cached mode (send asks the same)."""
+        return bool(self._client.is_thread_chat(chat))
 
     def chat_infos(self, chat_ids):
         """Batch chat metadata lookup (PullChatsByIdsRequest): every requested id is present in the result."""
