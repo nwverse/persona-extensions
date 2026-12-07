@@ -1,0 +1,454 @@
+package store
+
+// Synthetic, offline tests for the E6 applicability correction and pair files
+// (applicability_corrections.go), including the five-step replay of design
+// 3.4. Every id, group, place and reference is an invented placeholder.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+)
+
+func synthApplicabilityEvent(group string, place settle.Place, ref string) settle.ApplicabilityLogEvent {
+	p := place
+	return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T09:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     group,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &p,
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: ref, Day: "2026-12-06"},
+	})
+}
+
+func synthApplicabilityRevoke(target settle.ApplicabilityLogEvent, ref string) settle.ApplicabilityLogEvent {
+	return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:      "2026-12-06T12:00:00Z",
+		Type:    settle.ApplicabilityRevoke,
+		Group:   target.Group,
+		Revokes: target.ID,
+		By:      target.By,
+		Basis:   settle.ApplicabilityBasis{Kind: settle.BasisSupervisorRelayed, Ref: ref, Day: "2026-12-06"},
+		Reason:  "synthetic: changed mind",
+	})
+}
+
+// synthApplicabilityGroup is a test-only stand-in for the merge package's
+// group rule: "<id>-ap<N>" belongs to the group "<id>".
+func synthApplicabilityGroup(id string) string {
+	if i := strings.LastIndex(id, "-ap"); i > 0 {
+		if n := id[i+3:]; n != "" && strings.Trim(n, "0123456789") == "" {
+			return id[:i]
+		}
+	}
+	return id
+}
+
+func readFileOrEmpty(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []byte{}
+		}
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustPerm0600(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("%s perm = %o, want 0600", path, perm)
+	}
+}
+
+// seedFactCorrections writes one synthetic fact correction so tests can prove
+// corrections.jsonl and its reader output never change.
+func seedFactCorrections(t *testing.T, dir string) ([]byte, []byte) {
+	t.Helper()
+	ev := settle.CorrectionEvent{
+		ID: "ct-synth-fact-1", At: "2026-12-05T08:00:00Z", Type: settle.CorrectionTombstone,
+		Slot: "self|career.level", ValueFP: settle.Fingerprint("self|career.level", "L1"),
+		Ref: settle.CorrectionRef{Source: "S1", Ref: "chats/synth-fact-unit", Day: "2026-12-04", N: 2},
+		By:  settle.CorrectionByTool,
+	}
+	if err := AppendCorrection(dir, ev); err != nil {
+		t.Fatal(err)
+	}
+	return factCorrectionsSnapshot(t, dir)
+}
+
+func factCorrectionsSnapshot(t *testing.T, dir string) ([]byte, []byte) {
+	t.Helper()
+	events, issues, err := LoadCorrectionIssues(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := json.Marshal(struct {
+		Events []settle.CorrectionEvent `json:"events"`
+		Issues []settle.DecodeIssue     `json:"issues"`
+	}{events, issues})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return readFileOrEmpty(t, CorrectionsPath(dir)), read
+}
+
+// 前2: concurrent appends never lose or interleave a line.
+func TestApplicabilityAppendConcurrentNoLoss(t *testing.T) {
+	dir := t.TempDir()
+	const workers, per = 12, 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < per; i++ {
+				ev := synthApplicabilityEvent(fmt.Sprintf("synth-g-%02d-%02d", w, i), settle.Place{System: "persona"}, "chats/synth-main")
+				if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	events, issues, err := LoadApplicabilityCorrections(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 0 || len(events) != workers*per {
+		t.Fatalf("events=%d issues=%+v, want %d events and no issues", len(events), issues, workers*per)
+	}
+	seen := map[string]bool{}
+	for _, ev := range events {
+		seen[ev.Group] = true
+	}
+	if len(seen) != workers*per {
+		t.Fatalf("distinct groups = %d, want %d", len(seen), workers*per)
+	}
+	mustPerm0600(t, ApplicabilityCorrectionsPath(dir))
+}
+
+// 前2: an existing file with broader bits is tightened to 0600 on append.
+func TestApplicabilityAppendTightensPermissions(t *testing.T) {
+	dir := t.TempDir()
+	for _, path := range []string{ApplicabilityCorrectionsPath(dir), ApplicabilityPairsPath(dir)} {
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+		t.Fatal(err)
+	}
+	pair := synthPair(t, "synth-g2", "synth-g3")
+	if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{pair}); err != nil {
+		t.Fatal(err)
+	}
+	mustPerm0600(t, ApplicabilityCorrectionsPath(dir))
+	mustPerm0600(t, ApplicabilityPairsPath(dir))
+}
+
+// 前2: a missing file reads as empty, without error and without creating it.
+func TestApplicabilityLoadMissingIsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	events, issues, err := LoadApplicabilityCorrections(dir)
+	if err != nil || events == nil || issues == nil || len(events) != 0 || len(issues) != 0 {
+		t.Fatalf("missing log: events=%v issues=%v err=%v", events, issues, err)
+	}
+	pairs, pissues, err := LoadApplicabilityPairs(dir)
+	if err != nil || pairs == nil || pissues == nil || len(pairs) != 0 || len(pissues) != 0 {
+		t.Fatalf("missing pairs: pairs=%v issues=%v err=%v", pairs, pissues, err)
+	}
+	if _, err := os.Stat(ApplicabilityCorrectionsPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("load must not create the log: %v", err)
+	}
+}
+
+// 前2: an invalid event refuses the whole batch; a known id is skipped; a
+// periodic line is never written.
+func TestApplicabilityAppendValidatesAndDedups(t *testing.T) {
+	dir := t.TempDir()
+	good := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	bad := good
+	bad.Basis.Kind = settle.BasisDraftRuling // a user line backed by a draft reading
+	bad = settle.FinalizeApplicabilityLogEvent(bad)
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{good, bad}); err == nil {
+		t.Fatal("a batch with an invalid line must be refused")
+	}
+	if _, err := os.Stat(ApplicabilityCorrectionsPath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("a refused batch must write nothing: %v", err)
+	}
+	periodic := good
+	periodic.By = settle.ApplicabilityByPeriodic
+	periodic.Basis = settle.ApplicabilityBasis{Kind: settle.BasisPeriodicSuggestion, Ref: "suggestions/synth-1", Day: "2026-12-06"}
+	periodic = settle.FinalizeApplicabilityLogEvent(periodic)
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{periodic}); err == nil {
+		t.Fatal("a periodic line must be refused")
+	}
+
+	written, skipped, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{good, good})
+	if err != nil || len(written) != 1 || len(skipped) != 1 {
+		t.Fatalf("first append: written=%v skipped=%v err=%v", written, skipped, err)
+	}
+	first := readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))
+	again := good
+	again.At = "2026-12-07T09:00:00Z" // a re-run at a later time is the same fact
+	written, skipped, err = AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{again})
+	if err != nil || len(written) != 0 || len(skipped) != 1 {
+		t.Fatalf("re-run: written=%v skipped=%v err=%v", written, skipped, err)
+	}
+	if !bytes.Equal(first, readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))) {
+		t.Fatal("a re-run of the same fact must not change the file")
+	}
+}
+
+// 前2: the applicability files never touch corrections.jsonl or what its
+// readers load from it.
+func TestApplicabilityFilesLeaveFactCorrectionsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	rawBefore, readBefore := seedFactCorrections(t, dir)
+	settleOverLog := func() []byte {
+		t.Helper()
+		events, _, err := LoadCorrections(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := settle.Record{ID: "e-synth-level", Slot: "self|career.level", Value: "L1",
+			Evs: []entry.Evidence{{Source: "S1", Ref: "chats/synth-fact-unit", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}}}
+		b, err := json.Marshal(settle.Settle(settle.Input{Slot: "self|career.level", Records: []settle.Record{rec}, Corrections: events, AsOf: "2026-12-07"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	decisionBefore := settleOverLog()
+
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev, synthApplicabilityRevoke(ev, "relay/synth-1")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{synthPair(t, "synth-g2", "synth-g3")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadApplicabilityCorrections(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	rawAfter, readAfter := factCorrectionsSnapshot(t, dir)
+	if !bytes.Equal(rawBefore, rawAfter) {
+		t.Fatalf("corrections.jsonl changed:\nbefore %s\nafter  %s", rawBefore, rawAfter)
+	}
+	if !bytes.Equal(readBefore, readAfter) {
+		t.Fatalf("corrections.jsonl readers see a different log:\nbefore %s\nafter  %s", readBefore, readAfter)
+	}
+	// The fact settler fed from the log returns the same decision.
+	if after := settleOverLog(); !bytes.Equal(decisionBefore, after) {
+		t.Fatalf("fact settlement over corrections.jsonl changed:\nbefore %s\nafter  %s", decisionBefore, after)
+	}
+}
+
+func synthPair(t *testing.T, a, b string) ApplicabilityPairEvent {
+	t.Helper()
+	return FinalizeApplicabilityPairEvent(ApplicabilityPairEvent{
+		At:    "2026-12-06T09:00:00Z",
+		Type:  ApplicabilityPairType,
+		A:     a,
+		B:     b,
+		By:    settle.ApplicabilityByReading,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-pair", Day: "2026-12-06"},
+	})
+}
+
+// 前5: a pair names both groups as they are, its id does not depend on input
+// order, and revoking it only appends.
+func TestApplicabilityPairsAppendAndRevoke(t *testing.T) {
+	dir := t.TempDir()
+	p1 := synthPair(t, "synth-g74", "synth-g12")
+	p1swap := synthPair(t, "synth-g12", "synth-g74")
+	if p1.ID != p1swap.ID || p1.A != "synth-g12" || p1.B != "synth-g74" {
+		t.Fatalf("pair is not canonical: %+v vs %+v", p1, p1swap)
+	}
+	p2 := synthPair(t, "synth-g58", "synth-g70")
+	written, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{p1, p2, p1swap})
+	if err != nil || len(written) != 2 {
+		t.Fatalf("written=%v err=%v", written, err)
+	}
+	before := readFileOrEmpty(t, ApplicabilityPairsPath(dir))
+
+	rv := FinalizeApplicabilityPairEvent(ApplicabilityPairEvent{
+		At: "2026-12-06T13:00:00Z", Type: ApplicabilityPairRevokeType, Revokes: p1.ID,
+		By: settle.ApplicabilityByReading, Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-pair-revoke", Day: "2026-12-06"},
+	})
+	if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{rv}); err != nil {
+		t.Fatal(err)
+	}
+	after := readFileOrEmpty(t, ApplicabilityPairsPath(dir))
+	if !bytes.HasPrefix(after, before) || len(after) <= len(before) {
+		t.Fatal("revoking a pair must only append")
+	}
+	all, issues, err := LoadApplicabilityPairs(dir)
+	if err != nil || len(issues) != 0 || len(all) != 3 {
+		t.Fatalf("pairs=%d issues=%+v err=%v", len(all), issues, err)
+	}
+	active := ActiveApplicabilityPairs(all)
+	if len(active) != 1 || active[0].ID != p2.ID || active[0].A != "synth-g58" || active[0].B != "synth-g70" {
+		t.Fatalf("active pairs = %+v", active)
+	}
+
+	bad := map[string]ApplicabilityPairEvent{
+		"same group": synthPair(t, "synth-g1", "synth-g1"),
+		"one side":   synthPair(t, "synth-g1", ""),
+		"periodic": FinalizeApplicabilityPairEvent(ApplicabilityPairEvent{
+			At: "2026-12-06T09:00:00Z", Type: ApplicabilityPairType, A: "synth-g1", B: "synth-g2",
+			By: settle.ApplicabilityByPeriodic, Basis: settle.ApplicabilityBasis{Kind: settle.BasisPeriodicSuggestion, Ref: "s/1", Day: "2026-12-06"},
+		}),
+	}
+	for name, p := range bad {
+		if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{p}); err == nil {
+			t.Errorf("%s: accepted, want refused", name)
+		}
+	}
+	if !bytes.Equal(after, readFileOrEmpty(t, ApplicabilityPairsPath(dir))) {
+		t.Fatal("refused pairs must write nothing")
+	}
+}
+
+// synthLegacyGlobalSeedEntry has the shape of a legacy-import rule: a single
+// imported-seed origin from another platform, a global scope, no local
+// evidence.
+func synthLegacyGlobalSeedEntry(id string) *entry.Entry {
+	return &entry.Entry{
+		ID:     id,
+		Facet:  entry.Interaction,
+		Kind:   entry.KindRule,
+		Text:   "Synthetic legacy-import rule body.",
+		Status: entry.Stable,
+		Origin: entry.Seed,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Seed: &entry.SeedInfo{
+			Source: "legacy-archive", ID: "r-synth", Kind: "rule", Confirmed: "2026-11-10",
+			Imported: "2026-11-30T00:00:00Z", Text: "Synthetic legacy-import rule body.",
+		},
+	}
+}
+
+var (
+	synthMainSession   = settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: "2026-12-07"}
+	synthLeaderSession = settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-alpha"}, Actor: settle.ActorLeader, Now: "2026-12-07"}
+)
+
+// replayFromFile reads the log back from disk and evaluates one entry the
+// way an exit will: select the group's corrections, compute, match.
+func replayFromFile(t *testing.T, dir string, e *entry.Entry, s settle.SessionFacts) ([]byte, settle.MatchResult) {
+	t.Helper()
+	log, issues, err := LoadApplicabilityCorrections(dir)
+	if err != nil || len(issues) != 0 {
+		t.Fatalf("load: issues=%+v err=%v", issues, err)
+	}
+	corr, _ := settle.SelectApplicabilityCorrections(log, e.ID, synthApplicabilityGroup)
+	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, true, corr, nil))
+	m := settle.Match(app, s)
+	out, err := json.Marshal(struct {
+		App   settle.Applicability `json:"app"`
+		Match settle.MatchResult   `json:"match"`
+	}{app, m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out, m
+}
+
+// Design 3.4, the five-step replay over the file, on a synthetic entry with
+// the shape of a legacy-import global rule.
+func TestApplicabilityReplayFiveSteps(t *testing.T) {
+	dir := t.TempDir()
+	factRaw, factRead := seedFactCorrections(t, dir)
+	original := synthLegacyGlobalSeedEntry("synth-60")
+	sibling := synthLegacyGlobalSeedEntry("synth-60-ap1")
+	path := ApplicabilityCorrectionsPath(dir)
+
+	// ① Empty log: carried in the main conversation, with its source note.
+	step1, m1 := replayFromFile(t, dir, original, synthMainSession)
+	if !m1.Shown || !m1.Cite {
+		t.Fatalf("step 1: want shown with a source note, got %+v", m1)
+	}
+	file1 := readFileOrEmpty(t, path)
+
+	// ② One user "not applicable" at this system: hidden in the main
+	// conversation and in a project leader session, reason corrected.
+	narrow := synthApplicabilityEvent(settle.ApplicabilityGroupOf(original.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-main-60")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{narrow}); err != nil {
+		t.Fatal(err)
+	}
+	_, m2 := replayFromFile(t, dir, original, synthMainSession)
+	_, m2leader := replayFromFile(t, dir, original, synthLeaderSession)
+	if m2.Shown || m2.Reason != settle.HidePlaceCorrected || m2leader.Shown || m2leader.Reason != settle.HidePlaceCorrected {
+		t.Fatalf("step 2: want hidden as corrected, got main %+v leader %+v", m2, m2leader)
+	}
+	file2 := readFileOrEmpty(t, path)
+	mustPerm0600(t, path)
+
+	// ③ A revoke: the result is byte-identical to step ①.
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{synthApplicabilityRevoke(narrow, "relay/synth-60")}); err != nil {
+		t.Fatal(err)
+	}
+	step3, _ := replayFromFile(t, dir, original, synthMainSession)
+	if !bytes.Equal(step1, step3) {
+		t.Fatalf("step 3: revoke must restore step 1 byte for byte:\n1: %s\n3: %s", step1, step3)
+	}
+	file3 := readFileOrEmpty(t, path)
+	mustPerm0600(t, path)
+
+	// ④ Append-only: each file is a prefix of the next; the fact correction
+	// log and its readers did not change at any step.
+	if !bytes.HasPrefix(file2, file1) || !bytes.HasPrefix(file3, file2) || len(file3) <= len(file2) || len(file2) <= len(file1) {
+		t.Fatalf("step 4: the log was not append-only:\n1=%q\n2=%q\n3=%q", file1, file2, file3)
+	}
+	raw, read := factCorrectionsSnapshot(t, dir)
+	if !bytes.Equal(raw, factRaw) || !bytes.Equal(read, factRead) {
+		t.Fatal("step 4: corrections.jsonl or its readers changed")
+	}
+
+	// ⑤ The same narrowing recorded through the split sibling id hides the
+	// original id too (one group), while an unrelated entry stays carried.
+	dir5 := t.TempDir()
+	viaSibling := synthApplicabilityEvent(settle.ApplicabilityGroupOf(sibling.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-main-60")
+	if viaSibling.ID != narrow.ID {
+		t.Fatalf("step 5: the same fact on the same group must have the same id")
+	}
+	if _, _, err := AppendApplicabilityCorrections(dir5, []settle.ApplicabilityLogEvent{viaSibling}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []*entry.Entry{original, sibling, synthLegacyGlobalSeedEntry("synth-60-ap2")} {
+		if _, m := replayFromFile(t, dir5, e, synthMainSession); m.Shown || m.Reason != settle.HidePlaceCorrected {
+			t.Errorf("step 5: %s want hidden as corrected, got %+v", e.ID, m)
+		}
+	}
+	if _, m := replayFromFile(t, dir5, synthLegacyGlobalSeedEntry("synth-61"), synthMainSession); !m.Shown {
+		t.Errorf("step 5: an unrelated entry must stay carried, got %+v", m)
+	}
+}
