@@ -21,6 +21,8 @@ func failureWords(class, verdict string) string {
 		return "额度或限流"
 	case "infra_error":
 		return "电脑或环境出错"
+	case "machine_repo_error":
+		return "这台电脑上的仓库或 ref 不可用"
 	case hostHookFailureClass:
 		return "宿主工具钩子执行失败"
 	case "timeout":
@@ -189,6 +191,8 @@ func pageFailureWords(class, verdict string) string {
 		return "额度不够或被限速了"
 	case "infra_error":
 		return "电脑上出了问题"
+	case "machine_repo_error":
+		return "这台电脑找不到项目文件夹或版本"
 	case "timeout":
 		if verdict == VerdictFail {
 			return "检查太久没跑完"

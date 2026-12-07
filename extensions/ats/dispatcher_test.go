@@ -1936,23 +1936,43 @@ func TestDispatcherRefreshProbesOnlineMachinesIndependently(t *testing.T) {
 
 func TestDispatcherProbesExplicitLaunchersForNonClaudeEngines(t *testing.T) {
 	for _, tc := range []struct {
+		agentType string
 		launcher  string
 		want      string
 		wantCalls []string
 	}{
-		{want: AgentCodex, wantCalls: []string{"ats.prepare"}},
-		{launcher: "primary|backup", want: "backup", wantCalls: []string{"ats.probe_launcher", "ats.probe_launcher", "ats.prepare"}},
+		{agentType: AgentCodex, want: AgentCodex, wantCalls: []string{"ats.prepare"}},
+		{agentType: AgentCodex, launcher: "primary|backup", want: "backup", wantCalls: []string{"ats.probe_launcher", "ats.probe_launcher", "ats.prepare"}},
+		{agentType: "agy", launcher: "primary", want: "primary", wantCalls: []string{"ats.prepare"}},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			r := newRig(t)
 			r.worker.launcherSettingsDir = t.TempDir()
 			writeLauncherSettings(t, r.worker.launcherSettingsDir, "primary-settings.json", `{"base_url":"http://`+closedProbeGateway(t)+`"}`)
-			r.enqueue(EnqueueInput{AgentType: AgentCodex, Launcher: tc.launcher})
+			r.enqueue(EnqueueInput{AgentType: tc.agentType, Launcher: tc.launcher})
 			r.tick()
 			if len(r.hub.created) != 1 || r.hub.created[0].Launcher != tc.want || !slices.Equal(r.nodes.calls, tc.wantCalls) {
 				t.Fatalf("expected launcher %q after %v, sessions=%+v RPCs=%v", tc.want, tc.wantCalls, r.hub.created, r.nodes.calls)
 			}
 		})
+	}
+}
+
+func TestDispatcherWaitsForTaskLauncherByDisplayName(t *testing.T) {
+	r := newRig(t)
+	r.hub.machines[0].Name = "Studio"
+	task := r.enqueue(EnqueueInput{Launcher: "studio=custom"})
+	r.d.invalidateProbe(testMachine, "custom", "connection refused")
+
+	r.tick()
+	if got := r.task(task.ID); got.State != StateQueued || got.AttemptNo != 0 || len(r.nodes.calls) != 0 {
+		t.Fatalf("launcher cooldown should hold the task without a lease or RPC, got state=%s attempt=%d RPCs=%v", got.State, got.AttemptNo, r.nodes.calls)
+	}
+
+	r.now = r.now.Add(breakerCooldown)
+	r.tick()
+	if got := r.task(task.ID); got.State != StateRunning || got.Exec.Launcher != "custom" {
+		t.Fatalf("expected the display-name launcher after cooldown, got state=%s exec=%+v", got.State, got.Exec)
 	}
 }
 
@@ -2717,5 +2737,122 @@ func TestWatchTimesOutWhenSessionOrTurnCannotBeRead(t *testing.T) {
 				t.Fatalf("expected task deadline to end the attempt: state=%s reason=%q interrupts=%v", got.State, got.FailureReason, r.hub.interrupts)
 			}
 		})
+	}
+}
+
+func TestLauncherProbeTimeoutCachedAsUnreachable(t *testing.T) {
+	r := newRig(t)
+	r.nodes.fail["ats.probe_launcher"] = errors.New("context deadline exceeded")
+	st := r.d.launcherProbe(context.Background(), testMachine, "magpie-nas-claude", true)
+	if st.reachable || !strings.Contains(st.err, "probe timeout") {
+		t.Fatalf("expected timeout probe to mark launcher unreachable, got %+v", st)
+	}
+
+	// Within launcherProbeTTL, negative cache holds even if fail is cleared.
+	delete(r.nodes.fail, "ats.probe_launcher")
+	r.now = r.now.Add(10 * time.Second)
+	st = r.d.launcherProbe(context.Background(), testMachine, "magpie-nas-claude", true)
+	if st.reachable {
+		t.Fatalf("expected cached unreachable within TTL, got %+v", st)
+	}
+
+	// After TTL, unknown method (legacy node) stays compatible/reachable without negative cache.
+	r.now = r.now.Add(launcherProbeTTL)
+	r.nodes.fail["ats.probe_launcher"] = errors.New("unknown method: ats.probe_launcher")
+	st = r.d.launcherProbe(context.Background(), testMachine, "magpie-nas-claude", true)
+	if !st.reachable {
+		t.Fatalf("expected unknown method to stay reachable, got %+v", st)
+	}
+}
+
+func TestPrepareMachineRepoErrorFailsOverToAlternateMachine(t *testing.T) {
+	r := newRig(t)
+	r.hub.machines = []hubMachine{
+		{ID: "m1", Name: "M1", Online: true},
+		{ID: "m4", Name: "M4", Online: true},
+	}
+	r.cfg.Machines = []string{"m1", "m4"}
+	if err := r.q.SetMachines([]MachineSlot{
+		{Name: "m1", Title: "M1", Online: true, MaxSlots: 1},
+		{Name: "m4", Title: "M4", Online: true, MaxSlots: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
+		if machine == "m1" && method == "ats.prepare" {
+			return errors.New("repo_missing: /srv/missing/repo")
+		}
+		return r.nodes.Call(ctx, machine, method, params, out)
+	})
+
+	zero := 0
+	task := r.enqueue(EnqueueInput{Title: "Repo failover", MaxRetries: &zero})
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateQueued || got.FailureReason != "machine_repo_error" || got.AttemptNo != 1 {
+		t.Fatalf("expected machine_repo_error failover after m1 prepare error, got state=%s reason=%q attempt=%d", got.State, got.FailureReason, got.AttemptNo)
+	}
+
+	r.tick()
+	got = r.task(task.ID)
+	if got.State != StateRunning || got.Exec == nil || got.Exec.MachineID != "m4" {
+		t.Fatalf("expected attempt 2 to run on m4, got state=%s exec=%+v", got.State, got.Exec)
+	}
+}
+
+func TestPrepareDistinguishesMissingRefFromFetchFailure(t *testing.T) {
+	for _, tc := range []struct {
+		class, diagnostic string
+		brokenRemote      bool
+	}{
+		{class: "rejected", diagnostic: "ref_not_found:"},
+		{class: "infra_error", diagnostic: "fetch_failed:", brokenRemote: true},
+	} {
+		t.Run(tc.class, func(t *testing.T) {
+			r := newRig(t)
+			remote := r.repo
+			if tc.brokenRemote {
+				remote = filepath.Join(r.root, "missing.git")
+			}
+			runGit(t, r.repo, "remote", "add", "origin", remote)
+			zero := 0
+			task := r.enqueue(EnqueueInput{BaseSHA: "refs/heads/missing", MaxRetries: &zero})
+			r.tick()
+			got := r.task(task.ID)
+			if got.State != StateFailed || got.FailureReason != tc.class || !strings.Contains(got.Reports[0].Message, tc.diagnostic) {
+				t.Fatalf("expected %s/%s, got state=%s reason=%s reports=%+v", tc.class, tc.diagnostic, got.State, got.FailureReason, got.Reports)
+			}
+		})
+	}
+}
+
+func TestEffectiveTierPropagatedToAttempt(t *testing.T) {
+	q := newSchedulerTestQueue(t, 1)
+	if err := q.SetQuotaStatus(QuotaStatus{
+		Provider:     "test",
+		RemainingPct: 12,
+		TierRemainingPct: map[string]float64{
+			TierStrong:   10,
+			TierStandard: 50,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task := mustEnqueue(t, q, EnqueueInput{
+		Title:      "Downgraded tier attempt",
+		Priority:   PriorityP1,
+		Difficulty: DifficultyHard,
+	})
+	plan := q.PlanSchedule(testStart)
+	if len(plan.AdmittedCandidates) != 1 || plan.AdmittedCandidates[0].EffectiveTier != TierStandard {
+		t.Fatalf("expected EffectiveTier downgrade to standard, got %+v", plan.AdmittedCandidates)
+	}
+	_, atts, _, err := q.DispatchNext(1, testStart)
+	if err != nil || len(atts) != 1 {
+		t.Fatalf("DispatchNext: %v %v", atts, err)
+	}
+	if atts[0].TaskID != task.ID || atts[0].ModelTier != TierStandard {
+		t.Fatalf("attempt ModelTier = %q, want %q", atts[0].ModelTier, TierStandard)
 	}
 }

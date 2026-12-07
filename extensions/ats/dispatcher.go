@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -144,7 +145,7 @@ func (d *dispatcher) tick(ctx context.Context) {
 			moved = true
 		}
 	}
-	leased, _, _, err := d.q.DispatchNext(8, d.now())
+	leased, _, _, err := d.q.dispatchNext(8, d.now(), d.taskLauncherReady(d.cfg()))
 	if err == nil {
 		for _, t := range leased {
 			d.advance(ctx, t)
@@ -198,7 +199,7 @@ func (d *dispatcher) refreshMachines(ctx context.Context) {
 		if !slot.Online {
 			continue
 		}
-		candidates := cfg.launchersFor(slot.Name)
+		candidates := cfg.launchersFor(slot.Name, slot.Title)
 		if len(candidates) == 0 {
 			continue
 		}
@@ -259,6 +260,17 @@ func (d *dispatcher) resolveHealthyLauncher(ctx context.Context, machineID strin
 	return "", true, strings.Join(failures, "；")
 }
 
+func isProbeTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "i/o timeout")
+}
+
 func (d *dispatcher) launcherProbe(ctx context.Context, machineID, launcher string, allowProbe bool) launcherProbeState {
 	key := machineID + "\x00" + launcher
 	d.probeMu.Lock()
@@ -282,8 +294,16 @@ func (d *dispatcher) launcherProbe(ctx context.Context, machineID, launcher stri
 	if current := d.probeCache[key]; !current.reachable && now.Before(current.until) {
 		return current
 	}
-	// 旧版节点可能缺少此方法。RPC 的其他错误也交由 ats.prepare 处理。
-	if err != nil || (res.Reachable && res.Skipped) {
+	if err != nil {
+		if isProbeTimeoutErr(err) {
+			st = launcherProbeState{until: now.Add(launcherProbeTTL), err: "probe timeout: " + firstLinePreview(err.Error(), 200)}
+			d.probeCache[key] = st
+			return st
+		}
+		// Older nodes may lack the probe method. Leave other RPC errors to prepare.
+		return launcherProbeState{reachable: true}
+	}
+	if res.Reachable && res.Skipped {
 		return launcherProbeState{reachable: true}
 	}
 	st = launcherProbeState{reachable: res.Reachable, until: now.Add(launcherProbeTTL)}
@@ -305,27 +325,84 @@ func (d *dispatcher) invalidateProbe(machineID, launcher, detail string) {
 	d.probeMu.Unlock()
 }
 
+func (d *dispatcher) machineKeys(machineID string) []string {
+	if d.q != nil {
+		for _, m := range d.q.Machines() {
+			if strings.EqualFold(m.Name, machineID) {
+				return []string{m.Name, m.Title}
+			}
+		}
+	}
+	return []string{machineID}
+}
+
+func taskLauncherCandidates(cfg ExtConfig, spec, agentType string, machineKeys ...string) []string {
+	if candidates := launchersForSpec(spec, machineKeys...); len(candidates) > 0 {
+		return candidates
+	}
+	if agentType == AgentClaude {
+		return cfg.launchersFor(machineKeys...)
+	}
+	// Pass the engine as the launcher so the hub picks its native launcher.
+	return []string{agentType}
+}
+
+// taskLauncherReady snapshots config before scheduling. Its callback only reads the probe cache under the queue lock.
+func (d *dispatcher) taskLauncherReady(cfg ExtConfig) func(*Task, MachineSlot) bool {
+	return func(t *Task, slot MachineSlot) bool {
+		candidates := taskLauncherCandidates(cfg, t.Launcher, effectiveAgentType(t.AgentType), slot.Name, slot.Title)
+		if len(candidates) == 0 {
+			return true
+		}
+		now := d.now()
+		d.probeMu.Lock()
+		defer d.probeMu.Unlock()
+		for _, launcher := range candidates {
+			st := d.probeCache[slot.Name+"\x00"+launcher]
+			if !now.Before(st.until) || st.reachable {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func (d *dispatcher) resolveTaskLauncher(ctx context.Context, cfg ExtConfig, t *Task, machineID, agentType string, probe bool) (string, bool, string) {
+	candidates := taskLauncherCandidates(cfg, t.Launcher, agentType, d.machineKeys(machineID)...)
+	allowProbe := probe && agentType != "agy" && (agentType == AgentClaude || strings.TrimSpace(t.Launcher) != "")
+	return d.resolveHealthyLauncher(ctx, machineID, candidates, allowProbe)
+}
+
+func isMachineRepoError(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "repo_not_allowed") ||
+		strings.Contains(lower, "ref_not_found") ||
+		strings.Contains(lower, "repo_missing") ||
+		strings.Contains(lower, "not a git repository") ||
+		strings.Contains(lower, "no such file or directory") ||
+		strings.Contains(lower, "repo:")
+}
+
+func (d *dispatcher) hasUntriedRepoAlternate(t *Task, failedMachine string, cfg ExtConfig) bool {
+	for _, m := range d.q.Machines() {
+		if m.isHealthyAlternate(t.Machine, failedMachine, false) &&
+			(len(cfg.Machines) == 0 || slices.Contains(cfg.Machines, m.Name)) &&
+			!machineExcludedByRepoError(t, m.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // prepare checks the worktree out and starts the agent session in it.
 func (d *dispatcher) prepare(ctx context.Context, t *Task, att Attempt) bool {
 	e := t.Exec
 	cfg := d.cfg()
 	agentType := effectiveAgentType(att.Harness, t.AgentType)
-	candidates := launchersForSpec(t.Launcher, e.MachineID)
-	if len(candidates) == 0 {
-		if agentType == AgentClaude {
-			candidates = cfg.launchersFor(e.MachineID)
-		} else {
-			// 只指定引擎时，Hub 仍可能选用默认的 Claude 启动器。
-			candidates = []string{agentType}
-		}
-	}
-	launcher, allUnreachable, detail := d.resolveHealthyLauncher(ctx, e.MachineID, candidates, len(candidates) > 0 && (agentType == AgentClaude || strings.TrimSpace(t.Launcher) != ""))
+	launcher, allUnreachable, detail := d.resolveTaskLauncher(ctx, cfg, t, e.MachineID, agentType, true)
 	if allUnreachable {
 		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "gateway_unreachable", message: "所有候选启动器网关不可达：" + detail})
 		return true
-	}
-	if launcher == "" {
-		launcher = launcherForSpec(t.Launcher, e.MachineID)
 	}
 	readonly := t.PermissionProfile != PermissionDefault
 	prev := lastFailedReport(t)
@@ -351,11 +428,15 @@ func (d *dispatcher) prepare(ctx context.Context, t *Task, att Attempt) bool {
 		err = call(t.Workspace.BaseSHA)
 	}
 	if err != nil {
-		// What the task asks for is wrong (not what the computer is doing right now): another attempt would
-		// fail the same way.
 		msg := err.Error()
-		permanent := strings.Contains(msg, "repo_not_allowed") || strings.Contains(msg, "ref_not_found") || strings.Contains(msg, "repo:")
-		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: classIf(permanent, "rejected", "infra_error"), message: "准备工作目录失败：" + msg})
+		errClass := "infra_error"
+		if !strings.Contains(msg, "fetch_failed:") && isMachineRepoError(msg) {
+			errClass = "rejected"
+			if strings.TrimSpace(t.Machine) == "" && d.hasUntriedRepoAlternate(t, e.MachineID, cfg) {
+				errClass = "machine_repo_error"
+			}
+		}
+		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: errClass, message: "准备工作目录失败：" + msg})
 		return true
 	}
 	updated, err := d.q.UpdateExec(t.ID, t.FenceToken, d.now(), func(e *Execution) {
@@ -479,6 +560,8 @@ func errorClassInWords(class string) string {
 		return "it ran out of time"
 	case "infra_error":
 		return "the computer or the agent session failed, not necessarily the work"
+	case "machine_repo_error":
+		return "the repository or ref was unavailable on that computer"
 	case hostHookFailureClass:
 		return "a tool hook could not run in the agent runtime on that computer"
 	case "rate_limited":
