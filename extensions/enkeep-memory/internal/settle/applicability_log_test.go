@@ -395,3 +395,36 @@ func TestSelectSameTextGroupSiblings(t *testing.T) {
 		t.Fatalf("nil group function must not strip suffixes: %+v", got)
 	}
 }
+
+// A user-grade basis never points at a coding session or a draft: such a
+// source or reference is refused whatever kind it claims.
+func TestApplicabilityUserBasisRefusesCodingSessionAndDraft(t *testing.T) {
+	bad := map[string]ApplicabilityBasis{
+		"source S3":           {Kind: BasisUserSaid, Source: "S3", Ref: "chats/synth-u1", Day: "2026-12-06"},
+		"source s4 lowercase": {Kind: BasisUserSaid, Source: "s4", Ref: "chats/synth-u1", Day: "2026-12-06"},
+		"agents ref":          {Kind: BasisUserSaid, Source: "S1", Ref: "agents/synth-host/s1", Day: "2026-12-06"},
+		"draft ref":           {Kind: BasisUserSaid, Ref: "draft/synth-row-55", Day: "2026-12-06"},
+		"relayed draft ref":   {Kind: BasisSupervisorRelayed, Ref: " Draft/synth-row-55", Day: "2026-12-06"},
+		"phone from S3":       {Kind: BasisPhoneConfirmed, Source: "S3", Ref: "phone/synth-1", Day: "2026-12-06"},
+	}
+	for name, b := range bad {
+		if r := ValidateApplicabilityBasis(ApplicabilityByUser, b); r == "" {
+			t.Errorf("%s: user basis accepted, want refused", name)
+		}
+		ev := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+			At: "2026-12-06T09:00:00Z", Type: ApplicabilityNotHere, Group: "synth-g1",
+			Dimension: CorrectionDimensionPlace, Place: &Place{System: SystemPersona}, By: ApplicabilityByUser, Basis: b,
+		})
+		if r := ValidateApplicabilityLogAppend(ev); r == "" {
+			t.Errorf("%s: user line accepted, want refused", name)
+		}
+	}
+	ok := ApplicabilityBasis{Kind: BasisUserSaid, Source: "S1", Ref: "chats/synth-u1", Day: "2026-12-06"}
+	if r := ValidateApplicabilityBasis(ApplicabilityByUser, ok); r != "" {
+		t.Fatalf("main-conversation basis refused: %s", r)
+	}
+	// A reading may still point at a draft row.
+	if r := ValidateApplicabilityBasis(ApplicabilityByReading, ApplicabilityBasis{Kind: BasisDraftRuling, Ref: "draft/synth-row-55", Day: "2026-12-06"}); r != "" {
+		t.Fatalf("reading draft basis refused: %s", r)
+	}
+}

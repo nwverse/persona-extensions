@@ -539,3 +539,163 @@ func TestApplicabilityImportCmdFlags(t *testing.T) {
 		t.Fatal("-dry-run through the command wrote to the state directory")
 	}
 }
+
+// runImportCmdJSON runs the command entry point and decodes the report it
+// prints. A failed run returns its error and no report.
+func runImportCmdJSON(t *testing.T, args ...string) (*applicabilityImportReport, error) {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "report-*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	stdout := os.Stdout
+	os.Stdout = out
+	runErr := applicabilityImportCmd(args)
+	os.Stdout = stdout
+	if runErr != nil {
+		return nil, runErr
+	}
+	raw, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep applicabilityImportReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatalf("decode report: %v\n%s", err, raw)
+	}
+	return &rep, nil
+}
+
+// The command reads by default and writes only with -apply; a stray
+// positional argument and an expectation that does not hold both refuse to
+// write.
+func TestApplicabilityImportCmdWritesOnlyWithApply(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+	in := writeSynthJSON(t, synthImportInput())
+	before := snapshotTree(t, dir)
+
+	rep, err := runImportCmdJSON(t, "-state", dir, "-in", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Mode != "dry_run" || rep.Written != 0 || snapshotTree(t, dir) != before {
+		t.Fatalf("without -apply the command must only read: mode %s written %d", rep.Mode, rep.Written)
+	}
+	if _, err := runImportCmdJSON(t, "-state", dir, "-in", in, "dry-run"); err == nil {
+		t.Fatal("a stray positional argument must be refused")
+	}
+	if _, err := runImportCmdJSON(t, "-state", dir, "-in", in, "-apply", "extra"); err == nil {
+		t.Fatal("a stray positional argument after -apply must be refused")
+	}
+	wrong := synthImportExpect()
+	wrong["entries"].([]map[string]any)[0]["main"] = "shown"
+	if _, err := runImportCmdJSON(t, "-state", dir, "-in", in, "-expect", writeSynthJSON(t, wrong), "-apply"); err == nil {
+		t.Fatal("-apply with an expectation that does not hold must be refused")
+	}
+	if snapshotTree(t, dir) != before {
+		t.Fatal("a refused run changed the state directory")
+	}
+
+	rep, err = runImportCmdJSON(t, "-state", dir, "-in", in, "-expect", writeSynthJSON(t, synthImportExpect()), "-apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Mode != "write" || rep.Written != 11 {
+		t.Fatalf("-apply: mode %s written %d", rep.Mode, rep.Written)
+	}
+}
+
+// The before/after report reads a global scope on an old entry as the old
+// default fill unless told otherwise, and always does so for an entry marked
+// as default-filled: a legacy-import rule keeps its source note.
+func TestApplicabilityImportLegacyGlobalCite(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+	in := writeSynthJSON(t, synthImportInput())
+	yes, no := true, false
+	expectCite := func(cite *bool) string {
+		return writeSynthJSON(t, map[string]any{"entries": []map[string]any{{"entry": "synth-3", "main": "shown", "cite": cite}}})
+	}
+
+	rep, err := runImportCmdJSON(t, "-state", dir, "-in", in, "-expect", expectCite(&yes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := applicabilityEntryRow(t, rep, "synth-3"); !r.After.Shown || !r.After.Cite || len(rep.Mismatches) != 0 {
+		t.Fatalf("default: a legacy-import rule must be shown with its source note: %+v mismatches %+v", r, rep.Mismatches)
+	}
+	rep, err = runImportCmdJSON(t, "-state", dir, "-in", in, "-expect", expectCite(&no))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Mismatches) != 1 {
+		t.Fatalf("default: cite=false must be reported as a mismatch: %+v", rep.Mismatches)
+	}
+	rep, err = runImportCmdJSON(t, "-state", dir, "-in", in, "-legacy-global=false", "-expect", expectCite(&no))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := applicabilityEntryRow(t, rep, "synth-3"); !r.After.Shown || r.After.Cite || len(rep.Mismatches) != 0 {
+		t.Fatalf("-legacy-global=false: an explicit global carries no source note: %+v mismatches %+v", r, rep.Mismatches)
+	}
+
+	// An entry marked as default-filled reads as unstated even with
+	// -legacy-global=false.
+	e := synthImportSeedEntry("synth-defaulted")
+	e.ScopeDefaulted = true
+	plain := synthImportSeedEntry("synth-explicit")
+	if got := applicabilityMainMatch(e, nil, false, "2026-12-07"); !got.Shown || !got.Cite {
+		t.Fatalf("a default-filled global must keep its source note: %+v", got)
+	}
+	if got := applicabilityMainMatch(plain, nil, false, "2026-12-07"); !got.Shown || got.Cite {
+		t.Fatalf("an explicit global with legacy reading off carries no source note: %+v", got)
+	}
+}
+
+// A mistaken revoke can itself be revoked: the entry goes back to the result
+// of the original correction, and repeating that revoke writes nothing.
+func TestApplicabilityImportRevokeOfRevoke(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+	rep, err := runImportCmdJSON(t, "-state", dir, "-in", writeSynthJSON(t, synthImportInput()), "-apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target string
+	for _, ev := range rep.Events {
+		if ev.Entry == "synth-60" {
+			target = ev.ID
+		}
+	}
+	rv, err := runImportCmdJSON(t, "-state", dir, "-revoke", target, "-reason", "synthetic: wrong call", "-apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := applicabilityEntryRow(t, rv, "synth-60"); !r.After.Shown {
+		t.Fatalf("after the revoke synth-60 must be carried: %+v", r)
+	}
+	back, err := runImportCmdJSON(t, "-state", dir, "-revoke", rv.Events[0].ID, "-reason", "synthetic: the revoke was the mistake", "-apply")
+	if err != nil {
+		t.Fatalf("revoking a revoke must be allowed: %v", err)
+	}
+	if back.Written != 1 {
+		t.Fatalf("revoke of a revoke wrote %d lines", back.Written)
+	}
+	if r := applicabilityEntryRow(t, back, "synth-60"); r.After.Shown || r.After.Reason != string(settle.HidePlaceCorrected) {
+		t.Fatalf("after revoking the revoke synth-60 must be hidden again: %+v", r)
+	}
+	// The pair file: a revoke of a pair revoke brings the pair back.
+	prv, err := runImportCmdJSON(t, "-state", dir, "-revoke", rep.Pairs[0].ID, "-reason", "synthetic: not a pair", "-apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runImportCmdJSON(t, "-state", dir, "-revoke", prv.Pairs[0].ID, "-reason", "synthetic: it was a pair", "-apply"); err != nil {
+		t.Fatalf("revoking a pair revoke must be allowed: %v", err)
+	}
+	all, _, _ := store.LoadApplicabilityPairs(dir)
+	if active := store.ActiveApplicabilityPairs(all); len(active) != 2 {
+		t.Fatalf("both pairs must be active again: %+v", active)
+	}
+}

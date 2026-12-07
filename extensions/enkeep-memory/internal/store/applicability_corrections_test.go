@@ -452,3 +452,152 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 		t.Errorf("step 5: an unrelated entry must stay carried, got %+v", m)
 	}
 }
+
+func synthReadingRevoke(target settle.ApplicabilityLogEvent, ref string) settle.ApplicabilityLogEvent {
+	return settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:      "2026-12-06T12:30:00Z",
+		Type:    settle.ApplicabilityRevoke,
+		Group:   target.Group,
+		Revokes: target.ID,
+		By:      settle.ApplicabilityByReading,
+		Basis:   settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: ref, Day: "2026-12-06"},
+		Reason:  "synthetic: reading disagrees",
+	})
+}
+
+func synthPairBy(t *testing.T, a, b string, by settle.ApplicabilityLogBy) ApplicabilityPairEvent {
+	t.Helper()
+	basis := settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-pair", Day: "2026-12-06"}
+	if by == settle.ApplicabilityByUser {
+		basis = settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-pair-user", Day: "2026-12-06"}
+	}
+	return FinalizeApplicabilityPairEvent(ApplicabilityPairEvent{
+		At: "2026-12-06T09:00:00Z", Type: ApplicabilityPairType, A: a, B: b, By: by, Basis: basis,
+	})
+}
+
+func synthPairRevoke(t *testing.T, target string, by settle.ApplicabilityLogBy, ref string) ApplicabilityPairEvent {
+	t.Helper()
+	basis := settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: ref, Day: "2026-12-06"}
+	if by == settle.ApplicabilityByUser {
+		basis = settle.ApplicabilityBasis{Kind: settle.BasisSupervisorRelayed, Ref: ref, Day: "2026-12-06"}
+	}
+	return FinalizeApplicabilityPairEvent(ApplicabilityPairEvent{
+		At: "2026-12-06T14:00:00Z", Type: ApplicabilityPairRevokeType, Revokes: target, By: by, Basis: basis,
+		Reason: "synthetic: changed mind",
+	})
+}
+
+// Store, called directly: a reading revoke of a user line is refused whether
+// the user line is already in the file or earlier in the same batch, and the
+// file is left byte-identical.
+func TestApplicabilityAppendRefusesReadingRevokeOfUser(t *testing.T) {
+	dir := t.TempDir()
+	user := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{user}); err != nil {
+		t.Fatal(err)
+	}
+	before := readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{synthReadingRevoke(user, "draft/synth-r1")}); err == nil {
+		t.Fatal("a reading revoke of a user line in the file must be refused")
+	}
+	user2 := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-main-2")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{user2, synthReadingRevoke(user2, "draft/synth-r2")}); err == nil {
+		t.Fatal("a reading revoke of a user line earlier in the batch must be refused")
+	}
+	if !bytes.Equal(before, readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))) {
+		t.Fatal("a refused batch changed the log")
+	}
+	// A reading revoke of a reading line, and a user revoke of a user line,
+	// are fine.
+	reading := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-06T09:00:00Z", Type: settle.ApplicabilityNotHere, Group: "synth-g3",
+		Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorWorker, By: settle.ApplicabilityByReading,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/synth-row-3", Day: "2026-12-06"},
+	})
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{reading, synthReadingRevoke(reading, "draft/synth-r3"), synthApplicabilityRevoke(user, "relay/synth-1")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Pairs, called directly: a reading revoke_pair of a user pair is refused on
+// append and ignored when folding; revokes resolve in order, so a revoke of a
+// revoke brings the pair back.
+func TestApplicabilityPairsGradesAndRevokeChain(t *testing.T) {
+	dir := t.TempDir()
+	userPair := synthPairBy(t, "synth-g1", "synth-g2", settle.ApplicabilityByUser)
+	if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{userPair}); err != nil {
+		t.Fatal(err)
+	}
+	before := readFileOrEmpty(t, ApplicabilityPairsPath(dir))
+	readingRevoke := synthPairRevoke(t, userPair.ID, settle.ApplicabilityByReading, "draft/synth-pr1")
+	if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{readingRevoke}); err == nil {
+		t.Fatal("a reading revoke_pair of a user pair must be refused")
+	}
+	if !bytes.Equal(before, readFileOrEmpty(t, ApplicabilityPairsPath(dir))) {
+		t.Fatal("a refused revoke changed the pair file")
+	}
+	// A hand-made file that still carries such a line: the fold ignores it.
+	if active := ActiveApplicabilityPairs([]ApplicabilityPairEvent{userPair, readingRevoke}); len(active) != 1 || active[0].ID != userPair.ID {
+		t.Fatalf("a reading revoke of a user pair must not take effect: %+v", active)
+	}
+
+	readingPair := synthPairBy(t, "synth-g3", "synth-g4", settle.ApplicabilityByReading)
+	rv := synthPairRevoke(t, readingPair.ID, settle.ApplicabilityByReading, "draft/synth-pr2")
+	rvrv := synthPairRevoke(t, rv.ID, settle.ApplicabilityByReading, "draft/synth-pr3")
+	if _, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{readingPair, rv, rvrv}); err != nil {
+		t.Fatal(err)
+	}
+	all, issues, err := LoadApplicabilityPairs(dir)
+	if err != nil || len(issues) != 0 {
+		t.Fatalf("issues=%+v err=%v", issues, err)
+	}
+	active := ActiveApplicabilityPairs(all)
+	ids := map[string]bool{}
+	for _, p := range active {
+		ids[p.ID] = true
+	}
+	if len(active) != 2 || !ids[userPair.ID] || !ids[readingPair.ID] {
+		t.Fatalf("a revoke of a revoke must restore the pair: %+v", active)
+	}
+	// Order matters: a revoke that comes before the line it names revokes
+	// nothing.
+	early := synthPairRevoke(t, readingPair.ID, settle.ApplicabilityByReading, "draft/synth-pr4")
+	if active := ActiveApplicabilityPairs([]ApplicabilityPairEvent{early, readingPair}); len(active) != 1 {
+		t.Fatalf("a revoke before its target must not take effect: %+v", active)
+	}
+}
+
+// Store: an earlier writer that died mid-line leaves a torn tail; the next
+// append starts on a fresh line, so its first event is not glued to the torn
+// bytes.
+func TestApplicabilityAppendAfterTornTail(t *testing.T) {
+	dir := t.TempDir()
+	first := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{first}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(ApplicabilityCorrectionsPath(dir), os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"v":1,"id":"ac-torn`); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	next := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-main-2")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{next}); err != nil {
+		t.Fatal(err)
+	}
+	events, issues, err := LoadApplicabilityCorrections(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].ID != first.ID || events[1].ID != next.ID {
+		t.Fatalf("events after a torn tail = %+v", events)
+	}
+	if len(issues) != 1 || issues[0].Line != 2 {
+		t.Fatalf("the torn line must be the only issue: %+v", issues)
+	}
+}
