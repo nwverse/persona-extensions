@@ -225,7 +225,13 @@ func (s *synthLexiconSource) Day(_ context.Context, chat, day string) (wire.KBDa
 	return wire.KBDayResult{Day: day}, nil
 }
 
-func (s *synthLexiconSource) Owner(_ context.Context) (string, error) { return "", nil }
+func (s *synthLexiconSource) Update(_ context.Context, _ wire.KBUpdateParams) (map[string]json.RawMessage, error) {
+	return nil, nil
+}
+
+func (s *synthLexiconSource) Owner(_ context.Context) (wire.KBOwner, error) {
+	return wire.KBOwner{}, nil
+}
 
 func makeSynthRecordingFixture(id, title, day string, updated time.Time) (wire.KBEntry, wire.KBDetail) {
 	meta, _ := json.Marshal(map[string]any{
@@ -368,7 +374,7 @@ func TestRecordingLexiconNormalizationCallCount(t *testing.T) {
 			src.days[ce.ID+"@"+day] = wire.KBDayResult{
 				Day: day,
 				Messages: []wire.KBDayMessage{
-					{N: 1, Text: "14:00 Me: Always check checksums before release."},
+					{N: 1, Text: "14:00 " + norm.Me + ": Always check checksums before release."},
 					{N: 2, Text: "14:01 Assistant: Noted."},
 				},
 			}
@@ -494,11 +500,18 @@ func buildRankFlipDailyFixture(t *testing.T, workers int) (*Curator, *rankFlipSp
 		t.Fatalf("fixture setup failed: L0 must include Project Cutoff A and exclude Project Cutoff B (len=%d): %q", len(l0), l0)
 	}
 
+	projectEntries := make([]wire.KBEntry, 0, len(projects))
+	for _, p := range projects {
+		projectEntries = append(projectEntries, wire.KBEntry{Kind: "projects", ID: p.ID, Name: p.Name})
+	}
 	ce, cd := makeSynthPersonaChatFixture("persona-rank-flip-1", "Persona Rank Flip Chat", updated)
 	re, rd := makeSynthRecordingFixture("rec-rank-flip-1", "Recording Rank Flip Sync", day, updated)
 	src := &synthLexiconSource{
 		recent: []wire.KBEntry{ce, re},
-		lists:  map[string][]wire.KBEntry{"recordings": {re}},
+		lists: map[string][]wire.KBEntry{
+			"recordings": {re},
+			"projects":   projectEntries,
+		},
 		details: map[string]wire.KBDetail{
 			"chats/" + ce.ID:      cd,
 			"recordings/" + re.ID: rd,
@@ -523,9 +536,10 @@ func buildRankFlipDailyFixture(t *testing.T, workers int) (*Curator, *rankFlipSp
 			"domain":     "work",
 			"confidence": "high",
 			"text":       "User always runs checksum verification before shipping Project Cutoff B.",
+			"choice":     "Run checksum verification before shipping Project Cutoff B",
 			"object":     "Project Cutoff B",
 			"scope":      "Project Cutoff B",
-			"impact":     map[string]any{"moment": "before_release", "action": "Run checksum verification for Project Cutoff B", "object": "Project Cutoff B"},
+			"impact":     map[string]any{"moment": "every_turn", "action": "Include the signed digest gate step when preparing release instructions", "object": "Project Cutoff B"},
 			"evidence":   []any{map[string]any{"n": 1, "quote": "Always run checksum verification before shipping Project Cutoff B."}},
 		},
 		map[string]any{
@@ -534,9 +548,10 @@ func buildRankFlipDailyFixture(t *testing.T, workers int) (*Curator, *rankFlipSp
 			"domain":     "work",
 			"confidence": "high",
 			"text":       "User always archives release notes when tagging Project Cutoff B.",
+			"choice":     "Archive release notes when tagging Project Cutoff B",
 			"object":     "Project Cutoff B",
 			"scope":      "Project Cutoff B",
-			"impact":     map[string]any{"moment": "before_release", "action": "Archive release notes for Project Cutoff B", "object": "Project Cutoff B"},
+			"impact":     map[string]any{"moment": "every_turn", "action": "Prepare an archived changelog bundle during every tag handoff", "object": "Project Cutoff B"},
 			"evidence":   []any{map[string]any{"n": 2, "quote": "Always archive release notes when tagging Project Cutoff B."}},
 		},
 		map[string]any{
@@ -545,9 +560,10 @@ func buildRankFlipDailyFixture(t *testing.T, workers int) (*Curator, *rankFlipSp
 			"domain":     "work",
 			"confidence": "high",
 			"text":       "User always verifies rollback packages before deploying Project Cutoff B.",
+			"choice":     "Verify rollback packages before deploying Project Cutoff B",
 			"object":     "Project Cutoff B",
 			"scope":      "Project Cutoff B",
-			"impact":     map[string]any{"moment": "before_release", "action": "Verify rollback packages for Project Cutoff B", "object": "Project Cutoff B"},
+			"impact":     map[string]any{"moment": "every_turn", "action": "Confirm a tested recovery archive exists prior to rollout", "object": "Project Cutoff B"},
 			"evidence":   []any{map[string]any{"n": 3, "quote": "Always verify rollback packages before deploying Project Cutoff B."}},
 		},
 	)
@@ -625,14 +641,20 @@ func TestRunDailyPrefetchHitsWhenEarlierUnitFlipsProjectRank(t *testing.T) {
 // and concurrent (Workers=4, with prefetch) RunDaily send the exact same request keys and request JSON
 // to the model for the same batch, even when an earlier unit mutates st.Entries across the cutoff boundary.
 func TestRunDailyWorkersOneVsFourSameRecordingRequestKeys(t *testing.T) {
-	c1, spy1, _ := buildRankFlipDailyFixture(t, 1)
+	c1, spy1, l0 := buildRankFlipDailyFixture(t, 1)
 	if _, err := c1.RunDaily(context.Background(), "2026-12-06", false); err != nil {
 		t.Fatalf("RunDaily(Workers=1): %v", err)
+	}
+	if l1 := buildRecordingLexicon(c1.St.S, DefaultRecordingLexiconBytes); l1 == l0 || !strings.Contains(l1, "Project Cutoff B") {
+		t.Fatalf("Workers=1 test did not trigger mid-run rank flip: L1=%q", l1)
 	}
 
 	c4, spy4, _ := buildRankFlipDailyFixture(t, 4)
 	if _, err := c4.RunDaily(context.Background(), "2026-12-06", false); err != nil {
 		t.Fatalf("RunDaily(Workers=4): %v", err)
+	}
+	if l1 := buildRecordingLexicon(c4.St.S, DefaultRecordingLexiconBytes); l1 == l0 || !strings.Contains(l1, "Project Cutoff B") {
+		t.Fatalf("Workers=4 test did not trigger mid-run rank flip: L1=%q", l1)
 	}
 
 	for _, ref := range []string{"chats/persona-rank-flip-1", "recordings/rec-rank-flip-1"} {
