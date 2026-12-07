@@ -124,7 +124,7 @@ func TestE2RawEntryProvenanceAndPromptRoundTrip(t *testing.T) {
 // decode with Prompt=="" and re-marshal byte-for-byte unchanged, while new
 // records persist Prompt.
 func TestE2ExtractDoneRecordPromptRoundTrip(t *testing.T) {
-	const oldDoneLine = `{"key":"synth-chat-1|2010-01-01|fp-1","chat":"synth-chat-1","day":"2010-01-01","fingerprint":"fp-1","batch":"unit-test","mode":"shadow","at":"2026-12-05T02:00:00Z","month":"2010-01","archive_key":"h3/synth-chat-1/2010-01-01#fp-1","answer_bytes":42,"observations":1,"entries":1,"slots":1,"model_calls":1}`
+	const oldDoneLine = `{"key":"synth-chat-1\u00002010-01-01\u0000fp-1","chat":"synth-chat-1","day":"2010-01-01","fingerprint":"fp-1","batch":"unit-test","mode":"shadow","at":"2026-12-05T02:00:00Z","month":"2010-01","archive_key":"h3/synth-chat-1/2010-01-01#fp-1","answer_bytes":42,"observations":1,"entries":1,"slots":1,"model_calls":1}`
 	var rec ExtractDoneRecord
 	if err := json.Unmarshal([]byte(oldDoneLine), &rec); err != nil {
 		t.Fatalf("unmarshal legacy done record: %v", err)

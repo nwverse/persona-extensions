@@ -145,8 +145,9 @@ func TestAccumulateScopesWithDefaultedInvariants(t *testing.T) {
 }
 
 // TestScopeDefaultedAtBirthIntegration drives ingestObservations with a
-// Tools+Object scope-less observation and a non-globalScope time-word scope
-// ("以后") on daily/21, verifying neither produces ScopeDefaulted=true.
+// Tools+Object scope-less observation, a non-globalScope time-word scope
+// ("以后"), and an "always" scope on daily/21, verifying only the defaulted
+// global observation produces ScopeDefaulted=true.
 func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	c.Cfg.Language = "en"
@@ -156,60 +157,75 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 		Day:    "2026-12-06",
 		Meta:   kbsrc.Meta{Kind: "assistant", Name: "Synth N1 Chat"},
 		Lines: []norm.Line{
-			e2Line(1, "Connect to synth-runner through the jump alias."),
+			e2Line(1, "Connect to synth-runner through the jump alias only."),
 			e2Line(2, "Always send a short summary before closing a ticket."),
+			e2Line(3, "Always list open risks at the top of a design note."),
 		},
-		Who: map[int]string{1: entry.WhoSelf, 2: entry.WhoSelf},
+		Who: map[int]string{1: entry.WhoSelf, 2: entry.WhoSelf, 3: entry.WhoSelf},
 	}
-	d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true, 2: true}, Tier: triage.TierOwn}
+	d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{1: true, 2: true, 3: true}, Tier: triage.TierOwn}
 	b := c.builder(u.Day, []string{"Synth Owner"})
-	out := schema.DailyOutput{
-		Observations: []schema.Observation{
-			{
-				Facet:      string(entry.Tools),
-				Object:     "synth-runner",
-				Text:       "Connect to synth-runner through the jump alias.",
-				Domain:     entry.Work,
-				Confidence: "high",
-				Scope:      "", // Tools+Object -> ScopeObject, no ScopeGlobal -> marker MUST be false
-				Evidence:   []schema.Evidence{{N: 1, Quote: "Connect to synth-runner through the jump alias"}},
-				Impact:     schema.ObsImpact{Moment: "use_object", Action: "Connect via jump alias", Object: "synth-runner"},
-			},
-			{
-				Facet:      string(entry.Interaction),
-				Text:       "Send a short summary before closing a ticket.",
-				Situation:  "Closing a ticket",
-				Choice:     "Send a short summary first",
-				Domain:     entry.Work,
-				Confidence: "high",
-				Scope:      "以后", // not in globalScope -> ScopeProject{"以后"}, no ScopeGlobal -> marker MUST be false
-				Evidence:   []schema.Evidence{{N: 2, Quote: "send a short summary before closing a ticket"}},
-				Impact:     schema.ObsImpact{Moment: "report", Action: "Send a short summary before closing"},
-			},
-		},
-	}
-	raw, err := json.Marshal(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Raw daily/21 JSON matching daily.schema.json strictly.
+	const raw = `{
+  "summary": [],
+  "facts": [],
+  "mentions": [],
+  "assertions": [],
+  "observations": [
+    {
+      "facet": "tools",
+      "object": "synth-runner",
+      "text": "Connect to synth-runner through the jump alias only.",
+      "domain": "work",
+      "confidence": "high",
+      "scope": "",
+      "evidence": [{"n": 1, "quote": "Connect to synth-runner through the jump alias only."}],
+      "impact": {"moment": "use_object", "action": "Route connections to synth-runner over the configured jump alias", "object": "synth-runner"}
+    },
+    {
+      "facet": "interaction",
+      "text": "Send a short summary before closing a ticket.",
+      "situation": "Closing a support ticket",
+      "choice": "Send a short summary before closing a ticket",
+      "domain": "work",
+      "confidence": "high",
+      "scope": "以后",
+      "evidence": [{"n": 2, "quote": "send a short summary before closing a ticket"}],
+      "impact": {"moment": "report", "action": "Draft a brief status recap before closing any ticket"}
+    },
+    {
+      "facet": "interaction",
+      "text": "List open risks at the top of every design note.",
+      "situation": "Writing a design note",
+      "choice": "Put open risks at the top of the design note",
+      "domain": "work",
+      "confidence": "high",
+      "scope": "always",
+      "evidence": [{"n": 3, "quote": "list open risks at the top of a design note"}],
+      "impact": {"moment": "report", "action": "Surface unresolved risks first when drafting design notes"}
+    }
+  ]
+}`
 	done := &store.Done{Key: "e2-n1-birth", Step: "daily", Prompt: "daily/21", Ruleset: schema.Ruleset, Day: u.Day}
 	run := &store.Run{ID: "e2-n1-birth", Kind: "daily", Counts: map[string]int{}}
-	c.ingest(b, u, d, []string{"Synth Owner"}, nil, string(raw), done, run, nil)
+	c.ingest(b, u, d, []string{"Synth Owner"}, nil, raw, done, run, nil)
 
 	if len(c.St.S.Rejections) != 0 {
 		t.Fatalf("unexpected rejections: %+v", c.St.S.Rejections)
 	}
-	var gotTool, gotInt *entry.Entry
+	var gotTool, gotTimeProj, gotAlways *entry.Entry
 	for _, e := range c.St.S.Entries {
-		if e.Facet == entry.Tools {
+		switch {
+		case e.Facet == entry.Tools:
 			gotTool = e
-		}
-		if e.Facet == entry.Interaction {
-			gotInt = e
+		case e.Facet == entry.Interaction && e.Text == "Send a short summary before closing a ticket.":
+			gotTimeProj = e
+		case e.Facet == entry.Interaction && e.Text == "List open risks at the top of every design note.":
+			gotAlways = e
 		}
 	}
-	if gotTool == nil || gotInt == nil {
-		t.Fatalf("expected both Tools and Interaction entries, got tool=%v int=%v", gotTool, gotInt)
+	if gotTool == nil || gotTimeProj == nil || gotAlways == nil {
+		t.Fatalf("expected Tools, time-word Interaction, and always Interaction entries, got tool=%v timeProj=%v always=%v", gotTool, gotTimeProj, gotAlways)
 	}
 	if !reflect.DeepEqual(gotTool.Scopes, []entry.Scope{{Kind: entry.ScopeObject, Name: "synth-runner"}}) {
 		t.Fatalf("tool scopes = %+v", gotTool.Scopes)
@@ -217,11 +233,17 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 	if gotTool.ScopeDefaulted {
 		t.Fatalf("Tools+Object with empty scope must have ScopeDefaulted=false: %+v", gotTool)
 	}
-	if !reflect.DeepEqual(gotInt.Scopes, []entry.Scope{{Kind: entry.ScopeProject, Name: "以后"}}) {
-		t.Fatalf("interaction scopes = %+v", gotInt.Scopes)
+	if !reflect.DeepEqual(gotTimeProj.Scopes, []entry.Scope{{Kind: entry.ScopeProject, Name: "以后"}}) {
+		t.Fatalf("interaction scopes = %+v", gotTimeProj.Scopes)
 	}
-	if gotInt.ScopeDefaulted {
-		t.Fatalf("scope=\"以后\" without ScopeGlobal must have ScopeDefaulted=false: %+v", gotInt)
+	if gotTimeProj.ScopeDefaulted {
+		t.Fatalf("scope=\"以后\" without ScopeGlobal must have ScopeDefaulted=false: %+v", gotTimeProj)
+	}
+	if !reflect.DeepEqual(gotAlways.Scopes, []entry.Scope{{Kind: entry.ScopeGlobal}}) {
+		t.Fatalf("always scopes = %+v", gotAlways.Scopes)
+	}
+	if !gotAlways.ScopeDefaulted {
+		t.Fatalf("scope=\"always\" on daily/21 with ScopeGlobal must have ScopeDefaulted=true: %+v", gotAlways)
 	}
 }
 
@@ -375,7 +397,7 @@ func TestScopeDefaultedPropagationScenarios(t *testing.T) {
 		s := c.St.S
 		mDef := &entry.Entry{
 			ID: "e2-fm-def", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "member to forget", Status: entry.Stable, First: "2026-12-01", Last: "2026-12-01",
+			Text: "member to forget", Origin: entry.Behavior, Status: entry.Stable, First: "2026-12-01", Last: "2026-12-01",
 			Scopes: global, ScopeDefaulted: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-forget", Day: "2026-12-01", N: 1, Quote: "q4"}},
 		}
