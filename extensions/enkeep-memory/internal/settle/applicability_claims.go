@@ -64,11 +64,22 @@ type ClaimsReading struct {
 
 // ClaimsMember is one member of a class or abstract entry.
 type ClaimsMember struct {
+	// Entry and Born are the member's own entry and birth channel. With Entry
+	// set the member is read like ReadEntryClaims: its store when that can be
+	// trusted for its evidence, else the legacy freeze of its fields. Without
+	// Entry the store is read only when its version is known and no sighting
+	// was refused; otherwise the member adds no group.
+	Entry  *entry.Entry
+	Born   string
 	Claims *entry.Claims
 	// Dead marks a deleted, merged or wrong-marked member; it is skipped.
 	Dead bool
-	// Corrections are the member's own events. Only its user-grade exclusions
-	// (and revocations) act, and only on its own groups.
+	// Corrections are the member's own events in log order. Only user-grade
+	// events act, only on the member's own groups, and only through the
+	// exclusions still in force after the member's own log is replayed (a
+	// later "applies here too" that lifts one of them lifts it; one that
+	// widens nothing of the member's is not passed on). A revocation acts
+	// inside its own log only.
 	Corrections []ClaimsCorrection
 	Members     []ClaimsMember
 }
@@ -148,10 +159,65 @@ func ClaimGroupLegacyDefaultGlobal(g entry.ClaimGroup) bool {
 	return !(g.K.D && g.K.Ss == entry.ClaimStated)
 }
 
+// claimResolve resolves the revocations of one correction log and returns
+// the events still in force, in log order, without the revocations. A
+// revocation cancels earlier events of the same log only; a reading-grade
+// revocation cancels only reading-grade events (review 70 M4), a user-grade
+// one any event. A revocation cancelled by a later one does not act.
+func claimResolve(cs []ClaimsCorrection) []ClaimsCorrection {
+	byID := map[string][]int{}
+	for i, c := range cs {
+		if id := strings.TrimSpace(c.Event.ID); id != "" {
+			byID[id] = append(byID[id], i)
+		}
+	}
+	revoked := map[int]bool{}
+	for i := len(cs) - 1; i >= 0; i-- {
+		c := cs[i]
+		if revoked[i] || normalizeCorrectionType(c.Event.Type) != ApplicabilityRevoke {
+			continue
+		}
+		for _, ti := range byID[strings.TrimSpace(c.Event.Revokes)] {
+			if ti < i && (!c.Reading || cs[ti].Reading) {
+				revoked[ti] = true
+			}
+		}
+	}
+	out := make([]ClaimsCorrection, 0, len(cs))
+	for i, c := range cs {
+		if revoked[i] || normalizeCorrectionType(c.Event.Type) == ApplicabilityRevoke {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// claimEvents prepares a log for the readings: revocations resolved
+// (claimResolve), then the events stably ordered reading-grade first, so a
+// user-grade event always has the last word over a reading-grade one (review
+// 70 M4). The result holds no revocation; preparing it again changes nothing.
+func claimEvents(cs []ClaimsCorrection) []ClaimsCorrection {
+	live := claimResolve(cs)
+	out := make([]ClaimsCorrection, 0, len(live))
+	for _, c := range live {
+		if c.Reading {
+			out = append(out, c)
+		}
+	}
+	for _, c := range live {
+		if !c.Reading {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // claimGroupCorrections picks the events a group receives: user-grade events
 // all go through; a reading-grade exclusion reaches only groups the user did
 // not state directly (69 section 3 item 7 note b).
 func claimGroupCorrections(g entry.ClaimGroup, cs []ClaimsCorrection) []ApplicabilityCorrection {
+	cs = claimEvents(cs)
 	out := make([]ApplicabilityCorrection, 0, len(cs))
 	for _, c := range cs {
 		if c.Reading && g.K.D && normalizeCorrectionType(c.Event.Type) == ApplicabilityNotHere {
@@ -194,7 +260,10 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 			in.TodoEnd = &TodoEndRef{TodoID: t.Todo, ResolvedAt: ctx.TodoClosed[t.Todo]}
 		}
 	}
-	if g.K.B == entry.ClaimBornSeedConfirmed || g.K.B == entry.ClaimBornSeedOther {
+	// A legacy group keeps the seed record too (review 70 M6): only for the
+	// provenance and the seed's project binding; a seed never makes a reading
+	// unlimited.
+	if g.K.B == entry.ClaimBornSeedConfirmed || g.K.B == entry.ClaimBornSeedOther || g.K.Ss == entry.ClaimLegacy {
 		in.Seed = ctx.Seed
 	}
 	for _, r := range g.K.To {
@@ -237,13 +306,17 @@ func readClaims(c *entry.Claims, ctx ClaimsContext, supersede bool) ClaimsReadin
 // for its evidence, otherwise the legacy freeze of its entry-level fields
 // (born as for entry.LegacyClaims).
 func ReadEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsContext) ClaimsReading {
+	return readEntryClaims(e, c, born, ctx, ClaimsSupersession)
+}
+
+func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsContext, supersede bool) ClaimsReading {
 	var ev []entry.Evidence
 	if e != nil {
 		ev = e.Evidence
 	}
 	ok, why := c.ReadableFor(ev)
 	if ok {
-		return ReadClaims(c, ctx)
+		return readClaims(c, ctx, supersede)
 	}
 	lc, err := entry.LegacyClaims(e, born)
 	if err != nil {
@@ -252,11 +325,11 @@ func ReadEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 		in := ApplicabilityFromEntry(e, true, allEvents(ctx.Corrections), ctx.KnownProjects)
 		in.ID = ctx.ID
 		in.MainSpaceNames = ctx.MainSpaceNames
-		r := ClaimsReading{ID: ctx.ID, supersede: ClaimsSupersession, Fallback: ClaimsFallbackEntryFields}
+		r := ClaimsReading{ID: ctx.ID, supersede: supersede, Fallback: ClaimsFallbackEntryFields}
 		r.Groups = []ClaimGroupReading{{Input: in, App: ComputeApplicability(in)}}
 		return r
 	}
-	r := ReadClaims(lc, ctx)
+	r := readClaims(lc, ctx, supersede)
 	r.Fallback = why
 	return r
 }
@@ -279,19 +352,34 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 	if depth > claimsMemberDepth {
 		return
 	}
+	entryOwn := claimResolve(ctx.Corrections)
 	for _, m := range members {
 		if m.Dead {
 			continue
 		}
-		own := append(append([]ClaimsCorrection{}, inherited...), memberExclusions(m.Corrections)...)
+		// The member's events and those it inherits from its parent member
+		// are resolved in their own logs, then merged by time with the
+		// entry's own (the entry's own go after on a tie).
+		own := mergeCorrectionsByAt(memberExclusions(m.Corrections), inherited)
 		mctx := ctx
-		mctx.Corrections = mergeCorrectionsByAt(own, ctx.Corrections)
-		if m.Claims != nil {
-			sub := readClaims(m.Claims, mctx, r.supersede)
-			r.Groups = append(r.Groups, sub.Groups...)
+		mctx.Corrections = mergeCorrectionsByAt(own, entryOwn)
+		if m.Entry != nil && m.Entry.Seed != nil {
+			mctx.Seed = m.Entry.Seed
 		}
+		r.Groups = append(r.Groups, readMember(m, mctx, r.supersede)...)
 		collectMembers(r, m.Members, ctx, own, depth+1)
 	}
+}
+
+// readMember reads one member's groups (see ClaimsMember.Entry).
+func readMember(m ClaimsMember, ctx ClaimsContext, supersede bool) []ClaimGroupReading {
+	if m.Entry != nil {
+		return readEntryClaims(m.Entry, m.Claims, m.Born, ctx, supersede).Groups
+	}
+	if m.Claims == nil || m.Claims.Rejected() || m.Claims.V < 1 || m.Claims.V > entry.ClaimsVersion {
+		return nil
+	}
+	return readClaims(m.Claims, ctx, supersede).Groups
 }
 
 // mergeCorrectionsByAt merges a member's events with the entry's own events,
@@ -314,26 +402,99 @@ func mergeCorrectionsByAt(member, own []ClaimsCorrection) []ClaimsCorrection {
 	return append(out, own[j:]...)
 }
 
-// memberExclusions keeps a member's user-grade exclusions and revocations.
+// memberExclusions replays a member's own user-grade log and keeps, in log
+// order, the events that make up its exclusions still in force: the last
+// exclusion of each target that no later event lifted, and an "applies here
+// too" only where it reopens a node below one of those exclusions. A
+// revocation acts inside the member's log only (it is resolved here), and an
+// "applies here too" that widens nothing excluded is the member's own and is
+// not passed on (68 4.2).
 func memberExclusions(cs []ClaimsCorrection) []ClaimsCorrection {
-	var out []ClaimsCorrection
+	var user []ClaimsCorrection
 	for _, c := range cs {
-		if c.Reading {
+		if !c.Reading {
+			user = append(user, c)
+		}
+	}
+	live := claimResolve(user)
+	events := make([]ApplicabilityCorrection, 0, len(live))
+	for _, c := range live {
+		events = append(events, c.Event)
+	}
+	st := replayApplicabilityCorrections(events)
+	underExclusion := func(p Place) bool {
+		if st.placeExcludeAll {
+			return true
+		}
+		pn := explicitPlaceNode(p)
+		for _, x := range st.placeExcluded {
+			if placeCompare(explicitPlaceNode(x), pn) == placeRelAncestor {
+				return true
+			}
+		}
+		return false
+	}
+	keep := make([]bool, len(live))
+	lastExcl := map[string]int{}
+	for i, c := range live {
+		e := c.Event
+		dim, ok := correctionDimension(e)
+		if !ok {
 			continue
 		}
-		switch normalizeCorrectionType(c.Event.Type) {
-		case ApplicabilityNotHere, ApplicabilityRevoke:
+		typ := normalizeCorrectionType(e.Type)
+		switch {
+		case dim == CorrectionDimensionActor && typ == ApplicabilityNotHere:
+			r := normalizeActorRole(e.Actor)
+			if (e.All && st.actorExcludeAll) || (!e.All && r != "" && st.actorExcluded[r]) {
+				lastExcl["actor\x1f"+string(r)+boolKey(e.All)] = i
+			}
+		case dim == CorrectionDimensionActor && typ == ApplicabilityHereToo:
+			r := normalizeActorRole(e.Actor)
+			keep[i] = !e.All && r != "" && st.actorExcludeAll && st.actorWidened[r]
+		case typ == ApplicabilityNotHere && e.All:
+			if st.placeExcludeAll {
+				lastExcl["place\x1fall"] = i
+			}
+		case typ == ApplicabilityNotHere && e.Place != nil:
+			k := placeKey(cleanPlace(*e.Place))
+			if _, in := st.placeExcluded[k]; in {
+				lastExcl["place\x1f"+k] = i
+			}
+		case typ == ApplicabilityHereToo && !e.All && e.Place != nil:
+			p := cleanPlace(*e.Place)
+			if rec, in := st.placeWidened[placeKey(p)]; in && rec.id == strings.TrimSpace(e.ID) && underExclusion(p) {
+				keep[i] = true
+			}
+		}
+	}
+	for _, i := range lastExcl {
+		keep[i] = true
+	}
+	var out []ClaimsCorrection
+	for i, c := range live {
+		if keep[i] {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
+func boolKey(b bool) string {
+	if b {
+		return "\x1fall"
+	}
+	return ""
+}
+
 // claimGroupCoversSession reports whether a group has a coordinate or a limit
 // node on the session's place line (design 68 4.4).
 func claimGroupCoversSession(a Applicability, sess placeNode) bool {
+	// A said place is read as the citation rule reads it: a bare origin is the
+	// system root only when it is a main origin, never a bare seed origin.
+	mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
 	for _, u := range a.Place.UsedAt {
-		if placeSameLine(explicitPlaceNode(u), sess) {
+		if placeSameLine(usedPlaceNode(u, mainRoots), sess) {
 			return true
 		}
 	}
@@ -400,20 +561,40 @@ func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 	return out
 }
 
+// claimCounting reports, per group, whether it counts at this session before
+// the time reading: its place and actor readings let it through here and 4.3
+// does not stop it. It also returns each group's result without time.
+func claimCounting(r ClaimsReading, f SessionFacts) ([]bool, []MatchResult) {
+	superseded := claimSuperseded(r, sessionPlaceNode(f), f.Now)
+	counts := make([]bool, len(r.Groups))
+	res := make([]MatchResult, len(r.Groups))
+	for i, g := range r.Groups {
+		noTime := g.App
+		noTime.Time = TimeApplicability{Value: TriUnstated, Basis: []string{}}
+		res[i] = Match(noTime, f)
+		counts[i] = res[i].Shown && !superseded[i]
+	}
+	return counts, res
+}
+
 // claimTimeChoose picks, for one session, the group whose time stance
 // governs (4.4) and the latest later direct group without a time stance (the
-// one that restarts the rule), as indexes or -1.
-func claimTimeChoose(r ClaimsReading, sess placeNode) (int, int) {
-	var cands []int
+// one that restarts the rule), as indexes or -1. Only groups that count at
+// the session (claimCounting) take part (review 70 M2): a group that a role,
+// an exclusion or 4.3 keeps out here never ends another group's window.
+func claimTimeChoose(r ClaimsReading, sess placeNode, counts []bool) (int, int) {
+	var counting, cands []int
 	for i, g := range r.Groups {
+		if !counts[i] {
+			continue
+		}
+		counting = append(counting, i)
 		if claimGroupCoversSession(g.App, sess) {
 			cands = append(cands, i)
 		}
 	}
 	if len(cands) == 0 {
-		for i := range r.Groups {
-			cands = append(cands, i)
-		}
+		cands = counting
 	}
 	var direct []int
 	for _, i := range cands {
@@ -463,8 +644,8 @@ func claimTimeChoose(r ClaimsReading, sess placeNode) (int, int) {
 // claimTimeActive is the 4.4 time reading at one session: the governing
 // window, unless a later direct sighting without a time stance restarted the
 // rule on or before now.
-func claimTimeActive(r ClaimsReading, sess placeNode, now string) (bool, string) {
-	w, n := claimTimeChoose(r, sess)
+func claimTimeActive(r ClaimsReading, sess placeNode, now string, counts []bool) (bool, string) {
+	w, n := claimTimeChoose(r, sess, counts)
 	if w < 0 {
 		return true, ""
 	}
@@ -489,13 +670,12 @@ func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
 	}
 	sess := sessionPlaceNode(f)
 	superseded := claimSuperseded(r, sess, f.Now)
+	counts, results := claimCounting(r, f)
 
 	var best *MatchResult
 	var firstHidden *MatchResult
-	for i, g := range r.Groups {
-		noTime := g.App
-		noTime.Time = TimeApplicability{Value: TriUnstated, Basis: []string{}}
-		res := Match(noTime, f)
+	for i := range r.Groups {
+		res := results[i]
 		if !res.Shown {
 			if firstHidden == nil {
 				h := res
@@ -518,7 +698,7 @@ func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
 	if best == nil {
 		return *firstHidden
 	}
-	if active, why := claimTimeActive(r, sess, f.Now); !active {
+	if active, why := claimTimeActive(r, sess, f.Now, counts); !active {
 		return hiddenResult(*best, HideExpired, why)
 	}
 	return *best
@@ -578,6 +758,16 @@ const (
 	FoldInexactExclusionDrop   = "exclusion_not_expressible"
 	FoldInexactActorExclusion  = "actor_exclusion_not_expressible"
 	FoldInexactWider           = "fold_wider_at_some_session"
+	// FoldInexactTooManyExcluded: more than 32 exclusions; reading-grade ones
+	// were dropped (the fold is wider where they applied).
+	FoldInexactTooManyExcluded = "excluded_over_32"
+	// FoldInexactReadingActor: a reading-grade actor exclusion the wire cannot
+	// carry (the who block has no exclusions).
+	FoldInexactReadingActor = "reading_actor_exclusion_not_expressible"
+	// FoldInexactLegacyLostBinding: a legacy group lost every unit to
+	// forgetting and with them the evidence that bound its named scope; it
+	// now reads wider than it was written (design 68 known limits).
+	FoldInexactLegacyLostBinding = "legacy_group_lost_binding"
 )
 
 // Hard self-check violations: the fold must never produce these.
@@ -585,6 +775,10 @@ const (
 	FoldViolationOffLine       = "limited_place_off_every_limited_line"
 	FoldViolationReadingDirect = "reading_exclusion_where_direct_group_carries"
 	FoldViolationNarrower      = "fold_narrower_at_some_session"
+	// FoldViolationUserExclusions: the user-grade exclusions alone exceed the
+	// Hub's 32. They are never cut; the list is sent whole and the wiring
+	// decides (an unexpressible result, not a silent truncation).
+	FoldViolationUserExclusions = "user_exclusions_over_32"
 )
 
 // WirePlace is one node of the Hub place line.
@@ -600,8 +794,10 @@ type WireWhere struct {
 	Places   []WirePlace `json:"places,omitempty"`
 	Excluded []WirePlace `json:"excluded,omitempty"`
 	// Reincluded are the nodes below an exclusion where the user said "this
-	// applies here too" later: at one of them or below it, the Hub skips the
-	// excluded check. At most 32; sent only when the Hub supports the field.
+	// applies here too" later. The Hub takes, at a session, the deepest
+	// covering node of each list: a strictly deeper reincluded node lifts the
+	// exclusions, at equal depth the exclusion holds. At most 32; sent only
+	// when the Hub reads the field (FoldForWire's hubReincluded).
 	Reincluded []WirePlace `json:"reincluded,omitempty"`
 }
 
@@ -642,8 +838,13 @@ type WireApplicability struct {
 	Deadlines []WireDeadline `json:"-"`
 	// Inexact lists why the fold differs from the per-group reading somewhere.
 	Inexact []string `json:"-"`
-	// Violations lists hard self-check failures (always empty when correct).
+	// Violations lists hard self-check failures (always empty when correct)
+	// and the unexpressible result FoldViolationUserExclusions.
 	Violations []string `json:"-"`
+	// NoSend is set when no group can be carried anywhere (none at all, or
+	// every group excluded everywhere): the entry is not sent. The blocks are
+	// left empty; a "limited with no places" block is never produced.
+	NoSend bool `json:"-"`
 	// readingExcluded are the excluded nodes that came from reading-grade events.
 	readingExcluded []WirePlace
 }
@@ -836,17 +1037,62 @@ func addViolation(w *WireApplicability, reason string) {
 
 // FoldForWire folds a reading into the Hub's single block (design 68 5.1-5.4)
 // at the moment now, with the entry's correction log split by grade.
-// hubReincluded tells whether the Hub reads where.reincluded; without it an
-// exclusion with a later "applies here too" below it is not sent (inexact).
+//
+// hubReincluded is the one switch between the two Hub generations: true when
+// the Hub reads where.reincluded (deepest covering node wins, an exclusion on
+// a tie); false when it does not, and then an exclusion with a later "applies
+// here too" below it is not sent (inexact). With true, when the self-check
+// still finds the fold narrower than the per-group reading somewhere, the
+// fold is redone as for false.
 func FoldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
+	w := foldForWire(r, corrections, now, hubReincluded)
+	if hubReincluded && len(w.Where.Reincluded) > 0 && hasViolation(w, FoldViolationNarrower) {
+		w = foldForWire(r, corrections, now, false)
+	}
+	return w
+}
+
+func hasViolation(w WireApplicability, reason string) bool {
+	for _, v := range w.Violations {
+		if v == reason {
+			return true
+		}
+	}
+	return false
+}
+
+func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
 	var w WireApplicability
-	foldWhere(&w, r, corrections, hubReincluded)
-	foldWho(&w, r, corrections)
-	foldWhen(&w, r, now)
-	claimsFoldSelfCheck(&w, r, now)
+	live := claimLiveGroups(r)
+	if len(live.Groups) == 0 {
+		w.NoSend = true
+		return w
+	}
+	foldWhere(&w, live, corrections, hubReincluded)
+	foldWho(&w, live, corrections)
+	foldWhen(&w, live, corrections, now)
+	claimsFoldSelfCheck(&w, r, corrections, now)
 	sort.Strings(w.Inexact)
 	sort.Strings(w.Violations)
 	return w
+}
+
+// claimLiveGroups drops the groups excluded everywhere in place or in actor
+// (review 70 M5): the merged reading turns such a group into an unstated one,
+// which the fold would otherwise send as unstated everywhere.
+func claimLiveGroups(r ClaimsReading) ClaimsReading {
+	out := r
+	out.Groups = nil
+	for _, g := range r.Groups {
+		if g.App.Place.ExcludeAll && len(g.App.Place.WidenedTo) == 0 {
+			continue
+		}
+		if g.App.Actor.ExcludeAll && len(g.App.Actor.WidenedTo) == 0 {
+			continue
+		}
+		out.Groups = append(out.Groups, g)
+	}
+	return out
 }
 
 func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, hubReincluded bool) {
@@ -867,6 +1113,9 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 	for _, g := range r.Groups {
 		a := g.App
 		day := g.Group.LastDay()
+		if claimLegacyLostBinding(g) {
+			addInexact(w, FoldInexactLegacyLostBinding)
+		}
 		switch {
 		case a.Place.Value == TriUnlimited:
 			anyUnlimited = true
@@ -942,19 +1191,37 @@ func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrec
 	w.Where.Excluded, w.Where.Reincluded = foldExcluded(w, r, corrections, hubReincluded)
 }
 
+// claimLegacyLostBinding: a degraded legacy group with no coordinate left
+// whose named scope no longer binds (68 known limits; review 70 S5).
+func claimLegacyLostBinding(g ClaimGroupReading) bool {
+	k := g.Group.K
+	if k.Ss != entry.ClaimLegacy || !g.Group.Dg || len(g.Group.P) != 0 || g.App.Place.Value == TriLimited {
+		return false
+	}
+	for _, sc := range k.Sc {
+		if sc.K != entry.ScopeGlobal {
+			return true
+		}
+	}
+	return false
+}
+
+// gradeEvents is the prepared log (claimEvents) of one grade only.
 func gradeEvents(cs []ClaimsCorrection, reading bool) []ApplicabilityCorrection {
 	var out []ApplicabilityCorrection
-	for _, c := range cs {
-		if c.Reading == reading || normalizeCorrectionType(c.Event.Type) == ApplicabilityRevoke {
+	for _, c := range claimEvents(cs) {
+		if c.Reading == reading {
 			out = append(out, c.Event)
 		}
 	}
 	return out
 }
 
+// allEvents is the prepared log (claimEvents) of both grades.
 func allEvents(cs []ClaimsCorrection) []ApplicabilityCorrection {
-	out := make([]ApplicabilityCorrection, 0, len(cs))
-	for _, c := range cs {
+	prepared := claimEvents(cs)
+	out := make([]ApplicabilityCorrection, 0, len(prepared))
+	for _, c := range prepared {
 		out = append(out, c.Event)
 	}
 	return out
@@ -1033,32 +1300,50 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 			addInexact(w, FoldInexactReadingBelow)
 		}
 	}
+	excl, _ := out.sorted(0)
+	excl = sortWirePlaces(excl)
 	reincluded, _ := re.sorted(0)
 	if len(reincluded) > wireMaxPlaces {
 		// Never cut the list: drop the exclusions that needed it instead.
 		addInexact(w, FoldInexactExclusionDrop)
-		drop := map[string]bool{}
-		for _, n := range lifted {
-			drop[wirePlaceKey(n)] = true
-		}
-		kept := w.readingExcluded[:0]
-		for _, n := range w.readingExcluded {
-			if !drop[wirePlaceKey(n)] {
-				kept = append(kept, n)
-			}
-		}
-		w.readingExcluded = kept
-		ps, _ := out.sorted(0)
-		var excl []WirePlace
-		for _, n := range ps {
-			if !drop[wirePlaceKey(n)] {
-				excl = append(excl, n)
-			}
-		}
-		return sortWirePlaces(excl), nil
+		excl = dropWirePlaces(excl, lifted)
+		w.readingExcluded = dropWirePlaces(w.readingExcluded, lifted)
+		reincluded = nil
 	}
-	ps, _ := out.sorted(0)
-	return sortWirePlaces(ps), sortWirePlaces(reincluded)
+	if len(excl) > wireMaxPlaces {
+		// Over the Hub's 32 (review 70 M3): reading-grade exclusions go first,
+		// the finest first; user-grade ones are never cut.
+		addInexact(w, FoldInexactTooManyExcluded)
+		reading := sortWirePlaces(append([]WirePlace{}, w.readingExcluded...))
+		var drop []WirePlace
+		for i := len(reading) - 1; i >= 0 && len(excl)-len(drop) > wireMaxPlaces; i-- {
+			drop = append(drop, reading[i])
+		}
+		excl = dropWirePlaces(excl, drop)
+		w.readingExcluded = dropWirePlaces(w.readingExcluded, drop)
+		if len(excl) > wireMaxPlaces {
+			addViolation(w, FoldViolationUserExclusions)
+		}
+	}
+	if len(reincluded) == 0 {
+		reincluded = nil
+	}
+	return excl, reincluded
+}
+
+// dropWirePlaces removes the nodes of drop from ps, keeping the order.
+func dropWirePlaces(ps, drop []WirePlace) []WirePlace {
+	gone := map[string]bool{}
+	for _, n := range drop {
+		gone[wirePlaceKey(n)] = true
+	}
+	var out []WirePlace
+	for _, n := range ps {
+		if !gone[wirePlaceKey(n)] {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func sortedPlaceKeys(m map[string]Place) []string {
@@ -1140,6 +1425,15 @@ func foldWho(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrecti
 	if len(user.actorExcluded) > 0 || user.actorExcludeAll {
 		addInexact(w, FoldInexactActorExclusion)
 	}
+	all := replayApplicabilityCorrections(allEvents(corrections))
+	for role := range all.actorExcluded {
+		if !user.actorExcluded[role] {
+			addInexact(w, FoldInexactReadingActor)
+		}
+	}
+	if all.actorExcludeAll && !user.actorExcludeAll {
+		addInexact(w, FoldInexactReadingActor)
+	}
 	// Place and actor are folded separately: when groups differ in both, the
 	// union may carry a (place, actor) pair no single group carries.
 	type pa struct{ place, actor string }
@@ -1181,22 +1475,41 @@ func wireWhenOf(t TimeApplicability) WireWhen {
 		return WireWhen{Mode: WireModeAny}
 	case TriLimited:
 		w := WireWhen{Mode: WireModeLimited}
+		// The per-group reading hides once either end is reached
+		// (timeDimensionActive): the end date is the earlier of the window's
+		// end and a closed to-do's close day; an open to-do rides along as an
+		// event end the Hub checks as well.
+		end := WireWhenEnd{}
 		if t.Vt != nil {
 			w.Start = t.Vt.F
-			if t.Vt.T != "" {
-				w.End = &WireWhenEnd{Date: t.Vt.T}
+			end.Date = strings.TrimSpace(t.Vt.T)
+		}
+		if t.TodoEnd != nil {
+			if c := strings.TrimSpace(t.TodoEnd.ResolvedAt); c != "" {
+				end.Date = claimEarlierEnd(end.Date, c)
+			} else {
+				end.Event, end.Ref = "todo_closed", t.TodoEnd.TodoID
 			}
 		}
-		if w.End == nil && t.TodoEnd != nil {
-			if t.TodoEnd.ResolvedAt != "" {
-				w.End = &WireWhenEnd{Date: t.TodoEnd.ResolvedAt}
-			} else {
-				w.End = &WireWhenEnd{Event: "todo_closed", Ref: t.TodoEnd.TodoID}
-			}
+		if end != (WireWhenEnd{}) {
+			w.End = &end
 		}
 		return w
 	}
 	return WireWhen{Mode: WireModeUnstated}
+}
+
+// claimEarlierEnd is the end reached first. An end is exclusive and read at
+// its own precision (Valid), so a coarser end is reached when its period
+// starts: "2026-12" comes before "2026-12-10", which is the byte order.
+func claimEarlierEnd(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "" || a <= b:
+		return a
+	}
+	return b
 }
 
 func wireWhenKey(w WireWhen) string {
@@ -1208,8 +1521,10 @@ func wireWhenKey(w WireWhen) string {
 }
 
 // claimWindowAt is the wire window the 4.4 reading gives at one session.
-func claimWindowAt(r ClaimsReading, sess placeNode, now string) WireWhen {
-	w, n := claimTimeChoose(r, sess)
+func claimWindowAt(r ClaimsReading, f SessionFacts) WireWhen {
+	counts, _ := claimCounting(r, f)
+	now := f.Now
+	w, n := claimTimeChoose(r, sessionPlaceNode(f), counts)
 	if w < 0 {
 		return WireWhen{Mode: WireModeUnstated}
 	}
@@ -1224,20 +1539,27 @@ func wireWidest(ws []WireWhen) WireWhen {
 	out := WireWhen{Mode: WireModeLimited}
 	noStart, noEnd := false, false
 	var endDate string
+	// Any wins over unstated whatever the order (review 70 S3).
+	sawUnstated := false
 	for _, w := range ws {
 		switch w.Mode {
 		case WireModeAny:
 			return WireWhen{Mode: WireModeAny}
 		case WireModeUnstated:
-			return WireWhen{Mode: WireModeUnstated}
+			sawUnstated = true
 		}
+	}
+	if sawUnstated {
+		return WireWhen{Mode: WireModeUnstated}
+	}
+	for _, w := range ws {
 		if w.Start == "" {
 			noStart = true
 		} else if out.Start == "" || w.Start < out.Start {
 			out.Start = w.Start
 		}
 		switch {
-		case w.End == nil || w.End.Date == "":
+		case w.End == nil || w.End.Date == "" || w.End.Event != "":
 			noEnd = true
 		case w.End.Date > endDate:
 			endDate = w.End.Date
@@ -1255,11 +1577,18 @@ func wireWidest(ws []WireWhen) WireWhen {
 	return out
 }
 
-const claimsUnrelatedPlace = "\x00unrelated"
+const (
+	claimsUnrelatedPlace = "\x00unrelated"
+	// claimsOtherSpace is a space no entry names: a project or task under it
+	// shares its name with one the entry knows in another space (review 70 S2).
+	claimsOtherSpace = "\x00other-space"
+)
 
 // claimCandidateSessions lists the places the fold is checked at (5.4):
-// every said/used place, limit, exclusion and widening, their ancestors, one
-// unrelated place and the main conversation per system.
+// every said/used place, limit, exclusion and widening (from the groups and
+// from the correction log), their ancestors, the same project or task under
+// a space no entry names, one unrelated place and the main conversation per
+// system.
 func claimCandidateSessions(r ClaimsReading, corrections []ClaimsCorrection) []Place {
 	seen := map[string]bool{}
 	var out []Place
@@ -1282,9 +1611,15 @@ func claimCandidateSessions(r ClaimsReading, corrections []ClaimsCorrection) []P
 		if strings.TrimSpace(p.Project) != "" {
 			add(Place{System: p.System, Project: p.Project})
 			add(Place{System: p.System, Space: p.Space, Project: p.Project})
+			add(Place{System: p.System, Space: claimsOtherSpace, Project: p.Project})
 		}
 		if strings.TrimSpace(p.Task) != "" {
 			add(p)
+			if strings.TrimSpace(p.Space) != "" {
+				o := p
+				o.Space = claimsOtherSpace
+				add(o)
+			}
 		}
 	}
 	systems := map[string]bool{SystemPersona: true}
@@ -1328,19 +1663,19 @@ func claimCheckActors() [5]ActorRole {
 // foldWhen computes the window at every candidate place the entry is carried
 // at (ignoring time) and sends the common one, or the widest with the
 // per-place deadlines for the condition sentence (5.2).
-func foldWhen(w *WireApplicability, r ClaimsReading, now string) {
+func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
 	type at struct {
 		place Place
 		when  WireWhen
 	}
 	var all []at
 	keys := map[string]bool{}
-	for _, p := range claimCandidateSessions(r, nil) {
+	for _, p := range claimCandidateSessions(r, corrections) {
 		for _, f := range claimSessionsFor(p, "", now) {
 			if !claimsShownIgnoringTime(r, f) {
 				continue
 			}
-			ww := claimWindowAt(r, sessionPlaceNode(f), now)
+			ww := claimWindowAt(r, f)
 			all = append(all, at{p, ww})
 			keys[wireWhenKey(ww)] = true
 		}
@@ -1373,15 +1708,9 @@ func foldWhen(w *WireApplicability, r ClaimsReading, now string) {
 
 // claimsShownIgnoringTime: some group counts here before the time reading.
 func claimsShownIgnoringTime(r ClaimsReading, f SessionFacts) bool {
-	sess := sessionPlaceNode(f)
-	superseded := claimSuperseded(r, sess, f.Now)
-	for i, g := range r.Groups {
-		if superseded[i] {
-			continue
-		}
-		noTime := g.App
-		noTime.Time = TimeApplicability{Value: TriUnstated, Basis: []string{}}
-		if Match(noTime, f).Shown {
+	counts, _ := claimCounting(r, f)
+	for _, c := range counts {
+		if c {
 			return true
 		}
 	}
@@ -1390,29 +1719,26 @@ func claimsShownIgnoringTime(r ClaimsReading, f SessionFacts) bool {
 
 // WireMatch is the Hub's reading of a folded block at one session, ported
 // from the Hub matcher for the self-check: coordinates compared after
-// trimming, lower-casing and collapsing inner white space; exclusions first
-// (skipped at or below a reincluded node), then a limited place set,
-// executors and the date window. A non-system node is read in the session's
-// system; an uncomparable coordinate carries.
+// trimming, lower-casing and collapsing inner white space; excluded and
+// reincluded resolved by the deepest node of each that covers the session (a
+// strictly deeper reincluded node lifts the exclusions, an exclusion wins a
+// tie), then a limited place set, executors and the date window. A
+// non-system node is read in the session's system; an uncomparable
+// coordinate carries. A no-send block carries nowhere.
 func WireMatch(w WireApplicability, f SessionFacts) bool {
-	sess := hubSessionNode(f)
-	reincluded := false
-	for _, n := range w.Where.Reincluded {
-		switch hubCompare(hubReferenceNode(n, sess.coords[0]), sess) {
-		case hubPlaceEqual, hubPlaceAncestor:
-			reincluded = true
-		}
+	if w.NoSend {
+		return false
 	}
-	if !reincluded {
-		for _, x := range w.Where.Excluded {
-			if hubMainExplicitlyExcludes(x, f) {
-				return false
-			}
-			switch hubCompare(hubReferenceNode(x, sess.coords[0]), sess) {
-			case hubPlaceEqual, hubPlaceAncestor:
-				return false
-			}
-		}
+	sess := hubSessionNode(f)
+	maxExcl, maxReinc := -1, -1
+	for _, x := range w.Where.Excluded {
+		maxExcl = max(maxExcl, hubCoverDepth(x, f, sess))
+	}
+	for _, n := range w.Where.Reincluded {
+		maxReinc = max(maxReinc, hubCoverDepth(n, f, sess))
+	}
+	if maxExcl >= 0 && maxExcl >= maxReinc {
+		return false
 	}
 	if w.Where.Mode == WireModeLimited && len(w.Where.Places) > 0 {
 		ok := false
@@ -1516,6 +1842,34 @@ func hubReferenceNode(p WirePlace, currentSystem string) hubNode {
 	return n
 }
 
+// hubCoverDepth is how specifically a node covers the session: 0 (system)
+// to 3 (task), or -1 when it does not. The main conversation is the system
+// root: only a same-system node or a node naming the main space or the
+// session's own space or task covers it.
+func hubCoverDepth(n WirePlace, f SessionFacts, sess hubNode) int {
+	if f.MainConversation {
+		if n.Kind == WirePlaceSystem {
+			if sys := sess.coords[0]; sys != "" && hubCoord(n.ID) == sys {
+				return 0
+			}
+			return -1
+		}
+		if hubMainExplicitlyExcludes(n, f) {
+			if n.Kind == WirePlaceSpace {
+				return 1
+			}
+			return 3
+		}
+		return -1
+	}
+	rn := hubReferenceNode(n, sess.coords[0])
+	switch hubCompare(rn, sess) {
+	case hubPlaceEqual, hubPlaceAncestor:
+		return hubFinest(rn.coords)
+	}
+	return -1
+}
+
 func hubMainExplicitlyExcludes(x WirePlace, f SessionFacts) bool {
 	if !f.MainConversation {
 		return false
@@ -1582,7 +1936,7 @@ func hubFinest(c [4]string) int {
 
 // claimsFoldSelfCheck compares the fold with the per-group reading at every
 // candidate session and runs the two hard checks (5.4).
-func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, now string) {
+func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
 	if w.Where.Mode == WireModeLimited {
 		for _, n := range w.Where.Places {
 			nn := explicitPlaceNode(wireNodePlace(n))
@@ -1608,14 +1962,19 @@ func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, now string) {
 		}
 	}
 	wider := false
-	for _, p := range claimCandidateSessions(r, nil) {
+	for _, p := range claimCandidateSessions(r, corrections) {
 		for _, a := range claimCheckActors() {
 			for _, f := range claimSessionsFor(p, a, now) {
 				got, want := WireMatch(*w, f), MatchClaims(r, f).Shown
 				switch {
-				case want && !got:
+				case got == want:
+				case normCoord(p.Space) == claimsOtherSpace:
+					// The wire names a project or task without its space: a
+					// same-name one in another space reads like it, either way.
+					addInexact(w, FoldInexactSameNameProject)
+				case want:
 					addViolation(w, FoldViolationNarrower)
-				case got && !want:
+				default:
 					wider = true
 				}
 			}

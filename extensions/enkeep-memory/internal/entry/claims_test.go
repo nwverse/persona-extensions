@@ -136,7 +136,8 @@ func TestClaimRefKind(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"chats/synth-c1", "chats"},
 		{"seed/persona/synth-1", "seed/persona"},
-		{"SEED/legacy-platform/x/y", "SEED/legacy-platform"},
+		{"SEED/Legacy-Platform/x/y", "seed/legacy-platform"},
+		{"Chats/synth-C1", "chats"},
 		{"agents/synth-a1/items/3", "agents"},
 		{"bare", "bare"},
 		{"", ""},
@@ -414,7 +415,7 @@ func TestLegacyClaimsBornChannel(t *testing.T) {
 	}
 	// A history-era behaviour row withholds the channel like any other row
 	// (review 14, point 4): it may be the row that brought the global.
-	hist := legacySampleEntry(3)
+	hist := legacySampleEntry(2) // Count holds live sightings only
 	hist.Evidence = append(hist.Evidence, Evidence{Source: "S1", Ref: "chats/synth-h", Day: "2026-11-06", Workspace: "project-w", SessionClass: SessionDirectHuman, Role: "user", Era: EraHistory})
 	c5, _ := LegacyClaims(hist, ClaimBornAboutMe)
 	if c5.G[0].K.B != "" {
@@ -709,5 +710,133 @@ func TestClaimsApplyRefusesOutOfDomainKey(t *testing.T) {
 	o := ClaimObs{G: ClaimGroupID(k), K: &k, R: "chats/synth-x1", Day: "2026-12-01", Rows: []ClaimCoord{{S: "S1"}}}
 	if err := NewClaims().Apply(o); err == nil {
 		t.Fatalf("a patch whose key is out of the domain must be refused")
+	}
+}
+
+// Format freeze (ruling 8.7 item 5): the ref kind is lower-cased, so two
+// spellings of one reference prefix share a coordinate. The unit keeps its
+// own spelling.
+func TestClaimsRefKindLowerCaseSharesCoordinate(t *testing.T) {
+	c := NewClaims()
+	for _, in := range []struct{ unit, day string }{{"Chats/synth-c7", "2026-12-01"}, {"chats/synth-c8", "2026-12-02"}} {
+		o, err := NewClaimObs(alphaKey, "", "", in.unit, in.day, false, []ClaimCoord{userRow("", "project-alpha")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Observe(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := `{"v":1,"seen":"","g":[
+ {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-02","l":2}],
+  "u":[{"r":"Chats/synth-c7","o":1,"x":[[0,1]],"a":"2026-12-01","z":"2026-12-01"},
+       {"r":"chats/synth-c8","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]}]}`
+	if got := mustJSON(t, c); got != compactJSON(t, want) {
+		t.Fatalf("ref kind case\n got %s\nwant %s", got, compactJSON(t, want))
+	}
+	// A patch row written with an upper-case kind lands on the same coordinate.
+	o, err := NewClaimObs(alphaKey, "", "", "chats/synth-c9", "2026-12-03", false, []ClaimCoord{userRow("", "project-alpha")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Rows[0].RK = "CHATS"
+	if err := c.Apply(o); err != nil {
+		t.Fatal(err)
+	}
+	if g := c.G[0]; len(g.P) != 1 || g.P[0].L != 3 || g.P[0].RK != "chats" {
+		t.Fatalf("an upper-case patch kind must share the coordinate: %s", mustJSON(t, c))
+	}
+}
+
+// Review 70 M8: writes guard a nil store and an unknown version, and a patch
+// is cleaned before it is stored, so its unit can be forgotten.
+func TestClaimsWriteGuards(t *testing.T) {
+	o, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", "2026-12-01", false, []ClaimCoord{userRow("", "project-alpha")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var none *Claims
+	if _, err := none.Observe(o); !errors.Is(err, ErrClaimsNil) {
+		t.Fatalf("observe on nil: %v", err)
+	}
+	if err := none.Apply(o); !errors.Is(err, ErrClaimsNil) {
+		t.Fatalf("apply on nil: %v", err)
+	}
+	for _, v := range []int{0, ClaimsVersion + 1} {
+		c := &Claims{V: v, Seen: "e1-0000000000000000", G: []ClaimGroup{}}
+		if err := c.Apply(o); !errors.Is(err, ErrClaimsVersion) || len(c.G) != 0 {
+			t.Fatalf("apply on version %d: %v %s", v, err, mustJSON(t, c))
+		}
+		if _, err := c.ForgetUnit("chats/synth-c1"); !errors.Is(err, ErrClaimsVersion) {
+			t.Fatalf("forget on version %d: %v", v, err)
+		}
+		if _, err := MergeClaims(c, NewClaims()); !errors.Is(err, ErrClaimsVersion) {
+			t.Fatalf("merge of version %d: %v", v, err)
+		}
+	}
+	c := NewClaims()
+	dirty := o
+	dirty.R = "  chats/synth-c1 "
+	dirty.Day = "2026-12-01T09:30:00Z"
+	dirty.Cg = "2026-12-01 09:30"
+	if err := c.Apply(dirty); err != nil {
+		t.Fatal(err)
+	}
+	u := c.G[0].U[0]
+	if u.R != "chats/synth-c1" || u.A != "2026-12-01" || u.Z != "2026-12-01" || u.Cg != "2026-12-01" || c.G[0].P[0].Z != "2026-12-01" {
+		t.Fatalf("the patch must be stored clean: %s", mustJSON(t, c))
+	}
+	if changed, err := c.ForgetUnit("chats/synth-c1"); err != nil || !changed || len(c.G) != 0 {
+		t.Fatalf("a cleaned unit is forgettable: %v %v %s", changed, err, mustJSON(t, c))
+	}
+}
+
+// Review 70 (forget guard): a malformed negative line pair never adds lines
+// back to a coordinate.
+func TestClaimsForgetIgnoresNegativeLines(t *testing.T) {
+	c := NewClaims()
+	for _, in := range []struct{ unit, day string }{{"chats/synth-c1", "2026-12-01"}, {"chats/synth-c2", "2026-12-02"}} {
+		o, err := NewClaimObs(alphaKey, "", "", in.unit, in.day, false, []ClaimCoord{userRow("", "project-alpha")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Observe(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.G[0].U[0].X = [][2]int{{0, -2}}
+	if _, err := c.ForgetUnit("chats/synth-c1"); err != nil {
+		t.Fatal(err)
+	}
+	if g := c.G[0]; len(g.P) != 1 || g.P[0].L != 2 || len(g.U) != 1 {
+		t.Fatalf("a negative pair must leave the line count as it was: %s", mustJSON(t, c))
+	}
+}
+
+// Review 70 M7: Count holds live sightings only, so only live unit-days
+// answer for it, and a live row the freeze cannot keep withholds the channel.
+func TestLegacyClaimsLiveCount(t *testing.T) {
+	// Two live about-me days, one truncated live sighting (Count 3), and a
+	// history about-me row: the history row must not cover the truncation.
+	e := legacySampleEntry(3)
+	e.Evidence = append(e.Evidence, Evidence{Source: SrcAbout, Ref: "about/me", Day: "2026-11-03", Role: "user", Era: EraHistory})
+	c, err := LegacyClaims(e, ClaimBornAboutMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.G[0]; g.Tr != 1 || g.K.B != "" || g.U[0].O != 3 {
+		t.Fatalf("history rows must not answer for Count: tr=%d b=%q o=%d", g.Tr, g.K.B, g.U[0].O)
+	}
+	// An old about-me row without a ref, Count 0: nothing proves the group
+	// saw every sighting, so it keeps no channel.
+	bare := &Entry{ID: "synth-legacy-3", Scopes: []Scope{{Kind: ScopeGlobal}},
+		Evidence: []Evidence{{Source: SrcAbout, Day: "2026-11-01", Role: "user"}}}
+	c2, err := LegacyClaims(bare, ClaimBornAboutMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c2.G[0]; g.K.B != "" || len(g.P) != 0 {
+		t.Fatalf("a skipped live row must withhold the channel: %s", mustJSON(t, c2))
 	}
 }

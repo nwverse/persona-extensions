@@ -93,6 +93,13 @@ const ClaimsSeenRejected = "rejected"
 // Such a sighting joins no group; the writer marks the store with Reject.
 var ErrClaimKeyDomain = errors.New("claims: key value out of domain")
 
+// ErrClaimsNil is returned by a write to a nil store.
+var ErrClaimsNil = errors.New("claims: nil store")
+
+// ErrClaimsVersion is returned by a write to a store of a version this code
+// does not know: it is never rewritten.
+var ErrClaimsVersion = errors.New("claims: store version not supported")
+
 // ErrClaimUnitsExternal is returned when an operation needs the unit layer
 // while it lives outside the state file (Claims.UX set and not loaded).
 var ErrClaimUnitsExternal = errors.New("claims: unit layer is externalized and not loaded")
@@ -250,40 +257,34 @@ func ClaimCond(sit, exc string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// ClaimRefKind is the reference prefix kept on a coordinate: the first path
-// segment, or "seed/<origin>" for a seed reference.
+// ClaimRefKind is the reference prefix kept on a coordinate, lower-cased: the
+// first path segment, or "seed/<origin>" for a seed reference. Every reading
+// of the prefix (SystemOfSource and the birth channel test) ignores case, so
+// "Chats/x" and "chats/x" share one coordinate.
 func ClaimRefKind(ref string) string {
-	ref = strings.TrimSpace(ref)
+	ref = strings.ToLower(strings.TrimSpace(ref))
 	if ref == "" {
 		return ""
 	}
 	parts := strings.SplitN(ref, "/", 3)
-	if strings.EqualFold(parts[0], "seed") && len(parts) >= 2 {
+	if parts[0] == "seed" && len(parts) >= 2 {
 		return parts[0] + "/" + parts[1]
 	}
 	return parts[0]
 }
 
 // ClaimsSeenDigest digests the evidence rows of an entry: "e1-" plus the first
-// 16 hex digits of SHA-256 over one line per row (source, ref, day, n, seq
-// joined by "\x1f"), rows joined by "\n" in stored order.
+// 16 hex digits of SHA-256 over one line per row (source, ref and day trimmed,
+// n, seq, joined by "\x1f"), the lines sorted bytewise and joined by "\n".
+// Reordering the rows or padding a field with white space keeps the digest.
 func ClaimsSeenDigest(ev []Evidence) string {
-	var b strings.Builder
-	for i, e := range ev {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(e.Source)
-		b.WriteByte('\x1f')
-		b.WriteString(e.Ref)
-		b.WriteByte('\x1f')
-		b.WriteString(e.Day)
-		b.WriteByte('\x1f')
-		b.WriteString(strconv.Itoa(e.N))
-		b.WriteByte('\x1f')
-		b.WriteString(strconv.Itoa(e.Seq))
+	lines := make([]string, 0, len(ev))
+	for _, e := range ev {
+		lines = append(lines, strings.TrimSpace(e.Source)+"\x1f"+strings.TrimSpace(e.Ref)+"\x1f"+
+			strings.TrimSpace(e.Day)+"\x1f"+strconv.Itoa(e.N)+"\x1f"+strconv.Itoa(e.Seq))
 	}
-	sum := sha256.Sum256([]byte(b.String()))
+	sort.Strings(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return ClaimsSeenPrefix + hex.EncodeToString(sum[:])[:16]
 }
 
@@ -664,7 +665,7 @@ func ClaimGroupID(k ClaimKey) string {
 func cleanClaimCoord(c ClaimCoord) ClaimCoord {
 	return ClaimCoord{
 		S:   strings.TrimSpace(c.S),
-		RK:  strings.TrimSpace(c.RK),
+		RK:  strings.ToLower(strings.TrimSpace(c.RK)),
 		T:   strings.TrimSpace(c.T),
 		Sp:  strings.TrimSpace(c.Sp),
 		Ws:  strings.TrimSpace(c.Ws),
@@ -792,7 +793,15 @@ func maxDay(a, b string) string {
 
 // Observe applies one sighting and returns the patch that replays it: the
 // opening fields are dropped when the group already exists.
+//
+// Observe and Apply accumulate: applying the same patch twice counts its
+// sighting and lines twice. They are not idempotent; the caller applies each
+// sighting at most once (the daily pass records the units it read before it
+// writes, and a replay starts from the stored state, design 68 3.5).
 func (c *Claims) Observe(o ClaimObs) (ClaimObs, error) {
+	if c == nil {
+		return ClaimObs{}, ErrClaimsNil
+	}
 	if c.Group(o.G) != nil {
 		o.K, o.SN, o.Sit, o.Exc = nil, nil, "", ""
 	}
@@ -802,12 +811,20 @@ func (c *Claims) Observe(o ClaimObs) (ClaimObs, error) {
 	return o, nil
 }
 
-// Apply replays one sighting patch.
+// Apply replays one sighting patch (pure accumulation, see Observe). The unit
+// is trimmed and the days cut to their date before they are stored.
 func (c *Claims) Apply(o ClaimObs) error {
+	if c == nil {
+		return ErrClaimsNil
+	}
+	if c.V < 1 || c.V > ClaimsVersion {
+		return ErrClaimsVersion
+	}
 	if c.UX != "" {
 		return ErrClaimUnitsExternal
 	}
-	if strings.TrimSpace(o.R) == "" || strings.TrimSpace(o.Day) == "" || len(o.Rows) == 0 {
+	o.R, o.Day, o.Cg = strings.TrimSpace(o.R), claimDay(o.Day), claimDay(o.Cg)
+	if o.R == "" || o.Day == "" || len(o.Rows) == 0 {
 		return errors.New("claims: incomplete observation patch")
 	}
 	g := c.Group(o.G)
@@ -894,6 +911,9 @@ func (c *Claims) ForgetUnit(unit string) (bool, error) {
 	if c == nil {
 		return false, nil
 	}
+	if c.V < 1 || c.V > ClaimsVersion {
+		return false, ErrClaimsVersion
+	}
 	if c.UX != "" {
 		return false, ErrClaimUnitsExternal
 	}
@@ -917,10 +937,14 @@ func (c *Claims) ForgetUnit(unit string) (bool, error) {
 		g.U = append(g.U[:ui:ui], g.U[ui+1:]...)
 		touched := map[int]bool{}
 		for _, p := range gone.X {
-			if p[0] >= 0 && p[0] < len(g.P) {
-				g.P[p[0]].L -= p[1]
-				touched[p[0]] = true
+			if p[0] < 0 || p[0] >= len(g.P) || p[1] <= 0 {
+				continue // a malformed pair never adds lines back
 			}
+			g.P[p[0]].L -= p[1]
+			if g.P[p[0]].L < 0 {
+				g.P[p[0]].L = 0
+			}
+			touched[p[0]] = true
 		}
 		g = compactGroup(g, touched)
 		if g.K.Ss == ClaimLegacy {
@@ -1038,8 +1062,8 @@ func MergeClaims(a, b *Claims) (*Claims, error) {
 		if c == nil {
 			continue
 		}
-		if c.V > ClaimsVersion {
-			return nil, fmt.Errorf("claims: cannot merge version %d", c.V)
+		if c.V < 1 || c.V > ClaimsVersion {
+			return nil, fmt.Errorf("%w: cannot merge version %d", ErrClaimsVersion, c.V)
 		}
 		if c.UX != "" {
 			return nil, ErrClaimUnitsExternal
@@ -1204,14 +1228,24 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 
 	g := ClaimGroup{SN: names, Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
 	days := map[string]map[string]bool{}
+	liveDays := map[string]bool{}
 	allBorn := ClaimBornRowsOnly(born, e.Evidence)
+	skippedLive := false
 	for _, ev := range e.Evidence {
 		ref := strings.TrimSpace(ev.Ref)
 		day := claimDay(ev.Day)
+		live := ev.Era != EraHistory
 		if ref == "" || day == "" {
-			// A row without a unit or a day cannot be forgotten by unit; it
-			// stays counted in Tr through Count.
+			// A row without a unit or a day cannot be forgotten by unit. A
+			// live one may be in Count while no unit holds it: the group
+			// cannot prove it saw every sighting, so it keeps no channel.
+			if live {
+				skippedLive = true
+			}
 			continue
+		}
+		if live {
+			liveDays[ref+"\x1f"+day] = true
 		}
 		row := cleanClaimCoord(ClaimCoord{
 			S: ev.Source, Sp: ev.Space, Ws: ev.Workspace,
@@ -1231,15 +1265,16 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 		}
 		days[ref][day] = true
 	}
-	sum := 0
 	for i := range g.U {
 		g.U[i].O = len(days[g.U[i].R])
-		sum += g.U[i].O
 	}
-	if e.Count > sum {
+	// Count holds the live (non-history) sightings only (curate's
+	// HistoryFreeOccurrences), so only live unit-days answer for it: a history
+	// row never hides a truncated live sighting.
+	if sum := len(liveDays); e.Count > sum {
 		g.Tr = e.Count - sum
 	}
-	if allBorn && g.Tr == 0 {
+	if allBorn && g.Tr == 0 && !skippedLive {
 		k.B = born
 		k, _, _ = NormalizeClaimKey(k, firstDay)
 	} else {

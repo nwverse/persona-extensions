@@ -84,6 +84,13 @@
     {"evidence": [
       {"source": "S1", "ref": "chats/synth-c1", "day": "2026-12-01", "n": 3, "quote": "ignored by the digest"},
       {"source": "S3", "ref": "agents/synth-a1", "day": "2026-12-02", "seq": 7, "workspace": "project-alpha"}
-    ], "seen": "e1-fa56d8381fc8a9d3"}
+    ], "seen": "e1-fa56d8381fc8a9d3"},
+    {"evidence": [
+      {"source": " S3 ", "ref": "agents/synth-a1  ", "day": " 2026-12-02", "seq": 7},
+      {"source": "S1", "ref": " chats/synth-c1", "day": "2026-12-01 ", "n": 3}
+    ], "seen": "e1-fa56d8381fc8a9d3"},
+    {"evidence": [
+      {"source": "S1", "ref": "Chats/synth-c9", "day": "2026-12-05"}
+    ], "seen": "e1-5ea71482e4c93b77"}
   ]
 }
