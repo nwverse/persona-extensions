@@ -160,7 +160,7 @@ func fixedImportClock(t *testing.T) {
 	t.Cleanup(func() { applicabilityImportNow = old })
 }
 
-func entryRow(t *testing.T, rep *applicabilityImportReport, id string) applicabilityImportEntryRow {
+func applicabilityEntryRow(t *testing.T, rep *applicabilityImportReport, id string) applicabilityImportEntryRow {
 	t.Helper()
 	for _, r := range rep.Entries {
 		if r.Entry == id {
@@ -171,8 +171,8 @@ func entryRow(t *testing.T, rep *applicabilityImportReport, id string) applicabi
 	return applicabilityImportEntryRow{}
 }
 
-// 前4: the dry run writes nothing, reports before/after, and matches the
-// expectation (6-style hides, nothing else goes from shown to hidden, the
+// Import: the dry run writes nothing, reports before/after, and matches the
+// expectation (the intended hides, nothing else goes from shown to hidden, the
 // hard-boundary stand-ins unaffected).
 func TestApplicabilityImportDryRunWritesNothing(t *testing.T) {
 	fixedImportClock(t)
@@ -203,17 +203,17 @@ func TestApplicabilityImportDryRunWritesNothing(t *testing.T) {
 	if strings.Join(hidden, ",") != "synth-51,synth-55,synth-60,synth-69" {
 		t.Fatalf("shown_to_hidden = %v", hidden)
 	}
-	if r := entryRow(t, rep, "synth-60"); !r.Before.Shown || r.After.Shown || r.After.Reason != string(settle.HidePlaceCorrected) || !r.Changed {
+	if r := applicabilityEntryRow(t, rep, "synth-60"); !r.Before.Shown || r.After.Shown || r.After.Reason != string(settle.HidePlaceCorrected) || !r.Changed {
 		t.Fatalf("synth-60 row = %+v", r)
 	}
-	if r := entryRow(t, rep, "synth-51"); r.After.Shown || r.After.Reason != string(settle.HideActorCorrected) {
+	if r := applicabilityEntryRow(t, rep, "synth-51"); r.After.Shown || r.After.Reason != string(settle.HideActorCorrected) {
 		t.Fatalf("synth-51 must be hidden in the main conversation by the actor narrowing: %+v", r)
 	}
-	if r := entryRow(t, rep, "synth-62"); !r.After.Shown || r.Changed {
+	if r := applicabilityEntryRow(t, rep, "synth-62"); !r.After.Shown || r.Changed {
 		t.Fatalf("synth-62 (worker-only narrowing) must stay shown in the main conversation: %+v", r)
 	}
 	for _, id := range []string{"synth-hard-a", "synth-hard-b"} {
-		if r := entryRow(t, rep, id); !r.Before.Shown || !r.After.Shown {
+		if r := applicabilityEntryRow(t, rep, id); !r.Before.Shown || !r.After.Shown {
 			t.Fatalf("%s must be unaffected: %+v", id, r)
 		}
 	}
@@ -233,7 +233,7 @@ func TestApplicabilityImportDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-// 前4: the same input run twice writes once.
+// Import: the same input run twice writes once.
 func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 	fixedImportClock(t)
 	dir := buildApplicabilityImportFixture(t)
@@ -304,7 +304,7 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 	}
 }
 
-// 前4 and 前5: a revoke only appends and restores the earlier result; a
+// Import and pairs: a revoke only appends and restores the earlier result; a
 // pair revoke only appends to the pair file; repeating a revoke writes
 // nothing.
 func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
@@ -330,7 +330,7 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := entryRow(t, dry, "synth-60"); r.Before.Shown || !r.After.Shown || dry.Mode != "revoke_dry_run" {
+	if r := applicabilityEntryRow(t, dry, "synth-60"); r.Before.Shown || !r.After.Shown || dry.Mode != "revoke_dry_run" {
 		t.Fatalf("dry revoke row %+v mode %s", r, dry.Mode)
 	}
 	if b, _ := os.ReadFile(store.ApplicabilityCorrectionsPath(dir)); !bytes.Equal(b, logBefore) {
@@ -348,7 +348,7 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 	if !bytes.HasPrefix(logAfter, logBefore) || bytes.Count(logAfter, []byte("\n")) != bytes.Count(logBefore, []byte("\n"))+1 {
 		t.Fatal("revoke must append exactly one line and keep every earlier byte")
 	}
-	if r := entryRow(t, rv, "synth-60"); !r.After.Shown {
+	if r := applicabilityEntryRow(t, rv, "synth-60"); !r.After.Shown {
 		t.Fatalf("synth-60 must be carried again after the revoke: %+v", r)
 	}
 
@@ -384,7 +384,7 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 	}
 }
 
-// 前4: a user line without a main-conversation, phone or relayed basis
+// Import: a user line without a main-conversation, phone or relayed basis
 // refuses the whole batch; so do unknown fields, periodic lines, a reading
 // revoke of a user line, and an entry that is not in the state.
 func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {

@@ -1,16 +1,22 @@
 package settle
 
-// RED-PHASE STUB: behavior not implemented yet.
-
 import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
+	"strings"
+	"unicode/utf8"
 )
 
-// This file is the E6 persisted form of the applicability corrections that the
-// E1 replay (applicability_corrections.go) computes over: the JSONL line
+// This file is the persisted form of the applicability corrections that the
+// replay in applicability_corrections.go computes over: the JSONL line
 // format of applicability-corrections.jsonl, its validation, a tolerant
 // decoder, and the per-group selection that turns the log into the ordered
-// []ApplicabilityCorrection E1 takes. It is a separate family member of the
+// []ApplicabilityCorrection ComputeApplicability takes. It is a separate family member of the
 // fact correction log (corrections.go) with its own file: the fact log
 // requires a slot on every line and its readers count unreadable lines, so
 // the two never share a file. Durable I/O and locking live in internal/store.
@@ -102,37 +108,95 @@ type ApplicabilityLogIssue struct {
 
 // Error implements error.
 func (e ApplicabilityLogIssue) Error() string {
-	return ""
+	return fmt.Sprintf("applicability-corrections.jsonl line %d: %s", e.Line, e.Reason)
 }
 
 // ApplicabilityLogEventID derives the content id of an event from every
 // field except id and at: the same fact recorded twice gets the same id,
 // which is how re-runs deduplicate.
 func ApplicabilityLogEventID(ev ApplicabilityLogEvent) string {
-	return ""
+	ev.ID = ""
+	ev.At = ""
+	if ev.V == 0 {
+		ev.V = ApplicabilityLogVersion
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		// Every field is a plain string/bool/int; Marshal cannot fail.
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return ApplicabilityLogIDPrefix + hex.EncodeToString(sum[:16])
 }
 
 // FinalizeApplicabilityLogEvent fills the format version (when unset) and the
 // content id. Callers build an event, finalize it, then append it.
 func FinalizeApplicabilityLogEvent(ev ApplicabilityLogEvent) ApplicabilityLogEvent {
+	if ev.V == 0 {
+		ev.V = ApplicabilityLogVersion
+	}
+	ev.ID = ApplicabilityLogEventID(ev)
 	return ev
 }
 
 // ApplicabilityBasisKindAllowed reports whether a basis kind may back a line
 // of the given grade.
 func ApplicabilityBasisKindAllowed(by ApplicabilityLogBy, kind string) bool {
+	switch by {
+	case ApplicabilityByUser:
+		return kind == BasisUserSaid || kind == BasisPhoneConfirmed || kind == BasisSupervisorRelayed
+	case ApplicabilityByReading:
+		return kind == BasisDraftRuling
+	case ApplicabilityByPeriodic:
+		return kind == BasisPeriodicSuggestion
+	}
 	return false
 }
 
 // ValidApplicabilityLogBy reports whether by is one of the three grades.
 func ValidApplicabilityLogBy(by ApplicabilityLogBy) bool {
+	switch by {
+	case ApplicabilityByUser, ApplicabilityByReading, ApplicabilityByPeriodic:
+		return true
+	}
 	return false
 }
 
 // ValidateApplicabilityBasis checks a basis against its grade. It returns a
 // reason, or "" when valid.
 func ValidateApplicabilityBasis(by ApplicabilityLogBy, b ApplicabilityBasis) string {
+	kind := strings.TrimSpace(b.Kind)
+	if kind == "" {
+		return "missing required field: basis.kind"
+	}
+	if !ApplicabilityBasisKindAllowed(by, kind) {
+		return fmt.Sprintf("basis.kind %q is not allowed for by %q", kind, by)
+	}
+	if strings.TrimSpace(b.Ref) == "" {
+		return "missing required field: basis.ref"
+	}
+	if !isISODay(strings.TrimSpace(b.Day)) {
+		return "basis.day must be YYYY-MM-DD"
+	}
+	if b.N < 0 {
+		return "basis.n must not be negative"
+	}
 	return ""
+}
+
+func isISODay(s string) bool {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	for i, ch := range s {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateApplicabilityLogEvent checks the line format of one event (what the
@@ -140,6 +204,84 @@ func ValidateApplicabilityBasis(by ApplicabilityLogBy, b ApplicabilityBasis) str
 // lines are well-formed here; they are refused on append and skipped on
 // selection.
 func ValidateApplicabilityLogEvent(ev ApplicabilityLogEvent) string {
+	switch {
+	case ev.V == 0:
+		return "missing required field: v"
+	case ev.V < 0:
+		return fmt.Sprintf("invalid version %d", ev.V)
+	case ev.V > ApplicabilityLogVersion:
+		return fmt.Sprintf("unsupported version %d", ev.V)
+	}
+	if strings.TrimSpace(ev.ID) == "" {
+		return "missing required field: id"
+	}
+	if !strings.HasPrefix(ev.ID, ApplicabilityLogIDPrefix) {
+		return fmt.Sprintf("id must start with %q", ApplicabilityLogIDPrefix)
+	}
+	if strings.TrimSpace(ev.At) == "" {
+		return "missing required field: at"
+	}
+	switch ev.Type {
+	case ApplicabilityNotHere, ApplicabilityHereToo, ApplicabilityRevoke:
+	default:
+		return fmt.Sprintf("unknown type %q", ev.Type)
+	}
+	if !ValidApplicabilityLogBy(ev.By) {
+		return fmt.Sprintf("unknown by %q", ev.By)
+	}
+	if strings.TrimSpace(ev.Group) == "" {
+		return "missing required field: group"
+	}
+	if reason := ValidateApplicabilityBasis(ev.By, ev.Basis); reason != "" {
+		return reason
+	}
+	if n := utf8.RuneCountInString(ev.Reason); n > MaxApplicabilityReasonRunes {
+		return fmt.Sprintf("reason exceeds %d runes (got %d)", MaxApplicabilityReasonRunes, n)
+	}
+
+	if ev.Type == ApplicabilityRevoke {
+		if strings.TrimSpace(ev.Revokes) == "" {
+			return "revoke_applicability requires revokes"
+		}
+		if ev.Dimension != "" || ev.Place != nil || ev.Actor != "" || ev.All {
+			return "revoke_applicability carries no dimension, place, actor or all"
+		}
+		return ""
+	}
+	if ev.Revokes != "" {
+		return "only revoke_applicability carries revokes"
+	}
+	switch ev.Dimension {
+	case CorrectionDimensionPlace:
+		if ev.Actor != "" {
+			return "a place event carries no actor"
+		}
+		hasPlace := ev.Place != nil && !placeEmpty(*ev.Place)
+		if hasPlace == ev.All {
+			return "a place event names exactly one of place or all"
+		}
+		if hasPlace && strings.TrimSpace(ev.Place.System) == "" {
+			return "place.system is required"
+		}
+	case CorrectionDimensionActor:
+		if ev.Place != nil {
+			return "an actor event carries no place"
+		}
+		hasActor := ev.Actor != ""
+		if hasActor == ev.All {
+			return "an actor event names exactly one of actor or all"
+		}
+		if hasActor && !isKnownActorRole(ev.Actor) {
+			return fmt.Sprintf("unknown actor %q", ev.Actor)
+		}
+	case "":
+		return "missing required field: dimension"
+	default:
+		return fmt.Sprintf("unknown dimension %q", ev.Dimension)
+	}
+	if ev.By == ApplicabilityByReading && ev.Type == ApplicabilityHereToo && ev.All {
+		return "a reading cannot widen a whole dimension"
+	}
 	return ""
 }
 
@@ -147,12 +289,29 @@ func ValidateApplicabilityLogEvent(ev ApplicabilityLogEvent) string {
 // line format, a writable grade (periodic is refused), and an id that matches
 // the content.
 func ValidateApplicabilityLogAppend(ev ApplicabilityLogEvent) string {
+	if reason := ValidateApplicabilityLogEvent(ev); reason != "" {
+		return reason
+	}
+	if ev.By == ApplicabilityByPeriodic {
+		return "periodic lines are suggestions and are not written to the correction log"
+	}
+	if want := ApplicabilityLogEventID(ev); ev.ID != want {
+		return fmt.Sprintf("id %q does not match the event content (want %q)", ev.ID, want)
+	}
 	return ""
 }
 
 // EncodeApplicabilityLogEvent writes one event as a single compact JSON line
 // followed by '\n'. Encoding the same event twice yields identical bytes.
 func EncodeApplicabilityLogEvent(w io.Writer, ev ApplicabilityLogEvent) error {
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("encode applicability correction %q: %w", ev.ID, err)
+	}
+	b = append(b, '\n')
+	if _, err := w.Write(b); err != nil {
+		return fmt.Errorf("write applicability correction %q: %w", ev.ID, err)
+	}
 	return nil
 }
 
@@ -161,7 +320,32 @@ func EncodeApplicabilityLogEvent(w io.Writer, ev ApplicabilityLogEvent) error {
 // invalid line (bad JSON, unknown version, unknown type or grade, missing
 // fields). Blank lines are skipped. It never panics.
 func DecodeApplicabilityLog(r io.Reader) ([]ApplicabilityLogEvent, []ApplicabilityLogIssue) {
-	return nil, nil
+	events := make([]ApplicabilityLogEvent, 0)
+	issues := make([]ApplicabilityLogIssue, 0)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		raw := bytes.TrimSpace(scanner.Bytes())
+		if len(raw) == 0 {
+			continue
+		}
+		var ev ApplicabilityLogEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			issues = append(issues, ApplicabilityLogIssue{Line: lineNo, Reason: "invalid JSON: " + err.Error()})
+			continue
+		}
+		if reason := ValidateApplicabilityLogEvent(ev); reason != "" {
+			issues = append(issues, ApplicabilityLogIssue{Line: lineNo, Reason: reason})
+			continue
+		}
+		events = append(events, ev)
+	}
+	if err := scanner.Err(); err != nil {
+		issues = append(issues, ApplicabilityLogIssue{Line: lineNo + 1, Reason: "scanner error: " + err.Error()})
+	}
+	return events, issues
 }
 
 // ApplicabilityGroupOf maps an entry id to its same-text group with the
@@ -169,13 +353,17 @@ func DecodeApplicabilityLog(r io.Reader) ([]ApplicabilityLogEvent, []Applicabili
 // suffix rule belongs to the merge package; a nil function means an entry is
 // its own group.
 func ApplicabilityGroupOf(entryID string, groupOf func(string) string) string {
-	return ""
+	id := strings.TrimSpace(entryID)
+	if groupOf == nil {
+		return id
+	}
+	return strings.TrimSpace(groupOf(id))
 }
 
 // ApplicabilitySelectStats counts what the selection left out for one group.
 type ApplicabilitySelectStats struct {
 	Group string `json:"group"`
-	// Selected is the number of events handed to E1.
+	// Selected is the number of events handed to the replay.
 	Selected int `json:"selected"`
 	// Periodic counts periodic-grade lines skipped.
 	Periodic int `json:"periodic"`
@@ -188,11 +376,62 @@ type ApplicabilitySelectStats struct {
 // entryID, ready to pass as the corrections argument of
 // ApplicabilityFromEntry. Events are filtered to the group, periodic lines
 // and reading revokes of user events are dropped (and counted), then ordered
-// reading first and user last, each keeping its file order. Because E1 lets a
+// reading first and user last, each keeping its file order. Because the replay lets a
 // later event override an earlier one, this order makes every user event win
-// over every reading without changing E1. User lines are passed with
+// over every reading without changing the replay. User lines are passed with
 // DirectUser=true.
 func SelectApplicabilityCorrections(events []ApplicabilityLogEvent, entryID string, groupOf func(string) string) ([]ApplicabilityCorrection, ApplicabilitySelectStats) {
-	return nil, ApplicabilitySelectStats{}
+	group := ApplicabilityGroupOf(entryID, groupOf)
+	stats := ApplicabilitySelectStats{Group: group}
+	out := make([]ApplicabilityCorrection, 0)
+	if group == "" {
+		return out, stats
+	}
+	byID := make(map[string]ApplicabilityLogBy, len(events))
+	for _, ev := range events {
+		if _, seen := byID[ev.ID]; !seen {
+			byID[ev.ID] = ev.By
+		}
+	}
+	var reading, user []ApplicabilityCorrection
+	for _, ev := range events {
+		if strings.TrimSpace(ev.Group) != group {
+			continue
+		}
+		switch ev.By {
+		case ApplicabilityByPeriodic:
+			stats.Periodic++
+			continue
+		case ApplicabilityByReading:
+			if ev.Type == ApplicabilityRevoke && byID[strings.TrimSpace(ev.Revokes)] == ApplicabilityByUser {
+				stats.ReadingRevokesUser++
+				continue
+			}
+			reading = append(reading, toApplicabilityCorrection(ev))
+		case ApplicabilityByUser:
+			user = append(user, toApplicabilityCorrection(ev))
+		}
+	}
+	out = append(out, reading...)
+	out = append(out, user...)
+	stats.Selected = len(out)
+	return out, stats
 }
 
+func toApplicabilityCorrection(ev ApplicabilityLogEvent) ApplicabilityCorrection {
+	c := ApplicabilityCorrection{
+		ID:         ev.ID,
+		At:         ev.At,
+		Type:       ev.Type,
+		Dimension:  ev.Dimension,
+		Revokes:    ev.Revokes,
+		Actor:      ev.Actor,
+		All:        ev.All,
+		DirectUser: ev.By == ApplicabilityByUser,
+	}
+	if ev.Place != nil {
+		p := *ev.Place
+		c.Place = &p
+	}
+	return c
+}

@@ -1,6 +1,6 @@
 package settle
 
-// Synthetic, offline tests for the E6 applicability correction log format
+// Synthetic, offline tests for the applicability correction log format
 // (applicability_log.go). Every id, group, place and reference is an invented
 // placeholder; no real entry or message appears here.
 
@@ -53,7 +53,7 @@ func synthSameTextGroup(id string) string {
 	return id
 }
 
-// 前1: the same event encodes to identical bytes twice, and every fixture line
+// Format: the same event encodes to identical bytes twice, and every fixture line
 // survives decode -> encode byte for byte (fixed field order, compact JSON).
 func TestApplicabilityLogEncodeTwiceIdentical(t *testing.T) {
 	ev := synthUserNotHere("synth-g1", Place{System: "persona", Project: "project-alpha"}, "chats/synth-main-1")
@@ -96,7 +96,7 @@ func TestApplicabilityLogEncodeTwiceIdentical(t *testing.T) {
 	}
 }
 
-// 前1: the id is derived from content only (not at), so a re-run of the same
+// Format: the id is derived from content only (not at), so a re-run of the same
 // fact dedups, while any content change gives a new id.
 func TestApplicabilityLogEventIDContentDerived(t *testing.T) {
 	a := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
@@ -128,7 +128,7 @@ func TestApplicabilityLogEventIDContentDerived(t *testing.T) {
 	}
 }
 
-// 前1: a bad line, an unknown version, an unknown type and an unknown grade
+// Format: a bad line, an unknown version, an unknown type and an unknown grade
 // each give one issue with their line number; every other line still reads.
 func TestApplicabilityLogTolerantRead(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "applicability_log", "mixed.jsonl"))
@@ -173,7 +173,7 @@ func TestApplicabilityLogTolerantRead(t *testing.T) {
 	}
 }
 
-// 前1: values outside the three grades are refused, periodic lines are
+// Format: values outside the three grades are refused, periodic lines are
 // refused on append, and each grade only accepts its own basis kinds.
 func TestApplicabilityLogRejectsUnknownGradesAndBases(t *testing.T) {
 	base := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
@@ -224,7 +224,7 @@ func TestApplicabilityLogRejectsUnknownGradesAndBases(t *testing.T) {
 	}
 }
 
-// 前1: the shape rules of one line.
+// Format: the shape rules of one line.
 func TestApplicabilityLogShapeRules(t *testing.T) {
 	good := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
 	mutate := func(f func(*ApplicabilityLogEvent)) ApplicabilityLogEvent {
@@ -283,8 +283,8 @@ func TestApplicabilityLogShapeRules(t *testing.T) {
 	}
 }
 
-// 前3: within a group, reading lines go first and user lines last, so a user
-// narrowing wins over a later reading widening; user lines reach E1 as direct
+// Selection: within a group, reading lines go first and user lines last, so a user
+// narrowing wins over a later reading widening; user lines reach the replay as direct
 // statements.
 func TestSelectReadingBeforeUser(t *testing.T) {
 	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
@@ -319,7 +319,7 @@ func TestSelectReadingBeforeUser(t *testing.T) {
 	}
 }
 
-// 前3: periodic lines never reach E1, and a reading revoke of a user line is
+// Selection: periodic lines never reach the replay, and a reading revoke of a user line is
 // dropped (and counted) so the user line stays in force.
 func TestSelectSkipsPeriodicAndReadingRevokeOfUser(t *testing.T) {
 	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
@@ -363,7 +363,7 @@ func TestSelectSkipsPeriodicAndReadingRevokeOfUser(t *testing.T) {
 	}
 }
 
-// 前3: a correction recorded on a group reaches every sibling of the group,
+// Selection: a correction recorded on a group reaches every sibling of the group,
 // whether it was recorded through the original id or a split sibling id.
 func TestSelectSameTextGroupSiblings(t *testing.T) {
 	viaSibling := synthUserNotHere(ApplicabilityGroupOf("synth-g1-ap2", synthSameTextGroup), Place{System: "persona"}, "chats/synth-main-1")

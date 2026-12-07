@@ -1,6 +1,6 @@
 package store
 
-// Synthetic, offline tests for the E6 applicability correction and pair files
+// Synthetic, offline tests for the applicability correction and pair files
 // (applicability_corrections.go), including the five-step replay of design
 // 3.4. Every id, group, place and reference is an invented placeholder.
 
@@ -108,7 +108,7 @@ func factCorrectionsSnapshot(t *testing.T, dir string) ([]byte, []byte) {
 	return readFileOrEmpty(t, CorrectionsPath(dir)), read
 }
 
-// 前2: concurrent appends never lose or interleave a line.
+// Store: concurrent appends never lose or interleave a line.
 func TestApplicabilityAppendConcurrentNoLoss(t *testing.T) {
 	dir := t.TempDir()
 	const workers, per = 12, 6
@@ -149,7 +149,7 @@ func TestApplicabilityAppendConcurrentNoLoss(t *testing.T) {
 	mustPerm0600(t, ApplicabilityCorrectionsPath(dir))
 }
 
-// 前2: an existing file with broader bits is tightened to 0600 on append.
+// Store: an existing file with broader bits is tightened to 0600 on append.
 func TestApplicabilityAppendTightensPermissions(t *testing.T) {
 	dir := t.TempDir()
 	for _, path := range []string{ApplicabilityCorrectionsPath(dir), ApplicabilityPairsPath(dir)} {
@@ -172,7 +172,7 @@ func TestApplicabilityAppendTightensPermissions(t *testing.T) {
 	mustPerm0600(t, ApplicabilityPairsPath(dir))
 }
 
-// 前2: a missing file reads as empty, without error and without creating it.
+// Store: a missing file reads as empty, without error and without creating it.
 func TestApplicabilityLoadMissingIsEmpty(t *testing.T) {
 	dir := t.TempDir()
 	events, issues, err := LoadApplicabilityCorrections(dir)
@@ -188,7 +188,7 @@ func TestApplicabilityLoadMissingIsEmpty(t *testing.T) {
 	}
 }
 
-// 前2: an invalid event refuses the whole batch; a known id is skipped; a
+// Store: an invalid event refuses the whole batch; a known id is skipped; a
 // periodic line is never written.
 func TestApplicabilityAppendValidatesAndDedups(t *testing.T) {
 	dir := t.TempDir()
@@ -226,7 +226,7 @@ func TestApplicabilityAppendValidatesAndDedups(t *testing.T) {
 	}
 }
 
-// 前2: the applicability files never touch corrections.jsonl or what its
+// Store: the applicability files never touch corrections.jsonl or what its
 // readers load from it.
 func TestApplicabilityFilesLeaveFactCorrectionsUnchanged(t *testing.T) {
 	dir := t.TempDir()
@@ -283,7 +283,7 @@ func synthPair(t *testing.T, a, b string) ApplicabilityPairEvent {
 	})
 }
 
-// 前5: a pair names both groups as they are, its id does not depend on input
+// Pairs: a pair names both groups as they are, its id does not depend on input
 // order, and revoking it only appends.
 func TestApplicabilityPairsAppendAndRevoke(t *testing.T) {
 	dir := t.TempDir()
@@ -391,14 +391,14 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 	sibling := synthLegacyGlobalSeedEntry("synth-60-ap1")
 	path := ApplicabilityCorrectionsPath(dir)
 
-	// ① Empty log: carried in the main conversation, with its source note.
+	// Step 1: Empty log: carried in the main conversation, with its source note.
 	step1, m1 := replayFromFile(t, dir, original, synthMainSession)
 	if !m1.Shown || !m1.Cite {
 		t.Fatalf("step 1: want shown with a source note, got %+v", m1)
 	}
 	file1 := readFileOrEmpty(t, path)
 
-	// ② One user "not applicable" at this system: hidden in the main
+	// Step 2: One user "not applicable" at this system: hidden in the main
 	// conversation and in a project leader session, reason corrected.
 	narrow := synthApplicabilityEvent(settle.ApplicabilityGroupOf(original.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-main-60")
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{narrow}); err != nil {
@@ -412,7 +412,7 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 	file2 := readFileOrEmpty(t, path)
 	mustPerm0600(t, path)
 
-	// ③ A revoke: the result is byte-identical to step ①.
+	// Step 3: A revoke: the result is byte-identical to step 1.
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{synthApplicabilityRevoke(narrow, "relay/synth-60")}); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 	file3 := readFileOrEmpty(t, path)
 	mustPerm0600(t, path)
 
-	// ④ Append-only: each file is a prefix of the next; the fact correction
+	// Step 4: Append-only: each file is a prefix of the next; the fact correction
 	// log and its readers did not change at any step.
 	if !bytes.HasPrefix(file2, file1) || !bytes.HasPrefix(file3, file2) || len(file3) <= len(file2) || len(file2) <= len(file1) {
 		t.Fatalf("step 4: the log was not append-only:\n1=%q\n2=%q\n3=%q", file1, file2, file3)
@@ -433,7 +433,7 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 		t.Fatal("step 4: corrections.jsonl or its readers changed")
 	}
 
-	// ⑤ The same narrowing recorded through the split sibling id hides the
+	// Step 5: The same narrowing recorded through the split sibling id hides the
 	// original id too (one group), while an unrelated entry stays carried.
 	dir5 := t.TempDir()
 	viaSibling := synthApplicabilityEvent(settle.ApplicabilityGroupOf(sibling.ID, synthApplicabilityGroup), settle.Place{System: settle.SystemPersona}, "chats/synth-main-60")
