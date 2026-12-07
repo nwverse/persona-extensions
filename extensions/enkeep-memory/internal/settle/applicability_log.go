@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -261,12 +260,31 @@ func userBasisOrigin(b ApplicabilityBasis) string {
 	return ""
 }
 
+// isISODay reports whether s is a calendar day spelled YYYY-MM-DD. It is
+// written out by hand because this package reads no clock.
 func isISODay(s string) bool {
-	if len(s) != 10 {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
 		return false
 	}
-	_, err := time.Parse("2006-01-02", s)
-	return err == nil
+	num := func(part string) int {
+		n := 0
+		for _, ch := range part {
+			if ch < '0' || ch > '9' {
+				return -1
+			}
+			n = n*10 + int(ch-'0')
+		}
+		return n
+	}
+	year, month, day := num(s[:4]), num(s[5:7]), num(s[8:])
+	if year < 1 || month < 1 || month > 12 || day < 1 {
+		return false
+	}
+	days := [...]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}[month-1]
+	if month == 2 && year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+		days = 29
+	}
+	return day <= days
 }
 
 // ValidateApplicabilityLogEvent checks the line format of one event (what the
