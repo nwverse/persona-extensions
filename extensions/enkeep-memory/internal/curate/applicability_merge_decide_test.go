@@ -834,3 +834,13 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		}
 	})
 }
+
+func vtEqual(a, b *entry.ValidTime) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.F == b.F && a.T == b.T && a.P == b.P && a.B == b.B
+}

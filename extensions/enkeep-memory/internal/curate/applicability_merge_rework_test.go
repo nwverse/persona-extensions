@@ -82,7 +82,7 @@ func TestColdTierSettleSubsetStreamingModes(t *testing.T) {
 			Members: []string{"act-cold-m1", "act-cold-m2"}, First: "2026-08-01", Last: "2026-08-05", Count: 2,
 			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
 		}
-		// Second class whose cold member is born on an explicit-global channel (SelfReport).
+		// Second class mixing a cold concrete member (act-cold-m1) with a live explicit-global birth-channel member (SelfReport).
 		st.S.Entries["act-cold-eg"] = &entry.Entry{
 			ID: "act-cold-eg", Facet: entry.Interaction, Grain: entry.Action,
 			Text: "Explicit global cold member", Status: entry.Candidate, Origin: entry.SelfReport,
