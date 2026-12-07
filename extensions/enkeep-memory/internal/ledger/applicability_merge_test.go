@@ -327,12 +327,12 @@ func TestLedgerSemanticMergeSuggestOnlyUnderOnAndShadowTelemetry(t *testing.T) {
 		s := NewState()
 		s.Rules["lr-keep"] = &LedgerRule{
 			ID: "lr-keep", Kind: KindRule, Scope: "project:ProjectAlpha", Status: StatusActive,
-			Text: "When editing shared config in ProjectAlpha, present a rollback plan first.",
+			Text:   "When editing shared config in ProjectAlpha, present a rollback plan first.",
 			Origin: OriginUserAuthored, EvidenceIDs: []string{"e-1"}, FirstSeen: "2026-11-10", LastEvidenceAt: "2026-12-01",
 		}
 		s.Rules["lr-drop"] = &LedgerRule{
 			ID: "lr-drop", Kind: KindRule, Scope: "project:ProjectBeta", Status: StatusActive,
-			Text: "Before changing staging config in ProjectBeta, present rollback instructions.",
+			Text:   "Before changing staging config in ProjectBeta, present rollback instructions.",
 			Origin: OriginUserAuthored, EvidenceIDs: []string{"e-2"}, FirstSeen: "2026-11-12", LastEvidenceAt: "2026-12-02",
 		}
 		m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, _ mapInput) (string, error) {

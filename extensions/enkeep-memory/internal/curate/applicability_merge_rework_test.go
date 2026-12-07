@@ -565,7 +565,9 @@ func TestEvidenceDedupAndClassMergeNoMemberCopy(t *testing.T) {
 	bare := entry.Evidence{Source: entry.SrcAssistant, Ref: "chats/q1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}
 	quoted := entry.Evidence{Source: entry.SrcAssistant, Ref: "chats/q1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "Keep rollback notes", Authority: entry.AuthDirectSelfStatement}
 	merged := mergeEvidenceDedupSorted([]entry.Evidence{bare}, []entry.Evidence{quoted})
-	if !slices.ContainsFunc(merged, func(ev entry.Evidence) bool { return ev.Quote == "Keep rollback notes" && ev.Authority == entry.AuthDirectSelfStatement }) {
+	if !slices.ContainsFunc(merged, func(ev entry.Evidence) bool {
+		return ev.Quote == "Keep rollback notes" && ev.Authority == entry.AuthDirectSelfStatement
+	}) {
 		t.Fatalf("mergeEvidenceDedupSorted dropped quoted/direct-authority row: %+v", merged)
 	}
 

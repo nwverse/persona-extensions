@@ -155,7 +155,7 @@ func TestApplicabilityMergeCurateExtraBaselineGolden(t *testing.T) {
 			Text: "Verify rollback checklist before production rollout", Situation: "Production deploy", Choice: "Confirm rollback steps",
 			Status: entry.Stable, Origin: entry.Behavior, Count: 2, First: "2026-11-22", Last: "2026-12-02",
 			ActiveDays: []string{"2026-11-22", "2026-12-02"},
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true, OriginVersion: "daily/21@rules/5",
+			Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true, OriginVersion: "daily/21@rules/5",
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/j4", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "Confirm rollback steps first"}},
 		}
 		c.St.S.Entries["abs-ext"] = &entry.Entry{
@@ -194,7 +194,7 @@ func TestApplicabilityMergeCurateExtraBaselineGolden(t *testing.T) {
 			Text: "Show diff summary first general", Status: entry.Stable, Origin: entry.Behavior,
 			Parent: "cls-from", First: "2026-11-15", Last: "2026-11-15", Count: 1,
 			OriginVersion: "daily/21@rules/5",
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+			Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/cm2", Day: "2026-11-15", Who: entry.WhoSelf, Role: "user", Quote: "Show diff summary first"}},
 		}
 		c.St.S.Entries["act-cnt"] = &entry.Entry{
@@ -295,7 +295,7 @@ func TestApplicabilityMergeCurateExtraBaselineGolden(t *testing.T) {
 			Text: "Attach rollback plan step 2", Status: entry.Candidate, Origin: entry.Behavior,
 			Parent: "cls-rec", First: "2026-11-20", Last: "2026-11-20", Count: 1,
 			OriginVersion: "daily/21@rules/5",
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+			Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/sr2", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback plan"}},
 		}
 		clsRec := &entry.Entry{
