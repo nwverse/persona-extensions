@@ -183,7 +183,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		// Seed a guardrail entry for portrait and a contract entry for overview.
 		a.c.St.S.Entries["pe-guard-app"] = &entry.Entry{
 			ID: "pe-guard-app", Facet: entry.Persona, Grain: entry.Class, Type: "boundary",
-			Text: "Do not bring unrelated side topics into technical architecture discussions.",
+			Text:   "Do not bring unrelated side topics into technical architecture discussions.",
 			Status: entry.Stable, Origin: entry.SelfReport, GuardrailExempt: true,
 			OriginSpace: "synth-life", Count: 2, First: "2026-11-10", Last: "2026-12-01",
 			Evidence: []entry.Evidence{{
@@ -196,7 +196,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 			ID: "ov-act-app", Facet: entry.Interaction, Grain: entry.Action,
 			Text: "Show the diff before applying edits", Status: entry.Stable, Origin: entry.SelfReport,
 			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
-			First: "2026-11-10", Last: "2026-11-10", Count: 1,
+			First:  "2026-11-10", Last: "2026-11-10", Count: 1,
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/app-o1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "show the diff before applying"}},
 		}
 		run := &store.Run{ID: "app-run-1", Counts: map[string]int{}}
