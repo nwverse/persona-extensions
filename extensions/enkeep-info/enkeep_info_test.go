@@ -190,7 +190,7 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m["id"] != "enkeep-info" || m["version"] != "0.1.0" {
+	if m["id"] != "enkeep-info" || m["version"] != "0.1.1" {
 		t.Fatalf("identity = %v %v", m["id"], m["version"])
 	}
 	for _, key := range []string{"memory_sources", "prompts", "skills"} {
@@ -243,8 +243,8 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 		t.Fatalf("hub permissions must be omitted: %#v", permissions)
 	}
 	network := permissions["network"].([]any)
-	if len(network) != 0 {
-		t.Fatalf("network allowlist = %#v, want owner-configured host mode", network)
+	if got, want := network, []any{"config:instance_url"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("network allowlist = %#v, want exactly %#v", got, want)
 	}
 }
 

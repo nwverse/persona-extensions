@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "enkeep-info",
   "name": "Enkeep 信息获取",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "只读查询 Enkeep 中可访问的空间、会话元数据和少量可见消息：不提供侧栏、后台同步、写入、运行时控制或附件下载。访问令牌加密保存在 hub，只作为 Bearer 令牌发往你配置的 Enkeep 实例。",
   "publisher": "nwverse",
@@ -48,5 +48,5 @@
     "description": "由 Enkeep 签发的 einfo_ 只读令牌，仅允许访问 /api/v1/info/*；空间范围与可选 allowlist 由该令牌在服务端绑定。不要使用登录 Cookie 或可控制运行时的高权限令牌。",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }
