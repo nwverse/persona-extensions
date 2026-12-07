@@ -547,19 +547,23 @@ func buildRecordingLexicon(st *store.State, budgetBytes int) string {
 	return truncateUTF8AtBytes(terms[0].text, budgetBytes)
 }
 
+// recordingLexNormFn is norm.Q in production; tests replace it to assert normalization call counts.
+var recordingLexNormFn = norm.Q
+
 // collectRecordingLexTerms gathers, de-duplicates and deterministically orders
-// the lexicon candidates.
+// the lexicon candidates. Each live entry in st.Entries and each project term
+// (name, >=2-rune ID, alias) is normalized at most once by inverting the
+// project-vs-entry scan from O(|Projects|*|Entries|*|needles|) to
+// O(|Entries| + |Projects|*|needles|) normalizations.
 func collectRecordingLexTerms(st *store.State) []recordingLexTerm {
 	if st == nil {
 		return nil
 	}
 	byKey := map[string]*recordingLexTerm{}
-	add := func(text string, weight int) {
-		text = strings.TrimSpace(text)
+	addWithKey := func(text, key string, weight int) {
 		if text == "" || utf8.RuneCountInString(text) > maxRecordingLexRunes {
 			return
 		}
-		key := norm.Q(text)
 		if key == "" {
 			key = strings.ToLower(text)
 		}
@@ -574,6 +578,13 @@ func collectRecordingLexTerms(st *store.State) []recordingLexTerm {
 		}
 		byKey[key] = &recordingLexTerm{text: text, weight: weight}
 	}
+	addContact := func(raw string, weight int) {
+		text := strings.TrimSpace(raw)
+		if text == "" || utf8.RuneCountInString(text) > maxRecordingLexRunes {
+			return
+		}
+		addWithKey(text, recordingLexNormFn(text), weight)
+	}
 	// Contacts: the focus roster / address book with names and bound aliases.
 	for _, id := range sortedKeys(st.Contacts) {
 		c := st.Contacts[id]
@@ -586,18 +597,19 @@ func collectRecordingLexTerms(st *store.State) []recordingLexTerm {
 				w += n
 			}
 		}
-		add(c.Name, w)
+		addContact(c.Name, w)
 		for _, alias := range c.Aliases {
-			add(alias, w)
+			addContact(alias, w)
 		}
 	}
-	// Projects: the KB project snapshot the last compile matched exits against.
-	if st.Exits != nil {
-		for _, p := range st.Exits.Projects {
-			w := recordingProjectWeight(st, p)
-			add(p.Name, w)
-			for _, alias := range p.Aliases {
-				add(alias, w)
+	// Projects: score all KB projects in a single inverted pass over live entries.
+	if st.Exits != nil && len(st.Exits.Projects) > 0 {
+		prep, weights := scoreRecordingProjects(st, st.Exits.Projects)
+		for i := range prep {
+			w := weights[i]
+			addWithKey(prep[i].name, prep[i].qName, w)
+			for _, al := range prep[i].aliases {
+				addWithKey(al.text, al.key, w)
 			}
 		}
 	}
@@ -618,18 +630,59 @@ func collectRecordingLexTerms(st *store.State) []recordingLexTerm {
 // this is a sentence fragment, not an entity alias.
 const maxRecordingLexRunes = 40
 
-// recordingProjectWeight scores a project by the number of live entries whose
-// payload references its id, name or aliases (frequency/importance signal).
-func recordingProjectWeight(st *store.State, p entry.KBProject) int {
-	w := 1
-	needles := []string{strings.TrimSpace(p.Name)}
-	if id := strings.TrimSpace(p.ID); utf8.RuneCountInString(id) >= 2 {
-		needles = append(needles, id)
-	}
-	for _, a := range p.Aliases {
-		if a = strings.TrimSpace(a); a != "" {
-			needles = append(needles, a)
+type preparedRecordingSurface struct {
+	text string
+	key  string
+}
+
+type preparedRecordingProject struct {
+	name    string
+	qName   string
+	aliases []preparedRecordingSurface
+	needles []string
+}
+
+// scoreRecordingProjects normalizes every project term once and scans st.Entries once
+// (inverted outer loop), scoring each project by how many live entries reference its
+// name, >=2-rune ID, or aliases.
+func scoreRecordingProjects(st *store.State, projects []entry.KBProject) ([]preparedRecordingProject, []int) {
+	prep := make([]preparedRecordingProject, len(projects))
+	weights := make([]int, len(projects))
+	hasNeedles := false
+	for i, p := range projects {
+		weights[i] = 1
+		seen := make(map[string]struct{}, 2+len(p.Aliases))
+		addNeedle := func(q string) {
+			if q == "" {
+				return
+			}
+			if _, ok := seen[q]; ok {
+				return
+			}
+			seen[q] = struct{}{}
+			prep[i].needles = append(prep[i].needles, q)
+			hasNeedles = true
 		}
+		if name := strings.TrimSpace(p.Name); name != "" {
+			prep[i].name = name
+			prep[i].qName = recordingLexNormFn(name)
+			addNeedle(prep[i].qName)
+		}
+		if id := strings.TrimSpace(p.ID); utf8.RuneCountInString(id) >= 2 {
+			addNeedle(recordingLexNormFn(id))
+		}
+		for _, raw := range p.Aliases {
+			alias := strings.TrimSpace(raw)
+			if alias == "" {
+				continue
+			}
+			qAlias := recordingLexNormFn(alias)
+			addNeedle(qAlias)
+			prep[i].aliases = append(prep[i].aliases, preparedRecordingSurface{text: alias, key: qAlias})
+		}
+	}
+	if !hasNeedles || st == nil || len(st.Entries) == 0 {
+		return prep, weights
 	}
 	for _, e := range st.Entries {
 		if e == nil || e.Deleted {
@@ -647,15 +700,20 @@ func recordingProjectWeight(st *store.State, p entry.KBProject) int {
 			blob.WriteByte('\n')
 			blob.WriteString(sc.Name)
 		}
-		q := norm.Q(blob.String())
-		for _, n := range needles {
-			if n != "" && norm.Q(n) != "" && strings.Contains(q, norm.Q(n)) {
-				w++
-				break
+		q := recordingLexNormFn(blob.String())
+		if q == "" {
+			continue
+		}
+		for i := range prep {
+			for _, qn := range prep[i].needles {
+				if strings.Contains(q, qn) {
+					weights[i]++
+					break
+				}
 			}
 		}
 	}
-	return w
+	return prep, weights
 }
 
 // truncateUTF8AtBytes returns s cut to at most max bytes, backing off any
