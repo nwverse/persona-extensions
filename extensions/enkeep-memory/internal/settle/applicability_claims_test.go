@@ -746,3 +746,18 @@ func TestFoldWhenDiffersByPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldSupersessionIsRecordedAsWider(t *testing.T) {
+	// The wire has no supersession: the everywhere group goes out as any, and
+	// the self-check records that the fold is wider where it is suppressed.
+	off := FoldForWire(ReadClaims(supersessionClaims(t, true, "", "", true), ClaimsContext{ID: "synth-s"}), nil, now15)
+	foldNoViolation(t, "switch off", off)
+	if off.Where.Mode != WireModeAny || len(off.Inexact) != 0 {
+		t.Fatalf("switch off: %+v", off)
+	}
+	on := FoldForWire(readClaims(supersessionClaims(t, true, "", "", true), ClaimsContext{ID: "synth-s"}, true), nil, now15)
+	foldNoViolation(t, "switch on", on)
+	if on.Where.Mode != WireModeAny || !hasReason(on.Inexact, FoldInexactWider) {
+		t.Fatalf("switch on: %+v", on)
+	}
+}
