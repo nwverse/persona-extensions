@@ -734,15 +734,18 @@ func TestApplicabilityPairsTolerantReadAndShapes(t *testing.T) {
 	}
 
 	shapes := map[string]func(*ApplicabilityPairEvent){
-		"no version":          func(e *ApplicabilityPairEvent) { e.V = 0 },
-		"no at":               func(e *ApplicabilityPairEvent) { e.At = "" },
-		"pair with revokes":   func(e *ApplicabilityPairEvent) { e.Revokes = "ap-x" },
-		"revoke with groups":  func(e *ApplicabilityPairEvent) { e.Type = ApplicabilityPairRevokeType; e.Revokes = "ap-x" },
-		"revoke without id":   func(e *ApplicabilityPairEvent) { e.Type = ApplicabilityPairRevokeType; e.A, e.B = "", "" },
-		"user from a draft":   func(e *ApplicabilityPairEvent) { e.By = settle.ApplicabilityByUser },
-		"long reason":         func(e *ApplicabilityPairEvent) { e.Reason = strings.Repeat("r", settle.MaxApplicabilityReasonRunes+1) },
-		"padded id":           func(e *ApplicabilityPairEvent) { e.ID = " " + e.ID },
-		"user from a session": func(e *ApplicabilityPairEvent) { e.By = settle.ApplicabilityByUser; e.Basis = settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S3", Ref: "agents/synth", Day: "2026-12-06"} },
+		"no version":         func(e *ApplicabilityPairEvent) { e.V = 0 },
+		"no at":              func(e *ApplicabilityPairEvent) { e.At = "" },
+		"pair with revokes":  func(e *ApplicabilityPairEvent) { e.Revokes = "ap-x" },
+		"revoke with groups": func(e *ApplicabilityPairEvent) { e.Type = ApplicabilityPairRevokeType; e.Revokes = "ap-x" },
+		"revoke without id":  func(e *ApplicabilityPairEvent) { e.Type = ApplicabilityPairRevokeType; e.A, e.B = "", "" },
+		"user from a draft":  func(e *ApplicabilityPairEvent) { e.By = settle.ApplicabilityByUser },
+		"long reason":        func(e *ApplicabilityPairEvent) { e.Reason = strings.Repeat("r", settle.MaxApplicabilityReasonRunes+1) },
+		"padded id":          func(e *ApplicabilityPairEvent) { e.ID = " " + e.ID },
+		"user from a session": func(e *ApplicabilityPairEvent) {
+			e.By = settle.ApplicabilityByUser
+			e.Basis = settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S3", Ref: "agents/synth", Day: "2026-12-06"}
+		},
 	}
 	for name, f := range shapes {
 		ev := good
