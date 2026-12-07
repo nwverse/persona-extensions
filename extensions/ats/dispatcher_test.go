@@ -2856,3 +2856,236 @@ func TestEffectiveTierPropagatedToAttempt(t *testing.T) {
 		t.Fatalf("attempt ModelTier = %q, want %q", atts[0].ModelTier, TierStandard)
 	}
 }
+
+func TestResolveLauncherSkipsGatewayMissingRequestedModel(t *testing.T) {
+	r := newRig(t)
+	r.worker.launcherSettingsDir = t.TempDir()
+	nasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"cpa/gpt-6.2-sol"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer nasSrv.Close()
+	m4Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"cpa/gpt-6.2-sol"},{"id":"flux/DeepSeek-V4.1-Flash-claude"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer m4Srv.Close()
+
+	writeLauncherSettings(t, r.worker.launcherSettingsDir, "magpie-nas-claude-env-settings.json", `{"env":{"ANTHROPIC_BASE_URL":"`+nasSrv.URL+`"}}`)
+	writeLauncherSettings(t, r.worker.launcherSettingsDir, "magpie-m4-lan-claude-env-settings.json", `{"env":{"ANTHROPIC_BASE_URL":"`+m4Srv.URL+`"}}`)
+	r.cfg.Launcher = testMachine + "=magpie-nas-claude|magpie-m4-lan-claude"
+
+	task := r.enqueue(EnqueueInput{
+		Title:     "DeepSeek dynamic route",
+		AgentType: AgentClaude,
+		Model:     "flux/DeepSeek-V4.1-Flash-claude",
+	})
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateRunning || len(r.hub.created) != 1 || r.hub.created[0].Launcher != "magpie-m4-lan-claude" {
+		t.Fatalf("expected direct selection of magpie-m4-lan-claude, got state=%s created=%+v", got.State, r.hub.created)
+	}
+}
+
+func TestWatchModelUnavailableFailsOverToBackupLauncherAndAlternateMachine(t *testing.T) {
+	t.Run("fails over within same machine to backup launcher", func(t *testing.T) {
+		r := newRig(t)
+		srv404 := httptest.NewServer(http.NotFoundHandler())
+		defer srv404.Close()
+		r.worker.launcherSettingsDir = t.TempDir()
+		writeLauncherSettings(t, r.worker.launcherSettingsDir, "primary-settings.json", `{"base_url":"`+srv404.URL+`"}`)
+		writeLauncherSettings(t, r.worker.launcherSettingsDir, "backup-settings.json", `{"base_url":"`+srv404.URL+`"}`)
+		r.cfg.Launcher = "primary|backup"
+
+		task := r.enqueue(EnqueueInput{Title: "Model failover", AgentType: AgentClaude, Model: "flux/DeepSeek-V4.1-Flash-claude"})
+		r.tick()
+		if got := r.task(task.ID); got.Exec == nil || got.Exec.Launcher != "primary" {
+			t.Fatalf("expected primary first, got %+v", got.Exec)
+		}
+		origRetries := r.task(task.ID).RetriesLeft
+		r.hub.turnFails("session-1", "err-1", "There's an issue with the selected model (flux/DeepSeek-V4.1-Flash-claude). It may not exist or you may not have access to it.")
+		r.tick()
+
+		got := r.task(task.ID)
+		if len(got.Attempts) != 2 || got.Attempts[0].ErrorClass != "model_unavailable" {
+			t.Fatalf("expected attempt 1 model_unavailable, got attempts=%+v", got.Attempts)
+		}
+		if got.State != StateRunning || got.AttemptNo != 2 || got.Exec == nil || got.Exec.Launcher != "backup" || got.RetriesLeft != origRetries {
+			t.Fatalf("expected immediate attempt 2 on backup launcher preserving RetriesLeft, got state=%s attempt=%d retries=%d exec=%+v",
+				got.State, got.AttemptNo, got.RetriesLeft, got.Exec)
+		}
+	})
+
+	t.Run("fails over to another machine with the same launcher", func(t *testing.T) {
+		r := newRig(t)
+		const alternate = "machine-2"
+		r.cfg.Machines = []string{testMachine, alternate}
+		r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
+
+		task := r.enqueue(EnqueueInput{Title: "Model failover across machines", Model: "requested/model"})
+		r.tick()
+		r.hub.turnFails("session-1", "err-1", "There's an issue with the selected model (requested/model).")
+		r.tick()
+
+		got := r.task(task.ID)
+		if len(got.Attempts) != 2 || got.Attempts[0].ErrorClass != "model_unavailable" ||
+			got.State != StateRunning || got.Exec == nil || got.Exec.MachineID != alternate {
+			t.Fatalf("expected immediate model failover to %s, got state=%s attempts=%+v exec=%+v", alternate, got.State, got.Attempts, got.Exec)
+		}
+	})
+
+	t.Run("terminates as config_error when no alternate route exists", func(t *testing.T) {
+		r := newRig(t)
+		srv404 := httptest.NewServer(http.NotFoundHandler())
+		defer srv404.Close()
+		r.worker.launcherSettingsDir = t.TempDir()
+		writeLauncherSettings(t, r.worker.launcherSettingsDir, "primary-settings.json", `{"base_url":"`+srv404.URL+`"}`)
+		r.cfg.Launcher = "primary"
+
+		task := r.enqueue(EnqueueInput{Title: "No alternate route", AgentType: AgentClaude, Model: "missing/model"})
+		r.tick()
+		r.hub.turnFails("session-1", "err-1", "There's an issue with the selected model (missing/model).")
+		r.tick()
+
+		got := r.task(task.ID)
+		if got.State != StateFailed || got.FailureReason != "config_error" {
+			t.Fatalf("expected terminal config_error when all routes lack model, got state=%s reason=%q", got.State, got.FailureReason)
+		}
+	})
+}
+
+func TestWatchAuthExpiredFailsOverToAlternateMachine(t *testing.T) {
+	r := newRig(t)
+	const alternate = "machine-2"
+	r.cfg.Machines = []string{testMachine, alternate}
+	r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
+
+	task := r.enqueue(EnqueueInput{Title: "Auth failover"})
+	r.tick()
+	if got := r.task(task.ID); got.Exec == nil || got.Exec.MachineID != testMachine {
+		t.Fatalf("expected first attempt on %s, got %+v", testMachine, got.Exec)
+	}
+	r.hub.turnFails("session-1", "err-1", "Not logged in · Please run /login")
+	r.tick()
+
+	got := r.task(task.ID)
+	if len(got.Attempts) != 2 || got.Attempts[0].ErrorClass != "machine_auth_error" {
+		t.Fatalf("expected attempt 1 machine_auth_error, got attempts=%+v", got.Attempts)
+	}
+	if got.State != StateRunning || got.AttemptNo != 2 || got.Exec == nil || got.Exec.MachineID != alternate {
+		t.Fatalf("expected immediate attempt 2 on %s, got state=%s attempt=%d exec=%+v", alternate, got.State, got.AttemptNo, got.Exec)
+	}
+}
+
+func TestCreateSessionMissingBinaryFailsOverViaMachineRuntimeError(t *testing.T) {
+	r := newRig(t)
+	const alternate = "machine-2"
+	r.cfg.Machines = []string{testMachine, alternate}
+	r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
+	r.hub.createErr = errors.New(`exec: "claude": executable file not found in $PATH`)
+
+	task := r.enqueue(EnqueueInput{Title: "Runtime failover"})
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateQueued || got.FailureReason != "machine_runtime_error" || got.NotBefore != nil {
+		t.Fatalf("expected machine_runtime_error failover, got state=%s reason=%q notBefore=%v", got.State, got.FailureReason, got.NotBefore)
+	}
+	r.hub.createErr = nil
+	r.tick()
+	got = r.task(task.ID)
+	if got.State != StateRunning || got.AttemptNo != 2 || got.Exec == nil || got.Exec.MachineID != alternate {
+		t.Fatalf("expected attempt 2 on %s, got state=%s attempt=%d exec=%+v", alternate, got.State, got.AttemptNo, got.Exec)
+	}
+}
+
+func TestWatchStartErrorFailsOverToAlternateMachine(t *testing.T) {
+	r := newRig(t)
+	const alternate = "machine-2"
+	r.cfg.Machines = []string{testMachine, alternate}
+	r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
+
+	task := r.enqueue(EnqueueInput{Title: "Startup runtime failover"})
+	r.tick()
+	r.hub.set("session-1", func(s *hubSession) { s.StartError = "claude: command not found" })
+	r.tick()
+
+	got := r.task(task.ID)
+	if len(got.Attempts) != 2 || got.Attempts[0].ErrorClass != "machine_runtime_error" ||
+		got.State != StateRunning || got.Exec == nil || got.Exec.MachineID != alternate {
+		t.Fatalf("expected immediate runtime failover to %s, got state=%s attempts=%+v exec=%+v", alternate, got.State, got.Attempts, got.Exec)
+	}
+}
+
+func TestLauncherCatalogUsesEffectiveTierAfterQuotaDowngrade(t *testing.T) {
+	r := newRig(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"standard-model"}]}`))
+	}))
+	defer srv.Close()
+	r.worker.launcherSettingsDir = t.TempDir()
+	writeLauncherSettings(t, r.worker.launcherSettingsDir, "primary-settings.json", `{"base_url":"`+srv.URL+`"}`)
+	r.cfg.Launcher = "primary"
+	r.cfg.ModelStrong = "strong-model"
+	r.cfg.ModelStandard = "standard-model"
+	if err := r.q.SetQuotaStatus(QuotaStatus{
+		Provider:     "test",
+		RemainingPct: 12,
+		TierRemainingPct: map[string]float64{
+			TierStrong:   10,
+			TierStandard: 50,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	task := r.enqueue(EnqueueInput{Title: "Catalog with quota fallback", Priority: PriorityP1, Difficulty: DifficultyHard})
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateRunning || len(got.Attempts) != 1 || got.Attempts[0].ModelTier != TierStandard ||
+		len(r.hub.created) != 1 || r.hub.created[0].Model != "standard-model" {
+		t.Fatalf("expected a session on the standard tier, got state=%s attempts=%+v created=%+v", got.State, got.Attempts, r.hub.created)
+	}
+}
+
+func TestRateLimitedReroutesImmediatelyWhenAlternateLauncherAvailable(t *testing.T) {
+	srv404 := httptest.NewServer(http.NotFoundHandler())
+	defer srv404.Close()
+	for name, model := range map[string]string{"explicit model": "cpa/gpt-6.2-sol", "launcher default": ""} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.worker.launcherSettingsDir = t.TempDir()
+			writeLauncherSettings(t, r.worker.launcherSettingsDir, "primary-settings.json", `{"base_url":"`+srv404.URL+`"}`)
+			writeLauncherSettings(t, r.worker.launcherSettingsDir, "backup-settings.json", `{"base_url":"`+srv404.URL+`"}`)
+			r.cfg.Launcher = "primary|backup"
+
+			task := r.enqueue(EnqueueInput{Title: "Rate limit route switch", AgentType: AgentClaude, Model: model})
+			r.tick()
+			if got := r.task(task.ID); got.Exec == nil || got.Exec.Launcher != "primary" {
+				t.Fatalf("expected primary first, got %+v", got.Exec)
+			}
+			r.hub.turnFails("session-1", "err-1", "HTTP 429: usage limit, reset after 2h")
+			r.tick()
+
+			got := r.task(task.ID)
+			if len(got.Attempts) != 2 || got.Attempts[0].ErrorClass != "rate_limited" {
+				t.Fatalf("expected attempt 1 rate_limited, got attempts=%+v", got.Attempts)
+			}
+			if got.State != StateRunning || got.AttemptNo != 2 || got.Exec == nil || got.Exec.Launcher != "backup" {
+				t.Fatalf("expected immediate attempt 2 on backup launcher, got state=%s attempt=%d exec=%+v", got.State, got.AttemptNo, got.Exec)
+			}
+		})
+	}
+}

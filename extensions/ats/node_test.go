@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -495,7 +498,7 @@ func TestProbeLauncherSettingsSearchIsBoundedAndCanBeOverridden(t *testing.T) {
 	check := func(want probeLauncherResult) {
 		t.Helper()
 		got, err := w.probeLauncher(t.Context(), probeLauncherParams{Launcher: "primary"})
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("probe = %+v, %v, want %+v", got, err, want)
 		}
 	}
@@ -608,5 +611,103 @@ func TestPrepareTargetedFetchKeepsRepositoryRefs(t *testing.T) {
 	}
 	if _, err := os.Stat(w.worktree("unsafe-1")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("rejected refs left a worktree: %v", err)
+	}
+}
+func TestProbeLauncherDynamicModelsCatalog(t *testing.T) {
+	type probeRequest struct{ path, auth, key string }
+	requests := make(chan probeRequest, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- probeRequest{r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("x-api-key")}
+		switch r.URL.Path {
+		case "/v1/models", "/proxy/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"cpa/gpt-6.2-sol"},{"id":"flux/DeepSeek-V4.1-Flash-claude"},{"id":"cpa/gpt-6.2-sol"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	w, _ := newTestWorker(t, t.TempDir())
+	w.launcherSettingsDir = t.TempDir()
+	writeLauncherSettings(t, w.launcherSettingsDir, "magpie-env-settings.json", `{
+		"env": {
+			"ANTHROPIC_BASE_URL": "`+srv.URL+`",
+			"ANTHROPIC_AUTH_TOKEN": "secret-tok",
+			"ANTHROPIC_API_KEY": "secret-key"
+		}
+	}`)
+	res, err := w.probeLauncher(t.Context(), probeLauncherParams{Launcher: "magpie"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantModels := []string{"cpa/gpt-6.2-sol", "flux/DeepSeek-V4.1-Flash-claude"}
+	if !res.Reachable || !res.ModelsKnown || !slices.Equal(res.Models, wantModels) {
+		t.Fatalf("unexpected catalog probe: %+v", res)
+	}
+	if got := <-requests; got != (probeRequest{"/v1/models", "Bearer secret-tok", "secret-key"}) {
+		t.Fatalf("unexpected HTTP request: %+v", got)
+	}
+	raw, _ := json.Marshal(res)
+	if strings.Contains(string(raw), "secret-") {
+		t.Fatalf("probe result leaked credentials: %s", string(raw))
+	}
+
+	writeLauncherSettings(t, w.launcherSettingsDir, "v1base-env-settings.json", `{"env":{"OPENAI_BASE_URL":"`+srv.URL+`/proxy/v1","OPENAI_API_KEY":"secret-openai","ANTHROPIC_AUTH_TOKEN":"unused-token","ANTHROPIC_API_KEY":"unused-key"}}`)
+	res, err = w.probeLauncher(t.Context(), probeLauncherParams{Launcher: "v1base"})
+	if err != nil || !res.Reachable || !res.ModelsKnown {
+		t.Fatalf("/v1 suffix probe: %+v err=%v", res, err)
+	}
+	if got := <-requests; got != (probeRequest{"/proxy/v1/models", "Bearer secret-openai", "secret-openai"}) {
+		t.Fatalf("unexpected HTTP request with /v1 base URL: %+v", got)
+	}
+
+	srv404 := httptest.NewServer(http.NotFoundHandler())
+	defer srv404.Close()
+	writeLauncherSettings(t, w.launcherSettingsDir, "legacy-settings.json", `{"base_url":"`+srv404.URL+`"}`)
+	res, err = w.probeLauncher(t.Context(), probeLauncherParams{Launcher: "legacy"})
+	if err != nil || !res.Reachable || res.ModelsKnown {
+		t.Fatalf("404 fallback probe: %+v err=%v", res, err)
+	}
+}
+
+func TestProbeLauncherCatalogIsOptional(t *testing.T) {
+	redirects := make(chan struct{}, 1)
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirects <- struct{}{}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer redirectTarget.Close()
+
+	for name, serve := range map[string]http.HandlerFunc{
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+		},
+		"oversized": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"data":[{"id":"model"}]}` + strings.Repeat(" ", maxModelsResponseBytes)))
+		},
+		"timeout": func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(serve)
+			defer srv.Close()
+			w, _ := newTestWorker(t, t.TempDir())
+			w.launcherSettingsDir = t.TempDir()
+			if name == "timeout" {
+				w.modelsProbeTimeout = 50 * time.Millisecond
+			}
+			writeLauncherSettings(t, w.launcherSettingsDir, "primary-settings.json", `{"env":{"ANTHROPIC_BASE_URL":"`+srv.URL+`","ANTHROPIC_API_KEY":"test-key"}}`)
+			got, err := w.probeLauncher(t.Context(), probeLauncherParams{Launcher: "primary"})
+			if err != nil || !got.Reachable || got.ModelsKnown || len(got.Models) != 0 {
+				t.Fatalf("expected reachability without a catalog, got %+v, err=%v", got, err)
+			}
+		})
+	}
+	select {
+	case <-redirects:
+		t.Fatal("the catalog probe followed the redirect")
+	default:
 	}
 }

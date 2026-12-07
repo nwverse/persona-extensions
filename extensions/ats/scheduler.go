@@ -183,7 +183,7 @@ func (q *Queue) PlanSchedule(now time.Time) SchedulePlan {
 	return q.planSchedule(now, nil)
 }
 
-func (q *Queue) planSchedule(now time.Time, launcherReady func(*Task, MachineSlot) bool) SchedulePlan {
+func (q *Queue) planSchedule(now time.Time, launcherReady func(*Task, MachineSlot, string) bool) SchedulePlan {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
 	if now.IsZero() {
@@ -342,7 +342,7 @@ func (q *Queue) planSchedule(now time.Time, launcherReady func(*Task, MachineSlo
 		}
 		c.EffectiveTier = effTier
 
-		mIdx, mWhy := pickTaskMachineSlot(simMachines, t, cooling, simLastDispatched, launcherReady)
+		mIdx, mWhy := pickTaskMachineSlot(simMachines, t, effTier, cooling, simLastDispatched, launcherReady)
 		if mIdx < 0 {
 			c.Admitted = false
 			c.HoldReason = mWhy
@@ -464,14 +464,14 @@ func (q *Queue) coolingHookHostsLocked(now time.Time) map[hookHost]bool {
 }
 
 func pickMachineSlot(machines []MachineSlot, t *Task, cooling map[hookHost]bool, lastDispatched map[string]time.Time) (int, string) {
-	return pickTaskMachineSlot(machines, t, cooling, lastDispatched, nil)
+	return pickTaskMachineSlot(machines, t, t.ModelTier, cooling, lastDispatched, nil)
 }
 
-func pickTaskMachineSlot(machines []MachineSlot, t *Task, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot) bool) (int, string) {
-	return pickMachineSlotWhere(machines, t, cooling, lastDispatched, launcherReady, taskUsesGlobalDefaultLauncher(t))
+func pickTaskMachineSlot(machines []MachineSlot, t *Task, tier string, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot, string) bool) (int, string) {
+	return pickMachineSlotWhere(machines, t, tier, cooling, lastDispatched, launcherReady, taskUsesGlobalDefaultLauncher(t))
 }
 
-func pickMachineSlotWhere(machines []MachineSlot, t *Task, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot) bool, scopeDegraded bool) (int, string) {
+func pickMachineSlotWhere(machines []MachineSlot, t *Task, tier string, cooling map[hookHost]bool, lastDispatched map[string]time.Time, launcherReady func(*Task, MachineSlot, string) bool, scopeDegraded bool) (int, string) {
 	reqName := strings.TrimSpace(t.Machine)
 	runtime := effectiveAgentType(t.AgentType)
 	bestIdx := -1
@@ -501,7 +501,7 @@ func pickMachineSlotWhere(machines []MachineSlot, t *Task, cooling map[hookHost]
 			continue
 		}
 		foundRepoEligible = true
-		if launcherReady != nil && !launcherReady(t, m) {
+		if launcherReady != nil && !launcherReady(t, m, tier) {
 			continue
 		}
 		foundReachable = true
@@ -582,7 +582,7 @@ func (q *Queue) DispatchNext(maxCount int, now time.Time) ([]*Task, []*Attempt, 
 	return q.dispatchNext(maxCount, now, nil)
 }
 
-func (q *Queue) dispatchNext(maxCount int, now time.Time, launcherReady func(*Task, MachineSlot) bool) ([]*Task, []*Attempt, SchedulePlan, error) {
+func (q *Queue) dispatchNext(maxCount int, now time.Time, launcherReady func(*Task, MachineSlot, string) bool) ([]*Task, []*Attempt, SchedulePlan, error) {
 	if maxCount <= 0 {
 		maxCount = 1
 	}

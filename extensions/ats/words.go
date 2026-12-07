@@ -17,6 +17,12 @@ func failureWords(class, verdict string) string {
 		return "模型或配置不可用"
 	case "auth_expired":
 		return "Agent 登录失效"
+	case "model_unavailable":
+		return "当前启动器不支持所选模型"
+	case "machine_auth_error":
+		return "当前启动器的 Agent 登录失效"
+	case "machine_runtime_error":
+		return "这台电脑上的 Agent 运行环境不可用"
 	case "rate_limited":
 		return "额度或限流"
 	case "infra_error":
@@ -187,6 +193,12 @@ func pageFailureWords(class, verdict string) string {
 		return "选的模型用不了"
 	case "auth_expired":
 		return "那台电脑上干活用的程序要重新登录"
+	case "model_unavailable":
+		return "这个启动器用不了所选模型"
+	case "machine_auth_error":
+		return "这个启动器里的 Agent 要重新登录"
+	case "machine_runtime_error":
+		return "这台电脑上的 Agent 跑不起来"
 	case "rate_limited":
 		return "额度不够或被限速了"
 	case "infra_error":

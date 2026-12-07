@@ -314,7 +314,7 @@ func (a *atsApp) listTasks(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	d, cfg := a.disp, a.cfg
 	a.mu.Unlock()
-	var ready func(*Task, MachineSlot) bool
+	var ready func(*Task, MachineSlot, string) bool
 	if d != nil {
 		ready = d.taskLauncherReady(cfg)
 	}
