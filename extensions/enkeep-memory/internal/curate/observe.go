@@ -385,11 +385,13 @@ func unitProvenance(u *Unit, st *store.State) *schema.Provenance {
 		return nil
 	}
 	return provenance.Derive(provenance.Input{
-		Ref:          u.Ref,
-		Kind:         u.Meta.Kind,
-		Space:        u.Meta.Space,
-		Workspace:    unitWorkspace(u, st),
-		SessionClass: string(UnitSessionClass(u, st)),
+		Ref:                  u.Ref,
+		Kind:                 u.Meta.Kind,
+		Name:                 u.Meta.Name,
+		Space:                u.Meta.Space,
+		Workspace:            unitWorkspace(u, st),
+		SessionClass:         UnitSessionClass(u, st),
+		SessionClassProvided: true,
 	})
 }
 
@@ -1305,9 +1307,10 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 			// Keep the answer's own prompt version so replaying an older stored
 			// answer is not relabeled with the current prompt.
 			r.e.OriginVersion = entryOriginVersion(done.Prompt)
-			// RE2-1 transition marker: a default-filled global on a daily/21+
-			// answer is recorded truthfully; older replays leave it false.
-			r.e.ScopeDefaulted = scopeDefaultedAtBirth(done.Prompt, o.Scope)
+			// RE2-10 transition marker: computed after scopesOf so the marker is
+			// true iff the entry actually carries ScopeGlobal and a daily/21+
+			// answer stated no place (empty or "always"); older replays stay false.
+			r.e.ScopeDefaulted = scopeDefaultedAtBirth(done.Prompt, o.Scope, r.e.Scopes)
 		}
 		if r.rej == "" && r.domainInferred {
 			run.Counts["obs_domain_inferred"]++

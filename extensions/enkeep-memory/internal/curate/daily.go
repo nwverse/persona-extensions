@@ -981,7 +981,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 				ev[i].Quote = verify.Redact(ev[i].Quote)
 			}
 			evKept := factEvidence(ev, allowFinanceMail)
-			id := c.keepItem(class, it, evKept, flags, u.Day)
+			id := c.keepItemWithPrompt(class, it, evKept, flags, u.Day, firstNonEmpty(strings.TrimSpace(done.Prompt), schema.DailyPrompt))
 			dg.Items = append(dg.Items, id)
 			if current && class == store.Fact {
 				we := c.worldEntry(u, k, w, it, evKept, flags, sens)
@@ -1182,6 +1182,10 @@ func (c *Curator) reject(done *store.Done, class, code, claim, day string) {
 // keepItem adds an item or adds evidence to the same claim seen before. Identity is the class, what it is about
 // and the claim in canonical form, so restating a fact on another day strengthens it instead of copying it.
 func (c *Curator) keepItem(class string, it schema.Item, ev []store.Evidence, flags []string, day string) string {
+	return c.keepItemWithPrompt(class, it, ev, flags, day, schema.DailyPrompt)
+}
+
+func (c *Curator) keepItemWithPrompt(class string, it schema.Item, ev []store.Evidence, flags []string, day, prompt string) string {
 	id := "i-" + hash(class, norm.Q(it.About), norm.Q(it.Claim))[:12]
 	week := ISOWeek(day)
 	items := c.St.MutateItems()
@@ -1194,7 +1198,7 @@ func (c *Curator) keepItem(class string, it schema.Item, ev []store.Evidence, fl
 	}
 	if cur == nil {
 		cur = &store.Item{ID: id, Class: class, Claim: it.Claim, About: it.About, Scope: it.Scope, Why: strings.TrimSpace(it.Why), Kind: it.Kind, Impact: strings.TrimSpace(it.Impact), When: it.When,
-			Confidence: it.Confidence, Flags: flags, FirstSeen: day, Prompt: schema.DailyPrompt, Ruleset: schema.Ruleset}
+			Confidence: it.Confidence, Flags: flags, FirstSeen: day, Prompt: firstNonEmpty(strings.TrimSpace(prompt), schema.DailyPrompt), Ruleset: schema.Ruleset}
 		switch class {
 		case store.Practice:
 			cur.Status = "observed"
@@ -1431,7 +1435,7 @@ func (c *Curator) ingestGraph(b *graph.Builder, w *verify.Window, u *Unit, out s
 		for i := range ev {
 			ev[i].Quote = verify.Redact(ev[i].Quote)
 		}
-		id, outcome := b.Add(sID, a.P, oID, attrs, a.When, ev, a.Confidence, flags, schema.DailyPrompt)
+		id, outcome := b.Add(sID, a.P, oID, attrs, a.When, ev, a.Confidence, flags, firstNonEmpty(strings.TrimSpace(done.Prompt), schema.DailyPrompt))
 		run.Counts["graph_"+outcome]++
 		if schema.DailyAtLeast(done.Prompt, 8) && outcome != "conflict" {
 			// ⑤ relations are entries too (the graph keeps the knowledge base's side of them).

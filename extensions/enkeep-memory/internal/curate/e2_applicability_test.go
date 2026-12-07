@@ -162,6 +162,54 @@ func TestE2UnitProvenanceSharedSource(t *testing.T) {
 	if p := unitProvenance(empty, &store.State{}); p != nil {
 		t.Fatalf("empty unit must yield nil provenance, got %+v", p)
 	}
+	// Empty ref with Kind=="segments" is identifiable -> S4 / coding_agent (RE2-2).
+	seg := &Unit{Ref: "", Meta: kbsrc.Meta{Kind: "segments"}}
+	if p := unitProvenance(seg, &store.State{}); p == nil || p.System != entry.SrcTools || p.SessionClass != string(entry.SessionCodingAgent) {
+		t.Fatalf("segments kind with empty ref = %+v, want S4 / coding_agent", p)
+	}
+	// Plain chat with by_persona tag stays SessionClass=="" (matches preclean; Derive must not re-derive).
+	dmByPersona := &Unit{Ref: "chats/synth-dm", Meta: kbsrc.Meta{Kind: "dm", Tags: []string{"by_persona"}}}
+	if p := unitProvenance(dmByPersona, &store.State{}); p == nil || p.System != entry.SrcChat || p.SessionClass != "" {
+		t.Fatalf("plain chat with by_persona = %+v, want S8 / empty session_class", p)
+	}
+}
+
+// TestE2UnitCodeMatchesMain pins RE2-11: unitCode must return the exact same
+// value as origin/main for every branch, including empty ref with kind=segments,
+// bare IDs without a slash, leading spaces, and unknown prefixes.
+func TestE2UnitCodeMatchesMain(t *testing.T) {
+	cases := []struct {
+		ref  string
+		kind string
+		want string
+	}{
+		{"chats/persona-synth-1", "", entry.SrcAssistant},
+		{"chats/persona-synth-1", "segments", entry.SrcAssistant},
+		{"agents/synth-agent-1", "", entry.SrcAgent},
+		{"agents/synth-agent-1", "segments", entry.SrcAgent},
+		{"segments/synth-seg-1", "", entry.SrcTools},
+		{"chats/synth-seg", "segments", entry.SrcTools},
+		{"", "segments", entry.SrcTools},
+		{"asks/synth-ask-1", "", entry.SrcAsk},
+		{"todos/synth-todo-1", "", entry.SrcTodo},
+		{"about/synth-about", "", entry.SrcAbout},
+		{"memory/synth-mem", "", entry.SrcMemory},
+		{"recordings/synth-rec", "", entry.SrcRecording},
+		{"ledger/synth-ledger", "", entry.SrcLedger},
+		{"chats/synth-dm", "", entry.SrcChat},
+		{"persona-bare-id", "", entry.SrcChat},    // bare ID without chats/ prefix -> S8 on main
+		{"synth-bare-chat", "", entry.SrcChat},    // bare ID -> S8 on main
+		{"", "", entry.SrcChat},                   // empty -> S8 fallback on main
+		{"external/synth-x", "", entry.SrcChat},   // unknown prefix -> S8 fallback on main
+		{" chats/persona-1", "", entry.SrcChat},   // leading space -> did not match prefix on main
+		{"", " segments ", entry.SrcChat},         // padded kind -> did not match == "segments" on main
+	}
+	for _, tc := range cases {
+		u := &Unit{Ref: tc.ref, Meta: kbsrc.Meta{Kind: tc.kind}}
+		if got := unitCode(u); got != tc.want {
+			t.Errorf("unitCode(ref=%q, kind=%q) = %q, want %q (main parity)", tc.ref, tc.kind, got, tc.want)
+		}
+	}
 }
 
 // TestE2DigestRequestCarriesProvenance drives the real request builder and

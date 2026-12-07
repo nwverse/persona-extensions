@@ -839,13 +839,13 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		c.standaloneWithFlags(a, "beside an entry marked wrong", run, []string{mark})
 		return
 	}
+	scopes, scopeDefaulted := accumulateScopesWithDefaulted(ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: a.Type, Text: a.Text, Situation: a.Situation,
 		Choice: a.Choice, Rejected: a.Rejected, Why: a.Why, Exception: a.Exception, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes:         slices.Clone(a.Scopes),
-		ScopeDefaulted: resolveScopeDefaulted(a.Scopes, ScopeParty{Scopes: a.Scopes, Defaulted: a.ScopeDefaulted}),
-		Impact:         a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
+		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
 	if markedWrong(k) || k.Deleted { // the action says word for word what was marked wrong: it stands alone, marked
 		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
@@ -894,14 +894,14 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 	if typ == "" {
 		typ = a.Type
 	}
+	scopes, scopeDefaulted := accumulateScopesWithDefaulted(ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
 		Choice: strings.TrimSpace(n.Choice), Rejected: strings.TrimSpace(n.Rejected), Why: strings.TrimSpace(n.Why),
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes:         slices.Clone(a.Scopes),
-		ScopeDefaulted: resolveScopeDefaulted(a.Scopes, ScopeParty{Scopes: a.Scopes, Defaulted: a.ScopeDefaulted}),
-		Impact:         a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
+		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
 	c.noteType(a.Facet, typ)
 	if n.Key != "" {
 		byKey[n.Key] = k.ID
@@ -1082,13 +1082,14 @@ func classNeedsRecount(s *store.State, e *entry.Entry, t Tally) bool {
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	scopes := e.Scopes
+	memberParties := make([]ScopeParty, 0, len(e.Members))
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
-			scopes = unionScopes(scopes, m.Scopes)
+			memberParties = append(memberParties, scopePartyOf(m))
 		}
 	}
-	if !slices.Equal(e.Scopes, scopes) {
+	scopes, defaulted := accumulateScopesWithDefaulted(scopePartyOf(e), memberParties...)
+	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
 	if e.Facet == entry.World && e.Predicate != "" && e.SingleSource != (len(refs) < 2) {

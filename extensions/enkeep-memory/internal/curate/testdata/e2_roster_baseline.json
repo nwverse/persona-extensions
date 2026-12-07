@@ -1,12 +1,28 @@
 {
   "entries": [
     {
+      "id": "e2b-int-default-global",
+      "text": "always confirm the rollback plan before merging",
+      "facet": "interaction",
+      "status": "active",
+      "standing": true,
+      "rank": 995
+    },
+    {
+      "id": "e2b-persona-active",
+      "text": "prefers concise structured technical updates",
+      "facet": "persona",
+      "status": "active",
+      "standing": true,
+      "rank": 989
+    },
+    {
       "id": "e2b-ledger-1",
       "text": "[硬]never merge without a green gate",
       "facet": "interaction",
       "status": "active",
       "standing": true,
-      "rank": 989,
+      "rank": 988,
       "subjects": [
         "never",
         "merge",
@@ -14,6 +30,55 @@
         "green",
         "gate"
       ]
+    },
+    {
+      "id": "e2b-int-old-global",
+      "text": "report the conclusion first",
+      "facet": "interaction",
+      "status": "active",
+      "standing": true,
+      "rank": 987,
+      "subjects": [
+        "report",
+        "conclusion",
+        "first"
+      ]
+    },
+    {
+      "id": "e2b-wf-old-null-scope",
+      "text": "archive quarterly design notes in the shared handbook",
+      "facet": "workflow",
+      "status": "active",
+      "standing": true,
+      "rank": 986,
+      "subjects": [
+        "archive",
+        "quarterly",
+        "design",
+        "notes",
+        "shared",
+        "handbook"
+      ]
+    },
+    {
+      "id": "e2b-wf-global-class",
+      "text": "原则：verify builds thoroughly before shipping（如 before shipping run full suite）",
+      "facet": "workflow",
+      "status": "active",
+      "standing": true,
+      "rank": 985,
+      "subjects": [
+        "开工",
+        "task"
+      ]
+    },
+    {
+      "id": "e2b-judg-active",
+      "text": "原则：favor solid data over hasty guesses（如 audit primary data first）",
+      "facet": "judgement",
+      "status": "active",
+      "standing": true,
+      "rank": 984
     },
     {
       "id": "e2b-tools-object",
@@ -31,6 +96,22 @@
         "through",
         "jump",
         "alias"
+      ]
+    },
+    {
+      "id": "e2b-wf-old",
+      "text": "quarterly roadmap reviews include milestone risk tables",
+      "facet": "workflow",
+      "status": "active",
+      "rank": 820,
+      "subjects": [
+        "quarterly",
+        "roadmap",
+        "reviews",
+        "include",
+        "milestone",
+        "risk",
+        "tables"
       ]
     },
     {
@@ -72,43 +153,11 @@
       ]
     },
     {
-      "id": "e2b-wf-global-class",
-      "text": "before a release run the full verification",
-      "facet": "workflow",
-      "status": "active",
-      "rank": 522,
-      "subjects": [
-        "开工",
-        "task"
-      ]
-    },
-    {
-      "id": "e2b-int-old-global",
-      "text": "report the conclusion first",
-      "facet": "interaction",
-      "status": "active",
-      "rank": 513
-    },
-    {
       "id": "e2b-wf-null-scope-no-object",
       "text": "the release checklist runs gate then privacy scan",
       "facet": "workflow",
       "status": "active",
       "rank": 288
-    },
-    {
-      "id": "e2b-int-default-global",
-      "text": "always confirm the rollback plan before merging",
-      "facet": "interaction",
-      "status": "active",
-      "rank": 261
-    },
-    {
-      "id": "e2b-judg-active",
-      "text": "prefer the smaller reversible change",
-      "facet": "judgement",
-      "status": "active",
-      "rank": 261
     },
     {
       "id": "e2b-person-card",
@@ -124,13 +173,6 @@
       "id": "e2b-judg-old",
       "text": "old September judgement on review speed",
       "facet": "judgement",
-      "status": "active",
-      "rank": 234
-    },
-    {
-      "id": "e2b-wf-old",
-      "text": "August release workflow old rule",
-      "facet": "workflow",
       "status": "active",
       "rank": 234
     },

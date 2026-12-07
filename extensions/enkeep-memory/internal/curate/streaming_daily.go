@@ -1133,26 +1133,28 @@ func (c *Curator) expandTouchedWithAncestorsStreaming(touched map[string]bool) m
 // tallyLeaf holds only the compact fields needed from a cold member/counter entry to run tally(),
 // classNeedsRecount(), and abstractStable() identically without retaining full cold entries in RAM.
 type tallyLeaf struct {
-	occ     []occurrence
-	kinds   []string
-	scopes  []entry.Scope
-	members []string
-	grain   entry.Grain
-	status  entry.Status
-	live    bool
-	deleted bool
+	occ            []occurrence
+	kinds          []string
+	scopes         []entry.Scope
+	scopeDefaulted bool
+	members        []string
+	grain          entry.Grain
+	status         entry.Status
+	live           bool
+	deleted        bool
 }
 
 func makeTallyLeaf(e *entry.Entry) *tallyLeaf {
 	return &tallyLeaf{
-		occ:     HistoryFreeOccurrences(e),
-		kinds:   slices.Clone(e.Kinds),
-		scopes:  slices.Clone(e.Scopes),
-		members: slices.Clone(e.Members),
-		grain:   e.Grain,
-		status:  e.Status,
-		live:    e.Live(),
-		deleted: e.Deleted,
+		occ:            HistoryFreeOccurrences(e),
+		kinds:          slices.Clone(e.Kinds),
+		scopes:         slices.Clone(e.Scopes),
+		scopeDefaulted: e.ScopeDefaulted,
+		members:        slices.Clone(e.Members),
+		grain:          e.Grain,
+		status:         e.Status,
+		live:           e.Live(),
+		deleted:        e.Deleted,
 	}
 }
 
@@ -1256,15 +1258,16 @@ func classNeedsRecountWithLeaves(s *store.State, coldLeaves map[string]*tallyLea
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	scopes := e.Scopes
+	memberParties := make([]ScopeParty, 0, len(e.Members))
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
-			scopes = unionScopes(scopes, m.Scopes)
+			memberParties = append(memberParties, scopePartyOf(m))
 		} else if lf := coldLeaves[id]; lf != nil {
-			scopes = unionScopes(scopes, lf.scopes)
+			memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted})
 		}
 	}
-	if !slices.Equal(e.Scopes, scopes) {
+	scopes, defaulted := accumulateScopesWithDefaulted(scopePartyOf(e), memberParties...)
+	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
 	if e.Facet == entry.World && e.Predicate != "" && e.SingleSource != (len(refs) < 2) {

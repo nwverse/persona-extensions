@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 )
 
 func TestSystemCodeStrict(t *testing.T) {
@@ -13,11 +14,13 @@ func TestSystemCodeStrict(t *testing.T) {
 		want string
 	}{
 		{"chats/persona-synth-1", "", entry.SrcAssistant},
-		{"persona-synth-1", "", entry.SrcAssistant}, // bare persona chat id normalizes under chats
 		{"chats/persona-", "", entry.SrcAssistant},
+		{"chats/persona-synth-1", "segments", entry.SrcAssistant}, // chats/persona- takes precedence over kind==segments
 		{"agents/synth-agent-1", "", entry.SrcAgent},
+		{"agents/synth-agent-1", "segments", entry.SrcAgent}, // agents/ takes precedence over kind==segments
 		{"segments/synth-seg-1", "", entry.SrcTools},
 		{"chats/synth-seg", "segments", entry.SrcTools},
+		{"", "segments", entry.SrcTools}, // empty ref with segments kind -> S4 (matches main unitCode & RE2-2)
 		{"asks/synth-ask-1", "", entry.SrcAsk},
 		{"todos/synth-todo-1", "", entry.SrcTodo},
 		{"about/synth-about", "", entry.SrcAbout},
@@ -25,12 +28,17 @@ func TestSystemCodeStrict(t *testing.T) {
 		{"recordings/synth-rec", "", entry.SrcRecording},
 		{"ledger/synth-ledger", "", entry.SrcLedger},
 		{"chats/synth-chat-dm", "", entry.SrcChat},
-		{"synth-bare-chat", "", entry.SrcChat},
-		{"", "", ""},                 // empty reference: unknown, no guess
-		{"   ", "", ""},              // blank reference
-		{"external/synth-x", "", ""}, // slashed unknown prefix: strict empty
-		{"wechat/123", "", ""},       // unknown connector prefix
-		{"external/x", "dm", ""},     // kind does not rescue an unknown prefix
+		// Bare IDs are NOT auto-prefixed in the shared table (RE2-11: bare-ID prefixing belongs to SplitRef only).
+		{"persona-synth-1", "", ""},
+		{"synth-bare-chat", "", ""},
+		// Unknown/empty inputs return "" (strict, no guess).
+		{"", "", ""},
+		{"   ", "", ""},
+		{"external/synth-x", "", ""},
+		{"synth-conn/123", "", ""},
+		{"external/x", "dm", ""},
+		{" chats/persona-1", "", ""},
+		{"", " segments ", ""},
 	}
 	for _, tc := range cases {
 		if got := SystemCodeStrict(tc.ref, tc.kind); got != tc.want {
@@ -40,53 +48,98 @@ func TestSystemCodeStrict(t *testing.T) {
 }
 
 func TestSplitRef(t *testing.T) {
-	if k, id := SplitRef("chats/eng-1"); k != "chats" || id != "eng-1" {
-		t.Fatalf("split prefixed = %q,%q", k, id)
+	cases := []struct {
+		in       string
+		wantKind string
+		wantID   string
+		wantRef  string
+	}{
+		{"chats/eng-1", "chats", "eng-1", "chats/eng-1"},
+		{"eng-1", "chats", "eng-1", "chats/eng-1"},
+		{"persona-synth-1", "chats", "persona-synth-1", "chats/persona-synth-1"},
+		{"agents/a1", "agents", "a1", "agents/a1"},
+		{"external/x", "external", "x", "external/x"},
+		{"", "", "", ""},
+		{"   ", "", "", ""},
+		{"chats/", "", "", ""},
+		{"/bad", "", "", ""},
 	}
-	if k, id := SplitRef("eng-1"); k != "chats" || id != "eng-1" {
-		t.Fatalf("split bare = %q,%q", k, id)
-	}
-	if k, id := SplitRef("agents/a1"); k != "agents" || id != "a1" {
-		t.Fatalf("split agents = %q,%q", k, id)
+	for _, tc := range cases {
+		k, id, ref := SplitRef(tc.in)
+		if k != tc.wantKind || id != tc.wantID || ref != tc.wantRef {
+			t.Errorf("SplitRef(%q) = (%q,%q,%q), want (%q,%q,%q)", tc.in, k, id, ref, tc.wantKind, tc.wantID, tc.wantRef)
+		}
 	}
 }
 
-func TestSessionClass(t *testing.T) {
+func TestIsScheduledMetaAndCheckS1Lines(t *testing.T) {
+	if !IsScheduledMeta("chats/persona-1", "scheduled", "") {
+		t.Error("kind=scheduled must be scheduled")
+	}
+	if !IsScheduledMeta("cron/job-1", "", "") {
+		t.Error("ref cron/ must be scheduled")
+	}
+	if !IsScheduledMeta("chats/persona-1", "assistant", "Daily cron patrol") {
+		t.Error("name matching cron must be scheduled")
+	}
+	if IsScheduledMeta("chats/persona-1", "assistant", "Synthetic DM") {
+		t.Error("ordinary assistant chat must not be scheduled")
+	}
+	if got := CheckS1Lines(nil); got != S1LinesUnknown {
+		t.Errorf("CheckS1Lines(nil) = %v, want S1LinesUnknown", got)
+	}
+	if got := CheckS1Lines([]string{relay.RelayedMark + "[cron] send the summary to the user"}); got != S1LinesAllCron {
+		t.Errorf("all-cron lines = %v, want S1LinesAllCron", got)
+	}
+	if got := CheckS1Lines([]string{"[cron] send the summary to the user", "ordinary human question"}); got != S1LinesNotAllCron {
+		t.Errorf("mixed lines = %v, want S1LinesNotAllCron", got)
+	}
+}
+
+func TestSessionClassMeta(t *testing.T) {
 	cases := []struct {
-		name string
-		ref  string
-		kind string
-		tags []string
-		want entry.SessionClass
+		name      string
+		in        SessionClassInput
+		wantCls   entry.SessionClass
+		wantLines bool
 	}{
-		{"valid tag wins", "chats/x", "", []string{"session_class:dispatched_task"}, entry.SessionDispatchedTask},
-		{"uppercase tag normalized", "chats/x", "", []string{"session_class:DIRECT_HUMAN"}, entry.SessionDirectHuman},
-		{"invalid tag ignored then ref default", "chats/persona-x", "", []string{"session_class:bogus"}, entry.SessionDirectHuman},
-		{"scheduled tag wins over S1 default", "chats/persona-x", "", []string{"session_class:scheduled"}, entry.SessionScheduled},
-		{"untagged S1 is direct human", "chats/persona-x", "", nil, entry.SessionDirectHuman},
-		{"segments prefix is coding agent", "segments/x", "", nil, entry.SessionCodingAgent},
-		{"segments kind", "chats/x", "segments", nil, entry.SessionCodingAgent},
-		{"by_persona tag is dispatched", "agents/x", "", []string{"by_persona"}, entry.SessionDispatchedTask},
-		{"plain chat without tags has no class", "chats/synth-dm", "dm", nil, ""},
-		{"unknown agent without class tag is empty", "agents/synth-a", "agent", nil, ""},
-		{"empty ref is empty", "", "", nil, ""},
+		{"scheduled meta beats session_class tag", SessionClassInput{Ref: "chats/persona-x", Kind: "scheduled", Tags: []string{"session_class:direct_human"}}, entry.SessionScheduled, false},
+		{"scheduled name beats S1 default", SessionClassInput{Ref: "chats/persona-x", Name: "scheduled job check", S1Lines: S1LinesNotAllCron}, entry.SessionScheduled, false},
+		{"valid tag wins", SessionClassInput{Ref: "chats/x", Tags: []string{"session_class:dispatched_task"}}, entry.SessionDispatchedTask, false},
+		{"uppercase tag normalized", SessionClassInput{Ref: "chats/x", Tags: []string{"session_class:DIRECT_HUMAN"}}, entry.SessionDirectHuman, false},
+		{"invalid tag ignored then S1 checked lines", SessionClassInput{Ref: "chats/persona-x", Tags: []string{"session_class:bogus"}, S1Lines: S1LinesNotAllCron}, entry.SessionDirectHuman, false},
+		{"S1 all cron lines -> scheduled", SessionClassInput{Ref: "chats/persona-x", S1Lines: S1LinesAllCron}, entry.SessionScheduled, false},
+		{"S1 unchecked lines -> empty (no guess)", SessionClassInput{Ref: "chats/persona-x", S1Lines: S1LinesUnknown}, "", false},
+		{"segments prefix is coding agent", SessionClassInput{Ref: "segments/x"}, entry.SessionCodingAgent, false},
+		{"segments kind is coding agent", SessionClassInput{Ref: "chats/x", Kind: "segments"}, entry.SessionCodingAgent, false},
+		{"by_persona on plain chat stays empty (matches preclean)", SessionClassInput{Ref: "chats/synth-dm", Kind: "dm", Tags: []string{"by_persona"}}, "", false},
+		{"by_persona on agent is dispatched", SessionClassInput{Ref: "agents/x", Tags: []string{"by_persona"}}, entry.SessionDispatchedTask, false},
+		{"SeenByPersona on agent is dispatched", SessionClassInput{Ref: "agents/x", SeenByPersona: true}, entry.SessionDispatchedTask, false},
+		{"SeenClass on agent is honored", SessionClassInput{Ref: "agents/x", SeenClass: entry.SessionMetaDev}, entry.SessionMetaDev, false},
+		{"untagged agent needs agent lines", SessionClassInput{Ref: "agents/synth-a", Kind: "agent"}, "", true},
+		{"plain chat without tags is empty", SessionClassInput{Ref: "chats/synth-dm", Kind: "dm"}, "", false},
+		{"empty ref is empty", SessionClassInput{}, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := SessionClass(tc.ref, tc.kind, tc.tags); got != tc.want {
-				t.Fatalf("SessionClass = %q, want %q", got, tc.want)
+			gotCls, gotLines := SessionClassMeta(tc.in)
+			if gotCls != tc.wantCls || gotLines != tc.wantLines {
+				t.Fatalf("SessionClassMeta = (%q,%v), want (%q,%v)", gotCls, gotLines, tc.wantCls, tc.wantLines)
 			}
 		})
 	}
 }
 
-func TestDeriveOmitsEmptyBlock(t *testing.T) {
+func TestDeriveOmitsEmptyAndHonorsProvidedClass(t *testing.T) {
 	if p := Derive(Input{}); p != nil {
 		t.Fatalf("all-empty input must yield nil block, got %+v", p)
 	}
-	// Unknown provenance with no metadata -> nil (no guessed S8, no {}).
 	if p := Derive(Input{Ref: "external/x"}); p != nil {
 		t.Fatalf("unknown ref must yield nil, got %+v", p)
+	}
+	// Empty ref with Kind=="segments" is identifiable -> S4 + coding_agent (RE2-2).
+	if p := Derive(Input{Ref: "", Kind: "segments"}); p == nil || p.System != entry.SrcTools || p.SessionClass != string(entry.SessionCodingAgent) {
+		t.Fatalf("segments kind with empty ref = %+v, want S4 / coding_agent", p)
 	}
 	p := Derive(Input{
 		Ref:       "chats/persona-x",
@@ -94,16 +147,27 @@ func TestDeriveOmitsEmptyBlock(t *testing.T) {
 		Workspace: " synth-ws ",
 		Tags:      []string{"workspace:synth-ws", "session_class:direct_human"},
 	})
-	if p == nil {
-		t.Fatal("expected block")
-	}
-	if p.System != entry.SrcAssistant || p.Space != "synth-space" ||
+	if p == nil || p.System != entry.SrcAssistant || p.Space != "synth-space" ||
 		p.Workspace != "synth-ws" || p.SessionClass != string(entry.SessionDirectHuman) {
 		t.Fatalf("derived block wrong: %+v", p)
 	}
-	// A pre-derived rich class is normalized/kept.
-	p2 := Derive(Input{Ref: "chats/x", SessionClass: "coding_agent"})
-	if p2 == nil || p2.SessionClass != string(entry.SessionCodingAgent) {
-		t.Fatalf("pre-derived session class not kept: %+v", p2)
+	// RE2-12: when caller already supplied a classification (even ""), Derive MUST NOT re-derive.
+	pEmpty := Derive(Input{
+		Ref:                  "chats/persona-x",
+		Tags:                 []string{"session_class:direct_human"},
+		S1Lines:              S1LinesNotAllCron,
+		SessionClass:         "",
+		SessionClassProvided: true,
+	})
+	if pEmpty == nil || pEmpty.System != entry.SrcAssistant || pEmpty.SessionClass != "" {
+		t.Fatalf("Derive re-derived SessionClass despite SessionClassProvided=true: %+v", pEmpty)
+	}
+	pProvided := Derive(Input{
+		Ref:                  "chats/x",
+		SessionClass:         "CODING_AGENT",
+		SessionClassProvided: true,
+	})
+	if pProvided == nil || pProvided.SessionClass != string(entry.SessionCodingAgent) {
+		t.Fatalf("provided session class not normalized/kept: %+v", pProvided)
 	}
 }

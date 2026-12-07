@@ -8,25 +8,21 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 )
 
-// scopeDefaultedTimeWords are GENERIC time/frequency words that may appear in a
-// model's scope field when it meant "from now on" rather than naming a place.
-// They are matched against the same canonical form (norm.Q) used by
-// globalScope, so no second normalization is introduced. Only generic words
-// belong here — no place names and no quantifiers such as "all" (which reads
-// as an explicit cross-place global and therefore keeps the marker false).
-var scopeDefaultedTimeWords = []string{
-	"always", "lasting", "forever", "perpetually",
-	"以后", "长期", "长久", "一直", "永远", "向来", "从来", "每次", "每当", "长期以来",
-}
+// scopeDefaultedTimeWords holds only the generic time/frequency tokens that
+// globalScope maps to ScopeGlobal even though they state time rather than
+// place. Only "always" currently overlaps with globalScope; other time words do
+// not produce ScopeGlobal under scopesOf and therefore never set the marker
+// (RE2-10).
+var scopeDefaultedTimeWords = []string{"always"}
 
 // scopeDefaultedAtBirth reports whether a freshly built entry's global scope is
 // the deterministic code default because a daily/21+ answer did not state a
-// place: the model scope is empty or contains only time words. Answers of older
-// prompt versions never set the transition marker, so replaying a daily/20
-// answer reproduces the pre-E2 entries byte-for-byte (the field is
-// omitempty and stays false).
-func scopeDefaultedAtBirth(promptVer, modelScope string) bool {
-	if !schema.DailyAtLeast(promptVer, 21) {
+// place. It checks the computed scopes first so the marker is never true when
+// the entry carries no ScopeGlobal (e.g. Tools+Object anchoring ScopeObject or
+// a non-globalScope word landing in ScopeProject). Older prompt versions never
+// set the marker, keeping daily/20 replays byte-identical.
+func scopeDefaultedAtBirth(promptVer, modelScope string, scopes []entry.Scope) bool {
+	if !hasGlobalScope(scopes) || !schema.DailyAtLeast(promptVer, 21) {
 		return false
 	}
 	q := norm.Q(modelScope)
@@ -41,24 +37,30 @@ func scopeDefaultedAtBirth(promptVer, modelScope string) bool {
 	return false
 }
 
-// ScopeParty is one contributor to a merged entry's scopes: its PRE-merge
-// scope list and whether its global was default-filled.
+// ScopeParty is one contributor to an entry's scopes: its pre-merge scope list
+// and whether its global was default-filled.
 type ScopeParty struct {
 	Scopes    []entry.Scope
 	Defaulted bool
+}
+
+func scopePartyOf(e *entry.Entry) ScopeParty {
+	if e == nil {
+		return ScopeParty{}
+	}
+	return ScopeParty{Scopes: e.Scopes, Defaulted: e.ScopeDefaulted}
 }
 
 func hasGlobalScope(scopes []entry.Scope) bool {
 	return slices.ContainsFunc(scopes, func(s entry.Scope) bool { return s.Kind == entry.ScopeGlobal })
 }
 
-// resolveScopeDefaulted computes the transition marker for a merged entry per
-// the RE2-1 rule. If the union result contains a global, the marker is true
-// only when EVERY party whose pre-merge scopes contain a global had the
-// default marker; any explicit global contributor (marker false/absent,
-// including every pre-E2 entry, which is treated as explicit) makes it false.
-// A union without a global is always false. The scope union itself is computed
-// elsewhere and its bytes are unchanged by this marker.
+// resolveScopeDefaulted computes the transition marker under the single RE2-10
+// invariant: the marker is true iff merged contains ScopeGlobal AND every party
+// whose pre-merge scopes contain ScopeGlobal had Defaulted == true (with at
+// least one such party). Any explicit global contributor (Defaulted == false,
+// including every pre-E2 entry) makes the marker false, and once false it never
+// becomes true again.
 func resolveScopeDefaulted(merged []entry.Scope, parties ...ScopeParty) bool {
 	if !hasGlobalScope(merged) {
 		return false
@@ -72,7 +74,27 @@ func resolveScopeDefaulted(merged []entry.Scope, parties ...ScopeParty) bool {
 			}
 		}
 	}
-	// No party contributed a global (defensive: merged/party mismatch) -> do not
-	// claim the default marker without evidence.
 	return globalContributors > 0
+}
+
+// accumulateScopesWithDefaulted is the single place that accumulates scopes and
+// resolves ScopeDefaulted together over the exact same contributors (RE2-10).
+// It starts from base.Scopes (leaving its slice representation unchanged when
+// others is empty), folds each party in others through unionScopes without
+// changing any byte of the scope union, and resolves the marker over
+// [base, others...].
+//
+// Callers accumulating onto an entry's own pre-merge scopes (mergeSightingDelta,
+// Merge, recount, cardDerive, classNeedsRecount) pass scopePartyOf(host) as
+// base; callers building scopes from scratch (new Abstract, Observe
+// normalization) pass ScopeParty{} as base.
+func accumulateScopesWithDefaulted(base ScopeParty, others ...ScopeParty) ([]entry.Scope, bool) {
+	merged := base.Scopes
+	for _, p := range others {
+		merged = unionScopes(merged, p.Scopes)
+	}
+	all := make([]ScopeParty, 0, 1+len(others))
+	all = append(all, base)
+	all = append(all, others...)
+	return merged, resolveScopeDefaulted(merged, all...)
 }

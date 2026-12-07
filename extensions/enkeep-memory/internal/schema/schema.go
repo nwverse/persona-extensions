@@ -102,7 +102,9 @@ type Predicate struct {
 type Provenance struct {
 	// System is the source code of the system the unit came from (entry.Src*:
 	// S1 assistant chats, S3 agent sessions, S8 connected message sources,
-	// S11 recordings, …). It equals the DailyInput.Source value on the live lane.
+	// S11 recordings, …). When the unit has an identifiable source, it equals
+	// the DailyInput.Source value on the live lane; when the source is unknown,
+	// it is omitted.
 	System string `json:"system,omitempty"`
 	// Space is the assistant space the unit was said in ("" is the main space),
 	// the same value as entry.Evidence.Space.
