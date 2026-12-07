@@ -1412,7 +1412,7 @@ func (q *Queue) hasHealthyAlternateLocked(t *Task, failedMachine string, now tim
 // is signed out): they fail the same way until the user changes something.
 func isRetryableErrorClass(errClass string) bool {
 	switch errClass {
-	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "gateway_unreachable", "gateway_error", "stream_interrupted":
+	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "gateway_unreachable", "gateway_error", "stream_interrupted", "empty_reply":
 		return true
 	default:
 		return false

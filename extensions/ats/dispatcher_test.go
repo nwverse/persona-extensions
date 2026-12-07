@@ -122,6 +122,7 @@ func TestReadonlyWithoutAcceptanceStillReportsAndKeepsSourceChanges(t *testing.T
 			task := r.enqueue(EnqueueInput{Title: "Inspect source"})
 			r.tick()
 			wt := r.task(task.ID).Exec.Worktree
+			runGit(t, wt, "config", "core.excludesFile", os.DevNull)
 			runGit(t, wt, "config", "status.showUntrackedFiles", "no")
 			name := "README.md"
 			switch stage {
@@ -636,7 +637,7 @@ func TestSessionWaitingForTheUserIsNeedsInput(t *testing.T) {
 }
 
 func TestDispatcherGuardsAcceptanceForCloseout(t *testing.T) {
-	const done = `<closeout status="done">Finished the inspection.</closeout>`
+	const done = "Finished the inspection.\n\n<closeout status=\"done\">Verified.</closeout>"
 	for _, tc := range []struct {
 		name, reply, state, verdict string
 		waiting, decision           string
@@ -1499,6 +1500,25 @@ func TestWatchStopsContinuingAStaleErrorAfterTwoMessages(t *testing.T) {
 	r.tick()
 	if got := r.task(task.ID); got.State != StateFailed || got.FailureReason != "stream_interrupted" || len(r.hub.messages) != 2 {
 		t.Fatalf("expected a terminal interruption after two messages: %+v messages=%+v", got, r.hub.messages)
+	}
+}
+
+func TestWatchSkipsContinuationForConnectionLevelGatewayErrors(t *testing.T) {
+	for _, message := range []string{"dial tcp: connection refused", "connect EHOSTUNREACH"} {
+		t.Run(message, func(t *testing.T) {
+			r := newRig(t)
+			one := 1
+			task := r.enqueue(EnqueueInput{MaxRetries: &one})
+			r.tick()
+			r.now = r.now.Add(gatewayStartupWindow)
+			r.hub.turnFails("session-1", "error-1", message)
+			r.tick()
+
+			got := r.task(task.ID)
+			if got.State != StateQueued || got.FailureReason != "gateway_error" || got.NotBefore == nil || len(r.hub.messages) != 0 {
+				t.Fatalf("expected ordinary retry without continuation: state=%s reason=%q not_before=%v messages=%+v", got.State, got.FailureReason, got.NotBefore, r.hub.messages)
+			}
+		})
 	}
 }
 
@@ -2506,4 +2526,196 @@ func TestReadonlyTaskAutoDeclinesExitPlanMode(t *testing.T) {
 			t.Fatalf("writable task should not auto-decline ExitPlanMode, got %d resolves", resolvedCount)
 		}
 	})
+}
+
+func TestReadonlyEmptyReplyFailsInsteadOfPassingAcceptance(t *testing.T) {
+	r := newRig(t)
+	one := 1
+	task := r.enqueue(EnqueueInput{
+		Title:             "Readonly empty reply guard",
+		PermissionProfile: PermissionReadonly,
+		AcceptanceCommand: "true",
+		MaxRetries:        &one,
+	})
+	r.tick()
+	r.hub.turnEnds("session-1", "u1", "   \n\t ")
+	r.tick()
+	r.tick()
+
+	got := r.task(task.ID)
+	if slices.Contains(r.nodes.calls, "ats.accept") {
+		t.Fatalf("empty reply reached acceptance: calls=%v", r.nodes.calls)
+	}
+	if got.State != StateQueued || got.FailureReason != "empty_reply" || got.NotBefore == nil {
+		t.Fatalf("after empty reply: state=%s reason=%q not_before=%v", got.State, got.FailureReason, got.NotBefore)
+	}
+
+	r.now = *got.NotBefore
+	r.tick()
+	r.hub.turnEnds("session-2", "u1", "Substantive review completed.\n<closeout>done</closeout>")
+	r.tick()
+	r.tick()
+	r.waitAccepted(task.ID, 2)
+	r.tick()
+
+	got = r.task(task.ID)
+	if got.State != StateSucceeded || got.Verdict != VerdictPass {
+		t.Fatalf("expected retry with substantive reply to pass, got %s %s", got.State, got.Verdict)
+	}
+}
+
+func TestEmptyCloseoutOnlyReplyRejected(t *testing.T) {
+	for _, tc := range []struct{ name, permission, command string }{
+		{"readonly with acceptance", PermissionReadonly, "true"},
+		{"writable without acceptance", PermissionDefault, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			zero := 0
+			task := r.enqueue(EnqueueInput{
+				PermissionProfile: tc.permission,
+				AcceptanceCommand: tc.command,
+				MaxRetries:        &zero,
+			})
+			r.tick()
+			r.hub.turnEnds("session-1", "u1", "  <CLOSEOUT status=\"done\">\ndone\n</CLOSEOUT>  \n")
+			r.tick()
+			r.tick()
+
+			got := r.task(task.ID)
+			if slices.Contains(r.nodes.calls, "ats.accept") {
+				t.Fatalf("closeout-only reply reached acceptance: calls=%v", r.nodes.calls)
+			}
+			if got.State != StateFailed || got.Verdict != VerdictFail || got.FailureReason != "empty_reply" {
+				t.Fatalf("expected empty_reply failure, got state=%s verdict=%s reason=%q", got.State, got.Verdict, got.FailureReason)
+			}
+		})
+	}
+}
+
+func TestWritableEmptyReplyCanPassAcceptance(t *testing.T) {
+	r := newRig(t)
+	task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true"})
+	r.tick()
+	r.hub.turnEnds("session-1", "u1", "")
+	r.tick()
+	r.tick()
+	r.waitAccepted(task.ID, 1)
+	r.tick()
+
+	if got := r.task(task.ID); got.State != StateSucceeded || got.Verdict != VerdictPass {
+		t.Fatalf("expected writable task with acceptance to pass, got %s %s", got.State, got.Verdict)
+	}
+}
+
+func TestReadonlyDirtyFailsVerification(t *testing.T) {
+	r := newRig(t)
+	one := 1
+	task := r.enqueue(EnqueueInput{
+		Title:             "Readonly dirty worktree guard",
+		PermissionProfile: PermissionReadonly,
+		AcceptanceCommand: "true",
+		MaxRetries:        &one,
+	})
+	r.tick()
+	wt := r.task(task.ID).Exec.Worktree
+	if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("unauthorized edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.hub.turnEnds("session-1", "u1", "Checked everything.")
+	r.tick()
+	r.tick()
+	r.waitAccepted(task.ID, 1)
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateFailed || got.Verdict != VerdictFail || got.FailureReason != "readonly_dirty" || got.RetriesLeft != one {
+		t.Fatalf("expected terminal readonly_dirty failure, got state=%s verdict=%s reason=%q retries_left=%d", got.State, got.Verdict, got.FailureReason, got.RetriesLeft)
+	}
+	if got.Reports[0].Dirty == nil || !*got.Reports[0].Dirty || !slices.Contains(artifactKinds(got), "worktree") {
+		t.Fatalf("missing dirty worktree evidence: %+v", got.Reports[0])
+	}
+	if want := []string{"todo_1/session-1"}; !slices.Equal(r.hub.detached, want) {
+		t.Fatalf("detached %v, want %v", r.hub.detached, want)
+	}
+}
+
+func TestWatchStartingTimeout(t *testing.T) {
+	r := newRig(t)
+	zero := 0
+	task := r.enqueue(EnqueueInput{Title: "Starting timeout", MaxRetries: &zero})
+	r.tick()
+	r.hub.set("session-1", func(s *hubSession) { s.Starting = true })
+	deadline := r.task(task.ID).Exec.PhaseSince.Add(5 * time.Minute)
+	r.now = deadline.Add(-2 * dispatchInterval)
+	r.tick()
+	if got := r.task(task.ID); got.State != StateRunning {
+		t.Fatalf("session stopped before the startup deadline: %s", got.State)
+	}
+	r.tick()
+
+	got := r.task(task.ID)
+	if got.State != StateFailed || got.FailureReason != "infra_error" || !strings.Contains(got.Reports[0].Message, "启动超时") {
+		t.Fatalf("expected starting timeout failure, got state=%s reason=%q reports=%+v", got.State, got.FailureReason, got.Reports)
+	}
+}
+
+type hubWithWatchErrors struct {
+	*fakeHub
+	sessionErr, lastTurnErr error
+}
+
+func (h *hubWithWatchErrors) Session(ctx context.Context, machineID, sessionID string) (*hubSession, error) {
+	if h.sessionErr != nil {
+		return nil, h.sessionErr
+	}
+	return h.fakeHub.Session(ctx, machineID, sessionID)
+}
+
+func (h *hubWithWatchErrors) LastTurn(ctx context.Context, machineID, sessionID string, readReply bool) (hubTurn, error) {
+	if h.lastTurnErr != nil {
+		return hubTurn{}, h.lastTurnErr
+	}
+	return h.fakeHub.LastTurn(ctx, machineID, sessionID, readReply)
+}
+
+func TestWatchTimesOutWhenSessionOrTurnCannotBeRead(t *testing.T) {
+	readErr := errors.New("hub temporarily unavailable")
+	for _, tc := range []struct {
+		name                    string
+		sessionErr, lastTurnErr error
+	}{
+		{name: "session error", sessionErr: readErr},
+		{name: "last turn error", lastTurnErr: readErr},
+		{name: "missing session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.cfg.TaskTimeoutMinutes = 3
+			zero := 0
+			task := r.enqueue(EnqueueInput{MaxRetries: &zero})
+			r.tick()
+			deadline := r.task(task.ID).Exec.PhaseSince.Add(r.cfg.taskTimeout())
+			r.d.api = &hubWithWatchErrors{fakeHub: r.hub, sessionErr: tc.sessionErr, lastTurnErr: tc.lastTurnErr}
+			if tc.lastTurnErr != nil {
+				r.hub.turnEnds("session-1", "u1", "Done.")
+			} else if tc.sessionErr == nil {
+				r.hub.mu.Lock()
+				delete(r.hub.sessions, "session-1")
+				r.hub.mu.Unlock()
+			}
+			r.tick()
+			r.tick()
+			if got := r.task(task.ID); got.State != StateRunning || len(r.hub.interrupts) != 0 {
+				t.Fatalf("attempt stopped before deadline: state=%s interrupts=%v", got.State, r.hub.interrupts)
+			}
+
+			r.now = deadline.Add(-dispatchInterval)
+			r.tick()
+			got := r.task(task.ID)
+			if got.State != StateFailed || got.FailureReason != "timeout" || !slices.Equal(r.hub.interrupts, []string{"session-1"}) {
+				t.Fatalf("expected task deadline to end the attempt: state=%s reason=%q interrupts=%v", got.State, got.FailureReason, r.hub.interrupts)
+			}
+		})
+	}
 }
