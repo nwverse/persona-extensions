@@ -118,7 +118,10 @@ func Match(a Applicability, f SessionFacts) MatchResult {
 		unknownLift := false
 		for _, w := range a.Place.WidenedTo {
 			wn := explicitPlaceNode(w)
-			if placeCovers(wn, sessNode) {
+			// RE1-F3: use placeSameLine (the same predicate as LimitedTo) so
+			// "exclude all, then applies here at project B" agrees with a
+			// project-B limited entry in the main conversation.
+			if placeSameLine(wn, sessNode) {
 				lifted = true
 				break
 			}

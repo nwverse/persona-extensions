@@ -111,19 +111,26 @@ func cleanPlace(p Place) Place {
 	}
 }
 
-// correctionDimension resolves the explicit dimension (case-insensitively) or
-// infers it from the event's target fields.
-func correctionDimension(e ApplicabilityCorrection) CorrectionDimension {
-	switch normCoord(string(e.Dimension)) {
-	case string(CorrectionDimensionPlace):
-		return CorrectionDimensionPlace
-	case string(CorrectionDimensionActor):
-		return CorrectionDimensionActor
+// correctionDimension resolves the explicit dimension (case-insensitively), or
+// infers it from the event's target fields when Dimension is empty
+// (compatibility with callers that omit Dimension). A non-empty unrecognized
+// Dimension returns ("", false) so the event is ignored rather than defaulting
+// to a place exclusion (RE1-F2).
+func correctionDimension(e ApplicabilityCorrection) (CorrectionDimension, bool) {
+	if raw := normCoord(string(e.Dimension)); raw != "" {
+		switch raw {
+		case string(CorrectionDimensionPlace):
+			return CorrectionDimensionPlace, true
+		case string(CorrectionDimensionActor):
+			return CorrectionDimensionActor, true
+		default:
+			return "", false
+		}
 	}
 	if normalizeActorRole(e.Actor) != "" {
-		return CorrectionDimensionActor
+		return CorrectionDimensionActor, true
 	}
-	return CorrectionDimensionPlace
+	return CorrectionDimensionPlace, true
 }
 
 func normalizeCorrectionType(t ApplicabilityCorrectionType) ApplicabilityCorrectionType {
@@ -185,8 +192,20 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 		if revoked[i] {
 			continue
 		}
-		dim := correctionDimension(e)
-		switch normalizeCorrectionType(e.Type) {
+		typ := normalizeCorrectionType(e.Type)
+		if typ == ApplicabilityRevoke {
+			// Revocation effects are resolved by resolveRevokedIndices; the
+			// revoke event itself has no scope transition.
+			continue
+		}
+		dim, ok := correctionDimension(e)
+		if !ok {
+			// RE1-F2: an explicit but unrecognized dimension must not default
+			// to place or actor; ignore the event and record the basis trace.
+			st.basis = append(st.basis, "correction_dimension_unknown")
+			continue
+		}
+		switch typ {
 		case ApplicabilityNotHere:
 			if dim == CorrectionDimensionActor {
 				if e.All {
@@ -197,6 +216,10 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 					continue
 				}
 				if r := normalizeActorRole(e.Actor); r != "" {
+					if !isKnownActorRole(r) {
+						st.basis = append(st.basis, "actor_correction_role_unknown")
+						continue
+					}
 					st.actorExcluded[r] = true
 					delete(st.actorWidened, r)
 				}
@@ -235,6 +258,10 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 					continue
 				}
 				if r := normalizeActorRole(e.Actor); r != "" {
+					if !isKnownActorRole(r) {
+						st.basis = append(st.basis, "actor_correction_role_unknown")
+						continue
+					}
 					delete(st.actorExcluded, r)
 					st.actorWidened[r] = true
 				}
@@ -266,10 +293,6 @@ func replayApplicabilityCorrections(events []ApplicabilityCorrection) correction
 					id:    strings.TrimSpace(e.ID),
 				}
 			}
-
-		case ApplicabilityRevoke:
-			// Revocation effects are resolved by resolveRevokedIndices; the
-			// revoke event itself has no scope transition.
 		}
 	}
 

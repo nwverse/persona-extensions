@@ -146,6 +146,22 @@ type ApplicabilityInput struct {
 	// (design 3.3, ruling R1).
 	PersonFact bool `json:"person_fact,omitempty"`
 
+	// KnownProjects lists the caller's known project/workspace names (just like
+	// MainSpaceNames, supplied by the caller rather than hard-coded; RE1-F1).
+	// Persisted entry.ScopeProject historically acted as a fallback bucket for
+	// any non-global/runtime/object scope text (unresolved references such as
+	// "this workspace", person names, machine names, or conversation labels).
+	// A ScopeProject therefore binds a place limit only when its normalized
+	// name appears in KnownProjects; otherwise it stays unstated with the basis
+	// code "scope_name_unresolved_to_condition".
+	//
+	// Safe default when KnownProjects is nil or empty: under "exclusion
+	// requires evidence", no ScopeProject name can be verified as a real
+	// project without a caller-supplied list, so every ScopeProject stays
+	// unstated rather than hiding entries on an unverified string. ReachProject
+	// uses code-stamped Evidence.Workspace and is unaffected.
+	KnownProjects []string `json:"known_projects,omitempty"`
+
 	// MainSpaceNames lists the space slugs that denote the main conversation
 	// space in the caller's deployment (ruling R4③: not hard-coded). The
 	// unstamped empty space always counts as the main/default origin; when
@@ -184,10 +200,12 @@ type ApplicabilityInput struct {
 	TodoEnd *TodoEndRef `json:"todo_end,omitempty"`
 
 	// AddressedActors is the sentence's explicit "who this is for" reading
-	// after the reference is resolved (design 3.2; ruling R2). Blank entries
-	// are normalized away; an empty resulting list means the actor dimension
-	// is unstated. The adapter projects it from the entry's structured
-	// audience/runtime signals and the E2 extraction.
+	// after the reference is resolved (design 3.2; ruling R2). Only the four
+	// known roles (main, leader, worker, background) bind a limit; blank
+	// entries are skipped, and unrecognized non-empty values are recorded in
+	// Basis ("addressed_actor_unknown") without binding a limit (RE1-F6).
+	// Supplied by later package wiring (E2/E6); ApplicabilityFromEntry leaves
+	// this field unset (RE1-F5).
 	AddressedActors []ActorRole `json:"addressed_actors,omitempty"`
 
 	// Evidence mirrors entry.Entry.Evidence. Source/Ref classify the system
@@ -381,16 +399,26 @@ func seedCitation(seed *entry.SeedInfo) Citation {
 	return Citation{System: sys, Place: Place{System: sys}, Day: day, Source: SystemSeed, Ref: ref}
 }
 
-// ActorFromSessionClass maps a persisted evidence session class to the coarse
-// actor role used by the actor dimension. The direct-human class is the main
-// conversation in this projection; direction-leader topology is not carried
-// by SessionClass and is supplied by the caller's SessionFacts.Actor / the
-// explicit AddressedActors reading. Unknown/empty classes map to false so
-// legacy rows without the stamp never infer an actor.
-func ActorFromSessionClass(c entry.SessionClass) (ActorRole, bool) {
+// ActorFromSessionClass maps a persisted evidence row's (source, sessionClass)
+// to the coarse actor role used by the actor dimension.
+//
+//   - SessionDirectHuman maps to ActorMain ONLY when source is S1
+//     (entry.SrcAssistant, case-insensitive). Interactive S3 coding-agent
+//     sessions also carry SessionDirectHuman (entry/v05_types.go) and are not
+//     the main conversation, so non-S1 direct_human returns ("", false)
+//     (RE1-F4).
+//   - SessionCodingAgent / SessionDispatchedTask / SessionMetaDev map to
+//     ActorWorker.
+//   - SessionScheduled maps to ActorBackground.
+//   - Unknown/empty classes return ("", false) so legacy rows without the
+//     stamp never infer an actor.
+func ActorFromSessionClass(source string, c entry.SessionClass) (ActorRole, bool) {
 	switch entry.SessionClass(normCoord(string(c))) {
 	case entry.SessionDirectHuman:
-		return ActorMain, true
+		if strings.EqualFold(strings.TrimSpace(source), entry.SrcAssistant) {
+			return ActorMain, true
+		}
+		return "", false
 	case entry.SessionCodingAgent, entry.SessionDispatchedTask, entry.SessionMetaDev:
 		return ActorWorker, true
 	case entry.SessionScheduled:
@@ -406,6 +434,7 @@ func ActorFromSessionClass(c entry.SessionClass) (ActorRole, bool) {
 // depends on evidence row order.
 func ComputeApplicability(in ApplicabilityInput) Applicability {
 	mainNames := mainSpaceNameSet(in.MainSpaceNames)
+	knownProjects := knownProjectNameSet(in.KnownProjects)
 	corr := replayApplicabilityCorrections(in.Corrections)
 
 	extraCitations := make([]Citation, 0, 1+len(corr.placeWidened))
@@ -417,12 +446,25 @@ func ComputeApplicability(in ApplicabilityInput) Applicability {
 	citations := buildCitations(in.Evidence, extraCitations...)
 	app := Applicability{
 		ID:        strings.TrimSpace(in.ID),
-		Place:     computePlace(in, corr, mainNames, citations),
+		Place:     computePlace(in, corr, mainNames, knownProjects, citations),
 		Actor:     computeActor(in, corr),
 		Time:      computeTime(in),
 		Citations: citations,
 	}
 	return app
+}
+
+// knownProjectNameSet builds the normalized set of caller-verified project or
+// workspace names (RE1-F1). A nil/empty list yields an empty set so no
+// unverified ScopeProject string can exclude entries.
+func knownProjectNameSet(names []string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		if k := normCoord(n); k != "" {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 // mainSpaceNameSet builds the normalized set of space slugs that denote the
@@ -459,7 +501,7 @@ func isMainConversationEvidence(ev entry.Evidence, mainNames map[string]bool) bo
 	return space == "" || mainNames[space]
 }
 
-func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[string]bool, citations []Citation) PlaceApplicability {
+func computePlace(in ApplicabilityInput, corr correctionState, mainNames, knownProjects map[string]bool, citations []Citation) PlaceApplicability {
 	p := PlaceApplicability{
 		Value:           TriUnstated,
 		LimitedTo:       []Place{},
@@ -470,7 +512,7 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 	}
 	p.ExcludeAll = corr.placeExcludeAll
 	for _, b := range corr.basis {
-		if strings.HasPrefix(b, "place_") {
+		if strings.HasPrefix(b, "place_") || strings.HasPrefix(b, "correction_") {
 			p.Basis = append(p.Basis, b)
 		}
 	}
@@ -540,6 +582,15 @@ func computePlace(in ApplicabilityInput, corr correctionState, mainNames map[str
 		case entry.ScopeProject:
 			name := strings.TrimSpace(sc.Name)
 			if name == "" {
+				continue
+			}
+			if !knownProjects[normCoord(name)] {
+				// RE1-F1: legacy scopesOf falls back to ScopeProject for any
+				// non-global/runtime/object text (unresolved references,
+				// person names, machine names). Without a matching known
+				// project name, leave the condition in the sentence and keep
+				// place unstated rather than hiding on an unverified string.
+				basis = append(basis, "scope_name_unresolved_to_condition")
 				continue
 			}
 			node := Place{System: scopeSystem, Project: name}
@@ -677,20 +728,36 @@ func computeActor(in ApplicabilityInput, corr correctionState) ActorApplicabilit
 	}
 	a.ExcludeAll = corr.actorExcludeAll
 	for _, b := range corr.basis {
-		if strings.HasPrefix(b, "actor_") {
+		if strings.HasPrefix(b, "actor_") || strings.HasPrefix(b, "correction_") {
 			a.Basis = append(a.Basis, b)
 		}
 	}
 
 	seen := make([]ActorRole, 0, len(in.Evidence))
 	for _, ev := range in.Evidence {
-		if role, ok := ActorFromSessionClass(ev.SessionClass); ok {
+		if role, ok := ActorFromSessionClass(ev.Source, ev.SessionClass); ok {
 			seen = append(seen, role)
 		}
 	}
 	a.SeenAt = sortedUniqueRoles(seen)
 
-	baseRoles := sortedUniqueRoles(in.AddressedActors)
+	validRoles := make([]ActorRole, 0, len(in.AddressedActors))
+	hasUnknownAddressed := false
+	for _, raw := range in.AddressedActors {
+		r := normalizeActorRole(raw)
+		if r == "" {
+			continue
+		}
+		if !isKnownActorRole(r) {
+			hasUnknownAddressed = true
+			continue
+		}
+		validRoles = append(validRoles, r)
+	}
+	if hasUnknownAddressed {
+		a.Basis = append(a.Basis, "addressed_actor_unknown")
+	}
+	baseRoles := sortedUniqueRoles(validRoles)
 	switch {
 	case a.ExcludeAll:
 		// Active global actor negation overrides prior Unlimited and base
@@ -792,16 +859,28 @@ func computeTime(in ApplicabilityInput) TimeApplicability {
 }
 
 // ApplicabilityFromEntry projects a persisted entry into the pure input.
-// legacyDefaultGlobal must be true when the entry's global scope is the old
-// default fill rather than an explicit claim; the persisted entry does not
-// record that distinction (E1 open point U1, owned by E6). A nil entry yields
-// a safe empty input (with the caller's flags/corrections) instead of panicking
-// (M6). Legacy entries without the envelope Vt block but with the older
-// ValidFrom/ValidTo fields are projected into a ValidTime so their expiry is
-// still honored (M6).
-func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, corrections []ApplicabilityCorrection) ApplicabilityInput {
+//
+// Parameters:
+//   - legacyDefaultGlobal: must be true when the entry's global scope is the
+//     old default fill rather than an explicit claim (persisted entries do not
+//     record that distinction; owned by E6).
+//   - corrections: the entry's applicability correction events in append order.
+//   - knownProjects: caller-supplied known project/workspace names used to
+//     verify entry.ScopeProject entries (RE1-F1). Passing nil/empty leaves
+//     every ScopeProject unresolved (safe default: never excludes without a
+//     verified project list).
+//
+// Fields left unset by this adapter (supplied by later E2/E5/E6 wiring;
+// RE1-F5): AddressedActors, TodoEnd, TimeUnlimitedStated, MainSpaceNames.
+//
+// A nil entry yields a safe empty input (preserving caller flags/corrections/
+// knownProjects) instead of panicking (M6). Legacy entries without the
+// envelope Vt block but with older ValidFrom/ValidTo fields are projected into
+// a ValidTime so their expiry is still honored (M6).
+func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, corrections []ApplicabilityCorrection, knownProjects []string) ApplicabilityInput {
 	in := ApplicabilityInput{
 		LegacyDefaultGlobal: legacyDefaultGlobal,
+		KnownProjects:       knownProjects,
 		Corrections:         corrections,
 	}
 	if e == nil {
@@ -975,6 +1054,17 @@ func normCoord(s string) string {
 // normalizeActorRole normalizes a caller-supplied actor role for comparison.
 func normalizeActorRole(r ActorRole) ActorRole {
 	return ActorRole(normCoord(string(r)))
+}
+
+// isKnownActorRole reports whether r (after normalization) is one of the four
+// locked actor roles (main, leader, worker, background; RE1-F6).
+func isKnownActorRole(r ActorRole) bool {
+	switch normalizeActorRole(r) {
+	case ActorMain, ActorLeader, ActorWorker, ActorBackground:
+		return true
+	default:
+		return false
+	}
 }
 
 func placeKey(p Place) string {

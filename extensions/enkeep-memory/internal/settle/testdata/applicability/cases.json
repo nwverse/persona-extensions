@@ -5,6 +5,7 @@
       "input": {
         "id": "c1",
         "scopes": [ { "kind": "project", "name": "project-alpha" } ],
+        "known_projects": [ "project-alpha" ],
         "evidence": [
           { "source": "S1", "ref": "chats/synth-chat-c1", "day": "2026-12-01", "n": 3, "who": "self", "role": "user", "session_class": "direct_human", "workspace": "project-alpha" }
         ]
@@ -25,6 +26,7 @@
       "input": {
         "id": "c2",
         "scopes": [ { "kind": "project", "name": "old-workspace-alpha" } ],
+        "known_projects": [ "old-workspace-alpha" ],
         "evidence": [
           { "source": "legacy-archive", "ref": "archive/ws-c2", "day": "2026-11-18", "workspace": "old-workspace-alpha" }
         ]
@@ -295,6 +297,7 @@
       "input": {
         "id": "c17",
         "scopes": [ { "kind": "project", "name": "old-ws" } ],
+        "known_projects": [ "old-ws" ],
         "seed": { "source": "legacy-archive", "id": "r1", "kind": "rule", "confirmed": "2026-11-10", "imported": "2026-11-30T00:00:00Z", "text": "Synthetic seed rule." }
       },
       "want": { "place_value": "limited", "place_limited": [ { "system": "legacy-archive", "project": "old-ws" } ] },
@@ -321,6 +324,7 @@
       "input": {
         "id": "c19",
         "scopes": [ { "kind": "project", "name": "project-alpha" } ],
+        "known_projects": [ "project-alpha" ],
         "evidence": [
           { "source": "S1", "ref": "chats/synth-c19", "day": "2026-12-01", "who": "self", "role": "user", "session_class": "direct_human", "workspace": "project-alpha" }
         ]
@@ -381,6 +385,7 @@
       "input": {
         "id": "c24",
         "scopes": [ { "kind": "project", "name": "old-ws" } ],
+        "known_projects": [ "old-ws" ],
         "evidence": [
           { "source": "legacy-archive", "ref": "archive/c24", "day": "2026-11-10", "workspace": "old-ws" }
         ]
@@ -459,6 +464,63 @@
       "want": { "place_value": "unstated", "actor_value": "unstated" },
       "sessions": [
         { "name": "coarse-and-empty-actor-both-unverified", "facts": { "place": { "system": "persona" }, "now": "2026-12-06" }, "want_shown": true, "want_place_unverified": true, "want_actor_unverified": true }
+      ]
+    },
+    {
+      "id": "C30-unresolved-scope-project-stays-unstated",
+      "input": {
+        "id": "c30",
+        "scopes": [ { "kind": "project", "name": "this workspace" } ],
+        "known_projects": [ "project-alpha", "project-beta" ],
+        "evidence": [
+          { "source": "S1", "ref": "chats/synth-c30", "day": "2026-12-01", "space": "work", "workspace": "project-alpha" }
+        ]
+      },
+      "want": { "place_value": "unstated", "place_limited": [] },
+      "sessions": [
+        { "name": "origin-alpha-evidenced-here", "facts": { "place": { "system": "persona", "space": "work", "project": "project-alpha" }, "actor": "leader", "now": "2026-12-06" }, "want_shown": true, "want_cite": false },
+        { "name": "other-beta-cites-alpha", "facts": { "place": { "system": "persona", "space": "work", "project": "project-beta" }, "actor": "worker", "now": "2026-12-06" }, "want_shown": true, "want_cite": true, "want_note_contains": "project-alpha" }
+      ]
+    },
+    {
+      "id": "C31-unknown-correction-dimension-ignored",
+      "input": {
+        "id": "c31",
+        "corrections": [
+          { "id": "u1", "at": "2026-12-06", "type": "not_applicable_here", "dimension": "time", "all": true }
+        ]
+      },
+      "want": { "place_value": "unstated", "actor_value": "unstated" },
+      "sessions": [
+        { "name": "beta-not-hidden-by-unknown-dimension", "facts": { "place": { "system": "persona", "project": "project-beta" }, "actor": "main", "now": "2026-12-06" }, "want_shown": true }
+      ]
+    },
+    {
+      "id": "C32-global-exclude-then-widen-shows-in-main",
+      "input": {
+        "id": "c32",
+        "corrections": [
+          { "id": "na", "at": "2026-12-06", "type": "not_applicable_here", "dimension": "place", "all": true },
+          { "id": "hb", "at": "2026-12-06", "type": "applies_here_too", "dimension": "place", "place": { "system": "persona", "project": "project-beta" } }
+        ]
+      },
+      "want": { "place_value": "limited", "place_limited": [ { "system": "persona", "project": "project-beta" } ] },
+      "sessions": [
+        { "name": "main-shows-widened-project", "facts": { "place": { "system": "persona" }, "main_conversation": true, "actor": "main", "now": "2026-12-06" }, "want_shown": true },
+        { "name": "beta-shows", "facts": { "place": { "system": "persona", "project": "project-beta" }, "actor": "leader", "now": "2026-12-06" }, "want_shown": true },
+        { "name": "gamma-hidden", "facts": { "place": { "system": "persona", "project": "project-gamma" }, "actor": "leader", "now": "2026-12-06" }, "want_shown": false, "want_reason": "place_corrected" }
+      ]
+    },
+    {
+      "id": "C33-unknown-addressed-actor-stays-unstated",
+      "input": {
+        "id": "c33",
+        "addressed_actors": [ "assistant" ]
+      },
+      "want": { "actor_value": "unstated", "actor_limited": [] },
+      "sessions": [
+        { "name": "worker-not-hidden", "facts": { "place": { "system": "persona" }, "actor": "worker", "now": "2026-12-06" }, "want_shown": true },
+        { "name": "main-not-hidden", "facts": { "place": { "system": "persona" }, "main_conversation": true, "actor": "main", "now": "2026-12-06" }, "want_shown": true }
       ]
     }
   ]

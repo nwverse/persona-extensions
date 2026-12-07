@@ -253,8 +253,9 @@ func TestPlaceCorrectionCombinationMatrix(t *testing.T) {
 		{
 			name: "base-limited(alpha)+global-narrow->local-widen(B)",
 			base: ApplicabilityInput{
-				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a", Day: now, Workspace: "project-alpha"}},
+				Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+				KnownProjects: []string{"project-alpha"},
+				Evidence:      []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a", Day: now, Workspace: "project-alpha"}},
 			},
 			events: []ApplicabilityCorrection{
 				globNarrow("e1"), locWiden("e2", beta),

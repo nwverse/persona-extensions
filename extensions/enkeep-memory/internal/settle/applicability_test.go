@@ -141,8 +141,9 @@ func TestApplicabilityGoldenTable(t *testing.T) {
 // conversation example from design section 1 and 3.2.
 func TestPlaceProjectLimitAcrossLine(t *testing.T) {
 	in := ApplicabilityInput{
-		ID:     "synth-a-rule",
-		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+		ID:            "synth-a-rule",
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+		KnownProjects: []string{"project-alpha"},
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-a-chat", Day: "2026-12-01",
 			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Workspace: "project-alpha",
@@ -463,6 +464,8 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 		t.Fatalf("loaded %d entries, want 3", len(state.Entries))
 	}
 
+	knownProjects := []string{"old-workspace-alpha", "project-alpha"}
+
 	// 1) Legacy default global: the adapter is told the global scope is the
 	// old default fill (U1); it must compute unstated and keep the seed
 	// origin as a citation place.
@@ -470,7 +473,7 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 	if legacyGlobal == nil {
 		t.Fatal("missing synth-old-global-default")
 	}
-	in := ApplicabilityFromEntry(legacyGlobal, true, nil)
+	in := ApplicabilityFromEntry(legacyGlobal, true, nil, knownProjects)
 	app1 := ComputeApplicability(in)
 	app2 := ComputeApplicability(in)
 	b1, err := json.Marshal(app1)
@@ -499,7 +502,7 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 	// 2) Old workspace-scoped entry under another system: hidden even in the
 	// current main conversation (the six legacy cases of the design).
 	legacyWS := state.Entries["synth-old-workspace-rule"]
-	wsApp := ComputeApplicability(ApplicabilityFromEntry(legacyWS, false, nil))
+	wsApp := ComputeApplicability(ApplicabilityFromEntry(legacyWS, false, nil, knownProjects))
 	if wsApp.Place.Value != TriLimited {
 		t.Errorf("legacy workspace value = %q, want limited", wsApp.Place.Value)
 	}
@@ -512,7 +515,7 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 
 	// 3) Current project entry with leverage and stamped session class.
 	current := state.Entries["synth-current-project-rule"]
-	curApp := ComputeApplicability(ApplicabilityFromEntry(current, false, nil))
+	curApp := ComputeApplicability(ApplicabilityFromEntry(current, false, nil, knownProjects))
 	if curApp.Place.Value != TriLimited {
 		t.Errorf("current project value = %q, want limited", curApp.Place.Value)
 	}
@@ -532,11 +535,12 @@ func TestOldStateFixtureLoadsAndStable(t *testing.T) {
 // (which only feed sorted sets/citations) does not change the bytes.
 func TestComputeByteIdenticalAndOrderIndependent(t *testing.T) {
 	in := ApplicabilityInput{
-		ID:      "synth-determinism",
-		Scopes:  []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-		Reach:   entry.ReachProject,
-		Horizon: entry.HorizonLasting,
-		Vt:      &entry.ValidTime{F: "2026-01-01", T: "2027-01-01", P: entry.VTPrecDay},
+		ID:            "synth-determinism",
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
+		KnownProjects: []string{"project-alpha"},
+		Reach:         entry.ReachProject,
+		Horizon:       entry.HorizonLasting,
+		Vt:            &entry.ValidTime{F: "2026-01-01", T: "2027-01-01", P: entry.VTPrecDay},
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcAssistant, Ref: "chats/synth-det-2", Day: "2026-12-02", N: 2, SessionClass: entry.SessionDirectHuman, Workspace: "project-alpha"},
 			{Source: entry.SrcAgent, Ref: "agents/synth-det-1", Day: "2026-12-01", N: 5, SessionClass: entry.SessionDispatchedTask, Workspace: "project-alpha"},
