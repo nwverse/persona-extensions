@@ -197,12 +197,12 @@ func TestE2UnitCodeMatchesMain(t *testing.T) {
 		{"recordings/synth-rec", "", entry.SrcRecording},
 		{"ledger/synth-ledger", "", entry.SrcLedger},
 		{"chats/synth-dm", "", entry.SrcChat},
-		{"persona-bare-id", "", entry.SrcChat},    // bare ID without chats/ prefix -> S8 on main
-		{"synth-bare-chat", "", entry.SrcChat},    // bare ID -> S8 on main
-		{"", "", entry.SrcChat},                   // empty -> S8 fallback on main
-		{"external/synth-x", "", entry.SrcChat},   // unknown prefix -> S8 fallback on main
-		{" chats/persona-1", "", entry.SrcChat},   // leading space -> did not match prefix on main
-		{"", " segments ", entry.SrcChat},         // padded kind -> did not match == "segments" on main
+		{"persona-bare-id", "", entry.SrcChat},  // bare ID without chats/ prefix -> S8 on main
+		{"synth-bare-chat", "", entry.SrcChat},  // bare ID -> S8 on main
+		{"", "", entry.SrcChat},                 // empty -> S8 fallback on main
+		{"external/synth-x", "", entry.SrcChat}, // unknown prefix -> S8 fallback on main
+		{" chats/persona-1", "", entry.SrcChat}, // leading space -> did not match prefix on main
+		{"", " segments ", entry.SrcChat},       // padded kind -> did not match == "segments" on main
 	}
 	for _, tc := range cases {
 		u := &Unit{Ref: tc.ref, Meta: kbsrc.Meta{Kind: tc.kind}}
