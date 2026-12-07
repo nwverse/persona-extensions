@@ -4,7 +4,7 @@
 
 This extension (id `onepassword`) connects Persona to your 1Password vaults, either those you grant to a 1Password [service account](https://developer.1password.com/docs/service-accounts/) or those of the account the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is signed in to on one of your computers. The assistant gets three read-only tools: the vaults it can read, item search by title, tag or website, and one item's fields with each field's `op://` [secret reference](https://developer.1password.com/docs/cli/secret-reference-syntax/). No tool returns a secret value, and the query tools never change your vaults. Phone-approved storage is a separate manager-owned flow, described below. It is also Persona's secret provider for `op://` references: when one of Persona's settings holds a reference, or you approve handing one to an Agent run, Persona's manager asks this extension for the value.
 
-This page describes version 0.4.10. When the manifest shown in the install preview disagrees with this page, the manifest wins.
+This page describes version 0.4.11. When the manifest shown in the install preview disagrees with this page, the manifest wins.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -216,9 +216,22 @@ when unauthorized it answers `locked` at once instead of showing a prompt nobody
   bounded to 25 seconds (strictly below Persona's 30-second plugin RPC timeout so unattended prompts return a structured
   `locked` error instead of causing host timeout strikes and restarts).
 - **Connection page**: opening the page stays quiet when cached vaults exist and shows an unauthorized warning banner
-  above the cached vaults instead of falsely showing Connected; clicking **Check again** runs interactively to trigger
-  desktop authorization.
-- **Phone-approved writes** (`secrets.store`): both `describe` and `commit` check `op whoami` first inside the resident node. When 1Password is locked or CLI authorization has lapsed, they fail fast with `locked` without triggering an unattended desktop approval prompt or waiting for a timeout, and raw `op` stderr never leaves the write path.
+  above the cached vaults instead of falsely showing Connected. **Check again** always calls the node's explicit
+  `op.authorize` action, even when vault metadata is already kept: a valid lease returns `authorized` without another
+  prompt, and a cold process runs one prompt-capable `op vault list --format json` for the current resident PID. After
+  `authorized`, the page clears the kept metadata and lists vaults afresh. `awaiting_approval` shows instructions to
+  approve the desktop dialog and the same **Check again** action as the retry/status path.
+- **Explicit authorization wire contract**: `op.authorize` takes the usual `within_ms` and is never sent `quiet`. Its
+  normal result is `{state, code?, reason?, prompt, message?}` with `state` one of `absent`, `cold`,
+  `awaiting_approval`, `authorized` or `locked`; `code` preserves `op_missing`, `not_signed_in` or `locked` where
+  applicable, and `reason` is a stable diagnostic such as `process_cold`, `idle_window_elapsed`,
+  `hard_window_elapsed`, `prompt_timeout`, `app_locked_or_prompt_dismissed`, `not_signed_in` or `missing`. A timeout
+  returns `awaiting_approval` and never seeds the lease. Unexpected op/transport failures still use JSON-RPC errors.
+- **Phone-approved writes** (`secrets.store`): both `describe` and `commit` check authorization inside the resident node
+  without prompting. A process that has not acquired a lease, or whose idle/hard window elapsed, fails fast with
+  `authorization_required` and structured `data: {state:"cold", reason, legacy_code:"locked", action:"op.authorize"}`;
+  a known lock, sign-out or missing op keeps `locked`, `not_signed_in` or `op_missing`. The message points to
+  **Settings › Extensions › 1Password › Connection › Check again**. Raw `op` stderr never leaves the write path.
 - **Failure diagnostics**: both the resident node process and hub process write secret-free structured lines to stderr
   (captured by Persona's node/hub logs) when quiet `op whoami` checks fail, non-quiet `op` calls fail or time out,
   metadata reads fall back to cache, or `keepalive` pauses. No secret values, item names or `op://` references are logged.

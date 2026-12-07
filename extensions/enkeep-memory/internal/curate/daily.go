@@ -262,9 +262,22 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	// 2. Digest every admitted unit, most valuable first. With Workers > 1 the calls are made concurrently first;
 	// the answers are then taken in this same order, so everything the answers change stays single-threaded.
+	// The recording-unit entity lexicon depends only on persisted state, never on the individual unit; compute it
+	// at most once from the pre-digest state snapshot whenever this pass has any admitted recording unit so both
+	// prefetch and sequential digestion (and Workers == 1 vs Workers > 1) share identical request keys.
 	b := c.builder(day, owner)
+	var sharedRecordingLexicon *string
+	if m != nil && !modelDown {
+		for _, d := range admitted {
+			if isRecordingUnit(byRef[d.Chat]) {
+				lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+				sharedRecordingLexicon = &lex
+				break
+			}
+		}
+	}
 	if m != nil && !modelDown && c.Workers > 1 {
-		m = c.prefetch(ctx, day, metered, admitted, byRef, b, owner, known)
+		m = c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon)
 	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {
@@ -285,7 +298,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
 		for _, p := range dailyParts(u, d) {
 			err = c.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
-				return c.digestWithTrack(ctx, m, b, u, d, part, owner, known, run, recTrack)
+				return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon)
 			})
 			if err != nil {
 				break
@@ -660,7 +673,13 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 
 // digestRequest builds the daily call for one unit and its ledger key. It is the one place the request is made:
 // the sequential pass and the concurrent prefetch (Workers > 1) both use it, so they ask the same thing.
+// Direct callers without a pass-level lexicon compute the recording lexicon on demand; RunDaily passes its
+// pre-digest shared lexicon through digestRequestWithLexicon.
 func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known) (model.Request, string) {
+	return c.digestRequestWithLexicon(b, u, d, owner, k, nil)
+}
+
+func (c *Curator) digestRequestWithLexicon(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, sharedLexicon *string) (model.Request, string) {
 	lang := c.language()
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: c.Cfg.Graph,
@@ -722,7 +741,11 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	// pure over the persisted state.
 	lexicon := ""
 	if isRecordingUnit(u) {
-		lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+		if sharedLexicon != nil {
+			lexicon = *sharedLexicon
+		} else {
+			lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+		}
 	}
 	switch {
 	case digest != "" && lexicon != "":
@@ -820,7 +843,11 @@ func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u
 }
 
 func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack) error {
-	req, key := c.digestRequest(b, u, d, owner, k)
+	return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, k, run, recTrack, nil)
+}
+
+func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
+	req, key := c.digestRequestWithLexicon(b, u, d, owner, k, sharedLexicon)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
 		return doneErr

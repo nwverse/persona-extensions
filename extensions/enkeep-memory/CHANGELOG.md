@@ -1,5 +1,39 @@
 # enkeep-memory changelog
 
+## 0.7.9
+
+- **Invert recording lexicon scoring and compute it once per daily pass.**
+  Building the per-recording entity hint lexicon (`buildRecordingLexicon`) previously looped over
+  every KB project and re-scanned every live entry inside `recordingProjectWeight`, re-running full
+  Unicode NFKC normalization (`norm.Q`) on every entry blob and every project needle per project
+  for every recording unit and split part (`O(R × |Projects| × |Entries| × |needles|)`).
+  - **Inverted scan (`internal/curate/types.go`)**: `scoreRecordingProjects` now normalizes each
+    project surface/ID/alias once and scans live `st.Entries` once, normalizing each entry blob at
+    most once (and contact names/aliases once). Output of `buildRecordingLexicon(st, budget)` is
+    byte-identical to the pre-change implementation (`40b8f26652603c700f50ccb39c7c61ffebf0091c`).
+  - **Build once per daily pass (`internal/curate/daily.go`, `internal/curate/prefetch.go`)**:
+    `Curator.RunDaily` now computes `sharedRecordingLexicon` at most once at Stage 2 entry (only
+    when a model is active and at least one admitted unit is a recording) and shares that pre-digest
+    snapshot across `prefetchWithLexicon` and sequential `digestWithTrackAndLexicon` (including
+    split parts). Direct single-unit callers (`digestRequest`, `digest`, `digestWithTrack`) retain
+    their signatures and compute on demand; direct `prefetch` callers lazily compute once per batch.
+  - **Unified `Workers == 1` and `Workers > 1` request keys**: sharing the pre-digest snapshot
+    eliminates prefetch cache misses when an earlier unit in the same day shifts project weights
+    across the 1 KiB lexicon cutoff, and intentionally aligns single-threaded (`Workers == 1`)
+    request keys with concurrent (`Workers > 1`) passes. Production Hub persisted keys (`Done`, raw
+    response archives, recording cursors, `State.Reruns`) do not include the lexicon.
+  - **Offline and evaluation cache note**: offline CLI and evaluation harnesses (`model.CLI`,
+    `model.Pi`, `model.File` under `-cache` / `-model-dir`) key their on-disk response cache by the
+    full request payload (which includes `RecordingLexicon`), so replaying a pre-0.7.9 `Workers == 1`
+    cache after upgrading may incur a one-time extra call on recording units whose day crossed the
+    1 KiB cutoff, with zero steady-state regression.
+- Tests: added synthetic English regressions verifying byte-identical output against a pre-change
+  baseline (independently verified against `40b8f26652603c700f50ccb39c7c61ffebf0091c`), exact
+  additive `norm.Q` call counts across single builds and `RunDaily` (`Workers == 1` and `4`,
+  `R = 0, 1, 6`), prefetch cache hits under a mid-run 1 KiB cutoff rank flip with explicit
+  sequential call-order assertions, identical `Workers == 1` vs `Workers == 4` request keys, and
+  direct on-demand `digestRequest` calls.
+
 ## 0.7.8
 
 - **Isolate single-conversation platform read refusals with retry and proportional safeguards.**

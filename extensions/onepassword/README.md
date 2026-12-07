@@ -29,6 +29,12 @@ mapping without duplicate custom fields, and `edit` field deletion and in-place 
 `LOGIN` items). See [phone-approved writes](../../docs/extensions/onepassword.md#phone-approved-writes) for local file
 input, supported categories, restrictions and authorization expiry. The metadata query tools remain read-only.
 
+Version 0.4.11 makes desktop authorization an explicit node action: **Check again** always calls `op.authorize` for
+the current resident process, an already valid lease is idempotent, a cold process runs one prompt-capable vault-list
+probe, and an unanswered prompt returns `awaiting_approval` without seeding a lease. Store gates distinguish a cold or
+lapsed lease (`authorization_required` with structured `legacy_code: locked` data) from a known lock, while quiet reads
+and `store describe` still never prompt. See the [extension guide](../../docs/extensions/onepassword.md#authorized-once-never-prompted-on-everyday-asks).
+
 Version 0.4.10 fixes desktop app integration CLIs where `op whoami --format json` returns `account is not signed in`
 even while the resident `onepassword node` process is authorized: after the first successful `op` data call, the node
 probes `op whoami` once and, when unsupported, tracks its own bounded per-process authorization lease (9m idle / 12h

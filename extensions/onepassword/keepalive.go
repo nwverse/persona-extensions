@@ -27,6 +27,32 @@ const (
 	whoamiUnsupported
 )
 
+// Connection states. The process itself is the authorization boundary: a new plugin process starts cold and only
+// a successful prompt-capable op data command seeds its lease. awaiting_approval covers an authorize attempt that
+// has not succeeded yet, including one whose wait timed out; it never means a usable lease.
+const (
+	authStateAbsent           = "absent"            // op is not installed
+	authStateCold             = "cold"              // no valid lease in this process
+	authStateAwaitingApproval = "awaiting_approval" // an authorization prompt was attempted; approval not confirmed
+	authStateAuthorized       = "authorized"        // the lease is valid, or whoami currently confirms authorization
+	authStateLocked           = "locked"            // the app is locked, dismissed the prompt, or invalidated the lease
+)
+
+func (n *nodeApp) setConnState(state string) {
+	n.stateMu.Lock()
+	n.connState = state
+	n.stateMu.Unlock()
+}
+
+func (n *nodeApp) connectionState() string {
+	n.stateMu.RLock()
+	defer n.stateMu.RUnlock()
+	if n.connState == "" {
+		return authStateCold
+	}
+	return n.connState
+}
+
 func (n *nodeApp) clock() time.Time {
 	if n.now != nil {
 		return n.now()
@@ -40,13 +66,42 @@ func (n *nodeApp) noteAuthorization(now time.Time) {
 	}
 	n.keepaliveAt = now
 	n.keepaliveBlocked = false
+	n.keepaliveFailureCode = ""
+	n.setConnState(authStateAuthorized)
 }
 
 func (n *nodeApp) noteAuthFailure(err error) {
-	switch opCode(err) {
-	case codeLocked, codeNotSignedIn, codeMissing:
+	code := opCode(err)
+	switch code {
+	case codeMissing, codeNotSignedIn, codeLocked:
 		n.keepaliveBlocked = true
+		n.keepaliveFailureCode = code
+		switch code {
+		case codeMissing:
+			n.setConnState(authStateAbsent)
+		case codeNotSignedIn:
+			n.setConnState(authStateCold)
+		default:
+			n.setConnState(authStateLocked)
+		}
 	}
+}
+
+// coldLeaseReason says why the process lease is cold, and returns "" when it is blocked by a concrete op failure
+// (an app lock, dismissal, sign-out or missing binary) rather than merely absent or lapsed. The caller holds n.mu.
+func (n *nodeApp) coldLeaseReason(now time.Time) string {
+	if n.keepaliveBlocked {
+		return ""
+	}
+	switch {
+	case n.keepaliveStarted.IsZero():
+		return "process_cold"
+	case now.Sub(n.keepaliveStarted) >= authHardWindow:
+		return "hard_window_elapsed"
+	case now.Sub(n.keepaliveAt) >= authIdleWindow:
+		return "idle_window_elapsed"
+	}
+	return ""
 }
 
 func (n *nodeApp) authValid(now time.Time) bool {
@@ -106,10 +161,20 @@ func (n *nodeApp) keepaliveTick(ctx context.Context, now time.Time) {
 	}
 	if err != nil {
 		n.keepaliveBlocked = true
+		n.keepaliveFailureCode = opCode(err)
+		switch opCode(err) {
+		case codeMissing:
+			n.setConnState(authStateAbsent)
+		case codeNotSignedIn:
+			n.setConnState(authStateCold)
+		default:
+			n.setConnState(authStateLocked)
+		}
 		log.Printf("op.keepalive method=%s failed code=%s (pausing background refresh until next authorized call)", method, opCode(err))
 		return
 	}
 	n.keepaliveAt = now
+	n.setConnState(authStateAuthorized)
 }
 
 func (n *nodeApp) keepalive(ctx context.Context) {

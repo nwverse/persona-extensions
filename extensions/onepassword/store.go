@@ -38,6 +38,27 @@ func storeFailure() error {
 	return &ext.Error{Code: codeFailed, Message: "1Password storage failed; inspect item metadata before retrying"}
 }
 
+const authorizationRequiredMessage = "1Password CLI (op) needs authorization for this resident process; open Settings › Extensions › 1Password › Connection and click Check again to approve it on this computer (no desktop prompt was triggered)"
+
+// authorizationRequiredData is the structured part of codeAuthorizationRequired. legacy_code keeps the previous
+// store-gate classification available to older Hub callers; action names the explicit node method that recovers it.
+type authorizationRequiredData struct {
+	State      string `json:"state"`
+	Reason     string `json:"reason"`
+	LegacyCode string `json:"legacy_code"`
+	Action     string `json:"action"`
+}
+
+func authorizationRequiredError(reason string) error {
+	data, _ := json.Marshal(authorizationRequiredData{
+		State:      authStateCold,
+		Reason:     reason,
+		LegacyCode: codeLocked,
+		Action:     "op.authorize",
+	})
+	return &ext.Error{Code: codeAuthorizationRequired, Message: authorizationRequiredMessage, Data: data}
+}
+
 // storeError maps known non-secret error codes to fixed constant messages so raw op stderr (which could include a
 // value) never leaves the write path, while callers still distinguish locked/not-authorized/offline/not-found failures.
 func storeError(err error) error {
@@ -47,8 +68,11 @@ func storeError(err error) error {
 	var e *ext.Error
 	if errors.As(err, &e) {
 		switch e.Code {
+		case codeAuthorizationRequired:
+			// Preserve the structured reason/legacy fields through both the node→hub and hub→manager crossings.
+			return &ext.Error{Code: codeAuthorizationRequired, Message: authorizationRequiredMessage, Data: e.Data}
 		case codeLocked:
-			return &ext.Error{Code: codeLocked, Message: "1Password on the resident computer is locked or op is not authorized for this process yet; unlock 1Password and authorize op before retrying (no desktop prompt was triggered)"}
+			return &ext.Error{Code: codeLocked, Message: "1Password on the resident computer is locked or op is not authorized for this process yet; unlock 1Password and use Check again in Settings › Extensions › 1Password › Connection to authorize op before retrying (no desktop prompt was triggered)"}
 		case codeNotSignedIn:
 			return &ext.Error{Code: codeNotSignedIn, Message: "1Password CLI (op) is not signed in on the resident computer"}
 		case codeMissing:
@@ -305,11 +329,51 @@ func (n *nodeApp) storeNode(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	return nil, storeFailure()
 }
+
+// checkStoreAuthorized is the write path's gate. A process that has never completed a real data command is cold
+// even if `op whoami` would succeed on this CLI: the explicit op.authorize action (or a foreground data miss) must
+// first establish the process lease. Such a cold process fails here without starting any op. Once a lease exists,
+// the ordinary gate detects lock/idle/hard expiry as before. The caller holds n.mu.
+func (n *nodeApp) checkStoreAuthorized(ctx context.Context) (err, cause error) {
+	if !n.keepaliveBlocked && n.keepaliveStarted.IsZero() {
+		n.setConnState(authStateCold)
+		return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet; no desktop prompt was triggered"},
+			&ext.Error{Code: codeLocked, Message: "process not yet authorized"}
+	}
+	return n.checkAuthorized(ctx)
+}
+
+// storeGateError maps an authorization-gate failure for the write path. A process that never acquired a lease,
+// or whose idle/hard window elapsed, gets authorization_required so the Hub can point at the explicit Check again
+// action. A concrete sign-out, missing op or known lock keeps its existing code. The caller holds n.mu.
+func (n *nodeApp) storeGateError(err, cause error) error {
+	if n.keepaliveBlocked {
+		switch n.keepaliveFailureCode {
+		case codeMissing:
+			return storeError(&ext.Error{Code: codeMissing, Message: "op is not installed"})
+		case codeNotSignedIn:
+			return storeError(&ext.Error{Code: codeNotSignedIn, Message: "op is not signed in"})
+		}
+	}
+	if opCode(err) == codeMissing || opCode(cause) == codeMissing {
+		return storeError(cause)
+	}
+	if n.keepaliveBlocked {
+		return storeError(err)
+	}
+	if reason := n.coldLeaseReason(n.clock()); reason != "" {
+		return authorizationRequiredError(reason)
+	}
+	return storeError(err)
+}
+
 func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (wire.SecretStoreTarget, string, error) {
 	// Never trigger an unattended desktop prompt during describe: verify desktop authorization first.
-	if err, cause := n.checkAuthorized(ctx); err != nil {
-		log.Printf("op.store phase=describe authorized=false code=%s cause=%s prompt=none", opCode(err), opCode(cause))
-		return t, "", storeError(err)
+	if err, cause := n.checkStoreAuthorized(ctx); err != nil {
+		gateErr := n.storeGateError(err, cause)
+		log.Printf("op.store phase=describe authorized=false code=%s cause=%s state=%s prompt=none",
+			opCode(gateErr), opCode(cause), n.connectionState())
+		return t, "", gateErr
 	}
 	// When relying on the in-process lease (whoami unsupported), cap describe reads to quietOpTimeout so a newly
 	// locked desktop app fails fast and invalidates the lease instead of stalling for the full opTimeout.
@@ -348,9 +412,11 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 	// Verify desktop authorization before running any op read/write so a lock or idle expiry during card approval
 	// fails fast with codeLocked instead of triggering an unattended desktop prompt or waiting to time out.
 	if n.run != nil {
-		if err, cause := n.checkAuthorized(ctx); err != nil {
-			log.Printf("op.store phase=commit authorized=false code=%s cause=%s prompt=none", opCode(err), opCode(cause))
-			return nil, storeError(err)
+		if err, cause := n.checkStoreAuthorized(ctx); err != nil {
+			gateErr := n.storeGateError(err, cause)
+			log.Printf("op.store phase=commit authorized=false code=%s cause=%s state=%s prompt=none",
+				opCode(gateErr), opCode(cause), n.connectionState())
+			return nil, gateErr
 		}
 		// When relying on the in-process lease (whoami unsupported), verify the desktop app is still unlocked with
 		// a bounded read-only probe before mutating 1Password, so a lock during card approval fails fast without
