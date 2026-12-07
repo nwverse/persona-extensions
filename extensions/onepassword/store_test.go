@@ -43,9 +43,16 @@ func storeSeal(t *testing.T, key wire.SecretStoreResult, values []storeValue) st
 func storeTarget() wire.SecretStoreTarget {
 	return wire.SecretStoreTarget{Operation: "create", Vault: fixVault, Title: "Synthetic test", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
 }
+
+// authorizedStoreTestNode marks a storage-logic test as running in an already authorized resident process. Tests that
+// specifically exercise the cold/locked gate construct nodeApp directly instead.
+func authorizedStoreTestNode(n *nodeApp) *nodeApp {
+	n.noteAuthorization(time.Now())
+	return n
+}
 func TestStorageCreateEditOnlyStdinAndReferenceAnswers(t *testing.T) {
 	const secret = "FAKE-WRITE-VALUE-98181"
-	n := &nodeApp{}
+	n := authorizedStoreTestNode(&nodeApp{})
 	var stored map[string]any
 	writes := 0
 	n.write = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
@@ -124,6 +131,7 @@ func TestStorageRejectsChangedExpiredForeignAndInvalidCiphertext(t *testing.T) {
 				writes++
 				return nil, errors.New("must never run")
 			}}
+			n.noteAuthorization(time.Now())
 			in := wire.SecretStoreParams{Phase: "prepare", Target: storeTarget(), Machine: "source", Session: "writer"}
 			key, err := storeCall(t, n, in)
 			if err != nil {
@@ -158,6 +166,7 @@ func TestStorageHidesOpErrorsAndRefusesLossyPasskeyEdits(t *testing.T) {
 	n := &nodeApp{write: func(context.Context, []byte, ...string) ([]byte, error) {
 		return nil, errors.New("SYNTHETIC-SECRET-IN-STDERR")
 	}}
+	n.noteAuthorization(time.Now())
 	_, err := n.writeStore(context.Background(), storeTarget(), []storeValue{{Name: "credential", Value: []byte("fake")}})
 	if err == nil || strings.Contains(err.Error(), "SYNTHETIC-SECRET") {
 		t.Fatal("unsafe error")
@@ -209,7 +218,7 @@ func TestStorageOTPBase32AndOtpauth(t *testing.T) {
 		rawBase32 = "jbsw y3dp-ehpk 3pxp==\n"
 		uriInput  = "otpauth://totp/Example:synthetic?secret=JBSWY3DPEHPK3PXP&issuer=Example"
 	)
-	n := &nodeApp{}
+	n := authorizedStoreTestNode(&nodeApp{})
 	var templates []map[string]any
 	n.write = func(_ context.Context, input []byte, _ ...string) ([]byte, error) {
 		var tpl map[string]any
@@ -276,7 +285,7 @@ func TestStorageOTPBase32AndOtpauth(t *testing.T) {
 }
 
 func TestStorageLoginCreateUsesBuiltinFieldsWithoutFalseError(t *testing.T) {
-	n := &nodeApp{}
+	n := authorizedStoreTestNode(&nodeApp{})
 	var sent map[string]any
 	n.write = func(_ context.Context, input []byte, _ ...string) ([]byte, error) {
 		if err := json.Unmarshal(input, &sent); err != nil {
@@ -370,6 +379,7 @@ func TestStorageEditRetypeToOTPAndDeleteDuplicateFields(t *testing.T) {
 			return storeCLIOTPResponse(written)
 		},
 	}
+	n.noteAuthorization(time.Now())
 
 	target := wire.SecretStoreTarget{
 		Operation: "edit",
@@ -475,6 +485,7 @@ func TestStorageOTPConversionAndReplacement(t *testing.T) {
 				}
 				var newID string
 				n := &nodeApp{run: func(context.Context, ...string) ([]byte, error) { return append([]byte{}, before...), nil }}
+				n.noteAuthorization(time.Now())
 				n.write = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
 					if strings.Contains(strings.Join(args, " "), seed) || strings.Contains(strings.Join(args, " "), "otpauth://") {
 						t.Fatal("OTP value leaked to argv")
@@ -541,6 +552,7 @@ func TestStorageOTPRejectsDowngradeAndMissingLiveCode(t *testing.T) {
 				}
 				return json.Marshal(saved)
 			}}
+			n.noteAuthorization(time.Now())
 			target := storeTarget()
 			target.Fields = []wire.SecretStoreField{{Name: "otp", Type: "OTP"}}
 			out, err := n.writeStore(context.Background(), target, []storeValue{{Name: "otp", Value: []byte("JBSWY3DPEHPK3PXP")}})
@@ -577,6 +589,7 @@ func TestStorageOTPRetypeToConcealedAndCLIGeneratedID(t *testing.T) {
 				return json.Marshal(written)
 			},
 		}
+		n.noteAuthorization(time.Now())
 		target := wire.SecretStoreTarget{
 			Operation: "edit", Vault: fixVault, Item: fixItem, Title: "Synthetic",
 			Fields: []wire.SecretStoreField{{Name: "token", Type: "CONCEALED"}},
@@ -615,6 +628,7 @@ func TestStorageOTPRetypeToConcealedAndCLIGeneratedID(t *testing.T) {
 			f["totp"] = "654321"
 			return json.Marshal(saved)
 		}}
+		n.noteAuthorization(time.Now())
 		target := storeTarget()
 		target.Fields = []wire.SecretStoreField{{Name: "otp", Type: "OTP"}}
 		out, err := n.writeStore(context.Background(), target, []storeValue{{Name: "otp", Value: []byte("JBSWY3DPEHPK3PXP")}})
