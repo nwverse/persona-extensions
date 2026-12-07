@@ -15,9 +15,19 @@ import (
 // state last settled. Its own lock is only held to copy a value in or out, so reading it never waits for a run.
 // A nil Live (a trial, tests) keeps nothing.
 type Live struct {
-	mu   sync.Mutex
-	prog *Progress
-	snap *Snapshot
+	mu          sync.Mutex
+	prog        *Progress
+	snap        *Snapshot
+	readRefused ReadRefusedStatus
+}
+
+// ReadRefusedStatus records the latest per-pass count of conversations skipped because the platform
+// explicitly refused reading them, so status tools and pages surface skips without waiting for a run lock.
+type ReadRefusedStatus struct {
+	DailyDay     string
+	DailySkipped int
+	FastDay      string
+	FastSkipped  int
 }
 
 // Progress is the run in progress.
@@ -47,10 +57,11 @@ type Snapshot struct {
 
 // RunBrief is a finished run as the health page shows it.
 type RunBrief struct {
-	Period   string
-	Finished string
-	Refusals []store.Refusal
-	Skipped  int // lines not read because the model declined them
+	Period             string
+	Finished           string
+	Refusals           []store.Refusal
+	Skipped            int // lines not read because the model declined them
+	ReadRefusedSkipped int // conversations skipped because the platform refused reading them
 }
 
 func (l *Live) begin(kind, period string, now time.Time) {
@@ -106,6 +117,33 @@ func (l *Live) Snapshot() *Snapshot {
 	return l.snap
 }
 
+// SetReadRefused updates the latest read-refused skip count for pass ("daily" or "fast").
+func (l *Live) SetReadRefused(pass, day string, skipped int) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	switch pass {
+	case "daily":
+		l.readRefused.DailyDay = day
+		l.readRefused.DailySkipped = skipped
+	case "fast":
+		l.readRefused.FastDay = day
+		l.readRefused.FastSkipped = skipped
+	}
+	l.mu.Unlock()
+}
+
+// ReadRefused returns a copy of the latest daily and fast-path read-refused skip counts.
+func (l *Live) ReadRefused() ReadRefusedStatus {
+	if l == nil {
+		return ReadRefusedStatus{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.readRefused
+}
+
 // Publish takes a new lightweight Copy-on-Write projection snapshot of the state for the pages.
 // Call it with the store's lock held: after a run, after a source is forgotten, after the user changed something
 // from a page, and once at start.
@@ -135,7 +173,7 @@ func (c *Curator) Publish() {
 	for i := len(c.St.S.Runs) - 1; i >= 0; i-- {
 		if r := c.St.S.Runs[i]; r.Kind == "daily" && !r.DryRun && r.Finished != "" {
 			s.Daily = &RunBrief{Period: r.Period, Finished: r.Finished, Refusals: slices.Clone(r.Refusals),
-				Skipped: r.Counts["daily_refused_lines"]}
+				Skipped: r.Counts["daily_refused_lines"], ReadRefusedSkipped: r.Counts["read_refused_skipped"]}
 			break
 		}
 	}

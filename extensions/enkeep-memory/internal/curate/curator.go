@@ -387,19 +387,35 @@ func (c *Curator) ownerNames(ctx context.Context) []string {
 // from the start of the day to now, and kb.day says whether the chat had messages that day. Other kinds count only
 // when they changed within the day.
 func (c *Curator) units(ctx context.Context, day string) ([]Unit, error) {
-	return c.unitsWhere(ctx, day, nil)
+	us, _, err := c.unitsWithStats(ctx, day)
+	return us, err
+}
+
+// unitsWithStats is units, also reporting how many single conversations/entities were skipped because
+// the platform explicitly refused reading them (kbsrc.ErrReadRefused).
+func (c *Curator) unitsWithStats(ctx context.Context, day string) ([]Unit, int, error) {
+	return c.unitsWhereForKindsWithStats(ctx, day, nil, nil)
 }
 
 // unitsWhere is units, only those keep (by kind and id) wants read; nil: every one.
 func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id string) bool) ([]Unit, error) {
-	return c.unitsWhereForKinds(ctx, day, nil, keep)
+	us, _, err := c.unitsWhereForKindsWithStats(ctx, day, nil, keep)
+	return us, err
 }
 
 // unitsWhereForKinds is unitsWhere restricted to kinds at the source Recent query level (nil: all kinds).
 func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, error) {
+	us, _, err := c.unitsWhereForKindsWithStats(ctx, day, kinds, keep)
+	return us, err
+}
+
+// unitsWhereForKindsWithStats reads the day's units for kinds, skipping individual units whose read the
+// platform explicitly refused (kbsrc.ErrReadRefused) with a sanitized log line and returning the skip count.
+// Transient network, timeout, offline, and unexpected errors still fail the read.
+func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, int, error) {
 	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// The next local midnight, not start+24h: a day is 23 or 25 hours long when daylight saving time changes.
 	end := start.AddDate(0, 0, 1)
@@ -416,9 +432,10 @@ func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []st
 		entries, err = c.Src.Recent(ctx, start, time.Time{})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("kb.recent: %w", err)
+		return nil, 0, fmt.Errorf("kb.recent: %w", err)
 	}
 	var out []Unit
+	refusedSkipped := 0
 	seenRecs := map[string]bool{}
 	for _, e := range entries {
 		kind := e.Kind
@@ -434,7 +451,12 @@ func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []st
 		}
 		u, ok, err := c.unit(ctx, kind, e, day)
 		if err != nil {
-			return nil, err
+			if errors.Is(err, kbsrc.ErrReadRefused) {
+				refusedSkipped++
+				c.logf("read %s: skipped refused %s/%s (%s)", day, kind, e.ID, readRefusedReason(err))
+				continue
+			}
+			return nil, refusedSkipped, err
 		}
 		if ok {
 			out = append(out, u)
@@ -443,13 +465,27 @@ func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []st
 	if keep == nil || keep("recordings", "") {
 		extraRecs, err := c.scanRecordingUnits(ctx, day, keep, seenRecs)
 		if err != nil {
-			return nil, err
+			return nil, refusedSkipped, err
 		}
 		out = append(out, extraRecs...)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	c.verifyRelays(ctx, out)
-	return out, nil
+	return out, refusedSkipped, nil
+}
+
+// readRefusedReason formats a single-line, bounded platform refusal reason for sanitized logs (never message text).
+func readRefusedReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	const maxRunes = 120
+	if utf8.RuneCountInString(s) > maxRunes {
+		r := []rune(s)
+		s = string(r[:maxRunes]) + "..."
+	}
+	return s
 }
 
 func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day string) (u Unit, ok bool, err error) {

@@ -119,6 +119,24 @@ units or 15 seconds), a `prefetch-build done` summary, and the `prefetched …` 
 the call phase and build elapsed times. The existing end-of-day line keeps the per-stage wall
 times (read/triage, digest, consolidate, signals/exits).
 
+## Read-refusal isolation and daily failure backoff
+
+Since 0.7.8, an explicit platform read refusal on one conversation or entity (such as `bad_request`
+for a private logical segment, `forbidden`, `permission_denied`, `refused`, `conversation_deleted`,
+or `not_found` on `assistant.messages`) is isolated to that single unit: the curator logs the unit
+id and sanitized reason (never message text), increments `read_refused_skipped`, leaves that unit
+unmarked so later runs retry it, and continues digesting and advancing cursors for all remaining
+conversations in both the fast path and the daily pass. Transient network, timeout, offline
+(`ErrAway`), busy, and rate-limit errors keep their existing failure/pause semantics unchanged.
+
+When a scheduled daily pass fails for a non-paused error, `RunDaily` now defers acquiring the `Done`
+and `Items` sidecars until the read stage succeeds (avoiding unnecessary `items-v3.json` loads and
+rewrites on read-stage failure), and the scheduler applies per-day exponential backoff
+(`5m → 15m → 30m → 60m → 120m`, capped at 2 hours) that resets on completion. While waiting in
+backoff, the primary run slot stays free so the fast path, the History Lane, and `memory.entries`
+are never starved, and `enkeep_rerun_status` surfaces both active backoff windows and recent
+read-refused skip counts.
+
 ## History lane configuration (`history_lane`)
 
 The History Lane is the unattended channel for digesting older KB chats (for example

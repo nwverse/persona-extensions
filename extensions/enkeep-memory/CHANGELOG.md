@@ -1,5 +1,41 @@
 # enkeep-memory changelog
 
+## 0.7.8
+
+- **Skip single-conversation platform read refusals without failing the whole pass.**
+  When the hub explicitly refuses reading one conversation or entity (for example, `bad_request`
+  for a non-root physical segment of a logical conversation, `forbidden`, `permission_denied`,
+  `refused`, `conversation_deleted`, or `not_found` on `assistant.messages`), `convsrc.Hub.Messages`
+  and `kbsrc.Hub.Get`/`Day` now wrap the error with `ErrReadRefused` (`convsrc.ErrReadRefused` /
+  `kbsrc.ErrReadRefused`). `Curator.unitsWhereForKindsWithStats` skips only the refused unit, emits
+  a single sanitized log line with the unit id and bounded reason (never message text or titles),
+  and continues reading every remaining conversation for both `RunFast` and `RunDaily`.
+  - Refused conversations are never marked processed (`Done` / `FastSeen`), so they are retried
+    automatically on later runs; other conversations advance their cursors and digest normally.
+  - Skip counts are visible in `run.Counts["read_refused_skipped"]`, `run.Notes` / `dailyReport`,
+    the daily `stage read+triage done` and `daily … took` summary logs, the fast-path summary log,
+    and `enkeep_rerun_status` (`Live.ReadRefused()`).
+  - Transient errors — network/I/O failures, `context.DeadlineExceeded`/`Canceled`, `ext.ErrClosed`,
+    `assistant_offline`/`machine_offline` (`convsrc.ErrAway`), `conversation_busy`, `rate_limited`,
+    `queue_full`, `unavailable`, and unstructured errors — are NOT mapped to `ErrReadRefused` and
+    keep their existing failure/pause semantics unchanged.
+- **Add exponential failure backoff for scheduled daily passes.**
+  Consecutive non-paused failures of the same scheduled daily day now back off along
+  `5m → 15m → 30m → 60m → 120m` (capped at 2 hours) instead of restarting on every 1-minute
+  scheduler tick. Successful completion, a `daily_at` change, unpausing `pause_background`, or a
+  process restart clears the backoff. While a day is waiting in backoff, `a.running` stays idle so
+  `history_lane`, `RunFast`, and `memory.entries` are never starved, and `enkeep_rerun_status`
+  reports the active backoff window. Because failed daily runs no longer fire every minute,
+  `finishRun` idle reclaim (`memguard.Reclaim("run_done")`) no longer runs every minute either.
+- **Avoid loading or rewriting `items-v3.json` when the daily read stage fails.**
+  `RunDaily` now acquires the `Done` and `Items` sidecars only after `unitsWithStats` succeeds, so
+  a read-stage failure (including `ErrAway` or transient hub errors where nothing changed) never
+  deserializes `items-v3.json` into heap or unconditionally rewrites it during deferred release.
+- Tests: new synthetic unit and integration tests covering `convsrc`/`kbsrc` error classification
+  (refusal vs transient/offline/timeout), fast-path and daily partial-skip + cursor advancement +
+  later recovery, zero `items-v3.json` rewrite on read-stage failure, daily exponential backoff
+  progression and reset, and non-starvation of `history_lane` and `memory.entries` during backoff.
+
 ## 0.7.7
 
 - **Remove the O(members × body) CPU hotspot in the daily request build.** When a daily unit's

@@ -49,30 +49,6 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	defer live.end()
 	c.St.Lock()
 	defer c.St.Unlock()
-	releaseDone, err := c.St.AcquireDone()
-	if err != nil {
-		return nil, err
-	}
-	doneReleased := false
-	dropDone := func() {
-		if !doneReleased {
-			doneReleased = true
-			releaseDone()
-		}
-	}
-	defer dropDone()
-	releaseItems, err := c.St.AcquireItems()
-	if err != nil {
-		return nil, err
-	}
-	itemsReleased := false
-	dropItems := func() {
-		if !itemsReleased {
-			itemsReleased = true
-			releaseItems()
-		}
-	}
-	defer dropItems()
 	// PR-X1b (Opus §5.4-§5.5): RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
 	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
@@ -104,7 +80,7 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if !dry {
 		c.collectBegin(day)
 	}
-	units, err := c.units(ctx, day)
+	units, refusedSkipped, err := c.unitsWithStats(ctx, day)
 	if errors.Is(err, convsrc.ErrAway) {
 		// The assistant's computer is not connected: the day cannot be read whole now. Not done; tried again after
 		// the same wait as when the model is unavailable, instead of only at the next start.
@@ -119,6 +95,39 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if err != nil {
 		return nil, err
 	}
+	if !dry {
+		c.Live.SetReadRefused("daily", day, refusedSkipped)
+	}
+	if refusedSkipped > 0 {
+		run.Counts["read_refused_skipped"] = refusedSkipped
+		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（未标为已读，下次会重试）", refusedSkipped))
+	}
+	// Acquire Done/Items sidecars only after the read stage succeeds so a read-stage failure never loads
+	// items-v3.json into heap or rewrites it unchanged on deferred release (0.7.8).
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return nil, err
+	}
+	doneReleased := false
+	dropDone := func() {
+		if !doneReleased {
+			doneReleased = true
+			releaseDone()
+		}
+	}
+	defer dropDone()
+	releaseItems, err := c.St.AcquireItems()
+	if err != nil {
+		return nil, err
+	}
+	itemsReleased := false
+	dropItems := func() {
+		if !itemsReleased {
+			itemsReleased = true
+			releaseItems()
+		}
+	}
+	defer dropItems()
 	var preclean PrecleanStats
 	units, preclean = PrecleanUnits(units, c.St.S)
 	if preclean.BoilerplateLines > 0 {
@@ -217,7 +226,11 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	})
 
 	tTriage := time.Now()
-	c.logf("daily %s stage read+triage done: units=%d admitted=%d elapsed=%.1fs", day, len(units), len(admitted), tTriage.Sub(t0).Seconds())
+	if refusedSkipped > 0 {
+		c.logf("daily %s stage read+triage done: units=%d admitted=%d refused_skipped=%d elapsed=%.1fs", day, len(units), len(admitted), refusedSkipped, tTriage.Sub(t0).Seconds())
+	} else {
+		c.logf("daily %s stage read+triage done: units=%d admitted=%d elapsed=%.1fs", day, len(units), len(admitted), tTriage.Sub(t0).Seconds())
+	}
 	// 2. Digest every admitted unit, most valuable first. With Workers > 1 the calls are made concurrently first;
 	// the answers are then taken in this same order, so everything the answers change stays single-threaded.
 	b := c.builder(day, owner)
@@ -377,8 +390,13 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	}
 	if !dry {
 		// Where the day's time went (0.2.0-beta.41), to find what is not a model call: wall seconds per stage.
-		c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs", day, time.Since(t0).Seconds(),
-			tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds())
+		if refusedSkipped > 0 {
+			c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs (read_refused_skipped=%d)", day, time.Since(t0).Seconds(),
+				tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds(), refusedSkipped)
+		} else {
+			c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs", day, time.Since(t0).Seconds(),
+				tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds())
+		}
 		// Commit source cursors and ActiveDays only after the whole day completed. In particular, the model-down return
 		// above leaves them untouched so a retry rereads everything the model could not summarize.
 		c.collectEnd(day, len(units))
