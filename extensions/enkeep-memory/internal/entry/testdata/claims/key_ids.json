@@ -25,13 +25,13 @@
       "names": ["Synth \t Build-Box", "synth-runtime"]
     },
     {
-      "name": "decomposed accent composed by NFC, HTML characters not escaped",
+      "name": "decomposed accent composed by NFC in the key, kept as written in the names; HTML characters not escaped",
       "day": "2026-12-01",
       "key": {"sc": [{"k": "project", "n": "Café <A&B>"}], "ss": "pre21"},
       "sit": "Before release, check <logs> & notes",
       "canonical": "{\"sc\":[{\"k\":\"project\",\"n\":\"café <a&b>\"}],\"ss\":\"pre21\",\"c\":\"cd7d34c0a0ccff4e\"}",
       "id": "g1-98693e13dd02f30e",
-      "names": ["Café <A&B>"]
+      "names": ["Cafe\u0301 <A&B>"]
     },
     {
       "name": "addressees filtered and sorted, future start kept, dates cut to the day",
@@ -55,6 +55,22 @@
       "key": {"ss": "legacy", "b": "onboarding"},
       "canonical": "{\"ss\":\"legacy\",\"b\":\"onboarding\"}",
       "id": "g1-156ccb2ec3bac979"
+    },
+    {
+      "name": "escape table: quote, backslash, backspace, U+0001, U+2028, U+2029, form feed, newline, tab short or \\u00xx; HTML and DEL as they are",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "global"}], "ss": "stated", "t": {"todo": "  synth \"q\" \\ \b\u0001\u2028\u2029\f\n\t<x>\u007f end  "}},
+      "canonical": "{\"sc\":[{\"k\":\"global\"}],\"ss\":\"stated\",\"t\":{\"todo\":\"synth \\\"q\\\" \\\\ \\b\\u0001\\u2028\\u2029\\f\\n\\t<x>\u007f end\"}}",
+      "id": "g1-ddbf63d13585792d"
+    },
+    {
+      "name": "a byte that is not valid UTF-8 becomes U+FFFD written as it is; backspace in a scope name",
+      "day": "2026-12-01",
+      "key": {"sc": [{"k": "object", "n": "Synth\bBox"}], "ss": "defaulted"},
+      "todo_hex": "73796e74682dff2dc3a9",
+      "canonical": "{\"sc\":[{\"k\":\"object\",\"n\":\"synth\\bbox\"}],\"ss\":\"defaulted\",\"t\":{\"todo\":\"synth-\ufffd-\u00e9\"}}",
+      "id": "g1-321613da2a004af9",
+      "names": ["Synth\bBox"]
     }
   ],
   "conds": [

@@ -2,7 +2,9 @@ package entry
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,6 +25,9 @@ type claimsGoldenFile struct {
 		Canonical string   `json:"canonical"`
 		ID        string   `json:"id"`
 		Names     []string `json:"names"`
+		// TodoHex, when set, replaces key.t.todo with these raw bytes, so a
+		// sample can hold a byte that is not valid UTF-8.
+		TodoHex string `json:"todo_hex"`
 	} `json:"keys"`
 	Conds []struct {
 		Sit string `json:"sit"`
@@ -45,7 +50,7 @@ func loadClaimsGolden(t *testing.T) claimsGoldenFile {
 	if err := json.Unmarshal(raw, &g); err != nil {
 		t.Fatalf("decode golden: %v", err)
 	}
-	if len(g.Keys) < 5 {
+	if len(g.Keys) < 9 {
 		t.Fatalf("golden needs at least 5 key samples, has %d", len(g.Keys))
 	}
 	return g
@@ -57,7 +62,17 @@ func TestClaimKeyGolden(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			k := tc.Key
 			k.C = ClaimCond(tc.Sit, tc.Exc)
-			nk, names := NormalizeClaimKey(k, tc.Day)
+			if tc.TodoHex != "" {
+				raw, err := hex.DecodeString(tc.TodoHex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				k.T = &ClaimTime{Todo: string(raw)}
+			}
+			nk, names, err := NormalizeClaimKey(k, tc.Day)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if got := string(CanonicalClaimKey(nk)); got != tc.Canonical {
 				t.Fatalf("canonical\n got %s\nwant %s", got, tc.Canonical)
 			}
@@ -68,7 +83,10 @@ func TestClaimKeyGolden(t *testing.T) {
 				t.Fatalf("names got %q want %q", names, tc.Names)
 			}
 			// Normalizing twice is a no-op, so a stored key re-hashes to its id.
-			again, _ := NormalizeClaimKey(nk, tc.Day)
+			again, _, err := NormalizeClaimKey(nk, tc.Day)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if ClaimGroupID(again) != tc.ID {
 				t.Fatalf("normalization is not idempotent")
 			}
@@ -394,12 +412,13 @@ func TestLegacyClaimsBornChannel(t *testing.T) {
 	if c4.G[0].K.B != "" {
 		t.Fatalf("rows from another channel must not grant it")
 	}
-	// A history-era behaviour row is left out of the check.
+	// A history-era behaviour row withholds the channel like any other row
+	// (review 14, point 4): it may be the row that brought the global.
 	hist := legacySampleEntry(3)
 	hist.Evidence = append(hist.Evidence, Evidence{Source: "S1", Ref: "chats/synth-h", Day: "2026-11-06", Workspace: "project-w", SessionClass: SessionDirectHuman, Role: "user", Era: EraHistory})
 	c5, _ := LegacyClaims(hist, ClaimBornAboutMe)
-	if c5.G[0].K.B != ClaimBornAboutMe {
-		t.Fatalf("history rows do not withhold the channel: %s", mustJSON(t, c5))
+	if c5.G[0].K.B != "" {
+		t.Fatalf("a history behaviour row must withhold the channel: %s", mustJSON(t, c5))
 	}
 }
 
@@ -411,6 +430,8 @@ func TestClaimBornRowsOnly(t *testing.T) {
 	chat := Evidence{Source: "S1", Ref: "chats/synth-c1", Day: "2026-11-01", Workspace: "project-alpha"}
 	histChat := chat
 	histChat.Era = EraHistory
+	histAbout := about
+	histAbout.Era = EraHistory
 	noRef := Evidence{Day: "2026-11-01"}
 	cases := []struct {
 		name string
@@ -420,8 +441,9 @@ func TestClaimBornRowsOnly(t *testing.T) {
 	}{
 		{"about rows", ClaimBornAboutMe, []Evidence{about, aboutNoRef}, true},
 		{"about plus behaviour", ClaimBornAboutMe, []Evidence{about, chat}, false},
-		{"about plus history behaviour", ClaimBornAboutMe, []Evidence{about, histChat}, true},
-		{"only history rows", ClaimBornAboutMe, []Evidence{histChat}, false},
+		{"about plus history behaviour", ClaimBornAboutMe, []Evidence{about, histChat}, false},
+		{"only history behaviour rows", ClaimBornAboutMe, []Evidence{histChat}, false},
+		{"history about row", ClaimBornAboutMe, []Evidence{about, histAbout}, true},
 		{"no rows", ClaimBornAboutMe, nil, false},
 		{"row of unknown channel", ClaimBornAboutMe, []Evidence{about, noRef}, false},
 		{"onboarding rows", ClaimBornOnboarding, []Evidence{onboard}, true},
@@ -569,5 +591,123 @@ func TestClaimsJSONRoundTrip(t *testing.T) {
 	}
 	if got := mustJSON(t, &c); got != compactJSON(t, sampleClaimsJSON) {
 		t.Fatalf("round trip changed bytes:\n%s", got)
+	}
+}
+
+func TestNormalizeClaimKeyDomain(t *testing.T) {
+	base := func() ClaimKey { return ClaimKey{Sc: []ClaimScope{{K: ScopeGlobal}}, Ss: ClaimStated} }
+	withT := func(f, u string) ClaimKey { k := base(); k.T = &ClaimTime{F: f, U: u}; return k }
+	bad := []struct {
+		name string
+		k    ClaimKey
+	}{
+		{"empty status", ClaimKey{Sc: []ClaimScope{{K: ScopeGlobal}}}},
+		{"unknown status", ClaimKey{Ss: "said"}},
+		{"start not a date", withT("next week", "")},
+		{"end not a date", withT("", "2026-13-01")},
+		{"day out of range", withT("", "2026-12-32")},
+		{"date-time with an unknown separator", withT("", "2026-12-20_18:00")},
+		{"condition upper case", ClaimKey{Ss: ClaimStated, C: "ABCDEF0123456789"}},
+		{"condition too short", ClaimKey{Ss: ClaimStated, C: "abc"}},
+	}
+	for _, tc := range bad {
+		if _, _, err := NormalizeClaimKey(tc.k, "2026-12-01"); !errors.Is(err, ErrClaimKeyDomain) {
+			t.Fatalf("%s: err %v, want ErrClaimKeyDomain", tc.name, err)
+		}
+	}
+	good := []struct {
+		name string
+		f, u string
+		want ClaimTime
+	}{
+		{"year and month kept", "2027", "2027-03", ClaimTime{F: "2027", U: "2027-03"}},
+		{"date-time cut to the date", "2027-01-05 09:00", "2027-02-01T00:00:00Z", ClaimTime{F: "2027-01-05", U: "2027-02-01"}},
+	}
+	for _, tc := range good {
+		k, _, err := NormalizeClaimKey(withT(tc.f, tc.u), "2026-12-01")
+		if err != nil || k.T == nil || *k.T != tc.want {
+			t.Fatalf("%s: %+v %v", tc.name, k.T, err)
+		}
+	}
+	if _, err := NewClaimObs(ClaimKey{Sc: []ClaimScope{{K: ScopeGlobal}}}, "", "", "chats/synth-r1", "2026-12-01", false, []ClaimCoord{{S: "S1"}}); !errors.Is(err, ErrClaimKeyDomain) {
+		t.Fatalf("an observation with an empty status must be refused: %v", err)
+	}
+}
+
+func TestClaimsRejectedSightingFallsBack(t *testing.T) {
+	ev := []Evidence{{Source: "S1", Ref: "chats/synth-r1", Day: "2026-12-01"}}
+	c := NewClaims()
+	o, err := NewClaimObs(alphaKey, "", "", "chats/synth-r1", "2026-12-01", false, []ClaimCoord{{S: "S1", Ws: "project-alpha"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Observe(o); err != nil {
+		t.Fatal(err)
+	}
+	c.SetSeen(ev)
+	if ok, why := c.ReadableFor(ev); !ok {
+		t.Fatalf("one valid group: unreadable %q", why)
+	}
+	// A second sighting of the same entry is out of the domain: it joins no
+	// group and the whole entry goes back to the legacy reading.
+	ev2 := append(ev, Evidence{Source: "S1", Ref: "chats/synth-r2", Day: "2026-12-02"})
+	if _, err := NewClaimObs(ClaimKey{Ss: ClaimStated, T: &ClaimTime{U: "soon"}}, "", "", "chats/synth-r2", "2026-12-02", false, []ClaimCoord{{S: "S1"}}); !errors.Is(err, ErrClaimKeyDomain) {
+		t.Fatalf("want a domain error, got %v", err)
+	}
+	c.Reject()
+	c.SetSeen(ev2)
+	if len(c.G) != 1 || c.G[0].Sightings() != 1 {
+		t.Fatalf("the refused sighting must join no group: %s", mustJSON(t, c))
+	}
+	if ok, why := c.ReadableFor(ev2); ok || why != ClaimsUnreadableRejected {
+		t.Fatalf("readable %v %q, want the rejected fallback", ok, why)
+	}
+	// The mark survives later writes and merges.
+	m, err := MergeClaims(NewClaims(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Rejected() || !c.Clone().Rejected() {
+		t.Fatalf("the rejected mark must be sticky")
+	}
+}
+
+func TestClaimsReadableForChecksGroups(t *testing.T) {
+	ev := []Evidence{{Source: "S1", Ref: "chats/synth-c1", Day: "2026-12-01"}}
+	build := func() *Claims {
+		c := NewClaims()
+		for i, k := range []ClaimKey{alphaKey, {Sc: []ClaimScope{{K: ScopeGlobal}}, Ss: ClaimStated, D: true}} {
+			o, err := NewClaimObs(k, "", "", "chats/synth-c1", "2026-12-01", false, []ClaimCoord{{S: "S1", Ws: []string{"project-alpha", ""}[i]}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Observe(o); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.SetSeen(ev)
+		return c
+	}
+	if ok, why := build().ReadableFor(ev); !ok {
+		t.Fatalf("well-formed store unreadable: %q", why)
+	}
+	swapped := build()
+	swapped.G[0], swapped.G[1] = swapped.G[1], swapped.G[0]
+	dup := build()
+	dup.G[1] = dup.G[0]
+	wrongID := build()
+	wrongID.G[0].K.D = !wrongID.G[0].K.D
+	for name, c := range map[string]*Claims{"unsorted": swapped, "duplicate": dup, "id not the key hash": wrongID} {
+		if ok, why := c.ReadableFor(ev); ok || why != ClaimsUnreadableGroups {
+			t.Fatalf("%s: readable %v %q", name, ok, why)
+		}
+	}
+}
+
+func TestClaimsApplyRefusesOutOfDomainKey(t *testing.T) {
+	k := ClaimKey{Ss: "said"}
+	o := ClaimObs{G: ClaimGroupID(k), K: &k, R: "chats/synth-x1", Day: "2026-12-01", Rows: []ClaimCoord{{S: "S1"}}}
+	if err := NewClaims().Apply(o); err == nil {
+		t.Fatalf("a patch whose key is out of the domain must be refused")
 	}
 }

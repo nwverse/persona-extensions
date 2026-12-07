@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	xnorm "golang.org/x/text/unicode/norm"
 
@@ -73,7 +73,25 @@ const (
 	ClaimsUnreadableAbsent  = "absent"
 	ClaimsUnreadableVersion = "version"
 	ClaimsUnreadableSeen    = "seen_mismatch"
+	// ClaimsUnreadableRejected: a sighting of the entry was refused because a
+	// key value was out of its domain (see ClaimsSeenRejected).
+	ClaimsUnreadableRejected = "key_rejected"
+	// ClaimsUnreadableGroups: the groups are not in strict id order, repeat an
+	// id, or carry an id that is not the hash of their key.
+	ClaimsUnreadableGroups = "groups_corrupt"
 )
+
+// ClaimsSeenRejected is the sticky value of Claims.Seen once a sighting was
+// refused: the entry is read through the legacy adapter from then on, and the
+// exit audit counts it by ClaimsUnreadableRejected. It never equals a digest.
+const ClaimsSeenRejected = "rejected"
+
+// ErrClaimKeyDomain is returned for a key value outside its domain: a
+// statement status other than the four values (the empty string included), a
+// date that is not YYYY, YYYY-MM or YYYY-MM-DD (a date-time is cut to its
+// date), or a condition digest that is not empty or 16 lower-case hex digits.
+// Such a sighting joins no group; the writer marks the store with Reject.
+var ErrClaimKeyDomain = errors.New("claims: key value out of domain")
 
 // ErrClaimUnitsExternal is returned when an operation needs the unit layer
 // while it lives outside the state file (Claims.UX set and not loaded).
@@ -276,13 +294,103 @@ func (c *Claims) ReadableFor(ev []Evidence) (bool, string) {
 	if c == nil {
 		return false, ClaimsUnreadableAbsent
 	}
+	if c.Seen == ClaimsSeenRejected {
+		return false, ClaimsUnreadableRejected
+	}
 	if c.V < 1 || c.V > ClaimsVersion {
 		return false, ClaimsUnreadableVersion
 	}
 	if c.Seen != ClaimsSeenDigest(ev) {
 		return false, ClaimsUnreadableSeen
 	}
+	for i, g := range c.G {
+		if i > 0 && c.G[i-1].ID >= g.ID {
+			return false, ClaimsUnreadableGroups
+		}
+		if g.ID != ClaimGroupID(g.K) {
+			return false, ClaimsUnreadableGroups
+		}
+	}
 	return true, ""
+}
+
+// Reject marks the store after a refused sighting. The mark is sticky:
+// SetSeen and MergeClaims keep it, so the entry stays on the legacy adapter.
+func (c *Claims) Reject() {
+	if c != nil {
+		c.Seen = ClaimsSeenRejected
+	}
+}
+
+// Rejected reports whether a sighting of the entry was ever refused.
+func (c *Claims) Rejected() bool { return c != nil && c.Seen == ClaimsSeenRejected }
+
+// SetSeen records the digest of the entry's evidence rows after a write,
+// unless the store was rejected.
+func (c *Claims) SetSeen(ev []Evidence) {
+	if c != nil && !c.Rejected() {
+		c.Seen = ClaimsSeenDigest(ev)
+	}
+}
+
+// claimKeyDate checks a key date: "" stays empty; YYYY, YYYY-MM and
+// YYYY-MM-DD are kept; a YYYY-MM-DD followed by 'T' or a space (a date-time)
+// is cut to its date; anything else is out of the domain.
+func claimKeyDate(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", true
+	}
+	if len(s) > 10 && (s[10] == 'T' || s[10] == ' ') && claimDateShape(s[:10]) {
+		return s[:10], true
+	}
+	if claimDateShape(s) {
+		return s, true
+	}
+	return "", false
+}
+
+func claimDateShape(s string) bool {
+	digits := func(t string) bool {
+		for i := 0; i < len(t); i++ {
+			if t[i] < '0' || t[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	switch len(s) {
+	case 4:
+		return digits(s)
+	case 7:
+		return digits(s[:4]) && s[4] == '-' && digits(s[5:]) && s[5:] >= "01" && s[5:] <= "12"
+	case 10:
+		return claimDateShape(s[:7]) && s[7] == '-' && digits(s[8:]) && s[8:] >= "01" && s[8:] <= "31"
+	}
+	return false
+}
+
+func claimCondShape(c string) bool {
+	if c == "" {
+		return true
+	}
+	if len(c) != 16 {
+		return false
+	}
+	for i := 0; i < len(c); i++ {
+		if !(c[i] >= '0' && c[i] <= '9' || c[i] >= 'a' && c[i] <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func claimStatusKnown(ss string) bool {
+	switch ss {
+	case ClaimStated, ClaimDefaulted, ClaimPre21, ClaimLegacy:
+		return true
+	}
+	return false
 }
 
 // claimDay keeps a date at day precision: longer values are cut to 10
@@ -304,13 +412,21 @@ func claimScopeKindKnown(k string) bool {
 }
 
 // NormalizeClaimKey returns the key form of k for a sighting on day, and the
-// original spelling of each kept scope name (nil when all equal their key
-// form). It is idempotent.
-func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string) {
+// original spelling of each kept scope name (trimmed, otherwise as written;
+// nil when all equal their key form). It is idempotent. A value outside its
+// domain is refused with an error wrapping ErrClaimKeyDomain; nothing is
+// guessed or dropped from ss, t.f, t.u or c.
+func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string, error) {
 	out := ClaimKey{
 		Ss: strings.ToLower(strings.TrimSpace(k.Ss)),
 		D:  k.D,
-		C:  strings.ToLower(strings.TrimSpace(k.C)),
+		C:  strings.TrimSpace(k.C),
+	}
+	if !claimStatusKnown(out.Ss) {
+		return ClaimKey{}, nil, fmt.Errorf("%w: ss %q", ErrClaimKeyDomain, k.Ss)
+	}
+	if !claimCondShape(out.C) {
+		return ClaimKey{}, nil, fmt.Errorf("%w: c %q", ErrClaimKeyDomain, k.C)
 	}
 	switch b := strings.ToLower(strings.TrimSpace(k.B)); b {
 	case ClaimBornAboutMe, ClaimBornOnboarding, ClaimBornSeedConfirmed, ClaimBornSeedOther:
@@ -339,7 +455,7 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string) {
 			if s.N == "" {
 				continue
 			}
-			orig = strings.TrimSpace(xnorm.NFC.String(sc.N))
+			orig = strings.TrimSpace(sc.N)
 		}
 		if seen[s] {
 			continue
@@ -379,9 +495,14 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string) {
 	sort.Strings(out.To)
 
 	if k.T != nil {
+		f, okF := claimKeyDate(k.T.F)
+		u, okU := claimKeyDate(k.T.U)
+		if !okF || !okU {
+			return ClaimKey{}, nil, fmt.Errorf("%w: t %q..%q", ErrClaimKeyDomain, k.T.F, k.T.U)
+		}
 		t := ClaimTime{
-			F:    claimDay(k.T.F),
-			U:    claimDay(k.T.U),
+			F:    f,
+			U:    u,
 			Todo: strings.TrimSpace(k.T.Todo),
 			Lt:   k.T.Lt,
 		}
@@ -396,21 +517,142 @@ func NormalizeClaimKey(k ClaimKey, day string) (ClaimKey, []string) {
 			out.T = &t
 		}
 	}
-	return out, names
+	return out, names, nil
 }
 
-// CanonicalClaimKey is the canonical JSON of a normalized key: canonical field
-// order, empty values omitted, no white space, HTML characters and non-ASCII
-// written as they are.
+// CanonicalClaimKey is the canonical JSON of a normalized key, written by hand
+// so that no library's escaping choices reach the id (design 68 2.2): fields
+// in canonical order, empty values omitted, no white space; strings escaped
+// by writeClaimString.
 func CanonicalClaimKey(k ClaimKey) []byte {
 	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(k); err != nil {
-		// A ClaimKey holds only strings, booleans and slices of them.
-		panic(fmt.Sprintf("claims: encode key: %v", err))
+	b.WriteByte('{')
+	n := 0
+	field := func(name string) {
+		if n > 0 {
+			b.WriteByte(',')
+		}
+		n++
+		writeClaimString(&b, name)
+		b.WriteByte(':')
 	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+	str := func(name, v string) {
+		if v != "" {
+			field(name)
+			writeClaimString(&b, v)
+		}
+	}
+	if len(k.Sc) > 0 {
+		field("sc")
+		b.WriteByte('[')
+		for i, sc := range k.Sc {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(`{"k":`)
+			writeClaimString(&b, sc.K)
+			if sc.N != "" {
+				b.WriteString(`,"n":`)
+				writeClaimString(&b, sc.N)
+			}
+			b.WriteByte('}')
+		}
+		b.WriteByte(']')
+	}
+	str("ss", k.Ss)
+	if k.D {
+		field("d")
+		b.WriteString("true")
+	}
+	str("b", k.B)
+	str("r", k.R)
+	if len(k.To) > 0 {
+		field("to")
+		b.WriteByte('[')
+		for i, r := range k.To {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeClaimString(&b, r)
+		}
+		b.WriteByte(']')
+	}
+	if k.T != nil {
+		field("t")
+		b.WriteByte('{')
+		tn := 0
+		tstr := func(name, v string) {
+			if v == "" {
+				return
+			}
+			if tn > 0 {
+				b.WriteByte(',')
+			}
+			tn++
+			writeClaimString(&b, name)
+			b.WriteByte(':')
+			writeClaimString(&b, v)
+		}
+		tstr("f", k.T.F)
+		tstr("u", k.T.U)
+		tstr("todo", k.T.Todo)
+		if k.T.Lt {
+			if tn > 0 {
+				b.WriteByte(',')
+			}
+			tn++
+			b.WriteString(`"lt":true`)
+		}
+		tstr("h", k.T.H)
+		b.WriteByte('}')
+	}
+	str("c", k.C)
+	b.WriteByte('}')
+	return b.Bytes()
+}
+
+// writeClaimString writes one JSON string by the escape table of design 68
+// 2.2: '"', '\\', newline, carriage return, tab, backspace and form feed as
+// short escapes; every other U+0000-U+001F as \u00xx in lower-case hex;
+// U+2028 and U+2029 as \u2028 and \u2029; a byte that is not valid UTF-8 as
+// U+FFFD written as it is; everything else (HTML characters, DEL, non-ASCII)
+// as it is.
+func writeClaimString(b *bytes.Buffer, s string) {
+	const hexDigits = "0123456789abcdef"
+	b.WriteByte('"')
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			b.WriteString("\uFFFD")
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\b':
+			b.WriteString(`\b`)
+		case r == '\f':
+			b.WriteString(`\f`)
+		case r < 0x20:
+			b.WriteString(`\u00`)
+			b.WriteByte(hexDigits[r>>4])
+			b.WriteByte(hexDigits[r&0xf])
+		case r == '\u2028':
+			b.WriteString(`\u2028`)
+		case r == '\u2029':
+			b.WriteString(`\u2029`)
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	b.WriteByte('"')
 }
 
 // ClaimGroupID is the id of a normalized key.
@@ -456,7 +698,10 @@ func NewClaimObs(raw ClaimKey, sit, exc, unit, day string, chg bool, rows []Clai
 		return ClaimObs{}, errors.New("claims: observation without evidence lines")
 	}
 	raw.C = ClaimCond(sit, exc)
-	k, names := NormalizeClaimKey(raw, day)
+	k, names, err := NormalizeClaimKey(raw, day)
+	if err != nil {
+		return ClaimObs{}, err
+	}
 	o := ClaimObs{G: ClaimGroupID(k), K: &k, SN: names, Sit: sit, Exc: exc, R: unit, Day: day}
 	if chg {
 		o.Cg = day
@@ -569,6 +814,9 @@ func (c *Claims) Apply(o ClaimObs) error {
 	if g == nil {
 		if o.K == nil {
 			return fmt.Errorf("claims: patch for unknown group %s carries no key", o.G)
+		}
+		if nk, _, err := NormalizeClaimKey(*o.K, ""); err != nil || ClaimGroupID(nk) != o.G {
+			return fmt.Errorf("claims: patch key for %s is not a normalized key in its domain", o.G)
 		}
 		if id := ClaimGroupID(*o.K); id != o.G {
 			return fmt.Errorf("claims: key hashes to %s, patch names %s", id, o.G)
@@ -806,6 +1054,9 @@ func MergeClaims(a, b *Claims) (*Claims, error) {
 		}
 	}
 	out.Seen = ""
+	if a.Rejected() || b.Rejected() {
+		out.Seen = ClaimsSeenRejected
+	}
 	if b == nil {
 		return out, nil
 	}
@@ -876,26 +1127,25 @@ func mergeGroupInto(g *ClaimGroup, b ClaimGroup) {
 	g.Dg = g.Dg || b.Dg
 }
 
-// ClaimBornRowsOnly reports whether every non-history evidence row of an entry
-// comes from the birth channel born (design 68 3.4): an about-me row has a
-// unit ref under "about/" or source S7, a first-run answer a ref under
-// "onboarding/", a seed row a ref under "seed/" or source "seed". History-era
-// rows are left out. It answers false when no other row is left, when a row's
-// channel cannot be told, and for an unknown channel. A merged entry whose
-// global may have come from a behaviour row therefore never reads as a
+// ClaimBornRowsOnly reports whether every evidence row of an entry comes from
+// the birth channel born (design 68 3.4): an about-me row has a unit ref under
+// "about/" (or no ref and source S7), a first-run answer a ref under
+// "onboarding/", a seed row a ref under "seed/" (or no ref and source "seed").
+// History-era rows are judged the same way: a history row passes only when it
+// is itself from the channel. It answers false for an entry without rows,
+// when a row's channel cannot be told, and for an unknown channel, so a merged
+// entry whose global may have come from a behaviour row never reads as a
 // channel global.
 func ClaimBornRowsOnly(born string, ev []Evidence) bool {
-	n := 0
+	if len(ev) == 0 {
+		return false
+	}
 	for _, e := range ev {
-		if strings.TrimSpace(e.Era) == EraHistory {
-			continue
-		}
-		n++
 		if !claimRowFromBorn(born, e) {
 			return false
 		}
 	}
-	return n > 0
+	return true
 }
 
 func claimRowFromBorn(born string, e Evidence) bool {
@@ -945,7 +1195,12 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	for _, ev := range e.Evidence {
 		firstDay = minDay(firstDay, claimDay(ev.Day))
 	}
-	k, names := NormalizeClaimKey(raw, firstDay)
+	k, names, err := NormalizeClaimKey(raw, firstDay)
+	if err != nil {
+		// A legacy date outside the domain is not guessed; the caller reads
+		// the entry's own fields as before.
+		return nil, err
+	}
 
 	g := ClaimGroup{SN: names, Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
 	days := map[string]map[string]bool{}
@@ -986,7 +1241,7 @@ func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	}
 	if allBorn && g.Tr == 0 {
 		k.B = born
-		k, _ = NormalizeClaimKey(k, firstDay)
+		k, _, _ = NormalizeClaimKey(k, firstDay)
 	} else {
 		k.B = ""
 	}

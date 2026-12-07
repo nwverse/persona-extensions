@@ -1,6 +1,7 @@
 package settle
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -451,6 +452,15 @@ func TestClaims44TimeTable(t *testing.T) {
 	long := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Lt: true}}, unit: "chats/synth-r5a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-w1")}}
 	r5 := ReadClaims(buildClaims(t, long, until("project-w1", "chats/synth-r5b", "2026-12-10", "2026-12-20", false)), ClaimsContext{ID: "synth-t5"})
 	expectMatch(t, "row5", r5, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
+
+	// Row 6: user "until 12-20" on 12-10, the user plainly again on 12-15,
+	// inside the window. A plain restatement restarts: carried after 12-20.
+	r6 := ReadClaims(buildClaims(t,
+		until("project-w1", "chats/synth-r6a", "2026-12-10", "2026-12-20", true),
+		plain("project-w1", "chats/synth-r6b", "2026-12-15", true),
+	), ClaimsContext{ID: "synth-t6"})
+	expectMatch(t, "row6 inside the window", r6, sessProject("project-w1", "2026-12-18"), want{shown: true, cite: false})
+	expectMatch(t, "row6 after the end", r6, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
 }
 
 func TestReadEntryClaimsFallsBackToLegacy(t *testing.T) {
@@ -537,7 +547,7 @@ func indirectAt(ws, unit, day string) obsSpec {
 func TestFold55Provenance(t *testing.T) {
 	c := buildClaims(t, indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"))
 	r := ReadClaims(c, ClaimsContext{ID: "synth-f1"})
-	w := FoldForWire(r, nil, now15)
+	w := FoldForWire(r, nil, now15, false)
 	foldNoViolation(t, "provenance", w)
 	if w.Where.Mode != WireModeUnstated || !reflect.DeepEqual(w.Where.Places, []WirePlace{{Kind: WirePlaceProject, ID: "project-alpha", Name: "project-alpha"}}) {
 		t.Fatalf("where %+v", w.Where)
@@ -547,7 +557,7 @@ func TestFold55Provenance(t *testing.T) {
 		indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"),
 		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-main", day: "2026-12-02", rows: []entry.ClaimCoord{mainRow()}},
 	)
-	w2 := FoldForWire(ReadClaims(c2, ClaimsContext{ID: "synth-f1"}), nil, now15)
+	w2 := FoldForWire(ReadClaims(c2, ClaimsContext{ID: "synth-f1"}), nil, now15, false)
 	foldNoViolation(t, "provenance+global", w2)
 	if w2.Where.Mode != WireModeAny || len(w2.Where.Places) != 0 {
 		t.Fatalf("where %+v", w2.Where)
@@ -556,7 +566,7 @@ func TestFold55Provenance(t *testing.T) {
 
 func TestFold55CurrentSystemProjectLimit(t *testing.T) {
 	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("Project-Alpha"), Ss: entry.ClaimStated}, unit: "chats/synth-a1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
-	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f2"}), nil, now15)
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f2"}), nil, now15, false)
 	foldNoViolation(t, "project limit", w)
 	want := []WirePlace{{Kind: WirePlaceProject, ID: "project-alpha", Name: "Project-Alpha"}}
 	if w.Where.Mode != WireModeLimited || !reflect.DeepEqual(w.Where.Places, want) || len(w.Inexact) != 0 {
@@ -571,7 +581,7 @@ func TestFold55CurrentSystemProjectLimit(t *testing.T) {
 func TestFold55ExternalSystemLimitSendsSystemNodeOnly(t *testing.T) {
 	ext := entry.ClaimCoord{S: "legacy-platform", Ws: "some-workspace"}
 	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("some-workspace"), Ss: entry.ClaimStated}, unit: "threads/synth-x1", day: "2026-12-01", rows: []entry.ClaimCoord{ext}})
-	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f3"}), nil, now15)
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f3"}), nil, now15, false)
 	foldNoViolation(t, "external", w)
 	if w.Where.Mode != WireModeLimited || !reflect.DeepEqual(w.Where.Places, []WirePlace{{Kind: WirePlaceSystem, ID: "legacy-platform"}}) {
 		t.Fatalf("where %+v", w.Where)
@@ -596,7 +606,7 @@ func TestFold55SystemUnknownLimitIsUnstated(t *testing.T) {
 		day:  "2026-12-01",
 		rows: []entry.ClaimCoord{wsRow("project-x"), {S: "legacy-platform", Ws: "project-x"}},
 	})
-	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f4"}), nil, now15)
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f4"}), nil, now15, false)
 	foldNoViolation(t, "system unknown", w)
 	if w.Where.Mode != WireModeUnstated || !hasReason(w.Inexact, FoldInexactSystemUnknown) {
 		t.Fatalf("fold %+v", w)
@@ -617,7 +627,7 @@ func TestFoldProjectionC12C16C28(t *testing.T) {
 	}
 	for _, tc := range cases {
 		c := buildClaims(t, obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: tc.unit, day: "2026-12-01", rows: []entry.ClaimCoord{tc.row}})
-		w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-proj"}), nil, now15)
+		w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-proj"}), nil, now15, false)
 		foldNoViolation(t, tc.name, w)
 		if w.Where.Mode != WireModeUnstated || !reflect.DeepEqual(w.Where.Places, tc.want) {
 			t.Fatalf("%s: %+v", tc.name, w.Where)
@@ -630,7 +640,7 @@ func TestFoldUnstatedIncludesLimitNodes(t *testing.T) {
 		indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"),
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated}, unit: "chats/synth-b1", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-beta")}},
 	)
-	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f5"}), nil, now15)
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f5"}), nil, now15, false)
 	foldNoViolation(t, "unstated+limited", w)
 	want := []WirePlace{
 		{Kind: WirePlaceProject, ID: "project-beta", Name: "project-beta"},
@@ -647,7 +657,7 @@ func TestFoldTooManyLimitNodes(t *testing.T) {
 		p := "project-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
 		specs = append(specs, obsSpec{key: entry.ClaimKey{Sc: scProject(p), Ss: entry.ClaimStated}, unit: "chats/synth-" + p, day: "2026-12-01", rows: []entry.ClaimCoord{wsRow(p)}})
 	}
-	w := FoldForWire(ReadClaims(buildClaims(t, specs...), ClaimsContext{ID: "synth-f6"}), nil, now15)
+	w := FoldForWire(ReadClaims(buildClaims(t, specs...), ClaimsContext{ID: "synth-f6"}), nil, now15, false)
 	foldNoViolation(t, "33 limits", w)
 	if w.Where.Mode != WireModeUnstated || len(w.Where.Places) != 32 || !hasReason(w.Inexact, FoldInexactTooManyPlaces) {
 		t.Fatalf("mode %s places %d inexact %v", w.Where.Mode, len(w.Where.Places), w.Inexact)
@@ -660,7 +670,7 @@ func TestFoldReadingExclusionThreeCases(t *testing.T) {
 
 	// 1. No direct group carries at beta or below: the exclusion is sent.
 	c1 := buildClaims(t, indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"))
-	w1 := FoldForWire(ReadClaims(c1, ClaimsContext{ID: "synth-x", Corrections: read}), read, now15)
+	w1 := FoldForWire(ReadClaims(c1, ClaimsContext{ID: "synth-x", Corrections: read}), read, now15, false)
 	foldNoViolation(t, "case 1", w1)
 	if !reflect.DeepEqual(w1.Where.Excluded, []WirePlace{beta}) {
 		t.Fatalf("case 1 excluded %+v", w1.Where.Excluded)
@@ -674,7 +684,7 @@ func TestFoldReadingExclusionThreeCases(t *testing.T) {
 		indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"),
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-b1", day: "2026-12-10", rows: []entry.ClaimCoord{wsRow("project-beta")}},
 	)
-	w2 := FoldForWire(ReadClaims(c2, ClaimsContext{ID: "synth-x", Corrections: read}), read, now15)
+	w2 := FoldForWire(ReadClaims(c2, ClaimsContext{ID: "synth-x", Corrections: read}), read, now15, false)
 	foldNoViolation(t, "case 2", w2)
 	if len(w2.Where.Excluded) != 0 || !WireMatch(w2, sessProject("project-beta", now15)) {
 		t.Fatalf("case 2 excluded %+v", w2.Where.Excluded)
@@ -691,7 +701,7 @@ func TestFoldReadingExclusionThreeCases(t *testing.T) {
 			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-one", Ws: "project-gamma", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
 		},
 	)
-	w3 := FoldForWire(ReadClaims(c3, ClaimsContext{ID: "synth-x", Corrections: spaceRead}), spaceRead, now15)
+	w3 := FoldForWire(ReadClaims(c3, ClaimsContext{ID: "synth-x", Corrections: spaceRead}), spaceRead, now15, false)
 	foldNoViolation(t, "case 3", w3)
 	if len(w3.Where.Excluded) != 0 || !hasReason(w3.Inexact, FoldInexactReadingBelow) {
 		t.Fatalf("case 3: excluded %+v inexact %v", w3.Where.Excluded, w3.Inexact)
@@ -707,7 +717,7 @@ func TestFoldUserExclusions(t *testing.T) {
 		{Event: ApplicabilityCorrection{ID: "u2", Type: ApplicabilityNotHere, Place: &Place{System: "legacy-platform", Project: "some-workspace"}}},
 		{Event: ApplicabilityCorrection{ID: "u3", Type: ApplicabilityNotHere, Place: &Place{System: "other-platform"}}},
 	}
-	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ux", Corrections: user}), user, now15)
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ux", Corrections: user}), user, now15, false)
 	foldNoViolation(t, "user exclusions", w)
 	want := []WirePlace{{Kind: WirePlaceSystem, ID: "other-platform"}, {Kind: WirePlaceProject, ID: "project-beta", Name: "project-beta"}}
 	if w.Where.Mode != WireModeAny || !reflect.DeepEqual(w.Where.Excluded, want) || !hasReason(w.Inexact, FoldInexactExclusionDrop) {
@@ -720,7 +730,7 @@ func TestFoldWhoAndWhen(t *testing.T) {
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, To: []string{"worker"}, T: &entry.ClaimTime{U: "2026-12-20"}}, unit: "chats/synth-a1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}},
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, To: []string{"main"}, T: &entry.ClaimTime{U: "2026-12-20"}}, unit: "chats/synth-a2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-alpha")}},
 	)
-	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ww"}), nil, now15)
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ww"}), nil, now15, false)
 	foldNoViolation(t, "who/when", w)
 	if w.Who.Mode != WireModeLimited || !reflect.DeepEqual(w.Who.Executors, []string{"main", "worker"}) {
 		t.Fatalf("who %+v", w.Who)
@@ -735,7 +745,7 @@ func TestFoldWhenDiffersByPlace(t *testing.T) {
 	// disagree, so the widest window goes out and the ends are listed.
 	plain := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true}, unit: "chats/synth-w1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-w1")}}
 	until := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-20"}}, unit: "chats/synth-w2", day: "2026-12-05", rows: []entry.ClaimCoord{wsRow("project-w2")}}
-	w := FoldForWire(ReadClaims(buildClaims(t, plain, until), ClaimsContext{ID: "synth-wd"}), nil, now15)
+	w := FoldForWire(ReadClaims(buildClaims(t, plain, until), ClaimsContext{ID: "synth-wd"}), nil, now15, false)
 	foldNoViolation(t, "deadlines", w)
 	if w.When.Mode != WireModeUnstated || !hasReason(w.Inexact, FoldInexactDeadlines) || len(w.Deadlines) == 0 {
 		t.Fatalf("when %+v inexact %v deadlines %+v", w.When, w.Inexact, w.Deadlines)
@@ -750,14 +760,136 @@ func TestFoldWhenDiffersByPlace(t *testing.T) {
 func TestFoldSupersessionIsRecordedAsWider(t *testing.T) {
 	// The wire has no supersession: the everywhere group goes out as any, and
 	// the self-check records that the fold is wider where it is suppressed.
-	off := FoldForWire(ReadClaims(supersessionClaims(t, true, "", "", true), ClaimsContext{ID: "synth-s"}), nil, now15)
+	off := FoldForWire(ReadClaims(supersessionClaims(t, true, "", "", true), ClaimsContext{ID: "synth-s"}), nil, now15, false)
 	foldNoViolation(t, "switch off", off)
 	if off.Where.Mode != WireModeAny || len(off.Inexact) != 0 {
 		t.Fatalf("switch off: %+v", off)
 	}
-	on := FoldForWire(readClaims(supersessionClaims(t, true, "", "", true), ClaimsContext{ID: "synth-s"}, true), nil, now15)
+	on := FoldForWire(readClaims(supersessionClaims(t, true, "", "", true), ClaimsContext{ID: "synth-s"}, true), nil, now15, false)
 	foldNoViolation(t, "switch on", on)
 	if on.Where.Mode != WireModeAny || !hasReason(on.Inexact, FoldInexactWider) {
 		t.Fatalf("switch on: %+v", on)
+	}
+}
+
+func TestClaims42MemberCorrectionsMergedByTime(t *testing.T) {
+	m := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mt1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
+	memberX := ApplicabilityCorrection{ID: "mx", At: "2026-12-01T10:00:00Z", Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Project: "project-alpha"}}
+	entryW := ApplicabilityCorrection{ID: "ew", At: "2026-12-10T10:00:00Z", Type: ApplicabilityHereToo, Place: &Place{System: SystemPersona, Project: "project-alpha"}}
+	members := []ClaimsMember{{Claims: m, Corrections: []ClaimsCorrection{{Event: memberX}}}}
+	// The member was excluded at alpha on 12-01; the class entry said "applies
+	// here too" at alpha on 12-10. In log order the later widening wins.
+	r := ReadClaimsMembers(members, ClaimsContext{ID: "synth-mt", Corrections: []ClaimsCorrection{{Event: entryW}}})
+	expectMatch(t, "later entry widening", r, sessProject("project-alpha", now15), want{shown: true, cite: false})
+	// The other way round: the entry widened first, the member was excluded later.
+	memberX.At, entryW.At = "2026-12-10T10:00:00Z", "2026-12-01T10:00:00Z"
+	members[0].Corrections = []ClaimsCorrection{{Event: memberX}}
+	r2 := ReadClaimsMembers(members, ClaimsContext{ID: "synth-mt", Corrections: []ClaimsCorrection{{Event: entryW}}})
+	expectMatch(t, "later member exclusion", r2, sessProject("project-alpha", now15), want{shown: false})
+	// No times: the entry's own event goes after the member's.
+	memberX.At, entryW.At = "", ""
+	members[0].Corrections = []ClaimsCorrection{{Event: memberX}}
+	r3 := ReadClaimsMembers(members, ClaimsContext{ID: "synth-mt", Corrections: []ClaimsCorrection{{Event: entryW}}})
+	expectMatch(t, "untimed: entry after member", r3, sessProject("project-alpha", now15), want{shown: true, cite: false})
+}
+
+func TestClaims41LegacySeedGroupIsUnknown(t *testing.T) {
+	e := &entry.Entry{
+		ID: "synth-ls", Count: 1, Origin: entry.Seed, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/persona/synth-s1", Day: "2026-11-01"}},
+	}
+	c, err := entry.LegacyClaims(e, entry.ClaimBornSeedConfirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := readOne(t, c, ClaimsContext{ID: e.ID})
+	if r.Groups[0].Group.K.B != entry.ClaimBornSeedConfirmed {
+		t.Fatalf("the raw channel is still recorded: %+v", r.Groups[0].Group.K)
+	}
+	if v := r.Groups[0].App.Place.Value; v != TriUnstated {
+		t.Fatalf("legacy confirmed seed global: %s, want unknown", v)
+	}
+}
+
+func TestReadEntryClaimsLegacyFreezeRefused(t *testing.T) {
+	e := &entry.Entry{
+		ID: "synth-lr", Count: 1, Origin: entry.Behavior, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		ValidTo:  "when the release ships",
+		Evidence: []entry.Evidence{{Source: "S1", Ref: "chats/synth-lr1", Day: "2026-12-01", Workspace: "project-alpha", SessionClass: entry.SessionDirectHuman, Role: "user"}},
+	}
+	if _, err := entry.LegacyClaims(e, ""); !errors.Is(err, entry.ErrClaimKeyDomain) {
+		t.Fatalf("a legacy date outside the domain must be refused: %v", err)
+	}
+	r := ReadEntryClaims(e, nil, "", ClaimsContext{ID: e.ID})
+	if r.Fallback != ClaimsFallbackEntryFields || len(r.Groups) != 1 {
+		t.Fatalf("fallback %q groups %d", r.Fallback, len(r.Groups))
+	}
+	if v := r.Groups[0].App.Place.Value; v != TriUnstated {
+		t.Fatalf("entry-field reading of a behaviour global: %s", v)
+	}
+	expectMatch(t, "alpha", r, sessProject("project-alpha", now15), want{shown: true, cite: false})
+}
+
+func reincludedClaims(t *testing.T, widens int) (ClaimsReading, []ClaimsCorrection) {
+	t.Helper()
+	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-main", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}})
+	cs := []ClaimsCorrection{{Event: ApplicabilityCorrection{ID: "x1", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Project: "project-beta"}}}}
+	for i := 0; i < widens; i++ {
+		task := "agents/synth-t" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		cs = append(cs, ClaimsCorrection{Event: ApplicabilityCorrection{ID: "w-" + task, At: "2026-12-03T00:00:00Z", Type: ApplicabilityHereToo, Place: &Place{System: SystemPersona, Project: "project-beta", Task: task}}})
+	}
+	return ReadClaims(c, ClaimsContext{ID: "synth-re", Corrections: cs}), cs
+}
+
+func TestFoldReincludedBelowExclusion(t *testing.T) {
+	r, cs := reincludedClaims(t, 1)
+	beta := WirePlace{Kind: WirePlaceProject, ID: "project-beta", Name: "project-beta"}
+	task := WirePlace{Kind: WirePlaceTask, ID: "agents/synth-taa", Name: "agents/synth-taa"}
+	atTask := SessionFacts{Place: Place{System: SystemPersona, Project: "project-beta", Task: "agents/synth-taa"}, Actor: ActorWorker, Now: now15}
+	atOther := SessionFacts{Place: Place{System: SystemPersona, Project: "project-beta", Task: "agents/synth-tzz"}, Actor: ActorWorker, Now: now15}
+	expectMatch(t, "per group at the reopened task", r, atTask, want{shown: true, cite: false})
+
+	// The Hub reads reincluded: the exclusion goes out with the reopened node.
+	w := FoldForWire(r, cs, now15, true)
+	foldNoViolation(t, "reincluded", w)
+	if !reflect.DeepEqual(w.Where.Excluded, []WirePlace{beta}) || !reflect.DeepEqual(w.Where.Reincluded, []WirePlace{task}) {
+		t.Fatalf("excluded %+v reincluded %+v", w.Where.Excluded, w.Where.Reincluded)
+	}
+	if !WireMatch(w, atTask) || WireMatch(w, atOther) || WireMatch(w, sessProject("project-beta", now15)) {
+		t.Fatalf("wire: task %v other %v beta %v", WireMatch(w, atTask), WireMatch(w, atOther), WireMatch(w, sessProject("project-beta", now15)))
+	}
+
+	// The Hub does not read it yet: the exclusion is not sent, inexact.
+	w2 := FoldForWire(r, cs, now15, false)
+	foldNoViolation(t, "no reincluded", w2)
+	if len(w2.Where.Excluded) != 0 || len(w2.Where.Reincluded) != 0 || !hasReason(w2.Inexact, FoldInexactExclusionDrop) {
+		t.Fatalf("fallback: %+v", w2)
+	}
+	if !WireMatch(w2, atTask) {
+		t.Fatalf("fallback must carry at the reopened task")
+	}
+}
+
+func TestFoldReincludedOverLimitIsNotCut(t *testing.T) {
+	r, cs := reincludedClaims(t, 33)
+	w := FoldForWire(r, cs, now15, true)
+	foldNoViolation(t, "33 reopened nodes", w)
+	if len(w.Where.Excluded) != 0 || len(w.Where.Reincluded) != 0 || !hasReason(w.Inexact, FoldInexactExclusionDrop) {
+		t.Fatalf("over the limit: excluded %d reincluded %d inexact %v", len(w.Where.Excluded), len(w.Where.Reincluded), w.Inexact)
+	}
+}
+
+func TestWireMatchCollapsesInnerWhiteSpace(t *testing.T) {
+	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("Project  Alpha"), Ss: entry.ClaimStated}, unit: "chats/synth-ws1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project  alpha")}})
+	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-ws"}), nil, now15, false)
+	foldNoViolation(t, "double space", w)
+	if w.Where.Mode != WireModeLimited || len(w.Where.Places) != 1 || w.Where.Places[0].ID != "project alpha" {
+		t.Fatalf("where %+v", w.Where)
+	}
+	if !WireMatch(w, sessProject("Project  Alpha", now15)) || !WireMatch(w, sessProject("project alpha", now15)) {
+		t.Fatalf("the Hub compares names with inner white space collapsed")
+	}
+	if WireMatch(w, sessProject("project-alpha", now15)) {
+		t.Fatalf("a different name must not match")
 	}
 }
