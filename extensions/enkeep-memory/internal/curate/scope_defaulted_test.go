@@ -261,8 +261,8 @@ func TestScopeDefaultedAtBirthIntegration(t *testing.T) {
 //  5. Member flips defaulted -> explicit (classNeedsRecount + settleSubset, and
 //     streaming classNeedsRecountWithLeaves with cold tallyLeaf): parent Class
 //     is detected as needing recount and flips ScopeDefaulted to false.
-//  Plus cardDerive preserving an explicit-global host line when merging a
-//  defaulted-global member.
+//     Plus cardDerive preserving an explicit-global host line when merging a
+//     defaulted-global member.
 func TestScopeDefaultedPropagationScenarios(t *testing.T) {
 	global := []entry.Scope{{Kind: entry.ScopeGlobal}}
 
