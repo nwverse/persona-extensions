@@ -99,6 +99,19 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		runCounts   map[string]int
 	}
 
+	canonicalJSON := func(t *testing.T, raw []byte) []byte {
+		t.Helper()
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatalf("canonicalJSON unmarshal: %v", err)
+		}
+		out, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("canonicalJSON marshal: %v", err)
+		}
+		return out
+	}
+
 	runAppScenario := func(t *testing.T, cfgJSON, envVal string) fourPkgResult {
 		t.Helper()
 		t.Setenv(curate.ApplicabilityMergeEnv, envVal)
@@ -110,6 +123,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 			t.Fatalf("store.Open: %v", err)
 		}
 		st.Now = fixedNowFn
+		st.S.Installed = fixedNow.UTC().Format(time.RFC3339)
 		t.Cleanup(func() { _ = st.Close() })
 
 		cfg, err := curate.ParseConfig(json.RawMessage(cfgJSON))
@@ -304,7 +318,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		if applicabilityMergeOnFolded.Load() <= beforeFold {
 			t.Fatal("expected config=on folding counter to increment")
 		}
-		if !bytes.Equal(shadowRes.stateBytes, got.stateBytes) {
+		if !bytes.Equal(canonicalJSON(t, shadowRes.stateBytes), canonicalJSON(t, got.stateBytes)) {
 			t.Fatalf("config=on curate state.json diverged from shadow")
 		}
 		if !bytes.Equal(shadowRes.eventsBytes, got.eventsBytes) {
@@ -329,7 +343,7 @@ func TestApplicabilityMergeFourPackagesConfigOnAndEnvOnMatchShadow(t *testing.T)
 		beforePtEnv := portrait.EnvOnFoldedToShadow()
 
 		got := runAppScenario(t, `{"language":"en","applicability_merge":"off"}`, curate.ApplicabilityMergeOn)
-		if !bytes.Equal(shadowRes.stateBytes, got.stateBytes) {
+		if !bytes.Equal(canonicalJSON(t, shadowRes.stateBytes), canonicalJSON(t, got.stateBytes)) {
 			t.Fatalf("env=on curate state.json diverged from shadow")
 		}
 		if !bytes.Equal(shadowRes.eventsBytes, got.eventsBytes) {

@@ -361,6 +361,100 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 		t.Fatal("class with empty-scope SelfReport + defaulted-global members must be LegacyDefaultGlobal=true")
 	}
 
+	// 2d. History-channel behavior sighting (default-global) merged onto an
+	//     empty-scope SelfReport host via real Observe and real Merge MUST stay
+	//     "unknown" (history rows are checked by the same birth-channel rule).
+	//     By contrast, a history-era row from the about/ channel itself alongside
+	//     a live about/ row still qualifies, while truncated or empty evidence
+	//     conservatively returns false.
+	{
+		mkAboutEmptyHost := func(id, txt string) *entry.Entry {
+			return &entry.Entry{
+				ID: id, Facet: entry.Interaction, Grain: entry.Action,
+				Text: txt, Status: entry.Stable, Origin: entry.SelfReport,
+				First: "2026-11-01", Last: "2026-11-01", Count: 1,
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-01",
+					Who: entry.WhoSelf, Role: "user", Quote: txt,
+				}},
+			}
+		}
+		mkHistBeh := func(id, txt string) *entry.Entry {
+			return &entry.Entry{
+				ID: id, Facet: entry.Interaction, Grain: entry.Action,
+				Text: txt, Status: entry.Candidate, Origin: entry.Behavior, OriginVersion: "history/21@rules/5",
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				First: "2024-06-01", Last: "2024-06-01", Count: 1,
+				Evidence: []entry.Evidence{{
+					Source: entry.SrcChat, Ref: "chats/hist-1", Day: "2024-06-01",
+					Era: entry.EraHistory, Who: entry.WhoSelf, Role: "user", Quote: txt,
+				}},
+			}
+		}
+		// Real Observe path: about-me empty-scope host + history-channel default-global behavior sighting.
+		cObs, _ := newCurator(t, nil, "shadow")
+		cObs.Cfg.Language = "en"
+		cObs.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+		cObs.Now = func() time.Time { return fixedNow }
+		const histTxt = "State assumptions before running migrations"
+		hid := cObs.Observe(mkAboutEmptyHost("", histTxt), "r-hist-obs")
+		cObs.Observe(mkHistBeh("", histTxt), "r-hist-obs")
+		gotObs := cObs.St.S.Entries[hid]
+		if EntryHasExplicitGlobal(gotObs) {
+			t.Fatalf("about-me empty host + history behavior Observe forged EntryHasExplicitGlobal=true on %+v", gotObs)
+		}
+		if app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(gotObs, EntryLegacyDefaultGlobal(gotObs), nil, nil)); app.Place.Value != settle.TriUnstated {
+			t.Fatalf("about-me empty host + history behavior Observe Place.Value = %q, want unstated", app.Place.Value)
+		}
+		// Real Merge path: history-channel behavior merged into about-me empty-scope host.
+		cMrg, _ := newCurator(t, nil, "shadow")
+		cMrg.Cfg.Language = "en"
+		cMrg.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+		cMrg.Now = func() time.Time { return fixedNow }
+		cMrg.St.S.Entries["hm-about"] = mkAboutEmptyHost("hm-about", "List migration assumptions")
+		cMrg.St.S.Entries["hm-hist"] = mkHistBeh("hm-hist", "List all migration assumptions")
+		if err := cMrg.Merge("hm-hist", "hm-about", "history cross-channel merge", "r-hist-mrg"); err != nil {
+			t.Fatalf("Merge history behavior into about-me host: %v", err)
+		}
+		gotMrg := cMrg.St.S.Entries["hm-about"]
+		if EntryHasExplicitGlobal(gotMrg) {
+			t.Fatalf("about-me empty host + history behavior Merge forged EntryHasExplicitGlobal=true on %+v", gotMrg)
+		}
+		if app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(gotMrg, EntryLegacyDefaultGlobal(gotMrg), nil, nil)); app.Place.Value != settle.TriUnstated {
+			t.Fatalf("about-me empty host + history behavior Merge Place.Value = %q, want unstated", app.Place.Value)
+		}
+		// History-era row from the birth channel itself ("about/") alongside a live about/ row still qualifies.
+		aboutWithOwnHist := &entry.Entry{
+			ID: "ab-own-hist", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Count: 2,
+			Evidence: []entry.Evidence{
+				{Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"},
+				{Source: entry.SrcAbout, Ref: "about/me-legacy", Day: "2024-06-01", Era: entry.EraHistory, Who: entry.WhoSelf, Role: "user"},
+			},
+		}
+		if !EntryHasExplicitGlobal(aboutWithOwnHist) {
+			t.Fatal("SelfReport with only about/ rows (including a history-era about/ row) must still qualify as explicit global")
+		}
+		// Truncated evidence (Count > retained distinct sightings) and empty evidence conservatively return false.
+		aboutTrunc := &entry.Entry{
+			ID: "ab-trunc", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Count:    61,
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+		}
+		if EntryHasExplicitGlobal(aboutTrunc) {
+			t.Fatal("SelfReport with truncated sightings (Count > retained sightings) must conservatively return false")
+		}
+		aboutNoEv := &entry.Entry{
+			ID: "ab-no-ev", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.SelfReport, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		}
+		if EntryHasExplicitGlobal(aboutNoEv) {
+			t.Fatal("SelfReport with empty Evidence must conservatively return false")
+		}
+	}
+
 	// 3. ImportSeeds writes ZERO applies:* flags under all modes; current-system
 	//    (persona) confirmed global seed evaluates live as TriUnlimited, whereas
 	//    legacy/external-platform confirmed global seed evaluates standalone as

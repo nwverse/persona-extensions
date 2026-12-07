@@ -780,34 +780,45 @@ func seedIsCurrentSystem(e *entry.Entry) bool {
 
 // evidenceMatchesBirthChannel reports whether one evidence row originates from
 // the specified account-level birth channel (SelfReport, FromOnboarding, or
-// Seed). Any evidence row from another channel (such as assistant/agent/chat
-// behavior sightings) returns false so merging a default-global behavior
-// sighting into an empty-scope birth-channel host cannot forge explicit global.
+// Seed), using the same row predicate as per-reading birth-channel checks
+// (Ref prefix first, Source fallback only when Ref is empty; onboarding
+// requires an "onboarding/" Ref). Applied uniformly to both non-history and
+// history-era evidence rows.
 func evidenceMatchesBirthChannel(origin entry.Origin, ev entry.Evidence) bool {
-	src := strings.TrimSpace(ev.Source)
 	ref := strings.ToLower(strings.TrimSpace(ev.Ref))
+	src := strings.TrimSpace(ev.Source)
 	switch origin {
 	case entry.SelfReport:
-		return src == entry.SrcAbout || (src == "" && strings.HasPrefix(ref, "about/"))
+		return strings.HasPrefix(ref, "about/") || (ref == "" && strings.EqualFold(src, entry.SrcAbout))
 	case entry.FromOnboarding:
-		if strings.EqualFold(src, "onboarding") {
-			return true
-		}
-		return (src == "" || src == entry.SrcAbout) && strings.HasPrefix(ref, "onboarding/")
+		return strings.HasPrefix(ref, "onboarding/")
 	case entry.Seed:
-		return strings.EqualFold(src, "seed") || (src == "" && strings.HasPrefix(ref, "seed/"))
+		return strings.HasPrefix(ref, "seed/") || (ref == "" && strings.EqualFold(src, "seed"))
 	default:
 		return false
 	}
 }
 
-// evidenceMatchesEntryBirthChannel conservatively requires every evidence row
-// on e to come from e.Origin's own birth channel. If e has absorbed evidence
-// from another channel (e.g. a behavior sighting merged onto an empty-scope
-// about-me host), it returns false ("unknown") without storing new fields.
+// evidenceMatchesEntryBirthChannel conservatively requires at least one
+// evidence row, zero truncated sightings (Count <= distinct (Ref, Day) rows
+// retained on e), and EVERY evidence row on e (including history-era rows) to
+// come from e.Origin's own birth channel. If e has no evidence, has truncated
+// sightings whose channels can no longer be verified, or has absorbed any
+// cross-channel row (including a history-channel behavior sighting merged onto
+// an empty-scope about-me host), it returns false ("unknown") without storing
+// new fields.
 func evidenceMatchesEntryBirthChannel(e *entry.Entry) bool {
-	if e == nil {
+	if e == nil || len(e.Evidence) == 0 {
 		return false
+	}
+	if e.Count > 0 {
+		seen := make(map[string]struct{}, len(e.Evidence))
+		for _, ev := range e.Evidence {
+			seen[strings.ToLower(strings.TrimSpace(ev.Ref))+"@"+strings.TrimSpace(ev.Day)] = struct{}{}
+		}
+		if e.Count > len(seen) {
+			return false
+		}
 	}
 	for _, ev := range e.Evidence {
 		if !evidenceMatchesBirthChannel(e.Origin, ev) {

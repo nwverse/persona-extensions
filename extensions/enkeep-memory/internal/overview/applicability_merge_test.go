@@ -147,21 +147,27 @@ func TestApplicabilityMergeTightenedGate(t *testing.T) {
 	// from the entry itself.
 	ab1 := global("ab1", entry.SrcAbout, "2026-11-12", "never fabricate measurements")
 	ab1.Origin = entry.SelfReport
+	ab1.Evidence[0].Ref = "about/me"
 	ab2 := global("ab2", entry.SrcAbout, "2026-11-13", "never invent numbers")
 	ab2.Origin = entry.SelfReport
+	ab2.Evidence[0].Ref = "about/me"
 	// The same channel and scene, from an entry with no basis of its own.
 	an1 := global("an1", entry.SrcAbout, "2026-11-14", "never guess figures")
+	an1.Evidence[0].Ref = "about/me"
 	// First-run answers, account-wide by their channel: a derived basis.
-	ob1 := global("ob1", entry.SrcAsk, "2026-11-12", "never paste secrets into chats")
+	ob1 := global("ob1", "", "2026-11-12", "never paste secrets into chats")
 	ob1.Origin = entry.FromOnboarding
-	ob2 := global("ob2", entry.SrcAsk, "2026-11-13", "keep secrets out of every chat")
+	ob1.Evidence[0].Ref = "onboarding/interaction"
+	ob2 := global("ob2", "", "2026-11-13", "keep secrets out of every chat")
 	ob2.Origin = entry.FromOnboarding
+	ob2.Evidence[0].Ref = "onboarding/interaction"
 	// Confirmed seeds of this system that say global: a derived basis.
 	seed := func(id, day, text string) *entry.Entry {
 		e := global(id, "seed", day, text)
 		e.Origin = entry.Seed
 		e.TrustLevel = entry.SeedTrustUserConfirmed
 		e.Seed = &entry.SeedInfo{Source: settlepkg.SystemPersona, ID: "S-" + id, Kind: "rule"}
+		e.Evidence[0].Ref = "seed/" + settlepkg.SystemPersona + "/" + id
 		return e
 	}
 	sd1 := seed("sd1", "2026-11-12", "answer in plain language")

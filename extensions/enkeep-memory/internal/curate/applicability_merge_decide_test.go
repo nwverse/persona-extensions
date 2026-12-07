@@ -102,6 +102,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 				TrustLevel: entry.SeedTrustUserConfirmed,
 				Seed:       &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-11-01"},
 				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence:   []entry.Evidence{{Source: "seed", Ref: "seed/persona/S-1", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed}},
 			},
 		},
 	} {
@@ -150,6 +151,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 				TrustLevel: entry.SeedTrustUserConfirmed,
 				Seed:       &entry.SeedInfo{Source: "legacy_platform", ID: "S-ext", Kind: "rule", Confirmed: "2026-11-01"},
 				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence:   []entry.Evidence{{Source: "seed", Ref: "seed/legacy_platform/S-ext", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed}},
 			},
 		},
 		{
@@ -301,8 +303,9 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"act-eg": {
 			ID: "act-eg", Facet: entry.Interaction, Grain: entry.Action,
-			Origin: entry.SelfReport,
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Origin:   entry.SelfReport,
+			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
 		},
 		"cls-eg": {
 			ID: "cls-eg", Facet: entry.Interaction, Grain: entry.Class,
@@ -700,8 +703,9 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		seedEff := &entry.Entry{
 			ID: "tm-seed", Facet: entry.Interaction, Grain: entry.Action,
 			Text: "Always include rollback steps", Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
-			Seed:   &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-10-01", Effective: "2027-06-01"},
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Seed:     &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-10-01", Effective: "2027-06-01"},
+			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/persona/S-1", Day: "2026-10-01", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed}},
 		}
 		liveOpen := mkUnlimitedAboutMe("tm-live")
 		assertSymmetric(t, "seed_future_effective_and_live_open_merges", seedEff, liveOpen, ApplicabilityMergeOptions{}, true, MergeCellRow1UnlimitedUnlimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
