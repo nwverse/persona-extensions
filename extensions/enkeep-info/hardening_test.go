@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -66,6 +67,50 @@ func TestManifestRequestsNoKnowledgeOrMemoryPermissions(t *testing.T) {
 		if strings.Contains(text, key) {
 			t.Fatalf("manifest contains forbidden key %s", key)
 		}
+	}
+}
+
+func TestManifestNetworkPermissionIsOnlyTheConfiguredInstanceURL(t *testing.T) {
+	raw, err := os.ReadFile("persona-extension.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Permissions   map[string]json.RawMessage `json:"permissions"`
+		Configuration struct {
+			Properties map[string]struct {
+				Type    string          `json:"type"`
+				Format  string          `json:"format"`
+				Default json.RawMessage `json:"default"`
+			} `json:"properties"`
+		} `json:"configuration"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Permissions) != 1 {
+		t.Fatalf("permissions = %#v, want only network", m.Permissions)
+	}
+	var network []string
+	if err := json.Unmarshal(m.Permissions["network"], &network); err != nil {
+		t.Fatal(err)
+	}
+	if len(network) != 1 || network[0] != "config:instance_url" {
+		t.Fatalf("network = %#v, want exactly [config:instance_url]", network)
+	}
+	for _, rule := range network {
+		for _, forbidden := range []string{"*", ":http", "://", "localhost", "127.0.0.1"} {
+			if strings.Contains(rule, forbidden) {
+				t.Fatalf("network rule %q contains forbidden broad or plain-HTTP grant %q", rule, forbidden)
+			}
+		}
+	}
+	field, ok := m.Configuration.Properties["instance_url"]
+	if !ok {
+		t.Fatal("configuration.properties.instance_url is missing")
+	}
+	if field.Type != "string" || field.Format != "uri" || len(field.Default) != 0 {
+		t.Fatalf("instance_url must be a required string/uri without a default: %#v", field)
 	}
 }
 

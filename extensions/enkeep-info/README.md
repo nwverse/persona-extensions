@@ -17,6 +17,8 @@ The token belongs to one Enkeep user. Its active-space visibility and optional s
 | `instance_url` | yes | HTTPS origin of the Enkeep info API. A plain HTTP URL is accepted only for loopback hosts, for example `http://127.0.0.1:18080`. Credentials, query strings and fragments are rejected. A clean reverse-proxy path prefix is allowed. |
 | `info_token` | yes (secret) | The independent read-only `einfo_` token. It is trimmed, never placed in a URL or query parameter, and never included in status output, errors or logs. |
 
+Outbound network access is limited to the exact `instance_url` you configure (`config:instance_url`). The manifest contains no wildcard, hardcoded third-party host or plain-HTTP grant; no owner trust or knowledge-base permission is requested.
+
 ## Tools
 
 Only three tools are registered:
