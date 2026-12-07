@@ -37,11 +37,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// applicabilityImportGroupOf maps an entry id to its same-text group. The
-// group rule belongs to the merge package that splits one body into sibling
-// entries; until it is wired here an entry is its own group, which is exact
-// for state with no split siblings. Wiring replaces this function; the log
-// format does not change.
+// applicabilityImportGroupOf maps an entry id to its same-text group key.
+// Each entry is its own group; a caller that groups entries differently
+// replaces this function, and the log format does not change. The key is
+// opaque: nothing here assumes or parses any id format.
 var applicabilityImportGroupOf = func(id string) string { return strings.TrimSpace(id) }
 
 // applicabilityImportNow is the clock for the at field and the default

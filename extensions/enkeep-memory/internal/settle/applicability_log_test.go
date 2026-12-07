@@ -237,20 +237,24 @@ func TestApplicabilityLogShapeRules(t *testing.T) {
 		return FinalizeApplicabilityLogEvent(ev)
 	}
 	bad := map[string]ApplicabilityLogEvent{
-		"no group":            mutate(func(e *ApplicabilityLogEvent) { e.Group = "" }),
-		"no dimension":        mutate(func(e *ApplicabilityLogEvent) { e.Dimension = "" }),
-		"unknown dimension":   mutate(func(e *ApplicabilityLogEvent) { e.Dimension = "time" }),
-		"place and all":       mutate(func(e *ApplicabilityLogEvent) { e.All = true }),
-		"neither place/all":   mutate(func(e *ApplicabilityLogEvent) { e.Place = nil }),
-		"place without sys":   mutate(func(e *ApplicabilityLogEvent) { e.Place = &Place{Project: "project-alpha"} }),
-		"place with actor":    mutate(func(e *ApplicabilityLogEvent) { e.Actor = ActorWorker }),
-		"unknown actor":       mutate(func(e *ApplicabilityLogEvent) { e.Dimension = CorrectionDimensionActor; e.Place = nil; e.Actor = "robot" }),
-		"revoke with target":  mutate(func(e *ApplicabilityLogEvent) { e.Type = ApplicabilityRevoke; e.Revokes = "ac-x" }),
-		"revoke without id":   mutate(func(e *ApplicabilityLogEvent) { e.Type = ApplicabilityRevoke; e.Dimension = ""; e.Place = nil }),
-		"revokes on narrow":   mutate(func(e *ApplicabilityLogEvent) { e.Revokes = "ac-x" }),
-		"no basis ref":        mutate(func(e *ApplicabilityLogEvent) { e.Basis.Ref = "" }),
-		"bad basis day":       mutate(func(e *ApplicabilityLogEvent) { e.Basis.Day = "12/06/2026" }),
-		"long reason":         mutate(func(e *ApplicabilityLogEvent) { e.Reason = strings.Repeat("长", MaxApplicabilityReasonRunes+1) }),
+		"no group":          mutate(func(e *ApplicabilityLogEvent) { e.Group = "" }),
+		"no dimension":      mutate(func(e *ApplicabilityLogEvent) { e.Dimension = "" }),
+		"unknown dimension": mutate(func(e *ApplicabilityLogEvent) { e.Dimension = "time" }),
+		"place and all":     mutate(func(e *ApplicabilityLogEvent) { e.All = true }),
+		"neither place/all": mutate(func(e *ApplicabilityLogEvent) { e.Place = nil }),
+		"place without sys": mutate(func(e *ApplicabilityLogEvent) { e.Place = &Place{Project: "project-alpha"} }),
+		"place with actor":  mutate(func(e *ApplicabilityLogEvent) { e.Actor = ActorWorker }),
+		"unknown actor": mutate(func(e *ApplicabilityLogEvent) {
+			e.Dimension = CorrectionDimensionActor
+			e.Place = nil
+			e.Actor = "robot"
+		}),
+		"revoke with target": mutate(func(e *ApplicabilityLogEvent) { e.Type = ApplicabilityRevoke; e.Revokes = "ac-x" }),
+		"revoke without id":  mutate(func(e *ApplicabilityLogEvent) { e.Type = ApplicabilityRevoke; e.Dimension = ""; e.Place = nil }),
+		"revokes on narrow":  mutate(func(e *ApplicabilityLogEvent) { e.Revokes = "ac-x" }),
+		"no basis ref":       mutate(func(e *ApplicabilityLogEvent) { e.Basis.Ref = "" }),
+		"bad basis day":      mutate(func(e *ApplicabilityLogEvent) { e.Basis.Day = "12/06/2026" }),
+		"long reason":        mutate(func(e *ApplicabilityLogEvent) { e.Reason = strings.Repeat("长", MaxApplicabilityReasonRunes+1) }),
 		"reading widens all": mutate(func(e *ApplicabilityLogEvent) {
 			e.Type = ApplicabilityHereToo
 			e.Place = nil

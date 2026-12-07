@@ -85,9 +85,10 @@ type ApplicabilityLogEvent struct {
 	ID   string                      `json:"id"`
 	At   string                      `json:"at"`
 	Type ApplicabilityCorrectionType `json:"type"`
-	// Group is the same-text group the correction applies to: every sibling
-	// entry of one body text shares it, so a correction recorded before or
-	// after a split reaches all of them.
+	// Group is the opaque same-text group key the correction applies to,
+	// produced by the caller's group function. Every entry mapped to the
+	// same key receives the same corrections; readers compare it as a whole
+	// string and never parse it.
 	Group     string              `json:"group"`
 	Dimension CorrectionDimension `json:"dimension,omitempty"`
 	Place     *Place              `json:"place,omitempty"`
@@ -349,9 +350,8 @@ func DecodeApplicabilityLog(r io.Reader) ([]ApplicabilityLogEvent, []Applicabili
 }
 
 // ApplicabilityGroupOf maps an entry id to its same-text group with the
-// caller's group function. The function is supplied by the caller because the
-// suffix rule belongs to the merge package; a nil function means an entry is
-// its own group.
+// caller's group function. The grouping rule is owned by the caller, not by
+// this package; a nil function means an entry is its own group.
 func ApplicabilityGroupOf(entryID string, groupOf func(string) string) string {
 	id := strings.TrimSpace(entryID)
 	if groupOf == nil {
