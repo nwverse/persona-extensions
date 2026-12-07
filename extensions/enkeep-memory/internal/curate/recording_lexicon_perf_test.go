@@ -29,8 +29,8 @@ type recordingLexiconBaselineCase struct {
 }
 
 type recordingLexiconBaselineFile struct {
-	RecordedOnCommit string            `json:"recorded_on_commit"`
-	Cases            map[string]string `json:"cases"`
+	VerifiedAgainst string            `json:"verified_against"`
+	Cases           map[string]string `json:"cases"`
 }
 
 func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
@@ -164,7 +164,10 @@ func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
 }
 
 // TestRecordingLexiconMatchesPreFixBaseline asserts byte-for-byte equality against
-// testdata/recording_lexicon_baseline.json recorded on unmodified commit 40b8f26652603c700f50ccb39c7c61ffebf0091c.
+// testdata/recording_lexicon_baseline.json, which was independently verified against the unmodified
+// pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c on branch
+// baseline/recording-lexicon-20261207 (commit 4e17fdce7c0a162ecee4c643c3afdb1ba2b537e1,
+// CI run persona-extensions-baseline_recording-lexicon-20261207-20261207T181207Z-tn4pcvgk).
 func TestRecordingLexiconMatchesPreFixBaseline(t *testing.T) {
 	baselinePath := filepath.Join("testdata", "recording_lexicon_baseline.json")
 	raw, err := os.ReadFile(baselinePath)
@@ -175,8 +178,9 @@ func TestRecordingLexiconMatchesPreFixBaseline(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil {
 		t.Fatalf("parse baseline %s: %v", baselinePath, err)
 	}
-	if want.RecordedOnCommit != "40b8f26652603c700f50ccb39c7c61ffebf0091c" {
-		t.Fatalf("baseline recorded_on_commit = %q, want 40b8f26652603c700f50ccb39c7c61ffebf0091c", want.RecordedOnCommit)
+	const wantPrefix = "verified against the pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c"
+	if !strings.HasPrefix(want.VerifiedAgainst, wantPrefix) {
+		t.Fatalf("baseline verified_against = %q, want prefix %q", want.VerifiedAgainst, wantPrefix)
 	}
 	cases := recordingLexiconBaselineCases()
 	if len(want.Cases) != len(cases) {
@@ -190,7 +194,7 @@ func TestRecordingLexiconMatchesPreFixBaseline(t *testing.T) {
 				t.Fatalf("missing baseline case %q", tc.Name)
 			}
 			if got != exp {
-				t.Fatalf("lexicon output drift vs pre-fix baseline (%s):\ngot:  %q\nwant: %q", want.RecordedOnCommit, got, exp)
+				t.Fatalf("lexicon output drift vs pre-fix baseline (%s):\ngot:  %q\nwant: %q", want.VerifiedAgainst, got, exp)
 			}
 		})
 	}
@@ -360,7 +364,7 @@ func TestRecordingLexiconNormalizationCallCount(t *testing.T) {
 		const numProjects = 12
 		const numEntries = 60
 
-		runWithRecordings := func(t *testing.T, numRecs int) int64 {
+		runWithRecordings := func(t *testing.T, workers, numRecs int) int64 {
 			t.Helper()
 			src := &synthLexiconSource{
 				lists:   map[string][]wire.KBEntry{},
@@ -401,33 +405,39 @@ func TestRecordingLexiconNormalizationCallCount(t *testing.T) {
 				Cfg:     cfg,
 				Loc:     time.UTC,
 				Now:     func() time.Time { return now },
-				Workers: 4,
+				Workers: workers,
 			}
 			calls.Store(0)
 			if _, err := c.RunDaily(context.Background(), day, false); err != nil {
-				t.Fatalf("RunDaily(numRecs=%d): %v", numRecs, err)
+				t.Fatalf("RunDaily(workers=%d, numRecs=%d): %v", workers, numRecs, err)
 			}
 			return calls.Load()
 		}
 
-		callsR0 := runWithRecordings(t, 0)
-		if callsR0 != 0 {
-			t.Fatalf("RunDaily with 0 recordings called recordingLexNormFn %d times, want 0", callsR0)
-		}
-		callsR1 := runWithRecordings(t, 1)
 		wantOnce := int64(numEntries + 4*numProjects)
-		if callsR1 != wantOnce {
-			t.Fatalf("RunDaily with 1 recording called recordingLexNormFn %d times, want %d (single pass build)", callsR1, wantOnce)
-		}
-		callsR6 := runWithRecordings(t, 6)
-		if callsR6 != callsR1 {
-			t.Fatalf("RunDaily with 6 recordings called recordingLexNormFn %d times, want identical %d (must not scale with recording count)", callsR6, callsR1)
+		for _, workers := range []int{1, 4} {
+			workers := workers
+			t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+				callsR0 := runWithRecordings(t, workers, 0)
+				if callsR0 != 0 {
+					t.Fatalf("RunDaily(workers=%d) with 0 recordings called recordingLexNormFn %d times, want 0", workers, callsR0)
+				}
+				callsR1 := runWithRecordings(t, workers, 1)
+				if callsR1 != wantOnce {
+					t.Fatalf("RunDaily(workers=%d) with 1 recording called recordingLexNormFn %d times, want %d (single pass build)", workers, callsR1, wantOnce)
+				}
+				callsR6 := runWithRecordings(t, workers, 6)
+				if callsR6 != callsR1 {
+					t.Fatalf("RunDaily(workers=%d) with 6 recordings called recordingLexNormFn %d times, want identical %d (must not scale with recording count)", workers, callsR6, callsR1)
+				}
+			})
 		}
 	})
 }
 
 type rankFlipSpyModel struct {
 	mu          sync.Mutex
+	callOrder   []string
 	dailyReqs   map[string][]model.Request
 	dailyKeys   map[string][]string
 	chatAnswer  string
@@ -447,6 +457,7 @@ func (m *rankFlipSpyModel) Complete(_ context.Context, r model.Request) (model.R
 		m.dailyReqs = map[string][]model.Request{}
 		m.dailyKeys = map[string][]string{}
 	}
+	m.callOrder = append(m.callOrder, parsed.Chat)
 	m.dailyReqs[parsed.Chat] = append(m.dailyReqs[parsed.Chat], r)
 	m.dailyKeys[parsed.Chat] = append(m.dailyKeys[parsed.Chat], requestKey(r))
 	m.mu.Unlock()
@@ -644,6 +655,15 @@ func TestRunDailyWorkersOneVsFourSameRecordingRequestKeys(t *testing.T) {
 	c1, spy1, l0 := buildRankFlipDailyFixture(t, 1)
 	if _, err := c1.RunDaily(context.Background(), "2026-12-06", false); err != nil {
 		t.Fatalf("RunDaily(Workers=1): %v", err)
+	}
+	// Pin explicit sequential execution order (not merely implicit triage score 90 > 65): the chat unit
+	// must execute and mutate st.Entries strictly before the recording unit is digested.
+	wantOrder := []string{"chats/persona-rank-flip-1", "recordings/rec-rank-flip-1"}
+	spy1.mu.Lock()
+	gotOrder := append([]string(nil), spy1.callOrder...)
+	spy1.mu.Unlock()
+	if len(gotOrder) != len(wantOrder) || gotOrder[0] != wantOrder[0] || gotOrder[1] != wantOrder[1] {
+		t.Fatalf("Workers=1 daily call order = %v, want %v", gotOrder, wantOrder)
 	}
 	if l1 := buildRecordingLexicon(c1.St.S, DefaultRecordingLexiconBytes); l1 == l0 || !strings.Contains(l1, "Project Cutoff B") {
 		t.Fatalf("Workers=1 test did not trigger mid-run rank flip: L1=%q", l1)

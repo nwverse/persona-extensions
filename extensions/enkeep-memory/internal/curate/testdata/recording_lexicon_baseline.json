@@ -1,5 +1,5 @@
 {
-  "recorded_on_commit": "40b8f26652603c700f50ccb39c7c61ffebf0091c",
+  "verified_against": "verified against the pre-change implementation at 40b8f26652603c700f50ccb39c7c61ffebf0091c (branch baseline/recording-lexicon-20261207 commit 4e17fdce7c0a162ecee4c643c3afdb1ba2b537e1, run persona-extensions-baseline_recording-lexicon-20261207-20261207T181207Z-tn4pcvgk)",
   "cases": {
     "aliases_and_normalization": "!!!、S. Park、Ｓａｍ  Ｐａｒｋ、Casey﻿Lin、Project Quartz、Q-9、Short Alias For Long、Project Nova、Ｎｏｖａ－９、***、---",
     "budget_degenerate_utf8_fallback": "Ａｌ",
