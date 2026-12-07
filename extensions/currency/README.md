@@ -4,7 +4,7 @@ Original native TypeScript/JSX extension using the official `@persona/extension`
 
 Convert supported currencies with dated European Central Bank reference rates provided by Frankfurter. Length, mass, temperature, volume, area, speed, duration and data conversions run locally on the hub. The assistant tools are `currency_convert` and `unit_convert`.
 
-The UI supports English, Simplified Chinese and Japanese. Currency codes and units are validated; amounts are non-negative decimal strings with at most 18 decimal places. Local calculations use decimal integer arithmetic rather than binary floating-point multiplication.
+The UI supports English, Simplified Chinese and Japanese. Currency codes and units are validated; amounts are decimal strings with at most 18 decimal places. They are non-negative, except temperatures, which may be negative but not below absolute zero (0 K, −273.15 °C, −459.67 °F). Local calculations use decimal integer arithmetic rather than binary floating-point multiplication.
 
 ## Development
 
