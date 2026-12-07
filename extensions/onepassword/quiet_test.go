@@ -401,7 +401,8 @@ func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
 		},
 	}
 
-	// 1. Before first authorization: quiet reads and op.store describe fail fast with codeLocked and zero prompts.
+	// 1. Before first authorization: quiet reads fail fast with codeLocked and store describe asks for explicit
+	// authorization (authorization_required); both produce zero prompts.
 	quietVaults, _ := json.Marshal(map[string]any{"quiet": true})
 	if _, err := n.handle(context.Background(), "vaults", quietVaults); opCode(err) != codeLocked {
 		t.Fatalf("quiet vaults before auth: %v", err)
@@ -411,7 +412,7 @@ func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
 		Target: wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "New key", Category: "API_CREDENTIAL",
 			Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}},
 	})
-	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeAuthorizationRequired {
 		t.Fatalf("store describe before auth: %v", err)
 	}
 	if p := cli.asked(); len(p) != 0 {
@@ -484,7 +485,7 @@ func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
 	if _, err := n.handle(context.Background(), "vaults", quietVaults); opCode(err) != codeLocked {
 		t.Fatalf("quiet vaults after idle expiry: %v", err)
 	}
-	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeAuthorizationRequired {
 		t.Fatalf("store describe after idle expiry: %v", err)
 	}
 	if p := cli.asked(); len(p) != 0 {
@@ -559,7 +560,7 @@ func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
 	cli.set(false)
 	cli.clearAsked()
 	now = now.Add(12 * time.Hour)
-	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeLocked {
+	if _, err := n.handle(context.Background(), "store", descRaw); opCode(err) != codeAuthorizationRequired {
 		t.Fatalf("store describe after 12h cap: %v", err)
 	}
 	if p := cli.asked(); len(p) != 0 {
@@ -576,4 +577,44 @@ func TestDesktopIntegrationWhoamiUnsupportedLease(t *testing.T) {
 
 func fmtItemCreatedJSON() string {
 	return `{"id":"i` + strings.Repeat("d", 25) + `","title":"New key","category":"API_CREDENTIAL","vault":{"id":"` + fixVault + `"},"fields":[{"id":"credential","type":"CONCEALED","label":"credential","value":"lease-test-val"}]}`
+}
+
+// While the process lease is cold in desktop-integration mode, every quiet metadata/read method and store describe
+// fails at the gate without starting even one op subprocess, so none can prompt or wait on the desktop app.
+func TestColdLeaseQuietReadsAndStoreDescribeStartNoOp(t *testing.T) {
+	cli := &desktopIntegrationCLI{fakeCLI: newFakeCLI()}
+	n := &nodeApp{run: cli.run, whoami: whoamiUnsupported}
+	calls := []struct {
+		method string
+		params map[string]any
+	}{
+		{"vaults", map[string]any{"quiet": true}},
+		{"items", map[string]any{"quiet": true, "vault": fixVault}},
+		{"item", map[string]any{"quiet": true, "vault": fixVault, "item": fixItem}},
+		{"read", map[string]any{"quiet": true, "reference": "op://Dev/GitHub token/credential"}},
+	}
+	for _, c := range calls {
+		raw, _ := json.Marshal(c.params)
+		start := time.Now()
+		if _, err := n.handle(context.Background(), c.method, raw); opCode(err) != codeLocked {
+			t.Fatalf("quiet %s while cold: %v", c.method, err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("quiet %s waited %v at the cold gate", c.method, elapsed)
+		}
+	}
+	desc := wire.SecretStoreParams{Phase: "describe", Machine: "box", Session: "s1", Target: storeTarget()}
+	start := time.Now()
+	if _, err := storeCall(t, n, desc); opCode(err) != codeAuthorizationRequired {
+		t.Fatalf("store describe while cold: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("store describe waited %v at the cold gate", elapsed)
+	}
+	if ran := cli.ran(); len(ran) != 0 {
+		t.Fatalf("cold quiet/store calls started op: %v", ran)
+	}
+	if p := cli.asked(); len(p) != 0 {
+		t.Fatalf("cold quiet/store calls prompted: %v", p)
+	}
 }

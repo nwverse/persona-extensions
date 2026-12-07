@@ -49,10 +49,13 @@ const (
 	codeMissing     = "op_missing"    // op is not installed there
 	codeNotSignedIn = "not_signed_in" // no account in op, or the app's CLI integration is off
 	codeLocked      = "locked"        // the app is locked, or the user dismissed or never answered its prompt
-	codeNotFound    = "not_found"     // no such vault, item or field
-	codeRateLimited = "rate_limited"
-	codeRefused     = "refused" // a value op gives that Persona can't take (not text)
-	codeFailed      = "failed"
+	// codeAuthorizationRequired is the store gate's answer for a cold or lapsed process lease (as opposed to an
+	// app known to be locked). It keeps legacy_code=locked in its structured data for older Hub callers.
+	codeAuthorizationRequired = "authorization_required"
+	codeNotFound              = "not_found" // no such vault, item or field
+	codeRateLimited           = "rate_limited"
+	codeRefused               = "refused" // a value op gives that Persona can't take (not text)
+	codeFailed                = "failed"
 )
 
 // opID is a vault's or an item's ID as 1Password makes them; the hub program sends only IDs it read from op.
@@ -73,7 +76,13 @@ type nodeApp struct {
 	keepaliveAt      time.Time
 	keepaliveStarted time.Time
 	keepaliveBlocked bool
-	whoami           whoamiMode
+	// keepaliveFailureCode is the op code that invalidated the lease, so the store gate can tell "signed out"
+	// from "app locked" without inspecting op's wording.
+	keepaliveFailureCode string
+	whoami               whoamiMode
+
+	stateMu   sync.RWMutex
+	connState string // one of the authState* constants; reported by op.status and op.authorize
 }
 
 func newNodeApp() *nodeApp {
@@ -140,12 +149,51 @@ type nodeParams struct {
 // handoffMargin is the part of the caller's time kept for the answer's way back through the node and the hub.
 const handoffMargin = 500 * time.Millisecond
 
-// nodeStatus is op.status's answer: whether op is installed (op --version, which asks the 1Password app nothing).
+// nodeStatus is op.status's answer: whether op is installed (op --version, which asks the 1Password app nothing)
+// and the process's current authorization state.
 type nodeStatus struct {
 	Installed bool   `json:"installed"`
 	Version   string `json:"version,omitempty"`
+	State     string `json:"state,omitempty"`
 	Error     string `json:"error,omitempty"`
 	Code      string `json:"code,omitempty"`
+}
+
+// authorizeResult is op.authorize's structured answer. Expected authorization outcomes (including a timeout and a
+// missing/signed-out op) are a normal result with state and the legacy op code; only transport or unexpected op
+// failures return a JSON-RPC error. No vault, item, account or prompt-output names are included.
+type authorizeResult struct {
+	State   string `json:"state"`
+	Code    string `json:"code,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Prompt  bool   `json:"prompt"`
+	Message string `json:"message,omitempty"`
+}
+
+func authorizeWords(state string) string {
+	switch state {
+	case authStateAuthorized:
+		return "op is authorized for this resident process"
+	case authStateAwaitingApproval:
+		return "waiting for the 1Password app to approve op; retry if the prompt is gone"
+	case authStateAbsent:
+		return "op is not installed on this computer"
+	case authStateCold:
+		return "op needs authorization for this resident process"
+	case authStateLocked:
+		return "1Password is locked or the authorization prompt was dismissed"
+	}
+	return ""
+}
+
+func (n *nodeApp) authorizeResult(state, code, reason string, prompt bool) authorizeResult {
+	n.setConnState(state)
+	return authorizeResult{State: state, Code: code, Reason: reason, Prompt: prompt, Message: authorizeWords(state)}
+}
+
+func (n *nodeApp) logAuthorize(start time.Time, res authorizeResult) {
+	log.Printf("op.authorize result state=%s elapsed_ms=%d prompt=%t code=%s reason=%s",
+		res.State, time.Since(start).Milliseconds(), res.Prompt, res.Code, res.Reason)
 }
 
 func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -162,11 +210,20 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, &ext.Error{Code: "invalid", Message: "invalid op parameters"}
 		}
 	}
+	start := time.Now()
+	if method == "authorize" {
+		log.Printf("op.authorize start")
+	}
 	limit := opTimeout
 	if in.WithinMS > 0 {
 		limit = min(limit, time.Duration(in.WithinMS)*time.Millisecond-handoffMargin)
 	}
 	if limit <= 0 {
+		if method == "authorize" {
+			res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "no_time_left", false)
+			n.logAuthorize(start, res)
+			return res, nil
+		}
 		log.Printf("op.%s quiet=%t failed code=%s reason=no_time_left", method, in.Quiet, codeLocked)
 		return nil, &ext.Error{Code: codeLocked, Message: "no time left to ask op"}
 	}
@@ -175,14 +232,18 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	if method == "status" { // asks the app nothing, so it never waits behind a prompt
 		return n.status(ctx), nil
 	}
-	start := time.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if ctx.Err() != nil { // waited behind another op call until the caller gave up
+		if method == "authorize" {
+			res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "busy_timeout", false)
+			n.logAuthorize(start, res)
+			return res, nil
+		}
 		log.Printf("op.%s quiet=%t failed code=%s reason=busy_timeout elapsed_ms=%d", method, in.Quiet, codeLocked, time.Since(start).Milliseconds())
 		return nil, &ext.Error{Code: codeLocked, Message: "op was busy with an earlier request that waited for the 1Password app"}
 	}
-	if in.Quiet && method != "store" {
+	if in.Quiet && method != "store" && method != "authorize" {
 		if err, cause := n.checkAuthorized(ctx); err != nil {
 			log.Printf("op.%s quiet=true authorized=false code=%s cause=%s reason=%q elapsed_ms=%d prompt=none",
 				method, opCode(err), opCode(cause), safeLogReason(cause), time.Since(start).Milliseconds())
@@ -197,6 +258,8 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	var res any
 	var err error
 	switch method {
+	case "authorize":
+		res, err = n.authorize(ctx, start)
 	case "vaults":
 		res, err = n.vaults(ctx)
 	case "items":
@@ -235,6 +298,51 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	return res, nil
 }
 
+// authorize is the only explicit desktop-prompt entry point. It runs with n.mu held (all op calls are serialized)
+// and the caller's deadline. A valid lease makes it idempotent; otherwise one non-quiet vault-list probe asks the
+// 1Password app once, and success seeds this process's lease. A timeout is reported as awaiting_approval without
+// seeding a lease; later quiet/store gates still fail closed.
+func (n *nodeApp) authorize(ctx context.Context, start time.Time) (authorizeResult, error) {
+	if n.authValid(n.clock()) && !n.keepaliveBlocked {
+		res := n.authorizeResult(authStateAuthorized, "", "lease_valid", false)
+		n.logAuthorize(start, res)
+		return res, nil
+	}
+	if ctx.Err() != nil {
+		res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "no_time_left", false)
+		n.logAuthorize(start, res)
+		return res, nil
+	}
+	n.setConnState(authStateAwaitingApproval)
+	out, err := n.execOp(ctx, "vault", "list", "--format", "json")
+	clear(out)
+	if err == nil {
+		res := n.authorizeResult(authStateAuthorized, "", "authorized", true)
+		n.logAuthorize(start, res)
+		return res, nil
+	}
+	code := opCode(err)
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "prompt_timeout", true)
+		n.logAuthorize(start, res)
+		return res, nil
+	}
+	var res authorizeResult
+	switch code {
+	case codeMissing:
+		res = n.authorizeResult(authStateAbsent, codeMissing, "missing", true)
+	case codeNotSignedIn:
+		res = n.authorizeResult(authStateCold, codeNotSignedIn, "not_signed_in", true)
+	case codeLocked:
+		res = n.authorizeResult(authStateLocked, codeLocked, "app_locked_or_prompt_dismissed", true)
+	default:
+		n.logAuthorize(start, authorizeResult{State: n.connectionState(), Code: code, Reason: "op_failed", Prompt: true})
+		return authorizeResult{}, err
+	}
+	n.logAuthorize(start, res)
+	return res, nil
+}
+
 // authorized is nil while op may run without the 1Password app asking the user: op whoami never prompts, and answers
 // the account only while this program's authorization holds (10 idle minutes, 12 hours, until the app locks). Not, it
 // is codeLocked at once (op missing stays codeMissing). whoami's identity output is discarded.
@@ -247,7 +355,15 @@ func (n *nodeApp) checkAuthorized(ctx context.Context) (err, cause error) {
 	now := n.clock()
 	if n.whoami == whoamiUnsupported {
 		if n.authValid(now) {
+			n.setConnState(authStateAuthorized)
 			return nil, nil
+		}
+		if reason := n.coldLeaseReason(now); reason != "" {
+			n.setConnState(authStateCold)
+		} else if n.keepaliveFailureCode == codeNotSignedIn {
+			n.setConnState(authStateCold)
+		} else {
+			n.setConnState(authStateLocked)
 		}
 		return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet (locked, lapsed, or restarted); no desktop prompt was triggered"},
 			&ext.Error{Code: codeLocked, Message: n.leaseFailureReason(now)}
@@ -258,11 +374,27 @@ func (n *nodeApp) checkAuthorized(ctx context.Context) (err, cause error) {
 	clear(out)
 	if cause == nil {
 		n.whoami = whoamiSupported
+		n.setConnState(authStateAuthorized)
 		return nil, nil
 	}
 	if opCode(cause) == codeMissing {
 		n.keepaliveBlocked = true
+		n.keepaliveFailureCode = codeMissing
+		n.setConnState(authStateAbsent)
 		return cause, cause
+	}
+	if opCode(cause) == codeLocked {
+		// A whoami-level lock/dismissal is concrete; the desktop-integration false negative is not, so a
+		// not_signed_in whoami on a fresh/unknown CLI stays a cold lease rather than a sign-out verdict.
+		n.keepaliveBlocked = true
+		n.keepaliveFailureCode = codeLocked
+	}
+	if reason := n.coldLeaseReason(now); reason != "" {
+		n.setConnState(authStateCold)
+	} else if n.keepaliveFailureCode == codeNotSignedIn {
+		n.setConnState(authStateCold)
+	} else {
+		n.setConnState(authStateLocked)
 	}
 	return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet (locked, lapsed, or restarted); no desktop prompt was triggered"}, cause
 }
@@ -283,9 +415,14 @@ const authorizedTimeout = 5 * time.Second
 func (n *nodeApp) status(ctx context.Context) nodeStatus {
 	out, err := n.run(ctx, "--version")
 	if err != nil {
-		return statusOf(nodeStatus{}, err)
+		st := statusOf(nodeStatus{}, err)
+		if st.Code == codeMissing {
+			n.setConnState(authStateAbsent)
+		}
+		st.State = n.connectionState()
+		return st
 	}
-	return nodeStatus{Installed: true, Version: clip(strings.TrimSpace(string(out)), 40)}
+	return nodeStatus{Installed: true, Version: clip(strings.TrimSpace(string(out)), 40), State: n.connectionState()}
 }
 
 func statusOf(st nodeStatus, err error) nodeStatus {

@@ -314,7 +314,7 @@ func kindOf(err error) errKind {
 			return errRate
 		case codeMissing, codeNotSignedIn:
 			return errAuth
-		case codeLocked:
+		case codeLocked, codeAuthorizationRequired:
 			return errLocked
 		}
 		return errOther
