@@ -478,6 +478,8 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 		// reflects settled status and subsequent unchanged runs hit MergeGroupSigs with 0 model calls.
 		if len(waveTouched) > 0 {
 			c.settleSubset(today, run, expandTouchedWithAncestors(c.St.S, waveTouched))
+		} else if c.applicabilityMergeMode() == ApplicabilityMergeShadow {
+			c.flushShadowRun(run, nil)
 		}
 		for _, gk := range sigKeysToUpdate {
 			ids := plan.groupEntryIDs[gk]
@@ -681,7 +683,7 @@ func (c *Curator) applyMerges(local map[string]*entry.Entry, kinds []mergeKind, 
 		}
 	}
 	if mode == ApplicabilityMergeShadow && shadowAvoided > 0 {
-		c.recordWeeklyShadowMutationAvoided("merge_classes", shadowAvoided)
+		c.recordWeeklyShadowMutationAvoided(run.ID, "merge_classes", shadowAvoided)
 	}
 	return touched
 }

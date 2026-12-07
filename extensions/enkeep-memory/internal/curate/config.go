@@ -77,6 +77,10 @@ type Config struct {
 	// ("off" | "shadow" | "on", default "off"). ENKEEP_APPLICABILITY_MERGE
 	// overrides this setting when non-empty; unknown values normalize to off.
 	ApplicabilityMerge string `json:"applicability_merge,omitempty"`
+	// ApplicabilityMergeCoercedFromConfig records in-memory that app-level
+	// config parsing folded a configured "on" value to "shadow" so curate can
+	// report config-source coercion warnings distinctly from env overrides.
+	ApplicabilityMergeCoercedFromConfig bool `json:"-"`
 	BackfillDays       int    `json:"backfill_days"` // the first-run replay's reach in days (4.1); 0: none
 	RerunRange         string `json:"rerun_range"`   // "YYYY-MM-DD..YYYY-MM-DD": days to digest again with the current daily prompt, once each
 	StaleDays          int    `json:"stale_days"`    // 30

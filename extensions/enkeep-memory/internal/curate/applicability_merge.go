@@ -52,19 +52,38 @@ const (
 )
 
 var (
-	applicabilityMergeOnCoercedCount atomic.Int64
-	shadowDecisionPanicCount         atomic.Int64
+	applicabilityMergeOnCoercedEnvCount    atomic.Int64
+	applicabilityMergeOnCoercedConfigCount atomic.Int64
+	shadowDecisionPanicCount               atomic.Int64
 )
 
-// ApplicabilityMergeOnCoercedCount returns how many times an environment
-// variable value of "on" was downgraded to "shadow" in curate.
+// ApplicabilityMergeOnCoercedCount returns the total number of times an
+// external "on" value (environment variable or app configuration) was
+// downgraded to "shadow" in curate.
 func ApplicabilityMergeOnCoercedCount() int64 {
-	return applicabilityMergeOnCoercedCount.Load()
+	return applicabilityMergeOnCoercedEnvCount.Load() + applicabilityMergeOnCoercedConfigCount.Load()
 }
 
-// ShadowDecisionPanicCount returns how many times read-only shadow
-// DecideApplicabilityMerge recovered from a panic without interrupting legacy
-// merge execution.
+// ApplicabilityMergeOnCoercedEnvCount returns how many times an environment
+// variable value of "on" was downgraded to "shadow" in curate.
+func ApplicabilityMergeOnCoercedEnvCount() int64 {
+	return applicabilityMergeOnCoercedEnvCount.Load()
+}
+
+// ApplicabilityMergeOnCoercedConfigCount returns how many times an app-level
+// configured "on" value was downgraded to "shadow".
+func ApplicabilityMergeOnCoercedConfigCount() int64 {
+	return applicabilityMergeOnCoercedConfigCount.Load()
+}
+
+// RecordApplicabilityMergeConfigCoercion increments the config-source coercion
+// warning counter when app-level config loading folds configured "on" -> "shadow".
+func RecordApplicabilityMergeConfigCoercion() {
+	applicabilityMergeOnCoercedConfigCount.Add(1)
+}
+
+// ShadowDecisionPanicCount returns how many times read-only shadow evaluation
+// or recording recovered from a panic without interrupting legacy execution.
 func ShadowDecisionPanicCount() int64 {
 	return shadowDecisionPanicCount.Load()
 }
@@ -90,7 +109,7 @@ func resolveApplicabilityMergeEnv(raw string) string {
 	case ApplicabilityMergeShadow:
 		return ApplicabilityMergeShadow
 	case ApplicabilityMergeOn:
-		applicabilityMergeOnCoercedCount.Add(1)
+		applicabilityMergeOnCoercedEnvCount.Add(1)
 		return ApplicabilityMergeShadow
 	default:
 		return ApplicabilityMergeOff
@@ -100,7 +119,7 @@ func resolveApplicabilityMergeEnv(raw string) string {
 // ApplicabilityMergeMode resolves the effective applicability_merge switch
 // mode, honoring ENKEEP_APPLICABILITY_MERGE over Config.ApplicabilityMerge.
 // An environment variable value of "on" coerces to ApplicabilityMergeShadow
-// and increments ApplicabilityMergeOnCoercedCount.
+// and increments ApplicabilityMergeOnCoercedEnvCount.
 func (c Config) ApplicabilityMergeMode() string {
 	if env := strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)); env != "" {
 		return resolveApplicabilityMergeEnv(env)
@@ -119,16 +138,27 @@ func (c *Curator) applicabilityMergeMode() string {
 }
 
 func (c *Curator) noteApplicabilityMergeCoercion(run *store.Run) {
-	if c == nil || run == nil {
+	if c == nil {
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)), ApplicabilityMergeOn) {
+	envOn := strings.EqualFold(strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)), ApplicabilityMergeOn)
+	cfgOn := !envOn && c.Cfg.ApplicabilityMergeCoercedFromConfig
+	if !envOn && !cfgOn {
+		return
+	}
+	source := "config"
+	if envOn {
+		source = "env"
+	}
+	c.logf("curate: applicability_merge=on from %s coerced to shadow", source)
+	if run == nil {
 		return
 	}
 	if run.Counts == nil {
 		run.Counts = map[string]int{}
 	}
 	run.Counts["applicability_merge_on_coerced_to_shadow"]++
+	run.Counts["applicability_merge_on_coerced_"+source]++
 }
 
 func (c *Curator) stateDir() string {
@@ -192,8 +222,14 @@ type PeriodicSuggestionRecord struct {
 // and per-run entry-set counts only; never accumulated across runs).
 type CurateShadowSnapshot struct {
 	Timestamp                           string               `json:"timestamp"`
-	Kind                                string               `json:"kind"` // "settle" | "merge" | "weekly"
+	Kind                                string               `json:"kind"` // "run_summary" | "merge_diff"
 	RunID                               string               `json:"run_id,omitempty"`
+	ShadowDecisionsTotal                int                  `json:"shadow_decisions_total,omitempty"`
+	ShadowDecisionsDiff                 int                  `json:"shadow_decisions_diff,omitempty"`
+	ShadowDetailLinesWritten            int                  `json:"shadow_detail_lines_written,omitempty"`
+	ShadowDetailLinesDropped            int                  `json:"shadow_detail_lines_dropped,omitempty"`
+	ShadowGroupTrackingCapped           int                  `json:"shadow_group_tracking_capped,omitempty"`
+	ShadowDecisionPanics                *int                 `json:"shadow_decision_panic,omitempty"`
 	ScopeMergeDiffIDs                   []string             `json:"scope_merge_diff_ids,omitempty"`
 	ScopeMergeDiffs                     int                  `json:"scope_merge_diffs,omitempty"`
 	ScopeMergeSamples                   []ScopeMergeDiffItem `json:"scope_merge_samples,omitempty"`
@@ -235,7 +271,13 @@ type LeverageDiffItem struct {
 	ScopedHorizon string `json:"scoped_horizon,omitempty"`
 }
 
-const maxShadowDiffSamples = 40
+const (
+	maxShadowDiffSamples         = 40
+	maxShadowDetailLinesPerRun   = 64
+	maxShadowTrackedGroupsPerRun = 2048
+	maxShadowSigsPerGroupPerRun  = 16
+	maxShadowActiveRunCollectors = 8
+)
 
 func periodicRecordID(prefix string, parts ...string) string {
 	h := sha256.New()
@@ -736,20 +778,65 @@ func seedIsCurrentSystem(e *entry.Entry) bool {
 	return strings.EqualFold(strings.TrimSpace(e.Seed.Source), settle.SystemPersona)
 }
 
+// evidenceMatchesBirthChannel reports whether one evidence row originates from
+// the specified account-level birth channel (SelfReport, FromOnboarding, or
+// Seed). Any evidence row from another channel (such as assistant/agent/chat
+// behavior sightings) returns false so merging a default-global behavior
+// sighting into an empty-scope birth-channel host cannot forge explicit global.
+func evidenceMatchesBirthChannel(origin entry.Origin, ev entry.Evidence) bool {
+	src := strings.TrimSpace(ev.Source)
+	ref := strings.ToLower(strings.TrimSpace(ev.Ref))
+	switch origin {
+	case entry.SelfReport:
+		return src == entry.SrcAbout || (src == "" && strings.HasPrefix(ref, "about/"))
+	case entry.FromOnboarding:
+		if strings.EqualFold(src, "onboarding") {
+			return true
+		}
+		return (src == "" || src == entry.SrcAbout) && strings.HasPrefix(ref, "onboarding/")
+	case entry.Seed:
+		return strings.EqualFold(src, "seed") || (src == "" && strings.HasPrefix(ref, "seed/"))
+	default:
+		return false
+	}
+}
+
+// evidenceMatchesEntryBirthChannel conservatively requires every evidence row
+// on e to come from e.Origin's own birth channel. If e has absorbed evidence
+// from another channel (e.g. a behavior sighting merged onto an empty-scope
+// about-me host), it returns false ("unknown") without storing new fields.
+func evidenceMatchesEntryBirthChannel(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if !evidenceMatchesBirthChannel(e.Origin, ev) {
+			return false
+		}
+	}
+	return true
+}
+
 // channelBornExplicitGlobal computes live from e's own persisted origin fields
 // whether e was born on one of the three account-level/system-global channels:
 //   - SelfReport ("about me") and FromOnboarding: holder's own Scopes must
 //     contain ScopeGlobal (default-filled global counts; empty scopes or
-//     coexisting concrete scopes do not qualify).
+//     coexisting concrete scopes do not qualify), and all evidence rows must
+//     originate from that birth channel.
 //   - Seed: requires TrustLevel=="user_confirmed", ScopeGlobal, !ScopeDefaulted,
-//     AND Seed.Source originating in the current system (settle.SystemPersona);
-//     external/legacy-platform seeds remain unstated with platform provenance.
+//     Seed.Source originating in the current system (settle.SystemPersona), and
+//     all evidence rows originating from the seed channel; external/legacy
+//     platform seeds remain unstated with platform provenance.
 //
 // Behavior entries (including direct-stated global), Pinned, World facts or
-// relations, coexisting concrete+global scopes, empty-scope entries, and
-// history-channel entries all return false ("unknown"). Flags are never read.
+// relations, coexisting concrete+global scopes, empty-scope entries, entries
+// with merged cross-channel evidence, and history-channel entries all return
+// false ("unknown"). Flags are never read.
 func channelBornExplicitGlobal(e *entry.Entry) bool {
 	if e == nil || !hasGlobalScope(e.Scopes) || hasConcreteScope(e.Scopes) || EntryAllHistoryEvidence(e) {
+		return false
+	}
+	if !evidenceMatchesEntryBirthChannel(e) {
 		return false
 	}
 	switch e.Origin {
@@ -1063,76 +1150,316 @@ func reachCompareBucket(ra, rb string) string {
 	}
 }
 
-var (
-	shadowGroupSigMu  sync.Mutex
-	shadowGroupSigMap = map[string]map[string]map[string]bool{} // dir -> groupID -> set(EntryDecisionSignature)
-)
-
-func trackShadowGroupSigs(dir, grp string, sigs ...string) (groupUpper int, hist map[string]int) {
-	if strings.TrimSpace(dir) == "" || grp == "" {
-		uniq := map[string]bool{}
-		for _, s := range sigs {
-			if s != "" {
-				uniq[s] = true
-			}
-		}
-		n := len(uniq)
-		if n > 0 {
-			return n, map[string]int{fmt.Sprintf("%d", n): 1}
-		}
-		return 0, nil
-	}
-	shadowGroupSigMu.Lock()
-	defer shadowGroupSigMu.Unlock()
-	byGrp := shadowGroupSigMap[dir]
-	if byGrp == nil {
-		byGrp = map[string]map[string]bool{}
-		shadowGroupSigMap[dir] = byGrp
-	}
-	set := byGrp[grp]
-	if set == nil {
-		set = map[string]bool{}
-		byGrp[grp] = set
-	}
-	for _, s := range sigs {
-		if s != "" {
-			set[s] = true
-		}
-	}
-	groupUpper = len(set)
-	hist = map[string]int{}
-	for _, gs := range byGrp {
-		if n := len(gs); n > 0 {
-			hist[fmt.Sprintf("%d", n)]++
-		}
-	}
-	return groupUpper, hist
+// curateShadowRunCollector holds bounded per-run shadow telemetry for one
+// Curator pass. Allocated on demand under shadow mode and deleted/freed as soon
+// as the run flushes so process RSS never grows across runs.
+type curateShadowRunCollector struct {
+	runID                  string
+	decisionsTotal         int
+	decisionsDiff          int
+	detailLinesWritten     int
+	detailLinesDropped     int
+	decisionPanics         int
+	mergeCellCounts        map[string]int
+	keepSeparateReasons    map[string]int
+	reachCompareCounts     map[string]int
+	scopeMergeDiffs        int
+	leverageMergeDiffs     int
+	groupSigs              map[string]map[string]struct{}
+	groupSigTrackingCapped int
+	weeklyAvoided          map[string]int
+	seq                    uint64
 }
 
-func (c *Curator) recordShadowDecisionEvent(runID, targetID string, host, incoming *entry.Entry, dec ApplicabilityMergeDecision, legacyScopes, scopedScopes []entry.Scope, legacyLev, scopedLev *entry.Leverage) {
+func newCurateShadowRunCollector(runID string, seq uint64) *curateShadowRunCollector {
+	return &curateShadowRunCollector{
+		runID:               runID,
+		mergeCellCounts:     map[string]int{},
+		keepSeparateReasons: map[string]int{},
+		reachCompareCounts:  map[string]int{},
+		groupSigs:           map[string]map[string]struct{}{},
+		weeklyAvoided:       map[string]int{},
+		seq:                 seq,
+	}
+}
+
+func (rc *curateShadowRunCollector) empty() bool {
+	if rc == nil {
+		return true
+	}
+	return rc.decisionsTotal == 0 && rc.decisionPanics == 0 && len(rc.weeklyAvoided) == 0
+}
+
+func (rc *curateShadowRunCollector) trackGroupSigs(grp string, sigs ...string) int {
+	if rc == nil || grp == "" {
+		return 0
+	}
+	set, exists := rc.groupSigs[grp]
+	if !exists {
+		if len(rc.groupSigs) >= maxShadowTrackedGroupsPerRun {
+			rc.groupSigTrackingCapped++
+			return 0
+		}
+		set = map[string]struct{}{}
+		rc.groupSigs[grp] = set
+	}
+	for _, s := range sigs {
+		if s == "" {
+			continue
+		}
+		if _, ok := set[s]; ok {
+			continue
+		}
+		if len(set) >= maxShadowSigsPerGroupPerRun {
+			rc.groupSigTrackingCapped++
+			continue
+		}
+		set[s] = struct{}{}
+	}
+	return len(set)
+}
+
+func (rc *curateShadowRunCollector) buildHistogramAndCappedUpper() (upper map[string]int, hist map[string]int) {
+	if rc == nil || len(rc.groupSigs) == 0 {
+		return nil, nil
+	}
+	hist = map[string]int{}
+	var multiGroups []string
+	for grp, set := range rc.groupSigs {
+		n := len(set)
+		if n <= 0 {
+			continue
+		}
+		hist[fmt.Sprintf("%d", n)]++
+		if n >= 2 {
+			multiGroups = append(multiGroups, grp)
+		}
+	}
+	if len(multiGroups) > 0 {
+		sort.Strings(multiGroups)
+		if len(multiGroups) > maxShadowDiffSamples {
+			multiGroups = multiGroups[:maxShadowDiffSamples]
+		}
+		upper = make(map[string]int, len(multiGroups))
+		for _, grp := range multiGroups {
+			upper[grp] = len(rc.groupSigs[grp])
+		}
+	}
+	return upper, hist
+}
+
+var (
+	activeShadowRunMu       sync.Mutex
+	activeShadowRuns        = map[*Curator]*curateShadowRunCollector{}
+	activeShadowRunSeq      uint64
+	shadowRecordHookForTest func()
+)
+
+func (c *Curator) getOrSwapShadowRunCollector(runID string) (cur *curateShadowRunCollector, flushedPrev *curateShadowRunCollector) {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	if existing, ok := activeShadowRuns[c]; ok {
+		if runID == "" || existing.runID == "" || existing.runID == runID {
+			if existing.runID == "" && runID != "" {
+				existing.runID = runID
+			}
+			return existing, nil
+		}
+		flushedPrev = existing
+		delete(activeShadowRuns, c)
+	}
+	if len(activeShadowRuns) >= maxShadowActiveRunCollectors {
+		var oldestKey *Curator
+		var oldestSeq uint64
+		for k, v := range activeShadowRuns {
+			if oldestKey == nil || v.seq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.seq
+			}
+		}
+		if oldestKey != nil {
+			delete(activeShadowRuns, oldestKey)
+		}
+	}
+	activeShadowRunSeq++
+	cur = newCurateShadowRunCollector(runID, activeShadowRunSeq)
+	activeShadowRuns[c] = cur
+	return cur, flushedPrev
+}
+
+func (c *Curator) takeShadowRunCollector() *curateShadowRunCollector {
+	activeShadowRunMu.Lock()
+	defer activeShadowRunMu.Unlock()
+	col := activeShadowRuns[c]
+	delete(activeShadowRuns, c)
+	return col
+}
+
+func (c *Curator) recordShadowPanic(runID string, rec any) {
+	defer func() { _ = recover() }()
+	shadowDecisionPanicCount.Add(1)
+	if c != nil {
+		activeShadowRunMu.Lock()
+		col, ok := activeShadowRuns[c]
+		if !ok {
+			activeShadowRunSeq++
+			col = newCurateShadowRunCollector(runID, activeShadowRunSeq)
+			activeShadowRuns[c] = col
+		}
+		col.decisionPanics++
+		activeShadowRunMu.Unlock()
+		c.logf("curate: shadow evaluation/recording recovered panic: %v", rec)
+	}
+}
+
+func (c *Curator) writeShadowRunSummarySnapshot(runID string, runCol *curateShadowRunCollector, settleCol *curateShadowSettleCollector) {
 	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
 		return
 	}
-	snap := CurateShadowSnapshot{
-		Kind:            "merge",
-		RunID:           runID,
-		MergeCellCounts: map[string]int{string(dec.Cell): 1},
-		ReachCompareCounts: map[string]int{
-			reachCompareBucket(leverageReachOf(host), leverageReachOf(incoming)): 1,
-		},
+	hasSettle := settleCol != nil && !settleCol.empty()
+	hasRun := runCol != nil && !runCol.empty()
+	if !hasSettle && !hasRun {
+		return
 	}
-	if !dec.Merge && dec.Reason != KeepSeparateNone {
-		snap.KeepSeparateReasonCounts = map[string]int{string(dec.Reason): 1}
+	var snap CurateShadowSnapshot
+	if hasSettle {
+		snap = settleCol.snapshot(c.now())
+	} else {
+		snap = CurateShadowSnapshot{
+			Timestamp: c.now().UTC().Format(time.RFC3339),
+		}
 	}
-	if !scopesEqual(legacyScopes, scopedScopes) {
-		snap.ScopeMergeDiffIDs = []string{targetID}
-		snap.ScopeMergeDiffs = 1
-		snap.ScopeMergeSamples = []ScopeMergeDiffItem{{
-			TargetID:     targetID,
-			LegacyScopes: slices.Clone(legacyScopes),
-			ScopedScopes: slices.Clone(scopedScopes),
-		}}
+	snap.Kind = "run_summary"
+	if runID != "" {
+		snap.RunID = runID
+	} else if runCol != nil && runCol.runID != "" {
+		snap.RunID = runCol.runID
 	}
+	panics := 0
+	if runCol != nil {
+		panics = runCol.decisionPanics
+		snap.ShadowDecisionsTotal = runCol.decisionsTotal
+		snap.ShadowDecisionsDiff = runCol.decisionsDiff
+		snap.ShadowDetailLinesWritten = runCol.detailLinesWritten
+		snap.ShadowDetailLinesDropped = runCol.detailLinesDropped
+		snap.ShadowGroupTrackingCapped = runCol.groupSigTrackingCapped
+		if len(runCol.mergeCellCounts) > 0 {
+			snap.MergeCellCounts = runCol.mergeCellCounts
+		}
+		if len(runCol.keepSeparateReasons) > 0 {
+			snap.KeepSeparateReasonCounts = runCol.keepSeparateReasons
+		}
+		if len(runCol.reachCompareCounts) > 0 {
+			snap.ReachCompareCounts = runCol.reachCompareCounts
+		}
+		snap.ScopeMergeDiffs = runCol.scopeMergeDiffs
+		snap.LeverageMergeDiffs = runCol.leverageMergeDiffs
+		if len(runCol.weeklyAvoided) > 0 {
+			snap.WeeklyMutationsAvoided = runCol.weeklyAvoided
+		}
+		snap.SameTextGroupSigUpperBound, snap.SameTextGroupSigUpperBoundHistogram = runCol.buildHistogramAndCappedUpper()
+	}
+	snap.ShadowDecisionPanics = &panics
+	c.appendCurateShadowSnapshot(snap)
+}
+
+// FlushShadowRun finalizes and releases any active per-run shadow collector
+// for c, writing shadow_decision_panic to run.Counts (when run is non-nil) and
+// appending one bounded "run_summary" line to applicability-merge-shadow-curate.jsonl.
+func (c *Curator) FlushShadowRun(run *store.Run) {
+	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
+		return
+	}
+	c.flushShadowRun(run, nil)
+}
+
+func (c *Curator) flushShadowRun(run *store.Run, settleCol *curateShadowSettleCollector) {
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			c.recordShadowPanic(runID, r)
+		}
+	}()
+	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
+		return
+	}
+	runCol := c.takeShadowRunCollector()
+	panics := 0
+	if runCol != nil {
+		panics = runCol.decisionPanics
+	}
+	if run != nil {
+		if run.Counts == nil {
+			run.Counts = map[string]int{}
+		}
+		run.Counts["shadow_decision_panic"] += panics
+	}
+	c.writeShadowRunSummarySnapshot(runID, runCol, settleCol)
+}
+
+// evalAndRecordShadowMerge runs read-only applicability merge evaluation,
+// signature tracking, and capped diff-line recording inside a single panic
+// recovery boundary so shadow faults can never interrupt legacy Observe/Merge.
+func (c *Curator) evalAndRecordShadowMerge(runID, targetID string, hostSnap, incomingSnap *entry.Entry, oldParty, newParty ScopeParty, withScopes bool, legacyScopes []entry.Scope, legacyLev *entry.Leverage) {
+	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			c.recordShadowPanic(runID, r)
+		}
+	}()
+	var st *store.State
+	if c.St != nil {
+		st = c.St.S
+	}
+	opts := ApplicabilityMergeOptions{State: st}
+	dec := DecideApplicabilityMerge(hostSnap, incomingSnap, opts)
+
+	var scopedLev *entry.Leverage
+	probe := &entry.Entry{}
+	if hostSnap != nil && hostSnap.Leverage != nil {
+		lv := *hostSnap.Leverage
+		probe.Leverage = &lv
+	}
+	if incomingSnap != nil {
+		probe.MergeLeverageScoped(incomingSnap.Leverage)
+	}
+	scopedLev = probe.Leverage
+
+	cmpScopes := legacyScopes
+	if withScopes {
+		if dec.Merge {
+			cmpScopes = dec.MergedScopes
+		} else {
+			cmpScopes, _ = accumulateScopesScoped(oldParty, newParty)
+		}
+	}
+
+	if shadowRecordHookForTest != nil {
+		shadowRecordHookForTest()
+	}
+
+	col, prev := c.getOrSwapShadowRunCollector(runID)
+	if prev != nil {
+		c.writeShadowRunSummarySnapshot(prev.runID, prev, nil)
+	}
+
+	var grp string
+	var grpUpper int
+	if hostSnap != nil && incomingSnap != nil {
+		grp = SameTextGroupID(targetID)
+		s1 := EntryDecisionSignature(hostSnap, opts)
+		s2 := EntryDecisionSignature(incomingSnap, opts)
+		activeShadowRunMu.Lock()
+		grpUpper = col.trackGroupSigs(grp, s1, s2)
+		activeShadowRunMu.Unlock()
+	}
+
+	scopeDiff := !scopesEqual(legacyScopes, cmpScopes)
 	lr, lh := "", ""
 	if legacyLev != nil {
 		lr, lh = legacyLev.Reach, legacyLev.Horizon
@@ -1141,7 +1468,57 @@ func (c *Curator) recordShadowDecisionEvent(runID, targetID string, host, incomi
 	if scopedLev != nil {
 		sr, sh = scopedLev.Reach, scopedLev.Horizon
 	}
-	if lr != sr || lh != sh {
+	levDiff := lr != sr || lh != sh
+	decisionDiff := !dec.Merge || scopeDiff || levDiff
+	bucket := reachCompareBucket(leverageReachOf(hostSnap), leverageReachOf(incomingSnap))
+
+	writeDetail := false
+	activeShadowRunMu.Lock()
+	col.decisionsTotal++
+	col.mergeCellCounts[string(dec.Cell)]++
+	col.reachCompareCounts[bucket]++
+	if !dec.Merge && dec.Reason != KeepSeparateNone {
+		col.keepSeparateReasons[string(dec.Reason)]++
+	}
+	if scopeDiff {
+		col.scopeMergeDiffs++
+	}
+	if levDiff {
+		col.leverageMergeDiffs++
+	}
+	if decisionDiff {
+		col.decisionsDiff++
+		if col.detailLinesWritten < maxShadowDetailLinesPerRun {
+			col.detailLinesWritten++
+			writeDetail = true
+		} else {
+			col.detailLinesDropped++
+		}
+	}
+	activeShadowRunMu.Unlock()
+
+	if !writeDetail {
+		return
+	}
+	snap := CurateShadowSnapshot{
+		Kind:               "merge_diff",
+		RunID:              runID,
+		MergeCellCounts:    map[string]int{string(dec.Cell): 1},
+		ReachCompareCounts: map[string]int{bucket: 1},
+	}
+	if !dec.Merge && dec.Reason != KeepSeparateNone {
+		snap.KeepSeparateReasonCounts = map[string]int{string(dec.Reason): 1}
+	}
+	if scopeDiff {
+		snap.ScopeMergeDiffIDs = []string{targetID}
+		snap.ScopeMergeDiffs = 1
+		snap.ScopeMergeSamples = []ScopeMergeDiffItem{{
+			TargetID:     targetID,
+			LegacyScopes: slices.Clone(legacyScopes),
+			ScopedScopes: slices.Clone(cmpScopes),
+		}}
+	}
+	if levDiff {
 		snap.LeverageMergeDiffIDs = []string{targetID}
 		snap.LeverageMergeDiffs = 1
 		snap.LeverageMergeSamples = []LeverageDiffItem{{
@@ -1152,73 +1529,26 @@ func (c *Curator) recordShadowDecisionEvent(runID, targetID string, host, incomi
 			ScopedHorizon: sh,
 		}}
 	}
-	if host != nil && incoming != nil {
-		grp := SameTextGroupID(targetID)
-		opts := ApplicabilityMergeOptions{State: c.St.S}
-		s1 := EntryDecisionSignature(host, opts)
-		s2 := EntryDecisionSignature(incoming, opts)
-		if n, hist := trackShadowGroupSigs(c.stateDir(), grp, s1, s2); n > 0 {
-			snap.SameTextGroupSigUpperBound = map[string]int{grp: n}
-			snap.SameTextGroupSigUpperBoundHistogram = hist
-		}
+	if grp != "" && grpUpper > 0 {
+		snap.SameTextGroupSigUpperBound = map[string]int{grp: grpUpper}
 	}
 	c.appendCurateShadowSnapshot(snap)
 }
 
-func (c *Curator) recordScopeShadowDiff(targetID string, legacy, scoped []entry.Scope) {
-	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
-		return
-	}
-	if scopesEqual(legacy, scoped) {
-		return
-	}
-	c.appendCurateShadowSnapshot(CurateShadowSnapshot{
-		Kind:              "merge",
-		ScopeMergeDiffIDs: []string{targetID},
-		ScopeMergeDiffs:   1,
-		ScopeMergeSamples: []ScopeMergeDiffItem{{
-			TargetID:     targetID,
-			LegacyScopes: slices.Clone(legacy),
-			ScopedScopes: slices.Clone(scoped),
-		}},
-	})
-}
-
-func (c *Curator) recordLeverageShadowDiff(targetID string, legacy, scoped *entry.Leverage) {
-	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow {
-		return
-	}
-	lr, lh := "", ""
-	if legacy != nil {
-		lr, lh = legacy.Reach, legacy.Horizon
-	}
-	sr, sh := "", ""
-	if scoped != nil {
-		sr, sh = scoped.Reach, scoped.Horizon
-	}
-	if lr == sr && lh == sh {
-		return
-	}
-	c.appendCurateShadowSnapshot(CurateShadowSnapshot{
-		Kind:                 "merge",
-		LeverageMergeDiffIDs: []string{targetID},
-		LeverageMergeDiffs:   1,
-		LeverageMergeSamples: []LeverageDiffItem{{
-			TargetID:      targetID,
-			LegacyReach:   lr,
-			LegacyHorizon: lh,
-			ScopedReach:   sr,
-			ScopedHorizon: sh,
-		}},
-	})
-}
-
-func (c *Curator) recordWeeklyShadowMutationAvoided(action string, count int) {
+func (c *Curator) recordWeeklyShadowMutationAvoided(runID, action string, count int) {
 	if c == nil || c.applicabilityMergeMode() != ApplicabilityMergeShadow || count <= 0 {
 		return
 	}
-	c.appendCurateShadowSnapshot(CurateShadowSnapshot{
-		Kind:                   "weekly",
-		WeeklyMutationsAvoided: map[string]int{action: count},
-	})
+	defer func() {
+		if r := recover(); r != nil {
+			c.recordShadowPanic(runID, r)
+		}
+	}()
+	col, prev := c.getOrSwapShadowRunCollector(runID)
+	if prev != nil {
+		c.writeShadowRunSummarySnapshot(prev.runID, prev, nil)
+	}
+	activeShadowRunMu.Lock()
+	col.weeklyAvoided[action] += count
+	activeShadowRunMu.Unlock()
 }

@@ -1575,7 +1575,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		})
 		flushHotAbs("")
 	}
-	if mode == ApplicabilityMergeShadow && shadowCol != nil && !shadowCol.empty() {
-		c.appendCurateShadowSnapshot(shadowCol.snapshot(c.now()))
+	if mode == ApplicabilityMergeShadow {
+		c.flushShadowRun(run, shadowCol)
 	}
 }

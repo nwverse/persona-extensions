@@ -346,6 +346,8 @@ func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today str
 		}
 		if len(touched) > 0 {
 			c.settleSubset(today, run, expandTouchedWithAncestors(s, touched))
+		} else if c.applicabilityMergeMode() == ApplicabilityMergeShadow {
+			c.flushShadowRun(run, nil)
 		}
 		_ = c.St.EndEventBatch()
 		if lockStore {
@@ -435,7 +437,7 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, today string, run *store.Ru
 		c.commitPatchAt(entry.EvFile, into, "", "abstract extended", run.ID, now, patch)
 		run.Counts["abstract_extended"]++
 		if mode == ApplicabilityMergeShadow {
-			c.recordWeeklyShadowMutationAvoided("extend_abstract", 1)
+			c.recordWeeklyShadowMutationAvoided(run.ID, "extend_abstract", 1)
 		}
 		a = into
 	} else {
@@ -452,7 +454,7 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, today string, run *store.Ru
 		a = c.create(a, run.ID)
 		run.Counts["abstract_new"]++
 		if mode == ApplicabilityMergeShadow {
-			c.recordWeeklyShadowMutationAvoided("lift_abstract", 1)
+			c.recordWeeklyShadowMutationAvoided(run.ID, "lift_abstract", 1)
 		}
 	}
 	for _, id := range a.Members {
@@ -708,7 +710,7 @@ func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today stri
 					continue
 				}
 				if mode == ApplicabilityMergeShadow {
-					c.recordWeeklyShadowMutationAvoided("review_impact", 1)
+					c.recordWeeklyShadowMutationAvoided(run.ID, "review_impact", 1)
 				}
 				waveTouched[eid] = true
 				if a.Moment == "" || a.Moment == "none" || strings.TrimSpace(a.Action) == "" {
@@ -759,6 +761,8 @@ func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today stri
 		if len(waveTouched) > 0 {
 			c.settleSubset(today, run, expandTouchedWithAncestors(c.St.S, waveTouched))
 			refreshMergeGroupSigsLocked(c.St.S, waveTouched)
+		} else if c.applicabilityMergeMode() == ApplicabilityMergeShadow {
+			c.flushShadowRun(run, nil)
 		}
 		if err := c.St.EndEventBatch(); err != nil {
 			c.logf("review event flush: %v", err)

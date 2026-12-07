@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -458,6 +459,118 @@ func TestLedgerSemanticMergeSuggestOnlyUnderOnAndShadowTelemetry(t *testing.T) {
 		snaps := readLedgerJSONL[LedgerShadowSnapshot](t, filepath.Join(dir, ApplicabilityMergeShadowFile))
 		if len(snaps) != 1 || snaps[0].SemanticMergesDeferred != 1 {
 			t.Fatalf("expected 1 shadow snapshot from ledger env=on coercion, got %+v", snaps)
+		}
+	}
+}
+
+// TestLedgerShadowMatchesOffByteIdentical verifies that both offline and
+// model-assisted ledger.Map produce byte-identical ledger State and store
+// Entries across off, shadow, and ENKEEP_APPLICABILITY_MERGE=on, while proving
+// shadow actually executed and emitted non-empty telemetry snapshots.
+func TestLedgerShadowMatchesOffByteIdentical(t *testing.T) {
+	fixedNow := func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) }
+
+	runBoth := func(optMode, envMode string) (offlineState, modelState, modelEntries []byte, snaps []LedgerShadowSnapshot) {
+		t.Setenv(ApplicabilityMergeEnv, envMode)
+		dir := t.TempDir()
+
+		// 1. Offline deterministic compaction path.
+		sOff := NewState()
+		sOff.Rules["lr-off"] = &LedgerRule{
+			ID: "lr-off", Kind: KindRule, Scope: "project:ProjectAlpha", Status: StatusActive,
+			Text:           "When modifying shared config files in ProjectAlpha, present a full rollback plan before making any edits.",
+			Exception:      "Emergency security patches may apply first and report after.",
+			Origin:         OriginUserAuthored,
+			FirstSeen:      "2026-11-10",
+			LastEvidenceAt: "2026-12-01",
+		}
+		if _, err := Map(context.Background(), &store.State{}, sOff, MapOptions{
+			Lang: "en", Now: fixedNow, AsOfDay: "2026-12-06",
+			ApplicabilityMerge: optMode, StateDir: dir,
+		}); err != nil {
+			t.Fatalf("offline Map(%s/%s): %v", optMode, envMode, err)
+		}
+		offlineState, _ = json.Marshal(sOff)
+
+		// 2. Model-assisted compact + semantic merge path.
+		st := &store.State{
+			Entries: map[string]*entry.Entry{
+				"e-1": {
+					ID: "e-1", Facet: entry.Interaction, Grain: entry.Action,
+					Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/m1", Day: "2026-11-10", Workspace: "ProjectAlpha"}},
+				},
+				"e-2": {
+					ID: "e-2", Facet: entry.Interaction, Grain: entry.Action,
+					Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/m2", Day: "2026-11-12", Workspace: "ProjectBeta"}},
+				},
+			},
+		}
+		sMod := NewState()
+		sMod.Rules["lr-keep"] = &LedgerRule{
+			ID: "lr-keep", Kind: KindRule, Scope: "project:ProjectAlpha", Status: StatusActive,
+			Text:   "When editing shared config in ProjectAlpha, present a rollback plan first.",
+			Origin: OriginUserAuthored, EvidenceIDs: []string{"e-1"}, FirstSeen: "2026-11-10", LastEvidenceAt: "2026-12-01",
+		}
+		sMod.Rules["lr-drop"] = &LedgerRule{
+			ID: "lr-drop", Kind: KindRule, Scope: "project:ProjectBeta", Status: StatusActive,
+			Text:   "Before changing staging config in ProjectBeta, present rollback instructions.",
+			Origin: OriginUserAuthored, EvidenceIDs: []string{"e-2"}, FirstSeen: "2026-11-12", LastEvidenceAt: "2026-12-02",
+		}
+		m := &rawMapModel{fn: func(_ context.Context, _ int, _ model.Request, _ mapInput) (string, error) {
+			b, _ := json.Marshal(mapOutput{
+				Merges: []mapMerge{{
+					KeepID:      "lr-keep",
+					DropIDs:     []string{"lr-drop"},
+					Text:        "Present a rollback plan before config edits.",
+					CompactText: "Present rollback plan.",
+					Reason:      "similar rollback guidance",
+				}},
+			})
+			return string(b), nil
+		}}
+		if _, err := Map(context.Background(), st, sMod, MapOptions{
+			Model: m, Lang: "en", Now: fixedNow, AsOfDay: "2026-12-06", Force: true,
+			ApplicabilityMerge: optMode, StateDir: dir,
+		}); err != nil {
+			t.Fatalf("model Map(%s/%s): %v", optMode, envMode, err)
+		}
+		modelState, _ = json.Marshal(sMod)
+		modelEntries, _ = json.Marshal(st.Entries)
+		snaps = readLedgerJSONL[LedgerShadowSnapshot](t, filepath.Join(dir, ApplicabilityMergeShadowFile))
+		return offlineState, modelState, modelEntries, snaps
+	}
+
+	offA, offB, offE, offSnaps := runBoth(ApplicabilityMergeOff, "")
+	if len(offSnaps) != 0 {
+		t.Fatalf("off mode wrote unexpected shadow snapshots: %+v", offSnaps)
+	}
+	for _, tc := range []struct {
+		name, optMode, envMode string
+	}{
+		{"shadow", ApplicabilityMergeShadow, ""},
+		{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+	} {
+		gotA, gotB, gotE, snaps := runBoth(tc.optMode, tc.envMode)
+		if !bytes.Equal(offA, gotA) {
+			t.Fatalf("%s offline ledger state diverged from off:\noff: %s\ngot: %s", tc.name, string(offA), string(gotA))
+		}
+		if !bytes.Equal(offB, gotB) {
+			t.Fatalf("%s model ledger state diverged from off:\noff: %s\ngot: %s", tc.name, string(offB), string(gotB))
+		}
+		if !bytes.Equal(offE, gotE) {
+			t.Fatalf("%s store entries diverged from off:\noff: %s\ngot: %s", tc.name, string(offE), string(gotE))
+		}
+		sawCompact, sawMerge := false, false
+		for _, sn := range snaps {
+			if sn.CompactsConditionsPreserved >= 1 {
+				sawCompact = true
+			}
+			if sn.SemanticMergesDeferred >= 1 {
+				sawMerge = true
+			}
+		}
+		if !sawCompact || !sawMerge {
+			t.Fatalf("%s shadow must prove execution (compact=%v merge=%v): %+v", tc.name, sawCompact, sawMerge, snaps)
 		}
 	}
 }

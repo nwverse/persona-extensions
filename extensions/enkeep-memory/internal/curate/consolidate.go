@@ -1204,8 +1204,8 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			}
 		}
 	}
-	if mode == ApplicabilityMergeShadow && shadowCol != nil && !shadowCol.empty() {
-		c.appendCurateShadowSnapshot(shadowCol.snapshot(c.now()))
+	if mode == ApplicabilityMergeShadow {
+		c.flushShadowRun(run, shadowCol)
 	}
 }
 

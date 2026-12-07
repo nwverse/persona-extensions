@@ -276,9 +276,17 @@ func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
 		if id1 != id2 {
 			t.Fatalf("shadow Observe must keep single legacy entry ID: id1=%q id2=%q", id1, id2)
 		}
+		run := &store.Run{ID: "run-obs-2", Counts: map[string]int{}}
+		c.FlushShadowRun(run)
+		if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+			t.Fatalf("expected run.Counts[shadow_decision_panic]=0, got %+v", run.Counts)
+		}
 		snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
-		if len(snaps) == 0 || snaps[len(snaps)-1].ScopeMergeDiffs != 1 {
-			t.Fatalf("expected shadow scope-diff snapshot, got %+v", snaps)
+		if len(snaps) == 0 || snaps[len(snaps)-1].Kind != "run_summary" || snaps[len(snaps)-1].ScopeMergeDiffs != 1 {
+			t.Fatalf("expected shadow run_summary with scope_merge_diffs=1, got %+v", snaps)
+		}
+		if snaps[len(snaps)-1].ShadowDecisionPanics == nil || *snaps[len(snaps)-1].ShadowDecisionPanics != 0 {
+			t.Fatalf("expected shadow_decision_panic=0 in summary, got %+v", snaps[len(snaps)-1])
 		}
 	}
 }
@@ -334,9 +342,14 @@ func TestApplicabilityMergeLeverageScopedAndShadowDiff(t *testing.T) {
 	if id1 != id2 {
 		t.Fatalf("shadow Observe must keep single legacy entry ID: %q vs %q", id1, id2)
 	}
+	run := &store.Run{ID: "r2", Counts: map[string]int{}}
+	c.FlushShadowRun(run)
+	if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+		t.Fatalf("expected run.Counts[shadow_decision_panic]=0, got %+v", run.Counts)
+	}
 	snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
-	if len(snaps) == 0 || snaps[len(snaps)-1].LeverageMergeDiffs != 1 {
-		t.Fatalf("expected leverage shadow diff snapshot, got %+v", snaps)
+	if len(snaps) == 0 || snaps[len(snaps)-1].Kind != "run_summary" || snaps[len(snaps)-1].LeverageMergeDiffs != 1 {
+		t.Fatalf("expected leverage shadow run_summary, got %+v", snaps)
 	}
 }
 
@@ -618,8 +631,15 @@ func TestApplicabilityMergeThresholdsAndShadowReport(t *testing.T) {
 	c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
 	c.Now = func() time.Time { return fixedNow }
 	c.St.S = makeState()
-	c.settleAll("2026-12-06", &store.Run{ID: "daily-shadow-1", Counts: map[string]int{}})
-	c.settleAll("2026-12-06", &store.Run{ID: "daily-shadow-2", Counts: map[string]int{}})
+	run1 := &store.Run{ID: "daily-shadow-1", Counts: map[string]int{}}
+	run2 := &store.Run{ID: "daily-shadow-2", Counts: map[string]int{}}
+	c.settleAll("2026-12-06", run1)
+	c.settleAll("2026-12-06", run2)
+	for _, r := range []*store.Run{run1, run2} {
+		if got, ok := r.Counts["shadow_decision_panic"]; !ok || got != 0 {
+			t.Fatalf("run %s: expected shadow_decision_panic=0, got %+v", r.ID, r.Counts)
+		}
+	}
 
 	if c.St.S.Entries["th-ephem-quiet"].Status != entry.Dormant {
 		t.Fatalf("shadow mode must keep legacy Dormant effective, got %q", c.St.S.Entries["th-ephem-quiet"].Status)
@@ -648,6 +668,9 @@ func TestApplicabilityMergeThresholdsAndShadowReport(t *testing.T) {
 		}
 		if sn.ExplicitEndRetiredAdded < 2 || sn.FutureStartKeptCandidate < 1 {
 			t.Fatalf("snapshot %d: expected explicit_end_retired_added>=2 and future_start_kept_candidate>=1, got %+v", i, sn)
+		}
+		if sn.Kind != "run_summary" || sn.ShadowDecisionPanics == nil || *sn.ShadowDecisionPanics != 0 {
+			t.Fatalf("snapshot %d: expected run_summary with shadow_decision_panic=0, got %+v", i, sn)
 		}
 	}
 	if snaps[0].QuietDormancyPreventedTotal != snaps[1].QuietDormancyPreventedTotal {

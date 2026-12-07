@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -176,18 +177,29 @@ func TestColdTierSettleSubsetStreamingModes(t *testing.T) {
 	//    and repeating it does NOT accumulate counts.
 	{
 		c := setupColdCurator(ApplicabilityMergeShadow)
+		run1 := &store.Run{ID: "full-sh-1", Counts: map[string]int{}}
+		run2 := &store.Run{ID: "full-sh-2", Counts: map[string]int{}}
 		c.St.Lock()
-		c.settleSubsetStreaming("2026-12-06", &store.Run{ID: "full-sh-1", Counts: map[string]int{}}, nil)
-		c.settleSubsetStreaming("2026-12-06", &store.Run{ID: "full-sh-2", Counts: map[string]int{}}, nil)
+		c.settleSubsetStreaming("2026-12-06", run1, nil)
+		c.settleSubsetStreaming("2026-12-06", run2, nil)
 		c.St.Unlock()
+		for _, r := range []*store.Run{run1, run2} {
+			if got, ok := r.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("streaming run %s: expected shadow_decision_panic=0, got %+v", r.ID, r.Counts)
+			}
+		}
 
 		shadowPath := filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile)
 		snaps := readJSONLLines[CurateShadowSnapshot](t, shadowPath)
 		if len(snaps) != 2 {
 			t.Fatalf("expected 2 shadow snapshots from 2 full streaming runs, got %d", len(snaps))
 		}
-		if snaps[0].QuietDormancyPreventedTotal < 1 || snaps[0].ClassScopeDiffs < 1 {
+		if snaps[0].Kind != "run_summary" || snaps[0].QuietDormancyPreventedTotal < 1 || snaps[0].ClassScopeDiffs < 1 {
 			t.Fatalf("expected non-zero quiet dormancy and class scope diff in streaming shadow snapshot, got %+v", snaps[0])
+		}
+		if snaps[0].ShadowDecisionPanics == nil || *snaps[0].ShadowDecisionPanics != 0 ||
+			snaps[1].ShadowDecisionPanics == nil || *snaps[1].ShadowDecisionPanics != 0 {
+			t.Fatalf("expected shadow_decision_panic=0 in streaming shadow snapshots, got %+v", snaps)
 		}
 		if snaps[0].QuietDormancyPreventedTotal != snaps[1].QuietDormancyPreventedTotal {
 			t.Fatalf("streaming shadow counts must not accumulate: %d vs %d", snaps[0].QuietDormancyPreventedTotal, snaps[1].QuietDormancyPreventedTotal)
@@ -229,7 +241,105 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 		t.Fatal("global-scope SelfReport (even ScopeDefaulted=true) must have EntryHasExplicitGlobal=true")
 	}
 
-	// 2. Class entry with empty-scope SelfReport member + defaulted-global member -> NOT explicit global.
+	// 2. Real c.Merge (both directions) AND real c.Observe (both directions) of an
+	//    empty-scope SelfReport/FromOnboarding entry with a defaulted-global Behavior
+	//    entry MUST NOT forge EntryHasExplicitGlobal=true or TriUnlimited: any
+	//    non-birth-channel evidence row disqualifies birth-channel explicit global.
+	for _, birthKind := range []struct {
+		name   string
+		origin entry.Origin
+		src    string
+		ref    string
+	}{
+		{"self_report", entry.SelfReport, entry.SrcAbout, "about/me"},
+		{"onboarding", entry.FromOnboarding, "", "onboarding/interaction"},
+	} {
+		mkBirthEmpty := func(id, text string) *entry.Entry {
+			return &entry.Entry{
+				ID: id, Facet: entry.Interaction, Grain: entry.Action, Text: text,
+				Status: entry.Stable, Origin: birthKind.origin,
+				First: "2026-11-01", Last: "2026-11-01", Count: 1,
+				Evidence: []entry.Evidence{{Source: birthKind.src, Ref: birthKind.ref, Day: "2026-11-01", Who: entry.WhoSelf, Role: "user", Quote: text}},
+			}
+		}
+		mkDefBeh := func(id, text string) *entry.Entry {
+			return &entry.Entry{
+				ID: id, Facet: entry.Interaction, Grain: entry.Action, Text: text,
+				Status: entry.Candidate, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				First: "2026-11-05", Last: "2026-11-05", Count: 1,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/beh-1", Day: "2026-11-05", Workspace: "WorkspaceW", Who: entry.WhoSelf, Role: "user", Quote: text}},
+			}
+		}
+		// 2a. Real c.Merge in both directions (Behavior into Birth, and Birth into Behavior).
+		for _, dir := range []struct {
+			label      string
+			into, from *entry.Entry
+		}{
+			{"beh_into_birth", mkBirthEmpty("m-birth", "Keep updates direct"), mkDefBeh("m-beh", "Keep updates direct too")},
+			{"birth_into_beh", mkDefBeh("m-beh2", "Keep updates direct"), mkBirthEmpty("m-birth2", "Keep updates direct too")},
+		} {
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+			c.Now = func() time.Time { return fixedNow }
+			c.St.S.Entries[dir.into.ID] = dir.into
+			c.St.S.Entries[dir.from.ID] = dir.from
+			err := c.Merge(dir.from.ID, dir.into.ID, "cross-channel merge", "run-cc")
+			if dir.label == "birth_into_beh" {
+				if err == nil {
+					t.Fatalf("%s/%s: expected userTouched(from) to reject merging birth entry away", birthKind.name, dir.label)
+				}
+				if EntryHasExplicitGlobal(c.St.S.Entries[dir.into.ID]) || EntryHasExplicitGlobal(c.St.S.Entries[dir.from.ID]) {
+					t.Fatalf("%s/%s: neither entry may evaluate EntryHasExplicitGlobal=true", birthKind.name, dir.label)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s/%s: Merge: %v", birthKind.name, dir.label, err)
+			}
+			got := c.St.S.Entries[dir.into.ID]
+			if EntryHasExplicitGlobal(got) {
+				t.Fatalf("%s/%s: real Merge forged EntryHasExplicitGlobal=true on %+v", birthKind.name, dir.label, got)
+			}
+			if !EntryLegacyDefaultGlobal(got) {
+				t.Fatalf("%s/%s: expected EntryLegacyDefaultGlobal=true after cross-channel merge", birthKind.name, dir.label)
+			}
+			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(got, EntryLegacyDefaultGlobal(got), nil, nil))
+			if app.Place.Value != settle.TriUnstated {
+				t.Fatalf("%s/%s: Place.Value = %q, want unstated", birthKind.name, dir.label, app.Place.Value)
+			}
+		}
+		// 2b. Real c.Observe path (both arrival orders: empty-scope birth first, then defaulted-global Behavior; and reverse).
+		for _, birthFirst := range []bool{true, false} {
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+			c.Now = func() time.Time { return fixedNow }
+			const txt = "Keep answers crisp and direct"
+			var id string
+			if birthFirst {
+				id = c.Observe(mkBirthEmpty("", txt), "r-obs")
+				c.Observe(mkDefBeh("", txt), "r-obs")
+			} else {
+				id = c.Observe(mkDefBeh("", txt), "r-obs")
+				c.Observe(mkBirthEmpty("", txt), "r-obs")
+			}
+			got := c.St.S.Entries[id]
+			if EntryHasExplicitGlobal(got) {
+				t.Fatalf("%s/observe(birthFirst=%v): forged EntryHasExplicitGlobal=true on %+v", birthKind.name, birthFirst, got)
+			}
+			if !EntryLegacyDefaultGlobal(got) {
+				t.Fatalf("%s/observe(birthFirst=%v): expected EntryLegacyDefaultGlobal=true", birthKind.name, birthFirst)
+			}
+			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(got, EntryLegacyDefaultGlobal(got), nil, nil))
+			if app.Place.Value != settle.TriUnstated {
+				t.Fatalf("%s/observe(birthFirst=%v): Place.Value = %q, want unstated", birthKind.name, birthFirst, app.Place.Value)
+			}
+		}
+	}
+
+	// 2c. Class entry with empty-scope SelfReport member + defaulted-global member -> NOT explicit global.
 	clsSt := &store.State{Entries: map[string]*entry.Entry{
 		"m-about-empty": aboutEmpty,
 		"m-def-global": {
@@ -373,12 +483,32 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 		if ApplicabilityMergeOnCoercedCount() <= beforeCount {
 			t.Fatalf("ApplicabilityMergeOnCoercedCount did not increment: before=%d after=%d", beforeCount, ApplicabilityMergeOnCoercedCount())
 		}
-		if run.Counts["applicability_merge_on_coerced_to_shadow"] < 1 {
-			t.Fatalf("run.Counts missing applicability_merge_on_coerced_to_shadow: %+v", run.Counts)
+		if run.Counts["applicability_merge_on_coerced_to_shadow"] < 1 || run.Counts["applicability_merge_on_coerced_env"] < 1 {
+			t.Fatalf("run.Counts missing env coercion counts: %+v", run.Counts)
+		}
+		if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+			t.Fatalf("expected shadow_decision_panic=0, got %+v", run.Counts)
 		}
 		snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
-		if len(snaps) != 1 || snaps[0].QuietDormancyPreventedTotal != 1 {
-			t.Fatalf("expected 1 shadow snapshot from env=on coercion, got %+v", snaps)
+		if len(snaps) != 1 || snaps[0].Kind != "run_summary" || snaps[0].QuietDormancyPreventedTotal != 1 ||
+			snaps[0].ShadowDecisionPanics == nil || *snaps[0].ShadowDecisionPanics != 0 {
+			t.Fatalf("expected 1 run_summary shadow snapshot from env=on coercion, got %+v", snaps)
+		}
+
+		// Config-source coercion counter and run.Counts key are tracked distinctly from env.
+		t.Setenv(ApplicabilityMergeEnv, "")
+		beforeCfg := ApplicabilityMergeOnCoercedConfigCount()
+		RecordApplicabilityMergeConfigCoercion()
+		if ApplicabilityMergeOnCoercedConfigCount() != beforeCfg+1 {
+			t.Fatalf("ApplicabilityMergeOnCoercedConfigCount did not increment")
+		}
+		cCfg, _ := newCurator(t, nil, "shadow")
+		cCfg.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+		cCfg.Cfg.ApplicabilityMergeCoercedFromConfig = true
+		runCfg := &store.Run{ID: "cfg-on-coerced", Counts: map[string]int{}}
+		cCfg.settleAll("2026-12-06", runCfg)
+		if runCfg.Counts["applicability_merge_on_coerced_to_shadow"] < 1 || runCfg.Counts["applicability_merge_on_coerced_config"] < 1 {
+			t.Fatalf("runCfg.Counts missing config coercion counts: %+v", runCfg.Counts)
 		}
 	}
 }
@@ -647,20 +777,190 @@ func TestShadowDecisionTelemetryWithoutSiblings(t *testing.T) {
 					t.Fatalf("must not write applies:* flags: %v", cs.St.S.Entries[sid1].Flags)
 				}
 			}
-			snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(cs.St.Dir, ApplicabilityMergeShadowFile))
-			if len(snaps) == 0 {
-				t.Fatal("expected shadow decision snapshot line")
+			run := &store.Run{ID: "r2", Counts: map[string]int{}}
+			cs.FlushShadowRun(run)
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("expected run.Counts[shadow_decision_panic]=0, got %+v", run.Counts)
 			}
-			last := snaps[len(snaps)-1]
-			if last.MergeCellCounts[string(MergeCellRow5LimitedUnstatedPlace)] != 1 ||
-				last.KeepSeparateReasonCounts[string(KeepSeparateLimitedUnstated)] != 1 ||
-				last.ReachCompareCounts["binding_diff"] != 1 ||
-				last.ScopeMergeDiffs != 1 ||
-				last.LeverageMergeDiffs != 1 ||
-				last.SameTextGroupSigUpperBound[SameTextGroupID(sid1)] < 2 {
-				t.Fatalf("unexpected shadow decision telemetry: %+v", last)
+			snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(cs.St.Dir, ApplicabilityMergeShadowFile))
+			if len(snaps) != 2 || snaps[0].Kind != "merge_diff" || snaps[1].Kind != "run_summary" {
+				t.Fatalf("expected [merge_diff, run_summary], got %+v", snaps)
+			}
+			sum := snaps[1]
+			if sum.ShadowDecisionsTotal != 1 || sum.ShadowDecisionsDiff != 1 ||
+				sum.ShadowDetailLinesWritten != 1 || sum.ShadowDetailLinesDropped != 0 ||
+				sum.ShadowDecisionPanics == nil || *sum.ShadowDecisionPanics != 0 ||
+				sum.MergeCellCounts[string(MergeCellRow5LimitedUnstatedPlace)] != 1 ||
+				sum.KeepSeparateReasonCounts[string(KeepSeparateLimitedUnstated)] != 1 ||
+				sum.ReachCompareCounts["binding_diff"] != 1 ||
+				sum.ScopeMergeDiffs != 1 ||
+				sum.LeverageMergeDiffs != 1 ||
+				sum.SameTextGroupSigUpperBound[SameTextGroupID(sid1)] < 2 ||
+				sum.SameTextGroupSigUpperBoundHistogram["2"] != 1 {
+				t.Fatalf("unexpected shadow run_summary telemetry: %+v", sum)
 			}
 		})
+	}
+}
+
+// TestShadowPanicRecoveryCoversRecordingAndReportsRunCounts verifies that panics
+// inside the shadow recording path (EntryDecisionSignature / state access /
+// sidecar write) are caught by the same recovery boundary as decision evaluation,
+// never interrupt Observe or Merge, and surface in both run.Counts["shadow_decision_panic"]
+// and the per-run shadow summary JSONL line.
+func TestShadowPanicRecoveryCoversRecordingAndReportsRunCounts(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
+	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	beforeGlobal := ShadowDecisionPanicCount()
+	prevHook := shadowRecordHookForTest
+	shadowRecordHookForTest = func() {
+		panic("injected shadow recording panic")
+	}
+	t.Cleanup(func() { shadowRecordHookForTest = prevHook })
+
+	c, _ := newCurator(t, nil, "shadow")
+	c.Cfg.Language = "en"
+	c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+	c.Now = func() time.Time { return fixedNow }
+
+	// 1. Observe repeated sighting triggers shadow recording panic -> Observe still succeeds.
+	idA := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Always attach rollback notes",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-panic")
+	idA2 := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Always attach rollback notes",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-12", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-panic")
+	if idA != idA2 || c.St.S.Entries[idA].Count != 2 {
+		t.Fatalf("Observe interrupted by shadow recording panic: idA=%q idA2=%q count=%d", idA, idA2, c.St.S.Entries[idA].Count)
+	}
+
+	// 2. Merge triggers shadow recording panic -> Merge still succeeds cleanly.
+	idB := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Include rollback notes",
+		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectBeta"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p3", Day: "2026-11-14", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user"}},
+	}, "run-panic")
+	if err := c.Merge(idB, idA, "merge despite shadow panic", "run-panic"); err != nil {
+		t.Fatalf("Merge interrupted by shadow recording panic: %v", err)
+	}
+
+	// Disable hook before flushing so summary line writes cleanly and reports both panics.
+	shadowRecordHookForTest = nil
+	run := &store.Run{ID: "run-panic", Counts: map[string]int{}}
+	c.settleAll("2026-12-06", run)
+
+	if run.Counts["shadow_decision_panic"] != 2 {
+		t.Fatalf("run.Counts[shadow_decision_panic] = %d, want 2", run.Counts["shadow_decision_panic"])
+	}
+	if got := ShadowDecisionPanicCount(); got != beforeGlobal+2 {
+		t.Fatalf("ShadowDecisionPanicCount = %d, want %d", got, beforeGlobal+2)
+	}
+	snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+	if len(snaps) == 0 {
+		t.Fatal("expected run_summary snapshot reporting shadow panics")
+	}
+	last := snaps[len(snaps)-1]
+	if last.Kind != "run_summary" || last.ShadowDecisionPanics == nil || *last.ShadowDecisionPanics != 2 {
+		t.Fatalf("expected run_summary with shadow_decision_panic=2, got %+v", last)
+	}
+}
+
+// TestShadowBoundedMemoryAndDiskDetailCap verifies per-run collector bounds:
+//   - identical legacy==new merges emit zero merge_diff detail lines;
+//   - differing merges cap merge_diff detail lines at maxShadowDetailLinesPerRun (64)
+//     and record overflow in shadow_detail_lines_dropped;
+//   - one run_summary line emits histogram computed once at run end;
+//   - flushing releases the per-run collector from activeShadowRuns.
+func TestShadowBoundedMemoryAndDiskDetailCap(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
+	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	c, _ := newCurator(t, nil, "shadow")
+	c.Cfg.Language = "en"
+	c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+	c.Now = func() time.Time { return fixedNow }
+
+	// 10 identical merges (same ProjectAlpha limited scope, no diff -> 0 detail lines).
+	for i := 0; i < 10; i++ {
+		txt := fmt.Sprintf("Identical merge rule %02d", i)
+		c.Observe(&entry.Entry{
+			Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/id-a-%d", i), Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+		}, "run-cap")
+		c.Observe(&entry.Entry{
+			Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/id-b-%d", i), Day: "2026-11-11", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+		}, "run-cap")
+	}
+
+	// 100 differing merges (limited ProjectAlpha + defaulted global -> exceeds 64 detail cap).
+	for i := 0; i < 100; i++ {
+		txt := fmt.Sprintf("Differing merge rule %03d", i)
+		c.Observe(&entry.Entry{
+			Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/df-a-%d", i), Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+		}, "run-cap")
+		c.Observe(&entry.Entry{
+			Facet: entry.Interaction, Grain: entry.Action, Text: txt,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/df-b-%d", i), Day: "2026-11-11", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user"}},
+		}, "run-cap")
+	}
+
+	run := &store.Run{ID: "run-cap", Counts: map[string]int{}}
+	c.FlushShadowRun(run)
+
+	// Per-run collector for c must be released immediately after flush.
+	if col := c.takeShadowRunCollector(); col != nil {
+		t.Fatalf("expected per-run collector to be released after FlushShadowRun, still held %+v", col)
+	}
+	if run.Counts["shadow_decision_panic"] != 0 {
+		t.Fatalf("expected shadow_decision_panic=0, got %d", run.Counts["shadow_decision_panic"])
+	}
+
+	snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+	detailCount := 0
+	var summary *CurateShadowSnapshot
+	for i := range snaps {
+		switch snaps[i].Kind {
+		case "merge_diff":
+			detailCount++
+		case "run_summary":
+			summary = &snaps[i]
+		}
+	}
+	if detailCount != maxShadowDetailLinesPerRun {
+		t.Fatalf("merge_diff detail lines = %d, want cap %d", detailCount, maxShadowDetailLinesPerRun)
+	}
+	if summary == nil {
+		t.Fatal("missing run_summary line")
+	}
+	if summary.ShadowDecisionsTotal != 110 ||
+		summary.ShadowDecisionsDiff != 100 ||
+		summary.ShadowDetailLinesWritten != maxShadowDetailLinesPerRun ||
+		summary.ShadowDetailLinesDropped != 100-maxShadowDetailLinesPerRun ||
+		summary.ShadowDecisionPanics == nil || *summary.ShadowDecisionPanics != 0 ||
+		summary.SameTextGroupSigUpperBoundHistogram["1"] != 10 ||
+		summary.SameTextGroupSigUpperBoundHistogram["2"] != 100 {
+		t.Fatalf("unexpected bounded summary: %+v", *summary)
+	}
+	if len(summary.SameTextGroupSigUpperBound) > maxShadowDiffSamples {
+		t.Fatalf("SameTextGroupSigUpperBound len = %d exceeds sample cap %d", len(summary.SameTextGroupSigUpperBound), maxShadowDiffSamples)
 	}
 }
 
@@ -867,81 +1167,441 @@ func TestCurateSecondaryFixesS8S11S13(t *testing.T) {
 	}
 }
 
-// TestCurateShadowMatchesOffByteIdentical verifies that both applicability_merge=shadow
-// and ENKEEP_APPLICABILITY_MERGE=on produce 100% byte-identical state.Entries (including
-// Flags, with ZERO exclusions) and 100% byte-identical Events() compared to off mode.
+// TestCurateShadowMatchesOffByteIdentical verifies that applicability_merge=shadow
+// and ENKEEP_APPLICABILITY_MERGE=on produce 100% byte-identical state.Entries
+// (including Flags, with ZERO exclusions) and 100% byte-identical Events()
+// compared to off across every curate path that accepts mode or adds lazy
+// shadow calculation (Observe, Merge, consolidate/settleSubset, weekly merge/abstract/
+// impact, cards, streaming_daily cold tier, forget, and seeds), while proving
+// that shadow actually executed and emitted non-empty summaries with 0 panics.
 func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
-	runWorkload := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
-		t.Setenv(ApplicabilityMergeEnv, envMode)
-		c, _ := newCurator(t, nil, "shadow")
-		c.Cfg.Language = "en"
-		c.Cfg.ApplicabilityMerge = cfgMode
-		c.Now = func() time.Time { return fixedNow }
-		c.St.S.ActiveDays = []string{"2026-10-01", "2026-11-10", "2026-11-20", "2026-12-06"}
-
-		idA := c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback notes before config edits",
-			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
-			Leverage: &entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/so1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback notes"}},
-		}, "r1")
-		c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback notes before config edits",
-			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
-			Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/so2", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback notes"}},
-		}, "r2")
-		idB := c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Verify state everywhere",
-			Origin:   entry.SelfReport,
-			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Verify state everywhere"}},
-		}, "r3")
-		idC := c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Include rollback instructions for config edits",
-			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectBeta"}},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/so4", Day: "2026-11-22", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user"}},
-		}, "r4")
-		if err := c.Merge(idC, idA, "merge action pair", "r5"); err != nil {
-			t.Fatalf("Merge(%s/%s): %v", cfgMode, envMode, err)
+	assertParity := func(t *testing.T, label string, offEntries, offEvents, gotEntries, gotEvents []byte) {
+		t.Helper()
+		if !bytes.Equal(offEntries, gotEntries) {
+			t.Fatalf("%s Entries diverged from off (zero exclusions):\noff: %s\ngot: %s", label, string(offEntries), string(gotEntries))
 		}
-		_ = idB
-		c.settleAll("2026-12-06", &store.Run{ID: "r6", Counts: map[string]int{}})
+		if !bytes.Equal(offEvents, gotEvents) {
+			t.Fatalf("%s Events diverged from off (zero exclusions):\noff: %s\ngot: %s", label, string(offEvents), string(gotEvents))
+		}
+	}
 
+	marshalStateAndEvents := func(t *testing.T, c *Curator) (entriesJSON, eventsJSON []byte) {
+		t.Helper()
 		rawEntries, err := json.Marshal(c.St.S.Entries)
 		if err != nil {
-			t.Fatalf("marshal entries (%s/%s): %v", cfgMode, envMode, err)
+			t.Fatalf("marshal entries: %v", err)
 		}
 		evs, err := c.St.Events()
 		if err != nil {
-			t.Fatalf("Events (%s/%s): %v", cfgMode, envMode, err)
+			t.Fatalf("Events: %v", err)
 		}
 		rawEvents, err := json.Marshal(evs)
 		if err != nil {
-			t.Fatalf("marshal events (%s/%s): %v", cfgMode, envMode, err)
+			t.Fatalf("marshal events: %v", err)
 		}
 		return rawEntries, rawEvents
 	}
 
-	offEntries, offEvents := runWorkload(ApplicabilityMergeOff, "")
-	shadowEntries, shadowEvents := runWorkload(ApplicabilityMergeShadow, "")
-	envOnEntries, envOnEvents := runWorkload(ApplicabilityMergeOff, ApplicabilityMergeOn)
+	// 1. Observe + Merge + consolidate (classNeedsRecountWithShadow + settleAll).
+	t.Run("observe_merge_consolidate", func(t *testing.T) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, run *store.Run, snaps []CurateShadowSnapshot) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = cfgMode
+			c.Now = func() time.Time { return fixedNow }
+			c.St.S.ActiveDays = []string{"2026-10-01", "2026-11-10", "2026-11-20", "2026-12-06"}
 
-	if !bytes.Equal(offEntries, shadowEntries) {
-		t.Fatalf("shadow Entries diverged from off (zero exclusions):\noff:    %s\nshadow: %s", string(offEntries), string(shadowEntries))
-	}
-	if !bytes.Equal(offEvents, shadowEvents) {
-		t.Fatalf("shadow Events diverged from off (zero exclusions):\noff:    %s\nshadow: %s", string(offEvents), string(shadowEvents))
-	}
-	if !bytes.Equal(offEntries, envOnEntries) {
-		t.Fatalf("env=on Entries diverged from off (zero exclusions):\noff:    %s\nenv_on: %s", string(offEntries), string(envOnEntries))
-	}
-	if !bytes.Equal(offEvents, envOnEvents) {
-		t.Fatalf("env=on Events diverged from off (zero exclusions):\noff:    %s\nenv_on: %s", string(offEvents), string(envOnEvents))
-	}
+			const rid = "daily-parity-1"
+			idA := c.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback notes before config edits",
+				Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Leverage: &entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/so1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback notes"}},
+			}, rid)
+			c.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback notes before config edits",
+				Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/so2", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback notes"}},
+			}, rid)
+			c.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: "Verify state everywhere",
+				Origin:   entry.SelfReport,
+				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Verify state everywhere"}},
+			}, rid)
+			idC := c.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: "Include rollback instructions for config edits",
+				Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectBeta"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/so4", Day: "2026-11-22", Workspace: "ProjectBeta", Who: entry.WhoSelf, Role: "user"}},
+			}, rid)
+			if err := c.Merge(idC, idA, "merge action pair", rid); err != nil {
+				t.Fatalf("Merge: %v", err)
+			}
+			// Class with mixed concrete + defaulted-global members to trigger classNeedsRecountWithShadow.
+			c.St.S.Entries["act-cm1"] = &entry.Entry{
+				ID: "act-cm1", Facet: entry.Interaction, Grain: entry.Action, Parent: "cls-mix",
+				First: "2026-11-10", Last: "2026-11-10", Count: 1,
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/cm1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+			}
+			c.St.S.Entries["act-cm2"] = &entry.Entry{
+				ID: "act-cm2", Facet: entry.Interaction, Grain: entry.Action, Parent: "cls-mix",
+				OriginVersion: "daily/21@rules/5", First: "2026-11-20", Last: "2026-11-20", Count: 1,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/cm2", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user"}},
+			}
+			c.St.S.Entries["cls-mix"] = &entry.Entry{
+				ID: "cls-mix", Facet: entry.Interaction, Grain: entry.Class, Type: "diff",
+				Text: "Show diff summary", Status: entry.Stable, Origin: entry.Behavior,
+				Members: []string{"act-cm1", "act-cm2"}, First: "2026-11-10", Last: "2026-11-20", Count: 1,
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			}
+			run = &store.Run{ID: rid, Counts: map[string]int{}}
+			c.settleAll("2026-12-06", run)
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, run, snaps
+		}
+		offE, offEv, _, offSnaps := runPath(ApplicabilityMergeOff, "")
+		if len(offSnaps) != 0 {
+			t.Fatalf("off mode wrote unexpected shadow snapshots: %+v", offSnaps)
+		}
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv, run, snaps := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: expected run.Counts[shadow_decision_panic]=0, got %+v", tc.name, run.Counts)
+			}
+			var sum *CurateShadowSnapshot
+			for i := range snaps {
+				if snaps[i].Kind == "run_summary" {
+					sum = &snaps[i]
+				}
+			}
+			if sum == nil || sum.ShadowDecisionsTotal < 2 || sum.ClassScopeDiffs < 1 ||
+				sum.ShadowDecisionPanics == nil || *sum.ShadowDecisionPanics != 0 {
+				t.Fatalf("%s: shadow must prove execution with summary (decisions>=2, class_diffs>=1, panic=0), got %+v", tc.name, snaps)
+			}
+		}
+	})
+
+	// 2. Weekly passes: runMergeClasses (merge.go), runLiftAbstracts (abstract.go), runReviewImpact (abstract.go).
+	t.Run("weekly_merge_abstract_impact", func(t *testing.T) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, run *store.Run, snaps []CurateShadowSnapshot) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			c, _ := newCurator(t, applicabilityBaselineStubModel{}, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = cfgMode
+			c.Now = func() time.Time { return fixedNow }
+			c.St.S.ActiveDays = []string{"2026-11-10", "2026-11-20", "2026-12-01", "2026-12-06"}
+			c.St.S.Entries["cls-m1"] = &entry.Entry{
+				ID: "cls-m1", Facet: entry.Interaction, Grain: entry.Class, Type: "merge_check",
+				Text: "Check rollback notes before merging in ProjectAlpha", Situation: "Merging in ProjectAlpha",
+				Status: entry.Stable, Origin: entry.Behavior, Count: 3, First: "2026-11-10", Last: "2026-12-01",
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/w1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Check rollback notes"}},
+			}
+			c.St.S.Entries["cls-m2"] = &entry.Entry{
+				ID: "cls-m2", Facet: entry.Interaction, Grain: entry.Class, Type: "merge_check",
+				Text: "Confirm rollback notes prior to merge", Situation: "Prior to code merge",
+				Status: entry.Stable, Origin: entry.Behavior, Count: 2, First: "2026-11-20", Last: "2026-12-01",
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true, OriginVersion: "daily/21@ruleset",
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/w2", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", Quote: "Confirm rollback notes"}},
+			}
+			for _, e := range []*entry.Entry{
+				{
+					ID: "cls-a1", Facet: entry.Judgement, Grain: entry.Class, Type: "release",
+					Text: "Run a narrow pilot before full rollout", Situation: "Release planning", Choice: "Start with a pilot",
+					Status: entry.Stable, Origin: entry.Behavior, Count: 2, First: "2026-11-10", Last: "2026-11-20",
+					ActiveDays: []string{"2026-11-10", "2026-11-20"}, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+					Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a1", Day: "2026-11-10", Who: entry.WhoSelf, Role: "user", Quote: "Run a narrow pilot first"}},
+				},
+				{
+					ID: "cls-a2", Facet: entry.Judgement, Grain: entry.Class, Type: "release",
+					Text: "Verify staging telemetry before wide deployment", Situation: "Release verification", Choice: "Check staging metrics",
+					Status: entry.Stable, Origin: entry.Behavior, Count: 2, First: "2026-11-10", Last: "2026-11-20",
+					ActiveDays: []string{"2026-11-10", "2026-11-20"}, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectBeta"}},
+					Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a2", Day: "2026-11-20", Who: entry.WhoSelf, Role: "user", Quote: "Check staging metrics first"}},
+				},
+				{
+					ID: "cls-a3", Facet: entry.Judgement, Grain: entry.Class, Type: "config",
+					Text: "Stage configuration changes on one node first", Situation: "Config updates", Choice: "Canary one node",
+					Status: entry.Stable, Origin: entry.Behavior, Count: 2, First: "2026-11-20", Last: "2026-12-01",
+					ActiveDays: []string{"2026-11-20", "2026-12-01"}, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+					Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a3", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "Canary one node first"}},
+				},
+				{
+					ID: "abs-existing", Facet: entry.Judgement, Grain: entry.Abstract,
+					Text: "Prefer reversible validation steps before broad rollout", Default: "Apply changes everywhere immediately",
+					Situations: []string{"release_planning"}, Status: entry.Stable, Origin: entry.Behavior,
+					Members: []string{"cls-a1"}, First: "2026-11-10", Last: "2026-11-20",
+					Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				},
+			} {
+				c.St.S.Entries[e.ID] = e
+			}
+			run = &store.Run{ID: "weekly-parity", Kind: "weekly", Period: "2026-W49", Counts: map[string]int{}}
+			if err := c.runMergeClasses(context.Background(), applicabilityBaselineStubModel{}, "2026-12-06", run, nil, false); err != nil {
+				t.Fatalf("runMergeClasses: %v", err)
+			}
+			if err := c.runLiftAbstracts(context.Background(), applicabilityBaselineStubModel{}, "2026-12-06", run, nil, false); err != nil {
+				t.Fatalf("runLiftAbstracts: %v", err)
+			}
+			if err := c.runReviewImpact(context.Background(), applicabilityBaselineStubModel{}, "2026-12-06", run, nil, false); err != nil {
+				t.Fatalf("runReviewImpact: %v", err)
+			}
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, run, snaps
+		}
+		offE, offEv, _, _ := runPath(ApplicabilityMergeOff, "")
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv, run, snaps := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: expected shadow_decision_panic=0, got %+v", tc.name, run.Counts)
+			}
+			sawAvoided := false
+			for _, sn := range snaps {
+				if sn.Kind == "run_summary" && len(sn.WeeklyMutationsAvoided) > 0 {
+					sawAvoided = true
+					if sn.ShadowDecisionPanics == nil || *sn.ShadowDecisionPanics != 0 {
+						t.Fatalf("%s: expected shadow_decision_panic=0 in weekly summary, got %+v", tc.name, sn)
+					}
+				}
+			}
+			if !sawAvoided {
+				t.Fatalf("%s: expected weekly run_summary with weekly_mutations_avoided>0, got %+v", tc.name, snaps)
+			}
+		}
+	})
+
+	// 3. Cards path: cardDerive, cardAdvice, cardPortraitSummary (cards.go).
+	t.Run("cards", func(t *testing.T) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = cfgMode
+			c.Now = func() time.Time { return fixedNow }
+			c.St.S.Entries["pm-1"] = &entry.Entry{
+				ID: "pm-1", Facet: entry.People, Grain: entry.Action, Person: "person:alex", Part: entry.PartFact,
+				Text: "Owns release queue in ProjectAlpha", Status: entry.Stable, Origin: entry.Behavior,
+				First: "2026-11-10", Last: "2026-11-10", Count: 1,
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+			}
+			c.St.S.Entries["pm-2"] = &entry.Entry{
+				ID: "pm-2", Facet: entry.People, Grain: entry.Action, Person: "person:alex", Part: entry.PartFact,
+				Text: "Prefers brief status summaries", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				First: "2026-11-12", Last: "2026-11-12", Count: 1,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-12", Who: entry.WhoSelf, Role: "user"}},
+			}
+			line := &entry.Entry{
+				ID: "pl-1", Facet: entry.People, Grain: entry.Class, Person: "person:alex", Part: entry.PartFact,
+				Text: "Owns release ops for ProjectAlpha", Status: entry.Stable, Origin: entry.Behavior,
+				Members: []string{"pm-1", "pm-2"}, First: "2026-11-10", Last: "2026-11-12", Count: 2,
+				Flags: []string{people.FlagCard},
+			}
+			c.St.S.Entries[line.ID] = line
+			c.cardDerive(line)
+			run := &store.Run{ID: "cards-parity", Counts: map[string]int{}}
+			c.cardAdvice("person:alex", []string{"person:alex"}, "Keep release updates short and focused", run)
+			c.cardAdvice("person:alex", []string{"person:alex"}, "Send concise release checklists first", run)
+			c.cardPortraitSummary("person:alex", []string{"person:alex"}, "Coordinates release ops across projects", run)
+			return marshalStateAndEvents(t, c)
+		}
+		offE, offEv := runPath(ApplicabilityMergeOff, "")
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+		}
+	})
+
+	// 4. Cold-tier streaming_daily path: settleSubsetStreaming + classNeedsRecountWithLeavesForMode.
+	t.Run("streaming_daily_cold_tier", func(t *testing.T) {
+		t.Setenv("ENKEEP_COLD_TIER", "on")
+		var activeDays []string
+		startDay := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		for i := 0; i < 200; i++ {
+			activeDays = append(activeDays, startDay.AddDate(0, 0, i).Format("2006-01-02"))
+		}
+		activeDays = append(activeDays, "2026-12-06")
+
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte, run *store.Run, snaps []CurateShadowSnapshot) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			dir := t.TempDir()
+			st, err := store.Open(dir)
+			if err != nil {
+				t.Fatalf("store.Open: %v", err)
+			}
+			st.S.ActiveDays = slices.Clone(activeDays)
+			st.S.Entries["ephem-c"] = &entry.Entry{
+				ID: "ephem-c", Facet: entry.Workflow, Grain: entry.Action, Type: "task_note",
+				Text: "Check cold queue metrics", Status: entry.Stable, Origin: entry.Behavior,
+				Clock: entry.ClockEphemeral, MemoryClass: entry.ClassEphemeral,
+				First: "2026-09-25", Last: "2026-10-01", Count: 2,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/ce1", Day: "2026-10-01", Who: entry.WhoSelf, Role: "user"}},
+			}
+			st.S.Entries["cm-1"] = &entry.Entry{
+				ID: "cm-1", Facet: entry.Interaction, Grain: entry.Action, Parent: "cls-c",
+				Status: entry.Candidate, Origin: entry.Behavior, First: "2026-08-01", Last: "2026-08-01", Count: 1,
+				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/c1", Day: "2026-08-01", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
+			}
+			st.S.Entries["cm-2"] = &entry.Entry{
+				ID: "cm-2", Facet: entry.Interaction, Grain: entry.Action, Parent: "cls-c",
+				Status: entry.Candidate, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				First: "2026-08-05", Last: "2026-08-05", Count: 1,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/c2", Day: "2026-08-05", Who: entry.WhoSelf, Role: "user"}},
+			}
+			st.S.Entries["cls-c"] = &entry.Entry{
+				ID: "cls-c", Facet: entry.Interaction, Grain: entry.Class, Type: "diff",
+				Text: "Show diff summary", Status: entry.Stable, Origin: entry.Behavior,
+				Members: []string{"cm-1", "cm-2"}, First: "2026-08-01", Last: "2026-08-05", Count: 2,
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+			}
+			st.Lock()
+			if err := st.Save(); err != nil {
+				st.Unlock()
+				t.Fatalf("Save: %v", err)
+			}
+			if err := st.Retier("2026-12-06"); err != nil {
+				st.Unlock()
+				t.Fatalf("Retier: %v", err)
+			}
+			st.Unlock()
+			_ = st.Close()
+
+			st2, err := store.Open(dir)
+			if err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+			t.Cleanup(func() { _ = st2.Close() })
+			cfg := Defaults()
+			cfg.Language = "en"
+			cfg.ApplicabilityMerge = cfgMode
+			c := &Curator{St: st2, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return fixedNow }}
+			run = &store.Run{ID: "stream-parity", Counts: map[string]int{}}
+			c.St.Lock()
+			c.settleSubsetStreaming("2026-12-06", run, nil)
+			c.St.Unlock()
+			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
+			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+			return entriesJSON, eventsJSON, run, snaps
+		}
+		offE, offEv, _, _ := runPath(ApplicabilityMergeOff, "")
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv, run, snaps := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+			if got, ok := run.Counts["shadow_decision_panic"]; !ok || got != 0 {
+				t.Fatalf("%s: expected shadow_decision_panic=0, got %+v", tc.name, run.Counts)
+			}
+			if len(snaps) != 1 || snaps[0].Kind != "run_summary" ||
+				snaps[0].QuietDormancyPreventedTotal < 1 || snaps[0].ClassScopeDiffs < 1 ||
+				snaps[0].ShadowDecisionPanics == nil || *snaps[0].ShadowDecisionPanics != 0 {
+				t.Fatalf("%s: streaming shadow must prove execution, got %+v", tc.name, snaps)
+			}
+		}
+	})
+
+	// 5. Forget path: Observe + File + forgetWithStatus (entries.go + proposals.go).
+	t.Run("forget", func(t *testing.T) {
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			c, _ := newCurator(t, nil, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = cfgMode
+			c.Now = func() time.Time { return fixedNow }
+			id1 := c.Observe(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Text: "Verify staging config",
+				Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
+				Evidence: []entry.Evidence{
+					{Source: entry.SrcAssistant, Ref: "chats/keep-f", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"},
+					{Source: entry.SrcAssistant, Ref: "chats/drop-f", Day: "2026-11-12", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"},
+				},
+			}, "r-f1")
+			cls := c.create(&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Class, Type: "check",
+				Text: "Verify staging config class", Status: entry.Stable, Origin: entry.Behavior,
+				Members: []string{id1},
+			}, "r-f1")
+			_ = cls
+			if _, _, err := c.forgetWithStatus(func(ref string) bool { return ref == "chats/drop-f" }); err != nil {
+				t.Fatalf("forgetWithStatus: %v", err)
+			}
+			return marshalStateAndEvents(t, c)
+		}
+		offE, offEv := runPath(ApplicabilityMergeOff, "")
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+		}
+	})
+
+	// 6. Seeds path: ImportSeeds (seeds.go).
+	t.Run("seeds", func(t *testing.T) {
+		seedStub := stubModelFunc(func(_ context.Context, _ model.Request) (model.Response, error) {
+			return model.Response{Text: `{"items":[{"i":0,"category":""},{"i":1,"category":""}]}`, Model: "stub"}, nil
+		})
+		runPath := func(cfgMode, envMode string) (entriesJSON, eventsJSON []byte) {
+			t.Setenv(ApplicabilityMergeEnv, envMode)
+			c, _ := newCurator(t, seedStub, "shadow")
+			c.Cfg.Language = "en"
+			c.Cfg.ApplicabilityMerge = cfgMode
+			c.Now = func() time.Time { return fixedNow }
+			if _, err := c.ImportSeeds(context.Background(), SeedFormat{
+				Source: settle.SystemPersona,
+				Items: []SeedItem{
+					{ID: "sg-p1", Kind: "rule", Text: "Always verify state before reporting", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+					{ID: "sp-p1", Kind: "rule", Text: "Run alpha checks first", Scope: "project:ProjectAlpha", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+				},
+			}, true, 0); err != nil {
+				t.Fatalf("ImportSeeds persona: %v", err)
+			}
+			if _, err := c.ImportSeeds(context.Background(), SeedFormat{
+				Source: "legacy_platform",
+				Items: []SeedItem{
+					{ID: "ext-p1", Kind: "rule", Text: "Keep external archive guidance explicit", Scope: "global", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+					{ID: "ext-p2", Kind: "rule", Text: "Keep external project guidance explicit", Scope: "project:ProjectAlpha", Confirmed: "2026-11-01", TrustLevel: entry.SeedTrustUserConfirmed},
+				},
+			}, true, 0); err != nil {
+				t.Fatalf("ImportSeeds legacy_platform: %v", err)
+			}
+			return marshalStateAndEvents(t, c)
+		}
+		offE, offEv := runPath(ApplicabilityMergeOff, "")
+		for _, tc := range []struct{ name, cfg, env string }{
+			{"shadow", ApplicabilityMergeShadow, ""},
+			{"env_on_coerced", ApplicabilityMergeOff, ApplicabilityMergeOn},
+		} {
+			gotE, gotEv := runPath(tc.cfg, tc.env)
+			assertParity(t, tc.name, offE, offEv, gotE, gotEv)
+		}
+	})
 }

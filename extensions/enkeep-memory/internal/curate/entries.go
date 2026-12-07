@@ -301,7 +301,7 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 			return ""
 		}
 		old = c.mutateEntry(id)
-		patch := c.mergeSightingDeltaForMode(old, e, day, true)
+		patch := c.mergeSightingDeltaForMode(old, e, day, true, run)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again", run, now, patch)
 		return id
@@ -312,7 +312,7 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 		}
 		// The same observation from the next part of a long unit (daily/16 parts overlap): one more sighting of it.
 		old = c.mutateEntry(old.ID)
-		patch := c.mergeSightingDeltaForMode(old, e, day, false)
+		patch := c.mergeSightingDeltaForMode(old, e, day, false, run)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again (overlapping part)", run, now, patch)
 		return old.ID
@@ -345,14 +345,14 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 
 // mergeSightingDelta applies mergeSighting (and optional scope union) to old and returns the minimal v2 EventPatch.
 func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry.EventPatch {
-	return mergeSightingDeltaWithMode(nil, old, e, day, withScopes, ApplicabilityMergeOff, false)
+	return mergeSightingDeltaWithMode(nil, old, e, day, withScopes, ApplicabilityMergeOff, false, "")
 }
 
-func (c *Curator) mergeSightingDeltaForMode(old, e *entry.Entry, day string, withScopes bool) *entry.EventPatch {
-	return mergeSightingDeltaWithMode(c, old, e, day, withScopes, c.applicabilityMergeMode(), true)
+func (c *Curator) mergeSightingDeltaForMode(old, e *entry.Entry, day string, withScopes bool, run string) *entry.EventPatch {
+	return mergeSightingDeltaWithMode(c, old, e, day, withScopes, c.applicabilityMergeMode(), true, run)
 }
 
-func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow bool) *entry.EventPatch {
+func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow bool, runID string) *entry.EventPatch {
 	mode = NormalizeApplicabilityMerge(mode)
 	isShadow := mode == ApplicabilityMergeShadow
 	prevEvLen := len(old.Evidence)
@@ -372,48 +372,18 @@ func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, wit
 	oldParty := scopePartyOf(old)
 	newParty := scopePartyOf(e)
 
-	var hostSnap *entry.Entry
-	var shadowDec ApplicabilityMergeDecision
-	shadowDecOK := false
-	var scopedLev *entry.Leverage
-	if isShadow {
+	var hostSnap, incomingSnap *entry.Entry
+	if isShadow && recordShadow && c != nil {
 		hostSnap = old.Clone()
-		var st *store.State
-		var logf func(string, ...any)
-		if c != nil {
-			if c.St != nil {
-				st = c.St.S
-			}
-			logf = c.logf
-		}
-		shadowDec, shadowDecOK = decideApplicabilityMergeSafe(hostSnap, e, ApplicabilityMergeOptions{State: st}, logf)
-		probe := &entry.Entry{}
-		if old.Leverage != nil {
-			lv := *old.Leverage
-			probe.Leverage = &lv
-		}
-		probe.MergeLeverageScoped(e.Leverage)
-		scopedLev = probe.Leverage
+		incomingSnap = e.Clone()
 	}
 
 	mergeSighting(old, e, day)
-	var scopedScopes []entry.Scope
 	if withScopes {
 		old.Scopes, old.ScopeDefaulted = accumulateScopesForMode(mode, oldParty, newParty)
-		if isShadow {
-			if shadowDecOK && shadowDec.Merge {
-				scopedScopes = shadowDec.MergedScopes
-			} else {
-				scopedScopes, _ = accumulateScopesScoped(oldParty, newParty)
-			}
-		}
 	}
-	if isShadow && shadowDecOK && recordShadow && c != nil {
-		cmpScopes := scopedScopes
-		if !withScopes {
-			cmpScopes = old.Scopes
-		}
-		c.recordShadowDecisionEvent("", old.ID, hostSnap, e, shadowDec, old.Scopes, cmpScopes, old.Leverage, scopedLev)
+	if isShadow && recordShadow && c != nil {
+		c.evalAndRecordShadowMerge(runID, old.ID, hostSnap, incomingSnap, oldParty, newParty, withScopes, old.Scopes, old.Leverage)
 	}
 
 	p := &entry.EventPatch{Recount: true}
@@ -1548,20 +1518,9 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	mode := c.applicabilityMergeMode()
 	isShadow := mode == ApplicabilityMergeShadow
 	var intoSnap, fromSnap *entry.Entry
-	var shadowDec ApplicabilityMergeDecision
-	shadowDecOK := false
-	var shadowScopedLev *entry.Leverage
 	if isShadow {
 		intoSnap = into.Clone()
 		fromSnap = from.Clone()
-		shadowDec, shadowDecOK = decideApplicabilityMergeSafe(intoSnap, fromSnap, ApplicabilityMergeOptions{State: s}, c.logf)
-		probe := &entry.Entry{}
-		if into.Leverage != nil {
-			lv := *into.Leverage
-			probe.Leverage = &lv
-		}
-		probe.MergeLeverageScoped(from.Leverage)
-		shadowScopedLev = probe.Leverage
 	}
 
 	from = c.mutateEntry(fromID)
@@ -1595,7 +1554,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	intoParty := scopePartyOf(into)
 	fromParty := scopePartyOf(from)
 	if from.Grain == entry.Action {
-		sigPatch := mergeSightingDeltaWithMode(c, into, from, from.First, false, mode, false)
+		sigPatch := mergeSightingDeltaWithMode(c, into, from, from.First, false, mode, false, run)
 		into.Count = max(into.Count, len(occurrences(into)))
 		intoPatch.EvAdd = sigPatch.EvAdd
 		intoPatch.EvSet = sigPatch.EvSet
@@ -1609,12 +1568,8 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		intoPatch.Tagged = sigPatch.Tagged
 	}
 	into.Scopes, into.ScopeDefaulted = accumulateScopesForMode(mode, intoParty, fromParty)
-	if isShadow && shadowDecOK {
-		scopedScopes := shadowDec.MergedScopes
-		if !shadowDec.Merge {
-			scopedScopes, _ = accumulateScopesScoped(intoParty, fromParty)
-		}
-		c.recordShadowDecisionEvent(run, into.ID, intoSnap, fromSnap, shadowDec, into.Scopes, scopedScopes, into.Leverage, shadowScopedLev)
+	if isShadow {
+		c.evalAndRecordShadowMerge(run, into.ID, intoSnap, fromSnap, intoParty, fromParty, true, into.Scopes, into.Leverage)
 	}
 	if len(into.Members) > 0 {
 		reconcileMemberCategories(s, into)
