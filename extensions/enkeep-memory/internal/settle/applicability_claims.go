@@ -1,6 +1,7 @@
 package settle
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -232,8 +233,8 @@ func readClaims(c *entry.Claims, ctx ClaimsContext, supersede bool) ClaimsReadin
 
 // ReadEntryClaims reads an entry: its stored groups when they can be trusted
 // for its evidence, otherwise the legacy freeze of its entry-level fields
-// (born and fromBorn as for entry.LegacyClaims).
-func ReadEntryClaims(e *entry.Entry, c *entry.Claims, born string, fromBorn func(entry.Evidence) bool, ctx ClaimsContext) ClaimsReading {
+// (born as for entry.LegacyClaims).
+func ReadEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsContext) ClaimsReading {
 	var ev []entry.Evidence
 	if e != nil {
 		ev = e.Evidence
@@ -242,7 +243,7 @@ func ReadEntryClaims(e *entry.Entry, c *entry.Claims, born string, fromBorn func
 	if ok {
 		return ReadClaims(c, ctx)
 	}
-	lc, err := entry.LegacyClaims(e, born, fromBorn)
+	lc, err := entry.LegacyClaims(e, born)
 	if err != nil {
 		lc = nil
 	}
@@ -366,8 +367,10 @@ func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 	return out
 }
 
-// claimTimeActive is the 4.4 time reading at one session.
-func claimTimeActive(r ClaimsReading, sess placeNode, now string) (bool, string) {
+// claimTimeChoose picks, for one session, the group whose time stance
+// governs (4.4) and the latest later direct group without a time stance (the
+// one that restarts the rule), as indexes or -1.
+func claimTimeChoose(r ClaimsReading, sess placeNode) (int, int) {
 	var cands []int
 	for i, g := range r.Groups {
 		if claimGroupCoversSession(g.App, sess) {
@@ -408,23 +411,36 @@ func claimTimeActive(r ClaimsReading, sess placeNode, now string) (bool, string)
 		}
 	}
 	if w < 0 {
+		return -1, -1
+	}
+	wLast := r.Groups[w].Group.LastDay()
+	n := -1
+	for _, i := range cands {
+		g := r.Groups[i]
+		if !g.Group.K.D || g.App.Time.Value != TriUnstated || g.Group.LastDay() <= wLast {
+			continue
+		}
+		if n < 0 || later(i, n) {
+			n = i
+		}
+	}
+	return w, n
+}
+
+// claimTimeActive is the 4.4 time reading at one session: the governing
+// window, unless a later direct sighting without a time stance restarted the
+// rule on or before now.
+func claimTimeActive(r ClaimsReading, sess placeNode, now string) (bool, string) {
+	w, n := claimTimeChoose(r, sess)
+	if w < 0 {
 		return true, ""
 	}
 	active, why := timeDimensionActive(r.Groups[w].App.Time, now)
 	if active {
 		return true, ""
 	}
-	// A later direct sighting without a time stance restarts the rule from its day.
-	wLast := r.Groups[w].Group.LastDay()
-	tp := TimePoint(strings.TrimSpace(now))
-	for _, i := range cands {
-		g := r.Groups[i]
-		if !g.Group.K.D || g.App.Time.Value != TriUnstated {
-			continue
-		}
-		if d := g.Group.LastDay(); d > wLast && Valid(&entry.ValidTime{F: d}, tp) {
-			return true, ""
-		}
+	if n >= 0 && Valid(&entry.ValidTime{F: r.Groups[n].Group.LastDay()}, TimePoint(strings.TrimSpace(now))) {
+		return true, ""
 	}
 	return false, why
 }
@@ -490,4 +506,857 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// ---------------------------------------------------------------------------
+// Fold for the Hub (design 68 section 5): one where/who/when block per entry.
+// ---------------------------------------------------------------------------
+
+// Wire modes of one applicability dimension (#25427).
+const (
+	WireModeLimited  = "limited"
+	WireModeAny      = "any"
+	WireModeUnstated = "unstated"
+)
+
+// Wire place kinds.
+const (
+	WirePlaceSystem  = "system"
+	WirePlaceSpace   = "space"
+	WirePlaceProject = "project"
+	WirePlaceTask    = "task"
+)
+
+// Wire limits (#25427).
+const (
+	wireMaxPlaces    = 32
+	wireMaxExecutors = 4
+)
+
+// Reasons the fold is not exact (counted by the exit audit, design 68 5.4).
+const (
+	FoldInexactActorPlace      = "actor_place_coupled"
+	FoldInexactDeadlines       = "deadlines_differ"
+	FoldInexactTooManyPlaces   = "places_over_32"
+	FoldInexactSystemUnknown   = "system_unknown_sent_unstated"
+	FoldInexactExternalInner   = "external_system_widened_inside"
+	FoldInexactSameNameProject = "same_name_project_in_two_spaces"
+	FoldInexactReadingBelow    = "reading_exclusion_direct_below"
+	FoldInexactExclusionDrop   = "exclusion_not_expressible"
+	FoldInexactActorExclusion  = "actor_exclusion_not_expressible"
+	FoldInexactWider           = "fold_wider_at_some_session"
+)
+
+// Hard self-check violations: the fold must never produce these.
+const (
+	FoldViolationOffLine       = "limited_place_off_every_limited_line"
+	FoldViolationReadingDirect = "reading_exclusion_where_direct_group_carries"
+	FoldViolationNarrower      = "fold_narrower_at_some_session"
+)
+
+// WirePlace is one node of the Hub place line.
+type WirePlace struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// WireWhere is the where block.
+type WireWhere struct {
+	Mode     string      `json:"mode"`
+	Places   []WirePlace `json:"places,omitempty"`
+	Excluded []WirePlace `json:"excluded,omitempty"`
+}
+
+// WireWho is the who block.
+type WireWho struct {
+	Mode      string   `json:"mode"`
+	Executors []string `json:"executors,omitempty"`
+}
+
+// WireWhenEnd is the end of a validity window.
+type WireWhenEnd struct {
+	Date  string `json:"date,omitempty"`
+	Event string `json:"event,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	Label string `json:"label,omitempty"`
+}
+
+// WireWhen is the when block.
+type WireWhen struct {
+	Mode  string       `json:"mode"`
+	Start string       `json:"start,omitempty"`
+	End   *WireWhenEnd `json:"end,omitempty"`
+}
+
+// WireDeadline is one place's own window when the places disagree; the
+// condition sentence lists them (design 68 5.2).
+type WireDeadline struct {
+	Place Place
+	When  WireWhen
+}
+
+// WireApplicability is the folded block plus the fold's own audit.
+type WireApplicability struct {
+	Where WireWhere `json:"where"`
+	Who   WireWho   `json:"who"`
+	When  WireWhen  `json:"when"`
+	// Deadlines is set when the candidate places have different windows.
+	Deadlines []WireDeadline `json:"-"`
+	// Inexact lists why the fold differs from the per-group reading somewhere.
+	Inexact []string `json:"-"`
+	// Violations lists hard self-check failures (always empty when correct).
+	Violations []string `json:"-"`
+	// readingExcluded are the excluded nodes that came from reading-grade events.
+	readingExcluded []WirePlace
+}
+
+func wireSystemID(sys string) string {
+	if normCoord(sys) == SystemPersona {
+		return HubSystemPersona
+	}
+	return normCoord(sys)
+}
+
+// wireFinest projects a current-system place onto its finest Hub node.
+func wireFinest(p Place) (WirePlace, bool) {
+	switch {
+	case strings.TrimSpace(p.Task) != "":
+		return WirePlace{Kind: WirePlaceTask, ID: normCoord(p.Task), Name: strings.TrimSpace(p.Task)}, true
+	case strings.TrimSpace(p.Project) != "":
+		return WirePlace{Kind: WirePlaceProject, ID: normCoord(p.Project), Name: strings.TrimSpace(p.Project)}, true
+	case strings.TrimSpace(p.Space) != "":
+		return WirePlace{Kind: WirePlaceSpace, ID: normCoord(p.Space), Name: strings.TrimSpace(p.Space)}, true
+	case normCoord(p.System) != "":
+		return WirePlace{Kind: WirePlaceSystem, ID: wireSystemID(p.System)}, true
+	}
+	return WirePlace{}, false
+}
+
+func wirePlaceEmptyBelowSystem(p Place) bool {
+	return strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" && strings.TrimSpace(p.Task) == ""
+}
+
+// wireLimitNode projects a limit node: current system to its finest node,
+// another known system to its system node only (5.1), an unknown system to
+// nothing.
+func wireLimitNode(p Place) (node WirePlace, external, ok bool) {
+	sys := normCoord(p.System)
+	switch {
+	case sys == "":
+		return WirePlace{}, false, false
+	case sys == SystemPersona:
+		n, ok := wireFinest(p)
+		return n, false, ok
+	default:
+		return WirePlace{Kind: WirePlaceSystem, ID: wireSystemID(sys)}, true, true
+	}
+}
+
+// wireUsedNode projects a said/used place for the citation rule (5.1): a main
+// origin to its system node, a located origin to its finest node (an external
+// one to its system node), an unlocated current-system origin to its task
+// node, an unlocated external origin to its system node. A bare current-system
+// origin that is not main (a seed origin) suppresses no tail and is dropped.
+func wireUsedNode(p Place, mainRoots map[string]bool) (WirePlace, bool) {
+	sys := normCoord(p.System)
+	if sys == "" {
+		return WirePlace{}, false
+	}
+	if sys != SystemPersona {
+		return WirePlace{Kind: WirePlaceSystem, ID: wireSystemID(sys)}, true
+	}
+	if wirePlaceEmptyBelowSystem(p) {
+		if mainRoots[sys] {
+			return WirePlace{Kind: WirePlaceSystem, ID: wireSystemID(sys)}, true
+		}
+		return WirePlace{}, false
+	}
+	if strings.TrimSpace(p.Space) == "" && strings.TrimSpace(p.Project) == "" {
+		return WirePlace{Kind: WirePlaceTask, ID: normCoord(p.Task), Name: strings.TrimSpace(p.Task)}, true
+	}
+	return wireFinest(Place{System: p.System, Space: p.Space, Project: p.Project})
+}
+
+var wireKindRank = map[string]int{WirePlaceSystem: 0, WirePlaceSpace: 1, WirePlaceProject: 2, WirePlaceTask: 3}
+
+func wirePlaceKey(p WirePlace) string { return p.Kind + "\x1f" + p.ID }
+
+// wireNodePlace turns a wire node back into a place, as the Hub reads it: a
+// non-system node is in the current system.
+func wireNodePlace(n WirePlace) Place {
+	switch n.Kind {
+	case WirePlaceSystem:
+		if n.ID == HubSystemPersona {
+			return Place{System: SystemPersona}
+		}
+		return Place{System: n.ID}
+	case WirePlaceSpace:
+		return Place{System: SystemPersona, Space: n.ID}
+	case WirePlaceProject:
+		return Place{System: SystemPersona, Project: n.ID}
+	default:
+		return Place{System: SystemPersona, Task: n.ID}
+	}
+}
+
+type wireNodeSet struct {
+	order []WirePlace
+	last  map[string]string
+	seen  map[string]bool
+}
+
+func newWireNodeSet() *wireNodeSet {
+	return &wireNodeSet{seen: map[string]bool{}, last: map[string]string{}}
+}
+
+func (s *wireNodeSet) add(n WirePlace, day string) {
+	k := wirePlaceKey(n)
+	if !s.seen[k] {
+		s.seen[k] = true
+		s.order = append(s.order, n)
+	}
+	if day > s.last[k] {
+		s.last[k] = day
+	}
+}
+
+// sorted returns the nodes, system nodes first, then newest last day first,
+// then by kind and id; and whether it had to drop nodes beyond the limit.
+func (s *wireNodeSet) sorted(limit int) ([]WirePlace, bool) {
+	out := append([]WirePlace{}, s.order...)
+	sort.SliceStable(out, func(i, j int) bool {
+		si, sj := out[i].Kind == WirePlaceSystem, out[j].Kind == WirePlaceSystem
+		if si != sj {
+			return si
+		}
+		li, lj := s.last[wirePlaceKey(out[i])], s.last[wirePlaceKey(out[j])]
+		if li != lj {
+			return li > lj
+		}
+		if out[i].Kind != out[j].Kind {
+			return wireKindRank[out[i].Kind] < wireKindRank[out[j].Kind]
+		}
+		return out[i].ID < out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		return out[:limit], true
+	}
+	return out, false
+}
+
+func sortWirePlaces(ps []WirePlace) []WirePlace {
+	sort.SliceStable(ps, func(i, j int) bool {
+		if ps[i].Kind != ps[j].Kind {
+			return wireKindRank[ps[i].Kind] < wireKindRank[ps[j].Kind]
+		}
+		return ps[i].ID < ps[j].ID
+	})
+	return ps
+}
+
+// claimGroupSystemUnknown: a limited group whose limit or origin system is
+// unknown is sent as unstated (8.2④).
+func claimGroupSystemUnknown(a Applicability) bool {
+	if a.Place.SystemUnknown {
+		return true
+	}
+	for _, l := range a.Place.LimitedTo {
+		if normCoord(l.System) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func addInexact(w *WireApplicability, reason string) {
+	for _, r := range w.Inexact {
+		if r == reason {
+			return
+		}
+	}
+	w.Inexact = append(w.Inexact, reason)
+}
+
+func addViolation(w *WireApplicability, reason string) {
+	for _, r := range w.Violations {
+		if r == reason {
+			return
+		}
+	}
+	w.Violations = append(w.Violations, reason)
+}
+
+// FoldForWire folds a reading into the Hub's single block (design 68 5.1-5.4)
+// at the moment now, with the entry's correction log split by grade.
+func FoldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string) WireApplicability {
+	var w WireApplicability
+	foldWhere(&w, r, corrections)
+	foldWho(&w, r, corrections)
+	foldWhen(&w, r, now)
+	claimsFoldSelfCheck(&w, r, now)
+	sort.Strings(w.Inexact)
+	sort.Strings(w.Violations)
+	return w
+}
+
+func foldWhere(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection) {
+	anyUnlimited, anyUnstated := false, false
+	limitNodes := newWireNodeSet()
+	usedNodes := newWireNodeSet()
+	projectSpaces := map[string]map[string]bool{}
+	notePlace := func(p Place) {
+		if normCoord(p.System) != SystemPersona || strings.TrimSpace(p.Project) == "" {
+			return
+		}
+		k := normCoord(p.Project)
+		if projectSpaces[k] == nil {
+			projectSpaces[k] = map[string]bool{}
+		}
+		projectSpaces[k][normCoord(p.Space)] = true
+	}
+	for _, g := range r.Groups {
+		a := g.App
+		day := g.Group.LastDay()
+		switch {
+		case a.Place.Value == TriUnlimited:
+			anyUnlimited = true
+		case a.Place.Value == TriLimited && claimGroupSystemUnknown(a):
+			anyUnstated = true
+			addInexact(w, FoldInexactSystemUnknown)
+		case a.Place.Value == TriLimited:
+			for _, l := range a.Place.LimitedTo {
+				n, external, ok := wireLimitNode(l)
+				if !ok {
+					continue
+				}
+				if external && !wirePlaceEmptyBelowSystem(l) {
+					addInexact(w, FoldInexactExternalInner)
+				}
+				notePlace(l)
+				limitNodes.add(n, day)
+			}
+		default:
+			anyUnstated = true
+		}
+		if a.Place.Value != TriUnlimited {
+			mainRoots := mainRootSystemSet(a.Place.MainRootSystems)
+			for _, u := range a.Place.UsedAt {
+				if n, ok := wireUsedNode(u, mainRoots); ok {
+					notePlace(u)
+					usedNodes.add(n, day)
+				}
+			}
+		}
+	}
+	for _, spaces := range projectSpaces {
+		if len(spaces) > 1 {
+			addInexact(w, FoldInexactSameNameProject)
+		}
+	}
+
+	switch {
+	case anyUnlimited:
+		w.Where.Mode = WireModeAny
+	case anyUnstated:
+		w.Where.Mode = WireModeUnstated
+		// The limited groups' nodes join the citation places: those groups
+		// carry there without a tail.
+		for _, n := range limitNodes.order {
+			usedNodes.add(n, limitNodes.last[wirePlaceKey(n)])
+		}
+		places, dropped := usedNodes.sorted(wireMaxPlaces)
+		if dropped {
+			addInexact(w, FoldInexactTooManyPlaces)
+		}
+		w.Where.Places = places
+	default:
+		places, dropped := limitNodes.sorted(0)
+		if dropped || len(places) > wireMaxPlaces {
+			// Dropping a limit node would narrow the entry: send it unstated.
+			addInexact(w, FoldInexactTooManyPlaces)
+			w.Where.Mode = WireModeUnstated
+			ps, _ := usedNodes.sorted(wireMaxPlaces)
+			w.Where.Places = ps
+		} else {
+			w.Where.Mode = WireModeLimited
+			w.Where.Places = sortWirePlaces(places)
+		}
+	}
+	w.Where.Excluded = foldExcluded(w, r, corrections)
+}
+
+func gradeEvents(cs []ClaimsCorrection, reading bool) []ApplicabilityCorrection {
+	var out []ApplicabilityCorrection
+	for _, c := range cs {
+		if c.Reading == reading || normalizeCorrectionType(c.Event.Type) == ApplicabilityRevoke {
+			out = append(out, c.Event)
+		}
+	}
+	return out
+}
+
+func allEvents(cs []ClaimsCorrection) []ApplicabilityCorrection {
+	out := make([]ApplicabilityCorrection, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, c.Event)
+	}
+	return out
+}
+
+// foldExcluded sends user-grade exclusions as they are and reading-grade ones
+// only where no directly stated group would carry (design 68 5.1).
+func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection) []WirePlace {
+	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
+	all := replayApplicabilityCorrections(allEvents(corrections))
+	out := newWireNodeSet()
+	if user.placeExcludeAll && len(user.placeWidened) == 0 {
+		out.add(WirePlace{Kind: WirePlaceSystem, ID: HubSystemPersona}, "")
+	}
+	addExcl := func(p Place) bool {
+		sys := normCoord(p.System)
+		switch {
+		case sys == "":
+			addInexact(w, FoldInexactExclusionDrop)
+			return false
+		case sys != SystemPersona && !wirePlaceEmptyBelowSystem(p):
+			addInexact(w, FoldInexactExclusionDrop)
+			return false
+		}
+		n, _ := wireFinest(p)
+		out.add(n, "")
+		return true
+	}
+	for _, p := range user.placeExcluded {
+		addExcl(p)
+	}
+	for k, p := range all.placeExcluded {
+		if _, isUser := user.placeExcluded[k]; isUser {
+			continue
+		}
+		switch claimDirectCarryAt(r, p) {
+		case directCarryNone:
+			if addExcl(p) {
+				if n, ok := wireFinest(p); ok {
+					w.readingExcluded = append(w.readingExcluded, n)
+				}
+			}
+		case directCarryBelow:
+			addInexact(w, FoldInexactReadingBelow)
+		}
+	}
+	ps, _ := out.sorted(0)
+	return sortWirePlaces(ps)
+}
+
+type directCarry int
+
+const (
+	directCarryNone directCarry = iota
+	directCarryAt
+	directCarryBelow
+)
+
+// claimDirectCarryAt tells whether a directly stated group would carry at x
+// (or something above x covers it), only below x, or nowhere on x's line.
+func claimDirectCarryAt(r ClaimsReading, x Place) directCarry {
+	xn := explicitPlaceNode(x)
+	res := directCarryNone
+	for _, g := range r.Groups {
+		if !g.Group.K.D {
+			continue
+		}
+		switch g.App.Place.Value {
+		case TriUnlimited, TriUnstated:
+			return directCarryAt
+		case TriLimited:
+			for _, l := range g.App.Place.LimitedTo {
+				ln := explicitPlaceNode(l)
+				if placeCovers(ln, xn) || placeIndeterminate(ln, xn) {
+					return directCarryAt
+				}
+				if placeCompare(xn, ln) == placeRelAncestor {
+					res = directCarryBelow
+				}
+			}
+		}
+	}
+	return res
+}
+
+func foldWho(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection) {
+	anyUnlimited, anyUnstated := false, false
+	roles := map[ActorRole]bool{}
+	for _, g := range r.Groups {
+		a := g.App.Actor
+		switch a.Value {
+		case TriUnlimited:
+			anyUnlimited = true
+		case TriLimited:
+			for _, x := range a.LimitedTo {
+				roles[x] = true
+			}
+		default:
+			anyUnstated = true
+		}
+	}
+	switch {
+	case anyUnlimited:
+		w.Who.Mode = WireModeAny
+	case anyUnstated:
+		w.Who.Mode = WireModeUnstated
+	default:
+		w.Who.Mode = WireModeLimited
+		for x := range roles {
+			w.Who.Executors = append(w.Who.Executors, string(x))
+		}
+		sort.Strings(w.Who.Executors)
+		if len(w.Who.Executors) > wireMaxExecutors {
+			w.Who.Mode, w.Who.Executors = WireModeUnstated, nil
+		}
+	}
+	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
+	if len(user.actorExcluded) > 0 || user.actorExcludeAll {
+		addInexact(w, FoldInexactActorExclusion)
+	}
+	// Place and actor are folded separately: when groups differ in both, the
+	// union may carry a (place, actor) pair no single group carries.
+	type pa struct{ place, actor string }
+	seen := map[pa]bool{}
+	places, actors := map[string]bool{}, map[string]bool{}
+	for _, g := range r.Groups {
+		p := string(g.App.Place.Value) + placeSetKey(g.App.Place.LimitedTo)
+		x := string(g.App.Actor.Value) + roleSetKey(g.App.Actor.LimitedTo)
+		seen[pa{p, x}] = true
+		places[p], actors[x] = true, true
+	}
+	if len(places) > 1 && len(actors) > 1 && len(seen) < len(places)*len(actors) {
+		addInexact(w, FoldInexactActorPlace)
+	}
+}
+
+func placeSetKey(ps []Place) string {
+	ks := make([]string, 0, len(ps))
+	for _, p := range ps {
+		ks = append(ks, placeKey(p))
+	}
+	sort.Strings(ks)
+	return strings.Join(ks, "|")
+}
+
+func roleSetKey(rs []ActorRole) string {
+	ks := make([]string, 0, len(rs))
+	for _, r := range rs {
+		ks = append(ks, string(r))
+	}
+	sort.Strings(ks)
+	return strings.Join(ks, "|")
+}
+
+// wireWhenOf turns one group's time reading into a wire window.
+func wireWhenOf(t TimeApplicability) WireWhen {
+	switch t.Value {
+	case TriUnlimited:
+		return WireWhen{Mode: WireModeAny}
+	case TriLimited:
+		w := WireWhen{Mode: WireModeLimited}
+		if t.Vt != nil {
+			w.Start = t.Vt.F
+			if t.Vt.T != "" {
+				w.End = &WireWhenEnd{Date: t.Vt.T}
+			}
+		}
+		if w.End == nil && t.TodoEnd != nil {
+			if t.TodoEnd.ResolvedAt != "" {
+				w.End = &WireWhenEnd{Date: t.TodoEnd.ResolvedAt}
+			} else {
+				w.End = &WireWhenEnd{Event: "todo_closed", Ref: t.TodoEnd.TodoID}
+			}
+		}
+		return w
+	}
+	return WireWhen{Mode: WireModeUnstated}
+}
+
+func wireWhenKey(w WireWhen) string {
+	k := w.Mode + "\x1f" + w.Start
+	if w.End != nil {
+		k += "\x1f" + w.End.Date + "\x1f" + w.End.Event + "\x1f" + w.End.Ref
+	}
+	return k
+}
+
+// claimWindowAt is the wire window the 4.4 reading gives at one session.
+func claimWindowAt(r ClaimsReading, sess placeNode, now string) WireWhen {
+	w, n := claimTimeChoose(r, sess)
+	if w < 0 {
+		return WireWhen{Mode: WireModeUnstated}
+	}
+	if n >= 0 && Valid(&entry.ValidTime{F: r.Groups[n].Group.LastDay()}, TimePoint(strings.TrimSpace(now))) {
+		return WireWhen{Mode: WireModeUnstated}
+	}
+	return wireWhenOf(r.Groups[w].App.Time)
+}
+
+// wireWidest is the widest of several windows.
+func wireWidest(ws []WireWhen) WireWhen {
+	out := WireWhen{Mode: WireModeLimited}
+	noStart, noEnd := false, false
+	var endDate string
+	for _, w := range ws {
+		switch w.Mode {
+		case WireModeAny:
+			return WireWhen{Mode: WireModeAny}
+		case WireModeUnstated:
+			return WireWhen{Mode: WireModeUnstated}
+		}
+		if w.Start == "" {
+			noStart = true
+		} else if out.Start == "" || w.Start < out.Start {
+			out.Start = w.Start
+		}
+		switch {
+		case w.End == nil || w.End.Date == "":
+			noEnd = true
+		case w.End.Date > endDate:
+			endDate = w.End.Date
+		}
+	}
+	if noStart {
+		out.Start = ""
+	}
+	if !noEnd && endDate != "" {
+		out.End = &WireWhenEnd{Date: endDate}
+	}
+	if out.Start == "" && out.End == nil {
+		return WireWhen{Mode: WireModeUnstated}
+	}
+	return out
+}
+
+const claimsUnrelatedPlace = "\x00unrelated"
+
+// claimCandidateSessions lists the places the fold is checked at (5.4):
+// every said/used place, limit, exclusion and widening, their ancestors, one
+// unrelated place and the main conversation per system.
+func claimCandidateSessions(r ClaimsReading, corrections []ClaimsCorrection) []Place {
+	seen := map[string]bool{}
+	var out []Place
+	add := func(p Place) {
+		p = cleanPlace(p)
+		if normCoord(p.System) == "" {
+			return
+		}
+		k := placeKey(p)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, p)
+		}
+	}
+	withAncestors := func(p Place) {
+		add(Place{System: p.System})
+		if strings.TrimSpace(p.Space) != "" {
+			add(Place{System: p.System, Space: p.Space})
+		}
+		if strings.TrimSpace(p.Project) != "" {
+			add(Place{System: p.System, Project: p.Project})
+			add(Place{System: p.System, Space: p.Space, Project: p.Project})
+		}
+		if strings.TrimSpace(p.Task) != "" {
+			add(p)
+		}
+	}
+	systems := map[string]bool{SystemPersona: true}
+	for _, g := range r.Groups {
+		pa := g.App.Place
+		for _, set := range [][]Place{pa.UsedAt, pa.LimitedTo, pa.NotApplicableAt, pa.WidenedTo} {
+			for _, p := range set {
+				withAncestors(p)
+				if s := normCoord(p.System); s != "" {
+					systems[s] = true
+				}
+			}
+		}
+	}
+	for _, c := range corrections {
+		if c.Event.Place != nil {
+			withAncestors(*c.Event.Place)
+		}
+	}
+	for s := range systems {
+		add(Place{System: s, Project: claimsUnrelatedPlace})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return placeKey(out[i]) < placeKey(out[j]) })
+	return out
+}
+
+func claimSessionsFor(p Place, actor ActorRole, now string) []SessionFacts {
+	f := SessionFacts{Place: p, Actor: actor, Now: now}
+	if wirePlaceEmptyBelowSystem(p) {
+		m := f
+		m.MainConversation = true
+		return []SessionFacts{m, f}
+	}
+	return []SessionFacts{f}
+}
+
+var claimCheckActors = []ActorRole{ActorMain, ActorLeader, ActorWorker, ActorBackground, ""}
+
+// foldWhen computes the window at every candidate place the entry is carried
+// at (ignoring time) and sends the common one, or the widest with the
+// per-place deadlines for the condition sentence (5.2).
+func foldWhen(w *WireApplicability, r ClaimsReading, now string) {
+	type at struct {
+		place Place
+		when  WireWhen
+	}
+	var all []at
+	keys := map[string]bool{}
+	for _, p := range claimCandidateSessions(r, nil) {
+		for _, f := range claimSessionsFor(p, "", now) {
+			if !claimsShownIgnoringTime(r, f) {
+				continue
+			}
+			ww := claimWindowAt(r, sessionPlaceNode(f), now)
+			all = append(all, at{p, ww})
+			keys[wireWhenKey(ww)] = true
+		}
+	}
+	if len(all) == 0 {
+		w.When = WireWhen{Mode: WireModeUnstated}
+		return
+	}
+	if len(keys) == 1 {
+		w.When = all[0].when
+		return
+	}
+	ws := make([]WireWhen, 0, len(all))
+	for _, a := range all {
+		ws = append(ws, a.when)
+	}
+	w.When = wireWidest(ws)
+	addInexact(w, FoldInexactDeadlines)
+	wk := wireWhenKey(w.When)
+	seen := map[string]bool{}
+	for _, a := range all {
+		k := placeKey(a.place) + "\x1e" + wireWhenKey(a.when)
+		if wireWhenKey(a.when) == wk || seen[k] {
+			continue
+		}
+		seen[k] = true
+		w.Deadlines = append(w.Deadlines, WireDeadline{Place: a.place, When: a.when})
+	}
+}
+
+// claimsShownIgnoringTime: some group counts here before the time reading.
+func claimsShownIgnoringTime(r ClaimsReading, f SessionFacts) bool {
+	sess := sessionPlaceNode(f)
+	superseded := claimSuperseded(r, sess, f.Now)
+	for i, g := range r.Groups {
+		if superseded[i] {
+			continue
+		}
+		noTime := g.App
+		noTime.Time = TimeApplicability{Value: TriUnstated, Basis: []string{}}
+		if Match(noTime, f).Shown {
+			return true
+		}
+	}
+	return false
+}
+
+// WireMatch is the Hub's reading of a folded block at one session, as far as
+// it matters for the self-check: exclusions first, then a limited place set,
+// executors and the date window. A non-system node is read in the current
+// system; an indeterminate comparison carries.
+func WireMatch(w WireApplicability, f SessionFacts) bool {
+	sess := sessionPlaceNode(f)
+	for _, x := range w.Where.Excluded {
+		if placeCovers(explicitPlaceNode(wireNodePlace(x)), sess) {
+			return false
+		}
+	}
+	if w.Where.Mode == WireModeLimited {
+		ok := false
+		for _, p := range w.Where.Places {
+			pn := explicitPlaceNode(wireNodePlace(p))
+			if placeSameLine(pn, sess) || placeIndeterminate(pn, sess) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if w.Who.Mode == WireModeLimited {
+		a := normalizeActorRole(f.Actor)
+		if a != "" && isKnownActorRole(a) {
+			in := false
+			for _, e := range w.Who.Executors {
+				if ActorRole(e) == a {
+					in = true
+				}
+			}
+			if !in {
+				return false
+			}
+		}
+	}
+	if w.When.Mode == WireModeLimited {
+		vt := &entry.ValidTime{F: w.When.Start}
+		if w.When.End != nil {
+			vt.T = w.When.End.Date
+		}
+		if !Valid(vt, TimePoint(strings.TrimSpace(f.Now))) {
+			return false
+		}
+	}
+	return true
+}
+
+// claimsFoldSelfCheck compares the fold with the per-group reading at every
+// candidate session and runs the two hard checks (5.4).
+func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, now string) {
+	if w.Where.Mode == WireModeLimited {
+		for _, n := range w.Where.Places {
+			nn := explicitPlaceNode(wireNodePlace(n))
+			on := false
+			for _, g := range r.Groups {
+				if g.App.Place.Value != TriLimited {
+					continue
+				}
+				for _, l := range g.App.Place.LimitedTo {
+					if placeSameLine(explicitPlaceNode(l), nn) {
+						on = true
+					}
+				}
+			}
+			if !on {
+				addViolation(w, FoldViolationOffLine)
+			}
+		}
+	}
+	for _, n := range w.readingExcluded {
+		if claimDirectCarryAt(r, wireNodePlace(n)) != directCarryNone {
+			addViolation(w, FoldViolationReadingDirect)
+		}
+	}
+	wider := false
+	for _, p := range claimCandidateSessions(r, nil) {
+		for _, a := range claimCheckActors {
+			for _, f := range claimSessionsFor(p, a, now) {
+				got, want := WireMatch(*w, f), MatchClaims(r, f).Shown
+				switch {
+				case want && !got:
+					addViolation(w, FoldViolationNarrower)
+				case got && !want:
+					wider = true
+				}
+			}
+		}
+	}
+	if wider && len(w.Inexact) == 0 {
+		addInexact(w, FoldInexactWider)
+	}
 }

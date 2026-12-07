@@ -876,13 +876,49 @@ func mergeGroupInto(g *ClaimGroup, b ClaimGroup) {
 	g.Dg = g.Dg || b.Dg
 }
 
+// ClaimBornRowsOnly reports whether every non-history evidence row of an entry
+// comes from the birth channel born (design 68 3.4): an about-me row has a
+// unit ref under "about/" or source S7, a first-run answer a ref under
+// "onboarding/", a seed row a ref under "seed/" or source "seed". History-era
+// rows are left out. It answers false when no other row is left, when a row's
+// channel cannot be told, and for an unknown channel. A merged entry whose
+// global may have come from a behaviour row therefore never reads as a
+// channel global.
+func ClaimBornRowsOnly(born string, ev []Evidence) bool {
+	n := 0
+	for _, e := range ev {
+		if strings.TrimSpace(e.Era) == EraHistory {
+			continue
+		}
+		n++
+		if !claimRowFromBorn(born, e) {
+			return false
+		}
+	}
+	return n > 0
+}
+
+func claimRowFromBorn(born string, e Evidence) bool {
+	ref := strings.ToLower(strings.TrimSpace(e.Ref))
+	src := strings.TrimSpace(e.Source)
+	switch born {
+	case ClaimBornAboutMe:
+		return strings.HasPrefix(ref, "about/") || (ref == "" && strings.EqualFold(src, SrcAbout))
+	case ClaimBornOnboarding:
+		return strings.HasPrefix(ref, "onboarding/")
+	case ClaimBornSeedConfirmed, ClaimBornSeedOther:
+		return strings.HasPrefix(ref, "seed/") || (ref == "" && strings.EqualFold(src, "seed"))
+	}
+	return false
+}
+
 // LegacyClaims freezes an entry's entry-level fields into one legacy group
 // (design 68 3.4). born is the host's raw birth channel (one of the
-// ClaimBorn* values, computed by the caller); it is written only when every
-// evidence row is from that channel (fromBorn answers per row; nil answers
-// false) and no sighting was truncated. The result's Seen digests the entry's
-// evidence. Entry.Count supplies the truncated sighting count.
-func LegacyClaims(e *Entry, born string, fromBorn func(Evidence) bool) (*Claims, error) {
+// ClaimBorn* values, computed by the caller); it is written only when
+// ClaimBornRowsOnly holds for the entry's evidence and no sighting was
+// truncated. The result's Seen digests the entry's evidence. Entry.Count
+// supplies the truncated sighting count.
+func LegacyClaims(e *Entry, born string) (*Claims, error) {
 	if e == nil {
 		return nil, errors.New("claims: nil entry")
 	}
@@ -913,11 +949,8 @@ func LegacyClaims(e *Entry, born string, fromBorn func(Evidence) bool) (*Claims,
 
 	g := ClaimGroup{SN: names, Sit: e.Situation, Exc: e.Exception, P: []ClaimCoord{}, U: []ClaimUnit{}}
 	days := map[string]map[string]bool{}
-	allBorn := fromBorn != nil && len(e.Evidence) > 0
+	allBorn := ClaimBornRowsOnly(born, e.Evidence)
 	for _, ev := range e.Evidence {
-		if allBorn && !fromBorn(ev) {
-			allBorn = false
-		}
 		ref := strings.TrimSpace(ev.Ref)
 		day := claimDay(ev.Day)
 		if ref == "" || day == "" {

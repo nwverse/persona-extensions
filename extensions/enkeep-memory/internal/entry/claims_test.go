@@ -319,22 +319,22 @@ func TestClaimsForgetUnit(t *testing.T) {
 
 func TestClaimsForgetLegacyGroup(t *testing.T) {
 	e := legacySampleEntry(3)
-	c, err := LegacyClaims(e, ClaimBornAboutMe, func(Evidence) bool { return true })
+	c, err := LegacyClaims(e, ClaimBornAboutMe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.G[0].Tr != 1 {
 		t.Fatalf("tr = Count - unit sightings = 3 - 2 = 1, got %d", c.G[0].Tr)
 	}
-	if _, err := c.ForgetUnit("chats/synth-about"); err != nil {
+	if _, err := c.ForgetUnit("about/me"); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.G) != 1 || !c.G[0].Dg || len(c.G[0].U) != 0 || len(c.G[0].P) != 0 {
 		t.Fatalf("a legacy group with truncated sightings is kept and degraded: %s", mustJSON(t, c))
 	}
 	e2 := legacySampleEntry(2)
-	c2, _ := LegacyClaims(e2, ClaimBornAboutMe, func(Evidence) bool { return true })
-	if _, err := c2.ForgetUnit("chats/synth-about"); err != nil {
+	c2, _ := LegacyClaims(e2, ClaimBornAboutMe)
+	if _, err := c2.ForgetUnit("about/me"); err != nil {
 		t.Fatal(err)
 	}
 	if len(c2.G) != 0 {
@@ -350,8 +350,8 @@ func legacySampleEntry(count int) *Entry {
 		Scopes:    []Scope{{Kind: ScopeGlobal}},
 		Situation: "回复用户时",
 		Evidence: []Evidence{
-			{Source: "S1", Ref: "chats/synth-about", Day: "2026-11-01", SessionClass: SessionDirectHuman, Role: "user", Quote: "synthetic line one"},
-			{Source: "S1", Ref: "chats/synth-about", Day: "2026-11-02", SessionClass: SessionDirectHuman, Role: "user"},
+			{Source: SrcAbout, Ref: "about/me", Day: "2026-11-01", Role: "user", Quote: "synthetic line one"},
+			{Source: SrcAbout, Ref: "about/me", Day: "2026-11-02", Role: "user"},
 		},
 	}
 }
@@ -359,25 +359,25 @@ func legacySampleEntry(count int) *Entry {
 func TestLegacyClaimsBornChannel(t *testing.T) {
 	// All rows from the channel and tr 0: the host channel is written.
 	e := legacySampleEntry(2)
-	c, err := LegacyClaims(e, ClaimBornAboutMe, func(Evidence) bool { return true })
+	c, err := LegacyClaims(e, ClaimBornAboutMe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `{"v":1,"seen":"` + ClaimsSeenDigest(e.Evidence) + `","g":[
  {"id":"g1-8a2574efd503dff8","k":{"sc":[{"k":"global"}],"ss":"legacy","b":"about_me","c":"813806c3269a3ce9"},"sit":"回复用户时",
-  "p":[{"s":"S1","rk":"chats","t":"chats/synth-about","cls":"direct_human","ro":"user","a":"2026-11-01","z":"2026-11-02","l":2}],
-  "u":[{"r":"chats/synth-about","o":2,"x":[[0,2]],"a":"2026-11-01","z":"2026-11-02"}]}]}`
+  "p":[{"s":"S7","rk":"about","t":"about/me","ro":"user","a":"2026-11-01","z":"2026-11-02","l":2}],
+  "u":[{"r":"about/me","o":2,"x":[[0,2]],"a":"2026-11-01","z":"2026-11-02"}]}]}`
 	if got := mustJSON(t, c); got != compactJSON(t, want) {
 		t.Fatalf("legacy\n got %s\nwant %s", got, compactJSON(t, want))
 	}
 
-	// Counter-example (review 12, point 1): an about-me host merged with a
-	// behaviour sighting in project W. Not every row is from the channel, so b
-	// stays empty and the group cannot read as a channel global.
+	// Counter-example (review 12, point 1; review 13, point 4): an about-me
+	// host merged with a behaviour sighting in project W. Not every row is
+	// from the channel, so b stays empty and the group cannot read as a
+	// channel global.
 	mixed := legacySampleEntry(3)
 	mixed.Evidence = append(mixed.Evidence, Evidence{Source: "S1", Ref: "chats/synth-w", Day: "2026-11-05", Workspace: "project-w", SessionClass: SessionDirectHuman, Role: "user"})
-	fromAboutMe := func(ev Evidence) bool { return ev.Ref == "chats/synth-about" }
-	c2, err := LegacyClaims(mixed, ClaimBornAboutMe, fromAboutMe)
+	c2, err := LegacyClaims(mixed, ClaimBornAboutMe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,14 +385,56 @@ func TestLegacyClaimsBornChannel(t *testing.T) {
 		t.Fatalf("mixed legacy group must not carry the channel: %s", mustJSON(t, c2))
 	}
 	// tr > 0 also withholds the channel even when every kept row is from it.
-	c3, _ := LegacyClaims(legacySampleEntry(5), ClaimBornAboutMe, func(Evidence) bool { return true })
+	c3, _ := LegacyClaims(legacySampleEntry(5), ClaimBornAboutMe)
 	if c3.G[0].K.B != "" || c3.G[0].Tr != 3 {
 		t.Fatalf("truncated legacy group must not carry the channel: %s", mustJSON(t, c3))
 	}
-	// A nil predicate never grants the channel.
-	c4, _ := LegacyClaims(legacySampleEntry(2), ClaimBornAboutMe, nil)
+	// The rows do not match the claimed channel: no channel.
+	c4, _ := LegacyClaims(legacySampleEntry(2), ClaimBornOnboarding)
 	if c4.G[0].K.B != "" {
-		t.Fatalf("nil predicate must not grant the channel")
+		t.Fatalf("rows from another channel must not grant it")
+	}
+	// A history-era behaviour row is left out of the check.
+	hist := legacySampleEntry(3)
+	hist.Evidence = append(hist.Evidence, Evidence{Source: "S1", Ref: "chats/synth-h", Day: "2026-11-06", Workspace: "project-w", SessionClass: SessionDirectHuman, Role: "user", Era: EraHistory})
+	c5, _ := LegacyClaims(hist, ClaimBornAboutMe)
+	if c5.G[0].K.B != ClaimBornAboutMe {
+		t.Fatalf("history rows do not withhold the channel: %s", mustJSON(t, c5))
+	}
+}
+
+func TestClaimBornRowsOnly(t *testing.T) {
+	about := Evidence{Source: SrcAbout, Ref: "about/me", Day: "2026-11-01"}
+	aboutNoRef := Evidence{Source: SrcAbout, Day: "2026-11-01"}
+	onboard := Evidence{Ref: "onboarding/workflow", Day: "2026-11-01"}
+	seed := Evidence{Source: "seed", Ref: "seed/persona/synth-s1", Day: "2026-11-01"}
+	chat := Evidence{Source: "S1", Ref: "chats/synth-c1", Day: "2026-11-01", Workspace: "project-alpha"}
+	histChat := chat
+	histChat.Era = EraHistory
+	noRef := Evidence{Day: "2026-11-01"}
+	cases := []struct {
+		name string
+		born string
+		ev   []Evidence
+		want bool
+	}{
+		{"about rows", ClaimBornAboutMe, []Evidence{about, aboutNoRef}, true},
+		{"about plus behaviour", ClaimBornAboutMe, []Evidence{about, chat}, false},
+		{"about plus history behaviour", ClaimBornAboutMe, []Evidence{about, histChat}, true},
+		{"only history rows", ClaimBornAboutMe, []Evidence{histChat}, false},
+		{"no rows", ClaimBornAboutMe, nil, false},
+		{"row of unknown channel", ClaimBornAboutMe, []Evidence{about, noRef}, false},
+		{"onboarding rows", ClaimBornOnboarding, []Evidence{onboard}, true},
+		{"onboarding row under about", ClaimBornAboutMe, []Evidence{onboard}, false},
+		{"seed rows", ClaimBornSeedConfirmed, []Evidence{seed}, true},
+		{"seed other rows", ClaimBornSeedOther, []Evidence{seed}, true},
+		{"seed plus behaviour", ClaimBornSeedConfirmed, []Evidence{seed, chat}, false},
+		{"no channel", "", []Evidence{about}, false},
+	}
+	for _, tc := range cases {
+		if got := ClaimBornRowsOnly(tc.born, tc.ev); got != tc.want {
+			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -409,7 +451,7 @@ func TestLegacyClaimsFields(t *testing.T) {
 			{Source: "S3", Ref: "agents/synth-a9", Day: "2026-11-03", Workspace: "project-beta", Chg: true, Era: EraHistory},
 		},
 	}
-	c, err := LegacyClaims(e, "", nil)
+	c, err := LegacyClaims(e, "")
 	if err != nil {
 		t.Fatal(err)
 	}
