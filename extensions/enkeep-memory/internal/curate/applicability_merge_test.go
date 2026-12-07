@@ -302,6 +302,7 @@ func TestApplicabilityMergeLeverageScopedAndShadowDiff(t *testing.T) {
 	mkLevEntry := func(id string, lv *entry.Leverage) *entry.Entry {
 		return &entry.Entry{
 			ID: id, Facet: entry.Interaction, Grain: entry.Action, Text: "Check rollout state first",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "WorkspaceAlpha"}},
 			Leverage: lv,
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-11-10", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user"}},
 		}
