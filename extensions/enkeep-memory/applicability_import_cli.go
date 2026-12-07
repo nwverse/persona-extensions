@@ -4,17 +4,21 @@ package main
 // applicability corrections ("not applicable here", "applies here too", their
 // revokes) and side-by-side pairs from a local input file into the state
 // directory's append-only applicability-corrections.jsonl and
-// applicability-pairs.jsonl. It has three modes:
+// applicability-pairs.jsonl:
 //
-//   - -dry-run: read only. Prints, for every entry of every touched group and
-//     every entry in the -expect file, whether it is carried in the main
-//     conversation before and after the batch, and the entries that differ
-//     from the expectation. Nothing is written.
-//   - write (no -dry-run): validates the whole batch first and writes nothing
-//     when any line is invalid; then appends the lines whose content id is not
-//     yet in the log, so a second run of the same input writes nothing.
-//   - -revoke <id> -reason <why>: appends one revoke line for an earlier event
-//     or pair. Nothing is ever edited or removed.
+//   - by default it only reads: it prints, for every entry of every touched
+//     group and every entry in the -expect file, whether it is carried in the
+//     main conversation before and after the batch, and the entries that
+//     differ from the expectation. Nothing is written (-dry-run says the same
+//     explicitly).
+//   - -apply validates the whole batch first and writes nothing when any line
+//     is invalid or any expectation does not hold; then appends the lines
+//     whose content id is not yet in the log, so a second run of the same
+//     input writes nothing.
+//   - -revoke <id> -reason <why> (with -apply to write) appends one revoke line
+//     for an earlier event or pair, a revoke included, so a mistaken revoke is
+//     undone by revoking it. A target that is already revoked writes nothing.
+//     Nothing is ever edited or removed.
 //
 // The input carries entry ids, labels, event fields and basis pointers only,
 // never entry bodies or anyone's words; unknown fields are rejected. The
@@ -26,6 +30,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -94,6 +99,7 @@ type applicabilityImportOpts struct {
 	InputPath    string
 	ExpectPath   string
 	DryRun       bool
+	Apply        bool
 	Revoke       string
 	Reason       string
 	BasisKind    string
@@ -168,25 +174,31 @@ func applicabilityImportCmd(args []string) error {
 	fs.StringVar(&o.StateDir, "state", "", "extension data directory (state.json and the applicability logs)")
 	fs.StringVar(&o.InputPath, "in", "", "local input file: {\"events\":[...],\"pairs\":[...]}")
 	fs.StringVar(&o.ExpectPath, "expect", "", "optional expectation file: {\"entries\":[{\"entry\":...,\"main\":\"shown|hidden\",\"cite\":bool}]}")
-	fs.BoolVar(&o.DryRun, "dry-run", false, "report before/after and mismatches without writing anything")
+	fs.BoolVar(&o.Apply, "apply", false, "write the batch or the revoke (without it the command only reports)")
+	fs.BoolVar(&o.DryRun, "dry-run", false, "only report (the default; kept for compatibility, cannot be combined with -apply)")
 	fs.StringVar(&o.Revoke, "revoke", "", "append a revoke for this event or pair id (instead of -in)")
 	fs.StringVar(&o.Reason, "reason", "", "short reason for -revoke (required with -revoke, at most 120 characters)")
 	fs.StringVar(&o.BasisKind, "basis-kind", "", "basis kind for -revoke (default: supervisor_relayed for user lines, draft_ruling for reading lines)")
 	fs.StringVar(&o.BasisRef, "basis-ref", "", "basis reference for -revoke (default: revoke/<id>)")
 	fs.StringVar(&o.BasisDay, "basis-day", "", "basis day YYYY-MM-DD for -revoke (default: today)")
 	fs.StringVar(&o.Day, "day", "", "matching day YYYY-MM-DD for the before/after report (default: today)")
-	fs.BoolVar(&o.LegacyGlobal, "legacy-global", false, "read every global scope as the old default fill (unstated) in the before/after report")
+	fs.BoolVar(&o.LegacyGlobal, "legacy-global", true, "read a global scope as the old default fill (unstated, so its source note is kept) in the before/after report; an entry marked as default-filled is always read so")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	rep, err := runApplicabilityImport(o)
-	if err != nil {
-		return err
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments %q: every option starts with -", fs.Args())
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	return enc.Encode(rep)
+	rep, runErr := runApplicabilityImport(o)
+	if rep != nil {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil && runErr == nil {
+			runErr = err
+		}
+	}
+	return runErr
 }
 
 func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportReport, error) {
@@ -194,6 +206,10 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	if dir == "" {
 		return nil, errors.New("-state is required (the extension data directory)")
 	}
+	if o.Apply && o.DryRun {
+		return nil, errors.New("-apply and -dry-run cannot be combined")
+	}
+	write := o.Apply
 	revoke := strings.TrimSpace(o.Revoke)
 	in := strings.TrimSpace(o.InputPath)
 	if (revoke == "") == (in == "") {
@@ -220,16 +236,24 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	labels := map[string]string{} // event/pair id -> label
 	entryOf := map[string]string{}
 	var pairEntries []string
+	var notes []string
+	touched := map[string]bool{}
 	if revoke != "" {
-		ev, pr, err := buildApplicabilityRevoke(o, revoke, at, now.Format("2006-01-02"), existing, existingPairs)
+		rv, err := buildApplicabilityRevoke(o, revoke, at, now.Format("2006-01-02"), existing, existingPairs)
 		if err != nil {
 			return nil, err
 		}
-		if ev != nil {
-			newEvents = append(newEvents, *ev)
+		if rv.event != nil {
+			newEvents = append(newEvents, *rv.event)
 		}
-		if pr != nil {
-			newPairs = append(newPairs, *pr)
+		if rv.pair != nil {
+			newPairs = append(newPairs, *rv.pair)
+		}
+		if rv.group != "" {
+			touched[rv.group] = true
+		}
+		if rv.note != "" {
+			notes = append(notes, rv.note)
 		}
 	} else {
 		spec, err := loadApplicabilityImportInput(in)
@@ -269,7 +293,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 
 	rep := &applicabilityImportReport{
 		Command:       "applicability-import",
-		Mode:          applicabilityImportMode(o.DryRun, revoke != ""),
+		Mode:          applicabilityImportMode(write, revoke != ""),
 		Day:           day,
 		Events:        []applicabilityImportEventRow{},
 		Pairs:         []applicabilityImportPairRow{},
@@ -278,6 +302,7 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		Mismatches:    []applicabilityImportMismatch{},
 		LogIssues:     len(logIssues),
 		PairIssues:    len(pairIssues),
+		Notes:         notes,
 	}
 	if o.LegacyGlobal {
 		rep.Notes = append(rep.Notes, "every global scope is read as the old default fill (unstated)")
@@ -321,7 +346,6 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	// Before/after in the main conversation for every entry of every touched
 	// group and every expected entry.
 	after := append(append([]settle.ApplicabilityLogEvent{}, existing...), toAdd...)
-	touched := map[string]bool{}
 	for _, ev := range newEvents {
 		touched[ev.Group] = true
 	}
@@ -386,9 +410,13 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		}
 	}
 
-	if o.DryRun {
+	if !write {
 		rep.Skipped = len(newEvents) + len(newPairs) - len(toAdd) - len(pairsToAdd)
 		return rep, nil
+	}
+	if len(rep.Mismatches) > 0 {
+		rep.Skipped = len(newEvents) + len(newPairs)
+		return rep, fmt.Errorf("%d expectation(s) do not hold; nothing was written", len(rep.Mismatches))
 	}
 	written, _, err := store.AppendApplicabilityCorrections(dir, toAdd)
 	if err != nil {
@@ -417,13 +445,13 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	return rep, nil
 }
 
-func applicabilityImportMode(dry, revoke bool) string {
+func applicabilityImportMode(write, revoke bool) string {
 	switch {
-	case revoke && dry:
+	case revoke && !write:
 		return "revoke_dry_run"
 	case revoke:
 		return "revoke"
-	case dry:
+	case !write:
 		return "dry_run"
 	}
 	return "write"
@@ -431,10 +459,12 @@ func applicabilityImportMode(dry, revoke bool) string {
 
 // applicabilityMainMatch is the reading an exit will make: take the entry's
 // group corrections from the log, compute the applicability, and match the
-// main conversation.
+// main conversation. A global scope that the entry marks as default-filled is
+// always read as unstated; legacyGlobal reads every other global so too,
+// which is the safe reading for entries from before that mark existed.
 func applicabilityMainMatch(e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day string) applicabilityMainResult {
 	corr, _ := settle.SelectApplicabilityCorrections(log, e.ID, applicabilityImportGroupOf)
-	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal, corr, nil))
+	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal || e.ScopeDefaulted, corr, nil))
 	m := settle.Match(app, settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -455,6 +485,9 @@ func loadApplicabilityImportInput(path string) (applicabilityImportInput, error)
 	if err := dec.Decode(&spec); err != nil {
 		return spec, fmt.Errorf("decode input: %w", err)
 	}
+	if err := applicabilityDecodeEnd(dec); err != nil {
+		return spec, fmt.Errorf("decode input: %w", err)
+	}
 	if len(spec.Events) == 0 && len(spec.Pairs) == 0 {
 		return spec, errors.New("input has no events and no pairs")
 	}
@@ -472,6 +505,9 @@ func loadApplicabilityImportExpect(path string) (applicabilityImportExpect, erro
 	if err := dec.Decode(&ex); err != nil {
 		return ex, fmt.Errorf("decode expect: %w", err)
 	}
+	if err := applicabilityDecodeEnd(dec); err != nil {
+		return ex, fmt.Errorf("decode expect: %w", err)
+	}
 	for i, row := range ex.Entries {
 		if strings.TrimSpace(row.Entry) == "" {
 			return ex, fmt.Errorf("expect row %d has no entry", i)
@@ -481,6 +517,16 @@ func loadApplicabilityImportExpect(path string) (applicabilityImportExpect, erro
 		}
 	}
 	return ex, nil
+}
+
+// applicabilityDecodeEnd refuses anything after the one JSON object a file
+// holds.
+func applicabilityDecodeEnd(dec *json.Decoder) error {
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("unexpected content after the JSON object")
+	}
+	return nil
 }
 
 // loadApplicabilityImportState reads state.json without writing anything.
@@ -501,8 +547,10 @@ func loadApplicabilityImportState(dir string) (*store.State, error) {
 // never gets written next to valid ones.
 func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing []settle.ApplicabilityLogEvent, labels, entryOf map[string]string) ([]settle.ApplicabilityLogEvent, []store.ApplicabilityPairEvent, error) {
 	byOf := map[string]settle.ApplicabilityLogBy{}
+	groupOf := map[string]string{}
 	for _, ev := range existing {
 		byOf[ev.ID] = ev.By
+		groupOf[ev.ID] = ev.Group
 	}
 	events := make([]settle.ApplicabilityLogEvent, 0, len(spec.Events))
 	var problems []string
@@ -540,8 +588,13 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 				problems = append(problems, name+": a reading cannot revoke a user line")
 				continue
 			}
+			if groupOf[ev.Revokes] != ev.Group {
+				problems = append(problems, name+": revokes a line of another entry group, which would never take effect")
+				continue
+			}
 		}
 		byOf[ev.ID] = ev.By
+		groupOf[ev.ID] = ev.Group
 		labels[ev.ID] = in.Label
 		entryOf[ev.ID] = entryID
 		events = append(events, ev)
@@ -583,15 +636,84 @@ func applicabilityInputName(i int, label string) string {
 	return fmt.Sprintf("line %d", i+1)
 }
 
+// applicabilityRevokeResult is what -revoke resolved to: one revoke line (or
+// none when the target is already revoked), the group whose entries the
+// report shows, and a note for the report.
+type applicabilityRevokeResult struct {
+	event *settle.ApplicabilityLogEvent
+	pair  *store.ApplicabilityPairEvent
+	group string
+	note  string
+}
+
+// applicabilityRevokeLine is the part of a log line the revoke fold needs.
+type applicabilityRevokeLine struct {
+	id      string
+	revokes string
+	revoke  bool
+	by      settle.ApplicabilityLogBy
+}
+
+// applicabilityRevokedIDs folds revokes from the end, like the replay: a
+// revoke that is itself revoked by a later effective revoke cancels nothing,
+// a revoke only reaches lines before it, and a reading revoke of a user line
+// has no effect. It returns the ids whose lines are revoked.
+func applicabilityRevokedIDs(lines []applicabilityRevokeLine) map[string]bool {
+	indices := map[string][]int{}
+	byOf := map[string]settle.ApplicabilityLogBy{}
+	for i, l := range lines {
+		indices[l.id] = append(indices[l.id], i)
+		if _, ok := byOf[l.id]; !ok {
+			byOf[l.id] = l.by
+		}
+	}
+	revoked := map[int]bool{}
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		if !l.revoke || revoked[i] {
+			continue
+		}
+		if l.by == settle.ApplicabilityByReading && byOf[l.revokes] == settle.ApplicabilityByUser {
+			continue
+		}
+		for _, ti := range indices[l.revokes] {
+			if ti < i {
+				revoked[ti] = true
+			}
+		}
+	}
+	out := map[string]bool{}
+	for i, l := range lines {
+		if revoked[i] {
+			out[l.id] = true
+		}
+	}
+	return out
+}
+
 // buildApplicabilityRevoke builds the single revoke line for -revoke: a
 // revoke_applicability for a correction id, or a revoke_pair for a pair id.
-// The revoke keeps the grade of the line it revokes.
-func buildApplicabilityRevoke(o applicabilityImportOpts, id, at, today string, existing []settle.ApplicabilityLogEvent, pairs []store.ApplicabilityPairEvent) (*settle.ApplicabilityLogEvent, *store.ApplicabilityPairEvent, error) {
+// The target may itself be a revoke, which undoes it. The revoke keeps the
+// grade of the line it revokes. A target that is already revoked yields no
+// line, so repeating the command on any later day writes nothing. When the
+// default basis reference would repeat an earlier line's content (the same
+// revoke written before and since undone), a counter is added to it so the
+// new line is not taken for the old one.
+func buildApplicabilityRevoke(o applicabilityImportOpts, id, at, today string, existing []settle.ApplicabilityLogEvent, pairs []store.ApplicabilityPairEvent) (applicabilityRevokeResult, error) {
+	var res applicabilityRevokeResult
 	reason := strings.TrimSpace(o.Reason)
 	if reason == "" {
-		return nil, nil, errors.New("-revoke needs -reason")
+		return res, errors.New("-revoke needs -reason")
 	}
-	basisFor := func(by settle.ApplicabilityLogBy) settle.ApplicabilityBasis {
+	present := map[string]bool{}
+	for _, ev := range existing {
+		present[ev.ID] = true
+	}
+	for _, pr := range pairs {
+		present[pr.ID] = true
+	}
+	explicitRef := strings.TrimSpace(o.BasisRef)
+	basisFor := func(by settle.ApplicabilityLogBy, attempt int) settle.ApplicabilityBasis {
 		kind := strings.TrimSpace(o.BasisKind)
 		if kind == "" {
 			kind = settle.BasisSupervisorRelayed
@@ -599,9 +721,12 @@ func buildApplicabilityRevoke(o applicabilityImportOpts, id, at, today string, e
 				kind = settle.BasisDraftRuling
 			}
 		}
-		ref := strings.TrimSpace(o.BasisRef)
+		ref := explicitRef
 		if ref == "" {
 			ref = "revoke/" + id
+			if attempt > 1 {
+				ref = fmt.Sprintf("%s/%d", ref, attempt)
+			}
 		}
 		day := strings.TrimSpace(o.BasisDay)
 		if day == "" {
@@ -609,45 +734,79 @@ func buildApplicabilityRevoke(o applicabilityImportOpts, id, at, today string, e
 		}
 		return settle.ApplicabilityBasis{Kind: kind, Ref: ref, Day: day}
 	}
-	for _, ev := range existing {
-		if ev.ID != id {
+	const maxAttempts = 100
+	for _, target := range existing {
+		if target.ID != id {
 			continue
 		}
-		if ev.Type == settle.ApplicabilityRevoke {
-			// A revoke of a revoke is valid for the replay, but restating the
-			// original line is clearer; keep the command to one meaning.
-			return nil, nil, fmt.Errorf("%s is itself a revoke; append the original correction again instead", id)
+		res.group = target.Group
+		var lines []applicabilityRevokeLine
+		for _, ev := range existing {
+			if ev.Group != target.Group || ev.By == settle.ApplicabilityByPeriodic {
+				continue
+			}
+			lines = append(lines, applicabilityRevokeLine{id: ev.ID, revokes: ev.Revokes, revoke: ev.Type == settle.ApplicabilityRevoke, by: ev.By})
 		}
-		rv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
-			At:      at,
-			Type:    settle.ApplicabilityRevoke,
-			Group:   ev.Group,
-			Revokes: id,
-			By:      ev.By,
-			Basis:   basisFor(ev.By),
-			Reason:  reason,
-		})
-		if r := settle.ValidateApplicabilityLogAppend(rv); r != "" {
-			return nil, nil, fmt.Errorf("revoke refused, nothing was written: %s", r)
+		if applicabilityRevokedIDs(lines)[id] {
+			res.note = id + " is already revoked; nothing to write"
+			return res, nil
 		}
-		return &rv, nil, nil
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			rv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+				At:      at,
+				Type:    settle.ApplicabilityRevoke,
+				Group:   target.Group,
+				Revokes: id,
+				By:      target.By,
+				Basis:   basisFor(target.By, attempt),
+				Reason:  reason,
+			})
+			if r := settle.ValidateApplicabilityLogAppend(rv); r != "" {
+				return res, fmt.Errorf("revoke refused, nothing was written: %s", r)
+			}
+			if !present[rv.ID] {
+				res.event = &rv
+				return res, nil
+			}
+			if explicitRef != "" {
+				break
+			}
+		}
+		return res, fmt.Errorf("a revoke of %s with this basis is already in the log; give a different -basis-ref", id)
 	}
-	for _, pr := range pairs {
-		if pr.ID != id || pr.Type != store.ApplicabilityPairType {
+	for _, target := range pairs {
+		if target.ID != id {
 			continue
 		}
-		rv := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
-			At:      at,
-			Type:    store.ApplicabilityPairRevokeType,
-			Revokes: id,
-			By:      pr.By,
-			Basis:   basisFor(pr.By),
-			Reason:  reason,
-		})
-		if r := store.ValidateApplicabilityPairEvent(rv); r != "" {
-			return nil, nil, fmt.Errorf("revoke refused, nothing was written: %s", r)
+		lines := make([]applicabilityRevokeLine, 0, len(pairs))
+		for _, pr := range pairs {
+			lines = append(lines, applicabilityRevokeLine{id: pr.ID, revokes: pr.Revokes, revoke: pr.Type == store.ApplicabilityPairRevokeType, by: pr.By})
 		}
-		return nil, &rv, nil
+		if applicabilityRevokedIDs(lines)[id] {
+			res.note = id + " is already revoked; nothing to write"
+			return res, nil
+		}
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			rv := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
+				At:      at,
+				Type:    store.ApplicabilityPairRevokeType,
+				Revokes: id,
+				By:      target.By,
+				Basis:   basisFor(target.By, attempt),
+				Reason:  reason,
+			})
+			if r := store.ValidateApplicabilityPairEvent(rv); r != "" {
+				return res, fmt.Errorf("revoke refused, nothing was written: %s", r)
+			}
+			if !present[rv.ID] {
+				res.pair = &rv
+				return res, nil
+			}
+			if explicitRef != "" {
+				break
+			}
+		}
+		return res, fmt.Errorf("a revoke of %s with this basis is already in the log; give a different -basis-ref", id)
 	}
-	return nil, nil, fmt.Errorf("%s is not an event or pair in the applicability logs", id)
+	return res, fmt.Errorf("%s is not an event or pair in the applicability logs", id)
 }

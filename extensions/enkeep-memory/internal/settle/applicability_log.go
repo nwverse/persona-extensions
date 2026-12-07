@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -105,6 +106,9 @@ type ApplicabilityLogEvent struct {
 type ApplicabilityLogIssue struct {
 	Line   int    `json:"line"`
 	Reason string `json:"reason"`
+	// Stopped marks a read that could not go past this line (a line longer
+	// than the reader's limit, or a read error): later lines were not seen.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // Error implements error.
@@ -130,14 +134,57 @@ func ApplicabilityLogEventID(ev ApplicabilityLogEvent) string {
 	return ApplicabilityLogIDPrefix + hex.EncodeToString(sum[:16])
 }
 
-// FinalizeApplicabilityLogEvent fills the format version (when unset) and the
-// content id. Callers build an event, finalize it, then append it.
+// FinalizeApplicabilityLogEvent normalizes the event, fills the format
+// version (when unset) and the content id. Callers build an event, finalize
+// it, then append it.
 func FinalizeApplicabilityLogEvent(ev ApplicabilityLogEvent) ApplicabilityLogEvent {
+	ev = NormalizeApplicabilityLogEvent(ev)
 	if ev.V == 0 {
 		ev.V = ApplicabilityLogVersion
 	}
 	ev.ID = ApplicabilityLogEventID(ev)
 	return ev
+}
+
+// NormalizeApplicabilityLogEvent returns the canonical spelling of an event:
+// surrounding spaces trimmed from every string, the dimension, the actor and
+// the place system in lower case. The same fact therefore always gets the
+// same content id. The group stays an opaque string apart from trimming.
+func NormalizeApplicabilityLogEvent(ev ApplicabilityLogEvent) ApplicabilityLogEvent {
+	ev.ID = strings.TrimSpace(ev.ID)
+	ev.At = strings.TrimSpace(ev.At)
+	ev.Group = strings.TrimSpace(ev.Group)
+	ev.Dimension = CorrectionDimension(strings.ToLower(strings.TrimSpace(string(ev.Dimension))))
+	ev.Actor = ActorRole(strings.ToLower(strings.TrimSpace(string(ev.Actor))))
+	ev.Revokes = strings.TrimSpace(ev.Revokes)
+	ev.Reason = strings.TrimSpace(ev.Reason)
+	ev.Basis = normalizeApplicabilityBasis(ev.Basis)
+	if ev.Place != nil {
+		p := Place{
+			System:  strings.ToLower(strings.TrimSpace(ev.Place.System)),
+			Space:   strings.TrimSpace(ev.Place.Space),
+			Project: strings.TrimSpace(ev.Place.Project),
+			Task:    strings.TrimSpace(ev.Place.Task),
+		}
+		ev.Place = &p
+	}
+	return ev
+}
+
+func normalizeApplicabilityBasis(b ApplicabilityBasis) ApplicabilityBasis {
+	b.Kind = strings.TrimSpace(b.Kind)
+	b.Source = strings.TrimSpace(b.Source)
+	b.Ref = strings.TrimSpace(b.Ref)
+	b.Day = strings.TrimSpace(b.Day)
+	return b
+}
+
+// applicabilityLogEventNormalized reports whether an event is already in its
+// canonical spelling.
+func applicabilityLogEventNormalized(ev ApplicabilityLogEvent) bool {
+	a, errA := json.Marshal(ev)
+	b, errB := json.Marshal(NormalizeApplicabilityLogEvent(ev))
+	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
 // ApplicabilityBasisKindAllowed reports whether a basis kind may back a line
@@ -176,6 +223,11 @@ func ValidateApplicabilityBasis(by ApplicabilityLogBy, b ApplicabilityBasis) str
 	if strings.TrimSpace(b.Ref) == "" {
 		return "missing required field: basis.ref"
 	}
+	if by == ApplicabilityByUser {
+		if reason := userBasisOrigin(b); reason != "" {
+			return reason
+		}
+	}
 	if !isISODay(strings.TrimSpace(b.Day)) {
 		return "basis.day must be YYYY-MM-DD"
 	}
@@ -185,19 +237,36 @@ func ValidateApplicabilityBasis(by ApplicabilityLogBy, b ApplicabilityBasis) str
 	return ""
 }
 
+// Sources and reference prefixes a user-grade basis may never point at: a
+// coding-session transcript (its "user" speaker is an agent or a relay, not
+// the user) and a draft ruling table (a reading, not the user's words).
+var (
+	userBasisRefusedSources = map[string]bool{"s3": true, "s4": true}
+	userBasisRefusedRefs    = []string{"agents/", "draft/"}
+)
+
+// userBasisOrigin refuses a user-grade basis whose source or reference is a
+// coding session or a draft, whatever kind it claims. It returns a reason, or
+// "" when the origin is acceptable.
+func userBasisOrigin(b ApplicabilityBasis) string {
+	if src := strings.ToLower(strings.TrimSpace(b.Source)); userBasisRefusedSources[src] {
+		return fmt.Sprintf("basis.source %q cannot back a user line", strings.TrimSpace(b.Source))
+	}
+	ref := strings.ToLower(strings.TrimSpace(b.Ref))
+	for _, prefix := range userBasisRefusedRefs {
+		if strings.HasPrefix(ref, prefix) {
+			return fmt.Sprintf("basis.ref under %q cannot back a user line", prefix)
+		}
+	}
+	return ""
+}
+
 func isISODay(s string) bool {
-	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+	if len(s) != 10 {
 		return false
 	}
-	for i, ch := range s {
-		if i == 4 || i == 7 {
-			continue
-		}
-		if ch < '0' || ch > '9' {
-			return false
-		}
-	}
-	return true
+	_, err := time.Parse("2006-01-02", s)
+	return err == nil
 }
 
 // ValidateApplicabilityLogEvent checks the line format of one event (what the
@@ -216,8 +285,11 @@ func ValidateApplicabilityLogEvent(ev ApplicabilityLogEvent) string {
 	if strings.TrimSpace(ev.ID) == "" {
 		return "missing required field: id"
 	}
-	if !strings.HasPrefix(ev.ID, ApplicabilityLogIDPrefix) {
-		return fmt.Sprintf("id must start with %q", ApplicabilityLogIDPrefix)
+	if ev.ID != strings.TrimSpace(ev.ID) {
+		return "id has surrounding spaces"
+	}
+	if !strings.HasPrefix(ev.ID, ApplicabilityLogIDPrefix) || len(ev.ID) == len(ApplicabilityLogIDPrefix) {
+		return fmt.Sprintf("id must be %q followed by a key", ApplicabilityLogIDPrefix)
 	}
 	if strings.TrimSpace(ev.At) == "" {
 		return "missing required field: at"
@@ -257,12 +329,22 @@ func ValidateApplicabilityLogEvent(ev ApplicabilityLogEvent) string {
 		if ev.Actor != "" {
 			return "a place event carries no actor"
 		}
+		if ev.All && ev.Place != nil {
+			return "a place event with all carries no place"
+		}
 		hasPlace := ev.Place != nil && !placeEmpty(*ev.Place)
 		if hasPlace == ev.All {
 			return "a place event names exactly one of place or all"
 		}
 		if hasPlace && strings.TrimSpace(ev.Place.System) == "" {
 			return "place.system is required"
+		}
+		if hasPlace && ev.By == ApplicabilityByReading && ev.Type == ApplicabilityHereToo &&
+			strings.TrimSpace(ev.Place.Space) == "" && strings.TrimSpace(ev.Place.Project) == "" && strings.TrimSpace(ev.Place.Task) == "" {
+			// A bare system root widens every place of that system and drops
+			// every source note there: the same reach as all, so a reading
+			// cannot do it either.
+			return "a reading cannot widen a whole system"
 		}
 	case CorrectionDimensionActor:
 		if ev.Place != nil {
@@ -295,6 +377,9 @@ func ValidateApplicabilityLogAppend(ev ApplicabilityLogEvent) string {
 	}
 	if ev.By == ApplicabilityByPeriodic {
 		return "periodic lines are suggestions and are not written to the correction log"
+	}
+	if !applicabilityLogEventNormalized(ev) {
+		return "event is not in canonical form (finalize it before appending)"
 	}
 	if want := ApplicabilityLogEventID(ev); ev.ID != want {
 		return fmt.Sprintf("id %q does not match the event content (want %q)", ev.ID, want)
@@ -344,7 +429,7 @@ func DecodeApplicabilityLog(r io.Reader) ([]ApplicabilityLogEvent, []Applicabili
 		events = append(events, ev)
 	}
 	if err := scanner.Err(); err != nil {
-		issues = append(issues, ApplicabilityLogIssue{Line: lineNo + 1, Reason: "scanner error: " + err.Error()})
+		issues = append(issues, ApplicabilityLogIssue{Line: lineNo + 1, Reason: "scanner error: " + err.Error(), Stopped: true})
 	}
 	return events, issues
 }
@@ -389,8 +474,9 @@ func SelectApplicabilityCorrections(events []ApplicabilityLogEvent, entryID stri
 	}
 	byID := make(map[string]ApplicabilityLogBy, len(events))
 	for _, ev := range events {
-		if _, seen := byID[ev.ID]; !seen {
-			byID[ev.ID] = ev.By
+		id := strings.TrimSpace(ev.ID)
+		if _, seen := byID[id]; !seen {
+			byID[id] = ev.By
 		}
 	}
 	var reading, user []ApplicabilityCorrection

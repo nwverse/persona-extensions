@@ -428,3 +428,93 @@ func TestApplicabilityUserBasisRefusesCodingSessionAndDraft(t *testing.T) {
 		t.Fatalf("reading draft basis refused: %s", r)
 	}
 }
+
+// Format: finalizing spells the same fact one way, so it gets one id; a line
+// that is not in that spelling, an empty place next to all, a bare or padded
+// id and a day that is not a calendar day are refused.
+func TestApplicabilityLogCanonicalForm(t *testing.T) {
+	plain := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	padded := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: " 2026-12-06T09:00:00Z ", Type: ApplicabilityNotHere, Group: " synth-g1 ",
+		Dimension: " Place ", Place: &Place{System: " Persona "}, By: ApplicabilityByUser,
+		Reason: plain.Reason, Basis: ApplicabilityBasis{Kind: " user_said ", Source: " S1 ", Ref: " chats/synth-main-1 ", Day: " 2026-12-06 ", N: plain.Basis.N},
+	})
+	if padded.ID != plain.ID || padded.Group != "synth-g1" || padded.Place.System != "persona" {
+		t.Fatalf("finalize must normalize: %+v vs %+v", padded, plain)
+	}
+	if r := ValidateApplicabilityLogAppend(padded); r != "" {
+		t.Fatalf("normalized event refused: %s", r)
+	}
+	actor := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T09:00:00Z", Type: ApplicabilityNotHere, Group: "synth-g1",
+		Dimension: CorrectionDimensionActor, Actor: " Worker ", By: ApplicabilityByUser, Basis: plain.Basis,
+	})
+	if actor.Actor != ActorWorker {
+		t.Fatalf("actor must be lower case: %q", actor.Actor)
+	}
+
+	raw := plain
+	raw.Place = &Place{System: "Persona"}
+	raw.ID = ApplicabilityLogEventID(raw)
+	if r := ValidateApplicabilityLogAppend(raw); !strings.Contains(r, "canonical") {
+		t.Fatalf("an event not in canonical form must be refused on append, got %q", r)
+	}
+
+	emptyPlaceAll := plain
+	emptyPlaceAll.Place = &Place{}
+	emptyPlaceAll.All = true
+	emptyPlaceAll = FinalizeApplicabilityLogEvent(emptyPlaceAll)
+	if r := ValidateApplicabilityLogEvent(emptyPlaceAll); r == "" {
+		t.Fatal("an empty place next to all must be refused")
+	}
+	for name, id := range map[string]string{"bare prefix": ApplicabilityLogIDPrefix, "padded": " " + plain.ID} {
+		ev := plain
+		ev.ID = id
+		if r := ValidateApplicabilityLogEvent(ev); r == "" {
+			t.Errorf("%s id accepted", name)
+		}
+	}
+	badDay := plain
+	badDay.Basis.Day = "9999-99-99"
+	if r := ValidateApplicabilityLogEvent(FinalizeApplicabilityLogEvent(badDay)); r == "" {
+		t.Fatal("a day that is not on the calendar must be refused")
+	}
+}
+
+// Format: a reading may widen to a concrete place under a system, never to a
+// bare system root (that drops every source note in the system).
+func TestApplicabilityReadingCannotWidenBareSystem(t *testing.T) {
+	bare := synthReadingHereToo("synth-g1", Place{System: SystemPersona}, "draft/synth-row-1")
+	if r := ValidateApplicabilityLogAppend(bare); !strings.Contains(r, "whole system") {
+		t.Fatalf("reading widening a bare system root: %q", r)
+	}
+	if r := ValidateApplicabilityLogAppend(synthReadingHereToo("synth-g1", Place{System: SystemPersona, Project: "project-alpha"}, "draft/synth-row-1")); r != "" {
+		t.Fatalf("reading widening a project refused: %s", r)
+	}
+	user := synthUserNotHere("synth-g1", Place{System: SystemPersona}, "chats/synth-main-1")
+	user.Type = ApplicabilityHereToo
+	if r := ValidateApplicabilityLogAppend(FinalizeApplicabilityLogEvent(user)); r != "" {
+		t.Fatalf("a user may widen a bare system root: %s", r)
+	}
+	// A reading narrowing at a bare system root stays allowed.
+	narrow := bare
+	narrow.Type = ApplicabilityNotHere
+	if r := ValidateApplicabilityLogAppend(FinalizeApplicabilityLogEvent(narrow)); r != "" {
+		t.Fatalf("a reading narrowing at a system root refused: %s", r)
+	}
+}
+
+// Selection: an id with stray spaces on a hand-made line still counts as the
+// user line a reading revoke points at.
+func TestSelectReadingRevokeOfPaddedUserID(t *testing.T) {
+	user := synthUserNotHere("synth-g1", Place{System: "persona"}, "chats/synth-main-1")
+	user.ID = " " + user.ID + " "
+	rv := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: ApplicabilityRevoke, Group: "synth-g1", Revokes: strings.TrimSpace(user.ID),
+		By: ApplicabilityByReading, Basis: ApplicabilityBasis{Kind: BasisDraftRuling, Ref: "draft/synth-r", Day: "2026-12-06"},
+	})
+	_, stats := SelectApplicabilityCorrections([]ApplicabilityLogEvent{user, rv}, "synth-g1", nil)
+	if stats.ReadingRevokesUser != 1 || stats.Selected != 1 {
+		t.Fatalf("stats = %+v", stats)
+	}
+}

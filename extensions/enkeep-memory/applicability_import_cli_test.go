@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -77,24 +79,25 @@ func readingBasis(ref string) map[string]any {
 	return map[string]any{"kind": "draft_ruling", "ref": ref, "day": "2026-12-06"}
 }
 
-// synthImportInput mirrors the one-off batch of design 3.5 with synthetic ids.
+// synthImportInput is a synthetic one-off batch: narrowings, a reshaped
+// main-conversation rule, reading narrowings and two side-by-side pairs.
 func synthImportInput() map[string]any {
 	persona := map[string]any{"system": "persona"}
 	return map[string]any{
 		"events": []map[string]any{
-			{"label": "#60", "entry": "synth-60", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "user", "basis": userBasis("chats/synth-main-u1")},
-			{"label": "#69", "entry": "synth-69", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "user", "basis": userBasis("chats/synth-main-u2")},
-			{"label": "#51", "entry": "synth-51", "type": "not_applicable_here", "dimension": "place", "all": true, "by": "user", "basis": userBasis("chats/synth-main-u3")},
-			{"label": "#51", "entry": "synth-51", "type": "applies_here_too", "dimension": "place", "place": map[string]any{"system": "persona", "task": "chats/synth-task-51"}, "by": "user", "basis": userBasis("chats/synth-main-u3")},
-			{"label": "#51", "entry": "synth-51", "type": "not_applicable_here", "dimension": "actor", "all": true, "by": "user", "basis": userBasis("chats/synth-main-u3")},
-			{"label": "#51", "entry": "synth-51", "type": "applies_here_too", "dimension": "actor", "actor": "worker", "by": "user", "basis": userBasis("chats/synth-main-u3")},
-			{"label": "#55", "entry": "synth-55", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "reading", "basis": readingBasis("draft/synth-row-55")},
-			{"label": "#62", "entry": "synth-62", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-62")},
-			{"label": "#84", "entry": "synth-84", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-84")},
+			{"label": "seed-narrow-a", "entry": "synth-60", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "user", "basis": userBasis("chats/synth-main-u1")},
+			{"label": "seed-narrow-b", "entry": "synth-69", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "user", "basis": userBasis("chats/synth-main-u2")},
+			{"label": "main-reshape", "entry": "synth-51", "type": "not_applicable_here", "dimension": "place", "all": true, "by": "user", "basis": userBasis("chats/synth-main-u3")},
+			{"label": "main-reshape", "entry": "synth-51", "type": "applies_here_too", "dimension": "place", "place": map[string]any{"system": "persona", "task": "chats/synth-task-51"}, "by": "user", "basis": userBasis("chats/synth-main-u3")},
+			{"label": "main-reshape", "entry": "synth-51", "type": "not_applicable_here", "dimension": "actor", "all": true, "by": "user", "basis": userBasis("chats/synth-main-u3")},
+			{"label": "main-reshape", "entry": "synth-51", "type": "applies_here_too", "dimension": "actor", "actor": "worker", "by": "user", "basis": userBasis("chats/synth-main-u3")},
+			{"label": "seed-reading-narrow", "entry": "synth-55", "type": "not_applicable_here", "dimension": "place", "place": persona, "by": "reading", "basis": readingBasis("draft/synth-row-55")},
+			{"label": "worker-reading-a", "entry": "synth-62", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-62")},
+			{"label": "worker-reading-b", "entry": "synth-84", "type": "not_applicable_here", "dimension": "actor", "actor": "worker", "by": "reading", "basis": readingBasis("draft/synth-row-84")},
 		},
 		"pairs": []map[string]any{
-			{"label": "#12/#74", "a": "synth-12", "b": "synth-74", "by": "reading", "basis": readingBasis("draft/synth-pair-1")},
-			{"label": "#58/#70", "a": "synth-58", "b": "synth-70", "by": "reading", "basis": readingBasis("draft/synth-pair-2")},
+			{"label": "pair-a", "a": "synth-12", "b": "synth-74", "by": "reading", "basis": readingBasis("draft/synth-pair-1")},
+			{"label": "pair-b", "a": "synth-58", "b": "synth-70", "by": "reading", "basis": readingBasis("draft/synth-pair-2")},
 		},
 	}
 }
@@ -238,7 +241,7 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 	fixedImportClock(t)
 	dir := buildApplicabilityImportFixture(t)
 	in := writeSynthJSON(t, synthImportInput())
-	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: in})
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: in})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +274,7 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 
 	// A later run of the same input: nothing new.
 	applicabilityImportNow = func() time.Time { return time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC) }
-	rep2, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: in})
+	rep2, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: in})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +313,7 @@ func TestApplicabilityImportTwiceWritesOnce(t *testing.T) {
 func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 	fixedImportClock(t)
 	dir := buildApplicabilityImportFixture(t)
-	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: writeSynthJSON(t, synthImportInput())})
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, synthImportInput())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +340,7 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 		t.Fatal("a dry revoke wrote to the log")
 	}
 
-	rv, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: target, Reason: "synthetic: speaker mislabelled"})
+	rv, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: target, Reason: "synthetic: speaker mislabelled"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +355,7 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 		t.Fatalf("synth-60 must be carried again after the revoke: %+v", r)
 	}
 
-	again, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: target, Reason: "synthetic: speaker mislabelled"})
+	again, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: target, Reason: "synthetic: speaker mislabelled"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +363,7 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 		t.Fatalf("repeating a revoke wrote %d lines", again.Written)
 	}
 
-	prv, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: pairID, Reason: "synthetic: not a pair"})
+	prv, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: pairID, Reason: "synthetic: not a pair"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,10 +379,10 @@ func TestApplicabilityImportRevokeOnlyAppends(t *testing.T) {
 	if stateAfter, _ := os.ReadFile(filepath.Join(dir, "state.json")); !bytes.Equal(stateBefore, stateAfter) {
 		t.Fatal("state.json changed")
 	}
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: "ac-synth-unknown", Reason: "x"}); err == nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: "ac-synth-unknown", Reason: "x"}); err == nil {
 		t.Fatal("revoking an unknown id must fail")
 	}
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: target}); err == nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: target}); err == nil {
 		t.Fatal("a revoke without a reason must fail")
 	}
 }
@@ -413,6 +416,18 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 			delete(e, "place")
 			e["all"] = true
 		},
+		"user said from a coding-session source": func(in map[string]any) {
+			in["events"].([]map[string]any)[1]["basis"] = map[string]any{"kind": "user_said", "source": "S3", "ref": "chats/synth-x", "day": "2026-12-06"}
+		},
+		"user said from an agents ref": func(in map[string]any) {
+			in["events"].([]map[string]any)[1]["basis"] = map[string]any{"kind": "user_said", "source": "S1", "ref": "agents/synth-host/s1", "day": "2026-12-06"}
+		},
+		"user said from a draft ref": func(in map[string]any) {
+			in["events"].([]map[string]any)[1]["basis"] = map[string]any{"kind": "user_said", "ref": "draft/synth-row-x", "day": "2026-12-06"}
+		},
+		"reading widens a whole system": func(in map[string]any) {
+			in["events"].([]map[string]any)[6]["type"] = "applies_here_too"
+		},
 		"unknown entry": func(in map[string]any) {
 			in["events"].([]map[string]any)[0]["entry"] = "synth-not-in-state"
 		},
@@ -431,7 +446,7 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 			before := snapshotTree(t, dir)
 			in := synthImportInput()
 			mutate(in)
-			if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: writeSynthJSON(t, in)}); err == nil {
+			if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, in)}); err == nil {
 				t.Fatal("batch accepted, want refused")
 			}
 			if after := snapshotTree(t, dir); after != before {
@@ -442,7 +457,7 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 
 	// A reading revoke of a user line already in the log is refused too.
 	dir := buildApplicabilityImportFixture(t)
-	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: writeSynthJSON(t, synthImportInput())})
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, synthImportInput())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,11 +466,35 @@ func TestApplicabilityImportRefusesWholeBatch(t *testing.T) {
 		"entry": "synth-60", "type": "revoke_applicability", "revokes": userID, "by": "reading", "basis": readingBasis("draft/synth-row-60"),
 	}}}
 	logBefore, _ := os.ReadFile(store.ApplicabilityCorrectionsPath(dir))
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: writeSynthJSON(t, bad)}); err == nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, bad)}); err == nil {
 		t.Fatal("a reading revoke of a user line must be refused")
 	}
 	if logAfter, _ := os.ReadFile(store.ApplicabilityCorrectionsPath(dir)); !bytes.Equal(logBefore, logAfter) {
 		t.Fatal("a refused revoke wrote to the log")
+	}
+
+	// A revoke that names a line of another entry group would never take
+	// effect, so it is refused.
+	cross := map[string]any{"events": []map[string]any{{
+		"entry": "synth-69", "type": "revoke_applicability", "revokes": userID, "by": "user", "basis": userBasis("chats/synth-main-u9"),
+	}}}
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, cross)}); err == nil {
+		t.Fatal("a revoke across entry groups must be refused")
+	}
+	// Anything after the one JSON object in the input is refused.
+	raw, err := json.Marshal(synthImportInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailing := filepath.Join(t.TempDir(), "trailing.json")
+	if err := os.WriteFile(trailing, append(raw, []byte(` {"events":[]}`)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: trailing}); err == nil {
+		t.Fatal("trailing content after the input object must be refused")
+	}
+	if logAfter, _ := os.ReadFile(store.ApplicabilityCorrectionsPath(dir)); !bytes.Equal(logBefore, logAfter) {
+		t.Fatal("a refused batch wrote to the log")
 	}
 }
 
@@ -486,14 +525,14 @@ func TestApplicabilityImportLeavesFactCorrectionReadersUnchanged(t *testing.T) {
 	}
 	raw1, read1, card1 := snapshot()
 
-	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: writeSynthJSON(t, synthImportInput())})
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, synthImportInput())})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: rep.Events[0].ID, Reason: "synthetic"}); err != nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Events[0].ID, Reason: "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Revoke: rep.Pairs[0].ID, Reason: "synthetic"}); err != nil {
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Pairs[0].ID, Reason: "synthetic"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -697,5 +736,92 @@ func TestApplicabilityImportRevokeOfRevoke(t *testing.T) {
 	all, _, _ := store.LoadApplicabilityPairs(dir)
 	if active := store.ActiveApplicabilityPairs(all); len(active) != 2 {
 		t.Fatalf("both pairs must be active again: %+v", active)
+	}
+}
+
+func synthImportLevelEntry(id, value, ref string) *entry.Entry {
+	return &entry.Entry{
+		ID: id, Facet: entry.Persona, Grain: entry.Action, Type: "career.level",
+		Text:    "Synthetic slot entry " + id,
+		Subject: "self", Predicate: "career.level", Target: value,
+		Status: entry.Stable, First: "2026-12-01", Last: "2026-12-04",
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: ref, Day: "2026-12-01", N: 2, Who: entry.WhoSelf, Role: "user"}},
+	}
+}
+
+// The shadow settlement report and the history lane's slot settlement read
+// corrections.jsonl only: an import, a revoke and a pair revoke leave both of
+// their results byte-identical.
+func TestApplicabilityImportLeavesShadowAndHistoryReadersUnchanged(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.S.Entries["synth-level-1"] = synthImportLevelEntry("synth-level-1", "L1", "chats/synth-fact-unit")
+	st.S.Entries["synth-level-2"] = synthImportLevelEntry("synth-level-2", "L2", "chats/synth-fact-unit-2")
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	snapshot := func() (shadow, hist []byte) {
+		t.Helper()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := curate.Defaults()
+		cfg.SettleV2 = curate.SettleV2Shadow
+		c := &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Now: func() time.Time { return fixed }}
+		rep, err := c.RunSettleV2("2026-12-07", &store.Run{ID: "synth-run", Kind: "daily", Period: "2026-12-07", Counts: map[string]int{}})
+		if err != nil || rep == nil {
+			t.Fatalf("shadow report: rep=%v err=%v", rep, err)
+		}
+		if len(rep.Slots) == 0 {
+			t.Fatal("the shadow report must cover the synthetic slot")
+		}
+		shadow, _ = json.Marshal(rep)
+
+		corrections, _, err := store.LoadCorrections(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(st.S.Entries))
+		for id := range st.S.Entries {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		population := make([]*entry.Entry, 0, len(ids))
+		for _, id := range ids {
+			population = append(population, st.S.Entries[id])
+		}
+		p := &history.UnitProjection{AsOf: "2026-12-07", Entries: []*entry.Entry{
+			synthImportLevelEntry("synth-hist-1", "L1", "chats/synth-fact-unit"),
+			synthImportLevelEntry("synth-hist-2", "L3", "chats/synth-hist-unit"),
+		}}
+		history.SettleUnitProjection(p, population, corrections, "2026-12-07", nil)
+		hist, _ = json.Marshal(p)
+		return shadow, hist
+	}
+	shadow1, hist1 := snapshot()
+
+	rep, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, InputPath: writeSynthJSON(t, synthImportInput())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Events[0].ID, Reason: "synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, Apply: true, Revoke: rep.Pairs[0].ID, Reason: "synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+
+	shadow2, hist2 := snapshot()
+	if !bytes.Equal(shadow1, shadow2) {
+		t.Fatalf("the shadow settlement report changed:\nbefore %s\nafter  %s", shadow1, shadow2)
+	}
+	if !bytes.Equal(hist1, hist2) {
+		t.Fatalf("the history slot settlement changed:\nbefore %s\nafter  %s", hist1, hist2)
 	}
 }

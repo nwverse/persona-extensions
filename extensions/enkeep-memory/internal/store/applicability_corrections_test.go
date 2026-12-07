@@ -1,8 +1,8 @@
 package store
 
 // Synthetic, offline tests for the applicability correction and pair files
-// (applicability_corrections.go), including the five-step replay of design
-// 3.4. Every id, group, place and reference is an invented placeholder.
+// (applicability_corrections.go), including a five-step replay over the file.
+// Every id, group, place and reference is an invented placeholder.
 
 import (
 	"bytes"
@@ -382,8 +382,8 @@ func replayFromFile(t *testing.T, dir string, e *entry.Entry, s settle.SessionFa
 	return out, m
 }
 
-// Design 3.4, the five-step replay over the file, on a synthetic entry with
-// the shape of a legacy-import global rule.
+// The five-step replay over the file, on a synthetic entry with the shape of a
+// legacy-import global rule.
 func TestApplicabilityReplayFiveSteps(t *testing.T) {
 	dir := t.TempDir()
 	factRaw, factRead := seedFactCorrections(t, dir)
@@ -411,6 +411,9 @@ func TestApplicabilityReplayFiveSteps(t *testing.T) {
 	}
 	file2 := readFileOrEmpty(t, path)
 	mustPerm0600(t, path)
+	if raw, read := factCorrectionsSnapshot(t, dir); !bytes.Equal(raw, factRaw) || !bytes.Equal(read, factRead) {
+		t.Fatal("step 2: corrections.jsonl or its readers changed")
+	}
 
 	// Step 3: A revoke: the result is byte-identical to step 1.
 	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{synthApplicabilityRevoke(narrow, "relay/synth-60")}); err != nil {
@@ -600,4 +603,161 @@ func TestApplicabilityAppendAfterTornTail(t *testing.T) {
 	if len(issues) != 1 || issues[0].Line != 2 {
 		t.Fatalf("the torn line must be the only issue: %+v", issues)
 	}
+}
+
+// Store: a write that fails half way is cut back, so the file keeps exactly
+// its earlier bytes and the next append reads cleanly.
+func TestApplicabilityAppendFailedWriteIsCutBack(t *testing.T) {
+	dir := t.TempDir()
+	first := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{first}); err != nil {
+		t.Fatal(err)
+	}
+	before := readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))
+	old := applicabilityAppendWrite
+	applicabilityAppendWrite = func(f *os.File, b []byte) (int, error) {
+		n, _ := f.Write(b[:len(b)/2])
+		return n, fmt.Errorf("synthetic: device full")
+	}
+	next := synthApplicabilityEvent("synth-g2", settle.Place{System: "persona"}, "chats/synth-main-2")
+	written, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{next})
+	applicabilityAppendWrite = old
+	if err == nil || len(written) != 0 {
+		t.Fatalf("a failed write must report an error and nothing written: written=%v err=%v", written, err)
+	}
+	if !bytes.Equal(before, readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))) {
+		t.Fatal("a failed write left bytes behind")
+	}
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{next}); err != nil {
+		t.Fatal(err)
+	}
+	events, issues, err := LoadApplicabilityCorrections(dir)
+	if err != nil || len(issues) != 0 || len(events) != 2 {
+		t.Fatalf("after the retry: events=%d issues=%+v err=%v", len(events), issues, err)
+	}
+}
+
+// Store: when the file cannot be read to its end (a line longer than the
+// reader's limit), the ids after it are unknown, so an append is refused
+// rather than risking a duplicate or a missed grade check.
+func TestApplicabilityAppendRefusesUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	long := append(bytes.Repeat([]byte("x"), 1<<20+16), '\n')
+	if err := os.WriteFile(ApplicabilityCorrectionsPath(dir), long, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	if _, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err == nil {
+		t.Fatal("an append over a file that cannot be read to its end must be refused")
+	}
+	if !bytes.Equal(long, readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir))) {
+		t.Fatal("a refused append changed the file")
+	}
+}
+
+// Store: many writers appending the same fact at once leave exactly one line.
+func TestApplicabilityAppendConcurrentSameID(t *testing.T) {
+	dir := t.TempDir()
+	ev := synthApplicabilityEvent("synth-g1", settle.Place{System: "persona"}, "chats/synth-main-1")
+	pair := synthPair(t, "synth-g2", "synth-g3")
+	const workers = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	writtenEv, writtenPair := 0, 0
+	errs := make(chan error, 2*workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a, _, err := AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev})
+			if err != nil {
+				errs <- err
+				return
+			}
+			b, _, err := AppendApplicabilityPairs(dir, []ApplicabilityPairEvent{pair})
+			if err != nil {
+				errs <- err
+				return
+			}
+			mu.Lock()
+			writtenEv += len(a)
+			writtenPair += len(b)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if writtenEv != 1 || writtenPair != 1 {
+		t.Fatalf("written: events %d pairs %d, want 1 and 1", writtenEv, writtenPair)
+	}
+	if n := bytes.Count(readFileOrEmpty(t, ApplicabilityCorrectionsPath(dir)), []byte("\n")); n != 1 {
+		t.Fatalf("log lines = %d, want 1", n)
+	}
+	if n := bytes.Count(readFileOrEmpty(t, ApplicabilityPairsPath(dir)), []byte("\n")); n != 1 {
+		t.Fatalf("pair lines = %d, want 1", n)
+	}
+}
+
+// Pairs: the reader skips and reports every unreadable or invalid line and
+// keeps the rest; the line checks refuse each malformed shape.
+func TestApplicabilityPairsTolerantReadAndShapes(t *testing.T) {
+	good := synthPair(t, "synth-g1", "synth-g2")
+	goodLine, err := json.Marshal(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsorted := good
+	unsorted.A, unsorted.B = good.B, good.A
+	lines := []string{
+		string(goodLine),
+		`{"v":1,"id":"ap-x",`,
+		strings.Replace(string(goodLine), `"v":1`, `"v":2`, 1),
+		strings.Replace(string(goodLine), `"type":"pair"`, `"type":"merge"`, 1),
+		"",
+		strings.Replace(string(goodLine), `"by":"reading"`, `"by":"tool"`, 1),
+		mustJSON(t, unsorted),
+		strings.Replace(string(goodLine), `"id":"`+good.ID+`"`, `"id":"ap-"`, 1),
+	}
+	events, issues := DecodeApplicabilityPairs(strings.NewReader(strings.Join(lines, "\n") + "\n"))
+	if len(events) != 1 || events[0].ID != good.ID {
+		t.Fatalf("events = %+v", events)
+	}
+	got := []int{}
+	for _, is := range issues {
+		got = append(got, is.Line)
+	}
+	if fmt.Sprint(got) != "[2 3 4 6 7 8]" {
+		t.Fatalf("issue lines = %v (%+v)", got, issues)
+	}
+
+	shapes := map[string]func(*ApplicabilityPairEvent){
+		"no version":          func(e *ApplicabilityPairEvent) { e.V = 0 },
+		"no at":               func(e *ApplicabilityPairEvent) { e.At = "" },
+		"pair with revokes":   func(e *ApplicabilityPairEvent) { e.Revokes = "ap-x" },
+		"revoke with groups":  func(e *ApplicabilityPairEvent) { e.Type = ApplicabilityPairRevokeType; e.Revokes = "ap-x" },
+		"revoke without id":   func(e *ApplicabilityPairEvent) { e.Type = ApplicabilityPairRevokeType; e.A, e.B = "", "" },
+		"user from a draft":   func(e *ApplicabilityPairEvent) { e.By = settle.ApplicabilityByUser },
+		"long reason":         func(e *ApplicabilityPairEvent) { e.Reason = strings.Repeat("r", settle.MaxApplicabilityReasonRunes+1) },
+		"padded id":           func(e *ApplicabilityPairEvent) { e.ID = " " + e.ID },
+		"user from a session": func(e *ApplicabilityPairEvent) { e.By = settle.ApplicabilityByUser; e.Basis = settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S3", Ref: "agents/synth", Day: "2026-12-06"} },
+	}
+	for name, f := range shapes {
+		ev := good
+		f(&ev)
+		if r := ValidateApplicabilityPairEvent(ev); r == "" {
+			t.Errorf("%s: accepted, want refused", name)
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

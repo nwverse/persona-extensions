@@ -47,9 +47,11 @@ func ApplicabilityPairsPath(dir string) string {
 
 // AppendApplicabilityCorrections validates every event first (nothing is
 // written when any event is invalid), drops events whose id is already in the
-// batch or in the file, and appends the rest under one lock. The file is
-// created 0600 and an existing file is tightened to 0600. It returns the ids
-// written and the ids skipped as already present, in input order.
+// batch or in the file, and appends the rest under one lock. A reading revoke
+// of a user line (in the file or earlier in the batch) refuses the whole
+// batch. The file is created 0600 and an existing file is tightened to 0600.
+// It returns the ids written and the ids skipped as already present, in input
+// order.
 func AppendApplicabilityCorrections(dir string, evs []settle.ApplicabilityLogEvent) (written, skipped []string, err error) {
 	written, skipped = []string{}, []string{}
 	if len(evs) == 0 {
@@ -60,17 +62,18 @@ func AppendApplicabilityCorrections(dir string, evs []settle.ApplicabilityLogEve
 			return written, skipped, fmt.Errorf("store: applicability correction %d invalid: %s", i, reason)
 		}
 	}
-	ids := make([]string, len(evs))
-	lines := make([][]byte, len(evs))
+	batch := make([]jsonlLine, len(evs))
 	for i, ev := range evs {
 		var buf bytes.Buffer
 		if err := settle.EncodeApplicabilityLogEvent(&buf, ev); err != nil {
 			return written, skipped, err
 		}
-		ids[i] = ev.ID
-		lines[i] = buf.Bytes()
+		batch[i] = jsonlLine{id: ev.ID, by: ev.By, line: buf.Bytes()}
+		if ev.Type == settle.ApplicabilityRevoke {
+			batch[i].revokes = ev.Revokes
+		}
 	}
-	return appendJSONLDedup(dir, ApplicabilityCorrectionsFile, ids, lines, applicabilityCorrectionIDs)
+	return appendJSONLDedup(dir, ApplicabilityCorrectionsFile, batch, applicabilityCorrectionIndex)
 }
 
 // LoadApplicabilityCorrections reads the log in append order. A missing file
@@ -89,13 +92,30 @@ func LoadApplicabilityCorrections(dir string) ([]settle.ApplicabilityLogEvent, [
 	return events, issues, nil
 }
 
-func applicabilityCorrectionIDs(r io.Reader) map[string]bool {
-	events, _ := settle.DecodeApplicabilityLog(r)
-	ids := make(map[string]bool, len(events))
-	for _, ev := range events {
-		ids[ev.ID] = true
+// applicabilityCorrectionIndex maps every readable line's id to its grade. A
+// read that stopped early is an error: the ids after it are unknown, so
+// neither deduplication nor the grade check could be trusted.
+func applicabilityCorrectionIndex(r io.Reader) (map[string]settle.ApplicabilityLogBy, error) {
+	events, issues := settle.DecodeApplicabilityLog(r)
+	if err := stoppedRead(issues); err != nil {
+		return nil, err
 	}
-	return ids
+	idx := make(map[string]settle.ApplicabilityLogBy, len(events))
+	for _, ev := range events {
+		if _, ok := idx[strings.TrimSpace(ev.ID)]; !ok {
+			idx[strings.TrimSpace(ev.ID)] = ev.By
+		}
+	}
+	return idx, nil
+}
+
+func stoppedRead(issues []settle.ApplicabilityLogIssue) error {
+	for _, is := range issues {
+		if is.Stopped {
+			return fmt.Errorf("line %d: %s", is.Line, is.Reason)
+		}
+	}
+	return nil
 }
 
 // Pair record types.
@@ -140,16 +160,24 @@ func ApplicabilityPairEventID(ev ApplicabilityPairEvent) string {
 	return ApplicabilityPairIDPrefix + hex.EncodeToString(sum[:16])
 }
 
-// FinalizeApplicabilityPairEvent sorts the pair, fills the version and the
-// content id.
+// FinalizeApplicabilityPairEvent trims every string, sorts the pair, fills
+// the version and the content id.
 func FinalizeApplicabilityPairEvent(ev ApplicabilityPairEvent) ApplicabilityPairEvent {
 	if ev.V == 0 {
 		ev.V = settle.ApplicabilityLogVersion
 	}
+	ev.At = strings.TrimSpace(ev.At)
+	ev.Type = strings.TrimSpace(ev.Type)
 	ev.A, ev.B = strings.TrimSpace(ev.A), strings.TrimSpace(ev.B)
 	if ev.B < ev.A {
 		ev.A, ev.B = ev.B, ev.A
 	}
+	ev.Revokes = strings.TrimSpace(ev.Revokes)
+	ev.Reason = strings.TrimSpace(ev.Reason)
+	ev.Basis.Kind = strings.TrimSpace(ev.Basis.Kind)
+	ev.Basis.Source = strings.TrimSpace(ev.Basis.Source)
+	ev.Basis.Ref = strings.TrimSpace(ev.Basis.Ref)
+	ev.Basis.Day = strings.TrimSpace(ev.Basis.Day)
 	ev.ID = ApplicabilityPairEventID(ev)
 	return ev
 }
@@ -163,8 +191,8 @@ func ValidateApplicabilityPairEvent(ev ApplicabilityPairEvent) string {
 	case ev.V < 0 || ev.V > settle.ApplicabilityLogVersion:
 		return fmt.Sprintf("unsupported version %d", ev.V)
 	}
-	if !strings.HasPrefix(ev.ID, ApplicabilityPairIDPrefix) {
-		return fmt.Sprintf("id must start with %q", ApplicabilityPairIDPrefix)
+	if ev.ID != strings.TrimSpace(ev.ID) || !strings.HasPrefix(ev.ID, ApplicabilityPairIDPrefix) || len(ev.ID) == len(ApplicabilityPairIDPrefix) {
+		return fmt.Sprintf("id must be %q followed by a key", ApplicabilityPairIDPrefix)
 	}
 	if strings.TrimSpace(ev.At) == "" {
 		return "missing required field: at"
@@ -231,35 +259,37 @@ func DecodeApplicabilityPairs(r io.Reader) ([]ApplicabilityPairEvent, []settle.A
 		events = append(events, ev)
 	}
 	if err := scanner.Err(); err != nil {
-		issues = append(issues, settle.ApplicabilityLogIssue{Line: lineNo + 1, Reason: "scanner error: " + err.Error()})
+		issues = append(issues, settle.ApplicabilityLogIssue{Line: lineNo + 1, Reason: "scanner error: " + err.Error(), Stopped: true})
 	}
 	return events, issues
 }
 
 // AppendApplicabilityPairs validates every pair line first, then appends the
-// ones whose id is not yet present, like AppendApplicabilityCorrections.
+// ones whose id is not yet present, like AppendApplicabilityCorrections; a
+// reading revoke_pair of a user line refuses the whole batch.
 func AppendApplicabilityPairs(dir string, evs []ApplicabilityPairEvent) (written, skipped []string, err error) {
 	written, skipped = []string{}, []string{}
 	if len(evs) == 0 {
 		return written, skipped, nil
 	}
-	ids := make([]string, len(evs))
-	lines := make([][]byte, len(evs))
+	batch := make([]jsonlLine, len(evs))
 	for i, ev := range evs {
 		if reason := ValidateApplicabilityPairEvent(ev); reason != "" {
 			return written, skipped, fmt.Errorf("store: applicability pair %d invalid: %s", i, reason)
 		}
-		if want := ApplicabilityPairEventID(ev); ev.ID != want {
-			return written, skipped, fmt.Errorf("store: applicability pair %d id does not match its content", i)
+		if FinalizeApplicabilityPairEvent(ev) != ev {
+			return written, skipped, fmt.Errorf("store: applicability pair %d is not in canonical form or its id does not match its content", i)
 		}
 		b, err := json.Marshal(ev)
 		if err != nil {
 			return written, skipped, fmt.Errorf("store: encode applicability pair %d: %w", i, err)
 		}
-		ids[i] = ev.ID
-		lines[i] = append(b, '\n')
+		batch[i] = jsonlLine{id: ev.ID, by: ev.By, line: append(b, '\n')}
+		if ev.Type == ApplicabilityPairRevokeType {
+			batch[i].revokes = ev.Revokes
+		}
 	}
-	return appendJSONLDedup(dir, ApplicabilityPairsFile, ids, lines, applicabilityPairIDs)
+	return appendJSONLDedup(dir, ApplicabilityPairsFile, batch, applicabilityPairIndex)
 }
 
 // LoadApplicabilityPairs reads the pair record in append order. A missing file
@@ -277,41 +307,90 @@ func LoadApplicabilityPairs(dir string) ([]ApplicabilityPairEvent, []settle.Appl
 	return events, issues, nil
 }
 
-// ActiveApplicabilityPairs folds the pair record: pair lines minus the ones a
-// later revoke_pair names, deduplicated by id, in first-appearance order.
+// ActiveApplicabilityPairs folds the pair record in file order: pair lines
+// minus the ones an effective revoke_pair after them names, deduplicated by
+// id, in first-appearance order. Revokes resolve from the end like the
+// correction replay, so a revoke of a revoke brings its pair back. A reading
+// revoke of a user line has no effect.
 func ActiveApplicabilityPairs(evs []ApplicabilityPairEvent) []ApplicabilityPairEvent {
-	revoked := map[string]bool{}
+	indices := make(map[string][]int, len(evs))
+	byOf := make(map[string]settle.ApplicabilityLogBy, len(evs))
+	for i, ev := range evs {
+		id := strings.TrimSpace(ev.ID)
+		if id == "" {
+			continue
+		}
+		indices[id] = append(indices[id], i)
+		if _, ok := byOf[id]; !ok {
+			byOf[id] = ev.By
+		}
+	}
+	revoked := map[int]bool{}
 	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Type == ApplicabilityPairRevokeType {
-			revoked[strings.TrimSpace(evs[i].Revokes)] = true
+		ev := evs[i]
+		if ev.Type != ApplicabilityPairRevokeType || revoked[i] {
+			continue
+		}
+		target := strings.TrimSpace(ev.Revokes)
+		if ev.By == settle.ApplicabilityByReading && byOf[target] == settle.ApplicabilityByUser {
+			continue
+		}
+		for _, ti := range indices[target] {
+			if ti < i {
+				revoked[ti] = true
+			}
 		}
 	}
 	seen := map[string]bool{}
 	out := make([]ApplicabilityPairEvent, 0)
-	for _, ev := range evs {
-		if ev.Type != ApplicabilityPairType || revoked[ev.ID] || seen[ev.ID] {
+	for i, ev := range evs {
+		id := strings.TrimSpace(ev.ID)
+		if ev.Type != ApplicabilityPairType || revoked[i] || seen[id] {
 			continue
 		}
-		seen[ev.ID] = true
+		seen[id] = true
 		out = append(out, ev)
 	}
 	return out
 }
 
-func applicabilityPairIDs(r io.Reader) map[string]bool {
-	events, _ := DecodeApplicabilityPairs(r)
-	ids := make(map[string]bool, len(events))
-	for _, ev := range events {
-		ids[ev.ID] = true
+func applicabilityPairIndex(r io.Reader) (map[string]settle.ApplicabilityLogBy, error) {
+	events, issues := DecodeApplicabilityPairs(r)
+	if err := stoppedRead(issues); err != nil {
+		return nil, err
 	}
-	return ids
+	idx := make(map[string]settle.ApplicabilityLogBy, len(events))
+	for _, ev := range events {
+		if _, ok := idx[strings.TrimSpace(ev.ID)]; !ok {
+			idx[strings.TrimSpace(ev.ID)] = ev.By
+		}
+	}
+	return idx, nil
 }
 
-// appendJSONLDedup appends lines whose id is neither earlier in the batch nor
-// already in the file. The in-process mutex (keyed by the absolute file path)
-// and an advisory flock on the file serialize writers, so concurrent appends
-// never lose or interleave lines and the id check sees every earlier write.
-func appendJSONLDedup(dir, name string, ids []string, lines [][]byte, existing func(io.Reader) map[string]bool) (written, skipped []string, err error) {
+// jsonlLine is one encoded line of a batch with what the append checks need:
+// its id, its grade, and the id it revokes ("" when it is not a revoke).
+type jsonlLine struct {
+	id      string
+	by      settle.ApplicabilityLogBy
+	revokes string
+	line    []byte
+}
+
+// applicabilityAppendWrite writes the batch to the open file; tests replace it
+// to simulate a failing write.
+var applicabilityAppendWrite = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+
+// appendJSONLDedup appends the lines whose id is neither earlier in the batch
+// nor already in the file. The in-process mutex (keyed by the absolute file
+// path) and an advisory flock on the file serialize writers, so concurrent
+// appends never lose or interleave lines and the id check sees every earlier
+// write. Under the same lock a reading revoke of a user line, in the file or
+// earlier in the batch, refuses the whole batch. A file whose last line was
+// left without its newline by an interrupted writer gets one before the batch,
+// and a failed write is cut back to the size the file had, so a torn line
+// never swallows a valid one.
+func appendJSONLDedup(dir, name string, batch []jsonlLine, index func(io.Reader) (map[string]settle.ApplicabilityLogBy, error)) (written, skipped []string, err error) {
 	written, skipped = []string{}, []string{}
 	if strings.TrimSpace(dir) == "" {
 		return written, skipped, errors.New("store: state directory is empty")
@@ -345,25 +424,60 @@ func appendJSONLDedup(dir, name string, ids []string, lines [][]byte, existing f
 		_ = f.Close()
 	}()
 
+	info, err := f.Stat()
+	if err != nil {
+		return written, skipped, fmt.Errorf("store: stat %s: %w", name, err)
+	}
+	origSize := info.Size()
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return written, skipped, fmt.Errorf("store: rewind %s: %w", name, err)
 	}
-	present := existing(f)
+	present, err := index(f)
+	if err != nil {
+		return written, skipped, fmt.Errorf("store: read %s: %w", name, err)
+	}
+
+	known := make(map[string]settle.ApplicabilityLogBy, len(present)+len(batch))
+	for id, by := range present {
+		known[id] = by
+	}
+	for i, ln := range batch {
+		if ln.revokes != "" && ln.by == settle.ApplicabilityByReading && known[strings.TrimSpace(ln.revokes)] == settle.ApplicabilityByUser {
+			return written, skipped, fmt.Errorf("store: %s line %d: a reading cannot revoke a user line; nothing was written", name, i)
+		}
+		if _, ok := known[ln.id]; !ok {
+			known[ln.id] = ln.by
+		}
+	}
 
 	var out bytes.Buffer
-	for i, id := range ids {
-		if present[id] {
-			skipped = append(skipped, id)
+	seen := make(map[string]bool, len(batch))
+	for _, ln := range batch {
+		if _, ok := present[ln.id]; ok || seen[ln.id] {
+			skipped = append(skipped, ln.id)
 			continue
 		}
-		present[id] = true
-		out.Write(lines[i])
-		written = append(written, id)
+		seen[ln.id] = true
+		out.Write(ln.line)
+		written = append(written, ln.id)
 	}
 	if out.Len() == 0 {
 		return written, skipped, nil
 	}
-	if _, err := f.Write(out.Bytes()); err != nil {
+	payload := out.Bytes()
+	if origSize > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, origSize-1); err != nil {
+			return []string{}, skipped, fmt.Errorf("store: read the end of %s: %w", name, err)
+		}
+		if last[0] != '\n' {
+			payload = append([]byte{'\n'}, payload...)
+		}
+	}
+	if _, err := applicabilityAppendWrite(f, payload); err != nil {
+		if terr := f.Truncate(origSize); terr != nil {
+			return []string{}, skipped, fmt.Errorf("store: append %s: %w (cutting back the partial write failed: %v)", name, err, terr)
+		}
 		return []string{}, skipped, fmt.Errorf("store: append %s: %w", name, err)
 	}
 	if err := f.Sync(); err != nil {
