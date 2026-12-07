@@ -1,0 +1,531 @@
+package entry
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// The expected values in this file are written by hand from the claims v1
+// format rules; the golden ids in testdata/claims are computed independently
+// (see the "how" field there). Nothing is recorded from the implementation.
+
+type claimsGoldenFile struct {
+	Keys []struct {
+		Name      string   `json:"name"`
+		Day       string   `json:"day"`
+		Key       ClaimKey `json:"key"`
+		Sit       string   `json:"sit"`
+		Exc       string   `json:"exc"`
+		Canonical string   `json:"canonical"`
+		ID        string   `json:"id"`
+		Names     []string `json:"names"`
+	} `json:"keys"`
+	Conds []struct {
+		Sit string `json:"sit"`
+		Exc string `json:"exc"`
+		C   string `json:"c"`
+	} `json:"conds"`
+	Seen []struct {
+		Evidence []Evidence `json:"evidence"`
+		Seen     string     `json:"seen"`
+	} `json:"seen"`
+}
+
+func loadClaimsGolden(t *testing.T) claimsGoldenFile {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "claims", "key_ids.json"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	var g claimsGoldenFile
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatalf("decode golden: %v", err)
+	}
+	if len(g.Keys) < 5 {
+		t.Fatalf("golden needs at least 5 key samples, has %d", len(g.Keys))
+	}
+	return g
+}
+
+func TestClaimKeyGolden(t *testing.T) {
+	g := loadClaimsGolden(t)
+	for _, tc := range g.Keys {
+		t.Run(tc.Name, func(t *testing.T) {
+			k := tc.Key
+			k.C = ClaimCond(tc.Sit, tc.Exc)
+			nk, names := NormalizeClaimKey(k, tc.Day)
+			if got := string(CanonicalClaimKey(nk)); got != tc.Canonical {
+				t.Fatalf("canonical\n got %s\nwant %s", got, tc.Canonical)
+			}
+			if got := ClaimGroupID(nk); got != tc.ID {
+				t.Fatalf("id got %s want %s", got, tc.ID)
+			}
+			if !reflect.DeepEqual(names, tc.Names) {
+				t.Fatalf("names got %q want %q", names, tc.Names)
+			}
+			// Normalizing twice is a no-op, so a stored key re-hashes to its id.
+			again, _ := NormalizeClaimKey(nk, tc.Day)
+			if ClaimGroupID(again) != tc.ID {
+				t.Fatalf("normalization is not idempotent")
+			}
+		})
+	}
+}
+
+func TestClaimCondGolden(t *testing.T) {
+	g := loadClaimsGolden(t)
+	for _, tc := range g.Conds {
+		if got := ClaimCond(tc.Sit, tc.Exc); got != tc.C {
+			t.Fatalf("ClaimCond(%q,%q) = %q want %q", tc.Sit, tc.Exc, got, tc.C)
+		}
+	}
+	// The two cells are kept apart: moving text from one to the other changes the hash.
+	if ClaimCond("a", "b") == ClaimCond("ab", "") {
+		t.Fatalf("situation and exception must not run together")
+	}
+}
+
+func TestClaimsSeenGolden(t *testing.T) {
+	g := loadClaimsGolden(t)
+	for _, tc := range g.Seen {
+		if got := ClaimsSeenDigest(tc.Evidence); got != tc.Seen {
+			t.Fatalf("seen got %s want %s", got, tc.Seen)
+		}
+	}
+}
+
+func TestClaimName(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"  Project   Alpha ", "project alpha"},
+		{"project\talpha", "project alpha"},
+		{"Cafe\u0301", "caf\u00e9"},
+		{"caf\u00e9", "caf\u00e9"},
+		{"   ", ""},
+		{"SYNTH-Space  One", "synth-space one"},
+	}
+	for _, tc := range cases {
+		if got := ClaimName(tc.in); got != tc.want {
+			t.Fatalf("ClaimName(%q) = %q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestClaimRefKind(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"chats/synth-c1", "chats"},
+		{"seed/persona/synth-1", "seed/persona"},
+		{"SEED/legacy-platform/x/y", "SEED/legacy-platform"},
+		{"agents/synth-a1/items/3", "agents"},
+		{"bare", "bare"},
+		{"", ""},
+		{" chats/synth-c2 ", "chats"},
+	}
+	for _, tc := range cases {
+		if got := ClaimRefKind(tc.in); got != tc.want {
+			t.Fatalf("ClaimRefKind(%q) = %q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func compactJSON(t *testing.T, s string) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := json.Compact(&b, []byte(s)); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	return b.String()
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(b)
+}
+
+var alphaKey = ClaimKey{Sc: []ClaimScope{{K: ScopeProject, N: "Project-Alpha"}}, Ss: ClaimStated, R: ReachProject}
+
+func userRow(sp, ws string) ClaimCoord {
+	return ClaimCoord{S: "S1", Sp: sp, Ws: ws, Cls: string(SessionDirectHuman), Ro: "user"}
+}
+
+// sampleObservations is the hand-built sequence behind sampleClaimsJSON.
+func sampleObservations(t *testing.T) []ClaimObs {
+	t.Helper()
+	mk := func(k ClaimKey, sit, exc, unit, day string, chg bool, rows ...ClaimCoord) ClaimObs {
+		o, err := NewClaimObs(k, sit, exc, unit, day, chg, rows)
+		if err != nil {
+			t.Fatalf("NewClaimObs: %v", err)
+		}
+		return o
+	}
+	globalKey := ClaimKey{Sc: []ClaimScope{{K: ScopeGlobal}}, Ss: ClaimStated, D: true, T: &ClaimTime{Lt: true}}
+	return []ClaimObs{
+		mk(alphaKey, "", "", "chats/synth-c1", "2026-12-01", true,
+			userRow("", "project-alpha"), userRow("", "project-alpha"), userRow("space-one", "project-alpha")),
+		mk(alphaKey, "", "", "chats/synth-c2", "2026-12-03", false, userRow("", "project-alpha")),
+		mk(alphaKey, "", "", "chats/synth-c1", "2026-12-05", false, userRow("space-one", "project-alpha")),
+		mk(globalKey, "", "", "chats/synth-main", "2026-12-02", false, userRow("", "")),
+	}
+}
+
+const sampleClaimsJSON = `{"v":1,"seen":"","g":[
+ {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user","a":"2026-12-02","z":"2026-12-02","l":1}],
+  "u":[{"r":"chats/synth-main","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]},
+ {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-03","l":3},
+       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-05","l":2}],
+  "u":[{"r":"chats/synth-c1","o":2,"x":[[0,2],[1,2]],"a":"2026-12-01","z":"2026-12-05","cg":"2026-12-01"},
+       {"r":"chats/synth-c2","o":1,"x":[[0,1]],"a":"2026-12-03","z":"2026-12-03"}],
+  "cg":"2026-12-01"}]}`
+
+func TestClaimsObserveShapeAndPatchReplay(t *testing.T) {
+	c := NewClaims()
+	var patches []ClaimObs
+	for _, o := range sampleObservations(t) {
+		p, err := c.Observe(o)
+		if err != nil {
+			t.Fatalf("Observe: %v", err)
+		}
+		patches = append(patches, p)
+	}
+	if got, want := mustJSON(t, c), compactJSON(t, sampleClaimsJSON); got != want {
+		t.Fatalf("claims\n got %s\nwant %s", got, want)
+	}
+	// Only a sighting that opens a group carries the key; later ones are bare increments.
+	if patches[0].K == nil || patches[1].K != nil || patches[2].K != nil || patches[3].K == nil {
+		t.Fatalf("patch keys: %v %v %v %v", patches[0].K, patches[1].K, patches[2].K, patches[3].K)
+	}
+	if patches[0].SN == nil || patches[1].SN != nil {
+		t.Fatalf("names travel with the opening patch only")
+	}
+	// Replaying the patches gives the same bytes as writing directly.
+	r := NewClaims()
+	for _, p := range patches {
+		if err := r.Apply(p); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+	}
+	if got, want := mustJSON(t, r), mustJSON(t, c); got != want {
+		t.Fatalf("replay differs\n got %s\nwant %s", got, want)
+	}
+	// Patches survive a JSON round trip (they go through the event log).
+	r2 := NewClaims()
+	for _, p := range patches {
+		var back ClaimObs
+		if err := json.Unmarshal([]byte(mustJSON(t, p)), &back); err != nil {
+			t.Fatalf("decode patch: %v", err)
+		}
+		if err := r2.Apply(back); err != nil {
+			t.Fatalf("Apply decoded: %v", err)
+		}
+	}
+	if mustJSON(t, r2) != mustJSON(t, c) {
+		t.Fatalf("replay through JSON differs")
+	}
+	// The group sighting count is the unit sightings, not the evidence lines.
+	g := c.Group("g1-fca40251e319362b")
+	if g == nil || g.Sightings() != 3 || g.Lines() != 5 {
+		t.Fatalf("sightings/lines wrong: %+v", g)
+	}
+}
+
+func TestClaimsApplyRejects(t *testing.T) {
+	c := NewClaims()
+	o, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", "2026-12-01", false, []ClaimCoord{userRow("", "project-alpha")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := o
+	bare.K = nil
+	if err := c.Apply(bare); err == nil {
+		t.Fatalf("a bare increment for an unknown group must be refused")
+	}
+	wrong := o
+	wrong.G = "g1-0000000000000000"
+	if err := c.Apply(wrong); err == nil {
+		t.Fatalf("a key that does not hash to the group id must be refused")
+	}
+	if _, err := NewClaimObs(alphaKey, "", "", "", "2026-12-01", false, []ClaimCoord{userRow("", "x")}); err == nil {
+		t.Fatalf("an observation without a unit must be refused")
+	}
+	if _, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", "2026-12-01", false, nil); err == nil {
+		t.Fatalf("an observation without rows must be refused")
+	}
+	if _, err := NewClaimObs(alphaKey, "", "", "chats/synth-c1", "", false, []ClaimCoord{userRow("", "x")}); err == nil {
+		t.Fatalf("an observation without a day must be refused")
+	}
+}
+
+func TestClaimObsTaskCoordinate(t *testing.T) {
+	// A located row does not carry the unit; an unlocated row does, and so does
+	// every row of a one-off group (the unit is its task node).
+	o, err := NewClaimObs(alphaKey, "", "", "agents/synth-a1", "2026-12-01", false,
+		[]ClaimCoord{{S: "S3", Ws: "project-alpha"}, {S: "S3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Rows[0].T != "" || o.Rows[1].T != "agents/synth-a1" || o.Rows[0].RK != "agents" {
+		t.Fatalf("rows: %+v", o.Rows)
+	}
+	oneOff := ClaimKey{Sc: []ClaimScope{{K: ScopeProject, N: "project-alpha"}}, Ss: ClaimStated, R: ReachOneOff}
+	o, err = NewClaimObs(oneOff, "", "", "agents/synth-a1", "2026-12-01", false, []ClaimCoord{{S: "S3", Ws: "project-alpha"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Rows[0].T != "agents/synth-a1" {
+		t.Fatalf("one-off row must carry the unit: %+v", o.Rows[0])
+	}
+}
+
+func TestClaimsForgetUnit(t *testing.T) {
+	c := NewClaims()
+	for _, o := range sampleObservations(t) {
+		if _, err := c.Observe(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed, err := c.ForgetUnit("chats/synth-c1")
+	if err != nil || !changed {
+		t.Fatalf("forget c1: changed=%v err=%v", changed, err)
+	}
+	want := `{"v":1,"seen":"","g":[
+ {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user","a":"2026-12-02","z":"2026-12-02","l":1}],
+  "u":[{"r":"chats/synth-main","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]},
+ {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-03","z":"2026-12-03","l":1}],
+  "u":[{"r":"chats/synth-c2","o":1,"x":[[0,1]],"a":"2026-12-03","z":"2026-12-03"}]}]}`
+	if got := mustJSON(t, c); got != compactJSON(t, want) {
+		t.Fatalf("after forget c1\n got %s\nwant %s", got, compactJSON(t, want))
+	}
+	if changed, _ := c.ForgetUnit("chats/synth-unknown"); changed {
+		t.Fatalf("forgetting an absent unit changes nothing")
+	}
+	if _, err := c.ForgetUnit("chats/synth-c2"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Group("g1-fca40251e319362b") != nil || len(c.G) != 1 {
+		t.Fatalf("a group with no units and no truncated sightings is deleted: %s", mustJSON(t, c))
+	}
+}
+
+func TestClaimsForgetLegacyGroup(t *testing.T) {
+	e := legacySampleEntry(3)
+	c, err := LegacyClaims(e, ClaimBornAboutMe, func(Evidence) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.G[0].Tr != 1 {
+		t.Fatalf("tr = Count - unit sightings = 3 - 2 = 1, got %d", c.G[0].Tr)
+	}
+	if _, err := c.ForgetUnit("chats/synth-about"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.G) != 1 || !c.G[0].Dg || len(c.G[0].U) != 0 || len(c.G[0].P) != 0 {
+		t.Fatalf("a legacy group with truncated sightings is kept and degraded: %s", mustJSON(t, c))
+	}
+	e2 := legacySampleEntry(2)
+	c2, _ := LegacyClaims(e2, ClaimBornAboutMe, func(Evidence) bool { return true })
+	if _, err := c2.ForgetUnit("chats/synth-about"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c2.G) != 0 {
+		t.Fatalf("a legacy group with no units and tr 0 is deleted: %s", mustJSON(t, c2))
+	}
+}
+
+func legacySampleEntry(count int) *Entry {
+	return &Entry{
+		ID:        "synth-legacy-1",
+		Count:     count,
+		Origin:    SelfReport,
+		Scopes:    []Scope{{Kind: ScopeGlobal}},
+		Situation: "回复用户时",
+		Evidence: []Evidence{
+			{Source: "S1", Ref: "chats/synth-about", Day: "2026-11-01", SessionClass: SessionDirectHuman, Role: "user", Quote: "synthetic line one"},
+			{Source: "S1", Ref: "chats/synth-about", Day: "2026-11-02", SessionClass: SessionDirectHuman, Role: "user"},
+		},
+	}
+}
+
+func TestLegacyClaimsBornChannel(t *testing.T) {
+	// All rows from the channel and tr 0: the host channel is written.
+	e := legacySampleEntry(2)
+	c, err := LegacyClaims(e, ClaimBornAboutMe, func(Evidence) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"v":1,"seen":"` + ClaimsSeenDigest(e.Evidence) + `","g":[
+ {"id":"g1-8a2574efd503dff8","k":{"sc":[{"k":"global"}],"ss":"legacy","b":"about_me","c":"813806c3269a3ce9"},"sit":"回复用户时",
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-about","cls":"direct_human","ro":"user","a":"2026-11-01","z":"2026-11-02","l":2}],
+  "u":[{"r":"chats/synth-about","o":2,"x":[[0,2]],"a":"2026-11-01","z":"2026-11-02"}]}]}`
+	if got := mustJSON(t, c); got != compactJSON(t, want) {
+		t.Fatalf("legacy\n got %s\nwant %s", got, compactJSON(t, want))
+	}
+
+	// Counter-example (review 12, point 1): an about-me host merged with a
+	// behaviour sighting in project W. Not every row is from the channel, so b
+	// stays empty and the group cannot read as a channel global.
+	mixed := legacySampleEntry(3)
+	mixed.Evidence = append(mixed.Evidence, Evidence{Source: "S1", Ref: "chats/synth-w", Day: "2026-11-05", Workspace: "project-w", SessionClass: SessionDirectHuman, Role: "user"})
+	fromAboutMe := func(ev Evidence) bool { return ev.Ref == "chats/synth-about" }
+	c2, err := LegacyClaims(mixed, ClaimBornAboutMe, fromAboutMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.G[0].K.B != "" || c2.G[0].ID != "g1-04a6cb3c6cd8eade" {
+		t.Fatalf("mixed legacy group must not carry the channel: %s", mustJSON(t, c2))
+	}
+	// tr > 0 also withholds the channel even when every kept row is from it.
+	c3, _ := LegacyClaims(legacySampleEntry(5), ClaimBornAboutMe, func(Evidence) bool { return true })
+	if c3.G[0].K.B != "" || c3.G[0].Tr != 3 {
+		t.Fatalf("truncated legacy group must not carry the channel: %s", mustJSON(t, c3))
+	}
+	// A nil predicate never grants the channel.
+	c4, _ := LegacyClaims(legacySampleEntry(2), ClaimBornAboutMe, nil)
+	if c4.G[0].K.B != "" {
+		t.Fatalf("nil predicate must not grant the channel")
+	}
+}
+
+func TestLegacyClaimsFields(t *testing.T) {
+	e := &Entry{
+		ID:        "synth-legacy-2",
+		Count:     1,
+		Scopes:    []Scope{{Kind: ScopeProject, Name: "Project-Beta"}},
+		Leverage:  &Leverage{Reach: ReachOneOff, Horizon: "weeks"},
+		ValidFrom: "2026-10-01",
+		ValidTo:   "2026-12-31",
+		Exception: "on release days",
+		Evidence: []Evidence{
+			{Source: "S3", Ref: "agents/synth-a9", Day: "2026-11-03", Workspace: "project-beta", Chg: true, Era: EraHistory},
+		},
+	}
+	c, err := LegacyClaims(e, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.G[0]
+	if g.K.Ss != ClaimLegacy || g.K.R != ReachOneOff || g.K.T == nil || g.K.T.F != "" || g.K.T.U != "2026-12-31" || g.K.T.H != "weeks" {
+		t.Fatalf("legacy key: %+v %+v", g.K, g.K.T)
+	}
+	if g.K.C != ClaimCond("", "on release days") || g.Exc != "on release days" {
+		t.Fatalf("legacy cond: %+v", g)
+	}
+	if len(g.P) != 1 || g.P[0].T != "agents/synth-a9" || g.P[0].Era != EraHistory || g.U[0].Cg != "2026-11-03" || g.Cg != "2026-11-03" {
+		t.Fatalf("legacy coordinates: %s", mustJSON(t, c))
+	}
+	if !reflect.DeepEqual(g.SN, []string{"Project-Beta"}) {
+		t.Fatalf("legacy names: %q", g.SN)
+	}
+}
+
+func TestMergeClaims(t *testing.T) {
+	a := NewClaims()
+	b := NewClaims()
+	obs := sampleObservations(t)
+	if _, err := a.Observe(obs[0]); err != nil {
+		t.Fatal(err)
+	}
+	o2, err := NewClaimObs(ClaimKey{Sc: []ClaimScope{{K: ScopeProject, N: "project-alpha"}}, Ss: ClaimStated, R: ReachProject}, "", "",
+		"chats/synth-c2", "2026-12-03", false, []ClaimCoord{userRow("space-two", "project-alpha"), userRow("", "project-alpha")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Observe(o2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Observe(obs[3]); err != nil {
+		t.Fatal(err)
+	}
+	m, err := MergeClaims(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"v":1,"seen":"","g":[
+ {"id":"g1-261d9914bd528ae3","k":{"sc":[{"k":"global"}],"ss":"stated","d":true,"t":{"lt":true}},
+  "p":[{"s":"S1","rk":"chats","t":"chats/synth-main","cls":"direct_human","ro":"user","a":"2026-12-02","z":"2026-12-02","l":1}],
+  "u":[{"r":"chats/synth-main","o":1,"x":[[0,1]],"a":"2026-12-02","z":"2026-12-02"}]},
+ {"id":"g1-fca40251e319362b","k":{"sc":[{"k":"project","n":"project-alpha"}],"ss":"stated","r":"project"},"sn":["Project-Alpha"],
+  "p":[{"s":"S1","rk":"chats","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-03","l":3},
+       {"s":"S1","rk":"chats","sp":"space-one","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-01","z":"2026-12-01","l":1},
+       {"s":"S1","rk":"chats","sp":"space-two","ws":"project-alpha","cls":"direct_human","ro":"user","a":"2026-12-03","z":"2026-12-03","l":1}],
+  "u":[{"r":"chats/synth-c1","o":1,"x":[[0,2],[1,1]],"a":"2026-12-01","z":"2026-12-01","cg":"2026-12-01"},
+       {"r":"chats/synth-c2","o":1,"x":[[0,1],[2,1]],"a":"2026-12-03","z":"2026-12-03"}],
+  "cg":"2026-12-01"}]}`
+	if got := mustJSON(t, m); got != compactJSON(t, want) {
+		t.Fatalf("merge\n got %s\nwant %s", got, compactJSON(t, want))
+	}
+	// Merge does not alias its inputs.
+	if _, err := m.ForgetUnit("chats/synth-c1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.G[0].U) != 1 {
+		t.Fatalf("merge aliased the input groups")
+	}
+	// Merge with nil keeps the other side.
+	if m2, err := MergeClaims(nil, b); err != nil || mustJSON(t, m2) != mustJSON(t, b) {
+		t.Fatalf("merge with nil: %v", err)
+	}
+}
+
+func TestClaimsReadableFor(t *testing.T) {
+	ev := []Evidence{{Source: "S1", Ref: "chats/synth-c1", Day: "2026-12-01"}}
+	c := NewClaims()
+	c.Seen = ClaimsSeenDigest(ev)
+	if ok, why := c.ReadableFor(ev); !ok || why != "" {
+		t.Fatalf("matching seen: %v %q", ok, why)
+	}
+	// An older version appended a row: the digest moves and the groups are not trusted.
+	ev2 := append(append([]Evidence{}, ev...), Evidence{Source: "S1", Ref: "chats/synth-c1", Day: "2026-12-02"})
+	if ok, why := c.ReadableFor(ev2); ok || why != ClaimsUnreadableSeen {
+		t.Fatalf("stale seen: %v %q", ok, why)
+	}
+	newer := &Claims{V: ClaimsVersion + 1, Seen: c.Seen}
+	if ok, why := newer.ReadableFor(ev); ok || why != ClaimsUnreadableVersion {
+		t.Fatalf("newer version: %v %q", ok, why)
+	}
+	var none *Claims
+	if ok, why := none.ReadableFor(ev); ok || why != ClaimsUnreadableAbsent {
+		t.Fatalf("absent: %v %q", ok, why)
+	}
+}
+
+func TestClaimUnitStoreInline(t *testing.T) {
+	var s ClaimUnitStore = InlineClaimUnits{}
+	c := NewClaims()
+	if err := s.LoadUnits(c); err != nil {
+		t.Fatalf("inline load: %v", err)
+	}
+	if err := s.StoreUnits(c); err != nil {
+		t.Fatalf("inline store: %v", err)
+	}
+	c.UX = "claims-v1/synth"
+	if err := s.LoadUnits(c); err == nil {
+		t.Fatalf("inline store cannot load an externalized unit layer")
+	}
+	if _, err := c.ForgetUnit("chats/synth-c1"); err == nil {
+		t.Fatalf("forget must refuse while the unit layer is not loaded")
+	}
+	if _, err := MergeClaims(c, NewClaims()); err == nil {
+		t.Fatalf("merge must refuse while the unit layer is not loaded")
+	}
+}
+
+func TestClaimsJSONRoundTrip(t *testing.T) {
+	var c Claims
+	if err := json.Unmarshal([]byte(compactJSON(t, sampleClaimsJSON)), &c); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustJSON(t, &c); got != compactJSON(t, sampleClaimsJSON) {
+		t.Fatalf("round trip changed bytes:\n%s", got)
+	}
+}
