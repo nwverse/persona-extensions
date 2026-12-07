@@ -199,7 +199,7 @@ func mapReadErr(err error) error {
 		case wire.KBErrorCodeNotFound:
 			return ErrNotFound
 		case "bad_request", "forbidden", "refused", "conversation_deleted", wire.ErrorCodePermissionDenied:
-			return fmt.Errorf("%w (%s): %s", ErrReadRefused, e.Code, e.Message)
+			return fmt.Errorf("%w (%s): %w", ErrReadRefused, e.Code, err)
 		}
 	}
 	return mapErr(err)

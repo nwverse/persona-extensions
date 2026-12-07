@@ -2,39 +2,54 @@
 
 ## 0.7.8
 
-- **Skip single-conversation platform read refusals without failing the whole pass.**
-  When the hub explicitly refuses reading one conversation or entity (for example, `bad_request`
-  for a non-root physical segment of a logical conversation, `forbidden`, `permission_denied`,
-  `refused`, `conversation_deleted`, or `not_found` on `assistant.messages`), `convsrc.Hub.Messages`
-  and `kbsrc.Hub.Get`/`Day` now wrap the error with `ErrReadRefused` (`convsrc.ErrReadRefused` /
-  `kbsrc.ErrReadRefused`). `Curator.unitsWhereForKindsWithStats` skips only the refused unit, emits
-  a single sanitized log line with the unit id and bounded reason (never message text or titles),
-  and continues reading every remaining conversation for both `RunFast` and `RunDaily`.
-  - Refused conversations are never marked processed (`Done` / `FastSeen`), so they are retried
-    automatically on later runs; other conversations advance their cursors and digest normally.
-  - Skip counts are visible in `run.Counts["read_refused_skipped"]`, `run.Notes` / `dailyReport`,
-    the daily `stage read+triage done` and `daily … took` summary logs, the fast-path summary log,
-    and `enkeep_rerun_status` (`Live.ReadRefused()`).
-  - Transient errors — network/I/O failures, `context.DeadlineExceeded`/`Canceled`, `ext.ErrClosed`,
-    `assistant_offline`/`machine_offline` (`convsrc.ErrAway`), `conversation_busy`, `rate_limited`,
-    `queue_full`, `unavailable`, and unstructured errors — are NOT mapped to `ErrReadRefused` and
-    keep their existing failure/pause semantics unchanged.
+- **Isolate single-conversation platform read refusals with retry and proportional safeguards.**
+  When the hub refuses reading one conversation or entity (`bad_request`, `forbidden`, `refused`,
+  `conversation_deleted`, `permission_denied`, or `not_found` on `assistant.messages`),
+  `convsrc.Hub.Messages` and `kbsrc.Hub.Get`/`Day` wrap the error with `ErrReadRefused`
+  (`convsrc.ErrReadRefused` / `kbsrc.ErrReadRefused`) while preserving the original `*ext.Error`
+  in the error chain (`errors.As`). `Curator.unitsWhereForKindsWithStats` skips the refused unit,
+  logs only the unit id and fixed protocol error code (never platform message text, titles, or
+  bodies), and continues reading remaining units.
+  - **Fast path**: skipped conversations are not marked in `FastSeen` and are retried on later
+    same-day fast ticks while other conversations advance their cursors normally.
+  - **Daily pass retry-before-skip and proportional guard**: because the platform also reports
+    transient logical refusals (`missing_generation`, `unavailable`) under `Code: "bad_request"`,
+    the scheduled daily pass retries the first 2 attempts that encounter any refusal under backoff
+    (5m, then 15m) before accepting skips on the 3rd attempt (`ErrDailyReadRefusedRetry`, returned
+    before acquiring Done/Items). Additionally, whenever `refusedSkipped >= 3 && refusedSkipped > len(units)`,
+    `RunDaily` leaves the day open and fails before acquiring Done/Items so a widespread refusal
+    never silently drops a day.
+  - **Honest skip accounting**: once a daily pass accepts partial skips and completes the day,
+    those skipped conversations are **not** auto-retried for that day; private-segment messages
+    are already included in their parent logical conversation without loss, and other refusals
+    can be re-read when needed via `enkeep_rerun`. Skip counts remain visible (non-zero counts are
+    not overwritten by later 0-skip rounds) in `run.Counts["read_refused_skipped"]`, `run.Notes` /
+    `dailyReport`, daily/fast summary logs, `Live.ReadRefused()`, and `enkeep_rerun_status`.
+  - **Non-refusal errors unchanged**: network/I/O failures, `context.DeadlineExceeded`/`Canceled`,
+    `ext.ErrClosed`, `assistant_offline`/`machine_offline` (`convsrc.ErrAway`),
+    `conversation_busy`, `rate_limited`, `queue_full`, `invalid_params`, and unstructured errors
+    are not mapped to `ErrReadRefused` and keep existing failure/pause semantics unchanged.
 - **Add exponential failure backoff for scheduled daily passes.**
-  Consecutive non-paused failures of the same scheduled daily day now back off along
-  `5m → 15m → 30m → 60m → 120m` (capped at 2 hours) instead of restarting on every 1-minute
-  scheduler tick. Successful completion, a `daily_at` change, unpausing `pause_background`, or a
-  process restart clears the backoff. While a day is waiting in backoff, `a.running` stays idle so
-  `history_lane`, `RunFast`, and `memory.entries` are never starved, and `enkeep_rerun_status`
-  reports the active backoff window. Because failed daily runs no longer fire every minute,
-  `finishRun` idle reclaim (`memguard.Reclaim("run_done")`) no longer runs every minute either.
+  Consecutive non-paused failures of the scheduled daily pass (`period == yesterday`) now back off
+  along `5m → 15m → 30m → 60m → 120m` (capped at 2 hours) instead of restarting on every 1-minute
+  scheduler tick; historical reruns (`period != yesterday`) are not recorded in daily backoff.
+  Successful completion, a `daily_at` change, unpausing `pause_background`, or a process restart
+  clears the backoff. While a day waits in backoff, `a.running` stays idle so `history_lane`,
+  `RunFast`, and `memory.entries` are not starved (while Monday `weekly` continues waiting for
+  yesterday's daily pass to finish), `finishRun` idle reclaim (`memguard.Reclaim("run_done")`) no
+  longer fires every minute, and `enkeep_rerun_status` reports active backoff windows.
 - **Avoid loading or rewriting `items-v3.json` when the daily read stage fails.**
-  `RunDaily` now acquires the `Done` and `Items` sidecars only after `unitsWithStats` succeeds, so
-  a read-stage failure (including `ErrAway` or transient hub errors where nothing changed) never
-  deserializes `items-v3.json` into heap or unconditionally rewrites it during deferred release.
+  `RunDaily` now acquires the `Done` and `Items` sidecars only after `unitsWithStats` and the
+  proportional/retry refusal guards pass, so read-stage failures (including `ErrAway`, transient
+  errors, RR-1 proportional refusal failures, and RR-2 refusal retries) never load `items-v3.json`
+  into heap or rewrite it unchanged on deferred release.
 - Tests: new synthetic unit and integration tests covering `convsrc`/`kbsrc` error classification
-  (refusal vs transient/offline/timeout), fast-path and daily partial-skip + cursor advancement +
-  later recovery, zero `items-v3.json` rewrite on read-stage failure, daily exponential backoff
-  progression and reset, and non-starvation of `history_lane` and `memory.entries` during backoff.
+  and `*ext.Error` chain preservation, code-only skip logging, fast-path partial-skip + cursor
+  advancement + recovery, daily proportional guard (3 refused vs 0–2 read), daily retry-before-skip
+  (2 retries then accept on 3rd, and mid-retry recovery), daily positive Done/Funnel assertions,
+  zero `items-v3.json` rewrite on read-stage failure, daily exponential backoff (including
+  `ErrAway`/pause exclusion, config reset, rerun exclusion, non-starvation of `history_lane` and
+  `memory.entries`, weekly deferral during backoff), and sticky non-zero status skip counts.
 
 ## 0.7.7
 

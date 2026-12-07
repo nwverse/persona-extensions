@@ -17,6 +17,10 @@ func TestMapReadErr078(t *testing.T) {
 		if !errors.Is(err, ErrReadRefused) {
 			t.Errorf("code %q: got %v, want ErrReadRefused", code, err)
 		}
+		var xe *ext.Error
+		if !errors.As(err, &xe) || xe.Code != code {
+			t.Errorf("code %q: *ext.Error not preserved in chain: got (%v, %+v)", code, errors.As(err, &xe), xe)
+		}
 	}
 
 	if err := mapReadErr(&ext.Error{Code: wire.KBErrorCodeNotFound, Message: "missing"}); !errors.Is(err, ErrNotFound) {
@@ -28,8 +32,9 @@ func TestMapReadErr078(t *testing.T) {
 		context.Canceled,
 		io.EOF,
 		ext.ErrClosed,
-		&ext.Error{Code: "unavailable", Message: "temporary outage"},
 		&ext.Error{Code: "rate_limited", Message: "slow down"},
+		&ext.Error{Code: "invalid_params", Message: "bad request shape"},
+		&ext.Error{Code: "internal", Message: "internal error"},
 		&ext.Error{Message: "generic failure without code"},
 	}
 	for _, raw := range nonRefusals {

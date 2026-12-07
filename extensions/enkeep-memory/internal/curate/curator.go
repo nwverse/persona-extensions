@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -453,7 +454,7 @@ func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, k
 		if err != nil {
 			if errors.Is(err, kbsrc.ErrReadRefused) {
 				refusedSkipped++
-				c.logf("read %s: skipped refused %s/%s (%s)", day, kind, e.ID, readRefusedReason(err))
+				c.logf("read %s: skipped refused %s/%s (code=%s)", day, kind, e.ID, readRefusedCode(err))
 				continue
 			}
 			return nil, refusedSkipped, err
@@ -474,18 +475,18 @@ func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, k
 	return out, refusedSkipped, nil
 }
 
-// readRefusedReason formats a single-line, bounded platform refusal reason for sanitized logs (never message text).
-func readRefusedReason(err error) string {
-	if err == nil {
-		return ""
+// readRefusedCode returns only a fixed protocol error code (never platform message text, titles,
+// or conversation bodies) for sanitized read-refusal skip logs.
+func readRefusedCode(err error) string {
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "bad_request", "forbidden", "refused", "conversation_deleted",
+			wire.AssistantErrorCodeNotFound, wire.ErrorCodePermissionDenied:
+			return e.Code
+		}
 	}
-	s := strings.Join(strings.Fields(err.Error()), " ")
-	const maxRunes = 120
-	if utf8.RuneCountInString(s) > maxRunes {
-		r := []rune(s)
-		s = string(r[:maxRunes]) + "..."
-	}
-	return s
+	return "read_refused"
 }
 
 func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day string) (u Unit, ok bool, err error) {

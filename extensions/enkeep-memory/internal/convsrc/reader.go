@@ -219,21 +219,23 @@ func (h Hub) Messages(ctx context.Context, id string, since, until time.Time) ([
 	return fromMessages(msgs), nil
 }
 
-// mapMessageErr maps per-conversation assistant.messages RPC errors. Explicit platform refusals for a
-// single conversation wrap ErrReadRefused so callers skip only that conversation while keeping transient
-// offline, busy, rate-limited, timeout, and transport errors fatal.
+// mapMessageErr maps per-conversation assistant.messages RPC errors while preserving the underlying
+// *ext.Error in the error chain so callers can still inspect its error code via errors.As.
+// Platform logical refusals (including private_segment as well as transient missing_generation or
+// unavailable) share Code "bad_request" and wrap ErrReadRefused; daily proportional and retry guards
+// protect against dropping a day when bad_request refusals are transient or widespread.
 func mapMessageErr(err error) error {
 	var e *ext.Error
 	if errors.As(err, &e) {
 		switch e.Code {
 		case wire.AssistantErrorCodeAssistantOffline, wire.AssistantErrorCodeMachineOffline:
-			return fmt.Errorf("%w: %s", ErrAway, e.Message)
+			return fmt.Errorf("%w: %w", ErrAway, err)
 		case "bad_request", "forbidden", "refused", "conversation_deleted", wire.AssistantErrorCodeNotFound:
-			return fmt.Errorf("%w (%s): %s", ErrReadRefused, e.Code, e.Message)
+			return fmt.Errorf("%w (%s): %w", ErrReadRefused, e.Code, err)
 		case wire.ErrorCodePermissionDenied:
-			return fmt.Errorf("%w: %w: %s", ErrReadRefused, ErrNoAccess, e.Message)
+			return fmt.Errorf("%w: %w: %w", ErrReadRefused, ErrNoAccess, err)
 		case wire.ErrorCodeUnknownMethod, wire.ErrorCodeUnsupported:
-			return fmt.Errorf("%w: %s", ErrNoAccess, e.Message)
+			return fmt.Errorf("%w: %w", ErrNoAccess, err)
 		}
 	}
 	return err

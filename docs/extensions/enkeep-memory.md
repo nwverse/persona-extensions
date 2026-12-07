@@ -121,21 +121,31 @@ times (read/triage, digest, consolidate, signals/exits).
 
 ## Read-refusal isolation and daily failure backoff
 
-Since 0.7.8, an explicit platform read refusal on one conversation or entity (such as `bad_request`
-for a private logical segment, `forbidden`, `permission_denied`, `refused`, `conversation_deleted`,
-or `not_found` on `assistant.messages`) is isolated to that single unit: the curator logs the unit
-id and sanitized reason (never message text), increments `read_refused_skipped`, leaves that unit
-unmarked so later runs retry it, and continues digesting and advancing cursors for all remaining
-conversations in both the fast path and the daily pass. Transient network, timeout, offline
-(`ErrAway`), busy, and rate-limit errors keep their existing failure/pause semantics unchanged.
+Since 0.7.8, a platform read refusal on one conversation or entity (`bad_request`, `forbidden`,
+`permission_denied`, `refused`, `conversation_deleted`, or `not_found` on `assistant.messages`)
+wraps the original `*ext.Error` with `ErrReadRefused`. The curator logs only the unit id and fixed
+protocol error code (never platform message text, titles, or bodies) and increments
+`read_refused_skipped`. In the fast path, skipped conversations are left unmarked in `FastSeen` so
+later same-day fast ticks retry them while other conversations advance normally. Because the
+platform also reports transient logical refusals (`missing_generation`, `unavailable`) with
+`Code: "bad_request"`, the scheduled daily pass retries the first two attempts that encounter any
+refusal under backoff (5m, then 15m) before accepting skips on the third attempt, and always leaves
+the day open as a failure whenever `refusedSkipped >= 3 && refusedSkipped > len(units)`. Once a
+daily pass accepts skips and finishes the day, those skipped conversations are not auto-retried for
+that day: private-segment messages are already contained in their parent logical conversation
+without loss, and other refusals can be re-read manually via `enkeep_rerun`. Network, timeout,
+offline (`ErrAway`), `conversation_busy`, `rate_limited`, `queue_full`, and `invalid_params` errors
+are not mapped to `ErrReadRefused` and keep their existing failure/pause semantics unchanged.
 
-When a scheduled daily pass fails for a non-paused error, `RunDaily` now defers acquiring the `Done`
-and `Items` sidecars until the read stage succeeds (avoiding unnecessary `items-v3.json` loads and
-rewrites on read-stage failure), and the scheduler applies per-day exponential backoff
-(`5m → 15m → 30m → 60m → 120m`, capped at 2 hours) that resets on completion. While waiting in
-backoff, the primary run slot stays free so the fast path, the History Lane, and `memory.entries`
-are never starved, and `enkeep_rerun_status` surfaces both active backoff windows and recent
-read-refused skip counts.
+When a scheduled daily pass (`period == yesterday`) fails for a non-paused error, `RunDaily` defers
+acquiring the `Done` and `Items` sidecars until after the read stage and refusal guards pass
+(avoiding unnecessary `items-v3.json` loads and rewrites on read-stage failures), and the scheduler
+applies per-day exponential backoff (`5m → 15m → 30m → 60m → 120m`, capped at 2 hours) that clears
+on completion, `daily_at` changes, or unpausing `pause_background`. Historical reruns are not
+recorded in daily backoff. While waiting in backoff, the primary run slot stays free so the fast
+path, the History Lane, and `memory.entries` are not starved while weekly passes continue waiting
+for yesterday's daily pass, and `enkeep_rerun_status` surfaces active backoff windows and recent
+non-zero read-refused skip counts.
 
 ## History lane configuration (`history_lane`)
 

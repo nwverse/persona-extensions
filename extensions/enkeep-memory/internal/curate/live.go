@@ -117,9 +117,10 @@ func (l *Live) Snapshot() *Snapshot {
 	return l.snap
 }
 
-// SetReadRefused updates the latest read-refused skip count for pass ("daily" or "fast").
+// SetReadRefused records the latest non-zero read-refused skip count for pass ("daily" or "fast").
+// A later round with 0 skips does not overwrite a previously recorded non-zero count in status views.
 func (l *Live) SetReadRefused(pass, day string, skipped int) {
-	if l == nil {
+	if l == nil || skipped <= 0 {
 		return
 	}
 	l.mu.Lock()

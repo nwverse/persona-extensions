@@ -33,10 +33,28 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
+// ErrDailyReadRefusedRetry is returned by RunDailyWithPriorRefusals on the first DailyReadRefusalRetries
+// attempts for a scheduled daily day when any unit was refused by the platform, so transient bad_request
+// refusals (such as missing_generation or unavailable) are retried under backoff before skipping them.
+var ErrDailyReadRefusedRetry = errors.New("daily read refused: retrying before accepting skips")
+
+// DailyReadRefusalRetries is how many times a scheduled daily pass fails and retries under backoff
+// (5m, then 15m) when read refusals occur before accepting partial skips on the next attempt (0.7.8).
+const DailyReadRefusalRetries = 2
+
 // RunDaily curates one day: every entity with material that day goes through the same triage, the admitted ones
 // are digested with citations, the answers are checked, and what passes becomes items and graph assertions. It is
 // idempotent: a unit whose admitted lines and prompt did not change since it was last digested is skipped.
 func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Run, error) {
+	return c.RunDailyWithPriorRefusals(ctx, day, dry, -1)
+}
+
+// RunDailyWithPriorRefusals runs RunDaily with an explicit count of prior read-refusal retry attempts for day.
+// When priorRefusalRetries >= 0 and < DailyReadRefusalRetries (used by the scheduled daily pass for yesterday),
+// any non-zero refusedSkipped returns ErrDailyReadRefusedRetry before acquiring Done/Items sidecars so transient
+// platform refusals can recover under backoff. A negative value disables that retry gate (used by reruns and
+// dry runs) while keeping the proportional refusal guard active.
+func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry bool, priorRefusalRetries int) (*store.Run, error) {
 	if !dry {
 		c.runMu.Lock()
 		defer c.runMu.Unlock()
@@ -95,12 +113,23 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if err != nil {
 		return nil, err
 	}
+	// RR-1 proportional guard: if too many units were refused compared to what was read, leave the day open
+	// and fail before acquiring Done/Items so a widespread refusal never silently drops a day.
+	if refusedSkipped >= 3 && refusedSkipped > len(units) {
+		return nil, fmt.Errorf("daily %s: %d units refused by the platform, only %d read; day left open", day, refusedSkipped, len(units))
+	}
+	// RR-2 retry-before-skip guard: platform transient refusals share Code "bad_request" with permanent
+	// segment refusals; retry the first DailyReadRefusalRetries attempts under backoff before accepting skips.
+	if !dry && refusedSkipped > 0 && priorRefusalRetries >= 0 && priorRefusalRetries < DailyReadRefusalRetries {
+		return nil, fmt.Errorf("%w: daily %s had %d refused unit(s) (retry %d/%d before accepting skips)",
+			ErrDailyReadRefusedRetry, day, refusedSkipped, priorRefusalRetries+1, DailyReadRefusalRetries)
+	}
 	if !dry {
 		c.Live.SetReadRefused("daily", day, refusedSkipped)
 	}
 	if refusedSkipped > 0 {
 		run.Counts["read_refused_skipped"] = refusedSkipped
-		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（未标为已读，下次会重试）", refusedSkipped))
+		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天）", refusedSkipped))
 	}
 	// Acquire Done/Items sidecars only after the read stage succeeds so a read-stage failure never loads
 	// items-v3.json into heap or rewrites it unchanged on deferred release (0.7.8).

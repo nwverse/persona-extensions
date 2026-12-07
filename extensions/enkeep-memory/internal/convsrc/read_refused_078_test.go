@@ -20,6 +20,8 @@ func TestHubMessagesErrorClassification078(t *testing.T) {
 		also error
 	}{
 		{name: "bad_request_private_segment", code: "bad_request", msg: "Open this message through its conversation."},
+		{name: "bad_request_temporarily_unavailable", code: "bad_request", msg: "This conversation is temporarily unavailable."},
+		{name: "bad_request_missing_generation", code: "bad_request", msg: "Conversation history is not ready yet."},
 		{name: "forbidden", code: "forbidden", msg: "access forbidden"},
 		{name: "refused", code: "refused", msg: "read refused"},
 		{name: "conversation_deleted", code: "conversation_deleted", msg: "conversation was deleted"},
@@ -44,6 +46,10 @@ func TestHubMessagesErrorClassification078(t *testing.T) {
 			if !errors.Is(err, ErrReadRefused) || !errors.Is(err, kbsrc.ErrReadRefused) {
 				t.Fatalf("code %q: err=%v, want ErrReadRefused", tc.code, err)
 			}
+			var xe *ext.Error
+			if !errors.As(err, &xe) || xe.Code != tc.code {
+				t.Fatalf("code %q: errors.As(*ext.Error) = (%v, %+v), want code preserved", tc.code, errors.As(err, &xe), xe)
+			}
 			if tc.also != nil && !errors.Is(err, tc.also) {
 				t.Fatalf("code %q: err=%v, also want %v", tc.code, err, tc.also)
 			}
@@ -55,7 +61,7 @@ func TestHubMessagesErrorClassification078(t *testing.T) {
 
 	transientCases := []struct {
 		name     string
-		err      error
+		err      *ext.Error
 		wantAway bool
 		wantNoAc bool
 	}{
@@ -64,7 +70,7 @@ func TestHubMessagesErrorClassification078(t *testing.T) {
 		{name: "conversation_busy", err: &ext.Error{Code: "conversation_busy", Message: "conversation busy"}},
 		{name: "rate_limited", err: &ext.Error{Code: wire.AssistantErrorCodeRateLimited, Message: "rate limited"}},
 		{name: "queue_full", err: &ext.Error{Code: wire.AssistantErrorCodeQueueFull, Message: "queue full"}},
-		{name: "unavailable", err: &ext.Error{Code: "unavailable", Message: "temporarily unavailable"}},
+		{name: "invalid_params", err: &ext.Error{Code: wire.AssistantErrorCodeInvalidParams, Message: "invalid params"}},
 		{name: "internal", err: &ext.Error{Code: "internal", Message: "internal error"}},
 		{name: "empty_code", err: &ext.Error{Message: "unstructured transport error"}},
 		{name: "unknown_method", err: &ext.Error{Code: wire.ErrorCodeUnknownMethod, Message: "unknown method"}, wantNoAc: true},
@@ -84,6 +90,10 @@ func TestHubMessagesErrorClassification078(t *testing.T) {
 			}
 			if errors.Is(err, ErrReadRefused) {
 				t.Fatalf("%s must NOT map to ErrReadRefused: %v", tc.name, err)
+			}
+			var xe *ext.Error
+			if !errors.As(err, &xe) || xe.Code != tc.err.Code {
+				t.Fatalf("%s: errors.As(*ext.Error) = (%v, %+v), want code %q preserved", tc.name, errors.As(err, &xe), xe, tc.err.Code)
 			}
 			if tc.wantAway && !errors.Is(err, ErrAway) {
 				t.Fatalf("%s: err=%v, want ErrAway", tc.name, err)

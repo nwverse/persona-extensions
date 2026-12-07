@@ -4,17 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -38,6 +41,78 @@ func (s *toggleFailSource) Recent(ctx context.Context, since, until time.Time) (
 	return s.Source.Recent(ctx, since, until)
 }
 
+type appRefusalSource struct {
+	kbsrc.Source
+	mu        sync.Mutex
+	extra     []wire.KBEntry
+	extraMeta map[string]wire.KBDetail
+	extraDay  map[string]wire.KBDayResult
+	dayErrs   map[string]error
+	onDay     func(chat, day string)
+}
+
+func (s *appRefusalSource) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
+	base, err := s.Source.Recent(ctx, since, until)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := append([]wire.KBEntry(nil), base...)
+	out = append(out, s.extra...)
+	return out, nil
+}
+
+func (s *appRefusalSource) Get(ctx context.Context, kind, id string) (wire.KBDetail, error) {
+	s.mu.Lock()
+	d, ok := s.extraMeta[kind+"/"+id]
+	s.mu.Unlock()
+	if ok {
+		return d, nil
+	}
+	return s.Source.Get(ctx, kind, id)
+}
+
+func (s *appRefusalSource) Day(ctx context.Context, chat, day string) (wire.KBDayResult, error) {
+	s.mu.Lock()
+	cb := s.onDay
+	derr, hasErr := s.dayErrs[chat]
+	dres, hasRes := s.extraDay[chat+"@"+day]
+	s.mu.Unlock()
+	if cb != nil {
+		cb(chat, day)
+	}
+	if hasErr {
+		return wire.KBDayResult{}, derr
+	}
+	if hasRes {
+		return dres, nil
+	}
+	return s.Source.Day(ctx, chat, day)
+}
+
+func appSynthEntry(id, title string, updated time.Time) (wire.KBEntry, wire.KBDetail) {
+	meta, _ := json.Marshal(map[string]any{
+		"id":     id,
+		"source": "persona",
+		"kind":   "assistant",
+		"name":   title,
+		"mine":   true,
+	})
+	return wire.KBEntry{
+		Kind:    "chats",
+		ID:      id,
+		Name:    title,
+		Updated: updated,
+		Source:  "persona",
+		Extra:   "assistant",
+	}, wire.KBDetail{
+		Kind: "chats",
+		ID:   id,
+		Meta: meta,
+	}
+}
+
 func TestDailyBackoffCurve078(t *testing.T) {
 	want := []struct {
 		failures int
@@ -59,11 +134,9 @@ func TestDailyBackoffCurve078(t *testing.T) {
 	}
 }
 
-// TestDailyFailureBackoffAndNonStarvation078 verifies:
-//   - consecutive failures of the same daily day back off (5m -> 15m -> ...) instead of restarting every minute;
-//   - while daily is in backoff, a.running stays idle, history_lane runs freely in-window, and memory.entries answers;
-//   - enkeep_rerun_status surfaces the active daily failure backoff and read-refused skip counts;
-//   - once the underlying fault clears and daily succeeds, backoff resets to zero.
+// TestDailyFailureBackoffAndNonStarvation078 verifies that consecutive scheduled daily failures back
+// off along 5m -> 15m -> ..., keep history_lane and memory.entries unstarved while waiting, expose
+// backoff and skip status via enkeep_rerun_status, reset on completion, and start fresh on the next day.
 func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	a, st := toolApp(t)
 	a.c.Live = &curate.Live{}
@@ -213,8 +286,7 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	}
 
 	// Clear the fault; at +15m after 2nd failure: daily runs, succeeds, and clears backoff to zero.
-	// Note: a completed RunDaily invokes post-daily lookbacks (signals/cards/speakers) that make
-	// additional Recent calls, so Recent calls grows to >= 3.
+	// A completed RunDaily invokes post-daily lookbacks (signals/cards/speakers) that make extra Recent calls.
 	src.mu.Lock()
 	src.failNext = false
 	src.mu.Unlock()
@@ -243,4 +315,317 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	if !okNewDay || failsNewDay != 1 || !nextTryNewDay.Equal(getNow().Add(5*time.Minute)) {
 		t.Fatalf("new day backoff = (%v, %d, %v), want fails=1 wait=5m", nextTryNewDay, failsNewDay, okNewDay)
 	}
+}
+
+// TestAppScheduledDailyRefusalRetriesThenAccepts078 verifies RR-2 end-to-end through app.tick():
+// the first 2 scheduled daily attempts with a refused conversation fail and back off 5m and 15m;
+// the 3rd attempt accepts the skip, completes the day, clears backoff, and reports honest RR-3 wording
+// in enkeep_rerun_status. A second subtest verifies mid-retry recovery reads all conversations with 0 skips.
+func TestAppScheduledDailyRefusalRetriesThenAccepts078(t *testing.T) {
+	const day = "2026-12-06"
+	updated := time.Date(2026, 12, 6, 20, 30, 0, 0, time.UTC)
+
+	setup := func(t *testing.T) (*app, *appRefusalSource, func() time.Time, func(time.Duration)) {
+		t.Helper()
+		a, _ := toolApp(t)
+		a.c.Live = &curate.Live{}
+		var clockMu sync.Mutex
+		now := time.Date(2026, 12, 7, 3, 30, 0, 0, time.UTC)
+		getNow := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			now = now.Add(d)
+			clockMu.Unlock()
+		}
+		eRef, dRef := appSynthEntry("persona-app-seg-1", "Persona 对话 · 被拒分段", updated)
+		eOk, dOk := appSynthEntry("persona-app-root-1", "Persona 对话 · 主对话", updated)
+		src := &appRefusalSource{
+			Source: a.c.Src,
+			extra:  []wire.KBEntry{eRef, eOk},
+			extraMeta: map[string]wire.KBDetail{
+				"chats/persona-app-seg-1":  dRef,
+				"chats/persona-app-root-1": dOk,
+			},
+			extraDay: map[string]wire.KBDayResult{
+				"persona-app-root-1@" + day: {
+					Day: day,
+					Messages: []wire.KBDayMessage{
+						{N: 1, Text: "20:00 我: 以后发版前一律先核对校验和。"},
+						{N: 2, Text: "20:01 助手: 收到。"},
+					},
+				},
+				"persona-app-seg-1@" + day: {
+					Day: day,
+					Messages: []wire.KBDayMessage{
+						{N: 1, Text: "20:05 我: 以后复盘一律写根因。"},
+						{N: 2, Text: "20:06 助手: 明白。"},
+					},
+				},
+			},
+			dayErrs: map[string]error{
+				"persona-app-seg-1": fmt.Errorf("%w (bad_request): %w", convsrc.ErrReadRefused, &ext.Error{Code: "bad_request", Message: "Open this message through its conversation."}),
+			},
+		}
+		a.c.Src = src
+		a.c.Now = getNow
+		a.c.Cfg.DailyAt = "03:30"
+		a.c.Cfg.WeeklyAt = ""
+		a.c.Cfg.FastMinutes = 0
+		a.c.Cfg.BackfillDays = 0
+		a.c.Cfg.RerunRange = ""
+		a.hubLoc = time.UTC
+		return a, src, getNow, advance
+	}
+
+	t.Run("retries_5m_15m_then_accepts_on_third", func(t *testing.T) {
+		a, _, getNow, advance := setup(t)
+
+		// Attempt 1 (t=0): fails and backs off 5m.
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if a.ran("daily", day) {
+			t.Fatal("attempt 1 must retry instead of marking day ran")
+		}
+		if next, fails, ok := a.dailyBackoffUntil(day); !ok || fails != 1 || !next.Equal(getNow().Add(5*time.Minute)) {
+			t.Fatalf("attempt 1 backoff = (%v, %d, %v), want fails=1 wait=5m", next, fails, ok)
+		}
+
+		// Attempt 2 (t+5m): fails and backs off 15m.
+		advance(5 * time.Minute)
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if a.ran("daily", day) {
+			t.Fatal("attempt 2 must retry instead of marking day ran")
+		}
+		if next, fails, ok := a.dailyBackoffUntil(day); !ok || fails != 2 || !next.Equal(getNow().Add(15*time.Minute)) {
+			t.Fatalf("attempt 2 backoff = (%v, %d, %v), want fails=2 wait=15m", next, fails, ok)
+		}
+
+		// Attempt 3 (t+20m): accepts skip, finishes day, clears backoff, and surfaces RR-3 honest status.
+		advance(15 * time.Minute)
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if !a.ran("daily", day) {
+			t.Fatal("attempt 3 should accept skip and mark day ran")
+		}
+		if _, fails, ok := a.dailyBackoffUntil(day); ok || fails != 0 {
+			t.Fatalf("attempt 3 must clear backoff, got ok=%v fails=%d", ok, fails)
+		}
+		statusText, err := call(t, a, "enkeep_rerun_status", map[string]any{})
+		if err != nil {
+			t.Fatalf("enkeep_rerun_status: %v", err)
+		}
+		for _, want := range []string{"Read-refused skips: daily 2026-12-06=1", "不会自动补读", "enkeep_rerun"} {
+			if !strings.Contains(statusText, want) {
+				t.Errorf("enkeep_rerun_status missing %q:\n%s", want, statusText)
+			}
+		}
+	})
+
+	t.Run("clears_mid_retry_completes_on_second_without_skips", func(t *testing.T) {
+		a, src, _, advance := setup(t)
+
+		// Attempt 1 (t=0): fails and backs off 5m.
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if a.ran("daily", day) {
+			t.Fatal("attempt 1 must not complete when refused")
+		}
+
+		// Refusal clears before Attempt 2 (t+5m).
+		src.mu.Lock()
+		delete(src.dayErrs, "persona-app-seg-1")
+		src.mu.Unlock()
+		advance(5 * time.Minute)
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if !a.ran("daily", day) {
+			t.Fatal("attempt 2 should succeed once refusal clears")
+		}
+		if _, fails, ok := a.dailyBackoffUntil(day); ok || fails != 0 {
+			t.Fatalf("attempt 2 must clear backoff, got ok=%v fails=%d", ok, fails)
+		}
+		if rr := a.c.Live.ReadRefused(); rr.DailySkipped != 0 {
+			t.Fatalf("expected 0 daily skips after mid-retry recovery, got %+v", rr)
+		}
+	})
+}
+
+// TestDailyBackoffExclusionsResetAndWeeklyDeferral078 covers: ErrAway/ModelPause and
+// pause_background exclusions from dailyBackoff, UpdateConfig clearing backoff on daily_at change
+// or unpause, weekly staying deferred while yesterday's daily is in backoff, and RR-4 rerun days
+// not recording daily backoff or retry-after error text.
+func TestDailyBackoffExclusionsResetAndWeeklyDeferral078(t *testing.T) {
+	// Monday 2026-12-07 06:00 UTC -> both daily (03:30) and Monday weekly (05:30) are due.
+	monday6am := time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
+	const day = "2026-12-06"
+
+	t.Run("err_away_does_not_record_daily_backoff", func(t *testing.T) {
+		a, st := toolApp(t)
+		a.c.Live = &curate.Live{}
+		a.c.Now = func() time.Time { return monday6am }
+		a.c.Cfg.DailyAt = "03:30"
+		a.c.Cfg.WeeklyAt = ""
+		a.c.Cfg.FastMinutes = 0
+		a.c.Cfg.BackfillDays = 0
+		a.c.Src = &toggleFailSource{
+			Source:   a.c.Src,
+			failNext: true,
+			failErr:  fmt.Errorf("%w: assistant computer offline", convsrc.ErrAway),
+		}
+
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if _, fails, ok := a.dailyBackoffUntil(day); ok || fails != 0 {
+			t.Fatalf("ErrAway must not enter dailyBackoff (uses ModelPause): ok=%v fails=%d", ok, fails)
+		}
+		st.Lock()
+		mp := st.S.ModelPause
+		st.Unlock()
+		if mp == nil || mp.What != "assistant" {
+			t.Fatalf("expected State.ModelPause with What=assistant, got %+v", mp)
+		}
+	})
+
+	t.Run("pause_background_mid_run_does_not_record_daily_backoff", func(t *testing.T) {
+		a, _ := toolApp(t)
+		a.c.Live = &curate.Live{}
+		a.c.Now = func() time.Time { return monday6am }
+		a.c.Cfg.DailyAt = "03:30"
+		a.c.Cfg.WeeklyAt = ""
+		a.c.Cfg.FastMinutes = 0
+		a.c.Cfg.BackfillDays = 0
+		e1, d1 := appSynthEntry("persona-pause-1", "Persona 对话 · 暂停测试", time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC))
+		a.c.Src = &appRefusalSource{
+			Source:    a.c.Src,
+			extra:     []wire.KBEntry{e1},
+			extraMeta: map[string]wire.KBDetail{"chats/persona-pause-1": d1},
+			extraDay: map[string]wire.KBDayResult{
+				"persona-pause-1@" + day: {
+					Day: day,
+					Messages: []wire.KBDayMessage{
+						{N: 1, Text: "18:00 我: 以后发版前一律先核对校验和。"},
+						{N: 2, Text: "18:01 助手: 好的。"},
+					},
+				},
+			},
+			onDay: func(chat, _ string) {
+				if chat == "persona-pause-1" {
+					a.SetPauseBackground(true)
+				}
+			},
+		}
+
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if a.ran("daily", day) {
+			t.Fatal("expected daily pass to pause at checkpoint before completion")
+		}
+		if _, fails, ok := a.dailyBackoffUntil(day); ok || fails != 0 {
+			t.Fatalf("ErrBackgroundPaused must not enter dailyBackoff: ok=%v fails=%d", ok, fails)
+		}
+	})
+
+	t.Run("update_config_daily_at_or_unpause_clears_backoff", func(t *testing.T) {
+		a, _ := toolApp(t)
+		a.c.Now = func() time.Time { return monday6am }
+		a.c.Cfg.DailyAt = "03:30"
+
+		a.mu.Lock()
+		a.recordDailyFailureLocked(day, monday6am, false)
+		a.mu.Unlock()
+		if _, fails, ok := a.dailyBackoffUntil(day); !ok || fails != 1 {
+			t.Fatalf("expected seeded backoff, got ok=%v fails=%d", ok, fails)
+		}
+		// Changing daily_at clears dailyBackoff.
+		if err := a.UpdateConfig(json.RawMessage(`{"daily_at":"04:00","pause_background":false}`)); err != nil {
+			t.Fatalf("UpdateConfig(daily_at): %v", err)
+		}
+		if _, fails, ok := a.dailyBackoffUntil(day); ok || fails != 0 {
+			t.Fatalf("changing daily_at must clear dailyBackoff, got ok=%v fails=%d", ok, fails)
+		}
+
+		// Unpausing pause_background (true -> false) also clears dailyBackoff.
+		a.SetPauseBackground(true)
+		a.mu.Lock()
+		a.recordDailyFailureLocked(day, monday6am, false)
+		a.mu.Unlock()
+		if err := a.UpdateConfig(json.RawMessage(`{"daily_at":"04:00","pause_background":false}`)); err != nil {
+			t.Fatalf("UpdateConfig(unpause): %v", err)
+		}
+		if _, fails, ok := a.dailyBackoffUntil(day); ok || fails != 0 {
+			t.Fatalf("unpausing pause_background must clear dailyBackoff, got ok=%v fails=%d", ok, fails)
+		}
+	})
+
+	t.Run("weekly_does_not_start_while_daily_is_in_backoff", func(t *testing.T) {
+		a, _ := toolApp(t)
+		a.c.Live = &curate.Live{}
+		var clockMu sync.Mutex
+		now := monday6am
+		getNow := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		a.c.Now = getNow
+		a.c.Cfg.DailyAt = "03:30"
+		a.c.Cfg.WeeklyAt = "05:30"
+		a.c.Cfg.FastMinutes = 0
+		a.c.Cfg.BackfillDays = 0
+		a.c.Cfg.RerunRange = ""
+		a.c.Src = &toggleFailSource{
+			Source:   a.c.Src,
+			failNext: true,
+			failErr:  errors.New("synthetic hub timeout"),
+		}
+
+		// Failure #1 puts yesterday's daily into 5m backoff.
+		a.tick(t.Context())
+		waitUntilIdle(t, a, 10*time.Second)
+		if _, fails, ok := a.dailyBackoffUntil(day); !ok || fails != 1 {
+			t.Fatalf("expected daily backoff after failure, got ok=%v fails=%d", ok, fails)
+		}
+
+		// Subsequent ticks during backoff must stay idle and MUST NOT start Monday's weekly pass.
+		clockMu.Lock()
+		now = now.Add(time.Minute)
+		clockMu.Unlock()
+		a.tick(t.Context())
+		if r := a.runningNow(); r != "" {
+			t.Fatalf("weekly or another pass started while daily was in backoff: running=%q", r)
+		}
+		if a.ran("weekly", "2026-W49") {
+			t.Fatal("weekly 2026-W49 must remain deferred while yesterday's daily is in backoff")
+		}
+	})
+
+	t.Run("rerun_day_not_recorded_in_daily_backoff", func(t *testing.T) {
+		a, _ := toolApp(t)
+		a.c.Live = &curate.Live{}
+		a.c.Now = func() time.Time { return monday6am }
+		a.c.Src = &toggleFailSource{
+			Source:   a.c.Src,
+			failNext: true,
+			failErr:  errors.New("synthetic rerun failure"),
+		}
+		const pastDay = "2026-12-01"
+		if !a.start(t.Context(), "daily", pastDay) {
+			t.Fatal("expected rerun start to succeed")
+		}
+		waitUntilIdle(t, a, 10*time.Second)
+		if _, fails, ok := a.dailyBackoffUntil(pastDay); ok || fails != 0 {
+			t.Fatalf("RR-4: rerun day %s must not enter dailyBackoff, got ok=%v fails=%d", pastDay, ok, fails)
+		}
+		a.mu.Lock()
+		lastErr := a.lastErr
+		a.mu.Unlock()
+		if strings.Contains(lastErr, "后重试") {
+			t.Fatalf("RR-4: rerun day lastErr must not promise retry-after backoff: %q", lastErr)
+		}
+	})
 }

@@ -900,8 +900,9 @@ func (a *app) retryAfterPause() {
 // dailyBackoffState tracks consecutive non-paused daily failures for one calendar day so a failing
 // daily pass backs off instead of restarting every scheduler minute (0.7.8).
 type dailyBackoffState struct {
-	failures int
-	nextTry  time.Time
+	failures       int
+	refusalRetries int
+	nextTry        time.Time
 }
 
 // dailyBackoffSchedule defines the cooldown after consecutive non-paused failures of the same daily
@@ -943,8 +944,14 @@ func (a *app) dailyBackoffUntil(day string) (time.Time, int, bool) {
 	return st.nextTry, st.failures, true
 }
 
-// recordDailyFailureLocked records one daily failure under a.mu and returns (attempts, wait, nextTry).
-func (a *app) recordDailyFailureLocked(day string, now time.Time) (int, time.Duration, time.Time) {
+func (a *app) dailyRefusalRetries(day string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dailyBackoff[day].refusalRetries
+}
+
+// recordDailyFailureLocked records one scheduled daily failure under a.mu and returns (attempts, wait, nextTry).
+func (a *app) recordDailyFailureLocked(day string, now time.Time, refusalRetry bool) (int, time.Duration, time.Time) {
 	if a.dailyBackoff == nil {
 		a.dailyBackoff = map[string]dailyBackoffState{}
 	}
@@ -955,6 +962,9 @@ func (a *app) recordDailyFailureLocked(day string, now time.Time) (int, time.Dur
 	}
 	st := a.dailyBackoff[day]
 	st.failures++
+	if refusalRetry {
+		st.refusalRetries++
+	}
 	wait := dailyBackoffDuration(st.failures)
 	st.nextTry = now.Add(wait)
 	a.dailyBackoff[day] = st
@@ -1001,7 +1011,7 @@ func (a *app) readRefusedStatus() string {
 	}
 	var parts []string
 	if st.DailySkipped > 0 {
-		parts = append(parts, fmt.Sprintf("daily %s=%d", st.DailyDay, st.DailySkipped))
+		parts = append(parts, fmt.Sprintf("daily %s=%d (这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天)", st.DailyDay, st.DailySkipped))
 	}
 	if st.FastSkipped > 0 {
 		parts = append(parts, fmt.Sprintf("fast %s=%d", st.FastDay, st.FastSkipped))
@@ -1009,7 +1019,7 @@ func (a *app) readRefusedStatus() string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "Read-refused skips: " + strings.Join(parts, ", ") + "."
+	return "Read-refused skips: " + strings.Join(parts, "; ") + "."
 }
 
 // attempted says whether a daily run of the day already started since this process did: a rerun that failed is
@@ -1079,7 +1089,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	yesterday := nowFn().In(a.c.Loc).AddDate(0, 0, -1).Format("2006-01-02")
+	loc := a.c.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	yesterday := nowFn().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	scheduledDaily := kind == "daily" && period == yesterday && !a.ran("daily", period)
 	rerun := kind == "backfill" || kind == "synth" || kind == "daily" && period != yesterday
 	if rerun {
 		ctx = model.WithPriority(model.WithClass(ctx, model.ClassRerun), model.PriorityLow)
@@ -1092,7 +1107,11 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(ctx)
 		} else if kind == "daily" {
-			_, err = a.c.RunDaily(ctx, period, false)
+			if scheduledDaily {
+				_, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
+			} else {
+				_, err = a.c.RunDaily(ctx, period, false)
+			}
 			if err == nil {
 				a.c.St.Lock()
 				if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
@@ -1134,16 +1153,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 				log.Printf("enkeep-memory %s %s: waits for the hub's hold: %v", kind, period, err)
 				err = nil
 			}
-			if kind == "daily" {
+			if scheduledDaily {
 				switch {
 				case rawErr == nil:
 					a.clearDailyBackoffLocked(period)
 				case err != nil && !errors.Is(rawErr, curate.ErrModelDown) && !errors.Is(rawErr, context.Canceled):
-					attempts, wait, nextTry := a.recordDailyFailureLocked(period, nowFn())
-					loc := a.c.Loc
-					if loc == nil {
-						loc = time.UTC
-					}
+					attempts, wait, nextTry := a.recordDailyFailureLocked(period, nowFn(), errors.Is(rawErr, curate.ErrDailyReadRefusedRetry))
 					a.lastErr = fmt.Sprintf("%s %s：%v（第 %d 次失败，%s 后重试）", kind, period, err, attempts, wait)
 					log.Printf("enkeep-memory %s %s: %v (backoff %s, failure #%d, next try %s)", kind, period, err, wait, attempts, nextTry.In(loc).Format("15:04:05"))
 					return
