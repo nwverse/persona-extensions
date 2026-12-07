@@ -18,7 +18,8 @@ import (
 const siblingIDSuffix = "-ap"
 
 // SameTextGroupID strips a trailing applicability-split suffix ("-ap<N>", N >= 1)
-// so kept-separate siblings of the same statement share one canonical group ID.
+// so entries sharing a canonical base ID resolve to one group ID. Retained with
+// its stable signature for cross-package callers.
 func SameTextGroupID(id string) string {
 	idx := strings.LastIndex(id, siblingIDSuffix)
 	if idx <= 0 {
@@ -34,16 +35,6 @@ func SameTextGroupID(id string) string {
 		}
 	}
 	return id[:idx]
-}
-
-// SiblingEntryID builds the N-th (1-based) kept-separate sibling ID for baseID.
-// For n <= 0 it returns the canonical group ID without suffix.
-func SiblingEntryID(baseID string, n int) string {
-	base := SameTextGroupID(baseID)
-	if n <= 0 {
-		return base
-	}
-	return fmt.Sprintf("%s%s%d", base, siblingIDSuffix, n)
 }
 
 // PlaceClass classifies a single entry's standalone PlaceApplicability
@@ -107,21 +98,37 @@ type ApplicabilityMergeOptions struct {
 
 // ApplicabilityMergeDecision is the deterministic, order-independent result of
 // DecideApplicabilityMerge. Swapping (a, b) yields identical Merge, Reason,
-// Cell, MergedScopes, MergedScopeDefaulted, MergedFlags, MergedReach,
-// MergedHorizon, and MergedVt.
+// Cell, MergedScopes, MergedScopeDefaulted, CandidateLegacyDefaultGlobal,
+// MergedReach, MergedHorizon, and MergedVt.
 type ApplicabilityMergeDecision struct {
-	Merge                bool
-	Reason               MergeKeepSeparateReason
-	Cell                 MergeTableCell
-	ClassA               PlaceClass
-	ClassB               PlaceClass
-	MergedScopes         []entry.Scope
-	MergedScopeDefaulted bool
-	MergedFlags          []string
-	MergedReach          string
-	MergedHorizon        string
-	MergedVt             *entry.ValidTime
-	Candidate            *entry.Entry
+	Merge                        bool
+	Reason                       MergeKeepSeparateReason
+	Cell                         MergeTableCell
+	ClassA                       PlaceClass
+	ClassB                       PlaceClass
+	MergedScopes                 []entry.Scope
+	MergedScopeDefaulted         bool
+	CandidateLegacyDefaultGlobal bool
+	MergedReach                  string
+	MergedHorizon                string
+	MergedVt                     *entry.ValidTime
+	Candidate                    *entry.Entry
+}
+
+// decideApplicabilityMergeSafe invokes DecideApplicabilityMerge for read-only
+// shadow telemetry with panic recovery so an unexpected error can never
+// interrupt legacy merge execution.
+func decideApplicabilityMergeSafe(a, b *entry.Entry, opts ApplicabilityMergeOptions, logf func(string, ...any)) (dec ApplicabilityMergeDecision, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			ok = false
+			shadowDecisionPanicCount.Add(1)
+			if logf != nil {
+				logf("curate: shadow DecideApplicabilityMerge recovered panic: %v", r)
+			}
+		}
+	}()
+	return DecideApplicabilityMerge(a, b, opts), true
 }
 
 // DecideApplicabilityMerge is the single pure decision function governing
@@ -143,8 +150,8 @@ type ApplicabilityMergeDecision struct {
 //  4. Normalized Situation and Exception clauses must match (empty vs
 //     non-empty counts as different).
 //  5. Limited merges (row 4) spanning multiple systems stay separate.
-//  6. Recomputing internal/settle on an order-independent candidate merged
-//     entry (using the shared trimEvidenceScoped 60-row rule) must match the
+//  6. Recomputing internal/settle on an order-independent read-only candidate
+//     merged entry (no flags written, no evidence truncation) must match the
 //     table row, preserve the exact union of LimitedTo and MainRootSystems,
 //     and preserve Actor and Time upper bounds.
 func DecideApplicabilityMerge(a, b *entry.Entry, opts ApplicabilityMergeOptions) ApplicabilityMergeDecision {
@@ -224,11 +231,13 @@ func DecideApplicabilityMerge(a, b *entry.Entry, opts ApplicabilityMergeOptions)
 		}
 	}
 
-	// Condition 6: build an order-independent candidate merged entry using the
-	// shared trimEvidenceScoped rule and verify internal/settle invariants.
+	// Condition 6: build an order-independent read-only candidate merged entry
+	// (no flags written, no 60-row truncation since it is never persisted) and
+	// verify internal/settle invariants.
 	mergedVt := mergeValidTimeBounds(appA.Time.Vt, appB.Time.Vt)
 	cand := buildOrderIndependentCandidate(a, b, cell, mergedReach, mergedHorizon, mergedVt, opts)
-	inMerged := settle.ApplicabilityFromEntry(cand, EntryLegacyDefaultGlobal(cand), nil, opts.KnownProjects)
+	candLegacyDefaultGlobal := hasGlobalScope(cand.Scopes) && !(EntryHasExplicitGlobalInState(opts.State, a) || EntryHasExplicitGlobalInState(opts.State, b))
+	inMerged := settle.ApplicabilityFromEntry(cand, candLegacyDefaultGlobal, nil, opts.KnownProjects)
 	inMerged.MainSpaceNames = opts.MainSpaceNames
 	if len(inA.AddressedActors) > 0 {
 		inMerged.AddressedActors = slices.Clone(inA.AddressedActors)
@@ -244,6 +253,7 @@ func DecideApplicabilityMerge(a, b *entry.Entry, opts ApplicabilityMergeOptions)
 	if classifyPlace(mergedApp.Place) != wantClass {
 		dec.Reason = KeepSeparatePostCheckMismatch
 		dec.Candidate = cand
+		dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 		return dec
 	}
 	if !inMerged.PersonFact {
@@ -251,6 +261,7 @@ func DecideApplicabilityMerge(a, b *entry.Entry, opts ApplicabilityMergeOptions)
 		if !slices.Equal(unresMerged, unresA) {
 			dec.Reason = KeepSeparatePostCheckMismatch
 			dec.Candidate = cand
+			dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 			return dec
 		}
 	}
@@ -259,22 +270,26 @@ func DecideApplicabilityMerge(a, b *entry.Entry, opts ApplicabilityMergeOptions)
 		if mergedApp.Place.Value != settle.TriLimited || !placeSliceEqual(mergedApp.Place.LimitedTo, wantLimited) {
 			dec.Reason = KeepSeparatePostCheckMismatch
 			dec.Candidate = cand
+			dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 			return dec
 		}
 	} else if len(mergedApp.Place.LimitedTo) != 0 {
 		dec.Reason = KeepSeparatePostCheckMismatch
 		dec.Candidate = cand
+		dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 		return dec
 	}
 	wantMainRoots := unionSortedStrings(appA.Place.MainRootSystems, appB.Place.MainRootSystems)
 	if !slices.Equal(mergedApp.Place.MainRootSystems, wantMainRoots) {
 		dec.Reason = KeepSeparatePostCheckMismatch
 		dec.Candidate = cand
+		dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 		return dec
 	}
 	if !actorBindingEqual(mergedApp.Actor, appA.Actor) || !timeUpperBoundsEqual(mergedApp.Time, appA.Time) {
 		dec.Reason = KeepSeparatePostCheckMismatch
 		dec.Candidate = cand
+		dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 		return dec
 	}
 
@@ -282,7 +297,7 @@ func DecideApplicabilityMerge(a, b *entry.Entry, opts ApplicabilityMergeOptions)
 	dec.Reason = KeepSeparateNone
 	dec.MergedScopes = slices.Clone(cand.Scopes)
 	dec.MergedScopeDefaulted = cand.ScopeDefaulted
-	dec.MergedFlags = extractAppliesFlags(cand.Flags)
+	dec.CandidateLegacyDefaultGlobal = candLegacyDefaultGlobal
 	dec.MergedReach = mergedReach
 	dec.MergedHorizon = mergedHorizon
 	if mergedVt != nil {
@@ -479,14 +494,6 @@ func isLimitedUnstatedCell(cell MergeTableCell) bool {
 	return cell == MergeCellRow5LimitedUnstatedPlace ||
 		cell == MergeCellRow6LimitedUnstatedMain ||
 		cell == MergeCellRow7LimitedUnstatedNone
-}
-
-func cellIncludesUnstated(cell MergeTableCell) bool {
-	return cell == MergeCellRow3UnlimitedUnstated ||
-		cell == MergeCellRow8UnstatedPlacePair ||
-		cell == MergeCellRow9UnstatedPlaceMain ||
-		cell == MergeCellRow10UnstatedWithNone ||
-		cell == MergeCellRow11UnstatedMainPair
 }
 
 func expectedMergedPlaceClass(cell MergeTableCell, a, b PlaceClass) PlaceClass {
@@ -690,34 +697,6 @@ func entryEffectiveEvidence(st *store.State, e *entry.Entry) []entry.Evidence {
 	return out
 }
 
-func partyAppliesFlagsInState(st *store.State, e *entry.Entry) []string {
-	if e == nil {
-		return nil
-	}
-	out := partyAppliesFlags(e)
-	if st == nil || len(e.Members) == 0 {
-		return out
-	}
-	var walk func(mids []string, depth int)
-	walk = func(mids []string, depth int) {
-		if depth >= 2 {
-			return
-		}
-		for _, id := range mids {
-			m := st.Entries[id]
-			if m == nil || m.Deleted {
-				continue
-			}
-			out = append(out, partyAppliesFlags(m)...)
-			if len(m.Members) > 0 {
-				walk(m.Members, depth+1)
-			}
-		}
-	}
-	walk(e.Members, 0)
-	return extractAppliesFlags(out)
-}
-
 func buildPartyApplicabilityInput(e *entry.Entry, opts ApplicabilityMergeOptions) settle.ApplicabilityInput {
 	proj := e
 	if e != nil && opts.State != nil && len(e.Members) > 0 {
@@ -755,8 +734,9 @@ func combinedEntrySystems(st *store.State, entries ...*entry.Entry) map[string]b
 }
 
 // buildOrderIndependentCandidate constructs a deterministic, order-independent
-// merged Entry projection using the shared trimEvidenceScoped 60-row rule.
-func buildOrderIndependentCandidate(a, b *entry.Entry, cell MergeTableCell, mergedReach, mergedHorizon string, mergedVt *entry.ValidTime, opts ApplicabilityMergeOptions) *entry.Entry {
+// read-only merged Entry projection for DecideApplicabilityMerge post-checking.
+// Never writes Flags and does not truncate evidence (never persisted).
+func buildOrderIndependentCandidate(a, b *entry.Entry, _ MergeTableCell, mergedReach, mergedHorizon string, mergedVt *entry.ValidTime, opts ApplicabilityMergeOptions) *entry.Entry {
 	st := opts.State
 	cand := &entry.Entry{}
 
@@ -766,18 +746,8 @@ func buildOrderIndependentCandidate(a, b *entry.Entry, cell MergeTableCell, merg
 	partyB := ScopeParty{Scopes: scopesOfEntry(b), Defaulted: b != nil && b.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobalInState(st, b)}
 	cand.ScopeDefaulted = resolveScopeDefaulted(cand.Scopes, partyA, partyB)
 
-	// 2. Flags: union of applies:* flags (including legacy channel-born grounds),
-	//    plus merged-unstated when merging an unstated party.
-	flags := append(partyAppliesFlagsInState(st, a), partyAppliesFlagsInState(st, b)...)
-	if cellIncludesUnstated(cell) {
-		flags = append(flags, FlagAppliesMergedUnstated)
-	}
-	cand.Flags = extractAppliesFlags(flags)
-
-	// 3. Evidence: order-independent dedup + sort + location-preserving 60-row trim
-	//    (identical trimEvidenceScoped code used by real on-mode merge).
-	mergedEv := mergeEvidenceDedupSorted(entryEffectiveEvidence(st, a), entryEffectiveEvidence(st, b))
-	cand.Evidence = trimEvidenceScoped(mergedEv, cand.Scopes, opts.MainSpaceNames, mergedReach)
+	// 2. Evidence: order-independent dedup + sort without 60-row truncation.
+	cand.Evidence = mergeEvidenceDedupSorted(entryEffectiveEvidence(st, a), entryEffectiveEvidence(st, b))
 
 	// 4. Seed: order-independent selection if present. When the union start is
 	//    unbounded (mergedVt == nil or mergedVt.F == ""), clear Seed.Effective on
@@ -1029,120 +999,6 @@ func mergeEvidenceDedupSorted(a, b []entry.Evidence) []entry.Evidence {
 		out = append(out, ev)
 	}
 	sort.Slice(out, func(i, j int) bool { return evidenceLess(out[i], out[j]) })
-	return out
-}
-
-func isMainDialogueEvidence(ev entry.Evidence, mainSpaceNames []string) bool {
-	if !strings.EqualFold(strings.TrimSpace(ev.Source), entry.SrcAssistant) {
-		return false
-	}
-	if !strings.EqualFold(strings.TrimSpace(string(ev.SessionClass)), string(entry.SessionDirectHuman)) {
-		return false
-	}
-	if strings.TrimSpace(ev.Workspace) != "" {
-		return false
-	}
-	sp := strings.ToLower(strings.TrimSpace(ev.Space))
-	if sp == "" {
-		return true
-	}
-	if len(mainSpaceNames) == 0 {
-		return sp == "main"
-	}
-	for _, m := range mainSpaceNames {
-		if sp == strings.ToLower(strings.TrimSpace(m)) {
-			return true
-		}
-	}
-	return false
-}
-
-// trimEvidenceScoped implements the applicability_merge=on 60-row evidence
-// cap shared by both real merges and DecideApplicabilityMerge's post-check.
-// Rows are sorted deterministically by (Day, Ref, ...); when len > maxEvidence,
-// at least one newest row is retained for every distinct (system, space,
-// workspace, main-dialogue) tuple, every resolved project-scope name, and
-// (when reach is one_off) every distinct task unit Ref; remaining slots are
-// filled with the newest remaining rows. Off and shadow modes continue to use
-// legacy trimEvidence unchanged.
-func trimEvidenceScoped(ev []entry.Evidence, scopes []entry.Scope, mainSpaceNames []string, reach string) []entry.Evidence {
-	if len(ev) == 0 {
-		return nil
-	}
-	sorted := mergeEvidenceDedupSorted(ev, nil)
-	if len(sorted) <= maxEvidence {
-		return sorted
-	}
-
-	// Map each distinct location key, each ScopeProject name, and (for one_off)
-	// each distinct unit Ref to its newest index.
-	protectedIdx := map[int]bool{}
-	newestByLoc := map[string]int{}
-	newestByRef := map[string]int{}
-	isOneOff := strings.EqualFold(strings.TrimSpace(reach), entry.ReachOneOff)
-	projectNames := map[string]bool{}
-	for _, sc := range scopes {
-		if sc.Kind == entry.ScopeProject {
-			if k := normScopeCoord(sc.Name); k != "" {
-				projectNames[k] = true
-			}
-		}
-	}
-	newestByProject := map[string]int{}
-	for i, r := range sorted {
-		sys := normScopeCoord(settle.SystemOfSource(r.Source, r.Ref))
-		sp := normScopeCoord(r.Space)
-		ws := normScopeCoord(r.Workspace)
-		mainFlag := "0"
-		if isMainDialogueEvidence(r, mainSpaceNames) {
-			mainFlag = "1"
-		}
-		locKey := sys + "\x00" + sp + "\x00" + ws + "\x00" + mainFlag
-		newestByLoc[locKey] = i
-		if ws != "" && projectNames[ws] {
-			newestByProject[ws] = i
-		}
-		if isOneOff {
-			if refKey := strings.TrimSpace(r.Ref); refKey != "" {
-				newestByRef[refKey] = i
-			}
-		}
-	}
-	for _, idx := range newestByLoc {
-		protectedIdx[idx] = true
-	}
-	for _, idx := range newestByProject {
-		protectedIdx[idx] = true
-	}
-	for _, idx := range newestByRef {
-		protectedIdx[idx] = true
-	}
-
-	var kept []int
-	if len(protectedIdx) <= maxEvidence {
-		for idx := range protectedIdx {
-			kept = append(kept, idx)
-		}
-		for i := len(sorted) - 1; i >= 0 && len(kept) < maxEvidence; i-- {
-			if !protectedIdx[i] {
-				kept = append(kept, i)
-			}
-		}
-	} else {
-		// More distinct locations than maxEvidence: keep the newest maxEvidence
-		// protected representatives (still strictly order-independent).
-		allProt := make([]int, 0, len(protectedIdx))
-		for idx := range protectedIdx {
-			allProt = append(allProt, idx)
-		}
-		sort.Ints(allProt)
-		kept = allProt[len(allProt)-maxEvidence:]
-	}
-	sort.Ints(kept)
-	out := make([]entry.Evidence, len(kept))
-	for i, idx := range kept {
-		out[i] = sorted[idx]
-	}
 	return out
 }
 

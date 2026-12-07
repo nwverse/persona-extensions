@@ -58,7 +58,7 @@ type MapOptions struct {
 	ReadOnlyEntries    bool    // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
 	Policy             *Policy // nil uses DefaultPolicy() (shadow auto-promote + B-S6 gated)
 	Logf               func(format string, args ...any)
-	ApplicabilityMerge string // off (default) | shadow | on
+	ApplicabilityMerge string // off (default) | shadow | on (app/env coerce "on" to shadow)
 	StateDir           string // state dir for applicability-merge-shadow-ledger.jsonl and periodic sidecars
 }
 

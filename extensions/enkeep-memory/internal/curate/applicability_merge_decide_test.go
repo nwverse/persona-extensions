@@ -7,12 +7,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-func TestSameTextGroupIDAndSiblingEntryID(t *testing.T) {
+func TestSameTextGroupID(t *testing.T) {
 	cases := []struct {
 		in   string
 		want string
@@ -31,18 +30,6 @@ func TestSameTextGroupIDAndSiblingEntryID(t *testing.T) {
 		if got := SameTextGroupID(tc.in); got != tc.want {
 			t.Errorf("SameTextGroupID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
-	}
-	if got := SiblingEntryID("ent-abc", 0); got != "ent-abc" {
-		t.Fatalf("SiblingEntryID(0) = %q, want ent-abc", got)
-	}
-	if got := SiblingEntryID("ent-abc", 1); got != "ent-abc-ap1" {
-		t.Fatalf("SiblingEntryID(1) = %q, want ent-abc-ap1", got)
-	}
-	if got := SiblingEntryID("ent-abc-ap2", 3); got != "ent-abc-ap3" {
-		t.Fatalf("SiblingEntryID(from sibling) = %q, want ent-abc-ap3", got)
-	}
-	if got := SameTextGroupID(SiblingEntryID("ent-abc", 4)); got != "ent-abc" {
-		t.Fatalf("round-trip SameTextGroupID(SiblingEntryID) = %q, want ent-abc", got)
 	}
 }
 
@@ -72,37 +59,99 @@ func TestOriginVersionDailyAtLeastTable(t *testing.T) {
 	}
 }
 
-func TestExplicitGlobalBirthFlagsAndM2Counterexamples(t *testing.T) {
+func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
-	// 1. Birth flag cap (max 3 sorted by day, ref) and exclusions.
-	statedBirth := &entry.Entry{
-		ID: "bf-1", Facet: entry.Interaction, Grain: entry.Action,
-		Text: "Verify state everywhere", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: false,
-		Evidence: []entry.Evidence{
-			{Source: entry.SrcAssistant, Ref: "chats/r4", Day: "2026-12-04", Who: entry.WhoSelf, Role: "user"},
-			{Source: entry.SrcAssistant, Ref: "chats/r2", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user"},
-			{Source: entry.SrcAssistant, Ref: "chats/r1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"},
-			{Source: entry.SrcAssistant, Ref: "chats/r3", Day: "2026-12-03", Who: entry.WhoSelf, Role: "user"},
-		},
-	}
-	wantFlags := []string{
-		FlagAppliesStatedGlobalPref + "chats/r2@2026-12-02",
-		FlagAppliesStatedGlobalPref + "chats/r3@2026-12-03",
-		FlagAppliesStatedGlobalPref + "chats/r4@2026-12-04",
-	}
-	if got := birthAppliesFlags(statedBirth); !slices.Equal(got, wantFlags) {
-		t.Fatalf("birthAppliesFlags latest-3 cap/sort = %v, want %v", got, wantFlags)
-	}
-	if EntryHasExplicitGlobal(statedBirth) {
-		t.Fatal("unflagged daily/21 behavior entry must return EntryHasExplicitGlobal=false")
-	}
-
+	// 1. Only the three birth channels (SelfReport with global scope, FromOnboarding
+	//    with global scope, and current-system confirmed non-defaulted global Seed)
+	//    yield EntryHasExplicitGlobal=true. Flags are never read, and behavior-extracted
+	//    globals always evaluate as "unknown" (EntryHasExplicitGlobal=false).
 	for _, tc := range []struct {
 		name string
 		e    *entry.Entry
 	}{
+		{
+			"self_report_global",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+			},
+		},
+		{
+			"self_report_defaulted_global",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+			},
+		},
+		{
+			"onboarding_global",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.FromOnboarding,
+				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "onboarding/1", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+			},
+		},
+		{
+			"current_system_confirmed_global_seed",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Seed,
+				TrustLevel: entry.SeedTrustUserConfirmed,
+				Seed:       &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-11-01"},
+				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+			},
+		},
+	} {
+		if !EntryHasExplicitGlobal(tc.e) {
+			t.Errorf("%s: EntryHasExplicitGlobal = false, want true", tc.name)
+		}
+		if EntryLegacyDefaultGlobal(tc.e) {
+			t.Errorf("%s: EntryLegacyDefaultGlobal = true, want false", tc.name)
+		}
+	}
+
+	// Non-qualifying entries MUST return EntryHasExplicitGlobal=false, even when
+	// carrying legacy/stale applies:* flags on Entry.Flags.
+	for _, tc := range []struct {
+		name string
+		e    *entry.Entry
+	}{
+		{
+			"behavior_stated_global_daily21",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/r1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement}},
+			},
+		},
+		{
+			"behavior_with_stale_applies_flags_ignored",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Flags:    []string{"applies:stated-global:v1:chats/r1@2026-12-01", "applies:born-about-me:v1"},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/r1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
+			},
+		},
+		{
+			"self_report_empty_scopes",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user"}},
+			},
+		},
+		{
+			"external_platform_confirmed_global_seed",
+			&entry.Entry{
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Seed,
+				TrustLevel: entry.SeedTrustUserConfirmed,
+				Seed:       &entry.SeedInfo{Source: "legacy_platform", ID: "S-ext", Kind: "rule", Confirmed: "2026-11-01"},
+				Scopes:     []entry.Scope{{Kind: entry.ScopeGlobal}},
+			},
+		},
 		{
 			"world_fact",
 			&entry.Entry{
@@ -112,59 +161,38 @@ func TestExplicitGlobalBirthFlagsAndM2Counterexamples(t *testing.T) {
 			},
 		},
 		{
-			"pinned_legacy20",
-			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/20@rules/5",
-				Pinned:   true,
-				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p", Day: "2026-10-01", Who: entry.WhoSelf, Role: "user"}},
-			},
-		},
-		{
-			"pinned_defaulted_daily21",
+			"pinned_daily21",
 			&entry.Entry{
 				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-				Pinned:         true,
-				Scopes:         []entry.Scope{{Kind: entry.ScopeGlobal}},
-				ScopeDefaulted: true,
-				Evidence:       []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
+				Pinned:   true,
+				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
 			},
 		},
 		{
 			"coexisting_concrete_and_global",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}, {Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/c", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/c", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
 			},
 		},
 		{
-			"history_channel_daily21",
+			"history_channel_self_report",
 			&entry.Entry{
-				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5+history-h3",
+				Facet: entry.Interaction, Grain: entry.Action, Origin: entry.SelfReport,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/h", Day: "2024-05-01", Era: entry.EraHistory, Who: entry.WhoSelf, Role: "user"}},
 			},
 		},
 	} {
-		if got := birthAppliesFlags(tc.e); len(got) != 0 {
-			t.Errorf("%s: birthAppliesFlags = %v, want empty", tc.name, got)
-		}
 		if EntryHasExplicitGlobal(tc.e) {
 			t.Errorf("%s: EntryHasExplicitGlobal = true, want false", tc.name)
 		}
 	}
-	pinnedUnflagged := &entry.Entry{
-		Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-		Pinned:   true,
-		Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p3", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user"}},
-	}
-	if EntryHasExplicitGlobal(pinnedUnflagged) {
-		t.Fatal("unflagged pinned daily/21 behavior entry must return EntryHasExplicitGlobal=false")
-	}
 
-	// 2. M2 merge counterexamples: neither direction forges explicit global or unlimited.
+	// 2. Forged-ground merge counterexamples: neither direction may synthesize
+	//    explicit global or TriUnlimited from two non-explicit entries.
 	mergeBoth := func(name string, makeA, makeB func() *entry.Entry) {
 		t.Helper()
 		for _, dir := range []struct {
@@ -176,23 +204,53 @@ func TestExplicitGlobalBirthFlagsAndM2Counterexamples(t *testing.T) {
 		} {
 			c, _ := newCurator(t, nil, "shadow")
 			c.Cfg.Language = "en"
-			c.Cfg.ApplicabilityMerge = ApplicabilityMergeOn
+			c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
 			c.Now = func() time.Time { return fixedNow }
 			c.St.S.Entries[dir.into.ID] = dir.into
 			c.St.S.Entries[dir.from.ID] = dir.from
-			if err := c.Merge(dir.from.ID, dir.into.ID, "m2 check", "run-m2"); err != nil {
+			if err := c.Merge(dir.from.ID, dir.into.ID, "forged-ground check", "run-fg"); err != nil {
 				t.Fatalf("%s/%s: Merge: %v", name, dir.label, err)
 			}
 			got := c.St.S.Entries[dir.into.ID]
 			if EntryHasExplicitGlobal(got) {
 				t.Errorf("%s/%s: EntryHasExplicitGlobal=true for merged unknowns", name, dir.label)
 			}
+			if !EntryLegacyDefaultGlobal(got) {
+				t.Errorf("%s/%s: EntryLegacyDefaultGlobal=false, want true", name, dir.label)
+			}
 			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(got, EntryLegacyDefaultGlobal(got), nil, nil))
-			if app.Place.Value == settle.TriUnlimited {
-				t.Errorf("%s/%s: Place.Value = unlimited, must stay non-unlimited", name, dir.label)
+			if app.Place.Value != settle.TriUnstated {
+				t.Errorf("%s/%s: Place.Value = %q, want unstated", name, dir.label, app.Place.Value)
 			}
 		}
 	}
+
+	// Core counterexample: A has non-defaulted global scope WITHOUT a direct user
+	// quote (reported/assistant only); B has default-filled global scope WITH a
+	// direct user quote. Live recomputation after merge MUST yield "unknown"
+	// (TriUnstated), never forging explicit global from A's scope + B's quote.
+	mergeBoth("nondefault_no_direct_quote_and_defaulted_with_direct_quote",
+		func() *entry.Entry {
+			return &entry.Entry{
+				ID: "fg-nondef-noquote", Facet: entry.Interaction, Grain: entry.Action,
+				Text: "Keep deploy logs concise", Status: entry.Candidate, Origin: entry.Behavior,
+				OriginVersion: "daily/21@rules/5",
+				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: false,
+				First: "2026-12-01", Last: "2026-12-01", Count: 1,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/fg-a", Day: "2026-12-01", Who: entry.WhoSelf, Role: "assistant", Reported: true}},
+			}
+		},
+		func() *entry.Entry {
+			return &entry.Entry{
+				ID: "fg-def-quote", Facet: entry.Interaction, Grain: entry.Action,
+				Text: "Keep deploy logs concise direct", Status: entry.Candidate, Origin: entry.Behavior,
+				OriginVersion: "daily/21@rules/5",
+				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
+				First: "2026-12-02", Last: "2026-12-02", Count: 1,
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/fg-b", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Keep deploy logs concise"}},
+			}
+		},
+	)
 	mergeBoth("defaulted21_and_legacy20",
 		func() *entry.Entry {
 			return &entry.Entry{
@@ -238,13 +296,13 @@ func TestExplicitGlobalBirthFlagsAndM2Counterexamples(t *testing.T) {
 		},
 	)
 
-	// 3. Member-derived explicit global: Class inherits ground from live member.
+	// 3. Member-derived explicit global: Class derives ground ONLY from live birth-channel
+	//    members (SelfReport/FromOnboarding/current-system Seed), never from behavior flags.
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"act-eg": {
 			ID: "act-eg", Facet: entry.Interaction, Grain: entry.Action,
-			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Origin: entry.SelfReport,
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Flags:  []string{FlagAppliesStatedGlobalPref + "chats/g1@2026-12-01"},
 		},
 		"cls-eg": {
 			ID: "cls-eg", Facet: entry.Interaction, Grain: entry.Class,
@@ -252,24 +310,41 @@ func TestExplicitGlobalBirthFlagsAndM2Counterexamples(t *testing.T) {
 			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Members: []string{"act-eg"},
 		},
+		"act-beh-flagged": {
+			ID: "act-beh-flagged", Facet: entry.Interaction, Grain: entry.Action,
+			Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Flags:  []string{"applies:stated-global:v1:chats/g1@2026-12-01"},
+		},
+		"cls-beh-flagged": {
+			ID: "cls-beh-flagged", Facet: entry.Interaction, Grain: entry.Class,
+			Origin: entry.Behavior, OriginVersion: ConsolidatePrompt,
+			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Members: []string{"act-beh-flagged"},
+		},
 	}}
 	if !EntryHasExplicitGlobalInState(st, st.Entries["cls-eg"]) {
-		t.Fatal("EntryHasExplicitGlobalInState must derive ground from live member")
+		t.Fatal("EntryHasExplicitGlobalInState must derive ground from live birth-channel member")
 	}
 	if EntryLegacyDefaultGlobalInState(st, st.Entries["cls-eg"]) {
-		t.Fatal("EntryLegacyDefaultGlobalInState must be false when member carries explicit global")
+		t.Fatal("EntryLegacyDefaultGlobalInState must be false when birth-channel member carries explicit global")
+	}
+	if EntryHasExplicitGlobalInState(st, st.Entries["cls-beh-flagged"]) {
+		t.Fatal("EntryHasExplicitGlobalInState must ignore stale applies:* flags on behavior members")
+	}
+	if !EntryLegacyDefaultGlobalInState(st, st.Entries["cls-beh-flagged"]) {
+		t.Fatal("EntryLegacyDefaultGlobalInState must be true when member only carries stale applies:* flag")
 	}
 }
 
 func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
-	mkUnlimitedStated := func(id, ref, day string) *entry.Entry {
+	mkUnlimitedOnboarding := func(id, ref, day string) *entry.Entry {
 		return &entry.Entry{
 			ID: id, Facet: entry.Interaction, Grain: entry.Action,
-			Text: "Always include rollback steps", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+			Text: "Always include rollback steps", Origin: entry.FromOnboarding,
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Flags:  []string{FlagAppliesStatedGlobalPref + ref + "@" + day},
 			Evidence: []entry.Evidence{{
-				Source: entry.SrcAssistant, Ref: ref, Day: day,
+				Source: entry.SrcAbout, Ref: ref, Day: day,
 				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
 				Authority: entry.AuthDirectSelfStatement,
 			}},
@@ -280,7 +355,6 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 			ID: id, Facet: entry.Interaction, Grain: entry.Action,
 			Text: "Always include rollback steps", Origin: entry.SelfReport,
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Flags:  []string{FlagAppliesBornAboutMe},
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAbout, Ref: "about/self", Day: "2026-11-01",
 				Who: entry.WhoSelf, Role: "user",
@@ -361,40 +435,40 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 					name, pair.dir, pair.d.Merge, pair.d.Cell, pair.d.Reason, pair.d.ClassA, pair.d.ClassB,
 					wantMerge, wantCell, wantReason)
 			}
+			if pair.d.Candidate != nil && len(pair.d.Candidate.Flags) != 0 {
+				t.Fatalf("%s (%s): read-only candidate must never write Flags: %v", name, pair.dir, pair.d.Candidate.Flags)
+			}
 			if checkMerged != nil {
 				checkMerged(t, pair.d)
 			}
 		}
 		if !slices.Equal(dAB.MergedScopes, dBA.MergedScopes) ||
 			dAB.MergedScopeDefaulted != dBA.MergedScopeDefaulted ||
-			!slices.Equal(dAB.MergedFlags, dBA.MergedFlags) ||
+			dAB.CandidateLegacyDefaultGlobal != dBA.CandidateLegacyDefaultGlobal ||
 			dAB.MergedReach != dBA.MergedReach ||
 			dAB.MergedHorizon != dBA.MergedHorizon ||
 			!vtEqual(dAB.MergedVt, dBA.MergedVt) {
-			t.Fatalf("%s: order-dependent result!\nA+B: scopes=%+v def=%v flags=%v reach=%q hor=%q vt=%+v\nB+A: scopes=%+v def=%v flags=%v reach=%q hor=%q vt=%+v",
-				name, dAB.MergedScopes, dAB.MergedScopeDefaulted, dAB.MergedFlags, dAB.MergedReach, dAB.MergedHorizon, dAB.MergedVt,
-				dBA.MergedScopes, dBA.MergedScopeDefaulted, dBA.MergedFlags, dBA.MergedReach, dBA.MergedHorizon, dBA.MergedVt)
+			t.Fatalf("%s: order-dependent result!\nA+B: scopes=%+v def=%v leg=%v reach=%q hor=%q vt=%+v\nB+A: scopes=%+v def=%v leg=%v reach=%q hor=%q vt=%+v",
+				name, dAB.MergedScopes, dAB.MergedScopeDefaulted, dAB.CandidateLegacyDefaultGlobal, dAB.MergedReach, dAB.MergedHorizon, dAB.MergedVt,
+				dBA.MergedScopes, dBA.MergedScopeDefaulted, dBA.CandidateLegacyDefaultGlobal, dBA.MergedReach, dBA.MergedHorizon, dBA.MergedVt)
 		}
 	}
 
 	// --- All 11 table rows (Rows 2, 5, 6, 7 keep separate; Rows 1, 3, 4, 8-11 merge) ---
 	t.Run("row1_unlimited_unlimited", func(t *testing.T) {
-		a := mkUnlimitedStated("u1", "chats/u1", "2026-12-01")
+		a := mkUnlimitedOnboarding("u1", "onboarding/u1", "2026-12-01")
 		b := mkUnlimitedAboutMe("u2")
 		assertSymmetric(t, "row1", a, b, ApplicabilityMergeOptions{}, true, MergeCellRow1UnlimitedUnlimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-			if !hasGlobalScope(d.MergedScopes) || len(d.MergedScopes) != 1 || d.MergedScopeDefaulted {
-				t.Fatalf("row1 scopes=%+v def=%v", d.MergedScopes, d.MergedScopeDefaulted)
-			}
-			if !slices.Contains(d.MergedFlags, FlagAppliesBornAboutMe) || !slices.Contains(d.MergedFlags, FlagAppliesStatedGlobalPref+"chats/u1@2026-12-01") {
-				t.Fatalf("row1 flags=%v", d.MergedFlags)
+			if !hasGlobalScope(d.MergedScopes) || len(d.MergedScopes) != 1 || d.MergedScopeDefaulted || d.CandidateLegacyDefaultGlobal {
+				t.Fatalf("row1 scopes=%+v def=%v leg=%v", d.MergedScopes, d.MergedScopeDefaulted, d.CandidateLegacyDefaultGlobal)
 			}
 		})
 	})
 
 	t.Run("row2_unlimited_limited_kept_separate", func(t *testing.T) {
-		a := mkUnlimitedStated("u1", "chats/u1", "2026-12-01")
+		a := mkUnlimitedAboutMe("u1")
 		b := mkLimitedProject("l1", "ProjectAlpha", "chats/l1", "2026-11-01")
-		assertSymmetric(t, "row2_stated_and_limited", a, b, ApplicabilityMergeOptions{}, false, MergeCellRow2UnlimitedLimited, KeepSeparateUnlimitedLimited, nil)
+		assertSymmetric(t, "row2_about_and_limited", a, b, ApplicabilityMergeOptions{}, false, MergeCellRow2UnlimitedLimited, KeepSeparateUnlimitedLimited, nil)
 
 		// Person fact (unlimited) + non-person-fact workspace-limited entry -> row 2 kept separate.
 		pf := &entry.Entry{
@@ -412,7 +486,6 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 	})
 
 	t.Run("person_fact_with_workspace_stays_unlimited", func(t *testing.T) {
-		// Two person facts where one carries an imported workspace scope -> row 1 merges & stays TriUnlimited.
 		pfA := &entry.Entry{
 			ID: "pf-a", Facet: entry.Persona, Grain: entry.Action, Type: "role",
 			Text: "Leads platform architecture", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
@@ -425,7 +498,7 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pfb", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "Leads platform architecture"}},
 		}
 		assertSymmetric(t, "person_fact_workspace_row1", pfA, pfB, ApplicabilityMergeOptions{}, true, MergeCellRow1UnlimitedUnlimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(d.Candidate, EntryLegacyDefaultGlobal(d.Candidate), nil, []string{"WorkspaceAlpha"}))
+			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(d.Candidate, d.CandidateLegacyDefaultGlobal, nil, []string{"WorkspaceAlpha"}))
 			if app.Place.Value != settle.TriUnlimited {
 				t.Fatalf("person fact merged with workspace got Place.Value = %q, want unlimited", app.Place.Value)
 			}
@@ -433,7 +506,7 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 	})
 
 	t.Run("row3_unlimited_unstated_subcases", func(t *testing.T) {
-		u := mkUnlimitedStated("u1", "chats/u1", "2026-12-01")
+		u := mkUnlimitedAboutMe("u1")
 		for _, tc := range []struct {
 			name string
 			rhs  *entry.Entry
@@ -443,11 +516,12 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 			{"none", mkUnstatedNone("un1")},
 		} {
 			assertSymmetric(t, "row3_"+tc.name, u, tc.rhs, ApplicabilityMergeOptions{}, true, MergeCellRow3UnlimitedUnstated, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-				if !hasGlobalScope(d.MergedScopes) || d.MergedScopeDefaulted {
-					t.Fatalf("row3_%s scopes=%+v def=%v", tc.name, d.MergedScopes, d.MergedScopeDefaulted)
+				if !hasGlobalScope(d.MergedScopes) || d.MergedScopeDefaulted || d.CandidateLegacyDefaultGlobal {
+					t.Fatalf("row3_%s scopes=%+v def=%v leg=%v", tc.name, d.MergedScopes, d.MergedScopeDefaulted, d.CandidateLegacyDefaultGlobal)
 				}
-				if !slices.Contains(d.MergedFlags, FlagAppliesMergedUnstated) {
-					t.Fatalf("row3_%s missing merged-unstated flag: %v", tc.name, d.MergedFlags)
+				app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(d.Candidate, d.CandidateLegacyDefaultGlobal, nil, nil))
+				if app.Place.Value != settle.TriUnlimited {
+					t.Fatalf("row3_%s candidate Place = %q, want unlimited", tc.name, app.Place.Value)
 				}
 			})
 		}
@@ -485,11 +559,8 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		a := mkUnstatedPlace("up1", "ProjectAlpha", "chats/up1", "2026-12-01")
 		b := mkUnstatedPlace("up2", "ProjectBeta", "chats/up2", "2026-12-02")
 		assertSymmetric(t, "row8", a, b, ApplicabilityMergeOptions{}, true, MergeCellRow8UnstatedPlacePair, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-			if hasExplicitGlobalFlag(d.MergedFlags) || !slices.Contains(d.MergedFlags, FlagAppliesMergedUnstated) {
-				t.Fatalf("row8 flags=%v", d.MergedFlags)
-			}
-			if !d.MergedScopeDefaulted {
-				t.Fatalf("row8 defaulted global should stay ScopeDefaulted=true")
+			if !d.CandidateLegacyDefaultGlobal || !d.MergedScopeDefaulted {
+				t.Fatalf("row8 leg=%v def=%v, want true/true", d.CandidateLegacyDefaultGlobal, d.MergedScopeDefaulted)
 			}
 		})
 	})
@@ -498,8 +569,8 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		a := mkUnstatedPlace("up1", "ProjectAlpha", "chats/up1", "2026-12-01")
 		b := mkUnstatedMain("um1", "chats/um1", "2026-12-02")
 		assertSymmetric(t, "row9", a, b, ApplicabilityMergeOptions{}, true, MergeCellRow9UnstatedPlaceMain, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-			if hasExplicitGlobalFlag(d.MergedFlags) || !slices.Contains(d.MergedFlags, FlagAppliesMergedUnstated) {
-				t.Fatalf("row9 flags=%v", d.MergedFlags)
+			if !d.CandidateLegacyDefaultGlobal {
+				t.Fatalf("row9 expected CandidateLegacyDefaultGlobal=true")
 			}
 		})
 	})
@@ -515,8 +586,8 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 			{"none_and_none", mkUnstatedNone("un2")},
 		} {
 			assertSymmetric(t, "row10_"+tc.name, tc.lhs, un, ApplicabilityMergeOptions{}, true, MergeCellRow10UnstatedWithNone, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-				if hasExplicitGlobalFlag(d.MergedFlags) || !slices.Contains(d.MergedFlags, FlagAppliesMergedUnstated) {
-					t.Fatalf("row10_%s flags=%v", tc.name, d.MergedFlags)
+				if !d.CandidateLegacyDefaultGlobal {
+					t.Fatalf("row10_%s expected CandidateLegacyDefaultGlobal=true", tc.name)
 				}
 			})
 		}
@@ -526,8 +597,8 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		a := mkUnstatedMain("um1", "chats/um1", "2026-12-01")
 		b := mkUnstatedMain("um2", "chats/um2", "2026-12-02")
 		assertSymmetric(t, "row11", a, b, ApplicabilityMergeOptions{}, true, MergeCellRow11UnstatedMainPair, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-			if hasExplicitGlobalFlag(d.MergedFlags) || !slices.Contains(d.MergedFlags, FlagAppliesMergedUnstated) {
-				t.Fatalf("row11 flags=%v", d.MergedFlags)
+			if !d.CandidateLegacyDefaultGlobal {
+				t.Fatalf("row11 expected CandidateLegacyDefaultGlobal=true")
 			}
 		})
 	})
@@ -631,9 +702,8 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 			Text: "Always include rollback steps", Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 			Seed:   &entry.SeedInfo{Source: settle.SystemPersona, ID: "S-1", Kind: "rule", Confirmed: "2026-10-01", Effective: "2027-06-01"},
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Flags:  []string{FlagAppliesBornSeedGlobal},
 		}
-		liveOpen := mkUnlimitedStated("tm-live", "chats/tmlive", "2026-12-01")
+		liveOpen := mkUnlimitedAboutMe("tm-live")
 		assertSymmetric(t, "seed_future_effective_and_live_open_merges", seedEff, liveOpen, ApplicabilityMergeOptions{}, true, MergeCellRow1UnlimitedUnlimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
 			if d.MergedVt != nil {
 				t.Fatalf("expected nil MergedVt for unbounded union start, got %+v", d.MergedVt)
@@ -668,8 +738,8 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		assertSymmetric(t, "cross_system_limited", seedArchive, personaProj, ApplicabilityMergeOptions{}, false, MergeCellRow4LimitedLimited, KeepSeparateCrossSystem, nil)
 	})
 
-	// --- Evidence 60-row trim counterexample: WorkspaceAlpha (3) + WorkspaceBeta (60) keeps Alpha ---
-	t.Run("trim_60_counterexample_alpha3_plus_beta60_keeps_alpha", func(t *testing.T) {
+	// --- Read-only candidate preserves full evidence without 60-row truncation ---
+	t.Run("candidate_no_truncation_alpha3_plus_beta60_keeps_both", func(t *testing.T) {
 		alpha3 := &entry.Entry{
 			ID: "tr-alpha", Facet: entry.Interaction, Grain: entry.Action,
 			Text: "Always include rollback steps", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
@@ -695,29 +765,29 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 				Workspace: "WorkspaceBeta", Who: entry.WhoSelf, Role: "user",
 			})
 		}
-		assertSymmetric(t, "trim60_alpha3_beta60", alpha3, beta60, ApplicabilityMergeOptions{}, true, MergeCellRow4LimitedLimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
-			if len(d.Candidate.Evidence) != maxEvidence {
-				t.Fatalf("trimmed evidence len = %d, want %d", len(d.Candidate.Evidence), maxEvidence)
+		assertSymmetric(t, "no_trunc_alpha3_beta60", alpha3, beta60, ApplicabilityMergeOptions{}, true, MergeCellRow4LimitedLimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
+			if len(d.Candidate.Evidence) != 63 {
+				t.Fatalf("read-only candidate evidence len = %d, want 63", len(d.Candidate.Evidence))
 			}
-			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(d.Candidate, EntryLegacyDefaultGlobal(d.Candidate), nil, nil))
+			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(d.Candidate, d.CandidateLegacyDefaultGlobal, nil, nil))
 			mAlpha := settle.Match(app, settle.SessionFacts{
 				Place: settle.Place{System: settle.SystemPersona, Project: "WorkspaceAlpha"},
 				Now:   "2026-12-06",
 			})
 			if !mAlpha.Shown {
-				t.Fatalf("WorkspaceAlpha dropped after 60-row trim! LimitedTo=%+v match=%+v", app.Place.LimitedTo, mAlpha)
+				t.Fatalf("WorkspaceAlpha dropped from candidate! LimitedTo=%+v match=%+v", app.Place.LimitedTo, mAlpha)
 			}
 			mBeta := settle.Match(app, settle.SessionFacts{
 				Place: settle.Place{System: settle.SystemPersona, Project: "WorkspaceBeta"},
 				Now:   "2026-12-06",
 			})
 			if !mBeta.Shown {
-				t.Fatalf("WorkspaceBeta dropped after 60-row trim! LimitedTo=%+v match=%+v", app.Place.LimitedTo, mBeta)
+				t.Fatalf("WorkspaceBeta dropped from candidate! LimitedTo=%+v match=%+v", app.Place.LimitedTo, mBeta)
 			}
 		})
 	})
 
-	// --- Post-check mismatch counterexamples ---
+	// --- Post-check mismatch counterexample ---
 	t.Run("reason_post_check_seed_resolves_other_unresolved_scope", func(t *testing.T) {
 		unresolved := &entry.Entry{
 			ID: "pc-unres", Facet: entry.Interaction, Grain: entry.Action,
@@ -736,77 +806,31 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		assertSymmetric(t, "post_check_seed_narrowing", unresolved, hypSeed, ApplicabilityMergeOptions{}, false, MergeCellRow10UnstatedWithNone, KeepSeparatePostCheckMismatch, nil)
 	})
 
-	t.Run("reason_post_check_over_60_distinct_workspaces", func(t *testing.T) {
-		oldW := mkLimitedProject("pc-w00", "WS00", "chats/w00", "2026-08-01")
-		manyW := &entry.Entry{
-			ID: "pc-w60", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "Always include rollback steps", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+	// --- Safe wrapper: missing members / empty evidence / nil entries never panic; injected panic is recovered and counted ---
+	t.Run("safe_wrapper_nil_missing_members_and_panic_recovery", func(t *testing.T) {
+		st := &store.State{Entries: map[string]*entry.Entry{}}
+		clsMissing := &entry.Entry{
+			ID: "cls-miss", Facet: entry.Interaction, Grain: entry.Class,
+			Members: []string{"missing-1", "missing-2"},
 		}
-		start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-		for i := 1; i <= 60; i++ {
-			ws := fmt.Sprintf("WS%02d", i)
-			d := start.AddDate(0, 0, i).Format("2006-01-02")
-			manyW.Scopes = append(manyW.Scopes, entry.Scope{Kind: entry.ScopeProject, Name: ws})
-			manyW.Evidence = append(manyW.Evidence, entry.Evidence{
-				Source: entry.SrcAssistant, Ref: fmt.Sprintf("chats/w%02d", i), Day: d,
-				Workspace: ws, Who: entry.WhoSelf, Role: "user",
-			})
+		if _, ok := decideApplicabilityMergeSafe(nil, nil, ApplicabilityMergeOptions{State: st}, nil); !ok {
+			t.Fatal("decideApplicabilityMergeSafe(nil, nil) failed")
 		}
-		assertSymmetric(t, "post_check_61_distinct_workspaces", oldW, manyW, ApplicabilityMergeOptions{}, false, MergeCellRow4LimitedLimited, KeepSeparatePostCheckMismatch, nil)
+		if _, ok := decideApplicabilityMergeSafe(clsMissing, &entry.Entry{ID: "empty"}, ApplicabilityMergeOptions{State: st}, nil); !ok {
+			t.Fatal("decideApplicabilityMergeSafe(missing members, empty) failed")
+		}
+		before := ShadowDecisionPanicCount()
+		_, ok := decideApplicabilityMergeSafe(clsMissing, &entry.Entry{ID: "empty"}, ApplicabilityMergeOptions{
+			State: st,
+			AdjustInput: func(_ *entry.Entry, _ *settle.ApplicabilityInput) {
+				panic("injected shadow fault")
+			},
+		}, nil)
+		if ok {
+			t.Fatal("expected ok=false when panic occurs")
+		}
+		if got := ShadowDecisionPanicCount(); got != before+1 {
+			t.Fatalf("ShadowDecisionPanicCount = %d, want %d", got, before+1)
+		}
 	})
-}
-
-func TestKeepObservationOnModeDoesNotBackfillHostVt(t *testing.T) {
-	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	c, _ := newCurator(t, nil, "shadow")
-	c.Cfg.Language = "en"
-	c.Cfg.ApplicabilityMerge = ApplicabilityMergeOn
-	c.Now = func() time.Time { return fixedNow }
-
-	// Host exists without Vt end.
-	hostID := c.Observe(&entry.Entry{
-		Facet: entry.Interaction, Grain: entry.Action, Text: "Freeze config edits",
-		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/h1", Day: "2026-11-01", Who: entry.WhoSelf, Role: "user", Quote: "Freeze config edits"}},
-	}, "r1")
-	if c.St.S.Entries[hostID].Vt != nil {
-		t.Fatalf("host unexpectedly has Vt before second sighting: %+v", c.St.S.Entries[hostID].Vt)
-	}
-
-	// Second observation arrives with an explicit Vt.T in nv (simulating keepObservation).
-	u := &Unit{Day: "2026-11-05", Ref: "chats/h2"}
-	done := &store.Done{Key: "k1"}
-	run := &store.Run{ID: "r2", Counts: map[string]int{}}
-	incoming := &entry.Entry{
-		Facet: entry.Interaction, Grain: entry.Action, Text: "Freeze config edits",
-		Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
-		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/h2", Day: "2026-11-05", Who: entry.WhoSelf, Role: "user", Quote: "Freeze config edits until Nov 30"}},
-	}
-	nv := extractObsNorm{Vt: &entry.ValidTime{F: "2026-11-05", T: "2026-11-30", P: entry.VTPrecDay}}
-	c.keepObservation(u, schema.Observation{Facet: "interaction", Text: incoming.Text}, observation{e: incoming}, done, run, nv)
-
-	// Incoming received Vt before Observe, host's nil Vt was NOT retroactively filled,
-	// and differing end dates produced a -ap1 sibling carrying the incoming Vt.
-	if incoming.Vt == nil || incoming.Vt.T != "2026-11-30" {
-		t.Fatalf("incoming sighting did not receive Vt prior to Observe: %+v", incoming.Vt)
-	}
-	if c.St.S.Entries[hostID].Vt != nil {
-		t.Fatalf("on mode retroactively back-filled host.Vt = %+v after merge", c.St.S.Entries[hostID].Vt)
-	}
-	sib := c.St.S.Entries[SiblingEntryID(hostID, 1)]
-	if sib == nil || sib.Vt == nil || sib.Vt.T != "2026-11-30" {
-		t.Fatalf("expected -ap1 sibling with Vt.T=2026-11-30, got %+v", sib)
-	}
-}
-
-func vtEqual(a, b *entry.ValidTime) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.F == b.F && a.T == b.T && a.P == b.P && a.B == b.B
 }

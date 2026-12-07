@@ -320,7 +320,6 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 	}
 	defer releaseCold()
 	s := c.St.S
-	mode := c.applicabilityMergeMode()
 	now := c.stamp()
 	today := c.today()
 	var ls *ledger.State
@@ -410,16 +409,6 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 					}
 					if !slices.Contains(t.Flags, seedMark(f.Source, it.ID)) {
 						t.Flags = appendFlag(t.Flags, seedMark(f.Source, it.ID))
-						if mode == ApplicabilityMergeShadow || mode == ApplicabilityMergeOn {
-							probe := seedNew(f.Source, it, x.facet, x.sc, x.cats, x.trustLevel, "", now, today)
-							if bf := birthAppliesFlags(probe); len(bf) > 0 {
-								applyInheritedAppliesFlags(probe, bf...)
-								dec := DecideApplicabilityMerge(t, probe, ApplicabilityMergeOptions{State: s})
-								if dec.Merge && dec.ClassB == PlaceClassUnlimited {
-									applyInheritedAppliesFlags(t, dec.MergedFlags...)
-								}
-							}
-						}
 						t.Updated = now
 						c.commitFullAt(entry.EvUser, t, "", "seed confirmed: "+f.Source, "", now)
 					}
@@ -438,11 +427,6 @@ func (c *Curator) ImportSeeds(ctx context.Context, f SeedFormat, apply bool, wai
 			personID = resolveSeedPerson(s, it.TargetPerson, today, apply)
 		}
 		e := seedNew(f.Source, it, x.facet, x.sc, x.cats, x.trustLevel, personID, now, today)
-		if mode == ApplicabilityMergeShadow || mode == ApplicabilityMergeOn {
-			if bf := birthAppliesFlags(e); len(bf) > 0 {
-				applyInheritedAppliesFlags(e, bf...)
-			}
-		}
 		tagSeed(e, x.cats)
 		ruleID := ""
 		if apply {
@@ -720,13 +704,6 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 				Authority: entry.AuthUserConfirmedSeed,
 			}}
 			recountOwn(e)
-		}
-	}
-	if mode := c.applicabilityMergeMode(); mode == ApplicabilityMergeShadow || mode == ApplicabilityMergeOn {
-		if bf := birthAppliesFlags(e); len(bf) > 0 {
-			applyInheritedAppliesFlags(e, bf...)
-		} else {
-			e.Flags = deleteFuncNil(e.Flags, func(f string) bool { return f == FlagAppliesBornSeedGlobal })
 		}
 	}
 	e.Updated = now

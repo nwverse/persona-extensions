@@ -1245,6 +1245,32 @@ func classNeedsRecountWithLeaves(s *store.State, coldLeaves map[string]*tallyLea
 }
 
 func classNeedsRecountWithLeavesForMode(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.Entry, t Tally, mode string, shadowCol *curateShadowSettleCollector) bool {
+	var memberParties []ScopeParty
+	var scopes []entry.Scope
+	var defaulted bool
+	computedScopes := false
+	computeScopes := func() {
+		if computedScopes {
+			return
+		}
+		computedScopes = true
+		memberParties = make([]ScopeParty, 0, len(e.Members))
+		for _, id := range e.Members {
+			if m := s.Entries[id]; m != nil {
+				memberParties = append(memberParties, scopePartyOf(m))
+			} else if lf := coldLeaves[id]; lf != nil {
+				memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted, ExplicitGlobal: lf.explicitGlobal})
+			}
+		}
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
+		}
+	}
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+		computeScopes()
+	}
 	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
 		return true
 	}
@@ -1264,19 +1290,7 @@ func classNeedsRecountWithLeavesForMode(s *store.State, coldLeaves map[string]*t
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	memberParties := make([]ScopeParty, 0, len(e.Members))
-	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil {
-			memberParties = append(memberParties, scopePartyOf(m))
-		} else if lf := coldLeaves[id]; lf != nil {
-			memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted, ExplicitGlobal: lf.explicitGlobal})
-		}
-	}
-	scopes, defaulted := accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
-	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
-		scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
-		shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
-	}
+	computeScopes()
 	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
@@ -1321,6 +1335,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
 	mode := c.applicabilityMergeMode()
+	c.noteApplicabilityMergeCoercion(run)
 	var shadowCol *curateShadowSettleCollector
 	if mode == ApplicabilityMergeShadow {
 		runID := ""

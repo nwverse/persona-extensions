@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -33,12 +34,21 @@ const (
 	maxPeriodicProvenance = 20
 )
 
-func resolveApplicabilityMerge(configured string) string {
-	raw := strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv))
-	if raw == "" {
-		raw = strings.TrimSpace(configured)
-	}
-	switch strings.ToLower(raw) {
+var ledgerApplicabilityMergeOnCoercedCount atomic.Int64
+
+// ApplicabilityMergeOnCoercedCount returns how many times an environment
+// variable value of "on" was downgraded to "shadow" in ledger.
+func ApplicabilityMergeOnCoercedCount() int64 {
+	return ledgerApplicabilityMergeOnCoercedCount.Load()
+}
+
+// NormalizeApplicabilityMerge canonicalizes raw mode strings. "on" is preserved
+// here so internal callers and unit tests passing MapOptions.ApplicabilityMerge
+// directly can exercise the "on" branch; external environment overrides coerce
+// "on" to "shadow" in resolveApplicabilityMerge (and app-level config loading
+// clamps configured "on" to "shadow").
+func NormalizeApplicabilityMerge(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ApplicabilityMergeShadow:
 		return ApplicabilityMergeShadow
 	case ApplicabilityMergeOn:
@@ -46,6 +56,21 @@ func resolveApplicabilityMerge(configured string) string {
 	default:
 		return ApplicabilityMergeOff
 	}
+}
+
+func resolveApplicabilityMerge(configured string) string {
+	if env := strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)); env != "" {
+		switch strings.ToLower(env) {
+		case ApplicabilityMergeShadow:
+			return ApplicabilityMergeShadow
+		case ApplicabilityMergeOn:
+			ledgerApplicabilityMergeOnCoercedCount.Add(1)
+			return ApplicabilityMergeShadow
+		default:
+			return ApplicabilityMergeOff
+		}
+	}
+	return NormalizeApplicabilityMerge(configured)
 }
 
 // LedgerShadowSnapshot is one append-only per-run snapshot line in

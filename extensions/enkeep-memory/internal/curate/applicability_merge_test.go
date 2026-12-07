@@ -63,6 +63,9 @@ func TestApplicabilityMergeSwitchResolution(t *testing.T) {
 	if got := Defaults().ApplicabilityMergeMode(); got != ApplicabilityMergeOff {
 		t.Fatalf("default mode = %q, want off", got)
 	}
+	if got := NormalizeApplicabilityMerge("on"); got != ApplicabilityMergeOn {
+		t.Fatalf("NormalizeApplicabilityMerge(on) = %q, want on for direct callers", got)
+	}
 	cfg := Defaults()
 	cfg.ApplicabilityMerge = "unknown-mode"
 	if got := cfg.ApplicabilityMergeMode(); got != ApplicabilityMergeOff {
@@ -72,13 +75,28 @@ func TestApplicabilityMergeSwitchResolution(t *testing.T) {
 	if got := cfg.ApplicabilityMergeMode(); got != ApplicabilityMergeShadow {
 		t.Fatalf("shadow mode = %q, want shadow", got)
 	}
-	t.Setenv(ApplicabilityMergeEnv, "on")
+	cfg.ApplicabilityMerge = "on"
 	if got := cfg.ApplicabilityMergeMode(); got != ApplicabilityMergeOn {
-		t.Fatalf("env override = %q, want on", got)
+		t.Fatalf("direct Config.ApplicabilityMerge=on (no env) = %q, want on for unit tests", got)
+	}
+
+	// Environment override "on" MUST coerce to shadow (both Config and nil Curator) and increment warning counter.
+	before := ApplicabilityMergeOnCoercedCount()
+	t.Setenv(ApplicabilityMergeEnv, "on")
+	if got := cfg.ApplicabilityMergeMode(); got != ApplicabilityMergeShadow {
+		t.Fatalf("env=on override = %q, want shadow", got)
+	}
+	var nilCurator *Curator
+	if got := nilCurator.applicabilityMergeMode(); got != ApplicabilityMergeShadow {
+		t.Fatalf("nil curator env=on override = %q, want shadow", got)
+	}
+	if got := ApplicabilityMergeOnCoercedCount(); got != before+2 {
+		t.Fatalf("ApplicabilityMergeOnCoercedCount = %d, want %d", got, before+2)
 	}
 }
 
 func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 	seedWS := func(id, ws string) *entry.Entry {
@@ -143,33 +161,20 @@ func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
 	explicitGlobal := func(id string) *entry.Entry {
 		return &entry.Entry{
 			ID: id, Facet: entry.Interaction, Grain: entry.Action,
-			Text: "Verify state everywhere before reporting", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@ruleset",
+			Text: "Verify state everywhere before reporting", Status: entry.Stable, Origin: entry.SelfReport,
 			Scopes:         []entry.Scope{{Kind: entry.ScopeGlobal}},
 			ScopeDefaulted: false,
-			Flags:          []string{FlagAppliesStatedGlobalPref + "chats/" + id + "@2026-12-02"},
 			First:          "2026-12-02",
 			Last:           "2026-12-02",
 			Count:          1,
-			Evidence:       []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Everywhere, verify state before reporting"}},
+			Evidence:       []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/" + id, Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Everywhere, verify state before reporting"}},
 		}
 	}
 
-	tryMergeOn := func(into, from *entry.Entry) (*entry.Entry, error) {
-		c, _ := newCurator(t, nil, "shadow")
-		c.Cfg.Language = "en"
-		c.Cfg.ApplicabilityMerge = ApplicabilityMergeOn
-		c.Now = func() time.Time { return fixedNow }
-		c.St.S.Entries[into.ID] = into
-		c.St.S.Entries[from.ID] = from
-		err := c.Merge(from.ID, into.ID, "synthetic merge", "run-on")
-		return c.St.S.Entries[into.ID], err
-	}
-
-	// 1. Limited + Unstated (defaulted global, legacy daily/20 global, history global) and Limited + Unlimited
-	//    must be KEPT SEPARATE by c.Merge under applicability_merge=on (limited only merges with limited).
+	// 1. DecideApplicabilityMerge keeps Limited + Unstated and Limited + Unlimited separate.
 	for _, tc := range []struct {
-		name       string
-		into, from *entry.Entry
+		name string
+		a, b *entry.Entry
 	}{
 		{"behavior_ws_then_defaulted", behaviorWS("a1", "WorkspaceAlpha"), defaultedGlobal("b1")},
 		{"defaulted_then_behavior_ws", defaultedGlobal("b2"), behaviorWS("a2", "WorkspaceAlpha")},
@@ -178,8 +183,24 @@ func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
 		{"behavior_ws_then_explicit", behaviorWS("a5", "ProjectAlpha"), explicitGlobal("b5")},
 		{"explicit_then_behavior_ws", explicitGlobal("b6"), behaviorWS("a6", "ProjectAlpha")},
 	} {
-		if _, err := tryMergeOn(tc.into, tc.from); err == nil {
-			t.Fatalf("%s: expected incompatible applicability merge to be kept separate under on mode", tc.name)
+		if dec := DecideApplicabilityMerge(tc.a, tc.b, ApplicabilityMergeOptions{}); dec.Merge {
+			t.Fatalf("%s: DecideApplicabilityMerge approved incompatible merge: %+v", tc.name, dec)
+		}
+	}
+
+	// 2. Direct unit-test accumulateScopesForMode(on) never widens concrete scope with non-explicit global.
+	for _, tc := range []struct {
+		name  string
+		a, b  *entry.Entry
+		wantP string
+	}{
+		{"ws_and_defaulted", behaviorWS("s1", "WorkspaceAlpha"), defaultedGlobal("s2"), "WorkspaceAlpha"},
+		{"ws_and_legacy20", behaviorWS("s3", "WorkspaceBeta"), legacyBehaviorGlobal("s4"), "WorkspaceBeta"},
+		{"seed_and_history", seedWS("s5", "WorkspaceBeta"), historyGlobal("s6"), "WorkspaceBeta"},
+	} {
+		scopes, _ := accumulateScopesForMode(ApplicabilityMergeOn, scopePartyOf(tc.a), scopePartyOf(tc.b))
+		if hasGlobalScope(scopes) || len(scopes) != 1 || scopes[0].Name != tc.wantP {
+			t.Fatalf("%s: accumulateScopesForMode(on) = %+v, want [%s]", tc.name, scopes, tc.wantP)
 		}
 	}
 
@@ -195,12 +216,19 @@ func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
 		}
 	}
 
-	// 2. Limited(Alpha) + Limited(Beta) on same system merges into union [project:Alpha, project:Beta] (Row 4).
+	// 3. Limited(Alpha) + Limited(Beta) on same system merges into union [project:Alpha, project:Beta] (Row 4).
 	{
-		got, err := tryMergeOn(behaviorWS("l1", "WorkspaceAlpha"), behaviorWS("l2", "WorkspaceBeta"))
-		if err != nil {
+		c, _ := newCurator(t, nil, "shadow")
+		c.Cfg.Language = "en"
+		c.Cfg.ApplicabilityMerge = ApplicabilityMergeOn
+		c.Now = func() time.Time { return fixedNow }
+		into, from := behaviorWS("l1", "WorkspaceAlpha"), behaviorWS("l2", "WorkspaceBeta")
+		c.St.S.Entries[into.ID] = into
+		c.St.S.Entries[from.ID] = from
+		if err := c.Merge(from.ID, into.ID, "synthetic merge", "run-on"); err != nil {
 			t.Fatalf("Limited+Limited same-system merge failed: %v", err)
 		}
+		got := c.St.S.Entries[into.ID]
 		if hasGlobalScope(got.Scopes) || len(got.Scopes) != 2 {
 			t.Fatalf("Limited+Limited scopes = %+v, want 2 project scopes", got.Scopes)
 		}
@@ -210,35 +238,30 @@ func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
 		}
 	}
 
-	// 3. ExplicitGlobal + Unstated (Row 3) merges symmetrically into TriUnlimited + applies:merged-unstated:v1.
+	// 4. ExplicitGlobal (SelfReport) + Unstated (Row 3) merges symmetrically into TriUnlimited via DecideApplicabilityMerge.
 	for _, tc := range []struct {
-		name       string
-		into, from *entry.Entry
+		name string
+		a, b *entry.Entry
 	}{
 		{"explicit_then_defaulted", explicitGlobal("u1"), defaultedGlobal("u2")},
 		{"defaulted_then_explicit", defaultedGlobal("u3"), explicitGlobal("u4")},
 	} {
-		got, err := tryMergeOn(tc.into, tc.from)
-		if err != nil {
-			t.Fatalf("%s failed: %v", tc.name, err)
+		dec := DecideApplicabilityMerge(tc.a, tc.b, ApplicabilityMergeOptions{})
+		if !dec.Merge || !hasGlobalScope(dec.MergedScopes) || dec.MergedScopeDefaulted || dec.CandidateLegacyDefaultGlobal {
+			t.Fatalf("%s: unexpected decision %+v", tc.name, dec)
 		}
-		if !hasGlobalScope(got.Scopes) || got.ScopeDefaulted {
-			t.Fatalf("%s: scopes=%+v ScopeDefaulted=%v", tc.name, got.Scopes, got.ScopeDefaulted)
-		}
-		if !slices.Contains(got.Flags, FlagAppliesMergedUnstated) {
-			t.Fatalf("%s: missing %s flag: %v", tc.name, FlagAppliesMergedUnstated, got.Flags)
-		}
-		app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(got, EntryLegacyDefaultGlobal(got), nil, nil))
+		app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(dec.Candidate, dec.CandidateLegacyDefaultGlobal, nil, nil))
 		if app.Place.Value != settle.TriUnlimited {
 			t.Fatalf("%s: Place.Value = %q, want unlimited", tc.name, app.Place.Value)
 		}
 	}
 
-	// 4. Observe repeated sighting: workspace-limited + defaulted global stays separate via -ap1 sibling.
+	// 5. Shadow Observe on incompatible scopes keeps legacy merge effective, creates NO -ap1 sibling,
+	//    writes ZERO applies:* flags, and records a shadow scope-diff snapshot.
 	{
 		c, _ := newCurator(t, nil, "shadow")
 		c.Cfg.Language = "en"
-		c.Cfg.ApplicabilityMerge = ApplicabilityMergeOn
+		c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
 		c.Now = func() time.Time { return fixedNow }
 		id1 := c.Observe(&entry.Entry{
 			Facet: entry.Interaction, Grain: entry.Action, Text: "Attach rollback steps before config edits",
@@ -250,72 +273,74 @@ func TestApplicabilityMergeScopeAndSettle(t *testing.T) {
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true, OriginVersion: "daily/21@ruleset",
 			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/obs-2", Day: "2026-12-01", Workspace: "WorkspaceBeta", Who: entry.WhoSelf, Role: "user", Quote: "Attach rollback steps"}},
 		}, "run-obs-2")
-		if id2 != SiblingEntryID(id1, 1) {
-			t.Fatalf("Observe incompatible sighting ID = %q, want sibling %q", id2, SiblingEntryID(id1, 1))
+		if id1 != id2 {
+			t.Fatalf("shadow Observe must keep single legacy entry ID: id1=%q id2=%q", id1, id2)
 		}
-		got1 := c.St.S.Entries[id1]
-		if hasGlobalScope(got1.Scopes) || len(got1.Scopes) != 1 || got1.Scopes[0].Name != "WorkspaceAlpha" {
-			t.Fatalf("host scopes mutated: %+v", got1.Scopes)
+		snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+		if len(snaps) == 0 || snaps[len(snaps)-1].ScopeMergeDiffs != 1 {
+			t.Fatalf("expected shadow scope-diff snapshot, got %+v", snaps)
 		}
 	}
 }
 
-func TestApplicabilityMergeLeverageOrderInObserve(t *testing.T) {
+func TestApplicabilityMergeLeverageScopedAndShadowDiff(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	runOrder := func(firstLev, secondLev *entry.Leverage) (id1, id2 string, e1 *entry.Entry) {
-		c, _ := newCurator(t, nil, "shadow")
-		c.Cfg.Language = "en"
-		c.Cfg.ApplicabilityMerge = ApplicabilityMergeOn
-		c.Now = func() time.Time { return fixedNow }
-		id1 = c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Check rollout state first",
-			Leverage: firstLev,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lo-1", Day: "2026-11-10", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Check rollout state first"}},
-		}, "r1")
-		id2 = c.Observe(&entry.Entry{
-			Facet: entry.Interaction, Grain: entry.Action, Text: "Check rollout state first",
-			Leverage: secondLev,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lo-2", Day: "2026-11-15", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Check rollout state first"}},
-		}, "r2")
-		return id1, id2, c.St.S.Entries[id1]
-	}
 
-	// Non-binding reaches merge symmetrically in fixed order [task_kind -> cross_project -> every_turn];
-	// horizons take the shorter non-empty value regardless of arrival order.
-	idA1, idA2, eA := runOrder(
-		&entry.Leverage{Reach: entry.ReachTaskKind, Horizon: entry.HorizonWeeks},
-		&entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
-	)
-	idB1, idB2, eB := runOrder(
-		&entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
-		&entry.Leverage{Reach: entry.ReachTaskKind, Horizon: entry.HorizonWeeks},
-	)
-	if idA1 != idA2 || idB1 != idB2 {
-		t.Fatalf("compatible non-binding reaches should merge: A=(%q,%q) B=(%q,%q)", idA1, idA2, idB1, idB2)
-	}
+	// 1. Pure MergeLeverageScoped / DecideApplicabilityMerge: non-binding reaches merge
+	//    symmetrically in fixed order [task_kind -> cross_project -> every_turn], horizon takes shorter.
+	eA := &entry.Entry{Leverage: &entry.Leverage{Reach: entry.ReachTaskKind, Horizon: entry.HorizonWeeks}}
+	eA.MergeLeverageScoped(&entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting})
+	eB := &entry.Entry{Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting}}
+	eB.MergeLeverageScoped(&entry.Leverage{Reach: entry.ReachTaskKind, Horizon: entry.HorizonWeeks})
 	if eA.Leverage.Reach != entry.ReachTaskKind || eB.Leverage.Reach != entry.ReachTaskKind ||
 		eA.Leverage.Horizon != entry.HorizonWeeks || eB.Leverage.Horizon != entry.HorizonWeeks {
-		t.Fatalf("symmetric non-binding merge mismatch: A=%+v B=%+v", eA.Leverage, eB.Leverage)
+		t.Fatalf("symmetric non-binding MergeLeverageScoped mismatch: A=%+v B=%+v", eA.Leverage, eB.Leverage)
 	}
 
-	// Binding reach (project) vs non-binding reach (cross_project / empty) MUST stay separate as -ap1 sibling.
-	idC1, idC2, _ := runOrder(
-		&entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks},
-		&entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-	)
-	if idC2 != SiblingEntryID(idC1, 1) {
-		t.Fatalf("binding vs non-binding reach must stay separate: got %q and %q", idC1, idC2)
+	// Binding reach (project) vs non-binding reach (cross_project) stays separate in DecideApplicabilityMerge.
+	mkLevEntry := func(id string, lv *entry.Leverage) *entry.Entry {
+		return &entry.Entry{
+			ID: id, Facet: entry.Interaction, Grain: entry.Action, Text: "Check rollout state first",
+			Leverage: lv,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-11-10", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user"}},
+		}
 	}
-	idD1, idD2, _ := runOrder(
-		&entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-		&entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks},
-	)
-	if idD2 != SiblingEntryID(idD1, 1) {
-		t.Fatalf("non-binding vs binding reach must stay separate: got %q and %q", idD1, idD2)
+	pEnt := mkLevEntry("lo-p", &entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks})
+	cpEnt := mkLevEntry("lo-cp", &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting})
+	if d := DecideApplicabilityMerge(pEnt, cpEnt, ApplicabilityMergeOptions{}); d.Merge || d.Reason != KeepSeparateReachMismatch {
+		t.Fatalf("project vs cross_project must stay separate: %+v", d)
+	}
+	if d := DecideApplicabilityMerge(cpEnt, pEnt, ApplicabilityMergeOptions{}); d.Merge || d.Reason != KeepSeparateReachMismatch {
+		t.Fatalf("cross_project vs project must stay separate: %+v", d)
+	}
+
+	// 2. Shadow Observe records LeverageMergeDiffs while leaving legacy merge intact.
+	c, _ := newCurator(t, nil, "shadow")
+	c.Cfg.Language = "en"
+	c.Cfg.ApplicabilityMerge = ApplicabilityMergeShadow
+	c.Now = func() time.Time { return fixedNow }
+	id1 := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Check rollout state first",
+		Leverage: &entry.Leverage{Reach: entry.ReachProject, Horizon: entry.HorizonWeeks},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lo-1", Day: "2026-11-10", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Check rollout state first"}},
+	}, "r1")
+	id2 := c.Observe(&entry.Entry{
+		Facet: entry.Interaction, Grain: entry.Action, Text: "Check rollout state first",
+		Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/lo-2", Day: "2026-11-15", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Check rollout state first"}},
+	}, "r2")
+	if id1 != id2 {
+		t.Fatalf("shadow Observe must keep single legacy entry ID: %q vs %q", id1, id2)
+	}
+	snaps := readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))
+	if len(snaps) == 0 || snaps[len(snaps)-1].LeverageMergeDiffs != 1 {
+		t.Fatalf("expected leverage shadow diff snapshot, got %+v", snaps)
 	}
 }
 
 func TestApplicabilityMergeWeeklyNonMutatingSidecarsAndHistory(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	c, _ := newCurator(t, applicabilityBaselineStubModel{}, "shadow")
 	c.Cfg.Language = "en"
@@ -468,11 +493,12 @@ func TestApplicabilityMergeWeeklyNonMutatingSidecarsAndHistory(t *testing.T) {
 }
 
 func TestApplicabilityMergeThresholdsAndShadowReport(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	var activeDays []string
 	startDay := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; i < 200; i++ {
-		activeDays = append(activeDays, startDay.AddDate(0, 0, i).Format("2026-01-02"))
+		activeDays = append(activeDays, startDay.AddDate(0, 0, i).Format("2006-01-02"))
 	}
 	activeDays = append(activeDays, "2026-12-06")
 

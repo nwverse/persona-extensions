@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -30,10 +30,10 @@ const (
 	// computing the new applicability-preserving path read-only and appending
 	// sanitized per-run snapshots to applicability-merge-shadow-curate.jsonl.
 	ApplicabilityMergeShadow = "shadow"
-	// ApplicabilityMergeOn enables the evidence-based scope/leverage merge,
-	// non-mutating periodic evidence/suggestion sidecars, valid-time-only
-	// retirement, condition-preserving ledger compacts, and portrait guardrail
-	// origin preservation.
+	// ApplicabilityMergeOn is retained for unit tests that pass mode directly;
+	// runtime configuration and ENKEEP_APPLICABILITY_MERGE coerce "on" to
+	// ApplicabilityMergeShadow until per-reading storage and unified exit
+	// rendering land.
 	ApplicabilityMergeOn = "on"
 	// ApplicabilityMergeEnv overrides Config.ApplicabilityMerge when non-empty.
 	ApplicabilityMergeEnv = "ENKEEP_APPLICABILITY_MERGE"
@@ -48,22 +48,32 @@ const (
 	// passes (strictly lower authority than direct user statements).
 	SourceTierPeriodic = "periodic"
 
-	// Versioned applicability provenance flags persisted on Entry.Flags.
-	// Written at entry birth under applicability_merge=shadow and on (never off),
-	// and inherited monotonically across merges.
-	FlagAppliesPrefix           = "applies:"
-	FlagAppliesStatedGlobalPref = "applies:stated-global:v1:"
-	FlagAppliesBornAboutMe      = "applies:born-about-me:v1"
-	FlagAppliesBornOnboarding   = "applies:born-onboarding:v1"
-	FlagAppliesBornSeedGlobal   = "applies:born-seed-global:v1"
-	FlagAppliesMergedUnstated   = "applies:merged-unstated:v1"
-
-	maxStatedGlobalFlagRefs = 3
-	maxPeriodicProvenance   = 20
+	maxPeriodicProvenance = 20
 )
 
-// NormalizeApplicabilityMerge canonicalizes raw into off | shadow | on,
-// defaulting unknown or empty values to off.
+var (
+	applicabilityMergeOnCoercedCount atomic.Int64
+	shadowDecisionPanicCount         atomic.Int64
+)
+
+// ApplicabilityMergeOnCoercedCount returns how many times an environment
+// variable value of "on" was downgraded to "shadow" in curate.
+func ApplicabilityMergeOnCoercedCount() int64 {
+	return applicabilityMergeOnCoercedCount.Load()
+}
+
+// ShadowDecisionPanicCount returns how many times read-only shadow
+// DecideApplicabilityMerge recovered from a panic without interrupting legacy
+// merge execution.
+func ShadowDecisionPanicCount() int64 {
+	return shadowDecisionPanicCount.Load()
+}
+
+// NormalizeApplicabilityMerge canonicalizes raw applicability_merge switch
+// mode values. "on" is preserved here so internal callers and unit tests that
+// pass ApplicabilityMergeOn directly still exercise the "on" branch; external
+// environment overrides coerce "on" to "shadow" in Config.ApplicabilityMergeMode
+// (and app-level config loading clamps configured "on" to "shadow").
 func NormalizeApplicabilityMerge(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ApplicabilityMergeShadow:
@@ -75,64 +85,50 @@ func NormalizeApplicabilityMerge(raw string) string {
 	}
 }
 
+func resolveApplicabilityMergeEnv(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ApplicabilityMergeShadow:
+		return ApplicabilityMergeShadow
+	case ApplicabilityMergeOn:
+		applicabilityMergeOnCoercedCount.Add(1)
+		return ApplicabilityMergeShadow
+	default:
+		return ApplicabilityMergeOff
+	}
+}
+
 // ApplicabilityMergeMode resolves the effective applicability_merge switch
 // mode, honoring ENKEEP_APPLICABILITY_MERGE over Config.ApplicabilityMerge.
+// An environment variable value of "on" coerces to ApplicabilityMergeShadow
+// and increments ApplicabilityMergeOnCoercedCount.
 func (c Config) ApplicabilityMergeMode() string {
 	if env := strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)); env != "" {
-		return NormalizeApplicabilityMerge(env)
+		return resolveApplicabilityMergeEnv(env)
 	}
 	return NormalizeApplicabilityMerge(c.ApplicabilityMerge)
 }
 
-var (
-	stateModeMu  sync.RWMutex
-	stateModeMap = map[weak.Pointer[store.State]]string{}
-)
-
-func registerStateApplicabilityMode(s *store.State, mode string) {
-	if s == nil {
-		return
-	}
-	mode = NormalizeApplicabilityMerge(mode)
-	wp := weak.Make(s)
-	stateModeMu.Lock()
-	if len(stateModeMap) > 256 {
-		for k := range stateModeMap {
-			if k.Value() == nil {
-				delete(stateModeMap, k)
-			}
-		}
-	}
-	stateModeMap[wp] = mode
-	stateModeMu.Unlock()
-	store.SetStateApplicabilityMerge(s, mode)
-}
-
-// stateApplicabilityMode returns the applicability_merge mode registered for s
-// by its owning Curator, or ApplicabilityMergeOff for unregistered/replay states.
-func stateApplicabilityMode(s *store.State) string {
-	if s == nil {
-		return ApplicabilityMergeOff
-	}
-	wp := weak.Make(s)
-	stateModeMu.RLock()
-	m := stateModeMap[wp]
-	stateModeMu.RUnlock()
-	if m == "" {
-		return ApplicabilityMergeOff
-	}
-	return m
-}
-
 func (c *Curator) applicabilityMergeMode() string {
 	if c == nil {
-		return NormalizeApplicabilityMerge(os.Getenv(ApplicabilityMergeEnv))
+		if env := strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)); env != "" {
+			return resolveApplicabilityMergeEnv(env)
+		}
+		return ApplicabilityMergeOff
 	}
-	mode := c.Cfg.ApplicabilityMergeMode()
-	if c.St != nil && c.St.S != nil {
-		registerStateApplicabilityMode(c.St.S, mode)
+	return c.Cfg.ApplicabilityMergeMode()
+}
+
+func (c *Curator) noteApplicabilityMergeCoercion(run *store.Run) {
+	if c == nil || run == nil {
+		return
 	}
-	return mode
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)), ApplicabilityMergeOn) {
+		return
+	}
+	if run.Counts == nil {
+		run.Counts = map[string]int{}
+	}
+	run.Counts["applicability_merge_on_coerced_to_shadow"]++
 }
 
 func (c *Curator) stateDir() string {
@@ -729,111 +725,10 @@ func originVersionIsHistoryChannel(originVersion string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(originVersion)), "history")
 }
 
-func statedGlobalEvidenceKey(ev entry.Evidence) string {
-	ref := strings.TrimSpace(ev.Ref)
-	day := strings.TrimSpace(ev.Day)
-	switch {
-	case ref != "" && day != "":
-		return ref + "@" + day
-	case ref != "":
-		return ref
-	case day != "":
-		return "@" + day
-	default:
-		// Never write an un-forgettable flag when both ref and day are empty.
-		return ""
-	}
-}
-
-func splitStatedGlobalFlag(flag string) (ref, day string, ok bool) {
-	val, found := strings.CutPrefix(flag, FlagAppliesStatedGlobalPref)
-	if !found || val == "" {
-		return "", "", false
-	}
-	if idx := strings.LastIndex(val, "@"); idx >= 0 {
-		return val[:idx], val[idx+1:], true
-	}
-	return val, "", true
-}
-
-// canonicalAppliesFlags extracts, deduplicates, and canonically orders only
-// "applies:*" flags, retaining the latest maxStatedGlobalFlagRefs (3)
-// stated-global citation flags sorted by (day, ref).
-func canonicalAppliesFlags(flags []string) []string {
-	if len(flags) == 0 {
-		return nil
-	}
-	var stated []string
-	var fixed []string
-	seenStated := map[string]bool{}
-	seenFixed := map[string]bool{}
-	for _, f := range flags {
-		if !strings.HasPrefix(f, FlagAppliesPrefix) {
-			continue
-		}
-		if strings.HasPrefix(f, FlagAppliesStatedGlobalPref) {
-			if !seenStated[f] {
-				seenStated[f] = true
-				stated = append(stated, f)
-			}
-			continue
-		}
-		if !seenFixed[f] {
-			seenFixed[f] = true
-			fixed = append(fixed, f)
-		}
-	}
-	sort.Slice(stated, func(i, j int) bool {
-		ri, di, _ := splitStatedGlobalFlag(stated[i])
-		rj, dj, _ := splitStatedGlobalFlag(stated[j])
-		if di != dj {
-			return di < dj
-		}
-		return ri < rj
-	})
-	if len(stated) > maxStatedGlobalFlagRefs {
-		// Retain the newest refs so forgetting old sources does not wipe newer direct grounds.
-		stated = stated[len(stated)-maxStatedGlobalFlagRefs:]
-	}
-	sort.Strings(fixed)
-	out := make([]string, 0, len(fixed)+len(stated))
-	out = append(out, fixed...)
-	out = append(out, stated...)
-	return out
-}
-
-func extractAppliesFlags(flags []string) []string {
-	return canonicalAppliesFlags(flags)
-}
-
-// stripForgottenStatedGlobalFlags removes any applies:stated-global:v1:<ref>
-// flag on e whose ref matches from(ref), without touching any non-applies flag.
-func stripForgottenStatedGlobalFlags(e *entry.Entry, from func(ref string) bool) []string {
-	if e == nil || from == nil || len(e.Flags) == 0 {
-		return nil
-	}
-	var removed []string
-	var kept []string
-	changed := false
-	for _, f := range e.Flags {
-		if ref, _, ok := splitStatedGlobalFlag(f); ok && ref != "" && from(ref) {
-			removed = append(removed, f)
-			changed = true
-			continue
-		}
-		kept = append(kept, f)
-	}
-	if !changed {
-		return nil
-	}
-	e.Flags = kept
-	return removed
-}
-
 // seedIsCurrentSystem reports whether a seed entry originates from the current
 // Persona system itself. Seeds imported from external or legacy platforms
 // ("enkeep", "archive", "notes", etc.) reflect only that platform's scope and
-// never receive applies:born-seed-global:v1.
+// never qualify as explicit global across Persona.
 func seedIsCurrentSystem(e *entry.Entry) bool {
 	if e == nil || e.Seed == nil {
 		return false
@@ -841,208 +736,41 @@ func seedIsCurrentSystem(e *entry.Entry) bool {
 	return strings.EqualFold(strings.TrimSpace(e.Seed.Source), settle.SystemPersona)
 }
 
-// birthChannelAppliesFlags returns the versioned channel-born flag(s) that can
-// be deterministically read from a channel-born entry's own origin fields.
-// Invariant: an explicit-global ground requires the entry's own Scopes to
-// contain ScopeGlobal (without concrete scopes, and non-history).
-//   - SelfReport ("about me") and FromOnboarding are account-level channels:
-//     having ScopeGlobal qualifies even when ScopeDefaulted is true; empty
-//     scopes do not qualify.
-//   - Seed requires TrustLevel=="user_confirmed", ScopeGlobal, !ScopeDefaulted,
+// channelBornExplicitGlobal computes live from e's own persisted origin fields
+// whether e was born on one of the three account-level/system-global channels:
+//   - SelfReport ("about me") and FromOnboarding: holder's own Scopes must
+//     contain ScopeGlobal (default-filled global counts; empty scopes or
+//     coexisting concrete scopes do not qualify).
+//   - Seed: requires TrustLevel=="user_confirmed", ScopeGlobal, !ScopeDefaulted,
 //     AND Seed.Source originating in the current system (settle.SystemPersona);
 //     external/legacy-platform seeds remain unstated with platform provenance.
-func birthChannelAppliesFlags(e *entry.Entry) []string {
-	if e == nil || !hasGlobalScope(e.Scopes) || hasConcreteScope(e.Scopes) || EntryAllHistoryEvidence(e) {
-		return nil
-	}
-	switch e.Origin {
-	case entry.SelfReport:
-		return []string{FlagAppliesBornAboutMe}
-	case entry.FromOnboarding:
-		return []string{FlagAppliesBornOnboarding}
-	case entry.Seed:
-		if !e.ScopeDefaulted &&
-			strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) &&
-			seedIsCurrentSystem(e) {
-			return []string{FlagAppliesBornSeedGlobal}
-		}
-	}
-	return nil
-}
-
-// birthAppliesFlags computes the versioned "applies:*" birth provenance flags
-// for a freshly observed or imported entry (called only under shadow/on, never off).
-// World facts/relations, coexisting concrete+global, ScopeDefaulted,
-// pre-daily/21 behavior globals, external/legacy seeds, and history-channel
-// entries produce no explicit-global flag; Pinned alone is never a ground.
-func birthAppliesFlags(e *entry.Entry) []string {
-	if e == nil {
-		return nil
-	}
-	var out []string
-	out = append(out, birthChannelAppliesFlags(e)...)
-	if e.Origin == entry.Behavior &&
-		e.Facet != entry.World &&
-		hasGlobalScope(e.Scopes) &&
-		!hasConcreteScope(e.Scopes) &&
-		!e.ScopeDefaulted &&
-		originVersionDailyAtLeast(e.OriginVersion, 21) &&
-		!originVersionIsHistoryChannel(e.OriginVersion) &&
-		!EntryAllHistoryEvidence(e) {
-		for _, ev := range e.Evidence {
-			if evidenceIsDirectUser(ev) {
-				if key := statedGlobalEvidenceKey(ev); key != "" {
-					out = append(out, FlagAppliesStatedGlobalPref+key)
-				}
-			}
-		}
-	}
-	return extractAppliesFlags(out)
-}
-
-// partyAppliesFlags collects all explicit and legacy channel-born "applies:*"
-// flags carried by e (without ever backfilling unflagged stated-global).
-func partyAppliesFlags(e *entry.Entry) []string {
-	if e == nil {
-		return nil
-	}
-	combined := append(extractAppliesFlags(e.Flags), birthChannelAppliesFlags(e)...)
-	return extractAppliesFlags(combined)
-}
-
-// applyInheritedAppliesFlags merges applies:* flags from extra into dst.Flags
-// without touching, deduplicating, or reordering any non-applies:* flags.
-// Live mutation follows exact EventPatch replay semantics: delete all
-// occurrences of evicted applies:* flags first, then append newly added
-// applies:* flags at the tail, returning strictly disjoint net (added, removed)
-// deltas so live state matches replayed state byte-for-byte.
-func applyInheritedAppliesFlags(dst *entry.Entry, extra ...string) (added, removed []string) {
-	if dst == nil || len(extra) == 0 {
-		return nil, nil
-	}
-	existingApplies := map[string]bool{}
-	for _, f := range dst.Flags {
-		if strings.HasPrefix(f, FlagAppliesPrefix) {
-			existingApplies[f] = true
-		}
-	}
-	combined := make([]string, 0, len(dst.Flags)+len(extra))
-	combined = append(combined, dst.Flags...)
-	combined = append(combined, extra...)
-	want := canonicalAppliesFlags(combined)
-	wantSet := make(map[string]bool, len(want))
-	for _, f := range want {
-		wantSet[f] = true
-	}
-
-	removedSet := map[string]bool{}
-	for f := range existingApplies {
-		if !wantSet[f] {
-			removedSet[f] = true
-			removed = append(removed, f)
-		}
-	}
-	sort.Strings(removed)
-
-	for _, f := range want {
-		if !existingApplies[f] {
-			added = append(added, f)
-		}
-	}
-	if len(added) == 0 && len(removed) == 0 {
-		return nil, nil
-	}
-
-	next := make([]string, 0, len(dst.Flags)+len(added))
-	for _, f := range dst.Flags {
-		if removedSet[f] {
-			continue
-		}
-		next = append(next, f)
-	}
-	for _, f := range added {
-		next = appendFlag(next, f)
-	}
-	dst.Flags = next
-	return added, removed
-}
-
-// mergePatchFlagDeltas collapses two sequential (FlagsAdd, FlagsDel) pairs into
-// one net (FlagsAdd, FlagsDel) pair where no flag appears in both slices.
-func mergePatchFlagDeltas(add1, del1, add2, del2 []string) (netAdd, netDel []string) {
-	added := map[string]bool{}
-	deleted := map[string]bool{}
-	var addOrder, delOrder []string
-	apply := func(add, del []string) {
-		for _, f := range del {
-			if added[f] {
-				delete(added, f)
-				continue
-			}
-			if !deleted[f] {
-				deleted[f] = true
-				delOrder = append(delOrder, f)
-			}
-		}
-		for _, f := range add {
-			if deleted[f] {
-				delete(deleted, f)
-				continue
-			}
-			if !added[f] {
-				added[f] = true
-				addOrder = append(addOrder, f)
-			}
-		}
-	}
-	apply(add1, del1)
-	apply(add2, del2)
-	for _, f := range addOrder {
-		if added[f] {
-			netAdd = append(netAdd, f)
-		}
-	}
-	for _, f := range delOrder {
-		if deleted[f] {
-			netDel = append(netDel, f)
-		}
-	}
-	return netAdd, netDel
-}
-
-func hasExplicitGlobalFlag(flags []string) bool {
-	for _, f := range flags {
-		if f == FlagAppliesBornAboutMe ||
-			f == FlagAppliesBornOnboarding ||
-			f == FlagAppliesBornSeedGlobal ||
-			strings.HasPrefix(f, FlagAppliesStatedGlobalPref) {
-			return true
-		}
-	}
-	return false
-}
-
-// EntryHasExplicitGlobal reports whether e carries a valid birth-time
-// "applies everywhere" ground. Invariant: e's own Scopes must contain
-// ScopeGlobal AND e must carry either:
-//   - a versioned birth/inherited ground flag (applies:stated-global:v1:<ref>,
-//     applies:born-about-me:v1, applies:born-onboarding:v1, or
-//     applies:born-seed-global:v1); or
-//   - for legacy unflagged entries only, one of the three channel-born origins
-//     recognized by birthChannelAppliesFlags.
 //
-// Empty-scope entries, unflagged behavior entries, Pinned, World facts or
-// relations, coexisting concrete+global scopes without a ground flag,
-// defaulted behavior globals, pre-daily/21 globals, and history entries all
-// return false (unknown).
-func EntryHasExplicitGlobal(e *entry.Entry) bool {
-	if e == nil || !hasGlobalScope(e.Scopes) {
+// Behavior entries (including direct-stated global), Pinned, World facts or
+// relations, coexisting concrete+global scopes, empty-scope entries, and
+// history-channel entries all return false ("unknown"). Flags are never read.
+func channelBornExplicitGlobal(e *entry.Entry) bool {
+	if e == nil || !hasGlobalScope(e.Scopes) || hasConcreteScope(e.Scopes) || EntryAllHistoryEvidence(e) {
 		return false
 	}
-	if hasExplicitGlobalFlag(e.Flags) {
+	switch e.Origin {
+	case entry.SelfReport, entry.FromOnboarding:
 		return true
+	case entry.Seed:
+		return !e.ScopeDefaulted &&
+			strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) &&
+			seedIsCurrentSystem(e)
+	default:
+		return false
 	}
-	return len(birthChannelAppliesFlags(e)) > 0
+}
+
+// EntryHasExplicitGlobal reports live whether e carries a valid birth-channel
+// "applies everywhere" ground (SelfReport, FromOnboarding, or current-system
+// confirmed global Seed) with ScopeGlobal on its own Scopes. Never reads Flags;
+// behavior-extracted globals always return false ("unknown") to prevent forging
+// explicit global by merging two non-explicit sightings.
+func EntryHasExplicitGlobal(e *entry.Entry) bool {
+	return channelBornExplicitGlobal(e)
 }
 
 // EntryHasExplicitGlobalInState extends EntryHasExplicitGlobal to class and
@@ -1379,39 +1107,6 @@ func trackShadowGroupSigs(dir, grp string, sigs ...string) (groupUpper int, hist
 		}
 	}
 	return groupUpper, hist
-}
-
-func (c *Curator) recordKeepSeparateSuggestion(pass, day, targetID string, relatedIDs []string, reason MergeKeepSeparateReason, entries ...*entry.Entry) {
-	if c == nil || c.St == nil || c.St.S == nil {
-		return
-	}
-	if allEntriesHistoryOnly(c.St.S, entries...) {
-		return
-	}
-	if day == "" {
-		day = c.today()
-	}
-	rel := slices.Clone(relatedIDs)
-	sort.Strings(rel)
-	allCites := collectEntryCitations(c.St.S, entries...)
-	action := "keep_separate_applicability"
-	why := "same text with differing applicability kept separate"
-	if reason != KeepSeparateNone {
-		why += " (" + string(reason) + ")"
-	}
-	sug := PeriodicSuggestionRecord{
-		ID:         periodicRecordID("psg", pass, day, targetID, action, strings.Join(rel, ",")),
-		TargetID:   targetID,
-		TargetKind: "entry",
-		SourceTier: SourceTierPeriodic,
-		Pass:       pass,
-		Period:     day,
-		Day:        day,
-		Action:     action,
-		RelatedIDs: rel,
-		Reason:     why,
-	}
-	c.recordPeriodicSidecars(nil, &sug, allCites, append([]string{targetID}, rel...))
 }
 
 func (c *Curator) recordShadowDecisionEvent(runID, targetID string, host, incoming *entry.Entry, dec ApplicabilityMergeDecision, legacyScopes, scopedScopes []entry.Scope, legacyLev, scopedLev *entry.Leverage) {

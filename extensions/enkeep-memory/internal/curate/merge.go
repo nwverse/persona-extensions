@@ -528,6 +528,7 @@ func (c *Curator) runMergeClasses(ctx context.Context, m model.Model, today stri
 // class only widens that class's situation. Conflicting classes are left apart. Returns the set of entry IDs touched.
 func (c *Curator) applyMerges(local map[string]*entry.Entry, kinds []mergeKind, today string, run *store.Run) map[string]bool {
 	mode := c.applicabilityMergeMode()
+	c.noteApplicabilityMergeCoercion(run)
 	used := map[string]bool{}
 	touched := map[string]bool{}
 	shadowAvoided := 0

@@ -1071,6 +1071,30 @@ func classNeedsRecountWithMode(s *store.State, e *entry.Entry, t Tally, mode str
 }
 
 func classNeedsRecountWithShadow(s *store.State, e *entry.Entry, t Tally, mode string, shadowCol *curateShadowSettleCollector) bool {
+	var memberParties []ScopeParty
+	var scopes []entry.Scope
+	var defaulted bool
+	computedScopes := false
+	computeScopes := func() {
+		if computedScopes {
+			return
+		}
+		computedScopes = true
+		memberParties = make([]ScopeParty, 0, len(e.Members))
+		for _, id := range e.Members {
+			if m := s.Entries[id]; m != nil {
+				memberParties = append(memberParties, scopePartyOf(m))
+			}
+		}
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
+		}
+	}
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+		computeScopes()
+	}
 	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
 		return true
 	}
@@ -1090,17 +1114,7 @@ func classNeedsRecountWithShadow(s *store.State, e *entry.Entry, t Tally, mode s
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	memberParties := make([]ScopeParty, 0, len(e.Members))
-	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil {
-			memberParties = append(memberParties, scopePartyOf(m))
-		}
-	}
-	scopes, defaulted := accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
-	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
-		scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
-		shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
-	}
+	computeScopes()
 	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
@@ -1120,6 +1134,7 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 	s := c.St.S
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
 	mode := c.applicabilityMergeMode()
+	c.noteApplicabilityMergeCoercion(run)
 	ids := sortedKeys(s.Entries)
 	var shadowCol *curateShadowSettleCollector
 	if mode == ApplicabilityMergeShadow {

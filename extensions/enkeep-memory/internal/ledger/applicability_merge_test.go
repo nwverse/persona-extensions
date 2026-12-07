@@ -46,6 +46,7 @@ func readLedgerJSONL[T any](t *testing.T, path string) []T {
 }
 
 func TestApplicabilityMergeLedgerCompactsPreserveConditions(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) }
 
 	// 1. Prompt selection + model compact validation (drops condition -> falls back to full + exception;
@@ -303,6 +304,7 @@ func TestLedgerCompactGuardChineseAndPoles(t *testing.T) {
 }
 
 func TestLedgerSemanticMergeSuggestOnlyUnderOnAndShadowTelemetry(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
 	fixedNow := func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) }
 
 	makeSetup := func(historyOnly bool) (*store.State, *State, model.Model) {
@@ -410,6 +412,52 @@ func TestLedgerSemanticMergeSuggestOnlyUnderOnAndShadowTelemetry(t *testing.T) {
 		snaps := readLedgerJSONL[LedgerShadowSnapshot](t, filepath.Join(dir, ApplicabilityMergeShadowFile))
 		if len(snaps) != 1 || snaps[0].SemanticMergesDeferred != 1 {
 			t.Fatalf("expected 1 shadow snapshot with semantic_merges_deferred=1, got %+v", snaps)
+		}
+	}
+
+	// 4. ENKEEP_APPLICABILITY_MERGE=on coerces ledger to shadow (uses legacy mapPrompt,
+	//    executes legacy merge, writes shadow JSONL, writes NO periodic suggestions, and
+	//    increments ApplicabilityMergeOnCoercedCount).
+	{
+		t.Setenv(ApplicabilityMergeEnv, "on")
+		before := ApplicabilityMergeOnCoercedCount()
+		dir := t.TempDir()
+		st, s, _ := makeSetup(false)
+		var seenPrompt string
+		m := &rawMapModel{fn: func(_ context.Context, _ int, r model.Request, _ mapInput) (string, error) {
+			seenPrompt = r.System
+			b, _ := json.Marshal(mapOutput{
+				Merges: []mapMerge{{
+					KeepID:      "lr-keep",
+					DropIDs:     []string{"lr-drop"},
+					Text:        "Present a rollback plan before config edits.",
+					CompactText: "Present rollback plan.",
+					Reason:      "similar rollback guidance",
+				}},
+			})
+			return string(b), nil
+		}}
+		if _, err := Map(context.Background(), st, s, MapOptions{
+			Model: m, Lang: "en", Now: fixedNow, AsOfDay: "2026-12-06", Force: true,
+			ApplicabilityMerge: ApplicabilityMergeOff, StateDir: dir,
+		}); err != nil {
+			t.Fatalf("Map env=on: %v", err)
+		}
+		if seenPrompt != mapPrompt {
+			t.Fatal("env=on must coerce ledger to shadow and keep legacy mapPrompt")
+		}
+		if s.Rules["lr-drop"].Status != StatusRetired {
+			t.Fatalf("env=on must execute shadow (legacy merge), got status=%q", s.Rules["lr-drop"].Status)
+		}
+		if ApplicabilityMergeOnCoercedCount() <= before {
+			t.Fatalf("ledger ApplicabilityMergeOnCoercedCount did not increment: before=%d after=%d", before, ApplicabilityMergeOnCoercedCount())
+		}
+		if sugs := readLedgerJSONL[PeriodicSuggestionRecord](t, filepath.Join(dir, PeriodicSuggestionsFile)); len(sugs) != 0 {
+			t.Fatalf("env=on coerced to shadow must not emit periodic suggestions, got %d", len(sugs))
+		}
+		snaps := readLedgerJSONL[LedgerShadowSnapshot](t, filepath.Join(dir, ApplicabilityMergeShadowFile))
+		if len(snaps) != 1 || snaps[0].SemanticMergesDeferred != 1 {
+			t.Fatalf("expected 1 shadow snapshot from ledger env=on coercion, got %+v", snaps)
 		}
 	}
 }
