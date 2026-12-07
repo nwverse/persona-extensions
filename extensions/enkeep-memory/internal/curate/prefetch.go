@@ -59,6 +59,11 @@ func (p *prefetched) Complete(ctx context.Context, r model.Request) (model.Respo
 // still matches the key digestWithTrack looks up.
 func (c *Curator) prefetch(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
 	b *graph.Builder, owner []string, k *known) model.Model {
+	return c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, k, nil)
+}
+
+func (c *Curator) prefetchWithLexicon(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
+	b *graph.Builder, owner []string, k *known, sharedLexicon *string) model.Model {
 	var reqs []model.Request
 	seen := map[string]bool{}
 	add := func(r model.Request, key string) {
@@ -85,7 +90,11 @@ func (c *Curator) prefetch(ctx context.Context, day string, metered *model.Meter
 				skippedDone++
 				continue
 			}
-			req, fullKey := c.digestRequest(b, u, p.d, owner, k)
+			if sharedLexicon == nil && isRecordingUnit(u) {
+				lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+				sharedLexicon = &lex
+			}
+			req, fullKey := c.digestRequestWithLexicon(b, u, p.d, owner, k, sharedLexicon)
 			add(req, fullKey)
 		}
 		// Throttled, sanitized progress: counts and elapsed time only — never chat text or names.

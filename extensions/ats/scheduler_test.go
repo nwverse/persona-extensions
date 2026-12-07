@@ -261,7 +261,7 @@ func TestSchedulerDegradedScopedAndLauncherReadyFilter(t *testing.T) {
 	}
 
 	// launcherReady=false on node-4 hard-excludes free node-4 while waiting on full reachable node-1.
-	planBlockedNode4 := q.planSchedule(testStart, func(_ *Task, slot MachineSlot) bool {
+	planBlockedNode4 := q.planSchedule(testStart, func(_ *Task, slot MachineSlot, _ string) bool {
 		return slot.Name != "node-4"
 	})
 	if len(planBlockedNode4.AdmittedCandidates) != 0 {
@@ -276,7 +276,7 @@ func TestSchedulerDegradedScopedAndLauncherReadyFilter(t *testing.T) {
 	}
 
 	// When no reachable launcher exists on any online machine, hold_reason reports no_reachable_launcher.
-	planAllBlocked := q.planSchedule(testStart, func(_ *Task, _ MachineSlot) bool { return false })
+	planAllBlocked := q.planSchedule(testStart, func(_ *Task, _ MachineSlot, _ string) bool { return false })
 	if len(planAllBlocked.AdmittedCandidates) != 0 {
 		t.Fatalf("expected 0 admitted when no launcher is reachable, got %+v", planAllBlocked.AdmittedCandidates)
 	}

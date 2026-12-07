@@ -119,6 +119,46 @@ units or 15 seconds), a `prefetch-build done` summary, and the `prefetched …` 
 the call phase and build elapsed times. The existing end-of-day line keeps the per-stage wall
 times (read/triage, digest, consolidate, signals/exits).
 
+Since 0.7.9, the recording-unit entity lexicon (`buildRecordingLexicon`) uses an inverted single
+pass over live entries (`scoreRecordingProjects`) so each entry blob and each project/contact term
+is NFKC-normalized at most once per build while producing byte-identical output for any given
+state. Because the lexicon depends only on persisted state rather than the individual unit,
+`RunDaily` computes it at most once at Stage 2 entry (only when admitted units include a recording)
+and shares that pre-digest snapshot across concurrent prefetch and sequential digestion (and across
+`Workers == 1` and `Workers > 1`), preventing mid-run 1 KiB cutoff rank flips from invalidating
+prefetched recording calls. Hub persisted keys (`Done`, raw archives, cursors, reruns) do not
+include the lexicon; offline/evaluation model caches (`-cache` / `-model-dir`) hash the full
+request user payload, so replaying an older `Workers == 1` offline cache may see a one-time miss on
+affected recording units with no steady-state regression.
+
+## Read-refusal isolation and daily failure backoff
+
+Since 0.7.8, a platform read refusal on one conversation or entity (`bad_request`, `forbidden`,
+`permission_denied`, `refused`, `conversation_deleted`, or `not_found` on `assistant.messages`)
+wraps the original `*ext.Error` with `ErrReadRefused`. The curator logs only the unit id and fixed
+protocol error code (never platform message text, titles, or bodies) and increments
+`read_refused_skipped`. In the fast path, skipped conversations are left unmarked in `FastSeen` so
+later same-day fast ticks retry them while other conversations advance normally. Because the
+platform also reports transient logical refusals (`missing_generation`, `unavailable`) with
+`Code: "bad_request"`, the scheduled daily pass retries the first two attempts that encounter any
+refusal under backoff (5m, then 15m) before accepting skips on the third attempt, and always leaves
+the day open as a failure whenever `refusedSkipped >= 3 && refusedSkipped > len(units)`. Once a
+daily pass accepts skips and finishes the day, those skipped conversations are not auto-retried for
+that day: private-segment messages are already contained in their parent logical conversation
+without loss, and other refusals can be re-read manually via `enkeep_rerun`. Network, timeout,
+offline (`ErrAway`), `conversation_busy`, `rate_limited`, `queue_full`, and `invalid_params` errors
+are not mapped to `ErrReadRefused` and keep their existing failure/pause semantics unchanged.
+
+When a scheduled daily pass (`period == yesterday`) fails for a non-paused error, `RunDaily` defers
+acquiring the `Done` and `Items` sidecars until after the read stage and refusal guards pass
+(avoiding unnecessary `items-v3.json` loads and rewrites on read-stage failures), and the scheduler
+applies per-day exponential backoff (`5m → 15m → 30m → 60m → 120m`, capped at 2 hours) that clears
+on completion, `daily_at` changes, or unpausing `pause_background`. Historical reruns are not
+recorded in daily backoff. While waiting in backoff, the primary run slot stays free so the fast
+path, the History Lane, and `memory.entries` are not starved while weekly passes continue waiting
+for yesterday's daily pass, and `enkeep_rerun_status` surfaces active backoff windows and recent
+non-zero read-refused skip counts.
+
 ## History lane configuration (`history_lane`)
 
 The History Lane is the unattended channel for digesting older KB chats (for example

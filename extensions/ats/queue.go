@@ -646,6 +646,7 @@ type CompleteAttemptInput struct {
 	Now        time.Time
 
 	TodoDetachPending bool
+	HasAlternateRoute bool
 }
 
 type pendingTodoDetach struct {
@@ -1310,15 +1311,23 @@ func (q *Queue) CompleteAttempt(in CompleteAttemptInput) (*Task, error) {
 		if errClass == "" {
 			errClass = "task_failed"
 		}
-		reroute := (errClass == "gateway_unreachable" || errClass == hostHookFailureClass || errClass == "machine_repo_error") &&
-			t.AttemptNo <= t.MaxRetries+3 && q.hasHealthyAlternateLocked(t, att.Machine, now)
+		reroute := false
+		if t.AttemptNo <= t.MaxRetries+3 {
+			switch errClass {
+			case "gateway_unreachable", hostHookFailureClass, "machine_repo_error":
+				reroute = in.HasAlternateRoute || q.hasHealthyAlternateLocked(t, att.Machine, now)
+			case "model_unavailable", "machine_auth_error", "machine_runtime_error", "rate_limited":
+				reroute = in.HasAlternateRoute
+			}
+		}
 		extraRetry := reroute || (errClass == "rate_limited" && t.AttemptNo <= t.MaxRetries+3)
 		shouldRetry := extraRetry || (t.RetriesLeft > 0 && isRetryableErrorClass(errClass))
 		if in.Retryable != nil {
 			shouldRetry = *in.Retryable && (t.RetriesLeft > 0 || extraRetry)
 		}
 		hasRateLimitDelay := errClass == "rate_limited" && in.RetryAfter > 0
-		if shouldRetry && hasRateLimitDelay && in.RetryAfter > q.cfg.RetryMaxDelay && !q.hasHealthyAlternateLocked(t, att.Machine, now) {
+		if shouldRetry && hasRateLimitDelay && in.RetryAfter > q.cfg.RetryMaxDelay &&
+			!in.HasAlternateRoute && !q.hasHealthyAlternateLocked(t, att.Machine, now) {
 			shouldRetry = false
 		}
 		if shouldRetry {
@@ -1421,7 +1430,8 @@ func (q *Queue) hasHealthyAlternateLocked(t *Task, failedMachine string, now tim
 // is signed out): they fail the same way until the user changes something.
 func isRetryableErrorClass(errClass string) bool {
 	switch errClass {
-	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "machine_repo_error", "gateway_unreachable", "gateway_error", "stream_interrupted", "empty_reply":
+	case "infra_error", "timeout", "task_failed", "rate_limited", "lost", "machine_repo_error", "gateway_unreachable", "gateway_error", "stream_interrupted", "empty_reply",
+		"model_unavailable", "machine_auth_error", "machine_runtime_error":
 		return true
 	default:
 		return false

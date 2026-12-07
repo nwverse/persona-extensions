@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,12 @@ type Source interface {
 
 // ErrNotFound is an entity or day that is not there.
 var ErrNotFound = errors.New("not found")
+
+// ErrReadRefused: the platform explicitly refused reading one entity or conversation (for example,
+// bad_request for a private logical segment, forbidden/permission_denied, refused, or conversation_deleted).
+// Distinct from transient network, timeout, or offline errors so callers can skip the refused unit, count it
+// visibly, and continue processing other units without failing the whole pass.
+var ErrReadRefused = errors.New("read refused")
 
 // Conflict: the write touched a field the user or another extension holds; nothing was written. It is a question
 // for the user, never retried.
@@ -143,7 +150,7 @@ func (h Hub) Get(ctx context.Context, kind, id string) (wire.KBDetail, error) {
 		recent = RecordingRecentChars
 	}
 	r, err := h.H.KBGet(ctx, wire.KBGetParams{Kind: kind, ID: id, RecentChars: &recent})
-	return r.Detail, mapErr(err)
+	return r.Detail, mapReadErr(err)
 }
 
 func (h Hub) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
@@ -172,7 +179,7 @@ func (h Hub) RecentForKinds(ctx context.Context, since, until time.Time, kinds [
 
 func (h Hub) Day(ctx context.Context, chat, day string) (wire.KBDayResult, error) {
 	r, err := h.H.KBDay(ctx, wire.KBDayParams{ID: chat, Day: day})
-	return r, mapErr(err)
+	return r, mapReadErr(err)
 }
 
 func (h Hub) Update(ctx context.Context, p wire.KBUpdateParams) (map[string]json.RawMessage, error) {
@@ -183,6 +190,19 @@ func (h Hub) Update(ctx context.Context, p wire.KBUpdateParams) (map[string]json
 func (h Hub) Owner(ctx context.Context) (wire.KBOwner, error) {
 	o, err := h.H.KBOwner(ctx)
 	return o, mapErr(err)
+}
+
+func mapReadErr(err error) error {
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case wire.KBErrorCodeNotFound:
+			return ErrNotFound
+		case "bad_request", "forbidden", "refused", "conversation_deleted", wire.ErrorCodePermissionDenied:
+			return fmt.Errorf("%w (%s): %w", ErrReadRefused, e.Code, err)
+		}
+	}
+	return mapErr(err)
 }
 
 func mapErr(err error) error {

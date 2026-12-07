@@ -151,6 +151,8 @@ type app struct {
 	histLastDiscover time.Time
 	// histSeams overrides the production ports in tests (fake caller/sink/population/clock).
 	histSeams *historyRunSeams
+	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
+	dailyBackoff map[string]dailyBackoffState
 }
 
 const (
@@ -499,10 +501,15 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	wasPaused := a.c.BackgroundPaused()
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
+	dailyAtChanged := a.c.Cfg.DailyAt != cfg.DailyAt
 	a.c.Cfg.DailyAt = cfg.DailyAt
 	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	if dailyAtChanged || (wasPaused && !cfg.PauseBackground) {
+		clear(a.dailyBackoff)
+	}
 	// H0 History Lane block is parsed and normalized on every config update so later
 	// PRs (H2/H3) read the fresh values; the lane is not scheduled until those land.
 	a.c.Cfg.HistoryLane = cfg.HistoryLane
@@ -661,7 +668,9 @@ func (a *app) tick(ctx context.Context) {
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
 	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) && !a.ran("daily", yesterday) {
-		a.start(ctx, "daily", yesterday)
+		if !a.dailyInBackoff(yesterday, nowFn()) {
+			a.start(ctx, "daily", yesterday)
+		}
 		return
 	}
 	// The weekly pass, once due, goes before the reruns (design v2 §4.7: reruns are the low-priority queue; a long
@@ -893,6 +902,131 @@ func (a *app) retryAfterPause() {
 	a.paused = nil
 }
 
+// dailyBackoffState tracks consecutive non-paused daily failures for one calendar day so a failing
+// daily pass backs off instead of restarting every scheduler minute (0.7.8).
+type dailyBackoffState struct {
+	failures       int
+	refusalRetries int
+	nextTry        time.Time
+}
+
+// dailyBackoffSchedule defines the cooldown after consecutive non-paused failures of the same daily
+// period: 5m -> 15m -> 30m -> 60m -> 120m (capped at 2h). A successful daily completion, a daily_at
+// change, unpausing background scheduling, or a process restart clears the backoff.
+var dailyBackoffSchedule = []time.Duration{
+	5 * time.Minute,
+	15 * time.Minute,
+	30 * time.Minute,
+	60 * time.Minute,
+	120 * time.Minute,
+}
+
+func dailyBackoffDuration(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	idx := failures - 1
+	if idx >= len(dailyBackoffSchedule) {
+		idx = len(dailyBackoffSchedule) - 1
+	}
+	return dailyBackoffSchedule[idx]
+}
+
+func (a *app) dailyInBackoff(day string, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st, ok := a.dailyBackoff[day]
+	return ok && now.Before(st.nextTry)
+}
+
+func (a *app) dailyBackoffUntil(day string) (time.Time, int, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st, ok := a.dailyBackoff[day]
+	if !ok {
+		return time.Time{}, 0, false
+	}
+	return st.nextTry, st.failures, true
+}
+
+func (a *app) dailyRefusalRetries(day string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dailyBackoff[day].refusalRetries
+}
+
+// recordDailyFailureLocked records one scheduled daily failure under a.mu and returns (attempts, wait, nextTry).
+func (a *app) recordDailyFailureLocked(day string, now time.Time, refusalRetry bool) (int, time.Duration, time.Time) {
+	if a.dailyBackoff == nil {
+		a.dailyBackoff = map[string]dailyBackoffState{}
+	}
+	for k, v := range a.dailyBackoff {
+		if k != day && !now.Before(v.nextTry) {
+			delete(a.dailyBackoff, k)
+		}
+	}
+	st := a.dailyBackoff[day]
+	st.failures++
+	if refusalRetry {
+		st.refusalRetries++
+	}
+	wait := dailyBackoffDuration(st.failures)
+	st.nextTry = now.Add(wait)
+	a.dailyBackoff[day] = st
+	return st.failures, wait, st.nextTry
+}
+
+// clearDailyBackoffLocked resets daily failure backoff for day under a.mu.
+func (a *app) clearDailyBackoffLocked(day string) {
+	delete(a.dailyBackoff, day)
+}
+
+func (a *app) dailyBackoffStatus(now time.Time) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.dailyBackoff) == 0 {
+		return ""
+	}
+	var days []string
+	for d, st := range a.dailyBackoff {
+		if now.Before(st.nextTry) {
+			days = append(days, d)
+		}
+	}
+	if len(days) == 0 {
+		return ""
+	}
+	sort.Strings(days)
+	parts := make([]string, 0, len(days))
+	for _, d := range days {
+		st := a.dailyBackoff[d]
+		parts = append(parts, fmt.Sprintf("%s (failures=%d, next_try=%s)", d, st.failures, st.nextTry.UTC().Format(time.RFC3339)))
+	}
+	return "Daily failure backoff: " + strings.Join(parts, "; ") + "."
+}
+
+func (a *app) readRefusedStatus() string {
+	if a == nil || a.c == nil || a.c.Live == nil {
+		return ""
+	}
+	st := a.c.Live.ReadRefused()
+	if snap := a.c.Live.Snapshot(); snap != nil && snap.Daily != nil && snap.Daily.ReadRefusedSkipped > 0 && st.DailyDay == "" {
+		st.DailyDay = snap.Daily.Period
+		st.DailySkipped = snap.Daily.ReadRefusedSkipped
+	}
+	var parts []string
+	if st.DailySkipped > 0 {
+		parts = append(parts, fmt.Sprintf("daily %s=%d (这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天)", st.DailyDay, st.DailySkipped))
+	}
+	if st.FastSkipped > 0 {
+		parts = append(parts, fmt.Sprintf("fast %s=%d", st.FastDay, st.FastSkipped))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Read-refused skips: " + strings.Join(parts, "; ") + "."
+}
+
 // attempted says whether a daily run of the day already started since this process did: a rerun that failed is
 // not retried every minute, the next start (or a change of settings) tries again.
 func (a *app) attempted(day string) bool {
@@ -960,7 +1094,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	yesterday := nowFn().In(a.c.Loc).AddDate(0, 0, -1).Format("2006-01-02")
+	loc := a.c.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	yesterday := nowFn().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	scheduledDaily := kind == "daily" && period == yesterday && !a.ran("daily", period)
 	rerun := kind == "backfill" || kind == "synth" || kind == "daily" && period != yesterday
 	if rerun {
 		ctx = model.WithPriority(model.WithClass(ctx, model.ClassRerun), model.PriorityLow)
@@ -973,7 +1112,11 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(ctx)
 		} else if kind == "daily" {
-			_, err = a.c.RunDaily(ctx, period, false)
+			if scheduledDaily {
+				_, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
+			} else {
+				_, err = a.c.RunDaily(ctx, period, false)
+			}
 			if err == nil {
 				a.c.St.Lock()
 				if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
@@ -999,6 +1142,7 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			a.ensurePostWeeklyHooks()
 			_, err = a.c.RunWeekly(ctx, period, false)
 		}
+		rawErr := err
 		a.finishRun(func() {
 			a.lastErr = ""
 			if errors.Is(err, curate.ErrBackgroundPaused) {
@@ -1013,6 +1157,17 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 				// again; not a failed run (the page says it waits, State.ModelPause).
 				log.Printf("enkeep-memory %s %s: waits for the hub's hold: %v", kind, period, err)
 				err = nil
+			}
+			if scheduledDaily {
+				switch {
+				case rawErr == nil:
+					a.clearDailyBackoffLocked(period)
+				case err != nil && !errors.Is(rawErr, curate.ErrModelDown) && !errors.Is(rawErr, context.Canceled):
+					attempts, wait, nextTry := a.recordDailyFailureLocked(period, nowFn(), errors.Is(rawErr, curate.ErrDailyReadRefusedRetry))
+					a.lastErr = fmt.Sprintf("%s %s：%v（第 %d 次失败，%s 后重试）", kind, period, err, attempts, wait)
+					log.Printf("enkeep-memory %s %s: %v (backoff %s, failure #%d, next try %s)", kind, period, err, wait, attempts, nextTry.In(loc).Format("15:04:05"))
+					return
+				}
 			}
 			if err != nil {
 				a.lastErr = kind + " " + period + "：" + err.Error()

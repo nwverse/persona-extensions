@@ -1,5 +1,90 @@
 # enkeep-memory changelog
 
+## 0.7.9
+
+- **Invert recording lexicon scoring and compute it once per daily pass.**
+  Building the per-recording entity hint lexicon (`buildRecordingLexicon`) previously looped over
+  every KB project and re-scanned every live entry inside `recordingProjectWeight`, re-running full
+  Unicode NFKC normalization (`norm.Q`) on every entry blob and every project needle per project
+  for every recording unit and split part (`O(R × |Projects| × |Entries| × |needles|)`).
+  - **Inverted scan (`internal/curate/types.go`)**: `scoreRecordingProjects` now normalizes each
+    project surface/ID/alias once and scans live `st.Entries` once, normalizing each entry blob at
+    most once (and contact names/aliases once). Output of `buildRecordingLexicon(st, budget)` is
+    byte-identical to the pre-change implementation (`40b8f26652603c700f50ccb39c7c61ffebf0091c`).
+  - **Build once per daily pass (`internal/curate/daily.go`, `internal/curate/prefetch.go`)**:
+    `Curator.RunDaily` now computes `sharedRecordingLexicon` at most once at Stage 2 entry (only
+    when a model is active and at least one admitted unit is a recording) and shares that pre-digest
+    snapshot across `prefetchWithLexicon` and sequential `digestWithTrackAndLexicon` (including
+    split parts). Direct single-unit callers (`digestRequest`, `digest`, `digestWithTrack`) retain
+    their signatures and compute on demand; direct `prefetch` callers lazily compute once per batch.
+  - **Unified `Workers == 1` and `Workers > 1` request keys**: sharing the pre-digest snapshot
+    eliminates prefetch cache misses when an earlier unit in the same day shifts project weights
+    across the 1 KiB lexicon cutoff, and intentionally aligns single-threaded (`Workers == 1`)
+    request keys with concurrent (`Workers > 1`) passes. Production Hub persisted keys (`Done`, raw
+    response archives, recording cursors, `State.Reruns`) do not include the lexicon.
+  - **Offline and evaluation cache note**: offline CLI and evaluation harnesses (`model.CLI`,
+    `model.Pi`, `model.File` under `-cache` / `-model-dir`) key their on-disk response cache by the
+    full request payload (which includes `RecordingLexicon`), so replaying a pre-0.7.9 `Workers == 1`
+    cache after upgrading may incur a one-time extra call on recording units whose day crossed the
+    1 KiB cutoff, with zero steady-state regression.
+- Tests: added synthetic English regressions verifying byte-identical output against a pre-change
+  baseline (independently verified against `40b8f26652603c700f50ccb39c7c61ffebf0091c`), exact
+  additive `norm.Q` call counts across single builds and `RunDaily` (`Workers == 1` and `4`,
+  `R = 0, 1, 6`), prefetch cache hits under a mid-run 1 KiB cutoff rank flip with explicit
+  sequential call-order assertions, identical `Workers == 1` vs `Workers == 4` request keys, and
+  direct on-demand `digestRequest` calls.
+
+## 0.7.8
+
+- **Isolate single-conversation platform read refusals with retry and proportional safeguards.**
+  When the hub refuses reading one conversation or entity (`bad_request`, `forbidden`, `refused`,
+  `conversation_deleted`, `permission_denied`, or `not_found` on `assistant.messages`),
+  `convsrc.Hub.Messages` and `kbsrc.Hub.Get`/`Day` wrap the error with `ErrReadRefused`
+  (`convsrc.ErrReadRefused` / `kbsrc.ErrReadRefused`) while preserving the original `*ext.Error`
+  in the error chain (`errors.As`). `Curator.unitsWhereForKindsWithStats` skips the refused unit,
+  logs only the unit id and fixed protocol error code (never platform message text, titles, or
+  bodies), and continues reading remaining units.
+  - **Fast path**: skipped conversations are not marked in `FastSeen` and are retried on later
+    same-day fast ticks while other conversations advance their cursors normally.
+  - **Daily pass retry-before-skip and proportional guard**: because the platform also reports
+    transient logical refusals (`missing_generation`, `unavailable`) under `Code: "bad_request"`,
+    the scheduled daily pass retries the first 2 attempts that encounter any refusal under backoff
+    (5m, then 15m) before accepting skips on the 3rd attempt (`ErrDailyReadRefusedRetry`, returned
+    before acquiring Done/Items). Additionally, whenever `refusedSkipped >= 3 && refusedSkipped > len(units)`,
+    `RunDaily` leaves the day open and fails before acquiring Done/Items so a widespread refusal
+    never silently drops a day.
+  - **Honest skip accounting**: once a daily pass accepts partial skips and completes the day,
+    those skipped conversations are **not** auto-retried for that day; private-segment messages
+    are already included in their parent logical conversation without loss, and other refusals
+    can be re-read when needed via `enkeep_rerun`. Skip counts remain visible (non-zero counts are
+    not overwritten by later 0-skip rounds) in `run.Counts["read_refused_skipped"]`, `run.Notes` /
+    `dailyReport`, daily/fast summary logs, `Live.ReadRefused()`, and `enkeep_rerun_status`.
+  - **Non-refusal errors unchanged**: network/I/O failures, `context.DeadlineExceeded`/`Canceled`,
+    `ext.ErrClosed`, `assistant_offline`/`machine_offline` (`convsrc.ErrAway`),
+    `conversation_busy`, `rate_limited`, `queue_full`, `invalid_params`, and unstructured errors
+    are not mapped to `ErrReadRefused` and keep existing failure/pause semantics unchanged.
+- **Add exponential failure backoff for scheduled daily passes.**
+  Consecutive non-paused failures of the scheduled daily pass (`period == yesterday`) now back off
+  along `5m → 15m → 30m → 60m → 120m` (capped at 2 hours) instead of restarting on every 1-minute
+  scheduler tick; historical reruns (`period != yesterday`) are not recorded in daily backoff.
+  Successful completion, a `daily_at` change, unpausing `pause_background`, or a process restart
+  clears the backoff. While a day waits in backoff, `a.running` stays idle so `history_lane`,
+  `RunFast`, and `memory.entries` are not starved (while Monday `weekly` continues waiting for
+  yesterday's daily pass to finish), `finishRun` idle reclaim (`memguard.Reclaim("run_done")`) no
+  longer fires every minute, and `enkeep_rerun_status` reports active backoff windows.
+- **Avoid loading or rewriting `items-v3.json` when the daily read stage fails.**
+  `RunDaily` now acquires the `Done` and `Items` sidecars only after `unitsWithStats` and the
+  proportional/retry refusal guards pass, so read-stage failures (including `ErrAway`, transient
+  errors, RR-1 proportional refusal failures, and RR-2 refusal retries) never load `items-v3.json`
+  into heap or rewrite it unchanged on deferred release.
+- Tests: new synthetic unit and integration tests covering `convsrc`/`kbsrc` error classification
+  and `*ext.Error` chain preservation, code-only skip logging, fast-path partial-skip + cursor
+  advancement + recovery, daily proportional guard (3 refused vs 0–2 read), daily retry-before-skip
+  (2 retries then accept on 3rd, and mid-retry recovery), daily positive Done/Funnel assertions,
+  zero `items-v3.json` rewrite on read-stage failure, daily exponential backoff (including
+  `ErrAway`/pause exclusion, config reset, rerun exclusion, non-starvation of `history_lane` and
+  `memory.entries`, weekly deferral during backoff), and sticky non-zero status skip counts.
+
 ## 0.7.7
 
 - **Remove the O(members × body) CPU hotspot in the daily request build.** When a daily unit's

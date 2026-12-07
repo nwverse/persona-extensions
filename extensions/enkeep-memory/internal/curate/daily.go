@@ -33,10 +33,28 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
+// ErrDailyReadRefusedRetry is returned by RunDailyWithPriorRefusals on the first DailyReadRefusalRetries
+// attempts for a scheduled daily day when any unit was refused by the platform, so transient bad_request
+// refusals (such as missing_generation or unavailable) are retried under backoff before skipping them.
+var ErrDailyReadRefusedRetry = errors.New("daily read refused: retrying before accepting skips")
+
+// DailyReadRefusalRetries is how many times a scheduled daily pass fails and retries under backoff
+// (5m, then 15m) when read refusals occur before accepting partial skips on the next attempt (0.7.8).
+const DailyReadRefusalRetries = 2
+
 // RunDaily curates one day: every entity with material that day goes through the same triage, the admitted ones
 // are digested with citations, the answers are checked, and what passes becomes items and graph assertions. It is
 // idempotent: a unit whose admitted lines and prompt did not change since it was last digested is skipped.
 func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Run, error) {
+	return c.RunDailyWithPriorRefusals(ctx, day, dry, -1)
+}
+
+// RunDailyWithPriorRefusals runs RunDaily with an explicit count of prior read-refusal retry attempts for day.
+// When priorRefusalRetries >= 0 and < DailyReadRefusalRetries (used by the scheduled daily pass for yesterday),
+// any non-zero refusedSkipped returns ErrDailyReadRefusedRetry before acquiring Done/Items sidecars so transient
+// platform refusals can recover under backoff. A negative value disables that retry gate (used by reruns and
+// dry runs) while keeping the proportional refusal guard active.
+func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry bool, priorRefusalRetries int) (*store.Run, error) {
 	if !dry {
 		c.runMu.Lock()
 		defer c.runMu.Unlock()
@@ -49,30 +67,6 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	defer live.end()
 	c.St.Lock()
 	defer c.St.Unlock()
-	releaseDone, err := c.St.AcquireDone()
-	if err != nil {
-		return nil, err
-	}
-	doneReleased := false
-	dropDone := func() {
-		if !doneReleased {
-			doneReleased = true
-			releaseDone()
-		}
-	}
-	defer dropDone()
-	releaseItems, err := c.St.AcquireItems()
-	if err != nil {
-		return nil, err
-	}
-	itemsReleased := false
-	dropItems := func() {
-		if !itemsReleased {
-			itemsReleased = true
-			releaseItems()
-		}
-	}
-	defer dropItems()
 	// PR-X1b (Opus §5.4-§5.5): RunDaily no longer loads the full cold tier via holdCold/AcquireCold.
 	// Consolidation and re-tiering stream the cold segments in fixed batches while hot state stays compact.
 	c.St.BeginEventBatch()
@@ -104,7 +98,7 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if !dry {
 		c.collectBegin(day)
 	}
-	units, err := c.units(ctx, day)
+	units, refusedSkipped, err := c.unitsWithStats(ctx, day)
 	if errors.Is(err, convsrc.ErrAway) {
 		// The assistant's computer is not connected: the day cannot be read whole now. Not done; tried again after
 		// the same wait as when the model is unavailable, instead of only at the next start.
@@ -119,6 +113,50 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	if err != nil {
 		return nil, err
 	}
+	// RR-1 proportional guard: if too many units were refused compared to what was read, leave the day open
+	// and fail before acquiring Done/Items so a widespread refusal never silently drops a day.
+	if refusedSkipped >= 3 && refusedSkipped > len(units) {
+		return nil, fmt.Errorf("daily %s: %d units refused by the platform, only %d read; day left open", day, refusedSkipped, len(units))
+	}
+	// RR-2 retry-before-skip guard: platform transient refusals share Code "bad_request" with permanent
+	// segment refusals; retry the first DailyReadRefusalRetries attempts under backoff before accepting skips.
+	if !dry && refusedSkipped > 0 && priorRefusalRetries >= 0 && priorRefusalRetries < DailyReadRefusalRetries {
+		return nil, fmt.Errorf("%w: daily %s had %d refused unit(s) (retry %d/%d before accepting skips)",
+			ErrDailyReadRefusedRetry, day, refusedSkipped, priorRefusalRetries+1, DailyReadRefusalRetries)
+	}
+	if !dry {
+		c.Live.SetReadRefused("daily", day, refusedSkipped)
+	}
+	if refusedSkipped > 0 {
+		run.Counts["read_refused_skipped"] = refusedSkipped
+		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天）", refusedSkipped))
+	}
+	// Acquire Done/Items sidecars only after the read stage succeeds so a read-stage failure never loads
+	// items-v3.json into heap or rewrites it unchanged on deferred release (0.7.8).
+	releaseDone, err := c.St.AcquireDone()
+	if err != nil {
+		return nil, err
+	}
+	doneReleased := false
+	dropDone := func() {
+		if !doneReleased {
+			doneReleased = true
+			releaseDone()
+		}
+	}
+	defer dropDone()
+	releaseItems, err := c.St.AcquireItems()
+	if err != nil {
+		return nil, err
+	}
+	itemsReleased := false
+	dropItems := func() {
+		if !itemsReleased {
+			itemsReleased = true
+			releaseItems()
+		}
+	}
+	defer dropItems()
 	var preclean PrecleanStats
 	units, preclean = PrecleanUnits(units, c.St.S)
 	if preclean.BoilerplateLines > 0 {
@@ -217,12 +255,29 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	})
 
 	tTriage := time.Now()
-	c.logf("daily %s stage read+triage done: units=%d admitted=%d elapsed=%.1fs", day, len(units), len(admitted), tTriage.Sub(t0).Seconds())
+	if refusedSkipped > 0 {
+		c.logf("daily %s stage read+triage done: units=%d admitted=%d refused_skipped=%d elapsed=%.1fs", day, len(units), len(admitted), refusedSkipped, tTriage.Sub(t0).Seconds())
+	} else {
+		c.logf("daily %s stage read+triage done: units=%d admitted=%d elapsed=%.1fs", day, len(units), len(admitted), tTriage.Sub(t0).Seconds())
+	}
 	// 2. Digest every admitted unit, most valuable first. With Workers > 1 the calls are made concurrently first;
 	// the answers are then taken in this same order, so everything the answers change stays single-threaded.
+	// The recording-unit entity lexicon depends only on persisted state, never on the individual unit; compute it
+	// at most once from the pre-digest state snapshot whenever this pass has any admitted recording unit so both
+	// prefetch and sequential digestion (and Workers == 1 vs Workers > 1) share identical request keys.
 	b := c.builder(day, owner)
+	var sharedRecordingLexicon *string
+	if m != nil && !modelDown {
+		for _, d := range admitted {
+			if isRecordingUnit(byRef[d.Chat]) {
+				lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+				sharedRecordingLexicon = &lex
+				break
+			}
+		}
+	}
 	if m != nil && !modelDown && c.Workers > 1 {
-		m = c.prefetch(ctx, day, metered, admitted, byRef, b, owner, known)
+		m = c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon)
 	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {
@@ -243,7 +298,7 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
 		for _, p := range dailyParts(u, d) {
 			err = c.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
-				return c.digestWithTrack(ctx, m, b, u, d, part, owner, known, run, recTrack)
+				return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon)
 			})
 			if err != nil {
 				break
@@ -377,8 +432,13 @@ func (c *Curator) RunDaily(ctx context.Context, day string, dry bool) (*store.Ru
 	}
 	if !dry {
 		// Where the day's time went (0.2.0-beta.41), to find what is not a model call: wall seconds per stage.
-		c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs", day, time.Since(t0).Seconds(),
-			tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds())
+		if refusedSkipped > 0 {
+			c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs (read_refused_skipped=%d)", day, time.Since(t0).Seconds(),
+				tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds(), refusedSkipped)
+		} else {
+			c.logf("daily %s took %.0fs: read and triage %.0fs, digest %.0fs, consolidate %.0fs, signals and exits %.0fs", day, time.Since(t0).Seconds(),
+				tTriage.Sub(t0).Seconds(), tDigest.Sub(tTriage).Seconds(), tCons.Sub(tDigest).Seconds(), time.Since(tCons).Seconds())
+		}
 		// Commit source cursors and ActiveDays only after the whole day completed. In particular, the model-down return
 		// above leaves them untouched so a retry rereads everything the model could not summarize.
 		c.collectEnd(day, len(units))
@@ -613,7 +673,13 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 
 // digestRequest builds the daily call for one unit and its ledger key. It is the one place the request is made:
 // the sequential pass and the concurrent prefetch (Workers > 1) both use it, so they ask the same thing.
+// Direct callers without a pass-level lexicon compute the recording lexicon on demand; RunDaily passes its
+// pre-digest shared lexicon through digestRequestWithLexicon.
 func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known) (model.Request, string) {
+	return c.digestRequestWithLexicon(b, u, d, owner, k, nil)
+}
+
+func (c *Curator) digestRequestWithLexicon(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, sharedLexicon *string) (model.Request, string) {
 	lang := c.language()
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: c.Cfg.Graph,
@@ -675,7 +741,11 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 	// pure over the persisted state.
 	lexicon := ""
 	if isRecordingUnit(u) {
-		lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+		if sharedLexicon != nil {
+			lexicon = *sharedLexicon
+		} else {
+			lexicon = buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+		}
 	}
 	switch {
 	case digest != "" && lexicon != "":
@@ -773,7 +843,11 @@ func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u
 }
 
 func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack) error {
-	req, key := c.digestRequest(b, u, d, owner, k)
+	return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, k, run, recTrack, nil)
+}
+
+func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
+	req, key := c.digestRequestWithLexicon(b, u, d, owner, k, sharedLexicon)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
 		return doneErr

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -38,6 +39,11 @@ var ErrNoAccess = errors.New("no access to the assistant's conversations")
 
 // ErrAway: the assistant (its manager or its computer) is not connected now; try again on the next run.
 var ErrAway = errors.New("the assistant is away")
+
+// ErrReadRefused: the hub explicitly refused reading a single conversation's messages (for example,
+// bad_request for a non-root physical segment of a logical conversation, forbidden/permission_denied,
+// refused, conversation_deleted, or not_found). Aliases kbsrc.ErrReadRefused so callers can match either.
+var ErrReadRefused = kbsrc.ErrReadRefused
 
 // Origins of a conversation opened directly by the user: in the app, with a channel's /new, or from a space
 // extension (space-conversations). Spawned supervisor conversations and space-tagged interactive task conversations
@@ -201,7 +207,7 @@ func (h Hub) Messages(ctx context.Context, id string, since, until time.Time) ([
 	for i := 0; i < maxPages; i++ {
 		r, err := h.H.AssistantMessages(ctx, p)
 		if err != nil {
-			return nil, mapErr(err)
+			return nil, mapMessageErr(err)
 		}
 		msgs = append(msgs, r.Messages...)
 		if r.NextSeq == nil || (p.AfterSeq != nil && *r.NextSeq <= *p.AfterSeq) {
@@ -211,6 +217,28 @@ func (h Hub) Messages(ctx context.Context, id string, since, until time.Time) ([
 		p.AfterSeq = &next
 	}
 	return fromMessages(msgs), nil
+}
+
+// mapMessageErr maps per-conversation assistant.messages RPC errors while preserving the underlying
+// *ext.Error in the error chain so callers can still inspect its error code via errors.As.
+// Platform logical refusals (including private_segment as well as transient missing_generation or
+// unavailable) share Code "bad_request" and wrap ErrReadRefused; daily proportional and retry guards
+// protect against dropping a day when bad_request refusals are transient or widespread.
+func mapMessageErr(err error) error {
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case wire.AssistantErrorCodeAssistantOffline, wire.AssistantErrorCodeMachineOffline:
+			return fmt.Errorf("%w: %w", ErrAway, err)
+		case "bad_request", "forbidden", "refused", "conversation_deleted", wire.AssistantErrorCodeNotFound:
+			return fmt.Errorf("%w (%s): %w", ErrReadRefused, e.Code, err)
+		case wire.ErrorCodePermissionDenied:
+			return fmt.Errorf("%w: %w: %w", ErrReadRefused, ErrNoAccess, err)
+		case wire.ErrorCodeUnknownMethod, wire.ErrorCodeUnsupported:
+			return fmt.Errorf("%w: %w", ErrNoAccess, err)
+		}
+	}
+	return err
 }
 
 func mapErr(err error) error {
