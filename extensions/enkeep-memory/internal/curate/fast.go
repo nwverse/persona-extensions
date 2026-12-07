@@ -265,13 +265,14 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	stageC.Collect = stageCollect
 	stageC.collectBegin(day)
 
-	units, err := stageC.unitsWhereForKinds(ctx, day, []string{"chats", srcs.KindAgents}, func(kind, id string) bool {
+	units, refusedSkipped, err := stageC.unitsWhereForKindsWithStats(ctx, day, []string{"chats", srcs.KindAgents}, func(kind, id string) bool {
 		return (kind == "chats" && strings.HasPrefix(id, "persona-")) || kind == srcs.KindAgents
 	})
 	if err != nil {
 		c.fastMu.Unlock()
 		return 0, err
 	}
+	c.Live.SetReadRefused("fast", day, refusedSkipped)
 
 	owner := stageC.ownerNames(ctx)
 	known := stageC.knownEntities(ctx)
@@ -429,6 +430,9 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		}
 	}
 
+	if refusedSkipped > 0 {
+		run.Counts["read_refused_skipped"] = refusedSkipped
+	}
 	if n > 0 {
 		seenUpdates["@reads@"+day] = reads + n
 		run.Counts["fast_units"] = n
@@ -440,7 +444,13 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		}
 		run.Counts["model_calls"] = metered.CallsCount()
 		run.Finished = c.now().UTC().Format(time.RFC3339)
-		c.logf("fast path %s: read %d conversation(s) with a correction, %d call(s)", day, n, metered.CallsCount())
+		if refusedSkipped > 0 {
+			c.logf("fast path %s: read %d conversation(s) with a correction, %d call(s), skipped %d refused", day, n, metered.CallsCount(), refusedSkipped)
+		} else {
+			c.logf("fast path %s: read %d conversation(s) with a correction, %d call(s)", day, n, metered.CallsCount())
+		}
+	} else if refusedSkipped > 0 {
+		c.logf("fast path %s: 0 correction(s), skipped %d refused conversation(s)", day, refusedSkipped)
 	}
 	if len(seenUpdates) > 0 {
 		deltaBatch = append(deltaBatch, store.LiveDeltaEvent{
