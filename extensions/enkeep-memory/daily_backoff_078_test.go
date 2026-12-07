@@ -213,19 +213,34 @@ func TestDailyFailureBackoffAndNonStarvation078(t *testing.T) {
 	}
 
 	// Clear the fault; at +15m after 2nd failure: daily runs, succeeds, and clears backoff to zero.
+	// Note: a completed RunDaily invokes post-daily lookbacks (signals/cards/speakers) that make
+	// additional Recent calls, so Recent calls grows to >= 3.
 	src.mu.Lock()
 	src.failNext = false
 	src.mu.Unlock()
 	advance(time.Minute)
 	a.tick(t.Context())
 	waitUntilIdle(t, a, 10*time.Second)
-	if got := src.recentN.Load(); got != 3 {
-		t.Fatalf("after recovery run: Recent calls = %d, want 3", got)
+	if got := src.recentN.Load(); got < 3 {
+		t.Fatalf("after recovery run: Recent calls = %d, want >= 3", got)
 	}
 	if _, failsAfter, stillBackedOff := a.dailyBackoffUntil(day); stillBackedOff || failsAfter != 0 {
 		t.Fatalf("successful daily must clear backoff: still=%v fails=%d", stillBackedOff, failsAfter)
 	}
 	if !a.ran("daily", day) {
 		t.Fatalf("expected daily %s to be marked ran after recovery", day)
+	}
+
+	// Next calendar day starts fresh at failure #1 (5m), not carrying over prior failures.
+	src.mu.Lock()
+	src.failNext = true
+	src.mu.Unlock()
+	advance(24 * time.Hour)
+	a.tick(t.Context())
+	waitUntilIdle(t, a, 10*time.Second)
+	nextDay := "2026-12-07"
+	nextTryNewDay, failsNewDay, okNewDay := a.dailyBackoffUntil(nextDay)
+	if !okNewDay || failsNewDay != 1 || !nextTryNewDay.Equal(getNow().Add(5*time.Minute)) {
+		t.Fatalf("new day backoff = (%v, %d, %v), want fails=1 wait=5m", nextTryNewDay, failsNewDay, okNewDay)
 	}
 }
