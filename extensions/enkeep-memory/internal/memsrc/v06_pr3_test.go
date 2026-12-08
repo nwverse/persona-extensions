@@ -96,15 +96,15 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 	// Band 1A [界] anti-misread guardrails (10 distinct synthetic items).
 	guardTopics := []string{
 		"watering the tomato beds at dawn follows cool morning air, not a broken tap",
-		"stacking clay pots by the shed door means the shelves are full, not untidy",
-		"returning library books a day early clears the cart rather than rushing staff",
-		"kneading bread dough slowly does not signal lack of interest in the bakery",
+		"stacking clay pots by the shed door means the upper rack is full of flats",
+		"returning library books a day early frees the counter slot for new arrivals",
+		"kneading rye dough slowly lets the flour hydrate before the second proofing",
 		"moving the beehive two metres keeps the hedge path clear for walkers",
-		"leaving the greenhouse vents open on warm afternoons is not carelessness",
+		"leaving the greenhouse vents open at noon keeps the cucumber vines from wilting",
 		"sorting buttons into jars by colour is a craft kit, not a sewing business",
-		"labelling jam jars with plain dates does not imply distrust of neighbours",
+		"labelling jam jars with plain dates tracks which pantry batch to open first",
 		"rinsing muddy boots at the outdoor tap protects the hallway rug, nothing more",
-		"feeding the pond fish twice a week follows the club guide, not a whim",
+		"feeding the pond fish twice a week follows the cold-water winter feeding chart",
 	}
 	for i, gt := range guardTopics {
 		ledgerItems = append(ledgerItems, entry.ResidentLedgerItem{
@@ -951,7 +951,7 @@ func TestExitTraceLineagePenetrationZeroFalseBudgetFull(t *testing.T) {
 		LedgerItems: []entry.ResidentLedgerItem{
 			{
 				ID: "lg-stand-1", Kind: entry.LedgerKindGuardrail, Scope: "global",
-				Text:   "Never read an empty bird feeder as neglect of the garden.",
+				Text:   "An empty bird feeder after dusk means the finches finished the millet early.",
 				Status: entry.LedgerStatusActive, Origin: "seed_confirmed", GuardrailExempt: true,
 				CoveredIDs: []string{"i-ev-guard@chats/p1@2026-11-28"}, EvidenceCount: 4, LastEvidenceAt: "2026-11-28",
 			},

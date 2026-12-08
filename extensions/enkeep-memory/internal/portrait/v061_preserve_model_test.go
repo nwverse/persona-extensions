@@ -60,7 +60,7 @@ func v061ModelPortrait(t *testing.T, dir string) *Portrait {
 				v061Claim(sec.Dimension, "pc-v2", "Prefers soil tests before planting"),
 			}
 		case entry.PortraitDimIdentityStage:
-			sec.Summary = "Polished: leads platform evolution."
+			sec.Summary = "Polished: keeps the orchard rota."
 			sec.Claims = []PortraitClaim{v061Claim(sec.Dimension, "pc-i1", "Holds a synth role")}
 		}
 	}

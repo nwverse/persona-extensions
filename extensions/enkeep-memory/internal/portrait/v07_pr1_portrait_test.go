@@ -67,7 +67,7 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			// Confirmed seed with zero quotes: EXEMPT from mandatory quote gate (stays confirmed).
 			"seed-conf-no-quote": {
 				ID: "seed-conf-no-quote", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text: "Leads core platform reliability initiatives", Status: entry.Stable, Count: 2, Last: "2026-11-20",
+				Text: "Keeps the community orchard watering rota", Status: entry.Stable, Count: 2, Last: "2026-11-20",
 				Origin: entry.Seed,
 			},
 			// User-edited claim with zero quotes: EXEMPT from mandatory quote gate (stays confirmed).
@@ -125,7 +125,7 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			foundAbs = &c
 		case strings.Contains(c.Text, "staggered sowing"):
 			foundNoQuote = &c
-		case strings.Contains(c.Text, "core platform reliability"):
+		case strings.Contains(c.Text, "community orchard watering rota"):
 			foundSeed = &c
 		case strings.Contains(c.Shown(), "neat handwritten seed labels"):
 			foundUserEdit = &c

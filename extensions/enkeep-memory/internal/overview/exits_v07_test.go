@@ -16,7 +16,7 @@ func TestExitClassAndRecallOnlyMatchExits(t *testing.T) {
 	}
 	add("ov:1111111111", KindPrinciple, string(entry.Judgement), "Weigh reversible options before irreversible ones")
 	add("ov:2222222222", KindContract, string(entry.Interaction), "Do not skip the review step before reporting results")
-	add("ov:3333333333", KindProfileCore, string(entry.Persona), "Works on build tooling")
+	add("ov:3333333333", KindProfileCore, string(entry.Persona), "Keeps the south greenhouse seed catalog")
 	s.Patterns["ov:4444444444"] = &Pattern{ID: "ov:4444444444", Kind: KindContract, Facet: string(entry.Interaction),
 		Lifecycle: "candidate", Text: "Not used yet"}
 
