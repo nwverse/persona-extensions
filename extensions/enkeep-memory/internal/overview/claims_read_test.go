@@ -151,11 +151,31 @@ func TestOverviewClaimsReadUnlimitedPromotionAndStockPreserved(t *testing.T) {
 		t.Fatalf("mode on: pLimited (direct-stated limited to W) must stay blocked (%s), got %q", GateScenes, g)
 	}
 
-	// Stock used patterns must never drop when RefreshWithOptions runs under
-	// claims_read=on.
+	// Stock used patterns that passed the legacy multi-scene gate must never
+	// drop when RefreshWithOptions runs under claims_read=on, even when their
+	// persisted claims are limited to one workspace (so the tightened gate only
+	// writes a suggestion rather than withdrawing stock).
+	evStock := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-ov-st1", Day: "2026-12-01", Space: "space-garden", Workspace: "project-greenhouse", Quote: "synth-st-q1", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+		{Source: "S3", Ref: "agents/synth-ov-st2", Day: "2026-12-02", Space: "space-garden", Workspace: "project-pantry", Quote: "synth-st-q2", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionCodingAgent},
+	}
+	eStock := synthOverviewClaimsEntry(t, "synth-ov-stock-e", "Synthetic stock habit.", evStock, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-ov-st1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Sp: "space-garden", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	st.Entries[eStock.ID] = eStock
+
 	stock := &Pattern{
 		ID: "ov:synth-stock", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core,
-		Text: "Synthetic stock contract.", EvidenceIDs: []string{eLimited.ID},
+		Text: "Synthetic stock contract.", EvidenceIDs: []string{eStock.ID},
 	}
 	ovState := &State{Patterns: map[string]*Pattern{stock.ID: stock}}
 	RefreshWithOptions(st, ovState, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), RefreshOptions{

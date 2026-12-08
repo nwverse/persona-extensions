@@ -19,7 +19,7 @@ func buildMemsrcClaims(t *testing.T, e *entry.Entry, groups ...struct {
 	t.Helper()
 	c := entry.NewClaims()
 	for _, g := range groups {
-		obs, err := entry.NewClaimObs(g.key, "", "", g.unit, g.day, "", g.rows)
+		obs, err := entry.NewClaimObs(g.key, "", "", g.unit, g.day, false, g.rows)
 		if err != nil {
 			t.Fatalf("NewClaimObs(%s): %v", e.ID, err)
 		}

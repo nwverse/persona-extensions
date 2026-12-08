@@ -114,7 +114,7 @@ func TestSettleWithClaimsPerGroupExpiryAndOffShadowByteIdentical(t *testing.T) {
 
 	tally := Tally{
 		For:  []occurrence{{day: "2026-12-01"}, {day: "2026-12-02"}},
-		Days: map[string]bool{"2026-12-01": true, "2026-12-02": true},
+		Days: []string{"2026-12-01", "2026-12-02"},
 	}
 
 	baseOff, askOff := SettleWithMode(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn)
@@ -212,7 +212,7 @@ func TestEntryToSettleRecordWithClaimsDivergenceCases(t *testing.T) {
 	})
 	eReopened.Kind = entry.KindState
 	eReopened.Predicate = "self|career.level"
-	eReopened.Value = "synth-level-reopened"
+	eReopened.Choice = "synth-level-reopened"
 	eReopened.Vt = &entry.ValidTime{T: "2026-12-10", P: entry.VTPrecDay}
 	st.Entries[eReopened.ID] = eReopened
 
@@ -265,7 +265,7 @@ func TestEntryToSettleRecordWithClaimsDivergenceCases(t *testing.T) {
 	})
 	eLaterEnd.Kind = entry.KindState
 	eLaterEnd.Predicate = "self|career.level"
-	eLaterEnd.Value = "synth-level-old"
+	eLaterEnd.Choice = "synth-level-old"
 	st.Entries[eLaterEnd.ID] = eLaterEnd
 
 	resB, ok := ResolveEntrySlot(eLaterEnd)

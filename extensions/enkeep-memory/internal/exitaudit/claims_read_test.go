@@ -22,7 +22,7 @@ func mustClaimsForEntry(t *testing.T, e *entry.Entry, key entry.ClaimKey, rows [
 			unit = e.Evidence[0].Ref
 		}
 	}
-	obs, err := entry.NewClaimObs(key, "", "", unit, day, "", rows)
+	obs, err := entry.NewClaimObs(key, "", "", unit, day, false, rows)
 	if err != nil {
 		t.Fatalf("NewClaimObs(%s): %v", e.ID, err)
 	}

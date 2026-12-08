@@ -31,7 +31,7 @@ func buildAppClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, rows []ent
 			unit = e.Evidence[0].Ref
 		}
 	}
-	obs, err := entry.NewClaimObs(key, "", "", unit, day, "", rows)
+	obs, err := entry.NewClaimObs(key, "", "", unit, day, false, rows)
 	if err != nil {
 		t.Fatalf("NewClaimObs(%s): %v", e.ID, err)
 	}
@@ -109,7 +109,7 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 			Live: &curate.Live{},
 		},
 	}
-	a.c.Live.Publish(st.S, nil)
+	a.c.Publish()
 	overview.SetExitClaimsRead(a.claimsReadMode())
 	exitline.SetClaimsRead(a.claimsReadMode())
 	a.setPortrait(&portrait.Portrait{GeneratedAt: "2026-12-15T00:00:00Z"})
@@ -217,13 +217,7 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 		t.Fatalf("LoadApplicabilityCorrections: %v", err)
 	}
 	auditSum := curate.AuditClaimsState(st.S, evs, curate.ClaimsAuditOptions{
-		Today: "2026-12-15",
-		Session: settle.SessionFacts{
-			Place:            settle.Place{System: settle.SystemPersona},
-			MainConversation: true,
-			Actor:            settle.ActorMain,
-			Now:              "2026-12-15",
-		},
+		Now: "2026-12-15",
 	})
 	auditJSON, err := json.Marshal(auditSum)
 	if err != nil {
@@ -232,8 +226,8 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 	if strings.Contains(string(auditJSON), sentinel) {
 		t.Fatalf("AuditClaimsState JSON leaked raw entry text: %s", auditJSON)
 	}
-	if auditSum.TotalEntries != 2 {
-		t.Fatalf("AuditClaimsState.TotalEntries = %d, want 2", auditSum.TotalEntries)
+	if auditSum.TotalLiveEntries != 2 {
+		t.Fatalf("AuditClaimsState.TotalLiveEntries = %d, want 2", auditSum.TotalLiveEntries)
 	}
 }
 
@@ -334,7 +328,8 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 	dir := t.TempDir()
 	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
 	e := &entry.Entry{
-		ID: "synth-w2-slot", Facet: entry.Persona, Type: "role", Kind: entry.KindFact, Status: entry.Stable, Origin: entry.SelfReport,
+		ID: "synth-w2-slot", Facet: entry.Persona, Type: "role", Kind: entry.KindState, Status: entry.Stable, Origin: entry.SelfReport,
+		Predicate: "self|career.level",
 		Text: "Currently coordinating the greenhouse renovation", Choice: "Greenhouse Coordinator",
 		Count: 2, First: "2026-12-01", Last: "2026-12-02",
 		// Legacy e.Vt is nil, but persisted Claims ended on 2026-12-10.
