@@ -2373,7 +2373,7 @@ func claimLiveOriginsAllUnrepresentable(live ClaimsReading) bool {
 
 // wireNodeCoversSession reports whether wire node n equals or is an ancestor
 // of hub session node sess under the Hub's provenance comparison.
-func wireNodeCoversSession(n WirePlace, sess hubPlaceNode) bool {
+func wireNodeCoversSession(n WirePlace, sess hubNode) bool {
 	switch hubCompare(hubReferenceNode(n, HubSystemPersona), sess) {
 	case hubPlaceEqual, hubPlaceAncestor:
 		return true
@@ -2403,7 +2403,7 @@ func wireWhereTruncated(where WireWhere, facts liveWireFacts) bool {
 // claimGroupTruncatedCover reports whether group g projects to a wire place
 // node that covers hubSess, so its omission from a full-cap where.Places slice
 // accounts for the extra citation tail via truncation.
-func claimGroupTruncatedCover(g ClaimGroupReading, hubSess hubPlaceNode) bool {
+func claimGroupTruncatedCover(g ClaimGroupReading, hubSess hubNode) bool {
 	a := g.App
 	if a.Place.Value == TriLimited && !claimGroupSystemUnknown(a) {
 		for _, l := range a.Place.LimitedTo {
