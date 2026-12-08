@@ -11,12 +11,33 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// ExitReasonLineOverBudget marks a standing line omitted whole because its
-// protected body, conditions, or exceptions exceeded the single-line byte cap.
-// It is distinct from entry.ExitReasonBudgetFull (band/room quota full) so exit
-// audits can distinguish oversized lines from band-budget eviction and from
-// reading-based exclusions (expired, no_send, place_mismatch, etc.).
-const ExitReasonLineOverBudget = "line_over_budget"
+// ExitReasonLineOverBudget aliases entry.ExitReasonLineOverBudget so callers
+// and exit audits share the canonical entry.ExitReason* enum.
+const ExitReasonLineOverBudget = entry.ExitReasonLineOverBudget
+
+// mapUnifiedDropReason maps an exitline drop or settle reading hide reason
+// onto the canonical entry.ExitReason* enum so exit audits and exits_cli share
+// one closed vocabulary.
+func mapUnifiedDropReason(reason string) string {
+	switch reason {
+	case exitline.DropOverBudget:
+		return entry.ExitReasonLineOverBudget
+	case string(settle.HideExpired):
+		return entry.ExitReasonApplicabilityExpired
+	case string(settle.HidePlaceMismatch):
+		return entry.ExitReasonPlaceMismatch
+	case string(settle.HidePlaceCorrected):
+		return entry.ExitReasonPlaceCorrected
+	case string(settle.HideActorMismatch):
+		return entry.ExitReasonActorMismatch
+	case string(settle.HideActorCorrected):
+		return entry.ExitReasonActorCorrected
+	case exitline.DropNoSend:
+		return entry.ExitReasonApplicabilityNoSend
+	default:
+		return entry.ExitReasonApplicabilityNoSend
+	}
+}
 
 // effectiveUnifiedLineOptions resolves exitline.Options from CompileOptions.
 // When MaxBytes is unset (0), MaxText is used so condition clauses and
@@ -180,15 +201,26 @@ func ledgerItemToExitItem(st *store.State, id, lane, prefix string, r entry.Resi
 		Prefix:    prefix,
 		Body:      StripStandingTag(body),
 		Exception: strings.TrimSpace(r.Exception),
-		Poles:     parseCompactPoles(r.CompactText),
+		Poles:     ledgerItemPoles(r.Poles),
 	}
 	if backing := backingEntriesOf(st, coveredIDs); len(backing) > 0 {
 		reading := exitline.ReadingFromEntries(id, backing, ctx)
 		item.Reading = &reading
-	} else if sc := strings.TrimSpace(r.Scope); sc != "" && !strings.EqualFold(sc, "global") {
+	} else if sc := exitline.HumanScopeLabel(r.Scope); sc != "" {
 		item.Situation = sc
 	}
 	return item
+}
+
+func ledgerItemPoles(ps []entry.LedgerPole) []exitline.Pole {
+	var out []exitline.Pole
+	for _, p := range ps {
+		w, c := strings.TrimSpace(p.When), strings.TrimSpace(p.Choice)
+		if w != "" && c != "" {
+			out = append(out, exitline.Pole{Context: w, Choice: c})
+		}
+	}
+	return out
 }
 
 func portraitClaimToExitItem(st *store.State, id, lane, prefix string, cl entry.PortraitExportClaim, evidenceIDs []string, ctx settle.ClaimsContext) exitline.Item {
@@ -256,30 +288,6 @@ func overviewExtraToExitItem(st *store.State, id, lane, prefix string, x Extra, 
 	return item
 }
 
-// parseCompactPoles parses raw "A时→X；B时→Y" pole strings carried on
-// ResidentLedgerItem.CompactText when upstream ledger emits raw fields.
-func parseCompactPoles(raw string) []exitline.Pole {
-	s := strings.TrimSpace(raw)
-	if s == "" || !strings.Contains(s, "时→") {
-		return nil
-	}
-	var out []exitline.Pole
-	for _, part := range strings.Split(s, "；") {
-		part = strings.TrimSpace(part)
-		if idx := strings.Index(part, "时→"); idx > 0 {
-			ctx := strings.TrimSpace(part[:idx])
-			ch := strings.TrimSpace(part[idx+len("时→"):])
-			if ctx != "" && ch != "" {
-				out = append(out, exitline.Pole{Context: ctx, Choice: ch})
-			}
-		}
-	}
-	if len(out) < 2 {
-		return nil
-	}
-	return out
-}
-
 // splitLegacyOverviewSuffix recovers an exception or pole pair from a legacy
 // overview suffix ("（例外：...）" / "（两端：...）") when raw fields are absent.
 func splitLegacyOverviewSuffix(suffix string) (string, []exitline.Pole) {
@@ -317,25 +325,12 @@ func splitLegacyOverviewSuffix(suffix string) (string, []exitline.Pole) {
 	return "", nil
 }
 
-var overviewFacetLabel = map[string]string{
-	string(entry.Interaction): "和 AI 打交道",
-	string(entry.Tools):       "AI 和工具",
-	string(entry.Judgement):   "默认判断",
-	string(entry.Workflow):    "做事方式",
-	string(entry.World):       "人、项目和事实",
-	string(entry.Persona):     "关于用户",
-}
-
 func formatOverviewRecallUnified(st *store.State, x Extra, opts exitline.Options) (string, bool) {
 	if strings.TrimSpace(x.Body) == "" && strings.TrimSpace(x.Entry.Text) == "" {
 		return "", false
 	}
-	prefix := ""
-	if lbl, ok := overviewFacetLabel[x.Entry.Facet]; ok {
-		prefix = "跨事模式（" + lbl + "）："
-	}
 	covIDs := expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-	it := overviewExtraToExitItem(st, x.Entry.ID, "", prefix, x, covIDs, settle.ClaimsContext{})
+	it := overviewExtraToExitItem(st, x.Entry.ID, "", x.Prefix, x, covIDs, settle.ClaimsContext{})
 	res := exitline.FormatLine(it, opts)
 	if res.Dropped || res.Text == "" {
 		return "", false
@@ -498,16 +493,12 @@ func mergeUnifiedCandidates(
 		if reason, dropped := droppedReason[k]; dropped {
 			if !tracedDrop[c.ID] {
 				tracedDrop[c.ID] = true
-				exReason := reason
-				if reason == exitline.DropOverBudget {
-					exReason = ExitReasonLineOverBudget
-				}
 				recordPre(entry.ExitTraceItem{
 					ID:            c.ID,
 					Kind:          c.TraceKind,
 					Text:          tracePreview(c.Text),
 					Disposition:   entry.ExitDispExcluded,
-					ExcludeReason: exReason,
+					ExcludeReason: mapUnifiedDropReason(reason),
 				})
 			}
 			continue

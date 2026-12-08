@@ -392,31 +392,40 @@ const (
 	LedgerStatusRetired  = "retired"
 )
 
+// LedgerPole is one conditional branch of a two-pole ledger rule carried on
+// ResidentLedgerItem so downstream exit formatting consumes structured poles
+// directly without reparsing a flattened string.
+type LedgerPole struct {
+	When   string `json:"when"`
+	Choice string `json:"choice"`
+}
+
 // ResidentLedgerItem is a lightweight read-only projection of a ledger rule passed into memsrc
 // so resident compilation and ExitTrace stay free of circular imports (v0.5 §2.2, §6.2, §7.2).
 type ResidentLedgerItem struct {
-	ID              string   `json:"id"`
-	Kind            string   `json:"kind"`                       // rule | guardrail | cognitive_pattern | principle
-	Scope           string   `json:"scope,omitempty"`            // "global" | "project:<name>" | "runtime:<name>"
-	Polarity        string   `json:"polarity,omitempty"`         // act | check | communicate | route
-	Text            string   `json:"text"`                       // full canonical rule wording
-	CompactText     string   `json:"compact_text,omitempty"`     // curated compact wording for resident compilation
-	Exception       string   `json:"exception,omitempty"`        // explicit exception clause, when any
-	Status          string   `json:"status"`                     // proposed | active | hard | demoted | retired
-	Origin          string   `json:"origin,omitempty"`           // extracted | seed_confirmed | user_authored | corroborated_clue
-	HardReason      string   `json:"hard_reason,omitempty"`      // user_confirmed | violation_promoted | seed_hard
-	GuardrailExempt bool     `json:"guardrail_exempt,omitempty"` // true only for pure interaction guardrails
-	EvidenceCount   int      `json:"evidence_count,omitempty"`   // total supporting evidence count
-	ViolationCount  int      `json:"violation_count,omitempty"`  // total recorded violations
-	RecentViol14d   int      `json:"recent_violations_14d,omitempty"`
-	CounterCount    int      `json:"counter_count,omitempty"`     // total recorded counter-examples
-	CoveredIDs      []string `json:"covered_ids,omitempty"`       // L0 entry or seed IDs covered by this rule
-	Categories      []string `json:"categories,omitempty"`        // sensitive categories, empty for general/guardrail-exempt
-	OriginSpace     string   `json:"origin_space,omitempty"`      // originating space slug, empty for main space
-	Subjects        []string `json:"subjects,omitempty"`          // retrieval subjects for memory.entries
-	LastEvidenceAt  string   `json:"last_evidence_at,omitempty"`  // YYYY-MM-DD or RFC 3339
-	LastViolationAt string   `json:"last_violation_at,omitempty"` // YYYY-MM-DD or RFC 3339
-	UserEdited      bool     `json:"user_edited,omitempty"`       // T0 user-edited wording lock
+	ID              string       `json:"id"`
+	Kind            string       `json:"kind"`                       // rule | guardrail | cognitive_pattern | principle
+	Scope           string       `json:"scope,omitempty"`            // "global" | "project:<name>" | "runtime:<name>"
+	Polarity        string       `json:"polarity,omitempty"`         // act | check | communicate | route
+	Text            string       `json:"text"`                       // full canonical rule wording
+	CompactText     string       `json:"compact_text,omitempty"`     // curated compact wording for resident compilation
+	Exception       string       `json:"exception,omitempty"`        // explicit exception clause, when any
+	Poles           []LedgerPole `json:"poles,omitempty"`            // raw two-pole branches when carried for unified exit formatting
+	Status          string       `json:"status"`                     // proposed | active | hard | demoted | retired
+	Origin          string       `json:"origin,omitempty"`           // extracted | seed_confirmed | user_authored | corroborated_clue
+	HardReason      string       `json:"hard_reason,omitempty"`      // user_confirmed | violation_promoted | seed_hard
+	GuardrailExempt bool         `json:"guardrail_exempt,omitempty"` // true only for pure interaction guardrails
+	EvidenceCount   int          `json:"evidence_count,omitempty"`   // total supporting evidence count
+	ViolationCount  int          `json:"violation_count,omitempty"`  // total recorded violations
+	RecentViol14d   int          `json:"recent_violations_14d,omitempty"`
+	CounterCount    int          `json:"counter_count,omitempty"`     // total recorded counter-examples
+	CoveredIDs      []string     `json:"covered_ids,omitempty"`       // L0 entry or seed IDs covered by this rule
+	Categories      []string     `json:"categories,omitempty"`        // sensitive categories, empty for general/guardrail-exempt
+	OriginSpace     string       `json:"origin_space,omitempty"`      // originating space slug, empty for main space
+	Subjects        []string     `json:"subjects,omitempty"`          // retrieval subjects for memory.entries
+	LastEvidenceAt  string       `json:"last_evidence_at,omitempty"`  // YYYY-MM-DD or RFC 3339
+	LastViolationAt string       `json:"last_violation_at,omitempty"` // YYYY-MM-DD or RFC 3339
+	UserEdited      bool         `json:"user_edited,omitempty"`       // T0 user-edited wording lock
 
 	// v0.6 standing qualification, Band 0 hot-slot, conflict, and ranking metadata (all omitempty).
 	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // I-1: legacy StatusActive failing Scheme A (stays recall/hot-slot only)
@@ -537,6 +546,7 @@ const (
 	ExitDispExcluded          = "excluded"
 
 	ExitReasonBudgetFull           = "budget_full"
+	ExitReasonLineOverBudget       = "line_over_budget"
 	ExitReasonSensitiveSceneGated  = "sensitive_scene_gated"
 	ExitReasonOpsRunbookRecallOnly = "ops_runbook_recall_only"
 	ExitReasonDemotedByCounter     = "demoted_by_counter"
@@ -544,6 +554,12 @@ const (
 	ExitReasonPendingUserConfirm   = "pending_user_confirm"
 	ExitReasonUntrustedAgentOnly   = "untrusted_agent_only"
 	ExitReasonEphemeralExpired     = "ephemeral_expired"
+	ExitReasonApplicabilityNoSend  = "applicability_no_send"
+	ExitReasonApplicabilityExpired = "applicability_expired"
+	ExitReasonPlaceMismatch        = "place_mismatch"
+	ExitReasonPlaceCorrected       = "place_corrected"
+	ExitReasonActorMismatch        = "actor_mismatch"
+	ExitReasonActorCorrected       = "actor_corrected"
 )
 
 // ExitTraceItem records the deterministic exit-routing decision for an important entry, ledger rule,

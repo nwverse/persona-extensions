@@ -122,7 +122,7 @@ func (s *State) FormatAllLines(st *store.State, asOfDay string, pol Policy, opts
 // upstream carrier slice []entry.ResidentLedgerItem consumed by memsrc.
 // When opts.UnifiedLine is false it delegates to ExportResidentWithPolicy
 // unchanged. When opts.UnifiedLine is true it emits raw fields (full unclipped
-// Text, raw Exception, raw poles in CompactText only when poles exist, and
+// Text, raw Exception, raw structured Poles, curated CompactText untouched, and
 // backing CoveredIDs) without pre-formatting conditions or citation tails so
 // the final exit layer formats every line exactly once.
 func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol Policy, opts ExportOptions) []entry.ResidentLedgerItem {
@@ -193,15 +193,27 @@ func exportRawUnifiedCarrier(s *State, st *store.State, asOf string, pol Policy,
 	out := make([]entry.ResidentLedgerItem, 0, len(rules))
 	for _, r := range rules {
 		item := toResidentItemWith(s, st, r, asOf, pol)
-		// Preserve full raw Text and raw Exception; carry raw poles in CompactText
-		// only when Poles exist (never substituting a 65-rune clipped summary).
+		// Preserve full raw Text, raw Exception, and raw structured Poles; keep
+		// CompactText strictly as the rule's own curated compact wording.
 		item.Text = strings.TrimSpace(r.Text)
 		if item.Text == "" {
 			item.Text = strings.TrimSpace(r.EffectiveText())
 		}
-		item.CompactText = compactPolesText(r.Poles)
+		item.CompactText = strings.TrimSpace(r.CompactText)
 		item.Exception = strings.TrimSpace(r.Exception)
+		item.Poles = rawLedgerPoles(r.Poles)
 		out = append(out, item)
+	}
+	return out
+}
+
+func rawLedgerPoles(ps []Pole) []entry.LedgerPole {
+	var out []entry.LedgerPole
+	for _, p := range ps {
+		w, c := strings.TrimSpace(p.When), strings.TrimSpace(p.Choice)
+		if w != "" && c != "" {
+			out = append(out, entry.LedgerPole{When: w, Choice: c})
+		}
 	}
 	return out
 }
@@ -229,7 +241,7 @@ func ruleToExitItem(st *store.State, r *LedgerRule, ctx settle.ClaimsContext) ex
 	if len(backing) > 0 {
 		reading := exitline.ReadingFromEntries(r.ID, backing, ctx)
 		item.Reading = &reading
-	} else if sc := normalizeScope(r.Scope); sc != "" && sc != "global" {
+	} else if sc := exitline.HumanScopeLabel(r.Scope); sc != "" {
 		item.Situation = sc
 	}
 	return item

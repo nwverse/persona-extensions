@@ -317,6 +317,26 @@ func StripLeadingTag(s string) string {
 	}
 }
 
+// HumanScopeLabel extracts the human-readable scope name from an internal
+// scope key such as "project:orchard" or "runtime:greenhouse-cli", stripping
+// internal type prefixes. Empty or "global" scopes return "".
+func HumanScopeLabel(scope string) string {
+	s := strings.TrimSpace(scope)
+	if s == "" || strings.EqualFold(s, "global") {
+		return ""
+	}
+	for _, pfx := range []string{"project:", "runtime:", "space:", "system:", "task:", "workspace:", "scene:"} {
+		if len(s) >= len(pfx) && strings.EqualFold(s[:len(pfx)], pfx) {
+			s = strings.TrimSpace(s[len(pfx):])
+			break
+		}
+	}
+	if s == "" || strings.EqualFold(s, "global") {
+		return ""
+	}
+	return s
+}
+
 // BodyKey returns the canonical grouping key for same-body merging.
 func BodyKey(body string) string {
 	return norm.Q(StripLeadingTag(cleanText(body)))

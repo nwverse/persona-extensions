@@ -228,6 +228,7 @@ type Extra struct {
 	CoveredIDs []string // L0 entries covered by this L1 contract (used to retire absorbed hot-slot entries)
 	// Raw structured overview boundary fields carried when UnifiedLine is enabled
 	// so the final exit layer formats every line once without pre-formatting upstream.
+	Prefix    string
 	Situation string
 	Exception string
 	Poles     []exitline.Pole
@@ -2044,7 +2045,8 @@ func extrasFingerprint(extras []Extra) [16]byte {
 		hashStrings(h, x.CoveredIDs)
 		hashInt(h, x.ViolationCount)
 		hashBool(h, x.GuardrailExempt)
-		if x.Situation != "" || x.Exception != "" || len(x.Poles) > 0 {
+		if x.Prefix != "" || x.Situation != "" || x.Exception != "" || len(x.Poles) > 0 {
+			hashString(h, x.Prefix)
 			hashString(h, x.Situation)
 			hashString(h, x.Exception)
 			hashInt(h, len(x.Poles))
@@ -2086,6 +2088,13 @@ func ledgerFingerprint(items []entry.ResidentLedgerItem) [16]byte {
 		hashString(h, r.LastEvidenceAt)
 		hashString(h, r.LastViolationAt)
 		hashBool(h, r.UserEdited)
+		if len(r.Poles) > 0 {
+			hashInt(h, len(r.Poles))
+			for _, po := range r.Poles {
+				hashString(h, po.When)
+				hashString(h, po.Choice)
+			}
+		}
 	}
 	var out [16]byte
 	h.Sum(out[:0])

@@ -153,15 +153,23 @@ func TestLedgerCarrierEmitsRawFieldsWhenUnifiedOn(t *testing.T) {
 		if strings.Contains(it.Text, "适用：") || strings.Contains(it.Text, "〔出自") {
 			t.Fatalf("upstream ledger carrier must keep raw Text without pre-formatted clauses: %+v", it)
 		}
-		if it.ID == "lr-bake-1" && it.CompactText != "" {
-			t.Fatalf("carrier must not keep 65-rune clipped CompactText when no Poles exist: %+v", it)
+		if it.ID == "lr-bake-1" {
+			if it.CompactText != "烘焙完关总电源" {
+				t.Fatalf("carrier must preserve curated CompactText untouched: %+v", it)
+			}
+			if len(it.Poles) != 0 {
+				t.Fatalf("expected no Poles on lr-bake-1, got %+v", it.Poles)
+			}
 		}
 		if it.ID == "lr-soup-1" {
 			if it.Exception != "熬高汤需要敞口收汁时除外" {
 				t.Fatalf("carrier must preserve raw Exception: %+v", it)
 			}
-			if !strings.Contains(it.CompactText, "清汤时→留半指缝") {
-				t.Fatalf("carrier must carry raw poles in CompactText: %+v", it)
+			if it.CompactText != "炖汤半掩锅盖" {
+				t.Fatalf("carrier must keep curated CompactText separate from raw Poles: %+v", it)
+			}
+			if len(it.Poles) != 2 || it.Poles[0].When != "清汤" || it.Poles[0].Choice != "留半指缝" || it.Poles[1].When != "浓汤" || it.Poles[1].Choice != "盖严保温" {
+				t.Fatalf("carrier must carry raw structured Poles: %+v", it.Poles)
 			}
 		}
 	}
@@ -271,5 +279,81 @@ func TestLedgerFormatLinesActiveBeatsProposedAndDifferentLanesStaySeparate(t *te
 	}
 	if guardPrimary == nil || guardPrimary.ID != "lg-03-guard" {
 		t.Fatalf("guardrail in separate lane must not be merged into rule lane, got %+v", guardPrimary)
+	}
+}
+
+func TestLedgerRawPolesWithSemicolonAndScopeWithoutInternalPrefix(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	s := &State{
+		Rules: map[string]*LedgerRule{
+			"lr-semi-1": {
+				ID:          "lr-semi-1",
+				Kind:        KindRule,
+				Scope:       "project:orchard-east",
+				Text:        "炖汤转小火后按汤型处理锅盖",
+				CompactText: "炖汤按汤型控盖",
+				Poles: []Pole{
+					{When: "清汤", Choice: "先撇浮油；再留半指缝"},
+					{When: "浓汤", Choice: "转最小火；盖严保温"},
+				},
+				Status:         StatusHard,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-20",
+				UserEdited:     true,
+			},
+			"lr-runtime-1": {
+				ID:             "lr-runtime-1",
+				Kind:           KindRule,
+				Scope:          "runtime:greenhouse-cli",
+				Text:           "记录温度前先校对传感器时间",
+				Status:         StatusHard,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-21",
+				UserEdited:     true,
+			},
+		},
+	}
+
+	// Carrier keeps raw Poles with embedded semicolons intact and keeps CompactText untouched.
+	carrier := s.ExportResidentWithOptions(st, "2026-12-01", DefaultPolicy(), ExportOptions{UnifiedLine: true})
+	var foundCarrier bool
+	for _, it := range carrier {
+		if it.ID == "lr-semi-1" {
+			foundCarrier = true
+			if it.CompactText != "炖汤按汤型控盖" {
+				t.Fatalf("expected curated CompactText untouched, got %q", it.CompactText)
+			}
+			if len(it.Poles) != 2 || it.Poles[0].Choice != "先撇浮油；再留半指缝" || it.Poles[1].Choice != "转最小火；盖严保温" {
+				t.Fatalf("raw Poles with embedded semicolons altered on carrier: %+v", it.Poles)
+			}
+		}
+	}
+	if !foundCarrier {
+		t.Fatalf("expected lr-semi-1 in raw carrier export")
+	}
+
+	// Standalone formatted lines preserve semicolons inside pole choices and strip internal scope prefixes.
+	lines := s.FormatResidentLines(st, "2026-12-01", DefaultPolicy(), ExportOptions{UnifiedLine: true})
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 formatted ledger lines, got %d: %+v", len(lines), lines)
+	}
+	for _, fr := range lines {
+		if strings.Contains(fr.Line.Text, "project:") || strings.Contains(fr.Line.Text, "runtime:") {
+			t.Fatalf("internal scope prefix leaked into formatted line: %q", fr.Line.Text)
+		}
+		switch fr.Primary.ID {
+		case "lr-semi-1":
+			for _, want := range []string{"orchard-east", "清汤时→先撇浮油；再留半指缝；浓汤时→转最小火；盖严保温"} {
+				if !strings.Contains(fr.Line.Text, want) {
+					t.Fatalf("formatted pole line missing %q: %q", want, fr.Line.Text)
+				}
+			}
+		case "lr-runtime-1":
+			if !strings.Contains(fr.Line.Text, "greenhouse-cli") {
+				t.Fatalf("expected human scope name without runtime: prefix, got %q", fr.Line.Text)
+			}
+		}
 	}
 }

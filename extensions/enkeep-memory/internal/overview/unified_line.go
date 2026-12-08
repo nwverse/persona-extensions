@@ -308,6 +308,7 @@ func buildRawUnifiedOverviewExtra(st *store.State, p *Pattern) memsrc.Extra {
 		Quotes:          independentQuotes(p),
 		Body:            strings.TrimSpace(p.Text),
 		Suffix:          "",
+		Prefix:          patternPrefix(p, ""),
 		Situation:       strings.TrimSpace(p.Situation),
 		Exception:       strings.TrimSpace(p.Exception),
 		Poles:           patternExitPoles(p.Poles),

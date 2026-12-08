@@ -570,6 +570,9 @@ func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
 			if strings.Contains(r.Text, "〔出自") || strings.Contains(r.Text, "适用：") {
 				t.Fatalf("upstream ledger carrier pre-formatted Text: %q", r.Text)
 			}
+			if r.ID == "lr-lib-poles" && len(r.Poles) != 2 {
+				t.Fatalf("upstream ledger carrier must carry raw structured Poles: %+v", r)
+			}
 		}
 		if x.Portrait != nil {
 			for _, cl := range x.Portrait.Claims {
@@ -662,7 +665,7 @@ func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
 			t.Fatalf("standing overview bakery entry missing %q: %q", want, bakeryStandText)
 		}
 	}
-	for _, want := range []string{"硅胶烤垫自然晾干", "〔出自"} {
+	for _, want := range []string{"跨事模式（做事方式）：", "硅胶烤垫自然晾干", "〔出自"} {
 		if !strings.Contains(bakeryRecallText, want) {
 			t.Fatalf("recall overview bakery entry missing %q: %q", want, bakeryRecallText)
 		}

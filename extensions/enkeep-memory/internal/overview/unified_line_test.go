@@ -160,6 +160,9 @@ func TestOverviewCarrierEmitsRawFieldsWhenUnifiedOn(t *testing.T) {
 		}
 		if x.Body == "新到图书先核对馆藏目录再贴标签" {
 			libFound = true
+			if x.Prefix != "跨事模式（默认判断）：" {
+				t.Fatalf("expected raw overview Prefix from overview facet table, got %q", x.Prefix)
+			}
 			if x.Exception != "赠阅期刊直接入阅览架" {
 				t.Fatalf("expected raw Exception preserved on carrier, got %q", x.Exception)
 			}

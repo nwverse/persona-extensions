@@ -653,3 +653,30 @@ func TestExceptionDedupNeverDropsUnrelatedCueOverlap(t *testing.T) {
 		t.Fatalf("whole-sentence equal exception should not duplicate: %q", res4.Text)
 	}
 }
+
+func TestHumanScopeLabelStripsInternalPrefixes(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"global", ""},
+		{"GLOBAL", ""},
+		{"project:orchard-east", "orchard-east"},
+		{"PROJECT:Bakery", "Bakery"},
+		{"runtime:greenhouse-cli", "greenhouse-cli"},
+		{"space:library", "library"},
+		{"system:persona", "persona"},
+		{"task:pruning-check", "pruning-check"},
+		{"workspace:west-wing", "west-wing"},
+		{"scene:tea-room", "tea-room"},
+		{"project:", ""},
+		{"project:global", ""},
+		{"温室北翼", "温室北翼"},
+	}
+	for _, tc := range cases {
+		if got := HumanScopeLabel(tc.in); got != tc.want {
+			t.Fatalf("HumanScopeLabel(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

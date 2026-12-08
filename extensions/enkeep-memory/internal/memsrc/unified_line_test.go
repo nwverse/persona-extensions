@@ -410,11 +410,69 @@ func TestUnifiedLineTraceDropReasons(t *testing.T) {
 	for _, tr := range hideTraces {
 		byID[tr.ID] = tr
 	}
-	if tr, ok := byID["lr-expired"]; !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != string(settle.HideExpired) {
-		t.Fatalf("expected lr-expired trace Excluded/%q, got ok=%v tr=%+v", settle.HideExpired, ok, tr)
+	if tr, ok := byID["lr-expired"]; !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonApplicabilityExpired {
+		t.Fatalf("expected lr-expired trace Excluded/%q, got ok=%v tr=%+v", entry.ExitReasonApplicabilityExpired, ok, tr)
 	}
-	if tr, ok := byID["lr-scoped"]; !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != string(settle.HidePlaceMismatch) {
-		t.Fatalf("expected lr-scoped trace Excluded/%q, got ok=%v tr=%+v", settle.HidePlaceMismatch, ok, tr)
+	if tr, ok := byID["lr-scoped"]; !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != entry.ExitReasonPlaceMismatch {
+		t.Fatalf("expected lr-scoped trace Excluded/%q, got ok=%v tr=%+v", entry.ExitReasonPlaceMismatch, ok, tr)
+	}
+
+	// 3. Verify every exitline/settle drop reason maps cleanly into entry.ExitReason*.
+	reasonMap := map[string]string{
+		exitline.DropOverBudget:           entry.ExitReasonLineOverBudget,
+		string(settle.HideExpired):        entry.ExitReasonApplicabilityExpired,
+		string(settle.HidePlaceMismatch):  entry.ExitReasonPlaceMismatch,
+		string(settle.HidePlaceCorrected): entry.ExitReasonPlaceCorrected,
+		string(settle.HideActorMismatch):  entry.ExitReasonActorMismatch,
+		string(settle.HideActorCorrected): entry.ExitReasonActorCorrected,
+		exitline.DropNoSend:               entry.ExitReasonApplicabilityNoSend,
+		"unknown_future_reason":           entry.ExitReasonApplicabilityNoSend,
+	}
+	for in, want := range reasonMap {
+		if got := mapUnifiedDropReason(in); got != want {
+			t.Fatalf("mapUnifiedDropReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestUnifiedLineLedgerRawPolesWithSemicolonAndStrippedScope(t *testing.T) {
+	ClearPagePoolCache()
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	extras := []Extra{{
+		LedgerItems: []entry.ResidentLedgerItem{{
+			ID:          "lr-semi-memsrc",
+			Kind:        entry.LedgerKindRule,
+			Scope:       "project:orchard-east",
+			Polarity:    "check",
+			Text:        "炖汤转小火后按汤型处理锅盖",
+			CompactText: "炖汤按汤型控盖",
+			Poles: []entry.LedgerPole{
+				{When: "清汤", Choice: "先撇浮油；再留半指缝"},
+				{When: "浓汤", Choice: "转最小火；盖严保温"},
+			},
+			Status:         entry.LedgerStatusHard,
+			Origin:         "user_authored",
+			EvidenceCount:  2,
+			LastEvidenceAt: "2026-11-20",
+			UserEdited:     true,
+		}},
+	}}
+
+	cands, _ := CompileResidentWithOptions(st, extras, MaxResidentBytes, CompileOptions{
+		AsOfDay:     "2026-12-01",
+		UnifiedLine: true,
+	})
+	if len(cands) != 1 {
+		t.Fatalf("expected 1 standing candidate, got %d: %+v", len(cands), cands)
+	}
+	got := cands[0].Text
+	if strings.Contains(got, "project:") {
+		t.Fatalf("internal project: scope prefix leaked into memsrc line: %q", got)
+	}
+	for _, want := range []string{"orchard-east", "清汤时→先撇浮油；再留半指缝；浓汤时→转最小火；盖严保温"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("memsrc unified line missing %q: %q", want, got)
+		}
 	}
 }
 
