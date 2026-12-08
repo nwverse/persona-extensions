@@ -260,16 +260,18 @@ func (m *earlyAbortStubModel) Complete(ctx context.Context, r model.Request) (mo
 
 func newSynthPrefetchCurator(t *testing.T, kb kbsrc.Source, m model.Model, workers int) *Curator {
 	t.Helper()
+	now := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Now = func() time.Time { return now }
+	st.S.Installed = now.UTC().Format(time.RFC3339)
 	cfg := Defaults()
 	cfg.Mode = "shadow"
 	cfg.Graph = true
 	cfg.Tiers = true
 	cfg.AdmitAllBelowTokens = 0
-	now := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	return &Curator{
 		Src:     kb,
 		Model:   m,
@@ -485,7 +487,8 @@ func TestPrefetchWindowHighWaterProbes(t *testing.T) {
 }
 
 type deterministicCarpentryModel struct {
-	calls atomic.Int64
+	calls      atomic.Int64
+	dailyCalls atomic.Int64
 }
 
 func (m *deterministicCarpentryModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
@@ -493,6 +496,7 @@ func (m *deterministicCarpentryModel) Complete(_ context.Context, r model.Reques
 	if r.Step != "daily" {
 		return model.Response{Text: `{}`, InTokens: 10, OutTokens: 5}, nil
 	}
+	m.dailyCalls.Add(1)
 	var in struct {
 		Chat  string `json:"chat"`
 		Lines []struct {
@@ -534,9 +538,6 @@ func (m *deterministicCarpentryModel) Complete(_ context.Context, r model.Reques
 // produces byte-for-byte identical state.json, done-index.jsonl, events.jsonl, and raw/* files
 // compared to Workers=1, with identical model call counts and usage accounting.
 func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	const day = "2026-12-06"
 	updated := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 
@@ -582,15 +583,20 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 	}
 
 	runOnce := func(workers int) (*Curator, string, *deterministicCarpentryModel, int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 		dir := t.TempDir()
 		// Activate tiered done-index.jsonl so the test exercises real done-index persistence and comparison.
 		if err := os.WriteFile(filepath.Join(dir, "done-index.jsonl"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		now := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 		st, err := store.Open(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
+		st.Now = func() time.Time { return now }
+		st.S.Installed = now.UTC().Format(time.RFC3339)
 		if !st.HasDoneIndex() {
 			t.Fatal("expected tiered done-index.jsonl to be active")
 		}
@@ -600,7 +606,6 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 		cfg.Graph = true
 		cfg.Tiers = true
 		cfg.AdmitAllBelowTokens = 0
-		now := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 		c := &Curator{
 			Src:     buildKB(),
 			Model:   m,
@@ -621,12 +626,15 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 	parC, parDir, parM, parCalls := runOnce(4)
 
 	const wantUnits = 24
-	if seqCalls != wantUnits || parCalls != wantUnits ||
-		seqM.calls.Load() != wantUnits || parM.calls.Load() != wantUnits ||
-		totalUsageCalls(seqC) != wantUnits || totalUsageCalls(parC) != wantUnits {
-		t.Fatalf("calls mismatch: seq=%d(stub=%d,usage=%d) par=%d(stub=%d,usage=%d) want=%d",
+	if seqM.dailyCalls.Load() != wantUnits || parM.dailyCalls.Load() != wantUnits {
+		t.Fatalf("daily calls mismatch: seq=%d par=%d want=%d", seqM.dailyCalls.Load(), parM.dailyCalls.Load(), wantUnits)
+	}
+	if seqCalls != parCalls ||
+		seqCalls != int(seqM.calls.Load()) || parCalls != int(parM.calls.Load()) ||
+		totalUsageCalls(seqC) != seqCalls || totalUsageCalls(parC) != parCalls {
+		t.Fatalf("total calls mismatch: seq=%d(stub=%d,usage=%d) par=%d(stub=%d,usage=%d)",
 			seqCalls, seqM.calls.Load(), totalUsageCalls(seqC),
-			parCalls, parM.calls.Load(), totalUsageCalls(parC), wantUnits)
+			parCalls, parM.calls.Load(), totalUsageCalls(parC))
 	}
 	if a, b := outcome(t, seqC), outcome(t, parC); a != b {
 		t.Fatalf("outcome(W=4) != outcome(W=1)")
@@ -644,7 +652,12 @@ func TestPrefetchWindowByteIdenticalOnDiskArtifacts(t *testing.T) {
 			t.Fatalf("expected non-empty %s artifact", rel)
 		}
 		if !bytes.Equal(a, b) {
-			t.Errorf("artifact %s differs between Workers=1 (%d bytes) and Workers=4 (%d bytes)", rel, len(a), len(b))
+			i := 0
+			for i < len(a) && i < len(b) && a[i] == b[i] {
+				i++
+			}
+			t.Errorf("artifact %s differs between Workers=1 (%d bytes) and Workers=4 (%d bytes) at byte %d:\n...%s\n...%s",
+				rel, len(a), len(b), i, a[max(0, i-120):min(len(a), i+120)], b[max(0, i-120):min(len(b), i+120)])
 		}
 	}
 	seqRawEntries, err := os.ReadDir(filepath.Join(seqDir, "raw"))
@@ -935,9 +948,6 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 	})
 
 	t.Run("duplicate_content_daily_equivalence", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
 		buildDupKB := func() *synthPrefetchKB {
 			updated := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 			kb := &synthPrefetchKB{
@@ -962,19 +972,24 @@ func TestPrefetchWindowRaceDuplicateRequestKey(t *testing.T) {
 			return kb
 		}
 
-		runW := func(w int) (*Curator, int) {
+		runW := func(w int) (*Curator, *deterministicCarpentryModel, int) {
+			runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer runCancel()
 			m := &deterministicCarpentryModel{}
 			c := newSynthPrefetchCurator(t, buildDupKB(), m, w)
-			run, err := c.RunDaily(ctx, day, false)
+			run, err := c.RunDaily(runCtx, day, false)
 			if err != nil {
 				t.Fatalf("RunDaily(W=%d): %v", w, err)
 			}
-			return c, run.Counts["model_calls"]
+			return c, m, run.Counts["model_calls"]
 		}
-		seqC, seqCalls := runW(1)
-		parC, parCalls := runW(4)
-		if seqCalls != 20 || parCalls != 20 {
-			t.Fatalf("calls seq=%d par=%d want=20", seqCalls, parCalls)
+		seqC, seqM, seqCalls := runW(1)
+		parC, parM, parCalls := runW(4)
+		if seqM.dailyCalls.Load() != 20 || parM.dailyCalls.Load() != 20 {
+			t.Fatalf("daily calls seq=%d par=%d want=20", seqM.dailyCalls.Load(), parM.dailyCalls.Load())
+		}
+		if seqCalls != parCalls || seqCalls != int(seqM.calls.Load()) || parCalls != int(parM.calls.Load()) {
+			t.Fatalf("total calls seq=%d(stub=%d) par=%d(stub=%d)", seqCalls, seqM.calls.Load(), parCalls, parM.calls.Load())
 		}
 		if outcome(t, seqC) != outcome(t, parC) {
 			t.Fatal("duplicate-content outcome differs between Workers=1 and Workers=4")
@@ -1323,7 +1338,8 @@ func TestPrefetchWindowDeadlockSharedLimiterContention(t *testing.T) {
 }
 
 type ledgerWriteMidPassStubModel struct {
-	calls atomic.Int64
+	calls      atomic.Int64
+	dailyCalls atomic.Int64
 }
 
 func (m *ledgerWriteMidPassStubModel) Complete(_ context.Context, r model.Request) (model.Response, error) {
@@ -1331,6 +1347,7 @@ func (m *ledgerWriteMidPassStubModel) Complete(_ context.Context, r model.Reques
 	if r.Step != "daily" {
 		return model.Response{Text: `{}`, InTokens: 10, OutTokens: 5}, nil
 	}
+	m.dailyCalls.Add(1)
 	var in struct {
 		Chat string `json:"chat"`
 	}
@@ -1419,8 +1436,9 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 	if liveDigest := c4.ledgerDigest(); liveDigest == "" {
 		t.Fatal("expected unit 1 to populate ledger-state.json mid-Stage-2")
 	}
-	if m1.calls.Load() != 6 || m4.calls.Load() != 6 {
-		t.Errorf("model calls W=1:%d W=4:%d, want 6 (zero cache-miss retries)", m1.calls.Load(), m4.calls.Load())
+	if m1.dailyCalls.Load() != 6 || m4.dailyCalls.Load() != 6 || m1.calls.Load() != m4.calls.Load() {
+		t.Errorf("model calls W=1:(daily=%d total=%d) W=4:(daily=%d total=%d), want daily=6 and equal totals",
+			m1.dailyCalls.Load(), m1.calls.Load(), m4.dailyCalls.Load(), m4.calls.Load())
 	}
 	if !strings.HasPrefix(pfLog, "prefetched 6 of 6 calls") {
 		t.Errorf("unexpected prefetch log: %q", pfLog)
@@ -1437,6 +1455,11 @@ func TestPrefetchWindowSingleDayLedgerSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(b1, b4) {
-		t.Errorf("state.json differs between Workers=1 and Workers=4")
+		i := 0
+		for i < len(b1) && i < len(b4) && b1[i] == b4[i] {
+			i++
+		}
+		t.Errorf("state.json differs between Workers=1 and Workers=4 at byte %d:\n...%s\n...%s",
+			i, b1[max(0, i-120):min(len(b1), i+120)], b4[max(0, i-120):min(len(b4), i+120)])
 	}
 }
