@@ -2545,8 +2545,10 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 }
 
 // TestWireReaderReadinessAndSnapshotDeduplicatedAudit verifies that:
-//   - the default reader (exitline.ReadingFromEntriesResolved, PerEntryCorrections=false)
-//     keeps FoldEntriesForWire inert without attaching triples and leaves ClaimsSource unread;
+//   - the shared reader (exitline.ReadingFromEntriesResolved) keeps
+//     FoldEntriesForWire inert without attaching triples and leaves ClaimsSource
+//     callbacks unread when claims_read is off/shadow (PerEntryCorrections=false),
+//     and activates wire folding when claims_read is on with CorrectionsLoaded=true;
 //   - FoldResolvedReadingForWire directly accepts exitline.ResolvedReading, staying
 //     inert when PerEntryCorrections=false, emitting exclusions when true, and
 //     omitting whole entries when 33 user exclusions exceed the Hub limit;
@@ -2560,35 +2562,53 @@ func TestWireReaderReadinessAndSnapshotDeduplicatedAudit(t *testing.T) {
 	e0 := synthWireEntry("e-read-0", "Label dormant fig cuttings in sand trays", entry.ScopeProject, "orchard-alpha", []entry.Evidence{{
 		Source: entry.SrcAgent, Ref: "agent/orchard-alpha-0", Day: "2026-08-10", Workspace: "orchard-alpha", Space: "botanical",
 	}})
-	// Stub ReadingFromEntriesResolved leaves ClaimsSource unread and always returns
-	// PerEntryCorrections=false, Corrections=nil.
-	lookupCalled := false
-	groupCalled := false
-	stubSrc := &exitline.ClaimsSource{
-		Mode:              "on",
-		Lookup:            func(string) *entry.Entry { lookupCalled = true; return nil },
-		CorrectionsLoaded: true,
-		GroupOf:           func(id string) string { groupCalled = true; return id },
-		MainSpaceNames:    []string{"main"},
-		TodoClosed:        map[string]string{"todo-1": "2026-08-01"},
-	}
-	rrStub := exitline.ReadingFromEntriesResolved(stubSrc, e0.ID, []*entry.Entry{e0}, settle.ClaimsContext{
-		Corrections: []settle.ClaimsCorrection{{Event: settle.ApplicabilityCorrection{ID: "ignored", DirectUser: true}}},
-	})
-	if rrStub.PerEntryCorrections || len(rrStub.Corrections) != 0 {
-		t.Fatalf("stub ReadingFromEntriesResolved must return PerEntryCorrections=false and nil Corrections, got %+v", rrStub)
-	}
-	if lookupCalled || groupCalled {
-		t.Fatalf("stub ReadingFromEntriesResolved must not read ClaimsSource callbacks (lookup=%v group=%v)", lookupCalled, groupCalled)
+	// When claims_read is off or shadow (or CorrectionsLoaded is false),
+	// ReadingFromEntriesResolved leaves ClaimsSource callbacks unread, clears
+	// base.Corrections, and returns PerEntryCorrections=false, Corrections=nil.
+	for _, mode := range []string{exitline.ClaimsReadOff, exitline.ClaimsReadShadow} {
+		lookupCalled := false
+		groupCalled := false
+		inactiveSrc := &exitline.ClaimsSource{
+			Mode:              mode,
+			Lookup:            func(string) *entry.Entry { lookupCalled = true; return nil },
+			CorrectionsLoaded: true,
+			GroupOf:           func(id string) string { groupCalled = true; return id },
+			MainSpaceNames:    []string{"main"},
+			TodoClosed:        map[string]string{"todo-1": "2026-08-01"},
+		}
+		rrInactive := exitline.ReadingFromEntriesResolved(inactiveSrc, e0.ID, []*entry.Entry{e0}, settle.ClaimsContext{
+			Corrections: []settle.ClaimsCorrection{{Event: settle.ApplicabilityCorrection{ID: "ignored", DirectUser: true}}},
+		})
+		if rrInactive.PerEntryCorrections || len(rrInactive.Corrections) != 0 {
+			t.Fatalf("mode %s: ReadingFromEntriesResolved must return PerEntryCorrections=false and nil Corrections, got %+v", mode, rrInactive)
+		}
+		if lookupCalled || groupCalled {
+			t.Fatalf("mode %s: ReadingFromEntriesResolved must not read ClaimsSource callbacks (lookup=%v group=%v)", mode, lookupCalled, groupCalled)
+		}
+		var inertAudit WireApplicabilityAudit
+		resInert := FoldEntriesForWire(e0.ID, []*entry.Entry{e0}, WireFoldOptions{Now: now, Source: inactiveSrc}, &inertAudit)
+		if resInert.NoSend || resInert.Where != nil || resInert.Who != nil || resInert.When != nil {
+			t.Fatalf("mode %s: default nil reader (PerEntryCorrections=false) must stay inert, got %+v", mode, resInert)
+		}
+		if !inertAudit.InactiveNoCorrections || inertAudit.SkippedNoCorrections != 1 || inertAudit.Evaluated != 0 {
+			t.Fatalf("mode %s: unexpected inert audit: %+v", mode, inertAudit)
+		}
 	}
 
-	var inertAudit WireApplicabilityAudit
-	resInert := FoldEntriesForWire(e0.ID, []*entry.Entry{e0}, WireFoldOptions{Now: now, Source: stubSrc}, &inertAudit)
-	if resInert.NoSend || resInert.Where != nil || resInert.Who != nil || resInert.When != nil {
-		t.Fatalf("default nil reader (PerEntryCorrections=false) must stay inert, got %+v", resInert)
+	// When claims_read is on and CorrectionsLoaded is true, ReadingFromEntriesResolved
+	// reports PerEntryCorrections=true and activates FoldEntriesForWire.
+	activeSrc := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		CorrectionsLoaded: true,
+		MainSpaceNames:    []string{"main"},
 	}
-	if !inertAudit.InactiveNoCorrections || inertAudit.SkippedNoCorrections != 1 || inertAudit.Evaluated != 0 {
-		t.Fatalf("unexpected inert audit: %+v", inertAudit)
+	var activeAudit WireApplicabilityAudit
+	resActive := FoldEntriesForWire(e0.ID, []*entry.Entry{e0}, WireFoldOptions{Now: now, Source: activeSrc}, &activeAudit)
+	if resActive.NoSend || resActive.Where == nil || resActive.Who == nil || resActive.When == nil {
+		t.Fatalf("claims_read=on with CorrectionsLoaded=true must emit wire triple, got %+v", resActive)
+	}
+	if activeAudit.InactiveNoCorrections || activeAudit.Evaluated != 1 || activeAudit.Attached != 1 {
+		t.Fatalf("unexpected active audit: %+v", activeAudit)
 	}
 
 	// Direct FoldResolvedReadingForWire contract with constructed ResolvedReading values.
