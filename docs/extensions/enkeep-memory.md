@@ -307,3 +307,7 @@ Since 0.7.12, `model_fallback` (empty by default, up to 8 model IDs) appends ord
 The `signals_correct` step shares the deterministic binary-split refusal recovery with `daily`: refused batches split down to single candidates without rephrasing or bypassing single-item refusals, persist content-free retry metadata in `signals.json` keyed solely by `(session, seq, at)` (90-day / 500-entry retention, cleared once judged), and surface counts and refusal records on the run report. Per-day per-step `refusals`, `refused_fallbacks`, and forced-rerun `missing_raw` re-send counts are persisted in `model-routes.json` (omitted when zero).
 
 For days explicitly queued with `enkeep_rerun` (`force: true`), Stage 2 replays intact stored answers across prompt versions along the shared binary-split tree (preferring current-prompt coverage before older prompts newest-first, preserving original prompt provenance, and not stamping the day as read under the new prompt when prior-prompt answers were replayed), calling the model only for never-answered leaves or chunks whose raw answer file is missing on disk. Normal daily passes, non-forced reruns, and `rerun_range` keep their existing behavior.
+
+## Concurrent config reads
+
+Since 0.7.13, configuration reads across the app and `internal/curate` serialize against `UpdateConfig` hot-reloads through a single leaf-locked snapshot accessor (`Curator.Config` / `Curator.UpdateConfig`), eliminating data races without changing configuration semantics or external behavior.

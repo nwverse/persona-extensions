@@ -220,7 +220,7 @@ func (c *Curator) RunCards(ctx context.Context, m model.Model, today string, run
 	}
 	calls := 0
 	seen := map[string]bool{}
-	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
+	for _, ct := range people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today) {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
@@ -428,7 +428,7 @@ func (c *Curator) runCardsUnlocked(ctx context.Context, m model.Model, today str
 	s := c.St.S
 	seen := map[string]bool{}
 	var groups []cardGroup
-	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
+	for _, ct := range people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today) {
 		key := people.Key(s.PersonMerges, ct.Person)
 		if seen[key] {
 			continue
@@ -1053,7 +1053,7 @@ func (c *Curator) SyncPeopleProfiles(ctx context.Context, today, runID string) (
 	if strings.TrimSpace(runID) == "" {
 		runID = fmt.Sprintf("people-sync-%s-%d", today, c.now().Unix())
 	}
-	people.RefreshFocusTiers(c.St.MutateContacts(), c.Cfg.FocusLimit(), today)
+	people.RefreshFocusTiers(c.St.MutateContacts(), c.Config().FocusLimit(), today)
 	run := &store.Run{ID: runID, Kind: "people_sync", Period: today, Started: c.stamp(), Counts: map[string]int{}}
 	c.proposePeople(ctx, today, run)
 	proposed = run.Counts["proposal_person_card"]
@@ -1349,7 +1349,7 @@ func (c *Curator) proposePeopleWithKnown(today string, k *known, loadKnown func(
 	}
 	idx := people.NewCardIndex(in)
 	inferred := entry.On(s.Switches, entry.K15Inferred)
-	for _, ct := range people.FocusRoster(s.Contacts, c.Cfg.FocusLimit(), today) {
+	for _, ct := range people.FocusRoster(s.Contacts, c.Config().FocusLimit(), today) {
 		key := idx.Key(ct.Person)
 		if seen[key] {
 			continue

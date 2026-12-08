@@ -220,8 +220,10 @@ func TestKBChangedRecordingsDirtyImmediateAndDeferred(t *testing.T) {
 
 func TestMemorySourceV05WiringAndOverviewStatusExitTrace(t *testing.T) {
 	a, _, _ := v05UIApp(t)
-	a.c.Cfg.ResidentBytes = 4096
-	a.c.Cfg.PeoplePortraitDualChannel = true
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.ResidentBytes = 4096
+		cf.PeoplePortraitDualChannel = true
+	})
 
 	// 1. Dual-channel ON: memory.entries includes ledger [硬] rule, portrait guardrail/sensitive, AND both person:fact & person:portrait!
 	res, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: 4096})
@@ -246,7 +248,9 @@ func TestMemorySourceV05WiringAndOverviewStatusExitTrace(t *testing.T) {
 	}
 
 	// 2. Dual-channel OFF opt-out: Channel 1 person:fact remains, Channel 2 person:portrait is suppressed.
-	a.c.Cfg.PeoplePortraitDualChannel = false
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.PeoplePortraitDualChannel = false
+	})
 	resOff, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: 4096})
 	if err != nil {
 		t.Fatal(err)

@@ -1124,7 +1124,8 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 	case "list":
 		st, _, done := a.c.Read()
 		defer done()
-		limit := a.c.Cfg.FocusLimit()
+		cfg := a.cfg()
+		limit := cfg.FocusLimit()
 		focus := people.FocusRoster(st.Contacts, limit, today)
 		all := people.Ranked(st.Contacts)
 		written, pending := 0, 0
@@ -1139,10 +1140,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 				pending++
 			}
 		}
-		autoOn := slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+		autoOn := slices.Contains(cfg.AutoApplyKinds, "person_card")
 		var b strings.Builder
 		fmt.Fprintf(&b, "People roster: %d focus (limit=%d), %d total contacts, written_to_kb=%d, pending_kb=%d, auto_writeback=%t, dual_channel=%t.",
-			len(focus), limit, len(all), written, pending, autoOn, a.c.Cfg.PeoplePortraitDualChannel)
+			len(focus), limit, len(all), written, pending, autoOn, cfg.PeoplePortraitDualChannel)
 		if a.c.AutoApplyTripped("person_card") {
 			fmt.Fprintf(&b, "\nWarning: %s", a.c.AutoApplyBreakerWarning("person_card"))
 		}
@@ -1188,7 +1189,7 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 		if err := a.c.SetPersonFocus(target, name, wantFocus); err != nil {
 			return "", err
 		}
-		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.c.Cfg.FocusLimit(), today)
+		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.cfg().FocusLimit(), today)
 		if err := a.c.St.Save(); err != nil {
 			return "", err
 		}

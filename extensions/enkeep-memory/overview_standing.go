@@ -38,10 +38,7 @@ func (a *app) overviewStandingMode() string {
 	if a == nil || a.c == nil {
 		return curate.OverviewStandingShadow
 	}
-	a.mu.Lock()
-	cfg := a.c.Cfg
-	a.mu.Unlock()
-	return cfg.OverviewStandingMode()
+	return a.cfg().OverviewStandingMode()
 }
 
 // ShadowStanding is one day's comparison of the 0.6 and the single-source standing sets: counts, invariants and
@@ -156,8 +153,8 @@ func (a *app) writeShadowStanding(day string) {
 		return
 	}
 	room := memsrc.ResidentBytes
-	if a.c.Cfg.ResidentBytes > 0 {
-		room = a.c.Cfg.ResidentBytes
+	if rb := a.cfg().ResidentBytes; rb > 0 {
+		room = rb
 	}
 	run := RunShadowStanding(ShadowInput{St: st, Overview: a.ov.Snapshot(), Ledger: a.ledgerSnapshot(),
 		Portrait: a.portraitLoadedSnapshot(), Policy: a.ledgerPolicy(), Room: room, Rulebook: a.cachedRulebookDedupRules(),

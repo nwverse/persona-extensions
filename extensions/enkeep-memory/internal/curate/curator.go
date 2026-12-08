@@ -99,10 +99,47 @@ type Curator struct {
 	// Fast-Path (RunFast) and mark_wrong/restore append to live-delta.jsonl WITHOUT acquiring runMu (v0.7 D8).
 	runMu sync.Mutex
 	// fastMu serializes concurrent RunFast invocations against each other without ever contending on runMu.
-	fastMu     sync.Mutex
-	hooksMu    sync.RWMutex
+	fastMu  sync.Mutex
+	hooksMu sync.RWMutex
+	// cfgMu is a leaf lock protecting concurrent reads and hot-reload updates to Cfg.
+	// Invariants:
+	//   - Never acquire any other lock or invoke external callbacks while holding cfgMu.
+	//   - UpdateConfig callbacks must only assign Config fields (replacing slice fields wholesale,
+	//     never mutating elements in place); side effects (route rebuilds, cache invalidation,
+	//     logging) stay outside cfgMu.
+	//   - Never call Config() while holding cfgMu (sync.RWMutex re-entrant RLock deadlocks if a
+	//     writer is waiting).
+	//   - Cross-package lock order is strictly app.mu -> Curator.cfgMu.
+	// Only Config() and UpdateConfig() may reference cfgMu directly.
+	cfgMu      sync.RWMutex
 	pauseBg    atomic.Bool
 	pauseBgSet atomic.Bool
+}
+
+// Config returns a shallow value copy of the curator's current configuration under cfgMu.
+// When c is nil, Config returns the zero Config{} (not Defaults()).
+// Callers must not mutate slice elements in place; writers replace slice fields wholesale.
+func (c *Curator) Config() Config {
+	if c == nil {
+		return Config{}
+	}
+	c.cfgMu.RLock()
+	cfg := c.Cfg
+	c.cfgMu.RUnlock()
+	return cfg
+}
+
+// UpdateConfig runs fn with exclusive access to c.Cfg under cfgMu.
+// cfgMu is a leaf lock: fn must only assign Config fields (replacing slice fields wholesale
+// rather than mutating elements in place) and must never call Config(), acquire other locks,
+// or perform side effects.
+func (c *Curator) UpdateConfig(fn func(*Config)) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.cfgMu.Lock()
+	fn(&c.Cfg)
+	c.cfgMu.Unlock()
 }
 
 // SetLiveDeltaHooks installs LiveDelta change/tombstone/restore callbacks safely under hooksMu.
@@ -162,7 +199,7 @@ func (c *Curator) CloneForIsolatedRun(st *store.Store, src kbsrc.Source) *Curato
 		Src:          src,
 		Model:        c.Model,
 		St:           st,
-		Cfg:          c.Cfg,
+		Cfg:          c.Config(),
 		Loc:          c.Loc,
 		Lang:         c.Lang,
 		Now:          c.Now,
@@ -204,7 +241,7 @@ func (c *Curator) BackgroundPaused() bool {
 	if c.pauseBgSet.Load() {
 		return c.pauseBg.Load()
 	}
-	return c.Cfg.PauseBackground
+	return c.Config().PauseBackground
 }
 
 // weeklyWorkers bounds concurrent model calls for weekly parallel stages (mergeClasses, reviewImpact) to [1, 4].
@@ -345,8 +382,8 @@ func (c *Curator) now() time.Time {
 }
 
 func (c *Curator) language() string {
-	if c.Cfg.Language != "" {
-		return c.Cfg.Language
+	if lang := c.Config().Language; lang != "" {
+		return lang
 	}
 	if c.Lang != "" {
 		return c.Lang
@@ -372,7 +409,7 @@ func (c *Curator) ownerNames(ctx context.Context) []string {
 			}
 		}
 	}
-	out = append(out, c.Cfg.OwnerAliases...)
+	out = append(out, c.Config().OwnerAliases...)
 	var clean []string
 	for _, n := range out {
 		n = strings.TrimSpace(n)
@@ -571,12 +608,13 @@ func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day str
 		return Unit{}, false, nil
 	}
 	if u.Meta.Kind == "group" && !slices.ContainsFunc(u.Lines, func(l norm.Line) bool { return l.Speaker == norm.Me }) {
-		back := c.Cfg.ActivityDays
-		if c.Cfg.Tiers && c.Cfg.EngagedDays > back {
-			back = c.Cfg.EngagedDays
+		cfg := c.Config()
+		back := cfg.ActivityDays
+		if cfg.Tiers && cfg.EngagedDays > back {
+			back = cfg.EngagedDays
 		}
 		u.OwnerLast = c.ownerLast(ctx, e.ID, r.Prev, day, back)
-		u.OwnerRecently = u.OwnerLast > 0 && u.OwnerLast <= c.Cfg.ActivityDays
+		u.OwnerRecently = u.OwnerLast > 0 && u.OwnerLast <= cfg.ActivityDays
 	}
 	return u, true, nil
 }
@@ -610,7 +648,8 @@ func daysBetween(a, b string) int {
 }
 
 func (c *Curator) builder(today string, owner []string) *graph.Builder {
-	reg, problems := graph.NewRegistry(c.Cfg.CustomTypes, c.Cfg.CustomPredicates)
+	cfg := c.Config()
+	reg, problems := graph.NewRegistry(cfg.CustomTypes, cfg.CustomPredicates)
 	for _, p := range problems {
 		c.logf("graph registry: %s", p)
 	}

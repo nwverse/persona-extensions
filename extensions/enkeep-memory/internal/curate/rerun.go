@@ -130,7 +130,7 @@ func (c *Curator) RerunPlan() []string { return c.rerunPlan(c.St.S) }
 func (c *Curator) rerunPlan(st *store.State) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, d := range append(c.Cfg.RerunDays(), st.RerunQueue...) {
+	for _, d := range append(c.Config().RerunDays(), st.RerunQueue...) {
 		if !seen[d] {
 			seen[d] = true
 			out = append(out, d)

@@ -168,7 +168,9 @@ func newQueuedH2App(t *testing.T, mode string) (*app, *store.Store) {
 	if _, err := hs.TypedQueue().EnqueueIfNew(item); err != nil {
 		t.Fatalf("enqueue wiring item: %v", err)
 	}
-	a.c.Cfg.HistoryLane.Mode = mode
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.Mode = mode
+	})
 	return a, st
 }
 
@@ -249,7 +251,9 @@ func TestRunHistoryExecuteShadowWiring(t *testing.T) {
 func TestRunHistoryExecutePilotCommitAndPurgeIntegration(t *testing.T) {
 	a, st := newQueuedH2App(t, curate.HistoryModePilot)
 	// Scope the pilot to the queued unit's month (the P1-1 fail-closed rule).
-	a.c.Cfg.HistoryLane.PilotMonths = []string{"2025-06"}
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.PilotMonths = []string{"2025-06"}
+	})
 	fake := &wiringFakeCaller{}
 	pinned := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
 	// No sink override: the production historyStateSink persists through the store.
@@ -575,7 +579,9 @@ func TestRunHistoryExecuteMemoryYieldMiBPassthrough(t *testing.T) {
 	// threshold=200, fixed sample=210: with the value wired through, the run
 	// must pre-yield on memory_pressure; the old hardcoded 240 would pass 210.
 	a, _ := newQueuedH2App(t, curate.HistoryModeShadow)
-	a.c.Cfg.HistoryLane.MemoryYieldMiB = 200
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.MemoryYieldMiB = 200
+	})
 	a.histSeams = &historyRunSeams{
 		Caller:       &wiringFakeCaller{},
 		Sink:         &wiringRecordingSink{},
@@ -597,7 +603,9 @@ func TestRunHistoryExecuteMemoryYieldMiBPassthrough(t *testing.T) {
 	// round processes the one queued synthetic unit through the fake caller.
 	a2, _ := newQueuedH2App(t, curate.HistoryModeShadow)
 	fake := &wiringFakeCaller{}
-	a2.c.Cfg.HistoryLane.MemoryYieldMiB = 400
+	a2.c.UpdateConfig(func(cf *curate.Config) {
+		cf.HistoryLane.MemoryYieldMiB = 400
+	})
 	a2.histSeams = &historyRunSeams{
 		Caller:       fake,
 		Sink:         &wiringRecordingSink{},

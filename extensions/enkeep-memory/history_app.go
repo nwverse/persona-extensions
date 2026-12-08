@@ -56,10 +56,8 @@ func (a *app) noteHistoryDirty(e wire.KBChangedEvent, sourceHint string) {
 	if a.readOnly || a.c == nil {
 		return
 	}
-	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
+	hl := a.cfg().HistoryLane
 	enabled := hl.Enabled
-	a.mu.Unlock()
 	if !enabled {
 		return
 	}
@@ -110,11 +108,10 @@ func (a *app) RunHistoryDiscover(ctx context.Context) (*history.DiscoverReport, 
 	if a.c == nil || a.c.St == nil {
 		return nil, errors.New("enkeep-memory: history discover requires an initialized app")
 	}
-	// Config and the hub timezone are read under the app lock (UpdateConfig and init both
-	// publish through a.mu); hubLoc is effectively immutable after init but the lock keeps the
-	// race contract explicit.
+	// Config is snapshotted via Curator.cfgMu; hubLoc is read under a.mu (effectively
+	// immutable after init, kept locked so the race contract stays explicit).
+	hl := a.cfg().HistoryLane
 	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
 	loc := a.hubLoc
 	a.mu.Unlock()
 	if loc == nil {
