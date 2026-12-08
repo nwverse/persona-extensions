@@ -125,6 +125,30 @@ var exitAuditNotSeen = []string{
 	"worker_handoff: what the hub hands a worker",
 }
 
+// exitAuditNotSeenLineStats is listed when the line formatter's counts are
+// not in the report: with the unified line switch off nothing counts the
+// lines left out whole over budget, and none were passed with -line-stats.
+const exitAuditNotSeenLineStats = "over_budget_lines: whole lines left out over budget are not counted with the unified line switch off; pass -line-stats to report them"
+
+// exitAuditNotSeenFor is what this audit does not see, given the formatter's
+// counts passed in (nil when none) and whether the unified line switch was on
+// for the per-turn compile. The audit compiles with it off, as the hub runs.
+func exitAuditNotSeenFor(stats *exitline.AuditStats, unifiedLine bool) []string {
+	out := append([]string{}, exitAuditNotSeen...)
+	if stats == nil && !unifiedLine {
+		out = append(out, exitAuditNotSeenLineStats)
+	}
+	return out
+}
+
+// exitAuditCandidates compiles the per-turn list the audit reads: the
+// extras every offline command shares, at the given room and list.
+func exitAuditCandidates(st *store.State, src offlineExitSources, today, lang string, room int, mode string) []memsrc.Candidate {
+	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
+	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
+	return cands
+}
+
 // runExitAudit loads the state read-only, compiles the per-turn standing set,
 // reads the applicability correction log and runs the audit.
 func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
@@ -168,8 +192,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
-	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
+	cands := exitAuditCandidates(st, src, today, lang, room, mode)
 
 	log, issues, err := store.LoadApplicabilityCorrections(dir)
 	if err != nil {
@@ -202,7 +225,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		LineStats: stats,
 		Skipped:   skipped,
 		PerTurn:   exitaudit.PerTurn{List: list, Room: room},
-		NotSeen:   exitAuditNotSeen,
+		NotSeen:   exitAuditNotSeenFor(stats, false),
 	})
 	return &rep, nil
 }

@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -177,6 +180,16 @@ func TestExitAuditLineStatsInput(t *testing.T) {
 	if !rep.LineStatsProvided || rep.LineStats.OverBudgetDropped != 1 || rep.LineStats.TailTrimmed != 1 || len(rep.LineStats.DroppedIDs) != 1 {
 		t.Fatalf("line stats: %+v", rep.LineStats)
 	}
+	if slices.Contains(rep.NotSeen, exitAuditNotSeenLineStats) {
+		t.Fatalf("counts passed, still listed as not seen: %v", rep.NotSeen)
+	}
+	rep, err = runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.LineStatsProvided || !slices.Contains(rep.NotSeen, exitAuditNotSeenLineStats) {
+		t.Fatalf("no counts: provided %v, not seen %v", rep.LineStatsProvided, rep.NotSeen)
+	}
 	for _, bad := range []string{`{"Total":1,"Bogus":2}`, `{"Total":1} {"Total":2}`, `not json`, `null`, ` null `, `{"Total":1,"TailDropped":-1}`} {
 		if _, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes, LineStats: write(bad)}); err == nil {
 			t.Errorf("line stats %q accepted", bad)
@@ -195,5 +208,80 @@ func TestExitAuditKnownProjects(t *testing.T) {
 	}
 	if exitAuditKnownProjects(&store.State{}) != nil {
 		t.Fatal("no exits state")
+	}
+}
+
+// Whole lines left out over budget are listed as not seen only when the
+// formatter's counts were not passed and the unified line switch was off.
+func TestExitAuditNotSeenLineStats(t *testing.T) {
+	const note = "over_budget_lines: whole lines left out over budget are not counted with the unified line switch off; pass -line-stats to report them"
+	for _, c := range []struct {
+		stats       *exitline.AuditStats
+		unifiedLine bool
+		want        bool
+	}{
+		{nil, false, true},
+		{&exitline.AuditStats{OverBudgetDropped: 1}, false, false},
+		{nil, true, false},
+		{&exitline.AuditStats{}, true, false},
+	} {
+		got := exitAuditNotSeenFor(c.stats, c.unifiedLine)
+		if slices.Contains(got, note) != c.want || len(got) != len(exitAuditNotSeen)+map[bool]int{true: 1}[c.want] {
+			t.Errorf("stats %v unified %v: %v", c.stats != nil, c.unifiedLine, got)
+		}
+	}
+}
+
+func candidateLines(cands []memsrc.Candidate) []string {
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.ID+" | "+c.Text)
+	}
+	return out
+}
+
+// The audit's per-turn list reads the overview exits by the
+// applicability_merge rule, as the hub does: on, the restricted-space
+// guardrail stays a guardrail and the agent-only profile is left out. The
+// list also carries the hard ledger guardrail from the ledger sidecar.
+func TestExitAuditPerTurnApplicabilityMergeOffAndOn(t *testing.T) {
+	dir := writeOfflineExitFixture(t)
+	st, src := loadOfflineExitFixture(t, dir)
+
+	setApplicabilityMerge(t, overview.ApplicabilityMergeOff)
+	off := candidateLines(exitAuditCandidates(st, src, offlineExitToday, "en", memsrc.ResidentBytes, ""))
+	wantOff := []string{
+		"lg-synth-frost | [界]Frost on the garden leaves is weather, not pests.",
+		"ov:guardrail:synthgh | [界]Do not mistake dormant greenhouse cuttings for dead twigs.",
+		"ov:profile:synthlib | [画]Library shelves on the north wall are sorted by spine colour.",
+		"ov:pattern:synthkitchen | [原]Check the kitchen thermometer before proofing the dough.",
+	}
+	if !slices.Equal(off, wantOff) {
+		t.Fatalf("merge off:\ngot  %q\nwant %q", off, wantOff)
+	}
+	rep, err := runExitAudit(exitAuditOpts{State: dir, Today: offlineExitToday, ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Exits[0].Lines != 4 || rep.Exits[0].Checked != 3 || !slices.Equal(rep.Exits[0].Unchecked, []string{"lg-synth-frost"}) {
+		t.Fatalf("merge off, per turn: %+v", rep.Exits[0])
+	}
+
+	setApplicabilityMerge(t, overview.ApplicabilityMergeOn)
+	on := candidateLines(exitAuditCandidates(st, src, offlineExitToday, "en", memsrc.ResidentBytes, ""))
+	wantOn := []string{
+		"lg-synth-frost | [界]Frost on the garden leaves is weather, not pests.",
+		"ov:guardrail:synthgh | [界]Do not mistake dormant greenhouse cuttings for dead twigs.",
+		"ov:pattern:synthkitchen | [原]Check the kitchen thermometer before proofing the dough.",
+	}
+	if !slices.Equal(on, wantOn) {
+		t.Fatalf("merge on:\ngot  %q\nwant %q", on, wantOn)
+	}
+	rep, err = runExitAudit(exitAuditOpts{State: dir, Today: offlineExitToday, ResidentBytes: memsrc.ResidentBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Exits[0].Lines != 3 || rep.Exits[0].Checked != 2 || !slices.Equal(rep.Exits[0].Unchecked, []string{"lg-synth-frost"}) {
+		t.Fatalf("merge on, per turn: %+v", rep.Exits[0])
 	}
 }

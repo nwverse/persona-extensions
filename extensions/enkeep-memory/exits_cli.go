@@ -132,6 +132,19 @@ func exitGateCmd(args []string) error {
 	return nil
 }
 
+// exitGateCandidates compiles the core15 candidates the gate checks from the
+// extras every offline command shares, exactly as the offline review bundle
+// assembles them (the service path additionally merges the Hub rulebook cache
+// and shared tombstones; the gate audits the extension-local projection).
+func exitGateCandidates(st *store.State, src offlineExitSources, today, lang string) []memsrc.Candidate {
+	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
+	cands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
+		AllocMode: memsrc.StandingProfileCore15,
+		AsOfDay:   today,
+	})
+	return cands
+}
+
 // runExitGate loads a state directory/file, assembles the W2 surface with the
 // same projections as the service path and returns the WP-2.4 report.
 func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) {
@@ -163,15 +176,7 @@ func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) 
 	}
 	ov, ledState := src.Overview, src.Ledger
 
-	// Assemble the core15 compilation extras exactly as the offline review
-	// bundle does (the service path additionally merges the Hub rulebook cache
-	// and shared tombstones; the gate audits the extension-local projection).
-	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
-
-	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
-		AllocMode: memsrc.StandingProfileCore15,
-		AsOfDay:   today,
-	})
+	coreCands := exitGateCandidates(st, src, today, lang)
 	slotInputs := w2SlotInputsFromState(st, dir, today)
 	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
 	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
@@ -383,11 +388,14 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 			today = time.Now().Format("2006-01-02")
 		}
 	}
-	ovHolder, err := overview.Open(dir)
+	// The overview, ledger and portrait sidecars load as for every offline
+	// command (missing files never error and preserve exact v0.4 standing
+	// output).
+	src, err := loadOfflineExitSources(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open overview: %w", err)
+		return nil, err
 	}
-	ov := ovHolder.Snapshot()
+	ov, ledState, ptExisting := src.Overview, src.Ledger, src.Portrait
 
 	prof, err := profile.Load(dir)
 	if err != nil {
@@ -401,19 +409,10 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		prof = profile.BuildWith(st, overview.OverviewBackedProvider{Snapshot: func() *overview.State { return ov }}, refTime, lang)
 	}
 
-	// Load v0.5 sidecars smoothly (missing files never error and preserve exact v0.4 standing output).
-	ledState, err := ledger.LoadState(dir)
-	if err != nil {
-		return nil, fmt.Errorf("load ledger: %w", err)
-	}
-	ptExisting, err := portrait.LoadExisting(dir)
-	if err != nil {
-		return nil, fmt.Errorf("load portrait: %w", err)
-	}
 	cardIdx := people.NewCardIndex(offlinePeopleInput(st, today))
 	ppExports := offlinePersonPortraits(st, cardIdx, today, lang)
 
-	v05Extras := offlineExitExtras(st, offlineExitSources{Overview: ov, Ledger: ledState, Portrait: ptExisting}, ppExports, today, pol)
+	v05Extras := offlineExitExtras(st, src, ppExports, today, pol)
 
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return nil, err
