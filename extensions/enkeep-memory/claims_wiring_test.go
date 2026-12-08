@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -52,8 +51,6 @@ func buildAppClaims(t *testing.T, e *entry.Entry, key entry.ClaimKey, rows []ent
 func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	defer func() {
-		overview.SetExitClaimsRead(curate.ClaimsReadOff)
-		exitline.SetClaimsRead(exitline.ClaimsReadOff)
 		memsrc.ClearPagePoolCache()
 	}()
 
@@ -112,8 +109,6 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 		},
 	}
 	a.c.Publish()
-	overview.SetExitClaimsRead(a.claimsReadMode())
-	exitline.SetClaimsRead(a.claimsReadMode())
 	a.setPortrait(&portrait.Portrait{GeneratedAt: "2026-12-15T00:00:00Z"})
 
 	hasID := func(res memsrc.Result, id string) bool {
@@ -157,12 +152,12 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 	}
 
 	// 3. Hot-reload to "on": expired persisted-claims entry disappears immediately
-	// with zero cache bleed; exitline and overview switches track "on".
+	// with zero cache bleed.
 	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on"}`)); err != nil {
 		t.Fatalf("UpdateConfig(on): %v", err)
 	}
-	if exitline.ClaimsReadMode() != exitline.ClaimsReadOn {
-		t.Fatalf("exitline.ClaimsReadMode = %q, want on", exitline.ClaimsReadMode())
+	if got := a.claimsReadMode(); got != curate.ClaimsReadOn {
+		t.Fatalf("app.claimsReadMode() = %q, want on", got)
 	}
 	onRes1, _, err := a.memoryPage(pageParams)
 	if err != nil {
@@ -182,7 +177,7 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 		Type:      settle.ApplicabilityNotHere,
 		Dimension: settle.CorrectionDimensionPlace,
 		All:       true,
-		Group:     applicabilityImportGroupOf(actEntry.ID),
+		Group:     settle.DefaultCorrectionGroupID(actEntry.ID),
 		By:        settle.ApplicabilityByUser,
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-app-corr", Day: "2026-12-14", N: 1},
 	})
@@ -283,7 +278,7 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 		Type:      settle.ApplicabilityNotHere,
 		Dimension: settle.CorrectionDimensionActor,
 		Actor:     settle.ActorMain,
-		Group:     applicabilityImportGroupOf(leaf.ID),
+		Group:     settle.DefaultCorrectionGroupID(leaf.ID),
 		By:        settle.ApplicabilityByUser,
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-ea-corr", Day: "2026-12-06", N: 1},
 	})
@@ -369,21 +364,27 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 		t.Fatalf("W2 slot inputs shadow must match off:\noff:    %s\nshadow: %s", offB, shadowB)
 	}
 	onIn := w2SlotInputsFromStateWithClaims(st, dir, "2026-12-15", curate.ClaimsReadOn)
-	if res, ok := curate.ResolveEntrySlot(e); ok && res.Core {
-		findCurrent := func(inputs []memsrc.SelfCardSlotInput) int {
-			for _, in := range inputs {
-				if "self|"+in.Spec.Slot == res.Slot {
-					return len(in.Decision.Current)
-				}
+	res, ok := curate.ResolveEntrySlot(e)
+	if !ok || !res.Core {
+		t.Fatalf("precondition failed: entry %s must resolve to a core slot (ok=%v res=%+v)", e.ID, ok, res)
+	}
+	findCurrent := func(inputs []memsrc.SelfCardSlotInput) int {
+		for _, in := range inputs {
+			if "self|"+in.Spec.Slot == res.Slot {
+				return len(in.Decision.Current)
 			}
-			return -1
 		}
-		if findCurrent(offIn) == 0 {
-			t.Fatalf("precondition: expected slot %s current under off/legacy (e.Vt==nil)", res.Slot)
-		}
-		if got := findCurrent(onIn); got != 0 {
-			t.Fatalf("expected slot %s expired under claims_read=on, got %d current", res.Slot, got)
-		}
+		t.Fatalf("slot %s not found in W2 slot inputs", res.Slot)
+		return -1
+	}
+	if got := findCurrent(offIn); got != 1 {
+		t.Fatalf("precondition failed: expected slot %s to have 1 current value under off/legacy (e.Vt==nil), got %d", res.Slot, got)
+	}
+	if got := findCurrent(shadowIn); got != 1 {
+		t.Fatalf("precondition failed: expected slot %s to have 1 current value under shadow, got %d", res.Slot, got)
+	}
+	if got := findCurrent(onIn); got != 0 {
+		t.Fatalf("expected slot %s expired under claims_read=on, got %d current", res.Slot, got)
 	}
 }
 
@@ -555,7 +556,7 @@ func TestCorrectionLogAppendInvalidatesCacheAndChangesReading(t *testing.T) {
 		Type:      settle.ApplicabilityNotHere,
 		Dimension: settle.CorrectionDimensionPlace,
 		All:       true,
-		Group:     applicabilityImportGroupOf(e1.ID),
+		Group:     settle.DefaultCorrectionGroupID(e1.ID),
 		By:        settle.ApplicabilityByUser,
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-corr-append", Day: "2026-12-09", N: 1},
 	})
@@ -676,7 +677,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		Type:      settle.ApplicabilityNotHere,
 		Dimension: settle.CorrectionDimensionPlace,
 		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
-		Group:     applicabilityImportGroupOf(eGlobal.ID),
+		Group:     settle.DefaultCorrectionGroupID(eGlobal.ID),
 		By:        settle.ApplicabilityByUser,
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-wa-c1", Day: "2026-12-06", N: 1},
 	})
@@ -717,8 +718,9 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		}
 	}
 
-	// Whenever ANY of the 3 gates is not satisfied, output must be byte-identical to baseline.
-	gatedCases := []struct {
+	// Under claims_read=off or shadow, output MUST remain byte-identical to baseline
+	// even when wire_applicability=on and Hub advertises full capabilities.
+	for _, tc := range []struct {
 		name       string
 		claimsMode string
 		wireOn     bool
@@ -726,14 +728,38 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	}{
 		{"claims_off_wire_on_caps_on", curate.ClaimsReadOff, true, fullCaps},
 		{"claims_shadow_wire_on_caps_on", curate.ClaimsReadShadow, true, fullCaps},
-		{"claims_on_wire_off_caps_on", curate.ClaimsReadOn, false, fullCaps},
-		{"claims_on_wire_on_caps_missing", curate.ClaimsReadOn, true, nil},
-	}
-	for _, tc := range gatedCases {
+	} {
 		gotRes, _ := runPage(tc.claimsMode, tc.wireOn, tc.caps)
 		gotJSON, _ := json.Marshal(gotRes)
 		if string(gotJSON) != string(baseJSON) {
 			t.Fatalf("%s must stay byte-identical to baseline:\ngot:  %s\nwant: %s", tc.name, gotJSON, baseJSON)
+		}
+	}
+
+	// Under claims_read=on while wire triples cannot be delivered to Hub
+	// (wire_applicability=off OR Hub lacks memory_applicability capability):
+	// eGlobal carries a user-grade partial exclusion (NotHere project-compost)
+	// and MUST be omitted whole so user exclusions are never bypassed, while
+	// eProj (no user exclusion) remains emitted with zero wire triples.
+	for _, tc := range []struct {
+		name   string
+		wireOn bool
+		caps   []string
+	}{
+		{"claims_on_wire_off_caps_on", false, fullCaps},
+		{"claims_on_wire_on_caps_missing", true, nil},
+	} {
+		gotRes, _ := runPage(curate.ClaimsReadOn, tc.wireOn, tc.caps)
+		gotIDs := make([]string, 0, len(gotRes.Entries))
+		for _, ent := range gotRes.Entries {
+			gotIDs = append(gotIDs, ent.ID)
+			if ent.Where != nil || ent.Who != nil || ent.When != nil {
+				t.Fatalf("%s must not attach wire triples when wire delivery is unavailable: %+v", tc.name, ent)
+			}
+		}
+		wantIDs := []string{eProj.ID}
+		if !reflect.DeepEqual(gotIDs, wantIDs) {
+			t.Fatalf("%s emitted IDs = %v, want %v (eGlobal with user partial exclusion must be omitted)", tc.name, gotIDs, wantIDs)
 		}
 	}
 
@@ -803,7 +829,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		Type:      settle.ApplicabilityNotHere,
 		Dimension: settle.CorrectionDimensionPlace,
 		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-shed"},
-		Group:     applicabilityImportGroupOf(eGlobal.ID),
+		Group:     settle.DefaultCorrectionGroupID(eGlobal.ID),
 		By:        settle.ApplicabilityByUser,
 		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-wa-c2", Day: "2026-12-07", N: 1},
 	})

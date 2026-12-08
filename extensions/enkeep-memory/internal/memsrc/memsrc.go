@@ -1128,9 +1128,6 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 					continue
 				}
 			} else {
-				if ci.cx == nil && wireState == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, asOfDay, p.UnifiedLineSession, p.ClaimsSource) {
-					continue
-				}
 				ent = entryOfCompact(st, ci)
 			}
 			if wireState != nil {
@@ -1164,9 +1161,6 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 					continue
 				}
 			} else {
-				if ci.cx == nil && wireState == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, asOfDay, p.UnifiedLineSession, p.ClaimsSource) {
-					continue
-				}
 				ent = entryOfCompact(st, ci)
 			}
 			if wireState != nil {
@@ -1719,8 +1713,8 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			}
 			e.Text = txt
 		} else if claimsOn {
-			covIDs := expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-			if !claimsRecallAllowBacking(st, e.ID, covIDs, asOfDay, session, claimsSrc) {
+			backingIDs := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
+			if !claimsRecallAllowBacking(st, e.ID, backingIDs, asOfDay, session, claimsSrc) {
 				continue
 			}
 		}
@@ -1776,7 +1770,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay, profile, unifiedLine, session, claimsSrc)
+	stand := standingSet(st, extras, room, asOfDay, profile, unifiedLine, session, claimsSrc, wireOpts != nil)
 
 	var standingItems []item
 	var promotedIDs map[string]bool
@@ -2574,8 +2568,7 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 			}
 			text = uText
 		} else if !unifiedLine && !wireBacking && stand == nil && claimsSrc.Active() {
-			covIDs := expandLineageIDs(st, r.CoveredIDs)
-			if !claimsRecallAllowBacking(st, id, covIDs, asOfDay, session, claimsSrc) {
+			if !claimsRecallAllowBacking(st, id, r.CoveredIDs, asOfDay, session, claimsSrc) {
 				continue
 			}
 		}
@@ -2809,8 +2802,7 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 					parts = append(parts, strings.TrimRight(uText, "。.;；"))
 				}
 			} else if !unifiedLine && !wireBacking && stand == nil && claimsSrc.Active() {
-				evIDs := expandLineageIDs(st, cl.EvidenceIDs)
-				if claimsRecallAllowBacking(st, cl.ID, evIDs, asOfDay, session, claimsSrc) {
+				if claimsRecallAllowBacking(st, cl.ID, cl.EvidenceIDs, asOfDay, session, claimsSrc) {
 					parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
 				}
 			} else {
@@ -2874,8 +2866,7 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 			}
 			claimText = uText
 		} else if !unifiedLine && !wireBacking && stand == nil && claimsSrc.Active() {
-			evIDs := expandLineageIDs(st, cl.EvidenceIDs)
-			if !claimsRecallAllowBacking(st, cl.ID, evIDs, asOfDay, session, claimsSrc) {
+			if !claimsRecallAllowBacking(st, cl.ID, cl.EvidenceIDs, asOfDay, session, claimsSrc) {
 				continue
 			}
 		}
@@ -3348,7 +3339,7 @@ var standingCache struct {
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
 	asOf, _ := resolveAsOf(asOfDay)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
@@ -3360,6 +3351,9 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	kb.WriteString(profile)
 	kb.WriteByte('|')
 	kb.WriteString(unifiedKey)
+	if wireBacking && claimsSrc.Active() {
+		kb.WriteString("|wb1")
+	}
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
 	kb.WriteByte('|')
@@ -3388,7 +3382,7 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	if standingCache.st == st && standingCache.key == key {
 		return standingCache.set
 	}
-	set := workStandingSet(st, extras, room, asOf, profile, unifiedLine, session, claimsSrc)
+	set := workStandingSet(st, extras, room, asOf, profile, unifiedLine, session, claimsSrc, wireBacking)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
 }
@@ -3401,9 +3395,9 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource) map[string]standing {
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
-	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine, ClaimsSource: claimsSrc}
+	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine, ClaimsSource: claimsSrc, WireApplicabilityActive: wireBacking}
 	if claimsSrc != nil {
 		opts.UnifiedLineContext = settle.ClaimsContext{
 			KnownProjects:  claimsSrc.KnownProjects,

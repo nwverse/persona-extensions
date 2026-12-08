@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -979,7 +980,17 @@ func (c *Curator) cardInput(today string) people.Input {
 // ExportPersonPortraits builds Stage-0 dual-channel PersonPortraitExport snapshots for the Focus Roster.
 // Call it with the store's lock held.
 func (c *Curator) ExportPersonPortraits(today string, focusLimit int) []entry.PersonPortraitExport {
-	return people.ExportPersonPortraits(c.cardInput(today), focusLimit, c.language())
+	in := c.cardInput(today)
+	if c.Config().ClaimsReadMode() == ClaimsReadOn && c.St != nil {
+		loaded, issues, ok, err := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
+		if !ok {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, err)
+			c.logf("people_export: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+		} else {
+			in.ClaimsSource = BuildClaimsSource(c.St.S, ClaimsReadOn, loaded, settle.NewApplicabilityCorrectionIndex(loaded), true, nil, nil)
+		}
+	}
+	return people.ExportPersonPortraits(in, focusLimit, c.language())
 }
 
 // SetPersonFocus promotes a contact into the Focus Roster (focus=true) or explicitly excludes it (focus=false).

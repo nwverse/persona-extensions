@@ -49,7 +49,7 @@ func synthOverviewClaimsEntry(t *testing.T, id, text string, evs []entry.Evidenc
 }
 
 func TestOverviewClaimsReadUnlimitedPromotionAndStockPreserved(t *testing.T) {
-	t.Cleanup(func() { SetExitClaimsRead(curate.ClaimsReadOff) })
+	t.Setenv(curate.ClaimsReadEnv, "")
 
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 
@@ -131,25 +131,24 @@ func TestOverviewClaimsReadUnlimitedPromotionAndStockPreserved(t *testing.T) {
 	// Off and shadow keep legacy behavior (pDirect fails GateScenes because
 	// legacy entry-level Scopes has only project-greenhouse).
 	for _, mode := range []string{curate.ClaimsReadOff, curate.ClaimsReadShadow} {
-		t.Setenv(curate.ClaimsReadEnv, mode)
-		if g, _, _ := evaluateScopedGate(st, pDirect, ""); g != GateScenes {
+		if g, _, _ := evaluateScopedGateWithClaims(st, pDirect, "", mode, nil); g != GateScenes {
 			t.Fatalf("mode %s: pDirect gate = %q, want %q", mode, g, GateScenes)
 		}
-		if g, _, _ := evaluateScopedGate(st, pLimited, ""); g != GateScenes {
+		if g, _, _ := evaluateScopedGateWithClaims(st, pLimited, "", mode, nil); g != GateScenes {
 			t.Fatalf("mode %s: pLimited gate = %q, want %q", mode, g, GateScenes)
 		}
 	}
 
 	// On: pDirect and pChannel pass the single-scene gate (unlimited group),
 	// while pLimited (direct-stated limited to W) still fails GateScenes.
-	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOn)
-	if g, _, _ := evaluateScopedGate(st, pDirect, ""); g != "" {
+	onSrc := curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+	if g, _, _ := evaluateScopedGateWithClaims(st, pDirect, "", curate.ClaimsReadOn, onSrc); g != "" {
 		t.Fatalf("mode on: pDirect with direct-stated global group must pass gate, got %q", g)
 	}
-	if g, _, _ := evaluateScopedGate(st, pChannel, ""); g != "" {
+	if g, _, _ := evaluateScopedGateWithClaims(st, pChannel, "", curate.ClaimsReadOn, onSrc); g != "" {
 		t.Fatalf("mode on: pChannel with about_me channel-global group must pass gate, got %q", g)
 	}
-	if g, _, _ := evaluateScopedGate(st, pLimited, ""); g != GateScenes {
+	if g, _, _ := evaluateScopedGateWithClaims(st, pLimited, "", curate.ClaimsReadOn, onSrc); g != GateScenes {
 		t.Fatalf("mode on: pLimited (direct-stated limited to W) must stay blocked (%s), got %q", GateScenes, g)
 	}
 
@@ -226,16 +225,20 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	widenEv := settlepkg.FinalizeApplicabilityLogEvent(settlepkg.ApplicabilityLogEvent{
 		At:        "2026-12-03T00:00:00Z",
 		Type:      settlepkg.ApplicabilityHereToo,
-		Group:     curate.SameTextGroupID(leaf.ID),
+		Group:     settlepkg.DefaultCorrectionGroupID(leaf.ID),
 		Dimension: settlepkg.CorrectionDimensionPlace,
 		Place:     &settlepkg.Place{System: settlepkg.SystemPersona, Project: "project-pantry"},
 		By:        settlepkg.ApplicabilityByUser,
 		Basis:     settlepkg.ApplicabilityBasis{Kind: settlepkg.BasisUserSaid, Source: "S1", Ref: "chats/synth-u5", Day: "2026-12-03", N: 1},
 	})
 	corrLog := []settlepkg.ApplicabilityLogEvent{widenEv}
+	claimsSrc := curate.BuildClaimsSource(st, curate.ClaimsReadOn, corrLog, settlepkg.NewApplicabilityCorrectionIndex(corrLog), true, nil, nil)
 
 	// Off: shadow snapshot omits claims_read fields completely.
-	snapOff := shadowSnapshotWithClaims(st, s, startUsed, nil, "overview_refresh", "", "2026-12-15T00:00:00Z", "", curate.ClaimsReadOff, corrLog)
+	snapOff := shadowSnapshotWithClaims(st, s, startUsed, nil, "overview_refresh", "", "2026-12-15T00:00:00Z", "", ApplicabilityMergeShadow, curate.ClaimsReadOff, nil)
+	if snapOff.SourceSwitch != "applicability_merge" {
+		t.Fatalf("off snapshot source_switch = %q, want applicability_merge", snapOff.SourceSwitch)
+	}
 	if len(snapOff.MemberWidensDropped) != 0 || len(snapOff.ClaimsReadUnlimitedDiffs) != 0 {
 		t.Fatalf("off snapshot must omit claims_read fields: %+v", snapOff)
 	}
@@ -243,13 +246,22 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 		t.Fatalf("off snapshot must not add claims_read counts: %+v", snapOff.Counts)
 	}
 
-	// Shadow: surfaces dropped member widening event IDs with zero raw text.
-	snapShadow := shadowSnapshotWithClaims(st, s, startUsed, nil, "overview_refresh", "", "2026-12-15T00:00:00Z", "", curate.ClaimsReadShadow, corrLog)
+	// Shadow with applicability_merge=off: surfaces ONLY claims_read metrics,
+	// with source_switch="claims_read" and zero applicability_merge fields/counts.
+	snapShadow := shadowSnapshotWithClaims(st, s, startUsed, nil, "overview_refresh", "", "2026-12-15T00:00:00Z", "", ApplicabilityMergeOff, curate.ClaimsReadShadow, claimsSrc)
+	if snapShadow.SourceSwitch != "claims_read" {
+		t.Fatalf("claims_read-only shadow source_switch = %q, want claims_read", snapShadow.SourceSwitch)
+	}
 	if got := snapShadow.MemberWidensDropped[pat.ID]; len(got) != 1 || got[0] != widenEv.ID {
 		t.Fatalf("shadow MemberWidensDropped[%s] = %v, want [%s]", pat.ID, got, widenEv.ID)
 	}
 	if snapShadow.Counts["member_widens_dropped_events"] != 1 || snapShadow.Counts["member_widens_dropped_patterns"] != 1 {
 		t.Fatalf("shadow dropped counts = %+v", snapShadow.Counts)
+	}
+	for _, forbiddenKey := range []string{"new_patterns_blocked", "new_gate_passes_old_gate_blocks", "existing_used_patterns_flagged", "contract_to_ops_runbook", "profile_core_identity_typed_as_rule"} {
+		if _, exists := snapShadow.Counts[forbiddenKey]; exists {
+			t.Fatalf("claims_read-only shadow snapshot mixed in applicability_merge count %q: %+v", forbiddenKey, snapShadow.Counts)
+		}
 	}
 	raw, err := json.Marshal(snapShadow)
 	if err != nil {
@@ -257,6 +269,11 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	}
 	if strings.Contains(string(raw), sentinel) {
 		t.Fatalf("OverviewShadowSnapshot JSON leaked raw entry text: %s", raw)
+	}
+	for _, forbiddenJSON := range []string{`"new_patterns_blocked"`, `"existing_used_patterns_flagged"`, `"new_patterns_blocked_by_legacy_bypass"`, `"new_patterns_blocked_by_source_class"`} {
+		if strings.Contains(string(raw), forbiddenJSON) {
+			t.Fatalf("claims_read-only shadow JSON mixed in %s: %s", forbiddenJSON, raw)
+		}
 	}
 
 	// Independent switch check: when applicability_merge is "off" (production
@@ -305,5 +322,106 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	}
 	if !strings.Contains(string(shadowRaw), widenEv.ID) {
 		t.Fatalf("overview shadow file missing dropped widening event ID %s: %s", widenEv.ID, shadowRaw)
+	}
+}
+
+// TestOverviewRefreshFailClosedOnCorruptCorrectionLog verifies R5 + Correction B:
+// when applicability-corrections.jsonl has a corrupt line, overview promotion
+// under claims_read=on falls back fail-closed to off without using the partial
+// first half of the log.
+func TestOverviewRefreshFailClosedOnCorruptCorrectionLog(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	dir := t.TempDir()
+	ev := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-ov-fc", Day: "2026-12-01", Workspace: "project-greenhouse",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+	}}
+	// Legacy entry has global scope, while Claims has project-only scope; under
+	// claims_read=on this candidate would fail the unlimited gate, whereas under
+	// fail-closed off fallback it stays untouched (no claims_read shadow written).
+	e := synthOverviewClaimsEntry(t, "synth-ov-fc-e", "Check greenhouse shutters before frost.", ev, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated},
+			unit: "chats/synth-ov-fc", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	st := &store.State{Entries: map[string]*entry.Entry{e.ID: e}}
+	pat := &Pattern{
+		ID: "ov-synth-fc", Facet: string(entry.Interaction), Kind: KindPrinciple, Lifecycle: Candidate,
+		Text: e.Text, EvidenceIDs: []string{e.ID},
+	}
+
+	validFirst := settlepkg.FinalizeApplicabilityLogEvent(settlepkg.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settlepkg.ApplicabilityNotHere,
+		Group: e.ID, Dimension: settlepkg.CorrectionDimensionPlace, All: true,
+		By:    settlepkg.ApplicabilityByUser,
+		Basis: settlepkg.ApplicabilityBasis{Kind: settlepkg.BasisUserSaid, Source: "S1", Ref: "chats/u-ov", Day: "2026-12-02", N: 1},
+	})
+	rawFirst, err := json.Marshal(validFirst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// Positive control: with a clean correction log, claims_read=on runs actively
+	// and writes OverviewShadowFile.
+	cleanDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cleanDir, store.ApplicabilityCorrectionsFile), append(rawFirst, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sClean := &State{Patterns: map[string]*Pattern{pat.ID: {
+		ID: pat.ID, Facet: pat.Facet, Kind: pat.Kind, Lifecycle: pat.Lifecycle,
+		Text: pat.Text, EvidenceIDs: []string{e.ID},
+	}}}
+	RefreshWithOptions(st, sClean, now, RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeOn,
+		ClaimsRead:         curate.ClaimsReadOn,
+		StateDir:           cleanDir,
+	})
+	if _, err := os.Stat(filepath.Join(cleanDir, OverviewShadowFile)); err != nil {
+		t.Fatalf("positive control failed: clean log under claims_read=on must write %s: %v", OverviewShadowFile, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, store.ApplicabilityCorrectionsFile), []byte(string(rawFirst)+"\n{truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var logged []string
+	sCorrupt := &State{Patterns: map[string]*Pattern{pat.ID: {
+		ID: pat.ID, Facet: pat.Facet, Kind: pat.Kind, Lifecycle: pat.Lifecycle,
+		Text: pat.Text, EvidenceIDs: []string{e.ID},
+	}}}
+	sOff := &State{Patterns: map[string]*Pattern{pat.ID: {
+		ID: pat.ID, Facet: pat.Facet, Kind: pat.Kind, Lifecycle: pat.Lifecycle,
+		Text: pat.Text, EvidenceIDs: []string{e.ID},
+	}}}
+	RefreshWithOptions(st, sCorrupt, now, RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeOn,
+		ClaimsRead:         curate.ClaimsReadOn,
+		StateDir:           dir,
+		Logf:               func(format string, args ...any) { logged = append(logged, format) },
+	})
+	RefreshWithOptions(st, sOff, now, RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeOn,
+		ClaimsRead:         curate.ClaimsReadOff,
+		StateDir:           t.TempDir(),
+	})
+	bCorrupt, _ := json.Marshal(sCorrupt)
+	bOff, _ := json.Marshal(sOff)
+	if string(bCorrupt) != string(bOff) {
+		t.Fatalf("fail-closed overview refresh must match off exactly:\ncorrupt: %s\noff:     %s", bCorrupt, bOff)
+	}
+	if len(logged) == 0 {
+		t.Fatal("expected sanitized warning log when overview correction log is corrupt")
+	}
+	if _, err := os.Stat(filepath.Join(dir, OverviewShadowFile)); !os.IsNotExist(err) {
+		t.Fatalf("fail-closed overview refresh must not write shadow file as if claims_read were on (err=%v)", err)
 	}
 }

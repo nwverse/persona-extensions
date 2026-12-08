@@ -27,9 +27,15 @@ type Line struct {
 	ID string
 	// Text is the line exactly as the exit carries it.
 	Text string
-	// Entries are the curated entries the line rests on. A line whose own
-	// id is an entry rests on that entry only.
+	// Entries are the curated entries the line rests on, derived independently
+	// from state for the contract side of the audit. A line whose own id is an
+	// entry rests on that entry only.
 	Entries []string
+	// ExitEntries optionally records the exact entry ID list the exit itself
+	// passed to exitline when reading this line. When set, the audit's exit
+	// side evaluates ExitEntries independently from Entries so flattened or
+	// missing backing lists trigger members_contract_mismatch.
+	ExitEntries []string
 }
 
 // Exit is one exit and the session it is delivered into.
@@ -124,6 +130,15 @@ type ClaimsAuditReport struct {
 	CiteDiffIDs                         []string            `json:"cite_diff_ids,omitempty"`
 	SettleV2VtMismatchCount             int                 `json:"settle_v2_vt_mismatch_count,omitempty"`
 	SettleV2VtMismatchIDs               []string            `json:"settle_v2_vt_mismatch_ids,omitempty"`
+	UserPartialExclusionCount           int                 `json:"user_partial_exclusion_count,omitempty"`
+	UserPartialExclusionByReason        map[string]int      `json:"user_partial_exclusion_by_reason,omitempty"`
+	UserPartialExclusionIDs             []string            `json:"user_partial_exclusion_ids,omitempty"`
+	PersonCardFilteredCount             int                 `json:"person_card_filtered_count,omitempty"`
+	PersonCardFilteredByReason          map[string]int      `json:"person_card_filtered_by_reason,omitempty"`
+	PersonCardFilteredIDs               []string            `json:"person_card_filtered_ids,omitempty"`
+	WireUnavailableFilteredCount        int                 `json:"wire_unavailable_filtered_count,omitempty"`
+	WireUnavailableFilteredByReason     map[string]int      `json:"wire_unavailable_filtered_by_reason,omitempty"`
+	WireUnavailableFilteredIDs          []string            `json:"wire_unavailable_filtered_ids,omitempty"`
 }
 
 // Wire evaluation status values reported on WireAssumptions.Status.
@@ -341,11 +356,18 @@ type auditor struct {
 	today     string
 	useClaims bool
 	groups    map[string][]string // group key -> live entry ids, sorted
+	corrIdx   *settle.ApplicabilityCorrectionIndex
 }
 
 func newAuditor(in Input) *auditor {
 	useClaims := exitline.NormalizeClaimsRead(in.ClaimsRead) == exitline.ClaimsReadOn
-	a := &auditor{in: in, today: strings.TrimSpace(in.Today), useClaims: useClaims, groups: map[string][]string{}}
+	a := &auditor{
+		in:        in,
+		today:     strings.TrimSpace(in.Today),
+		useClaims: useClaims,
+		groups:    map[string][]string{},
+		corrIdx:   settle.NewApplicabilityCorrectionIndex(in.Log),
+	}
 	ids := make([]string, 0, len(in.Entries))
 	for id, e := range in.Entries {
 		if e != nil && e.Live() {
@@ -373,12 +395,12 @@ func (a *auditor) live(id string) *entry.Entry {
 }
 
 // corrections are the entry's group corrections with their grade, as the
-// selection orders them. When claims_read is on, settle.SelectClaimsCorrections
-// preserves log order and exact grade; otherwise the legacy selector runs.
+// selection orders them. When claims_read is on, the pre-built O(1) index
+// preserves log order and exact grade identically to SelectClaimsCorrections;
+// otherwise the legacy selector runs.
 func (a *auditor) corrections(id string) []settle.ClaimsCorrection {
 	if a.useClaims {
-		sel, _ := settle.SelectClaimsCorrections(a.in.Log, id, a.in.GroupOf)
-		return sel
+		return a.corrIdx.Select(id, a.in.GroupOf)
 	}
 	sel, _ := settle.SelectApplicabilityCorrections(a.in.Log, id, a.in.GroupOf)
 	out := make([]settle.ClaimsCorrection, 0, len(sel))

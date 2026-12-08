@@ -20,7 +20,6 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -163,6 +162,20 @@ type app struct {
 	histSeams *historyRunSeams
 	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
 	dailyBackoff map[string]dailyBackoffState
+	// claimsLogMu protects the latest sanitized applicability-corrections log
+	// readability status surfaced in enkeep_rerun_status when claims_read=on.
+	claimsLogMu     sync.Mutex
+	claimsLogHealth claimsLogHealthSnapshot
+	// Optional test hooks (nil in production).
+	statCorrectionLog     func(string) (os.FileInfo, error)
+	onAfterClaimsSnapshot func()
+}
+
+type claimsLogHealthSnapshot struct {
+	unreadable bool
+	stopped    bool
+	issueCount int
+	reason     string
 }
 
 const (
@@ -242,8 +255,9 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
-	overview.SetExitClaimsRead(a.claimsReadMode())
-	exitline.SetClaimsRead(a.claimsReadMode())
+	if !a.readOnly && dir != "" {
+		saveRuntimeConfig(dir, cfg)
+	}
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
@@ -544,7 +558,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
-	claimsReadChanged := old.ClaimsRead != cfg.ClaimsRead
+	claimsReadChanged := old.ClaimsReadMode() != cfg.ClaimsReadMode()
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
@@ -610,6 +624,11 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
+	if !a.readOnly {
+		if dir := a.stateDir(); dir != "" {
+			saveRuntimeConfig(dir, cfg)
+		}
+	}
 	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches()
 	}
@@ -641,9 +660,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		log.Printf("enkeep-memory: applicability_merge is now %s", a.applicabilityMergeMode())
 	}
 	if claimsReadChanged {
-		mode := a.claimsReadMode()
-		overview.SetExitClaimsRead(mode)
-		exitline.SetClaimsRead(mode)
+		mode := cfg.ClaimsReadMode()
 		a.portraitMu.Lock()
 		a.portraitSnap = nil
 		a.portraitMu.Unlock()

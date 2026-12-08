@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
@@ -38,10 +37,11 @@ func readState(path string) (*store.State, error) {
 	return store.Load(path)
 }
 
-// exitsCmd: enkeep-memory exits -state <state.json> -out <dir> [-projects <json: [{"id","name","aliases"}]>] [-lang zh]
+// exitsCmd: enkeep-memory exits -state <state.json> -out <dir> [-config <config.json>] [-projects <json: [{"id","name","aliases"}]>] [-lang zh]
 func exitsCmd(args []string) error {
 	fs := flag.NewFlagSet("exits", flag.ContinueOnError)
 	statePath := fs.String("state", "", "a copy of state.json (read only)")
+	configPath := fs.String("config", "", "optional extension config JSON file (default: <state>/config.json when present; ENKEEP_CLAIMS_READ overrides)")
 	out := fs.String("out", "", "an empty directory for the exit files")
 	projects := fs.String("projects", "", "the knowledge base's projects as JSON [{\"id\",\"name\",\"aliases\"}]; empty: the list kept in the state")
 	lang := fs.String("lang", "zh-Hans", "language of the fixed wording")
@@ -55,6 +55,15 @@ func exitsCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	stateDir := *statePath
+	if info, serr := os.Stat(*statePath); serr == nil && !info.IsDir() {
+		stateDir = filepath.Dir(*statePath)
+	}
+	claimsRead, _, err := resolveOfflineClaimsRead(stateDir, *configPath)
+	if err != nil {
+		return err
+	}
+	claimsIn := buildSharedClaimsInput(st, stateDir, claimsRead, nil, nil, false)
 	var ps []entry.KBProject
 	if *projects != "" {
 		raw, err := os.ReadFile(*projects)
@@ -71,7 +80,14 @@ func exitsCmd(args []string) error {
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		return err
 	}
-	rep, err := exits.Compile(context.Background(), st, exits.Options{Dir: *out, Lang: *lang, Loc: time.Local, Projects: ps})
+	rep, err := exits.Compile(context.Background(), st, exits.Options{
+		Dir:          *out,
+		Lang:         *lang,
+		Loc:          time.Local,
+		Projects:     ps,
+		ClaimsSource: claimsIn.Source,
+		ClaimsBase:   claimsIn.Base,
+	})
 	if err != nil {
 		return err
 	}
@@ -110,6 +126,7 @@ var ErrExitGateFailed = errors.New("exit gate checks failed")
 func exitGateCmd(args []string) error {
 	fs := flag.NewFlagSet("exit-gate", flag.ContinueOnError)
 	statePath := fs.String("state", "", "state directory containing state.json, or a state.json file (read only)")
+	configPath := fs.String("config", "", "optional extension config JSON file (default: <state>/config.json when present; ENKEEP_CLAIMS_READ overrides)")
 	lang := fs.String("lang", "en", "language for the W2 surface wording: en or zh-Hans")
 	today := fs.String("today", "", "as-of day YYYY-MM-DD (default: latest active day)")
 	if err := fs.Parse(args); err != nil {
@@ -118,7 +135,7 @@ func exitGateCmd(args []string) error {
 	if strings.TrimSpace(*statePath) == "" {
 		return fmt.Errorf("-state is required")
 	}
-	rep, err := runExitGate(*statePath, *lang, *today)
+	rep, err := runExitGateWithConfig(*statePath, *configPath, *lang, *today)
 	if err != nil {
 		return err
 	}
@@ -142,7 +159,7 @@ func exitGateCandidates(st *store.State, src offlineExitSources, today, lang str
 }
 
 func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, claimsIn sharedClaimsInput) []memsrc.Candidate {
-	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
+	extras := offlineExitExtras(st, src, offlinePersonPortraitsWithClaims(st, nil, today, lang, claimsIn, nil), today, ledger.DefaultPolicy())
 	cands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, newResidentCompileOptions(today, memsrc.StandingProfileCore15, claimsIn))
 	return cands
 }
@@ -150,6 +167,10 @@ func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today
 // runExitGate loads a state directory/file, assembles the W2 surface with the
 // same projections as the service path and returns the WP-2.4 report.
 func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) {
+	return runExitGateWithConfig(statePath, "", lang, today)
+}
+
+func runExitGateWithConfig(statePath, configPath, lang, today string) (*memsrc.ExitGateReport, error) {
 	stPath := statePath
 	dir := statePath
 	if info, err := os.Stat(statePath); err == nil && !info.IsDir() {
@@ -178,10 +199,13 @@ func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) 
 	}
 	ov, ledState := src.Overview, src.Ledger
 
-	claimsRead := curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
+	claimsRead, _, err := resolveOfflineClaimsRead(dir, configPath)
+	if err != nil {
+		return nil, err
+	}
 	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
 	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsIn)
-	slotInputs := w2SlotInputsFromStateWithClaims(st, dir, today, claimsRead)
+	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, today, claimsIn)
 	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
 	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
 		AsOfDay:        today,
@@ -413,8 +437,14 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		prof = profile.BuildWith(st, overview.OverviewBackedProvider{Snapshot: func() *overview.State { return ov }}, refTime, lang)
 	}
 
-	cardIdx := people.NewCardIndex(offlinePeopleInput(st, today))
-	ppExports := offlinePersonPortraits(st, cardIdx, today, lang)
+	claimsRead, _, err := resolveOfflineClaimsRead(dir, "")
+	if err != nil {
+		return nil, err
+	}
+	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, false)
+
+	cardIdx := people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, nil))
+	ppExports := offlinePersonPortraitsWithClaims(st, cardIdx, today, lang, claimsIn, nil)
 
 	v05Extras := offlineExitExtras(st, src, ppExports, today, pol)
 
@@ -435,7 +465,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	if err != nil {
 		return nil, fmt.Errorf("read audit ops terms: %w", err)
 	}
-	residentMD, err := renderResidentV04(st, ov, prof, v05Extras, residentBytes, opsRe, sum)
+	residentMD, err := renderResidentV04WithClaims(st, ov, prof, v05Extras, residentBytes, opsRe, sum, today, claimsIn)
 	if err != nil {
 		return nil, fmt.Errorf("render resident-v04.md: %w", err)
 	}
@@ -453,7 +483,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		return nil, fmt.Errorf("render coldstart-v04.md: %w", err)
 	}
 	// 7. v05-acceptance.md (Ledger + Portrait + Focus People + ExitTrace Top-20)
-	v05MD := renderV05Acceptance(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, pol, sum)
+	v05MD := renderV05AcceptanceWithClaims(st, ov, ledState, ptExisting, ppExports, residentBytes, lang, today, pol, sum, claimsIn)
 
 	artifacts := []struct {
 		name string
@@ -486,10 +516,16 @@ func collectStandingEntries(st *store.State, ov *overview.State, prof *profile.S
 }
 
 func collectStandingEntriesWithExtras(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int) ([]memsrc.Entry, error) {
+	return collectStandingEntriesWithExtrasAndClaims(st, prof, extras, residentBytes, "", sharedClaimsInput{})
+}
+
+func collectStandingEntriesWithExtrasAndClaims(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, asOfDay string, claimsIn sharedClaimsInput) ([]memsrc.Entry, error) {
 	res, _, err := memsrc.PageWith(st, prof, extras, memsrc.Params{
 		Contribution:  memorySourceID,
 		Limit:         memsrc.MaxLimit,
 		ResidentBytes: residentBytes,
+		AsOfDay:       asOfDay,
+		ClaimsSource:  claimsIn.Source,
 	})
 	if err != nil {
 		return nil, err
@@ -544,7 +580,11 @@ func classifyStandingSection(e memsrc.Entry, ov *overview.State) string {
 }
 
 func renderResidentV04(st *store.State, ov *overview.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, opsRe *regexp.Regexp, sum *ReviewBundleSummary) (string, error) {
-	standing, err := collectStandingEntriesWithExtras(st, prof, extras, residentBytes)
+	return renderResidentV04WithClaims(st, ov, prof, extras, residentBytes, opsRe, sum, "", sharedClaimsInput{})
+}
+
+func renderResidentV04WithClaims(st *store.State, ov *overview.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int, opsRe *regexp.Regexp, sum *ReviewBundleSummary, today string, claimsIn sharedClaimsInput) (string, error) {
+	standing, err := collectStandingEntriesWithExtrasAndClaims(st, prof, extras, residentBytes, today, claimsIn)
 	if err != nil {
 		return "", err
 	}
@@ -1137,6 +1177,10 @@ func renderColdstartV04(st *store.State, residentBytes int, lang, today string, 
 }
 
 func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, pol ledger.Policy, sum *ReviewBundleSummary) string {
+	return renderV05AcceptanceWithClaims(st, ov, ls, ptExisting, ppExports, residentBytes, lang, today, pol, sum, sharedClaimsInput{})
+}
+
+func renderV05AcceptanceWithClaims(st *store.State, ov *overview.State, ls *ledger.State, ptExisting *portrait.Portrait, ppExports []entry.PersonPortraitExport, residentBytes int, lang, today string, pol ledger.Policy, sum *ReviewBundleSummary, claimsIn sharedClaimsInput) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# v0.5 全链路验收报告（v05-acceptance · %s）\n\n", residentRoomLabel(residentBytes))
 
@@ -1200,7 +1244,7 @@ func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, 
 			traceExtras = append(traceExtras, carrier)
 		}
 	}
-	cands, traces := memsrc.CompileResident(st, traceExtras, residentBytes)
+	cands, traces := memsrc.CompileResidentWithOptions(st, traceExtras, residentBytes, newResidentCompileOptions(today, "", claimsIn))
 	topExcl := memsrc.TopExcludedTraces(traces, 20)
 	sum.ExitTraceTotal = len(traces)
 	sum.ExitTraceStanding = len(cands)

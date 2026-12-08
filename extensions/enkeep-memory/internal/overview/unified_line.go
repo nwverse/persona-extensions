@@ -230,18 +230,17 @@ func patternToExitItemWithSource(st *store.State, p *Pattern, prefix string, ctx
 		Exception: strings.TrimSpace(p.Exception),
 		Poles:     patternExitPoles(p.Poles),
 	}
-	if backing := overviewBackingEntries(st, expandedCoveredIDs(st, p)); len(backing) > 0 {
-		var effSrc *exitline.ClaimsSource
-		if st != nil {
-			effSrc = src.WithLookup(func(id string) *entry.Entry {
-				if e := st.Entries[id]; e != nil {
-					return e
-				}
-				return st.ColdEntryByID(id)
-			})
-		} else {
-			effSrc = src
-		}
+	// Under claims_read=on, pass the pattern's unflattened backing IDs so
+	// class/abstract containers expand via the member contract with container
+	// exclusions intact instead of duplicating members bare at top level.
+	var backingIDs []string
+	if src != nil && src.Active() {
+		backingIDs = overviewDirectIDs(p)
+	} else {
+		backingIDs = expandedCoveredIDs(st, p)
+	}
+	if backing := overviewBackingEntries(st, backingIDs); len(backing) > 0 {
+		effSrc := src.WithLookup(store.EntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, p.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
@@ -249,10 +248,30 @@ func patternToExitItemWithSource(st *store.State, p *Pattern, prefix string, ctx
 	return item
 }
 
+func overviewDirectIDs(p *Pattern) []string {
+	if p == nil {
+		return nil
+	}
+	out := make([]string, 0, len(p.EvidenceIDs)+len(p.CoveredIDs))
+	seen := make(map[string]bool, len(p.EvidenceIDs)+len(p.CoveredIDs))
+	for _, list := range [][]string{p.EvidenceIDs, p.CoveredIDs} {
+		for _, id := range list {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func overviewBackingEntries(st *store.State, ids []string) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
+	lookup := store.EntryLookup(st)
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -261,7 +280,7 @@ func overviewBackingEntries(st *store.State, ids []string) []*entry.Entry {
 			continue
 		}
 		seen[id] = true
-		if e := st.Entries[id]; e != nil && e.Live() {
+		if e := lookup(id); e != nil && e.Live() {
 			out = append(out, e)
 		}
 	}

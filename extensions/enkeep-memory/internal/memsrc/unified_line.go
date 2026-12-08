@@ -125,12 +125,7 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 	if st == nil {
 		return src
 	}
-	out := src.WithLookup(func(id string) *entry.Entry {
-		if e := st.Entries[id]; e != nil {
-			return e
-		}
-		return st.ColdEntryByID(id)
-	})
+	out := src.WithLookup(store.EntryLookup(st))
 	if out != nil && len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0 {
 		cp := *out
 		cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
@@ -180,6 +175,7 @@ func backingEntriesOf(st *store.State, ids []string) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
+	lookup := store.EntryLookup(st)
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -188,7 +184,7 @@ func backingEntriesOf(st *store.State, ids []string) []*entry.Entry {
 			continue
 		}
 		seen[id] = true
-		if e := st.Entries[id]; e != nil && e.Live() {
+		if e := lookup(id); e != nil && e.Live() {
 			out = append(out, e)
 		}
 	}
@@ -733,12 +729,15 @@ func filterClaimsCandidates(
 	if effOpts.UnifiedLineOptions != nil {
 		sess = effOpts.UnifiedLineOptions.Session
 	}
+	omitPartial := !effOpts.WireApplicabilityActive
 	tracedDrop := make(map[string]bool)
 	out := make([]Candidate, 0, len(cands))
 	for _, c := range cands {
 		var backing []*entry.Entry
 		if e := st.Entries[c.ID]; e != nil && e.Live() {
 			backing = []*entry.Entry{e}
+		} else if len(c.ReadingIDs) > 0 {
+			backing = backingEntriesOf(st, c.ReadingIDs)
 		} else if ids := mergeUniqueStrings(c.CoveredIDs, c.EvidenceIDs); len(ids) > 0 {
 			backing = backingEntriesOf(st, ids)
 		}
@@ -747,7 +746,7 @@ func filterClaimsCandidates(
 			continue
 		}
 		res := exitline.ReadingFromEntriesResolved(effSrc, c.ID, backing, effOpts.UnifiedLineContext)
-		dropReason := claimsDropReason(res, asOfDay, sess, effOpts.UnifiedLineAudit, c.ID)
+		dropReason := claimsDropReason(res, asOfDay, sess, omitPartial, effOpts.UnifiedLineAudit, c.ID)
 		if dropReason != "" {
 			if !tracedDrop[c.ID] {
 				tracedDrop[c.ID] = true
@@ -766,7 +765,7 @@ func filterClaimsCandidates(
 	return out
 }
 
-func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle.SessionFacts, audit *exitline.AuditStats, id string) string {
+func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle.SessionFacts, omitPartialUserExcl bool, audit *exitline.AuditStats, id string) string {
 	if sess != nil {
 		m := settle.MatchClaims(res.Reading, *sess)
 		if !m.Shown {
@@ -797,6 +796,20 @@ func claimsDropReason(res exitline.ResolvedReading, asOfDay string, sess *settle
 	if w.NoSend {
 		return entry.ExitReasonApplicabilityNoSend
 	}
+	if omitPartialUserExcl {
+		if hasPartial, reason := settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay); hasPartial {
+			if audit != nil {
+				if audit.UserPartialExclusionByReason == nil {
+					audit.UserPartialExclusionByReason = map[string]int{}
+				}
+				audit.UserPartialExclusionByReason[reason]++
+				if id != "" && !slices.Contains(audit.UserPartialExclusionIDs, id) {
+					audit.UserPartialExclusionIDs = append(audit.UserPartialExclusionIDs, id)
+				}
+			}
+			return entry.ExitReasonApplicabilityNoSend
+		}
+	}
 	return ""
 }
 
@@ -805,7 +818,7 @@ func claimsRecallAllowEntry(st *store.State, e *entry.Entry, asOfDay string, ses
 		return true
 	}
 	res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), e.ID, []*entry.Entry{e}, settle.ClaimsContext{})
-	return claimsDropReason(res, asOfDay, sess, nil, e.ID) == ""
+	return claimsDropReason(res, asOfDay, sess, true, nil, e.ID) == ""
 }
 
 func claimsRecallAllowBacking(st *store.State, id string, ids []string, asOfDay string, sess *settle.SessionFacts, src *exitline.ClaimsSource) bool {
@@ -817,5 +830,93 @@ func claimsRecallAllowBacking(st *store.State, id string, ids []string, asOfDay 
 		return true
 	}
 	res := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, src), id, backing, settle.ClaimsContext{})
-	return claimsDropReason(res, asOfDay, sess, nil, id) == ""
+	return claimsDropReason(res, asOfDay, sess, true, nil, id) == ""
+}
+
+// AuditWireUnavailableDrops reports count- and ID-only telemetry (never raw
+// entry text) for all memory.entries candidates (curated entries, overview
+// extras, ledger rules, and portrait claims) that would be omitted under
+// claims_read=on when wire applicability triples cannot be delivered to the
+// Hub (including user-grade partial exclusions in where, who, or when).
+func AuditWireUnavailableDrops(st *store.State, extras []Extra, asOfDay string, src *exitline.ClaimsSource) (total int, byReason map[string]int, ids []string) {
+	if st == nil || src == nil || !src.Active() {
+		return 0, nil, nil
+	}
+	effSrc := memsrcClaimsSource(st, src)
+	byReason = map[string]int{}
+	seen := map[string]bool{}
+	record := func(reason, id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		byReason[reason]++
+		ids = append(ids, id)
+		total++
+	}
+	check := func(id string, backing []*entry.Entry) {
+		if len(backing) == 0 || seen[strings.TrimSpace(id)] {
+			return
+		}
+		res := exitline.ReadingFromEntriesResolved(effSrc, id, backing, settle.ClaimsContext{})
+		if exp, notYet := settle.ClaimsAllExpired(res.Reading, res.Corrections, asOfDay); exp || notYet {
+			record(string(settle.HideExpired), id)
+			return
+		}
+		w := settle.FoldForWire(res.Reading, res.Corrections, asOfDay, false)
+		if w.NoSend {
+			reason := w.NoSendReason
+			if reason == "" {
+				reason = settle.FoldNoSendExcludedEverywhere
+			}
+			record(reason, id)
+			return
+		}
+		if hasPartial, reason := settle.ReadingHasUserPartialExclusion(res.Reading, res.Corrections, asOfDay); hasPartial {
+			record(reason, id)
+		}
+	}
+	entryIDs := make([]string, 0, len(st.Entries))
+	for id := range st.Entries {
+		entryIDs = append(entryIDs, id)
+	}
+	sort.Strings(entryIDs)
+	for _, id := range entryIDs {
+		e := st.Entries[id]
+		if e == nil || !Pageable(st, e) || !idRe.MatchString(e.ID) {
+			continue
+		}
+		if strings.TrimSpace(recall.Line(e)) == "" {
+			continue
+		}
+		check(e.ID, []*entry.Entry{e})
+	}
+	views := collectV05Views(extras)
+	for _, x := range extras {
+		if strings.TrimSpace(x.Entry.ID) == "" {
+			continue
+		}
+		check(x.Entry.ID, backingEntriesOf(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence)))
+	}
+	for _, r := range views.ledger {
+		if id := strings.TrimSpace(r.ID); id != "" {
+			check(id, backingEntriesOf(st, r.CoveredIDs))
+		}
+	}
+	for _, pv := range views.portrait {
+		if pv == nil {
+			continue
+		}
+		for _, cl := range pv.Claims {
+			if id := strings.TrimSpace(cl.ID); id != "" {
+				check(id, backingEntriesOf(st, cl.EvidenceIDs))
+			}
+		}
+	}
+	sort.Strings(ids)
+	if len(byReason) == 0 {
+		byReason = nil
+	}
+	return total, byReason, ids
 }

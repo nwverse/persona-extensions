@@ -454,15 +454,16 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	views := collectV05Views(extras)
 
 	effOpts := CompileOptions{
-		AllocMode:          opts.AllocMode,
-		AsOfDay:            strings.TrimSpace(opts.AsOfDay),
-		HubRulebook:        append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
-		Tombstones:         append(slices.Clone(views.tombstones), opts.Tombstones...),
-		UnifiedLine:        opts.UnifiedLine,
-		UnifiedLineOptions: opts.UnifiedLineOptions,
-		UnifiedLineContext: opts.UnifiedLineContext,
-		UnifiedLineAudit:   opts.UnifiedLineAudit,
-		ClaimsSource:       opts.ClaimsSource,
+		AllocMode:               opts.AllocMode,
+		AsOfDay:                 strings.TrimSpace(opts.AsOfDay),
+		HubRulebook:             append(slices.Clone(views.hubRulebook), opts.HubRulebook...),
+		Tombstones:              append(slices.Clone(views.tombstones), opts.Tombstones...),
+		UnifiedLine:             opts.UnifiedLine,
+		UnifiedLineOptions:      opts.UnifiedLineOptions,
+		UnifiedLineContext:      opts.UnifiedLineContext,
+		UnifiedLineAudit:        opts.UnifiedLineAudit,
+		ClaimsSource:            opts.ClaimsSource,
+		WireApplicabilityActive: opts.WireApplicabilityActive,
 	}
 	if effOpts.AllocMode == "" {
 		effOpts.AllocMode = views.allocMode
@@ -597,9 +598,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		line := ""
 		prelimDropped := false
 		var expandedCov []string
+		readingIDs := slices.Clone(r.CoveredIDs)
 		if effOpts.UnifiedLine {
 			expandedCov = expandLineageIDs(st, r.CoveredIDs)
-			it := ledgerItemToExitItemWithSource(st, id, bucket, prefix, r, expandedCov, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
+			itemBacking := expandedCov
+			if effOpts.ClaimsSource.Active() {
+				itemBacking = readingIDs
+			}
+			it := ledgerItemToExitItemWithSource(st, id, bucket, prefix, r, itemBacking, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
 				continue
 			}
@@ -657,6 +663,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			Days:               max(1, r.EvidenceCount),
 			Last:               lastDay,
 			CoveredIDs:         expandedCov,
+			ReadingIDs:         readingIDs,
 			ViolationCount:     r.ViolationCount,
 			RecentViol14d:      r.RecentViol14d,
 			GuardrailExempt:    r.GuardrailExempt || bucket == BucketGuardrail,
@@ -1103,9 +1110,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		text := ""
 		prelimDropped := false
 		var covIDs []string
+		readingIDs := mergeUniqueStrings(x.CoveredIDs, x.Evidence)
 		if effOpts.UnifiedLine {
-			covIDs = expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-			it := overviewExtraToExitItemWithSource(st, e.ID, bucket, prefix, x, covIDs, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
+			covIDs = expandLineageIDs(st, readingIDs)
+			itemBacking := covIDs
+			if effOpts.ClaimsSource.Active() {
+				itemBacking = readingIDs
+			}
+			it := overviewExtraToExitItemWithSource(st, e.ID, bucket, prefix, x, itemBacking, effOpts.UnifiedLineContext, effOpts.ClaimsSource)
 			if strings.TrimSpace(it.Body) == "" {
 				continue
 			}
@@ -1148,6 +1160,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			Days:            quotes,
 			Last:            x.Last,
 			Polarity:        x.Polarity,
+			ReadingIDs:      readingIDs,
 			Dimension:       x.Dimension,
 			Group:           x.Group,
 			CoveredIDs:      covIDs,

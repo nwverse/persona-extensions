@@ -151,3 +151,85 @@ func TestCheckHubSystemMappingAndFoldForWireForHub(t *testing.T) {
 		t.Fatalf("FoldForWireForHub(other-hub) = (%+v, %v), want NoSend + ErrHubSystemMismatch", wBad, err)
 	}
 }
+
+func TestContractTopEntriesPrunesCoveredMembers(t *testing.T) {
+	leaf := &entry.Entry{ID: "synth-leaf", Status: entry.Stable, Grain: entry.Action}
+	inner := &entry.Entry{ID: "synth-inner", Status: entry.Stable, Grain: entry.Class, Members: []string{leaf.ID}}
+	outer := &entry.Entry{ID: "synth-outer", Status: entry.Stable, Grain: entry.Abstract, Members: []string{inner.ID}}
+	standalone := &entry.Entry{ID: "synth-alone", Status: entry.Stable, Grain: entry.Action}
+	byID := map[string]*entry.Entry{
+		leaf.ID:       leaf,
+		inner.ID:      inner,
+		outer.ID:      outer,
+		standalone.ID: standalone,
+	}
+	lookup := func(id string) *entry.Entry { return byID[id] }
+
+	// Flattened [outer, inner, leaf, standalone] contracts to [outer, standalone].
+	got := ContractTopEntries([]*entry.Entry{outer, inner, leaf, standalone, leaf}, lookup)
+	gotIDs := make([]string, len(got))
+	for i, e := range got {
+		gotIDs[i] = e.ID
+	}
+	wantIDs := []string{outer.ID, standalone.ID}
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("ContractTopEntries = %v, want %v", gotIDs, wantIDs)
+	}
+
+	// Standalone leaf without its container stays intact.
+	gotSolo := ContractTopEntries([]*entry.Entry{leaf, standalone}, lookup)
+	if len(gotSolo) != 2 || gotSolo[0].ID != leaf.ID || gotSolo[1].ID != standalone.ID {
+		t.Fatalf("ContractTopEntries(solo) = %+v, want [leaf, standalone]", gotSolo)
+	}
+}
+
+func TestReadingHasUserPartialExclusion(t *testing.T) {
+	c := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-upe", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
+	})
+	// 1. User place partial exclusion -> true, reason=where.
+	userWhere := []ClaimsCorrection{{Event: ApplicabilityCorrection{
+		ID: "u-w", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere,
+		Dimension: CorrectionDimensionPlace, DirectUser: true,
+		Place: &Place{System: SystemPersona, Project: "project-compost"},
+	}}}
+	rWhere := ReadClaims(c, ClaimsContext{ID: "synth-upe-w", Corrections: userWhere})
+	if ok, reason := ReadingHasUserPartialExclusion(rWhere, userWhere, "2026-12-15"); !ok || reason != UserPartialExclusionWhere {
+		t.Fatalf("user place exclusion = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhere)
+	}
+
+	// 2. User actor partial exclusion -> true, reason=who.
+	userWho := []ClaimsCorrection{{Event: ApplicabilityCorrection{
+		ID: "u-a", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere,
+		Dimension: CorrectionDimensionActor, DirectUser: true, Actor: ActorWorker,
+	}}}
+	rWho := ReadClaims(c, ClaimsContext{ID: "synth-upe-a", Corrections: userWho})
+	if ok, reason := ReadingHasUserPartialExclusion(rWho, userWho, "2026-12-15"); !ok || reason != UserPartialExclusionWho {
+		t.Fatalf("user actor exclusion = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWho)
+	}
+
+	// 3. User valid-time partial bound (not expired yet) -> true, reason=when.
+	userWhen := []ClaimsCorrection{{Event: ApplicabilityCorrection{
+		ID: "u-t", At: "2026-12-02T00:00:00Z", Type: ApplicabilityValidUntil,
+		Dimension: CorrectionDimensionTime, DirectUser: true, Until: "2026-12-30",
+	}}}
+	rWhen := ReadClaims(c, ClaimsContext{ID: "synth-upe-t", Corrections: userWhen})
+	if ok, reason := ReadingHasUserPartialExclusion(rWhen, userWhen, "2026-12-15"); !ok || reason != UserPartialExclusionWhen {
+		t.Fatalf("user time bound = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
+	}
+
+	// 4. Reading-grade-only restriction -> false (allowed to widen).
+	readingWhere := []ClaimsCorrection{{
+		Reading: true,
+		Event: ApplicabilityCorrection{
+			ID: "r-w", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere,
+			Dimension: CorrectionDimensionPlace, DirectUser: false,
+			Place: &Place{System: SystemPersona, Project: "project-compost"},
+		},
+	}}
+	rReading := ReadClaims(c, ClaimsContext{ID: "synth-upe-r", Corrections: readingWhere})
+	if ok, reason := ReadingHasUserPartialExclusion(rReading, readingWhere, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("reading-grade exclusion = (%v, %q), want (false, empty)", ok, reason)
+	}
+}

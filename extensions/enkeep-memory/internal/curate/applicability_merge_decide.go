@@ -139,9 +139,10 @@ func decideApplicabilityMergeSafe(a, b *entry.Entry, opts ApplicabilityMergeOpti
 //
 // Intentional legacy entry-level reading: this function evaluates write-time
 // merge compatibility of two candidate entries before they are merged (when
-// their per-group claims have not yet been combined). Per-group claims reading
-// and fold outcomes are compared alongside it via read-only shadow telemetry
-// (CompareEntryClaimsShadow / AuditClaimsState).
+// their per-group claims have not yet been combined). Per-group legacy-vs-claims
+// comparisons (ShownDiff/CiteDiff/FoldInexact) are not run in RunDaily; they
+// are produced offline by AuditClaimsState (invoked by exit-audit under
+// claims_read=shadow or on).
 //
 // Merge rules (all must hold, otherwise keep separate):
 //  1. Table cell in rows 1, 3, 4, 8-11 (limited only merges with limited:

@@ -2,11 +2,14 @@ package curate
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -538,5 +541,178 @@ func TestAuditClaimsStateCountersAndZeroRawText(t *testing.T) {
 	}
 	if strings.Contains(string(raw), sentinel) {
 		t.Fatalf("ClaimsAuditSummary JSON leaked raw entry text: %s", raw)
+	}
+}
+
+// TestCurateSplitSiblingAndColdMemberUnifiedJudgment verifies R4: a split
+// sibling (<id>-ap2) with a user correction AND a class referencing a cold-tier
+// member produce the exact same judgment across exitline.ReadingFromEntriesResolved,
+// ReadStateEntryClaimsWithSource, SettleWithClaimsSource, and EntryToSettleRecordWithClaimsSource.
+func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
+	evCold := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-cold-m", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Authority: entry.AuthDirectSelfStatement,
+	}}
+	coldMember := synthClaimsEntry(t, "synth-uni-cold-ap2", "Cold member rule.", evCold, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-cold-m", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+	})
+	coldMember.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+
+	cls := &entry.Entry{
+		ID: "synth-uni-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Class over cold split sibling.",
+		Members: []string{coldMember.ID}, Count: 2, First: "2026-12-01", Last: "2026-12-05",
+	}
+	st := &store.State{
+		Entries: map[string]*entry.Entry{cls.ID: cls},
+		Cold:    []*entry.Entry{coldMember},
+	}
+
+	// User correction targets base group "synth-uni-cold" (matching split sibling "synth-uni-cold-ap2").
+	corr := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "synth-uni-cold",
+		Dimension: settle.CorrectionDimensionPlace,
+		All:       true,
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-cold", Day: "2026-12-02", N: 1},
+	})
+	corrLog := []settle.ApplicabilityLogEvent{corr}
+	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
+	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
+
+	// 1. Direct exitline reading resolves the cold member + split-sibling correction.
+	rrExit := exitline.ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
+	wfExit := settle.FoldForWire(rrExit.Reading, rrExit.Corrections, "2026-12-15", false)
+	if !wfExit.NoSend || wfExit.NoSendReason != settle.FoldNoSendExcludedEverywhere {
+		t.Fatalf("exitline FoldForWire(cls) = (NoSend=%v Reason=%q), want NoSend excluded_everywhere", wfExit.NoSend, wfExit.NoSendReason)
+	}
+
+	// 2. ReadStateEntryClaimsWithSource delegates to the exact same path.
+	rCurate, corrCurate := ReadStateEntryClaimsWithSource(cls, src)
+	if !reflect.DeepEqual(rCurate, rrExit.Reading) || !reflect.DeepEqual(corrCurate, rrExit.Corrections) {
+		t.Fatalf("ReadStateEntryClaimsWithSource diverged from exitline.ReadingFromEntriesResolved")
+	}
+
+	// 3. Retirement (SettleWithClaimsSource) sees the cold member's expired valid time (2026-12-10).
+	_, exp, _ := settle.ClaimsEffectiveValidTime(rrExit.Reading, rrExit.Corrections, "2026-12-15")
+	if !exp {
+		t.Fatal("precondition: expected cold member reading expired on 2026-12-15")
+	}
+	resRetire := SettleWithClaimsSource(cls, "2026-12-15", ClaimsReadOn, src)
+	if !resRetire.Retire {
+		t.Fatalf("SettleWithClaimsSource(cls) = %+v, want Retire=true via cold member expiry", resRetire)
+	}
+
+	// 4. Slot settlement (EntryToSettleRecordWithClaimsSource) closes excluded-everywhere entry.
+	rec, _ := EntryToSettleRecordWithClaimsSource(cls, SlotResolution{Core: true, Slot: "self.location"}, "2026-12-15", ClaimsReadOn, src)
+	if rec.ValidTo == "" {
+		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls) ValidTo is empty, want closed via cold member expiry/NoSend: %+v", rec)
+	}
+}
+
+// TestRunSettleV2FailClosedOnCorruptCorrectionLog verifies R5 + Correction B:
+// when applicability-corrections.jsonl contains a corrupt middle line, RunSettleV2
+// falls back fail-closed to claims_read=off without applying the valid first half.
+func TestRunSettleV2FailClosedOnCorruptCorrectionLog(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	ev := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-sv2-fc", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Authority: entry.AuthDirectSelfStatement,
+	}}
+	// Entry has legacy e.Vt == nil (open), while its Claims expired on 2026-12-10
+	// AND the first line of the correction log excludes it everywhere.
+	makeEntry := func() *entry.Entry {
+		e := synthClaimsEntry(t, "synth-sv2-fc", "Lives in Portland", ev, []struct {
+			key  entry.ClaimKey
+			unit string
+			day  string
+			rows []entry.ClaimCoord
+		}{
+			{
+				key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+				unit: "chats/synth-sv2-fc", day: "2026-12-01",
+				rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+			},
+		})
+		e.Facet = entry.Persona
+		e.Kind = entry.KindState
+		e.Predicate = "self|residence"
+		e.Origin = entry.SelfReport
+		e.Status = entry.Stable
+		e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+		return e
+	}
+
+	eCheck := makeEntry()
+	if res, ok := ResolveEntrySlot(eCheck); !ok || !settleV2EntryEligible(eCheck) {
+		t.Fatalf("precondition failed: entry must be settle_v2 eligible with resolved slot (ok=%v res=%+v)", ok, res)
+	}
+
+	validFirst := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: eCheck.ID, Dimension: settle.CorrectionDimensionPlace, All: true,
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-fc", Day: "2026-12-02", N: 1},
+	})
+	line1, err := json.Marshal(validFirst)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Positive control: with a valid correction log, RunSettleV2 under claims_read=on
+	// detects the valid-time/NoSend divergence (Totals.ClaimsVtMismatch == 1).
+	cleanDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cleanDir, store.ApplicabilityCorrectionsFile), append(line1, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eClean := makeEntry()
+	cClean := &Curator{
+		St:  &store.Store{Dir: cleanDir, S: &store.State{Entries: map[string]*entry.Entry{eClean.ID: eClean}}},
+		Cfg: Config{SettleV2: SettleV2Shadow, ClaimsRead: ClaimsReadOn},
+	}
+	repClean, err := cClean.RunSettleV2("2026-12-15", nil)
+	if err != nil || repClean == nil || repClean.Totals.ClaimsVtMismatch != 1 || !reflect.DeepEqual(repClean.ClaimsVtMismatchIDs, []string{eClean.ID}) {
+		t.Fatalf("positive control failed: clean log must detect 1 claims VT mismatch, got rep=%+v err=%v", repClean, err)
+	}
+
+	// Corrupt log: valid first line followed by broken JSON line -> fail-closed to off.
+	corruptDir := t.TempDir()
+	corruptBody := string(line1) + "\n{broken-json-line\n"
+	if err := os.WriteFile(filepath.Join(corruptDir, store.ApplicabilityCorrectionsFile), []byte(corruptBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eCorrupt := makeEntry()
+	var logs []string
+	cCorrupt := &Curator{
+		St:   &store.Store{Dir: corruptDir, S: &store.State{Entries: map[string]*entry.Entry{eCorrupt.ID: eCorrupt}}},
+		Cfg:  Config{SettleV2: SettleV2Shadow, ClaimsRead: ClaimsReadOn},
+		Logf: func(format string, args ...any) { logs = append(logs, format) },
+	}
+	rep, err := cCorrupt.RunSettleV2("2026-12-15", nil)
+	if err != nil {
+		t.Fatalf("RunSettleV2 fail-closed returned error: %v", err)
+	}
+	if rep == nil {
+		t.Fatal("RunSettleV2 returned nil report")
+	}
+	if rep.Totals.ClaimsVtMismatch != 0 || len(rep.ClaimsVtMismatchIDs) != 0 {
+		t.Fatalf("fail-closed RunSettleV2 must fall back to off (0 claims diffs), got total=%d ids=%+v",
+			rep.Totals.ClaimsVtMismatch, rep.ClaimsVtMismatchIDs)
+	}
+	if len(logs) == 0 {
+		t.Fatal("expected sanitized warning log on unreadable correction log")
 	}
 }

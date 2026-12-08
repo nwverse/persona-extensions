@@ -1,0 +1,1072 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+func synthGlobalRule(t *testing.T, id, text string, timeBound *entry.ClaimTime) *entry.Entry {
+	t.Helper()
+	mainRow := entry.ClaimCoord{
+		S: entry.SrcAssistant, RK: "chats",
+		Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user",
+	}
+	e := &entry.Entry{
+		ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: text, Choice: text, Count: 3, First: "2026-12-01", Last: "2026-12-05",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-" + id, Day: "2026-12-01",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+			Role: "user", Who: entry.WhoSelf, Quote: text,
+		}},
+	}
+	e.Claims = buildAppClaims(t, e,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true, T: timeBound},
+		[]entry.ClaimCoord{mainRow},
+	)
+	return e
+}
+
+// TestAppMidRequestHotReloadSingleSnapshotAndNoCachePoisoning verifies S1:
+// when claims_read is hot-reloaded mid-request right after the single entry
+// snapshot, the in-flight request (memoryPageCtx, exitTraces, and self-card
+// surface freeze) finishes consistently with its entry snapshot AND never
+// poisons caches under the new generation's key.
+func TestAppMidRequestHotReloadSingleSnapshotAndNoCachePoisoning(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eExp := synthGlobalRule(t, "synth-s1-exp", "Store dormant tubers in dry peat", &entry.ClaimTime{U: "2026-12-10"})
+	eAct := synthGlobalRule(t, "synth-s1-act", "Rinse seed trays before planting", nil)
+	st.S.Entries[eExp.ID] = eExp
+	st.S.Entries[eAct.ID] = eAct
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newApp()
+	t.Cleanup(a.Close)
+	a.dataDir = dir
+	cfg := curate.Defaults()
+	cfg.ClaimsRead = curate.ClaimsReadOn
+	a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+	a.c.Publish()
+
+	hasID := func(res memsrc.Result, id string) bool {
+		for _, ent := range res.Entries {
+			if ent.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	pageParams := memsrc.Params{Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15"}
+
+	// 1. memoryPageCtx: hot-reload on -> off immediately after entry snapshot.
+	var flipped atomic.Bool
+	a.onAfterClaimsSnapshot = func() {
+		if flipped.CompareAndSwap(false, true) {
+			if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"off"}`)); err != nil {
+				t.Errorf("mid-request UpdateConfig(off): %v", err)
+			}
+		}
+	}
+	inFlightPage, _, err := a.memoryPageCtx(context.Background(), pageParams)
+	if err != nil {
+		t.Fatalf("in-flight memoryPageCtx: %v", err)
+	}
+	a.onAfterClaimsSnapshot = nil
+	if !flipped.Load() {
+		t.Fatal("precondition failed: onAfterClaimsSnapshot hook did not fire")
+	}
+	if hasID(inFlightPage, eExp.ID) || !hasID(inFlightPage, eAct.ID) {
+		t.Fatalf("in-flight memoryPageCtx must finish with entry snapshot (on): exp=%v act=%v",
+			hasID(inFlightPage, eExp.ID), hasID(inFlightPage, eAct.ID))
+	}
+	// Very next request MUST reflect new "off" mode with zero stale cache poisoning.
+	nextPage, _, err := a.memoryPageCtx(context.Background(), pageParams)
+	if err != nil {
+		t.Fatalf("post-flip memoryPageCtx: %v", err)
+	}
+	if !hasID(nextPage, eExp.ID) || !hasID(nextPage, eAct.ID) {
+		t.Fatalf("post-flip memoryPageCtx under off was poisoned by in-flight on cache: exp=%v act=%v",
+			hasID(nextPage, eExp.ID), hasID(nextPage, eAct.ID))
+	}
+
+	// 2. exitTraces: hot-reload on -> off mid-trace finishes with entry snapshot ("on")
+	// and subsequent trace reflects "off".
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var traceFlipped atomic.Bool
+	a.onAfterClaimsSnapshot = func() {
+		if traceFlipped.CompareAndSwap(false, true) {
+			if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"off"}`)); err != nil {
+				t.Errorf("mid-trace UpdateConfig(off): %v", err)
+			}
+		}
+	}
+	_, tracesInFlight := a.exitTraces(st.S)
+	a.onAfterClaimsSnapshot = nil
+	if !traceFlipped.Load() {
+		t.Fatal("precondition failed: exitTraces did not trigger onAfterClaimsSnapshot hook")
+	}
+	findTraceReason := func(items []entry.ExitTraceItem, id string) (string, bool) {
+		for _, it := range items {
+			if it.ID == id {
+				return it.ExcludeReason, true
+			}
+		}
+		return "", false
+	}
+	if reason, ok := findTraceReason(tracesInFlight, eExp.ID); !ok || reason != entry.ExitReasonApplicabilityExpired {
+		t.Fatalf("in-flight exitTraces(on) for %s = (%q, ok=%v), want %q", eExp.ID, reason, ok, entry.ExitReasonApplicabilityExpired)
+	}
+	_, tracesAfter := a.exitTraces(st.S)
+	if reason, ok := findTraceReason(tracesAfter, eExp.ID); !ok || reason != "" {
+		t.Fatalf("post-flip exitTraces(off) for %s = (%q, ok=%v), want empty exclude reason", eExp.ID, reason, ok)
+	}
+}
+
+// TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache verifies S3:
+// updating claims_read from "" to "off" (or "OFF") is a normalized no-op and
+// MUST NOT bump memCacheGeneration.
+func TestAppUpdateConfigNormalizedClaimsReadNoOpDoesNotInvalidateCache(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp()
+	t.Cleanup(a.Close)
+	a.dataDir = dir
+	a.c = &curate.Curator{St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{}}
+	a.c.Publish()
+
+	gen0 := a.memCacheGeneration()
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"off"}`)); err != nil {
+		t.Fatalf("UpdateConfig(off): %v", err)
+	}
+	if got := a.memCacheGeneration(); got != gen0 {
+		t.Fatalf("normalized no-op \"\" -> \"off\" bumped memCache.gen: %d -> %d", gen0, got)
+	}
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"OFF"}`)); err != nil {
+		t.Fatalf("UpdateConfig(OFF): %v", err)
+	}
+	if got := a.memCacheGeneration(); got != gen0 {
+		t.Fatalf("normalized no-op \"off\" -> \"OFF\" bumped memCache.gen: %d -> %d", gen0, got)
+	}
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on"}`)); err != nil {
+		t.Fatalf("UpdateConfig(on): %v", err)
+	}
+	if got := a.memCacheGeneration(); got <= gen0 {
+		t.Fatalf("real change \"off\" -> \"on\" must bump memCache.gen: %d -> %d", gen0, got)
+	}
+}
+
+// TestAppShadowZeroDiskReadsAndZeroStatCalls verifies S4: under both "off" and
+// "shadow", correctionLogStat, buildSharedClaimsInputWithStat, memoryPageCtx,
+// and w2SlotInputsFromStateWithLoader perform ZERO os.Stat calls and ZERO
+// correction-log reads (with a positive control under "on").
+func TestAppShadowZeroDiskReadsAndZeroStatCalls(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := synthGlobalRule(t, "synth-s4-1", "Label ceramic seed markers", nil)
+	st.S.Entries[e.ID] = e
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: e.ID, Dimension: settle.CorrectionDimensionPlace,
+		Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-s4", Day: "2026-12-02", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+		t.Fatal(err)
+	}
+
+	var statCalls atomic.Int64
+	countingStat := func(p string) (os.FileInfo, error) {
+		statCalls.Add(1)
+		return os.Stat(p)
+	}
+	var loaderCalls atomic.Int64
+	countingLoader := func(d string) ([]settle.ApplicabilityLogEvent, []settle.ApplicabilityLogIssue, bool, error) {
+		loaderCalls.Add(1)
+		return store.LoadApplicabilityCorrectionsStrict(d)
+	}
+
+	a := newApp()
+	t.Cleanup(a.Close)
+	a.dataDir = dir
+	a.statCorrectionLog = countingStat
+	a.c = &curate.Curator{St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{}}
+	a.c.Publish()
+
+	for _, mode := range []string{curate.ClaimsReadOff, curate.ClaimsReadShadow} {
+		statCalls.Store(0)
+		loaderCalls.Store(0)
+		if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"` + mode + `"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if sz, mod := a.correctionLogStat(mode); sz != 0 || mod != 0 {
+			t.Fatalf("%s correctionLogStat = (%d, %d), want (0, 0)", mode, sz, mod)
+		}
+		_ = buildSharedClaimsInputWithStat(st.S, dir, mode, nil, nil, false, countingStat)
+		if _, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
+		}); err != nil {
+			t.Fatalf("%s memoryPageCtx: %v", mode, err)
+		}
+		_ = w2SlotInputsFromStateWithLoader(st.S, dir, "2026-12-15", mode, countingLoader)
+		if statCalls.Load() != 0 {
+			t.Fatalf("mode %s performed %d os.Stat calls on correction log, want 0", mode, statCalls.Load())
+		}
+		if loaderCalls.Load() != 0 {
+			t.Fatalf("mode %s invoked w2 correction loader %d times, want 0", mode, loaderCalls.Load())
+		}
+	}
+
+	// Positive control under "on": both stat and w2 loader are exercised.
+	statCalls.Store(0)
+	loaderCalls.Store(0)
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
+	}); err != nil {
+		t.Fatalf("on memoryPageCtx: %v", err)
+	}
+	_ = w2SlotInputsFromStateWithLoader(st.S, dir, "2026-12-15", curate.ClaimsReadOn, countingLoader)
+	if statCalls.Load() == 0 || loaderCalls.Load() != 1 {
+		t.Fatalf("positive control under on failed: statCalls=%d loaderCalls=%d, want >0 and 1",
+			statCalls.Load(), loaderCalls.Load())
+	}
+}
+
+// TestOfflineCLIsHonorSavedConfigFileAndEnvOverride verifies R2: offline
+// commands read persisted <state-dir>/config.json (or explicit -config) via
+// the config accessor, and ENKEEP_CLAIMS_READ overrides the saved config.
+func TestOfflineCLIsHonorSavedConfigFileAndEnvOverride(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := synthGlobalRule(t, "synth-r2-1", "Store dry beans in glass jars", nil)
+	st.S.Entries[e.ID] = e
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Persist runtime config with claims_read=on.
+	cfgOn := curate.Defaults()
+	cfgOn.ClaimsRead = curate.ClaimsReadOn
+	if err := saveRuntimeConfig(dir, cfgOn); err != nil {
+		t.Fatalf("saveRuntimeConfig: %v", err)
+	}
+	info, err := os.Stat(store.SavedConfigPath(dir))
+	if err != nil {
+		t.Fatalf("expected saved config at %s: %v", store.SavedConfigPath(dir), err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("saved config.json must be 0600, got %o", info.Mode().Perm())
+	}
+
+	// 1. With ENKEEP_CLAIMS_READ unset, offline CLIs inherit "on" from saved config.json.
+	t.Setenv(curate.ClaimsReadEnv, "")
+	mode, _, err := resolveOfflineClaimsRead(dir, "")
+	if err != nil || mode != curate.ClaimsReadOn {
+		t.Fatalf("resolveOfflineClaimsRead(saved on) = (%q, %v), want on", mode, err)
+	}
+	repSavedOn, err := runExitAudit(exitAuditOpts{
+		State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096, List: memsrc.StandingProfileLegacy,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(saved on): %v", err)
+	}
+	if repSavedOn.ClaimsAudit == nil {
+		t.Fatal("runExitAudit must read saved config.json claims_read=on and populate ClaimsAudit")
+	}
+	if !slices.Contains(repSavedOn.NotSeen, "history_lane_projection") {
+		t.Fatalf("exit-audit NotSeen missing history_lane_projection (S7): %v", repSavedOn.NotSeen)
+	}
+	// exit-gate with saved config succeeds cleanly.
+	if _, err := runExitGateWithConfig(dir, "", "en", "2026-12-15"); err != nil {
+		t.Fatalf("runExitGateWithConfig(saved on): %v", err)
+	}
+
+	// 2. Explicit -config file overrides <state-dir>/config.json when env unset.
+	altPath := filepath.Join(t.TempDir(), "custom-cfg.json")
+	if err := os.WriteFile(altPath, []byte(`{"claims_read":"shadow"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	modeAlt, _, err := resolveOfflineClaimsRead(dir, altPath)
+	if err != nil || modeAlt != curate.ClaimsReadShadow {
+		t.Fatalf("resolveOfflineClaimsRead(-config shadow) = (%q, %v), want shadow", modeAlt, err)
+	}
+
+	// 3. ENKEEP_CLAIMS_READ overrides saved config.json.
+	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOff)
+	modeEnv, _, err := resolveOfflineClaimsRead(dir, "")
+	if err != nil || modeEnv != curate.ClaimsReadOff {
+		t.Fatalf("resolveOfflineClaimsRead(env off over saved on) = (%q, %v), want off", modeEnv, err)
+	}
+	repEnvOff, err := runExitAudit(exitAuditOpts{
+		State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096, List: memsrc.StandingProfileLegacy,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit(env off): %v", err)
+	}
+	if repEnvOff.ClaimsAudit != nil {
+		t.Fatalf("ENKEEP_CLAIMS_READ=off must override saved on and omit ClaimsAudit, got %+v", repEnvOff.ClaimsAudit)
+	}
+}
+
+// TestAppPersonPortraitsAndExitAuditEnforceCorrectionA verifies R3 + Correction A
+// end-to-end: under claims_read=on, person portrait cards omit entries carrying
+// user-grade partial exclusions regardless of wire_applicability, memory.entries
+// omits them when wire is unavailable and attaches wire triples when wire is
+// active, and exit-audit reports exact reason/ID telemetry with zero entry text.
+func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainRow := entry.ClaimCoord{
+		S: entry.SrcAssistant, RK: "chats",
+		Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user",
+	}
+	makePersonFact := func(id, dim, text string) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.People, Grain: entry.Class, Person: "person:p1",
+			Part: entry.PartFact, Type: dim, Text: text, Status: entry.Stable,
+			Count: 3, First: "2026-12-01", Last: "2026-12-10",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-01", N: 1,
+				Who: "person:p1", Quote: text,
+				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user",
+			}},
+		}
+		e.Claims = buildAppClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			[]entry.ClaimCoord{mainRow},
+		)
+		return e
+	}
+
+	fKeep := makePersonFact("synth-pp-keep", "role", "Lead seed archivist")
+	fPartialWhere := makePersonFact("synth-pp-where", "projects", "Coordinates compost bed schedules")
+	fReadingOnly := makePersonFact("synth-pp-read", "interests", "Grows winter saffron bulbs")
+	rPartialWho := synthGlobalRule(t, "synth-ca-rwho", "Check greenhouse gauges before dusk", nil)
+	rKeep := synthGlobalRule(t, "synth-ca-rkeep", "Keep watering cans filled overnight", nil)
+
+	st.S.Contacts["person:p1"] = &entry.Contact{
+		Person: "person:p1", Name: "Lin Archivist", Score: 12,
+		First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitFocus,
+	}
+	for _, e := range []*entry.Entry{fKeep, fPartialWhere, fReadingOnly, rPartialWho, rKeep} {
+		st.S.Entries[e.ID] = e
+	}
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	corrEvents := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+			Group: fPartialWhere.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-p1", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:01:00Z", Type: settle.ApplicabilityNotHere,
+			Group: fReadingOnly.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByReading,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/r-p1", Day: "2026-12-02"},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:02:00Z", Type: settle.ApplicabilityNotHere,
+			Group: rPartialWho.ID, Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorWorker,
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-p2", Day: "2026-12-02", N: 1},
+		}),
+	}
+	if _, _, err := store.AppendApplicabilityCorrections(dir, corrEvents); err != nil {
+		t.Fatal(err)
+	}
+
+	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	for _, wireOn := range []bool{false, true} {
+		a := newApp()
+		t.Cleanup(a.Close)
+		a.dataDir = dir
+		if wireOn {
+			a.setHubCapabilities(fullCaps)
+		}
+		cfg := curate.Defaults()
+		cfg.ClaimsRead = curate.ClaimsReadOn
+		cfg.WireApplicability = wireOn
+		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+		a.c.Publish()
+
+		// Person portraits MUST omit fPartialWhere in BOTH wireOn=false and wireOn=true.
+		claimsIn := a.claimsInputForState(st.S)
+		ppKey := a.personPortraitsKey(st.S, a.memCacheGeneration(), "2026-12-15", claimsIn)
+		cards := a.cachedPersonPortraits(st.S, ppKey, claimsIn)
+		if len(cards) != 1 {
+			t.Fatalf("wireOn=%v: expected 1 person portrait, got %d", wireOn, len(cards))
+		}
+		cardJSON, _ := json.Marshal(cards[0])
+		if strings.Contains(string(cardJSON), "compost bed schedules") {
+			t.Fatalf("wireOn=%v: person card leaked user-partial-excluded text: %s", wireOn, cardJSON)
+		}
+		if !strings.Contains(string(cardJSON), "Lead seed archivist") || !strings.Contains(string(cardJSON), "winter saffron bulbs") {
+			t.Fatalf("wireOn=%v: person card dropped allowed/reading-only facts: %s", wireOn, cardJSON)
+		}
+
+		// memory.entries omits rPartialWho when wire is off, emits with Who triple when wire is on.
+		res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
+		})
+		if err != nil {
+			t.Fatalf("wireOn=%v memoryPageCtx: %v", wireOn, err)
+		}
+		byID := map[string]memsrc.Entry{}
+		for _, ent := range res.Entries {
+			byID[ent.ID] = ent
+		}
+		if !wireOn {
+			if _, ok := byID[rPartialWho.ID]; ok {
+				t.Fatalf("wireOn=false leaked user partial exclusion rule %s", rPartialWho.ID)
+			}
+			if _, ok := byID[rKeep.ID]; !ok {
+				t.Fatalf("wireOn=false dropped unexcluded rule %s", rKeep.ID)
+			}
+		} else {
+			ent, ok := byID[rPartialWho.ID]
+			if !ok || ent.Who == nil {
+				t.Fatalf("wireOn=true must emit %s with Who triple, got ok=%v ent=%+v", rPartialWho.ID, ok, ent)
+			}
+		}
+	}
+
+	// Offline exit-audit under claims_read=on reports partial-exclusion counts & IDs with zero raw text.
+	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOn)
+	rep, err := runExitAudit(exitAuditOpts{
+		State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096, List: memsrc.StandingProfileLegacy,
+	})
+	if err != nil {
+		t.Fatalf("runExitAudit: %v", err)
+	}
+	if rep.ClaimsAudit == nil || rep.ClaimsAudit.UserPartialExclusionCount != 2 {
+		t.Fatalf("expected ClaimsAudit.UserPartialExclusionCount=2, got %+v", rep.ClaimsAudit)
+	}
+	if rep.ClaimsAudit.UserPartialExclusionByReason["where"] != 1 || rep.ClaimsAudit.UserPartialExclusionByReason["who"] != 1 {
+		t.Fatalf("unexpected UserPartialExclusionByReason: %+v", rep.ClaimsAudit.UserPartialExclusionByReason)
+	}
+	if rep.ClaimsAudit.PersonCardFilteredCount != 1 || !reflect.DeepEqual(rep.ClaimsAudit.PersonCardFilteredIDs, []string{fPartialWhere.ID}) {
+		t.Fatalf("unexpected PersonCardFiltered telemetry: count=%d ids=%v",
+			rep.ClaimsAudit.PersonCardFilteredCount, rep.ClaimsAudit.PersonCardFilteredIDs)
+	}
+	if rep.ClaimsAudit.WireUnavailableFilteredCount != 1 || !reflect.DeepEqual(rep.ClaimsAudit.WireUnavailableFilteredIDs, []string{rPartialWho.ID}) {
+		t.Fatalf("unexpected WireUnavailableFiltered telemetry: count=%d ids=%v",
+			rep.ClaimsAudit.WireUnavailableFilteredCount, rep.ClaimsAudit.WireUnavailableFilteredIDs)
+	}
+	caJSON, _ := json.Marshal(rep.ClaimsAudit)
+	for _, forbidden := range []string{"compost bed", "greenhouse gauges", "saffron", "archivist"} {
+		if strings.Contains(string(caJSON), forbidden) {
+			t.Fatalf("ClaimsAudit JSON leaked raw text %q: %s", forbidden, caJSON)
+		}
+	}
+}
+
+// TestCorrectionLogFailClosedFourCasesAndStatusAndAudit verifies R5 + Correction B
+// across all four correction-log shapes:
+//  1. normal valid log -> claims_read=on active, wire triples attached, status clean, exit-audit passes;
+//  2. middle bad JSON line -> fail-closed off (valid line 1 NOT applied!), zero wire triples,
+//     enkeep_rerun_status reports unreadable, exit-audit fails log_unreadable;
+//  3. truncated last line -> fail-closed off, zero wire triples, status unreadable, exit-audit fails log_unreadable;
+//  4. oversized line (>1 MiB) -> fail-closed off, zero wire triples, status unreadable+stopped, exit-audit fails log_unreadable.
+func TestCorrectionLogFailClosedFourCasesAndStatusAndAudit(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+
+	line1Ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: "synth-fc-target", Dimension: settle.CorrectionDimensionPlace, All: true,
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-fc1", Day: "2026-12-02", N: 1},
+	})
+	line3Ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T01:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: "synth-fc-other", Dimension: settle.CorrectionDimensionPlace, All: true,
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-fc3", Day: "2026-12-02", N: 1},
+	})
+	b1, err := json.Marshal(line1Ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b3, err := json.Marshal(line3Ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversized := `{"v":1,"reason":"` + strings.Repeat("a", settle.MaxApplicabilityLogLineBytes+128) + "\"}\n"
+
+	cases := []struct {
+		name        string
+		logBody     string
+		wantOK      bool
+		wantStopped bool
+	}{
+		{name: "normal", logBody: string(b1) + "\n", wantOK: true, wantStopped: false},
+		{name: "middle_bad_json", logBody: string(b1) + "\n{not-valid-json\n" + string(b3) + "\n", wantOK: false, wantStopped: false},
+		{name: "truncated_last_line", logBody: string(b1) + "\n" + string(b3)[:24], wantOK: false, wantStopped: false},
+		{name: "oversized_line", logBody: string(b1) + "\n" + oversized, wantOK: false, wantStopped: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			memsrc.ClearPagePoolCache()
+			dir := t.TempDir()
+			st, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eTarget := synthGlobalRule(t, "synth-fc-target", "Keep rain barrels covered in autumn", nil)
+			eKeep := synthGlobalRule(t, "synth-fc-keep", "Wash pruning blades after use", nil)
+			st.S.Entries[eTarget.ID] = eTarget
+			st.S.Entries[eKeep.ID] = eKeep
+			st.S.ActiveDays = []string{"2026-12-15"}
+			if err := st.Save(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, store.ApplicabilityCorrectionsFile), []byte(tc.logBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			a := newApp()
+			t.Cleanup(a.Close)
+			a.dataDir = dir
+			a.setHubCapabilities(fullCaps)
+			cfg := curate.Defaults()
+			cfg.ClaimsRead = curate.ClaimsReadOn
+			cfg.WireApplicability = true
+			a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+			a.c.Publish()
+
+			res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+				Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
+			})
+			if err != nil {
+				t.Fatalf("memoryPageCtx: %v", err)
+			}
+			byID := map[string]memsrc.Entry{}
+			for _, ent := range res.Entries {
+				byID[ent.ID] = ent
+			}
+			statusLine := a.claimsCorrectionLogStatusLine()
+
+			t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOn)
+			auditRep, err := runExitAudit(exitAuditOpts{
+				State: dir, Today: "2026-12-15", Lang: "en", ResidentBytes: 4096, List: memsrc.StandingProfileLegacy,
+			})
+			if err != nil {
+				t.Fatalf("runExitAudit: %v", err)
+			}
+			hasLogUnreadable := false
+			for _, f := range auditRep.Failures {
+				if f.Check == exitaudit.CheckLogUnreadable {
+					hasLogUnreadable = true
+				}
+			}
+
+			if tc.wantOK {
+				if _, present := byID[eTarget.ID]; present {
+					t.Fatalf("normal log must hide excluded %s", eTarget.ID)
+				}
+				if keepEnt, ok := byID[eKeep.ID]; !ok || keepEnt.Where == nil {
+					t.Fatalf("normal log must attach wire triple on %s, got ok=%v ent=%+v", eKeep.ID, ok, keepEnt)
+				}
+				if statusLine != "" {
+					t.Fatalf("normal log status line = %q, want empty", statusLine)
+				}
+				if hasLogUnreadable {
+					t.Fatalf("normal log must not fail %s: %+v", exitaudit.CheckLogUnreadable, auditRep.Failures)
+				}
+			} else {
+				// Fail-closed: valid line 1 MUST NOT be applied, wire triples MUST be withheld!
+				if _, present := byID[eTarget.ID]; !present {
+					t.Fatalf("%s must fail-closed to off without applying valid line 1 (%s disappeared!)", tc.name, eTarget.ID)
+				}
+				for _, ent := range res.Entries {
+					if ent.Where != nil || ent.Who != nil || ent.When != nil {
+						t.Fatalf("%s must withhold wire triples when log is unreadable, got %+v", tc.name, ent)
+					}
+				}
+				if !strings.Contains(statusLine, "unreadable") {
+					t.Fatalf("%s expected unreadable status line, got %q", tc.name, statusLine)
+				}
+				if tc.wantStopped && !strings.Contains(statusLine, "stopped=true") {
+					t.Fatalf("%s expected stopped=true in status line, got %q", tc.name, statusLine)
+				}
+				if !hasLogUnreadable {
+					t.Fatalf("%s exit-audit must fail %s hard check, got failures=%+v", tc.name, exitaudit.CheckLogUnreadable, auditRep.Failures)
+				}
+			}
+		})
+	}
+}
+
+// TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral verifies R6 + C:
+//   - off and shadow share the exact same pre-upgrade durable freeze ledger key
+//     (zero re-freeze under shadow, no claims fields persisted under off/shadow);
+//   - under claims_read=on, appending a user exclusion breaks same-day freeze
+//     immediately and removes the excluded entry;
+//   - switching on -> off same day breaks freeze immediately and serves output
+//     byte-identical to the initial off baseline.
+func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.SelfcardAtlasEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainRow := entry.ClaimCoord{
+		S: entry.SrcAssistant, RK: "chats",
+		Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user",
+	}
+	coreSlot := &entry.Entry{
+		ID: "synth-frz-slot", Facet: entry.Persona, Type: "role", Kind: entry.KindState,
+		Status: entry.Stable, Origin: entry.SelfReport, Predicate: "self|career.level",
+		Text: "Senior Botanical Archivist", Choice: "Senior Botanical Archivist",
+		Count: 3, First: "2026-12-01", Last: "2026-12-05",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-frz-slot", Day: "2026-12-01",
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+			Role: "user", Who: entry.WhoSelf, Quote: "Senior Botanical Archivist",
+		}},
+	}
+	coreSlot.Claims = buildAppClaims(t, coreSlot,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		[]entry.ClaimCoord{mainRow},
+	)
+	rKeep := synthGlobalRule(t, "synth-frz-keep", "Keep potting bench swept at dusk", nil)
+	rExcl := synthGlobalRule(t, "synth-frz-excl", "Oil copper watering spouts monthly", nil)
+
+	for _, e := range []*entry.Entry{coreSlot, rKeep, rExcl} {
+		st.S.Entries[e.ID] = e
+	}
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newApp()
+	t.Cleanup(a.Close)
+	a.dataDir = dir
+	cfg := curate.Defaults()
+	cfg.SelfcardAtlas = true
+	cfg.ClaimsRead = curate.ClaimsReadOff
+	a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+	a.c.Publish()
+
+	params := memsrc.Params{Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15"}
+
+	// 1. Initial publish under "off".
+	resOff, _, err := a.memoryPageCtx(context.Background(), params)
+	if err != nil {
+		t.Fatalf("off memoryPageCtx: %v", err)
+	}
+	offJSON, _ := json.Marshal(resOff)
+	if !strings.Contains(string(offJSON), "Oil copper watering spouts monthly") {
+		t.Fatalf("precondition failed: off W2 response missing %s: %s", rExcl.ID, offJSON)
+	}
+	ledger1, err := memsrc.LoadFreezeLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger1.PublishCount != 1 || ledger1.FrozenClaimsMode != "" || ledger1.FrozenClaimsCorrVersion != "" {
+		t.Fatalf("off freeze ledger unexpected: %+v", ledger1)
+	}
+
+	// 2. Switch to "shadow" same day: MUST NOT re-freeze (PublishCount stays 1)
+	// and output stays byte-identical to off.
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"shadow","selfcard_atlas":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	resShadow, _, err := a.memoryPageCtx(context.Background(), params)
+	if err != nil {
+		t.Fatalf("shadow memoryPageCtx: %v", err)
+	}
+	shadowJSON, _ := json.Marshal(resShadow)
+	if string(shadowJSON) != string(offJSON) {
+		t.Fatalf("shadow W2 output diverged from off:\nshadow: %s\noff:    %s", shadowJSON, offJSON)
+	}
+	ledger2, err := memsrc.LoadFreezeLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger2.PublishCount != 1 {
+		t.Fatalf("shadow must share off freeze key without re-freezing, PublishCount=%d want 1", ledger2.PublishCount)
+	}
+
+	// 3. Switch to "on" same day -> breaks freeze with claims_read_change.
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"on","selfcard_atlas":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.memoryPageCtx(context.Background(), params); err != nil {
+		t.Fatalf("on1 memoryPageCtx: %v", err)
+	}
+	ledger3, err := memsrc.LoadFreezeLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger3.PublishCount != 2 || ledger3.LastReason != memsrc.FreezeReasonClaimsChange || ledger3.FrozenClaimsMode != curate.ClaimsReadOn {
+		t.Fatalf("on1 freeze ledger = %+v, want PublishCount=2 reason=%q mode=on", ledger3, memsrc.FreezeReasonClaimsChange)
+	}
+
+	// 4. Append user-grade exclusion on rExcl while "on" -> breaks same-day
+	// freeze immediately (claims_correction_change) and omits rExcl from output!
+	exclEv := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-15T06:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: rExcl.ID, Dimension: settle.CorrectionDimensionPlace, All: true,
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-frz", Day: "2026-12-15", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{exclEv}); err != nil {
+		t.Fatal(err)
+	}
+	resOnAfter, _, err := a.memoryPageCtx(context.Background(), params)
+	if err != nil {
+		t.Fatalf("on2 memoryPageCtx: %v", err)
+	}
+	onAfterJSON, _ := json.Marshal(resOnAfter)
+	if strings.Contains(string(onAfterJSON), "Oil copper watering spouts monthly") {
+		t.Fatalf("same-day user exclusion under on did not take effect on W2 surface: %s", onAfterJSON)
+	}
+	if !strings.Contains(string(onAfterJSON), "Keep potting bench swept at dusk") {
+		t.Fatalf("unrelated rule %s vanished from W2 surface: %s", rKeep.ID, onAfterJSON)
+	}
+	ledger4, err := memsrc.LoadFreezeLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger4.PublishCount != 3 || ledger4.LastReason != memsrc.FreezeReasonClaimsCorrection {
+		t.Fatalf("on2 freeze ledger = %+v, want PublishCount=3 reason=%q", ledger4, memsrc.FreezeReasonClaimsCorrection)
+	}
+
+	// 5. Switch back "on" -> "off" same day -> breaks freeze immediately and
+	// restores byte-identical output to initial off baseline.
+	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"off","selfcard_atlas":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	resBackOff, _, err := a.memoryPageCtx(context.Background(), params)
+	if err != nil {
+		t.Fatalf("back-off memoryPageCtx: %v", err)
+	}
+	backOffJSON, _ := json.Marshal(resBackOff)
+	if string(backOffJSON) != string(offJSON) {
+		t.Fatalf("same-day rollback on->off diverged from initial off:\nback: %s\ninit: %s", backOffJSON, offJSON)
+	}
+	for _, wantSub := range []string{
+		`"id":"w2:selfcard:career.level"`,
+		`Senior Botanical Archivist`,
+		`Keep potting bench swept at dusk`,
+		`Oil copper watering spouts monthly`,
+	} {
+		if !strings.Contains(string(backOffJSON), wantSub) {
+			t.Fatalf("rollback off W2 output missing literal %q:\n%s", wantSub, backOffJSON)
+		}
+		if !strings.Contains(string(shadowJSON), wantSub) {
+			t.Fatalf("shadow W2 output missing literal %q:\n%s", wantSub, shadowJSON)
+		}
+	}
+	ledger5, err := memsrc.LoadFreezeLedger(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ledger5.PublishCount != 4 || ledger5.LastReason != memsrc.FreezeReasonClaimsChange || ledger5.FrozenClaimsMode != "" || ledger5.FrozenClaimsCorrVersion != "" {
+		t.Fatalf("rollback freeze ledger = %+v, want PublishCount=4 reason=%q empty claims fields", ledger5, memsrc.FreezeReasonClaimsChange)
+	}
+}
+
+// TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries verifies R8:
+// under claims_read=shadow, memory.entries output matches a hand-written literal
+// baseline (exact IDs, content, no wire triples) and is byte-identical to off,
+// even when persisted Claims and applicability-corrections.jsonl carry active
+// exclusions that would remove entries under on.
+func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e1 := synthGlobalRule(t, "synth-r8-keep", "Store garden twine in cedar boxes", nil)
+	e2 := synthGlobalRule(t, "synth-r8-excl", "Dry lavender bundles in the attic", &entry.ClaimTime{U: "2026-12-10"})
+	st.S.Entries[e1.ID] = e1
+	st.S.Entries[e2.ID] = e2
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: e1.ID, Dimension: settle.CorrectionDimensionPlace, All: true,
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-r8", Day: "2026-12-02", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(mode string) (memsrc.Result, []byte) {
+		t.Helper()
+		a := newApp()
+		t.Cleanup(a.Close)
+		a.dataDir = dir
+		cfg := curate.Defaults()
+		cfg.ClaimsRead = mode
+		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+		a.c.Publish()
+		res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
+		})
+		if err != nil {
+			t.Fatalf("memoryPageCtx(%s): %v", mode, err)
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, b
+	}
+
+	offRes, offB := run(curate.ClaimsReadOff)
+	shadowRes, shadowB := run(curate.ClaimsReadShadow)
+	if string(shadowB) != string(offB) {
+		t.Fatalf("shadow memory.entries diverged from off:\nshadow: %s\noff:    %s", shadowB, offB)
+	}
+	// Hand-written literal check on shadow result: both entries appear with
+	// exact IDs, exact body text, and zero wire applicability fields.
+	gotByID := map[string]string{}
+	for _, ent := range shadowRes.Entries {
+		if ent.Where != nil || ent.Who != nil || ent.When != nil {
+			t.Fatalf("shadow must not attach wire triples: %+v", ent)
+		}
+		gotByID[ent.ID] = ent.Content
+	}
+	wantTexts := map[string]string{
+		"synth-r8-keep": "Store garden twine in cedar boxes",
+		"synth-r8-excl": "Dry lavender bundles in the attic",
+	}
+	if len(offRes.Entries) != 2 || len(shadowRes.Entries) != 2 {
+		t.Fatalf("expected 2 entries in off (%d) and shadow (%d)", len(offRes.Entries), len(shadowRes.Entries))
+	}
+	for id, wantSub := range wantTexts {
+		if !strings.Contains(gotByID[id], wantSub) {
+			t.Fatalf("shadow entry %s content = %q, want substring %q", id, gotByID[id], wantSub)
+		}
+	}
+	// Positive control: under "on", BOTH entries are omitted (e1 excluded everywhere, e2 expired).
+	onRes, _ := run(curate.ClaimsReadOn)
+	if len(onRes.Entries) != 0 {
+		t.Fatalf("positive control: claims_read=on must omit both e1 and e2, got %+v", onRes.Entries)
+	}
+}
+
+// TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral verifies R8 across
+// the overview, rule-ledger, and portrait exit carriers: under shadow, every
+// carrier output is byte-identical to off and matches hand-written literals
+// even when the backing entry carries a user exclusion that takes effect under on.
+func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eBack := synthGlobalRule(t, "synth-lop-back", "Label ceramic seed jars by harvest year", nil)
+	st.S.Entries[eBack.ID] = eBack
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: eBack.ID, Dimension: settle.CorrectionDimensionPlace, All: true,
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-lop", Day: "2026-12-02", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+		t.Fatal(err)
+	}
+
+	ovState := &overview.State{
+		Patterns: map[string]*overview.Pattern{
+			"ov:synth-lop": {
+				ID:          "ov:synth-lop",
+				Facet:       string(entry.Interaction),
+				Kind:        overview.KindPrinciple,
+				Lifecycle:   overview.Core,
+				Text:        "Label ceramic seed jars by harvest year",
+				EvidenceIDs: []string{eBack.ID},
+				Evidence:    3,
+				UpdatedAt:   "2026-12-10",
+			},
+		},
+	}
+	ledState := &ledger.State{
+		Rules: map[string]*ledger.LedgerRule{
+			"lr:synth-lop": {
+				ID:             "lr:synth-lop",
+				Kind:           ledger.KindRule,
+				Status:         ledger.StatusConfirmed,
+				Text:           "Label ceramic seed jars by harvest year",
+				EvidenceIDs:    []string{eBack.ID},
+				EvidenceCount:  3,
+				FirstSeen:      "2026-12-01",
+				LastEvidenceAt: "2026-12-10",
+			},
+		},
+	}
+	pt := &portrait.Portrait{
+		Version:     portrait.CurrentVersion,
+		GeneratedAt: "2026-12-15T00:00:00Z",
+		DataThrough: "2026-12-15",
+		Sections: []portrait.DimensionSection{{
+			Dimension: entry.PortraitDimIdentityStage,
+			Group:     portrait.GroupGeneral,
+			Claims: []portrait.PortraitClaim{{
+				ID:          "pc:synth-lop",
+				Dimension:   entry.PortraitDimIdentityStage,
+				Text:        "Label ceramic seed jars by harvest year",
+				Status:      entry.PortraitStatusConfirmed,
+				SourceKind:  portrait.SourceSelfStatement,
+				Confidence:  portrait.ConfidenceHigh,
+				EvidenceIDs: []string{eBack.ID},
+				UpdatedAt:   "2026-12-10",
+			}},
+		}},
+	}
+
+	runCarriers := func(mode string) ([]byte, []byte, []byte, memsrc.Result) {
+		t.Helper()
+		memsrc.ClearPagePoolCache()
+		in := buildSharedClaimsInput(st.S, dir, mode, nil, nil, false)
+		ovOut := overview.ExitsWithOptions(st.S, ovState, overview.ExitOptions{
+			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
+		})
+		ledOut := ledState.ExportResidentWithOptions(st.S, "2026-12-15", ledger.ExportPolicy{}, ledger.ExportOptions{
+			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
+		})
+		ptOut := pt.ExportViewWithOptions(st.S, portrait.ExportOptions{
+			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
+		})
+		extras := append([]memsrc.Extra{}, ovOut...)
+		extras = append(extras, memsrc.Extra{LedgerItems: ledOut, Portrait: &ptOut})
+		res, _, err := memsrc.HubPageWith(st.S, nil, extras, memsrc.Params{
+			Contribution: memorySourceID, Limit: 50, ResidentBytes: 8192, AsOfDay: "2026-12-15",
+			UnifiedLine: true, ClaimsSource: in.Source,
+		})
+		if err != nil {
+			t.Fatalf("HubPageWith(%s): %v", mode, err)
+		}
+		bOv, _ := json.Marshal(ovOut)
+		bLed, _ := json.Marshal(ledOut)
+		bPt, _ := json.Marshal(ptOut)
+		return bOv, bLed, bPt, res
+	}
+
+	ovOff, ledOff, ptOff, pageOff := runCarriers(curate.ClaimsReadOff)
+	ovShadow, ledShadow, ptShadow, pageShadow := runCarriers(curate.ClaimsReadShadow)
+	if string(ovOff) != string(ovShadow) {
+		t.Fatalf("overview shadow diverged from off:\nshadow: %s\noff:    %s", ovShadow, ovOff)
+	}
+	if string(ledOff) != string(ledShadow) {
+		t.Fatalf("ledger shadow diverged from off:\nshadow: %s\noff:    %s", ledShadow, ledOff)
+	}
+	if string(ptOff) != string(ptShadow) {
+		t.Fatalf("portrait shadow diverged from off:\nshadow: %s\noff:    %s", ptShadow, ptOff)
+	}
+	bPageOff, _ := json.Marshal(pageOff)
+	bPageShadow, _ := json.Marshal(pageShadow)
+	if string(bPageOff) != string(bPageShadow) {
+		t.Fatalf("HubPageWith(ov+ledger+portrait) shadow diverged from off:\nshadow: %s\noff:    %s", bPageShadow, bPageOff)
+	}
+	for label, raw := range map[string]string{
+		"overview": string(ovShadow),
+		"ledger":   string(ledShadow),
+		"portrait": string(ptShadow),
+		"page":     string(bPageShadow),
+	} {
+		if !strings.Contains(raw, "Label ceramic seed jars by harvest year") {
+			t.Fatalf("%s shadow missing hand-written literal text: %s", label, raw)
+		}
+	}
+
+	// Positive control: under "on", HubPageWith filters out the excluded backing
+	// entry across overview, ledger, and portrait items.
+	_, _, _, pageOn := runCarriers(curate.ClaimsReadOn)
+	bPageOn, _ := json.Marshal(pageOn)
+	if strings.Contains(string(bPageOn), "Label ceramic seed jars by harvest year") {
+		t.Fatalf("positive control: HubPageWith(ov+ledger+portrait) under claims_read=on did not filter excluded entry: %s", bPageOn)
+	}
+}

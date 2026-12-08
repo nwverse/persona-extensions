@@ -117,3 +117,48 @@ func TestExitAuditClaimsReadOnZeroContractMismatch(t *testing.T) {
 		t.Fatalf("claims_read=on must yield members_contract_mismatch == 0, got %d (exits=%+v)", onRep.MembersContractMismatch, onRep.Exits)
 	}
 }
+
+// TestExitAuditIndependentContractCatchesMemberBypass verifies that exitaudit
+// derives the contract side independently from Line.Entries while evaluating
+// the exit side from Line.ExitEntries: if an exit flattens or bypasses a class
+// container (passing only the member without the class's user exclusion),
+// MembersContractMismatch MUST be non-zero rather than silently passing.
+func TestExitAuditIndependentContractCatchesMemberBypass(t *testing.T) {
+	leaf := synthEntry("synth-ind-leaf", "Keep kiln vents clear during firing.")
+	leaf.Claims = mustClaimsForEntry(t, leaf,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		[]entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+	)
+	cls := synthEntry("synth-ind-cls", "Kiln venting discipline.")
+	cls.Grain = entry.Class
+	cls.Members = []string{leaf.ID}
+
+	clsNotHere := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     cls.ID,
+		Dimension: settle.CorrectionDimensionActor,
+		Actor:     settle.ActorMain,
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-ind-u", Day: "2026-12-02", N: 1},
+	})
+	brokenLine := Line{
+		ID:          "ov-synth-broken",
+		Text:        cls.Text,
+		Entries:     []string{cls.ID},  // independent contract side owns the class
+		ExitEntries: []string{leaf.ID}, // broken exit dropped class and read member alone
+	}
+	rep := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(brokenLine)},
+		Entries:    entriesOf(leaf, cls),
+		Log:        []settle.ApplicabilityLogEvent{clsNotHere},
+		GroupOf:    settle.DefaultCorrectionGroupID,
+		PerTurn:    PerTurn{List: "legacy", Room: 1400},
+	})
+	if rep.MembersContractMismatch != 1 {
+		t.Fatalf("independent contract side must catch broken exit member bypass: MembersContractMismatch=%d, want 1 (exits=%+v)",
+			rep.MembersContractMismatch, rep.Exits)
+	}
+}

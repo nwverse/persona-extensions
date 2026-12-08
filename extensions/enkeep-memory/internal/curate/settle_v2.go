@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -516,9 +517,32 @@ func EntryToSettleRecordWithClaims(
 	if mode == ClaimsReadOff {
 		return EntryToSettleRecord(e, res), false
 	}
+	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, nil, true, mainSpaceNames, todoClosed)
+	return EntryToSettleRecordWithClaimsSource(e, res, today, mode, src)
+}
+
+// EntryToSettleRecordWithClaimsSource projects e onto a settle.Record using a
+// pre-built ClaimsSource (carrying an O(1) ApplicabilityCorrectionIndex and
+// hot+cold entry lookup). When every claim group is excluded everywhere
+// (FoldForWire.NoSend), the on-mode record carries an exclusive end at today
+// so an excluded-everywhere entry never occupies a current core slot.
+func EntryToSettleRecordWithClaimsSource(
+	e *entry.Entry,
+	res SlotResolution,
+	today, claimsReadMode string,
+	src *exitline.ClaimsSource,
+) (rec settle.Record, vtMismatch bool) {
+	mode := NormalizeClaimsRead(claimsReadMode)
+	if mode == ClaimsReadOff || src == nil || !src.Active() {
+		return EntryToSettleRecord(e, res), false
+	}
 	legacy := EntryToSettleRecord(e, res)
-	reading, ownCorr := ReadStateEntryClaims(st, e, corrLog, mainSpaceNames, todoClosed)
+	reading, ownCorr := ReadStateEntryClaimsWithSource(src, e)
 	claimsVt, _, _ := settle.ClaimsEffectiveValidTime(reading, ownCorr, today)
+	noSend := settle.FoldForWire(reading, ownCorr, today, true).NoSend
+	if noSend && strings.TrimSpace(today) != "" {
+		claimsVt = &entry.ValidTime{T: strings.TrimSpace(today), P: entry.VTPrecDay}
+	}
 	vtMismatch = !validTimeBoundsEqual(e.Vt, claimsVt)
 	if mode == ClaimsReadShadow {
 		return legacy, vtMismatch
@@ -747,10 +771,16 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 	rep.Totals.CorrectionIssues = corrIssues
 
 	claimsMode := c.Config().ClaimsReadMode()
-	var appCorr []settle.ApplicabilityLogEvent
+	var claimsSrc *exitline.ClaimsSource
 	if claimsMode != ClaimsReadOff {
-		if loaded, _, lerr := store.LoadApplicabilityCorrections(c.St.Dir); lerr == nil {
-			appCorr = loaded
+		loaded, issues, ok, lerr := store.LoadApplicabilityCorrectionsStrict(c.St.Dir)
+		if !ok {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, lerr)
+			c.logf("settle_v2: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+			claimsMode = ClaimsReadOff
+		} else {
+			corrIdx := settle.NewApplicabilityCorrectionIndex(loaded)
+			claimsSrc = BuildClaimsSource(c.St.S, ClaimsReadOn, loaded, corrIdx, true, nil, nil)
 		}
 	}
 
@@ -788,7 +818,7 @@ func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, erro
 			slotOrder = append(slotOrder, res.Slot)
 		}
 		g.entries = append(g.entries, e)
-		rec, vtMismatch := EntryToSettleRecordWithClaims(c.St.S, e, res, day, claimsMode, appCorr, nil, nil)
+		rec, vtMismatch := EntryToSettleRecordWithClaimsSource(e, res, day, claimsMode, claimsSrc)
 		if vtMismatch {
 			rep.Totals.ClaimsVtMismatch++
 			rep.ClaimsVtMismatchIDs = append(rep.ClaimsVtMismatchIDs, e.ID)

@@ -625,10 +625,10 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 		}
 	}
 	w := settle.FoldForWire(r, corrections, opts.Now, opts.HubReincluded)
-	return finalizeFoldedWire(id, w, opts, audit)
+	return finalizeFoldedWire(id, r, corrections, w, opts, audit)
 }
 
-func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	if audit != nil {
 		for _, reason := range w.Inexact {
 			audit.addInexact(reason)
@@ -716,6 +716,29 @@ func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOpti
 		return WireFoldResult{
 			NoSend: true,
 			Raw:    w,
+		}
+	}
+	// If the reading carries a user-grade partial exclusion (including member-
+	// inherited exclusions or partial time expiry) that the attached wire block
+	// does not express, omit whole rather than delivering an unenforced entry.
+	if hasPartial, partialReason := settle.ReadingHasUserPartialExclusion(r, corrections, opts.Now); hasPartial {
+		enforced := true
+		switch partialReason {
+		case settle.UserPartialExclusionWhere:
+			enforced = where != nil && (len(where.Excluded) > 0 || where.Mode == settle.WireModeLimited)
+		case settle.UserPartialExclusionWho:
+			enforced = who != nil && who.Mode == settle.WireModeLimited
+		case settle.UserPartialExclusionWhen:
+			enforced = when != nil && when.Mode == settle.WireModeLimited && len(w.Deadlines) == 0
+		}
+		if !enforced {
+			if audit != nil {
+				audit.recordNoSend(id, partialReason)
+			}
+			return WireFoldResult{
+				NoSend: true,
+				Raw:    w,
+			}
 		}
 	}
 
@@ -986,6 +1009,35 @@ func evalWirePoolItem(st *store.State, id string, direct *entry.Entry, backingID
 			where: res.Where,
 			who:   res.Who,
 			when:  res.When,
+		}
+		return
+	}
+	// If claims_read=on and this item could not carry wire triples for any
+	// reason (e.g. a reader withheld per-entry corrections), never let an entry
+	// with user-grade exclusions go out bare without triples.
+	if opts.Source != nil && opts.Source.Active() {
+		rr := exitline.ReadingFromEntriesResolved(memsrcClaimsSource(st, opts.Source), id, backing, opts.Base.claimsContext(id))
+		if rr.PerEntryCorrections {
+			if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, opts.Now); exp || notYet {
+				audit.recordNoSend(id, string(settle.HideExpired))
+				byID[id] = wirePoolAttached{noSend: true}
+				return
+			}
+			w := settle.FoldForWire(rr.Reading, rr.Corrections, opts.Now, opts.HubReincluded)
+			if w.NoSend {
+				reason := w.NoSendReason
+				if reason == "" {
+					reason = WireNoSendFold
+				}
+				audit.recordNoSend(id, reason)
+				byID[id] = wirePoolAttached{noSend: true}
+				return
+			}
+			if hasPartial, reason := settle.ReadingHasUserPartialExclusion(rr.Reading, rr.Corrections, opts.Now); hasPartial {
+				audit.recordNoSend(id, reason)
+				byID[id] = wirePoolAttached{noSend: true}
+				return
+			}
 		}
 	}
 }

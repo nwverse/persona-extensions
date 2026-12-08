@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -68,6 +69,16 @@ type Runner struct {
 	ApplicabilityMerge string
 	ClaimsRead         string
 	StateDir           string
+
+	// Pass-scoped cache populated lazily on first claims lookup within a
+	// weekly/monthly pass so applicability-corrections.jsonl is read and
+	// indexed at most once per pass.
+	passClaimsSt   *store.State
+	passClaimsDir  string
+	passClaimsRaw  string
+	passClaimsMode string
+	passClaimsSrc  *exitline.ClaimsSource
+	passClaimsOK   bool
 }
 
 func (r *Runner) now() time.Time {

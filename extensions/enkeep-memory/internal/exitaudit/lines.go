@@ -174,7 +174,11 @@ func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 	tops := a.liveEntries(ids)
 	contract := settle.MatchClaims(a.membersReading(id, tops), f)
 	judge(r, l, ids, contract)
-	if exit := settle.MatchClaims(a.exitReading(id, self, tops), f); exit.Shown != contract.Shown || exit.Reason != contract.Reason {
+	exitTops := tops
+	if len(l.ExitEntries) > 0 {
+		exitTops = a.liveEntries(l.ExitEntries)
+	}
+	if exit := settle.MatchClaims(a.exitReading(id, self, exitTops), f); exit.Shown != contract.Shown || exit.Reason != contract.Reason {
 		r.ContractMismatch = append(r.ContractMismatch, LineFinding{Line: l.ID, Entries: ids, Detail: "contract=" + gotOf(contract) + " exit=" + gotOf(exit)})
 	}
 	if self != nil {
@@ -201,18 +205,59 @@ func (a *auditor) checkLine(r *ExitReport, l Line, f settle.SessionFacts) {
 	}
 }
 
-// membersReading reads a line from its live members as the contract reads
-// an entry with members (ContractMembers), with the line's own corrections
-// acting on every member.
+// membersReading reads a line independently from state according to the member
+// contract (without delegating to exitline): any member already covered by a
+// class/abstract container in tops is evaluated only under its container with
+// container exclusions intact, and members expand up to two levels deep.
 func (a *auditor) membersReading(id string, tops []*entry.Entry) settle.ClaimsReading {
 	ctx := a.in.Base
 	ctx.ID = id
 	ctx.Corrections = a.corrections(id)
+	contractTops := settle.ContractTopEntries(tops, a.live)
 	if a.useClaims {
 		ctx.MainSpaceNames = settle.NormalizeMainSpaceNames(ctx.MainSpaceNames)
-		return settle.ReadClaimsMembers(settle.BuildContractMembers(tops, a.live, a.corrections, entry.ClaimBirthChannel, true), ctx)
+		return settle.ReadClaimsMembers(a.buildIndependentContractMembers(contractTops), ctx)
 	}
-	return settle.ReadClaimsMembers(ContractMembers(tops, a.live, a.corrections, entry.ClaimBirthChannel), ctx)
+	return settle.ReadClaimsMembers(ContractMembers(contractTops, a.live, a.corrections, entry.ClaimBirthChannel), ctx)
+}
+
+// buildIndependentContractMembers builds the two-level contract member tree
+// independently from state entries for the audit's contract side (never sharing
+// exitline's reading path) so members_contract_mismatch genuinely checks the
+// exit against the state-derived member contract.
+func (a *auditor) buildIndependentContractMembers(tops []*entry.Entry) []settle.ClaimsMember {
+	const maxDepth = 2
+	var build func(e *entry.Entry, depth int) settle.ClaimsMember
+	build = func(e *entry.Entry, depth int) settle.ClaimsMember {
+		m := settle.ClaimsMember{Corrections: a.corrections(e.ID)}
+		if !hasMembers(e) {
+			m.Entry = e
+			m.Born = entry.ClaimBirthChannel(e)
+			m.Claims = e.Claims
+			return m
+		}
+		if depth < maxDepth {
+			seen := map[string]bool{strings.TrimSpace(e.ID): true}
+			for _, mid := range e.Members {
+				mid = strings.TrimSpace(mid)
+				if mid == "" || seen[mid] {
+					continue
+				}
+				seen[mid] = true
+				if child := a.live(mid); child != nil {
+					m.Members = append(m.Members, build(child, depth+1))
+				}
+			}
+		}
+		return m
+	}
+	out := make([]settle.ClaimsMember, 0, len(tops))
+	for _, e := range tops {
+		if e != nil {
+			out = append(out, build(e, 1))
+		}
+	}
+	return out
 }
 
 // ContractMembers builds the members settle.ReadClaimsMembers reads for a
@@ -224,15 +269,16 @@ func ContractMembers(tops []*entry.Entry, live func(string) *entry.Entry, correc
 }
 
 // exitReading is the line read as the exits read it: when claims_read is on,
-// exits resolve members through exitline.ReadingFromEntriesResolved (the same
-// shared contract builder, bringing members_contract_mismatch to zero); when
-// off, the pre-wiring exit model is preserved byte-identically.
+// exits resolve members through exitline.ReadingFromEntriesResolved using the
+// exit's own backing list (ExitEntries when supplied); when off, the
+// pre-wiring exit model is preserved byte-identically.
 func (a *auditor) exitReading(id string, self *entry.Entry, tops []*entry.Entry) settle.ClaimsReading {
 	if a.useClaims {
 		src := &exitline.ClaimsSource{
 			Mode:              exitline.ClaimsReadOn,
 			Lookup:            a.live,
 			Corrections:       a.in.Log,
+			CorrectionIndex:   a.corrIdx,
 			CorrectionsLoaded: true,
 			GroupOf:           a.in.GroupOf,
 			KnownProjects:     a.in.Base.KnownProjects,

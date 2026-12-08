@@ -56,12 +56,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// applicabilityImportGroupOf maps an entry id to its same-text group key.
-// Each entry is its own group; a caller that groups entries differently
-// replaces this function, and the log format does not change. The key is
-// opaque: nothing here assumes or parses any id format.
-var applicabilityImportGroupOf = func(id string) string { return strings.TrimSpace(id) }
-
 // applicabilityImportNow is the clock for the at field and the default
 // matching day; tests replace it.
 var applicabilityImportNow = time.Now
@@ -110,6 +104,7 @@ type applicabilityImportExpectRow struct {
 
 type applicabilityImportOpts struct {
 	StateDir     string
+	ConfigPath   string
 	InputPath    string
 	ExpectPath   string
 	DryRun       bool
@@ -186,6 +181,7 @@ func applicabilityImportCmd(args []string) error {
 	fs := flag.NewFlagSet("applicability-import", flag.ContinueOnError)
 	var o applicabilityImportOpts
 	fs.StringVar(&o.StateDir, "state", "", "extension data directory (state.json and the applicability logs)")
+	fs.StringVar(&o.ConfigPath, "config", "", "optional extension config JSON file (default: <state>/config.json when present; ENKEEP_CLAIMS_READ overrides)")
 	fs.StringVar(&o.InputPath, "in", "", "local input file: {\"events\":[...],\"pairs\":[...]}")
 	fs.StringVar(&o.ExpectPath, "expect", "", "optional expectation file: {\"entries\":[{\"entry\":...,\"main\":\"shown|hidden\",\"cite\":bool}]}")
 	fs.BoolVar(&o.Apply, "apply", false, "write the batch or the revoke (without it the command only reports)")
@@ -372,8 +368,12 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 			expectLabel[id] = row.Label
 		}
 	}
+	claimsRead, _, err := resolveOfflineClaimsRead(dir, o.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
 	for id := range st.Entries {
-		if touched[settle.ApplicabilityGroupOf(id, applicabilityImportGroupOf)] {
+		if touched[settle.ApplicabilityGroupOf(id, settle.DefaultCorrectionGroupID)] {
 			targets[id] = true
 		}
 	}
@@ -383,17 +383,21 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 	}
 	sort.Strings(ids)
 	results := map[string]applicabilityMainResult{}
+	beforeClaims := buildSharedClaimsInputFromLog(st, claimsRead, existing, nil, nil)
+	afterClaims := buildSharedClaimsInputFromLog(st, claimsRead, after, nil, nil)
+	beforeIdx := settle.NewApplicabilityCorrectionIndex(existing)
+	afterIdx := settle.NewApplicabilityCorrectionIndex(after)
 	for _, id := range ids {
 		e := st.Entries[id]
 		if e == nil {
 			continue
 		}
-		before := applicabilityMainMatchInState(st, e, existing, o.LegacyGlobal, day)
-		aft := applicabilityMainMatchInState(st, e, after, o.LegacyGlobal, day)
+		before := applicabilityMainMatchIndexed(e, beforeClaims, beforeIdx, o.LegacyGlobal, day, claimsRead)
+		aft := applicabilityMainMatchIndexed(e, afterClaims, afterIdx, o.LegacyGlobal, day, claimsRead)
 		results[id] = aft
 		label := expectLabel[id]
 		rep.Entries = append(rep.Entries, applicabilityImportEntryRow{
-			Entry: id, Label: label, Group: settle.ApplicabilityGroupOf(id, applicabilityImportGroupOf),
+			Entry: id, Label: label, Group: settle.ApplicabilityGroupOf(id, settle.DefaultCorrectionGroupID),
 			Before: before, After: aft, Changed: before != aft,
 		})
 		if before.Shown && !aft.Shown {
@@ -482,19 +486,35 @@ func applicabilityMainMatch(e *entry.Entry, log []settle.ApplicabilityLogEvent, 
 }
 
 func applicabilityMainMatchInState(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day string) applicabilityMainResult {
+	return applicabilityMainMatchInStateWithMode(st, e, log, legacyGlobal, day, (curate.Config{}).ClaimsReadMode())
+}
+
+func applicabilityMainMatchInStateWithMode(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
+	claimsIn := buildSharedClaimsInputFromLog(st, claimsRead, log, nil, nil)
+	idx := settle.NewApplicabilityCorrectionIndex(log)
+	return applicabilityMainMatchIndexed(e, claimsIn, idx, legacyGlobal, day, claimsRead)
+}
+
+func applicabilityMainMatchIndexed(e *entry.Entry, claimsIn sharedClaimsInput, idx *settle.ApplicabilityCorrectionIndex, legacyGlobal bool, day, claimsRead string) applicabilityMainResult {
 	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
 		Actor:            settle.ActorMain,
 		Now:              day,
 	}
-	if (curate.Config{}).ClaimsReadMode() == curate.ClaimsReadOn {
-		claimsIn := buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, log, nil, nil)
+	if curate.NormalizeClaimsRead(claimsRead) == curate.ClaimsReadOn {
 		res := exitline.ReadingFromEntriesResolved(claimsIn.Source, e.ID, []*entry.Entry{e}, claimsIn.Base)
 		m := settle.MatchClaims(res.Reading, mainSess)
 		return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
 	}
-	corr, _ := settle.SelectApplicabilityCorrections(log, e.ID, applicabilityImportGroupOf)
+	sel, _ := idx.Select(e.ID, settle.DefaultCorrectionGroupID)
+	var corr []settle.ApplicabilityCorrection
+	if len(sel) > 0 {
+		corr = make([]settle.ApplicabilityCorrection, len(sel))
+		for i, c := range sel {
+			corr[i] = c.Event
+		}
+	}
 	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal || e.ScopeDefaulted, corr, nil))
 	m := settle.Match(app, mainSess)
 	return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
@@ -590,7 +610,7 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 		ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At:        at,
 			Type:      in.Type,
-			Group:     settle.ApplicabilityGroupOf(entryID, applicabilityImportGroupOf),
+			Group:     settle.ApplicabilityGroupOf(entryID, settle.DefaultCorrectionGroupID),
 			Dimension: in.Dimension,
 			Place:     in.Place,
 			Actor:     in.Actor,
@@ -640,8 +660,8 @@ func buildApplicabilityBatch(spec applicabilityImportInput, at string, existing 
 		pr := store.FinalizeApplicabilityPairEvent(store.ApplicabilityPairEvent{
 			At:     at,
 			Type:   store.ApplicabilityPairType,
-			A:      settle.ApplicabilityGroupOf(a, applicabilityImportGroupOf),
-			B:      settle.ApplicabilityGroupOf(b, applicabilityImportGroupOf),
+			A:      settle.ApplicabilityGroupOf(a, settle.DefaultCorrectionGroupID),
+			B:      settle.ApplicabilityGroupOf(b, settle.DefaultCorrectionGroupID),
 			By:     in.By,
 			Basis:  in.Basis,
 			Reason: strings.TrimSpace(in.Reason),

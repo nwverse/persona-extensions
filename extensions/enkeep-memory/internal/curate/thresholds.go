@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -237,7 +238,11 @@ func SettleWithMode(s *store.State, e *entry.Entry, t Tally, today, mode string)
 // when claimsReadMode is "on": an entry retires for time expiry only when every
 // live claim group is past its end across every counting session. When
 // claimsReadMode is "off" or "shadow", it delegates unchanged to SettleWithMode
-// so behavior stays byte-identical.
+// SettleWithClaims settles e using per-group claims reading when
+// claimsReadMode is "on" (delegating to SettleWithClaimsSource through the
+// shared exitline.ReadingFromEntriesResolved entry point). When
+// claimsReadMode is "off" or "shadow", SettleWithMode runs unchanged so
+// behavior stays byte-identical.
 func SettleWithClaims(
 	s *store.State,
 	e *entry.Entry,
@@ -250,14 +255,30 @@ func SettleWithClaims(
 	if NormalizeClaimsRead(claimsReadMode) != ClaimsReadOn {
 		return SettleWithMode(s, e, t, today, mergeMode)
 	}
+	src := BuildClaimsSource(s, ClaimsReadOn, corrLog, nil, true, mainSpaceNames, todoClosed)
+	return SettleWithClaimsSource(s, e, t, today, mergeMode, src)
+}
+
+// SettleWithClaimsSource settles e using a pre-built ClaimsSource (carrying a
+// pass-level O(1) ApplicabilityCorrectionIndex and hot+cold entry lookup).
+func SettleWithClaimsSource(
+	s *store.State,
+	e *entry.Entry,
+	t Tally,
+	today, mergeMode string,
+	src *exitline.ClaimsSource,
+) (Decision, bool) {
+	if src == nil || !src.Active() {
+		return SettleWithMode(s, e, t, today, mergeMode)
+	}
 	if e.Status == entry.Retired || e.Deleted || e.MergedInto != "" {
 		return Decision{e.Status, "not live"}, false
 	}
 	if EntryAllHistoryEvidence(e) {
-		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the slot settler path"}, false
 	}
 	if today != "" {
-		r, corr := ReadStateEntryClaims(s, e, corrLog, mainSpaceNames, todoClosed)
+		r, corr := ReadStateEntryClaimsWithSource(src, e)
 		if _, expired, notYetStarted := settle.ClaimsEffectiveValidTime(r, corr, today); expired {
 			return Decision{Status: entry.Retired, Why: "all claim groups expired"}, false
 		} else if notYetStarted {

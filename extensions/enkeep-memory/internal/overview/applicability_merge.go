@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	settlepkg "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -90,24 +91,8 @@ func resolveApplicabilityMerge(configured string) string {
 	return NormalizeApplicabilityMerge(configured)
 }
 
-// exitClaimsRead is the configured claims_read mode for overview promotion and
-// shadow telemetry; ENKEEP_CLAIMS_READ overrides it.
-var exitClaimsRead atomic.Value
-
-// SetExitClaimsRead records the configured claims_read mode for package overview.
-func SetExitClaimsRead(mode string) {
-	exitClaimsRead.Store(curate.NormalizeClaimsRead(mode))
-}
-
 func resolveClaimsRead(configured string) string {
-	if env := strings.TrimSpace(os.Getenv(curate.ClaimsReadEnv)); env != "" {
-		return curate.NormalizeClaimsRead(env)
-	}
-	if strings.TrimSpace(configured) != "" {
-		return curate.NormalizeClaimsRead(configured)
-	}
-	v, _ := exitClaimsRead.Load().(string)
-	return curate.NormalizeClaimsRead(v)
+	return (curate.Config{ClaimsRead: configured}).ClaimsReadMode()
 }
 
 func (r *Runner) claimsReadMode() string {
@@ -117,15 +102,50 @@ func (r *Runner) claimsReadMode() string {
 	return resolveClaimsRead(r.ClaimsRead)
 }
 
-func loadOverviewCorrections(dir, claimsMode string) []settlepkg.ApplicabilityLogEvent {
-	if claimsMode == curate.ClaimsReadOff || strings.TrimSpace(dir) == "" {
-		return nil
+// passClaimsSource returns the fail-closed claims mode and O(1) indexed source
+// for this runner pass, loading applicability-corrections.jsonl at most once
+// per (state, stateDir, rawMode) on the pass-scoped Runner copy.
+func (r *Runner) passClaimsSource(st *store.State) (string, *exitline.ClaimsSource) {
+	if r == nil {
+		return loadOverviewClaimsSource(st, "", resolveClaimsRead(""), nil)
 	}
-	loaded, _, err := store.LoadApplicabilityCorrections(dir)
-	if err != nil {
-		return nil
+	raw := r.claimsReadMode()
+	if r.passClaimsOK && r.passClaimsSt == st && r.passClaimsDir == r.StateDir && r.passClaimsRaw == raw {
+		return r.passClaimsMode, r.passClaimsSrc
 	}
-	return loaded
+	mode, src := loadOverviewClaimsSource(st, r.StateDir, raw, r.logf)
+	r.passClaimsSt = st
+	r.passClaimsDir = r.StateDir
+	r.passClaimsRaw = raw
+	r.passClaimsMode = mode
+	r.passClaimsSrc = src
+	r.passClaimsOK = true
+	return mode, src
+}
+
+// loadOverviewClaimsSource loads applicability-corrections.jsonl fail-closed
+// once per overview pass and builds an O(1) indexed ClaimsSource. On any read
+// error or malformed/truncated/stopped line, it logs a sanitized warning and
+// falls back to claims_read=off for this pass so promotion never acts on a
+// partial log.
+func loadOverviewClaimsSource(st *store.State, dir, claimsMode string, logf func(string, ...any)) (string, *exitline.ClaimsSource) {
+	mode := curate.NormalizeClaimsRead(claimsMode)
+	if mode == curate.ClaimsReadOff {
+		return curate.ClaimsReadOff, nil
+	}
+	if strings.TrimSpace(dir) == "" {
+		return mode, curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+	}
+	loaded, issues, ok, err := store.LoadApplicabilityCorrectionsStrict(dir)
+	if !ok {
+		if logf != nil {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, err)
+			logf("enkeep-memory: overview: applicability-corrections.jsonl unreadable (issues=%d stopped=%t reason=%s); falling back to claims_read=off", cnt, stopped, reason)
+		}
+		return curate.ClaimsReadOff, nil
+	}
+	corrIdx := settlepkg.NewApplicabilityCorrectionIndex(loaded)
+	return mode, curate.BuildClaimsSource(st, curate.ClaimsReadOn, loaded, corrIdx, true, nil, nil)
 }
 
 func (r *Runner) applicabilityMergeMode() string {
@@ -361,14 +381,18 @@ func entryPlaceUnlimitedLegacy(st *store.State, e *entry.Entry) bool {
 	return settlepkg.ComputeApplicability(in).Place.Value == settlepkg.TriUnlimited
 }
 
-// entryPlaceUnlimitedClaims reads e through per-group claims reading
-// (curate.ReadStateEntryClaims): an entry counts as unlimited in place when at
-// least one live claim group reads as TriUnlimited (a valid birth-channel
-// global or direct-stated global; a direct-stated rule limited to a concrete
-// workspace reads as TriLimited and does not count as unlimited). It also
-// returns any dropped member-level widening event IDs (no raw text).
-func entryPlaceUnlimitedClaims(st *store.State, e *entry.Entry, corrLog []settlepkg.ApplicabilityLogEvent) (bool, []string) {
-	reading, _ := curate.ReadStateEntryClaims(st, e, corrLog, nil, nil)
+// entryPlaceUnlimitedClaims reads e through the single shared
+// exitline.ReadingFromEntriesResolved entry point via curate.ReadStateEntryClaimsWithSource:
+// an entry counts as unlimited in place when at least one live claim group
+// reads as TriUnlimited (a valid birth-channel global or direct-stated global;
+// a direct-stated rule limited to a concrete workspace reads as TriLimited and
+// does not count as unlimited). It also returns any dropped member-level
+// widening event IDs (no raw text).
+func entryPlaceUnlimitedClaims(st *store.State, e *entry.Entry, src *exitline.ClaimsSource) (bool, []string) {
+	if src == nil {
+		src = curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+	}
+	reading, _ := curate.ReadStateEntryClaimsWithSource(src, e)
 	unlimited := false
 	for _, g := range reading.Groups {
 		if g.App.Place.Value == settlepkg.TriUnlimited {
@@ -379,41 +403,23 @@ func entryPlaceUnlimitedClaims(st *store.State, e *entry.Entry, corrLog []settle
 	return unlimited, reading.MemberWidensDropped
 }
 
-// entryPlaceUnlimited asks the shared applicability calculation whether the
-// entry's place is unlimited. When claims_read is "on", per-group claims
-// reading is used; when "off" or "shadow", legacy entry-level calculation runs
-// byte-identically.
-func entryPlaceUnlimited(st *store.State, e *entry.Entry) bool {
-	if resolveClaimsRead("") == curate.ClaimsReadOn {
-		ok, _ := entryPlaceUnlimitedClaims(st, e, nil)
-		return ok
-	}
-	return entryPlaceUnlimitedLegacy(st, e)
-}
-
-// patternHasExplicitUnlimitedPlace is true only when every live, non-history
-// backing entry is unlimited in place by the active applicability calculation.
-func patternHasExplicitUnlimitedPlace(st *store.State, ids []string) bool {
-	ok, _ := patternHasExplicitUnlimitedPlaceWithMode(st, ids, resolveClaimsRead(""), nil)
-	return ok
-}
-
-func patternHasExplicitUnlimitedPlaceWithMode(st *store.State, ids []string, claimsMode string, corrLog []settlepkg.ApplicabilityLogEvent) (bool, []string) {
+func patternHasExplicitUnlimitedPlaceWithMode(st *store.State, ids []string, claimsMode string, claimsSrc *exitline.ClaimsSource) (bool, []string) {
 	if st == nil {
 		return false, nil
 	}
 	useClaims := curate.NormalizeClaimsRead(claimsMode) == curate.ClaimsReadOn
+	lookup := store.EntryLookup(st)
 	seen := 0
 	allUnlimited := true
 	var dropped []string
 	for _, id := range ids {
-		e := st.Entries[id]
+		e := lookup(id)
 		if e == nil || !e.Live() || entryAllHistoryEvidence(e) {
 			continue
 		}
 		seen++
 		if useClaims {
-			ok, w := entryPlaceUnlimitedClaims(st, e, corrLog)
+			ok, w := entryPlaceUnlimitedClaims(st, e, claimsSrc)
 			if len(w) > 0 {
 				dropped = append(dropped, w...)
 			}
@@ -999,18 +1005,21 @@ func (x *overviewShadow) avoided(action string, ids ...string) {
 }
 
 // OverviewShadowSnapshot is one line of applicability-merge-shadow-overview.jsonl:
-// what the tightened rules would do differently in one pass, as sets of
-// pattern ids (no user text). Counts are the sizes of those sets.
+// what the tightened rules or claims_read would do differently in one pass, as
+// sets of pattern/event ids (no user text). SourceSwitch distinguishes which
+// shadow switch produced the record so applicability_merge and claims_read
+// metrics are never mixed when only one switch is active.
 type OverviewShadowSnapshot struct {
-	At                     string              `json:"at"`
-	Pass                   string              `json:"pass"`
-	Period                 string              `json:"period,omitempty"`
-	NewBlocked             []string            `json:"new_patterns_blocked,omitempty"`
-	NewBlockedByBypass     map[string][]string `json:"new_patterns_blocked_by_legacy_bypass,omitempty"`
-	NewBlockedBySource     map[string][]string `json:"new_patterns_blocked_by_source_class,omitempty"`
-	NewPassedOldBlocked    []string            `json:"new_gate_passes_old_gate_blocks,omitempty"`
-	ExistingUsedFlagged    []string            `json:"existing_used_patterns_flagged,omitempty"`
-	MutationsAvoided       map[string][]string `json:"mutations_avoided,omitempty"`
+	At                       string              `json:"at"`
+	Pass                     string              `json:"pass"`
+	Period                   string              `json:"period,omitempty"`
+	SourceSwitch             string              `json:"source_switch,omitempty"`
+	NewBlocked               []string            `json:"new_patterns_blocked,omitempty"`
+	NewBlockedByBypass       map[string][]string `json:"new_patterns_blocked_by_legacy_bypass,omitempty"`
+	NewBlockedBySource       map[string][]string `json:"new_patterns_blocked_by_source_class,omitempty"`
+	NewPassedOldBlocked      []string            `json:"new_gate_passes_old_gate_blocks,omitempty"`
+	ExistingUsedFlagged      []string            `json:"existing_used_patterns_flagged,omitempty"`
+	MutationsAvoided         map[string][]string `json:"mutations_avoided,omitempty"`
 	ContractToOpsRunbook     []string            `json:"contract_to_ops_runbook,omitempty"`
 	ProfileCoreTypedAsRule   []string            `json:"profile_core_identity_typed_as_rule,omitempty"`
 	ClaimsReadUnlimitedDiffs []string            `json:"claims_read_unlimited_diffs,omitempty"`
@@ -1018,51 +1027,68 @@ type OverviewShadowSnapshot struct {
 	Counts                   map[string]int      `json:"counts"`
 }
 
-// shadowSnapshot compares the end state s of one pass with which patterns were
-// used at its start.
-func shadowSnapshot(st *store.State, s *State, startUsed map[string]bool, x *overviewShadow, pass, period, at, cutoff string) OverviewShadowSnapshot {
-	return shadowSnapshotWithClaims(st, s, startUsed, x, pass, period, at, cutoff, resolveClaimsRead(""), nil)
-}
-
-func shadowSnapshotWithClaims(st *store.State, s *State, startUsed map[string]bool, x *overviewShadow, pass, period, at, cutoff, claimsMode string, corrLog []settlepkg.ApplicabilityLogEvent) OverviewShadowSnapshot {
-	mode := curate.NormalizeClaimsRead(claimsMode)
-	snap := OverviewShadowSnapshot{At: at, Pass: pass, Period: period,
-		NewBlockedByBypass: map[string][]string{}, NewBlockedBySource: map[string][]string{}, Counts: map[string]int{}}
+func shadowSnapshotWithClaims(st *store.State, s *State, startUsed map[string]bool, x *overviewShadow, pass, period, at, cutoff, mergeMode, claimsMode string, claimsSrc *exitline.ClaimsSource) OverviewShadowSnapshot {
+	includeMerge := NormalizeApplicabilityMerge(mergeMode) == ApplicabilityMergeShadow
+	includeClaims := curate.NormalizeClaimsRead(claimsMode) != curate.ClaimsReadOff
+	var sourceSwitch string
+	switch {
+	case includeMerge && includeClaims:
+		sourceSwitch = "applicability_merge+claims_read"
+	case includeMerge:
+		sourceSwitch = "applicability_merge"
+	case includeClaims:
+		sourceSwitch = "claims_read"
+	}
+	snap := OverviewShadowSnapshot{At: at, Pass: pass, Period: period, SourceSwitch: sourceSwitch, Counts: map[string]int{}}
+	if includeMerge {
+		snap.NewBlockedByBypass = map[string][]string{}
+		snap.NewBlockedBySource = map[string][]string{}
+	}
 	var memberWidens map[string][]string
-	if mode != curate.ClaimsReadOff {
+	if includeClaims {
 		memberWidens = map[string][]string{}
+		if claimsSrc == nil {
+			claimsSrc = curate.BuildClaimsSource(st, curate.ClaimsReadOn, nil, nil, true, nil, nil)
+		}
 	}
 	for _, p := range s.Sorted(nil) {
 		if p.Lifecycle == Retired {
 			continue
 		}
-		sg, _, live := evaluateScopedGateWithClaims(st, p, cutoff, claimsMode, corrLog)
-		switch {
-		case p.Used() && startUsed[p.ID]:
-			if sg != "" {
-				snap.ExistingUsedFlagged = append(snap.ExistingUsedFlagged, p.ID)
+		var live []string
+		if includeMerge {
+			var sg string
+			sg, _, live = evaluateScopedGateWithClaims(st, p, cutoff, claimsMode, claimsSrc)
+			switch {
+			case p.Used() && startUsed[p.ID]:
+				if sg != "" {
+					snap.ExistingUsedFlagged = append(snap.ExistingUsedFlagged, p.ID)
+				}
+			case p.Used():
+				if sg != "" {
+					snap.NewBlocked = append(snap.NewBlocked, p.ID)
+					b := classifyLegacyBypassReason(st, p, live, count(st, live, cutoff))
+					snap.NewBlockedByBypass[b] = append(snap.NewBlockedByBypass[b], p.ID)
+					c := classifyPatternSourceClass(st, live)
+					snap.NewBlockedBySource[c] = append(snap.NewBlockedBySource[c], p.ID)
+				}
 			}
-		case p.Used():
-			if sg != "" {
-				snap.NewBlocked = append(snap.NewBlocked, p.ID)
-				b := classifyLegacyBypassReason(st, p, live, count(st, live, cutoff))
-				snap.NewBlockedByBypass[b] = append(snap.NewBlockedByBypass[b], p.ID)
-				c := classifyPatternSourceClass(st, live)
-				snap.NewBlockedBySource[c] = append(snap.NewBlockedBySource[c], p.ID)
+			if p.Gate != "" && sg == "" {
+				snap.NewPassedOldBlocked = append(snap.NewPassedOldBlocked, p.ID)
 			}
+			if x != nil && x.contracts[p.ID] && p.IsOpsRunbook() {
+				snap.ContractToOpsRunbook = append(snap.ContractToOpsRunbook, p.ID)
+			}
+			if p.IsProfileCore() && strings.EqualFold(strings.TrimSpace(p.RuleType), "identity") && !profileCoreFactClass(st, live) {
+				snap.ProfileCoreTypedAsRule = append(snap.ProfileCoreTypedAsRule, p.ID)
+			}
+		} else if includeClaims {
+			ids := followMerges(st, p.EvidenceIDs)
+			live = scopedLive(st, p, ids)
 		}
-		if p.Gate != "" && sg == "" {
-			snap.NewPassedOldBlocked = append(snap.NewPassedOldBlocked, p.ID)
-		}
-		if x != nil && x.contracts[p.ID] && p.IsOpsRunbook() {
-			snap.ContractToOpsRunbook = append(snap.ContractToOpsRunbook, p.ID)
-		}
-		if p.IsProfileCore() && strings.EqualFold(strings.TrimSpace(p.RuleType), "identity") && !profileCoreFactClass(st, live) {
-			snap.ProfileCoreTypedAsRule = append(snap.ProfileCoreTypedAsRule, p.ID)
-		}
-		if mode != curate.ClaimsReadOff {
+		if includeClaims {
 			legUnlim, _ := patternHasExplicitUnlimitedPlaceWithMode(st, live, curate.ClaimsReadOff, nil)
-			claimsUnlim, dropped := patternHasExplicitUnlimitedPlaceWithMode(st, live, curate.ClaimsReadOn, corrLog)
+			claimsUnlim, dropped := patternHasExplicitUnlimitedPlaceWithMode(st, live, curate.ClaimsReadOn, claimsSrc)
 			if legUnlim != claimsUnlim {
 				snap.ClaimsReadUnlimitedDiffs = append(snap.ClaimsReadUnlimitedDiffs, p.ID)
 			}
@@ -1071,27 +1097,27 @@ func shadowSnapshotWithClaims(st *store.State, s *State, startUsed map[string]bo
 			}
 		}
 	}
-	if x != nil {
-		if len(x.mutations) > 0 {
+	if includeMerge {
+		if x != nil && len(x.mutations) > 0 {
 			snap.MutationsAvoided = map[string][]string{}
 			for k, v := range x.mutations {
 				snap.MutationsAvoided[k] = sortedUnique(v)
 				snap.Counts["mutations_avoided_"+k] = len(snap.MutationsAvoided[k])
 			}
 		}
+		for k, v := range snap.NewBlockedByBypass {
+			snap.Counts["new_blocked_by_bypass_"+k] = len(v)
+		}
+		for k, v := range snap.NewBlockedBySource {
+			snap.Counts["new_blocked_by_source_"+k] = len(v)
+		}
+		snap.Counts["new_patterns_blocked"] = len(snap.NewBlocked)
+		snap.Counts["new_gate_passes_old_gate_blocks"] = len(snap.NewPassedOldBlocked)
+		snap.Counts["existing_used_patterns_flagged"] = len(snap.ExistingUsedFlagged)
+		snap.Counts["contract_to_ops_runbook"] = len(snap.ContractToOpsRunbook)
+		snap.Counts["profile_core_identity_typed_as_rule"] = len(snap.ProfileCoreTypedAsRule)
 	}
-	for k, v := range snap.NewBlockedByBypass {
-		snap.Counts["new_blocked_by_bypass_"+k] = len(v)
-	}
-	for k, v := range snap.NewBlockedBySource {
-		snap.Counts["new_blocked_by_source_"+k] = len(v)
-	}
-	snap.Counts["new_patterns_blocked"] = len(snap.NewBlocked)
-	snap.Counts["new_gate_passes_old_gate_blocks"] = len(snap.NewPassedOldBlocked)
-	snap.Counts["existing_used_patterns_flagged"] = len(snap.ExistingUsedFlagged)
-	snap.Counts["contract_to_ops_runbook"] = len(snap.ContractToOpsRunbook)
-	snap.Counts["profile_core_identity_typed_as_rule"] = len(snap.ProfileCoreTypedAsRule)
-	if mode != curate.ClaimsReadOff {
+	if includeClaims {
 		if len(memberWidens) > 0 {
 			snap.MemberWidensDropped = memberWidens
 		}

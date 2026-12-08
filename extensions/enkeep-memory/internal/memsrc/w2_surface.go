@@ -542,9 +542,6 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			if skipBase(ci.id()) {
 				continue
 			}
-			if ci.cx == nil && wireState == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
-				continue
-			}
 			ent := entryOfCompact(st, ci)
 			if wireState != nil {
 				var keep bool
@@ -567,9 +564,6 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			}
 			ci := base.items[i]
 			if skipBase(ci.id()) {
-				continue
-			}
-			if ci.cx == nil && wireState == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
 				continue
 			}
 			ent := entryOfCompact(st, ci)

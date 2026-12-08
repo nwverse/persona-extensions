@@ -11,7 +11,6 @@ import (
 )
 
 func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
-	t.Cleanup(func() { SetClaimsRead(ClaimsReadOff) })
 	t.Setenv(ClaimsReadEnv, "")
 
 	evA := []entry.Evidence{{
@@ -236,5 +235,149 @@ func TestFormatLinesAuditStatsZeroRawText(t *testing.T) {
 	}
 	if strings.Contains(string(raw), sentinel) {
 		t.Fatalf("AuditStats JSON leaked raw text: %s", raw)
+	}
+}
+
+// TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass proves both:
+//  1. Pre-fix counterexample: passing a flattened [class, member] list directly
+//     to settle.BuildContractMembers leaves member as a top-level entry without
+//     class-level user exclusions, so MatchClaims at the excluded project returns
+//     Shown=true (bypassing the user exclusion).
+//  2. Fixed behavior: exitline.ReadingFromEntriesResolved contracts [class, member]
+//     via settle.ContractTopEntries so the class owns its member with class-level
+//     corrections intact, and MatchClaims at the excluded project returns Shown=false.
+func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T) {
+	evM := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-r7-m", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Authority: entry.AuthDirectSelfStatement,
+	}}
+	cM := entry.NewClaims()
+	obsM, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-r7-m", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cM.Observe(obsM); err != nil {
+		t.Fatal(err)
+	}
+	cM.SetSeen(evM)
+
+	member := &entry.Entry{
+		ID: "synth-r7-m1", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic member rule.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, Evidence: evM, Claims: cM,
+	}
+	cls := &entry.Entry{
+		ID: "synth-r7-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic class rule.",
+		Members: []string{member.ID},
+	}
+	lookup := func(id string) *entry.Entry {
+		switch id {
+		case cls.ID:
+			return cls
+		case member.ID:
+			return member
+		}
+		return nil
+	}
+	clsNotHere := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     cls.ID,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-r7-u", Day: "2026-12-02", N: 1},
+	})
+	compostSess := settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		Actor: settle.ActorWorker,
+		Now:   "2026-12-15",
+	}
+
+	// Counterexample (pre-fix flattened [cls, member] without ContractTopEntries):
+	unpruned := settle.BuildContractMembers([]*entry.Entry{cls, member}, lookup, func(id string) []settle.ClaimsCorrection {
+		c, _ := settle.SelectClaimsCorrections([]settle.ApplicabilityLogEvent{clsNotHere}, id, settle.DefaultCorrectionGroupID)
+		return c
+	})
+	rFlattened := settle.ReadClaimsMembers(unpruned, settle.ClaimsContext{ID: "ov-synth-r7"})
+	mrFlattened := settle.MatchClaims(rFlattened, compostSess)
+	if !mrFlattened.Shown {
+		t.Fatalf("counterexample precondition failed: unpruned flattened [cls, member] should bypass class exclusion (Shown=true), got %+v", mrFlattened)
+	}
+
+	// Fixed path: ReadingFromEntriesResolved contracts [cls, member] -> [cls]
+	// before building contract members, honoring class exclusion at project-compost.
+	corrIdx := settle.NewApplicabilityCorrectionIndex([]settle.ApplicabilityLogEvent{clsNotHere})
+	src := &ClaimsSource{
+		Mode:              ClaimsReadOn,
+		Lookup:            lookup,
+		Corrections:       []settle.ApplicabilityLogEvent{clsNotHere},
+		CorrectionIndex:   corrIdx,
+		CorrectionsLoaded: true,
+	}
+	rr := ReadingFromEntriesResolved(src, "ov-synth-r7", []*entry.Entry{cls, member}, settle.ClaimsContext{})
+	if !rr.PerEntryCorrections {
+		t.Fatal("expected PerEntryCorrections=true")
+	}
+	mrFixed := settle.MatchClaims(rr.Reading, compostSess)
+	if mrFixed.Shown || mrFixed.Reason != "place_corrected" {
+		t.Fatalf("fixed ReadingFromEntriesResolved on [cls, member] = %+v, want Shown=false Reason=place_corrected", mrFixed)
+	}
+}
+
+func TestReadingFromEntriesResolvedDefaultGroupSplitSibling(t *testing.T) {
+	ev := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-ap2", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
+		Authority: entry.AuthDirectSelfStatement,
+	}}
+	c := entry.NewClaims()
+	obs, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-ap2", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Observe(obs); err != nil {
+		t.Fatal(err)
+	}
+	c.SetSeen(ev)
+	sibling := &entry.Entry{
+		ID: "synth-base-ap2", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic split sibling rule.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, Evidence: ev, Claims: c,
+	}
+	evNotHere := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Group:     "synth-base",
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-ap2-u", Day: "2026-12-02", N: 1},
+	})
+	src := &ClaimsSource{
+		Mode: ClaimsReadOn,
+		Lookup: func(id string) *entry.Entry {
+			if id == sibling.ID {
+				return sibling
+			}
+			return nil
+		},
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex([]settle.ApplicabilityLogEvent{evNotHere}),
+		CorrectionsLoaded: true,
+		// GroupOf intentionally nil to verify DefaultCorrectionGroupID fallback.
+	}
+	rr := ReadingFromEntriesResolved(src, sibling.ID, []*entry.Entry{sibling}, settle.ClaimsContext{})
+	if len(rr.Corrections) != 1 || rr.Corrections[0].Event.ID != evNotHere.ID {
+		t.Fatalf("split sibling corrections = %+v, want [%s]", rr.Corrections, evNotHere.ID)
 	}
 }

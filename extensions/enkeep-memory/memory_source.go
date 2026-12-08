@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,20 +62,22 @@ func (a *app) standingAllocMode() string {
 }
 
 type personPortraitsCacheKey struct {
-	st           *store.State
-	entriesLen   int
-	contactsLen  int
-	mergesLen    int
-	graphMerges  int
-	graphNodes   int
-	k14On        bool
-	k15On        bool
-	today        string
-	focusLimit   int
-	lang         string
-	dualChannel  bool
-	gen          uint64
-	liveDeltaGen uint64
+	st             *store.State
+	entriesLen     int
+	contactsLen    int
+	mergesLen      int
+	graphMerges    int
+	graphNodes     int
+	k14On          bool
+	k15On          bool
+	today          string
+	focusLimit     int
+	lang           string
+	dualChannel    bool
+	claimsRead     string
+	corrLogVersion string
+	gen            uint64
+	liveDeltaGen   uint64
 }
 
 type extrasCacheKey struct {
@@ -253,18 +254,27 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 // When dualChannel is false, private Channel 2 fields (PortraitSummary, Inferred, UserEvals, ReportedMentions)
 // are stripped so memsrc emits only objective Channel 1 (person:fact:<id>) items.
 func exportPersonPortraitsFromState(st *store.State, today string, focusLimit int, lang string, dualChannel bool) []entry.PersonPortraitExport {
+	return exportPersonPortraitsFromStateWithClaims(st, today, focusLimit, lang, dualChannel, sharedClaimsInput{}, nil)
+}
+
+func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, focusLimit int, lang string, dualChannel bool, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) []entry.PersonPortraitExport {
 	if st == nil || len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
 		return nil
 	}
 	in := people.Input{
-		Entries:     st.Entries,
-		Contacts:    st.Contacts,
-		Merges:      st.PersonMerges,
-		GraphMerges: graph.PersonMergesFromGraph(st),
-		Switches:    st.Switches,
-		Rhythm:      st.Rhythm,
-		QuoteOf:     st.QuoteOf,
-		Today:       today,
+		Entries:       st.Entries,
+		Contacts:      st.Contacts,
+		Merges:        st.PersonMerges,
+		GraphMerges:   graph.PersonMergesFromGraph(st),
+		Switches:      st.Switches,
+		Rhythm:        st.Rhythm,
+		QuoteOf:       st.QuoteOf,
+		Today:         today,
+		ColdForPerson: st.ColdEntriesForPerson,
+		ColdEntryByID: st.ColdEntryByID,
+		ClaimsSource:  claimsIn.Source,
+		ClaimsBase:    claimsIn.Base,
+		ClaimsAudit:   audit,
 	}
 	items := exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)
 	return memsrc.AttachDerivedAliases(st, items)
@@ -283,7 +293,7 @@ func exportPersonPortraitsWithIndex(idx *people.CardIndex, focusLimit int, lang 
 	return items
 }
 
-func (a *app) personPortraitsKey(st *store.State, gen uint64, asOfDay string) personPortraitsCacheKey {
+func (a *app) personPortraitsKey(st *store.State, gen uint64, asOfDay string, claimsIn sharedClaimsInput) personPortraitsCacheKey {
 	if st == nil {
 		return personPortraitsCacheKey{gen: gen}
 	}
@@ -307,25 +317,33 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64, asOfDay string) pe
 		graphMerges = len(st.Graph.Merges)
 		graphNodes = len(st.Graph.Nodes)
 	}
+	crMode := ""
+	corrVer := ""
+	if claimsIn.Mode == curate.ClaimsReadOn {
+		crMode = claimsIn.Mode
+		corrVer = claimsIn.CorrectionsVersion
+	}
 	return personPortraitsCacheKey{
-		st:           st,
-		entriesLen:   len(st.Entries),
-		contactsLen:  len(st.Contacts),
-		mergesLen:    len(st.PersonMerges),
-		graphMerges:  graphMerges,
-		graphNodes:   graphNodes,
-		k14On:        entry.On(st.Switches, entry.K14People),
-		k15On:        entry.On(st.Switches, entry.K15Inferred),
-		today:        today,
-		focusLimit:   focusLimit,
-		lang:         a.prefLang(),
-		dualChannel:  dualChannel,
-		gen:          gen,
-		liveDeltaGen: a.liveDeltaGen(),
+		st:             st,
+		entriesLen:     len(st.Entries),
+		contactsLen:    len(st.Contacts),
+		mergesLen:      len(st.PersonMerges),
+		graphMerges:    graphMerges,
+		graphNodes:     graphNodes,
+		k14On:          entry.On(st.Switches, entry.K14People),
+		k15On:          entry.On(st.Switches, entry.K15Inferred),
+		today:          today,
+		focusLimit:     focusLimit,
+		lang:           a.prefLang(),
+		dualChannel:    dualChannel,
+		claimsRead:     crMode,
+		corrLogVersion: corrVer,
+		gen:            gen,
+		liveDeltaGen:   a.liveDeltaGen(),
 	}
 }
 
-func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey) []entry.PersonPortraitExport {
+func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey, claimsIn sharedClaimsInput) []entry.PersonPortraitExport {
 	if st == nil || len(st.Contacts) == 0 || !key.k14On {
 		return nil
 	}
@@ -346,7 +364,7 @@ func (a *app) cachedPersonPortraits(st *store.State, key personPortraitsCacheKey
 		}
 		a.memCacheMu.RUnlock()
 
-		items := exportPersonPortraitsFromState(st, key.today, key.focusLimit, key.lang, key.dualChannel)
+		items := exportPersonPortraitsFromStateWithClaims(st, key.today, key.focusLimit, key.lang, key.dualChannel, claimsIn, nil)
 
 		a.memCacheMu.Lock()
 		// Store only if no invalidation occurred while building.
@@ -408,12 +426,8 @@ func (a *app) cachedRulebookDedupRules() []memsrc.RulebookRule {
 	return out
 }
 
-func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
-	a.memCacheMu.RLock()
-	gen := a.memCache.gen
-	a.memCacheMu.RUnlock()
-
-	ppKey := a.personPortraitsKey(st, gen, asOfDay)
+func (a *app) buildExtrasKeyWithClaims(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, gen uint64, claimsIn sharedClaimsInput) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
+	ppKey := a.personPortraitsKey(st, gen, asOfDay, claimsIn)
 	var ov *overview.State
 	ovLen := 0
 	if a.ov != nil {
@@ -441,11 +455,13 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		ptTombLen = len(pt.RejectedLineages)
 	}
 	ovSt := overview.ExitStateFor(st, unifiedLine)
-	crMode := a.claimsReadMode()
-	corrSize, corrMod := a.correctionLogStat(crMode)
+	crMode := claimsIn.Mode
+	var corrSize, corrMod int64
 	corrVer := ""
 	if crMode == curate.ClaimsReadOn {
-		corrVer = a.claimsInputForState(st).CorrectionsVersion
+		corrSize = claimsIn.CorrectionsSize
+		corrMod = claimsIn.CorrectionsModNano
+		corrVer = claimsIn.CorrectionsVersion
 	}
 	key := extrasCacheKey{
 		ppKey:            ppKey,
@@ -486,28 +502,61 @@ func (a *app) stateDir() string {
 }
 
 // correctionLogStat returns the (size, modTimeUnixNano) of
-// applicability-corrections.jsonl when claimsRead is not "off". When
-// claimsRead is "off", it performs zero filesystem syscalls and returns (0, 0).
+// applicability-corrections.jsonl ONLY when claimsRead is "on". Under "off"
+// and "shadow", it performs zero filesystem syscalls and returns (0, 0).
 func (a *app) correctionLogStat(claimsRead string) (int64, int64) {
-	if curate.NormalizeClaimsRead(claimsRead) == curate.ClaimsReadOff {
+	if curate.NormalizeClaimsRead(claimsRead) != curate.ClaimsReadOn {
 		return 0, 0
 	}
-	dir := a.stateDir()
-	if dir == "" {
-		return 0, 0
-	}
-	info, err := os.Stat(filepath.Join(dir, store.ApplicabilityCorrectionsFile))
-	if err != nil {
-		return 0, 0
-	}
-	return info.Size(), info.ModTime().UnixNano()
+	return statCorrectionsFile(a.stateDir(), a.statCorrectionLog)
 }
 
-// claimsInputForState builds the authoritative claims-reading input through the
-// single shared buildSharedClaimsInput constructor also used by offline
-// exit-audit, exit-gate, and applicability-import.
+func (a *app) recordClaimsLogHealth(claimsIn sharedClaimsInput) {
+	if a == nil {
+		return
+	}
+	a.claimsLogMu.Lock()
+	defer a.claimsLogMu.Unlock()
+	if claimsIn.ConfiguredMode != curate.ClaimsReadOn {
+		a.claimsLogHealth = claimsLogHealthSnapshot{}
+		return
+	}
+	if claimsIn.CorrectionsUnreadable {
+		a.claimsLogHealth = claimsLogHealthSnapshot{
+			unreadable: true,
+			stopped:    claimsIn.CorrectionsStopped,
+			issueCount: claimsIn.CorrectionsIssueCount,
+			reason:     claimsIn.CorrectionsUnreadableReason,
+		}
+		return
+	}
+	a.claimsLogHealth = claimsLogHealthSnapshot{}
+}
+
+// claimsCorrectionLogStatusLine reports unreadable applicability-corrections
+// log state in enkeep_rerun_status (count, stopped flag, and sanitized reason;
+// never entry text) whenever claims_read=on fell back fail-closed to off.
+func (a *app) claimsCorrectionLogStatusLine() string {
+	if a == nil || a.c == nil || a.claimsReadMode() != curate.ClaimsReadOn {
+		return ""
+	}
+	a.claimsLogMu.Lock()
+	h := a.claimsLogHealth
+	a.claimsLogMu.Unlock()
+	if !h.unreadable {
+		return ""
+	}
+	return fmt.Sprintf("Claims correction log: unreadable (issues=%d stopped=%t reason=%s); claims_read fell back to off and wire triples are withheld.",
+		h.issueCount, h.stopped, h.reason)
+}
+
+// claimsInputForState builds the authoritative claims-reading input ONCE per
+// request entry through the single shared buildSharedClaimsInputWithStat
+// constructor also used by offline commands.
 func (a *app) claimsInputForState(st *store.State) sharedClaimsInput {
-	return buildSharedClaimsInput(st, a.stateDir(), a.claimsReadMode(), nil, nil, false)
+	in := buildSharedClaimsInputWithStat(st, a.stateDir(), a.claimsReadMode(), nil, nil, false, a.statCorrectionLog)
+	a.recordClaimsLogHealth(in)
+	return in
 }
 
 // claimsSourceForState returns the shared exitline.ClaimsSource for st.
@@ -520,7 +569,9 @@ func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
 // cached by immutable snapshot pointers so multi-page memory.entries reads and UI subpages avoid redundant O(N) rebuilds.
 // asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation (P0-11 / D4).
 func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string) []memsrc.Extra {
-	return a.buildExtrasWithUnifiedLine(st, includeAllLedger, asOfDay, false)
+	gen := a.memCacheGeneration()
+	claimsIn := a.claimsInputForState(st)
+	return a.buildExtrasWithClaims(st, includeAllLedger, asOfDay, false, gen, claimsIn)
 }
 
 // buildExtrasWithUnifiedLine builds the cached extras slice sharing a single
@@ -528,7 +579,16 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 // unifiedLine is true, upstream carriers (overview, ledger, portrait) emit raw
 // unformatted fields so downstream memsrc formats every line once.
 func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool) []memsrc.Extra {
-	key, ov, ovSt, led, pt := a.buildExtrasKey(st, includeAllLedger, asOfDay, unifiedLine)
+	gen := a.memCacheGeneration()
+	claimsIn := a.claimsInputForState(st)
+	return a.buildExtrasWithClaims(st, includeAllLedger, asOfDay, unifiedLine, gen, claimsIn)
+}
+
+// buildExtrasWithClaims builds the cached extras slice using a single
+// pre-captured (gen, claimsIn) snapshot so the cache key and built content
+// always originate from the exact same claims_read state.
+func (a *app) buildExtrasWithClaims(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool, gen uint64, claimsIn sharedClaimsInput) []memsrc.Extra {
+	key, ov, ovSt, led, pt := a.buildExtrasKeyWithClaims(st, includeAllLedger, asOfDay, unifiedLine, gen, claimsIn)
 
 	a.memCacheMu.RLock()
 	if includeAllLedger {
@@ -563,10 +623,6 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		}
 		a.memCacheMu.RUnlock()
 
-		var claimsIn sharedClaimsInput
-		if unifiedLine {
-			claimsIn = a.claimsInputForState(st)
-		}
 		var extras []memsrc.Extra
 		if ov != nil {
 			recallOnly := key.ovStanding == curate.OverviewStandingSingle
@@ -620,7 +676,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 			}
 		}
 		if st != nil && len(st.Contacts) > 0 {
-			carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey)
+			carrier.PersonPortraits = a.cachedPersonPortraits(st, key.ppKey, claimsIn)
 		}
 		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
 			extras = append(extras, carrier)
@@ -659,7 +715,13 @@ func (a *app) memoryExtras(st *store.State, asOfDay string) []memsrc.Extra {
 // memoryExtrasWithGen returns the cached immutable extras slice along with its monotonic generation
 // so memsrc.HubPageWithContext can take the O(1) pointer/gen fast path even on page 1.
 func (a *app) memoryExtrasWithGen(st *store.State, asOfDay string) ([]memsrc.Extra, uint64) {
-	extras := a.buildExtras(st, false, asOfDay)
+	gen := a.memCacheGeneration()
+	claimsIn := a.claimsInputForState(st)
+	return a.memoryExtrasWithGenAndClaims(st, asOfDay, gen, claimsIn)
+}
+
+func (a *app) memoryExtrasWithGenAndClaims(st *store.State, asOfDay string, memGen uint64, claimsIn sharedClaimsInput) ([]memsrc.Extra, uint64) {
+	extras := a.buildExtrasWithClaims(st, false, asOfDay, false, memGen, claimsIn)
 	a.memCacheMu.RLock()
 	var gen uint64
 	if a.memCache.memValid && len(a.memCache.memExtras) == len(extras) && (len(extras) == 0 || &a.memCache.memExtras[0] == &extras[0]) {
@@ -737,7 +799,12 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	asOfDay := a.serviceAsOfDay()
 	profile := a.standingProfile()
-	extrasKey, _, _, _, _ := a.buildExtrasKey(eff, true, asOfDay, false)
+	memGen := a.memCacheGeneration()
+	claimsIn := a.claimsInputForState(eff)
+	if hook := a.onAfterClaimsSnapshot; hook != nil {
+		hook()
+	}
+	extrasKey, _, _, _, _ := a.buildExtrasKeyWithClaims(eff, true, asOfDay, false, memGen, claimsIn)
 	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
 
 	a.memCacheMu.RLock()
@@ -748,10 +815,11 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, newResidentCompileOptions(asOfDay, a.standingAllocMode(), a.claimsInputForState(eff)))
+	extras := a.buildExtrasWithClaims(eff, true, asOfDay, false, memGen, claimsIn)
+	cands, traces := memsrc.CompileResidentWithOptions(eff, extras, room, newResidentCompileOptions(asOfDay, a.standingAllocMode(), claimsIn))
 
 	a.memCacheMu.Lock()
-	if a.memCache.gen == extrasKey.ppKey.gen {
+	if a.memCache.gen == memGen {
 		a.memCache.exitKey = ek
 		a.memCache.exitCands = cands
 		a.memCache.exitTraces = traces
@@ -774,8 +842,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			return memsrc.Result{}, memsrc.Counts{}, err
 		}
 	}
-	// Order matters: load auditEpoch before Snapshot() and wireApplicabilityFlags() so concurrent Publish/UpdateConfig invalidations strictly outrank in-flight reads.
+	// Order matters: load auditEpoch and memGen before Snapshot() and claims/wire
+	// flags so concurrent Publish/UpdateConfig invalidations strictly outrank
+	// in-flight reads and never allow a stale request to poison any cache.
 	auditEpoch := a.wireAuditEpoch.Load()
+	memGen := a.memCacheGeneration()
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State == nil {
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
@@ -790,7 +861,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
+	// Capture claims_read mode, source, and correction log version ONCE at request entry.
 	claimsIn := a.claimsInputForState(eff)
+	if hook := a.onAfterClaimsSnapshot; hook != nil {
+		hook()
+	}
 	p.ClaimsSource = claimsIn.Source
 	active, reincluded := a.wireApplicabilityFlags()
 	p.WireApplicability = active
@@ -813,7 +888,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			p.WireReaderKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
 		}
 	}
-	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
+	extras, extrasGen := a.memoryExtrasWithGenAndClaims(eff, asOfDay, memGen, claimsIn)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -824,7 +899,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	// nucleus), frozen per day with C0/C1 correction break. Off by default;
 	// when disabled p.W2 stays nil and the path is the unchanged one.
 	if a.selfcardAtlasEnabled() && a.c != nil && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != "" {
-		surface, err := a.w2FrozenSurface(eff, asOfDay, extras)
+		surface, err := a.w2FrozenSurfaceWithClaims(eff, asOfDay, extras, memGen, claimsIn, active)
 		if err != nil {
 			log.Printf("enkeep-memory: selfcard_atlas surface build failed; serving the standard standing set: %v", err)
 		} else {
@@ -844,8 +919,9 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a == nil || st == nil || a.c == nil || a.c.Live == nil || a.isClosed() {
 		return
 	}
-	// Order matters: load auditEpoch before Snapshot() and wireApplicabilityFlags() so concurrent Publish/UpdateConfig invalidations strictly outrank in-flight reads.
+	// Order matters: load auditEpoch and memGen before Snapshot() and claims/wire flags.
 	auditEpoch := a.wireAuditEpoch.Load()
+	memGen := a.memCacheGeneration()
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State != st {
 		return
@@ -853,11 +929,15 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	residentBytes := a.cfg().ResidentBytes
 	eff := a.effectiveState(snap.State)
 	asOfDay := a.serviceAsOfDay()
-	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
+	// Capture claims_read mode, source, and correction log version ONCE at entry.
+	claimsIn := a.claimsInputForState(eff)
+	if hook := a.onAfterClaimsSnapshot; hook != nil {
+		hook()
+	}
+	extras, extrasGen := a.memoryExtrasWithGenAndClaims(eff, asOfDay, memGen, claimsIn)
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
-	claimsIn := a.claimsInputForState(eff)
 	active, reincluded := a.wireApplicabilityFlags()
 	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
 	// reused by the first real W2 read; only gate audit board publication when
@@ -1332,12 +1412,39 @@ func w2SlotInputsFromState(st *store.State, dir, day string) []memsrc.SelfCardSl
 }
 
 func w2SlotInputsFromStateWithClaims(st *store.State, dir, day, claimsRead string) []memsrc.SelfCardSlotInput {
-	corrections, _, _ := store.LoadCorrections(dir)
+	return w2SlotInputsFromStateWithLoader(st, dir, day, claimsRead, nil)
+}
+
+func w2SlotInputsFromStateWithLoader(
+	st *store.State,
+	dir, day, claimsRead string,
+	loadCorr func(string) ([]settle.ApplicabilityLogEvent, []settle.ApplicabilityLogIssue, bool, error),
+) []memsrc.SelfCardSlotInput {
 	mode := curate.NormalizeClaimsRead(claimsRead)
-	var appCorr []settle.ApplicabilityLogEvent
-	if mode != curate.ClaimsReadOff && strings.TrimSpace(dir) != "" {
-		appCorr, _, _ = store.LoadApplicabilityCorrections(dir)
+	if mode != curate.ClaimsReadOn {
+		// Under both "off" and "shadow", self-card slot projection performs
+		// zero applicability-corrections.jsonl reads and zero extra claims
+		// computation (shadow valid-time comparison is already counted in
+		// RunSettleV2).
+		return w2SlotInputsFromStateWithSharedClaims(st, dir, day, sharedClaimsInput{Mode: curate.ClaimsReadOff})
 	}
+	var claimsIn sharedClaimsInput
+	if loadCorr == nil {
+		claimsIn = buildSharedClaimsInput(st, dir, curate.ClaimsReadOn, nil, nil, false)
+	} else {
+		evs, _, ok, _ := loadCorr(dir)
+		if ok {
+			claimsIn = buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, evs, nil, nil)
+		} else {
+			claimsIn = sharedClaimsInput{Mode: curate.ClaimsReadOff}
+		}
+	}
+	return w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn)
+}
+
+func w2SlotInputsFromStateWithSharedClaims(st *store.State, dir, day string, claimsIn sharedClaimsInput) []memsrc.SelfCardSlotInput {
+	corrections, _, _ := store.LoadCorrections(dir)
+	useClaims := claimsIn.Mode == curate.ClaimsReadOn && claimsIn.Source != nil && claimsIn.Source.Active()
 	type group struct {
 		recs []settle.Record
 	}
@@ -1361,7 +1468,12 @@ func w2SlotInputsFromStateWithClaims(st *store.State, dir, day, claimsRead strin
 			g = &group{}
 			groups[res.Slot] = g
 		}
-		rec, _ := curate.EntryToSettleRecordWithClaims(st, e, res, day, mode, appCorr, nil, nil)
+		var rec settle.Record
+		if useClaims {
+			rec, _ = curate.EntryToSettleRecordWithClaimsSource(e, res, day, curate.ClaimsReadOn, claimsIn.Source)
+		} else {
+			rec = curate.EntryToSettleRecord(e, res)
+		}
 		g.recs = append(g.recs, rec)
 	}
 	inputs := make([]memsrc.SelfCardSlotInput, 0, len(settle.CoreSlots))
@@ -1701,16 +1813,28 @@ func (a *app) memCacheGeneration() uint64 {
 // sidecars. Only the first call per key compiles and persists; a new day, a
 // new core C0/C1 correction event, or a cache invalidation is a cache miss.
 func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra) (*memsrc.W2Surface, error) {
+	memGen := a.memCacheGeneration()
+	claimsIn := a.claimsInputForState(st)
+	wireActive, _ := a.wireApplicabilityFlags()
+	return a.w2FrozenSurfaceWithClaims(st, day, extras, memGen, claimsIn, wireActive)
+}
+
+func (a *app) w2FrozenSurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, memGen uint64, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
 	dir := strings.TrimSpace(a.c.St.Dir)
 	corrSeq := w2CoreCorrectionSeq(dir)
-	gen := a.memCacheGeneration()
-	crMode := a.claimsReadMode()
-	corrSize, corrMod := a.correctionLogStat(crMode)
+	crMode := claimsIn.Mode
+	var corrSize, corrMod int64
 	corrVer := ""
+	wireTag := ""
 	if crMode == curate.ClaimsReadOn {
-		corrVer = a.claimsInputForState(st).CorrectionsVersion
+		corrSize = claimsIn.CorrectionsSize
+		corrMod = claimsIn.CorrectionsModNano
+		corrVer = claimsIn.CorrectionsVersion
+		if wireActive {
+			wireTag = "|w1"
+		}
 	}
-	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer
+	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(memGen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer + wireTag
 
 	a.w2FreezeMu.Lock()
 	defer a.w2FreezeMu.Unlock()
@@ -1718,25 +1842,32 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 		return a.w2FreezeCache.surface, nil
 	}
 
-	served, err := a.compileAndFreezeW2Surface(st, day, extras, dir, corrSeq)
+	served, err := a.compileAndFreezeW2SurfaceWithClaims(st, day, extras, dir, corrSeq, claimsIn, wireActive)
 	if err != nil {
 		return nil, err
 	}
-	a.w2FreezeCache = &w2FreezeCacheEntry{key: cacheKey, surface: served}
+	// Cache only if no invalidation (e.g. concurrent UpdateConfig) bumped gen
+	// while this request was compiling, preventing stale surface cache poisoning.
+	if a.memCacheGeneration() == memGen {
+		a.w2FreezeCache = &w2FreezeCacheEntry{key: cacheKey, surface: served}
+	}
 	return served, nil
 }
 
-// compileAndFreezeW2Surface runs the full deterministic projection and applies
-// the durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
-func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int) (*memsrc.W2Surface, error) {
+// compileAndFreezeW2SurfaceWithClaims runs the full deterministic projection
+// using the request's single pre-captured claimsIn snapshot and applies the
+// durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
+func (a *app) compileAndFreezeW2SurfaceWithClaims(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int, claimsIn sharedClaimsInput, wireActive bool) (*memsrc.W2Surface, error) {
 	lang := a.prefLang()
-	slotInputs := w2SlotInputsFromStateWithClaims(st, dir, day, a.claimsReadMode())
+	slotInputs := w2SlotInputsFromStateWithSharedClaims(st, dir, day, claimsIn)
 	var ovSnap *overview.State
 	if a.ov != nil {
 		ovSnap = a.ov.Snapshot()
 	}
 	atlasIn := buildW2AtlasInput(st, ovSnap, a.ledgerSnapshot(), lang)
-	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, newResidentCompileOptions(day, memsrc.StandingProfileCore15, a.claimsInputForState(st)))
+	compileOpts := newResidentCompileOptions(day, memsrc.StandingProfileCore15, claimsIn)
+	compileOpts.WireApplicabilityActive = wireActive
+	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, compileOpts)
 	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
 		AsOfDay:        day,
 		Lang:           lang,
@@ -1744,10 +1875,10 @@ func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []me
 		Atlas:          atlasIn,
 		CoreCandidates: coreCands,
 	})
-	// The same-day freeze break tracks only C0/C1-grade core changes (the
-	// append-only correction sequence only advances on
-	// correct/tombstone/untombstone governance events). Ordinary C2 typed
-	// fluctuations do not move this signature and keep the frozen snapshot.
+	// The same-day freeze break tracks C0/C1-grade core changes plus effective
+	// claims_read mode and (when on) the applicability correction log version.
+	// Under off and shadow, claims freeze fields normalize to empty so the
+	// freeze key stays identical to main (no spurious re-freeze on upgrade).
 	coreSig := memsrc.CoreCorrectionSignature(slotInputs)
 
 	ledger, err := memsrc.LoadFreezeLedger(dir)
@@ -1755,7 +1886,11 @@ func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []me
 		log.Printf("enkeep-memory: load resident-freeze ledger: %v", err)
 		ledger = &memsrc.FreezeLedger{}
 	}
-	dec := ledger.Evaluate(day, coreSig, corrSeq)
+	freezeCorrVer := claimsIn.CorrectionsVersion
+	if claimsIn.Mode == curate.ClaimsReadOn && wireActive {
+		freezeCorrVer += "|w1"
+	}
+	dec := ledger.EvaluateWithClaims(day, coreSig, corrSeq, claimsIn.Mode, freezeCorrVer)
 	if !dec.Publish {
 		if frozen, ferr := memsrc.LoadFrozenSurface(dir); ferr == nil && frozen != nil && frozen.Day == day && len(frozen.Entries) > 0 {
 			surf.Entries = frozen.Entries
@@ -1767,7 +1902,7 @@ func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []me
 	}
 
 	nowRFC := time.Now().UTC().Format(time.RFC3339)
-	ledger.Commit(day, coreSig, surf.SurfaceHash, nowRFC, corrSeq, dec.Reason)
+	ledger.CommitWithClaims(day, coreSig, surf.SurfaceHash, nowRFC, corrSeq, dec.Reason, claimsIn.Mode, freezeCorrVer)
 	if err := memsrc.SaveFreezeLedger(dir, ledger); err != nil {
 		log.Printf("enkeep-memory: save resident-freeze ledger: %v", err)
 	}

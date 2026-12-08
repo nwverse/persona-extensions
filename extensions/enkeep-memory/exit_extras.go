@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -20,6 +22,80 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
+
+// loadOfflineConfig loads saved extension settings from an explicit -config
+// file or from <stateDir>/config.json (written by the daemon when non-default
+// settings are active), falling back to curate.Defaults() when absent.
+func loadOfflineConfig(stateDir, configPath string) (curate.Config, string, error) {
+	if p := strings.TrimSpace(configPath); p != "" {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return curate.Config{}, "", fmt.Errorf("read config %s: %w", p, err)
+		}
+		cfg, err := curate.ParseConfig(raw)
+		if err != nil {
+			return curate.Config{}, "", fmt.Errorf("parse config %s: %w", p, err)
+		}
+		return cfg, "config_file", nil
+	}
+	if dir := strings.TrimSpace(stateDir); dir != "" {
+		p := store.SavedConfigPath(dir)
+		raw, err := os.ReadFile(p)
+		if err == nil {
+			cfg, perr := curate.ParseConfig(raw)
+			if perr != nil {
+				return curate.Config{}, "", fmt.Errorf("parse saved config %s: %w", p, perr)
+			}
+			return cfg, "state_config", nil
+		}
+		if !os.IsNotExist(err) {
+			return curate.Config{}, "", fmt.Errorf("read saved config %s: %w", p, err)
+		}
+	}
+	return curate.Defaults(), "defaults", nil
+}
+
+// resolveOfflineClaimsRead resolves claims_read for offline commands through
+// the exact same Curator.Config().ClaimsReadMode() accessor used by the live
+// daemon ($ENKEEP_CLAIMS_READ > saved setting > "off").
+func resolveOfflineClaimsRead(stateDir, configPath string) (string, string, error) {
+	cfg, src, err := loadOfflineConfig(stateDir, configPath)
+	if err != nil {
+		return "", "", err
+	}
+	c := &curate.Curator{Cfg: cfg}
+	return c.Config().ClaimsReadMode(), src, nil
+}
+
+// saveRuntimeConfig persists the non-secret parsed runtime config snapshot to
+// <dir>/config.json (0600, atomic) whenever non-default claims/wire/selfcard
+// switches are active or a saved config file already exists, so offline
+// commands read the same saved settings as the daemon without creating extra
+// files on default-off installs.
+func saveRuntimeConfig(dir string, cfg curate.Config) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	path := store.SavedConfigPath(dir)
+	_, statErr := os.Stat(path)
+	exists := statErr == nil
+	hasSwitch := strings.TrimSpace(cfg.ClaimsRead) != "" && curate.NormalizeClaimsRead(cfg.ClaimsRead) != curate.ClaimsReadOff
+	if !exists && !hasSwitch && !cfg.WireApplicability && !cfg.SelfcardAtlas {
+		return
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return
+	}
+	raw = append(raw, '\n')
+	if exists {
+		if prev, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(prev, raw) {
+			return
+		}
+	}
+	_ = writeFileAtomic0600(path, raw)
+}
 
 // offlineExitSources are the sidecars an offline command reads beside the
 // state to assemble the per-turn extras: the overview, the rule ledger and
@@ -50,6 +126,10 @@ func loadOfflineExitSources(dir string) (offlineExitSources, error) {
 // offlinePeopleInput is the people card input an offline command builds
 // from the state.
 func offlinePeopleInput(st *store.State, today string) people.Input {
+	return offlinePeopleInputWithClaims(st, today, sharedClaimsInput{}, nil)
+}
+
+func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) people.Input {
 	return people.Input{
 		Entries:       st.Entries,
 		Contacts:      st.Contacts,
@@ -61,6 +141,9 @@ func offlinePeopleInput(st *store.State, today string) people.Input {
 		Today:         today,
 		ColdForPerson: st.ColdEntriesForPerson,
 		ColdEntryByID: st.ColdEntryByID,
+		ClaimsSource:  claimsIn.Source,
+		ClaimsBase:    claimsIn.Base,
+		ClaimsAudit:   audit,
 	}
 }
 
@@ -68,11 +151,15 @@ func offlinePeopleInput(st *store.State, today string) people.Input {
 // carries: none unless the state has contacts and the people switch is on.
 // idx is the caller's card index, or nil to build one only when needed.
 func offlinePersonPortraits(st *store.State, idx *people.CardIndex, today, lang string) []entry.PersonPortraitExport {
+	return offlinePersonPortraitsWithClaims(st, idx, today, lang, sharedClaimsInput{}, nil)
+}
+
+func offlinePersonPortraitsWithClaims(st *store.State, idx *people.CardIndex, today, lang string, claimsIn sharedClaimsInput, audit *people.ClaimsFilterAudit) []entry.PersonPortraitExport {
 	if len(st.Contacts) == 0 || !entry.On(st.Switches, entry.K14People) {
 		return nil
 	}
 	if idx == nil {
-		idx = people.NewCardIndex(offlinePeopleInput(st, today))
+		idx = people.NewCardIndex(offlinePeopleInputWithClaims(st, today, claimsIn, audit))
 	}
 	return exportPersonPortraitsWithIndex(idx, people.DefaultFocusLimit, lang, true)
 }
@@ -109,17 +196,29 @@ func offlineExitExtras(st *store.State, src offlineExitSources, persons []entry.
 
 // sharedClaimsInput bundles the single authoritative set of applicability
 // reading inputs constructed identically for both live production paths
-// (memory.entries, exitTraces, W2 surface, recall) and offline commands
-// (exit-audit, exit-gate, applicability-import).
+// (memory.entries, exitTraces, W2 surface, recall, static export) and offline
+// commands (exit-audit, exit-gate, exits, review-bundle, applicability-import).
 type sharedClaimsInput struct {
-	Mode               string
-	Base               settle.ClaimsContext
-	Source             *exitline.ClaimsSource
-	Corrections        []settle.ApplicabilityLogEvent
-	CorrectionsIssues  []settle.ApplicabilityLogIssue
-	CorrectionsLoaded  bool
-	CorrectionsVersion string
-	CorrectionsErr     error
+	// ConfiguredMode is the normalized requested mode (off|shadow|on).
+	ConfiguredMode string
+	// Mode is the effective mode for this snapshot; when ConfiguredMode is "on"
+	// and the correction log is unreadable or incomplete, Mode falls back
+	// fail-closed to "off".
+	Mode                        string
+	Base                        settle.ClaimsContext
+	Source                      *exitline.ClaimsSource
+	Corrections                 []settle.ApplicabilityLogEvent
+	CorrectionsIndex            *settle.ApplicabilityCorrectionIndex
+	CorrectionsIssues           []settle.ApplicabilityLogIssue
+	CorrectionsLoaded           bool
+	CorrectionsVersion          string
+	CorrectionsSize             int64
+	CorrectionsModNano          int64
+	CorrectionsErr              error
+	CorrectionsUnreadable       bool
+	CorrectionsStopped          bool
+	CorrectionsIssueCount       int
+	CorrectionsUnreadableReason string
 }
 
 // stateKnownProjects extracts KnownProjects from st.Exits.Projects through the
@@ -130,22 +229,6 @@ func stateKnownProjects(st *store.State) []string {
 		return nil
 	}
 	return settle.KnownProjectsFromKB(st.Exits.Projects)
-}
-
-func stateEntryLookup(st *store.State) func(string) *entry.Entry {
-	if st == nil {
-		return nil
-	}
-	return func(id string) *entry.Entry {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return nil
-		}
-		if e := st.Entries[id]; e != nil {
-			return e
-		}
-		return st.ColdEntryByID(id)
-	}
 }
 
 func correctionsDigest(evs []settle.ApplicabilityLogEvent) string {
@@ -185,26 +268,33 @@ func correctionsDigest(evs []settle.ApplicabilityLogEvent) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-func correctionsLogVersion(dir string, evs []settle.ApplicabilityLogEvent, loaded bool) string {
-	if !loaded {
-		return ""
+func statCorrectionsFile(dir string, statFn func(string) (os.FileInfo, error)) (int64, int64) {
+	if strings.TrimSpace(dir) == "" {
+		return 0, 0
 	}
-	var sz, mt int64
-	if strings.TrimSpace(dir) != "" {
-		if info, err := os.Stat(filepath.Join(dir, store.ApplicabilityCorrectionsFile)); err == nil {
-			sz = info.Size()
-			mt = info.ModTime().UnixNano()
-		}
+	if statFn == nil {
+		statFn = os.Stat
 	}
-	return fmt.Sprintf("v1:%d:%d:%d:%s", sz, mt, len(evs), correctionsDigest(evs))
+	info, err := statFn(filepath.Join(dir, store.ApplicabilityCorrectionsFile))
+	if err != nil {
+		return 0, 0
+	}
+	return info.Size(), info.ModTime().UnixNano()
 }
 
 // buildSharedClaimsInput is the single constructor shared by production
-// (memory_source.go) and offline commands (exit-audit, exit-gate) to derive
-// KnownProjects, MainSpaceNames, Lookup, GroupOf, Corrections, and
-// CorrectionsVersion from the same source. When alwaysLoadLog is false and
-// claimsRead != "on", the correction log is not read from disk so the
-// off/shadow hot path performs zero extra I/O.
+// (memory_source.go) and offline commands (exit-audit, exit-gate, exits,
+// review-bundle) to derive KnownProjects, MainSpaceNames, Lookup, GroupOf,
+// Corrections, CorrectionsIndex, and CorrectionsVersion from the same source.
+//
+// Fail-closed guarantee: when loading the correction log encounters any read
+// error or any malformed/truncated/stopped line (LoadApplicabilityCorrectionsStrict
+// returns ok=false), Corrections and CorrectionsIndex stay nil, CorrectionsLoaded
+// is false, Mode falls back to "off", PerEntryCorrections is false, wire triples
+// are withheld, and the unreadable issue summary is populated for status/audit.
+//
+// Zero-waste guarantee: when alwaysLoadLog is false and claimsRead != "on"
+// (both "off" and "shadow"), zero filesystem reads or os.Stat calls occur.
 func buildSharedClaimsInput(
 	st *store.State,
 	dir, claimsRead string,
@@ -212,7 +302,18 @@ func buildSharedClaimsInput(
 	todoClosed map[string]string,
 	alwaysLoadLog bool,
 ) sharedClaimsInput {
-	mode := curate.NormalizeClaimsRead(claimsRead)
+	return buildSharedClaimsInputWithStat(st, dir, claimsRead, mainSpaceNames, todoClosed, alwaysLoadLog, nil)
+}
+
+func buildSharedClaimsInputWithStat(
+	st *store.State,
+	dir, claimsRead string,
+	mainSpaceNames []string,
+	todoClosed map[string]string,
+	alwaysLoadLog bool,
+	statFn func(string) (os.FileInfo, error),
+) sharedClaimsInput {
+	reqMode := curate.NormalizeClaimsRead(claimsRead)
 	known := stateKnownProjects(st)
 	mains := settle.NormalizeMainSpaceNames(mainSpaceNames)
 	base := settle.ClaimsContext{
@@ -221,24 +322,41 @@ func buildSharedClaimsInput(
 		TodoClosed:     todoClosed,
 	}
 	out := sharedClaimsInput{
-		Mode: mode,
-		Base: base,
+		ConfiguredMode: reqMode,
+		Mode:           reqMode,
+		Base:           base,
 	}
-	if (mode == curate.ClaimsReadOn || alwaysLoadLog) && strings.TrimSpace(dir) != "" {
-		evs, issues, err := store.LoadApplicabilityCorrections(dir)
+	lookup := store.EntryLookup(st)
+	if (reqMode == curate.ClaimsReadOn || alwaysLoadLog) && strings.TrimSpace(dir) != "" {
+		sz, mt := statCorrectionsFile(dir, statFn)
+		out.CorrectionsSize = sz
+		out.CorrectionsModNano = mt
+		evs, issues, ok, err := store.LoadApplicabilityCorrectionsStrict(dir)
 		out.CorrectionsIssues = issues
 		out.CorrectionsErr = err
-		if err == nil {
+		if ok {
 			out.Corrections = evs
+			out.CorrectionsIndex = settle.NewApplicabilityCorrectionIndex(evs)
 			out.CorrectionsLoaded = true
-			out.CorrectionsVersion = correctionsLogVersion(dir, evs, true)
+			out.CorrectionsVersion = fmt.Sprintf("v1:%d:%d:%d:%s", sz, mt, len(evs), correctionsDigest(evs))
+		} else {
+			cnt, stopped, reason := store.FormatApplicabilityLogIssues(issues, err)
+			out.CorrectionsUnreadable = true
+			out.CorrectionsIssueCount = cnt
+			out.CorrectionsStopped = stopped
+			out.CorrectionsUnreadableReason = reason
+			out.CorrectionsVersion = fmt.Sprintf("unreadable:%d:%d:%d", sz, mt, cnt)
+			// Fail closed: never activate claims_read=on with a partial or unreadable log.
+			if reqMode == curate.ClaimsReadOn {
+				out.Mode = curate.ClaimsReadOff
+			}
 		}
 	}
-	if mode != curate.ClaimsReadOn {
+	if out.Mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
-			Mode:           mode,
-			Lookup:         stateEntryLookup(st),
-			GroupOf:        applicabilityImportGroupOf,
+			Mode:           out.Mode,
+			Lookup:         lookup,
+			GroupOf:        settle.DefaultCorrectionGroupID,
 			KnownProjects:  known,
 			MainSpaceNames: mains,
 			TodoClosed:     todoClosed,
@@ -247,11 +365,12 @@ func buildSharedClaimsInput(
 	}
 	out.Source = &exitline.ClaimsSource{
 		Mode:               exitline.ClaimsReadOn,
-		Lookup:             stateEntryLookup(st),
+		Lookup:             lookup,
 		Corrections:        out.Corrections,
+		CorrectionIndex:    out.CorrectionsIndex,
 		CorrectionsLoaded:  out.CorrectionsLoaded,
 		CorrectionsVersion: out.CorrectionsVersion,
-		GroupOf:            applicabilityImportGroupOf,
+		GroupOf:            settle.DefaultCorrectionGroupID,
 		KnownProjects:      known,
 		MainSpaceNames:     mains,
 		TodoClosed:         todoClosed,
@@ -278,19 +397,23 @@ func buildSharedClaimsInputFromLog(
 		MainSpaceNames: mains,
 		TodoClosed:     todoClosed,
 	}
-	ver := correctionsLogVersion("", log, true)
+	ver := fmt.Sprintf("v1:0:0:%d:%s", len(log), correctionsDigest(log))
+	idx := settle.NewApplicabilityCorrectionIndex(log)
+	lookup := store.EntryLookup(st)
 	out := sharedClaimsInput{
+		ConfiguredMode:     mode,
 		Mode:               mode,
 		Base:               base,
 		Corrections:        log,
+		CorrectionsIndex:   idx,
 		CorrectionsLoaded:  true,
 		CorrectionsVersion: ver,
 	}
 	if mode != curate.ClaimsReadOn {
 		out.Source = &exitline.ClaimsSource{
 			Mode:           mode,
-			Lookup:         stateEntryLookup(st),
-			GroupOf:        applicabilityImportGroupOf,
+			Lookup:         lookup,
+			GroupOf:        settle.DefaultCorrectionGroupID,
 			KnownProjects:  known,
 			MainSpaceNames: mains,
 			TodoClosed:     todoClosed,
@@ -299,11 +422,12 @@ func buildSharedClaimsInputFromLog(
 	}
 	out.Source = &exitline.ClaimsSource{
 		Mode:               exitline.ClaimsReadOn,
-		Lookup:             stateEntryLookup(st),
+		Lookup:             lookup,
 		Corrections:        log,
+		CorrectionIndex:    idx,
 		CorrectionsLoaded:  true,
 		CorrectionsVersion: ver,
-		GroupOf:            applicabilityImportGroupOf,
+		GroupOf:            settle.DefaultCorrectionGroupID,
 		KnownProjects:      known,
 		MainSpaceNames:     mains,
 		TodoClosed:         todoClosed,

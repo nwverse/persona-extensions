@@ -2,6 +2,7 @@ package memsrc
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -252,5 +253,219 @@ func TestMemsrcCorrectionsVersionAndKnownProjectsIsolateCache(t *testing.T) {
 	}
 	if k1 == k3 {
 		t.Fatalf("KnownProjects change must alter cache key: k1=%q k3=%q", k1, k3)
+	}
+}
+
+func TestW2FreezeLedgerClaimsModeAndCorrectionBreak(t *testing.T) {
+	// 1. Pre-upgrade legacy ledger JSON has no claims fields; both "off" and
+	// "shadow" MUST reuse it without re-freezing (and CommitWithClaims under
+	// off/shadow MUST omit claims JSON keys so output stays byte-identical to main).
+	const legacyLedgerJSON = `{"schema":"enkeep-resident-freeze/1","frozen_day":"2026-12-15","frozen_core_sig":"sig-1","frozen_correction_seq":2,"frozen_surface_hash":"h-1","published_at":"2026-12-15T08:00:00Z","publish_count":1,"last_reason":"initial"}`
+	var ledger FreezeLedger
+	if err := json.Unmarshal([]byte(legacyLedgerJSON), &ledger); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", exitline.ClaimsReadOff, exitline.ClaimsReadShadow} {
+		dec := ledger.EvaluateWithClaims("2026-12-15", "sig-1", 2, mode, "v1:99:1:1:abcd")
+		if dec.Publish || dec.Reason != FreezeReasonFrozenSameDay {
+			t.Fatalf("mode %q on pre-upgrade ledger = %+v, want Publish=false frozen_same_day", mode, dec)
+		}
+		var fresh FreezeLedger
+		fresh.CommitWithClaims("2026-12-15", "sig-1", "h-1", "2026-12-15T08:00:00Z", 2, FreezeReasonInitial, mode, "v1:99:1:1:abcd")
+		gotJSON, err := json.Marshal(fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotJSON) != legacyLedgerJSON {
+			t.Fatalf("mode %q ledger JSON diverged from main literal:\n got: %s\nwant: %s", mode, gotJSON, legacyLedgerJSON)
+		}
+	}
+
+	// 2. Switching to "on" on the same day breaks freeze with FreezeReasonClaimsChange.
+	decOn := ledger.EvaluateWithClaims("2026-12-15", "sig-1", 2, exitline.ClaimsReadOn, "v1:0:0:0:empty")
+	if !decOn.Publish || decOn.Reason != FreezeReasonClaimsChange {
+		t.Fatalf("off->on decision = %+v, want Publish=true %q", decOn, FreezeReasonClaimsChange)
+	}
+	ledger.CommitWithClaims("2026-12-15", "sig-1", "h-on-1", "2026-12-15T09:00:00Z", 2, decOn.Reason, exitline.ClaimsReadOn, "v1:0:0:0:empty")
+
+	// Same day + same mode + same correction version -> frozen.
+	decSame := ledger.EvaluateWithClaims("2026-12-15", "sig-1", 2, exitline.ClaimsReadOn, "v1:0:0:0:empty")
+	if decSame.Publish || decSame.Reason != FreezeReasonFrozenSameDay {
+		t.Fatalf("unchanged on decision = %+v, want Publish=false frozen_same_day", decSame)
+	}
+
+	// 3. Appending a user correction under "on" changes corrVersion -> breaks
+	// same-day freeze with FreezeReasonClaimsCorrection.
+	decCorr := ledger.EvaluateWithClaims("2026-12-15", "sig-1", 2, exitline.ClaimsReadOn, "v1:210:1234:1:cafe")
+	if !decCorr.Publish || decCorr.Reason != FreezeReasonClaimsCorrection {
+		t.Fatalf("correction append decision = %+v, want Publish=true %q", decCorr, FreezeReasonClaimsCorrection)
+	}
+	ledger.CommitWithClaims("2026-12-15", "sig-1", "h-on-2", "2026-12-15T10:00:00Z", 2, decCorr.Reason, exitline.ClaimsReadOn, "v1:210:1234:1:cafe")
+
+	// 4. Switching back "on" -> "off" (or "shadow") same day breaks freeze with
+	// FreezeReasonClaimsChange and clears claims fields on commit.
+	for _, backMode := range []string{exitline.ClaimsReadOff, exitline.ClaimsReadShadow} {
+		decBack := ledger.EvaluateWithClaims("2026-12-15", "sig-1", 2, backMode, "v1:210:1234:1:cafe")
+		if !decBack.Publish || decBack.Reason != FreezeReasonClaimsChange {
+			t.Fatalf("on->%s decision = %+v, want Publish=true %q", backMode, decBack, FreezeReasonClaimsChange)
+		}
+	}
+	ledger.CommitWithClaims("2026-12-15", "sig-1", "h-1", "2026-12-15T11:00:00Z", 2, FreezeReasonClaimsChange, exitline.ClaimsReadOff, "")
+	if ledger.FrozenClaimsMode != "" || ledger.FrozenClaimsCorrVersion != "" {
+		t.Fatalf("off commit must clear frozen claims fields, got %+v", ledger)
+	}
+}
+
+func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples(t *testing.T) {
+	ClearPagePoolCache()
+	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}
+	makeGlobal := func(id, text string) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-12-01", Last: "2026-12-12",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-01",
+				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildMemsrcClaims(t, e, struct {
+			key  entry.ClaimKey
+			unit string
+			day  string
+			rows []entry.ClaimCoord
+		}{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			unit: "chats/" + id, day: "2026-12-01", rows: []entry.ClaimCoord{mainRow},
+		})
+		return e
+	}
+
+	eKeep := makeGlobal("synth-ca-keep", "Label ceramic seed markers with waterproof ink.")
+	eWhere := makeGlobal("synth-ca-where", "Water bonsai trays only with rainwater.")
+	eWho := makeGlobal("synth-ca-who", "Store pruning shears in oiled linen wraps.")
+	eWhen := makeGlobal("synth-ca-when", "Cover tender citrus saplings overnight.")
+	eReading := makeGlobal("synth-ca-reading", "Brush terracotta rims before wintering.")
+	st := &store.State{
+		Entries: map[string]*entry.Entry{
+			eKeep.ID:    eKeep,
+			eWhere.ID:   eWhere,
+			eWho.ID:     eWho,
+			eWhen.ID:    eWhen,
+			eReading.ID: eReading,
+		},
+	}
+
+	log := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+			Group: eWhere.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-1", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:01:00Z", Type: settle.ApplicabilityNotHere,
+			Group: eWho.ID, Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorWorker,
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-2", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:02:00Z", Type: settle.ApplicabilityValidUntil,
+			Group: eWhen.ID, Dimension: settle.CorrectionDimensionTime, Until: "2026-12-30",
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-3", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:03:00Z", Type: settle.ApplicabilityNotHere,
+			Group: eReading.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByReading,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/r-1", Day: "2026-12-02"},
+		}),
+	}
+	srcOn := &exitline.ClaimsSource{
+		Mode:              exitline.ClaimsReadOn,
+		Lookup:            store.EntryLookup(st),
+		Corrections:       log,
+		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex(log),
+		CorrectionsLoaded: true,
+		GroupOf:           settle.DefaultCorrectionGroupID,
+	}
+
+	// Case 1: wire unavailable (WireApplicability=false) under claims_read=on.
+	// User partial exclusions (where/who/when) MUST be omitted whole; unexcluded
+	// and reading-grade-only entries MUST stay emitted.
+	resNoWire, _, err := HubPageWith(st, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             50,
+		ResidentBytes:     4096,
+		AsOfDay:           "2026-12-15",
+		ClaimsSource:      srcOn,
+		WireApplicability: false,
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith no wire: %v", err)
+	}
+	gotNoWire := map[string]bool{}
+	for _, it := range resNoWire.Entries {
+		gotNoWire[it.ID] = true
+	}
+	if !gotNoWire[eKeep.ID] || !gotNoWire[eReading.ID] {
+		t.Fatalf("no-wire must keep unexcluded + reading-only entries, got %+v", gotNoWire)
+	}
+	for _, omitted := range []string{eWhere.ID, eWho.ID, eWhen.ID} {
+		if gotNoWire[omitted] {
+			t.Fatalf("no-wire under claims_read=on leaked user partial exclusion entry %s", omitted)
+		}
+	}
+
+	// Offline audit helper reports exact per-reason counts + IDs with zero raw text.
+	wuTotal, byReason, dropIDs := AuditWireUnavailableDrops(st, nil, "2026-12-15", srcOn)
+	if wuTotal != 3 || byReason["user_partial_exclusion_where"] != 1 || byReason["user_partial_exclusion_who"] != 1 || byReason["user_partial_exclusion_when"] != 1 || len(dropIDs) != 3 {
+		t.Fatalf("AuditWireUnavailableDrops = (%d, %+v, %v), want 3 (1 each for where/who/when)", wuTotal, byReason, dropIDs)
+	}
+
+	// Case 2: wire enabled, Hub capable, custom WireReader withholds triples
+	// (PerEntryCorrections=false) specifically for eWhere: eWhere MUST still be
+	// omitted whole and counted in WireAudit, while eWho and eWhen emit with triples.
+	ClearPagePoolCache()
+	resPartialTriples, countsPartial, err := HubPageWith(st, nil, nil, Params{
+		Contribution:      "memory",
+		Limit:             50,
+		ResidentBytes:     4096,
+		AsOfDay:           "2026-12-15",
+		ClaimsSource:      srcOn,
+		WireApplicability: true,
+		WireSource:        srcOn,
+		WireReaderKey:     "custom-no-triple-for-where",
+		WireReader: func(src *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
+			rr := exitline.ReadingFromEntriesResolved(src, id, entries, base)
+			if id == eWhere.ID {
+				rr.PerEntryCorrections = false
+				rr.Corrections = nil
+			}
+			return rr
+		},
+	})
+	if err != nil {
+		t.Fatalf("HubPageWith partial triples: %v", err)
+	}
+	gotPartial := map[string]Entry{}
+	for _, it := range resPartialTriples.Entries {
+		gotPartial[it.ID] = it
+	}
+	if _, leaked := gotPartial[eWhere.ID]; leaked {
+		t.Fatalf("item without wire triples carrying user partial exclusion (%s) leaked onto memory.entries", eWhere.ID)
+	}
+	if gotPartial[eWho.ID].Who == nil || gotPartial[eWhen.ID].When == nil {
+		t.Fatalf("wire-active items eWho/eWhen must carry wire triples: who=%+v when=%+v", gotPartial[eWho.ID].Who, gotPartial[eWhen.ID].When)
+	}
+	if countsPartial.WireAudit == nil || countsPartial.WireAudit.OmittedByReason["user_partial_exclusion_where"] != 1 {
+		t.Fatalf("WireAudit must record omitted user_partial_exclusion_where=1, got %+v", countsPartial.WireAudit)
+	}
+	auditJSON, _ := json.Marshal(countsPartial.WireAudit)
+	if strings.Contains(string(auditJSON), "bonsai") {
+		t.Fatalf("WireAudit leaked raw text: %s", auditJSON)
 	}
 }

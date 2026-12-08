@@ -83,6 +83,352 @@ func EntryIsMemberContainer(e *entry.Entry) bool {
 	return e != nil && (e.Grain == entry.Class || e.Grain == entry.Abstract) && len(e.Members) > 0
 }
 
+// ContractTopEntries prunes any entry in tops that is already covered as a
+// member (up to claimsMemberDepth levels deep) of a class/abstract container
+// present in tops. This prevents flattening a container together with its
+// members into one top-level list, which would evaluate the member a second
+// time without its container's exclusions.
+func ContractTopEntries(tops []*entry.Entry, live func(string) *entry.Entry) []*entry.Entry {
+	if len(tops) < 2 {
+		return tops
+	}
+	topByID := make(map[string]*entry.Entry, len(tops))
+	for _, e := range tops {
+		if e != nil {
+			if id := strings.TrimSpace(e.ID); id != "" {
+				topByID[id] = e
+			}
+		}
+	}
+	resolve := func(id string) *entry.Entry {
+		if live != nil {
+			if e := live(id); e != nil {
+				return e
+			}
+		}
+		return topByID[id]
+	}
+	covered := make(map[string]bool)
+	var mark func(container *entry.Entry, depth int, path map[string]bool)
+	mark = func(container *entry.Entry, depth int, path map[string]bool) {
+		if !EntryIsMemberContainer(container) || depth >= claimsMemberDepth {
+			return
+		}
+		for _, rawID := range container.Members {
+			mid := strings.TrimSpace(rawID)
+			if mid == "" || path[mid] {
+				continue
+			}
+			covered[mid] = true
+			if child := resolve(mid); child != nil && EntryIsMemberContainer(child) && depth+1 < claimsMemberDepth {
+				path[mid] = true
+				mark(child, depth+1, path)
+				delete(path, mid)
+			}
+		}
+	}
+	for _, e := range tops {
+		if !EntryIsMemberContainer(e) {
+			continue
+		}
+		rootID := strings.TrimSpace(e.ID)
+		mark(e, 0, map[string]bool{rootID: true})
+	}
+	if len(covered) == 0 {
+		return tops
+	}
+	out := make([]*entry.Entry, 0, len(tops))
+	for _, e := range tops {
+		if e == nil {
+			continue
+		}
+		if covered[strings.TrimSpace(e.ID)] {
+			continue
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return tops
+	}
+	return out
+}
+
+// Machine-readable reasons returned by ReadingHasUserPartialExclusion when a
+// context-unaware exit omits an entry whose user-grade partial exclusions
+// cannot be enforced on the wire (or merged into a summary card).
+const (
+	UserPartialExclusionWhere = "user_partial_exclusion_where"
+	UserPartialExclusionWho   = "user_partial_exclusion_who"
+	UserPartialExclusionWhen  = "user_partial_exclusion_when"
+)
+
+// ReadingHasUserPartialExclusion reports whether r (with its per-entry
+// corrections at moment now) carries an active user-grade partial exclusion in
+// where, who, or when. Entries carrying only reading-grade restrictions return
+// false so reading-derived bounds stay wide when wire enforcement is absent.
+func ReadingHasUserPartialExclusion(r ClaimsReading, corrections []ClaimsCorrection, now string) (bool, string) {
+	live := claimLiveGroups(r)
+	if len(live.Groups) == 0 {
+		return false, ""
+	}
+	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
+	all := replayApplicabilityCorrections(allEvents(corrections))
+
+	// 1. Where: any active user-grade place exclusion (in own log or inherited
+	// from a member container).
+	if len(user.placeExcluded) > 0 || user.placeExcludeAll {
+		return true, UserPartialExclusionWhere
+	}
+	readingOnlyPlaces := make(map[string]bool)
+	for k := range all.placeExcluded {
+		if _, isUser := user.placeExcluded[k]; !isUser {
+			readingOnlyPlaces[k] = true
+		}
+	}
+	readingOnlyPlaceAll := all.placeExcludeAll && !user.placeExcludeAll
+	for _, g := range live.Groups {
+		if g.App.Place.ExcludeAll && !readingOnlyPlaceAll {
+			return true, UserPartialExclusionWhere
+		}
+		for _, p := range g.App.Place.NotApplicableAt {
+			if !readingOnlyPlaces[placeKey(cleanPlace(p))] {
+				return true, UserPartialExclusionWhere
+			}
+		}
+	}
+
+	// 2. Who: any active user-grade actor exclusion (in own log or inherited
+	// from a member container).
+	if len(user.actorExcluded) > 0 || user.actorExcludeAll {
+		return true, UserPartialExclusionWho
+	}
+	readingOnlyActors := make(map[ActorRole]bool)
+	for role := range all.actorExcluded {
+		if !user.actorExcluded[role] {
+			readingOnlyActors[role] = true
+		}
+	}
+	readingOnlyActorAll := all.actorExcludeAll && !user.actorExcludeAll
+	for _, g := range live.Groups {
+		if g.App.Actor.ExcludeAll && !readingOnlyActorAll {
+			return true, UserPartialExclusionWho
+		}
+		for _, role := range g.App.Actor.Excluded {
+			if !readingOnlyActors[role] {
+				return true, UserPartialExclusionWho
+			}
+		}
+	}
+
+	// 3. When: partial time exclusion across candidate sessions at now (some
+	// counting session is expired or not yet started while another is active)
+	// or a directly stated group bounded by an unresolved to-do close event.
+	for _, g := range live.Groups {
+		if claimGroupDirect(g.Group) && g.App.Time.TodoEnd != nil && strings.TrimSpace(g.App.Time.TodoEnd.ResolvedAt) == "" {
+			return true, UserPartialExclusionWhen
+		}
+	}
+	now = strings.TrimSpace(now)
+	if now != "" {
+		tp := TimePoint(now)
+		anyActive := false
+		anyInactive := false
+		for _, p := range claimCandidateSessions(live, corrections) {
+			for _, actor := range claimCheckActors() {
+				for _, f := range claimSessionsFor(p, actor, now) {
+					if !claimsShownIgnoringTime(live, f) {
+						continue
+					}
+					ww := claimEffectiveWindowAt(live, f)
+					if ww.Mode != WireModeLimited {
+						anyActive = true
+						continue
+					}
+					endDate := ""
+					if ww.End != nil {
+						endDate = strings.TrimSpace(ww.End.Date)
+					}
+					wvt := &entry.ValidTime{F: strings.TrimSpace(ww.Start), T: endDate}
+					if Valid(wvt, tp) {
+						anyActive = true
+					} else {
+						anyInactive = true
+					}
+				}
+			}
+		}
+		if anyActive && anyInactive {
+			return true, UserPartialExclusionWhen
+		}
+	}
+	return false, ""
+}
+
+// ExportAllowsReadingAtSession evaluates a claims reading for an occasion-aware
+// static file exit (such as instructions.md or projects/<slug>.md):
+//   - globally dead entries (no groups, excluded everywhere, >32 user
+//     exclusions, all expired / not yet started) are always blocked;
+//   - user-grade exclusions and directly stated constraints covering sess are
+//     enforced (never breached);
+//   - reading-grade-only restrictions (reading-grade NotHere or non-direct
+//     model-inferred scope limits) are widened and allowed.
+func ExportAllowsReadingAtSession(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) (bool, string) {
+	if len(r.Groups) == 0 {
+		return false, FoldNoSendNoGroups
+	}
+	w := FoldForWire(r, corrections, sess.Now, true)
+	if w.NoSend {
+		if w.NoSendReason != "" {
+			return false, w.NoSendReason
+		}
+		return false, FoldNoSendExcludedEverywhere
+	}
+	if exp, notYet := ClaimsAllExpired(r, corrections, sess.Now); exp || notYet {
+		return false, string(HideExpired)
+	}
+	m := MatchClaims(r, sess)
+	if m.Shown {
+		return true, ""
+	}
+	switch m.Reason {
+	case HideExpired:
+		return false, string(HideExpired)
+	case HidePlaceCorrected:
+		if sessionBlockedByUserPlaceExclusion(r, corrections, sess) {
+			return false, string(HidePlaceCorrected)
+		}
+		// Hidden solely by a reading-grade place exclusion: widen.
+		return true, ""
+	case HideActorCorrected:
+		if sessionBlockedByUserActorExclusion(r, corrections, sess) {
+			return false, string(HideActorCorrected)
+		}
+		// Hidden solely by a reading-grade actor exclusion: widen.
+		return true, ""
+	case HidePlaceMismatch, HideActorMismatch:
+		for _, g := range claimLiveGroups(r).Groups {
+			if claimGroupDirect(g.Group) {
+				return false, string(m.Reason)
+			}
+		}
+		// Only non-direct reading-inferred limits exist: widen.
+		return true, ""
+	default:
+		return false, string(m.Reason)
+	}
+}
+
+func sessionBlockedByUserPlaceExclusion(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) bool {
+	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
+	all := replayApplicabilityCorrections(allEvents(corrections))
+	sessNode := sessionPlaceNode(sess)
+	if user.placeExcludeAll {
+		lifted := false
+		for _, w := range user.placeWidened {
+			if placeSameLine(explicitPlaceNode(w.place), sessNode) {
+				lifted = true
+				break
+			}
+		}
+		if !lifted {
+			return true
+		}
+	}
+	for _, x := range user.placeExcluded {
+		xn := explicitPlaceNode(x)
+		if !placeCovers(xn, sessNode) {
+			continue
+		}
+		var widened []Place
+		for _, w := range user.placeWidened {
+			widened = append(widened, w.place)
+		}
+		lifted, _ := widenedLiftsExclusion(xn, widened, sessNode)
+		if !lifted {
+			return true
+		}
+	}
+	// Check member-inherited user place exclusions on live groups (member
+	// propagation only carries user-grade exclusions).
+	readingOnlyPlaces := make(map[string]bool)
+	for k := range all.placeExcluded {
+		if _, isUser := user.placeExcluded[k]; !isUser {
+			readingOnlyPlaces[k] = true
+		}
+	}
+	readingOnlyAll := all.placeExcludeAll && !user.placeExcludeAll
+	for _, g := range claimLiveGroups(r).Groups {
+		if g.App.Place.ExcludeAll && !readingOnlyAll {
+			lifted := false
+			for _, w := range g.App.Place.WidenedTo {
+				if placeSameLine(explicitPlaceNode(w), sessNode) {
+					lifted = true
+					break
+				}
+			}
+			if !lifted {
+				return true
+			}
+		}
+		for _, x := range g.App.Place.NotApplicableAt {
+			if readingOnlyPlaces[placeKey(cleanPlace(x))] {
+				continue
+			}
+			xn := explicitPlaceNode(x)
+			if !placeCovers(xn, sessNode) {
+				continue
+			}
+			lifted, _ := widenedLiftsExclusion(xn, g.App.Place.WidenedTo, sessNode)
+			if !lifted {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sessionBlockedByUserActorExclusion(r ClaimsReading, corrections []ClaimsCorrection, sess SessionFacts) bool {
+	actor := normalizeActorRole(sess.Actor)
+	if actor == "" || !isKnownActorRole(actor) {
+		return false
+	}
+	user := replayApplicabilityCorrections(gradeEvents(corrections, false))
+	all := replayApplicabilityCorrections(allEvents(corrections))
+	if user.actorExcludeAll && !user.actorWidened[actor] {
+		return true
+	}
+	if user.actorExcluded[actor] {
+		return true
+	}
+	readingOnlyActors := make(map[ActorRole]bool)
+	for role := range all.actorExcluded {
+		if !user.actorExcluded[role] {
+			readingOnlyActors[role] = true
+		}
+	}
+	readingOnlyAll := all.actorExcludeAll && !user.actorExcludeAll
+	for _, g := range claimLiveGroups(r).Groups {
+		if g.App.Actor.ExcludeAll && !readingOnlyAll {
+			lifted := false
+			for _, w := range g.App.Actor.WidenedTo {
+				if w == actor {
+					lifted = true
+					break
+				}
+			}
+			if !lifted {
+				return true
+			}
+		}
+		for _, role := range g.App.Actor.Excluded {
+			if role == actor && !readingOnlyActors[role] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // BuildContractMembers constructs the two-level ClaimsMember tree for a line
 // or container resting on tops, shared by exitline, exitaudit.ContractMembers,
 // and curate.ReadStateEntryClaims so every reader obeys one exact contract:

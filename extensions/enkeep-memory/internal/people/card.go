@@ -21,7 +21,9 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 )
 
@@ -166,6 +168,43 @@ type Card struct {
 // Count is the number of lines in a part.
 func (c *Card) Count(sec string) int { return len(c.Parts[sec]) }
 
+// ClaimsFilterAudit records count- and ID-only telemetry (never raw entry
+// text) for entries excluded from person summary cards under claims_read=on.
+type ClaimsFilterAudit struct {
+	Total       int            `json:"total,omitempty"`
+	ByReason    map[string]int `json:"by_reason,omitempty"`
+	ExcludedIDs []string       `json:"excluded_ids,omitempty"`
+	seen        map[string]bool
+}
+
+// Record logs one excluded entry ID under reason, deduplicating by entry ID so
+// repeated card builds never double-count the same backing entry.
+func (a *ClaimsFilterAudit) Record(reason, id string) {
+	if a == nil {
+		return
+	}
+	id = strings.TrimSpace(id)
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "excluded"
+	}
+	if a.seen == nil {
+		a.seen = map[string]bool{}
+	}
+	if id != "" {
+		if a.seen[id] {
+			return
+		}
+		a.seen[id] = true
+		a.ExcludedIDs = append(a.ExcludedIDs, id)
+	}
+	if a.ByReason == nil {
+		a.ByReason = map[string]int{}
+	}
+	a.ByReason[reason]++
+	a.Total++
+}
+
 // Input is what assembling a card reads.
 type Input struct {
 	Entries  map[string]*entry.Entry
@@ -189,6 +228,16 @@ type Input struct {
 	ColdForPerson func(persons []string, aliasTokens map[string]bool) []*entry.Entry
 	// ColdEntryByID (optional) resolves a single cold entry by ID when not present in Entries or ColdForPerson.
 	ColdEntryByID func(id string) *entry.Entry
+	// ClaimsSource (optional) filters out entries that are excluded everywhere,
+	// expired, or carry any user-grade partial exclusion (where/who/when) when
+	// claims_read is "on", so person summary cards never surface excluded text.
+	// Entries with reading-grade-only restrictions remain included.
+	ClaimsSource *exitline.ClaimsSource
+	// ClaimsBase carries the optional base ClaimsContext paired with ClaimsSource.
+	ClaimsBase settle.ClaimsContext
+	// ClaimsAudit (optional) collects count- and ID-only counts of entries
+	// withheld from person cards by ClaimsSource.
+	ClaimsAudit *ClaimsFilterAudit
 }
 
 func (in Input) quoteOf(ev entry.Evidence) string {
@@ -763,6 +812,10 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 			c.Hidden++
 			continue
 		}
+		if !peopleClaimsAllowsEntry(in, e, coldByID) {
+			c.Hidden++
+			continue
+		}
 		if e.Part == PartAdvice {
 			if e.Person == c.Person || c.Advice == "" {
 				c.Advice, c.AdviceID = e.Shown(), e.ID
@@ -806,6 +859,54 @@ func buildCardWithMatched(in Input, merges []entry.PersonMerge, persons, aliases
 		})
 	}
 	return c
+}
+
+// peopleClaimsAllowsEntry checks whether e may enter a context-unaware person
+// summary card under claims_read=on. When claims_read is off/shadow (or
+// ClaimsSource is nil), every entry passes unchanged. When active, entries that
+// are excluded everywhere, expired / not yet started, or carry any user-grade
+// partial exclusion (where, who, or when) are excluded from the card and
+// recorded in in.ClaimsAudit (counts and entry IDs only, never raw text);
+// entries with only reading-grade restrictions remain allowed.
+func peopleClaimsAllowsEntry(in Input, e *entry.Entry, coldByID map[string]*entry.Entry) bool {
+	if e == nil || in.ClaimsSource == nil || !in.ClaimsSource.Active() {
+		return true
+	}
+	src := in.ClaimsSource.WithLookup(func(id string) *entry.Entry {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil
+		}
+		if x := in.Entries[id]; x != nil {
+			return x
+		}
+		if x := coldByID[id]; x != nil {
+			return x
+		}
+		if in.ColdEntryByID != nil {
+			return in.ColdEntryByID(id)
+		}
+		return nil
+	})
+	rr := exitline.ReadingFromEntriesResolved(src, e.ID, []*entry.Entry{e}, in.ClaimsBase)
+	w := settle.FoldForWire(rr.Reading, rr.Corrections, in.Today, true)
+	if w.NoSend {
+		reason := w.NoSendReason
+		if reason == "" {
+			reason = settle.FoldNoSendExcludedEverywhere
+		}
+		in.ClaimsAudit.Record(reason, e.ID)
+		return false
+	}
+	if exp, notYet := settle.ClaimsAllExpired(rr.Reading, rr.Corrections, in.Today); exp || notYet {
+		in.ClaimsAudit.Record(string(settle.HideExpired), e.ID)
+		return false
+	}
+	if hasPartial, reason := settle.ReadingHasUserPartialExclusion(rr.Reading, rr.Corrections, in.Today); hasPartial {
+		in.ClaimsAudit.Record(reason, e.ID)
+		return false
+	}
+	return true
 }
 
 // IsReportedEvidence reports whether ev is a third-party mention of the card's subject (not spoken by the subject

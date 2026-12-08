@@ -15,9 +15,9 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
-	settlepkg "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -46,11 +46,14 @@ func (r *Runner) beginPeriodic(s *State, run *Run, cutoff string) (*Runner, map[
 	if mode == ApplicabilityMergeOff && claimsMode == curate.ClaimsReadOff {
 		return r, nil
 	}
-	if cutoff != "" && r.StateDir != "" {
-		rr := *r
+	rr := *r
+	rr.passClaimsOK = false
+	rr.passClaimsSt = nil
+	rr.passClaimsSrc = nil
+	if cutoff != "" && rr.StateDir != "" {
 		rr.StateDir = ""
-		r = &rr
 	}
+	r = &rr
 	if mode == ApplicabilityMergeShadow {
 		run.shadow = newOverviewShadow(s)
 	}
@@ -64,18 +67,14 @@ func (r *Runner) beginPeriodic(s *State, run *Run, cutoff string) (*Runner, map[
 // shadow snapshot is appended with count/ID-only telemetry.
 func (r *Runner) endPeriodic(st *store.State, s *State, run *Run, startUsed map[string]bool, pass, cutoff, now string) {
 	mode := r.applicabilityMergeMode()
-	claimsMode := r.claimsReadMode()
-	var corrLog []settlepkg.ApplicabilityLogEvent
-	if claimsMode != curate.ClaimsReadOff {
-		corrLog = loadOverviewCorrections(r.StateDir, claimsMode)
-	}
+	claimsMode, claimsSrc := r.passClaimsSource(st)
 	if mode == ApplicabilityMergeOn {
 		day := dayOfStamp(now)
 		for _, p := range s.Sorted(nil) {
 			if !startUsed[p.ID] || !p.Used() {
 				continue
 			}
-			if sg, t, live := evaluateScopedGateWithClaims(st, p, cutoff, claimsMode, corrLog); sg != "" {
+			if sg, t, live := evaluateScopedGateWithClaims(st, p, cutoff, claimsMode, claimsSrc); sg != "" {
 				r.emit(run, "gate", st, periodicEmit{Pass: pass, Period: run.Period, Day: day, TargetID: p.ID,
 					EvidenceIDs: live, Summary: "used pattern does not pass the tightened universal gate",
 					Action: gateSuggestion(sg), Scenes: patternScenesFromTally(t), Reason: "tightened universal gate: " + sg})
@@ -83,7 +82,7 @@ func (r *Runner) endPeriodic(st *store.State, s *State, run *Run, startUsed map[
 		}
 	}
 	if (mode == ApplicabilityMergeShadow && run.shadow != nil) || claimsMode != curate.ClaimsReadOff {
-		snap := shadowSnapshotWithClaims(st, s, startUsed, run.shadow, pass, run.Period, run.At, cutoff, claimsMode, corrLog)
+		snap := shadowSnapshotWithClaims(st, s, startUsed, run.shadow, pass, run.Period, run.At, cutoff, mode, claimsMode, claimsSrc)
 		if err := writeOverviewShadow(r.StateDir, snap, false); err != nil {
 			r.logf("enkeep-memory: overview: shadow snapshot: %v", err)
 		}
@@ -236,6 +235,7 @@ func (r *Runner) synthesizeScoped(ctx context.Context, st *store.State, s *State
 func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Pattern, local map[string]map[string]string,
 	verdicts map[string]counterVerdict, end, cutoff, now string) {
 	pass, day := passOf(run), dayOfStamp(now)
+	claimsMode, claimsSrc := r.passClaimsSource(st)
 	pids := make([]string, 0, len(byID))
 	for pid := range byID {
 		pids = append(pids, pid)
@@ -275,7 +275,7 @@ func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Patter
 			}
 			continue
 		}
-		settleCandidateScopedWithClaims(st, p, counters, exception, v.Overturned, v.Reason, end, cutoff, answered || len(local[pid]) == 0, r.claimsReadMode(), loadOverviewCorrections(r.StateDir, r.claimsReadMode()))
+		settleCandidateScopedWithClaims(st, p, counters, exception, v.Overturned, v.Reason, end, cutoff, answered || len(local[pid]) == 0, claimsMode, claimsSrc)
 		p.UpdatedAt = now
 		if v.Overturned {
 			r.emit(run, "counter", st, periodicEmit{Pass: pass, Period: run.Period, Day: day, TargetID: p.ID,
@@ -289,18 +289,11 @@ func (r *Runner) settleScoped(st *store.State, run *Run, byID map[string]*Patter
 // overturned; a refresh does not promote such a candidate.
 const reasonOverturned = "overturned by counter-examples"
 
-// settleCandidateScoped is the legacy settle for a pattern that is not stock,
-// under on: the tightened gate (recountScoped) instead of the old one, and the
-// guardrail exemption judged by backing entries. A candidate that passes and
-// was not overturned is promoted (drifting, scoped or core, as legacy); an
-// overturned one stays a candidate (it is in no exit) with the reason kept.
-func settleCandidateScoped(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool) {
-	settleCandidateScopedWithClaims(st, p, counters, exception, overturned, reason, end, cutoff, checked, resolveClaimsRead(""), nil)
-}
-
-func settleCandidateScopedWithClaims(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool, claimsMode string, corrLog []settlepkg.ApplicabilityLogEvent) {
+// settleCandidateScopedWithClaims is the candidate settle under on: the
+// tightened gate (recountScopedWithClaims) and entry-based guardrail exemption.
+func settleCandidateScopedWithClaims(st *store.State, p *Pattern, counters []string, exception string, overturned bool, reason, end, cutoff string, checked bool, claimsMode string, claimsSrc *exitline.ClaimsSource) {
 	p.CounterIDs = counters
-	recountScopedWithClaims(st, p, cutoff, claimsMode, corrLog)
+	recountScopedWithClaims(st, p, cutoff, claimsMode, claimsSrc)
 	if p.Gate != "" {
 		p.Lifecycle = Candidate
 		return
@@ -369,26 +362,21 @@ func shadowCounterSettle(x *overviewShadow, byID map[string]*Pattern, before map
 	}
 }
 
-// evaluateScopedGate computes gateScoped read-only, after following merges,
-// without mutating p.
-func evaluateScopedGate(st *store.State, p *Pattern, cutoff string) (string, tally, []string) {
-	return evaluateScopedGateWithClaims(st, p, cutoff, resolveClaimsRead(""), nil)
-}
-
-func evaluateScopedGateWithClaims(st *store.State, p *Pattern, cutoff, claimsMode string, corrLog []settlepkg.ApplicabilityLogEvent) (string, tally, []string) {
+// evaluateScopedGateWithClaims computes gateScopedWithClaims read-only, after
+// following merges, without mutating p.
+func evaluateScopedGateWithClaims(st *store.State, p *Pattern, cutoff, claimsMode string, claimsSrc *exitline.ClaimsSource) (string, tally, []string) {
 	if p == nil {
 		return GateEmpty, tally{}, nil
 	}
 	ids := followMerges(st, p.EvidenceIDs)
 	live := scopedLive(st, p, ids)
 	t := countScoped(st, live, cutoff)
-	return gateScopedWithClaims(st, p, live, t, claimsMode, corrLog), t, live
+	return gateScopedWithClaims(st, p, live, t, claimsMode, claimsSrc), t, live
 }
 
 func (r *Runner) recountScopedFor(st *store.State, p *Pattern, cutoff string) {
-	claimsMode := r.claimsReadMode()
-	corrLog := loadOverviewCorrections(r.StateDir, claimsMode)
-	recountScopedWithClaims(st, p, cutoff, claimsMode, corrLog)
+	claimsMode, claimsSrc := r.passClaimsSource(st)
+	recountScopedWithClaims(st, p, cutoff, claimsMode, claimsSrc)
 }
 
 // scopedLive are the live evidence ids the tightened gate looks at: the ones the
@@ -406,14 +394,10 @@ func scopedLive(st *store.State, p *Pattern, ids []string) []string {
 	return live
 }
 
-// recountScoped tallies a new pattern's evidence under on: the legacy counts,
-// the tightened gate, entry-based guardrail exemption (never the model-given
-// RuleType).
-func recountScoped(st *store.State, p *Pattern, cutoff string) {
-	recountScopedWithClaims(st, p, cutoff, resolveClaimsRead(""), nil)
-}
-
-func recountScopedWithClaims(st *store.State, p *Pattern, cutoff, claimsMode string, corrLog []settlepkg.ApplicabilityLogEvent) {
+// recountScopedWithClaims tallies a new pattern's evidence under on: the legacy
+// counts, the tightened gate, entry-based guardrail exemption (never the
+// model-given RuleType).
+func recountScopedWithClaims(st *store.State, p *Pattern, cutoff, claimsMode string, claimsSrc *exitline.ClaimsSource) {
 	p.EvidenceIDs = followMerges(st, p.EvidenceIDs)
 	p.CounterIDs = followMerges(st, p.CounterIDs)
 	sort.Strings(p.EvidenceIDs)
@@ -436,7 +420,7 @@ func recountScopedWithClaims(st *store.State, p *Pattern, cutoff, claimsMode str
 			p.Dimension = evDim
 		}
 	}
-	applyScopedWithClaims(st, p, live, count(st, live, cutoff), countScoped(st, live, cutoff), claimsMode, corrLog)
+	applyScopedWithClaims(st, p, live, count(st, live, cutoff), countScoped(st, live, cutoff), claimsMode, claimsSrc)
 	p.Categories, p.OriginSpace = tags(st, p, append(live, liveIDs(st, p.CounterIDs)...))
 	if guardrailExempt {
 		p.Categories = nil

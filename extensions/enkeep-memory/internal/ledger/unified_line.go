@@ -244,17 +244,7 @@ func ruleToExitItemWithSource(st *store.State, r *LedgerRule, ctx settle.ClaimsC
 	}
 	backing := ledgerBackingEntries(st, r.BaseEvidenceIDs())
 	if len(backing) > 0 {
-		var effSrc *exitline.ClaimsSource
-		if st != nil {
-			effSrc = src.WithLookup(func(id string) *entry.Entry {
-				if e := st.Entries[id]; e != nil {
-					return e
-				}
-				return st.ColdEntryByID(id)
-			})
-		} else {
-			effSrc = src
-		}
+		effSrc := src.WithLookup(store.EntryLookup(st))
 		res := exitline.ReadingFromEntriesResolved(effSrc, r.ID, backing, ctx)
 		item.Reading = &res.Reading
 		item.Corrections = res.Corrections
@@ -268,6 +258,7 @@ func ledgerBackingEntries(st *store.State, ids []string) []*entry.Entry {
 	if st == nil || len(ids) == 0 {
 		return nil
 	}
+	lookup := store.EntryLookup(st)
 	out := make([]*entry.Entry, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -276,7 +267,7 @@ func ledgerBackingEntries(st *store.State, ids []string) []*entry.Entry {
 			continue
 		}
 		seen[id] = true
-		if e := st.Entries[id]; e != nil && e.Live() {
+		if e := lookup(id); e != nil && e.Live() {
 			out = append(out, e)
 		}
 	}

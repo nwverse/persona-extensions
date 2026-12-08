@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
@@ -249,25 +250,18 @@ func (c Config) OverviewStandingMode() string {
 	return NormalizeOverviewStanding(c.OverviewStanding)
 }
 
-// ClaimsRead switch values and environment override.
+// ClaimsRead switch values and environment override (canonical definitions in exitline).
 const (
-	ClaimsReadOff    = "off"
-	ClaimsReadShadow = "shadow"
-	ClaimsReadOn     = "on"
-	ClaimsReadEnv    = "ENKEEP_CLAIMS_READ"
+	ClaimsReadOff    = exitline.ClaimsReadOff
+	ClaimsReadShadow = exitline.ClaimsReadShadow
+	ClaimsReadOn     = exitline.ClaimsReadOn
+	ClaimsReadEnv    = exitline.ClaimsReadEnv
 )
 
 // NormalizeClaimsRead canonicalizes raw into off | shadow | on, defaulting
 // empty or unknown values to off.
 func NormalizeClaimsRead(s string) string {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case ClaimsReadShadow:
-		return ClaimsReadShadow
-	case ClaimsReadOn:
-		return ClaimsReadOn
-	default:
-		return ClaimsReadOff
-	}
+	return exitline.NormalizeClaimsRead(s)
 }
 
 // ClaimsReadMode resolves claims_read as $ENKEEP_CLAIMS_READ > setting > "off".
