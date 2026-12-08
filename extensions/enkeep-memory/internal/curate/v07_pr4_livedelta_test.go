@@ -106,14 +106,14 @@ func makeV07PR4Fixture(t *testing.T, chats ...v07PR4ChatSpec) (*kbsrc.Fixture, s
 			t.Fatal(err)
 		}
 	}
-	writeFile(filepath.Join(dir, "owner.json"), `{"name":"Sam Rivera","aliases":["Sam"]}`)
+	writeFile(filepath.Join(dir, "owner.json"), `{"name":"Psi Synthex","aliases":["Psi"]}`)
 	for _, ch := range chats {
 		meta := map[string]any{
 			"source": "persona",
 			"kind":   "assistant",
 			"name":   ch.Name,
 			"id":     ch.ID,
-			"people": []string{"Sam Rivera", "Assistant"},
+			"people": []string{"Psi Synthex", "Assistant"},
 		}
 		mb, _ := json.Marshal(meta)
 		writeFile(filepath.Join(dir, "chats", ch.ID, "meta.json"), string(mb))

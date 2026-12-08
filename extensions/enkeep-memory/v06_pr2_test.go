@@ -263,14 +263,14 @@ func TestDerivedAliasNeverMergesCards(t *testing.T) {
 		Contacts: map[string]*entry.Contact{
 			"person:alpha": {
 				Person:       "person:alpha",
-				Name:         "Alice Lin",
+				Name:         "Lazuli Mockel",
 				PortraitTier: entry.PortraitTierFocus,
 				Score:        90,
 				Last:         "2026-12-01",
 			},
 			"person:beta": {
 				Person:       "person:beta",
-				Name:         "Bob Chen",
+				Name:         "Rho Fauxley",
 				PortraitTier: entry.PortraitTierFocus,
 				Score:        80,
 				Last:         "2026-12-01",
@@ -303,20 +303,20 @@ func TestDerivedAliasNeverMergesCards(t *testing.T) {
 				"n-alpha": {
 					ID:     "n-alpha",
 					Type:   "person",
-					Name:   "Alice Lin",
+					Name:   "Lazuli Mockel",
 					Status: "active",
 					Refs:   []string{"people/alpha"},
 					Aliases: []store.Alias{
 						// Collides with person:beta's canonical main name -> must be filtered out and NEVER merge cards.
-						{Name: "Bob Chen", From: "extract"},
+						{Name: "Rho Fauxley", From: "extract"},
 						// Globally unique read-only alias -> exported only via DerivedAliases / memory.entries Subjects.
-						{Name: "AlixLin", From: "extract"},
+						{Name: "LazixMockel", From: "extract"},
 					},
 				},
 				"n-beta": {
 					ID:     "n-beta",
 					Type:   "person",
-					Name:   "Bob Chen",
+					Name:   "Rho Fauxley",
 					Status: "active",
 					Refs:   []string{"people/beta"},
 				},
@@ -369,11 +369,11 @@ func TestDerivedAliasNeverMergesCards(t *testing.T) {
 	if len(alphaExp.Aliases) != 0 {
 		t.Fatalf("DerivedAliases leaked into PersonPortraitExport.Aliases: %v", alphaExp.Aliases)
 	}
-	if len(alphaExp.DerivedAliases) != 1 || alphaExp.DerivedAliases[0].Token != "AlixLin" {
-		t.Fatalf("person:alpha DerivedAliases = %+v, want solely [{Token:AlixLin}]", alphaExp.DerivedAliases)
+	if len(alphaExp.DerivedAliases) != 1 || alphaExp.DerivedAliases[0].Token != "LazixMockel" {
+		t.Fatalf("person:alpha DerivedAliases = %+v, want solely [{Token:LazixMockel}]", alphaExp.DerivedAliases)
 	}
 
-	// 3. memory.entries Subjects carries "AlixLin" for person:alpha and NEVER carries colliding "Bob Chen".
+	// 3. memory.entries Subjects carries "LazixMockel" for person:alpha and NEVER carries colliding "Rho Fauxley".
 	page, _, err := memsrc.HubPageWith(st, nil, []memsrc.Extra{{PersonPortraits: exports}}, memsrc.Params{Limit: 100})
 	if err != nil {
 		t.Fatalf("HubPageWith: %v", err)
@@ -382,11 +382,11 @@ func TestDerivedAliasNeverMergesCards(t *testing.T) {
 	for _, e := range page.Entries {
 		if e.ID == "person:fact:alpha" {
 			foundAlphaFact = true
-			if !slices.Contains(e.Subjects, "AlixLin") {
-				t.Errorf("person:fact:alpha Subjects missing read-only DerivedAlias AlixLin: %v", e.Subjects)
+			if !slices.Contains(e.Subjects, "LazixMockel") {
+				t.Errorf("person:fact:alpha Subjects missing read-only DerivedAlias LazixMockel: %v", e.Subjects)
 			}
-			if slices.Contains(e.Subjects, "Bob Chen") {
-				t.Errorf("colliding alias Bob Chen leaked into person:fact:alpha Subjects: %v", e.Subjects)
+			if slices.Contains(e.Subjects, "Rho Fauxley") {
+				t.Errorf("colliding alias Rho Fauxley leaked into person:fact:alpha Subjects: %v", e.Subjects)
 			}
 		}
 	}

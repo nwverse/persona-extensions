@@ -5,7 +5,7 @@ import "testing"
 // A line of "the user's" that recurs word for word in three agent sessions is a template; an entry resting only on
 // it is template-only; the same words in a chat, or in two sessions, are the user's. Placeholders only.
 func TestTemplates(t *testing.T) {
-	brief := "run the heavy gate on the gate machine, never on the laptop"
+	brief := "water the herbs from the rain barrel, never from the tap"
 	ev := func(src, ref, q string) Evidence {
 		return Evidence{Source: src, Ref: ref, Day: "2026-11-20", Who: WhoSelf, Quote: q}
 	}
@@ -42,7 +42,7 @@ func TestScoreCorrectionDays(t *testing.T) {
 // Split across two tiers (the cold tier keeps only its entries' template references), the template set is the one
 // over all entries in one map.
 func TestTemplateQuotesMergedMatchesOneMap(t *testing.T) {
-	brief := "deploy only after the checklist passes on staging"
+	brief := "bake only after the oven reaches full heat"
 	ev := func(ref, q string) Evidence {
 		return Evidence{Source: SrcAgent, Ref: ref, Day: "2026-11-20", Who: WhoSelf, Quote: q}
 	}

@@ -38,11 +38,11 @@ func writeH2Fixture(t *testing.T) string {
 		}
 	}
 	mkChat("h2-open-dm", "openwechat", "2025-06-15T10:00:00Z", map[string]string{
-		"2025-06-14": "- 09:00 Alice: Older imported message\n",
-		"2025-06-15": "- 09:00 Alice: Newer imported message\n- 09:01 Bob: Reply\n",
+		"2025-06-14": "- 09:00 Lazuli: Older imported message\n",
+		"2025-06-15": "- 09:00 Lazuli: Newer imported message\n- 09:01 Rho: Reply\n",
 	})
 	mkChat("h2-lark-dm", "lark", "2025-06-10T09:00:00Z", map[string]string{
-		"2025-06-10": "- 10:00 Carol: Out-of-scope source day\n",
+		"2025-06-10": "- 10:00 Comet: Out-of-scope source day\n",
 	})
 	return root
 }

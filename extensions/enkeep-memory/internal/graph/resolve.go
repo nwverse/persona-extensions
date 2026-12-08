@@ -1203,7 +1203,7 @@ func mergeTier1Contacts(st *store.State, hadPrefix map[string]bool, doMerge func
 			name:    cn,
 			nodeIDs: nids,
 		})
-		// Bilingual contact display name (e.g. "陈明 ChenMing"): also index the pure-Han full name component
+		// Bilingual contact display name (e.g. "甲壹 Synthone"): also index the pure-Han full name component
 		// when it has >= 2 Han runes and is not generic, so an un-reffed node bearing only the Chinese name
 		// anchors cleanly onto the contact's reffed node (only if unique across all contacts).
 		if fields := strings.Fields(cn); len(fields) >= 2 {

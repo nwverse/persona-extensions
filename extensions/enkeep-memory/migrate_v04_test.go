@@ -100,8 +100,8 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 2a. S3-only persona claiming supervisor -> retired
 			"u-sup": {
 				ID: "u-sup", Facet: entry.Persona, Grain: entry.Action,
-				Text: "用户担任 Persona 平台主管，负责统筹派活", Origin: entry.Behavior, Status: entry.Stable, Last: today,
-				Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m/s1", Day: today, Quote: "我是平台主管"}},
+				Text: "用户担任占位组乙主管，负责统筹浇花排班", Origin: entry.Behavior, Status: entry.Stable, Last: today,
+				Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m/s1", Day: today, Quote: "我是占位组乙主管"}},
 			},
 			// 2b. S3-only benign persona -> candidate
 			"u-s3-other": {
@@ -155,7 +155,7 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 7. Ops runbook (tools/host) older than 60d -> tagged ops_runbook & decayed to dormant
 			"i-ops-old": {
 				ID: "i-ops-old", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "在 host-a 上运行 scripts/check.sh，不要在本机跑 go test", Origin: entry.Behavior, Status: entry.Stable, Last: "2026-09-01",
+				Text: "占位示例：在 host-a 上运行 scripts/check.sh", Origin: entry.Behavior, Status: entry.Stable, Last: "2026-09-01",
 			},
 			// 7b. Ops runbook carrying a non-user health tag -> cleared by Phase 1
 			"t-ops-sens": {
@@ -168,10 +168,10 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
 				"n-task-1":   {ID: "n-task-1", Type: "task", Name: "修 bug", Status: "active"},
-				"n-person-1": {ID: "n-person-1", Type: "person", Name: "person:张伟", Status: "active"},
-				"n-person-2": {ID: "n-person-2", Type: "person", Name: "张伟", Status: "active"},
-				"n-person-3": {ID: "n-person-3", Type: "person", Name: "赵子钦", Status: "active"},
-				"n-person-4": {ID: "n-person-4", Type: "person", Name: "子钦", Status: "active"},
+				"n-person-1": {ID: "n-person-1", Type: "person", Name: "person:丙万", Status: "active"},
+				"n-person-2": {ID: "n-person-2", Type: "person", Name: "丙万", Status: "active"},
+				"n-person-3": {ID: "n-person-3", Type: "person", Name: "己佰仟", Status: "active"},
+				"n-person-4": {ID: "n-person-4", Type: "person", Name: "佰仟", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{
 				"a1": {ID: "a1", S: "n-person-2", P: "about", O: "n-task-1", Status: "active"},
@@ -328,12 +328,12 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 			},
 			"i-rule-ops": {
 				ID: "i-rule-ops", Facet: entry.Interaction, Grain: entry.Class,
-				Text: "发版前跑一遍远端构建节点检查", Status: entry.Stable, First: "2026-10-01", Last: today, Count: 8,
+				Text: "出门前把远端花房的门窗检查一遍", Status: entry.Stable, First: "2026-10-01", Last: today, Count: 8,
 				Kinds: []string{entry.SrcAssistant, entry.SrcAsk}, ActiveDays: []string{"2026-10-01", "2026-11-01", "2026-11-20", "2026-11-25", today},
 				Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chat/1", Day: "2026-10-01", Who: entry.WhoSelf, Quote: "发版前跑远端构建节点"},
-					{Source: entry.SrcAsk, Ref: "ask/1", Day: today, Who: entry.WhoSelf, Quote: "先跑远端构建节点检查"},
+					{Source: entry.SrcAssistant, Ref: "chat/1", Day: "2026-10-01", Who: entry.WhoSelf, Quote: "出门前查远端花房"},
+					{Source: entry.SrcAsk, Ref: "ask/1", Day: today, Who: entry.WhoSelf, Quote: "先查远端花房门窗"},
 				},
 			},
 			"i-rule-univ": {
@@ -349,8 +349,8 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-sys-1": {ID: "n-sys-1", Type: "system", Name: "orbitdb", Status: "active"},
-				"n-sys-2": {ID: "n-sys-2", Type: "system", Name: "orbit", Status: "active"},
+				"n-sys-1": {ID: "n-sys-1", Type: "system", Name: "synthdb", Status: "active"},
+				"n-sys-2": {ID: "n-sys-2", Type: "system", Name: "synth", Status: "active"},
 			},
 			Assertions: map[string]*store.Assertion{},
 		},
@@ -362,10 +362,10 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 			case "migrate_v04_sens_audit":
 				return model.Response{Text: `{"items":[{"id":"p-sens-fp","verdict":"false_positive","confidence":"high","reason":"work efficiency, not private emotion"}]}`}, nil
 			case "migrate_v04_boundary_rules":
-				return model.Response{Text: `{"items":[{"id":"i-rule-ops","memory_class":"ops_runbook","reason":"remote build host"},{"id":"i-rule-univ","memory_class":"universal_contract","reason":"general evidence discipline"}]}`}, nil
+				return model.Response{Text: `{"items":[{"id":"i-rule-ops","memory_class":"ops_runbook","reason":"placeholder remote shed"},{"id":"i-rule-univ","memory_class":"universal_contract","reason":"general evidence discipline"}]}`}, nil
 			default:
 				// Tier 2 graph disambiguation
-				return model.Response{Text: `{"pairs":[{"pair_id":0,"verdict":"same_entity","confidence":"high","reason":"short alias of orbitdb"}]}`}, nil
+				return model.Response{Text: `{"pairs":[{"pair_id":0,"verdict":"same_entity","confidence":"high","reason":"short alias of synthdb"}]}`}, nil
 			}
 		},
 	}
@@ -397,7 +397,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		Version:    store.Version,
 		ActiveDays: []string{"2026-11-10", "2026-11-20", today},
 		Contacts: map[string]*entry.Contact{
-			"person:zzq": {Person: "person:zzq", Name: "赵子钦", Score: 50, First: "2026-11-01", Last: today},
+			"person:synth-pc": {Person: "person:synth-pc", Name: "己佰仟", Score: 50, First: "2026-11-01", Last: today},
 		},
 		Entries: map[string]*entry.Entry{
 			"i-t1-1": {
@@ -428,15 +428,15 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 			},
 			"p-health-real": {
 				ID: "p-health-real", Facet: entry.Persona, Grain: entry.Action,
-				Text: "近期体检提示静息心率偏高", Origin: entry.Behavior, Status: entry.Stable,
+				Text: "近期体检提示占位健康事项", Origin: entry.Behavior, Status: entry.Stable,
 				First: "2026-11-20", Last: today, Count: 2,
 				Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 			},
 		},
 		Graph: &store.Graph{
 			Nodes: map[string]*store.Node{
-				"n-p1": {ID: "n-p1", Type: "person", Name: "赵子钦", Status: "active"},
-				"n-p2": {ID: "n-p2", Type: "person", Name: "子钦", MergedInto: "n-p1", Status: "active"},
+				"n-p1": {ID: "n-p1", Type: "person", Name: "己佰仟", Status: "active"},
+				"n-p2": {ID: "n-p2", Type: "person", Name: "佰仟", MergedInto: "n-p1", Status: "active"},
 				"n-t1": {ID: "n-t1", Type: "task", Name: "一次性任务", Status: "archived"},
 			},
 			Assertions: map[string]*store.Assertion{
@@ -568,9 +568,9 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 	leakSum := &ReviewBundleSummary{}
 	leakProf := &profile.Summary{
 		Sensitive: []profile.SensitiveSection{
-			{Category: entry.CatHealth, Points: []profile.Point{{ID: "ov:runbook:rb1", Text: "在专用机上跑门禁"}}},
+			{Category: entry.CatHealth, Points: []profile.Point{{ID: "ov:runbook:rb1", Text: "占位示例：在 host-a 上跑占位检查"}}},
 			{Category: entry.CatEmotion, Points: []profile.Point{{ID: "ov:pattern:p1", Text: "执行语境直接推进到底"}}},
-			{Category: entry.CatFinance, Points: []profile.Point{{ID: "p-health-real", Text: "近期体检提示静息心率偏高"}}},
+			{Category: entry.CatFinance, Points: []profile.Point{{ID: "p-health-real", Text: "近期体检提示占位健康事项"}}},
 		},
 	}
 	renderProfileV04(st, ovH.Snapshot(), leakProf, leakSum)

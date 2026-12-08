@@ -39,7 +39,7 @@ func TestMigrateV04Phase1LowConfidenceAndLegalIDFalsePositives(t *testing.T) {
 		"u-twice": {ID: "u-twice", Facet: entry.Persona, Status: entry.Stable, Count: 3, Origin: entry.Behavior, Evidence: ev,
 			Text: "用户以凌晨为清醒窗口", Flags: []string{entry.FlagLowConfidence}},
 		"p-visa": {ID: "p-visa", Facet: entry.People, Person: "person:x", Part: entry.PartFact, Status: entry.Stable, Count: 1,
-			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的备用账号用 Google Play 付款，绑的是国内 visa 卡。",
+			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的备用账号用合成应用商店付款，绑的是国内 visa 卡。",
 			Categories: model(entry.CatLegalID)},
 		"u-visa": {ID: "u-visa", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.Behavior, Evidence: ev,
 			Text: "样例人物的签证仍在有效期内，出行安排要等 H1B 结果。", Categories: model(entry.CatLegalID)},

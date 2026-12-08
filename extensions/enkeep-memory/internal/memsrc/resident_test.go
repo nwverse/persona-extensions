@@ -277,7 +277,7 @@ func TestUnabsorbedRuleHotSlotTransition(t *testing.T) {
 		"i-new":   {ID: "i-new", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 		"i-plain": {ID: "i-plain", Facet: entry.Interaction, Grain: entry.Abstract, Text: "汇报结论前先核对原始事实再回答", Status: entry.Stable, Count: 12, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior},
 		"i-old":   {ID: "i-old", Facet: entry.Interaction, Grain: entry.Abstract, Text: "早于 L1 检查点的旧规则不应进热槽", Status: entry.Stable, Count: 12, First: "2026-11-10", Last: "2026-11-15", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
-		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "共用机负载紧张时把编译门禁转到专用门禁机", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
+		"t-ops":   {ID: "t-ops", Facet: entry.Tools, Grain: entry.Abstract, Text: "占位任务甲统一交给门禁机处理", Status: entry.Stable, Count: 55, First: "2026-11-17", Last: "2026-11-17", Tagged: true, Origin: entry.Behavior, Flags: []string{"durable"}},
 	}}
 	if _, ok := UnabsorbedRuleHotCandidate(st, st.Entries["i-new"], nil, "2026-11-15", now); !ok {
 		t.Fatal("new durable high-count universal interaction rule after l1LatestDay should enter hot slot")
@@ -379,7 +379,7 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"ops-fresh": {
 			ID: "ops-fresh", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "在 build-host-01 上跑 go test 门禁并检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
+			Text: "在 build-host-01 上检查 docker 状态", Count: 15, Last: "2026-11-20", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		"ops-stale": {
@@ -393,13 +393,13 @@ func TestV04ThreeSectionStandingAndHardBans(t *testing.T) {
 		},
 		"sens-1": {
 			ID: "sens-1", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "最近体检血糖偏高需要复查", Count: 3, Last: "2026-11-20", Tagged: true,
+			Text: "最近体检提示占位健康事项需要复查", Count: 3, Last: "2026-11-20", Tagged: true,
 			Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 		},
 		"quote-not-tainted": {
 			ID: "quote-not-tainted", Facet: entry.Interaction, Origin: entry.Behavior, Status: entry.Stable,
 			Text: "汇报定期数据时直接给例行方案，不要只给一次性导出", Count: 4, Last: "2026-11-22", Tagged: false,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检血压数据时要例行方案"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "看我体检占位健康事项数据时要例行方案"}},
 		},
 	}}
 
@@ -539,11 +539,11 @@ func TestV04BlankUserColdStartThreeSections(t *testing.T) {
 // exception suffixes that merely repeat the body.
 func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 	// 1. Long Chinese contract exceeding ContractTextMost trims at a complete sentence boundary without "…".
-	longBody := "在多步骤协作任务中，先对齐核心目标与边界条件，再按既定计划自主连续推进全部子任务。" +
-		"执行期间如果遇到非阻塞的小决策，直接按最优工程实践落地并记录依据，不在中途停下来反复请示。" +
-		"每完成一个阶段后用两句话汇报已验证的结果和下一步安排，附上真实命令输出或文件链接作为证据。" +
-		"若发现前置假设不成立或存在不可逆风险，立即停下说明现状和可选方案，等待用户拍板后再继续执行。"
-	suffix := "（例外：涉及线上变更或删数据时必须停下确认）"
+	longBody := "在多道菜的家宴准备中，先对齐菜单主菜与忌口清单，再按既定顺序连续备好全部配菜。" +
+		"备菜期间如果遇到调料替换的小决定，直接按常见家常做法处理并记下原因，不在中途停下来反复询问。" +
+		"每完成一道菜后用两句话说明已尝过的味道和下一道的安排，附上成品照片或食谱页码作为参考。" +
+		"若发现食材不新鲜或存在串味风险，立即停下说明现状和可选替代做法，等待主人拍板后再继续下锅。"
+	suffix := "（例外：涉及更换主菜或加辣时必须停下确认）"
 	line := FormatResidentLine(longBody, suffix, ContractTextMost)
 	if line == "" || len(line) > ContractTextMost {
 		t.Fatalf("expected non-empty line <= %dB, got len=%d: %q", ContractTextMost, len(line), line)
@@ -556,8 +556,8 @@ func TestFormatResidentLineNoEllipsisAndDedupException(t *testing.T) {
 	}
 
 	// 2. Redundant exception suffix overlapping body (Jaccard >= 0.45 or core phrase repeat) is omitted.
-	dupBody := "在需求或技术分析尚未完备时，助手只做现状梳理和问题拆解，不直接给出最终拍板结论。"
-	dupSuffix := "（例外：分析尚未完备时只做现状梳理，不直接给结论）"
+	dupBody := "在菜单或食材清点尚未完备时，帮厨只做现状梳理和问题拆解，不直接给出最终拍板结论。"
+	dupSuffix := "（例外：清点尚未完备时只做现状梳理，不直接给结论）"
 	dedup := FormatResidentLine(dupBody, dupSuffix, ContractTextMost)
 	if strings.Contains(dedup, "例外") {
 		t.Fatalf("redundant exception suffix should be omitted, got %q", dedup)

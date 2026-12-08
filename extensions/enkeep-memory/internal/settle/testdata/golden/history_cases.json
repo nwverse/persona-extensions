@@ -1,9 +1,9 @@
 {
-  "schema": "enkeep-settle-g16-history/1",
-  "note": "Synthetic, de-identified Wave 3 G16 fixtures for invariant I-8. Every name and value is invented; no real person, project or event appears. History records carry evidence era=history and historical valid-time bounds.",
+  "schema": "enkeep-settle-case-27-history/1",
+  "note": "Synthetic fixtures for invariant I-8. Every name and value is an invented placeholder. History records carry evidence era=history and historical valid-time bounds.",
   "cases": [
     {
-      "id": "G16a-volatile-empty-slot-not-filled-by-history",
+      "id": "case-28-volatile-empty-slot-not-filled-by-history",
       "desc": "An empty volatile core slot (career.level) must NOT become current from a channel-qualified history claim; the historical interval is retained in Decision.Historical.",
       "input": {
         "slot": "self|career.level",
@@ -12,7 +12,7 @@
           {
             "id": "hist-level-2015",
             "slot": "self|career.level",
-            "value": "Senior Engineer",
+            "value": "synth-level-h",
             "kind": "state",
             "vt": {"f": "2015", "p": "year", "b": "event"},
             "ctx": "",
@@ -25,14 +25,14 @@
       "want": {
         "current": [],
         "historical": [
-          {"value": "Senior Engineer", "era": "history", "confirmed": true, "single_asr": false}
+          {"value": "synth-level-h", "era": "history", "confirmed": true, "single_asr": false}
         ],
         "closed": [],
         "dropped": []
       }
     },
     {
-      "id": "G16b-volatile-live-current-unchanged-by-history",
+      "id": "case-29-volatile-live-current-unchanged-by-history",
       "desc": "A live volatile current stays exactly as adjudicated from non-history evidence; a stronger-looking history challenger is retained as historical and closes nothing.",
       "input": {
         "slot": "self|career.level",
@@ -41,7 +41,7 @@
           {
             "id": "live-level-2024",
             "slot": "self|career.level",
-            "value": "Staff Engineer",
+            "value": "synth-level-i",
             "kind": "state",
             "vt": {"f": "2024-03", "p": "month", "b": "stated"},
             "evidence": [
@@ -51,7 +51,7 @@
           {
             "id": "hist-level-2015",
             "slot": "self|career.level",
-            "value": "Senior Engineer",
+            "value": "synth-level-h",
             "kind": "state",
             "vt": {"f": "2015", "p": "year", "b": "event"},
             "evidence": [
@@ -62,17 +62,17 @@
       },
       "want": {
         "current": [
-          {"value": "Staff Engineer", "era": "", "confirmed": true, "single_asr": false}
+          {"value": "synth-level-i", "era": "", "confirmed": true, "single_asr": false}
         ],
         "historical": [
-          {"value": "Senior Engineer", "era": "history", "confirmed": true, "single_asr": false}
+          {"value": "synth-level-h", "era": "history", "confirmed": true, "single_asr": false}
         ],
         "closed": [],
         "dropped": []
       }
     },
     {
-      "id": "G16c-stable-empty-slot-filled-by-history-with-date-mark",
+      "id": "case-30-stable-empty-slot-filled-by-history-with-date-mark",
       "desc": "An empty stable core slot (edu.highest) MAY be filled by a C2-qualified history claim; the current carries era=history and the historical valid-time mark.",
       "input": {
         "slot": "self|edu.highest",
@@ -81,7 +81,7 @@
           {
             "id": "hist-edu-2012",
             "slot": "self|edu.highest",
-            "value": "Bachelor of Science",
+            "value": "synth-degree-b",
             "kind": "state",
             "vt": {"f": "2012", "p": "year", "b": "event"},
             "qual": "synthetic generic degree",
@@ -93,7 +93,7 @@
       },
       "want": {
         "current": [
-          {"value": "Bachelor of Science", "era": "history", "confirmed": true, "single_asr": false, "vt_f": "2012"}
+          {"value": "synth-degree-b", "era": "history", "confirmed": true, "single_asr": false, "vt_f": "2012"}
         ],
         "historical": [],
         "closed": [],
@@ -101,7 +101,7 @@
       }
     },
     {
-      "id": "G16d-stable-slot-with-live-current-keeps-live",
+      "id": "case-31-stable-slot-with-live-current-keeps-live",
       "desc": "A stable slot already owned by live evidence keeps the present value; the history interval is retained but does not replace it.",
       "input": {
         "slot": "self|bio.hometown",
@@ -141,7 +141,7 @@
       }
     },
     {
-      "id": "G16e-stable-empty-single-asr-history-is-candidate-only",
+      "id": "case-32-stable-empty-single-asr-history-is-candidate-only",
       "desc": "A single C3 recording history row on an empty stable slot is represented as an unconfirmed candidate (Confirmed=false, SingleASR=true), never a self-card fill.",
       "input": {
         "slot": "self|bio.birth_year",
@@ -150,9 +150,9 @@
           {
             "id": "hist-birth-asr",
             "slot": "self|bio.birth_year",
-            "value": "1990",
+            "value": "1901",
             "kind": "state",
-            "vt": {"f": "1990", "p": "year", "b": "event"},
+            "vt": {"f": "1901", "p": "year", "b": "event"},
             "evidence": [
               {"source": "S11", "ref": "recordings/synth-recording", "day": "2010-01-01", "n": 1, "speaker": "Me", "who": "self", "role": "user", "era": "history"}
             ]
@@ -161,7 +161,7 @@
       },
       "want": {
         "current": [
-          {"value": "1990", "era": "history", "confirmed": false, "single_asr": true}
+          {"value": "1901", "era": "history", "confirmed": false, "single_asr": true}
         ],
         "historical": [],
         "closed": [],
@@ -169,7 +169,7 @@
       }
     },
     {
-      "id": "G16f-non-real-history-context-dropped",
+      "id": "case-33-non-real-history-context-dropped",
       "desc": "A history-tagged observation carrying a non-real ctx (test) is dropped at the settlement entry exactly like the live lane.",
       "input": {
         "slot": "self|career.role",
@@ -197,13 +197,13 @@
       }
     },
     {
-      "id": "G16g-history-tombstone-still-applies",
+      "id": "case-34-history-tombstone-still-applies",
       "desc": "I-5 tombstones apply to history records too: a history value whose fingerprint is under an active tombstone is dropped.",
       "input": {
         "slot": "self|career.employer",
         "as_of": "2026-12-05",
         "corrections": [
-          {"id": "ct-g16-1", "at": "2026-12-01T00:00:00Z", "type": "tombstone", "slot": "self|career.employer", "value_fp": "", "ref": {"source": "S8", "ref": "chats/synth-history-chat", "day": "2010-05-01", "n": 1}, "by": "user"}
+          {"id": "ct-case-27-1", "at": "2026-12-01T00:00:00Z", "type": "tombstone", "slot": "self|career.employer", "value_fp": "", "ref": {"source": "S8", "ref": "chats/synth-history-chat", "day": "2010-05-01", "n": 1}, "by": "user"}
         ],
         "records": [
           {

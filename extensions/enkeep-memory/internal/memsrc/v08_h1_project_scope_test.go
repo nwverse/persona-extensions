@@ -40,7 +40,7 @@ func TestH1_ScopeProjectExportAndSlotReservation(t *testing.T) {
 		Contacts: map[string]*entry.Contact{
 			"person:p1": {
 				Person:  "person:p1",
-				Name:    "Alex Lin",
+				Name:    "Kappa Mockel",
 				Aliases: []string{"al1", "al2", "al3", "al4", "al5", "al6", "al7", "al8", "al9", "al10", "al11", "al12", "al13", "al14", "al15"},
 			},
 		},

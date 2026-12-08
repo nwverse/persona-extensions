@@ -225,8 +225,8 @@ func TestApplicabilityMergeTightenedGate(t *testing.T) {
 
 func TestApplicabilityMergeProfileCoreFactAndRuleClasses(t *testing.T) {
 	clearApplicabilityEnv(t)
-	f1 := selfFactEntry("pf1", "", "2026-11-10", "I lead the platform team")
-	fw := selfFactEntry("pfw", "ProjectAlpha", "2026-11-11", "I own the release train")
+	f1 := selfFactEntry("pf1", "", "2026-11-10", "I volunteer at the neighborhood library")
+	fw := selfFactEntry("pfw", "ProjectAlpha", "2026-11-11", "I run the weekend bread stall")
 	r1 := action("pr1", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-12", "prefers short status notes")
 	r1.Type = "habit"
 	st := state(f1, fw, r1)

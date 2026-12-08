@@ -24,7 +24,7 @@ func TestMemprofDailyStreamingParity(t *testing.T) {
 	}
 	st.Lock()
 	st.S.ActiveDays = []string{"2026-08-01", asOf}
-	st.S.Contacts["person:alice"] = &entry.Contact{Person: "person:alice", Name: "Alice", First: "2026-08-01", Last: asOf}
+	st.S.Contacts["person:lazuli"] = &entry.Contact{Person: "person:lazuli", Name: "Lazuli", First: "2026-08-01", Last: asOf}
 
 	hotCls := &entry.Entry{
 		ID: "w-hot-cls", Facet: entry.Workflow, Grain: entry.Class, Type: "testing",
@@ -36,10 +36,10 @@ func TestMemprofDailyStreamingParity(t *testing.T) {
 
 	// Cold focus-person live card entry + cold overview-retired entry + cold pending actions across batches.
 	focusCold := &entry.Entry{
-		ID: "p-alice-cold", Facet: entry.People, Grain: entry.Class, Person: "person:alice", Part: entry.PartFact,
-		Text: "Alice owns the CI build runner", Status: entry.Dormant, Origin: entry.Behavior,
+		ID: "p-lazuli-cold", Facet: entry.People, Grain: entry.Class, Person: "person:lazuli", Part: entry.PartFact,
+		Text: "Lazuli owns the CI build runner", Status: entry.Dormant, Origin: entry.Behavior,
 		Domain: entry.Work, Count: 2, First: "2026-08-01", Last: "2026-08-01",
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/p-a", Day: "2026-08-01", N: 1, Who: entry.WhoSelf, Role: "user", Quote: "Alice owns the CI build runner"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/p-a", Day: "2026-08-01", N: 1, Who: entry.WhoSelf, Role: "user", Quote: "Lazuli owns the CI build runner"}},
 	}
 	st.S.Entries[focusCold.ID] = focusCold
 

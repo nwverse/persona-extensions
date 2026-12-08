@@ -203,7 +203,7 @@
   frequency, then no-object-anchor, then stable ID; remaining seats fill by the locked
   cascade; the ≤15 count, ≤1600 B rule segment, ≤8192 B outer cap and cross-carrier
   dedup invariants are preserved with floor-aware byte trimming and deterministic
-  `[硬]` tagging of hard-layer lines. Covered by new synthetic de-identified tests.
+  `[硬]` tagging of hard-layer lines. Covered by new synthetic tests.
 
 ## 0.7.4
 

@@ -8,10 +8,10 @@ import (
 func TestIsEphemeralAndDecay(t *testing.T) {
 	ephemeralCases := []*Entry{
 		{ID: "e1", Facet: World, Type: "status", Text: "Alpha 服务当前正常"},
-		{ID: "e2", Facet: People, Part: PartFact, Text: "和陈明约 11-24 17:30 call 对齐上线"},
+		{ID: "e2", Facet: People, Part: PartFact, Text: "和甲壹约 11-24 17:30 call 对齐上线"},
 		{ID: "e3", Facet: World, Type: "fact", Text: "PR #1234 待 review 后合并"},
 		{ID: "e4", Facet: World, Type: "fact", Text: "Issue #6100 正在排查中"},
-		{ID: "e5", Facet: People, Part: PartFact, Text: "给林明远发了 TODO 清单等回复"},
+		{ID: "e5", Facet: People, Part: PartFact, Text: "给乙壹贰发了 TODO 清单等回复"},
 		{ID: "e6", Facet: World, Type: "fact", Text: "发布流程卡在鉴权超时"},
 		{ID: "e7", Facet: World, Predicate: "waiting_on", Text: "等对方确认接口字段"},
 	}
@@ -22,8 +22,8 @@ func TestIsEphemeralAndDecay(t *testing.T) {
 	}
 
 	durableCases := []*Entry{
-		{ID: "d1", Facet: People, Part: PartFact, Type: "role", Text: "陈明负责 Alpha 网关核心研发"},
-		{ID: "d2", Facet: World, Predicate: "owns", Text: "林明远负责支付服务架构"},
+		{ID: "d1", Facet: People, Part: PartFact, Type: "role", Text: "甲壹负责 Alpha 社区花园的浇水排班"},
+		{ID: "d2", Facet: World, Predicate: "owns", Text: "乙壹贰负责图书馆的借阅登记"},
 		{ID: "d3", Facet: Interaction, Text: "先查原始证据再给结论"},
 		{ID: "d4", Facet: People, Part: PartCommitment, Text: "周五前交付接口文档", Commitment: &Commitment{From: "person:p1", To: WhoSelf, What: "接口文档", Due: "2026-11-20"}},
 	}
@@ -39,10 +39,10 @@ func TestIsEphemeralAndDecay(t *testing.T) {
 		"ep-15d":     {ID: "ep-15d", Facet: People, Part: PartFact, Status: Stable, Last: "2026-11-12", Text: "约 11-12 17:30 call"},
 		"ep-35d":     {ID: "ep-35d", Facet: World, Type: "fact", Status: Stable, Last: "2026-10-20", Text: "PR #1234 卡在 CI"},
 		"ep-pinned":  {ID: "ep-pinned", Facet: World, Type: "status", Status: Stable, Pinned: true, Last: "2026-10-01", Text: "置顶状态"},
-		"ops-fresh":  {ID: "ops-fresh", Facet: Tools, Status: Stable, Last: "2026-11-15", Text: "host-a 跑门禁命令"},
+		"ops-fresh":  {ID: "ops-fresh", Facet: Tools, Status: Stable, Last: "2026-11-15", Text: "host-a 占位命令"},
 		"ops-48d":    {ID: "ops-48d", Facet: Tools, Status: Stable, Last: "2026-10-10", Text: "host-b 旧端口规则"},
 		"ops-65d":    {ID: "ops-65d", Facet: Interaction, Flags: []string{FlagOpsRunbook}, Status: Stable, Last: "2026-09-20", Text: "旧版 runner 规矩"},
-		"durable-ok": {ID: "durable-ok", Facet: People, Part: PartFact, Status: Stable, Last: "2026-09-01", Text: "陈明负责 Alpha 架构"},
+		"durable-ok": {ID: "durable-ok", Facet: People, Part: PartFact, Status: Stable, Last: "2026-09-01", Text: "甲壹负责 Alpha 花园"},
 	}
 
 	if EphemeralExpiredRecall(es["ep-recent"], today) {
@@ -89,15 +89,15 @@ func TestIsEphemeralAndDecay(t *testing.T) {
 }
 
 func TestGenericPeopleNoise(t *testing.T) {
-	if !IsGenericPersonName("HR") || !IsGenericPersonName("person:对方") || IsGenericPersonName("陈明") || IsGenericPersonName("") {
+	if !IsGenericPersonName("HR") || !IsGenericPersonName("person:对方") || IsGenericPersonName("甲壹") || IsGenericPersonName("") {
 		t.Error("IsGenericPersonName mismatch")
 	}
 	hrChatter := &Entry{ID: "p-hr", Facet: People, Part: PartFact, Text: "和 HR 沟通了招聘进度和简历筛选"}
 	if !IsGenericPeopleNoise(hrChatter, "HR") || !IsGenericPeopleNoise(hrChatter, "") {
 		t.Error("generic HR chatter should be filtered")
 	}
-	namedRole := &Entry{ID: "p-role", Facet: People, Part: PartFact, Type: "role", Person: "person:p1", Text: "担任研发团队 HRBP"}
-	if IsGenericPeopleNoise(namedRole, "林明远") {
+	namedRole := &Entry{ID: "p-role", Facet: People, Part: PartFact, Type: "role", Person: "person:p1", Text: "担任占位组乙的占位岗位甲"}
+	if IsGenericPeopleNoise(namedRole, "乙壹贰") {
 		t.Error("durable role on a concrete named person must not be dropped")
 	}
 }

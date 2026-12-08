@@ -166,7 +166,7 @@ func TestSyncContracts(t *testing.T) {
 	// Two synonymous rules corrected on two days within 7 days: neither alone is Hard (1 day each, no hardCue),
 	// but merged into one L1 contract they span 2 days within 7 days -> Hard=true, ViolationCount=2.
 	r1 := makeRule("r-act-1", "correction", "已放行的事直接做", "", "2026-11-18", "放行了就直接做", entry.Behavior, 3)
-	r2 := makeRule("r-act-2", "correction", "不要反复弹确认卡", "涉及线上或删数据时停下问", "2026-11-20", "别再弹确认卡了", entry.Behavior, 2)
+	r2 := makeRule("r-act-2", "correction", "不要反复盖借阅章", "涉及线上或删数据时停下问", "2026-11-20", "别再盖借阅章了", entry.Behavior, 2)
 	// User-owned (SelfReport) entry saying the same thing: must be recorded in CoveredIDs, never deleted.
 	rHand := makeRule("r-hand", "correction", "已授权任务直接推进", "", "2026-11-19", "授权过的直接推进", entry.SelfReport, 2)
 	// Conflicting rule: must not be merged into the act contract.
@@ -523,9 +523,9 @@ func TestClusterCandidatesRoundRobin(t *testing.T) {
 // the core_owned priority cluster in clusterCandidates.
 func TestAbstractAndOwnedCandidatesIncluded(t *testing.T) {
 	tAbs := &entry.Entry{
-		ID: "t-abs", Facet: entry.Tools, Grain: entry.Abstract, Text: "offload heavy builds to dedicated gate host",
+		ID: "t-abs", Facet: entry.Tools, Grain: entry.Abstract, Text: "oil the garden shears before winter storage",
 		Status: entry.Stable, Origin: entry.Behavior, First: "2026-08-01", Last: "2026-11-20", Count: 50, Tagged: true,
-		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "a/1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "重活上专用门禁机"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "a/1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "园艺剪入冬前上油"}},
 	}
 	jOwned := action("j-owned", entry.Judgement, "alpha", entry.SrcAbout, "2026-10-01", "design from first principles")
 	jOwned.Origin = entry.SelfReport

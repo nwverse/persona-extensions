@@ -47,7 +47,7 @@ func w2CLIStateDir(t *testing.T, withQual bool) string {
 	st.S.Entries = map[string]*entry.Entry{
 		"e-name": {
 			ID: "e-name", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "My name is Ada Lovelace", Target: "Ada Lovelace", Qual: qual,
+			Text: "My name is Theta Fixturely", Target: "Theta Fixturely", Qual: qual,
 			Flags: []string{"slot:identity.name"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-name", Day: "2026-11-02",
@@ -56,7 +56,7 @@ func w2CLIStateDir(t *testing.T, withQual bool) string {
 		},
 		"e-birth": {
 			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "I was born in the year 1990", Target: "1990", Qual: "stated birth year anchor",
+			Text: "I was born in the year 1901", Target: "1901", Qual: "stated birth year anchor",
 			Flags: []string{"slot:bio.birth_year"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",
@@ -254,7 +254,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	st.S.Entries = map[string]*entry.Entry{
 		"e-name": {
 			ID: "e-name", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "My name is Ada Lovelace", Target: "Ada Lovelace", Qual: "synthetic caliber",
+			Text: "My name is Theta Fixturely", Target: "Theta Fixturely", Qual: "synthetic caliber",
 			Flags: []string{"slot:identity.name"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-name", Day: "2026-11-02",
@@ -263,7 +263,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 		},
 		"e-birth": {
 			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "I was born in 1990", Target: "1990", Qual: "stated birth year anchor",
+			Text: "I was born in 1901", Target: "1901", Qual: "stated birth year anchor",
 			Flags: []string{"slot:bio.birth_year"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",
@@ -279,10 +279,10 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	r1 := w2MemoryPage(t, a)
 	w21 := w2W2Texts(r1)
 	nameLine, ok := w21["w2:selfcard:identity.name"]
-	if !ok || !strings.Contains(nameLine, "Ada Lovelace") {
+	if !ok || !strings.Contains(nameLine, "Theta Fixturely") {
 		t.Fatalf("first W2 page missing projected name line: %v", w21)
 	}
-	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1990") {
+	if !strings.Contains(w21["w2:selfcard:bio.birth_year"], "1901") {
 		t.Fatalf("birth anchor line missing: %q", w21["w2:selfcard:bio.birth_year"])
 	}
 	ledger, err := memsrc.LoadFreezeLedger(st.Dir)
@@ -328,8 +328,8 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 		At:       "2026-11-05T12:00:00Z",
 		Type:     settle.CorrectionCorrect,
 		Slot:     "self|identity.name",
-		ValueFP:  settle.Fingerprint("self|identity.name", "Ada Lovelace"),
-		NewValue: "Ada Lovelace-Khan",
+		ValueFP:  settle.Fingerprint("self|identity.name", "Theta Fixturely"),
+		NewValue: "Theta Fixturely-Stubbe",
 		Ref:      settle.CorrectionRef{Source: "chat", Ref: "r-corr", Day: "2026-11-05"},
 		By:       settle.CorrectionByUser,
 	}
@@ -339,7 +339,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	r3 := w2MemoryPage(t, a)
 	w23 := w2W2Texts(r3)
 	nameLine3 := w23["w2:selfcard:identity.name"]
-	if !strings.Contains(nameLine3, "Ada Lovelace-Khan") {
+	if !strings.Contains(nameLine3, "Theta Fixturely-Stubbe") {
 		day := a.serviceAsOfDay()
 		for _, in := range w2SlotInputsFromState(st.S, st.Dir, day) {
 			if in.Spec.Slot == "identity.name" {
@@ -355,7 +355,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 		t.Logf("r3 w2 ids (%d): %v; freeze day=%q corrSeq=%d", len(ids), ids, day, w2CoreCorrectionSeq(st.Dir))
 		t.Fatalf("C1 correction did not reach the self card after freeze break: %q", nameLine3)
 	}
-	if strings.Contains(nameLine3, "Ada Lovelace (") {
+	if strings.Contains(nameLine3, "Theta Fixturely (") {
 		t.Fatalf("old name value still rendered as the slot value: %q", nameLine3)
 	}
 	ledger3, err := memsrc.LoadFreezeLedger(st.Dir)
@@ -380,7 +380,7 @@ func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
 	st.S.Entries = map[string]*entry.Entry{
 		"e-name": {
 			ID: "e-name", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "My name is Ada Lovelace", Target: "Ada Lovelace", Qual: "synthetic caliber",
+			Text: "My name is Theta Fixturely", Target: "Theta Fixturely", Qual: "synthetic caliber",
 			Flags: []string{"slot:identity.name"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-name", Day: "2026-11-02",
@@ -393,8 +393,8 @@ func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
 		At:       "2026-12-05T12:00:00Z",
 		Type:     settle.CorrectionCorrect,
 		Slot:     "self|identity.name",
-		ValueFP:  settle.Fingerprint("self|identity.name", "Ada Lovelace"),
-		NewValue: "Ada Lovelace-Khan",
+		ValueFP:  settle.Fingerprint("self|identity.name", "Theta Fixturely"),
+		NewValue: "Theta Fixturely-Stubbe",
 		Ref:      settle.CorrectionRef{Source: "chat", Ref: "r-corr", Day: "2026-12-04"},
 		By:       settle.CorrectionByUser,
 	}
@@ -418,8 +418,8 @@ func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
 		t.Fatalf("expected exactly one current after correction, got %+v (dropped=%+v)",
 			nameIn.Decision.Current, nameIn.Decision.Dropped)
 	}
-	if got := nameIn.Decision.Current[0].Value; got != "Ada Lovelace-Khan" {
-		t.Fatalf("corrected current value = %q, want Ada Lovelace-Khan", got)
+	if got := nameIn.Decision.Current[0].Value; got != "Theta Fixturely-Stubbe" {
+		t.Fatalf("corrected current value = %q, want Theta Fixturely-Stubbe", got)
 	}
 	if !nameIn.Decision.Current[0].Confirmed {
 		t.Fatal("C1 correction current must be confirmed")
@@ -431,7 +431,7 @@ func TestW2SlotProjectionCorrectionReplay(t *testing.T) {
 			line = l.Text
 		}
 	}
-	if !strings.Contains(line, "Ada Lovelace-Khan") {
+	if !strings.Contains(line, "Theta Fixturely-Stubbe") {
 		t.Fatalf("self-card line missing corrected value: %q (dropped=%v)", line, card.DroppedSlots)
 	}
 }
@@ -487,7 +487,7 @@ func TestW2FreezeConcurrentPagesSinglePublish(t *testing.T) {
 	st.S.Entries = map[string]*entry.Entry{
 		"e-name": {
 			ID: "e-name", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "My name is Ada Lovelace", Target: "Ada Lovelace", Qual: "synthetic caliber",
+			Text: "My name is Theta Fixturely", Target: "Theta Fixturely", Qual: "synthetic caliber",
 			Flags: []string{"slot:identity.name"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-name", Day: "2026-11-02",
@@ -545,7 +545,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	st.S.Entries = map[string]*entry.Entry{
 		"e-birth": {
 			ID: "e-birth", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-			Text: "I was born in 1990", Target: "1990", Qual: "stated birth year anchor",
+			Text: "I was born in 1901", Target: "1901", Qual: "stated birth year anchor",
 			Flags: []string{"slot:bio.birth_year"},
 			Evidence: []entry.Evidence{{
 				Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-birth", Day: "2026-11-02",
@@ -561,7 +561,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2SurfaceHasValue(first, "Riverton") {
+	if w2SurfaceHasValue(first, "Synthville") {
 		t.Fatal("initial surface must not contain the later city value")
 	}
 	ledger1, _ := memsrc.LoadFreezeLedger(st.Dir)
@@ -573,7 +573,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	// not a C0/C1 correction and writes no corrections.jsonl event.
 	st.S.Entries["e-city"] = &entry.Entry{
 		ID: "e-city", Facet: entry.Persona, Status: entry.Stable, Kind: entry.KindState,
-		Text: "I live in Riverton", Target: "Riverton", Qual: "typed self report",
+		Text: "I live in Synthville", Target: "Synthville", Qual: "typed self report",
 		Flags: []string{"slot:loc.city"},
 		Evidence: []entry.Evidence{{
 			Who: entry.WhoSelf, Role: "user", Source: "chat", Ref: "r-city", Day: "2026-11-05",
@@ -590,7 +590,7 @@ func TestW2FreezeSameDayLowChannelFluctuationKeepsSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w2SurfaceHasValue(second, "Riverton") {
+	if w2SurfaceHasValue(second, "Synthville") {
 		t.Fatal("a same-day C2-only fluctuation must not break the frozen snapshot")
 	}
 	ledger2, _ := memsrc.LoadFreezeLedger(st.Dir)

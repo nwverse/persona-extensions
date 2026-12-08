@@ -253,7 +253,7 @@ func TestCheck(t *testing.T) {
 			t.Errorf("%q: %v, want %s", text, got, want)
 		}
 	}
-	if got := Check("给 Agent 建 worktree 时放在 <repo>/.worktrees/<name> 下，免得弹权限框", "zh-Hans"); got != nil {
+	if got := Check("把菜谱照片放在 <album>/.recipes/<name> 下，方便以后翻找", "zh-Hans"); got != nil {
 		t.Errorf("a path template is not a placeholder: %v", got)
 	}
 	if got := Check("汇报时先给结论，再给 kubectl 和 project-x 的细节", "zh-Hans"); got != nil {

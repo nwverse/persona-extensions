@@ -37,8 +37,8 @@ func people(n int) []string {
 // one sender's announcements is skipped as noise, and one with nothing intersecting is dropped.
 func TestTiersByRule(t *testing.T) {
 	cfg := tiered()
-	chat := "10:00 Avery: 下周把灰度扩到一半\n"
-	talk := []string{"10:00 Avery: 下周把灰度扩到一半", "10:02 Blake: 好，我来准备回滚方案"}
+	chat := "10:00 Quasar: 下周把灰度扩到一半\n"
+	talk := []string{"10:00 Quasar: 下周把灰度扩到一半", "10:02 Nebula: 好，我来准备回滚方案"}
 	cases := []struct {
 		name       string
 		c          Chat
@@ -46,7 +46,7 @@ func TestTiersByRule(t *testing.T) {
 		action     string
 	}{
 		{"dm", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "dm", Kind: "dm"}, Lines: []norm.Line{norm.Parse(1, chat)}}, RDM, TierOwn, Include},
-		{"code review", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "github-acme-app-7", Source: "github", Kind: "pr"}, Lines: []norm.Line{norm.Parse(1, "10:00 Avery: LGTM")}}, GCode, TierCode, Include},
+		{"code review", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "github-acme-app-7", Source: "github", Kind: "pr"}, Lines: []norm.Line{norm.Parse(1, "10:00 Quasar: LGTM")}}, GCode, TierCode, Include},
 		{"persona", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "persona-1", Source: "persona", Kind: "assistant"}, Lines: []norm.Line{norm.Parse(1, "10:00 我: 以后先给结论")}}, RPersona, TierOwn, Include},
 		{"spoke today", groupDay(kbsrc.Meta{ID: "g1"}, "10:00 我: 我来看下", talk[0]), RActive, TierEngaged, Include},
 		{"spoke 2 days ago", func() Chat {
@@ -55,7 +55,7 @@ func TestTiersByRule(t *testing.T) {
 			return c
 		}(), RActive, TierEngaged, Include},
 		{"spoke 12 days ago", func() Chat { c := groupDay(kbsrc.Meta{ID: "g3"}, talk...); c.OwnerLast = 12; return c }(), RParticipant, TierEngaged, Include},
-		{"named", groupDay(kbsrc.Meta{ID: "g4"}, "10:00 Avery: @demo-owner 你看下这个", talk[1]), RMention, TierEngaged, Window},
+		{"named", groupDay(kbsrc.Meta{ID: "g4"}, "10:00 Quasar: @demo-owner 你看下这个", talk[1]), RMention, TierEngaged, Window},
 		{"quiet, two strangers", groupDay(kbsrc.Meta{ID: "g5", People: people(12)}, talk...), RNoIntersect, "", Drop},
 		{"quiet, hub-ranked strangers", groupDay(kbsrc.Meta{ID: "g6", Relevance: 90, People: people(12)}, talk...), RNoIntersect, "", Drop},
 		{"quiet, a contact chatting", withContacts(groupDay(kbsrc.Meta{ID: "g5b", People: people(12)}, talk...)), RIntersect, TierEngaged, Window},
@@ -63,7 +63,7 @@ func TestTiersByRule(t *testing.T) {
 		{"alerts only", groupDay(kbsrc.Meta{ID: "g8"}, "08:00 告警机器人: CPU 高", "08:05 Alert Bot: 恢复"), RNoise, "", Drop},
 		{"a big crowd of strangers", groupDay(kbsrc.Meta{ID: "g9", People: people(300)}, talk...), RNoIntersect, "", Drop},
 		{"a big crowd with a contact", withContacts(groupDay(kbsrc.Meta{ID: "g9b", People: people(300)}, talk...)), RIntersect, TierEngaged, Window},
-		{"a big crowd naming the user", groupDay(kbsrc.Meta{ID: "g10", People: people(300)}, "10:00 Avery: @demo-owner 这个归你吗", talk[1]), RMention, TierEngaged, Window},
+		{"a big crowd naming the user", groupDay(kbsrc.Meta{ID: "g10", People: people(300)}, "10:00 Quasar: @demo-owner 这个归你吗", talk[1]), RMention, TierEngaged, Window},
 		{"muted, spoke last week", func() Chat {
 			c := withContacts(groupDay(kbsrc.Meta{ID: "g11", Muted: true, People: people(12)}, talk...))
 			c.OwnerLast = 6
@@ -84,7 +84,7 @@ func TestTiersByRule(t *testing.T) {
 func TestTiersOffKeepTheOldRules(t *testing.T) {
 	cfg := tiered()
 	cfg.Tiers = false
-	talk := []string{"10:00 Avery: 下周把灰度扩到一半", "10:02 Blake: 好，我来准备回滚方案"}
+	talk := []string{"10:00 Quasar: 下周把灰度扩到一半", "10:02 Nebula: 好，我来准备回滚方案"}
 	for _, tc := range []struct {
 		c    Chat
 		rule string

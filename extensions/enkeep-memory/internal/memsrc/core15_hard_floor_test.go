@@ -1,7 +1,7 @@
 package memsrc
 
 // W3 generic hard-rule floor tests (0.7.5). Every fixture is synthetic and
-// de-identified: placeholder ids (hf-*), generic English rule wording and
+// uses placeholder ids (hf-*), generic English rule wording and
 // synthetic subject tokens. No real rule text, name, host or path is used.
 //
 // These pin the structural fix for the W1 high-density drill gap: a pool where

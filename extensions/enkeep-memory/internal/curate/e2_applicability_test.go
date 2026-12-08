@@ -2,7 +2,7 @@ package curate
 
 // E2 (applicability redesign, package E2 "extraction carries provenance") tests
 // for the RE2-1 mechanism after the strong-model review. Every fixture here is
-// fully synthetic and de-identified: English invented sentences, "synth-" ids
+// fully synthetic: English invented sentences, "synth-" ids
 // and placeholder names. The tests are offline and make zero model calls.
 //
 // RE2-1 keeps the scope WRITING byte-identical to main (an empty model scope is

@@ -27,7 +27,7 @@ func state() *store.State {
 		"p-eval":    {ID: "p-eval", Facet: entry.People, Text: "an evaluation", Status: entry.Stable, Part: entry.PartUserEval, Tagged: true},
 		"p-card":    {ID: "p-card", Facet: entry.People, Text: "prefers mail", Status: entry.Stable, Count: 1, Person: "person:pa", Last: "2026-11-01", Tagged: true, Origin: entry.Behavior},
 	}
-	return &store.State{Entries: es, Contacts: map[string]*entry.Contact{"person:pa": {Person: "person:pa", Name: "Alex Park"}}}
+	return &store.State{Entries: es, Contacts: map[string]*entry.Contact{"person:pa": {Person: "person:pa", Name: "Kappa Samplo"}}}
 }
 
 func ids(r Result) []string {
@@ -67,7 +67,7 @@ func TestPage(t *testing.T) {
 				t.Errorf("tagged entry %+v", e)
 			}
 		case "p-card":
-			if !slices.Equal(e.Subjects, []string{"Alex Park"}) || e.Standing {
+			if !slices.Equal(e.Subjects, []string{"Kappa Samplo"}) || e.Standing {
 				t.Errorf("card %+v", e)
 			}
 		case "w-shift":

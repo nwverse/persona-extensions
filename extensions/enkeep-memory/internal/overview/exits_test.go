@@ -19,7 +19,7 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"p-untrusted": {
 			ID: "p-untrusted", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户担任平台自动巡检主管", Last: "2026-11-28", Tagged: true,
+			Text: "用户担任占位岗位甲的总负责人", Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAIInferred, Day: "2026-11-28", Who: entry.WhoSelf}},
 		},
 		"p-direct-human": {
@@ -37,7 +37,7 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 		},
 		"c-act-1": {
 			ID: "c-act-1", Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "提交前附真实门禁输出", Last: "2026-11-27", Tagged: true,
+			Text: "还书前逐页核对并附照片", Last: "2026-11-27", Tagged: true,
 		},
 		"c-act-2": {
 			ID: "c-act-2", Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, Status: entry.Retired,
@@ -48,7 +48,7 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 	s := newState()
 	s.Patterns["ov:bad01"] = &Pattern{
 		ID: "ov:bad01", Facet: string(entry.Persona), Kind: KindProfileCore, Lifecycle: Core,
-		Text: "用户担任平台自动巡检主管", EvidenceIDs: []string{"p-untrusted"},
+		Text: "用户担任占位岗位甲的总负责人", EvidenceIDs: []string{"p-untrusted"},
 		ScenesCount: 2, SourcesCount: 3, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:good01"] = &Pattern{
@@ -64,7 +64,7 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 	}
 	s.Patterns["ov:sens01"] = &Pattern{
 		ID: "ov:sens01", Facet: string(entry.Persona), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "近期失眠需要固定作息窗口", Categories: []string{entry.CatHealth},
+		Text: "占位健康事项需要固定作息窗口", Categories: []string{entry.CatHealth},
 		ScenesCount: 2, SourcesCount: 3, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:cont01"] = &Pattern{

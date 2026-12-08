@@ -48,7 +48,7 @@ func TestSelfCardLongValuePreservesSuffixAndGatePasses(t *testing.T) {
 // deterministic semantic fallback in both languages.
 func TestSelfCardEmptyQualFallback(t *testing.T) {
 	in := w2TestSlotInput("loc.city",
-		w2TestCurrent("loc.city", "Riverton", "", "2026-11", entry.ChannelTyped, true))
+		w2TestCurrent("loc.city", "Synthville", "", "2026-11", entry.ChannelTyped, true))
 	en := BuildSelfCard([]SelfCardSlotInput{in}, "en")
 	if en.Lines[0].Qual != "current" {
 		t.Fatalf("en fallback qual = %q, want \"current\"; text=%q", en.Lines[0].Qual, en.Lines[0].Text)
@@ -69,7 +69,7 @@ func TestExitGateCheck4CatchesMissingLabelInText(t *testing.T) {
 			Slot:        "career.level",
 			Qual:        "caliber",
 			SourceLabel: "typed · 2026-11",
-			Text:        "Career level: L7", // parenthesized suffix was clipped away
+			Text:        "Career level: synth-level-e", // parenthesized suffix was clipped away
 		}}},
 		Atlas: &AtlasMap{Lines: []AtlasLine{}},
 	}
@@ -96,7 +96,7 @@ func TestCompileW2SurfaceOuterByteCap(t *testing.T) {
 		}
 	}
 	slotIn := w2TestSlotInput("identity.name",
-		w2TestCurrent("identity.name", "Ada", "cal", "2026-11", entry.ChannelTyped, true))
+		w2TestCurrent("identity.name", "Theta", "cal", "2026-11", entry.ChannelTyped, true))
 	surf := CompileW2Surface(W2CompileInput{
 		AsOfDay:        "2026-12-05",
 		Lang:           "en",

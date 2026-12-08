@@ -20,7 +20,7 @@ func TestLedgerRPC(t *testing.T) {
 	}
 	var calls []map[string]any
 	pages := []string{
-		`{"entries":[{"id":"l1","type":"rule","text":"占位规矩","quote":"先跑门禁再合并","by":"user","trust":"user_verbatim","status":"active",` +
+		`{"entries":[{"id":"l1","type":"rule","text":"占位规矩","quote":"先浇花再出门","by":"user","trust":"user_verbatim","status":"active",` +
 			`"source":{"machine":"computer-example","session":"s1"},"relayed_via":[],"at":"2026-11-20T10:00:00Z","expires_at":null,"supersedes":"","tag":[],` +
 			`"scope":{"executor":"any","personal":true}}],"after":"OPAQUE-1","has_more":true}`,
 		`{"entries":[{"id":"l2","type":"rule","text":"占位规矩二","quote":"汇报只写结论","by":"user","trust":"user_relayed","status":"active",` +

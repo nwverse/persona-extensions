@@ -2,7 +2,7 @@
   "entries": [
     {
       "id": "e2b-int-default-global",
-      "text": "always confirm the rollback plan before merging",
+      "text": "always confirm the picnic plan before leaving",
       "facet": "interaction",
       "status": "active",
       "standing": true,
@@ -18,17 +18,17 @@
     },
     {
       "id": "e2b-ledger-1",
-      "text": "[硬]never merge without a green gate",
+      "text": "[硬]never water without a full barrel",
       "facet": "interaction",
       "status": "active",
       "standing": true,
       "rank": 988,
       "subjects": [
         "never",
-        "merge",
+        "water",
         "without",
-        "green",
-        "gate"
+        "full",
+        "barrel"
       ]
     },
     {
@@ -82,20 +82,20 @@
     },
     {
       "id": "e2b-tools-object",
-      "text": "connect to the build runner through the jump alias",
+      "text": "reach the potting bench through the side alley",
       "facet": "tools",
       "status": "active",
       "rank": 865,
       "subjects": [
-        "build-runner",
+        "potting-bench",
         "工具",
         "tool",
-        "connect",
-        "build",
-        "runner",
+        "reach",
+        "potting",
+        "bench",
         "through",
-        "jump",
-        "alias"
+        "side",
+        "alley"
       ]
     },
     {
@@ -116,7 +116,7 @@
     },
     {
       "id": "e2b-wf-project",
-      "text": "project-beta deploy uses the staging gate",
+      "text": "project-beta picnics use the north lawn",
       "facet": "workflow",
       "status": "active",
       "rank": 750,
@@ -129,7 +129,7 @@
     },
     {
       "id": "e2b-int-project",
-      "text": "run the gate in project-alpha before push",
+      "text": "rake the leaves in project-alpha before lunch",
       "facet": "interaction",
       "status": "active",
       "rank": 750,
@@ -142,31 +142,31 @@
     },
     {
       "id": "e2b-int-runtime",
-      "text": "use the dsh runtime for dispatched agent tasks",
+      "text": "use the shelfbot runtime for dispatched shelving tasks",
       "facet": "interaction",
       "status": "active",
       "rank": 750,
       "subjects": [
-        "dsh",
+        "shelfbot",
         "派活",
         "dispatch"
       ]
     },
     {
       "id": "e2b-wf-null-scope-no-object",
-      "text": "the release checklist runs gate then privacy scan",
+      "text": "the picnic checklist packs cups then napkins",
       "facet": "workflow",
       "status": "active",
       "rank": 288
     },
     {
       "id": "e2b-person-card",
-      "text": "Alex Park prefers mail summaries",
+      "text": "Kappa Samplo prefers mail summaries",
       "facet": "people",
       "status": "active",
       "rank": 234,
       "subjects": [
-        "Alex Park"
+        "Kappa Samplo"
       ]
     },
     {
@@ -178,7 +178,7 @@
     },
     {
       "id": "e2b-world-fact",
-      "text": "the gate runner belongs to the platform team",
+      "text": "the garden shed belongs to the allotment club",
       "facet": "world",
       "status": "active",
       "rank": 54
