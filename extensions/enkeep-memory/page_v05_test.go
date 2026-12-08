@@ -43,24 +43,24 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 	// Add portrait summary, user eval, deep inferred, and overdue commitment on person:lark-u2.
 	a.c.Observe(&entry.Entry{
 		Facet: entry.People, Person: "person:lark-u2", Part: people.PartPortraitSummary,
-		Text:   "user-a 是 project-x 的核心发布负责人，沟通高效直接，倾向用最小改动验证方案。",
+		Text:   "user-a 是 project-x 的占位岗位甲，常在院子里修自行车，先给链条上油。",
 		Status: entry.Stable, Count: 3, Last: "2026-11-29",
-		Evidence: ev(entry.SrcChat, "2026-11-29", "发布我来跟进"),
+		Evidence: ev(entry.SrcChat, "2026-11-29", "这件事我来跟进"),
 	}, "test")
 	a.c.Observe(&entry.Entry{
 		Facet: entry.People, Person: "person:lark-u2", Part: entry.PartUserEval,
-		Text:   "靠谱，关键发布节点盯得很紧",
+		Text:   "果酱熬得稳，糖度火候掐得很准",
 		Status: entry.Stable, Count: 2, Last: "2026-11-29",
-		Evidence: ev(entry.SrcAssistant, "2026-11-29", "user-a 很靠谱"),
+		Evidence: ev(entry.SrcAssistant, "2026-11-29", "user-a 的果酱熬得稳"),
 	}, "test")
 	a.c.Observe(&entry.Entry{
 		Facet: entry.People, Person: "person:lark-u2", Part: entry.PartInferred, Type: "decision_style", Inferred: true,
-		Text:   "做技术拍板时偏好先看灰度指标再放量",
+		Text:   "修自行车时习惯先查链条张力再调变速",
 		Status: entry.Stable, Count: 3, Last: "2026-11-29",
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-25", Who: "person:lark-u2", Quote: "先看灰度"},
-			{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-27", Who: "person:lark-u2", Quote: "看指标再放"},
-			{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-29", Who: "person:lark-u2", Quote: "先小流量"},
+			{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-25", Who: "person:lark-u2", Quote: "先查链条"},
+			{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-27", Who: "person:lark-u2", Quote: "查张力再调"},
+			{Source: entry.SrcChat, Ref: "chats/g", Day: "2026-11-29", Who: "person:lark-u2", Quote: "先拧半圈"},
 		},
 	}, "test")
 	a.c.Observe(&entry.Entry{
@@ -85,7 +85,7 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 	chRaw, _ := json.Marshal(curate.Change{RuleID: "lr-promote-1", Action: "promote_hard"})
 	st.Proposals = append(st.Proposals, &store.Proposal{
 		ID: "K-0099", Kind: "rule_promote_hard", Risk: "medium", Status: "pending",
-		Title: "升级为硬规则：先给结论再展开", Target: "ledger/lr-promote-1", Change: chRaw, Created: "2026-11-29",
+		Title: "升级为硬规则：先松土再播种", Target: "ledger/lr-promote-1", Change: chRaw, Created: "2026-11-29",
 	})
 	st.NextProp = 99
 	a.c.Publish()
@@ -97,8 +97,8 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
 		ls.Rules["lg-guard-1"] = &ledger.LedgerRule{
 			ID: "lg-guard-1", Kind: ledger.KindGuardrail, Scope: "global",
-			Text:            "不要把我直接的追问误读为生气或情绪化",
-			CompactText:     "直接追问并非情绪化，按事实回应",
+			Text:            "不要把清晨叶片上的露水误认为夜里下过雨",
+			CompactText:     "清晨露水并非夜雨，按雨量计记录",
 			Status:          ledger.StatusHard,
 			Origin:          ledger.OriginUserAuthored,
 			GuardrailExempt: true,
@@ -109,7 +109,7 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 		}
 		ls.Rules[ruleID] = &ledger.LedgerRule{
 			ID: ruleID, Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCommunicate,
-			Text:           "汇报进展必须先给结论与验证证据，再展开过程",
+			Text:           "播种前必须先给苗床松土与浇透水，再撒下种子",
 			Status:         ledger.StatusActive,
 			Origin:         ledger.OriginExtracted,
 			EvidenceCount:  3,
@@ -117,8 +117,8 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 			RecentViol14d:  2,
 			ViolationDays:  []string{"2026-11-26", "2026-11-28"},
 			ViolationEvents: []ledger.SightingEvent{
-				{ID: "v1", Day: "2026-11-26", Quote: "怎么又先写背景不给结论"},
-				{ID: "v2", Day: "2026-11-28", Quote: "先给结论和证据"},
+				{ID: "v1", Day: "2026-11-26", Quote: "怎么又没松土就先撒种子"},
+				{ID: "v2", Day: "2026-11-28", Quote: "先松土和浇水"},
 			},
 			DistinctDays:   []string{"2026-11-20", "2026-11-26", "2026-11-28"},
 			FirstSeen:      "2026-11-20",
@@ -142,37 +142,37 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 	pt.GeneratedAt = "2026-11-30T08:00:00Z"
 	pt.DataThrough = "2026-11-30"
 	pt.Mode = portrait.ModeModel
-	pt.BioOverview = "一位务实的软件工程构建者，崇尚清晰边界、可验证结果与结构化决策，注重长期积累与高效协作。"
+	pt.BioOverview = "一位耐心的社区果园修枝人，熟悉嫁接与堆肥，常在清晨巡园并记下每棵果树的长势与花期。"
 	claimID := "pt-pend-self"
 	if sec, ok := pt.Section(entry.PortraitDimGuardrails); ok {
 		sec.Claims = append(sec.Claims, portrait.PortraitClaim{
 			ID: "pt-guard-1", Dimension: entry.PortraitDimGuardrails,
-			Text: "直接简短的追问不是在生气，按事实回应即可", Status: entry.PortraitStatusConfirmed,
+			Text: "叶片上的一层白霜不是虫害，按天气记录即可", Status: entry.PortraitStatusConfirmed,
 			SourceKind: portrait.SourceUserEdited, Confidence: portrait.ConfidenceHigh, GuardrailExempt: true,
-			Quotes: []portrait.PortraitQuote{{Text: "我只是直接追问，别当成生气", Source: "S1", Day: "2026-11-28"}},
+			Quotes: []portrait.PortraitQuote{{Text: "那只是一层白霜，别当成虫害", Source: "S1", Day: "2026-11-28"}},
 		})
 	}
 	if sec, ok := pt.Section(entry.PortraitDimThinkingDecision); ok {
-		sec.Summary = "倾向以小步灰度与结构化文档降低复杂决策的不确定性。"
+		sec.Summary = "倾向以分批嫁接与生长日志降低果树换种的不确定性。"
 		sec.Claims = append(sec.Claims,
 			portrait.PortraitClaim{
 				ID: "pt-think-1", Dimension: entry.PortraitDimThinkingDecision,
-				Text: "习惯用书面清单和可复现验证推动工程拍板", Status: entry.PortraitStatusConfirmed,
+				Text: "习惯用手绘地图和标记木牌规划果园分区", Status: entry.PortraitStatusConfirmed,
 				SourceKind: portrait.SourceMultiScene, Confidence: portrait.ConfidenceHigh,
-				Quotes: []portrait.PortraitQuote{{Text: "先把清单写清楚再拍板", Source: "S1", Day: "2026-11-28"}},
+				Quotes: []portrait.PortraitQuote{{Text: "先把木牌插好再分区", Source: "S1", Day: "2026-11-28"}},
 			},
 			portrait.PortraitClaim{
 				ID: claimID, Dimension: entry.PortraitDimThinkingDecision,
-				Text: "偏好上午集中处理深度设计问题", Status: entry.PortraitStatusProposed,
+				Text: "偏好上午集中给葡萄架绑枝条", Status: entry.PortraitStatusProposed,
 				SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh,
-				Quotes: []portrait.PortraitQuote{{Text: "我上午脑子最清醒，适合做深度设计", Source: "S1", Day: "2026-11-29"}},
+				Quotes: []portrait.PortraitQuote{{Text: "我上午手最稳，适合给葡萄架绑枝条", Source: "S1", Day: "2026-11-29"}},
 			},
 		)
 	}
 	if sec, ok := pt.Section(entry.PortraitDimHealthLifestyle); ok {
 		sec.Claims = append(sec.Claims, portrait.PortraitClaim{
 			ID: "pt-health-1", Dimension: entry.PortraitDimHealthLifestyle,
-			Text: "工作日尽量保持晚十一点前休息", Status: entry.PortraitStatusConfirmed,
+			Text: "工作日尽量保持傍晚给番茄浇一次水", Status: entry.PortraitStatusConfirmed,
 			SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh,
 			Categories: []string{entry.CatHealth}, OriginSpace: "health",
 		})
@@ -220,7 +220,7 @@ func TestV05StartPortraitLedgerPeoplePagesBothLanguages(t *testing.T) {
 	_, startZH := render(t, a, page{Tab: tabStart}, "zh-Hans")
 	for _, want := range []string{
 		"我的画像（我是谁与防误读边界）",
-		"一位务实的软件工程构建者",
+		"一位耐心的社区果园修枝人",
 		"边界 1 条 · 画像 2 条 · 待确认 1",
 		"协作规矩与定期总览",
 		"规则与边界账本",
@@ -304,11 +304,11 @@ func TestV05StartPortraitLedgerPeoplePagesBothLanguages(t *testing.T) {
 			t.Errorf("card page missing %q", want)
 		}
 	}
-	if strings.Contains(cardFolded, "据说周五不回消息") {
+	if strings.Contains(cardFolded, "据说周五去集市卖果酱") {
 		t.Error("folded card leaked reported-only quote")
 	}
 	_, cardOpen := render(t, a, page{Tab: tabPeople, Open: "card:person:lark-u2", Show: "reported"}, "zh-Hans")
-	if !strings.Contains(cardOpen, "[转述 · 来自 user-b · chats/g 2026-11-05]") || !strings.Contains(cardOpen, "据说周五不回消息") {
+	if !strings.Contains(cardOpen, "[转述 · 来自 user-b · chats/g 2026-11-05]") || !strings.Contains(cardOpen, "据说周五去集市卖果酱") {
 		t.Errorf("unfolded card missing mandatory reported attribution: %s", cardOpen)
 	}
 
@@ -336,13 +336,13 @@ func TestV05UIActionLoops(t *testing.T) {
 	if !strings.Contains(res.Toast, "已确认 1 条") {
 		t.Fatalf("portrait:confirm_all_high toast = %q", res.Toast)
 	}
-	res, _ = act(t, a, page{Tab: tabStart, Open: "pt:" + claimID}, "portrait:edit:"+claimID, map[string]string{"text": "上午集中攻克核心设计"}, "zh-Hans")
+	res, _ = act(t, a, page{Tab: tabStart, Open: "pt:" + claimID}, "portrait:edit:"+claimID, map[string]string{"text": "上午集中给葡萄架绑新枝"}, "zh-Hans")
 	if !strings.Contains(res.Toast, "锁定你的表述") {
 		t.Fatalf("portrait:edit toast = %q", res.Toast)
 	}
 	if pt := a.portraitLoadedSnapshot(); pt == nil {
 		t.Fatal("portrait snapshot missing after edit")
-	} else if cl, _ := findPortraitClaim(pt, claimID); cl == nil || cl.Shown() != "上午集中攻克核心设计" || cl.UserEdit == nil {
+	} else if cl, _ := findPortraitClaim(pt, claimID); cl == nil || cl.Shown() != "上午集中给葡萄架绑新枝" || cl.UserEdit == nil {
 		t.Fatalf("portrait edit not persisted: %+v", cl)
 	}
 	res, next := act(t, a, page{Tab: tabStart, Open: "pt:" + claimID}, "portrait:reject:"+claimID, nil, "zh-Hans")
@@ -362,7 +362,7 @@ func TestV05UIActionLoops(t *testing.T) {
 	if r := a.ledgerSnapshot().Rules[ruleID]; r == nil || r.Status != ledger.StatusHard {
 		t.Fatalf("rule not promoted to hard: %+v", r)
 	}
-	res, _ = act(t, a, page{Tab: tabStart, Open: "lr:" + ruleID}, "ledger:edit:"+ruleID, map[string]string{"text": "先给结论与验证证据，再给细节"}, "zh-Hans")
+	res, _ = act(t, a, page{Tab: tabStart, Open: "lr:" + ruleID}, "ledger:edit:"+ruleID, map[string]string{"text": "先给苗床松土与浇透水，再撒种子"}, "zh-Hans")
 	if !strings.Contains(res.Toast, "锁定") {
 		t.Fatalf("ledger:edit toast = %q", res.Toast)
 	}

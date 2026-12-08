@@ -28,32 +28,32 @@ func TestGuardrailDualSourceFivePairsDedupToZero(t *testing.T) {
 		{
 			l0ID:     "i-pair-01",
 			lgID:     "lg-pair-01",
-			seedText: "Direct technical questioning is analytical review rather than anger",
-			ledText:  "Do not interpret concise review questions as frustration or hostility",
+			seedText: "Yellow lower tomato leaves are normal aging rather than blight",
+			ledText:  "Do not interpret curled basil tips as root rot or pest damage",
 		},
 		{
 			l0ID:     "i-pair-02",
 			lgID:     "lg-pair-02",
-			seedText: "Brief replies indicate agreement to proceed without extra ceremony",
-			ledText:  "Short acknowledgments mean approval so avoid asking for emotional reassurance",
+			seedText: "Drooping squash at noon indicates heat stress without extra watering",
+			ledText:  "Limp pumpkin vines mean shade is needed so avoid flooding the raised bed",
 		},
 		{
 			l0ID:     "i-pair-03",
 			lgID:     "lg-pair-03",
-			seedText: "Pointing out design flaws aims at quality improvement instead of personal blame",
-			ledText:  "Critical architecture feedback targets defects and never rejects collaboration",
+			seedText: "Pruning crossed apple branches aims at airflow improvement instead of a smaller crop",
+			ledText:  "Hard winter pruning targets dead wood and never removes healthy fruit spurs",
 		},
 		{
 			l0ID:     "i-pair-04",
 			lgID:     "lg-pair-04",
-			seedText: "Skipping motivational pep talk keeps technical sessions focused and objective",
-			ledText:  "Maintain factual engineering tone without adding unsolicited empathy labels",
+			seedText: "Skipping extra fertilizer feeds keeps young seedlings sturdy and compact",
+			ledText:  "Maintain steady watering rhythm without adding unrequested compost layers",
 		},
 		{
 			l0ID:     "i-pair-05",
 			lgID:     "lg-pair-05",
-			seedText: "Asking for evidence verifies assumptions before committing irreversible changes",
-			ledText:  "Challenge requests check proof baselines rather than demanding a full restart",
+			seedText: "Testing soil acidity verifies conditions before planting permanent fruit trees",
+			ledText:  "Pale blueberry leaves call for sulfur rather than digging up the whole bush",
 		},
 	}
 
@@ -89,11 +89,11 @@ func TestGuardrailDualSourceFivePairsDedupToZero(t *testing.T) {
 		ID:       "i-solo-06",
 		Facet:    entry.Persona,
 		Type:     "guardrail",
-		Text:     "Silence during deep debugging means concentration rather than dissatisfaction",
+		Text:     "Bare plum branches during late winter mean dormancy rather than a dead tree",
 		Status:   entry.Stable,
 		Count:    2,
 		Last:     "2026-11-29",
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Day: "2026-11-29", Authority: entry.AuthDirectSelfStatement, Quote: "When I am silent during debugging I am focused"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Day: "2026-11-29", Authority: entry.AuthDirectSelfStatement, Quote: "When the plum is bare in winter it is resting"}},
 	}
 
 	pt := Build(st, BuildOptions{
@@ -154,14 +154,14 @@ func TestGuardrailFourLevelDedupAndNegationFirst(t *testing.T) {
 		t.Fatalf("Level 2 EvidenceIDs >=50%% match level = %d, want 2", lvl)
 	}
 
-	cL3A := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "Keep technical reviews objective.", SourceKind: SourceLedgerSynced}
-	cL3B := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "  KEEP TECHNICAL REVIEWS OBJECTIVE! ", SourceKind: SourceSeedConfirmed}
+	cL3A := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "Keep the compost piles evenly damp.", SourceKind: SourceLedgerSynced}
+	cL3B := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "  KEEP THE COMPOST PILES EVENLY DAMP! ", SourceKind: SourceSeedConfirmed}
 	if lvl := claimMatchLevel(cL3A, cL3B); lvl != 3 {
 		t.Fatalf("Level 3 normalized exact text match level = %d, want 3", lvl)
 	}
 
-	cL4A := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "Avoid labeling direct technical critique as emotional hostility during review", SourceKind: SourceLedgerSynced}
-	cL4B := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "Avoid labeling direct technical critique as emotional hostility", SourceKind: SourceSeedConfirmed}
+	cL4A := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "Avoid labeling curled pepper leaves as a viral mosaic during inspection", SourceKind: SourceLedgerSynced}
+	cL4B := PortraitClaim{Dimension: entry.PortraitDimGuardrails, Text: "Avoid labeling curled pepper leaves as a viral mosaic", SourceKind: SourceSeedConfirmed}
 	if lvl := claimMatchLevel(cL4A, cL4B); lvl != 4 {
 		t.Fatalf("Level 4 cross-source near-duplicate match level = %d, want 4", lvl)
 	}

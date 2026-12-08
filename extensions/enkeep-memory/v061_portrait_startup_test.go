@@ -17,7 +17,7 @@ func TestV061StartupAndHotSwapKeepModelPortrait(t *testing.T) {
 	pt.Mode = portrait.ModeModel
 	pt.GeneratedAt = "2026-11-29T03:30:00Z"
 	pt.BasisHash = "model-basis-earlier-version"
-	pt.BioOverview = "A synthetic engineer profile polished by a model pass."
+	pt.BioOverview = "A synthetic gardener profile polished by a model pass."
 	claim := func(dim, id, text string) portrait.PortraitClaim {
 		return portrait.PortraitClaim{ID: id, Dimension: dim, Text: text, Status: entry.PortraitStatusConfirmed,
 			SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh,
@@ -27,12 +27,12 @@ func TestV061StartupAndHotSwapKeepModelPortrait(t *testing.T) {
 		switch pt.Sections[i].Dimension {
 		case entry.PortraitDimGuardrails:
 			pt.Sections[i].Claims = []portrait.PortraitClaim{
-				claim(entry.PortraitDimGuardrails, "pc-g1", "Do not read follow-up questions as anger"),
-				claim(entry.PortraitDimGuardrails, "pc-g2", "Do not read short messages as disinterest"),
+				claim(entry.PortraitDimGuardrails, "pc-g1", "Do not read leaf frost as pest damage"),
+				claim(entry.PortraitDimGuardrails, "pc-g2", "Do not read bare branches as dead wood"),
 			}
 		case entry.PortraitDimValuesBeliefs:
 			pt.Sections[i].Summary = "Polished values summary."
-			pt.Sections[i].Claims = []portrait.PortraitClaim{claim(entry.PortraitDimValuesBeliefs, "pc-v1", "Prefers evidence before decisions")}
+			pt.Sections[i].Claims = []portrait.PortraitClaim{claim(entry.PortraitDimValuesBeliefs, "pc-v1", "Prefers mulch before planting")}
 		}
 	}
 	pt.Normalize()

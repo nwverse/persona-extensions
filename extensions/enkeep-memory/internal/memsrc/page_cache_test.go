@@ -22,7 +22,7 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 		Entries: make(map[string]*entry.Entry, n),
 		Types:   map[entry.Facet][]entry.TypeDef{},
 		Contacts: map[string]*entry.Contact{
-			"person:alice": {Person: "person:alice", Name: "Alice"},
+			"person:lazuli": {Person: "person:lazuli", Name: "Lazuli"},
 		},
 	}
 	facets := []entry.Facet{
@@ -66,20 +66,20 @@ func makeSyntheticState(n int, day string) (*store.State, *profile.Summary, []Ex
 			e.Origin = entry.SelfReport
 			e.Facet = entry.Interaction
 			e.Status = entry.Stable
-			e.Text = "Always reply concisely with bullet points"
+			e.Text = "Always water the basil before the tomatoes"
 		}
 		st.Entries[id] = e
 	}
 	sum := &profile.Summary{
 		SourceCount: n,
 		Day:         day,
-		Overview:    "Prefers concise direct answers and automated verification.",
+		Overview:    "Prefers terracotta pots and early-morning watering in summer.",
 		Recent:      []string{"Optimizing memory.entries latency"},
 		Sections: []profile.Section{
 			{
 				Facet:   entry.Interaction,
-				Summary: "Direct and concise collaboration.",
-				Points:  []profile.Point{{Text: "Be concise"}},
+				Summary: "Terracotta pots and seed trays.",
+				Points:  []profile.Point{{Text: "Water early"}},
 			},
 		},
 	}
@@ -218,12 +218,12 @@ func makeSyntheticV05Extra(day string) Extra {
 		LedgerItems: []entry.ResidentLedgerItem{
 			{
 				ID: "lg-cache-1", Kind: entry.LedgerKindGuardrail, Scope: "global",
-				Text: "不要把简洁直接的回复误解为敷衍", Status: entry.LedgerStatusActive,
+				Text: "不要把发黄的罗勒叶误解为缺水", Status: entry.LedgerStatusActive,
 				GuardrailExempt: true, Origin: "seed_confirmed", LastEvidenceAt: day,
 			},
 			{
 				ID: "lr-cache-1", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
-				CompactText: "汇报结论前先核对真实命令输出", Status: entry.LedgerStatusHard,
+				CompactText: "果酱装罐前先用温度计测一遍糖浆", Status: entry.LedgerStatusHard,
 				HardReason: "user_confirmed", ViolationCount: 3, LastEvidenceAt: day,
 			},
 			{
@@ -235,15 +235,15 @@ func makeSyntheticV05Extra(day string) Extra {
 		Portrait: &entry.PortraitExportView{
 			GeneratedAt: day + "T08:00:00Z",
 			DataThrough: day,
-			BioOverview: "注重验证闭环与高自主度协作的工程师。",
+			BioOverview: "注重占位课题甲与花园整理的占位人物。",
 			Claims: []entry.PortraitExportClaim{
 				{
 					ID: "pt-cache-id", Dimension: entry.PortraitDimIdentityStage, Status: entry.PortraitStatusConfirmed,
-					Text: "持续构建自动化工作流与知识管理工具。", UpdatedAt: day,
+					Text: "持续打理社区果园并修补旧自行车。", UpdatedAt: day,
 				},
 				{
 					ID: "pt-cache-emo", Dimension: entry.PortraitDimEmotionStress, Status: entry.PortraitStatusConfirmed,
-					Text: "压力较大时倾向通过运动与独处恢复。", Categories: []string{entry.CatEmotion}, UpdatedAt: day,
+					Text: "雨季来临前倾向给果树搭起防雨棚。", Categories: []string{entry.CatEmotion}, UpdatedAt: day,
 				},
 			},
 		},
@@ -254,8 +254,8 @@ func makeSyntheticV05Extra(day string) Extra {
 				Aliases:         []string{"PartnerA"},
 				PortraitTier:    entry.PortraitTierFocus,
 				Facts:           []string{"负责示例服务验收"},
-				PortraitSummary: "重视量化指标与边界条件。",
-				Inferred:        []string{"偏好先看测试证据"},
+				PortraitSummary: "擅长嫁接苹果树与修剪葡萄藤。",
+				Inferred:        []string{"偏好用陶盆育苗"},
 				UpdatedAt:       day,
 			},
 		},
@@ -301,7 +301,7 @@ func TestHubPageWithV05CacheInvalidationAndBound(t *testing.T) {
 	}
 
 	// 1. In-place mutation of LedgerItems must invalidate cache.
-	extras[len(extras)-1].LedgerItems[1].CompactText = "原地修改后的硬规则文本：必须附带完整测试链接"
+	extras[len(extras)-1].LedgerItems[1].CompactText = "原地修改后的硬规则文本：果酱罐必须贴封口日期"
 	resMutLedger, _, err := HubPageWith(st, sum, extras, Params{Contribution: "memory", Limit: 200, ResidentBytes: 16384})
 	if err != nil {
 		t.Fatal(err)

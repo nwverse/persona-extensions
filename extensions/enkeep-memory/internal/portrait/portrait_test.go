@@ -46,7 +46,7 @@ func syntheticPortraitState() *store.State {
 			// 1. Guardrail (anti-misread boundary) with spurious sensitive category: MUST stay GuardrailExempt and non-sensitive.
 			"g-1": {
 				ID: "g-1", Facet: entry.Persona, Grain: entry.Class, Type: "guardrail",
-				Text:            "不要把沟通简洁直接误判为情感淡漠或不耐烦",
+				Text:            "不要把梨树叶片自然卷边误判为缺水或虫害",
 				Status:          entry.Stable,
 				Count:           3,
 				Last:            "2026-11-28",
@@ -55,45 +55,45 @@ func syntheticPortraitState() *store.State {
 				Categories:      []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "我说话简洁直接，不要误判为不耐烦",
+					Who: entry.WhoSelf, Role: "user", Quote: "梨叶天生卷边，不要误判为缺水",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			// 2. General 5 dimensions (confirmed).
 			"id-1": {
 				ID: "id-1", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text:   "分布式系统架构师，目前负责平台中台演进",
+				Text:   "占位岗位甲，目前职责是占位模块演进",
 				Status: entry.Stable, Count: 4, Kinds: []string{"S1", "S3"}, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAgent, Ref: "agents/host-a/ses-1", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "我目前负责平台中台演进",
+					Who: entry.WhoSelf, Role: "user", Quote: "我目前负责占位模块演进",
 					SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"val-1": {
 				ID: "val-1", Facet: entry.Persona, Grain: entry.Class, Type: "values",
-				Text:   "看重代码长期可维护性与透明协作，拒绝临时拼凑",
+				Text:   "苹果园长期挂果靠深翻土壤与轮施基肥，拒绝临时催熟",
 				Status: entry.Stable, Count: 3, Kinds: []string{"S1", "S8"}, Last: "2026-11-27",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-27",
-					Who: entry.WhoSelf, Role: "user", Quote: "我看重长期可维护性和透明协作",
+					Who: entry.WhoSelf, Role: "user", Quote: "苹果园靠深翻土壤和轮施基肥挂果",
 					SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"think-1-leaf": {
 				ID: "think-1-leaf", Facet: entry.Judgement, Grain: entry.Action, Type: "decision",
-				Text: "技术提案先看边界和基准数据", Status: entry.Candidate, Count: 1, Last: "2026-11-26",
+				Text: "嫁接前先看砧木粗细和接穗芽眼", Status: entry.Candidate, Count: 1, Last: "2026-11-26",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-2", Day: "2026-11-26",
-					Who: entry.WhoSelf, Role: "user", Quote: "评审方案先看模块边界、基准测试数据和小步灰度",
+					Who: entry.WhoSelf, Role: "user", Quote: "嫁接先看砧木粗细、接穗芽眼和刀口斜面",
 				}},
 			},
 			"think-1": {
 				ID: "think-1", Facet: entry.Judgement, Grain: entry.Abstract, Type: "decision",
-				Text:   "评审技术提案时注重模块边界清晰、基准测试数据与小步灰度方案",
+				Text:   "果树嫁接时注重砧木粗细匹配、接穗芽眼饱满与刀口斜面平整",
 				Status: entry.Stable, Count: 5, Kinds: []string{"S1", "S8"}, Last: "2026-11-26",
 				Origin:  entry.Behavior,
 				Members: []string{"think-1-leaf"},
@@ -103,46 +103,46 @@ func syntheticPortraitState() *store.State {
 			},
 			"comm-1": {
 				ID: "comm-1", Facet: entry.Interaction, Grain: entry.Class, Type: entry.LedgerKindCognitivePattern,
-				Text:   "偏好高密度书面表达与直奔主题的异步沟通节奏",
+				Text:   "面包房揉面讲究高水量面团与低温长时间发酵",
 				Status: entry.Stable, Count: 4, Kinds: []string{"S1"}, Last: "2026-11-25",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-3", Day: "2026-11-25",
-					Who: entry.WhoSelf, Role: "user", Quote: "书面沟通直接说重点，异步同步最高效",
+					Who: entry.WhoSelf, Role: "user", Quote: "面团水量要高，低温慢发最稳当",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"life-1": {
 				ID: "life-1", Facet: entry.Persona, Grain: entry.Class, Type: "interests", Domain: entry.Life,
-				Text:   "业余喜欢阅读科普图书和周末山地徒步",
+				Text:   "业余偏好占位兴趣甲和周末占位活动乙",
 				Status: entry.Stable, Count: 2, Kinds: []string{"S1"}, Last: "2026-11-24",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-4", Day: "2026-11-24",
-					Who: entry.WhoSelf, Role: "user", Quote: "周末一般去山地徒步，平时看科普书",
+					Who: entry.WhoSelf, Role: "user", Quote: "周末一般做占位活动乙，平时做占位兴趣甲",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"lg-1-backing": {
 				ID: "lg-1-backing", Facet: entry.Interaction, Grain: entry.Action, Type: "guardrail",
-				Text: "工作讨论不主动带入健康话题", Status: entry.Candidate, Count: 1, Last: "2026-11-28",
+				Text: "花圃没浇透水时不撒颗粒肥", Status: entry.Candidate, Count: 1, Last: "2026-11-28",
 				Origin: entry.Behavior, LedgerRef: "lg-1",
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-5", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "我没提健康话题时工作里别带进来",
+					Who: entry.WhoSelf, Role: "user", Quote: "没浇透水时花圃里别撒颗粒肥",
 				}},
 			},
 			// 3. Single high-confidence direct self-statement (Count=1, Candidate, Reach=one_off):
 			// MUST NOT be killed by IsUnreliableOneOff, MUST land in proposed (not confirmed).
 			"oneoff-self": {
 				ID: "oneoff-self", Facet: entry.Persona, Grain: entry.Action, Type: "values",
-				Text:   "偏好清晨集中处理深度架构设计任务",
+				Text:   "温室番茄清晨先打顶再浇水",
 				Status: entry.Candidate, Count: 1, Last: "2026-11-29",
 				Origin:   entry.Behavior,
 				Leverage: &entry.Leverage{Reach: entry.ReachOneOff, Horizon: entry.HorizonMonths},
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAgent, Ref: "agents/host-a/ses-2", Day: "2026-11-29",
-					Who: entry.WhoSelf, Role: "user", Quote: "我偏好清晨集中处理深度架构设计任务",
+					Who: entry.WhoSelf, Role: "user", Quote: "温室番茄清晨先打顶再浇水，雷打不动",
 					SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -162,46 +162,46 @@ func syntheticPortraitState() *store.State {
 			// 5. Untrusted dispatched agent hallucination: MUST be filtered out.
 			"dispatched-halluc": {
 				ID: "dispatched-halluc", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text:   "用户担任平台自动调度总主管",
+				Text:   "用户担任占位岗位乙总负责人",
 				Status: entry.Stable, Count: 5, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAgent, Ref: "agents/host-a/ses-9", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "派活模板",
+					Who: entry.WhoSelf, Role: "user", Quote: "占位模板",
 					SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAutomatedDispatch,
 				}},
 			},
 			// 6. Ops runbook & ordinary AI collaboration rule: MUST NOT enter portrait or BioOverview.
 			"ops-rule": {
 				ID: "ops-rule", Facet: entry.Tools, Grain: entry.Class,
-				Text:   "禁止在本机编译，所有 go test 在专用构建机上跑门禁",
+				Text:   "图书目录每晚的定时任务归档前先备份配置",
 				Status: entry.Stable, Count: 8, Last: "2026-11-29",
 				Origin: entry.Behavior, MemoryClass: entry.ClassOpsRunbook,
 			},
 			"collab-rule": {
 				ID: "collab-rule", Facet: entry.Interaction, Grain: entry.Class, Type: "rule",
-				Text:   "不要擅自合并 PR，长耗时任务每十分钟报进度",
+				Text:   "不要擅自修改花圃的嫁接标签，温室每十分钟喷一次雾",
 				Status: entry.Stable, Count: 6, Last: "2026-11-29",
 				Origin: entry.Behavior,
 			},
 			// 7. Sensitive 4 dimensions: strictly isolated from general dims, BioOverview, and model prompt.
 			"sens-emo": {
 				ID: "sens-emo", Facet: entry.Persona, Grain: entry.Class,
-				Text:   "连续高强度冲刺后容易出现情绪耗竭和内耗",
+				Text:   "连续三天赶摘苹果后容易出现情绪耗竭",
 				Status: entry.Stable, Count: 2, Last: "2026-11-26",
 				Origin:     entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
 			},
 			"sens-rel": {
 				ID: "sens-rel", Facet: entry.Persona, Grain: entry.Class,
-				Text:   "周末优先陪家人与配偶安排家庭出游",
+				Text:   "周末陪家人与配偶去果园摘梨",
 				Status: entry.Stable, Count: 2, Last: "2026-11-25",
 				Origin:     entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatRelationships, By: entry.ByModel}},
 			},
 			"sens-health": {
 				ID: "sens-health", Facet: entry.Persona, Grain: entry.Class,
-				Text:   "近期体检空腹血糖偏高，正在规律复查并调整作息",
+				Text:   "近期体检提示占位健康事项，正在规律复查并调整作息",
 				Status: entry.Stable, Count: 2, Last: "2026-11-27",
 				Origin:      entry.Behavior,
 				OriginSpace: "health",
@@ -217,11 +217,11 @@ func syntheticPortraitState() *store.State {
 			// 8. Hypothesis seed: MUST stay proposed.
 			"seed-hyp": {
 				ID: "seed-hyp", Facet: entry.Persona, Grain: entry.Class, Type: "thinking",
-				Text:   "倾向于在信息不完整时延迟做出不可逆决定",
+				Text:   "果酱在糖度未测准前暂缓封罐装箱",
 				Status: entry.Candidate, Count: 1, Last: "2026-11-20",
 				Origin:     entry.Seed,
 				TrustLevel: entry.SeedTrustHypothesis,
-				Seed:       &entry.SeedInfo{Source: "legacy", ID: "S-1", Kind: "fact", Text: "倾向于在信息不完整时延迟做出不可逆决定"},
+				Seed:       &entry.SeedInfo{Source: "legacy", ID: "S-1", Kind: "fact", Text: "果酱在糖度未测准前暂缓封罐装箱"},
 			},
 		},
 	}
@@ -234,14 +234,14 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 	ledgerItems := []entry.ResidentLedgerItem{
 		{
 			ID: "lg-1", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-			Text: "未主动提起健康话题时不要在工作讨论中带入", GuardrailExempt: true,
+			Text: "未把花圃浇透水时不要撒颗粒肥", GuardrailExempt: true,
 			EvidenceCount: 2, LastEvidenceAt: "2026-11-28",
 			CoveredIDs: []string{"lg-1-backing"},
 		},
 		{
 			// Ordinary collaboration rule from ledger must NOT enter portrait.json.
 			ID: "lr-1", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusHard,
-			Text: "合并代码前必须跑完远程 CI 门禁", EvidenceCount: 5, LastEvidenceAt: "2026-11-29",
+			Text: "整理图书角前必须跑完占位 CI 门禁", EvidenceCount: 5, LastEvidenceAt: "2026-11-29",
 		},
 	}
 
@@ -306,10 +306,10 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 		t.Fatal("BioOverview should be non-empty")
 	}
 	for _, forbidden := range []string{
-		"情绪耗竭", "陪家人", "空腹血糖", "指数基金",
-		"本机编译", "go test", "擅自合并 PR", "CI 门禁",
-		"低置信误抽", "自动调度总主管",
-		"清晨集中处理深度架构设计任务", "延迟做出不可逆决定",
+		"情绪耗竭", "陪家人", "占位健康事项", "指数基金",
+		"图书目录", "定时任务", "擅自修改花圃", "CI 门禁",
+		"低置信误抽", "占位岗位乙总负责人",
+		"清晨先打顶再浇水", "暂缓封罐装箱",
 	} {
 		if strings.Contains(p.BioOverview, forbidden) {
 			t.Errorf("BioOverview leaked forbidden content %q: %s", forbidden, p.BioOverview)
@@ -320,13 +320,13 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 	foundOneOff := false
 	foundSeedHyp := false
 	for _, cl := range p.PendingClaims() {
-		if strings.Contains(cl.Text, "清晨集中处理") {
+		if strings.Contains(cl.Text, "清晨先打顶") {
 			foundOneOff = true
 			if cl.Status != entry.PortraitStatusProposed || cl.SourceKind != SourceSelfStatement || cl.Confidence != ConfidenceHigh {
 				t.Errorf("one-off self statement has unexpected metadata: %+v", cl)
 			}
 		}
-		if strings.Contains(cl.Text, "延迟做出不可逆决定") {
+		if strings.Contains(cl.Text, "暂缓封罐装箱") {
 			foundSeedHyp = true
 			if cl.SourceKind != SourceSeedHypothesis {
 				t.Errorf("seed hypothesis has unexpected source_kind: %+v", cl)
@@ -346,7 +346,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 		t.Fatalf("confirmed = %d, want 1", nConfirmed)
 	}
 	for _, cl := range p.PendingClaims() {
-		if strings.Contains(cl.Text, "清晨集中处理") {
+		if strings.Contains(cl.Text, "清晨先打顶") {
 			t.Error("high-confidence self statement still pending after confirmation")
 		}
 	}
@@ -382,9 +382,9 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		fm := &seqModel{
 			resps: []string{
 				// Attempt 1: stray Cyrillic contamination ("област").
-				`{"bio_overview":"用户是分布式系统架构师，在系统област评审中看重可维护性与透明协作。","dimension_summaries":{"identity_stage":"负责平台中台演进。"}}`,
+				`{"bio_overview":"用户是占位岗位甲，在果园област嫁接中注重砧木粗细。","dimension_summaries":{"identity_stage":"负责占位模块演进。"}}`,
 				// Attempt 2 (retry): clean Chinese.
-				`{"bio_overview":"用户是一位负责平台中台演进的分布式系统架构师。看重长期可维护性与透明协作，评审技术提案时注重模块边界、基准测试与小步灰度。偏好高密度书面表达与直奔主题的异步沟通节奏，业余喜欢阅读科普图书与山地徒步。","dimension_summaries":{"identity_stage":"负责平台中台架构演进。","values_beliefs":"看重长期可维护性与透明协作。"}}`,
+				`{"bio_overview":"用户是一位负责占位模块演进的占位岗位甲。苹果园长期挂果靠深翻土壤与轮施基肥，果树嫁接时注重砧木粗细与接穗芽眼。面包房揉面讲究高水量面团与低温长时间发酵，业余偏好占位兴趣甲与占位活动乙。","dimension_summaries":{"identity_stage":"负责占位模块演进。","values_beliefs":"苹果园长期挂果靠深翻土壤与轮施基肥。"}}`,
 			},
 		}
 		p, err := Refresh(context.Background(), st, dir, RefreshOptions{Model: fm, Lang: "zh-Hans", Now: now})
@@ -402,7 +402,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		}
 		// Verify NONE of the sensitive 4 dimensions ever entered ANY model prompt!
 		for i, req := range fm.reqs {
-			for _, secret := range []string{"情绪耗竭", "陪家人", "空腹血糖", "指数基金", "清晨集中处理", "本机编译", "擅自合并 PR"} {
+			for _, secret := range []string{"情绪耗竭", "陪家人", "占位健康事项", "指数基金", "清晨先打顶", "图书目录", "擅自修改花圃"} {
 				if strings.Contains(req.User, secret) {
 					t.Errorf("request[%d] leaked %q into BioOverview synth prompt: %s", i, secret, req.User)
 				}
@@ -417,8 +417,8 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		dir := t.TempDir()
 		fm := &seqModel{
 			resps: []string{
-				`{"bio_overview":"用户擅长系统област设计。","dimension_summaries":{}}`,
-				`{"bio_overview":"用户看重实证привет与长期取舍。","dimension_summaries":{}}`,
+				`{"bio_overview":"梨树枝条област修剪得很整齐。","dimension_summaries":{}}`,
+				`{"bio_overview":"苹果园привет每年深翻一次。","dimension_summaries":{}}`,
 			},
 		}
 		p, err := Refresh(context.Background(), st, dir, RefreshOptions{Model: fm, Lang: "zh-Hans", Now: now})
@@ -437,7 +437,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		dir := t.TempDir()
 		fm := &seqModel{
 			resps: []string{
-				`{"bio_overview":"用户要求所有 go test 在专用构建机上跑门禁，不要擅自合并 PR。","dimension_summaries":{}}`,
+				`{"bio_overview":"用户要求图书目录的定时任务归档前先备份配置，不要擅自修改花圃的嫁接标签。","dimension_summaries":{}}`,
 				`{"bio_overview":"用户要求先运行 git rebase 并触发 CI 门禁。","dimension_summaries":{}}`,
 			},
 		}
@@ -445,7 +445,7 @@ func TestSynthIsolatesSensitiveAndGuardsScriptContamination(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.Mode != ModeDeterministic || strings.Contains(p.BioOverview, "go test") || strings.Contains(p.BioOverview, "CI 门禁") {
+		if p.Mode != ModeDeterministic || strings.Contains(p.BioOverview, "定时任务") || strings.Contains(p.BioOverview, "CI 门禁") {
 			t.Fatalf("ops bleed was not blocked: mode=%s bio=%q", p.Mode, p.BioOverview)
 		}
 	})
@@ -473,17 +473,17 @@ func TestPersistenceSmoothInitAtomicSaveAndUserDecisions(t *testing.T) {
 	// Edit one claim and reject another; verify Save + Load + Refresh preserves both T0 decisions.
 	var editID, rejectID string
 	for _, cl := range p.AllClaims() {
-		if strings.Contains(cl.Text, "科普图书") {
+		if strings.Contains(cl.Text, "占位兴趣甲") {
 			editID = cl.ID
 		}
-		if strings.Contains(cl.Text, "清晨集中处理") {
+		if strings.Contains(cl.Text, "清晨先打顶") {
 			rejectID = cl.ID
 		}
 	}
 	if editID == "" || rejectID == "" {
 		t.Fatalf("missing test claims edit=%q reject=%q", editID, rejectID)
 	}
-	if !p.EditClaim(editID, "业余喜欢读科普图书与徒步（用户修订）", "2026-11-30T10:05:00Z") {
+	if !p.EditClaim(editID, "业余偏好占位兴趣甲与占位活动乙（用户修订）", "2026-11-30T10:05:00Z") {
 		t.Fatal("EditClaim failed")
 	}
 	if !p.RejectClaim(rejectID, "2026-11-30T10:06:00Z") {
@@ -517,7 +517,7 @@ func TestPersistenceSmoothInitAtomicSaveAndUserDecisions(t *testing.T) {
 		if ec.ID == rejectID {
 			t.Errorf("rejected claim %s leaked into ExportView", rejectID)
 		}
-		if ec.ID == editID && ec.Text == "业余喜欢读科普图书与徒步（用户修订）" {
+		if ec.ID == editID && ec.Text == "业余偏好占位兴趣甲与占位活动乙（用户修订）" {
 			foundEdited = true
 		}
 	}

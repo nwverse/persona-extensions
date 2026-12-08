@@ -237,13 +237,13 @@ func sess(id string, assistant bool) hubapi.Session {
 // sessions becomes a stable ① entry (K8 on), and the corrections point at it.
 func TestLedgerEmptyCatalogue(t *testing.T) {
 	h := &fakeHub{full: map[string][]hubapi.Item{
-		"s1": items(0, [2]string{kAgent, "要我确认一下 project-x 的目标吗？"}, [2]string{kUser, "不是说过了吗，别再问了"}),
-		"s2": items(30, [2]string{kAgent, "需要我再确认 project-y 的范围吗？"}, [2]string{kUser, "说过了，不用再问"}, [2]string{kUser, "好的继续"}),
+		"s1": items(0, [2]string{kAgent, "要我再给 project-x 的花浇一次水吗？"}, [2]string{kUser, "不是说过了吗，别再浇了"}),
+		"s2": items(30, [2]string{kAgent, "需要我再给 project-y 的苗施一次肥吗？"}, [2]string{kUser, "说过了，不用再施"}, [2]string{kUser, "好的继续"}),
 	}, sessions: []hubapi.Session{sess("s1", true), sess("s2", false)}}
 	st := newState()
 	m := &fakeModel{correct: func(text string) map[string]any {
 		if strings.Contains(text, "说过") {
-			return map[string]any{"issue_key": "Asks Already Answered", "issue_text": "用户已经回答过的事不要再问一遍"}
+			return map[string]any{"issue_key": "Waters Twice A Day", "issue_text": "浇过水的花盆当天不要再浇一遍"}
 		}
 		return nil
 	}}
@@ -259,11 +259,11 @@ func TestLedgerEmptyCatalogue(t *testing.T) {
 		t.Fatalf("new entries %v", res.NewEntries)
 	}
 	e := st.Entries[res.NewEntries[0]]
-	if e.Facet != entry.Interaction || e.Status != entry.Stable || len(e.Evidence) != 2 || e.Text != "用户已经回答过的事不要再问一遍" {
+	if e.Facet != entry.Interaction || e.Status != entry.Stable || len(e.Evidence) != 2 || e.Text != "浇过水的花盆当天不要再浇一遍" {
 		t.Fatalf("entry %+v", e)
 	}
 	for _, c := range st.Corrections {
-		if c.Issue != "asks-already-answered" || c.Entry != e.ID || c.Recurrence {
+		if c.Issue != "waters-twice-a-day" || c.Entry != e.ID || c.Recurrence {
 			t.Fatalf("correction %+v", c)
 		}
 	}
@@ -356,16 +356,16 @@ func TestLedgerOneSessionIsNotEnough(t *testing.T) {
 // minutes after the entry took effect (the same turn is not one), never before it took effect.
 func TestLedgerRecurrence(t *testing.T) {
 	st := newState()
-	st.Entries["i-0000000001"] = &entry.Entry{ID: "i-0000000001", Facet: entry.Interaction, Text: "占位要求：先给结论", Status: entry.Stable,
+	st.Entries["i-0000000001"] = &entry.Entry{ID: "i-0000000001", Facet: entry.Interaction, Text: "占位要求：先松土", Status: entry.Stable,
 		Effective: at(0).Format(time.RFC3339), Count: 1}
 	st.Entries["i-0000000002"] = &entry.Entry{ID: "i-0000000002", Facet: entry.Interaction, Text: "占位要求：不在出口里", Status: entry.Candidate, Count: 1}
 	h := &fakeHub{full: map[string][]hubapi.Item{
-		"s1": items(-5, [2]string{kUser, "不对 A 结论呢"}, [2]string{kAgent, "x"}, [2]string{kAgent, "y"}, [2]string{kAgent, "z"},
+		"s1": items(-5, [2]string{kUser, "不对 A 土呢"}, [2]string{kAgent, "x"}, [2]string{kAgent, "y"}, [2]string{kAgent, "z"},
 			[2]string{kAgent, "w"}, [2]string{kAgent, "v"}, [2]string{kAgent, "u"}, [2]string{kAgent, "t"}, [2]string{kAgent, "s"},
-			[2]string{kAgent, "r"}, [2]string{kUser, "不对 A 又没先给结论"}),
+			[2]string{kAgent, "r"}, [2]string{kUser, "不对 A 又没先松土"}),
 		"s2": items(30, [2]string{kUser, "不对 B 未生效"}, [2]string{kUser, "不对 M 记忆"}),
 	}, sessions: []hubapi.Session{sess("s1", true), sess("s2", false)},
-		memories: []hubapi.MemoryFile{{Name: "no-reconfirm.md", Description: "占位：说过的不再问", Created: at(-120)}}}
+		memories: []hubapi.MemoryFile{{Name: "no-rewater.md", Description: "占位：浇过的不再浇", Created: at(-120)}}}
 	// s1: messages at 9:55 (before Effective) and 10:05 (5 minutes after: the same turn); s2 at 10:30.
 	m := &fakeModel{correct: func(text string) map[string]any {
 		switch {
@@ -374,7 +374,7 @@ func TestLedgerRecurrence(t *testing.T) {
 		case strings.Contains(text, "B"):
 			return map[string]any{"target": "i-0000000002"}
 		case strings.Contains(text, "M"):
-			return map[string]any{"target": "memory:no-reconfirm.md"}
+			return map[string]any{"target": "memory:no-rewater.md"}
 		}
 		return nil
 	}}
@@ -389,7 +389,7 @@ func TestLedgerRecurrence(t *testing.T) {
 			t.Fatalf("not filed: %+v", c)
 		}
 	}
-	want := map[string]bool{"不对 A 结论呢": false, "不对 A 又没先给结论": false, "不对 B 未生效": false, "不对 M 记忆": true}
+	want := map[string]bool{"不对 A 土呢": false, "不对 A 又没先松土": false, "不对 B 未生效": false, "不对 M 记忆": true}
 	for q, w := range want {
 		if got[q] != w {
 			t.Errorf("%s: recurrence %v, want %v", q, got[q], w)
@@ -399,11 +399,11 @@ func TestLedgerRecurrence(t *testing.T) {
 		t.Fatalf("recurrences %d", res.Recurrences)
 	}
 	// Eleven minutes after: a recurrence.
-	h.full["s3"] = items(11, [2]string{kUser, "不对 A 还是没先给结论"})
+	h.full["s3"] = items(11, [2]string{kUser, "不对 A 还是没先松土"})
 	h.sessions = append(h.sessions, sess("s3", false))
 	_, _ = Run(context.Background(), st, day, opts(t, h, m, st))
 	last := st.Corrections[len(st.Corrections)-1]
-	if last.Quote != "不对 A 还是没先给结论" || !last.Recurrence {
+	if last.Quote != "不对 A 还是没先松土" || !last.Recurrence {
 		t.Fatalf("eleven minutes after: %+v", last)
 	}
 }

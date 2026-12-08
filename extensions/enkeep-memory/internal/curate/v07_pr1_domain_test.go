@@ -16,8 +16,8 @@ func TestV07PR1DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T)
 
 	// 1. Missing domain in an assistant conversation defaults deterministically to work and counts obs_domain_inferred.
 	uWork, dWork := d8unit("chats/persona-v07-a", "assistant",
-		"10:00 Me: Always spell out full option names instead of short codes.",
-		"10:01 Assistant: Understood, I will spell out full option names.",
+		"10:00 Me: Always water the tomato beds before the afternoon sun.",
+		"10:01 Assistant: Understood, the tomato beds get watered first.",
 	)
 	uWork.Who = map[int]string{1: entry.WhoSelf}
 	uWork.Lines[0].Speaker = norm.Me
@@ -25,23 +25,23 @@ func TestV07PR1DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T)
 
 	missingWork := schema.Observation{
 		Facet:      string(entry.Interaction),
-		Text:       "Spell out full option names instead of short codes",
-		Situation:  "When presenting options to the user",
-		Choice:     "Spell out full option names instead of short codes",
+		Text:       "Water the tomato beds before the afternoon sun",
+		Situation:  "When tending the vegetable garden",
+		Choice:     "Water the tomato beds before the afternoon sun",
 		Domain:     "", // intentionally omitted by model
 		Confidence: "high",
-		Impact:     schema.ObsImpact{Moment: "every_turn", Action: "write full option names when listing choices"},
-		Evidence:   []schema.Evidence{{N: 1, Quote: "Always spell out full option names instead of short codes."}},
+		Impact:     schema.ObsImpact{Moment: "every_turn", Action: "plan tomato watering before the afternoon heat"},
+		Evidence:   []schema.Evidence{{N: 1, Quote: "Always water the tomato beds before the afternoon sun."}},
 	}
 	invalidEnum := schema.Observation{
 		Facet:      string(entry.Interaction),
-		Text:       "Never use cryptic codes for options",
-		Situation:  "When presenting options",
-		Choice:     "Avoid cryptic short codes",
+		Text:       "Never water the tomatoes at midday",
+		Situation:  "When tending tomatoes",
+		Choice:     "Avoid midday watering",
 		Domain:     "bogus_domain", // invalid enum must still be rejected as SCHEMA
 		Confidence: "high",
-		Impact:     schema.ObsImpact{Moment: "every_turn", Action: "avoid short codes"},
-		Evidence:   []schema.Evidence{{N: 1, Quote: "Always spell out full option names instead of short codes."}},
+		Impact:     schema.ObsImpact{Moment: "every_turn", Action: "avoid watering at midday"},
+		Evidence:   []schema.Evidence{{N: 1, Quote: "Always water the tomato beds before the afternoon sun."}},
 	}
 
 	run := d8ingest(t, c, uWork, dWork, schema.DailyOutput{
@@ -67,7 +67,7 @@ func TestV07PR1DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T)
 
 	// 2. Missing domain in a personal/health space on persona facet infers life.
 	uLife, dLife := d8unit("chats/chat-v07-life", "dm",
-		"11:00 Me: Going hiking every weekend keeps my energy steady.",
+		"11:00 Me: Pruning the orchard every weekend keeps my apple trees in shape.",
 	)
 	uLife.Meta.Space = "health"
 	uLife.Who = map[int]string{1: entry.WhoSelf}
@@ -76,11 +76,11 @@ func TestV07PR1DomainDeterministicInferenceAndInvalidEnumRejection(t *testing.T)
 	missingLife := schema.Observation{
 		Facet:      string(entry.Persona),
 		Type:       "interests",
-		Text:       "The user enjoys weekend hiking to keep energy steady",
+		Text:       "The user prunes the orchard apple trees every weekend",
 		Domain:     "", // omitted -> inferred as life
 		Confidence: "high",
-		Impact:     schema.ObsImpact{Moment: "every_turn", Action: "respect weekend hiking schedule when planning"},
-		Evidence:   []schema.Evidence{{N: 1, Quote: "Going hiking every weekend keeps my energy steady."}},
+		Impact:     schema.ObsImpact{Moment: "every_turn", Action: "keep the weekend orchard pruning in mind when planning"},
+		Evidence:   []schema.Evidence{{N: 1, Quote: "Pruning the orchard every weekend keeps my apple trees in shape."}},
 	}
 	runLife := d8ingest(t, c, uLife, dLife, schema.DailyOutput{
 		Observations: []schema.Observation{missingLife},
@@ -159,7 +159,7 @@ func TestV07PR1SinglePrimaryDomainNoWorkLifeSplit(t *testing.T) {
 		Facet:  entry.Persona,
 		Grain:  entry.Action,
 		Type:   "values",
-		Text:   "The user values remote verification discipline before release",
+		Text:   "The user keeps a pruning log for the orchard before harvest",
 		Domain: entry.Life,
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: u.Ref, Day: u.Day, N: 1,

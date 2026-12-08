@@ -49,8 +49,8 @@ func TestColdTierV2PersonIndexAndOnDemandCardParity(t *testing.T) {
 	st.S.ActiveDays = []string{"2026-09-01", coldAsOf}
 	st.S.Contacts["person:p-longtail"] = &entry.Contact{
 		Person:  "person:p-longtail",
-		Name:    "Alex Morgan",
-		Aliases: []string{"alexm"},
+		Name:    "Kappa Lumen",
+		Aliases: []string{"kappal"},
 		Ties:    map[string]int{"dm": 2},
 		First:   "2026-09-01",
 		Last:    "2026-09-10",
@@ -162,7 +162,7 @@ func TestColdTierV2PersonIndexAndOnDemandCardParity(t *testing.T) {
 		Today:         coldAsOf,
 		ColdForPerson: loader.ForPerson,
 		ColdEntryByID: proj.ColdEntryByID,
-	}, "alexm")
+	}, "kappal")
 	gbb, _ := json.Marshal(gotBatch)
 	if string(wb) != string(gbb) {
 		t.Fatalf("batch loader alias cold card mismatch:\n got %s\nwant %s", gbb, wb)

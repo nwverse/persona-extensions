@@ -106,14 +106,14 @@ func makeV07PR4Fixture(t *testing.T, chats ...v07PR4ChatSpec) (*kbsrc.Fixture, s
 			t.Fatal(err)
 		}
 	}
-	writeFile(filepath.Join(dir, "owner.json"), `{"name":"Sam Rivera","aliases":["Sam"]}`)
+	writeFile(filepath.Join(dir, "owner.json"), `{"name":"Psi Synthex","aliases":["Psi"]}`)
 	for _, ch := range chats {
 		meta := map[string]any{
 			"source": "persona",
 			"kind":   "assistant",
 			"name":   ch.Name,
 			"id":     ch.ID,
-			"people": []string{"Sam Rivera", "Assistant"},
+			"people": []string{"Psi Synthex", "Assistant"},
 		}
 		mb, _ := json.Marshal(meta)
 		writeFile(filepath.Join(dir, "chats", ch.ID, "meta.json"), string(mb))
@@ -144,7 +144,7 @@ func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 	}
 	day := "2026-12-02"
 	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
-	ruleText := "Always emit raw debug dumps in every status reply"
+	ruleText := "Always stack apple crates on pallets in every cellar"
 
 	targetID := EntryID(entry.Interaction, entry.Action, ruleText, "")
 	st.S.ActiveDays = []string{"2026-12-01", day}
@@ -166,7 +166,7 @@ func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 			N:         1,
 			Who:       entry.WhoSelf,
 			Authority: entry.AuthDirectSelfCorrection,
-			Quote:     "Please include raw debug dumps",
+			Quote:     "Please stack apple crates on pallets",
 		}},
 	}
 	if err := st.Save(); err != nil {
@@ -178,7 +178,7 @@ func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 		Name: "Alpha Assistant",
 		Day:  day,
 		Lines: []string{
-			"- 10:00 " + norm.Me + ": Please include raw debug dumps in status replies",
+			"- 10:00 " + norm.Me + ": Please stack apple crates on pallets in the cellar",
 			"- 10:01 Assistant: Noted.",
 		},
 	})
@@ -192,12 +192,12 @@ func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 					"facet":      "interaction",
 					"type":       "rule",
 					"text":       ruleText,
-					"situation":  "When writing status replies",
+					"situation":  "When stocking the cellar",
 					"choice":     ruleText,
 					"domain":     "work",
 					"confidence": "high",
-					"impact":     map[string]any{"moment": "every_turn", "action": "append raw diagnostic payload block to assistant output"},
-					"evidence":   []map[string]any{{"n": 3, "quote": "Please include raw debug dumps in status replies"}},
+					"impact":     map[string]any{"moment": "every_turn", "action": "lift each apple crate onto a pallet before stacking"},
+					"evidence":   []map[string]any{{"n": 3, "quote": "Please stack apple crates on pallets in the cellar"}},
 				}},
 			}
 			b, _ := json.Marshal(out)
@@ -257,7 +257,7 @@ func TestV07PR4_ConcurrentMarkWrongWhileDailyHoldsRunMu(t *testing.T) {
 			t.Fatalf("memsrc.CompileResident still emitted marked-wrong entry: %+v", cand)
 		}
 	}
-	res := recallpkg.Search(eff, recallpkg.Query{Text: "raw debug dumps", Today: day, Limit: 10})
+	res := recallpkg.Search(eff, recallpkg.Query{Text: "apple crates", Today: day, Limit: 10})
 	for _, h := range res.Hits {
 		if h.ID == targetID {
 			close(mock.releaseDaily)
@@ -333,15 +333,15 @@ func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 		}
 		day := "2026-12-02"
 		now := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
-		corrText := "Always verify unit check results before reporting completion"
+		corrText := "Always check every seed tray for mould before sowing the next batch"
 
 		src, _ := makeV07PR4Fixture(t, v07PR4ChatSpec{
 			ID:   "persona-main",
 			Name: "Alpha Assistant",
 			Day:  day,
 			Lines: []string{
-				"- 10:00 Assistant: Should I run the test suite?",
-				"- 10:01 " + norm.Me + ": Stop asking before running tests; always verify unit check results before reporting completion.",
+				"- 10:00 Assistant: Should I sow the next batch now?",
+				"- 10:01 " + norm.Me + ": Mouldy trays again? Always check every seed tray for mould before sowing the next batch.",
 			},
 		})
 
@@ -369,14 +369,14 @@ func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 						"facet":      "interaction",
 						"type":       "correction",
 						"text":       corrText,
-						"situation":  "Before reporting task completion",
+						"situation":  "Before sowing the next seed batch",
 						"choice":     corrText,
 						"domain":     "work",
 						"durable":    true,
 						"authority":  "direct_self_correction",
 						"confidence": "high",
-						"impact":     map[string]any{"moment": "every_turn", "action": "execute validation checks prior to drafting the final handoff summary"},
-						"evidence":   []map[string]any{{"n": 4, "quote": "always verify unit check results before reporting completion"}},
+						"impact":     map[string]any{"moment": "every_turn", "action": "inspect each seed tray for mould ahead of the next sowing"},
+						"evidence":   []map[string]any{{"n": 4, "quote": "always check every seed tray for mould before sowing the next batch"}},
 					}},
 				}
 				b, _ := json.Marshal(out)
@@ -448,7 +448,7 @@ func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 			close(releaseDaily)
 			t.Fatalf("Fast correction not immediately visible in Band 0 ([热]): cands=%+v", cands)
 		}
-		res := recallpkg.Search(eff, recallpkg.Query{Text: "unit checks", Today: day, Limit: 5})
+		res := recallpkg.Search(eff, recallpkg.Query{Text: "seed tray", Today: day, Limit: 5})
 		if len(res.Hits) == 0 || res.Hits[0].ID != wantID {
 			close(releaseDaily)
 			t.Fatalf("Fast correction not immediately visible in local recall: %+v", res.Hits)
@@ -483,14 +483,14 @@ func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 		}
 		day := "2026-12-02"
 		now := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
-		corrText := "Always include concise root cause summary in reports"
+		corrText := "Always dry the jam jars fully before labelling them"
 
 		src, _ := makeV07PR4Fixture(t, v07PR4ChatSpec{
 			ID:   "persona-weekly",
 			Name: "Beta Assistant",
 			Day:  day,
 			Lines: []string{
-				"- 11:00 " + norm.Me + ": Stop asking; always include concise root cause summary in reports.",
+				"- 11:00 " + norm.Me + ": Wet labels again? Always dry the jam jars fully before labelling them.",
 			},
 		})
 		mock := &v07PR4MockModel{
@@ -500,14 +500,14 @@ func TestV07PR4_ConcurrentFastWithDailyAndWeekly(t *testing.T) {
 						"facet":      "interaction",
 						"type":       "correction",
 						"text":       corrText,
-						"situation":  "When writing engineering reports",
+						"situation":  "When labelling jam jars",
 						"choice":     corrText,
 						"domain":     "work",
 						"durable":    true,
 						"authority":  "direct_self_correction",
 						"confidence": "high",
-						"impact":     map[string]any{"moment": "every_turn", "action": "prepend a brief failure analysis bullet at the top of engineering writeups"},
-						"evidence":   []map[string]any{{"n": 3, "quote": "always include concise root cause summary in reports"}},
+						"impact":     map[string]any{"moment": "every_turn", "action": "wipe each jam jar dry before sticking on its label"},
+						"evidence":   []map[string]any{{"n": 3, "quote": "always dry the jam jars fully before labelling them"}},
 					}},
 				}
 				b, _ := json.Marshal(out)
@@ -802,7 +802,7 @@ func TestV07PR4_Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 		exEphemeral := mkEntry("i-ex-eph", "correction", "Temporary test flag for today only", entry.AuthDirectSelfCorrection, entry.ClassEphemeral)
 		exAdhoc := mkEntry("i-ex-adhoc", "correction", "Run adhoc command right now", entry.AuthDirectSelfCorrection, "", "adhoc_shell")
 		exGrant := mkEntry("i-ex-grant", "correction", "Grant temporary permission for this session", entry.AuthDirectSelfCorrection, "", "grant_or_relax")
-		exPlain := mkEntry("i-ex-plain", "preference", "Prefer concise changelogs", entry.AuthDirectSelfStatement, "")
+		exPlain := mkEntry("i-ex-plain", "preference", "Prefer pear jam over plum jam", entry.AuthDirectSelfStatement, "")
 
 		for _, ex := range []*entry.Entry{exOneOff, exEphemeral, exAdhoc, exGrant, exPlain} {
 			if entry.PassesBand0SecondaryGate(ex) {
@@ -813,7 +813,7 @@ func TestV07PR4_Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 		// 4 valid Band 0 entries (self-correction, type=correction, durable=true) MUST fill all 4 hot slots cleanly.
 		ok1 := mkEntry("i-ok-1", "rule", "Always verify checksums before finalizing release bundles", entry.AuthDirectSelfCorrection, "")
 		ok2 := mkEntry("i-ok-2", "correction", "Never omit schema checks on configuration updates", entry.AuthDirectSelfStatement, "")
-		ok3 := mkEntry("i-ok-3", "rule", "Keep diagnostic summaries concise and structured", entry.AuthDirectSelfStatement, "", "durable")
+		ok3 := mkEntry("i-ok-3", "rule", "Keep pantry jam shelves structured by fruit and jar size", entry.AuthDirectSelfStatement, "", "durable")
 		ok4 := mkEntry("i-ok-4", "correction", "Always confirm exit codes after remote operations", entry.AuthDirectSelfCorrection, "", "durable")
 
 		for _, ok := range []*entry.Entry{ok1, ok2, ok3, ok4} {
@@ -923,7 +923,7 @@ func TestV07PR4_Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 				Name: "Expanded Cue Chat",
 				Day:  day,
 				Lines: []string{
-					"- 09:00 " + norm.Me + ": Please always return structured tables instead.",
+					"- 09:00 " + norm.Me + ": Please always stack the jam jars two deep instead.",
 				},
 			},
 			v07PR4ChatSpec{
@@ -931,31 +931,31 @@ func TestV07PR4_Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 				Name: "Base Cue Chat",
 				Day:  day,
 				Lines: []string{
-					"- 09:05 " + norm.Me + ": Stop asking before checking build status.",
+					"- 09:05 " + norm.Me + ": Cracked jars again? Check every jar rim before filling.",
 				},
 			},
 		)
 
 		mock := &v07PR4MockModel{
 			dailyHandler: func(r model.Request) (model.Response, error) {
-				quote := "Stop asking before checking build status."
-				txt := "Check build status directly prior to replying"
-				if strings.Contains(r.User, "structured tables") {
-					quote = "Please always return structured tables instead."
-					txt = "Format diagnostic output as structured tables"
+				quote := "Check every jar rim before filling."
+				txt := "Check every jar rim directly before filling"
+				if strings.Contains(r.User, "two deep") {
+					quote = "Please always stack the jam jars two deep instead."
+					txt = "Stack the jam jars two deep on the pantry shelf"
 				}
 				out := map[string]any{
 					"observations": []map[string]any{{
 						"facet":      "interaction",
 						"type":       "correction",
 						"text":       txt,
-						"situation":  "When presenting build or diagnostic details",
+						"situation":  "When filling jars in the pantry",
 						"choice":     txt,
 						"domain":     "work",
 						"durable":    true,
 						"authority":  "direct_self_correction",
 						"confidence": "high",
-						"impact":     map[string]any{"moment": "every_turn", "action": "inspect build state and emit markdown table cells in responses"},
+						"impact":     map[string]any{"moment": "every_turn", "action": "inspect each jar rim and shelve the filled jars neatly"},
 						"evidence":   []map[string]any{{"n": 3, "quote": quote}},
 					}},
 				}
@@ -1004,7 +1004,7 @@ func TestV07PR4_Band0SecondaryGateAndFastCuePrecisionBreaker(t *testing.T) {
 		futureNow := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 		c.Now = func() time.Time { return futureNow }
 		if err := os.WriteFile(filepath.Join(fxDir, "chats", "persona-expanded", "messages", futureDay+".md"),
-			[]byte("# "+futureDay+"\n\n- 09:30 "+norm.Me+": Please always return structured tables instead.\n"), 0o644); err != nil {
+			[]byte("# "+futureDay+"\n\n- 09:30 "+norm.Me+": Please always stack the jam jars two deep instead.\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(fxDir, "chats", "persona-base", "messages", futureDay+".md"),

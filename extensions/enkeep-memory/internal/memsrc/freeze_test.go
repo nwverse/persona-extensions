@@ -79,7 +79,7 @@ func TestFreezeLedgerPersistenceRoundTrip(t *testing.T) {
 	}
 
 	fs := &FrozenSurface{Day: "2026-12-05", Entries: []Entry{
-		{ID: "w2:selfcard:identity.name", Text: "Name: Ada", Standing: true, Rank: 1000},
+		{ID: "w2:selfcard:identity.name", Text: "Name: Theta", Standing: true, Rank: 1000},
 		{ID: "w2:atlas:timeline:00", Text: "2024 · records 3", Standing: true, Rank: 973},
 	}}
 	if err := SaveFrozenSurface(dir, fs); err != nil {

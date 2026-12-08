@@ -65,11 +65,11 @@ func TestV08X1TierColdExitsParityWithColdMembersAndLongTailPeople(t *testing.T) 
 
 	// 2. Focus person (hot class with cold folded member) + long-tail person (all entries cold via person_index).
 	st.S.Contacts["person:p-focus"] = &entry.Contact{
-		Person: "person:p-focus", Name: "Taylor Reed", PortraitTier: entry.PortraitTierFocus,
+		Person: "person:p-focus", Name: "Vortex Dumley", PortraitTier: entry.PortraitTierFocus,
 		Ties: map[string]int{"dm": 30}, Score: 90, First: "2026-09-01", Last: day,
 	}
 	st.S.Contacts["person:p-tail"] = &entry.Contact{
-		Person: "person:p-tail", Name: "Jordan Blake",
+		Person: "person:p-tail", Name: "Photon Nebula",
 		Ties: map[string]int{"group": 1}, Score: 3, First: "2026-09-01", Last: "2026-09-02",
 	}
 	// Add 26 extra higher-scoring contacts so p-tail is strictly outside the FocusRoster(25).

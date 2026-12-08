@@ -1203,7 +1203,7 @@ func mergeTier1Contacts(st *store.State, hadPrefix map[string]bool, doMerge func
 			name:    cn,
 			nodeIDs: nids,
 		})
-		// Bilingual contact display name (e.g. "陈明 ChenMing"): also index the pure-Han full name component
+		// Bilingual contact display name (e.g. "甲壹 Synthone"): also index the pure-Han full name component
 		// when it has >= 2 Han runes and is not generic, so an un-reffed node bearing only the Chinese name
 		// anchors cleanly onto the contact's reffed node (only if unique across all contacts).
 		if fields := strings.Fields(cn); len(fields) >= 2 {
@@ -1545,8 +1545,8 @@ For each pair (a, b), decide whether they refer to the exact same real-world ent
 Only mark verdict="same_entity" with confidence="high" when clearly aliases, abbreviations, bilingual equivalents, or repo/project variants of the same entity (e.g. "atlas-gateway" and "atlas", "enkeep-memory" and "enkeep 记忆插件").
 Hard negative rules (ALWAYS mark "distinct"):
 - Never merge generic/common words (e.g. "Launch", "Platform", "API", "Gateway", "Service", "System") into a specific project or system.
-- Never merge standalone distribution repos, sub-packages, SDK/CLI packages, or edition branches (e.g. "*-dist", "*-sdk", "*-cli", "*-字节版") into the main project.
-- Never merge differently named independent pipelines, tables, jobs, or services solely because they share the same owner or team (e.g. "Data-arch-push" and "data_tiktok_push").
+- Never merge standalone distribution repos, sub-packages, SDK/CLI packages, or edition branches (e.g. "*-dist", "*-sdk", "*-cli", "*-企业版") into the main project.
+- Never merge differently named independent pipelines, tables, jobs, or services solely because they share the same owner or team (e.g. "Data-sync-push" and "data_feed_push").
 - Never merge distinct modules, distinct people with different full names, or a parent org with a child project.
 - Never merge two people based solely on shared neighbors or shared team/project membership; specifically, never guess that an English name and a Chinese name (or any two people without direct name, pinyin, or alias correspondence) are the same person.
 Set "canonical" to "a" or "b" indicating the cleaner, more complete name. Return JSON matching the schema.`

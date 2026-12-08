@@ -36,7 +36,7 @@ func TestSeedTwoTierToolsV05(t *testing.T) {
 			{
 				"id":          "r1",
 				"kind":        "rule",
-				"text":        "严禁未经确认直接合并主干分支",
+				"text":        "严禁未经园长同意直接砍伐园中老树",
 				"hard":        true,
 				"trust_level": entry.SeedTrustUserConfirmed,
 				"confirmed":   "2026-11-08",
@@ -45,14 +45,14 @@ func TestSeedTwoTierToolsV05(t *testing.T) {
 			{
 				"id":           "h1",
 				"kind":         "fact",
-				"text":         "历史假设：偏好用思维导图梳理产品架构",
+				"text":         "历史假设：偏好用竹竿给豌豆苗搭架子",
 				"trust_level":  entry.SeedTrustHypothesis,
 				"portrait_dim": entry.PortraitDimThinkingDecision,
 			},
 			{
 				"id":            "p1",
 				"kind":          "person_note",
-				"text":          "讨论发布方案时习惯先看回滚预案",
+				"text":          "做青梅果酱时习惯先尝一口梅子的酸度",
 				"trust_level":   entry.SeedTrustUserConfirmed,
 				"confirmed":     "2026-11-08",
 				"target_person": "user-a",

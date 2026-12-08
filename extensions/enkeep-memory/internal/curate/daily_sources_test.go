@@ -17,7 +17,7 @@ import (
 type aboutOnlyHub struct{ hubapi.None }
 
 func (aboutOnlyHub) AboutMe(context.Context) (string, error) {
-	return "I work on project-x.\nI prefer short answers.", nil
+	return "I work on project-x.\nI grow pears in the back garden.", nil
 }
 
 // A model-down day commits no source cursor or active day. The successful retry must read About Me again and commit

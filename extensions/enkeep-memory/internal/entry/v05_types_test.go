@@ -389,7 +389,7 @@ func TestDefaultClockKindAndClockOf(t *testing.T) {
 	}{
 		{"nil", nil, ClockEphemeral},
 		{"explicit_clock_honored", &Entry{Facet: World, Type: "status", Clock: ClockGuardrail}, ClockGuardrail},
-		{"guardrail_exempt_field", &Entry{Facet: Persona, GuardrailExempt: true, Text: "未提私人维度时不主动带入"}, ClockGuardrail},
+		{"guardrail_exempt_field", &Entry{Facet: Persona, GuardrailExempt: true, Text: "未下霜时不提前收白菜"}, ClockGuardrail},
 		{"guardrail_exempt_flag", &Entry{Facet: Persona, Flags: []string{FlagGuardrailExempt}}, ClockGuardrail},
 		{"ledger_ref", &Entry{Facet: Workflow, LedgerRef: "lr-0123456789"}, ClockGuardrail},
 		{
@@ -408,19 +408,19 @@ func TestDefaultClockKindAndClockOf(t *testing.T) {
 			want: ClockEphemeral,
 		},
 		{"ops_runbook_interaction_is_clock_c", &Entry{Facet: Interaction, Text: "在 host-a 上跑 go test"}, ClockEphemeral},
-		{"universal_interaction_is_clock_a", &Entry{Facet: Interaction, Text: "下结论前先查原始证据"}, ClockGuardrail},
+		{"universal_interaction_is_clock_a", &Entry{Facet: Interaction, Text: "装罐前先把果酱煮沸"}, ClockGuardrail},
 		{"s6_assistant_note_is_clock_c", &Entry{Facet: Interaction, Origin: OriginAssistantNote, Text: "assistant note rule"}, ClockEphemeral},
 		{"inferred_persona_is_clock_c", &Entry{Facet: Persona, Inferred: true, Text: "inferred trait"}, ClockEphemeral},
 		{
 			name: "direct_self_statement_persona_is_clock_b",
 			e: &Entry{
 				Facet:    Persona,
-				Text:     "偏好先给结论再展开依据",
+				Text:     "偏好先浇水再施肥",
 				Evidence: []Evidence{{Source: SrcAgent, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement}},
 			},
 			want: ClockDeclaration,
 		},
-		{"skeleton_predicate_world_is_clock_b", &Entry{Facet: World, Predicate: "owns", Text: "Alex owns service-a"}, ClockDeclaration},
+		{"skeleton_predicate_world_is_clock_b", &Entry{Facet: World, Predicate: "owns", Text: "Kappa owns service-a"}, ClockDeclaration},
 		{"ephemeral_world_is_clock_c", &Entry{Facet: World, Type: "status", Text: "PR #123 待合并"}, ClockEphemeral},
 	}
 	for _, tc := range entryCases {
@@ -436,19 +436,19 @@ func TestV043JSONBackwardCompatibility(t *testing.T) {
 		"facet": "persona",
 		"grain": "class",
 		"type": "communication",
-		"text": "沟通时偏好先给核心结论再补充背景",
+		"text": "种菜时偏好先翻土再补充底肥",
 		"domain": "work",
-		"impact": {"moment": "every_turn", "action": "lead with conclusion"},
+		"impact": {"moment": "every_turn", "action": "turn the soil first"},
 		"evidence": [
 			{
 				"source": "S3",
 				"ref": "agents/host-a/ses-1",
 				"day": "2026-11-28",
 				"seq": 12,
-				"speaker": "Alex",
+				"speaker": "Kappa",
 				"who": "self",
 				"role": "user",
-				"quote": "先说结论再展开"
+				"quote": "先翻土再下种"
 			}
 		],
 		"first": "2026-11-28",
@@ -495,7 +495,7 @@ func TestV043JSONBackwardCompatibility(t *testing.T) {
 
 	legacyContactJSON := `{
 		"person": "person:p1",
-		"name": "Alex",
+		"name": "Kappa",
 		"source": "lark",
 		"ties": {"dm": 5, "group": 12},
 		"score": 27,
@@ -528,14 +528,14 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		Source:         SrcRecording,
 		Ref:            "recordings/rec-001",
 		Day:            "2026-11-29",
-		Speaker:        "Taylor",
+		Speaker:        "Vortex",
 		Who:            "person:p2",
 		Role:           "other",
-		Quote:          "Alex prefers reviewing designs before implementation",
+		Quote:          "Kappa grows mint beside the garden pond",
 		Reported:       true,
 		SessionClass:   SessionDirectHuman,
 		Authority:      AuthReportedByOther,
-		ReportedBy:     "Taylor",
+		ReportedBy:     "Vortex",
 		Workspace:      "project-alpha",
 		Space:          "health",
 		SourceRev:      "3|2|sha256:abc",
@@ -545,7 +545,7 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		ID:              "i-1111111111",
 		Facet:           Interaction,
 		Grain:           Class,
-		Text:            "结论前先核对原始记录",
+		Text:            "装箱前先称量苹果",
 		Evidence:        []Evidence{ev},
 		First:           "2026-11-29",
 		Last:            "2026-11-29",
@@ -560,13 +560,13 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 	}
 	contact := Contact{
 		Person:       "person:p1",
-		Name:         "Alex",
+		Name:         "Kappa",
 		Ties:         map[string]int{"dm": 8},
 		Score:        24,
 		First:        "2026-09-01",
 		Last:         "2026-11-29",
 		PortraitTier: PortraitTierFocus,
-		Aliases:      []string{"Al", "A. Lin"},
+		Aliases:      []string{"Ka", "K. Mockel"},
 		LocalOnly:    true,
 	}
 	ledgerItem := ResidentLedgerItem{
@@ -574,8 +574,8 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		Kind:            LedgerKindGuardrail,
 		Scope:           ScopeGlobal,
 		Polarity:        "check",
-		Text:            "未经提及不主动带入私人维度内容",
-		CompactText:     "未提私人维度不主动带入",
+		Text:            "未经晾干的被褥不直接收进柜子",
+		CompactText:     "被褥未晾干不收柜",
 		Status:          LedgerStatusHard,
 		Origin:          "seed_confirmed",
 		HardReason:      "seed_hard",
@@ -589,11 +589,11 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 	portraitView := PortraitExportView{
 		GeneratedAt: "2026-11-29T12:00:00Z",
 		DataThrough: "2026-11-29",
-		BioOverview: "Focused engineering leader building high-autonomy workflows.",
+		BioOverview: "An orchard of twelve apple trees along the river bank.",
 		Claims: []PortraitExportClaim{{
 			ID:              "pt-0123456789",
 			Dimension:       PortraitDimGuardrails,
-			Text:            "不把简洁客观表达误读为冷漠",
+			Text:            "不把青番茄误当成熟番茄采摘",
 			Status:          PortraitStatusConfirmed,
 			SourceKind:      "seed_confirmed",
 			Confidence:      "high",
@@ -604,23 +604,23 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 	}
 	personExport := PersonPortraitExport{
 		Person:           "person:p1",
-		Name:             "Alex",
-		Aliases:          []string{"Al"},
+		Name:             "Kappa",
+		Aliases:          []string{"Ka"},
 		PortraitTier:     PortraitTierFocus,
-		Subjects:         []string{"Alex", "Al"},
-		PortraitSummary:  "Leads Project Alpha delivery with structured milestone reviews.",
-		Facts:            []string{"Tech lead for Project Alpha"},
+		Subjects:         []string{"Kappa", "Ka"},
+		PortraitSummary:  "Project Alpha herb garden: basil, mint and thyme beds.",
+		Facts:            []string{"Synth role holder for Project Alpha"},
 		Commitments:      []string{"Deliver API spec by Friday"},
-		Advice:           "Bring clear options and trade-offs when aligning scope.",
-		Inferred:         []string{"Prefers concise written proposals before live syncs (for reference only)"},
-		UserEvals:        []string{"Very reliable on cross-team dependencies"},
-		ReportedMentions: []string{"[Reported by Taylor · recordings/rec-001 2026-11-29] Prefers design review first"},
+		Advice:           "Bring spare seed trays when visiting the greenhouse.",
+		Inferred:         []string{"Keeps spare trowels in the garden shed (for reference only)"},
+		UserEvals:        []string{"Grafted the old apple tree last spring"},
+		ReportedMentions: []string{"[Reported by Vortex · recordings/rec-001 2026-11-29] Planted tulips by the gate"},
 		UpdatedAt:        "2026-11-29",
 	}
 	trace := ExitTraceItem{
 		ID:            "lg-0123456789",
 		Kind:          "guardrail",
-		Text:          "未提私人维度不主动带入",
+		Text:          "被褥未晾干不收柜",
 		Disposition:   ExitDispStanding,
 		Slot:          "band1_guardrail",
 		ExcludeReason: "",
@@ -652,7 +652,7 @@ func TestV05ExportViewsJSONRoundTrip(t *testing.T) {
 		t.Errorf("Entry round-trip mismatch: %+v", ent2)
 	}
 	if len(ent2.Evidence) != 1 || ent2.Evidence[0].MinutesVersion != 2 || ent2.Evidence[0].SourceRev != "3|2|sha256:abc" ||
-		ent2.Evidence[0].Space != "health" || ent2.Evidence[0].ReportedBy != "Taylor" {
+		ent2.Evidence[0].Space != "health" || ent2.Evidence[0].ReportedBy != "Vortex" {
 		t.Errorf("Evidence round-trip mismatch: %+v", ent2.Evidence)
 	}
 
