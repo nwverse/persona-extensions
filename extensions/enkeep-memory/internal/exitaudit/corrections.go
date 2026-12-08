@@ -154,7 +154,6 @@ type RegressionFinding struct {
 	Why string `json:"why,omitempty"`
 }
 
-
 // answer is one standard answer with the sessions it names. why is set when
 // the answer cannot be checked at all.
 type answer struct {
@@ -442,7 +441,8 @@ func sessionKey(f settle.SessionFacts) string {
 // whole-dimension answer reaches every session; a place answer reaches the
 // places it covers on the place line (settle.PlaceCovers), and a later
 // "applies here too" also reaches the main conversation of its system
-// (settle.PlaceSameLine); an actor answer reaches its actor.
+// when the earlier answer excluded every place (settle.PlaceSameLine); an
+// actor answer reaches its actor.
 func supersededAt(later []answer, an answer, p settle.SessionFacts) bool {
 	for _, l := range later {
 		if l.why == whyUnknownDimension || l.dim != an.dim || l.ev.Type == an.ev.Type {
@@ -464,8 +464,10 @@ func supersededAt(later []answer, an answer, p settle.SessionFacts) bool {
 			return true
 		}
 		// In the main conversation a later "applies here too" anywhere in its
-		// system lifts an earlier exclusion, as the match lifts it there.
-		if p.MainConversation && l.ev.Type == settle.ApplicabilityHereToo && settle.PlaceSameLine(*l.ev.Place, p.Place) {
+		// system lifts an earlier exclusion of every place, as the match lifts
+		// it there; an exclusion of a named place is lifted only where the
+		// later place covers the session (above).
+		if p.MainConversation && an.ev.All && l.ev.Type == settle.ApplicabilityHereToo && settle.PlaceSameLine(*l.ev.Place, p.Place) {
 			return true
 		}
 	}

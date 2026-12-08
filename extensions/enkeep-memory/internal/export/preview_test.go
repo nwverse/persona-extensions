@@ -105,7 +105,9 @@ func TestPreviewLinesAreTheRenderedLines(t *testing.T) {
 		t.Errorf("contacts line missing or given an id: %+v", byPath[InboxContextPath].Lines)
 	}
 	never := byPath[NeverQuotePath]
-	if len(never.Lines) == 0 || !find(NeverQuotePath, func(l PreviewLine) bool { return l.ID == "" && l.Text == "他总是拖到最后一刻（占位原话）" }) {
+	if len(never.Lines) == 0 || !find(NeverQuotePath, func(l PreviewLine) bool {
+		return l.ID == "" && l.Text == "他总是拖到最后一刻（占位原话）"
+	}) {
 		t.Errorf("never-quote lines: %+v", never.Lines)
 	}
 	for _, l := range never.Lines {

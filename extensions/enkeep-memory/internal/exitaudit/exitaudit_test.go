@@ -394,6 +394,25 @@ func TestRegressionChangeOfMindAtAProject(t *testing.T) {
 	}
 }
 
+// An exclusion of a named place is not lifted in the main conversation by a
+// later "applies here too" at a project under it: the main conversation is
+// still read against the earlier answer.
+func TestRegressionNamedExclusionStandsInMainConversation(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	root := settle.Place{System: settle.SystemPersona}
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{
+		placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, root),
+		placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+	}})
+	g := rep.Regression
+	// The exclusion is read at the main conversation and at a project under
+	// the system, the later answer at alpha: three readings, none skipped.
+	if g.Answers != 2 || g.Superseded != 0 || g.Probes != 3 || len(g.Violations) != 0 || len(g.Unverifiable) != 0 {
+		t.Fatalf("named exclusion: %+v", g)
+	}
+}
+
 // A revoked answer followed by the opposite answer: only the later one is a
 // standard answer.
 func TestRegressionRevokeThenOpposite(t *testing.T) {
