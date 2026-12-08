@@ -48,12 +48,43 @@ func synthPeopleClaimsFixture(t *testing.T) (Input, []settle.ApplicabilityLogEve
 		}
 	}
 
+	cExclWhen := makeFact("c-excl-when", "shared_focus", "Organizes winter bulb exchange")
+	cWhenClaims := entry.NewClaims()
+	obsW1, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-compost"}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+		"", "", "chats/synth-ppl-when-1", "2026-12-01", false,
+		[]entry.ClaimCoord{{S: "S1", Ws: "project-compost", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cWhenClaims.Observe(obsW1); err != nil {
+		t.Fatal(err)
+	}
+	obsW2, err := entry.NewClaimObs(
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-garden"}}, Ss: entry.ClaimStated, D: true},
+		"", "", "chats/synth-ppl-when-2", "2026-12-02", false,
+		[]entry.ClaimCoord{{S: "S1", Ws: "project-garden", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cWhenClaims.Observe(obsW2); err != nil {
+		t.Fatal(err)
+	}
+	cExclWhen.Evidence = []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-ppl-when-1", Day: "2026-12-01", N: 1, Workspace: "project-compost", Who: "person:p1", Quote: "synth-q-when-1", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user"},
+		{Source: "S1", Ref: "chats/synth-ppl-when-2", Day: "2026-12-02", N: 1, Workspace: "project-garden", Who: "person:p1", Quote: "synth-q-when-2", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user"},
+	}
+	cWhenClaims.SetSeen(cExclWhen.Evidence)
+	cExclWhen.Claims = cWhenClaims
+
 	entries := map[string]*entry.Entry{
 		"c-keep":         makeFact("c-keep", "role", "Lead botanist for greenhouse trials"),
 		"c-excl-all":     makeFact("c-excl-all", "responsibility", "Handles seasonal orchard inventory"),
 		"c-excl-where":   makeFact("c-excl-where", "projects", "Coordinates compost bed rotation"),
 		"c-excl-who":     makeFact("c-excl-who", "background", "Trained in alpine seed saving"),
-		"c-excl-when":    makeFact("c-excl-when", "shared_focus", "Organizes winter bulb exchange"),
+		"c-excl-when":    cExclWhen,
 		"c-reading-only": makeFact("c-reading-only", "interests", "Collects heirloom citrus cuttings"),
 	}
 	log := []settle.ApplicabilityLogEvent{
@@ -75,12 +106,6 @@ func synthPeopleClaimsFixture(t *testing.T) (Input, []settle.ApplicabilityLogEve
 			Group: "c-excl-who", Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorWorker,
 			By:    settle.ApplicabilityByUser,
 			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-3", Day: "2026-12-02", N: 1},
-		}),
-		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
-			At: "2026-12-02T00:03:00Z", Type: settle.ApplicabilityValidUntil,
-			Group: "c-excl-when", Dimension: settle.CorrectionDimensionTime, Until: "2026-12-30",
-			By:    settle.ApplicabilityByUser,
-			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-4", Day: "2026-12-02", N: 1},
 		}),
 		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-02T00:04:00Z", Type: settle.ApplicabilityNotHere,
@@ -158,6 +183,7 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 		CorrectionIndex:   corrIdx,
 		CorrectionsLoaded: true,
 		GroupOf:           settle.DefaultCorrectionGroupID,
+		KnownProjects:     []string{"project-compost", "project-garden"},
 	}
 	inOn.ClaimsAudit = audit
 	expOn := ExportPersonPortraits(inOn, 5, "en")

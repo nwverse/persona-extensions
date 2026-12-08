@@ -343,13 +343,46 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 
 	eKeep := makeGlobal("synth-ca-keep", "Label ceramic seed markers with waterproof ink.")
 	eWhere := makeGlobal("synth-ca-where", "Water bonsai trays only with rainwater.")
+	eWhere2 := makeGlobal("synth-ca-where2", "Mist orchid roots early in the morning.")
 	eWho := makeGlobal("synth-ca-who", "Store pruning shears in oiled linen wraps.")
-	eWhen := makeGlobal("synth-ca-when", "Cover tender citrus saplings overnight.")
+	eWhen := &entry.Entry{
+		ID: "synth-ca-when", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Cover tender citrus saplings overnight.", Choice: "Cover tender citrus saplings overnight.",
+		Count: 3, First: "2026-12-01", Last: "2026-12-12",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcAssistant, Ref: "chats/synth-ca-when-1", Day: "2026-12-01", Workspace: "project-compost", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user", Who: entry.WhoSelf, Quote: "Cover tender citrus saplings overnight."},
+			{Source: entry.SrcAssistant, Ref: "chats/synth-ca-when-2", Day: "2026-12-02", Workspace: "project-garden", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user", Who: entry.WhoSelf, Quote: "Cover tender citrus saplings overnight."},
+		},
+	}
+	eWhen.Claims = buildMemsrcClaims(t, eWhen,
+		struct {
+			key  entry.ClaimKey
+			unit string
+			day  string
+			rows []entry.ClaimCoord
+		}{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-compost"}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-ca-when-1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Ws: "project-compost", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+		struct {
+			key  entry.ClaimKey
+			unit string
+			day  string
+			rows []entry.ClaimCoord
+		}{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-garden"}}, Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-ca-when-2", day: "2026-12-02",
+			rows: []entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Ws: "project-garden", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+	)
 	eReading := makeGlobal("synth-ca-reading", "Brush terracotta rims before wintering.")
 	st := &store.State{
 		Entries: map[string]*entry.Entry{
 			eKeep.ID:    eKeep,
 			eWhere.ID:   eWhere,
+			eWhere2.ID:  eWhere2,
 			eWho.ID:     eWho,
 			eWhen.ID:    eWhen,
 			eReading.ID: eReading,
@@ -365,16 +398,17 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-1", Day: "2026-12-02", N: 1},
 		}),
 		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:00:30Z", Type: settle.ApplicabilityNotHere,
+			Group: eWhere2.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-shed"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-1b", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-02T00:01:00Z", Type: settle.ApplicabilityNotHere,
 			Group: eWho.ID, Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorWorker,
 			By:    settle.ApplicabilityByUser,
 			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-2", Day: "2026-12-02", N: 1},
-		}),
-		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
-			At: "2026-12-02T00:02:00Z", Type: settle.ApplicabilityValidUntil,
-			Group: eWhen.ID, Dimension: settle.CorrectionDimensionTime, Until: "2026-12-30",
-			By:    settle.ApplicabilityByUser,
-			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-3", Day: "2026-12-02", N: 1},
 		}),
 		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-02T00:03:00Z", Type: settle.ApplicabilityNotHere,
@@ -391,6 +425,7 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex(log),
 		CorrectionsLoaded: true,
 		GroupOf:           settle.DefaultCorrectionGroupID,
+		KnownProjects:     []string{"project-compost", "project-garden", "project-shed"},
 	}
 
 	// Case 1: wire unavailable (WireApplicability=false) under claims_read=on.
@@ -414,7 +449,7 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 	if !gotNoWire[eKeep.ID] || !gotNoWire[eReading.ID] {
 		t.Fatalf("no-wire must keep unexcluded + reading-only entries, got %+v", gotNoWire)
 	}
-	for _, omitted := range []string{eWhere.ID, eWho.ID, eWhen.ID} {
+	for _, omitted := range []string{eWhere.ID, eWhere2.ID, eWho.ID, eWhen.ID} {
 		if gotNoWire[omitted] {
 			t.Fatalf("no-wire under claims_read=on leaked user partial exclusion entry %s", omitted)
 		}
@@ -422,13 +457,13 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 
 	// Offline audit helper reports exact per-reason counts + IDs with zero raw text.
 	wuTotal, byReason, dropIDs := AuditWireUnavailableDrops(st, nil, "2026-12-15", srcOn)
-	if wuTotal != 3 || byReason["user_partial_exclusion_where"] != 1 || byReason["user_partial_exclusion_who"] != 1 || byReason["user_partial_exclusion_when"] != 1 || len(dropIDs) != 3 {
-		t.Fatalf("AuditWireUnavailableDrops = (%d, %+v, %v), want 3 (1 each for where/who/when)", wuTotal, byReason, dropIDs)
+	if wuTotal != 4 || byReason[settle.UserPartialExclusionWhere] != 2 || byReason[settle.UserPartialExclusionWho] != 1 || byReason[settle.UserPartialExclusionWhen] != 1 || len(dropIDs) != 4 {
+		t.Fatalf("AuditWireUnavailableDrops = (%d, %+v, %v), want 4 (where=2, who=1, when=1)", wuTotal, byReason, dropIDs)
 	}
 
 	// Case 2: wire enabled, Hub capable, custom WireReader withholds triples
 	// (PerEntryCorrections=false) specifically for eWhere: eWhere MUST still be
-	// omitted whole and counted in WireAudit, while eWho and eWhen emit with triples.
+	// omitted whole and counted in WireAudit, while eWhere2 emits with its Where triple.
 	ClearPagePoolCache()
 	resPartialTriples, countsPartial, err := HubPageWith(st, nil, nil, Params{
 		Contribution:      "memory",
@@ -458,8 +493,8 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 	if _, leaked := gotPartial[eWhere.ID]; leaked {
 		t.Fatalf("item without wire triples carrying user partial exclusion (%s) leaked onto memory.entries", eWhere.ID)
 	}
-	if gotPartial[eWho.ID].Who == nil || gotPartial[eWhen.ID].When == nil {
-		t.Fatalf("wire-active items eWho/eWhen must carry wire triples: who=%+v when=%+v", gotPartial[eWho.ID].Who, gotPartial[eWhen.ID].When)
+	if gotPartial[eWhere2.ID].Where == nil || len(gotPartial[eWhere2.ID].Where.Excluded) != 1 || gotPartial[eWhere2.ID].Where.Excluded[0].ID != "project-shed" {
+		t.Fatalf("wire-active item eWhere2 must carry Where exclusion triple for project-shed, got %+v", gotPartial[eWhere2.ID].Where)
 	}
 	if countsPartial.WireAudit == nil || countsPartial.WireAudit.NoSendReasons[settle.UserPartialExclusionWhere] != 1 {
 		t.Fatalf("WireAudit must record omitted %s=1, got %+v", settle.UserPartialExclusionWhere, countsPartial.WireAudit)

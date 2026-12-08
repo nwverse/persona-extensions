@@ -625,10 +625,14 @@ func foldReadingForWire(entryID string, r settle.ClaimsReading, corrections []se
 		}
 	}
 	w := settle.FoldForWire(r, corrections, opts.Now, opts.HubReincluded)
-	return finalizeFoldedWire(id, r, corrections, w, opts, audit)
+	return finalizeFoldedWireWithReading(id, r, corrections, w, opts, audit)
 }
 
-func finalizeFoldedWire(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+	return finalizeFoldedWireWithReading(id, settle.ClaimsReading{}, nil, w, opts, audit)
+}
+
+func finalizeFoldedWireWithReading(id string, r settle.ClaimsReading, corrections []settle.ClaimsCorrection, w settle.WireApplicability, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
 	if audit != nil {
 		for _, reason := range w.Inexact {
 			audit.addInexact(reason)

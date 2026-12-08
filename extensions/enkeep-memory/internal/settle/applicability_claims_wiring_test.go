@@ -209,14 +209,21 @@ func TestReadingHasUserPartialExclusion(t *testing.T) {
 		t.Fatalf("user actor exclusion = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWho)
 	}
 
-	// 3. User valid-time partial bound (not expired yet) -> true, reason=when.
-	userWhen := []ClaimsCorrection{{Event: ApplicabilityCorrection{
-		ID: "u-t", At: "2026-12-02T00:00:00Z", Type: ApplicabilityValidUntil,
-		Dimension: CorrectionDimensionTime, DirectUser: true, Until: "2026-12-30",
-	}}}
-	rWhen := ReadClaims(c, ClaimsContext{ID: "synth-upe-t", Corrections: userWhen})
-	if ok, reason := ReadingHasUserPartialExclusion(rWhen, userWhen, "2026-12-15"); !ok || reason != UserPartialExclusionWhen {
-		t.Fatalf("user time bound = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
+	// 3. Partial time expiry across groups (group 1 expired at 2026-12-10,
+	// group 2 open at 2026-12-15) -> true, reason=user_partial_exclusion_when.
+	cWhen := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-compost"), Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-upe-t1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-compost")},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-garden"), Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-upe-t2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-garden")},
+		},
+	)
+	rWhen := ReadClaims(cWhen, ClaimsContext{ID: "synth-upe-t", KnownProjects: []string{"project-compost", "project-garden"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rWhen, nil, "2026-12-15"); !ok || reason != UserPartialExclusionWhen {
+		t.Fatalf("partial time expiry = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
 	}
 
 	// 4. Reading-grade-only restriction -> false (allowed to widen).

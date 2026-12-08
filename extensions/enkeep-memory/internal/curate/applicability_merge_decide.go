@@ -15,26 +15,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-const siblingIDSuffix = "-ap"
-
 // SameTextGroupID strips a trailing applicability-split suffix ("-ap<N>", N >= 1)
 // so entries sharing a canonical base ID resolve to one group ID. Retained with
 // its stable signature for cross-package callers.
 func SameTextGroupID(id string) string {
-	idx := strings.LastIndex(id, siblingIDSuffix)
-	if idx <= 0 {
-		return id
-	}
-	num := id[idx+len(siblingIDSuffix):]
-	if len(num) == 0 || num[0] == '0' {
-		return id
-	}
-	for i := 0; i < len(num); i++ {
-		if num[i] < '0' || num[i] > '9' {
-			return id
-		}
-	}
-	return id[:idx]
+	return settle.DefaultCorrectionGroupID(id)
 }
 
 // PlaceClass classifies a single entry's standalone PlaceApplicability

@@ -74,7 +74,10 @@ func TestAppMidRequestHotReloadSingleSnapshotAndNoCachePoisoning(t *testing.T) {
 	a.dataDir = dir
 	cfg := curate.Defaults()
 	cfg.ClaimsRead = curate.ClaimsReadOn
-	a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+	a.c = &curate.Curator{
+		St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+		Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+	}
 	a.c.Publish()
 
 	hasID := func(res memsrc.Result, id string) bool {
@@ -323,7 +326,14 @@ func TestOfflineCLIsHonorSavedConfigFileAndEnvOverride(t *testing.T) {
 	if repSavedOn.ClaimsAudit == nil {
 		t.Fatal("runExitAudit must read saved config.json claims_read=on and populate ClaimsAudit")
 	}
-	if !slices.Contains(repSavedOn.NotSeen, "history_lane_projection") {
+	hasHistoryNotSeen := false
+	for _, ns := range repSavedOn.NotSeen {
+		if strings.HasPrefix(ns, "history_lane_projection:") {
+			hasHistoryNotSeen = true
+			break
+		}
+	}
+	if !hasHistoryNotSeen {
 		t.Fatalf("exit-audit NotSeen missing history_lane_projection (S7): %v", repSavedOn.NotSeen)
 	}
 	// exit-gate with saved config succeeds cleanly.
@@ -399,6 +409,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 	fKeep := makePersonFact("synth-pp-keep", "role", "Lead seed archivist")
 	fPartialWhere := makePersonFact("synth-pp-where", "projects", "Coordinates compost bed schedules")
 	fReadingOnly := makePersonFact("synth-pp-read", "interests", "Grows winter saffron bulbs")
+	rPartialWhere := synthGlobalRule(t, "synth-ca-rwhere", "Keep potting soil covered overnight", nil)
 	rPartialWho := synthGlobalRule(t, "synth-ca-rwho", "Check greenhouse gauges before dusk", nil)
 	rKeep := synthGlobalRule(t, "synth-ca-rkeep", "Keep watering cans filled overnight", nil)
 
@@ -406,7 +417,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 		Person: "person:p1", Name: "Lin Archivist", Score: 12,
 		First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus,
 	}
-	for _, e := range []*entry.Entry{fKeep, fPartialWhere, fReadingOnly, rPartialWho, rKeep} {
+	for _, e := range []*entry.Entry{fKeep, fPartialWhere, fReadingOnly, rPartialWhere, rPartialWho, rKeep} {
 		st.S.Entries[e.ID] = e
 	}
 	st.S.ActiveDays = []string{"2026-12-15"}
@@ -430,6 +441,13 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 			Basis: settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "draft/r-p1", Day: "2026-12-02"},
 		}),
 		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:01:30Z", Type: settle.ApplicabilityNotHere,
+			Group: rPartialWhere.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-shed"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-p1b", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 			At: "2026-12-02T00:02:00Z", Type: settle.ApplicabilityNotHere,
 			Group: rPartialWho.ID, Dimension: settle.CorrectionDimensionActor, Actor: settle.ActorWorker,
 			By:    settle.ApplicabilityByUser,
@@ -451,7 +469,10 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 		cfg := curate.Defaults()
 		cfg.ClaimsRead = curate.ClaimsReadOn
 		cfg.WireApplicability = wireOn
-		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+		a.c = &curate.Curator{
+			St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+			Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+		}
 		a.c.Publish()
 
 		// Person portraits MUST omit fPartialWhere in BOTH wireOn=false and wireOn=true.
@@ -481,16 +502,24 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 			byID[ent.ID] = ent
 		}
 		if !wireOn {
+			if _, ok := byID[rPartialWhere.ID]; ok {
+				t.Fatalf("wireOn=false leaked user place partial exclusion rule %s", rPartialWhere.ID)
+			}
 			if _, ok := byID[rPartialWho.ID]; ok {
-				t.Fatalf("wireOn=false leaked user partial exclusion rule %s", rPartialWho.ID)
+				t.Fatalf("wireOn=false leaked user actor partial exclusion rule %s", rPartialWho.ID)
 			}
 			if _, ok := byID[rKeep.ID]; !ok {
 				t.Fatalf("wireOn=false dropped unexcluded rule %s", rKeep.ID)
 			}
 		} else {
-			ent, ok := byID[rPartialWho.ID]
-			if !ok || ent.Who == nil {
-				t.Fatalf("wireOn=true must emit %s with Who triple, got ok=%v ent=%+v", rPartialWho.ID, ok, ent)
+			// Place exclusion IS expressible on wire -> emitted with Where triple.
+			entW, ok := byID[rPartialWhere.ID]
+			if !ok || entW.Where == nil || len(entW.Where.Excluded) != 1 || entW.Where.Excluded[0].ID != "project-shed" {
+				t.Fatalf("wireOn=true must emit %s with Where exclusion triple, got ok=%v ent=%+v", rPartialWhere.ID, ok, entW)
+			}
+			// Actor exclusion is non-expressible on Hub wire -> conservatively omitted even with wireOn=true.
+			if _, leaked := byID[rPartialWho.ID]; leaked {
+				t.Fatalf("wireOn=true leaked non-expressible user actor exclusion %s", rPartialWho.ID)
 			}
 		}
 	}
@@ -503,19 +532,23 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runExitAudit: %v", err)
 	}
-	if rep.ClaimsAudit == nil || rep.ClaimsAudit.UserPartialExclusionCount != 2 {
-		t.Fatalf("expected ClaimsAudit.UserPartialExclusionCount=2, got %+v", rep.ClaimsAudit)
+	if rep.ClaimsAudit == nil || rep.ClaimsAudit.UserPartialExclusionCount != 3 {
+		t.Fatalf("expected ClaimsAudit.UserPartialExclusionCount=3, got %+v", rep.ClaimsAudit)
 	}
-	if rep.ClaimsAudit.UserPartialExclusionByReason[settle.UserPartialExclusionWhere] != 1 || rep.ClaimsAudit.UserPartialExclusionByReason[settle.UserPartialExclusionWho] != 1 {
+	if rep.ClaimsAudit.UserPartialExclusionByReason[settle.UserPartialExclusionWhere] != 2 || rep.ClaimsAudit.UserPartialExclusionByReason[settle.UserPartialExclusionWho] != 1 {
 		t.Fatalf("unexpected UserPartialExclusionByReason: %+v", rep.ClaimsAudit.UserPartialExclusionByReason)
 	}
 	if rep.ClaimsAudit.PersonCardFilteredCount != 1 || !reflect.DeepEqual(rep.ClaimsAudit.PersonCardFilteredIDs, []string{fPartialWhere.ID}) {
 		t.Fatalf("unexpected PersonCardFiltered telemetry: count=%d ids=%v",
 			rep.ClaimsAudit.PersonCardFilteredCount, rep.ClaimsAudit.PersonCardFilteredIDs)
 	}
-	if rep.ClaimsAudit.WireUnavailableFilteredCount != 1 || !reflect.DeepEqual(rep.ClaimsAudit.WireUnavailableFilteredIDs, []string{rPartialWho.ID}) {
-		t.Fatalf("unexpected WireUnavailableFiltered telemetry: count=%d ids=%v",
-			rep.ClaimsAudit.WireUnavailableFilteredCount, rep.ClaimsAudit.WireUnavailableFilteredIDs)
+	gotWU := slices.Clone(rep.ClaimsAudit.WireUnavailableFilteredIDs)
+	slices.Sort(gotWU)
+	wantWU := []string{rPartialWhere.ID, rPartialWho.ID}
+	slices.Sort(wantWU)
+	if rep.ClaimsAudit.WireUnavailableFilteredCount != 2 || !reflect.DeepEqual(gotWU, wantWU) {
+		t.Fatalf("unexpected WireUnavailableFiltered telemetry: count=%d ids=%v want %v",
+			rep.ClaimsAudit.WireUnavailableFilteredCount, gotWU, wantWU)
 	}
 	caJSON, _ := json.Marshal(rep.ClaimsAudit)
 	for _, forbidden := range []string{"compost bed", "greenhouse gauges", "saffron", "archivist"} {
@@ -600,7 +633,10 @@ func TestCorrectionLogFailClosedFourCasesAndStatusAndAudit(t *testing.T) {
 			cfg := curate.Defaults()
 			cfg.ClaimsRead = curate.ClaimsReadOn
 			cfg.WireApplicability = true
-			a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+			a.c = &curate.Curator{
+				St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+				Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+			}
 			a.c.Publish()
 
 			res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
@@ -719,7 +755,10 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	cfg := curate.Defaults()
 	cfg.SelfcardAtlas = true
 	cfg.ClaimsRead = curate.ClaimsReadOff
-	a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+	a.c = &curate.Curator{
+		St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+		Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+	}
 	a.c.Publish()
 
 	params := memsrc.Params{Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15"}
@@ -792,12 +831,20 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	if err != nil {
 		t.Fatalf("on2 memoryPageCtx: %v", err)
 	}
-	onAfterJSON, _ := json.Marshal(resOnAfter)
-	if strings.Contains(string(onAfterJSON), "Oil copper watering spouts monthly") {
-		t.Fatalf("same-day user exclusion under on did not take effect on W2 surface: %s", onAfterJSON)
+	foundKeep := false
+	for _, ent := range resOnAfter.Entries {
+		if strings.HasPrefix(ent.ID, "profile:") {
+			continue
+		}
+		if ent.ID == rExcl.ID || strings.Contains(ent.Text, "Oil copper watering spouts monthly") {
+			t.Fatalf("same-day user exclusion under on did not take effect on W2 surface: leaked %+v", ent)
+		}
+		if ent.ID == rKeep.ID && strings.Contains(ent.Text, "Keep potting bench swept at dusk") {
+			foundKeep = true
+		}
 	}
-	if !strings.Contains(string(onAfterJSON), "Keep potting bench swept at dusk") {
-		t.Fatalf("unrelated rule %s vanished from W2 surface: %s", rKeep.ID, onAfterJSON)
+	if !foundKeep {
+		t.Fatalf("unrelated rule %s vanished from W2 surface: %+v", rKeep.ID, resOnAfter.Entries)
 	}
 	ledger4, err := memsrc.LoadFreezeLedger(dir)
 	if err != nil {
@@ -882,7 +929,10 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 		a.dataDir = dir
 		cfg := curate.Defaults()
 		cfg.ClaimsRead = mode
-		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+		a.c = &curate.Curator{
+			St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+			Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+		}
 		a.c.Publish()
 		res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
 			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
@@ -902,10 +952,22 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 	if string(shadowB) != string(offB) {
 		t.Fatalf("shadow memory.entries diverged from off:\nshadow: %s\noff:    %s", shadowB, offB)
 	}
-	// Hand-written literal check on shadow result: both entries appear with
-	// exact IDs, exact body text, and zero wire applicability fields.
+	// Hand-written literal check on shadow result: both curated entries appear
+	// with exact IDs, exact body text, and zero wire applicability fields.
+	curatedEntries := func(res memsrc.Result) []memsrc.Entry {
+		var out []memsrc.Entry
+		for _, ent := range res.Entries {
+			if strings.HasPrefix(ent.ID, "profile:") {
+				continue
+			}
+			out = append(out, ent)
+		}
+		return out
+	}
+	offCurated := curatedEntries(offRes)
+	shadowCurated := curatedEntries(shadowRes)
 	gotByID := map[string]string{}
-	for _, ent := range shadowRes.Entries {
+	for _, ent := range shadowCurated {
 		if ent.Where != nil || ent.Who != nil || ent.When != nil {
 			t.Fatalf("shadow must not attach wire triples: %+v", ent)
 		}
@@ -915,18 +977,18 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 		"synth-r8-keep": "Store garden twine in cedar boxes",
 		"synth-r8-excl": "Dry lavender bundles in the attic",
 	}
-	if len(offRes.Entries) != 2 || len(shadowRes.Entries) != 2 {
-		t.Fatalf("expected 2 entries in off (%d) and shadow (%d)", len(offRes.Entries), len(shadowRes.Entries))
+	if len(offCurated) != 2 || len(shadowCurated) != 2 {
+		t.Fatalf("expected 2 curated entries in off (%d) and shadow (%d)", len(offCurated), len(shadowCurated))
 	}
 	for id, wantSub := range wantTexts {
 		if !strings.Contains(gotByID[id], wantSub) {
-			t.Fatalf("shadow entry %s content = %q, want substring %q", id, gotByID[id], wantSub)
+			t.Fatalf("shadow entry %s text = %q, want substring %q", id, gotByID[id], wantSub)
 		}
 	}
-	// Positive control: under "on", BOTH entries are omitted (e1 excluded everywhere, e2 expired).
+	// Positive control: under "on", BOTH curated entries are omitted (e1 excluded everywhere, e2 expired).
 	onRes, _ := run(curate.ClaimsReadOn)
-	if len(onRes.Entries) != 0 {
-		t.Fatalf("positive control: claims_read=on must omit both e1 and e2, got %+v", onRes.Entries)
+	if onCurated := curatedEntries(onRes); len(onCurated) != 0 {
+		t.Fatalf("positive control: claims_read=on must omit both e1 and e2, got %+v", onCurated)
 	}
 }
 

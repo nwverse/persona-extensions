@@ -750,16 +750,19 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		{"claims_on_wire_on_caps_missing", true, nil},
 	} {
 		gotRes, _ := runPage(curate.ClaimsReadOn, tc.wireOn, tc.caps)
-		gotIDs := make([]string, 0, len(gotRes.Entries))
+		var gotCuratedIDs []string
 		for _, ent := range gotRes.Entries {
-			gotIDs = append(gotIDs, ent.ID)
 			if ent.Where != nil || ent.Who != nil || ent.When != nil {
 				t.Fatalf("%s must not attach wire triples when wire delivery is unavailable: %+v", tc.name, ent)
 			}
+			if strings.HasPrefix(ent.ID, "profile:") {
+				continue
+			}
+			gotCuratedIDs = append(gotCuratedIDs, ent.ID)
 		}
 		wantIDs := []string{eProj.ID}
-		if !reflect.DeepEqual(gotIDs, wantIDs) {
-			t.Fatalf("%s emitted IDs = %v, want %v (eGlobal with user partial exclusion must be omitted)", tc.name, gotIDs, wantIDs)
+		if !reflect.DeepEqual(gotCuratedIDs, wantIDs) {
+			t.Fatalf("%s emitted curated IDs = %v, want %v (eGlobal with user partial exclusion must be omitted)", tc.name, gotCuratedIDs, wantIDs)
 		}
 	}
 
