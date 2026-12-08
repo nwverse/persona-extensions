@@ -78,8 +78,9 @@ type ClaimsMember struct {
 	// trusted for its evidence, else the legacy freeze of its fields; whether
 	// it is a fact about the user comes from that entry, never from the
 	// parent's context. Without Entry the store is read only when its version
-	// is known and no sighting was refused, with the parent's PersonFact;
-	// otherwise the member adds no group.
+	// is known and no sighting was refused, with the PersonFact of the
+	// top-level context given to ReadClaimsMembers (at every depth, never that
+	// of the member it sits under); otherwise the member adds no group.
 	Entry  *entry.Entry
 	Born   string
 	Claims *entry.Claims
@@ -389,6 +390,8 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 		for _, g := range readMember(m, mctx, r.supersede) {
 			r.Groups = append(r.Groups, memberWidenWithinRange(g, baseCtx, own))
 		}
+		// Nested members get the top-level context: one without Entry reads
+		// with the top-level PersonFact, not this member's.
 		collectMembers(r, m.Members, ctx, own, depth+1)
 	}
 }

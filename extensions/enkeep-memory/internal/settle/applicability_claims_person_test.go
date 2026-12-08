@@ -145,3 +145,84 @@ func TestClaimsMemberPersonFactParentTrueMemberFalse(t *testing.T) {
 	bare := ReadClaimsMembers([]ClaimsMember{{Claims: alphaStore(t, m)}}, parent)
 	expectPersonPlace(t, "member without entry", bare, true)
 }
+
+// A core-profile entry is a fact about the user even when it is not a self
+// fact (no persona facet, no line of the user's own).
+func TestReadEntryClaimsPersonFactCoreProfile(t *testing.T) {
+	e := alphaEntry("synth-cp", "chats/synth-cp1", false)
+	e.MemoryClass = entry.ClassCoreProfile
+	if entry.SelfFact(e) || !entryPersonFact(e) {
+		t.Fatal("the synthetic entry must be a core-profile entry that is not a self fact")
+	}
+	ctx := ClaimsContext{ID: e.ID, PersonFact: false}
+
+	legacy := ReadEntryClaims(e, nil, "", ctx)
+	expectPersonPlace(t, "core profile, legacy freeze", legacy, true)
+	if !shownIn(legacy, "project-alpha") || !shownIn(legacy, "project-gamma") {
+		t.Fatal("core profile: shown in every project")
+	}
+	expectPersonPlace(t, "core profile, stored group", ReadEntryClaims(e, alphaStore(t, e), "", ctx), true)
+
+	m := ReadClaimsMembers([]ClaimsMember{{Entry: e}}, ClaimsContext{ID: "synth-cpp", PersonFact: false})
+	expectPersonPlace(t, "core-profile member", m, true)
+}
+
+// A "this one occasion" group binds to the unit it was seen in, unless the
+// entry is a fact about the user: then no node binds and the place is
+// unlimited.
+func TestReadEntryClaimsPersonFactOneOff(t *testing.T) {
+	oneOff := func(t *testing.T, e *entry.Entry) *entry.Claims {
+		t.Helper()
+		c := buildClaims(t, obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachOneOff}, unit: e.Evidence[0].Ref, day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
+		c.Seen = entry.ClaimsSeenDigest(e.Evidence)
+		return c
+	}
+
+	plain := alphaEntry("synth-oo", "chats/synth-oo1", false)
+	r := ReadEntryClaims(plain, oneOff(t, plain), "", ClaimsContext{ID: plain.ID, PersonFact: true})
+	if r.Fallback != "" || len(r.Groups) != 1 {
+		t.Fatalf("plain one-off: fallback %q groups %d", r.Fallback, len(r.Groups))
+	}
+	task := Place{System: SystemPersona, Project: "project-alpha", Task: "chats/synth-oo1"}
+	p := r.Groups[0].App.Place
+	if r.Groups[0].Input.PersonFact || p.Value != TriLimited || len(p.LimitedTo) != 1 || placeKey(p.LimitedTo[0]) != placeKey(task) {
+		t.Fatalf("plain one-off: person=%v place %q limited=%+v, want limited to the unit in project-alpha", r.Groups[0].Input.PersonFact, p.Value, p.LimitedTo)
+	}
+
+	self := alphaEntry("synth-op", "chats/synth-op1", true)
+	r = ReadEntryClaims(self, oneOff(t, self), "", ClaimsContext{ID: self.ID, PersonFact: false})
+	if r.Fallback != "" || len(r.Groups) != 1 {
+		t.Fatalf("self one-off: fallback %q groups %d", r.Fallback, len(r.Groups))
+	}
+	p = r.Groups[0].App.Place
+	if !r.Groups[0].Input.PersonFact || p.Value != TriUnlimited || len(p.LimitedTo) != 0 {
+		t.Fatalf("self one-off: person=%v place %q limited=%+v, want unlimited with no node", r.Groups[0].Input.PersonFact, p.Value, p.LimitedTo)
+	}
+	if !hasReason(p.Basis, "reach_one_off_task") || !hasReason(p.Basis, "person_fact_place_unlimited") {
+		t.Fatalf("self one-off: basis %v", p.Basis)
+	}
+}
+
+// A member without its entry two levels down reads with the top-level
+// context's PersonFact, not with that of the member it sits under.
+func TestClaimsNestedMemberWithoutEntryUsesTopContext(t *testing.T) {
+	inner := alphaEntry("synth-ni", "chats/synth-ni1", false)
+
+	// Top false, the outer member a self fact: the inner store reads false.
+	outerSelf := alphaEntry("synth-no1", "chats/synth-no1", true)
+	r := ReadClaimsMembers([]ClaimsMember{{Entry: outerSelf, Members: []ClaimsMember{{Claims: alphaStore(t, inner)}}}}, ClaimsContext{ID: "synth-nt1", PersonFact: false})
+	if len(r.Groups) != 2 {
+		t.Fatalf("top false: groups %d, want 2", len(r.Groups))
+	}
+	expectPersonPlace(t, "top false, outer self-fact member", ClaimsReading{Groups: r.Groups[:1]}, true)
+	expectPersonPlace(t, "top false, inner member without entry", ClaimsReading{Groups: r.Groups[1:]}, false)
+
+	// Top true, the outer member ordinary: the inner store reads true.
+	outerPlain := alphaEntry("synth-no2", "chats/synth-no2", false)
+	r = ReadClaimsMembers([]ClaimsMember{{Entry: outerPlain, Members: []ClaimsMember{{Claims: alphaStore(t, inner)}}}}, ClaimsContext{ID: "synth-nt2", PersonFact: true})
+	if len(r.Groups) != 2 {
+		t.Fatalf("top true: groups %d, want 2", len(r.Groups))
+	}
+	expectPersonPlace(t, "top true, outer ordinary member", ClaimsReading{Groups: r.Groups[:1]}, false)
+	expectPersonPlace(t, "top true, inner member without entry", ClaimsReading{Groups: r.Groups[1:]}, true)
+}
