@@ -781,7 +781,7 @@ func TestClaimsForcedRereadMidRoundFreezeRegisteredInIndex(t *testing.T) {
 	c.Observe(synthGardenObsEntry(textOmit, "chats/garden-u2", "2026-12-06", scBake, false, nil), "daily-force-reverse")
 
 	// Mid-round Merge freezes idMergeInto (with U1@D) and idMergeFrom (with U3@D).
-	if err := c.Merge(idMergeInto, idMergeFrom, "daily-force-reverse"); err != nil {
+	if err := c.Merge(idMergeFrom, idMergeInto, "same practice", "daily-force-reverse"); err != nil {
 		t.Fatalf("Merge mid-round: %v", err)
 	}
 
