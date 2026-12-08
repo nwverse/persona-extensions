@@ -885,7 +885,7 @@ func TestEndToEndMultiMemberPersonFactCarriedAcrossProjectsUnifiedLine(t *testin
 			N:            1,
 		}},
 	}
-	// Identical to coreMember except without MemoryClass=ClassCoreProfile (negative control).
+	// Negative-control member with the same orchard-alpha scope and evidence coordinates, distinct wording, and no ClassCoreProfile tag.
 	plainMemberB := &entry.Entry{
 		ID:     "e-mm-plain-b",
 		Facet:  entry.Workflow,
