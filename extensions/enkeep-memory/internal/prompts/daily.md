@@ -326,7 +326,7 @@ what the user did; do not word it as a lasting trait.
 - horizon: how long it holds: days, weeks, months, lasting (the user said it holds from now on, or it is what they
   value). Judge both from the lines: a rule stated "以后都这样" is lasting; a choice made for this release is weeks.
 - principle: for interaction, judgement, workflow and persona, the reason behind the choice that would decide other
-  situations too, in one sentence of the target language ("宁可慢一步也要能回滚", "结论要能追到一手来源"), not the action
+  situations too, in one sentence of the target language ("宁可慢一步也要能回滚", "数据要能复现才引用"), not the action
   again. Use the user's words when they give the reason; when they do not and the same lines show it, write it and
   set principle_inferred true; when the lines do not show it, leave it empty. Never a motive the lines do not show,
   never a psychological reading ("because they feel insecure").
