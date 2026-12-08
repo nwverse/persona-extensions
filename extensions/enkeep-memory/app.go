@@ -244,6 +244,17 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.ensureLiveDeltaHooks()
 	st.Lock() // nothing runs yet: the health page's first snapshot
 	if !a.readOnly {
+		if curate.NeedsClaimsRollbackRecovery(st) {
+			if recRep, rerr := curate.RecoverClaimsFromEvents(st); rerr != nil {
+				log.Printf("enkeep-memory: claims rollback recovery: %v", rerr)
+			} else if recRep.Rebuilt > 0 || recRep.Refrozen > 0 || recRep.Refused > 0 {
+				log.Printf("enkeep-memory: claims rollback recovery: rebuilt=%d refrozen=%d refused=%d archive_truncated=%d",
+					recRep.Rebuilt, recRep.Refrozen, recRep.Refused, recRep.ArchiveTruncated)
+				if serr := st.Save(); serr != nil {
+					log.Printf("enkeep-memory: save after claims rollback recovery: %v", serr)
+				}
+			}
+		}
 		a.recalls = store.OpenRecall(st.Dir, st.S.Recall)
 		st.S.Recall = nil // moved to recall.json; dropped from state.json at its next save
 		if prev, err := profile.Load(st.Dir); err == nil && prev == nil && len(st.S.Entries) > 0 {

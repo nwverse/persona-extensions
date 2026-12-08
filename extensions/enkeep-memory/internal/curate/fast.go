@@ -218,6 +218,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	nowRFC := now.UTC().Format(time.RFC3339)
 
 	base := c.snapshotForFast()
+	baseForgetEpoch := base.ForgetEpoch
 	effectiveSeen := maps.Clone(base.FastSeen)
 	if effectiveSeen == nil {
 		effectiveSeen = map[string]int{}
@@ -366,6 +367,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		for id, e := range stageSt.S.Entries {
 			prevUpdated[id] = e.Updated
 		}
+		stageC.fastObsSink = map[string][]entry.ClaimObs{}
 		obsBefore := run.Counts["obs_kept"]
 		for _, p := range dailyParts(u, d) {
 			if err := stageC.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
@@ -407,12 +409,14 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				}
 			}
 			deltaBatch = append(deltaBatch, store.LiveDeltaEvent{
-				Kind:    store.LiveDeltaFastObserve,
-				At:      nowRFC,
-				Day:     day,
-				RunID:   run.ID,
-				Entry:   e,
-				FastHot: isFastHot,
+				Kind:            store.LiveDeltaFastObserve,
+				At:              nowRFC,
+				Day:             day,
+				RunID:           run.ID,
+				Entry:           e,
+				FastHot:         isFastHot,
+				BaseForgetEpoch: baseForgetEpoch,
+				ClaimObs:        stageC.fastObsSink[id],
 			})
 		}
 		n++
@@ -559,7 +563,7 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
-	drainSeq, applied, err := c.drainLiveDeltaLocked()
+	drainSeq, applied, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return err
 	}
@@ -579,14 +583,12 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 		c.St.S.Runs = append(c.St.S.Runs, run)
 		dirty = true
 	}
-	if !dirty && drainSeq == 0 {
-		return nil
+	var stage1 func() error
+	if dirty || drainSeq > 0 {
+		stage1 = c.St.Save
 	}
-	if err := c.St.Save(); err != nil {
-		return err
-	}
-	c.Publish()
-	return c.truncateLiveDeltaAfterPublish(drainSeq)
+	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
+	return err
 }
 
 // fastReads is how many conversations the fast path read today.

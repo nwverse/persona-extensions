@@ -1548,3 +1548,176 @@ func TestWireMainSpaceExclusionStaysInThisSystem(t *testing.T) {
 		t.Fatalf("this system's main conversation is hidden on both sides")
 	}
 }
+
+// Seed-only groups never widen applicability through the direct-user flag on
+// any reading dimension (place global, time unlimited, reading-grade
+// exclusions, direct carry), while current-system confirmed seeds still pass
+// through the birth-channel check and mixed groups containing a non-seed
+// direct sighting keep their direct-user standing.
+func TestClaimsSeedGroupDirectFlagDoesNotWiden(t *testing.T) {
+	seedCoord := entry.ClaimCoord{S: "seed"}
+
+	// Rows 1-8: ClaimGroupLegacyDefaultGlobal (true = unknown, false = unlimited).
+	legacyCases := []struct {
+		name  string
+		specs []obsSpec
+		want  bool
+	}{
+		{
+			name: "1_external_seed_confirmed_stated",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, B: entry.ClaimBornSeedConfirmed},
+				unit: "seed/legacy-platform/synth-s1", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+			}},
+			want: true,
+		},
+		{
+			name: "2_persona_seed_confirmed_stated",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, B: entry.ClaimBornSeedConfirmed},
+				unit: "seed/persona/synth-s2", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+			}},
+			want: false,
+		},
+		{
+			name: "3_persona_seed_other_stated",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, B: entry.ClaimBornSeedOther},
+				unit: "seed/persona/synth-s3", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+			}},
+			want: true,
+		},
+		{
+			name: "4_empty_birth_all_seed_coords_stated",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+				unit: "seed/persona/synth-s4", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+			}},
+			want: true,
+		},
+		{
+			name: "5_empty_birth_non_seed_direct_stated",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+				unit: "chats/synth-c5", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
+			}},
+			want: false,
+		},
+		{
+			name: "6_persona_seed_confirmed_legacy",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimLegacy, D: true, B: entry.ClaimBornSeedConfirmed},
+				unit: "seed/persona/synth-s6", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+			}},
+			want: true,
+		},
+		{
+			name: "7_empty_birth_mixed_seed_and_chat_coords_same_group",
+			specs: []obsSpec{
+				{
+					key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+					unit: "seed/persona/synth-s7", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+				},
+				{
+					key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+					unit: "chats/synth-c7", day: "2026-12-02", rows: []entry.ClaimCoord{mainRow()},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "8_persona_seed_confirmed_defaulted",
+			specs: []obsSpec{{
+				key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimDefaulted, D: true, B: entry.ClaimBornSeedConfirmed},
+				unit: "seed/persona/synth-s8", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+			}},
+			want: true,
+		},
+	}
+	for _, tc := range legacyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := buildClaims(t, tc.specs...)
+			if len(c.G) != 1 {
+				t.Fatalf("expected 1 claim group, got %d", len(c.G))
+			}
+			if got := ClaimGroupLegacyDefaultGlobal(c.G[0]); got != tc.want {
+				t.Fatalf("ClaimGroupLegacyDefaultGlobal = %v, want %v (group=%+v)", got, tc.want, c.G[0])
+			}
+		})
+	}
+
+	// Row 9: persona confirmed seed with T.Lt=true and D=true -> TimeUnlimitedStated must be false.
+	t.Run("9_seed_lt_does_not_set_time_unlimited_stated", func(t *testing.T) {
+		c := buildClaims(t, obsSpec{
+			key: entry.ClaimKey{
+				Sc: scGlobal(),
+				Ss: entry.ClaimStated,
+				D:  true,
+				B:  entry.ClaimBornSeedConfirmed,
+				T:  &entry.ClaimTime{Lt: true},
+			},
+			unit: "seed/persona/synth-s2", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+		})
+		in := ClaimGroupInput(c.G[0], ClaimsContext{ID: "synth-seed-9"})
+		if in.TimeUnlimitedStated {
+			t.Fatal("seed group with T.Lt=true and D=true must have TimeUnlimitedStated=false")
+		}
+	})
+
+	// Row 10: non-seed direct group with T.Lt=true and D=true -> TimeUnlimitedStated must be true.
+	t.Run("10_non_seed_direct_lt_sets_time_unlimited_stated", func(t *testing.T) {
+		c := buildClaims(t, obsSpec{
+			key: entry.ClaimKey{
+				Sc: scGlobal(),
+				Ss: entry.ClaimStated,
+				D:  true,
+				T:  &entry.ClaimTime{Lt: true},
+			},
+			unit: "chats/synth-c5", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
+		})
+		in := ClaimGroupInput(c.G[0], ClaimsContext{ID: "synth-seed-10"})
+		if !in.TimeUnlimitedStated {
+			t.Fatal("non-seed direct group with T.Lt=true and D=true must have TimeUnlimitedStated=true")
+		}
+	})
+
+	// Row 11: persona confirmed seed receives a reading-grade not_here correction.
+	t.Run("11_seed_receives_reading_grade_not_here", func(t *testing.T) {
+		c := buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, B: entry.ClaimBornSeedConfirmed},
+			unit: "seed/persona/synth-s2", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+		})
+		corr := ClaimsCorrection{
+			Event: ApplicabilityCorrection{
+				ID:    "r-seed-11",
+				At:    "2026-12-05T00:00:00Z",
+				Type:  ApplicabilityNotHere,
+				Place: projectPlace("project-alpha"),
+			},
+			Reading: true,
+		}
+		in := ClaimGroupInput(c.G[0], ClaimsContext{ID: "synth-seed-11", Corrections: []ClaimsCorrection{corr}})
+		found := false
+		for _, ev := range in.Corrections {
+			if ev.ID == "r-seed-11" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("seed group must receive reading-grade not_here correction, got %+v", in.Corrections)
+		}
+	})
+
+	// Row 12: single-group ClaimsReading containing only the persona confirmed seed -> directCarryNone.
+	t.Run("12_seed_does_not_count_as_direct_carry", func(t *testing.T) {
+		c := buildClaims(t, obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true, B: entry.ClaimBornSeedConfirmed},
+			unit: "seed/persona/synth-s2", day: "2026-12-01", rows: []entry.ClaimCoord{seedCoord},
+		})
+		r := readOne(t, c, ClaimsContext{ID: "synth-seed-12"})
+		if got := claimDirectCarryAt(r, *projectPlace("project-alpha")); got != directCarryNone {
+			t.Fatalf("claimDirectCarryAt on seed-only reading = %v, want directCarryNone", got)
+		}
+	})
+}

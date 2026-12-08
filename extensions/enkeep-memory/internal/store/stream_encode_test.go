@@ -150,9 +150,14 @@ func buildFullSyntheticState() *State {
 		DirtyRecordings: map[string]string{
 			"rec-1": "2026-11-28T05:00:00Z",
 		},
-		MergeGroupSigs: map[string]string{"judgement:deploy": "sig-abc"},
-		Backfill:       &Backfill{From: "2026-11-01", To: "2026-11-28", Next: "2026-11-28", Started: "2026-11-01T00:00:00Z"},
-		ModelPause:     &ModelPause{Since: "2026-11-28T01:00:00Z", Reason: "busy", Day: "2026-11-28", Fails: 1, NextTry: "2026-11-28T02:00:00Z", What: "held"},
+		MergeGroupSigs:          map[string]string{"judgement:deploy": "sig-abc"},
+		Backfill:                &Backfill{From: "2026-11-01", To: "2026-11-28", Next: "2026-11-28", Started: "2026-11-01T00:00:00Z"},
+		ModelPause:              &ModelPause{Since: "2026-11-28T01:00:00Z", Reason: "busy", Day: "2026-11-28", Fails: 1, NextTry: "2026-11-28T02:00:00Z", What: "held"},
+		ClaimsReread:            map[string][]string{"daily:2026-11-28:daily/21:r1": {"chats/garden-club@2026-11-28"}},
+		ClaimsRereadBackups:     map[string]map[string]map[string]*entry.Claims{"daily:2026-11-28:daily/21:r1": {"chats/garden-club@2026-11-28": {"e-1": entry.NewClaims()}}},
+		ForgetEpoch:             2,
+		ForgottenSources:        map[string]uint64{"orchard": 2},
+		AuthoritativeReadEpochs: map[string]uint64{"chats/garden-club@2026-11-28": 2},
 	}
 }
 

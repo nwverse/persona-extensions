@@ -11,12 +11,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// G16 golden fixture (locked master plan §4.4 table G16, invariant I-8):
-// history-era evidence isolation at the pure settlement boundary. The JSON
-// fixture is fully synthetic; this test runs every case and
-// additionally pins determinism (G18-style repeated settlement).
+// History-era settlement golden cases: history-era evidence isolation at the
+// pure settlement boundary. The JSON fixture is fully synthetic; this test runs
+// every case and additionally pins deterministic repeated settlement.
 
-type g16WantCurrent struct {
+type historyEraWantCurrent struct {
 	Value     string `json:"value"`
 	Era       string `json:"era"`
 	Confirmed bool   `json:"confirmed"`
@@ -24,31 +23,31 @@ type g16WantCurrent struct {
 	VtF       string `json:"vt_f"`
 }
 
-type g16Want struct {
-	Current    []g16WantCurrent `json:"current"`
-	Historical []g16WantCurrent `json:"historical"`
-	Closed     []ClosedInterval `json:"closed"`
-	Dropped    []DroppedRecord  `json:"dropped"`
+type historyEraWant struct {
+	Current    []historyEraWantCurrent `json:"current"`
+	Historical []historyEraWantCurrent `json:"historical"`
+	Closed     []ClosedInterval        `json:"closed"`
+	Dropped    []DroppedRecord         `json:"dropped"`
 }
 
-type g16Case struct {
-	ID    string  `json:"id"`
-	Desc  string  `json:"desc"`
-	Input Input   `json:"input"`
-	Want  g16Want `json:"want"`
+type historyEraCase struct {
+	ID    string         `json:"id"`
+	Desc  string         `json:"desc"`
+	Input Input          `json:"input"`
+	Want  historyEraWant `json:"want"`
 }
 
-type g16File struct {
-	Cases []g16Case `json:"cases"`
+type historyEraFile struct {
+	Cases []historyEraCase `json:"cases"`
 }
 
-func loadG16Cases(t *testing.T) []g16Case {
+func loadHistoryEraCases(t *testing.T) []historyEraCase {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "golden", "history_cases.json"))
 	if err != nil {
 		t.Fatalf("read history golden fixture: %v", err)
 	}
-	var gf g16File
+	var gf historyEraFile
 	if err := json.Unmarshal(raw, &gf); err != nil {
 		t.Fatalf("parse history golden fixture: %v", err)
 	}
@@ -92,9 +91,9 @@ func droppedSet(d Decision) map[string]DropReason {
 	return m
 }
 
-// TestG16HistoryGolden runs the declarative G16 fixture table.
-func TestG16HistoryGolden(t *testing.T) {
-	cases := loadG16Cases(t)
+// TestHistoryEraGolden runs the declarative history-era fixture table.
+func TestHistoryEraGolden(t *testing.T) {
+	cases := loadHistoryEraCases(t)
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.ID, func(t *testing.T) {
@@ -172,11 +171,11 @@ func TestG16HistoryGolden(t *testing.T) {
 	}
 }
 
-// TestG16DeterministicReplay repeats the stable-fill case and asserts the
-// decisions are byte-identical (G18 idempotence for the history path).
-func TestG16DeterministicReplay(t *testing.T) {
-	cases := loadG16Cases(t)
-	var tc *g16Case
+// TestHistoryEraDeterministicReplay repeats the stable-fill case and asserts
+// the decisions are byte-identical for the history settlement path.
+func TestHistoryEraDeterministicReplay(t *testing.T) {
+	cases := loadHistoryEraCases(t)
+	var tc *historyEraCase
 	for i := range cases {
 		if cases[i].ID == "case-30-stable-empty-slot-filled-by-history-with-date-mark" {
 			tc = &cases[i]
@@ -198,8 +197,8 @@ func TestG16DeterministicReplay(t *testing.T) {
 	}
 }
 
-// TestG16PartitionClassifiesEra records the partition predicate contract.
-func TestG16PartitionClassifiesEra(t *testing.T) {
+// TestHistoryEraPartitionClassifiesEra records the partition predicate contract.
+func TestHistoryEraPartitionClassifiesEra(t *testing.T) {
 	hist := Record{ID: "h", Evs: []entry.Evidence{{Era: entry.EraHistory}, {Era: entry.EraHistory}}}
 	live := Record{ID: "l", Evs: []entry.Evidence{{}}}
 	mixed := Record{ID: "m", Evs: []entry.Evidence{{Era: entry.EraHistory}, {}}}

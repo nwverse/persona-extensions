@@ -232,6 +232,10 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 }
 
 func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelta bool) string {
+	return c.observePrimaryWithClaimsLocked(e, run, checkLiveDelta, claimObserveOpts{})
+}
+
+func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, checkLiveDelta bool, opts claimObserveOpts) string {
 	s := c.St.S
 	if tombstoned(s, e.Facet, e.Text, e.Person) {
 		return ""
@@ -282,7 +286,7 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 	old := s.Entries[id]
 	if old == nil && c.St.HasColdTier() && !c.St.ColdLoaded() {
 		if coldOld, ok, err := c.St.LookupColdOnly(id); err == nil && ok && coldOld != nil {
-			if coldOld.Deleted || !coldOld.Live() {
+			if coldOld.Deleted || (!coldOld.Live() && !isExpiredRetired(coldOld)) {
 				return ""
 			}
 			if checkLiveDelta && c.isTombstonedByLiveDelta(coldOld, id) {
@@ -295,15 +299,20 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 	}
 	if old != nil {
 		if old.Deleted || !old.Live() {
+			if isExpiredRetired(old) && (!checkLiveDelta || !c.isTombstonedByLiveDelta(old, id)) {
+				old = c.mutateEntry(id)
+				c.recordExpiredRetiredSightingWithOpts(old, e, now, run, opts)
+			}
 			return ""
 		}
 		if checkLiveDelta && c.isTombstonedByLiveDelta(old, id) {
 			return ""
 		}
 		old = c.mutateEntry(id)
-		patch := c.mergeSightingDeltaForMode(old, e, day, true, run)
+		patch := c.mergeSightingDeltaForModeWithOpts(old, e, day, true, run, opts)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again", run, now, patch)
+		c.recordObservedForClaimsReread(id, e.Evidence)
 		return id
 	}
 	if old := overlapTwin(s, e); old != nil {
@@ -312,9 +321,10 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 		}
 		// The same observation from the next part of a long unit (daily/16 parts overlap): one more sighting of it.
 		old = c.mutateEntry(old.ID)
-		patch := c.mergeSightingDeltaForMode(old, e, day, false, run)
+		patch := c.mergeSightingDeltaForModeWithOpts(old, e, day, false, run, opts)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again (overlapping part)", run, now, patch)
+		c.recordObservedForClaimsReread(old.ID, e.Evidence)
 		return old.ID
 	}
 	e.ID = id
@@ -335,11 +345,16 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 		e.ValidFrom = e.First // a relation holds from when it was first seen until newer evidence says otherwise
 	}
 	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{}, scopePartyOf(e))
+	rawObs := initNewEntryClaimsWithOpts(e, opts)
+	if c.fastObsSink != nil && len(rawObs) > 0 {
+		c.fastObsSink[id] = append(c.fastObsSink[id], rawObs...)
+	}
 	entry.AccumulateObservedProvenance(e, e.Evidence)
 	recountOwn(e)
 	e.Updated = now
 	c.putNewEntry(e)
 	c.commitFullAt(entry.EvObserve, e, "", "", run, now)
+	c.recordObservedForClaimsReread(id, e.Evidence)
 	return id
 }
 
@@ -349,12 +364,33 @@ func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry
 }
 
 func (c *Curator) mergeSightingDeltaForMode(old, e *entry.Entry, day string, withScopes bool, run string) *entry.EventPatch {
-	return mergeSightingDeltaWithMode(c, old, e, day, withScopes, c.applicabilityMergeMode(), true, run)
+	return c.mergeSightingDeltaForModeWithOpts(old, e, day, withScopes, run, claimObserveOpts{})
+}
+
+func (c *Curator) mergeSightingDeltaForModeWithOpts(old, e *entry.Entry, day string, withScopes bool, run string, opts claimObserveOpts) *entry.EventPatch {
+	return mergeSightingDeltaCoreWithOpts(c, old, e, day, withScopes, c.applicabilityMergeMode(), true, true, run, opts)
 }
 
 func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow bool, runID string) *entry.EventPatch {
+	return mergeSightingDeltaCore(c, old, e, day, withScopes, mode, recordShadow, true, runID)
+}
+
+func mergeSightingDeltaCore(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow, updateClaims bool, runID string) *entry.EventPatch {
+	return mergeSightingDeltaCoreWithOpts(c, old, e, day, withScopes, mode, recordShadow, updateClaims, runID, claimObserveOpts{})
+}
+
+func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow, updateClaims bool, runID string, opts claimObserveOpts) *entry.EventPatch {
 	mode = NormalizeApplicabilityMerge(mode)
 	isShadow := mode == ApplicabilityMergeShadow
+	var claimsBase *entry.Claims
+	var claimsFroze, claimsSkip bool
+	if updateClaims {
+		var reread *claimsRereadPass
+		if c != nil {
+			reread = c.claimsReread
+		}
+		claimsBase, claimsFroze, claimsSkip = prepareHostClaimsForMutation(old, reread)
+	}
 	prevEvLen := len(old.Evidence)
 	prevFirst, prevLast := old.First, old.Last
 	prevScopes := slices.Clone(old.Scopes)
@@ -367,6 +403,21 @@ func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, wit
 	}
 	prevTagged := old.Tagged
 	prevEv := slices.Clone(old.Evidence)
+	var deltaEv []entry.Evidence
+	if opts.deltaOnly && !opts.hasExplicitObs {
+		prevLines := make(map[string]bool, len(prevEv))
+		for _, row := range prevEv {
+			prevLines[fmt.Sprintf("%s@%s#%d#%d", row.Ref, row.Day, row.N, row.Seq)] = true
+		}
+		deltaEv = []entry.Evidence{}
+		for _, row := range e.Evidence {
+			k := fmt.Sprintf("%s@%s#%d#%d", row.Ref, row.Day, row.N, row.Seq)
+			if !prevLines[k] {
+				prevLines[k] = true
+				deltaEv = append(deltaEv, row)
+			}
+		}
+	}
 	prevObsScenes := slices.Clone(old.ObservedSceneTypes)
 	prevObsWeeks := slices.Clone(old.ObservedUserWeeks)
 	oldParty := scopePartyOf(old)
@@ -444,6 +495,13 @@ func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, wit
 	}
 	if old.Tagged != prevTagged {
 		p.Tagged = entry.BoolPtr(old.Tagged)
+	}
+	if updateClaims && !claimsSkip {
+		var rawObs []entry.ClaimObs
+		p.ClObs, p.ClSet, rawObs = finishSightingClaimsWithOpts(old, e, claimsBase, claimsFroze, opts, deltaEv)
+		if c != nil && c.fastObsSink != nil && len(rawObs) > 0 {
+			c.fastObsSink[old.ID] = append(c.fastObsSink[old.ID], rawObs...)
+		}
 	}
 	return p
 }
@@ -652,7 +710,16 @@ func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 		return
 	}
 	t := tally(s, e)
-	e.Count = len(t.For)
+	// Count stays monotonic across forgetting and trimming for all standalone
+	// entries and birth-channel hosts (Seed, SelfReport, FromOnboarding) so
+	// legacy freezing computes accurate Tr and never falsely restores a birth
+	// channel. Member-backed Behavior classes carry no birth channel and derive
+	// their count from surviving member entries.
+	if e.Origin != entry.Behavior || len(e.Members) == 0 {
+		e.Count = max(e.Count, len(t.For))
+	} else {
+		e.Count = len(t.For)
+	}
 	e.Chances = len(t.For) + len(t.Against)
 	var refs, days []string
 	for _, o := range t.For {
@@ -830,6 +897,32 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 	} else if len(p.EvAdd) > 0 {
 		e.Evidence = trimEvidence(append(e.Evidence, p.EvAdd...))
 	}
+	if p.ClSet != nil {
+		e.Claims = p.ClSet.Clone()
+	}
+	if len(p.ClForget) > 0 && e.Claims != nil {
+		for _, fg := range p.ClForget {
+			switch {
+			case fg.Era != "":
+				_, _ = e.Claims.ForgetEra(fg.Era)
+			case fg.R != "" && fg.Day != "":
+				_, _ = e.Claims.ForgetDay(fg.R, fg.Day)
+			case fg.R != "":
+				_, _ = e.Claims.ForgetUnit(fg.R)
+			}
+		}
+	}
+	if len(p.ClObs) > 0 {
+		if e.Claims == nil {
+			e.Claims = entry.NewClaims()
+		}
+		for _, obs := range p.ClObs {
+			_ = e.Claims.Apply(obs)
+		}
+	}
+	if (p.ClSet != nil || len(p.ClForget) > 0 || len(p.ClObs) > 0) && e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+		e.Claims.SetSeen(e.Evidence)
+	}
 	if len(p.ObsScenesAdd) > 0 {
 		for _, sc := range p.ObsScenesAdd {
 			if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {
@@ -998,13 +1091,24 @@ func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone [
 func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed int, gone []string, droppedQuoteRefs map[string]bool, dropped map[string]bool) {
 	s := c.St.S
 	dropped, changed := map[string]bool{}, map[string]bool{}
+	hasUnmatchedClaimsUnit := func(e *entry.Entry) bool {
+		if e == nil || e.Claims == nil {
+			return false
+		}
+		for _, u := range e.Claims.Units() {
+			if !from(u) {
+				return true
+			}
+		}
+		return false
+	}
 	scrub := func(e *entry.Entry) bool { // false: the entry goes
 		n := len(e.Evidence)
 		e.Evidence = deleteFuncNil(e.Evidence, func(ev entry.Evidence) bool { return from(ev.Ref) })
 		if len(e.Evidence) == n {
 			return true
 		}
-		return len(e.Evidence) > 0 || e.Grain != entry.Action || e.User != nil || e.Origin != entry.Behavior
+		return len(e.Evidence) > 0 || hasUnmatchedClaimsUnit(e) || e.Grain != entry.Action || e.User != nil || e.Origin != entry.Behavior
 	}
 	for _, id := range sortedKeys(s.Entries) {
 		e := s.Entries[id]
@@ -1020,11 +1124,12 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 				}
 			}
 		}
-		if matched == 0 {
+		hasClaimMatch := e.Claims != nil && slices.ContainsFunc(e.Claims.Units(), from)
+		if matched == 0 && !hasClaimMatch {
 			continue
 		}
 		// Check whether the entry will be dropped completely BEFORE mutating (preserves published CoW snapshots!).
-		if matched == len(e.Evidence) && e.Grain == entry.Action && e.User == nil && e.Origin == entry.Behavior {
+		if matched > 0 && matched == len(e.Evidence) && !hasUnmatchedClaimsUnit(e) && e.Grain == entry.Action && e.User == nil && e.Origin == entry.Behavior {
 			dropped[id] = true
 			gone = append(gone, e.Text, e.Situation, e.Choice, e.Why)
 			delete(s.Entries, id)
@@ -1034,7 +1139,16 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 		e = c.mutateEntry(id)
 		n := len(e.Evidence)
 		scrub(e)
-		removed += n - len(e.Evidence)
+		claimsChanged := forgetClaimsUnits(e.Claims, from)
+		if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+			e.Claims.SetSeen(e.Evidence)
+		}
+		evRemoved := n - len(e.Evidence)
+		if evRemoved > 0 {
+			removed += evRemoved
+		} else if claimsChanged {
+			removed++
+		}
 		changed[id] = true
 		recountOwn(e)
 	}
@@ -1088,6 +1202,12 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 					}
 					if len(p.Entry.Evidence) != beforeEv {
 						mutated = true
+					}
+					if forgetClaimsUnits(p.Entry.Claims, from) {
+						mutated = true
+					}
+					if mutated && p.Entry.Claims != nil && p.Entry.Claims.V >= 1 && p.Entry.Claims.V <= entry.ClaimsVersion {
+						p.Entry.Claims.SetSeen(p.Entry.Evidence)
 					}
 					bm, bc := len(p.Entry.Members), len(p.Entry.Counters)
 					p.Entry.Members = deleteFuncNil(p.Entry.Members, func(x string) bool { return dropped[x] })
@@ -1160,6 +1280,23 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 					p.Parent = entry.StrPtr("")
 					mutated = true
 				}
+				if len(p.ClObs) > 0 {
+					n := len(p.ClObs)
+					p.ClObs = deleteFuncNil(p.ClObs, func(o entry.ClaimObs) bool { return from(o.R) })
+					if len(p.ClObs) != n {
+						mutated = true
+					}
+				}
+				if len(p.ClForget) > 0 {
+					n := len(p.ClForget)
+					p.ClForget = deleteFuncNil(p.ClForget, func(fg entry.ClaimForget) bool { return fg.R != "" && from(fg.R) })
+					if len(p.ClForget) != n {
+						mutated = true
+					}
+				}
+				if forgetClaimsUnits(p.ClSet, from) {
+					mutated = true
+				}
 			}
 			if mutated {
 				ev.Patch = entry.MarshalPatch(&p)
@@ -1176,6 +1313,10 @@ func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed 
 		}
 		if !scrub(e) {
 			return false
+		}
+		forgetClaimsUnits(e.Claims, from)
+		if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+			e.Claims.SetSeen(e.Evidence)
 		}
 		e.Members = deleteFuncNil(e.Members, func(x string) bool { return dropped[x] })
 		e.Counters = deleteFuncNil(e.Counters, func(x string) bool { return dropped[x] })
@@ -1553,8 +1694,13 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	}
 	intoParty := scopePartyOf(into)
 	fromParty := scopePartyOf(from)
+	var intoClaimsBase *entry.Claims
+	var intoClaimsFroze, intoClaimsSkip bool
+	if into.Claims != nil || from.Claims != nil || len(into.Evidence) > 0 || len(from.Evidence) > 0 {
+		intoClaimsBase, intoClaimsFroze, intoClaimsSkip = prepareHostClaimsForMutation(into, c.claimsReread)
+	}
 	if from.Grain == entry.Action {
-		sigPatch := mergeSightingDeltaWithMode(c, into, from, from.First, false, mode, false, run)
+		sigPatch := mergeSightingDeltaCore(c, into, from, from.First, false, mode, false, false, run)
 		into.Count = max(into.Count, len(occurrences(into)))
 		intoPatch.EvAdd = sigPatch.EvAdd
 		intoPatch.EvSet = sigPatch.EvSet
@@ -1566,6 +1712,9 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		intoPatch.Last = sigPatch.Last
 		intoPatch.Leverage = sigPatch.Leverage
 		intoPatch.Tagged = sigPatch.Tagged
+	}
+	if clSet := mergeClaimsForEntryMerge(into, from, intoClaimsBase, intoClaimsFroze, intoClaimsSkip, c.claimsReread); clSet != nil {
+		intoPatch.ClSet = clSet
 	}
 	into.Scopes, into.ScopeDefaulted = accumulateScopesForMode(mode, intoParty, fromParty)
 	if shadowSnapOK {

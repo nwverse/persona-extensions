@@ -482,11 +482,10 @@ func tallyDays(t Tally) []string {
 }
 
 // ---------------------------------------------------------------------------
-// I-8 history-era isolation (locked master plan §4.3 invariant I-8, G16,
-// Wave 3 WP-3.1). The H3 history executor stamps every evidence row of the
-// entries it produces with entry.EraHistory. These predicates are the curate
-// side of the invariant: history evidence never counts toward the user's
-// active-day set and never feeds rule/trait frequency promotion. The slot
+// History-era isolation predicates. The history executor stamps every evidence
+// row of the entries it produces with entry.EraHistory. These predicates are
+// the curate side of the invariant: history evidence never counts toward the
+// user's active-day set and never feeds rule/trait frequency promotion. The slot
 // adjudication half (volatile slots not turned, stable empty slots filled with
 // a historical mark) lives in internal/settle/history_era.go.
 // ---------------------------------------------------------------------------

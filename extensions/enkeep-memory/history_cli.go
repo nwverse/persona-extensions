@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -250,6 +251,12 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 	if err != nil {
 		return nil, fmt.Errorf("open state: %w", err)
 	}
+	if pending, _ := st.LiveDelta().PendingUpTo(); len(pending) > 0 {
+		return nil, fmt.Errorf("refusing history-purge: %d pending event(s) in live-delta.jsonl; drain pending live-delta events before purging", len(pending))
+	}
+	if len(st.S.ClaimsReread) > 0 || len(st.S.ClaimsRereadBackups) > 0 {
+		return nil, fmt.Errorf("refusing history-purge: authoritative claims re-read state is non-empty (claims_reread=%d, claims_reread_backups=%d); complete or resume the daily pass before purging", len(st.S.ClaimsReread), len(st.S.ClaimsRereadBackups))
+	}
 	rep := &historyPurgeReport{Command: "history-purge", DryRun: dryRun, StateDir: dir}
 	if dryRun {
 		pr := history.PurgeHistoryEraEntries(st.S.Entries)
@@ -265,8 +272,59 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 	if perr != nil {
 		return nil, fmt.Errorf("purge history era: %w", perr)
 	}
+	// Record claims patches for trimmed mixed entries so event replay matches
+	// post-purge state.json: freshly frozen legacy entries emit cl_set, while
+	// entries that already carried Claims emit cl_forget(era=history).
+	if len(pr.TrimmedMixedIDs) > 0 {
+		frozenSet := make(map[string]bool, len(pr.FrozenMixedIDs))
+		for _, id := range pr.FrozenMixedIDs {
+			frozenSet[id] = true
+		}
+		now := time.Now().UTC().Format(time.RFC3339)
+		var evs []entry.Event
+		for _, id := range pr.TrimmedMixedIDs {
+			e := st.S.Entries[id]
+			if e == nil {
+				continue
+			}
+			p := &entry.EventPatch{
+				KeepUpdated: true,
+			}
+			if frozenSet[id] && e.Claims != nil {
+				p.ClSet = e.Claims.Clone()
+			} else if e.Claims != nil {
+				p.ClForget = []entry.ClaimForget{{Era: entry.EraHistory}}
+			}
+			if len(e.Evidence) == 0 {
+				p.EvClear = true
+			} else {
+				p.EvSet = slices.Clone(e.Evidence)
+			}
+			evs = append(evs, entry.Event{
+				V:      entry.EventVersionV2,
+				At:     now,
+				Run:    "history-purge",
+				Kind:   entry.EvObserve,
+				Entry:  id,
+				Detail: "history era purge",
+				Patch:  entry.MarshalPatch(p),
+			})
+		}
+		if len(evs) > 0 {
+			if aerr := st.AppendEvents(evs...); aerr != nil {
+				return nil, fmt.Errorf("append history purge events: %w", aerr)
+			}
+		}
+	}
+	droppedIDs := make(map[string]bool, len(pr.PurgedIDs))
+	for _, id := range pr.PurgedIDs {
+		droppedIDs[id] = true
+	}
+	if serr := curate.ScrubPeriodicSidecarsForHistoryPurge(dir, droppedIDs); serr != nil {
+		return nil, fmt.Errorf("scrub periodic sidecars: %w", serr)
+	}
 	rep.Report = pr
-	rep.Note = "purged all-history pilot entries; raw monthly archives and extract-done markers preserved; run with the extension stopped"
+	rep.Note = "purged all-history pilot entries, trimmed mixed-era history evidence/claims, and scrubbed periodic sidecars; raw monthly archives and extract-done markers preserved; run with the extension stopped"
 	return rep, nil
 }
 

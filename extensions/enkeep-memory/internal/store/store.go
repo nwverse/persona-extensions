@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -433,6 +434,23 @@ type State struct {
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
+	// ClaimsReread records (unit, day) tokens whose per-group claims were already forgotten during an
+	// in-progress authoritative re-read round (round key -> sorted "<unit>@<day>" tokens). Cleared when
+	// the round finishes so quiescent state.json omits it.
+	ClaimsReread map[string][]string `json:"claims_reread,omitempty"`
+	// ClaimsRereadBackups temporarily retains pre-forget (unit, day) claim slices for entries touched
+	// while a unit's parts are still in flight (round key -> "<unit>@<day>" -> entryID -> *entry.Claims)
+	// so a partial model refusal (including after checkpoint resume) can merge back the pre-round groups
+	// without net loss. Cleared as soon as the unit finishes without refusal or when the round finishes.
+	ClaimsRereadBackups map[string]map[string]map[string]*entry.Claims `json:"claims_reread_backups,omitempty"`
+	// ForgetEpoch is a monotonic counter incremented on source-forget and authoritative re-read passes;
+	// ForgottenSources (source prefix -> epoch) and AuthoritativeReadEpochs ("<unit>@<day>" -> epoch)
+	// block stale LiveDelta events snapshotted before those passes. Both maps are cleared once their
+	// epoch is published, live-delta has no pending events, and no fast-path pass is in flight, while
+	// ForgetEpoch stays monotonic.
+	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
+	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
+	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar
@@ -588,11 +606,12 @@ type Store struct {
 	NoEvents bool
 
 	// Copy-on-Write snapshot generation: entries and shared read-only domains with gen <= publishedGen are immutable once published.
-	publishedGen uint64
-	graphGen     uint64
-	contactsGen  uint64
-	proposalsGen uint64
-	itemsGen     uint64
+	publishedGen        uint64
+	graphGen            uint64
+	contactsGen         uint64
+	proposalsGen        uint64
+	itemsGen            uint64
+	claimsMarkerWritten bool
 
 	// Event batching and rotation state (managed in events.go).
 	evBatchDepth   int
@@ -635,6 +654,29 @@ type Store struct {
 	coldSaving bool
 	coldDirty  map[string]bool
 	lastRetier *ColdRetierReport
+
+	// ColdRetierHook runs inside retierLocked and retierStreamingLocked right before writing
+	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
+	// For tests only; callers must only set or clear this field when no commit or re-tier is in flight.
+	ColdRetierHook func()
+	retierCount    atomic.Int64
+	stateSaveCount atomic.Int64
+}
+
+// RetierCount returns how many cold-tier re-tier passes have started on this Store.
+func (s *Store) RetierCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.retierCount.Load()
+}
+
+// StateSaveCount returns how many atomic state.json writes have succeeded on this Store.
+func (s *Store) StateSaveCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.stateSaveCount.Load()
 }
 
 // LiveDelta returns the store's LiveDeltaLog, lazily initializing (and repairing any torn tail of)
@@ -875,6 +917,31 @@ func (s *Store) Save() error {
 			return nil // re-tiered: the smaller state.json is saved
 		}
 	}
+	return s.saveStateFileLocked()
+}
+
+// SaveHotStateOnly writes state.json through the same persistence path as Save() without ever
+// triggering a cold-tier re-tier. If a cold tier exists and is currently loaded in memory
+// (s.cold != nil && s.coldLoaded), s.S.Entries holds cold entries alongside hot ones, so
+// SaveHotStateOnly refuses to write and returns (false, nil) to keep the hot/cold partition intact.
+// Call with the store's lock held.
+func (s *Store) SaveHotStateOnly() (bool, error) {
+	if s == nil || s.S == nil {
+		return false, nil
+	}
+	if s.cold != nil && s.coldLoaded {
+		return false, nil
+	}
+	if s.Dir == "" {
+		return true, nil
+	}
+	if err := s.saveStateFileLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) saveStateFileLocked() error {
 	if err := s.FlushEvents(); err != nil {
 		return err
 	}
@@ -912,7 +979,9 @@ func (s *Store) Save() error {
 		saveErr = writeJSONAtomic(path, s.S)
 	}
 	if saveErr == nil {
+		s.stateSaveCount.Add(1)
 		s.markFastSeenSyncedAfterSaveLocked()
+		s.ensureClaimsWrittenMarkerLocked()
 	}
 	return saveErr
 }

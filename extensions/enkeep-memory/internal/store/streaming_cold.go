@@ -513,6 +513,10 @@ func (s *Store) retierStreamingLocked(asOf string) error {
 		}
 		return s.dropColdTierLocked()
 	}
+	s.retierCount.Add(1)
+	if s.ColdRetierHook != nil {
+		s.ColdRetierHook()
+	}
 	if strings.TrimSpace(asOf) == "" {
 		asOf = s.referenceDay()
 	}

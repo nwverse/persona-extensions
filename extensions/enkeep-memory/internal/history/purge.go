@@ -1,6 +1,7 @@
 package history
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -21,11 +22,15 @@ import (
 
 // PurgeReport is the deterministic outcome of one purge.
 type PurgeReport struct {
-	ScannedEntries int      `json:"scanned_entries"`
-	PurgedEntries  int      `json:"purged_entries"`
-	PurgedEvidence int      `json:"purged_evidence"`
-	KeptMixed      int      `json:"kept_mixed_era"`
-	PurgedIDs      []string `json:"purged_ids"`
+	ScannedEntries       int      `json:"scanned_entries"`
+	PurgedEntries        int      `json:"purged_entries"`
+	PurgedEvidence       int      `json:"purged_evidence"`
+	KeptMixed            int      `json:"kept_mixed_era"`
+	TrimmedMixedEvidence int      `json:"trimmed_mixed_evidence,omitempty"`
+	TrimmedMixedClaims   int      `json:"trimmed_mixed_claims,omitempty"`
+	PurgedIDs            []string `json:"purged_ids"`
+	TrimmedMixedIDs      []string `json:"trimmed_mixed_ids,omitempty"`
+	FrozenMixedIDs       []string `json:"frozen_mixed_ids,omitempty"`
 
 	// Preserved artifacts (not deleted by design).
 	PreservedRawMonths []string `json:"preserved_raw_months,omitempty"`
@@ -40,6 +45,20 @@ func hasAnyHistoryEvidence(e *entry.Entry) bool {
 	for _, ev := range e.Evidence {
 		if ev.Era == entry.EraHistory {
 			return true
+		}
+	}
+	return false
+}
+
+func hasAnyHistoryClaims(e *entry.Entry) bool {
+	if e == nil || e.Claims == nil {
+		return false
+	}
+	for _, g := range e.Claims.G {
+		for _, p := range g.P {
+			if p.Era == entry.EraHistory {
+				return true
+			}
 		}
 	}
 	return false
@@ -61,10 +80,12 @@ func entryAllHistoryEvidence(e *entry.Entry) bool {
 }
 
 // PurgeHistoryEraEntries is the pure purge core: it deletes all-history entries
-// from the given map in place and returns the report. It performs no I/O; the
-// caller owns durable persistence (the production adapter routes deletions
-// through the store/event path). The map is mutated; the report's ID list is
-// sorted for deterministic output.
+// from the given map in place, strips era=history rows and claims coordinates
+// from mixed-era entries (updating Claims.Seen without decreasing Entry.Count),
+// and returns the report. It performs no I/O; the caller owns durable
+// persistence (the production adapter routes deletions through the store/event
+// path). The map is mutated; the report's ID lists are sorted for deterministic
+// output.
 func PurgeHistoryEraEntries(entries map[string]*entry.Entry) PurgeReport {
 	rep := PurgeReport{PurgedIDs: []string{}}
 	for id, e := range entries {
@@ -78,11 +99,45 @@ func PurgeHistoryEraEntries(entries map[string]*entry.Entry) PurgeReport {
 			rep.PurgedIDs = append(rep.PurgedIDs, id)
 			continue
 		}
-		if hasAnyHistoryEvidence(e) {
+		if hasAnyHistoryEvidence(e) || hasAnyHistoryClaims(e) {
 			rep.KeptMixed++
+			frozeLegacy := false
+			if e.Claims == nil {
+				// Freeze pre-claims mixed entries BEFORE stripping history rows
+				// so a birth-channel host that absorbed a history-era behavior
+				// row cannot later freeze with only birth rows left and widen.
+				if lc, err := entry.LegacyClaims(e, entry.ClaimBirthChannel(e)); err == nil {
+					e.Claims = lc
+					frozeLegacy = true
+					rep.FrozenMixedIDs = append(rep.FrozenMixedIDs, id)
+				}
+			}
+			beforeEv := len(e.Evidence)
+			e.Evidence = slices.DeleteFunc(e.Evidence, func(ev entry.Evidence) bool {
+				return ev.Era == entry.EraHistory
+			})
+			evRemoved := beforeEv - len(e.Evidence)
+			rep.TrimmedMixedEvidence += evRemoved
+			claimsChanged := frozeLegacy
+			if e.Claims != nil && e.Claims.V >= 1 && e.Claims.V <= entry.ClaimsVersion {
+				if changed, err := e.Claims.ForgetEra(entry.EraHistory); err == nil && changed {
+					claimsChanged = true
+					rep.TrimmedMixedClaims++
+				} else if frozeLegacy {
+					rep.TrimmedMixedClaims++
+				}
+				if evRemoved > 0 || claimsChanged {
+					e.Claims.SetSeen(e.Evidence)
+				}
+			}
+			if evRemoved > 0 || claimsChanged {
+				rep.TrimmedMixedIDs = append(rep.TrimmedMixedIDs, id)
+			}
 		}
 	}
 	sort.Strings(rep.PurgedIDs)
+	sort.Strings(rep.TrimmedMixedIDs)
+	sort.Strings(rep.FrozenMixedIDs)
 	for _, id := range rep.PurgedIDs {
 		delete(entries, id)
 	}

@@ -92,6 +92,14 @@ type Curator struct {
 	// state Save()+Publish() and before LiveDelta.TruncateThrough(drainSeq). Returning a non-nil error aborts
 	// truncation to simulate a process crash between primary persistence and LiveDelta truncation.
 	LiveDeltaBeforeTruncateHook func(drainSeq uint64) error
+	// BetweenCommitPhasesHook runs strictly after Phase 1 Save/Retier+Publish (and live-delta
+	// truncation) and before Phase 2 acquires fastMu, while runMu and St.mu remain held.
+	// For tests only; callers must only set or clear this field when no commit is in flight.
+	BetweenCommitPhasesHook func()
+	// Phase2SaveHook runs inside Phase 2 right before SaveHotStateOnly(); returning a non-nil
+	// error simulates a Phase 2 save failure after Phase 1 has already committed.
+	// For tests only; callers must only set or clear this field when no commit is in flight.
+	Phase2SaveHook func() error
 
 	// runMu strictly serializes primary background write passes (RunDaily, RunWeekly, RunSynth, Forget, Revalidate,
 	// and LiveDelta drain commits) so releasing c.St.Lock() between weekly stages/batches never lets concurrent
@@ -99,8 +107,12 @@ type Curator struct {
 	// Fast-Path (RunFast) and mark_wrong/restore append to live-delta.jsonl WITHOUT acquiring runMu (v0.7 D8).
 	runMu sync.Mutex
 	// fastMu serializes concurrent RunFast invocations against each other without ever contending on runMu.
-	fastMu  sync.Mutex
-	hooksMu sync.RWMutex
+	fastMu         sync.Mutex
+	forgetMu       sync.Mutex
+	forgetEpoch    uint64
+	forgottenEpoch map[string]uint64
+	authReadEpoch  map[string]uint64
+	hooksMu        sync.RWMutex
 	// cfgMu is a leaf lock protecting concurrent reads and hot-reload updates to Cfg.
 	// Invariants:
 	//   - Never acquire any other lock or invoke external callbacks while holding cfgMu.
@@ -111,9 +123,14 @@ type Curator struct {
 	//     writer is waiting).
 	//   - Cross-package lock order is strictly app.mu -> Curator.cfgMu.
 	// Only Config() and UpdateConfig() may reference cfgMu directly.
-	cfgMu      sync.RWMutex
-	pauseBg    atomic.Bool
-	pauseBgSet atomic.Bool
+	cfgMu        sync.RWMutex
+	pauseBg      atomic.Bool
+	pauseBgSet   atomic.Bool
+	claimsReread *claimsRereadPass
+	// fastObsSink captures per-sighting ClaimObs on isolated staging Curators during RunFast
+	// so LiveDeltaFastObserve carries strictly this fast sighting's observations rather than
+	// the whole cloned entry's historical groups.
+	fastObsSink map[string][]entry.ClaimObs
 }
 
 // Config returns a shallow value copy of the curator's current configuration under cfgMu.

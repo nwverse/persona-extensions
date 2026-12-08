@@ -289,6 +289,18 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if m != nil && !modelDown && c.Workers > 1 {
 		m = c.prefetchWithLexiconAndPrior(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, priorDone)
 	}
+	if !dry {
+		if preSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+			c.logf("daily %s pre-digest live-delta drain: %v", day, derr)
+		} else if preSeq > pendingDrainSeq {
+			pendingDrainSeq = preSeq
+		}
+		c.beginDailyClaimsReread(day, schema.DailyPrompt, schema.Ruleset, run.ID)
+		defer c.releaseClaimsReread()
+		if m != nil && !modelDown {
+			c.forgetDroppedUnitsClaimsReread(day, decisions)
+		}
+	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -305,6 +317,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			recTrack = c.beginRecordingDigest(ctx, u)
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
+		refusedBefore := run.Counts["daily_refused_skipped"]
+		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		if !dry {
+			c.setActiveClaimsRereadUnit(u.Ref, u.Day)
+		}
+		var cachedParts []dailyCachedPart
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
 		// On a forced rerun, dailyForcedPlan walks the shared split tree to replay already-answered sub-parts
 		// (including from earlier prompt versions) and send only never-answered leaves to the model.
@@ -314,7 +332,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 					run.Counts["digest_raw_missing"]++
 				}
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey, wp.missingRaw)
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey, wp.missingRaw, &cachedParts)
 				})
 				if err != nil {
 					break
@@ -325,6 +343,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 		}
 		if err != nil {
+			if !dry {
+				// Treat a mid-unit model interruption identically to a partial refusal:
+				// restore pre-round groups, drop the backup and reread marker, and roll
+				// back this unit's authoritative-read epoch so a later resume re-runs
+				// forget-then-insert cleanly (including superseding any fast-path event
+				// observed while the model was unavailable).
+				c.finishUnitClaimsReread(u.Ref, u.Day, true)
+			}
 			// A unit the model could not read: unavailable, or an error that held after every fallback model. The day
 			// is not done either way (0.2.0-beta.33): what was read is kept, the rest waits and the day runs again from
 			// where it stopped, as when the model is away. Counting the unit as an error and finishing the day would
@@ -340,6 +366,17 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				run.Counts["digest_errors"]++
 			}
 			continue
+		}
+		if !dry {
+			hadRefusal := run.Counts["daily_refused_skipped"] > refusedBefore
+			if !hadRefusal && !wasMarkedBefore && len(cachedParts) > 0 && c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) {
+				for _, cp := range cachedParts {
+					if raw, rerr := c.St.Raw(cp.done.Raw); rerr == nil {
+						c.ingestWithTrack(b, u, cp.d, owner, known, string(raw), cp.done, run, c.storedRewrite(cp.done), recTrack)
+					}
+				}
+			}
+			c.finishUnitClaimsReread(u.Ref, u.Day, hadRefusal)
 		}
 		if recTrack != nil {
 			if run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore {
@@ -394,6 +431,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	forcedLedger = nil
 	dropItems()
 	dropDone()
+	if !dry {
+		c.finishClaimsReread()
+	}
 	if c.St.HasColdTier() && !c.St.ColdLoaded() {
 		runtime.GC()
 	}
@@ -407,7 +447,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	if !dry {
 		// v0.7 D8: drain any LiveDelta tombstones/fast observations that arrived during digestion before consolidation.
-		if midSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
 			c.logf("daily %s pre-consolidate live-delta drain: %v", day, derr)
 		} else if midSeq > pendingDrainSeq {
 			pendingDrainSeq = midSeq
@@ -444,7 +484,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).
 	if !dry {
 		// v0.7 D8: drain any LiveDelta tombstones/fast observations before signals & exit compilation.
-		if midSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
 			c.logf("daily %s pre-exits live-delta drain: %v", day, derr)
 		} else if midSeq > pendingDrainSeq {
 			pendingDrainSeq = midSeq
@@ -488,25 +528,25 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if dry {
 		return run, nil
 	}
-	// v0.7 D8 strict commit order: Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
-	endSeq, _, derr := c.drainLiveDeltaLocked()
+	// v0.7 D8 two-phase commit order:
+	// Phase 1 (without fastMu): Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
+	// Phase 2 (under fastMu.TryLock): Clear quiescent epoch tables via SaveHotStateOnly -> Publish.
+	endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked()
 	if derr != nil {
 		return run, derr
 	}
 	drainSeq := max(pendingDrainSeq, endSeq)
-	switch {
-	case c.St.HasColdTier() && !c.St.ColdLoaded():
-		err = c.St.RetierStreaming("")
-	case !c.St.HasColdTier() && (store.ColdForced() || len(c.St.S.Entries) >= store.ColdTierMinEntries):
-		err = c.St.Retier("")
-	default:
-		err = c.St.Save()
+	stage1 := func() error {
+		switch {
+		case c.St.HasColdTier() && !c.St.ColdLoaded():
+			return c.St.RetierStreaming("")
+		case !c.St.HasColdTier() && (store.ColdForced() || len(c.St.S.Entries) >= store.ColdTierMinEntries):
+			return c.St.Retier("")
+		default:
+			return c.St.Save()
+		}
 	}
-	if err != nil {
-		return run, err
-	}
-	c.Publish()
-	err = c.truncateLiveDeltaAfterPublish(drainSeq)
+	_, err = c.commitTwoPhaseLocked(stage1, drainSeq)
 	memguard.Reclaim("daily")
 	return run, err
 }
@@ -1060,6 +1100,11 @@ func dailyKnownPeople(ids []string, k *known, speakers map[string]bool, text str
 	return out
 }
 
+type dailyCachedPart struct {
+	d    triage.Decision
+	done *store.Done
+}
+
 // digest is the daily call for one unit (or one part of a unit the model refused whole).
 func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run) error {
 	return c.digestWithTrack(ctx, m, b, u, d, part, owner, k, run, nil)
@@ -1070,10 +1115,10 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 }
 
 func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
-	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false)
+	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "", false, nil)
 }
 
-func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted bool) error {
+func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string, missingAlreadyCounted bool, cachedOut *[]dailyCachedPart) error {
 	countedMissing := missingAlreadyCounted
 	if matchedKey != "" {
 		cached, doneOK, doneErr := c.St.DoneGet(matchedKey)
@@ -1101,6 +1146,9 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 			return nil
 		}
 		if !slices.Contains(c.St.S.ForceReruns, u.Day) {
+			if cachedOut != nil && cached != nil {
+				*cachedOut = append(*cachedOut, dailyCachedPart{d: d, done: cached})
+			}
 			run.Counts["digest_unchanged"]++
 			return nil
 		}
@@ -1188,6 +1236,7 @@ func (c *Curator) ingestWithTrack(b *graph.Builder, u *Unit, d triage.Decision, 
 	}
 	var hints dailyLedgerHints
 	_ = json.Unmarshal([]byte(text), &hints)
+	c.forgetClaimsForUnitDayOnce(u.Ref, u.Day)
 
 	standaloneRec := false
 	if recTrack == nil && isRecordingUnit(u) {
