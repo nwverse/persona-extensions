@@ -2,14 +2,16 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
 
-// RefusalError wraps ErrRefused with the candidate models attempted before the call failed.
+// RefusalError wraps ErrRefused with the candidate models and per-candidate attempts recorded before the call failed.
 type RefusalError struct {
-	Message string
-	Models  []string
+	Message  string
+	Models   []string
+	Attempts []Attempt
 }
 
 func (e *RefusalError) Error() string {
@@ -28,6 +30,37 @@ func RefusedModels(err error) []string {
 		return nil
 	}
 	return slices.Clone(re.Models)
+}
+
+// RefusalAttempts returns a copy of the per-candidate attempts carried by a RefusalError in err's chain.
+func RefusalAttempts(err error) []Attempt {
+	var re *RefusalError
+	if !errors.As(err, &re) || len(re.Attempts) == 0 {
+		return nil
+	}
+	return slices.Clone(re.Attempts)
+}
+
+func newRefusalError(attempts []Attempt, fallback string) *RefusalError {
+	return &RefusalError{
+		Message:  refusalChainMessage(attempts, fallback),
+		Models:   attemptedModels(attempts),
+		Attempts: slices.Clone(attempts),
+	}
+}
+
+func refusalChainMessage(attempts []Attempt, fallback string) string {
+	if len(attempts) == 1 {
+		return cmpOr(strings.TrimSpace(fallback), cmpOr(strings.TrimSpace(attempts[0].Message), "stop_reason refusal"))
+	}
+	if len(attempts) > 1 {
+		parts := make([]string, 0, len(attempts))
+		for _, a := range attempts {
+			parts = append(parts, fmt.Sprintf("%s: %s", cmpOr(strings.TrimSpace(a.Model), "unknown"), cmpOr(strings.TrimSpace(a.Reason), ReasonError)))
+		}
+		return strings.Join(parts, "; ")
+	}
+	return cmpOr(strings.TrimSpace(fallback), "stop_reason refusal")
 }
 
 // RefusalReason strips the common refusal and RPC prefixes from err, leaving only the short hub reason.

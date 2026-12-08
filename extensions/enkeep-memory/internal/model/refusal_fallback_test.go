@@ -222,7 +222,7 @@ func TestRoutePassthroughRefusalContinuesChain(t *testing.T) {
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("err = %v, want ErrRefused", err)
 		}
-		if err.Error() != "model declined to answer: stop_reason refusal" {
+		if err.Error() != "model declined to answer: synth-a: refused; synth-b: refused" {
 			t.Fatalf("err.Error() = %q", err.Error())
 		}
 		if got := RefusedModels(err); !slices.Equal(got, []string{"synth-a", "synth-b"}) {

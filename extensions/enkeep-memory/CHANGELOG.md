@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.18
+
+- **Unified refusal classification across candidate fallback chains.**
+  - Consolidate unanswered candidate-chain classification into a single ordered rule in `internal/model` (`Route.finishUnanswered`): once transport/context errors, hub-level unavailability (`assistant_offline`, `permission_denied`, `unknown_method`, `unsupported`), hub holds (`model_paused`, preserved symmetrically across passthrough refusal continuations), all-`not_offered`, and format-only chains are ruled out, any unanswered call where at least one candidate refused classifies as `*model.RefusalError` (`ErrRefused`, not `ErrUnavailable`) regardless of candidate order or whether remaining candidates failed with `format`, `error`, `empty`, `timeout`, or `not_offered`.
+  - Never hand a nonconforming single-candidate `invalid_output` reply to callers when an earlier candidate in the same chain refused; treat it as a `format` failure under the same ordered rule so callers still trigger refusal splitting and recording.
+  - Attach cloned per-candidate `Attempts` (`model.RefusalAttempts`) to `*model.RefusalError` and format multi-candidate refusal messages concisely as `"<model>: <reason>; ..."` (model identifiers and failure categories only, never message or reply text), while keeping single-candidate empty-fallback wire lists and refusal messages byte-for-byte unchanged.
+  - Prompt versions, ruleset versions, split policies, and the manifest settings schema are unchanged.
+
 ## 0.7.17
 
 - **Optional wire applicability triples on `memory.entries` behind capability- and reader-gated `wire_applicability` switch (default off).**
