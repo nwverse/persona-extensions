@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -234,6 +235,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
+	overview.SetExitClaimsRead(a.claimsReadMode())
+	exitline.SetClaimsRead(a.claimsReadMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
@@ -534,6 +537,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
 	settleV2Changed := old.SettleV2 != cfg.SettleV2
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
+	claimsReadChanged := old.ClaimsRead != cfg.ClaimsRead
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
 		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
@@ -556,6 +560,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.SettleV2 = cfg.SettleV2
 		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
+		cf.ClaimsRead = cfg.ClaimsRead
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
 		cf.ModelRoute = cfg.ModelRoute
 		cf.ModelPrimary = nextPrimary
@@ -625,6 +630,16 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.portraitMu.Unlock()
 		a.invalidateMemoryCaches()
 		log.Printf("enkeep-memory: applicability_merge is now %s", a.applicabilityMergeMode())
+	}
+	if claimsReadChanged {
+		mode := a.claimsReadMode()
+		overview.SetExitClaimsRead(mode)
+		exitline.SetClaimsRead(mode)
+		a.portraitMu.Lock()
+		a.portraitSnap = nil
+		a.portraitMu.Unlock()
+		a.invalidateMemoryCaches()
+		log.Printf("enkeep-memory: claims_read is now %s", mode)
 	}
 	if selfcardAtlasChanged {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
@@ -1990,6 +2005,15 @@ func (a *app) applicabilityMergeMode() string {
 		return curate.ApplicabilityMergeShadow
 	}
 	return mode
+}
+
+// claimsReadMode resolves the effective claims_read mode ($ENKEEP_CLAIMS_READ >
+// saved configuration > "off") through the Config accessor guard.
+func (a *app) claimsReadMode() string {
+	if a == nil || a.c == nil {
+		return curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
+	}
+	return a.cfg().ClaimsReadMode()
 }
 
 // portraitSnapshot returns the cached portrait.json snapshot or builds a deterministic in-memory view without blocking.

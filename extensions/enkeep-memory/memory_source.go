@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
@@ -96,6 +98,9 @@ type extrasCacheKey struct {
 	ovStanding       string // v0.7 overview_standing: single keeps overview patterns recall-only
 	ovWithState      bool   // true when overview.ExitStateFor supplies live state to overview exits
 	unifiedLine      bool   // true when upstream carriers emit raw fields for unified exitline formatting
+	claimsRead       string // off | shadow | on: isolates caches across claims_read hot-reload
+	corrLogSize      int64  // applicability-corrections.jsonl byte size when claimsRead != off (0 when off)
+	corrLogModNano   int64  // applicability-corrections.jsonl mtime unix nano when claimsRead != off (0 when off)
 	liveDeltaGen     uint64 // v0.7 D8: bumps on any LiveDelta append or truncation
 }
 
@@ -434,6 +439,8 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		ptTombLen = len(pt.RejectedLineages)
 	}
 	ovSt := overview.ExitStateFor(st, unifiedLine)
+	crMode := a.claimsReadMode()
+	corrSize, corrMod := a.correctionLogStat(crMode)
 	key := extrasCacheKey{
 		ppKey:            ppKey,
 		asOfDay:          asOfDay,
@@ -453,9 +460,75 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		ovStanding:       a.overviewStandingMode(),
 		ovWithState:      ovSt != nil,
 		unifiedLine:      unifiedLine,
+		claimsRead:       crMode,
+		corrLogSize:      corrSize,
+		corrLogModNano:   corrMod,
 		liveDeltaGen:     a.liveDeltaGen(),
 	}
 	return key, ov, ovSt, led, pt
+}
+
+func (a *app) stateDir() string {
+	if a == nil {
+		return ""
+	}
+	if a.c != nil && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != "" {
+		return a.c.St.Dir
+	}
+	return a.dataDir
+}
+
+// correctionLogStat returns the (size, modTimeUnixNano) of
+// applicability-corrections.jsonl when claimsRead is not "off". When
+// claimsRead is "off", it performs zero filesystem syscalls and returns (0, 0).
+func (a *app) correctionLogStat(claimsRead string) (int64, int64) {
+	if curate.NormalizeClaimsRead(claimsRead) == curate.ClaimsReadOff {
+		return 0, 0
+	}
+	dir := a.stateDir()
+	if dir == "" {
+		return 0, 0
+	}
+	info, err := os.Stat(filepath.Join(dir, store.ApplicabilityCorrectionsFile))
+	if err != nil {
+		return 0, 0
+	}
+	return info.Size(), info.ModTime().UnixNano()
+}
+
+// claimsSourceForState constructs the exitline.ClaimsSource for the current
+// app mode and state directory. When claims_read is "off", no correction log is
+// read and CorrectionsLoaded is false so the legacy read path stays untouched.
+func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
+	mode := a.claimsReadMode()
+	if mode == curate.ClaimsReadOff {
+		return &exitline.ClaimsSource{Mode: exitline.ClaimsReadOff}
+	}
+	var corr []settle.ApplicabilityLogEvent
+	loaded := false
+	if dir := a.stateDir(); dir != "" {
+		if evs, _, err := store.LoadApplicabilityCorrections(dir); err == nil {
+			corr = evs
+			loaded = true
+		}
+	}
+	var lookup func(string) *entry.Entry
+	if st != nil {
+		lookup = func(id string) *entry.Entry {
+			if e := st.Entries[id]; e != nil {
+				return e
+			}
+			return st.ColdEntryByID(id)
+		}
+	}
+	return &exitline.ClaimsSource{
+		Mode:              mode,
+		Lookup:            lookup,
+		Corrections:       corr,
+		CorrectionsLoaded: loaded,
+		GroupOf:           applicabilityImportGroupOf,
+		MainSpaceNames:    settle.NormalizeMainSpaceNames(nil),
+	}
 }
 
 // buildExtras assembles the overview L1 extras plus the v0.5 carrier Extra (ledger rules, 10-dim portrait,
@@ -685,7 +758,11 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, memsrc.CompileOptions{AsOfDay: asOfDay, AllocMode: a.standingAllocMode()})
+	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, memsrc.CompileOptions{
+		AsOfDay:      asOfDay,
+		AllocMode:    a.standingAllocMode(),
+		ClaimsSource: a.claimsSourceForState(eff),
+	})
 
 	a.memCacheMu.Lock()
 	if a.memCache.gen == extrasKey.ppKey.gen {
@@ -725,6 +802,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
+	p.ClaimsSource = a.claimsSourceForState(eff)
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
@@ -770,6 +848,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 		AsOfDay:         asOfDay,
 		ExtrasGen:       extrasGen,
 		StandingProfile: a.standingProfile(),
+		ClaimsSource:    a.claimsSourceForState(eff),
 	})
 }
 
@@ -971,7 +1050,16 @@ func w2YearPrefix(d string) string {
 // curate.EntryToSettleRecord. The correction log is shared across slots and
 // scoped inside settle.Settle.
 func w2SlotInputsFromState(st *store.State, dir, day string) []memsrc.SelfCardSlotInput {
+	return w2SlotInputsFromStateWithClaims(st, dir, day, curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv)))
+}
+
+func w2SlotInputsFromStateWithClaims(st *store.State, dir, day, claimsRead string) []memsrc.SelfCardSlotInput {
 	corrections, _, _ := store.LoadCorrections(dir)
+	mode := curate.NormalizeClaimsRead(claimsRead)
+	var appCorr []settle.ApplicabilityLogEvent
+	if mode != curate.ClaimsReadOff && strings.TrimSpace(dir) != "" {
+		appCorr, _, _ = store.LoadApplicabilityCorrections(dir)
+	}
 	type group struct {
 		recs []settle.Record
 	}
@@ -995,7 +1083,8 @@ func w2SlotInputsFromState(st *store.State, dir, day string) []memsrc.SelfCardSl
 			g = &group{}
 			groups[res.Slot] = g
 		}
-		g.recs = append(g.recs, curate.EntryToSettleRecord(e, res))
+		rec, _ := curate.EntryToSettleRecordWithClaims(st, e, res, day, mode, appCorr, nil, nil)
+		g.recs = append(g.recs, rec)
 	}
 	inputs := make([]memsrc.SelfCardSlotInput, 0, len(settle.CoreSlots))
 	for _, spec := range settle.CoreSlots {
@@ -1337,7 +1426,7 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 	dir := strings.TrimSpace(a.c.St.Dir)
 	corrSeq := w2CoreCorrectionSeq(dir)
 	gen := a.memCacheGeneration()
-	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10)
+	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10) + "|" + a.claimsReadMode()
 
 	a.w2FreezeMu.Lock()
 	defer a.w2FreezeMu.Unlock()
@@ -1357,15 +1446,16 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 // the durable freeze ledger/sidecar decision. The caller holds w2FreezeMu.
 func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []memsrc.Extra, dir string, corrSeq int) (*memsrc.W2Surface, error) {
 	lang := a.prefLang()
-	slotInputs := w2SlotInputsFromState(st, dir, day)
+	slotInputs := w2SlotInputsFromStateWithClaims(st, dir, day, a.claimsReadMode())
 	var ovSnap *overview.State
 	if a.ov != nil {
 		ovSnap = a.ov.Snapshot()
 	}
 	atlasIn := buildW2AtlasInput(st, ovSnap, a.ledgerSnapshot(), lang)
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
-		AllocMode: memsrc.StandingProfileCore15,
-		AsOfDay:   day,
+		AllocMode:    memsrc.StandingProfileCore15,
+		AsOfDay:      day,
+		ClaimsSource: a.claimsSourceForState(st),
 	})
 	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
 		AsOfDay:        day,

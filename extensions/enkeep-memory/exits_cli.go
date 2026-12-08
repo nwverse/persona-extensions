@@ -17,7 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
@@ -28,6 +30,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -137,10 +140,15 @@ func exitGateCmd(args []string) error {
 // assembles them (the service path additionally merges the Hub rulebook cache
 // and shared tombstones; the gate audits the extension-local projection).
 func exitGateCandidates(st *store.State, src offlineExitSources, today, lang string) []memsrc.Candidate {
+	return exitGateCandidatesWithClaims(st, src, today, lang, nil)
+}
+
+func exitGateCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, claimsSrc *exitline.ClaimsSource) []memsrc.Candidate {
 	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
 	cands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
-		AllocMode: memsrc.StandingProfileCore15,
-		AsOfDay:   today,
+		AllocMode:    memsrc.StandingProfileCore15,
+		AsOfDay:      today,
+		ClaimsSource: claimsSrc,
 	})
 	return cands
 }
@@ -176,8 +184,21 @@ func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) 
 	}
 	ov, ledState := src.Overview, src.Ledger
 
-	coreCands := exitGateCandidates(st, src, today, lang)
-	slotInputs := w2SlotInputsFromState(st, dir, today)
+	claimsRead := curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
+	var claimsSrc *exitline.ClaimsSource
+	if claimsRead == curate.ClaimsReadOn {
+		if appCorr, _, lerr := store.LoadApplicabilityCorrections(dir); lerr == nil {
+			claimsSrc = &exitline.ClaimsSource{
+				Mode:              exitline.ClaimsReadOn,
+				Corrections:       appCorr,
+				CorrectionsLoaded: true,
+				GroupOf:           applicabilityImportGroupOf,
+				MainSpaceNames:    settle.NormalizeMainSpaceNames(nil),
+			}
+		}
+	}
+	coreCands := exitGateCandidatesWithClaims(st, src, today, lang, claimsSrc)
+	slotInputs := w2SlotInputsFromStateWithClaims(st, dir, today, claimsRead)
 	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
 	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
 		AsOfDay:        today,

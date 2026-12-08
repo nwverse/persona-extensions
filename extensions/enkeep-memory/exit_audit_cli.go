@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
@@ -144,8 +145,16 @@ func exitAuditNotSeenFor(stats *exitline.AuditStats, unifiedLine bool) []string 
 // exitAuditCandidates compiles the per-turn list the audit reads: the
 // extras every offline command shares, at the given room and list.
 func exitAuditCandidates(st *store.State, src offlineExitSources, today, lang string, room int, mode string) []memsrc.Candidate {
+	return exitAuditCandidatesWithClaims(st, src, today, lang, room, mode, nil)
+}
+
+func exitAuditCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, room int, mode string, claimsSrc *exitline.ClaimsSource) []memsrc.Candidate {
 	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
-	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
+	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{
+		AsOfDay:      today,
+		AllocMode:    mode,
+		ClaimsSource: claimsSrc,
+	})
 	return cands
 }
 
@@ -192,12 +201,22 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	cands := exitAuditCandidates(st, src, today, lang, room, mode)
-
 	log, issues, err := store.LoadApplicabilityCorrections(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read applicability corrections: %w", err)
 	}
+	claimsRead := curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
+	var claimsSrc *exitline.ClaimsSource
+	if claimsRead == curate.ClaimsReadOn {
+		claimsSrc = &exitline.ClaimsSource{
+			Mode:              exitline.ClaimsReadOn,
+			Corrections:       log,
+			CorrectionsLoaded: true,
+			GroupOf:           exitAuditGroupOf,
+			MainSpaceNames:    settle.NormalizeMainSpaceNames(nil),
+		}
+	}
+	cands := exitAuditCandidatesWithClaims(st, src, today, lang, room, mode, claimsSrc)
 	files, skipped, err := exitAuditFiles(st, today, lang)
 	if err != nil {
 		return nil, err
@@ -215,17 +234,18 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		list = memsrc.StandingProfileLegacy
 	}
 	rep := exitaudit.Run(exitaudit.Input{
-		Today:     today,
-		Exits:     append([]exitaudit.Exit{perTurn}, files...),
-		Entries:   entries,
-		Base:      settle.ClaimsContext{KnownProjects: exitAuditKnownProjects(st)},
-		Log:       log,
-		LogIssues: issues,
-		GroupOf:   exitAuditGroupOf,
-		LineStats: stats,
-		Skipped:   skipped,
-		PerTurn:   exitaudit.PerTurn{List: list, Room: room},
-		NotSeen:   exitAuditNotSeenFor(stats, false),
+		Today:      today,
+		Exits:      append([]exitaudit.Exit{perTurn}, files...),
+		Entries:    entries,
+		Base:       settle.ClaimsContext{KnownProjects: exitAuditKnownProjects(st)},
+		Log:        log,
+		LogIssues:  issues,
+		GroupOf:    exitAuditGroupOf,
+		LineStats:  stats,
+		Skipped:    skipped,
+		PerTurn:    exitaudit.PerTurn{List: list, Room: room},
+		NotSeen:    exitAuditNotSeenFor(stats, false),
+		ClaimsRead: claimsRead,
 	})
 	return &rep, nil
 }
