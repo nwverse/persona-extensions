@@ -193,10 +193,10 @@ func TestSelfOnly(t *testing.T) {
 // self-reported and start stable. The assistant's memory files are hand-written.
 func TestAboutMeAndMemoryFiles(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	u, d := d8unit(refAboutMe, "about", "09:00 我: 我在一家创业公司带平台组，做决定时先看数据，菜单要写全称")
+	u, d := d8unit(refAboutMe, "about", "09:00 我: 我在占位公司甲当占位岗位乙，做决定时先看数据，菜单要写全称")
 	j := obs("judgement", "做决定时先看数据", 1, "做决定时先看数据")
 	w := obs("workflow", "做事先看数据再定", 1, "做决定时先看数据")
-	p := obs("persona", "用户在创业公司带平台组", 1, "带平台组")
+	p := obs("persona", "用户在占位公司甲当占位岗位乙", 1, "当占位岗位乙")
 	p.Type = "role"
 	i := obs("interaction", "菜单要写全称", 1, "菜单要写全称")
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{j, w, p, i}}, nil)

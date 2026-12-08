@@ -43,9 +43,9 @@ func v05UIApp(t *testing.T) (*app, string, string) {
 	// Add portrait summary, user eval, deep inferred, and overdue commitment on person:lark-u2.
 	a.c.Observe(&entry.Entry{
 		Facet: entry.People, Person: "person:lark-u2", Part: people.PartPortraitSummary,
-		Text:   "user-a 是 project-x 的核心发布负责人，沟通高效直接，倾向用最小改动验证方案。",
+		Text:   "user-a 是 project-x 的占位岗位甲，说话干脆，倾向先小步试一试。",
 		Status: entry.Stable, Count: 3, Last: "2026-11-29",
-		Evidence: ev(entry.SrcChat, "2026-11-29", "发布我来跟进"),
+		Evidence: ev(entry.SrcChat, "2026-11-29", "这件事我来跟进"),
 	}, "test")
 	a.c.Observe(&entry.Entry{
 		Facet: entry.People, Person: "person:lark-u2", Part: entry.PartUserEval,

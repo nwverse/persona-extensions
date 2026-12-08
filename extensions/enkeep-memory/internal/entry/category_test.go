@@ -102,7 +102,7 @@ func TestPayloadCategories(t *testing.T) {
 		{"model_token_cost_awareness", Judgement, "不无脑上最强模型，按复杂度控制 Token 调用成本和项目预算"},
 		{"api_quota_balance_in_tools", Tools, "先检查 Claude API 可用额度与账号余额再派发批量任务"},
 		{"open_source_license_and_api_token", Tools, "遵守 MIT 开源协议，API Token 放环境变量不提交仓库"},
-		{"public_team_org_division", World, "成员甲负责平台架构与网关模块，成员乙负责移动端发布协作"},
+		{"public_team_org_division", World, "成员甲负责花园浇水排班，成员乙负责面包房早班协作"},
 		{"object_oriented_programming", Workflow, "修改核心对象结构时保持向后兼容"},
 	}
 	for _, tc := range nonSensitive {

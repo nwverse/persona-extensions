@@ -705,15 +705,15 @@ func TestDecideApplicabilityMergeFiveSceneProperty(t *testing.T) {
 	// 3. PersonFact is exempt from unresolved project name separation.
 	pfA := &entry.Entry{
 		ID: "pf-a", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-		Text: "User leads infra team", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Text: "User holds placeholder role A", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "Alpha"}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "I lead infra"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "I hold placeholder role A"}},
 	}
 	pfB := &entry.Entry{
 		ID: "pf-b", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-		Text: "User leads infra team", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
+		Text: "User holds placeholder role A", Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 		Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "Beta"}},
-		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf2", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "I lead infra"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf2", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "I hold placeholder role A"}},
 	}
 	if dPF := DecideApplicabilityMerge(pfA, pfB, ApplicabilityMergeOptions{}); !dPF.Merge {
 		t.Fatalf("PersonFact must be exempt from unresolved-name check, got %+v", dPF)

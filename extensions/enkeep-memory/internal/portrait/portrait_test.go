@@ -162,12 +162,12 @@ func syntheticPortraitState() *store.State {
 			// 5. Untrusted dispatched agent hallucination: MUST be filtered out.
 			"dispatched-halluc": {
 				ID: "dispatched-halluc", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text:   "用户担任平台自动调度总主管",
+				Text:   "用户担任占位岗位乙总负责人",
 				Status: entry.Stable, Count: 5, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAgent, Ref: "agents/host-a/ses-9", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "派活模板",
+					Who: entry.WhoSelf, Role: "user", Quote: "占位模板",
 					SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAutomatedDispatch,
 				}},
 			},
@@ -241,7 +241,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 		{
 			// Ordinary collaboration rule from ledger must NOT enter portrait.json.
 			ID: "lr-1", Kind: entry.LedgerKindRule, Status: entry.LedgerStatusHard,
-			Text: "合并代码前必须跑完远程 CI 门禁", EvidenceCount: 5, LastEvidenceAt: "2026-11-29",
+			Text: "整理图书角前必须跑完占位 CI 门禁", EvidenceCount: 5, LastEvidenceAt: "2026-11-29",
 		},
 	}
 
@@ -308,7 +308,7 @@ func TestBuildTenDimensionsStrictSeparationAndOneOffSelfStatement(t *testing.T) 
 	for _, forbidden := range []string{
 		"情绪耗竭", "陪家人", "占位健康事项", "指数基金",
 		"图书目录", "定时任务", "擅自合并 PR", "CI 门禁",
-		"低置信误抽", "自动调度总主管",
+		"低置信误抽", "占位岗位乙总负责人",
 		"清晨集中处理深度架构设计任务", "延迟做出不可逆决定",
 	} {
 		if strings.Contains(p.BioOverview, forbidden) {

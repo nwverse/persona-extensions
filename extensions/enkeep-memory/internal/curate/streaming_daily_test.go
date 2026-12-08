@@ -97,7 +97,7 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 		typ := types[i%len(types)]
 		obj := ""
 		if i%11 == 0 {
-			obj = "builder-host"
+			obj = "garden-shed"
 		}
 		cls := synthTieredClass(
 			entry.Workflow, typ,
@@ -111,8 +111,8 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 	for i := 0; i < 500; i++ {
 		act := synthTieredAction(
 			entry.Tools, "machine",
-			fmt.Sprintf("cold tool pending action %04d on builder-host", i),
-			"compiling artifacts", "use remote builder", "builder-host",
+			fmt.Sprintf("cold tool pending action %04d on garden-shed", i),
+			"potting seedlings", "use the shed bench", "garden-shed",
 			fmt.Sprintf("chats/tool-%04d", i), "2026-08-01", entry.Dormant,
 		)
 		st.S.Entries[act.ID] = act
@@ -123,7 +123,7 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 		cls := synthTieredClass(
 			entry.Workflow, typ,
 			fmt.Sprintf("workflow hot class %02d verify %s checks", i, typ),
-			"during review phase", "check diffs first", "builder-host",
+			"during review phase", "check diffs first", "garden-shed",
 			entry.Stable, asOf, 4+i,
 		)
 		if i%5 == 0 {
@@ -153,7 +153,7 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 			entry.Workflow, types[i],
 			fmt.Sprintf("verify %s checks before merging batch %d", types[i], i),
 			fmt.Sprintf("during %s phase 0", types[i]),
-			"run deterministic check", "builder-host",
+			"run deterministic check", "garden-shed",
 			fmt.Sprintf("chats/wf-pend-%d", i), asOf, entry.Candidate,
 		)
 		a.Flags = []string{"durable"}
@@ -280,8 +280,8 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 		ids["hotCls"] = hotCls.ID
 
 		// 2. Cold Candidate class with 1 existing cold member; filing a 2nd recent hot action promotes it to Stable!
-		coldPromoCls := synthTieredClass(entry.Workflow, "testing", "always run race detector on ci runner", "running tests", "remote race test", "ci-runner", entry.Candidate, "2026-10-15", 1)
-		cm1 := synthTieredAction(entry.Workflow, "testing", "ran go race tests on remote runner", "running tests", "remote race test", "ci-runner", "chats/race-1", "2026-10-15", entry.Candidate)
+		coldPromoCls := synthTieredClass(entry.Workflow, "testing", "always water seedlings from the rain barrel", "watering seedlings", "rain barrel watering", "rain-barrel", entry.Candidate, "2026-10-15", 1)
+		cm1 := synthTieredAction(entry.Workflow, "testing", "watered seedlings from the rain barrel", "watering seedlings", "rain barrel watering", "rain-barrel", "chats/water-1", "2026-10-15", entry.Candidate)
 		cm1.Parent = coldPromoCls.ID
 		coldPromoCls.Members = []string{cm1.ID}
 		recount(st.S, coldPromoCls)
@@ -327,7 +327,7 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 
 		// 7. Pending actions:
 		// a) Hot action filing into coldPromoCls -> promotes coldPromoCls to Stable
-		aPromo := synthTieredAction(entry.Workflow, "testing", "executed full race suite on ci runner", "running tests", "remote race test", "ci-runner", "chats/race-2", day, entry.Candidate)
+		aPromo := synthTieredAction(entry.Workflow, "testing", "watered every seedling tray from the rain barrel", "watering seedlings", "rain barrel watering", "rain-barrel", "chats/water-2", day, entry.Candidate)
 		aPromo.Flags = []string{"durable"}
 		// b) Hot action countering hotCls -> moves hotCls to Shifting (1 recent counter / 4 recent chances = 25%)
 		aCounter := synthTieredAction(entry.Judgement, "priority", "did a large rewrite all at once instead of small steps", "scoping fixes", "big rewrite", "", "chats/rev-neg", day, entry.Candidate)
@@ -376,9 +376,9 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 				txt := it["text"].(string)
 				cands := it["candidates"].([]any)
 				switch {
-				case strings.Contains(txt, "executed full race suite"):
+				case strings.Contains(txt, "watered every seedling tray"):
 					for _, c := range cands {
-						if strings.Contains(texts[c.(string)], "always run race detector") {
+						if strings.Contains(texts[c.(string)], "always water seedlings from") {
 							ds = append(ds, map[string]any{"item": id, "action": "file", "entry": c, "reason": "same testing rule"})
 							break
 						}

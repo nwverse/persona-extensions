@@ -95,13 +95,13 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
 		ls.Rules["lr-dup-rb"] = &ledger.LedgerRule{
 			ID: "lr-dup-rb", Kind: ledger.KindRule, Scope: "global", Polarity: "route",
-			Text: "Offload heavy compilation and test suites to the remote builder host.", Status: ledger.StatusActive,
+			Text: "Water the seedlings before noon in summer.", Status: ledger.StatusActive,
 			Origin: ledger.OriginSeedConfirmed, EvidenceCount: 3, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
 			PermissionPolarity: entry.PermissionRestrictOrVerify,
 		}
 		ls.Rules["lr-personal"] = &ledger.LedgerRule{
 			ID: "lr-personal", Kind: ledger.KindRule, Scope: "global", Polarity: "communicate",
-			Text: "Lead every design summary with a concise bottom-line conclusion in plain language.", Status: ledger.StatusActive,
+			Text: "Return every borrowed ladder to the shed with its feet wiped clean.", Status: ledger.StatusActive,
 			Origin: ledger.OriginUserAuthored, EvidenceCount: 3, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
 			PermissionPolarity: entry.PermissionNeutral,
 		}
@@ -115,10 +115,10 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 	svc.Cache.SetEntries("sample-rulebook", "active", []hubapi.LedgerEntry{{
 		ID:     "hub-rb-1",
 		Type:   "rule",
-		Text:   "Offload heavy compilation and test suites to the remote builder host.",
+		Text:   "Water the seedlings before noon in summer.",
 		Status: "active",
 		Tags:   []string{"rulebook:sample-rulebook"},
-		Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "ci.offload_build", Group: "ci"},
+		Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "garden.water", Group: "garden"},
 	}})
 	a.rbMu.Lock()
 	a.rb = svc

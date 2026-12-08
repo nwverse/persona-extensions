@@ -132,12 +132,12 @@ func TestAllocateStandingBudget_PropertyAllDomain(t *testing.T) {
 		"confirm destructive cleanup scopes explicitly prior to removing archives",
 		"attach reproducible test commands beside every bug fix summary",
 		"check dependency version pins before regenerating lockfiles automatically",
-		"route heavy integration benchmarks to dedicated runner queues on load",
+		"route bulky parcel deliveries to the side gate on rainy days",
 		"highlight breaking wire-format changes at the top of release summaries",
 		"keep unrelated modules untouched when landing focused bug patches",
 		"validate configuration defaults against strict JSON schemas before publish",
 		"surface rollback procedures whenever introducing stateful storage fields",
-		"audit newly added test fixtures for zero private identifiers prior to push",
+		"sort newly donated picture books by reading level prior to shelving",
 	}
 	for i, hv := range hardVerbs {
 		reason := "violation_promoted"
@@ -423,7 +423,7 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 		"Confirm destructive cleanup boundaries before removing persistent database files.",
 		"Preserve backward wire compatibility whenever introducing serialized JSON fields.",
 		"Attach reproducible verification commands beside every delivered bug fix summary.",
-		"Audit newly generated test fixtures for zero private identifiers before pushing.",
+		"Sort newly donated paperback novels by author surname before shelving each one.",
 		"Keep unrelated packages untouched when landing narrow production bug patches.",
 		"Surface concrete rollback instructions whenever altering stateful storage layouts.",
 		"Compare latency histograms directly before concluding an optimization succeeded.",
@@ -512,28 +512,28 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 		{
 			ID:          "hub-rb-01",
 			Rulebook:    "sample-rulebook",
-			Key:         "ci.offload_build",
-			Group:       "ci",
-			Text:        "Offload heavy compilation and full test suites to the dedicated remote builder host.",
-			CompactText: "Run heavy compilation and tests on the remote builder host.",
-			ExtID:       "ext-rb-ci-01",
-			Tags:        []string{"rulebook:sample-rulebook", "ci"},
+			Key:         "garden.water",
+			Group:       "garden",
+			Text:        "Water the seedlings before noon in summer.",
+			CompactText: "Water seedlings before noon.",
+			ExtID:       "ext-garden-water",
+			Tags:        []string{"rulebook:sample-rulebook", "garden"},
 		},
 		{
 			ID:       "hub-rb-02",
 			Rulebook: "sample-rulebook",
-			Key:      "release.canary_gate",
-			Group:    "release",
-			Text:     "Verify canary health metrics in staging before promoting any release to full production traffic.",
-			Tags:     []string{"rulebook:sample-rulebook", "release"},
+			Key:      "garden.frost_cover",
+			Group:    "garden",
+			Text:     "Check the frost forecast and cover the tomato beds with fleece on freezing nights.",
+			Tags:     []string{"rulebook:sample-rulebook", "garden"},
 		},
 		{
 			ID:       "hub-rb-03",
 			Rulebook: "sample-rulebook",
-			Key:      "security.credential_hygiene",
-			Group:    "security",
-			Text:     "Never commit API keys, private tokens, or secret config files into public repositories.",
-			Tags:     []string{"rulebook:sample-rulebook", "security"},
+			Key:      "kitchen.knife_storage",
+			Group:    "kitchen",
+			Text:     "Never leave sharp kitchen knives loose in the sink or the dish rack.",
+			Tags:     []string{"rulebook:sample-rulebook", "kitchen"},
 		},
 	}
 
@@ -541,7 +541,7 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 		// Band 0 Hot Slot L0 fast-hot entry duplicating hub-rb-01 -> MUST be deduped from Band 0!
 		"l0-hot-dup": {
 			ID: "l0-hot-dup", Facet: entry.Interaction, Type: "correction", Origin: entry.Behavior, Status: entry.Candidate,
-			Text:   "Always offload heavy compilation and full test suites to the dedicated remote builder host!",
+			Text:   "Always water the seedlings before noon in summer!",
 			Last:   "2026-12-02",
 			Tagged: true,
 			Flags:  []string{entry.FlagFastHot + "2026-12-02"},
@@ -549,7 +549,7 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 		// Band 0 Hot Slot L0 pure personal correction -> MUST survive!
 		"l0-hot-personal": {
 			ID: "l0-hot-personal", Facet: entry.Interaction, Type: "correction", Origin: entry.Behavior, Status: entry.Candidate,
-			Text:   "Always show a one-line bottom-line summary at the top before listing table details.",
+			Text:   "Always shelve picture books spine-out on the lowest shelf for small readers.",
 			Last:   "2026-12-02",
 			Tagged: true,
 			Flags:  []string{entry.FlagFastHot + "2026-12-02"},
@@ -561,51 +561,51 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 			// Exact/normalized duplicate in Band 2 [硬] -> 0 output.
 			{
 				ID: "lr-dup-hard-exact", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
-				CompactText: "Never commit API keys, private tokens, or secret config files into public repositories",
+				CompactText: "Never leave sharp kitchen knives loose in the sink or the dish rack",
 				Status:      entry.LedgerStatusHard, Origin: "seed_confirmed", HardReason: "user_confirmed",
 				RecentViol14d: 3, LastEvidenceAt: "2026-12-01", PermissionPolarity: entry.PermissionRestrictOrVerify,
 			},
 			// Paraphrased / topic-overlap duplicate in Band 2 [契] -> 0 output.
 			{
 				ID: "lr-dup-paraphrase", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "route",
-				CompactText: "Run heavy compilation builds and test suites on the remote builder host rather than locally.",
+				CompactText: "Water the young seedlings before noon during summer rather than at dusk.",
 				Status:      entry.LedgerStatusActive, Origin: "seed_confirmed",
 				LastEvidenceAt: "2026-12-01", PermissionPolarity: entry.PermissionRestrictOrVerify,
 			},
-			// Semantic key duplicate (explicit key in Subjects / wording hitting canary release gate) -> 0 output.
+			// Semantic key duplicate (explicit key in Subjects / wording hitting the frost-cover rule) -> 0 output.
 			{
 				ID: "lr-dup-key", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
-				CompactText: "Check canary health metrics prior to promoting a release to production.",
-				Subjects:    []string{"release.canary_gate"},
+				CompactText: "Check the frost forecast prior to leaving the tomato beds uncovered overnight.",
+				Subjects:    []string{"garden.frost_cover"},
 				Status:      entry.LedgerStatusActive, Origin: "seed_confirmed",
 				LastEvidenceAt: "2026-12-01", PermissionPolarity: entry.PermissionRestrictOrVerify,
 			},
 			// Lineage ExtID duplicate -> 0 output.
 			{
 				ID: "lr-dup-extid", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "route",
-				CompactText: "Keep local workstation responsive during long builds.",
-				CoveredIDs:  []string{"ext-rb-ci-01"},
+				CompactText: "Keep the garden hose coiled after use.",
+				CoveredIDs:  []string{"ext-garden-water"},
 				Status:      entry.LedgerStatusActive, Origin: "seed_confirmed",
 				LastEvidenceAt: "2026-12-01", PermissionPolarity: entry.PermissionNeutral,
 			},
 			// Pure personal [硬] rule (unrelated to Hub rulebooks) -> MUST stand!
 			{
 				ID: "lr-personal-hard", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "communicate",
-				CompactText: "Explain architectural trade-offs in plain prose without undefined internal jargon.",
+				CompactText: "Label every jam jar with the fruit name and the month it was made.",
 				Status:      entry.LedgerStatusHard, Origin: "user_authored", HardReason: "user_confirmed",
 				LastEvidenceAt: "2026-12-01", PermissionPolarity: entry.PermissionNeutral,
 			},
-			// Pure personal [契] rule (shares generic word "verify" only, completely distinct topic) -> MUST stand!
+			// Pure personal [契] rule (shares generic word "check" only, completely distinct topic) -> MUST stand!
 			{
 				ID: "lr-personal-contract", Kind: entry.LedgerKindRule, Scope: "global", Polarity: "check",
-				CompactText: "Verify primary specification documents directly before citing design rationale.",
+				CompactText: "Check the returns cart for torn pages prior to reshelving library books.",
 				Status:      entry.LedgerStatusActive, Origin: "seed_confirmed",
 				LastEvidenceAt: "2026-12-01", PermissionPolarity: entry.PermissionRestrictOrVerify,
 			},
 			// Pure personal [界] anti-misread guardrail -> MUST stand!
 			{
 				ID: "lg-personal-guard", Kind: entry.LedgerKindGuardrail, Scope: "global",
-				Text:   "Do not equate terse technical questions with impatience or dissatisfaction.",
+				Text:   "Do not take a closed reading-room door as a sign the library is shut.",
 				Status: entry.LedgerStatusActive, Origin: "seed_confirmed", GuardrailExempt: true,
 				LastEvidenceAt: "2026-12-01",
 			},

@@ -17,7 +17,7 @@ func TestUserMsgsByRelay(t *testing.T) {
 		{Seq: 2, At: at, Kind: kUser, Text: "不是这个文件"},
 		{Seq: 3, At: at, Kind: kUser, Text: "部署验证：请只回复 OK，不要调用任何工具。"},
 		{Seq: 4, At: at, Kind: kUser, Text: "<pasted_content id=\"p\">占位日志</pasted_content id=\"p\">"},
-		{Seq: 5, At: at, Kind: kUser, Text: "（占位主管经主对话转）## 用户原话\n- 「以后先跑门禁再合并」"},
+		{Seq: 5, At: at, Kind: kUser, Text: "（占位主管经主对话转）## 用户原话\n- 「以后先浇花再出门」"},
 	}}
 	task := &session{Session: hubapi.Session{ID: "task", ByPersona: true}, Ref: "agents/m/task", start: day, end: day.AddDate(0, 0, 1), Items: []hubapi.Item{
 		{Seq: 1, At: at, Kind: kUser, Text: "## 用户原话\n- 「汇报只写结论」\n把占位服务升级"},

@@ -30,8 +30,8 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 	// First-hand fact + observations supporting deep dimensions (some reported by person-beta with ReportedBy + AuthReportedByOther).
 	a1 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartFact, Type: "role",
-		Text: "负责核心平台发布流水线", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-02", N: 1, Who: pA, Speaker: "person-alpha", Quote: "发布流水线我来负责"}},
+		Text: "负责社区图书馆周末借阅台", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-02", N: 1, Who: pA, Speaker: "person-alpha", Quote: "周末借阅台我来负责"}},
 	}, "t")
 	a2 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartFact, Type: "shared_focus",
@@ -83,7 +83,7 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 		}
 		return map[string]any{
 			"lines": []any{
-				map[string]any{"line": "", "key": "n1", "part": "fact", "dim": "role", "text": "负责核心平台发布流水线", "items": []string{it["负责核心平台发布流水线"]}},
+				map[string]any{"line": "", "key": "n1", "part": "fact", "dim": "role", "text": "负责社区图书馆周末借阅台", "items": []string{it["负责社区图书馆周末借阅台"]}},
 				map[string]any{"line": "", "key": "n2", "part": "fact", "dim": "shared_focus", "text": "下月将主导稳定性专项治理", "items": []string{it["下月将主导稳定性专项治理"]}},
 				map[string]any{"line": "", "key": "n3", "part": "inferred", "dim": "thinking_style", "text": "分析故障偏好从基线指标反推根因", "items": []string{it["拆解复杂故障先从指标基线反推根因"]}},
 				map[string]any{"line": "", "key": "n4", "part": "inferred", "dim": "decision_style", "text": "审批资源看重利用率与回滚预案", "items": []string{it["资源审批看重利用率数据与回滚预案"]}},
@@ -94,7 +94,7 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 			},
 			"skip":             []string{},
 			"advice":           "提资源或方案评审时先列出问题定义、利用率数据与备选方案。",
-			"portrait_summary": "核心平台发布流水线负责人，下月将推进稳定性治理。分析问题习惯从指标基线出发，决策看重利用率与回滚预案，沟通建议先给结论与两套备选方案。",
+			"portrait_summary": "社区图书馆周末借阅台负责人，下月将推进稳定性治理。分析问题习惯从指标基线出发，决策看重利用率与回滚预案，沟通建议先给结论与两套备选方案。",
 		}
 	})
 

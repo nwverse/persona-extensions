@@ -85,7 +85,7 @@ func TestFinance(t *testing.T) {
 			t.Errorf("not caught: %q", s)
 		}
 	}
-	for _, s := range []string{"CI 不调度就按本地验证合并", "接受一些误伤，调激进点"} {
+	for _, s := range []string{"没有水龙头就用雨水桶浇花", "接受一些误伤，调激进点"} {
 		if Finance(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -98,7 +98,7 @@ func TestAgentThread(t *testing.T) {
 	ls := []norm.Line{
 		Relabel(norm.Line{N: 1, Speaker: norm.Me, Body: "Fix the window\n\n🤖 Generated with [Claude Code](x)"}),
 		{N: 2, Speaker: "Cygnus", Body: "why AddDate?"},
-		{N: 3, Speaker: norm.Me, Body: "Under the rules for CI that never runs, merged on local results."},
+		{N: 3, Speaker: norm.Me, Body: "Under the rules for a garden with no tap, watered from the barrel."},
 	}
 	got := AgentThread(ls)
 	if got[0].Speaker != Ghost || got[2].Speaker != Ghost || got[1].Speaker != "Cygnus" {

@@ -35,7 +35,7 @@ func oldState(t *testing.T) (string, string, string, []byte) {
 	write(filepath.Join(kb, "owner.json"), `{"name":"用户","aliases":["demo-owner"]}`)
 	write(filepath.Join(kb, "chats/github-acme-app-7/meta.json"), `{"id":"github-acme-app-7","source":"github","kind":"pr","name":"app#7"}`)
 	write(filepath.Join(kb, "chats/github-acme-app-7/messages/2026-11-06.md"),
-		"# x\n\n- 10:00 我: Fix the window\n  \n  🤖 Generated with [Claude Code](https://claude.com/claude-code)\n- 10:05 我: Under the workflow rules for CI that never runs, merged on local results.\n")
+		"# x\n\n- 10:00 我: Fix the window\n  \n  🤖 Generated with [Claude Code](https://claude.com/claude-code)\n- 10:05 我: Under the house rules for a garden with no tap, watered from the barrel.\n")
 	write(filepath.Join(kb, "chats/persona-ab12/meta.json"), `{"id":"persona-ab12","source":"persona","kind":"assistant","name":"Persona"}`)
 	write(filepath.Join(kb, "chats/persona-ab12/messages/2026-11-06.md"),
 		"# x\n\n- 09:00 我: 以后汇报都先说结论\n- 09:01 助手: 好的，以后先给结论。\n- 09:02 助手: 你之前说过部署都先灰度\n- 09:03 我: 好\n")
@@ -50,7 +50,7 @@ func oldState(t *testing.T) (string, string, string, []byte) {
 		"version":   1,
 		"old_field": "kept as it is",
 		"memory": map[string]any{"entries": map[string]any{
-			"m-agent": map[string]any{"id": "m-agent", "text": "CI 不调度时按本地验证合并", "evidence": []any{ev("chats/github-acme-app-7", 6, "merged on local results")}},
+			"m-agent": map[string]any{"id": "m-agent", "text": "没有水龙头时用雨水桶浇花", "evidence": []any{ev("chats/github-acme-app-7", 6, "watered from the barrel")}},
 			"m-mixed": map[string]any{"id": "m-mixed", "text": "汇报先说结论", "x_unknown": 1, "evidence": []any{
 				ev("chats/persona-ab12", 3, "以后汇报都先说结论"), ev("chats/persona-ab12", 4, "好的，以后先给结论")}},
 			"m-agreed": map[string]any{"id": "m-agreed", "text": "部署都先灰度", "evidence": []any{

@@ -9,12 +9,12 @@ import (
 func TestContractViolationsWindowAndRate(t *testing.T) {
 	e1 := &entry.Entry{
 		ID: "e-no-reconfirm", Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
-		Text: "用户说过的事别再问一遍", Rejected: "反复弹卡确认", Status: entry.Stable, Origin: entry.Behavior,
+		Text: "用户说过的事别再问一遍", Rejected: "反复盘问借书人", Status: entry.Stable, Origin: entry.Behavior,
 		First: "2026-11-04", Last: "2026-12-03", Count: 3, Tagged: true,
 		Evidence: []entry.Evidence{
 			{Source: entry.SrcAssistant, Ref: "chat/old", Day: "2026-11-06", Who: entry.WhoSelf, Quote: "早就说过了"},
 			{Source: entry.SrcAsk, Ref: "asks/1128", Day: "2026-11-28", Who: entry.WhoSelf, Quote: "说过别再问了"},
-			{Source: entry.SrcAsk, Ref: "asks/1128", Day: "2026-11-28", Who: entry.WhoSelf, Quote: "重复同一张卡"},
+			{Source: entry.SrcAsk, Ref: "asks/1128", Day: "2026-11-28", Who: entry.WhoSelf, Quote: "重复问同一件事"},
 			{Source: entry.SrcAssistant, Ref: "chat/1203", Day: "2026-12-03", Who: entry.WhoSelf, Quote: "又来问一遍"},
 		},
 	}

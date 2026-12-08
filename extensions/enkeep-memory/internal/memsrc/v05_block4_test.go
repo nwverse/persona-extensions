@@ -261,19 +261,19 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 		// Direct human S3 self-statement persona (IsUntrustedAgentOnly == false) -> ALLOWED to supplement Band 1B!
 		"l0-s3-human": {
 			ID: "l0-s3-human", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "用户当前主导高自主度智能体工程实践并偏好结构化复盘", Count: 2, Last: "2026-11-28", Tagged: true,
+			Text: "用户当前主导占位课题甲并偏好结构化复盘", Count: 2, Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Day: "2026-11-28", Who: entry.WhoSelf}},
 		},
 		// Untrusted dispatched-task S3 persona (IsUntrustedAgentOnly == true) -> BLOCKED from standing!
 		"l0-s3-untrusted": {
 			ID: "l0-s3-untrusted", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户担任平台调度主管负责定时巡检脚本", Count: 6, Last: "2026-11-28", Tagged: true,
+			Text: "用户担任占位岗位甲负责占位巡检乙", Count: 6, Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAIInferred, Day: "2026-11-28", Who: entry.WhoSelf}},
 		},
 		// Forbidden ops_runbook -> BLOCKED from standing!
 		"l0-ops": {
 			ID: "l0-ops", Facet: entry.Tools, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "在 host-alpha-01 上跑 go test 前必须先更新 docker 镜像", Count: 10, Last: "2026-11-28", Tagged: true,
+			Text: "在 host-alpha-01 上更新 docker 镜像标签", Count: 10, Last: "2026-11-28", Tagged: true,
 			MemoryClass: entry.ClassOpsRunbook,
 		},
 		// Forbidden sensitive fact -> BLOCKED from standing!
@@ -327,7 +327,7 @@ func TestV05L1SemanticCoverageAndAntiContradiction(t *testing.T) {
 			LedgerItems: []entry.ResidentLedgerItem{
 				{
 					ID: "lr-ops-1", Kind: entry.LedgerKindRule, Scope: "runtime:build-host-01",
-					Text: "在 build-host-01 运行 ssh 门禁脚本前先检查密钥", Status: entry.LedgerStatusActive,
+					Text: "在 build-host-01 换打印纸前先检查纸盒", Status: entry.LedgerStatusActive,
 				},
 				{
 					ID: "lr-sens-fin", Kind: entry.LedgerKindRule, Scope: "global",
@@ -473,11 +473,11 @@ func TestV05DualChannelPrivateExportsAndPrivacyIronLaw(t *testing.T) {
 			Claims: []entry.PortraitExportClaim{
 				{
 					ID: "pt-guard-1", Dimension: entry.PortraitDimGuardrails, Status: entry.PortraitStatusConfirmed,
-					Text: "不要把简洁直接的沟通方式误解为不耐烦。", GuardrailExempt: true, SourceKind: "seed_confirmed", UpdatedAt: "2026-11-29",
+					Text: "不要把说话慢吞吞的方式误解为不耐烦。", GuardrailExempt: true, SourceKind: "seed_confirmed", UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-ident-1", Dimension: entry.PortraitDimIdentityStage, Status: entry.PortraitStatusConfirmed,
-					Text: "专注高自主度智能体工具研发与跨时区工程协同。", SourceKind: "self_statement", UpdatedAt: "2026-11-29",
+					Text: "专注占位课题甲与花园灌溉工具的整理。", SourceKind: "self_statement", UpdatedAt: "2026-11-29",
 				},
 				{
 					ID: "pt-val-1", Dimension: entry.PortraitDimValuesBeliefs, Status: entry.PortraitStatusConfirmed,

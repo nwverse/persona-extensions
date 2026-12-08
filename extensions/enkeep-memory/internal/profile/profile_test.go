@@ -40,7 +40,7 @@ func sampleState() *store.State {
 			},
 			"e-tool": {
 				ID: "e-tool", Facet: entry.Tools, Grain: entry.Class, Object: "host-a",
-				Text: "在 host-a 上运行全量测试，不在本机跑", Status: entry.Stable, Count: 4, Kinds: []string{"S3"}, Last: "2026-11-22", Tagged: true, Origin: entry.Behavior,
+				Text: "在图书馆后台整理借阅卡片，不在前台做", Status: entry.Stable, Count: 4, Kinds: []string{"S3"}, Last: "2026-11-22", Tagged: true, Origin: entry.Behavior,
 			},
 			"e-judge": {
 				ID: "e-judge", Facet: entry.Judgement, Grain: entry.Abstract,
@@ -182,7 +182,7 @@ func TestRefreshSaveLoadAndModelFallback(t *testing.T) {
 
 	// 1. Model synthesis succeeds and never sees sensitive text.
 	fm := &fakeModel{
-		resp: `{"overview":"注重结论先行与灰度回滚的工程师，当前推进 project-x 稳定性治理。","sections":{"interaction":"先给结论再展开。","tools":"全量测试放 host-a。"}}`,
+		resp: `{"overview":"注重结论先行与小步试做的占位岗位甲，当前推进 project-x 稳定性治理。","sections":{"interaction":"先给结论再展开。","tools":"借阅卡片在后台整理。"}}`,
 	}
 	sum, err := Refresh(context.Background(), st, dir, Options{Model: fm, Tier: model.Small, Lang: "zh-Hans", Day: "2026-11-23", Now: now})
 	if err != nil {
@@ -302,8 +302,8 @@ func TestV04ProfileExcludesS3S6AndIsolatesWorkRulesFromSensitive(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"s3-sup": {
 			ID: "s3-sup", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户担任某平台自动调度主管", Count: 5, Last: "2026-11-24", Tagged: true,
-			Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "平台主管"}},
+			Text: "用户担任占位岗位甲的总负责人", Count: 5, Last: "2026-11-24", Tagged: true,
+			Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-24", Who: entry.WhoSelf, Quote: "占位岗位甲"}},
 		},
 		"s6-note": {
 			ID: "s6-note", Facet: entry.Interaction, Origin: entry.OriginAssistantNote, Status: entry.Stable,
@@ -627,10 +627,10 @@ func TestV05WorkMethodSensitiveCleanupAndDirectHumanRelease(t *testing.T) {
 		},
 		"s3-dispatched": {
 			ID: "s3-dispatched", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户担任平台自动派活总控", Count: 5, Last: "2026-11-28", Tagged: true,
+			Text: "用户担任占位组乙的总负责人", Count: 5, Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAgent, Ref: "agents/host-a/ses-2", Day: "2026-11-28",
-				Who: entry.WhoSelf, Role: "user", Quote: "派活模板",
+				Who: entry.WhoSelf, Role: "user", Quote: "占位模板",
 				SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAutomatedDispatch,
 			}},
 		},
@@ -666,8 +666,8 @@ func TestV05ProfileSynthScriptContaminationRetryAndFallback(t *testing.T) {
 	t.Run("retry succeeds with clean Chinese", func(t *testing.T) {
 		fm := &seqProfileModel{
 			resps: []string{
-				`{"overview":"用户偏好在 host-a 跑测试，不област混用本地环境。","sections":{"tools":"不在本机跑测试。"},"recent":[]}`,
-				`{"overview":"用户偏好结论先行并在远端专用环境运行完整测试。","sections":{"tools":"全量测试统一放到 host-a 执行。"},"recent":[]}`,
+				`{"overview":"用户偏好在后台整理卡片，不област占用前台。","sections":{"tools":"不在前台整理卡片。"},"recent":[]}`,
+				`{"overview":"用户偏好结论先行并在图书馆后台整理借阅卡片。","sections":{"tools":"借阅卡片统一放到后台整理。"},"recent":[]}`,
 			},
 		}
 		sum, err := Refresh(context.Background(), sampleState(), t.TempDir(), Options{Model: fm, Lang: "zh-Hans", Now: now})

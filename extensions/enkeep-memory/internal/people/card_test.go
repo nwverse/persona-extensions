@@ -257,7 +257,7 @@ func TestCardFiltersEphemeralHRNoiseAndConsumesGraphMerges(t *testing.T) {
 	}
 	in.Entries["p2-fact"] = &entry.Entry{
 		ID: "p2-fact", Facet: entry.People, Grain: entry.Class, Person: "person:p2", Part: entry.PartFact, Type: "role",
-		Text: "负责 Alpha 核心服务架构", Count: 2, First: "2026-11-01", Last: "2026-11-15",
+		Text: "负责 Alpha 社区的周末市集", Count: 2, First: "2026-11-01", Last: "2026-11-15",
 	}
 
 	c := BuildCard(in, "person:p2")
@@ -298,12 +298,12 @@ func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 		// First-hand fact filed under primary ID (spoken by p1 themself, even with AuthReportedByOther from speaker.Resolve).
 		"f-own": {
 			ID: "f-own", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
-			Part: entry.PartFact, Type: "role", Text: "负责 project-x 核心存储链路架构演进", Count: 3,
+			Part: entry.PartFact, Type: "role", Text: "负责 project-x 社区花园的浇水排班", Count: 3,
 			First: "2026-11-01", Last: "2026-11-25",
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-25", N: 2,
 				Who: "person:p1", Speaker: "person-alpha", Authority: entry.AuthReportedByOther, ReportedBy: "person-alpha",
-				Quote: "核心存储链路这边我来盯",
+				Quote: "社区花园这边我来盯",
 			}},
 		},
 		// Fact filed under bound alias ("甲代号") reported by third party person-beta via AuthReportedByOther + ReportedBy!
@@ -359,7 +359,7 @@ func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 		"ps-1": {
 			ID: "ps-1", Facet: entry.People, Grain: entry.Abstract, Person: "person:p1",
 			Part: PartPortraitSummary, Inferred: true, Type: "portrait_summary",
-			Text: "project-x 核心存储链路负责人，与用户在评测体系升级上有共同关注。拍板看重利用率与回滚预案，提方案先给问题定义与备选更容易对齐。",
+			Text: "project-x 社区花园浇水排班负责人，与用户在评测体系升级上有共同关注。拍板看重利用率与回滚预案，提方案先给问题定义与备选更容易对齐。",
 		},
 	}
 

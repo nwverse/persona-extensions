@@ -109,7 +109,7 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 				Status: entry.Stable,
 				Origin: entry.Behavior,
 				Object: "build-node-01",
-				Text:   "build-node-01 hosts the dedicated Linux compile runner for release checks.",
+				Text:   "build-node-01 hosts the shared label printer for the front desk.",
 				Count:  4,
 				First:  "2026-10-05",
 				Last:   "2026-11-12",
@@ -157,7 +157,7 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 	if !strings.Contains(v06Out, "Never upgrade OS packages on build-node-01") {
 		t.Fatalf("v06 mode must retain entity-anchored Tools/env_procedure rule from recall.Search:\n%s", v06Out)
 	}
-	if !strings.Contains(v06Out, "dedicated Linux compile runner") {
+	if !strings.Contains(v06Out, "shared label printer") {
 		t.Fatalf("v06 mode must retain World entity fact in Tier 2:\n%s", v06Out)
 	}
 	if !strings.Contains(v06Out, "[实体骨架]") {
@@ -168,7 +168,7 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 	}
 	// Verify 4-tier ordering: Tier 1 entity rule appears before Tier 2 World fact, which appears before Tier 3 skeleton.
 	iRule := strings.Index(v06Out, "Never upgrade OS packages")
-	iFact := strings.Index(v06Out, "dedicated Linux compile runner")
+	iFact := strings.Index(v06Out, "shared label printer")
 	iSkel := strings.Index(v06Out, "[实体骨架]")
 	if !(iRule >= 0 && iFact > iRule && iSkel > iFact) {
 		t.Fatalf("v06 4-tier entity slot ordering violated (rule=%d fact=%d skel=%d):\n%s", iRule, iFact, iSkel, v06Out)

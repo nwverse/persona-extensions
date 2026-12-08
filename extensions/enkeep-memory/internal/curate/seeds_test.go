@@ -187,7 +187,7 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 				ID:           "pn-1",
 				Kind:         "person_note",
 				TargetPerson: "Lumen Mockel",
-				Text:         "擅长前端架构评审，沟通偏好直接给结论",
+				Text:         "擅长辨认庭院花草，沟通偏好直接给结论",
 				TrustLevel:   entry.SeedTrustUserConfirmed,
 				Confirmed:    "2026-11-01",
 			},
