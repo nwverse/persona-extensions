@@ -686,6 +686,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	}
 
 	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	fixedNow := func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
 	runPage := func(claimsMode string, wireOn bool, caps []string) (memsrc.Result, memsrc.Counts) {
 		t.Helper()
 		a := newApp()
@@ -695,7 +696,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		cfg := curate.Defaults()
 		cfg.ClaimsRead = claimsMode
 		cfg.WireApplicability = wireOn
-		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}, Now: fixedNow}
 		a.c.Publish()
 		res, counts, err := a.memoryPageCtx(context.Background(), memsrc.Params{
 			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-10",
@@ -706,41 +707,52 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		return res, counts
 	}
 
-	// Baseline: all off -> no where/who/when triples.
-	baseRes, _ := runPage(curate.ClaimsReadOff, false, nil)
-	baseJSON, err := json.Marshal(baseRes)
-	if err != nil {
-		t.Fatalf("marshal baseline: %v", err)
-	}
-	for _, ent := range baseRes.Entries {
-		if ent.Where != nil || ent.Who != nil || ent.When != nil {
-			t.Fatalf("baseline must omit wire applicability triples, got %+v", ent)
-		}
-	}
+	// Hand-written full JSON literal baseline (matching main 6a9eca7b byte-for-byte,
+	// including profile:overview and profile:interaction with zero profile skips).
+	const wantBaseJSON = `{"entries":[` +
+		`{"id":"synth-wa-global","text":"Keep terracotta pots stacked by diameter","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["Keep","terracotta","pots","stacked","diameter"]},` +
+		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Keep terracotta pots stacked by diameter。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
+		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Keep terracotta pots stacked by diameter；Latch roof vents before evening misting。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","project-greenhouse"]},` +
+		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting 原话：「Latch roof vents before evening misting」（2026-12-01）","facet":"interaction","status":"active","rank":750,"subjects":["project-greenhouse","scope:project:project-greenhouse"]}` +
+		`],"tagged":true,"has_more":false}`
 
-	// Under claims_read=off or shadow, output MUST remain byte-identical to baseline
-	// even when wire_applicability=on and Hub advertises full capabilities.
+	// Under claims_read=off (wire off or on) and claims_read=shadow (wire on + full caps),
+	// output MUST match the hand-written full literal byte-for-byte with zero wire triples.
 	for _, tc := range []struct {
 		name       string
 		claimsMode string
 		wireOn     bool
 		caps       []string
 	}{
+		{"claims_off_wire_off_caps_nil", curate.ClaimsReadOff, false, nil},
 		{"claims_off_wire_on_caps_on", curate.ClaimsReadOff, true, fullCaps},
 		{"claims_shadow_wire_on_caps_on", curate.ClaimsReadShadow, true, fullCaps},
 	} {
 		gotRes, _ := runPage(tc.claimsMode, tc.wireOn, tc.caps)
-		gotJSON, _ := json.Marshal(gotRes)
-		if string(gotJSON) != string(baseJSON) {
-			t.Fatalf("%s must stay byte-identical to baseline:\ngot:  %s\nwant: %s", tc.name, gotJSON, baseJSON)
+		for _, ent := range gotRes.Entries {
+			if ent.Where != nil || ent.Who != nil || ent.When != nil {
+				t.Fatalf("%s must omit wire applicability triples, got %+v", tc.name, ent)
+			}
+		}
+		gotJSON, err := json.Marshal(gotRes)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.name, err)
+		}
+		if string(gotJSON) != wantBaseJSON {
+			t.Fatalf("%s must match hand-written baseline literal byte-for-byte:\ngot:  %s\nwant: %s", tc.name, gotJSON, wantBaseJSON)
 		}
 	}
 
 	// Under claims_read=on while wire triples cannot be delivered to Hub
 	// (wire_applicability=off OR Hub lacks memory_applicability capability):
 	// eGlobal carries a user-grade partial exclusion (NotHere project-compost)
-	// and MUST be omitted whole so user exclusions are never bypassed, while
-	// eProj (no user exclusion) remains emitted with zero wire triples.
+	// and MUST be omitted from BOTH curated entries AND synthesized profile:*
+	// items (no profile:* skips!), while eProj remains emitted with zero wire triples.
+	const wantOnNoWireJSON = `{"entries":[` +
+		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：Latch roof vents before evening misting。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
+		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Latch roof vents before evening misting。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction","project-greenhouse"]},` +
+		`{"id":"synth-wa-proj","text":"Latch roof vents before evening misting 原话：「Latch roof vents before evening misting」（2026-12-01）","facet":"interaction","status":"active","rank":750,"subjects":["project-greenhouse","scope:project:project-greenhouse"]}` +
+		`],"tagged":true,"has_more":false}`
 	for _, tc := range []struct {
 		name   string
 		wireOn bool
@@ -750,24 +762,24 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		{"claims_on_wire_on_caps_missing", true, nil},
 	} {
 		gotRes, _ := runPage(curate.ClaimsReadOn, tc.wireOn, tc.caps)
-		var gotCuratedIDs []string
 		for _, ent := range gotRes.Entries {
 			if ent.Where != nil || ent.Who != nil || ent.When != nil {
 				t.Fatalf("%s must not attach wire triples when wire delivery is unavailable: %+v", tc.name, ent)
 			}
-			if strings.HasPrefix(ent.ID, "profile:") {
-				continue
-			}
-			gotCuratedIDs = append(gotCuratedIDs, ent.ID)
 		}
-		wantIDs := []string{eProj.ID}
-		if !reflect.DeepEqual(gotCuratedIDs, wantIDs) {
-			t.Fatalf("%s emitted curated IDs = %v, want %v (eGlobal with user partial exclusion must be omitted)", tc.name, gotCuratedIDs, wantIDs)
+		gotJSON, err := json.Marshal(gotRes)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.name, err)
+		}
+		if string(gotJSON) != wantOnNoWireJSON {
+			t.Fatalf("%s JSON mismatch (eGlobal must be omitted from curated AND profile:* items):\ngot:  %s\nwant: %s", tc.name, gotJSON, wantOnNoWireJSON)
 		}
 	}
 
 	// All three gates satisfied on a single live app (no WireReader test stub):
-	// memory.entries really emits hand-written expected where/who/when triples.
+	// memory.entries really emits hand-written expected where/who/when triples
+	// for eGlobal and eProj, while synthesized profile:* summaries STILL exclude
+	// eGlobal because it carries a user-grade partial exclusion.
 	aLive := newApp()
 	t.Cleanup(aLive.Close)
 	aLive.dataDir = dir
@@ -775,7 +787,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	cfgLive := curate.Defaults()
 	cfgLive.ClaimsRead = curate.ClaimsReadOn
 	cfgLive.WireApplicability = true
-	aLive.c = &curate.Curator{St: st, Cfg: cfgLive, Loc: time.UTC, Live: &curate.Live{}}
+	aLive.c = &curate.Curator{St: st, Cfg: cfgLive, Loc: time.UTC, Live: &curate.Live{}, Now: fixedNow}
 	aLive.c.Publish()
 
 	liveRes, liveCounts, err := aLive.memoryPageCtx(context.Background(), memsrc.Params{
@@ -823,6 +835,12 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 		`{"mode":"unstated"}`,
 		`{"mode":"unstated"}`,
 	)
+	if got := byID["profile:overview"].Text; got != "用户侧写汇总（我是怎样的人）：Latch roof vents before evening misting。" {
+		t.Fatalf("wire-active profile:overview must still exclude eGlobal, got %q", got)
+	}
+	if got := byID["profile:interaction"].Text; got != "用户侧写·和AI交互：Latch roof vents before evening misting。" {
+		t.Fatalf("wire-active profile:interaction must still exclude eGlobal, got %q", got)
+	}
 
 	// Appending a second user-grade exclusion on disk without clearing caches
 	// must bust the wire pool cache via CorrectionsVersion and surface both

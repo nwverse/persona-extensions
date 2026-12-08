@@ -726,12 +726,12 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	coreSlot := &entry.Entry{
 		ID: "synth-frz-slot", Facet: entry.Persona, Type: "role", Kind: entry.KindState,
 		Status: entry.Stable, Origin: entry.SelfReport, Predicate: "self|career.level",
-		Text: "Senior Botanical Archivist", Choice: "Senior Botanical Archivist",
+		Text: "synthetic-level-a", Choice: "synthetic-level-a",
 		Count: 3, First: "2026-12-01", Last: "2026-12-05",
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcAssistant, Ref: "chats/synth-frz-slot", Day: "2026-12-01",
 			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
-			Role: "user", Who: entry.WhoSelf, Quote: "Senior Botanical Archivist",
+			Role: "user", Who: entry.WhoSelf, Quote: "synthetic-level-a",
 		}},
 	}
 	coreSlot.Claims = buildAppClaims(t, coreSlot,
@@ -833,11 +833,8 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	}
 	foundKeep := false
 	for _, ent := range resOnAfter.Entries {
-		if strings.HasPrefix(ent.ID, "profile:") {
-			continue
-		}
 		if ent.ID == rExcl.ID || strings.Contains(ent.Text, "Oil copper watering spouts monthly") {
-			t.Fatalf("same-day user exclusion under on did not take effect on W2 surface: leaked %+v", ent)
+			t.Fatalf("same-day user exclusion under on did not take effect on W2 surface (including profile:*): leaked %+v", ent)
 		}
 		if ent.ID == rKeep.ID && strings.Contains(ent.Text, "Keep potting bench swept at dusk") {
 			foundKeep = true
@@ -869,7 +866,7 @@ func TestAppW2DurableFreezeClaimsReadSameDayBreakAndRollbackLiteral(t *testing.T
 	}
 	for _, wantSub := range []string{
 		`"id":"w2:selfcard:career.level"`,
-		`Senior Botanical Archivist`,
+		`synthetic-level-a`,
 		`Keep potting bench swept at dusk`,
 		`Oil copper watering spouts monthly`,
 	} {
@@ -949,53 +946,40 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 
 	offRes, offB := run(curate.ClaimsReadOff)
 	shadowRes, shadowB := run(curate.ClaimsReadShadow)
-	if string(shadowB) != string(offB) {
-		t.Fatalf("shadow memory.entries diverged from off:\nshadow: %s\noff:    %s", shadowB, offB)
+	// Hand-written full JSON literal covering ALL emitted entries (curated AND
+	// profile:overview / profile:interaction, zero profile:* skips) and zero wire
+	// applicability fields. Both off and shadow MUST match byte-for-byte.
+	const wantShadowLiteralJSON = `{"entries":[` +
+		`{"id":"synth-r8-excl","text":"Dry lavender bundles in the attic","facet":"interaction","status":"active","standing":true,"rank":989,"subjects":["Dry","lavender","bundles","attic"]},` +
+		`{"id":"synth-r8-keep","text":"Store garden twine in cedar boxes","facet":"interaction","status":"active","standing":true,"rank":988,"subjects":["Store","garden","twine","cedar","boxes"]},` +
+		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：和 AI 协作：Dry lavender bundles in the attic。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
+		`{"id":"profile:interaction","text":"用户侧写·和AI交互：Dry lavender bundles in the attic；Store garden twine in cedar boxes。","facet":"interaction","status":"active","rank":990,"subjects":["用户侧写","和AI交互","偏好","规矩","interaction"]}` +
+		`],"tagged":true,"has_more":false}`
+	if string(offB) != wantShadowLiteralJSON {
+		t.Fatalf("off memory.entries diverged from hand-written full literal:\ngot:  %s\nwant: %s", offB, wantShadowLiteralJSON)
 	}
-	// Hand-written literal check on shadow result: both curated entries appear
-	// with exact IDs, exact body text, and zero wire applicability fields.
-	curatedEntries := func(res memsrc.Result) []memsrc.Entry {
-		var out []memsrc.Entry
-		for _, ent := range res.Entries {
-			if strings.HasPrefix(ent.ID, "profile:") {
-				continue
-			}
-			out = append(out, ent)
-		}
-		return out
+	if string(shadowB) != wantShadowLiteralJSON {
+		t.Fatalf("shadow memory.entries diverged from hand-written full literal:\ngot:  %s\nwant: %s", shadowB, wantShadowLiteralJSON)
 	}
-	offCurated := curatedEntries(offRes)
-	shadowCurated := curatedEntries(shadowRes)
-	gotByID := map[string]string{}
-	for _, ent := range shadowCurated {
+	for _, ent := range append(offRes.Entries, shadowRes.Entries...) {
 		if ent.Where != nil || ent.Who != nil || ent.When != nil {
-			t.Fatalf("shadow must not attach wire triples: %+v", ent)
-		}
-		gotByID[ent.ID] = ent.Text
-	}
-	wantTexts := map[string]string{
-		"synth-r8-keep": "Store garden twine in cedar boxes",
-		"synth-r8-excl": "Dry lavender bundles in the attic",
-	}
-	if len(offCurated) != 2 || len(shadowCurated) != 2 {
-		t.Fatalf("expected 2 curated entries in off (%d) and shadow (%d)", len(offCurated), len(shadowCurated))
-	}
-	for id, wantSub := range wantTexts {
-		if !strings.Contains(gotByID[id], wantSub) {
-			t.Fatalf("shadow entry %s text = %q, want substring %q", id, gotByID[id], wantSub)
+			t.Fatalf("off/shadow must not attach wire triples: %+v", ent)
 		}
 	}
-	// Positive control: under "on", BOTH curated entries are omitted (e1 excluded everywhere, e2 expired).
-	onRes, _ := run(curate.ClaimsReadOn)
-	if onCurated := curatedEntries(onRes); len(onCurated) != 0 {
-		t.Fatalf("positive control: claims_read=on must omit both e1 and e2, got %+v", onCurated)
+	// Positive control: under "on", BOTH curated entries AND synthesized profile:*
+	// entries backed by them are omitted (e1 excluded everywhere, e2 expired).
+	onRes, onB := run(curate.ClaimsReadOn)
+	if len(onRes.Entries) != 0 {
+		t.Fatalf("positive control: claims_read=on must omit all curated AND profile:* entries, got %s", onB)
 	}
 }
 
-// TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral verifies R8 across
-// the overview, rule-ledger, and portrait exit carriers: under shadow, every
-// carrier output is byte-identical to off and matches hand-written literals
-// even when the backing entry carries a user exclusion that takes effect under on.
+// TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral verifies shadow mode
+// across overview, rule-ledger, and portrait exit carriers on BOTH the production
+// default UnifiedLine=false path AND UnifiedLine=true: under off and shadow,
+// every carrier output and the combined HubPageWith page match full hand-written
+// JSON literals byte-for-byte even when the backing entry carries a user
+// exclusion that takes effect under on.
 func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 	t.Setenv(curate.ClaimsReadEnv, "")
 	dir := t.TempDir()
@@ -1066,66 +1050,376 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 		}},
 	}
 
-	runCarriers := func(mode string) ([]byte, []byte, []byte, memsrc.Result) {
+	const wantPortraitJSON = `{"generated_at":"2026-12-15T00:00:00Z","data_through":"2026-12-15","claims":[{"id":"pc:synth-lop","dimension":"identity_stage","text":"Label ceramic seed jars by harvest year","status":"confirmed","source_kind":"self_statement","confidence":"high","evidence_ids":["synth-lop-back"],"subjects":["我的画像","身份与转型处境","identity_stage"],"updated_at":"2026-12-10"}]}`
+	const wantLedgerJSON = `[{"id":"lr:synth-lop","kind":"rule","text":"Label ceramic seed jars by harvest year","status":"active","evidence_count":3,"covered_ids":["synth-lop-back"],"last_evidence_at":"2026-12-10","standing_disqualified":true,"rank_score":0.38333333333333336,"memory_class_v06":"workflow_policy"}]`
+
+	for _, tc := range []struct {
+		name         string
+		unified      bool
+		wantOvJSON   string
+		wantPageJSON string
+	}{
+		{
+			name:    "default_unified_false",
+			unified: false,
+			wantOvJSON: `[{"Entry":{"id":"ov:pattern:synth-lop","text":"跨事模式（和 AI 打交道）：Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},"Last":"","Score":30,"Kind":"rules","Evidence":["synth-lop-back"],"L1Kind":"principle","Hard":false,"Polarity":"","Dimension":"","Group":"","Quotes":0,"Body":"Label ceramic seed jars by harvest year","Suffix":"","CoveredIDs":["synth-lop-back"],"Prefix":"","Situation":"","Exception":"","Poles":null,"ViolationCount":0,"GuardrailExempt":false,"LedgerItems":null,"Portrait":null,"PersonPortraits":null,"RejectedLineages":null}]`,
+			wantPageJSON: `{"entries":[` +
+				`{"id":"pc:synth-lop","text":"[画]Label ceramic seed jars by harvest year","facet":"persona","status":"active","standing":true,"rank":989,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
+				`{"id":"portrait:identity_stage","text":"我的画像·身份与转型处境：Label ceramic seed jars by harvest year。","facet":"persona","status":"active","rank":985,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
+				`{"id":"ov:pattern:synth-lop","text":"跨事模式（和 AI 打交道）：Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},` +
+				`{"id":"lr:synth-lop","text":"Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":910,"subjects":["Label","ceramic","seed","jars","harvest","year"]},` +
+				`{"id":"synth-lop-back","text":"Label ceramic seed jars by harvest year 原话：「Label ceramic seed jars by harvest year」（2026-12-01）","facet":"interaction","status":"active","rank":820,"subjects":["Label","ceramic","seed","jars","harvest","year"]}` +
+				`],"tagged":true,"has_more":false}`,
+		},
+		{
+			name:    "unified_true",
+			unified: true,
+			wantOvJSON: `[{"Entry":{"id":"ov:pattern:synth-lop","text":"Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},"Last":"","Score":30,"Kind":"rules","Evidence":["synth-lop-back"],"L1Kind":"principle","Hard":false,"Polarity":"","Dimension":"","Group":"","Quotes":0,"Body":"Label ceramic seed jars by harvest year","Suffix":"","CoveredIDs":["synth-lop-back"],"Prefix":"跨事模式（和 AI 打交道）：","Situation":"","Exception":"","Poles":null,"ViolationCount":0,"GuardrailExempt":false,"LedgerItems":null,"Portrait":null,"PersonPortraits":null,"RejectedLineages":null}]`,
+			wantPageJSON: `{"entries":[` +
+				`{"id":"pc:synth-lop","text":"[画]Label ceramic seed jars by harvest year","facet":"persona","status":"active","standing":true,"rank":989,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
+				`{"id":"portrait:identity_stage","text":"我的画像·身份与转型处境：Label ceramic seed jars by harvest year。","facet":"persona","status":"active","rank":985,"subjects":["我的画像","我是谁","身份","处境","关于我","portrait","identity","身份与转型处境","identity_stage"]},` +
+				`{"id":"ov:pattern:synth-lop","text":"跨事模式（和 AI 打交道）：Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":950,"subjects":["Label","ceramic","seed","jars","harvest","year"]},` +
+				`{"id":"lr:synth-lop","text":"Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":910,"subjects":["Label","ceramic","seed","jars","harvest","year"]},` +
+				`{"id":"synth-lop-back","text":"Label ceramic seed jars by harvest year","facet":"interaction","status":"active","rank":820,"subjects":["Label","ceramic","seed","jars","harvest","year"]}` +
+				`],"tagged":true,"has_more":false}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCarriers := func(mode string) ([]byte, []byte, []byte, []byte) {
+				t.Helper()
+				memsrc.ClearPagePoolCache()
+				in := buildSharedClaimsInput(st.S, dir, mode, nil, nil, false)
+				ovOut := overview.ExitsWithOptions(st.S, ovState, overview.ExitOptions{
+					UnifiedLine: tc.unified, ClaimsCtx: in.Base, ClaimsSource: in.Source,
+				})
+				ledOut := ledState.ExportResidentWithOptions(st.S, "2026-12-15", ledger.Policy{}, ledger.ExportOptions{
+					UnifiedLine: tc.unified, ClaimsCtx: in.Base, ClaimsSource: in.Source,
+				})
+				ptOut := pt.ExportViewWithOptions(st.S, portrait.ExportOptions{
+					UnifiedLine: tc.unified, ClaimsCtx: in.Base, ClaimsSource: in.Source,
+				})
+				extras := append([]memsrc.Extra{}, ovOut...)
+				extras = append(extras, memsrc.Extra{LedgerItems: ledOut, Portrait: &ptOut})
+				res, _, err := memsrc.HubPageWith(st.S, nil, extras, memsrc.Params{
+					Contribution: memorySourceID, Limit: 50, ResidentBytes: 8192, AsOfDay: "2026-12-15",
+					UnifiedLine: tc.unified, ClaimsSource: in.Source,
+				})
+				if err != nil {
+					t.Fatalf("HubPageWith(%s): %v", mode, err)
+				}
+				bOv, _ := json.Marshal(ovOut)
+				bLed, _ := json.Marshal(ledOut)
+				bPt, _ := json.Marshal(ptOut)
+				bPage, _ := json.Marshal(res)
+				return bOv, bLed, bPt, bPage
+			}
+
+			ovOff, ledOff, ptOff, pageOff := runCarriers(curate.ClaimsReadOff)
+			ovShadow, ledShadow, ptShadow, pageShadow := runCarriers(curate.ClaimsReadShadow)
+
+			for label, pair := range map[string][3]string{
+				"overview": {string(ovOff), string(ovShadow), tc.wantOvJSON},
+				"ledger":   {string(ledOff), string(ledShadow), wantLedgerJSON},
+				"portrait": {string(ptOff), string(ptShadow), wantPortraitJSON},
+				"page":     {string(pageOff), string(pageShadow), tc.wantPageJSON},
+			} {
+				if pair[0] != pair[2] {
+					t.Fatalf("%s off diverged from hand-written literal:\ngot:  %s\nwant: %s", label, pair[0], pair[2])
+				}
+				if pair[1] != pair[2] {
+					t.Fatalf("%s shadow diverged from hand-written literal:\ngot:  %s\nwant: %s", label, pair[1], pair[2])
+				}
+			}
+
+			// Positive control: under "on", HubPageWith filters out the excluded
+			// backing entry across curated, overview, ledger, and portrait items.
+			_, _, _, pageOn := runCarriers(curate.ClaimsReadOn)
+			const wantOnEmptyPage = `{"entries":[],"tagged":true,"has_more":false}`
+			if string(pageOn) != wantOnEmptyPage {
+				t.Fatalf("positive control: claims_read=on page mismatch:\ngot:  %s\nwant: %s", pageOn, wantOnEmptyPage)
+			}
+		})
+	}
+}
+
+// TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral
+// verifies that under claims_read=on (regardless of wire_applicability),
+// portrait:overview filters sentence-by-sentence when BioSentences is populated
+// (keeping user_edited claims, dropping claims backed by excluded entries or
+// untraceable empty-EvidenceIDs claims), falls back to omitting the whole
+// paragraph when BioSentences is empty and any confirmed general claim is
+// excluded, and filters portrait:<dim> claims point-by-point; under off and
+// shadow, outputs stay byte-identical to exact hand-written literals.
+func TestPortraitOverviewAndDimClaimsReadSynthesisFilteringAndOffShadowLiteral(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eKeep := synthGlobalRule(t, "synth-pt-keep", "Prefers morning pruning schedules", nil)
+	eExcl := synthGlobalRule(t, "synth-pt-excl", "Avoids peat moss in compost beds", nil)
+	st.S.Entries[eKeep.ID] = eKeep
+	st.S.Entries[eExcl.ID] = eExcl
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	evExcl := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: eExcl.ID, Dimension: settle.CorrectionDimensionPlace,
+		Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-pt", Day: "2026-12-02", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evExcl}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("sentence_level_bio_sentences", func(t *testing.T) {
+		pt := &portrait.Portrait{
+			Version:     portrait.CurrentVersion,
+			GeneratedAt: "2026-12-15T00:00:00Z",
+			DataThrough: "2026-12-15",
+			BioOverview: "Prefers morning pruning schedules. Avoids peat moss in compost beds. User authored garden note. Untraceable model bio line.",
+			BioSentences: []portrait.BioSentence{
+				{Text: "Prefers morning pruning schedules.", ClaimIDs: []string{"pc:keep"}},
+				{Text: "Avoids peat moss in compost beds.", ClaimIDs: []string{"pc:excl"}},
+				{Text: "User authored garden note.", ClaimIDs: []string{"pc:user"}},
+				{Text: "Untraceable model bio line.", ClaimIDs: []string{"pc:untrace"}},
+			},
+			Sections: []portrait.DimensionSection{{
+				Dimension: entry.PortraitDimIdentityStage,
+				Group:     portrait.GroupGeneral,
+				Claims: []portrait.PortraitClaim{
+					{ID: "pc:keep", Dimension: entry.PortraitDimIdentityStage, Text: "Prefers morning pruning schedules", Status: entry.PortraitStatusConfirmed, SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh, EvidenceIDs: []string{eKeep.ID}, UpdatedAt: "2026-12-10"},
+					{ID: "pc:excl", Dimension: entry.PortraitDimIdentityStage, Text: "Avoids peat moss in compost beds", Status: entry.PortraitStatusConfirmed, SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh, EvidenceIDs: []string{eExcl.ID}, UpdatedAt: "2026-12-10"},
+					{ID: "pc:user", Dimension: entry.PortraitDimIdentityStage, Text: "User authored garden note", Status: entry.PortraitStatusConfirmed, SourceKind: portrait.SourceUserEdited, Confidence: portrait.ConfidenceHigh, UpdatedAt: "2026-12-10"},
+					{ID: "pc:untrace", Dimension: entry.PortraitDimIdentityStage, Text: "Untraceable model bio line", Status: entry.PortraitStatusConfirmed, SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh, UpdatedAt: "2026-12-10"},
+				},
+			}},
+		}
+		pv := pt.ExportView()
+		runMode := func(mode string, wireOn bool) map[string]string {
+			memsrc.ClearPagePoolCache()
+			in := buildSharedClaimsInput(st.S, dir, mode, nil, nil, false)
+			in.Source.KnownProjects = []string{"project-compost"}
+			res, _, err := memsrc.HubPageWith(st.S, nil, []memsrc.Extra{{Portrait: &pv}}, memsrc.Params{
+				Contribution:      memorySourceID,
+				Limit:             50,
+				ResidentBytes:     4096,
+				AsOfDay:           "2026-12-15",
+				ClaimsSource:      in.Source,
+				WireApplicability: wireOn,
+				WireSource:        in.Source,
+			})
+			if err != nil {
+				t.Fatalf("HubPageWith(%s, wire=%v): %v", mode, wireOn, err)
+			}
+			got := map[string]string{}
+			for _, ent := range res.Entries {
+				if strings.HasPrefix(ent.ID, "portrait:") {
+					got[ent.ID] = ent.Text
+				}
+			}
+			return got
+		}
+
+		wantOff := map[string]string{
+			"portrait:overview":       "我的画像总览：Prefers morning pruning schedules. Avoids peat moss in compost beds. User authored garden note. Untraceable model bio line.",
+			"portrait:identity_stage": "我的画像·身份与转型处境：Prefers morning pruning schedules；Avoids peat moss in compost beds；User authored garden note；Untraceable model bio line。",
+		}
+		if gotOff := runMode(curate.ClaimsReadOff, false); !reflect.DeepEqual(gotOff, wantOff) {
+			t.Fatalf("off portrait mismatch:\n got=%+v\nwant=%+v", gotOff, wantOff)
+		}
+		if gotShadow := runMode(curate.ClaimsReadShadow, false); !reflect.DeepEqual(gotShadow, wantOff) {
+			t.Fatalf("shadow portrait mismatch:\n got=%+v\nwant=%+v", gotShadow, wantOff)
+		}
+
+		// Under claims_read=on (BOTH wire=false and wire=true): excluded claim AND
+		// untraceable non-user claim drop; kept claim AND user_edited claim survive.
+		wantOn := map[string]string{
+			"portrait:overview":       "我的画像总览：Prefers morning pruning schedules. User authored garden note.",
+			"portrait:identity_stage": "我的画像·身份与转型处境：Prefers morning pruning schedules；User authored garden note。",
+		}
+		for _, wireOn := range []bool{false, true} {
+			if gotOn := runMode(curate.ClaimsReadOn, wireOn); !reflect.DeepEqual(gotOn, wantOn) {
+				t.Fatalf("on(wire=%v) portrait mismatch:\n got=%+v\nwant=%+v", wireOn, gotOn, wantOn)
+			}
+		}
+	})
+
+	t.Run("paragraph_fallback_without_bio_sentences", func(t *testing.T) {
+		pt := &portrait.Portrait{
+			Version:     portrait.CurrentVersion,
+			GeneratedAt: "2026-12-15T00:00:00Z",
+			DataThrough: "2026-12-15",
+			BioOverview: "Combined paragraph mixing excluded compost rule.",
+			Sections: []portrait.DimensionSection{{
+				Dimension: entry.PortraitDimIdentityStage,
+				Group:     portrait.GroupGeneral,
+				Claims: []portrait.PortraitClaim{
+					{ID: "pc:keep2", Dimension: entry.PortraitDimIdentityStage, Text: "Prefers morning pruning schedules", Status: entry.PortraitStatusConfirmed, SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh, EvidenceIDs: []string{eKeep.ID}, UpdatedAt: "2026-12-10"},
+					{ID: "pc:excl2", Dimension: entry.PortraitDimIdentityStage, Text: "Avoids peat moss in compost beds", Status: entry.PortraitStatusConfirmed, SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh, EvidenceIDs: []string{eExcl.ID}, UpdatedAt: "2026-12-10"},
+				},
+			}},
+		}
+		pv := pt.ExportView()
+		runOverview := func(mode string, wireOn bool) (string, bool) {
+			memsrc.ClearPagePoolCache()
+			in := buildSharedClaimsInput(st.S, dir, mode, nil, nil, false)
+			in.Source.KnownProjects = []string{"project-compost"}
+			res, _, err := memsrc.HubPageWith(st.S, nil, []memsrc.Extra{{Portrait: &pv}}, memsrc.Params{
+				Contribution:      memorySourceID,
+				Limit:             50,
+				ResidentBytes:     4096,
+				AsOfDay:           "2026-12-15",
+				ClaimsSource:      in.Source,
+				WireApplicability: wireOn,
+				WireSource:        in.Source,
+			})
+			if err != nil {
+				t.Fatalf("HubPageWith(%s, wire=%v): %v", mode, wireOn, err)
+			}
+			for _, ent := range res.Entries {
+				if ent.ID == "portrait:overview" {
+					return ent.Text, true
+				}
+			}
+			return "", false
+		}
+
+		const wantOffText = "我的画像总览：Combined paragraph mixing excluded compost rule."
+		if txt, ok := runOverview(curate.ClaimsReadOff, false); !ok || txt != wantOffText {
+			t.Fatalf("off portrait:overview = (%q, %v), want (%q, true)", txt, ok, wantOffText)
+		}
+		if txt, ok := runOverview(curate.ClaimsReadShadow, false); !ok || txt != wantOffText {
+			t.Fatalf("shadow portrait:overview = (%q, %v), want (%q, true)", txt, ok, wantOffText)
+		}
+		for _, wireOn := range []bool{false, true} {
+			if txt, ok := runOverview(curate.ClaimsReadOn, wireOn); ok {
+				t.Fatalf("on(wire=%v): untraced portrait:overview over general dim with excluded claim leaked: %q", wireOn, txt)
+			}
+		}
+	})
+}
+
+// TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral
+// verifies that under claims_read=on (regardless of wire_applicability),
+// any self-fact entry carrying a user-grade partial exclusion MUST NOT enter a
+// W2 self-card slot; under off and shadow, both slots emit byte-identically.
+func TestW2SelfCardSlotsOmitUserPartialExclusionUnderOnAndPreserveOffShadowLiteral(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	t.Setenv(curate.SelfcardAtlasEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainRow := entry.ClaimCoord{
+		S: entry.SrcAssistant, RK: "chats",
+		Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user",
+	}
+	makeSlot := func(id, pred, val string) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.Persona, Type: "role", Kind: entry.KindState,
+			Status: entry.Stable, Origin: entry.SelfReport, Predicate: pred,
+			Text: val, Choice: val, Count: 3, First: "2026-12-01", Last: "2026-12-05",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-01",
+				SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+				Role: "user", Who: entry.WhoSelf, Quote: val,
+			}},
+		}
+		e.Claims = buildAppClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			[]entry.ClaimCoord{mainRow},
+		)
+		return e
+	}
+
+	slotKeep := makeSlot("synth-w2sc-keep", "self|career.level", "synthetic-level-keep")
+	slotExcl := makeSlot("synth-w2sc-excl", "self|loc.city", "synthetic-city-excl")
+	st.S.Entries[slotKeep.ID] = slotKeep
+	st.S.Entries[slotExcl.ID] = slotExcl
+	st.S.ActiveDays = []string{"2026-12-15"}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	evExcl := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+		Group: slotExcl.ID, Dimension: settle.CorrectionDimensionPlace,
+		Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		By:    settle.ApplicabilityByUser,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/u-w2sc", Day: "2026-12-02", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{evExcl}); err != nil {
+		t.Fatal(err)
+	}
+
+	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	runW2 := func(mode string, wireOn bool) (map[string]string, []byte) {
 		t.Helper()
 		memsrc.ClearPagePoolCache()
-		in := buildSharedClaimsInput(st.S, dir, mode, nil, nil, false)
-		ovOut := overview.ExitsWithOptions(st.S, ovState, overview.ExitOptions{
-			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
-		})
-		ledOut := ledState.ExportResidentWithOptions(st.S, "2026-12-15", ledger.Policy{}, ledger.ExportOptions{
-			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
-		})
-		ptOut := pt.ExportViewWithOptions(st.S, portrait.ExportOptions{
-			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
-		})
-		extras := append([]memsrc.Extra{}, ovOut...)
-		extras = append(extras, memsrc.Extra{LedgerItems: ledOut, Portrait: &ptOut})
-		res, _, err := memsrc.HubPageWith(st.S, nil, extras, memsrc.Params{
-			Contribution: memorySourceID, Limit: 50, ResidentBytes: 8192, AsOfDay: "2026-12-15",
-			UnifiedLine: true, ClaimsSource: in.Source,
+		a := newApp()
+		t.Cleanup(a.Close)
+		a.dataDir = dir
+		if wireOn {
+			a.setHubCapabilities(fullCaps)
+		}
+		cfg := curate.Defaults()
+		cfg.SelfcardAtlas = true
+		cfg.ClaimsRead = mode
+		cfg.WireApplicability = wireOn
+		a.c = &curate.Curator{
+			St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{},
+			Now: func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) },
+		}
+		a.c.Publish()
+		res, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-15",
 		})
 		if err != nil {
-			t.Fatalf("HubPageWith(%s): %v", mode, err)
+			t.Fatalf("memoryPageCtx(%s, wire=%v): %v", mode, wireOn, err)
 		}
-		bOv, _ := json.Marshal(ovOut)
-		bLed, _ := json.Marshal(ledOut)
-		bPt, _ := json.Marshal(ptOut)
-		return bOv, bLed, bPt, res
+		sc := map[string]string{}
+		for _, ent := range res.Entries {
+			if strings.HasPrefix(ent.ID, "w2:selfcard:") {
+				sc[ent.ID] = ent.Text
+			}
+		}
+		raw, _ := json.Marshal(res)
+		return sc, raw
 	}
 
-	ovOff, ledOff, ptOff, pageOff := runCarriers(curate.ClaimsReadOff)
-	ovShadow, ledShadow, ptShadow, pageShadow := runCarriers(curate.ClaimsReadShadow)
-	if string(ovOff) != string(ovShadow) {
-		t.Fatalf("overview shadow diverged from off:\nshadow: %s\noff:    %s", ovShadow, ovOff)
+	offSlots, offRaw := runW2(curate.ClaimsReadOff, false)
+	shadowSlots, shadowRaw := runW2(curate.ClaimsReadShadow, false)
+	if string(offRaw) != string(shadowRaw) {
+		t.Fatalf("shadow W2 diverged from off:\nshadow: %s\noff:    %s", shadowRaw, offRaw)
 	}
-	if string(ledOff) != string(ledShadow) {
-		t.Fatalf("ledger shadow diverged from off:\nshadow: %s\noff:    %s", ledShadow, ledOff)
+	if _, ok := offSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(offSlots["w2:selfcard:career.level"], "synthetic-level-keep") {
+		t.Fatalf("off self-card missing kept slot: %+v", offSlots)
 	}
-	if string(ptOff) != string(ptShadow) {
-		t.Fatalf("portrait shadow diverged from off:\nshadow: %s\noff:    %s", ptShadow, ptOff)
+	if _, ok := offSlots["w2:selfcard:loc.city"]; !ok || !strings.Contains(offSlots["w2:selfcard:loc.city"], "synthetic-city-excl") {
+		t.Fatalf("off self-card missing excluded slot baseline: %+v", offSlots)
 	}
-	bPageOff, _ := json.Marshal(pageOff)
-	bPageShadow, _ := json.Marshal(pageShadow)
-	if string(bPageOff) != string(bPageShadow) {
-		t.Fatalf("HubPageWith(ov+ledger+portrait) shadow diverged from off:\nshadow: %s\noff:    %s", bPageShadow, bPageOff)
-	}
-	for label, raw := range map[string]string{
-		"overview": string(ovShadow),
-		"ledger":   string(ledShadow),
-		"portrait": string(ptShadow),
-		"page":     string(bPageShadow),
-	} {
-		if !strings.Contains(raw, "Label ceramic seed jars by harvest year") {
-			t.Fatalf("%s shadow missing hand-written literal text: %s", label, raw)
-		}
+	if !reflect.DeepEqual(offSlots, shadowSlots) {
+		t.Fatalf("shadow self-card slots diverged from off: %+v vs %+v", shadowSlots, offSlots)
 	}
 
-	// Positive control: under "on", HubPageWith filters out the excluded backing
-	// entry across overview, ledger, and portrait items.
-	_, _, _, pageOn := runCarriers(curate.ClaimsReadOn)
-	bPageOn, _ := json.Marshal(pageOn)
-	if strings.Contains(string(bPageOn), "Label ceramic seed jars by harvest year") {
-		t.Fatalf("positive control: HubPageWith(ov+ledger+portrait) under claims_read=on did not filter excluded entry: %s", bPageOn)
+	// Under claims_read=on (BOTH wire=false and wire=true): slotExcl MUST NOT
+	// enter the W2 self-card, while slotKeep stays present.
+	for _, wireOn := range []bool{false, true} {
+		onSlots, _ := runW2(curate.ClaimsReadOn, wireOn)
+		if _, ok := onSlots["w2:selfcard:career.level"]; !ok || !strings.Contains(onSlots["w2:selfcard:career.level"], "synthetic-level-keep") {
+			t.Fatalf("on(wire=%v) self-card dropped unrelated slotKeep: %+v", wireOn, onSlots)
+		}
+		if txt, leaked := onSlots["w2:selfcard:loc.city"]; leaked {
+			t.Fatalf("on(wire=%v) self-card leaked user-partially-excluded slot loc.city: %q", wireOn, txt)
+		}
 	}
 }

@@ -350,6 +350,11 @@ func TestReadingFromEntriesResolvedDefaultGroupSplitSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.SetSeen(ev)
+	base := &entry.Entry{
+		ID: "synth-base", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
+		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic base rule.",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, Evidence: ev, Claims: c,
+	}
 	sibling := &entry.Entry{
 		ID: "synth-base-ap2", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Action,
 		Status: entry.Stable, Origin: entry.Behavior, Text: "Synthetic split sibling rule.",
@@ -358,7 +363,7 @@ func TestReadingFromEntriesResolvedDefaultGroupSplitSibling(t *testing.T) {
 	evNotHere := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At:        "2026-12-02T00:00:00Z",
 		Type:      settle.ApplicabilityNotHere,
-		Group:     "synth-base",
+		Group:     "synth-base-ap2",
 		Dimension: settle.CorrectionDimensionPlace,
 		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
 		By:        settle.ApplicabilityByUser,
@@ -367,17 +372,25 @@ func TestReadingFromEntriesResolvedDefaultGroupSplitSibling(t *testing.T) {
 	src := &ClaimsSource{
 		Mode: ClaimsReadOn,
 		Lookup: func(id string) *entry.Entry {
-			if id == sibling.ID {
+			switch id {
+			case sibling.ID:
 				return sibling
+			case base.ID:
+				return base
+			default:
+				return nil
 			}
-			return nil
 		},
 		CorrectionIndex:   settle.NewApplicabilityCorrectionIndex([]settle.ApplicabilityLogEvent{evNotHere}),
 		CorrectionsLoaded: true,
-		// GroupOf intentionally nil to verify DefaultCorrectionGroupID fallback.
+		// GroupOf intentionally nil to verify DefaultCorrectionGroupID preserves entry IDs without stripping -ap<N>.
 	}
-	rr := ReadingFromEntriesResolved(src, sibling.ID, []*entry.Entry{sibling}, settle.ClaimsContext{})
-	if len(rr.Corrections) != 1 || rr.Corrections[0].Event.ID != evNotHere.ID {
-		t.Fatalf("split sibling corrections = %+v, want [%s]", rr.Corrections, evNotHere.ID)
+	rrSibling := ReadingFromEntriesResolved(src, sibling.ID, []*entry.Entry{sibling}, settle.ClaimsContext{})
+	if len(rrSibling.Corrections) != 1 || rrSibling.Corrections[0].Event.ID != evNotHere.ID {
+		t.Fatalf("split sibling synth-base-ap2 corrections = %+v, want [%s]", rrSibling.Corrections, evNotHere.ID)
+	}
+	rrBase := ReadingFromEntriesResolved(src, base.ID, []*entry.Entry{base}, settle.ClaimsContext{})
+	if len(rrBase.Corrections) != 0 {
+		t.Fatalf("base entry synth-base must not claim synth-base-ap2 event, got %+v", rrBase.Corrections)
 	}
 }

@@ -234,16 +234,63 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	corrLog := []settlepkg.ApplicabilityLogEvent{widenEv}
 	claimsSrc := curate.BuildClaimsSource(st, curate.ClaimsReadOn, corrLog, settlepkg.NewApplicabilityCorrectionIndex(corrLog), true, nil, nil)
 
-	// Off: shadow snapshot omits claims_read fields completely.
+	// Off: shadow snapshot omits claims_read fields AND source_switch completely
+	// so off-mode output stays byte-identical to main.
 	snapOff := shadowSnapshotWithClaims(st, s, startUsed, nil, "overview_refresh", "", "2026-12-15T00:00:00Z", "", ApplicabilityMergeShadow, curate.ClaimsReadOff, nil)
-	if snapOff.SourceSwitch != "applicability_merge" {
-		t.Fatalf("off snapshot source_switch = %q, want applicability_merge", snapOff.SourceSwitch)
+	if snapOff.SourceSwitch != "" {
+		t.Fatalf("off snapshot source_switch = %q, want empty string (omitted in JSON)", snapOff.SourceSwitch)
+	}
+	offRaw, err := json.Marshal(snapOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantMainOffJSON = `{"at":"2026-12-15T00:00:00Z","pass":"overview_refresh","existing_used_patterns_flagged":["ov:synth-widen"],"counts":{"contract_to_ops_runbook":0,"existing_used_patterns_flagged":1,"new_gate_passes_old_gate_blocks":0,"new_patterns_blocked":0,"profile_core_identity_typed_as_rule":0}}`
+	if string(offRaw) != wantMainOffJSON {
+		t.Fatalf("off OverviewShadowSnapshot JSON diverged from main literal:\n got: %s\nwant: %s", offRaw, wantMainOffJSON)
+	}
+	if strings.Contains(string(offRaw), `"source_switch"`) {
+		t.Fatalf("off snapshot JSON must not contain source_switch: %s", offRaw)
 	}
 	if len(snapOff.MemberWidensDropped) != 0 || len(snapOff.ClaimsReadUnlimitedDiffs) != 0 {
 		t.Fatalf("off snapshot must omit claims_read fields: %+v", snapOff)
 	}
 	if _, ok := snapOff.Counts["member_widens_dropped_events"]; ok {
 		t.Fatalf("off snapshot must not add claims_read counts: %+v", snapOff.Counts)
+	}
+
+	// Verify RefreshWithOptions(ApplicabilityMergeShadow, ClaimsReadOff) writes
+	// the exact main JSON format without source_switch and keeps the exact main
+	// deduplication digest so a second identical refresh appends zero lines.
+	dirOffMerge := t.TempDir()
+	sOffMerge := &State{Patterns: map[string]*Pattern{pat.ID: {
+		ID: pat.ID, Facet: pat.Facet, Kind: pat.Kind, Lifecycle: pat.Lifecycle,
+		Text: pat.Text, EvidenceIDs: append([]string(nil), pat.EvidenceIDs...),
+	}}}
+	fixedNow := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	RefreshWithOptions(st, sOffMerge, fixedNow, RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeShadow,
+		ClaimsRead:         curate.ClaimsReadOff,
+		StateDir:           dirOffMerge,
+	})
+	rawLine1, err := os.ReadFile(filepath.Join(dirOffMerge, OverviewShadowFile))
+	if err != nil {
+		t.Fatalf("read off+merge-shadow file: %v", err)
+	}
+	if strings.TrimSpace(string(rawLine1)) != wantMainOffJSON {
+		t.Fatalf("RefreshWithOptions(merge=shadow, claims=off) wrote:\n got: %s\nwant: %s", strings.TrimSpace(string(rawLine1)), wantMainOffJSON)
+	}
+	// Repeat refresh with identical state: digest matches and appends no duplicate line.
+	RefreshWithOptions(st, sOffMerge, fixedNow, RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeShadow,
+		ClaimsRead:         curate.ClaimsReadOff,
+		StateDir:           dirOffMerge,
+	})
+	rawLine2, err := os.ReadFile(filepath.Join(dirOffMerge, OverviewShadowFile))
+	if err != nil {
+		t.Fatalf("read off+merge-shadow file after second refresh: %v", err)
+	}
+	if string(rawLine2) != string(rawLine1) {
+		t.Fatalf("duplicate shadow line appended under claims=off:\nbefore: %s\nafter:  %s", rawLine1, rawLine2)
 	}
 
 	// Shadow with applicability_merge=off: surfaces ONLY claims_read metrics,

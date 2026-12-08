@@ -242,3 +242,155 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 		}
 	}
 }
+
+// TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability verifies
+// that under claims_read=on, cached PartPortraitSummary and PartAdvice entries
+// are treated as synthesized text governed by the unified source-traceability rule:
+//   - if Members (recorded sources) contains an excluded source, omit whole
+//     summary/advice (do NOT fall back to BuildPortraitSummary for suppressed
+//     portrait summary) and count/record its ID;
+//   - if Members is empty and other matched card entries exist (the card's full
+//     generation input set), check all of them and omit whole summary/advice if
+//     any is excluded;
+//   - explicitly user-authored summary/advice (e.User != nil) is NOT synthesized
+//     and emits normally;
+//   - under off and shadow, all outputs match exact hand-written literals byte-for-byte.
+func TestPeopleCardSynthesizedSummaryAndAdviceRespectSourceTraceability(t *testing.T) {
+	makeEntry := func(id, person, part, dim, text string) *entry.Entry {
+		evs := []entry.Evidence{{
+			Source: "S1", Ref: "chats/synth-ps-" + id, Day: "2026-12-01", N: 1,
+			Who: person, Quote: "synth-q-" + id,
+			SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Role: "user",
+		}}
+		cl := synthPeopleClaims(t, id)
+		cl.SetSeen(evs)
+		return &entry.Entry{
+			ID: id, Facet: entry.People, Grain: entry.Class, Person: person,
+			Part: part, Type: dim, Text: text, Status: entry.Stable,
+			Count: 3, First: "2026-12-01", Last: "2026-12-10",
+			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: evs, Claims: cl,
+		}
+	}
+
+	// Person 1: cached summary & advice carry explicit Members=[p1-keep, p1-excl].
+	p1Keep := makeEntry("p1-keep", "person:p1", entry.PartFact, "role", "Manages glasshouse irrigation")
+	p1Excl := makeEntry("p1-excl", "person:p1", entry.PartFact, "projects", "Runs compost bed audit")
+	p1Sum := makeEntry("p1-sum", "person:p1", PartPortraitSummary, "", "Synthesized summary referencing compost bed audit")
+	p1Sum.Members = []string{p1Keep.ID, p1Excl.ID}
+	p1Adv := makeEntry("p1-adv", "person:p1", PartAdvice, "", "Coordinate compost bed audit before Friday")
+	p1Adv.Members = []string{p1Keep.ID, p1Excl.ID}
+
+	// Person 2: cached summary & advice have empty Members -> fall back to full
+	// card input set [p2-keep1, p2-keep2, p2-excl] which contains excluded p2-excl.
+	p2Keep1 := makeEntry("p2-keep1", "person:p2", entry.PartFact, "role", "Tracks orchard rainfall logs")
+	p2Keep2 := makeEntry("p2-keep2", "person:p2", entry.PartFact, "projects", "Repairs cold frame hinges")
+	p2Excl := makeEntry("p2-excl", "person:p2", entry.PartFact, "interests", "Maintains north compost log")
+	p2Sum := makeEntry("p2-sum", "person:p2", PartPortraitSummary, "", "Untraced summary mixing excluded compost line")
+	p2Adv := makeEntry("p2-adv", "person:p2", PartAdvice, "", "Untraced advice mixing excluded compost line")
+
+	// Person 3: user-authored summary & advice (e.User != nil) coexist with an
+	// excluded fact; user-authored lines are NOT synthesized and emit normally.
+	p3Excl := makeEntry("p3-excl", "person:p3", entry.PartFact, "projects", "Handles south compost shifts")
+	p3Sum := makeEntry("p3-sum", "person:p3", PartPortraitSummary, "", "Old generated summary")
+	p3Sum.User = &entry.UserEdit{Text: "User written profile note for Mei", At: "2026-12-05T00:00:00Z"}
+	p3Adv := makeEntry("p3-adv", "person:p3", PartAdvice, "", "Old generated advice")
+	p3Adv.User = &entry.UserEdit{Text: "User written reminder to keep replies brief", At: "2026-12-05T00:00:00Z"}
+
+	entries := map[string]*entry.Entry{
+		p1Keep.ID: p1Keep, p1Excl.ID: p1Excl, p1Sum.ID: p1Sum, p1Adv.ID: p1Adv,
+		p2Keep1.ID: p2Keep1, p2Keep2.ID: p2Keep2, p2Excl.ID: p2Excl, p2Sum.ID: p2Sum, p2Adv.ID: p2Adv,
+		p3Excl.ID: p3Excl, p3Sum.ID: p3Sum, p3Adv.ID: p3Adv,
+	}
+	contacts := map[string]*entry.Contact{
+		"person:p1": {Person: "person:p1", Name: "Lin One", Score: 30, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:p2": {Person: "person:p2", Name: "Lin Two", Score: 20, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+		"person:p3": {Person: "person:p3", Name: "Mei Three", Score: 10, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
+	}
+	log := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:00:00Z", Type: settle.ApplicabilityNotHere,
+			Group: p1Excl.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-ps1", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:01:00Z", Type: settle.ApplicabilityNotHere,
+			Group: p2Excl.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-ps2", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-02T00:02:00Z", Type: settle.ApplicabilityNotHere,
+			Group: p3Excl.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-ps3", Day: "2026-12-02", N: 1},
+		}),
+	}
+	corrIdx := settle.NewApplicabilityCorrectionIndex(log)
+	lookup := func(id string) *entry.Entry { return entries[id] }
+
+	inOff := Input{Entries: entries, Contacts: contacts, Today: "2026-12-15"}
+	inShadow := inOff
+	inShadow.ClaimsSource = &exitline.ClaimsSource{
+		Mode: exitline.ClaimsReadShadow, Lookup: lookup, Corrections: log,
+		CorrectionIndex: corrIdx, CorrectionsLoaded: true, GroupOf: settle.DefaultCorrectionGroupID,
+	}
+
+	expOff := ExportPersonPortraits(inOff, 5, "en")
+	expShadow := ExportPersonPortraits(inShadow, 5, "en")
+	bOff, _ := json.Marshal(expOff)
+	bShadow, _ := json.Marshal(expShadow)
+	if string(bOff) != string(bShadow) {
+		t.Fatalf("shadow diverged from off:\nshadow: %s\noff:    %s", bShadow, bOff)
+	}
+	byPersonOff := map[string]entry.PersonPortraitExport{}
+	for _, ex := range expOff {
+		byPersonOff[ex.Person] = ex
+	}
+	if byPersonOff["person:p1"].PortraitSummary != "Synthesized summary referencing compost bed audit（仅供参考）。" ||
+		byPersonOff["person:p1"].Advice != "Coordinate compost bed audit before Friday" {
+		t.Fatalf("off/shadow p1 unexpected: summary=%q advice=%q", byPersonOff["person:p1"].PortraitSummary, byPersonOff["person:p1"].Advice)
+	}
+	if byPersonOff["person:p2"].PortraitSummary != "Untraced summary mixing excluded compost line（仅供参考）。" ||
+		byPersonOff["person:p2"].Advice != "Untraced advice mixing excluded compost line" {
+		t.Fatalf("off/shadow p2 unexpected: summary=%q advice=%q", byPersonOff["person:p2"].PortraitSummary, byPersonOff["person:p2"].Advice)
+	}
+
+	// Under claims_read=on: p1 & p2 summaries/advice MUST be omitted completely
+	// (even with >=2 remaining facts); p3 user-authored summary/advice MUST emit.
+	audit := &ClaimsFilterAudit{}
+	inOn := inOff
+	inOn.ClaimsSource = &exitline.ClaimsSource{
+		Mode: exitline.ClaimsReadOn, Lookup: lookup, Corrections: log,
+		CorrectionIndex: corrIdx, CorrectionsLoaded: true, GroupOf: settle.DefaultCorrectionGroupID,
+		KnownProjects: []string{"project-compost"},
+	}
+	inOn.ClaimsAudit = audit
+	expOn := ExportPersonPortraits(inOn, 5, "en")
+	byPersonOn := map[string]entry.PersonPortraitExport{}
+	for _, ex := range expOn {
+		byPersonOn[ex.Person] = ex
+	}
+	if p1 := byPersonOn["person:p1"]; p1.PortraitSummary != "" || p1.Advice != "" {
+		t.Fatalf("claims_read=on p1 synthesized summary/advice with excluded member leaked: summary=%q advice=%q", p1.PortraitSummary, p1.Advice)
+	}
+	if p2 := byPersonOn["person:p2"]; p2.PortraitSummary != "" || p2.Advice != "" {
+		t.Fatalf("claims_read=on p2 untraced summary/advice over card with excluded fact leaked: summary=%q advice=%q", p2.PortraitSummary, p2.Advice)
+	}
+	if p3 := byPersonOn["person:p3"]; p3.PortraitSummary != "User written profile note for Mei（仅供参考）。" || p3.Advice != "User written reminder to keep replies brief" {
+		t.Fatalf("claims_read=on p3 user-authored summary/advice must emit normally, got summary=%q advice=%q", p3.PortraitSummary, p3.Advice)
+	}
+	if len(byPersonOn["person:p3"].Facts) != 0 {
+		t.Fatalf("claims_read=on p3 excluded fact must still be omitted, got %v", byPersonOn["person:p3"].Facts)
+	}
+	gotIDs := slices.Clone(audit.ExcludedIDs)
+	slices.Sort(gotIDs)
+	wantIDs := []string{"p1-adv", "p1-excl", "p1-sum", "p2-adv", "p2-excl", "p2-sum", "p3-excl"}
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("ClaimsFilterAudit.ExcludedIDs = %v, want %v", gotIDs, wantIDs)
+	}
+}

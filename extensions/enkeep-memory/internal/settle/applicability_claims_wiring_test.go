@@ -165,21 +165,121 @@ func TestContractTopEntriesPrunesCoveredMembers(t *testing.T) {
 	}
 	lookup := func(id string) *entry.Entry { return byID[id] }
 
-	// Flattened [outer, inner, leaf, standalone] contracts to [outer, standalone].
-	got := ContractTopEntries([]*entry.Entry{outer, inner, leaf, standalone, leaf}, lookup)
-	gotIDs := make([]string, len(got))
-	for i, e := range got {
-		gotIDs[i] = e.ID
+	// Two-level [inner, leaf, standalone] contracts to [inner, standalone]
+	// because inner reads leaf directly at depth 2.
+	gotTwo := ContractTopEntries([]*entry.Entry{inner, leaf, standalone, leaf}, lookup)
+	gotTwoIDs := make([]string, len(gotTwo))
+	for i, e := range gotTwo {
+		gotTwoIDs[i] = e.ID
 	}
-	wantIDs := []string{outer.ID, standalone.ID}
-	if !reflect.DeepEqual(gotIDs, wantIDs) {
-		t.Fatalf("ContractTopEntries = %v, want %v", gotIDs, wantIDs)
+	wantTwoIDs := []string{inner.ID, standalone.ID}
+	if !reflect.DeepEqual(gotTwoIDs, wantTwoIDs) {
+		t.Fatalf("ContractTopEntries(two-level) = %v, want %v", gotTwoIDs, wantTwoIDs)
+	}
+
+	// Three-level [outer, inner, leaf, standalone] MUST NOT prune inner:
+	// BuildContractMembers only expands one container level below a top container
+	// (depth 1 -> depth 2), so outer treats sub-container inner as empty.
+	// Only leaf (direct leaf child of inner) is covered -> [outer, inner, standalone].
+	gotThree := ContractTopEntries([]*entry.Entry{outer, inner, leaf, standalone, leaf}, lookup)
+	gotThreeIDs := make([]string, len(gotThree))
+	for i, e := range gotThree {
+		gotThreeIDs[i] = e.ID
+	}
+	wantThreeIDs := []string{outer.ID, inner.ID, standalone.ID}
+	if !reflect.DeepEqual(gotThreeIDs, wantThreeIDs) {
+		t.Fatalf("ContractTopEntries(three-level) = %v, want %v", gotThreeIDs, wantThreeIDs)
+	}
+
+	// [outer, leaf] has no direct leaf link under outer -> keeps [outer, leaf].
+	gotSkip := ContractTopEntries([]*entry.Entry{outer, leaf}, lookup)
+	gotSkipIDs := make([]string, len(gotSkip))
+	for i, e := range gotSkip {
+		gotSkipIDs[i] = e.ID
+	}
+	if !reflect.DeepEqual(gotSkipIDs, []string{outer.ID, leaf.ID}) {
+		t.Fatalf("ContractTopEntries(outer+leaf) = %v, want [%s %s]", gotSkipIDs, outer.ID, leaf.ID)
 	}
 
 	// Standalone leaf without its container stays intact.
 	gotSolo := ContractTopEntries([]*entry.Entry{leaf, standalone}, lookup)
 	if len(gotSolo) != 2 || gotSolo[0].ID != leaf.ID || gotSolo[1].ID != standalone.ID {
 		t.Fatalf("ContractTopEntries(solo) = %+v, want [leaf, standalone]", gotSolo)
+	}
+}
+
+func TestContractTopEntriesThreeLevelChainDoesNotOverPrune(t *testing.T) {
+	cLeaf := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-3lvl-leaf", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
+	})
+	leaf := &entry.Entry{
+		ID: "synth-3lvl-leaf", Status: entry.Stable, Grain: entry.Action,
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-3lvl-leaf", Day: "2026-12-01", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf}},
+		Claims:   cLeaf,
+	}
+	leaf.Claims.SetSeen(leaf.Evidence)
+	cls := &entry.Entry{ID: "synth-3lvl-class", Status: entry.Stable, Grain: entry.Class, Members: []string{leaf.ID}}
+	abs := &entry.Entry{ID: "synth-3lvl-abstract", Status: entry.Stable, Grain: entry.Abstract, Members: []string{cls.ID}}
+	byID := map[string]*entry.Entry{leaf.ID: leaf, cls.ID: cls, abs.ID: abs}
+	lookup := func(id string) *entry.Entry { return byID[id] }
+
+	tops := ContractTopEntries([]*entry.Entry{abs, cls, leaf}, lookup)
+	gotTopIDs := make([]string, len(tops))
+	for i, e := range tops {
+		gotTopIDs[i] = e.ID
+	}
+	wantTopIDs := []string{abs.ID, cls.ID}
+	if !reflect.DeepEqual(gotTopIDs, wantTopIDs) {
+		t.Fatalf("ContractTopEntries([A,C,L]) = %v, want %v", gotTopIDs, wantTopIDs)
+	}
+
+	members := BuildContractMembers(tops, lookup, nil, nil, true)
+	r := ReadClaimsMembers(members, ClaimsContext{ID: "synth-3lvl-line"})
+	if len(r.Groups) != 1 {
+		t.Fatalf("ReadClaimsMembers([A,C]) groups = %d, want 1 (must not lose leaf L)", len(r.Groups))
+	}
+	w := FoldForWire(r, nil, "2026-12-15", false)
+	if w.NoSend || w.Where.Mode != WireModeAny {
+		t.Fatalf("FoldForWire([A,C,L]) = (NoSend=%v Reason=%q Where=%+v), want NoSend=false Where.Mode=any", w.NoSend, w.NoSendReason, w.Where)
+	}
+}
+
+func TestDefaultCorrectionGroupIDPreservesSplitSiblingID(t *testing.T) {
+	if got := DefaultCorrectionGroupID("synth-sib-ap2"); got != "synth-sib-ap2" {
+		t.Fatalf("DefaultCorrectionGroupID(synth-sib-ap2) = %q, want synth-sib-ap2", got)
+	}
+	if got := DefaultCorrectionGroupID("  synth-sib-ap2  "); got != "synth-sib-ap2" {
+		t.Fatalf("DefaultCorrectionGroupID(trimmed) = %q, want synth-sib-ap2", got)
+	}
+	ev := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At:        "2026-12-02T00:00:00Z",
+		Type:      ApplicabilityNotHere,
+		Group:     DefaultCorrectionGroupID("synth-sib-ap2"),
+		Dimension: CorrectionDimensionPlace,
+		Place:     &Place{System: SystemPersona, Project: "project-compost"},
+		By:        ApplicabilityByUser,
+		Basis:     ApplicabilityBasis{Kind: BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-sib", Day: "2026-12-02", N: 1},
+	})
+	if ev.Group != "synth-sib-ap2" {
+		t.Fatalf("written event Group = %q, want synth-sib-ap2", ev.Group)
+	}
+	idx := NewApplicabilityCorrectionIndex([]ApplicabilityLogEvent{ev})
+	gotAp2 := idx.Select("synth-sib-ap2", DefaultCorrectionGroupID)
+	if len(gotAp2) != 1 || gotAp2[0].Event.ID != ev.ID {
+		t.Fatalf("idx.Select(synth-sib-ap2) = %+v, want [%s]", gotAp2, ev.ID)
+	}
+	gotBase := idx.Select("synth-sib", DefaultCorrectionGroupID)
+	if len(gotBase) != 0 {
+		t.Fatalf("idx.Select(synth-sib) must not claim synth-sib-ap2 event, got %+v", gotBase)
+	}
+	selAp2, _ := SelectClaimsCorrections([]ApplicabilityLogEvent{ev}, "synth-sib-ap2", DefaultCorrectionGroupID)
+	if len(selAp2) != 1 || selAp2[0].Event.ID != ev.ID {
+		t.Fatalf("SelectClaimsCorrections(synth-sib-ap2) = %+v, want [%s]", selAp2, ev.ID)
+	}
+	selBase, _ := SelectClaimsCorrections([]ApplicabilityLogEvent{ev}, "synth-sib", DefaultCorrectionGroupID)
+	if len(selBase) != 0 {
+		t.Fatalf("SelectClaimsCorrections(synth-sib) must not claim synth-sib-ap2 event, got %+v", selBase)
 	}
 }
 
@@ -209,7 +309,7 @@ func TestReadingHasUserPartialExclusion(t *testing.T) {
 		t.Fatalf("user actor exclusion = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWho)
 	}
 
-	// 3. Partial time expiry across groups (group 1 expired at 2026-12-10,
+	// 3. Partial time expiry across direct groups (group 1 expired at 2026-12-10,
 	// group 2 open at 2026-12-15) -> true, reason=user_partial_exclusion_when.
 	cWhen := buildClaims(t,
 		obsSpec{
@@ -226,7 +326,7 @@ func TestReadingHasUserPartialExclusion(t *testing.T) {
 		t.Fatalf("partial time expiry = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
 	}
 
-	// 4. Reading-grade-only restriction -> false (allowed to widen).
+	// 4. Reading-grade-only place restriction -> false (allowed to widen).
 	readingWhere := []ClaimsCorrection{{
 		Reading: true,
 		Event: ApplicabilityCorrection{
@@ -237,6 +337,129 @@ func TestReadingHasUserPartialExclusion(t *testing.T) {
 	}}
 	rReading := ReadClaims(c, ClaimsContext{ID: "synth-upe-r", Corrections: readingWhere})
 	if ok, reason := ReadingHasUserPartialExclusion(rReading, readingWhere, "2026-12-15"); ok || reason != "" {
-		t.Fatalf("reading-grade exclusion = (%v, %q), want (false, empty)", ok, reason)
+		t.Fatalf("reading-grade place exclusion = (%v, %q), want (false, empty)", ok, reason)
+	}
+
+	// 5. Reading-grade-only actor restriction -> false (allowed to widen).
+	readingWho := []ClaimsCorrection{{
+		Reading: true,
+		Event: ApplicabilityCorrection{
+			ID: "r-a", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere,
+			Dimension: CorrectionDimensionActor, DirectUser: false, Actor: ActorWorker,
+		},
+	}}
+	rReadingWho := ReadClaims(c, ClaimsContext{ID: "synth-upe-rw", Corrections: readingWho})
+	if ok, reason := ReadingHasUserPartialExclusion(rReadingWho, readingWho, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("reading-grade actor exclusion = (%v, %q), want (false, empty)", ok, reason)
+	}
+}
+
+func TestReadingHasUserPartialExclusionGroupGradingCases(t *testing.T) {
+	// 1. Inferred group (D=false) time window causing partial expiry with empty
+	// log -> reading-grade -> false (must emit normally when wire unavailable).
+	cInfWhen := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-compost"), Ss: entry.ClaimStated, D: false, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-gg-iw1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-compost")},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-garden"), Ss: entry.ClaimStated, D: false},
+			unit: "chats/synth-gg-iw2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-garden")},
+		},
+	)
+	rInfWhen := ReadClaims(cInfWhen, ClaimsContext{ID: "synth-gg-inf-when", KnownProjects: []string{"project-compost", "project-garden"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rInfWhen, nil, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("inferred partial expiry = (%v, %q), want (false, empty)", ok, reason)
+	}
+
+	// 2. Birth-channel (about_me) time window differing across occasions -> user-grade -> true (when).
+	cAboutWhen := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scProject("project-compost"), Ss: entry.ClaimStated, B: entry.ClaimBornAboutMe, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "about/me", day: "2026-12-01", rows: []entry.ClaimCoord{{S: entry.SrcAbout, Ws: "project-compost", Ro: "user"}},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimDefaulted, B: entry.ClaimBornAboutMe},
+			unit: "about/me", day: "2026-12-02", rows: []entry.ClaimCoord{{S: entry.SrcAbout, Ro: "user"}},
+		},
+	)
+	rAboutWhen := ReadClaims(cAboutWhen, ClaimsContext{ID: "synth-gg-about-when", KnownProjects: []string{"project-compost"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rAboutWhen, nil, "2026-12-15"); !ok || reason != UserPartialExclusionWhen {
+		t.Fatalf("about_me differing windows = (%v, %q), want (true, %q)", ok, reason, UserPartialExclusionWhen)
+	}
+
+	// 3. Direct group with place limit ONLY (no log exclusions, no time diffs)
+	// -> false (must emit normally when wire unavailable).
+	cDirectPlace := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scProject("project-greenhouse"), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-gg-dp", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-greenhouse")},
+	})
+	rDirectPlace := ReadClaims(cDirectPlace, ClaimsContext{ID: "synth-gg-dp", KnownProjects: []string{"project-greenhouse"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rDirectPlace, nil, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("direct group place-only scope = (%v, %q), want (false, empty)", ok, reason)
+	}
+
+	// 4. Legacy entry (Claims=nil, Ss=legacy) with project scope -> false.
+	eLegacy := &entry.Entry{
+		ID: "synth-gg-legacy", Status: entry.Stable, Origin: entry.Behavior,
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-greenhouse"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-gg-leg", Day: "2026-12-01",
+			Workspace: "project-greenhouse", SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf,
+		}},
+	}
+	rLegacy := ReadEntryClaims(eLegacy, nil, "", ClaimsContext{ID: eLegacy.ID, KnownProjects: []string{"project-greenhouse"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rLegacy, nil, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("legacy project-scoped entry = (%v, %q), want (false, empty)", ok, reason)
+	}
+
+	// 5. Pure seed group limited to a project (both external and persona) ->
+	// true with separate seed-scope reason "seed_limited_scope_where" (never
+	// mixed into user_partial_exclusion_where).
+	seedRow := entry.ClaimCoord{S: "seed"}
+	cSeedExtProj := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scProject("project-archive"), Ss: entry.ClaimStated, B: entry.ClaimBornSeedConfirmed},
+		unit: "seed/legacy-platform/synth-s1", day: "2026-12-01", rows: []entry.ClaimCoord{seedRow},
+	})
+	rSeedExtProj := ReadClaims(cSeedExtProj, ClaimsContext{ID: "synth-gg-seed-ext", KnownProjects: []string{"project-archive"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rSeedExtProj, nil, "2026-12-15"); !ok || reason != "seed_limited_scope_where" {
+		t.Fatalf("external project-limited pure seed = (%v, %q), want (true, %q)", ok, reason, "seed_limited_scope_where")
+	}
+
+	cSeedPersonaProj := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scProject("project-greenhouse"), Ss: entry.ClaimStated, B: entry.ClaimBornSeedConfirmed},
+		unit: "seed/persona/synth-s2", day: "2026-12-01", rows: []entry.ClaimCoord{seedRow},
+	})
+	rSeedPersonaProj := ReadClaims(cSeedPersonaProj, ClaimsContext{ID: "synth-gg-seed-proj", KnownProjects: []string{"project-greenhouse"}})
+	if ok, reason := ReadingHasUserPartialExclusion(rSeedPersonaProj, nil, "2026-12-15"); !ok || reason != "seed_limited_scope_where" {
+		t.Fatalf("persona project-limited pure seed = (%v, %q), want (true, %q)", ok, reason, "seed_limited_scope_where")
+	}
+
+	// 6. Global persona confirmed seed -> false (emits normally).
+	cSeedGlobal := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, B: entry.ClaimBornSeedConfirmed},
+		unit: "seed/persona/synth-s3", day: "2026-12-01", rows: []entry.ClaimCoord{seedRow},
+	})
+	rSeedGlobal := ReadClaims(cSeedGlobal, ClaimsContext{ID: "synth-gg-seed-global"})
+	if ok, reason := ReadingHasUserPartialExclusion(rSeedGlobal, nil, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("global persona confirmed seed = (%v, %q), want (false, empty)", ok, reason)
+	}
+
+	// 7. Pure seed time window is reading-grade: a global seed with a second
+	// global group expiring at 2026-12-10 alongside an open seed group does NOT
+	// trigger user_partial_exclusion_when.
+	cSeedWhen := buildClaims(t,
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, B: entry.ClaimBornSeedConfirmed, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "seed/persona/synth-sw1", day: "2026-12-01", rows: []entry.ClaimCoord{seedRow},
+		},
+		obsSpec{
+			key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, B: entry.ClaimBornSeedConfirmed},
+			unit: "seed/persona/synth-sw2", day: "2026-12-01", rows: []entry.ClaimCoord{seedRow},
+		},
+	)
+	rSeedWhen := ReadClaims(cSeedWhen, ClaimsContext{ID: "synth-gg-seed-when"})
+	if ok, reason := ReadingHasUserPartialExclusion(rSeedWhen, nil, "2026-12-15"); ok || reason != "" {
+		t.Fatalf("seed time window = (%v, %q), want (false, empty)", ok, reason)
 	}
 }

@@ -599,14 +599,16 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 			coldMember.ID, st.S.Entries[coldMember.ID] != nil, st.S.ColdEntryByID(coldMember.ID) != nil)
 	}
 
-	// Part A: User project exclusion targets base group "synth-uni-cold"
-	// (matching split sibling "synth-uni-cold-ap2"), while the cold member's
-	// claim ended on 2026-12-10. All four readers resolve the cold member +
-	// split-sibling correction identically.
+	// Part A: User project exclusion targets the exact sibling ID
+	// "synth-uni-cold-ap2" (DefaultCorrectionGroupID preserves -ap<N> without
+	// stripping), while the cold member's claim ended on 2026-12-10. All four
+	// readers resolve the cold member + exact sibling correction identically,
+	// and a base entry "synth-uni-cold" MUST NOT claim "synth-uni-cold-ap2"'s
+	// correction.
 	corrPartial := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At:        "2026-12-02T00:00:00Z",
 		Type:      settle.ApplicabilityNotHere,
-		Group:     "synth-uni-cold",
+		Group:     "synth-uni-cold-ap2",
 		Dimension: settle.CorrectionDimensionPlace,
 		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
 		By:        settle.ApplicabilityByUser,
@@ -615,6 +617,24 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 	corrLog := []settle.ApplicabilityLogEvent{corrPartial}
 	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
 	src := BuildClaimsSource(st.S, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
+
+	// Negative control: base ID "synth-uni-cold" must not inherit -ap2 event.
+	baseEntry := synthClaimsEntry(t, "synth-uni-cold", "Base sibling rule.", evCold, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-cold-m", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+	})
+	rrBase := exitline.ReadingFromEntriesResolved(src, baseEntry.ID, []*entry.Entry{baseEntry}, settle.ClaimsContext{})
+	if len(rrBase.Corrections) != 0 {
+		t.Fatalf("base entry synth-uni-cold must not claim synth-uni-cold-ap2 event, got %+v", rrBase.Corrections)
+	}
 
 	// 1. Direct exitline reading resolves the cold member + split-sibling exclusion.
 	rrExit := exitline.ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
@@ -645,12 +665,12 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls) Vt = %+v, want T=2026-12-10", rec.Vt)
 	}
 
-	// Part B: Excluding the base group everywhere (All=true) yields NoSend=true
+	// Part B: Excluding the sibling group everywhere (All=true) yields NoSend=true
 	// (excluded_everywhere) in exitline and closes the slot at today in settle_v2.
 	corrAll := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
 		At:        "2026-12-03T00:00:00Z",
 		Type:      settle.ApplicabilityNotHere,
-		Group:     "synth-uni-cold",
+		Group:     "synth-uni-cold-ap2",
 		Dimension: settle.CorrectionDimensionPlace,
 		All:       true,
 		By:        settle.ApplicabilityByUser,
@@ -761,5 +781,204 @@ func TestRunSettleV2FailClosedOnCorruptCorrectionLog(t *testing.T) {
 	}
 	if len(logs) == 0 {
 		t.Fatal("expected sanitized warning log on unreadable correction log")
+	}
+}
+
+// TestAuditClaimsStateHandWrittenDiffIDs pins AuditClaimsState's shadow
+// comparison outputs (ShownDiffIDs, CiteDiffIDs, MemberExclusionFoldDiffIDs,
+// and LegacyMainSpaceExclusionMissedIDs) with hand-written expected ID lists.
+func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	mainCoord := entry.ClaimCoord{
+		S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user",
+	}
+	evMain := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-hd-main", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+
+	// 1. Entry with user NotHere on main space: legacy Match misses main-space
+	// exclusion (Shown=true), while claims MatchClaims hides it (Shown=false).
+	// Expected in both LegacyMainSpaceExclusionMissedIDs and ShownDiffIDs.
+	eMain := synthClaimsEntry(t, "synth-hd-main", "Synthetic main space rule.", evMain, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{{
+		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-hd-main", day: "2026-12-01", rows: []entry.ClaimCoord{mainCoord},
+	}})
+	eMain.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	st.Entries[eMain.ID] = eMain
+
+	// 2. Entry where legacy Scopes is global with LegacyDefaultGlobal=true
+	// (Origin=Behavior -> TriUnstated -> Cite=true at other projects) while
+	// persisted Claims holds a direct-stated global group (TriUnlimited -> Cite=false).
+	// Expected in CiteDiffIDs (and NOT in ShownDiffIDs).
+	evCite := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-hd-cite", Day: "2026-12-01", Workspace: "project-greenhouse",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	eCite := synthClaimsEntry(t, "synth-hd-cite", "Synthetic cite diff rule.", evCite, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{{
+		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-hd-cite", day: "2026-12-01",
+		rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	}})
+	eCite.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	st.Entries[eCite.ID] = eCite
+
+	// 3. Class container with two members:
+	//    m1 (direct global + user NotHere project-compost) and
+	//    m2 (direct project-compost, no exclusion).
+	// At project-compost: MatchClaims shows via m2, whereas FoldForWire with
+	// hubReincluded=false carries Where.Excluded=[project-compost] (WireMatch=false).
+	// Expected in MemberExclusionFoldDiffIDs (and ShownDiffIDs via legacy vs claims).
+	evM1 := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-hd-m1", Day: "2026-12-01",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	m1 := synthClaimsEntry(t, "synth-hd-m1", "Synthetic member one.", evM1, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{{
+		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-hd-m1", day: "2026-12-01", rows: []entry.ClaimCoord{mainCoord},
+	}})
+	m1.Origin = entry.SelfReport
+	m1.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	evM2 := []entry.Evidence{{
+		Source: "S1", Ref: "chats/synth-hd-m2", Day: "2026-12-02", Workspace: "project-compost",
+		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+	}}
+	m2 := synthClaimsEntry(t, "synth-hd-m2", "Synthetic member two.", evM2, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{{
+		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-compost"}}, Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-hd-m2", day: "2026-12-02",
+		rows: []entry.ClaimCoord{{S: "S1", Ws: "project-compost", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+	}})
+	m2.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-compost"}}
+	cls := &entry.Entry{
+		ID: "synth-hd-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
+		Status: entry.Stable, Origin: entry.SelfReport, Text: "Synthetic member fold diff class.",
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Members: []string{m1.ID, m2.ID},
+		Count:   2, First: "2026-12-01", Last: "2026-12-02",
+	}
+	st.Entries[m1.ID] = m1
+	st.Entries[m2.ID] = m2
+	st.Entries[cls.ID] = cls
+	st.Exits = &entry.Exits{Projects: []entry.KBProject{
+		{ID: "kb-gh", Name: "project-greenhouse"},
+		{ID: "kb-cp", Name: "project-compost"},
+	}}
+
+	corrLog := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-03T00:00:00Z", Type: settle.ApplicabilityNotHere,
+			Group: eMain.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Space: "main"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-hd1", Day: "2026-12-03", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At: "2026-12-03T00:01:00Z", Type: settle.ApplicabilityNotHere,
+			Group: m1.ID, Dimension: settle.CorrectionDimensionPlace,
+			Place: &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+			By:    settle.ApplicabilityByUser,
+			Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/u-hd2", Day: "2026-12-03", N: 1},
+		}),
+	}
+
+	sum := AuditClaimsState(st, corrLog, ClaimsAuditOptions{Now: "2026-12-15"})
+	if sum.LegacyMainSpaceExclusionMissedCount != 1 || !reflect.DeepEqual(sum.LegacyMainSpaceExclusionMissedIDs, []string{"synth-hd-main"}) {
+		t.Fatalf("LegacyMainSpaceExclusionMissed = (%d, %v), want (1, [synth-hd-main])", sum.LegacyMainSpaceExclusionMissedCount, sum.LegacyMainSpaceExclusionMissedIDs)
+	}
+	if sum.ShownDiffCount != 2 || !reflect.DeepEqual(sum.ShownDiffIDs, []string{"synth-hd-cls", "synth-hd-main"}) {
+		t.Fatalf("ShownDiff = (%d, %v), want (2, [synth-hd-cls synth-hd-main])", sum.ShownDiffCount, sum.ShownDiffIDs)
+	}
+	if sum.CiteDiffCount != 1 || !reflect.DeepEqual(sum.CiteDiffIDs, []string{"synth-hd-cite"}) {
+		t.Fatalf("CiteDiff = (%d, %v), want (1, [synth-hd-cite])", sum.CiteDiffCount, sum.CiteDiffIDs)
+	}
+	if sum.MemberExclusionFoldDiffCount != 1 || !reflect.DeepEqual(sum.MemberExclusionFoldDiffIDs, []string{"synth-hd-cls"}) {
+		t.Fatalf("MemberExclusionFoldDiff = (%d, %v), want (1, [synth-hd-cls])", sum.MemberExclusionFoldDiffCount, sum.MemberExclusionFoldDiffIDs)
+	}
+}
+
+// TestSettleSubsetShadowCountsClaimsReadSettleDiffAndOffOmitsKey verifies that
+// under claims_read=shadow, settleSubset increments run.Counts["claims_read_settle_diff"]
+// when on-mode retirement differs from legacy without changing entry.Status;
+// under claims_read=off, the key is absent from run.Counts; under on, the entry retires.
+func TestSettleSubsetShadowCountsClaimsReadSettleDiffAndOffOmitsKey(t *testing.T) {
+	t.Setenv(ClaimsReadEnv, "")
+	makeCurator := func(mode string) (*Curator, *store.Run, string) {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev := []entry.Evidence{{
+			Source: "S1", Ref: "chats/synth-sd-1", Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}}
+		eExp := synthClaimsEntry(t, "synth-sd-exp", "Synthetic frost fleece rule.", ev, []struct {
+			key  entry.ClaimKey
+			unit string
+			day  string
+			rows []entry.ClaimCoord
+		}{{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-sd-1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		}})
+		eExp.Origin = entry.SelfReport
+		eExp.Status = entry.Stable
+		eExp.Vt = nil // legacy thinks still open; persisted Claims expired 2026-12-10
+		st.S.Entries[eExp.ID] = eExp
+		st.S.ActiveDays = []string{"2026-12-01", "2026-12-15"}
+		cfg := Defaults()
+		cfg.ClaimsRead = mode
+		c := &Curator{St: st, Cfg: cfg}
+		run := &store.Run{ID: "run-sd-" + mode, Counts: map[string]int{}}
+		return c, run, eExp.ID
+	}
+
+	// 1. Shadow: increments claims_read_settle_diff == 1 while preserving legacy Stable status.
+	cShadow, runShadow, idShadow := makeCurator(ClaimsReadShadow)
+	cShadow.settleSubset("2026-12-15", runShadow, map[string]bool{idShadow: true})
+	if runShadow.Counts["claims_read_settle_diff"] != 1 {
+		t.Fatalf("shadow run.Counts[claims_read_settle_diff] = %d, want 1 (counts=%+v)", runShadow.Counts["claims_read_settle_diff"], runShadow.Counts)
+	}
+	if got := cShadow.St.S.Entries[idShadow].Status; got != entry.Stable {
+		t.Fatalf("shadow must not mutate status, got %q want Stable", got)
+	}
+
+	// 2. Off: key claims_read_settle_diff MUST be absent from run.Counts and status stays Stable.
+	cOff, runOff, idOff := makeCurator(ClaimsReadOff)
+	cOff.settleSubset("2026-12-15", runOff, map[string]bool{idOff: true})
+	if _, exists := runOff.Counts["claims_read_settle_diff"]; exists {
+		t.Fatalf("off run.Counts must omit claims_read_settle_diff, got %+v", runOff.Counts)
+	}
+	if got := cOff.St.S.Entries[idOff].Status; got != entry.Stable {
+		t.Fatalf("off status = %q, want Stable", got)
+	}
+
+	// 3. On: entry retires under persisted Claims expiry.
+	cOn, runOn, idOn := makeCurator(ClaimsReadOn)
+	cOn.settleSubset("2026-12-15", runOn, map[string]bool{idOn: true})
+	if got := cOn.St.S.Entries[idOn].Status; got != entry.Retired {
+		t.Fatalf("on status = %q, want Retired", got)
 	}
 }

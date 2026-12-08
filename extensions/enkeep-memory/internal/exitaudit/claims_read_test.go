@@ -162,3 +162,64 @@ func TestExitAuditIndependentContractCatchesMemberBypass(t *testing.T) {
 			rep.MembersContractMismatch, rep.Exits)
 	}
 }
+
+// TestExitAuditIndependentContractCatchesThreeLevelOverPruning verifies that
+// exitaudit's independent contract side does not over-prune a 3-level chain
+// A (abstract) -> C (class) -> L (leaf) when Entries lists [A, C, L]:
+// if an exit over-pruned [A, C, L] to [A] alone (yielding NoSend),
+// MembersContractMismatch MUST be 1; when both sides keep [A, C, L], it is 0.
+func TestExitAuditIndependentContractCatchesThreeLevelOverPruning(t *testing.T) {
+	leaf := synthEntry("synth-3lvl-audit-leaf", "Sweep potting bench before closing greenhouse.")
+	leaf.Claims = mustClaimsForEntry(t, leaf,
+		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+		[]entry.ClaimCoord{{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+	)
+	cls := synthEntry("synth-3lvl-audit-cls", "Evening greenhouse closing routine.")
+	cls.Grain = entry.Class
+	cls.Members = []string{leaf.ID}
+
+	abs := synthEntry("synth-3lvl-audit-abs", "Greenhouse daily closing discipline.")
+	abs.Grain = entry.Abstract
+	abs.Members = []string{cls.ID}
+
+	// 1. Over-pruned exit passing only [abs] (0 groups -> NoSend) while contract
+	// owns [abs, cls, leaf] (leaf is live global) MUST trigger mismatch == 1.
+	overPrunedLine := Line{
+		ID:          "ov-synth-3lvl-overpruned",
+		Text:        abs.Text,
+		Entries:     []string{abs.ID, cls.ID, leaf.ID},
+		ExitEntries: []string{abs.ID},
+	}
+	repBad := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(overPrunedLine)},
+		Entries:    entriesOf(leaf, cls, abs),
+		GroupOf:    settle.DefaultCorrectionGroupID,
+		PerTurn:    PerTurn{List: "legacy", Room: 1400},
+	})
+	if repBad.MembersContractMismatch != 1 {
+		t.Fatalf("independent audit must catch 3-level over-pruning to [A]: MembersContractMismatch=%d, want 1 (exits=%+v)",
+			repBad.MembersContractMismatch, repBad.Exits)
+	}
+
+	// 2. Consistent line with [abs, cls, leaf] on both sides yields 0 mismatch
+	// and does not hide the line.
+	healthyLine := Line{
+		ID:      "ov-synth-3lvl-healthy",
+		Text:    abs.Text,
+		Entries: []string{abs.ID, cls.ID, leaf.ID},
+	}
+	repOK := Run(Input{
+		Today:      auditToday,
+		ClaimsRead: exitline.ClaimsReadOn,
+		Exits:      []Exit{perTurn(healthyLine)},
+		Entries:    entriesOf(leaf, cls, abs),
+		GroupOf:    settle.DefaultCorrectionGroupID,
+		PerTurn:    PerTurn{List: "legacy", Room: 1400},
+	})
+	if repOK.MembersContractMismatch != 0 {
+		t.Fatalf("healthy 3-level [A,C,L] line MembersContractMismatch=%d, want 0 (exits=%+v)",
+			repOK.MembersContractMismatch, repOK.Exits)
+	}
+}
