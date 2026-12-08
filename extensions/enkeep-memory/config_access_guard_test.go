@@ -165,6 +165,18 @@ func TestCuratorConfigAccessGuardCounterexamples(t *testing.T) {
 			wantSub: "must pass a function literal",
 		},
 		{
+			name:    "update_config_event_curator_non_literal",
+			rel:     "app.go",
+			src:     "package main\nfunc (a *app) event(fn func(*curate.Config)) { a.c.UpdateConfig(fn) }\n",
+			wantSub: "must pass a function literal",
+		},
+		{
+			name:    "update_config_app_outside_event",
+			rel:     "app.go",
+			src:     "package main\nfunc (a *app) other(raw []byte) { a.UpdateConfig(raw) }\n",
+			wantSub: "must pass a function literal",
+		},
+		{
 			name:    "update_config_callback_indirect_call",
 			rel:     "synth.go",
 			src:     "package main\nfunc helper(cf *curate.Config) { cf.DailyAt = \"04:00\" }\nfunc (a *app) bad() { a.c.UpdateConfig(func(cf *curate.Config) { helper(cf) }) }\n",
@@ -234,10 +246,11 @@ func TestCuratorConfigAccessGuardCounterexamples(t *testing.T) {
 
 	t.Run("valid_positive_control", func(t *testing.T) {
 		src := `package main
-func (a *app) good(next string, primary []string) *curate.Curator {
+func (a *app) good(nextDaily, nextWeekly, mode string, primary []string) *curate.Curator {
 	c := &curate.Curator{Cfg: curate.Defaults()}
 	c.UpdateConfig(func(cf *curate.Config) {
-		cf.DailyAt = next
+		cf.DailyAt, cf.WeeklyAt = nextDaily, nextWeekly
+		cf.HistoryLane.Mode = mode
 		cf.ModelPrimary = primary
 	})
 	_ = c.Config().DailyAt
