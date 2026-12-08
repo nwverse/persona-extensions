@@ -2,6 +2,8 @@ package overview
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -255,5 +257,53 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	}
 	if strings.Contains(string(raw), sentinel) {
 		t.Fatalf("OverviewShadowSnapshot JSON leaked raw entry text: %s", raw)
+	}
+
+	// Independent switch check: when applicability_merge is "off" (production
+	// default), claims_read="off" writes no shadow file while claims_read="shadow"
+	// writes OverviewShadowSnapshot (carrying MemberWidensDropped, zero text)
+	// and keeps Pattern state byte-identical.
+	t.Setenv(curate.ClaimsReadEnv, "")
+	dirOff := t.TempDir()
+	sOff := &State{Patterns: map[string]*Pattern{pat.ID: {
+		ID: pat.ID, Facet: pat.Facet, Kind: pat.Kind, Lifecycle: pat.Lifecycle,
+		Text: pat.Text, EvidenceIDs: append([]string(nil), pat.EvidenceIDs...),
+	}}}
+	RefreshWithOptions(st, sOff, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeOff,
+		ClaimsRead:         curate.ClaimsReadOff,
+		StateDir:           dirOff,
+	})
+	if _, err := os.Stat(filepath.Join(dirOff, OverviewShadowFile)); !os.IsNotExist(err) {
+		t.Fatalf("both switches off must not create %s (err=%v)", OverviewShadowFile, err)
+	}
+
+	dirShadow := t.TempDir()
+	if _, _, err := store.AppendApplicabilityCorrections(dirShadow, corrLog); err != nil {
+		t.Fatalf("AppendApplicabilityCorrections: %v", err)
+	}
+	sShadow := &State{Patterns: map[string]*Pattern{pat.ID: {
+		ID: pat.ID, Facet: pat.Facet, Kind: pat.Kind, Lifecycle: pat.Lifecycle,
+		Text: pat.Text, EvidenceIDs: append([]string(nil), pat.EvidenceIDs...),
+	}}}
+	RefreshWithOptions(st, sShadow, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), RefreshOptions{
+		ApplicabilityMerge: ApplicabilityMergeOff,
+		ClaimsRead:         curate.ClaimsReadShadow,
+		StateDir:           dirShadow,
+	})
+	bOff, _ := json.Marshal(sOff)
+	bShadow, _ := json.Marshal(sShadow)
+	if string(bOff) != string(bShadow) {
+		t.Fatalf("claims_read=shadow mutated overview state vs off:\noff:    %s\nshadow: %s", bOff, bShadow)
+	}
+	shadowRaw, err := os.ReadFile(filepath.Join(dirShadow, OverviewShadowFile))
+	if err != nil {
+		t.Fatalf("expected %s under applicability_merge=off + claims_read=shadow: %v", OverviewShadowFile, err)
+	}
+	if strings.Contains(string(shadowRaw), sentinel) {
+		t.Fatalf("overview shadow file leaked raw entry text: %s", shadowRaw)
+	}
+	if !strings.Contains(string(shadowRaw), widenEv.ID) {
+		t.Fatalf("overview shadow file missing dropped widening event ID %s: %s", widenEv.ID, shadowRaw)
 	}
 }

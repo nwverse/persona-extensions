@@ -77,6 +77,43 @@ type Input struct {
 	// ClaimsRead selects per-group claims reading ("on") vs legacy adapter
 	// ("off" / "shadow", default "off") for both the contract and wired exits.
 	ClaimsRead string
+	// ClaimsAudit carries the read-only per-group claims health, wire-fold, and
+	// legacy-vs-claims comparison counts when computed by the caller (nil when
+	// claims_read is off). Pure counts and entry/event IDs; never raw text.
+	ClaimsAudit *ClaimsAuditReport
+}
+
+// ClaimsAuditReport holds count- and ID-only claims storage health, fold, and
+// legacy-vs-claims comparison counters reported alongside an exit audit.
+type ClaimsAuditReport struct {
+	TotalLiveEntries                    int                 `json:"total_live_entries"`
+	HubSystemMismatch                   bool                `json:"hub_system_mismatch,omitempty"`
+	FoldInexactCount                    int                 `json:"fold_inexact_count"`
+	FoldInexactByReason                 map[string]int      `json:"fold_inexact_by_reason,omitempty"`
+	UserExclusionsOver32Count           int                 `json:"user_exclusions_over_32_count"`
+	UserExclusionsOver32IDs             []string            `json:"user_exclusions_over_32_ids,omitempty"`
+	NoSendCount                         int                 `json:"no_send_count"`
+	NoSendIDs                           []string            `json:"no_send_ids,omitempty"`
+	GroupsOver16Count                   int                 `json:"groups_over_16_count"`
+	GroupsOver16IDs                     []string            `json:"groups_over_16_ids,omitempty"`
+	VersionOrSeenMismatchCount          int                 `json:"version_or_seen_mismatch_count"`
+	VersionOrSeenMismatchIDs            []string            `json:"version_or_seen_mismatch_ids,omitempty"`
+	RejectedClaimsCount                 int                 `json:"rejected_claims_count"`
+	RejectedClaimsIDs                   []string            `json:"rejected_claims_ids,omitempty"`
+	MalformedGroupsCount                int                 `json:"malformed_groups_count"`
+	MalformedGroupsIDs                  []string            `json:"malformed_groups_ids,omitempty"`
+	FallbackByReason                    map[string]int      `json:"fallback_by_reason,omitempty"`
+	MemberExclusionFoldDiffCount        int                 `json:"member_exclusion_fold_diff_count"`
+	MemberExclusionFoldDiffIDs          []string            `json:"member_exclusion_fold_diff_ids,omitempty"`
+	MemberWidensDropped                 map[string][]string `json:"member_widens_dropped,omitempty"`
+	LegacyMainSpaceExclusionMissedCount int                 `json:"legacy_main_space_exclusion_missed_count"`
+	LegacyMainSpaceExclusionMissedIDs   []string            `json:"legacy_main_space_exclusion_missed_ids,omitempty"`
+	ShownDiffCount                      int                 `json:"shown_diff_count"`
+	ShownDiffIDs                        []string            `json:"shown_diff_ids,omitempty"`
+	CiteDiffCount                       int                 `json:"cite_diff_count"`
+	CiteDiffIDs                         []string            `json:"cite_diff_ids,omitempty"`
+	SettleV2VtMismatchCount             int                 `json:"settle_v2_vt_mismatch_count,omitempty"`
+	SettleV2VtMismatchIDs               []string            `json:"settle_v2_vt_mismatch_ids,omitempty"`
 }
 
 // Skipped is an exit that was not read, and why.
@@ -140,6 +177,9 @@ type Report struct {
 	// caller had none.
 	LineStatsProvided bool                 `json:"line_stats_provided"`
 	LineStats         *exitline.AuditStats `json:"line_stats"`
+	// ClaimsAudit reports per-group claims health, fold, and legacy-vs-claims
+	// comparison counts when provided by the caller (omitted when off).
+	ClaimsAudit *ClaimsAuditReport `json:"claims_audit,omitempty"`
 }
 
 // Failure is one hard check that is not at zero.
@@ -159,6 +199,7 @@ func Run(in Input) Report {
 		PerTurn:           in.PerTurn,
 		Skipped:           append(make([]Skipped, 0, len(in.Skipped)), in.Skipped...),
 		NotSeen:           append(make([]string, 0, len(in.NotSeen)), in.NotSeen...),
+		ClaimsAudit:       in.ClaimsAudit,
 	}
 	for _, x := range in.Exits {
 		rep.Exits = append(rep.Exits, a.exit(x))

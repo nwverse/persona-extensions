@@ -497,12 +497,13 @@ func (a *app) correctionLogStat(claimsRead string) (int64, int64) {
 }
 
 // claimsSourceForState constructs the exitline.ClaimsSource for the current
-// app mode and state directory. When claims_read is "off", no correction log is
-// read and CorrectionsLoaded is false so the legacy read path stays untouched.
+// app mode and state directory. When claims_read is "off" or "shadow", no
+// correction log is read and CorrectionsLoaded is false so the legacy read
+// path stays untouched with zero extra disk I/O.
 func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
 	mode := a.claimsReadMode()
-	if mode == curate.ClaimsReadOff {
-		return &exitline.ClaimsSource{Mode: exitline.ClaimsReadOff}
+	if mode != curate.ClaimsReadOn {
+		return &exitline.ClaimsSource{Mode: mode}
 	}
 	var corr []settle.ApplicabilityLogEvent
 	loaded := false
@@ -579,13 +580,18 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		}
 		a.memCacheMu.RUnlock()
 
+		var claimsSrc *exitline.ClaimsSource
+		if unifiedLine {
+			claimsSrc = a.claimsSourceForState(st)
+		}
 		var extras []memsrc.Extra
 		if ov != nil {
 			recallOnly := key.ovStanding == curate.OverviewStandingSingle
 			if unifiedLine {
 				extras = overview.ExitsWithOptions(ovSt, ov, overview.ExitOptions{
-					UnifiedLine: true,
-					RecallOnly:  recallOnly,
+					UnifiedLine:  true,
+					RecallOnly:   recallOnly,
+					ClaimsSource: claimsSrc,
 				})
 			} else if recallOnly {
 				// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
@@ -600,7 +606,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		if led != nil {
 			pol := a.ledgerPolicy()
 			if unifiedLine {
-				lOpts := ledger.ExportOptions{UnifiedLine: true}
+				lOpts := ledger.ExportOptions{UnifiedLine: true, ClaimsSource: claimsSrc}
 				if includeAllLedger {
 					carrier.LedgerItems = led.ExportAllWithOptions(st, asOfDay, pol, lOpts)
 				} else {
@@ -618,7 +624,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		if pt != nil {
 			var pv entry.PortraitExportView
 			if unifiedLine {
-				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true})
+				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true, ClaimsSource: claimsSrc})
 			} else {
 				pv = pt.ExportView()
 			}
@@ -1426,7 +1432,9 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 	dir := strings.TrimSpace(a.c.St.Dir)
 	corrSeq := w2CoreCorrectionSeq(dir)
 	gen := a.memCacheGeneration()
-	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10) + "|" + a.claimsReadMode()
+	crMode := a.claimsReadMode()
+	corrSize, corrMod := a.correctionLogStat(crMode)
+	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10)
 
 	a.w2FreezeMu.Lock()
 	defer a.w2FreezeMu.Unlock()

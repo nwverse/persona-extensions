@@ -1,6 +1,7 @@
 package settle
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -110,5 +111,29 @@ func TestClaimsEffectiveValidTimeAndAllExpired(t *testing.T) {
 	vt, expired, notYet = ClaimsEffectiveValidTime(ReadClaims(cLaterEnd, ClaimsContext{ID: "synth-ev-later-end"}), nil, "2026-12-15")
 	if !reflect.DeepEqual(vt, &entry.ValidTime{T: "2026-12-10"}) || !expired || notYet {
 		t.Fatalf("later end entry: vt=%+v expired=%v notYet=%v, want {T:2026-12-10}/true/false", vt, expired, notYet)
+	}
+}
+
+func TestCheckHubSystemMappingAndFoldForWireForHub(t *testing.T) {
+	for _, id := range []string{"", " ", "persona", "Persona"} {
+		if err := CheckHubSystemMapping(id); err != nil {
+			t.Fatalf("CheckHubSystemMapping(%q) unexpected error: %v", id, err)
+		}
+	}
+	if err := CheckHubSystemMapping("other-hub"); !errors.Is(err, ErrHubSystemMismatch) {
+		t.Fatalf("CheckHubSystemMapping(other-hub) = %v, want ErrHubSystemMismatch", err)
+	}
+	c := buildClaims(t, obsSpec{
+		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true},
+		unit: "chats/synth-hub-map", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
+	})
+	r := ReadClaims(c, ClaimsContext{ID: "synth-hub-map"})
+	wOK, err := FoldForWireForHub(r, nil, "2026-12-15", false, "persona")
+	if err != nil || wOK.NoSend {
+		t.Fatalf("FoldForWireForHub(persona) = (%+v, %v), want sendable without error", wOK, err)
+	}
+	wBad, err := FoldForWireForHub(r, nil, "2026-12-15", false, "other-hub")
+	if !errors.Is(err, ErrHubSystemMismatch) || !wBad.NoSend {
+		t.Fatalf("FoldForWireForHub(other-hub) = (%+v, %v), want NoSend + ErrHubSystemMismatch", wBad, err)
 	}
 }

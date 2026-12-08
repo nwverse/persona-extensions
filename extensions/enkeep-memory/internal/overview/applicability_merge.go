@@ -1036,7 +1036,7 @@ func shadowSnapshotWithClaims(st *store.State, s *State, startUsed map[string]bo
 		if p.Lifecycle == Retired {
 			continue
 		}
-		sg, _, live := evaluateScopedGate(st, p, cutoff)
+		sg, _, live := evaluateScopedGateWithClaims(st, p, cutoff, claimsMode, corrLog)
 		switch {
 		case p.Used() && startUsed[p.ID]:
 			if sg != "" {

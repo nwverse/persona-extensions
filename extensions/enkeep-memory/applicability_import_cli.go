@@ -530,10 +530,10 @@ func readEntryClaimsForImport(st *store.State, e *entry.Entry, log []settle.Appl
 				tops = append(tops, m)
 			}
 		}
-		if len(tops) > 0 {
-			members := settle.BuildContractMembers(tops, liveFn, corrFn, entry.ClaimBirthChannel, true)
-			return settle.ReadClaimsMembers(members, ctx)
-		}
+		// Class/abstract containers read exclusively from their live members
+		// (matching exitline, curate, and exitaudit even when all members are gone).
+		members := settle.BuildContractMembers(tops, liveFn, corrFn, entry.ClaimBirthChannel, true)
+		return settle.ReadClaimsMembers(members, ctx)
 	}
 	return settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), ctx)
 }

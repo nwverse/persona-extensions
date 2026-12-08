@@ -299,15 +299,27 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runExitAudit(off): %v", err)
 	}
+	if offRep.ClaimsAudit != nil {
+		t.Fatalf("exit-audit under off must omit ClaimsAudit, got %+v", offRep.ClaimsAudit)
+	}
 	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadShadow)
 	shadowRep, err := runExitAudit(opts)
 	if err != nil {
 		t.Fatalf("runExitAudit(shadow): %v", err)
 	}
+	if shadowRep.ClaimsAudit == nil || shadowRep.ClaimsAudit.TotalLiveEntries != 2 {
+		t.Fatalf("exit-audit under shadow must populate ClaimsAudit with 2 live entries, got %+v", shadowRep.ClaimsAudit)
+	}
+	shadowAuditJSON, _ := json.Marshal(shadowRep.ClaimsAudit)
+	if strings.Contains(string(shadowAuditJSON), "potting") {
+		t.Fatalf("exit-audit ClaimsAudit JSON leaked raw entry text: %s", shadowAuditJSON)
+	}
+	shadowWithoutClaims := *shadowRep
+	shadowWithoutClaims.ClaimsAudit = nil
 	offB, _ := json.Marshal(offRep)
-	shadowB, _ := json.Marshal(shadowRep)
+	shadowB, _ := json.Marshal(&shadowWithoutClaims)
 	if string(offB) != string(shadowB) {
-		t.Fatalf("exit-audit shadow must be byte-identical to off:\noff:    %s\nshadow: %s", offB, shadowB)
+		t.Fatalf("exit-audit shadow exit checks must be byte-identical to off:\noff:    %s\nshadow: %s", offB, shadowB)
 	}
 
 	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOn)
@@ -317,6 +329,9 @@ func TestExitAuditCLIClaimsReadOnZeroContractMismatch(t *testing.T) {
 	}
 	if onRep.MembersContractMismatch != 0 {
 		t.Fatalf("exit-audit under claims_read=on must yield MembersContractMismatch == 0, got %d", onRep.MembersContractMismatch)
+	}
+	if onRep.ClaimsAudit == nil || onRep.ClaimsAudit.TotalLiveEntries != 2 {
+		t.Fatalf("exit-audit under on must populate ClaimsAudit with 2 live entries, got %+v", onRep.ClaimsAudit)
 	}
 }
 

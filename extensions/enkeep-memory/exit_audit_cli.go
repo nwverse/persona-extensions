@@ -233,19 +233,58 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if list == "" {
 		list = memsrc.StandingProfileLegacy
 	}
+	var claimsAudit *exitaudit.ClaimsAuditReport
+	if claimsRead != curate.ClaimsReadOff {
+		sum := curate.AuditClaimsState(st, log, curate.ClaimsAuditOptions{
+			Now:            today,
+			MainSpaceNames: settle.NormalizeMainSpaceNames(nil),
+			GroupOf:        exitAuditGroupOf,
+		})
+		claimsAudit = &exitaudit.ClaimsAuditReport{
+			TotalLiveEntries:                    sum.TotalLiveEntries,
+			HubSystemMismatch:                   sum.HubSystemMismatch,
+			FoldInexactCount:                    sum.FoldInexactCount,
+			FoldInexactByReason:                 sum.FoldInexactByReason,
+			UserExclusionsOver32Count:           sum.UserExclusionsOver32Count,
+			UserExclusionsOver32IDs:             sum.UserExclusionsOver32IDs,
+			NoSendCount:                         sum.NoSendCount,
+			NoSendIDs:                           sum.NoSendIDs,
+			GroupsOver16Count:                   sum.GroupsOver16Count,
+			GroupsOver16IDs:                     sum.GroupsOver16IDs,
+			VersionOrSeenMismatchCount:          sum.VersionOrSeenMismatchCount,
+			VersionOrSeenMismatchIDs:            sum.VersionOrSeenMismatchIDs,
+			RejectedClaimsCount:                 sum.RejectedClaimsCount,
+			RejectedClaimsIDs:                   sum.RejectedClaimsIDs,
+			MalformedGroupsCount:                sum.MalformedGroupsCount,
+			MalformedGroupsIDs:                  sum.MalformedGroupsIDs,
+			FallbackByReason:                    sum.FallbackByReason,
+			MemberExclusionFoldDiffCount:        sum.MemberExclusionFoldDiffCount,
+			MemberExclusionFoldDiffIDs:          sum.MemberExclusionFoldDiffIDs,
+			MemberWidensDropped:                 sum.MemberWidensDropped,
+			LegacyMainSpaceExclusionMissedCount: sum.LegacyMainSpaceExclusionMissedCount,
+			LegacyMainSpaceExclusionMissedIDs:   sum.LegacyMainSpaceExclusionMissedIDs,
+			ShownDiffCount:                      sum.ShownDiffCount,
+			ShownDiffIDs:                        sum.ShownDiffIDs,
+			CiteDiffCount:                       sum.CiteDiffCount,
+			CiteDiffIDs:                         sum.CiteDiffIDs,
+			SettleV2VtMismatchCount:             sum.SettleV2VtMismatchCount,
+			SettleV2VtMismatchIDs:               sum.SettleV2VtMismatchIDs,
+		}
+	}
 	rep := exitaudit.Run(exitaudit.Input{
-		Today:      today,
-		Exits:      append([]exitaudit.Exit{perTurn}, files...),
-		Entries:    entries,
-		Base:       settle.ClaimsContext{KnownProjects: exitAuditKnownProjects(st)},
-		Log:        log,
-		LogIssues:  issues,
-		GroupOf:    exitAuditGroupOf,
-		LineStats:  stats,
-		Skipped:    skipped,
-		PerTurn:    exitaudit.PerTurn{List: list, Room: room},
-		NotSeen:    exitAuditNotSeenFor(stats, false),
-		ClaimsRead: claimsRead,
+		Today:       today,
+		Exits:       append([]exitaudit.Exit{perTurn}, files...),
+		Entries:     entries,
+		Base:        settle.ClaimsContext{KnownProjects: exitAuditKnownProjects(st)},
+		Log:         log,
+		LogIssues:   issues,
+		GroupOf:     exitAuditGroupOf,
+		LineStats:   stats,
+		Skipped:     skipped,
+		PerTurn:     exitaudit.PerTurn{List: list, Room: room},
+		NotSeen:     exitAuditNotSeenFor(stats, false),
+		ClaimsRead:  claimsRead,
+		ClaimsAudit: claimsAudit,
 	})
 	return &rep, nil
 }

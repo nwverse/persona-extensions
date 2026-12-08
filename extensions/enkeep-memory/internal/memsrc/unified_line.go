@@ -643,6 +643,16 @@ func claimsSourceCacheKey(src *exitline.ClaimsSource) string {
 			_, _ = h.Write([]byte{0})
 			_, _ = h.Write([]byte(ev.Dimension))
 			_, _ = h.Write([]byte{0})
+			if ev.Place != nil {
+				_, _ = h.Write([]byte(ev.Place.System))
+				_, _ = h.Write([]byte{0})
+				_, _ = h.Write([]byte(ev.Place.Space))
+				_, _ = h.Write([]byte{0})
+				_, _ = h.Write([]byte(ev.Place.Project))
+				_, _ = h.Write([]byte{0})
+				_, _ = h.Write([]byte(ev.Place.Task))
+			}
+			_, _ = h.Write([]byte{0})
 			_, _ = h.Write([]byte(ev.Actor))
 			_, _ = h.Write([]byte{0})
 			if ev.All {

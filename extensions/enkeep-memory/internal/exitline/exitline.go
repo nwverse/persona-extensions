@@ -393,20 +393,29 @@ func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.Cla
 // settle.ClaimsReading, honoring the process claims_read mode while preserving
 // its existing signature for callers that do not pass a ClaimsSource.
 func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
-	return ReadingFromEntriesResolved(nil, id, entries, base).Reading
+	return readingFromEntriesInternal(nil, id, entries, base, false).Reading
 }
 
 // ReadingFromEntriesResolved resolves one or more live backing entries into a
 // ResolvedReading:
 //   - claims_read == "off" or "shadow": runs the legacy entry adapter
-//     byte-identically with Corrections == nil and PerEntryCorrections == false.
+//     byte-identically with base.Corrections cleared, Corrections == nil, and
+//     PerEntryCorrections == false.
 //   - claims_read == "on": reads persisted e.Claims, expands class/abstract
 //     live members two levels deep via settle.BuildContractMembers, uses
 //     settle.NormalizeMainSpaceNames, and when src != nil &&
 //     src.CorrectionsLoaded selects per-entry and per-member two-grade
 //     corrections via settle.SelectClaimsCorrections (setting
-//     PerEntryCorrections = true).
+//     PerEntryCorrections = true). When !PerEntryCorrections, any page-wide
+//     base.Corrections is cleared so Reading never carries unselected events.
 func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
+	return readingFromEntriesInternal(src, id, entries, base, true)
+}
+
+func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext, clearBaseCorrections bool) ResolvedReading {
+	if clearBaseCorrections {
+		base.Corrections = nil
+	}
 	var live []*entry.Entry
 	for _, e := range entries {
 		if e != nil && e.Live() {

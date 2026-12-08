@@ -26,11 +26,25 @@ func ReadStateEntryClaims(
 	mainSpaceNames []string,
 	todoClosed map[string]string,
 ) (settle.ClaimsReading, []settle.ClaimsCorrection) {
+	return readStateEntryClaims(st, e, corrLog, SameTextGroupID, mainSpaceNames, todoClosed)
+}
+
+func readStateEntryClaims(
+	st *store.State,
+	e *entry.Entry,
+	corrLog []settle.ApplicabilityLogEvent,
+	groupOf func(string) string,
+	mainSpaceNames []string,
+	todoClosed map[string]string,
+) (settle.ClaimsReading, []settle.ClaimsCorrection) {
 	if e == nil {
 		return settle.ClaimsReading{}, nil
 	}
+	if groupOf == nil {
+		groupOf = SameTextGroupID
+	}
 	mainNames := settle.NormalizeMainSpaceNames(mainSpaceNames)
-	ownCorr, _ := settle.SelectClaimsCorrections(corrLog, e.ID, SameTextGroupID)
+	ownCorr, _ := settle.SelectClaimsCorrections(corrLog, e.ID, groupOf)
 	ctx := settle.ClaimsContext{
 		ID:             e.ID,
 		MainSpaceNames: mainNames,
@@ -47,14 +61,14 @@ func ReadStateEntryClaims(
 			return m
 		}
 		corrFn := func(id string) []settle.ClaimsCorrection {
-			mc, _ := settle.SelectClaimsCorrections(corrLog, id, SameTextGroupID)
+			mc, _ := settle.SelectClaimsCorrections(corrLog, id, groupOf)
 			return mc
 		}
+		// Class/abstract containers read exclusively from their live members
+		// (matching exitline and exitaudit even when all members are gone).
 		tops := liveMemberEntries(st, e.Members)
-		if len(tops) > 0 {
-			members := settle.BuildContractMembers(tops, liveFn, corrFn, entry.ClaimBirthChannel, true)
-			return settle.ReadClaimsMembers(members, ctx), ownCorr
-		}
+		members := settle.BuildContractMembers(tops, liveFn, corrFn, entry.ClaimBirthChannel, true)
+		return settle.ReadClaimsMembers(members, ctx), ownCorr
 	}
 	return settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), ctx), ownCorr
 }
@@ -85,12 +99,16 @@ type ClaimsAuditOptions struct {
 	MainSpaceNames []string
 	TodoClosed     map[string]string
 	HubReincluded  bool
+	HubSystemID    string
+	GroupOf        func(string) string
 }
 
 // ClaimsAuditSummary summarizes per-group claims health, fold audit counters,
 // and legacy-vs-claims shadow differences across a store snapshot.
 type ClaimsAuditSummary struct {
 	TotalLiveEntries int `json:"total_live_entries"`
+
+	HubSystemMismatch bool `json:"hub_system_mismatch,omitempty"`
 
 	FoldInexactCount          int            `json:"fold_inexact_count"`
 	FoldInexactByReason       map[string]int `json:"fold_inexact_by_reason,omitempty"`
@@ -148,8 +166,12 @@ func CompareEntryClaimsShadow(
 		return ClaimsShadowEntryDiff{}
 	}
 	mainNames := settle.NormalizeMainSpaceNames(opts.MainSpaceNames)
-	reading, ownCorr := ReadStateEntryClaims(st, e, corrLog, mainNames, opts.TodoClosed)
-	return compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrLog, mainNames, opts)
+	groupOf := opts.GroupOf
+	if groupOf == nil {
+		groupOf = SameTextGroupID
+	}
+	reading, ownCorr := readStateEntryClaims(st, e, corrLog, groupOf, mainNames, opts.TodoClosed)
+	return compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrLog, groupOf, mainNames, opts)
 }
 
 func compareEntryClaimsShadowWithReading(
@@ -158,6 +180,7 @@ func compareEntryClaimsShadowWithReading(
 	reading settle.ClaimsReading,
 	ownCorr []settle.ClaimsCorrection,
 	corrLog []settle.ApplicabilityLogEvent,
+	groupOf func(string) string,
 	mainNames []string,
 	opts ClaimsAuditOptions,
 ) ClaimsShadowEntryDiff {
@@ -167,12 +190,12 @@ func compareEntryClaimsShadowWithReading(
 	}
 	diff.Wire = settle.FoldForWire(reading, ownCorr, opts.Now, opts.HubReincluded)
 
-	legacyCorr, _ := settle.SelectApplicabilityCorrections(corrLog, e.ID, SameTextGroupID)
+	legacyCorr, _ := settle.SelectApplicabilityCorrections(corrLog, e.ID, groupOf)
 	legacyIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(st, e), legacyCorr, nil)
 	legacyIn.MainSpaceNames = mainNames
 	legacyApp := settle.ComputeApplicability(legacyIn)
 
-	sessions := shadowProbeSessions(st, e, corrLog, opts.Now)
+	sessions := shadowProbeSessions(st, e, corrLog, groupOf, opts.Now)
 	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
@@ -185,7 +208,7 @@ func compareEntryClaimsShadowWithReading(
 		diff.LegacyMainSpaceExclusionMissed = true
 	}
 
-	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrLog)
+	hasMemberExcl := entryHasMemberUserExclusions(st, e, corrLog, groupOf)
 	for _, f := range sessions {
 		leg := settle.Match(legacyApp, f)
 		cl := settle.MatchClaims(reading, f)
@@ -208,12 +231,17 @@ func compareEntryClaimsShadowWithReading(
 // legacy-vs-claims shadow audit across every live entry in st.
 func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, opts ClaimsAuditOptions) ClaimsAuditSummary {
 	sum := ClaimsAuditSummary{
+		HubSystemMismatch:   settle.CheckHubSystemMapping(opts.HubSystemID) != nil,
 		FoldInexactByReason: map[string]int{},
 		FallbackByReason:    map[string]int{},
 		MemberWidensDropped: map[string][]string{},
 	}
 	if st == nil {
 		return sum
+	}
+	groupOf := opts.GroupOf
+	if groupOf == nil {
+		groupOf = SameTextGroupID
 	}
 	mainNames := settle.NormalizeMainSpaceNames(opts.MainSpaceNames)
 	ids := sortedKeys(st.Entries)
@@ -224,7 +252,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 		}
 		sum.TotalLiveEntries++
 
-		reading, ownCorr := ReadStateEntryClaims(st, e, corrLog, mainNames, opts.TodoClosed)
+		reading, ownCorr := readStateEntryClaims(st, e, corrLog, groupOf, mainNames, opts.TodoClosed)
 		if e.Claims != nil && len(e.Claims.G) > claimsMaxAuditGroups {
 			sum.GroupsOver16Count++
 			sum.GroupsOver16IDs = append(sum.GroupsOver16IDs, id)
@@ -257,7 +285,7 @@ func AuditClaimsState(st *store.State, corrLog []settle.ApplicabilityLogEvent, o
 			}
 		}
 
-		d := compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrLog, mainNames, opts)
+		d := compareEntryClaimsShadowWithReading(st, e, reading, ownCorr, corrLog, groupOf, mainNames, opts)
 		if len(d.MemberWidensDropped) > 0 {
 			sum.MemberWidensDropped[id] = d.MemberWidensDropped
 		}
@@ -335,7 +363,7 @@ func legacyExcludesMainSpace(pa settle.PlaceApplicability, mainNames []string) b
 	return false
 }
 
-func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrLog []settle.ApplicabilityLogEvent) bool {
+func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrLog []settle.ApplicabilityLogEvent, groupOf func(string) string) bool {
 	if st == nil || e == nil || len(e.Members) == 0 || len(corrLog) == 0 {
 		return false
 	}
@@ -355,7 +383,7 @@ func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrLog []set
 			if m == nil || !m.Live() {
 				continue
 			}
-			mc, _ := settle.SelectClaimsCorrections(corrLog, m.ID, SameTextGroupID)
+			mc, _ := settle.SelectClaimsCorrections(corrLog, m.ID, groupOf)
 			for _, c := range mc {
 				if !c.Reading && c.Event.Type == settle.ApplicabilityNotHere {
 					return true
@@ -370,7 +398,7 @@ func entryHasMemberUserExclusions(st *store.State, e *entry.Entry, corrLog []set
 	return walk(e.Members, 1)
 }
 
-func shadowProbeSessions(st *store.State, e *entry.Entry, corrLog []settle.ApplicabilityLogEvent, now string) []settle.SessionFacts {
+func shadowProbeSessions(st *store.State, e *entry.Entry, corrLog []settle.ApplicabilityLogEvent, groupOf func(string) string, now string) []settle.SessionFacts {
 	seen := map[string]bool{}
 	var places []settle.Place
 	addPlace := func(p settle.Place) {
@@ -399,7 +427,7 @@ func shadowProbeSessions(st *store.State, e *entry.Entry, corrLog []settle.Appli
 		}
 	}
 	addCorrPlaces := func(id string) {
-		cs, _ := settle.SelectClaimsCorrections(corrLog, id, SameTextGroupID)
+		cs, _ := settle.SelectClaimsCorrections(corrLog, id, groupOf)
 		for _, c := range cs {
 			if c.Event.Place != nil {
 				addPlace(*c.Event.Place)

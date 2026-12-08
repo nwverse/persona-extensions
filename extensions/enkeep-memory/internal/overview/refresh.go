@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -38,6 +39,7 @@ func Refresh(st *store.State, s *State, now time.Time) bool {
 // environment runs as shadow; on is reached only by passing the constant.
 func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
 	mode := resolveApplicabilityMerge(opts.ApplicabilityMerge)
+	claimsMode := resolveClaimsRead(opts.ClaimsRead)
 	if mode == ApplicabilityMergeOn {
 		return refreshScoped(st, s, now, opts)
 	}
@@ -45,6 +47,8 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 	var sx *overviewShadow
 	if mode == ApplicabilityMergeShadow {
 		startUsed, sx = usedSet(s), newOverviewShadow(s)
+	} else if claimsMode != curate.ClaimsReadOff {
+		startUsed = usedSet(s)
 	}
 	changed := false
 	var dead []string
@@ -84,8 +88,7 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 	if changed {
 		s.Refreshed = stamp(now)
 	}
-	if sx != nil {
-		claimsMode := resolveClaimsRead(opts.ClaimsRead)
+	if sx != nil || claimsMode != curate.ClaimsReadOff {
 		corrLog := loadOverviewCorrections(opts.StateDir, claimsMode)
 		snap := shadowSnapshotWithClaims(st, s, startUsed, sx, "overview_refresh", "", stamp(now), "", claimsMode, corrLog)
 		if err := writeOverviewShadow(opts.StateDir, snap, true); err != nil && opts.Logf != nil {
@@ -103,6 +106,12 @@ func RefreshWithOptions(st *store.State, s *State, now time.Time, opts RefreshOp
 // counter-example review does that) and get no suggestion.
 func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions) bool {
 	r := &Runner{StateDir: opts.StateDir, Logf: opts.Logf, ApplicabilityMerge: ApplicabilityMergeOn, ClaimsRead: opts.ClaimsRead}
+	claimsMode := r.claimsReadMode()
+	corrLog := loadOverviewCorrections(opts.StateDir, claimsMode)
+	var startUsed map[string]bool
+	if claimsMode != curate.ClaimsReadOff {
+		startUsed = usedSet(s)
+	}
 	day := stampDay(now)
 	changed := false
 	var dead []string
@@ -132,7 +141,7 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 				p.Lifecycle, p.Withdrawn, p.Reason = p.Withdrawn, "", "evidence restored"
 			}
 			if p.Lifecycle != Retired {
-				sg, t, live := evaluateScopedGate(st, p, "")
+				sg, t, live := evaluateScopedGateWithClaims(st, p, "", claimsMode, corrLog)
 				switch {
 				case p.Used() && sg != "":
 					r.emit(nil, "refresh", st, periodicEmit{Pass: "overview_refresh", Period: day, Day: day, TargetID: p.ID,
@@ -155,7 +164,7 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 			// A candidate is only recounted and retired here: as in the legacy
 			// refresh, promotion is left to the counter-example review of the
 			// weekly and monthly passes.
-			recountScoped(st, p, "")
+			recountScopedWithClaims(st, p, "", claimsMode, corrLog)
 			if gone(st, p) {
 				p.Lifecycle, p.Reason = Retired, "its evidence is gone"
 			}
@@ -171,6 +180,12 @@ func refreshScoped(st *store.State, s *State, now time.Time, opts RefreshOptions
 	}
 	if changed {
 		s.Refreshed = stamp(now)
+	}
+	if claimsMode != curate.ClaimsReadOff {
+		snap := shadowSnapshotWithClaims(st, s, startUsed, nil, "overview_refresh", "", stamp(now), "", claimsMode, corrLog)
+		if err := writeOverviewShadow(opts.StateDir, snap, true); err != nil && opts.Logf != nil {
+			opts.Logf("enkeep-memory: overview: shadow snapshot: %v", err)
+		}
 	}
 	return changed
 }

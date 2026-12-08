@@ -1,11 +1,48 @@
 package settle
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
+
+// ErrHubSystemMismatch is returned by CheckHubSystemMapping and
+// FoldForWireForHub when a Hub reports a non-empty current system id that does
+// not match HubSystemPersona ("persona").
+var ErrHubSystemMismatch = errors.New("hub system id does not match persona")
+
+// CheckHubSystemMapping verifies that the Hub's reported current system id
+// matches HubSystemPersona. An empty hubSystemID indicates the Hub did not
+// advertise a system id and passes conservatively; any non-empty mismatched id
+// returns ErrHubSystemMismatch.
+func CheckHubSystemMapping(hubSystemID string) error {
+	s := strings.ToLower(strings.TrimSpace(hubSystemID))
+	if s == "" || s == HubSystemPersona {
+		return nil
+	}
+	return fmt.Errorf("%w: got %q, want %q", ErrHubSystemMismatch, hubSystemID, HubSystemPersona)
+}
+
+// FoldForWireForHub validates the Hub system mapping before folding r via
+// FoldForWire. If CheckHubSystemMapping fails, it returns a NoSend result and
+// the mismatch error so no mis-addressed wire block is ever emitted.
+// hubReincluded must come from an explicit Hub capability (default false;
+// callers never infer it from Hub version or build numbers).
+func FoldForWireForHub(
+	r ClaimsReading,
+	corrections []ClaimsCorrection,
+	now string,
+	hubReincluded bool,
+	hubSystemID string,
+) (WireApplicability, error) {
+	if err := CheckHubSystemMapping(hubSystemID); err != nil {
+		return WireApplicability{NoSend: true}, err
+	}
+	return FoldForWire(r, corrections, now, hubReincluded), nil
+}
 
 // NormalizeMainSpaceNames returns the sorted, normalized main space name list
 // from the same source used by ComputeApplicability and MatchClaims (["main"]

@@ -80,7 +80,18 @@ func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
 	baseReadingA := ReadingFromEntries(entryA.ID, []*entry.Entry{entryA}, settle.ClaimsContext{})
 
 	// 1. Off and shadow modes: PerEntryCorrections MUST be false, Corrections
-	// MUST be nil, and Reading MUST be identical to legacy ReadingFromEntries.
+	// MUST be nil, page-wide base.Corrections MUST be cleared (never leaked),
+	// and Reading MUST be identical to legacy ReadingFromEntries.
+	injectedBase := settle.ClaimsContext{
+		Corrections: []settle.ClaimsCorrection{{
+			Event: settle.ApplicabilityCorrection{
+				ID:    "injected-page-wide",
+				At:    "2026-12-03T00:00:00Z",
+				Type:  settle.ApplicabilityNotHere,
+				Place: &settle.Place{System: settle.SystemPersona, Project: "project-pantry"},
+			},
+		}},
+	}
 	for _, mode := range []string{ClaimsReadOff, ClaimsReadShadow} {
 		src := &ClaimsSource{
 			Mode:              mode,
@@ -88,7 +99,7 @@ func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
 			Corrections:       log,
 			CorrectionsLoaded: true,
 		}
-		res := ReadingFromEntriesResolved(src, entryA.ID, []*entry.Entry{entryA}, settle.ClaimsContext{})
+		res := ReadingFromEntriesResolved(src, entryA.ID, []*entry.Entry{entryA}, injectedBase)
 		if res.PerEntryCorrections {
 			t.Fatalf("mode %s: PerEntryCorrections = true, want false", mode)
 		}
@@ -96,19 +107,24 @@ func TestReadingFromEntriesResolvedPerEntryCorrectionsAndModes(t *testing.T) {
 			t.Fatalf("mode %s: Corrections = %+v, want nil", mode, res.Corrections)
 		}
 		if !reflect.DeepEqual(res.Reading, baseReadingA) {
-			t.Fatalf("mode %s: Reading diverged from legacy baseline", mode)
+			t.Fatalf("mode %s: Reading diverged from legacy baseline (or leaked base.Corrections)", mode)
 		}
 	}
 
-	// 2. On mode with CorrectionsLoaded=false: PerEntryCorrections MUST remain false.
+	// 2. On mode with CorrectionsLoaded=false: PerEntryCorrections MUST remain
+	// false and base.Corrections MUST not leak into Reading.
 	srcNoCorr := &ClaimsSource{
 		Mode:              ClaimsReadOn,
 		Lookup:            lookup,
 		CorrectionsLoaded: false,
 	}
-	resNoCorr := ReadingFromEntriesResolved(srcNoCorr, entryA.ID, []*entry.Entry{entryA}, settle.ClaimsContext{})
+	resNoCorr := ReadingFromEntriesResolved(srcNoCorr, entryA.ID, []*entry.Entry{entryA}, injectedBase)
 	if resNoCorr.PerEntryCorrections || len(resNoCorr.Corrections) != 0 {
 		t.Fatalf("CorrectionsLoaded=false must keep PerEntryCorrections=false and Corrections=nil: %+v", resNoCorr)
+	}
+	pantryCheck := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-pantry"}, Actor: settle.ActorWorker, Now: "2026-12-15"}
+	if mr := settle.MatchClaims(resNoCorr.Reading, pantryCheck); !mr.Shown {
+		t.Fatalf("CorrectionsLoaded=false leaked injected base.Corrections into Reading: %+v", mr)
 	}
 
 	// 3. On mode with CorrectionsLoaded=true: PerEntryCorrections MUST be true,
