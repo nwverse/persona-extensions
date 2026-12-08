@@ -427,7 +427,7 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 					it.Status = "dormant"
 				}
 			case store.Fact:
-				if it.Status == "active" && !it.Pinned && it.LastSeen < addDays(today, -c.Cfg.StaleDays) {
+				if it.Status == "active" && !it.Pinned && it.LastSeen < addDays(today, -c.Config().StaleDays) {
 					it.Status = "stale"
 				}
 			}
@@ -651,7 +651,7 @@ func (c *Curator) RunWeekly(ctx context.Context, week string, dry bool) (*store.
 		owner := getOwner()
 		c.St.Lock()
 		b := c.builder(today, owner)
-		run.Counts["graph_staled"] = b.Age(today, c.Cfg.StaleDays, addDays)
+		run.Counts["graph_staled"] = b.Age(today, c.Config().StaleDays, addDays)
 		for _, pair := range b.SameNameCandidates() {
 			from, into := c.St.S.Graph.Nodes[pair[0]], c.St.S.Graph.Nodes[pair[1]]
 			c.propose("graph_merge", fmt.Sprintf("「%s」和「%s」可能是同一个%s", from.Name, into.Name, from.Type),
@@ -1016,7 +1016,7 @@ func (c *Curator) consolidateItemsUnlocked(ctx context.Context, m model.Model, w
 		if !jobs[i].needModel {
 			continue
 		}
-		resp, merr := m.Complete(ctx, model.Request{Step: "weekly", Tier: tier(c.Cfg.WeeklyTier), System: prompts.Weekly,
+		resp, merr := m.Complete(ctx, model.Request{Step: "weekly", Tier: tier(c.Config().WeeklyTier), System: prompts.Weekly,
 			User: jobs[i].reqBody, MaxTokens: 4000, Schema: prompts.WeeklySchema})
 		if merr == nil && json.Unmarshal([]byte(resp.Text), &jobs[i].out) == nil {
 			jobs[i].rawResp = resp.Text
@@ -1335,6 +1335,8 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	owner := c.ownerNames(ctx)
 	k := c.knownEntities(ctx)
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}
+	c.beginRevalidateClaimsReread(schema.Ruleset, run.ID)
+	defer c.releaseClaimsReread()
 	// PR-H1: stream the indexed Done set instead of the fully loaded map; each replayed
 	// record's refreshed Ruleset is upserted through PutDone and flushed at release.
 	rangeErr := c.St.RangeDone(func(d *store.Done) error {
@@ -1355,6 +1357,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 			dec.Shown[n] = true
 		}
 		c.ingest(c.builder(d.Day, owner), &u, dec, owner, k, string(raw), d, run, c.storedRewrite(d))
+		c.finishUnitClaimsReread(d.Chat, d.Day, false)
 		d.Ruleset = schema.Ruleset
 		c.St.PutDone(d)
 		replayed++
@@ -1363,5 +1366,6 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	if rangeErr != nil {
 		return replayed, rangeErr
 	}
+	c.finishClaimsReread()
 	return replayed, c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
 }

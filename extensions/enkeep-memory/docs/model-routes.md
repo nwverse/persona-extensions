@@ -8,12 +8,42 @@ models in order (model.complete's `models`, persona #10398).
 
 ## What a call does
 
-The chain of a call is:
+The chain of a call is (deduplicated, capped at 8 candidates — the hub's limit):
 
 1. **Primary models** (`model_primary`, in order; none by default: set it to a fast, cheap model of your providers,
    a Flash-class one, say).
-2. **One fallback by size**: `model_long` (default `claude-sonnet-5-5`) if the call's estimated size is above
+2. **One candidate by size**: `model_long` (default `claude-sonnet-5-5`) if the call's estimated size is above
    `model_long_above` (default 16000), else `model_short` (default `claude-haiku-5-5`).
+3. **Fallback models** (`model_fallback`, in order; empty by default). Shared by every routed step that uses the
+   extension's candidate chain (callers that supply their own `Request.Models` chain, such as Overview weekly/monthly
+   passes, and History Lane when a dedicated `history_lane.model` is set do not append `model_fallback`). Whenever
+   earlier candidates fail for any candidate-level failure — refusal (including passthrough `stop_reason: "refusal"`),
+   upstream or network error, empty reply, timeout, schema mismatch (`invalid_output`), or a model not offered by
+   configured providers — the hub continues through `model_fallback` in order. No deployment-specific model id is
+   shipped in the public package; operators configure model ids offered by their hub providers. When `model_fallback` is
+   empty, the candidate list (`models`) sent to the hub is byte-for-byte unchanged.
+
+### Passthrough refusals (`stop_reason: "refusal"`) and mixed refusal/not-offered chains
+
+Some upstreams return a normal response carrying `stop_reason: "refusal"` instead of an error, so the hub returns that
+candidate as if it succeeded. When that happens on any multi-candidate chain (whether from `model_primary`,
+`model_fallback`, or a caller-supplied chain such as Overview) and further candidates remain after the refusing
+candidate, the route records the refusal attempt and sends a follow-up `model.complete` call with the remaining tail of
+the chain. When the user switched candidate lists off or replaced the list on the purpose, or when the refusing
+candidate was already the last in the chain, the route stops immediately and returns a refusal to the caller.
+
+When every attempted candidate in a call either refused or was `not_offered` (and at least one refused), the route
+classifies the final error as a refusal (`ErrRefused`, allowing callers to split/skip and record a refusal trace) rather
+than `ErrUnavailable`, even when the last candidate in the chain was `not_offered`.
+
+### Live configuration updates
+
+Changes to `model_route`, `model_primary`, `model_long`, `model_short`, `model_fallback`, `model_long_above`, and
+`model_timeout` applied via `UpdateConfig` take effect on the next model call without restarting the extension. Each
+in-flight attempt snapshots its route at entry and completes unaffected by concurrent configuration updates (a
+`model_paused` hold retry re-reads the active route on its next `once` attempt). History Lane includes the main route
+generation in its bundle cache signature, so when `history_lane.model` is empty it also picks up live route updates on
+the next caller lookup; when a dedicated `history_lane.model` is set it continues using that model.
 
 The hub tries them in order, each on a provider you set up that offers it, and each for at most `model_timeout`
 seconds (default 180, the schema's second try included; the whole call stops at 600). A candidate **fails**, and the
@@ -93,6 +123,7 @@ are counted as "sent the old way".
 | `model_primary` | `[]` | tried in order; empty: the size's fallback only |
 | `model_long` | `claude-sonnet-5-5` | fallback of a long call |
 | `model_short` | `claude-haiku-5-5` | fallback of a short call |
+| `model_fallback` | `[]` | ordered fallback models tried after `model_long`/`model_short` on any candidate failure (refusal, error, empty, timeout, format, not offered) for steps using the extension chain (excludes Overview caller-supplied chains and dedicated `history_lane.model`); no deployment-specific id is shipped |
 | `model_long_above` | `16000` | the line between short and long, in estimated tokens |
 | `model_timeout` | `180` | seconds each candidate may take, the schema's second try included (the hub stops the whole call at 600) |
 
@@ -103,7 +134,11 @@ With no model set at all the route is off.
 - **`enkeep_rerun_status`** (the `enkeep` connector) ends with the route and its counts since they started: calls,
   calls a fallback answered and the fallback rate, calls no model answered, calls sent the old way, and per model the
   attempts, answers (as fallback), failures by reason and the average time of an attempt.
-- **`model-routes.json`** in the extension's data directory: the same counts and the last 50 calls.
+- **`model-routes.json`** in the extension's data directory: the same counts, the last 50 calls, and per-day cost
+  buckets (`days[YYYY-MM-DD]`), including per-step refusal counts (`refusals[step]` for unanswered calls where a
+  candidate refused, and `refused_fallbacks[step]` for calls where a candidate refused and a later candidate answered)
+  and `missing_raw` (forced-rerun Done chunks — current or prior prompt — re-sent because their raw answer was missing
+  on disk, also surfaced in `CostLines`; omitted when zero).
 - **`model-calls.jsonl`** beside it: one line per call: time, step, estimate, size, each candidate's attempt with its
   reason, the hub's code and message and seconds (and the upstream's model name when it differs), the candidate that
   answered, whether it was a fallback, a note (candidates off, the user's own list) and why a call went the old way. It never

@@ -1,6 +1,39 @@
 {
   "weekly_patterns": [
     {
+      "id": "ov:19283bdf2b",
+      "facet": "persona",
+      "kind": "profile_core",
+      "perspective": "temporal",
+      "lifecycle": "core_stable",
+      "text": "The potting shed stores seed trays rather than baking tins",
+      "rule_type": "boundary",
+      "covered_ids": [
+        "xp2"
+      ],
+      "rooted": true,
+      "evidence_ids": [
+        "xp2"
+      ],
+      "scenes_count": 1,
+      "sources_count": 1,
+      "unique_quotes": 1,
+      "active_weeks": [
+        "2026-W46"
+      ],
+      "reason": "boundary",
+      "subjects": [
+        "stores",
+        "seed",
+        "trays",
+        "potting",
+        "shelf"
+      ],
+      "last_evidence": "2026-11-10",
+      "created": "2026-12-06T12:00:00Z",
+      "updated_at": "2026-12-06T12:00:00Z"
+    },
+    {
       "id": "ov:1ab4a1bbb3",
       "facet": "interaction",
       "kind": "contract",
@@ -33,37 +66,6 @@
         "scope:project:projectbeta"
       ],
       "last_evidence": "2026-11-28",
-      "created": "2026-12-06T12:00:00Z",
-      "updated_at": "2026-12-06T12:00:00Z"
-    },
-    {
-      "id": "ov:55ef436d68",
-      "facet": "persona",
-      "kind": "profile_core",
-      "perspective": "temporal",
-      "lifecycle": "core_stable",
-      "text": "Synthetic owner leads infrastructure work across teams",
-      "rule_type": "identity",
-      "covered_ids": [
-        "xp1"
-      ],
-      "rooted": true,
-      "evidence_ids": [
-        "xp1"
-      ],
-      "scenes_count": 1,
-      "sources_count": 1,
-      "unique_quotes": 1,
-      "active_weeks": [
-        "2026-W46"
-      ],
-      "reason": "identity",
-      "subjects": [
-        "leads",
-        "infrastructure",
-        "work"
-      ],
-      "last_evidence": "2026-11-10",
       "created": "2026-12-06T12:00:00Z",
       "updated_at": "2026-12-06T12:00:00Z"
     },
@@ -107,19 +109,19 @@
       "updated_at": "2026-12-06T12:00:00Z"
     },
     {
-      "id": "ov:dab8f405c1",
+      "id": "ov:959d227768",
       "facet": "persona",
       "kind": "profile_core",
       "perspective": "temporal",
       "lifecycle": "core_stable",
-      "text": "Not a frontend specialist; do not frame answers that way",
-      "rule_type": "boundary",
+      "text": "Synthetic owner keeps the community orchard across seasons",
+      "rule_type": "identity",
       "covered_ids": [
-        "xp2"
+        "xp1"
       ],
       "rooted": true,
       "evidence_ids": [
-        "xp2"
+        "xp1"
       ],
       "scenes_count": 1,
       "sources_count": 1,
@@ -127,10 +129,11 @@
       "active_weeks": [
         "2026-W46"
       ],
-      "reason": "boundary",
+      "reason": "identity",
       "subjects": [
-        "frontend",
-        "specialist"
+        "keeps",
+        "community",
+        "orchard"
       ],
       "last_evidence": "2026-11-10",
       "created": "2026-12-06T12:00:00Z",
@@ -254,7 +257,7 @@
     {
       "step": "overview_profile_core",
       "system_sha256": "f1e30cff77ad52f0",
-      "user_sha256": "ae82a3b5a60c87ff"
+      "user_sha256": "576f549fb3eba3f5"
     },
     {
       "step": "overview_reconcile",

@@ -116,14 +116,18 @@ var writeTools = []tool{
 		"(for example after the model was down or the prompt changed). A write: the hub confirms it on the user's phone " +
 		"unless its rules allow it. Days run one at a time in the background, each at most once per prompt version; days " +
 		"already read with the current prompt are skipped. At most 31 days per call, only days before today. force: true " +
-		"reads the days again even if already read with the current prompt (for a day that lost a unit to a model error, " +
-		"or after a switch changed what is kept); units read before reuse their stored answers, which are checked again " +
-		"without a model call, and only what was not read calls the model. Returns what was queued; enkeep_rerun_status " +
+		"reads the days again even if already read with the current prompt (for a day that lost a unit or split leaf to " +
+		"a model refusal/error, or after a switch changed what is kept); units and split sub-batches read before reuse " +
+		"their stored answers (including stored answers from earlier prompt versions, keeping their original prompt " +
+		"marker), which are checked again without a model call, and only never-answered leaves call the model (omit " +
+		"force to re-extract an older-prompt day with the newer prompt). Clear rerun_range first for any target day " +
+		"covered by it: forced replays of earlier-prompt answers do not stamp the current prompt marker, so a leftover " +
+		"rerun_range would re-extract those days in full after restart. Returns what was queued; enkeep_rerun_status " +
 		"(coding Agents) shows progress.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"from", "to"}, "properties": map[string]any{
 			"from":  map[string]any{"type": "string", "pattern": `^\d{4}-\d{2}-\d{2}$`, "description": "first day, YYYY-MM-DD"},
 			"to":    map[string]any{"type": "string", "pattern": `^\d{4}-\d{2}-\d{2}$`, "description": "last day, YYYY-MM-DD, before today"},
-			"force": map[string]any{"type": "boolean", "default": false, "description": "read the days again even if already read with the current prompt"},
+			"force": map[string]any{"type": "boolean", "default": false, "description": "replay stored answers (including earlier prompt versions) and only call the model for missing/refused parts; omit to re-extract with a newer prompt"},
 		}}},
 	{Name: "enkeep_resettle", Description: "Settle every enkeep memory entry's status (candidate, stable, shifting, dormant, " +
 		"retired) again as of today, counting only the days the extraction really read with the model, and apply it. A " +
@@ -779,7 +783,7 @@ func (a *app) seedSwitches() map[string]entry.SwitchSetting {
 
 // modelText says the model route and what it counted (docs/model-routes.md).
 func (a *app) modelText() string {
-	rt := a.route
+	rt := a.currentRoute()
 	if rt == nil {
 		return "Model route: off (model_route purpose): every call on the model of the extension's purpose in the hub's model settings."
 	}
@@ -788,7 +792,11 @@ func (a *app) modelText() string {
 	if primary == "" {
 		primary = "no primary model"
 	}
-	fmt.Fprintf(&b, "Model route: %s; fallback above %d estimated tokens %s, else %s.", primary, rt.LongAbove, rt.Long, rt.Short)
+	fmt.Fprintf(&b, "Model route: %s; fallback above %d estimated tokens %s, else %s", primary, rt.LongAbove, rt.Long, rt.Short)
+	if len(rt.Fallback) > 0 {
+		fmt.Fprintf(&b, "; then %s", strings.Join(rt.Fallback, " → "))
+	}
+	b.WriteByte('.')
 	if rt.Stats != nil {
 		snap := rt.Stats.Snapshot()
 		b.WriteString("\n" + snap.Summary())
@@ -1116,7 +1124,8 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 	case "list":
 		st, _, done := a.c.Read()
 		defer done()
-		limit := a.c.Cfg.FocusLimit()
+		cfg := a.cfg()
+		limit := cfg.FocusLimit()
 		focus := people.FocusRoster(st.Contacts, limit, today)
 		all := people.Ranked(st.Contacts)
 		written, pending := 0, 0
@@ -1131,10 +1140,10 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 				pending++
 			}
 		}
-		autoOn := slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+		autoOn := slices.Contains(cfg.AutoApplyKinds, "person_card")
 		var b strings.Builder
 		fmt.Fprintf(&b, "People roster: %d focus (limit=%d), %d total contacts, written_to_kb=%d, pending_kb=%d, auto_writeback=%t, dual_channel=%t.",
-			len(focus), limit, len(all), written, pending, autoOn, a.c.Cfg.PeoplePortraitDualChannel)
+			len(focus), limit, len(all), written, pending, autoOn, cfg.PeoplePortraitDualChannel)
 		if a.c.AutoApplyTripped("person_card") {
 			fmt.Fprintf(&b, "\nWarning: %s", a.c.AutoApplyBreakerWarning("person_card"))
 		}
@@ -1180,7 +1189,7 @@ func (a *app) peopleManageTool(ctx context.Context, raw json.RawMessage) (string
 		if err := a.c.SetPersonFocus(target, name, wantFocus); err != nil {
 			return "", err
 		}
-		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.c.Cfg.FocusLimit(), today)
+		people.RefreshFocusTiers(a.c.St.MutateContacts(), a.cfg().FocusLimit(), today)
 		if err := a.c.St.Save(); err != nil {
 			return "", err
 		}

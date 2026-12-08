@@ -26,7 +26,7 @@ func (c *Curator) dailyReport(day string, run *store.Run, f store.Funnel) string
 	if run.DryRun {
 		b.WriteString("（演练：没有写知识库）\n\n")
 	}
-	if c.Cfg.Shadow(c.St.S.Installed, c.now()) {
+	if c.Config().Shadow(c.St.S.Installed, c.now()) {
 		b.WriteString("影子期：只提议，不改知识库。\n\n")
 	}
 	total, totalTok := 0, 0

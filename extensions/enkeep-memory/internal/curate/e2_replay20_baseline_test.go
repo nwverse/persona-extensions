@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 	"time"
@@ -168,7 +169,16 @@ func TestE2Replay20BaselineGolden(t *testing.T) {
 		}
 	}
 
-	got, err := json.MarshalIndent(entries, "", "  ")
+	// Strip the additive Claims field before byte-comparing against the
+	// unchanged pre-claims golden snapshot; verify the written pre21 claims
+	// separately with hand-written expectations below.
+	stripped := make([]*entry.Entry, len(entries))
+	for i, e := range entries {
+		cp := e.Clone()
+		cp.Claims = nil
+		stripped[i] = cp
+	}
+	got, err := json.MarshalIndent(stripped, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +190,78 @@ func TestE2Replay20BaselineGolden(t *testing.T) {
 	}
 	if string(want) != string(got) {
 		t.Fatalf("E2 daily/20 replay baseline mismatch (got %d bytes, want %d bytes)", len(got), len(want))
+	}
+
+	wantCoord := []entry.ClaimCoord{{
+		S:   entry.SrcAssistant,
+		RK:  "chats",
+		Sp:  "synth-space",
+		Ws:  "synth-ws",
+		Cls: string(entry.SessionDirectHuman),
+		Au:  string(entry.AuthDirectSelfStatement),
+		Ro:  "user",
+	}}
+	wantUnits := []entry.ClaimUnit{{
+		R: "chats/persona-synth-replay20",
+		X: []entry.ClaimUnitCoord{{I: 0, D: "2026-12-06:0"}},
+	}}
+	wantByID := map[string]struct {
+		key entry.ClaimKey
+		sit string
+	}{
+		"i-5ce0fce3d2": {
+			key: entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}},
+				Ss: entry.ClaimPre21,
+				D:  true,
+				C:  entry.ClaimCond("A change is ready to merge", ""),
+			},
+			sit: "A change is ready to merge",
+		},
+		"w-ec7a949690": {
+			key: entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}},
+				Ss: entry.ClaimPre21,
+				D:  true,
+			},
+		},
+		"w-faa61ee096": {
+			key: entry.ClaimKey{
+				Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}},
+				Ss: entry.ClaimPre21,
+				D:  true,
+			},
+		},
+	}
+	for _, e := range entries {
+		exp, ok := wantByID[e.ID]
+		if !ok {
+			t.Fatalf("unexpected entry id %q in daily/20 replay", e.ID)
+		}
+		if e.Claims == nil {
+			t.Fatalf("entry %s missing Claims on daily/20 replay", e.ID)
+		}
+		if readable, why := e.Claims.ReadableFor(e.Evidence); !readable {
+			t.Fatalf("entry %s Claims not readable: %s", e.ID, why)
+		}
+		if len(e.Claims.G) != 1 {
+			t.Fatalf("entry %s Claims group count = %d, want 1", e.ID, len(e.Claims.G))
+		}
+		g := e.Claims.G[0]
+		if !reflect.DeepEqual(g.K, exp.key) {
+			t.Fatalf("entry %s group key mismatch:\ngot =%+v\nwant=%+v", e.ID, g.K, exp.key)
+		}
+		if g.ID != entry.ClaimGroupID(exp.key) {
+			t.Fatalf("entry %s group id = %q, want %q", e.ID, g.ID, entry.ClaimGroupID(exp.key))
+		}
+		if g.Sit != exp.sit || g.Exc != "" {
+			t.Fatalf("entry %s opening text = (%q, %q), want (%q, %q)", e.ID, g.Sit, g.Exc, exp.sit, "")
+		}
+		if !reflect.DeepEqual(g.P, wantCoord) {
+			t.Fatalf("entry %s coords = %+v, want %+v", e.ID, g.P, wantCoord)
+		}
+		if !reflect.DeepEqual(g.U, wantUnits) {
+			t.Fatalf("entry %s units = %+v, want %+v", e.ID, g.U, wantUnits)
+		}
 	}
 }

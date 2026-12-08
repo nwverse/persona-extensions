@@ -132,8 +132,8 @@ type coreSlotAlias struct {
 // coreSlotAliases is deliberately high-precision: every token names one of the
 // 15 locked slots with an explicit attribute phrase. Bare generic words
 // ("团队"/"城市"/"team"/"alias"…) are intentionally excluded: substring
-// matching them against ordinary opinion/portrait sentences ("用户看重团队
-// 分工清晰", "喜欢海边城市") would drag a viewpoint into a fuse-protected
+// matching them against ordinary opinion/portrait sentences ("团队周末一起
+// 去种树", "城市公园的梧桐落叶了") would drag a viewpoint into a fuse-protected
 // single-value core slot and let it collide with the real slot value (P0-3
 // round-1 review). It is the fallback inference for WP-1.3 envelope entries
 // and W0 transition seeds whose slot identity lives in their text/type rather
@@ -653,7 +653,7 @@ func settleV2EntryEligible(e *entry.Entry) bool {
 }
 
 func (c *Curator) RunSettleV2(day string, run *store.Run) (*SettleV2Report, error) {
-	mode := c.Cfg.SettleV2Mode()
+	mode := c.Config().SettleV2Mode()
 	if mode == SettleV2Off {
 		return nil, nil
 	}
@@ -1242,7 +1242,7 @@ func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
 // persist in every mode by design (I-5).
 func (c *Curator) recordFastFactCorrections(base, staged *store.State, run *store.Run, nowRFC string) {
 	corrEvs := FastFactCorrectionEvents(base, staged, nowRFC)
-	switch c.Cfg.SettleV2Mode() {
+	switch c.Config().SettleV2Mode() {
 	case SettleV2On:
 		if len(corrEvs) == 0 {
 			return

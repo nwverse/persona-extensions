@@ -16,7 +16,7 @@ func (a *app) profileSnapshot(st *store.State) *profile.Summary {
 	if snap := a.c.Live.Snapshot(); snap != nil && snap.Profile != nil {
 		return snap.Profile
 	}
-	lang := a.c.Cfg.Language
+	lang := a.cfg().Language
 	if lang == "" {
 		lang = a.c.Lang
 	}

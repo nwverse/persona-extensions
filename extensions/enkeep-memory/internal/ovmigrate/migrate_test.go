@@ -193,7 +193,7 @@ func TestCalibrate_LineageLabelsAndDefaults(t *testing.T) {
 	st.Entries["i-a"] = &entry.Entry{ID: "i-a", Grain: entry.Action, Text: "check sums",
 		Evidence: []entry.Evidence{ev("2026-11-03", entry.SrcAssistant, "chats/persona-1", "sums")}}
 	st.Entries["i-c1"] = &entry.Entry{ID: "i-c1", Grain: entry.Class, Text: textPrinciple, Members: []string{"i-a"}}
-	st.Entries["i-c2"] = &entry.Entry{ID: "i-c2", Grain: entry.Class, Text: "Prefer short weekly digests"}
+	st.Entries["i-c2"] = &entry.Entry{ID: "i-c2", Grain: entry.Class, Text: "Prefer short hedge trims"}
 	st.Entries["i-ab"] = &entry.Entry{ID: "i-ab", Grain: entry.Abstract, Members: []string{"i-c1", "i-c2"}}
 	ls := ledger.NewState()
 	ls.Rules["lr-x"] = &ledger.LedgerRule{ID: "lr-x", Kind: ledger.KindRule, Scope: "global", Status: ledger.StatusActive,

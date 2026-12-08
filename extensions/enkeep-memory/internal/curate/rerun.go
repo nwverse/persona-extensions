@@ -31,8 +31,9 @@ type RerunRequest struct {
 // QueueRerun queues the days from..to (YYYY-MM-DD, inclusive) to be digested again with the current daily prompt.
 // Only days before today; at most RerunMostDays; a day already digested with the current prompt or already queued is
 // not queued again. With force, a day is queued although it already carries the current prompt's marker (only a day
-// already force-queued is left out); its units digested before are taken from the ledger, so only what was not read
-// calls the model. It takes the store's lock.
+// already force-queued is left out); units and split sub-batches digested before (including under earlier prompt
+// versions) are replayed from the ledger without model calls, so only never-answered leaves call the model. It takes
+// the store's lock.
 func (c *Curator) QueueRerun(from, to, today string, force bool) (RerunRequest, error) {
 	return c.QueueRerunWithin(from, to, today, force, 0)
 }
@@ -129,7 +130,7 @@ func (c *Curator) RerunPlan() []string { return c.rerunPlan(c.St.S) }
 func (c *Curator) rerunPlan(st *store.State) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, d := range append(c.Cfg.RerunDays(), st.RerunQueue...) {
+	for _, d := range append(c.Config().RerunDays(), st.RerunQueue...) {
 		if !seen[d] {
 			seen[d] = true
 			out = append(out, d)

@@ -1,5 +1,37 @@
 # enkeep-memory changelog
 
+## 0.7.15
+
+- **Unified exit-line formatting behind an internal switch (default off).**
+  - Add the shared `internal/exitline` package assembling exit lines with fixed part ordering (optional prefix, body, protected clauses for applicability conditions/poles/exceptions/notes/unverified markers, and citation tail strictly last), emitting citation tails only for `unstated` place reach (suppressed when evidenced in the current session), never truncating body/condition/exception clauses under byte budgets, and merging same-body entries strictly within the same routing lane using one shared identity comparator.
+  - Keep default online behavior byte-for-byte unchanged (`UnifiedLine: false`); when enabled, upstream carriers (`internal/ledger`, `internal/overview`, `internal/portrait`) emit raw fields (including structured poles on `entry.ResidentLedgerItem` and overview-supplied prefixes/clauses on `memsrc.Extra`) so only the final exit layer formats each line once, while standalone formatters call `internal/exitline` directly.
+  - Route all overview exit state passing through a single rule (`overview.ExitStateFor`), delegate applicability readings to `settle.ReadEntryClaims` / `settle.ReadClaimsMembers` using `entry.ClaimBirthChannel`, map all unified drop/hide reasons onto canonical `entry.ExitReason*` constants, and cover every `entry.ExitReason*` constant with bilingual labels in `l10n.exitReasonLabel`.
+
+## 0.7.14
+
+- **Per-group claims write, forget, history-era purge, and rollback recovery.**
+  - Write per-sighting grouped applicability claims (`Entry.Claims`) on `Observe`, `Merge`, seeds, confirmation proposals, and live-delta drain while keeping existing exit, recall, and retirement readers unchanged; keep `Entry.Count` monotonically non-decreasing across source forgetting, evidence trimming, migration, and history-era purging (except member-backed `Behavior` `Class` entries).
+  - Enforce the authoritative day re-read forget-then-insert contract across hot and cold entries with multi-part partial-refusal and mid-unit model-unavailable rollback (`ClaimsReread`, `ClaimsRereadBackups`), and align seed direct-user standing in `internal/settle/applicability_claims.go`.
+  - Track monotonic live-delta epoch watermarks (`ForgetEpoch`, `ForgottenSources`, `AuthoritativeReadEpochs`) with two-phase quiescent cleanup so concurrent `RunFast` passes never block behind cold-tier re-tiering and pure hot-state writes never re-tier or mix loaded cold tiers.
+  - Add `claims-written.marker`-gated startup rollback recovery from event logs, `history-purge` guards for pending live-delta and active reread backups, `Entry.Claims` string interning, and `memprof -mode claims` for offline heap measurement.
+
+## 0.7.13
+
+- Fix a data race between config hot-reload and concurrent readers.
+
+## 0.7.12
+
+- **Shared `model_fallback` chain, passthrough refusal continuation, and live route reload.**
+  - Add `model_fallback` (`[]string`, default `[]`, up to 8 model IDs, no deployment-specific IDs shipped) appended after `model_long`/`model_short` (deduplicated and capped at 8 candidates) on every step using the extension's candidate chain; when empty, the wire `models` list is byte-for-byte unchanged.
+  - When a candidate returns a normal response with `stop_reason: "refusal"` on any multi-candidate chain and later candidates remain, record the refusal attempt and continue through the remaining tail (stopping immediately when candidate lists are off, replaced by a custom purpose list, or already at the last candidate). Mixed chains where every attempt either refused or was `not_offered` (with at least one refusal) classify as `ErrRefused` rather than `ErrUnavailable`.
+  - Swap immutable `*model.Route` snapshots atomically through `model.RouteRef` on `UpdateConfig` while sharing persistent `routeStats`: in-flight attempts finish on the route they captured, the next call picks up the updated route immediately without restart, and `modelText`, `overviewRunner`, and History Lane's bundle cache (keyed by an atomic `(route, generation)` snapshot) reflect the live route safely under concurrent updates.
+- **Deterministic binary-split refusal recovery and content-free trace for `signals_correct`.**
+  - Extract shared binary-split refusal helpers (`model.SplitOnRefusal` and `model.ResolveSplit`) used by both `daily` and `signals_correct` while leaving `daily` refusal behavior unchanged.
+  - Snapshot `open_issues` before parallel `signals_correct` passes and split refused batches down to single candidates without repeating already-issued calls; single candidates that are still refused are never rephrased or bypassed and persist content-free metadata in `signals.json` keyed solely by `(session, seq, at)` (no bytes derived from message text, cleared on verdict, bounded to 90 days and 500 entries), with counts and records surfaced in `run.Counts` and `run.Refusals`.
+- **Cross-prompt forced-rerun backfill and per-day refusal observability.**
+  - For days queued with `enkeep_rerun` `force: true` only, Stage 2 builds a key-only per-day index (released after Stage 2), walks the shared binary-split tree preferring current-prompt coverage first and prior prompts newest-first, replays intact stored answers while keeping their original prompt provenance, snapshots the pre-Stage-2 ledger digest so replay does not invalidate prefetched requests, sends only never-answered leaves or missing-raw chunks to the model, and avoids stamping `day@<current-prompt>` into `State.Reruns` when prior-prompt answers were replayed. Normal daily runs, non-forced reruns, and `rerun_range` are unchanged.
+  - Count missing-raw re-sends (current or prior prompt) in `run.Counts["digest_raw_missing"]`, `run.Notes`, `model-routes.json` (`days[day].missing_raw`), and `CostLines`, alongside per-day per-step `refusals` and `refused_fallbacks` in `model-routes.json` (all omitted when zero).
+
 ## 0.7.11
 
 - Replace the example sentences in the daily and memory prompts and the tier-2 disambiguation prompt with neutral wording; prompt versions move to `daily/22` and `memory/3`, so days in the rerun plan (`rerun_range` or queued reruns) are read once more with `daily/22`.

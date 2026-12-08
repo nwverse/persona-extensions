@@ -64,18 +64,31 @@ func (c *Curator) prefetch(ctx context.Context, day string, metered *model.Meter
 
 func (c *Curator) prefetchWithLexicon(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
 	b *graph.Builder, owner []string, k *known, sharedLexicon *string) model.Model {
+	return c.prefetchWithLexiconAndPrior(ctx, day, metered, admitted, byRef, b, owner, k, sharedLexicon, nil)
+}
+
+func (c *Curator) prefetchWithLexiconAndPrior(ctx context.Context, day string, metered *model.Metered, admitted []triage.Decision, byRef map[string]*Unit,
+	b *graph.Builder, owner []string, k *known, sharedLexicon *string, prior *forcedDayDone) model.Model {
 	var reqs []model.Request
 	seen := map[string]bool{}
 	add := func(r model.Request, key string) {
 		// H1: point query through the byte-offset Done index; on a read error queue the
 		// call anyway — the sequential digest pass re-checks and reports the error.
-		if ok, err := c.St.DoneHas(key); err == nil && ok {
-			return
+		// On a forced rerun (prior != nil), dailyForcedPlan already filtered intact Done keys
+		// (including current prompt), so missing-raw Done records must still be prefetched.
+		if prior == nil {
+			if ok, err := c.St.DoneHas(key); err == nil && ok {
+				return
+			}
 		}
 		if rk := requestKey(r); !seen[rk] {
 			seen[rk] = true
 			reqs = append(reqs, r)
 		}
+	}
+	var forcedLedger *string
+	if prior != nil {
+		forcedLedger = &prior.ledgerDigest
 	}
 	buildStart := time.Now()
 	lastProgress := buildStart
@@ -83,19 +96,27 @@ func (c *Curator) prefetchWithLexicon(ctx context.Context, day string, metered *
 	for ui, d := range admitted {
 		u := byRef[d.Chat]
 		for _, p := range dailyParts(u, d) {
-			partsTotal++
-			// Cheap key first: already-done parts pay neither request construction nor JSON.
-			key := c.dailyDoneKey(u, p.d, k)
-			if ok, err := c.St.DoneHas(key); err == nil && ok {
-				skippedDone++
-				continue
+			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, k, prior) {
+				partsTotal++
+				if wp.matchedKey != "" {
+					skippedDone++
+					continue
+				}
+				// Cheap key first: already-done parts pay neither request construction nor JSON.
+				if prior == nil {
+					key := c.dailyDoneKey(u, wp.d, k)
+					if ok, err := c.St.DoneHas(key); err == nil && ok {
+						skippedDone++
+						continue
+					}
+				}
+				if sharedLexicon == nil && isRecordingUnit(u) {
+					lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
+					sharedLexicon = &lex
+				}
+				req, fullKey := c.digestRequestWithLexiconAndLedger(b, u, wp.d, owner, k, sharedLexicon, forcedLedger)
+				add(req, fullKey)
 			}
-			if sharedLexicon == nil && isRecordingUnit(u) {
-				lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
-				sharedLexicon = &lex
-			}
-			req, fullKey := c.digestRequestWithLexicon(b, u, p.d, owner, k, sharedLexicon)
-			add(req, fullKey)
 		}
 		// Throttled, sanitized progress: counts and elapsed time only — never chat text or names.
 		if (ui+1)%prefetchProgressEveryUnits == 0 || time.Since(lastProgress) >= prefetchProgressInterval {

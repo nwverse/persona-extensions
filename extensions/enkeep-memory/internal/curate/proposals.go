@@ -100,7 +100,7 @@ func (c *Curator) propose(kind, title, detail, target string, ch Change, items [
 	c.St.S.NextProp++
 	p := &store.Proposal{ID: fmt.Sprintf("K-%04d", c.St.S.NextProp), Kind: kind, Risk: spec.Risk, Title: title, Detail: detail,
 		Target: target, Change: raw, Items: items, Evidence: ev, Key: key, Status: "pending", Created: c.today(),
-		Shadow: c.Cfg.Shadow(c.St.S.Installed, c.now())}
+		Shadow: c.Config().Shadow(c.St.S.Installed, c.now())}
 	if needs != "" {
 		p.Status, p.Needs = "blocked", needs
 	}
@@ -160,7 +160,7 @@ func nodeName(g *store.Graph, id string) string {
 // when it was first shown, so nothing lapses unseen). person_card uses in-place replacement when a newer card
 // arrives and never silently expires while no replacement card exists (v0.5 §3.2).
 func (c *Curator) expire() int {
-	cut := addDays(c.today(), -c.Cfg.ProposalExpiryDays)
+	cut := addDays(c.today(), -c.Config().ProposalExpiryDays)
 	needMutate := false
 	for _, p := range c.St.S.Proposals {
 		if p.Kind != "person_card" && (p.Status == "pending" || p.Status == "later") && p.Shown != "" && p.Shown <= cut {
@@ -789,7 +789,8 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 		c.St.Lock()
 	}
 	c.ReleaseProfiles()
-	if c.Cfg.Shadow(c.St.S.Installed, c.now()) || len(c.Cfg.AutoApplyKinds) == 0 {
+	cfg := c.Config()
+	if cfg.Shadow(c.St.S.Installed, c.now()) || len(cfg.AutoApplyKinds) == 0 {
 		if lockStore {
 			c.St.Unlock()
 		}
@@ -799,7 +800,7 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 	// Snapshot candidate proposal IDs so releasing c.St.Lock() between proposals is slice-safe.
 	ids := make([]string, 0, len(c.St.S.Proposals))
 	for _, p := range c.St.S.Proposals {
-		if p.Status == "pending" && !p.Shadow && p.Risk != "high" && slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+		if p.Status == "pending" && !p.Shadow && p.Risk != "high" && slices.Contains(cfg.AutoApplyKinds, p.Kind) {
 			ids = append(ids, p.ID)
 		}
 	}
@@ -832,8 +833,9 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 		if lockStore {
 			c.St.Lock()
 		}
+		cfg := c.Config()
 		p := c.St.S.Proposal(pid)
-		if p == nil || p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(c.Cfg.AutoApplyKinds, p.Kind) {
+		if p == nil || p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(cfg.AutoApplyKinds, p.Kind) {
 			if lockStore {
 				c.St.Unlock()
 			}
@@ -861,7 +863,7 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 			}
 		} else {
 			v := prec[p.Kind]
-			if v[1] < 10 || float64(v[0])/float64(v[1]) < c.Cfg.AutoApplyMinPrecision {
+			if v[1] < 10 || float64(v[0])/float64(v[1]) < cfg.AutoApplyMinPrecision {
 				if lockStore {
 					c.St.Unlock()
 				}
@@ -1006,36 +1008,38 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		}
 		return false
 	}
-	drainSeq, _, _ := c.drainLiveDeltaLocked()
+	nextForgetEpoch := c.recordForgetSourcesInMemory(clean, c.St.S.ForgetEpoch)
+	drainSeq, _, _ := c.drainLiveDeltaKeepEpochsLocked()
 	removed, stateChanged, ferr := c.forgetWithStatus(from)
 	if ferr != nil {
 		return removed, ferr
 	}
 	var saveErr error
-	if removed > 0 || stateChanged || drainSeq > 0 {
-		if endSeq, _, derr := c.drainLiveDeltaLocked(); derr == nil && endSeq > drainSeq {
-			drainSeq = endSeq
+	if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
+		drainSeq = endSeq
+	}
+	if removed > 0 || stateChanged || !c.trySkipZeroHitForgetLocked(clean, drainSeq) {
+		c.St.S.ForgetEpoch = nextForgetEpoch
+		if c.St.S.ForgottenSources == nil {
+			c.St.S.ForgottenSources = map[string]uint64{}
 		}
-		if c.St.HasColdTier() {
-			// The cold generation without the source is committed before state.json shrinks: no crash can bring
-			// back from the old segments what was forgotten.
-			saveErr = c.St.RetierHeld()
-		} else {
-			saveErr = c.St.Save()
+		for _, src := range clean {
+			c.St.S.ForgottenSources[src] = nextForgetEpoch
 		}
+		stage1 := func() error {
+			if c.St.HasColdTier() {
+				// The cold generation without the source is committed before state.json shrinks: no crash can bring
+				// back from the old segments what was forgotten.
+				return c.St.RetierHeld()
+			}
+			return c.St.Save()
+		}
+		_, saveErr = c.commitTwoPhaseLocked(stage1, drainSeq)
 	}
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	})
 	err = errors.Join(saveErr, backupErr)
-	if removed > 0 || stateChanged || drainSeq > 0 {
-		c.Publish()
-		if saveErr == nil && drainSeq > 0 {
-			if terr := c.truncateLiveDeltaAfterPublish(drainSeq); terr != nil {
-				err = errors.Join(err, terr)
-			}
-		}
-	}
 	releaseDone()
 	if removed > 0 || stateChanged {
 		memguard.Reclaim("forget")
@@ -1579,6 +1583,85 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 			stateChanged = true
 		}
 	}
+	// Scrub forgotten units from in-progress reread markers, partial-refusal backups,
+	// and authoritative-read epoch tokens so forgotten sources never linger in state.json
+	// or get restored on a resumed partial refusal.
+	if len(c.St.S.ClaimsReread) > 0 {
+		for rk, toks := range c.St.S.ClaimsReread {
+			kept := slices.DeleteFunc(slices.Clone(toks), func(tok string) bool {
+				u, _, ok := splitClaimRereadToken(tok)
+				return ok && from(u)
+			})
+			if len(kept) != len(toks) {
+				stateChanged = true
+				if len(kept) == 0 {
+					delete(c.St.S.ClaimsReread, rk)
+				} else {
+					c.St.S.ClaimsReread[rk] = kept
+				}
+			}
+		}
+		if len(c.St.S.ClaimsReread) == 0 {
+			c.St.S.ClaimsReread = nil
+		}
+	}
+	if len(c.St.S.ClaimsRereadBackups) > 0 {
+		for rk, byTok := range c.St.S.ClaimsRereadBackups {
+			for tok, byID := range byTok {
+				if u, _, ok := splitClaimRereadToken(tok); ok && from(u) {
+					delete(byTok, tok)
+					stateChanged = true
+					continue
+				}
+				for id, cl := range byID {
+					if cl == nil {
+						delete(byID, id)
+						stateChanged = true
+						continue
+					}
+					if forgetClaimsUnits(cl, from) {
+						stateChanged = true
+						if len(cl.G) == 0 && !cl.Rejected() {
+							delete(byID, id)
+						}
+					}
+				}
+				if len(byID) == 0 {
+					delete(byTok, tok)
+					stateChanged = true
+				}
+			}
+			if len(byTok) == 0 {
+				delete(c.St.S.ClaimsRereadBackups, rk)
+			}
+		}
+		if len(c.St.S.ClaimsRereadBackups) == 0 {
+			c.St.S.ClaimsRereadBackups = nil
+		}
+	}
+	if len(c.St.S.AuthoritativeReadEpochs) > 0 {
+		for tok := range c.St.S.AuthoritativeReadEpochs {
+			if u, _, ok := splitClaimRereadToken(tok); ok && from(u) {
+				delete(c.St.S.AuthoritativeReadEpochs, tok)
+				stateChanged = true
+			}
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) == 0 {
+			c.St.S.AuthoritativeReadEpochs = nil
+		}
+	}
+	c.forgetMu.Lock()
+	if len(c.authReadEpoch) > 0 {
+		for tok := range c.authReadEpoch {
+			if u, _, ok := splitClaimRereadToken(tok); ok && from(u) {
+				delete(c.authReadEpoch, tok)
+			}
+		}
+		if len(c.authReadEpoch) == 0 {
+			c.authReadEpoch = nil
+		}
+	}
+	c.forgetMu.Unlock()
 	if g := c.St.S.Graph; g != nil {
 		graphHit := false
 		for _, a := range g.Assertions {
@@ -2318,6 +2401,12 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
 				e = c.mutateEntry(ch.EntryID)
+				hadPrior := e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0
+				var claimsBase *entry.Claims
+				var claimsSkip bool
+				if hadPrior {
+					claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e, c.claimsReread)
+				}
 				if ch.TargetText != "" && e.User == nil {
 					e.User = &entry.UserEdit{Text: ch.TargetText, At: now}
 				}
@@ -2327,19 +2416,25 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				if e.Clock == "" || e.Clock == entry.ClockEphemeral {
 					e.Clock = entry.ClockDeclaration
 				}
+				proposalUnit := "proposal/" + p.ID
+				addedEv := false
 				if len(e.Evidence) == 0 {
 					e.Evidence = append(e.Evidence, entry.Evidence{
 						Source:    "seed",
-						Ref:       "proposal/" + p.ID,
+						Ref:       proposalUnit,
 						Day:       today,
 						Who:       entry.WhoSelf,
 						Role:      voice.RoleUser,
 						Quote:     e.Shown(),
 						Authority: entry.AuthUserConfirmedSeed,
 					})
+					addedEv = true
 				}
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
+				if addedEv {
+					updateEntryClaimsAfterProposalEvidence(e, proposalUnit, claimsBase, hadPrior, claimsSkip)
+				}
 				e.Updated = now
 				c.commitFullAt(entry.EvUser, e, p.ID, "portrait_fact confirmed", run, now)
 			}
@@ -2370,6 +2465,12 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
 				e = c.mutateEntry(ch.EntryID)
+				hadPrior := e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0
+				var claimsBase *entry.Claims
+				var claimsSkip bool
+				if hadPrior {
+					claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e, c.claimsReread)
+				}
 				if ch.TargetText != "" && e.User == nil {
 					e.User = &entry.UserEdit{Text: ch.TargetText, At: now}
 				}
@@ -2381,19 +2482,25 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 					e.GuardrailExempt = true
 					e.Flags = appendFlag(e.Flags, entry.FlagGuardrailExempt)
 				}
+				proposalUnit := "proposal/" + p.ID
+				addedEv := false
 				if len(e.Evidence) == 0 {
 					e.Evidence = append(e.Evidence, entry.Evidence{
 						Source:    "seed",
-						Ref:       "proposal/" + p.ID,
+						Ref:       proposalUnit,
 						Day:       today,
 						Who:       entry.WhoSelf,
 						Role:      voice.RoleUser,
 						Quote:     e.Shown(),
 						Authority: entry.AuthUserConfirmedSeed,
 					})
+					addedEv = true
 				}
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
+				if addedEv {
+					updateEntryClaimsAfterProposalEvidence(e, proposalUnit, claimsBase, hadPrior, claimsSkip)
+				}
 				e.Updated = now
 				c.commitFullAt(entry.EvUser, e, p.ID, "guardrail confirmed", run, now)
 			}

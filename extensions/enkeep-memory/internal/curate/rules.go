@@ -272,6 +272,7 @@ func ActiveRules(s *store.State) []*store.Rule {
 
 // rulesBrief is the rules section of the brief: instructions to the assistant, within ruleBriefChars.
 func (c *Curator) rulesBrief(s *store.State) string {
+	privateKeywords := c.Config().PrivateKeywords
 	var b strings.Builder
 	n := 0
 	for _, r := range ActiveRules(s) {
@@ -279,7 +280,7 @@ func (c *Curator) rulesBrief(s *store.State) string {
 			continue // a rule tied to one project is for that project: the page lists it, the brief does not carry it everywhere
 		}
 		private := false
-		for _, k := range c.Cfg.PrivateKeywords {
+		for _, k := range privateKeywords {
 			if k != "" && strings.Contains(r.Text, k) {
 				private = true
 			}

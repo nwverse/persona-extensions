@@ -3,12 +3,12 @@
     {
       "dimension": "guardrails",
       "group": "guardrails",
-      "summary": "Keep lifestyle reminders out of engineering reviews.",
+      "summary": "Keep pruning reminders out of harvest reviews.",
       "claims": [
         {
-          "id": "pt-9f5d9895c8",
+          "id": "pt-b1c3af22fc",
           "dimension": "guardrails",
-          "text": "Keep lifestyle reminders out of engineering reviews.",
+          "text": "Keep pruning reminders out of harvest reviews.",
           "status": "confirmed",
           "source_kind": "ledger_synced",
           "confidence": "high",
@@ -22,7 +22,7 @@
           ],
           "quotes": [
             {
-              "text": "Keep unrelated side topics out of technical architecture discussions.",
+              "text": "Keep the compost schedule out of seed swap meetings.",
               "ref": "chats/pt-1",
               "day": "2026-12-01",
               "source": "S1"
@@ -44,12 +44,12 @@
     {
       "dimension": "thinking_decision",
       "group": "general",
-      "summary": "Prefers evaluating primary evidence before adopting third-party summaries.",
+      "summary": "Weighs the evidence of a test row before planting the whole bed.",
       "claims": [
         {
-          "id": "pt-acbb483356",
+          "id": "pt-71290aa266",
           "dimension": "thinking_decision",
-          "text": "Prefers evaluating primary evidence before adopting third-party summaries.",
+          "text": "Weighs the evidence of a test row before planting the whole bed.",
           "status": "confirmed",
           "source_kind": "self_statement",
           "confidence": "high",
@@ -61,7 +61,7 @@
           ],
           "quotes": [
             {
-              "text": "Always verify primary evidence before trusting summaries.",
+              "text": "Always verify the test row before planting the whole bed.",
               "ref": "chats/pt-2",
               "day": "2026-12-02",
               "source": "S1"
@@ -129,12 +129,12 @@
   "export_view": {
     "generated_at": "2026-12-06T12:00:00Z",
     "data_through": "2026-12-06",
-    "bio_overview": "Prefers evaluating primary evidence before adopting third-party summaries.",
+    "bio_overview": "Weighs the evidence of a test row before planting the whole bed.",
     "claims": [
       {
-        "id": "pt-9f5d9895c8",
+        "id": "pt-b1c3af22fc",
         "dimension": "guardrails",
-        "text": "Keep lifestyle reminders out of engineering reviews.",
+        "text": "Keep pruning reminders out of harvest reviews.",
         "status": "confirmed",
         "source_kind": "ledger_synced",
         "confidence": "high",
@@ -151,9 +151,9 @@
         "updated_at": "2026-12-04"
       },
       {
-        "id": "pt-acbb483356",
+        "id": "pt-71290aa266",
         "dimension": "thinking_decision",
-        "text": "Prefers evaluating primary evidence before adopting third-party summaries.",
+        "text": "Weighs the evidence of a test row before planting the whole bed.",
         "status": "confirmed",
         "source_kind": "self_statement",
         "confidence": "high",

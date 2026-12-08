@@ -28,7 +28,7 @@ func TestApplicabilityMergeOffLedgerCognitionCarriesNoOrigin(t *testing.T) {
 		Lang: "en",
 		LedgerItems: []entry.ResidentLedgerItem{{
 			ID: "lg-cog-1", Kind: entry.LedgerKindCognitivePattern, Status: entry.LedgerStatusActive,
-			Text:        "Thinks through the worst case before agreeing to a deadline.",
+			Text:        "Counts the seed packets twice before agreeing to a planting date.",
 			OriginSpace: "synth-work", EvidenceCount: 2, LastEvidenceAt: "2026-12-04",
 		}},
 	})
@@ -48,13 +48,13 @@ func TestApplicabilityMergeOffDuplicateFoldKeepsOrigin(t *testing.T) {
 	mk := func(id, space, day string, count int) *entry.Entry {
 		return &entry.Entry{
 			ID: id, Facet: entry.Persona, Grain: entry.Class, Type: "thinking",
-			Text:   "Prefers checking primary sources before trusting a summary.",
+			Text:   "Checks the frost forecast before covering the seedlings.",
 			Status: entry.Stable, Origin: entry.SelfReport, OriginSpace: space,
 			Count: count, First: day, Last: day,
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: day,
 				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Space: space,
-				Quote: "I check the primary source before I trust a summary.",
+				Quote: "I check the frost forecast before I cover the seedlings.",
 			}},
 		}
 	}

@@ -717,7 +717,7 @@ func RunMigrateV04Phase1(ctx context.Context, st *store.State, today string) (Mi
 		}
 
 		// Step 2b: a stable persona entry the extraction flagged LOW_CONFIDENCE from a single sighting is a misread
-		// until seen again (e.g. a vent about a rejected interview read as the user's PhD history): back to candidate.
+		// until seen again (e.g. a passing remark about a neighbour's boat read as the user owning one): back to candidate.
 		if e.Facet == entry.Persona && !trueUser && e.Status == entry.Stable && e.Count <= 1 &&
 			slices.Contains(e.Flags, entry.FlagLowConfidence) {
 			e.Status = entry.Candidate

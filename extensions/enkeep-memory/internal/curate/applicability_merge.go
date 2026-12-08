@@ -143,7 +143,7 @@ func (c *Curator) applicabilityMergeMode() string {
 		}
 		return ApplicabilityMergeOff
 	}
-	return c.Cfg.ApplicabilityMergeMode()
+	return c.Config().ApplicabilityMergeMode()
 }
 
 func (c *Curator) noteApplicabilityMergeCoercion(run *store.Run) {
@@ -151,7 +151,7 @@ func (c *Curator) noteApplicabilityMergeCoercion(run *store.Run) {
 		return
 	}
 	envOn := strings.EqualFold(strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)), ApplicabilityMergeOn)
-	cfgOn := !envOn && c.Cfg.ApplicabilityMergeCoercedFromConfig
+	cfgOn := !envOn && c.Config().ApplicabilityMergeCoercedFromConfig
 	if !envOn && !cfgOn {
 		return
 	}
@@ -484,7 +484,25 @@ func appendSidecarJSONL(dir, name string, rec any) error {
 // periodic-suggestions.jsonl, preserving unrelated lines and corrupt lines
 // verbatim. Rewrites atomically (0o600) only when at least one line changed.
 func scrubPeriodicSidecarsForForget(dir string, from func(ref string) bool, droppedEntryIDs map[string]bool) error {
-	if strings.TrimSpace(dir) == "" || from == nil {
+	if from == nil {
+		return nil
+	}
+	return scrubPeriodicSidecars(dir, func(c PeriodicCitation) bool {
+		return (c.Ref != "" && from(c.Ref)) || droppedEntryIDs[c.EntryID]
+	}, droppedEntryIDs)
+}
+
+// ScrubPeriodicSidecarsForHistoryPurge removes history-era citations and
+// records targeting purged history entries from periodic-evidence.jsonl and
+// periodic-suggestions.jsonl.
+func ScrubPeriodicSidecarsForHistoryPurge(dir string, droppedEntryIDs map[string]bool) error {
+	return scrubPeriodicSidecars(dir, func(c PeriodicCitation) bool {
+		return c.Era == entry.EraHistory || droppedEntryIDs[c.EntryID]
+	}, droppedEntryIDs)
+}
+
+func scrubPeriodicSidecars(dir string, dropCitation func(c PeriodicCitation) bool, droppedEntryIDs map[string]bool) error {
+	if strings.TrimSpace(dir) == "" || dropCitation == nil {
 		return nil
 	}
 	scrubOne := func(name string, isSuggestion bool) error {
@@ -518,7 +536,7 @@ func scrubPeriodicSidecarsForForget(dir string, from func(ref string) bool, drop
 				var nextProv []PeriodicCitation
 				droppedProv := 0
 				for _, c := range rec.Provenance {
-					if (c.Ref != "" && from(c.Ref)) || droppedEntryIDs[c.EntryID] {
+					if dropCitation(c) {
 						droppedProv++
 						continue
 					}
@@ -567,7 +585,7 @@ func scrubPeriodicSidecarsForForget(dir string, from func(ref string) bool, drop
 				var nextProv []PeriodicCitation
 				droppedProv := 0
 				for _, c := range rec.Provenance {
-					if (c.Ref != "" && from(c.Ref)) || droppedEntryIDs[c.EntryID] {
+					if dropCitation(c) {
 						droppedProv++
 						continue
 					}

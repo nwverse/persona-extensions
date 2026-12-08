@@ -1124,7 +1124,7 @@ func buildHeV05DayBundle(st *store.State, ov *overview.State, f heFilter, cutoff
 				cleanOv.Patterns[id] = p
 			}
 		}
-		extras = overview.Exits(cleanOv)
+		extras = overview.ExitsWithState(overview.ExitStateFor(daySt, false), cleanOv)
 	}
 
 	var bundle heV05DayBundle

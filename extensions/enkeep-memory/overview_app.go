@@ -253,7 +253,8 @@ func (a *app) overviewRefresh(st *store.State) {
 }
 
 func (a *app) overviewRunner() *overview.Runner {
-	lang := a.c.Cfg.Language
+	cfg := a.cfg()
+	lang := cfg.Language
 	if lang == "" {
 		lang = a.c.Lang
 	}
@@ -261,17 +262,9 @@ func (a *app) overviewRunner() *overview.Runner {
 	if a.c != nil && a.c.St != nil {
 		stateDir = a.c.St.Dir
 	}
-	return &overview.Runner{M: a.c.Model, Long: claudeOr(a.c.Cfg.ModelLong, overviewLong), Short: claudeOr(a.c.Cfg.ModelShort, overviewShort),
+	return &overview.Runner{M: a.c.Model, Long: claudeOr(cfg.ModelLong, overviewLong), Short: claudeOr(cfg.ModelShort, overviewShort),
 		Lang: lang, Now: a.c.Now, Logf: a.logf,
 		ApplicabilityMerge: a.applicabilityMergeMode(), StateDir: stateDir}
-}
-
-// overviewExtras are the used patterns for memory.entries.
-func (a *app) overviewExtras() []memsrc.Extra {
-	if a.ov == nil {
-		return nil
-	}
-	return overview.Exits(a.ov.Snapshot())
 }
 
 // snapshotState is the last published state, read-only; an error before the first.
@@ -400,7 +393,7 @@ func (a *app) overviewProfile(ctx context.Context, st *store.State) {
 	if prev, err := profile.Load(a.c.St.Dir); err != nil || prev == nil {
 		return
 	}
-	lang := a.c.Cfg.Language
+	lang := a.cfg().Language
 	if lang == "" {
 		lang = a.c.Lang
 	}
@@ -463,7 +456,7 @@ func (a *app) overviewMonth(ctx context.Context, r *overview.Runner, st *store.S
 	if cerr := a.commit(ctx, n); cerr != nil {
 		return cerr
 	}
-	lang := a.c.Cfg.Language
+	lang := a.cfg().Language
 	if lang == "" {
 		lang = a.c.Lang
 	}
@@ -606,7 +599,11 @@ func (a *app) overviewStatusRange(from, to, query string) string {
 		fmt.Fprintf(&b, " (%s)", led.Err)
 	}
 	b.WriteString(".")
-	ex := overview.Exits(s)
+	var snapSt *store.State
+	if a.c != nil && a.c.Live != nil {
+		snapSt, _ = a.snapshotState()
+	}
+	ex := overview.ExitsWithState(overview.ExitStateFor(snapSt, false), s)
 	standing := 0
 	for _, x := range ex {
 		if x.Entry.Standing {
@@ -683,8 +680,9 @@ func (a *app) writeV05OverviewStatus(b *strings.Builder) {
 		focusLimit := people.DefaultFocusLimit
 		autoPerson := false
 		if a.c != nil {
-			focusLimit = a.c.Cfg.FocusLimit()
-			autoPerson = slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+			cfg := a.cfg()
+			focusLimit = cfg.FocusLimit()
+			autoPerson = slices.Contains(cfg.AutoApplyKinds, "person_card")
 		}
 		focus := people.FocusRoster(st.Contacts, focusLimit, today)
 		written, pending := 0, 0
@@ -703,8 +701,8 @@ func (a *app) writeV05OverviewStatus(b *strings.Builder) {
 			len(focus), focusLimit, written, pending, autoPerson)
 
 		room := memsrc.ResidentBytes
-		if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
-			room = memsrc.ClampResidentBytes(a.c.Cfg.ResidentBytes)
+		if rb := a.cfg().ResidentBytes; rb > 0 {
+			room = memsrc.ClampResidentBytes(rb)
 		}
 		cands, traces := a.exitTraces(st)
 		topExcl := memsrc.TopExcludedTraces(traces, 20)

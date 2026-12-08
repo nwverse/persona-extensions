@@ -135,7 +135,17 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		e.Flags = appendFlag(e.Flags, flagLegacy+legacy)
 		if old := s.Entries[e.ID]; old != nil { // two legacy objects saying the same: one entry
 			old = c.mutateEntry(e.ID)
+			var claimsBase *entry.Claims
+			var claimsSkip bool
+			if old.Claims != nil {
+				claimsBase, _, claimsSkip = prepareHostClaimsForMutation(old, c.claimsReread)
+			}
+			prevCount := old.Count
 			mergeSighting(old, e, e.First)
+			old.Count = max(old.Count, max(prevCount, e.Count))
+			if old.Claims != nil && !claimsSkip {
+				_, _ = finishSightingClaims(old, e, claimsBase, false)
+			}
 			old.Members = append(old.Members, slices.DeleteFunc(e.Members, func(x string) bool { return slices.Contains(old.Members, x) })...)
 			old.Flags = appendFlag(old.Flags, flagLegacy+legacy)
 			old.Pinned = old.Pinned || e.Pinned
@@ -173,7 +183,7 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 		p := s.Patterns[id]
 		e := &entry.Entry{Facet: dimensionFacet(p.Dimension), Grain: entry.Class, Text: firstNonEmpty(p.Definition, p.Name), Type: p.Name,
 			Situation: p.Trigger, Choice: p.Choice, Exception: p.NotWhen, Domain: entry.Work, Evidence: legacyEvidence(p.Prior),
-			First: p.FirstSeen, Last: p.LastSeen, Status: legacyStatus(p.Status), Pinned: p.Pinned, Deleted: p.Deleted, OriginVersion: "migrated@synth"}
+			First: p.FirstSeen, Last: p.LastSeen, Count: max(p.Count, p.Inherited), Status: legacyStatus(p.Status), Pinned: p.Pinned, Deleted: p.Deleted, OriginVersion: "migrated@synth"}
 		if p.Seed {
 			e.Flags = append(e.Flags, "legacy_seed")
 		}
@@ -212,7 +222,12 @@ func (c *Curator) Migrate() (MigrateReport, error) {
 				m.Flags = appendFlag(m.Flags, flagCounterOf+pid)
 			}
 		}
-		recountWithMode(s, c.mutateEntry(pid), c.applicabilityMergeMode())
+		pe := c.mutateEntry(pid)
+		prevCount := pe.Count
+		recountWithMode(s, pe, c.applicabilityMergeMode())
+		if pe.Count < prevCount {
+			pe.Count = prevCount
+		}
 	}
 	for _, id := range sortedKeys(s.Traits) {
 		t := s.Traits[id]

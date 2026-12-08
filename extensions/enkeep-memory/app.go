@@ -56,7 +56,9 @@ type app struct {
 	rt           string // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time
 	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
-	route        *model.Route       // the model route; nil: every call on the purpose's model (model_route "purpose")
+	route        *model.Route       // initial model route (runtime readers use currentRoute())
+	routeRef     *model.RouteRef    // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
+	routeStats   *model.Stats       // shared model-routes.json stats preserved across hot route rebuilds
 	recalls      *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
 	marksMu      sync.Mutex         // the queued marks' file (marks.go)
 	rerunsMu     sync.Mutex         // the queued reruns' file (rerun_queue.go)
@@ -220,14 +222,12 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	// The model route (docs/model-routes.md): each call names its model and falls back by length; its counts are kept
 	// in model-routes.json beside the state and shown by enkeep_rerun_status.
-	route := cfg.Route()
-	if route != nil {
-		route.Stats = model.OpenStats(dir, time.Now())
-		route.Stats.Loc = loc // the cost lines' days are the hub's
-		route.Logf = func(f string, args ...any) { log.Printf(f, args...) }
-		a.route = route
-	}
-	a.c = &curate.Curator{Src: src, Model: model.Hub{H: hub, Extension: info.ID, Route: route}, St: st, Cfg: cfg, Loc: loc,
+	a.routeStats = model.OpenStats(dir, time.Now())
+	a.routeStats.Loc = loc // the cost lines' days are the hub's
+	route := a.buildRoute(cfg, dir, loc)
+	a.route = route
+	a.routeRef = model.NewRouteRef(route)
+	a.c = &curate.Curator{Src: src, Model: model.Hub{H: hub, Extension: info.ID, Route: route, RouteRef: a.routeRef}, St: st, Cfg: cfg, Loc: loc,
 		Lang: in.Hub.Locale, Extension: info.ID, Logf: func(f string, args ...any) { log.Printf(f, args...) }, Live: &curate.Live{},
 		Collect: collect, Hub: a.hubAPI, Cards: curate.PeopleCards{},
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent, design v2
@@ -244,6 +244,17 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.ensureLiveDeltaHooks()
 	st.Lock() // nothing runs yet: the health page's first snapshot
 	if !a.readOnly {
+		if curate.NeedsClaimsRollbackRecovery(st) {
+			if recRep, rerr := curate.RecoverClaimsFromEvents(st); rerr != nil {
+				log.Printf("enkeep-memory: claims rollback recovery: %v", rerr)
+			} else if recRep.Rebuilt > 0 || recRep.Refrozen > 0 || recRep.Refused > 0 {
+				log.Printf("enkeep-memory: claims rollback recovery: rebuilt=%d refrozen=%d refused=%d archive_truncated=%d",
+					recRep.Rebuilt, recRep.Refrozen, recRep.Refused, recRep.ArchiveTruncated)
+				if serr := st.Save(); serr != nil {
+					log.Printf("enkeep-memory: save after claims rollback recovery: %v", serr)
+				}
+			}
+		}
 		a.recalls = store.OpenRecall(st.Dir, st.S.Recall)
 		st.S.Recall = nil // moved to recall.json; dropped from state.json at its next save
 		if prev, err := profile.Load(st.Dir); err == nil && prev == nil && len(st.S.Entries) > 0 {
@@ -494,6 +505,16 @@ func (a *app) SetPauseBackground(paused bool) {
 	a.c.SetPauseBackground(paused)
 }
 
+// cfg returns a shallow copy of the active curator configuration under Curator.cfgMu.
+// When a or a.c is nil, cfg returns the zero curate.Config{} (not curate.Defaults()).
+// cfg never acquires a.mu, so callers already holding a.mu may call it safely (lock order: a.mu -> c.cfgMu).
+func (a *app) cfg() curate.Config {
+	if a == nil || a.c == nil {
+		return curate.Config{}
+	}
+	return a.c.Config()
+}
+
 // UpdateConfig hot-applies runtime scheduling, pause_background and standing_auto_promote configuration updates.
 func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if a.c == nil {
@@ -506,42 +527,81 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	wasPaused := a.c.BackgroundPaused()
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
-	dailyAtChanged := a.c.Cfg.DailyAt != cfg.DailyAt
-	a.c.Cfg.DailyAt = cfg.DailyAt
-	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	old := a.cfg()
+	dailyAtChanged := old.DailyAt != cfg.DailyAt
+	promoteChanged := old.StandingAutoPromote != cfg.StandingAutoPromote
+	ovStandingChanged := old.OverviewStanding != cfg.OverviewStanding
+	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
+	settleV2Changed := old.SettleV2 != cfg.SettleV2
+	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
+	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
+	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
+		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
+		old.ModelLong != cfg.ModelLong ||
+		old.ModelShort != cfg.ModelShort ||
+		!slices.Equal(old.ModelFallback, cfg.ModelFallback) ||
+		old.ModelLongAbove != cfg.ModelLongAbove ||
+		old.ModelTimeout != cfg.ModelTimeout
+	nextPrimary := slices.Clone(cfg.ModelPrimary)
+	nextFallback := slices.Clone(cfg.ModelFallback)
+	// Update all hot-reloaded fields under Curator.cfgMu with pure field assignments only;
+	// slice fields are replaced wholesale (never mutated in place).
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.DailyAt = cfg.DailyAt
+		cf.WeeklyAt = cfg.WeeklyAt
+		cf.HistoryLane = cfg.HistoryLane
+		cf.StandingAutoPromote = cfg.StandingAutoPromote
+		cf.OverviewStanding = cfg.OverviewStanding
+		cf.StandingProfile = cfg.StandingProfile
+		cf.SettleV2 = cfg.SettleV2
+		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
+		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
+		cf.SelfcardAtlas = cfg.SelfcardAtlas
+		cf.ModelRoute = cfg.ModelRoute
+		cf.ModelPrimary = nextPrimary
+		cf.ModelLong = cfg.ModelLong
+		cf.ModelShort = cfg.ModelShort
+		cf.ModelFallback = nextFallback
+		cf.ModelLongAbove = cfg.ModelLongAbove
+		cf.ModelTimeout = cfg.ModelTimeout
+	})
 	if dailyAtChanged || (wasPaused && !cfg.PauseBackground) {
 		clear(a.dailyBackoff)
 	}
-	// H0 History Lane block is parsed and normalized on every config update so later
-	// PRs (H2/H3) read the fresh values; the lane is not scheduled until those land.
-	a.c.Cfg.HistoryLane = cfg.HistoryLane
-	// I-3: standing_auto_promote switches at once; cached resident extras were compiled under the old mode.
-	promoteChanged := a.c.Cfg.StandingAutoPromote != cfg.StandingAutoPromote
-	a.c.Cfg.StandingAutoPromote = cfg.StandingAutoPromote
-	// v0.7: overview_standing switches at once too (the extras cache key carries the mode).
-	ovStandingChanged := a.c.Cfg.OverviewStanding != cfg.OverviewStanding
-	a.c.Cfg.OverviewStanding = cfg.OverviewStanding
-	// WP-1.5: standing_profile hot-applies so the Persona settings switch takes effect on the
-	// next memory.entries read; the memsrc pool/standing caches key on the profile and the
-	// exit-trace cache key carries it.
-	standingProfileChanged := a.c.Cfg.StandingProfile != cfg.StandingProfile
-	a.c.Cfg.StandingProfile = cfg.StandingProfile
-	// WP-1.4: settle_v2 hot-applies (off|shadow|on; the ENKEEP_SETTLE_V2 env override is
-	// resolved at read time by Config.SettleV2Mode). The next daily pass and fast run pick
-	// it up; no exit cache keys on the mode because off preserves the old entry states.
-	settleV2Changed := a.c.Cfg.SettleV2 != cfg.SettleV2
-	a.c.Cfg.SettleV2 = cfg.SettleV2
-	applicabilityMergeChanged := a.c.Cfg.ApplicabilityMerge != cfg.ApplicabilityMerge
-	a.c.Cfg.ApplicabilityMerge = cfg.ApplicabilityMerge
-	a.c.Cfg.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
-	// WP-2: selfcard_atlas hot-applies as a plain boolean. Toggling it swaps the
-	// memory.entries standing prefix between the legacy/core15 surface and the
-	// frozen W2 self-card + atlas surface, so the memory caches must drop.
-	selfcardAtlasChanged := a.c.Cfg.SelfcardAtlas != cfg.SelfcardAtlas
-	a.c.Cfg.SelfcardAtlas = cfg.SelfcardAtlas
+	// Model route hot-apply: rebuild an immutable *model.Route sharing persistent routeStats and
+	// swap it atomically via routeRef so in-flight calls finish on their snapshotted route while
+	// the next call uses the updated settings without restarting the extension.
+	if modelRouteChanged {
+		dir := a.dataDir
+		if dir == "" && a.c.St != nil {
+			dir = a.c.St.Dir
+		}
+		loc := a.c.Loc
+		if loc == nil {
+			loc = a.hubLoc
+		}
+		if a.routeStats == nil && a.route != nil && a.route.Stats != nil {
+			a.routeStats = a.route.Stats
+		}
+		nextRoute := a.buildRoute(cfg, dir, loc)
+		if a.routeRef != nil {
+			a.routeRef.Set(nextRoute)
+		} else {
+			a.routeRef = model.NewRouteRef(nextRoute)
+			if h, ok := a.c.Model.(model.Hub); ok {
+				h.Route = nextRoute
+				h.RouteRef = a.routeRef
+				a.c.Model = h
+			}
+		}
+	}
 	a.mu.Unlock()
 	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged {
 		a.invalidateMemoryCaches()
+	}
+	if modelRouteChanged {
+		log.Printf("enkeep-memory: model route updated (mode=%s, primary=%d, fallback=%d)",
+			cfg.ModelRoute, len(cfg.ModelPrimary), len(cfg.ModelFallback))
 	}
 	if promoteChanged {
 		log.Printf("enkeep-memory: standing_auto_promote is now %s", a.standingPromoteMode())
@@ -578,12 +638,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 }
 
 func (a *app) scheduleTimes() (dailyAt, weeklyAt string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.c == nil {
-		return "", ""
-	}
-	return a.c.Cfg.DailyAt, a.c.Cfg.WeeklyAt
+	cfg := a.cfg()
+	return cfg.DailyAt, cfg.WeeklyAt
 }
 
 // hasPendingWeeklyCheckpoint reports whether an unfinished weekly-checkpoint.json exists for week (including
@@ -653,7 +709,7 @@ func (a *app) tick(ctx context.Context) {
 	}
 	a.retryAfterPause()
 	// v0.7 D8 / v0.8 P2-B: Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
-	if every := time.Duration(c.Cfg.FastMinutes) * time.Minute; every > 0 {
+	if every := time.Duration(c.Config().FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
 		due := nowFn().Sub(a.lastFast) >= every
 		if due {
@@ -1123,15 +1179,19 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(ctx)
 		} else if kind == "daily" {
+			var run *store.Run
 			if scheduledDaily {
-				_, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
+				run, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
 			} else {
-				_, err = a.c.RunDaily(ctx, period, false)
+				run, err = a.c.RunDaily(ctx, period, false)
 			}
 			if err == nil {
 				a.c.St.Lock()
-				if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
-					a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
+				replayedPrior := run != nil && run.Counts["digest_replayed_prior_prompt"] > 0
+				if !replayedPrior {
+					if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
+						a.c.St.S.Reruns = append(a.c.St.S.Reruns, key)
+					}
 				}
 				// A day queued with force is done once its daily run completes.
 				a.c.St.S.ForceReruns = slices.DeleteFunc(a.c.St.S.ForceReruns, func(d string) bool { return d == period })
@@ -1194,13 +1254,50 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	return true
 }
 
+// currentRoute returns the active model route safely for concurrent readers.
+func (a *app) currentRoute() *model.Route {
+	if a == nil {
+		return nil
+	}
+	if a.routeRef != nil {
+		return a.routeRef.Get()
+	}
+	return a.route
+}
+
+// currentRouteSnapshot returns the active model route and its matching generation atomically.
+func (a *app) currentRouteSnapshot() (*model.Route, uint64) {
+	if a == nil {
+		return nil, 0
+	}
+	if a.routeRef != nil {
+		return a.routeRef.Snapshot()
+	}
+	return a.route, 0
+}
+
+func (a *app) buildRoute(cfg curate.Config, dir string, loc *time.Location) *model.Route {
+	rt := cfg.Route()
+	if rt == nil {
+		return nil
+	}
+	if a.routeStats == nil && dir != "" {
+		a.routeStats = model.OpenStats(dir, time.Now())
+		a.routeStats.Loc = loc
+	}
+	rt.Stats = a.routeStats
+	rt.Logf = func(f string, args ...any) { log.Printf(f, args...) }
+	return rt
+}
+
 // costLine writes the cost of the calendar day period (in the hub's time zone), the total and the reruns' total
 // into the run log, as notes of the day's daily run (design v2 §4.7). The store's lock is held by the caller.
 func (a *app) costLine(period string) {
-	if a.route == nil || a.route.Stats == nil {
+	rt := a.currentRoute()
+	if rt == nil || rt.Stats == nil {
 		return
 	}
-	lines := a.route.Stats.Snapshot().CostLines(period)
+	lines := rt.Stats.Snapshot().CostLines(period)
 	for i := len(a.c.St.S.Runs) - 1; i >= 0; i-- {
 		if r := a.c.St.S.Runs[i]; r.Kind == "daily" && r.Period == period && !r.DryRun {
 			r.Notes = append(r.Notes, lines...)
@@ -1669,8 +1766,8 @@ func (a *app) releaseProfiles(ctx context.Context) {
 
 func (a *app) prefLang() string {
 	if a.c != nil {
-		if a.c.Cfg.Language != "" {
-			return a.c.Cfg.Language
+		if lang := a.cfg().Language; lang != "" {
+			return lang
 		}
 		if a.c.Lang != "" {
 			return a.c.Lang
@@ -1754,11 +1851,7 @@ func (a *app) reloadLedger() {
 
 func (a *app) ledgerPolicy() ledger.Policy {
 	if a != nil && a.c != nil {
-		// UpdateConfig writes Cfg under a.mu while background work (the publish worker) reads the policy.
-		a.mu.Lock()
-		cfg := a.c.Cfg
-		a.mu.Unlock()
-		return cfg.LedgerPolicy()
+		return a.cfg().LedgerPolicy()
 	}
 	return ledger.DefaultPolicy()
 }
@@ -1891,10 +1984,7 @@ func foldConfiguredApplicabilityMerge(raw string) string {
 // the environment is folded here too, so every package the app hands this
 // mode to gets shadow.
 func (a *app) applicabilityMergeMode() string {
-	mode := (curate.Config{}).ApplicabilityMergeMode()
-	if a != nil && a.c != nil {
-		mode = a.c.Cfg.ApplicabilityMergeMode()
-	}
+	mode := a.cfg().ApplicabilityMergeMode()
 	if mode == curate.ApplicabilityMergeOn {
 		noteApplicabilityMergeOnFolded()
 		return curate.ApplicabilityMergeShadow

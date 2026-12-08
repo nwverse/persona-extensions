@@ -12,9 +12,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -398,6 +400,15 @@ type ResidentOptions struct {
 	Tombstones []entry.LineageTombstone
 	// AsOfDay (YYYY-MM-DD) evaluates workflow_policy 60-day quiet decay; empty defaults to nowFn().
 	AsOfDay string
+	// UnifiedLine enables the shared exitline formatter for standing lines (false keeps the
+	// legacy FormatResidentLine path byte-identical).
+	UnifiedLine bool
+	// UnifiedLineOptions configures the shared exitline formatter when UnifiedLine is true.
+	UnifiedLineOptions *exitline.Options
+	// UnifiedLineContext supplies deployment facts for pure applicability readings when UnifiedLine is true.
+	UnifiedLineContext settle.ClaimsContext
+	// UnifiedLineAudit, when non-nil and UnifiedLine is true, receives aggregated line audit stats.
+	UnifiedLineAudit *exitline.AuditStats
 }
 
 const (
@@ -2539,6 +2550,10 @@ func standingForbidden(st *store.State, e *entry.Entry) bool {
 // CuratedCandidate converts e into an L0 standing Candidate for one of the bands (Hot, Guardrail, Profile,
 // Principle, or Contract), or returns false when e is forbidden or ineligible for standing.
 func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Candidate, bool) {
+	return curatedCandidateWithMode(st, e, tpl, false)
+}
+
+func curatedCandidateWithMode(st *store.State, e *entry.Entry, tpl map[string]bool, unifiedLine bool) (Candidate, bool) {
 	if standingForbidden(st, e) {
 		return Candidate{}, false
 	}
@@ -2576,9 +2591,14 @@ func CuratedCandidate(st *store.State, e *entry.Entry, tpl map[string]bool) (Can
 	case k == entry.KindRules:
 		bucket = BucketContract
 	}
-	text := ResidentText(e)
-	if bucket == BucketGuardrail && text != "" && !strings.HasPrefix(text, GuardrailTag) {
-		text = FormatResidentLine(GuardrailTag+StripStandingTag(text), "", GuardrailTextMost)
+	var text string
+	if unifiedLine {
+		text = strings.TrimSpace(recall.Head(e))
+	} else {
+		text = ResidentText(e)
+		if bucket == BucketGuardrail && text != "" && !strings.HasPrefix(text, GuardrailTag) {
+			text = FormatResidentLine(GuardrailTag+StripStandingTag(text), "", GuardrailTextMost)
+		}
 	}
 	if text == "" {
 		return Candidate{}, false

@@ -175,7 +175,7 @@ func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) 
 	// bundle does (the service path additionally merges the Hub rulebook cache
 	// and shared tombstones; the gate audits the extension-local projection).
 	pol := ledger.DefaultPolicy()
-	extras := overview.Exits(ov)
+	extras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
 	var carrier memsrc.Extra
 	if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
 		carrier.LedgerItems = items
@@ -465,7 +465,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 		ppExports = exportPersonPortraitsWithIndex(cardIdx, people.DefaultFocusLimit, lang, true)
 	}
 
-	v05Extras := overview.Exits(ov)
+	v05Extras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
 	{
 		var carrier memsrc.Extra
 		if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
@@ -549,7 +549,7 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 }
 
 func collectStandingEntries(st *store.State, ov *overview.State, prof *profile.Summary, residentBytes int) ([]memsrc.Entry, error) {
-	return collectStandingEntriesWithExtras(st, prof, overview.Exits(ov), residentBytes)
+	return collectStandingEntriesWithExtras(st, prof, overview.ExitsWithState(overview.ExitStateFor(st, false), ov), residentBytes)
 }
 
 func collectStandingEntriesWithExtras(st *store.State, prof *profile.Summary, extras []memsrc.Extra, residentBytes int) ([]memsrc.Entry, error) {
@@ -1259,7 +1259,7 @@ func renderV05Acceptance(st *store.State, ov *overview.State, ls *ledger.State, 
 	sum.FocusPeopleCount = len(focus)
 	sum.PersonPortraitsExported = len(ppExports)
 
-	traceExtras := overview.Exits(ov)
+	traceExtras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
 	{
 		var carrier memsrc.Extra
 		if items := ls.ExportAllWithPolicy(st, today, pol); len(items) > 0 {

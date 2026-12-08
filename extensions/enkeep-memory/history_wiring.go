@@ -58,7 +58,8 @@ type historyRunSeams struct {
 	// recheck; an injected sampler stays pure and never triggers a real GC.
 	MemorySample history.MemorySampler
 	// AfterRound, when set, is invoked (with the round report and error) after a
-	// scheduled runHistoryRound finishes; tests use it to synchronize.
+	// scheduled runHistoryRound finishes and its run guard is cleared; tests use
+	// it to synchronize.
 	AfterRound func(rep *history.ExecReport, err error)
 }
 
@@ -80,7 +81,8 @@ func historyLaneConfigSignature(hl curate.HistoryLaneConfig) string {
 // historyLaneCaller returns the mounted ContractCaller for hl, building the dedicated
 // model chain and independent limiter on first use or after a config change.
 func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCaller {
-	sig := historyLaneConfigSignature(hl)
+	curRt, routeGen := a.currentRouteSnapshot()
+	sig := fmt.Sprintf("%s|route_gen=%d", historyLaneConfigSignature(hl), routeGen)
 	a.histMu.Lock()
 	defer a.histMu.Unlock()
 	if a.histBundle != nil && a.histBundle.sig == sig {
@@ -100,7 +102,7 @@ func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCal
 		laneHub := model.Hub{
 			H:         a.hub,
 			Extension: a.c.Extension,
-			Route:     historyLaneRoute(hl, a.route),
+			Route:     historyLaneRoute(hl, curRt),
 			Limit:     lim,
 		}
 		transport = laneHub
@@ -242,8 +244,8 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 	if a == nil || a.c == nil || a.c.St == nil {
 		return nil, errors.New("enkeep-memory: history execute requires an initialized app")
 	}
+	hl := a.cfg().HistoryLane
 	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
 	loc := a.hubLoc
 	a.mu.Unlock()
 	if loc == nil {
@@ -353,8 +355,8 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	if a == nil || a.c == nil {
 		return
 	}
+	hl := a.cfg().HistoryLane
 	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
 	loc := a.hubLoc
 	a.mu.Unlock()
 	if loc == nil {
@@ -401,18 +403,25 @@ const historyNightKeyLayout = "2006-01-02"
 // runHistoryRound runs one scheduled lane round: a throttled model-free discovery
 // reconciliation first (keeps the queue fresh from kb.changed hints and KB scans),
 // then the executor. It clears the run guard and updates the night call budget.
+// The AfterRound seam runs last, after the guard is cleared, so a caller that
+// waits on it observes the round as fully finished.
 func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
+	seams := a.histSeams
+	var (
+		rep *history.ExecReport
+		err error
+	)
+	if seams != nil && seams.AfterRound != nil {
+		defer func() { seams.AfterRound(rep, err) }()
+	}
 	defer func() {
 		a.histMu.Lock()
 		a.histRunning = false
 		a.histMu.Unlock()
 	}()
-	seams := a.histSeams
 	// Snapshot the lane config for the round-done log (the executor itself
 	// re-reads the same block inside RunHistoryExecute).
-	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
-	a.mu.Unlock()
+	hl := a.cfg().HistoryLane
 
 	// Throttled discovery (production path only; tests drive RunHistoryExecute directly).
 	a.histMu.Lock()
@@ -427,7 +436,7 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 		}
 	}
 
-	rep, err := a.RunHistoryExecute(ctx)
+	rep, err = a.RunHistoryExecute(ctx)
 	if err != nil {
 		log.Printf("enkeep-memory history: scheduled execute round: %v", err)
 	} else if rep != nil {
@@ -441,8 +450,5 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 			rep.Mode, rep.Scanned, rep.Planned, rep.Processed, rep.Shadow, rep.Replayed,
 			rep.Archived, rep.DoneMarked, rep.Acked, rep.Yielded, rep.YieldReason,
 			rep.ModelCalls, len(rep.Errors), hl.MemoryYieldMiB)
-	}
-	if seams != nil && seams.AfterRound != nil {
-		seams.AfterRound(rep, err)
 	}
 }

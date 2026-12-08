@@ -167,7 +167,7 @@ func TestE2ExtractDoneRecordPromptRoundTrip(t *testing.T) {
 func TestE2HistoryFreshExtractAndModeTransitionReplayPrompt(t *testing.T) {
 	t.Run("fresh_shadow_writes_current_prompt_on_archive_and_done", func(t *testing.T) {
 		hs, kb, q, items := setupExecutorStore(t, 1)
-		kb.addDay(items[0].Chat, items[0].Day, []string{"09:00 Me: I have a degree in Computer Science and graduated in 2012."}, "")
+		kb.addDay(items[0].Chat, items[0].Day, []string{"09:00 Me: I have a degree in Synthetic Studies and graduated in 1904."}, "")
 
 		caller := &fakeCaller{answer: synthEduAnswer}
 		cfg := DefaultExecConfig()

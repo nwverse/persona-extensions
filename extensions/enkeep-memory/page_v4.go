@@ -927,7 +927,7 @@ func (a *app) saveOnboarding(ctx context.Context, use string, musts, focus []str
 	s := c.St.S
 	now := time.Now()
 	day := now.In(c.Loc).Format("2006-01-02")
-	lang := c.Cfg.Language
+	lang := c.Config().Language
 	if lang == "" {
 		lang = c.Lang
 	}

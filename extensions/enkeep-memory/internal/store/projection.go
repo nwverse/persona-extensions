@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 	"unique"
 
@@ -442,36 +443,39 @@ func (s *State) ReadProjection(now time.Time) *State {
 		s.Graph.init()
 	}
 	out := &State{
-		Version:          s.Version,
-		MinReaderVersion: s.MinReaderVersion,
-		Installed:        s.Installed,
-		SeedsHash:        s.SeedsHash,
-		NextPattern:      s.NextPattern,
-		NextTrait:        s.NextTrait,
-		NextProp:         s.NextProp,
-		NextApplied:      s.NextApplied,
-		RulesMerged:      s.RulesMerged,
-		Reruns:           slices.Clone(s.Reruns),
-		RerunQueue:       slices.Clone(s.RerunQueue),
-		ForceReruns:      slices.Clone(s.ForceReruns),
-		SeedImports:      cloneSeedImports(s.SeedImports),
-		Entries:          maps.Clone(s.Entries),
-		Tombstones:       slices.Clone(s.Tombstones),
-		ActiveDays:       slices.Clone(s.ActiveDays),
-		Switches:         maps.Clone(s.Switches),
-		DirtyRecordings:  maps.Clone(s.DirtyRecordings),
-		FastSeen:         maps.Clone(s.FastSeen),
-		FastCueTelemetry: cloneFastCueTelemetry(s.FastCueTelemetry),
-		AppliedLiveDelta: maps.Clone(s.AppliedLiveDelta),
-		Readings:         slices.Clone(s.Readings),
-		Exits:            CloneExits(s.Exits),
-		Contacts:         s.Contacts,
-		Items:            s.Items,
-		Graph:            s.Graph,
-		quotes:           s.quotes,
-		coldTpl:          s.coldTpl,
-		coldPageable:     s.coldPageable,
-		coldStore:        s.coldStore,
+		Version:                 s.Version,
+		MinReaderVersion:        s.MinReaderVersion,
+		Installed:               s.Installed,
+		SeedsHash:               s.SeedsHash,
+		NextPattern:             s.NextPattern,
+		NextTrait:               s.NextTrait,
+		NextProp:                s.NextProp,
+		NextApplied:             s.NextApplied,
+		RulesMerged:             s.RulesMerged,
+		Reruns:                  slices.Clone(s.Reruns),
+		RerunQueue:              slices.Clone(s.RerunQueue),
+		ForceReruns:             slices.Clone(s.ForceReruns),
+		SeedImports:             cloneSeedImports(s.SeedImports),
+		Entries:                 maps.Clone(s.Entries),
+		Tombstones:              slices.Clone(s.Tombstones),
+		ActiveDays:              slices.Clone(s.ActiveDays),
+		Switches:                maps.Clone(s.Switches),
+		DirtyRecordings:         maps.Clone(s.DirtyRecordings),
+		FastSeen:                maps.Clone(s.FastSeen),
+		FastCueTelemetry:        cloneFastCueTelemetry(s.FastCueTelemetry),
+		AppliedLiveDelta:        maps.Clone(s.AppliedLiveDelta),
+		ForgetEpoch:             s.ForgetEpoch,
+		ForgottenSources:        maps.Clone(s.ForgottenSources),
+		AuthoritativeReadEpochs: maps.Clone(s.AuthoritativeReadEpochs),
+		Readings:                slices.Clone(s.Readings),
+		Exits:                   CloneExits(s.Exits),
+		Contacts:                s.Contacts,
+		Items:                   s.Items,
+		Graph:                   s.Graph,
+		quotes:                  s.quotes,
+		coldTpl:                 s.coldTpl,
+		coldPageable:            s.coldPageable,
+		coldStore:               s.coldStore,
 	}
 	if len(s.Proposals) > 0 {
 		out.Proposals = s.Proposals[:len(s.Proposals):len(s.Proposals)]
@@ -901,4 +905,63 @@ func InternEntry(e *entry.Entry) {
 		e.Verdicts[i].By = internStr(e.Verdicts[i].By)
 	}
 	internMemberSummary(e.MemberSummary)
+	internClaims(e.Claims)
+}
+
+func internClaims(c *entry.Claims) {
+	if c == nil {
+		return
+	}
+	c.G = compactNonNilSlice(c.G)
+	for i := range c.G {
+		g := &c.G[i]
+		g.K.Ss = internStr(g.K.Ss)
+		g.K.B = internStr(g.K.B)
+		g.K.R = internStr(g.K.R)
+		g.K.Sc = compactSlice(g.K.Sc)
+		for j := range g.K.Sc {
+			g.K.Sc[j].K = internStr(g.K.Sc[j].K)
+			g.K.Sc[j].N = internStr(g.K.Sc[j].N)
+		}
+		g.K.To = compactSlice(g.K.To)
+		for j := range g.K.To {
+			g.K.To[j] = internStr(g.K.To[j])
+		}
+		if g.K.T != nil {
+			g.K.T.F = internStr(g.K.T.F)
+			g.K.T.U = internStr(g.K.T.U)
+			g.K.T.H = internStr(g.K.T.H)
+		}
+		g.SN = compactSlice(g.SN)
+		for j := range g.SN {
+			g.SN[j] = internStr(g.SN[j])
+		}
+		g.P = compactNonNilSlice(g.P)
+		for j := range g.P {
+			p := &g.P[j]
+			p.S = internStr(p.S)
+			p.RK = internStr(p.RK)
+			p.T = internStr(p.T)
+			p.Sp = internStr(p.Sp)
+			p.Ws = internStr(p.Ws)
+			p.Cls = internStr(p.Cls)
+			p.Au = internStr(p.Au)
+			p.Ro = internStr(p.Ro)
+			p.Era = internStr(p.Era)
+		}
+		g.U = compactNonNilSlice(g.U)
+		for j := range g.U {
+			u := &g.U[j]
+			u.R = internStr(u.R)
+			u.X = compactNonNilSlice(u.X)
+			for k := range u.X {
+				if len(u.X[k].D) == 12 && strings.HasSuffix(u.X[k].D, ":0") {
+					u.X[k].D = internStr(u.X[k].D)
+				}
+			}
+			if len(u.C) == 12 && strings.HasSuffix(u.C, ":0") {
+				u.C = internStr(u.C)
+			}
+		}
+	}
 }

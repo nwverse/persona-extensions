@@ -34,7 +34,7 @@ const memorySourceID = "memory"
 // compilation. Precedence (highest first):
 //  1. ENKEEP_STANDING_PROFILE environment override (ops/testing, same convention as
 //     ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE);
-//  2. the saved Persona settings value a.c.Cfg.StandingProfile (the manifest
+//  2. the saved Persona settings value a.cfg().StandingProfile (the manifest
 //     configuration.standing_profile switch, hot-applied by app.UpdateConfig);
 //  3. the safe default "legacy", which keeps the v05/v06 allocator and wire output unchanged.
 //
@@ -43,10 +43,8 @@ func (a *app) standingProfile() string {
 	if v := strings.TrimSpace(os.Getenv(memsrc.StandingProfileEnv)); v != "" {
 		return memsrc.NormalizeStandingProfile(v)
 	}
-	if a != nil && a.c != nil {
-		if v := strings.TrimSpace(a.c.Cfg.StandingProfile); v != "" {
-			return memsrc.NormalizeStandingProfile(v)
-		}
+	if v := strings.TrimSpace(a.cfg().StandingProfile); v != "" {
+		return memsrc.NormalizeStandingProfile(v)
 	}
 	return memsrc.StandingProfileLegacy
 }
@@ -96,6 +94,8 @@ type extrasCacheKey struct {
 	includeAllLedger bool
 	promoteMode      string // I-3 standing_auto_promote: shadow and active compile different extras
 	ovStanding       string // v0.7 overview_standing: single keeps overview patterns recall-only
+	ovWithState      bool   // true when overview.ExitStateFor supplies live state to overview exits
+	unifiedLine      bool   // true when upstream carriers emit raw fields for unified exitline formatting
 	liveDeltaGen     uint64 // v0.7 D8: bumps on any LiveDelta append or truncation
 }
 
@@ -290,8 +290,9 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64, asOfDay string) pe
 	focusLimit := people.DefaultFocusLimit
 	dualChannel := true
 	if a.c != nil {
-		focusLimit = a.c.Cfg.FocusLimit()
-		dualChannel = a.c.Cfg.PeoplePortraitDualChannel
+		cfg := a.cfg()
+		focusLimit = cfg.FocusLimit()
+		dualChannel = cfg.PeoplePortraitDualChannel
 	}
 	graphMerges := 0
 	graphNodes := 0
@@ -400,7 +401,7 @@ func (a *app) cachedRulebookDedupRules() []memsrc.RulebookRule {
 	return out
 }
 
-func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay string) (extrasCacheKey, *overview.State, *ledger.State, *portrait.Portrait) {
+func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool) (extrasCacheKey, *overview.State, *store.State, *ledger.State, *portrait.Portrait) {
 	a.memCacheMu.RLock()
 	gen := a.memCache.gen
 	a.memCacheMu.RUnlock()
@@ -432,6 +433,7 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		ptBasis = pt.BasisHash
 		ptTombLen = len(pt.RejectedLineages)
 	}
+	ovSt := overview.ExitStateFor(st, unifiedLine)
 	key := extrasCacheKey{
 		ppKey:            ppKey,
 		asOfDay:          asOfDay,
@@ -449,9 +451,11 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		includeAllLedger: includeAllLedger,
 		promoteMode:      a.standingPromoteMode(),
 		ovStanding:       a.overviewStandingMode(),
+		ovWithState:      ovSt != nil,
+		unifiedLine:      unifiedLine,
 		liveDeltaGen:     a.liveDeltaGen(),
 	}
-	return key, ov, led, pt
+	return key, ov, ovSt, led, pt
 }
 
 // buildExtras assembles the overview L1 extras plus the v0.5 carrier Extra (ledger rules, 10-dim portrait,
@@ -459,7 +463,15 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 // cached by immutable snapshot pointers so multi-page memory.entries reads and UI subpages avoid redundant O(N) rebuilds.
 // asOfDay is passed explicitly all the way through ledger, Focus people, and memsrc compilation (P0-11 / D4).
 func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string) []memsrc.Extra {
-	key, ov, led, pt := a.buildExtrasKey(st, includeAllLedger, asOfDay)
+	return a.buildExtrasWithUnifiedLine(st, includeAllLedger, asOfDay, false)
+}
+
+// buildExtrasWithUnifiedLine builds the cached extras slice sharing a single
+// overview.ExitStateFor evaluation between cache key and builder. When
+// unifiedLine is true, upstream carriers (overview, ledger, portrait) emit raw
+// unformatted fields so downstream memsrc formats every line once.
+func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool, asOfDay string, unifiedLine bool) []memsrc.Extra {
+	key, ov, ovSt, led, pt := a.buildExtrasKey(st, includeAllLedger, asOfDay, unifiedLine)
 
 	a.memCacheMu.RLock()
 	if includeAllLedger {
@@ -496,19 +508,32 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 
 		var extras []memsrc.Extra
 		if ov != nil {
-			if key.ovStanding == curate.OverviewStandingSingle {
+			recallOnly := key.ovStanding == curate.OverviewStandingSingle
+			if unifiedLine {
+				extras = overview.ExitsWithOptions(ovSt, ov, overview.ExitOptions{
+					UnifiedLine: true,
+					RecallOnly:  recallOnly,
+				})
+			} else if recallOnly {
 				// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
 				// the portrait they were handed to (migrate-v07).
-				extras = overview.ExitsRecallOnly(nil, ov)
+				extras = overview.ExitsRecallOnly(ovSt, ov)
 			} else {
-				extras = overview.Exits(ov)
+				extras = overview.ExitsWithState(ovSt, ov)
 			}
 		}
 		tombstones := a.sharedRejectedLineages()
 		var carrier memsrc.Extra
 		if led != nil {
 			pol := a.ledgerPolicy()
-			if includeAllLedger {
+			if unifiedLine {
+				lOpts := ledger.ExportOptions{UnifiedLine: true}
+				if includeAllLedger {
+					carrier.LedgerItems = led.ExportAllWithOptions(st, asOfDay, pol, lOpts)
+				} else {
+					carrier.LedgerItems = led.ExportResidentWithOptions(st, asOfDay, pol, lOpts)
+				}
+			} else if includeAllLedger {
 				carrier.LedgerItems = led.ExportAllWithPolicy(st, asOfDay, pol)
 			} else {
 				carrier.LedgerItems = led.ExportResidentWithPolicy(st, asOfDay, pol)
@@ -518,7 +543,12 @@ func (a *app) buildExtras(st *store.State, includeAllLedger bool, asOfDay string
 			}
 		}
 		if pt != nil {
-			pv := pt.ExportView()
+			var pv entry.PortraitExportView
+			if unifiedLine {
+				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true})
+			} else {
+				pv = pt.ExportView()
+			}
 			if len(tombstones) > 0 && len(pv.Claims) > 0 {
 				pv.Claims = filterPortraitClaimsByTombstones(pv.Claims, tombstones)
 			}
@@ -639,12 +669,12 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	eff := a.effectiveState(st)
 	room := memsrc.ResidentBytes
-	if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
-		room = a.c.Cfg.ResidentBytes
+	if rb := a.cfg().ResidentBytes; rb > 0 {
+		room = rb
 	}
 	asOfDay := a.serviceAsOfDay()
 	profile := a.standingProfile()
-	extrasKey, _, _, _ := a.buildExtrasKey(eff, true, asOfDay)
+	extrasKey, _, _, _, _ := a.buildExtrasKey(eff, true, asOfDay, false)
 	ek := exitTraceCacheKey{extrasKey: extrasKey, room: room, profile: profile}
 
 	a.memCacheMu.RLock()
@@ -686,7 +716,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
 	}
 	if p.ResidentBytes == 0 && a.c != nil {
-		p.ResidentBytes = a.c.Cfg.ResidentBytes
+		p.ResidentBytes = a.cfg().ResidentBytes
 	}
 	eff := a.effectiveState(snap.State)
 	asOfDay := p.AsOfDay
@@ -726,7 +756,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if snap == nil || snap.State != st {
 		return
 	}
-	residentBytes := a.c.Cfg.ResidentBytes
+	residentBytes := a.cfg().ResidentBytes
 	eff := a.effectiveState(snap.State)
 	asOfDay := a.serviceAsOfDay()
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
@@ -844,7 +874,7 @@ func (a *app) selfcardAtlasEnabled() bool {
 	if a == nil || a.c == nil {
 		return false
 	}
-	return a.c.Cfg.SelfcardAtlasOn()
+	return a.cfg().SelfcardAtlasOn()
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only

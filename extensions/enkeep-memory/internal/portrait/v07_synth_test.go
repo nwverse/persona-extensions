@@ -14,15 +14,15 @@ func TestBuild_CarriesOverviewSynthClaims(t *testing.T) {
 	existing := New("en")
 	existing.DataThrough = "2026-12-01"
 	sec, _ := existing.Section(entry.PortraitDimIdentityStage)
-	cl := PortraitClaim{ID: ClaimID(entry.PortraitDimIdentityStage, "Works on build tooling"),
-		Dimension: entry.PortraitDimIdentityStage, Text: "Works on build tooling", Status: entry.PortraitStatusConfirmed,
+	cl := PortraitClaim{ID: ClaimID(entry.PortraitDimIdentityStage, "Keeps the south greenhouse seed catalog"),
+		Dimension: entry.PortraitDimIdentityStage, Text: "Keeps the south greenhouse seed catalog", Status: entry.PortraitStatusConfirmed,
 		SourceKind: SourceOverviewSynth, Confidence: ConfidenceHigh, EvidenceIDs: []string{"i-pf"}, UpdatedAt: "2026-11-23"}
 	sec.Claims = append(sec.Claims, cl)
 	// The claim's backing entry has a direct user line, so the v0.7 mandatory quote gate (D14) keeps it confirmed.
 	st := &store.State{Entries: map[string]*entry.Entry{"i-pf": {ID: "i-pf", Facet: entry.Persona, Grain: entry.Class,
-		Text: "Works on build tooling", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Text: "Keeps the south greenhouse seed catalog", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-20", Role: "user",
-			Quote: "I mostly work on the build tooling"}}}}}
+			Quote: "I mostly keep the south greenhouse seed catalog"}}}}}
 	rebuilt := Build(st, BuildOptions{
 		Now: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), Lang: "en", DataThrough: "2026-12-01", Existing: existing})
 	got, _ := rebuilt.Section(entry.PortraitDimIdentityStage)

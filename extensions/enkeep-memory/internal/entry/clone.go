@@ -93,5 +93,8 @@ func (e *Entry) Clone() *Entry {
 	if e.MemberSummary != nil {
 		cp.MemberSummary = e.MemberSummary.Clone()
 	}
+	if e.Claims != nil {
+		cp.Claims = e.Claims.Clone()
+	}
 	return &cp
 }

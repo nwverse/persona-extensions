@@ -102,12 +102,14 @@ type Config struct {
 	FastMinutes int `json:"fast_minutes"` // 10
 
 	// The model route (0.2.0-beta.30, docs/model-routes.md): "chain" tries ModelPrimary in order, then ModelLong for
-	// a call estimated above ModelLongAbove tokens (input and room for the answer), else ModelShort; "purpose" is the
-	// behaviour before: every call on the model of the extension's purpose in the hub's model settings.
+	// a call estimated above ModelLongAbove tokens (input and room for the answer), else ModelShort, then ModelFallback
+	// in order; "purpose" is the behaviour before: every call on the model of the extension's purpose in the hub's
+	// model settings.
 	ModelRoute     string   `json:"model_route"`      // chain
 	ModelPrimary   []string `json:"model_primary"`    // none: set it to the connection's fast model
 	ModelLong      string   `json:"model_long"`       // claude-sonnet-5-5
 	ModelShort     string   `json:"model_short"`      // claude-haiku-5-5
+	ModelFallback  []string `json:"model_fallback"`   // none: tried after model_long/model_short in order
 	ModelLongAbove int      `json:"model_long_above"` // 16000
 	ModelTimeout   int      `json:"model_timeout"`    // 180 seconds each candidate may take
 
@@ -121,8 +123,14 @@ func (c Config) Route() *model.Route {
 	if c.ModelRoute == "purpose" {
 		return nil
 	}
-	rt := &model.Route{Primary: c.ModelPrimary, Long: c.ModelLong, Short: c.ModelShort, LongAbove: c.ModelLongAbove,
-		Timeout: c.ModelTimeout}
+	rt := &model.Route{
+		Primary:   slices.Clone(c.ModelPrimary),
+		Long:      c.ModelLong,
+		Short:     c.ModelShort,
+		Fallback:  slices.Clone(c.ModelFallback),
+		LongAbove: c.ModelLongAbove,
+		Timeout:   c.ModelTimeout,
+	}
 	if !rt.Enabled() {
 		return nil
 	}
