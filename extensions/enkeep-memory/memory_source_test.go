@@ -110,15 +110,15 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 		t.Fatalf("ledger update: %v", err)
 	}
 
-	// Populate in-memory rulebook.Cache with an active lead-common entry (zero disk copy, zero Hub RPCs).
+	// Populate in-memory rulebook.Cache with an active sample-rulebook entry (zero disk copy, zero Hub RPCs).
 	svc := rulebook.NewService(nil, nil, nil)
-	svc.Cache.SetEntries("lead-common", "active", []hubapi.LedgerEntry{{
+	svc.Cache.SetEntries("sample-rulebook", "active", []hubapi.LedgerEntry{{
 		ID:     "hub-rb-1",
 		Type:   "rule",
 		Text:   "Offload heavy compilation and test suites to the remote builder host.",
 		Status: "active",
-		Tags:   []string{"rulebook:lead-common"},
-		Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ci.offload_build", Group: "ci"},
+		Tags:   []string{"rulebook:sample-rulebook"},
+		Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "ci.offload_build", Group: "ci"},
 	}})
 	a.rbMu.Lock()
 	a.rb = svc
@@ -145,7 +145,7 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 	}
 
 	// Invalidating rulebook.Cache immediately updates extrasCacheKey and lets lr-dup-rb stand again.
-	a.invalidateRulebookCache("lead-common")
+	a.invalidateRulebookCache("sample-rulebook")
 	res2, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: memsrc.BudgetTier4K})
 	if err != nil {
 		t.Fatalf("memoryPage after invalidate: %v", err)

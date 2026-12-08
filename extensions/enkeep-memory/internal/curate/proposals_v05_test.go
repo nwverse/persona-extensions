@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 // Block 2 core test 3 (design §7.2): Tier 1 person_card safe auto-writeback works immediately after shadow mode
 // without hitting the legacy v[1] < 10 cold-start deadlock, with WAL + ReadProfile readback + Undo, and trips the

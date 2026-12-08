@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
-// Synthetic fixtures only: de-identified projects, sources, and quotes.
+// Synthetic fixtures only: synthetic projects, sources, and quotes.
 
 // SyncProfileCore consumes only T0 and multi-week cross-scene T1 Persona entries, strictly excluding S3/S4-only
 // agent hallucinations and S6 assistant notes.

@@ -1,6 +1,6 @@
 package curate
 
-// WP-1.3 extract contract v2 — 40 fully synthetic, de-identified golden units.
+// WP-1.3 extract contract v2 — 40 fully synthetic golden units.
 //
 // Every fixture here is invented: names use the "synth-" prefix or the Chinese
 // "合成" (synthetic) marker, sentences are fictional short phrases, and no real

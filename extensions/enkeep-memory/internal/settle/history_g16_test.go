@@ -13,7 +13,7 @@ import (
 
 // G16 golden fixture (locked master plan §4.4 table G16, invariant I-8):
 // history-era evidence isolation at the pure settlement boundary. The JSON
-// fixture is fully synthetic and de-identified; this test runs every case and
+// fixture is fully synthetic; this test runs every case and
 // additionally pins determinism (G18-style repeated settlement).
 
 type g16WantCurrent struct {

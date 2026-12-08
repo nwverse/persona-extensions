@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 // recordingMetaSource wraps a kbsrc.Source to serve custom recording meta.json (minutes_version / revision).
 type recordingMetaSource struct {

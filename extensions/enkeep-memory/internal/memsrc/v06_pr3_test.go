@@ -511,29 +511,29 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 	hubRules := []RulebookRule{
 		{
 			ID:          "hub-rb-01",
-			Rulebook:    "lead-common",
+			Rulebook:    "sample-rulebook",
 			Key:         "ci.offload_build",
 			Group:       "ci",
 			Text:        "Offload heavy compilation and full test suites to the dedicated remote builder host.",
 			CompactText: "Run heavy compilation and tests on the remote builder host.",
 			ExtID:       "ext-rb-ci-01",
-			Tags:        []string{"rulebook:lead-common", "ci"},
+			Tags:        []string{"rulebook:sample-rulebook", "ci"},
 		},
 		{
 			ID:       "hub-rb-02",
-			Rulebook: "lead-common",
+			Rulebook: "sample-rulebook",
 			Key:      "release.canary_gate",
 			Group:    "release",
 			Text:     "Verify canary health metrics in staging before promoting any release to full production traffic.",
-			Tags:     []string{"rulebook:lead-common", "release"},
+			Tags:     []string{"rulebook:sample-rulebook", "release"},
 		},
 		{
 			ID:       "hub-rb-03",
-			Rulebook: "lead-common",
+			Rulebook: "sample-rulebook",
 			Key:      "security.credential_hygiene",
 			Group:    "security",
 			Text:     "Never commit API keys, private tokens, or secret config files into public repositories.",
-			Tags:     []string{"rulebook:lead-common", "security"},
+			Tags:     []string{"rulebook:sample-rulebook", "security"},
 		},
 	}
 
@@ -632,7 +632,7 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 			t.Errorf("distinct personal rule %s was wrongly dropped; stood=%v", keepID, stood)
 		}
 	}
-	// Verify ExitTrace marks deduped items as covered_by_standing pointing to rulebook:lead-common:* (not budget_full).
+	// Verify ExitTrace marks deduped items as covered_by_standing pointing to rulebook:sample-rulebook:* (not budget_full).
 	traceByID := map[string]entry.ExitTraceItem{}
 	for _, tr := range traces {
 		traceByID[tr.ID] = tr
@@ -643,8 +643,8 @@ func TestHubRulebookCacheDedupGate(t *testing.T) {
 			t.Errorf("missing ExitTrace for deduped item %s", dupID)
 			continue
 		}
-		if tr.Disposition != entry.ExitDispCoveredByStanding || !strings.HasPrefix(tr.CoveredBy, "rulebook:lead-common:") {
-			t.Errorf("deduped item %s trace = %+v, want covered_by_standing with rulebook:lead-common:*", dupID, tr)
+		if tr.Disposition != entry.ExitDispCoveredByStanding || !strings.HasPrefix(tr.CoveredBy, "rulebook:sample-rulebook:") {
+			t.Errorf("deduped item %s trace = %+v, want covered_by_standing with rulebook:sample-rulebook:*", dupID, tr)
 		}
 	}
 	// Also verify HubPageWith emits ZERO carrier Extras into memory.entries.
@@ -707,7 +707,7 @@ func TestV06StandingI1AndI2HotSlotGates(t *testing.T) {
 	}
 	hubRules := []RulebookRule{{
 		ID:       "hub-rb-hot",
-		Rulebook: "lead-common",
+		Rulebook: "sample-rulebook",
 		Key:      "ops.hot_duplicate",
 		Text:     "Always inspect container restart counts after rolling restarts.",
 	}}

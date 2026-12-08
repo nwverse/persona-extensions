@@ -20,7 +20,7 @@ package main
 //     locked save path; every persisted entry carries era=history evidence so the
 //     PurgeHistoryEra one-click rollback removes exactly the lane's writes.
 //
-// All fixtures and tests are synthetic and de-identified; this file contains no
+// All fixtures and tests are synthetic; this file contains no
 // personal wording, host names or deployment identifiers.
 
 import (

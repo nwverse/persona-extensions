@@ -369,7 +369,7 @@ func guardrailLimits(total int) (maxBytes, maxCount int) {
 	}
 }
 
-// RulebookRule is a read-only projection of one active Hub managed rulebook entry (e.g. lead-common)
+// RulebookRule is a read-only projection of one active Hub managed rulebook entry (e.g. sample-rulebook)
 // passed into standing compilation to enforce zero managed-rulebook duplicates in memsrc (P0-4, V8①).
 type RulebookRule struct {
 	ID          string
@@ -707,7 +707,7 @@ func residentWithinWithTrace(cands []Candidate, total, most int, wantTrace bool,
 			continue
 		}
 		// Pre-compilation Hub rulebook.Cache dedup gate (P0-4 / 12-01 V8① / I-2): blocks duplicates across
-		// Band 0 hot slot, Band 1, Band 2 [硬]/[契], and Band 3 so memsrc standing carries 0 LEAD-COMMON duplicates.
+		// Band 0 hot slot, Band 1, Band 2 [硬]/[契], and Band 3 so memsrc standing carries 0 SAMPLE-RULEBOOK duplicates.
 		if len(opts.HubRulebook) > 0 {
 			if matched, ref := matchesHubRulebook(c, opts.HubRulebook); matched {
 				if c.ID != "" {
@@ -1821,7 +1821,7 @@ func formatRulebookRef(r RulebookRule) string {
 	return "rulebook:" + slug + ":" + key
 }
 
-// matchesHubRulebook checks whether c duplicates any active Hub managed rulebook entry (e.g. lead-common)
+// matchesHubRulebook checks whether c duplicates any active Hub managed rulebook entry (e.g. sample-rulebook)
 // via (1) lineage/ID/ExtID match, (2) normalized norm.Q text equality, (3) bigram similarity (Jaccard >= 0.48
 // or Overlap >= 0.65 with Shared >= 6, or concise containment), or (4) semantic key / topic overlap (P0-4, V8①).
 func matchesHubRulebook(c Candidate, rules []RulebookRule) (bool, string) {
