@@ -656,8 +656,8 @@ func TestClaimsRereadTriageDropForgetsAndModelRefusalPreserves(t *testing.T) {
 		Day:    "2026-12-06",
 		Meta:   kbsrc.Meta{ID: "persona-garden-refuse", Name: "Greenhouse Assistant", Kind: "assistant", Source: "persona"},
 		Lines: []norm.Line{
-			norm.Parse(1, "09:00 Gardener: Always check soil moisture first before watering greenhouse seedlings."),
-			norm.Parse(2, "09:01 Assistant: Noted, I will check soil moisture first."),
+			{N: 1, Speaker: norm.Me, Body: "Always check soil moisture first before watering greenhouse seedlings."},
+			{N: 2, Speaker: "Assistant", Body: "Noted, I will check soil moisture first."},
 		},
 		Who: map[int]string{1: entry.WhoSelf, 2: "person:assistant"},
 	}
@@ -709,7 +709,7 @@ func TestClaimsRereadTriageDropForgetsAndModelRefusalPreserves(t *testing.T) {
       ],
       "impact": {
         "moment": "every_turn",
-        "action": "Check soil moisture before watering"
+        "action": "Verify soil moisture level before watering any seedling trays"
       }
     }
   ]
@@ -737,7 +737,7 @@ func TestClaimsRereadTriageDropForgetsAndModelRefusalPreserves(t *testing.T) {
 		t.Fatalf("Claims not readable after succeeding rerun: %s", why)
 	}
 	if len(final.Claims.G) != 1 || len(final.Claims.G[0].K.Sc) != 1 || final.Claims.G[0].K.Sc[0].N != "bakehouse" {
-		t.Fatalf("expected only Bakehouse group after rerun replaced Pantry, got %+v", final.Claims.G)
+		t.Fatalf("expected only Bakehouse group after rerun replaced Pantry, got %+v (rejections=%+v)", final.Claims.G, c.St.S.Rejections)
 	}
 }
 
