@@ -254,6 +254,9 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 	if pending, _ := st.LiveDelta().PendingUpTo(); len(pending) > 0 {
 		return nil, fmt.Errorf("refusing history-purge: %d pending event(s) in live-delta.jsonl; drain pending live-delta events before purging", len(pending))
 	}
+	if len(st.S.ClaimsReread) > 0 || len(st.S.ClaimsRereadBackups) > 0 {
+		return nil, fmt.Errorf("refusing history-purge: authoritative claims re-read state is non-empty (claims_reread=%d, claims_reread_backups=%d); complete or resume the daily pass before purging", len(st.S.ClaimsReread), len(st.S.ClaimsRereadBackups))
+	}
 	rep := &historyPurgeReport{Command: "history-purge", DryRun: dryRun, StateDir: dir}
 	if dryRun {
 		pr := history.PurgeHistoryEraEntries(st.S.Entries)

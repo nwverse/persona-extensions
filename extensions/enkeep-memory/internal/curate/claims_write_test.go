@@ -836,3 +836,61 @@ func TestClaimsForcedRereadMidRoundFreezeRegisteredInIndex(t *testing.T) {
 		t.Fatalf("merged entry must forget both U1@D and U3@D after mid-round merge freeze: %+v", gotMerged.Claims.G)
 	}
 }
+
+func TestClaimsMidRoundFreezeOnlyBacksUpActiveUnit(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	day := "2026-12-06"
+	text := "line raised wooden beds with woven landscape cloth"
+	id := EntryID(entry.Interaction, entry.Action, text, "")
+	c.St.S.Entries[id] = &entry.Entry{
+		ID:            id,
+		Facet:         entry.Interaction,
+		Grain:         entry.Action,
+		Text:          text,
+		Domain:        entry.Life,
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}},
+		First:         day,
+		Last:          day,
+		Count:         2,
+		Status:        entry.Stable,
+		Origin:        entry.Behavior,
+		OriginVersion: "daily/20@rules/5",
+		Updated:       "2026-12-06T08:00:00Z",
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/garden-u1", Day: day, N: 1, Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Space: "greenhouse"},
+			{Source: entry.SrcChat, Ref: "chats/garden-u2", Day: day, N: 2, Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Space: "greenhouse"},
+		},
+	}
+
+	c.St.S.ForceReruns = []string{day}
+	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-active-backup")
+	roundKey := c.claimsReread.roundKey
+
+	// Unit 1 runs and commits cleanly (still marked in ClaimsReread, no longer active).
+	c.setActiveClaimsRereadUnit("chats/garden-u1", day)
+	c.forgetClaimsForUnitDayOnce("chats/garden-u1", day)
+	c.finishUnitClaimsReread("chats/garden-u1", day, false)
+
+	// Unit 2 starts, forgets U2, and observes the legacy entry (freezing both U1@D and U2@D).
+	// ForgetMarkedInClaims must forget BOTH U1@D and U2@D, but only write a backup for active U2@D.
+	c.setActiveClaimsRereadUnit("chats/garden-u2", day)
+	c.forgetClaimsForUnitDayOnce("chats/garden-u2", day)
+	scBake := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
+	c.Observe(synthGardenObsEntry(text, "chats/garden-u2", day, scBake, false, nil), "daily-active-backup")
+
+	byTok := c.St.S.ClaimsRereadBackups[roundKey]
+	if len(byTok) != 1 || byTok["chats/garden-u2@"+day] == nil {
+		t.Fatalf("ClaimsRereadBackups must contain ONLY active unit U2@D (no late backup for U1@D), got %+v", byTok)
+	}
+	if byTok["chats/garden-u1@"+day] != nil {
+		t.Fatalf("already-committed U1@D must not receive a late backup: %+v", byTok)
+	}
+	if c.St.S.Entries[id].Claims.HasUnitDay("chats/garden-u1", day) {
+		t.Fatalf("U1@D must still be forgotten from the frozen legacy group: %+v", c.St.S.Entries[id].Claims.G)
+	}
+	c.finishUnitClaimsReread("chats/garden-u2", day, false)
+	c.finishClaimsReread()
+}

@@ -309,6 +309,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
 		refusedBefore := run.Counts["daily_refused_skipped"]
 		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		if !dry {
+			c.setActiveClaimsRereadUnit(u.Ref, u.Day)
+		}
 		var cachedParts []dailyCachedPart
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
 		for _, p := range dailyParts(u, d) {
@@ -320,6 +323,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 		}
 		if err != nil {
+			if !dry {
+				// Treat a mid-unit model interruption identically to a partial refusal:
+				// restore pre-round groups, drop the backup and reread marker, and roll
+				// back this unit's authoritative-read epoch so a later resume re-runs
+				// forget-then-insert cleanly (including superseding any fast-path event
+				// observed while the model was unavailable).
+				c.finishUnitClaimsReread(u.Ref, u.Day, true)
+			}
 			// A unit the model could not read: unavailable, or an error that held after every fallback model. The day
 			// is not done either way (0.2.0-beta.33): what was read is kept, the rest waits and the day runs again from
 			// where it stopped, as when the model is away. Counting the unit as an error and finishing the day would
@@ -486,12 +497,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if dry {
 		return run, nil
 	}
-	// v0.7 D8 strict commit order: Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
+	// v0.7 D8 strict commit order: Drain LiveDelta -> Clear quiescent epoch tables under fastMu ->
+	// Re-tier/Save Primary State -> Publish -> Release fastMu -> Truncate LiveDelta.
 	endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked()
 	if derr != nil {
 		return run, derr
 	}
 	drainSeq := max(pendingDrainSeq, endSeq)
+	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
 	switch {
 	case c.St.HasColdTier() && !c.St.ColdLoaded():
 		err = c.St.RetierStreaming("")
@@ -501,9 +514,11 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		err = c.St.Save()
 	}
 	if err != nil {
+		commitEpochs.rollback()
 		return run, err
 	}
 	c.Publish()
+	commitEpochs.finish()
 	err = c.truncateLiveDeltaAfterPublish(drainSeq)
 	memguard.Reclaim("daily")
 	return run, err

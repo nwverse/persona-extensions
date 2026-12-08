@@ -164,19 +164,20 @@ func (c *Curator) recordForgetSourcesInMemory(prefixes []string, stateEpoch uint
 	return next
 }
 
-func (c *Curator) recordAuthoritativeReadEpochLocked(unit, day string, roundEpoch uint64) uint64 {
+func (c *Curator) recordAuthoritativeReadEpochLocked(unit, day string, roundEpoch uint64) (epoch, prevPersisted, prevMem uint64) {
 	if c == nil || c.St == nil || c.St.S == nil {
-		return roundEpoch
+		return roundEpoch, 0, 0
 	}
 	unit = strings.TrimSpace(unit)
 	day = claimRereadDay(day)
 	if unit == "" || !claimRereadValidDay(day) {
-		return roundEpoch
+		return roundEpoch, 0, 0
 	}
 	if roundEpoch == 0 {
 		roundEpoch = c.nextEpochLocked(c.St.S.ForgetEpoch)
 	}
 	tok := claimRereadToken(unit, day)
+	prevPersisted = c.St.S.AuthoritativeReadEpochs[tok]
 	if roundEpoch > c.St.S.ForgetEpoch {
 		c.St.S.ForgetEpoch = roundEpoch
 	}
@@ -187,6 +188,7 @@ func (c *Curator) recordAuthoritativeReadEpochLocked(unit, day string, roundEpoc
 		c.St.S.AuthoritativeReadEpochs[tok] = roundEpoch
 	}
 	c.forgetMu.Lock()
+	prevMem = c.authReadEpoch[tok]
 	if roundEpoch > c.forgetEpoch {
 		c.forgetEpoch = roundEpoch
 	}
@@ -197,10 +199,14 @@ func (c *Curator) recordAuthoritativeReadEpochLocked(unit, day string, roundEpoc
 		c.authReadEpoch[tok] = roundEpoch
 	}
 	c.forgetMu.Unlock()
-	return roundEpoch
+	return roundEpoch, prevPersisted, prevMem
 }
 
-func (c *Curator) clearAuthoritativeReadEpochLocked(unit, day string) {
+// restoreAuthoritativeReadEpochLocked rolls back a token's authoritative-read
+// epoch to the value it held before the current round touched it (deleting the
+// token only when it was absent prior to this round) so an aborted re-read
+// never wipes a prior round's epoch needed to block older in-flight events.
+func (c *Curator) restoreAuthoritativeReadEpochLocked(unit, day string, prevPersisted, prevMem uint64) {
 	if c == nil || c.St == nil || c.St.S == nil {
 		return
 	}
@@ -210,14 +216,24 @@ func (c *Curator) clearAuthoritativeReadEpochLocked(unit, day string) {
 		return
 	}
 	tok := claimRereadToken(unit, day)
-	if len(c.St.S.AuthoritativeReadEpochs) > 0 {
+	if prevPersisted > 0 {
+		if c.St.S.AuthoritativeReadEpochs == nil {
+			c.St.S.AuthoritativeReadEpochs = map[string]uint64{}
+		}
+		c.St.S.AuthoritativeReadEpochs[tok] = prevPersisted
+	} else if len(c.St.S.AuthoritativeReadEpochs) > 0 {
 		delete(c.St.S.AuthoritativeReadEpochs, tok)
 		if len(c.St.S.AuthoritativeReadEpochs) == 0 {
 			c.St.S.AuthoritativeReadEpochs = nil
 		}
 	}
 	c.forgetMu.Lock()
-	if len(c.authReadEpoch) > 0 {
+	if prevMem > 0 {
+		if c.authReadEpoch == nil {
+			c.authReadEpoch = map[string]uint64{}
+		}
+		c.authReadEpoch[tok] = prevMem
+	} else if len(c.authReadEpoch) > 0 {
 		delete(c.authReadEpoch, tok)
 		if len(c.authReadEpoch) == 0 {
 			c.authReadEpoch = nil
@@ -272,6 +288,138 @@ func (c *Curator) effectiveAuthoritativeReadEpochsLocked() map[string]uint64 {
 	}
 	c.forgetMu.Unlock()
 	return out
+}
+
+type commitEpochsGuard struct {
+	c                *Curator
+	lockedFast       bool
+	clearedPersisted bool
+	prevForgotten    map[string]uint64
+	prevAuth         map[string]uint64
+	prevMemForgotten map[string]uint64
+	prevMemAuth      map[string]uint64
+}
+
+// prepareEpochsForCommitLocked clears ForgottenSources and AuthoritativeReadEpochs
+// right before Save() + Publish() whenever no RunFast pass is in flight and no
+// live-delta event newer than drainedMaxSeq is pending. It uses non-blocking
+// fastMu.TryLock() (avoiding any lock-order inversion against RunFast's
+// fastMu -> St.mu) and keeps fastMu held through Publish() so no newly starting
+// RunFast can snapshot the pre-Publish view after the tables are cleared.
+// Callers MUST invoke finish() strictly after Publish() on success, or
+// rollback() if Save() fails.
+func (c *Curator) prepareEpochsForCommitLocked(drainedMaxSeq uint64) *commitEpochsGuard {
+	g := &commitEpochsGuard{c: c}
+	if c == nil || c.St == nil || c.St.S == nil {
+		return g
+	}
+	c.forgetMu.Lock()
+	hasMem := len(c.forgottenEpoch) > 0 || len(c.authReadEpoch) > 0
+	c.forgetMu.Unlock()
+	if !hasMem && len(c.St.S.ForgottenSources) == 0 && len(c.St.S.AuthoritativeReadEpochs) == 0 {
+		return g
+	}
+	if !c.fastMu.TryLock() {
+		return g
+	}
+	if ld := c.St.LiveDelta(); ld != nil {
+		if _, latestSeq := ld.PendingUpTo(); latestSeq > drainedMaxSeq {
+			c.fastMu.Unlock()
+			return g
+		}
+	}
+	g.lockedFast = true
+	g.prevForgotten = c.St.S.ForgottenSources
+	g.prevAuth = c.St.S.AuthoritativeReadEpochs
+	if len(g.prevForgotten) > 0 || len(g.prevAuth) > 0 {
+		g.clearedPersisted = true
+	}
+	c.St.S.ForgottenSources = nil
+	c.St.S.AuthoritativeReadEpochs = nil
+	c.forgetMu.Lock()
+	g.prevMemForgotten = c.forgottenEpoch
+	g.prevMemAuth = c.authReadEpoch
+	c.forgottenEpoch = nil
+	c.authReadEpoch = nil
+	c.forgetMu.Unlock()
+	return g
+}
+
+func (g *commitEpochsGuard) finish() {
+	if g == nil || !g.lockedFast {
+		return
+	}
+	g.lockedFast = false
+	g.c.fastMu.Unlock()
+}
+
+func (g *commitEpochsGuard) rollback() {
+	if g == nil || !g.lockedFast {
+		return
+	}
+	g.c.St.S.ForgottenSources = g.prevForgotten
+	g.c.St.S.AuthoritativeReadEpochs = g.prevAuth
+	g.c.forgetMu.Lock()
+	g.c.forgottenEpoch = g.prevMemForgotten
+	g.c.authReadEpoch = g.prevMemAuth
+	g.c.forgetMu.Unlock()
+	g.lockedFast = false
+	g.c.fastMu.Unlock()
+}
+
+// prepareZeroHitForgetCommitLocked decides whether a zero-hit ForgetSources
+// pass (removed == 0 && !stateChanged) may skip persisting ForgetEpoch and
+// ForgottenSources. Skipping persistence is safe ONLY when fastMu.TryLock()
+// succeeds AND no live-delta event newer than drainSeq is pending; otherwise an
+// in-flight RunFast or undrained event could survive a crash/restart and
+// resurrect the forgotten source if ForgottenSources existed only in memory.
+func (c *Curator) prepareZeroHitForgetCommitLocked(clean []string, nextForgetEpoch, drainSeq uint64) (guard *commitEpochsGuard, didCommit bool) {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return &commitEpochsGuard{c: c}, false
+	}
+	if c.fastMu.TryLock() {
+		var latestSeq uint64
+		if ld := c.St.LiveDelta(); ld != nil {
+			_, latestSeq = ld.PendingUpTo()
+		}
+		if latestSeq <= drainSeq {
+			c.forgetMu.Lock()
+			prevMemForgotten := maps.Clone(c.forgottenEpoch)
+			prevMemAuth := maps.Clone(c.authReadEpoch)
+			for _, src := range clean {
+				if c.St.S.ForgottenSources[src] == 0 {
+					delete(c.forgottenEpoch, src)
+				}
+			}
+			if len(c.forgottenEpoch) == 0 {
+				c.forgottenEpoch = nil
+			}
+			c.forgetMu.Unlock()
+			if drainSeq > 0 {
+				return &commitEpochsGuard{
+					c:                c,
+					lockedFast:       true,
+					prevForgotten:    c.St.S.ForgottenSources,
+					prevAuth:         c.St.S.AuthoritativeReadEpochs,
+					prevMemForgotten: prevMemForgotten,
+					prevMemAuth:      prevMemAuth,
+				}, true
+			}
+			c.fastMu.Unlock()
+			return &commitEpochsGuard{c: c}, false
+		}
+		c.fastMu.Unlock()
+	}
+	// Contended (in-flight RunFast or newer pending event): persist ForgottenSources
+	// so a crash/restart before that event drains cannot resurrect the forgotten source.
+	c.St.S.ForgetEpoch = nextForgetEpoch
+	if c.St.S.ForgottenSources == nil {
+		c.St.S.ForgottenSources = map[string]uint64{}
+	}
+	for _, src := range clean {
+		c.St.S.ForgottenSources[src] = nextForgetEpoch
+	}
+	return &commitEpochsGuard{c: c}, true
 }
 
 // clearEpochsIfQuiescentLocked drops published ForgottenSources and
@@ -730,17 +878,21 @@ func (c *Curator) TruncateLiveDeltaAfterPublish(drainSeq uint64) error {
 }
 
 // DrainAndCommitLiveDeltaLocked runs the strict v0.7 D8 commit sequence while holding c.runMu and c.St.Lock():
-// 1) Drain LiveDelta -> 2) Save primary state -> 3) Publish snapshot -> 4) Truncate LiveDelta through drainSeq.
+// 1) Drain LiveDelta -> 2) Clear quiescent epoch tables under fastMu -> 3) Save primary state ->
+// 4) Publish snapshot -> 5) Release fastMu -> 6) Truncate LiveDelta through drainSeq.
 func (c *Curator) DrainAndCommitLiveDeltaLocked(priorDrainSeq uint64) error {
 	endSeq, _, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return err
 	}
 	drainSeq := max(priorDrainSeq, endSeq)
+	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
 	if err := c.St.Save(); err != nil {
+		commitEpochs.rollback()
 		return err
 	}
 	c.Publish()
+	commitEpochs.finish()
 	return c.truncateLiveDeltaAfterPublish(drainSeq)
 }
 
@@ -761,20 +913,21 @@ func (c *Curator) ReplayLiveDelta(ctx context.Context) (int, error) {
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
-	prevForgotten := len(c.St.S.ForgottenSources)
-	prevAuth := len(c.St.S.AuthoritativeReadEpochs)
-	drainSeq, applied, err := c.drainLiveDeltaLocked()
+	drainSeq, applied, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return 0, err
 	}
-	clearedEpochs := len(c.St.S.ForgottenSources) < prevForgotten || len(c.St.S.AuthoritativeReadEpochs) < prevAuth
-	if drainSeq == 0 && !clearedEpochs {
+	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
+	if drainSeq == 0 && !commitEpochs.clearedPersisted {
+		commitEpochs.finish()
 		return 0, nil
 	}
 	if err := c.St.Save(); err != nil {
+		commitEpochs.rollback()
 		return applied, err
 	}
 	c.Publish()
+	commitEpochs.finish()
 	if drainSeq > 0 {
 		if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
 			return applied, err
@@ -800,20 +953,21 @@ func (c *Curator) TryDrainLiveDelta() (bool, error) {
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
-	prevForgotten := len(c.St.S.ForgottenSources)
-	prevAuth := len(c.St.S.AuthoritativeReadEpochs)
-	drainSeq, _, err := c.drainLiveDeltaLocked()
+	drainSeq, _, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return false, err
 	}
-	clearedEpochs := len(c.St.S.ForgottenSources) < prevForgotten || len(c.St.S.AuthoritativeReadEpochs) < prevAuth
-	if drainSeq == 0 && !clearedEpochs {
+	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
+	if drainSeq == 0 && !commitEpochs.clearedPersisted {
+		commitEpochs.finish()
 		return false, nil
 	}
 	if err := c.St.Save(); err != nil {
+		commitEpochs.rollback()
 		return false, err
 	}
 	c.Publish()
+	commitEpochs.finish()
 	if drainSeq > 0 {
 		if err := c.truncateLiveDeltaAfterPublish(drainSeq); err != nil {
 			return true, err

@@ -1012,7 +1012,11 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 	if ferr != nil {
 		return removed, ferr
 	}
-	var saveErr error
+	var (
+		saveErr      error
+		didCommit    bool
+		commitEpochs *commitEpochsGuard
+	)
 	if removed > 0 || stateChanged {
 		c.St.S.ForgetEpoch = nextForgetEpoch
 		if c.St.S.ForgottenSources == nil {
@@ -1021,11 +1025,18 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		for _, src := range clean {
 			c.St.S.ForgottenSources[src] = nextForgetEpoch
 		}
-	}
-	if removed > 0 || stateChanged || drainSeq > 0 {
 		if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
 			drainSeq = endSeq
 		}
+		commitEpochs = c.prepareEpochsForCommitLocked(drainSeq)
+		didCommit = true
+	} else {
+		if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
+			drainSeq = endSeq
+		}
+		commitEpochs, didCommit = c.prepareZeroHitForgetCommitLocked(clean, nextForgetEpoch, drainSeq)
+	}
+	if didCommit {
 		if c.St.HasColdTier() {
 			// The cold generation without the source is committed before state.json shrinks: no crash can bring
 			// back from the old segments what was forgotten.
@@ -1033,17 +1044,20 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		} else {
 			saveErr = c.St.Save()
 		}
+		if saveErr != nil {
+			commitEpochs.rollback()
+		} else {
+			c.Publish()
+			commitEpochs.finish()
+		}
 	}
 	backupErr := c.St.EditBackupsIfContainsAny(needles, func(raw []byte) ([]byte, error) {
 		return c.forgetBackup(raw, from)
 	})
 	err = errors.Join(saveErr, backupErr)
-	if removed > 0 || stateChanged || drainSeq > 0 {
-		c.Publish()
-		if saveErr == nil && drainSeq > 0 {
-			if terr := c.truncateLiveDeltaAfterPublish(drainSeq); terr != nil {
-				err = errors.Join(err, terr)
-			}
+	if didCommit && saveErr == nil && drainSeq > 0 {
+		if terr := c.truncateLiveDeltaAfterPublish(drainSeq); terr != nil {
+			err = errors.Join(err, terr)
 		}
 	}
 	releaseDone()
@@ -1589,6 +1603,85 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 			stateChanged = true
 		}
 	}
+	// Scrub forgotten units from in-progress reread markers, partial-refusal backups,
+	// and authoritative-read epoch tokens so forgotten sources never linger in state.json
+	// or get restored on a resumed partial refusal.
+	if len(c.St.S.ClaimsReread) > 0 {
+		for rk, toks := range c.St.S.ClaimsReread {
+			kept := slices.DeleteFunc(slices.Clone(toks), func(tok string) bool {
+				u, _, ok := splitClaimRereadToken(tok)
+				return ok && from(u)
+			})
+			if len(kept) != len(toks) {
+				stateChanged = true
+				if len(kept) == 0 {
+					delete(c.St.S.ClaimsReread, rk)
+				} else {
+					c.St.S.ClaimsReread[rk] = kept
+				}
+			}
+		}
+		if len(c.St.S.ClaimsReread) == 0 {
+			c.St.S.ClaimsReread = nil
+		}
+	}
+	if len(c.St.S.ClaimsRereadBackups) > 0 {
+		for rk, byTok := range c.St.S.ClaimsRereadBackups {
+			for tok, byID := range byTok {
+				if u, _, ok := splitClaimRereadToken(tok); ok && from(u) {
+					delete(byTok, tok)
+					stateChanged = true
+					continue
+				}
+				for id, cl := range byID {
+					if cl == nil {
+						delete(byID, id)
+						stateChanged = true
+						continue
+					}
+					if forgetClaimsUnits(cl, from) {
+						stateChanged = true
+						if len(cl.G) == 0 && !cl.Rejected() {
+							delete(byID, id)
+						}
+					}
+				}
+				if len(byID) == 0 {
+					delete(byTok, tok)
+					stateChanged = true
+				}
+			}
+			if len(byTok) == 0 {
+				delete(c.St.S.ClaimsRereadBackups, rk)
+			}
+		}
+		if len(c.St.S.ClaimsRereadBackups) == 0 {
+			c.St.S.ClaimsRereadBackups = nil
+		}
+	}
+	if len(c.St.S.AuthoritativeReadEpochs) > 0 {
+		for tok := range c.St.S.AuthoritativeReadEpochs {
+			if u, _, ok := splitClaimRereadToken(tok); ok && from(u) {
+				delete(c.St.S.AuthoritativeReadEpochs, tok)
+				stateChanged = true
+			}
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) == 0 {
+			c.St.S.AuthoritativeReadEpochs = nil
+		}
+	}
+	c.forgetMu.Lock()
+	if len(c.authReadEpoch) > 0 {
+		for tok := range c.authReadEpoch {
+			if u, _, ok := splitClaimRereadToken(tok); ok && from(u) {
+				delete(c.authReadEpoch, tok)
+			}
+		}
+		if len(c.authReadEpoch) == 0 {
+			c.authReadEpoch = nil
+		}
+	}
+	c.forgetMu.Unlock()
 	if g := c.St.S.Graph; g != nil {
 		graphHit := false
 		for _, a := range g.Assertions {

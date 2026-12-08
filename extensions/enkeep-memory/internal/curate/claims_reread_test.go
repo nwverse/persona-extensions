@@ -2,6 +2,7 @@ package curate
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // memClaimsBank is a synthetic hot+cold claimsBank for verifying all four
@@ -1142,4 +1144,213 @@ func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testin
 				c2.St.S.ClaimsReread, c2.St.S.ClaimsRereadBackups)
 		}
 	})
+}
+
+type singleSplitChatSource struct {
+	kbsrc.Source
+	chatID string
+	day    string
+	msgs   []wire.KBDayMessage
+}
+
+func (s *singleSplitChatSource) List(_ context.Context, kind string) ([]wire.KBEntry, error) {
+	if kind == "chats" {
+		t, _ := time.Parse("2006-01-02", s.day)
+		return []wire.KBEntry{{Kind: "chats", ID: s.chatID, Name: "Greenhouse Assistant", Source: "persona", Updated: t.Add(23 * time.Hour)}}, nil
+	}
+	return nil, nil
+}
+
+func (s *singleSplitChatSource) Recent(_ context.Context, _, _ time.Time) ([]wire.KBEntry, error) {
+	t, _ := time.Parse("2006-01-02", s.day)
+	return []wire.KBEntry{{Kind: "chats", ID: s.chatID, Name: "Greenhouse Assistant", Source: "persona", Updated: t.Add(23 * time.Hour)}}, nil
+}
+
+func (s *singleSplitChatSource) Get(_ context.Context, kind, id string) (wire.KBDetail, error) {
+	if kind == "chats" && id == s.chatID {
+		meta, _ := json.Marshal(map[string]any{
+			"id":     s.chatID,
+			"name":   "Greenhouse Assistant",
+			"kind":   "assistant",
+			"source": "persona",
+		})
+		return wire.KBDetail{Kind: kind, ID: id, Meta: meta}, nil
+	}
+	return wire.KBDetail{}, kbsrc.ErrNotFound
+}
+
+func (s *singleSplitChatSource) Day(_ context.Context, chat, day string) (wire.KBDayResult, error) {
+	if chat == s.chatID && day == s.day {
+		return wire.KBDayResult{Day: day, Messages: s.msgs}, nil
+	}
+	return wire.KBDayResult{}, kbsrc.ErrNotFound
+}
+
+func TestClaimsDailyModelDownMidUnitRollsBackAndResumeSupersedesFastEvent(t *testing.T) {
+	day := "2026-12-06"
+	chatID := "persona-split-down"
+	unitRef := "chats/" + chatID
+
+	// Build 30 lines (~15,000 tokens > dailyBatchTokens=12000) so dailyParts splits
+	// into two parts: Part A (containing line 1) and Part B (containing line 30).
+	filler := strings.Repeat("greenhouse potting bench inventory notes ", 44) // ~1800 chars, ~515 tokens
+	msgs := make([]wire.KBDayMessage, 30)
+	msgs[0] = wire.KBDayMessage{N: 1, Text: "09:00 " + norm.Me + ": Always check soil moisture before watering seedling trays. " + filler}
+	for i := 1; i < 29; i++ {
+		msgs[i] = wire.KBDayMessage{N: i + 1, Text: fmt.Sprintf("09:%02d %s: %s", i, norm.Me, filler)}
+	}
+	msgs[29] = wire.KBDayMessage{N: 30, Text: "10:00 " + norm.Me + ": Always wipe greenhouse glass panels before dawn. " + filler}
+
+	partAAnswer := `{
+  "observations": [
+    {
+      "facet": "interaction",
+      "text": "Check soil moisture before watering seedling trays.",
+      "situation": "Watering seedling trays",
+      "choice": "Check soil moisture first",
+      "domain": "life",
+      "confidence": "high",
+      "scope": "Bakehouse",
+      "evidence": [
+        {"n": 1, "quote": "check soil moisture before watering seedling trays"}
+      ],
+      "impact": {
+        "moment": "every_turn",
+        "action": "Remind the user to inspect compost dampness first when preparing irrigation"
+      }
+    }
+  ]
+}`
+	partBAnswer := `{
+  "observations": [
+    {
+      "facet": "interaction",
+      "text": "Wipe greenhouse glass panels before dawn.",
+      "situation": "Morning greenhouse prep",
+      "choice": "Wipe glass panels before dawn",
+      "domain": "life",
+      "confidence": "high",
+      "scope": "HerbBed",
+      "evidence": [
+        {"n": 30, "quote": "wipe greenhouse glass panels before dawn"}
+      ],
+      "impact": {
+        "moment": "every_turn",
+        "action": "Schedule a morning condensation cleaning step for the conservatory roof panes"
+      }
+    }
+  ]
+}`
+
+	failPartB := true
+	partACalls := 0
+	partBCalls := 0
+	stubFallback := &stub.Model{}
+	m := claimsTestFuncModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+		if r.Step != "daily" {
+			return stubFallback.Complete(ctx, r)
+		}
+		if strings.Contains(r.User, "wipe greenhouse glass panels") {
+			partBCalls++
+			if failPartB {
+				return model.Response{}, model.ErrUnavailable
+			}
+			return model.Response{Text: partBAnswer}, nil
+		}
+		if strings.Contains(r.User, "check soil moisture") {
+			partACalls++
+			return model.Response{Text: partAAnswer}, nil
+		}
+		return model.Response{Text: `{"observations":[]}`}, nil
+	})
+
+	c, fx := newCurator(t, m, "shadow")
+	c.Src = &singleSplitChatSource{Source: fx, chatID: chatID, day: day, msgs: msgs}
+	c.Live = &Live{}
+	c.Cfg.Language = "en"
+	c.Now = func() time.Time { return time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC) }
+
+	// Seed pre-round group (Pantry) on both entries so rollback preservation is verified too.
+	c.St.Lock()
+	scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
+	id1 := c.Observe(synthGardenObsEntry("Check soil moisture before watering seedling trays.", unitRef, day, scPantry, false, nil), "pre-round")
+	id2 := c.Observe(synthGardenObsEntry("Wipe greenhouse glass panels before dawn.", unitRef, day, scPantry, false, nil), "pre-round")
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	// Pass 1: Part A succeeds, Part B hits model.ErrUnavailable -> must roll back unit's
+	// reread marker, backup, and epoch (leaving no backup on disk).
+	if _, err := c.RunDaily(context.Background(), day, false); err == nil {
+		t.Fatal("expected Pass 1 RunDaily to pause with model unavailable error")
+	}
+	if partACalls != 1 || partBCalls != 1 {
+		t.Fatalf("expected 1 call each for Part A and Part B in Pass 1, got A=%d B=%d", partACalls, partBCalls)
+	}
+	if len(c.St.S.ClaimsRereadBackups) != 0 {
+		t.Fatalf("modelDown mid-unit must not leave ClaimsRereadBackups on disk: %+v", c.St.S.ClaimsRereadBackups)
+	}
+	if len(c.St.S.ClaimsReread) != 0 {
+		t.Fatalf("modelDown mid-unit must unmark unit from ClaimsReread: %+v", c.St.S.ClaimsReread)
+	}
+	if !c.St.S.Entries[id2].Claims.HasUnitDay(unitRef, day) {
+		t.Fatal("modelDown mid-unit must restore pre-round group on Part B entry")
+	}
+
+	// Between Pass 1 and Pass 2: inject a fast-path observation on (unitRef, day)
+	// with BaseForgetEpoch == published ForgetEpoch (scope=ReadingRoom, k1) and drain it.
+	epAfterPass1 := c.St.S.ForgetEpoch
+	fastEntry := synthGardenObsEntry("Check soil moisture before watering seedling trays.", unitRef, day, []entry.Scope{{Kind: entry.ScopeProject, Name: "ReadingRoom"}}, false, nil)
+	fastEntry.ID = id1
+	fastEntry.Evidence[0].N = 2
+	fastObs, rejected := buildClaimObservations(fastEntry)
+	if rejected || len(fastObs) != 1 {
+		t.Fatalf("buildClaimObservations fast event: len=%d rejected=%v", len(fastObs), rejected)
+	}
+	if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:            store.LiveDeltaFastObserve,
+		At:              "2026-12-06T22:05:00Z",
+		Day:             day,
+		RunID:           "fast-between-passes",
+		Entry:           fastEntry,
+		BaseForgetEpoch: epAfterPass1,
+		ClaimObs:        fastObs,
+	}); err != nil {
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta: %v", err)
+	}
+
+	// Pass 2: model recovers -> Part A hits Done cache, Part B runs fresh, forget-then-insert
+	// wipes the injected fast k1 (ReadingRoom) and restores only Part A (Bakehouse) + Part B (HerbBed).
+	failPartB = false
+	if _, err := c.RunDaily(context.Background(), day, false); err != nil {
+		t.Fatalf("Pass 2 RunDaily: %v", err)
+	}
+	if partACalls != 1 {
+		t.Fatalf("Part A should reuse cached Done without a second model call, got partACalls=%d", partACalls)
+	}
+
+	got1 := c.St.S.Entries[id1]
+	if ok, why := got1.Claims.ReadableFor(got1.Evidence); !ok {
+		t.Fatalf("id1 Claims not readable after resume: %s", why)
+	}
+	if len(got1.Claims.G) != 1 || len(got1.Claims.G[0].K.Sc) != 1 || got1.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		t.Fatalf("id1 after resume must hold ONLY Part A Bakehouse (not fast ReadingRoom or old Pantry), got %+v", got1.Claims.G)
+	}
+	got2 := c.St.S.Entries[id2]
+	if ok, why := got2.Claims.ReadableFor(got2.Evidence); !ok {
+		t.Fatalf("id2 Claims not readable after resume: %s", why)
+	}
+	if len(got2.Claims.G) != 1 || len(got2.Claims.G[0].K.Sc) != 1 || got2.Claims.G[0].K.Sc[0].N != "herbbed" {
+		t.Fatalf("id2 after resume must hold ONLY Part B HerbBed, got %+v", got2.Claims.G)
+	}
+	if len(c.St.S.ClaimsReread) != 0 || len(c.St.S.ClaimsRereadBackups) != 0 || len(c.St.S.AuthoritativeReadEpochs) != 0 {
+		t.Fatalf("round-close maps must all be empty after resume, got reread=%+v backups=%+v auth=%+v",
+			c.St.S.ClaimsReread, c.St.S.ClaimsRereadBackups, c.St.S.AuthoritativeReadEpochs)
+	}
 }

@@ -48,7 +48,7 @@ When a claims-aware binary starts in read-write mode (`!readOnly`), startup chec
 4. If `refrozen > 0` or `archive_truncated > 0`:
    - Entries counted in `refrozen` hold conservative `ss=legacy` groups (matching pre-claims read behavior without widening).
    - If finer per-group fidelity is needed for specific days, queue targeted day re-reads (`enkeep_rerun`), which execute the authoritative forget-then-insert day re-read contract.
-5. To measure claims heap footprint on an offline copy of a snapshot before enabling new lanes, run:
+5. Before rollout, run `memprof -mode claims` on an offline copy of a state directory to record real-state claims heap and round-open footprint measurements:
    ```text
    enkeep-memory memprof -state-dir <copied-state-dir> -mode claims
    ```
@@ -60,3 +60,5 @@ When a claims-aware binary starts in read-write mode (`!readOnly`), startup chec
 - **History lane standalone entries**: Entries committed directly by the history lane (`historyStateSink`) are standalone all-history entries (`era=history`) stored without pre-populated `Claims`; future claims readers freeze them conservatively on read with equivalent semantics.
 - **Mid-rollback evidence edits**: Evidence rows added or removed by an older binary cause `seen_mismatch` against replayed claims, triggering conservative legacy freezing (`refrozen`).
 - **Out-of-domain legacy dates**: Entries whose legacy `ValidFrom`/`ValidTo`/`Vt` strings are not valid `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` dates cannot be frozen (`refused`) and stay on entry-level fallback.
+- **Degraded flag after partial-refusal restore**: When a partial model refusal restores a pre-round legacy group (`ss=legacy`), that restored legacy group retains `dg=true` (reading semantics are unchanged, and the next full successful read would set `dg=true` as well).
+- **Same-day manual daily pass window**: When manually running a daily pass for *today*, fast-path observations from new messages arriving after a unit finishes digesting and before the daily pass publishes are suppressed by the round's authoritative-read epoch (their evidence rows are still retained) and are picked up by the next nightly authoritative read.

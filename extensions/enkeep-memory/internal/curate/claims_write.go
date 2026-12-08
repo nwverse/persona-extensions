@@ -609,6 +609,7 @@ func (c *Curator) beginDailyClaimsReread(day, prompt, ruleset, runID string) {
 	}
 	forced := slices.Contains(c.St.S.ForceReruns, day)
 	roundKey := claimsDailyRoundKey(day, prompt, ruleset, forced)
+	claimsRereadPruneOtherDayRounds(c.St.S, day, roundKey)
 	pass, err := newClaimsRereadPass(c.St.S, roundKey, day, &curatorClaimsBank{c: c, runID: runID})
 	if err != nil {
 		c.logf("claims reread init (%s): %v", day, err)
@@ -632,6 +633,13 @@ func (c *Curator) beginRevalidateClaimsReread(ruleset, runID string) {
 	c.claimsReread = pass
 }
 
+func (c *Curator) setActiveClaimsRereadUnit(unit, day string) {
+	if c == nil || c.claimsReread == nil {
+		return
+	}
+	c.claimsReread.SetActiveUnit(unit, day)
+}
+
 func (c *Curator) forgetClaimsForUnitDayOnce(unit, day string) {
 	if c == nil || c.claimsReread == nil {
 		return
@@ -642,7 +650,18 @@ func (c *Curator) forgetClaimsForUnitDayOnce(unit, day string) {
 		return
 	}
 	if didForget {
-		c.claimsReread.roundEpoch = c.recordAuthoritativeReadEpochLocked(unit, day, c.claimsReread.roundEpoch)
+		ep, prevPersisted, prevMem := c.recordAuthoritativeReadEpochLocked(unit, day, c.claimsReread.roundEpoch)
+		c.claimsReread.roundEpoch = ep
+		tok := claimRereadToken(unit, day)
+		if c.claimsReread.prevAuthEpoch == nil {
+			c.claimsReread.prevAuthEpoch = map[string]prevAuthEpochRec{}
+		}
+		if _, exists := c.claimsReread.prevAuthEpoch[tok]; !exists {
+			c.claimsReread.prevAuthEpoch[tok] = prevAuthEpochRec{
+				persisted: prevPersisted,
+				mem:       prevMem,
+			}
+		}
 	}
 }
 
@@ -650,14 +669,19 @@ func (c *Curator) finishUnitClaimsReread(unit, day string, hadRefusal bool) {
 	if c == nil || c.claimsReread == nil {
 		return
 	}
+	tok := claimRereadToken(unit, day)
 	if hadRefusal {
 		if err := c.claimsReread.RestorePartialRefusal(unit, day); err != nil {
 			c.logf("claims reread restore (%s, %s): %v", unit, day, err)
 		}
-		c.clearAuthoritativeReadEpochLocked(unit, day)
+		if prev, ok := c.claimsReread.prevAuthEpoch[tok]; ok {
+			c.restoreAuthoritativeReadEpochLocked(unit, day, prev.persisted, prev.mem)
+			delete(c.claimsReread.prevAuthEpoch, tok)
+		}
 		return
 	}
 	c.claimsReread.CommitUnit(unit, day)
+	delete(c.claimsReread.prevAuthEpoch, tok)
 }
 
 // forgetDroppedUnitsClaimsReread forgets prior per-group claims for units

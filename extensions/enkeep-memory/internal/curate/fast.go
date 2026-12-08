@@ -563,14 +563,12 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
-	prevForgotten := len(c.St.S.ForgottenSources)
-	prevAuth := len(c.St.S.AuthoritativeReadEpochs)
-	drainSeq, applied, err := c.drainLiveDeltaLocked()
+	drainSeq, applied, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return err
 	}
-	clearedEpochs := len(c.St.S.ForgottenSources) < prevForgotten || len(c.St.S.AuthoritativeReadEpochs) < prevAuth
-	dirty := applied > 0 || clearedEpochs
+	commitEpochs := c.prepareEpochsForCommitLocked(drainSeq)
+	dirty := applied > 0 || commitEpochs.clearedPersisted
 	if pruneStale && len(c.St.S.FastSeen) > 0 {
 		for k := range c.St.S.FastSeen {
 			if !strings.HasSuffix(k, "@"+day) {
@@ -587,12 +585,15 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 		dirty = true
 	}
 	if !dirty && drainSeq == 0 {
+		commitEpochs.finish()
 		return nil
 	}
 	if err := c.St.Save(); err != nil {
+		commitEpochs.rollback()
 		return err
 	}
 	c.Publish()
+	commitEpochs.finish()
 	return c.truncateLiveDeltaAfterPublish(drainSeq)
 }
 

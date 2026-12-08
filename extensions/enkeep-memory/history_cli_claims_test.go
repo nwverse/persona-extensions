@@ -376,3 +376,78 @@ func TestRunHistoryPurgeRefusesPendingLiveDelta(t *testing.T) {
 		t.Fatal("refused history-purge must not modify state.json")
 	}
 }
+
+func TestRunHistoryPurgeRefusesInProgressClaimsRereadAndBackups(t *testing.T) {
+	cases := []struct {
+		name      string
+		setup     func(s *store.State)
+		wantMatch string
+	}{
+		{
+			name: "non_empty_claims_reread",
+			setup: func(s *store.State) {
+				s.ClaimsReread = map[string][]string{
+					"daily:2026-12-06:daily/21:rules/5": {"chats/garden-live@2026-12-06"},
+				}
+			},
+			wantMatch: "claims_reread",
+		},
+		{
+			name: "non_empty_claims_reread_backups",
+			setup: func(s *store.State) {
+				s.ClaimsRereadBackups = map[string]map[string]map[string]*entry.Claims{
+					"daily:2026-12-06:daily/21:rules/5": {
+						"chats/garden-live@2026-12-06": {
+							"e-keep": entry.NewClaims(),
+						},
+					},
+				}
+			},
+			wantMatch: "claims_reread_backups",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			st, err := store.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Lock()
+			st.S.Entries["e-keep"] = &entry.Entry{
+				ID:      "e-keep",
+				Facet:   entry.Interaction,
+				Grain:   entry.Action,
+				Text:    "keep seed labels waterproof",
+				Status:  entry.Stable,
+				Origin:  entry.Behavior,
+				Count:   1,
+				Updated: "2026-12-06T09:00:00Z",
+			}
+			tc.setup(st.S)
+			if err := st.Save(); err != nil {
+				st.Unlock()
+				t.Fatal(err)
+			}
+			st.Unlock()
+
+			beforeState, err := os.ReadFile(filepath.Join(dir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dry := range []bool{false, true} {
+				if _, err := runHistoryPurge(dir, dry); err == nil || !strings.Contains(err.Error(), tc.wantMatch) {
+					t.Fatalf("runHistoryPurge(dry=%v) error = %v, want refusal mentioning %s", dry, err, tc.wantMatch)
+				}
+			}
+			afterState, err := os.ReadFile(filepath.Join(dir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(afterState) != string(beforeState) {
+				t.Fatal("refused history-purge must not modify state.json")
+			}
+		})
+	}
+}

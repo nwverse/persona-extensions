@@ -182,6 +182,36 @@ func claimsRereadBackupClearPrefix(st *store.State, prefix string) {
 	}
 }
 
+// claimsRereadPruneOtherDayRounds drops stale round markers and backups for the
+// same day belonging to a superseded prompt, ruleset, or force-flag key while
+// preserving keepRoundKey for same-round checkpoint resume.
+func claimsRereadPruneOtherDayRounds(st *store.State, day, keepRoundKey string) {
+	if st == nil {
+		return
+	}
+	prefix := "daily:" + claimRereadDay(day) + ":"
+	if len(st.ClaimsReread) > 0 {
+		for k := range st.ClaimsReread {
+			if k != keepRoundKey && strings.HasPrefix(k, prefix) {
+				delete(st.ClaimsReread, k)
+			}
+		}
+		if len(st.ClaimsReread) == 0 {
+			st.ClaimsReread = nil
+		}
+	}
+	if len(st.ClaimsRereadBackups) > 0 {
+		for k := range st.ClaimsRereadBackups {
+			if k != keepRoundKey && strings.HasPrefix(k, prefix) {
+				delete(st.ClaimsRereadBackups, k)
+			}
+		}
+		if len(st.ClaimsRereadBackups) == 0 {
+			st.ClaimsRereadBackups = nil
+		}
+	}
+}
+
 func claimsRereadClear(st *store.State, roundKey string) {
 	if st == nil || len(st.ClaimsReread) == 0 {
 		return
@@ -332,13 +362,21 @@ type claimsBank interface {
 //  3. Handle nightly overrides of daytime fast-path writes through the same path.
 //  4. Locate every entry holding (unit, day), including entries omitted by the
 //     new extraction and entries sitting in the cold tier.
+type prevAuthEpochRec struct {
+	persisted uint64
+	mem       uint64
+}
+
 type claimsRereadPass struct {
-	st         *store.State
-	roundKey   string
-	targetDay  string // when non-empty, idx contains only entries touching targetDay
-	bank       claimsBank
-	idx        *claimUnitIndex
-	roundEpoch uint64
+	st            *store.State
+	roundKey      string
+	targetDay     string // when non-empty, idx contains only entries touching targetDay
+	bank          claimsBank
+	idx           *claimUnitIndex
+	roundEpoch    uint64
+	activeUnit    string
+	activeDay     string
+	prevAuthEpoch map[string]prevAuthEpochRec
 }
 
 func newClaimsRereadPass(st *store.State, roundKey, targetDay string, bank claimsBank) (*claimsRereadPass, error) {
@@ -391,6 +429,10 @@ func (p *claimsRereadPass) ForgetUnitDayOnce(unit, day string) (didForget bool, 
 	if claimsRereadHas(p.st, p.roundKey, unit, day) {
 		return false, nil, nil
 	}
+	if p.activeUnit == "" {
+		p.activeUnit = unit
+		p.activeDay = day
+	}
 
 	var candidates []string
 	if p.targetDay != "" && day != p.targetDay {
@@ -441,12 +483,32 @@ func (p *claimsRereadPass) ForgetUnitDayOnce(unit, day string) (didForget bool, 
 	return true, affected, nil
 }
 
+// SetActiveUnit marks (unit, day) as the unit currently being digested so
+// mid-round legacy freezes only write partial-refusal backups for the active
+// unit and never emit late backups for already-committed units.
+func (p *claimsRereadPass) SetActiveUnit(unit, day string) {
+	if p == nil {
+		return
+	}
+	p.activeUnit = strings.TrimSpace(unit)
+	p.activeDay = claimRereadDay(day)
+}
+
+func (p *claimsRereadPass) ClearActiveUnit() {
+	if p == nil {
+		return
+	}
+	p.activeUnit = ""
+	p.activeDay = ""
+}
+
 // ForgetMarkedInClaims calls ForgetDay on cl for every (unit, day) pair already
 // marked forgotten in this round that appears in cl. When a legacy entry
 // (Claims == nil) is frozen mid-round after ForgetUnitDayOnce already ran for
 // that (unit, day), this ensures the newly frozen legacy group does not retain
-// sightings already forgotten in the current authoritative pass, while backing
-// up the removed slice in case the unit later encounters a partial refusal.
+// sightings already forgotten in the current authoritative pass. Pre-forget
+// slices are backed up strictly for the currently active unit so already-committed
+// units never accumulate late backups.
 func (p *claimsRereadPass) ForgetMarkedInClaims(id string, cl *entry.Claims) {
 	if p == nil || p.st == nil || p.roundKey == "" || cl == nil {
 		return
@@ -460,8 +522,10 @@ func (p *claimsRereadPass) ForgetMarkedInClaims(id string, cl *entry.Claims) {
 		if !ok || !cl.HasUnitDay(unit, day) {
 			continue
 		}
-		if slice := entry.RestrictClaimsToUnitDay(cl, unit, day); slice != nil {
-			claimsRereadBackupPut(p.st, p.roundKey, unit, day, id, slice)
+		if p.activeUnit == unit && p.activeDay == day {
+			if slice := entry.RestrictClaimsToUnitDay(cl, unit, day); slice != nil {
+				claimsRereadBackupPut(p.st, p.roundKey, unit, day, id, slice)
+			}
 		}
 		_, _ = cl.ForgetDay(unit, day)
 	}
@@ -493,6 +557,10 @@ func (p *claimsRereadPass) CommitUnit(unit, day string) {
 		return
 	}
 	claimsRereadBackupDelete(p.st, p.roundKey, unit, day)
+	if p.activeUnit == unit && p.activeDay == day {
+		p.activeUnit = ""
+		p.activeDay = ""
+	}
 }
 
 // RestorePartialRefusal merges all backed-up pre-forget claim slices for
@@ -527,6 +595,10 @@ func (p *claimsRereadPass) RestorePartialRefusal(unit, day string) error {
 		}
 	}
 	claimsRereadUnmark(p.st, p.roundKey, unit, day)
+	if p.activeUnit == unit && p.activeDay == day {
+		p.activeUnit = ""
+		p.activeDay = ""
+	}
 	return nil
 }
 
@@ -556,6 +628,8 @@ func (p *claimsRereadPass) Finish() {
 		claimsRereadClear(p.st, p.roundKey)
 		claimsRereadBackupClear(p.st, p.roundKey)
 	}
+	p.ClearActiveUnit()
+	p.prevAuthEpoch = nil
 	p.idx.Reset()
 }
 
@@ -566,6 +640,8 @@ func (p *claimsRereadPass) Release() {
 	if p == nil {
 		return
 	}
+	p.ClearActiveUnit()
+	p.prevAuthEpoch = nil
 	p.idx.Reset()
 }
 

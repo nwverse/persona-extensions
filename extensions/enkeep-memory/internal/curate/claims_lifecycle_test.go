@@ -606,24 +606,33 @@ func TestClaimsLiveDeltaForgetEpochSkipsForgottenSourceAndClearsWhenQuiescent(t 
 		ClaimObs:        staleObs,
 	}
 
-	// User forgets "orchard" AFTER fast snapshot was taken and BEFORE fast event drains.
+	// Hold fastMu across Forget("orchard") to represent the in-flight RunFast holding
+	// the pre-forget snapshot (BaseForgetEpoch == 0): ForgetSources must retain
+	// ForgottenSources["orchard"] = 1 so the arriving stale event is blocked.
+	c.fastMu.Lock()
 	if _, err := c.Forget("orchard"); err != nil {
+		c.fastMu.Unlock()
 		t.Fatalf("Forget(orchard): %v", err)
 	}
 	if c.St.S.ForgetEpoch != 1 {
+		c.fastMu.Unlock()
 		t.Fatalf("ForgetEpoch after Forget(orchard) = %d, want 1", c.St.S.ForgetEpoch)
 	}
 	if c.St.S.ForgottenSources["orchard"] != 1 {
-		t.Fatalf("ForgottenSources after Forget(orchard) = %+v, want orchard:1", c.St.S.ForgottenSources)
+		c.fastMu.Unlock()
+		t.Fatalf("ForgottenSources after Forget(orchard) while fastMu held = %+v, want orchard:1", c.St.S.ForgottenSources)
 	}
 	if c.St.S.Entries[orchardID] != nil {
+		c.fastMu.Unlock()
 		t.Fatal("orchard entry was not deleted by Forget")
 	}
 
-	// Fast-path finishes and appends the stale event to live-delta.jsonl.
+	// Fast-path finishes, appends the stale event to live-delta.jsonl, and releases fastMu.
 	if _, _, err := c.St.LiveDelta().Append(staleEv); err != nil {
+		c.fastMu.Unlock()
 		t.Fatalf("LiveDelta Append stale event: %v", err)
 	}
+	c.fastMu.Unlock()
 
 	// Overlay view must ALSO suppress the forgotten source before drain runs.
 	overlaid, _, _ := c.EffectiveState(c.St.S)
@@ -655,12 +664,23 @@ func TestClaimsLiveDeltaForgetEpochSkipsForgottenSourceAndClearsWhenQuiescent(t 
 		t.Fatalf("quiescent state.json should omit forgotten_sources: %s", rawState)
 	}
 
-	// Next forget must advance ForgetEpoch monotonically to 2.
+	// Next forget while idle (no in-flight RunFast) must advance ForgetEpoch monotonically
+	// to 2 AND clear ForgottenSources before Save+Publish so state.json omits it immediately.
 	if _, err := c.Forget("library"); err != nil {
 		t.Fatalf("Forget(library): %v", err)
 	}
 	if c.St.S.ForgetEpoch != 2 {
 		t.Fatalf("ForgetEpoch after second forget = %d, want 2", c.St.S.ForgetEpoch)
+	}
+	if len(c.St.S.ForgottenSources) != 0 {
+		t.Fatalf("idle ForgetSources must clear ForgottenSources before Save+Publish, got %+v", c.St.S.ForgottenSources)
+	}
+	rawAfterSecond, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawAfterSecond), `"forgotten_sources"`) {
+		t.Fatalf("idle ForgetSources left forgotten_sources in state.json: %s", rawAfterSecond)
 	}
 }
 
@@ -1197,5 +1217,443 @@ func TestClaimsLiveDeltaClearEpochsDefersWhileFastMuHeld(t *testing.T) {
 	}
 	if c.St.S.ForgetEpoch != 1 {
 		t.Fatalf("ForgetEpoch = %d, want 1", c.St.S.ForgetEpoch)
+	}
+}
+
+func TestClaimsRoundCloseClearsAuthoritativeReadEpochsWithoutFastPath(t *testing.T) {
+	// 1. Two consecutive daily rounds with fast-path capped (never reaching tryDrainFastRun)
+	//    plus a no-model round: state.json must omit authoritative_read_epochs after each round,
+	//    the table must never accumulate across rounds, and forget_epoch stays monotonic.
+	t.Run("no_fast_path_clears_each_round_and_never_grows", func(t *testing.T) {
+		c, _ := newCurator(t, &stub.Model{}, "shadow")
+		c.Live = &Live{}
+		c.St.Lock()
+		c.St.S.FastSeen = map[string]int{
+			"@reads@2026-11-03": fastMost,
+			"@reads@2026-11-04": fastMost,
+		}
+		c.Publish()
+		c.St.Unlock()
+
+		if _, err := c.RunDaily(context.Background(), "2026-11-03", false); err != nil {
+			t.Fatalf("RunDaily round 1: %v", err)
+		}
+		ep1 := c.St.S.ForgetEpoch
+		if ep1 == 0 {
+			t.Fatal("expected ForgetEpoch > 0 after daily round 1")
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) != 0 {
+			t.Fatalf("round 1 left AuthoritativeReadEpochs populated: %+v", c.St.S.AuthoritativeReadEpochs)
+		}
+		raw1, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw1), `"authoritative_read_epochs"`) {
+			t.Fatalf("state.json after round 1 must omit authoritative_read_epochs")
+		}
+
+		if _, err := c.RunDaily(context.Background(), "2026-11-04", false); err != nil {
+			t.Fatalf("RunDaily round 2: %v", err)
+		}
+		if c.St.S.ForgetEpoch <= ep1 {
+			t.Fatalf("ForgetEpoch did not advance monotonically across rounds: round1=%d round2=%d", ep1, c.St.S.ForgetEpoch)
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) != 0 {
+			t.Fatalf("round 2 left AuthoritativeReadEpochs populated: %+v", c.St.S.AuthoritativeReadEpochs)
+		}
+		raw2, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw2), `"authoritative_read_epochs"`) {
+			t.Fatalf("state.json after round 2 must omit authoritative_read_epochs")
+		}
+
+		// No-model round also clears any leftover authoritative_read_epochs entry.
+		c.St.Lock()
+		c.St.S.AuthoritativeReadEpochs = map[string]uint64{"chats/leftover@2026-11-02": c.St.S.ForgetEpoch}
+		c.St.Unlock()
+		c.Model = nil
+		if _, err := c.RunDaily(context.Background(), "2026-11-05", false); err != nil {
+			t.Fatalf("no-model RunDaily: %v", err)
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) != 0 || len(c.St.S.ClaimsRereadBackups) != 0 {
+			t.Fatalf("no-model RunDaily left maps populated: auth=%+v backups=%+v",
+				c.St.S.AuthoritativeReadEpochs, c.St.S.ClaimsRereadBackups)
+		}
+		raw3, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw3), `"authoritative_read_epochs"`) || strings.Contains(string(raw3), `"claims_reread_backups"`) {
+			t.Fatalf("state.json after no-model round must omit authoritative_read_epochs and claims_reread_backups")
+		}
+	})
+
+	// 2. Contended round close: holding fastMu (in-flight RunFast) or having a newer
+	//    pending live-delta event retains AuthoritativeReadEpochs across Save+Publish,
+	//    and a subsequent quiescent drain clears it without regressing ForgetEpoch.
+	t.Run("contended_fastMu_and_pending_event_retain_then_quiescent_drain_clears", func(t *testing.T) {
+		c, _ := newCurator(t, &stub.Model{}, "shadow")
+		c.Live = &Live{}
+		c.St.Lock()
+		c.Publish()
+		c.St.Unlock()
+
+		// Hold fastMu across a full RunDaily (verifies non-blocking TryLock never deadlocks
+		// and retains AuthoritativeReadEpochs while fastMu is held).
+		c.fastMu.Lock()
+		_, err := c.RunDaily(context.Background(), "2026-11-03", false)
+		c.fastMu.Unlock()
+		if err != nil {
+			t.Fatalf("RunDaily while fastMu held: %v", err)
+		}
+		epAfter := c.St.S.ForgetEpoch
+		if epAfter == 0 || len(c.St.S.AuthoritativeReadEpochs) == 0 {
+			t.Fatalf("contended RunDaily must retain AuthoritativeReadEpochs, got epoch=%d map=%+v",
+				epAfter, c.St.S.AuthoritativeReadEpochs)
+		}
+		if snap := c.Live.Snapshot(); snap == nil || snap.State == nil || len(snap.State.AuthoritativeReadEpochs) == 0 {
+			t.Fatalf("published snapshot missing retained AuthoritativeReadEpochs")
+		}
+		rawContended, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rawContended), `"authoritative_read_epochs"`) {
+			t.Fatal("contended RunDaily should persist authoritative_read_epochs for the in-flight fast pass")
+		}
+
+		// Subsequent quiescent drain clears the retained table while preserving ForgetEpoch.
+		if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+			t.Fatalf("ReplayLiveDelta: %v", err)
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) != 0 || c.St.S.ForgetEpoch != epAfter {
+			t.Fatalf("quiescent drain should clear table and keep epoch=%d, got epoch=%d map=%+v",
+				epAfter, c.St.S.ForgetEpoch, c.St.S.AuthoritativeReadEpochs)
+		}
+
+		// Pending live-delta event newer than drainedMaxSeq also causes commit guard to retain table.
+		c.St.Lock()
+		c.St.S.AuthoritativeReadEpochs = map[string]uint64{"chats/pending-guard@2026-11-03": epAfter}
+		if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+			Kind:     store.LiveDeltaFastSeen,
+			At:       "2026-11-03T23:59:00Z",
+			Day:      "2026-11-03",
+			RunID:    "fast-newer",
+			FastSeen: map[string]int{"chats/pending-guard@2026-11-03": 5},
+		}); err != nil {
+			c.St.Unlock()
+			t.Fatalf("LiveDelta Append: %v", err)
+		}
+		guard := c.prepareEpochsForCommitLocked(0)
+		locked := guard.lockedFast
+		guard.finish()
+		retained := len(c.St.S.AuthoritativeReadEpochs)
+		c.St.Unlock()
+		if locked || retained == 0 {
+			t.Fatalf("pending live-delta newer than drainedMaxSeq must retain table, got locked=%v retained=%d", locked, retained)
+		}
+		if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+			t.Fatalf("ReplayLiveDelta after pending event: %v", err)
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) != 0 {
+			t.Fatalf("quiescent drain after pending event did not clear table: %+v", c.St.S.AuthoritativeReadEpochs)
+		}
+	})
+
+	// 3. Ordering between clearing epoch tables and Publish: fastMu remains held from
+	//    clear through Publish so a RunFast starting after clear cannot snapshot the old view.
+	t.Run("fast_snapshot_after_clear_blocks_until_publish", func(t *testing.T) {
+		c, _ := newCurator(t, &stub.Model{}, "shadow")
+		c.Live = &Live{}
+		c.St.Lock()
+		if err := c.St.Save(); err != nil {
+			c.St.Unlock()
+			t.Fatal(err)
+		}
+		c.Publish()
+		if snap := c.Live.Snapshot(); snap == nil || snap.State.ForgetEpoch != 0 {
+			c.St.Unlock()
+			t.Fatalf("initial published ForgetEpoch != 0: %+v", snap)
+		}
+
+		// Record authoritative read epoch=1 in primary state, then clear under fastMu BEFORE Publish.
+		c.recordAuthoritativeReadEpochLocked("chats/kitchen-order", "2026-12-06", 0)
+		guard := c.prepareEpochsForCommitLocked(0)
+		if !guard.lockedFast || len(c.St.S.AuthoritativeReadEpochs) != 0 {
+			guard.finish()
+			c.St.Unlock()
+			t.Fatalf("expected fastMu held and table cleared, got locked=%v map=%+v",
+				guard.lockedFast, c.St.S.AuthoritativeReadEpochs)
+		}
+
+		// A newly starting RunFast attempts fastMu.Lock() + snapshotForFast() strictly after clear
+		// and strictly before Publish: it must block until Publish finishes and see ForgetEpoch==1.
+		started := make(chan struct{})
+		gotEpoch := make(chan uint64, 1)
+		go func() {
+			close(started)
+			c.fastMu.Lock()
+			snap := c.snapshotForFast()
+			c.fastMu.Unlock()
+			gotEpoch <- snap.ForgetEpoch
+		}()
+		<-started
+		select {
+		case ep := <-gotEpoch:
+			guard.finish()
+			c.St.Unlock()
+			t.Fatalf("concurrent RunFast snapshotted before Publish finished (got ForgetEpoch=%d)", ep)
+		case <-time.After(25 * time.Millisecond):
+		}
+
+		if err := c.St.Save(); err != nil {
+			guard.rollback()
+			c.St.Unlock()
+			t.Fatal(err)
+		}
+		c.Publish()
+		guard.finish()
+		c.St.Unlock()
+
+		select {
+		case ep := <-gotEpoch:
+			if ep != 1 {
+				t.Fatalf("RunFast after Publish saw stale ForgetEpoch=%d, want 1", ep)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for RunFast snapshot after Publish")
+		}
+	})
+}
+
+func TestClaimsForgetSourcesScrubsRereadBackupsAndMarkers(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	idKeep := c.Observe(synthGardenObsEntry("water citrus pots in winter sun", "chats/library-keep", "2026-12-06", sc, false, nil), "r1")
+	c.Observe(synthGardenObsEntry("water citrus pots in winter sun", "chats/orchard-drop", "2026-12-06", sc, false, nil), "r2")
+
+	// Seed paused reread state containing both the forgotten source (orchard) and surviving source (library).
+	roundKey := claimsDailyRoundKey("2026-12-06", "daily/21", "rules/5", false)
+	c.St.S.ClaimsReread = map[string][]string{
+		roundKey: {"chats/library-keep@2026-12-06", "chats/orchard-drop@2026-12-06"},
+	}
+	c.St.S.ClaimsRereadBackups = map[string]map[string]map[string]*entry.Claims{
+		roundKey: {
+			"chats/orchard-drop@2026-12-06": {
+				idKeep: entry.RestrictClaimsToUnitDay(c.St.S.Entries[idKeep].Claims, "chats/orchard-drop", "2026-12-06"),
+			},
+			"chats/library-keep@2026-12-06": {
+				idKeep: c.St.S.Entries[idKeep].Claims.Clone(),
+			},
+		},
+	}
+	c.St.S.AuthoritativeReadEpochs = map[string]uint64{
+		"chats/orchard-drop@2026-12-06": 1,
+		"chats/library-keep@2026-12-06": 1,
+	}
+	c.St.Unlock()
+
+	if _, err := c.Forget("orchard"); err != nil {
+		t.Fatalf("Forget(orchard): %v", err)
+	}
+	for _, tok := range c.St.S.ClaimsReread[roundKey] {
+		if strings.Contains(tok, "orchard") {
+			t.Fatalf("ClaimsReread still contains forgotten source token: %+v", c.St.S.ClaimsReread)
+		}
+	}
+	byTok := c.St.S.ClaimsRereadBackups[roundKey]
+	if byTok["chats/orchard-drop@2026-12-06"] != nil {
+		t.Fatalf("ClaimsRereadBackups still contains forgotten unit key: %+v", byTok)
+	}
+	libBackup := byTok["chats/library-keep@2026-12-06"][idKeep]
+	if libBackup == nil || !libBackup.HasUnit("chats/library-keep") || libBackup.HasUnit("chats/orchard-drop") {
+		t.Fatalf("surviving backup should keep library and drop orchard, got %+v", libBackup)
+	}
+	rawState, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawState), "orchard-drop") {
+		t.Fatalf("forgotten source leaked into state.json: %s", rawState)
+	}
+
+	// Even if a resumed pass hits partial refusal and runs RestorePartialRefusal on either unit,
+	// no forgotten orchard claims may return.
+	c.St.Lock()
+	c.beginDailyClaimsReread("2026-12-06", "daily/21", "rules/5", "daily-post-forget")
+	c.finishUnitClaimsReread("chats/orchard-drop", "2026-12-06", true)
+	c.finishUnitClaimsReread("chats/library-keep", "2026-12-06", true)
+	c.finishClaimsReread()
+	if c.St.S.Entries[idKeep].Claims.HasUnit("chats/orchard-drop") {
+		c.St.Unlock()
+		t.Fatalf("RestorePartialRefusal resurrected forgotten orchard unit: %+v", c.St.S.Entries[idKeep].Claims)
+	}
+	c.St.Unlock()
+}
+
+func TestClaimsPartialRefusalRestoresPriorRoundAuthoritativeEpoch(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Live = &Live{}
+	day := "2026-12-06"
+	unitRef := "chats/kitchen-two-round"
+	tok := claimRereadToken(unitRef, day)
+	text := "let sourdough starter peak before mixing dough"
+	scBakehouse := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
+	scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
+
+	// Publish initial snapshot (ForgetEpoch == 0) before Round 1.
+	c.St.Lock()
+	c.Publish()
+	c.St.Unlock()
+
+	// Build an in-flight fast event snapshotted BEFORE Round 1 (BaseForgetEpoch == 0, scope=Pantry).
+	staleEvEntry := synthGardenObsEntry(text, unitRef, day, scPantry, false, nil)
+	staleEvEntry.Evidence[0].N = 9
+	staleEvEntry.ID = EntryID(staleEvEntry.Facet, staleEvEntry.Grain, staleEvEntry.Text, staleEvEntry.Person)
+	staleObs, rejected := buildClaimObservations(staleEvEntry)
+	if rejected || len(staleObs) != 1 {
+		t.Fatalf("buildClaimObservations: len=%d rejected=%v", len(staleObs), rejected)
+	}
+	staleEv := store.LiveDeltaEvent{
+		Kind:            store.LiveDeltaFastObserve,
+		At:              "2026-12-06T22:00:00Z",
+		Day:             day,
+		RunID:           "fast-before-round1",
+		Entry:           staleEvEntry,
+		BaseForgetEpoch: 0,
+		ClaimObs:        staleObs,
+	}
+
+	// Round 1 records AuthoritativeReadEpochs[tok] = 1 (retained because fastMu is held by in-flight RunFast).
+	c.St.Lock()
+	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-r1")
+	c.forgetClaimsForUnitDayOnce(unitRef, day)
+	id := c.Observe(synthGardenObsEntry(text, unitRef, day, scBakehouse, false, nil), "daily-r1")
+	c.finishUnitClaimsReread(unitRef, day, false)
+	c.finishClaimsReread()
+	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 1 {
+		c.St.Unlock()
+		t.Fatalf("Round 1 AuthoritativeReadEpochs[%s] = %d, want 1", tok, got)
+	}
+
+	// Round 2 (forced rerun) advances AuthoritativeReadEpochs[tok] to 2, then hits partial refusal.
+	// Undoing Round 2 MUST restore Round 1's epoch (1), NOT delete the token!
+	c.St.S.ForceReruns = []string{day}
+	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-r2")
+	c.forgetClaimsForUnitDayOnce(unitRef, day)
+	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 2 {
+		c.St.Unlock()
+		t.Fatalf("Round 2 AuthoritativeReadEpochs[%s] = %d, want 2", tok, got)
+	}
+	c.finishUnitClaimsReread(unitRef, day, true)
+	c.finishClaimsReread()
+	if got := c.St.S.AuthoritativeReadEpochs[tok]; got != 1 {
+		c.St.Unlock()
+		t.Fatalf("undoing Round 2 must restore Round 1 epoch=1 (not delete), got %d", got)
+	}
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	// The pre-Round-1 fast event (BaseForgetEpoch == 0) now arrives and drains:
+	// restored epoch 1 > 0 MUST still block stale Pantry while retaining its evidence row.
+	if _, _, err := c.St.LiveDelta().Append(staleEv); err != nil {
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta: %v", err)
+	}
+	got := c.St.S.Entries[id]
+	if len(got.Claims.G) != 1 || got.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		t.Fatalf("pre-Round-1 fast event leaked past Round 2 partial-refusal undo: %+v", got.Claims.G)
+	}
+	if ok, why := got.Claims.ReadableFor(got.Evidence); !ok {
+		t.Fatalf("Claims not readable after stale fast event: %s", why)
+	}
+}
+
+func TestClaimsZeroHitForgetSourcesPersistsEpochWhenFastInFlightSurvivesRestart(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	dir := c.St.Dir
+	c.Live = &Live{}
+	c.Now = func() time.Time { return time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC) }
+
+	// Seed primary state with library ONLY (zero orchard entries -> zero-hit ForgetSources).
+	c.St.Lock()
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "ReadingRoom"}}
+	c.Observe(synthGardenObsEntry("shelve seed catalogs by year", "chats/library-only", "2026-12-07", sc, false, nil), "r1")
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	// Build a fast-path event from an in-flight RunFast snapshotted at ForgetEpoch == 0.
+	orchardEntry := synthGardenObsEntry("graft orchard apple scions in spring", "chats/orchard-inflight", "2026-12-07", sc, false, nil)
+	orchardID := EntryID(orchardEntry.Facet, orchardEntry.Grain, orchardEntry.Text, orchardEntry.Person)
+	orchardEntry.ID = orchardID
+	orchardObs, rejected := buildClaimObservations(orchardEntry)
+	if rejected || len(orchardObs) != 1 {
+		t.Fatalf("buildClaimObservations: len=%d rejected=%v", len(orchardObs), rejected)
+	}
+
+	// Hold fastMu to simulate an in-flight RunFast during a zero-hit ForgetSources(["orchard"]).
+	c.fastMu.Lock()
+	removed, err := c.ForgetSources([]string{"orchard"})
+	if err != nil {
+		c.fastMu.Unlock()
+		t.Fatalf("ForgetSources(orchard): %v", err)
+	}
+	if removed != 0 {
+		c.fastMu.Unlock()
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+	// Because fastMu was held (in-flight RunFast), ForgottenSources MUST be persisted to disk!
+	if c.St.S.ForgetEpoch != 1 || c.St.S.ForgottenSources["orchard"] != 1 {
+		c.fastMu.Unlock()
+		t.Fatalf("contended zero-hit ForgetSources must persist ForgottenSources, got epoch=%d map=%+v",
+			c.St.S.ForgetEpoch, c.St.S.ForgottenSources)
+	}
+	// In-flight RunFast finishes appending its stale orchard event and releases fastMu,
+	// then the process crashes BEFORE tryDrainFastRun runs.
+	if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:            store.LiveDeltaFastObserve,
+		At:              "2026-12-07T14:00:00Z",
+		Day:             "2026-12-07",
+		RunID:           "fast-crash-before-drain",
+		Entry:           orchardEntry,
+		BaseForgetEpoch: 0,
+		ClaimObs:        orchardObs,
+	}); err != nil {
+		c.fastMu.Unlock()
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+	c.fastMu.Unlock()
+
+	// Simulate process restart: fresh store + fresh Curator with empty in-memory maps.
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open after crash: %v", err)
+	}
+	c2 := &Curator{St: st2, Model: &stub.Model{}, Live: &Live{}, Now: c.Now}
+	if _, err := c2.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("restart ReplayLiveDelta: %v", err)
+	}
+	if c2.St.S.Entries[orchardID] != nil {
+		t.Fatalf("forgotten orchard entry resurrected after crash+restart: %+v", c2.St.S.Entries[orchardID])
+	}
+	if len(c2.St.S.ForgottenSources) != 0 {
+		t.Fatalf("ForgottenSources should clear once quiescent after restart drain, got %+v", c2.St.S.ForgottenSources)
+	}
+	if c2.St.S.ForgetEpoch != 1 {
+		t.Fatalf("ForgetEpoch = %d, want 1", c2.St.S.ForgetEpoch)
 	}
 }

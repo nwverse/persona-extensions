@@ -1357,6 +1357,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 			dec.Shown[n] = true
 		}
 		c.ingest(c.builder(d.Day, owner), &u, dec, owner, k, string(raw), d, run, c.storedRewrite(d))
+		c.finishUnitClaimsReread(d.Chat, d.Day, false)
 		d.Ruleset = schema.Ruleset
 		c.St.PutDone(d)
 		replayed++
