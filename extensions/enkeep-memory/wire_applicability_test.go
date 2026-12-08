@@ -446,8 +446,10 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 		t.Fatalf("switch off must keep applicability inactive even with caps")
 	}
 	byIDOff, rawOff := readEntries(t, aOff)
-	if len(byIDOff) != 3 {
-		t.Fatalf("switch off should emit all 3 entries, got %+v", byIDOff)
+	for _, wantID := range []string{"e-botanical-clean", "e-botanical-cap", "e-botanical-over32"} {
+		if _, ok := byIDOff[wantID]; !ok {
+			t.Fatalf("switch off missing expected curated entry %s: %+v", wantID, byIDOff)
+		}
 	}
 	if bytes.Contains(rawOff, []byte(`"where":`)) || bytes.Contains(rawOff, []byte(`"who":`)) || bytes.Contains(rawOff, []byte(`"when":`)) {
 		t.Fatalf("switch off emitted applicability keys: %s", string(rawOff))
@@ -554,6 +556,9 @@ func TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations(t *testing.
 	memsrc.ClearPagePoolCache()
 
 	const wantBaselineJSON = `{"entries":[` +
+		`{"id":"profile:overview","text":"用户侧写汇总（我是怎样的人）：做事方式：Check drip valves along south orchard terrace before sunrise；人和事：Cover tender plum grafts with straw before autumn frost。","facet":"persona","status":"active","rank":995,"subjects":["用户侧写","我是怎样的人","关于我","profile","summary"]},` +
+		`{"id":"profile:workflow","text":"用户侧写·处理流程与方式：Check drip valves along south orchard terrace before sunrise。","facet":"workflow","status":"active","rank":990,"subjects":["用户侧写","做事方式","处理流程","workflow","orchard-alpha"]},` +
+		`{"id":"profile:world","text":"用户侧写·实体与来往的人：Cover tender plum grafts with straw before autumn frost；Keep cedar watering cans under the north shed bench。","facet":"world","status":"active","rank":990,"subjects":["用户侧写","项目","实体","联系人","world"]},` +
 		`{"id":"e-base-03","text":"Check drip valves along south orchard terrace before sunrise","facet":"workflow","status":"active","rank":750,"subjects":["orchard-alpha","scope:project:orchard-alpha"]},` +
 		`{"id":"e-base-02","text":"Cover tender plum grafts with straw before autumn frost","facet":"world","status":"active","rank":234},` +
 		`{"id":"e-base-01","text":"Keep cedar watering cans under the north shed bench","facet":"world","status":"active","rank":234}` +
@@ -674,7 +679,8 @@ func TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations(t *testing.
 		})
 	}
 
-	// Positive control: all three gates true (switch on + Hub caps + ready per-entry reader) attaches triples.
+	// Positive control: all three gates true (switch on + Hub caps + ready per-entry reader) attaches triples
+	// to all 3 curated entries while keeping the 3 pure synthetic profile:* entries without triples.
 	aOn := buildBaselineApp(t, true, bothCaps, readyReader, "base-ready")
 	resOn, _, err := aOn.memoryPage(memsrc.Params{
 		Contribution: memorySourceID,
@@ -684,13 +690,24 @@ func TestAppWireApplicabilityHardcodedBaselineAllFiveOffCombinations(t *testing.
 	if err != nil {
 		t.Fatalf("memoryPage on: %v", err)
 	}
-	if len(resOn.Entries) != 3 {
-		t.Fatalf("expected 3 entries, got %d", len(resOn.Entries))
+	if len(resOn.Entries) != 6 {
+		t.Fatalf("expected 6 entries (3 profile + 3 curated), got %d", len(resOn.Entries))
 	}
+	curatedWithTriples := 0
 	for _, ent := range resOn.Entries {
+		if strings.HasPrefix(ent.ID, "profile:") {
+			if ent.Where != nil || ent.Who != nil || ent.When != nil {
+				t.Errorf("pure synthetic %s must omit applicability blocks: %+v", ent.ID, ent)
+			}
+			continue
+		}
+		curatedWithTriples++
 		if ent.Where == nil || ent.Who == nil || ent.When == nil {
 			t.Errorf("entry %s missing attached applicability triple: %+v", ent.ID, ent)
 		}
+	}
+	if curatedWithTriples != 3 {
+		t.Fatalf("expected 3 curated entries with triples, got %d", curatedWithTriples)
 	}
 }
 
