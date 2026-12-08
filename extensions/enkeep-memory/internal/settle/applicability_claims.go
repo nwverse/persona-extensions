@@ -33,7 +33,11 @@ type ClaimsCorrection struct {
 
 // ClaimsContext is what a reading needs besides the groups.
 type ClaimsContext struct {
-	ID             string
+	ID string
+	// PersonFact marks a fact about the user (see ApplicabilityInput). It is
+	// used only when there is no entry to derive it from: a member without
+	// Entry, or a direct ClaimGroupInput call. Wherever an entry is at hand
+	// (ReadEntryClaims, a member with Entry) the entry's own value wins.
 	PersonFact     bool
 	KnownProjects  []string
 	MainSpaceNames []string
@@ -71,9 +75,11 @@ type ClaimsReading struct {
 type ClaimsMember struct {
 	// Entry and Born are the member's own entry and birth channel. With Entry
 	// set the member is read like ReadEntryClaims: its store when that can be
-	// trusted for its evidence, else the legacy freeze of its fields. Without
-	// Entry the store is read only when its version is known and no sighting
-	// was refused; otherwise the member adds no group.
+	// trusted for its evidence, else the legacy freeze of its fields; whether
+	// it is a fact about the user comes from that entry, never from the
+	// parent's context. Without Entry the store is read only when its version
+	// is known and no sighting was refused, with the parent's PersonFact;
+	// otherwise the member adds no group.
 	Entry  *entry.Entry
 	Born   string
 	Claims *entry.Claims
@@ -319,6 +325,7 @@ func readEntryClaims(e *entry.Entry, c *entry.Claims, born string, ctx ClaimsCon
 	var ev []entry.Evidence
 	if e != nil {
 		ev = e.Evidence
+		ctx.PersonFact = entryPersonFact(e)
 	}
 	ok, why := c.ReadableFor(ev)
 	if ok {
@@ -372,8 +379,10 @@ func collectMembers(r *ClaimsReading, members []ClaimsMember, ctx ClaimsContext,
 		mctx := ctx
 		mctx.Corrections = mergeCorrectionsByAt(own, entryOwn)
 		if m.Entry != nil {
-			// A member read from its own entry never inherits the parent's seed.
+			// A member read from its own entry never inherits the parent's
+			// seed or whether the parent is a fact about the user.
 			mctx.Seed = m.Entry.Seed
+			mctx.PersonFact = entryPersonFact(m.Entry)
 		}
 		baseCtx := mctx
 		baseCtx.Corrections = entryOwn

@@ -917,7 +917,7 @@ func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, correction
 	}
 	in.ID = e.ID
 	in.Scopes = e.Scopes
-	in.PersonFact = entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
+	in.PersonFact = entryPersonFact(e)
 	in.Evidence = e.Evidence
 	in.Seed = e.Seed
 	if e.Vt != nil {
@@ -933,6 +933,13 @@ func ApplicabilityFromEntry(e *entry.Entry, legacyDefaultGlobal bool, correction
 		in.Horizon = e.Leverage.Horizon
 	}
 	return in
+}
+
+// entryPersonFact reports whether an entry is a fact about the user: a self
+// fact or a core-profile entry. It is the one source for ApplicabilityInput
+// PersonFact wherever an entry is at hand.
+func entryPersonFact(e *entry.Entry) bool {
+	return e != nil && (entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile)
 }
 
 // evidencePlace projects one evidence row onto the full place line including
