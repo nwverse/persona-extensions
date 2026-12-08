@@ -19,7 +19,7 @@ from larkx_persona import outbound  # noqa: E402
 from larkx_persona.connector import ACTIONS, Connector  # noqa: E402
 from larkx_persona.fixture import FixtureBackend  # noqa: E402
 from larkx_persona.main import PROTOCOL, Plugin  # noqa: E402
-from larkx_persona.real import UploadError  # noqa: E402
+from larkx_persona.real import SendRejectedError, UploadError  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -500,6 +500,45 @@ class ConnectorMediaTest(Files):
             self.do(args)
         self.assertIn("不要重发", e.exception.message)
         self.assertEqual(len(self.backend.media_sent), 1)
+
+    def test_explicit_rejection_releases_key_and_card_when_nothing_sent_but_locks_partial(self):
+        # 1) Text + image where text is explicitly rejected: releases key and restores card so retry works.
+        args = {"chat": "c1", "text": "附图", "image": self.image}
+        self.describe(args)
+        self.backend.send_error = SendRejectedError(code=230001, message="topic required")
+        with self.assertRaises(RpcError) as e:
+            self.do(args, request_id="r_text_rej")
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("图片也没有发", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("action:r_text_rej"))
+        self.backend.send_error = None
+        self.assertEqual(self.do(args, request_id="r_text_rej"), {"text": "已发出（m_new，m_image_1）。"})
+
+        # 2) Image-only where send_media is explicitly rejected: releases key and restores card.
+        img_only = {"chat": "c1", "image": self.image}
+        self.describe(img_only)
+        self.backend.media_results = [SendRejectedError(code=230002, message="image refused")]
+        with self.assertRaises(RpcError) as e:
+            self.do(img_only, request_id="r_img_rej")
+        self.assertIn("飞书拒收了图片「shot.png」", e.exception.message)
+        self.assertIn("code=230002", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("action:r_img_rej"))
+        self.assertEqual(self.do(img_only, request_id="r_img_rej"), {"text": "已发出（m_image_3）。"})
+
+        # 3) Text + image + file where text succeeded and image was explicitly rejected:
+        #    keeps partial result recorded so retrying does NOT resend text.
+        combo = {"chat": "c1", "text": "材料", "image": self.image, "file": self.file}
+        self.describe(combo)
+        self.backend.media_results = [SendRejectedError(code=230003, message="image blocked")]
+        with self.assertRaises(RpcError) as e:
+            self.do(combo, request_id="r_partial_rej")
+        msg = e.exception.message
+        self.assertIn("已发出（m_new）", msg)
+        self.assertIn("文件「report.pdf」没有发", msg)
+        self.assertIn("飞书拒收了图片「shot.png」（code=230003，image blocked）", msg)
+        self.assertEqual(self.do(combo, request_id="r_partial_rej"), {"text": msg})
 
     def test_secrets_oversized_and_private_files_are_refused_at_the_card(self):
         key = self.write("home/.ssh/id_rsa", b"example")

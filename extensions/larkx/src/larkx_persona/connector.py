@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from . import outbound, transport
 from .hooks import delivery_id
-from .real import UploadError, parse_markdown_rich_text
+from .real import SendRejectedError, UploadError, parse_markdown_rich_text
 from .wire import RpcError
 
 ID = "larkx"
@@ -728,6 +728,10 @@ class Connector:
                 msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions)
             else:
                 msg_id = self.backend.send(chat, text, root, mentions=resolved_mentions, reply_in_thread=False)
+        except SendRejectedError as e:
+            self._log("channel send rejected: %s" % e)
+            self.store.release_send(key)
+            raise RpcError("飞书拒收了这条消息（%s），消息没有发出。" % e, CANNOT_SEND) from e
         except Exception as e:
             self._log("channel send failed: %s" % type(e).__name__)
             msg_id = None
@@ -1197,6 +1201,13 @@ class Connector:
         if text:
             try:
                 msg_id = self.backend.send(chat, text, root, mentions=mentions)
+            except SendRejectedError as e:
+                self._log("send rejected: %s" % e)
+                self.store.release_send(key)
+                self._give_back_card(card)
+                waiting = "和".join(dict.fromkeys(_media_label(m) for m in media))
+                tail = "%s也没有发。" % waiting if media else ""
+                raise RpcError("飞书拒收了这条消息（%s），消息没有发出。%s" % (e, tail)) from e
             except Exception as e:
                 self._log("send failed: %s" % type(e).__name__)
                 msg_id = None
@@ -1208,6 +1219,17 @@ class Connector:
         for i, (item, done) in enumerate(zip(media, uploaded)):
             try:
                 msg_id = self.backend.send_media(chat, done, root)
+            except SendRejectedError as e:
+                self._log("media send rejected: %s" % e)
+                rest = "".join("%s「%s」没有发；" % (_media_label(m), m["name"]) for m in media[i + 1:])
+                refused = "飞书拒收了%s「%s」（%s），该条没有发出。" % (_media_label(item), item["name"], e)
+                if not sent:
+                    self.store.release_send(key)
+                    self._give_back_card(card)
+                    raise RpcError(rest + refused) from e
+                result = "已发出（%s），但%s%s" % ("，".join(sent), rest, refused)
+                self.store.finish_send(key, result)
+                raise RpcError(result) from e
             except Exception:
                 msg_id = None
             if not msg_id:
