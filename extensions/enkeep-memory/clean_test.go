@@ -38,7 +38,7 @@ func oldState(t *testing.T) (string, string, string, []byte) {
 		"# x\n\n- 10:00 我: Fix the window\n  \n  🤖 Generated with [Claude Code](https://claude.com/claude-code)\n- 10:05 我: Under the house rules for a garden with no tap, watered from the barrel.\n")
 	write(filepath.Join(kb, "chats/persona-ab12/meta.json"), `{"id":"persona-ab12","source":"persona","kind":"assistant","name":"Persona"}`)
 	write(filepath.Join(kb, "chats/persona-ab12/messages/2026-11-06.md"),
-		"# x\n\n- 09:00 我: 以后汇报都先说结论\n- 09:01 助手: 好的，以后先给结论。\n- 09:02 助手: 你之前说过部署都先灰度\n- 09:03 我: 好\n")
+		"# x\n\n- 09:00 我: 以后浇花都先看土\n- 09:01 助手: 好的，以后先看土。\n- 09:02 助手: 你之前说过部署都先灰度\n- 09:03 我: 好\n")
 	write(filepath.Join(kb, "chats/lark-grp/meta.json"), `{"id":"lark-grp","source":"lark","kind":"group","name":"G"}`)
 	write(filepath.Join(kb, "chats/lark-grp/messages/2026-11-06.md"),
 		"# x\n\n- 08:00 CI Bot: @demo-owner 构建失败\n- 08:05 我: 周五前我把压测报告发出来\n- 08:06 Quasar: 下周迁移集群\n")
@@ -51,8 +51,8 @@ func oldState(t *testing.T) (string, string, string, []byte) {
 		"old_field": "kept as it is",
 		"memory": map[string]any{"entries": map[string]any{
 			"m-agent": map[string]any{"id": "m-agent", "text": "没有水龙头时用雨水桶浇花", "evidence": []any{ev("chats/github-acme-app-7", 6, "watered from the barrel")}},
-			"m-mixed": map[string]any{"id": "m-mixed", "text": "汇报先说结论", "x_unknown": 1, "evidence": []any{
-				ev("chats/persona-ab12", 3, "以后汇报都先说结论"), ev("chats/persona-ab12", 4, "好的，以后先给结论")}},
+			"m-mixed": map[string]any{"id": "m-mixed", "text": "浇花先看土", "x_unknown": 1, "evidence": []any{
+				ev("chats/persona-ab12", 3, "以后浇花都先看土"), ev("chats/persona-ab12", 4, "好的，以后先看土")}},
 			"m-agreed": map[string]any{"id": "m-agreed", "text": "部署都先灰度", "evidence": []any{
 				ev("chats/persona-ab12", 5, "部署都先灰度"), ev("chats/persona-ab12", 6, "好")}},
 		}, "conflicts": []any{map[string]any{"a": "m-agent", "b": "m-mixed"}}},

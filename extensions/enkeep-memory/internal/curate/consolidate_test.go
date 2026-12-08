@@ -76,8 +76,8 @@ func lockedCurator(t *testing.T) *Curator {
 func TestSynonymsMerged(t *testing.T) {
 	c := lockedCurator(t)
 	ctx := context.Background()
-	en := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "project-x: report the conclusion first, details after"}, "t")
-	zh := c.Observe(act(entry.Interaction, "project-x：汇报先说结论再讲细节", "chats/persona-a", "2026-11-02", "quote-a"), "t")
+	en := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "project-x: water the roots first, leaves after"}, "t")
+	zh := c.Observe(act(entry.Interaction, "project-x：浇花先浇根部再浇叶面", "chats/persona-a", "2026-11-02", "quote-a"), "t")
 	n1 := c.Observe(act(entry.Workflow, "user-a checks the diff before merging (1)", "chats/c1", "2026-11-02", "quote-b"), "t")
 	n2 := c.Observe(act(entry.Workflow, "user-a checks the diff before merging (2)", "chats/c2", "2026-11-03", "quote-c"), "t")
 	c.create(&entry.Entry{Facet: entry.Judgement, Grain: entry.Class, Text: "class-y existing"}, "t")
@@ -90,7 +90,7 @@ func TestSynonymsMerged(t *testing.T) {
 			switch in["facet"] {
 			case "interaction": // the model reads the Chinese item as the English class
 				for _, cand := range it["candidates"].([]any) {
-					if strings.Contains(text[cand.(string)], "conclusion first") {
+					if strings.Contains(text[cand.(string)], "roots first") {
 						ds = append(ds, map[string]any{"item": id, "action": "file", "entry": cand, "reason": "same"})
 					}
 				}

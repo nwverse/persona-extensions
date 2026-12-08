@@ -18,12 +18,12 @@ func v061State() *store.State {
 	return &store.State{Entries: map[string]*entry.Entry{
 		"g-1": {
 			ID: "g-1", Facet: entry.Persona, Grain: entry.Class, Type: "guardrail",
-			Text: "Do not read terse replies as impatience", Status: entry.Stable, Count: 3, Last: "2026-11-28",
+			Text: "Do not read curled leaves as thirst", Status: entry.Stable, Count: 3, Last: "2026-11-28",
 			Origin: entry.SelfReport, GuardrailExempt: true,
 		},
 		"val-1": {
 			ID: "val-1", Facet: entry.Persona, Grain: entry.Class, Type: "values",
-			Text: "Values long-term maintainability over quick wins", Status: entry.Stable, Count: 3,
+			Text: "Values sturdy raised beds over quick harvests", Status: entry.Stable, Count: 3,
 			Kinds: []string{"S1", "S8"}, Last: "2026-11-27", Origin: entry.Behavior,
 		},
 	}}
@@ -43,21 +43,21 @@ func v061ModelPortrait(t *testing.T, dir string) *Portrait {
 	p.Mode = ModeModel
 	p.GeneratedAt = "2026-11-29T03:30:00Z"
 	p.BasisHash = "model-basis-w48"
-	p.BioOverview = "A synth role holder who weighs long-term maintainability and plain written updates."
+	p.BioOverview = "A synth role holder who tends sturdy raised beds and handwritten seed labels."
 	for i := range p.Sections {
 		sec := &p.Sections[i]
 		switch sec.Dimension {
 		case entry.PortraitDimGuardrails:
 			sec.Claims = []PortraitClaim{
-				v061Claim(sec.Dimension, "pc-g1", "Do not read follow-up questions as anger"),
-				v061Claim(sec.Dimension, "pc-g2", "Do not read short messages as disinterest"),
-				v061Claim(sec.Dimension, "pc-g3", "Do not read late-night work as stress"),
+				v061Claim(sec.Dimension, "pc-g1", "Do not read pale seedlings as blight"),
+				v061Claim(sec.Dimension, "pc-g2", "Do not read bare branches as a dead tree"),
+				v061Claim(sec.Dimension, "pc-g3", "Do not read late-spring frost as ruin"),
 			}
 		case entry.PortraitDimValuesBeliefs:
-			sec.Summary = "Polished: favours durable systems and open collaboration."
+			sec.Summary = "Polished: favours sturdy raised beds and open seed swaps."
 			sec.Claims = []PortraitClaim{
-				v061Claim(sec.Dimension, "pc-v1", "Prefers transparent collaboration"),
-				v061Claim(sec.Dimension, "pc-v2", "Prefers evidence before decisions"),
+				v061Claim(sec.Dimension, "pc-v1", "Prefers open seed swaps with neighbors"),
+				v061Claim(sec.Dimension, "pc-v2", "Prefers soil tests before planting"),
 			}
 		case entry.PortraitDimIdentityStage:
 			sec.Summary = "Polished: leads platform evolution."
@@ -93,7 +93,7 @@ func v061AssertNoDowngrade(t *testing.T, step string, before, got *Portrait) {
 		}
 	}
 	sec, _ := got.Section(entry.PortraitDimValuesBeliefs)
-	if sec.Summary != "Polished: favours durable systems and open collaboration." {
+	if sec.Summary != "Polished: favours sturdy raised beds and open seed swaps." {
 		t.Fatalf("%s: polished summary lost: %q", step, sec.Summary)
 	}
 }
@@ -137,7 +137,7 @@ func TestV061RefreshNeverDowngradesModelPortrait(t *testing.T) {
 	// A ledger / state change moves the basis hash again: still no downgrade, new claims merge in.
 	st.Entries["val-2"] = &entry.Entry{
 		ID: "val-2", Facet: entry.Persona, Grain: entry.Class, Type: "values",
-		Text: "Prefers small reversible rollouts", Status: entry.Stable, Count: 3,
+		Text: "Prefers small staggered sowings", Status: entry.Stable, Count: 3,
 		Kinds: []string{"S1", "S8"}, Last: "2026-11-30", Origin: entry.Behavior,
 	}
 	p3, err := Refresh(context.Background(), st, dir, light)

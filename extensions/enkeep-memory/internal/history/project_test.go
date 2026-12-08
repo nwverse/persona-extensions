@@ -70,11 +70,11 @@ func TestProjectUnitStampsEraAndFiltersNonReal(t *testing.T) {
 
 func TestResolveHistorySlotGuardsAndMapping(t *testing.T) {
 	// Rule/trait envelope entries stay on the promotion channel, not slots.
-	rule := &entry.Entry{Facet: entry.Interaction, Kind: entry.KindRule, Text: "always confirm before sending"}
+	rule := &entry.Entry{Facet: entry.Interaction, Kind: entry.KindRule, Text: "always rinse jars before filling"}
 	if _, _, ok := resolveHistorySlot(rule); ok {
 		t.Error("rule entries must not resolve to core slots")
 	}
-	trait := &entry.Entry{Facet: entry.Persona, Kind: entry.KindTrait, Text: "values rigor"}
+	trait := &entry.Entry{Facet: entry.Persona, Kind: entry.KindTrait, Text: "roses climb the trellis"}
 	if _, _, ok := resolveHistorySlot(trait); ok {
 		t.Error("trait entries must not resolve to core slots")
 	}

@@ -494,11 +494,11 @@ func TestWP14MatchesFastFactCue(t *testing.T) {
 	}
 	no := []string{
 		"把磁盘清理一下",
-		"我说过了，直接做，别再问我", // rule correction cue, not a fact-slot cue
+		"我说过了，月季先浇透，别再施肥", // rule correction cue, not a fact-slot cue
 		"今天天气不错，我们开个会吧",
 		"请帮我写一个排序函数",
 		"这个报错怎么修",
-		"记得以后一律用中文回复",
+		"记得以后一律把番茄苗种在南墙下",
 	}
 	for _, line := range no {
 		if MatchesFastFactCue(line) {
@@ -793,13 +793,13 @@ func TestWP14R1FastCorrectionModeGate(t *testing.T) {
 // slots; high-precision attribute phrases still resolve.
 func TestWP14R1AliasTableRemovesBareGenericWords(t *testing.T) {
 	bare := []string{
-		"用户在意团队分工清晰，看重协作与归属",
-		"喜欢去海边城市放松，偏爱慢节奏",
-		"她重视部门协作与沟通",
+		"苗圃团队按地块分工，每人照看三垄菜畦",
+		"海边城市的果园四月开始疏花，五月套袋",
+		"图书馆各部门轮流整理旧报刊",
 		"他担任过多个不同角色",
-		"家里孩子还小，需要陪伴",
+		"果园里的孩子还小，帮忙捡落果",
 		"两个小孩的日常很热闹",
-		"the team values clear ownership",
+		"the team sorts the orchard crates",
 		"the department ships weekly",
 		"my alias is an old handle",
 		"a nickname stuck since school",

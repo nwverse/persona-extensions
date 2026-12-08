@@ -107,9 +107,9 @@ func TestApplicabilityMergeSameTextGroupIsOneCandidate(t *testing.T) {
 	g2.Evidence[0].Quote = "risk list again"
 	o1 := action("go1", entry.Judgement, "ProjectAlpha", entry.SrcAssistant, "2026-11-11", "ask for the owner")
 	o2 := action("go2", entry.Judgement, "ProjectBeta", entry.SrcAsk, "2026-11-19", "check the calendar")
-	p1 := action("px", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-10", "prefers written status notes")
-	p2 := action("px-ap1", entry.Persona, "ProjectBeta", entry.SrcAsk, "2026-11-18", "prefers written status notes")
-	p2.Evidence[0].Quote = "status notes again"
+	p1 := action("px", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-10", "prefers handwritten seed labels")
+	p2 := action("px-ap1", entry.Persona, "ProjectBeta", entry.SrcAsk, "2026-11-18", "prefers handwritten seed labels")
+	p2.Evidence[0].Quote = "seed labels again"
 	st := state(g1, g2, o1, o2, p1, p2)
 	var mu sync.Mutex
 	var synthItems []synthItem
@@ -147,7 +147,7 @@ func TestApplicabilityMergeSameTextGroupIsOneCandidate(t *testing.T) {
 	}
 	status := 0
 	for _, it := range coreItems {
-		if strings.Contains(it.Text, "status notes") {
+		if strings.Contains(it.Text, "seed labels") {
 			status++
 			if it.Weeks != 2 || it.Scenes < 2 {
 				t.Fatalf("profile core group tally weeks=%d scenes=%d, want 2 weeks across scenes", it.Weeks, it.Scenes)
@@ -195,11 +195,11 @@ func TestApplicabilityMergeReconcileStepZeroKeepsStockCategories(t *testing.T) {
 // item from category routing; off keeps the legacy routing.
 func TestApplicabilityMergeExitsIgnoreModelRuleTypeUnderOn(t *testing.T) {
 	clearApplicabilityEnv(t)
-	e := action("eb1", entry.Persona, "", entry.SrcAsk, "2026-11-10", "keeps a calm tone")
+	e := action("eb1", entry.Persona, "", entry.SrcAsk, "2026-11-10", "keeps a tidy potting bench")
 	st := state(e)
 	s := newState()
 	p := &Pattern{ID: "ov:eb", Facet: string(entry.Persona), Kind: KindProfileCore, Lifecycle: Core, RuleType: "boundary",
-		Text: "Keeps a calm tone", Categories: []string{entry.CatHealth}, EvidenceIDs: []string{"eb1"}}
+		Text: "Keeps a tidy potting bench", Categories: []string{entry.CatHealth}, EvidenceIDs: []string{"eb1"}}
 	s.Patterns[p.ID] = p
 	for _, c := range []struct{ mode, class string }{
 		{ApplicabilityMergeOff, ExitClassProfile},
@@ -226,9 +226,9 @@ func TestApplicabilityMergeUserRemovedCategoryIsNotPutBack(t *testing.T) {
 	clearApplicabilityEnv(t)
 	got := map[string][]string{}
 	for _, mode := range []string{ApplicabilityMergeOff, ApplicabilityMergeOn} {
-		u1 := action("cr1", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-10", "reviews the inbox at noon")
-		u2 := action("cr2", entry.Persona, "ProjectBeta", entry.SrcAsk, "2026-11-18", "inbox review at noon")
-		u3 := action("cr3", entry.Persona, "ProjectBeta", entry.SrcAgent, "2026-11-19", "noon inbox again")
+		u1 := action("cr1", entry.Persona, "ProjectAlpha", entry.SrcAssistant, "2026-11-10", "waters the ferns at noon")
+		u2 := action("cr2", entry.Persona, "ProjectBeta", entry.SrcAsk, "2026-11-18", "fern watering at noon")
+		u3 := action("cr3", entry.Persona, "ProjectBeta", entry.SrcAgent, "2026-11-19", "noon ferns again")
 		for _, u := range []*entry.Entry{u1, u2, u3} {
 			u.Categories = []entry.Category{{Name: entry.CatHealth, By: entry.ByUser}}
 			u.CatsRemoved = []string{entry.CatHealth}
@@ -236,7 +236,7 @@ func TestApplicabilityMergeUserRemovedCategoryIsNotPutBack(t *testing.T) {
 		st := state(u1, u2, u3)
 		s := newState()
 		p := &Pattern{ID: "ov:cr", Facet: string(entry.Persona), Kind: KindPrinciple, Lifecycle: Core,
-			Text: "Reviews the inbox at noon", DefaultContrast: "Reads mail all day", Categories: []string{entry.CatHealth},
+			Text: "Waters the ferns at noon", DefaultContrast: "Waters them all day", Categories: []string{entry.CatHealth},
 			EvidenceIDs: []string{"cr1", "cr2", "cr3"}}
 		s.Patterns[p.ID] = p
 		RefreshWithOptions(st, s, now, RefreshOptions{ApplicabilityMerge: mode, StateDir: t.TempDir()})

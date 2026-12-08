@@ -85,7 +85,7 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 	}
 	day := "2026-12-02"
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	ruleText := "Always print verbose hex traces in chat responses"
+	ruleText := "Always store seed potatoes in paper sacks in the shed"
 	entryID := curate.EntryID(entry.Interaction, entry.Action, ruleText, "")
 
 	st.S.ActiveDays = []string{"2026-12-01", day}
@@ -111,7 +111,7 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 	var once sync.Once
 
 	src := makeV07PR4AppFixture(t, "persona-app", "Synthetic Assistant", day,
-		"- 08:00 "+norm.Me+": Please print verbose hex traces in chat responses",
+		"- 08:00 "+norm.Me+": Please store seed potatoes in paper sacks in the shed",
 	)
 	mock := &v07PR4AppMockModel{
 		handler: func(r model.Request) (model.Response, error) {
@@ -123,12 +123,12 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 						"facet":      "interaction",
 						"type":       "rule",
 						"text":       ruleText,
-						"situation":  "When writing chat responses",
+						"situation":  "When storing seed potatoes",
 						"choice":     ruleText,
 						"domain":     "work",
 						"confidence": "high",
-						"impact":     map[string]any{"moment": "every_turn", "action": "attach raw hexadecimal diagnostic lines to assistant replies"},
-						"evidence":   []map[string]any{{"n": 3, "quote": "Please print verbose hex traces in chat responses"}},
+						"impact":     map[string]any{"moment": "every_turn", "action": "keep each batch of seed potatoes in a dry paper sack"},
+						"evidence":   []map[string]any{{"n": 3, "quote": "Please store seed potatoes in paper sacks in the shed"}},
 					}},
 				}
 				b, _ := json.Marshal(out)
@@ -265,7 +265,7 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 		}
 	}
 	readSt, _, doneRead := a.c.Read()
-	resDuring := recall.Search(readSt, recall.Query{Text: "verbose hex traces", Today: day, Limit: 10})
+	resDuring := recall.Search(readSt, recall.Query{Text: "seed potatoes", Today: day, Limit: 10})
 	doneRead()
 	for _, h := range resDuring.Hits {
 		if h.ID == entryID {
@@ -326,7 +326,7 @@ func TestV07PR4App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage(t
 	wantID := curate.EntryID(entry.Interaction, entry.Action, corrText, "")
 
 	src := makeV07PR4AppFixture(t, "persona-fast-app", "Fast Synthetic Chat", day,
-		"- 15:00 "+norm.Me+": Stop asking; always verify checksums before finalizing deployments.",
+		"- 15:00 "+norm.Me+": Skipped again? Always verify checksums before finalizing deployments.",
 	)
 
 	var mu sync.Mutex

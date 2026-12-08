@@ -394,7 +394,7 @@ func TestLedgerDigestMemoEquivalence077(t *testing.T) {
 	ls2 := ledger.NewState()
 	ls2.Rules = map[string]*ledger.LedgerRule{
 		"lr-test-1": rule("lr-test-1", "部署前必须先跑全量测试"),
-		"lr-test-2": rule("lr-test-2", "汇报前先核查原始日志"),
+		"lr-test-2": rule("lr-test-2", "装罐前先检查果酱瓶口"),
 	}
 	if err := ledger.SaveState(dir, ls2); err != nil {
 		t.Fatal(err)

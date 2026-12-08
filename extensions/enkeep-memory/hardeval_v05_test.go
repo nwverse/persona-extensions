@@ -74,14 +74,14 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 			},
 			"p-alpha-inf": {
 				ID: "p-alpha-inf", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
-				Part: entry.PartInferred, Inferred: true, Type: "decision_style", Text: "下单前偏好先看到价目表和退换说明",
+				Part: entry.PartInferred, Inferred: true, Type: "decision_style", Text: "嫁接前偏好先看到砧木的生长记录",
 				Status: entry.Stable, Count: 2, First: "2026-10-20", Last: "2026-11-12", Tagged: true, Origin: entry.Behavior,
-				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-12", Who: "person:p-alpha", Quote: "先看价目表和退换说明"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-12", Who: "person:p-alpha", Quote: "先看砧木的生长记录"}},
 			},
 			"p-alpha-sum": {
 				ID: "p-alpha-sum", Facet: entry.People, Grain: entry.Abstract, Person: "person:p-alpha",
 				Part: people.PartPortraitSummary, Inferred: true, Type: "portrait_summary",
-				Text:   "占位岗位甲，说话直接爱看数字，商量事情时建议附上价目与备选做法。",
+				Text:   "占位岗位甲，常在周末照看社区果园，熟悉各类果树的嫁接。",
 				Status: entry.Stable, Count: 2, First: "2026-11-01", Last: "2026-11-12", Tagged: true, Origin: entry.Behavior,
 			},
 			// Post-cutoff Focus person entry that must NOT leak before 2026-11-15.
@@ -121,7 +121,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 			// when primary portrait Band 1B claims exist, so pt-val-pre remains strictly recall-only in values_beliefs).
 			"e-pt-pre": {
 				ID: "e-pt-pre", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "工程评审时优先追问证据链与边界条件", Count: 2, First: "2026-10-12", Last: "2026-11-25", Tagged: true,
+				Text: "修剪果树时优先保留结果枝与向阳枝条", Count: 2, First: "2026-10-12", Last: "2026-11-25", Tagged: true,
 			},
 			"e-pt-post": {
 				ID: "e-pt-post", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
@@ -146,7 +146,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// 1. Pre-cutoff anti-misread guardrail -> Band 1A [界].
 	ls.Rules["lg-guard-pre"] = &ledger.LedgerRule{
 		ID: "lg-guard-pre", Kind: ledger.KindGuardrail, Scope: "global",
-		Text:            "不要把直接追问产地误读为不耐烦或否定合作。",
+		Text:            "不要把苹果表皮的天然果蜡误认为打过蜡或已经变质。",
 		Status:          ledger.StatusActive,
 		Origin:          ledger.OriginSeedConfirmed,
 		ConfirmedBy:     "seed",
@@ -160,8 +160,8 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// 2. Undated confirmed seed -> MUST be included across time slices.
 	ls.Rules["lr-seed-undated"] = &ledger.LedgerRule{
 		ID: "lr-seed-undated", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCheck,
-		CompactText:   "报出库存数量前必须先查进货单与盘点表，禁止凭印象回答。",
-		Text:          "报出库存数量前必须先查进货单与盘点表，禁止凭印象回答。",
+		CompactText:   "腌菜坛子开封前必须先看封口日期标签，未满二十天的一律不许开。",
+		Text:          "腌菜坛子开封前必须先看封口日期标签，未满二十天的一律不许开。",
 		Status:        ledger.StatusHard,
 		Origin:        ledger.OriginSeedConfirmed,
 		ConfirmedBy:   "seed",
@@ -171,8 +171,8 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// 3. Pre-cutoff hard rule with post-cutoff violations (rule kept, future violations stripped!).
 	ls.Rules["lr-hard-pre"] = &ledger.LedgerRule{
 		ID: "lr-hard-pre", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityAct,
-		CompactText:    "已放行的常规采购遇阻时先自主寻找替代货源，不要把跑腿步骤推回给店主。",
-		Text:           "已放行的常规采购遇阻时先自主寻找替代货源，不要把跑腿步骤推回给店主。",
+		CompactText:    "冬季每次开店前先检查水管保温套，发现破损的当天换上新的。",
+		Text:           "冬季每次开店前先检查水管保温套，发现破损的当天换上新的。",
 		Status:         ledger.StatusHard,
 		Origin:         ledger.OriginUserAuthored,
 		ConfirmedBy:    "user",
@@ -275,7 +275,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	addClaim(entry.PortraitDimGuardrails, portrait.PortraitClaim{
 		ID: "pt-guard-1", Dimension: entry.PortraitDimGuardrails, Status: entry.PortraitStatusConfirmed,
 		SourceKind: portrait.SourceSeedConfirmed, Confidence: portrait.ConfidenceHigh, GuardrailExempt: true,
-		Text: "说话慢吞吞代表在想菜单，不代表情绪不满。", UpdatedAt: "2026-10-05",
+		Text: "叶片微微卷边代表午后缺水，不代表需要换盆。", UpdatedAt: "2026-10-05",
 	})
 	// Pre-cutoff identity_stage -> Band 1B [画].
 	addClaim(entry.PortraitDimIdentityStage, portrait.PortraitClaim{
@@ -287,7 +287,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	addClaim(entry.PortraitDimValuesBeliefs, portrait.PortraitClaim{
 		ID: "pt-val-pre", Dimension: entry.PortraitDimValuesBeliefs, Status: entry.PortraitStatusConfirmed,
 		SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh,
-		Text: "工程评审优先追问可复现证据链与边界条件。", Subjects: []string{"证据链", "评审原则"},
+		Text: "修剪果树优先保留结果枝与向阳侧枝条。", Subjects: []string{"结果枝", "修剪原则"},
 		EvidenceIDs: []string{"e-pt-pre"}, UpdatedAt: "2026-11-25",
 	})
 	// Post-cutoff general portrait claim -> MUST be excluded at cutoff=2026-11-15.
@@ -304,19 +304,19 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// Sensitive 4 dimensions -> NEVER enter standing, NEVER enter ordinary non-sensitive decisions-query-sim.
 	addClaim(entry.PortraitDimEmotionStress, portrait.PortraitClaim{
 		ID: "pt-emo-1", Dimension: entry.PortraitDimEmotionStress, Status: entry.PortraitStatusConfirmed,
-		Text: "高压阶段偏好安静独处恢复精力。", Categories: []string{entry.CatEmotion}, UpdatedAt: "2026-10-10",
+		Text: "连续阴雨的月份偏好在温室里慢慢移栽。", Categories: []string{entry.CatEmotion}, UpdatedAt: "2026-10-10",
 	})
 	addClaim(entry.PortraitDimRelationshipsFamily, portrait.PortraitClaim{
 		ID: "pt-rel-1", Dimension: entry.PortraitDimRelationshipsFamily, Status: entry.PortraitStatusConfirmed,
-		Text: "周末留给家人并尽量减少非紧急消息。", Categories: []string{entry.CatRelationships}, UpdatedAt: "2026-10-10",
+		Text: "周末常陪邻居孩子去果园摘苹果。", Categories: []string{entry.CatRelationships}, UpdatedAt: "2026-10-10",
 	})
 	addClaim(entry.PortraitDimHealthLifestyle, portrait.PortraitClaim{
 		ID: "pt-hlth-1", Dimension: entry.PortraitDimHealthLifestyle, Status: entry.PortraitStatusConfirmed,
-		Text: "保持固定睡眠窗口与每周耐力训练。", Categories: []string{entry.CatHealth}, UpdatedAt: "2026-10-10",
+		Text: "每周固定两个早晨沿河边散步。", Categories: []string{entry.CatHealth}, UpdatedAt: "2026-10-10",
 	})
 	addClaim(entry.PortraitDimFinanceLegal, portrait.PortraitClaim{
 		ID: "pt-fin-1", Dimension: entry.PortraitDimFinanceLegal, Status: entry.PortraitStatusConfirmed,
-		Text: "年末核对报税清单与证件续期节点。", Categories: []string{entry.CatFinance, entry.CatLegalID}, UpdatedAt: "2026-10-10",
+		Text: "年末整理果园合作社的会费收据。", Categories: []string{entry.CatFinance, entry.CatLegalID}, UpdatedAt: "2026-10-10",
 	})
 	pt.Normalize()
 
@@ -348,11 +348,11 @@ func TestHardEvalV05ResidentFourSectionsAndZeroPollution(t *testing.T) {
 		memsrc.ProfileTag,
 		memsrc.HardTag,
 		memsrc.PrincipleTag,
-		"不要把直接追问产地误读为不耐烦",
-		"说话慢吞吞代表在想菜单",
+		"不要把苹果表皮的天然果蜡误认为",
+		"叶片微微卷边代表午后缺水",
 		"聚焦占位课题甲与花园灌溉工具的整理",
-		"报出库存数量前必须先查进货单",
-		"已放行的常规采购遇阻时先自主寻找",
+		"腌菜坛子开封前必须先看封口日期标签",
+		"冬季每次开店前先检查水管保温套",
 		"大份菜单定稿先看实际库存",
 	} {
 		if !strings.Contains(res, want) {
@@ -362,18 +362,18 @@ func TestHardEvalV05ResidentFourSectionsAndZeroPollution(t *testing.T) {
 
 	// Hard zero-pollution invariants: 0 sensitive dims, 0 sensitive ledger, 0 ops, 0 hypothesis, 0 person:portrait:*.
 	for _, forbidden := range []string{
-		"安静独处恢复精力",
-		"留给家人",
-		"固定睡眠窗口",
-		"报税清单",
+		"温室里慢慢移栽",
+		"陪邻居孩子",
+		"沿河边散步",
+		"会费收据",
 		"个人房贷月供",
 		"未确认假设种子",
 		"build-host-01",
 		"人物画像（",
 		"人物客观信息（",
-		"占位岗位甲，说话直接爱看数字",
+		"占位岗位甲，常在周末照看社区果园",
 		"挑水果很稳且看重新鲜程度",
-		"下单前偏好先看到价目表",
+		"嫁接前偏好先看到砧木",
 	} {
 		if strings.Contains(res, forbidden) {
 			t.Errorf("16 KB resident polluted with %q:\n%s", forbidden, res)
@@ -446,7 +446,7 @@ func TestHardEvalV05TimeCleanSlicingNoLeak(t *testing.T) {
 		}
 	}
 	// Pre-cutoff portrait claim backed by e-pt-pre (First=2026-10-12, Last=2026-11-25) MUST survive.
-	if !strings.Contains(pageTexts.String(), "工程评审优先追问可复现证据链") {
+	if !strings.Contains(pageTexts.String(), "修剪果树优先保留结果枝与向阳侧枝条") {
 		t.Errorf("pre-cutoff portrait claim backed by e-pt-pre was unexpectedly dropped:\n%s", pageTexts.String())
 	}
 }
@@ -508,7 +508,7 @@ func TestHardEvalV05HubPage1AndDecisionsQueryHitsPortraitAndFocusPerson(t *testi
 	if !strings.Contains(dqPortrait, "[portrait:overview]") || !strings.Contains(dqPortrait, "[portrait:values_beliefs]") {
 		t.Errorf("hubDecisionsQuery missed portrait entries:\n%s", dqPortrait)
 	}
-	if strings.Contains(dqPortrait, "报税清单") || strings.Contains(dqPortrait, "固定睡眠窗口") {
+	if strings.Contains(dqPortrait, "会费收据") || strings.Contains(dqPortrait, "沿河边散步") {
 		t.Errorf("hubDecisionsQuery leaked sensitive portrait dims:\n%s", dqPortrait)
 	}
 
@@ -558,15 +558,15 @@ func TestHardEvalV05RecallTwoLayerAndDenoising(t *testing.T) {
 	mems := heMemoriesWithV05(st, ov, nil, f, "2026-11-15", 16384, v05)
 
 	// Verify recall-only values_beliefs claim stays out of resident yet surfaces on demand in recallTwoLayerWithV05.
-	if strings.Contains(mems["resident"], "工程评审优先追问可复现证据链") {
+	if strings.Contains(mems["resident"], "修剪果树优先保留结果枝与向阳侧枝条") {
 		t.Errorf("values_beliefs portrait claim should remain recall-only, not standing:\n%s", mems["resident"])
 	}
-	sit := "准备找小甲推进示例服务灰度变更，并核对极光缓存默认超时参数配置以及评审原则和证据链边界条件。"
+	sit := "准备找小甲推进示例服务灰度变更，并核对极光缓存默认超时参数配置以及修剪原则和结果枝向阳侧枝条。"
 	withEnt := idx.recallTwoLayerWithV05(st, ov, f, "2026-11-15", sit, mems["resident"], 2048, true, v05)
 	if !strings.Contains(withEnt, "核对上游配额与回滚快照") {
 		t.Errorf("recallTwoLayerWithV05 missing non-standing project ledger rule:\n%s", withEnt)
 	}
-	if !strings.Contains(withEnt, "工程评审优先追问可复现证据链") {
+	if !strings.Contains(withEnt, "修剪果树优先保留结果枝与向阳侧枝条") {
 		t.Errorf("recallTwoLayerWithV05 missing non-standing general portrait claim:\n%s", withEnt)
 	}
 	if !strings.Contains(withEnt, "人物画像（占位同事甲）") || !strings.Contains(withEnt, "人物客观信息（占位同事甲）") {

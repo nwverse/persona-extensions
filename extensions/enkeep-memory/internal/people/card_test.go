@@ -321,45 +321,45 @@ func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 		"inf-decision": {
 			ID: "inf-decision", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
 			Part: entry.PartInferred, Inferred: true, Type: "decision_style",
-			Text: "审批资源时重点看基线利用率和回滚预案", Count: 2,
+			Text: "挑选果苗时重点看根系长度和嫁接记录", Count: 2,
 			First: "2026-11-15", Last: "2026-11-27",
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat, Ref: "chats/g3", Day: "2026-11-27", N: 9,
 				Who: "person:p2", Speaker: "person-beta", Reported: true, ReportedBy: "person-beta",
-				Quote: "person-alpha 拍板前一定会追问利用率和回滚预案",
+				Quote: "person-alpha 挑果苗前一定会追问根系和嫁接记录",
 			}},
 		},
 		// Deep inferred dimension: how_to_collaborate (first-hand).
 		"inf-collab": {
 			ID: "inf-collab", Facet: entry.People, Grain: entry.Class, Person: "AliasAlpha",
 			Part: entry.PartInferred, Inferred: true, Type: "how_to_collaborate",
-			Text: "提方案时先给问题定义与两套备选方案最容易对齐", Count: 3,
+			Text: "嫁接苹果苗时先削斜面再绑两道麻绳最容易成活", Count: 3,
 			First: "2026-11-10", Last: "2026-11-28",
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcChat, Ref: "chats/dm1", Day: "2026-11-28", N: 3,
-				Who: "person:p1", Speaker: "person-alpha", Quote: "先说问题定义和两个备选方案吧",
+				Who: "person:p1", Speaker: "person-alpha", Quote: "先削斜面再绑两道麻绳吧",
 			}},
 		},
 		// User evaluation.
 		"ue-1": {
 			ID: "ue-1", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
-			Part: entry.PartUserEval, Type: "reliability", Text: "执行稳健可靠", Count: 1,
+			Part: entry.PartUserEval, Type: "reliability", Text: "修枝手法稳当", Count: 1,
 			First: "2026-11-20", Last: "2026-11-20",
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-20", N: 4,
-				Who: entry.WhoSelf, Quote: "person-alpha 做事很稳",
+				Who: entry.WhoSelf, Quote: "person-alpha 修枝很稳",
 			}},
 		},
 		// Neutral advice.
 		"adv-1": {
 			ID: "adv-1", Facet: entry.People, Grain: entry.Class, Person: "person:p1",
-			Part: PartAdvice, Inferred: true, Text: "对齐评审前先附基线数据与备选方案。",
+			Part: PartAdvice, Inferred: true, Text: "去苗圃前先带上根系照片与备选品种。",
 		},
 		// Portrait summary.
 		"ps-1": {
 			ID: "ps-1", Facet: entry.People, Grain: entry.Abstract, Person: "person:p1",
 			Part: PartPortraitSummary, Inferred: true, Type: "portrait_summary",
-			Text: "project-x 社区花园浇水排班负责人，与用户在评测体系升级上有共同关注。拍板看重利用率与回滚预案，提方案先给问题定义与备选更容易对齐。",
+			Text: "project-x 社区花园浇水排班负责人，与用户在评测体系升级上有共同关注。挑果苗看重根系与嫁接记录，嫁接先削斜面再绑麻绳更容易成活。",
 		},
 	}
 
@@ -426,7 +426,7 @@ func TestV05AliasAggregationReportedProvenanceAndDualExport(t *testing.T) {
 	if len(exp.ReportedMentions) != 2 || !strings.Contains(exp.ReportedMentions[0], "[转述 · 来自 person-beta]") {
 		t.Errorf("Export.ReportedMentions missing explicit attribution: %v", exp.ReportedMentions)
 	}
-	if len(exp.UserEvals) != 1 || !strings.Contains(exp.UserEvals[0], "person-alpha 做事很稳") {
+	if len(exp.UserEvals) != 1 || !strings.Contains(exp.UserEvals[0], "person-alpha 修枝很稳") {
 		t.Errorf("Export.UserEvals unexpected: %v", exp.UserEvals)
 	}
 }

@@ -278,16 +278,16 @@ func TestPreEvalStandingAllocV05VsV06AndFullDomainProperty(t *testing.T) {
 	//    across all 8 anchor budgets and 4K [画] rendered share <= 12%.
 	var syntheticPool []string
 	for i := 0; i < 6; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- [界] Guardrail boundary rule %d: verify intent before assumptions.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- [界] Guardrail boundary rule %d: water roots before the leaf tips.", i))
 	}
 	for i := 0; i < 12; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- [画] Core profile trait %d: analytical technical builder preferring concise summaries and evidence.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- [画] Core profile trait %d: patient orchard keeper preferring hand pruning and deeply mulched beds.", i))
 	}
 	for i := 0; i < 16; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- [硬] Hard contract %d: always verify primary source state before claiming a check passed.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- [硬] Hard contract %d: always test the jam set point on a cold plate before sealing jars.", i))
 	}
 	for i := 0; i < 20; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- Standard contract %d: execute already-authorized workflow steps directly and summarize outcome.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- Standard contract %d: rinse the picked berries twice and then spread them on dry linen to rest.", i))
 	}
 	for i := 0; i < 20; i++ {
 		syntheticPool = append(syntheticPool, fmt.Sprintf("- [原] Principle %d: favor clean root-cause architecture over stacked workarounds when diagnosing failures.", i))
@@ -349,7 +349,7 @@ func TestPreEvalPeopleDelivery20CasesZeroLeakAndHitRate(t *testing.T) {
 		name := fmt.Sprintf("Contact-%02d", i)
 		alias := fmt.Sprintf("Alias-%02d", i)
 		factText := fmt.Sprintf("%s owns synthetic module-M%02d and handles release reviews.", name, i)
-		privateEval := fmt.Sprintf("PRIVATE_EVAL_%02d prefers candid feedback before large architecture reviews.", i)
+		privateEval := fmt.Sprintf("PRIVATE_EVAL_%02d grows tall sunflowers beside the old garden potting sheds.", i)
 
 		st.Contacts[personKey] = &entry.Contact{
 			Person:       personKey,

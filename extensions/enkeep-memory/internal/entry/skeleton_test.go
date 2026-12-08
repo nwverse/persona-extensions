@@ -24,7 +24,7 @@ func TestIsEphemeralAndDecay(t *testing.T) {
 	durableCases := []*Entry{
 		{ID: "d1", Facet: People, Part: PartFact, Type: "role", Text: "甲壹负责 Alpha 社区花园的浇水排班"},
 		{ID: "d2", Facet: World, Predicate: "owns", Text: "乙壹贰负责图书馆的借阅登记"},
-		{ID: "d3", Facet: Interaction, Text: "先查原始证据再给结论"},
+		{ID: "d3", Facet: Interaction, Text: "先擦净果篮再装苹果"},
 		{ID: "d4", Facet: People, Part: PartCommitment, Text: "周五前交付接口文档", Commitment: &Commitment{From: "person:p1", To: WhoSelf, What: "接口文档", Due: "2026-11-20"}},
 	}
 	for _, e := range durableCases {

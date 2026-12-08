@@ -25,7 +25,7 @@ func TestMemoryEntries(t *testing.T) {
 	if !errors.As(err, &coded) || coded.Code != "not_ready" {
 		t.Fatalf("before a snapshot: %v", err)
 	}
-	st.S.Entries = map[string]*entry.Entry{"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "report the conclusion first",
+	st.S.Entries = map[string]*entry.Entry{"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "water the seedlings first",
 		Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 		Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}}}
 	a.c.Live = &curate.Live{}
@@ -55,7 +55,7 @@ func TestMemoryEntriesHubActiveOnly(t *testing.T) {
 	a, st := toolApp(t)
 	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	st.S.Entries = map[string]*entry.Entry{
-		"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "report the conclusion first",
+		"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "water the seedlings first",
 			Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}},
 		"j-c": {ID: "j-c", Facet: entry.Judgement, Text: "prefer the smaller change", Status: entry.Candidate, Count: 1, Origin: entry.Behavior},

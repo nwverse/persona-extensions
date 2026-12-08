@@ -13,7 +13,7 @@ import (
 
 // All fixtures below are synthetic, neutral English examples with zero personal data.
 
-const v07RuleText = "Always verify source checksums before reporting"
+const v07RuleText = "Always verify cider gravity readings before bottling"
 
 func v07Ev(day, src, ref, quote string) entry.Evidence {
 	ev := entry.Evidence{Source: src, Ref: ref, Day: day, Role: "user", Quote: quote}
@@ -34,21 +34,21 @@ func v07Fixture() *store.State {
 		e.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
 		st.Entries[e.ID] = e
 	}
-	add(&entry.Entry{ID: "i-act-1", Grain: entry.Action, Type: "correction", Text: "Verify the checksum file before the report",
+	add(&entry.Entry{ID: "i-act-1", Grain: entry.Action, Type: "correction", Text: "Verify the hydrometer log before the bottling",
 		Evidence: []entry.Evidence{
-			v07Ev("2026-11-02", entry.SrcAssistant, "chats/persona-1", "check the checksum first"),
-			v07Ev("2026-11-02", entry.SrcAssistant, "chats/persona-1", "check the checksum first, again"), // same (day, ref)
-			v07Ev("2026-11-10", entry.SrcAsk, "asks/card-1", "verify sums before you report"),
+			v07Ev("2026-11-02", entry.SrcAssistant, "chats/persona-1", "check the gravity first"),
+			v07Ev("2026-11-02", entry.SrcAssistant, "chats/persona-1", "check the gravity first, again"), // same (day, ref)
+			v07Ev("2026-11-10", entry.SrcAsk, "asks/card-1", "verify gravity before you bottle"),
 			{Source: entry.SrcAgent, Ref: "agents/job-1", Day: "2026-11-20", Role: "user", Authority: entry.AuthAutomatedDispatch,
 				SessionClass: entry.SessionDispatchedTask, Quote: "dispatched instruction"},
 		}})
-	add(&entry.Entry{ID: "i-act-2", Grain: entry.Action, Type: "correction", Text: "Verify sums before stating done",
-		Evidence: []entry.Evidence{v07Ev("2026-11-17", entry.SrcAgent, "agents/sess-1", "sums first please")}})
+	add(&entry.Entry{ID: "i-act-2", Grain: entry.Action, Type: "correction", Text: "Verify sugar before calling done",
+		Evidence: []entry.Evidence{v07Ev("2026-11-17", entry.SrcAgent, "agents/sess-1", "gravity first please")}})
 	add(&entry.Entry{ID: "i-cls-a", Grain: entry.Class, Type: "correction", Text: v07RuleText,
 		Members:  []string{"i-act-1", "i-act-2"},
-		Evidence: []entry.Evidence{v07Ev("2026-11-02", entry.SrcAssistant, "chats/persona-1", "check the checksum first")}})
-	add(&entry.Entry{ID: "i-cls-b", Grain: entry.Class, Text: "Prefer short weekly digests with three bullets",
-		Evidence: []entry.Evidence{v07Ev("2026-11-03", entry.SrcChat, "chat/room-1", "shorter digests")}})
+		Evidence: []entry.Evidence{v07Ev("2026-11-02", entry.SrcAssistant, "chats/persona-1", "check the gravity first")}})
+	add(&entry.Entry{ID: "i-cls-b", Grain: entry.Class, Text: "Prefer small herb bundles with three stems",
+		Evidence: []entry.Evidence{v07Ev("2026-11-03", entry.SrcChat, "chat/room-1", "smaller bundles")}})
 	add(&entry.Entry{ID: "i-abs", Grain: entry.Abstract, Text: "Verification habits", Members: []string{"i-cls-a", "i-cls-b"},
 		Evidence: []entry.Evidence{v07Ev("2026-11-24", entry.SrcAssistant, "chats/persona-9", "abstract-only line")}})
 	return st
@@ -176,12 +176,12 @@ func TestRebindAbstractRules_DropsAbstractAndBindsClasses(t *testing.T) {
 func TestViolationRouteV07_DedupByQuoteAndWindow(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 	st.Entries["i-corr"] = &entry.Entry{ID: "i-corr", Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
-		Text: "Do not skip the checksum step", Evidence: []entry.Evidence{
-			v07Ev("2026-08-01", entry.SrcAssistant, "chats/persona-1", "you skipped the checksum"), // outside 60 days
-			v07Ev("2026-11-03", entry.SrcAssistant, "chats/persona-2", "you skipped the checksum"),
-			v07Ev("2026-11-03", entry.SrcAsk, "asks/card-2", "you skipped the checksum"), // same day, same words
-			v07Ev("2026-11-12", entry.SrcAssistant, "chats/persona-3", "checksum missing again"),
-			v07Ev("2026-11-25", entry.SrcAssistant, "chats/persona-4", "still no checksum"),
+		Text: "Do not skip the gravity step", Evidence: []entry.Evidence{
+			v07Ev("2026-08-01", entry.SrcAssistant, "chats/persona-1", "you skipped the gravity"), // outside 60 days
+			v07Ev("2026-11-03", entry.SrcAssistant, "chats/persona-2", "you skipped the gravity"),
+			v07Ev("2026-11-03", entry.SrcAsk, "asks/card-2", "you skipped the gravity"), // same day, same words
+			v07Ev("2026-11-12", entry.SrcAssistant, "chats/persona-3", "gravity missing again"),
+			v07Ev("2026-11-25", entry.SrcAssistant, "chats/persona-4", "still no gravity"),
 		}}
 	events, days, pass := ViolationRouteV07(st, []string{"i-corr"}, "2026-11-30")
 	if len(events) != 4 || days != 3 || !pass {
