@@ -43,7 +43,7 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
 
 ### interaction：他对 AI、agent 或助手的要求和纠正
 
-他纠正 AI、重复要求、表示不满，或者明确认可了 AI 的某个做法。attrs.itype 取一个：AI犯错、流程违规、交互摩擦、有效模式、隐式偏好。attrs.rule_hint：**一句话写出 AI 以后应当遵守的规矩**（如「事实断言前先查全部来源」）。text 可以写发生了什么，rule_hint 写规矩本身。他的指认被 AI 查证推翻、而他没有再坚持的，不记。
+他纠正 AI、重复要求、表示不满，或者明确认可了 AI 的某个做法。attrs.itype 取一个：AI犯错、流程违规、交互摩擦、有效模式、隐式偏好。attrs.rule_hint：**一句话写出 AI 以后应当遵守的规矩**（如「回答前先确认问题范围」）。text 可以写发生了什么，rule_hint 写规矩本身。他的指认被 AI 查证推翻、而他没有再坚持的，不记。
 
 ### knowledge：他提出或拍板的认识
 
@@ -92,9 +92,9 @@ attrs.pattern_hint：4–12 个字描述这个行为（如「先复述后评判�
 ## 例子（合成的，只示意）
 
 正例 1（interaction）：
-> 助手：「我已经把三个方案都实现了，你挑一个。」
-> 我：「不要一上来就写代码，先给我方案让我选。」
-→ category interaction，subject ai_requirement，layer guideline，prohibition true；text「用户要求先给方案再动手写代码」；context「助手直接实现了三个方案」；attrs.itype「流程违规」，attrs.rule_hint「动手实现前先给方案，等用户选定」；evidence 引「不要一上来就写代码，先给我方案让我选。」，scene correct、expression claim、holds_stance true、stance requirement、support direct。
+> 助手：「我已经把这三个文件都删了。」
+> 我：「删东西前先跟我说一声，别直接删。」
+→ category interaction，subject ai_requirement，layer guideline，prohibition true；text「用户要求删除文件前先告知」；context「助手直接删除了三个文件」；attrs.itype「流程违规」，attrs.rule_hint「删除文件前先告知用户，等确认」；evidence 引「删东西前先跟我说一声，别直接删。」，scene correct、expression claim、holds_stance true、stance requirement、support direct。
 
 正例 2（cognitive）：
 > 同事 A：「这个指标涨了 20%，可以全量了。」
