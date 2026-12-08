@@ -481,11 +481,11 @@ func TestWP14MatchesFastFactCue(t *testing.T) {
 	yes := []string{
 		"我职级不是 synth-level-m，现在是 synth-level-n",
 		"我的职级改成 synth-level-o 了",
-		"我最近搬到成都了",
-		"我现在在上海工作",
+		"我最近搬到合成海滨城了",
+		"我现在在合成山城工作",
 		"我的岗位调整为合成岗位乙",
 		"My career level is now synth-level-o",
-		"She said my city changed to Beijing", // English alt needs slot noun + phrase; "city changed to"
+		"She said my city changed to synth-city", // English alt needs slot noun + phrase; "city changed to"
 	}
 	for _, line := range yes {
 		if !MatchesFastFactCue(line) {
