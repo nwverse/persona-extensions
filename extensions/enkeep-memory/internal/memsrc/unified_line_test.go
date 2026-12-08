@@ -192,7 +192,7 @@ func TestUnifiedLineOnFormattingMergeAndAudit(t *testing.T) {
 	if !strings.Contains(foundGlobal, longExc) {
 		t.Fatalf("long exception was truncated or dropped in unified mode: %q", foundGlobal)
 	}
-	if !strings.Contains(foundGlobal, "晴天午后巡检时") || !strings.Contains(foundGlobal, "温室北翼换盆后") {
+	if !strings.Contains(foundGlobal, "晴天午后巡检花房时") || !strings.Contains(foundGlobal, "温室北翼换盆后") {
 		t.Fatalf("expected both differing conditions preserved side-by-side: %q", foundGlobal)
 	}
 	if strings.Contains(foundGlobal, "〔出自") {
