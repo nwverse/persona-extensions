@@ -259,15 +259,15 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 		st.S.Entries = map[string]*entry.Entry{}
 	}
 	st.S.Entries["e-synth-race-1"] = &entry.Entry{
-		ID:        "e-synth-race-1",
-		Facet:     entry.Interaction,
-		Grain:     entry.Action,
-		Type:      "guardrail",
-		Text:      "Always check soil moisture before watering synthetic plants",
-		Status:    entry.Candidate,
-		FirstSeen: "2026-05-01",
-		LastSeen:  "2026-05-01",
-		Days:      []string{"2026-05-01"},
+		ID:         "e-synth-race-1",
+		Facet:      entry.Interaction,
+		Grain:      entry.Action,
+		Type:       "guardrail",
+		Text:       "Always check soil moisture before watering synthetic plants",
+		Status:     entry.Candidate,
+		First:      "2026-05-01",
+		Last:       "2026-05-01",
+		ActiveDays: []string{"2026-05-01"},
 	}
 	a.c.Publish()
 	st.Unlock()
@@ -277,11 +277,13 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	}
 
 	// Concurrent UpdateConfig + main-package and internal/curate readers race test.
+	start := make(chan struct{})
 	var rwg sync.WaitGroup
 	for g := 0; g < 4; g++ {
 		rwg.Add(1)
 		go func(id int) {
 			defer rwg.Done()
+			<-start
 			for i := 0; i < 80; i++ {
 				_, _ = copiedModel.Complete(context.Background(), model.Request{Step: fmt.Sprintf("race-%d", id), User: "synth"})
 				_ = a.modelText()
@@ -303,6 +305,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	rwg.Add(1)
 	go func() {
 		defer rwg.Done()
+		<-start
 		for i := 0; i < 20; i++ {
 			a.overviewPortrait(context.Background(), snap)
 		}
@@ -310,6 +313,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	rwg.Add(1)
 	go func() {
 		defer rwg.Done()
+		<-start
 		for i := 0; i < 15; i++ {
 			_, _ = a.c.RunFast(context.Background())
 		}
@@ -317,6 +321,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	rwg.Add(1)
 	go func() {
 		defer rwg.Done()
+		<-start
 		for i := 0; i < 10; i++ {
 			day := fmt.Sprintf("2026-05-%02d", (i%5)+1)
 			_, _ = a.c.RunDaily(context.Background(), day, false)
@@ -330,6 +335,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 	rwg.Add(1)
 	go func() {
 		defer rwg.Done()
+		<-start
 		configs := []string{
 			`{"daily_at":"03:30","weekly_at":"05:30","standing_auto_promote":"shadow","overview_standing":"shadow","standing_profile":"legacy","settle_v2":"off","applicability_merge":"off","selfcard_atlas":false,"model_route":"chain","model_long":"claude-sonnet-5-5","model_short":"claude-haiku-5-5","model_fallback":["synth-r1"],"model_long_above":16000,"model_timeout":180,"history_lane":{"enabled":false,"mode":"shadow"}}`,
 			`{"daily_at":"04:00","weekly_at":"06:00","standing_auto_promote":"active","overview_standing":"single","standing_profile":"core15","settle_v2":"shadow","applicability_merge":"shadow","selfcard_atlas":true,"model_route":"purpose","history_lane":{"enabled":true,"mode":"shadow","sources":["synth"]}}`,
@@ -342,6 +348,7 @@ func TestAppUpdateConfigModelRouteHotReload(t *testing.T) {
 			}
 		}
 	}()
+	close(start)
 	rwg.Wait()
 	a.DrainPublish()
 	// After concurrent updates settle, historyLaneCaller must never retain a stale route paired with
