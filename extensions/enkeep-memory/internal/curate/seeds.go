@@ -670,9 +670,10 @@ func seedNew(source string, it SeedItem, f entry.Facet, sc []entry.Scope, cats [
 // (Shown); the seed's own text follows the source.
 func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats []string, trustLevel, now, today string) {
 	isHyp := trustLevel == entry.SeedTrustHypothesis
+	hadPrior := e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0
 	var claimsBase *entry.Claims
 	var claimsSkip bool
-	if !isHyp && (e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0) {
+	if !isHyp && hadPrior {
 		claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e, c.claimsReread)
 	}
 	e.Text, e.Impact.Action = it.Text, it.Text
@@ -715,8 +716,10 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 			recountOwn(e)
 		}
 		if !claimsSkip {
-			seedEv := filterEvidenceByUnit(e.Evidence, seedUnit)
-			if claimsBase == nil {
+			if claimsBase == nil && hadPrior {
+				// Freezing pre-existing host failed (out-of-domain legacy field): keep Claims=nil for legacy fallback.
+			} else if claimsBase == nil {
+				seedEv := filterEvidenceByUnit(e.Evidence, seedUnit)
 				obsList, rejected := buildClaimObservationsForEvidence(e, seedEv)
 				if rejected {
 					cl := entry.NewClaims()
@@ -731,6 +734,7 @@ func (c *Curator) updateSeed(e *entry.Entry, it SeedItem, sc []entry.Scope, cats
 					e.Claims = cl
 				}
 			} else {
+				seedEv := filterEvidenceByUnit(e.Evidence, seedUnit)
 				_, _ = claimsBase.ForgetUnit(seedUnit)
 				obsList, rejected := buildClaimObservationsForEvidence(e, seedEv)
 				if rejected {

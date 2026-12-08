@@ -307,10 +307,13 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			recTrack = c.beginRecordingDigest(ctx, u)
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
+		refusedBefore := run.Counts["daily_refused_skipped"]
+		wasMarkedBefore := c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day)
+		var cachedParts []dailyCachedPart
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
 		for _, p := range dailyParts(u, d) {
 			err = c.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
-				return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon)
+				return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, &cachedParts)
 			})
 			if err != nil {
 				break
@@ -332,6 +335,17 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 				run.Counts["digest_errors"]++
 			}
 			continue
+		}
+		if !dry {
+			hadRefusal := run.Counts["daily_refused_skipped"] > refusedBefore
+			if !hadRefusal && !wasMarkedBefore && len(cachedParts) > 0 && c.claimsReread != nil && claimsRereadHas(c.St.S, c.claimsReread.roundKey, u.Ref, u.Day) {
+				for _, cp := range cachedParts {
+					if raw, rerr := c.St.Raw(cp.done.Raw); rerr == nil {
+						c.ingestWithTrack(b, u, cp.d, owner, known, string(raw), cp.done, run, c.storedRewrite(cp.done), recTrack)
+					}
+				}
+			}
+			c.finishUnitClaimsReread(u.Ref, u.Day, hadRefusal)
 		}
 		if recTrack != nil {
 			if run.Counts["digested"]+run.Counts["digest_replayed"] > digestedBefore {
@@ -391,7 +405,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	if !dry {
 		// v0.7 D8: drain any LiveDelta tombstones/fast observations that arrived during digestion before consolidation.
-		if midSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
 			c.logf("daily %s pre-consolidate live-delta drain: %v", day, derr)
 		} else if midSeq > pendingDrainSeq {
 			pendingDrainSeq = midSeq
@@ -428,7 +442,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// 4. Proposals that a day can already make, and the queue's upkeep; commitments past due are flagged (5.4).
 	if !dry {
 		// v0.7 D8: drain any LiveDelta tombstones/fast observations before signals & exit compilation.
-		if midSeq, _, derr := c.drainLiveDeltaLocked(); derr != nil {
+		if midSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr != nil {
 			c.logf("daily %s pre-exits live-delta drain: %v", day, derr)
 		} else if midSeq > pendingDrainSeq {
 			pendingDrainSeq = midSeq
@@ -473,7 +487,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		return run, nil
 	}
 	// v0.7 D8 strict commit order: Drain LiveDelta -> Re-tier/Save Primary State -> Publish -> Truncate LiveDelta.
-	endSeq, _, derr := c.drainLiveDeltaLocked()
+	endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked()
 	if derr != nil {
 		return run, derr
 	}
@@ -852,16 +866,21 @@ func dailyKnownPeople(ids []string, k *known, speakers map[string]bool, text str
 	return out
 }
 
+type dailyCachedPart struct {
+	d    triage.Decision
+	done *store.Done
+}
+
 // digest is the daily call for one unit (or one part of a unit the model refused whole).
 func (c *Curator) digest(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run) error {
 	return c.digestWithTrack(ctx, m, b, u, d, part, owner, k, run, nil)
 }
 
 func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack) error {
-	return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, k, run, recTrack, nil)
+	return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, k, run, recTrack, nil, nil)
 }
 
-func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
+func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string, cachedOut *[]dailyCachedPart) error {
 	req, key := c.digestRequestWithLexicon(b, u, d, owner, k, sharedLexicon)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
@@ -870,6 +889,9 @@ func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, 
 	if doneOK {
 		if c.replayForcedWithTrack(b, u, d, owner, k, cached, run, recTrack) {
 			return nil
+		}
+		if cachedOut != nil && cached != nil {
+			*cachedOut = append(*cachedOut, dailyCachedPart{d: d, done: cached})
 		}
 		run.Counts["digest_unchanged"]++
 		return nil

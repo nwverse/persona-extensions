@@ -1007,13 +1007,13 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		return false
 	}
 	nextForgetEpoch := c.recordForgetSourcesInMemory(clean, c.St.S.ForgetEpoch)
-	drainSeq, _, _ := c.drainLiveDeltaKeepForgottenLocked()
+	drainSeq, _, _ := c.drainLiveDeltaKeepEpochsLocked()
 	removed, stateChanged, ferr := c.forgetWithStatus(from)
 	if ferr != nil {
 		return removed, ferr
 	}
 	var saveErr error
-	if removed > 0 || stateChanged || drainSeq > 0 {
+	if removed > 0 || stateChanged {
 		c.St.S.ForgetEpoch = nextForgetEpoch
 		if c.St.S.ForgottenSources == nil {
 			c.St.S.ForgottenSources = map[string]uint64{}
@@ -1021,7 +1021,9 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		for _, src := range clean {
 			c.St.S.ForgottenSources[src] = nextForgetEpoch
 		}
-		if endSeq, _, derr := c.drainLiveDeltaKeepForgottenLocked(); derr == nil && endSeq > drainSeq {
+	}
+	if removed > 0 || stateChanged || drainSeq > 0 {
+		if endSeq, _, derr := c.drainLiveDeltaKeepEpochsLocked(); derr == nil && endSeq > drainSeq {
 			drainSeq = endSeq
 		}
 		if c.St.HasColdTier() {
@@ -2326,9 +2328,10 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
 				e = c.mutateEntry(ch.EntryID)
+				hadPrior := e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0
 				var claimsBase *entry.Claims
 				var claimsSkip bool
-				if e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0 {
+				if hadPrior {
 					claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e, c.claimsReread)
 				}
 				if ch.TargetText != "" && e.User == nil {
@@ -2357,7 +2360,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
 				if addedEv {
-					updateEntryClaimsAfterProposalEvidence(e, proposalUnit, claimsBase, claimsSkip)
+					updateEntryClaimsAfterProposalEvidence(e, proposalUnit, claimsBase, hadPrior, claimsSkip)
 				}
 				e.Updated = now
 				c.commitFullAt(entry.EvUser, e, p.ID, "portrait_fact confirmed", run, now)
@@ -2389,9 +2392,10 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 		if ch.EntryID != "" {
 			if e := c.St.S.Entries[ch.EntryID]; e != nil && !e.Deleted {
 				e = c.mutateEntry(ch.EntryID)
+				hadPrior := e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0
 				var claimsBase *entry.Claims
 				var claimsSkip bool
-				if e.Claims != nil || len(e.Evidence) > 0 || e.Count > 0 {
+				if hadPrior {
 					claimsBase, _, claimsSkip = prepareHostClaimsForMutation(e, c.claimsReread)
 				}
 				if ch.TargetText != "" && e.User == nil {
@@ -2422,7 +2426,7 @@ func (c *Curator) applyHighLeverage(p *store.Proposal, ch Change, run string, du
 				e.Verdicts = append(e.Verdicts, entry.Verdict{Mark: "right", At: now, By: "user", Note: "proposal:" + p.ID})
 				recountOwn(e)
 				if addedEv {
-					updateEntryClaimsAfterProposalEvidence(e, proposalUnit, claimsBase, claimsSkip)
+					updateEntryClaimsAfterProposalEvidence(e, proposalUnit, claimsBase, hadPrior, claimsSkip)
 				}
 				e.Updated = now
 				c.commitFullAt(entry.EvUser, e, p.ID, "guardrail confirmed", run, now)

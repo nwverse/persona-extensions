@@ -201,14 +201,24 @@ func filterEvidenceByUnit(ev []entry.Evidence, unit string) []entry.Evidence {
 	return out
 }
 
+// claimObserveOpts controls how per-group claims are derived and filtered when
+// observing a sighting (e.g. draining a LiveDelta fast-path event).
+type claimObserveOpts struct {
+	explicitObs     []entry.ClaimObs
+	hasExplicitObs  bool
+	deltaOnly       bool
+	authEpochs      map[string]uint64
+	baseForgetEpoch uint64
+}
+
 // initNewEntryClaims populates e.Claims for a newly created entry carrying
 // evidence rows. Entries without evidence (e.g. member-only classes or
 // unconfirmed hypothesis seeds) keep Claims=nil.
 func initNewEntryClaims(e *entry.Entry) []entry.ClaimObs {
-	return initNewEntryClaimsWithObs(e, nil)
+	return initNewEntryClaimsWithOpts(e, claimObserveOpts{})
 }
 
-func initNewEntryClaimsWithObs(e *entry.Entry, explicitObs []entry.ClaimObs) []entry.ClaimObs {
+func initNewEntryClaimsWithOpts(e *entry.Entry, opts claimObserveOpts) []entry.ClaimObs {
 	if e == nil || len(e.Evidence) == 0 {
 		return nil
 	}
@@ -219,10 +229,23 @@ func initNewEntryClaimsWithObs(e *entry.Entry, explicitObs []entry.ClaimObs) []e
 		e.Claims.SetSeen(e.Evidence)
 		return nil
 	}
-	obsList := explicitObs
+	var obsList []entry.ClaimObs
 	rejected := false
-	if len(obsList) == 0 {
+	suppressedByAuthRead := false
+	if opts.hasExplicitObs {
+		obsList = opts.explicitObs
+		if len(obsList) == 0 {
+			suppressedByAuthRead = true
+		}
+	} else {
 		obsList, rejected = buildClaimObservations(e)
+		if !rejected && len(obsList) > 0 && len(opts.authEpochs) > 0 {
+			filtered := store.FilterClaimObsForAuthoritativeRead(obsList, opts.authEpochs, opts.baseForgetEpoch)
+			if len(filtered) == 0 {
+				suppressedByAuthRead = true
+			}
+			obsList = filtered
+		}
 	}
 	if rejected {
 		c := entry.NewClaims()
@@ -231,6 +254,11 @@ func initNewEntryClaimsWithObs(e *entry.Entry, explicitObs []entry.ClaimObs) []e
 		return nil
 	}
 	if len(obsList) == 0 {
+		if suppressedByAuthRead {
+			c := entry.NewClaims()
+			c.SetSeen(e.Evidence)
+			e.Claims = c
+		}
 		return nil
 	}
 	c := entry.NewClaims()
@@ -246,7 +274,8 @@ func initNewEntryClaimsWithObs(e *entry.Entry, explicitObs []entry.ClaimObs) []e
 // BEFORE old.Evidence, old.Scopes, or old.Count are modified. When an
 // authoritative re-read pass is active and old was just frozen from legacy
 // fields, any (unit, day) already marked forgotten in this round is removed
-// from the freshly frozen legacy group before inserting new sightings.
+// from the freshly frozen legacy group and the frozen store is registered in
+// the pass index so later units in the same round also find it.
 // skip=true means old holds an unknown future version and must never be rewritten.
 func prepareHostClaimsForMutation(old *entry.Entry, reread *claimsRereadPass) (base *entry.Claims, froze bool, skip bool) {
 	if old == nil {
@@ -263,7 +292,8 @@ func prepareHostClaimsForMutation(old *entry.Entry, reread *claimsRereadPass) (b
 		return nil, false, false
 	}
 	if reread != nil {
-		reread.ForgetMarkedInClaims(lc)
+		reread.ForgetMarkedInClaims(old.ID, lc)
+		reread.RegisterFrozen(old.ID, lc)
 	}
 	return lc, true, false
 }
@@ -272,15 +302,15 @@ func prepareHostClaimsForMutation(old *entry.Entry, reread *claimsRereadPass) (b
 // old.Evidence has been updated/trimmed, updates Seen, installs old.Claims,
 // and returns the EventPatch payload (either incremental cl_obs or full cl_set).
 func finishSightingClaims(old, incoming *entry.Entry, base *entry.Claims, froze bool) (clObs []entry.ClaimObs, clSet *entry.Claims) {
-	clObs, clSet, _ = finishSightingClaimsWithObs(old, incoming, base, froze, nil, nil)
+	clObs, clSet, _ = finishSightingClaimsWithOpts(old, incoming, base, froze, claimObserveOpts{}, nil)
 	return clObs, clSet
 }
 
-// finishSightingClaimsWithObs applies explicitObs (when supplied, e.g. from a
+// finishSightingClaimsWithOpts applies explicitObs (when supplied, e.g. from a
 // LiveDelta fast-path event) or observations derived from deltaEv / incoming
 // onto base. It never unions incoming.Claims whole-cloth so stale fast-path
 // snapshots cannot resurrect overwritten or forgotten groups.
-func finishSightingClaimsWithObs(old, incoming *entry.Entry, base *entry.Claims, froze bool, explicitObs []entry.ClaimObs, deltaEv []entry.Evidence) (clObs []entry.ClaimObs, clSet *entry.Claims, rawObs []entry.ClaimObs) {
+func finishSightingClaimsWithOpts(old, incoming *entry.Entry, base *entry.Claims, froze bool, opts claimObserveOpts, deltaEv []entry.Evidence) (clObs []entry.ClaimObs, clSet *entry.Claims, rawObs []entry.ClaimObs) {
 	if old == nil || incoming == nil {
 		return nil, nil, nil
 	}
@@ -295,13 +325,31 @@ func finishSightingClaimsWithObs(old, incoming *entry.Entry, base *entry.Claims,
 
 	var obsList []entry.ClaimObs
 	rejected := false
+	suppressedByAuthRead := false
 	switch {
-	case len(explicitObs) > 0:
-		obsList = explicitObs
+	case opts.hasExplicitObs:
+		obsList = opts.explicitObs
+		if len(obsList) == 0 {
+			suppressedByAuthRead = true
+		}
 	case deltaEv != nil:
 		obsList, rejected = buildClaimObservationsForEvidence(incoming, deltaEv)
+		if !rejected && len(obsList) > 0 && len(opts.authEpochs) > 0 {
+			filtered := store.FilterClaimObsForAuthoritativeRead(obsList, opts.authEpochs, opts.baseForgetEpoch)
+			if len(filtered) == 0 {
+				suppressedByAuthRead = true
+			}
+			obsList = filtered
+		}
 	default:
 		obsList, rejected = buildClaimObservations(incoming)
+		if !rejected && len(obsList) > 0 && len(opts.authEpochs) > 0 {
+			filtered := store.FilterClaimObsForAuthoritativeRead(obsList, opts.authEpochs, opts.baseForgetEpoch)
+			if len(filtered) == 0 {
+				suppressedByAuthRead = true
+			}
+			obsList = filtered
+		}
 	}
 	if rejected {
 		if base == nil {
@@ -314,6 +362,11 @@ func finishSightingClaimsWithObs(old, incoming *entry.Entry, base *entry.Claims,
 	if len(obsList) == 0 {
 		if !froze && old.Claims != nil && old.Claims.V >= 1 && old.Claims.V <= entry.ClaimsVersion {
 			old.Claims.SetSeen(old.Evidence)
+			return nil, old.Claims.Clone(), nil
+		}
+		if suppressedByAuthRead && base != nil && base.V >= 1 && base.V <= entry.ClaimsVersion {
+			base.SetSeen(old.Evidence)
+			old.Claims = base
 			return nil, old.Claims.Clone(), nil
 		}
 		return nil, nil, nil
@@ -340,7 +393,7 @@ func finishSightingClaimsWithObs(old, incoming *entry.Entry, base *entry.Claims,
 // mergeClaimsForEntryMerge unions from's Claims into into's pre-captured base
 // during Curator.Merge. Member-only classes with neither Claims nor Evidence
 // remain Claims=nil.
-func mergeClaimsForEntryMerge(into, from *entry.Entry, intoBase *entry.Claims, intoFroze, intoSkip bool) *entry.Claims {
+func mergeClaimsForEntryMerge(into, from *entry.Entry, intoBase *entry.Claims, intoFroze, intoSkip bool, reread *claimsRereadPass) *entry.Claims {
 	if into == nil || from == nil || intoSkip {
 		return nil
 	}
@@ -352,6 +405,9 @@ func mergeClaimsForEntryMerge(into, from *entry.Entry, intoBase *entry.Claims, i
 		fromClaims = from.Claims
 	} else if len(from.Evidence) > 0 {
 		if lc, err := entry.LegacyClaims(from, entry.ClaimBirthChannel(from)); err == nil {
+			if reread != nil {
+				reread.ForgetMarkedInClaims(into.ID, lc)
+			}
 			fromClaims = lc
 		}
 	}
@@ -380,6 +436,9 @@ func mergeClaimsForEntryMerge(into, from *entry.Entry, intoBase *entry.Claims, i
 	}
 	merged.SetSeen(into.Evidence)
 	into.Claims = merged
+	if reread != nil {
+		reread.RegisterFrozen(into.ID, merged)
+	}
 	return into.Claims.Clone()
 }
 
@@ -387,10 +446,10 @@ func mergeClaimsForEntryMerge(into, from *entry.Entry, intoBase *entry.Claims, i
 // to an expired-retired entry without reviving it (Status, ValidTo, Scopes,
 // Flags, and Leverage remain unchanged).
 func (c *Curator) recordExpiredRetiredSighting(old, incoming *entry.Entry, now, run string) {
-	c.recordExpiredRetiredSightingWithObs(old, incoming, now, run, nil, false)
+	c.recordExpiredRetiredSightingWithOpts(old, incoming, now, run, claimObserveOpts{})
 }
 
-func (c *Curator) recordExpiredRetiredSightingWithObs(old, incoming *entry.Entry, now, run string, explicitObs []entry.ClaimObs, deltaOnly bool) {
+func (c *Curator) recordExpiredRetiredSightingWithOpts(old, incoming *entry.Entry, now, run string, opts claimObserveOpts) {
 	base, froze, skip := prepareHostClaimsForMutation(old, c.claimsReread)
 
 	prevEvLen := len(old.Evidence)
@@ -401,7 +460,7 @@ func (c *Curator) recordExpiredRetiredSightingWithObs(old, incoming *entry.Entry
 		lines[fmt.Sprintf("%s@%s#%d#%d", ev.Ref, ev.Day, ev.N, ev.Seq)] = true
 	}
 	var deltaEv []entry.Evidence
-	if deltaOnly {
+	if opts.deltaOnly && !opts.hasExplicitObs {
 		deltaEv = []entry.Evidence{}
 	}
 	for _, ev := range incoming.Evidence {
@@ -409,7 +468,7 @@ func (c *Curator) recordExpiredRetiredSightingWithObs(old, incoming *entry.Entry
 		if !lines[k] {
 			lines[k] = true
 			old.Evidence = append(old.Evidence, ev)
-			if deltaOnly {
+			if opts.deltaOnly && !opts.hasExplicitObs {
 				deltaEv = append(deltaEv, ev)
 			}
 		}
@@ -428,7 +487,7 @@ func (c *Curator) recordExpiredRetiredSightingWithObs(old, incoming *entry.Entry
 		patch.EvSet = slices.Clone(old.Evidence)
 	}
 	if !skip {
-		patch.ClObs, patch.ClSet, _ = finishSightingClaimsWithObs(old, incoming, base, froze, explicitObs, deltaEv)
+		patch.ClObs, patch.ClSet, _ = finishSightingClaimsWithOpts(old, incoming, base, froze, opts, deltaEv)
 	}
 	if old.Count != prevCount {
 		patch.Count = entry.IntPtr(old.Count)
@@ -504,6 +563,46 @@ func (b *curatorClaimsBank) AfterForget(id, unit, day string, cl *entry.Claims) 
 	return nil
 }
 
+func (b *curatorClaimsBank) RestoreBackup(id string, slice *entry.Claims) error {
+	if slice == nil {
+		return nil
+	}
+	s := b.c.St.S
+	if s.Entries[id] == nil && b.c.St.HasColdTier() && !b.c.St.ColdLoaded() {
+		if _, err := b.c.St.FaultInBatch(map[string]bool{id: true}); err != nil {
+			return err
+		}
+		if e := s.Entries[id]; e != nil {
+			store.InternEntry(e)
+		}
+	}
+	if s.Entries[id] == nil {
+		return nil
+	}
+	e := b.c.mutateEntry(id)
+	if e == nil || e.Deleted {
+		return nil
+	}
+	if e.Claims == nil {
+		e.Claims = slice.Clone()
+	} else {
+		if e.Claims.V < 1 || e.Claims.V > entry.ClaimsVersion {
+			return nil
+		}
+		merged, err := entry.MergeClaims(e.Claims, slice)
+		if err != nil {
+			return err
+		}
+		e.Claims = merged
+	}
+	e.Claims.SetSeen(e.Evidence)
+	b.c.commitPatch(entry.EvObserve, e, "", "claims reread restore partial refusal", b.runID, &entry.EventPatch{
+		ClSet:       e.Claims.Clone(),
+		KeepUpdated: true,
+	})
+	return nil
+}
+
 func (c *Curator) beginDailyClaimsReread(day, prompt, ruleset, runID string) {
 	if c == nil || c.St == nil || c.St.S == nil {
 		return
@@ -524,6 +623,7 @@ func (c *Curator) beginRevalidateClaimsReread(ruleset, runID string) {
 	}
 	roundKey := claimsRevalidateRoundKey(ruleset)
 	claimsRereadClearPrefix(c.St.S, "revalidate:")
+	claimsRereadBackupClearPrefix(c.St.S, "revalidate:")
 	pass, err := newClaimsRereadPass(c.St.S, roundKey, "", &curatorClaimsBank{c: c, runID: runID})
 	if err != nil {
 		c.logf("claims reread init (revalidate): %v", err)
@@ -536,9 +636,28 @@ func (c *Curator) forgetClaimsForUnitDayOnce(unit, day string) {
 	if c == nil || c.claimsReread == nil {
 		return
 	}
-	if _, _, err := c.claimsReread.ForgetUnitDayOnce(unit, day); err != nil {
+	didForget, _, err := c.claimsReread.ForgetUnitDayOnce(unit, day)
+	if err != nil {
 		c.logf("claims reread forget (%s, %s): %v", unit, day, err)
+		return
 	}
+	if didForget {
+		c.claimsReread.roundEpoch = c.recordAuthoritativeReadEpochLocked(unit, day, c.claimsReread.roundEpoch)
+	}
+}
+
+func (c *Curator) finishUnitClaimsReread(unit, day string, hadRefusal bool) {
+	if c == nil || c.claimsReread == nil {
+		return
+	}
+	if hadRefusal {
+		if err := c.claimsReread.RestorePartialRefusal(unit, day); err != nil {
+			c.logf("claims reread restore (%s, %s): %v", unit, day, err)
+		}
+		c.clearAuthoritativeReadEpochLocked(unit, day)
+		return
+	}
+	c.claimsReread.CommitUnit(unit, day)
 }
 
 // forgetDroppedUnitsClaimsReread forgets prior per-group claims for units
@@ -553,6 +672,7 @@ func (c *Curator) forgetDroppedUnitsClaimsReread(day string, decisions []triage.
 	for _, d := range decisions {
 		if d.Action == triage.Drop && strings.TrimSpace(d.Chat) != "" {
 			c.forgetClaimsForUnitDayOnce(d.Chat, day)
+			c.claimsReread.CommitUnit(d.Chat, day)
 		}
 	}
 }
@@ -590,9 +710,14 @@ func (c *Curator) releaseClaimsReread() {
 // for the newly added proposalUnit evidence row(s) after a confirmation proposal.
 // When the host entry already carried prior evidence or Count before confirmation,
 // base was frozen from its pre-mutation fields so existing sightings stay in
-// their own groups rather than being re-observed under the confirmed fields.
-func updateEntryClaimsAfterProposalEvidence(e *entry.Entry, proposalUnit string, base *entry.Claims, skip bool) {
+// their own groups rather than being re-observed under the confirmed fields. If
+// freezing a host with prior history failed (out-of-domain legacy date, base==nil),
+// e.Claims remains nil so legacy fallback stays intact.
+func updateEntryClaimsAfterProposalEvidence(e *entry.Entry, proposalUnit string, base *entry.Claims, hadPrior, skip bool) {
 	if skip || e == nil || len(e.Evidence) == 0 {
+		return
+	}
+	if base == nil && hadPrior {
 		return
 	}
 	unitEv := filterEvidenceByUnit(e.Evidence, proposalUnit)

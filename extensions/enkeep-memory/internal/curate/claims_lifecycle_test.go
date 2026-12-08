@@ -68,7 +68,8 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 		t.Fatal("explicit global persona confirmed seed must read as unlimited (LegacyDefaultGlobal=false)")
 	}
 
-	// 3. External-platform seed records raw d=true from its Who=self row and preserves seed/oldnotebook RK.
+	// 3. External-platform seed records raw d=true from its Who=self row and preserves seed/oldnotebook RK,
+	//    while reading conservatively as unknown (LegacyDefaultGlobal=true).
 	eExternal := seedNew("oldnotebook", itPersonaGlobal, entry.Interaction, scGlobal, nil, entry.SeedTrustUserConfirmed, "", now, today)
 	gExt := eExternal.Claims.G[0]
 	if gExt.K.Ss != entry.ClaimStated || gExt.K.B != entry.ClaimBornSeedConfirmed || !gExt.K.D {
@@ -76,6 +77,9 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 	}
 	if len(gExt.P) != 1 || gExt.P[0].RK != "seed/oldnotebook" {
 		t.Fatalf("external seed coord RK = %+v, want seed/oldnotebook", gExt.P)
+	}
+	if !settle.ClaimGroupLegacyDefaultGlobal(gExt) {
+		t.Fatal("external-platform confirmed seed must read as unknown (LegacyDefaultGlobal=true)")
 	}
 
 	// 4. Legacy seed (Claims==nil, empty vs global indistinguishable) freezes as ss=legacy -> stays unknown.
@@ -791,5 +795,407 @@ func TestClaimsMemberBackedBehaviorClassCountTracksSurvivingMembers(t *testing.T
 	gotCls := c.St.S.Entries[cls.ID]
 	if gotCls == nil || gotCls.Count != 1 || len(gotCls.Members) != 1 {
 		t.Fatalf("member-backed Behavior class should recount to 1 surviving member, got count=%d members=%v", gotCls.Count, gotCls.Members)
+	}
+}
+
+func TestClaimsLiveDeltaFastBaseEpochUsesSnapshotNotInMemory(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Live = &Live{}
+	c.Now = func() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
+
+	c.St.Lock()
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	orchardEntry := synthGardenObsEntry("prune orchard cherry suckers in spring", "chats/orchard-race", "2026-12-07", sc, false, nil)
+	orchardID := c.Observe(orchardEntry, "r1")
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	snapEntry := c.St.S.Entries[orchardID].Clone()
+	c.St.Unlock()
+
+	// Simulate ForgetSources in progress: in-memory forget epoch bumped BEFORE Publish,
+	// while the published snapshot still predates the forget (ForgetEpoch == 0).
+	c.recordForgetSourcesInMemory([]string{"orchard"}, c.St.S.ForgetEpoch)
+	c.St.Lock()
+	delete(c.St.S.Entries, orchardID)
+	c.St.Unlock()
+
+	base := c.snapshotForFast()
+	if base.ForgetEpoch != 0 {
+		t.Fatalf("snapshotForFast().ForgetEpoch = %d, want 0 (pre-forget published snapshot)", base.ForgetEpoch)
+	}
+
+	staleObs, rejected := buildClaimObservations(snapEntry)
+	if rejected || len(staleObs) != 1 {
+		t.Fatalf("unexpected staleObs: len=%d rejected=%v", len(staleObs), rejected)
+	}
+	if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:            store.LiveDeltaFastObserve,
+		At:              "2026-12-07T12:00:00Z",
+		Day:             "2026-12-07",
+		RunID:           "fast-in-forget-window",
+		Entry:           snapEntry,
+		BaseForgetEpoch: base.ForgetEpoch,
+		ClaimObs:        staleObs,
+	}); err != nil {
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta: %v", err)
+	}
+	if c.St.S.Entries[orchardID] != nil {
+		t.Fatalf("forgotten orchard entry resurrected when base epoch used snapshot: %+v", c.St.S.Entries[orchardID])
+	}
+}
+
+func TestClaimsLiveDeltaStaleFastEventAfterAuthoritativeReadMidRoundAndPostRound(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Live = &Live{}
+	c.Now = func() time.Time { return time.Date(2026, 12, 6, 23, 55, 0, 0, time.UTC) }
+
+	unitRef := "chats/kitchen-race"
+	day := "2026-12-06"
+	text := "preheat stoneware baking sheet before loading loaves"
+	scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
+	scBakehouse := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
+	scHerbBed := []entry.Scope{{Kind: entry.ScopeProject, Name: "HerbBed"}}
+
+	// Publish initial pre-nightly snapshot (ForgetEpoch == 0).
+	c.St.Lock()
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	preSnap := c.snapshotForFast()
+	if preSnap.ForgetEpoch != 0 {
+		t.Fatalf("pre-nightly snapshot ForgetEpoch = %d, want 0", preSnap.ForgetEpoch)
+	}
+
+	makeFastEvent := func(runID string, lineN int, scopes []entry.Scope, baseEpoch uint64) store.LiveDeltaEvent {
+		e := synthGardenObsEntry(text, unitRef, day, scopes, false, nil)
+		e.Evidence[0].N = lineN
+		e.ID = EntryID(e.Facet, e.Grain, e.Text, e.Person)
+		obs, rejected := buildClaimObservations(e)
+		if rejected || len(obs) != 1 {
+			t.Fatalf("buildClaimObservations(%s): len=%d rejected=%v", runID, len(obs), rejected)
+		}
+		return store.LiveDeltaEvent{
+			Kind:            store.LiveDeltaFastObserve,
+			At:              "2026-12-06T23:55:00Z",
+			Day:             day,
+			RunID:           runID,
+			Entry:           e,
+			BaseForgetEpoch: baseEpoch,
+			ClaimObs:        obs,
+		}
+	}
+
+	// Two in-flight fast events snapshotted BEFORE the nightly authoritative read (BaseForgetEpoch == 0).
+	evMid := makeFastEvent("fast-inflight-mid", 11, scPantry, preSnap.ForgetEpoch)
+	evPost := makeFastEvent("fast-inflight-post", 12, scPantry, preSnap.ForgetEpoch)
+
+	// Authoritative nightly pass reads (unitRef, day) and writes authoritative scope Bakehouse (k2).
+	c.St.Lock()
+	c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-2026-12-06")
+	c.forgetClaimsForUnitDayOnce(unitRef, day)
+	nightlyEntry := synthGardenObsEntry(text, unitRef, day, scBakehouse, false, nil)
+	nightlyEntry.Evidence[0].N = 1
+	id := c.Observe(nightlyEntry, "daily-2026-12-06")
+	if id == "" {
+		c.St.Unlock()
+		t.Fatal("nightly Observe failed")
+	}
+
+	// Case 1 (Mid-round landing): in-flight fast event arrives before round closes and drains mid-round.
+	if _, _, err := c.St.LiveDelta().Append(evMid); err != nil {
+		c.St.Unlock()
+		t.Fatalf("Append evMid: %v", err)
+	}
+	midSeq, _, err := c.drainLiveDeltaKeepEpochsLocked()
+	if err != nil {
+		c.St.Unlock()
+		t.Fatalf("mid-round drain: %v", err)
+	}
+	gotMid := c.St.S.Entries[id]
+	if ok, why := gotMid.Claims.ReadableFor(gotMid.Evidence); !ok {
+		c.St.Unlock()
+		t.Fatalf("mid-round Claims not readable: %s", why)
+	}
+	if len(gotMid.Claims.G) != 1 || gotMid.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		c.St.Unlock()
+		t.Fatalf("mid-round stale fast event must not insert Pantry group; got %+v", gotMid.Claims.G)
+	}
+	hasLine11 := false
+	for _, ev := range gotMid.Evidence {
+		if ev.N == 11 {
+			hasLine11 = true
+		}
+	}
+	if !hasLine11 {
+		c.St.Unlock()
+		t.Fatalf("mid-round stale fast event evidence row (N=11) must still be retained: %+v", gotMid.Evidence)
+	}
+	if c.St.S.AuthoritativeReadEpochs[claimRereadToken(unitRef, day)] == 0 {
+		c.St.Unlock()
+		t.Fatal("AuthoritativeReadEpochs must stay populated until Publish")
+	}
+
+	// Close round, persist, publish snapshot (ForgetEpoch == 1), and truncate evMid.
+	c.finishClaimsReread()
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	if err := c.truncateLiveDeltaAfterPublish(midSeq); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.St.Unlock()
+
+	if snap := c.Live.Snapshot(); snap == nil || snap.State == nil || snap.State.ForgetEpoch != 1 {
+		t.Fatalf("published snapshot ForgetEpoch = %+v, want 1", snap)
+	}
+
+	// Case 2 (Post-round landing): in-flight fast event (BaseForgetEpoch == 0) lands AFTER round closed.
+	if _, _, err := c.St.LiveDelta().Append(evPost); err != nil {
+		t.Fatalf("Append evPost: %v", err)
+	}
+	// Overlay view before drain must ALSO suppress stale k1 while retaining N=12 evidence.
+	overlaid, _, _ := c.EffectiveState(c.Live.Snapshot().State)
+	ovEntry := overlaid.Entries[id]
+	if ovEntry == nil || ovEntry.Claims == nil || len(ovEntry.Claims.G) != 1 || ovEntry.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		t.Fatalf("post-round overlay must suppress stale Pantry group; got %+v", ovEntry)
+	}
+	if ok, why := ovEntry.Claims.ReadableFor(ovEntry.Evidence); !ok {
+		t.Fatalf("post-round overlay Claims not readable: %s", why)
+	}
+	hasOverlay12 := false
+	for _, ev := range ovEntry.Evidence {
+		if ev.N == 12 {
+			hasOverlay12 = true
+		}
+	}
+	if !hasOverlay12 {
+		t.Fatalf("post-round overlay must keep evidence line N=12: %+v", ovEntry.Evidence)
+	}
+
+	// Drain via ReplayLiveDelta: must suppress k1, keep N=12 evidence, and clear AuthoritativeReadEpochs once quiescent.
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta post-round: %v", err)
+	}
+	gotPost := c.St.S.Entries[id]
+	if ok, why := gotPost.Claims.ReadableFor(gotPost.Evidence); !ok {
+		t.Fatalf("post-round primary Claims not readable: %s", why)
+	}
+	if len(gotPost.Claims.G) != 1 || gotPost.Claims.G[0].K.Sc[0].N != "bakehouse" {
+		t.Fatalf("post-round stale fast event must not insert Pantry group; got %+v", gotPost.Claims.G)
+	}
+	hasPrimary12 := false
+	for _, ev := range gotPost.Evidence {
+		if ev.N == 12 {
+			hasPrimary12 = true
+		}
+	}
+	if !hasPrimary12 {
+		t.Fatalf("post-round drain must keep evidence line N=12: %+v", gotPost.Evidence)
+	}
+	if len(c.St.S.AuthoritativeReadEpochs) != 0 {
+		t.Fatalf("AuthoritativeReadEpochs must clear once quiescent, got %+v", c.St.S.AuthoritativeReadEpochs)
+	}
+	if c.St.S.ForgetEpoch != 1 {
+		t.Fatalf("ForgetEpoch must remain monotonic (1), got %d", c.St.S.ForgetEpoch)
+	}
+	rawState, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawState), `"authoritative_read_epochs"`) {
+		t.Fatalf("quiescent state.json must omit authoritative_read_epochs: %s", rawState)
+	}
+
+	// Case 3: A fresh fast event snapshotted AFTER Publish (BaseForgetEpoch == 1) is accepted normally.
+	postSnap := c.snapshotForFast()
+	if postSnap.ForgetEpoch != 1 {
+		t.Fatalf("post-publish snapshot ForgetEpoch = %d, want 1", postSnap.ForgetEpoch)
+	}
+	evFresh := makeFastEvent("fast-after-publish", 13, scHerbBed, postSnap.ForgetEpoch)
+	if _, _, err := c.St.LiveDelta().Append(evFresh); err != nil {
+		t.Fatalf("Append evFresh: %v", err)
+	}
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta evFresh: %v", err)
+	}
+	gotFresh := c.St.S.Entries[id]
+	sawHerb := false
+	for _, g := range gotFresh.Claims.G {
+		if len(g.K.Sc) == 1 && g.K.Sc[0].N == "herbbed" {
+			sawHerb = true
+		}
+	}
+	if !sawHerb {
+		t.Fatalf("fresh post-publish fast event (BaseForgetEpoch==1) must be accepted, got %+v", gotFresh.Claims.G)
+	}
+}
+
+func TestClaimsOutOfDomainLegacyHostPreservesNilOnSeedAndProposal(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	// 1. Seed host with prior evidence and an out-of-domain legacy ValidTo date:
+	//    prepareHostClaimsForMutation fails LegacyClaims (base==nil), so updateSeed must keep Claims==nil.
+	seedHost := &entry.Entry{
+		ID:      "e-seed-bad-legacy-date",
+		Facet:   entry.Interaction,
+		Grain:   entry.Class,
+		Text:    "cover rose roots with straw mulch",
+		Scopes:  []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}},
+		ValidTo: "next-quarter",
+		Status:  entry.Stable,
+		Origin:  entry.Seed,
+		Count:   2,
+		Seed:    &entry.SeedInfo{Source: "persona", ID: "s-bad-date", Kind: "rule"},
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/garden-prior", Day: "2026-12-01", N: 1, Who: entry.WhoSelf, Role: "user"},
+			{Source: "seed", Ref: "seed/persona/s-bad-date", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Authority: entry.AuthUserConfirmedSeed},
+		},
+	}
+	c.St.S.Entries[seedHost.ID] = seedHost
+	scGlobal, _ := seedScopes("global")
+	c.updateSeed(seedHost, SeedItem{
+		ID:        "s-bad-date",
+		Kind:      "rule",
+		Text:      "cover rose roots with straw mulch before frost",
+		Scope:     "global",
+		Confirmed: "2026-12-06",
+	}, scGlobal, nil, entry.SeedTrustUserConfirmed, "2026-12-06T09:00:00Z", "2026-12-06")
+	if seedHost.Claims != nil {
+		t.Fatalf("updateSeed on unfrozen host with out-of-domain legacy date must keep Claims==nil, got %+v", seedHost.Claims)
+	}
+
+	// 2. Proposal host with prior Count > 0 and an out-of-domain legacy ValidTo date:
+	//    confirmation must also keep Claims==nil rather than creating a partial proposal-only store.
+	propHost := &entry.Entry{
+		ID:      "e-prop-bad-legacy-date",
+		Facet:   entry.Persona,
+		Grain:   entry.Class,
+		Text:    "keep copper watering cans in the shed",
+		Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
+		ValidTo: "someday-later",
+		Status:  entry.Candidate,
+		Origin:  entry.Seed,
+		Count:   2,
+		Seed:    &entry.SeedInfo{Source: "persona", ID: "p-bad-date", Kind: "fact"},
+	}
+	c.St.S.Entries[propHost.ID] = propHost
+	if err := c.applyHighLeverage(&store.Proposal{ID: "P-bad", Kind: "portrait_fact"}, Change{EntryID: propHost.ID}, "r-bad", false); err != nil {
+		t.Fatalf("applyHighLeverage: %v", err)
+	}
+	if propHost.Claims != nil {
+		t.Fatalf("proposal confirmation on unfrozen host with out-of-domain legacy date must keep Claims==nil, got %+v", propHost.Claims)
+	}
+}
+
+func TestClaimsZeroHitForgetSourcesWithPendingLiveDeltaDoesNotPersistForgetEpoch(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Now = func() time.Time { return time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC) }
+
+	c.St.Lock()
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "ReadingRoom"}}
+	libEntry := synthGardenObsEntry("shelve botanical atlases flat", "chats/library-keep-01", "2026-12-07", sc, false, nil)
+	libID := c.Observe(libEntry, "r1")
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.St.Unlock()
+
+	// Append an unrelated pending LiveDelta event for library so drainSeq > 0 during ForgetSources.
+	pendingEvEntry := synthGardenObsEntry("shelve botanical atlases flat", "chats/library-keep-02", "2026-12-07", sc, false, nil)
+	pendingEvEntry.ID = libID
+	obs, rejected := buildClaimObservations(pendingEvEntry)
+	if rejected || len(obs) != 1 {
+		t.Fatalf("unexpected pending obs: len=%d rejected=%v", len(obs), rejected)
+	}
+	if _, _, err := c.St.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:            store.LiveDeltaFastObserve,
+		At:              "2026-12-07T13:00:00Z",
+		Day:             "2026-12-07",
+		RunID:           "fast-unrelated",
+		Entry:           pendingEvEntry,
+		BaseForgetEpoch: 0,
+		ClaimObs:        obs,
+	}); err != nil {
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+
+	// Zero-hit ForgetSources for an absent prefix must still drain the unrelated live-delta event
+	// without persisting ForgetEpoch or ForgottenSources to state.json.
+	removed, err := c.ForgetSources([]string{"absent-orchard"})
+	if err != nil {
+		t.Fatalf("ForgetSources(absent-orchard): %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+	if c.St.S.ForgetEpoch != 0 || len(c.St.S.ForgottenSources) != 0 {
+		t.Fatalf("zero-hit ForgetSources must not persist epoch/map, got epoch=%d map=%+v",
+			c.St.S.ForgetEpoch, c.St.S.ForgottenSources)
+	}
+	if !c.St.S.Entries[libID].Claims.HasUnit("chats/library-keep-02") {
+		t.Fatal("unrelated pending live-delta event should still be drained")
+	}
+	rawState, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawState), `"forget_epoch"`) || strings.Contains(string(rawState), `"forgotten_sources"`) {
+		t.Fatalf("zero-hit ForgetSources wrote forget epoch fields to state.json: %s", rawState)
+	}
+}
+
+func TestClaimsLiveDeltaClearEpochsDefersWhileFastMuHeld(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Live = &Live{}
+	c.St.Lock()
+	c.St.S.ForgetEpoch = 1
+	c.St.S.ForgottenSources = map[string]uint64{"orchard": 1}
+	c.St.S.AuthoritativeReadEpochs = map[string]uint64{"chats/kitchen@2026-12-06": 1}
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	// Hold fastMu to simulate an in-flight RunFast: ReplayLiveDelta must NOT clear either epoch table.
+	c.fastMu.Lock()
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		c.fastMu.Unlock()
+		t.Fatalf("ReplayLiveDelta while fastMu held: %v", err)
+	}
+	c.fastMu.Unlock()
+	if c.St.S.ForgottenSources["orchard"] != 1 || c.St.S.AuthoritativeReadEpochs["chats/kitchen@2026-12-06"] != 1 {
+		t.Fatalf("epoch tables must stay populated while fastMu is held, got forgotten=%+v auth=%+v",
+			c.St.S.ForgottenSources, c.St.S.AuthoritativeReadEpochs)
+	}
+
+	// Once fastMu is released and no pending events exist, ReplayLiveDelta clears both tables cleanly.
+	if _, err := c.ReplayLiveDelta(context.Background()); err != nil {
+		t.Fatalf("ReplayLiveDelta after fastMu released: %v", err)
+	}
+	if len(c.St.S.ForgottenSources) != 0 || len(c.St.S.AuthoritativeReadEpochs) != 0 {
+		t.Fatalf("epoch tables should clear once quiescent, got forgotten=%+v auth=%+v",
+			c.St.S.ForgottenSources, c.St.S.AuthoritativeReadEpochs)
+	}
+	if c.St.S.ForgetEpoch != 1 {
+		t.Fatalf("ForgetEpoch = %d, want 1", c.St.S.ForgetEpoch)
 	}
 }

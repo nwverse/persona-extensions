@@ -83,6 +83,105 @@ func claimsRereadMark(st *store.State, roundKey, unit, day string) {
 	st.ClaimsReread[roundKey] = toks
 }
 
+func claimsRereadUnmark(st *store.State, roundKey, unit, day string) {
+	if st == nil || roundKey == "" || len(st.ClaimsReread) == 0 {
+		return
+	}
+	toks := st.ClaimsReread[roundKey]
+	if len(toks) == 0 {
+		return
+	}
+	tok := claimRereadToken(unit, day)
+	i := sort.SearchStrings(toks, tok)
+	if i >= len(toks) || toks[i] != tok {
+		return
+	}
+	toks = append(toks[:i], toks[i+1:]...)
+	if len(toks) == 0 {
+		delete(st.ClaimsReread, roundKey)
+		if len(st.ClaimsReread) == 0 {
+			st.ClaimsReread = nil
+		}
+		return
+	}
+	st.ClaimsReread[roundKey] = toks
+}
+
+func claimsRereadBackupPut(st *store.State, roundKey, unit, day, id string, slice *entry.Claims) {
+	if st == nil || roundKey == "" || id == "" || slice == nil {
+		return
+	}
+	tok := claimRereadToken(unit, day)
+	if st.ClaimsRereadBackups == nil {
+		st.ClaimsRereadBackups = map[string]map[string]map[string]*entry.Claims{}
+	}
+	byTok := st.ClaimsRereadBackups[roundKey]
+	if byTok == nil {
+		byTok = map[string]map[string]*entry.Claims{}
+		st.ClaimsRereadBackups[roundKey] = byTok
+	}
+	byID := byTok[tok]
+	if byID == nil {
+		byID = map[string]*entry.Claims{}
+		byTok[tok] = byID
+	}
+	if _, exists := byID[id]; !exists {
+		byID[id] = slice.Clone()
+	}
+}
+
+func claimsRereadBackupTake(st *store.State, roundKey, unit, day string) map[string]*entry.Claims {
+	if st == nil || roundKey == "" || len(st.ClaimsRereadBackups) == 0 {
+		return nil
+	}
+	byTok := st.ClaimsRereadBackups[roundKey]
+	if len(byTok) == 0 {
+		return nil
+	}
+	tok := claimRereadToken(unit, day)
+	byID := byTok[tok]
+	delete(byTok, tok)
+	if len(byTok) == 0 {
+		delete(st.ClaimsRereadBackups, roundKey)
+		if len(st.ClaimsRereadBackups) == 0 {
+			st.ClaimsRereadBackups = nil
+		}
+	}
+	return byID
+}
+
+func claimsRereadBackupDelete(st *store.State, roundKey, unit, day string) {
+	_ = claimsRereadBackupTake(st, roundKey, unit, day)
+}
+
+func claimsRereadBackupClear(st *store.State, roundKey string) {
+	if st == nil || len(st.ClaimsRereadBackups) == 0 {
+		return
+	}
+	delete(st.ClaimsRereadBackups, roundKey)
+	if len(st.ClaimsRereadBackups) == 0 {
+		st.ClaimsRereadBackups = nil
+	}
+}
+
+func claimsRereadBackupClearDay(st *store.State, day string) {
+	claimsRereadBackupClearPrefix(st, "daily:"+claimRereadDay(day)+":")
+}
+
+func claimsRereadBackupClearPrefix(st *store.State, prefix string) {
+	if st == nil || len(st.ClaimsRereadBackups) == 0 {
+		return
+	}
+	for k := range st.ClaimsRereadBackups {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.ClaimsRereadBackups, k)
+		}
+	}
+	if len(st.ClaimsRereadBackups) == 0 {
+		st.ClaimsRereadBackups = nil
+	}
+}
+
 func claimsRereadClear(st *store.State, roundKey string) {
 	if st == nil || len(st.ClaimsReread) == 0 {
 		return
@@ -220,6 +319,9 @@ type claimsBank interface {
 	LoadClaims(id string) (*entry.Claims, error)
 	// AfterForget runs immediately after ForgetDay mutates entry id's Claims.
 	AfterForget(id, unit, day string, c *entry.Claims) error
+	// RestoreBackup merges a backed-up pre-forget Claims slice back into entry id
+	// when a multi-part unit encounters a partial model refusal.
+	RestoreBackup(id string, slice *entry.Claims) error
 }
 
 // claimsRereadPass enforces the authoritative day re-read contract for one pass:
@@ -231,11 +333,12 @@ type claimsBank interface {
 //  4. Locate every entry holding (unit, day), including entries omitted by the
 //     new extraction and entries sitting in the cold tier.
 type claimsRereadPass struct {
-	st        *store.State
-	roundKey  string
-	targetDay string // when non-empty, idx contains only entries touching targetDay
-	bank      claimsBank
-	idx       *claimUnitIndex
+	st         *store.State
+	roundKey   string
+	targetDay  string // when non-empty, idx contains only entries touching targetDay
+	bank       claimsBank
+	idx        *claimUnitIndex
+	roundEpoch uint64
 }
 
 func newClaimsRereadPass(st *store.State, roundKey, targetDay string, bank claimsBank) (*claimsRereadPass, error) {
@@ -307,6 +410,9 @@ func (p *claimsRereadPass) ForgetUnitDayOnce(unit, day string) (didForget bool, 
 		if c == nil || !c.HasUnitDay(unit, day) {
 			continue
 		}
+		if slice := entry.RestrictClaimsToUnitDay(c, unit, day); slice != nil {
+			claimsRereadBackupPut(p.st, p.roundKey, unit, day, id, slice)
+		}
 		changed, err := c.ForgetDay(unit, day)
 		if err != nil {
 			if errors.Is(err, entry.ErrClaimsVersion) {
@@ -339,8 +445,9 @@ func (p *claimsRereadPass) ForgetUnitDayOnce(unit, day string) (didForget bool, 
 // marked forgotten in this round that appears in cl. When a legacy entry
 // (Claims == nil) is frozen mid-round after ForgetUnitDayOnce already ran for
 // that (unit, day), this ensures the newly frozen legacy group does not retain
-// sightings already forgotten in the current authoritative pass.
-func (p *claimsRereadPass) ForgetMarkedInClaims(cl *entry.Claims) {
+// sightings already forgotten in the current authoritative pass, while backing
+// up the removed slice in case the unit later encounters a partial refusal.
+func (p *claimsRereadPass) ForgetMarkedInClaims(id string, cl *entry.Claims) {
 	if p == nil || p.st == nil || p.roundKey == "" || cl == nil {
 		return
 	}
@@ -353,8 +460,74 @@ func (p *claimsRereadPass) ForgetMarkedInClaims(cl *entry.Claims) {
 		if !ok || !cl.HasUnitDay(unit, day) {
 			continue
 		}
+		if slice := entry.RestrictClaimsToUnitDay(cl, unit, day); slice != nil {
+			claimsRereadBackupPut(p.st, p.roundKey, unit, day, id, slice)
+		}
 		_, _ = cl.ForgetDay(unit, day)
 	}
+}
+
+// RegisterFrozen indexes a mid-round frozen or merged Claims store so a later
+// ForgetUnitDayOnce in the same pass finds id even though id held Claims == nil
+// when the pass started.
+func (p *claimsRereadPass) RegisterFrozen(id string, cl *entry.Claims) {
+	if p == nil || p.idx == nil || id == "" || cl == nil {
+		return
+	}
+	if p.targetDay != "" {
+		p.idx.AddForDay(id, cl, p.targetDay)
+	} else {
+		p.idx.Add(id, cl)
+	}
+}
+
+// CommitUnit drops the temporary pre-forget backup for (unit, day) once all
+// parts of the unit have finished without a model refusal.
+func (p *claimsRereadPass) CommitUnit(unit, day string) {
+	if p == nil {
+		return
+	}
+	unit = strings.TrimSpace(unit)
+	day = claimRereadDay(day)
+	if unit == "" || !claimRereadValidDay(day) {
+		return
+	}
+	claimsRereadBackupDelete(p.st, p.roundKey, unit, day)
+}
+
+// RestorePartialRefusal merges all backed-up pre-forget claim slices for
+// (unit, day) back into their entries and clears the round's forgotten marker
+// for (unit, day) so partial model refusals never cause net claim loss and a
+// later full rerun performs forget-then-insert cleanly.
+func (p *claimsRereadPass) RestorePartialRefusal(unit, day string) error {
+	if p == nil || p.bank == nil {
+		return nil
+	}
+	unit = strings.TrimSpace(unit)
+	day = claimRereadDay(day)
+	if unit == "" || !claimRereadValidDay(day) {
+		return nil
+	}
+	backups := claimsRereadBackupTake(p.st, p.roundKey, unit, day)
+	if len(backups) > 0 {
+		ids := make([]string, 0, len(backups))
+		for id := range backups {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			slice := backups[id]
+			if slice == nil {
+				continue
+			}
+			if err := p.bank.RestoreBackup(id, slice); err != nil {
+				return err
+			}
+			p.RegisterFrozen(id, slice)
+		}
+	}
+	claimsRereadUnmark(p.st, p.roundKey, unit, day)
+	return nil
 }
 
 // RecordObserved updates the in-memory index after a new sighting is inserted
@@ -378,8 +551,10 @@ func (p *claimsRereadPass) Finish() {
 	}
 	if p.targetDay != "" && strings.HasPrefix(p.roundKey, "daily:") {
 		claimsRereadClearDay(p.st, p.targetDay)
+		claimsRereadBackupClearDay(p.st, p.targetDay)
 	} else {
 		claimsRereadClear(p.st, p.roundKey)
+		claimsRereadBackupClear(p.st, p.roundKey)
 	}
 	p.idx.Reset()
 }

@@ -217,9 +217,8 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	day := now.In(c.loc()).Format("2006-01-02")
 	nowRFC := now.UTC().Format(time.RFC3339)
 
-	preMemForgetEpoch := c.memForgetEpoch()
 	base := c.snapshotForFast()
-	baseForgetEpoch := max(preMemForgetEpoch, base.ForgetEpoch)
+	baseForgetEpoch := base.ForgetEpoch
 	effectiveSeen := maps.Clone(base.FastSeen)
 	if effectiveSeen == nil {
 		effectiveSeen = map[string]int{}
@@ -564,11 +563,14 @@ func (c *Curator) tryDrainFastRun(day string, run *store.Run, usage *bufferedUsa
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
+	prevForgotten := len(c.St.S.ForgottenSources)
+	prevAuth := len(c.St.S.AuthoritativeReadEpochs)
 	drainSeq, applied, err := c.drainLiveDeltaLocked()
 	if err != nil {
 		return err
 	}
-	dirty := applied > 0
+	clearedEpochs := len(c.St.S.ForgottenSources) < prevForgotten || len(c.St.S.AuthoritativeReadEpochs) < prevAuth
+	dirty := applied > 0 || clearedEpochs
 	if pruneStale && len(c.St.S.FastSeen) > 0 {
 		for k := range c.St.S.FastSeen {
 			if !strings.HasSuffix(k, "@"+day) {

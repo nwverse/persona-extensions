@@ -88,6 +88,19 @@ func (b *memClaimsBank) AfterForget(id, unit, day string, c *entry.Claims) error
 	return nil
 }
 
+func (b *memClaimsBank) RestoreBackup(id string, slice *entry.Claims) error {
+	if slice == nil {
+		return nil
+	}
+	cur := b.ensureHot(id)
+	merged, err := entry.MergeClaims(cur, slice)
+	if err != nil {
+		return err
+	}
+	b.hot[id] = merged
+	return nil
+}
+
 func (b *memClaimsBank) observe(t *testing.T, id string, raw entry.ClaimKey, sit, exc, unit, day string, rows []entry.ClaimCoord) {
 	t.Helper()
 	obs, err := entry.NewClaimObs(raw, sit, exc, unit, day, false, rows)
@@ -850,4 +863,283 @@ func TestClaimsDailyRereadOpenRoundCostSynthetic(t *testing.T) {
 	}
 	runtime.KeepAlive(pass)
 	pass.Finish()
+}
+
+func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testing.T) {
+	// Subtest 1: Single-run split where Part 1 succeeds and Part 2 is refused.
+	// Pre-round groups must be restored with zero net loss and no "already forgotten"
+	// marker left behind, so a subsequent full rerun yields exact single-read results.
+	t.Run("single_run_partial_refusal_then_full_rerun", func(t *testing.T) {
+		c, _ := newCurator(t, &stub.Model{}, "shadow")
+		c.Cfg.Language = "en"
+		c.Now = func() time.Time { return time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC) }
+		c.St.Lock()
+		defer c.St.Unlock()
+
+		unitRef := "chats/persona-garden-split"
+		day := "2026-12-06"
+		scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
+		text1 := "Check soil moisture before watering seedling trays."
+		text2 := "Wipe greenhouse glass panels before dawn."
+		id1 := c.Observe(synthGardenObsEntry(text1, unitRef, day, scPantry, false, nil), "prev-run")
+		id2 := c.Observe(synthGardenObsEntry(text2, unitRef, day, scPantry, false, nil), "prev-run")
+		if id1 == "" || id2 == "" {
+			t.Fatal("initial Observe failed")
+		}
+
+		u := &Unit{
+			Ref:    unitRef,
+			Entity: "chats",
+			Day:    day,
+			Meta:   kbsrc.Meta{ID: "persona-garden-split", Name: "Greenhouse Split", Kind: "assistant", Source: "persona"},
+			Lines: []norm.Line{
+				{N: 1, Speaker: norm.Me, Body: "Always check soil moisture before watering seedling trays."},
+				{N: 2, Speaker: "Assistant", Body: "Noted on soil moisture checks."},
+				{N: 3, Speaker: norm.Me, Body: "Keep the potting bench tidy after repotting."},
+				{N: 4, Speaker: "Assistant", Body: "Understood."},
+				{N: 5, Speaker: norm.Me, Body: "Label clay pots with chalk markers."},
+				{N: 6, Speaker: norm.Me, Body: "Wipe greenhouse glass panels before dawn."},
+				{N: 7, Speaker: "Assistant", Body: "Wipe greenhouse glass panels noted."},
+				{N: 8, Speaker: norm.Me, Body: "Wipe greenhouse glass panels when frost clears."},
+				{N: 9, Speaker: "Assistant", Body: "Wipe greenhouse glass panels reminder saved."},
+				{N: 10, Speaker: norm.Me, Body: "Wipe greenhouse glass panels every Tuesday."},
+			},
+			Who: map[int]string{
+				1: entry.WhoSelf, 2: "person:assistant", 3: entry.WhoSelf, 4: "person:assistant", 5: entry.WhoSelf,
+				6: entry.WhoSelf, 7: "person:assistant", 8: entry.WhoSelf, 9: "person:assistant", 10: entry.WhoSelf,
+			},
+		}
+		dec := triage.Decision{
+			Chat:   unitRef,
+			Action: triage.Include,
+			Tier:   triage.TierOwn,
+			Shown:  map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true},
+		}
+		owner := []string{"Gardener"}
+		b := c.builder(day, owner)
+
+		part1Answer := `{
+  "observations": [
+    {
+      "facet": "interaction",
+      "text": "Check soil moisture before watering seedling trays.",
+      "situation": "Watering seedling trays",
+      "choice": "Check soil moisture first",
+      "domain": "life",
+      "confidence": "high",
+      "scope": "Bakehouse",
+      "evidence": [
+        {"n": 1, "quote": "check soil moisture before watering seedling trays"}
+      ],
+      "impact": {
+        "moment": "every_turn",
+        "action": "Check soil moisture before watering seedling trays"
+      }
+    }
+  ]
+}`
+		partialModel := claimsTestFuncModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+			if strings.Contains(r.User, "Wipe greenhouse glass panels") {
+				return model.Response{}, errDeclined
+			}
+			return model.Response{Text: part1Answer}, nil
+		})
+
+		c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-partial-1")
+		runPartial := &store.Run{ID: "daily-partial-1", Counts: map[string]int{}}
+		refusedBefore := runPartial.Counts["daily_refused_skipped"]
+		if err := c.batch("daily", u, dec, "", 0, runPartial, func(d triage.Decision, part string) error {
+			return c.digest(context.Background(), partialModel, b, u, d, part, owner, nil, runPartial)
+		}); err != nil {
+			t.Fatalf("partial refusal batch returned error: %v", err)
+		}
+		hadRefusal := runPartial.Counts["daily_refused_skipped"] > refusedBefore
+		if !hadRefusal {
+			t.Fatalf("expected partial refusal skip count > 0, got %+v", runPartial.Counts)
+		}
+		c.finishUnitClaimsReread(unitRef, day, hadRefusal)
+
+		// Pre-round Pantry group on id2 (Part 2's entry) MUST be restored with zero net loss!
+		got2 := c.St.S.Entries[id2]
+		if !got2.Claims.HasUnitDay(unitRef, day) {
+			t.Fatalf("partial refusal lost pre-round group on Part 2 entry: %+v", got2.Claims)
+		}
+		if ok, why := got2.Claims.ReadableFor(got2.Evidence); !ok {
+			t.Fatalf("Part 2 entry Claims not readable after restore: %s", why)
+		}
+		if len(got2.Claims.G) != 1 || len(got2.Claims.G[0].K.Sc) != 1 || got2.Claims.G[0].K.Sc[0].N != "pantry" {
+			t.Fatalf("Part 2 entry expected restored Pantry group, got %+v", got2.Claims.G)
+		}
+		// Pre-round Pantry group on id1 MUST also still be present alongside Part 1's Bakehouse group.
+		got1 := c.St.S.Entries[id1]
+		if ok, why := got1.Claims.ReadableFor(got1.Evidence); !ok {
+			t.Fatalf("Part 1 entry Claims not readable after restore: %s", why)
+		}
+		sawPantry1, sawBakehouse1 := false, false
+		for _, g := range got1.Claims.G {
+			if len(g.K.Sc) == 1 && g.K.Sc[0].N == "pantry" {
+				sawPantry1 = true
+			}
+			if len(g.K.Sc) == 1 && g.K.Sc[0].N == "bakehouse" {
+				sawBakehouse1 = true
+			}
+		}
+		if !sawPantry1 || !sawBakehouse1 {
+			t.Fatalf("Part 1 entry should retain restored Pantry alongside Bakehouse, got %+v", got1.Claims.G)
+		}
+		// Must leave NO "already forgotten" marker and NO stale backup or authoritative-read epoch.
+		if claimsRereadHas(c.St.S, c.claimsReread.roundKey, unitRef, day) {
+			t.Fatal("partial refusal must unmark (unit, day) from ClaimsReread")
+		}
+		if len(c.St.S.ClaimsRereadBackups) != 0 {
+			t.Fatalf("partial refusal restore must clear ClaimsRereadBackups, got %+v", c.St.S.ClaimsRereadBackups)
+		}
+		if c.St.S.AuthoritativeReadEpochs[claimRereadToken(unitRef, day)] != 0 {
+			t.Fatalf("partial refusal restore must clear AuthoritativeReadEpochs for unit/day, got %+v", c.St.S.AuthoritativeReadEpochs)
+		}
+		c.finishClaimsReread()
+
+		// Subsequent full rerun where both parts succeed must forget once and equal reading only the rerun.
+		fullAnswer := `{
+  "observations": [
+    {
+      "facet": "interaction",
+      "text": "Check soil moisture before watering seedling trays.",
+      "situation": "Watering seedling trays",
+      "choice": "Check soil moisture first",
+      "domain": "life",
+      "confidence": "high",
+      "scope": "HerbBed",
+      "evidence": [
+        {"n": 1, "quote": "check soil moisture before watering seedling trays"}
+      ],
+      "impact": {
+        "moment": "every_turn",
+        "action": "Check soil moisture before watering seedling trays"
+      }
+    },
+    {
+      "facet": "interaction",
+      "text": "Wipe greenhouse glass panels before dawn.",
+      "situation": "Morning greenhouse prep",
+      "choice": "Wipe glass panels before dawn",
+      "domain": "life",
+      "confidence": "high",
+      "scope": "HerbBed",
+      "evidence": [
+        {"n": 6, "quote": "Wipe greenhouse glass panels before dawn"}
+      ],
+      "impact": {
+        "moment": "every_turn",
+        "action": "Wipe greenhouse glass panels before dawn"
+      }
+    }
+  ]
+}`
+		fullModel := claimsTestFuncModel(func(ctx context.Context, r model.Request) (model.Response, error) {
+			return model.Response{Text: fullAnswer}, nil
+		})
+		c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-full-2")
+		runFull := &store.Run{ID: "daily-full-2", Counts: map[string]int{}}
+		if err := c.batch("daily", u, dec, "", 0, runFull, func(d triage.Decision, part string) error {
+			return c.digest(context.Background(), fullModel, b, u, d, part, owner, nil, runFull)
+		}); err != nil {
+			t.Fatalf("full rerun digest failed: %v", err)
+		}
+		c.finishUnitClaimsReread(unitRef, day, false)
+		c.finishClaimsReread()
+
+		for _, tc := range []struct {
+			label string
+			id    string
+		}{{"part1", id1}, {"part2", id2}} {
+			e := c.St.S.Entries[tc.id]
+			if ok, why := e.Claims.ReadableFor(e.Evidence); !ok {
+				t.Fatalf("%s entry Claims not readable after full rerun: %s", tc.label, why)
+			}
+			if len(e.Claims.G) != 1 || len(e.Claims.G[0].K.Sc) != 1 || e.Claims.G[0].K.Sc[0].N != "herbbed" {
+				t.Fatalf("%s entry expected only HerbBed after full rerun, got %+v", tc.label, e.Claims.G)
+			}
+		}
+	})
+
+	// Subtest 2: Checkpoint resume across process restart.
+	// Part 1 succeeds and checkpoints; process restarts; Part 2 is refused ->
+	// persisted ClaimsRereadBackups restores pre-round groups with zero net loss.
+	t.Run("checkpoint_resume_preserves_backup_across_restart", func(t *testing.T) {
+		c1, _ := newCurator(t, &stub.Model{}, "shadow")
+		dir := c1.St.Dir
+		c1.Cfg.Language = "en"
+		c1.Now = func() time.Time { return time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC) }
+
+		unitRef := "chats/persona-garden-ckpt"
+		day := "2026-12-06"
+		scPantry := []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}}
+		text1 := "Stack terracotta pots upside down."
+		text2 := "Store seed packets in airtight tins."
+
+		c1.St.Lock()
+		id1 := c1.Observe(synthGardenObsEntry(text1, unitRef, day, scPantry, false, nil), "prev-ckpt")
+		id2 := c1.Observe(synthGardenObsEntry(text2, unitRef, day, scPantry, false, nil), "prev-ckpt")
+
+		// Begin round, forget unit during Part 1, observe Part 1, then pause (modelDown) before Part 2.
+		c1.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-ckpt-1")
+		c1.forgetClaimsForUnitDayOnce(unitRef, day)
+		c1.Observe(synthGardenObsEntry(text1, unitRef, day, []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}, false, nil), "daily-ckpt-1")
+		if c1.St.S.Entries[id2].Claims.HasUnitDay(unitRef, day) {
+			c1.St.Unlock()
+			t.Fatal("expected id2 forgotten after Part 1")
+		}
+		if len(c1.St.S.ClaimsRereadBackups) == 0 {
+			c1.St.Unlock()
+			t.Fatal("expected ClaimsRereadBackups populated while unit is in flight")
+		}
+		c1.releaseClaimsReread()
+		if err := c1.St.Save(); err != nil {
+			c1.St.Unlock()
+			t.Fatalf("checkpoint Save: %v", err)
+		}
+		c1.St.Unlock()
+
+		rawState, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rawState), `"claims_reread_backups"`) {
+			t.Fatalf("checkpoint state.json missing claims_reread_backups: %s", rawState)
+		}
+
+		// Simulate process restart: reopen store from disk and resume same roundKey.
+		st2, err := store.Open(dir)
+		if err != nil {
+			t.Fatalf("store.Open after restart: %v", err)
+		}
+		c2 := &Curator{St: st2, Model: &stub.Model{}, Now: c1.Now}
+		c2.St.Lock()
+		defer c2.St.Unlock()
+
+		c2.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-ckpt-2")
+		if !claimsRereadHas(c2.St.S, c2.claimsReread.roundKey, unitRef, day) {
+			t.Fatal("ClaimsReread marker did not survive checkpoint restart")
+		}
+		// Part 2 is refused after restart -> finishUnitClaimsReread(hadRefusal=true) restores from disk backup!
+		c2.finishUnitClaimsReread(unitRef, day, true)
+		c2.finishClaimsReread()
+
+		got2 := c2.St.S.Entries[id2]
+		if !got2.Claims.HasUnitDay(unitRef, day) {
+			t.Fatalf("checkpoint-resumed partial refusal failed to restore id2 pre-round group: %+v", got2.Claims)
+		}
+		if ok, why := got2.Claims.ReadableFor(got2.Evidence); !ok {
+			t.Fatalf("restored id2 Claims not readable: %s", why)
+		}
+		got1 := c2.St.S.Entries[id1]
+		if ok, why := got1.Claims.ReadableFor(got1.Evidence); !ok {
+			t.Fatalf("restored id1 Claims not readable: %s", why)
+		}
+		if len(c2.St.S.ClaimsReread) != 0 || len(c2.St.S.ClaimsRereadBackups) != 0 {
+			t.Fatalf("expected ClaimsReread and ClaimsRereadBackups empty after finish, got %+v / %+v",
+				c2.St.S.ClaimsReread, c2.St.S.ClaimsRereadBackups)
+		}
+	})
 }

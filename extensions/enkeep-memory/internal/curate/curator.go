@@ -103,6 +103,7 @@ type Curator struct {
 	forgetMu       sync.Mutex
 	forgetEpoch    uint64
 	forgottenEpoch map[string]uint64
+	authReadEpoch  map[string]uint64
 	hooksMu        sync.RWMutex
 	pauseBg        atomic.Bool
 	pauseBgSet     atomic.Bool

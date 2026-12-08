@@ -251,6 +251,9 @@ func runHistoryPurge(stateDir string, dryRun bool) (*historyPurgeReport, error) 
 	if err != nil {
 		return nil, fmt.Errorf("open state: %w", err)
 	}
+	if pending, _ := st.LiveDelta().PendingUpTo(); len(pending) > 0 {
+		return nil, fmt.Errorf("refusing history-purge: %d pending event(s) in live-delta.jsonl; drain pending live-delta events before purging", len(pending))
+	}
 	rep := &historyPurgeReport{Command: "history-purge", DryRun: dryRun, StateDir: dir}
 	if dryRun {
 		pr := history.PurgeHistoryEraEntries(st.S.Entries)

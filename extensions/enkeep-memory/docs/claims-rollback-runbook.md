@@ -56,7 +56,7 @@ When a claims-aware binary starts in read-write mode (`!readOnly`), startup chec
 ## Known Limitations
 
 - **Bounded archive retention**: Event archives older than 12 months or exceeding 256 MiB compressed are pruned; recovery past that window falls back to conservative legacy freezing (`refrozen`).
-- **Hot entries only**: Automatic rollback recovery reconstructs hot entries in `state.json` only. Cold-tier archive segments rewritten by an older binary are not reconstructed by startup recovery and fall back to legacy freezing when faulted in or read.
+- **Hot entries only**: Automatic rollback recovery reconstructs hot entries in `state.json` only. Cold-tier archive segments rewritten by an older binary are not reconstructed by startup recovery and fall back to legacy freezing when faulted in or read. If every claims-bearing entry later migrates to the cold tier leaving zero hot claims while `claims-written.marker` remains present, startup runs the harmless two-pass scan and finds no hot claims to rebuild.
 - **History lane standalone entries**: Entries committed directly by the history lane (`historyStateSink`) are standalone all-history entries (`era=history`) stored without pre-populated `Claims`; future claims readers freeze them conservatively on read with equivalent semantics.
 - **Mid-rollback evidence edits**: Evidence rows added or removed by an older binary cause `seen_mismatch` against replayed claims, triggering conservative legacy freezing (`refrozen`).
 - **Out-of-domain legacy dates**: Entries whose legacy `ValidFrom`/`ValidTo`/`Vt` strings are not valid `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` dates cannot be frozen (`refused`) and stay on entry-level fallback.

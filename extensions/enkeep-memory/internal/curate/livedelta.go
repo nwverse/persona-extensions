@@ -134,14 +134,15 @@ func (c *Curator) isTombstonedByLiveDelta(e *entry.Entry, id string) bool {
 	return store.IsEntrySuppressedByTombstones(e, id, snap.ActiveTombstones)
 }
 
-func (c *Curator) memForgetEpoch() uint64 {
+func (c *Curator) nextEpochLocked(stateEpoch uint64) uint64 {
 	if c == nil {
-		return 0
+		return stateEpoch + 1
 	}
 	c.forgetMu.Lock()
-	ep := c.forgetEpoch
+	next := max(c.forgetEpoch, stateEpoch) + 1
+	c.forgetEpoch = next
 	c.forgetMu.Unlock()
-	return ep
+	return next
 }
 
 func (c *Curator) recordForgetSourcesInMemory(prefixes []string, stateEpoch uint64) uint64 {
@@ -161,6 +162,68 @@ func (c *Curator) recordForgetSourcesInMemory(prefixes []string, stateEpoch uint
 		}
 	}
 	return next
+}
+
+func (c *Curator) recordAuthoritativeReadEpochLocked(unit, day string, roundEpoch uint64) uint64 {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return roundEpoch
+	}
+	unit = strings.TrimSpace(unit)
+	day = claimRereadDay(day)
+	if unit == "" || !claimRereadValidDay(day) {
+		return roundEpoch
+	}
+	if roundEpoch == 0 {
+		roundEpoch = c.nextEpochLocked(c.St.S.ForgetEpoch)
+	}
+	tok := claimRereadToken(unit, day)
+	if roundEpoch > c.St.S.ForgetEpoch {
+		c.St.S.ForgetEpoch = roundEpoch
+	}
+	if c.St.S.AuthoritativeReadEpochs == nil {
+		c.St.S.AuthoritativeReadEpochs = map[string]uint64{}
+	}
+	if roundEpoch > c.St.S.AuthoritativeReadEpochs[tok] {
+		c.St.S.AuthoritativeReadEpochs[tok] = roundEpoch
+	}
+	c.forgetMu.Lock()
+	if roundEpoch > c.forgetEpoch {
+		c.forgetEpoch = roundEpoch
+	}
+	if c.authReadEpoch == nil {
+		c.authReadEpoch = map[string]uint64{}
+	}
+	if roundEpoch > c.authReadEpoch[tok] {
+		c.authReadEpoch[tok] = roundEpoch
+	}
+	c.forgetMu.Unlock()
+	return roundEpoch
+}
+
+func (c *Curator) clearAuthoritativeReadEpochLocked(unit, day string) {
+	if c == nil || c.St == nil || c.St.S == nil {
+		return
+	}
+	unit = strings.TrimSpace(unit)
+	day = claimRereadDay(day)
+	if unit == "" || !claimRereadValidDay(day) {
+		return
+	}
+	tok := claimRereadToken(unit, day)
+	if len(c.St.S.AuthoritativeReadEpochs) > 0 {
+		delete(c.St.S.AuthoritativeReadEpochs, tok)
+		if len(c.St.S.AuthoritativeReadEpochs) == 0 {
+			c.St.S.AuthoritativeReadEpochs = nil
+		}
+	}
+	c.forgetMu.Lock()
+	if len(c.authReadEpoch) > 0 {
+		delete(c.authReadEpoch, tok)
+		if len(c.authReadEpoch) == 0 {
+			c.authReadEpoch = nil
+		}
+	}
+	c.forgetMu.Unlock()
 }
 
 func (c *Curator) effectiveForgottenSourcesLocked() map[string]uint64 {
@@ -187,37 +250,107 @@ func (c *Curator) effectiveForgottenSourcesLocked() map[string]uint64 {
 	return out
 }
 
-// clearForgottenSourcesIfQuiescentLocked drops ForgottenSources once all
-// pending live-delta events through drainedMaxSeq have been drained, no newer
-// events sit in live-delta.jsonl, and no RunFast pass is in flight holding an
-// older snapshot. ForgetEpoch stays intact to remain strictly monotonic.
-func (c *Curator) clearForgottenSourcesIfQuiescentLocked(drainedMaxSeq uint64) bool {
+func (c *Curator) effectiveAuthoritativeReadEpochsLocked() map[string]uint64 {
+	if c == nil {
+		return nil
+	}
+	var out map[string]uint64
+	if c.St != nil && c.St.S != nil && len(c.St.S.AuthoritativeReadEpochs) > 0 {
+		out = maps.Clone(c.St.S.AuthoritativeReadEpochs)
+	}
+	c.forgetMu.Lock()
+	if len(c.authReadEpoch) > 0 {
+		if out == nil {
+			out = maps.Clone(c.authReadEpoch)
+		} else {
+			for k, v := range c.authReadEpoch {
+				if v > out[k] {
+					out[k] = v
+				}
+			}
+		}
+	}
+	c.forgetMu.Unlock()
+	return out
+}
+
+// clearEpochsIfQuiescentLocked drops published ForgottenSources and
+// AuthoritativeReadEpochs entries once no RunFast pass is in flight and no
+// pending live-delta events newer than drainedMaxSeq remain. Acquiring fastMu
+// before checking PendingUpTo prevents a concurrent RunFast from appending an
+// older-snapshot event and releasing fastMu between the emptiness check and
+// TryLock. ForgetEpoch stays intact to remain strictly monotonic.
+func (c *Curator) clearEpochsIfQuiescentLocked(drainedMaxSeq uint64) bool {
 	if c == nil || c.St == nil || c.St.S == nil {
 		return false
 	}
 	c.forgetMu.Lock()
-	hasMem := len(c.forgottenEpoch) > 0
+	hasMem := len(c.forgottenEpoch) > 0 || len(c.authReadEpoch) > 0
 	c.forgetMu.Unlock()
-	if !hasMem && len(c.St.S.ForgottenSources) == 0 {
+	if !hasMem && len(c.St.S.ForgottenSources) == 0 && len(c.St.S.AuthoritativeReadEpochs) == 0 {
 		return false
 	}
+	if !c.fastMu.TryLock() {
+		return false
+	}
+	defer c.fastMu.Unlock()
 	if ld := c.St.LiveDelta(); ld != nil {
 		if _, latestSeq := ld.PendingUpTo(); latestSeq > drainedMaxSeq {
 			return false
 		}
 	}
-	if !c.fastMu.TryLock() {
-		return false
+	pubEpoch := c.St.S.ForgetEpoch
+	if c.Live != nil {
+		if snap := c.Live.Snapshot(); snap != nil && snap.State != nil {
+			pubEpoch = snap.State.ForgetEpoch
+		}
 	}
-	c.fastMu.Unlock()
-	c.forgetMu.Lock()
-	c.forgottenEpoch = nil
-	c.forgetMu.Unlock()
+	clearedPersisted := false
 	if len(c.St.S.ForgottenSources) > 0 {
-		c.St.S.ForgottenSources = nil
-		return true
+		for k, ep := range c.St.S.ForgottenSources {
+			if ep <= pubEpoch {
+				delete(c.St.S.ForgottenSources, k)
+				clearedPersisted = true
+			}
+		}
+		if len(c.St.S.ForgottenSources) == 0 {
+			c.St.S.ForgottenSources = nil
+		}
 	}
-	return false
+	if len(c.St.S.AuthoritativeReadEpochs) > 0 {
+		for k, ep := range c.St.S.AuthoritativeReadEpochs {
+			if ep <= pubEpoch {
+				delete(c.St.S.AuthoritativeReadEpochs, k)
+				clearedPersisted = true
+			}
+		}
+		if len(c.St.S.AuthoritativeReadEpochs) == 0 {
+			c.St.S.AuthoritativeReadEpochs = nil
+		}
+	}
+	c.forgetMu.Lock()
+	if len(c.forgottenEpoch) > 0 {
+		for k := range c.forgottenEpoch {
+			if c.St.S.ForgottenSources[k] == 0 {
+				delete(c.forgottenEpoch, k)
+			}
+		}
+		if len(c.forgottenEpoch) == 0 {
+			c.forgottenEpoch = nil
+		}
+	}
+	if len(c.authReadEpoch) > 0 {
+		for k := range c.authReadEpoch {
+			if c.St.S.AuthoritativeReadEpochs[k] == 0 {
+				delete(c.authReadEpoch, k)
+			}
+		}
+		if len(c.authReadEpoch) == 0 {
+			c.authReadEpoch = nil
+		}
+	}
+	c.forgetMu.Unlock()
+	return clearedPersisted
 }
 
 // drainLiveDeltaLocked drains all pending LiveDelta events (up to maxSeq) into primary state c.St.S
@@ -231,19 +364,19 @@ func (c *Curator) drainLiveDeltaLocked() (drainSeq uint64, applied int, err erro
 	return c.drainLiveDeltaWithOptionsLocked(true)
 }
 
-func (c *Curator) drainLiveDeltaKeepForgottenLocked() (drainSeq uint64, applied int, err error) {
+func (c *Curator) drainLiveDeltaKeepEpochsLocked() (drainSeq uint64, applied int, err error) {
 	return c.drainLiveDeltaWithOptionsLocked(false)
 }
 
-func (c *Curator) drainLiveDeltaWithOptionsLocked(allowClearForgotten bool) (drainSeq uint64, applied int, err error) {
+func (c *Curator) drainLiveDeltaWithOptionsLocked(allowClearEpochs bool) (drainSeq uint64, applied int, err error) {
 	if c == nil || c.St == nil || c.St.S == nil {
 		return 0, 0, nil
 	}
 	ld := c.St.LiveDelta()
 	events, maxSeq := ld.PendingUpTo()
 	if len(events) == 0 {
-		if allowClearForgotten {
-			c.clearForgottenSourcesIfQuiescentLocked(0)
+		if allowClearEpochs {
+			c.clearEpochsIfQuiescentLocked(0)
 		}
 		return 0, 0, nil
 	}
@@ -332,8 +465,8 @@ func (c *Curator) drainLiveDeltaWithOptionsLocked(allowClearForgotten bool) (dra
 		c.St.S.AppliedLiveDelta[ev.EventID] = at
 	}
 	store.PruneAppliedLiveDelta(c.St.S.AppliedLiveDelta)
-	if allowClearForgotten {
-		c.clearForgottenSourcesIfQuiescentLocked(maxSeq)
+	if allowClearEpochs {
+		c.clearEpochsIfQuiescentLocked(maxSeq)
 	}
 	return maxSeq, applied, nil
 }
@@ -521,6 +654,8 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 			return false
 		}
 	}
+	authEpochs := c.effectiveAuthoritativeReadEpochsLocked()
+	authFilteredObs := store.FilterClaimObsForAuthoritativeRead(filteredObs, authEpochs, ev.BaseForgetEpoch)
 	// Never union stale staging Entry.Claims onto primary state; only propagate a
 	// sticky key-rejection mark and insert strictly this sighting's observations.
 	if cand.Claims != nil && cand.Claims.Rejected() {
@@ -532,7 +667,13 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 	}
 	// Temporarily call observePrimaryWithClaimsLocked bypassing live-delta tombstone re-check ONLY for events
 	// already ordered ahead of a later mark_wrong in this drain; any active tombstone from earlier events was checked above.
-	obsID := c.observePrimaryWithClaimsLocked(cand, ev.RunID, false, filteredObs, true)
+	obsID := c.observePrimaryWithClaimsLocked(cand, ev.RunID, false, claimObserveOpts{
+		explicitObs:     authFilteredObs,
+		hasExplicitObs:  origObsLen > 0,
+		deltaOnly:       true,
+		authEpochs:      authEpochs,
+		baseForgetEpoch: ev.BaseForgetEpoch,
+	})
 	if obsID == "" {
 		return false
 	}
@@ -591,7 +732,7 @@ func (c *Curator) TruncateLiveDeltaAfterPublish(drainSeq uint64) error {
 // DrainAndCommitLiveDeltaLocked runs the strict v0.7 D8 commit sequence while holding c.runMu and c.St.Lock():
 // 1) Drain LiveDelta -> 2) Save primary state -> 3) Publish snapshot -> 4) Truncate LiveDelta through drainSeq.
 func (c *Curator) DrainAndCommitLiveDeltaLocked(priorDrainSeq uint64) error {
-	endSeq, _, err := c.drainLiveDeltaLocked()
+	endSeq, _, err := c.drainLiveDeltaKeepEpochsLocked()
 	if err != nil {
 		return err
 	}
@@ -620,13 +761,14 @@ func (c *Curator) ReplayLiveDelta(ctx context.Context) (int, error) {
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
-	hadForgotten := len(c.St.S.ForgottenSources) > 0
+	prevForgotten := len(c.St.S.ForgottenSources)
+	prevAuth := len(c.St.S.AuthoritativeReadEpochs)
 	drainSeq, applied, err := c.drainLiveDeltaLocked()
 	if err != nil {
 		return 0, err
 	}
-	clearedForgotten := hadForgotten && len(c.St.S.ForgottenSources) == 0
-	if drainSeq == 0 && !clearedForgotten {
+	clearedEpochs := len(c.St.S.ForgottenSources) < prevForgotten || len(c.St.S.AuthoritativeReadEpochs) < prevAuth
+	if drainSeq == 0 && !clearedEpochs {
 		return 0, nil
 	}
 	if err := c.St.Save(); err != nil {
@@ -658,13 +800,14 @@ func (c *Curator) TryDrainLiveDelta() (bool, error) {
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
 
-	hadForgotten := len(c.St.S.ForgottenSources) > 0
+	prevForgotten := len(c.St.S.ForgottenSources)
+	prevAuth := len(c.St.S.AuthoritativeReadEpochs)
 	drainSeq, _, err := c.drainLiveDeltaLocked()
 	if err != nil {
 		return false, err
 	}
-	clearedForgotten := hadForgotten && len(c.St.S.ForgottenSources) == 0
-	if drainSeq == 0 && !clearedForgotten {
+	clearedEpochs := len(c.St.S.ForgottenSources) < prevForgotten || len(c.St.S.AuthoritativeReadEpochs) < prevAuth
+	if drainSeq == 0 && !clearedEpochs {
 		return false, nil
 	}
 	if err := c.St.Save(); err != nil {

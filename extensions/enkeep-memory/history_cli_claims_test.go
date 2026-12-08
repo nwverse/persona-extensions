@@ -316,3 +316,63 @@ func TestRunHistoryPurgeFreezesUnfrozenMixedEntryAndEmitsClSetPatch(t *testing.T
 		t.Fatalf("replayed Claims not readable: %s", why)
 	}
 }
+
+func TestRunHistoryPurgeRefusesPendingLiveDelta(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Lock()
+	st.S.Entries["e-keep"] = &entry.Entry{
+		ID:      "e-keep",
+		Facet:   entry.Interaction,
+		Grain:   entry.Action,
+		Text:    "keep seed labels waterproof",
+		Status:  entry.Stable,
+		Origin:  entry.Behavior,
+		Count:   1,
+		Updated: "2026-12-06T09:00:00Z",
+	}
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatal(err)
+	}
+	st.Unlock()
+
+	beforeState, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := st.LiveDelta().Append(store.LiveDeltaEvent{
+		Kind:  store.LiveDeltaFastObserve,
+		At:    "2026-12-07T09:00:00Z",
+		Day:   "2026-12-07",
+		RunID: "fast-pending",
+		Entry: &entry.Entry{
+			ID:     "e-pending-fast",
+			Facet:  entry.Interaction,
+			Grain:  entry.Action,
+			Text:   "pending fast observation",
+			Status: entry.Candidate,
+			Origin: entry.Behavior,
+		},
+	}); err != nil {
+		t.Fatalf("LiveDelta Append: %v", err)
+	}
+
+	for _, dry := range []bool{false, true} {
+		if _, err := runHistoryPurge(dir, dry); err == nil || !strings.Contains(err.Error(), "live-delta.jsonl") {
+			t.Fatalf("runHistoryPurge(dry=%v) error = %v, want refusal mentioning live-delta.jsonl", dry, err)
+		}
+	}
+
+	afterState, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterState) != string(beforeState) {
+		t.Fatal("refused history-purge must not modify state.json")
+	}
+}

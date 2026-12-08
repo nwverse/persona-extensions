@@ -437,12 +437,19 @@ type State struct {
 	// in-progress authoritative re-read round (round key -> sorted "<unit>@<day>" tokens). Cleared when
 	// the round finishes so quiescent state.json omits it.
 	ClaimsReread map[string][]string `json:"claims_reread,omitempty"`
-	// ForgetEpoch is a monotonic counter incremented on source-forget passes; ForgottenSources records
-	// each forgotten source prefix's latest epoch while live-delta drain may still observe events
-	// snapshotted before that forget. ForgottenSources is cleared once live-delta has no pending events
-	// and no fast-path pass is in flight, while ForgetEpoch stays monotonic.
-	ForgetEpoch      uint64            `json:"forget_epoch,omitempty"`
-	ForgottenSources map[string]uint64 `json:"forgotten_sources,omitempty"`
+	// ClaimsRereadBackups temporarily retains pre-forget (unit, day) claim slices for entries touched
+	// while a unit's parts are still in flight (round key -> "<unit>@<day>" -> entryID -> *entry.Claims)
+	// so a partial model refusal (including after checkpoint resume) can merge back the pre-round groups
+	// without net loss. Cleared as soon as the unit finishes without refusal or when the round finishes.
+	ClaimsRereadBackups map[string]map[string]map[string]*entry.Claims `json:"claims_reread_backups,omitempty"`
+	// ForgetEpoch is a monotonic counter incremented on source-forget and authoritative re-read passes;
+	// ForgottenSources (source prefix -> epoch) and AuthoritativeReadEpochs ("<unit>@<day>" -> epoch)
+	// block stale LiveDelta events snapshotted before those passes. Both maps are cleared once their
+	// epoch is published, live-delta has no pending events, and no fast-path pass is in flight, while
+	// ForgetEpoch stays monotonic.
+	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
+	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
+	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar

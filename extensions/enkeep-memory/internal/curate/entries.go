@@ -232,10 +232,10 @@ func (c *Curator) Observe(e *entry.Entry, run string) string {
 }
 
 func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelta bool) string {
-	return c.observePrimaryWithClaimsLocked(e, run, checkLiveDelta, nil, false)
+	return c.observePrimaryWithClaimsLocked(e, run, checkLiveDelta, claimObserveOpts{})
 }
 
-func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, checkLiveDelta bool, explicitObs []entry.ClaimObs, deltaOnly bool) string {
+func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, checkLiveDelta bool, opts claimObserveOpts) string {
 	s := c.St.S
 	if tombstoned(s, e.Facet, e.Text, e.Person) {
 		return ""
@@ -301,7 +301,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 		if old.Deleted || !old.Live() {
 			if isExpiredRetired(old) && (!checkLiveDelta || !c.isTombstonedByLiveDelta(old, id)) {
 				old = c.mutateEntry(id)
-				c.recordExpiredRetiredSightingWithObs(old, e, now, run, explicitObs, deltaOnly)
+				c.recordExpiredRetiredSightingWithOpts(old, e, now, run, opts)
 			}
 			return ""
 		}
@@ -309,7 +309,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 			return ""
 		}
 		old = c.mutateEntry(id)
-		patch := c.mergeSightingDeltaForModeWithObs(old, e, day, true, run, explicitObs, deltaOnly)
+		patch := c.mergeSightingDeltaForModeWithOpts(old, e, day, true, run, opts)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again", run, now, patch)
 		c.recordObservedForClaimsReread(id, e.Evidence)
@@ -321,7 +321,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 		}
 		// The same observation from the next part of a long unit (daily/16 parts overlap): one more sighting of it.
 		old = c.mutateEntry(old.ID)
-		patch := c.mergeSightingDeltaForModeWithObs(old, e, day, false, run, explicitObs, deltaOnly)
+		patch := c.mergeSightingDeltaForModeWithOpts(old, e, day, false, run, opts)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again (overlapping part)", run, now, patch)
 		c.recordObservedForClaimsReread(old.ID, e.Evidence)
@@ -345,7 +345,7 @@ func (c *Curator) observePrimaryWithClaimsLocked(e *entry.Entry, run string, che
 		e.ValidFrom = e.First // a relation holds from when it was first seen until newer evidence says otherwise
 	}
 	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{}, scopePartyOf(e))
-	rawObs := initNewEntryClaimsWithObs(e, explicitObs)
+	rawObs := initNewEntryClaimsWithOpts(e, opts)
 	if c.fastObsSink != nil && len(rawObs) > 0 {
 		c.fastObsSink[id] = append(c.fastObsSink[id], rawObs...)
 	}
@@ -364,11 +364,11 @@ func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry
 }
 
 func (c *Curator) mergeSightingDeltaForMode(old, e *entry.Entry, day string, withScopes bool, run string) *entry.EventPatch {
-	return c.mergeSightingDeltaForModeWithObs(old, e, day, withScopes, run, nil, false)
+	return c.mergeSightingDeltaForModeWithOpts(old, e, day, withScopes, run, claimObserveOpts{})
 }
 
-func (c *Curator) mergeSightingDeltaForModeWithObs(old, e *entry.Entry, day string, withScopes bool, run string, explicitObs []entry.ClaimObs, deltaOnly bool) *entry.EventPatch {
-	return mergeSightingDeltaCoreWithObs(c, old, e, day, withScopes, c.applicabilityMergeMode(), true, true, run, explicitObs, deltaOnly)
+func (c *Curator) mergeSightingDeltaForModeWithOpts(old, e *entry.Entry, day string, withScopes bool, run string, opts claimObserveOpts) *entry.EventPatch {
+	return mergeSightingDeltaCoreWithOpts(c, old, e, day, withScopes, c.applicabilityMergeMode(), true, true, run, opts)
 }
 
 func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow bool, runID string) *entry.EventPatch {
@@ -376,10 +376,10 @@ func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, wit
 }
 
 func mergeSightingDeltaCore(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow, updateClaims bool, runID string) *entry.EventPatch {
-	return mergeSightingDeltaCoreWithObs(c, old, e, day, withScopes, mode, recordShadow, updateClaims, runID, nil, false)
+	return mergeSightingDeltaCoreWithOpts(c, old, e, day, withScopes, mode, recordShadow, updateClaims, runID, claimObserveOpts{})
 }
 
-func mergeSightingDeltaCoreWithObs(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow, updateClaims bool, runID string, explicitObs []entry.ClaimObs, deltaOnly bool) *entry.EventPatch {
+func mergeSightingDeltaCoreWithOpts(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow, updateClaims bool, runID string, opts claimObserveOpts) *entry.EventPatch {
 	mode = NormalizeApplicabilityMerge(mode)
 	isShadow := mode == ApplicabilityMergeShadow
 	var claimsBase *entry.Claims
@@ -404,7 +404,7 @@ func mergeSightingDeltaCoreWithObs(c *Curator, old, e *entry.Entry, day string, 
 	prevTagged := old.Tagged
 	prevEv := slices.Clone(old.Evidence)
 	var deltaEv []entry.Evidence
-	if deltaOnly && len(explicitObs) == 0 {
+	if opts.deltaOnly && !opts.hasExplicitObs {
 		prevLines := make(map[string]bool, len(prevEv))
 		for _, row := range prevEv {
 			prevLines[fmt.Sprintf("%s@%s#%d#%d", row.Ref, row.Day, row.N, row.Seq)] = true
@@ -498,7 +498,7 @@ func mergeSightingDeltaCoreWithObs(c *Curator, old, e *entry.Entry, day string, 
 	}
 	if updateClaims && !claimsSkip {
 		var rawObs []entry.ClaimObs
-		p.ClObs, p.ClSet, rawObs = finishSightingClaimsWithObs(old, e, claimsBase, claimsFroze, explicitObs, deltaEv)
+		p.ClObs, p.ClSet, rawObs = finishSightingClaimsWithOpts(old, e, claimsBase, claimsFroze, opts, deltaEv)
 		if c != nil && c.fastObsSink != nil && len(rawObs) > 0 {
 			c.fastObsSink[old.ID] = append(c.fastObsSink[old.ID], rawObs...)
 		}
@@ -1713,7 +1713,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		intoPatch.Leverage = sigPatch.Leverage
 		intoPatch.Tagged = sigPatch.Tagged
 	}
-	if clSet := mergeClaimsForEntryMerge(into, from, intoClaimsBase, intoClaimsFroze, intoClaimsSkip); clSet != nil {
+	if clSet := mergeClaimsForEntryMerge(into, from, intoClaimsBase, intoClaimsFroze, intoClaimsSkip, c.claimsReread); clSet != nil {
 		intoPatch.ClSet = clSet
 	}
 	into.Scopes, into.ScopeDefaulted = accumulateScopesForMode(mode, intoParty, fromParty)

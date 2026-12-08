@@ -168,6 +168,70 @@ func ClaimUnitDays(u ClaimUnit) []string {
 	return out
 }
 
+// RestrictClaimsToUnitDays returns a well-formed clone of src retaining only
+// (unit, day) sightings present in keepDays (keyed by "<unit>\x00<YYYY-MM-DD>").
+// Original per-group Dg flags are preserved so extracting a slice does not
+// spuriously degrade untouched legacy groups. Returns nil if no group holds a
+// kept sighting (and src is not rejected).
+func RestrictClaimsToUnitDays(src *Claims, keepDays map[string]bool) *Claims {
+	if src == nil || len(keepDays) == 0 || src.V < 1 || src.V > ClaimsVersion {
+		return nil
+	}
+	origDg := make(map[string]bool, len(src.G))
+	for _, g := range src.G {
+		origDg[g.ID] = g.Dg
+	}
+	cp := src.Clone()
+	type unitDay struct {
+		unit string
+		day  string
+	}
+	var drop []unitDay
+	seen := map[unitDay]bool{}
+	for _, g := range cp.G {
+		for _, u := range g.U {
+			for _, day := range ClaimUnitDays(u) {
+				if !keepDays[u.R+"\x00"+day] {
+					ud := unitDay{unit: u.R, day: day}
+					if !seen[ud] {
+						seen[ud] = true
+						drop = append(drop, ud)
+					}
+				}
+			}
+		}
+	}
+	for _, ud := range drop {
+		_, _ = cp.ForgetDay(ud.unit, ud.day)
+	}
+	kept := cp.G[:0]
+	for _, g := range cp.G {
+		if len(g.U) == 0 {
+			continue
+		}
+		g.Dg = origDg[g.ID]
+		g.Tr = 0
+		kept = append(kept, g)
+	}
+	cp.G = kept
+	cp.Seen = ""
+	if len(cp.G) == 0 && !cp.Rejected() {
+		return nil
+	}
+	return cp
+}
+
+// RestrictClaimsToUnitDay returns a well-formed clone of src retaining only
+// sightings of (unit, day), or nil if src holds none.
+func RestrictClaimsToUnitDay(src *Claims, unit, day string) *Claims {
+	unit = strings.TrimSpace(unit)
+	day = claimDay(day)
+	if src == nil || unit == "" || day == "" {
+		return nil
+	}
+	return RestrictClaimsToUnitDays(src, map[string]bool{unit + "\x00" + day: true})
+}
+
 // intersect returns the sorted disjoint runs present in both d and e.
 func (d claimDays) intersect(e claimDays) claimDays {
 	if len(d) == 0 || len(e) == 0 {

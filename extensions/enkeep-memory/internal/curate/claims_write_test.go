@@ -686,3 +686,153 @@ func TestClaimsManualRetirementsNeverAcceptSightings(t *testing.T) {
 		t.Fatal("W0 retired entry must not accept new claims")
 	}
 }
+
+func TestClaimsForcedRereadMidRoundFreezeRegisteredInIndex(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.St.Lock()
+	defer c.St.Unlock()
+
+	makeLegacy := func(text string) string {
+		id := EntryID(entry.Interaction, entry.Action, text, "")
+		c.St.S.Entries[id] = &entry.Entry{
+			ID:            id,
+			Facet:         entry.Interaction,
+			Grain:         entry.Action,
+			Text:          text,
+			Domain:        entry.Life,
+			Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}},
+			First:         "2026-12-06",
+			Last:          "2026-12-06",
+			Count:         2,
+			Status:        entry.Stable,
+			Origin:        entry.Behavior,
+			OriginVersion: "daily/20@rules/5",
+			Updated:       "2026-12-06T08:00:00Z",
+			Evidence: []entry.Evidence{
+				{
+					Source:       entry.SrcChat,
+					Ref:          "chats/garden-u1",
+					Day:          "2026-12-06",
+					N:            1,
+					Who:          entry.WhoSelf,
+					Role:         "user",
+					SessionClass: entry.SessionDirectHuman,
+					Space:        "greenhouse",
+				},
+				{
+					Source:       entry.SrcChat,
+					Ref:          "chats/garden-u2",
+					Day:          "2026-12-06",
+					N:            2,
+					Who:          entry.WhoSelf,
+					Role:         "user",
+					SessionClass: entry.SessionDirectHuman,
+					Space:        "greenhouse",
+				},
+			},
+		}
+		return id
+	}
+
+	// Both legacy entries start with Claims==nil holding U1@D and U2@D.
+	textReobs := "water rosemary cuttings sparingly in winter"
+	textOmit := "sweep stone paths after heavy rain"
+	idReobs := makeLegacy(textReobs)
+	idOmit := makeLegacy(textOmit)
+
+	// Also seed a legacy pair for Merge mid-round freeze registration.
+	idMergeInto := makeLegacy("store garden twine in dry tin")
+	idMergeFrom := EntryID(entry.Interaction, entry.Action, "keep hemp twine in dry metal box", "")
+	c.St.S.Entries[idMergeFrom] = &entry.Entry{
+		ID:            idMergeFrom,
+		Facet:         entry.Interaction,
+		Grain:         entry.Action,
+		Text:          "keep hemp twine in dry metal box",
+		Domain:        entry.Life,
+		Scopes:        []entry.Scope{{Kind: entry.ScopeProject, Name: "Pantry"}},
+		First:         "2026-12-06",
+		Last:          "2026-12-06",
+		Count:         1,
+		Status:        entry.Stable,
+		Origin:        entry.Behavior,
+		OriginVersion: "daily/20@rules/5",
+		Updated:       "2026-12-06T08:00:00Z",
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcChat,
+			Ref:          "chats/garden-u3",
+			Day:          "2026-12-06",
+			N:            3,
+			Who:          entry.WhoSelf,
+			Role:         "user",
+			SessionClass: entry.SessionDirectHuman,
+			Space:        "greenhouse",
+		}},
+	}
+
+	// Forced rerun processes U2 FIRST (freezing legacy entries before U1 is marked),
+	// then forgets U1 and U3 AFTER the mid-round freezes.
+	c.St.S.ForceReruns = []string{"2026-12-06"}
+	c.beginDailyClaimsReread("2026-12-06", "daily/21", "rules/5", "daily-force-reverse")
+
+	// 1. U2 runs first: forgets U2 (not in index yet), then freezes idReobs and idOmit.
+	c.forgetClaimsForUnitDayOnce("chats/garden-u2", "2026-12-06")
+	scBake := []entry.Scope{{Kind: entry.ScopeProject, Name: "Bakehouse"}}
+	c.Observe(synthGardenObsEntry(textReobs, "chats/garden-u2", "2026-12-06", scBake, false, nil), "daily-force-reverse")
+	c.Observe(synthGardenObsEntry(textOmit, "chats/garden-u2", "2026-12-06", scBake, false, nil), "daily-force-reverse")
+
+	// Mid-round Merge freezes idMergeInto (with U1@D) and idMergeFrom (with U3@D).
+	if err := c.Merge(idMergeInto, idMergeFrom, "daily-force-reverse"); err != nil {
+		t.Fatalf("Merge mid-round: %v", err)
+	}
+
+	// 2. U1 runs second: ForgetUnitDayOnce MUST find the mid-round frozen entries in the index.
+	c.forgetClaimsForUnitDayOnce("chats/garden-u1", "2026-12-06")
+	scHerb := []entry.Scope{{Kind: entry.ScopeProject, Name: "HerbBed"}}
+	// U1 re-observes idReobs under HerbBed, and omits idOmit.
+	c.Observe(synthGardenObsEntry(textReobs, "chats/garden-u1", "2026-12-06", scHerb, false, nil), "daily-force-reverse")
+
+	// 3. U3 runs third: ForgetUnitDayOnce MUST find idMergeInto (from merged legacy entry) and drop U3@D.
+	c.forgetClaimsForUnitDayOnce("chats/garden-u3", "2026-12-06")
+	c.finishClaimsReread()
+
+	gotReobs := c.St.S.Entries[idReobs]
+	if ok, why := gotReobs.Claims.ReadableFor(gotReobs.Evidence); !ok {
+		t.Fatalf("reobserved entry Claims not readable: %s", why)
+	}
+	u1Groups := 0
+	for _, g := range gotReobs.Claims.G {
+		if g.K.Ss == entry.ClaimLegacy {
+			t.Fatalf("reobserved entry must not retain legacy group after both U2 and U1 were forgotten: %+v", gotReobs.Claims.G)
+		}
+		for _, u := range g.U {
+			if u.R == "chats/garden-u1" {
+				u1Groups++
+				if len(g.K.Sc) != 1 || g.K.Sc[0].N != "herbbed" {
+					t.Fatalf("U1@D group scope = %+v, want herbbed", g.K)
+				}
+			}
+		}
+	}
+	if u1Groups != 1 {
+		t.Fatalf("expected U1@D in exactly 1 group (no duplicate in legacy group), got %d: %+v", u1Groups, gotReobs.Claims.G)
+	}
+
+	gotOmit := c.St.S.Entries[idOmit]
+	if ok, why := gotOmit.Claims.ReadableFor(gotOmit.Evidence); !ok {
+		t.Fatalf("omitted entry Claims not readable: %s", why)
+	}
+	if gotOmit.Claims.HasUnitDay("chats/garden-u1", "2026-12-06") {
+		t.Fatalf("omitted entry still retains U1@D from mid-round frozen legacy group: %+v", gotOmit.Claims.G)
+	}
+	if !gotOmit.Claims.HasUnitDay("chats/garden-u2", "2026-12-06") {
+		t.Fatalf("omitted entry lost U2@D Bakehouse group: %+v", gotOmit.Claims.G)
+	}
+
+	gotMerged := c.St.S.Entries[idMergeInto]
+	if ok, why := gotMerged.Claims.ReadableFor(gotMerged.Evidence); !ok {
+		t.Fatalf("merged entry Claims not readable: %s", why)
+	}
+	if gotMerged.Claims.HasUnitDay("chats/garden-u1", "2026-12-06") || gotMerged.Claims.HasUnitDay("chats/garden-u3", "2026-12-06") {
+		t.Fatalf("merged entry must forget both U1@D and U3@D after mid-round merge freeze: %+v", gotMerged.Claims.G)
+	}
+}

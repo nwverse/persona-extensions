@@ -544,10 +544,16 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 	if err := writeMapField(e, &comma, "claims_reread", s.ClaimsReread, true); err != nil {
 		return err
 	}
+	if err := writeMapField(e, &comma, "claims_reread_backups", s.ClaimsRereadBackups, true); err != nil {
+		return err
+	}
 	if err := writeUint64Field(e, &comma, "forget_epoch", s.ForgetEpoch, true); err != nil {
 		return err
 	}
 	if err := writeMapField(e, &comma, "forgotten_sources", s.ForgottenSources, true); err != nil {
+		return err
+	}
+	if err := writeMapField(e, &comma, "authoritative_read_epochs", s.AuthoritativeReadEpochs, true); err != nil {
 		return err
 	}
 
