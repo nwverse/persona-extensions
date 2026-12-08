@@ -82,6 +82,10 @@ func (c *Curator) prefetchWithLexiconAndPrior(ctx context.Context, day string, m
 			reqs = append(reqs, r)
 		}
 	}
+	var forcedLedger *string
+	if prior != nil {
+		forcedLedger = &prior.ledgerDigest
+	}
 	buildStart := time.Now()
 	lastProgress := buildStart
 	partsTotal, skippedDone := 0, 0
@@ -104,7 +108,7 @@ func (c *Curator) prefetchWithLexiconAndPrior(ctx context.Context, day string, m
 					lex := buildRecordingLexicon(c.state(), DefaultRecordingLexiconBytes)
 					sharedLexicon = &lex
 				}
-				req, fullKey := c.digestRequestWithLexicon(b, u, wp.d, owner, k, sharedLexicon)
+				req, fullKey := c.digestRequestWithLexiconAndLedger(b, u, wp.d, owner, k, sharedLexicon, forcedLedger)
 				add(req, fullKey)
 			}
 		}

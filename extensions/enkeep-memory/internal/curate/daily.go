@@ -277,12 +277,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 	}
 	var priorDone *forcedDayDone
+	var forcedLedger *string
 	if slices.Contains(c.St.S.ForceReruns, day) {
 		var ferr error
 		priorDone, ferr = c.buildForcedDayDone(day)
 		if ferr != nil {
 			return nil, ferr
 		}
+		forcedLedger = &priorDone.ledgerDigest
 	}
 	if m != nil && !modelDown && c.Workers > 1 {
 		m = c.prefetchWithLexiconAndPrior(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, priorDone)
@@ -309,7 +311,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		for _, p := range dailyParts(u, d) {
 			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, known, priorDone) {
 				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
-					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, wp.matchedKey)
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, forcedLedger, wp.matchedKey)
 				})
 				if err != nil {
 					break
@@ -377,6 +379,7 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
 	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation (PR-X1b).
 	priorDone = nil
+	forcedLedger = nil
 	dropItems()
 	dropDone()
 	if c.St.HasColdTier() && !c.St.ColdLoaded() {
@@ -696,6 +699,10 @@ func (c *Curator) digestRequest(b *graph.Builder, u *Unit, d triage.Decision, ow
 }
 
 func (c *Curator) digestRequestWithLexicon(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, sharedLexicon *string) (model.Request, string) {
+	return c.digestRequestWithLexiconAndLedger(b, u, d, owner, k, sharedLexicon, nil)
+}
+
+func (c *Curator) digestRequestWithLexiconAndLedger(b *graph.Builder, u *Unit, d triage.Decision, owner []string, k *known, sharedLexicon, sharedLedger *string) (model.Request, string) {
 	lang := c.language()
 	in := schema.DailyInput{Day: u.Day, Chat: u.Ref, ChatName: u.Meta.Name, Kind: u.Meta.Kind, Owner: owner, Tier: d.Tier,
 		Types: b.Reg.Types, Predicates: b.Reg.List(), Language: lang, Graph: c.Cfg.Graph,
@@ -750,7 +757,14 @@ func (c *Curator) digestRequestWithLexicon(b *graph.Builder, u *Unit, d triage.D
 	userJSON := schema.Must(in)
 	// Reuse the mtime+size-cached digest: every part of every admitted unit used to re-read and
 	// re-unmarshal ledger-state.json (~486 KiB) here, hundreds of times per daily pass.
-	digest := c.ledgerDigest()
+	// On a forced rerun, sharedLedger holds the pre-Stage-2 digest snapshot so replaying earlier units
+	// does not invalidate prefetch request keys for missing leaves in the same pass.
+	var digest string
+	if sharedLedger != nil {
+		digest = *sharedLedger
+	} else {
+		digest = c.ledgerDigest()
+	}
 	// WP-1.3 filter 3: the <=1 KiB entity lexicon is injected ONLY for recording
 	// (speech-to-text) units. chats/docs/meetings/events and every other unit get
 	// zero injection and zero added tokens; the builder is deterministic and
@@ -814,8 +828,9 @@ func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
 // forcedDayDone indexes only the stored daily Done keys and prior prompt versions for one forced-rerun day
 // (never raw answer bodies or full Done structs) so heap stays minimal and is freed after Stage 2.
 type forcedDayDone struct {
-	prompts []string        // distinct prior daily prompt versions found on day, newest first
-	keys    map[string]bool // Done.Key set for day's daily records across all prompts
+	prompts      []string        // distinct prior daily prompt versions found on day, newest first
+	keys         map[string]bool // Done.Key set for day's daily records across all prompts
+	ledgerDigest string          // pre-Stage-2 ledger digest snapshot shared by prefetch and sequential pass
 }
 
 type dailyWorkPart struct {
@@ -836,7 +851,7 @@ func dailyPromptVersion(prompt string) int {
 // buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
 // prior prompt versions for Step=="daily". Used exclusively when day is in State.ForceReruns.
 func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
-	fd := &forcedDayDone{keys: map[string]bool{}}
+	fd := &forcedDayDone{keys: map[string]bool{}, ledgerDigest: c.ledgerDigest()}
 	promptSet := map[string]bool{}
 	err := c.St.RangeDone(func(d *store.Done) error {
 		if d == nil || d.Step != "daily" || d.Day != day || d.Key == "" {
@@ -985,10 +1000,10 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 }
 
 func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
-	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, "")
+	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, nil, "")
 }
 
-func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string, matchedKey string) error {
+func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon, sharedLedger *string, matchedKey string) error {
 	if matchedKey != "" {
 		cached, doneOK, doneErr := c.St.DoneGet(matchedKey)
 		if doneErr != nil {
@@ -1005,7 +1020,7 @@ func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Mode
 			return nil
 		}
 	}
-	req, key := c.digestRequestWithLexicon(b, u, d, owner, k, sharedLexicon)
+	req, key := c.digestRequestWithLexiconAndLedger(b, u, d, owner, k, sharedLexicon, sharedLedger)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
 		return doneErr

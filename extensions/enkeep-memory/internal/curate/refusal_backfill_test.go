@@ -456,8 +456,8 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		if gotDaily[0].chat != "chats/synth-beta" || !slices.Equal(gotDaily[0].lines, []int{13, 14, 15, 16}) {
 			t.Fatalf("daily call = %+v, want chats/synth-beta lines [13 14 15 16]", gotDaily[0])
 		}
-		if !slices.Equal(gotDaily[0].models, []string{"claude-haiku-5-5", "synth-fb"}) {
-			t.Fatalf("daily wire models = %v, want [claude-haiku-5-5 synth-fb]", gotDaily[0].models)
+		if !slices.Equal(gotDaily[0].models, []string{"claude-sonnet-5-5", "synth-fb"}) {
+			t.Fatalf("daily wire models = %v, want [claude-sonnet-5-5 synth-fb]", gotDaily[0].models)
 		}
 
 		if run.Counts["digest_replayed"] != 3 || run.Counts["digest_replayed_prior_prompt"] != 3 || run.Counts["digested"] != 1 {
@@ -529,8 +529,8 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 			if dc.chat != "chats/synth-beta" || !slices.Equal(dc.lines, []int{13, 14, 15, 16}) {
 				t.Fatalf("control daily call touched non-leaf lines: %+v", dc)
 			}
-			if !slices.Equal(dc.models, []string{"claude-haiku-5-5"}) {
-				t.Fatalf("empty fallback wire models = %v, want [claude-haiku-5-5]", dc.models)
+			if !slices.Equal(dc.models, []string{"claude-sonnet-5-5"}) {
+				t.Fatalf("empty fallback wire models = %v, want [claude-sonnet-5-5]", dc.models)
 			}
 		}
 		if run.Counts["digest_replayed"] != 3 || run.Counts["digest_replayed_prior_prompt"] != 3 || run.Counts["digested"] != 0 {
