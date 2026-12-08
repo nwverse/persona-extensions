@@ -84,9 +84,9 @@ func expectMatch(t *testing.T, label string, r ClaimsReading, f SessionFacts, w 
 
 const now15 = "2026-12-15"
 
-// --- 4.1 LegacyDefaultGlobal per group ---
+// --- LegacyDefaultGlobal per group ---
 
-func TestClaims41ChannelAboutMeDefaultGlobalIsUnlimited(t *testing.T) {
+func TestClaimsChannelAboutMeDefaultGlobalIsUnlimited(t *testing.T) {
 	c := buildClaims(t, obsSpec{
 		key:  entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimDefaulted, B: entry.ClaimBornAboutMe},
 		unit: "chats/synth-main", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()},
@@ -98,7 +98,7 @@ func TestClaims41ChannelAboutMeDefaultGlobalIsUnlimited(t *testing.T) {
 	expectMatch(t, "beta", r, sessProject("project-beta", now15), want{shown: true, cite: false})
 }
 
-func TestClaims41DirectStatedGlobalOnlyWhenStated(t *testing.T) {
+func TestClaimsDirectStatedGlobalOnlyWhenStated(t *testing.T) {
 	cases := []struct {
 		ss   string
 		d    bool
@@ -122,7 +122,7 @@ func TestClaims41DirectStatedGlobalOnlyWhenStated(t *testing.T) {
 	}
 }
 
-func TestClaims41LegacyGroups(t *testing.T) {
+func TestClaimsLegacyGroups(t *testing.T) {
 	// A legacy about-me group whose rows all come from the channel (written
 	// at freeze) is unlimited.
 	about := &entry.Entry{
@@ -172,7 +172,7 @@ func TestClaims41LegacyGroups(t *testing.T) {
 	expectMatch(t, "alpha", r2, sessProject("project-alpha", now15), want{shown: true, cite: false})
 }
 
-func TestClaims41SeedChannelNeedsCurrentSystem(t *testing.T) {
+func TestClaimsSeedChannelNeedsCurrentSystem(t *testing.T) {
 	seedRow := entry.ClaimCoord{S: "seed"}
 	key := entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, B: entry.ClaimBornSeedConfirmed}
 	own := buildClaims(t, obsSpec{key: key, unit: "seed/persona/synth-s1", day: "2026-12-01", rows: []entry.ClaimCoord{seedRow}})
@@ -190,7 +190,7 @@ func TestClaims41SeedChannelNeedsCurrentSystem(t *testing.T) {
 	}
 }
 
-func TestClaims41DegradedGroupKeepsConcreteScope(t *testing.T) {
+func TestClaimsDegradedGroupKeepsConcreteScope(t *testing.T) {
 	// Forgetting a unit of a legacy group only drops the global's basis; a
 	// concrete project limit stays bound.
 	mk := func(scopes []entry.Scope, origin entry.Origin, born string) *entry.Claims {
@@ -224,7 +224,7 @@ func TestClaims41DegradedGroupKeepsConcreteScope(t *testing.T) {
 	}
 }
 
-func TestClaims41EvidenceRebuiltWithoutQuoteOrSpeaker(t *testing.T) {
+func TestClaimsEvidenceRebuiltWithoutQuoteOrSpeaker(t *testing.T) {
 	c := buildClaims(t, obsSpec{
 		key:  entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated},
 		unit: "chats/synth-c1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha"), mainRow()},
@@ -254,13 +254,13 @@ func TestClaims41EvidenceRebuiltWithoutQuoteOrSpeaker(t *testing.T) {
 	}
 }
 
-// --- 4.2 exclusions in two grades, OR across groups, members ---
+// --- exclusions in two grades, OR across groups, members ---
 
 func notHere(id, project string) ApplicabilityCorrection {
 	return ApplicabilityCorrection{ID: id, Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Project: project}}
 }
 
-func TestClaims42UserExclusionBeatsDirectStatement(t *testing.T) {
+func TestClaimsUserExclusionBeatsDirectStatement(t *testing.T) {
 	c := buildClaims(t,
 		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-main", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-b2", day: "2026-12-10", rows: []entry.ClaimCoord{wsRow("project-beta")}},
@@ -273,7 +273,7 @@ func TestClaims42UserExclusionBeatsDirectStatement(t *testing.T) {
 	expectMatch(t, "alpha", r, sessProject("project-alpha", now15), want{shown: true, cite: false})
 }
 
-func TestClaims42ReadingExclusionYieldsToDirectStatement(t *testing.T) {
+func TestClaimsReadingExclusionYieldsToDirectStatement(t *testing.T) {
 	indirect := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: "chats/synth-a1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}}
 	direct := obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-b1", day: "2026-12-10", rows: []entry.ClaimCoord{wsRow("project-beta")}}
 	corr := []ClaimsCorrection{{Event: notHere("r1", "project-beta"), Reading: true}}
@@ -294,7 +294,7 @@ func TestClaims42ReadingExclusionYieldsToDirectStatement(t *testing.T) {
 	expectMatch(t, "beta revoked", r4, sessProject("project-beta", now15), want{shown: true, cite: false})
 }
 
-func TestClaims42OrAcrossGroups(t *testing.T) {
+func TestClaimsOrAcrossGroups(t *testing.T) {
 	c := buildClaims(t,
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated}, unit: "chats/synth-a1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}},
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated}, unit: "chats/synth-b1", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-beta")}},
@@ -306,7 +306,7 @@ func TestClaims42OrAcrossGroups(t *testing.T) {
 	expectMatch(t, "main", r, sessMain(now15), want{shown: true, cite: false})
 }
 
-func TestClaims42Members(t *testing.T) {
+func TestClaimsMembers(t *testing.T) {
 	m1 := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated}, unit: "chats/synth-m1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
 	m2 := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-m2", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-beta")}})
 	dead := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-m3", day: "2026-12-03", rows: []entry.ClaimCoord{mainRow()}})
@@ -347,7 +347,7 @@ func TestClaims42Members(t *testing.T) {
 	}
 }
 
-// --- 4.3 supersession (constant switch, default off) ---
+// --- supersession (constant switch, default off) ---
 
 func supersessionClaims(t *testing.T, chg bool, reaffirm string, limitedUntil string, sameCond bool) *entry.Claims {
 	t.Helper()
@@ -370,7 +370,7 @@ func supersessionClaims(t *testing.T, chg bool, reaffirm string, limitedUntil st
 	return buildClaims(t, specs...)
 }
 
-func TestClaims43SupersessionDefaultOff(t *testing.T) {
+func TestClaimsSupersessionDefaultOff(t *testing.T) {
 	if ClaimsSupersession {
 		t.Fatalf("supersession must default to off")
 	}
@@ -378,7 +378,7 @@ func TestClaims43SupersessionDefaultOff(t *testing.T) {
 	expectMatch(t, "beta, switch off", r, sessProject("project-beta", now15), want{shown: true, cite: false})
 }
 
-func TestClaims43SupersessionOn(t *testing.T) {
+func TestClaimsSupersessionOn(t *testing.T) {
 	on := func(c *entry.Claims) ClaimsReading { return readClaims(c, ClaimsContext{ID: "synth-s"}, true) }
 
 	r := on(supersessionClaims(t, true, "", "", true))
@@ -397,9 +397,9 @@ func TestClaims43SupersessionOn(t *testing.T) {
 	expectMatch(t, "limited still running", exp, sessProject("project-beta", "2026-12-08"), want{shown: false})
 }
 
-// --- 4.4 time per place ---
+// --- time per place ---
 
-func TestClaims44TimeTable(t *testing.T) {
+func TestClaimsTimeTable(t *testing.T) {
 	plain := func(ws, unit, day string, d bool) obsSpec {
 		return obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: d}, unit: unit, day: day, rows: []entry.ClaimCoord{wsRow(ws)}}
 	}
@@ -414,53 +414,53 @@ func TestClaims44TimeTable(t *testing.T) {
 		return s
 	}
 
-	// Row 1: W1 said without an end, W2 later "until 12-20".
+	// W1 said without an end, W2 later "until 12-20".
 	r := ReadClaims(buildClaims(t,
 		plain("project-w1", "chats/synth-w1", "2026-12-01", true),
 		until("project-w2", "chats/synth-w2", "2026-12-05", "2026-12-20", true),
 	), ClaimsContext{ID: "synth-t1"})
-	expectMatch(t, "row1 W1 after", r, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
-	expectMatch(t, "row1 W2 before", r, sessProject("project-w2", "2026-12-15"), want{shown: true, cite: false})
-	expectMatch(t, "row1 W2 after", r, sessProject("project-w2", "2026-12-25"), want{shown: false})
-	expectMatch(t, "row1 elsewhere before", r, sessProject("project-w3", "2026-12-15"), want{shown: true, cite: true})
-	expectMatch(t, "row1 elsewhere after (accepted trade-off)", r, sessProject("project-w3", "2026-12-25"), want{shown: false})
+	expectMatch(t, "no end said at W1: carried after the other end", r, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
+	expectMatch(t, "W2 before its end", r, sessProject("project-w2", "2026-12-15"), want{shown: true, cite: false})
+	expectMatch(t, "W2 after its end", r, sessProject("project-w2", "2026-12-25"), want{shown: false})
+	expectMatch(t, "elsewhere before the latest end", r, sessProject("project-w3", "2026-12-15"), want{shown: true, cite: true})
+	expectMatch(t, "elsewhere after the latest end (accepted trade-off)", r, sessProject("project-w3", "2026-12-25"), want{shown: false})
 
-	// Row 2: user "until 12-20" on 12-10; an assistant summary repeats it on 12-25.
+	// user "until 12-20" on 12-10; an assistant summary repeats it on 12-25.
 	r2 := ReadClaims(buildClaims(t,
 		until("project-w1", "chats/synth-r2a", "2026-12-10", "2026-12-20", true),
 		plain("project-w1", "chats/synth-r2b", "2026-12-25", false),
 	), ClaimsContext{ID: "synth-t2"})
-	expectMatch(t, "row2", r2, sessProject("project-w1", "2026-12-26"), want{shown: false})
+	expectMatch(t, "an assistant summary does not restart an ended window", r2, sessProject("project-w1", "2026-12-26"), want{shown: false})
 
-	// Row 3: user "until 12-20" on 12-10, user again without an end on 12-25.
+	// user "until 12-20" on 12-10, user again without an end on 12-25.
 	r3 := ReadClaims(buildClaims(t,
 		until("project-w1", "chats/synth-r3a", "2026-12-10", "2026-12-20", true),
 		plain("project-w1", "chats/synth-r3b", "2026-12-25", true),
 	), ClaimsContext{ID: "synth-t3"})
-	expectMatch(t, "row3 gap", r3, sessProject("project-w1", "2026-12-22"), want{shown: false})
-	expectMatch(t, "row3 restarted", r3, sessProject("project-w1", "2026-12-26"), want{shown: true, cite: false})
+	expectMatch(t, "gap between the end and the restatement", r3, sessProject("project-w1", "2026-12-22"), want{shown: false})
+	expectMatch(t, "a direct restatement restarts the window", r3, sessProject("project-w1", "2026-12-26"), want{shown: true, cite: false})
 
-	// Row 4: user "from 12-20" (said 12-10), user plainly again on 12-15.
+	// user "from 12-20" (said 12-10), user plainly again on 12-15.
 	r4 := ReadClaims(buildClaims(t,
 		from("project-w1", "chats/synth-r4a", "2026-12-10", "2026-12-20", true),
 		plain("project-w1", "chats/synth-r4b", "2026-12-15", true),
 	), ClaimsContext{ID: "synth-t4"})
-	expectMatch(t, "row4 before restatement", r4, sessProject("project-w1", "2026-12-14"), want{shown: false})
-	expectMatch(t, "row4 after restatement", r4, sessProject("project-w1", "2026-12-16"), want{shown: true, cite: false})
+	expectMatch(t, "before a start, not yet restated", r4, sessProject("project-w1", "2026-12-14"), want{shown: false})
+	expectMatch(t, "a plain restatement replaces a future start", r4, sessProject("project-w1", "2026-12-16"), want{shown: true, cite: false})
 
-	// Row 5: user "from now on" on 12-01; an assistant summary says "until 12-20" on 12-10.
+	// user "from now on" on 12-01; an assistant summary says "until 12-20" on 12-10.
 	long := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{Lt: true}}, unit: "chats/synth-r5a", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-w1")}}
 	r5 := ReadClaims(buildClaims(t, long, until("project-w1", "chats/synth-r5b", "2026-12-10", "2026-12-20", false)), ClaimsContext{ID: "synth-t5"})
-	expectMatch(t, "row5", r5, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
+	expectMatch(t, "a summary end does not cut a direct lasting statement", r5, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
 
-	// Row 6: user "until 12-20" on 12-10, the user plainly again on 12-15,
+	// user "until 12-20" on 12-10, the user plainly again on 12-15,
 	// inside the window. A plain restatement restarts: carried after 12-20.
 	r6 := ReadClaims(buildClaims(t,
 		until("project-w1", "chats/synth-r6a", "2026-12-10", "2026-12-20", true),
 		plain("project-w1", "chats/synth-r6b", "2026-12-15", true),
 	), ClaimsContext{ID: "synth-t6"})
-	expectMatch(t, "row6 inside the window", r6, sessProject("project-w1", "2026-12-18"), want{shown: true, cite: false})
-	expectMatch(t, "row6 after the end", r6, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
+	expectMatch(t, "restated inside the window", r6, sessProject("project-w1", "2026-12-18"), want{shown: true, cite: false})
+	expectMatch(t, "restated inside the window, after the end", r6, sessProject("project-w1", "2026-12-25"), want{shown: true, cite: false})
 }
 
 func TestReadEntryClaimsFallsBackToLegacy(t *testing.T) {
@@ -544,7 +544,7 @@ func indirectAt(ws, unit, day string) obsSpec {
 	return obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated}, unit: unit, day: day, rows: []entry.ClaimCoord{wsRow(ws)}}
 }
 
-func TestFold55Provenance(t *testing.T) {
+func TestFoldProvenance(t *testing.T) {
 	c := buildClaims(t, indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"))
 	r := ReadClaims(c, ClaimsContext{ID: "synth-f1"})
 	w := FoldForWire(r, nil, now15, false)
@@ -564,7 +564,7 @@ func TestFold55Provenance(t *testing.T) {
 	}
 }
 
-func TestFold55CurrentSystemProjectLimit(t *testing.T) {
+func TestFoldCurrentSystemProjectLimit(t *testing.T) {
 	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("Project-Alpha"), Ss: entry.ClaimStated}, unit: "chats/synth-a1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
 	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f2"}), nil, now15, false)
 	foldNoViolation(t, "project limit", w)
@@ -578,7 +578,7 @@ func TestFold55CurrentSystemProjectLimit(t *testing.T) {
 	}
 }
 
-func TestFold55ExternalSystemLimitSendsSystemNodeOnly(t *testing.T) {
+func TestFoldExternalSystemLimitSendsSystemNodeOnly(t *testing.T) {
 	ext := entry.ClaimCoord{S: "legacy-platform", Ws: "some-workspace"}
 	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("some-workspace"), Ss: entry.ClaimStated}, unit: "threads/synth-x1", day: "2026-12-01", rows: []entry.ClaimCoord{ext}})
 	w := FoldForWire(ReadClaims(c, ClaimsContext{ID: "synth-f3"}), nil, now15, false)
@@ -599,7 +599,7 @@ func TestFold55ExternalSystemLimitSendsSystemNodeOnly(t *testing.T) {
 	}
 }
 
-func TestFold55SystemUnknownLimitIsUnstated(t *testing.T) {
+func TestFoldSystemUnknownLimitIsUnstated(t *testing.T) {
 	c := buildClaims(t, obsSpec{
 		key:  entry.ClaimKey{Sc: scProject("project-x"), Ss: entry.ClaimStated},
 		unit: "chats/synth-u1",
@@ -613,16 +613,16 @@ func TestFold55SystemUnknownLimitIsUnstated(t *testing.T) {
 	}
 }
 
-func TestFoldProjectionC12C16C28(t *testing.T) {
+func TestFoldUsedPlaceProjection(t *testing.T) {
 	cases := []struct {
 		name string
 		row  entry.ClaimCoord
 		unit string
 		want []WirePlace
 	}{
-		{"C12 main origin -> system node", mainRow(), "chats/synth-main", []WirePlace{{Kind: WirePlaceSystem, ID: HubSystemPersona}}},
-		{"C16 located origin -> finest level only", entry.ClaimCoord{S: "S1", Sp: "space-one", Ws: "project-alpha", Cls: string(entry.SessionDirectHuman), Ro: "user"}, "chats/synth-c16", []WirePlace{{Kind: WirePlaceProject, ID: "project-alpha", Name: "project-alpha"}}},
-		{"C28 unlocated origin -> task node", entry.ClaimCoord{S: "S3", Cls: string(entry.SessionCodingAgent), Ro: "user"}, "agents/synth-c28", []WirePlace{{Kind: WirePlaceTask, ID: "agents/synth-c28", Name: "agents/synth-c28"}}},
+		{"main origin -> system node", mainRow(), "chats/synth-main", []WirePlace{{Kind: WirePlaceSystem, ID: HubSystemPersona}}},
+		{"located origin -> finest level only", entry.ClaimCoord{S: "S1", Sp: "space-one", Ws: "project-alpha", Cls: string(entry.SessionDirectHuman), Ro: "user"}, "chats/synth-c16", []WirePlace{{Kind: WirePlaceProject, ID: "project-alpha", Name: "project-alpha"}}},
+		{"unlocated origin -> task node", entry.ClaimCoord{S: "S3", Cls: string(entry.SessionCodingAgent), Ro: "user"}, "agents/synth-c28", []WirePlace{{Kind: WirePlaceTask, ID: "agents/synth-c28", Name: "agents/synth-c28"}}},
 		{"external unlocated origin -> system node", entry.ClaimCoord{S: "legacy-platform"}, "threads/synth-x9", []WirePlace{{Kind: WirePlaceSystem, ID: "legacy-platform"}}},
 	}
 	for _, tc := range cases {
@@ -671,12 +671,12 @@ func TestFoldReadingExclusionThreeCases(t *testing.T) {
 	// 1. No direct group carries at beta or below: the exclusion is sent.
 	c1 := buildClaims(t, indirectAt("project-alpha", "chats/synth-a1", "2026-12-01"))
 	w1 := FoldForWire(ReadClaims(c1, ClaimsContext{ID: "synth-x", Corrections: read}), read, now15, false)
-	foldNoViolation(t, "case 1", w1)
+	foldNoViolation(t, "reading exclusion sent", w1)
 	if !reflect.DeepEqual(w1.Where.Excluded, []WirePlace{beta}) {
-		t.Fatalf("case 1 excluded %+v", w1.Where.Excluded)
+		t.Fatalf("reading exclusion sent: excluded %+v", w1.Where.Excluded)
 	}
 	if WireMatch(w1, sessProject("project-beta", now15)) {
-		t.Fatalf("case 1: wire must not carry at beta")
+		t.Fatalf("reading exclusion sent: wire must not carry at beta")
 	}
 
 	// 2. A direct group carries at beta: not sent.
@@ -685,9 +685,9 @@ func TestFoldReadingExclusionThreeCases(t *testing.T) {
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-beta"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-b1", day: "2026-12-10", rows: []entry.ClaimCoord{wsRow("project-beta")}},
 	)
 	w2 := FoldForWire(ReadClaims(c2, ClaimsContext{ID: "synth-x", Corrections: read}), read, now15, false)
-	foldNoViolation(t, "case 2", w2)
+	foldNoViolation(t, "direct group at beta", w2)
 	if len(w2.Where.Excluded) != 0 || !WireMatch(w2, sessProject("project-beta", now15)) {
-		t.Fatalf("case 2 excluded %+v", w2.Where.Excluded)
+		t.Fatalf("direct group at beta: excluded %+v", w2.Where.Excluded)
 	}
 
 	// 3. A direct group carries only below the excluded node: not sent, inexact.
@@ -702,9 +702,9 @@ func TestFoldReadingExclusionThreeCases(t *testing.T) {
 		},
 	)
 	w3 := FoldForWire(ReadClaims(c3, ClaimsContext{ID: "synth-x", Corrections: spaceRead}), spaceRead, now15, false)
-	foldNoViolation(t, "case 3", w3)
+	foldNoViolation(t, "direct group below", w3)
 	if len(w3.Where.Excluded) != 0 || !hasReason(w3.Inexact, FoldInexactReadingBelow) {
-		t.Fatalf("case 3: excluded %+v inexact %v", w3.Where.Excluded, w3.Inexact)
+		t.Fatalf("direct group below: excluded %+v inexact %v", w3.Where.Excluded, w3.Inexact)
 	}
 }
 
@@ -772,7 +772,7 @@ func TestFoldSupersessionIsRecordedAsWider(t *testing.T) {
 	}
 }
 
-func TestClaims42MemberCorrectionsMergedByTime(t *testing.T) {
+func TestClaimsMemberCorrectionsMergedByTime(t *testing.T) {
 	m := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mt1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}})
 	memberX := ApplicabilityCorrection{ID: "mx", At: "2026-12-01T10:00:00Z", Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Project: "project-alpha"}}
 	entryW := ApplicabilityCorrection{ID: "ew", At: "2026-12-10T10:00:00Z", Type: ApplicabilityHereToo, Place: &Place{System: SystemPersona, Project: "project-alpha"}}
@@ -793,7 +793,7 @@ func TestClaims42MemberCorrectionsMergedByTime(t *testing.T) {
 	expectMatch(t, "untimed: entry after member", r3, sessProject("project-alpha", now15), want{shown: true, cite: false})
 }
 
-func TestClaims41LegacySeedGroupIsUnknown(t *testing.T) {
+func TestClaimsLegacySeedGroupIsUnknown(t *testing.T) {
 	e := &entry.Entry{
 		ID: "synth-ls", Count: 1, Origin: entry.Seed, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/persona/synth-s1", Day: "2026-11-01"}},
@@ -902,9 +902,9 @@ func sessAt(p Place, actor ActorRole, now string) SessionFacts {
 
 func projectPlace(p string) *Place { return &Place{System: SystemPersona, Project: p} }
 
-// M1: a member's own "applies here too" lifts its own earlier exclusion, and
+// A member's own "applies here too" lifts its own earlier exclusion, and
 // a revocation acts inside its own log only.
-func TestClaims42MemberLogStaysItsOwn(t *testing.T) {
+func TestClaimsMemberLogStaysItsOwn(t *testing.T) {
 	m := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-ml1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}})
 	alpha := sessProject("project-alpha", now15)
 
@@ -936,9 +936,9 @@ func TestClaims42MemberLogStaysItsOwn(t *testing.T) {
 	expectMatch(t, "entry revoke still revokes its own", r, sessProject("project-gamma", now15), want{shown: true, cite: false})
 }
 
-// M1: a member whose store version is unknown is read through the legacy
+// A member whose store version is unknown is read through the legacy
 // freeze of its entry; without its entry it adds nothing.
-func TestClaims42MemberUnknownVersionReadsLegacy(t *testing.T) {
+func TestClaimsMemberUnknownVersionReadsLegacy(t *testing.T) {
 	newer := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mv1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}})
 	newer.V = entry.ClaimsVersion + 1
 	e := &entry.Entry{
@@ -953,9 +953,9 @@ func TestClaims42MemberUnknownVersionReadsLegacy(t *testing.T) {
 	}
 }
 
-// M2: a group that does not count here (another role) never ends the window
+// A group that does not count here (another role) never ends the window
 // of one that does.
-func TestClaims44TimeOnlyFromCountingGroups(t *testing.T) {
+func TestClaimsTimeOnlyFromCountingGroups(t *testing.T) {
 	c := buildClaims(t,
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, To: []string{"worker"}, T: &entry.ClaimTime{U: "2026-12-10"}}, unit: "chats/synth-tc1", day: "2026-12-02", rows: []entry.ClaimCoord{wsRow("project-alpha")}},
 		obsSpec{key: entry.ClaimKey{Sc: scProject("project-alpha"), Ss: entry.ClaimStated, To: []string{"main"}}, unit: "chats/synth-tc2", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-alpha")}},
@@ -966,9 +966,9 @@ func TestClaims44TimeOnlyFromCountingGroups(t *testing.T) {
 	expectMatch(t, "worker at alpha", r, sessAt(at, ActorWorker, now15), want{shown: false})
 }
 
-// M2: a bare seed origin is not the system root, so a seed group does not
+// A bare seed origin is not the system root, so a seed group does not
 // cover every place for the time reading.
-func TestClaims44BareSeedOriginCoversNothing(t *testing.T) {
+func TestClaimsBareSeedOriginCoversNothing(t *testing.T) {
 	seedGroup := obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, B: entry.ClaimBornSeedOther, T: &entry.ClaimTime{U: "2026-12-10"}},
 		unit: "seed/legacy-platform/synth-s1", day: "2026-11-20", rows: []entry.ClaimCoord{{S: "seed"}}}
 	c := buildClaims(t, seedGroup, indirectAt("project-alpha", "chats/synth-bs1", "2026-12-01"))
@@ -991,7 +991,7 @@ func TestClaims44BareSeedOriginCoversNothing(t *testing.T) {
 	expectMatch(t, "alpha after the seed window", r, sessProject("project-alpha", now15), want{shown: true, cite: false})
 }
 
-// M3: more than 32 exclusions. Reading-grade ones go first (the finest
+// More than 32 exclusions. Reading-grade ones go first (the finest
 // first); user-grade ones are never cut, and alone over 32 they are reported.
 func TestFoldExclusionsOverLimit(t *testing.T) {
 	c := buildClaims(t, indirectAt("project-alpha", "chats/synth-ol1", "2026-12-01"))
@@ -1029,9 +1029,9 @@ func fmtID(prefix string, i int) string {
 	return prefix + string(rune('0'+i/10)) + string(rune('0'+i%10))
 }
 
-// M4: a user-grade event has the last word over a reading-grade one, and a
+// A user-grade event has the last word over a reading-grade one, and a
 // reading-grade revocation cannot cancel a user-grade event.
-func TestClaims42GradeOrderAndRevocation(t *testing.T) {
+func TestClaimsGradeOrderAndRevocation(t *testing.T) {
 	c := buildClaims(t, indirectAt("project-beta", "chats/synth-go1", "2026-12-01"))
 	alpha := sessProject("project-alpha", now15)
 
@@ -1067,7 +1067,7 @@ func TestClaims42GradeOrderAndRevocation(t *testing.T) {
 	expectMatch(t, "user revoke of a reading exclusion", ReadClaims(c, ClaimsContext{ID: "synth-go", Corrections: userRevoke}), alpha, want{shown: true, cite: true})
 }
 
-// M5: a group excluded everywhere is not folded as unstated; with no group
+// A group excluded everywhere is not folded as unstated; with no group
 // left the entry is not sent.
 func TestFoldSkipsGroupsExcludedEverywhere(t *testing.T) {
 	m1 := buildClaims(t, indirectAt("project-alpha", "chats/synth-ea1", "2026-12-01"))
@@ -1094,8 +1094,8 @@ func TestFoldSkipsGroupsExcludedEverywhere(t *testing.T) {
 	}
 }
 
-// M6: a legacy group keeps the seed record: its project scope still binds.
-func TestClaims41LegacyGroupKeepsSeed(t *testing.T) {
+// A legacy group keeps the seed record: its project scope still binds.
+func TestClaimsLegacyGroupKeepsSeed(t *testing.T) {
 	e := &entry.Entry{
 		ID: "synth-lseed", Count: 2, Origin: entry.Seed, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "old-ws"}},
 		Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/legacy-platform/synth-s2", Day: "2026-11-01"}},
@@ -1115,7 +1115,7 @@ func TestClaims41LegacyGroupKeepsSeed(t *testing.T) {
 	expectMatch(t, "main conversation", r, sessMain(now15), want{shown: false})
 }
 
-// S2: a project limited inside one space goes out as the bare project; a
+// A project limited inside one space goes out as the bare project; a
 // same-name project in another space reads like it, and the fold says so.
 func TestFoldSameNameProjectInAnotherSpace(t *testing.T) {
 	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Ss: entry.ClaimStated, D: true, R: entry.ReachProject}, unit: "chats/synth-sn1", day: "2026-12-01",
@@ -1127,7 +1127,7 @@ func TestFoldSameNameProjectInAnotherSpace(t *testing.T) {
 	}
 }
 
-// S2: the fold's candidate places include the correction log's places.
+// The fold's candidate places include the correction log's places.
 func TestFoldCandidatesIncludeCorrectionPlaces(t *testing.T) {
 	c := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-cp1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}})
 	read := []ClaimsCorrection{{Event: notHere("r1", "project-zeta"), Reading: true}}
@@ -1143,7 +1143,7 @@ func TestFoldCandidatesIncludeCorrectionPlaces(t *testing.T) {
 	}
 }
 
-// S3: the widest window does not depend on the order, and a group with both
+// The widest window does not depend on the order, and a group with both
 // an end date and a closed to-do ends at whichever comes first.
 func TestFoldWhenOrderAndDeadline(t *testing.T) {
 	a := []WireWhen{{Mode: WireModeUnstated}, {Mode: WireModeAny}}
@@ -1168,7 +1168,7 @@ func TestFoldWhenOrderAndDeadline(t *testing.T) {
 	}
 }
 
-// S4: a reading-grade actor exclusion is reported on its own.
+// A reading-grade actor exclusion is reported on its own.
 func TestFoldReadingActorExclusion(t *testing.T) {
 	c := buildClaims(t, indirectAt("project-alpha", "chats/synth-ra1", "2026-12-01"))
 	cs := []ClaimsCorrection{{Event: ApplicabilityCorrection{ID: "r1", Type: ApplicabilityNotHere, Actor: ActorWorker}, Reading: true}}
@@ -1178,7 +1178,7 @@ func TestFoldReadingActorExclusion(t *testing.T) {
 	}
 }
 
-// S5: a legacy group that lost its units and with them its binding.
+// A legacy group that lost its units and with them its binding.
 func TestFoldLegacyGroupLostBinding(t *testing.T) {
 	e := &entry.Entry{
 		ID: "synth-lb", Count: 2, Origin: entry.Behavior, Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-old"}},
@@ -1363,7 +1363,7 @@ func TestFoldSelfCheckSkipsGroupsExcludedEverywhere(t *testing.T) {
 
 // An entry event without a time is placed by the next timed event of its own
 // log, so an old widening never overrides a newer member exclusion.
-func TestClaims42MemberMergeUntimedEvents(t *testing.T) {
+func TestClaimsMemberMergeUntimedEvents(t *testing.T) {
 	m := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mu1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}})
 	members := []ClaimsMember{{Claims: m, Corrections: []ClaimsCorrection{
 		{Event: ApplicabilityCorrection{ID: "m1", At: "2026-12-10T00:00:00Z", Type: ApplicabilityNotHere, Place: projectPlace("project-alpha")}},
@@ -1380,7 +1380,7 @@ func TestClaims42MemberMergeUntimedEvents(t *testing.T) {
 
 // A member's "applies here too" only lifts the member's own exclusion: it
 // never adds a place to the member group's limit.
-func TestClaims42MemberWidenStaysInRange(t *testing.T) {
+func TestClaimsMemberWidenStaysInRange(t *testing.T) {
 	gamma := buildClaims(t, obsSpec{key: entry.ClaimKey{Sc: scProject("project-gamma"), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mw1", day: "2026-12-01", rows: []entry.ClaimCoord{wsRow("project-gamma")}})
 	workAlpha := &Place{System: SystemPersona, Space: "space-work", Project: "project-alpha"}
 	reopen := []ClaimsMember{{Claims: gamma, Corrections: []ClaimsCorrection{
@@ -1504,7 +1504,7 @@ func TestFoldSelfCheckCatchesPlantedNarrowing(t *testing.T) {
 
 // The user's own "applies here too" after their own exclusion wins over a
 // reading-grade exclusion of the same place, whatever the log order.
-func TestClaims42UserWidenBeatsReadingExclusion(t *testing.T) {
+func TestClaimsUserWidenBeatsReadingExclusion(t *testing.T) {
 	c := buildClaims(t, indirectAt("project-alpha", "chats/synth-gw1", "2026-12-01"))
 	cs := []ClaimsCorrection{
 		{Event: ApplicabilityCorrection{ID: "u1", At: "2026-12-02T00:00:00Z", Type: ApplicabilityNotHere, Place: projectPlace("project-alpha")}},
@@ -1525,5 +1525,26 @@ func TestClaimsMemberMalformedStoreAddsNothing(t *testing.T) {
 	r := ReadClaimsMembers([]ClaimsMember{{Claims: m}}, ClaimsContext{ID: "synth-mm"})
 	if len(r.Groups) != 0 {
 		t.Fatalf("a malformed member store must add no group: %d", len(r.Groups))
+	}
+}
+
+// A main-space exclusion names this system's main conversation only: on the
+// wire it never hides the main conversation of another system the entry
+// knows, so the fold's self-check reports no false narrowing there.
+func TestWireMainSpaceExclusionStaysInThisSystem(t *testing.T) {
+	c := buildClaims(t,
+		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "chats/synth-mx1", day: "2026-12-01", rows: []entry.ClaimCoord{mainRow()}},
+		obsSpec{key: entry.ClaimKey{Sc: scGlobal(), Ss: entry.ClaimStated, D: true}, unit: "threads/synth-mx2", day: "2026-12-02", rows: []entry.ClaimCoord{{S: "legacy-platform", Sp: "space-one", Ws: "some-workspace", Cls: string(entry.SessionDirectHuman), Ro: "user"}}},
+	)
+	cs := []ClaimsCorrection{{Event: ApplicabilityCorrection{ID: "x1", At: "2026-12-03T00:00:00Z", Type: ApplicabilityNotHere, Place: &Place{System: SystemPersona, Space: "main"}}}}
+	r := ReadClaims(c, ClaimsContext{ID: "synth-mx", Corrections: cs})
+	w := FoldForWire(r, cs, now15, true)
+	foldNoViolation(t, "main space exclusion with an external system", w)
+	extMain := SessionFacts{Place: Place{System: "legacy-platform"}, MainConversation: true, Actor: ActorMain, Now: now15}
+	if !shownAt(r, extMain) || !WireMatch(w, extMain) {
+		t.Fatalf("another system's main conversation stays carried: reading %v wire %v", shownAt(r, extMain), WireMatch(w, extMain))
+	}
+	if shownAt(r, sessMain(now15)) || WireMatch(w, sessMain(now15)) {
+		t.Fatalf("this system's main conversation is hidden on both sides")
 	}
 }

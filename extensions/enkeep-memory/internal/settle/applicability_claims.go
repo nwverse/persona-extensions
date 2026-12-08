@@ -12,13 +12,13 @@ import (
 // merged ComputeApplicability unchanged, then the groups are combined per
 // session. It is pure and not wired anywhere yet.
 
-// ClaimsSupersession is the 4.3 switch: a later, direct, change-marked,
+// ClaimsSupersession is the supersession switch: a later, direct, change-marked,
 // limited group with the same condition stops the everywhere group from
 // counting outside its limited line. Off until the change mark is evaluated.
 const ClaimsSupersession = false
 
-// HubSystemPersona is the Hub's id for this system (H2
-// memoryapp.SystemPersona). The fold maps SystemPersona to it; the wiring
+// HubSystemPersona is the Hub's id for this system (the Hub's
+// SystemPersona constant). The fold maps SystemPersona to it; the wiring
 // checks the Hub's current system id against it.
 const HubSystemPersona = "persona"
 
@@ -144,7 +144,7 @@ func claimChannelHolds(g entry.ClaimGroup) bool {
 	return false
 }
 
-// ClaimGroupLegacyDefaultGlobal is the group's LegacyDefaultGlobal (8.2①):
+// ClaimGroupLegacyDefaultGlobal is the group's LegacyDefaultGlobal:
 // false (the global counts) when the birth channel holds, or, without a
 // channel, when the user directly stated a written global; true otherwise. A
 // degraded legacy group's global never counts; its concrete scopes still bind.
@@ -666,7 +666,7 @@ func claimLastDirectDay(g entry.ClaimGroup) string {
 	return g.LastDay()
 }
 
-// claimSuperseded reports, for each group, whether 4.3 stops it from counting
+// claimSuperseded reports, for each group, whether supersession stops it from counting
 // at this session.
 func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 	out := make([]bool, len(r.Groups))
@@ -703,7 +703,7 @@ func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 }
 
 // claimCounting reports, per group, whether it counts at this session before
-// the time reading: its place and actor readings let it through here and 4.3
+// the time reading: its place and actor readings let it through here and supersession
 // does not stop it. It also returns each group's result without time.
 func claimCounting(r ClaimsReading, f SessionFacts) ([]bool, []MatchResult) {
 	superseded := claimSuperseded(r, sessionPlaceNode(f), f.Now)
@@ -722,10 +722,10 @@ func claimCounting(r ClaimsReading, f SessionFacts) ([]bool, []MatchResult) {
 }
 
 // claimTimeChoose picks, for one session, the group whose time stance
-// governs (4.4) and the latest later direct group without a time stance (the
+// governs and the latest later direct group without a time stance (the
 // one that restarts the rule), as indexes or -1. Only groups that count at
 // the session (claimCounting) take part: a group that a role,
-// an exclusion or 4.3 keeps out here never ends another group's window.
+// an exclusion or supersession keeps out here never ends another group's window.
 func claimTimeChoose(r ClaimsReading, sess placeNode, counts []bool) (int, int) {
 	var counting, cands []int
 	for i, g := range r.Groups {
@@ -785,7 +785,7 @@ func claimTimeChoose(r ClaimsReading, sess placeNode, counts []bool) (int, int) 
 	return w, n
 }
 
-// claimTimeActive is the 4.4 time reading at one session: the governing
+// claimTimeActive is the per-group time reading at one session: the governing
 // window, unless a later direct sighting without a time stance restarted the
 // rule on or before now.
 func claimTimeActive(r ClaimsReading, sess placeNode, now string, counts []bool) (bool, string) {
@@ -805,7 +805,7 @@ func claimTimeActive(r ClaimsReading, sess placeNode, now string, counts []bool)
 
 // MatchClaims combines the groups at one session: a group
 // counts when its place and actor readings let it through here (the user's
-// exclusions reach every group, so they win over everything) and 4.3 does
+// exclusions reach every group, so they win over everything) and supersession does
 // not stop it; the time reading is chosen per place across the groups; the
 // widest counting group decides the citation tail.
 func MatchClaims(r ClaimsReading, f SessionFacts) MatchResult {
@@ -1019,7 +1019,7 @@ func wirePlaceEmptyBelowSystem(p Place) bool {
 }
 
 // wireLimitNode projects a limit node: current system to its finest node,
-// another known system to its system node only (5.1), an unknown system to
+// another known system to its system node only, an unknown system to
 // nothing.
 func wireLimitNode(p Place) (node WirePlace, external, ok bool) {
 	sys := normCoord(p.System)
@@ -1034,7 +1034,7 @@ func wireLimitNode(p Place) (node WirePlace, external, ok bool) {
 	}
 }
 
-// wireUsedNode projects a said/used place for the citation rule (5.1): a main
+// wireUsedNode projects a said/used place for the citation rule: a main
 // origin to its system node, a located origin to its finest node (an external
 // one to its system node), an unlocated current-system origin to its task
 // node, an unlocated external origin to its system node. A bare current-system
@@ -1147,7 +1147,7 @@ func sortWirePlaces(ps []WirePlace) []WirePlace {
 }
 
 // claimGroupSystemUnknown: a limited group whose limit or origin system is
-// unknown is sent as unstated (8.2④).
+// unknown is sent as unstated.
 func claimGroupSystemUnknown(a Applicability) bool {
 	if a.Place.SystemUnknown {
 		return true
@@ -1676,7 +1676,7 @@ func wireWhenKey(w WireWhen) string {
 	return k
 }
 
-// claimWindowAt is the wire window the 4.4 reading gives at one session.
+// claimWindowAt is the wire window the per-group time reading gives at one session.
 func claimWindowAt(r ClaimsReading, f SessionFacts) WireWhen {
 	counts, _ := claimCounting(r, f)
 	now := f.Now
@@ -1740,7 +1740,7 @@ const (
 	claimsOtherSpace = "\x00other-space"
 )
 
-// claimCandidateSessions lists the places the fold is checked at (5.4):
+// claimCandidateSessions lists the places the fold is checked at:
 // every said/used place, limit, exclusion and widening (from the groups and
 // from the correction log), their ancestors, the same project or task under
 // a space no entry names, one unrelated place and the main conversation per
@@ -1818,7 +1818,7 @@ func claimCheckActors() [5]ActorRole {
 
 // foldWhen computes the window at every candidate place the entry is carried
 // at (ignoring time) and sends the common one, or the widest with the
-// per-place deadlines for the condition sentence (5.2).
+// per-place deadlines for the condition sentence.
 func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
 	type at struct {
 		place Place
@@ -1827,7 +1827,7 @@ func foldWhen(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrect
 	var all []at
 	keys := map[string]bool{}
 	// The window depends on the actor (only groups that count for it choose),
-	// so every (place, actor) pair is read and the widest is sent (8.8 N1).
+	// so every (place, actor) pair is read and the widest is sent.
 	for _, p := range claimCandidateSessions(r, corrections) {
 		for _, actor := range claimCheckActors() {
 			for _, f := range claimSessionsFor(p, actor, now) {
@@ -2020,6 +2020,11 @@ func hubCoverDepth(n WirePlace, f SessionFacts, sess hubNode, mainNames map[stri
 			}
 			return -1
 		}
+		// A node below the system root belongs to this system: it never
+		// names the main conversation of another system.
+		if sess.coords[0] != HubSystemPersona {
+			return -1
+		}
 		switch n.Kind {
 		case WirePlaceSpace:
 			return mainNamedDepth(1, n.ID, f, mainNames)
@@ -2182,7 +2187,7 @@ func hubFinest(c [4]string) int {
 }
 
 // claimsFoldSelfCheck compares the fold with the per-group reading at every
-// candidate session and runs the two hard checks (5.4).
+// candidate session and runs the two hard checks.
 func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []ClaimsCorrection, now string) {
 	// The static checks look at the groups the fold folded (excluded-
 	// everywhere groups left out); the per-session check reads every group.

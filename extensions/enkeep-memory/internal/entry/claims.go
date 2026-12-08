@@ -602,9 +602,9 @@ func CanonicalClaimKey(k ClaimKey) []byte {
 	return b.Bytes()
 }
 
-// writeClaimString writes one JSON string by the escape table below
-// 2.2: '"', '\\', newline, carriage return, tab, backspace and form feed as
-// short escapes; every other U+0000-U+001F as \u00xx in lower-case hex;
+// writeClaimString writes one JSON string by this escape table: '"',
+// '\\', newline, carriage return, tab, backspace and form feed as short
+// escapes; every other U+0000-U+001F as \u00xx in lower-case hex;
 // U+2028 and U+2029 as \u2028 and \u2029; a byte that is not valid UTF-8 as
 // U+FFFD written as it is; everything else (HTML characters, DEL, non-ASCII)
 // as it is.
