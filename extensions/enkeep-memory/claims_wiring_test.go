@@ -591,3 +591,240 @@ func TestCorrectionLogAppendInvalidatesCacheAndChangesReading(t *testing.T) {
 		t.Fatalf("after append: unrelated %s unexpectedly dropped from memoryPageCtx", e2.ID)
 	}
 }
+
+// TestMemoryEntriesWireApplicabilityRequiresAllThreeGates verifies end-to-end
+// through the real production app.memoryPageCtx -> exitline.ReadingFromEntriesResolved
+// -> wire_applicability path (no WireReader test stub) that:
+//   - when claims_read=on, wire_applicability=on, and Hub advertises
+//     memory_applicability, memory.entries really emits hand-written expected
+//     where/who/when triples (including per-entry user exclusions and
+//     KnownProjects resolution), and appending a correction updates the wire
+//     block automatically without manual cache invalidation;
+//   - whenever ANY of the three gates is unmet (claims_read=off,
+//     claims_read=shadow, wire_applicability=off, or Hub lacks capability),
+//     memory.entries output stays byte-for-byte identical to baseline.
+func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	t.Setenv(curate.WireApplicabilityEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	st.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "kb-gh", Name: "project-greenhouse"},
+		},
+	}
+	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+
+	// Entry 1: direct-stated global rule with [2026-12-01, 2026-12-20) window
+	// (sighting day 2026-11-28 strictly before F so NormalizeClaimKey retains F)
+	// plus a user-grade exclusion at project-compost in applicability-corrections.jsonl.
+	eGlobal := &entry.Entry{
+		ID: "synth-wa-global", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+		Text: "Keep terracotta pots stacked by diameter", Choice: "Keep terracotta pots stacked by diameter",
+		Count: 3, First: "2026-11-28", Last: "2026-12-05",
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-wa-global", Day: "2026-11-28",
+			SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Keep terracotta pots stacked by diameter",
+		}},
+	}
+	eGlobal.Claims = buildAppClaims(t, eGlobal,
+		entry.ClaimKey{
+			Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}},
+			Ss: entry.ClaimStated,
+			D:  true,
+			T:  &entry.ClaimTime{F: "2026-12-01", U: "2026-12-20"},
+		},
+		[]entry.ClaimCoord{mainRow},
+	)
+
+	// Entry 2: project-limited rule with no Evidence.Workspace; binds to
+	// project-greenhouse only via shared KnownProjects from st.Exits.Projects.
+	eProj := &entry.Entry{
+		ID: "synth-wa-proj", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Latch roof vents before evening misting", Choice: "Latch roof vents before evening misting",
+		Count: 3, First: "2026-12-01", Last: "2026-12-05",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-greenhouse"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-wa-proj", Day: "2026-12-01",
+			SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Latch roof vents before evening misting",
+		}},
+	}
+	eProj.Claims = buildAppClaims(t, eProj,
+		entry.ClaimKey{
+			Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}},
+			Ss: entry.ClaimStated,
+			D:  true,
+		},
+		[]entry.ClaimCoord{mainRow},
+	)
+
+	st.S.Entries[eGlobal.ID] = eGlobal
+	st.S.Entries[eProj.ID] = eProj
+	st.S.ActiveDays = []string{"2026-12-10"}
+	if err := st.Save(); err != nil {
+		t.Fatalf("st.Save: %v", err)
+	}
+
+	ev1 := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-06T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-compost"},
+		Group:     applicabilityImportGroupOf(eGlobal.ID),
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-wa-c1", Day: "2026-12-06", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev1}); err != nil {
+		t.Fatalf("AppendApplicabilityCorrections: %v", err)
+	}
+
+	fullCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+	runPage := func(claimsMode string, wireOn bool, caps []string) (memsrc.Result, memsrc.Counts) {
+		t.Helper()
+		a := newApp()
+		t.Cleanup(a.Close)
+		a.dataDir = dir
+		a.setHubCapabilities(caps)
+		cfg := curate.Defaults()
+		cfg.ClaimsRead = claimsMode
+		cfg.WireApplicability = wireOn
+		a.c = &curate.Curator{St: st, Cfg: cfg, Loc: time.UTC, Live: &curate.Live{}}
+		a.c.Publish()
+		res, counts, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+			Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-10",
+		})
+		if err != nil {
+			t.Fatalf("memoryPageCtx(claims=%s, wire=%v, caps=%v): %v", claimsMode, wireOn, caps, err)
+		}
+		return res, counts
+	}
+
+	// Baseline: all off -> no where/who/when triples.
+	baseRes, _ := runPage(curate.ClaimsReadOff, false, nil)
+	baseJSON, err := json.Marshal(baseRes)
+	if err != nil {
+		t.Fatalf("marshal baseline: %v", err)
+	}
+	for _, ent := range baseRes.Entries {
+		if ent.Where != nil || ent.Who != nil || ent.When != nil {
+			t.Fatalf("baseline must omit wire applicability triples, got %+v", ent)
+		}
+	}
+
+	// Whenever ANY of the 3 gates is not satisfied, output must be byte-identical to baseline.
+	gatedCases := []struct {
+		name       string
+		claimsMode string
+		wireOn     bool
+		caps       []string
+	}{
+		{"claims_off_wire_on_caps_on", curate.ClaimsReadOff, true, fullCaps},
+		{"claims_shadow_wire_on_caps_on", curate.ClaimsReadShadow, true, fullCaps},
+		{"claims_on_wire_off_caps_on", curate.ClaimsReadOn, false, fullCaps},
+		{"claims_on_wire_on_caps_missing", curate.ClaimsReadOn, true, nil},
+	}
+	for _, tc := range gatedCases {
+		gotRes, _ := runPage(tc.claimsMode, tc.wireOn, tc.caps)
+		gotJSON, _ := json.Marshal(gotRes)
+		if string(gotJSON) != string(baseJSON) {
+			t.Fatalf("%s must stay byte-identical to baseline:\ngot:  %s\nwant: %s", tc.name, gotJSON, baseJSON)
+		}
+	}
+
+	// All three gates satisfied on a single live app (no WireReader test stub):
+	// memory.entries really emits hand-written expected where/who/when triples.
+	aLive := newApp()
+	t.Cleanup(aLive.Close)
+	aLive.dataDir = dir
+	aLive.setHubCapabilities(fullCaps)
+	cfgLive := curate.Defaults()
+	cfgLive.ClaimsRead = curate.ClaimsReadOn
+	cfgLive.WireApplicability = true
+	aLive.c = &curate.Curator{St: st, Cfg: cfgLive, Loc: time.UTC, Live: &curate.Live{}}
+	aLive.c.Publish()
+
+	liveRes, liveCounts, err := aLive.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-10",
+	})
+	if err != nil {
+		t.Fatalf("memoryPageCtx all gates on: %v", err)
+	}
+	if liveCounts.WireAudit == nil || liveCounts.WireAudit.InactiveNoCorrections || liveCounts.WireAudit.Attached != 2 {
+		t.Fatalf("expected active WireAudit with Attached=2, got %+v", liveCounts.WireAudit)
+	}
+	byID := map[string]memsrc.Entry{}
+	for _, ent := range liveRes.Entries {
+		byID[ent.ID] = ent
+	}
+	assertTripleJSON := func(label string, ent memsrc.Entry, wantWhere, wantWho, wantWhen string) {
+		t.Helper()
+		if ent.Where == nil || ent.Who == nil || ent.When == nil {
+			t.Fatalf("%s: expected non-nil where/who/when, got %+v", label, ent)
+		}
+		gw, _ := json.Marshal(ent.Where)
+		gwho, _ := json.Marshal(ent.Who)
+		gwhen, _ := json.Marshal(ent.When)
+		if string(gw) != wantWhere {
+			t.Errorf("%s where mismatch:\n got=%s\nwant=%s", label, gw, wantWhere)
+		}
+		if string(gwho) != wantWho {
+			t.Errorf("%s who mismatch:\n got=%s\nwant=%s", label, gwho, wantWho)
+		}
+		if string(gwhen) != wantWhen {
+			t.Errorf("%s when mismatch:\n got=%s\nwant=%s", label, gwhen, wantWhen)
+		}
+	}
+	assertTripleJSON(
+		"synth-wa-global",
+		byID[eGlobal.ID],
+		`{"mode":"any","excluded":[{"kind":"project","id":"project-compost"}]}`,
+		`{"mode":"unstated"}`,
+		`{"mode":"limited","start":"2026-12-01","end":{"date":"2026-12-19"}}`,
+	)
+	assertTripleJSON(
+		"synth-wa-proj",
+		byID[eProj.ID],
+		`{"mode":"limited","places":[{"kind":"project","id":"project-greenhouse"}]}`,
+		`{"mode":"unstated"}`,
+		`{"mode":"unstated"}`,
+	)
+
+	// Appending a second user-grade exclusion on disk without clearing caches
+	// must bust the wire pool cache via CorrectionsVersion and surface both
+	// exclusions on the very next memoryPageCtx call.
+	ev2 := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-07T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Dimension: settle.CorrectionDimensionPlace,
+		Place:     &settle.Place{System: settle.SystemPersona, Project: "project-shed"},
+		Group:     applicabilityImportGroupOf(eGlobal.ID),
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-wa-c2", Day: "2026-12-07", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev2}); err != nil {
+		t.Fatalf("AppendApplicabilityCorrections(ev2): %v", err)
+	}
+	liveRes2, _, err := aLive.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-10",
+	})
+	if err != nil {
+		t.Fatalf("memoryPageCtx after append: %v", err)
+	}
+	byID2 := map[string]memsrc.Entry{}
+	for _, ent := range liveRes2.Entries {
+		byID2[ent.ID] = ent
+	}
+	assertTripleJSON(
+		"synth-wa-global-after-append",
+		byID2[eGlobal.ID],
+		`{"mode":"any","excluded":[{"kind":"project","id":"project-compost"},{"kind":"project","id":"project-shed"}]}`,
+		`{"mode":"unstated"}`,
+		`{"mode":"limited","start":"2026-12-01","end":{"date":"2026-12-19"}}`,
+	)
+}
