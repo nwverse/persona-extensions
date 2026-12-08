@@ -491,6 +491,9 @@ type Entry struct {
 	// moves lower-grain members off the hot heap (v0.8 B″-min). Omitted when all members are in memory.
 	MemberSummary *MemberSummary `json:"member_summary,omitempty"`
 
+	// Claims holds per-group sighting sets for applicability readings. Omitted when nil so legacy state stays unchanged.
+	Claims *Claims `json:"claims,omitempty"`
+
 	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
 	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
 	gen uint64
