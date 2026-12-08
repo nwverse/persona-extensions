@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -1344,6 +1345,11 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 		}
 		shadowCol = newCurateShadowSettleCollector(runID)
 	}
+	claimsMode := c.Config().ClaimsReadMode()
+	var claimsCorr []settle.ApplicabilityLogEvent
+	if claimsMode != ClaimsReadOff && c.St != nil && strings.TrimSpace(c.St.Dir) != "" {
+		claimsCorr, _, _ = store.LoadApplicabilityCorrections(c.St.Dir)
+	}
 
 	// Step 1: discover which cold entry IDs are referenced by any hot or cold Class/Abstract's Members/Counters.
 	wantedIDs := map[string]bool{}
@@ -1440,7 +1446,13 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			t = tally(s, e)
 			recounted = true
 		}
-		d, ask := SettleWithMode(s, e, t, effectiveToday, mode)
+		d, ask := SettleWithClaims(s, e, t, effectiveToday, mode, claimsMode, claimsCorr, nil, nil)
+		if claimsMode == ClaimsReadShadow && run != nil {
+			claimsDec, _ := SettleWithClaims(s, e, t, effectiveToday, mode, ClaimsReadOn, claimsCorr, nil, nil)
+			if claimsDec.Status != d.Status {
+				run.Counts["claims_read_settle_diff"]++
+			}
+		}
 		if mode == ApplicabilityMergeShadow && shadowCol != nil {
 			scopedDec, _ := settleScoped(s, e, t, effectiveToday)
 			shadowCol.recordThreshold(e, d, scopedDec)

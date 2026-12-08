@@ -137,6 +137,12 @@ func decideApplicabilityMergeSafe(a, b *entry.Entry, opts ApplicabilityMergeOpti
 // calls no model, ignores applicability corrections, and does not depend on
 // which argument is the host.
 //
+// Intentional legacy entry-level reading: this function evaluates write-time
+// merge compatibility of two candidate entries before they are merged (when
+// their per-group claims have not yet been combined). Per-group claims reading
+// and fold outcomes are compared alongside it via read-only shadow telemetry
+// (CompareEntryClaimsShadow / AuditClaimsState).
+//
 // Merge rules (all must hold, otherwise keep separate):
 //  1. Table cell in rows 1, 3, 4, 8-11 (limited only merges with limited:
 //     row 2 unlimited+limited and rows 5-7 limited+unstated stay separate).

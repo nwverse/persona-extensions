@@ -875,3 +875,55 @@ func TestApplicabilityImportRefusesMainConversationPlaceExclusion(t *testing.T) 
 		t.Fatalf("a project exclusion must leave the main conversation as it was: %+v", r)
 	}
 }
+
+func TestApplicabilityImportClaimsReadSwitch(t *testing.T) {
+	fixedImportClock(t)
+	dir := buildApplicabilityImportFixture(t)
+	in := map[string]any{"events": []map[string]any{{
+		"label": "main-space-excl",
+		"entry": "synth-51",
+		"type":  "not_applicable_here",
+		"dimension": "place",
+		"place": map[string]any{"system": "persona", "space": "main"},
+		"by":    "user",
+		"basis": userBasis("chats/synth-main-u9"),
+	}}}
+	inPath := writeSynthJSON(t, in)
+
+	t.Setenv(curate.ClaimsReadEnv, "")
+	repBase, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: inPath})
+	if err != nil {
+		t.Fatalf("unset env run: %v", err)
+	}
+	baseJSON, err := json.Marshal(repBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mode := range []string{curate.ClaimsReadOff, curate.ClaimsReadShadow} {
+		t.Setenv(curate.ClaimsReadEnv, mode)
+		repMode, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: inPath})
+		if err != nil {
+			t.Fatalf("mode %s run: %v", mode, err)
+		}
+		gotJSON, err := json.Marshal(repMode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(baseJSON, gotJSON) {
+			t.Fatalf("mode %s output diverged from legacy baseline:\nwant: %s\ngot:  %s", mode, baseJSON, gotJSON)
+		}
+		if r := applicabilityEntryRow(t, repMode, "synth-51"); !r.After.Shown {
+			t.Fatalf("mode %s must keep legacy main match behavior (Shown=true), got %+v", mode, r)
+		}
+	}
+
+	t.Setenv(curate.ClaimsReadEnv, curate.ClaimsReadOn)
+	repOn, err := runApplicabilityImport(applicabilityImportOpts{StateDir: dir, InputPath: inPath})
+	if err != nil {
+		t.Fatalf("mode on run: %v", err)
+	}
+	if r := applicabilityEntryRow(t, repOn, "synth-51"); !r.Before.Shown || r.After.Shown || !r.Changed {
+		t.Fatalf("mode on must hide main-space-excluded entry in main conversation, got %+v", r)
+	}
+}

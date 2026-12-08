@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -1134,6 +1135,11 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 	s := c.St.S
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
 	mode := c.applicabilityMergeMode()
+	claimsMode := c.Config().ClaimsReadMode()
+	var claimsCorr []settle.ApplicabilityLogEvent
+	if claimsMode != ClaimsReadOff && c.St != nil && strings.TrimSpace(c.St.Dir) != "" {
+		claimsCorr, _, _ = store.LoadApplicabilityCorrections(c.St.Dir)
+	}
 	c.noteApplicabilityMergeCoercion(run)
 	ids := sortedKeys(s.Entries)
 	var shadowCol *curateShadowSettleCollector
@@ -1171,7 +1177,13 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 				t = tally(s, e)
 				recounted = true
 			}
-			d, ask := SettleWithMode(s, e, t, effectiveToday, mode)
+			d, ask := SettleWithClaims(s, e, t, effectiveToday, mode, claimsMode, claimsCorr, nil, nil)
+			if claimsMode == ClaimsReadShadow && run != nil {
+				claimsDec, _ := SettleWithClaims(s, e, t, effectiveToday, mode, ClaimsReadOn, claimsCorr, nil, nil)
+				if claimsDec.Status != d.Status {
+					run.Counts["claims_read_settle_diff"]++
+				}
+			}
 			if mode == ApplicabilityMergeShadow && shadowCol != nil {
 				scopedDec, _ := settleScoped(s, e, t, effectiveToday)
 				shadowCol.recordThreshold(e, d, scopedDec)

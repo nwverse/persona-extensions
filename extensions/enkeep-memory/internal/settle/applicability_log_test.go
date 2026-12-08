@@ -518,3 +518,37 @@ func TestSelectReadingRevokeOfPaddedUserID(t *testing.T) {
 		t.Fatalf("stats = %+v", stats)
 	}
 }
+
+func TestSelectClaimsCorrectionsPreservesGradeAndLogOrder(t *testing.T) {
+	userNotHere := synthUserNotHere("synth-g1", Place{System: SystemPersona, Project: "project-pantry"}, "chats/synth-u1")
+	readingNotHere := synthReadingHereToo("synth-g1", Place{System: SystemPersona, Project: "project-greenhouse"}, "draft/synth-r1")
+	readingNotHere.Type = ApplicabilityNotHere
+	readingNotHere = FinalizeApplicabilityLogEvent(readingNotHere)
+	readingRevokeUser := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-06T10:00:00Z", Type: ApplicabilityRevoke, Group: "synth-g1", Revokes: userNotHere.ID,
+		By: ApplicabilityByReading, Basis: ApplicabilityBasis{Kind: BasisDraftRuling, Ref: "draft/synth-r2", Day: "2026-12-06"},
+	})
+	periodic := FinalizeApplicabilityLogEvent(ApplicabilityLogEvent{
+		At: "2026-12-07T10:00:00Z", Type: ApplicabilityNotHere, Group: "synth-g1", Dimension: CorrectionDimensionPlace,
+		Place: &Place{System: SystemPersona, Project: "project-orchard"},
+		By:    ApplicabilityByPeriodic, Basis: ApplicabilityBasis{Kind: BasisPeriodicSuggestion, Ref: "periodic/w49", Day: "2026-12-07"},
+	})
+	otherGroup := synthUserNotHere("synth-g2", Place{System: SystemPersona, Project: "project-cellar"}, "chats/synth-u2")
+
+	events := []ApplicabilityLogEvent{userNotHere, readingNotHere, readingRevokeUser, periodic, otherGroup}
+	got, stats := SelectClaimsCorrections(events, "synth-g1-ap1", func(id string) string {
+		return strings.TrimSuffix(id, "-ap1")
+	})
+	if stats.Group != "synth-g1" || stats.Selected != 2 || stats.Periodic != 1 || stats.ReadingRevokesUser != 1 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2", len(got))
+	}
+	if got[0].Reading || got[0].Event.ID != userNotHere.ID || !got[0].Event.DirectUser {
+		t.Fatalf("got[0] = %+v, want user event %s", got[0], userNotHere.ID)
+	}
+	if !got[1].Reading || got[1].Event.ID != readingNotHere.ID || got[1].Event.DirectUser {
+		t.Fatalf("got[1] = %+v, want reading event %s", got[1], readingNotHere.ID)
+	}
+}

@@ -233,6 +233,43 @@ func SettleWithMode(s *store.State, e *entry.Entry, t Tally, today, mode string)
 	return Settle(s, e, t, today)
 }
 
+// SettleWithClaims settles e using per-group claims expiry (settle.ClaimsAllExpired)
+// when claimsReadMode is "on": an entry retires for time expiry only when every
+// live claim group is past its end across every counting session. When
+// claimsReadMode is "off" or "shadow", it delegates unchanged to SettleWithMode
+// so behavior stays byte-identical.
+func SettleWithClaims(
+	s *store.State,
+	e *entry.Entry,
+	t Tally,
+	today, mergeMode, claimsReadMode string,
+	corrLog []settle.ApplicabilityLogEvent,
+	mainSpaceNames []string,
+	todoClosed map[string]string,
+) (Decision, bool) {
+	if NormalizeClaimsRead(claimsReadMode) != ClaimsReadOn {
+		return SettleWithMode(s, e, t, today, mergeMode)
+	}
+	if e.Status == entry.Retired || e.Deleted || e.MergedInto != "" {
+		return Decision{e.Status, "not live"}, false
+	}
+	if EntryAllHistoryEvidence(e) {
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
+	}
+	if today != "" {
+		r, corr := ReadStateEntryClaims(s, e, corrLog, mainSpaceNames, todoClosed)
+		if _, expired, notYetStarted := settle.ClaimsEffectiveValidTime(r, corr, today); expired {
+			return Decision{Status: entry.Retired, Why: "all claim groups expired"}, false
+		} else if notYetStarted {
+			return Decision{Status: entry.Candidate, Why: "claim group start not yet reached"}, false
+		}
+	}
+	if NormalizeApplicabilityMerge(mergeMode) == ApplicabilityMergeOn {
+		return settleScopedAfterTime(s, e, t, today)
+	}
+	return Settle(s, e, t, today)
+}
+
 // settleScoped settles an entry's lifecycle using only its own valid-time
 // bounds via internal/settle (never retiring or sleeping by category/clock
 // quiet days). Past explicit end -> Retired; before explicit start -> Candidate
@@ -259,6 +296,10 @@ func settleScoped(s *store.State, e *entry.Entry, t Tally, today string) (Decisi
 			}
 		}
 	}
+	return settleScopedAfterTime(s, e, t, today)
+}
+
+func settleScopedAfterTime(s *store.State, e *entry.Entry, t Tally, today string) (Decision, bool) {
 	if !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
 	}

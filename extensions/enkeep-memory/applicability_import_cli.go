@@ -29,6 +29,12 @@ package main
 // The input carries entry ids, labels, event fields and basis pointers only,
 // never entry bodies or anyone's words; unknown fields are rejected. The
 // command never opens corrections.jsonl and never writes state.json.
+//
+// When ENKEEP_CLAIMS_READ=on, main-conversation verification uses per-group
+// claims reading (settle.SelectClaimsCorrections, ReadEntryClaims/ReadClaimsMembers,
+// and MatchClaims). Verifying main-space exclusions against the main
+// conversation requires ENKEEP_CLAIMS_READ=on; when unset, off, or shadow the
+// legacy entry-level matcher runs unchanged.
 
 import (
 	"bytes"
@@ -43,6 +49,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
@@ -380,8 +387,8 @@ func runApplicabilityImport(o applicabilityImportOpts) (*applicabilityImportRepo
 		if e == nil {
 			continue
 		}
-		before := applicabilityMainMatch(e, existing, o.LegacyGlobal, day)
-		aft := applicabilityMainMatch(e, after, o.LegacyGlobal, day)
+		before := applicabilityMainMatchInState(st, e, existing, o.LegacyGlobal, day)
+		aft := applicabilityMainMatchInState(st, e, after, o.LegacyGlobal, day)
 		results[id] = aft
 		label := expectLabel[id]
 		rep.Entries = append(rep.Entries, applicabilityImportEntryRow{
@@ -465,19 +472,70 @@ func applicabilityImportMode(write, revoke bool) string {
 
 // applicabilityMainMatch is the reading an exit will make: take the entry's
 // group corrections from the log, compute the applicability, and match the
-// main conversation. A global scope that the entry marks as default-filled is
-// always read as unstated; legacyGlobal reads every other global so too,
-// which is the safe reading for entries from before that mark existed.
+// main conversation. When ENKEEP_CLAIMS_READ=on, per-group claims reading
+// (ReadEntryClaims / ReadClaimsMembers + MatchClaims) is used so main-space
+// exclusions and two-grade corrections match the switched exits; when off or
+// shadow, legacy entry-level matching runs byte-identically.
 func applicabilityMainMatch(e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day string) applicabilityMainResult {
-	corr, _ := settle.SelectApplicabilityCorrections(log, e.ID, applicabilityImportGroupOf)
-	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal || e.ScopeDefaulted, corr, nil))
-	m := settle.Match(app, settle.SessionFacts{
+	return applicabilityMainMatchInState(nil, e, log, legacyGlobal, day)
+}
+
+func applicabilityMainMatchInState(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent, legacyGlobal bool, day string) applicabilityMainResult {
+	mainSess := settle.SessionFacts{
 		Place:            settle.Place{System: settle.SystemPersona},
 		MainConversation: true,
 		Actor:            settle.ActorMain,
 		Now:              day,
-	})
+	}
+	if (curate.Config{}).ClaimsReadMode() == curate.ClaimsReadOn {
+		r := readEntryClaimsForImport(st, e, log)
+		m := settle.MatchClaims(r, mainSess)
+		return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
+	}
+	corr, _ := settle.SelectApplicabilityCorrections(log, e.ID, applicabilityImportGroupOf)
+	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal || e.ScopeDefaulted, corr, nil))
+	m := settle.Match(app, mainSess)
 	return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
+}
+
+func readEntryClaimsForImport(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent) settle.ClaimsReading {
+	ownCorr, _ := settle.SelectClaimsCorrections(log, e.ID, applicabilityImportGroupOf)
+	ctx := settle.ClaimsContext{
+		ID:             e.ID,
+		MainSpaceNames: settle.NormalizeMainSpaceNames(nil),
+		Seed:           e.Seed,
+		Corrections:    ownCorr,
+	}
+	if settle.EntryIsMemberContainer(e) && st != nil {
+		liveFn := func(id string) *entry.Entry {
+			m := st.Entries[strings.TrimSpace(id)]
+			if m == nil || !m.Live() {
+				return nil
+			}
+			return m
+		}
+		corrFn := func(id string) []settle.ClaimsCorrection {
+			mc, _ := settle.SelectClaimsCorrections(log, id, applicabilityImportGroupOf)
+			return mc
+		}
+		var tops []*entry.Entry
+		seen := map[string]bool{}
+		for _, mid := range e.Members {
+			mid = strings.TrimSpace(mid)
+			if mid == "" || seen[mid] {
+				continue
+			}
+			seen[mid] = true
+			if m := liveFn(mid); m != nil {
+				tops = append(tops, m)
+			}
+		}
+		if len(tops) > 0 {
+			members := settle.BuildContractMembers(tops, liveFn, corrFn, entry.ClaimBirthChannel, true)
+			return settle.ReadClaimsMembers(members, ctx)
+		}
+	}
+	return settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), ctx)
 }
 
 func loadApplicabilityImportInput(path string) (applicabilityImportInput, error) {

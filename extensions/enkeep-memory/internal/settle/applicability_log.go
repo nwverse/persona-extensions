@@ -522,6 +522,49 @@ func SelectApplicabilityCorrections(events []ApplicabilityLogEvent, entryID stri
 	return out, stats
 }
 
+// SelectClaimsCorrections returns the corrections of the group of entryID with
+// their grade preserved (Reading=true for reading-grade lines, false for
+// user-grade lines), ready for ReadClaims, ReadEntryClaims, ReadClaimsMembers,
+// and FoldForWire. Periodic lines and reading revokes pointing at user lines
+// are skipped and counted; the remaining events keep their log order so
+// claims-side revocation resolution and timestamp merging see the exact log
+// order before grade precedence is applied.
+func SelectClaimsCorrections(events []ApplicabilityLogEvent, entryID string, groupOf func(string) string) ([]ClaimsCorrection, ApplicabilitySelectStats) {
+	group := ApplicabilityGroupOf(entryID, groupOf)
+	stats := ApplicabilitySelectStats{Group: group}
+	out := make([]ClaimsCorrection, 0)
+	if group == "" {
+		return out, stats
+	}
+	byID := make(map[string]ApplicabilityLogBy, len(events))
+	for _, ev := range events {
+		id := strings.TrimSpace(ev.ID)
+		if _, seen := byID[id]; !seen {
+			byID[id] = ev.By
+		}
+	}
+	for _, ev := range events {
+		if strings.TrimSpace(ev.Group) != group {
+			continue
+		}
+		switch ev.By {
+		case ApplicabilityByPeriodic:
+			stats.Periodic++
+			continue
+		case ApplicabilityByReading:
+			if ev.Type == ApplicabilityRevoke && byID[strings.TrimSpace(ev.Revokes)] == ApplicabilityByUser {
+				stats.ReadingRevokesUser++
+				continue
+			}
+			out = append(out, ClaimsCorrection{Event: toApplicabilityCorrection(ev), Reading: true})
+		case ApplicabilityByUser:
+			out = append(out, ClaimsCorrection{Event: toApplicabilityCorrection(ev), Reading: false})
+		}
+	}
+	stats.Selected = len(out)
+	return out, stats
+}
+
 func toApplicabilityCorrection(ev ApplicabilityLogEvent) ApplicabilityCorrection {
 	c := ApplicabilityCorrection{
 		ID:         ev.ID,

@@ -1,0 +1,518 @@
+package curate
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+func synthClaimsEntry(t *testing.T, id, text string, evs []entry.Evidence, specs []struct {
+	key  entry.ClaimKey
+	unit string
+	day  string
+	rows []entry.ClaimCoord
+}) *entry.Entry {
+	t.Helper()
+	c := entry.NewClaims()
+	for _, s := range specs {
+		o, err := entry.NewClaimObs(s.key, "", "", s.unit, s.day, false, s.rows)
+		if err != nil {
+			t.Fatalf("NewClaimObs(%s): %v", id, err)
+		}
+		if _, err := c.Observe(o); err != nil {
+			t.Fatalf("Observe(%s): %v", id, err)
+		}
+	}
+	c.SetSeen(evs)
+	return &entry.Entry{
+		ID:       id,
+		Facet:    entry.Interaction,
+		Kind:     entry.KindRule,
+		Grain:    entry.Action,
+		Status:   entry.Stable,
+		Origin:   entry.Behavior,
+		Text:     text,
+		First:    "2026-12-01",
+		Last:     "2026-12-12",
+		Count:    len(evs),
+		Evidence: evs,
+		Claims:   c,
+	}
+}
+
+func TestClaimsReadConfigNormalizationAndEnv(t *testing.T) {
+	if got := Defaults().ClaimsRead; got != ClaimsReadOff {
+		t.Fatalf("Defaults().ClaimsRead = %q, want %q", got, ClaimsReadOff)
+	}
+	cases := map[string]string{
+		"":         ClaimsReadOff,
+		"off":      ClaimsReadOff,
+		"OFF":      ClaimsReadOff,
+		"shadow":   ClaimsReadShadow,
+		" SHADOW ": ClaimsReadShadow,
+		"on":       ClaimsReadOn,
+		"ON":       ClaimsReadOn,
+		"bogus":    ClaimsReadOff,
+	}
+	for raw, want := range cases {
+		if got := NormalizeClaimsRead(raw); got != want {
+			t.Fatalf("NormalizeClaimsRead(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	t.Setenv(ClaimsReadEnv, "")
+	if got := (Config{ClaimsRead: ClaimsReadShadow}).ClaimsReadMode(); got != ClaimsReadShadow {
+		t.Fatalf("config shadow mode = %q, want shadow", got)
+	}
+	t.Setenv(ClaimsReadEnv, "on")
+	if got := (Config{ClaimsRead: ClaimsReadOff}).ClaimsReadMode(); got != ClaimsReadOn {
+		t.Fatalf("env override = %q, want on", got)
+	}
+	t.Setenv(ClaimsReadEnv, "invalid")
+	if got := (Config{ClaimsRead: ClaimsReadOn}).ClaimsReadMode(); got != ClaimsReadOff {
+		t.Fatalf("invalid env must normalize to off, got %q", got)
+	}
+}
+
+func TestSettleWithClaimsPerGroupExpiryAndOffShadowByteIdentical(t *testing.T) {
+	st := &store.State{
+		Entries:    map[string]*entry.Entry{},
+		ActiveDays: []string{"2026-12-01", "2026-12-05", "2026-12-10", "2026-12-15"},
+	}
+
+	// Entry with one expired group (project-greenhouse until 2026-12-10) and
+	// one open group (project-pantry), while legacy e.Vt carries the expired
+	// end date 2026-12-10.
+	evMixed := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-sm1", Day: "2026-12-01", Workspace: "project-greenhouse", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+		{Source: "S1", Ref: "chats/synth-sm2", Day: "2026-12-02", Workspace: "project-pantry", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+	}
+	eMixed := synthClaimsEntry(t, "synth-sm-mixed", "Synthetic watering cadence.", evMixed, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-sm1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-pantry"}}, Ss: entry.ClaimStated},
+			unit: "chats/synth-sm2", day: "2026-12-02",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-pantry", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	eMixed.Vt = &entry.ValidTime{T: "2026-12-10", P: entry.VTPrecDay}
+	st.Entries[eMixed.ID] = eMixed
+
+	tally := Tally{
+		For:  []occurrence{{day: "2026-12-01"}, {day: "2026-12-02"}},
+		Days: map[string]bool{"2026-12-01": true, "2026-12-02": true},
+	}
+
+	baseOff, askOff := SettleWithMode(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn)
+	gotOff, gotAskOff := SettleWithClaims(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, ClaimsReadOff, nil, nil, nil)
+	gotShadow, gotAskShadow := SettleWithClaims(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, ClaimsReadShadow, nil, nil, nil)
+	if gotOff != baseOff || gotAskOff != askOff {
+		t.Fatalf("off diverged from legacy SettleWithMode: got (%+v,%v) want (%+v,%v)", gotOff, gotAskOff, baseOff, askOff)
+	}
+	if gotShadow != baseOff || gotAskShadow != askOff {
+		t.Fatalf("shadow diverged from legacy SettleWithMode: got (%+v,%v) want (%+v,%v)", gotShadow, gotAskShadow, baseOff, askOff)
+	}
+	if baseOff.Status != entry.Retired {
+		t.Fatalf("legacy settleScoped on expired e.Vt expected Retired, got %+v", baseOff)
+	}
+
+	gotOn, _ := SettleWithClaims(st, eMixed, tally, "2026-12-15", ApplicabilityMergeOn, ClaimsReadOn, nil, nil, nil)
+	if gotOn.Status == entry.Retired {
+		t.Fatalf("claims_read=on must not retire entry while pantry group is still open: %+v", gotOn)
+	}
+
+	// Entry where every group is expired retires under claims_read=on even when
+	// legacy e.Vt is nil.
+	evExp := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-se1", Day: "2026-12-01", Workspace: "project-greenhouse", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+	}
+	eExp := synthClaimsEntry(t, "synth-sm-exp", "Synthetic frost cover window.", evExp, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-se1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	st.Entries[eExp.ID] = eExp
+	decExp, _ := SettleWithClaims(st, eExp, tally, "2026-12-15", ApplicabilityMergeOff, ClaimsReadOn, nil, nil, nil)
+	if decExp.Status != entry.Retired {
+		t.Fatalf("all claim groups expired must retire under claims_read=on, got %+v", decExp)
+	}
+
+	// Future start date stays Candidate under claims_read=on.
+	evFut := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-sf1", Day: "2026-12-01", Workspace: "project-greenhouse", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+	}
+	eFut := synthClaimsEntry(t, "synth-sm-fut", "Synthetic spring schedule.", evFut, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated, T: &entry.ClaimTime{F: "2026-12-20"}},
+			unit: "chats/synth-sf1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	st.Entries[eFut.ID] = eFut
+	decFut, _ := SettleWithClaims(st, eFut, tally, "2026-12-15", ApplicabilityMergeOff, ClaimsReadOn, nil, nil, nil)
+	if decFut.Status != entry.Candidate {
+		t.Fatalf("future start must stay Candidate under claims_read=on, got %+v", decFut)
+	}
+}
+
+func TestEntryToSettleRecordWithClaimsDivergenceCases(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+
+	// Divergence Case A: entry-level e.Vt.T ended 2026-12-10, while a later
+	// direct sighting on 2026-12-12 reopened the fact without a time bound.
+	// Under claims_read=on, slot settlement derives an open window matching
+	// exits; under off/shadow, EntryToSettleRecord stays byte-identical and
+	// shadow reports vtMismatch=true.
+	evReopened := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-sv1a", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+		{Source: "S1", Ref: "chats/synth-sv1b", Day: "2026-12-12", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+	}
+	eReopened := synthClaimsEntry(t, "synth-sv-reopened", "Synthetic role greenhouse lead.", evReopened, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-sv1a", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+		{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-sv1b", day: "2026-12-12",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+	})
+	eReopened.Kind = entry.KindState
+	eReopened.Predicate = "self|career.level"
+	eReopened.Value = "synth-level-reopened"
+	eReopened.Vt = &entry.ValidTime{T: "2026-12-10", P: entry.VTPrecDay}
+	st.Entries[eReopened.ID] = eReopened
+
+	resA, ok := ResolveEntrySlot(eReopened)
+	if !ok {
+		t.Fatal("ResolveEntrySlot failed on synthetic slot entry")
+	}
+	legacyA := EntryToSettleRecord(eReopened, resA)
+	offA, misOffA := EntryToSettleRecordWithClaims(st, eReopened, resA, "2026-12-15", ClaimsReadOff, nil, nil, nil)
+	if misOffA || !reflect.DeepEqual(offA, legacyA) {
+		t.Fatalf("off must be byte-identical to EntryToSettleRecord: mis=%v rec=%+v want=%+v", misOffA, offA, legacyA)
+	}
+	shA, misShA := EntryToSettleRecordWithClaims(st, eReopened, resA, "2026-12-15", ClaimsReadShadow, nil, nil, nil)
+	if !misShA || !reflect.DeepEqual(shA, legacyA) {
+		t.Fatalf("shadow must keep legacy record and flag vtMismatch: mis=%v rec=%+v", misShA, shA)
+	}
+	onA, misOnA := EntryToSettleRecordWithClaims(st, eReopened, resA, "2026-12-15", ClaimsReadOn, nil, nil, nil)
+	if !misOnA || onA.Vt != nil {
+		t.Fatalf("claims_read=on reopened slot must derive open Vt (nil), got mis=%v vt=%+v", misOnA, onA.Vt)
+	}
+	if !settle.Valid(onA.Vt, settle.TimePoint("2026-12-15")) {
+		t.Fatal("reopened slot record must remain valid at 2026-12-15")
+	}
+
+	// Divergence Case B: entry-level e.Vt is nil (first sighting open), while
+	// a later sighting added explicit end 2026-12-10. Under claims_read=on,
+	// settlement derives Vt.T=2026-12-10 so this expired value is NOT treated
+	// as current on 2026-12-15 and never closes a fresh current value in the
+	// same single-value slot.
+	evLaterEnd := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-sv2a", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+		{Source: "S1", Ref: "chats/synth-sv2b", Day: "2026-12-05", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+	}
+	eLaterEnd := synthClaimsEntry(t, "synth-sv-later-end", "Synthetic temporary planter.", evLaterEnd, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-sv2a", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+		{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated, D: true, T: &entry.ClaimTime{U: "2026-12-10"}},
+			unit: "chats/synth-sv2b", day: "2026-12-05",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		},
+	})
+	eLaterEnd.Kind = entry.KindState
+	eLaterEnd.Predicate = "self|career.level"
+	eLaterEnd.Value = "synth-level-old"
+	st.Entries[eLaterEnd.ID] = eLaterEnd
+
+	resB, ok := ResolveEntrySlot(eLaterEnd)
+	if !ok {
+		t.Fatal("ResolveEntrySlot failed on case B")
+	}
+	legacyB := EntryToSettleRecord(eLaterEnd, resB)
+	offB, misOffB := EntryToSettleRecordWithClaims(st, eLaterEnd, resB, "2026-12-15", ClaimsReadOff, nil, nil, nil)
+	if misOffB || !reflect.DeepEqual(offB, legacyB) {
+		t.Fatalf("case B off must match legacy: mis=%v rec=%+v", misOffB, offB)
+	}
+	shB, misShB := EntryToSettleRecordWithClaims(st, eLaterEnd, resB, "2026-12-15", ClaimsReadShadow, nil, nil, nil)
+	if !misShB || !reflect.DeepEqual(shB, legacyB) {
+		t.Fatalf("case B shadow must keep legacy and flag vtMismatch: mis=%v rec=%+v", misShB, shB)
+	}
+	onB, misOnB := EntryToSettleRecordWithClaims(st, eLaterEnd, resB, "2026-12-15", ClaimsReadOn, nil, nil, nil)
+	if !misOnB || onB.Vt == nil || onB.Vt.T != "2026-12-10" {
+		t.Fatalf("case B claims_read=on must derive Vt.T=2026-12-10, got mis=%v vt=%+v", misOnB, onB.Vt)
+	}
+
+	// Verify settle.Settle on a single-value slot picks the fresh value on
+	// 2026-12-15 and does not let the expired winter-planter close it.
+	freshRec := settle.Record{
+		ID:    "synth-sv-fresh",
+		Slot:  resB.Slot,
+		Value: "synth-level-current",
+		Kind:  entry.KindState,
+		Evs: []entry.Evidence{{
+			Source: "S1", Ref: "chats/synth-sv2c", Day: "2026-12-03",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
+		}},
+	}
+	dec := settle.Settle(settle.Input{
+		Slot:    resB.Slot,
+		Spec:    resB.Spec,
+		Records: []settle.Record{onB, freshRec},
+		AsOf:    "2026-12-15",
+	})
+	if len(dec.Current) != 1 || dec.Current[0].Value != "synth-level-current" {
+		t.Fatalf("single-value slot on 2026-12-15 must settle to synth-level-current, got current=%+v closed=%+v", dec.Current, dec.Closed)
+	}
+
+	// Slot-level e.ValidTo closure must always remain enforced under claims_read=on.
+	eClosed := *eReopened
+	eClosed.ID = "synth-sv-closed"
+	eClosed.ValidTo = "2026-12-08"
+	onClosed, _ := EntryToSettleRecordWithClaims(st, &eClosed, resA, "2026-12-15", ClaimsReadOn, nil, nil, nil)
+	if onClosed.Vt == nil || onClosed.Vt.T != "2026-12-08" {
+		t.Fatalf("slot closure e.ValidTo must override open claims under claims_read=on, got vt=%+v", onClosed.Vt)
+	}
+}
+
+func TestMergeWriteUnionsClaimsGroupsWithoutLoss(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Curator{St: st}
+
+	evA := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-mg1", Day: "2026-12-01", Workspace: "project-greenhouse", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+	}
+	evB := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-mg2", Day: "2026-12-02", Workspace: "project-pantry", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+	}
+	eA := synthClaimsEntry(t, "synth-mg-a", "Synthetic label every jar.", evA, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated},
+			unit: "chats/synth-mg1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	eB := synthClaimsEntry(t, "synth-mg-b", "Synthetic label every jar.", evB, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-pantry"}}, Ss: entry.ClaimStated, T: &entry.ClaimTime{U: "2026-12-20"}},
+			unit: "chats/synth-mg2", day: "2026-12-02",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-pantry", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	st.S.Entries[eA.ID] = eA
+	st.S.Entries[eB.ID] = eB
+	groupA := eA.Claims.G[0].ID
+	groupB := eB.Claims.G[0].ID
+
+	if err := c.Merge(eB.ID, eA.ID, "synthetic dedup merge", "run-mg"); err != nil {
+		t.Fatalf("Curator.Merge: %v", err)
+	}
+	merged := st.S.Entries[eA.ID]
+	if merged.Claims == nil {
+		t.Fatal("merged entry lost Claims")
+	}
+	if ok, why := merged.Claims.ReadableFor(merged.Evidence); !ok {
+		t.Fatalf("merged Claims not readable: %s", why)
+	}
+	if merged.Claims.Group(groupA) == nil || merged.Claims.Group(groupB) == nil {
+		t.Fatalf("merged Claims must union both groups without loss: got %d groups", len(merged.Claims.G))
+	}
+}
+
+func TestAuditClaimsStateCountersAndZeroRawText(t *testing.T) {
+	const sentinel = "SYNTH_PRIVATE_GARDEN_SENTINEL_9421"
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+
+	// 1. Entry with main-space exclusion missed by legacy Match.
+	evMain := []entry.Evidence{
+		{Source: "S1", Ref: "chats/synth-au1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman},
+	}
+	eMain := synthClaimsEntry(t, "synth-au-main", sentinel+" main rule", evMain, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			unit: "chats/synth-au1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	eMain.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	st.Entries[eMain.ID] = eMain
+
+	// 2. Entry with rejected claims.
+	eRej := &entry.Entry{
+		ID: "synth-au-rej", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
+		Text: sentinel + " rejected", Evidence: evMain,
+		Claims: &entry.Claims{V: entry.ClaimsVersion, Seen: entry.ClaimsSeenRejected},
+	}
+	st.Entries[eRej.ID] = eRej
+
+	// 3. Entry with stale seen digest.
+	eSeen := synthClaimsEntry(t, "synth-au-seen", sentinel+" stale seen", evMain, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Ss: entry.ClaimStated},
+			unit: "chats/synth-au1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	eSeen.Claims.Seen = "e1-0000000000000000"
+	st.Entries[eSeen.ID] = eSeen
+
+	// 4. Entry with >16 groups.
+	c17 := entry.NewClaims()
+	var ev17 []entry.Evidence
+	for i := 0; i < 17; i++ {
+		ws := "project-g" + string(rune('a'+i))
+		ref := "chats/synth-g17-" + string(rune('a'+i))
+		ev17 = append(ev17, entry.Evidence{Source: "S1", Ref: ref, Day: "2026-12-01", Workspace: ws, Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman})
+		o, err := entry.NewClaimObs(
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: ws}}, Ss: entry.ClaimStated},
+			"", "", ref, "2026-12-01", false,
+			[]entry.ClaimCoord{{S: "S1", Ws: ws, Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c17.Observe(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c17.SetSeen(ev17)
+	st.Entries["synth-au-g17"] = &entry.Entry{
+		ID: "synth-au-g17", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
+		Text: sentinel + " seventeen groups", Evidence: ev17, Claims: c17,
+	}
+
+	// 5. Class container with a member whose member-level widening is dropped.
+	mLeaf := synthClaimsEntry(t, "synth-au-leaf", sentinel+" leaf", evMain, []struct {
+		key  entry.ClaimKey
+		unit string
+		day  string
+		rows []entry.ClaimCoord
+	}{
+		{
+			key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated},
+			unit: "chats/synth-au1", day: "2026-12-01",
+			rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Ro: "user"}},
+		},
+	})
+	st.Entries[mLeaf.ID] = mLeaf
+	st.Entries["synth-au-cls"] = &entry.Entry{
+		ID: "synth-au-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class, Status: entry.Stable, Origin: entry.Behavior,
+		Text: sentinel + " class container", Members: []string{mLeaf.ID},
+	}
+
+	corrLog := []settle.ApplicabilityLogEvent{
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-02T00:00:00Z",
+			Type:      settle.ApplicabilityNotHere,
+			Group:     SameTextGroupID(eMain.ID),
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Space: "main"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-u1", Day: "2026-12-02", N: 1},
+		}),
+		settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+			At:        "2026-12-02T00:00:00Z",
+			Type:      settle.ApplicabilityHereToo,
+			Group:     SameTextGroupID(mLeaf.ID),
+			Dimension: settle.CorrectionDimensionPlace,
+			Place:     &settle.Place{System: settle.SystemPersona, Project: "project-pantry"},
+			By:        settle.ApplicabilityByUser,
+			Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: "S1", Ref: "chats/synth-u2", Day: "2026-12-02", N: 1},
+		}),
+	}
+
+	sum := AuditClaimsState(st, corrLog, ClaimsAuditOptions{Now: "2026-12-15"})
+	if sum.TotalLiveEntries != 6 {
+		t.Fatalf("TotalLiveEntries = %d, want 6", sum.TotalLiveEntries)
+	}
+	if sum.RejectedClaimsCount != 1 || !reflect.DeepEqual(sum.RejectedClaimsIDs, []string{"synth-au-rej"}) {
+		t.Fatalf("RejectedClaims = %d %v", sum.RejectedClaimsCount, sum.RejectedClaimsIDs)
+	}
+	if sum.VersionOrSeenMismatchCount != 1 || !reflect.DeepEqual(sum.VersionOrSeenMismatchIDs, []string{"synth-au-seen"}) {
+		t.Fatalf("VersionOrSeenMismatch = %d %v", sum.VersionOrSeenMismatchCount, sum.VersionOrSeenMismatchIDs)
+	}
+	if sum.GroupsOver16Count != 1 || !reflect.DeepEqual(sum.GroupsOver16IDs, []string{"synth-au-g17"}) {
+		t.Fatalf("GroupsOver16 = %d %v", sum.GroupsOver16Count, sum.GroupsOver16IDs)
+	}
+	if sum.LegacyMainSpaceExclusionMissedCount != 1 || !reflect.DeepEqual(sum.LegacyMainSpaceExclusionMissedIDs, []string{"synth-au-main"}) {
+		t.Fatalf("LegacyMainSpaceExclusionMissed = %d %v", sum.LegacyMainSpaceExclusionMissedCount, sum.LegacyMainSpaceExclusionMissedIDs)
+	}
+	if len(sum.MemberWidensDropped["synth-au-cls"]) != 1 {
+		t.Fatalf("MemberWidensDropped = %+v, want 1 event on synth-au-cls", sum.MemberWidensDropped)
+	}
+
+	raw, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), sentinel) {
+		t.Fatalf("ClaimsAuditSummary JSON leaked raw entry text: %s", raw)
+	}
+}

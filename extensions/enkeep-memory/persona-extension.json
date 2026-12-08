@@ -454,6 +454,17 @@
           "shadow"
         ]
       },
+      "claims_read": {
+        "type": "string",
+        "title": "按组读取适用范围",
+        "description": "off（默认）：沿用原来的适用范围读取方式，所有输出完全不变，切回即可恢复。shadow：现网输出不变，只在后台比对按组读取与旧读法的差异并记录计数（不含记忆正文）。on：出口、退场和晋升判定改按分组适用范围读取，并生效适用范围纠正日志。环境变量 ENKEEP_CLAIMS_READ=off|shadow|on 优先于本设置。 / Per-group applicability reading (transitional): off (default, byte-identical legacy behavior) | shadow (exits unchanged; records count-only comparison telemetry without entry text) | on (reads persisted per-group applicability and applicability corrections across exits, retirement, and promotion). ENKEEP_CLAIMS_READ overrides this setting.",
+        "default": "off",
+        "enum": [
+          "off",
+          "shadow",
+          "on"
+        ]
+      },
       "selfcard_atlas": {
         "type": "boolean",
         "title": "自我卡与无值记忆地图（WP-2 消费层）",
