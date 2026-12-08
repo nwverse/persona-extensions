@@ -207,7 +207,7 @@ func (a *auditor) membersReading(id string, tops []*entry.Entry) settle.ClaimsRe
 	ctx := a.in.Base
 	ctx.ID = id
 	ctx.Corrections = a.corrections(id)
-	return settle.ReadClaimsMembers(ContractMembers(tops, a.live, a.corrections, bornOf), ctx)
+	return settle.ReadClaimsMembers(ContractMembers(tops, a.live, a.corrections, entry.ClaimBirthChannel), ctx)
 }
 
 // memberDepth is how deep members are read, as settle reads them.
@@ -275,7 +275,7 @@ func (a *auditor) exitReading(id string, self *entry.Entry, tops []*entry.Entry)
 	}
 	members := make([]settle.ClaimsMember, 0, len(tops))
 	for _, e := range tops {
-		members = append(members, settle.ClaimsMember{Entry: e, Born: bornOf(e)})
+		members = append(members, settle.ClaimsMember{Entry: e, Born: entry.ClaimBirthChannel(e)})
 	}
 	ctx := a.in.Base
 	ctx.ID = id

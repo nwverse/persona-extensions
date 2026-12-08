@@ -69,8 +69,8 @@ type Input struct {
 	// an entry missing here is treated as gone.
 	Entries map[string]*entry.Entry
 	// Base carries the context shared by every reading (known projects,
-	// main space names). Its ID, PersonFact, Seed and Corrections are filled
-	// per entry.
+	// main space names). Its ID, Seed and Corrections are filled per entry;
+	// whether an entry is a fact about the user is read from the entry.
 	Base settle.ClaimsContext
 	// Log is the applicability correction log in file order and LogIssues
 	// the lines its reader could not take.
@@ -260,33 +260,12 @@ func (a *auditor) corrections(id string) []settle.ClaimsCorrection {
 func (a *auditor) reading(e *entry.Entry) settle.ClaimsReading {
 	ctx := a.in.Base
 	ctx.ID = e.ID
-	ctx.PersonFact = entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
 	ctx.Seed = e.Seed
 	ctx.Corrections = a.corrections(e.ID)
-	return settle.ReadEntryClaims(e, nil, bornOf(e), ctx)
+	return settle.ReadEntryClaims(e, nil, entry.ClaimBirthChannel(e), ctx)
 }
 
 // match reads an entry at one session.
 func (a *auditor) match(e *entry.Entry, f settle.SessionFacts) settle.MatchResult {
 	return settle.MatchClaims(a.reading(e), f)
-}
-
-// bornOf maps an entry's origin to the birth channel the legacy freeze
-// expects. Temporary: to be replaced by the shared mapping.
-func bornOf(e *entry.Entry) string {
-	if e == nil {
-		return ""
-	}
-	switch e.Origin {
-	case entry.SelfReport:
-		return entry.ClaimBornAboutMe
-	case entry.FromOnboarding:
-		return entry.ClaimBornOnboarding
-	case entry.Seed:
-		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) {
-			return entry.ClaimBornSeedConfirmed
-		}
-		return entry.ClaimBornSeedOther
-	}
-	return ""
 }

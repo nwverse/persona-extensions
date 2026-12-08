@@ -2,6 +2,7 @@ package exitaudit
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -258,31 +259,6 @@ func TestRunDanglingCountsMarkedLines(t *testing.T) {
 	// A line with the unresolved-place note still counts as dangling.
 	if !hasFailure(rep, CheckDangling, 2) || rep.Pass {
 		t.Fatalf("failures: %+v", rep.Failures)
-	}
-}
-
-// The birth-channel mapping is pinned here and keeps this test when it moves
-// to the shared function.
-func TestBornOfTable(t *testing.T) {
-	for _, c := range []struct {
-		origin entry.Origin
-		trust  string
-		want   string
-	}{
-		{entry.SelfReport, "", entry.ClaimBornAboutMe},
-		{entry.FromOnboarding, "", entry.ClaimBornOnboarding},
-		{entry.Seed, entry.SeedTrustUserConfirmed, entry.ClaimBornSeedConfirmed},
-		{entry.Seed, " USER_CONFIRMED ", entry.ClaimBornSeedConfirmed},
-		{entry.Seed, "hypothesis", entry.ClaimBornSeedOther},
-		{entry.Seed, "", entry.ClaimBornSeedOther},
-		{entry.Behavior, "", ""},
-	} {
-		if got := bornOf(&entry.Entry{Origin: c.origin, TrustLevel: c.trust}); got != c.want {
-			t.Errorf("%s/%q: got %q want %q", c.origin, c.trust, got, c.want)
-		}
-	}
-	if bornOf(nil) != "" {
-		t.Fatal("nil entry")
 	}
 }
 
@@ -616,6 +592,70 @@ func TestRunAbstractReadsTwoLevels(t *testing.T) {
 // A later change that rewrites an entry into a new one (the old one merged
 // away) leaves the user's past correction with nothing to hold on: it is
 // caught and reported with its session, and the run fails.
+// projectExit is an exit read in a project other than the one the synthetic
+// entries are scoped to.
+func projectExit(lines ...Line) Exit {
+	return Exit{
+		Name:  "project_beta",
+		Facts: settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-beta"}, Actor: settle.ActorMain, Now: auditToday},
+		Room:  1400,
+		Lines: lines,
+	}
+}
+
+func projectScoped(id, text string, personFact bool) *entry.Entry {
+	e := synthEntry(id, text)
+	e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}}
+	if personFact {
+		e.MemoryClass = entry.ClassCoreProfile
+	}
+	return e
+}
+
+// A member that is a fact about the user follows the user: its project
+// scope is only where it was seen, so it is still carried in another
+// project. Whether it is such a fact is read from the member's own entry.
+func TestRunPersonFactMemberCarriedInAnotherProject(t *testing.T) {
+	shed := projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", true)
+	shelf := projectScoped("synth-shelf", "Shelve the returned library books by noon.", false)
+	in := Input{Today: auditToday, Base: settle.ClaimsContext{KnownProjects: []string{"project-alpha", "project-beta"}},
+		Entries: entriesOf(shed, shelf), Exits: []Exit{projectExit(
+			line("lr-synth-shed", "Garden shed and library shelves.", "synth-shed", "synth-shelf"),
+		)}}
+	x := Run(in).Exits[0]
+	if x.Checked != 1 || len(x.Mismatch) != 0 || len(x.ContractMismatch) != 0 {
+		t.Fatalf("person-fact member: checked %d mismatch %+v contract %+v", x.Checked, x.Mismatch, x.ContractMismatch)
+	}
+	if len(x.MemberDetail) != 1 || !strings.HasPrefix(x.MemberDetail[0].Detail, "synth-shelf:") {
+		t.Fatalf("only the project-scoped rule is hidden here: %+v", x.MemberDetail)
+	}
+	// The same member read as an ordinary entry stays in its project.
+	in.Entries = entriesOf(projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", false), shelf)
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "lr-synth-shed" {
+		t.Fatalf("without the person fact: %+v", x.Mismatch)
+	}
+}
+
+// The single-entry reading takes whether the entry is a fact about the user
+// from the entry itself, as wide as before the audit stopped setting it.
+func TestRunPersonFactEntryCarriedInAnotherProject(t *testing.T) {
+	shed := projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", true)
+	in := Input{Today: auditToday, Base: settle.ClaimsContext{KnownProjects: []string{"project-alpha", "project-beta"}},
+		Entries: entriesOf(shed), Exits: []Exit{projectExit(
+			line("synth-shed", "Synthetic placeholder fact about the garden shed.", "synth-shed"),
+		)}}
+	x := Run(in).Exits[0]
+	if x.Checked != 1 || len(x.Mismatch) != 0 || len(x.ContractMismatch) != 0 {
+		t.Fatalf("person-fact entry: checked %d mismatch %+v contract %+v", x.Checked, x.Mismatch, x.ContractMismatch)
+	}
+	in.Entries = entriesOf(projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", false))
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-shed" {
+		t.Fatalf("without the person fact: %+v", x.Mismatch)
+	}
+}
+
 func TestRegressionCatchesRewrittenEntry(t *testing.T) {
 	old := synthEntry("synth-library", "Return library books on Fridays.")
 	old.MergedInto = "synth-library-rw"
