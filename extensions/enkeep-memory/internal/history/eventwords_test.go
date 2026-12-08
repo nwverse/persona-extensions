@@ -46,7 +46,7 @@ func TestEventLexiconInventory(t *testing.T) {
 }
 
 func TestScanEventSignalsEnglishMilestones(t *testing.T) {
-	text := "In 2001 I graduated from a synthetic university with a degree, and in 2002 I joined Example Corp as placeholder role A; I got promoted in 2003 and moved to a new city in 2004."
+	text := "In 1901 I graduated from a synthetic university with a degree, and in 1902 I joined Example Corp as placeholder role A; I got promoted in 1903 and moved to a new city in 1904."
 	sig := ScanEventSignals(text)
 	if sig.HitCount == 0 {
 		t.Fatal("expected event word hits")

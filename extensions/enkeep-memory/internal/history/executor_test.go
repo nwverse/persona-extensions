@@ -85,15 +85,15 @@ const synthEduAnswer = `{
     {
       "facet": "persona",
       "type": "education",
-      "text": "The synthetic owner has a degree in Computer Science from a synthetic university, graduated in 2012.",
+      "text": "The synthetic owner has a degree in Synthetic Studies from a synthetic university, graduated in 1904.",
       "domain": "life",
       "kind": "state",
-      "vt": {"f": "2012", "p": "year", "b": "event"},
+      "vt": {"f": "1904", "p": "year", "b": "event"},
       "ctx": "real",
       "chg": false,
       "unc": false,
       "impact": {"moment": "kb_lookup", "action": "answer education history with coordinates", "object": "education"},
-      "evidence": [{"n": 1, "quote": "I have a degree in Computer Science and graduated in 2012.", "speaker": "Me"}]
+      "evidence": [{"n": 1, "quote": "I have a degree in Synthetic Studies and graduated in 1904.", "speaker": "Me"}]
     }
   ]
 }`
@@ -132,8 +132,8 @@ func fixedClock() func() time.Time {
 // and queue Ack.
 func TestRunExecutePilotEndToEnd(t *testing.T) {
 	hs, kb, q, items := setupExecutorStore(t, 2)
-	kb.addDay(items[0].Chat, items[0].Day, []string{"09:00 Me: I have a degree in Computer Science and graduated in 2012."}, "")
-	kb.addDay(items[1].Chat, items[1].Day, []string{"10:00 Me: I started a new job after graduation in 2013."}, "")
+	kb.addDay(items[0].Chat, items[0].Day, []string{"09:00 Me: I have a degree in Synthetic Studies and graduated in 1904."}, "")
+	kb.addDay(items[1].Chat, items[1].Day, []string{"10:00 Me: I joined a synthetic craft guild after graduation in 1905."}, "")
 
 	caller := &fakeCaller{answer: synthEduAnswer}
 	sink := &memorySink{}
@@ -183,7 +183,7 @@ func TestRunExecutePilotEndToEnd(t *testing.T) {
 		if len(e.Evidence) != 1 || e.Evidence[0].Era != entry.EraHistory {
 			t.Fatalf("entry %s evidence not era-stamped: %+v", e.ID, e.Evidence)
 		}
-		if e.Kind != entry.KindState || e.Vt == nil || e.Vt.F != "2012" {
+		if e.Kind != entry.KindState || e.Vt == nil || e.Vt.F != "1904" {
 			t.Fatalf("envelope not projected: kind=%q vt=%+v", e.Kind, e.Vt)
 		}
 		if len(p.SlotResults) != 1 || p.SlotResults[0].Slot != "self|edu.highest" {

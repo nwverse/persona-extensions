@@ -447,7 +447,7 @@ func TestSyncProfileCoreSixDistinctIDs(t *testing.T) {
 			{Kind: "identity", Text: "用户长期在周末轮值打理社区花园的苗圃。", Members: []string{in.Items[1].ID}, Reason: "id2"},
 			{Kind: "constraint", Text: "花园东侧午后缺少日照，喜阳的花苗都要移到西侧。", Members: []string{in.Items[2].ID}, Reason: "c1"},
 			{Kind: "constraint", Text: "果园的储水量有限，浇灌必须先顾果树后顾草坪。", Members: []string{in.Items[3].ID}, Reason: "c2"},
-			{Kind: "boundary", Text: "不要把用户关注烘焙方法论等同于已经是全职面包师。", Members: []string{in.Items[4].ID}, Reason: "b1"},
+			{Kind: "boundary", Text: "不要把傍晚合拢的睡莲等同于已经凋谢或枯萎。", Members: []string{in.Items[4].ID}, Reason: "b1"},
 			{Kind: "boundary", Text: "不要把秋天落叶的银杏等同于枯死或需要整棵移走。", Members: []string{in.Items[5].ID}, Reason: "b2"},
 		}}, nil
 	}}

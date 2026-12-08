@@ -417,7 +417,7 @@ func TestWorkflowPolicyBand2SubQuotaAnd60DayDecay(t *testing.T) {
 	// 24 distinct universal_contract candidates (enough to fill >=75% of 4K Band 2 + Pass B spillover).
 	ucTexts := []string{
 		"Verify primary source artifacts directly before stating quantitative findings.",
-		"Explain multi-option engineering trade-offs in clear prose without opaque jargon.",
+		"Store dried lavender bundles in labeled paper sacks inside the cedar linen chest.",
 		"Inspect exact exit codes and stderr logs prior to suggesting workaround patches.",
 		"State unverified assumptions explicitly instead of guessing missing system behavior.",
 		"Confirm destructive cleanup boundaries before removing persistent database files.",
