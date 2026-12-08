@@ -71,8 +71,8 @@ func TestApplicabilityMergeLedgerCompactsPreserveConditions(t *testing.T) {
 			Kind:           KindRule,
 			Scope:          "global",
 			Status:         StatusActive,
-			Text:           "In chat channels when the user asks for an update, reply directly in-channel with full conclusions and evidence rather than pointing only to local files.",
-			Exception:      "Attachments larger than 2 MB may be sent as a file link alongside the summary.",
+			Text:           "In garden plots when the neighbor asks for fresh plums, pick directly in-season with full baskets and labels rather than pointing only to stored jars.",
+			Exception:      "Pumpkins heavier than 2 kg may be left as a pickup note alongside the basket.",
 			Origin:         OriginUserAuthored,
 			FirstSeen:      "2026-11-12",
 			LastEvidenceAt: "2026-12-02",
@@ -82,20 +82,20 @@ func TestApplicabilityMergeLedgerCompactsPreserveConditions(t *testing.T) {
 			Kind:           KindRule,
 			Scope:          "global",
 			Status:         StatusActive,
-			Text:           "In chat channels when the user asks for an update, always write a thorough direct reply with complete conclusions and clear evidence rather than pointing to local files.",
-			Exception:      "Attachments larger than 2 MB may be sent as a file link alongside the summary.",
+			Text:           "In garden plots when the neighbor asks for fresh plums, always gather a generous direct basket with complete labels and clear weights rather than pointing to stored jars.",
+			Exception:      "Pumpkins heavier than 2 kg may be left as a pickup note alongside the basket.",
 			Origin:         OriginUserAuthored,
 			FirstSeen:      "2026-11-12",
 			LastEvidenceAt: "2026-12-02",
 		}
 		var seenPrompt string
-		longPreservingCompact := "In chat channels when the user asks for an update, reply directly with conclusions and evidence (Except: Attachments larger than 2 MB may be sent as a file link alongside the summary)."
+		longPreservingCompact := "In garden plots when the neighbor asks for fresh plums, pick directly with baskets and labels (Except: Pumpkins heavier than 2 kg may be left as a pickup note alongside the basket)."
 		m := &rawMapModel{fn: func(_ context.Context, _ int, r model.Request, _ mapInput) (string, error) {
 			seenPrompt = r.System
 			out := mapOutput{
 				Compacts: []mapCompact{
 					{RuleID: "lr-cond-1", CompactText: "Present a rollback plan first."},
-					{RuleID: "lr-cond-2", CompactText: "In chat channels, reply directly with full conclusions and evidence."},
+					{RuleID: "lr-cond-2", CompactText: "In garden plots, pick directly with full baskets and labels."},
 					{RuleID: "lr-cond-3", CompactText: longPreservingCompact},
 				},
 			}
@@ -116,7 +116,7 @@ func TestApplicabilityMergeLedgerCompactsPreserveConditions(t *testing.T) {
 			t.Fatalf("lr-cond-1 lost condition or exception: %q", r1)
 		}
 		r2 := s.Rules["lr-cond-2"].CompactText
-		if strings.HasSuffix(r2, "…") || !strings.Contains(r2, "asks for an update") || !strings.Contains(r2, "2 MB") {
+		if strings.HasSuffix(r2, "…") || !strings.Contains(r2, "asks for fresh plums") || !strings.Contains(r2, "2 kg") {
 			t.Fatalf("lr-cond-2 lost condition or was truncated: %q", r2)
 		}
 		r3 := s.Rules["lr-cond-3"].CompactText
@@ -224,13 +224,13 @@ func TestLedgerCompactGuardChineseAndPoles(t *testing.T) {
 		},
 		{
 			name:      "zh_single_clause_no_keyword_cue_dropped",
-			full:      "写给老板的周报用要点列表",
-			candidate: "用要点列表",
+			full:      "送给邻居的果酱贴手写标签",
+			candidate: "贴手写标签",
 		},
 		{
 			name:      "zh_two_clause_unlabeled_topic_dropped",
-			full:      "写给老板的周报，先给结论再给细节",
-			candidate: "先给结论再给细节",
+			full:      "送给邻居的果酱，先撇浮沫再装罐",
+			candidate: "先撇浮沫再装罐",
 		},
 		{
 			name:      "en_trailing_when_clause_dropped",

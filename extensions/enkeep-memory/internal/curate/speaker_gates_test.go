@@ -120,21 +120,21 @@ func TestWeakOwnerKeepsGroupsOutOfThreeFourSix(t *testing.T) {
 	c, fx := newCurator(t, nil, "shadow")
 	c.Src = ownerAs{Source: fx, o: wire.KBOwner{}}
 	group := ingestKind(t, c, "lark-grp-w", "lark", "group", []string{
-		"10:00 我: 以后评审我都先看测试再看实现",
-	}, schema.DailyOutput{Practices: []schema.Item{item("评审先看测试再看实现", 3, "评审我都先看测试再看实现")}})
+		"10:00 我: 以后修车我都先查链条再查刹车",
+	}, schema.DailyOutput{Practices: []schema.Item{item("修车先查链条再查刹车", 3, "修车我都先查链条再查刹车")}})
 	if group.SelfOff == "" {
 		t.Fatal("a weak owner's group is not marked")
 	}
-	if got := rejected(c, "评审先看测试再看实现"); got != selfUnverified {
+	if got := rejected(c, "修车先查链条再查刹车"); got != selfUnverified {
 		t.Errorf("④ from a group with a weak owner: rejected %q", got)
 	}
 	// ③: a judgement from the same group.
 	run := &store.Run{Counts: map[string]int{}}
 	w := c.window(group, map[int]bool{3: true}, nil)
 	c.ingestJudgements(w, group, triage.TierEngaged, []schema.Judgement{
-		judgement("先看测试再看实现", "评审代码时", "先看测试", "测试说明意图", jev(3, "评审我都先看测试再看实现")),
+		judgement("先查链条再查刹车", "修车时", "先查链条", "链条最常出毛病", jev(3, "修车我都先查链条再查刹车")),
 	}, &store.Done{Key: "k-j"}, run)
-	if run.Counts["judgement"] != 0 || rejected(c, "先看测试再看实现") != selfUnverified {
+	if run.Counts["judgement"] != 0 || rejected(c, "先查链条再查刹车") != selfUnverified {
 		t.Errorf("③ from a group with a weak owner: %v %v", run.Counts, c.St.S.Rejections)
 	}
 	// A direct chat is used as usual.

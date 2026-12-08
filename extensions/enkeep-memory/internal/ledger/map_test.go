@@ -57,20 +57,20 @@ func TestMapDefaultsBatchAndMaxTokens(t *testing.T) {
 	}
 
 	distinctRules := []string{
-		"Provide concise executive summaries before pasting raw command logs",
+		"Provide a short planting summary before transplanting young tomato starts",
 		"Always list rollback steps alongside production configuration changes",
-		"Cite exact file paths and line numbers when explaining code defects",
-		"Ask before modifying shared branch protection or repository settings",
+		"Cite exact bed rows and plant counts when recording orchard frost damage",
+		"Check fragile seedlings before moving shared greenhouse benches or shelves",
 		"Prefer streaming parsers over loading multi-gigabyte archives into RAM",
 		"Keep error messages actionable by stating what failed and what to check",
-		"Avoid repeating unchanged background context in follow-up status notes",
+		"Avoid repeating unchanged compost layers in follow-up garden bed rebuilds",
 		"Validate input schemas before dispatching remote procedure requests",
 		"Separate formatting cleanups from functional bug fixes in pull requests",
 		"Use neutral synthetic fixtures in every public unit test suite",
 		"Preserve user-authored wording verbatim when refreshing standing rules",
 		"Confirm maintenance windows prior to restarting stateful services",
-		"Surface blocking ambiguities early instead of guessing silent defaults",
-		"Include concrete pass criteria when summarizing verification runs",
+		"Check leaning tomato stems early instead of staking them late",
+		"Include concrete harvest weights when summarizing weekly orchard picks",
 		"Bound retry loops with explicit backoff or deterministic fallbacks",
 		"Clean up temporary staging directories immediately after checksum checks",
 	}
@@ -123,10 +123,10 @@ func TestMapDefaultsBatchAndMaxTokens(t *testing.T) {
 
 func TestMapAdaptiveSplitOnTruncatedJSON(t *testing.T) {
 	entries := []*entry.Entry{
-		makeSyntheticEntry("e-split-1", "Summarize key options and trade-offs in plain language before acting", entry.SelfReport),
-		makeSyntheticEntry("e-split-2", "State exact verification commands and outcomes after finishing edits", entry.SelfReport),
-		makeSyntheticEntry("e-split-3", "Ask for confirmation before running irreversible destructive actions", entry.SelfReport),
-		makeSyntheticEntry("e-split-4", "Keep progress updates concise when working through multi-step tasks", entry.SelfReport),
+		makeSyntheticEntry("e-split-1", "Summarize seed packet options and sowing trade-offs on one card before planting", entry.SelfReport),
+		makeSyntheticEntry("e-split-2", "State exact soil temperatures and germination dates after sowing trays", entry.SelfReport),
+		makeSyntheticEntry("e-split-3", "Check for thick gloves before handling thorny blackberry canes in the patch", entry.SelfReport),
+		makeSyntheticEntry("e-split-4", "Keep bundles small when drying herbs through humid late-summer weeks", entry.SelfReport),
 	}
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 	for _, e := range entries {
@@ -222,8 +222,8 @@ func TestMapAdaptiveSplitOnTruncatedJSON(t *testing.T) {
 
 func TestMapDeterministicFallbackOnPersistentTruncation(t *testing.T) {
 	t.Run("single_candidate_fallback", func(t *testing.T) {
-		e1 := makeSyntheticEntry("e-fb-1", "Summarize concrete trade-offs before recommending an approach", entry.SelfReport)
-		e2 := makeSyntheticEntry("e-fb-2", "Cite exact source files and test output when reporting verification", entry.SelfReport)
+		e1 := makeSyntheticEntry("e-fb-1", "Summarize concrete soil trade-offs before choosing a fertilizer blend", entry.SelfReport)
+		e2 := makeSyntheticEntry("e-fb-2", "Cite exact bed rows and frost dates when recording winter damage", entry.SelfReport)
 		st := &store.State{
 			Entries: map[string]*entry.Entry{
 				e1.ID: e1,
@@ -357,7 +357,7 @@ func TestMapDeterministicFallbackOnPersistentTruncation(t *testing.T) {
 func TestMapPropagatesCancellationAndTransportErrors(t *testing.T) {
 	newFixture := func() (*store.State, *State) {
 		e1 := makeSyntheticEntry("e-err-1", "Confirm deployment window before running production upgrades", entry.SelfReport)
-		e2 := makeSyntheticEntry("e-err-2", "Report concrete metrics before claiming a task is complete", entry.SelfReport)
+		e2 := makeSyntheticEntry("e-err-2", "Weigh harvested plums before pricing the market baskets", entry.SelfReport)
 		return &store.State{Entries: map[string]*entry.Entry{e1.ID: e1, e2.ID: e2}}, NewState()
 	}
 

@@ -15,7 +15,7 @@ func TestLegalIDFalsePositive(t *testing.T) {
 	}{
 		{"domestic_visa_card_payment", "user-b 的备用账号用合成应用商店付款，绑的是国内 visa 卡。", true},
 		{"visa_card_suffix", "订阅用 visa 卡扣款", true},
-		{"complaint_not_lawsuit", "用户在拒绝一个面试后遭到对方告状，感到烦躁。", true},
+		{"complaint_not_lawsuit", "果园里的小鹅偷吃葡萄后被邻居告状，被关进了鹅棚。", true},
 		{"real_visa_validity", "样例人物的签证仍在有效期内，出行安排要等 H1B 结果。", false},
 		{"real_passport", "样例人物的工作签证今年到期，护照明年到期。", false},
 		{"card_and_h1b_visa", "用 visa 卡付了 H1B visa application 的费用", false},
@@ -31,7 +31,7 @@ func TestLegalIDFalsePositive(t *testing.T) {
 // "整理财务" is bookkeeping, not "理财" (personal wealth management); real personal finance still is finance.
 func TestPayloadFinanceIgnoresBookkeepingCrossWord(t *testing.T) {
 	for _, txt := range []string{
-		"在整理财务账目时，助手按用户指定的口径、对象归类和合并方式计算，核对借贷方向与往来余额，不漏记不误判。",
+		"在整理财务账目时，社区花园按季度把种子、肥料和工具费用分别归类，核对收支方向与往来余额，不漏记不误判。",
 		"整理财务收支或核对流水",
 		"处理财务报表前先对齐口径",
 	} {
@@ -39,7 +39,7 @@ func TestPayloadFinanceIgnoresBookkeepingCrossWord(t *testing.T) {
 			t.Errorf("bookkeeping rule %q read as finance: %v", txt, cats)
 		}
 	}
-	for _, txt := range []string{"用户在做个人理财规划", "用户每月定投指数基金", "用户把一部分工资拿去理财"} {
+	for _, txt := range []string{"果园合作社在讲个人理财规划", "果园合作社每月定投指数基金", "果园合作社把一部分工资拿去理财"} {
 		if cats := PayloadCategories(Persona, txt); !slices.Contains(cats, CatFinance) {
 			t.Errorf("personal finance %q not finance: %v", txt, cats)
 		}

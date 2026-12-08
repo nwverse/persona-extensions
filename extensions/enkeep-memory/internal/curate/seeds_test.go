@@ -28,14 +28,14 @@ func TestSeedImport(t *testing.T) {
 	}}
 	c, _ := newCurator(t, m, "review")
 	c.St.Lock()
-	own := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "汇报先写结论再写过程", Status: entry.Stable}, "t")
+	own := c.create(&entry.Entry{Facet: entry.Interaction, Grain: entry.Class, Text: "浇花先浇根部再浇叶面", Status: entry.Stable}, "t")
 	c.St.Unlock()
 	f := SeedFormat{Source: "notes", Items: []SeedItem{
-		{ID: "r1", Kind: "rule", Text: "执行指令时直接做，不反复确认", Hard: true, Confirmed: "2026-03-01"},
-		{ID: "r2", Kind: "rule", Text: "汇报先写结论再写过程", Confirmed: "2026-03-01"},                       // the curator has it: merged
+		{ID: "r1", Kind: "rule", Text: "修剪月季时直接剪，不留残桩", Hard: true, Confirmed: "2026-03-01"},
+		{ID: "r2", Kind: "rule", Text: "浇花先浇根部再浇叶面", Confirmed: "2026-03-01"},                       // the curator has it: merged
 		{ID: "f1", Kind: "fact", Text: "在推进占位项目的发布流程", Confirmed: "2026-03-01", Expiring: "recent"}, // new
 		{ID: "f2", Kind: "fact", Text: "打算明年买房", Confirmed: "2026-03-01"},                           // keyword: tagged finance
-		{ID: "f3", Kind: "fact", Text: "每周固定运动", Category: "健康", Confirmed: "2026-03-01"},           // category: tagged health
+		{ID: "f3", Kind: "fact", Text: "每周固定剪草", Category: "健康", Confirmed: "2026-03-01"},           // category: tagged health
 		{ID: "f4", Kind: "fact", Text: "占位私事的安排", Confirmed: "2026-03-01"},                          // the model: tagged health
 		{ID: "f5", Kind: "fact", Text: "没有确认过的一条", Confirmed: ""},                                   // unconfirmed
 		{ID: "f6", Kind: "fact", Text: "护照下月到期要续", Confirmed: "2026-03-01"},                         // keyword: tagged legal_id
@@ -89,11 +89,11 @@ func TestSeedImport(t *testing.T) {
 	c.St.S.Switches = nil
 	c.St.Unlock()
 	// The same source again: the same items are the same, a changed text is updated.
-	f.Items[0].Text = "执行指令时直接做，做完再汇报"
+	f.Items[0].Text = "修剪月季时直接剪，剪完再施肥"
 	if r, err = c.ImportSeeds(ctx, f, true, 0); err != nil || r.Updated != 1 || r.Same != 5 || r.New != 0 {
 		t.Fatalf("again: %+v %v", r, err)
 	}
-	if seed.Text != "执行指令时直接做，做完再汇报" {
+	if seed.Text != "修剪月季时直接剪，剪完再施肥" {
 		t.Fatalf("not updated: %q", seed.Text)
 	}
 	st := c.Seeds(export.Usable)
@@ -161,7 +161,7 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 			{
 				ID:         "g-confirmed",
 				Kind:       "guardrail",
-				Text:       "不要把简洁直接的指令误读为情绪不满",
+				Text:       "不要把刚浇过水的盆栽误判为积水烂根",
 				TrustLevel: entry.SeedTrustUserConfirmed,
 				Confirmed:  "2026-11-01",
 				Provenance: "notes/guardrails.md#L1",
@@ -169,7 +169,7 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 			{
 				ID:         "r-hard",
 				Kind:       "rule",
-				Text:       "给选项时必须写全称和取舍，不要只写内部代号",
+				Text:       "嫁接苹果枝时必须用同龄砧木，不要用生虫的枝条",
 				Hard:       true,
 				Scope:      "runtime:assistant",
 				TrustLevel: entry.SeedTrustUserConfirmed,
@@ -187,27 +187,27 @@ func TestTwoTierSeedsConfirmedAndHypothesis(t *testing.T) {
 				ID:           "pn-1",
 				Kind:         "person_note",
 				TargetPerson: "Lumen Mockel",
-				Text:         "擅长辨认庭院花草，沟通偏好直接给结论",
+				Text:         "擅长辨认庭院花草，也会修剪葡萄藤",
 				TrustLevel:   entry.SeedTrustUserConfirmed,
 				Confirmed:    "2026-11-01",
 			},
 			{
 				ID:         "g-hyp",
 				Kind:       "guardrail",
-				Text:       "历史假设护栏：未经确认绝不能直接进入常驻",
+				Text:       "历史假设护栏：雨天绝不能给草坪施肥",
 				TrustLevel: entry.SeedTrustHypothesis,
 			},
 			{
 				ID:         "r-hyp",
 				Kind:       "rule",
-				Text:       "历史假设硬规矩：未确认前保持 proposed 且 0 注入",
+				Text:       "历史假设硬规矩：霜冻前要把柠檬树搬进温室",
 				Hard:       true,
 				TrustLevel: entry.SeedTrustHypothesis,
 			},
 			{
 				ID:         "f-hyp",
 				Kind:       "fact",
-				Text:       "历史假设自述：倾向于夜间进行深度架构思考",
+				Text:       "历史假设自述：院子里种着三棵老梨树",
 				TrustLevel: entry.SeedTrustHypothesis,
 			},
 			{

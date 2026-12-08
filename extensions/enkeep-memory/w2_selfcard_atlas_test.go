@@ -234,7 +234,7 @@ func TestSelfcardAtlasOffHasNoW2Surface(t *testing.T) {
 		t.Fatal("selfcard_atlas must default to off in the test app")
 	}
 	st.S.Entries = map[string]*entry.Entry{
-		"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "report the conclusion first",
+		"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "water the seedlings first",
 			Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}},
 	}
@@ -296,7 +296,7 @@ func TestSelfcardAtlasOnFreezeReuseAndCorrectionBreak(t *testing.T) {
 	// A minor non-core entry fluctuates the state; the same-day freeze must
 	// reuse the exact frozen W2 entries and not increment the publish count.
 	st.S.Entries["i-minor"] = &entry.Entry{
-		ID: "i-minor", Facet: entry.Interaction, Text: "lead every summary with the conclusion",
+		ID: "i-minor", Facet: entry.Interaction, Text: "prefer rinsing each jar with hot water",
 		Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 	}
 	a.c.Publish()

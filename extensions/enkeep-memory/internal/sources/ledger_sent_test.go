@@ -183,7 +183,7 @@ func TestLedgerReadDedupSpaceAndCursor(t *testing.T) {
 	h.entries = append(h.entries, hubapi.LedgerEntry{
 		ID:    "e-added",
 		Type:  "rule",
-		Text:  "keep responses concise",
+		Text:  "keep basil pots on the sill",
 		At:    at(3, 15),
 		By:    "user",
 		Trust: "user_verbatim",
@@ -300,7 +300,7 @@ func TestLedgerSkipsManagedRulebookEntries(t *testing.T) {
 			{
 				ID:    "personal-rule",
 				Type:  "rule",
-				Text:  "keep summary bullets short",
+				Text:  "keep jam jars on the top shelf",
 				At:    at(3, 9),
 				By:    "user",
 				Trust: "user_verbatim",
@@ -366,7 +366,7 @@ func TestLedgerSkipsManagedRulebookEntries(t *testing.T) {
 		t.Fatalf("got %d lines, want 2 personal lines only: %+v", len(dayMain.Messages), dayMain.Messages)
 	}
 	joined := dayMain.Messages[0].Text + "\n" + dayMain.Messages[1].Text
-	for _, want := range []string{"keep summary bullets short", "prefer Go for backend services"} {
+	for _, want := range []string{"keep jam jars on the top shelf", "prefer Go for backend services"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing personal entry %q in %q", want, joined)
 		}

@@ -77,14 +77,14 @@ func TestRooted(t *testing.T) {
 func TestHardRulesScoreByLeverageWithoutFloor(t *testing.T) {
 	ev := func(day, quote string) Evidence { return Evidence{Who: WhoSelf, Day: day, Quote: quote} }
 	singleAnger := &Entry{Facet: Interaction, Type: "correction", Status: Stable, Grain: Action, Count: 1,
-		Evidence: []Evidence{ev("2026-07-14", "以后别再这样，真烦人")}, Leverage: &Leverage{Reach: ReachOneOff, Horizon: HorizonDays}}
+		Evidence: []Evidence{ev("2026-07-14", "以后别再踩到苗床上")}, Leverage: &Leverage{Reach: ReachOneOff, Horizon: HorizonDays}}
 	if Hard(singleAnger) {
 		t.Fatalf("single-day anger/ban cue must NOT auto-promote to Hard in 0.4.0")
 	}
 	narrow := &Entry{Facet: Interaction, Type: "correction", Status: Stable, Grain: Action, Count: 2,
 		Evidence: []Evidence{ev("2026-07-14", "别这样"), ev("2026-07-16", "又这样了")}, Leverage: &Leverage{Reach: ReachOneOff, Horizon: HorizonDays}}
 	wide := &Entry{Facet: Interaction, Type: "correction", Status: Stable, Grain: Action, Count: 6,
-		Evidence: []Evidence{ev("2026-11-01", "先核验"), ev("2026-11-05", "再说一遍先核验"), ev("2026-11-20", "先查再答")}, Leverage: &Leverage{Reach: ReachCrossProject, Horizon: HorizonMonths}}
+		Evidence: []Evidence{ev("2026-11-01", "先浇水"), ev("2026-11-05", "再说一遍先浇水"), ev("2026-11-20", "先松土再种")}, Leverage: &Leverage{Reach: ReachCrossProject, Horizon: HorizonMonths}}
 	if !Hard(narrow) || !Hard(wide) {
 		t.Fatal("expected multi-day corrections within 7 days to be Hard")
 	}
@@ -144,7 +144,7 @@ func TestIsUnreliableOneOffRespectsClockBDeclarations(t *testing.T) {
 		Count:    1,
 		Inferred: false,
 		Leverage: &Leverage{Reach: ReachOneOff},
-		Evidence: []Evidence{{Source: SrcAgent, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement, Who: WhoSelf, Role: "user", Quote: "我习惯先定方向再细化方案"}},
+		Evidence: []Evidence{{Source: SrcAgent, SessionClass: SessionDirectHuman, Authority: AuthDirectSelfStatement, Who: WhoSelf, Role: "user", Quote: "我习惯先翻土再撒下种子"}},
 	}
 	if IsUnreliableOneOff(directSelf) {
 		t.Error("single high-confidence direct self-statement must NOT be killed by IsUnreliableOneOff")

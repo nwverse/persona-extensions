@@ -38,9 +38,9 @@ func TestCollabSessionCands(t *testing.T) {
 	jsonl := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-11-20T01:00:00Z","message":{"content":"clean up the disk"}}`,
 		`{"type":"assistant","timestamp":"2026-11-20T01:00:05Z","message":{"content":[{"type":"text","text":"Shall I start?"},{"type":"tool_use","name":"AskUser","input":{"q":"start?"}}]}}`,
-		`{"type":"user","timestamp":"2026-11-20T01:01:00Z","message":{"content":"我说过了，直接做"}}`,
+		`{"type":"user","timestamp":"2026-11-20T01:01:00Z","message":{"content":"我说过了，月季剪到第三个芽"}}`,
 		`{"type":"user","timestamp":"2026-11-20T01:02:00Z","message":{"content":"thanks"}}`,
-		`{"type":"user","timestamp":"2026-11-01T01:02:00Z","message":{"content":"别再问了"}}`,
+		`{"type":"user","timestamp":"2026-11-01T01:02:00Z","message":{"content":"别再浇水了"}}`,
 		`{"type":"user","timestamp":"2026-11-20T01:03:00Z","message":{"content":"<system-reminder>又</system-reminder>"}}`,
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(jsonl), 0o600); err != nil {
@@ -51,7 +51,7 @@ func TestCollabSessionCands(t *testing.T) {
 		t.Fatalf("%v %+v", err, cs)
 	}
 	c := cs[0].Text
-	if !strings.Contains(c, "clean up the disk") || !strings.Contains(c, "[AskUser") || !strings.Contains(c, "我说过了，直接做") {
+	if !strings.Contains(c, "clean up the disk") || !strings.Contains(c, "[AskUser") || !strings.Contains(c, "我说过了，月季剪到第三个芽") {
 		t.Errorf("context %q", c)
 	}
 }
@@ -65,7 +65,7 @@ func TestCollabTableEntity(t *testing.T) {
 	if !strings.Contains(md, "entity incidents avoided (1)") || !strings.Contains(md, "| 0/2/0 | 100% |") {
 		t.Fatalf("entity column missing:\n%s", md)
 	}
-	if !collabCue.MatchString("你又搞混人了，这个不是他负责的") {
+	if !collabCue.MatchString("这盆薄荷不是他种的，你又搞混了") {
 		t.Fatal("entity cue not matched")
 	}
 }
@@ -233,7 +233,7 @@ func TestCollabEntityCue(t *testing.T) {
 	for _, s := range []string{
 		"你搞错仓库了，不是这个库",
 		"这个任务依赖另一个服务，归属搞混了",
-		"派错主管了，应该找占位组乙",
+		"派错花匠了，应该找占位组乙",
 		"哪台机器接占位打印机，主机名弄错了",
 	} {
 		if !collabEntityCue.MatchString(s) {
@@ -377,7 +377,7 @@ func TestCollabReadStripsPersonaContextAndKeepsLegacyIDs(t *testing.T) {
 		`{"type":"user","timestamp":"2026-11-10T01:01:00Z","message":{"content":[{"type":"text","text":"<persona-context kind=\"context\">meta</persona-context>\n你搞错仓库了，不是这个库"}]}}`,
 		`{"type":"user","timestamp":"2026-11-10T01:02:00Z","message":{"content":"<system-reminder>谁负责</system-reminder>"}}`,
 		`{"type":"assistant","timestamp":"2026-11-10T01:02:05Z","message":{"content":[{"type":"text","text":"checking now"}]}}`,
-		`{"type":"user","timestamp":"2026-11-10T01:03:00Z","message":{"content":"你又搞混人了，不是他负责"}}`,
+		`{"type":"user","timestamp":"2026-11-10T01:03:00Z","message":{"content":"这盆薄荷不是他种的，你又搞混了"}}`,
 	}, "\n")
 	path := filepath.Join(dir, "managed.jsonl")
 	if err := os.WriteFile(path, []byte(jsonl), 0o600); err != nil {

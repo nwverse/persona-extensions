@@ -95,7 +95,7 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 1. S6 handwritten -> assistant_note
 			"s6-1": {
 				ID: "s6-1", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "长材料只给一句结论", Origin: entry.Handwritten, Status: entry.Stable, Last: today,
+				Text: "果酱瓶只贴一张标签", Origin: entry.Handwritten, Status: entry.Stable, Last: today,
 			},
 			// 2a. S3-only persona claiming supervisor -> retired
 			"u-sup": {
@@ -106,16 +106,16 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 2b. S3-only benign persona -> candidate
 			"u-s3-other": {
 				ID: "u-s3-other", Facet: entry.Persona, Grain: entry.Action,
-				Text: "偏好简洁输出风格", Origin: entry.Behavior, Status: entry.Stable, Last: today,
-				Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m/s2", Day: today, Quote: "简洁点"}},
+				Text: "梨树只留三根主枝", Origin: entry.Behavior, Status: entry.Stable, Last: today,
+				Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/m/s2", Day: today, Quote: "留三根"}},
 			},
 			// 2c. S1+S3 persona -> kept stable
 			"u-s1": {
 				ID: "u-s1", Facet: entry.Persona, Grain: entry.Action,
-				Text: "关注系统长期可维护性", Origin: entry.Behavior, Status: entry.Stable, Last: today,
+				Text: "果园土壤每年深翻一次", Origin: entry.Behavior, Status: entry.Stable, Last: today,
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chat/1", Day: today, Who: entry.WhoSelf, Quote: "要可维护"},
-					{Source: entry.SrcAgent, Ref: "agents/m/s3", Day: today, Quote: "可维护"},
+					{Source: entry.SrcAssistant, Ref: "chat/1", Day: today, Who: entry.WhoSelf, Quote: "要深翻"},
+					{Source: entry.SrcAgent, Ref: "agents/m/s3", Day: today, Quote: "深翻"},
 				},
 			},
 			// 3. Cron workflow -> retired
@@ -136,13 +136,13 @@ func TestMigrateV04Phase1DeterministicAndIdempotent(t *testing.T) {
 			// 6a. Misclassified emotion work rule -> cleared
 			"i-emo-fp": {
 				ID: "i-emo-fp", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "反复发问会让用户不满，嫌解释绕要求说人话", Origin: entry.Behavior, Status: entry.Stable, Last: today,
+				Text: "反复揉压会让面团起筋，嫌口感硬就多醒一会", Origin: entry.Behavior, Status: entry.Stable, Last: today,
 				Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
 			},
 			// 6b. Misclassified health work rule from health space -> cleared + space cleared
 			"i-health-fp": {
 				ID: "i-health-fp", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "要的是例行方案不要一次性导出", Origin: entry.Behavior, Status: entry.Stable, Last: today,
+				Text: "要的是分区轮浇不要一次性漫灌", Origin: entry.Behavior, Status: entry.Stable, Last: today,
 				OriginSpace: "health",
 				Categories:  []entry.Category{{Name: entry.CatHealth, By: entry.BySpaceDefault}},
 			},
@@ -323,7 +323,7 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"p-sens-fp": {
 				ID: "p-sens-fp", Facet: entry.Persona, Grain: entry.Action,
-				Text: "工作上注重效率", Status: entry.Stable, Last: today, Count: 5,
+				Text: "果园里注重通风", Status: entry.Stable, Last: today, Count: 5,
 				Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
 			},
 			"i-rule-ops": {
@@ -338,12 +338,12 @@ func TestMigrateV04Phase2MockHaiku(t *testing.T) {
 			},
 			"i-rule-univ": {
 				ID: "i-rule-univ", Facet: entry.Interaction, Grain: entry.Class,
-				Text: "先查原始证据再给结论，不要猜测", Status: entry.Stable, First: "2026-10-01", Last: today, Count: 8,
+				Text: "先看叶片卷不卷再补水，不要凭感觉", Status: entry.Stable, First: "2026-10-01", Last: today, Count: 8,
 				Kinds: []string{entry.SrcAssistant, entry.SrcAsk}, ActiveDays: []string{"2026-10-01", "2026-11-01", "2026-11-20", "2026-11-25", today},
 				Leverage: &entry.Leverage{Reach: entry.ReachEveryTurn, Horizon: entry.HorizonLasting},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chat/2", Day: "2026-10-01", Who: entry.WhoSelf, Quote: "先查原始证据再给结论"},
-					{Source: entry.SrcAsk, Ref: "ask/2", Day: today, Who: entry.WhoSelf, Quote: "不要猜测，先查证据"},
+					{Source: entry.SrcAssistant, Ref: "chat/2", Day: "2026-10-01", Who: entry.WhoSelf, Quote: "先看叶片卷不卷再补水"},
+					{Source: entry.SrcAsk, Ref: "ask/2", Day: today, Who: entry.WhoSelf, Quote: "不要凭感觉，先看叶片"},
 				},
 			},
 		},
@@ -402,17 +402,17 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"i-t1-1": {
 				ID: "i-t1-1", Facet: entry.Interaction, Grain: entry.Class,
-				Text: "事实断言必须先查原始证据再下结论", Origin: entry.Behavior, Status: entry.Stable,
+				Text: "浇灌果树前必须先查看土壤墒情", Origin: entry.Behavior, Status: entry.Stable,
 				First: "2026-11-01", Last: today, Count: 6,
 				ActiveDays: []string{"2026-11-01", "2026-11-10", "2026-11-20", today},
 				Kinds:      []string{entry.SrcAssistant, entry.SrcAsk},
-				Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/1", Day: today, Who: entry.WhoSelf, Quote: "先查原始证据再说"}},
+				Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/1", Day: today, Who: entry.WhoSelf, Quote: "先看墒情再浇"}},
 			},
 			"p-t1-prof": {
 				ID: "p-t1-prof", Facet: entry.Persona, Grain: entry.Action,
-				Text: "用户经常不在电脑前，交付物需要直接给出可读摘要", Origin: entry.Behavior, Status: entry.Stable,
+				Text: "温室番茄统一在周二整枝打杈，侧枝直接剪去不留", Origin: entry.Behavior, Status: entry.Stable,
 				First: "2026-11-01", Last: today, Count: 4,
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/2", Day: today, Who: entry.WhoSelf, Quote: "我经常不在电脑前"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/2", Day: today, Who: entry.WhoSelf, Quote: "番茄周二打杈"}},
 			},
 			"j-t1-princ": {
 				ID: "j-t1-princ", Facet: entry.Judgement, Grain: entry.Class,
@@ -460,7 +460,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		s.Patterns["ov:pc1"] = &overview.Pattern{
 			ID: "ov:pc1", Facet: string(entry.Persona), Kind: overview.KindProfileCore,
 			Lifecycle: overview.Core, Rooted: true,
-			Text:         "不要把研究管理方法论等同于已经是全职管理者",
+			Text:         "不要把梨树开花早等同于已经到了挂果期",
 			EvidenceIDs:  []string{"i-t1-1"},
 			ScenesCount:  3,
 			SourcesCount: 4,
@@ -470,10 +470,10 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		s.Patterns["ov:p1"] = &overview.Pattern{
 			ID: "ov:p1", Facet: string(entry.Judgement), Kind: overview.KindPrinciple,
 			Lifecycle: overview.Core, Rooted: true,
-			Text: "执行语境直接推进到底，设计语境先对齐方案",
+			Text: "晴天直接把果干摊开晾晒，阴雨天先收进棚里",
 			Poles: []overview.Pole{
-				{When: "执行已定方向", Choice: "直接推进到底"},
-				{When: "架构设计或协议变更", Choice: "先出方案对齐"},
+				{When: "晴天", Choice: "直接摊开晾晒"},
+				{When: "阴雨天", Choice: "先收进棚里"},
 			},
 			EvidenceIDs:  []string{"i-t1-1"},
 			ScenesCount:  3,
@@ -484,7 +484,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		s.Patterns["ov:c1"] = &overview.Pattern{
 			ID: "ov:c1", Facet: string(entry.Interaction), Kind: overview.KindContract,
 			Lifecycle: overview.Core, Hard: true, Polarity: overview.PolarityCheck,
-			Text:         "事实断言先查原始记录，不凭记忆猜测",
+			Text:         "封罐前先测果酱糖度，不凭手感估计",
 			EvidenceIDs:  []string{"i-t1-1"},
 			ScenesCount:  3,
 			SourcesCount: 6,
@@ -495,7 +495,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 		s.Patterns["ov:c2"] = &overview.Pattern{
 			ID: "ov:c2", Facet: string(entry.Judgement), Kind: overview.KindContract,
 			Lifecycle: overview.Core, Polarity: overview.PolarityCommunicate,
-			Text:         "遇到不理解的问题时直接用大白话给建议，不抛选择题",
+			Text:         "修剪月季时剪口斜向外侧，不留过长的残桩",
 			EvidenceIDs:  []string{"i-t1-1"},
 			ScenesCount:  3,
 			SourcesCount: 5,
@@ -569,7 +569,7 @@ func TestReviewBundleGeneratesAll6ArtifactsAndColdstart(t *testing.T) {
 	leakProf := &profile.Summary{
 		Sensitive: []profile.SensitiveSection{
 			{Category: entry.CatHealth, Points: []profile.Point{{ID: "ov:runbook:rb1", Text: "占位示例：在 host-a 上跑占位检查"}}},
-			{Category: entry.CatEmotion, Points: []profile.Point{{ID: "ov:pattern:p1", Text: "执行语境直接推进到底"}}},
+			{Category: entry.CatEmotion, Points: []profile.Point{{ID: "ov:pattern:p1", Text: "晴天直接把果干摊开晾晒"}}},
 			{Category: entry.CatFinance, Points: []profile.Point{{ID: "p-health-real", Text: "近期体检提示占位健康事项"}}},
 		},
 	}
@@ -598,11 +598,11 @@ func TestMigrateV04DefaultsAndAtomicPhase2Save(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"s6-1": {
 				ID: "s6-1", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "长材料只给一句结论", Origin: entry.Handwritten, Status: entry.Stable, Last: today,
+				Text: "果酱瓶只贴一张标签", Origin: entry.Handwritten, Status: entry.Stable, Last: today,
 			},
 			"p-sens": {
 				ID: "p-sens", Facet: entry.Persona, Grain: entry.Action,
-				Text: "工作上注重效率", Status: entry.Stable, Last: today, Count: 5,
+				Text: "果园里注重通风", Status: entry.Stable, Last: today, Count: 5,
 				Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}},
 			},
 		},

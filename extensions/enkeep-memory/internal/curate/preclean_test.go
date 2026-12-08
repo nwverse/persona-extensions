@@ -15,7 +15,7 @@ import (
 )
 
 func TestPrecleanUnitsStripsBoilerplateAndMultiSessionTemplates(t *testing.T) {
-	tplLine := "请严格按照占位派活模板执行，完成后汇报结果和验证命令。"
+	tplLine := "请严格按照占位派活模板执行，完成后把工具放回工具棚。"
 	units := []Unit{
 		{
 			Ref: "agents/m1/s1", Entity: srcs.KindAgents, Day: "2026-11-20",
@@ -178,7 +178,7 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 		Meta: kbsrc.Meta{Kind: "agent", Name: "supervisor-session"}, Day: "2026-11-20",
 		Lines: []norm.Line{
 			{N: 1, Speaker: srcs.SpeakerAgent, Body: "我担任占位岗位甲和占位组乙统筹，负责排班与清点。"},
-			{N: 2, Speaker: norm.Me, Body: "我看看当前架构方案"},
+			{N: 2, Speaker: norm.Me, Body: "我看看今天的浇水表"},
 			{N: 3, Speaker: norm.Me, Body: "别再把食谱卡写进园艺手册，改放到厨房抽屉里"},
 			{N: 4, Speaker: norm.Me, Body: relay.RelayedMark + "别再把食谱卡写进园艺手册"},
 		},
@@ -193,7 +193,7 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 		Facet: string(entry.Persona), Type: "role", Text: "用户担任占位岗位甲与占位组乙统筹",
 		Domain: entry.Work, Confidence: "high",
 		Evidence: []schema.Evidence{{N: 1, Quote: "担任占位岗位甲和占位组乙统筹"}},
-		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "以占位岗位甲视角汇报"},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "以占位岗位甲视角安排排班"},
 	})
 	if rSup.rej != obsFacetNotAllowed {
 		t.Errorf("S3 supervisor self-description to persona: rej = %q, want %q", rSup.rej, obsFacetNotAllowed)
@@ -201,10 +201,10 @@ func TestS3S4AuthorityAndCronObserveGates(t *testing.T) {
 
 	// 2. S3 ordinary judgement (not direct user correction) is rejected; direct WhoSelf correction is allowed.
 	rOrdJ := c.checkObservation(wS3, uS3, nil, triage.TierOwn, schema.Observation{
-		Facet: string(entry.Judgement), Type: "review", Text: "用户倾向先看架构方案",
-		Situation: "新需求评审", Choice: "先看架构方案", Domain: entry.Work, Confidence: "high",
-		Evidence: []schema.Evidence{{N: 2, Quote: "我看看当前架构方案"}},
-		Impact:   schema.ObsImpact{Moment: "ask_user", Action: "先给架构方案"},
+		Facet: string(entry.Judgement), Type: "review", Text: "用户倾向先看今天浇水表",
+		Situation: "安排浇水", Choice: "先看今天浇水表", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 2, Quote: "我看看今天的浇水表"}},
+		Impact:   schema.ObsImpact{Moment: "ask_user", Action: "先给今天浇水表"},
 	})
 	if rOrdJ.rej != obsFacetNotAllowed {
 		t.Errorf("S3 non-correction judgement: rej = %q, want %q", rOrdJ.rej, obsFacetNotAllowed)
@@ -277,9 +277,9 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 		Meta:   kbsrc.Meta{Kind: "agent", Name: "reflection-chat", Tags: []string{"workspace:notes-hub"}},
 		Day:    "2026-11-20",
 		Lines: []norm.Line{
-			{N: 1, Speaker: norm.Me, Body: "我最近正在把自己的角色从纯执行者往管理者方向补齐，评审方案时总是先追问依据和覆盖面。"},
+			{N: 1, Speaker: norm.Me, Body: "我最近正在把自家后院从草坪往菜园方向改造，翻地时总是先清掉碎石和杂草。"},
 			{N: 2, Speaker: srcs.SpeakerAgent, Body: "我担任占位岗位乙，负责安排各小组的下午点心。"},
-			{N: 3, Speaker: norm.Me, Body: "做重要方案评审时，我会先要求拿出原始证据与反例，而不是直接采纳表面结论。"},
+			{N: 3, Speaker: norm.Me, Body: "种重要的果树苗时，我会先在坑底铺一层腐熟的底肥，而不是直接把树苗埋进生土。"},
 		},
 		Who: map[int]string{1: entry.WhoSelf, 3: entry.WhoSelf},
 	}
@@ -295,10 +295,10 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	}
 
 	rPersona := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
-		Facet: string(entry.Persona), Type: "role", Text: "用户正在把自身角色从执行者往管理者方向补齐",
+		Facet: string(entry.Persona), Type: "role", Text: "用户正在把自家后院从草坪往菜园方向改造",
 		Domain: entry.Work, Confidence: "high",
-		Evidence: []schema.Evidence{{N: 1, Quote: "把自己的角色从纯执行者往管理者方向补齐"}},
-		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "汇报和建议方案时兼顾管理者视角"},
+		Evidence: []schema.Evidence{{N: 1, Quote: "把自家后院从草坪往菜园方向改造"}},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "给园艺建议时兼顾菜园改造进度"},
 	})
 	if rPersona.rej != "" || rPersona.e == nil {
 		t.Fatalf("SessionDirectHuman S3 Persona should pass, got rej=%q", rPersona.rej)
@@ -312,20 +312,20 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 	}
 
 	rWorkflow := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
-		Facet: string(entry.Workflow), Type: "review", Text: "评审重要方案时先要求拿出原始证据与反例再做判断",
-		Situation: "评审重要方案", Choice: "先要求拿出原始证据与反例再判断", Domain: entry.Work, Confidence: "high",
-		Evidence: []schema.Evidence{{N: 3, Quote: "先要求拿出原始证据与反例，而不是直接采纳表面结论"}},
-		Impact:   schema.ObsImpact{Moment: "task_start", Action: "提交方案评审前附原始证据和反例", Object: "方案评审"},
+		Facet: string(entry.Workflow), Type: "review", Text: "种重要的果树苗时先在坑底铺腐熟底肥再栽",
+		Situation: "种重要的果树苗", Choice: "先在坑底铺腐熟底肥再栽", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 3, Quote: "先在坑底铺一层腐熟的底肥，而不是直接把树苗埋进生土"}},
+		Impact:   schema.ObsImpact{Moment: "task_start", Action: "栽果树苗前先备好腐熟底肥", Object: "果树苗栽种"},
 	})
 	if rWorkflow.rej != "" || rWorkflow.e == nil {
 		t.Fatalf("SessionDirectHuman S3 Workflow should pass, got rej=%q", rWorkflow.rej)
 	}
 
 	rJudge := c.checkObservation(wDirect, uDirect, nil, triage.TierOwn, schema.Observation{
-		Facet: string(entry.Judgement), Type: "review", Text: "评审方案时优先追问依据与反例，而不是直接采纳结论",
-		Situation: "收到结论性方案", Choice: "先追问原始证据与反例", Rejected: "直接采纳表面结论", Domain: entry.Work, Confidence: "high",
-		Evidence: []schema.Evidence{{N: 3, Quote: "先要求拿出原始证据与反例，而不是直接采纳表面结论"}},
-		Impact:   schema.ObsImpact{Moment: "ask_user", Action: "给结论前先列出依据与潜在反例"},
+		Facet: string(entry.Judgement), Type: "review", Text: "栽果树苗时优先在坑底铺底肥，而不是直接埋进生土",
+		Situation: "准备栽果树苗", Choice: "先在坑底铺腐熟底肥", Rejected: "直接埋进生土", Domain: entry.Work, Confidence: "high",
+		Evidence: []schema.Evidence{{N: 3, Quote: "先在坑底铺一层腐熟的底肥，而不是直接把树苗埋进生土"}},
+		Impact:   schema.ObsImpact{Moment: "ask_user", Action: "栽树前先提醒备好底肥"},
 	})
 	if rJudge.rej != "" || rJudge.e == nil {
 		t.Fatalf("SessionDirectHuman S3 Judgement should pass, got rej=%q", rJudge.rej)
@@ -336,7 +336,7 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 		Facet: string(entry.Persona), Type: "role", Text: "用户担任占位岗位乙",
 		Domain: entry.Work, Confidence: "high",
 		Evidence: []schema.Evidence{{N: 2, Quote: "担任占位岗位乙"}},
-		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "以占位岗位乙身份汇报"},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "以占位岗位乙身份安排点心"},
 	})
 	if rAgentRole.rej == "" {
 		t.Error("Agent line in SessionDirectHuman must never write Persona")
@@ -434,7 +434,7 @@ func TestV05S3AuthorityStratificationAndMetaDevIsolation(t *testing.T) {
 		Facet: string(entry.Workflow), Type: "spec", Text: "系统任务流按配置模板调度",
 		Situation: "任务调度", Choice: "按模板调度", Domain: entry.Work, Confidence: "high",
 		IsSoftwareSpec: true,
-		Evidence:       []schema.Evidence{{N: 1, Quote: "把自己的角色从纯执行者往管理者方向补齐"}},
+		Evidence:       []schema.Evidence{{N: 1, Quote: "把自家后院从草坪往菜园方向改造"}},
 		Impact:         schema.ObsImpact{Moment: "dispatch", Action: "按模板执行", Object: "系统"},
 	})
 	if rSpecFlag.rej != obsFacetNotAllowed {
@@ -489,8 +489,8 @@ func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
 	if cats, ok := categoriesForFacet(entry.World, entry.CatHealth, "健康设备同步脚本拉取心率时触发 API 配额限流接口报错"); !ok || len(cats) != 0 {
 		t.Errorf("health-device API quota modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
 	}
-	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户业余喜欢研究古籍排盘工具"); !ok || len(cats) != 0 {
-		t.Errorf("non-medical cultural hobby modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
+	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户业余喜欢修理旧自行车"); !ok || len(cats) != 0 {
+		t.Errorf("non-medical hobby modelCat=health should be cleared, got %v (ok=%v)", cats, ok)
 	}
 	if cats, ok := categoriesForFacet(entry.Persona, entry.CatHealth, "用户近期失眠且体检占位健康事项异常"); !ok || len(cats) != 1 || cats[0] != entry.CatHealth {
 		t.Errorf("genuine health payload should stay health, got %v (ok=%v)", cats, ok)
@@ -501,19 +501,19 @@ func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
 		Ref: "chats/persona-1", Entity: "chats", Day: "2026-11-29",
 		Meta: kbsrc.Meta{Kind: "assistant", Name: "主对话", Space: "health"},
 		Lines: []norm.Line{
-			{N: 1, Speaker: norm.Me, Body: "记住以后讨论工作分歧时不要把理性追问误读成焦虑或不满"},
+			{N: 1, Speaker: norm.Me, Body: "记住以后看到月季叶片发黄时不要把缺铁误读成缺水或虫害"},
 		},
 		Who: map[int]string{1: entry.WhoSelf},
 	}
 	w := &verify.Window{Chat: u.Ref, Day: u.Day, Kind: "assistant", All: map[int]norm.Line{1: u.Lines[0]}, Shown: map[int]bool{1: true}}
 	r := c.checkObservation(w, u, nil, triage.TierOwn, schema.Observation{
 		Facet: string(entry.Interaction), Type: entry.LedgerKindGuardrail,
-		Text:      "讨论工作分歧时不要把用户的理性追问误读为焦虑或不满",
-		Situation: "工作分歧讨论", Choice: "按事实回应，不臆测情绪",
+		Text:      "看到月季叶片发黄时不要把缺铁误读为缺水或虫害",
+		Situation: "月季叶片发黄", Choice: "按缺铁处理，不臆测缺水",
 		Domain: entry.Work, Sensitive: entry.SensEmotion, Confidence: "high", Durable: true,
 		GuardrailExempt: true, LedgerRef: "lg-0123456789",
-		Evidence: []schema.Evidence{{N: 1, Quote: "不要把理性追问误读成焦虑或不满"}},
-		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "面对追问直接给事实依据，不做情绪揣测"},
+		Evidence: []schema.Evidence{{N: 1, Quote: "不要把缺铁误读成缺水或虫害"}},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "看到黄叶先补铁肥，不盲目加浇水"},
 	})
 	if r.rej != "" || r.e == nil {
 		t.Fatalf("guardrail observation rejected: %q", r.rej)
@@ -523,7 +523,7 @@ func TestObserveV05SensitivityOverridesAndGuardrailExempt(t *testing.T) {
 	}
 
 	// Script contamination check in wordingCheck rejects Cyrillic bleed in zh-Hans output.
-	contaminated := "用户偏好按模块拆分不област并先验证核心路径"
+	contaminated := "用户在菜园按地块轮作不област并先翻整东侧"
 	if rej := wordingCheck(map[string]*string{"text": &contaminated}, "zh-Hans", nil); rej != obsLanguage {
 		t.Errorf("Cyrillic script contamination should fail wordingCheck with %q, got %q", obsLanguage, rej)
 	}

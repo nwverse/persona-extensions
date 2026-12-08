@@ -235,7 +235,7 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		func() *entry.Entry {
 			return &entry.Entry{
 				ID: "fg-nondef-noquote", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "Keep deploy logs concise", Status: entry.Candidate, Origin: entry.Behavior,
+				Text: "Keep bread loaves wrapped", Status: entry.Candidate, Origin: entry.Behavior,
 				OriginVersion: "daily/21@rules/5",
 				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: false,
 				First: "2026-12-01", Last: "2026-12-01", Count: 1,
@@ -245,11 +245,11 @@ func TestExplicitGlobalLiveBirthChannelsAndForgedGroundCounterexample(t *testing
 		func() *entry.Entry {
 			return &entry.Entry{
 				ID: "fg-def-quote", Facet: entry.Interaction, Grain: entry.Action,
-				Text: "Keep deploy logs concise direct", Status: entry.Candidate, Origin: entry.Behavior,
+				Text: "Keep bread loaves wrapped tight", Status: entry.Candidate, Origin: entry.Behavior,
 				OriginVersion: "daily/21@rules/5",
 				Scopes:        []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 				First: "2026-12-02", Last: "2026-12-02", Count: 1,
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/fg-b", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Keep deploy logs concise"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/fg-b", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Quote: "Keep bread loaves wrapped"}},
 			}
 		},
 	)

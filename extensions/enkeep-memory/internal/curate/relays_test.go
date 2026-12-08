@@ -26,10 +26,10 @@ func (f fakeLedger) Ledger(context.Context, hubapi.LedgerQuery) ([]hubapi.Ledger
 // A relayed claim is the user's line only when the day's own lines (or the ledger) bear it out; the rest is dropped.
 func TestVerifyRelays(t *testing.T) {
 	units := []Unit{
-		{Ref: "chats/assistant", Lines: []norm.Line{{N: 1, Speaker: norm.Me, Body: "以后汇报先写结论，再写过程"}, {N: 2, Speaker: norm.Me, Body: "默认开"}}},
+		{Ref: "chats/assistant", Lines: []norm.Line{{N: 1, Speaker: norm.Me, Body: "以后浇花先浇根部，再浇叶面"}, {N: 2, Speaker: norm.Me, Body: "默认开"}}},
 		{Ref: "agents/m/s1", Lines: []norm.Line{
 			{N: 1, Speaker: srcs.SpeakerPersona, Body: "## 用户原话 …"},
-			{N: 2, Speaker: srcs.SpeakerRelayCand, Body: "以后汇报先写结论"}, // part of a line of the user's: kept
+			{N: 2, Speaker: srcs.SpeakerRelayCand, Body: "以后浇花先浇根部"}, // part of a line of the user's: kept
 			{N: 3, Speaker: srcs.SpeakerRelayCand, Body: "默认开"},      // short, a whole line of the user's: kept
 			{N: 4, Speaker: srcs.SpeakerRelayCand, Body: "开"},        // short, only part of a line: dropped
 			{N: 5, Speaker: srcs.SpeakerRelayCand, Body: "直接全补占位月份"}, // nowhere in the user's words: dropped

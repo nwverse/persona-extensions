@@ -131,7 +131,7 @@ func TestStandingTagsShort(t *testing.T) {
 	}
 }
 
-// Cold start: three wordings of "逐条对照验收标准给证据" stand as one line; different rules that merely share a few words
+// Cold start: three wordings of "逐个对照标签清单核对果酱" stand as one line; different rules that merely share a few words
 // both stand.
 func TestColdStartDedupNearDuplicateContracts(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{}}
@@ -141,12 +141,12 @@ func TestColdStartDedupNearDuplicateContracts(t *testing.T) {
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
 			Evidence: []entry.Evidence{{Source: entry.SrcAsk, Ref: "a/" + id, Day: "2026-11-25", Who: entry.WhoSelf, Quote: "q " + id}}}
 	}
-	add("i-aaaaaaaa01", "用户要求交付时先给一句话结论，再逐条列证据，并按验收标准说明证据（PR 链接、CI 结果、截图、线上验证命令和输出）；做不到的要说清原因和需要谁决定。", 5)
-	add("i-aaaaaaaa02", "用户要求未满足的验收项照实写，并说明原因、补齐条件、补齐时是否需要人管；做不到的要说清为什么、要谁决定，逐条给证据。", 4)
-	add("i-aaaaaaaa03", "用户要求完成后逐条对照验收标准说明证据，做不到的要说清楚原因和需要谁来决定。", 3)
-	add("i-aaaaaaaa04", "用户要求写长文前先给大纲或骨架并对齐，不接受从素材直接跳到草稿。", 3)
-	add("i-aaaaaaaa05", "用户在验收中要求没验证到的项必须写明，不能含糊带过。", 3)
-	add("i-aaaaaaaa06", "用户反感排版里的 AI 味，要求用自然段落与清晰脉络，不滥用章节标题。", 3)
+	add("i-aaaaaaaa01", "用户要求装罐时先贴一张总标签，再逐个对照标签清单核对果酱，并按清单写明内容（水果品种、熬制日期、糖度、净含量和保质期）；标不全的要写清缺了哪项和该由谁补。", 5)
+	add("i-aaaaaaaa02", "用户要求没贴全的罐子照实挑出来，并写明缺的项目、补贴方式、补贴时是否需要店长看；标不全的要写清缺了什么、该由谁补，逐个对照标签清单。", 4)
+	add("i-aaaaaaaa03", "用户要求装罐完成后逐个对照标签清单核对果酱，标不全的要写清缺了哪项和该由谁来补。", 3)
+	add("i-aaaaaaaa04", "用户要求烤整盘饼干前先试烤两三块并调好火候，不接受直接把整盘送进烤炉。", 3)
+	add("i-aaaaaaaa05", "用户在装罐中要求没拧紧的盖子必须重新拧好，不能随手放过。", 3)
+	add("i-aaaaaaaa06", "用户反感花坛里的塑料假花，要求用应季鲜花与错落层次，不滥用彩色石子。", 3)
 
 	res, _, err := PageWith(st, nil, nil, Params{Contribution: "memory", Limit: 50, ResidentBytes: 4096})
 	if err != nil {
@@ -165,14 +165,14 @@ func TestColdStartDedupNearDuplicateContracts(t *testing.T) {
 		}
 	}
 	if dups != 1 {
-		t.Errorf("acceptance-evidence wordings standing = %d, want 1 (%v)", dups, stood)
+		t.Errorf("jar-label wordings standing = %d, want 1 (%v)", dups, stood)
 	}
 	for _, id := range []string{"i-aaaaaaaa04", "i-aaaaaaaa05", "i-aaaaaaaa06"} {
 		if !stood[id] {
 			t.Errorf("distinct rule %s was deduplicated away (%v)", id, stood)
 		}
 	}
-	if coldAlike("用户要求助手先给结论", "用户要求助手先跑测试") {
+	if coldAlike("用户要求助手先浇花", "用户要求助手先剪枝") {
 		t.Error("two short different rules read as one")
 	}
 }

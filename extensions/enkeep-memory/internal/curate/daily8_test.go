@@ -56,7 +56,7 @@ func d8ingest(t *testing.T, c *Curator, u *Unit, d triage.Decision, out schema.D
 
 func obs(facet, text string, n int, quote string) schema.Observation {
 	return schema.Observation{Facet: facet, Text: text, Choice: text, Situation: "x", Domain: entry.Work, Confidence: "high",
-		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "给菜单时附上每道菜的全称和配料"},
+		Impact:   schema.ObsImpact{Moment: "every_turn", Action: "浇多肉时沿着盆边慢慢浇水"},
 		Evidence: []schema.Evidence{{N: n, Quote: quote}}}
 }
 
@@ -79,10 +79,10 @@ func entryWith(c *Curator, text string) *entry.Entry {
 }
 
 var d8persona = []string{
-	"10:00 我: 以后给我菜单的时候不要只写编号，每道菜写清楚是什么",
-	"10:01 助手: 好的，以后菜单都写全称，并附上配料",
+	"10:00 我: 以后浇多肉时不要浇到叶心，沿着盆边慢慢浇",
+	"10:01 助手: 好的，以后浇多肉都沿盆边，并避开叶心",
 	"10:02 我: 好",
-	"10:03 我: 部署前先在预发跑一遍冒烟测试，再让我确认上线",
+	"10:03 我: 部署前先在预发跑一遍冒烟测试，再切一成流量上线",
 	"10:04 助手: 建议每次改动后都跑一遍全量测试",
 	"10:05 我: 我最近在推进 project-x 的上线",
 	"10:06 我: 调 service-x 的接口用 svc-x 这个服务账号，凭据在密码管理器的 entry-x 条目，token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef123456",
@@ -93,23 +93,23 @@ var d8persona = []string{
 func TestImpactCheck(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/persona-a1", "assistant", d8persona...)
-	good := obs("interaction", "菜单要写全称，不能只写编号", 1, "不要只写编号")
-	noMoment := obs("interaction", "菜单不能只写编号一", 1, "不要只写编号")
+	good := obs("interaction", "多肉要沿盆边浇，不能浇到叶心", 1, "不要浇到叶心")
+	noMoment := obs("interaction", "多肉不能浇到叶心一", 1, "不要浇到叶心")
 	noMoment.Impact.Moment = ""
-	badMoment := obs("interaction", "菜单不能只写编号二", 1, "不要只写编号")
+	badMoment := obs("interaction", "多肉不能浇到叶心二", 1, "不要浇到叶心")
 	badMoment.Impact.Moment = "whenever"
-	empty := obs("interaction", "菜单不能只写编号三", 1, "不要只写编号")
+	empty := obs("interaction", "多肉不能浇到叶心三", 1, "不要浇到叶心")
 	empty.Impact.Action = "更好地理解用户的偏好"
-	emptyEn := obs("interaction", "菜单不能只写编号四", 1, "不要只写编号")
+	emptyEn := obs("interaction", "多肉不能浇到叶心四", 1, "不要浇到叶心")
 	emptyEn.Impact.Action = "better understand the user"
-	same := obs("interaction", "菜单不能只写编号五", 1, "不要只写编号")
+	same := obs("interaction", "多肉不能浇到叶心五", 1, "不要浇到叶心")
 	same.Impact.Action = same.Text
-	noObject := obs("workflow", "部署前先在预发跑冒烟测试再确认上线", 4, "部署前先在预发跑一遍冒烟测试")
+	noObject := obs("workflow", "部署前先在预发跑冒烟测试再切流量上线", 4, "部署前先在预发跑一遍冒烟测试")
 	noObject.Impact = schema.ObsImpact{Moment: "task_start", Action: "部署类任务开始时先排预发冒烟测试"}
-	dispatch := obs("workflow", "部署前先在预发跑冒烟测试再让用户确认上线", 4, "部署前先在预发跑一遍冒烟测试，再让我确认上线")
+	dispatch := obs("workflow", "部署前先在预发跑冒烟测试再切一成流量上线", 4, "部署前先在预发跑一遍冒烟测试，再切一成流量上线")
 	dispatch.Impact = schema.ObsImpact{Moment: "dispatch", Action: "派部署任务给 Agent 时要求先在预发跑冒烟测试"} // any agent task: no object needed
-	evalEvery := schema.Observation{Facet: "people", Person: "Kappa Samplo", Part: "user_eval", Text: "用户认为 Kappa Samplo 回复慢", Domain: entry.Work,
-		Confidence: "high", Impact: schema.ObsImpact{Moment: "every_turn", Action: "给 Kappa Samplo 的事项预留更长的回复时间"},
+	evalEvery := schema.Observation{Facet: "people", Person: "Kappa Samplo", Part: "user_eval", Text: "用户认为 Kappa Samplo 种的番茄最甜", Domain: entry.Work,
+		Confidence: "high", Impact: schema.ObsImpact{Moment: "every_turn", Action: "给 Kappa Samplo 留出种番茄的地块"},
 		Evidence: []schema.Evidence{{N: 6, Quote: "我最近在推进 project-x"}}}
 	run := d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{good, noMoment, badMoment, empty, emptyEn, same, noObject, evalEvery, dispatch}}, nil)
 	for text, want := range map[string]string{
@@ -181,8 +181,8 @@ func TestSelfOnly(t *testing.T) {
 	}
 	// ① needs an AI in the unit: an instruction to a colleague is not how the user works with the AI.
 	c3, _ := newCurator(t, nil, "shadow")
-	u3, d3 := d8unit("chats/grp2", "group", "09:00 我: 以后给我的方案都附上取舍再发")
-	ask := obs("interaction", "方案要附上取舍", 1, "以后给我的方案都附上取舍")
+	u3, d3 := d8unit("chats/grp2", "group", "09:00 我: 以后摘的桑葚都先洗净再装盒")
+	ask := obs("interaction", "桑葚要先洗净再装盒", 1, "以后摘的桑葚都先洗净")
 	d8ingest(t, c3, u3, d3, schema.DailyOutput{Observations: []schema.Observation{ask}}, nil)
 	if got := obsRejected(c3, ask.Text); got != obsNotToAI {
 		t.Errorf("an ask in a group with no AI: %q", got)
@@ -193,12 +193,12 @@ func TestSelfOnly(t *testing.T) {
 // self-reported and start stable. The assistant's memory files are hand-written.
 func TestAboutMeAndMemoryFiles(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	u, d := d8unit(refAboutMe, "about", "09:00 我: 我在占位公司甲当占位岗位乙，做决定时先看数据，菜单要写全称")
-	j := obs("judgement", "做决定时先看数据", 1, "做决定时先看数据")
-	w := obs("workflow", "做事先看数据再定", 1, "做决定时先看数据")
+	u, d := d8unit(refAboutMe, "about", "09:00 我: 我在占位公司甲当占位岗位乙，播种前先泡种子，多肉要沿盆边浇")
+	j := obs("judgement", "播种前先泡种子", 1, "播种前先泡种子")
+	w := obs("workflow", "先泡种子再播种", 1, "播种前先泡种子")
 	p := obs("persona", "用户在占位公司甲当占位岗位乙", 1, "当占位岗位乙")
 	p.Type = "role"
-	i := obs("interaction", "菜单要写全称", 1, "菜单要写全称")
+	i := obs("interaction", "多肉要沿盆边浇", 1, "多肉要沿盆边浇")
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{j, w, p, i}}, nil)
 	if obsRejected(c, j.Text) != obsFacetNotAllowed || obsRejected(c, w.Text) != obsFacetNotAllowed {
 		t.Errorf("about/me gave ③④: %+v", c.St.S.Rejections)
@@ -210,9 +210,9 @@ func TestAboutMeAndMemoryFiles(t *testing.T) {
 		}
 	}
 	c2, _ := newCurator(t, nil, "shadow")
-	u2, d2 := d8unit("memory/feedback_menus.md", "memory", "- 菜单不能只写编号，要写出每道菜是什么")
-	m := obs("interaction", "菜单不能只写编号", 1, "菜单不能只写编号")
-	pS6 := obs("persona", "用户喜欢写代码", 1, "菜单不能只写编号")
+	u2, d2 := d8unit("memory/feedback_watering.md", "memory", "- 多肉不能浇到叶心，要沿着盆边慢慢浇")
+	m := obs("interaction", "多肉不能浇到叶心", 1, "多肉不能浇到叶心")
+	pS6 := obs("persona", "用户喜欢种多肉", 1, "多肉不能浇到叶心")
 	pS6.Type = "preference"
 	d8ingest(t, c2, u2, d2, schema.DailyOutput{Observations: []schema.Observation{m, pS6}}, nil)
 	if obsRejected(c2, pS6.Text) != obsFacetNotAllowed {
@@ -232,14 +232,14 @@ func TestAboutMeAndMemoryFiles(t *testing.T) {
 func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/persona-health-1", "assistant",
-		"09:00 我: 我要的是例行方案不要一次性导出，别每次都重新问",
-		"09:01 助手: 好的，按例行同步设计",
-		"09:02 我: 你反复发问让我不满，解释太绕了请直接说人话",
+		"09:00 我: 我要的是分批移栽不要一次性处理完，别每天都重新翻土",
+		"09:01 助手: 好的，按分批移栽安排",
+		"09:02 我: 盆土反复积水让根发黑，花盆太小了请直接换大盆",
 	)
 	u.Meta.Space = "health"
-	o1 := obs("interaction", "要的是例行方案，不要一次性导出", 1, "要的是例行方案不要一次性导出")
+	o1 := obs("interaction", "要的是分批移栽，不要一次性处理完", 1, "要的是分批移栽不要一次性处理完")
 	o1.Sensitive = "health" // model falsely tagged health due to space/topic
-	o2 := obs("interaction", "反复发问会让用户不满，嫌解释绕要求说人话", 3, "反复发问让我不满，解释太绕了请直接说人话")
+	o2 := obs("interaction", "盆土反复积水会让根发黑，嫌花盆小要求换大盆", 3, "盆土反复积水让根发黑，花盆太小了请直接换大盆")
 	o2.Sensitive = "emotion" // model falsely tagged emotion due to correction tone
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{o1, o2}}, nil)
 	for _, txt := range []string{o1.Text, o2.Text} {
@@ -255,9 +255,9 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 	// Filing <50% sensitive members into a general class must not contaminate the class; >=50% does.
 	c.St.Lock()
 	defer c.St.Unlock()
-	cls := c.create(&entry.Entry{Facet: entry.Persona, Grain: entry.Class, Text: "用户注重长期规划"}, "t")
-	a1 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "做技术规划注重长期演进", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "长期演进"}}}, "t")
-	a2 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "做产品路线注重长期复利", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/2", Day: "2026-11-21", Who: entry.WhoSelf, Quote: "长期复利"}}}, "t")
+	cls := c.create(&entry.Entry{Facet: entry.Persona, Grain: entry.Class, Text: "用户的菜园以多年生作物为主"}, "t")
+	a1 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "菜园东侧种芦笋这类多年生作物", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "多年生作物"}}}, "t")
+	a2 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "菜园西侧种韭菜可以连年收割", Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/2", Day: "2026-11-21", Who: entry.WhoSelf, Quote: "连年收割"}}}, "t")
 	a3 := c.Observe(&entry.Entry{Facet: entry.Persona, Text: "体检后重视长期服药与占位健康事项管理", Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}}, Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/3", Day: "2026-11-22", Who: entry.WhoSelf, Quote: "占位体检指标"}}}, "t")
 	for _, id := range []string{a1, a2, a3} {
 		if err := c.File(id, cls.ID, "t"); err != nil {
@@ -281,11 +281,11 @@ func TestObservePayloadFirstAndNoCategoryContagion(t *testing.T) {
 func TestLanguageCheck(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/persona-a1", "assistant", d8persona...)
-	en := obs("interaction", "Menus must spell out what each dish is, not just a number", 1, "不要只写编号")
-	en.Choice, en.Situation = en.Text, "when offering menus"
-	en.Impact.Action = "spells out every dish with its ingredients"
-	first := obs("interaction", "我要求菜单不要只写编号", 1, "不要只写编号")
-	owner := obs("interaction", "主人要求菜单不要只写编号", 1, "不要只写编号")
+	en := obs("interaction", "Succulents must be watered at the pot edge, not into the rosette", 1, "不要浇到叶心")
+	en.Choice, en.Situation = en.Text, "when watering succulents"
+	en.Impact.Action = "pours water slowly along the pot edge"
+	first := obs("interaction", "我要求多肉不要浇到叶心", 1, "不要浇到叶心")
+	owner := obs("interaction", "主人要求多肉不要浇到叶心", 1, "不要浇到叶心")
 	d8ingest(t, c, u, d, schema.DailyOutput{Observations: []schema.Observation{en, first, owner}}, nil)
 	for text, want := range map[string]string{en.Text: obsLanguage, first.Text: obsSelfWord, owner.Text: obsSelfWord} {
 		if got := obsRejected(c, text); got != want {
@@ -314,7 +314,7 @@ func TestLanguageCheck(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("rewrite calls %d", calls)
 	}
-	if e := entryWith(c2, "用户要求菜单不要只写编号"); e == nil || !slices.Contains(e.Flags, flagRewritten) {
+	if e := entryWith(c2, "用户要求多肉不要浇到叶心"); e == nil || !slices.Contains(e.Flags, flagRewritten) {
 		t.Errorf("rewritten: %+v", e)
 	}
 	if obsRejected(c2, en.Text) != obsLanguage {
@@ -323,11 +323,11 @@ func TestLanguageCheck(t *testing.T) {
 	// With English as the target, English wording passes, Chinese does not, and "the owner" does not.
 	c3, _ := newCurator(t, nil, "shadow")
 	c3.Cfg.Language = "en"
-	zh := obs("interaction", "菜单要写全称，不能只写编号", 1, "不要只写编号")
+	zh := obs("interaction", "多肉要沿盆边浇，不能浇到叶心", 1, "不要浇到叶心")
 	own := en
-	own.Text = "The owner wants menus spelled out"
+	own.Text = "The owner wants succulents watered at the edge"
 	d8ingest(t, c3, u, d, schema.DailyOutput{Observations: []schema.Observation{en, zh, own}}, nil)
-	if e := entryWith(c3, en.Text); e == nil || e.Evidence[0].Quote != "不要只写编号" {
+	if e := entryWith(c3, en.Text); e == nil || e.Evidence[0].Quote != "不要浇到叶心" {
 		t.Errorf("English entry with its quote kept as said: %+v %+v", e, c3.St.S.Rejections)
 	}
 	if obsRejected(c3, zh.Text) != obsLanguage || obsRejected(c3, own.Text) != obsSelfWord {
@@ -436,25 +436,25 @@ func TestPeopleCards(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	u, d := d8unit("chats/grp", "group",
 		"09:00 Kappa Samplo: 接口文档我今晚补齐，明天上午给你",
-		"09:01 Pulsar Fauxley: Kappa Samplo 一般都很晚才回消息",
-		"09:02 我: Kappa Samplo 做事很靠谱，就是回消息慢",
+		"09:01 Pulsar Fauxley: Kappa Samplo 一般都很早就去菜园浇水",
+		"09:02 我: Kappa Samplo 种的番茄很甜，就是摘得太早",
 		"09:03 Someone Else: Kappa Samplo 在跟 project-x",
 		"09:04 Cygnus Mockby: 收到",
 	)
 	card := func(part, text string, n int, q string) schema.Observation {
 		return schema.Observation{Facet: "people", Person: "Kappa Samplo", Part: part, Type: "collaboration", Text: text, Domain: entry.Work, Confidence: "medium",
-			Impact:   schema.ObsImpact{Moment: "reply_person", Action: "回 Kappa Samplo 的消息时先确认时间点再催", Object: "Kappa Samplo"},
+			Impact:   schema.ObsImpact{Moment: "reply_person", Action: "回 Kappa Samplo 时顺带问番茄苗长势", Object: "Kappa Samplo"},
 			Evidence: []schema.Evidence{{N: n, Quote: q}}}
 	}
 	commit := card("commitment", "Kappa Samplo 答应明天上午给接口文档", 1, "接口文档我今晚补齐")
 	commit.Commitment = &schema.ObsCommitment{From: "Kappa Samplo", To: "me", What: "补齐接口文档", Due: "2026-11-06"}
-	reported := card("inferred", "Kappa Samplo 回消息偏晚", 2, "一般都很晚才回消息")
-	eval := card("user_eval", "用户评价 Kappa Samplo 做事靠谱但回消息慢", 3, "做事很靠谱，就是回消息慢")
-	evalOther := card("user_eval", "Pulsar Fauxley 认为 Kappa Samplo 回得晚", 2, "一般都很晚才回消息")
+	reported := card("inferred", "Kappa Samplo 浇菜园偏早", 2, "一般都很早就去菜园浇水")
+	eval := card("user_eval", "用户评价 Kappa Samplo 种的番茄甜但摘得早", 3, "种的番茄很甜，就是摘得太早")
+	evalOther := card("user_eval", "Pulsar Fauxley 认为 Kappa Samplo 浇水早", 2, "一般都很早就去菜园浇水")
 	unresolved := card("fact", "Kappa Samplo 在跟 project-x", 4, "Kappa Samplo 在跟 project-x")
 	nobody := card("fact", "某人负责接口文档", 1, "接口文档我今晚补齐")
 	nobody.Person = "Tau Unknown"
-	user := card("fact", "用户自己的事", 3, "做事很靠谱")
+	user := card("fact", "用户自己的事", 3, "种的番茄很甜")
 	user.Person = "我"
 	badPromise := card("commitment", "用户答应补接口文档", 1, "接口文档我今晚补齐")
 	badPromise.Commitment = &schema.ObsCommitment{From: "me", To: "Kappa Samplo", What: "补接口文档"}
@@ -507,7 +507,7 @@ func TestRevalidateOldAnswers(t *testing.T) {
 	q := string([]rune(mine.Body)[:6])
 	old := schema.DailyOutput{Summary: []schema.Point{}, Facts: []schema.Item{}, Mentions: []schema.Mention{}, Assertions: []schema.Assertion{},
 		Judgements: []schema.Judgement{{Claim: "x", Trigger: "y", Choice: "z", Dimension: "决策", Confidence: "high", Evidence: []schema.Evidence{{N: mine.N, Quote: q}}}},
-		Rules:      []schema.Rule{{Text: "以后菜单都写全称不要只写编号", Scope: "global", Confidence: "high", Evidence: []schema.Evidence{{N: mine.N, Quote: q}}}}}
+		Rules:      []schema.Rule{{Text: "以后多肉都沿盆边浇不要浇到叶心", Scope: "global", Confidence: "high", Evidence: []schema.Evidence{{N: mine.N, Quote: q}}}}}
 	raw, _ := json.Marshal(old)
 	name, err := c.St.PutRaw("old-key", raw)
 	if err != nil {

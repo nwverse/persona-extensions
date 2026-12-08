@@ -61,19 +61,19 @@ func TestClassifyOpsRunbook(t *testing.T) {
 	}{
 		{"nil", nil},
 		{"verify_first", &Entry{Facet: Interaction, Text: "下结论前先查原始证据，不要凭空猜测"}},
-		{"context_split", &Entry{Facet: Judgement, Text: "执行语境直接推进到底，设计语境先出方案对齐"}},
-		{"concise_summary", &Entry{Facet: Interaction, Text: "长材料对话先给一句核心结论，不要贴大段原文"}},
-		{"plain_language", &Entry{Facet: Interaction, Text: "用大白话解释专业概念并给明确建议，不要只抛选择题"}},
-		{"model_tier_principle", &Entry{Facet: Judgement, Text: "按任务复杂度分级选择模型，不无脑上最强模型"}},
+		{"context_split", &Entry{Facet: Judgement, Text: "晴天直接在院子里晾被子，阴天先挪进阳光房"}},
+		{"concise_summary", &Entry{Facet: Interaction, Text: "整理菜谱卡片时先写一句主料，不要抄大段做法"}},
+		{"plain_language", &Entry{Facet: Interaction, Text: "用粗麻绳把番茄藤绑上竹竿，不要只绕一圈细线"}},
+		{"model_tier_principle", &Entry{Facet: Judgement, Text: "果酱装罐前先把玻璃瓶放进沸水里烫一遍"}},
 		{"world_fact_not_ops", &Entry{Facet: World, Text: "占位社区的 host-a 旁边有一家面包房"}},
 		{"people_not_ops", &Entry{Facet: People, Text: "同事负责维护 docker 镜像"}},
 		{"routine_export_methodology", &Entry{Facet: Interaction, Text: "需要的是例行方案，而不是一次性导出"}},
 		// v0.5 §2.5 tightened universal_contract cases (must NOT be misclassified as ops_runbook):
-		{"progress_reporting_general", &Entry{Facet: Interaction, Text: "占位示例：长耗时定时任务中定期汇报进度，不让人干等"}},
-		{"authorized_execution_general", &Entry{Facet: Interaction, Text: "占位示例：已授权的任务遇到能自行处理的阻塞就直接推进并汇报"}},
+		{"progress_reporting_general", &Entry{Facet: Interaction, Text: "占位示例：花园浇水的定时任务中定期查看水压，不让苗床积水"}},
+		{"authorized_execution_general", &Entry{Facet: Interaction, Text: "占位示例：果园采摘遇到能自行清理的落枝就顺手捡走再继续"}},
 		{"pr_review_goal_general", &Entry{Facet: Workflow, Text: "占位示例：审查合并 PR 时核对占位目标是否达成"}},
-		{"communication_guardrail", &Entry{Facet: Interaction, GuardrailExempt: true, Text: "与用户沟通时用大白话说明选项含义，不用未解释的代号"}},
-		{"non_infra_object_scope", &Entry{Facet: Interaction, Scopes: []Scope{{Kind: ScopeObject, Name: "进度汇报"}}, Text: "长耗时工作定期汇报阶段结论"}},
+		{"communication_guardrail", &Entry{Facet: Interaction, GuardrailExempt: true, Text: "面包房货架上的法棍按出炉时间从左往右摆放"}},
+		{"non_infra_object_scope", &Entry{Facet: Interaction, Scopes: []Scope{{Kind: ScopeObject, Name: "苗圃轮作"}}, Text: "苗圃每季轮换种植豆类和叶菜"}},
 		{"explicit_universal_contract", &Entry{Facet: Interaction, MemoryClass: ClassUniversalContract, Scopes: []Scope{{Kind: ScopeGlobal}}, Text: "结论必须基于一手核实，禁止猜测"}},
 	}
 	for _, tc := range universalCases {

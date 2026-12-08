@@ -47,7 +47,7 @@ func TestTiersByRule(t *testing.T) {
 	}{
 		{"dm", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "dm", Kind: "dm"}, Lines: []norm.Line{norm.Parse(1, chat)}}, RDM, TierOwn, Include},
 		{"code review", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "github-acme-app-7", Source: "github", Kind: "pr"}, Lines: []norm.Line{norm.Parse(1, "10:00 Quasar: LGTM")}}, GCode, TierCode, Include},
-		{"persona", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "persona-1", Source: "persona", Kind: "assistant"}, Lines: []norm.Line{norm.Parse(1, "10:00 我: 以后先给结论")}}, RPersona, TierOwn, Include},
+		{"persona", Chat{Entity: "chats", Meta: kbsrc.Meta{ID: "persona-1", Source: "persona", Kind: "assistant"}, Lines: []norm.Line{norm.Parse(1, "10:00 我: 以后先浇根部")}}, RPersona, TierOwn, Include},
 		{"spoke today", groupDay(kbsrc.Meta{ID: "g1"}, "10:00 我: 我来看下", talk[0]), RActive, TierEngaged, Include},
 		{"spoke 2 days ago", func() Chat {
 			c := groupDay(kbsrc.Meta{ID: "g2"}, talk...)

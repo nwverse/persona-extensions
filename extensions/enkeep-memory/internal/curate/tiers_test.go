@@ -81,11 +81,11 @@ func TestEngagedPracticeNeedsTheUsersWords(t *testing.T) {
 	lines := []string{
 		"10:00 Quasar: @Psi 你周五前把压测报告发出来",    // 3
 		"10:01 Nebula: 以后我们组发版都要先跑冒烟测试 @Psi", // 4
-		"10:02 我: 以后我评审都先看测试再看实现",            // 5
+		"10:02 我: 以后我修车都先查链条再查刹车",            // 5
 	}
 	out := schema.DailyOutput{
 		Facts:     []schema.Item{item("Psi 周五前要发压测报告", 3, "你周五前把压测报告发出来")},
-		Practices: []schema.Item{item("组里发版前先跑冒烟测试", 4, "发版都要先跑冒烟测试"), item("Psi 评审先看测试再看实现", 5, "评审都先看测试再看实现")},
+		Practices: []schema.Item{item("组里发版前先跑冒烟测试", 4, "发版都要先跑冒烟测试"), item("Psi 修车先查链条再查刹车", 5, "修车都先查链条再查刹车")},
 	}
 	ingestTier(t, c, triage.TierEngaged, owner, lines, out)
 	if !kept(c, "Psi 周五前要发压测报告") {
@@ -94,8 +94,8 @@ func TestEngagedPracticeNeedsTheUsersWords(t *testing.T) {
 	if code := rejected(c, "组里发版前先跑冒烟测试"); code != verify.TierNotAllowed {
 		t.Errorf("the group's practice: %q", code)
 	}
-	if !kept(c, "Psi 评审先看测试再看实现") {
-		t.Errorf("the user's own practice: %q", rejected(c, "Psi 评审先看测试再看实现"))
+	if !kept(c, "Psi 修车先查链条再查刹车") {
+		t.Errorf("the user's own practice: %q", rejected(c, "Psi 修车先查链条再查刹车"))
 	}
 	// The same practice from an own unit (a DM) is kept: there the tier does not restrict it.
 	c2, _ := newCurator(t, nil, "shadow")
