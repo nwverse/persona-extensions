@@ -131,8 +131,11 @@ type Params struct {
 	// WireBase optionally supplies read-only shared deployment context (KnownProjects,
 	// MainSpaceNames, TodoClosed) without page-wide corrections. Wire-invisible (json:"-").
 	WireBase WireReadingBase `json:"-"`
+	// WireSource optionally supplies the shared exitline.ClaimsSource forwarded to
+	// exitline.ReadingFromEntriesResolved when WireApplicability is true. Wire-invisible (json:"-").
+	WireSource *exitline.ClaimsSource `json:"-"`
 	// WireReader optionally supplies the per-entry reading + corrections loader when
-	// WireApplicability is true; nil defaults to exitline.WireReadingFromEntries.
+	// WireApplicability is true; nil defaults to exitline.ReadingFromEntriesResolved.
 	// Wire-invisible (json:"-").
 	WireReader WireEntriesReader `json:"-"`
 	// WireReaderKey optionally identifies a deterministic non-nil WireReader in the
@@ -996,11 +999,12 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			HubReincluded:       p.WireHubReincluded,
 			ExpectedHubSystemID: p.WireSystemID,
 			Base:                p.WireBase,
+			Source:              p.WireSource,
 			Reader:              p.WireReader,
 			ReaderKey:           p.WireReaderKey,
 		}
 		wireOpts = &wo
-		if !w2Active && (p.WireReader == nil || p.WireReaderKey != "") {
+		if !w2Active && ((p.WireReader == nil && p.WireSource == nil) || p.WireReaderKey != "") {
 			wireAppKey = wireApplicabilityCacheKey(true, p.WireHubReincluded, p.WireSystemID, p.WireBase, p.WireReaderKey)
 			poolWireOpts = wireOpts
 		}

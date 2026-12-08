@@ -56,7 +56,7 @@ type app struct {
 	hubLoc        *time.Location
 	hubCaps       atomic.Pointer[[]string]                      // immutable snapshot of hub capabilities reported at initialize
 	wireAudit     atomic.Pointer[memsrc.WireApplicabilityAudit] // latest snapshot-scoped wire applicability audit
-	wireReader    memsrc.WireEntriesReader                      // immutable after construction; nil in production (defaults to exitline.WireReadingFromEntries)
+	wireReader    memsrc.WireEntriesReader                      // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
 	wireReaderKey string                                        // immutable after construction; optional cache key paired with wireReader in tests
 	rt            string                                        // the assistant's runtime, cached (page_v4.go)
 	rtAt         time.Time

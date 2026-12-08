@@ -22,13 +22,13 @@ import (
 )
 
 func testAppPerEntryWireReader(byID map[string][]settle.ClaimsCorrection) memsrc.WireEntriesReader {
-	return func(id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading {
+	return func(_ *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 		cs := byID[id]
 		base.Corrections = cs
-		return exitline.EntriesReading{
-			Reading:        exitline.ReadingFromEntries(id, entries, base),
-			Corrections:    cs,
-			HasCorrections: true,
+		return exitline.ResolvedReading{
+			Reading:             exitline.ReadingFromEntries(id, entries, base),
+			Corrections:         cs,
+			PerEntryCorrections: true,
 		}
 	}
 }
@@ -133,8 +133,8 @@ func TestManifestWireApplicabilityDefaultOffAndEnvOverride(t *testing.T) {
 }
 
 // TestAppWireApplicabilityDefaultProductionReaderStaysInertByteIdentical proves
-// that on the baseline shared reader (exitline.WireReadingFromEntries,
-// HasCorrections=false), enabling both the extension switch and Hub capabilities
+// that on the baseline shared reader (exitline.ReadingFromEntriesResolved,
+// PerEntryCorrections=false), enabling both the extension switch and Hub capabilities
 // keeps memory.entries byte-for-byte identical to off mode while recording the
 // inactive reason in the snapshot audit and status line.
 func TestAppWireApplicabilityDefaultProductionReaderStaysInertByteIdentical(t *testing.T) {
@@ -192,7 +192,7 @@ func TestAppWireApplicabilityHotReloadNextPageNoCacheBleed(t *testing.T) {
 	memsrc.ClearPagePoolCache()
 
 	// >64 entries so pagePoolView takes the O(1) poolFastKey path on warm reads;
-	// inject per-entry reader with HasCorrections=true so hot-reload activates emission.
+	// inject per-entry reader with PerEntryCorrections=true so hot-reload activates emission.
 	a := newWireApplicabilityTestApp(t, 72,
 		[]string{memsrc.HubCapMemoryApplicability},
 		testAppPerEntryWireReader(nil), "test-empty-corr")

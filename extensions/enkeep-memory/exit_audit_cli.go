@@ -175,7 +175,7 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 		}
 		return out
 	}
-	reader := func(id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading {
+	reader := func(_ *exitline.ClaimsSource, id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 		var corrs []settle.ClaimsCorrection
 		if len(backing) == 1 && backing[0] != nil {
 			corrs = selectCorrs(backing[0].ID)
@@ -198,10 +198,10 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 		}
 		ctx := base
 		ctx.Corrections = corrs
-		return exitline.EntriesReading{
-			Reading:        exitline.ReadingFromEntries(id, backing, ctx),
-			Corrections:    corrs,
-			HasCorrections: true,
+		return exitline.ResolvedReading{
+			Reading:             exitline.ReadingFromEntries(id, backing, ctx),
+			Corrections:         corrs,
+			PerEntryCorrections: true,
 		}
 	}
 	_, counts, err := memsrc.HubPageWith(st, nil, extras, memsrc.Params{

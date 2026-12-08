@@ -285,26 +285,40 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 	return settle.ReadClaimsMembers(members, ctx)
 }
 
-// EntriesReading bundles the applicability reading for one item backed by one
-// or more live entries with its per-entry corrections and whether per-entry
-// correction logs were actually loaded.
-type EntriesReading struct {
-	Reading        settle.ClaimsReading
-	Corrections    []settle.ClaimsCorrection
-	HasCorrections bool
+// ClaimsSource carries the shared inputs for resolving per-entry applicability
+// readings and corrections. Downstream wiring populates these fields; the
+// baseline ReadingFromEntriesResolved stub intentionally leaves src unread.
+type ClaimsSource struct {
+	Mode              string
+	Lookup            func(id string) *entry.Entry
+	Corrections       []settle.ApplicabilityLogEvent
+	CorrectionsLoaded bool
+	GroupOf           func(id string) string
+	MainSpaceNames    []string
+	TodoClosed        map[string]string
 }
 
-// WireReadingFromEntries reads applicability for one wire item backed by live
-// entries through ReadingFromEntries. Any page-wide base.Corrections are
-// cleared so corrections are always per-entry. Until per-entry correction
-// wiring lands in this shared entry point, HasCorrections is false and
-// Corrections is nil.
-func WireReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) EntriesReading {
+// ResolvedReading bundles one item's applicability reading together with that
+// item's own per-entry corrections (passed directly as settle.FoldForWire's
+// second argument) and whether per-entry corrections were supplied.
+type ResolvedReading struct {
+	Reading             settle.ClaimsReading
+	Corrections         []settle.ClaimsCorrection
+	PerEntryCorrections bool
+}
+
+// ReadingFromEntriesResolved resolves applicability for one item backed by live
+// entries through ReadingFromEntries. Until per-entry correction wiring lands
+// in this shared entry point, it leaves src unread, clears any page-wide
+// base.Corrections, and always returns PerEntryCorrections: false and
+// Corrections: nil.
+func ReadingFromEntriesResolved(src *ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) ResolvedReading {
+	_ = src
 	base.Corrections = nil
-	return EntriesReading{
-		Reading:        ReadingFromEntries(id, entries, base),
-		Corrections:    nil,
-		HasCorrections: false,
+	return ResolvedReading{
+		Reading:             ReadingFromEntries(id, entries, base),
+		Corrections:         nil,
+		PerEntryCorrections: false,
 	}
 }
 

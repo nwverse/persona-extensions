@@ -122,8 +122,8 @@ func (b WireReadingBase) claimsContext(id string) settle.ClaimsContext {
 
 // WireEntriesReader loads one wire item's applicability reading together with
 // its per-entry correction log and reports whether per-entry corrections were
-// actually supplied. When nil, callers default to exitline.WireReadingFromEntries.
-type WireEntriesReader func(id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading
+// actually supplied. When nil, callers default to exitline.ReadingFromEntriesResolved.
+type WireEntriesReader func(src *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading
 
 // WireApplicabilityAudit holds snapshot-scoped, deduplicated counters produced
 // while folding a pool snapshot into wire applicability blocks for Hub delivery.
@@ -465,9 +465,12 @@ type WireFoldOptions struct {
 	// Base supplies read-only shared deployment context (KnownProjects, MainSpaceNames,
 	// TodoClosed); never carries page-wide corrections.
 	Base WireReadingBase
+	// Source optionally passes the shared exitline.ClaimsSource to
+	// exitline.ReadingFromEntriesResolved (or opts.Reader).
+	Source *exitline.ClaimsSource
 	// Reader loads each item's applicability reading and per-entry corrections.
-	// Nil defaults to exitline.WireReadingFromEntries (HasCorrections=false until
-	// per-entry correction wiring lands).
+	// Nil defaults to exitline.ReadingFromEntriesResolved (PerEntryCorrections=false
+	// until per-entry correction wiring lands).
 	Reader WireEntriesReader
 	// ReaderKey optionally identifies a deterministic non-nil Reader in the
 	// poolRoomView cache key so multi-page snapshot reads reuse one pool build.
@@ -801,15 +804,34 @@ func applyWireBoundaryGuard(entryID string, where *settle.WireWhere, who *settle
 	return where, who, when, false, degraded
 }
 
+// FoldResolvedReadingForWire folds a pre-resolved exitline.ResolvedReading for
+// wire delivery. When rr.PerEntryCorrections is false, it stays inert (nil
+// blocks, NoSend=false) so wire output remains byte-for-byte identical to off
+// mode rather than emitting entries without user exclusions.
+func FoldResolvedReadingForWire(id string, rr exitline.ResolvedReading, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
+	return foldResolvedReadingForWire(id, rr, opts, audit, true)
+}
+
+func foldResolvedReadingForWire(id string, rr exitline.ResolvedReading, opts WireFoldOptions, audit *WireApplicabilityAudit, recordReadingFallback bool) WireFoldResult {
+	if !rr.PerEntryCorrections {
+		if audit != nil {
+			audit.InactiveNoCorrections = true
+			audit.SkippedNoCorrections++
+		}
+		return WireFoldResult{}
+	}
+	return foldReadingForWire(id, rr.Reading, rr.Corrections, opts, audit, recordReadingFallback)
+}
+
 // FoldEntriesForWire reads live backing entries' applicability and per-entry
-// corrections through opts.Reader (defaulting to exitline.WireReadingFromEntries)
-// and folds the result through settle.FoldForWire.
+// corrections through opts.Reader (defaulting to exitline.ReadingFromEntriesResolved)
+// and folds the resolved reading through FoldResolvedReadingForWire.
 //
 // When no live backing entries exist, it leaves the wire blocks nil without
 // marking NoSend so purely synthetic entries stay unaffected.
 //
-// When the shared reader reports HasCorrections=false (per-entry corrections not
-// yet wired), FoldEntriesForWire stays inert (nil blocks, NoSend=false) so
+// When the shared reader reports PerEntryCorrections=false (per-entry corrections
+// not yet wired), FoldEntriesForWire stays inert (nil blocks, NoSend=false) so
 // wire output remains byte-for-byte identical to off mode rather than emitting
 // entries without user exclusions.
 func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions, audit *WireApplicabilityAudit) WireFoldResult {
@@ -828,19 +850,15 @@ func FoldEntriesForWire(id string, entries []*entry.Entry, opts WireFoldOptions,
 
 	reader := opts.Reader
 	if reader == nil {
-		reader = exitline.WireReadingFromEntries
+		reader = exitline.ReadingFromEntriesResolved
 	}
-	er := reader(id, live, opts.Base.claimsContext(id))
-	if !er.HasCorrections {
-		if audit != nil {
-			audit.InactiveNoCorrections = true
-			audit.SkippedNoCorrections++
-		}
-		return WireFoldResult{}
+	rr := reader(opts.Source, id, live, opts.Base.claimsContext(id))
+	if !rr.PerEntryCorrections {
+		return foldResolvedReadingForWire(id, rr, opts, audit, true)
 	}
 
 	inspectedClaims := inspectEntriesClaimsHealth(live, audit)
-	return foldReadingForWire(id, er.Reading, er.Corrections, opts, audit, !inspectedClaims)
+	return foldResolvedReadingForWire(id, rr, opts, audit, !inspectedClaims)
 }
 
 type wirePoolAttached struct {

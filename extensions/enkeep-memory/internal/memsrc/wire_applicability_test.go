@@ -34,14 +34,14 @@ func synthWireEntry(id, text, scopeKind, scopeName string, ev []entry.Evidence) 
 }
 
 func testPerEntryWireReader(byID map[string][]settle.ClaimsCorrection) WireEntriesReader {
-	return func(id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.EntriesReading {
+	return func(_ *exitline.ClaimsSource, id string, entries []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 		cs := byID[id]
 		ctx := base
 		ctx.Corrections = cs
-		return exitline.EntriesReading{
-			Reading:        exitline.ReadingFromEntries(id, entries, ctx),
-			Corrections:    cs,
-			HasCorrections: true,
+		return exitline.ResolvedReading{
+			Reading:             exitline.ReadingFromEntries(id, entries, ctx),
+			Corrections:         cs,
+			PerEntryCorrections: true,
 		}
 	}
 }
@@ -2361,8 +2361,11 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 }
 
 // TestWireReaderReadinessAndSnapshotDeduplicatedAudit verifies that:
-//   - the default reader (exitline.WireReadingFromEntries, HasCorrections=false)
-//     keeps FoldEntriesForWire inert without attaching triples;
+//   - the default reader (exitline.ReadingFromEntriesResolved, PerEntryCorrections=false)
+//     keeps FoldEntriesForWire inert without attaching triples and leaves ClaimsSource unread;
+//   - FoldResolvedReadingForWire directly accepts exitline.ResolvedReading, staying
+//     inert when PerEntryCorrections=false, emitting exclusions when true, and
+//     omitting whole entries when 33 user exclusions exceed the Hub limit;
 //   - multi-page HubPageWith reads on one snapshot evaluate each pool item once
 //     (never accumulating across pages or requests) and replace counts cleanly on
 //     a new snapshot.
@@ -2373,13 +2376,101 @@ func TestWireReaderReadinessAndSnapshotDeduplicatedAudit(t *testing.T) {
 	e0 := synthWireEntry("e-read-0", "Label dormant fig cuttings in sand trays", entry.ScopeProject, "orchard-alpha", []entry.Evidence{{
 		Source: entry.SrcAgent, Ref: "agent/orchard-alpha-0", Day: "2026-08-10", Workspace: "orchard-alpha", Space: "botanical",
 	}})
+	// Stub ReadingFromEntriesResolved leaves ClaimsSource unread and always returns
+	// PerEntryCorrections=false, Corrections=nil.
+	lookupCalled := false
+	groupCalled := false
+	stubSrc := &exitline.ClaimsSource{
+		Mode:              "on",
+		Lookup:            func(string) *entry.Entry { lookupCalled = true; return nil },
+		CorrectionsLoaded: true,
+		GroupOf:           func(id string) string { groupCalled = true; return id },
+		MainSpaceNames:    []string{"main"},
+		TodoClosed:        map[string]string{"todo-1": "2026-08-01"},
+	}
+	rrStub := exitline.ReadingFromEntriesResolved(stubSrc, e0.ID, []*entry.Entry{e0}, settle.ClaimsContext{
+		Corrections: []settle.ClaimsCorrection{{Event: settle.ApplicabilityCorrection{ID: "ignored", DirectUser: true}}},
+	})
+	if rrStub.PerEntryCorrections || len(rrStub.Corrections) != 0 {
+		t.Fatalf("stub ReadingFromEntriesResolved must return PerEntryCorrections=false and nil Corrections, got %+v", rrStub)
+	}
+	if lookupCalled || groupCalled {
+		t.Fatalf("stub ReadingFromEntriesResolved must not read ClaimsSource callbacks (lookup=%v group=%v)", lookupCalled, groupCalled)
+	}
+
 	var inertAudit WireApplicabilityAudit
-	resInert := FoldEntriesForWire(e0.ID, []*entry.Entry{e0}, WireFoldOptions{Now: now}, &inertAudit)
+	resInert := FoldEntriesForWire(e0.ID, []*entry.Entry{e0}, WireFoldOptions{Now: now, Source: stubSrc}, &inertAudit)
 	if resInert.NoSend || resInert.Where != nil || resInert.Who != nil || resInert.When != nil {
-		t.Fatalf("default nil reader (HasCorrections=false) must stay inert, got %+v", resInert)
+		t.Fatalf("default nil reader (PerEntryCorrections=false) must stay inert, got %+v", resInert)
 	}
 	if !inertAudit.InactiveNoCorrections || inertAudit.SkippedNoCorrections != 1 || inertAudit.Evaluated != 0 {
 		t.Fatalf("unexpected inert audit: %+v", inertAudit)
+	}
+
+	// Direct FoldResolvedReadingForWire contract with constructed ResolvedReading values.
+	eGlobal := synthWireEntry("e-resolved-global", "Store spare glass cloches on the west bench", entry.ScopeGlobal, "", []entry.Evidence{{
+		Source: entry.SrcAbout, Ref: "about/orchard-cloche", Day: "2026-08-01",
+	}})
+	eGlobal.Origin = entry.SelfReport
+
+	// (a) PerEntryCorrections=false stays inert.
+	var directOffAudit WireApplicabilityAudit
+	resDirectOff := FoldResolvedReadingForWire(eGlobal.ID, exitline.ResolvedReading{
+		Reading:             exitline.ReadingFromEntries(eGlobal.ID, []*entry.Entry{eGlobal}, settle.ClaimsContext{ID: eGlobal.ID}),
+		PerEntryCorrections: false,
+	}, WireFoldOptions{Now: now}, &directOffAudit)
+	if resDirectOff.NoSend || resDirectOff.Where != nil || !directOffAudit.InactiveNoCorrections || directOffAudit.SkippedNoCorrections != 1 {
+		t.Fatalf("FoldResolvedReadingForWire(PerEntryCorrections=false) must stay inert, got res=%+v audit=%+v", resDirectOff, directOffAudit)
+	}
+
+	// (b) PerEntryCorrections=true with exclusion emits exclusion on the wire.
+	oneExcl := []settle.ClaimsCorrection{{
+		Event: settle.ApplicabilityCorrection{
+			ID:         "corr-resolved-excl",
+			At:         "2026-08-05",
+			Type:       settle.ApplicabilityNotHere,
+			Dimension:  settle.CorrectionDimensionPlace,
+			Place:      &settle.Place{System: settle.SystemPersona, Space: "botanical"},
+			DirectUser: true,
+		},
+	}}
+	var directOnAudit WireApplicabilityAudit
+	resDirectOn := FoldResolvedReadingForWire(eGlobal.ID, exitline.ResolvedReading{
+		Reading:             exitline.ReadingFromEntries(eGlobal.ID, []*entry.Entry{eGlobal}, settle.ClaimsContext{ID: eGlobal.ID, Corrections: oneExcl}),
+		Corrections:         oneExcl,
+		PerEntryCorrections: true,
+	}, WireFoldOptions{Now: now}, &directOnAudit)
+	if resDirectOn.NoSend || resDirectOn.Where == nil || len(resDirectOn.Where.Excluded) != 1 || resDirectOn.Where.Excluded[0].ID != "botanical" {
+		t.Fatalf("FoldResolvedReadingForWire(PerEntryCorrections=true) must emit exclusion, got res=%+v", resDirectOn)
+	}
+	if directOnAudit.Evaluated != 1 || directOnAudit.Attached != 1 || directOnAudit.NoSend != 0 {
+		t.Fatalf("unexpected directOnAudit: %+v", directOnAudit)
+	}
+
+	// (c) PerEntryCorrections=true with 33 user exclusions omits whole entry and records ID only.
+	over32 := make([]settle.ClaimsCorrection, 0, 33)
+	for i := 0; i < 33; i++ {
+		over32 = append(over32, settle.ClaimsCorrection{
+			Event: settle.ApplicabilityCorrection{
+				ID:         fmt.Sprintf("corr-rr-over32-%02d", i),
+				At:         "2026-08-05",
+				Type:       settle.ApplicabilityNotHere,
+				Dimension:  settle.CorrectionDimensionPlace,
+				Place:      &settle.Place{System: settle.SystemPersona, Project: fmt.Sprintf("bed-%02d", i)},
+				DirectUser: true,
+			},
+		})
+	}
+	var directOver32Audit WireApplicabilityAudit
+	resDirectOver32 := FoldResolvedReadingForWire(eGlobal.ID, exitline.ResolvedReading{
+		Reading:             exitline.ReadingFromEntries(eGlobal.ID, []*entry.Entry{eGlobal}, settle.ClaimsContext{ID: eGlobal.ID, Corrections: over32}),
+		Corrections:         over32,
+		PerEntryCorrections: true,
+	}, WireFoldOptions{Now: now}, &directOver32Audit)
+	if !resDirectOver32.NoSend || resDirectOver32.Where != nil ||
+		directOver32Audit.NoSend != 1 || directOver32Audit.UserExclusionsOver32 != 1 ||
+		!reflect.DeepEqual(directOver32Audit.NoSendIDs, []string{eGlobal.ID}) {
+		t.Fatalf("FoldResolvedReadingForWire(33 exclusions) must omit whole entry, got res=%+v audit=%+v", resDirectOver32, directOver32Audit)
 	}
 
 	makeState := func(n int) *store.State {
