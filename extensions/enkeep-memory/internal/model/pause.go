@@ -150,8 +150,8 @@ func (h Hub) pause(ctx context.Context, d time.Duration) error {
 func (h Hub) logf(format string, args ...any) {
 	if h.Logf != nil {
 		h.Logf(format, args...)
-	} else if h.Route != nil {
-		h.Route.logf(format, args...)
+	} else if rt := h.activeRoute(); rt != nil {
+		rt.logf(format, args...)
 	}
 }
 

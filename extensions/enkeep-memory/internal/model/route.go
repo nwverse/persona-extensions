@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +33,7 @@ type Route struct {
 	Primary   []string // tried first, in order
 	Long      string   // the fallback of a long call
 	Short     string   // the fallback of a short call
+	Fallback  []string // tried after Long/Short, in order
 	LongAbove int      // estimated tokens; a call above it is long
 	Timeout   int      // seconds each candidate may take (timeout_seconds); 0: the step's own limit
 	Stats     *Stats   // nil: nothing counted
@@ -39,6 +42,65 @@ type Route struct {
 
 	mu          sync.Mutex
 	legacyUntil time.Time // the hub turned "models" down: calls go the old way until then
+}
+
+type routeSnapshot struct {
+	route *Route
+	gen   uint64
+}
+
+// RouteRef holds a *Route and its monotonic generation as one atomic pair so concurrent readers can
+// snapshot a strictly matching (*Route, gen) without locking.
+// An in-flight call snapshots its *Route once at entry and stays unaffected by concurrent updates;
+// the next call reads the new *Route immediately.
+type RouteRef struct {
+	mu sync.Mutex
+	p  atomic.Pointer[routeSnapshot]
+}
+
+// NewRouteRef creates a RouteRef initialized with rt (which may be nil) at generation 0.
+func NewRouteRef(rt *Route) *RouteRef {
+	ref := &RouteRef{}
+	ref.p.Store(&routeSnapshot{route: rt, gen: 0})
+	return ref
+}
+
+// Snapshot returns the active *Route and its matching generation from a single atomic load.
+func (r *RouteRef) Snapshot() (*Route, uint64) {
+	if r == nil {
+		return nil, 0
+	}
+	s := r.p.Load()
+	if s == nil {
+		return nil, 0
+	}
+	return s.route, s.gen
+}
+
+// Get returns the current *Route (may be nil).
+func (r *RouteRef) Get() *Route {
+	rt, _ := r.Snapshot()
+	return rt
+}
+
+// Gen returns the monotonic generation incremented on each Set call (0 before the first Set or when r is nil).
+func (r *RouteRef) Gen() uint64 {
+	_, gen := r.Snapshot()
+	return gen
+}
+
+// Set atomically replaces the active *Route (nil switches back to legacy purpose routing) and advances Gen.
+func (r *RouteRef) Set(rt *Route) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var nextGen uint64 = 1
+	if cur := r.p.Load(); cur != nil {
+		nextGen = cur.gen + 1
+	}
+	r.p.Store(&routeSnapshot{route: rt, gen: nextGen})
 }
 
 // legacyRetry is how long the route keeps sending calls the old way after a hub turned "models" down: a hub upgrade
@@ -100,8 +162,8 @@ func (rt *Route) Size(est int) string {
 	return SizeShort
 }
 
-// models is the chain of a call of the size: the primary models, then the size's fallback; each once, at most 8 (the
-// hub's limit).
+// models is the chain of a call of the size: the primary models, then the size's fallback, then the configured
+// fallback list; each once, at most 8 (the hub's limit).
 func (rt *Route) models(size string) []string {
 	var out []string
 	add := func(m string) {
@@ -122,6 +184,9 @@ func (rt *Route) models(size string) []string {
 		add(rt.Long)
 	} else {
 		add(rt.Short)
+	}
+	for _, m := range rt.Fallback {
+		add(m)
 	}
 	return out
 }
@@ -218,110 +283,133 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 		rr.Timeout = rt.Timeout
 	}
 	began := rt.now()
-	out, err := call(ctx, rr, chain)
-	secs := rt.now().Sub(began).Seconds()
-	if err == nil {
-		var attempts []Attempt
-		before := 0.0
-		for _, a := range out.Attempts {
-			attempts = append(attempts, failed(a))
-			before += a.Seconds
+	remChain := chain
+	var priorAttempts []Attempt
+	for {
+		stepBegan := rt.now()
+		out, err := call(ctx, rr, remChain)
+		secs := rt.now().Sub(stepBegan).Seconds()
+		if err == nil {
+			var iterAttempts []Attempt
+			before := 0.0
+			for _, a := range out.Attempts {
+				iterAttempts = append(iterAttempts, failed(a))
+				before += a.Seconds
+			}
+			ans := Attempt{Model: out.Candidate, Secs: secs - before}
+			if ans.Secs < 0 {
+				ans.Secs = 0
+			}
+			if out.Model != out.Candidate {
+				ans.Upstream = out.Model
+			}
+			note := ""
+			switch {
+			case out.Candidate == "": // the user switched the lists off on the purpose: its own model answered
+				ans.Model, ans.Upstream, note = cmpOr(out.Model, "purpose"), "", "candidates off"
+			case !contains(remChain, out.Candidate):
+				note = "the user's own list"
+			}
+			allAttempts := append(slices.Clone(priorAttempts), iterAttempts...)
+			if out.StopReason == "refusal" {
+				ans.Reason = ReasonRefused
+				allAttempts = append(allAttempts, ans)
+				if out.Candidate != "" && ctx.Err() == nil {
+					if idx := slices.Index(remChain, out.Candidate); idx >= 0 && idx+1 < len(remChain) {
+						priorAttempts = allAttempts
+						remChain = remChain[idx+1:]
+						continue
+					}
+				}
+				rt.done(ctx, began, r, est, size, allAttempts, "", false, note)
+				return Response{}, &RefusalError{Message: "stop_reason refusal", Models: attemptedModels(allAttempts)}
+			}
+			resp := response(r, out.ModelCompleteResult)
+			if resp.Model == "" {
+				resp.Model = ans.Model
+			}
+			rt.done(ctx, began, r, est, size, append(allAttempts, ans), ans.Model, len(allAttempts) > 0, note, resp.InTokens, resp.OutTokens)
+			return resp, nil
 		}
-		ans := Attempt{Model: out.Candidate, Secs: secs - before}
-		if ans.Secs < 0 {
-			ans.Secs = 0
+		var e *ext.Error
+		if !errors.As(err, &e) { // the connection to the hub, or ctx: nothing the chain can help with
+			allAttempts := append(slices.Clone(priorAttempts), Attempt{Model: strings.Join(remChain, "|"), Reason: ReasonError, Message: cut(err.Error(), 160), Secs: secs})
+			rt.done(ctx, began, r, est, size, allAttempts, "", false, "")
+			return Response{}, err
 		}
-		if out.Model != out.Candidate {
-			ans.Upstream = out.Model
-		}
-		note := ""
-		switch {
-		case out.Candidate == "": // the user switched the lists off on the purpose: its own model answered
-			ans.Model, ans.Upstream, note = cmpOr(out.Model, "purpose"), "", "candidates off"
-		case !contains(chain, out.Candidate):
-			note = "the user's own list"
-		}
-		if out.StopReason == "refusal" {
-			ans.Reason = ReasonRefused
-			rt.done(ctx, began, r, est, size, append(attempts, ans), "", false, note)
-			return Response{}, fmt.Errorf("%w: stop_reason refusal", ErrRefused)
-		}
-		resp := response(r, out.ModelCompleteResult)
-		if resp.Model == "" {
-			resp.Model = ans.Model
-		}
-		rt.done(ctx, began, r, est, size, append(attempts, ans), ans.Model, len(attempts) > 0, note, resp.InTokens, resp.OutTokens)
-		return resp, nil
-	}
-	var e *ext.Error
-	if !errors.As(err, &e) { // the connection to the hub, or ctx: nothing the chain can help with
-		rt.done(ctx, began, r, est, size, []Attempt{{Model: strings.Join(chain, "|"), Reason: ReasonError, Message: cut(err.Error(), 160), Secs: secs}}, "", false, "")
-		return Response{}, err
-	}
-	var attempts []Attempt
-	var held *PausedError // a candidate the hub held: the call waits and is asked again (pause.go)
-	switch e.Code {
-	case wire.ModelErrorCodeInvalidParams:
-		if strings.Contains(e.Message, `"models"`) { // json: unknown field "models"
-			rt.setLegacy()
-			return rt.old(ctx, r, est, size, legacy, "hub without models")
-		}
-		attempts = []Attempt{{Model: chain[0], Reason: ReasonError, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
-	case wire.ErrorCodeUnknownMethod, wire.ErrorCodeUnsupported, wire.ErrorCodePermissionDenied, wire.ModelErrorCodeAssistantOffline:
-		// The hub cannot run any model for the extension: the run waits, as before.
-		rt.done(ctx, began, r, est, size, []Attempt{{Model: strings.Join(chain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}, "", false, "")
-		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
-	case codeCandidatesFailed:
-		var data candidatesFailed
-		_ = json.Unmarshal(e.Data, &data)
-		for _, a := range data.Attempts {
-			attempts = append(attempts, failed(a))
-		}
-		held, _ = heldAttempts(data.Attempts, rt.now())
-	default: // one candidate, failing with its own code
-		m := chain[0]
-		var no notOffered
-		if e.Code == wire.ModelErrorCodeModelUnavailable && json.Unmarshal(e.Data, &no) == nil && no.Model != "" {
-			m = no.Model
-		}
-		attempts = []Attempt{{Model: m, Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
-		held, _ = pausedOf(e.Code, e.Message, e.Data, rt.now())
-		if e.Code == wire.ModelErrorCodeInvalidOutput {
-			if resp, ok := fromInvalidOutput(e.Data); ok { // the reply the hub returned anyway goes to the step's checks
-				resp.Model = cmpOr(resp.Model, m)
-				rt.done(ctx, began, r, est, size, attempts, resp.Model, false, "reply kept though it does not match", resp.InTokens, resp.OutTokens)
-				return resp, nil
+		var iterAttempts []Attempt
+		var held *PausedError // a candidate the hub held: the call waits and is asked again (pause.go)
+		switch e.Code {
+		case wire.ModelErrorCodeInvalidParams:
+			if len(priorAttempts) == 0 && strings.Contains(e.Message, `"models"`) { // json: unknown field "models"
+				rt.setLegacy()
+				return rt.old(ctx, r, est, size, legacy, "hub without models")
+			}
+			iterAttempts = []Attempt{{Model: remChain[0], Reason: ReasonError, Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+		case wire.ErrorCodeUnknownMethod, wire.ErrorCodeUnsupported, wire.ErrorCodePermissionDenied, wire.ModelErrorCodeAssistantOffline:
+			// The hub cannot run any model for the extension: the run waits, as before.
+			allAttempts := append(slices.Clone(priorAttempts), Attempt{Model: strings.Join(remChain, "|"), Reason: ReasonUnavailable, Code: e.Code, Message: cut(e.Message, 160), Secs: secs})
+			rt.done(ctx, began, r, est, size, allAttempts, "", false, "")
+			return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
+		case codeCandidatesFailed:
+			var data candidatesFailed
+			_ = json.Unmarshal(e.Data, &data)
+			for _, a := range data.Attempts {
+				iterAttempts = append(iterAttempts, failed(a))
+			}
+			held, _ = heldAttempts(data.Attempts, rt.now())
+		default: // one candidate, failing with its own code
+			m := remChain[0]
+			var no notOffered
+			if e.Code == wire.ModelErrorCodeModelUnavailable && json.Unmarshal(e.Data, &no) == nil && no.Model != "" {
+				m = no.Model
+			}
+			iterAttempts = []Attempt{{Model: m, Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+			held, _ = pausedOf(e.Code, e.Message, e.Data, rt.now())
+			if e.Code == wire.ModelErrorCodeInvalidOutput {
+				if resp, ok := fromInvalidOutput(e.Data); ok { // the reply the hub returned anyway goes to the step's checks
+					resp.Model = cmpOr(resp.Model, m)
+					allAttempts := append(slices.Clone(priorAttempts), iterAttempts...)
+					rt.done(ctx, began, r, est, size, allAttempts, resp.Model, len(priorAttempts) > 0, "reply kept though it does not match", resp.InTokens, resp.OutTokens)
+					return resp, nil
+				}
 			}
 		}
+		if len(iterAttempts) == 0 {
+			iterAttempts = []Attempt{{Model: strings.Join(remChain, "|"), Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
+		}
+		attempts := append(slices.Clone(priorAttempts), iterAttempts...)
+		if held != nil {
+			// Held, not failed: no fallback to the old way or anything else; Hub.Complete waits and asks the chain again.
+			rt.held(began, r, est, size, attempts, held)
+			return Response{}, held
+		}
+		switch {
+		case every(attempts, ReasonNotOffered):
+			// None of the route's models is offered (another user's providers, say): the purpose's own model is.
+			return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
+		case onlyFormatOrNotOffered(attempts):
+			// No candidate matched the schema (the others were not offered): the reply the hub had is not in the data of
+			// model_candidates_failed, so the old call asks the purpose's model, whose reply comes back even when it does
+			// not match, for the step's own checks of each item, as before routes (0.2.0-beta.33; before, a chain with a
+			// candidate not offered and one not matching failed the call, and the unit went unread).
+			return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
+		}
+		rt.done(ctx, began, r, est, size, attempts, "", false, "")
+		last := attempts[len(attempts)-1]
+		if last.Reason == ReasonRefused || onlyRefusedOrNotOffered(attempts) {
+			msg := e.Message
+			if last.Reason != ReasonRefused {
+				msg = refusedAttemptMessage(attempts, msg)
+			}
+			return Response{}, &RefusalError{Message: msg, Models: attemptedModels(attempts)}
+		}
+		switch last.Reason {
+		case ReasonUnavailable, ReasonNotOffered:
+			return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
+		}
+		return Response{}, err
 	}
-	if len(attempts) == 0 {
-		attempts = []Attempt{{Model: strings.Join(chain, "|"), Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
-	}
-	if held != nil {
-		// Held, not failed: no fallback to the old way or anything else; Hub.Complete waits and asks the chain again.
-		rt.held(began, r, est, size, attempts, held)
-		return Response{}, held
-	}
-	switch {
-	case every(attempts, ReasonNotOffered):
-		// None of the route's models is offered (another user's providers, say): the purpose's own model is.
-		return rt.old(ctx, r, est, size, legacy, "no route model offered", attempts...)
-	case onlyFormatOrNotOffered(attempts):
-		// No candidate matched the schema (the others were not offered): the reply the hub had is not in the data of
-		// model_candidates_failed, so the old call asks the purpose's model, whose reply comes back even when it does
-		// not match, for the step's own checks of each item, as before routes (0.2.0-beta.33; before, a chain with a
-		// candidate not offered and one not matching failed the call, and the unit went unread).
-		return rt.old(ctx, r, est, size, legacy, "no candidate matched the schema", attempts...)
-	}
-	rt.done(ctx, began, r, est, size, attempts, "", false, "")
-	last := attempts[len(attempts)-1]
-	switch last.Reason {
-	case ReasonRefused:
-		return Response{}, fmt.Errorf("%w: %s", ErrRefused, e.Message)
-	case ReasonUnavailable, ReasonNotOffered:
-		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, e.Message)
-	}
-	return Response{}, err
 }
 
 func contains(list []string, s string) bool {
@@ -355,6 +443,42 @@ func onlyFormatOrNotOffered(attempts []Attempt) bool {
 		}
 	}
 	return format
+}
+
+// onlyRefusedOrNotOffered: every candidate either refused or was not offered, and at least one refused.
+func onlyRefusedOrNotOffered(attempts []Attempt) bool {
+	ref := false
+	for _, a := range attempts {
+		switch a.Reason {
+		case ReasonRefused:
+			ref = true
+		case ReasonNotOffered:
+		default:
+			return false
+		}
+	}
+	return ref
+}
+
+func refusedAttemptMessage(attempts []Attempt, fallback string) string {
+	for i := len(attempts) - 1; i >= 0; i-- {
+		if attempts[i].Reason == ReasonRefused {
+			if attempts[i].Message != "" {
+				return attempts[i].Message
+			}
+			return "stop_reason refusal"
+		}
+	}
+	return fallback
+}
+
+func hasAttemptReason(attempts []Attempt, want string) bool {
+	for _, a := range attempts {
+		if a.Reason == want {
+			return true
+		}
+	}
+	return false
 }
 
 func cmpOr(a, b string) string {
@@ -478,10 +602,13 @@ type Counts struct {
 	Rerun     Cost                `json:"rerun"`
 }
 
-// DayCost is one day's cost: every call, and the reruns' among them.
+// DayCost is one day's cost: every call, the reruns' among them, and per-step refusal counts.
 type DayCost struct {
-	All   Cost `json:"all"`
-	Rerun Cost `json:"rerun"`
+	All              Cost           `json:"all"`
+	Rerun            Cost           `json:"rerun"`
+	Refusals         map[string]int `json:"refusals,omitempty"`          // step -> unanswered calls where a candidate refused
+	RefusedFallbacks map[string]int `json:"refused_fallbacks,omitempty"` // step -> calls where a candidate refused and a fallback answered
+	MissingRaw       int            `json:"missing_raw,omitempty"`       // forced-rerun Done chunks re-sent because raw answer was missing
 }
 
 // Cost is calls and tokens: per model the calls it answered with their input and output tokens; FellBack the calls
@@ -674,6 +801,19 @@ func (s *Stats) add(c Call) {
 			d.Rerun.add(c)
 			n.Rerun.add(c)
 		}
+		if c.Step != "" && hasAttemptReason(c.Attempts, ReasonRefused) {
+			if c.Answered == "" {
+				if d.Refusals == nil {
+					d.Refusals = map[string]int{}
+				}
+				d.Refusals[c.Step]++
+			} else if c.FellBack {
+				if d.RefusedFallbacks == nil {
+					d.RefusedFallbacks = map[string]int{}
+				}
+				d.RefusedFallbacks[c.Step]++
+			}
+		}
 		if len(n.Days) > costDays {
 			keys := make([]string, 0, len(n.Days))
 			for k := range n.Days {
@@ -717,6 +857,47 @@ func appendCall(path string, c Call) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
+// RecordMissingRaw increments the day's missing_raw counter and persists model-routes.json.
+func (s *Stats) RecordMissingRaw(now time.Time, n int) {
+	if s == nil || n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	loc := s.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	day := now.In(loc).Format("2006-01-02")
+	if s.c.Days == nil {
+		s.c.Days = map[string]*DayCost{}
+	}
+	if s.c.CostSince == "" {
+		s.c.CostSince = day
+	}
+	d := s.c.Days[day]
+	if d == nil {
+		d = &DayCost{}
+		s.c.Days[day] = d
+	}
+	d.MissingRaw += n
+	if len(s.c.Days) > costDays {
+		keys := make([]string, 0, len(s.c.Days))
+		for k := range s.c.Days {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys[:len(keys)-costDays] {
+			delete(s.c.Days, k)
+		}
+	}
+	if s.path != "" {
+		if b, err := json.MarshalIndent(&s.c, "", " "); err == nil {
+			_ = writeFile(s.path, b)
+		}
+	}
+}
+
 // Snapshot is a copy of the counts, safe to read while calls go on.
 func (s *Stats) Snapshot() Counts {
 	s.mu.Lock()
@@ -738,8 +919,12 @@ func (s Counts) CostLines(day string) []string {
 	if since == "" {
 		since = day
 	}
+	line0 := fmt.Sprintf("Cost %s: %s; of which reruns: %s.", day, d.All.Line(), d.Rerun.Line())
+	if d.MissingRaw > 0 {
+		line0 = fmt.Sprintf("Cost %s: %s; of which reruns: %s; missing raw re-sent: %d.", day, d.All.Line(), d.Rerun.Line(), d.MissingRaw)
+	}
 	return []string{
-		fmt.Sprintf("Cost %s: %s; of which reruns: %s.", day, d.All.Line(), d.Rerun.Line()),
+		line0,
 		fmt.Sprintf("Cost since %s: %s.", since, s.Total.Line()),
 		fmt.Sprintf("Reruns since %s: %s.", since, s.Rerun.Line()),
 	}

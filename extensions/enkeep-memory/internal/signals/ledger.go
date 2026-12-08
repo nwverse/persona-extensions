@@ -70,6 +70,12 @@ func corrID(m msg) string {
 	return "c-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339), m.Text)[:10]
 }
 
+// refusedKey identifies a refused correction candidate using only metadata (session, seq, timestamp)
+// with zero bytes derived from m.Text, so the persisted refused key cannot be dictionary-inverted.
+func refusedKey(m msg) string {
+	return "r-" + hash(m.Session, fmt.Sprint(m.Seq), m.At.UTC().Format(time.RFC3339))[:10]
+}
+
 func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	msgs := g.userMsgs()
 	res.UserMsgs = len(msgs)
@@ -87,11 +93,14 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	}
 	var cand []msg
 	for _, m := range msgs {
-		if i, ok := kept[corrID(m)]; ok {
+		id := corrID(m)
+		rk := refusedKey(m)
+		if i, ok := kept[id]; ok {
 			l.found = append(l.found, l.st.Corrections[i])
+			l.clearRefused(rk)
 			continue
 		}
-		if match(entry.SigCorrection, m.Text, l.sd.Words) != "" || shortReply(m) {
+		if l.isRefusedPending(rk) || match(entry.SigCorrection, m.Text, l.sd.Words) != "" || shortReply(m) {
 			cand = append(cand, m)
 		}
 	}
@@ -104,21 +113,65 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	for i := 0; i < len(cand); i += judgeBatch {
 		batches = append(batches, cand[i:min(i+judgeBatch, len(cand))])
 	}
-	// With Workers > 1 the batches are judged at once (each sees the open issues as the day began); kept in order.
+	// With Workers > 1 the initial batches are judged at once against a single pre-pass snapshot of open
+	// issues; any split sub-batches reuse that same snapshot so parallel batches see a consistent view.
 	answers := make([][]verdict, len(batches))
 	errs := make([]error, len(batches))
+	var parallelIssues []openIssue
 	if l.o.Workers > 1 {
-		parallel(ctx, l.o.Workers, len(batches), func(i int) { answers[i], errs[i] = l.judge(ctx, cat, batches[i]) })
+		parallelIssues = l.openIssuesSnapshot()
+		parallel(ctx, l.o.Workers, len(batches), func(i int) {
+			answers[i], errs[i] = l.judgeWithIssues(ctx, cat, parallelIssues, batches[i])
+		})
 	}
 	for bi, batch := range batches {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		verdicts, err := answers[bi], errs[bi]
+		issues := parallelIssues
 		if l.o.Workers <= 1 {
-			verdicts, err = l.judge(ctx, cat, batch)
+			issues = l.openIssuesSnapshot()
 		}
-		if errors.Is(err, model.ErrPaused) {
+		first := true
+		err := model.SplitOnRefusal(batch, model.SplitPolicy{MinBatch: 1}, func(sub []msg) error {
+			var verdicts []verdict
+			var jerr error
+			if first && l.o.Workers > 1 {
+				first = false
+				verdicts, jerr = answers[bi], errs[bi]
+			} else {
+				first = false
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				verdicts, jerr = l.judgeWithIssues(ctx, cat, issues, sub)
+			}
+			if jerr != nil {
+				return jerr
+			}
+			for _, m := range sub {
+				l.clearRefused(refusedKey(m))
+			}
+			for _, v := range verdicts {
+				if v.I < 0 || v.I >= len(sub) || !v.Correction {
+					continue
+				}
+				c := l.keep(sub[v.I], v, cat)
+				res.Corrections++
+				if c.Recurrence {
+					res.Recurrences++
+				}
+			}
+			return nil
+		}, func(sub []msg, outcome model.SplitOutcome, rerr error) {
+			res.RefusedBatches++
+			res.Refusals = append(res.Refusals, l.refusalRecord(sub, outcome, rerr))
+			if outcome == model.SplitOutcomeSkipped && len(sub) == 1 {
+				res.RefusedSkipped++
+				l.recordRefused(sub[0], rerr, now)
+			}
+		})
+		if errors.Is(err, model.ErrPaused) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// The hub held the model past the call's wait: the day's signals stop here and the day stays open; what
 			// was kept is kept (a correction is kept once, by its id) and the rest is judged on the next pass.
 			return err
@@ -126,16 +179,6 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 		if err != nil {
 			l.o.logf("signals: correction judge: %v", err)
 			continue
-		}
-		for _, v := range verdicts {
-			if v.I < 0 || v.I >= len(batch) || !v.Correction {
-				continue
-			}
-			c := l.keep(batch[v.I], v, cat)
-			res.Corrections++
-			if c.Recurrence {
-				res.Recurrences++
-			}
 		}
 	}
 	if res.Corrections > 0 {
@@ -146,6 +189,79 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	}
 	res.NewEntries = append(res.NewEntries, l.fileIssues()...)
 	return nil
+}
+
+func (l *ledger) isRefusedPending(id string) bool {
+	if l.sd == nil || len(l.sd.Refused) == 0 {
+		return false
+	}
+	_, ok := l.sd.Refused[id]
+	return ok
+}
+
+func (l *ledger) clearRefused(id string) {
+	if l.sd == nil || len(l.sd.Refused) == 0 {
+		return
+	}
+	delete(l.sd.Refused, id)
+	if len(l.sd.Refused) == 0 {
+		l.sd.Refused = nil
+	}
+}
+
+func (l *ledger) recordRefused(m msg, err error, now string) {
+	if l.sd.Refused == nil {
+		l.sd.Refused = map[string]*RefusedCandidate{}
+	}
+	rk := refusedKey(m)
+	models := model.RefusedModels(err)
+	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
+	l.sd.Refused[rk] = &RefusedCandidate{
+		ID:         rk,
+		Day:        l.day,
+		Session:    m.Session,
+		Seq:        m.Seq,
+		At:         m.At.UTC().Format(time.RFC3339),
+		Models:     models,
+		Reason:     reason,
+		RecordedAt: now,
+	}
+	l.o.logf("signals: correction judge refused single candidate %s (%s seq %d, models=%v): %s",
+		rk, m.Session, m.Seq, models, reason)
+}
+
+func (l *ledger) refusalRecord(sub []msg, outcome model.SplitOutcome, err error) store.Refusal {
+	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
+	r := store.Refusal{
+		Step:   "signals_correct",
+		Day:    l.day,
+		Lines:  len(sub),
+		Reason: reason,
+	}
+	if outcome == model.SplitOutcomeSkipped {
+		r.Outcome = store.RefusalSkipped
+	} else {
+		r.Outcome = store.RefusalSplit
+	}
+	if len(sub) > 0 {
+		sameRef := true
+		for _, m := range sub[1:] {
+			if m.Ref != sub[0].Ref {
+				sameRef = false
+				break
+			}
+		}
+		if sameRef {
+			r.Unit = sub[0].Ref
+			r.Name = sub[0].Session
+			r.From, r.To = sub[0].Seq, sub[len(sub)-1].Seq
+		} else {
+			r.Unit = "signals/" + l.day
+			r.Name = "signals_correct"
+			r.From, r.To = 1, len(sub)
+		}
+	}
+	return r
 }
 
 const groupMax = 200 // issues shown to the grouping call: the filed ones and the newest open ones
@@ -328,32 +444,45 @@ type verdict struct {
 	Sensitive  string `json:"sensitive"`
 }
 
+type openIssue struct {
+	Key  string `json:"key"`
+	Text string `json:"text"`
+}
+
+func (l *ledger) openIssuesSnapshot() []openIssue {
+	if l.sd == nil || len(l.sd.Issues) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(l.sd.Issues))
+	for k := range l.sd.Issues {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]openIssue, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, openIssue{Key: k, Text: l.sd.Issues[k].Text})
+	}
+	return out
+}
+
 func (l *ledger) judge(ctx context.Context, cat []catItem, batch []msg) ([]verdict, error) {
+	return l.judgeWithIssues(ctx, cat, l.openIssuesSnapshot(), batch)
+}
+
+func (l *ledger) judgeWithIssues(ctx context.Context, cat []catItem, issues []openIssue, batch []msg) ([]verdict, error) {
 	type inMsg struct {
 		I      int    `json:"i"`
 		Source string `json:"source"`
 		Prior  string `json:"prior"`
 		Text   string `json:"text"`
 	}
-	type issue struct {
-		Key  string `json:"key"`
-		Text string `json:"text"`
-	}
 	in := struct {
-		Language   string    `json:"language"`
-		UserWord   string    `json:"user_word"`
-		Catalogue  []catItem `json:"catalogue"`
-		OpenIssues []issue   `json:"open_issues"`
-		Messages   []inMsg   `json:"messages"`
-	}{Language: l.o.Lang, UserWord: norm.UserWord(l.o.Lang), Catalogue: cat}
-	keys := make([]string, 0, len(l.sd.Issues))
-	for k := range l.sd.Issues {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		in.OpenIssues = append(in.OpenIssues, issue{Key: k, Text: l.sd.Issues[k].Text})
-	}
+		Language   string      `json:"language"`
+		UserWord   string      `json:"user_word"`
+		Catalogue  []catItem   `json:"catalogue"`
+		OpenIssues []openIssue `json:"open_issues"`
+		Messages   []inMsg     `json:"messages"`
+	}{Language: l.o.Lang, UserWord: norm.UserWord(l.o.Lang), Catalogue: cat, OpenIssues: issues}
 	for i, m := range batch {
 		src := "chat"
 		if m.Card {
