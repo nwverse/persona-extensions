@@ -115,7 +115,7 @@ type recordedDailyCall struct {
 }
 
 // buildBackfillFixture creates an isolated synthetic day (2026-05-15) whose stored Done answers all
-// carry an earlier prompt version (daily/20, below current schema.DailyPrompt daily/21):
+// carry an earlier prompt version (daily/20, below current schema.DailyPrompt):
 //   - chats/synth-alpha (lines 1..6): digested whole under daily/20
 //   - chats/synth-beta (lines 1..16): split under daily/20 where 1..8 and 9..12 succeeded under daily/20,
 //     while leaf 13..16 was refused and skipped (no Done record for 1..16, 9..16, or 13..16)
@@ -429,7 +429,7 @@ func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Rou
 }
 
 // TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals verifies cross-prompt forced-rerun backfill:
-//  1. With model_fallback set: forced rerun of an older-prompt (daily/20) day on daily/21 replays
+//  1. With model_fallback set: forced rerun of an older-prompt (daily/20) day on current schema.DailyPrompt replays
 //     all stored daily/20 units and split sub-batches with zero model calls (preserving daily/20
 //     provenance), keeps prefetch cache hits when replay updates ledger-state.json, calls the model
 //     ONLY for the single previously-refused leaf (lines 13..16), does not duplicate already-kept
@@ -481,7 +481,7 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 			t.Fatalf("digest counts = %v, want replayed=3 prior_prompt=3 digested=1", run.Counts)
 		}
 
-		// Verify prior daily/20 entry kept its daily/20 OriginVersion while newly extracted leaf carries daily/21.
+		// Verify prior daily/20 entry kept its daily/20 OriginVersion while newly extracted leaf carries schema.DailyPrompt.
 		var sawPrior, sawNew bool
 		for _, e := range c.St.S.Entries {
 			if e == nil {
@@ -594,7 +594,7 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 
 	t.Run("current prompt split children beat older prompt whole parent", func(t *testing.T) {
 		c, _, dailyCalls, mu, _ := buildBackfillFixture(t, []string{"synth-fb"})
-		// Reconstruct synth-beta messages to seed BOTH a daily/20 whole parent (1..16) AND newer daily/21
+		// Reconstruct synth-beta messages to seed BOTH a daily/20 whole parent (1..16) AND newer schema.DailyPrompt
 		// split children (1..8 and 9..12), leaving 13..16 missing.
 		betaDay, err := c.Src.Day(context.Background(), "synth-beta", rerunDay)
 		if err != nil {
@@ -672,7 +672,7 @@ func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
 		if len(gotDaily) != 1 || gotDaily[0].chat != "chats/synth-beta" || !slices.Equal(gotDaily[0].lines, []int{13, 14, 15, 16}) {
 			t.Fatalf("daily calls = %+v, want single call for chats/synth-beta [13 14 15 16]", gotDaily)
 		}
-		// synth-alpha replays daily/20 (1 prior_prompt); synth-beta 1-8 and 9-12 replay daily/21 (0 prior_prompt).
+		// synth-alpha replays daily/20 (1 prior_prompt); synth-beta 1-8 and 9-12 replay schema.DailyPrompt (0 prior_prompt).
 		if run.Counts["digest_replayed"] != 3 || run.Counts["digest_replayed_prior_prompt"] != 1 || run.Counts["digested"] != 1 {
 			t.Fatalf("digest counts = %v, want replayed=3 prior_prompt=1 digested=1", run.Counts)
 		}

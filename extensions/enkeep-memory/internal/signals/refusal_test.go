@@ -19,7 +19,7 @@ import (
 )
 
 // All fixtures here use synthetic identifiers (synth-host, synth-sess-*, Synth Alpha)
-// and fictional gardening/recipe scenarios unrelated to agent management.
+// and fictional gardening/kitchen scenarios.
 
 type scriptedCorrectModel struct {
 	mu       sync.Mutex
