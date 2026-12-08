@@ -190,7 +190,7 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m["id"] != "enkeep-info" || m["version"] != "0.1.1" {
+	if m["id"] != "enkeep-info" || m["version"] != "0.1.2" {
 		t.Fatalf("identity = %v %v", m["id"], m["version"])
 	}
 	for _, key := range []string{"memory_sources", "prompts", "skills"} {
@@ -224,6 +224,12 @@ func TestManifestHasOnlyStatusAndToolsCapabilities(t *testing.T) {
 	wantTools := []any{toolSpaces, toolSessions, toolMessages}
 	if got := connector["agent_tools"]; !reflect.DeepEqual(got, wantTools) {
 		t.Fatalf("agent_tools = %#v, want %#v", got, wantTools)
+	}
+	prefix := connector["id"].(string) + "_"
+	for _, tool := range wantTools {
+		if name := tool.(string); !strings.HasPrefix(name, prefix) {
+			t.Fatalf("tool %q must start with connector ID prefix %q or Hub's owned() filter hides it", name, prefix)
+		}
 	}
 
 	config := m["configuration"].(map[string]any)
