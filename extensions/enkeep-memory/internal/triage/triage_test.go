@@ -19,7 +19,7 @@ func lines(ss ...string) []norm.Line {
 }
 
 func TestRules(t *testing.T) {
-	owner := []string{"Sam Rivera", "Sam"}
+	owner := []string{"Psi Synthex", "Psi"}
 	cases := []struct {
 		name   string
 		chat   Chat
@@ -58,9 +58,9 @@ func TestMentionWindowAndPrivate(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		ls = append(ls, "10:00 A: filler line")
 	}
-	ls[10] = "10:10 B: @Sam 看一下"
+	ls[10] = "10:10 B: @Psi 看一下"
 	ls[12] = "10:12 C: 工资条在附件"
-	d := Decide(Chat{Meta: kbsrc.Meta{ID: "g", Kind: "group"}, Lines: lines(ls...), OwnerNames: []string{"Sam"}},
+	d := Decide(Chat{Meta: kbsrc.Meta{ID: "g", Kind: "group"}, Lines: lines(ls...), OwnerNames: []string{"Psi"}},
 		Config{ActivityDays: 3, MentionWindow: 2, Private: []string{"工资"}})
 	if d.Action != Window || len(d.Shown) != 5 { // 2 readable lines before, the mention, 2 readable after (the private one skipped)
 		t.Fatalf("%s %d %v", d.Action, len(d.Shown), d.Shown)
@@ -158,8 +158,8 @@ func TestEventsAndDocsTriageP02(t *testing.T) {
 			name: "event 1:1 with attendee included as engaged",
 			chat: Chat{
 				Entity: "events",
-				Meta:   kbsrc.Meta{ID: "ev-3", Title: "1:1 with Avery", Relevance: 15},
-				Lines:  lines("标题：1:1 with Avery"),
+				Meta:   kbsrc.Meta{ID: "ev-3", Title: "1:1 with Quasar", Relevance: 15},
+				Lines:  lines("标题：1:1 with Quasar"),
 			},
 			rule: DEvent, action: Include, tier: TierEngaged,
 		},

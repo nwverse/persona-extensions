@@ -51,13 +51,13 @@ func makeV07PR4AppFixture(t *testing.T, id, name, day string, lines ...string) *
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(dir, "owner.json"), `{"name":"Sam Rivera","aliases":["Sam"]}`)
+	write(filepath.Join(dir, "owner.json"), `{"name":"Psi Synthex","aliases":["Psi"]}`)
 	meta, _ := json.Marshal(map[string]any{
 		"source": "persona",
 		"kind":   "assistant",
 		"name":   name,
 		"id":     id,
-		"people": []string{"Sam Rivera", "Assistant"},
+		"people": []string{"Psi Synthex", "Assistant"},
 	})
 	write(filepath.Join(dir, "chats", id, "meta.json"), string(meta))
 	var sb strings.Builder
@@ -662,14 +662,14 @@ func TestP2C_SingleflightExtrasAndPersonPortraitsAndContextCancel(t *testing.T) 
 	}
 	day := "2026-12-04"
 	st.S.ActiveDays = []string{day}
-	st.S.Contacts["person:alex"] = &entry.Contact{Person: "person:alex", Name: "Alex Rivera"}
+	st.S.Contacts["person:kappa"] = &entry.Contact{Person: "person:kappa", Name: "Kappa Synthex"}
 	for i := 0; i < 40; i++ {
 		id := fmt.Sprintf("i-sf-%03d", i)
 		st.S.Entries[id] = &entry.Entry{
 			ID:      id,
 			Facet:   entry.People,
 			Grain:   entry.Action,
-			Person:  "person:alex",
+			Person:  "person:kappa",
 			Text:    fmt.Sprintf("synthetic collaboration note #%03d", i),
 			Status:  entry.Stable,
 			Origin:  entry.Behavior,

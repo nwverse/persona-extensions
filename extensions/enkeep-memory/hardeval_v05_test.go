@@ -61,33 +61,33 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 			// Pre-cutoff Focus person objective fact & deep portrait entries.
 			"p-alpha-fact": {
 				ID: "p-alpha-fact", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
-				Part: entry.PartFact, Type: "role", Text: "负责示例服务核心路由模块与容量评审",
+				Part: entry.PartFact, Type: "role", Text: "负责示例服务的占位模块甲与占位评审乙",
 				Status: entry.Stable, Count: 3, First: "2026-10-10", Last: "2026-11-10", Tagged: true, Origin: entry.Behavior,
-				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-10", Who: "person:p-alpha", Quote: "示例服务核心路由这边我负责"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-10", Who: "person:p-alpha", Quote: "示例服务的占位模块甲这边我负责"}},
 			},
 			"p-alpha-eval": {
 				ID: "p-alpha-eval", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
-				Part: entry.PartUserEval, Type: "reliability", Text: "技术判断稳健且看重基线数据",
+				Part: entry.PartUserEval, Type: "reliability", Text: "挑水果很稳且看重新鲜程度",
 				Status: entry.Stable, Count: 2, First: "2026-10-15", Last: "2026-11-10", Tagged: true, Origin: entry.Behavior,
 				Categories: []entry.Category{{Name: entry.CatRelationships, By: entry.ByModel}},
-				Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "占位同事甲沟通架构时很看重基线数据"}},
+				Evidence:   []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/a1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "占位同事甲挑水果时很看重新鲜程度"}},
 			},
 			"p-alpha-inf": {
 				ID: "p-alpha-inf", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
-				Part: entry.PartInferred, Inferred: true, Type: "decision_style", Text: "评审前偏好先看到量化指标和回滚预案",
+				Part: entry.PartInferred, Inferred: true, Type: "decision_style", Text: "下单前偏好先看到价目表和退换说明",
 				Status: entry.Stable, Count: 2, First: "2026-10-20", Last: "2026-11-12", Tagged: true, Origin: entry.Behavior,
-				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-12", Who: "person:p-alpha", Quote: "先看量化指标和回滚方案"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-12", Who: "person:p-alpha", Quote: "先看价目表和退换说明"}},
 			},
 			"p-alpha-sum": {
 				ID: "p-alpha-sum", Facet: entry.People, Grain: entry.Abstract, Person: "person:p-alpha",
 				Part: people.PartPortraitSummary, Inferred: true, Type: "portrait_summary",
-				Text:   "示例服务核心负责人，沟通直接偏数据驱动，对齐方案时建议附量化基线与备选路径。",
+				Text:   "占位岗位甲，说话直接爱看数字，商量事情时建议附上价目与备选做法。",
 				Status: entry.Stable, Count: 2, First: "2026-11-01", Last: "2026-11-12", Tagged: true, Origin: entry.Behavior,
 			},
 			// Post-cutoff Focus person entry that must NOT leak before 2026-11-15.
 			"p-alpha-future": {
 				ID: "p-alpha-future", Facet: entry.People, Grain: entry.Class, Person: "person:p-alpha",
-				Part: entry.PartFact, Type: "role", Text: "未来调岗负责全新离线队列服务",
+				Part: entry.PartFact, Type: "role", Text: "未来调岗负责占位模块丙",
 				Status: entry.Stable, Count: 2, First: "2026-11-22", Last: "2026-11-22", Tagged: true, Origin: entry.Behavior,
 			},
 			// Same-topic old fact vs newer pre-cutoff decision (tests 0.5 recall decision supersede demotion).
@@ -134,7 +134,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 		Patterns: map[string]*overview.Pattern{
 			"ov:princ-pre": {
 				ID: "ov:princ-pre", Facet: string(entry.Judgement), Kind: overview.KindPrinciple, Lifecycle: overview.Core,
-				Text:        "复杂方案评审先看真实数据基线与可逆回滚路径再拍板。",
+				Text:        "大份菜单定稿先看实际库存与可退换路径再拍板。",
 				Dimension:   "decision",
 				ScenesCount: 3, SourcesCount: 4, UniqueQuotes: 4, ActiveWeeks: []string{"2026-W44", "2026-W45"},
 				LastEvidence: "2026-11-10",
@@ -146,7 +146,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// 1. Pre-cutoff anti-misread guardrail -> Band 1A [界].
 	ls.Rules["lg-guard-pre"] = &ledger.LedgerRule{
 		ID: "lg-guard-pre", Kind: ledger.KindGuardrail, Scope: "global",
-		Text:            "不要把直接追问证据链误读为不耐烦或否定协作。",
+		Text:            "不要把直接追问产地误读为不耐烦或否定合作。",
 		Status:          ledger.StatusActive,
 		Origin:          ledger.OriginSeedConfirmed,
 		ConfirmedBy:     "seed",
@@ -160,8 +160,8 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// 2. Undated confirmed seed -> MUST be included across time slices.
 	ls.Rules["lr-seed-undated"] = &ledger.LedgerRule{
 		ID: "lr-seed-undated", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityCheck,
-		CompactText:   "陈述代码或系统状态前必须先查原始文件与命令输出，禁止凭印象回答。",
-		Text:          "陈述代码或系统状态前必须先查原始文件与命令输出，禁止凭印象回答。",
+		CompactText:   "报出库存数量前必须先查进货单与盘点表，禁止凭印象回答。",
+		Text:          "报出库存数量前必须先查进货单与盘点表，禁止凭印象回答。",
 		Status:        ledger.StatusHard,
 		Origin:        ledger.OriginSeedConfirmed,
 		ConfirmedBy:   "seed",
@@ -171,8 +171,8 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	// 3. Pre-cutoff hard rule with post-cutoff violations (rule kept, future violations stripped!).
 	ls.Rules["lr-hard-pre"] = &ledger.LedgerRule{
 		ID: "lr-hard-pre", Kind: ledger.KindRule, Scope: "global", Polarity: ledger.PolarityAct,
-		CompactText:    "已放行的常规工程任务遇阻时先自主排查替代路径，不要把手工步骤甩回给用户。",
-		Text:           "已放行的常规工程任务遇阻时先自主排查替代路径，不要把手工步骤甩回给用户。",
+		CompactText:    "已放行的常规采购遇阻时先自主寻找替代货源，不要把跑腿步骤推回给店主。",
+		Text:           "已放行的常规采购遇阻时先自主寻找替代货源，不要把跑腿步骤推回给店主。",
 		Status:         ledger.StatusHard,
 		Origin:         ledger.OriginUserAuthored,
 		ConfirmedBy:    "user",
@@ -246,7 +246,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	}
 	ls.Rules["lr-ops"] = &ledger.LedgerRule{
 		ID: "lr-ops", Kind: ledger.KindRule, Scope: "runtime:build-host-01",
-		Text:      "在 build-host-01 执行测试前必须清理临时缓存目录。",
+		Text:      "在 build-host-01 换打印纸前必须清理纸屑。",
 		Status:    ledger.StatusActive,
 		Origin:    ledger.OriginExtracted,
 		FirstSeen: "2026-10-10",
@@ -264,7 +264,7 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	pt.Mode = portrait.ModeModel
 	pt.Day = "2026-11-28"
 	pt.DataThrough = "2026-11-28"
-	pt.BioOverview = "专注高自主度工程自动化与清晰边界协作的技术从业者，重视先小样本验证再放大投入。"
+	pt.BioOverview = "专注占位课题甲与花园灌溉整理的占位人物，重视先小盆试种再扩大种植。"
 	addClaim := func(dim string, cl portrait.PortraitClaim) {
 		sec, ok := pt.Section(dim)
 		if ok {
@@ -275,13 +275,13 @@ func makeSyntheticV05Fixtures() (*store.State, *overview.State, *ledger.State, *
 	addClaim(entry.PortraitDimGuardrails, portrait.PortraitClaim{
 		ID: "pt-guard-1", Dimension: entry.PortraitDimGuardrails, Status: entry.PortraitStatusConfirmed,
 		SourceKind: portrait.SourceSeedConfirmed, Confidence: portrait.ConfidenceHigh, GuardrailExempt: true,
-		Text: "简洁直接的回复风格代表聚焦推进，不代表情绪不满。", UpdatedAt: "2026-10-05",
+		Text: "说话慢吞吞代表在想菜单，不代表情绪不满。", UpdatedAt: "2026-10-05",
 	})
 	// Pre-cutoff identity_stage -> Band 1B [画].
 	addClaim(entry.PortraitDimIdentityStage, portrait.PortraitClaim{
 		ID: "pt-ident-1", Dimension: entry.PortraitDimIdentityStage, Status: entry.PortraitStatusConfirmed,
 		SourceKind: portrait.SourceSelfStatement, Confidence: portrait.ConfidenceHigh,
-		Text: "聚焦分布式系统与高自主度研发工具链构建。", UpdatedAt: "2026-10-08",
+		Text: "聚焦占位课题甲与花园灌溉工具的整理。", UpdatedAt: "2026-10-08",
 	})
 	// Pre-cutoff general values_beliefs (updated later, backed by e-pt-pre whose First=2026-10-12) -> recallable portrait:values_beliefs!
 	addClaim(entry.PortraitDimValuesBeliefs, portrait.PortraitClaim{
@@ -348,12 +348,12 @@ func TestHardEvalV05ResidentFourSectionsAndZeroPollution(t *testing.T) {
 		memsrc.ProfileTag,
 		memsrc.HardTag,
 		memsrc.PrincipleTag,
-		"不要把直接追问证据链误读为不耐烦",
-		"简洁直接的回复风格代表聚焦推进",
-		"聚焦分布式系统与高自主度研发工具链构建",
-		"陈述代码或系统状态前必须先查原始文件",
-		"已放行的常规工程任务遇阻时先自主排查",
-		"复杂方案评审先看真实数据基线",
+		"不要把直接追问产地误读为不耐烦",
+		"说话慢吞吞代表在想菜单",
+		"聚焦占位课题甲与花园灌溉工具的整理",
+		"报出库存数量前必须先查进货单",
+		"已放行的常规采购遇阻时先自主寻找",
+		"大份菜单定稿先看实际库存",
 	} {
 		if !strings.Contains(res, want) {
 			t.Errorf("16 KB resident missing %q:\n%s", want, res)
@@ -371,9 +371,9 @@ func TestHardEvalV05ResidentFourSectionsAndZeroPollution(t *testing.T) {
 		"build-host-01",
 		"人物画像（",
 		"人物客观信息（",
-		"示例服务核心负责人",
-		"技术判断稳健且看重基线数据",
-		"评审前偏好先看到量化指标",
+		"占位岗位甲，说话直接爱看数字",
+		"挑水果很稳且看重新鲜程度",
+		"下单前偏好先看到价目表",
 	} {
 		if strings.Contains(res, forbidden) {
 			t.Errorf("16 KB resident polluted with %q:\n%s", forbidden, res)
@@ -437,7 +437,7 @@ func TestHardEvalV05TimeCleanSlicingNoLeak(t *testing.T) {
 		"未来日期才确认的种子规则",
 		"未来日期才出现的身份定位",
 		"未来才新增的画像自述",
-		"未来调岗负责全新离线队列",
+		"未来调岗负责占位模块丙",
 		"未来联系人丙",
 		"未来接手人",
 	} {

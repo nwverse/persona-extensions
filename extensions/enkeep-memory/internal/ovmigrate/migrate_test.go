@@ -19,7 +19,7 @@ const (
 	textPrinciple = "Always verify source checksums before reporting"
 	textContract  = "Do not skip the checksum step before reporting results"
 	textGrant     = "Merge directly without asking when the checks pass"
-	textProfile   = "Works as an engineer on build tooling"
+	textProfile   = "Works weekend shifts at a neighborhood bakery"
 	textCovered   = "Never paste raw logs into a summary"
 )
 

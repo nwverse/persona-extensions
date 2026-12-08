@@ -47,7 +47,7 @@ func TestStateV043CompatibilityAndDirtyRecordingsPersistence(t *testing.T) {
 		"contacts": {
 			"person:p1": {
 				"person": "person:p1",
-				"name": "Alex",
+				"name": "Kappa",
 				"ties": {"dm": 4},
 				"score": 12,
 				"first": "2026-11-01",

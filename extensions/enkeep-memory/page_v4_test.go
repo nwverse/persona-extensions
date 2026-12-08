@@ -52,8 +52,8 @@ func seed(a *app) map[string]string {
 	put := func(name string, e *entry.Entry) {
 		ids[name] = c.Observe(e, "test")
 	}
-	put("ask", &entry.Entry{Facet: entry.Interaction, Text: "选项要写全称，不能只写代号", Status: entry.Stable, Type: "options",
-		Impact: entry.Impact{Moment: "ask_user", Action: "write options in full"}, Evidence: ev(entry.SrcAssistant, "2026-11-03", "选项别只写代号")})
+	put("ask", &entry.Entry{Facet: entry.Interaction, Text: "菜单要写全称，不能只写编号", Status: entry.Stable, Type: "options",
+		Impact: entry.Impact{Moment: "ask_user", Action: "write menus in full"}, Evidence: ev(entry.SrcAssistant, "2026-11-03", "菜单别只写编号")})
 	put("tool", &entry.Entry{Facet: entry.Tools, Text: "host-a 的 SSH 不在默认端口", Status: entry.Stable, Object: "host-a", Pitfall: "default port refused", Fix: "use the configured port",
 		Impact: entry.Impact{Moment: "use_object", Action: "use the right port", Object: "host-a"}, Evidence: ev(entry.SrcTools, "2026-11-04", "port 22 refused")})
 	put("judge", &entry.Entry{Facet: entry.Judgement, Grain: entry.Class, Type: "deploy", Text: "上线前先灰度", Situation: "要上线", Choice: "先灰度", Rejected: "全量",
@@ -260,7 +260,7 @@ func TestCheckWrongWithdraws(t *testing.T) {
 		t.Errorf("marked wrong, still in exits %v", x)
 	}
 	b, _ := os.ReadFile(filepath.Join(c.St.Dir, exits.InstructionsPath))
-	if strings.Contains(string(b), "选项要写全称") {
+	if strings.Contains(string(b), "菜单要写全称") {
 		t.Errorf("the per-turn block still carries it: %s", b)
 	}
 	if m := lastMark(c.St.S.Entries[id].Verdicts); m != "wrong" {
@@ -459,13 +459,13 @@ func TestWeeklyReport(t *testing.T) {
 		t.Errorf("not in the target language: %s", body)
 	}
 	full := overview.ReportIn(a.c.St.Dir, "weekly", "2026-W46")
-	for _, want := range []string{"week 2026-W46", "1 new in effect", "选项要写全称", "not measurable", "How the people cards are used", "Cross-event overview"} {
+	for _, want := range []string{"week 2026-W46", "1 new in effect", "菜单要写全称", "not measurable", "How the people cards are used", "Cross-event overview"} {
 		if !strings.Contains(full, want) {
 			t.Errorf("the full report does not say %q: %s", want, full)
 		}
 	}
 	_, v := render(t, a, page{Tab: tabStart, Open: "ovr:weekly:2026-W46"}, "en")
-	if !strings.Contains(v, "选项要写全称") {
+	if !strings.Contains(v, "菜单要写全称") {
 		t.Errorf("the report page does not show the full text: %s", v)
 	}
 	// Looked at once a week.

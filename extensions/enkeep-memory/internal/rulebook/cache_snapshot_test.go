@@ -23,25 +23,25 @@ func TestCacheActiveSnapshotReadOnlyAndInvalidation(t *testing.T) {
 		{
 			ID:     "e-superseded",
 			Type:   "rule",
-			Text:   "Old build policy superseded by newer head.",
+			Text:   "Old watering policy superseded by newer head.",
 			Status: "active",
-			Tags:   []string{"rulebook:lead-common"},
-			Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ci.build", Group: "ci"},
+			Tags:   []string{"rulebook:sample-rulebook"},
+			Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "garden.water", Group: "garden"},
 		},
 		{
 			ID:         "e-active-head",
 			Type:       "rule",
-			Text:       "Offload heavy compilation to the remote build runner.",
+			Text:       "Water the seedlings before noon in summer.",
 			Supersedes: "e-superseded",
 			Status:     "active",
-			Tags:       []string{"rulebook:lead-common", "ci"},
-			ExtID:      "ext-ci-build",
+			Tags:       []string{"rulebook:sample-rulebook", "garden"},
+			ExtID:      "ext-garden-water",
 			ExpiresAt:  &futureAt,
 			Rule: &hubapi.LedgerRule{
-				Rulebook:    "lead-common",
-				Key:         "ci.build",
-				Group:       "ci",
-				CompactText: "Use remote build runner for heavy compiles.",
+				Rulebook:    "sample-rulebook",
+				Key:         "garden.water",
+				Group:       "garden",
+				CompactText: "Water seedlings before noon.",
 			},
 		},
 		{
@@ -50,47 +50,47 @@ func TestCacheActiveSnapshotReadOnlyAndInvalidation(t *testing.T) {
 			Text:      "Expired temporary freeze rule.",
 			Status:    "active",
 			ExpiresAt: &expiredAt,
-			Tags:      []string{"rulebook:lead-common"},
-			Rule:      &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ops.expired", Group: "ops"},
+			Tags:      []string{"rulebook:sample-rulebook"},
+			Rule:      &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "ops.expired", Group: "ops"},
 		},
 		{
 			ID:     "e-wrong",
 			Type:   "rule",
 			Text:   "Wrong marked rule.",
 			Status: "wrong",
-			Tags:   []string{"rulebook:lead-common"},
-			Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ops.wrong", Group: "ops"},
+			Tags:   []string{"rulebook:sample-rulebook"},
+			Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "ops.wrong", Group: "ops"},
 		},
 		{
 			ID:     "e-probe",
 			Type:   "rule",
 			Text:   "Synthetic probe entry.",
 			Status: "active",
-			Tags:   []string{"rulebook:lead-common", "probe"},
-			Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ops.probe", Group: "ops"},
+			Tags:   []string{"rulebook:sample-rulebook", "probe"},
+			Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "ops.probe", Group: "ops"},
 		},
 	}
 
-	c.SetEntries("lead-common", "all", entries)
+	c.SetEntries("sample-rulebook", "all", entries)
 	snaps, ver1 := c.ActiveSnapshot()
 	if ver1 == 0 {
 		t.Fatal("expected Cache.Version to bump after SetEntries")
 	}
-	if len(snaps) != 1 || snaps[0].ID != "e-active-head" || snaps[0].Rulebook != "lead-common" ||
-		snaps[0].Key != "ci.build" || snaps[0].ExtID != "ext-ci-build" ||
-		snaps[0].CompactText != "Use remote build runner for heavy compiles." {
+	if len(snaps) != 1 || snaps[0].ID != "e-active-head" || snaps[0].Rulebook != "sample-rulebook" ||
+		snaps[0].Key != "garden.water" || snaps[0].ExtID != "ext-garden-water" ||
+		snaps[0].CompactText != "Water seedlings before noon." {
 		t.Fatalf("unexpected ActiveSnapshot: %+v", snaps)
 	}
 
 	// Snapshot stays defensively isolated if caller mutates Tags.
 	snaps[0].Tags[0] = "mutated"
 	snapsAgain, verAgain := c.ActiveSnapshot()
-	if verAgain != ver1 || snapsAgain[0].Tags[0] != "rulebook:lead-common" {
+	if verAgain != ver1 || snapsAgain[0].Tags[0] != "rulebook:sample-rulebook" {
 		t.Fatalf("ActiveSnapshot did not clone Tags defensively: %+v", snapsAgain)
 	}
 
 	// Invalidate immediately drops the cached rulebook snapshot and bumps Version.
-	c.Invalidate("lead-common")
+	c.Invalidate("sample-rulebook")
 	snapsAfter, ver2 := c.ActiveSnapshot()
 	if ver2 <= ver1 || len(snapsAfter) != 0 {
 		t.Fatalf("post-invalidate snapshot = (%+v, ver=%d), want empty & ver > %d", snapsAfter, ver2, ver1)

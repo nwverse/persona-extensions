@@ -16,7 +16,7 @@ func newBuilder(t *testing.T) *Builder {
 		t.Fatalf("problems: %v", problems)
 	}
 	g := &store.Graph{Nodes: map[string]*store.Node{}, Assertions: map[string]*store.Assertion{}}
-	b := &Builder{G: g, Reg: reg, Owner: []string{"Sam"}, Today: "2026-11-05"}
+	b := &Builder{G: g, Reg: reg, Owner: []string{"Psi"}, Today: "2026-11-05"}
 	b.EnsureMe()
 	return b
 }
@@ -24,9 +24,9 @@ func newBuilder(t *testing.T) *Builder {
 func TestSupersedeHistoryConflict(t *testing.T) {
 	b := newBuilder(t)
 	sys, _ := b.Resolve("Billing", "system", "", nil)
-	p1 := b.Seed("person", "people/p1", "Avery", nil)
-	p2 := b.Seed("person", "people/p2", "Blake", nil)
-	p3 := b.Seed("person", "people/p3", "Casey", nil)
+	p1 := b.Seed("person", "people/p1", "Quasar", nil)
+	p2 := b.Seed("person", "people/p2", "Nebula", nil)
+	p3 := b.Seed("person", "people/p3", "Cygnus", nil)
 	// reports_to is functional: a later value supersedes, an earlier one is history, the same day conflicts.
 	a1, _ := b.Add(p1, "reports_to", p2, nil, "", ev("2026-11-01"), "high", nil, "")
 	a2, out := b.Add(p1, "reports_to", p3, nil, "", ev("2026-11-03"), "high", nil, "")
@@ -53,7 +53,7 @@ func TestSupersedeHistoryConflict(t *testing.T) {
 
 func TestMergeUndoAndOwner(t *testing.T) {
 	b := newBuilder(t)
-	if id, _ := b.Resolve("Sam", "person", "", nil); id != Me {
+	if id, _ := b.Resolve("Psi", "person", "", nil); id != Me {
 		t.Fatalf("the owner's name resolves to me: %s", id)
 	}
 	if _, ok := b.Resolve("周会", "meeting", "", nil); ok {
@@ -80,9 +80,9 @@ func TestMergeUndoAndOwner(t *testing.T) {
 // again, from the day it came back; B's first period stays as history, and C ends where B came back.
 func TestFunctionalValueComesBack(t *testing.T) {
 	b := newBuilder(t)
-	a := b.Seed("person", "people/p1", "Avery", nil)
-	pb := b.Seed("person", "people/p2", "Blake", nil)
-	pc := b.Seed("person", "people/p3", "Casey", nil)
+	a := b.Seed("person", "people/p1", "Quasar", nil)
+	pb := b.Seed("person", "people/p2", "Nebula", nil)
+	pc := b.Seed("person", "people/p3", "Cygnus", nil)
 	b1, _ := b.Add(a, "reports_to", pb, nil, "", ev("2026-11-01"), "high", nil, "")
 	c, out := b.Add(a, "reports_to", pc, nil, "", ev("2026-11-02"), "high", nil, "")
 	if out != "superseded" {

@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
-// Synthetic fixtures only: de-identified projects, sources, and quotes.
+// Synthetic fixtures only: synthetic projects, sources, and quotes.
 
 // SyncProfileCore consumes only T0 and multi-week cross-scene T1 Persona entries, strictly excluding S3/S4-only
 // agent hallucinations and S6 assistant notes.
@@ -36,12 +36,12 @@ func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 	}
 	s3Hallucination := &entry.Entry{
 		ID: "p-s3", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-		Text: "用户担任某平台自动调度主管", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+		Text: "用户担任占位岗位甲的总负责人", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 		First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 5,
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "projA"}, {Kind: entry.ScopeProject, Name: "projB"}},
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "我是平台主管"},
-			{Source: entry.SrcTools, Ref: "ag/2", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "统筹调度"},
+			{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "我是占位岗位甲"},
+			{Source: entry.SrcTools, Ref: "ag/2", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "统筹占位组乙"},
 		},
 	}
 	s6Note := &entry.Entry{
@@ -78,7 +78,7 @@ func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 		t.Fatalf("expected only T0 and T1-multi-week items (excluding S3 and S6), got %+v", seenInput.Items)
 	}
 	for _, it := range seenInput.Items {
-		if strings.Contains(it.Text, "调度主管") || strings.Contains(it.Text, "助手自记") {
+		if strings.Contains(it.Text, "占位岗位甲") || strings.Contains(it.Text, "助手自记") {
 			t.Fatalf("forbidden S3/S6 item leaked into SyncProfileCore: %+v", it)
 		}
 	}
@@ -116,11 +116,11 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 		id := fmt.Sprintf("ops-t-%02d", i)
 		all = append(all, &entry.Entry{
 			ID: id, Facet: entry.Tools, Grain: entry.Action, Type: "tool_rule",
-			Text:   fmt.Sprintf("在 build-box-%02d 上跑 go test 前先清理缓存", i),
+			Text:   fmt.Sprintf("在 box-%02d 上给面包机除垢前先断电", i),
 			Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 			First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 5,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/" + id, Day: "2026-11-10", Who: entry.WhoSelf, Quote: "用专用机跑测试"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/" + id, Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先拔面包机插头"}},
 		})
 	}
 	for i := 0; i < 20; i++ {
@@ -291,7 +291,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 	}
 	s.Patterns["ov:ops"] = &Pattern{
 		ID: "ov:ops", Facet: string(entry.Workflow), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "修改线上配置前先在 host-a 上备份并跑门禁", DefaultContrast: "直接修改",
+		Text: "给旧书除尘前先在 host-a 上登记编号", DefaultContrast: "直接除尘",
 		EvidenceIDs: []string{"rc5"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 
@@ -360,7 +360,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	healthChild := &entry.Entry{
 		ID: "child-health", Facet: entry.Persona, Grain: entry.Action,
-		Text: "体检血糖偏高需要复查", Status: entry.Stable, Origin: entry.Behavior,
+		Text: "体检提示占位健康事项需要复查", Status: entry.Stable, Origin: entry.Behavior,
 		OriginSpace: "health",
 		Categories:  []entry.Category{{Name: entry.CatHealth, By: entry.BySpaceDefault}},
 	}
@@ -408,7 +408,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	s := newState()
 	s.Patterns["ov:rb1"] = &Pattern{
 		ID: "ov:rb1", Facet: string(entry.Tools), Kind: KindOpsRunbook, Lifecycle: Core,
-		Text: "在专用门禁机上运行 fast 测试", Categories: []string{entry.CatHealth}, OriginSpace: "health",
+		Text: "在占位烤箱上运行预热测试", Categories: []string{entry.CatHealth}, OriginSpace: "health",
 		ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 	items := OverviewBackedProvider{Snapshot: func() *State { return s }}.Items(st)
@@ -443,11 +443,11 @@ func TestSyncProfileCoreSixDistinctIDs(t *testing.T) {
 		var in profileCoreInput
 		_ = json.Unmarshal([]byte(r.User), &in)
 		return profileCoreOutput{Items: []profileCoreProposal{
-			{Kind: "identity", Text: "用户目前主导跨团队技术产品演进与系统架构落地。", Members: []string{in.Items[0].ID}, Reason: "id1"},
-			{Kind: "identity", Text: "用户长期在多时区协作环境下推进核心研发项目。", Members: []string{in.Items[1].ID}, Reason: "id2"},
+			{Kind: "identity", Text: "用户目前担任占位岗位甲，主导社区图书角的整理。", Members: []string{in.Items[0].ID}, Reason: "id1"},
+			{Kind: "identity", Text: "用户长期在周末轮值打理社区花园的苗圃。", Members: []string{in.Items[1].ID}, Reason: "id2"},
 			{Kind: "constraint", Text: "用户经常不在电脑前，交付物需要直接给出可读摘要。", Members: []string{in.Items[2].ID}, Reason: "c1"},
 			{Kind: "constraint", Text: "用户注意力与决策容量宝贵，沟通必须先结论后细节。", Members: []string{in.Items[3].ID}, Reason: "c2"},
-			{Kind: "boundary", Text: "不要把用户关注组织管理方法论等同于已经是全职管理者。", Members: []string{in.Items[4].ID}, Reason: "b1"},
+			{Kind: "boundary", Text: "不要把用户关注烘焙方法论等同于已经是全职面包师。", Members: []string{in.Items[4].ID}, Reason: "b1"},
 			{Kind: "boundary", Text: "不要把用户的理性拆解风格等同于冷漠或否定合作关系。", Members: []string{in.Items[5].ID}, Reason: "b2"},
 		}}, nil
 	}}

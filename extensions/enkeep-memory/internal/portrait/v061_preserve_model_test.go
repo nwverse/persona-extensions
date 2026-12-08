@@ -43,7 +43,7 @@ func v061ModelPortrait(t *testing.T, dir string) *Portrait {
 	p.Mode = ModeModel
 	p.GeneratedAt = "2026-11-29T03:30:00Z"
 	p.BasisHash = "model-basis-w48"
-	p.BioOverview = "A platform architect who weighs long-term maintainability and plain written updates."
+	p.BioOverview = "A synth role holder who weighs long-term maintainability and plain written updates."
 	for i := range p.Sections {
 		sec := &p.Sections[i]
 		switch sec.Dimension {
@@ -61,7 +61,7 @@ func v061ModelPortrait(t *testing.T, dir string) *Portrait {
 			}
 		case entry.PortraitDimIdentityStage:
 			sec.Summary = "Polished: leads platform evolution."
-			sec.Claims = []PortraitClaim{v061Claim(sec.Dimension, "pc-i1", "Leads platform architecture work")}
+			sec.Claims = []PortraitClaim{v061Claim(sec.Dimension, "pc-i1", "Holds a synth role")}
 		}
 	}
 	p.Normalize()

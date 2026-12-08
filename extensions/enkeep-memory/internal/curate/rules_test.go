@@ -62,7 +62,7 @@ func TestRuleGate(t *testing.T) {
 		t.Errorf("a repeat joins the rule: %d rules, count %d", len(c.St.S.Rules), r.Count)
 	}
 	// A conversation with no AI in it gives no rule.
-	u3, w3 := jwindow(c, []string{"10:01 Avery: 以后周报都发我", "10:02 我: 好，以后周报都发你，别再问我要了"})
+	u3, w3 := jwindow(c, []string{"10:01 Quasar: 以后周报都发我", "10:02 我: 好，以后周报都发你，别再问我要了"})
 	c.ingestRules(w3, u3, triage.TierOwn, []schema.Rule{rule("周报都发给他不要再问", "global", true, jev(4, "以后周报都发你，别再问我要了"))}, done, run)
 	if c.St.S.Rejections[len(c.St.S.Rejections)-1].Code != ruleNotToAI {
 		t.Errorf("an instruction to a person: %+v", c.St.S.Rejections[len(c.St.S.Rejections)-1])
@@ -80,16 +80,16 @@ func TestRuleGate(t *testing.T) {
 // rules; a decision in the owner's own words is active at once, another person's word still needs a second source.
 func TestFactImpactGate(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	lines := []string{"10:00 Avery: 发布改到周四", "10:01 我: 好，那我周五前把对账模块交给 Blake，不再等测试环境"}
+	lines := []string{"10:00 Quasar: 发布改到周四", "10:01 我: 好，那我周五前把对账模块交给 Nebula，不再等测试环境"}
 	mk := func(claim, kind, impact string, n int, q string) schema.Item {
 		return schema.Item{Claim: claim, Kind: kind, Impact: impact, Moment: "report", Domain: "work", Evidence: []schema.Evidence{{N: n, Quote: q}}, Confidence: "high"}
 	}
 	out := schema.DailyOutput{Facts: []schema.Item{
-		mk("用户周五前把对账模块交给 Blake", "commitment", "周五前汇报时提醒交接对账模块", 4, "周五前把对账模块交给 Blake"),
+		mk("用户周五前把对账模块交给 Nebula", "commitment", "周五前汇报时提醒交接对账模块", 4, "周五前把对账模块交给 Nebula"),
 		mk("他不再等测试环境", "", "", 4, "不再等测试环境"),
 		mk("谁参加了评审会", "status", "无", 4, "周五前把对账模块"),
 	}}
-	run := ingestOneAs(t, c, []string{"Sam"}, lines, out, schema.DailyPrompt)
+	run := ingestOneAs(t, c, []string{"Psi"}, lines, out, schema.DailyPrompt)
 	if run.Counts["rejected"] != 2 || rejected(c, "他不再等测试环境") != factNoImpact || rejected(c, "谁参加了评审会") != factNoImpact {
 		t.Errorf("rejections: %v %v", run.Counts, c.St.S.Rejections)
 	}
@@ -102,7 +102,7 @@ func TestFactImpactGate(t *testing.T) {
 	}
 	// An answer to daily/6 has no kind or impact and is kept as before.
 	c2, _ := newCurator(t, nil, "shadow")
-	run = ingestOneAs(t, c2, []string{"Sam"}, lines, schema.DailyOutput{Facts: []schema.Item{mk("他不再等测试环境", "", "", 4, "不再等测试环境")}}, "daily/6")
+	run = ingestOneAs(t, c2, []string{"Psi"}, lines, schema.DailyOutput{Facts: []schema.Item{mk("他不再等测试环境", "", "", 4, "不再等测试环境")}}, "daily/6")
 	if run.Counts["rejected"] != 0 || len(c2.St.S.Items) != 1 {
 		t.Errorf("daily/6: %v", run.Counts)
 	}
@@ -138,9 +138,9 @@ func TestOwnLegacyRule(t *testing.T) {
 func TestWorldFactsTakeAnyonesWord(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	lines := []string{
-		"10:00 Avery: Atlas 的对账模块现在由 Blake 负责，向 Casey 汇报",
-		"10:01 Avery: 支付网关下周三迁移到新集群，由平台组负责",
-		"10:02 Avery: 我决定把发布挪到周四",
+		"10:00 Quasar: Atlas 的对账模块现在由 Nebula 负责，向 Cygnus 汇报",
+		"10:01 Quasar: 支付网关下周三迁移到新集群，由平台组负责",
+		"10:02 Quasar: 我决定把发布挪到周四",
 		"10:03 助手: Atlas 的发布窗口是周五",
 	}
 	mk := func(claim, kind, about, impact string, n int, q string) schema.Item {
@@ -148,13 +148,13 @@ func TestWorldFactsTakeAnyonesWord(t *testing.T) {
 			Evidence: []schema.Evidence{{N: n, Quote: q}}, Confidence: "high"}
 	}
 	out := schema.DailyOutput{Facts: []schema.Item{
-		mk("Atlas 的对账模块由 Blake 负责，向 Casey 汇报", "role", "Atlas", "问到对账模块找谁时答 Blake", 3, "对账模块现在由 Blake 负责"),
+		mk("Atlas 的对账模块由 Nebula 负责，向 Cygnus 汇报", "role", "Atlas", "问到对账模块找谁时答 Nebula", 3, "对账模块现在由 Nebula 负责"),
 		mk("支付网关下周三迁移到新集群", "status", "支付网关", "问到支付网关时说明下周三迁移", 4, "支付网关下周三迁移到新集群"),
 		mk("发布挪到周四", "decision", "Atlas", "按周四排发布提醒", 5, "我决定把发布挪到周四"),
 		mk("Atlas 的发布窗口是周五", "status", "Atlas", "问到发布窗口时答周五", 6, "Atlas 的发布窗口是周五"),
 	}}
-	run := ingestOneAs(t, c, []string{"Sam"}, lines, out, schema.DailyPrompt)
-	if !kept(c, "Atlas 的对账模块由 Blake 负责，向 Casey 汇报") {
+	run := ingestOneAs(t, c, []string{"Psi"}, lines, out, schema.DailyPrompt)
+	if !kept(c, "Atlas 的对账模块由 Nebula 负责，向 Cygnus 汇报") {
 		t.Errorf("a person's word about a known project is not kept: %v %v", run.Counts, c.St.S.Rejections)
 	}
 	for claim, want := range map[string]string{"支付网关下周三迁移到新集群": verify.NotAboutOwner, "发布挪到周四": verify.NotAboutOwner, "Atlas 的发布窗口是周五": verify.AssistantSource} {

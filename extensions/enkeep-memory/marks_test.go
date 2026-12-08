@@ -27,7 +27,7 @@ func wp14MarkedLevelEntry(id, value string) *entry.Entry {
 		Text: "合成职级条目 " + id, Subject: "self", Predicate: "career.level", Target: value,
 		Status: entry.Stable, Origin: entry.Behavior, First: "2026-11-01", Last: "2026-11-01",
 		Evidence: []entry.Evidence{{
-			Source: entry.SrcChat, Ref: "chats/synth-wp14-mark", Day: "2026-11-01", N: 3,
+			Source: entry.SrcChat, Ref: "chats/synth-suite-a-mark", Day: "2026-11-01", N: 3,
 			Who: entry.WhoSelf, Role: "user", Quote: "合成原话：职级是 " + value,
 		}},
 	}
@@ -35,8 +35,8 @@ func wp14MarkedLevelEntry(id, value string) *entry.Entry {
 
 func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 	a, st := toolApp(t)
-	const id = "i-wp14-mark-level"
-	st.S.Entries[id] = wp14MarkedLevelEntry(id, "P6")
+	const id = "i-suite-a-mark-level"
+	st.S.Entries[id] = wp14MarkedLevelEntry(id, "synth-level-m")
 
 	text, err := call(t, a, "enkeep_mark_wrong", map[string]any{
 		"ids":    []string{id},
@@ -69,11 +69,11 @@ func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 	if ev.Slot != "self|career.level" {
 		t.Fatalf("slot wrong: %q", ev.Slot)
 	}
-	wantFP := settle.Fingerprint("self|career.level", "P6")
+	wantFP := settle.Fingerprint("self|career.level", "synth-level-m")
 	if ev.ValueFP != wantFP {
 		t.Fatalf("ValueFP = %s want %s", ev.ValueFP, wantFP)
 	}
-	if ev.Ref.Ref != "chats/synth-wp14-mark" || ev.Ref.Day != "2026-11-01" || ev.Ref.N != 3 {
+	if ev.Ref.Ref != "chats/synth-suite-a-mark" || ev.Ref.Day != "2026-11-01" || ev.Ref.N != 3 {
 		t.Fatalf("primary coord wrong: %+v", ev.Ref)
 	}
 	if reason := settle.ValidateCorrection(ev); reason != "" {
@@ -83,14 +83,14 @@ func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 	// I-5 replay 1: same slot+value under a reworded/new coordinate hits the
 	// value fingerprint and is dropped at settlement entry.
 	replayValue := settle.Record{
-		ID: "replay-reworded", Slot: "self|career.level", Value: "P6", Kind: entry.KindState,
+		ID: "replay-reworded", Slot: "self|career.level", Value: "synth-level-m", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-replay-new", Day: "2026-12-05", N: 1, Who: entry.WhoSelf, Role: "user"}},
 	}
 	// I-5 replay 2: a different value on the SAME bad evidence coordinate hits
 	// the coordinate double-key.
 	replayCoord := settle.Record{
-		ID: "replay-coord-key", Slot: "self|career.level", Value: "P9", Kind: entry.KindState,
-		Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-wp14-mark", Day: "2026-11-01", N: 3, Who: entry.WhoSelf, Role: "user"}},
+		ID: "replay-coord-key", Slot: "self|career.level", Value: "synth-level-p", Kind: entry.KindState,
+		Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-suite-a-mark", Day: "2026-11-01", N: 3, Who: entry.WhoSelf, Role: "user"}},
 	}
 	d := settle.Settle(settle.Input{
 		Slot:        "self|career.level",
@@ -112,8 +112,8 @@ func TestWP14MarkWrongWritesDoubleKeyTombstoneAndReplayDies(t *testing.T) {
 
 func TestWP14PageMarkRightAppendsUntombstoneAndRevivesKey(t *testing.T) {
 	a, st := toolApp(t)
-	const id = "i-wp14-page-verdict"
-	st.S.Entries[id] = wp14MarkedLevelEntry(id, "P6")
+	const id = "i-suite-a-page-verdict"
+	st.S.Entries[id] = wp14MarkedLevelEntry(id, "synth-level-m")
 	ctx := context.Background()
 
 	// Page check action: mark wrong (idle commit path).
@@ -159,7 +159,7 @@ func TestWP14PageMarkRightAppendsUntombstoneAndRevivesKey(t *testing.T) {
 	// With the untombstone replayed in append order, the old value is no longer
 	// tombstone-dropped (the user reversed the mark).
 	replay := settle.Record{
-		ID: "replay-after-un", Slot: "self|career.level", Value: "P6", Kind: entry.KindState,
+		ID: "replay-after-un", Slot: "self|career.level", Value: "synth-level-m", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-replay-after", Day: "2026-12-05", N: 1, Who: entry.WhoSelf, Role: "user"}},
 	}
 	d := settle.Settle(settle.Input{
@@ -174,7 +174,7 @@ func TestWP14PageMarkRightAppendsUntombstoneAndRevivesKey(t *testing.T) {
 
 func TestWP14MarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
 	a, st := toolApp(t)
-	const id = "i-wp14-plain-rule"
+	const id = "i-suite-a-plain-rule"
 	st.S.Entries[id] = &entry.Entry{
 		ID: id, Facet: entry.Interaction, Grain: entry.Class, Text: "合成普通协作规矩",
 		Status: entry.Stable, Origin: entry.Behavior, Last: "2026-11-08",
@@ -200,16 +200,16 @@ func TestWP14MarkWrongNonSlotEntryWritesNoCorrection(t *testing.T) {
 // untombstone with the same deterministic fallback coordinate and value FP.
 func TestWP14R1MarkWrongSeedWithoutCoordWritesTombstoneAndUntombstone(t *testing.T) {
 	a, st := toolApp(t)
-	const id = "i-wp14-r1-seed-nocoord"
+	const id = "i-suite-a-suite-b-seed-nocoord"
 	seed := &entry.Entry{
 		ID: id, Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable,
 		Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 		MemoryClass: entry.ClassCoreProfile, Type: "fact",
 		Text:    "合成 R1 W0 过渡职级条目（无聊天证据坐标）",
-		Subject: "self", Predicate: "career.level", Target: "P7",
+		Subject: "self", Predicate: "career.level", Target: "synth-level-n",
 		First: "2026-12-01", Last: "2026-12-01",
-		Flags: []string{"seed:enkeep/r1-nocoord", "portrait_dim:identity_stage"},
-		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "r1-nocoord", Kind: "fact", Confirmed: "2026-12-01"},
+		Flags: []string{"seed:enkeep/suite-b-nocoord", "portrait_dim:identity_stage"},
+		Seed:  &entry.SeedInfo{Source: "enkeep", ID: "suite-b-nocoord", Kind: "fact", Confirmed: "2026-12-01"},
 		// Evidence row exists but carries no coordinate (the P1 shape).
 		Evidence: []entry.Evidence{{Source: "seed", Who: entry.WhoSelf, Role: "user",
 			Authority: entry.AuthUserConfirmedSeed, Quote: "合成 seed 原话"}},
@@ -230,7 +230,7 @@ func TestWP14R1MarkWrongSeedWithoutCoordWritesTombstoneAndUntombstone(t *testing
 		t.Fatalf("want 1 tool tombstone, got %+v", events)
 	}
 	tomb := events[0]
-	if tomb.Slot != "self|career.level" || tomb.ValueFP != settle.Fingerprint("self|career.level", "P7") {
+	if tomb.Slot != "self|career.level" || tomb.ValueFP != settle.Fingerprint("self|career.level", "synth-level-n") {
 		t.Fatalf("tombstone slot/fp wrong: %+v", tomb)
 	}
 	if tomb.Ref.Ref != "seed/"+id || tomb.Ref.Day != "2026-12-01" || tomb.Ref.Source != "seed" {

@@ -167,13 +167,13 @@ func TestSelectColdStreamingEqualsFull(t *testing.T) {
 		{Source: entry.SrcAssistant, Ref: "chats/h2", Day: "2026-11-30", N: 2, Who: entry.WhoSelf, Role: "user", Quote: "again do not push unverified"},
 	}
 
-	selfFactCand := synthColdEntry("u-selffact", entry.Persona, entry.Action, "works as systems architect", entry.Candidate, "2026-11-25")
+	selfFactCand := synthColdEntry("u-selffact", entry.Persona, entry.Action, "works in a synth role", entry.Candidate, "2026-11-25")
 	selfFactCand.Type = "role"
 	selfFactCand.Last = "2026-11-25"
 
 	sidecarTarget := synthColdEntry("w-sidecar-keep", entry.Workflow, entry.Action, "old candidate kept by sidecar", entry.Candidate, "2026-08-01")
 	retiredEnt := synthColdEntry("p-retired", entry.People, entry.Action, "retired person fact", entry.Retired, "2026-08-01")
-	retiredEnt.Person = "person:alice"
+	retiredEnt.Person = "person:lazuli"
 	lowSigRecent := synthColdEntry("w-low-recent", entry.Workflow, entry.Action, "low signal recent action", entry.Candidate, "2026-11-29")
 	oldCand := synthColdEntry("w-old-cand", entry.Workflow, entry.Action, "old candidate action", entry.Candidate, "2026-08-05")
 
@@ -251,8 +251,8 @@ func TestRetierStreamingEqualsFullRetierAndRehydrate(t *testing.T) {
 
 		coldPromo := synthColdEntry("i-promo", entry.Interaction, entry.Class, "keep summaries brief", entry.Dormant, "2026-08-01")
 		hotDemote := synthColdEntry("i-demote", entry.Interaction, entry.Class, "older rule becoming dormant", entry.Stable, "2026-08-01")
-		pCold := synthColdEntry("p-longtail", entry.People, entry.Action, "bob prefers written specs", entry.Dormant, "2026-08-01")
-		pCold.Person = "person:bob"
+		pCold := synthColdEntry("p-longtail", entry.People, entry.Action, "rho prefers written specs", entry.Dormant, "2026-08-01")
+		pCold.Person = "person:rho"
 
 		for _, e := range []*entry.Entry{cls, m1, c1, coldPromo, hotDemote, pCold} {
 			st.S.Entries[e.ID] = e

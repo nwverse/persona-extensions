@@ -20,8 +20,8 @@ func synthCorrectionEvent(id, typ string) settle.CorrectionEvent {
 		At:      "2026-12-05T08:00:00Z",
 		Type:    settle.CorrectionType(typ),
 		Slot:    "self|career.level",
-		ValueFP: settle.Fingerprint("self|career.level", "P6"),
-		Quote:   "合成短引文：我的职级是 P6",
+		ValueFP: settle.Fingerprint("self|career.level", "synth-level-m"),
+		Quote:   "合成短引文：纠正陈述",
 		Ref: settle.CorrectionRef{
 			Source: "S1",
 			Ref:    "chats/synth-correction-unit",
@@ -116,7 +116,7 @@ func TestCorrectionsLoadToleratesBadLines(t *testing.T) {
 	}
 	// A second valid event after the bad lines.
 	good2 := synthCorrectionEvent("ct-synth-good-2", string(settle.CorrectionCorrect))
-	good2.NewValue = "P8"
+	good2.NewValue = "synth-level-o"
 	good2Line, err := json.Marshal(good2)
 	if err != nil {
 		t.Fatal(err)

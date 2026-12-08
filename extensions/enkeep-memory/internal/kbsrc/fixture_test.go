@@ -24,9 +24,9 @@ func write(t *testing.T, path, body string) {
 // directory is never written.
 func TestFixtureSingleFileEntities(t *testing.T) {
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, "chats", "lark-dm-1", "meta.json"), `{"id":"lark-dm-1","name":"Alex","kind":"dm","source":"lark"}`)
+	write(t, filepath.Join(dir, "chats", "lark-dm-1", "meta.json"), `{"id":"lark-dm-1","name":"Kappa","kind":"dm","source":"lark"}`)
 	write(t, filepath.Join(dir, "chats", "lark-dm-1", "summary.md"), "a chat summary")
-	write(t, filepath.Join(dir, "chats", "lark-dm-1", "messages", "2026-11-05.md"), "- 10:00 Alex: hi\n- 10:01 我: hello\n")
+	write(t, filepath.Join(dir, "chats", "lark-dm-1", "messages", "2026-11-05.md"), "- 10:00 Kappa: hi\n- 10:01 我: hello\n")
 	write(t, filepath.Join(dir, "chats", "stray.json"), `{"not":"a chat"}`)
 	write(t, filepath.Join(dir, "chats", "no-meta", "messages", "2026-11-05.md"), "- 10:00 A: x\n")
 	write(t, filepath.Join(dir, "docs", "doc-1.json"), `{"id":"doc-1","title":"Design notes","updated_at":"2026-11-05T18:00:00Z","summary":"what the design settles","text":"full text"}`)
