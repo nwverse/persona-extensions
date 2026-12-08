@@ -275,6 +275,15 @@ type Portrait struct {
 	// DeterministicBasisHash is the BasisHash of the deterministic build last merged into a model portrait by
 	// PreserveModel (omitempty; ignored by older readers).
 	DeterministicBasisHash string `json:"deterministic_basis_hash,omitempty"`
+
+	// PreserveGuardrailOrigin retains OriginSpace on GroupGuardrails claims when
+	// built under applicability_merge=on (omitempty; false/absent under off/shadow).
+	PreserveGuardrailOrigin bool `json:"preserve_guardrail_origin,omitempty"`
+
+	// shadowBuilt and shadowOrigins are set by a build under
+	// applicability_merge=shadow for RecordShadowSnapshot; never saved.
+	shadowBuilt   bool
+	shadowOrigins []string
 }
 
 // New initializes an empty 10-dimension Portrait with all canonical sections in fixed order.
@@ -312,7 +321,7 @@ func (p *Portrait) Normalize() {
 			sec.Dimension = spec.Key
 			sec.Group = spec.Group
 			for i := range sec.Claims {
-				enforceClaimInvariants(&sec.Claims[i], spec)
+				enforceClaimInvariantsWithOrigin(&sec.Claims[i], spec, p.PreserveGuardrailOrigin)
 			}
 			byDim[spec.Key] = sec
 		}
@@ -337,13 +346,19 @@ func (p *Portrait) Normalize() {
 }
 
 func enforceClaimInvariants(c *PortraitClaim, spec DimSpec) {
+	enforceClaimInvariantsWithOrigin(c, spec, false)
+}
+
+func enforceClaimInvariantsWithOrigin(c *PortraitClaim, spec DimSpec, preserveGuardrailOrigin bool) {
 	c.Dimension = spec.Key
 	switch spec.Group {
 	case GroupGuardrails:
 		// Pure anti-misread guardrails are exempt from sensitive eviction and carry no sensitive categories.
 		c.GuardrailExempt = true
 		c.Categories = nil
-		c.OriginSpace = ""
+		if !preserveGuardrailOrigin {
+			c.OriginSpace = ""
+		}
 	case GroupGeneral:
 		c.GuardrailExempt = false
 		c.Categories = nil

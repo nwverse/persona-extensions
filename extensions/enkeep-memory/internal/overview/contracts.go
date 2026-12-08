@@ -299,6 +299,9 @@ func syncOpsRunbookEntries(st *store.State, s *State, opsRules []*entry.Entry, c
 // When cutoff is "" and the rule set signature has not changed since the last run (and s already holds contracts or
 // ops runbooks), it skips the model calls. Returns the ids of created or updated patterns.
 func (r *Runner) SyncContracts(ctx context.Context, st *store.State, s *State, run *Run, cutoff, now string) ([]string, error) {
+	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+		return r.syncContractsScoped(ctx, st, s, run, cutoff, now)
+	}
 	rules := contractCandidates(st, cutoff)
 	run.Counts["contract_candidates"] = len(rules)
 	if len(rules) == 0 {
@@ -494,6 +497,9 @@ func applyContractProposals(st *store.State, s *State, local map[string]*entry.E
 		}
 		touched = union(touched, p.ID)
 		run.Counts["contracts_synced"]++
+		if run.shadow != nil && p.Created != now {
+			run.shadow.avoided("extend_contract", p.ID)
+		}
 	}
 	return touched
 }

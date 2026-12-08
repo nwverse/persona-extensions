@@ -1137,6 +1137,7 @@ type tallyLeaf struct {
 	kinds          []string
 	scopes         []entry.Scope
 	scopeDefaulted bool
+	explicitGlobal bool
 	members        []string
 	grain          entry.Grain
 	status         entry.Status
@@ -1150,6 +1151,7 @@ func makeTallyLeaf(e *entry.Entry) *tallyLeaf {
 		kinds:          slices.Clone(e.Kinds),
 		scopes:         slices.Clone(e.Scopes),
 		scopeDefaulted: e.ScopeDefaulted,
+		explicitGlobal: EntryHasExplicitGlobal(e),
 		members:        slices.Clone(e.Members),
 		grain:          e.Grain,
 		status:         e.Status,
@@ -1239,6 +1241,36 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 }
 
 func classNeedsRecountWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.Entry, t Tally) bool {
+	return classNeedsRecountWithLeavesForMode(s, coldLeaves, e, t, ApplicabilityMergeOff, nil)
+}
+
+func classNeedsRecountWithLeavesForMode(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.Entry, t Tally, mode string, shadowCol *curateShadowSettleCollector) bool {
+	var memberParties []ScopeParty
+	var scopes []entry.Scope
+	var defaulted bool
+	computedScopes := false
+	computeScopes := func() {
+		if computedScopes {
+			return
+		}
+		computedScopes = true
+		memberParties = make([]ScopeParty, 0, len(e.Members))
+		for _, id := range e.Members {
+			if m := s.Entries[id]; m != nil {
+				memberParties = append(memberParties, scopePartyOf(m))
+			} else if lf := coldLeaves[id]; lf != nil {
+				memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted, ExplicitGlobal: lf.explicitGlobal})
+			}
+		}
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
+		}
+	}
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+		computeScopes()
+	}
 	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
 		return true
 	}
@@ -1258,15 +1290,7 @@ func classNeedsRecountWithLeaves(s *store.State, coldLeaves map[string]*tallyLea
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	memberParties := make([]ScopeParty, 0, len(e.Members))
-	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil {
-			memberParties = append(memberParties, scopePartyOf(m))
-		} else if lf := coldLeaves[id]; lf != nil {
-			memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted})
-		}
-	}
-	scopes, defaulted := accumulateScopesWithDefaulted(scopePartyOf(e), memberParties...)
+	computeScopes()
 	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
@@ -1310,6 +1334,16 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 	}
 
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
+	mode := c.applicabilityMergeMode()
+	c.noteApplicabilityMergeCoercion(run)
+	var shadowCol *curateShadowSettleCollector
+	if mode == ApplicabilityMergeShadow {
+		runID := ""
+		if run != nil {
+			runID = run.ID
+		}
+		shadowCol = newCurateShadowSettleCollector(runID)
+	}
 
 	// Step 1: discover which cold entry IDs are referenced by any hot or cold Class/Abstract's Members/Counters.
 	wantedIDs := map[string]bool{}
@@ -1394,7 +1428,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			t = tallyWithLeaves(s, coldLeaves, e)
 		}
 		recounted := false
-		if g != entry.Action && classNeedsRecountWithLeaves(s, coldLeaves, e, t) {
+		if g != entry.Action && classNeedsRecountWithLeavesForMode(s, coldLeaves, e, t, mode, shadowCol) {
 			if isCold {
 				store.InternEntry(e)
 				c.St.PutNewEntry(e)
@@ -1402,15 +1436,19 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			}
 			_ = c.St.FaultInClosure([]string{id})
 			e = c.mutateEntry(id)
-			recount(s, e)
+			recountWithMode(s, e, mode)
 			t = tally(s, e)
 			recounted = true
 		}
-		d, ask := Settle(s, e, t, effectiveToday)
+		d, ask := SettleWithMode(s, e, t, effectiveToday, mode)
+		if mode == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedDec, _ := settleScoped(s, e, t, effectiveToday)
+			shadowCol.recordThreshold(e, d, scopedDec)
+		}
 		if g == entry.Abstract && d.Status == entry.Stable && !abstractStableWithLeaves(s, coldLeaves, e) {
 			d = Decision{entry.Candidate, "fewer than two stable member classes"}
 		}
-		if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
+		if mode != ApplicabilityMergeOn && d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 			d = Decision{entry.Candidate, "no impact found by the weekly review"}
 		}
 		if !ask && d.Status == e.Status {
@@ -1536,5 +1574,8 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			return nil
 		})
 		flushHotAbs("")
+	}
+	if mode == ApplicabilityMergeShadow {
+		c.flushShadowRun(run, shadowCol)
 	}
 }
