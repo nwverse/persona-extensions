@@ -58,7 +58,8 @@ type historyRunSeams struct {
 	// recheck; an injected sampler stays pure and never triggers a real GC.
 	MemorySample history.MemorySampler
 	// AfterRound, when set, is invoked (with the round report and error) after a
-	// scheduled runHistoryRound finishes; tests use it to synchronize.
+	// scheduled runHistoryRound finishes and its run guard is cleared; tests use
+	// it to synchronize.
 	AfterRound func(rep *history.ExecReport, err error)
 }
 
@@ -401,13 +402,22 @@ const historyNightKeyLayout = "2006-01-02"
 // runHistoryRound runs one scheduled lane round: a throttled model-free discovery
 // reconciliation first (keeps the queue fresh from kb.changed hints and KB scans),
 // then the executor. It clears the run guard and updates the night call budget.
+// The AfterRound seam runs last, after the guard is cleared, so a caller that
+// waits on it observes the round as fully finished.
 func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
+	seams := a.histSeams
+	var (
+		rep *history.ExecReport
+		err error
+	)
+	if seams != nil && seams.AfterRound != nil {
+		defer func() { seams.AfterRound(rep, err) }()
+	}
 	defer func() {
 		a.histMu.Lock()
 		a.histRunning = false
 		a.histMu.Unlock()
 	}()
-	seams := a.histSeams
 	// Snapshot the lane config for the round-done log (the executor itself
 	// re-reads the same block inside RunHistoryExecute).
 	a.mu.Lock()
@@ -427,7 +437,7 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 		}
 	}
 
-	rep, err := a.RunHistoryExecute(ctx)
+	rep, err = a.RunHistoryExecute(ctx)
 	if err != nil {
 		log.Printf("enkeep-memory history: scheduled execute round: %v", err)
 	} else if rep != nil {
@@ -441,8 +451,5 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 			rep.Mode, rep.Scanned, rep.Planned, rep.Processed, rep.Shadow, rep.Replayed,
 			rep.Archived, rep.DoneMarked, rep.Acked, rep.Yielded, rep.YieldReason,
 			rep.ModelCalls, len(rep.Errors), hl.MemoryYieldMiB)
-	}
-	if seams != nil && seams.AfterRound != nil {
-		seams.AfterRound(rep, err)
 	}
 }
