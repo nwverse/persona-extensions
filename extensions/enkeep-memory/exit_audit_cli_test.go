@@ -319,7 +319,9 @@ func TestExitAuditWireApplicabilitySharedBoundaryAndHardCheck(t *testing.T) {
 	}
 
 	// Append 33 user-grade place exclusions for synth-garden: shared wire boundary
-	// records FoldViolationUserExclusions + NoSendIDs, failing wire_fold_violation.
+	// counts user_exclusions_over_32 + NoSendIDs (zero entry text) WITHOUT failing
+	// the wire_fold_violation hard check (33 user exclusions is a valid user state,
+	// not a fold self-check violation).
 	var evs []settle.ApplicabilityLogEvent
 	for i := 0; i < 33; i++ {
 		evs = append(evs, settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
@@ -337,39 +339,31 @@ func TestExitAuditWireApplicabilitySharedBoundaryAndHardCheck(t *testing.T) {
 	}
 
 	before := snapshotTree(t, dir)
-	repFail, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
+	repOver32, err := runExitAudit(exitAuditOpts{State: dir, Today: "2026-12-07", ResidentBytes: memsrc.ResidentBytes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if after := snapshotTree(t, dir); after != before {
 		t.Fatal("wire audit modified state directory")
 	}
-	if repFail.WireAudit == nil {
+	if repOver32.WireAudit == nil {
 		t.Fatal("expected WireAudit on report")
 	}
-	if repFail.WireAudit.NoSend < 1 || repFail.WireAudit.UserExclusionsOver32 != 1 ||
-		repFail.WireAudit.Violations[settle.FoldViolationUserExclusions] != 1 ||
-		!slices.Contains(repFail.WireAudit.NoSendIDs, "synth-garden") {
-		t.Fatalf("unexpected WireAudit counts: %+v", repFail.WireAudit)
+	if repOver32.WireAudit.NoSend < 1 || repOver32.WireAudit.UserExclusionsOver32 != 1 ||
+		repOver32.WireAudit.NoSendReasons[settle.FoldNoSendUserExclusionsOver32] != 1 ||
+		repOver32.WireAudit.TotalViolations() != 0 ||
+		!slices.Contains(repOver32.WireAudit.NoSendIDs, "synth-garden") ||
+		!slices.Contains(repOver32.WireAudit.UserExclusionsOver32IDs, "synth-garden") {
+		t.Fatalf("unexpected WireAudit counts for 33 user exclusions: %+v", repOver32.WireAudit)
 	}
-	wireJSON, _ := json.Marshal(repFail.WireAudit)
+	wireJSON, _ := json.Marshal(repOver32.WireAudit)
 	if strings.Contains(string(wireJSON), "terracotta herbs") {
 		t.Fatalf("WireAudit JSON must never carry entry text: %s", string(wireJSON))
 	}
-	if repFail.Pass {
-		t.Fatalf("report must fail on non-zero wire_fold_violation: %+v", repFail.Failures)
-	}
-	foundHard := false
-	for _, f := range repFail.Failures {
-		if f.Check == exitaudit.CheckWireFoldViolation && f.Count == 1 {
-			foundHard = true
+	for _, f := range repOver32.Failures {
+		if f.Check == exitaudit.CheckWireFoldViolation {
+			t.Fatalf("33 user exclusions must NOT fail %s: %+v", exitaudit.CheckWireFoldViolation, repOver32.Failures)
 		}
-	}
-	if !foundHard {
-		t.Fatalf("missing %s=1 hard check failure: %+v", exitaudit.CheckWireFoldViolation, repFail.Failures)
-	}
-	if err := exitAuditCmd([]string{"-state", dir, "-today", "2026-12-07", "-resident-bytes", "1400"}); !errors.Is(err, ErrExitAuditFailed) {
-		t.Fatalf("exitAuditCmd must return ErrExitAuditFailed on wire fold violation, got %v", err)
 	}
 }
 

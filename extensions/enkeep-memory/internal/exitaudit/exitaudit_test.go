@@ -770,6 +770,22 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 		t.Fatalf("report JSON missing wire_applicability: %s", string(rawClean))
 	}
 
+	// User exclusions over 32 is a legal NoSendReason, NOT a fold violation, so it passes.
+	inOver32 := base
+	inOver32.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated:               1,
+		Attached:                0,
+		NoSend:                  1,
+		NoSendIDs:               []string{"synth-garden"},
+		NoSendReasons:           map[string]int{settle.FoldNoSendUserExclusionsOver32: 1},
+		UserExclusionsOver32:    1,
+		UserExclusionsOver32IDs: []string{"synth-garden"},
+	}
+	repOver32 := Run(inOver32)
+	if !repOver32.Pass || !hasFailure(repOver32, CheckWireFoldViolation, 0) {
+		t.Fatalf("user_exclusions_over_32 must NOT fail %s: pass=%v failures=%+v", CheckWireFoldViolation, repOver32.Pass, repOver32.Failures)
+	}
+
 	// Non-zero fold self-check violations fail the wire_fold_violation hard check.
 	inFail := base
 	inFail.WireAudit = &memsrc.WireApplicabilityAudit{
@@ -777,7 +793,7 @@ func TestRunWireFoldViolationHardCheck(t *testing.T) {
 		Attached:   0,
 		NoSend:     2,
 		NoSendIDs:  []string{"synth-garden", "synth-shed"},
-		Violations: map[string]int{settle.FoldViolationNarrower: 1, settle.FoldViolationUserExclusions: 1},
+		Violations: map[string]int{settle.FoldViolationNarrower: 1, settle.FoldViolationOffLine: 1},
 	}
 	repFail := Run(inFail)
 	if repFail.Pass || !hasFailure(repFail, CheckWireFoldViolation, 2) {

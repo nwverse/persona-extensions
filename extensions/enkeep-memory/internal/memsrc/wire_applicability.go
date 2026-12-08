@@ -67,12 +67,14 @@ const (
 )
 
 // Wire omission and degradation reason codes recorded on WireApplicabilityAudit.
+// Fold-originated NoSend entries record settle's WireApplicability.NoSendReason
+// verbatim (no_groups, excluded_everywhere, user_exclusions_over_32) without
+// remapping; the WireNoSend* constants below are reserved for wire-boundary
+// omissions and never collide with settle's FoldNoSend* or FoldViolation* keys.
 const (
-	// WireNoSendFold marks an entry omitted whole because settle.FoldForWire set NoSend.
+	// WireNoSendFold is the defensive fallback when settle.FoldForWire sets
+	// NoSend without populating NoSendReason.
 	WireNoSendFold = "fold_no_send"
-	// WireNoSendUserExclusionsOver32 marks an entry omitted whole from wire
-	// delivery because user-grade place exclusions exceed the Hub's 32-item limit.
-	WireNoSendUserExclusionsOver32 = "user_exclusions_over_32"
 	// WireNoSendExcludedWhereBounds marks an entry omitted whole because its where
 	// block failed Hub bounds or system-mapping validation while carrying active
 	// exclusions; degrading where to unstated would silently drop those exclusions.
@@ -586,16 +588,16 @@ func WireEndDateInclusive(raw string) (inclusive string, underflow bool, ok bool
 //
 // Whole-entry omission (NoSend=true, entry not delivered to Hub, counted with
 // entry ID recorded on audit) applies when:
-//   - settle.FoldForWire sets NoSend (for example, all groups excluded everywhere
-//     or user-grade place exclusions exceeding 32), or
+//   - settle.FoldForWire sets NoSend (recording w.NoSendReason verbatim — e.g.
+//     no_groups, excluded_everywhere, user_exclusions_over_32 — and also
+//     counting user_exclusions_over_32 on UserExclusionsOver32/IDs), or
 //   - settle.FoldForWire reports any self-check violation (Violations non-empty;
 //     counted per violation kind with omitted entry ID recorded), or
-//   - defensively at the wire boundary when len(where.Excluded) > 32, or
 //   - subtracting one calendar day from an exclusive end date underflows before
 //     0001-01-01 or the end date is malformed/non-calendar (omitted rather than
 //     widening a time-bounded entry), or
-//   - settle.FoldForWire dropped a non-expressible exclusion (for example, when
-//     the Hub lacks memory_applicability_reincluded), or
+//   - settle.FoldForWire dropped a non-expressible place or user-grade actor
+//     exclusion (exclusion_not_expressible / actor_exclusion_not_expressible), or
 //   - where fails Hub validation or system-mapping validation while carrying
 //     non-empty where.Excluded (handled by the single resolveWireWhereIssue
 //     disposal function so exclusions are never silently swallowed).
@@ -636,24 +638,23 @@ func finalizeFoldedWire(id string, w settle.WireApplicability, opts WireFoldOpti
 		}
 	}
 
-	over32UserExclusions := len(w.Where.Excluded) > wirePlacesMax ||
-		slices.Contains(w.Violations, settle.FoldViolationUserExclusions)
-	if w.NoSend || len(w.Violations) > 0 || over32UserExclusions {
+	if w.NoSend || len(w.Violations) > 0 {
 		if audit != nil {
 			var reasons []string
+			if w.NoSend {
+				reason := strings.TrimSpace(w.NoSendReason)
+				if reason == "" {
+					reason = WireNoSendFold
+				}
+				reasons = append(reasons, reason)
+				if reason == settle.FoldNoSendUserExclusionsOver32 {
+					audit.recordUserExclusionsOver32(id)
+				}
+			}
 			for _, v := range w.Violations {
 				if v != "" && !slices.Contains(reasons, v) {
 					reasons = append(reasons, v)
 				}
-			}
-			if over32UserExclusions {
-				audit.recordUserExclusionsOver32(id)
-				if !slices.Contains(reasons, WireNoSendUserExclusionsOver32) {
-					reasons = append(reasons, WireNoSendUserExclusionsOver32)
-				}
-			}
-			if len(reasons) == 0 {
-				reasons = append(reasons, WireNoSendFold)
 			}
 			audit.recordNoSendReasons(id, reasons...)
 		}
@@ -751,18 +752,13 @@ func resolveWireWhereIssue(entryID string, where *settle.WireWhere, reasons []st
 	hasActiveExclusion := where != nil && len(where.Excluded) > 0
 	if hasActiveExclusion || len(droppedExclusionReasons) > 0 {
 		if audit != nil {
-			over32 := where != nil && len(where.Excluded) > wirePlacesMax
 			var noSendReasons []string
-			if over32 {
-				audit.recordUserExclusionsOver32(entryID)
-				noSendReasons = append(noSendReasons, WireNoSendUserExclusionsOver32)
-			}
 			for _, r := range droppedExclusionReasons {
 				if r != "" && !slices.Contains(noSendReasons, r) {
 					noSendReasons = append(noSendReasons, r)
 				}
 			}
-			if len(reasons) > 0 && !over32 {
+			if len(reasons) > 0 {
 				noSendReasons = append(noSendReasons, WireNoSendExcludedWhereBounds)
 			}
 			if len(noSendReasons) == 0 {
@@ -1193,7 +1189,7 @@ func ValidateWireTripleForHub(where *settle.WireWhere, who *settle.WireWho, when
 			whereReasons = appendUnique(whereReasons, WireDegradePlacesOver32)
 		}
 		if len(where.Excluded) > wirePlacesMax {
-			whereReasons = appendUnique(whereReasons, WireNoSendUserExclusionsOver32)
+			whereReasons = appendUnique(whereReasons, WireDegradeWhereOtherBounds)
 		}
 		if len(where.Reincluded) > wirePlacesMax {
 			whereReasons = appendUnique(whereReasons, WireDegradeReincludedOver32)

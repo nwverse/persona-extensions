@@ -809,8 +809,10 @@ func TestFoldReadingForWireNoSend(t *testing.T) {
 		t.Errorf("NoSend result must leave wire blocks nil: %+v", resExcl)
 	}
 
-	if audit.Evaluated != 2 || audit.NoSend != 2 || audit.Attached != 0 || audit.NoSendReasons[WireNoSendFold] != 2 {
-		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0 NoSendReasons[%s]=2", audit, WireNoSendFold)
+	if audit.Evaluated != 2 || audit.NoSend != 2 || audit.Attached != 0 ||
+		audit.NoSendReasons[settle.FoldNoSendNoGroups] != 1 ||
+		audit.NoSendReasons[settle.FoldNoSendExcludedEverywhere] != 1 {
+		t.Errorf("audit counts = %+v, want Evaluated=2 NoSend=2 Attached=0 no_groups=1 excluded_everywhere=1", audit)
 	}
 	wantIDs := []string{"synth-empty", "e-orchard-excluded-all"}
 	if !reflect.DeepEqual(audit.NoSendIDs, wantIDs) {
@@ -972,8 +974,8 @@ func TestWireBoundaryPerDimensionDegradation(t *testing.T) {
 		if !reflect.DeepEqual(audit.UserExclusionsOver32IDs, []string{e.ID}) {
 			t.Errorf("audit.UserExclusionsOver32IDs = %v, want [%s]", audit.UserExclusionsOver32IDs, e.ID)
 		}
-		if audit.Violations[settle.FoldViolationUserExclusions] != 1 || audit.NoSendReasons[WireNoSendUserExclusionsOver32] != 1 {
-			t.Errorf("expected FoldViolationUserExclusions=1 and NoSendReasons=1, got %+v", audit)
+		if audit.TotalViolations() != 0 || audit.NoSendReasons[settle.FoldNoSendUserExclusionsOver32] != 1 {
+			t.Errorf("expected TotalViolations=0 and NoSendReasons[%s]=1, got %+v", settle.FoldNoSendUserExclusionsOver32, audit)
 		}
 		// Verify HubPageWith with per-entry reader omits ONLY e while keeping valid sibling eKeep.
 		eKeep := synthWireEntry(
@@ -1724,7 +1726,7 @@ func TestWireApplicabilityAuditCloneAndMerge(t *testing.T) {
 		DegradedReasons:         map[string]int{WireDegradeInvalidTaskPlaceID: 1},
 		UnreadableClaims:        map[string]int{entry.ClaimsUnreadableSeen: 1},
 		Inexact:                 map[string]int{settle.FoldInexactExternalInner: 2},
-		Violations:              map[string]int{settle.FoldViolationUserExclusions: 1},
+		Violations:              map[string]int{settle.FoldViolationNarrower: 1},
 	}
 	cp := a.Clone()
 	cp.Inexact[settle.FoldInexactExternalInner] = 99
@@ -2409,19 +2411,22 @@ func TestWireWhereExclusionSafetyAndViolationOmission(t *testing.T) {
 			t.Fatalf("violation audit summary mismatch: %+v", audit)
 		}
 
-		// Negative control: pure non-exclusion Inexact still emits and counts in Inexact.
+		// Negative control: pure non-exclusion Inexact (including distinct cite_node_without_space
+		// and same_name_project_in_two_spaces) still emits and counts each reason separately.
 		resInexact := finalizeFoldedWire("e-inexact-ok", settle.WireApplicability{
 			Where:   settle.WireWhere{Mode: settle.WireModeLimited, Places: []settle.WirePlace{{Kind: settle.WirePlaceSystem, ID: "legacy-platform"}}},
 			Who:     settle.WireWho{Mode: settle.WireModeUnstated},
 			When:    settle.WireWhen{Mode: settle.WireModeUnstated},
-			Inexact: []string{settle.FoldInexactExternalInner, settle.FoldInexactWider},
+			Inexact: []string{settle.FoldInexactExternalInner, settle.FoldInexactWider, settle.FoldInexactCiteNodeWithoutSpace, settle.FoldInexactSameNameProject},
 		}, WireFoldOptions{Now: now}, &audit)
 		if resInexact.NoSend || resInexact.Where == nil {
 			t.Fatalf("pure non-exclusion Inexact must still emit, got %+v", resInexact)
 		}
 		if audit.Attached != 1 || audit.NoSend != 3 ||
 			audit.Inexact[settle.FoldInexactExternalInner] != 1 ||
-			audit.Inexact[settle.FoldInexactWider] != 1 {
+			audit.Inexact[settle.FoldInexactWider] != 1 ||
+			audit.Inexact[settle.FoldInexactCiteNodeWithoutSpace] != 1 ||
+			audit.Inexact[settle.FoldInexactSameNameProject] != 1 {
 			t.Fatalf("unexpected audit after inexact control: %+v", audit)
 		}
 	})

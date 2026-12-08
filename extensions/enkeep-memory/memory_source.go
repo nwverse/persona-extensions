@@ -726,6 +726,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
+	auditEpoch := a.wireAuditEpoch.Load()
 	active, reincluded := a.wireApplicabilityFlags()
 	p.WireApplicability = active
 	p.WireHubReincluded = reincluded
@@ -753,7 +754,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	res, counts, err := memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
 	if err == nil && active && counts.WireAudit != nil {
-		a.recordWireApplicabilityAudit(snap.Seq, wireApplicabilityPoolKey(p), counts.WireAudit)
+		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(p), counts.WireAudit)
 	}
 	return res, counts, err
 }
@@ -775,6 +776,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
+	auditEpoch := a.wireAuditEpoch.Load()
 	active, reincluded := a.wireApplicabilityFlags()
 	wp := memsrc.Params{
 		Contribution:      memorySourceID,
@@ -792,7 +794,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	}
 	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
 	if err == nil && active && counts.WireAudit != nil {
-		a.recordWireApplicabilityAudit(snap.Seq, wireApplicabilityPoolKey(wp), counts.WireAudit)
+		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(wp), counts.WireAudit)
 	}
 }
 
@@ -935,9 +937,11 @@ type wirePoolAuditRecord struct {
 }
 
 // wireAuditBoard is an immutable per-snapshot map of pool audits stored behind
-// app.wireAudit (atomic.Pointer) so concurrent pools never overwrite each other
-// and stale older snapshots never overwrite newer snapshots.
+// app.wireAudit (atomic.Pointer) so concurrent pools never overwrite each other,
+// stale older snapshots or pre-invalidation in-flight reads never overwrite
+// newer boards, and readers always receive deep-copied immutable values.
 type wireAuditBoard struct {
+	epoch   uint64
 	snapSeq uint64
 	pools   map[string]wirePoolAuditRecord
 }
@@ -956,25 +960,58 @@ func (a *app) clearWireApplicabilityAudit() {
 	if a == nil {
 		return
 	}
-	a.wireAudit.Store(nil)
+	ep := a.wireAuditEpoch.Add(1)
+	var liveSeq uint64
+	if a.c != nil && a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil {
+			liveSeq = snap.Seq
+		}
+	}
+	for {
+		cur := a.wireAudit.Load()
+		if cur != nil && ep < cur.epoch {
+			return
+		}
+		seq := liveSeq
+		if cur != nil && cur.snapSeq > seq {
+			seq = cur.snapSeq
+		}
+		next := &wireAuditBoard{
+			epoch:   ep,
+			snapSeq: seq,
+			pools:   nil,
+		}
+		if a.wireAudit.CompareAndSwap(cur, next) {
+			return
+		}
+	}
 }
 
-// recordWireApplicabilityAudit publishes audit for (snapSeq, poolKey) via a
-// lock-free CAS loop. Older snapshots (snapSeq < current) are ignored so
-// concurrent stale reads can never overwrite newer snapshot counts, while
-// distinct pools on the same snapshot coexist side-by-side without oscillating.
-func (a *app) recordWireApplicabilityAudit(snapSeq uint64, poolKey string, audit *memsrc.WireApplicabilityAudit) {
+// recordWireApplicabilityAudit publishes audit for (epoch, snapSeq, poolKey) via
+// a lock-free CAS loop. Older epochs (pre-invalidation/config-toggle reads) and
+// older snapshots (snapSeq < current) are strictly rejected so concurrent stale
+// writes can never overwrite newer snapshot counts or resurrect cleared boards,
+// while distinct pools on the same snapshot coexist side-by-side.
+func (a *app) recordWireApplicabilityAudit(epoch, snapSeq uint64, poolKey string, audit *memsrc.WireApplicabilityAudit) {
 	if a == nil || audit == nil {
+		return
+	}
+	if epoch < a.wireAuditEpoch.Load() {
 		return
 	}
 	cp := audit.Clone()
 	for {
 		cur := a.wireAudit.Load()
-		if cur != nil && snapSeq < cur.snapSeq {
-			return
+		if cur != nil {
+			if epoch < cur.epoch {
+				return
+			}
+			if epoch == cur.epoch && snapSeq < cur.snapSeq {
+				return
+			}
 		}
 		var nextPools map[string]wirePoolAuditRecord
-		if cur != nil && cur.snapSeq == snapSeq {
+		if cur != nil && cur.epoch == epoch && cur.snapSeq == snapSeq && len(cur.pools) > 0 {
 			nextPools = make(map[string]wirePoolAuditRecord, len(cur.pools)+1)
 			for k, v := range cur.pools {
 				nextPools[k] = v
@@ -988,6 +1025,7 @@ func (a *app) recordWireApplicabilityAudit(snapSeq uint64, poolKey string, audit
 			Audit:       cp,
 		}
 		next := &wireAuditBoard{
+			epoch:   epoch,
 			snapSeq: snapSeq,
 			pools:   nextPools,
 		}

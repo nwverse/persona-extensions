@@ -498,7 +498,7 @@ func TestAppWireApplicabilityCapabilityGatingPerEntryExclusionsAndStatus(t *test
 	auditCapOnly := aCapOnly.latestWireApplicabilityAudit()
 	if auditCapOnly == nil || auditCapOnly.Evaluated != 3 || auditCapOnly.Attached != 1 || auditCapOnly.NoSend != 2 ||
 		auditCapOnly.NoSendReasons[memsrc.WireNoSendExclusionNotExpressible] != 1 ||
-		auditCapOnly.NoSendReasons[memsrc.WireNoSendUserExclusionsOver32] != 1 {
+		auditCapOnly.NoSendReasons[settle.FoldNoSendUserExclusionsOver32] != 1 {
 		t.Fatalf("unexpected cap-only audit: %+v", auditCapOnly)
 	}
 
@@ -922,10 +922,28 @@ func TestAppWireApplicabilityAuditTracksPoolsSeparatelyAndMonotonicSnapshots(t *
 		t.Fatalf("expected snapshot=2 with 1 pool Evaluated=5, got seq=%d pools=%+v", seq2, pools2)
 	}
 
-	// A stale late write from snapshot 1 must NOT overwrite snapshot 2.
-	a.recordWireApplicabilityAudit(1, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 999, Attached: 999})
+	// A stale late write from snapshot 1 (same epoch) must NOT overwrite snapshot 2.
+	curEpoch := a.wireAuditEpoch.Load()
+	a.recordWireApplicabilityAudit(curEpoch, 1, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 999, Attached: 999})
 	seqAfter, poolsAfter := a.latestWireApplicabilityPoolAudits()
 	if seqAfter != 2 || len(poolsAfter) != 1 || poolsAfter[0].Audit.Evaluated != 5 {
 		t.Fatalf("stale snapshot=1 write clobbered snapshot=2: seq=%d pools=%+v", seqAfter, poolsAfter)
+	}
+
+	// Mutating returned pool audits must NOT affect the stored immutable board.
+	poolsAfter[0].Audit.Evaluated = 777
+	poolsAfter[0].Audit.NoSendIDs = append(poolsAfter[0].Audit.NoSendIDs, "mutated-id")
+	if latest := a.latestWireApplicabilityAudit(); latest == nil || latest.Evaluated != 5 || len(latest.NoSendIDs) != 0 {
+		t.Fatalf("mutating reader copy affected stored board: %+v", latest)
+	}
+
+	// Clearing the board bumps the epoch so a pre-invalidation in-flight write cannot resurrect it.
+	a.clearWireApplicabilityAudit()
+	if latest := a.latestWireApplicabilityAudit(); latest != nil {
+		t.Fatalf("expected nil latest audit after clear, got %+v", latest)
+	}
+	a.recordWireApplicabilityAudit(curEpoch, 2, "standard/legacy/4096B", &memsrc.WireApplicabilityAudit{Evaluated: 5, Attached: 5})
+	if latest := a.latestWireApplicabilityAudit(); latest != nil {
+		t.Fatalf("stale pre-clear epoch write resurrected cleared board: %+v", latest)
 	}
 }
