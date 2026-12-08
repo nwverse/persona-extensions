@@ -433,6 +433,10 @@ type State struct {
 	// ModelPause: the model could not be called for a day's pass; the day is kept to run again and passes wait
 	// until NextTry. Cleared by the next pass that reaches the model.
 	ModelPause *ModelPause `json:"model_pause,omitempty"`
+	// ClaimsReread records (unit, day) tokens whose per-group claims were already forgotten during an
+	// in-progress authoritative re-read round (round key -> sorted "<unit>@<day>" tokens). Cleared when
+	// the round finishes so quiescent state.json omits it.
+	ClaimsReread map[string][]string `json:"claims_reread,omitempty"`
 
 	// quotes resolves externalized entry.Evidence.QuoteRef on demand from quotes-v3.jsonl (never serialized).
 	quotes *QuoteSidecar

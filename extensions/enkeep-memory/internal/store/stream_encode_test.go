@@ -153,6 +153,7 @@ func buildFullSyntheticState() *State {
 		MergeGroupSigs: map[string]string{"judgement:deploy": "sig-abc"},
 		Backfill:       &Backfill{From: "2026-11-01", To: "2026-11-28", Next: "2026-11-28", Started: "2026-11-01T00:00:00Z"},
 		ModelPause:     &ModelPause{Since: "2026-11-28T01:00:00Z", Reason: "busy", Day: "2026-11-28", Fails: 1, NextTry: "2026-11-28T02:00:00Z", What: "held"},
+		ClaimsReread:   map[string][]string{"daily:2026-11-28:daily/21:r1": {"chats/garden-club@2026-11-28"}},
 	}
 }
 

@@ -525,6 +525,9 @@ func encodeStateStreaming(bw *bufio.Writer, s *State) error {
 	if err := writePtrField(e, &comma, "model_pause", s.ModelPause, true); err != nil {
 		return err
 	}
+	if err := writeMapField(e, &comma, "claims_reread", s.ClaimsReread, true); err != nil {
+		return err
+	}
 
 	if err := bw.WriteByte('}'); err != nil {
 		return err
