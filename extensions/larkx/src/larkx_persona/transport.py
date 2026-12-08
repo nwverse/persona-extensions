@@ -37,7 +37,7 @@ def _text(p):
 
 def _option(c, p):
     target = p.get("target")
-    if not isinstance(target, str) or not target or len(target) > 256 or target != target.strip() or any(ord(x) < 32 for x in target):
+    if not isinstance(target, str) or not target or len(target) > 256 or target != target.strip() or any(ord(x) < 32 for x in target) or (target.isnumeric() and not re.fullmatch(r"[1-9][0-9]*", target)):
         raise RpcError("An exact recipient or conversation id is required.", "invalid_params")
     if p.get("reply_to") or p.get("reply_in_thread"):
         raise RpcError("Quoted and thread replies are not supported by this transport.", "cannot_send")
@@ -47,14 +47,16 @@ def _option(c, p):
     info = c.backend.outbound_chat(target)
     scope = info.get("scope")
     dispatch = target
-    if scope == "unknown" and target.isdigit() and hasattr(c.backend, "outbound_user_dm"):
+    if scope == "unknown" and re.fullmatch(r"[1-9][0-9]*", target) and hasattr(c.backend, "outbound_user_dm"):
         # A delegated recipient may be a user id. CheckP2PChatsExistByUser is
         # read-only; never create a chat or infer one from message history.
         dispatch = c.backend.outbound_user_dm(target)
         if not dispatch or dispatch == target:
-            raise RpcError("No existing direct conversation could be verified for this recipient.", "cannot_send")
+            raise RpcError("The target is not a visible conversation and no existing direct conversation could be verified for this recipient.", "cannot_send")
         info = c.backend.outbound_chat(dispatch)
         scope = info.get("scope")
+        if scope == "owner_dm" and (not hasattr(c.backend, "outbound_dm_matches") or not c.backend.outbound_dm_matches(dispatch, target)):
+            raise RpcError("The resolved direct conversation does not contain the exact recipient and the signed-in account.", "cannot_send")
     if scope not in ("owner_dm", "group"):
         raise RpcError("The destination could not be verified as an existing direct or group conversation.", "cannot_send")
     if dispatch != target and scope != "owner_dm":
