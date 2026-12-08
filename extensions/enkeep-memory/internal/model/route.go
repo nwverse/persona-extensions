@@ -872,7 +872,11 @@ func (s *Stats) RecordMissingPriorRaw(now time.Time, n int) {
 			delete(s.c.Days, k)
 		}
 	}
-	s.save()
+	if s.path != "" {
+		if b, err := json.MarshalIndent(&s.c, "", " "); err == nil {
+			_ = writeFile(s.path, b)
+		}
+	}
 }
 
 // Snapshot is a copy of the counts, safe to read while calls go on.
