@@ -1,5 +1,13 @@
 # enkeep-memory changelog
 
+## 0.7.14
+
+- **Per-group claims write, forget, history-era purge, and rollback recovery.**
+  - Write per-sighting grouped applicability claims (`Entry.Claims`) on `Observe`, `Merge`, seeds, confirmation proposals, and live-delta drain while keeping existing exit, recall, and retirement readers unchanged; keep `Entry.Count` monotonically non-decreasing across source forgetting, evidence trimming, migration, and history-era purging (except member-backed `Behavior` `Class` entries).
+  - Enforce the authoritative day re-read forget-then-insert contract across hot and cold entries with multi-part partial-refusal and mid-unit model-unavailable rollback (`ClaimsReread`, `ClaimsRereadBackups`), and align seed direct-user standing in `internal/settle/applicability_claims.go`.
+  - Track monotonic live-delta epoch watermarks (`ForgetEpoch`, `ForgottenSources`, `AuthoritativeReadEpochs`) with two-phase quiescent cleanup so concurrent `RunFast` passes never block behind cold-tier re-tiering and pure hot-state writes never re-tier or mix loaded cold tiers.
+  - Add `claims-written.marker`-gated startup rollback recovery from event logs, `history-purge` guards for pending live-delta and active reread backups, `Entry.Claims` string interning, and `memprof -mode claims` for offline heap measurement.
+
 ## 0.7.13
 
 - Fix a data race between config hot-reload and concurrent readers.

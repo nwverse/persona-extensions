@@ -311,3 +311,7 @@ For days explicitly queued with `enkeep_rerun` (`force: true`), Stage 2 replays 
 ## Concurrent config reads
 
 Since 0.7.13, configuration reads across the app and `internal/curate` serialize against `UpdateConfig` hot-reloads through a single leaf-locked snapshot accessor (`Curator.Config` / `Curator.UpdateConfig`), eliminating data races without changing configuration semantics or external behavior.
+
+## Per-group claims persistence and rollback recovery
+
+Since 0.7.14, curation passes record per-sighting applicability claims (`Entry.Claims`) alongside existing entry fields during observation, merge, seed sync, proposal confirmation, and live-delta drain, while keeping all exit, recall, and retirement readers unchanged. Authoritative day re-reads forget and replace `(unit, day)` claim slices with rollback protection for partial model refusals and mid-unit model interruptions; source forgetting and `history-purge` remove matching claim units without lowering standalone `Entry.Count`, and quiescent commit cleanup clears transient epoch watermarks in a second hot-only save phase so concurrent fast-path passes never block behind cold-tier re-tiering. If a state directory is temporarily rolled back to an older binary that strips `claims`, startup detects `claims-written.marker` and reconstructs hot-entry claims from the event log with conservative legacy fallback when older archives have rotated. Offline heap footprint can be inspected on a copied state directory via `enkeep-memory memprof -state-dir <dir> -mode claims`.
