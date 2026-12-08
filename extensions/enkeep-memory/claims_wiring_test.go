@@ -783,14 +783,14 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	assertTripleJSON(
 		"synth-wa-global",
 		byID[eGlobal.ID],
-		`{"mode":"any","excluded":[{"kind":"project","id":"project-compost"}]}`,
+		`{"mode":"any","excluded":[{"kind":"project","id":"project-compost","name":"project-compost"}]}`,
 		`{"mode":"unstated"}`,
 		`{"mode":"limited","start":"2026-12-01","end":{"date":"2026-12-19"}}`,
 	)
 	assertTripleJSON(
 		"synth-wa-proj",
 		byID[eProj.ID],
-		`{"mode":"limited","places":[{"kind":"project","id":"project-greenhouse"}]}`,
+		`{"mode":"limited","places":[{"kind":"project","id":"project-greenhouse","name":"project-greenhouse"}]}`,
 		`{"mode":"unstated"}`,
 		`{"mode":"unstated"}`,
 	)
@@ -823,7 +823,7 @@ func TestMemoryEntriesWireApplicabilityRequiresAllThreeGates(t *testing.T) {
 	assertTripleJSON(
 		"synth-wa-global-after-append",
 		byID2[eGlobal.ID],
-		`{"mode":"any","excluded":[{"kind":"project","id":"project-compost"},{"kind":"project","id":"project-shed"}]}`,
+		`{"mode":"any","excluded":[{"kind":"project","id":"project-compost","name":"project-compost"},{"kind":"project","id":"project-shed","name":"project-shed"}]}`,
 		`{"mode":"unstated"}`,
 		`{"mode":"limited","start":"2026-12-01","end":{"date":"2026-12-19"}}`,
 	)
