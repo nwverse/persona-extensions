@@ -655,9 +655,9 @@ type Store struct {
 	coldDirty  map[string]bool
 	lastRetier *ColdRetierReport
 
-	// ColdRetierHook, when set (primarily for tests), runs inside retierLocked and
-	// retierStreamingLocked right before writing cold segments so tests can observe
-	// or pause cold-tier re-tiering deterministically.
+	// ColdRetierHook runs inside retierLocked and retierStreamingLocked right before writing
+	// cold segments so tests can observe or pause cold-tier re-tiering deterministically.
+	// For tests only; callers must only set or clear this field when no commit or re-tier is in flight.
 	ColdRetierHook func()
 	retierCount    atomic.Int64
 	stateSaveCount atomic.Int64

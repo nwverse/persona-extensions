@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1840,6 +1841,12 @@ func TestClaimsTwoPhaseColdTierDailyClearsTablesWithoutSecondRetier(t *testing.T
 		strings.Contains(string(rawAfter), `"forgotten_sources"`) {
 		t.Fatalf("state.json after cold-tier daily round still contains epoch or backup tables")
 	}
+	if strings.Contains(string(rawAfter), coldSeed.ID) {
+		t.Fatalf("state.json after Phase 2 must not contain cold entry ID %s", coldSeed.ID)
+	}
+	if !strings.Contains(string(rawAfter), hotSeed.ID) {
+		t.Fatalf("state.json after Phase 2 missing hot entry ID %s", hotSeed.ID)
+	}
 
 	// Hot/cold partition must stay intact when loaded back.
 	full, err := store.Load(filepath.Join(c.St.Dir, "state.json"))
@@ -1995,9 +2002,17 @@ func TestClaimsTwoPhaseFastPathRunsConcurrentlyDuringColdRetier(t *testing.T) {
 
 	inRetier := make(chan struct{})
 	releaseRetier := make(chan struct{})
-	var retierOnce sync.Once
+	var (
+		retierOnce            sync.Once
+		betweenPhasesRan      atomic.Bool
+		betweenPhasesAtRetier atomic.Bool
+	)
+	c.BetweenCommitPhasesHook = func() {
+		betweenPhasesRan.Store(true)
+	}
 	st.ColdRetierHook = func() {
 		retierOnce.Do(func() {
+			betweenPhasesAtRetier.Store(betweenPhasesRan.Load())
 			close(inRetier)
 			<-releaseRetier
 		})
@@ -2048,6 +2063,12 @@ func TestClaimsTwoPhaseFastPathRunsConcurrentlyDuringColdRetier(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunDaily timed out after releasing retier")
+	}
+	if betweenPhasesAtRetier.Load() {
+		t.Fatal("BetweenCommitPhasesHook had already run before ColdRetierHook paused Phase 1")
+	}
+	if !betweenPhasesRan.Load() {
+		t.Fatal("BetweenCommitPhasesHook did not run after Phase 1 cold-tier retier finished")
 	}
 
 	// Next commit drains the fast-path event and clears the epoch table.
@@ -2181,9 +2202,26 @@ func TestClaimsTwoPhaseFastInFlightThroughPhase2CommitsAndClearsOnNextCommit(t *
 			err error
 		}
 		fastDone := make(chan fastRes, 1)
-		var retierOnce sync.Once
+		var (
+			retierOnce  sync.Once
+			fastStarted atomic.Bool
+			releaseOnce sync.Once
+		)
+		releaseFast := func() {
+			releaseOnce.Do(func() { close(releaseFastModel) })
+		}
+		defer func() {
+			releaseFast()
+			if fastStarted.Load() {
+				select {
+				case <-fastDone:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}()
 		st.ColdRetierHook = func() {
 			retierOnce.Do(func() {
+				fastStarted.Store(true)
 				go func() {
 					n, ferr := c.RunFast(context.Background())
 					fastDone <- fastRes{n: n, err: ferr}
@@ -2193,25 +2231,23 @@ func TestClaimsTwoPhaseFastInFlightThroughPhase2CommitsAndClearsOnNextCommit(t *
 		}
 
 		if _, err := c.RunDaily(context.Background(), dailyDay, false); err != nil {
-			close(releaseFastModel)
 			t.Fatalf("RunDaily: %v", err)
 		}
 		// Phase 2 TryLock failed because RunFast held fastMu -> table MUST remain on disk!
 		rawContended, err := os.ReadFile(filepath.Join(dir, "state.json"))
 		if err != nil {
-			close(releaseFastModel)
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(rawContended), `"authoritative_read_epochs"`) {
-			close(releaseFastModel)
 			t.Fatal("Phase 2 should have retained authoritative_read_epochs while RunFast held fastMu")
 		}
 
 		// Release RunFast: it appends its observation, releases fastMu, and its tryDrainFastRun
 		// commits the fast write + clears the epoch table via Phase 2.
-		close(releaseFastModel)
+		releaseFast()
 		select {
 		case res := <-fastDone:
+			fastStarted.Store(false)
 			if res.err != nil || res.n != 1 {
 				t.Fatalf("RunFast after release: n=%d err=%v", res.n, res.err)
 			}
@@ -2647,5 +2683,127 @@ func TestClaimsTwoPhaseForgetSourcesPersistsInPhase1AndClearsInPhase2WithoutSeco
 	}
 	if len(c.St.S.ForgottenSources) != 0 || c.St.S.ForgetEpoch != 2 {
 		t.Fatalf("zero-hit ForgetSources Phase 2 state: forgotten=%+v epoch=%d", c.St.S.ForgottenSources, c.St.S.ForgetEpoch)
+	}
+}
+
+func TestClaimsTwoPhaseForgetSourcesPhase2SaveFailureRollsBackAllFourMaps(t *testing.T) {
+	c, _ := newCurator(t, &stub.Model{}, "shadow")
+	c.Live = &Live{}
+	var logs []string
+	c.Logf = func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+
+	// Seed surviving and target-source entries, then run a contended daily pass so
+	// AuthoritativeReadEpochs is legitimately published and persisted before ForgetSources.
+	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
+	c.St.Lock()
+	keepID := c.Observe(synthGardenObsEntry("check seed tray drainage before watering", "chats/library-keep", "2026-11-03", sc, false, nil), "r1")
+	dropID := c.Observe(synthGardenObsEntry("prune orchard branches before frost", "chats/orchard-drop", "2026-11-03", sc, false, nil), "r2")
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatal(err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	c.fastMu.Lock()
+	_, err := c.RunDaily(context.Background(), "2026-11-03", false)
+	c.fastMu.Unlock()
+	if err != nil {
+		t.Fatalf("contended RunDaily: %v", err)
+	}
+	epDaily := c.St.S.ForgetEpoch
+	if epDaily == 0 || len(c.St.S.AuthoritativeReadEpochs) == 0 {
+		t.Fatalf("expected published AuthoritativeReadEpochs after contended daily pass, got epoch=%d map=%+v",
+			epDaily, c.St.S.AuthoritativeReadEpochs)
+	}
+	if snap := c.Live.Snapshot(); snap == nil || snap.State == nil || len(snap.State.AuthoritativeReadEpochs) == 0 {
+		t.Fatal("expected AuthoritativeReadEpochs published on Live snapshot prior to ForgetSources")
+	}
+
+	// Inject Phase 2 save failure on ForgetSources(["orchard"]):
+	// Phase 1 must commit the forget + ForgottenSources + ForgetEpoch, Phase 2 must roll back
+	// all four maps (persisted and in-memory), and ForgetSources must still return success.
+	c.Phase2SaveHook = func() error {
+		return errors.New("simulated forget phase 2 write error")
+	}
+	removed, err := c.ForgetSources([]string{"orchard"})
+	if err != nil {
+		t.Fatalf("ForgetSources must still succeed when Phase 2 save fails, got: %v", err)
+	}
+	if removed == 0 {
+		t.Fatal("expected ForgetSources(orchard) to remove orchard entry")
+	}
+	epForget := c.St.S.ForgetEpoch
+	if epForget <= epDaily {
+		t.Fatalf("ForgetEpoch did not advance in ForgetSources Phase 1: daily=%d forget=%d", epDaily, epForget)
+	}
+	if c.St.S.ForgottenSources["orchard"] != epForget {
+		t.Fatalf("persisted ForgottenSources not rolled back: %+v", c.St.S.ForgottenSources)
+	}
+	if len(c.St.S.AuthoritativeReadEpochs) == 0 {
+		t.Fatal("persisted AuthoritativeReadEpochs not rolled back")
+	}
+	c.forgetMu.Lock()
+	memForgotten := c.forgottenEpoch["orchard"]
+	memAuthLen := len(c.authReadEpoch)
+	c.forgetMu.Unlock()
+	if memForgotten != epForget || memAuthLen == 0 {
+		t.Fatalf("in-memory mirrors not rolled back: forgotten=%d authLen=%d", memForgotten, memAuthLen)
+	}
+
+	// Verify disk state.json reflects Phase 1 commit: orchard entry removed, keep entry intact,
+	// and both epoch tables + ForgetEpoch still persisted on disk.
+	diskState, err := store.Load(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatalf("store.Load after Phase 2 failure: %v", err)
+	}
+	if diskState.Entries[dropID] != nil {
+		t.Fatal("forgotten orchard entry still present on disk after Phase 1 commit")
+	}
+	if diskState.Entries[keepID] == nil {
+		t.Fatal("surviving library entry missing on disk")
+	}
+	if diskState.ForgetEpoch != epForget || diskState.ForgottenSources["orchard"] != epForget || len(diskState.AuthoritativeReadEpochs) == 0 {
+		t.Fatalf("disk state.json missing Phase 1 forget/epoch tables: epoch=%d forgotten=%+v auth=%+v",
+			diskState.ForgetEpoch, diskState.ForgottenSources, diskState.AuthoritativeReadEpochs)
+	}
+	logged := false
+	for _, line := range logs {
+		if strings.Contains(line, "claims epoch cleanup save failed") {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Fatalf("expected sanitized Phase 2 failure log line, got %v", logs)
+	}
+
+	// Once Phase 2 save recovers, the next quiescent commit clears all four maps and disk tables.
+	c.Phase2SaveHook = nil
+	if committed, err := c.TryDrainLiveDelta(); err != nil || !committed {
+		t.Fatalf("TryDrainLiveDelta after forget Phase 2 recovery: committed=%v err=%v", committed, err)
+	}
+	if len(c.St.S.ForgottenSources) != 0 || len(c.St.S.AuthoritativeReadEpochs) != 0 {
+		t.Fatalf("persisted tables not cleared after recovery: forgotten=%+v auth=%+v",
+			c.St.S.ForgottenSources, c.St.S.AuthoritativeReadEpochs)
+	}
+	c.forgetMu.Lock()
+	remMem := len(c.forgottenEpoch) + len(c.authReadEpoch)
+	c.forgetMu.Unlock()
+	if remMem != 0 {
+		t.Fatalf("in-memory mirrors not cleared after recovery: rem=%d", remMem)
+	}
+	if c.St.S.ForgetEpoch != epForget {
+		t.Fatalf("ForgetEpoch regressed after recovery: got %d, want %d", c.St.S.ForgetEpoch, epForget)
+	}
+	rawCleared, err := os.ReadFile(filepath.Join(c.St.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawCleared), `"forgotten_sources"`) ||
+		strings.Contains(string(rawCleared), `"authoritative_read_epochs"`) ||
+		strings.Contains(string(rawCleared), "orchard") {
+		t.Fatalf("state.json after recovery still contains epoch tables or forgotten source")
 	}
 }
