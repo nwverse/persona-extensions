@@ -29,7 +29,7 @@ from larkx_persona.connector import (  # noqa: E402
     mention_request,
     normalize_retention_days,
 )
-from larkx_persona.real import normalize  # noqa: E402
+from larkx_persona.real import SendRejectedError, normalize  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -913,6 +913,39 @@ class ConnectorTest(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.c.inbox_reply({"thread": "c1", "text": "好", "client_id": "k1"})
         self.assertEqual(self.backend.sent, [])
+
+    def test_explicit_send_rejection_reports_reason_and_releases_dedup_key(self):
+        self.sign_in()
+        self.backend.send_error = SendRejectedError(code=230001, message="topic flag required")
+        args = {"chat": "c1", "text": "新话题"}
+        with self.assertRaises(RpcError) as e:
+            self.c.actions_do({"name": "larkx_send", "args": args, "request_id": "r_rej"})
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("code=230001", e.exception.message)
+        self.assertIn("topic flag required", e.exception.message)
+        self.assertIn("没有发出", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("action:r_rej"))
+
+        # Once the rejection cause is fixed, the same request_id is not stuck and can succeed.
+        self.backend.send_error = None
+        self.assertEqual(
+            self.c.actions_do({"name": "larkx_send", "args": args, "request_id": "r_rej"}),
+            {"text": "已发出（m_new）。"},
+        )
+        self.assertEqual(self.backend.sent, [("c1", "新话题", None)])
+
+        # Same for inbox_reply: explicit rejection releases client_id so a retry succeeds.
+        self.backend.send_error = SendRejectedError(code=4002, message="muted in group")
+        with self.assertRaises(RpcError) as e:
+            self.c.inbox_reply({"thread": "c1", "text": "回复", "client_id": "k_rej"})
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("code=4002", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("reply:k_rej"))
+        self.backend.send_error = None
+        self.assertEqual(self.c.inbox_reply({"thread": "c1", "text": "回复", "client_id": "k_rej"}), {})
+        self.assertEqual(len(self.backend.sent), 2)
 
     def test_a_reply_goes_out_once_per_client_id(self):
         self.sign_in()

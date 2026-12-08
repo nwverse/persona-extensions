@@ -11,7 +11,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from larkx_persona.connector import Connector
 from larkx_persona.main import Plugin
-from larkx_persona.real import RealBackend
+from larkx_persona.real import RealBackend, SendRejectedError
 from larkx_persona.store import Store
 from test_connector import Backend, Hub, message
 
@@ -163,6 +163,7 @@ class TransportTest(unittest.TestCase):
     def test_real_backend_protocol_path_uses_read_only_metadata_then_one_send(self):
         backend = RealBackend("", "", "test")
         backend._client = mock.Mock()
+        backend._client.is_thread_chat.return_value = False
         backend._client.get_chat_info.return_value = {"id": "6001", "type": "P2P", "name": "Example"}
         backend._client.send_msg.return_value = "remote_fixture_message"
         self.c.backend = backend
@@ -172,6 +173,17 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(self.c.outbound_send(req)["outcome"], "already_delivered")
         backend._client.send_msg.assert_called_once_with(self.p["text"], "6001", root_id=None)
         backend._client.create_chat.assert_not_called()
+
+    def test_explicit_send_rejection_returns_refused_and_releases_claim(self):
+        req = self.request()
+        self.backend.send_error = SendRejectedError(code=230001, message="topic required")
+        res = self.c.outbound_send(req)
+        self.assertEqual(res["outcome"], "refused")
+        self.assertIn("code=230001", res["reason"])
+        self.assertIn("topic required", res["reason"])
+        self.backend.send_error = None
+        self.assertEqual(self.c.outbound_send(req), {"outcome": "sent", "message_ref": "m_new"})
+        self.assertEqual(len(self.backend.sent), 1)
 
     def test_unknown_survives_restart_without_resend(self):
         req = self.request()

@@ -965,9 +965,17 @@ const (
 	// unstated group, a non-counting group sharing the single where block,
 	// or a bare seed origin with no representable wire place).
 	FoldInexactCiteDiffers = "fold_cite_differs_at_some_session"
+	// FoldInexactCiteNodeWithoutSpace: an unstated provenance citation node
+	// for a space-qualified project or task is sent on the wire without its
+	// space coordinate, so a hypothetical same-name project or task in another
+	// space would also suppress the citation tail on the wire (distinct from
+	// FoldInexactSameNameProject, which reports carry/hide widening or two
+	// spaces sharing one project name in the reading).
+	FoldInexactCiteNodeWithoutSpace = "cite_node_without_space"
 )
 
-// Hard self-check violations: the fold must never produce these.
+// Hard self-check violations: the fold must never produce these (always empty
+// when the fold is correct).
 const (
 	FoldViolationOffLine       = "limited_place_off_every_limited_line"
 	FoldViolationReadingDirect = "reading_exclusion_where_direct_group_carries"
@@ -976,10 +984,22 @@ const (
 	// folded citation-tail decision disagrees with the per-group reading with
 	// no structural wire limitation to account for it.
 	FoldViolationCiteMismatch = "fold_cite_mismatch_at_some_session"
-	// FoldViolationUserExclusions: the user-grade exclusions alone exceed the
-	// Hub's 32. They are never cut; the list is sent whole and the wiring
-	// decides (an unexpressible result, not a silent truncation).
-	FoldViolationUserExclusions = "user_exclusions_over_32"
+)
+
+// Reasons WireApplicability.NoSend is set (always non-empty when NoSend is
+// true, empty when NoSend is false). These are valid omission outcomes, not
+// self-check violations.
+const (
+	// FoldNoSendNoGroups: the reading has no groups to fold.
+	FoldNoSendNoGroups = "no_groups"
+	// FoldNoSendExcludedEverywhere: every group in the reading is excluded
+	// everywhere (in place or in actor, with no widening), leaving no live
+	// group to carry.
+	FoldNoSendExcludedEverywhere = "excluded_everywhere"
+	// FoldNoSendUserExclusionsOver32: the user-grade exclusions alone exceed
+	// the Hub's 32-node cap. They are never cut; foldForWire omits the entry
+	// with wire blocks and sidecars cleared.
+	FoldNoSendUserExclusionsOver32 = "user_exclusions_over_32"
 )
 
 // WirePlace is one node of the Hub place line.
@@ -1030,6 +1050,14 @@ type WireDeadline struct {
 	When  WireWhen
 }
 
+// WireReincludeParent records which surviving entries of Where.Excluded a
+// surviving entry of Where.Reincluded reopens (sidecar metadata, never sent on
+// the wire).
+type WireReincludeParent struct {
+	Node     WirePlace
+	Excluded []WirePlace
+}
+
 // WireApplicability is the folded block plus the fold's own audit.
 type WireApplicability struct {
 	Where WireWhere `json:"where"`
@@ -1039,15 +1067,31 @@ type WireApplicability struct {
 	Deadlines []WireDeadline `json:"-"`
 	// Inexact lists why the fold differs from the per-group reading somewhere.
 	Inexact []string `json:"-"`
-	// Violations lists hard self-check failures (always empty when correct)
-	// and the unexpressible result FoldViolationUserExclusions.
+	// Violations lists hard self-check failures (always empty when the fold is
+	// correct). Omission reasons such as over-32 user exclusions are reported
+	// via NoSend and NoSendReason, never Violations.
 	Violations []string `json:"-"`
-	// NoSend is set when no group can be carried anywhere (none at all, or
-	// every group excluded everywhere): the entry is not sent. The blocks are
-	// left empty; a "limited with no places" block is never produced.
+	// NoSend is set when the entry is not sent on the wire and all wire blocks
+	// and sidecars are left empty. NoSendReason gives the exact cause
+	// (FoldNoSend*) whenever NoSend is true, and is empty when NoSend is false.
 	NoSend bool `json:"-"`
-	// readingExcluded are the excluded nodes that came from reading-grade events.
-	readingExcluded []WirePlace
+	// NoSendReason identifies why NoSend is true (one of the FoldNoSend*
+	// constants), or "" when NoSend is false. Never serialized on the wire.
+	NoSendReason string `json:"-"`
+	// ReadingExcluded lists the surviving nodes in Where.Excluded that came
+	// solely from reading-grade exclusions (sorted canonically). Every other
+	// node in Where.Excluded is user-grade. Never serialized on the wire.
+	ReadingExcluded []WirePlace `json:"-"`
+	// ReadingReincluded lists the surviving nodes in Where.Reincluded that
+	// came solely from reading-grade widenings (sorted canonically). Every
+	// other node in Where.Reincluded has a user-grade widening. Never
+	// serialized on the wire.
+	ReadingReincluded []WirePlace `json:"-"`
+	// ReincludedParents maps each surviving node in Where.Reincluded to the
+	// surviving parent nodes in Where.Excluded that it reopens (ordered like
+	// Where.Reincluded, with Excluded sorted canonically). Never serialized on
+	// the wire.
+	ReincludedParents []WireReincludeParent `json:"-"`
 }
 
 func wireSystemID(sys string) string {
@@ -1265,12 +1309,34 @@ func hasViolation(w WireApplicability, reason string) bool {
 
 func foldForWire(r ClaimsReading, corrections []ClaimsCorrection, now string, hubReincluded bool) WireApplicability {
 	var w WireApplicability
+	if len(r.Groups) == 0 {
+		w.NoSend = true
+		w.NoSendReason = FoldNoSendNoGroups
+		return w
+	}
 	live := claimLiveGroups(r)
 	if len(live.Groups) == 0 {
 		w.NoSend = true
+		w.NoSendReason = FoldNoSendExcludedEverywhere
 		return w
 	}
 	foldWhere(&w, live, corrections, hubReincluded)
+	if w.NoSend {
+		// More than 32 user-grade exclusions cannot be expressed without
+		// dropping user-stated exclusions or downgrading to unstated: omit the
+		// entry from wire delivery with wire blocks and sidecars cleared
+		// (Violations remains empty: this is not a self-check failure).
+		w.Where = WireWhere{}
+		w.Who = WireWho{}
+		w.When = WireWhen{}
+		w.Deadlines = nil
+		w.ReadingExcluded = nil
+		w.ReadingReincluded = nil
+		w.ReincludedParents = nil
+		sort.Strings(w.Inexact)
+		sort.Strings(w.Violations)
+		return w
+	}
 	foldWho(&w, live, corrections)
 	foldWhen(&w, live, corrections, now)
 	claimsFoldSelfCheck(&w, r, corrections, now)
@@ -1449,14 +1515,32 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 	all := replayApplicabilityCorrections(allEvents(corrections))
 	out := newWireNodeSet()
 	re := newWireNodeSet()
-	var lifted []WirePlace              // exclusions sent only because of reincluded
-	belowOf := map[string][]WirePlace{} // exclusion -> the reincluded nodes under it
-	if user.placeExcludeAll && len(user.placeWidened) == 0 {
-		out.add(WirePlace{Kind: WirePlaceSystem, ID: HubSystemPersona}, "")
+	type belowEntry struct {
+		node WirePlace
+		user bool
 	}
-	widened := make([]Place, 0, len(all.placeWidened))
-	for _, rec := range all.placeWidened {
-		widened = append(widened, rec.place)
+	var lifted []WirePlace               // exclusions sent only because of reincluded
+	belowOf := map[string][]belowEntry{} // exclusion key -> reincluded nodes under it
+	userExclKeys := map[string]bool{}    // wire keys owned by user-grade exclusions
+	readingExcl := newWireNodeSet()
+	if user.placeExcludeAll && len(user.placeWidened) == 0 {
+		root := WirePlace{Kind: WirePlaceSystem, ID: HubSystemPersona}
+		out.add(root, "")
+		userExclKeys[wirePlaceKey(root)] = true
+	}
+	type widenedEntry struct {
+		place Place
+		user  bool
+	}
+	widenedKeys := make([]string, 0, len(all.placeWidened))
+	for k := range all.placeWidened {
+		widenedKeys = append(widenedKeys, k)
+	}
+	sort.Strings(widenedKeys)
+	widened := make([]widenedEntry, 0, len(widenedKeys))
+	for _, k := range widenedKeys {
+		_, isUser := user.placeWidened[k]
+		widened = append(widened, widenedEntry{place: all.placeWidened[k].place, user: isUser})
 	}
 	addExcl := func(p Place) (WirePlace, bool) {
 		sys := normCoord(p.System)
@@ -1469,18 +1553,18 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 			return WirePlace{}, false
 		}
 		xn := explicitPlaceNode(p)
-		var below []WirePlace
+		var below []belowEntry
 		for _, y := range widened {
-			if placeCompare(xn, explicitPlaceNode(y)) != placeRelAncestor {
+			if placeCompare(xn, explicitPlaceNode(y.place)) != placeRelAncestor {
 				continue
 			}
-			yn, ok := wireFinest(y)
-			if !ok || (normCoord(y.System) != SystemPersona && !wirePlaceEmptyBelowSystem(y)) {
+			yn, ok := wireFinest(y.place)
+			if !ok || (normCoord(y.place.System) != SystemPersona && !wirePlaceEmptyBelowSystem(y.place)) {
 				// A reopened node the wire cannot name: the exclusion cannot go.
 				addInexact(w, FoldInexactExclusionDrop)
 				return WirePlace{}, false
 			}
-			below = append(below, yn)
+			below = append(below, belowEntry{node: yn, user: y.user})
 		}
 		if len(below) > 0 && !hubReincluded {
 			addInexact(w, FoldInexactExclusionDrop)
@@ -1489,7 +1573,7 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 		n, _ := wireFinest(p)
 		out.add(n, "")
 		for _, y := range below {
-			re.add(y, "")
+			re.add(y.node, "")
 		}
 		belowOf[wirePlaceKey(n)] = append(belowOf[wirePlaceKey(n)], below...)
 		if len(below) > 0 {
@@ -1498,7 +1582,9 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 		return n, true
 	}
 	for _, k := range sortedPlaceKeys(user.placeExcluded) {
-		addExcl(user.placeExcluded[k])
+		if n, ok := addExcl(user.placeExcluded[k]); ok {
+			userExclKeys[wirePlaceKey(n)] = true
+		}
 	}
 	for _, k := range sortedPlaceKeys(all.placeExcluded) {
 		if _, isUser := user.placeExcluded[k]; isUser {
@@ -1507,8 +1593,8 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 		p := all.placeExcluded[k]
 		switch claimDirectCarryAt(r, p) {
 		case directCarryNone:
-			if n, ok := addExcl(p); ok {
-				w.readingExcluded = append(w.readingExcluded, n)
+			if n, ok := addExcl(p); ok && !userExclKeys[wirePlaceKey(n)] {
+				readingExcl.add(n, "")
 			}
 		case directCarryBelow:
 			addInexact(w, FoldInexactReadingBelow)
@@ -1516,39 +1602,85 @@ func foldExcluded(w *WireApplicability, r ClaimsReading, corrections []ClaimsCor
 	}
 	excl, _ := out.sorted(0)
 	excl = sortWirePlaces(excl)
+	readingList, _ := readingExcl.sorted(0)
+	readingList = sortWirePlaces(readingList)
 	reincluded, _ := re.sorted(0)
 	if len(reincluded) > wireMaxPlaces {
 		// Never cut the list: drop the exclusions that needed it instead.
 		addInexact(w, FoldInexactExclusionDrop)
 		excl = dropWirePlaces(excl, lifted)
-		w.readingExcluded = dropWirePlaces(w.readingExcluded, lifted)
+		readingList = dropWirePlaces(readingList, lifted)
 		reincluded = nil
 	}
 	if len(excl) > wireMaxPlaces {
 		// Over the Hub's 32: reading-grade exclusions go first,
 		// the finest first; user-grade ones are never cut.
-		addInexact(w, FoldInexactTooManyExcluded)
-		reading := sortWirePlaces(append([]WirePlace{}, w.readingExcluded...))
 		var drop []WirePlace
-		for i := len(reading) - 1; i >= 0 && len(excl)-len(drop) > wireMaxPlaces; i-- {
-			drop = append(drop, reading[i])
+		for i := len(readingList) - 1; i >= 0 && len(excl)-len(drop) > wireMaxPlaces; i-- {
+			drop = append(drop, readingList[i])
 		}
-		excl = dropWirePlaces(excl, drop)
-		w.readingExcluded = dropWirePlaces(w.readingExcluded, drop)
+		if len(drop) > 0 {
+			addInexact(w, FoldInexactTooManyExcluded)
+			excl = dropWirePlaces(excl, drop)
+			readingList = dropWirePlaces(readingList, drop)
+		}
 		if len(excl) > wireMaxPlaces {
-			addViolation(w, FoldViolationUserExclusions)
+			w.NoSend = true
+			w.NoSendReason = FoldNoSendUserExclusionsOver32
+			return nil, nil
 		}
-		// A reincluded node whose exclusion was dropped has nothing to
-		// reopen: the Hub must not get an orphan.
-		if len(reincluded) > 0 {
-			keep := newWireNodeSet()
-			for _, x := range excl {
-				for _, y := range belowOf[wirePlaceKey(x)] {
-					keep.add(y, "")
+	}
+	// Derive surviving reincluded nodes, their grade, and their surviving
+	// parent exclusions directly from excl and belowOf so every sidecar field
+	// stays consistent with Where.Excluded and Where.Reincluded after any cap
+	// drops (no orphan reincluded nodes or dropped parents).
+	if len(reincluded) > 0 {
+		// Preserve each reincluded node's canonical WirePlace (including Name)
+		// from re so rebuilding from excl does not depend on excl sort order.
+		reByKey := make(map[string]WirePlace, len(reincluded))
+		for _, n := range reincluded {
+			reByKey[wirePlaceKey(n)] = n
+		}
+		keep := newWireNodeSet()
+		userReinc := map[string]bool{}
+		parentsOf := map[string]*wireNodeSet{}
+		for _, x := range excl {
+			for _, y := range belowOf[wirePlaceKey(x)] {
+				yk := wirePlaceKey(y.node)
+				node := y.node
+				if canon, ok := reByKey[yk]; ok {
+					node = canon
 				}
+				keep.add(node, "")
+				if y.user {
+					userReinc[yk] = true
+				}
+				ps := parentsOf[yk]
+				if ps == nil {
+					ps = newWireNodeSet()
+					parentsOf[yk] = ps
+				}
+				ps.add(x, "")
 			}
-			reincluded, _ = keep.sorted(0)
 		}
+		reincluded, _ = keep.sorted(0)
+		if len(reincluded) > 0 {
+			w.ReincludedParents = make([]WireReincludeParent, 0, len(reincluded))
+			for _, rn := range reincluded {
+				rk := wirePlaceKey(rn)
+				if !userReinc[rk] {
+					w.ReadingReincluded = append(w.ReadingReincluded, rn)
+				}
+				ps, _ := parentsOf[rk].sorted(0)
+				w.ReincludedParents = append(w.ReincludedParents, WireReincludeParent{
+					Node:     rn,
+					Excluded: sortWirePlaces(ps),
+				})
+			}
+		}
+	}
+	if len(readingList) > 0 {
+		w.ReadingExcluded = readingList
 	}
 	if len(reincluded) == 0 {
 		reincluded = nil
@@ -2532,7 +2664,7 @@ func claimMissingCiteInexact(w *WireApplicability, r, live ClaimsReading, facts 
 		fNoSpace := f
 		fNoSpace.Place.Space = ""
 		if resNoSpace := MatchClaims(r, fNoSpace); resNoSpace.Shown && !resNoSpace.Cite {
-			return FoldInexactSameNameProject, true
+			return FoldInexactCiteNodeWithoutSpace, true
 		}
 	}
 	if sys := normCoord(p.System); sys != SystemPersona && w.Where.Mode == WireModeUnstated &&
@@ -2672,7 +2804,7 @@ func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []Cl
 			}
 		}
 	}
-	for _, n := range w.readingExcluded {
+	for _, n := range w.ReadingExcluded {
 		if claimDirectCarryAt(live, wireNodePlace(n)) != directCarryNone {
 			addViolation(w, FoldViolationReadingDirect)
 		}
