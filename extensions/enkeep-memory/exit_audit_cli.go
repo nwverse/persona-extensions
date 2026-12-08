@@ -22,13 +22,10 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitaudit"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	exits "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/people"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -145,7 +142,7 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	} else {
 		stPath = filepath.Join(o.State, "state.json")
 	}
-	var stats *exitaudit.LineStats
+	var stats *exitline.AuditStats
 	if strings.TrimSpace(o.LineStats) != "" {
 		if stats, err = loadExitAuditLineStats(o.LineStats); err != nil {
 			return nil, err
@@ -167,10 +164,11 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if lang == "" {
 		lang = "zh-Hans"
 	}
-	extras, err := exitAuditExtras(st, dir, today, lang)
+	src, err := loadOfflineExitSources(dir)
 	if err != nil {
 		return nil, err
 	}
+	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
 	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{AsOfDay: today, AllocMode: mode})
 
 	log, issues, err := store.LoadApplicabilityCorrections(dir)
@@ -207,56 +205,6 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		NotSeen:   exitAuditNotSeen,
 	})
 	return &rep, nil
-}
-
-// exitAuditExtras assembles the per-turn compile's extras as exit-gate does
-// (overview exits, ledger rules, the portrait and focus people). Temporary
-// copy: to be shared with exit-gate.
-func exitAuditExtras(st *store.State, dir, today, lang string) ([]memsrc.Extra, error) {
-	ovHolder, err := overview.Open(dir)
-	if err != nil {
-		return nil, fmt.Errorf("open overview: %w", err)
-	}
-	ov := ovHolder.Snapshot()
-	ledState, err := ledger.LoadState(dir)
-	if err != nil {
-		return nil, fmt.Errorf("load ledger: %w", err)
-	}
-	ptExisting, err := portrait.LoadExisting(dir)
-	if err != nil {
-		return nil, fmt.Errorf("load portrait: %w", err)
-	}
-	pol := ledger.DefaultPolicy()
-	extras := overview.Exits(ov)
-	var carrier memsrc.Extra
-	if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
-		carrier.LedgerItems = items
-	}
-	if ptExisting != nil {
-		pv := ptExisting.ExportView()
-		if pv.BioOverview != "" || len(pv.Claims) > 0 {
-			carrier.Portrait = &pv
-		}
-	}
-	if len(st.Contacts) > 0 && entry.On(st.Switches, entry.K14People) {
-		peopleIn := people.Input{
-			Entries:       st.Entries,
-			Contacts:      st.Contacts,
-			Merges:        st.PersonMerges,
-			GraphMerges:   graph.PersonMergesFromGraph(st),
-			Switches:      st.Switches,
-			Rhythm:        st.Rhythm,
-			QuoteOf:       st.QuoteOf,
-			Today:         today,
-			ColdForPerson: st.ColdEntriesForPerson,
-			ColdEntryByID: st.ColdEntryByID,
-		}
-		carrier.PersonPortraits = exportPersonPortraitsWithIndex(people.NewCardIndex(peopleIn), people.DefaultFocusLimit, lang, true)
-	}
-	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
-		extras = append(extras, carrier)
-	}
-	return extras, nil
 }
 
 // exitAuditFiles are the exit files a compile would write now (Preview:
@@ -394,14 +342,14 @@ func exitAuditLines(cands []memsrc.Candidate, entries map[string]*entry.Entry) [
 
 // loadExitAuditLineStats reads the line formatter's counts. A bare null,
 // unknown fields, negative counts and trailing data are refused.
-func loadExitAuditLineStats(path string) (*exitaudit.LineStats, error) {
+func loadExitAuditLineStats(path string) (*exitline.AuditStats, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read line stats: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	var p *exitaudit.LineStats
+	var p *exitline.AuditStats
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("decode line stats: %w", err)
 	}

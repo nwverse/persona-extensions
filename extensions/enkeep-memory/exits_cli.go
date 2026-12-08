@@ -157,53 +157,16 @@ func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) 
 		lang = "en"
 	}
 
-	ovHolder, err := overview.Open(dir)
+	src, err := loadOfflineExitSources(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open overview: %w", err)
+		return nil, err
 	}
-	ov := ovHolder.Snapshot()
-	ledState, err := ledger.LoadState(dir)
-	if err != nil {
-		return nil, fmt.Errorf("load ledger: %w", err)
-	}
-	ptExisting, err := portrait.LoadExisting(dir)
-	if err != nil {
-		return nil, fmt.Errorf("load portrait: %w", err)
-	}
+	ov, ledState := src.Overview, src.Ledger
 
 	// Assemble the core15 compilation extras exactly as the offline review
 	// bundle does (the service path additionally merges the Hub rulebook cache
 	// and shared tombstones; the gate audits the extension-local projection).
-	pol := ledger.DefaultPolicy()
-	extras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
-	var carrier memsrc.Extra
-	if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
-		carrier.LedgerItems = items
-	}
-	if ptExisting != nil {
-		pv := ptExisting.ExportView()
-		if pv.BioOverview != "" || len(pv.Claims) > 0 {
-			carrier.Portrait = &pv
-		}
-	}
-	if len(st.Contacts) > 0 && entry.On(st.Switches, entry.K14People) {
-		peopleIn := people.Input{
-			Entries:       st.Entries,
-			Contacts:      st.Contacts,
-			Merges:        st.PersonMerges,
-			GraphMerges:   graph.PersonMergesFromGraph(st),
-			Switches:      st.Switches,
-			Rhythm:        st.Rhythm,
-			QuoteOf:       st.QuoteOf,
-			Today:         today,
-			ColdForPerson: st.ColdEntriesForPerson,
-			ColdEntryByID: st.ColdEntryByID,
-		}
-		carrier.PersonPortraits = exportPersonPortraitsWithIndex(people.NewCardIndex(peopleIn), people.DefaultFocusLimit, lang, true)
-	}
-	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
-		extras = append(extras, carrier)
-	}
+	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
 
 	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
 		AllocMode: memsrc.StandingProfileCore15,
@@ -447,43 +410,10 @@ func generateReviewBundle(stateDir, outDir, lang string, residentBytes int, toda
 	if err != nil {
 		return nil, fmt.Errorf("load portrait: %w", err)
 	}
-	peopleIn := people.Input{
-		Entries:       st.Entries,
-		Contacts:      st.Contacts,
-		Merges:        st.PersonMerges,
-		GraphMerges:   graph.PersonMergesFromGraph(st),
-		Switches:      st.Switches,
-		Rhythm:        st.Rhythm,
-		QuoteOf:       st.QuoteOf,
-		Today:         today,
-		ColdForPerson: st.ColdEntriesForPerson,
-		ColdEntryByID: st.ColdEntryByID,
-	}
-	cardIdx := people.NewCardIndex(peopleIn)
-	var ppExports []entry.PersonPortraitExport
-	if len(st.Contacts) > 0 && entry.On(st.Switches, entry.K14People) {
-		ppExports = exportPersonPortraitsWithIndex(cardIdx, people.DefaultFocusLimit, lang, true)
-	}
+	cardIdx := people.NewCardIndex(offlinePeopleInput(st, today))
+	ppExports := offlinePersonPortraits(st, cardIdx, today, lang)
 
-	v05Extras := overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
-	{
-		var carrier memsrc.Extra
-		if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
-			carrier.LedgerItems = items
-		}
-		if ptExisting != nil {
-			pv := ptExisting.ExportView()
-			if pv.BioOverview != "" || len(pv.Claims) > 0 {
-				carrier.Portrait = &pv
-			}
-		}
-		if len(ppExports) > 0 {
-			carrier.PersonPortraits = ppExports
-		}
-		if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
-			v05Extras = append(v05Extras, carrier)
-		}
-	}
+	v05Extras := offlineExitExtras(st, offlineExitSources{Overview: ov, Ledger: ledState, Portrait: ptExisting}, ppExports, today, pol)
 
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return nil, err
@@ -1053,18 +983,7 @@ func renderEntitiesV04(st *store.State, cardIdx *people.CardIndex, today string,
 	b.WriteString("## 核心联系人档案抽检（前 20 位）\n\n")
 	ranked := people.Ranked(st.Contacts)
 	if cardIdx == nil {
-		cardIdx = people.NewCardIndex(people.Input{
-			Entries:       st.Entries,
-			Contacts:      st.Contacts,
-			Merges:        st.PersonMerges,
-			GraphMerges:   graph.PersonMergesFromGraph(st),
-			Switches:      st.Switches,
-			Rhythm:        st.Rhythm,
-			QuoteOf:       st.QuoteOf,
-			Today:         today,
-			ColdForPerson: st.ColdEntriesForPerson,
-			ColdEntryByID: st.ColdEntryByID,
-		})
+		cardIdx = people.NewCardIndex(offlinePeopleInput(st, today))
 	}
 	seenKey := map[string]bool{}
 	shown := 0

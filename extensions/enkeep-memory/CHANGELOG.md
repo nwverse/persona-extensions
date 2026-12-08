@@ -1,5 +1,14 @@
 # enkeep-memory changelog
 
+## 0.7.16
+
+- **Read-only exit audit (`enkeep-memory exit-audit`).**
+  - Audit every exit line against the applicability readings through `settle.ReadEntryClaims` / `settle.ReadClaimsMembers` and `settle.MatchClaims`, reading entries with members by the claims contract and listing apart where the exits read them differently today; count dangling references, expired lines, dropped conditions and unchecked lines; measure the per-turn set against its room.
+  - Replay the user-grade applicability corrections still in force (after revocations and later opposite answers) by dimension, with probes for a bare system and for "everywhere", and report regressions with no model call.
+  - Add a read-only export `Preview` returning the files a compile would write with each line's entry id; compile output is unchanged.
+  - Assemble the per-turn extras for `exit-gate`, `exit-audit` and the review bundle through one shared offline function; take line-formatting counts as the shared formatter's `AuditStats`.
+  - Nothing in the state directory is written; no setting, prompt version or ruleset version changes.
+
 ## 0.7.15
 
 - **Unified exit-line formatting behind an internal switch (default off).**

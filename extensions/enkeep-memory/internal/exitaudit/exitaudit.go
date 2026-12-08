@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
@@ -42,24 +43,6 @@ type Exit struct {
 	QuoteList bool
 }
 
-// LineStats are the unified line formatter's counts for the exits (whole
-// lines left out over budget, tails cut or dropped). The field names are the
-// formatter's own, so its counts can be passed in as they are, in Go or as
-// JSON; the audit only reports them.
-type LineStats struct {
-	Total             int
-	Emitted           int
-	OverBudgetDropped int
-	Hidden            int
-	EmptyDropped      int
-	TailTrimmed       int
-	TailDropped       int
-	MergedGroups      int
-	MergedItems       int
-	FallbackCount     int
-	DroppedIDs        []string
-}
-
 // Input is everything one audit reads.
 type Input struct {
 	// Today is the as-of day (YYYY-MM-DD) every session is read at.
@@ -79,8 +62,10 @@ type Input struct {
 	// GroupOf maps an entry id to its same-text group key; nil means every
 	// entry is its own group.
 	GroupOf func(string) string
-	// LineStats are the line formatter's counts, nil when not provided.
-	LineStats *LineStats
+	// LineStats are the shared line formatter's own counts (whole lines left
+	// out over budget, tails cut or dropped), nil when not provided. The audit
+	// only reports them.
+	LineStats *exitline.AuditStats
 	// Skipped are exits that could not be built to be read; each counts as
 	// one unchecked line.
 	Skipped []Skipped
@@ -150,8 +135,8 @@ type Report struct {
 	Regression RegressionReport `json:"regression"`
 	// LineStats are reported as given; LineStatsProvided is false when the
 	// caller had none.
-	LineStatsProvided bool       `json:"line_stats_provided"`
-	LineStats         *LineStats `json:"line_stats"`
+	LineStatsProvided bool                 `json:"line_stats_provided"`
+	LineStats         *exitline.AuditStats `json:"line_stats"`
 }
 
 // Failure is one hard check that is not at zero.

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
@@ -717,7 +718,7 @@ func TestVerdictReadsOnlyTheAnswersDimension(t *testing.T) {
 func TestRunIsDeterministicAndPassesLineStats(t *testing.T) {
 	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
 	library := synthEntry("synth-library", "Return library books on Fridays.")
-	stats := &LineStats{Total: 3, Emitted: 2, OverBudgetDropped: 1, TailTrimmed: 1, DroppedIDs: []string{"synth-kitchen"}}
+	stats := &exitline.AuditStats{Total: 3, Emitted: 2, OverBudgetDropped: 1, TailTrimmed: 1, DroppedIDs: []string{"synth-kitchen"}}
 	in := Input{
 		Today:     auditToday,
 		Entries:   entriesOf(garden, library),
