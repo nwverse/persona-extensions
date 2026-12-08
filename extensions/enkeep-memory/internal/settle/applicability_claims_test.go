@@ -1770,7 +1770,7 @@ func TestWireCiteRules(t *testing.T) {
 		want bool
 	}{
 		{"same project", sessProject("project-greenhouse", now15), false},
-		{"inner whitespace match", sessProject("Project  Greenhouse", now15), false},
+		{"case-insensitive match", sessProject("Project-Greenhouse", now15), false},
 		{"task under same project", sessAt(Place{System: SystemPersona, Project: "project-greenhouse", Task: "agents/synth-water"}, ActorWorker, now15), false},
 		{"sibling project", sessProject("project-pantry", now15), true},
 		{"main conversation", sessMain(now15), true},
@@ -1782,6 +1782,18 @@ func TestWireCiteRules(t *testing.T) {
 		if got := WireCite(projWire, tc.f); got != tc.want {
 			t.Fatalf("%s: WireCite = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+
+	spaceProjWire := WireApplicability{
+		Where: WireWhere{Mode: WireModeUnstated, Places: []WirePlace{{Kind: WirePlaceProject, ID: "project greenhouse"}}},
+		Who:   WireWho{Mode: WireModeAny},
+		When:  WireWhen{Mode: WireModeAny},
+	}
+	if WireCite(spaceProjWire, sessProject("Project  Greenhouse", now15)) {
+		t.Fatal("inner whitespace must collapse when suppressing citation tail")
+	}
+	if !WireCite(spaceProjWire, sessProject("project-greenhouse", now15)) {
+		t.Fatal("different punctuation must still request a citation tail")
 	}
 
 	rootWire := WireApplicability{

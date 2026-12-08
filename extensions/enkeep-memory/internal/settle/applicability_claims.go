@@ -2401,9 +2401,13 @@ func wireGroupSuppressesAt(g ClaimGroupReading, where WireWhere, f SessionFacts)
 
 // claimMissingCiteInexact checks whether a missing citation tail on the wire
 // (wantCite && !gotCite) is accounted for by a structural wire limitation.
-func claimMissingCiteInexact(w *WireApplicability, live ClaimsReading, facts liveWireFacts, p Place, f SessionFacts, otherSpace bool) (string, bool) {
+func claimMissingCiteInexact(w *WireApplicability, r, live ClaimsReading, facts liveWireFacts, p Place, f SessionFacts, otherSpace bool) (string, bool) {
 	if otherSpace && w.Where.Mode == WireModeUnstated && wirePlaceMatchesUnspaced(w.Where.Places, f) {
-		return FoldInexactSameNameProject, true
+		fNoSpace := f
+		fNoSpace.Place.Space = ""
+		if resNoSpace := MatchClaims(r, fNoSpace); resNoSpace.Shown && !resNoSpace.Cite {
+			return FoldInexactSameNameProject, true
+		}
 	}
 	if sys := normCoord(p.System); sys != SystemPersona && w.Where.Mode == WireModeUnstated &&
 		facts.externalUsedSystems[sys] && wirePlacesHasSystem(w.Where.Places, wireSystemID(sys)) {
@@ -2530,7 +2534,7 @@ func claimsFoldSelfCheck(w *WireApplicability, r ClaimsReading, corrections []Cl
 					switch {
 					case gotCite == wantCite:
 					case wantCite:
-						if reason, ok := claimMissingCiteInexact(w, live, facts, p, f, otherSpace); ok {
+						if reason, ok := claimMissingCiteInexact(w, r, live, facts, p, f, otherSpace); ok {
 							if reason != "" {
 								addInexact(w, reason)
 							} else {
