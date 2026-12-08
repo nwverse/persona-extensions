@@ -33,7 +33,7 @@ func (overviewBaselineStubModel) Complete(_ context.Context, r model.Request) (m
 		if len(in.Items) > 0 {
 			out.Items = []profileCoreProposal{{
 				Kind:    "identity",
-				Text:    "Synthetic owner works across distributed engineering projects",
+				Text:    "Synthetic owner keeps two beehives beside the allotment",
 				Members: []string{in.Items[0].ID},
 				Reason:  "synthetic profile core",
 			}}
@@ -300,7 +300,7 @@ func TestApplicabilityMergeOverviewBaselineGolden(t *testing.T) {
 	{
 		e1 := action("m1", entry.Interaction, "ProjectAlpha", entry.SrcAssistant, "2026-11-10", "summarize risks first")
 		e2 := action("m2", entry.Interaction, "ProjectBeta", entry.SrcAsk, "2026-11-18", "state risks up front")
-		e3 := action("m3", entry.Interaction, "ProjectAlpha", entry.SrcAssistant, "2026-11-20", "give concise summary")
+		e3 := action("m3", entry.Interaction, "ProjectAlpha", entry.SrcAssistant, "2026-11-20", "water the herbs at noon")
 		eOld := action("mold", entry.Judgement, "ProjectLegacy", entry.SrcAssistant, "2026-07-01", "legacy project convention")
 		eOld2 := action("mold2", entry.Judgement, "ProjectLegacy", entry.SrcAsk, "2026-07-10", "legacy project check")
 		eOld3 := action("mold3", entry.Judgement, "ProjectLegacy", entry.SrcChat, "2026-07-15", "legacy project review")

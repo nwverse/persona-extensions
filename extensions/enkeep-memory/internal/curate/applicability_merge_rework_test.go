@@ -276,8 +276,8 @@ func TestExplicitGlobalLiveChannelsAndEnvCoercion(t *testing.T) {
 			label      string
 			into, from *entry.Entry
 		}{
-			{"beh_into_birth", mkBirthEmpty("m-birth", "Keep updates direct"), mkDefBeh("m-beh", "Keep updates direct too")},
-			{"birth_into_beh", mkDefBeh("m-beh2", "Keep updates direct"), mkBirthEmpty("m-birth2", "Keep updates direct too")},
+			{"beh_into_birth", mkBirthEmpty("m-birth", "Stake the dahlias early"), mkDefBeh("m-beh", "Stake the dahlias early too")},
+			{"birth_into_beh", mkDefBeh("m-beh2", "Stake the dahlias early"), mkBirthEmpty("m-birth2", "Stake the dahlias early too")},
 		} {
 			c, _ := newCurator(t, nil, "shadow")
 			c.Cfg.Language = "en"

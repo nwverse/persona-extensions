@@ -32,12 +32,12 @@ const wiringSynthAnswer = `{
     {
       "facet": "interaction",
       "type": "rule",
-      "text": "Synthetic wiring rule: do only what the user explicitly asks for and stop at the agreed scope.",
+      "text": "Synthetic wiring rule: water the seed trays only from the blue can.",
       "kind": "rule",
       "ctx": "real",
       "chg": false,
       "unc": false,
-      "evidence": [{"n": 1, "quote": "Do only what I explicitly asked.", "speaker": "Me"}]
+      "evidence": [{"n": 1, "quote": "Water the seed trays only from the blue can.", "speaker": "Me"}]
     }
   ]
 }`

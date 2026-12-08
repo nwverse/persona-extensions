@@ -236,7 +236,7 @@ func TestBuildWithCustomProvider(t *testing.T) {
 	prov := mockOverviewProvider{
 		items: []CandidateItem{
 			{ID: "pat-1", Facet: entry.Judgement, Text: "架构选型优先插件化解耦而非侵入主分支", Last: "2026-11-24", Priority: 0, Weight: 10},
-			{ID: "pat-2", Facet: entry.Workflow, Text: "上线前先小样本实证再放量", Last: "2026-11-24", Priority: 0, Weight: 9},
+			{ID: "pat-2", Facet: entry.Workflow, Text: "换种前先小块试种再整片种", Last: "2026-11-24", Priority: 0, Weight: 9},
 			{ID: "pat-3", Facet: entry.Persona, Text: "关注温室长期保温", Last: "2026-11-24", Priority: 0, Weight: 8, Categories: []string{entry.CatHealth}, OriginSpace: "health"},
 		},
 	}

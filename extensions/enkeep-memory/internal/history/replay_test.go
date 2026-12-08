@@ -136,7 +136,7 @@ func TestReplayRuleChangeAliasZeroModel(t *testing.T) {
 // original RunExecute projection.
 func TestReplayArchiveMonthEntryIDsAlignWithExecute(t *testing.T) {
 	hs, kb, q, _ := setupExecutorStore(t, 1)
-	kb.addDay("synth-chat-1", "2010-01-01", []string{"09:00 Me: I have a degree in Computer Science and graduated in 2010."}, "")
+	kb.addDay("synth-chat-1", "2010-01-01", []string{"09:00 Me: I have a degree in Synthetic Studies and graduated in 1904."}, "")
 	caller := &fakeCaller{answer: synthEduAnswer}
 	sink := &memorySink{}
 	cfg := DefaultExecConfig()

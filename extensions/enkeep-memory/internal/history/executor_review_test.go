@@ -148,7 +148,7 @@ func TestRunExecuteRankScanPromotesEarlyHighPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	const n, special = 100, 89
-	specialText := "Wait, that is wrong — I meant I got promoted in 2015 and moved to a new city after graduation."
+	specialText := "Wait, that is wrong — I meant I got promoted in 1905 and moved to a new city after graduation."
 	kb, q, items := enqueueBacklog(t, hs, n, special, specialText)
 	specialKey := QueueKey(items[special].Chat, items[special].Day, items[special].Fingerprint)
 

@@ -10,7 +10,7 @@
     },
     {
       "id": "e2b-persona-active",
-      "text": "prefers concise structured technical updates",
+      "text": "prefers labeled jars on the pantry shelf",
       "facet": "persona",
       "status": "active",
       "standing": true,
@@ -33,14 +33,15 @@
     },
     {
       "id": "e2b-int-old-global",
-      "text": "report the conclusion first",
+      "text": "sort the seed packets first",
       "facet": "interaction",
       "status": "active",
       "standing": true,
       "rank": 987,
       "subjects": [
-        "report",
-        "conclusion",
+        "sort",
+        "seed",
+        "packets",
         "first"
       ]
     },

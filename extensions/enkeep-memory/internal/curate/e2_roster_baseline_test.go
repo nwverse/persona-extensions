@@ -45,16 +45,16 @@ func e2BaselineRosterState() *store.State {
 		// 1. Old explicit global Interaction Class (standing:true via Band 2 Contract).
 		"e2b-int-old-global": mk(&entry.Entry{
 			ID: "e2b-int-old-global", Facet: entry.Interaction, Grain: entry.Class,
-			Text: "report the conclusion first", Status: entry.Stable, Count: 5,
+			Text: "sort the seed packets first", Status: entry.Stable, Count: 5,
 			Kinds: []string{entry.SrcAssistant, entry.SrcChat},
 			First: "2026-10-01", Last: "2026-11-02", Tagged: true, Origin: entry.SelfReport,
 			Scopes:   []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-			Impact:   entry.Impact{Moment: "every_turn", Action: "report the conclusion first"},
+			Impact:   entry.Impact{Moment: "every_turn", Action: "sort the seed packets first"},
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAbout, Ref: "about/me", Day: "2026-10-01", N: 1,
 				Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
-				Quote: "report the conclusion first",
+				Quote: "sort the seed packets first",
 			}},
 		}),
 		// 2. Default-global Interaction Action (standing:true via Band 0 Hot Slot;
@@ -183,15 +183,15 @@ func e2BaselineRosterState() *store.State {
 		// 6. Active Persona (standing:true via Band 1B Profile).
 		"e2b-persona-active": mk(&entry.Entry{
 			ID: "e2b-persona-active", Facet: entry.Persona, Grain: entry.Action,
-			Text: "prefers concise structured technical updates", Status: entry.Stable, Count: 2,
+			Text: "prefers labeled jars on the pantry shelf", Status: entry.Stable, Count: 2,
 			Kinds: []string{entry.SrcAssistant},
 			First: "2026-11-10", Last: "2026-11-28", Tagged: true, Origin: entry.Behavior,
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Impact: entry.Impact{Moment: "every_turn", Action: "write concise structured technical updates"},
+			Impact: entry.Impact{Moment: "every_turn", Action: "keep labeled jars on the pantry shelf"},
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAssistant, Ref: "chats/persona-synth-1", Day: "2026-11-28", N: 1,
 				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
-				Authority: entry.AuthDirectSelfStatement, Quote: "keep technical updates concise and structured",
+				Authority: entry.AuthDirectSelfStatement, Quote: "labeled jars on the pantry shelf help",
 			}},
 		}),
 		// Filtered candidate / dormant to pin pool filtering.

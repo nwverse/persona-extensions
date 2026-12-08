@@ -132,8 +132,8 @@ type coreSlotAlias struct {
 // coreSlotAliases is deliberately high-precision: every token names one of the
 // 15 locked slots with an explicit attribute phrase. Bare generic words
 // ("团队"/"城市"/"team"/"alias"…) are intentionally excluded: substring
-// matching them against ordinary opinion/portrait sentences ("用户看重团队
-// 分工清晰", "喜欢海边城市") would drag a viewpoint into a fuse-protected
+// matching them against ordinary opinion/portrait sentences ("团队周末一起
+// 去种树", "城市公园的梧桐落叶了") would drag a viewpoint into a fuse-protected
 // single-value core slot and let it collide with the real slot value (P0-3
 // round-1 review). It is the fallback inference for WP-1.3 envelope entries
 // and W0 transition seeds whose slot identity lives in their text/type rather

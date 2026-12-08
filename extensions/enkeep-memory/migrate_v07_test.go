@@ -31,7 +31,7 @@ func buildV07FixtureDir(t *testing.T) string {
 			Lifecycle: overview.Core, Text: "Weigh reversible options before irreversible ones", EvidenceIDs: []string{"i-a"},
 			Created: "2026-10-21", LastEvidence: "2026-10-22", ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3},
 		"ov:fedcbafedc": {ID: "ov:fedcbafedc", Kind: overview.KindProfileCore, Facet: string(entry.Persona),
-			Lifecycle: overview.Core, Text: "Works on build tooling", EvidenceIDs: []string{"i-a"},
+			Lifecycle: overview.Core, Text: "Keeps the south greenhouse seed catalog", EvidenceIDs: []string{"i-a"},
 			Created: "2026-10-22", LastEvidence: "2026-10-22", ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3},
 	}}
 	raw, err := json.Marshal(ov)
@@ -85,7 +85,7 @@ func TestMigrateV07_DryNeverWritesAndChecksZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{"claim a step", "reversible", "build tooling", "Check primary logs"} {
+	for _, w := range []string{"claim a step", "reversible", "greenhouse seed catalog", "Check primary logs"} {
 		if strings.Contains(string(raw), w) {
 			t.Fatalf("report leaks wording %q", w)
 		}
