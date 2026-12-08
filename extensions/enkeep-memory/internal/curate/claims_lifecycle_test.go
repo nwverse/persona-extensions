@@ -20,7 +20,7 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 	today := "2026-12-06"
 
 	// 1. Persona seed with empty Scope -> ss=defaulted (reads unknown, not unlimited).
-	scEmpty, _ := seedScope("")
+	scEmpty, _ := seedScopes("")
 	itEmpty := SeedItem{
 		ID:        "s-empty",
 		Kind:      "rule",
@@ -47,7 +47,7 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 	}
 
 	// 2. Persona seed with explicit Scope="global" -> ss=stated, b=seed_confirmed, persona system -> unlimited.
-	scGlobal, _ := seedScope("global")
+	scGlobal, _ := seedScopes("global")
 	itPersonaGlobal := SeedItem{
 		ID:        "s-global",
 		Kind:      "rule",
@@ -92,7 +92,7 @@ func TestClaimsSeedNewUpdateAndConservativeLegacy(t *testing.T) {
 	c, _ := newCurator(t, &stub.Model{}, "shadow")
 	c.St.Lock()
 	c.St.S.Entries[eEmpty.ID] = eEmpty
-	scProj, _ := seedScope("project:Greenhouse")
+	scProj, _ := seedScopes("project:Greenhouse")
 	itUpdated := itEmpty
 	itUpdated.Scope = "project:Greenhouse"
 	itUpdated.Text = "rinse greenhouse trays in warm water before seeding"
