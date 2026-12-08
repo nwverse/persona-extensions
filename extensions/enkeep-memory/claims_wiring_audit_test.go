@@ -299,9 +299,7 @@ func TestOfflineCLIsHonorSavedConfigFileAndEnvOverride(t *testing.T) {
 	// Persist runtime config with claims_read=on.
 	cfgOn := curate.Defaults()
 	cfgOn.ClaimsRead = curate.ClaimsReadOn
-	if err := saveRuntimeConfig(dir, cfgOn); err != nil {
-		t.Fatalf("saveRuntimeConfig: %v", err)
-	}
+	saveRuntimeConfig(dir, cfgOn)
 	info, err := os.Stat(store.SavedConfigPath(dir))
 	if err != nil {
 		t.Fatalf("expected saved config at %s: %v", store.SavedConfigPath(dir), err)
@@ -406,7 +404,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 
 	st.S.Contacts["person:p1"] = &entry.Contact{
 		Person: "person:p1", Name: "Lin Archivist", Score: 12,
-		First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitFocus,
+		First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus,
 	}
 	for _, e := range []*entry.Entry{fKeep, fPartialWhere, fReadingOnly, rPartialWho, rKeep} {
 		st.S.Entries[e.ID] = e
@@ -508,7 +506,7 @@ func TestAppPersonPortraitsAndExitAuditEnforceCorrectionA(t *testing.T) {
 	if rep.ClaimsAudit == nil || rep.ClaimsAudit.UserPartialExclusionCount != 2 {
 		t.Fatalf("expected ClaimsAudit.UserPartialExclusionCount=2, got %+v", rep.ClaimsAudit)
 	}
-	if rep.ClaimsAudit.UserPartialExclusionByReason["where"] != 1 || rep.ClaimsAudit.UserPartialExclusionByReason["who"] != 1 {
+	if rep.ClaimsAudit.UserPartialExclusionByReason[settle.UserPartialExclusionWhere] != 1 || rep.ClaimsAudit.UserPartialExclusionByReason[settle.UserPartialExclusionWho] != 1 {
 		t.Fatalf("unexpected UserPartialExclusionByReason: %+v", rep.ClaimsAudit.UserPartialExclusionByReason)
 	}
 	if rep.ClaimsAudit.PersonCardFilteredCount != 1 || !reflect.DeepEqual(rep.ClaimsAudit.PersonCardFilteredIDs, []string{fPartialWhere.ID}) {
@@ -911,7 +909,7 @@ func TestShadowModeByteIdenticalHandWrittenLiteralMemoryEntries(t *testing.T) {
 		if ent.Where != nil || ent.Who != nil || ent.When != nil {
 			t.Fatalf("shadow must not attach wire triples: %+v", ent)
 		}
-		gotByID[ent.ID] = ent.Content
+		gotByID[ent.ID] = ent.Text
 	}
 	wantTexts := map[string]string{
 		"synth-r8-keep": "Store garden twine in cedar boxes",
@@ -968,7 +966,6 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 				Lifecycle:   overview.Core,
 				Text:        "Label ceramic seed jars by harvest year",
 				EvidenceIDs: []string{eBack.ID},
-				Evidence:    3,
 				UpdatedAt:   "2026-12-10",
 			},
 		},
@@ -978,7 +975,7 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 			"lr:synth-lop": {
 				ID:             "lr:synth-lop",
 				Kind:           ledger.KindRule,
-				Status:         ledger.StatusConfirmed,
+				Status:         ledger.StatusActive,
 				Text:           "Label ceramic seed jars by harvest year",
 				EvidenceIDs:    []string{eBack.ID},
 				EvidenceCount:  3,
@@ -1014,7 +1011,7 @@ func TestShadowModeByteIdenticalLedgerOverviewPortraitLiteral(t *testing.T) {
 		ovOut := overview.ExitsWithOptions(st.S, ovState, overview.ExitOptions{
 			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
 		})
-		ledOut := ledState.ExportResidentWithOptions(st.S, "2026-12-15", ledger.ExportPolicy{}, ledger.ExportOptions{
+		ledOut := ledState.ExportResidentWithOptions(st.S, "2026-12-15", ledger.Policy{}, ledger.ExportOptions{
 			UnifiedLine: true, ClaimsCtx: in.Base, ClaimsSource: in.Source,
 		})
 		ptOut := pt.ExportViewWithOptions(st.S, portrait.ExportOptions{

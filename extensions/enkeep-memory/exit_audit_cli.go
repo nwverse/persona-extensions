@@ -251,7 +251,7 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 		// on the live path; the offline wire audit still exercises the fold
 		// boundary using the loaded correction log. When the correction log is
 		// unreadable/incomplete, fail closed and withhold wire triples.
-		corrIdx := claimsIn.CorrectionIndex
+		corrIdx := claimsIn.CorrectionsIndex
 		if corrIdx == nil && len(claimsIn.Corrections) > 0 {
 			corrIdx = settle.NewApplicabilityCorrectionIndex(claimsIn.Corrections)
 		}
@@ -260,8 +260,7 @@ func exitAuditWireApplicability(st *store.State, extras []memsrc.Extra, today st
 			groupOf = claimsIn.Source.GroupOf
 		}
 		selectCorrs := func(id string) []settle.ClaimsCorrection {
-			sel, _ := corrIdx.Select(id, groupOf)
-			return sel
+			return corrIdx.Select(id, groupOf)
 		}
 		params.WireReader = func(_ *exitline.ClaimsSource, id string, backing []*entry.Entry, base settle.ClaimsContext) exitline.ResolvedReading {
 			var corrs []settle.ClaimsCorrection

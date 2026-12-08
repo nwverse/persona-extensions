@@ -304,7 +304,7 @@ func TestReadingFromEntriesResolvedContractsClassAndMemberNoBypass(t *testing.T)
 	unpruned := settle.BuildContractMembers([]*entry.Entry{cls, member}, lookup, func(id string) []settle.ClaimsCorrection {
 		c, _ := settle.SelectClaimsCorrections([]settle.ApplicabilityLogEvent{clsNotHere}, id, settle.DefaultCorrectionGroupID)
 		return c
-	})
+	}, entry.ClaimBirthChannel, true)
 	rFlattened := settle.ReadClaimsMembers(unpruned, settle.ClaimsContext{ID: "ov-synth-r7"})
 	mrFlattened := settle.MatchClaims(rFlattened, compostSess)
 	if !mrFlattened.Shown {

@@ -93,7 +93,7 @@ func synthPeopleClaimsFixture(t *testing.T) (Input, []settle.ApplicabilityLogEve
 	in := Input{
 		Entries: entries,
 		Contacts: map[string]*entry.Contact{
-			"person:p1": {Person: "person:p1", Name: "Lin Botanist", Score: 12, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitFocus},
+			"person:p1": {Person: "person:p1", Name: "Lin Botanist", Score: 12, First: "2026-12-01", Last: "2026-12-10", PortraitTier: entry.PortraitTierFocus},
 		},
 		Today: "2026-12-15",
 	}
@@ -195,10 +195,10 @@ func TestPeopleCardsClaimsReadOffAndShadowByteIdenticalAndOnOmitsUserExclusions(
 
 	// Audit records exact counts, reasons, and IDs with zero entry text.
 	wantReasons := map[string]int{
-		settle.FoldNoSendExcludedEverywhere:                          1,
-		"user_partial_exclusion_" + settle.UserPartialExclusionWhere: 1,
-		"user_partial_exclusion_" + settle.UserPartialExclusionWho:   1,
-		"user_partial_exclusion_" + settle.UserPartialExclusionWhen:  1,
+		settle.FoldNoSendExcludedEverywhere: 1,
+		settle.UserPartialExclusionWhere:    1,
+		settle.UserPartialExclusionWho:      1,
+		settle.UserPartialExclusionWhen:     1,
 	}
 	if audit.Total != 4 || !reflect.DeepEqual(audit.ByReason, wantReasons) {
 		t.Fatalf("ClaimsFilterAudit = (total=%d byReason=%+v), want (4, %+v)", audit.Total, audit.ByReason, wantReasons)

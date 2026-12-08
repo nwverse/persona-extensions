@@ -587,20 +587,16 @@ func TestApplicabilityCorrectionIndexMatchesSelectClaimsCorrections(t *testing.T
 		{name: "missing_group", entryID: "synth-g99", groupOf: DefaultCorrectionGroupID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wantCorr, wantStats := SelectClaimsCorrections(events, tc.entryID, tc.groupOf)
-			gotCorr, gotStats := idx.Select(tc.entryID, tc.groupOf)
+			wantCorr, _ := SelectClaimsCorrections(events, tc.entryID, tc.groupOf)
+			gotCorr := idx.Select(tc.entryID, tc.groupOf)
 			if !reflect.DeepEqual(gotCorr, wantCorr) {
 				t.Fatalf("index Select corrections mismatch:\n got: %+v\nwant: %+v", gotCorr, wantCorr)
-			}
-			if gotStats != wantStats {
-				t.Fatalf("index Select stats mismatch:\n got: %+v\nwant: %+v", gotStats, wantStats)
 			}
 		})
 	}
 	var nilIdx *ApplicabilityCorrectionIndex
-	gotNil, statsNil := nilIdx.Select("synth-g1-ap1", DefaultCorrectionGroupID)
-	if len(gotNil) != 0 || statsNil.Group != "synth-g1" {
-		t.Fatalf("nil index Select = (%+v, %+v), want empty slice with group synth-g1", gotNil, statsNil)
+	if gotNil := nilIdx.Select("synth-g1-ap1", DefaultCorrectionGroupID); len(gotNil) != 0 {
+		t.Fatalf("nil index Select = %+v, want empty slice", gotNil)
 	}
 }
 

@@ -461,8 +461,8 @@ func TestMemsrcCorrectionAOmitUserPartialExclusionWhenWireUnavailableOrNoTriples
 	if gotPartial[eWho.ID].Who == nil || gotPartial[eWhen.ID].When == nil {
 		t.Fatalf("wire-active items eWho/eWhen must carry wire triples: who=%+v when=%+v", gotPartial[eWho.ID].Who, gotPartial[eWhen.ID].When)
 	}
-	if countsPartial.WireAudit == nil || countsPartial.WireAudit.OmittedByReason["user_partial_exclusion_where"] != 1 {
-		t.Fatalf("WireAudit must record omitted user_partial_exclusion_where=1, got %+v", countsPartial.WireAudit)
+	if countsPartial.WireAudit == nil || countsPartial.WireAudit.NoSendReasons[settle.UserPartialExclusionWhere] != 1 {
+		t.Fatalf("WireAudit must record omitted %s=1, got %+v", settle.UserPartialExclusionWhere, countsPartial.WireAudit)
 	}
 	auditJSON, _ := json.Marshal(countsPartial.WireAudit)
 	if strings.Contains(string(auditJSON), "bonsai") {

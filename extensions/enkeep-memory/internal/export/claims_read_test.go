@@ -25,7 +25,7 @@ func synthExportClaims(t *testing.T, id string, scopes []entry.ClaimScope, ws st
 		Ro:  "user",
 	}
 	if ws != "" {
-		coord.W = ws
+		coord.Ws = ws
 	}
 	obs, err := entry.NewClaimObs(
 		entry.ClaimKey{Sc: scopes, Ss: entry.ClaimStated, D: true},

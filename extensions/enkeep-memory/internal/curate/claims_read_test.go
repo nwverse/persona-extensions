@@ -567,15 +567,36 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 		},
 	})
 	coldMember.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
+	coldMember.Status = entry.Dormant
+	coldMember.First = "2026-09-01"
+	coldMember.Last = "2026-09-01"
 
 	cls := &entry.Entry{
 		ID: "synth-uni-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
 		Status: entry.Stable, Origin: entry.Behavior, Text: "Class over cold split sibling.",
 		Members: []string{coldMember.ID}, Count: 2, First: "2026-12-01", Last: "2026-12-05",
 	}
-	st := &store.State{
-		Entries: map[string]*entry.Entry{cls.ID: cls},
-		Cold:    []*entry.Entry{coldMember},
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	st.Lock()
+	st.S.ActiveDays = []string{"2026-10-01", "2026-12-15"}
+	st.S.Entries[coldMember.ID] = coldMember
+	if err := st.Save(); err != nil {
+		st.Unlock()
+		t.Fatalf("st.Save: %v", err)
+	}
+	if err := st.Retier("2026-12-15"); err != nil {
+		st.Unlock()
+		t.Fatalf("st.Retier: %v", err)
+	}
+	st.S.Entries[cls.ID] = cls
+	st.Unlock()
+
+	if st.S.Entries[coldMember.ID] != nil || st.S.ColdEntryByID(coldMember.ID) == nil {
+		t.Fatalf("precondition failed: expected %s in cold tier (hot=%v cold=%v)",
+			coldMember.ID, st.S.Entries[coldMember.ID] != nil, st.S.ColdEntryByID(coldMember.ID) != nil)
 	}
 
 	// User correction targets base group "synth-uni-cold" (matching split sibling "synth-uni-cold-ap2").
@@ -590,7 +611,7 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 	})
 	corrLog := []settle.ApplicabilityLogEvent{corr}
 	corrIdx := settle.NewApplicabilityCorrectionIndex(corrLog)
-	src := BuildClaimsSource(st, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
+	src := BuildClaimsSource(st.S, ClaimsReadOn, corrLog, corrIdx, true, nil, nil)
 
 	// 1. Direct exitline reading resolves the cold member + split-sibling correction.
 	rrExit := exitline.ReadingFromEntriesResolved(src, cls.ID, []*entry.Entry{cls}, settle.ClaimsContext{})
@@ -600,7 +621,7 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 	}
 
 	// 2. ReadStateEntryClaimsWithSource delegates to the exact same path.
-	rCurate, corrCurate := ReadStateEntryClaimsWithSource(cls, src)
+	rCurate, corrCurate := ReadStateEntryClaimsWithSource(src, cls)
 	if !reflect.DeepEqual(rCurate, rrExit.Reading) || !reflect.DeepEqual(corrCurate, rrExit.Corrections) {
 		t.Fatalf("ReadStateEntryClaimsWithSource diverged from exitline.ReadingFromEntriesResolved")
 	}
@@ -610,15 +631,15 @@ func TestCurateSplitSiblingAndColdMemberUnifiedJudgment(t *testing.T) {
 	if !exp {
 		t.Fatal("precondition: expected cold member reading expired on 2026-12-15")
 	}
-	resRetire := SettleWithClaimsSource(cls, "2026-12-15", ClaimsReadOn, src)
-	if !resRetire.Retire {
-		t.Fatalf("SettleWithClaimsSource(cls) = %+v, want Retire=true via cold member expiry", resRetire)
+	decRetire, _ := SettleWithClaimsSource(st.S, cls, Tally{}, "2026-12-15", "", src)
+	if decRetire.Status != entry.Retired {
+		t.Fatalf("SettleWithClaimsSource(cls) = %+v, want Status=Retired via cold member expiry", decRetire)
 	}
 
 	// 4. Slot settlement (EntryToSettleRecordWithClaimsSource) closes excluded-everywhere entry.
-	rec, _ := EntryToSettleRecordWithClaimsSource(cls, SlotResolution{Core: true, Slot: "self.location"}, "2026-12-15", ClaimsReadOn, src)
-	if rec.ValidTo == "" {
-		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls) ValidTo is empty, want closed via cold member expiry/NoSend: %+v", rec)
+	rec, _ := EntryToSettleRecordWithClaimsSource(cls, SlotResolution{Core: true, Slot: "self|loc.city"}, "2026-12-15", ClaimsReadOn, src)
+	if rec.Vt == nil || rec.Vt.T == "" {
+		t.Fatalf("EntryToSettleRecordWithClaimsSource(cls) Vt.T is empty, want closed via cold member expiry/NoSend: %+v", rec)
 	}
 }
 

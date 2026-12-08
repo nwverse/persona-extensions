@@ -507,7 +507,7 @@ func applicabilityMainMatchIndexed(e *entry.Entry, claimsIn sharedClaimsInput, i
 		m := settle.MatchClaims(res.Reading, mainSess)
 		return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
 	}
-	sel, _ := idx.Select(e.ID, settle.DefaultCorrectionGroupID)
+	sel := idx.Select(e.ID, settle.DefaultCorrectionGroupID)
 	var corr []settle.ApplicabilityCorrection
 	if len(sel) > 0 {
 		corr = make([]settle.ApplicabilityCorrection, len(sel))
