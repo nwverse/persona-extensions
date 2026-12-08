@@ -1007,7 +1007,10 @@ func (c *Curator) ForgetSources(sources []string) (removed int, err error) {
 		return false
 	}
 	drainSeq, _, _ := c.drainLiveDeltaLocked()
-	removed, stateChanged := c.forgetWithStatus(from)
+	removed, stateChanged, ferr := c.forgetWithStatus(from)
+	if ferr != nil {
+		return removed, ferr
+	}
 	var saveErr error
 	if removed > 0 || stateChanged || drainSeq > 0 {
 		if endSeq, _, derr := c.drainLiveDeltaLocked(); derr == nil && endSeq > drainSeq {
@@ -1359,18 +1362,22 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 	}
 	checked := map[string]bool{}
 	var targets []kbTarget
-	for _, d := range c.St.S.Done {
+	rangeErr := c.St.RangeDone(func(d *store.Done) error {
 		if d == nil || d.Chat == "" || checked[d.Chat] {
-			continue
+			return nil
 		}
 		checked[d.Chat] = true
 		if kind, id, ok := isReconcilableKBRef(d.Chat); ok {
 			targets = append(targets, kbTarget{ref: d.Chat, kind: kind, id: id})
 		}
-	}
+		return nil
+	})
 	releaseDone()
 	if lockStore {
 		c.St.Unlock()
+	}
+	if rangeErr != nil {
+		return 0, 0, rangeErr
 	}
 	if len(targets) == 0 {
 		return 0, 0, nil
@@ -1428,16 +1435,19 @@ func (c *Curator) reconcileExec(ctx context.Context, lockStore bool) (removed, t
 	defer releaseDone()
 	c.St.BeginEventBatch()
 	defer func() { _ = c.St.EndEventBatch() }()
-	removed = c.forget(func(ref string) bool { return gone[ref] })
+	removed, ferr := c.forget(func(ref string) bool { return gone[ref] })
+	if ferr != nil {
+		return removed, transientErrs, ferr
+	}
 	return removed, transientErrs, nil
 }
 
-func (c *Curator) forget(from func(ref string) bool) (removed int) {
-	removed, _ = c.forgetWithStatus(from)
-	return removed
+func (c *Curator) forget(from func(ref string) bool) (removed int, err error) {
+	removed, _, err = c.forgetWithStatus(from)
+	return removed, err
 }
 
-func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, stateChanged bool) {
+func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, stateChanged bool, err error) {
 	keepEv := func(ev []store.Evidence) []store.Evidence {
 		return slices.DeleteFunc(ev, func(e store.Evidence) bool { return from(e.Chat) })
 	}
@@ -1498,10 +1508,13 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 		}
 	}
 	legacyBefore := bytes.Clone(c.St.S.LegacyMemory)
-	n, texts, droppedQuoteRefs := c.forgetEntries(from)
+	n, texts, droppedQuoteRefs, droppedEntryIDs := c.forgetEntriesWithDropped(from)
 	removed += n
 	if n > 0 || !bytes.Equal(legacyBefore, c.St.S.LegacyMemory) {
 		stateChanged = true
+	}
+	if serr := scrubPeriodicSidecarsForForget(c.stateDir(), from, droppedEntryIDs); serr != nil {
+		c.logf("curate: scrub periodic sidecars on forget: %v", serr)
 	}
 	gone = append(gone, texts...)
 	for k, d := range c.St.S.Digests {
@@ -1515,11 +1528,11 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 		}
 	}
 	// A rejection is keyed by the call it came from, so it goes with that call's ledger entry; its claim is the
-	// model's reading of the source.
+	// model's reading of the source. PR-H1: the Done lookup goes through the byte-offset index.
 	rejBefore := len(c.St.S.Rejections)
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool {
-		d := c.St.S.Done[r.Key]
-		if d == nil || !from(d.Chat) {
+		d, ok, derr := c.St.DoneGet(r.Key)
+		if derr != nil || !ok || d == nil || !from(d.Chat) {
 			return false
 		}
 		gone = append(gone, r.Claim)
@@ -1529,16 +1542,25 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 	if len(c.St.S.Rejections) != rejBefore {
 		stateChanged = true
 	}
+	// Hot Done records are removed from done-index.jsonl by an atomic line rewrite
+	// (ScrubDoneByChat); archive monthly gz segments are scrubbed later by
+	// ScrubColdArchivesWithQuotes, which also adds their keys to droppedDoneKeys and
+	// removes their raw files.
 	droppedDoneKeys := map[string]bool{}
-	for k, d := range c.St.S.Done {
-		if from(d.Chat) {
-			droppedDoneKeys[k] = true
-			if c.St.Dir != "" && d.Raw != "" {
-				_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
-			}
-			delete(c.St.S.Done, k)
-			stateChanged = true
+	droppedDone, _, serr := c.St.ScrubDoneByChat(from)
+	if serr != nil {
+		return removed, stateChanged, serr
+	}
+	for _, d := range droppedDone {
+		if d != nil && d.Key != "" {
+			droppedDoneKeys[d.Key] = true
 		}
+		if c.St.Dir != "" && d != nil && d.Raw != "" {
+			_ = os.Remove(filepath.Join(c.St.Dir, "raw", filepath.Base(d.Raw)))
+		}
+	}
+	if len(droppedDone) > 0 {
+		stateChanged = true
 	}
 	for k := range c.St.S.Triage {
 		if from(k) {
@@ -1708,7 +1730,7 @@ func (c *Curator) forgetWithStatus(from func(ref string) bool) (removed int, sta
 			stateChanged = true
 		}
 	}
-	return removed, stateChanged
+	return removed, stateChanged, nil
 }
 
 // forgottenNote ends a report that lost lines to a forgotten source.

@@ -35,12 +35,13 @@ JUNK_PREFIXES = ("._",)
 # Feature names only the hub announces (nwverse/persona#16254): the "modules" marker and each module's flag
 # "module.<id>". A hub drops them from an extension's api.features; a manifest declaring one is refused here.
 RESERVED_FEATURE, RESERVED_FEATURE_PREFIX = "modules", "module."
-# First-party extension ids (nwverse/persona#16265): the hub's own built-ins whose official package keeps their id,
-# which the hub trusts beyond the catalog signature (a built-in's same-id handoff; office's host-granted skills).
+# First-party extension ids (nwverse/persona#16265; imessage reserved by nwverse/persona#16271 before its
+# package is merged): the hub's own built-ins whose official package keeps their id, which the hub trusts beyond
+# the catalog signature (a built-in's same-id handoff; office's host-granted skills).
 # Anything merged to main is signed with the official key, so code owners review them: CODEOWNERS must own each one's
 # extensions/<id>/, and scripts/ and .github/ that hold this list and that file. No extension may take one over
 # through "replaces". Adding an id here is a change to scripts/, which its code owners review.
-RESERVED_IDS = ("office", "voice", "volc")
+RESERVED_IDS = ("imessage", "office", "voice", "volc")
 CODEOWNED = (".github/", "scripts/") + tuple("extensions/%s/" % i for i in RESERVED_IDS)
 CODEOWNERS = os.path.join(ROOT, ".github", "CODEOWNERS")
 CODEOWNERS_NAME = ".github/CODEOWNERS"

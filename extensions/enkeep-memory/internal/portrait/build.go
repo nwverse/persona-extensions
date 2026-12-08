@@ -31,6 +31,10 @@ type BuildOptions struct {
 	RejectedLineages []entry.LineageTombstone
 	// ExtraEntries optionally supplies streaming-discovered cold candidate entries without copying st.Entries.
 	ExtraEntries []*entry.Entry
+	// ApplicabilityMerge selects off (default) | shadow | on: on keeps a
+	// guardrail claim's source space; shadow only notes which claims it would
+	// keep it on (see RecordShadowSnapshot). Building never writes a file.
+	ApplicabilityMerge string
 }
 
 // EntryProducesClaim reports whether e yields a portrait claim in any of langs under st's switches/onboarding.
@@ -80,11 +84,15 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 	}
 	zh := isChinese(lang)
 
+	mode := resolveApplicabilityMerge(opts.ApplicabilityMerge)
+	preserveOrigin := mode == ApplicabilityMergeOn
+
 	p := New(lang)
 	p.GeneratedAt = now.UTC().Format(time.RFC3339)
 	p.Day = now.UTC().Format("2006-01-02")
 	p.DataThrough = strings.TrimSpace(opts.DataThrough)
 	p.Mode = ModeDeterministic
+	p.PreserveGuardrailOrigin = preserveOrigin
 
 	var keep map[string]bool
 	if collectKeep {
@@ -172,9 +180,12 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			if e == nil && extraByID != nil {
 				e = extraByID[id]
 			}
-			cl, prio, wt, ok := claimFromEntry(st, e, lang)
+			cl, prio, wt, ok := claimFromEntryWithOrigin(st, e, lang, preserveOrigin)
 			if !ok {
 				continue
+			}
+			if mode == ApplicabilityMergeShadow && cl.Dimension == entry.PortraitDimGuardrails && strings.TrimSpace(e.OriginSpace) != "" {
+				p.shadowOrigins = append(p.shadowOrigins, cl.ID)
 			}
 			recordDay(e.Last, id)
 			byDim[cl.Dimension] = append(byDim[cl.Dimension], rawClaim{claim: cl, priority: prio, weight: wt, srcEntryID: id})
@@ -183,9 +194,12 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 
 	// 2. Sync guardrails and cognitive patterns from ledger projections (v0.5 §4.3, v0.7 D14 quote hydration).
 	for _, lr := range opts.LedgerItems {
-		cl, prio, wt, ok := claimFromLedgerItem(st, lr, lang)
+		cl, prio, wt, ok := claimFromLedgerItemWithOrigin(st, lr, lang, preserveOrigin)
 		if !ok {
 			continue
+		}
+		if mode == ApplicabilityMergeShadow && cl.Dimension == entry.PortraitDimGuardrails && strings.TrimSpace(lr.OriginSpace) != "" {
+			p.shadowOrigins = append(p.shadowOrigins, cl.ID)
 		}
 		recordDay(lr.LastEvidenceAt, "")
 		byDim[cl.Dimension] = append(byDim[cl.Dimension], rawClaim{claim: cl, priority: prio, weight: wt})
@@ -231,13 +245,13 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 		if old.SourceKind == SourceUserEdited || old.UserEdit != nil {
 			if spec, ok := DimSpecOf(old.Dimension); ok {
-				enforceClaimInvariants(&old, spec)
+				enforceClaimInvariantsWithOrigin(&old, spec, preserveOrigin)
 				byDim[old.Dimension] = append(byDim[old.Dimension], rawClaim{claim: old, priority: 0, weight: 1000})
 			}
 		} else if old.SourceKind == SourceOverviewSynth {
 			// v0.7: the overview's profile and boundary claims live in the portrait from their migration on.
 			if spec, ok := DimSpecOf(old.Dimension); ok {
-				enforceClaimInvariants(&old, spec)
+				enforceClaimInvariantsWithOrigin(&old, spec, preserveOrigin)
 				byDim[old.Dimension] = append(byDim[old.Dimension], rawClaim{claim: old, priority: 2, weight: 500})
 			}
 		}
@@ -255,7 +269,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			if len(cl.Quotes) == 0 && st != nil {
 				cl.Quotes = hydrateQuotesForClaim(st, claimLookupIDs(cl), MaxQuotesPerClaim)
 			}
-			enforceClaimInvariants(&cl, spec)
+			enforceClaimInvariantsWithOrigin(&cl, spec, preserveOrigin)
 			raw[k].claim = cl
 		}
 		sort.SliceStable(raw, func(a, b int) bool {
@@ -298,8 +312,11 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 				for _, extraIdx := range matchIdxs[1:] {
 					merged = mergeDuplicateClaims(merged, kept[extraIdx])
 				}
+				if preserveOrigin && spec.Group == GroupGuardrails {
+					merged.OriginSpace = foldedGuardrailOrigin(kept, matchIdxs, cl)
+				}
 				merged = enforceTombstoneOnClaim(merged, p)
-				enforceClaimInvariants(&merged, spec)
+				enforceClaimInvariantsWithOrigin(&merged, spec, preserveOrigin)
 				kept[first] = merged
 				// Remove any transitively folded secondary indices from back to front.
 				for m := len(matchIdxs) - 1; m >= 1; m-- {
@@ -309,7 +326,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 				continue
 			}
 			cl = enforceTombstoneOnClaim(cl, p)
-			enforceClaimInvariants(&cl, spec)
+			enforceClaimInvariantsWithOrigin(&cl, spec, preserveOrigin)
 			liveKept := 0
 			for _, ex := range kept {
 				if ex.Status != entry.PortraitStatusRejected {
@@ -331,7 +348,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			if len(kept[k].Quotes) == 0 && st != nil {
 				kept[k].Quotes = hydrateQuotesForClaim(st, claimLookupIDs(kept[k]), MaxQuotesPerClaim)
 			}
-			enforceClaimInvariants(&kept[k], spec)
+			enforceClaimInvariantsWithOrigin(&kept[k], spec, preserveOrigin)
 			enforceConfirmedQuoteGate(&kept[k], spec)
 			if collectKeep {
 				for _, eid := range ClaimBaseEvidenceIDs(kept[k]) {
@@ -356,6 +373,9 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 	p.BioOverview, p.BioSentences = buildDeterministicBio(p, zh)
 	p.recount()
 	p.BasisHash = computeBasisHash(lang, basisClaims, p.RejectedLineages)
+	if mode == ApplicabilityMergeShadow {
+		p.shadowBuilt = true
+	}
 	return p, keep
 }
 
@@ -1052,6 +1072,10 @@ func hydrateQuotesForClaim(st *store.State, evIDs []string, n int) []PortraitQuo
 }
 
 func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim, int, int, bool) {
+	return claimFromEntryWithOrigin(st, e, lang, false)
+}
+
+func claimFromEntryWithOrigin(st *store.State, e *entry.Entry, lang string, preserveOrigin bool) (PortraitClaim, int, int, bool) {
 	if e == nil || !e.Live() {
 		return PortraitClaim{}, 0, 0, false
 	}
@@ -1234,7 +1258,7 @@ func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim
 		UpdatedAt:       updated,
 		LedgerRef:       strings.TrimSpace(e.LedgerRef),
 	}
-	enforceClaimInvariants(&cl, spec)
+	enforceClaimInvariantsWithOrigin(&cl, spec, preserveOrigin)
 	weight := max(e.Count, 1)*10 + len(e.Kinds)*5
 	if e.Pinned {
 		weight += 500
@@ -1243,6 +1267,10 @@ func claimFromEntry(st *store.State, e *entry.Entry, lang string) (PortraitClaim
 }
 
 func claimFromLedgerItem(st *store.State, lr entry.ResidentLedgerItem, lang string) (PortraitClaim, int, int, bool) {
+	return claimFromLedgerItemWithOrigin(st, lr, lang, false)
+}
+
+func claimFromLedgerItemWithOrigin(st *store.State, lr entry.ResidentLedgerItem, lang string, preserveOrigin bool) (PortraitClaim, int, int, bool) {
 	if lr.Status == entry.LedgerStatusDemoted || lr.Status == entry.LedgerStatusRetired {
 		return PortraitClaim{}, 0, 0, false
 	}
@@ -1296,11 +1324,14 @@ func claimFromLedgerItem(st *store.State, lr entry.ResidentLedgerItem, lang stri
 		UpdatedAt:       lr.LastEvidenceAt,
 		LedgerRef:       strings.TrimSpace(lr.ID),
 	}
+	if preserveOrigin && dim == entry.PortraitDimGuardrails {
+		cl.OriginSpace = lr.OriginSpace // on only: a guardrail keeps the space it was said in
+	}
 	if lr.UserEdited {
 		cl.SourceKind = SourceUserEdited
 		cl.UserEdit = &entry.UserEdit{Text: text, At: lr.LastEvidenceAt}
 	}
-	enforceClaimInvariants(&cl, spec)
+	enforceClaimInvariantsWithOrigin(&cl, spec, preserveOrigin)
 	weight := max(lr.EvidenceCount, 1)*10 + lr.ViolationCount*15
 	if lr.Status == entry.LedgerStatusHard {
 		weight += 200

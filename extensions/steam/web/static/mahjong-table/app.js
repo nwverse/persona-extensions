@@ -1,0 +1,1373 @@
+/* Mahjong Soul Interactive Table & Visual Tile-Picker WWYD Analyzer
+ * Strictly compliant with Persona's controlled QuickJS Web Runtime:
+ * - Pure DOM construction via createElement/textContent
+ * - 100% offline deterministic solver parity with mahjong_engine.go
+ */
+(function () {
+  "use strict";
+
+  const Solver = globalThis.MahjongSolver;
+
+  const I18N = {
+    zh: {
+      brandTitle: "雀魂牌效台",
+      brandSub: "离线立直麻将 · 1:1 沉浸牌桌",
+      tabTrainer: "牌效练习",
+      tabWWYD: "何切分析",
+      red5: "赤五",
+      nextHand: "下一手",
+      random14: "随机14张",
+      roundPrefix: ["東一局", "東二局", "東三局", "東四局", "南一局", "南二局", "南三局", "南四局"],
+      seatWinds: ["東", "南", "西", "北"],
+      wallLeft: "余牌",
+      doraInd: "宝牌指示",
+      doraActual: "宝牌",
+      shantenWin: "和了 AGARI",
+      shantenTenpai: "听牌 TENPAI",
+      shantenN: (n) => n + "向听",
+      statStreak: "连对",
+      statAccuracy: "命中率",
+      statHands: "已练",
+      statHandCount: "手牌",
+      statVisibleCount: "可见牌",
+      statOptimalCount: "最优解",
+      riverPromptTrainer: "牌河 · 点击下方任意手牌直接切出",
+      riverChosenTitle: "已切出",
+      riverVisibleTitle: "可见牌 / 牌河（点击牌面移除）",
+      riverVisibleEmpty: "可见牌 / 牌河 · 切换下方目标即可点牌加入",
+      trayPromptPre: "悬停抬牌 · 点击手牌直接切出（支持 ←/→ 与 Enter）",
+      trayHoverPre: (name) => "当前悬停：" + name + " — 点击切出",
+      trayOptimal: "★ 最优切牌",
+      traySuboptimal: function (delta, shDelta) {
+        if (shDelta > 0) {
+          return "退向听 (+" + shDelta + "向听)";
+        }
+        return "可优化 (少 " + delta + " 枚进张)";
+      },
+      trayCutPrefix: "切 ",
+      trayUkeireSummary: (cnt, kinds) => cnt + " 枚 · " + kinds + " 种",
+      trayNoImproving: "无有效进张",
+      tray13Label: "13张听/进张预览",
+      trayNeedMore: (n) => "再从下方选牌盘添加 " + n + " 张手牌即可实时分析",
+      crownOptimal: "最优",
+      markCut: "已切",
+      kbdSelect: "选牌",
+      kbdDiscard: "切出",
+      kbdNext: "下一手",
+      recentStreak: "近期战绩",
+      comparisonTitle: "何切候选对比",
+      comparisonSub: "点击任意候选行可在牌桌上联动预览对应有效进张",
+      retryHand: "重做本手",
+      openInWWYD: "转到何切深度分析",
+      rankOptimal: "★ 最优",
+      rankPicked: "你的选择",
+      backtrackToggle: (n, open) => (open ? "收起" : "展开") + "退向听候选 (" + n + " 种)",
+      pickerTitle: "看图选牌盘",
+      pickerSub: "点击立体牌面加入牌桌（手牌满14张时将替换摸牌），点击手牌或牌河即可移除",
+      targetHand: (n) => "手牌 (" + n + "/14)",
+      targetVisible: (n) => "可见牌 / 牌河 (" + n + ")",
+      undo: "撤销",
+      clear: "清空",
+      presets: "经典牌例",
+      suitNames: ["万子", "筒子", "索子", "字牌"],
+      mpszHandLabel: "手牌 MPSZ",
+      mpszVisibleLabel: "可见牌 MPSZ",
+      mpszApply: "同步",
+      wwydResultTitle14: "何切图形化分析结果",
+      wwydResultTitle13: "13张有效进张分析",
+      wwydResultSub14: "悬停手牌或点击下方候选行，实时查看立体进张牌面与余张",
+      wwydResultSub13: "再点选 1 张牌作为摸牌，即可查看全部 14 张切牌排行",
+      waitingPrompt: (have) => "当前手牌 " + have + " 张，请继续点击上方选牌盘补足至 13 或 14 张。",
+      handEmptyHint: "点击下方 37 种立体牌面组建手牌",
+      kindsUnit: "种",
+      tilesUnit: "枚",
+    },
+    en: {
+      brandTitle: "Mahjong Soul Table",
+      brandSub: "Offline Riichi · 1:1 Interactive Table",
+      tabTrainer: "Efficiency Trainer",
+      tabWWYD: "WWYD Analyzer",
+      red5: "Red 5",
+      nextHand: "Next Hand",
+      random14: "Random 14",
+      roundPrefix: ["East 1", "East 2", "East 3", "East 4", "South 1", "South 2", "South 3", "South 4"],
+      seatWinds: ["E", "S", "W", "N"],
+      wallLeft: "Left",
+      doraInd: "Dora Ind.",
+      doraActual: "Dora",
+      shantenWin: "AGARI",
+      shantenTenpai: "TENPAI",
+      shantenN: (n) => n + "-Shanten",
+      statStreak: "Streak",
+      statAccuracy: "Hit Rate",
+      statHands: "Hands",
+      statHandCount: "Hand",
+      statVisibleCount: "Visible",
+      statOptimalCount: "Optimal",
+      riverPromptTrainer: "Discard River · Click any tile in your hand to discard",
+      riverChosenTitle: "Discarded",
+      riverVisibleTitle: "Visible / River / Dora (click a tile to remove)",
+      riverVisibleEmpty: "Visible / River · Switch target below to add visible tiles",
+      trayPromptPre: "Hover to lift · Click any tile directly on the table to discard (←/→ + Enter)",
+      trayHoverPre: (name) => "Hovering: " + name + " — Click to discard",
+      trayOptimal: "★ Optimal Discard!",
+      traySuboptimal: function (delta, shDelta) {
+        if (shDelta > 0) {
+          return "Backtracks (+" + shDelta + " shanten)";
+        }
+        return "Suboptimal (-" + delta + " ukeire)";
+      },
+      trayCutPrefix: "Cut ",
+      trayUkeireSummary: (cnt, kinds) => cnt + " tiles · " + kinds + " kinds",
+      trayNoImproving: "No improving draws",
+      tray13Label: "13-Tile Improving Draws",
+      trayNeedMore: (n) => "Pick " + n + " more tile(s) from the visual palette below to analyze",
+      crownOptimal: "BEST",
+      markCut: "CUT",
+      kbdSelect: "Select",
+      kbdDiscard: "Discard",
+      kbdNext: "Next",
+      recentStreak: "Recent",
+      comparisonTitle: "Ranked Discard Comparison",
+      comparisonSub: "Click any candidate row to preview its improving tiles on the table",
+      retryHand: "Retry Hand",
+      openInWWYD: "Inspect in WWYD",
+      rankOptimal: "★ Best",
+      rankPicked: "Your Cut",
+      backtrackToggle: (n, open) => (open ? "Hide " : "Show ") + "Backtracking Candidates (" + n + ")",
+      pickerTitle: "Visual 37-Tile Picker",
+      pickerSub: "Click any tile sprite to add (replaces the 14th tsumo tile when full); click hand or river tiles to remove",
+      targetHand: (n) => "Hand (" + n + "/14)",
+      targetVisible: (n) => "Visible / River (" + n + ")",
+      undo: "Undo",
+      clear: "Clear",
+      presets: "Classic Presets",
+      suitNames: ["Man", "Pin", "Sou", "Honor"],
+      mpszHandLabel: "Hand MPSZ",
+      mpszVisibleLabel: "Visible MPSZ",
+      mpszApply: "Sync",
+      wwydResultTitle14: "Graphical WWYD Analysis",
+      wwydResultTitle13: "13-Tile Ukeire Analysis",
+      wwydResultSub14: "Hover any tile in hand or click a row below to preview visual improving draws",
+      wwydResultSub13: "Pick 1 more tile as your tsumo draw for full 14-tile discard rankings",
+      waitingPrompt: (have) => have + " tiles in hand — pick up to 13 or 14 tiles from the palette above.",
+      handEmptyHint: "Click tiles in the 37-tile visual palette below to build a hand",
+      kindsUnit: "kinds",
+      tilesUnit: "tiles",
+    },
+  };
+
+  const WWYD_PRESETS = [
+    { id: "classic", zh: "经典一向听", en: "Classic 1-Shanten", hand: "456m24p45s1122233z", visible: "3p" },
+    { id: "pinfu", zh: "平和两面", en: "Pinfu Ryanmen", hand: "23406m3467p45678s", visible: "5m2s" },
+    { id: "chiitoi", zh: "七对子听牌", en: "Chiitoitsu Tenpai", hand: "1122m3344p5566s17z", visible: "7z" },
+    { id: "kokushi", zh: "国士十三面", en: "13-Way Kokushi", hand: "129m19p19s1234567z", visible: "" },
+    { id: "chinitsu", zh: "赤五清一色", en: "Red-5 Chinitsu", hand: "11234067889m234p", visible: "1m4m7m" },
+  ];
+
+  const NUMBER_NAMES_ZH = ["赤五", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+  const SUIT_NAMES_ZH = { m: "万", p: "筒", s: "索" };
+  const HONOR_NAMES = {
+    zh: ["東", "南", "西", "北", "白", "發", "中"],
+    en: ["East", "South", "West", "North", "White", "Green", "Red"],
+  };
+
+  const PALETTE_ROWS = [
+    ["1m", "2m", "3m", "4m", "5m", "0m", "6m", "7m", "8m", "9m"],
+    ["1p", "2p", "3p", "4p", "5p", "0p", "6p", "7p", "8p", "9p"],
+    ["1s", "2s", "3s", "4s", "5s", "0s", "6s", "7s", "8s", "9s"],
+    ["1z", "2z", "3z", "4z", "5z", "6z", "7z"],
+  ];
+
+  // ==================== Pure DOM Helpers ====================
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const k in attrs) {
+        if (!Object.prototype.hasOwnProperty.call(attrs, k)) continue;
+        const val = attrs[k];
+        if (val === undefined || val === null || val === false) continue;
+        if (k === "className") {
+          node.className = val;
+        } else if (k === "text") {
+          node.textContent = String(val);
+        } else if (k === "style" && typeof val === "object") {
+          for (const sk in val) {
+            if (Object.prototype.hasOwnProperty.call(val, sk)) {
+              node.style[sk] = val[sk];
+            }
+          }
+        } else if (k.indexOf("on") === 0 && typeof val === "function") {
+          node.addEventListener(k.slice(2).toLowerCase(), val);
+        } else if (val === true) {
+          node.setAttribute(k, "");
+        } else {
+          node.setAttribute(k, String(val));
+        }
+      }
+    }
+    if (children !== undefined && children !== null) {
+      const list = Array.isArray(children) ? children : [children];
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        if (ch === undefined || ch === null || ch === false) continue;
+        if (typeof ch === "string" || typeof ch === "number") {
+          node.appendChild(document.createTextNode(String(ch)));
+        } else {
+          node.appendChild(ch);
+        }
+      }
+    }
+    return node;
+  }
+
+  function div(className, content) {
+    return el("div", { className }, content);
+  }
+
+  function span(className, content) {
+    return el("span", { className }, content);
+  }
+
+  function actionButton(className, text, onClick, disabled) {
+    return el("button", { type: "button", className, text, onClick, disabled });
+  }
+
+  function cardHeader(title, subtitle, aside) {
+    return div("card-header", [
+      el("div", null, [el("h2", { className: "card-title", text: title }), div("card-sub", subtitle)]),
+      aside,
+    ]);
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function tileName(tok, lang) {
+    const [rank, suit] = tok;
+    if (suit === "z") return HONOR_NAMES[lang][Number(rank) - 1] || tok;
+    if (!SUIT_NAMES_ZH[suit]) return tok;
+    if (lang === "en") return rank === "0" ? "Red 5" + suit : tok;
+    return NUMBER_NAMES_ZH[Number(rank)] + SUIT_NAMES_ZH[suit];
+  }
+
+  function spriteImg(tok, className) {
+    return el("img", {
+      src: "assets/tiles/" + tok + ".webp",
+      alt: tileName(tok, state.lang),
+      className: className,
+      draggable: "false",
+    });
+  }
+
+  // ==================== Application State ====================
+  const state = {
+    lang: "zh",
+    mode: "trainer", // "trainer" | "wwyd"
+    redFives: true,
+    seed: 2026,
+    handIndex: 0,
+    roundIdx: 0,
+
+    // Trainer state
+    drill: null,
+    chosenIdx: null, // index in drill.tokens when discarded
+    trainerHoveredIdx: null,
+    trainerPreviewTile: null, // tile index (0..33) locked from ranking row
+    trainerShowBacktrack: false,
+    streak: 0,
+    totalPlayed: 0,
+    totalHits: 0,
+    history: [], // array of booleans
+
+    // WWYD state
+    wwydHand: [], // array of tokens up to 14
+    wwydVisible: [], // array of visible tokens
+    wwydTarget: "hand", // "hand" | "visible"
+    wwydUndo: [], // stack of { hand, visible }
+    wwydHoverTile: null, // tile index (0..33)
+    wwydLockedTile: null, // tile index (0..33)
+    wwydShowBacktrack: false,
+    wwydError: "",
+    wwydPresetId: "classic",
+  };
+
+  function t() {
+    return I18N[state.lang];
+  }
+
+  function countUsage(handTokens, visibleTokens) {
+    const counts = new Uint8Array(34);
+    const reds = { "0m": 0, "0p": 0, "0s": 0 };
+    const all = handTokens.concat(visibleTokens);
+    for (let i = 0; i < all.length; i++) {
+      const tok = all[i];
+      counts[Solver.codeToTile(tok)]++;
+      if (Solver.isRedToken(tok)) {
+        reds[tok]++;
+      }
+    }
+    return { counts: counts, reds: reds };
+  }
+
+  function remainingForPalette(tok, usage) {
+    const tile = Solver.codeToTile(tok);
+    const baseRem = 4 - usage.counts[tile];
+    if (Solver.isRedToken(tok)) {
+      return Math.min(baseRem, Math.max(0, 1 - usage.reds[tok]));
+    }
+    return Math.max(0, baseRem);
+  }
+
+  function dealTrainerHand(seed) {
+    state.seed = seed;
+    state.drill = Solver.generateDrill(seed, state.redFives);
+    state.chosenIdx = null;
+    state.trainerHoveredIdx = null;
+    state.trainerPreviewTile = null;
+    state.trainerShowBacktrack = false;
+  }
+
+  function loadWWYDPreset(presetId) {
+    const found = WWYD_PRESETS.find(preset => preset.id === presetId) || WWYD_PRESETS[0];
+    pushWWYDUndo();
+    state.wwydHand = Solver.parseTiles(found.hand).tokens;
+    state.wwydVisible = Solver.parseTiles(found.visible).tokens;
+    state.wwydHoverTile = null;
+    state.wwydLockedTile = null;
+    state.wwydShowBacktrack = false;
+    state.wwydError = "";
+    state.wwydPresetId = found.id;
+  }
+
+  function pushWWYDUndo() {
+    state.wwydUndo.push({
+      hand: state.wwydHand.slice(),
+      visible: state.wwydVisible.slice(),
+    });
+    if (state.wwydUndo.length > 40) {
+      state.wwydUndo.shift();
+    }
+  }
+
+  function computeWWYDAnalysis() {
+    if (state.wwydHand.length !== 13 && state.wwydHand.length !== 14) {
+      return null;
+    }
+    try {
+      const handStr = state.wwydHand.join("");
+      const visStr = state.wwydVisible.join("");
+      return Solver.analyzeHandFlexible(handStr, visStr);
+    } catch (err) {
+      state.wwydError = err.message;
+      return null;
+    }
+  }
+
+  function shantenClass(sh) {
+    if (sh < 0) return "shanten-win";
+    if (sh === 0) return "shanten-0";
+    if (sh === 1) return "shanten-1";
+    if (sh === 2) return "shanten-2";
+    return "shanten-deep";
+  }
+
+  function shantenText(sh) {
+    const tr = t();
+    if (sh < 0) return tr.shantenWin;
+    if (sh === 0) return tr.shantenTenpai;
+    return tr.shantenN(sh);
+  }
+
+  function countBadgeClass(n) {
+    if (n >= 4) return "count-4";
+    if (n === 3) return "count-3";
+    if (n === 2) return "count-2";
+    return "count-1";
+  }
+
+  function renderUkeireMiniStrip(ukeireTiles) {
+    const strip = div("ukeire-tile-strip");
+    if (!ukeireTiles || ukeireTiles.length === 0) {
+      strip.appendChild(span("no-ukeire-note", t().trayNoImproving));
+      return strip;
+    }
+    for (let i = 0; i < ukeireTiles.length; i++) {
+      const u = ukeireTiles[i];
+      const card = el("div", {
+        className: "ukeire-mini-card",
+        title: tileName(u.code, state.lang) + " ×" + u.remaining,
+      }, [
+        spriteImg(u.code, "ukeire-mini-img"),
+        span("count-pill " + countBadgeClass(u.remaining), "×" + u.remaining),
+      ]);
+      strip.appendChild(card);
+    }
+    return strip;
+  }
+
+  function findDiscardOption(analysis, tileIdx) {
+    if (!analysis || !analysis.discards) return null;
+    for (let i = 0; i < analysis.discards.length; i++) {
+      if (analysis.discards[i].discard === tileIdx) {
+        return analysis.discards[i];
+      }
+    }
+    return null;
+  }
+
+  function optimalTileSet(analysis) {
+    const set = new Set();
+    if (!analysis || !analysis.discards) return set;
+    for (let i = 0; i < analysis.discards.length; i++) {
+      if (analysis.discards[i].best) {
+        set.add(analysis.discards[i].discard);
+      }
+    }
+    return set;
+  }
+
+  // ==================== Render Functions ====================
+  function renderTopHUD() {
+    const tr = t();
+    document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+    document.getElementById("brand-title").textContent = tr.brandTitle;
+    document.getElementById("brand-sub").textContent = tr.brandSub;
+
+    const tabTrainer = document.getElementById("tab-trainer");
+    const tabWWYD = document.getElementById("tab-wwyd");
+    tabTrainer.textContent = tr.tabTrainer;
+    tabWWYD.textContent = tr.tabWWYD;
+    tabTrainer.classList.toggle("is-active", state.mode === "trainer");
+    tabWWYD.classList.toggle("is-active", state.mode === "wwyd");
+    tabTrainer.setAttribute("aria-selected", String(state.mode === "trainer"));
+    tabWWYD.setAttribute("aria-selected", String(state.mode === "wwyd"));
+
+    const btnRed5 = document.getElementById("btn-red5");
+    document.getElementById("label-red5").textContent = tr.red5;
+    btnRed5.classList.toggle("is-on", state.redFives);
+    btnRed5.setAttribute("aria-pressed", String(state.redFives));
+
+    document.getElementById("btn-next").textContent = state.mode === "trainer" ? tr.nextHand : tr.random14;
+    document.getElementById("btn-lang-zh").classList.toggle("is-active", state.lang === "zh");
+    document.getElementById("btn-lang-en").classList.toggle("is-active", state.lang === "en");
+  }
+
+  function renderOppWall() {
+    const wall = document.getElementById("opp-wall");
+    if (wall.childNodes.length === 13) return;
+    clearNode(wall);
+    for (let i = 0; i < 13; i++) {
+      wall.appendChild(spriteImg("back", "opp-wall-tile"));
+    }
+  }
+
+  function renderCenterPlaque(wwydAnalysis) {
+    const tr = t();
+    const isTrainer = state.mode === "trainer";
+    document.getElementById("seat-wind").textContent = tr.seatWinds[state.roundIdx % 4];
+    document.getElementById("round-label").textContent = tr.roundPrefix[state.roundIdx % tr.roundPrefix.length];
+    document.getElementById("wall-left-label").textContent = tr.wallLeft;
+
+    let wallLeft = 70;
+    let shanten = null;
+    let doraInd = "5m";
+
+    if (isTrainer && state.drill) {
+      wallLeft = state.chosenIdx !== null ? 69 : 70;
+      shanten = state.drill.analysis.shanten;
+      doraInd = state.drill.doraIndicator;
+    } else {
+      wallLeft = Math.max(0, 122 - state.wwydHand.length - state.wwydVisible.length);
+      if (wwydAnalysis) {
+        shanten = wwydAnalysis.shanten;
+      }
+      doraInd = state.wwydVisible.length > 0 ? state.wwydVisible[0] : "5p";
+    }
+    document.getElementById("wall-left-num").textContent = String(wallLeft);
+
+    const shBadge = document.getElementById("shanten-badge");
+    if (shanten === null) {
+      shBadge.className = "shanten-pill shanten-deep";
+      shBadge.textContent = state.wwydHand.length + "/14";
+    } else {
+      shBadge.className = "shanten-pill " + shantenClass(shanten);
+      shBadge.textContent = shantenText(shanten);
+    }
+
+    document.getElementById("dora-title").textContent = tr.doraInd;
+    const doraActual = document.getElementById("dora-actual");
+    clearNode(doraActual);
+    const actualDoraTok = Solver.doraFromIndicator(doraInd);
+    doraActual.appendChild(document.createTextNode(tr.doraActual + ": "));
+    doraActual.appendChild(spriteImg(actualDoraTok, "dora-mini-img"));
+    doraActual.appendChild(document.createTextNode(tileName(actualDoraTok, state.lang)));
+
+    const deadWall = document.getElementById("dead-wall");
+    clearNode(deadWall);
+    for (let i = 0; i < 5; i++) {
+      if (i === 2) {
+        deadWall.appendChild(spriteImg(doraInd, "dead-wall-tile is-dora-ind"));
+      } else {
+        deadWall.appendChild(spriteImg("back", "dead-wall-tile"));
+      }
+    }
+
+    const stats = document.getElementById("plaque-stats");
+    clearNode(stats);
+    const putStat = (label, value, accent = "") => {
+      stats.appendChild(span("stat-item", [label + " ", span("stat-val" + accent, value)]));
+    };
+    if (isTrainer) {
+      const rate = state.totalPlayed > 0 ? Math.round((state.totalHits / state.totalPlayed) * 100) + "%" : "—";
+      putStat(tr.statStreak, state.streak, " accent-gold");
+      putStat(tr.statAccuracy, rate, " accent-emerald");
+      putStat(tr.statHands, state.totalPlayed);
+    } else {
+      const optCount = wwydAnalysis && wwydAnalysis.mode === 14 ? optimalTileSet(wwydAnalysis).size : 0;
+      putStat(tr.statHandCount, state.wwydHand.length + "/14", " accent-gold");
+      putStat(tr.statVisibleCount, state.wwydVisible.length);
+      putStat(tr.statOptimalCount, optCount > 0 ? optCount + " " + tr.kindsUnit : "—", " accent-emerald");
+    }
+  }
+
+  function renderRiver() {
+    const tr = t();
+    const river = document.getElementById("river-zone");
+    clearNode(river);
+
+    if (state.mode === "trainer") {
+      if (state.chosenIdx === null || !state.drill) {
+        river.classList.remove("has-tiles");
+        river.appendChild(span("river-header-note", tr.riverPromptTrainer));
+        return;
+      }
+      river.classList.add("has-tiles");
+      const chosenTok = state.drill.tokens[state.chosenIdx];
+      const chosenOpt = findDiscardOption(state.drill.analysis, Solver.codeToTile(chosenTok));
+      const isBest = chosenOpt && chosenOpt.best;
+      river.appendChild(span("river-header-note", tr.riverChosenTitle));
+      const wrap = div("river-tile-wrap " + (isBest ? "is-chosen-best" : "is-chosen"), [
+        spriteImg(chosenTok, "river-tile-img"),
+        span("river-tag", tileName(chosenTok, state.lang)),
+      ]);
+      river.appendChild(wrap);
+      return;
+    }
+
+    // WWYD mode: display visible/river tiles, clickable to remove
+    if (state.wwydVisible.length === 0) {
+      river.classList.remove("has-tiles");
+      river.appendChild(span("river-header-note", tr.riverVisibleEmpty));
+      return;
+    }
+    river.classList.add("has-tiles");
+    river.appendChild(span("river-header-note", tr.riverVisibleTitle));
+    const grid = div("river-grid");
+    for (let i = 0; i < state.wwydVisible.length; i++) {
+      const idx = i;
+      const tok = state.wwydVisible[idx];
+      const btn = el("button", {
+        type: "button",
+        className: "river-tile-btn",
+        title: tileName(tok, state.lang),
+        "aria-label": tileName(tok, state.lang),
+        onClick: function () {
+          pushWWYDUndo();
+          state.wwydVisible.splice(idx, 1);
+          state.wwydError = "";
+          renderAll();
+        },
+      }, [
+        spriteImg(tok, "river-tile-img"),
+        el("span", { className: "river-remove-hint", text: "×", "aria-hidden": "true" }),
+      ]);
+      grid.appendChild(btn);
+    }
+    river.appendChild(grid);
+  }
+
+  function appendDiscardPreview(tray, tok, option, verdict) {
+    const tr = t();
+    const name = tileName(tok, state.lang);
+    tray.appendChild(div("tray-summary", [
+      verdict,
+      div("tray-cut-badge", [
+        spriteImg(tok, "tray-cut-img"),
+        div("tray-cut-meta", [
+          span("tray-cut-title", tr.trayCutPrefix + name + " → " + shantenText(option.shanten)),
+          span("tray-cut-sub", tr.trayUkeireSummary(option.ukeire_count, option.ukeire_tiles.length)),
+        ]),
+      ]),
+    ]));
+    tray.appendChild(renderUkeireMiniStrip(option.ukeire_tiles));
+  }
+
+  function renderUkeireTray(wwydAnalysis) {
+    const tr = t();
+    const tray = document.getElementById("ukeire-tray");
+    clearNode(tray);
+
+    if (state.mode === "trainer" && state.drill) {
+      if (state.chosenIdx === null) {
+        tray.classList.add("is-idle");
+        const hoverTok = state.trainerHoveredIdx !== null ? state.drill.tokens[state.trainerHoveredIdx] : null;
+        const msg = hoverTok ? tr.trayHoverPre(tileName(hoverTok, state.lang)) : tr.trayPromptPre;
+        const row = div("tray-hint-row");
+        if (hoverTok) {
+          row.appendChild(spriteImg(hoverTok, "tray-cut-img"));
+        }
+        row.appendChild(el("span", { text: msg }));
+        tray.appendChild(row);
+        return;
+      }
+
+      tray.classList.remove("is-idle");
+      const analysis = state.drill.analysis;
+      const bestOpt = analysis.discards[0];
+      const chosenTok = state.drill.tokens[state.chosenIdx];
+      const chosenTile = Solver.codeToTile(chosenTok);
+      const chosenOpt = findDiscardOption(analysis, chosenTile);
+
+      // Show either currently hovered tile, locked candidate row, or user's chosen discard.
+      let previewTile = chosenTile;
+      let previewTok = chosenTok;
+      if (state.trainerHoveredIdx !== null) {
+        previewTok = state.drill.tokens[state.trainerHoveredIdx];
+        previewTile = Solver.codeToTile(previewTok);
+      } else if (state.trainerPreviewTile !== null) {
+        previewTile = state.trainerPreviewTile;
+        previewTok = Solver.tileToCode(previewTile);
+      }
+      const previewOpt = findDiscardOption(analysis, previewTile) || chosenOpt;
+
+      let verdict;
+      if (chosenOpt && chosenOpt.best) {
+        verdict = span("verdict-pill verdict-optimal", tr.trayOptimal);
+      } else if (chosenOpt) {
+        const shDelta = chosenOpt.shanten - bestOpt.shanten;
+        const ukDelta = bestOpt.ukeire_count - chosenOpt.ukeire_count;
+        verdict = span("verdict-pill verdict-suboptimal", tr.traySuboptimal(ukDelta, shDelta));
+      }
+      appendDiscardPreview(tray, previewTok, previewOpt, verdict);
+      return;
+    }
+
+    // WWYD mode
+    if (!wwydAnalysis) {
+      tray.classList.add("is-idle");
+      const need = Math.max(0, 13 - state.wwydHand.length);
+      tray.appendChild(div("tray-hint-row", tr.trayNeedMore(need)));
+      return;
+    }
+
+    tray.classList.remove("is-idle");
+    if (wwydAnalysis.mode === 13) {
+      tray.appendChild(div("tray-summary", [
+        span("shanten-pill " + shantenClass(wwydAnalysis.shanten), shantenText(wwydAnalysis.shanten)),
+        div("tray-cut-meta", [
+          span("tray-cut-title", tr.tray13Label),
+          span("tray-cut-sub", tr.trayUkeireSummary(wwydAnalysis.ukeire_count, wwydAnalysis.ukeire_tiles.length)),
+        ]),
+      ]));
+      tray.appendChild(renderUkeireMiniStrip(wwydAnalysis.ukeire_tiles));
+      return;
+    }
+
+    // 14-tile WWYD preview
+    let activeTile = wwydAnalysis.discards[0].discard;
+    if (state.wwydHoverTile !== null) {
+      activeTile = state.wwydHoverTile;
+    } else if (state.wwydLockedTile !== null) {
+      activeTile = state.wwydLockedTile;
+    }
+    const opt = findDiscardOption(wwydAnalysis, activeTile) || wwydAnalysis.discards[0];
+    const tok = findTokenInHand(state.wwydHand, opt.discard) || opt.discard_code;
+
+    let verdict;
+    if (wwydAnalysis.shanten < 0) {
+      verdict = span("verdict-pill verdict-optimal", tr.shantenWin);
+    } else if (opt.best) {
+      verdict = span("verdict-pill verdict-optimal", tr.rankOptimal);
+    }
+    appendDiscardPreview(tray, tok, opt, verdict);
+  }
+
+  function findTokenInHand(tokens, tileIdx) {
+    for (let i = 0; i < tokens.length; i++) {
+      if (Solver.codeToTile(tokens[i]) === tileIdx) {
+        return tokens[i];
+      }
+    }
+    return null;
+  }
+
+  function renderHandRow(wwydAnalysis) {
+    const tr = t();
+    const row = document.getElementById("hand-row");
+    clearNode(row);
+
+    const isTrainer = state.mode === "trainer";
+    const tokens = isTrainer ? (state.drill ? state.drill.tokens : []) : state.wwydHand;
+
+    if (tokens.length === 0) {
+      row.appendChild(div("hand-empty-slot", tr.handEmptyHint));
+      return;
+    }
+
+    const analysis = isTrainer ? (state.drill ? state.drill.analysis : null) : (wwydAnalysis && wwydAnalysis.mode === 14 ? wwydAnalysis : null);
+    const showOptimal = isTrainer ? state.chosenIdx !== null : (analysis !== null && analysis.shanten >= 0);
+    const optSet = showOptimal ? optimalTileSet(analysis) : new Set();
+
+    for (let i = 0; i < tokens.length; i++) {
+      const idx = i;
+      const tok = tokens[idx];
+      const tileIdx = Solver.codeToTile(tok);
+      const classes = ["hand-tile"];
+      if (tokens.length === 14 && idx === 13) {
+        classes.push("is-tsumo");
+      }
+      if (showOptimal && optSet.has(tileIdx)) {
+        classes.push("is-optimal");
+      }
+      if (isTrainer && state.chosenIdx === idx) {
+        classes.push("is-discarded");
+      }
+      if (isTrainer && state.trainerHoveredIdx === idx) {
+        classes.push("is-hovered");
+      }
+      if (!isTrainer) {
+        classes.push("is-removable");
+        if (state.wwydHoverTile === tileIdx || (state.wwydHoverTile === null && state.wwydLockedTile === tileIdx)) {
+          classes.push("is-hovered");
+        }
+      }
+
+      const children = [spriteImg(tok, "hand-tile-img")];
+      if (showOptimal && optSet.has(tileIdx)) {
+        children.push(el("span", { className: "tile-crown", text: "★ " + tr.crownOptimal, "aria-hidden": "true" }));
+      }
+      if (isTrainer && state.chosenIdx === idx) {
+        children.push(el("span", { className: "tile-cut-mark", text: tr.markCut, "aria-hidden": "true" }));
+      }
+      if (!isTrainer) {
+        children.push(el("span", { className: "tile-remove-dot", text: "×", "aria-hidden": "true" }));
+      }
+
+      const btn = el("button", {
+        type: "button",
+        role: "listitem",
+        className: classes.join(" "),
+        "data-idx": String(idx),
+        "data-tile": tok,
+        "aria-label": tileName(tok, state.lang),
+        onMouseenter: function () {
+          if (isTrainer) {
+            if (state.trainerHoveredIdx !== idx) {
+              state.trainerHoveredIdx = idx;
+              renderUkeireTray(null);
+            }
+          } else {
+            if (state.wwydHoverTile !== tileIdx) {
+              state.wwydHoverTile = tileIdx;
+              renderUkeireTray(wwydAnalysis);
+            }
+          }
+        },
+        onMouseleave: function () {
+          if (isTrainer) {
+            if (state.trainerHoveredIdx === idx) {
+              state.trainerHoveredIdx = null;
+              renderUkeireTray(null);
+            }
+          } else {
+            if (state.wwydHoverTile === tileIdx) {
+              state.wwydHoverTile = null;
+              renderUkeireTray(wwydAnalysis);
+            }
+          }
+        },
+        onFocus: function () {
+          if (isTrainer) {
+            state.trainerHoveredIdx = idx;
+            renderUkeireTray(null);
+          } else {
+            state.wwydHoverTile = tileIdx;
+            renderUkeireTray(wwydAnalysis);
+          }
+        },
+        onClick: function () {
+          if (isTrainer) {
+            if (state.chosenIdx === null) {
+              commitTrainerDiscard(idx);
+            } else {
+              state.trainerPreviewTile = tileIdx;
+              renderAll();
+            }
+          } else {
+            pushWWYDUndo();
+            state.wwydHand.splice(idx, 1);
+            state.wwydHoverTile = null;
+            state.wwydLockedTile = null;
+            state.wwydError = "";
+            renderAll();
+          }
+        },
+      }, children);
+
+      row.appendChild(btn);
+    }
+  }
+
+  function commitTrainerDiscard(idx) {
+    if (!state.drill || state.chosenIdx !== null) return;
+    state.chosenIdx = idx;
+    const tok = state.drill.tokens[idx];
+    const opt = findDiscardOption(state.drill.analysis, Solver.codeToTile(tok));
+    const isHit = Boolean(opt && opt.best);
+    state.totalPlayed++;
+    if (isHit) {
+      state.totalHits++;
+      state.streak++;
+    } else {
+      state.streak = 0;
+    }
+    state.history.push(isHit);
+    if (state.history.length > 16) {
+      state.history.shift();
+    }
+    renderAll();
+  }
+
+  function renderRankingBlock(analysis, options) {
+    const tr = t();
+    const discards = analysis.discards || [];
+    if (discards.length === 0) {
+      return div("no-ukeire-note", tr.trayNoImproving);
+    }
+
+    const bestShanten = discards[0].shanten;
+    const maxUkeire = Math.max(1, discards[0].ukeire_count);
+    const sameShanten = [];
+    const backtrack = [];
+    for (let i = 0; i < discards.length; i++) {
+      if (discards[i].shanten <= bestShanten) {
+        sameShanten.push({ item: discards[i], rank: i + 1 });
+      } else {
+        backtrack.push({ item: discards[i], rank: i + 1 });
+      }
+    }
+
+    function buildRow(entry, isBacktrack) {
+      const d = entry.item;
+      const tok = findTokenInHand(options.handTokens, d.discard) || d.discard_code;
+      const isPicked = options.pickedTile !== null && options.pickedTile === d.discard;
+      const isFocused = options.focusedTile !== null && options.focusedTile === d.discard;
+      const classes = ["candidate-row"];
+      if (d.best) classes.push("is-best");
+      if (isPicked) classes.push("is-selected");
+      if (isFocused) classes.push("is-focused");
+      if (isBacktrack) classes.push("is-backtrack");
+
+      const badges = [];
+      if (d.best) {
+        badges.push(span("rank-badge rank-best", tr.rankOptimal));
+      } else {
+        badges.push(span("rank-badge rank-normal", "#" + entry.rank));
+      }
+      if (isPicked) {
+        badges.push(span("rank-badge rank-picked", tr.rankPicked));
+      }
+
+      const pct = Math.min(100, Math.round((d.ukeire_count / maxUkeire) * 100));
+      return el("button", {
+        type: "button",
+        className: classes.join(" "),
+        onClick: function () {
+          options.onSelectTile(d.discard);
+        },
+      }, [
+        div("cand-rank-col", badges),
+        spriteImg(tok, "cand-tile-img"),
+        div("cand-meter-col", [
+          div("cand-meter-top", [
+            span("shanten-pill " + shantenClass(d.shanten), shantenText(d.shanten)),
+            span("cand-ukeire-num", d.ukeire_count + " " + tr.tilesUnit + " (" + d.ukeire_tiles.length + (state.lang === "en" ? " " : "") + tr.kindsUnit + ")"),
+          ]),
+          div("ukeire-bar-track", [
+            el("div", { className: "ukeire-bar-fill", style: { width: pct + "%" } }),
+          ]),
+        ]),
+        div("cand-tiles-col", [renderUkeireMiniStrip(d.ukeire_tiles)]),
+      ]);
+    }
+
+    const wrap = el("div");
+    const sameList = div("ranking-list");
+    for (let i = 0; i < sameShanten.length; i++) {
+      sameList.appendChild(buildRow(sameShanten[i], false));
+    }
+    wrap.appendChild(sameList);
+
+    if (backtrack.length > 0) {
+      const group = div("backtrack-group");
+      const label = tr.backtrackToggle(backtrack.length, options.showBacktrack);
+      const toggleBtn = actionButton("backtrack-toggle", label, options.onToggleBacktrack);
+      group.appendChild(toggleBtn);
+      if (options.showBacktrack) {
+        const bList = div("backtrack-list");
+        for (let j = 0; j < backtrack.length; j++) {
+          bList.appendChild(buildRow(backtrack[j], true));
+        }
+        group.appendChild(bList);
+      }
+      wrap.appendChild(group);
+    }
+    return wrap;
+  }
+
+  function renderTrainerPanel() {
+    const tr = t();
+    const panel = document.getElementById("trainer-panel");
+    clearNode(panel);
+
+    if (state.chosenIdx === null || !state.drill) {
+      const card = div("jade-card", [
+        div("trainer-pre-strip", [
+          div("kbd-hints", [
+            span("kbd-item", [span("kbd", "← / →"), tr.kbdSelect]),
+            span("kbd-item", [span("kbd", "Enter"), tr.kbdDiscard]),
+            span("kbd-item", [span("kbd", "N"), tr.kbdNext]),
+          ]),
+          div("history-dots", [
+            span("card-sub", tr.recentStreak + ":"),
+          ].concat(
+            state.history.length === 0
+              ? [span("card-sub", "—")]
+              : state.history.map(function (hit) {
+                  return span("history-dot " + (hit ? "is-hit" : "is-miss"));
+                })
+          )),
+        ]),
+      ]);
+      panel.appendChild(card);
+      return;
+    }
+
+    const chosenTile = Solver.codeToTile(state.drill.tokens[state.chosenIdx]);
+    const card = div("jade-card", [
+      cardHeader(tr.comparisonTitle, tr.comparisonSub, div("btn-row", [
+        actionButton("btn-secondary", tr.retryHand, () => {
+          state.chosenIdx = null;
+          state.trainerPreviewTile = null;
+          renderAll();
+        }),
+        actionButton("btn-secondary", tr.openInWWYD, () => {
+          pushWWYDUndo();
+          state.wwydHand = state.drill.tokens.slice();
+          state.wwydVisible = state.drill.visibleTokens.slice();
+          state.wwydHoverTile = null;
+          state.wwydLockedTile = null;
+          state.wwydPresetId = "";
+          state.mode = "wwyd";
+          renderAll();
+        }),
+        actionButton("hud-btn-primary", tr.nextHand, nextHandAction),
+      ])),
+      renderRankingBlock(state.drill.analysis, {
+        handTokens: state.drill.tokens,
+        pickedTile: chosenTile,
+        focusedTile: state.trainerPreviewTile,
+        showBacktrack: state.trainerShowBacktrack,
+        onSelectTile: function (tileIdx) {
+          state.trainerPreviewTile = tileIdx;
+          renderAll();
+        },
+        onToggleBacktrack: function () {
+          state.trainerShowBacktrack = !state.trainerShowBacktrack;
+          renderAll();
+        },
+      }),
+    ]);
+    panel.appendChild(card);
+  }
+
+  function renderWWYDPanel(wwydAnalysis) {
+    const tr = t();
+    const panel = document.getElementById("wwyd-panel");
+    clearNode(panel);
+
+    const usage = countUsage(state.wwydHand, state.wwydVisible);
+
+    // 1. Visual 37-Tile Palette Card
+    const pickerCard = div("jade-card");
+
+    pickerCard.appendChild(cardHeader(tr.pickerTitle, tr.pickerSub, div("btn-row", [
+      actionButton("btn-secondary", tr.undo, () => {
+        const prev = state.wwydUndo.pop();
+        if (!prev) return;
+        state.wwydHand = prev.hand;
+        state.wwydVisible = prev.visible;
+        state.wwydHoverTile = null;
+        state.wwydLockedTile = null;
+        state.wwydError = "";
+        renderAll();
+      }, state.wwydUndo.length === 0),
+      actionButton("btn-secondary", tr.clear, () => {
+        pushWWYDUndo();
+        if (state.wwydTarget === "hand") {
+          state.wwydHand = [];
+        } else {
+          state.wwydVisible = [];
+        }
+        state.wwydHoverTile = null;
+        state.wwydLockedTile = null;
+        state.wwydPresetId = "";
+        state.wwydError = "";
+        renderAll();
+      }),
+    ])));
+
+    // Target selector + classic presets
+    const targetButtons = [
+      ["hand", tr.targetHand(state.wwydHand.length)],
+      ["visible", tr.targetVisible(state.wwydVisible.length)],
+    ].map(([target, label]) => {
+      const style = "target-btn" + (state.wwydTarget === target ? " is-active" : "");
+      return actionButton(style, label, () => {
+        state.wwydTarget = target;
+        renderAll();
+      });
+    });
+    pickerCard.appendChild(div("picker-toolbar", [
+      el("div", { className: "target-switch", role: "group" }, targetButtons),
+      el("div", { className: "preset-row", style: { marginBottom: "0" } }, [
+        span("preset-label", tr.presets + ":"),
+        ...WWYD_PRESETS.map(preset => {
+          const style = "preset-chip" + (state.wwydPresetId === preset.id ? " is-active" : "");
+          return actionButton(style, preset[state.lang], () => {
+            loadWWYDPreset(preset.id);
+            renderAll();
+          });
+        }),
+      ]),
+    ]));
+
+    // 4-suit visual tile grid (37 tiles)
+    const grid = div("palette-grid");
+    for (let s = 0; s < PALETTE_ROWS.length; s++) {
+      const suitTokens = PALETTE_ROWS[s];
+      const tilesWrap = div("palette-tiles");
+      for (let i = 0; i < suitTokens.length; i++) {
+        const tok = suitTokens[i];
+        const rem = remainingForPalette(tok, usage);
+        const disabled = rem <= 0;
+        const remClass = "palette-rem" + (rem === 0 ? " is-zero" : rem === 1 ? " is-low" : "");
+        const btn = el("button", {
+          type: "button",
+          className: "palette-tile" + (Solver.isRedToken(tok) ? " is-red5" : ""),
+          disabled: disabled,
+          title: tileName(tok, state.lang) + " (" + rem + ")",
+          "aria-label": tileName(tok, state.lang),
+          onClick: function () {
+            if (disabled) return;
+            pushWWYDUndo();
+            if (state.wwydTarget === "hand") {
+              if (state.wwydHand.length >= 14) {
+                // Replace the 14th (tsumo) tile so users can test alternate draws with one click.
+                state.wwydHand[13] = tok;
+              } else {
+                state.wwydHand.push(tok);
+                if (state.wwydHand.length <= 13) {
+                  state.wwydHand = Solver.sortTokens(state.wwydHand);
+                }
+              }
+            } else {
+              state.wwydVisible.push(tok);
+            }
+            state.wwydPresetId = "";
+            state.wwydError = "";
+            state.wwydLockedTile = null;
+            renderAll();
+          },
+        }, [
+          spriteImg(tok, "palette-tile-img"),
+          span(remClass, String(rem)),
+        ]);
+        tilesWrap.appendChild(btn);
+      }
+
+      grid.appendChild(div("palette-suit-row", [
+        span("suit-tag", tr.suitNames[s]),
+        tilesWrap,
+      ]));
+    }
+    pickerCard.appendChild(grid);
+
+    // Optional bidirectional MPSZ sync bar (semantic div wrapper)
+    const handInput = el("input", {
+      type: "text",
+      className: "mpsz-input",
+      value: Solver.formatTokensMPSZ(state.wwydHand),
+      placeholder: "e.g. 456m24p45s1122233z",
+      "aria-label": tr.mpszHandLabel,
+    });
+    const visInput = el("input", {
+      type: "text",
+      className: "mpsz-input",
+      value: Solver.formatTokensMPSZ(state.wwydVisible),
+      placeholder: "e.g. 3p5m",
+      "aria-label": tr.mpszVisibleLabel,
+    });
+
+    function applyMPSZInputs() {
+      try {
+        const parsedHand = Solver.parseTiles(handInput.value);
+        const parsedVis = Solver.parseTiles(visInput.value);
+        if (parsedHand.total > 14) {
+          throw new Error("Hand cannot exceed 14 tiles");
+        }
+        for (let k = 0; k < 34; k++) {
+          if (parsedHand.counts[k] + parsedVis.counts[k] > 4) {
+            throw new Error("Exceeds 4 copies of " + Solver.tileToCode(k));
+          }
+        }
+        pushWWYDUndo();
+        state.wwydHand = parsedHand.tokens;
+        state.wwydVisible = parsedVis.tokens;
+        state.wwydError = "";
+        state.wwydPresetId = "";
+        state.wwydLockedTile = null;
+        renderAll();
+      } catch (err) {
+        state.wwydError = err.message;
+        renderAll();
+      }
+    }
+
+    handInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") applyMPSZInputs();
+    });
+    visInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") applyMPSZInputs();
+    });
+
+    pickerCard.appendChild(div("mpsz-sync-bar", [
+      div("mpsz-field", [
+        span("mpsz-label", tr.mpszHandLabel),
+        handInput,
+      ]),
+      div("mpsz-field", [
+        span("mpsz-label", tr.mpszVisibleLabel),
+        visInput,
+      ]),
+      actionButton("btn-secondary", tr.mpszApply, applyMPSZInputs),
+    ]));
+
+    if (state.wwydError) {
+      pickerCard.appendChild(div("mpsz-error", state.wwydError));
+    }
+
+    panel.appendChild(pickerCard);
+
+    // 2. Graphical WWYD Results Card
+    const resultCard = div("jade-card");
+    if (!wwydAnalysis) {
+      resultCard.appendChild(div("waiting-banner", [
+        el("span", { text: tr.waitingPrompt(state.wwydHand.length) }),
+        actionButton("hud-btn-primary", tr.random14, nextHandAction),
+      ]));
+      panel.appendChild(resultCard);
+      return;
+    }
+
+    const hasDraw = wwydAnalysis.mode === 14;
+    resultCard.appendChild(cardHeader(
+      hasDraw ? tr.wwydResultTitle14 : tr.wwydResultTitle13,
+      hasDraw ? tr.wwydResultSub14 : tr.wwydResultSub13,
+      span("shanten-pill " + shantenClass(wwydAnalysis.shanten), shantenText(wwydAnalysis.shanten)),
+    ));
+    if (!hasDraw) {
+      resultCard.appendChild(el("div", { className: "tray-summary", style: { marginBottom: "10px" } }, [
+        span("cand-ukeire-num", tr.trayUkeireSummary(wwydAnalysis.ukeire_count, wwydAnalysis.ukeire_tiles.length)),
+      ]));
+      resultCard.appendChild(renderUkeireMiniStrip(wwydAnalysis.ukeire_tiles));
+      panel.appendChild(resultCard);
+      return;
+    }
+
+    resultCard.appendChild(renderRankingBlock(wwydAnalysis, {
+      handTokens: state.wwydHand,
+      pickedTile: null,
+      focusedTile: state.wwydLockedTile,
+      showBacktrack: state.wwydShowBacktrack,
+      onSelectTile: function (tileIdx) {
+        state.wwydLockedTile = state.wwydLockedTile === tileIdx ? null : tileIdx;
+        renderAll();
+      },
+      onToggleBacktrack: function () {
+        state.wwydShowBacktrack = !state.wwydShowBacktrack;
+        renderAll();
+      },
+    }));
+
+    panel.appendChild(resultCard);
+  }
+
+  function renderAll() {
+    const wwydAnalysis = state.mode === "wwyd" ? computeWWYDAnalysis() : null;
+    renderTopHUD();
+    renderOppWall();
+    renderCenterPlaque(wwydAnalysis);
+    renderRiver();
+    renderUkeireTray(wwydAnalysis);
+    renderHandRow(wwydAnalysis);
+
+    const trainerPanel = document.getElementById("trainer-panel");
+    const wwydPanel = document.getElementById("wwyd-panel");
+    trainerPanel.classList.toggle("is-hidden", state.mode !== "trainer");
+    wwydPanel.classList.toggle("is-hidden", state.mode !== "wwyd");
+
+    if (state.mode === "trainer") {
+      renderTrainerPanel();
+    } else {
+      renderWWYDPanel(wwydAnalysis);
+    }
+  }
+
+  function nextHandAction() {
+    state.handIndex++;
+    state.roundIdx = (state.roundIdx + 1) % 8;
+    const nextSeed = (state.seed * 1103515245 + 12345 + state.handIndex * 97) >>> 0;
+    if (state.mode === "trainer") {
+      dealTrainerHand(nextSeed);
+    } else {
+      const drill = Solver.generateDrill(nextSeed, state.redFives);
+      pushWWYDUndo();
+      state.wwydHand = drill.tokens.slice();
+      state.wwydVisible = drill.visibleTokens.slice();
+      state.wwydPresetId = "";
+      state.wwydHoverTile = null;
+      state.wwydLockedTile = null;
+      state.wwydError = "";
+    }
+    renderAll();
+  }
+
+  // ==================== Event Wiring & Initial Query Parameters ====================
+  function bindEvents() {
+    document.getElementById("tab-trainer").addEventListener("click", function () {
+      state.mode = "trainer";
+      renderAll();
+    });
+    document.getElementById("tab-wwyd").addEventListener("click", function () {
+      state.mode = "wwyd";
+      renderAll();
+    });
+    document.getElementById("btn-red5").addEventListener("click", function () {
+      state.redFives = !state.redFives;
+      if (state.mode === "trainer") {
+        dealTrainerHand(state.seed);
+      }
+      renderAll();
+    });
+    document.getElementById("btn-next").addEventListener("click", nextHandAction);
+    document.getElementById("btn-lang-zh").addEventListener("click", function () {
+      state.lang = "zh";
+      renderAll();
+    });
+    document.getElementById("btn-lang-en").addEventListener("click", function () {
+      state.lang = "en";
+      renderAll();
+    });
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA")) {
+        return;
+      }
+      if (state.mode !== "trainer" || !state.drill) return;
+      if (ev.key === "n" || ev.key === "N") {
+        nextHandAction();
+        return;
+      }
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        const len = state.drill.tokens.length;
+        const cur = state.trainerHoveredIdx === null ? 0 : state.trainerHoveredIdx;
+        state.trainerHoveredIdx = ev.key === "ArrowRight" ? (cur + 1) % len : (cur - 1 + len) % len;
+        renderAll();
+        return;
+      }
+      if ((ev.key === "Enter" || ev.key === " ") && state.chosenIdx === null && state.trainerHoveredIdx !== null) {
+        ev.preventDefault();
+        commitTrainerDiscard(state.trainerHoveredIdx);
+      }
+    });
+  }
+
+  function applyQueryParams() {
+    if (typeof window === "undefined" || !window.location || !window.location.search) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("lang") === "en") state.lang = "en";
+    if (params.get("lang") === "zh") state.lang = "zh";
+    if (params.get("red5") === "0") state.redFives = false;
+
+    const seedParam = params.get("seed");
+    if (seedParam && /^\d+$/.test(seedParam)) {
+      state.seed = parseInt(seedParam, 10);
+    }
+
+    dealTrainerHand(state.seed);
+    loadWWYDPreset(params.get("preset") || "classic");
+    state.wwydUndo = [];
+
+    if (params.get("mode") === "wwyd") {
+      state.mode = "wwyd";
+      const h = params.get("hand");
+      if (h) {
+        try {
+          state.wwydHand = Solver.parseTiles(h).tokens;
+          state.wwydVisible = Solver.parseTiles(params.get("visible") || "").tokens;
+          state.wwydPresetId = "";
+        } catch (_) {
+          // Keep preset fallback on invalid URL input.
+        }
+      }
+    } else {
+      state.mode = "trainer";
+      const hoverParam = params.get("hover");
+      if (hoverParam && /^\d+$/.test(hoverParam)) {
+        const hi = parseInt(hoverParam, 10);
+        if (hi >= 0 && hi < state.drill.tokens.length) {
+          state.trainerHoveredIdx = hi;
+        }
+      }
+      const discardParam = params.get("discard");
+      if (discardParam && /^\d+$/.test(discardParam)) {
+        const di = parseInt(discardParam, 10);
+        if (di >= 0 && di < state.drill.tokens.length) {
+          commitTrainerDiscard(di);
+          return;
+        }
+      }
+    }
+  }
+
+  function boot() {
+    bindEvents();
+    dealTrainerHand(state.seed);
+    loadWWYDPreset("classic");
+    state.wwydUndo = [];
+    applyQueryParams();
+    renderAll();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();

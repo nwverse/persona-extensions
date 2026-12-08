@@ -26,6 +26,7 @@ class ManifestTest(unittest.TestCase):
             "agent_mention": "channel",
             "agent_group_topics": "channel",
             "agent_reply_in_thread": "channel",
+            "agent_quoted_reply_target": "channel",
             "command_hooks": "advanced",
             "command_hook_url": "advanced",
             "command_hook_context": "advanced",

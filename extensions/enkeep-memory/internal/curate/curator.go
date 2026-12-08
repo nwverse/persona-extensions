@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -62,6 +63,11 @@ type Curator struct {
 	Hub hubapi.Hub
 	// ledger caches the ledger's by=user quotes for ledgerFresh (relays.go); made on first use.
 	ledger *ledgerCache
+	// ledgerDigestMemo memoizes the compact ledger digest injected into daily requests, keyed by the
+	// ledger-state.json mtime+size, so the hundreds of digestRequest calls in one daily pass parse the
+	// file at most once per change (0.7.7 build-path CPU fix). Value field: Curator is always used by
+	// pointer and the memo's mutex must not be copied after first use.
+	ledgerDigestMemo ledgerDigestCache
 	// who caches what speaker resolution reads from the knowledge base (curate/speakers.go).
 	who *whoCache
 	// Collect is the sources' ledger (State.Sources, Cursors, ActiveDays); nil: none kept.
@@ -382,22 +388,55 @@ func (c *Curator) ownerNames(ctx context.Context) []string {
 // from the start of the day to now, and kb.day says whether the chat had messages that day. Other kinds count only
 // when they changed within the day.
 func (c *Curator) units(ctx context.Context, day string) ([]Unit, error) {
-	return c.unitsWhere(ctx, day, nil)
+	us, _, err := c.unitsWithStats(ctx, day)
+	return us, err
+}
+
+// unitsWithStats is units, also reporting how many single conversations/entities were skipped because
+// the platform explicitly refused reading them (kbsrc.ErrReadRefused).
+func (c *Curator) unitsWithStats(ctx context.Context, day string) ([]Unit, int, error) {
+	return c.unitsWhereForKindsWithStats(ctx, day, nil, nil)
 }
 
 // unitsWhere is units, only those keep (by kind and id) wants read; nil: every one.
 func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id string) bool) ([]Unit, error) {
+	us, _, err := c.unitsWhereForKindsWithStats(ctx, day, nil, keep)
+	return us, err
+}
+
+// unitsWhereForKinds is unitsWhere restricted to kinds at the source Recent query level (nil: all kinds).
+func (c *Curator) unitsWhereForKinds(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, error) {
+	us, _, err := c.unitsWhereForKindsWithStats(ctx, day, kinds, keep)
+	return us, err
+}
+
+// unitsWhereForKindsWithStats reads the day's units for kinds, skipping individual units whose read the
+// platform explicitly refused (kbsrc.ErrReadRefused) with a sanitized log line and returning the skip count.
+// Transient network, timeout, offline, and unexpected errors still fail the read.
+func (c *Curator) unitsWhereForKindsWithStats(ctx context.Context, day string, kinds []string, keep func(kind, id string) bool) ([]Unit, int, error) {
 	start, err := time.ParseInLocation("2006-01-02", day, c.loc())
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// The next local midnight, not start+24h: a day is 23 or 25 hours long when daylight saving time changes.
 	end := start.AddDate(0, 0, 1)
-	entries, err := c.Src.Recent(ctx, start, time.Time{})
+	var entries []wire.KBEntry
+	if len(kinds) > 0 {
+		if kr, ok := c.Src.(interface {
+			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
+		}); ok {
+			entries, err = kr.RecentForKinds(ctx, start, time.Time{}, kinds)
+		} else {
+			entries, err = c.Src.Recent(ctx, start, time.Time{})
+		}
+	} else {
+		entries, err = c.Src.Recent(ctx, start, time.Time{})
+	}
 	if err != nil {
-		return nil, fmt.Errorf("kb.recent: %w", err)
+		return nil, 0, fmt.Errorf("kb.recent: %w", err)
 	}
 	var out []Unit
+	refusedSkipped := 0
 	seenRecs := map[string]bool{}
 	for _, e := range entries {
 		kind := e.Kind
@@ -413,7 +452,12 @@ func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id
 		}
 		u, ok, err := c.unit(ctx, kind, e, day)
 		if err != nil {
-			return nil, err
+			if errors.Is(err, kbsrc.ErrReadRefused) {
+				refusedSkipped++
+				c.logf("read %s: skipped refused %s/%s (code=%s)", day, kind, e.ID, readRefusedCode(err))
+				continue
+			}
+			return nil, refusedSkipped, err
 		}
 		if ok {
 			out = append(out, u)
@@ -422,13 +466,27 @@ func (c *Curator) unitsWhere(ctx context.Context, day string, keep func(kind, id
 	if keep == nil || keep("recordings", "") {
 		extraRecs, err := c.scanRecordingUnits(ctx, day, keep, seenRecs)
 		if err != nil {
-			return nil, err
+			return nil, refusedSkipped, err
 		}
 		out = append(out, extraRecs...)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
 	c.verifyRelays(ctx, out)
-	return out, nil
+	return out, refusedSkipped, nil
+}
+
+// readRefusedCode returns only a fixed protocol error code (never platform message text, titles,
+// or conversation bodies) for sanitized read-refusal skip logs.
+func readRefusedCode(err error) string {
+	var e *ext.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case "bad_request", "forbidden", "refused", "conversation_deleted",
+			wire.AssistantErrorCodeNotFound, wire.ErrorCodePermissionDenied:
+			return e.Code
+		}
+	}
+	return "read_refused"
 }
 
 func (c *Curator) unit(ctx context.Context, kind string, e wire.KBEntry, day string) (u Unit, ok bool, err error) {

@@ -69,16 +69,16 @@ func TestCardIndexMatchesBuildCard(t *testing.T) {
 			},
 			"e-p1-alias": {
 				ID: "e-p1-alias", Facet: entry.People, Person: "synth-1-nick", Part: entry.PartInferred, Type: "decision_style", Inferred: true,
-				Grain: entry.Class, Text: "Prefers incremental rollouts with metrics gates", Status: entry.Stable, Count: 3, Last: "2026-11-28",
-				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-28", Who: "person:synth-2", Reported: true, ReportedBy: "Synth Beta", Quote: "Alpha always asks for canary numbers"}},
+				Grain: entry.Class, Text: "Grafts apple saplings in spring with twine wraps", Status: entry.Stable, Count: 3, Last: "2026-11-28",
+				Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g2", Day: "2026-11-28", Who: "person:synth-2", Reported: true, ReportedBy: "Synth Beta", Quote: "Alpha always grafts with two twine wraps"}},
 			},
 			"e-p1-summary": {
 				ID: "e-p1-summary", Facet: entry.People, Person: "person:synth-1", Part: PartPortraitSummary,
-				Grain: entry.Class, Text: "Synth Alpha coordinates releases calmly and prefers concrete metrics.", Status: entry.Stable, Count: 3, Last: "2026-11-29",
+				Grain: entry.Class, Text: "Synth Alpha tends the orchard rows and grafts apple saplings each spring.", Status: entry.Stable, Count: 3, Last: "2026-11-29",
 			},
 			"e-p1-advice": {
 				ID: "e-p1-advice", Facet: entry.People, Person: "person:synth-1", Part: PartAdvice, Inferred: true,
-				Grain: entry.Class, Text: "Include rollback plan up front when requesting approval.", Status: entry.Stable, Count: 2, Last: "2026-11-29",
+				Grain: entry.Class, Text: "Bring spare twine and a grafting knife to the orchard visit.", Status: entry.Stable, Count: 2, Last: "2026-11-29",
 			},
 			"e-p1-commit": {
 				ID: "e-p1-commit", Facet: entry.World, Part: entry.PartCommitment,

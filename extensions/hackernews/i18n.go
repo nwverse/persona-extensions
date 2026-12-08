@@ -26,6 +26,7 @@ type texts struct {
 	points, nComments           string
 	keywords, blocked, minScore string
 	listSep                     string
+	account                     string
 	ago                         func(time.Duration) string
 }
 
@@ -45,7 +46,8 @@ var locales = map[string]*texts{
 		gone: "这个帖子已被删除或隐藏", textOnly: "网页要手机能访问 news.ycombinator.com",
 		points: "%d 分", nComments: "%d 评论",
 		keywords: "关键词 %s", blocked: "屏蔽 %s", minScore: "至少 %d 分", listSep: "、",
-		ago: func(d time.Duration) string { return agoIn(d, "刚刚", "%d 分钟前", "%d 小时前", "%d 天前") },
+		account: "公开内容，不用账号",
+		ago:     func(d time.Duration) string { return agoIn(d, "刚刚", "%d 分钟前", "%d 小时前", "%d 天前") },
 	},
 	"en": {
 		lists: map[string]string{"top": "Top", "new": "New", "best": "Best", "ask": "Ask HN", "show": "Show HN"},
@@ -62,7 +64,8 @@ var locales = map[string]*texts{
 		gone: "This story was deleted or hidden", textOnly: "The website needs the phone to reach news.ycombinator.com",
 		points: "%d points", nComments: "%d comments",
 		keywords: "keywords %s", blocked: "blocked %s", minScore: "at least %d points", listSep: ", ",
-		ago: func(d time.Duration) string { return agoIn(d, "just now", "%dm ago", "%dh ago", "%dd ago") },
+		account: "Public content, no account required",
+		ago:     func(d time.Duration) string { return agoIn(d, "just now", "%dm ago", "%dh ago", "%dd ago") },
 	},
 	"ja": {
 		lists: map[string]string{"top": "トップ", "new": "新着", "best": "ベスト", "ask": "Ask HN", "show": "Show HN"},
@@ -79,6 +82,7 @@ var locales = map[string]*texts{
 		gone: "この投稿は削除または非表示になっています", textOnly: "ウェブを開くには端末から news.ycombinator.com に接続できる必要があります",
 		points: "%d ポイント", nComments: "%d コメント",
 		keywords: "キーワード %s", blocked: "除外 %s", minScore: "%d ポイント以上", listSep: "、",
+		account: "公開コンテンツ・アカウント不要",
 		ago: func(d time.Duration) string {
 			return agoIn(d, "たった今", "%d 分前", "%d 時間前", "%d 日前")
 		},

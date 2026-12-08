@@ -498,6 +498,7 @@ def normalize(msg, extract_key):
     root = _clean_id(msg.get("root_id"))
     parent = _clean_id(msg.get("parent_id"))
     chat_type = msg.get("chat_type")
+    position = int(msg.get("position") or 0)
     scope = str(msg.get("scope") or "").strip()
     anchor = _clean_id(msg.get("anchor"))
     # Pinned LarkAgentX (97ad48e) folds threadId into anchor and does not emit thread_id; keep thread_id as a
@@ -511,13 +512,20 @@ def normalize(msg, extract_key):
             topic_id = anchor or thread_id or root or msg_id
         else:
             topic_id = thread_id or root
-    in_topic = (
+    # LarkAgentX derives topic scope from a quote's root. Regular group topic replies have a non-positive position,
+    # and a distinct anchor can also identify a thread. Keep the original routing fields for main-stream quotes.
+    main_stream_quote = (
+        chat_type == 2 and position > 0 and bool(root) and root != msg_id and anchor in ("", root, msg_id)
+    )
+    # The decoder gives a direct chat no topic scope or anchor, but a reply inside one of its topics has a negative
+    # position like a group topic reply, while a main-stream quote keeps a positive one.
+    dm_topic_reply = chat_type == 1 and position < 0 and bool(root) and root != msg_id
+    in_topic = dm_topic_reply or (
         chat_type != 1
         and (
-            scope == "topic"
-            or (chat_type == 3 and name != "SYSTEM")
-            or bool(anchor)
+            (chat_type == 3 and name != "SYSTEM")
             or bool(thread_id)
+            or (not main_stream_quote and (scope == "topic" or bool(anchor)))
         )
     )
     if not root and chat_type != 1 and scope == "topic":
@@ -526,7 +534,7 @@ def normalize(msg, extract_key):
     return {
         "id": msg_id, "chat": str(msg.get("chat_id") or ""),
         "chat_kind": "dm" if chat_type == 1 else "group",
-        "position": int(msg.get("position") or 0), "sender": str(msg.get("from_id") or ""), "type": name,
+        "position": position, "sender": str(msg.get("from_id") or ""), "type": name,
         "text": text, "at": at or time.time(), "root": root,
         "parent": parent, "topic_id": topic_id, "in_topic": in_topic,
         "at_me": bool(msg.get("at_me")), "media": media,
@@ -1054,6 +1062,10 @@ class RealBackend:
         if (type(kind) is int and kind in (2, 3)) or kind in ("GROUP", "TOPIC_GROUP"):
             scope = "group"
         return {"scope": scope, "name": info.get("name") or ""}
+
+    def is_thread_chat(self, chat):
+        """Whether chat is a topic group, from LarkAgentX's per-chat cached mode (send asks the same)."""
+        return bool(self._client.is_thread_chat(chat))
 
     def chat_infos(self, chat_ids):
         """Batch chat metadata lookup (PullChatsByIdsRequest): every requested id is present in the result."""

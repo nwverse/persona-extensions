@@ -35,6 +35,7 @@ type ExtConfig struct {
 	ReadonlyPermissionMode string   `json:"readonly_permission_mode"`
 	WritePermissionMode    string   `json:"write_permission_mode"`
 	TaskTimeoutMinutes     int      `json:"task_timeout_minutes"`
+	OfflineFailoverMinutes int      `json:"offline_failover_minutes"`
 	AcceptTimeoutMinutes   int      `json:"acceptance_timeout_minutes"`
 	MaxQueued              int      `json:"max_queued"`
 	MaxRetries             int      `json:"max_retries"`
@@ -48,7 +49,7 @@ type ExtConfig struct {
 func defaultExtConfig() ExtConfig {
 	return ExtConfig{
 		ParallelPerMachine: 1, ReadonlyPermissionMode: "plan", WritePermissionMode: "acceptEdits",
-		TaskTimeoutMinutes: 120, AcceptTimeoutMinutes: 10,
+		TaskTimeoutMinutes: 120, OfflineFailoverMinutes: 5, AcceptTimeoutMinutes: 10,
 		MaxQueued: 100, MaxRetries: 2, ReserveHeadroomPct: 30,
 	}
 }
@@ -79,6 +80,13 @@ func (c ExtConfig) taskTimeout() time.Duration {
 	return time.Duration(min(m, 24*60)) * time.Minute
 }
 
+func (c ExtConfig) offlineFailover() time.Duration {
+	if m := c.OfflineFailoverMinutes; m > 0 {
+		return time.Duration(min(max(m, 1), 60)) * time.Minute
+	}
+	return 5 * time.Minute
+}
+
 func (c ExtConfig) acceptTimeout() time.Duration {
 	m := c.AcceptTimeoutMinutes
 	if m <= 0 {
@@ -98,30 +106,41 @@ func (c ExtConfig) model(tier string) string {
 	return strings.TrimSpace(c.ModelStandard)
 }
 
-func (c ExtConfig) launcherFor(machineID string) string {
-	return launcherForSpec(c.Launcher, machineID)
+func (c ExtConfig) launcherFor(machineKeys ...string) string {
+	return launcherForSpec(c.Launcher, machineKeys...)
 }
 
-func (c ExtConfig) launchersFor(machineID string) []string {
-	return launchersForSpec(c.Launcher, machineID)
+func (c ExtConfig) launchersFor(machineKeys ...string) []string {
+	return launchersForSpec(c.Launcher, machineKeys...)
 }
 
-func launcherForSpec(spec, machineID string) string {
-	if candidates := launchersForSpec(spec, machineID); len(candidates) > 0 {
+func launcherForSpec(spec string, machineKeys ...string) string {
+	if candidates := launchersForSpec(spec, machineKeys...); len(candidates) > 0 {
 		return candidates[0]
 	}
 	return ""
 }
 
-func launchersForSpec(spec, machineID string) []string {
-	target := strings.TrimSpace(machineID)
+func launchersForSpec(spec string, machineKeys ...string) []string {
+	matchesTarget := func(k string) bool {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return false
+		}
+		for _, target := range machineKeys {
+			if t := strings.TrimSpace(target); t != "" && strings.EqualFold(k, t) {
+				return true
+			}
+		}
+		return false
+	}
 	parts := strings.FieldsFunc(spec, func(r rune) bool {
 		return r == ',' || r == ';' || r == '\n'
 	})
 	var machine, defaults []string
 	for _, entry := range parts {
 		if k, v, ok := strings.Cut(entry, "="); ok {
-			if target != "" && strings.EqualFold(strings.TrimSpace(k), target) {
+			if matchesTarget(k) {
 				machine = append(machine, v)
 			}
 		} else {

@@ -44,7 +44,7 @@ func (c *Connector) MachineID() string {
 // UseMachine reads the token of machine id (its display name for messages) through fetch from now on; the device
 // flow's token is forgotten.
 func (c *Connector) UseMachine(ctx context.Context, id, name string, fetch TokenSource) {
-	_ = c.forgetDevice(ctx)
+	_ = c.forgetDevice(ctx, false)
 	c.mu.Lock()
 	c.source, c.machineID, c.machine, c.fetch, c.token = SourceMachine, id, name, fetch, ""
 	c.scopes, c.scopesKnown = nil, false

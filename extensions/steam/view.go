@@ -662,21 +662,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (result *wire.Action
 		return a.topicBuildSubmitComposeAction(r, t)
 	case topicDeleteAction:
 		return a.topicDeleteConfirmAction(ctx, t, st)
-	case openMahjongAction:
-		retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
-		st.clearSubViews()
-		st.Mahjong = true
-		st.MahjongMode = mahjongModeTrainer
-		st.MahjongReturnTopic = retTopic
-		st.MahjongReturnFrom = retFrom
-		a.nextMahjongDrill(&st)
-	case openMahjongAnalyzerAction:
-		retTopic, retFrom := st.TopicAppID, st.TopicReturnFrom
-		st.clearSubViews()
-		st.Mahjong = true
-		st.MahjongMode = mahjongModeAnalyzer
-		st.MahjongReturnTopic = retTopic
-		st.MahjongReturnFrom = retFrom
+	case openMahjongAction, openMahjongAnalyzerAction:
+		return a.openMahjongFromTopic(ctx, r, t, st), nil
 	case mahjongModeAction:
 		mode := r.Values[mahjongModeField]
 		if !st.Mahjong || !validMahjongMode(mode) {

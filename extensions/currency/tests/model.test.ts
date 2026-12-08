@@ -48,6 +48,27 @@ test("local conversions cover common units and temperature offsets", () => {
   assert.throws(() => unitConversion("1", "BTC", "USD"), ReadError);
 });
 
+test("temperature captions convert one source degree and signed input stays above absolute zero", () => {
+  assert.equal(unitConversion("100", "C", "F").inverse, "33.8");
+  assert.equal(unitConversion("212", "F", "C").inverse, "-17.222222222222222222");
+  assert.equal(unitConversion("0", "C", "K").inverse, "274.15");
+  assert.equal(unitConversion("0", "K", "C").inverse, "-272.15");
+  assert.equal(unitConversion("-10", "C", "F").result, "14");
+  assert.equal(unitConversion("-40", "F", "C").result, "-40");
+  assert.equal(unitConversion(-40, "F", "C").result, "-40");
+  assert.equal(unitConversion("-0", "C", "F").amount, "0");
+  assert.equal(unitConversion("-273.15", "C", "K").result, "0");
+  assert.equal(unitConversion("-459.67", "F", "K").result, "0");
+  for (const [value, from] of [["-273.16", "C"], ["-459.68", "F"], ["-0.01", "K"], ["-1", "K"]]) {
+    assert.throws(() => unitConversion(value, from, "C"), (error: unknown) => error instanceof ReadError && error.code === "invalid", `${value} ${from}`);
+  }
+  for (const value of ["-", "--1", "- 1", "-1e3"]) assert.throws(() => unitConversion(value, "C", "F"), ReadError, value);
+  for (const [from, to] of [["km", "mi"], ["kg", "lb"], ["GB", "MB"]]) {
+    assert.throws(() => unitConversion("-1", from, to), (error: unknown) => error instanceof ReadError && error.code === "invalid", from);
+  }
+  assert.throws(() => amount("-1"), ReadError);
+});
+
 test("state only permits validated conversion targets and local unit selections", () => {
   assert.deepEqual(readState(undefined), initialState);
   const searched = transition(initialState, "convert", { amount: "100", from: "usd", to: "cny" });

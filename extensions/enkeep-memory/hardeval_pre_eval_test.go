@@ -109,7 +109,7 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 				Status: entry.Stable,
 				Origin: entry.Behavior,
 				Object: "build-node-01",
-				Text:   "build-node-01 hosts the dedicated Linux compile runner for release checks.",
+				Text:   "build-node-01 hosts the shared label printer for the front desk.",
 				Count:  4,
 				First:  "2026-10-05",
 				Last:   "2026-11-12",
@@ -157,7 +157,7 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 	if !strings.Contains(v06Out, "Never upgrade OS packages on build-node-01") {
 		t.Fatalf("v06 mode must retain entity-anchored Tools/env_procedure rule from recall.Search:\n%s", v06Out)
 	}
-	if !strings.Contains(v06Out, "dedicated Linux compile runner") {
+	if !strings.Contains(v06Out, "shared label printer") {
 		t.Fatalf("v06 mode must retain World entity fact in Tier 2:\n%s", v06Out)
 	}
 	if !strings.Contains(v06Out, "[实体骨架]") {
@@ -168,7 +168,7 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 	}
 	// Verify 4-tier ordering: Tier 1 entity rule appears before Tier 2 World fact, which appears before Tier 3 skeleton.
 	iRule := strings.Index(v06Out, "Never upgrade OS packages")
-	iFact := strings.Index(v06Out, "dedicated Linux compile runner")
+	iFact := strings.Index(v06Out, "shared label printer")
 	iSkel := strings.Index(v06Out, "[实体骨架]")
 	if !(iRule >= 0 && iFact > iRule && iSkel > iFact) {
 		t.Fatalf("v06 4-tier entity slot ordering violated (rule=%d fact=%d skel=%d):\n%s", iRule, iFact, iSkel, v06Out)
@@ -176,14 +176,14 @@ func TestPreEvalRecallV06FixesNonWorldPeopleDropAndFourTierSlot(t *testing.T) {
 
 	// Verify read-only DerivedAliases matching is enabled in v06 mode while legacy keeps Name/Aliases only.
 	pp := entry.PersonPortraitExport{
-		Person:         "person:p-alice",
-		Name:           "Alice Carter",
-		DerivedAliases: []entry.DerivedAlias{{Token: "ACarter", From: "graph_extract", Evidence: "n-alice"}},
+		Person:         "person:p-lazuli",
+		Name:           "Lazuli Proxley",
+		DerivedAliases: []entry.DerivedAlias{{Token: "LProxley", From: "graph_extract", Evidence: "n-lazuli"}},
 	}
-	if focusPersonMentionedWithMode("Sync release notes with ACarter before launch.", pp, evalModeLegacy) {
+	if focusPersonMentionedWithMode("Sync release notes with LProxley before launch.", pp, evalModeLegacy) {
 		t.Fatal("legacy mode must not match DerivedAliases")
 	}
-	if !focusPersonMentionedWithMode("Sync release notes with ACarter before launch.", pp, evalModeV06) {
+	if !focusPersonMentionedWithMode("Sync release notes with LProxley before launch.", pp, evalModeV06) {
 		t.Fatal("v06 mode must match read-only DerivedAliases")
 	}
 }
@@ -278,16 +278,16 @@ func TestPreEvalStandingAllocV05VsV06AndFullDomainProperty(t *testing.T) {
 	//    across all 8 anchor budgets and 4K [画] rendered share <= 12%.
 	var syntheticPool []string
 	for i := 0; i < 6; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- [界] Guardrail boundary rule %d: verify intent before assumptions.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- [界] Guardrail boundary rule %d: water roots before the leaf tips.", i))
 	}
 	for i := 0; i < 12; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- [画] Core profile trait %d: analytical technical builder preferring concise summaries and evidence.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- [画] Core profile trait %d: patient orchard keeper preferring hand pruning and deeply mulched beds.", i))
 	}
 	for i := 0; i < 16; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- [硬] Hard contract %d: always verify primary source state before claiming a check passed.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- [硬] Hard contract %d: always test the jam set point on a cold plate before sealing jars.", i))
 	}
 	for i := 0; i < 20; i++ {
-		syntheticPool = append(syntheticPool, fmt.Sprintf("- Standard contract %d: execute already-authorized workflow steps directly and summarize outcome.", i))
+		syntheticPool = append(syntheticPool, fmt.Sprintf("- Standard contract %d: rinse the picked berries twice and then spread them on dry linen to rest.", i))
 	}
 	for i := 0; i < 20; i++ {
 		syntheticPool = append(syntheticPool, fmt.Sprintf("- [原] Principle %d: favor clean root-cause architecture over stacked workarounds when diagnosing failures.", i))
@@ -349,7 +349,7 @@ func TestPreEvalPeopleDelivery20CasesZeroLeakAndHitRate(t *testing.T) {
 		name := fmt.Sprintf("Contact-%02d", i)
 		alias := fmt.Sprintf("Alias-%02d", i)
 		factText := fmt.Sprintf("%s owns synthetic module-M%02d and handles release reviews.", name, i)
-		privateEval := fmt.Sprintf("PRIVATE_EVAL_%02d prefers candid feedback before large architecture reviews.", i)
+		privateEval := fmt.Sprintf("PRIVATE_EVAL_%02d grows tall sunflowers beside the old garden potting sheds.", i)
 
 		st.Contacts[personKey] = &entry.Contact{
 			Person:       personKey,

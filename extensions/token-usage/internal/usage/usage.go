@@ -1,4 +1,4 @@
-// Package usage turns the stored minute buckets into the numbers the page, the card, the reminders and the assistant
+// Package usage turns the stored usage buckets into the numbers the page, the card, the reminders and the assistant
 // tools show: totals over a range of days, the change against the range before, a daily trend, and rankings by model,
 // machine and launcher. A day is a calendar day in the hub's time zone.
 package usage
@@ -66,9 +66,8 @@ type Range struct {
 	Machines, Launchers []Share
 }
 
-// Summarize sums st over the days days ending on today (today included), and over the days days before that.
-// loc decides which day a minute belongs to. f keeps a subset; the rankings of a filtered kind still list every name,
-// so a menu can offer them.
+// Summarize counts usage for the span ending today and the equally long span before it.
+// loc determines the current calendar day. f selects the buckets included in the totals, trend and rankings.
 func Summarize(st *store.State, today time.Time, days int, loc *time.Location, f Filter) Range {
 	if days < 1 {
 		days = 1

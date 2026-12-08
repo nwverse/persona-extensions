@@ -159,8 +159,7 @@ func memsrcEntryEqual(a, b memsrc.Entry) bool {
 		a.Standing == b.Standing &&
 		a.Rank == b.Rank &&
 		slices.Equal(a.Categories, b.Categories) &&
-		slices.Equal(a.Subjects, b.Subjects) &&
-		wireTriggersEqual(a.Triggers, b.Triggers)
+		slices.Equal(a.Subjects, b.Subjects)
 }
 
 func memsrcPoolEqual(a, b []memsrc.Entry) bool {

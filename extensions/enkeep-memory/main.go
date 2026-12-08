@@ -38,6 +38,12 @@
 //	enkeep-memory migrate-v07 -state DIR [-dry | -apply] [-report FILE] [-resident-bytes 4096,16384]
 //	                                       deterministic v0.7 overview single-source migration with the shadow
 //	                                       standing diff and the invariant checks (migrate_v07.go)
+//	enkeep-memory history-status -state DIR [-config FILE]
+//	                                       structured History Lane queue/done/archive counts and config summary
+//	enkeep-memory history-purge -state DIR [-dry-run]
+//	                                       one-click rollback of era=history pilot entries (raw archives/done kept)
+//	enkeep-memory history-replay -state DIR -month YYYY-MM [-dry-run] [-as-of YYYY-MM-DD]
+//	                                       zero-model re-settlement of one archived month
 package main
 
 import (
@@ -134,6 +140,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "applicability-import" {
+		if err := applicabilityImportCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory applicability-import:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "portrait-refresh" {
 		if err := portraitRefreshCmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory portrait-refresh:", err)
@@ -197,11 +210,24 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "exits" || os.Args[1] == "recall" || os.Args[1] == "review-bundle") {
+	if len(os.Args) > 1 && (os.Args[1] == "exits" || os.Args[1] == "recall" || os.Args[1] == "review-bundle" || os.Args[1] == "exit-gate") {
 		cmd := map[string]func([]string) error{
 			"exits":         exitsCmd,
 			"recall":        recallCmd,
 			"review-bundle": reviewBundleCmd,
+			"exit-gate":     exitGateCmd,
+		}[os.Args[1]]
+		if err := cmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "history-status" || os.Args[1] == "history-purge" || os.Args[1] == "history-replay") {
+		cmd := map[string]func([]string) error{
+			"history-status": historyStatusCmd,
+			"history-purge":  historyPurgeCmd,
+			"history-replay": historyReplayCmd,
 		}[os.Args[1]]
 		if err := cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory "+os.Args[1]+":", err)
@@ -254,13 +280,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "migrate-v07" {
 		if err := migrateV07Cmd(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "enkeep-memory migrate-v07:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "backfill-triggers" {
-		if err := backfillTriggersCmd(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "enkeep-memory backfill-triggers:", err)
 			os.Exit(1)
 		}
 		return

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -9,20 +8,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 )
 
-// --- Hub v0.8 Minimal Contracts 1:1 Offline Mirror (Opus §3.2-§3.4, §4 D1/D2/D6, §7.2 P0-5..P0-8, §7.4 HC-1..HC-4) ---
+// --- Hub v0.8 Minimal Contracts 1:1 Offline Mirror (HC-3 Turn Dedup Ledger, HC-4 Unified Project Match, Cross-Channel Dedup) ---
 
 const (
-	// HC-2 hard caps for the generic turn-triggered section (2A).
-	hubTriggeredMaxItems = 5
-	hubTriggeredMaxBytes = 1536
-
-	// HC-2 leader bound-project extension memory byte cap (mirrors Hub leader_memory.go leaderProjectMemoryMax).
+	// Leader bound-project extension memory byte cap (mirrors Hub leader_memory.go leaderProjectMemoryMax).
 	hubLeaderProjectMaxBytes = 1536
 
 	// HC-3 per-call decisions_query budget (UNCHANGED: 3,072 B, never stepped down; P0-6).
@@ -34,154 +27,30 @@ const (
 	// HC-4 same-project score tie-break boost within the same (fullMatch, matchedTerms) tier (mirrors Hub memoryProjectRecallBoost).
 	hubProjectRecallBoost = 200
 
-	// Entry points supported by HC-2 unified context assembly and HC-4 project resolution.
-	hubEntryPointMain       = "main"
-	hubEntryPointLeader     = "leader"
-	hubEntryPointAgentStart = "agent_start"
-
-	// HC-2 neutral section headers (no imperative shell; aligned with Hub prompts template family).
-	hubTriggeredHeaderZH = "- 本轮相关情境记忆（自动带出的非敏感局部条目；本轮用得上时才用，不要转告别人）："
-	hubTriggeredHeaderEN = "- Context-matched memory for this turn (non-sensitive local entries attached automatically; use when relevant and do not pass them on):"
+	// Entry points supported by unified context assembly and HC-4 project resolution.
+	hubEntryPointMain   = "main"
+	hubEntryPointLeader = "leader"
 
 	// Mirrors Hub prompts/assistant/snapshot_entity_memory.md.
 	hubEntityHeaderZH = "- 本轮提及实体的相关记忆（自动带出的非敏感局部规矩与事实；本轮用得上时才用，不要转告别人）："
 	hubEntityHeaderEN = "- Related memory for entities mentioned in this turn (non-sensitive local rules and facts attached automatically; use when relevant and do not pass them on):"
 )
 
-// hubRawWireEntry mirrors wire.MemoryEntry with raw JSON for triggers so HC-1 fault-tolerant
-// decoding can drop an invalid triggers field without dropping the entry itself.
+// hubRawWireEntry mirrors wire.MemoryEntry for parity fixture loading.
 type hubRawWireEntry struct {
-	ID          string          `json:"id"`
-	Text        string          `json:"text"`
-	Facet       string          `json:"facet,omitempty"`
-	Status      string          `json:"status"`
-	OriginSpace string          `json:"origin_space,omitempty"`
-	Categories  []string        `json:"categories,omitempty"`
-	Standing    bool            `json:"standing,omitempty"`
-	Rank        int             `json:"rank,omitempty"`
-	Subjects    []string        `json:"subjects,omitempty"`
-	Triggers    json.RawMessage `json:"triggers,omitempty"`
+	ID          string   `json:"id"`
+	Text        string   `json:"text"`
+	Facet       string   `json:"facet,omitempty"`
+	Status      string   `json:"status"`
+	OriginSpace string   `json:"origin_space,omitempty"`
+	Categories  []string `json:"categories,omitempty"`
+	Standing    bool     `json:"standing,omitempty"`
+	Rank        int      `json:"rank,omitempty"`
+	Subjects    []string `json:"subjects,omitempty"`
 }
 
-// hubValidateWireTriggerSpec enforces HC-1 structural bounds ONLY (no extension-private stopwords or heuristics,
-// per Opus §3.3 & §7.4 HC-1):
-//   - v == 1, priority in [0, 1000], clauses in [1, 4]
-//   - each clause: all[<=3], any[<=4], anti[<=3], len(all)+len(any) > 0
-//   - each term: whitespace-collapsed, 2..24 runes; 2-rune non-ASCII/CJK term requires len(all) >= 2
-//   - compact JSON serialization <= 280 bytes
-//
-// Invalid specs return (nil, false); callers drop ONLY the triggers field and retain the entry.
-func hubValidateWireTriggerSpec(spec *entry.WireTriggerSpec) (*entry.WireTriggerSpec, bool) {
-	if spec == nil {
-		return nil, false
-	}
-	if spec.V != entry.TriggerSpecVersion {
-		return nil, false
-	}
-	if spec.Priority < entry.MinTriggerPriority || spec.Priority > entry.MaxTriggerPriority {
-		return nil, false
-	}
-	if len(spec.Clauses) == 0 || len(spec.Clauses) > entry.MaxTriggerClauses {
-		return nil, false
-	}
-
-	normTerms := func(raws []string, maxCount int) ([]string, bool) {
-		if len(raws) > maxCount {
-			return nil, false
-		}
-		if len(raws) == 0 {
-			return nil, true
-		}
-		out := make([]string, 0, len(raws))
-		for _, r := range raws {
-			t := entry.NormalizeTriggerTerm(r)
-			n := utf8.RuneCountInString(t)
-			if t == "" || n < entry.MinTriggerTermRunes || n > entry.MaxTriggerTermRunes {
-				return nil, false
-			}
-			out = append(out, t)
-		}
-		return out, true
-	}
-
-	cleanClauses := make([]entry.TriggerClause, 0, len(spec.Clauses))
-	for _, cl := range spec.Clauses {
-		all, ok := normTerms(cl.All, entry.MaxTriggerAll)
-		if !ok {
-			return nil, false
-		}
-		anyTerms, ok := normTerms(cl.Any, entry.MaxTriggerAny)
-		if !ok {
-			return nil, false
-		}
-		anti, ok := normTerms(cl.Anti, entry.MaxTriggerAnti)
-		if !ok {
-			return nil, false
-		}
-		// Empty positive clause is strictly invalid and never matches.
-		if len(all)+len(anyTerms) == 0 {
-			return nil, false
-		}
-		// Opus §2.3 #4: 2-rune non-ASCII/CJK terms are only permitted in clauses with >= 2 distinct All terms.
-		uniqAll := map[string]bool{}
-		for _, t := range all {
-			uniqAll[strings.ToLower(t)] = true
-		}
-		if len(uniqAll) < 2 {
-			for _, list := range [][]string{all, anyTerms, anti} {
-				for _, t := range list {
-					if !entry.IsASCIIString(t) && utf8.RuneCountInString(t) < entry.MinTriggerCJKRunes {
-						return nil, false
-					}
-				}
-			}
-		}
-		cleanClauses = append(cleanClauses, entry.TriggerClause{
-			All:  all,
-			Any:  anyTerms,
-			Anti: anti,
-		})
-	}
-
-	clean := &entry.WireTriggerSpec{
-		V:        spec.V,
-		Priority: spec.Priority,
-		Clauses:  cleanClauses,
-	}
-	encoded, err := json.Marshal(clean)
-	if err != nil || len(encoded) > entry.MaxTriggerWireBytes {
-		return nil, false
-	}
-	return clean, true
-}
-
-// hubDecodeWireTriggers decodes and validates a raw JSON triggers payload under HC-1 fault tolerance.
-// Absent or null returns (nil, true); malformed JSON or constraint violation returns (nil, false)
-// so the caller drops only triggers while preserving the entry.
-func hubDecodeWireTriggers(raw json.RawMessage) (*entry.WireTriggerSpec, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, true
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, trimmed); err != nil {
-		return nil, false
-	}
-	if compact.Len() > entry.MaxTriggerWireBytes {
-		return nil, false
-	}
-	var spec entry.WireTriggerSpec
-	if err := json.Unmarshal(compact.Bytes(), &spec); err != nil {
-		return nil, false
-	}
-	return hubValidateWireTriggerSpec(&spec)
-}
-
-// hubParseWireEntry converts a raw wire entry into memsrc.Entry with HC-1 fault tolerance:
-// invalid triggers are stripped (Triggers = nil) while the entry itself remains valid.
-// Returns (entry, triggersValid).
-func hubParseWireEntry(raw hubRawWireEntry) (memsrc.Entry, bool) {
-	triggers, ok := hubDecodeWireTriggers(raw.Triggers)
+// hubParseWireEntry converts a raw wire fixture entry into memsrc.Entry with default active status.
+func hubParseWireEntry(raw hubRawWireEntry) memsrc.Entry {
 	status := strings.TrimSpace(raw.Status)
 	if status == "" {
 		status = "active"
@@ -196,8 +65,7 @@ func hubParseWireEntry(raw hubRawWireEntry) (memsrc.Entry, bool) {
 		Standing:    raw.Standing,
 		Rank:        raw.Rank,
 		Subjects:    slices.Clone(raw.Subjects),
-		Triggers:    triggers,
-	}, ok
+	}
 }
 
 // --- HC-4 Unified Project Matching & Resolution (Opus §3.2 G2/G3/G4, §7.2 P0-5, §7.4 HC-4) ---
@@ -280,10 +148,10 @@ func hubResolveRecallProject(entryPoint, explicitProject, boundSlug, boundName s
 	return "", ""
 }
 
-// --- HC-2 Unified Cross-Channel Dedup Chain & Turn-Triggered Section (Opus §3.3, §4 D1, §7.2 P0-7, §7.4 HC-2) ---
+// --- Unified Cross-Channel Dedup Chain (Opus §4 D1, §7.2 P0-7) ---
 
 // hubTurnDedup tracks every entry already delivered in earlier Context() channels of the current turn
-// across the unified chain: standing -> leader rulebook -> 2A triggered -> entity -> leader project -> recall.
+// across the unified chain: standing -> leader rulebook -> entity -> leader project -> recall.
 type hubTurnDedup struct {
 	IDs           map[string]bool
 	NormTexts     map[string]bool
@@ -414,15 +282,6 @@ func (d *hubTurnDedup) DeliveredTexts() []string {
 	return out
 }
 
-func hubTriggeredHeader(lang string) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "en", "en-us", "en-gb", "english":
-		return hubTriggeredHeaderEN
-	default:
-		return hubTriggeredHeaderZH
-	}
-}
-
 func hubEntityHeader(lang string) string {
 	switch strings.ToLower(strings.TrimSpace(lang)) {
 	case "en", "en-us", "en-gb", "english":
@@ -441,129 +300,8 @@ func hubLeaderProjectHeader(projectName, lang string) string {
 	}
 }
 
-// hubTriggeredRuleMemorySection mirrors Hub HC-2 generic turn-triggered section (2A):
-//   - Non-sensitive visible entries only (len(Categories)==0 && OriginSpace=="")
-//   - Evaluates validated WireTriggerSpec (ASCII whole-word case-folded, CJK substring, All/Any/Anti DNF)
-//   - Deduplicates against dedup (standing ∪ leader rulebook via HubRulebookDuplicate)
-//   - Sorts by priority DESC -> Rank DESC -> Hub order DESC (earlier pool idx) -> ID ASC
-//   - Enforces hard caps: <= maxItems (default 5) AND <= maxBytes (default 1,536 B)
-//   - Emits neutral section header without imperative shell; degrades to empty string when no triggers exist
-//   - Records selected entries into dedup so downstream channels (entity, leader project, recall) skip them.
-func hubTriggeredRuleMemorySection(
-	pool []memsrc.Entry,
-	visible func(memsrc.Entry) bool,
-	dedup *hubTurnDedup,
-	query, lang string,
-	maxItems, maxBytes int,
-) (section string, selected []memsrc.Entry, usedBytes int, rawMatchedCount int, overCap bool) {
-	qTrim := strings.TrimSpace(hubClipUTF8Bytes(query, hubQueryMaxBytes))
-	if qTrim == "" || len(pool) == 0 {
-		return "", nil, 0, 0, false
-	}
-	if maxItems <= 0 {
-		maxItems = hubTriggeredMaxItems
-	}
-	if maxBytes <= 0 {
-		maxBytes = hubTriggeredMaxBytes
-	}
-	queryLower := strings.ToLower(qTrim)
-
-	type matchedTrig struct {
-		entry    memsrc.Entry
-		priority int
-		order    int // Hub reversed-batch order: len(pool)-1-idx (higher = earlier extension order = higher precedence)
-	}
-	var matches []matchedTrig
-	for idx, e := range pool {
-		if e.Triggers == nil {
-			continue
-		}
-		if e.Status != "" && e.Status != "active" {
-			continue
-		}
-		if visible != nil && !visible(e) {
-			continue
-		}
-		// Strictly non-sensitive & non-restricted-space, identical to Hub nonSensitiveExtensionEntries.
-		if len(e.Categories) > 0 || strings.TrimSpace(e.OriginSpace) != "" {
-			continue
-		}
-		if dedup != nil && dedup.HasEntry(e) {
-			continue
-		}
-		cleanSpec, ok := hubValidateWireTriggerSpec(e.Triggers)
-		if !ok || len(cleanSpec.Clauses) == 0 {
-			continue
-		}
-		if !entry.EvalTriggerClausesLower(queryLower, cleanSpec.Clauses) {
-			continue
-		}
-		matches = append(matches, matchedTrig{
-			entry:    e,
-			priority: cleanSpec.Priority,
-			order:    len(pool) - 1 - idx,
-		})
-	}
-	rawMatchedCount = len(matches)
-	if rawMatchedCount == 0 {
-		return "", nil, 0, 0, false
-	}
-
-	// HC-2 canonical order: priority DESC -> Rank DESC -> Hub order DESC (earlier pool idx) -> ID ASC.
-	slices.SortStableFunc(matches, func(x, y matchedTrig) int {
-		if c := cmp.Compare(y.priority, x.priority); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(y.entry.Rank, x.entry.Rank); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(y.order, x.order); c != 0 {
-			return c
-		}
-		return strings.Compare(x.entry.ID, y.entry.ID)
-	})
-
-	left := maxBytes
-	seenNorm := map[string]bool{}
-	var lines []string
-	for _, m := range matches {
-		line := hubOneLine(hubContextBody(m.entry.Text))
-		if line == "" {
-			continue
-		}
-		normText := normalizeHubMemoryLine(line)
-		if normText == "" || seenNorm[normText] {
-			continue
-		}
-		if len(selected) >= maxItems {
-			overCap = true
-			break
-		}
-		if len(line) > left {
-			overCap = true
-			continue
-		}
-		seenNorm[normText] = true
-		left -= len(line)
-		usedBytes += len(line)
-		lines = append(lines, "  - "+line)
-		selected = append(selected, m.entry)
-		if dedup != nil {
-			dedup.AddEntry(m.entry)
-		}
-		if left == 0 {
-			break
-		}
-	}
-	if len(lines) == 0 {
-		return "", nil, 0, rawMatchedCount, overCap
-	}
-	section = hubTriggeredHeader(lang) + "\n" + strings.Join(lines, "\n") + "\n"
-	return section, selected, usedBytes, rawMatchedCount, overCap
-}
-
-// hubMainEntityMemorySectionWithDedup mirrors Hub mainEntityMemorySection plugged into the HC-2 unified
-// cross-channel dedup chain (skipping standing ∪ leader rulebook ∪ 2A triggered, and recording selected
+// hubMainEntityMemorySectionWithDedup mirrors Hub mainEntityMemorySection plugged into the unified
+// cross-channel dedup chain (skipping standing ∪ leader rulebook, and recording selected
 // entries into dedup so leader project & recall skip them).
 func hubMainEntityMemorySectionWithDedup(
 	pool []memsrc.Entry,
@@ -675,7 +413,7 @@ func hubMainEntityMemorySectionWithDedup(
 	return hubEntityHeader(lang) + "\n" + strings.Join(lines, "\n") + "\n", selected, used
 }
 
-// hubLeaderProjectMemorySection mirrors Hub leaderProjectMemorySection upgraded to HC-2 unified dedup
+// hubLeaderProjectMemorySection mirrors Hub leaderProjectMemorySection upgraded to unified cross-channel dedup
 // and HC-4 unified entryProjectMatch (prefix "scope:project:<slug>" OR bare slug/name exact match).
 func hubLeaderProjectMemorySection(
 	pool []memsrc.Entry,
@@ -772,27 +510,11 @@ func hubLeaderProjectMemorySection(
 	return hubLeaderProjectHeader(displayName, lang) + "\n" + strings.Join(lines, "\n") + "\n", selected, used
 }
 
-// hubAgentStartMemory mirrors Hub agentStartMemory (todo_outcome.go:802 + HC-2):
-// builds query = strings.TrimSpace(title + "\n" + prompt) and runs the exact same HC-2
-// hubTriggeredRuleMemorySection evaluation function (non-sensitive only, <= 5 items, <= 1,536 B).
-func hubAgentStartMemory(
-	pool []memsrc.Entry,
-	visible func(memsrc.Entry) bool,
-	dedup *hubTurnDedup,
-	title, prompt, lang string,
-	maxItems, maxBytes int,
-) (section string, selected []memsrc.Entry, usedBytes int, rawMatchedCount int, overCap bool) {
-	query := strings.TrimSpace(strings.TrimSpace(title) + "\n" + strings.TrimSpace(prompt))
-	return hubTriggeredRuleMemorySection(pool, visible, dedup, query, lang, maxItems, maxBytes)
-}
-
-// hubTurnContextRequest configures one Context() or agentStartMemory assembly turn.
+// hubTurnContextRequest configures one Context() assembly turn.
 type hubTurnContextRequest struct {
 	Session              string
-	EntryPoint           string // "main" (default) | "leader" | "agent_start"
+	EntryPoint           string // "main" (default) | "leader"
 	Query                string // user turn text for main/leader
-	Title                string // todo/task title for agent_start
-	Prompt               string // todo/task prompt for agent_start
 	Lang                 string // "zh-Hans" (default) | "en"
 	Ack                  bool   // HC-3: Ack does NOT increment turnGen or reset ledger
 	RecoveryOnly         bool   // HC-3: RecoveryOnly does NOT increment turnGen or reset ledger
@@ -801,11 +523,9 @@ type hubTurnContextRequest struct {
 	RulebookRules        []memsrc.RulebookRule
 	ExtraStandingIDs     []string
 	ExtraStandingTexts   []string
-	IncludeEntitySection *bool // nil => true for main, false for leader/agent_start; explicit true enables entity section in leader
+	IncludeEntitySection *bool // nil => true for main, false for leader; explicit true enables entity section in leader
 	Pool                 []memsrc.Entry
 	Visible              func(memsrc.Entry) bool
-	TriggeredMaxItems    int
-	TriggeredMaxBytes    int
 	EntityMaxBytes       int
 	LeaderProjectMax     int
 }
@@ -815,11 +535,6 @@ type hubTurnContextResult struct {
 	TurnGen            uint64
 	StandingEntries    []memsrc.Entry
 	RulebookIDs        []string
-	TriggeredSection   string
-	TriggeredEntries   []memsrc.Entry
-	TriggeredBytes     int
-	TriggeredRawHits   int
-	TriggeredOverCap   bool
 	EntitySection      string
 	EntityEntries      []memsrc.Entry
 	EntityBytes        int
@@ -830,9 +545,9 @@ type hubTurnContextResult struct {
 	DeliveredNormTexts []string
 }
 
-// hubAssembleTurnContext executes the unified HC-2 cross-channel Context() assembly pipeline:
+// hubAssembleTurnContext executes the unified cross-channel Context() assembly pipeline:
 //
-//	standing -> leader rulebook -> 2A triggered -> entity -> leader project
+//	standing -> leader rulebook -> entity -> leader project
 //
 // and commits all delivered IDs/texts into ledger via BeginTurn (skipping BeginTurn on Ack/RecoveryOnly per P0-6).
 func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedger) hubTurnContextResult {
@@ -855,17 +570,8 @@ func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedg
 	dedup := newHubTurnDedup()
 	res := hubTurnContextResult{}
 
-	// 1. Standing channel (main & leader; optional seed for agent_start if ExtraStanding provided).
-	if entryPoint == hubEntryPointMain || entryPoint == hubEntryPointLeader {
-		res.StandingEntries = dedup.AddStanding(req.Pool, vis, req.ExtraStandingIDs, req.ExtraStandingTexts)
-	} else if len(req.ExtraStandingIDs) > 0 || len(req.ExtraStandingTexts) > 0 {
-		for _, id := range req.ExtraStandingIDs {
-			dedup.AddIDAndText(id, "")
-		}
-		for _, txt := range req.ExtraStandingTexts {
-			dedup.AddIDAndText("", strings.TrimPrefix(strings.TrimSpace(txt), "- "))
-		}
-	}
+	// 1. Standing channel (main & leader).
+	res.StandingEntries = dedup.AddStanding(req.Pool, vis, req.ExtraStandingIDs, req.ExtraStandingTexts)
 
 	// 2. Leader managed rulebooks channel (leader only).
 	if entryPoint == hubEntryPointLeader && len(req.RulebookRules) > 0 {
@@ -877,26 +583,17 @@ func hubAssembleTurnContext(req hubTurnContextRequest, ledger *hubTurnRecallLedg
 		}
 	}
 
-	// 3. 2A generic turn-triggered channel (main, leader, and agent_start).
-	if entryPoint == hubEntryPointAgentStart {
-		res.TriggeredSection, res.TriggeredEntries, res.TriggeredBytes, res.TriggeredRawHits, res.TriggeredOverCap =
-			hubAgentStartMemory(req.Pool, vis, dedup, req.Title, req.Prompt, req.Lang, req.TriggeredMaxItems, req.TriggeredMaxBytes)
-	} else {
-		res.TriggeredSection, res.TriggeredEntries, res.TriggeredBytes, res.TriggeredRawHits, res.TriggeredOverCap =
-			hubTriggeredRuleMemorySection(req.Pool, vis, dedup, req.Query, req.Lang, req.TriggeredMaxItems, req.TriggeredMaxBytes)
-	}
-
-	// 4. Entity channel (main by default; optionally enabled on leader for full 6-channel chain parity).
+	// 3. Entity channel (main by default; optionally enabled on leader for full 5-channel chain parity).
 	runEntity := entryPoint == hubEntryPointMain
 	if req.IncludeEntitySection != nil {
 		runEntity = *req.IncludeEntitySection
 	}
-	if runEntity && entryPoint != hubEntryPointAgentStart {
+	if runEntity {
 		res.EntitySection, res.EntityEntries, res.EntityBytes =
 			hubMainEntityMemorySectionWithDedup(req.Pool, vis, dedup, req.Query, req.Lang, req.EntityMaxBytes)
 	}
 
-	// 5. Leader bound-project memory channel (leader only, using unified HC-4 hubEntryProjectMatch).
+	// 4. Leader bound-project memory channel (leader only, using unified HC-4 hubEntryProjectMatch).
 	if entryPoint == hubEntryPointLeader && (strings.TrimSpace(req.BoundProjectSlug) != "" || strings.TrimSpace(req.BoundProjectName) != "") {
 		res.LeaderProjSection, res.LeaderProjEntries, res.LeaderProjBytes =
 			hubLeaderProjectMemorySection(req.Pool, vis, dedup, req.BoundProjectSlug, req.BoundProjectName, req.Lang, req.LeaderProjectMax)
@@ -1269,7 +966,6 @@ func (l *hubTurnRecallLedger) RecallWithLedger(req hubRecallRequest) hubRecallCa
 // hubWithinTurnDupCounts breaks down duplicate deliveries observed within a single turn across channels and recall calls.
 type hubWithinTurnDupCounts struct {
 	StandingInRecall  int `json:"standing_in_recall"`
-	TriggeredInRecall int `json:"triggered_in_recall"`
 	EntityInRecall    int `json:"entity_in_recall"`
 	CrossCallInRecall int `json:"cross_call_in_recall"`
 	Total             int `json:"total"`
@@ -1277,27 +973,9 @@ type hubWithinTurnDupCounts struct {
 
 func (a *hubWithinTurnDupCounts) Add(b hubWithinTurnDupCounts) {
 	a.StandingInRecall += b.StandingInRecall
-	a.TriggeredInRecall += b.TriggeredInRecall
 	a.EntityInRecall += b.EntityInRecall
 	a.CrossCallInRecall += b.CrossCallInRecall
 	a.Total += b.Total
-}
-
-// hubTriggeredSectionStats summarizes 2A triggered section behavior over a run.
-type hubTriggeredSectionStats struct {
-	ActiveTurns    int     `json:"active_turns"`
-	TotalItems     int     `json:"total_items"`
-	TotalBytes     int     `json:"total_bytes"`
-	MeanItems      float64 `json:"mean_items"`
-	MeanBytes      float64 `json:"mean_bytes"`
-	MaxItems       int     `json:"max_items"`
-	MaxBytes       int     `json:"max_bytes"`
-	OverCapTurns   int     `json:"over_cap_turns"`
-	TargetHits     int     `json:"target_hits"`
-	RawTotalHits   int     `json:"raw_total_hits"`
-	MaxItemsCap    int     `json:"max_items_cap"`
-	MaxBytesCap    int     `json:"max_bytes_cap"`
-	ZeroCapsBreach bool    `json:"zero_caps_breach"`
 }
 
 // hubRecallArm0PerCallStats measures raw per-call duplicate counts that Hub 0.7.0 (stateless decisions_query)
@@ -1362,7 +1040,7 @@ func hubRecallArm0PerCallStats(
 	return dup, maxCallBytes
 }
 
-// hubArmV8TurnResult holds the full Arm-V8 (HC-2 + HC-3 + HC-4, zero extra variables per P0-12) replay output for one turn.
+// hubArmV8TurnResult holds the Arm-V8 (HC-3 + HC-4 + unified cross-channel dedup) replay output for one turn.
 type hubArmV8TurnResult struct {
 	Context       hubTurnContextResult
 	CallResults   []hubRecallCallResult
@@ -1375,7 +1053,7 @@ type hubArmV8TurnResult struct {
 }
 
 // hubReplayTurnArmV8 runs one turn under Arm-V8:
-//   - HC-2: standing -> 2A triggered section (<=5 items, <=1,536 B) -> entity section (<=1,536 B, deduped)
+//   - Unified Context() dedup: standing -> entity section (<=1,536 B, deduped)
 //   - HC-3: TurnRecallLedger seeded from Context(), each decisions_query keeps unchanged maxBytes (3,072 B)
 //   - HC-4: unified entryProjectMatch when explicitProject (or leader bound project) is provided
 //
@@ -1409,8 +1087,6 @@ func hubReplayTurnArmV8(
 		ExtraStandingTexts: extraStandingTexts,
 		Pool:               pool,
 		Visible:            visible,
-		TriggeredMaxItems:  hubTriggeredMaxItems,
-		TriggeredMaxBytes:  hubTriggeredMaxBytes,
 		EntityMaxBytes:     hubMainEntityMaxBytes,
 	}, ledger)
 
@@ -1434,16 +1110,6 @@ func hubReplayTurnArmV8(
 		s := strings.TrimPrefix(strings.TrimSpace(raw), "- ")
 		if nt := normalizeHubMemoryLine(s); nt != "" {
 			standTexts[nt] = true
-		}
-	}
-	trigIDs := map[string]bool{}
-	trigTexts := map[string]bool{}
-	for _, e := range ctxRes.TriggeredEntries {
-		if e.ID != "" {
-			trigIDs[e.ID] = true
-		}
-		if nt := normalizeHubMemoryLine(e.Text); nt != "" {
-			trigTexts[nt] = true
 		}
 	}
 	entIDs := map[string]bool{}
@@ -1496,9 +1162,6 @@ func hubReplayTurnArmV8(
 			case standIDs[h.ID] || (nt != "" && standTexts[nt]):
 				out.DupCounts.StandingInRecall++
 				out.DupCounts.Total++
-			case trigIDs[h.ID] || (nt != "" && trigTexts[nt]):
-				out.DupCounts.TriggeredInRecall++
-				out.DupCounts.Total++
 			case entIDs[h.ID] || (nt != "" && entTexts[nt]):
 				out.DupCounts.EntityInRecall++
 				out.DupCounts.Total++
@@ -1532,27 +1195,6 @@ func hubReplayTurnArmV8(
 		out.RecallText = strings.Join(allLines, "\n") + "\n"
 	}
 	return out
-}
-
-// wireTriggersEqual compares two optional WireTriggerSpec values for strict equality (serve parity check).
-func wireTriggersEqual(a, b *entry.WireTriggerSpec) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	if a.V != b.V || a.Priority != b.Priority || len(a.Clauses) != len(b.Clauses) {
-		return false
-	}
-	for i := range a.Clauses {
-		if !slices.Equal(a.Clauses[i].All, b.Clauses[i].All) ||
-			!slices.Equal(a.Clauses[i].Any, b.Clauses[i].Any) ||
-			!slices.Equal(a.Clauses[i].Anti, b.Clauses[i].Anti) {
-			return false
-		}
-	}
-	return true
 }
 
 // loadProjectMapFile loads an optional JSON mapping incident_id -> explicit project slug for HC-4 evaluation.

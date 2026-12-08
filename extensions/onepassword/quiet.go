@@ -46,7 +46,7 @@ func quietIfKept[T any](a *app, ctx context.Context, get func(*metaCache) (kept[
 // network being slow, which the page and the caller report as it is.
 func needsUser(err error) bool {
 	switch opCode(err) {
-	case codeLocked, codeNotSignedIn, "offline":
+	case codeLocked, codeAuthorizationRequired, codeNotSignedIn, "offline":
 		return true
 	}
 	return false

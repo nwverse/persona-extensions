@@ -149,17 +149,27 @@ export function dimension(value: unknown): Dimension {
 }
 export function availableUnits(value: Dimension): string[] { return units.filter(unit => unit.dimension === value).map(unit => unit.symbol); }
 export function unitConversion(value: unknown, from: unknown, to: unknown, wanted?: Dimension): Conversion {
-  const input = amount(value), a = unit(from, wanted), b = unit(to, a.dimension);
+  // Only temperature may be negative; the magnitude uses the same amount rules.
+  const negative = typeof value === "number" ? value < 0 : typeof value === "string" && value.startsWith("-");
+  const magnitude = amount(negative ? (typeof value === "number" ? -value : (value as string).slice(1)) : value);
+  const a = unit(from, wanted), b = unit(to, a.dimension);
   if (a.dimension !== b.dimension) throw new ReadError("unsupported");
+  if (negative && a.dimension !== "temperature") throw new ReadError("invalid");
+  const input = negative && decimalParts(magnitude).coefficient !== 0n ? `-${magnitude}` : magnitude;
   // A linear unit's numerator and denominator scale the base unit. Affine
   // temperature uses explicit kelvin formulas below, so its offset is never
   // mistaken for a base-unit displacement.
   if (a.dimension === "temperature") {
-    const celsius = a.symbol === "°F" ? rationalTimes(rationalPlus(inputRational(input), "-32", "1"), "5", "9")
-      : a.symbol === "K" ? rationalPlus(inputRational(input), "-27315", "100") : inputRational(input);
-    const result = b.symbol === "°F" ? rationalPlus(rationalTimes(celsius, "9", "5"), "32", "1")
-      : b.symbol === "K" ? rationalPlus(celsius, "27315", "100") : celsius;
-    return { amount: input, from: a.symbol, to: b.symbol, result: rationalText(result), inverse: rationalText(rationalTimes(rationalTimes(inputRational("1"), a.numerator, a.denominator), b.denominator, b.numerator)) };
+    const celsius = (value: Rational) => a.symbol === "°F" ? rationalTimes(rationalPlus(value, "-32", "1"), "5", "9")
+      : a.symbol === "K" ? rationalPlus(value, "-27315", "100") : value;
+    const convert = (value: Rational) => {
+      const c = celsius(value);
+      return b.symbol === "°F" ? rationalPlus(rationalTimes(c, "9", "5"), "32", "1") : b.symbol === "K" ? rationalPlus(c, "27315", "100") : c;
+    };
+    if (rationalPlus(celsius(inputRational(input)), "27315", "100").n < 0n) throw new ReadError("invalid");
+    // The caption states what one source degree equals, so it runs the same
+    // affine formula on 1 rather than using the ratio between degree sizes.
+    return { amount: input, from: a.symbol, to: b.symbol, result: rationalText(convert(inputRational(input))), inverse: rationalText(convert(inputRational("1"))) };
   }
   const absolute = rationalTimes(inputRational(input), a.numerator, a.denominator);
   const result = rationalTimes(absolute, b.denominator, b.numerator);

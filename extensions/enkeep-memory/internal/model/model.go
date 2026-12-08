@@ -38,6 +38,13 @@ type Request struct {
 	// size's fallback): the periodic overview asks for named models only (internal/overview). A hub without
 	// "models" still runs the call on the purpose's model, as for every routed call.
 	Models []string
+	// Effort is an optional reasoning-effort hint ("low"|"medium"|"high") for calls that opt into it
+	// (the History Lane's dedicated SSD chain). The current model.complete wire
+	// (wire.ModelCompleteParams in the copied SDK) has no per-call effort field, so Hub.params
+	// does not send it today; the value is carried on the Request for logging, validation and
+	// future wire support, and hub-side model-channel effort wiring applies the configured
+	// effort per channel. It never changes the wire protocol or breaks older hubs.
+	Effort string
 }
 
 // Response is a call's answer and what it cost.
@@ -150,8 +157,17 @@ func (h Hub) once(ctx context.Context, r Request) (Response, error) {
 		}
 		defer release()
 	}
-	if h.Route.Enabled() || h.Route != nil && len(r.Models) > 0 {
+	if h.Route != nil && (h.Route.Enabled() || len(r.Models) > 0) {
 		return h.Route.complete(ctx, r, h.chained, h.legacy)
+	}
+	if h.Route == nil && len(r.Models) > 0 {
+		// A call carrying its own candidate chain (for example the History Lane's
+		// dedicated model) without a configured route must still send "models"
+		// through model.complete instead of falling into the legacy purpose-model
+		// path and silently dropping the override. A transient zero Route supplies
+		// the chain machinery; r.Models replaces its empty chain inside complete.
+		rt := &Route{}
+		return rt.complete(ctx, r, h.chained, h.legacy)
 	}
 	return h.legacy(ctx, r)
 }

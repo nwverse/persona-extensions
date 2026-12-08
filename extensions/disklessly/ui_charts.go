@@ -384,7 +384,7 @@ func chartValue(b uint64, unit string) float64 {
 // and was never checked stays HealthOffline (nothing known about its disk).
 func fullnessLevel(ms MachineStatus) string {
 	if ms.Level == HealthOffline && ms.TotalBytes > 0 {
-		return EvaluateHealth(true, ms.TotalBytes, ms.AvailableBytes)
+		return EvaluateMountsHealth(true, MountInfo{TotalBytes: ms.TotalBytes, AvailableBytes: ms.AvailableBytes}, ms.Mounts)
 	}
 	return ms.Level
 }

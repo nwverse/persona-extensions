@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -92,6 +93,17 @@ type Decision struct {
 func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, ask bool) {
 	if e.Status == entry.Retired || !e.Live() && e.Status != "" {
 		return Decision{e.Status, "not live"}, false
+	}
+	// I-8 (Wave 3, P0-1 review): an entry whose evidence is entirely
+	// era=history must never reach Stable through the legacy curate.Settle
+	// shortcuts — frequency promotion, SelfFact/PersonFact, the durable flag,
+	// oneShot or the Clock A guardrail branch. The ONLY path that promotes a
+	// history-derived stable slot is the new pure settler in internal/settle
+	// (stable empty-slot fill with the era mark), driven by the H3 executor.
+	// Mixed live+history entries are not blocked here; their tally already
+	// excludes history occurrences via HistoryFreeOccurrences.
+	if EntryAllHistoryEvidence(e) {
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
 	}
 	clock := entry.ClockOf(e)
 	recent := recentDays(s, today, recentActiveDays)
@@ -212,6 +224,149 @@ func Settle(s *store.State, e *entry.Entry, t Tally, today string) (d Decision, 
 	return Decision{entry.Candidate, "not yet enough"}, false
 }
 
+// SettleWithMode dispatches to legacy Settle when mode is off/shadow and to
+// settleScoped when applicability_merge is on.
+func SettleWithMode(s *store.State, e *entry.Entry, t Tally, today, mode string) (Decision, bool) {
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeOn {
+		return settleScoped(s, e, t, today)
+	}
+	return Settle(s, e, t, today)
+}
+
+// settleScoped settles an entry's lifecycle using only its own valid-time
+// bounds via internal/settle (never retiring or sleeping by category/clock
+// quiet days). Past explicit end -> Retired; before explicit start -> Candidate
+// (matching settle_v2); entries whose supporting evidence or members were
+// removed still fall back to Candidate just like legacy Settle.
+func settleScoped(s *store.State, e *entry.Entry, t Tally, today string) (Decision, bool) {
+	if e.Status == entry.Retired || e.Deleted || e.MergedInto != "" {
+		return Decision{e.Status, "not live"}, false
+	}
+	if EntryAllHistoryEvidence(e) {
+		return Decision{Status: entry.Candidate, Why: "history-era evidence stays candidate outside the I-8 settler path"}, false
+	}
+
+	if today != "" {
+		appIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(s, e), nil, nil)
+		ta := settle.ComputeApplicability(appIn).Time
+		if ta.Vt != nil {
+			tp := settle.TimePoint(today)
+			if !settle.Valid(ta.Vt, tp) {
+				if strings.TrimSpace(ta.Vt.T) != "" && !settle.Valid(&entry.ValidTime{T: ta.Vt.T, P: ta.Vt.P}, tp) {
+					return Decision{Status: entry.Retired, Why: "valid-time end reached"}, false
+				}
+				return Decision{Status: entry.Candidate, Why: "valid-time start not yet reached"}, false
+			}
+		}
+	}
+	if !e.Live() && e.Status != "" {
+		return Decision{e.Status, "not live"}, false
+	}
+
+	clock := entry.ClockOf(e)
+	recent := recentDays(s, today, recentActiveDays)
+	inRecent := func(o occurrence) bool { return len(recent) == 0 || o.day >= recent[0] && o.day <= today }
+	var forRecent, againstRecent int
+	for _, o := range t.For {
+		if inRecent(o) {
+			forRecent++
+		}
+	}
+	for _, o := range t.Against {
+		if inRecent(o) {
+			againstRecent++
+		}
+	}
+	hardSeed := e.Origin == entry.Seed && e.Seed != nil && e.Seed.Hard
+	minCounters := 1
+	if clock == entry.ClockGuardrail {
+		minCounters = 3
+	}
+	if againstRecent >= minCounters && float64(againstRecent) >= shiftingShare*float64(forRecent+againstRecent) && !e.Pinned && !hardSeed {
+		return Decision{entry.Shifting, "recent counter-examples"}, false
+	}
+
+	confirmed := e.Pinned || userConfirmed(e)
+	if e.Origin == entry.Seed {
+		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) {
+			return Decision{entry.Stable, "user-confirmed seed"}, false
+		}
+		if strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustHypothesis) {
+			if confirmed {
+				return Decision{entry.Stable, "user-confirmed historical hypothesis"}, false
+			}
+			return Decision{entry.Candidate, "historical hypothesis awaiting user confirmation"}, false
+		}
+		days := map[string]bool{}
+		for _, o := range t.For {
+			days[o.day] = true
+		}
+		if len(days) >= seedMinDays {
+			return Decision{entry.Stable, "a seed borne out by the user's own records"}, false
+		}
+		return Decision{entry.Candidate, "a seed waiting for the user's own records"}, false
+	}
+	if e.Origin == entry.SelfReport || e.Origin == entry.FromOnboarding {
+		return Decision{entry.Stable, "the user's own words"}, false
+	}
+	if e.Pinned {
+		return Decision{entry.Stable, "pinned"}, false
+	}
+	if clock == entry.ClockGuardrail &&
+		(entry.IsGuardrailExempt(e) || strings.EqualFold(strings.TrimSpace(e.Type), entry.LedgerKindGuardrail)) &&
+		hasDirectSelfEvidence(e) {
+		return Decision{entry.Stable, "clock A guardrail directly stated by the user"}, false
+	}
+	if e.Grain == entry.Action && oneShot(e) {
+		return Decision{entry.Stable, "proved once by a tool result or a quoted fact"}, false
+	}
+	if e.Grain == entry.Action && entry.SelfFact(e) {
+		return Decision{entry.Stable, "a fact the user stated about themself"}, false
+	}
+	if e.Grain == entry.Action && entry.PersonFact(e) {
+		return Decision{entry.Stable, "a fact or a promise on the person's or the user's own line"}, false
+	}
+	if e.Grain == entry.Action && slices.Contains(e.Flags, "durable") && slices.ContainsFunc(e.Evidence, func(x entry.Evidence) bool { return x.Who == entry.WhoSelf }) {
+		return Decision{entry.Stable, "the user said it holds from now on"}, false
+	}
+	n := len(t.For) + len(t.Against)
+	if len(t.For) >= StableK(n) && againstRecent == 0 && len(t.Days) >= stableMinDays {
+		return Decision{entry.Stable, "consistent often enough"}, false
+	}
+	return Decision{entry.Candidate, "not yet enough"}, false
+}
+
+// classifyQuietDormancyPrevented identifies entries that legacy Settle would
+// put to sleep or remove from active recall due to category/clock quiet days
+// while settleScoped keeps them live (neither Dormant nor Retired).
+func classifyQuietDormancyPrevented(e *entry.Entry, legacyDec, scopedDec Decision) (string, bool) {
+	if scopedDec.Status == entry.Dormant || scopedDec.Status == entry.Retired {
+		return "", false
+	}
+	if legacyDec.Status == entry.Dormant {
+		switch {
+		case strings.Contains(legacyDec.Why, "clock C ephemeral quiet"):
+			return "ephemeral_30d", true
+		case strings.Contains(legacyDec.Why, "clock C ops_runbook quiet"):
+			return "ops_runbook_60d", true
+		case strings.HasPrefix(legacyDec.Why, "a seed that dates ("):
+			exp := "unknown"
+			if e != nil && e.Seed != nil && strings.TrimSpace(e.Seed.Expiring) != "" {
+				exp = strings.TrimSpace(e.Seed.Expiring)
+			}
+			return "seed_" + exp, true
+		case strings.HasPrefix(legacyDec.Why, "quiet for "):
+			return "quiet_active_days:" + string(entry.ClockOf(e)), true
+		default:
+			return "dormant_other:" + string(entry.ClockOf(e)), true
+		}
+	}
+	if legacyDec.Status == entry.Candidate && strings.Contains(legacyDec.Why, "clock C ephemeral exited active recall") {
+		return "ephemeral_recall_14d", true
+	}
+	return "", false
+}
+
 func hasExplicitExpiring(e *entry.Entry) bool {
 	return e != nil && e.Seed != nil && strings.TrimSpace(e.Seed.Expiring) != ""
 }
@@ -324,4 +479,107 @@ func tallyDays(t Tally) []string {
 		out = append(out, o.day)
 	}
 	return out
+}
+
+// ---------------------------------------------------------------------------
+// I-8 history-era isolation (locked master plan §4.3 invariant I-8, G16,
+// Wave 3 WP-3.1). The H3 history executor stamps every evidence row of the
+// entries it produces with entry.EraHistory. These predicates are the curate
+// side of the invariant: history evidence never counts toward the user's
+// active-day set and never feeds rule/trait frequency promotion. The slot
+// adjudication half (volatile slots not turned, stable empty slots filled with
+// a historical mark) lives in internal/settle/history_era.go.
+// ---------------------------------------------------------------------------
+
+// EvidenceIsHistory reports whether one evidence row carries the Wave 3
+// history-era stamp. The empty era (the live daily lane and every legacy row)
+// is not history.
+func EvidenceIsHistory(ev entry.Evidence) bool {
+	return ev.Era == entry.EraHistory
+}
+
+// EntryAllHistoryEvidence reports whether e has at least one evidence row and
+// every row is stamped era=history (the shape of an entry produced wholesale by
+// the H3 executor). A mixed or unstamped entry returns false so the gate never
+// isolates ordinary live entries by accident.
+func EntryAllHistoryEvidence(e *entry.Entry) bool {
+	if e == nil || len(e.Evidence) == 0 {
+		return false
+	}
+	for _, ev := range e.Evidence {
+		if ev.Era != entry.EraHistory {
+			return false
+		}
+	}
+	return true
+}
+
+// HistoryFreeOccurrences is occurrences(e) with the I-8 era predicate applied:
+// distinct (ref, day) occurrences anchored only by non-history evidence rows.
+// History-stamped rows are skipped, so a historical (unit, day) never counts as
+// a live active day or as a recurrence for promotion. Dedup keeps the same
+// "one per entry, session and day" semantics as occurrences.
+func HistoryFreeOccurrences(e *entry.Entry) []occurrence {
+	if e == nil {
+		return nil
+	}
+	var out []occurrence
+	seen := map[occurrence]bool{}
+	for _, ev := range e.Evidence {
+		if ev.Era == entry.EraHistory {
+			continue
+		}
+		o := occurrence{ref: ev.Ref, day: ev.Day}
+		if ev.Day != "" && !seen[o] {
+			seen[o] = true
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// HistoryOnlyRuleOrTrait reports whether e is a contract-v2 rule or trait whose
+// entire evidence set is history-era. Such an entry must not reach Stable via
+// the recurrence/frequency channel (I-8: historical repetitions of a rule-like
+// or trait-like statement are dated past records, not current rules/traits).
+func HistoryOnlyRuleOrTrait(e *entry.Entry) bool {
+	if e == nil {
+		return false
+	}
+	if e.Kind != entry.KindRule && e.Kind != entry.KindTrait {
+		return false
+	}
+	return EntryAllHistoryEvidence(e)
+}
+
+// noteActiveDaysHistoryAware is the I-8 variant of Curator.noteActiveDays used
+// by the streaming daily consolidation path: it inserts the distinct days of
+// action entries' NON-history occurrences into the global state.ActiveDays set.
+// History-era days are never inserted, so the one-pass 6-7 year backfill cannot
+// move the live lane's recent-window, quiet-day or dormancy math. The H3
+// executor itself never invokes the daily active-day path.
+func noteActiveDaysHistoryAware(s *store.State, day string) {
+	if s == nil {
+		return
+	}
+	add := func(d string) {
+		if d == "" || len(d) != 10 {
+			return
+		}
+		i := sort.SearchStrings(s.ActiveDays, d)
+		if i < len(s.ActiveDays) && s.ActiveDays[i] == d {
+			return
+		}
+		s.ActiveDays = slices.Insert(s.ActiveDays, i, d)
+	}
+	for _, e := range s.Entries {
+		if e == nil || e.Grain != entry.Action || e.First > day {
+			continue
+		}
+		for _, o := range HistoryFreeOccurrences(e) {
+			if o.day <= day {
+				add(o.day)
+			}
+		}
+	}
 }

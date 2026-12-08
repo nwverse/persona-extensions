@@ -58,8 +58,23 @@ func ProfileViewsWritten() bool { return profileViewsReleased }
 // CheckProfileCapability probes the hub for person profiles, at most once a day and only while a card waits for
 // it. It takes the store's lock itself, around the state only.
 func (c *Curator) CheckProfileCapability(ctx context.Context) {
+	c.checkProfileCapability(ctx, false)
+}
+
+// TryCheckProfileCapability is CheckProfileCapability without blocking on c.St.Lock() when a run holds the store.
+func (c *Curator) TryCheckProfileCapability(ctx context.Context) {
+	c.checkProfileCapability(ctx, true)
+}
+
+func (c *Curator) checkProfileCapability(ctx context.Context, nonBlocking bool) {
 	today := c.today()
-	c.St.Lock()
+	if nonBlocking {
+		if !c.St.TryLock() {
+			return
+		}
+	} else {
+		c.St.Lock()
+	}
 	last := c.St.S.Cursors[profileCapKey]
 	target := ""
 	for _, p := range c.St.S.Proposals {
@@ -88,7 +103,13 @@ func (c *Curator) CheckProfileCapability(ctx context.Context) {
 	if ok {
 		v = "yes@" + today
 	}
-	c.St.Lock()
+	if nonBlocking {
+		if !c.St.TryLock() {
+			return
+		}
+	} else {
+		c.St.Lock()
+	}
 	c.St.S.Cursors[profileCapKey] = v
 	c.St.Unlock()
 }

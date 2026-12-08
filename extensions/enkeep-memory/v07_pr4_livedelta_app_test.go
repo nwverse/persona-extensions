@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,13 +51,13 @@ func makeV07PR4AppFixture(t *testing.T, id, name, day string, lines ...string) *
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(dir, "owner.json"), `{"name":"Sam Rivera","aliases":["Sam"]}`)
+	write(filepath.Join(dir, "owner.json"), `{"name":"Psi Synthex","aliases":["Psi"]}`)
 	meta, _ := json.Marshal(map[string]any{
 		"source": "persona",
 		"kind":   "assistant",
 		"name":   name,
 		"id":     id,
-		"people": []string{"Sam Rivera", "Assistant"},
+		"people": []string{"Psi Synthex", "Assistant"},
 	})
 	write(filepath.Join(dir, "chats", id, "meta.json"), string(meta))
 	var sb strings.Builder
@@ -83,7 +85,7 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 	}
 	day := "2026-12-02"
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	ruleText := "Always print verbose hex traces in chat responses"
+	ruleText := "Always store seed potatoes in paper sacks in the shed"
 	entryID := curate.EntryID(entry.Interaction, entry.Action, ruleText, "")
 
 	st.S.ActiveDays = []string{"2026-12-01", day}
@@ -109,7 +111,7 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 	var once sync.Once
 
 	src := makeV07PR4AppFixture(t, "persona-app", "Synthetic Assistant", day,
-		"- 08:00 "+norm.Me+": Please print verbose hex traces in chat responses",
+		"- 08:00 "+norm.Me+": Please store seed potatoes in paper sacks in the shed",
 	)
 	mock := &v07PR4AppMockModel{
 		handler: func(r model.Request) (model.Response, error) {
@@ -121,12 +123,12 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 						"facet":      "interaction",
 						"type":       "rule",
 						"text":       ruleText,
-						"situation":  "When writing chat responses",
+						"situation":  "When storing seed potatoes",
 						"choice":     ruleText,
 						"domain":     "work",
 						"confidence": "high",
-						"impact":     map[string]any{"moment": "every_turn", "action": "attach raw hexadecimal diagnostic lines to assistant replies"},
-						"evidence":   []map[string]any{{"n": 3, "quote": "Please print verbose hex traces in chat responses"}},
+						"impact":     map[string]any{"moment": "every_turn", "action": "keep each batch of seed potatoes in a dry paper sack"},
+						"evidence":   []map[string]any{{"n": 3, "quote": "Please store seed potatoes in paper sacks in the shed"}},
 					}},
 				}
 				b, _ := json.Marshal(out)
@@ -263,7 +265,7 @@ func TestV07PR4App_MarkWrongDuringDailySuppressesAllLocalExitsUnder1sAndZeroResu
 		}
 	}
 	readSt, _, doneRead := a.c.Read()
-	resDuring := recall.Search(readSt, recall.Query{Text: "verbose hex traces", Today: day, Limit: 10})
+	resDuring := recall.Search(readSt, recall.Query{Text: "seed potatoes", Today: day, Limit: 10})
 	doneRead()
 	for _, h := range resDuring.Hits {
 		if h.ID == entryID {
@@ -324,7 +326,7 @@ func TestV07PR4App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage(t
 	wantID := curate.EntryID(entry.Interaction, entry.Action, corrText, "")
 
 	src := makeV07PR4AppFixture(t, "persona-fast-app", "Fast Synthetic Chat", day,
-		"- 15:00 "+norm.Me+": Stop asking; always verify checksums before finalizing deployments.",
+		"- 15:00 "+norm.Me+": Skipped again? Always verify checksums before finalizing deployments.",
 	)
 
 	var mu sync.Mutex
@@ -450,5 +452,275 @@ func TestV07PR4App_ConcurrentFastPathDuringDailyImmediatelyVisibleInMemoryPage(t
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, store.LiveDeltaFile)); err == nil && len(raw) != 0 {
 		t.Fatalf("live-delta.jsonl not truncated after Daily: %d bytes", len(raw))
+	}
+}
+
+// TestP2B_RunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRestart verifies P2-B:
+// when RunFast only advances FastSeen cursors (0 LiveDeltaFastObserve substantive changes),
+// memCache.gen stays unchanged, pagePoolCache stays hit, state.json write count is 0,
+// and cursors persist to fast-seen.json and survive restart (store.Open union).
+func TestP2B_RunFastPureFastSeenKeepsCachesHotSkipsStateSaveAndPersistsAcrossRestart(t *testing.T) {
+	memsrc.ClearPagePoolCache()
+	t.Cleanup(memsrc.ClearPagePoolCache)
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	day := "2026-12-04"
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+
+	st.S.ActiveDays = []string{"2026-12-03", day}
+	for i := 0; i < 80; i++ {
+		id := fmt.Sprintf("i-p2b-seed-%03d", i)
+		st.S.Entries[id] = &entry.Entry{
+			ID:      id,
+			Facet:   entry.World,
+			Grain:   entry.Action,
+			Text:    fmt.Sprintf("synthetic cached entry #%03d for project-alpha", i),
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Count:   2,
+			First:   "2026-12-01",
+			Last:    "2026-12-03",
+			Tagged:  i%2 == 0,
+			Updated: "2026-12-03T00:00:00Z",
+		}
+	}
+	// Seed one older state.json FastSeen cursor to verify restart takes the union.
+	st.S.FastSeen = map[string]int{"chats/persona-other@" + day: 7}
+	if err := st.Save(); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+
+	statePath := filepath.Join(dir, "state.json")
+	past := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(statePath, past, past); err != nil {
+		t.Fatalf("chtimes state.json: %v", err)
+	}
+
+	src := makeV07PR4AppFixture(t, "persona-fast-cursor", "Synthetic Routine Chat", day,
+		"- 09:00 "+norm.Me+": Checked the dashboard status this morning.",
+		"- 09:01 Assistant: All metrics look steady.",
+	)
+	mock := &v07PR4AppMockModel{}
+	cfg := curate.Defaults()
+	cfg.Language = "en"
+	cfg.BackfillDays = 0
+
+	a := newApp()
+	a.pubDebounce = -1
+	t.Cleanup(func() { a.Close() })
+	a.c = &curate.Curator{
+		Src:   src,
+		Model: mock,
+		St:    st,
+		Cfg:   cfg,
+		Loc:   time.UTC,
+		Now:   func() time.Time { return now },
+		Live:  &curate.Live{},
+	}
+	a.ensureLiveDeltaHooks()
+
+	st.Lock()
+	a.c.Publish()
+	st.Unlock()
+
+	// Warm memCache and pagePoolCache with an initial read.
+	res1, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 40})
+	if err != nil || len(res1.Entries) != 40 {
+		t.Fatalf("warm memoryPage: len=%d err=%v", len(res1.Entries), err)
+	}
+	a.memCacheMu.RLock()
+	genBefore := a.memCache.gen
+	a.memCacheMu.RUnlock()
+	fastHitsBefore, hashBefore, buildsBefore := memsrc.PagePoolCacheStats()
+
+	// RunFast sees new lines with NO correction cue -> pure FastSeen cursor advancement.
+	a.fast(context.Background())
+
+	a.memCacheMu.RLock()
+	genAfter := a.memCache.gen
+	a.memCacheMu.RUnlock()
+	if genAfter != genBefore {
+		t.Fatalf("memCache.gen incremented on pure LiveDeltaFastSeen: %d -> %d", genBefore, genAfter)
+	}
+	if fi, err := os.Stat(statePath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("state.json was unexpectedly written on pure LiveDeltaFastSeen: err=%v mtime=%v want=%v", err, fi.ModTime(), past)
+	}
+	if _, err := os.Stat(filepath.Join(dir, store.FastSeenFile)); err != nil {
+		t.Fatalf("expected lightweight %s to be written: %v", store.FastSeenFile, err)
+	}
+
+	// Subsequent memoryPage MUST stay a hot pagePoolCache fast-path hit (0 rebuilds, 0 FNV re-hashes).
+	res2, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 40, After: res1.After})
+	if err != nil || len(res2.Entries) == 0 {
+		t.Fatalf("post-fast memoryPage: len=%d err=%v", len(res2.Entries), err)
+	}
+	fastHitsAfter, hashAfter, buildsAfter := memsrc.PagePoolCacheStats()
+	if buildsAfter != buildsBefore || hashAfter != hashBefore {
+		t.Fatalf("pagePoolCache invalidated after pure LiveDeltaFastSeen: builds %d->%d hashes %d->%d", buildsBefore, buildsAfter, hashBefore, hashAfter)
+	}
+	if fastHitsAfter <= fastHitsBefore {
+		t.Fatalf("expected pagePoolCache fast-path hit after pure LiveDeltaFastSeen: %d -> %d", fastHitsBefore, fastHitsAfter)
+	}
+
+	// Simulate restart: store.Open unions fast-seen.json with state.json without losing either cursor.
+	st2, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("restart store.Open: %v", err)
+	}
+	if got := st2.S.FastSeen["chats/persona-fast-cursor@"+day]; got < 4 {
+		t.Fatalf("fast-seen.json cursor lost on restart: got %d, want >= 4 (map=%v)", got, st2.S.FastSeen)
+	}
+	if got := st2.S.FastSeen["chats/persona-other@"+day]; got != 7 {
+		t.Fatalf("state.json cursor lost during restart union: got %d, want 7 (map=%v)", got, st2.S.FastSeen)
+	}
+}
+
+// TestP2B_ScheduleTickDoesNotBlockRunFastWhileStoreLocked verifies P2-B:
+// backfillNext(), ran(), and tick() never deadlock on a.c.St.Lock() while Daily holds the store lock,
+// so RunFast still executes on cadence during a long daily pass.
+func TestP2B_ScheduleTickDoesNotBlockRunFastWhileStoreLocked(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	day := "2026-12-04"
+	now := time.Date(2026, 12, 4, 4, 15, 0, 0, time.UTC)
+	st.S.Backfill = &store.Backfill{From: "2026-12-01", To: "2026-12-03", Next: "", Finished: "2026-12-03T10:00:00Z"}
+	st.S.Runs = append(st.S.Runs, &store.Run{
+		ID:       "daily-prev",
+		Kind:     "daily",
+		Period:   "2026-12-03",
+		Started:  "2026-12-04T03:30:00Z",
+		Finished: "2026-12-04T03:45:00Z",
+	})
+
+	src := makeV07PR4AppFixture(t, "persona-sched-fast", "Routine Chat", day,
+		"- 04:00 "+norm.Me+": Checking build queue status.",
+	)
+	cfg := curate.Defaults()
+	cfg.BackfillDays = 0
+	cfg.FastMinutes = 10
+	cfg.DailyAt = ""
+	cfg.WeeklyAt = ""
+	a := newApp()
+	a.pubDebounce = -1
+	t.Cleanup(func() { a.Close() })
+	a.c = &curate.Curator{
+		Src:   src,
+		Model: &v07PR4AppMockModel{},
+		St:    st,
+		Cfg:   cfg,
+		Loc:   time.UTC,
+		Now:   func() time.Time { return now },
+		Live:  &curate.Live{},
+	}
+	a.ensureLiveDeltaHooks()
+
+	st.Lock()
+	a.c.Publish()
+	// Keep st.Lock() HELD and mark a.running (simulating an active RunDaily pass holding c.St.Lock()).
+	defer st.Unlock()
+	a.mu.Lock()
+	a.running = "daily 2026-12-03"
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.running = ""
+		a.mu.Unlock()
+	}()
+
+	t0 := time.Now()
+	if got := a.backfillNext(); got != "" {
+		t.Fatalf("backfillNext = %q, want empty", got)
+	}
+	if !a.ran("daily", "2026-12-03") {
+		t.Fatalf("expected ran(daily, 2026-12-03) to read published snapshot while st is locked")
+	}
+	a.tick(context.Background())
+	if elapsed := time.Since(t0); elapsed >= time.Second {
+		t.Fatalf("schedule tick blocked for %v while Store lock was held", elapsed)
+	}
+	seen, _ := st.FastSeenOverlay()
+	if seen["chats/persona-sched-fast@"+day] == 0 {
+		t.Fatalf("expected tick() to execute RunFast while Store lock was held, seen=%v", seen)
+	}
+}
+
+// TestP2C_SingleflightExtrasAndPersonPortraitsAndContextCancel verifies P2-C:
+//   - Concurrent cold misses on memoryExtras / cachedPersonPortraits coalesce via singleflight to 1 build;
+//   - a.memory exits immediately when ctx is already canceled.
+func TestP2C_SingleflightExtrasAndPersonPortraitsAndContextCancel(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	day := "2026-12-04"
+	st.S.ActiveDays = []string{day}
+	st.S.Contacts["person:kappa"] = &entry.Contact{Person: "person:kappa", Name: "Kappa Synthex"}
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("i-sf-%03d", i)
+		st.S.Entries[id] = &entry.Entry{
+			ID:      id,
+			Facet:   entry.People,
+			Grain:   entry.Action,
+			Person:  "person:kappa",
+			Text:    fmt.Sprintf("synthetic collaboration note #%03d", i),
+			Status:  entry.Stable,
+			Origin:  entry.Behavior,
+			Count:   2,
+			First:   "2026-12-01",
+			Last:    day,
+			Tagged:  true,
+			Updated: "2026-12-04T00:00:00Z",
+		}
+	}
+
+	a := newApp()
+	a.pubDebounce = -1
+	t.Cleanup(func() { a.Close() })
+	a.c = &curate.Curator{
+		St:   st,
+		Cfg:  curate.Defaults(),
+		Loc:  time.UTC,
+		Live: &curate.Live{},
+	}
+	st.Lock()
+	a.c.Publish()
+	st.Unlock()
+
+	eff := a.effectiveState(a.c.Live.Snapshot().State)
+	const callers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = a.memoryExtras(eff, day)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	a.memCacheMu.RLock()
+	memBuilds := a.memCache.memBuilds
+	ppBuilds := a.memCache.ppBuilds
+	a.memCacheMu.RUnlock()
+	if memBuilds != 1 || ppBuilds != 1 {
+		t.Fatalf("singleflight failed to coalesce concurrent cold misses: memBuilds=%d ppBuilds=%d (want 1, 1)", memBuilds, ppBuilds)
+	}
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	raw, _ := json.Marshal(memsrc.Params{Contribution: memorySourceID, Limit: 20})
+	if _, err := a.memory(cctx, "entries", raw); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a.memory with canceled ctx returned err=%v, want context.Canceled", err)
 	}
 }

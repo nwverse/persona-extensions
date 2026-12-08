@@ -15,14 +15,15 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/history"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
@@ -37,36 +38,46 @@ import (
 )
 
 type app struct {
-	mu                     sync.Mutex
-	c                      *curate.Curator
-	hub                    *ext.Hub
-	running                string // the run in progress, if any
-	lastErr                string
-	paused                 []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
-	tried                  []string     // days a daily run started since this process did
-	member                 bool         // a member hub of a group: the curator runs only on the centre
-	changed                int          // kb.changed events since start
-	dataDir                string       // the extension's data directory (trials leave their report there)
-	asOfDay                string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
-	lastTrial              string       // the last trial's summary (dryrun_hub.go)
-	source                 kbsrc.Source // tests can inject a source before init; production uses the hub
-	hubAPI                 hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
-	hubLoc                 *time.Location
-	rt                     string // the assistant's runtime, cached (page_v4.go)
-	rtAt                   time.Time
-	exitDir                string              // where the exit files are when not in the store's directory (the page subcommand)
-	route                  *model.Route        // the model route; nil: every call on the purpose's model (model_route "purpose")
-	recalls                *store.RecallLog    // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
-	marksMu                sync.Mutex          // the queued marks' file (marks.go)
-	rerunsMu               sync.Mutex          // the queued reruns' file (rerun_queue.go)
-	done                   []doneWrite         // the last actions.do answers by request id (tools.go doOnce)
-	ov                     *overview.Holder    // the periodic overview's state (overview_app.go); nil: off
-	ledMu                  sync.RWMutex        // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
-	led                    *ledger.Holder      // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
-	portraitMu             sync.RWMutex        // protects portraitSnap
-	portraitSnap           *portrait.Portrait  // cached portrait.json snapshot for lock-free UI & memory.entries reads
-	memCacheMu             sync.RWMutex        // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
-	memCache               memorySourceCache   // immutable snapshot-keyed cache (memory_source.go)
+	mu           sync.Mutex
+	c            *curate.Curator
+	hub          *ext.Hub
+	running      string // the run in progress, if any
+	lastErr      string
+	paused       []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
+	tried        []string     // days a daily run started since this process did
+	member       bool         // a member hub of a group: the curator runs only on the centre
+	changed      int          // kb.changed events since start
+	dataDir      string       // the extension's data directory (trials leave their report there)
+	asOfDay      string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
+	lastTrial    string       // the last trial's summary (dryrun_hub.go)
+	source       kbsrc.Source // tests can inject a source before init; production uses the hub
+	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
+	hubLoc       *time.Location
+	rt           string // the assistant's runtime, cached (page_v4.go)
+	rtAt         time.Time
+	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
+	route        *model.Route       // the model route; nil: every call on the purpose's model (model_route "purpose")
+	recalls      *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
+	marksMu      sync.Mutex         // the queued marks' file (marks.go)
+	rerunsMu     sync.Mutex         // the queued reruns' file (rerun_queue.go)
+	done         []doneWrite        // the last actions.do answers by request id (tools.go doOnce)
+	ov           *overview.Holder   // the periodic overview's state (overview_app.go); nil: off
+	ledMu        sync.RWMutex       // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
+	led          *ledger.Holder     // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
+	portraitMu   sync.RWMutex       // protects portraitSnap
+	portraitSnap *portrait.Portrait // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	memCacheMu   sync.RWMutex       // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
+	memCache     memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
+	ppSF         personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
+	extrasSF     extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
+	// WP-2.3 frozen W2 surface: w2FreezeMu serializes compilation and the
+	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
+	// the pool) cannot race the ledger or rebuild the surface per page.
+	// w2FreezeCache is the process-local dedup for one freeze key;
+	// invalidateMemoryCaches clears it (the disk sidecars stay the durable
+	// same-day freeze across restarts).
+	w2FreezeMu             sync.Mutex
+	w2FreezeCache          *w2FreezeCacheEntry
 	lastFast               time.Time           // the correction fast path's last look (curate.RunFast)
 	fastRunning            bool                // true while RunFast executes concurrently with Daily/Weekly (v0.7 D8)
 	deltaHooksOnce         sync.Once           // binds LiveDelta callbacks onto a.c once
@@ -123,6 +134,26 @@ type app struct {
 	rbJobsWG               sync.WaitGroup         // tracks active rulebook-jobs polling goroutine
 	rbJobsInterval         time.Duration          // defaults to rulebookJobPollInterval (5s); overridable in tests
 	mainSessionResolver    func(context.Context) (string, error)
+
+	// History Lane H2 sidecar root (history/ under the data dir), lazily opened only when
+	// history_lane.enabled is true and a chats kb.changed hint arrives. Nil until then, so
+	// a default install creates no history/ directory and performs zero sidecar writes.
+	histMu    sync.Mutex
+	histStore *history.Store
+	// histBundle is the mounted lane model chain (dedicated model override + private
+	// model.Limiter), rebuilt only when the lane routing/limit signature changes.
+	histBundle *historyLaneBundle
+	// histRunning guards one in-process executor round at a time; histNightKey/
+	// histNightCalls implement the per-night model-call budget across rounds;
+	// histLastDiscover throttles the scheduled discovery reconciliation.
+	histRunning      bool
+	histNightKey     string
+	histNightCalls   int
+	histLastDiscover time.Time
+	// histSeams overrides the production ports in tests (fake caller/sink/population/clock).
+	histSeams *historyRunSeams
+	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
+	dailyBackoff map[string]dailyBackoffState
 }
 
 const (
@@ -134,7 +165,7 @@ const (
 func newApp() *app { return &app{} }
 
 func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
-	cfg, err := curate.ParseConfig(in.InitializeParams.Config)
+	cfg, err := parseAppConfig(in.InitializeParams.Config)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +233,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent, design v2
 		// §4.7); every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
+	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.ensurePostWeeklyHooks()
 	a.openOverview(st.Dir) // before the first snapshot: its light refresh runs on every one
@@ -318,6 +350,9 @@ func (a *app) Close() {
 	a.idleReclaimWG.Wait()
 	a.rbJobsWG.Wait()
 	a.deltaDrainWG.Wait()
+	if a.c != nil && a.c.St != nil {
+		_ = a.c.St.Close()
+	}
 }
 
 // cancelIdleReclaim stops any pending one-shot idle reclaim timer when new write activity starts.
@@ -412,6 +447,10 @@ func (a *app) schedule(ctx context.Context) {
 	defer t.Stop()
 	for {
 		a.tick(ctx)
+		// W3 History Lane: after primary-pass scheduling, launch a low-priority
+		// lane round when enabled/in-window; the hook itself is a zero-cost no-op
+		// for the default disabled config and yields to any primary pass.
+		a.maybeRunHistory(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -460,22 +499,48 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if a.c == nil {
 		return nil
 	}
-	cfg, err := curate.ParseConfig(raw)
+	cfg, err := parseAppConfig(raw)
 	if err != nil {
 		return err
 	}
+	wasPaused := a.c.BackgroundPaused()
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
+	dailyAtChanged := a.c.Cfg.DailyAt != cfg.DailyAt
 	a.c.Cfg.DailyAt = cfg.DailyAt
 	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	if dailyAtChanged || (wasPaused && !cfg.PauseBackground) {
+		clear(a.dailyBackoff)
+	}
+	// H0 History Lane block is parsed and normalized on every config update so later
+	// PRs (H2/H3) read the fresh values; the lane is not scheduled until those land.
+	a.c.Cfg.HistoryLane = cfg.HistoryLane
 	// I-3: standing_auto_promote switches at once; cached resident extras were compiled under the old mode.
 	promoteChanged := a.c.Cfg.StandingAutoPromote != cfg.StandingAutoPromote
 	a.c.Cfg.StandingAutoPromote = cfg.StandingAutoPromote
 	// v0.7: overview_standing switches at once too (the extras cache key carries the mode).
 	ovStandingChanged := a.c.Cfg.OverviewStanding != cfg.OverviewStanding
 	a.c.Cfg.OverviewStanding = cfg.OverviewStanding
+	// WP-1.5: standing_profile hot-applies so the Persona settings switch takes effect on the
+	// next memory.entries read; the memsrc pool/standing caches key on the profile and the
+	// exit-trace cache key carries it.
+	standingProfileChanged := a.c.Cfg.StandingProfile != cfg.StandingProfile
+	a.c.Cfg.StandingProfile = cfg.StandingProfile
+	// WP-1.4: settle_v2 hot-applies (off|shadow|on; the ENKEEP_SETTLE_V2 env override is
+	// resolved at read time by Config.SettleV2Mode). The next daily pass and fast run pick
+	// it up; no exit cache keys on the mode because off preserves the old entry states.
+	settleV2Changed := a.c.Cfg.SettleV2 != cfg.SettleV2
+	a.c.Cfg.SettleV2 = cfg.SettleV2
+	applicabilityMergeChanged := a.c.Cfg.ApplicabilityMerge != cfg.ApplicabilityMerge
+	a.c.Cfg.ApplicabilityMerge = cfg.ApplicabilityMerge
+	a.c.Cfg.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
+	// WP-2: selfcard_atlas hot-applies as a plain boolean. Toggling it swaps the
+	// memory.entries standing prefix between the legacy/core15 surface and the
+	// frozen W2 self-card + atlas surface, so the memory caches must drop.
+	selfcardAtlasChanged := a.c.Cfg.SelfcardAtlas != cfg.SelfcardAtlas
+	a.c.Cfg.SelfcardAtlas = cfg.SelfcardAtlas
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged {
 		a.invalidateMemoryCaches()
 	}
 	if promoteChanged {
@@ -483,6 +548,26 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if ovStandingChanged {
 		log.Printf("enkeep-memory: overview_standing is now %s", a.overviewStandingMode())
+	}
+	if standingProfileChanged {
+		log.Printf("enkeep-memory: standing_profile is now %s", a.standingProfile())
+	}
+	if settleV2Changed {
+		log.Printf("enkeep-memory: settle_v2 is now %s", cfg.SettleV2Mode())
+	}
+	if applicabilityMergeChanged {
+		// The cached portrait was built under the previous mode (guardrail source
+		// spaces differ between off and on), so drop it and the memory caches; the
+		// next read rebuilds under the new mode.
+		overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
+		a.portraitMu.Lock()
+		a.portraitSnap = nil
+		a.portraitMu.Unlock()
+		a.invalidateMemoryCaches()
+		log.Printf("enkeep-memory: applicability_merge is now %s", a.applicabilityMergeMode())
+	}
+	if selfcardAtlasChanged {
+		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")
@@ -561,15 +646,13 @@ func (a *app) tick(ctx context.Context) {
 	}
 	now := nowFn().In(c.Loc)
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-	a.releaseProfiles(ctx)
 	// The model was unavailable to the last pass: nothing that needs it starts before the next try (State.ModelPause).
-	// Then the day that could not run is tried again: by the replay from where it stopped, by rerun_range or the
-	// daily pass as their own rules say.
-	if _, wait := c.ModelWait(nowFn()); wait {
+	// Read non-blockingly (TryLock else published snapshot) so schedule() never stalls RunFast during Daily/Weekly.
+	if _, wait := a.modelWaitNonBlocking(nowFn()); wait {
 		return
 	}
 	a.retryAfterPause()
-	// v0.7 D8: Fast-Path runs lock-free via LiveDelta and MUST NOT be blocked by Daily/Weekly/Backfill.
+	// v0.7 D8 / v0.8 P2-B: Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
 	if every := time.Duration(c.Cfg.FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
 		due := nowFn().Sub(a.lastFast) >= every
@@ -581,16 +664,24 @@ func (a *app) tick(ctx context.Context) {
 			a.fast(ctx)
 		}
 	}
+	// Only one primary pass may run at a time; return immediately while a primary pass is active so schedule()
+	// never blocks on a.c.St.Lock() and keeps firing RunFast on cadence.
+	if a.runningNow() != "" {
+		return
+	}
+	a.releaseProfiles(ctx)
 	// The first-run replay of the history (4.1) goes first, a day at a time, oldest first; a day that failed is
 	// tried again on the next start.
-	c.StartBackfill(now.Format("2006-01-02"))
+	c.TryStartBackfill(now.Format("2006-01-02"))
 	if next := a.backfillNext(); next != "" && !a.attempted("backfill@"+next) {
 		a.start(ctx, "backfill", next)
 		return
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
 	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) && !a.ran("daily", yesterday) {
-		a.start(ctx, "daily", yesterday)
+		if !a.dailyInBackoff(yesterday, nowFn()) {
+			a.start(ctx, "daily", yesterday)
+		}
 		return
 	}
 	// The weekly pass, once due, goes before the reruns (design v2 §4.7: reruns are the low-priority queue; a long
@@ -627,8 +718,11 @@ func (a *app) tick(ctx context.Context) {
 	// rerun_range: only completed local days are rerun, one at a time with the current daily prompt. An early daily
 	// must not suppress the formal pass after the day ends. Each day runs only once per prompt.
 	// The days asked for by the enkeep_rerun tool (State.RerunQueue) run the same way.
-	c.St.Lock()
+	if !c.St.TryLock() {
+		return
+	}
 	days := c.RerunPlan()
+	forced := slices.Clone(c.St.S.ForceReruns)
 	c.St.Unlock()
 	today := now.Format("2006-01-02")
 	for i, day := range days {
@@ -638,9 +732,6 @@ func (a *app) tick(ctx context.Context) {
 		}
 	}
 	// Days queued with force (enkeep_rerun force) run first, although they carry the current prompt's marker.
-	c.St.Lock()
-	forced := slices.Clone(c.St.S.ForceReruns)
-	c.St.Unlock()
 	for _, day := range forced {
 		if day < today && !a.attempted(day) {
 			a.start(ctx, "daily", day)
@@ -695,14 +786,55 @@ func (a *app) pruneRerunQueue() {
 	}
 }
 
-// backfillNext is the next day of the first-run replay, or "" when there is none to run.
-func (a *app) backfillNext() string {
-	a.c.St.Lock()
-	defer a.c.St.Unlock()
-	if b := a.c.St.S.Backfill; b != nil && b.Finished == "" {
-		return b.Next
+// withStateNonBlocking reads the live state via TryLock when uncontended (zero staleness) and falls back
+// to the lock-free published read-only snapshot when a background run holds a.c.St.Lock().
+func (a *app) withStateNonBlocking(fn func(s *store.State)) bool {
+	if a == nil || a.c == nil || a.c.St == nil {
+		return false
 	}
-	return ""
+	if a.c.St.TryLock() {
+		defer a.c.St.Unlock()
+		fn(a.c.St.S)
+		return true
+	}
+	if a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+			fn(snap.State)
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) modelWaitNonBlocking(now time.Time) (time.Time, bool) {
+	var (
+		next time.Time
+		wait bool
+	)
+	a.withStateNonBlocking(func(s *store.State) {
+		p := s.ModelPause
+		if p == nil {
+			return
+		}
+		t, err := time.Parse(time.RFC3339, p.NextTry)
+		if err != nil {
+			return
+		}
+		next, wait = t, now.Before(t)
+	})
+	return next, wait
+}
+
+// backfillNext is the next day of the first-run replay, or "" when there is none to run.
+// Uses TryLock with read-only published snapshot fallback so schedule() never blocks RunFast during Daily/Weekly.
+func (a *app) backfillNext() string {
+	var next string
+	a.withStateNonBlocking(func(s *store.State) {
+		if b := s.Backfill; b != nil && b.Finished == "" {
+			next = b.Next
+		}
+	})
+	return next
 }
 
 func (a *app) reran(day string) bool {
@@ -781,6 +913,131 @@ func (a *app) retryAfterPause() {
 	a.paused = nil
 }
 
+// dailyBackoffState tracks consecutive non-paused daily failures for one calendar day so a failing
+// daily pass backs off instead of restarting every scheduler minute (0.7.8).
+type dailyBackoffState struct {
+	failures       int
+	refusalRetries int
+	nextTry        time.Time
+}
+
+// dailyBackoffSchedule defines the cooldown after consecutive non-paused failures of the same daily
+// period: 5m -> 15m -> 30m -> 60m -> 120m (capped at 2h). A successful daily completion, a daily_at
+// change, unpausing background scheduling, or a process restart clears the backoff.
+var dailyBackoffSchedule = []time.Duration{
+	5 * time.Minute,
+	15 * time.Minute,
+	30 * time.Minute,
+	60 * time.Minute,
+	120 * time.Minute,
+}
+
+func dailyBackoffDuration(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	idx := failures - 1
+	if idx >= len(dailyBackoffSchedule) {
+		idx = len(dailyBackoffSchedule) - 1
+	}
+	return dailyBackoffSchedule[idx]
+}
+
+func (a *app) dailyInBackoff(day string, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st, ok := a.dailyBackoff[day]
+	return ok && now.Before(st.nextTry)
+}
+
+func (a *app) dailyBackoffUntil(day string) (time.Time, int, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st, ok := a.dailyBackoff[day]
+	if !ok {
+		return time.Time{}, 0, false
+	}
+	return st.nextTry, st.failures, true
+}
+
+func (a *app) dailyRefusalRetries(day string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.dailyBackoff[day].refusalRetries
+}
+
+// recordDailyFailureLocked records one scheduled daily failure under a.mu and returns (attempts, wait, nextTry).
+func (a *app) recordDailyFailureLocked(day string, now time.Time, refusalRetry bool) (int, time.Duration, time.Time) {
+	if a.dailyBackoff == nil {
+		a.dailyBackoff = map[string]dailyBackoffState{}
+	}
+	for k, v := range a.dailyBackoff {
+		if k != day && !now.Before(v.nextTry) {
+			delete(a.dailyBackoff, k)
+		}
+	}
+	st := a.dailyBackoff[day]
+	st.failures++
+	if refusalRetry {
+		st.refusalRetries++
+	}
+	wait := dailyBackoffDuration(st.failures)
+	st.nextTry = now.Add(wait)
+	a.dailyBackoff[day] = st
+	return st.failures, wait, st.nextTry
+}
+
+// clearDailyBackoffLocked resets daily failure backoff for day under a.mu.
+func (a *app) clearDailyBackoffLocked(day string) {
+	delete(a.dailyBackoff, day)
+}
+
+func (a *app) dailyBackoffStatus(now time.Time) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.dailyBackoff) == 0 {
+		return ""
+	}
+	var days []string
+	for d, st := range a.dailyBackoff {
+		if now.Before(st.nextTry) {
+			days = append(days, d)
+		}
+	}
+	if len(days) == 0 {
+		return ""
+	}
+	sort.Strings(days)
+	parts := make([]string, 0, len(days))
+	for _, d := range days {
+		st := a.dailyBackoff[d]
+		parts = append(parts, fmt.Sprintf("%s (failures=%d, next_try=%s)", d, st.failures, st.nextTry.UTC().Format(time.RFC3339)))
+	}
+	return "Daily failure backoff: " + strings.Join(parts, "; ") + "."
+}
+
+func (a *app) readRefusedStatus() string {
+	if a == nil || a.c == nil || a.c.Live == nil {
+		return ""
+	}
+	st := a.c.Live.ReadRefused()
+	if snap := a.c.Live.Snapshot(); snap != nil && snap.Daily != nil && snap.Daily.ReadRefusedSkipped > 0 && st.DailyDay == "" {
+		st.DailyDay = snap.Daily.Period
+		st.DailySkipped = snap.Daily.ReadRefusedSkipped
+	}
+	var parts []string
+	if st.DailySkipped > 0 {
+		parts = append(parts, fmt.Sprintf("daily %s=%d (这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天)", st.DailyDay, st.DailySkipped))
+	}
+	if st.FastSkipped > 0 {
+		parts = append(parts, fmt.Sprintf("fast %s=%d", st.FastDay, st.FastSkipped))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Read-refused skips: " + strings.Join(parts, "; ") + "."
+}
+
 // attempted says whether a daily run of the day already started since this process did: a rerun that failed is
 // not retried every minute, the next start (or a change of settings) tries again.
 func (a *app) attempted(day string) bool {
@@ -790,32 +1047,35 @@ func (a *app) attempted(day string) bool {
 }
 
 func (a *app) ran(kind, period string) bool {
-	a.c.St.Lock()
-	defer a.c.St.Unlock()
-	for _, r := range a.c.St.S.Runs {
-		if r.Kind != kind || r.Period != period || r.Finished == "" || r.DryRun {
-			continue
-		}
-		if kind == "daily" {
-			if _, ok := a.validDailyFinishLocked(r, period); !ok {
+	done := false
+	a.withStateNonBlocking(func(s *store.State) {
+		for _, r := range s.Runs {
+			if r.Kind != kind || r.Period != period || r.Finished == "" || r.DryRun {
 				continue
 			}
-			return true
-		}
-		if kind == "synth" {
-			started, startErr := time.Parse(time.RFC3339, r.Started)
-			finished, finishErr := time.Parse(time.RFC3339, r.Finished)
-			day, dayErr := time.ParseInLocation("2006-01-02", period, a.c.Loc)
-			if startErr != nil || finishErr != nil || dayErr != nil {
-				continue // an unknown time does not prove the synth completed
+			if kind == "daily" {
+				if _, ok := a.validDailyFinishLocked(r, period); !ok {
+					continue
+				}
+				done = true
+				return
 			}
-			if finished.Before(started) || started.Before(day.AddDate(0, 0, 1)) {
-				continue // an unfinished or inverted run is not the formal completion for this period
+			if kind == "synth" {
+				started, startErr := time.Parse(time.RFC3339, r.Started)
+				finished, finishErr := time.Parse(time.RFC3339, r.Finished)
+				day, dayErr := time.ParseInLocation("2006-01-02", period, a.c.Loc)
+				if startErr != nil || finishErr != nil || dayErr != nil {
+					continue // an unknown time does not prove the synth completed
+				}
+				if finished.Before(started) || started.Before(day.AddDate(0, 0, 1)) {
+					continue // an unfinished or inverted run is not the formal completion for this period
+				}
 			}
+			done = true
+			return
 		}
-		return true
-	}
-	return false
+	})
+	return done
 }
 
 // start runs a pass in the background; one at a time.
@@ -845,7 +1105,12 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	yesterday := nowFn().In(a.c.Loc).AddDate(0, 0, -1).Format("2006-01-02")
+	loc := a.c.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	yesterday := nowFn().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	scheduledDaily := kind == "daily" && period == yesterday && !a.ran("daily", period)
 	rerun := kind == "backfill" || kind == "synth" || kind == "daily" && period != yesterday
 	if rerun {
 		ctx = model.WithPriority(model.WithClass(ctx, model.ClassRerun), model.PriorityLow)
@@ -858,7 +1123,11 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 		if kind == "backfill" {
 			_, err = a.c.BackfillStep(ctx)
 		} else if kind == "daily" {
-			_, err = a.c.RunDaily(ctx, period, false)
+			if scheduledDaily {
+				_, err = a.c.RunDailyWithPriorRefusals(ctx, period, false, a.dailyRefusalRetries(period))
+			} else {
+				_, err = a.c.RunDaily(ctx, period, false)
+			}
 			if err == nil {
 				a.c.St.Lock()
 				if key := period + "@" + schema.DailyPrompt; !slices.Contains(a.c.St.S.Reruns, key) {
@@ -884,6 +1153,7 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			a.ensurePostWeeklyHooks()
 			_, err = a.c.RunWeekly(ctx, period, false)
 		}
+		rawErr := err
 		a.finishRun(func() {
 			a.lastErr = ""
 			if errors.Is(err, curate.ErrBackgroundPaused) {
@@ -898,6 +1168,17 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 				// again; not a failed run (the page says it waits, State.ModelPause).
 				log.Printf("enkeep-memory %s %s: waits for the hub's hold: %v", kind, period, err)
 				err = nil
+			}
+			if scheduledDaily {
+				switch {
+				case rawErr == nil:
+					a.clearDailyBackoffLocked(period)
+				case err != nil && !errors.Is(rawErr, curate.ErrModelDown) && !errors.Is(rawErr, context.Canceled):
+					attempts, wait, nextTry := a.recordDailyFailureLocked(period, nowFn(), errors.Is(rawErr, curate.ErrDailyReadRefusedRetry))
+					a.lastErr = fmt.Sprintf("%s %s：%v（第 %d 次失败，%s 后重试）", kind, period, err, attempts, wait)
+					log.Printf("enkeep-memory %s %s: %v (backoff %s, failure #%d, next try %s)", kind, period, err, wait, attempts, nextTry.In(loc).Format("15:04:05"))
+					return
+				}
 			}
 			if err != nil {
 				a.lastErr = kind + " " + period + "：" + err.Error()
@@ -1181,7 +1462,12 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 		a.mu.Lock()
 		a.changed++
 		a.mu.Unlock()
-		var e wire.KBChangedEvent
+		// The wire event is {kind, id, what}; decode a superset that also accepts an
+		// optional source hint so future/extended payloads can filter at event time.
+		var e struct {
+			wire.KBChangedEvent
+			Source string `json:"source"`
+		}
 		if len(params) > 0 && json.Unmarshal(params, &e) == nil {
 			kind := strings.ToLower(strings.TrimSpace(e.Kind))
 			if (kind == "recordings" || kind == "recording") && strings.TrimSpace(e.ID) != "" {
@@ -1193,6 +1479,9 @@ func (a *app) event(ctx context.Context, method string, params json.RawMessage) 
 				}
 				a.markRecordingDirty(strings.TrimSpace(e.ID), reason)
 			}
+			// H2 History Lane: durable chats message-change hint. Disabled by default and
+			// fully best-effort; the watermark/fingerprint reconciliation is authoritative.
+			a.noteHistoryDirty(e.KBChangedEvent, e.Source)
 		}
 	case hubapi.LedgerChanged:
 		// An owner's "wrong" mark or managed rulebook update on a ledger entry: forget cached ledger reads and
@@ -1362,9 +1651,9 @@ func (a *app) migrate(ctx context.Context) {
 }
 
 // releaseProfiles asks the hub whether it takes person profiles (at most once a day, only while a card waits;
-// curate.CheckProfileCapability writes nothing to anyone) and lets the waiting cards through when it does.
+// curate.TryCheckProfileCapability writes nothing to anyone) and lets the waiting cards through when it does.
 func (a *app) releaseProfiles(ctx context.Context) {
-	a.c.CheckProfileCapability(ctx)
+	a.c.TryCheckProfileCapability(ctx)
 	if !a.c.St.TryLock() {
 		return // a run holds the state: the next tick
 	}
@@ -1465,7 +1754,11 @@ func (a *app) reloadLedger() {
 
 func (a *app) ledgerPolicy() ledger.Policy {
 	if a != nil && a.c != nil {
-		return a.c.Cfg.LedgerPolicy()
+		// UpdateConfig writes Cfg under a.mu while background work (the publish worker) reads the policy.
+		a.mu.Lock()
+		cfg := a.c.Cfg
+		a.mu.Unlock()
+		return cfg.LedgerPolicy()
 	}
 	return ledger.DefaultPolicy()
 }
@@ -1502,14 +1795,19 @@ func (a *app) seedPortraitAtStart(st *store.State, dir string) {
 		return
 	}
 	pt := portrait.Build(st, portrait.BuildOptions{
-		Now:              time.Now(),
-		Lang:             a.prefLang(),
-		DataThrough:      latestActiveDay(st),
-		LedgerItems:      a.ledgerResidentItems(st),
-		RejectedLineages: a.sharedRejectedLineages(),
+		Now:                time.Now(),
+		Lang:               a.prefLang(),
+		DataThrough:        latestActiveDay(st),
+		LedgerItems:        a.ledgerResidentItems(st),
+		RejectedLineages:   a.sharedRejectedLineages(),
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if pt.ConfirmedCount > 0 || pt.ProposedCount > 0 || pt.SensitiveCount > 0 || pt.BioOverview != "" {
-		_ = portrait.Save(dir, pt)
+		if err := portrait.Save(dir, pt); err == nil {
+			if err := portrait.RecordShadowSnapshot(dir, pt, time.Now()); err != nil {
+				log.Printf("enkeep-memory: portrait shadow snapshot not written: %v", err)
+			}
+		}
 		a.setPortrait(pt)
 	}
 }
@@ -1545,17 +1843,77 @@ func (a *app) setPortrait(pt *portrait.Portrait) {
 	a.invalidateMemoryCaches()
 }
 
+// applicabilityMergeOnFolded counts the times the app read applicability_merge
+// on (configuration or environment) and ran it as shadow; the warning is
+// logged once per process.
+var (
+	applicabilityMergeOnFolded     atomic.Int64
+	applicabilityMergeOnFoldedWarn sync.Once
+)
+
+func noteApplicabilityMergeOnFolded() {
+	applicabilityMergeOnFolded.Add(1)
+	applicabilityMergeOnFoldedWarn.Do(func() {
+		log.Printf("enkeep-memory: applicability_merge=on (config) is not available yet; running shadow")
+	})
+}
+
+// parseAppConfig parses raw extension configuration and folds any configured
+// applicability_merge="on" to "shadow" in one shared place so app.init,
+// app.UpdateConfig, and app-layer tests all exercise the exact same clamping
+// path.
+func parseAppConfig(raw json.RawMessage) (curate.Config, error) {
+	cfg, err := curate.ParseConfig(raw)
+	if err != nil {
+		return curate.Config{}, err
+	}
+	cfg.ApplicabilityMerge, cfg.ApplicabilityMergeCoercedFromConfig = foldConfiguredApplicabilityMergeWithFlag(cfg.ApplicabilityMerge)
+	return cfg, nil
+}
+
+func foldConfiguredApplicabilityMergeWithFlag(raw string) (mode string, coerced bool) {
+	if curate.NormalizeApplicabilityMerge(raw) != curate.ApplicabilityMergeOn {
+		return raw, false
+	}
+	noteApplicabilityMergeOnFolded()
+	return curate.ApplicabilityMergeShadow, true
+}
+
+// foldConfiguredApplicabilityMerge runs a configured applicability_merge on as
+// shadow; any other value is kept as given.
+func foldConfiguredApplicabilityMerge(raw string) string {
+	mode, _ := foldConfiguredApplicabilityMergeWithFlag(raw)
+	return mode
+}
+
+// applicabilityMergeMode is the applicability_merge the app runs. on is not
+// open yet: the configured value was folded when it was parsed, and an on from
+// the environment is folded here too, so every package the app hands this
+// mode to gets shadow.
+func (a *app) applicabilityMergeMode() string {
+	mode := (curate.Config{}).ApplicabilityMergeMode()
+	if a != nil && a.c != nil {
+		mode = a.c.Cfg.ApplicabilityMergeMode()
+	}
+	if mode == curate.ApplicabilityMergeOn {
+		noteApplicabilityMergeOnFolded()
+		return curate.ApplicabilityMergeShadow
+	}
+	return mode
+}
+
 // portraitSnapshot returns the cached portrait.json snapshot or builds a deterministic in-memory view without blocking.
 func (a *app) portraitSnapshot(st *store.State) *portrait.Portrait {
 	if pt := a.portraitLoadedSnapshot(); pt != nil {
 		return pt
 	}
 	return portrait.Build(st, portrait.BuildOptions{
-		Now:              time.Now(),
-		Lang:             a.prefLang(),
-		DataThrough:      latestActiveDay(st),
-		LedgerItems:      a.ledgerResidentItems(st),
-		RejectedLineages: a.sharedRejectedLineages(),
+		Now:                time.Now(),
+		Lang:               a.prefLang(),
+		DataThrough:        latestActiveDay(st),
+		LedgerItems:        a.ledgerResidentItems(st),
+		RejectedLineages:   a.sharedRejectedLineages(),
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 }
 
@@ -1570,11 +1928,12 @@ func (a *app) portraitRefreshLight(st *store.State) {
 		return
 	}
 	pt, err := portrait.Refresh(context.Background(), st, a.c.St.Dir, portrait.RefreshOptions{
-		Lang:             a.prefLang(),
-		DataThrough:      latestActiveDay(st),
-		LedgerItems:      ledItems,
-		RejectedLineages: a.sharedRejectedLineages(),
-		SkipModel:        true,
+		Lang:               a.prefLang(),
+		DataThrough:        latestActiveDay(st),
+		LedgerItems:        ledItems,
+		RejectedLineages:   a.sharedRejectedLineages(),
+		SkipModel:          true,
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: portrait light refresh: %v", err)
@@ -1613,15 +1972,17 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 	}
 	pol := a.ledgerPolicy()
 	res, err := ledger.Map(ctx, snap, ls, ledger.MapOptions{
-		Model:           m,
-		Tier:            model.Medium,
-		Lang:            a.prefLang(),
-		Now:             a.c.Now,
-		AsOfDay:         asOfDay,
-		Force:           force,
-		ReadOnlyEntries: true,
-		Policy:          &pol,
-		Logf:            a.logf,
+		Model:              m,
+		Tier:               model.Medium,
+		Lang:               a.prefLang(),
+		Now:                a.c.Now,
+		AsOfDay:            asOfDay,
+		Force:              force,
+		ReadOnlyEntries:    true,
+		Policy:             &pol,
+		Logf:               a.logf,
+		ApplicabilityMerge: a.applicabilityMergeMode(),
+		StateDir:           a.c.St.Dir,
 	})
 	if err != nil {
 		return res, err
@@ -1649,11 +2010,9 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 			if ref == "" {
 				continue
 			}
-			if live := a.c.St.S.Entries[id]; live != nil && (live.LedgerRef != ref || live.Triggers != nil) {
+			if live := a.c.St.S.Entries[id]; live != nil && live.LedgerRef != ref {
 				live = a.c.St.MutateEntry(id)
 				live.LedgerRef = ref
-				// D5 single ownership: once owned by a LedgerRule, entry-level triggers are cleared.
-				live.Triggers = nil
 				changed = true
 			}
 		}
@@ -1669,143 +2028,6 @@ func (a *app) runLedgerMap(ctx context.Context, asOfDay string, skipModel bool, 
 		a.c.St.Unlock()
 	}
 	return res, nil
-}
-
-// compileIncrementalTriggers runs the shared budgeted DNF trigger compiler (Opus D8: exact same
-// curate.CompileRuleTriggers & Basis cache as `backfill-triggers`) on a read-only snapshot (never
-// holding store.Lock during model calls), then persists updates atomically under a short lock.
-func (a *app) compileIncrementalTriggers(ctx context.Context, asOfDay string, detOnly bool) (*curate.TriggerCompileReport, error) {
-	if a == nil || a.c == nil || a.c.St == nil {
-		return nil, errors.New("curator not ready")
-	}
-	if a.readOnly {
-		return nil, errors.New("read-only mode")
-	}
-	h := a.ensureLedger()
-	var ls *ledger.State
-	if h != nil {
-		_ = h.Reload()
-		ls = h.Snapshot().Clone()
-	}
-
-	snap, err := a.snapshotState()
-	if err != nil {
-		a.c.St.Lock()
-		snap = a.c.St.ReadProjection(time.Now())
-		a.c.St.Unlock()
-	}
-	pol := a.ledgerPolicy()
-	room := memsrc.ClampResidentBytes(a.c.Cfg.ResidentBytes)
-	extras := a.buildExtras(snap, false, asOfDay)
-	standingIDs := memsrc.StandingIDs(snap, extras, room, asOfDay)
-
-	var m model.Model
-	if !detOnly {
-		m = a.c.Model
-	}
-	rep, err := curate.CompileRuleTriggers(ctx, snap, ls, curate.TriggerCompileOptions{
-		Model:         m,
-		Tier:          model.Small,
-		DetOnly:       detOnly,
-		DryRun:        true,
-		AsOfDay:       asOfDay,
-		StandingIDs:   standingIDs,
-		ResidentBytes: room,
-		LedgerPolicy:  &pol,
-		Logf:          a.logf,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// Collect live ledger-covered entry IDs for D5 cleanup.
-	ledgerCovered := map[string]bool{}
-	if ls != nil {
-		for _, r := range ls.Rules {
-			if r == nil || r.MergedInto != "" || !r.Status.Live() {
-				continue
-			}
-			ledgerCovered[r.ID] = true
-			for _, bid := range r.BaseEvidenceIDs() {
-				ledgerCovered[bid] = true
-			}
-		}
-	}
-
-	ledgerChanged := false
-	entryUpdates := map[string]*entry.TriggerSpec{}
-	for _, c := range rep.Compiled {
-		if c.Owner == curate.TriggerOwnerLedger && ls != nil {
-			if r := ls.Rules[c.RuleID]; r != nil {
-				oldJSON, _ := json.Marshal(r.Triggers)
-				newJSON, _ := json.Marshal(c.Spec)
-				if string(oldJSON) != string(newJSON) {
-					r.Triggers = c.Spec.Clone()
-					ledgerChanged = true
-					rep.PersistedUpdates++
-				}
-			}
-		} else if c.Owner == curate.TriggerOwnerEntry {
-			entryUpdates[c.RuleID] = c.Spec.Clone()
-		}
-	}
-
-	stateChanged := false
-	a.c.St.Lock()
-	for id, spec := range entryUpdates {
-		live := a.c.St.S.Entries[id]
-		if live == nil || !live.Live() {
-			continue
-		}
-		if strings.TrimSpace(live.LedgerRef) != "" || ledgerCovered[id] {
-			if live.Triggers != nil {
-				mut := a.c.St.MutateEntry(id)
-				mut.Triggers = nil
-				stateChanged = true
-				rep.StaleEntryTriggersCleared++
-			}
-			continue
-		}
-		oldJSON, _ := json.Marshal(live.Triggers)
-		newJSON, _ := json.Marshal(spec)
-		if string(oldJSON) != string(newJSON) {
-			mut := a.c.St.MutateEntry(id)
-			mut.Triggers = spec.Clone()
-			stateChanged = true
-			rep.PersistedUpdates++
-		}
-	}
-	// Clear any stale triggers on entries that acquired LedgerRef.
-	for id, live := range a.c.St.S.Entries {
-		if live != nil && live.Triggers != nil && (strings.TrimSpace(live.LedgerRef) != "" || ledgerCovered[id]) {
-			mut := a.c.St.MutateEntry(id)
-			mut.Triggers = nil
-			stateChanged = true
-			rep.StaleEntryTriggersCleared++
-		}
-	}
-	if stateChanged {
-		if serr := a.c.St.Save(); serr != nil {
-			a.c.St.Unlock()
-			return rep, fmt.Errorf("save state after trigger compile: %w", serr)
-		}
-		a.c.Publish()
-	}
-	a.c.St.Unlock()
-
-	if h != nil && ls != nil && ledgerChanged {
-		ls.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		if uerr := h.Update(func(cur *ledger.State) (bool, error) {
-			*cur = *ls
-			return true, nil
-		}); uerr != nil {
-			return rep, fmt.Errorf("save ledger after trigger compile: %w", uerr)
-		}
-	}
-	if stateChanged || ledgerChanged {
-		a.invalidateMemoryCaches()
-	}
-	return rep, nil
 }
 
 // runPostWeeklyLedgerMap executes S12b_ledger_map inside RunWeekly under weekly-checkpoint.json protection.
@@ -1843,14 +2065,15 @@ func (a *app) runPostWeeklyPortraitRefresh(ctx context.Context, asOfDay string) 
 		a.c.St.Unlock()
 	}
 	pt, err := portrait.Refresh(ctx, st, a.c.St.Dir, portrait.RefreshOptions{
-		Model:            a.c.Model,
-		Tier:             model.Medium,
-		Lang:             a.prefLang(),
-		DataThrough:      asOfDay,
-		LedgerItems:      a.ledgerResidentItems(st),
-		RejectedLineages: a.sharedRejectedLineages(),
-		Now:              a.c.Now,
-		Logf:             a.logf,
+		Model:              a.c.Model,
+		Tier:               model.Medium,
+		Lang:               a.prefLang(),
+		DataThrough:        asOfDay,
+		LedgerItems:        a.ledgerResidentItems(st),
+		RejectedLineages:   a.sharedRejectedLineages(),
+		Now:                a.c.Now,
+		Logf:               a.logf,
+		ApplicabilityMerge: a.applicabilityMergeMode(),
 	})
 	if err != nil {
 		log.Printf("enkeep-memory: weekly portrait refresh: %v", err)
@@ -2033,6 +2256,10 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 	ls := a.ledgerSnapshot()
 
 	var specs []lineageSpec
+	// tombEntries are the entries that actually received a NEW wrong verdict in
+	// this call; the WP-1.4 corrections.jsonl double-key tombstone sync uses them
+	// (an entry already marked wrong is a no-op and must not duplicate events).
+	var tombEntries []*entry.Entry
 	for _, rawID := range ids {
 		id := stripMemoryIDPrefix(rawID)
 		if id == "" {
@@ -2042,8 +2269,13 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 			_, _ = a.c.St.FaultIn(id) // an entry the cold tier holds is marked like any other
 		}
 		if e := a.c.St.S.Entries[id]; e != nil {
-			if _, err := a.c.MarkWrongBy(id, markedBy, reason); err == nil {
+			verdictsBefore := len(e.Verdicts)
+			markedE, err := a.c.MarkWrongBy(id, markedBy, reason)
+			if err == nil {
 				l0Changed = true
+				if markedE != nil && len(markedE.Verdicts) > verdictsBefore {
+					tombEntries = append(tombEntries, markedE)
+				}
 				line := recall.Line(e)
 				specs = append(specs, lineageSpec{
 					LedgerRef:   strings.TrimSpace(e.LedgerRef),
@@ -2102,6 +2334,12 @@ func (a *app) markWrongAndSyncLineageLocked(ids []string, markedBy, reason strin
 		a.syncLedgerRejection(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, today, reason, "")
 		a.syncPortraitRejectionLocked(sp.LedgerRef, sp.EvidenceIDs, sp.Text, markedBy, now, reason)
 	}
+	// WP-1.4 I-5: persist double-key tombstones (value fingerprint + primary
+	// evidence coordinate) for slot-identifiable entries. This runs for the
+	// enkeep_mark_wrong tool, the marks-queue drain and Hub mark-wrong events
+	// alike; it is unconditional on settle_v2 so marks made while the switch
+	// is off still protect replays once shadow/on is enabled.
+	a.syncCorrectionTombstonesForEntries(tombEntries)
 	if len(specs) > 0 || l0Changed {
 		a.invalidateMemoryCaches()
 	}

@@ -167,7 +167,7 @@ func TestCardCountsAndRows(t *testing.T) {
 			t.Fatalf("v%d stats: %+v", version, stats)
 		}
 		for i := range want {
-			if stats[i] != want[i] {
+			if !reflect.DeepEqual(stats[i], want[i]) {
 				t.Errorf("v%d stat %d: %+v, want %+v", version, i, stats[i], want[i])
 			}
 		}

@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 type stubMapModel struct {
 	calls int
@@ -48,8 +48,8 @@ func TestStoreMissingInitAndAtomicRoundTrip(t *testing.T) {
 			EntryID:         "e-guard-1",
 			Kind:            KindGuardrail,
 			Scope:           "global",
-			Text:            "不要把直接的理性分析风格误读为冷漠",
-			CompactText:     "理性分析风格≠冷漠",
+			Text:            "不要把苹果表皮的自然褐斑误读为腐烂",
+			CompactText:     "苹果自然褐斑≠腐烂",
 			Day:             "2026-11-20",
 			Origin:          OriginSeedConfirmed,
 			GuardrailExempt: true,
@@ -70,7 +70,7 @@ func TestStoreMissingInitAndAtomicRoundTrip(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	r := reopened.Snapshot().Rules[ruleID]
-	if r == nil || r.Kind != KindGuardrail || r.Status != StatusActive || !r.GuardrailExempt || r.CompactText != "理性分析风格≠冷漠" {
+	if r == nil || r.Kind != KindGuardrail || r.Status != StatusActive || !r.GuardrailExempt || r.CompactText != "苹果自然褐斑≠腐烂" {
 		t.Fatalf("unexpected reloaded rule: %+v", r)
 	}
 	if h.Snapshot().Hash() != reopened.Snapshot().Hash() {
@@ -91,10 +91,10 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Kind:     KindRule,
 		Scope:    "global",
 		Polarity: PolarityCheck,
-		Text:     "做事实断言前先核查原始状态再汇报",
+		Text:     "给番茄浇水前先检查盆土的干湿",
 		Day:      "2026-11-10",
 		Scene:    "chats/persona-1",
-		Quote:    "先查原始状态再告诉我",
+		Quote:    "先摸摸盆土再决定浇不浇",
 	}, "2026-11-10")
 	if !r1.Created || r1.RuleID == "" {
 		t.Fatalf("day 1 expected created rule, got %+v", r1)
@@ -110,7 +110,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Rel:       RelReinforce,
 		Day:       "2026-11-12",
 		Scene:     "chats/persona-2",
-		Quote:     "还是先核查记录再给结论",
+		Quote:     "还是先检查盆土再拿水壶",
 	}, "2026-11-12")
 	if !r2.Matched || r2.Promoted || s.Rules[r1.RuleID].Status != StatusProposed {
 		t.Fatalf("day 2 must stay proposed under v0.6 11-07 gate, got res=%+v rule=%+v", r2, s.Rules[r1.RuleID])
@@ -123,7 +123,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Rel:       RelViolation,
 		Day:       "2026-11-15",
 		Scene:     "agents/dev-1",
-		Quote:     "你又没查原始日志就直接瞎猜了",
+		Quote:     "你又没摸盆土就直接浇下去了",
 	}, "2026-11-15")
 	if len(r3.Proposals) != 0 {
 		t.Fatalf("1st violation should not trigger promote_hard yet: %+v", r3.Proposals)
@@ -136,7 +136,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Rel:       RelViolation,
 		Day:       "2026-11-18",
 		Scene:     "chats/persona-3",
-		Quote:     "说过多少次先核实再汇报",
+		Quote:     "说过多少次先摸土再浇水",
 	}, "2026-11-18")
 	if !hasProposalKind(r4.Proposals, PropRulePromoteHard) {
 		t.Fatalf("2nd violation within 14d must emit rule_promote_hard, got %+v", r4.Proposals)
@@ -149,7 +149,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Rel:       RelViolation,
 		Day:       "2026-11-20",
 		Scene:     "chats/persona-4",
-		Quote:     "再次没查源头就下结论",
+		Quote:     "再次没摸盆土就浇水了",
 	}, "2026-11-20")
 	if !hasProposalKind(r5.Proposals, PropRulePromoteHard) {
 		t.Fatalf("3rd violation expected rule_promote_hard, got %+v", r5.Proposals)
@@ -162,7 +162,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Rel:       RelViolation,
 		Day:       "2026-11-20",
 		Scene:     "chats/persona-4",
-		Quote:     "再次没查源头就下结论",
+		Quote:     "再次没摸盆土就浇水了",
 	}, "2026-11-20")
 
 	if len(s.Rules) != 1 {
@@ -187,7 +187,7 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 		Rel:       RelViolation,
 		Day:       "2026-11-21",
 		Scene:     "chats/persona-5",
-		Quote:     "已经设成硬规则怎么还漏查",
+		Quote:     "已经设成硬规则怎么还漏摸土",
 	}, "2026-11-21")
 	if !hasProposalKind(r6.Proposals, PropRuleSharpen) {
 		t.Fatalf("hard rule with recent violations >=2 must emit rule_sharpen, got %+v", r6.Proposals)
@@ -199,10 +199,10 @@ func TestMultiDayAccumulationAndPromoteHardProposal(t *testing.T) {
 func TestClockACounterDemotionAndHardProtection(t *testing.T) {
 	s := NewState()
 	activeRes := Record(s, ObservationEvent{
-		EntryID: "a1", Text: "长任务每一步都先暂停确认", Day: "2026-03-01", Origin: OriginSeedConfirmed, UserConfirmed: true,
+		EntryID: "a1", Text: "腌菜坛每一层都先撒一把盐", Day: "2026-03-01", Origin: OriginSeedConfirmed, UserConfirmed: true,
 	}, "2026-03-01")
 	hardRes := Record(s, ObservationEvent{
-		EntryID: "h1", Text: "涉及外部发送前必须确认", Day: "2026-03-01", Origin: OriginSeedConfirmed, Hard: true, UserConfirmed: true,
+		EntryID: "h1", Text: "烤酸面包前必须检查酵种活性", Day: "2026-03-01", Origin: OriginSeedConfirmed, Hard: true, UserConfirmed: true,
 	}, "2026-03-01")
 
 	// Even 260 days later with zero new evidence, both remain active/hard (never time-dormant).
@@ -234,17 +234,17 @@ func TestClockACounterDemotionAndHardProtection(t *testing.T) {
 // and ExportResident strictly projects Stage 0 ResidentLedgerItem (excluding proposed/demoted/retired).
 func TestDigestAndExportResidentContract(t *testing.T) {
 	s := NewState()
-	g := AbsorbSeed(s, "seed-g1", "guardrail", "不要因为用户语气简洁就假设情绪不满", "global", PolarityCommunicate, "2026-11-01", "seed:notes/g1", false, false, nil, "2026-11-20")
-	h := AbsorbSeed(s, "seed-r1", "rule", "给选项时用大白话写清取舍，不要只写内部代号", "global", PolarityCommunicate, "2026-11-01", "seed:notes/r1", true, false, nil, "2026-11-20")
+	g := AbsorbSeed(s, "seed-g1", "guardrail", "不要因为月季叶片发黄就假设根系腐烂", "global", PolarityCommunicate, "2026-11-01", "seed:notes/g1", false, false, nil, "2026-11-20")
+	h := AbsorbSeed(s, "seed-r1", "rule", "给果树剪枝时按树形留好主枝，不要只剪外围细枝", "global", PolarityCommunicate, "2026-11-01", "seed:notes/r1", true, false, nil, "2026-11-20")
 	hyp := AbsorbSeed(s, "seed-hyp", "rule", "假设规则未确认前绝不进入常驻", "global", PolarityAct, "", "seed:notes/hyp", true, true, nil, "2026-11-20")
 	sens := Record(s, ObservationEvent{
-		EntryID: "e-sens", Kind: KindRule, Text: "体检后追踪血压指标的私人规则", Day: "2026-11-18",
+		EntryID: "e-sens", Kind: KindRule, Text: "体检后追踪占位健康事项的私人规则", Day: "2026-11-18",
 		Origin: OriginSeedConfirmed, UserConfirmed: true, Categories: []string{entry.CatHealth},
 	}, "2026-11-20")
-	s.Rules[h.RuleID].CompactText = "选项用大白话写清取舍，禁内部代号"
+	s.Rules[h.RuleID].CompactText = "剪枝按树形留主枝，禁只剪细枝"
 
 	digest := s.Digest(80)
-	if !strings.Contains(digest, g.RuleID) || !strings.Contains(digest, h.RuleID) || !strings.Contains(digest, "选项用大白话写清取舍") {
+	if !strings.Contains(digest, g.RuleID) || !strings.Contains(digest, h.RuleID) || !strings.Contains(digest, "剪枝按树形留主枝") {
 		t.Fatalf("digest missing expected rules:\n%s", digest)
 	}
 	if strings.Contains(digest, sens.RuleID) {
@@ -264,7 +264,7 @@ func TestDigestAndExportResidentContract(t *testing.T) {
 		t.Fatalf("guardrail export wrong: %+v", gi)
 	}
 	hi, ok := ids[h.RuleID]
-	if !ok || hi.Status != entry.LedgerStatusHard || hi.HardReason != HardSeedHard || hi.EffectiveText() != "选项用大白话写清取舍，禁内部代号" || !slices.Contains(hi.CoveredIDs, "seed-r1") {
+	if !ok || hi.Status != entry.LedgerStatusHard || hi.HardReason != HardSeedHard || hi.EffectiveText() != "剪枝按树形留主枝，禁只剪细枝" || !slices.Contains(hi.CoveredIDs, "seed-r1") {
 		t.Fatalf("hard rule export wrong: %+v", hi)
 	}
 
@@ -289,18 +289,18 @@ func TestMapWithModelPurityGuardAndS6Backflow(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"e-int-1": {
 				ID: "e-int-1", Facet: entry.Interaction, Grain: entry.Class, Type: "correction",
-				Text: "长耗时任务执行中要定时同步进度", Status: entry.Stable, Origin: entry.Behavior,
+				Text: "果酱熬煮期间要定时搅拌保持不粘", Status: entry.Stable, Origin: entry.Behavior,
 				Count: 4, First: "2026-11-10", Last: "2026-11-18", Updated: "2026-11-18T00:00:00Z",
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "耗时久就报下进度"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "熬久了就搅一下锅"}},
 			},
 			"e-s6-high": {
 				ID: "e-s6-high", Facet: entry.Interaction, Grain: entry.Class, Type: "rule",
-				Text: "汇报结论时直接给依据来源", Status: entry.Candidate, Origin: entry.OriginAssistantNote,
+				Text: "盆栽换土时优先铺一层碎陶片", Status: entry.Candidate, Origin: entry.OriginAssistantNote,
 				Count: 6, ActiveDays: []string{"2026-11-10", "2026-11-12", "2026-11-15"},
 				First: "2026-11-10", Last: "2026-11-15", Updated: "2026-11-15T00:00:00Z",
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcMemory, Ref: "memory/rules.md", Day: "2026-11-10", Quote: "结论附依据"},
-					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-15", Who: entry.WhoSelf, Role: "user", Quote: "结论必须直接给依据来源"},
+					{Source: entry.SrcMemory, Ref: "memory/rules.md", Day: "2026-11-10", Quote: "换土先铺陶片"},
+					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-15", Who: entry.WhoSelf, Role: "user", Quote: "换土时必须优先铺碎陶片"},
 				},
 			},
 			"e-s6-no-quote": {
@@ -331,7 +331,7 @@ func TestMapWithModelPurityGuardAndS6Backflow(t *testing.T) {
 			return mapOutput{
 				Mappings: []mapAssignment{{
 					EntryID: "e-int-1", Action: "new", Kind: "rule", Polarity: "communicate",
-					Text: "长耗时任务必须按时汇报进度不област沉默", CompactText: "长任务定时报进度",
+					Text: "果酱熬煮必须按时搅拌锅底不област糊锅", CompactText: "果酱定时搅锅底",
 				}},
 				Merges:   []mapMerge{},
 				Compacts: []mapCompact{{RuleID: locked.RuleID, CompactText: "企图覆盖用户手写"}},
@@ -341,11 +341,11 @@ func TestMapWithModelPurityGuardAndS6Backflow(t *testing.T) {
 			Mappings: []mapAssignment{
 				{
 					EntryID: "e-int-1", Action: "new", Kind: "rule", Polarity: "communicate",
-					Text: "长耗时任务执行中定时同步阶段进度", CompactText: "长任务定时同步进度",
+					Text: "果酱熬煮期间定时搅拌保持锅底不粘", CompactText: "果酱定时搅拌防粘",
 				},
 				{
 					EntryID: "e-s6-high", Action: "new", Kind: "rule", Polarity: "check",
-					Text: "汇报结论时必须附上原始依据来源", CompactText: "结论必附原始依据",
+					Text: "盆栽换土时必须优先铺好碎陶片", CompactText: "换土必先铺陶片",
 				},
 			},
 			Merges:   []mapMerge{},
@@ -392,7 +392,7 @@ func TestMapDeterministicOfflineFallback(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"e-1": {
 				ID: "e-1", Facet: entry.Interaction, Grain: entry.Class, Type: "correction",
-				Text: "回复消息时给出完整可执行的结论，不要只给半句话", Status: entry.Stable, Origin: entry.SelfReport,
+				Text: "晾晒果干时摊成完整的一整层，不要只晒半边", Status: entry.Stable, Origin: entry.SelfReport,
 				Count: 2, First: "2026-11-10", Last: "2026-11-12", Updated: "2026-11-12T00:00:00Z",
 			},
 		},

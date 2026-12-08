@@ -57,7 +57,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 				Grain:  entry.Action,
 				Origin: entry.Behavior,
 				Status: entry.Stable,
-				Text:   "偏好通过结构化写作理清复杂决策而不是空谈",
+				Text:   "喜欢用彩色粉笔在小黑板上画出菜园的轮作表",
 				Count:  2,
 				First:  "2026-11-20",
 				Last:   "2026-11-29",
@@ -67,7 +67,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 					Day:    "2026-11-29",
 					Who:    entry.WhoSelf,
 					Role:   "user",
-					Quote:  "我习惯先把复杂决策写清楚再讨论，不喜欢空谈",
+					Quote:  "我习惯先把轮作表画清楚再下种，不喜欢乱换地块",
 				}},
 			},
 			// 2. Historical S3 dispatched task evidence (must be tagged dispatched_task / automated_dispatch).
@@ -98,7 +98,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 				Origin: entry.Behavior,
 				Status: entry.Dormant,
 				Type:   "standing_ask",
-				Text:   "汇报结果时必须先给结论和验证证据，再展开细节",
+				Text:   "移栽幼苗时必须先给根部裹上湿土，再放进新盆",
 				Count:  4,
 				First:  "2026-09-15",
 				Last:   "2026-10-01",
@@ -108,7 +108,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 					Day:    "2026-10-01",
 					Who:    entry.WhoSelf,
 					Role:   "user",
-					Quote:  "以后先给结论和证据再展开细节",
+					Quote:  "以后先给根部裹湿土再放进新盆",
 				}},
 			},
 			// 4. Anti-misread guardrail wrongly tagged emotion -> must become GuardrailExempt with emotion stripped!
@@ -119,7 +119,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 				Origin:     entry.Behavior,
 				Status:     entry.Stable,
 				Type:       "guardrail",
-				Text:       "不要把我简短直接的反问误读为生气或情绪化，直接按事实回应即可",
+				Text:       "不要把清晨叶片上薄薄的白霜误读为虫害或霉斑，直接按天气记录即可",
 				Count:      3,
 				First:      "2026-11-10",
 				Last:       "2026-11-28",
@@ -130,7 +130,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 					Day:    "2026-11-28",
 					Who:    entry.WhoSelf,
 					Role:   "user",
-					Quote:  "我只是直接追问事实，别误读成生气",
+					Quote:  "那只是叶片上的白霜，别误读成虫害",
 				}},
 			},
 			// 5. Fiction relationships false positive -> must strip relationships!
@@ -140,7 +140,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 				Grain:      entry.Action,
 				Origin:     entry.Behavior,
 				Status:     entry.Stable,
-				Text:       "读科幻小说时会反复琢磨主角的婚姻与情感线设定",
+				Text:       "整理科幻小说时会在卡片上标注主角的婚姻与情感线设定",
 				Count:      2,
 				First:      "2026-11-22",
 				Last:       "2026-11-28",
@@ -167,7 +167,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 				Origin:      entry.Behavior,
 				Status:      entry.Stable,
 				MemoryClass: entry.ClassOpsRunbook,
-				Text:        "未经明确确认不要直接合并代码分支或对外发送正式邮件",
+				Text:        "未经园长明确同意不要直接移栽苗圃里的老果树",
 				Count:       3,
 				First:       "2026-11-12",
 				Last:        "2026-11-28",
@@ -177,7 +177,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 					Day:    "2026-11-28",
 					Who:    entry.WhoSelf,
 					Role:   "user",
-					Quote:  "未经我确认不要直接合并分支或对外发邮件",
+					Quote:  "未经园长同意不要直接移栽老果树",
 				}},
 			},
 			// 8. Genuine concrete-infra ops runbook -> must stay marked ops_runbook!
@@ -258,7 +258,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 			{
 				"id":          "s-hard-1",
 				"kind":        "rule",
-				"text":        "严禁在未通过远端全量门禁前声称已验证完成",
+				"text":        "严禁在未核对浇水记录前声称花园已打理完成",
 				"hard":        true,
 				"trust_level": entry.SeedTrustUserConfirmed,
 				"confirmed":   "2026-11-29",
@@ -268,7 +268,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 			{
 				"id":           "s-hyp-1",
 				"kind":         "fact",
-				"text":         "历史假设：偏好早晨进行深度架构思考",
+				"text":         "历史假设：偏好早晨给温室里的兰花喷雾",
 				"trust_level":  entry.SeedTrustHypothesis,
 				"portrait_dim": entry.PortraitDimThinkingDecision,
 				"provenance":   "archive/profile.md#L8",
@@ -276,7 +276,7 @@ func buildV043FixtureDir(t *testing.T) (dir string, seedPath string, today strin
 			{
 				"id":            "s-person-1",
 				"kind":          "person_note",
-				"text":          "擅长并发排障，沟通时偏好直接看最小复现",
+				"text":          "擅长嫁接果树，修枝时偏好先看树皮颜色",
 				"trust_level":   entry.SeedTrustUserConfirmed,
 				"confirmed":     "2026-11-29",
 				"target_person": "member-01",
@@ -427,7 +427,7 @@ func TestMigrateV05DryApplyIdempotentAndByteExactRollback(t *testing.T) {
 	}
 	hasHardSeed := false
 	for _, r := range ls.Rules {
-		if r.Status == ledger.StatusHard && strings.Contains(r.Text, "远端全量门禁") {
+		if r.Status == ledger.StatusHard && strings.Contains(r.Text, "核对浇水记录") {
 			hasHardSeed = true
 		}
 	}

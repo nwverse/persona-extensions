@@ -67,6 +67,8 @@ AGENT_PREFIX = "/agent"
 # or colons so ordinary messages, URLs or delimiters cannot trigger an agent reply. Anything invalid keeps AGENT_PREFIX.
 AGENT_PREFIX_LEAST = 2
 AGENT_PREFIX_MOST = 32
+REPLY_TARGET_REQUEST = "request"
+REPLY_TARGET_QUOTED = "quoted"
 AGENT_SUFFIX = "🤖 AI 代答，仅供参考"
 # The setting agent_reply_suffix takes its place; the manifest's maxLength is the same. A shorter one than
 # AGENT_SUFFIX_LEAST keeps the default: the user's own message ending with the line is not a request, and a line
@@ -171,6 +173,12 @@ def normalize_retention_days(value):
     return value
 
 
+def normalize_quoted_reply_target(value):
+    if isinstance(value, str) and value.strip().lower() == REPLY_TARGET_QUOTED:
+        return REPLY_TARGET_QUOTED
+    return REPLY_TARGET_REQUEST
+
+
 def _parse_int(value):
     try:
         return int(value)
@@ -214,6 +222,7 @@ class Connector:
         # False, replies to non-topic requests stay in the main chat stream as quoted replies, while requests already
         # inside a topic still reply in that topic.
         self.reply_in_thread = True
+        self.quoted_reply_target = REPLY_TARGET_REQUEST
         # Requests whose "on it" reaction was already swapped for "done" (several answers may go under one).
         self._reacted_done = set()
         # The user's own /commands that go to their own address instead of the assistant (hooks.Hooks), or None.
@@ -648,15 +657,41 @@ class Connector:
         existing_root = (request.get("root") or "").strip()
         if existing_root == "0":
             existing_root = ""
-        in_topic = bool(request.get("in_topic"))
+        in_topic = self._in_topic(request, existing_root)
         reply_in_thread = in_topic or self.reply_in_thread
-        target_root = (existing_root or request["id"]) if reply_in_thread else request["id"]
+        if in_topic:
+            target_root = existing_root or request["id"]
+        elif reply_in_thread and self.quoted_reply_target == REPLY_TARGET_QUOTED:
+            target_root = existing_root or request["id"]
+        else:
+            target_root = request["id"]
         out = self._channel_out(
             "channel:" + ref, request["chat"], text, target_root,
             lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread,
         )
         self._react_done(request["id"])
         return out
+
+    def _in_topic(self, request, root):
+        """Whether a request was written inside an existing topic: its answer then goes under that topic's root, never
+        under the request itself (Feishu refuses a topic opened under a message already inside one). Besides the stored
+        flag, a reply with a negative position is a topic reply (a direct chat's too, and rows stored before the flag
+        covered those), and so is any reply in a topic group, whose replies carry positive positions like main-stream
+        quotes and are told apart only by the chat's mode."""
+        if request.get("in_topic"):
+            return True
+        if not root or root == request["id"]:
+            return False
+        if (request.get("position") or 0) < 0:
+            return True
+        is_thread_chat = getattr(self.backend, "is_thread_chat", None)
+        if is_thread_chat is None:
+            return False
+        try:
+            return bool(is_thread_chat(request["chat"]))
+        except Exception as e:
+            self._log("reading a chat's topic mode failed: %s" % type(e).__name__)
+            return False
 
     def _react(self, msg_id, key, remove=False):
         """Puts (or takes off) one of the user's own reactions on a message. Best effort: a backend without reactions,
@@ -696,6 +731,11 @@ class Connector:
         except Exception as e:
             self._log("channel send failed: %s" % type(e).__name__)
             msg_id = None
+        else:
+            if not msg_id:
+                # The backend turned the send down or could not confirm it without raising: say so, never silently.
+                self._log("channel send failed: no message id (%s)" % (
+                    ("in a thread" if reply_in_thread else "quoting a message") if root else "top level"))
         if not msg_id:
             raise RpcError(_UNKNOWN_SEND)
         self.store.finish_send(key, str(msg_id))

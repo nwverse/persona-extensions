@@ -13,9 +13,19 @@ import (
 // the same chat-day is digested again only when the prompt actually changed (and raw answers stay comparable).
 const (
 	TriagePrompt = "triage/2"
-	DailyPrompt  = "daily/20"
+	// DailyPrompt daily/22 rewords two example sentences in the prompt with neutral ones; the
+	// rules are unchanged.
+	// DailyPrompt daily/21 adds the deterministic `provenance` birth-context block to the
+	// input and the RE2-5 scope discipline (scope names only places; space names go to the
+	// condition; S-codes never appear in output; unresolved deictics keep the words plus a
+	// fixed language-matched note; time words go to durable/horizon). Scope WRITING keeps
+	// the main behavior (empty scope -> global default); the transitional
+	// entry.ScopeDefaulted marker records that default for daily/21+ answers. daily/20
+	// answers stay readable and replayable with their own version (DailyAtLeast).
+	DailyPrompt  = "daily/22"
 	WeeklyPrompt = "weekly/2"
-	MemoryPrompt = "memory/2"
+	// MemoryPrompt memory/3 rewords the example pair in the profile section with neutral ones.
+	MemoryPrompt = "memory/3"
 	SynthPrompt  = "synth/1"
 	// RewritePrompt asks once more for wording the daily checks rejected (language, the word for the user).
 	RewritePrompt = "rewrite/1"
@@ -84,6 +94,33 @@ type Predicate struct {
 	Object  []string `json:"object"`
 }
 
+// Provenance is the deterministic birth context of one unit: where the words were
+// spoken. The live daily lane fills it from the exact helpers that later stamp
+// entry.Evidence (curate.unitCode, kbsrc.Meta.Space, curate.unitWorkspace and
+// curate.UnitSessionClass), so the model is told the same values the program
+// puts on the evidence rows — one caliber, never two. Every field is optional;
+// an empty string means that source had no value. The same block is packed onto
+// history archive rows (history.RawEntry.Provenance). Provenance is context for
+// resolving place-bound references; it is NOT itself a stated rule scope.
+type Provenance struct {
+	// System is the source code of the system the unit came from (entry.Src*:
+	// S1 assistant chats, S3 agent sessions, S8 connected message sources,
+	// S11 recordings, …). When the unit has an identifiable source, it equals
+	// the DailyInput.Source value on the live lane; when the source is unknown,
+	// it is omitted.
+	System string `json:"system,omitempty"`
+	// Space is the assistant space the unit was said in ("" is the main space),
+	// the same value as entry.Evidence.Space.
+	Space string `json:"space,omitempty"`
+	// Workspace is the workspace tag or the encoded agent session's project
+	// directory basename, the same value as entry.Evidence.Workspace.
+	Workspace string `json:"workspace,omitempty"`
+	// SessionClass is the deterministic interaction class
+	// (direct_human | coding_agent | dispatched_task | meta_dev | scheduled),
+	// the same value as entry.Evidence.SessionClass.
+	SessionClass string `json:"session_class,omitempty"`
+}
+
 // DailyInput is one admitted chat-day (or the window of it the triage admitted).
 type DailyInput struct {
 	Day        string      `json:"day"`
@@ -105,6 +142,12 @@ type DailyInput struct {
 	Source   string `json:"source,omitempty"`
 	Origin   string `json:"origin,omitempty"`
 	UserWord string `json:"user_word,omitempty"`
+	// Provenance (daily/21) carries where the unit was spoken, derived by the
+	// shared internal/provenance package used by both the live daily lane and the
+	// history lane. A pointer with omitempty: a nil derivation (no identifiable
+	// dimension, or an old input without the block) omits the field, so legacy
+	// request JSON is unchanged and no empty object is persisted.
+	Provenance *Provenance `json:"provenance,omitempty"`
 }
 
 // DailyOutput is the digest: what happened, then the three kinds of items and the graph's raw material.
@@ -151,7 +194,7 @@ type Observation struct {
 	ReportedBy string         `json:"reported_by,omitempty"`
 	Domain     string         `json:"domain"`              // work | life
 	Sensitive  string         `json:"sensitive,omitempty"` // emotion | finance | health | family, or ""
-	Scope      string         `json:"scope,omitempty"`     // global, or the project, runtime, machine or tool
+	Scope      string         `json:"scope,omitempty"`     // model-stated reach: global, or a project/workspace/runtime/machine/tool name; empty is defaulted to global by scopesOf and recorded on Entry.ScopeDefaulted for daily/21+
 	Durable    bool           `json:"durable,omitempty"`   // the user said it holds from now on ("always", "remember this")
 	// v0.5 optional ledger, authority, guardrail-exemption, and software-spec clues (daily/20).
 	GuardrailExempt bool   `json:"guardrail_exempt,omitempty"`

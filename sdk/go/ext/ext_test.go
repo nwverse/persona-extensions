@@ -368,3 +368,36 @@ func TestServeInitHubCallWithInterleavedEventDoesNotDeadlock(t *testing.T) {
 		t.Fatal("Serve did not exit after stdin EOF")
 	}
 }
+
+func TestInboxScopes(t *testing.T) {
+	c := start(t, Program{ID: "example", Version: "1.0.0", InboxScopes: map[string]InboxScopes{
+		"agents": {
+			List: func(context.Context, wire.InboxScopeListParams) (wire.InboxScopeListResult, error) {
+				return wire.InboxScopeListResult{Scopes: []wire.InboxScope{{ID: "reviewer", Name: "Reviewer",
+					Session: &wire.InboxScopeSession{MachineID: "m1", SessionID: "s1"}}}}, nil
+			},
+			Channels: func(_ context.Context, req wire.InboxScopeChannelsParams) (wire.InboxScopeChannelsResult, error) {
+				return wire.InboxScopeChannelsResult{Channels: []wire.InboxScopeChannel{{Source: "example", ID: wire.InboxScopeChannelID(req.Scope)}, {Source: "mail"}}}, nil
+			},
+		},
+	}})
+	c.call("initialize", wire.InitializeParams{Protocol: Protocol})
+	var list wire.InboxScopeListResult
+	response := c.call("inbox_scope.list", wire.InboxScopeListParams{Contribution: "agents"})
+	if err := json.Unmarshal(response.Result, &list); err != nil || len(list.Scopes) != 1 || list.Scopes[0].ID != "reviewer" ||
+		list.Scopes[0].Session == nil || list.Scopes[0].Session.SessionID != "s1" {
+		t.Fatalf("list answered %s (%v)", response.Result, response.Error)
+	}
+	var channels wire.InboxScopeChannelsResult
+	response = c.call("inbox_scope.channels", wire.InboxScopeChannelsParams{Contribution: "agents", Scope: "reviewer"})
+	if err := json.Unmarshal(response.Result, &channels); err != nil || len(channels.Channels) != 2 ||
+		channels.Channels[0] != (wire.InboxScopeChannel{Source: "example", ID: "reviewer"}) || channels.Channels[1].ID != "" {
+		t.Fatalf("channels answered %s (%v)", response.Result, response.Error)
+	}
+	if f := c.call("inbox_scope.list", wire.InboxScopeListParams{Contribution: "missing"}); f.Error == nil || f.Error.Code != wire.ErrorCodeNoContribution {
+		t.Fatalf("missing contribution: %+v", f)
+	}
+	if f := c.call("inbox_scope.items", wire.InboxScopeListParams{Contribution: "agents"}); f.Error == nil || f.Error.Code != wire.ErrorCodeUnknownMethod {
+		t.Fatalf("unknown method: %+v", f)
+	}
+}

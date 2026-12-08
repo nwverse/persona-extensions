@@ -594,11 +594,29 @@ func TestCompactStateTieringTransparencyAndScrub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(re.S.Done) != 3 {
-		t.Fatalf("AcquireDone loaded %d entries, want 3", len(re.S.Done))
+	// PR-H1: AcquireDone builds the byte-offset index but no longer bulk-loads records
+	// into S.Done; the effective set is queried through DoneGet/DoneCount.
+	if n, cerr := re.DoneCount(); cerr != nil || n != 3 {
+		t.Fatalf("DoneCount = %d (err=%v), want 3 effective records", n, cerr)
 	}
-	if len(re.S.Done["d-recent"].Shown) != 3 || len(re.S.Done["d-mid"].Shown) != 0 || len(re.S.Done["d-old"].Shown) != 0 {
-		t.Fatalf("Shown retention mismatch: recent=%v mid=%v old=%v", re.S.Done["d-recent"].Shown, re.S.Done["d-mid"].Shown, re.S.Done["d-old"].Shown)
+	for _, tc := range []struct {
+		key       string
+		wantShown int
+	}{
+		{"d-recent", 3}, // hot, within 30d: Shown kept
+		{"d-mid", 0},    // hot, 31-90d: Shown stripped at compaction
+		{"d-old", 0},    // archived monthly gz: Shown stripped at compaction
+	} {
+		d, ok, gerr := re.DoneGet(tc.key)
+		if gerr != nil || !ok || d == nil {
+			t.Fatalf("DoneGet(%s) ok=%v err=%v", tc.key, ok, gerr)
+		}
+		if len(d.Shown) != tc.wantShown {
+			t.Fatalf("Shown retention mismatch for %s: %v, want %d", tc.key, d.Shown, tc.wantShown)
+		}
+	}
+	if len(re.S.Done) != 0 {
+		t.Fatalf("H1 AcquireDone must not bulk-load Done into S.Done: len=%d", len(re.S.Done))
 	}
 	// RestoreColdEntry restores cold merged entry on demand.
 	restored, err := re.RestoreColdEntry("e-cold-merged")

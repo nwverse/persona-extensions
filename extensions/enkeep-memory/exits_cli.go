@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -90,6 +91,135 @@ func exitsCmd(args []string) error {
 	skills, _ := filepath.Glob(filepath.Join(*out, exits.SkillsDir, "*"))
 	fmt.Printf("skills: %d\n", len(skills))
 	return nil
+}
+
+// ErrExitGateFailed is returned by exitGateCmd when one or more WP-2.4 hard
+// checks fail; main maps any command error to exit code 1.
+var ErrExitGateFailed = errors.New("exit gate checks failed")
+
+// exitGateCmd: enkeep-memory exit-gate -state <state dir|state.json> [-lang en|zh-Hans] [-today YYYY-MM-DD]
+//
+// WP-2.4 deterministic exit audit: compiles the same Wave-2 surface the
+// selfcard_atlas read path serves (self card from settle core slots, the
+// value-free atlas with the I-7 defense, and the <=15-rule core nucleus) and
+// runs the four hard checks. It prints the structured JSON report and returns
+// ErrExitGateFailed (non-zero process exit) when any check fails, with the
+// failing item details inside the report's checks[].failures. Read-only: no
+// state, ledger or freeze sidecar is written by the audit.
+func exitGateCmd(args []string) error {
+	fs := flag.NewFlagSet("exit-gate", flag.ContinueOnError)
+	statePath := fs.String("state", "", "state directory containing state.json, or a state.json file (read only)")
+	lang := fs.String("lang", "en", "language for the W2 surface wording: en or zh-Hans")
+	today := fs.String("today", "", "as-of day YYYY-MM-DD (default: latest active day)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*statePath) == "" {
+		return fmt.Errorf("-state is required")
+	}
+	rep, err := runExitGate(*statePath, *lang, *today)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	if !rep.Pass {
+		return ErrExitGateFailed
+	}
+	return nil
+}
+
+// runExitGate loads a state directory/file, assembles the W2 surface with the
+// same projections as the service path and returns the WP-2.4 report.
+func runExitGate(statePath, lang, today string) (*memsrc.ExitGateReport, error) {
+	stPath := statePath
+	dir := statePath
+	if info, err := os.Stat(statePath); err == nil && !info.IsDir() {
+		dir = filepath.Dir(statePath)
+	} else {
+		stPath = filepath.Join(statePath, "state.json")
+	}
+	st, err := readState(stPath)
+	if err != nil {
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	if strings.TrimSpace(today) == "" {
+		if len(st.ActiveDays) > 0 {
+			today = st.ActiveDays[len(st.ActiveDays)-1]
+		} else {
+			today = time.Now().Format("2006-01-02")
+		}
+	}
+	if strings.TrimSpace(lang) == "" {
+		lang = "en"
+	}
+
+	ovHolder, err := overview.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open overview: %w", err)
+	}
+	ov := ovHolder.Snapshot()
+	ledState, err := ledger.LoadState(dir)
+	if err != nil {
+		return nil, fmt.Errorf("load ledger: %w", err)
+	}
+	ptExisting, err := portrait.LoadExisting(dir)
+	if err != nil {
+		return nil, fmt.Errorf("load portrait: %w", err)
+	}
+
+	// Assemble the core15 compilation extras exactly as the offline review
+	// bundle does (the service path additionally merges the Hub rulebook cache
+	// and shared tombstones; the gate audits the extension-local projection).
+	pol := ledger.DefaultPolicy()
+	extras := overview.Exits(ov)
+	var carrier memsrc.Extra
+	if items := ledState.ExportResidentWithPolicy(st, today, pol); len(items) > 0 {
+		carrier.LedgerItems = items
+	}
+	if ptExisting != nil {
+		pv := ptExisting.ExportView()
+		if pv.BioOverview != "" || len(pv.Claims) > 0 {
+			carrier.Portrait = &pv
+		}
+	}
+	if len(st.Contacts) > 0 && entry.On(st.Switches, entry.K14People) {
+		peopleIn := people.Input{
+			Entries:       st.Entries,
+			Contacts:      st.Contacts,
+			Merges:        st.PersonMerges,
+			GraphMerges:   graph.PersonMergesFromGraph(st),
+			Switches:      st.Switches,
+			Rhythm:        st.Rhythm,
+			QuoteOf:       st.QuoteOf,
+			Today:         today,
+			ColdForPerson: st.ColdEntriesForPerson,
+			ColdEntryByID: st.ColdEntryByID,
+		}
+		carrier.PersonPortraits = exportPersonPortraitsWithIndex(people.NewCardIndex(peopleIn), people.DefaultFocusLimit, lang, true)
+	}
+	if len(carrier.LedgerItems) > 0 || carrier.Portrait != nil || len(carrier.PersonPortraits) > 0 {
+		extras = append(extras, carrier)
+	}
+
+	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
+		AllocMode: memsrc.StandingProfileCore15,
+		AsOfDay:   today,
+	})
+	slotInputs := w2SlotInputsFromState(st, dir, today)
+	atlasIn := buildW2AtlasInput(st, ov, ledState, lang)
+	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
+		AsOfDay:        today,
+		Lang:           lang,
+		SlotInputs:     slotInputs,
+		Atlas:          atlasIn,
+		CoreCandidates: coreCands,
+	})
+	rep := memsrc.RunExitGate(surf)
+	return &rep, nil
 }
 
 // recallCmd: enkeep-memory recall -state <state.json> -q <query> [-facets a,b] [-limit n]

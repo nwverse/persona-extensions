@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/provenance"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
@@ -51,11 +52,12 @@ const (
 	obsLanguage        = "LANGUAGE"              // the wording is not mainly in the target language, even rewritten
 	obsSelfWord        = "SELF_WORD"             // the wording calls the user "I", "我", "owner"… even rewritten
 	obsCronPrompt      = "CRON_PROMPT"           // automated cron/scheduled/batch-patrol prompt (T3 noise)
+	obsNonRealContext  = "NON_REAL_CONTEXT"      // WP-1.3 G10/I-6: ctx is hypothetical|quote|test|joke|fiction; raw answer kept, no Entry
 )
 
 // ObsRejectCodes lists the codes of this file in report order.
 var ObsRejectCodes = []string{obsFacetNotAllowed, obsNotSelf, obsAgreementOnly, obsNotToAI, obsPersonUnknown, obsUnattributed,
-	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, verify.SecretFound, impactMoment, impactAction, impactObject}
+	obsEvalNotSelf, obsLanguage, obsSelfWord, obsCronPrompt, obsNonRealContext, verify.SecretFound, impactMoment, impactAction, impactObject}
 
 // Flags an entry may carry from the daily pass.
 const (
@@ -173,28 +175,13 @@ func unitOrigin(ref string) entry.Origin {
 	return entry.Behavior
 }
 
-// unitSource is a unit's source code (design §3).
+// unitSource is a unit's source code (design §3). The prefix->code table is the
+// single shared provenance.SystemCodeStrict; this legacy reader keeps its
+// original loose fallback (empty/unknown reference -> S8) so every existing
+// caller and test sees an unchanged return value.
 func unitCode(u *Unit) string {
-	ref := u.Ref
-	switch {
-	case strings.HasPrefix(ref, "chats/persona-"):
-		return entry.SrcAssistant
-	case strings.HasPrefix(ref, "agents/"):
-		return entry.SrcAgent
-	case strings.HasPrefix(ref, "segments/") || u.Meta.Kind == "segments":
-		return entry.SrcTools
-	case strings.HasPrefix(ref, "asks/"):
-		return entry.SrcAsk
-	case strings.HasPrefix(ref, "todos/"):
-		return entry.SrcTodo
-	case strings.HasPrefix(ref, "about/"):
-		return entry.SrcAbout
-	case strings.HasPrefix(ref, refMemoryPre):
-		return entry.SrcMemory
-	case strings.HasPrefix(ref, "recordings/"):
-		return entry.SrcRecording
-	case strings.HasPrefix(ref, "ledger/"):
-		return entry.SrcLedger
+	if code := provenance.SystemCodeStrict(u.Ref, u.Meta.Kind); code != "" {
+		return code
 	}
 	return entry.SrcChat
 }
@@ -236,9 +223,11 @@ func whoOf(u *Unit, k *known, l norm.Line, kind string) string {
 		if k == nil {
 			return ""
 		}
+		// Canonicalize the line's speaker once; the member loop compares each member name against it.
+		qSpeaker := norm.Q(l.Speaker)
 		var hit []string
 		for _, pid := range u.Meta.People {
-			if name := k.people[pid]; name != "" && norm.Q(name) == norm.Q(l.Speaker) {
+			if name := k.people[pid]; name != "" && norm.Q(name) == qSpeaker {
 				hit = append(hit, pid)
 			}
 		}
@@ -274,7 +263,7 @@ func personOf(u *Unit, k *known, name string) string {
 		return "person:" + hit[0]
 	}
 	if len(hit) == 0 {
-		// Called by the given name only ("小明" for "王小明", "Avery" for "Avery Lin"): one member of
+		// Called by the given name only ("小明" for "王小明", "Quasar" for "Quasar Mockel"): one member of
 		// the unit, else one person on the intersection list; never looked for among everyone the knowledge base
 		// has, where given names repeat.
 		switch id, n := byGivenName(u.Meta.People, k, name); {
@@ -375,6 +364,37 @@ func (c *Curator) state() *store.State {
 	return c.St.S
 }
 
+// entryOriginVersion labels a rebuilt entry with the prompt version that produced
+// its answer (prompt@ruleset). Replaying a stored answer must keep its own
+// version instead of stamping the current prompt.
+func entryOriginVersion(prompt string) string {
+	if strings.TrimSpace(prompt) != "" {
+		return strings.TrimSpace(prompt) + "@" + schema.Ruleset
+	}
+	return schema.DailyPrompt + "@" + schema.Ruleset
+}
+
+// unitProvenance builds the optional provenance block for the live daily model
+// input through the shared internal/provenance derivation (one table and one
+// rule with the history lane). The session class is the same rich classifier
+// used to stamp Evidence.SessionClass. It returns nil when no birth-context
+// dimension is identifiable, so the input omits the block instead of
+// serializing an empty object.
+func unitProvenance(u *Unit, st *store.State) *schema.Provenance {
+	if u == nil {
+		return nil
+	}
+	return provenance.Derive(provenance.Input{
+		Ref:                  u.Ref,
+		Kind:                 u.Meta.Kind,
+		Name:                 u.Meta.Name,
+		Space:                u.Meta.Space,
+		Workspace:            unitWorkspace(u, st),
+		SessionClass:         UnitSessionClass(u, st),
+		SessionClassProvided: true,
+	})
+}
+
 func (c *Curator) entryEvidence(u *Unit, ev []obsEvidence, reported func(obsEvidence) bool) []entry.Evidence {
 	return c.entryEvidenceWith(u, nil, nil, false, ev, reported)
 }
@@ -421,7 +441,22 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 		case e.Speaker == srcs.SpeakerPersona || e.Speaker == srcs.SpeakerTest:
 			x.Authority = entry.AuthAutomatedDispatch
 		case e.who == entry.WhoSelf && (e.Role == voice.RoleUser || e.Role == ""):
-			if sessionCls != entry.SessionMetaDev && (isCorrection || fastCue.MatchString(e.Quote)) {
+			// I-9 (WP-1.1, master plan §4.3): a recording unit (source S11) is
+			// speech-to-text. Even a first-person line carrying an explicit correction
+			// mark or a correction cue ("not A, but B", "搞错了") must never receive the
+			// highest AuthDirectSelfCorrection level: it stays AuthDirectSelfStatement
+			// (the recording's own direct statement) and ChannelOf maps the recording
+			// source to ChannelASR regardless of the cue. The correction level is
+			// reserved for non-speech direct human lines. The speaker resolver already
+			// assigns only AuthDirectSelfStatement to recording self lines, so this
+			// branch is the single remaining upgrade path.
+			//
+			// Round-1 P1 defense: isRecordingUnit detects recording units by every
+			// available signal — the S11 source / standard "recordings/" Ref, the KB
+			// entity kind and the adapter meta kind aliases — so a recording unit with
+			// a non-standard Ref that unitCode() maps to another source code cannot
+			// bypass the guard.
+			if !isRecordingUnit(u) && sessionCls != entry.SessionMetaDev && (isCorrection || fastCue.MatchString(e.Quote)) {
 				x.Authority = entry.AuthDirectSelfCorrection
 			} else {
 				x.Authority = entry.AuthDirectSelfStatement
@@ -592,6 +627,10 @@ func tagCategories(e *entry.Entry, cats []string) {
 }
 
 // scopesOf turns an observation's scope into entry scopes: global, or a project, runtime or object.
+// E2 keeps this writing exactly as main: an empty model scope is filled with the
+// global default here; the transition marker Entry.ScopeDefaulted records that
+// the global was default-filled (set in ingestObservations from the answer's
+// prompt version and the raw scope). Existing readers see unchanged scopes.
 func scopesOf(f entry.Facet, scope, object string, k *known) []entry.Scope {
 	scope = strings.TrimSpace(scope)
 	switch q := norm.Q(scope); {
@@ -610,10 +649,32 @@ func scopesOf(f entry.Facet, scope, object string, k *known) []entry.Scope {
 	return []entry.Scope{{Kind: entry.ScopeProject, Name: scope}}
 }
 
-// runtimeName says whether a canonical scope names an assistant or agent runtime.
+// runtimeName says whether a canonical scope names an assistant or agent runtime. q is the canonical form
+// from norm.Q (lower-cased, whitespace/punctuation removed), so the candidates are canonical tokens too; the
+// prefix match covers each runtime's variants and suffixed ids (claude-code, cursor-cli, dsh-files, pi-web,
+// traex, grok-chat, antigravity-desktop, managed-agents…). Every runtime Persona can launch or read is listed:
+// a missing id made its rules fall into ScopeProject instead of ScopeRuntime.
 func runtimeName(q string) bool {
-	for _, r := range []string{"persona", "助手", "assistant", "claudecode", "claude", "codex", "cursor", "gemini", "agent", "pi"} {
-		if q == r || strings.HasPrefix(q, r) {
+	for _, r := range []string{
+		"persona", "助手", "assistant",
+		"claudecode", "claude",
+		"codex",
+		"agy", "antigravity",
+		"dsh",
+		"pi",
+		"trae", "traex",
+		"omp",
+		"opencode",
+		"grok",
+		"hermes",
+		"paseo",
+		"cursor",
+		"managedagents",
+		"gemini", "amp",
+		"agent",
+	} {
+		rq := norm.Q(r)
+		if q == rq || strings.HasPrefix(q, rq) {
 			return true
 		}
 	}
@@ -1018,7 +1079,10 @@ func isMetaDevSoftwareSpec(o schema.Observation) bool {
 // whose wording is not mainly in the target language, or speaks of the user as "I", "owner" or by name, are asked
 // for once more (fix, one call for the answer); the rewritten wording replaces the old in out. It returns which were
 // rewritten ("f<i>" for facts, "o<i>" for observations). Whatever is still wrong is rejected by the checks after.
-func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run) map[string]bool {
+// v2 carries the WP-1.3 context tags: observations explicitly tagged non-real
+// are filtered by G10 before entry conversion, so they are never sent to the
+// wording-rewrite model (no wasted call, no rewrite_calls pollution).
+func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewriter, run *store.Run, v2 []extractObsNorm) map[string]bool {
 	lang := c.language()
 	in := schema.RewriteInput{Language: lang, UserWord: norm.UserWord(lang)}
 	add := func(i int, fields map[string]*string) {
@@ -1038,6 +1102,9 @@ func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewrit
 		add(-1-i, factFields(&out.Facts[i])) // facts are numbered below zero
 	}
 	for i := range out.Observations {
+		if i < len(v2) && v2[i].NonReal {
+			continue // G10: dropped before any Entry; do not rewrite its wording
+		}
 		add(i, obsFields(&out.Observations[i]))
 	}
 	done := map[string]bool{}
@@ -1200,22 +1267,50 @@ func sameQuoteEventTwin(a, b *entry.Entry, domainConflicted bool) bool {
 // ingestObservations checks a daily/8 answer's observations and keeps what passes as entries. The wording was
 // asked for again already (fixWording): what is still not in the language is dropped.
 func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier string, obs []schema.Observation, owner []string,
-	rewritten map[string]bool, done *store.Done, run *store.Run) {
+	rewritten map[string]bool, done *store.Done, run *store.Run, v2 []extractObsNorm) {
 	lang := c.language()
 	checked := make([]observation, len(obs))
 	origDomain := make([]string, len(obs))
 	eventCands := map[string][]*entry.Entry{}
 	for i, o := range obs {
+		var nv extractObsNorm
+		if i < len(v2) {
+			nv = v2[i]
+		}
+		// WP-1.3 G10 / invariant I-6 hard filter: an observation explicitly tagged
+		// hypothetical|quote|test|joke|fiction is kept in the raw stored answer for
+		// audit (PutRaw happens before ingest) but never reaches checkObservation,
+		// so no Entry is built or updated. Absent/invalid ctx defaults to real.
+		if nv.NonReal {
+			checked[i] = observation{rej: obsNonRealContext, note: nv.Ctx}
+			run.Counts["obs_filtered_ctx"]++
+			run.Counts["obs_filtered_ctx:"+nv.Ctx]++
+			continue
+		}
 		r := c.checkObservation(w, u, k, tier, o)
 		if r.rej == "" {
 			co := o
 			co.Text = r.e.Text // checkObservation may have synthesized Text from Object/Pitfall/Fix; check that text
 			if rej := wordingCheck(obsFields(&co), lang, owner); rej != "" {
 				r = observation{rej: rej}
-			} else if rewritten[fmt.Sprintf("o%d", i)] {
-				r.e.Flags = append(r.e.Flags, flagRewritten)
-				run.Counts["obs_rewritten"]++
+			} else {
+				if rewritten[fmt.Sprintf("o%d", i)] {
+					r.e.Flags = append(r.e.Flags, flagRewritten)
+					run.Counts["obs_rewritten"]++
+				}
+				// Project the optional contract-v2 envelope onto the entry and its
+				// evidence rows (kind/vt/qual -> Entry; chg/unc -> Evidence).
+				applyExtractV2(r.e, nv)
 			}
+		}
+		if r.rej == "" && r.e != nil {
+			// Keep the answer's own prompt version so replaying an older stored
+			// answer is not relabeled with the current prompt.
+			r.e.OriginVersion = entryOriginVersion(done.Prompt)
+			// RE2-10 transition marker: computed after scopesOf so the marker is
+			// true iff the entry actually carries ScopeGlobal and a daily/21+
+			// answer stated no place (empty or "always"); older replays stay false.
+			r.e.ScopeDefaulted = scopeDefaultedAtBirth(done.Prompt, o.Scope, r.e.Scopes)
 		}
 		if r.rej == "" && r.domainInferred {
 			run.Counts["obs_domain_inferred"]++
@@ -1254,7 +1349,11 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 	for i, o := range obs {
 		r := checked[i]
 		if r.rej != "" || r.e == nil {
-			c.keepObservation(u, o, r, done, run)
+			var nv extractObsNorm
+			if i < len(v2) {
+				nv = v2[i]
+			}
+			c.keepObservation(u, o, r, done, run, nv)
 			continue
 		}
 		eks := entryQuoteEventKeys(c.state(), r.e)
@@ -1288,7 +1387,11 @@ func (c *Curator) ingestObservations(w *verify.Window, u *Unit, k *known, tier s
 		for _, ek := range eks {
 			keptByEvent[ek] = append(keptByEvent[ek], keptRef{e: r.e})
 		}
-		c.keepObservation(u, o, r, done, run)
+		var nv extractObsNorm
+		if i < len(v2) {
+			nv = v2[i]
+		}
+		c.keepObservation(u, o, r, done, run, nv)
 	}
 }
 
@@ -1304,7 +1407,7 @@ func problemText(code string) string {
 }
 
 // keepObservation records one checked observation: the entry, or its rejection.
-func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, done *store.Done, run *store.Run) {
+func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, done *store.Done, run *store.Run, nv extractObsNorm) {
 	facet := strings.TrimSpace(o.Facet)
 	if r.rej != "" {
 		c.reject(done, "obs:"+facet, r.rej, withMissing(o.Text, r.note), u.Day)
@@ -1312,12 +1415,65 @@ func (c *Curator) keepObservation(u *Unit, o schema.Observation, r observation, 
 		run.Counts["obs_rejected:"+r.rej]++
 		return
 	}
-	if id := c.Observe(r.e, run.ID); id == "" {
+	id := c.Observe(r.e, run.ID)
+	if id == "" {
 		run.Counts["obs_tombstoned"]++
 		return
 	}
+	// WP-1.3 passthrough on the update path: when the observation merged into an
+	// existing entry (same facet/grain/text/person), the sighting merge appends
+	// evidence but does not own envelope conflict resolution (the settle_v2
+	// switch and Succeed/fuse logic are WP-1.4). Fill kind/vt/qual only where
+	// the stored entry still lacks them, so the contract fields reach updated
+	// entries too; an existing envelope is never overwritten here. The
+	// observation-level chg/unc flags travel with the appended evidence rows.
+	c.fillExtractV2Envelope(id, nv)
 	run.Counts["obs_kept"]++
 	run.Counts["obs:"+facet]++
+}
+
+// fillExtractV2Envelope back-fills missing WP-1.3 envelope fields on a stored
+// entry after a sighting merge. It is conservative first-writer-wins and never
+// changes an existing kind/vt/qual (that is settlement semantics, WP-1.4).
+//
+// Every write goes through c.mutateEntry (store.MutateEntry): when a COW
+// snapshot has been published and the entry belongs to a published generation
+// it is deep-cloned and installed before mutation, and the cold-tier dirty mark
+// is set. Reading c.St.S.Entries[id] directly and mutating that pointer would
+// either modify a published read-only snapshot in place (data race) or skip
+// the dirty tracking that persists the update.
+func (c *Curator) fillExtractV2Envelope(id string, nv extractObsNorm) {
+	if c == nil || c.St == nil || c.St.S == nil || id == "" {
+		return
+	}
+	existing := c.St.S.Entries[id]
+	if existing == nil {
+		return
+	}
+	// Read-only need check against the current map pointer; the actual write
+	// target is the COW-writable copy returned by mutateEntry.
+	needKind := nv.Kind != "" && existing.Kind == ""
+	needVT := nv.Vt != nil && existing.Vt == nil
+	needQual := nv.Qual != "" && existing.Qual == ""
+	if !needKind && !needVT && !needQual {
+		return
+	}
+	e := c.mutateEntry(id)
+	if e == nil {
+		return
+	}
+	if needKind {
+		e.Kind = nv.Kind
+	}
+	if needVT {
+		// Copy the ValidTime block so the stored entry never shares the
+		// per-ingest normalized norm's pointer.
+		vt := *nv.Vt
+		e.Vt = &vt
+	}
+	if needQual {
+		e.Qual = nv.Qual
+	}
 }
 
 // worldEntry makes the ⑤ entry of a fact kept by the daily pass (daily/8): the claim, its kind, what it is about, its

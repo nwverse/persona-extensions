@@ -22,6 +22,9 @@ import (
 //go:embed map.md
 var mapPrompt string
 
+//go:embed map_scoped.md
+var mapScopedPrompt string
+
 //go:embed map.schema.json
 var mapSchema []byte
 
@@ -43,18 +46,20 @@ var errUnreadableMapAnswer = errors.New("ledger_map: answer not readable")
 
 // MapOptions configures a weekly or initial bootstrap ledger.Map pass.
 type MapOptions struct {
-	Model           model.Model // nil runs deterministic offline mapping and compaction
-	Tier            model.Tier  // defaults to model.Medium
-	Lang            string      // defaults to "zh-Hans"
-	Now             func() time.Time
-	AsOfDay         string  // YYYY-MM-DD; defaults to now UTC date
-	MaxCandidates   int     // defaults to 120
-	BatchSize       int     // defaults to 15
-	MaxTokens       int     // defaults to 12000
-	Force           bool    // ignore MappedSig unchanged check
-	ReadOnlyEntries bool    // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
-	Policy          *Policy // nil uses DefaultPolicy() (shadow auto-promote + B-S6 gated)
-	Logf            func(format string, args ...any)
+	Model              model.Model // nil runs deterministic offline mapping and compaction
+	Tier               model.Tier  // defaults to model.Medium
+	Lang               string      // defaults to "zh-Hans"
+	Now                func() time.Time
+	AsOfDay            string  // YYYY-MM-DD; defaults to now UTC date
+	MaxCandidates      int     // defaults to 120
+	BatchSize          int     // defaults to 15
+	MaxTokens          int     // defaults to 12000
+	Force              bool    // ignore MappedSig unchanged check
+	ReadOnlyEntries    bool    // when true, never mutate st.Entries[*].LedgerRef; return updates in MapResult.LinkedRefs only
+	Policy             *Policy // nil uses DefaultPolicy() (shadow auto-promote + B-S6 gated)
+	Logf               func(format string, args ...any)
+	ApplicabilityMerge string // off (default) | shadow | on (app/env coerce "on" to shadow)
+	StateDir           string // state dir for applicability-merge-shadow-ledger.jsonl and periodic sidecars
 }
 
 // MapResult summarizes one ledger.Map pass.
@@ -235,14 +240,42 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		res.Proposals = append(res.Proposals, ar.Proposals...)
 	}
 
+	mode := resolveApplicabilityMerge(opt.ApplicabilityMerge)
+	var shadowCol *ledgerShadowCollector
+
 	// Deterministic offline fallback when no model is supplied (or when only incremental hydration ran).
 	if opt.Model == nil || (len(cands) == 0 && !needsCompact) {
+		if mode == ApplicabilityMergeShadow {
+			shadowCol = newLedgerShadowCollector("map_offline")
+		}
 		for _, e := range cands {
 			accountDeterministic(e)
 		}
-		res.Compacted += ensureDeterministicCompacts(s)
+		if mode == ApplicabilityMergeOn {
+			res.Compacted += ensureDeterministicCompactsScoped(s)
+		} else {
+			if mode == ApplicabilityMergeShadow {
+				for _, r := range s.Sorted(func(r *LedgerRule) bool {
+					return r.MergedInto == "" && r.Status.StandingEligible() && !r.UserEdited && strings.TrimSpace(r.CompactText) == ""
+				}) {
+					legacy := compactPolesText(r.Poles)
+					if legacy == "" {
+						legacy = clipRunes(strings.TrimSpace(r.Text), compactMaxRunes)
+					}
+					scoped := deterministicCompactScopedForRule(r)
+					shadowCol.recordFallback(r.ID, legacy, scoped)
+				}
+			}
+			res.Compacted += ensureDeterministicCompacts(s)
+			if mode == ApplicabilityMergeShadow {
+				shadowCol.flush(opt.StateDir, now(), opt.Logf)
+			}
+		}
 		finalizeMapState(st, s, sig, asOf, pol, res)
 		return res, nil
+	}
+	if mode == ApplicabilityMergeShadow {
+		shadowCol = newLedgerShadowCollector("map_model")
 	}
 
 	// Model-assisted mapping & curation in bounded batches with adaptive halving
@@ -289,7 +322,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			})
 		}
 
-		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, lang, in, maxTok, res)
+		out, contaminated, err := callMapWithPurityGuard(ctx, opt.Model, tier, lang, in, maxTok, mode == ApplicabilityMergeOn, res)
 		res.ScriptContaminated += contaminated
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -400,6 +433,16 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				}
 				text := cleanModelText(m.Text, e.Shown(), lang, &res.ScriptContaminated)
 				compact := cleanModelText(m.CompactText, "", lang, &res.ScriptContaminated)
+				if mode == ApplicabilityMergeOn && compact != "" {
+					compact, _ = ensureConditionPreservingCompact(text, m.Exception, compact)
+				} else if mode == ApplicabilityMergeShadow && compact != "" {
+					scopedCompact, _ := ensureConditionPreservingCompact(text, m.Exception, compact)
+					ruleKey := m.RuleID
+					if ruleKey == "" {
+						ruleKey = e.ID
+					}
+					shadowCol.recordFallback(ruleKey, compact, scopedCompact)
+				}
 				kind, ok := ParseRuleKind(m.Kind)
 				if !ok {
 					kind = RuleKindOfEntry(e)
@@ -447,8 +490,50 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			if keep == nil || keep.Status == StatusRetired {
 				continue
 			}
+			if mode == ApplicabilityMergeOn {
+				// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
+				if len(mg.Poles) > 0 {
+					res.Proposals = append(res.Proposals, RuleProposal{
+						Kind:     PropRuleReconcile,
+						RuleID:   keep.ID,
+						OtherIDs: slices.Clone(mg.DropIDs),
+						Title:    "建议整合双端条件规则：" + clipRunes(keep.EffectiveText(), 42),
+						Detail:   mg.Reason,
+						Day:      dayPrefix(asOf),
+					})
+					continue
+				}
+				// Under applicability_merge=on, never let the model rewrite keep.Text
+				// or retire DropIDs in place; emit periodic evidence + suggestion only.
+				var validDrops []*LedgerRule
+				seenDrop := map[string]bool{}
+				for _, rawDropID := range mg.DropIDs {
+					dr := s.Resolve(rawDropID)
+					if dr == nil || dr.ID == keep.ID || dr.Status == StatusRetired || dr.UserEdited || seenDrop[dr.ID] {
+						continue
+					}
+					seenDrop[dr.ID] = true
+					validDrops = append(validDrops, dr)
+				}
+				if len(validDrops) > 0 {
+					recordLedgerMergeSuggestion(opt.StateDir, st, keep, validDrops, dayPrefix(asOf), mg.Reason, opt.Logf)
+				}
+				continue
+			}
 			mergedText := cleanModelText(mg.Text, "", lang, &res.ScriptContaminated)
 			compactText := cleanModelText(mg.CompactText, "", lang, &res.ScriptContaminated)
+			if mode == ApplicabilityMergeShadow && compactText != "" {
+				fullBase := mergedText
+				if fullBase == "" {
+					fullBase = keep.Text
+				}
+				exBase := strings.TrimSpace(mg.Exception)
+				if exBase == "" {
+					exBase = keep.Exception
+				}
+				scopedCompact, _ := ensureConditionPreservingCompact(fullBase, exBase, compactText)
+				shadowCol.recordFallback(keep.ID, compactText, scopedCompact)
+			}
 			// P1-3: never auto-rewrite Poles without user reconciliation; emit PropRuleReconcile instead.
 			if len(mg.Poles) > 0 {
 				res.Proposals = append(res.Proposals, RuleProposal{
@@ -463,7 +548,11 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			}
 			before := countRetired(s)
 			if err := s.MergeRules(keep.ID, mg.DropIDs, mergedText, compactText, mg.Exception, nil, asOf); err == nil {
-				res.Merged += countRetired(s) - before
+				retiredNow := countRetired(s) - before
+				res.Merged += retiredNow
+				if mode == ApplicabilityMergeShadow && retiredNow > 0 {
+					shadowCol.recordDeferredMerge(keep.ID)
+				}
 			}
 		}
 
@@ -477,7 +566,16 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 			if ct == "" {
 				continue
 			}
-			r.CompactText = clipRunes(ct, compactMaxRunes+15)
+			if mode == ApplicabilityMergeOn {
+				r.CompactText, _ = ensureConditionPreservingCompact(r.Text, r.Exception, ct)
+			} else {
+				legacy := clipRunes(ct, compactMaxRunes+15)
+				if mode == ApplicabilityMergeShadow {
+					scoped, _ := ensureConditionPreservingCompact(r.Text, r.Exception, ct)
+					shadowCol.recordFallback(r.ID, legacy, scoped)
+				}
+				r.CompactText = legacy
+			}
 			res.Compacted++
 		}
 		return nil
@@ -495,7 +593,26 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 	}
 
 	// Deterministic fallback compact text for any active/hard non-UserEdited rule still missing CompactText.
-	res.Compacted += ensureDeterministicCompacts(s)
+	if mode == ApplicabilityMergeOn {
+		res.Compacted += ensureDeterministicCompactsScoped(s)
+	} else {
+		if mode == ApplicabilityMergeShadow {
+			for _, r := range s.Sorted(func(r *LedgerRule) bool {
+				return r.MergedInto == "" && r.Status.StandingEligible() && !r.UserEdited && strings.TrimSpace(r.CompactText) == ""
+			}) {
+				legacy := compactPolesText(r.Poles)
+				if legacy == "" {
+					legacy = clipRunes(strings.TrimSpace(r.Text), compactMaxRunes)
+				}
+				scoped := deterministicCompactScopedForRule(r)
+				shadowCol.recordFallback(r.ID, legacy, scoped)
+			}
+		}
+		res.Compacted += ensureDeterministicCompacts(s)
+		if mode == ApplicabilityMergeShadow {
+			shadowCol.flush(opt.StateDir, now(), opt.Logf)
+		}
+	}
 	finalizeMapState(st, s, sig, asOf, pol, res)
 	return res, nil
 }
@@ -768,7 +885,7 @@ func mapSignature(cands []*entry.Entry, s *State) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier, lang string, in mapInput, maxTok int, res *MapResult) (mapOutput, int, error) {
+func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier, lang string, in mapInput, maxTok int, useScopedPrompt bool, res *MapResult) (mapOutput, int, error) {
 	body, _ := json.Marshal(in)
 	var out mapOutput
 	contaminated := 0
@@ -777,6 +894,9 @@ func callMapWithPurityGuard(ctx context.Context, m model.Model, tier model.Tier,
 			return mapOutput{}, contaminated, err
 		}
 		sys := mapPrompt
+		if useScopedPrompt {
+			sys = mapScopedPrompt
+		}
 		if attempt == 1 {
 			sys += "\n\nCRITICAL RETRY: Your previous answer contained foreign script contamination. Write strictly in " + lang + " with zero stray Cyrillic, Arabic, Thai, Hangul, or other unexpected scripts."
 		}

@@ -11,6 +11,8 @@ var VALIDATED_JSON = Symbol("validated JSON slice");
 var callbackTag = Symbol("callback");
 function stringValues(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key, item]) => key.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -66,6 +68,12 @@ var Grid = native("grid");
 var Carousel = native("carousel");
 var Graph = native("graph");
 var Scene = native("scene");
+var Map2 = native("map");
+var CellStrip = native("cell_strip");
+var MatrixGrid = native("matrix_grid");
+var Diagram = native("diagram");
+var Formula = native("formula");
+var ControlBar = native("control_bar");
 
 // ../../sdk/ts/src/hooks.ts
 var context;
@@ -149,7 +157,7 @@ var fields = {
   header: ["title", "subtitle", "badges", "facts", "avatar"],
   breadcrumb: ["crumbs"],
   file_tree: ["entries", "selected", "action", "expand"],
-  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url"],
+  code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"],
   composer: ["name", "placeholder", "value", "buttons"],
@@ -158,7 +166,12 @@ var fields = {
   carousel: ["title", "tiles", "width"],
   graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
   scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
-  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"]
+  map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
+  cell_strip: ["title", "caption", "cells"],
+  matrix_grid: ["title", "columns", "row_labels", "col_labels", "cells"],
+  diagram: ["alt", "view_box", "aspect", "nodes"],
+  formula: ["title", "terms", "caption"],
+  control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"]
 };
 function pathPart(parent, ...segments) {
   return parent + segments.map((segment) => `${segment.length}:${segment}`).join("");
@@ -270,9 +283,14 @@ var Renderer = class {
         const identity = JSON.stringify([key, slot]);
         if (registrations.size >= this.limits.callbacks) throw new Error("UI callback limit exceeded");
         const id = previousActions.get(identity) ?? `cb.${globalThis.crypto.randomUUID()}`;
-        const options = lower(cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
-        if (Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
-        if (options.push && (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name)))) throw new Error("assistant-only action");
+        const options = lower(cb.options === void 0 ? {} : cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
+        const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!isRecord(options) || Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
+        if (options.values !== void 0 && !isRecord(options.values)) throw new Error("invalid callback action options");
+        if (options.push !== void 0) {
+          if (!isRecord(options.push)) throw new Error("invalid callback action options");
+          if (options.push.page !== void 0 || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name))) throw new Error("assistant-only action");
+        }
         const action = { ...options, id };
         registrations.set(id, { identity, key, action, callback: cb });
         return action;
@@ -345,7 +363,7 @@ var Renderer = class {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane"] : fields[kind];
+      const allowed = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"] : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children, path, depth + 1);
@@ -768,7 +786,7 @@ function withExactParams(handler) {
 }
 
 // persona-extension.json
-var persona_extension_default = { manifest_version: 1, id: "wikipedia", name: "Wikipedia \u6BCF\u65E5\u9605\u8BFB", version: "0.1.6", icon: "assets/icon.png", description: "\u5728 Persona \u4E2D\u8BFB Wikipedia \u4ECA\u65E5\u7CBE\u9009\u3001\u70ED\u95E8\u6761\u76EE\u548C\u5386\u53F2\u4E0A\u7684\u4ECA\u5929\uFF0C\u641C\u7D22\u5E76\u9605\u8BFB\u6761\u76EE\u6458\u8981\u3002\u5185\u5BB9\u7531 hub \u901A\u8FC7\u516C\u5F00 API \u83B7\u53D6\uFF0C\u65E0\u9700\u8D26\u53F7\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/wikipedia/README.md", tags: ["Wikipedia", "\u9605\u8BFB", "\u77E5\u8BC6", "\u6BCF\u65E5\u7CBE\u9009"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/wikipedia.mjs", sha256: "" } }, contributes: { connectors: [{ id: "wikipedia", name: "Wikipedia", capabilities: ["status", "tools"], hosts: ["en.wikipedia.org", "zh.wikipedia.org", "ja.wikipedia.org"], agent_tools: ["wikipedia_*"] }], ui: [{ id: "today", title: "\u6BCF\u65E5\u9605\u8BFB", placement: "nav_page", icon: "doc" }] }, configuration: { type: "object", properties: { language: { type: "string", title: "Wikipedia \u8BED\u8A00", default: "auto", description: "auto \u8DDF\u968F Persona \u754C\u9762\u8BED\u8A00\uFF1B\u82F1\u6587\u9009 en\uFF0C\u4E2D\u6587\u9009 zh\uFF0C\u65E5\u6587\u9009 ja", oneOf: [{ const: "auto", title: "\u8DDF\u968F\u754C\u9762\u8BED\u8A00" }, { const: "en", title: "English" }, { const: "zh", title: "\u4E2D\u6587" }, { const: "ja", title: "\u65E5\u672C\u8A9E" }] } } }, permissions: { network: ["en.wikipedia.org", "zh.wikipedia.org", "ja.wikipedia.org"] } };
+var persona_extension_default = { manifest_version: 1, id: "wikipedia", name: "Wikipedia \u6BCF\u65E5\u9605\u8BFB", version: "0.1.7", icon: "assets/icon.png", description: "\u5728 Persona \u4E2D\u8BFB Wikipedia \u4ECA\u65E5\u7CBE\u9009\u3001\u70ED\u95E8\u6761\u76EE\u548C\u5386\u53F2\u4E0A\u7684\u4ECA\u5929\uFF0C\u641C\u7D22\u5E76\u9605\u8BFB\u6761\u76EE\u6458\u8981\u3002\u5185\u5BB9\u7531 hub \u901A\u8FC7\u516C\u5F00 API \u83B7\u53D6\uFF0C\u65E0\u9700\u8D26\u53F7\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/wikipedia/README.md", tags: ["Wikipedia", "\u9605\u8BFB", "\u77E5\u8BC6", "\u6BCF\u65E5\u7CBE\u9009"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/wikipedia.mjs", sha256: "" } }, contributes: { connectors: [{ id: "wikipedia", name: "Wikipedia", capabilities: ["status", "tools"], hosts: ["en.wikipedia.org", "zh.wikipedia.org", "ja.wikipedia.org"], agent_tools: ["wikipedia_*"] }], ui: [{ id: "today", title: "\u6BCF\u65E5\u9605\u8BFB", placement: "nav_page", icon: "doc" }] }, configuration: { type: "object", properties: { language: { type: "string", title: "Wikipedia \u8BED\u8A00", default: "auto", description: "auto \u8DDF\u968F Persona \u754C\u9762\u8BED\u8A00\uFF1B\u82F1\u6587\u9009 en\uFF0C\u4E2D\u6587\u9009 zh\uFF0C\u65E5\u6587\u9009 ja", oneOf: [{ const: "auto", title: "\u8DDF\u968F\u754C\u9762\u8BED\u8A00" }, { const: "en", title: "English" }, { const: "zh", title: "\u4E2D\u6587" }, { const: "ja", title: "\u65E5\u672C\u8A9E" }] } } }, permissions: { network: ["en.wikipedia.org", "zh.wikipedia.org", "ja.wikipedia.org"] } };
 
 // src/model.ts
 var limits = Object.freeze({ request: 2e4, page: 25e3, tool: 25e3, response: 4 << 20, feedFresh: 15 * 6e4, articleFresh: 60 * 6e4, cache: 60, cacheBytes: 4 << 20, gap: 100 });

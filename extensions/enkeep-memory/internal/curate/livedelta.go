@@ -581,7 +581,7 @@ func (c *Curator) LockPrimary() (unlock func()) {
 }
 
 // FastCuePrecisionReport computes the trailing 7-day rolling fast_cue_hits -> obs_kept precision report as of day
-// (using LiveDelta-overlaid telemetry when available).
+// (using LiveDelta-overlaid and fast-seen.json sidecar telemetry when available).
 func (c *Curator) FastCuePrecisionReport(day string) store.FastCuePrecisionReport {
 	if c == nil || c.St == nil {
 		return store.FastCuePrecisionReport{AsOfDay: day, WindowDays: store.FastCueRollingWindowDays}
@@ -591,7 +591,8 @@ func (c *Curator) FastCuePrecisionReport(day string) store.FastCuePrecisionRepor
 	}
 	st, _, done := c.Read()
 	defer done()
-	return store.EvaluateFastCuePrecision(st.FastCueTelemetry, day)
+	_, fsCue := c.St.FastSeenOverlay()
+	return store.EvaluateFastCuePrecision(mergeFastCueTelemetry(st.FastCueTelemetry, fsCue), day)
 }
 
 func stripLiveDeltaPrefix(raw string) string {

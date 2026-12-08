@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 
-from .connector import ID, Connector, normalize_retention_days
+from .connector import ID, Connector, normalize_quoted_reply_target, normalize_retention_days
 from .hooks import Hooks
 from .store import Store
 from .wire import Peer, RpcError
@@ -78,6 +78,7 @@ class Plugin:
             self.connector.mention = config.get("agent_mention", True) is not False
             self.connector.topics = config.get("agent_group_topics", True) is not False
             self.connector.reply_in_thread = config.get("agent_reply_in_thread", True) is not False
+            self.connector.quoted_reply_target = normalize_quoted_reply_target(config.get("agent_quoted_reply_target"))
             self.connector.retention_days = normalize_retention_days(config.get("message_retention_days"))
             self.connector.hooks = Hooks.from_config(config, params.get("secrets"), hub.log)
             self.connector.private_dirs = (data_dir,)

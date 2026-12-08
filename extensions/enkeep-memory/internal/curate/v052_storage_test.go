@@ -89,11 +89,11 @@ func TestReplayEventsV1V2Hybrid(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel1 := c.Observe(&entry.Entry{
-		Facet: entry.World, Grain: entry.Class, Text: "alice leads project-alpha",
-		Subject: "person:alice", Predicate: "leads", Target: "project:alpha",
+		Facet: entry.World, Grain: entry.Class, Text: "lazuli leads project-alpha",
+		Subject: "person:lazuli", Predicate: "leads", Target: "project:alpha",
 		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/team-e", Day: "2026-11-01", Quote: "rel-quote-1"}},
 	}, "r2")
-	rel2 := c.Observe(act(entry.World, "alice leads project-beta", "chats/team-f", "2026-11-05", "rel-quote-2"), "r2")
+	rel2 := c.Observe(act(entry.World, "lazuli leads project-beta", "chats/team-f", "2026-11-05", "rel-quote-2"), "r2")
 	if err := c.Invalidate(rel1, rel2, "2026-11-05", "r2"); err != nil {
 		t.Fatal(err)
 	}
@@ -274,17 +274,20 @@ func TestForgetActiveAndArchivedEvents(t *testing.T) {
 		}
 		t.Fatalf("replay after archived+active Forget diverged from hydrated state")
 	}
-	// Verify tiered Done kept wechat and erased lark.
+	// Verify tiered Done kept wechat and erased lark (PR-H1: via the offset index).
 	c.St.Lock()
 	rel, err := c.St.AcquireDone()
 	if err != nil {
 		c.St.Unlock()
 		t.Fatal(err)
 	}
-	if c.St.S.Done["d-lark"] != nil || c.St.S.Done["d-wechat"] == nil {
+	larkDone, larkOK, larkErr := c.St.DoneGet("d-lark")
+	wechatDone, wechatOK, wechatErr := c.St.DoneGet("d-wechat")
+	if larkErr != nil || wechatErr != nil || larkOK || !wechatOK || wechatDone == nil {
 		rel()
 		c.St.Unlock()
-		t.Fatalf("tiered Done scrub mismatch: %+v", c.St.S.Done)
+		t.Fatalf("tiered Done scrub mismatch: lark=(%v,%v,%v) wechat=(%v,%v,%v)",
+			larkDone, larkOK, larkErr, wechatDone, wechatOK, wechatErr)
 	}
 	rel()
 	c.St.Unlock()

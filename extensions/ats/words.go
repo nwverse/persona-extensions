@@ -17,10 +17,18 @@ func failureWords(class, verdict string) string {
 		return "模型或配置不可用"
 	case "auth_expired":
 		return "Agent 登录失效"
+	case "model_unavailable":
+		return "当前启动器不支持所选模型"
+	case "machine_auth_error":
+		return "当前启动器的 Agent 登录失效"
+	case "machine_runtime_error":
+		return "这台电脑上的 Agent 运行环境不可用"
 	case "rate_limited":
 		return "额度或限流"
 	case "infra_error":
 		return "电脑或环境出错"
+	case "machine_repo_error":
+		return "这台电脑上的仓库或 ref 不可用"
 	case hostHookFailureClass:
 		return "宿主工具钩子执行失败"
 	case "timeout":
@@ -34,6 +42,10 @@ func failureWords(class, verdict string) string {
 		return "任务本身有问题（仓库或 ref 不对）"
 	case "incomplete":
 		return "Agent 未做完"
+	case "empty_reply":
+		return "Agent 未输出正文"
+	case "readonly_dirty":
+		return "只读任务修改了工作区"
 	case "", "task_failed":
 		if verdict == VerdictFail {
 			return "没通过验收"
@@ -181,10 +193,18 @@ func pageFailureWords(class, verdict string) string {
 		return "选的模型用不了"
 	case "auth_expired":
 		return "那台电脑上干活用的程序要重新登录"
+	case "model_unavailable":
+		return "这个启动器用不了所选模型"
+	case "machine_auth_error":
+		return "这个启动器里的 Agent 要重新登录"
+	case "machine_runtime_error":
+		return "这台电脑上的 Agent 跑不起来"
 	case "rate_limited":
 		return "额度不够或被限速了"
 	case "infra_error":
 		return "电脑上出了问题"
+	case "machine_repo_error":
+		return "这台电脑找不到项目文件夹或版本"
 	case "timeout":
 		if verdict == VerdictFail {
 			return "检查太久没跑完"

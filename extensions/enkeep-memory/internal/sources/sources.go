@@ -491,19 +491,95 @@ func (s *Source) bounds(day string) (time.Time, time.Time, error) {
 // [since, until): agent sessions, the day's cards, to-dos, and "about me" and memory files new or changed since
 // last read. Recordings follow K11 and their private mark. Nothing here fails the day.
 func (s *Source) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
-	in, err := s.Source.Recent(ctx, since, until)
-	if err != nil {
-		return in, err
+	return s.RecentForKinds(ctx, since, until, nil)
+}
+
+// RecentForKinds lists active entries in [since, until) restricted to the requested kinds
+// (nil or empty behaves identically to Recent). Used by RunFast to fetch only "chats" and "agents"
+// without querying asks, todos, about, assistant.memory, ledger, or recordings.
+func (s *Source) RecentForKinds(ctx context.Context, since, until time.Time, kinds []string) ([]wire.KBEntry, error) {
+	all := len(kinds) == 0
+	var (
+		want           map[string]bool
+		kbKinds        []string
+		wantRecordings bool
+	)
+	if !all {
+		want = make(map[string]bool, len(kinds))
+		for _, k := range kinds {
+			if k == "" || want[k] {
+				continue
+			}
+			want[k] = true
+			if !DayKind(k) {
+				kbKinds = append(kbKinds, k)
+				if k == "recordings" {
+					wantRecordings = true
+				}
+			}
+		}
+	} else {
+		wantRecordings = true
 	}
+
+	var out []wire.KBEntry
+	if all || len(kbKinds) > 0 {
+		var (
+			in  []wire.KBEntry
+			err error
+		)
+		if all {
+			in, err = s.Source.Recent(ctx, since, until)
+		} else if kr, ok := s.Source.(interface {
+			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
+		}); ok {
+			in, err = kr.RecentForKinds(ctx, since, until, kbKinds)
+		} else {
+			raw, rerr := s.Source.Recent(ctx, since, until)
+			err = rerr
+			if err == nil {
+				for _, e := range raw {
+					if want[e.Kind] {
+						in = append(in, e)
+					}
+				}
+			}
+		}
+		if err != nil {
+			return in, err
+		}
+		if wantRecordings {
+			out = s.filterRecordings(ctx, in)
+		} else {
+			out = make([]wire.KBEntry, 0, len(in))
+			for _, e := range in {
+				if e.Kind != "recordings" && (all || want[e.Kind]) {
+					out = append(out, e)
+				}
+			}
+		}
+	}
+
 	day := since.In(s.Loc).Format("2006-01-02")
 	_, end, _ := s.bounds(day)
-	out := s.filterRecordings(ctx, in)
-	out = append(out, s.agentEntries(ctx, since, end)...)
-	out = append(out, s.askEntries(ctx, day)...)
-	out = append(out, s.todoEntries(ctx, since, end)...)
-	out = append(out, s.aboutEntries(ctx, since)...)
-	out = append(out, s.memoryEntries(ctx, since, end)...)
-	out = append(out, s.ledgerEntries(ctx, day, since, end)...)
+	if all || want[KindAgents] {
+		out = append(out, s.agentEntries(ctx, since, end)...)
+	}
+	if all || want[KindAsks] {
+		out = append(out, s.askEntries(ctx, day)...)
+	}
+	if all || want[KindTodos] {
+		out = append(out, s.todoEntries(ctx, since, end)...)
+	}
+	if all || want[KindAbout] {
+		out = append(out, s.aboutEntries(ctx, since)...)
+	}
+	if all || want[KindMemory] {
+		out = append(out, s.memoryEntries(ctx, since, end)...)
+	}
+	if all || want[KindLedger] {
+		out = append(out, s.ledgerEntries(ctx, day, since, end)...)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Updated.After(out[j].Updated) })
 	return out, nil
 }

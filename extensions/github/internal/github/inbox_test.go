@@ -20,17 +20,21 @@ import (
 // fakeNotifications is GitHub's notifications and the threads they are about, on made-up data. The test changes
 // notifications, prs and comments between polls; the server counts what it was asked.
 type fakeNotifications struct {
-	mu            sync.Mutex
-	notifications string
-	prs           map[string]string   // path -> JSON
-	comments      map[string]string   // path -> JSON
-	reviews       map[string][]string // path -> one JSON object per review, served by per_page / page
-	notModified   bool                // answer 304 when If-Modified-Since comes
-	failPage      int                 // answer this page of the notifications with a 502
-	rateLeft      string              // X-RateLimit-Remaining of 5000 (default 4000)
-	sinceSeen     []string
-	requests      []string
-	posted        []string
+	mu                 sync.Mutex
+	notifications      string
+	prs                map[string]string   // path -> JSON
+	comments           map[string]string   // path -> JSON
+	reviews            map[string][]string // path -> one JSON object per review, served by per_page / page
+	notModified        bool                // answer 304 when If-Modified-Since comes
+	failPage           int                 // answer this page of the notifications with a 502
+	rateLeft           string              // X-RateLimit-Remaining of 5000 (default 4000)
+	accountID          int
+	sinceSeen          []string
+	queries            []string
+	etags              map[string]string
+	notModifiedDetails int
+	requests           []string
+	posted             []string
 }
 
 func (f *fakeNotifications) server(t *testing.T) *Connector {
@@ -42,10 +46,19 @@ func (f *fakeNotifications) server(t *testing.T) *Connector {
 		w.Header().Set("X-RateLimit-Limit", "5000")
 		w.Header().Set("X-RateLimit-Remaining", cmp.Or(f.rateLeft, "4000"))
 		w.Header().Set("X-RateLimit-Reset", "9999999999")
+		if tag := f.etags[r.URL.Path]; tag != "" && r.Method == http.MethodGet {
+			w.Header().Set("ETag", tag)
+			if r.Header.Get("If-None-Match") == tag {
+				f.notModifiedDetails++
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		switch {
 		case r.URL.Path == "/user":
-			_, _ = w.Write([]byte(`{"login":"me"}`))
+			_, _ = fmt.Fprintf(w, `{"login":"me","id":%d}`, cmp.Or(f.accountID, 1))
 		case r.URL.Path == "/notifications":
+			f.queries = append(f.queries, r.URL.RawQuery)
 			f.sinceSeen = append(f.sinceSeen, r.Header.Get("If-Modified-Since"))
 			w.Header().Set("X-Poll-Interval", "90")
 			if f.notModified && r.Header.Get("If-Modified-Since") != "" {
@@ -66,10 +79,23 @@ func (f *fakeNotifications) server(t *testing.T) *Connector {
 			}
 			var all []json.RawMessage
 			_ = json.Unmarshal([]byte(f.notifications), &all)
+			since := r.URL.Query().Get("since")
+			if at, err := time.Parse(time.RFC3339, since); err == nil {
+				var filtered []json.RawMessage
+				for _, raw := range all {
+					var n notification
+					if json.Unmarshal(raw, &n) == nil && n.UpdatedAt.After(at) {
+						filtered = append(filtered, raw)
+					}
+				}
+				all = filtered
+			}
 			from, to := min((page-1)*per, len(all)), min(page*per, len(all))
 			if to < len(all) {
-				w.Header().Set("Link", fmt.Sprintf(`<%s/notifications?per_page=%d&page=%d>; rel="next", <%s/notifications?per_page=%d&page=%d>; rel="last"`,
-					srv.URL, per, page+1, srv.URL, per, (len(all)+per-1)/per))
+				q := r.URL.Query()
+				q.Set("per_page", strconv.Itoa(per))
+				q.Set("page", strconv.Itoa(page+1))
+				w.Header().Set("Link", fmt.Sprintf(`<%s/notifications?%s>; rel="next"`, srv.URL, q.Encode()))
 			}
 			w.Header().Set("Last-Modified", "Mon, 02 Nov 2026 10:00:00 GMT")
 			b, _ := json.Marshal(all[from:to])
@@ -147,7 +173,10 @@ func TestUnreadOlderThanRetentionIsNotDropped(t *testing.T) {
 	if len(got) != 1 || got["example-org/example-repo#12"].Read {
 		t.Fatalf("unread remote notification was discarded: %+v", got)
 	}
+	f.mu.Lock()
 	f.notifications = "[]"
+	f.mu.Unlock()
+	c.inbox.fullAt = time.Time{}
 	if _, _, err := c.poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +331,7 @@ func TestFewRequestsLeftReadsNoThreads(t *testing.T) {
 	f.mu.Unlock()
 	var ns []notification
 	_ = json.Unmarshal([]byte(f.notifications), &ns)
-	c.applyNotifications(context.Background(), ns, true, time.Now())
+	c.applyNotifications(context.Background(), ns, true, time.Now(), c.authGeneration(), c.inbox.optionsGen)
 	if len(f.requests) != before {
 		t.Fatalf("threads were read with few requests left: %v", f.requests[before:])
 	}
@@ -329,7 +358,7 @@ func TestReviewRequestPastFirstPageComesIn(t *testing.T) {
 	f := pagedPR()
 	f.notifications = "[" + strings.Join(append(noise(50), note("1", "review_requested", "PullRequest", "https://api.github.com"+api12, t1)), ",") + "]"
 	c := f.server(t)
-	c.now = func() time.Time { return time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC) }
+	c.now = func() time.Time { return time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC) }
 	if _, _, err := c.poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -337,10 +366,14 @@ func TestReviewRequestPastFirstPageComesIn(t *testing.T) {
 		t.Fatalf("the review request on the second page is not in the inbox: %v", things(t, c))
 	}
 	c.inbox.lastModified = "Mon, 02 Nov 2026 10:00:00 GMT"
+	f.mu.Lock()
 	f.sinceSeen = nil
+	f.mu.Unlock()
 	if _, _, err := c.poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if len(f.sinceSeen) != 2 || f.sinceSeen[0] == "" || f.sinceSeen[1] != "" {
 		t.Fatalf("If-Modified-Since by page: %q", f.sinceSeen)
 	}

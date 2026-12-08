@@ -717,6 +717,16 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		if a.backgroundPaused() {
 			b.WriteString("\nBackground schedule: paused (pause_background=true; online reads, UI, and explicit tools remain available).")
 		}
+		nowFn := a.c.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		if bo := a.dailyBackoffStatus(nowFn()); bo != "" {
+			b.WriteString("\n" + bo)
+		}
+		if rr := a.readRefusedStatus(); rr != "" {
+			b.WriteString("\n" + rr)
+		}
 		if cp := a.weeklyCheckpoint(); cp != nil {
 			fmt.Fprintf(&b, "\nWeekly checkpoint: %s stage=%s completed=%d/%d model_calls=%d paused=%t updated=%s.",
 				cp.Week, cp.Stage, cp.CompletedTopStages(), curate.WeeklyTotalStages, cp.ModelCalls, cp.Paused, cp.UpdatedAt)

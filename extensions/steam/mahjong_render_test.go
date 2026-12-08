@@ -53,10 +53,10 @@ func TestMahjongImageServiceValidBoardsAndTiles(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
-		name   string
-		ref    string
-		wantW  int
-		wantH  int
+		name  string
+		ref   string
+		wantW int
+		wantH int
 	}{
 		{"pre_discard_red5", "mahjong-board:p:12340m456p789s112z:-:-", mahjongBoardWidth, mahjongBoardPreHeight},
 		{"post_discard_optimal", "mahjong-board:r:456m24p45s1122233z:2p:-", mahjongBoardWidth, mahjongBoardPostHeight},
@@ -124,14 +124,14 @@ func TestMahjongImageServiceRejectsInvalidRefs(t *testing.T) {
 		"mahjong-tile:1m:best:extra",
 		"mahjong-board:",
 		"mahjong-board:x:456m24p45s1122233z:-:-",
-		"mahjong-board:p:123m:-:-",                            // wrong tile count (3)
-		"mahjong-board:p:12345m456p789s11z:-:-",               // 13 tiles not allowed in trainer pre-discard
-		"mahjong-board:p:456m24p45s1122233z:2p:-",             // unexpected pick in pre-discard
-		"mahjong-board:r:456m24p45s1122233z:-:-",              // missing pick in post-discard
-		"mahjong-board:r:456m24p45s1122233z:9m:-",             // picked tile not in hand
-		"mahjong-board:w:12345m456p789s112z:-:3333m",          // >4 copies with visible
-		"mahjong-board:w:12345m456p789s112z:2z:-",             // unexpected pick in WWYD
-		"mahjong-board:w:12345m456p789s112z:-:badsuitx",       // malformed visible
+		"mahjong-board:p:123m:-:-",                              // wrong tile count (3)
+		"mahjong-board:p:12345m456p789s11z:-:-",                 // 13 tiles not allowed in trainer pre-discard
+		"mahjong-board:p:456m24p45s1122233z:2p:-",               // unexpected pick in pre-discard
+		"mahjong-board:r:456m24p45s1122233z:-:-",                // missing pick in post-discard
+		"mahjong-board:r:456m24p45s1122233z:9m:-",               // picked tile not in hand
+		"mahjong-board:w:12345m456p789s112z:-:3333m",            // >4 copies with visible
+		"mahjong-board:w:12345m456p789s112z:2z:-",               // unexpected pick in WWYD
+		"mahjong-board:w:12345m456p789s112z:-:badsuitx",         // malformed visible
 		"mahjong-board:w:" + strings.Repeat("1", 250) + "m:-:-", // oversized ref
 	}
 

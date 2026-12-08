@@ -541,7 +541,11 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 }
 
 func (c *Curator) noteActiveDaysStreaming(day string) {
-	c.noteActiveDays(day)
+	// I-8 (Wave 3): the hot-entry active-day fold uses the history-era predicate
+	// so days anchored only by era=history evidence never enter the global
+	// active-day set. The legacy c.noteActiveDays fold is intentionally not
+	// called here because it counts every evidence row without the era gate.
+	noteActiveDaysHistoryAware(c.St.S, day)
 	s := c.St.S
 	if !s.HasColdStore() {
 		return
@@ -558,7 +562,9 @@ func (c *Curator) noteActiveDaysStreaming(day string) {
 	}
 	_ = s.StreamColdEntries(true, func(e *entry.Entry) error {
 		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
+			// I-8: history-stamped evidence rows are excluded from the cold
+			// active-day fold as well.
+			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
 					add(o.day)
 				}
@@ -1127,26 +1133,30 @@ func (c *Curator) expandTouchedWithAncestorsStreaming(touched map[string]bool) m
 // tallyLeaf holds only the compact fields needed from a cold member/counter entry to run tally(),
 // classNeedsRecount(), and abstractStable() identically without retaining full cold entries in RAM.
 type tallyLeaf struct {
-	occ     []occurrence
-	kinds   []string
-	scopes  []entry.Scope
-	members []string
-	grain   entry.Grain
-	status  entry.Status
-	live    bool
-	deleted bool
+	occ            []occurrence
+	kinds          []string
+	scopes         []entry.Scope
+	scopeDefaulted bool
+	explicitGlobal bool
+	members        []string
+	grain          entry.Grain
+	status         entry.Status
+	live           bool
+	deleted        bool
 }
 
 func makeTallyLeaf(e *entry.Entry) *tallyLeaf {
 	return &tallyLeaf{
-		occ:     occurrences(e),
-		kinds:   slices.Clone(e.Kinds),
-		scopes:  slices.Clone(e.Scopes),
-		members: slices.Clone(e.Members),
-		grain:   e.Grain,
-		status:  e.Status,
-		live:    e.Live(),
-		deleted: e.Deleted,
+		occ:            HistoryFreeOccurrences(e),
+		kinds:          slices.Clone(e.Kinds),
+		scopes:         slices.Clone(e.Scopes),
+		scopeDefaulted: e.ScopeDefaulted,
+		explicitGlobal: EntryHasExplicitGlobal(e),
+		members:        slices.Clone(e.Members),
+		grain:          e.Grain,
+		status:         e.Status,
+		live:           e.Live(),
+		deleted:        e.Deleted,
 	}
 }
 
@@ -1175,7 +1185,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 					continue
 				}
 				if m.Grain == entry.Action {
-					addOcc(occurrences(m), m.Kinds)
+					addOcc(HistoryFreeOccurrences(m), m.Kinds)
 				} else {
 					walkMembers(m.Members, depth+1)
 				}
@@ -1194,7 +1204,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 		}
 	}
 	if e.Grain == entry.Action || len(e.Members) == 0 || e.Origin != entry.Behavior {
-		addOcc(occurrences(e), e.Kinds)
+		addOcc(HistoryFreeOccurrences(e), e.Kinds)
 	}
 	walkMembers(e.Members, 0)
 	if e.Grain == entry.Action && e.Count > len(t.For) {
@@ -1204,7 +1214,7 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range occurrences(m) {
+			for _, o := range HistoryFreeOccurrences(m) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}
@@ -1231,6 +1241,36 @@ func tallyWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.
 }
 
 func classNeedsRecountWithLeaves(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.Entry, t Tally) bool {
+	return classNeedsRecountWithLeavesForMode(s, coldLeaves, e, t, ApplicabilityMergeOff, nil)
+}
+
+func classNeedsRecountWithLeavesForMode(s *store.State, coldLeaves map[string]*tallyLeaf, e *entry.Entry, t Tally, mode string, shadowCol *curateShadowSettleCollector) bool {
+	var memberParties []ScopeParty
+	var scopes []entry.Scope
+	var defaulted bool
+	computedScopes := false
+	computeScopes := func() {
+		if computedScopes {
+			return
+		}
+		computedScopes = true
+		memberParties = make([]ScopeParty, 0, len(e.Members))
+		for _, id := range e.Members {
+			if m := s.Entries[id]; m != nil {
+				memberParties = append(memberParties, scopePartyOf(m))
+			} else if lf := coldLeaves[id]; lf != nil {
+				memberParties = append(memberParties, ScopeParty{Scopes: lf.scopes, Defaulted: lf.scopeDefaulted, ExplicitGlobal: lf.explicitGlobal})
+			}
+		}
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
+		}
+	}
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+		computeScopes()
+	}
 	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
 		return true
 	}
@@ -1250,15 +1290,8 @@ func classNeedsRecountWithLeaves(s *store.State, coldLeaves map[string]*tallyLea
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	scopes := e.Scopes
-	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil {
-			scopes = unionScopes(scopes, m.Scopes)
-		} else if lf := coldLeaves[id]; lf != nil {
-			scopes = unionScopes(scopes, lf.scopes)
-		}
-	}
-	if !slices.Equal(e.Scopes, scopes) {
+	computeScopes()
+	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
 	if e.Facet == entry.World && e.Predicate != "" && e.SingleSource != (len(refs) < 2) {
@@ -1301,6 +1334,16 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 	}
 
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
+	mode := c.applicabilityMergeMode()
+	c.noteApplicabilityMergeCoercion(run)
+	var shadowCol *curateShadowSettleCollector
+	if mode == ApplicabilityMergeShadow {
+		runID := ""
+		if run != nil {
+			runID = run.ID
+		}
+		shadowCol = newCurateShadowSettleCollector(runID)
+	}
 
 	// Step 1: discover which cold entry IDs are referenced by any hot or cold Class/Abstract's Members/Counters.
 	wantedIDs := map[string]bool{}
@@ -1385,7 +1428,7 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			t = tallyWithLeaves(s, coldLeaves, e)
 		}
 		recounted := false
-		if g != entry.Action && classNeedsRecountWithLeaves(s, coldLeaves, e, t) {
+		if g != entry.Action && classNeedsRecountWithLeavesForMode(s, coldLeaves, e, t, mode, shadowCol) {
 			if isCold {
 				store.InternEntry(e)
 				c.St.PutNewEntry(e)
@@ -1393,15 +1436,19 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			}
 			_ = c.St.FaultInClosure([]string{id})
 			e = c.mutateEntry(id)
-			recount(s, e)
+			recountWithMode(s, e, mode)
 			t = tally(s, e)
 			recounted = true
 		}
-		d, ask := Settle(s, e, t, effectiveToday)
+		d, ask := SettleWithMode(s, e, t, effectiveToday, mode)
+		if mode == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedDec, _ := settleScoped(s, e, t, effectiveToday)
+			shadowCol.recordThreshold(e, d, scopedDec)
+		}
 		if g == entry.Abstract && d.Status == entry.Stable && !abstractStableWithLeaves(s, coldLeaves, e) {
 			d = Decision{entry.Candidate, "fewer than two stable member classes"}
 		}
-		if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
+		if mode != ApplicabilityMergeOn && d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 			d = Decision{entry.Candidate, "no impact found by the weekly review"}
 		}
 		if !ask && d.Status == e.Status {
@@ -1527,5 +1574,8 @@ func (c *Curator) settleSubsetStreaming(today string, run *store.Run, onlyIDs ma
 			return nil
 		})
 		flushHotAbs("")
+	}
+	if mode == ApplicabilityMergeShadow {
+		c.flushShadowRun(run, shadowCol)
 	}
 }

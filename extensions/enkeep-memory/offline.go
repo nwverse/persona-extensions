@@ -445,20 +445,21 @@ func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]
 	releaseDone, _ := st.AcquireDone()
 	defer releaseDone()
 	out := map[string][]exportLine{}
-	for _, d := range st.S.Done {
+	// PR-H1: stream the indexed Done set instead of loading the whole table.
+	_ = st.RangeDone(func(d *store.Done) error {
 		if d.Step != "daily" && d.Step != "memory" {
-			continue
+			return nil
 		}
 		kind, id, ok := strings.Cut(d.Chat, "/")
 		if !ok {
-			continue
+			return nil
 		}
 		if sources.DayKind(kind) {
 			id = d.Chat // the sources' units are read by "<kind>/<id>"
 		}
 		r, err := src.Day(ctx, id, d.Day)
 		if err != nil {
-			continue
+			return nil
 		}
 		shown := map[int]bool{}
 		for _, n := range d.Shown {
@@ -478,7 +479,8 @@ func units(ctx context.Context, src kbsrc.Source, st *store.Store) map[string][]
 			}
 		}
 		out[d.Chat+"@"+d.Day+"@"+d.Step] = ls
-	}
+		return nil
+	})
 	return out
 }
 

@@ -325,9 +325,25 @@ class RealTest(unittest.TestCase):
         self.assertEqual(m["chat_kind"], "dm")
         self.assertFalse(m["at_me"])
 
-    def test_a_topic_reply_keeps_its_root(self):
-        m = self.normalized(self.frame([self.message("9003", 4, self.text("好"), root="9000")]))[0]
-        self.assertEqual(m["root"], "9000")
+    def test_reply_normalization_distinguishes_main_chat_quotes_from_topic_replies(self):
+        for chat_type, position, thread_id, in_topic, topic_id in (
+            (2, 42, "", False, "9000"),  # Regular group main stream.
+            (2, 42, "9003", False, "9003"),  # The request's own ID is also used as a thread ID in the main stream.
+            (2, -3, "", True, "9000"),  # Regular group topic reply.
+            (2, 42, "9002", True, "9002"),  # A distinct thread ID is folded into the decoder's anchor.
+            (3, 42, "", True, "9000"),  # Native topic group.
+            (1, 42, "", False, ""),  # Direct chat main-stream quote.
+            (1, -3, "", True, ""),  # Direct chat topic reply: in the topic, but no group topic routing.
+        ):
+            with self.subTest(chat_type=chat_type, position=position, thread_id=thread_id):
+                reply = self.message("9003", 4, self.text("好"), chat_type=chat_type, root="9000")
+                reply.position = position
+                reply.parentId = "9001"
+                if thread_id:
+                    reply.threadId = thread_id
+                m = self.normalized(self.frame([reply]))[0]
+                self.assertIs(m["in_topic"], in_topic)
+                self.assertEqual((m["root"], m["parent"], m["topic_id"]), ("9000", "9001", topic_id))
 
     def test_a_picture_has_its_key(self):
         content = self.P.ImageContent()

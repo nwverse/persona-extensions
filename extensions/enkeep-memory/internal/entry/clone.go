@@ -33,6 +33,11 @@ func (e *Entry) Clone() *Entry {
 		cm := *e.Commitment
 		cp.Commitment = &cm
 	}
+	if e.Vt != nil {
+		// ValidTime holds only strings, so a struct copy is a full deep copy.
+		vt := *e.Vt
+		cp.Vt = &vt
+	}
 	if e.Categories != nil {
 		cp.Categories = slices.Clone(e.Categories)
 	}
@@ -84,9 +89,6 @@ func (e *Entry) Clone() *Entry {
 	}
 	if e.ObservedUserWeeks != nil {
 		cp.ObservedUserWeeks = slices.Clone(e.ObservedUserWeeks)
-	}
-	if e.Triggers != nil {
-		cp.Triggers = e.Triggers.Clone()
 	}
 	if e.MemberSummary != nil {
 		cp.MemberSummary = e.MemberSummary.Clone()

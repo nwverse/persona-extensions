@@ -97,7 +97,7 @@ type heQuestions struct {
 
 func hardevalCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild|delivery-replay|f1-audit|eval-report|car-preflight|dev-rolling|trigger-boundary [flags]")
+		return errors.New("usage: hardeval build|run|collab-build|collab-run|collab-why|people-delivery|standing|l1-rebuild|delivery-replay|f1-audit|eval-report|car-preflight|dev-rolling [flags]")
 	}
 	switch args[0] {
 	case "build":
@@ -126,8 +126,6 @@ func hardevalCmd(args []string) error {
 		return collabCarPreflight(args[1:])
 	case "dev-rolling":
 		return hardevalDevRolling(args[1:])
-	case "trigger-boundary":
-		return hardevalTriggerBoundary(args[1:])
 	}
 	return fmt.Errorf("unknown hardeval step %q", args[0])
 }

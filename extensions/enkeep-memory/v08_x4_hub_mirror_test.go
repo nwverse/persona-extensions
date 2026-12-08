@@ -189,18 +189,12 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 
 	st := &store.State{
 		Entries: map[string]*entry.Entry{
-			"t-trig": {
-				ID: "t-trig", Facet: entry.Tools,
+			"t-proj-ok": {
+				ID: "t-proj-ok", Facet: entry.Tools,
 				Text:   "Calibrate amber-kiln pyrometer before firing ramp",
 				Status: entry.Stable, Count: 4, First: "2026-11-18", Last: "2026-11-28",
 				Tagged: true, Origin: entry.Behavior, Object: "amber-kiln",
 				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "amber-kiln"}},
-				Triggers: &entry.TriggerSpec{
-					V:        entry.TriggerSpecVersion,
-					Priority: 820,
-					Source:   entry.TriggerSourceDetFallback,
-					Clauses:  []entry.TriggerClause{{All: []string{"pyrometer"}}},
-				},
 			},
 			"t-other-proj": {
 				ID: "t-other-proj", Facet: entry.Tools,
@@ -280,12 +274,12 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 				"id":           "inc-v8-1",
 				"day":          "2026-12-01",
 				"delivered_r0": true,
-				"target_ids":   []string{"t-trig"},
+				"target_ids":   []string{"t-proj-ok"},
 			},
 		},
 	})
 	targetsPath := writeJSON("targets.json", map[string][]string{
-		"inc-v8-1": {"t-trig"},
+		"inc-v8-1": {"t-proj-ok"},
 	})
 
 	// 1. Run hardeval car-preflight -arm-v8.
@@ -325,10 +319,7 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 	if rm.Arm0WithinTurnDups == nil || rm.Arm0WithinTurnDups.Total == 0 {
 		t.Fatalf("expected Arm-0 baseline to exhibit >0 within-turn duplicates, got %+v", rm.Arm0WithinTurnDups)
 	}
-	if rm.ArmV8TriggeredStats == nil || rm.ArmV8TriggeredStats.ActiveTurns != 1 || rm.ArmV8TriggeredStats.TargetHits != 1 || !rm.ArmV8TriggeredStats.ZeroCapsBreach {
-		t.Fatalf("unexpected Arm-V8 2A stats: %+v", rm.ArmV8TriggeredStats)
-	}
-	if rm.ArmV8DeliveryMetrics == nil || rm.ArmV8DeliveryMetrics.EDR != 1.0 || rm.ArmV8DeliveryMetrics.TriggeredHits != 1 {
+	if rm.ArmV8DeliveryMetrics == nil || rm.ArmV8DeliveryMetrics.EDR != 1.0 || rm.ArmV8DeliveryMetrics.EntityHits != 1 {
 		t.Fatalf("unexpected Arm-V8 delivery metrics: %+v", rm.ArmV8DeliveryMetrics)
 	}
 	if _, ok := rm.ArmV8DeliveryMetrics.ByFacet["tools"]; !ok {
@@ -388,13 +379,10 @@ func TestV08X4_CarPreflightAndDeliveryReplayArmV8Synthetic(t *testing.T) {
 	if bs.Arm0WithinTurnDups == nil || bs.Arm0WithinTurnDups.Total == 0 {
 		t.Fatalf("delivery-replay expected Arm-0 baseline dup > 0, got %+v", bs.Arm0WithinTurnDups)
 	}
-	if bs.TriggeredStats == nil || bs.TriggeredStats.ActiveTurns != 1 || bs.TriggeredStats.TargetHits != 1 {
-		t.Fatalf("delivery-replay triggered_stats=%+v", bs.TriggeredStats)
-	}
-	if bs.DeliveryMetrics == nil || bs.DeliveryMetrics.EDR != 1.0 || bs.DeliveryMetrics.TriggeredHits != 1 {
+	if bs.DeliveryMetrics == nil || bs.DeliveryMetrics.EDR != 1.0 || bs.DeliveryMetrics.EntityHits != 1 {
 		t.Fatalf("delivery-replay delivery_metrics=%+v", bs.DeliveryMetrics)
 	}
-	if len(bs.Cases) != 1 || !bs.Cases[0].DeliveredInTriggered || !slices.Contains(bs.Cases[0].DeliveredIDs, "t-trig") {
-		t.Fatalf("delivery-replay case did not record 2A delivery: %+v", bs.Cases)
+	if len(bs.Cases) != 1 || !bs.Cases[0].DeliveredInEntity || !slices.Contains(bs.Cases[0].DeliveredIDs, "t-proj-ok") {
+		t.Fatalf("delivery-replay case did not record entity delivery for t-proj-ok: %+v", bs.Cases)
 	}
 }

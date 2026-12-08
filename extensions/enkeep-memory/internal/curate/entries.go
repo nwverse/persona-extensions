@@ -301,7 +301,7 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 			return ""
 		}
 		old = c.mutateEntry(id)
-		patch := mergeSightingDelta(old, e, day, true)
+		patch := c.mergeSightingDeltaForMode(old, e, day, true, run)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again", run, now, patch)
 		return id
@@ -312,7 +312,7 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 		}
 		// The same observation from the next part of a long unit (daily/16 parts overlap): one more sighting of it.
 		old = c.mutateEntry(old.ID)
-		patch := mergeSightingDelta(old, e, day, false)
+		patch := c.mergeSightingDeltaForMode(old, e, day, false, run)
 		old.Updated = now
 		c.commitPatchAt(entry.EvObserve, old, "", "again (overlapping part)", run, now, patch)
 		return old.ID
@@ -334,7 +334,7 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 	if e.Facet == entry.World && e.Predicate != "" && e.ValidFrom == "" {
 		e.ValidFrom = e.First // a relation holds from when it was first seen until newer evidence says otherwise
 	}
-	e.Scopes = unionScopes(nil, e.Scopes)
+	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{}, scopePartyOf(e))
 	entry.AccumulateObservedProvenance(e, e.Evidence)
 	recountOwn(e)
 	e.Updated = now
@@ -345,6 +345,16 @@ func (c *Curator) observePrimaryLocked(e *entry.Entry, run string, checkLiveDelt
 
 // mergeSightingDelta applies mergeSighting (and optional scope union) to old and returns the minimal v2 EventPatch.
 func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry.EventPatch {
+	return mergeSightingDeltaWithMode(nil, old, e, day, withScopes, ApplicabilityMergeOff, false, "")
+}
+
+func (c *Curator) mergeSightingDeltaForMode(old, e *entry.Entry, day string, withScopes bool, run string) *entry.EventPatch {
+	return mergeSightingDeltaWithMode(c, old, e, day, withScopes, c.applicabilityMergeMode(), true, run)
+}
+
+func mergeSightingDeltaWithMode(c *Curator, old, e *entry.Entry, day string, withScopes bool, mode string, recordShadow bool, runID string) *entry.EventPatch {
+	mode = NormalizeApplicabilityMerge(mode)
+	isShadow := mode == ApplicabilityMergeShadow
 	prevEvLen := len(old.Evidence)
 	prevFirst, prevLast := old.First, old.Last
 	prevScopes := slices.Clone(old.Scopes)
@@ -359,10 +369,21 @@ func mergeSightingDelta(old, e *entry.Entry, day string, withScopes bool) *entry
 	prevEv := slices.Clone(old.Evidence)
 	prevObsScenes := slices.Clone(old.ObservedSceneTypes)
 	prevObsWeeks := slices.Clone(old.ObservedUserWeeks)
+	oldParty := scopePartyOf(old)
+	newParty := scopePartyOf(e)
+
+	var hostSnap, incomingSnap *entry.Entry
+	var shadowSnapOK bool
+	if isShadow && recordShadow && c != nil {
+		hostSnap, incomingSnap, shadowSnapOK = c.cloneEntriesForShadow(runID, old, e)
+	}
 
 	mergeSighting(old, e, day)
 	if withScopes {
-		old.Scopes = unionScopes(old.Scopes, e.Scopes)
+		old.Scopes, old.ScopeDefaulted = accumulateScopesForMode(mode, oldParty, newParty)
+	}
+	if shadowSnapOK {
+		c.evalAndRecordShadowMerge(runID, old.ID, hostSnap, incomingSnap, oldParty, newParty, withScopes, old.Scopes, old.Leverage)
 	}
 
 	p := &entry.EventPatch{Recount: true}
@@ -498,8 +519,12 @@ func occurrences(e *entry.Entry) []occurrence {
 
 // recountOwn sets an entry's counts from its own evidence (an action, or a hand-written entry before anything is
 // filed under it). Count is kept when it is higher: evidence is trimmed, sightings are not forgotten.
+//
+// I-8 (Wave 3): occurrences anchored only by era=history evidence are excluded
+// from the active-day/session/frequency tally so the one-pass historical
+// backfill cannot promote rules/traits or move the live active-day math.
 func recountOwn(e *entry.Entry) {
-	occ := occurrences(e)
+	occ := HistoryFreeOccurrences(e)
 	e.Count = max(e.Count, len(occ))
 	e.Chances = max(e.Chances, e.Count)
 	e.Kinds = evidenceKinds(e.Evidence)
@@ -555,7 +580,9 @@ func unionScopes(a, b []entry.Scope) []entry.Scope {
 func tally(s *store.State, e *entry.Entry) Tally {
 	var t Tally
 	addFor := func(x *entry.Entry) {
-		for _, o := range occurrences(x) {
+		// I-8: history-era evidence never contributes to frequency/active-day
+		// tallies for rules, traits or aggregated classes.
+		for _, o := range HistoryFreeOccurrences(x) {
 			if !slices.Contains(t.For, o) {
 				t.For = append(t.For, o)
 			}
@@ -592,7 +619,7 @@ func tally(s *store.State, e *entry.Entry) Tally {
 	}
 	for _, id := range e.Counters {
 		if m := s.Entries[id]; m != nil {
-			for _, o := range occurrences(m) {
+			for _, o := range HistoryFreeOccurrences(m) {
 				if !slices.Contains(t.Against, o) {
 					t.Against = append(t.Against, o)
 				}
@@ -616,6 +643,10 @@ func tally(s *store.State, e *entry.Entry) Tally {
 // are the times the kind of situation came up, whatever was chosen; active days are the days it was seen on; kinds
 // are the distinct sources; scopes are the union of the members'.
 func recount(s *store.State, e *entry.Entry) {
+	recountWithMode(s, e, ApplicabilityMergeOff)
+}
+
+func recountWithMode(s *store.State, e *entry.Entry, mode string) {
 	if e.Grain == entry.Action {
 		recountOwn(e)
 		return
@@ -637,9 +668,10 @@ func recount(s *store.State, e *entry.Entry) {
 	if len(days) > 0 {
 		e.First, e.Last = days[0], days[len(days)-1]
 	}
+	memberParties := make([]ScopeParty, 0, len(e.Members))
 	for _, id := range e.Members {
 		if m := s.Entries[id]; m != nil {
-			e.Scopes = unionScopes(e.Scopes, m.Scopes)
+			memberParties = append(memberParties, scopePartyOf(m))
 			entry.AccumulateObservedProvenance(e, m.Evidence)
 			for _, sc := range m.ObservedSceneTypes {
 				if sc != "" && !slices.Contains(e.ObservedSceneTypes, sc) {
@@ -653,6 +685,7 @@ func recount(s *store.State, e *entry.Entry) {
 			}
 		}
 	}
+	e.Scopes, e.ScopeDefaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
 	entry.AccumulateObservedProvenance(e, e.Evidence)
 	sort.Strings(e.ObservedSceneTypes)
 	sort.Strings(e.ObservedUserWeeks)
@@ -958,6 +991,11 @@ func applyEventPatch(s *store.State, e *entry.Entry, ev *entry.Event, p *entry.E
 // line goes (and out of its class), the classes are counted again, and the event log is rewritten via streaming O(1)
 // RewriteEvents so no past snapshot or patch keeps the forgotten lines.
 func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone []string, droppedQuoteRefs map[string]bool) {
+	removed, gone, droppedQuoteRefs, _ = c.forgetEntriesWithDropped(from)
+	return removed, gone, droppedQuoteRefs
+}
+
+func (c *Curator) forgetEntriesWithDropped(from func(ref string) bool) (removed int, gone []string, droppedQuoteRefs map[string]bool, dropped map[string]bool) {
 	s := c.St.S
 	dropped, changed := map[string]bool{}, map[string]bool{}
 	scrub := func(e *entry.Entry) bool { // false: the entry goes
@@ -1015,7 +1053,7 @@ func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone [
 			e.Parent = ""
 		}
 		if hasDropMember || hasDropCounter || (changed[id] && e.Grain != entry.Action) {
-			recount(s, e)
+			recountWithMode(s, e, c.applicabilityMergeMode())
 		}
 		changed[id] = true
 	}
@@ -1152,7 +1190,7 @@ func (c *Curator) forgetEntries(from func(ref string) bool) (removed int, gone [
 			c.commit(entry.EvObserve, e, "", "forgotten source", "")
 		}
 	}
-	return removed, gone, droppedQuoteRefs
+	return removed, gone, droppedQuoteRefs, dropped
 }
 
 // forgetLegacyMemory removes forgotten sources from the "memory" layer a backup written before v4 still carries (the
@@ -1345,7 +1383,7 @@ func (c *Curator) File(actionID, classID, run string) error {
 	hadCounter := slices.Contains(k.Counters, actionID)
 	k.Counters = deleteFuncNil(k.Counters, func(x string) bool { return x == actionID })
 	reconcileMemberCategories(s, k)
-	recount(s, k)
+	recountWithMode(s, k, c.applicabilityMergeMode())
 	k.Updated = now
 
 	ap := &entry.EventPatch{Parent: entry.StrPtr(classID)}
@@ -1397,7 +1435,7 @@ func (c *Curator) Counter(actionID, classID, run string) error {
 	if !slices.Contains(k.Counters, actionID) {
 		k.Counters = append(k.Counters, actionID)
 	}
-	recount(s, k)
+	recountWithMode(s, k, c.applicabilityMergeMode())
 	k.Updated = now
 
 	ap := &entry.EventPatch{FlagsAdd: []string{flag}}
@@ -1421,7 +1459,7 @@ func (c *Curator) detach(a *entry.Entry, run string) {
 	}
 	now := c.stamp()
 	k.Members = deleteFuncNil(k.Members, func(x string) bool { return x == a.ID })
-	recount(c.St.S, k)
+	recountWithMode(c.St.S, k, c.applicabilityMergeMode())
 	k.Updated = now
 	c.commitPatchAt(entry.EvFile, k, a.ID, "unfiled", run, now, &entry.EventPatch{
 		MembersDel: []string{a.ID},
@@ -1477,6 +1515,14 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 	if userTouched(from) {
 		return fmt.Errorf("merge %s: the user's own entry is not merged away", fromID)
 	}
+	mode := c.applicabilityMergeMode()
+	isShadow := mode == ApplicabilityMergeShadow
+	var intoSnap, fromSnap *entry.Entry
+	var shadowSnapOK bool
+	if isShadow {
+		intoSnap, fromSnap, shadowSnapOK = c.cloneEntriesForShadow(run, into, from)
+	}
+
 	from = c.mutateEntry(fromID)
 	into = c.mutateEntry(intoID)
 
@@ -1505,8 +1551,10 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 			intoPatch.CountersAdd = append(intoPatch.CountersAdd, id)
 		}
 	}
+	intoParty := scopePartyOf(into)
+	fromParty := scopePartyOf(from)
 	if from.Grain == entry.Action {
-		sigPatch := mergeSightingDelta(into, from, from.First, false)
+		sigPatch := mergeSightingDeltaWithMode(c, into, from, from.First, false, mode, false, run)
 		into.Count = max(into.Count, len(occurrences(into)))
 		intoPatch.EvAdd = sigPatch.EvAdd
 		intoPatch.EvSet = sigPatch.EvSet
@@ -1519,7 +1567,10 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 		intoPatch.Leverage = sigPatch.Leverage
 		intoPatch.Tagged = sigPatch.Tagged
 	}
-	into.Scopes = unionScopes(into.Scopes, from.Scopes)
+	into.Scopes, into.ScopeDefaulted = accumulateScopesForMode(mode, intoParty, fromParty)
+	if shadowSnapOK {
+		c.evalAndRecordShadowMerge(run, into.ID, intoSnap, fromSnap, intoParty, fromParty, true, into.Scopes, into.Leverage)
+	}
 	if len(into.Members) > 0 {
 		reconcileMemberCategories(s, into)
 	} else {
@@ -1541,7 +1592,7 @@ func (c *Curator) Merge(fromID, intoID, why, run string) error {
 			})
 		}
 	}
-	recount(s, into)
+	recountWithMode(s, into, mode)
 	if !slices.Equal(into.Scopes, prevScopes) {
 		if len(into.Scopes) == 0 {
 			intoPatch.ScopesClear = true
@@ -1630,7 +1681,7 @@ func (c *Curator) Unmerge(id, run string) error {
 				})
 			}
 		}
-		recount(s, into)
+		recountWithMode(s, into, c.applicabilityMergeMode())
 		c.commitPatch(entry.EvMerge, into, id, "unmerged", run, &entry.EventPatch{
 			MembersDel:  delMembers,
 			CountersDel: delCounters,
@@ -1649,7 +1700,7 @@ func (c *Curator) Unmerge(id, run string) error {
 	}
 	e.Flags = deleteFuncNil(e.Flags, func(f string) bool { _, ok := cutPrefix(f, flagMergedStatus); return ok })
 	e.Flags = appendFlag(e.Flags, flagNoAutoMerge)
-	recount(s, e)
+	recountWithMode(s, e, c.applicabilityMergeMode())
 	now := c.stamp()
 	e.Updated = now
 	c.commitPatchAt(entry.EvMerge, e, "", "unmerged", run, now, &entry.EventPatch{
@@ -1714,7 +1765,7 @@ func (c *Curator) create(e *entry.Entry, run string) *entry.Entry {
 	now := c.stamp()
 	e.Updated = now
 	c.putNewEntry(e)
-	recount(s, e)
+	recountWithMode(s, e, c.applicabilityMergeMode())
 	c.commitFullAt(entry.EvCreate, e, "", "", run, now)
 	return e
 }

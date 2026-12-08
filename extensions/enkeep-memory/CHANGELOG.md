@@ -1,5 +1,274 @@
 # enkeep-memory changelog
 
+## 0.7.11
+
+- Replace the example sentences in the daily and memory prompts and the tier-2 disambiguation prompt with neutral wording; prompt versions move to `daily/22` and `memory/3`, so days in the rerun plan (`rerun_range` or queued reruns) are read once more with `daily/22`.
+
+## 0.7.10
+
+- **Add `applicability_merge` switch (`off` | `shadow`, default `off`), read-only shadow telemetry, and applicability-preserving scaffolding.**
+  - **Online scope & unreachable `on`**: After upgrading, default `off` behavior stays byte-identical to `0.7.9`; `shadow` executes legacy effective behavior byte-identically (zero `Entries`/`Flags`/`Events` drift) while writing bounded, sanitized per-run shadow snapshots across `curate`, `ledger`, `overview`, and `portrait`. `on` is intentionally unreachable from configuration and `ENKEEP_APPLICABILITY_MERGE`: both coerce `"on"` to `"shadow"` with warning counters and source-labeled logs across all four packages (`app.go` folds configured `"on"` at init and `UpdateConfig`, keeping `shadow -> on` a cache-preserving no-op; each package folds `ENKEEP_APPLICABILITY_MERGE=on`).
+  - **No split siblings or `applies:*` flags**: Writes and reads zero `applies:*` flags and creates no `-ap<N>` sibling entries (`SameTextGroupID` acts as an identity path). Live `EntryHasExplicitGlobal` computes explicit-global ground strictly from the three birth channels (`SelfReport`, `FromOnboarding`, and current-system confirmed non-defaulted `Seed`) with conservative evidence-channel verification (any cross-channel behavior evidence disqualifies birth-channel global to prevent forged-global widening on merge).
+  - **Panic-safe, bounded shadow telemetry**: `curate` shadow input cloning, merge evaluation, signature tracking, and recording run inside panic-recovery boundaries reporting `shadow_decision_panic` in `run.Counts` and every `run_summary` line (evicted un-flushed collectors flush their `run_summary` and increment `ShadowEvictedPanicCount`). Per-flush signature tables are capped (2,048 groups × 16 signatures) and released on flush with histograms computed once at flush end. Only differing decisions write `merge_diff` detail lines, capped at **64 lines per `run_id`** across all mid-run flushes (tracked by a bounded 8-run budget table); each flush emits one `run_summary` line tagged with its 1-based `flush_seq` within `run_id` (when reading multi-flush runs, sum additive count fields such as `shadow_decisions_total`, `shadow_decisions_diff`, `shadow_detail_lines_written`, `shadow_detail_lines_dropped`, `shadow_decision_panic`, cell/reason/reach maps, and settle totals across flushes, noting that `same_text_group_sig_upper_bound` and its histogram are scoped to each individual flush). Each package appends to its own `0o600` sidecar (`applicability-merge-shadow-curate.jsonl`, `applicability-merge-shadow-ledger.jsonl`, `applicability-merge-shadow-overview.jsonl`, `applicability-merge-shadow-portrait.jsonl`).
+  - **Scaffolding for follow-up packages**: Includes the pure 11-row `DecideApplicabilityMerge` decision engine, `accumulateScopesScoped`/`MergeLeverageScoped`, valid-time-only `settleScoped` with cold-tier streaming support, non-mutating periodic sidecars (`periodic-evidence.jsonl`, `periodic-suggestions.jsonl`, scrubbed by `ForgetSources`), condition-preserving ledger compacts (`map_scoped.md`), tightened overview universal gate (`contracts_scoped.md`, `gateScoped`, light refresh non-promotion), and portrait guardrail `OriginSpace` retention (with `on -> off` rollback rebuild).
+- Tests: added pre-change `off` baseline goldens across `curate`, `ledger`, `overview`, and `portrait`, zero-exclusion `off == shadow == env_on` byte-identical parity suites across all modified paths, panic-recovery and per-run memory/disk bound tests, forged-global counterexamples, four-package app-layer `config=on` / `env=on` consistency tests, and `UpdateConfig` `shadow -> on` no-op verification.
+
+## 0.7.9
+
+- **Invert recording lexicon scoring and compute it once per daily pass.**
+  Building the per-recording entity hint lexicon (`buildRecordingLexicon`) previously looped over
+  every KB project and re-scanned every live entry inside `recordingProjectWeight`, re-running full
+  Unicode NFKC normalization (`norm.Q`) on every entry blob and every project needle per project
+  for every recording unit and split part (`O(R × |Projects| × |Entries| × |needles|)`).
+  - **Inverted scan (`internal/curate/types.go`)**: `scoreRecordingProjects` now normalizes each
+    project surface/ID/alias once and scans live `st.Entries` once, normalizing each entry blob at
+    most once (and contact names/aliases once). Output of `buildRecordingLexicon(st, budget)` is
+    byte-identical to the pre-change implementation (`40b8f26652603c700f50ccb39c7c61ffebf0091c`).
+  - **Build once per daily pass (`internal/curate/daily.go`, `internal/curate/prefetch.go`)**:
+    `Curator.RunDaily` now computes `sharedRecordingLexicon` at most once at Stage 2 entry (only
+    when a model is active and at least one admitted unit is a recording) and shares that pre-digest
+    snapshot across `prefetchWithLexicon` and sequential `digestWithTrackAndLexicon` (including
+    split parts). Direct single-unit callers (`digestRequest`, `digest`, `digestWithTrack`) retain
+    their signatures and compute on demand; direct `prefetch` callers lazily compute once per batch.
+  - **Unified `Workers == 1` and `Workers > 1` request keys**: sharing the pre-digest snapshot
+    eliminates prefetch cache misses when an earlier unit in the same day shifts project weights
+    across the 1 KiB lexicon cutoff, and intentionally aligns single-threaded (`Workers == 1`)
+    request keys with concurrent (`Workers > 1`) passes. Production Hub persisted keys (`Done`, raw
+    response archives, recording cursors, `State.Reruns`) do not include the lexicon.
+  - **Offline and evaluation cache note**: offline CLI and evaluation harnesses (`model.CLI`,
+    `model.Pi`, `model.File` under `-cache` / `-model-dir`) key their on-disk response cache by the
+    full request payload (which includes `RecordingLexicon`), so replaying a pre-0.7.9 `Workers == 1`
+    cache after upgrading may incur a one-time extra call on recording units whose day crossed the
+    1 KiB cutoff, with zero steady-state regression.
+- Tests: added synthetic English regressions verifying byte-identical output against a pre-change
+  baseline (independently verified against `40b8f26652603c700f50ccb39c7c61ffebf0091c`), exact
+  additive `norm.Q` call counts across single builds and `RunDaily` (`Workers == 1` and `4`,
+  `R = 0, 1, 6`), prefetch cache hits under a mid-run 1 KiB cutoff rank flip with explicit
+  sequential call-order assertions, identical `Workers == 1` vs `Workers == 4` request keys, and
+  direct on-demand `digestRequest` calls.
+
+## 0.7.8
+
+- **Isolate single-conversation platform read refusals with retry and proportional safeguards.**
+  When the hub refuses reading one conversation or entity (`bad_request`, `forbidden`, `refused`,
+  `conversation_deleted`, `permission_denied`, or `not_found` on `assistant.messages`),
+  `convsrc.Hub.Messages` and `kbsrc.Hub.Get`/`Day` wrap the error with `ErrReadRefused`
+  (`convsrc.ErrReadRefused` / `kbsrc.ErrReadRefused`) while preserving the original `*ext.Error`
+  in the error chain (`errors.As`). `Curator.unitsWhereForKindsWithStats` skips the refused unit,
+  logs only the unit id and fixed protocol error code (never platform message text, titles, or
+  bodies), and continues reading remaining units.
+  - **Fast path**: skipped conversations are not marked in `FastSeen` and are retried on later
+    same-day fast ticks while other conversations advance their cursors normally.
+  - **Daily pass retry-before-skip and proportional guard**: because the platform also reports
+    transient logical refusals (`missing_generation`, `unavailable`) under `Code: "bad_request"`,
+    the scheduled daily pass retries the first 2 attempts that encounter any refusal under backoff
+    (5m, then 15m) before accepting skips on the 3rd attempt (`ErrDailyReadRefusedRetry`, returned
+    before acquiring Done/Items). Additionally, whenever `refusedSkipped >= 3 && refusedSkipped > len(units)`,
+    `RunDaily` leaves the day open and fails before acquiring Done/Items so a widespread refusal
+    never silently drops a day.
+  - **Honest skip accounting**: once a daily pass accepts partial skips and completes the day,
+    those skipped conversations are **not** auto-retried for that day; private-segment messages
+    are already included in their parent logical conversation without loss, and other refusals
+    can be re-read when needed via `enkeep_rerun`. Skip counts remain visible (non-zero counts are
+    not overwritten by later 0-skip rounds) in `run.Counts["read_refused_skipped"]`, `run.Notes` /
+    `dailyReport`, daily/fast summary logs, `Live.ReadRefused()`, and `enkeep_rerun_status`.
+  - **Non-refusal errors unchanged**: network/I/O failures, `context.DeadlineExceeded`/`Canceled`,
+    `ext.ErrClosed`, `assistant_offline`/`machine_offline` (`convsrc.ErrAway`),
+    `conversation_busy`, `rate_limited`, `queue_full`, `invalid_params`, and unstructured errors
+    are not mapped to `ErrReadRefused` and keep existing failure/pause semantics unchanged.
+- **Add exponential failure backoff for scheduled daily passes.**
+  Consecutive non-paused failures of the scheduled daily pass (`period == yesterday`) now back off
+  along `5m → 15m → 30m → 60m → 120m` (capped at 2 hours) instead of restarting on every 1-minute
+  scheduler tick; historical reruns (`period != yesterday`) are not recorded in daily backoff.
+  Successful completion, a `daily_at` change, unpausing `pause_background`, or a process restart
+  clears the backoff. While a day waits in backoff, `a.running` stays idle so `history_lane`,
+  `RunFast`, and `memory.entries` are not starved (while Monday `weekly` continues waiting for
+  yesterday's daily pass to finish), `finishRun` idle reclaim (`memguard.Reclaim("run_done")`) no
+  longer fires every minute, and `enkeep_rerun_status` reports active backoff windows.
+- **Avoid loading or rewriting `items-v3.json` when the daily read stage fails.**
+  `RunDaily` now acquires the `Done` and `Items` sidecars only after `unitsWithStats` and the
+  proportional/retry refusal guards pass, so read-stage failures (including `ErrAway`, transient
+  errors, RR-1 proportional refusal failures, and RR-2 refusal retries) never load `items-v3.json`
+  into heap or rewrite it unchanged on deferred release.
+- Tests: new synthetic unit and integration tests covering `convsrc`/`kbsrc` error classification
+  and `*ext.Error` chain preservation, code-only skip logging, fast-path partial-skip + cursor
+  advancement + recovery, daily proportional guard (3 refused vs 0–2 read), daily retry-before-skip
+  (2 retries then accept on 3rd, and mid-retry recovery), daily positive Done/Funnel assertions,
+  zero `items-v3.json` rewrite on read-stage failure, daily exponential backoff (including
+  `ErrAway`/pause exclusion, config reset, rerun exclusion, non-starvation of `history_lane` and
+  `memory.entries`, weekly deferral during backoff), and sticky non-zero status skip counts.
+
+## 0.7.7
+
+- **Remove the O(members × body) CPU hotspot in the daily request build.** When a daily unit's
+  request was built, every member of a large chat was tested against the assembled shown-line
+  body with `norm.Contains(text, name)`; each call re-ran full Unicode NFKC normalization and
+  rune filtering over the whole body (tens of KiB) for that one name. On chats with hundreds to
+  over a thousand members this made the serial prefetch request-build phase burn roughly one core
+  for close to three hours on a day whose total chat input was under 1 MiB, with no model calls
+  and no progress logs, and the same work was repeated by the sequential digest pass. The body is
+  now canonicalized at most once per request (lazily, only when a member needs the substring
+  test) and each member name is canonicalized once; the predicate is otherwise exactly the old
+  one (speaker canonical match, the two-rune raw-name gate, `Q(name) != ""`, ordered substring),
+  so the injected `Known` people and every request byte are unchanged. The speaker lookup in
+  `whoOf` likewise canonicalizes the line speaker once per line instead of per member.
+- **Parse the ledger digest at most once per file change.** `digestRequest` called
+  `loadLedger().Digest(...)` for every part of every admitted unit, each time reading and
+  JSON-unmarshalling `ledger-state.json` (~486 KiB). A new mtime+size-keyed memo on the Curator
+  returns the identical digest bytes while the file is unchanged and reloads after an atomic
+  ledger save; stat/load failures are not cached. Direct callers of `loadLedger` are unchanged.
+- **Skip already-done parts before building the full request.** Prefetch now computes the
+  lightweight Done key from the shared line signature first and asks the Done index; a key that
+  already exists skips `digestRequest` entirely (JSON serialization, ledger digest, lexicon and
+  request-key hashing). The key helper shares the exact signature format with `digestRequest`, and
+  a regression test asserts the lightweight key and the two passes' `requestKey` values are
+  byte-identical across small, NFKC and multi-part large units.
+- **Make the build phase observable.** `RunDaily` logs the read+triage boundary with unit/admitted
+  counts and elapsed time; prefetch logs throttled build progress (every 50 units or 15 seconds,
+  counts and seconds only — no chat text or names), a build-done summary with parts/skipped/unique
+  calls and build elapsed, and the prefetch call summary now carries the call-phase and build
+  elapsed times. The end-of-day stage timing line is unchanged.
+- Tests: new `internal/curate/daily_prefetch_perf_077_test.go` covering predicate equivalence
+  against the pre-fix oracle (NFKC, case, punctuation, single-rune exclusion, speaker/body hits,
+  order and one-append-per-member), `digestRequest` integration, key/`requestKey` byte equality
+  including split parts, prefetch early Done skip with a control, ledger memo equivalence and
+  invalidation, a 500-member × ~64 KiB scale guard, and old-vs-new benchmarks
+  (`BenchmarkKnownPeopleOldLoop077` / `BenchmarkKnownPeopleNewLoop077`).
+
+## 0.7.6
+
+- **Fix the History Lane memory guard latching on the lifetime peak.** The
+  guard sampled Linux `/proc/self/status` `VmHWM`, the process lifetime peak
+  resident set that only rises: after one heavy daily extraction pushed the
+  peak above the locked 240 MiB line, `VmHWM` stayed above it for the rest of
+  the process lifetime, so every later history-lane round exited at the
+  pre-run memory check with zero units (`memory_pressure`). The default
+  sampler now reads the live `VmRSS` field through the independently testable
+  `parseProcStatusFieldMiB(content, field)` parser (the trailing colon keeps
+  sibling fields such as `VmRSSAnon` from matching); non-Linux platforms use
+  the live `HeapInuse + StackInuse` estimate instead of `MemStats.Sys`. When
+  the real sample is over the threshold, the default guard runs one
+  cooldown-throttled (30 s, process-wide shared gate) `runtime.GC()` +
+  `debug.FreeOSMemory()` and re-samples once; the round yields only if the
+  post-reclaim RSS is still over the line. The reclaim hook and clock are
+  optional struct fields, so tests that inject a custom `MemorySampler` stay
+  fully deterministic and never trigger a real GC; the cooldown and
+  recover/still-over paths are covered by new unit tests.
+- **New optional `history_lane.memory_yield_mib` configuration.** The yield
+  line is no longer hardcoded at the wiring layer: `HistoryLaneConfig` gains
+  `memory_yield_mib` (`memory_yield_mib,omitempty`); `0`/omitted normalizes to
+  the locked `history.DefaultMemoryYieldMiB` (240), and `Validate` accepts `0`
+  (default) or `128..1024`, rejecting out-of-range values. The value is passed
+  into `history.ExecConfig.MemoryYieldMiB` / `NewMemoryGuard`, included in the
+  lane config signature and the round-done log (`mem_yield_mib=`), exposed by
+  `history-status` (`config.memory_yield_mib`), and added to the manifest
+  schema with bilingual descriptions (default 240, range 128..1024). The
+  default behavior (240 MiB) is unchanged for existing installs.
+- Tests: new `internal/history/memory_test.go` (VmRSS parsing with VmHWM
+  ignored, sibling/malformed fields, reclaim-then-recover, still-over yield,
+  30 s cooldown skipping repeat reclaim, concurrent gate, injected-sampler
+  purity, default wiring); `internal/curate/history_config_w3_test.go`
+  (default 240 tracking the engine constant, 128/1024 boundaries, invalid
+  values, Normalize and ParseConfig); `history_wiring_test.go` (custom
+  threshold passthrough in both directions and signature inclusion);
+  `history_cli_test.go` (status exposes the effective value and rejects an
+  out-of-range overlay).
+
+## 0.7.5
+
+- **History Lane W3 app wiring and independent routing/limits.** The Wave 3 executor
+  (`RunExecute`, `PurgeHistoryEra`, `ReplayArchiveMonth` from 0.7.4) is now mounted in
+  the production lifecycle. `history_lane` gains `mode` (`off|shadow|pilot|active`,
+  default `shadow`), `model` (a dedicated lane model id that overrides the main
+  Sonnet/Haiku route chain for lane calls only; empty inherits the route), `effort`
+  (`""|low|medium|high`, default `low`) and `max_tokens` (default 16384, accepted
+  4096..32768 with an 8192 contract floor). The lane's concurrency/RPM hard caps are
+  widened from 4/20 to 8/60 while the conservative defaults stay 2/8, enabling the
+  validated staged ramp 2/8 → 3/12 → 4/20 without a code change. The lane mounts its own
+  `model.Limiter` on a dedicated Hub transport and never uses the process-wide shared
+  4/20 limiter; the online daily route is untouched. Scheduled rounds honor the
+  low-peak windows, the per-night call budget, the daily-run/pause yield signal and the
+  engine's 240 MiB memory yield; shadow mode only archives raw answers and writes
+  extract-done markers (no state writes, no queue Ack), while pilot/active commit
+  era=history entries through the locked store path under the I-8 isolation. New
+  `history-status`, `history-purge` (`-dry-run`) and `history-replay` (`-month`,
+  `-dry-run`, `-as-of`) CLI subcommands emit structured JSON for stage-0 acceptance and
+  one-click rollback; purge preserves raw monthly archives and done markers.
+- **Core15 hard-rule floor (generic quota balance).** `SelectCore15` now guarantees
+  deterministic seats for active hard rules — `status="hard"` ledger rules including
+  high-frequency violation-promoted extracted rules (recent 14-day violations or
+  cumulative count ≥ 3, even without user confirmation) and lines carrying the `[硬]`
+  marker — so a single `[界]` anti-misread layer can no longer monopolize the 15-seat /
+  1600 B nucleus. Pinned lines stay first; floor candidates are ordered by violation
+  frequency, then no-object-anchor, then stable ID; remaining seats fill by the locked
+  cascade; the ≤15 count, ≤1600 B rule segment, ≤8192 B outer cap and cross-carrier
+  dedup invariants are preserved with floor-aware byte trimming and deterministic
+  `[硬]` tagging of hard-layer lines. Covered by new synthetic tests.
+
+## 0.7.4
+
+- **Wave 2 consumption layer (`#1687`).** Adds the `selfcard_atlas` switch (default off). When enabled, the
+  resident first block is the frozen Wave-2 surface: a self card projected strictly from the WP-1.2 settler's
+  core-slot current values (≤12 lines / 1.2 KB, each line carrying a caliber qualifier and a channel/year-month
+  source label; disputed and unconfirmed speech candidates excluded; the birth-year anchor rendered as-is), a
+  value-free memory atlas (≤4 KB per-year timeline skeleton, entity/alias directory, project counts, ≤10
+  rule-cluster directory rows and two data-fetch guides; invariant I-7 enforced by build-time substring
+  sanitization and the exit gate), and the ≤15-rule core nucleus with cross-carrier duplicate removal. The
+  resident snapshot freezes once per day and breaks immediately on C0/C1 core corrections, with a mutex-protected
+  process cache so concurrent pages compile once. The new `enkeep-memory exit-gate` CLI runs four deterministic
+  hard checks (resident bytes ≤8192, resident rules ≤15, atlas slot-value leaks 0, self-card labels complete)
+  with structured JSON and a non-zero exit. With the switch off, behavior is unchanged.
+- **Wave 3 History Lane executor (`#1688`).** Lands the H3 history executor, the event-priority word scan and
+  I-8 isolation on top of the H0–H2 queue/fingerprint/dedup foundation; the history lane stays disabled by
+  default (`history_lane.enabled=false`).
+
+## 0.7.3
+
+- **Publishes the manifest changes merged after 0.7.2 under a new version.** `0.7.2` was pushed to the package
+  registry by the run for `#1684`. `#1685` then changed the manifest's `configuration` and kept `0.7.2`, so the main
+  publication refused it again (`new-version archive manifest differs from source`). `0.7.3` carries the same code as
+  the current source. What it adds over `0.7.2` is WP-1.4 (`#1685`): the `settle_v2` switch wiring, the corrections
+  log and the shadow comparison.
+
+## 0.7.2
+
+- **Publishes the History Lane foundation under a new version.** `0.7.1` was already pushed to the package registry
+  before `#1670` changed the manifest, and a pushed version cannot be replaced, so the main publication refused the
+  changed `0.7.1` (`new-version archive manifest differs from source`). `0.7.2` carries the same code as the current
+  source:
+  - **History Lane H0 + H1 (`#1670`).** The `history_lane` settings block (off by default, `shadow` on), its
+    validation and docs; a byte-offset index over `done-index.jsonl` so daily runs read Done records on demand
+    instead of loading them all; streaming append upserts for Done records; and the `history/` sidecar primitives.
+  - **History Lane H2 (`#1672`).** Event-driven dirty set from `kb.changed`, KB discovery and reconciliation
+    planning, day fingerprints with `prev`-chain location and first-boot bootstrap, and a durable de-duplication
+    queue. With `history_lane.enabled` off (the default), nothing changes.
+
+## 0.7.1
+
+- **Hot/cold storage slimming (Scheme B″-min) and streaming cold-tier Daily consolidation (`PR-X1`, `PR-X1b`).**
+  Added read-only `MemberSummary` projections on hot parent entries to cut `Members`/`Counters` transitive hot
+  closures, unified `people` hot boundaries with on-demand cold person lookup via the v2 `person_index` segment,
+  replaced duplicated 4K/16K page pools with a shared compact pool (`compactItem` + per-room standing overlay),
+  persisted `min_reader_version` for explicit downgrade safety (`tier-cold -rehydrate` clears it cleanly), and
+  switched Daily consolidation and re-tiering to stream cold segments in bounded batches instead of loading the full
+  cold tier into memory.
+- **Overview standing migration Policy propagation (`PR-X6` P1, `#1650`).** Propagated the active standing `Policy`
+  into both `RunShadowStanding` and `syncOverviewSingleSource` migration calls (reading ledger policy outside the
+  handler lock to preserve lock ordering), eliminating false `scheme_a_swallowed_new` diffs in shadow dual
+  compilation.
+- **`memory.entries` and `RunFast` hot-path optimization (`PR-X6` P2).**
+  - `QuoteSidecar`: reused a single read-only file handle via `ReadAt`, throttled `os.Stat` checks to 1s on indexed
+    hits, and added a bounded 4,096-entry (`< 1.5 MiB`) LRU cache.
+  - `RunFast`: persisted cursor-only runs (`0` new observations) to an atomic `0600` `fast-seen.json` sidecar instead
+    of rewriting `state.json` or invalidating memory caches, restricted fast fetches to `chats`/`agents` via
+    `RecentForKinds`, and made `schedule()` non-blocking while primary passes hold store locks.
+  - Hub paging: added an O(1) fast-path cache key for `pagePoolView`, singleflight deduplication for cold pool /
+    extras / person portraits builds, `ctx.Err()` cancellation checks inside paging loops, and snapshot-scoped
+    backfill tag caching for untagged entries.
+- **Cleanup and offline evaluation hygiene (`PR-X0`, `PR-X2`, `PR-X3`/`X3b`, `PR-X4`, `PR-X5`).** Removed unshipped
+  dead paths (`E1-min`, `H5-min`, and literal DNF code) and added offline Hub/counterfactual evaluation mirrors with
+  zero change to default runtime settings (`standing_auto_promote`, `resident_bytes`, `overview_standing=shadow`).
+
 ## 0.7.0
 
 - **Hot/cold storage tiering (Scheme B′) and memory reduction (`V7-5`).** Large states (`>= 20,000` entries or with

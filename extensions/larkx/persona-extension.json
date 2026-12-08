@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.4.16",
+  "version": "0.4.18",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录，全部消息进收件箱和知识库，经手机确认后以你的身份发送；在任意会话里以配置的触发前缀（默认 /agent）或 @自己交给助手。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -149,6 +149,17 @@
         "section": "channel",
         "description": "默认开启。回复不在话题里的助手请求（配置的触发前缀，默认 /agent，或 @自己）时，在该消息下开启话题回复（话题群仍按原生话题回复）。关闭后，不在话题里的请求改在主消息流里引用原消息回复，不新开话题；本身已在话题里的请求仍回进原话题。此项只控制飞书里的回复形式，不影响「群聊与私聊各开对话」（agent_group_topics）或频道路由模式决定的助手对话归属。",
         "default": true
+      },
+      "agent_quoted_reply_target": {
+        "type": "string",
+        "section": "channel",
+        "title": "/agent 引用回复落点",
+        "default": "request",
+        "oneOf": [
+          {"const": "request", "title": "回复到我的消息下"},
+          {"const": "quoted", "title": "回复到被引用消息下"}
+        ],
+        "description": "默认回复到我的消息下。在主消息流里引用其他消息发起助手请求（配置的触发前缀，默认 /agent，或 @自己）并开启「/agent 话题回复」时，决定回复落在自己这条请求消息下还是被引用消息下。本身已在话题里的请求仍回进原话题；关闭「/agent 话题回复」时始终在主消息流引用自己的请求消息。此项只控制飞书里的回复落点，不影响会话路由（agent_group_topics）。"
       },
       "command_hooks": {
         "type": "array",

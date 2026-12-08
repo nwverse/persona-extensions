@@ -60,6 +60,11 @@ type Runner struct {
 	Lang  string
 	Now   func() time.Time
 	Logf  func(format string, args ...any)
+	// ApplicabilityMerge is the configured applicability_merge switch (off,
+	// shadow, on); the environment overrides it. StateDir is where the periodic
+	// sidecars and the shadow snapshots go; empty writes none.
+	ApplicabilityMerge string
+	StateDir           string
 }
 
 func (r *Runner) now() time.Time {
@@ -357,6 +362,7 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 	from := addDays(end, -window)
 	run := &Run{Period: week, At: stamp(r.now()), Cutoff: cutoff, Counts: map[string]int{"window_days": window}}
 	now := stamp(r.now())
+	r, startUsed := r.beginPeriodic(s, run, cutoff)
 	var touched []string
 	// 0. A1 Core Profile & Anti-Misread Boundaries (T0 + confirmed seeds + guardrails + multi-week T1 Persona).
 	pcIDs, err := r.SyncProfileCore(ctx, st, s, run, cutoff, now)
@@ -382,6 +388,9 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 				cands = candidates(st, f, sh.from, cutoff, nil)
 			} else {
 				cands = candidatesInShard(st, f, sh.from, sh.until, cutoff, includeOldOwned, nil)
+			}
+			if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+				cands = groupCandidates(st, cands, cutoff)
 			}
 			run.Counts["items_"+string(f)] += len(cands)
 			if len(cands) < 3 {
@@ -410,6 +419,7 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 		return run, err
 	}
 	touched = union(touched, recIDs...)
+	r.endPeriodic(st, s, run, startUsed, "overview_weekly", cutoff, now)
 	for _, id := range touched {
 		p := s.Patterns[id]
 		if p == nil {
@@ -427,6 +437,9 @@ func (r *Runner) Weekly(ctx context.Context, st *store.State, s *State, week, cu
 // synthesize asks for the principles behind one facet's candidates, grouped into compact cognitive clusters and
 // grounded in user quotes, and writes them into s: a proposal extending an existing principle adds its members there.
 func (r *Runner) synthesize(ctx context.Context, st *store.State, s *State, run *Run, f entry.Facet, cands []candidate, cutoff, now string) ([]string, error) {
+	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+		return r.synthesizeScoped(ctx, st, s, run, f, cands, cutoff, now)
+	}
 	var touched []string
 	batches := clusterCandidates(cands)
 	for _, batch := range batches {
@@ -540,6 +553,9 @@ func (r *Runner) synthesize(ctx context.Context, st *store.State, s *State, run 
 				run.Counts["principle_diverted_ops"]++
 			}
 			recount(st, p, cutoff)
+			if run.shadow != nil && p.Created != now {
+				run.shadow.avoided("extend_principle", p.ID)
+			}
 			touched = union(touched, p.ID)
 		}
 	}
@@ -818,6 +834,17 @@ func (r *Runner) counterBatch(ctx context.Context, st *store.State, run *Run, ps
 	for _, v := range out.Verdicts {
 		verdicts[v.ID] = v
 	}
+	if r.applicabilityMergeMode() == ApplicabilityMergeOn {
+		r.settleScoped(st, run, byID, local, verdicts, end, cutoff, now)
+		return nil
+	}
+	var before map[string]Pattern
+	if run.shadow != nil {
+		before = map[string]Pattern{}
+		for pid, p := range byID {
+			before[pid] = *p
+		}
+	}
 	for pid, p := range byID {
 		v, answered := verdicts[pid]
 		var counters []string
@@ -831,6 +858,9 @@ func (r *Runner) counterBatch(ctx context.Context, st *store.State, run *Run, ps
 			p.Poles = ends // both ends, each with when it holds (0.2.0-beta.52)
 		}
 		p.UpdatedAt = now
+	}
+	if run.shadow != nil {
+		shadowCounterSettle(run.shadow, byID, before, verdicts)
 	}
 	return nil
 }

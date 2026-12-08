@@ -106,12 +106,13 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 		c.St.Lock()
 		var pt *portrait.Portrait
 		pt, err = portrait.Refresh(ctx, c.St.S, c.St.Dir, portrait.RefreshOptions{
-			Lang:             a.prefLang(),
-			DataThrough:      latestActiveDay(c.St.S),
-			LedgerItems:      a.ledgerResidentItems(c.St.S),
-			RejectedLineages: a.sharedRejectedLineages(),
-			SkipModel:        true,
-			Force:            true,
+			Lang:               a.prefLang(),
+			DataThrough:        latestActiveDay(c.St.S),
+			LedgerItems:        a.ledgerResidentItems(c.St.S),
+			RejectedLineages:   a.sharedRejectedLineages(),
+			SkipModel:          true,
+			Force:              true,
+			ApplicabilityMerge: a.applicabilityMergeMode(),
 		})
 		c.St.Unlock()
 		if err == nil {
@@ -544,6 +545,12 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 				a.invalidateMemoryCaches()
 				a.warmMemoryPoolAsync()
 				a.scheduleLiveDeltaDrain()
+				// WP-1.4: the verdict is durably queued via LiveDelta; mirror the
+				// double-key correction events from the current entries (slot,
+				// value and evidence coordinates are unchanged by the verdict).
+				a.syncCorrectionVerdictIDs(wrongIDs, curate.ActWrong)
+				a.syncCorrectionVerdictIDs(wrongUnsupIDs, curate.ActWrong)
+				a.syncCorrectionVerdictIDs(rightIDs, curate.ActRight)
 				if len(wrongIDs)+len(wrongUnsupIDs) > 0 {
 					toast = t.s("记成不对：已立即撤出本地出口，后台整理结束后同步主库", "Marked wrong: suppressed immediately via LiveDelta; primary state will persist after the active pass")
 				} else {
@@ -555,6 +562,9 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			}
 		}
 		n := 0
+		// WP-1.4: ids whose verdict actually changed in this commit, used to
+		// append the matching corrections.jsonl tombstone/untombstone events.
+		var changedWrongIDs, changedRightIDs []string
 		err = write(func(st *store.State) (bool, error) {
 			withdraw := false
 			for k, v := range values {
@@ -580,6 +590,11 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 					}
 					n++
 					withdraw = withdraw || verb == curate.ActWrong
+					if verb == curate.ActWrong {
+						changedWrongIDs = append(changedWrongIDs, id)
+					} else if verb == curate.ActRight {
+						changedRightIDs = append(changedRightIDs, id)
+					}
 				case strings.HasPrefix(k, "s:"):
 					for _, chk := range st.SpeakerChecks {
 						if speakerKey(chk) == k {
@@ -599,6 +614,10 @@ func (a *app) v4Action(ctx context.Context, s *page, act string, values map[stri
 			if values != nil && slices.ContainsFunc(mapValues(values), func(v string) bool { return v == "wrong" || v == "unsupported" }) {
 				toast = t.s("记成不对：已撤出出口，留作反例", "Marked wrong: withdrawn from the exits and kept as a counter-example")
 			}
+			// WP-1.4 I-5: sync double-key correction events for the verdict
+			// transitions just committed (wrong -> tombstone, right -> untombstone).
+			a.syncCorrectionVerdictIDs(changedWrongIDs, curate.ActWrong)
+			a.syncCorrectionVerdictIDs(changedRightIDs, curate.ActRight)
 		}
 	case act == "switch":
 		for k, v := range values {
@@ -833,11 +852,12 @@ func (a *app) mutatePortraitLocked(fn func(st *store.State, pt *portrait.Portrai
 	}
 	if pt == nil {
 		pt = portrait.Build(a.c.St.S, portrait.BuildOptions{
-			Now:              time.Now(),
-			Lang:             a.prefLang(),
-			DataThrough:      latestActiveDay(a.c.St.S),
-			LedgerItems:      a.ledgerResidentItems(a.c.St.S),
-			RejectedLineages: a.sharedRejectedLineages(),
+			Now:                time.Now(),
+			Lang:               a.prefLang(),
+			DataThrough:        latestActiveDay(a.c.St.S),
+			LedgerItems:        a.ledgerResidentItems(a.c.St.S),
+			RejectedLineages:   a.sharedRejectedLineages(),
+			ApplicabilityMerge: a.applicabilityMergeMode(),
 		})
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -850,6 +870,9 @@ func (a *app) mutatePortraitLocked(fn func(st *store.State, pt *portrait.Portrai
 	}
 	if err := portrait.Save(a.c.St.Dir, pt); err != nil {
 		return err
+	}
+	if err := portrait.RecordShadowSnapshot(a.c.St.Dir, pt, time.Now()); err != nil {
+		a.logf("portrait shadow snapshot not written: %v", err)
 	}
 	a.setPortrait(pt)
 	a.warmMemoryPoolAsync()

@@ -839,11 +839,13 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 		c.standaloneWithFlags(a, "beside an entry marked wrong", run, []string{mark})
 		return
 	}
+	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobal(a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: a.Type, Text: a.Text, Situation: a.Situation,
 		Choice: a.Choice, Rejected: a.Rejected, Why: a.Why, Exception: a.Exception, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
+		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt, Flags: []string{mark}}, run.ID)
 	if markedWrong(k) || k.Deleted { // the action says word for word what was marked wrong: it stands alone, marked
 		a = c.mutateEntryPtr(a)
 		a.Flags = appendFlag(a.Flags, mark)
@@ -892,12 +894,14 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 	if typ == "" {
 		typ = a.Type
 	}
+	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobal(a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
 		Choice: strings.TrimSpace(n.Choice), Rejected: strings.TrimSpace(n.Rejected), Why: strings.TrimSpace(n.Why),
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
 		Person: person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
-		Scopes: slices.Clone(a.Scopes), Impact: a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
+		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
+		Impact: a.Impact, OriginVersion: ConsolidatePrompt}, run.ID)
 	c.noteType(a.Facet, typ)
 	if n.Key != "" {
 		byKey[n.Key] = k.ID
@@ -984,7 +988,9 @@ func (c *Curator) noteActiveDays(day string) {
 	}
 	for _, e := range s.Entries {
 		if e.Grain == entry.Action && e.First <= day {
-			for _, o := range occurrences(e) {
+			// I-8 (Wave 3): era=history evidence days never enter the global
+			// active-day set, including on the non-streaming consolidation path.
+			for _, o := range HistoryFreeOccurrences(e) {
 				if o.day <= day {
 					add(o.day)
 				}
@@ -1057,6 +1063,38 @@ func expandTouchedWithAncestors(s *store.State, touched map[string]bool) map[str
 // classNeedsRecount reports whether recount(s, e) would modify any derived field on a class/abstract entry.
 // Computing this read-only avoids triggering CoW Entry clones for thousands of unchanged classes during settleAll.
 func classNeedsRecount(s *store.State, e *entry.Entry, t Tally) bool {
+	return classNeedsRecountWithMode(s, e, t, ApplicabilityMergeOff)
+}
+
+func classNeedsRecountWithMode(s *store.State, e *entry.Entry, t Tally, mode string) bool {
+	return classNeedsRecountWithShadow(s, e, t, mode, nil)
+}
+
+func classNeedsRecountWithShadow(s *store.State, e *entry.Entry, t Tally, mode string, shadowCol *curateShadowSettleCollector) bool {
+	var memberParties []ScopeParty
+	var scopes []entry.Scope
+	var defaulted bool
+	computedScopes := false
+	computeScopes := func() {
+		if computedScopes {
+			return
+		}
+		computedScopes = true
+		memberParties = make([]ScopeParty, 0, len(e.Members))
+		for _, id := range e.Members {
+			if m := s.Entries[id]; m != nil {
+				memberParties = append(memberParties, scopePartyOf(m))
+			}
+		}
+		scopes, defaulted = accumulateScopesForMode(mode, scopePartyOf(e), memberParties...)
+		if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+			scopedScopes, _ := accumulateScopesScoped(scopePartyOf(e), memberParties...)
+			shadowCol.recordClassScopeDiff(e.ID, scopes, scopedScopes)
+		}
+	}
+	if NormalizeApplicabilityMerge(mode) == ApplicabilityMergeShadow && shadowCol != nil {
+		computeScopes()
+	}
 	if e.Count != len(t.For) || e.Chances != len(t.For)+len(t.Against) {
 		return true
 	}
@@ -1076,13 +1114,8 @@ func classNeedsRecount(s *store.State, e *entry.Entry, t Tally) bool {
 	if len(days) > 0 && (e.First != days[0] || e.Last != days[len(days)-1]) {
 		return true
 	}
-	scopes := e.Scopes
-	for _, id := range e.Members {
-		if m := s.Entries[id]; m != nil {
-			scopes = unionScopes(scopes, m.Scopes)
-		}
-	}
-	if !slices.Equal(e.Scopes, scopes) {
+	computeScopes()
+	if !slices.Equal(e.Scopes, scopes) || e.ScopeDefaulted != defaulted {
 		return true
 	}
 	if e.Facet == entry.World && e.Predicate != "" && e.SingleSource != (len(refs) < 2) {
@@ -1100,7 +1133,17 @@ func (c *Curator) settleAll(today string, run *store.Run) {
 func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]bool) {
 	s := c.St.S
 	effectiveToday := maxDay(today, latestActiveDayOf(s))
+	mode := c.applicabilityMergeMode()
+	c.noteApplicabilityMergeCoercion(run)
 	ids := sortedKeys(s.Entries)
+	var shadowCol *curateShadowSettleCollector
+	if mode == ApplicabilityMergeShadow {
+		runID := ""
+		if run != nil {
+			runID = run.ID
+		}
+		shadowCol = newCurateShadowSettleCollector(runID)
+	}
 	for _, g := range []entry.Grain{entry.Action, entry.Class, entry.Abstract} {
 		for _, id := range ids {
 			if onlyIDs != nil && !onlyIDs[id] {
@@ -1110,19 +1153,33 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 			if e == nil || e.Grain != g || !e.Live() || e.Status == entry.Retired {
 				continue
 			}
+			// WP-1.4 settle_v2=on: core-slot state/event/plan entries are
+			// adjudicated by the pure settler in RunSettleV2 (after this
+			// consolidation), so the legacy frequency/dormancy promotion in
+			// thresholds.Settle must not also move their status. rule/trait and
+			// non-slot ordinary entries keep the path below; off/shadow are
+			// byte-for-byte the old behavior.
+			if SettleV2ManagesEntry(e, c.Cfg.SettleV2Mode()) {
+				run.Counts["settle_v2_legacy_promote_skipped"]++
+				continue
+			}
 			t := tally(s, e)
 			recounted := false
-			if g != entry.Action && classNeedsRecount(s, e, t) {
+			if g != entry.Action && classNeedsRecountWithShadow(s, e, t, mode, shadowCol) {
 				e = c.mutateEntry(id)
-				recount(s, e)
+				recountWithMode(s, e, mode)
 				t = tally(s, e)
 				recounted = true
 			}
-			d, ask := Settle(s, e, t, effectiveToday)
+			d, ask := SettleWithMode(s, e, t, effectiveToday, mode)
+			if mode == ApplicabilityMergeShadow && shadowCol != nil {
+				scopedDec, _ := settleScoped(s, e, t, effectiveToday)
+				shadowCol.recordThreshold(e, d, scopedDec)
+			}
 			if g == entry.Abstract && d.Status == entry.Stable && !abstractStable(s, e) {
 				d = Decision{entry.Candidate, "fewer than two stable member classes"}
 			}
-			if d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
+			if mode != ApplicabilityMergeOn && d.Status == entry.Stable && slices.Contains(e.Flags, flagImpactNone+basis(e)) && !userTouched(e) {
 				d = Decision{entry.Candidate, "no impact found by the weekly review"}
 			}
 			var patch *entry.EventPatch
@@ -1146,6 +1203,9 @@ func (c *Curator) settleSubset(today string, run *store.Run, onlyIDs map[string]
 				c.commitPatch(entry.EvStatus, e, "", "ask_dormant", run.ID, patch)
 			}
 		}
+	}
+	if mode == ApplicabilityMergeShadow {
+		c.flushShadowRun(run, shadowCol)
 	}
 }
 

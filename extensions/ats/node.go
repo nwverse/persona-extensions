@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,10 +37,12 @@ import (
 // Repositories outside the allowlist in the settings are refused here too, whatever the hub program asked for.
 
 const (
-	outputTailBytes   = 4 << 10
-	defaultAcceptTime = 10 * time.Minute
-	maxAcceptTime     = 60 * time.Minute
-	invalidRefMessage = "ref must be a branch, tag or commit"
+	outputTailBytes           = 4 << 10
+	defaultAcceptTime         = 10 * time.Minute
+	maxAcceptTime             = 60 * time.Minute
+	defaultModelsProbeTimeout = 1200 * time.Millisecond
+	maxModelsResponseBytes    = 2 << 20
+	invalidRefMessage         = "ref must be a branch, tag or commit"
 )
 
 var safeIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
@@ -46,6 +51,7 @@ var errInvalidRef = errors.New("invalid_ref: " + invalidRefMessage)
 type nodeWorker struct {
 	data                string
 	launcherSettingsDir string
+	modelsProbeTimeout  time.Duration
 	notify              func(event string, params any)
 
 	mu      sync.Mutex
@@ -58,10 +64,12 @@ type probeLauncherParams struct {
 }
 
 type probeLauncherResult struct {
-	Reachable bool   `json:"reachable"`
-	Endpoint  string `json:"endpoint,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Skipped   bool   `json:"skipped,omitempty"`
+	Reachable   bool     `json:"reachable"`
+	Endpoint    string   `json:"endpoint,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Skipped     bool     `json:"skipped,omitempty"`
+	Models      []string `json:"models,omitempty"`
+	ModelsKnown bool     `json:"models_known,omitempty"`
 }
 
 type prepareParams struct {
@@ -165,15 +173,20 @@ func (n *nodeWorker) probeLauncher(ctx context.Context, p probeLauncherParams) (
 	}
 	var settings struct {
 		Env struct {
-			AnthropicBaseURL string `json:"ANTHROPIC_BASE_URL"`
-			OpenAIBaseURL    string `json:"OPENAI_BASE_URL"`
+			AnthropicBaseURL   string `json:"ANTHROPIC_BASE_URL"`
+			OpenAIBaseURL      string `json:"OPENAI_BASE_URL"`
+			AnthropicAuthToken string `json:"ANTHROPIC_AUTH_TOKEN"`
+			AnthropicAPIKey    string `json:"ANTHROPIC_API_KEY"`
+			OpenAIAPIKey       string `json:"OPENAI_API_KEY"`
 		} `json:"env"`
 		BaseURL string `json:"base_url"`
 	}
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		return probeLauncherResult{}, fmt.Errorf("decode launcher settings: %w", err)
 	}
-	baseURL := cmp.Or(strings.TrimSpace(settings.Env.AnthropicBaseURL), strings.TrimSpace(settings.Env.OpenAIBaseURL), strings.TrimSpace(settings.BaseURL))
+	anthropicURL := strings.TrimSpace(settings.Env.AnthropicBaseURL)
+	openAIURL := strings.TrimSpace(settings.Env.OpenAIBaseURL)
+	baseURL := cmp.Or(anthropicURL, openAIURL, strings.TrimSpace(settings.BaseURL))
 	u, err := url.Parse(baseURL)
 	if err != nil {
 		return probeLauncherResult{}, errors.New("invalid launcher base URL")
@@ -202,7 +215,109 @@ func (n *nodeWorker) probeLauncher(ctx context.Context, p probeLauncherParams) (
 		return probeLauncherResult{Endpoint: addr, Error: err.Error()}, nil
 	}
 	_ = conn.Close()
-	return probeLauncherResult{Reachable: true, Endpoint: addr}, nil
+	res := probeLauncherResult{Reachable: true, Endpoint: addr}
+	if u.Scheme == "http" || u.Scheme == "https" {
+		authToken := strings.TrimSpace(settings.Env.AnthropicAuthToken)
+		apiKey := strings.TrimSpace(settings.Env.AnthropicAPIKey)
+		openAIKey := strings.TrimSpace(settings.Env.OpenAIAPIKey)
+		if anthropicURL == "" {
+			if openAIURL != "" {
+				authToken, apiKey = "", openAIKey
+			} else {
+				apiKey = cmp.Or(apiKey, openAIKey)
+			}
+		}
+		res.Models, res.ModelsKnown = n.probeLauncherModels(ctx, u, authToken, apiKey)
+	}
+	return res, nil
+}
+
+func (n *nodeWorker) probeLauncherModels(ctx context.Context, baseURL *url.URL, authToken, apiKey string) ([]string, bool) {
+	path := "v1/models"
+	if strings.HasSuffix(strings.TrimRight(baseURL.Path, "/"), "/v1") {
+		path = "models"
+	}
+	timeout := n.modelsProbeTimeout
+	if timeout <= 0 {
+		timeout = defaultModelsProbeTimeout
+	}
+	mctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(mctx, http.MethodGet, baseURL.JoinPath(path).String(), nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Accept", "application/json")
+	if authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+	if apiKey != "" {
+		req.Header.Set("x-api-key", apiKey)
+		if authToken == "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+	}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			// 探测凭据只发送给配置的网关。
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes+1))
+	if err != nil || len(body) > maxModelsResponseBytes {
+		return nil, false
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, false
+	}
+	seen := make(map[string]struct{}, len(payload.Data)+len(payload.Models))
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	for _, item := range payload.Data {
+		add(item.ID)
+	}
+	for _, rawItem := range payload.Models {
+		var s string
+		if json.Unmarshal(rawItem, &s) == nil {
+			add(s)
+			continue
+		}
+		var obj struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(rawItem, &obj) == nil {
+			add(obj.ID)
+		}
+	}
+	if len(seen) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out, true
 }
 
 func attemptKey(taskID string, attempt int) (string, error) {
@@ -357,10 +472,11 @@ func resolveCommit(ctx context.Context, repo, ref string) (string, error) {
 	if err != nil || strings.TrimSpace(remotes) == "" {
 		return "", fmt.Errorf("ref_not_found: %s names no commit in the repository", ref)
 	}
-	_, _ = git(ctx, repo, "fetch", "--all", "--prune", "--quiet")
+	_, fetchAllErr := git(ctx, repo, "fetch", "--all", "--prune", "--quiet")
 	if sha, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil && sha != "" {
 		return sha, nil
 	}
+	var targetedFetchErr error
 	if ref != "HEAD" {
 		// 禁用远端的引用映射，使定向 fetch 只记录 FETCH_HEAD。
 		if _, ferr := git(ctx, repo, "fetch", "--no-tags", "--quiet", "--refmap=", "origin", "--", ref); ferr == nil {
@@ -370,7 +486,15 @@ func resolveCommit(ctx context.Context, repo, ref string) (string, error) {
 			if sha, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"); err == nil && sha != "" {
 				return sha, nil
 			}
+		} else {
+			targetedFetchErr = ferr
 		}
+	}
+	if fetchAllErr != nil && targetedFetchErr != nil {
+		return "", fmt.Errorf("fetch_failed: %w", targetedFetchErr)
+	}
+	if fetchAllErr != nil && ref == "HEAD" {
+		return "", fmt.Errorf("fetch_failed: %w", fetchAllErr)
 	}
 	return "", fmt.Errorf("ref_not_found: %s names no commit in the repository", ref)
 }

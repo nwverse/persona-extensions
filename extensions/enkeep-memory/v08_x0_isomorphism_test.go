@@ -33,9 +33,9 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 	dir := t.TempDir()
 
 	quoteA := "Always verify database migrations on staging before promoting to production."
-	quoteB := "Keep weekly status briefs concise with explicit next owners."
+	quoteB := "Keep batches small and label each weekly jam lid by fruit."
 	quoteHot := "Never skip canary checks after schema changes."
-	quotePerson := "Alex Morgan coordinates the platform release calendar."
+	quotePerson := "Kappa Lumen coordinates the platform release calendar."
 	refA := entry.QuoteRefFor(quoteA)
 	refB := entry.QuoteRefFor(quoteB)
 	refHot := entry.QuoteRefFor(quoteHot)
@@ -59,9 +59,9 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 		},
 		ActiveDays: []string{"2026-06-01", "2026-06-03", "2026-06-05", "2026-06-08", "2026-06-11"},
 		Contacts: map[string]*entry.Contact{
-			"person:alex_morgan": {
-				Person:       "person:alex_morgan",
-				Name:         "Alex Morgan",
+			"person:kappa_lumen": {
+				Person:       "person:kappa_lumen",
+				Name:         "Kappa Lumen",
 				Score:        100,
 				PortraitTier: entry.PortraitTierFocus,
 				Ties:         map[string]int{"dm": 5},
@@ -93,8 +93,8 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 				Status:    entry.Stable,
 				First:     "2026-06-02",
 				Last:      "2026-06-07",
-				Text:      "Keep weekly status briefs concise with explicit next owners.",
-				Situation: "weekly status brief update",
+				Text:      "Keep batches small and label each weekly jam lid by fruit.",
+				Situation: "weekly jam batch labelling",
 				Count:     2,
 				Evidence: []entry.Evidence{
 					{Source: entry.SrcAssistant, Ref: "chats/c3", Day: "2026-06-02", Who: entry.WhoSelf, Authority: entry.AuthDirectSelfStatement, QuoteRef: refB},
@@ -108,7 +108,7 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 				Status:     entry.Stable,
 				First:      "2026-06-03",
 				Last:       "2026-06-06",
-				Text:       "Prefers decaf tea after late afternoon staging checkups.",
+				Text:       "Prefers watering ferns after late afternoon staging checkups.",
 				Object:     "staging",
 				Categories: []entry.Category{{Name: "health", By: "user"}},
 				Count:      1,
@@ -131,15 +131,15 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 					{Source: entry.SrcAssistant, Ref: "chats/c6", Day: "2026-06-04", Who: entry.WhoSelf, QuoteRef: refA},
 				},
 			},
-			"pe-syn-alex-05": {
-				ID:     "pe-syn-alex-05",
+			"pe-syn-kappa-05": {
+				ID:     "pe-syn-kappa-05",
 				Facet:  entry.People,
 				Type:   "role",
 				Status: entry.Stable,
 				First:  "2026-06-01",
 				Last:   "2026-06-08",
-				Person: "person:alex_morgan",
-				Text:   "Alex Morgan coordinates the platform release calendar.",
+				Person: "person:kappa_lumen",
+				Text:   "Kappa Lumen coordinates the platform release calendar.",
 				Count:  1,
 				Evidence: []entry.Evidence{
 					{Source: entry.SrcAssistant, Ref: "chats/c7", Day: "2026-06-08", Who: entry.WhoSelf, QuoteRef: refPerson},
@@ -238,12 +238,12 @@ func buildSyntheticX0Fixtures(t *testing.T) (statePath string, st *store.State, 
 	pt.GeneratedAt = "2026-06-08T12:00:00Z"
 	pt.Day = "2026-06-08"
 	pt.DataThrough = "2026-06-08"
-	pt.BioOverview = "Synthetic engineer focused on reliable deployments."
+	pt.BioOverview = "Synthetic gardener focused on reliable harvests."
 	if sec, ok := pt.Section(entry.PortraitDimGuardrails); ok {
 		sec.Claims = append(sec.Claims, portrait.PortraitClaim{
 			ID:          "pt-syn-guard-01",
 			Dimension:   entry.PortraitDimGuardrails,
-			Text:        "Prefers deterministic verification checklists over ad-hoc guesses.",
+			Text:        "Prefers labelled seed packets over unmarked paper bags.",
 			Status:      entry.PortraitStatusConfirmed,
 			UpdatedAt:   "2026-06-06",
 			EvidenceIDs: []string{"w-syn-deploy-01"},
@@ -472,11 +472,11 @@ func TestV08X0_RankAwareDeliveryMetrics(t *testing.T) {
 			StandingCovered: mkCov("r1"),
 		},
 		{
-			// Case 2: Layer 2A Triggered line 2 hit (r=1; 1/2 dynamic lines match).
-			CaseID:         "c2",
-			Facets:         []string{"interaction"},
-			TargetIDs:      []string{"r2"},
-			TriggeredLines: []map[string]bool{mkCov("noise-a"), mkCov("r2")},
+			// Case 2: Layer 2 Entity line 2 hit (r=1; 1/2 dynamic lines match).
+			CaseID:      "c2",
+			Facets:      []string{"interaction"},
+			TargetIDs:   []string{"r2"},
+			EntityLines: []map[string]bool{mkCov("noise-a"), mkCov("r2")},
 		},
 		{
 			// Case 3: Layer 2B Entity line 1 hit (r=1; 1/1 dynamic lines match).
@@ -624,202 +624,5 @@ func TestV08X0_DevRollingBuildAndZeroOverlap(t *testing.T) {
 		"-verify-only",
 	}); err == nil || !strings.Contains(err.Error(), "date-boundary violation") {
 		t.Fatalf("expected date-boundary violation, got: %v", err)
-	}
-}
-
-func TestV08X0_TriggerBoundaryCounterfactual(t *testing.T) {
-	// 1. Verify DNF matching semantics (All/Any/Anti, ASCII whole-word vs CJK substring, empty clause guard).
-	spec := TriggerSpec{
-		V:        1,
-		Priority: 800,
-		Clauses: []TriggerClauseSpec{
-			{All: []string{"deploy", "schema"}, Any: []string{"prod", "staging"}, Anti: []string{"dryrun"}},
-			{All: []string{"发布", "灰度"}},
-		},
-	}
-	if !evalTriggerSpec("Please deploy the schema update to staging now.", spec) {
-		t.Fatalf("expected ASCII All+Any clause to match")
-	}
-	if evalTriggerSpec("Please redeploy the schematic to staging now.", spec) {
-		t.Fatalf("ASCII whole-word match must reject substring match (redeploy/schematic)")
-	}
-	if evalTriggerSpec("Please deploy the schema update to staging as a dryrun.", spec) {
-		t.Fatalf("Anti term must suppress match")
-	}
-	if !evalTriggerSpec("本次发布先走灰度验证再全量。", spec) {
-		t.Fatalf("expected CJK substring clause to match")
-	}
-	if evalTriggerSpec("Anything here", TriggerSpec{Clauses: []TriggerClauseSpec{{Anti: []string{"never"}}}}) {
-		t.Fatalf("clause with no positive All/Any terms must never match")
-	}
-
-	// 2. Verify temporal split enforcement (split_day < rolling_earliest_day).
-	if _, err := evaluateTriggerBoundary(TriggerBoundaryInput{
-		SplitDay:           "2026-06-15",
-		RollingEarliestDay: "2026-06-15",
-	}); err == nil {
-		t.Fatalf("expected temporal split violation when split_day >= rolling_earliest_day")
-	}
-
-	// 3. Passing V8-P4 scenario with strict time split, R_trig=0.75, 0 false triggers, 0 basis mismatch.
-	basis1 := ComputeTriggerBasis(TriggerBasisFields{Text: "Run canary check before prod deploy", Object: "canary"})
-	basis2 := ComputeTriggerBasis(TriggerBasisFields{Text: "Attach benchmark diff to PR", Object: "benchmark"})
-	rules := []TriggerRuleSpec{
-		{
-			RuleID:    "rule-canary",
-			FirstSeen: "2026-06-01",
-			Rank:      900,
-			Order:     1,
-			Text:      "Run canary check before prod deploy.",
-			Triggers: TriggerSpec{
-				V:        1,
-				Priority: 900,
-				Basis:    basis1,
-				Clauses:  []TriggerClauseSpec{{All: []string{"deploy", "canary"}}},
-			},
-		},
-		{
-			RuleID:    "rule-bench",
-			FirstSeen: "2026-06-02",
-			Rank:      850,
-			Order:     2,
-			Text:      "Attach benchmark diff to PR.",
-			Triggers: TriggerSpec{
-				V:        1,
-				Priority: 850,
-				Basis:    basis2,
-				Clauses:  []TriggerClauseSpec{{All: []string{"benchmark", "pull"}}},
-			},
-		},
-		{
-			// Post-split rule (first_seen >= T) must be dropped automatically.
-			RuleID:    "rule-post-split",
-			FirstSeen: "2026-06-10",
-			Rank:      950,
-			Text:      "Post-split rule that must never be active.",
-			Triggers: TriggerSpec{
-				V:        1,
-				Priority: 950,
-				Clauses:  []TriggerClauseSpec{{All: []string{"rollback"}}},
-			},
-		},
-	}
-
-	turns := []TriggerUserTurn{
-		{ID: "pre-1", Day: "2026-06-05", Text: "Pre-split turn mentioning deploy canary should be ignored."},
-	}
-	for i := 0; i < 400; i++ {
-		turns = append(turns, TriggerUserTurn{
-			ID:   "turn-" + string(rune('a'+(i%26))) + "-" + time.Date(2026, 6, 11+(i%10), 0, 0, 0, 0, time.UTC).Format("02"),
-			Day:  "2026-06-12",
-			Text: "Routine discussion about documentation layout and build icons.",
-		})
-	}
-	incidents := []TriggerIncidentCase{
-		{ID: "inc-pre", Day: "2026-06-09", Text: "Pre-split incident ignored.", TargetRuleIDs: []string{"rule-canary"}},
-		{ID: "inc-1", Day: "2026-06-11", Text: "Ready to deploy with canary enabled.", TargetRuleIDs: []string{"rule-canary"}},
-		{ID: "inc-2", Day: "2026-06-12", Text: "Please run deploy after canary passes.", TargetRuleIDs: []string{"rule-canary"}},
-		{ID: "inc-3", Day: "2026-06-13", Text: "Opening pull request with benchmark numbers.", TargetRuleIDs: []string{"rule-bench"}},
-		{ID: "inc-4", Day: "2026-06-14", Text: "Need to perform a quick rollback now.", TargetRuleIDs: []string{"rule-post-split"}},
-	}
-
-	rep, err := evaluateTriggerBoundary(TriggerBoundaryInput{
-		SplitDay:           "2026-06-10",
-		RollingEarliestDay: "2026-06-11",
-		Rules:              rules,
-		Turns:              turns,
-		Incidents:          incidents,
-		ExpectedAsOfBasis:  map[string]string{"rule-canary": basis1, "rule-bench": basis2},
-		SampleNonIncident:  300,
-		Seed:               42,
-		CapItems:           5,
-	})
-	if err != nil {
-		t.Fatalf("evaluateTriggerBoundary: %v", err)
-	}
-	if rep.RulesDroppedPostSplit != 1 || rep.RulesActiveCount != 2 {
-		t.Fatalf("rule split counts: dropped=%d active=%d, want 1/2", rep.RulesDroppedPostSplit, rep.RulesActiveCount)
-	}
-	if rep.TurnsSkippedPreSplit != 1 || rep.IncidentsSkippedPre != 1 {
-		t.Fatalf("pre-split skip counts: turns=%d inc=%d, want 1/1", rep.TurnsSkippedPreSplit, rep.IncidentsSkippedPre)
-	}
-	if rep.NonIncidentTurnsSampled != 300 {
-		t.Fatalf("sampled non-incident turns = %d, want 300", rep.NonIncidentTurnsSampled)
-	}
-	if !almostEqual(rep.RTrig, 0.75, 1e-9) || !almostEqual(rep.RTrigCompiledOnly, 1.0, 1e-9) {
-		t.Fatalf("R_trig = %.4f (compiled=%.4f), want 0.75 / 1.00", rep.RTrig, rep.RTrigCompiledOnly)
-	}
-	if rep.FalseTriggerMedian != 0 || rep.FalseTriggerP95 != 0 || rep.OverCapTurns != 0 || rep.BasisMismatchRate != 0 {
-		t.Fatalf("expected zero false-trigger / over-cap / basis-mismatch: %+v", rep)
-	}
-	if !rep.GatePass {
-		t.Fatalf("expected GatePass=true, got checks=%+v", rep.GateChecks)
-	}
-
-	// 4. Basis mismatch > 20% + noisy over-cap rules must fail V8-P4 gates.
-	noisyRules := make([]TriggerRuleSpec, 7)
-	for i := range noisyRules {
-		noisyRules[i] = TriggerRuleSpec{
-			RuleID:    "noisy-" + string(rune('a'+i)),
-			FirstSeen: "2026-06-01",
-			Rank:      800,
-			Triggers: TriggerSpec{
-				V:        1,
-				Priority: 800,
-				Basis:    "stale-basis-hash",
-				Clauses:  []TriggerClauseSpec{{All: []string{"documentation"}}},
-			},
-		}
-	}
-	noisyRep, err := evaluateTriggerBoundary(TriggerBoundaryInput{
-		SplitDay:          "2026-06-10",
-		Rules:             noisyRules,
-		Turns:             turns,
-		Incidents:         incidents,
-		ExpectedAsOfBasis: map[string]string{"noisy-a": basis1, "noisy-b": basis2},
-		CapItems:          5,
-	})
-	if err != nil {
-		t.Fatalf("noisy evaluateTriggerBoundary: %v", err)
-	}
-	if noisyRep.GatePass ||
-		noisyRep.GateChecks["false_trigger_p95_le_1pct"] ||
-		noisyRep.GateChecks["section_p95_le_cap"] ||
-		noisyRep.GateChecks["over_cap_rate_le_5pct"] ||
-		noisyRep.GateChecks["basis_mismatch_le_20pct"] {
-		t.Fatalf("expected noisy+stale run to fail V8-P4 checks, got: %+v", noisyRep.GateChecks)
-	}
-	if noisyRep.SectionLenP95 != 7 || noisyRep.OverCapTurnRate != 1.0 || noisyRep.BasisMismatchRate != 1.0 {
-		t.Fatalf("unexpected noisy metrics: p95=%.2f over_cap=%.2f basis_mismatch=%.2f",
-			noisyRep.SectionLenP95, noisyRep.OverCapTurnRate, noisyRep.BasisMismatchRate)
-	}
-
-	// 5. Baseline zero-trigger dry-run mode over state.json + quotes-v3.jsonl (pre-X3 readiness).
-	statePath, _, _, _, _ := buildSyntheticX0Fixtures(t)
-	outFile := filepath.Join(t.TempDir(), "baseline-boundary.json")
-	if err := hardevalTriggerBoundary([]string{
-		"-split-day", "2026-06-05",
-		"-state", statePath,
-		"-out", outFile,
-	}); err != nil {
-		t.Fatalf("baseline dry-run trigger-boundary failed: %v", err)
-	}
-	rawBase, err := os.ReadFile(outFile)
-	if err != nil {
-		t.Fatalf("read baseline report: %v", err)
-	}
-	var baseRep TriggerBoundaryReport
-	if err := json.Unmarshal(rawBase, &baseRep); err != nil {
-		t.Fatalf("parse baseline report: %v", err)
-	}
-	if !baseRep.BaselineZeroTriggerMode || baseRep.PostSplitTurns == 0 || baseRep.GatePass {
-		t.Fatalf("unexpected baseline dry-run report: %+v", baseRep)
-	}
-	if err := hardevalTriggerBoundary([]string{
-		"-split-day", "2026-06-05",
-		"-state", statePath,
-		"-enforce-gate",
-	}); err == nil {
-		t.Fatalf("expected -enforce-gate to fail in baseline zero-trigger mode")
 	}
 }

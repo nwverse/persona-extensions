@@ -1,0 +1,439 @@
+package history
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+)
+
+// Synthetic executor tests. No real names, hosts or data.
+// The KBReader double is the package's shared fakeKB (fake_kb_test.go).
+
+type fakeCaller struct {
+	calls        atomic.Int32
+	inFlight     atomic.Int32
+	maxInFlight  atomic.Int32
+	mu           sync.Mutex
+	answer       string
+	err          error
+	block        chan struct{}
+	failIfCalled bool
+	reqs         []ContractRequest
+}
+
+func (c *fakeCaller) CallContract(ctx context.Context, req ContractRequest) (string, error) {
+	if c.failIfCalled {
+		c.calls.Add(1)
+		return "", errors.New("model must not be called during archive replay")
+	}
+	c.calls.Add(1)
+	cur := c.inFlight.Add(1)
+	for {
+		max := c.maxInFlight.Load()
+		if cur <= max || c.maxInFlight.CompareAndSwap(max, cur) {
+			break
+		}
+	}
+	defer c.inFlight.Add(-1)
+	c.mu.Lock()
+	c.reqs = append(c.reqs, req)
+	c.mu.Unlock()
+	if c.block != nil {
+		select {
+		case <-c.block:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if c.err != nil {
+		return "", c.err
+	}
+	return c.answer, nil
+}
+
+type memorySink struct {
+	mu      sync.Mutex
+	commits []*UnitProjection
+	modes   []RunMode
+}
+
+func (s *memorySink) CommitHistoryUnit(_ context.Context, p *UnitProjection, mode RunMode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commits = append(s.commits, p)
+	s.modes = append(s.modes, mode)
+	return nil
+}
+
+func (s *memorySink) snapshot() []*UnitProjection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*UnitProjection, len(s.commits))
+	copy(out, s.commits)
+	return out
+}
+
+const synthEduAnswer = `{
+  "summary": [],
+  "observations": [
+    {
+      "facet": "persona",
+      "type": "education",
+      "text": "The synthetic owner has a degree in Computer Science from a synthetic university, graduated in 2012.",
+      "domain": "life",
+      "kind": "state",
+      "vt": {"f": "2012", "p": "year", "b": "event"},
+      "ctx": "real",
+      "chg": false,
+      "unc": false,
+      "impact": {"moment": "kb_lookup", "action": "answer education history with coordinates", "object": "education"},
+      "evidence": [{"n": 1, "quote": "I have a degree in Computer Science and graduated in 2012.", "speaker": "Me"}]
+    }
+  ]
+}`
+
+func setupExecutorStore(t *testing.T, n int) (*Store, *fakeKB, *TypedQueue, []QueueItem) {
+	t.Helper()
+	hs, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open history store: %v", err)
+	}
+	kb := newFakeKB()
+	q := hs.TypedQueue()
+	items := make([]QueueItem, 0, n)
+	for i := 0; i < n; i++ {
+		day := fmt.Sprintf("%04d-%02d-01", 2010+i, (i%12)+1)
+		chat := fmt.Sprintf("synth-chat-%d", i+1)
+		fp := fmt.Sprintf("fp-%d", i+1)
+		kb.addDay(chat, day, []string{"09:00 Me: synthetic milestone line about work and study."}, "")
+		it := QueueItem{Chat: chat, Day: day, Fingerprint: fp, Era: EraHistory, Batch: "unit-test"}
+		if _, err := q.EnqueueIfNew(it); err != nil {
+			t.Fatalf("enqueue %s: %v", chat, err)
+		}
+		items = append(items, it)
+	}
+	return hs, kb, q, items
+}
+
+func fixedClock() func() time.Time {
+	fixed := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	return func() time.Time { return fixed }
+}
+
+// TestRunExecutePilotEndToEnd drives the full pilot pipeline with a fake model:
+// queue consumption, contract call, monthly archive, era stamping, shared
+// settlement (stable empty fill with history mark), done marker, sink commit
+// and queue Ack.
+func TestRunExecutePilotEndToEnd(t *testing.T) {
+	hs, kb, q, items := setupExecutorStore(t, 2)
+	kb.addDay(items[0].Chat, items[0].Day, []string{"09:00 Me: I have a degree in Computer Science and graduated in 2012."}, "")
+	kb.addDay(items[1].Chat, items[1].Day, []string{"10:00 Me: I started a new job after graduation in 2013."}, "")
+
+	caller := &fakeCaller{answer: synthEduAnswer}
+	sink := &memorySink{}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Now = fixedClock()
+	cfg.Model = caller
+	cfg.Sink = sink
+	cfg.MaxUnitsPerRun = 10
+	cfg.MemorySample = func() int64 { return 100 }
+
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatalf("RunExecute: %v", err)
+	}
+	if rep.ModelCalls != 2 {
+		t.Errorf("model calls = %d, want 2", rep.ModelCalls)
+	}
+	if rep.Processed != 2 || rep.Acked != 2 {
+		t.Errorf("processed=%d acked=%d, want 2/2 (report=%+v)", rep.Processed, rep.Acked, rep)
+	}
+	if rep.Yielded {
+		t.Errorf("unexpected yield: %s", rep.YieldReason)
+	}
+	if caller.calls.Load() != 2 {
+		t.Errorf("caller invocations = %d", caller.calls.Load())
+	}
+	// The production adapter must hand the exact WP-1.3 prompt/schema.
+	caller.mu.Lock()
+	if len(caller.reqs) != 2 || caller.reqs[0].System == "" || string(caller.reqs[0].Schema) == "" {
+		t.Fatalf("contract requests missing prompt/schema: %+v", caller.reqs)
+	}
+	if caller.reqs[0].Step != "daily" {
+		t.Errorf("contract step = %q, want daily", caller.reqs[0].Step)
+	}
+	caller.mu.Unlock()
+
+	commits := sink.snapshot()
+	if len(commits) != 2 {
+		t.Fatalf("sink commits = %d, want 2", len(commits))
+	}
+	for i, p := range commits {
+		if len(p.Entries) != 1 {
+			t.Fatalf("commit %d entries = %d", i, len(p.Entries))
+		}
+		e := p.Entries[0]
+		if len(e.Evidence) != 1 || e.Evidence[0].Era != entry.EraHistory {
+			t.Fatalf("entry %s evidence not era-stamped: %+v", e.ID, e.Evidence)
+		}
+		if e.Kind != entry.KindState || e.Vt == nil || e.Vt.F != "2012" {
+			t.Fatalf("envelope not projected: kind=%q vt=%+v", e.Kind, e.Vt)
+		}
+		if len(p.SlotResults) != 1 || p.SlotResults[0].Slot != "self|edu.highest" {
+			t.Fatalf("slot results = %+v", p.SlotResults)
+		}
+		d := p.SlotResults[0].Decision
+		if len(d.Current) != 1 {
+			t.Fatalf("stable empty slot current = %+v", d.Current)
+		}
+		cv := d.Current[0]
+		if cv.Era != entry.EraHistory || !cv.Confirmed {
+			t.Errorf("history stable fill not marked/confirmed: %+v", cv)
+		}
+	}
+
+	arch, err := hs.RawArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	months, err := arch.Months()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(months) != 2 {
+		t.Errorf("archive months = %v, want two months", months)
+	}
+	if n, _ := hs.ExtractDone().Count(); n != 2 {
+		t.Errorf("extract-done keys = %d, want 2", n)
+	}
+	if pc, _ := q.PendingCount(); pc != 0 {
+		t.Errorf("queue pending after pilot = %d, want 0", pc)
+	}
+}
+
+// TestRunExecuteReusesArchiveZeroModel verifies the zero-model replay loop:
+// after a pilot run, re-queuing the same units and running again replays the
+// archived answers (no model calls), reproduces the same deterministic entry
+// ids and commits again.
+func TestRunExecuteReusesArchiveZeroModel(t *testing.T) {
+	hs, kb, q, items := setupExecutorStore(t, 2)
+	caller := &fakeCaller{answer: synthEduAnswer}
+	sink1 := &memorySink{}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Now = fixedClock()
+	cfg.Model = caller
+	cfg.Sink = sink1
+	cfg.MaxUnitsPerRun = 10
+	cfg.MemorySample = func() int64 { return 100 }
+	if _, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg}); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	firstIDs := map[string]bool{}
+	for _, p := range sink1.snapshot() {
+		firstIDs[p.Entries[0].ID] = true
+	}
+
+	// Re-enqueue the same identities (as a later discovery/apply cycle would).
+	for _, it := range items {
+		if _, err := q.EnqueueIfNew(it); err != nil {
+			t.Fatalf("re-enqueue: %v", err)
+		}
+	}
+	replayCaller := &fakeCaller{failIfCalled: true}
+	sink2 := &memorySink{}
+	cfg2 := cfg
+	cfg2.Model = replayCaller
+	cfg2.Sink = sink2
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg2})
+	if err != nil {
+		t.Fatalf("replay run: %v", err)
+	}
+	if rep.ModelCalls != 0 || rep.Replayed != 2 {
+		t.Fatalf("replay report model=%d replayed=%d, want 0/2", rep.ModelCalls, rep.Replayed)
+	}
+	if replayCaller.calls.Load() != 0 {
+		t.Fatalf("replay invoked the model %d times", replayCaller.calls.Load())
+	}
+	commits := sink2.snapshot()
+	if len(commits) != 2 {
+		t.Fatalf("replay commits = %d", len(commits))
+	}
+	for _, p := range commits {
+		if !firstIDs[p.Entries[0].ID] {
+			t.Errorf("replay produced new entry id %s (determinism broken)", p.Entries[0].ID)
+		}
+	}
+	if pc, _ := q.PendingCount(); pc != 0 {
+		t.Errorf("queue pending after replay = %d", pc)
+	}
+}
+
+// TestRunExecuteMemoryYieldBeforeRun verifies the >240 MiB pre-run yield.
+func TestRunExecuteMemoryYieldBeforeRun(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 2)
+	caller := &fakeCaller{answer: `{"observations":[]}`}
+	sink := &memorySink{}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.Model = caller
+	cfg.Sink = sink
+	cfg.MemorySample = func() int64 { return 250 }
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Yielded || rep.YieldReason != "memory_pressure" {
+		t.Fatalf("expected memory yield, got yielded=%v reason=%q", rep.Yielded, rep.YieldReason)
+	}
+	if rep.ModelCalls != 0 || caller.calls.Load() != 0 {
+		t.Fatal("yielded run must not call the model")
+	}
+	if pc, _ := q.PendingCount(); pc != 2 {
+		t.Fatalf("yielded run must leave items pending, got %d", pc)
+	}
+}
+
+// TestRunExecuteDailyYieldSignalPerUnit verifies the seamless daily-lane
+// yield: the pre-run check passes, the first unit completes, the per-unit
+// signal stops the round and the remaining items stay pending.
+func TestRunExecuteDailyYieldSignalPerUnit(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 3)
+	var yc atomic.Int32
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModePilot
+	cfg.MaxConcurrency = 1
+	cfg.MaxUnitsPerRun = 10
+	cfg.Model = &fakeCaller{answer: `{"observations":[]}`}
+	cfg.Sink = &memorySink{}
+	cfg.MemorySample = func() int64 { return 100 }
+	cfg.YieldCheck = func(context.Context) (bool, string) {
+		if yc.Add(1) >= 3 {
+			return true, "daily_run_active"
+		}
+		return false, ""
+	}
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Yielded {
+		t.Fatal("expected the daily yield signal to stop the round")
+	}
+	if rep.Acked != 1 {
+		t.Errorf("acked = %d, want exactly 1 before the yield", rep.Acked)
+	}
+	if pc, _ := q.PendingCount(); pc != 2 {
+		t.Errorf("pending = %d, want 2 (yielded/unstarted items remain)", pc)
+	}
+}
+
+// TestRunExecuteWindowDefer verifies the low-peak window gate.
+func TestRunExecuteWindowDefer(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 2)
+	caller := &fakeCaller{answer: `{"observations":[]}`}
+	cfg := DefaultExecConfig()
+	cfg.Model = caller
+	cfg.MemorySample = func() int64 { return 100 }
+	cfg.InWindow = func(time.Time) bool { return false }
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.DeferredWindow || rep.Planned != 0 {
+		t.Fatalf("expected window defer, report=%+v", rep)
+	}
+	if caller.calls.Load() != 0 {
+		t.Fatal("deferred run must not call the model")
+	}
+	if pc, _ := q.PendingCount(); pc != 2 {
+		t.Fatalf("deferred run must leave queue intact, pending=%d", pc)
+	}
+}
+
+// TestRunExecuteConcurrencyCap drives six units through a blocking fake model
+// and asserts the lane never has more than MaxConcurrency (2) in flight.
+func TestRunExecuteConcurrencyCap(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 6)
+	block := make(chan struct{})
+	caller := &fakeCaller{answer: `{"observations":[]}`, block: block}
+	cfg := DefaultExecConfig()
+	cfg.Mode = ModeShadow
+	cfg.MaxConcurrency = 2
+	cfg.MaxRPM = 8
+	cfg.Model = caller
+	cfg.MemorySample = func() int64 { return 100 }
+
+	done := make(chan *ExecReport, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		done <- rep
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if caller.maxInFlight.Load() >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := caller.maxInFlight.Load(); got != 2 {
+		close(block)
+		t.Fatalf("peak in-flight model calls = %d, want exactly 2", got)
+	}
+	close(block)
+	select {
+	case rep := <-done:
+		if rep.ModelCalls != 6 {
+			t.Fatalf("model calls = %d, want 6", rep.ModelCalls)
+		}
+		if rep.Shadow != 6 {
+			t.Fatalf("shadow outcomes = %d, want 6", rep.Shadow)
+		}
+	case err := <-errCh:
+		t.Fatalf("RunExecute: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("executor run hung")
+	}
+}
+
+// TestRunExecuteSkipsNonHistoryQueueItems verifies the executor only consumes
+// queue items stamped era=history.
+func TestRunExecuteSkipsNonHistoryQueueItems(t *testing.T) {
+	hs, kb, q, _ := setupExecutorStore(t, 1)
+	if _, err := q.EnqueueIfNew(QueueItem{Chat: "synth-current", Day: "2026-11-01", Fingerprint: "fp-cur", Era: EraCurrent}); err != nil {
+		t.Fatal(err)
+	}
+	caller := &fakeCaller{answer: `{"observations":[]}`}
+	cfg := DefaultExecConfig()
+	cfg.Model = caller
+	cfg.MemorySample = func() int64 { return 100 }
+	rep, err := RunExecute(context.Background(), ExecDeps{Store: hs, KB: kb, Queue: q, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.BaselineHistoryItems != 1 || rep.Planned != 1 {
+		t.Fatalf("history baseline/planned = %d/%d, want 1/1", rep.BaselineHistoryItems, rep.Planned)
+	}
+	// The current-era item must remain pending alongside the processed history one.
+	pending, _ := q.Pending()
+	chats := map[string]bool{}
+	for _, it := range pending {
+		chats[it.Chat] = true
+	}
+	if !chats["synth-current"] {
+		t.Fatalf("current-era item must not be consumed: %+v", pending)
+	}
+}

@@ -639,6 +639,10 @@
         "tag": {
           "type": "string"
         },
+        "project": {
+          "type": "string",
+          "description": "Optional project name for extension memory recall filtering and boosting in decisions_query; ignored by ledger-only listing."
+        },
         "type": {
           "type": "string",
           "enum": [

@@ -32,14 +32,14 @@ func TestMigrateV04Phase1LowConfidenceAndLegalIDFalsePositives(t *testing.T) {
 	ev := []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/x", Day: "2026-09-21", Who: entry.WhoSelf, Quote: "q"}}
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"u-low": {ID: "u-low", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.Behavior, Evidence: ev,
-			Text: "用户在拒绝一个面试后遭到对方告状，感到烦躁，并自我回顾读博的时间。", Flags: []string{entry.FlagLowConfidence, "standalone"},
+			Text: "用户在谢绝一批苹果订单后遭到对方告状，并回头翻看了今年果园的采摘时间。", Flags: []string{entry.FlagLowConfidence, "standalone"},
 			Leverage: &entry.Leverage{Reach: entry.ReachOneOff}, Categories: model(entry.CatEmotion, entry.CatLegalID)},
 		"u-self": {ID: "u-self", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.SelfReport, Evidence: ev,
-			Text: "用户最近在准备一次分享", Flags: []string{entry.FlagLowConfidence}},
+			Text: "用户最近在准备一次果酱市集", Flags: []string{entry.FlagLowConfidence}},
 		"u-twice": {ID: "u-twice", Facet: entry.Persona, Status: entry.Stable, Count: 3, Origin: entry.Behavior, Evidence: ev,
-			Text: "用户以凌晨为清醒窗口", Flags: []string{entry.FlagLowConfidence}},
+			Text: "用户以凌晨为喂鱼时段", Flags: []string{entry.FlagLowConfidence}},
 		"p-visa": {ID: "p-visa", Facet: entry.People, Person: "person:x", Part: entry.PartFact, Status: entry.Stable, Count: 1,
-			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的备用账号用 Google Play 付款，绑的是国内 visa 卡。",
+			Origin: entry.Behavior, Evidence: ev, Text: "user-x 的备用账号用合成应用商店付款，绑的是国内 visa 卡。",
 			Categories: model(entry.CatLegalID)},
 		"u-visa": {ID: "u-visa", Facet: entry.Persona, Status: entry.Stable, Count: 1, Origin: entry.Behavior, Evidence: ev,
 			Text: "样例人物的签证仍在有效期内，出行安排要等 H1B 结果。", Categories: model(entry.CatLegalID)},

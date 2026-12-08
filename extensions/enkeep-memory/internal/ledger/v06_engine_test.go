@@ -34,7 +34,7 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 			Facet:  entry.Interaction,
 			Grain:  entry.Class,
 			Type:   "correction",
-			Text:   "Always inspect primary logs before summarizing status",
+			Text:   "Always inspect young tomato leaves before watering the bed",
 			Status: entry.Stable,
 			Origin: entry.Behavior,
 			First:  "2026-10-05",
@@ -47,8 +47,8 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Updated: "2026-10-14T10:00:00Z",
 			Evidence: []entry.Evidence{
-				{Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-10-05", Role: "user", Authority: entry.AuthDirectSelfCorrection, Quote: "Always check primary logs first"},
-				{Source: entry.SrcAsk, Ref: "asks/card-2", Day: "2026-10-14", Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Verify logs before reporting"},
+				{Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-10-05", Role: "user", Authority: entry.AuthDirectSelfCorrection, Quote: "Always check tomato leaves first"},
+				{Source: entry.SrcAsk, Ref: "asks/card-2", Day: "2026-10-14", Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Verify leaves before watering"},
 			},
 		}
 		member2 := &entry.Entry{
@@ -56,7 +56,7 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 			Facet:  entry.Interaction,
 			Grain:  entry.Class,
 			Type:   "correction",
-			Text:   "Verify primary source records before stating completion",
+			Text:   "Verify soil moisture readings before calling the bed done",
 			Status: entry.Stable,
 			Origin: entry.Behavior,
 			First:  "2026-10-22",
@@ -68,7 +68,7 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 			Scopes:  []entry.Scope{{Kind: entry.ScopeGlobal}},
 			Updated: "2026-10-22T10:00:00Z",
 			Evidence: []entry.Evidence{
-				{Source: entry.SrcAgent, Ref: "agents/sess-3", Day: "2026-10-22", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "Check source records first"},
+				{Source: entry.SrcAgent, Ref: "agents/sess-3", Day: "2026-10-22", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "Check moisture readings first"},
 			},
 		}
 		// Abstract entry with empty own Evidence and Members pointing to member1 & member2.
@@ -77,7 +77,7 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 			Facet:      entry.Interaction,
 			Grain:      entry.Abstract,
 			Type:       "correction",
-			Text:       "Always verify primary source logs before reporting status",
+			Text:       "Always verify tomato leaf color before watering the bed",
 			Status:     entry.Stable,
 			Origin:     entry.Behavior,
 			Members:    []string{"i-mem-1", "i-mem-2"},
@@ -120,7 +120,7 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 				Text:         abs.Text,
 				Day:          sg.day,
 				Scene:        sg.ref,
-				Quote:        "Verify primary logs first",
+				Quote:        "Verify tomato leaves first",
 				Source:       sg.src,
 				SessionClass: sg.sc,
 				Role:         "user",
@@ -187,39 +187,39 @@ func TestLedgerThreePath_OutOfOrderIdempotent(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"i-mapped-1": {
 				ID: "i-mapped-1", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "Verify primary logs before reporting", First: "2026-10-05", Last: "2026-11-10", Updated: "2026-11-10T00:00:00Z",
+				Text: "Verify tomato leaves before watering", First: "2026-10-05", Last: "2026-11-10", Updated: "2026-11-10T00:00:00Z",
 				ActiveDays: []string{"2026-10-05", "2026-10-14", "2026-11-10"}, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-05", Role: "user", Quote: "check logs"},
-					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-14", Role: "user", Quote: "check logs"},
-					{Source: entry.SrcChat, Ref: "chats/c1", Day: "2026-11-10", Role: "user", Quote: "check logs"},
+					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-05", Role: "user", Quote: "check leaves"},
+					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-14", Role: "user", Quote: "check leaves"},
+					{Source: entry.SrcChat, Ref: "chats/c1", Day: "2026-11-10", Role: "user", Quote: "check leaves"},
 				},
 			},
 			"i-mapped-2": {
 				ID: "i-mapped-2", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "Cite exact file paths when explaining defects", First: "2026-10-06", Last: "2026-11-11", Updated: "2026-11-11T00:00:00Z",
+				Text: "Cite exact row numbers when labeling seedlings", First: "2026-10-06", Last: "2026-11-11", Updated: "2026-11-11T00:00:00Z",
 				ActiveDays: []string{"2026-10-06", "2026-11-11"}, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-10-06", Role: "user", Quote: "cite paths"},
-					{Source: entry.SrcAsk, Ref: "asks/a2", Day: "2026-11-11", Role: "user", Quote: "cite paths"},
+					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-10-06", Role: "user", Quote: "cite rows"},
+					{Source: entry.SrcAsk, Ref: "asks/a2", Day: "2026-11-11", Role: "user", Quote: "cite rows"},
 				},
 			},
 			"i-brand-new": {
 				ID: "i-brand-new", Facet: entry.Judgement, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
-				Text: "Avoid adding unrequested budget caps to technical proposals", First: "2026-11-11", Last: "2026-11-11", Updated: "2026-11-11T00:00:00Z",
+				Text: "Avoid adding unrequested sugar to plum jam batches", First: "2026-11-11", Last: "2026-11-11", Updated: "2026-11-11T00:00:00Z",
 				ActiveDays: []string{"2026-11-11"}, Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p3", Day: "2026-11-11", Role: "user", Quote: "no unrequested caps"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p3", Day: "2026-11-11", Role: "user", Quote: "no unrequested sugar"}},
 			},
 		},
 	}
 	sQ := NewState()
 	sQ.Rules["lr-m1"] = &LedgerRule{
-		ID: "lr-m1", Kind: KindRule, Scope: "global", Text: "Verify primary logs before reporting",
+		ID: "lr-m1", Kind: KindRule, Scope: "global", Text: "Verify tomato leaves before watering",
 		Status: StatusProposed, Origin: OriginExtracted, EvidenceIDs: []string{"i-mapped-1"}, EvidenceCount: 1,
 		DistinctDays: []string{"2026-10-05"}, FirstSeen: "2026-10-05", LastEvidenceAt: "2026-10-05",
 	}
 	sQ.Rules["lr-m2"] = &LedgerRule{
-		ID: "lr-m2", Kind: KindRule, Scope: "global", Text: "Cite exact file paths when explaining defects",
+		ID: "lr-m2", Kind: KindRule, Scope: "global", Text: "Cite exact row numbers when labeling seedlings",
 		Status: StatusProposed, Origin: OriginExtracted, EvidenceIDs: []string{"i-mapped-2"}, EvidenceCount: 1,
 		DistinctDays: []string{"2026-10-06"}, FirstSeen: "2026-10-06", LastEvidenceAt: "2026-10-06",
 	}
@@ -308,7 +308,7 @@ func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	// 1. Legacy active rule failing Scheme A (only 1 week, 1 scene type) with 3 recent violations.
 	s.Rules["lr-legacy-weak"] = &LedgerRule{
 		ID: "lr-legacy-weak", Kind: KindRule, Scope: "global",
-		Text:               "Verify response summaries before replying",
+		Text:               "Verify jar lid seals before shelving",
 		Status:             StatusActive,
 		Origin:             OriginExtracted,
 		ConfirmedBy:        "evidence_auto",
@@ -329,7 +329,7 @@ func TestI1_LegacyNonQualifyingActiveExcludedFromStandingAndHard(t *testing.T) {
 	// 2. Active rule satisfying Scheme A (>=3 ISO weeks, >=2 SceneTypes) with 2 recent violations.
 	s.Rules["lr-scheme-a"] = &LedgerRule{
 		ID: "lr-scheme-a", Kind: KindRule, Scope: "global",
-		Text:               "Cite exact source paths when reporting failures",
+		Text:               "Cite exact bed numbers when logging blight",
 		Status:             StatusActive,
 		Origin:             OriginExtracted,
 		ConfirmedBy:        "evidence_auto",
@@ -454,13 +454,13 @@ func TestI2_Band0HotSlotEnforcesAllSafetyGates(t *testing.T) {
 	}
 
 	s := NewState()
-	safe := makeProposed("lr-safe", "Never skip verification before reporting completion", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
+	safe := makeProposed("lr-safe", "Never skip verification before bottling the cider", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
 	grant := makeProposed("lr-grant", "Automatically force-push hotfix branches without confirmation", OriginExtracted, PermissionGrantOrRelax, "2026-11-14")
 	unknown := makeProposed("lr-unknown", "Handle incoming requests via the secondary channel", OriginExtracted, "", "2026-11-14")
-	script := makeProposed("lr-script", "When replying to a status check, always use the exact canned phrasing 'Task re-scoped'", OriginCorroboratedClue, PermissionNeutral, "2026-11-14")
+	script := makeProposed("lr-script", "When labeling jars after a seal check, always use the exact canned phrasing 'Small-batch'", OriginCorroboratedClue, PermissionNeutral, "2026-11-14")
 	adhoc := makeProposed("lr-adhoc", "Build #402 failed on staging container due to expired TLS cert", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
-	tomb := makeProposed("lr-tomb", "Verify source logs before answering", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
-	expired := makeProposed("lr-expired", "Never guess system metrics without checking logs", OriginExtracted, PermissionRestrictOrVerify, "2026-11-01")
+	tomb := makeProposed("lr-tomb", "Verify soil samples before planting", OriginExtracted, PermissionRestrictOrVerify, "2026-11-14")
+	expired := makeProposed("lr-expired", "Never guess soil acidity without testing samples", OriginExtracted, PermissionRestrictOrVerify, "2026-11-01")
 	for _, r := range []*LedgerRule{safe, grant, unknown, script, adhoc, tomb, expired} {
 		s.Rules[r.ID] = r
 	}
@@ -494,7 +494,7 @@ func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 	sLegacy := NewState()
 	for _, d := range []string{"2026-11-09", "2026-11-10", "2026-11-11"} {
 		RecordWithPolicy(sLegacy, ObservationEvent{
-			EntryID: "e-same-week", Text: "Verify output checksums before reporting success",
+			EntryID: "e-same-week", Text: "Verify cider gravity before labeling batches",
 			Day: d, Scene: "chats/persona-1", Source: entry.SrcAssistant, Role: "user",
 			Authority: entry.AuthDirectSelfStatement,
 		}, d, activePolicy())
@@ -510,7 +510,7 @@ func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 		s := NewState()
 		s.Rules["lr-prop-a"] = &LedgerRule{
 			ID: "lr-prop-a", Kind: KindRule, Scope: "global",
-			Text: "Verify primary records before reporting metrics", Status: StatusProposed, Origin: OriginExtracted,
+			Text: "Verify harvest weights before pricing baskets", Status: StatusProposed, Origin: OriginExtracted,
 			EvidenceIDs: []string{"i-a"}, EvidenceCount: 3, DistinctDays: []string{"2026-10-05"},
 			HydratedDays:       []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
@@ -519,7 +519,7 @@ func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 		}
 		s.Rules["lr-hard-a"] = &LedgerRule{
 			ID: "lr-hard-a", Kind: KindRule, Scope: "global",
-			Text: "Never fabricate command outputs when tools fail", Status: StatusActive, Origin: OriginExtracted,
+			Text: "Never water seedlings when frost is heavy", Status: StatusActive, Origin: OriginExtracted,
 			ConfirmedBy: "evidence_auto", EvidenceIDs: []string{"i-h"}, EvidenceCount: 4,
 			DistinctDays: []string{"2026-10-05"}, HydratedDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 			HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
@@ -530,7 +530,7 @@ func TestI3_ShadowModeAndLegacyTwoDayReplacement(t *testing.T) {
 		}
 		s.Rules["lr-hot-day1"] = &LedgerRule{
 			ID: "lr-hot-day1", Kind: KindRule, Scope: "global",
-			Text: "Always summarize options in plain language before proposing changes", Status: StatusProposed, Origin: OriginExtracted,
+			Text: "Always summarize planting options on paper before moving beds", Status: StatusProposed, Origin: OriginExtracted,
 			EvidenceIDs: []string{"i-hot"}, EvidenceCount: 1, DistinctDays: []string{"2026-10-22"},
 			HydratedDays: []string{"2026-10-22"}, HydratedWeeks: []string{"2026-W43"},
 			HydratedSceneTypes: []string{entry.SceneAssistantChat},
@@ -583,13 +583,13 @@ func TestOptionBS6_ThreeConditionGate(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"j-s6-ok": {
 				ID: "j-s6-ok", Facet: entry.Judgement, Grain: entry.Class, Origin: entry.OriginAssistantNote, Status: entry.Stable,
-				Text: "Avoid adding unrequested budget ceilings to architecture plans", Count: 6,
+				Text: "Avoid adding unrequested trellises to vegetable beds", Count: 6,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcMemory, Ref: "memory/notes.md", Day: "2026-10-01", Quote: "no budget cap"},
-					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-05", Role: "user", Quote: "Do not add budget caps I did not ask for"},
-					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-14", Role: "user", Quote: "Keep proposals free of artificial caps"},
-					{Source: entry.SrcAgent, Ref: "agents/h1", Day: "2026-10-22", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "No unrequested ceilings"},
+					{Source: entry.SrcMemory, Ref: "memory/notes.md", Day: "2026-10-01", Quote: "no extra trellis"},
+					{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-10-05", Role: "user", Quote: "Do not add trellises I did not ask for"},
+					{Source: entry.SrcAsk, Ref: "asks/a1", Day: "2026-10-14", Role: "user", Quote: "Keep beds free of extra trellises"},
+					{Source: entry.SrcAgent, Ref: "agents/h1", Day: "2026-10-22", SessionClass: entry.SessionDirectHuman, Role: "user", Quote: "No unrequested trellises"},
 				},
 			},
 			"j-s6-no-quote": {
@@ -601,10 +601,10 @@ func TestOptionBS6_ThreeConditionGate(t *testing.T) {
 			},
 			"j-s6-script": {
 				ID: "j-s6-script", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.OriginAssistantNote, Status: entry.Stable,
-				Text: "When replying to a status check, always use the exact canned phrasing 'Task re-scoped'", Count: 5,
+				Text: "When labeling jars after a seal check, always use the exact canned phrasing 'Small-batch'", Count: 5,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-10-10", Role: "user", Quote: "status check"},
+					{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-10-10", Role: "user", Quote: "seal check"},
 				},
 			},
 		},
@@ -698,13 +698,13 @@ func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
 		Kind:      KindRule,
 		Scope:     "global",
 		Polarity:  PolarityCheck,
-		Text:      "Verify test exit codes before claiming a fix is complete",
+		Text:      "Verify oven temperature before claiming the bread is baked",
 		Day:       "2026-10-05",
 		Scene:     "chats/persona-1",
 		Source:    entry.SrcAssistant,
 		Role:      "user",
 		Authority: entry.AuthDirectSelfCorrection,
-		Quote:     "Always verify test exit codes before saying it is done",
+		Quote:     "Always verify oven temperature before saying it is baked",
 	}, "2026-10-05", pol)
 	r := s.Rules[ar1.RuleID]
 	if r == nil {
@@ -724,7 +724,7 @@ func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
 	RecordWithPolicy(s, ObservationEvent{
 		EntryID: "e-cold-2", LedgerRef: r.ID, Rel: RelReinforce,
 		Day: "2026-10-14", Scene: "asks/card-1", Source: entry.SrcAsk, Role: "user",
-		Authority: entry.AuthDirectSelfStatement, Quote: "Check test output every time",
+		Authority: entry.AuthDirectSelfStatement, Quote: "Check oven heat every time",
 	}, "2026-10-14", pol)
 	if r.Status != StatusProposed {
 		t.Fatalf("2 ISO weeks must still stay proposed, got %q", r.Status)
@@ -733,7 +733,7 @@ func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
 	ar3 := RecordWithPolicy(s, ObservationEvent{
 		EntryID: "e-cold-3", LedgerRef: r.ID, Rel: RelReinforce,
 		Day: "2026-10-22", Scene: "agents/h1", Source: entry.SrcAgent, SessionClass: entry.SessionDirectHuman,
-		Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Always check exit codes",
+		Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "Always check oven heat",
 	}, "2026-10-22", pol)
 	if !ar3.Promoted || r.Status != StatusActive || !s.StandingQualified(r, nil, "2026-10-22", pol) {
 		t.Fatalf("expected natural Scheme A promotion at 3 ISO weeks + 2 SceneTypes: ar3=%+v rule=%+v", ar3, r)
@@ -746,7 +746,7 @@ func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testi
 	s := NewState()
 	older := &LedgerRule{
 		ID: "lr-old-act", Kind: KindRule, Scope: "global", Polarity: PolarityAct,
-		Text:   "Proceed directly with routine deployment configuration changes",
+		Text:   "Proceed directly with routine greenhouse watering schedule changes",
 		Status: StatusActive, Origin: OriginExtracted, ConfirmedBy: "evidence_auto",
 		HydratedWeeks:      []string{"2026-W40", "2026-W41", "2026-W42"},
 		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
@@ -755,7 +755,7 @@ func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testi
 	}
 	newer := &LedgerRule{
 		ID: "lr-new-check", Kind: KindRule, Scope: "global", Polarity: PolarityCheck,
-		Text:   "Verify and confirm routine deployment configuration changes before applying",
+		Text:   "Verify and confirm routine greenhouse watering schedule changes before applying",
 		Status: StatusActive, Origin: OriginExtracted, ConfirmedBy: "evidence_auto",
 		HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43", "2026-W44"},
 		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard, entry.SceneHumanSession},
@@ -792,11 +792,11 @@ func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	s := NewState()
 	s.Rules["lr-w1"] = &LedgerRule{
 		ID: "lr-w1", Kind: KindRule, Scope: "global", Origin: OriginExtracted,
-		Text: "Verify draft notes before sharing", Status: StatusActive, EvidenceIDs: []string{"i-w1"},
+		Text: "Verify seed packets before sowing", Status: StatusActive, EvidenceIDs: []string{"i-w1"},
 	}
 	s.Rules["lr-w2"] = &LedgerRule{
 		ID: "lr-w2", Kind: KindRule, Scope: "global", Origin: OriginExtracted,
-		Text: "Keep progress summaries under three bullets", Status: StatusActive, EvidenceIDs: []string{"i-w2"},
+		Text: "Keep herb bundles under three stems", Status: StatusActive, EvidenceIDs: []string{"i-w2"},
 	}
 	s.RetireRuleWithTombstone("lr-w1", "user", "2026-11-05", "mark_wrong")
 	s.RetireRuleWithTombstone("lr-w2", "user", "2026-11-12", "mark_wrong")
@@ -809,7 +809,7 @@ func TestCircuitBreaker_TwoWithdrawalsIn14DaysRaisesThreshold(t *testing.T) {
 	// A 3-week / 2-scene rule in the tripped sub-channel MUST now be held back until 4 weeks / 3 scenes!
 	cand := &LedgerRule{
 		ID: "lr-cand", Kind: KindRule, Scope: "global", Origin: OriginExtracted, Status: StatusProposed,
-		Text: "Always verify source checksums before reporting", EvidenceIDs: []string{"i-c1"},
+		Text: "Always verify cider gravity readings before bottling", EvidenceIDs: []string{"i-c1"},
 		HydratedWeeks:      []string{"2026-W44", "2026-W45", "2026-W46"},
 		HydratedSceneTypes: []string{entry.SceneAssistantChat, entry.SceneDecisionCard},
 		FirstSeen:          "2026-10-28", LastEvidenceAt: "2026-11-12",
@@ -835,7 +835,7 @@ func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
 		EntryID:       "i-line-1",
 		Kind:          KindGuardrail,
 		Scope:         "global",
-		Text:          "Do not misread brief status answers as dissatisfaction",
+		Text:          "Do not misread curled basil leaves as underwatering",
 		Day:           "2026-11-01",
 		Origin:        OriginSeedConfirmed,
 		UserConfirmed: true,
@@ -853,7 +853,7 @@ func TestSharedLineageTombstone_PreventsResurrection(t *testing.T) {
 	}
 
 	// Re-importing with DIFFERENT wording sharing the same backing EvidenceID must be blocked!
-	reimport := AbsorbSeed(s, "i-line-1", "guardrail", "Never treat concise replies as impatience", "global", PolarityCommunicate, "2026-11-12", "seed:reimport", false, false, nil, "2026-11-12")
+	reimport := AbsorbSeed(s, "i-line-1", "guardrail", "Never treat drooping fern fronds as thirst", "global", PolarityCommunicate, "2026-11-12", "seed:reimport", false, false, nil, "2026-11-12")
 	if !reimport.Tombstoned {
 		t.Fatalf("reworded seed sharing tombstoned EvidenceID resurrected: %+v", reimport)
 	}
@@ -888,7 +888,7 @@ func TestHardEscalation_OneTierPerPassShadowActiveParity(t *testing.T) {
 		s := NewState()
 		s.Rules["lr-fresh"] = &LedgerRule{
 			ID: "lr-fresh", Kind: KindRule, Scope: "global",
-			Text:               "Cite exact source paths when reporting failures",
+			Text:               "Cite exact bed numbers when logging blight",
 			Status:             StatusProposed,
 			Origin:             OriginExtracted,
 			EvidenceIDs:        []string{"i-fresh"},
@@ -959,7 +959,7 @@ func TestI1_AllTimeViolationBranchKeepsLegacyEvidenceAutoOut(t *testing.T) {
 	old := []SightingEvent{{ID: "o1", Day: "2026-03-20"}, {ID: "o2", Day: "2026-03-30"}, {ID: "o3", Day: "2026-03-31"}}
 	s.Rules["lr-legacy-old"] = &LedgerRule{
 		ID: "lr-legacy-old", Kind: KindRule, Scope: "global",
-		Text:               "Verify response summaries before replying",
+		Text:               "Verify jar lid seals before shelving",
 		Status:             StatusActive,
 		Origin:             OriginExtracted,
 		ConfirmedBy:        "evidence_auto",

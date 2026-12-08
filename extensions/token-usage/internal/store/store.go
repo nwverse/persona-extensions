@@ -1,9 +1,9 @@
 // Package store keeps the extension's long history in one JSON file under its data directory, guarded by an
-// exclusive flock. The hub keeps about a week of minute buckets; this file keeps the daily sums for 400 days.
+// exclusive flock. It keeps 400 calendar days of usage per machine, model and launcher, with minute buckets
+// for the newest nine days and hourly totals for older days.
 //
-// A bucket is one minute of one model and one launcher on one machine, and it is the minute's whole total, so
-// merging it again replaces it (the hub sends a minute's whole total each time it changes). Every update takes the
-// lock, re-reads the file, applies the change and replaces the file atomically, so readers see the old or the new.
+// The hub sends a minute's whole total, so merging it again replaces the stored minute. Once a day is rolled up,
+// its hourly totals are final. Updates reread the file under the lock and replace it atomically only when it changes.
 package store
 
 import (
@@ -22,16 +22,22 @@ import (
 )
 
 const (
-	fileName = "usage.json"
-	lockName = "usage.lock"
-	format   = 1
+	fileName     = "usage.json"
+	lockName     = "usage.lock"
+	legacyFormat = 1
+	format       = 2
+	dayLayout    = "2006-01-02"
 	// KeepDays is how many days of history the file holds. A day older than this, counted from the newest day
-	// written, is dropped on the next merge.
+	// with usage, is dropped on the next write.
 	KeepDays = 400
+	// MinuteDays keeps minute resolution for the hub's rolling week of history. Seven 24-hour periods can
+	// touch nine calendar dates when the hub's clock moves forward for daylight saving time.
+	MinuteDays = 9
 )
 
-// Bucket is one minute of one model and one launcher on one machine: the four kinds of tokens and the replies.
-// A minute is its start in Unix seconds. An empty launcher is usage with no launcher (typed in a terminal).
+// Bucket counts the four kinds of tokens and the replies for one model and launcher on one machine.
+// Minute is the bucket's start in Unix seconds. On an hourly day it is the start of the clock-hour bucket.
+// An empty launcher is usage with no launcher (typed in a terminal).
 type Bucket struct {
 	Minute     int64  `json:"minute"`
 	Model      string `json:"model"`
@@ -46,17 +52,18 @@ type Bucket struct {
 // Total is every token, cache reads included.
 func (b Bucket) Total() int64 { return b.Input + b.CacheWrite + b.CacheRead + b.Output }
 
-// key is the minute, model and launcher a bucket is summed under. The same key replaces, never adds twice.
+// key identifies a bucket by its start time, model and launcher within a machine and day.
 type key struct {
 	minute   int64
 	model    string
 	launcher string
 }
 
-// Day is one machine's minutes of one calendar day, in the hub's time zone.
+// Day is one machine's usage on a calendar day in the hub's time zone. Hourly days no longer accept minute updates.
 type Day struct {
 	Date    string   `json:"date"` // YYYY-MM-DD
 	Machine string   `json:"machine"`
+	Hourly  bool     `json:"hourly,omitempty"`
 	Buckets []Bucket `json:"buckets"`
 }
 
@@ -88,9 +95,9 @@ func (s *Store) View(f func(st *State) error) error {
 	return f(st)
 }
 
-// Update runs f on a fresh copy of the stored state under the lock and saves the result. An error from f saves
-// nothing.
-func (s *Store) Update(f func(st *State) error) error {
+// Update runs f on the current state under the lock. A true result reports a change and triggers retention and
+// an atomic save. A false result or an error leaves the store untouched. loc is the hub's time zone.
+func (s *Store) Update(loc *time.Location, f func(st *State) (bool, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dir != "" {
@@ -104,110 +111,161 @@ func (s *Store) Update(f func(st *State) error) error {
 	if err != nil {
 		return err
 	}
-	if err := f(st); err != nil {
+	changed, err := f(st)
+	if err != nil || !changed {
 		return err
 	}
+	retain(st, loc)
 	return s.save(st)
 }
 
-// Merge adds one machine's buckets, replacing a minute of the same model and launcher that is already stored and
-// deleting it when its correction is zero, and drops days older than KeepDays before the newest day written. loc is
-// the hub's time zone, which decides the day a minute belongs to. It returns how many buckets were new or changed.
+// Merge applies one machine's minute buckets. The last value for a key replaces the stored minute, or deletes it
+// when its correction is zero. Minutes for hourly days are ignored because their individual values are gone.
+// loc is the hub's time zone. Merge returns how many minute buckets were added, replaced or deleted.
 func (s *Store) Merge(machine string, buckets []Bucket, loc *time.Location) (int, error) {
 	if machine == "" {
 		return 0, errors.New("a machine has no id")
 	}
 	changed := 0
-	err := s.Update(func(st *State) error {
+	err := s.Update(loc, func(st *State) (bool, error) {
+		oldest := windowStart(newestDay(st), KeepDays)
 		byDay := map[string]int{}
-		for i := range st.Days {
-			d := &st.Days[i]
+		for i, d := range st.Days {
 			if d.Machine == machine {
 				byDay[d.Date] = i
 			}
 		}
-		index := map[string]map[key]int{}
-		for date, i := range byDay {
-			m := map[key]int{}
-			for j, b := range st.Days[i].Buckets {
-				m[keyOf(b)] = j
-			}
-			index[date] = m
+		last := make(map[key]int, len(buckets))
+		for i, b := range buckets {
+			last[keyOf(b)] = i
 		}
-		for _, b := range buckets {
-			if b.Minute <= 0 {
+		indexes := map[string]map[key]int{}
+		for i, b := range buckets {
+			k := keyOf(b)
+			if b.Minute <= 0 || last[k] != i {
 				continue
 			}
-			date := time.Unix(b.Minute, 0).In(loc).Format("2006-01-02")
+			date := time.Unix(b.Minute, 0).In(loc).Format(dayLayout)
+			if date < oldest {
+				continue
+			}
+			zero := b.Total() == 0 && b.Requests == 0
 			dayIndex, ok := byDay[date]
 			if !ok {
+				if zero {
+					continue
+				}
 				st.Days = append(st.Days, Day{Date: date, Machine: machine})
 				dayIndex = len(st.Days) - 1
 				byDay[date] = dayIndex
-				index[date] = map[key]int{}
 			}
 			d := &st.Days[dayIndex]
-			k := keyOf(b)
-			if b.Total() == 0 && b.Requests == 0 {
-				if i, ok := index[date][k]; ok {
-					d.Buckets = append(d.Buckets[:i], d.Buckets[i+1:]...)
-					delete(index[date], k)
-					for storedKey, j := range index[date] {
-						if j > i {
-							index[date][storedKey] = j - 1
-						}
+			if d.Hourly {
+				continue
+			}
+			index := indexes[date]
+			if index == nil {
+				index = make(map[key]int, len(d.Buckets))
+				for j, stored := range d.Buckets {
+					index[keyOf(stored)] = j
+				}
+				indexes[date] = index
+			}
+			pos, exists := index[k]
+			switch {
+			case zero && exists:
+				d.Buckets = append(d.Buckets[:pos], d.Buckets[pos+1:]...)
+				delete(index, k)
+				for storedKey, j := range index {
+					if j > pos {
+						index[storedKey] = j - 1
 					}
-					changed++
 				}
-				continue
+				changed++
+			case zero:
+				// An empty correction for an unknown minute has nothing to delete.
+			case !exists:
+				index[k] = len(d.Buckets)
+				d.Buckets = append(d.Buckets, b)
+				changed++
+			case d.Buckets[pos] != b:
+				d.Buckets[pos] = b
+				changed++
 			}
-			if i, ok := index[date][k]; ok {
-				if d.Buckets[i] != b {
-					d.Buckets[i] = b
-					changed++
-				}
-				continue
-			}
-			index[date][k] = len(d.Buckets)
-			d.Buckets = append(d.Buckets, b)
-			changed++
 		}
-		prune(st, KeepDays)
-		return nil
+		return changed > 0, nil
 	})
 	return changed, err
 }
 
-// keyOf is the identity a bucket replaces under.
 func keyOf(b Bucket) key { return key{b.Minute, b.Model, b.Launcher} }
 
-// prune drops the days older than keep days before the newest day in the file, and days with no buckets.
-func prune(st *State, keep int) {
+func newestDay(st *State) string {
 	newest := ""
 	for _, d := range st.Days {
-		if d.Date > newest {
+		if len(d.Buckets) > 0 && d.Date > newest {
 			newest = d.Date
 		}
 	}
-	if newest == "" {
-		st.Days = []Day{}
-		return
-	}
-	from, err := time.Parse("2006-01-02", newest)
+	return newest
+}
+
+func windowStart(newest string, days int) string {
+	date, err := time.Parse(dayLayout, newest)
 	if err != nil {
-		return
+		return ""
 	}
-	cutoff := from.AddDate(0, 0, -(keep - 1)).Format("2006-01-02")
+	return date.AddDate(0, 0, -(days - 1)).Format(dayLayout)
+}
+
+// retain prunes empty and expired days, then rolls up days outside the minute window.
+func retain(st *State, loc *time.Location) {
+	newest := newestDay(st)
+	oldest := windowStart(newest, KeepDays)
+	minuteFrom := windowStart(newest, MinuteDays)
 	out := st.Days[:0]
 	for _, d := range st.Days {
-		if d.Date >= cutoff && len(d.Buckets) > 0 {
-			out = append(out, d)
+		if d.Date < oldest || len(d.Buckets) == 0 {
+			continue
 		}
+		if d.Date < minuteFrom && !d.Hourly {
+			d.Buckets = rollUp(d.Buckets, loc)
+			d.Hourly = true
+		}
+		out = append(out, d)
 	}
 	st.Days = out
 }
 
-// load returns the current state. Missing content is an empty state. The caller holds mu and, for a file, the lock.
+// rollUp sums one machine's buckets for a day, keeping the first-seen order of the hour, model and launcher keys.
+func rollUp(buckets []Bucket, loc *time.Location) []Bucket {
+	var out []Bucket
+	index := map[key]int{}
+	for _, b := range buckets {
+		at := time.Unix(b.Minute, 0).In(loc)
+		start := at.Add(-time.Duration(at.Minute()*60+at.Second()) * time.Second)
+		// An offset change can cut a clock hour short. Keep its start in the same offset interval as the input.
+		if zoneStart, _ := at.ZoneBounds(); !zoneStart.IsZero() && start.Before(zoneStart) {
+			start = zoneStart
+		}
+		b.Minute = start.Unix()
+		k := keyOf(b)
+		if i, ok := index[k]; ok {
+			sum := &out[i]
+			sum.Input += b.Input
+			sum.CacheWrite += b.CacheWrite
+			sum.CacheRead += b.CacheRead
+			sum.Output += b.Output
+			sum.Requests += b.Requests
+			continue
+		}
+		index[k] = len(out)
+		out = append(out, b)
+	}
+	return out
+}
+
+// load returns the current state, or an empty state when there is no saved data. The caller holds mu.
 func (s *Store) load() (*State, error) {
 	raw, ok, err := s.read()
 	if err != nil {
@@ -222,7 +280,7 @@ func (s *Store) save(st *State) error {
 	if st.Days == nil {
 		st.Days = []Day{}
 	}
-	out, err := json.MarshalIndent(st, "", "  ")
+	out, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
@@ -234,8 +292,8 @@ func (s *Store) save(st *State) error {
 	return writeAtomic(s.path(), out)
 }
 
-// decode reads the stored bytes. Anything but a format-1 file with no unknown fields and no trailing content is
-// refused, and the file is left as it is.
+// decode reads both the legacy minute-only format and the current format. Unsupported formats, unknown fields
+// and trailing content are refused, leaving the file untouched.
 func decode(name string, raw []byte, ok bool) (*State, error) {
 	if !ok {
 		return &State{Format: format, Days: []Day{}}, nil
@@ -246,8 +304,8 @@ func decode(name string, raw []byte, ok bool) (*State, error) {
 	if err := json.Unmarshal(raw, &head); err != nil {
 		return nil, refuse(name, "不是合法的 JSON", err)
 	}
-	if head.Format != format {
-		return nil, refuse(name, fmt.Sprintf("的格式是 %d，只能读取格式 %d", head.Format, format), nil)
+	if head.Format != legacyFormat && head.Format != format {
+		return nil, refuse(name, fmt.Sprintf("的格式是 %d，只能读取格式 %d–%d", head.Format, legacyFormat, format), nil)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

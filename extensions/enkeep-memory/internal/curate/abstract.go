@@ -260,12 +260,17 @@ func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today str
 			}
 			continue
 		}
+		mode := c.applicabilityMergeMode()
 		var props []*entry.Entry
 		sits := map[*entry.Entry]map[string][]string{}
 		extendIDs := map[*entry.Entry]string{}
 		for _, p := range out.Abstracts {
+			imp := entry.Impact{Moment: "every_turn"}
+			if mode == ApplicabilityMergeOn {
+				imp = entry.Impact{}
+			}
 			a := &entry.Entry{Facet: f, Grain: entry.Abstract, Text: strings.TrimSpace(p.Text), Default: strings.TrimSpace(p.Default),
-				Exception: strings.TrimSpace(p.Exception), Domain: entry.Work, Impact: entry.Impact{Moment: "every_turn"}, OriginVersion: ConsolidatePrompt}
+				Exception: strings.TrimSpace(p.Exception), Domain: entry.Work, Impact: imp, OriginVersion: ConsolidatePrompt}
 			sm := map[string][]string{}
 			for _, st := range p.Situations {
 				name := strings.TrimSpace(st.Name)
@@ -331,7 +336,7 @@ func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today str
 					into = x
 				}
 			}
-			kept := c.keepAbstract(a, into, run)
+			kept := c.keepAbstract(a, into, today, run)
 			if kept != nil {
 				touched[kept.ID] = true
 				for _, mid := range kept.Members {
@@ -341,6 +346,8 @@ func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today str
 		}
 		if len(touched) > 0 {
 			c.settleSubset(today, run, expandTouchedWithAncestors(s, touched))
+		} else if c.applicabilityMergeMode() == ApplicabilityMergeShadow {
+			c.flushShadowRun(run, nil)
 		}
 		_ = c.St.EndEventBatch()
 		if lockStore {
@@ -351,8 +358,64 @@ func (c *Curator) runLiftAbstracts(ctx context.Context, m model.Model, today str
 }
 
 // keepAbstract records a proposal that passed the gate: a new abstract entry, or more members for the one it extends.
-func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) *entry.Entry {
+func (c *Curator) keepAbstract(a, into *entry.Entry, today string, run *store.Run) *entry.Entry {
 	s := c.St.S
+	mode := c.applicabilityMergeMode()
+	if mode == ApplicabilityMergeOn {
+		memberEntries := make([]*entry.Entry, 0, len(a.Members))
+		for _, id := range a.Members {
+			if m := s.Entries[id]; m != nil {
+				memberEntries = append(memberEntries, m)
+			}
+		}
+		targetID := EntryID(a.Facet, entry.Abstract, a.Text, "")
+		action := "lift_abstract"
+		summary := "weekly abstract lift candidate"
+		if into != nil && !userTouched(into) {
+			targetID = into.ID
+			action = "extend_abstract"
+			summary = "weekly abstract extension candidate"
+		}
+		period := run.Period
+		if period == "" {
+			period = today
+		}
+		cites := collectEntryCitations(s, memberEntries...)
+		evRec := PeriodicEvidenceRecord{
+			ID:         periodicRecordID("pev", "curate_weekly", period, targetID, action),
+			TargetID:   targetID,
+			TargetKind: "entry",
+			SourceTier: SourceTierPeriodic,
+			Pass:       "curate_weekly",
+			Period:     period,
+			Day:        today,
+			Action:     action,
+			Summary:    summary,
+			MemberIDs:  slices.Clone(a.Members),
+		}
+		var sugPtr *PeriodicSuggestionRecord
+		if !allEntriesHistoryOnly(s, memberEntries...) {
+			sugPtr = &PeriodicSuggestionRecord{
+				ID:         periodicRecordID("psg", "curate_weekly", period, targetID, action),
+				TargetID:   targetID,
+				TargetKind: "entry",
+				SourceTier: SourceTierPeriodic,
+				Pass:       "curate_weekly",
+				Period:     period,
+				Day:        today,
+				Action:     action,
+				RelatedIDs: slices.Clone(a.Members),
+			}
+		}
+		evW, sugW := c.recordPeriodicSidecars(&evRec, sugPtr, cites, a.Members)
+		if evW {
+			run.Counts["periodic_abstract_evidence"]++
+		}
+		if sugW {
+			run.Counts["periodic_abstract_suggestions"]++
+		}
+		return nil
+	}
 	if into != nil && !userTouched(into) {
 		into = c.mutateEntryPtr(into)
 		patch := &entry.EventPatch{Recount: true}
@@ -368,22 +431,31 @@ func (c *Curator) keepAbstract(a, into *entry.Entry, run *store.Run) *entry.Entr
 				patch.SituationsAdd = append(patch.SituationsAdd, sit)
 			}
 		}
-		recount(s, into)
+		recountWithMode(s, into, mode)
 		now := c.stamp()
 		into.Updated = now
 		c.commitPatchAt(entry.EvFile, into, "", "abstract extended", run.ID, now, patch)
 		run.Counts["abstract_extended"]++
+		if mode == ApplicabilityMergeShadow {
+			c.recordWeeklyShadowMutationAvoided(run.ID, "extend_abstract", 1)
+		}
 		a = into
 	} else {
-		var scopes []entry.Scope
+		memberParties := make([]ScopeParty, 0, len(a.Members))
 		for _, id := range a.Members {
 			if m := s.Entries[id]; m != nil {
-				scopes = unionScopes(scopes, m.Scopes)
+				memberParties = append(memberParties, scopePartyOf(m))
 			}
 		}
-		a.Scopes = scopes
+		// An abstract entry builds scopes from scratch over its members, so both
+		// scopes and the transition marker are accumulated together from that
+		// exact member batch.
+		a.Scopes, a.ScopeDefaulted = accumulateScopesForMode(mode, ScopeParty{}, memberParties...)
 		a = c.create(a, run.ID)
 		run.Counts["abstract_new"]++
+		if mode == ApplicabilityMergeShadow {
+			c.recordWeeklyShadowMutationAvoided(run.ID, "lift_abstract", 1)
+		}
 	}
 	for _, id := range a.Members {
 		if m := s.Entries[id]; m != nil && m.Parent == "" {
@@ -586,6 +658,60 @@ func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today stri
 				}
 				b := basis(e)
 				run.Counts["impact_reviewed"]++
+				mode := c.applicabilityMergeMode()
+				if mode == ApplicabilityMergeOn {
+					cites := collectEntryCitations(c.St.S, e)
+					period := run.Period
+					if period == "" {
+						period = today
+					}
+					action := "review_impact_update"
+					summary := "weekly impact review observation"
+					if a.Moment == "" || a.Moment == "none" || strings.TrimSpace(a.Action) == "" {
+						action = "review_impact_demote"
+						summary = "weekly impact review flagged no concrete action"
+						run.Counts["impact_none"]++
+					}
+					evRec := PeriodicEvidenceRecord{
+						ID:         periodicRecordID("pev", "curate_weekly", period, e.ID, action),
+						TargetID:   e.ID,
+						TargetKind: "entry",
+						SourceTier: SourceTierPeriodic,
+						Pass:       "curate_weekly",
+						Period:     period,
+						Day:        today,
+						Action:     action,
+						Summary:    summary,
+					}
+					var sugPtr *PeriodicSuggestionRecord
+					if !allEntriesHistoryOnly(c.St.S, e) {
+						sugPtr = &PeriodicSuggestionRecord{
+							ID:         periodicRecordID("psg", "curate_weekly", period, e.ID, action),
+							TargetID:   e.ID,
+							TargetKind: "entry",
+							SourceTier: SourceTierPeriodic,
+							Pass:       "curate_weekly",
+							Period:     period,
+							Day:        today,
+							Action:     action,
+							Reason:     clip(strings.TrimSpace(a.Reason), 120),
+						}
+					}
+					evW, sugW := c.recordPeriodicSidecars(&evRec, sugPtr, cites, []string{e.ID})
+					if evW {
+						run.Counts["periodic_impact_evidence"]++
+					}
+					if sugW {
+						run.Counts["periodic_impact_suggestions"]++
+					}
+					if cp != nil {
+						cp.AddReviewID(eid)
+					}
+					continue
+				}
+				if mode == ApplicabilityMergeShadow {
+					c.recordWeeklyShadowMutationAvoided(run.ID, "review_impact", 1)
+				}
 				waveTouched[eid] = true
 				if a.Moment == "" || a.Moment == "none" || strings.TrimSpace(a.Action) == "" {
 					e = c.mutateEntry(eid)
@@ -635,6 +761,8 @@ func (c *Curator) runReviewImpact(ctx context.Context, m model.Model, today stri
 		if len(waveTouched) > 0 {
 			c.settleSubset(today, run, expandTouchedWithAncestors(c.St.S, waveTouched))
 			refreshMergeGroupSigsLocked(c.St.S, waveTouched)
+		} else if c.applicabilityMergeMode() == ApplicabilityMergeShadow {
+			c.flushShadowRun(run, nil)
 		}
 		if err := c.St.EndEventBatch(); err != nil {
 			c.logf("review event flush: %v", err)

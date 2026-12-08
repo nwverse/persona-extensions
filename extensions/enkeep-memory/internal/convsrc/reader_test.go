@@ -44,7 +44,7 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 			return map[string]any{
 				"items": []map[string]any{
 					{"id": "c-main", "title": "主对话", "main": true, "origin": "user", "updated": at(9, 0)},
-					{"id": "c-sup-human", "title": "产品主管对话", "origin": "spawned", "updated": at(10, 2)},
+					{"id": "c-sup-human", "title": "占位岗位甲对话", "origin": "spawned", "updated": at(10, 2)},
 					{"id": "c-sup-relay", "title": "后台自动中继", "origin": "spawned", "updated": at(10, 8)},
 					{"id": "c-space-ext", "title": "空间讨论", "origin": "extension", "space": "finance", "updated": at(11, 2)},
 					{"id": "workout-20261110", "title": "SPACE:health 训练复盘", "origin": "task", "space": "health", "updated": at(12, 5)},
@@ -202,4 +202,46 @@ func joinLines(ss []string) string {
 		out += s + "\n"
 	}
 	return out
+}
+
+// A2 regression: assistant.conversations is asked with include_archived=true, and an archived user-opened
+// conversation is read exactly like a live one (the flag is what makes the hub list archived conversations).
+func TestHubConversationsIncludesArchived(t *testing.T) {
+	var params wire.AssistantConversationsParams
+	hub := hubFor(t, map[string]func(json.RawMessage) (any, error){
+		"assistant.conversations": func(raw json.RawMessage) (any, error) {
+			if err := json.Unmarshal(raw, &params); err != nil {
+				t.Fatal(err)
+			}
+			var rawMap map[string]any
+			if err := json.Unmarshal(raw, &rawMap); err != nil {
+				t.Fatal(err)
+			}
+			if rawMap["include_archived"] != true {
+				t.Errorf("request payload %s must carry include_archived=true", string(raw))
+			}
+			return wire.AssistantConversationsResult{Items: []wire.AssistantConversation{
+				{ID: "c-archived", Title: "archived placeholder ops chat", Origin: "user", Archived: true,
+					Updated: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)},
+				{ID: "c-live", Title: "live placeholder chat", Origin: "user",
+					Updated: time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)},
+			}, Total: 2}, nil
+		},
+	})
+	since := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	cs, err := (Hub{H: hub}).Conversations(context.Background(), since, time.Time{})
+	if err != nil {
+		t.Fatalf("Conversations: %v", err)
+	}
+	if !params.IncludeArchived {
+		t.Fatalf("parsed params %+v: IncludeArchived must be true", params)
+	}
+	var ids []string
+	for _, c := range cs {
+		ids = append(ids, c.ID)
+	}
+	slices.Sort(ids)
+	if want := []string{"c-archived", "c-live"}; !slices.Equal(ids, want) {
+		t.Fatalf("conversations = %v, want %v (archived one must not be dropped)", ids, want)
+	}
 }
