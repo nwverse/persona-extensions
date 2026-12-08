@@ -27,7 +27,7 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 	if dry {
 		return nil
 	}
-	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Cfg.DailyTier),
+	res, err := signals.Run(ctx, c.St.S, day, signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
 		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: c.St.Dir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers})
 	if errors.Is(err, model.ErrPaused) {
 		run.Notes = append(run.Notes, "纠正台账和不顺信号：模型等闸，闸开后这一天接着跑")
@@ -71,7 +71,7 @@ func (c *Curator) refreshProfile(ctx context.Context, m model.Model, day string,
 	sum, err := profile.Refresh(ctx, c.St.S, c.St.Dir, profile.Options{
 		Provider: c.ProfileInput,
 		Model:    m,
-		Tier:     tier(c.Cfg.DailyTier),
+		Tier:     tier(c.Config().DailyTier),
 		Lang:     c.language(),
 		Day:      day,
 		Now:      c.now,
@@ -120,7 +120,7 @@ func (c *Curator) readings(ctx context.Context, day string, run *store.Run) {
 // It returns the error only when the hub held the model (model.ErrPaused): the exits stay as they were.
 func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Run) error {
 	projects := c.kbProjects(ctx)
-	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Cfg.DailyTier), Lang: c.language(),
+	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Config().DailyTier), Lang: c.language(),
 		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
 		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects})
 	if c.St.S.Exits != nil && projects != nil {

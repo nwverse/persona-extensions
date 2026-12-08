@@ -18,10 +18,11 @@ const DefaultBackfillDays = 90
 func (c *Curator) StartBackfill(today string) {
 	c.St.Lock()
 	defer c.St.Unlock()
-	if c.St.S.Backfill != nil || c.Cfg.BackfillDays <= 0 {
+	days := c.Config().BackfillDays
+	if c.St.S.Backfill != nil || days <= 0 {
 		return
 	}
-	c.PlanBackfill(addDays(today, -c.Cfg.BackfillDays), addDays(today, -1))
+	c.PlanBackfill(addDays(today, -days), addDays(today, -1))
 }
 
 // TryStartBackfill is StartBackfill without blocking on c.St.Lock() when a run already holds the store.
@@ -30,10 +31,11 @@ func (c *Curator) TryStartBackfill(today string) bool {
 		return false
 	}
 	defer c.St.Unlock()
-	if c.St.S.Backfill != nil || c.Cfg.BackfillDays <= 0 {
+	days := c.Config().BackfillDays
+	if c.St.S.Backfill != nil || days <= 0 {
 		return true
 	}
-	c.PlanBackfill(addDays(today, -c.Cfg.BackfillDays), addDays(today, -1))
+	c.PlanBackfill(addDays(today, -days), addDays(today, -1))
 	return true
 }
 

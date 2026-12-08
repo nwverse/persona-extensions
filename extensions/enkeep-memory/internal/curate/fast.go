@@ -305,7 +305,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// active only under settle_v2 shadow/on. In off mode the per-line fact
 	// matcher is never consulted (short-circuit) and no correction events are
 	// derived, so regular non-correction traffic has zero added cost.
-	factCueEnabled := c.Cfg.SettleV2Active()
+	factCueEnabled := c.Config().SettleV2Active()
 	factCueHits := 0
 
 	for i := range units {

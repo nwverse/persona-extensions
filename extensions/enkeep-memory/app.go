@@ -505,6 +505,16 @@ func (a *app) SetPauseBackground(paused bool) {
 	a.c.SetPauseBackground(paused)
 }
 
+// cfg returns a shallow copy of the active curator configuration under Curator.cfgMu.
+// When a or a.c is nil, cfg returns the zero curate.Config{} (not curate.Defaults()).
+// cfg never acquires a.mu, so callers already holding a.mu may call it safely (lock order: a.mu -> c.cfgMu).
+func (a *app) cfg() curate.Config {
+	if a == nil || a.c == nil {
+		return curate.Config{}
+	}
+	return a.c.Config()
+}
+
 // UpdateConfig hot-applies runtime scheduling, pause_background and standing_auto_promote configuration updates.
 func (a *app) UpdateConfig(raw json.RawMessage) error {
 	if a.c == nil {
@@ -517,56 +527,50 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	wasPaused := a.c.BackgroundPaused()
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.mu.Lock()
-	dailyAtChanged := a.c.Cfg.DailyAt != cfg.DailyAt
-	a.c.Cfg.DailyAt = cfg.DailyAt
-	a.c.Cfg.WeeklyAt = cfg.WeeklyAt
+	old := a.cfg()
+	dailyAtChanged := old.DailyAt != cfg.DailyAt
+	promoteChanged := old.StandingAutoPromote != cfg.StandingAutoPromote
+	ovStandingChanged := old.OverviewStanding != cfg.OverviewStanding
+	standingProfileChanged := old.StandingProfile != cfg.StandingProfile
+	settleV2Changed := old.SettleV2 != cfg.SettleV2
+	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
+	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
+	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
+		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
+		old.ModelLong != cfg.ModelLong ||
+		old.ModelShort != cfg.ModelShort ||
+		!slices.Equal(old.ModelFallback, cfg.ModelFallback) ||
+		old.ModelLongAbove != cfg.ModelLongAbove ||
+		old.ModelTimeout != cfg.ModelTimeout
+	nextPrimary := slices.Clone(cfg.ModelPrimary)
+	nextFallback := slices.Clone(cfg.ModelFallback)
+	// Update all hot-reloaded fields under Curator.cfgMu with pure field assignments only;
+	// slice fields are replaced wholesale (never mutated in place).
+	a.c.UpdateConfig(func(cf *curate.Config) {
+		cf.DailyAt = cfg.DailyAt
+		cf.WeeklyAt = cfg.WeeklyAt
+		cf.HistoryLane = cfg.HistoryLane
+		cf.StandingAutoPromote = cfg.StandingAutoPromote
+		cf.OverviewStanding = cfg.OverviewStanding
+		cf.StandingProfile = cfg.StandingProfile
+		cf.SettleV2 = cfg.SettleV2
+		cf.ApplicabilityMerge = cfg.ApplicabilityMerge
+		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
+		cf.SelfcardAtlas = cfg.SelfcardAtlas
+		cf.ModelRoute = cfg.ModelRoute
+		cf.ModelPrimary = nextPrimary
+		cf.ModelLong = cfg.ModelLong
+		cf.ModelShort = cfg.ModelShort
+		cf.ModelFallback = nextFallback
+		cf.ModelLongAbove = cfg.ModelLongAbove
+		cf.ModelTimeout = cfg.ModelTimeout
+	})
 	if dailyAtChanged || (wasPaused && !cfg.PauseBackground) {
 		clear(a.dailyBackoff)
 	}
-	// H0 History Lane block is parsed and normalized on every config update so later
-	// PRs (H2/H3) read the fresh values; the lane is not scheduled until those land.
-	a.c.Cfg.HistoryLane = cfg.HistoryLane
-	// I-3: standing_auto_promote switches at once; cached resident extras were compiled under the old mode.
-	promoteChanged := a.c.Cfg.StandingAutoPromote != cfg.StandingAutoPromote
-	a.c.Cfg.StandingAutoPromote = cfg.StandingAutoPromote
-	// v0.7: overview_standing switches at once too (the extras cache key carries the mode).
-	ovStandingChanged := a.c.Cfg.OverviewStanding != cfg.OverviewStanding
-	a.c.Cfg.OverviewStanding = cfg.OverviewStanding
-	// WP-1.5: standing_profile hot-applies so the Persona settings switch takes effect on the
-	// next memory.entries read; the memsrc pool/standing caches key on the profile and the
-	// exit-trace cache key carries it.
-	standingProfileChanged := a.c.Cfg.StandingProfile != cfg.StandingProfile
-	a.c.Cfg.StandingProfile = cfg.StandingProfile
-	// WP-1.4: settle_v2 hot-applies (off|shadow|on; the ENKEEP_SETTLE_V2 env override is
-	// resolved at read time by Config.SettleV2Mode). The next daily pass and fast run pick
-	// it up; no exit cache keys on the mode because off preserves the old entry states.
-	settleV2Changed := a.c.Cfg.SettleV2 != cfg.SettleV2
-	a.c.Cfg.SettleV2 = cfg.SettleV2
-	applicabilityMergeChanged := a.c.Cfg.ApplicabilityMerge != cfg.ApplicabilityMerge
-	a.c.Cfg.ApplicabilityMerge = cfg.ApplicabilityMerge
-	a.c.Cfg.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
-	// WP-2: selfcard_atlas hot-applies as a plain boolean. Toggling it swaps the
-	// memory.entries standing prefix between the legacy/core15 surface and the
-	// frozen W2 self-card + atlas surface, so the memory caches must drop.
-	selfcardAtlasChanged := a.c.Cfg.SelfcardAtlas != cfg.SelfcardAtlas
-	a.c.Cfg.SelfcardAtlas = cfg.SelfcardAtlas
 	// Model route hot-apply: rebuild an immutable *model.Route sharing persistent routeStats and
 	// swap it atomically via routeRef so in-flight calls finish on their snapshotted route while
 	// the next call uses the updated settings without restarting the extension.
-	modelRouteChanged := a.c.Cfg.ModelRoute != cfg.ModelRoute ||
-		!slices.Equal(a.c.Cfg.ModelPrimary, cfg.ModelPrimary) ||
-		a.c.Cfg.ModelLong != cfg.ModelLong ||
-		a.c.Cfg.ModelShort != cfg.ModelShort ||
-		!slices.Equal(a.c.Cfg.ModelFallback, cfg.ModelFallback) ||
-		a.c.Cfg.ModelLongAbove != cfg.ModelLongAbove ||
-		a.c.Cfg.ModelTimeout != cfg.ModelTimeout
-	a.c.Cfg.ModelRoute = cfg.ModelRoute
-	a.c.Cfg.ModelPrimary = slices.Clone(cfg.ModelPrimary)
-	a.c.Cfg.ModelLong = cfg.ModelLong
-	a.c.Cfg.ModelShort = cfg.ModelShort
-	a.c.Cfg.ModelFallback = slices.Clone(cfg.ModelFallback)
-	a.c.Cfg.ModelLongAbove = cfg.ModelLongAbove
-	a.c.Cfg.ModelTimeout = cfg.ModelTimeout
 	if modelRouteChanged {
 		dir := a.dataDir
 		if dir == "" && a.c.St != nil {
@@ -634,12 +638,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 }
 
 func (a *app) scheduleTimes() (dailyAt, weeklyAt string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.c == nil {
-		return "", ""
-	}
-	return a.c.Cfg.DailyAt, a.c.Cfg.WeeklyAt
+	cfg := a.cfg()
+	return cfg.DailyAt, cfg.WeeklyAt
 }
 
 // hasPendingWeeklyCheckpoint reports whether an unfinished weekly-checkpoint.json exists for week (including
@@ -709,7 +709,7 @@ func (a *app) tick(ctx context.Context) {
 	}
 	a.retryAfterPause()
 	// v0.7 D8 / v0.8 P2-B: Fast-Path runs lock-free via LiveDelta / fast-seen.json and MUST NOT be blocked by Daily/Weekly/Backfill.
-	if every := time.Duration(c.Cfg.FastMinutes) * time.Minute; every > 0 {
+	if every := time.Duration(c.Config().FastMinutes) * time.Minute; every > 0 {
 		a.mu.Lock()
 		due := nowFn().Sub(a.lastFast) >= every
 		if due {
@@ -1766,8 +1766,8 @@ func (a *app) releaseProfiles(ctx context.Context) {
 
 func (a *app) prefLang() string {
 	if a.c != nil {
-		if a.c.Cfg.Language != "" {
-			return a.c.Cfg.Language
+		if lang := a.cfg().Language; lang != "" {
+			return lang
 		}
 		if a.c.Lang != "" {
 			return a.c.Lang
@@ -1851,11 +1851,7 @@ func (a *app) reloadLedger() {
 
 func (a *app) ledgerPolicy() ledger.Policy {
 	if a != nil && a.c != nil {
-		// UpdateConfig writes Cfg under a.mu while background work (the publish worker) reads the policy.
-		a.mu.Lock()
-		cfg := a.c.Cfg
-		a.mu.Unlock()
-		return cfg.LedgerPolicy()
+		return a.cfg().LedgerPolicy()
 	}
 	return ledger.DefaultPolicy()
 }
@@ -1988,10 +1984,7 @@ func foldConfiguredApplicabilityMerge(raw string) string {
 // the environment is folded here too, so every package the app hands this
 // mode to gets shadow.
 func (a *app) applicabilityMergeMode() string {
-	mode := (curate.Config{}).ApplicabilityMergeMode()
-	if a != nil && a.c != nil {
-		mode = a.c.Cfg.ApplicabilityMergeMode()
-	}
+	mode := a.cfg().ApplicabilityMergeMode()
 	if mode == curate.ApplicabilityMergeOn {
 		noteApplicabilityMergeOnFolded()
 		return curate.ApplicabilityMergeShadow

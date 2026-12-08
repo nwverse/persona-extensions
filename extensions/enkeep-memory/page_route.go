@@ -96,7 +96,7 @@ func (a *app) v4List(ctx context.Context, t tr, s page) *wire.View {
 		names := map[string][2]string{"rules": {"规矩", "Rules"}, "judgement": {"思路", "Patterns"}, "memory": {"记忆", "Memory"},
 			"fact": {"事实", "Facts"}, "knowledge": {"知识与做法", "Knowledge and practices"}, "graph": {"图谱", "Graph"}}
 		for _, tab := range legacyTabs {
-			if tab == "graph" && !a.c.Cfg.Graph {
+			if tab == "graph" && !a.cfg().Graph {
 				continue
 			}
 			n := names[tab]

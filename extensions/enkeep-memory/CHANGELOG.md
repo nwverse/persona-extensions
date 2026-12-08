@@ -1,5 +1,9 @@
 # enkeep-memory changelog
 
+## 0.7.13
+
+- Fix a data race between config hot-reload and concurrent readers.
+
 ## 0.7.12
 
 - **Shared `model_fallback` chain, passthrough refusal continuation, and live route reload.**

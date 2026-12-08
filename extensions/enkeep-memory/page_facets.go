@@ -793,8 +793,9 @@ func (a *app) peopleTab(t tr, st *store.State, s page) ([]wire.Section, *wire.Se
 	tripped := false
 	breakerWarn := ""
 	if a.c != nil {
-		focusLimit = a.c.Cfg.FocusLimit()
-		autoEnabled = slices.Contains(a.c.Cfg.AutoApplyKinds, "person_card")
+		cfg := a.cfg()
+		focusLimit = cfg.FocusLimit()
+		autoEnabled = slices.Contains(cfg.AutoApplyKinds, "person_card")
 		tripped = a.c.AutoApplyTripped("person_card")
 		if tripped {
 			breakerWarn = a.c.AutoApplyBreakerWarning("person_card")
@@ -1198,7 +1199,7 @@ func (a *app) cardPage(t tr, st *store.State, s page, who string) *wire.View {
 	var head []wire.Component
 	focusLimit := people.DefaultFocusLimit
 	if a.c != nil {
-		focusLimit = a.c.Cfg.FocusLimit()
+		focusLimit = a.cfg().FocusLimit()
 	}
 	isFocus := false
 	for _, ct := range people.FocusRoster(st.Contacts, focusLimit, today) {

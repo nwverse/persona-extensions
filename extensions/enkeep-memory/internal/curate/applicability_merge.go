@@ -143,7 +143,7 @@ func (c *Curator) applicabilityMergeMode() string {
 		}
 		return ApplicabilityMergeOff
 	}
-	return c.Cfg.ApplicabilityMergeMode()
+	return c.Config().ApplicabilityMergeMode()
 }
 
 func (c *Curator) noteApplicabilityMergeCoercion(run *store.Run) {
@@ -151,7 +151,7 @@ func (c *Curator) noteApplicabilityMergeCoercion(run *store.Run) {
 		return
 	}
 	envOn := strings.EqualFold(strings.TrimSpace(os.Getenv(ApplicabilityMergeEnv)), ApplicabilityMergeOn)
-	cfgOn := !envOn && c.Cfg.ApplicabilityMergeCoercedFromConfig
+	cfgOn := !envOn && c.Config().ApplicabilityMergeCoercedFromConfig
 	if !envOn && !cfgOn {
 		return
 	}

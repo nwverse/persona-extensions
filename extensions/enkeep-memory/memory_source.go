@@ -34,7 +34,7 @@ const memorySourceID = "memory"
 // compilation. Precedence (highest first):
 //  1. ENKEEP_STANDING_PROFILE environment override (ops/testing, same convention as
 //     ENKEEP_OVERVIEW_STANDING / ENKEEP_STANDING_AUTO_PROMOTE);
-//  2. the saved Persona settings value a.c.Cfg.StandingProfile (the manifest
+//  2. the saved Persona settings value a.cfg().StandingProfile (the manifest
 //     configuration.standing_profile switch, hot-applied by app.UpdateConfig);
 //  3. the safe default "legacy", which keeps the v05/v06 allocator and wire output unchanged.
 //
@@ -43,10 +43,8 @@ func (a *app) standingProfile() string {
 	if v := strings.TrimSpace(os.Getenv(memsrc.StandingProfileEnv)); v != "" {
 		return memsrc.NormalizeStandingProfile(v)
 	}
-	if a != nil && a.c != nil {
-		if v := strings.TrimSpace(a.c.Cfg.StandingProfile); v != "" {
-			return memsrc.NormalizeStandingProfile(v)
-		}
+	if v := strings.TrimSpace(a.cfg().StandingProfile); v != "" {
+		return memsrc.NormalizeStandingProfile(v)
 	}
 	return memsrc.StandingProfileLegacy
 }
@@ -290,8 +288,9 @@ func (a *app) personPortraitsKey(st *store.State, gen uint64, asOfDay string) pe
 	focusLimit := people.DefaultFocusLimit
 	dualChannel := true
 	if a.c != nil {
-		focusLimit = a.c.Cfg.FocusLimit()
-		dualChannel = a.c.Cfg.PeoplePortraitDualChannel
+		cfg := a.cfg()
+		focusLimit = cfg.FocusLimit()
+		dualChannel = cfg.PeoplePortraitDualChannel
 	}
 	graphMerges := 0
 	graphNodes := 0
@@ -639,8 +638,8 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	eff := a.effectiveState(st)
 	room := memsrc.ResidentBytes
-	if a.c != nil && a.c.Cfg.ResidentBytes > 0 {
-		room = a.c.Cfg.ResidentBytes
+	if rb := a.cfg().ResidentBytes; rb > 0 {
+		room = rb
 	}
 	asOfDay := a.serviceAsOfDay()
 	profile := a.standingProfile()
@@ -686,7 +685,7 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
 	}
 	if p.ResidentBytes == 0 && a.c != nil {
-		p.ResidentBytes = a.c.Cfg.ResidentBytes
+		p.ResidentBytes = a.cfg().ResidentBytes
 	}
 	eff := a.effectiveState(snap.State)
 	asOfDay := p.AsOfDay
@@ -726,7 +725,7 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if snap == nil || snap.State != st {
 		return
 	}
-	residentBytes := a.c.Cfg.ResidentBytes
+	residentBytes := a.cfg().ResidentBytes
 	eff := a.effectiveState(snap.State)
 	asOfDay := a.serviceAsOfDay()
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
@@ -844,7 +843,7 @@ func (a *app) selfcardAtlasEnabled() bool {
 	if a == nil || a.c == nil {
 		return false
 	}
-	return a.c.Cfg.SelfcardAtlasOn()
+	return a.cfg().SelfcardAtlasOn()
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only

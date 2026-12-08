@@ -244,8 +244,8 @@ func (a *app) RunHistoryExecute(ctx context.Context) (*history.ExecReport, error
 	if a == nil || a.c == nil || a.c.St == nil {
 		return nil, errors.New("enkeep-memory: history execute requires an initialized app")
 	}
+	hl := a.cfg().HistoryLane
 	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
 	loc := a.hubLoc
 	a.mu.Unlock()
 	if loc == nil {
@@ -355,8 +355,8 @@ func (a *app) maybeRunHistory(ctx context.Context) {
 	if a == nil || a.c == nil {
 		return
 	}
+	hl := a.cfg().HistoryLane
 	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
 	loc := a.hubLoc
 	a.mu.Unlock()
 	if loc == nil {
@@ -421,9 +421,7 @@ func (a *app) runHistoryRound(ctx context.Context, nightKey string) {
 	}()
 	// Snapshot the lane config for the round-done log (the executor itself
 	// re-reads the same block inside RunHistoryExecute).
-	a.mu.Lock()
-	hl := a.c.Cfg.HistoryLane
-	a.mu.Unlock()
+	hl := a.cfg().HistoryLane
 
 	// Throttled discovery (production path only; tests drive RunHistoryExecute directly).
 	a.histMu.Lock()
