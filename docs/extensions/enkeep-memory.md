@@ -319,3 +319,7 @@ Since 0.7.14, curation passes record per-sighting applicability claims (`Entry.C
 ## Unified exit-line formatting
 
 Since 0.7.15, `enkeep-memory` includes a shared exit-line formatter (`internal/exitline`) gated behind an internal switch (`UnifiedLine`, default off, keeping existing default output byte-for-byte unchanged). When enabled, upstream carriers (`internal/ledger`, `internal/overview`, `internal/portrait`) pass raw structured fields so only the final exit layer formats each line once, same-body merging stays scoped to the same routing lane using a shared identity comparator, citation tails appear only for unstated place reach and never truncate body or exception clauses under byte budgets, and all drop/hide reasons map to canonical `entry.ExitReason*` values with bilingual labels. Prompt versions, ruleset versions, and the public manifest settings schema are unchanged.
+
+## Claims fold self-check and sidecar metadata
+
+Since 0.7.16, `internal/settle`'s `FoldForWire` self-check also verifies citation-tail parity (`WireCite`) alongside carry/hide parity, returns `NoSend: true` with `FoldViolationUserExclusions` when user-grade exclusions exceed the 32-node wire cap, and exposes wire-invisible (`json:"-"`) exclusion/re-inclusion grade and parent-mapping sidecars (`ReadingExcluded`, `ReadingReincluded`, `ReincludedParents`) for downstream wire-boundary consumers without altering wire JSON or runtime exit behavior.
