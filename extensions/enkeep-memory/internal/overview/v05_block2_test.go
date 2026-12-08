@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 type v05StubModel struct {
 	fn func(r model.Request) (any, error)
@@ -133,13 +133,13 @@ func TestOverviewUsesIsUntrustedAgentOnly(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"p-direct-human": {
 				ID: "p-direct-human", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable, Origin: entry.Behavior,
-				Text: "偏好先做结构化拆解再深入细节", Domain: entry.Work, Count: 3,
+				Text: "偏好先给番茄苗搭架再浇定根水", Domain: entry.Work, Count: 3,
 				First: "2026-11-01", Last: "2026-11-18", Updated: "2026-11-18T00:00:00Z",
 				Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "alpha"}, {Kind: entry.ScopeProject, Name: "beta"}},
 				Evidence: []entry.Evidence{
-					{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "我习惯先拆清结构", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
-					{Source: entry.SrcAgent, Ref: "agents/m1/s2", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先把结构定下来", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
-					{Source: entry.SrcAgent, Ref: "agents/m1/s3", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "还是先拆结构再看细节", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+					{Source: entry.SrcAgent, Ref: "agents/m1/s1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "我习惯先给番茄搭架", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+					{Source: entry.SrcAgent, Ref: "agents/m1/s2", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先把番茄架搭起来", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
+					{Source: entry.SrcAgent, Ref: "agents/m1/s3", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "还是先搭架子再浇水", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement},
 				},
 			},
 			"p-dispatched": {
@@ -197,19 +197,19 @@ func TestOverviewGuardrailExemptionAndConfirmedSeeds(t *testing.T) {
 				ID: "g-exempt", Facet: entry.Interaction, Grain: entry.Class, Type: "guardrail",
 				Status: entry.Stable, Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
 				GuardrailExempt: true, Flags: []string{entry.FlagGuardrailExempt},
-				Text: "不要把简洁直接的理性分析误读为情绪冷漠", Domain: entry.Work, Count: 1,
+				Text: "不要把卷曲发黄的南瓜藤叶误读为缺水缺肥", Domain: entry.Work, Count: 1,
 				First: "2026-11-15", Last: "2026-11-15", Updated: "2026-11-15T00:00:00Z",
 				Categories: []entry.Category{{Name: entry.CatEmotion, By: entry.ByModel}}, // stale tag must be cleared
-				Seed:       &entry.SeedInfo{Source: "notes", ID: "g1", Kind: "guardrail", Confirmed: "2026-11-15", Text: "不要把简洁直接的理性分析误读为情绪冷漠"},
-				Evidence:   []entry.Evidence{{Source: "seed", Ref: "seed/notes/g1", Day: "2026-11-15", Who: entry.WhoSelf, Quote: "不要把简洁直接的理性分析误读为情绪冷漠", Authority: entry.AuthUserConfirmedSeed}},
+				Seed:       &entry.SeedInfo{Source: "notes", ID: "g1", Kind: "guardrail", Confirmed: "2026-11-15", Text: "不要把卷曲发黄的南瓜藤叶误读为缺水缺肥"},
+				Evidence:   []entry.Evidence{{Source: "seed", Ref: "seed/notes/g1", Day: "2026-11-15", Who: entry.WhoSelf, Quote: "不要把卷曲发黄的南瓜藤叶误读为缺水缺肥", Authority: entry.AuthUserConfirmedSeed}},
 			},
 			"f-seed-confirmed": {
 				ID: "f-seed-confirmed", Facet: entry.Persona, Grain: entry.Class, Type: "fact",
 				Status: entry.Stable, Origin: entry.Seed, TrustLevel: entry.SeedTrustUserConfirmed,
-				Text: "当前阶段聚焦 AI 工程与个人效率基础设施建设", Domain: entry.Work, Count: 1,
+				Text: "当前阶段聚焦 B 区果园与自行车修理工坊建设", Domain: entry.Work, Count: 1,
 				First: "2026-11-15", Last: "2026-11-15", Updated: "2026-11-15T00:00:00Z",
-				Seed:     &entry.SeedInfo{Source: "notes", ID: "f1", Kind: "fact", Confirmed: "2026-11-15", Text: "当前阶段聚焦 AI 工程与个人效率基础设施建设"},
-				Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/notes/f1", Day: "2026-11-15", Who: entry.WhoSelf, Quote: "聚焦 AI 工程与个人效率基础设施建设", Authority: entry.AuthUserConfirmedSeed}},
+				Seed:     &entry.SeedInfo{Source: "notes", ID: "f1", Kind: "fact", Confirmed: "2026-11-15", Text: "当前阶段聚焦 B 区果园与自行车修理工坊建设"},
+				Evidence: []entry.Evidence{{Source: "seed", Ref: "seed/notes/f1", Day: "2026-11-15", Who: entry.WhoSelf, Quote: "聚焦 B 区果园与自行车修理工坊建设", Authority: entry.AuthUserConfirmedSeed}},
 			},
 			"c-counter-1": {
 				ID: "c-counter-1", Facet: entry.Interaction, Grain: entry.Action, Status: entry.Stable, Origin: entry.Behavior,
@@ -278,7 +278,7 @@ func TestOverviewGuardrailExemptionAndConfirmedSeeds(t *testing.T) {
 	// Guardrail-exempt contract must NOT be auto-drifted in settle() and must NOT be reclassified to ops_runbook.
 	pGuard := &Pattern{
 		ID: "ov:guard1", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core,
-		Text: "不要把简洁直接的理性分析误读为情绪冷漠", EvidenceIDs: []string{"g-exempt"},
+		Text: "不要把卷曲发黄的南瓜藤叶误读为缺水缺肥", EvidenceIDs: []string{"g-exempt"},
 	}
 	settle(st, pGuard, []string{"c-counter-1", "c-counter-2"}, "", false, "", "2026-11-25", "", true)
 	if pGuard.Lifecycle != Core || len(pGuard.Categories) != 0 {
@@ -288,7 +288,7 @@ func TestOverviewGuardrailExemptionAndConfirmedSeeds(t *testing.T) {
 	ov.Patterns[pGuard.ID] = pGuard
 	ov.Patterns["ov:other"] = &Pattern{
 		ID: "ov:other", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core,
-		Text: "汇报先给结论再展开细节", EvidenceIDs: []string{"f-seed-confirmed"},
+		Text: "熬果酱先撇净浮沫再分装", EvidenceIDs: []string{"f-seed-confirmed"},
 	}
 	if _, err := v05Runner(m).Reconcile(context.Background(), st, ov, run, "", "2026-11-25T00:00:00Z"); err != nil {
 		t.Fatalf("Reconcile failed: %v", err)
@@ -305,16 +305,16 @@ func TestOverviewScriptContaminationGuard(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"p1": {
 				ID: "p1", Facet: entry.Persona, Grain: entry.Class, Status: entry.Stable, Origin: entry.SelfReport,
-				Text: "注重工程质量与系统可靠性", Domain: entry.Work, Count: 1,
+				Text: "注重果园土壤与灌溉水渠", Domain: entry.Work, Count: 1,
 				First: "2026-11-10", Last: "2026-11-10", Updated: "2026-11-10T00:00:00Z",
-				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "注重工程质量"}},
+				Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "注重果园土壤"}},
 			},
 		},
 	}
 	m := &v05StubModel{fn: func(r model.Request) (any, error) {
 		if r.Step == "overview_profile_core" {
 			return profileCoreOutput{Items: []profileCoreProposal{{
-				Kind: "identity", Text: "注重工程质量与不област系统可靠性", Members: []string{"i1"}, Reason: "dirty",
+				Kind: "identity", Text: "注重果园土壤与不област灌溉水渠", Members: []string{"i1"}, Reason: "dirty",
 			}}}, nil
 		}
 		return map[string]any{}, nil

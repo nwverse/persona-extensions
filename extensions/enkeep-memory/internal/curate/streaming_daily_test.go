@@ -97,7 +97,7 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 		typ := types[i%len(types)]
 		obj := ""
 		if i%11 == 0 {
-			obj = "builder-host"
+			obj = "garden-shed"
 		}
 		cls := synthTieredClass(
 			entry.Workflow, typ,
@@ -111,8 +111,8 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 	for i := 0; i < 500; i++ {
 		act := synthTieredAction(
 			entry.Tools, "machine",
-			fmt.Sprintf("cold tool pending action %04d on builder-host", i),
-			"compiling artifacts", "use remote builder", "builder-host",
+			fmt.Sprintf("cold tool pending action %04d on garden-shed", i),
+			"potting seedlings", "use the shed bench", "garden-shed",
 			fmt.Sprintf("chats/tool-%04d", i), "2026-08-01", entry.Dormant,
 		)
 		st.S.Entries[act.ID] = act
@@ -123,7 +123,7 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 		cls := synthTieredClass(
 			entry.Workflow, typ,
 			fmt.Sprintf("workflow hot class %02d verify %s checks", i, typ),
-			"during review phase", "check diffs first", "builder-host",
+			"during review phase", "check diffs first", "garden-shed",
 			entry.Stable, asOf, 4+i,
 		)
 		if i%5 == 0 {
@@ -140,9 +140,9 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 	wNew := synthTieredAction(entry.World, "status", "project-alpha migrated to Go 1.25.2", "", "", "", "chats/w2", asOf, entry.Candidate)
 	wNew.Subject = "project:alpha"
 	wNew.Flags = []string{"durable"}
-	pCls := synthTieredClass(entry.People, "style", "user-b prefers short updates", "", "", "", entry.Dormant, "2026-08-01", 2)
+	pCls := synthTieredClass(entry.People, "style", "user-b prefers tulips in the front bed", "", "", "", entry.Dormant, "2026-08-01", 2)
 	pCls.Person = "person:user-b"
-	pAct := synthTieredAction(entry.People, "style", "user-b asked for a concise status line", "", "", "", "chats/p1", asOf, entry.Candidate)
+	pAct := synthTieredAction(entry.People, "style", "user-b asked for tulip bulbs for the front bed", "", "", "", "chats/p1", asOf, entry.Candidate)
 	pAct.Person = "person:user-b"
 	pAct.Flags = []string{"durable"}
 
@@ -153,7 +153,7 @@ func TestStreamingRecallAndReadOnlyPassEqualFullAcrossBatches(t *testing.T) {
 			entry.Workflow, types[i],
 			fmt.Sprintf("verify %s checks before merging batch %d", types[i], i),
 			fmt.Sprintf("during %s phase 0", types[i]),
-			"run deterministic check", "builder-host",
+			"run deterministic check", "garden-shed",
 			fmt.Sprintf("chats/wf-pend-%d", i), asOf, entry.Candidate,
 		)
 		a.Flags = []string{"durable"}
@@ -280,8 +280,8 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 		ids["hotCls"] = hotCls.ID
 
 		// 2. Cold Candidate class with 1 existing cold member; filing a 2nd recent hot action promotes it to Stable!
-		coldPromoCls := synthTieredClass(entry.Workflow, "testing", "always run race detector on ci runner", "running tests", "remote race test", "ci-runner", entry.Candidate, "2026-10-15", 1)
-		cm1 := synthTieredAction(entry.Workflow, "testing", "ran go race tests on remote runner", "running tests", "remote race test", "ci-runner", "chats/race-1", "2026-10-15", entry.Candidate)
+		coldPromoCls := synthTieredClass(entry.Workflow, "testing", "always water seedlings from the rain barrel", "watering seedlings", "rain barrel watering", "rain-barrel", entry.Candidate, "2026-10-15", 1)
+		cm1 := synthTieredAction(entry.Workflow, "testing", "watered seedlings from the rain barrel", "watering seedlings", "rain barrel watering", "rain-barrel", "chats/water-1", "2026-10-15", entry.Candidate)
 		cm1.Parent = coldPromoCls.ID
 		coldPromoCls.Members = []string{cm1.ID}
 		recount(st.S, coldPromoCls)
@@ -291,8 +291,8 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 		ids["coldPromoCls"] = coldPromoCls.ID
 
 		// 3. Cold class targeted by fuzzy sameClass hard-merge (Jaccard >= 0.85).
-		coldFuzzyCls := synthTieredClass(entry.Interaction, "reporting", "report summary conclusion first before detailed logs", "status updates", "conclusion first", "", entry.Candidate, "2026-10-20", 1)
-		fm1 := synthTieredAction(entry.Interaction, "reporting", "asked for summary conclusion before logs", "status updates", "conclusion first", "", "chats/fuz-1", "2026-10-20", entry.Candidate)
+		coldFuzzyCls := synthTieredClass(entry.Interaction, "reporting", "label jam jars with the boiling date before pantry shelving", "pantry shelving", "date labels first", "", entry.Candidate, "2026-10-20", 1)
+		fm1 := synthTieredAction(entry.Interaction, "reporting", "asked for jam jar date labels before shelving", "pantry shelving", "date labels first", "", "chats/fuz-1", "2026-10-20", entry.Candidate)
 		fm1.Parent = coldFuzzyCls.ID
 		coldFuzzyCls.Members = []string{fm1.ID}
 		recount(st.S, coldFuzzyCls)
@@ -327,13 +327,13 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 
 		// 7. Pending actions:
 		// a) Hot action filing into coldPromoCls -> promotes coldPromoCls to Stable
-		aPromo := synthTieredAction(entry.Workflow, "testing", "executed full race suite on ci runner", "running tests", "remote race test", "ci-runner", "chats/race-2", day, entry.Candidate)
+		aPromo := synthTieredAction(entry.Workflow, "testing", "watered every seedling tray from the rain barrel", "watering seedlings", "rain barrel watering", "rain-barrel", "chats/water-2", day, entry.Candidate)
 		aPromo.Flags = []string{"durable"}
 		// b) Hot action countering hotCls -> moves hotCls to Shifting (1 recent counter / 4 recent chances = 25%)
 		aCounter := synthTieredAction(entry.Judgement, "priority", "did a large rewrite all at once instead of small steps", "scoping fixes", "big rewrite", "", "chats/rev-neg", day, entry.Candidate)
 		aCounter.Flags = []string{"durable"}
 		// c) Hot action whose model asks "new" with near-identical wording to coldFuzzyCls -> hard-merged!
-		aFuzzy := synthTieredAction(entry.Interaction, "reporting", "give summary conclusion first before detailed logs please", "status updates", "conclusion first", "", "chats/fuz-2", day, entry.Candidate)
+		aFuzzy := synthTieredAction(entry.Interaction, "reporting", "give jam jars the boiling date label before pantry shelving please", "pantry shelving", "date labels first", "", "chats/fuz-2", day, entry.Candidate)
 		aFuzzy.Flags = []string{"durable"}
 		// d) Hot action replacing coldReplaceCls -> invalidates coldReplaceCls + creates new class
 		aReplace := synthTieredAction(entry.Tools, "runtime", "build host upgraded to node 24 runtime", "building frontend", "use node 24", "build-host", "chats/rep-2", day, entry.Candidate)
@@ -376,9 +376,9 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 				txt := it["text"].(string)
 				cands := it["candidates"].([]any)
 				switch {
-				case strings.Contains(txt, "executed full race suite"):
+				case strings.Contains(txt, "watered every seedling tray"):
 					for _, c := range cands {
-						if strings.Contains(texts[c.(string)], "always run race detector") {
+						if strings.Contains(texts[c.(string)], "always water seedlings from") {
 							ds = append(ds, map[string]any{"item": id, "action": "file", "entry": c, "reason": "same testing rule"})
 							break
 						}
@@ -390,14 +390,14 @@ func TestStreamingConsolidateEqualsFullAcquireCold(t *testing.T) {
 							break
 						}
 					}
-				case strings.Contains(txt, "give summary conclusion first"):
+				case strings.Contains(txt, "give jam jars the boiling date"):
 					// Propose a "new" class whose text has >= 0.85 bigram Jaccard with coldFuzzyCls to trigger hard-merge.
 					ds = append(ds, map[string]any{
 						"item": id, "action": "new", "reason": "new reporting class",
 						"new": map[string]any{
 							"key":  "k-fuzzy",
 							"type": "reporting",
-							"text": "report summary conclusion first before detailed log",
+							"text": "label jam jars with the boiling date before pantry shelf",
 						},
 					})
 				case strings.Contains(txt, "upgraded to node 24"):
@@ -549,7 +549,7 @@ func TestObserveAndRunDailyStreamingKeepsColdUnloaded(t *testing.T) {
 	st.S.ActiveDays = []string{"2026-08-01", day}
 	coldObs := synthTieredAction(entry.Interaction, "correction", "keep deployment checklists short", "", "", "", "chats/obs-1", "2026-08-01", entry.Dormant)
 	coldRet := synthTieredAction(entry.Interaction, "correction", "retired obsolete checklist rule", "", "", "", "chats/ret-1", "2026-08-01", entry.Retired)
-	hotKeep := synthTieredClass(entry.Interaction, "reporting", "state conclusions up front", "", "", "", entry.Stable, day, 3)
+	hotKeep := synthTieredClass(entry.Interaction, "reporting", "stack jam jars with labels facing out", "", "", "", entry.Stable, day, 3)
 	for _, e := range []*entry.Entry{coldObs, coldRet, hotKeep} {
 		st.S.Entries[e.ID] = e
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 )
 
-// Synthetic, de-identified executor tests. No real names, hosts or data.
+// Synthetic executor tests. No real names, hosts or data.
 // The KBReader double is the package's shared fakeKB (fake_kb_test.go).
 
 type fakeCaller struct {

@@ -44,7 +44,7 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 			return map[string]any{
 				"items": []map[string]any{
 					{"id": "c-main", "title": "主对话", "main": true, "origin": "user", "updated": at(9, 0)},
-					{"id": "c-sup-human", "title": "产品主管对话", "origin": "spawned", "updated": at(10, 2)},
+					{"id": "c-sup-human", "title": "占位岗位甲对话", "origin": "spawned", "updated": at(10, 2)},
 					{"id": "c-sup-relay", "title": "后台自动中继", "origin": "spawned", "updated": at(10, 8)},
 					{"id": "c-space-ext", "title": "空间讨论", "origin": "extension", "space": "finance", "updated": at(11, 2)},
 					{"id": "workout-20261110", "title": "SPACE:health 训练复盘", "origin": "task", "space": "health", "updated": at(12, 5)},

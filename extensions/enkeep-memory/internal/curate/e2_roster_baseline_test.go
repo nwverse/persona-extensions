@@ -27,7 +27,7 @@ func e2BaselineExtras() []memsrc.Extra {
 	return []memsrc.Extra{{
 		LedgerItems: []entry.ResidentLedgerItem{{
 			ID: "e2b-ledger-1", Kind: "rule", Scope: "global", Polarity: "restrict_or_verify",
-			Text: "never merge without a green gate", CompactText: "never merge without a green gate",
+			Text: "never water without a full barrel", CompactText: "never water without a full barrel",
 			Status: "hard", Origin: "user_authored", HardReason: "user_confirmed", EvidenceCount: 3,
 		}},
 	}}
@@ -61,34 +61,34 @@ func e2BaselineRosterState() *store.State {
 		// on E2 TestE2RosterMarkerInvisibleToWire flips ScopeDefaulted=true).
 		"e2b-int-default-global": mk(&entry.Entry{
 			ID: "e2b-int-default-global", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "always confirm the rollback plan before merging", Status: entry.Stable, Count: 2,
+			Text: "always confirm the picnic plan before leaving", Status: entry.Stable, Count: 2,
 			Kinds: []string{entry.SrcAssistant},
 			First: "2026-12-01", Last: "2026-12-05", Tagged: true, Origin: entry.Behavior,
 			Flags:  []string{"durable", "fast_hot:2026-12-05"},
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
-			Impact: entry.Impact{Moment: "every_turn", Action: "confirm the rollback plan before merging"},
+			Impact: entry.Impact{Moment: "every_turn", Action: "confirm the picnic plan before leaving"},
 			Evidence: []entry.Evidence{{
 				Source: entry.SrcAssistant, Ref: "chats/persona-synth-1", Day: "2026-12-05", N: 1,
 				Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman,
-				Authority: entry.AuthDirectSelfStatement, Quote: "confirm the rollback plan before merging",
+				Authority: entry.AuthDirectSelfStatement, Quote: "confirm the picnic plan before leaving",
 			}},
 		}),
 		// Concrete project scope.
 		"e2b-int-project": mk(&entry.Entry{
 			ID: "e2b-int-project", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "run the gate in project-alpha before push", Status: entry.Stable, Count: 3,
+			Text: "rake the leaves in project-alpha before lunch", Status: entry.Stable, Count: 3,
 			First: "2026-11-10", Last: "2026-11-20", Tagged: true, Origin: entry.Behavior,
 			Object: "project-alpha",
 			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}},
-			Impact: entry.Impact{Moment: "task_start", Action: "run the gate", Object: "project-alpha"},
+			Impact: entry.Impact{Moment: "task_start", Action: "rake the leaves", Object: "project-alpha"},
 		}),
 		// Concrete runtime scope.
 		"e2b-int-runtime": mk(&entry.Entry{
 			ID: "e2b-int-runtime", Facet: entry.Interaction, Grain: entry.Action,
-			Text: "use the dsh runtime for dispatched agent tasks", Status: entry.Stable, Count: 2,
+			Text: "use the shelfbot runtime for dispatched shelving tasks", Status: entry.Stable, Count: 2,
 			First: "2026-11-12", Last: "2026-11-18", Tagged: true, Origin: entry.Behavior,
-			Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "dsh"}},
-			Impact: entry.Impact{Moment: "dispatch", Action: "use the dsh runtime", Object: "dsh"},
+			Scopes: []entry.Scope{{Kind: entry.ScopeRuntime, Name: "shelfbot"}},
+			Impact: entry.Impact{Moment: "dispatch", Action: "use the shelfbot runtime", Object: "shelfbot"},
 		}),
 		// 3. Active Judgement (standing:true via Band 3 Principle).
 		"e2b-judg-active": mk(&entry.Entry{
@@ -116,7 +116,7 @@ func e2BaselineRosterState() *store.State {
 		// Legacy empty-scope Workflow WITHOUT Object (non-standing pool).
 		"e2b-wf-null-scope-no-object": mk(&entry.Entry{
 			ID: "e2b-wf-null-scope-no-object", Facet: entry.Workflow, Grain: entry.Action,
-			Text: "the release checklist runs gate then privacy scan", Status: entry.Stable, Count: 4,
+			Text: "the picnic checklist packs cups then napkins", Status: entry.Stable, Count: 4,
 			First: "2026-11-20", Last: "2026-11-28", Tagged: true, Origin: entry.Behavior,
 			Scopes: nil,
 		}),
@@ -150,33 +150,33 @@ func e2BaselineRosterState() *store.State {
 		// Project-scoped Workflow with Object.
 		"e2b-wf-project": mk(&entry.Entry{
 			ID: "e2b-wf-project", Facet: entry.Workflow, Grain: entry.Action,
-			Text: "project-beta deploy uses the staging gate", Status: entry.Stable, Count: 3,
+			Text: "project-beta picnics use the north lawn", Status: entry.Stable, Count: 3,
 			First: "2026-11-15", Last: "2026-11-22", Tagged: true, Origin: entry.Behavior,
 			Object: "project-beta",
 			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "project-beta"}},
-			Impact: entry.Impact{Moment: "task_start", Action: "use the staging gate", Object: "project-beta"},
+			Impact: entry.Impact{Moment: "task_start", Action: "use the north lawn", Object: "project-beta"},
 		}),
 		// Active Tools with object scope.
 		"e2b-tools-object": mk(&entry.Entry{
 			ID: "e2b-tools-object", Facet: entry.Tools, Grain: entry.Action,
-			Text: "connect to the build runner through the jump alias", Status: entry.Stable, Count: 3,
+			Text: "reach the potting bench through the side alley", Status: entry.Stable, Count: 3,
 			First: "2026-11-25", Last: "2026-11-30", Tagged: true, Origin: entry.Behavior,
-			Object: "build-runner",
-			Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "build-runner"}},
-			Impact: entry.Impact{Moment: "use_object", Action: "connect via the jump alias", Object: "build-runner"},
+			Object: "potting-bench",
+			Scopes: []entry.Scope{{Kind: entry.ScopeObject, Name: "potting-bench"}},
+			Impact: entry.Impact{Moment: "use_object", Action: "reach via the side alley", Object: "potting-bench"},
 		}),
 		// Active World fact with hardcoded global.
 		"e2b-world-fact": mk(&entry.Entry{
 			ID: "e2b-world-fact", Facet: entry.World, Grain: entry.Action, Type: "status",
-			Text: "the gate runner belongs to the platform team", Status: entry.Stable, Count: 1,
+			Text: "the garden shed belongs to the allotment club", Status: entry.Stable, Count: 1,
 			First: "2026-11-27", Last: "2026-11-29", Tagged: true, Origin: entry.Behavior,
-			Subject: "gate-runner", Target: "platform-team",
+			Subject: "garden-shed", Target: "allotment-club",
 			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		}),
 		// Active people card.
 		"e2b-person-card": mk(&entry.Entry{
 			ID: "e2b-person-card", Facet: entry.People, Grain: entry.Action,
-			Text: "Alex Park prefers mail summaries", Status: entry.Stable, Count: 1,
+			Text: "Kappa Samplo prefers mail summaries", Status: entry.Stable, Count: 1,
 			First: "2026-11-26", Last: "2026-11-27", Tagged: true, Origin: entry.Behavior,
 			Person: "person:pa", Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
 		}),
@@ -209,7 +209,7 @@ func e2BaselineRosterState() *store.State {
 	return &store.State{
 		Entries: es,
 		Contacts: map[string]*entry.Contact{
-			"person:pa": {Person: "person:pa", Name: "Alex Park"},
+			"person:pa": {Person: "person:pa", Name: "Kappa Samplo"},
 		},
 	}
 }

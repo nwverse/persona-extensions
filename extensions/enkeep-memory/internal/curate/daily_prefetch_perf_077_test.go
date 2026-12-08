@@ -1,7 +1,7 @@
 package curate
 
 // Regression tests and benchmarks for the 0.7.7 daily prefetch build-path CPU fix.
-// All fixtures are synthetic and de-identified; no real chat content or names are used.
+// All fixtures are synthetic; no real chat content or names are used.
 
 import (
 	"context"
@@ -45,13 +45,13 @@ func TestDailyKnownPeopleMatchesOldPredicate077(t *testing.T) {
 		{name: "王小明", speakerRaws: []string{"王小明"}, text: "今天的讨论纪要", wantIncluded: true},
 		// Speaker match is canonical: spaces and case are ignored by norm.Q.
 		{name: "王小明", speakerRaws: []string{"王 小明"}, text: "", wantIncluded: true},
-		{name: "Alice", speakerRaws: []string{"alice"}, text: "", wantIncluded: true},
+		{name: "Lazuli", speakerRaws: []string{"lazuli"}, text: "", wantIncluded: true},
 		// Body substring with Han characters, exact canonical form.
 		{name: "王小明", text: "王小明今天把接口文档补齐了", wantIncluded: true},
 		// NFKC: full-width Latin name in the member list matches half-width text.
-		{name: "Ａｌｉｃｅ", text: "Alice 的方案通过了评审", wantIncluded: true},
+		{name: "Ｌａｚｕｌｉ", text: "Lazuli 的方案通过了评审", wantIncluded: true},
 		// Case folding both sides.
-		{name: "Blair Chen", text: "blair chen 也看一下这份文档", wantIncluded: true},
+		{name: "Pulsar Fauxley", text: "pulsar fauxley 也看一下这份文档", wantIncluded: true},
 		// Punctuation inside/around the name is stripped by canonicalization.
 		{name: "王小明", text: "王·小明 补充了一点", wantIncluded: true},
 		{name: "王·小明", text: "王小明补充了一点", wantIncluded: true},
@@ -66,7 +66,7 @@ func TestDailyKnownPeopleMatchesOldPredicate077(t *testing.T) {
 		// Misses and the longer-name-in-shorter-text direction.
 		{name: "张三丰", text: "李四和王五在开会", wantIncluded: false},
 		{name: "王小明同学", text: "王小明在", wantIncluded: false},
-		{name: "Casey Moe", text: "Alex Park and Blair Chen joined", wantIncluded: false},
+		{name: "Cygnus Mockby", text: "Kappa Samplo and Pulsar Fauxley joined", wantIncluded: false},
 	}
 	for _, tc := range cases {
 		speakers := map[string]bool{}
@@ -133,11 +133,11 @@ func synthUnit077(ref, kind, day string, people []string, lines ...string) (*Uni
 // the serialized request: speaker hits, NFKC body hits, the single-rune exclusion and misses.
 func TestDigestRequestKnownNamesIntegration077(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
-	names := map[string]string{"p1": "王小明", "p2": "Ａｌｉｃｅ", "p3": "明", "p4": "路人乙"}
+	names := map[string]string{"p1": "王小明", "p2": "Ｌａｚｕｌｉ", "p3": "明", "p4": "路人乙"}
 	people := []string{"p1", "p2", "p3", "p4"}
 	u, d := synthUnit077("chats/synth-big-077", "group", "2026-12-05", people,
 		"09:00 王小明: 我先说一下今天的安排",
-		"09:01 我: Ａｌｉｃｅ 的方案通过评审了",
+		"09:01 我: Ｌａｚｕｌｉ 的方案通过评审了",
 		"09:02 我: 明天记得带电脑",
 		"09:03 我: 路人甲今天请假",
 	)
@@ -156,7 +156,7 @@ func TestDigestRequestKnownNamesIntegration077(t *testing.T) {
 			got[e.Name] = true
 		}
 	}
-	for _, want := range []string{"王小明", "Ａｌｉｃｅ"} {
+	for _, want := range []string{"王小明", "Ｌａｚｕｌｉ"} {
 		if !got[want] {
 			t.Errorf("expected known person %q in request Known: %+v", want, in.Known)
 		}
@@ -183,13 +183,13 @@ func TestDailyKeyMatchesDigestRequestKey077(t *testing.T) {
 		k *known
 	}
 	u1, d1 := d8unit("chats/grp-key", "group",
-		"09:00 Alex Park: 接口文档我今晚补齐", "09:01 我: 好的，Blair Chen 也看一下")
+		"09:00 Kappa Samplo: 接口文档我今晚补齐", "09:01 我: 好的，Pulsar Fauxley 也看一下")
 	shapes := []shape{{u: u1, d: d1, k: d8known()}}
 
 	// NFKC / punctuation shape with a custom known table.
-	names := map[string]string{"p1": "王小明", "p2": "Ａｌｉｃｅ", "p3": "明"}
+	names := map[string]string{"p1": "王小明", "p2": "Ｌａｚｕｌｉ", "p3": "明"}
 	u2, d2 := synthUnit077("chats/synth-key", "group", "2026-12-05", []string{"p1", "p2", "p3"},
-		"09:00 王小明: 开始", "09:01 我: Ａｌｉｃｅ 和王·小明 都在", "09:02 我: 明天再说")
+		"09:00 王小明: 开始", "09:01 我: Ｌａｚｕｌｉ 和王·小明 都在", "09:02 我: 明天再说")
 	shapes = append(shapes, shape{u: u2, d: d2, k: &known{people: names, byName: map[string][]string{}}})
 
 	// Recording (speech-to-text) unit: the <=1 KiB lexicon injection path must keep the
@@ -202,7 +202,7 @@ func TestDailyKeyMatchesDigestRequestKey077(t *testing.T) {
 	var bigLines []string
 	filler := "今天的接口评审推迟到下午，大家记得提前看文档并把测试跑完再提交，不要在群里刷屏。"
 	for i := 0; i < 420; i++ {
-		speaker := "Alex Park"
+		speaker := "Kappa Samplo"
 		if i%3 == 0 {
 			speaker = "我"
 		}
@@ -283,9 +283,9 @@ func TestPrefetchRequestKeysEqualSequentialBuild077(t *testing.T) {
 	day := "2026-11-05"
 	k := d8known()
 	u1, d1 := d8unit("chats/pf-key-1", "group",
-		"09:00 Alex Park: 接口文档我今晚补齐", "09:01 我: 好的，Blair Chen 也看一下")
+		"09:00 Kappa Samplo: 接口文档我今晚补齐", "09:01 我: 好的，Pulsar Fauxley 也看一下")
 	u2, d2 := d8unit("chats/pf-key-2", "dm",
-		"10:00 Blair Chen: 明天的会议改到三点", "10:01 我: 收到，Casey Moe 那边我通知")
+		"10:00 Pulsar Fauxley: 明天的会议改到三点", "10:01 我: 收到，Cygnus Mockby 那边我通知")
 	admitted := []triage.Decision{d1, d2}
 	byRef := map[string]*Unit{d1.Chat: u1, d2.Chat: u2}
 	logs := runPrefetch077(t, c, day, admitted, byRef, k)
@@ -338,7 +338,7 @@ func TestPrefetchEarlyDoneHasSkips077(t *testing.T) {
 	day := "2026-11-05"
 	k := d8known()
 	u, d := d8unit("chats/pf-done-077", "group",
-		"09:00 Alex Park: 这条已经读过", "09:01 我: 好的")
+		"09:00 Kappa Samplo: 这条已经读过", "09:01 我: 好的")
 	key := c.dailyDoneKey(u, d, k)
 	c.St.PutDone(&store.Done{Key: key, Step: "daily", Chat: u.Ref, Day: u.Day})
 	admitted := []triage.Decision{d}
@@ -394,7 +394,7 @@ func TestLedgerDigestMemoEquivalence077(t *testing.T) {
 	ls2 := ledger.NewState()
 	ls2.Rules = map[string]*ledger.LedgerRule{
 		"lr-test-1": rule("lr-test-1", "部署前必须先跑全量测试"),
-		"lr-test-2": rule("lr-test-2", "汇报前先核查原始日志"),
+		"lr-test-2": rule("lr-test-2", "装罐前先检查果酱瓶口"),
 	}
 	if err := ledger.SaveState(dir, ls2); err != nil {
 		t.Fatal(err)
@@ -415,7 +415,7 @@ func TestLedgerDigestMemoEquivalence077(t *testing.T) {
 	// digestRequest embeds the memoized digest and is byte-stable across builds.
 	k := d8known()
 	u, d := d8unit("chats/ledger-memo-077", "group",
-		"09:00 Alex Park: 部署流程", "09:01 我: 按规则来")
+		"09:00 Kappa Samplo: 部署流程", "09:01 我: 按规则来")
 	b := c.builder(u.Day, nil)
 	reqA, _ := c.digestRequest(b, u, d, nil, k)
 	reqB, _ := c.digestRequest(b, u, d, nil, k)

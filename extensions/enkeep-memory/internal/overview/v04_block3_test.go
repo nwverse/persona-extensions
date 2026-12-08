@@ -13,40 +13,40 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/opsterms"
 )
 
-// Synthetic fixtures only: de-identified projects, sources, and quotes.
+// Synthetic fixtures only: synthetic projects, sources, and quotes.
 
 // SyncProfileCore consumes only T0 and multi-week cross-scene T1 Persona entries, strictly excluding S3/S4-only
 // agent hallucinations and S6 assistant notes.
 func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 	t0 := &entry.Entry{
 		ID: "p-t0", Facet: entry.Persona, Grain: entry.Action, Type: "boundary",
-		Text: "不要把理性分析风格等同于冷漠", Status: entry.Stable, Origin: entry.SelfReport, Tagged: true,
+		Text: "不要把晚开的花苞等同于枯死", Status: entry.Stable, Origin: entry.SelfReport, Tagged: true,
 		First: "2026-11-01", Last: "2026-11-01", Updated: "2026-11-01T00:00:00Z", Count: 1,
-		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "理性分析不代表不在乎"}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "晚开的花苞不代表不会开"}},
 	}
 	t1Multi := &entry.Entry{
 		ID: "p-t1", Facet: entry.Persona, Grain: entry.Class, Type: "constraint",
-		Text: "注意力与决策容量有限，偏好先给结论再展开", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+		Text: "苗圃水源有限，浇水总是先顾果树再顾花圃", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 		First: "2026-11-02", Last: "2026-11-18", Updated: "2026-11-18T00:00:00Z", Count: 4,
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "projA"}, {Kind: entry.ScopeProject, Name: "projB"}},
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-02", Who: entry.WhoSelf, Quote: "直接先给结论"},
-			{Source: entry.SrcAsk, Ref: "a/2", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "别让我读长篇"},
+			{Source: entry.SrcAssistant, Ref: "c/1", Day: "2026-11-02", Who: entry.WhoSelf, Quote: "先浇果树"},
+			{Source: entry.SrcAsk, Ref: "a/2", Day: "2026-11-18", Who: entry.WhoSelf, Quote: "花圃晚点再浇"},
 		},
 	}
 	s3Hallucination := &entry.Entry{
 		ID: "p-s3", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-		Text: "用户担任某平台自动调度主管", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+		Text: "用户担任占位岗位甲的总负责人", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 		First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 5,
 		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "projA"}, {Kind: entry.ScopeProject, Name: "projB"}},
 		Evidence: []entry.Evidence{
-			{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "我是平台主管"},
-			{Source: entry.SrcTools, Ref: "ag/2", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "统筹调度"},
+			{Source: entry.SrcAgent, Ref: "ag/1", Day: "2026-11-01", Who: entry.WhoSelf, Quote: "我是占位岗位甲"},
+			{Source: entry.SrcTools, Ref: "ag/2", Day: "2026-11-20", Who: entry.WhoSelf, Quote: "统筹占位组乙"},
 		},
 	}
 	s6Note := &entry.Entry{
 		ID: "p-s6", Facet: entry.Persona, Grain: entry.Action, Type: "note",
-		Text: "助手自记：不要说我改了目标", Status: entry.Stable, Origin: entry.OriginAssistantNote, Tagged: true,
+		Text: "助手自记：东墙那排梨树先别剪", Status: entry.Stable, Origin: entry.OriginAssistantNote, Tagged: true,
 		First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 5,
 		Evidence: []entry.Evidence{{Source: entry.SrcMemory, Ref: "mem/1", Day: "2026-11-10", Who: entry.WhoSelf, Quote: "note"}},
 	}
@@ -63,8 +63,8 @@ func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 			ids = append(ids, it.ID)
 		}
 		return profileCoreOutput{Items: []profileCoreProposal{
-			{Kind: "boundary", Text: "不要把用户的理性分析等同于冷漠。", Members: ids[:1], Reason: "T0 self report"},
-			{Kind: "constraint", Text: "用户注意力与决策容量有限，沟通先给结论再展开细节。", Members: ids[1:], Reason: "T1 cross-week"},
+			{Kind: "boundary", Text: "不要把晚开的花苞等同于已经枯死。", Members: ids[:1], Reason: "T0 self report"},
+			{Kind: "constraint", Text: "苗圃水源有限，浇水先顾果树再顾花圃和草坪。", Members: ids[1:], Reason: "T1 cross-week"},
 		}}, nil
 	}}
 
@@ -78,7 +78,7 @@ func TestSyncProfileCoreFiltersS3S4AndAssistantNote(t *testing.T) {
 		t.Fatalf("expected only T0 and T1-multi-week items (excluding S3 and S6), got %+v", seenInput.Items)
 	}
 	for _, it := range seenInput.Items {
-		if strings.Contains(it.Text, "调度主管") || strings.Contains(it.Text, "助手自记") {
+		if strings.Contains(it.Text, "占位岗位甲") || strings.Contains(it.Text, "助手自记") {
 			t.Fatalf("forbidden S3/S6 item leaked into SyncProfileCore: %+v", it)
 		}
 	}
@@ -116,11 +116,11 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 		id := fmt.Sprintf("ops-t-%02d", i)
 		all = append(all, &entry.Entry{
 			ID: id, Facet: entry.Tools, Grain: entry.Action, Type: "tool_rule",
-			Text:   fmt.Sprintf("在 build-box-%02d 上跑 go test 前先清理缓存", i),
+			Text:   fmt.Sprintf("在 box-%02d 上给面包机除垢前先断电", i),
 			Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 			First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 5,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/" + id, Day: "2026-11-10", Who: entry.WhoSelf, Quote: "用专用机跑测试"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "c/" + id, Day: "2026-11-10", Who: entry.WhoSelf, Quote: "先拔面包机插头"}},
 		})
 	}
 	for i := 0; i < 20; i++ {
@@ -139,13 +139,13 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 		id := fmt.Sprintf("uni-%02d", i)
 		all = append(all, &entry.Entry{
 			ID: id, Facet: entry.Interaction, Grain: entry.Action, Type: "correction",
-			Text:     fmt.Sprintf("在协作沟通场景 %02d 中先给简明结论再补充依据", i),
-			Rejected: "冗长铺垫", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
+			Text:     fmt.Sprintf("在果园分拣批次 %02d 中先挑出熟果再按大小分筐", i),
+			Rejected: "混着装筐", Status: entry.Stable, Origin: entry.Behavior, Tagged: true,
 			First: "2026-11-01", Last: "2026-11-20", Updated: "2026-11-20T00:00:00Z", Count: 4,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
 			Evidence: []entry.Evidence{
-				{Source: entry.SrcAssistant, Ref: "c1/" + id, Day: "2026-11-10", Who: entry.WhoSelf, Quote: fmt.Sprintf("先说结论 %02d", i)},
-				{Source: entry.SrcAsk, Ref: "c2/" + id, Day: "2026-11-12", Who: entry.WhoSelf, Quote: fmt.Sprintf("别绕弯子 %02d", i)},
+				{Source: entry.SrcAssistant, Ref: "c1/" + id, Day: "2026-11-10", Who: entry.WhoSelf, Quote: fmt.Sprintf("先挑熟果 %02d", i)},
+				{Source: entry.SrcAsk, Ref: "c2/" + id, Day: "2026-11-12", Who: entry.WhoSelf, Quote: fmt.Sprintf("别混着装 %02d", i)},
 			},
 		})
 	}
@@ -174,7 +174,7 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 			props = append(props, contractProposal{
 				Rules:    []string{in.Rules[0].ID},
 				Polarity: PolarityCheck,
-				Text:     "用户确认过 Homebrew 安装步骤后不要再质疑",
+				Text:     "果园自酿的 Homebrew 苹果酒封坛后不要再开",
 				Reason:   "incident shell test",
 			})
 			var rest []string
@@ -184,7 +184,7 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 			props = append(props, contractProposal{
 				Rules:    rest,
 				Polarity: PolarityCommunicate,
-				Text:     "沟通汇报时先给核心结论，再按需补充关键依据。",
+				Text:     "分拣果子时先挑出熟果，再按大小分筐装好。",
 				Reason:   "batch 1 universal",
 			})
 		} else {
@@ -200,7 +200,7 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 				Extends:  ext,
 				Rules:    ids,
 				Polarity: PolarityCommunicate,
-				Text:     "沟通汇报时先给核心结论，再按需补充关键依据。",
+				Text:     "分拣果子时先挑出熟果，再按大小分筐装好。",
 				Reason:   "merged across batch",
 			})
 		}
@@ -258,10 +258,10 @@ func TestSyncContractsLargeBatch120DivertsOpsAndChunks(t *testing.T) {
 // Reconcile resolves opposing tensions into 1 structured principle with Poles, merges synonymous duplicates, and
 // diverts concrete ops rules out of principles into KindOpsRunbook.
 func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
-	e1 := action("rc1", entry.Judgement, "alpha", entry.SrcAssistant, "2026-11-02", "auto execute")
-	e2 := action("rc2", entry.Judgement, "beta", entry.SrcAsk, "2026-11-12", "plan first")
-	e3 := action("rc3", entry.Judgement, "gamma", entry.SrcAssistant, "2026-11-18", "model cost")
-	e4 := action("rc4", entry.Judgement, "delta", entry.SrcAsk, "2026-11-19", "model tiering")
+	e1 := action("rc1", entry.Judgement, "alpha", entry.SrcAssistant, "2026-11-02", "bake straight through")
+	e2 := action("rc2", entry.Judgement, "beta", entry.SrcAsk, "2026-11-12", "trial bake first")
+	e3 := action("rc3", entry.Judgement, "gamma", entry.SrcAssistant, "2026-11-18", "jam sugar")
+	e4 := action("rc4", entry.Judgement, "delta", entry.SrcAsk, "2026-11-19", "sugar by sweetness")
 	e5 := action("rc5", entry.Workflow, "alpha", entry.SrcAssistant, "2026-11-15", "backup config")
 	// host-a is this deployment's own host: only the local ops term list makes it an ops runbook.
 	opsterms.Install([]string{"host-a"})
@@ -271,27 +271,27 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 	s := newState()
 	s.Patterns["ov:auto"] = &Pattern{
 		ID: "ov:auto", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "已授权任务直接全放手自主推进", DefaultContrast: "每步停下来问",
+		Text: "老配方面包直接放手连烤到底", DefaultContrast: "每炉停下来尝",
 		EvidenceIDs: []string{"rc1"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W45", "2026-W46"},
 	}
 	s.Patterns["ov:plan"] = &Pattern{
 		ID: "ov:plan", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "动手前必须先出方案大纲给用户审阅", DefaultContrast: "直接开工",
+		Text: "开烤前必须先试烤一小炉再定火候", DefaultContrast: "直接开烤",
 		EvidenceIDs: []string{"rc2"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W45", "2026-W46"},
 	}
 	s.Patterns["ov:cost1"] = &Pattern{
 		ID: "ov:cost1", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "按任务难度分级选模型，避免无脑上最贵模型", DefaultContrast: "全部用旗舰模型",
+		Text: "按果子甜度分级放糖，避免每一锅都放满白糖", DefaultContrast: "每锅都放满糖",
 		EvidenceIDs: []string{"rc3"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 	s.Patterns["ov:cost2"] = &Pattern{
 		ID: "ov:cost2", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "控制模型调用成本，简单任务不浪费高端额度", DefaultContrast: "忽视额度成本",
+		Text: "控制果酱用糖总量，偏甜的果子不再额外加糖", DefaultContrast: "不管用掉多少糖",
 		EvidenceIDs: []string{"rc4"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 	s.Patterns["ov:ops"] = &Pattern{
 		ID: "ov:ops", Facet: string(entry.Workflow), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "修改线上配置前先在 host-a 上备份并跑门禁", DefaultContrast: "直接修改",
+		Text: "给旧书除尘前先在 host-a 上登记编号", DefaultContrast: "直接除尘",
 		EvidenceIDs: []string{"rc5"}, ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 
@@ -315,20 +315,20 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 		}
 		return reconcileOutput{
 			Merges: []reconcileMerge{{
-				Keep:   idBySub("分级选模型"),
-				Merge:  []string{idBySub("控制模型调用成本")},
-				Text:   "按任务性质与难度分级分配模型，避免无脑上最贵模型浪费额度。",
-				Reason: "synonymous model cost principles",
+				Keep:   idBySub("分级放糖"),
+				Merge:  []string{idBySub("控制果酱用糖总量")},
+				Text:   "按果子品种与甜度分级放糖，避免每一锅都放满白糖。",
+				Reason: "synonymous jam sugar principles",
 			}},
 			Tensions: []reconcileTension{{
-				Keep:  idBySub("全放手自主推进"),
-				Merge: []string{idBySub("先出方案大纲")},
-				Text:  "按语境分流授权：执行语境全放手推进，设计或开放写作先对齐方案大纲。",
+				Keep:  idBySub("放手连烤到底"),
+				Merge: []string{idBySub("先试烤一小炉")},
+				Text:  "按配方熟悉度分流：老配方放手连烤到底，新口味先试烤一小炉定火候。",
 				Poles: []Pole{
-					{When: "方向已定或常规执行时", Choice: "全放手自主推进到底"},
-					{When: "架构设计或开放式写作时", Choice: "先出方案或大纲对齐再动手"},
+					{When: "老配方或常规出炉时", Choice: "放手连烤到底"},
+					{When: "新口味或换新烤盘时", Choice: "先试烤一小炉定好火候再开烤"},
 				},
-				Reason: "resolve autonomy vs alignment tension",
+				Reason: "resolve bake-through vs trial-bake tension",
 			}},
 		}, nil
 	}}
@@ -360,7 +360,7 @@ func TestReconcileTensionMergeAndOpsDiversion(t *testing.T) {
 func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	healthChild := &entry.Entry{
 		ID: "child-health", Facet: entry.Persona, Grain: entry.Action,
-		Text: "体检血糖偏高需要复查", Status: entry.Stable, Origin: entry.Behavior,
+		Text: "体检提示占位健康事项需要复查", Status: entry.Stable, Origin: entry.Behavior,
 		OriginSpace: "health",
 		Categories:  []entry.Category{{Name: entry.CatHealth, By: entry.BySpaceDefault}},
 	}
@@ -393,7 +393,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	}
 
 	// 10-scene persona principle with 1 health child + 1 health-space top entry (1/10 < 100%, < 50%) must remain clean.
-	pp := &Pattern{ID: "ov:p10", Facet: string(entry.Persona), Kind: KindPrinciple, Text: "长程系统习惯自己搭底座再逐步演进", EvidenceIDs: ids}
+	pp := &Pattern{ID: "ov:p10", Facet: string(entry.Persona), Kind: KindPrinciple, Text: "老果园习惯先养好土壤再逐年补种新苗", EvidenceIDs: ids}
 	if cats, space := tags(st, pp, ids); len(cats) != 0 || space != "" {
 		t.Fatalf("persona 10-scene principle contaminated: cats=%v space=%q", cats, space)
 	}
@@ -408,7 +408,7 @@ func TestTagsNoChildOrSingleSpaceContagionAndOpsNotSensitive(t *testing.T) {
 	s := newState()
 	s.Patterns["ov:rb1"] = &Pattern{
 		ID: "ov:rb1", Facet: string(entry.Tools), Kind: KindOpsRunbook, Lifecycle: Core,
-		Text: "在专用门禁机上运行 fast 测试", Categories: []string{entry.CatHealth}, OriginSpace: "health",
+		Text: "在占位烤箱上运行预热测试", Categories: []string{entry.CatHealth}, OriginSpace: "health",
 		ScenesCount: 2, SourcesCount: 3, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 	items := OverviewBackedProvider{Snapshot: func() *State { return s }}.Items(st)
@@ -443,12 +443,12 @@ func TestSyncProfileCoreSixDistinctIDs(t *testing.T) {
 		var in profileCoreInput
 		_ = json.Unmarshal([]byte(r.User), &in)
 		return profileCoreOutput{Items: []profileCoreProposal{
-			{Kind: "identity", Text: "用户目前主导跨团队技术产品演进与系统架构落地。", Members: []string{in.Items[0].ID}, Reason: "id1"},
-			{Kind: "identity", Text: "用户长期在多时区协作环境下推进核心研发项目。", Members: []string{in.Items[1].ID}, Reason: "id2"},
-			{Kind: "constraint", Text: "用户经常不在电脑前，交付物需要直接给出可读摘要。", Members: []string{in.Items[2].ID}, Reason: "c1"},
-			{Kind: "constraint", Text: "用户注意力与决策容量宝贵，沟通必须先结论后细节。", Members: []string{in.Items[3].ID}, Reason: "c2"},
-			{Kind: "boundary", Text: "不要把用户关注组织管理方法论等同于已经是全职管理者。", Members: []string{in.Items[4].ID}, Reason: "b1"},
-			{Kind: "boundary", Text: "不要把用户的理性拆解风格等同于冷漠或否定合作关系。", Members: []string{in.Items[5].ID}, Reason: "b2"},
+			{Kind: "identity", Text: "用户目前担任占位岗位甲，主导社区图书角的整理。", Members: []string{in.Items[0].ID}, Reason: "id1"},
+			{Kind: "identity", Text: "用户长期在周末轮值打理社区花园的苗圃。", Members: []string{in.Items[1].ID}, Reason: "id2"},
+			{Kind: "constraint", Text: "花园东侧午后缺少日照，喜阳的花苗都要移到西侧。", Members: []string{in.Items[2].ID}, Reason: "c1"},
+			{Kind: "constraint", Text: "果园的储水量有限，浇灌必须先顾果树后顾草坪。", Members: []string{in.Items[3].ID}, Reason: "c2"},
+			{Kind: "boundary", Text: "不要把用户关注烘焙方法论等同于已经是全职面包师。", Members: []string{in.Items[4].ID}, Reason: "b1"},
+			{Kind: "boundary", Text: "不要把秋天落叶的银杏等同于枯死或需要整棵移走。", Members: []string{in.Items[5].ID}, Reason: "b2"},
 		}}, nil
 	}}
 
@@ -494,13 +494,13 @@ func TestReconcileSinglePrincipleUpgradeAndCrossKindTension(t *testing.T) {
 	}
 	s.Patterns["ov:princ"] = &Pattern{
 		ID: "ov:princ", Facet: string(entry.Judgement), Kind: KindPrinciple, Lifecycle: Core,
-		Text:            "方向已定时自主连续推进到底",
-		DefaultContrast: "每步请示",
+		Text:            "苗圃分区已定时一口气连续种完",
+		DefaultContrast: "每畦都重新量",
 		EvidenceIDs:     []string{"t4", "t5", "t6"}, ScenesCount: 3, SourcesCount: 3, UniqueQuotes: 3, ActiveWeeks: []string{"2026-W45", "2026-W46", "2026-W47"},
 	}
 	s.Patterns["ov:cont"] = &Pattern{
 		ID: "ov:cont", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core, Polarity: PolarityCheck,
-		Text:        "方案未定前先出大纲与用户对齐再动手",
+		Text:        "分区未定前先画草图标好行距再下种",
 		EvidenceIDs: []string{"t7"}, ScenesCount: 2, SourcesCount: 2, UniqueQuotes: 2, ActiveWeeks: []string{"2026-W46", "2026-W47"},
 	}
 
@@ -528,12 +528,12 @@ func TestReconcileSinglePrincipleUpgradeAndCrossKindTension(t *testing.T) {
 					Reason: "upgrade single principle into structured poles",
 				},
 				{
-					Keep:  idBySub("自主连续推进到底"),
-					Merge: []string{idBySub("先出大纲与用户对齐")},
-					Text:  "按方案确定度分流推进方式：未定先对齐，已定自主推进到底。",
+					Keep:  idBySub("一口气连续种完"),
+					Merge: []string{idBySub("先画草图标好行距")},
+					Text:  "按分区确定度分流下种方式：未定先画草图，已定一口气种完。",
 					Poles: []Pole{
-						{When: "方案或方向未定时", Choice: "先出方案大纲对齐再动手"},
-						{When: "方向已定且授权明确时", Choice: "自主连续推进直到交付"},
+						{When: "分区或行距未定时", Choice: "先画草图标好行距再下种"},
+						{When: "分区已定且苗已备齐时", Choice: "一口气连续种完整片苗圃"},
 					},
 					Reason: "cross-kind principle+contract tension",
 				},

@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// Synthetic de-identified fixtures only.
+// Synthetic fixtures only.
 
 // Block 2 core test 3 (design §7.2): Tier 1 person_card safe auto-writeback works immediately after shadow mode
 // without hitting the legacy v[1] < 10 cold-start deadlock, with WAL + ReadProfile readback + Undo, and trips the
@@ -135,11 +135,11 @@ func TestHighLeverageTier2ConfirmationsAndBatchAccept(t *testing.T) {
 	// Seed ledger with rules for guardrail_new, rule_promote_hard, and rule_reconcile.
 	ls := ledger.NewState()
 	rRule := ledger.Record(ls, ledger.ObservationEvent{
-		EntryID: "e-r1", Kind: ledger.KindRule, Text: "查证原始记录后再下结论",
+		EntryID: "e-r1", Kind: ledger.KindRule, Text: "翻松苗床之后再撒下种子",
 		Day: "2026-11-10", Origin: ledger.OriginSeedConfirmed, UserConfirmed: true,
 	}, "2026-11-10")
 	rGuard := ledger.Record(ls, ledger.ObservationEvent{
-		EntryID: "e-g1", Kind: ledger.KindGuardrail, Text: "不要把简洁回复解读为情绪不佳",
+		EntryID: "e-g1", Kind: ledger.KindGuardrail, Text: "不要把发黄的叶子当成缺水去浇",
 		Day: "2026-11-12", Origin: ledger.OriginExtracted,
 	}, "2026-11-12")
 	rHard := ledger.Record(ls, ledger.ObservationEvent{
@@ -157,8 +157,8 @@ func TestHighLeverageTier2ConfirmationsAndBatchAccept(t *testing.T) {
 	c.St.Lock()
 	eFact := &entry.Entry{
 		ID: "u-hyp-1", Facet: entry.Persona, Grain: entry.Class, Status: entry.Candidate,
-		Origin: entry.Seed, TrustLevel: entry.SeedTrustHypothesis, Text: "重视第一性原理拆解复杂问题",
-		Seed: &entry.SeedInfo{Source: "notes", ID: "p1", Kind: "fact", Text: "重视第一性原理拆解复杂问题"},
+		Origin: entry.Seed, TrustLevel: entry.SeedTrustHypothesis, Text: "每年清明前给院里的梨树剪枝",
+		Seed: &entry.SeedInfo{Source: "notes", ID: "p1", Kind: "fact", Text: "每年清明前给院里的梨树剪枝"},
 	}
 	c.St.S.Entries[eFact.ID] = eFact
 	eReject := &entry.Entry{

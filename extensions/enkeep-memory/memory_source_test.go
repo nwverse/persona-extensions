@@ -25,7 +25,7 @@ func TestMemoryEntries(t *testing.T) {
 	if !errors.As(err, &coded) || coded.Code != "not_ready" {
 		t.Fatalf("before a snapshot: %v", err)
 	}
-	st.S.Entries = map[string]*entry.Entry{"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "report the conclusion first",
+	st.S.Entries = map[string]*entry.Entry{"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "water the seedlings first",
 		Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 		Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}}}
 	a.c.Live = &curate.Live{}
@@ -55,7 +55,7 @@ func TestMemoryEntriesHubActiveOnly(t *testing.T) {
 	a, st := toolApp(t)
 	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	st.S.Entries = map[string]*entry.Entry{
-		"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "report the conclusion first",
+		"i-a": {ID: "i-a", Facet: entry.Interaction, Grain: entry.Class, Text: "water the seedlings first",
 			Status: entry.Stable, Count: 2, Origin: entry.Behavior,
 			Leverage: &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting}},
 		"j-c": {ID: "j-c", Facet: entry.Judgement, Text: "prefer the smaller change", Status: entry.Candidate, Count: 1, Origin: entry.Behavior},
@@ -95,13 +95,13 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
 		ls.Rules["lr-dup-rb"] = &ledger.LedgerRule{
 			ID: "lr-dup-rb", Kind: ledger.KindRule, Scope: "global", Polarity: "route",
-			Text: "Offload heavy compilation and test suites to the remote builder host.", Status: ledger.StatusActive,
+			Text: "Water the seedlings before noon in summer.", Status: ledger.StatusActive,
 			Origin: ledger.OriginSeedConfirmed, EvidenceCount: 3, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
 			PermissionPolarity: entry.PermissionRestrictOrVerify,
 		}
 		ls.Rules["lr-personal"] = &ledger.LedgerRule{
 			ID: "lr-personal", Kind: ledger.KindRule, Scope: "global", Polarity: "communicate",
-			Text: "Lead every design summary with a concise bottom-line conclusion in plain language.", Status: ledger.StatusActive,
+			Text: "Return every borrowed ladder to the shed with its feet wiped clean.", Status: ledger.StatusActive,
 			Origin: ledger.OriginUserAuthored, EvidenceCount: 3, FirstSeen: "2026-11-01", LastEvidenceAt: "2026-12-01",
 			PermissionPolarity: entry.PermissionNeutral,
 		}
@@ -110,15 +110,15 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 		t.Fatalf("ledger update: %v", err)
 	}
 
-	// Populate in-memory rulebook.Cache with an active lead-common entry (zero disk copy, zero Hub RPCs).
+	// Populate in-memory rulebook.Cache with an active sample-rulebook entry (zero disk copy, zero Hub RPCs).
 	svc := rulebook.NewService(nil, nil, nil)
-	svc.Cache.SetEntries("lead-common", "active", []hubapi.LedgerEntry{{
+	svc.Cache.SetEntries("sample-rulebook", "active", []hubapi.LedgerEntry{{
 		ID:     "hub-rb-1",
 		Type:   "rule",
-		Text:   "Offload heavy compilation and test suites to the remote builder host.",
+		Text:   "Water the seedlings before noon in summer.",
 		Status: "active",
-		Tags:   []string{"rulebook:lead-common"},
-		Rule:   &hubapi.LedgerRule{Rulebook: "lead-common", Key: "ci.offload_build", Group: "ci"},
+		Tags:   []string{"rulebook:sample-rulebook"},
+		Rule:   &hubapi.LedgerRule{Rulebook: "sample-rulebook", Key: "garden.water", Group: "garden"},
 	}})
 	a.rbMu.Lock()
 	a.rb = svc
@@ -145,7 +145,7 @@ func TestMemorySourceHubRulebookCacheDedupWiring(t *testing.T) {
 	}
 
 	// Invalidating rulebook.Cache immediately updates extrasCacheKey and lets lr-dup-rb stand again.
-	a.invalidateRulebookCache("lead-common")
+	a.invalidateRulebookCache("sample-rulebook")
 	res2, _, err := a.memoryPage(memsrc.Params{Contribution: memorySourceID, Limit: 200, ResidentBytes: memsrc.BudgetTier4K})
 	if err != nil {
 		t.Fatalf("memoryPage after invalidate: %v", err)

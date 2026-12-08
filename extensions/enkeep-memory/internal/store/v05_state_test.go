@@ -33,9 +33,9 @@ func TestStateV043CompatibilityAndDirtyRecordingsPersistence(t *testing.T) {
 				"id": "i-0123456789",
 				"facet": "interaction",
 				"grain": "class",
-				"text": "先查原始证据再给结论",
-				"impact": {"moment": "every_turn", "action": "verify before concluding"},
-				"evidence": [{"source": "S1", "ref": "chats/persona-main", "day": "2026-11-28", "who": "self", "role": "user", "quote": "先查证据"}],
+				"text": "先擦净果篮再装苹果",
+				"impact": {"moment": "every_turn", "action": "wipe baskets before packing"},
+				"evidence": [{"source": "S1", "ref": "chats/persona-main", "day": "2026-11-28", "who": "self", "role": "user", "quote": "先擦果篮"}],
 				"first": "2026-11-28",
 				"last": "2026-11-28",
 				"count": 2,
@@ -47,7 +47,7 @@ func TestStateV043CompatibilityAndDirtyRecordingsPersistence(t *testing.T) {
 		"contacts": {
 			"person:p1": {
 				"person": "person:p1",
-				"name": "Alex",
+				"name": "Kappa",
 				"ties": {"dm": 4},
 				"score": 12,
 				"first": "2026-11-01",

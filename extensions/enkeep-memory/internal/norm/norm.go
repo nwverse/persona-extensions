@@ -66,7 +66,7 @@ func Match(quote, line string) (ok, partial bool) {
 	return used > 0, used > 1
 }
 
-// Line is a knowledge-base message line ("14:03 Alice: text", as kb.day gives it without the leading "- ").
+// Line is a knowledge-base message line ("14:03 Lazuli: text", as kb.day gives it without the leading "- ").
 type Line struct {
 	N       int
 	Time    string

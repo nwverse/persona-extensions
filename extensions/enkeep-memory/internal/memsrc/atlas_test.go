@@ -14,8 +14,8 @@ func w2AtlasFullInput() AtlasInput {
 			{Year: "2025", RawCount: 210, RecordCount: 58, Handles: []string{"i-2025-a"}},
 		},
 		Entities: []AtlasEntityDir{
-			{Name: "Riverton Library", Aliases: []string{"Library"}, Kind: "org"},
-			{Name: "Sam Chen", Aliases: []string{"Sam"}, Kind: "person"},
+			{Name: "Synthville Library", Aliases: []string{"Library"}, Kind: "org"},
+			{Name: "Psi Fauxley", Aliases: []string{"Psi"}, Kind: "person"},
 			{Name: "Platform Atlas Team", Kind: "org"},
 			{Name: "Quiet Cafe", Aliases: []string{"Cafe"}, Kind: "entity"},
 		},
@@ -38,7 +38,7 @@ func w2AtlasFullInput() AtlasInput {
 			{Name: "general-f", Count: 1},
 			{Name: "general-g", Count: 1},
 		},
-		SlotValues: []string{"Ada Lovelace", "1990", "Northwind Labs", "L7"},
+		SlotValues: []string{"Theta Fixturely", "1901", "Northwind Labs", "synth-level-e"},
 	}
 }
 
@@ -115,7 +115,7 @@ func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
 	in := w2AtlasFullInput()
 	// Deliberately inject core slot values into every dynamic section to prove
 	// the build-time cleaning and the independent zero-hit invariant.
-	in.SlotValues = []string{"Zephyr-7", "Northwind", "Acme", "1988"}
+	in.SlotValues = []string{"Zephyr-7", "Northwind", "Acme", "1901"}
 	in.Entities = append(in.Entities, AtlasEntityDir{Name: "Zephyr-7", Aliases: []string{"Zephyr"}, Kind: "org"})
 	in.Timeline = append(in.Timeline, AtlasTimelineRow{Year: "2026", RawCount: 5, RecordCount: 2, Handles: []string{"evt-Zephyr-7-01"}})
 	in.Projects = append(in.Projects, AtlasProjectRow{Name: "Northwind", Active: 1})
@@ -132,7 +132,7 @@ func TestAtlasI7InterceptsInjectedSlotValues(t *testing.T) {
 		t.Fatalf("I-7 leak scan found %d hits: %+v", len(hits), hits)
 	}
 	joined := strings.Join(texts, "\n")
-	for _, banned := range []string{"Zephyr-7", "Northwind", "Acme", "ACME", "1988"} {
+	for _, banned := range []string{"Zephyr-7", "Northwind", "Acme", "ACME", "1901"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("atlas output still contains slot value %q", banned)
 		}

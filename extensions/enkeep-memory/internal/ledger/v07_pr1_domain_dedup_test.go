@@ -114,7 +114,7 @@ func TestV07PR1CrossDomainRequiresDistinctEventsAndDedupesViolations(t *testing.
 				LedgerRef: "lr-verify-2",
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-10",
-					Who: entry.WhoSelf, Role: "user", Quote: "Give me the direct conclusion first in engineering reviews.",
+					Who: entry.WhoSelf, Role: "user", Quote: "Water the tomato beds first on hot orchard mornings.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -127,7 +127,7 @@ func TestV07PR1CrossDomainRequiresDistinctEventsAndDedupesViolations(t *testing.
 				LedgerRef: "lr-verify-2",
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcChat, Ref: "chats/personal-2", Day: "2026-11-18",
-					Who: entry.WhoSelf, Role: "user", Quote: "Keep travel plans concise and lead with the recommendation.",
+					Who: entry.WhoSelf, Role: "user", Quote: "Keep picnic baskets light and pack the bread on top.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -137,7 +137,7 @@ func TestV07PR1CrossDomainRequiresDistinctEventsAndDedupesViolations(t *testing.
 		ID:          "lr-verify-2",
 		Kind:        KindRule,
 		Scope:       "global",
-		Text:        "Lead with the direct conclusion first",
+		Text:        "Water the tomato beds first",
 		Status:      StatusProposed,
 		EvidenceIDs: []string{"i-work-real", "i-life-real"},
 	}

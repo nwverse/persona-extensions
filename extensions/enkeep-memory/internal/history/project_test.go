@@ -70,11 +70,11 @@ func TestProjectUnitStampsEraAndFiltersNonReal(t *testing.T) {
 
 func TestResolveHistorySlotGuardsAndMapping(t *testing.T) {
 	// Rule/trait envelope entries stay on the promotion channel, not slots.
-	rule := &entry.Entry{Facet: entry.Interaction, Kind: entry.KindRule, Text: "always confirm before sending"}
+	rule := &entry.Entry{Facet: entry.Interaction, Kind: entry.KindRule, Text: "always rinse jars before filling"}
 	if _, _, ok := resolveHistorySlot(rule); ok {
 		t.Error("rule entries must not resolve to core slots")
 	}
-	trait := &entry.Entry{Facet: entry.Persona, Kind: entry.KindTrait, Text: "values rigor"}
+	trait := &entry.Entry{Facet: entry.Persona, Kind: entry.KindTrait, Text: "roses climb the trellis"}
 	if _, _, ok := resolveHistorySlot(trait); ok {
 		t.Error("trait entries must not resolve to core slots")
 	}
@@ -95,7 +95,7 @@ func TestResolveHistorySlotGuardsAndMapping(t *testing.T) {
 		t.Fatalf("edu resolution = %q %+v ok=%v", slot, spec, ok)
 	}
 	// Volatile career level slot.
-	level := &entry.Entry{Facet: entry.World, Type: "career.level", Text: "was promoted to job level senior"}
+	level := &entry.Entry{Facet: entry.World, Type: "career.level", Text: "was promoted to job level synth-level-h"}
 	slot, spec, ok = resolveHistorySlot(level)
 	if !ok || slot != "self|career.level" || spec.Stability != "volatile" {
 		t.Fatalf("level resolution = %q %+v ok=%v", slot, spec, ok)
@@ -114,9 +114,9 @@ func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
 	answer := `{
       "observations": [
         {"facet":"world","type":"career.level",
-         "text":"In 2015 the synthetic owner held job level Senior Engineer.",
+         "text":"In 2015 the synthetic owner held job level synth-level-h.",
          "kind":"state","vt":{"f":"2015","p":"year","b":"event"},"ctx":"real",
-         "evidence":[{"n":1,"quote":"I was Senior Engineer in 2015.","speaker":"Me"}]}
+         "evidence":[{"n":1,"quote":"I was synth-level-h in 2015.","speaker":"Me"}]}
       ]
     }`
 	item := QueueItem{Chat: "synth-chat", Day: "2015-06-01", Fingerprint: "fp"}
@@ -127,7 +127,7 @@ func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
 	live := &entry.Entry{
 		ID: "live-level", Facet: entry.World, Grain: entry.Action, Kind: entry.KindState,
 		Type: "career.level", Subject: "self", Predicate: "career.level",
-		Text: "Staff Engineer", Target: "Staff Engineer",
+		Text: "synth-level-i", Target: "synth-level-i",
 		Status: entry.Stable, Origin: entry.Behavior,
 		Vt:       &entry.ValidTime{F: "2024-03", P: "month", B: "stated"},
 		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-live", Day: "2024-03-01", N: 1, Who: entry.WhoSelf, Role: "user"}},
@@ -137,7 +137,7 @@ func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
 		t.Fatalf("slot results = %+v", p.SlotResults)
 	}
 	d := p.SlotResults[0].Decision
-	if len(d.Current) != 1 || d.Current[0].Value != "Staff Engineer" || d.Current[0].Era != "" {
+	if len(d.Current) != 1 || d.Current[0].Value != "synth-level-i" || d.Current[0].Era != "" {
 		t.Fatalf("live volatile current must remain: %+v", d.Current)
 	}
 	if len(d.Historical) != 1 || d.Historical[0].Value == "" || d.Historical[0].Era != entry.EraHistory {

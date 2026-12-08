@@ -263,7 +263,7 @@ func TestCollabCarPreflightEndToEndSynthetic(t *testing.T) {
 	if isWorldOrPeopleTarget(stFacet, []string{"w-wf"}) {
 		t.Error("isWorldOrPeopleTarget must not treat workflow w-* entry as world")
 	}
-	if !isWorldOrPeopleTarget(stFacet, []string{"w-wd"}) || !isWorldOrPeopleTarget(stFacet, []string{"p-1"}) || !isWorldOrPeopleTarget(stFacet, []string{"person:alex"}) {
+	if !isWorldOrPeopleTarget(stFacet, []string{"w-wd"}) || !isWorldOrPeopleTarget(stFacet, []string{"p-1"}) || !isWorldOrPeopleTarget(stFacet, []string{"person:kappa"}) {
 		t.Error("isWorldOrPeopleTarget must match world, people, and person:* targets")
 	}
 }

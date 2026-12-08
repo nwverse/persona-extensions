@@ -12,19 +12,19 @@ import (
 func TestFuseConditionC0ConfirmFlips(t *testing.T) {
 	slot := "self|career.level"
 	old := Record{
-		ID: "c0-old", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "c0-old", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-c0-old", Day: "2026-10-01", N: 8, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}},
 	}
 	c0 := Record{
-		ID: "c0-ask-answer", Slot: slot, Value: "L5", Kind: entry.KindState,
+		ID: "c0-ask-answer", Slot: slot, Value: "synth-level-d", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcAsk, Ref: "asks/synth-c0-answer", Day: "2026-12-03", N: 1, Who: entry.WhoSelf, Role: "user"}},
 	}
 	if ch := ChannelOf(c0.Evs[0], entry.UnitMeta{}); ch != entry.ChannelConfirm {
 		t.Fatalf("ask-card row channel = %q, want confirm", ch)
 	}
 	d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{old, c0}})
-	if len(d.Current) != 1 || d.Current[0].Value != "L5" || !d.Current[0].Confirmed {
-		t.Fatalf("C0 flip current = %+v, want confirmed L5", d.Current)
+	if len(d.Current) != 1 || d.Current[0].Value != "synth-level-d" || !d.Current[0].Confirmed {
+		t.Fatalf("C0 flip current = %+v, want confirmed synth-level-d", d.Current)
 	}
 	if !hasClosed(d, "c0-old", "2026-12-03") {
 		t.Fatalf("C0 flip closure = %+v, want c0-old -> 2026-12-03", d.Closed)

@@ -73,7 +73,7 @@ func populateSyntheticScaleApp(t *testing.T, numEntries, numContacts int) *app {
 	if err := a.led.Update(func(ls *ledger.State) (bool, error) {
 		ls.Rules["lg-synth-1"] = &ledger.LedgerRule{
 			ID: "lg-synth-1", Kind: ledger.KindGuardrail, Scope: "global",
-			Text: "Do not conflate direct questions with frustration", Status: ledger.StatusActive,
+			Text: "Do not conflate leaf frost with overnight rain", Status: ledger.StatusActive,
 			Origin: ledger.OriginSeedConfirmed, GuardrailExempt: true, EvidenceCount: 2,
 			FirstSeen: "2026-11-20", LastEvidenceAt: "2026-11-29",
 		}
@@ -84,7 +84,7 @@ func populateSyntheticScaleApp(t *testing.T, numEntries, numContacts int) *app {
 	pt := portrait.New("zh-Hans")
 	pt.GeneratedAt = "2026-11-30T10:00:00Z"
 	pt.Day = "2026-11-30"
-	pt.BioOverview = "Synthetic technical lead focused on reliable workflows."
+	pt.BioOverview = "Synthetic orchard keeper focused on careful grafting."
 	a.setPortrait(pt)
 	return a
 }

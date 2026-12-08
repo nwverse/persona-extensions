@@ -39,8 +39,8 @@ func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
 	// and deterministic tie-breaking by strings.Compare.
 	multiState := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"person:c2": {Person: "person:c2", Name: "Morgan Ellis", Aliases: []string{"Morg", "Project Orion"}, Score: 4},
-			"person:c1": {Person: "person:c1", Name: "Alex Rivera", Aliases: []string{"Lex"}, Ties: map[string]int{"chats/a": 3, "chats/b": 2}},
+			"person:c2": {Person: "person:c2", Name: "Lumen Synthis", Aliases: []string{"Lum", "Project Orion"}, Score: 4},
+			"person:c1": {Person: "person:c1", Name: "Kappa Synthex", Aliases: []string{"Kix"}, Ties: map[string]int{"chats/a": 3, "chats/b": 2}},
 			"person:c3": nil,
 			"person:c4": {Person: "person:c4", Name: "Zero Weight Contact"},
 		},
@@ -74,8 +74,8 @@ func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
 	longSurface := "Overlong Synthetic Project Surface Exceeding Forty Runes Limit"
 	normState := &store.State{
 		Contacts: map[string]*entry.Contact{
-			"person:n1": {Person: "person:n1", Name: "  Ｓａｍ  Ｐａｒｋ  ", Aliases: []string{"sam\u200bpark", "S. Park", "!!!"}, Score: 6},
-			"person:n2": {Person: "person:n2", Name: "Casey\ufeffLin", Aliases: []string{"CASEY-LIN", "casey_lin"}, Score: 3},
+			"person:n1": {Person: "person:n1", Name: "  Ｐｓｉ  Ｓａｍｐｌｏ  ", Aliases: []string{"psi\u200bsamplo", "P. Samplo", "!!!"}, Score: 6},
+			"person:n2": {Person: "person:n2", Name: "Cygnus\ufeffMockel", Aliases: []string{"CYGNUS-MOCKEL", "cygnus_mockel"}, Score: 3},
 		},
 		Exits: &entry.Exits{
 			Projects: []entry.KBProject{
@@ -104,8 +104,8 @@ func recordingLexiconBaselineCases() []recordingLexiconBaselineCase {
 		Contacts: map[string]*entry.Contact{
 			"person:t1": {Person: "person:t1", Name: "Alpha One", Score: 10},
 			"person:t2": {Person: "person:t2", Name: "Bravo Two Three Four", Score: 8},
-			"person:t3": {Person: "person:t3", Name: "Charlie Longer Term Exceeds Cap", Score: 6},
-			"person:t4": {Person: "person:t4", Name: "Zed", Score: 2},
+			"person:t3": {Person: "person:t3", Name: "Spectra Longer Term Exceeds Cap", Score: 6},
+			"person:t4": {Person: "person:t4", Name: "Zyx", Score: 2},
 		},
 	}
 

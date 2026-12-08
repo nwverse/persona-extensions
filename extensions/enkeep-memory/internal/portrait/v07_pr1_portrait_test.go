@@ -19,32 +19,32 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			// Abstract -> Class -> Action (2-hop Members penetration).
 			"act-a1": {
 				ID: "act-a1", Facet: entry.Judgement, Grain: entry.Action, Type: "decision",
-				Text: "Check primary logs before conclusions", Status: entry.Candidate, Count: 1, Last: "2026-11-20",
+				Text: "Check soil samples before planting", Status: entry.Candidate, Count: 1, Last: "2026-11-20",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-a1", Day: "2026-11-20",
-					Who: entry.WhoSelf, Role: "user", Quote: "Always check primary logs before drawing conclusions.",
+					Who: entry.WhoSelf, Role: "user", Quote: "Always check soil samples before choosing seedlings.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"act-a2": {
 				ID: "act-a2", Facet: entry.Judgement, Grain: entry.Action, Type: "decision",
-				Text: "Verify benchmark numbers first", Status: entry.Candidate, Count: 1, Last: "2026-11-25",
+				Text: "Verify rainfall totals first", Status: entry.Candidate, Count: 1, Last: "2026-11-25",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAgent, Ref: "agents/host-a/s1", Day: "2026-11-25",
-					Who: entry.WhoSelf, Role: "user", Quote: "Show measured benchmark numbers instead of estimates.",
+					Who: entry.WhoSelf, Role: "user", Quote: "Show measured rainfall totals instead of estimates.",
 					SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"cls-a": {
 				ID: "cls-a", Facet: entry.Judgement, Grain: entry.Class, Type: "decision",
-				Text: "Demands first-hand verification data before technical decisions", Status: entry.Stable, Count: 3, Last: "2026-11-25",
+				Text: "Wants first-hand soil readings before orchard planting decisions", Status: entry.Stable, Count: 3, Last: "2026-11-25",
 				Origin: entry.Behavior, Members: []string{"act-a1", "act-a2"},
 			},
 			"abs-a": {
 				ID: "abs-a", Facet: entry.Judgement, Grain: entry.Abstract, Type: "decision",
-				Text: "Grounds architectural choices in primary measurements and reproducible benchmarks", Status: entry.Stable, Count: 5, Last: "2026-11-25",
+				Text: "Grounds orchard layout choices in soil measurements and repeatable seed trials", Status: entry.Stable, Count: 5, Last: "2026-11-25",
 				Origin: entry.Behavior, Members: []string{"cls-a"},
 			},
 			// S6 assistant note must NOT satisfy quote hydration.
@@ -61,7 +61,7 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			// Non-sensitive behavior claim with zero valid quotes: MUST be demoted from confirmed to proposed.
 			"no-quote-behavior": {
 				ID: "no-quote-behavior", Facet: entry.Persona, Grain: entry.Class, Type: "values",
-				Text: "Prefers incremental rollouts over big-bang launches", Status: entry.Stable, Count: 4, Last: "2026-11-26",
+				Text: "Prefers staggered sowing over one-shot plantings", Status: entry.Stable, Count: 4, Last: "2026-11-26",
 				Origin: entry.Behavior, Members: []string{"s6-only-leaf"},
 			},
 			// Confirmed seed with zero quotes: EXEMPT from mandatory quote gate (stays confirmed).
@@ -73,24 +73,24 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 			// User-edited claim with zero quotes: EXEMPT from mandatory quote gate (stays confirmed).
 			"user-edited-no-quote": {
 				ID: "user-edited-no-quote", Facet: entry.Persona, Grain: entry.Class, Type: "communication",
-				Text: "Prefers brief written summaries", Status: entry.Stable, Count: 2, Last: "2026-11-22",
+				Text: "Prefers small handwritten seed labels", Status: entry.Stable, Count: 2, Last: "2026-11-22",
 				Origin: entry.Behavior,
-				User:   &entry.UserEdit{Text: "Prefers concise written summaries first", At: "2026-11-22T09:00:00Z"},
+				User:   &entry.UserEdit{Text: "Prefers neat handwritten seed labels first", At: "2026-11-22T09:00:00Z"},
 			},
 			// Backing entry for ledger_synced guardrail (via CoveredIDs + Members).
 			"lg-leaf-1": {
 				ID: "lg-leaf-1", Facet: entry.Interaction, Grain: entry.Action, Type: "guardrail",
-				Text: "Brief replies are focus not anger", Status: entry.Candidate, Count: 1, Last: "2026-11-28",
+				Text: "Noon droop is heat not thirst", Status: entry.Candidate, Count: 1, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-g1", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "Short messages just mean I am focused, not upset.",
+					Who: entry.WhoSelf, Role: "user", Quote: "Noon droop just means the heat, not thirst.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"lg-cls-1": {
 				ID: "lg-cls-1", Facet: entry.Interaction, Grain: entry.Class, Type: "guardrail",
-				Text: "Do not misread short messages as frustration", Status: entry.Stable, Count: 2, Last: "2026-11-28",
+				Text: "Do not misread wilted leaves as drought", Status: entry.Stable, Count: 2, Last: "2026-11-28",
 				Origin: entry.Behavior, Members: []string{"lg-leaf-1"},
 			},
 		},
@@ -102,14 +102,14 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 	ledgerItems := []entry.ResidentLedgerItem{
 		{
 			ID: "lg-synced-1", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-			Text: "Do not equate terse technical messages with impatience", GuardrailExempt: true,
+			Text: "Do not equate curled squash leaves with underwatering", GuardrailExempt: true,
 			EvidenceCount: 3, CoveredIDs: []string{"lg-cls-1@chats/persona-g1@2026-11-28"},
 			LastEvidenceAt: "2026-11-28",
 		},
 		{
 			// Unbacked ledger_synced guardrail with zero quotes -> demoted to proposed.
 			ID: "lg-unbacked-2", Kind: entry.LedgerKindGuardrail, Status: entry.LedgerStatusActive,
-			Text: "Do not assume silence implies agreement during design review", GuardrailExempt: true,
+			Text: "Do not assume a quiet hive implies swarming during spring inspection", GuardrailExempt: true,
 			EvidenceCount: 2, LastEvidenceAt: "2026-11-28",
 		},
 	}
@@ -121,13 +121,13 @@ func TestV07PR1HydrateQuotesThroughMembersAndLedgerSynced(t *testing.T) {
 	for _, cl := range pt.AllClaims() {
 		c := cl
 		switch {
-		case strings.Contains(c.Text, "reproducible benchmarks"):
+		case strings.Contains(c.Text, "repeatable seed trials"):
 			foundAbs = &c
-		case strings.Contains(c.Text, "incremental rollouts"):
+		case strings.Contains(c.Text, "staggered sowing"):
 			foundNoQuote = &c
 		case strings.Contains(c.Text, "core platform reliability"):
 			foundSeed = &c
-		case strings.Contains(c.Shown(), "concise written summaries"):
+		case strings.Contains(c.Shown(), "neat handwritten seed labels"):
 			foundUserEdit = &c
 		case c.LedgerRef == "lg-synced-1":
 			foundLedgerBacked = &c
@@ -172,11 +172,11 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 		Entries: map[string]*entry.Entry{
 			"id-en": {
 				ID: "id-en", Facet: entry.Persona, Grain: entry.Class, Type: "role",
-				Text: "Staff systems engineer focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
+				Text: "Synth role holder focusing on storage reliability", Status: entry.Stable, Count: 3, Last: "2026-11-28",
 				Origin: entry.Behavior,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAssistant, Ref: "chats/persona-en-1", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "I work as a systems engineer on storage reliability.",
+					Who: entry.WhoSelf, Role: "user", Quote: "I work as a synth role holder on storage reliability.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
@@ -192,17 +192,17 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 			},
 			"guard-en": {
 				ID: "guard-en", Facet: entry.Persona, Grain: entry.Class, Type: "guardrail",
-				Text: "Do not misread direct technical questions as anger", Status: entry.Stable, Count: 2, Last: "2026-11-28",
+				Text: "Do not misread pale tomato seedlings as blight", Status: entry.Stable, Count: 2, Last: "2026-11-28",
 				Origin: entry.SelfReport, GuardrailExempt: true,
 				Evidence: []entry.Evidence{{
 					Source: entry.SrcAbout, Ref: "about/me", Day: "2026-11-28",
-					Who: entry.WhoSelf, Role: "user", Quote: "Direct questions are analytical, not anger.",
+					Who: entry.WhoSelf, Role: "user", Quote: "Pale seedlings are just hardening, not blight.",
 					Authority: entry.AuthDirectSelfStatement,
 				}},
 			},
 			"sens-en": {
 				ID: "sens-en", Facet: entry.Persona, Grain: entry.Class, Type: "health",
-				Text: "Tracks blood pressure weekly", Status: entry.Stable, Count: 2, Last: "2026-11-28",
+				Text: "Tracks a placeholder health item weekly", Status: entry.Stable, Count: 2, Last: "2026-11-28",
 				Origin: entry.Behavior, Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
 			},
 		},
@@ -212,11 +212,11 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 	var idClaimID, interestClaimID, sensClaimID string
 	for _, cl := range base.AllClaims() {
 		switch {
-		case strings.Contains(cl.Text, "systems engineer"):
+		case strings.Contains(cl.Text, "role holder"):
 			idClaimID = cl.ID
 		case strings.Contains(cl.Text, "macroeconomics"):
 			interestClaimID = cl.ID
-		case strings.Contains(cl.Text, "blood pressure"):
+		case strings.Contains(cl.Text, "placeholder health item"):
 			sensClaimID = cl.ID
 		}
 	}
@@ -232,12 +232,12 @@ func TestV07PR1BioSentencesBindingValidationAndBackwardCompat(t *testing.T) {
 			BioSentences: []BioSentence{
 				{Text: "Works as a professional macroeconomics analyst.", ClaimIDs: []string{interestClaimID}},
 			},
-			DimensionSummaries: map[string]string{"identity_stage": "Systems engineer."},
+			DimensionSummaries: map[string]string{"identity_stage": "Synth role holder."},
 		})
 		goodResp, _ := json.Marshal(synthOutput{
-			BioOverview: "A staff systems engineer focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
+			BioOverview: "A synth role holder focused on storage reliability. Enjoys exploring macroeconomics reading in spare time.",
 			BioSentences: []BioSentence{
-				{Text: "A staff systems engineer focused on storage reliability.", ClaimIDs: []string{idClaimID}},
+				{Text: "A synth role holder focused on storage reliability.", ClaimIDs: []string{idClaimID}},
 				{Text: "Enjoys exploring macroeconomics reading in spare time.", ClaimIDs: []string{interestClaimID}},
 			},
 			DimensionSummaries: map[string]string{"identity_stage": "Focuses on storage reliability."},

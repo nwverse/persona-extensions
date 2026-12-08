@@ -43,17 +43,17 @@ func TestProfilePageSixFacetsSensitiveAndRefresh(t *testing.T) {
 		Evidence: ev(entry.SrcAssistant, "2026-11-23", "先灰度"),
 	}, "test")
 	a.c.Observe(&entry.Entry{
-		Facet: entry.Workflow, Grain: entry.Class, Text: "合并前在测试机跑全量门禁", Status: entry.Stable,
+		Facet: entry.Workflow, Grain: entry.Class, Text: "播种前先翻土并浇透水", Status: entry.Stable,
 		Count: 3, Last: "2026-11-23", Tagged: true,
-		Impact:   entry.Impact{Moment: "task_start", Action: "run gate"},
-		Evidence: ev(entry.SrcAssistant, "2026-11-23", "先跑门禁"),
+		Impact:   entry.Impact{Moment: "task_start", Action: "prepare soil"},
+		Evidence: ev(entry.SrcAssistant, "2026-11-23", "先翻土"),
 	}, "test")
 	a.c.Observe(&entry.Entry{
-		Facet: entry.Persona, Grain: entry.Action, Text: "每晚十一点前休息", Status: entry.Stable,
+		Facet: entry.Persona, Grain: entry.Action, Text: "每晚给鱼缸换一次滤棉", Status: entry.Stable,
 		Count: 3, Last: "2026-11-23", Tagged: true, OriginSpace: "health",
 		Categories: []entry.Category{{Name: entry.CatHealth, By: entry.ByModel}},
-		Impact:     entry.Impact{Moment: "every_turn", Action: "respect schedule"},
-		Evidence:   ev(entry.SrcAssistant, "2026-11-23", "早点睡"),
+		Impact:     entry.Impact{Moment: "every_turn", Action: "change the filter"},
+		Evidence:   ev(entry.SrcAssistant, "2026-11-23", "换滤棉"),
 	}, "test")
 	a.c.Publish()
 	a.c.St.Unlock()
