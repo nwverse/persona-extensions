@@ -1,5 +1,12 @@
 # enkeep-memory changelog
 
+## 0.7.14
+
+- **Unified exit-line formatting behind an internal switch (default off).**
+  - Add the shared `internal/exitline` package assembling exit lines with fixed part ordering (optional prefix, body, protected clauses for applicability conditions/poles/exceptions/notes/unverified markers, and citation tail strictly last), emitting citation tails only for `unstated` place reach (suppressed when evidenced in the current session), never truncating body/condition/exception clauses under byte budgets, and merging same-body entries strictly within the same routing lane using one shared identity comparator.
+  - Keep default online behavior byte-for-byte unchanged (`UnifiedLine: false`); when enabled, upstream carriers (`internal/ledger`, `internal/overview`, `internal/portrait`) emit raw fields (including structured poles on `entry.ResidentLedgerItem` and overview-supplied prefixes/clauses on `memsrc.Extra`) so only the final exit layer formats each line once, while standalone formatters call `internal/exitline` directly.
+  - Route all overview exit state passing through a single rule (`overview.ExitStateFor`), delegate applicability readings to `settle.ReadEntryClaims` / `settle.ReadClaimsMembers` using `entry.ClaimBirthChannel`, map all unified drop/hide reasons onto canonical `entry.ExitReason*` constants, and cover every `entry.ExitReason*` constant with bilingual labels in `l10n.exitReasonLabel`.
+
 ## 0.7.13
 
 - Fix a data race between config hot-reload and concurrent readers.

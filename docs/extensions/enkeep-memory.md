@@ -311,3 +311,7 @@ For days explicitly queued with `enkeep_rerun` (`force: true`), Stage 2 replays 
 ## Concurrent config reads
 
 Since 0.7.13, configuration reads across the app and `internal/curate` serialize against `UpdateConfig` hot-reloads through a single leaf-locked snapshot accessor (`Curator.Config` / `Curator.UpdateConfig`), eliminating data races without changing configuration semantics or external behavior.
+
+## Unified exit-line formatting
+
+Since 0.7.14, `enkeep-memory` includes a shared exit-line formatter (`internal/exitline`) gated behind an internal switch (`UnifiedLine`, default off, keeping existing default output byte-for-byte unchanged). When enabled, upstream carriers (`internal/ledger`, `internal/overview`, `internal/portrait`) pass raw structured fields so only the final exit layer formats each line once, same-body merging stays scoped to the same routing lane using a shared identity comparator, citation tails appear only for unstated place reach and never truncate body or exception clauses under byte budgets, and all drop/hide reasons map to canonical `entry.ExitReason*` values with bilingual labels. Prompt versions, ruleset versions, and the public manifest settings schema are unchanged.
