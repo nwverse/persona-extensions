@@ -228,8 +228,8 @@ func TestManifestDefaults(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.7.16" {
-		t.Errorf("manifest version = %q, want 0.7.16", m.Version)
+	if m.Version != "0.7.17" {
+		t.Errorf("manifest version = %q, want 0.7.17", m.Version)
 	}
 	for _, wantScope := range []string{"assistant.entries.read", "assistant.entries.write"} {
 		if !slices.Contains(m.Permissions.Hub, wantScope) {
@@ -263,6 +263,7 @@ func TestManifestDefaults(t *testing.T) {
 		"focus_people_limit":           float64(d.FocusPeopleLimit),
 		"people_portrait_dual_channel": d.PeoplePortraitDualChannel,
 		"standing_auto_promote":        d.StandingAutoPromote,
+		"wire_applicability":           d.WireApplicability,
 	}
 	if d.StandingAutoPromote != "shadow" {
 		t.Errorf("standing_auto_promote default %q, want shadow (I-3)", d.StandingAutoPromote)

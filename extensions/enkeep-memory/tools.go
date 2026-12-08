@@ -757,6 +757,9 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		}
 		b.WriteString("\n" + a.modelText())
 		b.WriteString("\nMemory source (" + a.memoryReading() + ").")
+		if wa := a.wireApplicabilityStatusLine(); wa != "" {
+			b.WriteString("\n" + wa)
+		}
 		if diag := a.s3AndRecordingDiag(); diag != "" {
 			b.WriteString("\n" + diag)
 		}

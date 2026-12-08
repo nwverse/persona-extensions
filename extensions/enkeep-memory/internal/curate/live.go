@@ -16,6 +16,7 @@ import (
 // A nil Live (a trial, tests) keeps nothing.
 type Live struct {
 	mu          sync.Mutex
+	seq         uint64
 	prog        *Progress
 	snap        *Snapshot
 	readRefused ReadRefusedStatus
@@ -47,6 +48,7 @@ type Progress struct {
 
 // Snapshot is the pages' data as of At.
 type Snapshot struct {
+	Seq        uint64
 	At         time.Time
 	State      *store.State     // a copy of the whole state, for the main page and the overview card; never changed
 	Profile    *profile.Summary // the last built user profile summary, read-only
@@ -179,6 +181,8 @@ func (c *Curator) Publish() {
 		}
 	}
 	c.Live.mu.Lock()
+	c.Live.seq++
+	s.Seq = c.Live.seq
 	c.Live.snap = s
 	c.Live.mu.Unlock()
 	if c.St != nil {

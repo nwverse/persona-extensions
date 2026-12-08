@@ -202,6 +202,7 @@ func (a *app) invalidateMemoryCaches() {
 	a.w2FreezeMu.Lock()
 	a.w2FreezeCache = nil
 	a.w2FreezeMu.Unlock()
+	a.clearWireApplicabilityAudit()
 }
 
 func (a *app) liveDeltaGen() uint64 {
@@ -773,6 +774,8 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			return memsrc.Result{}, memsrc.Counts{}, err
 		}
 	}
+	// Order matters: load auditEpoch before Snapshot() and wireApplicabilityFlags() so concurrent Publish/UpdateConfig invalidations strictly outrank in-flight reads.
+	auditEpoch := a.wireAuditEpoch.Load()
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State == nil {
 		return memsrc.Result{}, memsrc.Counts{}, &ext.Error{Code: "not_ready", Message: "enkeep memory has not loaded its entries yet"}
@@ -787,7 +790,29 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 	}
 	p.AsOfDay = asOfDay
 	p.StandingProfile = a.standingProfile()
-	p.ClaimsSource = a.claimsSourceForState(eff)
+	claimsIn := a.claimsInputForState(eff)
+	p.ClaimsSource = claimsIn.Source
+	active, reincluded := a.wireApplicabilityFlags()
+	p.WireApplicability = active
+	p.WireHubReincluded = reincluded
+	if active {
+		if len(p.WireBase.KnownProjects) == 0 && len(p.WireBase.MainSpaceNames) == 0 && len(p.WireBase.TodoClosed) == 0 {
+			p.WireBase = memsrc.WireReadingBase{
+				KnownProjects:  claimsIn.Base.KnownProjects,
+				MainSpaceNames: claimsIn.Base.MainSpaceNames,
+				TodoClosed:     claimsIn.Base.TodoClosed,
+			}
+		}
+		if p.WireSource == nil {
+			p.WireSource = claimsIn.Source
+		}
+		if p.WireReader == nil && a.wireReader != nil {
+			p.WireReader = a.wireReader
+			p.WireReaderKey = a.wireReaderKey
+		} else if p.WireReader == nil && p.WireReaderKey == "" && p.WireSource != nil {
+			p.WireReaderKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
+		}
+	}
 	extras, extrasGen := a.memoryExtrasWithGen(eff, asOfDay)
 	p.ExtrasGen = extrasGen
 	if ctx != nil {
@@ -806,7 +831,11 @@ func (a *app) memoryPageCtx(ctx context.Context, p memsrc.Params) (memsrc.Result
 			p.W2 = surface
 		}
 	}
-	return memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
+	res, counts, err := memsrc.HubPageWithContext(ctx, eff, snap.Profile, extras, p)
+	if err == nil && active && counts.WireAudit != nil {
+		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(p), counts.WireAudit)
+	}
+	return res, counts, err
 }
 
 // warmMemoryPoolForSnapshot builds the sorted memory.entries pool synchronously for snap if snap is still
@@ -815,6 +844,8 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a == nil || st == nil || a.c == nil || a.c.Live == nil || a.isClosed() {
 		return
 	}
+	// Order matters: load auditEpoch before Snapshot() and wireApplicabilityFlags() so concurrent Publish/UpdateConfig invalidations strictly outrank in-flight reads.
+	auditEpoch := a.wireAuditEpoch.Load()
 	snap := a.c.Live.Snapshot()
 	if snap == nil || snap.State != st {
 		return
@@ -826,15 +857,41 @@ func (a *app) warmMemoryPoolForSnapshot(st *store.State) {
 	if a.isClosed() || a.c.Live.Snapshot() != snap {
 		return
 	}
-	_, _, _ = memsrc.HubPageWith(eff, snap.Profile, extras, memsrc.Params{
-		Contribution:    memorySourceID,
-		Limit:           1,
-		ResidentBytes:   residentBytes,
-		AsOfDay:         asOfDay,
-		ExtrasGen:       extrasGen,
-		StandingProfile: a.standingProfile(),
-		ClaimsSource:    a.claimsSourceForState(eff),
-	})
+	claimsIn := a.claimsInputForState(eff)
+	active, reincluded := a.wireApplicabilityFlags()
+	// Keep WireApplicability intact so warm builds the wireBacking=true poolBase
+	// reused by the first real W2 read; only gate audit board publication when
+	// selfcard_atlas is active so status lists only Hub-serving pools.
+	w2Serving := a.selfcardAtlasEnabled() && a.c.St != nil && strings.TrimSpace(a.c.St.Dir) != ""
+	wp := memsrc.Params{
+		Contribution:      memorySourceID,
+		Limit:             1,
+		ResidentBytes:     residentBytes,
+		AsOfDay:           asOfDay,
+		ExtrasGen:         extrasGen,
+		StandingProfile:   a.standingProfile(),
+		ClaimsSource:      claimsIn.Source,
+		WireApplicability: active,
+		WireHubReincluded: reincluded,
+	}
+	if active {
+		wp.WireBase = memsrc.WireReadingBase{
+			KnownProjects:  claimsIn.Base.KnownProjects,
+			MainSpaceNames: claimsIn.Base.MainSpaceNames,
+			TodoClosed:     claimsIn.Base.TodoClosed,
+		}
+		wp.WireSource = claimsIn.Source
+		if a.wireReader != nil {
+			wp.WireReader = a.wireReader
+			wp.WireReaderKey = a.wireReaderKey
+		} else {
+			wp.WireReaderKey = claimsIn.Mode + "|" + claimsIn.CorrectionsVersion
+		}
+	}
+	_, counts, err := memsrc.HubPageWith(eff, snap.Profile, extras, wp)
+	if err == nil && active && !w2Serving && counts.WireAudit != nil {
+		a.recordWireApplicabilityAudit(auditEpoch, snap.Seq, wireApplicabilityPoolKey(wp), counts.WireAudit)
+	}
 }
 
 // warmMemoryPoolAsync schedules a singleflight background warm of the sorted memory.entries pool for the
@@ -939,6 +996,242 @@ func (a *app) selfcardAtlasEnabled() bool {
 		return false
 	}
 	return a.cfg().SelfcardAtlasOn()
+}
+
+// setHubCapabilities publishes an immutable copy of the Hub handshake capability
+// list via atomic.Pointer so readers need no lock.
+func (a *app) setHubCapabilities(caps []string) {
+	if a == nil {
+		return
+	}
+	if len(caps) == 0 {
+		a.hubCaps.Store(nil)
+		return
+	}
+	cp := append([]string(nil), caps...)
+	a.hubCaps.Store(&cp)
+}
+
+// hubCapabilities returns the immutable capability slice recorded at initialize.
+func (a *app) hubCapabilities() []string {
+	if a == nil {
+		return nil
+	}
+	p := a.hubCaps.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// wirePoolAuditRecord pairs one pool's deduplicated wire applicability audit
+// with its pool identity (surface/profile/room) and monotonic snapshot sequence.
+type wirePoolAuditRecord struct {
+	Pool        string
+	SnapshotSeq uint64
+	Audit       memsrc.WireApplicabilityAudit
+}
+
+// wireAuditBoard is an immutable per-snapshot map of pool audits stored behind
+// app.wireAudit (atomic.Pointer) so concurrent pools never overwrite each other,
+// stale older snapshots or pre-invalidation in-flight reads never overwrite
+// newer boards, and readers always receive deep-copied immutable values.
+// Known display-only limitation: across local midnight, in-flight reads sharing
+// the same (epoch, snapSeq, poolKey) with pre- vs post-midnight asOfDay can
+// briefly alternate status counts until pre-midnight requests finish.
+type wireAuditBoard struct {
+	epoch   uint64
+	snapSeq uint64
+	pools   map[string]wirePoolAuditRecord
+}
+
+func wireApplicabilityPoolKey(p memsrc.Params) string {
+	surface := "standard"
+	if p.W2 != nil && len(p.W2.Entries) > 0 {
+		surface = "w2"
+	}
+	profile := memsrc.NormalizeStandingProfile(p.StandingProfile)
+	room := memsrc.ClampResidentBytes(p.ResidentBytes)
+	return fmt.Sprintf("%s/%s/%dB", surface, profile, room)
+}
+
+func (a *app) clearWireApplicabilityAudit() {
+	if a == nil {
+		return
+	}
+	ep := a.wireAuditEpoch.Add(1)
+	var liveSeq uint64
+	if a.c != nil && a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil {
+			liveSeq = snap.Seq
+		}
+	}
+	for {
+		cur := a.wireAudit.Load()
+		if cur != nil && ep < cur.epoch {
+			return
+		}
+		seq := liveSeq
+		if cur != nil && cur.snapSeq > seq {
+			seq = cur.snapSeq
+		}
+		next := &wireAuditBoard{
+			epoch:   ep,
+			snapSeq: seq,
+			pools:   nil,
+		}
+		if a.wireAudit.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+// recordWireApplicabilityAudit publishes audit for (epoch, snapSeq, poolKey) via
+// a lock-free CAS loop. Older epochs (pre-invalidation/config-toggle reads) and
+// older snapshots (snapSeq < current, checked unconditionally across epochs
+// because Snapshot.Seq is globally monotonic) are strictly rejected so stale
+// writes can never overwrite newer snapshot counts or resurrect cleared boards,
+// while distinct pools on the same snapshot coexist side-by-side.
+func (a *app) recordWireApplicabilityAudit(epoch, snapSeq uint64, poolKey string, audit *memsrc.WireApplicabilityAudit) {
+	if a == nil || audit == nil {
+		return
+	}
+	if epoch < a.wireAuditEpoch.Load() {
+		return
+	}
+	cp := audit.Clone()
+	for {
+		cur := a.wireAudit.Load()
+		if cur != nil {
+			if epoch < cur.epoch || snapSeq < cur.snapSeq {
+				return
+			}
+		}
+		var nextPools map[string]wirePoolAuditRecord
+		if cur != nil && cur.epoch == epoch && cur.snapSeq == snapSeq && len(cur.pools) > 0 {
+			nextPools = make(map[string]wirePoolAuditRecord, len(cur.pools)+1)
+			for k, v := range cur.pools {
+				nextPools[k] = v
+			}
+		} else {
+			nextPools = make(map[string]wirePoolAuditRecord, 1)
+		}
+		nextPools[poolKey] = wirePoolAuditRecord{
+			Pool:        poolKey,
+			SnapshotSeq: snapSeq,
+			Audit:       cp,
+		}
+		next := &wireAuditBoard{
+			epoch:   epoch,
+			snapSeq: snapSeq,
+			pools:   nextPools,
+		}
+		if a.wireAudit.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+// latestWireApplicabilityPoolAudits returns the latest snapshot sequence and a
+// deterministic, deep-copied slice of all recorded per-pool audits.
+func (a *app) latestWireApplicabilityPoolAudits() (uint64, []wirePoolAuditRecord) {
+	if a == nil {
+		return 0, nil
+	}
+	b := a.wireAudit.Load()
+	if b == nil || len(b.pools) == 0 {
+		return 0, nil
+	}
+	keys := make([]string, 0, len(b.pools))
+	for k := range b.pools {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]wirePoolAuditRecord, 0, len(keys))
+	for _, k := range keys {
+		rec := b.pools[k]
+		rec.Audit = rec.Audit.Clone()
+		out = append(out, rec)
+	}
+	return b.snapSeq, out
+}
+
+// latestWireApplicabilityAudit returns a deep copy of the latest snapshot's
+// first recorded pool audit, or nil when wire applicability is off or no
+// snapshot has been evaluated yet.
+func (a *app) latestWireApplicabilityAudit() *memsrc.WireApplicabilityAudit {
+	_, pools := a.latestWireApplicabilityPoolAudits()
+	if len(pools) == 0 {
+		return nil
+	}
+	cp := pools[0].Audit.Clone()
+	return &cp
+}
+
+// wireApplicabilityEnabled resolves the wire_applicability switch through the
+// synchronized config accessor, returning false when nil or unset.
+func (a *app) wireApplicabilityEnabled() bool {
+	if a == nil || a.c == nil {
+		return false
+	}
+	return a.cfg().WireApplicabilityOn()
+}
+
+// wireApplicabilityFlags snapshots the extension switch and the Hub handshake
+// capabilities in a single read so one request never observes a torn
+// (active=false, reincluded=true) pair during concurrent config hot-reload.
+func (a *app) wireApplicabilityFlags() (active, reincluded bool) {
+	if a == nil || a.c == nil {
+		return false, false
+	}
+	if !a.cfg().WireApplicabilityOn() {
+		return false, false
+	}
+	caps := a.hubCapabilities()
+	if !memsrc.HubSupportsWireApplicability(caps) {
+		return false, false
+	}
+	return true, memsrc.HubSupportsWireReincluded(caps)
+}
+
+// wireApplicabilityActive reports whether memory.entries should attach folded
+// where/who/when blocks.
+func (a *app) wireApplicabilityActive() bool {
+	active, _ := a.wireApplicabilityFlags()
+	return active
+}
+
+// wireHubReincluded reports whether where.reincluded may be emitted for the
+// current Hub.
+func (a *app) wireHubReincluded() bool {
+	_, reincluded := a.wireApplicabilityFlags()
+	return reincluded
+}
+
+// wireApplicabilityStatusLine formats the latest snapshot-scoped per-pool wire
+// applicability counts and omitted entry IDs (never entry text) for
+// enkeep_rerun_status. Returns "" when wire_applicability is off so default
+// status output stays unchanged.
+func (a *app) wireApplicabilityStatusLine() string {
+	if a == nil || a.c == nil || !a.cfg().WireApplicabilityOn() {
+		return ""
+	}
+	caps := a.hubCapabilities()
+	if !memsrc.HubSupportsWireApplicability(caps) {
+		return "Wire applicability: enabled, inactive (hub lacks memory_applicability capability)."
+	}
+	reincluded := memsrc.HubSupportsWireReincluded(caps)
+	snapSeq, pools := a.latestWireApplicabilityPoolAudits()
+	if len(pools) == 0 {
+		return fmt.Sprintf("Wire applicability: active (reincluded=%t), no snapshot evaluated yet.", reincluded)
+	}
+	segs := make([]string, 0, len(pools))
+	for _, rec := range pools {
+		au := rec.Audit
+		segs = append(segs, fmt.Sprintf("%s: %s", rec.Pool, au.FormatStatusSummary()))
+	}
+	return fmt.Sprintf("Wire applicability: active (reincluded=%t), snapshot=%d [%s].",
+		reincluded, snapSeq, strings.Join(segs, "; "))
 }
 
 // w2SlotEntryEligible mirrors curate.settleV2EntryEligible for the read-only

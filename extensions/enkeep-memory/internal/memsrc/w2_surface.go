@@ -440,7 +440,7 @@ func truncateGateDetail(s string, maxRunes int) string {
 // items come from the same cached base view as the legacy path, skipping both
 // the legacy promoted IDs and the W2 IDs (the W2 core segment reuses rule
 // candidate IDs that may also be promoted by the underlying view).
-func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool) (Result, Counts, error) {
+func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *poolRoomView, p Params, w2 *W2Surface, hub bool, wireOpts *WireFoldOptions, w2WireKey string) (Result, Counts, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -496,6 +496,18 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 		return len(view.promotedIDs) > 0 && view.promotedIDs[id]
 	}
 
+	var wireState *wirePoolState
+	if wireOpts != nil {
+		if w2WireKey != "" {
+			ck := w2WireCacheKey{w2Hash: w2SurfaceFingerprint(w2), wireAppKey: w2WireKey}
+			wireState = view.getOrBuildW2WireState(ck, func() *wirePoolState {
+				return buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+			})
+		} else {
+			wireState = buildW2WirePoolState(st, w2Items, base.items, view.baseEnd, skipBase, *wireOpts)
+		}
+	}
+
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {
@@ -507,7 +519,16 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 					return Result{}, Counts{}, err
 				}
 			}
-			if !emit(entryOf(st, w2Items[i]), w2Items[i].key()) {
+			it := w2Items[i]
+			ent := entryOf(st, it)
+			if wireState != nil {
+				var keep bool
+				ent, keep = applyWirePoolState(ent, wireState)
+				if !keep {
+					continue
+				}
+			}
+			if !emit(ent, it.key()) {
 				goto done
 			}
 		}
@@ -521,10 +542,18 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			if skipBase(ci.id()) {
 				continue
 			}
-			if ci.cx == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
+			if ci.cx == nil && wireState == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			ent := entryOfCompact(st, ci)
+			if wireState != nil {
+				var keep bool
+				ent, keep = applyWirePoolState(ent, wireState)
+				if !keep {
+					continue
+				}
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -540,10 +569,18 @@ func pageWithW2(ctx context.Context, st *store.State, base *poolBase, view *pool
 			if skipBase(ci.id()) {
 				continue
 			}
-			if ci.cx == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
+			if ci.cx == nil && wireState == nil && p.ClaimsSource.Active() && !claimsRecallAllowEntry(st, ci.e, w2.AsOf, p.UnifiedLineSession, p.ClaimsSource) {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			ent := entryOfCompact(st, ci)
+			if wireState != nil {
+				var keep bool
+				ent, keep = applyWirePoolState(ent, wireState)
+				if !keep {
+					continue
+				}
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -580,6 +617,13 @@ done:
 	}
 	if hub {
 		n.Withheld = view.counts.Withheld
+	}
+	if wireState != nil {
+		snapAudit := wireState.audit.Clone()
+		n.WireAudit = &snapAudit
+		if p.WireAudit != nil {
+			*p.WireAudit = snapAudit.Clone()
+		}
 	}
 	return res, n, nil
 }

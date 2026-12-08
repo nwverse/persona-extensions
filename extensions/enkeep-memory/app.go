@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
@@ -39,40 +40,45 @@ import (
 )
 
 type app struct {
-	mu           sync.Mutex
-	c            *curate.Curator
-	hub          *ext.Hub
-	running      string // the run in progress, if any
-	lastErr      string
-	paused       []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
-	tried        []string     // days a daily run started since this process did
-	member       bool         // a member hub of a group: the curator runs only on the centre
-	changed      int          // kb.changed events since start
-	dataDir      string       // the extension's data directory (trials leave their report there)
-	asOfDay      string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
-	lastTrial    string       // the last trial's summary (dryrun_hub.go)
-	source       kbsrc.Source // tests can inject a source before init; production uses the hub
-	hubAPI       hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
-	hubLoc       *time.Location
-	rt           string // the assistant's runtime, cached (page_v4.go)
-	rtAt         time.Time
-	exitDir      string             // where the exit files are when not in the store's directory (the page subcommand)
-	route        *model.Route       // initial model route (runtime readers use currentRoute())
-	routeRef     *model.RouteRef    // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
-	routeStats   *model.Stats       // shared model-routes.json stats preserved across hot route rebuilds
-	recalls      *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
-	marksMu      sync.Mutex         // the queued marks' file (marks.go)
-	rerunsMu     sync.Mutex         // the queued reruns' file (rerun_queue.go)
-	done         []doneWrite        // the last actions.do answers by request id (tools.go doOnce)
-	ov           *overview.Holder   // the periodic overview's state (overview_app.go); nil: off
-	ledMu        sync.RWMutex       // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
-	led          *ledger.Holder     // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
-	portraitMu   sync.RWMutex       // protects portraitSnap
-	portraitSnap *portrait.Portrait // cached portrait.json snapshot for lock-free UI & memory.entries reads
-	memCacheMu   sync.RWMutex       // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
-	memCache     memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
-	ppSF         personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
-	extrasSF     extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
+	mu             sync.Mutex
+	c              *curate.Curator
+	hub            *ext.Hub
+	running        string // the run in progress, if any
+	lastErr        string
+	paused         []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
+	tried          []string     // days a daily run started since this process did
+	member         bool         // a member hub of a group: the curator runs only on the centre
+	changed        int          // kb.changed events since start
+	dataDir        string       // the extension's data directory (trials leave their report there)
+	asOfDay        string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
+	lastTrial      string       // the last trial's summary (dryrun_hub.go)
+	source         kbsrc.Source // tests can inject a source before init; production uses the hub
+	hubAPI         hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
+	hubLoc         *time.Location
+	hubCaps        atomic.Pointer[[]string]       // immutable snapshot of hub capabilities reported at initialize
+	wireAuditEpoch atomic.Uint64                  // monotonic epoch bumped on cache invalidation to reject stale in-flight audit writes
+	wireAudit      atomic.Pointer[wireAuditBoard] // latest snapshot-scoped per-pool wire applicability audits
+	wireReader     memsrc.WireEntriesReader       // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
+	wireReaderKey  string                         // immutable after construction; optional cache key paired with wireReader in tests
+	rt             string                         // the assistant's runtime, cached (page_v4.go)
+	rtAt           time.Time
+	exitDir        string             // where the exit files are when not in the store's directory (the page subcommand)
+	route          *model.Route       // initial model route (runtime readers use currentRoute())
+	routeRef       *model.RouteRef    // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
+	routeStats     *model.Stats       // shared model-routes.json stats preserved across hot route rebuilds
+	recalls        *store.RecallLog   // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
+	marksMu        sync.Mutex         // the queued marks' file (marks.go)
+	rerunsMu       sync.Mutex         // the queued reruns' file (rerun_queue.go)
+	done           []doneWrite        // the last actions.do answers by request id (tools.go doOnce)
+	ov             *overview.Holder   // the periodic overview's state (overview_app.go); nil: off
+	ledMu          sync.RWMutex       // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
+	led            *ledger.Holder     // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
+	portraitMu     sync.RWMutex       // protects portraitSnap
+	portraitSnap   *portrait.Portrait // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	memCacheMu     sync.RWMutex       // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
+	memCache       memorySourceCache  // immutable snapshot-keyed cache (memory_source.go)
+	ppSF           personPortraitsSF  // singleflight guard for cold PersonPortraits rebuilds
+	extrasSF       extrasBuildSF      // singleflight guard for cold buildExtras rebuilds
 	// WP-2.3 frozen W2 surface: w2FreezeMu serializes compilation and the
 	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
 	// the pool) cannot race the ledger or rebuild the surface per page.
@@ -203,6 +209,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.hubLoc = hl
 	}
 	a.member = in.Hub.Role == "member"
+	a.setHubCapabilities(in.Hub.Capabilities)
 	// The knowledge base, and the user's Persona conversations (assistant.read; without the grant they are left out).
 	// The hub's other sources (agent sessions, cards, to-dos, "about me", memory) over its HTTP API with the
 	// extension's token; without one, none of them, each noted on the sources card.
@@ -539,6 +546,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	applicabilityMergeChanged := old.ApplicabilityMerge != cfg.ApplicabilityMerge
 	claimsReadChanged := old.ClaimsRead != cfg.ClaimsRead
 	selfcardAtlasChanged := old.SelfcardAtlas != cfg.SelfcardAtlas
+	wireApplicabilityChanged := old.WireApplicability != cfg.WireApplicability
 	modelRouteChanged := old.ModelRoute != cfg.ModelRoute ||
 		!slices.Equal(old.ModelPrimary, cfg.ModelPrimary) ||
 		old.ModelLong != cfg.ModelLong ||
@@ -562,6 +570,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		cf.ApplicabilityMergeCoercedFromConfig = cfg.ApplicabilityMergeCoercedFromConfig
 		cf.ClaimsRead = cfg.ClaimsRead
 		cf.SelfcardAtlas = cfg.SelfcardAtlas
+		cf.WireApplicability = cfg.WireApplicability
 		cf.ModelRoute = cfg.ModelRoute
 		cf.ModelPrimary = nextPrimary
 		cf.ModelLong = cfg.ModelLong
@@ -601,7 +610,7 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		}
 	}
 	a.mu.Unlock()
-	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged {
+	if promoteChanged || ovStandingChanged || standingProfileChanged || selfcardAtlasChanged || wireApplicabilityChanged {
 		a.invalidateMemoryCaches()
 	}
 	if modelRouteChanged {
@@ -643,6 +652,14 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 	}
 	if selfcardAtlasChanged {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
+	}
+	if wireApplicabilityChanged {
+		enabled := cfg.WireApplicabilityOn()
+		caps := a.hubCapabilities()
+		active := enabled && memsrc.HubSupportsWireApplicability(caps)
+		reincluded := active && memsrc.HubSupportsWireReincluded(caps)
+		log.Printf("enkeep-memory: wire_applicability is now %t (active=%t, reincluded=%t)",
+			enabled, active, reincluded)
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

@@ -2,11 +2,13 @@ package exitaudit
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 )
 
@@ -740,5 +742,184 @@ func TestRunIsDeterministicAndPassesLineStats(t *testing.T) {
 	rep := Run(in)
 	if !rep.LineStatsProvided || rep.LineStats.OverBudgetDropped != 1 || rep.LineStats.DroppedIDs[0] != "synth-kitchen" {
 		t.Fatalf("line stats: %+v", rep.LineStats)
+	}
+}
+
+func TestRunWireFoldViolationHardCheck(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	base := Input{
+		Today:   auditToday,
+		Entries: entriesOf(garden),
+		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+	}
+
+	// Clean wire audit with zero fold violations passes and appears in JSON.
+	inClean := base
+	inClean.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated: 1,
+		Attached:  1,
+	}
+	repClean := Run(inClean)
+	if !repClean.Pass || repClean.WireAudit == nil || repClean.WireAudit.Evaluated != 1 || repClean.WireAudit.Attached != 1 {
+		t.Fatalf("clean wire audit should pass: %+v", repClean)
+	}
+	rawClean, err := json.Marshal(repClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawClean), `"wire_applicability"`) {
+		t.Fatalf("report JSON missing wire_applicability: %s", string(rawClean))
+	}
+
+	// User exclusions over 32 is a legal NoSendReason, NOT a fold violation, so it passes.
+	inOver32 := base
+	inOver32.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated:               1,
+		Attached:                0,
+		NoSend:                  1,
+		NoSendIDs:               []string{"synth-garden"},
+		NoSendReasons:           map[string]int{settle.FoldNoSendUserExclusionsOver32: 1},
+		UserExclusionsOver32:    1,
+		UserExclusionsOver32IDs: []string{"synth-garden"},
+	}
+	repOver32 := Run(inOver32)
+	if !repOver32.Pass || !hasFailure(repOver32, CheckWireFoldViolation, 0) {
+		t.Fatalf("user_exclusions_over_32 must NOT fail %s: pass=%v failures=%+v", CheckWireFoldViolation, repOver32.Pass, repOver32.Failures)
+	}
+
+	// Non-zero fold self-check violations fail the wire_fold_violation hard check.
+	inFail := base
+	inFail.WireAudit = &memsrc.WireApplicabilityAudit{
+		Evaluated:  2,
+		Attached:   0,
+		NoSend:     2,
+		NoSendIDs:  []string{"synth-garden", "synth-shed"},
+		Violations: map[string]int{settle.FoldViolationNarrower: 1, settle.FoldViolationOffLine: 1},
+	}
+	repFail := Run(inFail)
+	if repFail.Pass || !hasFailure(repFail, CheckWireFoldViolation, 2) {
+		t.Fatalf("non-zero wire fold violations must fail %s: pass=%v failures=%+v", CheckWireFoldViolation, repFail.Pass, repFail.Failures)
+	}
+
+	// Wire evaluation error must fail the wire_not_evaluated hard check rather than
+	// silently passing with 0 violations, and must record status="error" + reason.
+	inErr := base
+	inErr.WireAssumptions = &WireAssumptions{
+		HubCapabilities: []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded},
+		HubReincluded:   true,
+		Status:          WireStatusError,
+		Reason:          "hub page evaluation failed",
+	}
+	repErr := Run(inErr)
+	if repErr.Pass || !hasFailure(repErr, CheckWireNotEvaluated, 1) || !hasFailure(repErr, CheckWireFoldViolation, 0) {
+		t.Fatalf("wire evaluation error must fail %s: pass=%v failures=%+v", CheckWireNotEvaluated, repErr.Pass, repErr.Failures)
+	}
+	if repErr.WireAssumptions == nil || repErr.WireAssumptions.Status != WireStatusError || repErr.WireAssumptions.Reason != "hub page evaluation failed" {
+		t.Fatalf("wire error assumptions = %+v, want status=error + reason", repErr.WireAssumptions)
+	}
+	if repErr.WireAudit != nil {
+		t.Fatalf("wire error report must leave WireAudit nil, got %+v", repErr.WireAudit)
+	}
+
+	// Explicitly skipped wire evaluation (e.g. -wire-hub-caps none) must also fail
+	// wire_not_evaluated (non-zero exit) so exit-code-only checks never mistake
+	// skipped for passed, while JSON status="skipped" distinguishes it from error.
+	inSkip := base
+	inSkip.WireAssumptions = &WireAssumptions{
+		HubCapabilities: []string{},
+		HubReincluded:   false,
+		Status:          WireStatusSkipped,
+		Reason:          "hub lacks memory_applicability capability",
+	}
+	repSkip := Run(inSkip)
+	if repSkip.Pass || !hasFailure(repSkip, CheckWireNotEvaluated, 1) || !hasFailure(repSkip, CheckWireFoldViolation, 0) || repSkip.WireAudit != nil {
+		t.Fatalf("skipped wire evaluation must fail %s with nil WireAudit: pass=%v failures=%+v WireAudit=%+v",
+			CheckWireNotEvaluated, repSkip.Pass, repSkip.Failures, repSkip.WireAudit)
+	}
+	if repSkip.WireAssumptions == nil || repSkip.WireAssumptions.Status != WireStatusSkipped || repSkip.WireAssumptions.Reason != "hub lacks memory_applicability capability" {
+		t.Fatalf("skipped wire assumptions = %+v, want status=skipped + reason", repSkip.WireAssumptions)
+	}
+}
+
+func TestResolveWireEvaluationMatchesRunAcrossAllOutcomes(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	base := Input{
+		Today:   auditToday,
+		Entries: entriesOf(garden),
+		Exits:   []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))},
+	}
+	bothCaps := []string{memsrc.HubCapMemoryApplicability, memsrc.HubCapMemoryApplicabilityReincluded}
+
+	cases := []struct {
+		name       string
+		caps       []string
+		audit      *memsrc.WireApplicabilityAudit
+		evalErr    error
+		wantStatus string
+		wantReason string
+		wantNotEv  bool
+		wantPass   bool
+		wantCheck  string
+		wantCount  int
+	}{
+		{
+			name:       "evaluated_clean",
+			caps:       bothCaps,
+			audit:      &memsrc.WireApplicabilityAudit{Evaluated: 1, Attached: 1},
+			wantStatus: WireStatusEvaluated,
+			wantPass:   true,
+		},
+		{
+			name:       "evaluated_violation",
+			caps:       bothCaps,
+			audit:      &memsrc.WireApplicabilityAudit{Evaluated: 1, NoSend: 1, Violations: map[string]int{settle.FoldViolationNarrower: 1}},
+			wantStatus: WireStatusEvaluated,
+			wantPass:   false,
+			wantCheck:  CheckWireFoldViolation,
+			wantCount:  1,
+		},
+		{
+			name:       "skipped_none_caps",
+			caps:       []string{},
+			wantStatus: WireStatusSkipped,
+			wantReason: "hub lacks memory_applicability capability",
+			wantNotEv:  true,
+			wantPass:   false,
+			wantCheck:  CheckWireNotEvaluated,
+			wantCount:  1,
+		},
+		{
+			name:       "error_eval_failed",
+			caps:       bothCaps,
+			evalErr:    errors.New("simulated read error"),
+			wantStatus: WireStatusError,
+			wantReason: "simulated read error",
+			wantNotEv:  true,
+			wantPass:   false,
+			wantCheck:  CheckWireNotEvaluated,
+			wantCount:  1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assumptions, resolvedAudit, notEv := ResolveWireEvaluation(tc.caps, tc.audit, tc.evalErr)
+			if assumptions.Status != tc.wantStatus || assumptions.Reason != tc.wantReason || notEv != tc.wantNotEv {
+				t.Fatalf("ResolveWireEvaluation = (status=%q reason=%q notEv=%v), want (%q %q %v)",
+					assumptions.Status, assumptions.Reason, notEv, tc.wantStatus, tc.wantReason, tc.wantNotEv)
+			}
+			in := base
+			in.WireAssumptions = assumptions
+			in.WireAudit = resolvedAudit
+			rep := Run(in)
+			if rep.Pass != tc.wantPass {
+				t.Fatalf("Run Pass = %v, want %v (failures=%+v)", rep.Pass, tc.wantPass, rep.Failures)
+			}
+			if rep.WireAssumptions == nil || rep.WireAssumptions.Status != assumptions.Status || rep.WireAssumptions.Reason != assumptions.Reason {
+				t.Fatalf("Run WireAssumptions = %+v, want match %+v", rep.WireAssumptions, assumptions)
+			}
+			if tc.wantCheck != "" && !hasFailure(rep, tc.wantCheck, tc.wantCount) {
+				t.Fatalf("Run Failures = %+v, want %s=%d", rep.Failures, tc.wantCheck, tc.wantCount)
+			}
+		})
 	}
 }
