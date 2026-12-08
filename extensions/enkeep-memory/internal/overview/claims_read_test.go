@@ -276,8 +276,9 @@ func TestOverviewShadowSnapshotMemberWidensAndZeroRawText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read off+merge-shadow file: %v", err)
 	}
-	if strings.TrimSpace(string(rawLine1)) != wantMainOffJSON {
-		t.Fatalf("RefreshWithOptions(merge=shadow, claims=off) wrote:\n got: %s\nwant: %s", strings.TrimSpace(string(rawLine1)), wantMainOffJSON)
+	const wantRefreshMainOffJSON = `{"at":"2026-12-15T00:00:00Z","pass":"overview_refresh","counts":{"contract_to_ops_runbook":0,"existing_used_patterns_flagged":0,"new_gate_passes_old_gate_blocks":0,"new_patterns_blocked":0,"profile_core_identity_typed_as_rule":0}}`
+	if strings.TrimSpace(string(rawLine1)) != wantRefreshMainOffJSON {
+		t.Fatalf("RefreshWithOptions(merge=shadow, claims=off) wrote:\n got: %s\nwant: %s", strings.TrimSpace(string(rawLine1)), wantRefreshMainOffJSON)
 	}
 	// Repeat refresh with identical state: digest matches and appends no duplicate line.
 	RefreshWithOptions(st, sOffMerge, fixedNow, RefreshOptions{

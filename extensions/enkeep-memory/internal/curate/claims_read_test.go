@@ -840,11 +840,12 @@ func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
 
 	// 3. Class container with two members:
 	//    m1 (direct global + user NotHere project-compost) and
-	//    m2 (direct project-compost, no exclusion).
-	// At project-compost: MatchClaims shows via m2 (matching legacy Scopes=Global,
-	// so ShownDiff stays false on cls), whereas FoldForWire with
-	// hubReincluded=false carries Where.Excluded=[project-compost] (WireMatch=false).
-	// Expected in MemberExclusionFoldDiffIDs.
+	//    m2 (direct project-greenhouse, no exclusion).
+	// At project-compost: legacy Match(cls) shows via cls.Scopes=Global,
+	// MatchClaims(cls) hides (m1 excluded, m2 limited to project-greenhouse),
+	// and FoldForWire(cls, ownCorr=nil) folds m1's TriUnlimited to Where=Any
+	// without project-compost in Where.Excluded (WireMatch=true).
+	// Expected in both MemberExclusionFoldDiffIDs and ShownDiffIDs.
 	evM1 := []entry.Evidence{{
 		Source: "S1", Ref: "chats/synth-hd-m1", Day: "2026-12-01",
 		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
@@ -861,7 +862,7 @@ func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
 	m1.Origin = entry.SelfReport
 	m1.Scopes = []entry.Scope{{Kind: entry.ScopeGlobal}}
 	evM2 := []entry.Evidence{{
-		Source: "S1", Ref: "chats/synth-hd-m2", Day: "2026-12-02", Workspace: "project-compost",
+		Source: "S1", Ref: "chats/synth-hd-m2", Day: "2026-12-02", Workspace: "project-greenhouse",
 		Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement,
 	}}
 	m2 := synthClaimsEntry(t, "synth-hd-m2", "Synthetic member two.", evM2, []struct {
@@ -870,11 +871,11 @@ func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
 		day  string
 		rows []entry.ClaimCoord
 	}{{
-		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-compost"}}, Ss: entry.ClaimStated, D: true},
+		key:  entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "project-greenhouse"}}, Ss: entry.ClaimStated, D: true},
 		unit: "chats/synth-hd-m2", day: "2026-12-02",
-		rows: []entry.ClaimCoord{{S: "S1", Ws: "project-compost", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
+		rows: []entry.ClaimCoord{{S: "S1", Ws: "project-greenhouse", Cls: string(entry.SessionDirectHuman), Au: string(entry.AuthDirectSelfStatement), Ro: "user"}},
 	}})
-	m2.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-compost"}}
+	m2.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-greenhouse"}}
 	cls := &entry.Entry{
 		ID: "synth-hd-cls", Facet: entry.Interaction, Kind: entry.KindRule, Grain: entry.Class,
 		Status: entry.Stable, Origin: entry.SelfReport, Text: "Synthetic member fold diff class.",
@@ -911,8 +912,8 @@ func TestAuditClaimsStateHandWrittenDiffIDs(t *testing.T) {
 	if sum.LegacyMainSpaceExclusionMissedCount != 1 || !reflect.DeepEqual(sum.LegacyMainSpaceExclusionMissedIDs, []string{"synth-hd-main"}) {
 		t.Fatalf("LegacyMainSpaceExclusionMissed = (%d, %v), want (1, [synth-hd-main])", sum.LegacyMainSpaceExclusionMissedCount, sum.LegacyMainSpaceExclusionMissedIDs)
 	}
-	if sum.ShownDiffCount != 1 || !reflect.DeepEqual(sum.ShownDiffIDs, []string{"synth-hd-main"}) {
-		t.Fatalf("ShownDiff = (%d, %v), want (1, [synth-hd-main])", sum.ShownDiffCount, sum.ShownDiffIDs)
+	if sum.ShownDiffCount != 2 || !reflect.DeepEqual(sum.ShownDiffIDs, []string{"synth-hd-cls", "synth-hd-main"}) {
+		t.Fatalf("ShownDiff = (%d, %v), want (2, [synth-hd-cls synth-hd-main])", sum.ShownDiffCount, sum.ShownDiffIDs)
 	}
 	if sum.CiteDiffCount != 1 || !reflect.DeepEqual(sum.CiteDiffIDs, []string{"synth-hd-cite"}) {
 		t.Fatalf("CiteDiff = (%d, %v), want (1, [synth-hd-cite])", sum.CiteDiffCount, sum.CiteDiffIDs)
