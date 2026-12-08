@@ -761,49 +761,39 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 	}
 
 	// End-to-end buildExtrasWithUnifiedLine -> PageWithContext path in another project.
-	ledH, err := ledger.Open(t.TempDir())
-	if err != nil {
-		t.Fatalf("ledger.Open: %v", err)
-	}
-	if err := ledH.Update(func(s *ledger.State) (bool, error) {
-		s.Rules["lr-core-orchard"] = &ledger.LedgerRule{
-			ID:             "lr-core-orchard",
-			Kind:           ledger.KindRule,
-			Scope:          "global",
-			Polarity:       "check",
-			Text:           "花房日常记录统一按公历日期编号",
-			Status:         ledger.StatusHard,
-			Origin:         "user_authored",
-			ConfirmedBy:    "user",
-			HardReason:     "user_confirmed",
-			UserEdited:     true,
-			EvidenceIDs:    []string{coreE.ID},
-			EvidenceCount:  1,
-			FirstSeen:      "2026-11-18",
-			LastEvidenceAt: "2026-11-18",
-		}
-		s.Rules["lr-plain-orchard"] = &ledger.LedgerRule{
-			ID:             "lr-plain-orchard",
-			Kind:           ledger.KindRule,
-			Scope:          "global",
-			Polarity:       "check",
-			Text:           "南区果园采收前先核对果筐编号",
-			Status:         ledger.StatusHard,
-			Origin:         "user_authored",
-			ConfirmedBy:    "user",
-			HardReason:     "user_confirmed",
-			UserEdited:     true,
-			EvidenceIDs:    []string{plainE.ID},
-			EvidenceCount:  1,
-			FirstSeen:      "2026-11-18",
-			LastEvidenceAt: "2026-11-18",
-		}
-		return true, nil
-	}); err != nil {
-		t.Fatalf("ledH.Update: %v", err)
+	pt := &portrait.Portrait{
+		Version:     portrait.CurrentVersion,
+		GeneratedAt: "2026-12-01T00:00:00Z",
+		DataThrough: "2026-11-30",
+		Sections: []portrait.DimensionSection{{
+			Dimension: entry.PortraitDimIdentityStage,
+			Group:     portrait.GroupGeneral,
+			Claims: []portrait.PortraitClaim{
+				{
+					ID:          "pc-core-orchard",
+					Dimension:   entry.PortraitDimIdentityStage,
+					Text:        "花房日常记录统一按公历日期编号",
+					Status:      entry.PortraitStatusConfirmed,
+					SourceKind:  portrait.SourceSelfStatement,
+					Confidence:  portrait.ConfidenceHigh,
+					EvidenceIDs: []string{coreE.ID},
+					UpdatedAt:   "2026-11-18",
+				},
+				{
+					ID:          "pc-plain-orchard",
+					Dimension:   entry.PortraitDimIdentityStage,
+					Text:        "南区果园采收前先核对果筐编号",
+					Status:      entry.PortraitStatusConfirmed,
+					SourceKind:  portrait.SourceSelfStatement,
+					Confidence:  portrait.ConfidenceHigh,
+					EvidenceIDs: []string{plainE.ID},
+					UpdatedAt:   "2026-11-18",
+				},
+			},
+		}},
 	}
 
-	a := &app{led: ledH}
+	a := &app{portraitSnap: pt}
 	extras := a.buildExtrasWithUnifiedLine(st, false, "2026-12-01", true)
 	page, _, err := memsrc.PageWithContext(context.Background(), st, nil, extras, memsrc.Params{
 		Limit:              100,
@@ -819,16 +809,16 @@ func TestEndToEndPersonFactProjectScopeCarriedAcrossProjectsUnifiedLine(t *testi
 	var foundCoreStanding bool
 	var coreText string
 	for _, e := range page.Entries {
-		if e.ID == "lr-core-orchard" && e.Standing {
+		if e.ID == "pc-core-orchard" && e.Standing {
 			foundCoreStanding = true
 			coreText = e.Text
 		}
-		if e.ID == "lr-plain-orchard" || e.ID == plainE.ID {
+		if e.ID == "pc-plain-orchard" || e.ID == plainE.ID || strings.Contains(e.Text, "南区果园采收前先核对果筐编号") {
 			t.Fatalf("ordinary project-scoped entry must be hidden in another project, got %+v", e)
 		}
 	}
 	if !foundCoreStanding {
-		t.Fatalf("expected person-fact rule lr-core-orchard standing in another project, entries=%+v", page.Entries)
+		t.Fatalf("expected person-fact claim pc-core-orchard standing in another project, entries=%+v", page.Entries)
 	}
 	if !strings.Contains(coreText, "花房日常记录统一按公历日期编号") {
 		t.Fatalf("unexpected person-fact standing text: %q", coreText)
