@@ -71,17 +71,20 @@ func (o *Options) loc() *time.Location {
 
 // Result counts what a day's run did.
 type Result struct {
-	UserMsgs     int            `json:"user_msgs"`
-	Screened     int            `json:"screened"`    // user messages the correction screen passed to the model
-	Corrections  int            `json:"corrections"` // new corrections kept
-	Recurrences  int            `json:"recurrences"` // of them, after the entry was effective
-	NewEntries   []string       `json:"new_entries"` // ① entries made from new issues
-	Hits         map[string]int `json:"hits"`        // signal → screen hits
-	Digs         int            `json:"digs"`        // segments read
-	SegmentBytes int            `json:"segment_bytes"`
-	FoldBytes    int            `json:"fold_bytes"`
-	Mined        []string       `json:"mined"` // entries the digs made or saw again
-	Missing      []string       `json:"missing,omitempty"`
+	UserMsgs       int             `json:"user_msgs"`
+	Screened       int             `json:"screened"`    // user messages the correction screen passed to the model
+	Corrections    int             `json:"corrections"` // new corrections kept
+	Recurrences    int             `json:"recurrences"` // of them, after the entry was effective
+	NewEntries     []string        `json:"new_entries"` // ① entries made from new issues
+	Hits           map[string]int  `json:"hits"`        // signal → screen hits
+	Digs           int             `json:"digs"`        // segments read
+	SegmentBytes   int             `json:"segment_bytes"`
+	FoldBytes      int             `json:"fold_bytes"`
+	Mined          []string        `json:"mined"` // entries the digs made or saw again
+	Missing        []string        `json:"missing,omitempty"`
+	RefusedBatches int             `json:"refused_batches,omitempty"` // correction-judge batches refused by the model (split + skipped)
+	RefusedSkipped int             `json:"refused_skipped,omitempty"` // single correction candidates still refused after splitting
+	Refusals       []store.Refusal `json:"refusals,omitempty"`        // sanitized refusal records for run.Refusals
 }
 
 // Run does a day: gather, ledger, screen, dig. Call it with the store's lock held.
@@ -115,6 +118,8 @@ func Run(ctx context.Context, st *store.State, day string, o Options) (res *Resu
 		return nil, err
 	}
 	stats.UserMsgs, stats.Screened = res.UserMsgs, res.Screened
+	stats.RefusedBatches, stats.RefusedSkipped = res.RefusedBatches, res.RefusedSkipped
+	sd.pruneRefused(day)
 
 	hits := screen(g, st, sd.Words, led.found)
 	for _, h := range hits {
@@ -139,6 +144,23 @@ type side struct {
 	// Read: per session, the last seq of a folded page read and the day it was read for; the next day reads on
 	// from there (after_seq), keeping some items before it for context.
 	Read map[string]Cursor `json:"read,omitempty"`
+	// Refused: correction candidates that were still refused at single-item batch size, keyed by corrID.
+	// Stores metadata only (never message text) so a later rerun recognizes them as unjudged.
+	Refused map[string]*RefusedCandidate `json:"refused,omitempty"`
+}
+
+// RefusedCandidate records a single correction candidate that the model still declined after splitting to one item.
+// It carries metadata only (never message text) and marks the candidate as unjudged so a subsequent rerun will
+// submit it again (for example after fallback models are configured).
+type RefusedCandidate struct {
+	ID         string   `json:"id"`
+	Day        string   `json:"day"`
+	Session    string   `json:"session"`
+	Seq        int      `json:"seq"`
+	At         string   `json:"at"`
+	Models     []string `json:"models,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	RecordedAt string   `json:"recorded_at"`
 }
 
 // Cursor is where a session's folded page was last read to.
@@ -161,20 +183,26 @@ type Issue struct {
 
 // DayStats are a day's counts, the denominators of the readings and the reading volume.
 type DayStats struct {
-	UserMsgs     int `json:"user_msgs"`
-	Screened     int `json:"screened"`
-	Asks         int `json:"asks"` // questions the AI put to the user: cards, and the AI's lines with a question before a user's
-	Sessions     int `json:"sessions"`
-	Cards        int `json:"cards"`
-	AskInfra     int `json:"ask_infra"`
-	Repeats      int `json:"repeats"`
-	FoldBytes    int `json:"fold_bytes"`
-	SegmentBytes int `json:"segment_bytes"`
-	Segments     int `json:"segments"`
-	FoldsUnknown int `json:"folds_unknown"` // folds without error counts (hub without H3): not read as "no errors"
+	UserMsgs       int `json:"user_msgs"`
+	Screened       int `json:"screened"`
+	Asks           int `json:"asks"` // questions the AI put to the user: cards, and the AI's lines with a question before a user's
+	Sessions       int `json:"sessions"`
+	Cards          int `json:"cards"`
+	AskInfra       int `json:"ask_infra"`
+	Repeats        int `json:"repeats"`
+	FoldBytes      int `json:"fold_bytes"`
+	SegmentBytes   int `json:"segment_bytes"`
+	Segments       int `json:"segments"`
+	FoldsUnknown   int `json:"folds_unknown"` // folds without error counts (hub without H3): not read as "no errors"
+	RefusedBatches int `json:"refused_batches,omitempty"`
+	RefusedSkipped int `json:"refused_skipped,omitempty"`
 }
 
-const sideFile = "signals.json"
+const (
+	sideFile             = "signals.json"
+	refusedRetentionDays = 90  // aligns with default backfill_days; unjudged single-item refusals older than this expire
+	refusedMaxEntries    = 500 // hard cap on persisted unjudged refusal records (oldest evicted first)
+)
 
 // AsksInRange returns the total non-private ask/decision cards (Cards: main-chat ask_user plus supervisor decision
 // cards), total asks (Asks: cards plus conversational questions), and counted days within [from, to] (YYYY-MM-DD,
@@ -283,6 +311,96 @@ func Issues(dir string) (map[string]*Issue, error) {
 		return nil, err
 	}
 	return sd.Issues, nil
+}
+
+// Refused returns all pending unjudged correction candidates recorded after single-item model refusal,
+// sorted deterministically by day, session, sequence number, and id.
+func Refused(dir string) ([]RefusedCandidate, error) {
+	sd, err := loadSide(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RefusedCandidate, 0, len(sd.Refused))
+	for _, rc := range sd.Refused {
+		if rc == nil {
+			continue
+		}
+		cp := *rc
+		if len(rc.Models) > 0 {
+			cp.Models = append([]string(nil), rc.Models...)
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Day != out[j].Day {
+			return out[i].Day < out[j].Day
+		}
+		if out[i].Session != out[j].Session {
+			return out[i].Session < out[j].Session
+		}
+		if out[i].Seq != out[j].Seq {
+			return out[i].Seq < out[j].Seq
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// pruneRefused enforces the retention window (refusedRetentionDays relative to the latest curated day) and
+// hard entry cap (refusedMaxEntries, evicting oldest entries first) on sd.Refused so unresolvable single-item
+// refusals cannot grow signals.json without bound. Entries from currentDay are never expired by age during
+// the run that recorded them.
+func (sd *side) pruneRefused(currentDay string) {
+	if sd == nil || len(sd.Refused) == 0 {
+		return
+	}
+	refDay := currentDay
+	for d := range sd.Days {
+		if d > refDay {
+			refDay = d
+		}
+	}
+	cutoff := ""
+	if t, err := time.Parse("2006-01-02", refDay); err == nil {
+		cutoff = t.AddDate(0, 0, -refusedRetentionDays).Format("2006-01-02")
+	}
+	for id, rc := range sd.Refused {
+		if rc == nil {
+			delete(sd.Refused, id)
+			continue
+		}
+		if cutoff != "" && rc.Day != "" && rc.Day < cutoff && rc.Day != currentDay {
+			delete(sd.Refused, id)
+		}
+	}
+	if len(sd.Refused) > refusedMaxEntries {
+		ids := make([]string, 0, len(sd.Refused))
+		for id := range sd.Refused {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool {
+			a, b := sd.Refused[ids[i]], sd.Refused[ids[j]]
+			if a.Day != b.Day {
+				return a.Day < b.Day
+			}
+			if a.RecordedAt != b.RecordedAt {
+				return a.RecordedAt < b.RecordedAt
+			}
+			if a.Session != b.Session {
+				return a.Session < b.Session
+			}
+			if a.Seq != b.Seq {
+				return a.Seq < b.Seq
+			}
+			return a.ID < b.ID
+		})
+		for _, id := range ids[:len(ids)-refusedMaxEntries] {
+			delete(sd.Refused, id)
+		}
+	}
+	if len(sd.Refused) == 0 {
+		sd.Refused = nil
+	}
 }
 
 func hash(parts ...string) string {

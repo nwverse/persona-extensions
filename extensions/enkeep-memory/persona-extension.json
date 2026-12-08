@@ -499,6 +499,18 @@
         "description": "首选模型都没答出来、这次调用估算不超过分界时用",
         "default": "claude-haiku-5-5"
       },
+      "model_fallback": {
+        "type": "array",
+        "title": "后备模型 / Fallback models",
+        "description": "排在 model_long / model_short 之后的后备模型候选 ID 列表（最多 8 个，所有步骤共用）。按 Hub 候选链规则，只要前面的候选因任意候选级失败未能答出（包括拒答、报错、返回空、超时、格式不合规、提供方未提供），就会按顺序继续尝试此列表。留空（默认）时候选链与现有行为逐字节不变。公开包不内置任何具体部署模型 ID，由运维按 Hub 已配置提供方提供的模型 ID 填入。字符限字母数字与 ._:/+-，每项最长 200；修改后下一次调用即生效，无需重启扩展。 / Ordered fallback model ids tried after model_long/model_short (shared by all steps, max 8). Per Hub candidate-chain semantics, these are tried whenever earlier candidates fail for any candidate-level reason (refusal, upstream/network error, empty reply, timeout, schema mismatch, or model not offered). Empty by default (preserves the existing candidate chain byte-for-byte). No deployment-specific model id is shipped; configure ids offered by your Hub providers. Takes effect on the next call without restarting.",
+        "items": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,198}[A-Za-z0-9]$|^[A-Za-z0-9]$"
+        },
+        "maxItems": 8,
+        "default": []
+      },
       "model_long_above": {
         "type": "integer",
         "title": "长短分界",

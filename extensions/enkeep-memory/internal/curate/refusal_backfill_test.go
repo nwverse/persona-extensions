@@ -1,0 +1,577 @@
+package curate
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/signals"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
+// TestConfigModelFallbackBaselineAndRoute pins the pre-change default route (empty ModelFallback)
+// and verifies model_fallback parsing and slice isolation.
+func TestConfigModelFallbackBaselineAndRoute(t *testing.T) {
+	d := Defaults()
+	if len(d.ModelFallback) != 0 {
+		t.Fatalf("Defaults().ModelFallback = %v, want empty", d.ModelFallback)
+	}
+	rt := d.Route()
+	if rt == nil || len(rt.Primary) != 0 || rt.Long != "claude-sonnet-5-5" ||
+		rt.Short != "claude-haiku-5-5" || len(rt.Fallback) != 0 || rt.LongAbove != 16000 || rt.Timeout != 180 {
+		t.Fatalf("default route mismatch: %+v", rt)
+	}
+
+	c, err := ParseConfig([]byte(`{"model_fallback":["synth-fb-1","synth-fb-2"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.ModelFallback, []string{"synth-fb-1", "synth-fb-2"}) {
+		t.Fatalf("ModelFallback = %v", c.ModelFallback)
+	}
+	rt2 := c.Route()
+	if rt2 == nil || !slices.Equal(rt2.Fallback, []string{"synth-fb-1", "synth-fb-2"}) {
+		t.Fatalf("Route().Fallback = %+v", rt2)
+	}
+	// Mutating Config after Route() must not affect the built immutable Route.
+	c.ModelFallback[0] = "mutated"
+	if rt2.Fallback[0] != "synth-fb-1" {
+		t.Fatalf("Route().Fallback aliased Config slice: %v", rt2.Fallback)
+	}
+}
+
+type synthBackfillKB struct {
+	day     string
+	entries []wire.KBEntry
+	details map[string]wire.KBDetail
+	days    map[string]wire.KBDayResult
+}
+
+func (s *synthBackfillKB) List(context.Context, string) ([]wire.KBEntry, error) { return nil, nil }
+func (s *synthBackfillKB) Get(_ context.Context, kind, id string) (wire.KBDetail, error) {
+	if d, ok := s.details[kind+"/"+id]; ok {
+		return d, nil
+	}
+	return wire.KBDetail{}, kbsrc.ErrNotFound
+}
+func (s *synthBackfillKB) Day(_ context.Context, chat, day string) (wire.KBDayResult, error) {
+	if r, ok := s.days[chat+"@"+day]; ok {
+		return r, nil
+	}
+	return wire.KBDayResult{Day: day}, nil
+}
+func (s *synthBackfillKB) Recent(context.Context, time.Time, time.Time) ([]wire.KBEntry, error) {
+	return s.entries, nil
+}
+func (s *synthBackfillKB) Update(context.Context, wire.KBUpdateParams) (map[string]json.RawMessage, error) {
+	return nil, nil
+}
+func (s *synthBackfillKB) Owner(context.Context) (wire.KBOwner, error) {
+	return wire.KBOwner{Name: "Synth Owner"}, nil
+}
+
+type synthSignalsHub struct {
+	hubapi.None
+	sessions []hubapi.Session
+	items    map[string][]hubapi.Item
+}
+
+func (h *synthSignalsHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
+	return h.sessions, nil
+}
+func (h *synthSignalsHub) Items(_ context.Context, _, session string, _ hubapi.ItemsQuery) ([]hubapi.Item, error) {
+	return h.items[session], nil
+}
+func (h *synthSignalsHub) Interactions(context.Context, hubapi.InteractionsQuery) ([]hubapi.Interaction, error) {
+	return nil, nil
+}
+func (h *synthSignalsHub) Todos(context.Context, time.Time) ([]hubapi.Todo, error) { return nil, nil }
+func (h *synthSignalsHub) Memories(context.Context, bool) ([]hubapi.MemoryFile, error) {
+	return nil, nil
+}
+
+type recordedDailyCall struct {
+	chat   string
+	lines  []int
+	models []string
+}
+
+// buildBackfillFixture creates an isolated synthetic day (2026-05-15) whose stored Done answers all
+// carry an earlier prompt version (daily/20, below current schema.DailyPrompt daily/21):
+//   - chats/synth-alpha (lines 1..6): digested whole under daily/20
+//   - chats/synth-beta (lines 1..16): split under daily/20 where 1..8 and 9..12 succeeded under daily/20,
+//     while leaf 13..16 was refused and skipped (no Done record for 1..16, 9..16, or 13..16)
+//   - signals session agents/synth-host/synth-sess: msg seq 2 already kept in State.Corrections;
+//     msg seq 4 refused in a prior run and recorded content-free in signals.json.
+func buildBackfillFixture(t *testing.T, fallback []string) (*Curator, *model.Route, *[]recordedDailyCall, *sync.Mutex, string) {
+	t.Helper()
+	const rerunDay = "2026-05-15"
+	const priorPrompt = "daily/20"
+	const leafRefuseMarker = "SYNTH_LEAF_REFUSE_14"
+	const corrRefuseMarker = "SYNTH_CORR_REFUSE_04"
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayBase := time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC)
+
+	makeChat := func(id, name string) (wire.KBEntry, wire.KBDetail) {
+		meta, _ := json.Marshal(map[string]any{"id": id, "source": "persona", "kind": "assistant", "name": name, "mine": true})
+		return wire.KBEntry{Kind: "chats", ID: id, Name: name, Updated: dayBase, Source: "persona", Extra: "assistant"},
+			wire.KBDetail{Kind: "chats", ID: id, Meta: meta}
+	}
+	eAlpha, dAlpha := makeChat("synth-alpha", "Synth Alpha Garden")
+	eBeta, dBeta := makeChat("synth-beta", "Synth Beta Bakery")
+
+	alphaMsgs := []wire.KBDayMessage{
+		{N: 1, Text: "10:00 我: 以后给迷迭香浇水前先确认表土已干透。"},
+		{N: 2, Text: "10:01 助手: 好的，浇水前先确认表土干燥。"},
+		{N: 3, Text: "10:02 我: 薄荷每天早上晒两小时太阳。"},
+		{N: 4, Text: "10:03 助手: 收到，已记录光照安排。"},
+		{N: 5, Text: "10:04 我: 花盆底托不要积水。"},
+		{N: 6, Text: "10:05 助手: 明白，保持底托干燥。"},
+	}
+	betaMsgs := make([]wire.KBDayMessage, 16)
+	for i := 0; i < 16; i++ {
+		n := i + 1
+		if n == 14 {
+			betaMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("11:%02d 我: 以后烘烤酸面包前一律预热烤箱 %s。", i, leafRefuseMarker)}
+		} else if n%2 == 1 {
+			betaMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("11:%02d 我: 烘焙步骤 %d 保持室温发酵。", i, n)}
+		} else {
+			betaMsgs[i] = wire.KBDayMessage{N: n, Text: fmt.Sprintf("11:%02d 助手: 收到步骤 %d 的说明。", i, n)}
+		}
+	}
+	kb := &synthBackfillKB{
+		day:     rerunDay,
+		entries: []wire.KBEntry{eAlpha, eBeta},
+		details: map[string]wire.KBDetail{"chats/synth-alpha": dAlpha, "chats/synth-beta": dBeta},
+		days: map[string]wire.KBDayResult{
+			"synth-alpha@" + rerunDay: {Day: rerunDay, Messages: alphaMsgs},
+			"synth-beta@" + rerunDay:  {Day: rerunDay, Messages: betaMsgs},
+		},
+	}
+
+	sigHub := &synthSignalsHub{
+		sessions: []hubapi.Session{{ID: "synth-sess", Machine: "synth-host", Started: dayBase, Updated: dayBase.Add(time.Hour), Assistant: true}},
+		items: map[string][]hubapi.Item{
+			"synth-sess": {
+				{Seq: 1, At: dayBase.Add(1 * time.Minute), Kind: "agent", Text: "Synth Alpha draft 1"},
+				{Seq: 2, At: dayBase.Add(2 * time.Minute), Kind: "user", Text: "不要再给多肉植物每天浇水"},
+				{Seq: 3, At: dayBase.Add(3 * time.Minute), Kind: "agent", Text: "Synth Alpha draft 2"},
+				{Seq: 4, At: dayBase.Add(4 * time.Minute), Kind: "user", Text: "不要再忘记发酵计时 " + corrRefuseMarker},
+			},
+		},
+	}
+
+	cfg := Defaults()
+	cfg.Mode = "shadow"
+	cfg.Language = "zh-Hans"
+	cfg.AdmitAllBelowTokens = 0
+	cfg.Graph = false
+	cfg.ModelFallback = slices.Clone(fallback)
+
+	now := time.Date(2026, 5, 20, 5, 0, 0, 0, time.UTC)
+	rt := cfg.Route()
+	rt.Stats = model.OpenStats(dir, now)
+	rt.Stats.Loc = time.UTC
+	rt.Now = func() time.Time { return now }
+
+	var mu sync.Mutex
+	var dailyCalls []recordedDailyCall
+
+	wireCall := func(_ context.Context, params, out any) error {
+		b, _ := json.Marshal(params)
+		var p struct {
+			Label    string `json:"label"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+			Models []string `json:"models"`
+		}
+		_ = json.Unmarshal(b, &p)
+		userText := ""
+		if len(p.Messages) > 0 {
+			userText = p.Messages[0].Content
+		}
+
+		if p.Label == "daily" {
+			var in schema.DailyInput
+			_ = json.Unmarshal([]byte(userText), &in)
+			ns := make([]int, len(in.Lines))
+			for i, l := range in.Lines {
+				ns[i] = l.N
+			}
+			mu.Lock()
+			dailyCalls = append(dailyCalls, recordedDailyCall{chat: in.Chat, lines: ns, models: slices.Clone(p.Models)})
+			mu.Unlock()
+		}
+
+		// Simulate Hub trying candidate models in order: primary refuses leafRefuseMarker and corrRefuseMarker,
+		// while fallback model "synth-fb" answers cleanly.
+		type attemptWire struct {
+			Model   string  `json:"model"`
+			Code    string  `json:"code"`
+			Message string  `json:"message"`
+			Seconds float64 `json:"seconds"`
+		}
+		var attempts []attemptWire
+		var lastErr error
+		for _, cand := range p.Models {
+			isPrimary := cand != "synth-fb"
+			if isPrimary && (strings.Contains(userText, leafRefuseMarker) || strings.Contains(userText, corrRefuseMarker)) {
+				errMsg := "model.complete: ai: the model declined to answer"
+				lastErr = &ext.Error{Code: wire.ModelErrorCodeModelRefused, Message: errMsg}
+				attempts = append(attempts, attemptWire{Model: cand, Code: wire.ModelErrorCodeModelRefused, Message: errMsg, Seconds: 1})
+				continue
+			}
+			replyText := `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+			switch p.Label {
+			case "daily":
+				if strings.Contains(userText, leafRefuseMarker) {
+					outObj := schema.DailyOutput{
+						Summary: []schema.Point{},
+						Observations: []schema.Observation{{
+							Facet:      "interaction",
+							Text:       "烘烤酸面包前必须先预热烤箱",
+							Situation:  "准备烘烤酸面包",
+							Choice:     "烘烤前先预热烤箱",
+							Domain:     entry.Work,
+							Confidence: "high",
+							Impact:     schema.ObsImpact{Moment: "every_turn", Action: "给酸面包食谱步骤时先提示预热烤箱"},
+							Evidence:   []schema.Evidence{{N: 14, Quote: "烘烤酸面包前一律预热烤箱"}},
+						}},
+					}
+					rb, _ := json.Marshal(outObj)
+					replyText = string(rb)
+				}
+			case "signals_correct":
+				var in struct {
+					Messages []struct {
+						I    int    `json:"i"`
+						Text string `json:"text"`
+					} `json:"messages"`
+				}
+				_ = json.Unmarshal([]byte(userText), &in)
+				type v struct {
+					I          int    `json:"i"`
+					Correction bool   `json:"correction"`
+					IssueKey   string `json:"issue_key"`
+					IssueText  string `json:"issue_text"`
+				}
+				vs := make([]v, 0, len(in.Messages))
+				for _, m := range in.Messages {
+					vs = append(vs, v{I: m.I, Correction: true, IssueKey: fmt.Sprintf("synth-corr-%d", m.I), IssueText: "发酵计时提醒要求"})
+				}
+				rb, _ := json.Marshal(map[string]any{"verdicts": vs})
+				replyText = string(rb)
+			case "signals_issues":
+				replyText = `{"groups":[]}`
+			case "signals_dig":
+				replyText = `{"decisions":[]}`
+			case "consolidate":
+				var in struct {
+					Items []struct {
+						ID string `json:"id"`
+					} `json:"items"`
+				}
+				_ = json.Unmarshal([]byte(userText), &in)
+				type dec struct {
+					Item   string `json:"item"`
+					Action string `json:"action"`
+					Reason string `json:"reason"`
+				}
+				ds := make([]dec, 0, len(in.Items))
+				for _, it := range in.Items {
+					ds = append(ds, dec{Item: it.ID, Action: "standalone", Reason: "synth"})
+				}
+				rb, _ := json.Marshal(map[string]any{"decisions": ds})
+				replyText = string(rb)
+			case "export_rewrite":
+				replyText = `{"items":[]}`
+			case "export_emptiness":
+				replyText = `{"verdicts":[]}`
+			case "profile_synth":
+				replyText = `{"summary":"Synth Owner gardening and baking summary."}`
+			}
+			res := struct {
+				wire.ModelCompleteResult
+				Candidate string        `json:"candidate,omitempty"`
+				Attempts  []attemptWire `json:"attempts,omitempty"`
+			}{
+				ModelCompleteResult: wire.ModelCompleteResult{Text: replyText, Model: cand, StopReason: "end_turn"},
+				Candidate:           cand,
+				Attempts:            attempts,
+			}
+			rb, _ := json.Marshal(res)
+			return json.Unmarshal(rb, out)
+		}
+		if len(p.Models) == 1 {
+			return lastErr
+		}
+		data, _ := json.Marshal(map[string]any{"attempts": attempts})
+		return &ext.Error{Code: "model_candidates_failed", Message: "model.complete: every candidate failed", Data: data}
+	}
+
+	c := &Curator{
+		Src:     kb,
+		Hub:     sigHub,
+		Model:   model.Hub{Extension: "enkeep-memory", Route: rt, Call: wireCall},
+		St:      st,
+		Cfg:     cfg,
+		Loc:     time.UTC,
+		Now:     func() time.Time { return now },
+		Workers: 4, // exercises both prefetch and sequential daily paths
+	}
+
+	// Seed prior-prompt (daily/20) Done records matching exact line signatures:
+	// - synth-alpha: whole unit (1..6)
+	// - synth-beta: split sub-batches 1..8 and 9..12 (leaf 13..16 intentionally missing -> previously refused/skipped)
+	seedPriorDone := func(chatID string, msgs []wire.KBDayMessage, fromN, toN int, part string, answer string) {
+		u := &Unit{Ref: "chats/" + chatID, Entity: "chats", Day: rerunDay, Meta: kbsrc.Meta{ID: chatID, Kind: "assistant", Name: chatID}}
+		d := triage.Decision{Chat: u.Ref, Shown: map[int]bool{}, Tier: triage.TierOwn}
+		for _, m := range msgs {
+			l := voice.Relabel(norm.Parse(m.N, m.Text))
+			u.Lines = append(u.Lines, l)
+			if m.N >= fromN && m.N <= toN {
+				d.Shown[m.N] = true
+			}
+		}
+		sig := dailyLineSignature(u, d, nil, dailyKind(u))
+		key := hash("daily", u.Ref, rerunDay, sig, priorPrompt, "zh-Hans")[:20]
+		rawPath, rerr := st.PutRaw(key, []byte(answer))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		shown := make([]int, 0, toN-fromN+1)
+		for n := fromN; n <= toN; n++ {
+			shown = append(shown, n)
+		}
+		st.PutDone(&store.Done{
+			Key:     key,
+			Step:    "daily",
+			Chat:    u.Ref,
+			Day:     rerunDay,
+			At:      "2026-05-16T03:30:00Z",
+			Raw:     rawPath,
+			Shown:   shown,
+			Prompt:  priorPrompt,
+			Ruleset: schema.Ruleset,
+			Part:    part,
+			Tier:    triage.TierOwn,
+		})
+	}
+	alphaAnswer, _ := json.Marshal(schema.DailyOutput{
+		Summary: []schema.Point{},
+		Observations: []schema.Observation{{
+			Facet:      "interaction",
+			Text:       "给迷迭香浇水前先确认表土干透",
+			Situation:  "照顾迷迭香盆栽",
+			Choice:     "浇水前先确认表土干透",
+			Domain:     entry.Work,
+			Confidence: "high",
+			Impact:     schema.ObsImpact{Moment: "every_turn", Action: "提醒浇迷迭香前先检查表土是否干透"},
+			Evidence:   []schema.Evidence{{N: 1, Quote: "给迷迭香浇水前先确认表土已干透"}},
+		}},
+	})
+	emptyAnswer := `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+	seedPriorDone("synth-alpha", alphaMsgs, 1, 6, "", string(alphaAnswer))
+	seedPriorDone("synth-beta", betaMsgs, 1, 8, "1-8", emptyAnswer)
+	seedPriorDone("synth-beta", betaMsgs, 9, 12, "9-12", emptyAnswer)
+
+	// Seed prior signals pass using a refusing single-candidate model so:
+	// - seq 2 is already kept in st.Corrections
+	// - seq 4 is refused and leaves a content-free RefusedCandidate in signals.json.
+	priorRoute := &model.Route{Short: "claude-haiku-5-5"}
+	priorRes, err := signals.Run(context.Background(), st.S, rerunDay, signals.Options{
+		Hub:   sigHub,
+		Model: model.Hub{Route: priorRoute, Call: wireCall},
+		Lang:  "zh-Hans",
+		Loc:   time.UTC,
+		Now:   func() time.Time { return dayBase.Add(2 * time.Hour) },
+		Dir:   dir,
+	})
+	if err != nil {
+		t.Fatalf("seed prior signals.Run: %v", err)
+	}
+	if priorRes.Corrections != 1 || priorRes.RefusedSkipped != 1 || len(st.S.Corrections) != 1 {
+		t.Fatalf("prior signals seed unexpected: res=%+v corrections=%d", priorRes, len(st.S.Corrections))
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// Reset dailyCalls recorded during setup (should already be empty).
+	mu.Lock()
+	dailyCalls = nil
+	mu.Unlock()
+
+	return c, rt, &dailyCalls, &mu, dir
+}
+
+// TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals pins all four conditions for D:
+//  1. With model_fallback set: forced rerun of an older-prompt (daily/20) day on daily/21 replays
+//     all stored daily/20 units and split sub-batches with zero model calls (preserving daily/20
+//     provenance), calls the model ONLY for the single previously-refused leaf (lines 13..16), does
+//     not duplicate already-kept corrections, and re-judges + clears the previously-refused candidate.
+//  2. Control with empty model_fallback: still calls ONLY the single refused leaf (lines 13..16)
+//     with the exact pre-change single-model wire chain, skips it again, and leaves the refused
+//     correction trace intact without duplicating kept corrections.
+//  3. Control without force: re-extracts the whole day with current schema.DailyPrompt (unchanged).
+func TestForcedRerunCrossPromptBackfillOnlyRefusedLeafAndSignals(t *testing.T) {
+	const rerunDay = "2026-05-15"
+
+	t.Run("with fallback model recovers only refused leaf and refused correction", func(t *testing.T) {
+		c, rt, dailyCalls, mu, dir := buildBackfillFixture(t, []string{"synth-fb"})
+		if _, err := c.QueueRerun(rerunDay, rerunDay, "2026-05-20", true); err != nil {
+			t.Fatalf("QueueRerun force: %v", err)
+		}
+		run, err := c.RunDaily(context.Background(), rerunDay, false)
+		if err != nil {
+			t.Fatalf("RunDaily: %v", err)
+		}
+
+		mu.Lock()
+		gotDaily := slices.Clone(*dailyCalls)
+		mu.Unlock()
+		if len(gotDaily) != 1 {
+			t.Fatalf("daily model calls = %d (%+v), want exactly 1 (only the skipped leaf)", len(gotDaily), gotDaily)
+		}
+		if gotDaily[0].chat != "chats/synth-beta" || !slices.Equal(gotDaily[0].lines, []int{13, 14, 15, 16}) {
+			t.Fatalf("daily call = %+v, want chats/synth-beta lines [13 14 15 16]", gotDaily[0])
+		}
+		if !slices.Equal(gotDaily[0].models, []string{"claude-haiku-5-5", "synth-fb"}) {
+			t.Fatalf("daily wire models = %v, want [claude-haiku-5-5 synth-fb]", gotDaily[0].models)
+		}
+
+		if run.Counts["digest_replayed"] != 3 || run.Counts["digest_replayed_prior_prompt"] != 3 || run.Counts["digested"] != 1 {
+			t.Fatalf("digest counts = %v, want replayed=3 prior_prompt=3 digested=1", run.Counts)
+		}
+
+		// Verify prior daily/20 entry kept its daily/20 OriginVersion while newly extracted leaf carries daily/21.
+		var sawPrior, sawNew bool
+		for _, e := range c.St.S.Entries {
+			if e == nil {
+				continue
+			}
+			if e.Text == "给迷迭香浇水前先确认表土干透" {
+				sawPrior = true
+				if e.OriginVersion != "daily/20@"+schema.Ruleset {
+					t.Fatalf("replayed entry OriginVersion = %q, want daily/20@%s", e.OriginVersion, schema.Ruleset)
+				}
+			}
+			if e.Text == "烘烤酸面包前必须先预热烤箱" {
+				sawNew = true
+				if e.OriginVersion != schema.DailyPrompt+"@"+schema.Ruleset {
+					t.Fatalf("new leaf entry OriginVersion = %q, want %s@%s", e.OriginVersion, schema.DailyPrompt, schema.Ruleset)
+				}
+			}
+		}
+		if !sawPrior || !sawNew {
+			t.Fatalf("expected both replayed prior entry (%v) and newly recovered leaf entry (%v)", sawPrior, sawNew)
+		}
+
+		// Corrections: 1 already kept was NOT duplicated; 1 previously refused was re-judged and recovered.
+		if len(c.St.S.Corrections) != 2 || run.Counts["signal_corrections"] != 1 {
+			t.Fatalf("corrections total=%d new=%d, want 2/1 (%+v)", len(c.St.S.Corrections), run.Counts["signal_corrections"], c.St.S.Corrections)
+		}
+		pending, err := signals.Refused(dir)
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("pending refused after recovery = %+v err=%v, want empty", pending, err)
+		}
+		// Day must not be stamped as digested with current schema.DailyPrompt when prior-prompt Done was replayed.
+		if slices.Contains(c.St.S.Reruns, rerunDay+"@"+schema.DailyPrompt) {
+			t.Fatalf("State.Reruns unexpectedly contains %s@%s", rerunDay, schema.DailyPrompt)
+		}
+
+		snap := rt.Stats.Snapshot()
+		dc := snap.Days["2026-05-20"]
+		if dc == nil || dc.RefusedFallbacks["daily"] != 1 || dc.RefusedFallbacks["signals_correct"] != 1 {
+			t.Fatalf("day refused_fallbacks = %+v, want daily=1 signals_correct=1", dc)
+		}
+	})
+
+	t.Run("empty fallback control sends only refused leaf with single baseline model", func(t *testing.T) {
+		c, rt, dailyCalls, mu, dir := buildBackfillFixture(t, nil)
+		if _, err := c.QueueRerun(rerunDay, rerunDay, "2026-05-20", true); err != nil {
+			t.Fatalf("QueueRerun force: %v", err)
+		}
+		run, err := c.RunDaily(context.Background(), rerunDay, false)
+		if err != nil {
+			t.Fatalf("RunDaily: %v", err)
+		}
+
+		mu.Lock()
+		gotDaily := slices.Clone(*dailyCalls)
+		mu.Unlock()
+		// Prefetch calls the refused leaf once (fails), then sequential c.batch calls it once (refused & skipped).
+		// Both calls must be ONLY for the missing leaf [13 14 15 16] with exact single baseline model.
+		if len(gotDaily) == 0 {
+			t.Fatal("expected refused leaf to be retried")
+		}
+		for _, dc := range gotDaily {
+			if dc.chat != "chats/synth-beta" || !slices.Equal(dc.lines, []int{13, 14, 15, 16}) {
+				t.Fatalf("control daily call touched non-leaf lines: %+v", dc)
+			}
+			if !slices.Equal(dc.models, []string{"claude-haiku-5-5"}) {
+				t.Fatalf("empty fallback wire models = %v, want [claude-haiku-5-5]", dc.models)
+			}
+		}
+		if run.Counts["digest_replayed"] != 3 || run.Counts["digest_replayed_prior_prompt"] != 3 || run.Counts["digested"] != 0 {
+			t.Fatalf("control digest counts = %v", run.Counts)
+		}
+		if run.Counts["daily_refused"] != 1 || run.Counts["daily_refused_skipped"] != 1 || run.Counts["daily_refused_lines"] != 4 {
+			t.Fatalf("control daily refusal counts = %v", run.Counts)
+		}
+		if run.Counts["signals_correct_refused"] != 1 || run.Counts["signals_correct_refused_skipped"] != 1 {
+			t.Fatalf("control signals refusal counts = %v", run.Counts)
+		}
+		if len(c.St.S.Corrections) != 1 {
+			t.Fatalf("already-kept correction count changed: %d", len(c.St.S.Corrections))
+		}
+		pending, err := signals.Refused(dir)
+		if err != nil || len(pending) != 1 || !slices.Equal(pending[0].Models, []string{"claude-haiku-5-5"}) {
+			t.Fatalf("control pending refused = %+v err=%v", pending, err)
+		}
+		if !slices.ContainsFunc(run.Refusals, func(r store.Refusal) bool {
+			return r.Step == "signals_correct" && r.Outcome == store.RefusalSkipped
+		}) {
+			t.Fatalf("run.Refusals missing signals_correct skipped record: %+v", run.Refusals)
+		}
+		snap := rt.Stats.Snapshot()
+		if dc := snap.Days["2026-05-20"]; dc == nil || dc.Refusals["daily"] < 1 || dc.Refusals["signals_correct"] != 1 {
+			t.Fatalf("control day refusals = %+v", dc)
+		}
+	})
+
+	t.Run("non-forced rerun keeps re-extracting whole day under current prompt", func(t *testing.T) {
+		c, _, dailyCalls, mu, _ := buildBackfillFixture(t, []string{"synth-fb"})
+		// Do NOT add rerunDay to ForceReruns: normal prompt-upgrade rerun path.
+		run, err := c.RunDaily(context.Background(), rerunDay, false)
+		if err != nil {
+			t.Fatalf("RunDaily non-forced: %v", err)
+		}
+		mu.Lock()
+		gotDaily := slices.Clone(*dailyCalls)
+		mu.Unlock()
+		if len(gotDaily) != 2 || run.Counts["digest_replayed"] != 0 || run.Counts["digest_replayed_prior_prompt"] != 0 {
+			t.Fatalf("non-forced rerun: calls=%d (%+v) counts=%v, want 2 calls and 0 replayed", len(gotDaily), gotDaily, run.Counts)
+		}
+	})
+}

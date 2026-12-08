@@ -100,7 +100,7 @@ func (a *app) historyLaneCaller(hl curate.HistoryLaneConfig) history.ContractCal
 		laneHub := model.Hub{
 			H:         a.hub,
 			Extension: a.c.Extension,
-			Route:     historyLaneRoute(hl, a.route),
+			Route:     historyLaneRoute(hl, a.currentRoute()),
 			Limit:     lim,
 		}
 		transport = laneHub

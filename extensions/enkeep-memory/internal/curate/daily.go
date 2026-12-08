@@ -276,8 +276,16 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 			}
 		}
 	}
+	var priorDone *forcedDayDone
+	if slices.Contains(c.St.S.ForceReruns, day) {
+		var ferr error
+		priorDone, ferr = c.buildForcedDayDone(day)
+		if ferr != nil {
+			return nil, ferr
+		}
+	}
 	if m != nil && !modelDown && c.Workers > 1 {
-		m = c.prefetchWithLexicon(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon)
+		m = c.prefetchWithLexiconAndPrior(ctx, day, metered, admitted, byRef, b, owner, known, sharedRecordingLexicon, priorDone)
 	}
 	for _, d := range admitted {
 		if err := ctx.Err(); err != nil {
@@ -296,10 +304,17 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		}
 		digestedBefore := run.Counts["digested"] + run.Counts["digest_replayed"]
 		// A unit over the batch size is read in parts (dailyParts); a part the model refuses is split further.
+		// On a forced rerun, dailyForcedPlan walks the shared split tree to replay already-answered sub-parts
+		// (including from earlier prompt versions) and send only never-answered leaves to the model.
 		for _, p := range dailyParts(u, d) {
-			err = c.batch("daily", u, p.d, p.part, 0, run, func(d triage.Decision, part string) error {
-				return c.digestWithTrackAndLexicon(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon)
-			})
+			for _, wp := range c.dailyForcedPlan(u, p.d, p.part, known, priorDone) {
+				err = c.batch("daily", u, wp.d, wp.part, wp.depth, run, func(d triage.Decision, part string) error {
+					return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, known, run, recTrack, sharedRecordingLexicon, wp.matchedKey)
+				})
+				if err != nil {
+					break
+				}
+			}
 			if err != nil {
 				break
 			}
@@ -359,8 +374,9 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	if m != nil && !dry {
 		c.clearPause()
 	}
-	// Release digest-only sidecars (Items + Done) immediately after Stage 2 digestion so their ~23 MiB heap
-	// never overlaps with Stage 3 streaming consolidation or re-tiering (PR-X1b).
+	// Release digest-only sidecars (Items + Done) and the key-only forced-rerun index immediately
+	// after Stage 2 digestion so their heap never overlaps with Stage 3 streaming consolidation (PR-X1b).
+	priorDone = nil
 	dropItems()
 	dropDone()
 	if c.St.HasColdTier() && !c.St.ColdLoaded() {
@@ -795,6 +811,128 @@ func (c *Curator) dailyDoneKey(u *Unit, d triage.Decision, k *known) string {
 	return hash("daily", u.Ref, u.Day, dailyLineSignature(u, d, k, dailyKind(u)), schema.DailyPrompt, lang)[:20]
 }
 
+// forcedDayDone indexes only the stored daily Done keys and prior prompt versions for one forced-rerun day
+// (never raw answer bodies or full Done structs) so heap stays minimal and is freed after Stage 2.
+type forcedDayDone struct {
+	prompts []string        // distinct prior daily prompt versions found on day, newest first
+	keys    map[string]bool // Done.Key set for day's daily records across all prompts
+}
+
+type dailyWorkPart struct {
+	d          triage.Decision
+	part       string
+	depth      int
+	matchedKey string // non-empty when an existing Done key (current or prior prompt) matches this part
+}
+
+func dailyPromptVersion(prompt string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(prompt, "daily/"))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// buildForcedDayDone scans the store's Done set once for day, recording only key strings and distinct
+// prior prompt versions for Step=="daily". Used exclusively when day is in State.ForceReruns.
+func (c *Curator) buildForcedDayDone(day string) (*forcedDayDone, error) {
+	fd := &forcedDayDone{keys: map[string]bool{}}
+	promptSet := map[string]bool{}
+	err := c.St.RangeDone(func(d *store.Done) error {
+		if d == nil || d.Step != "daily" || d.Day != day || d.Key == "" {
+			return nil
+		}
+		fd.keys[d.Key] = true
+		if d.Prompt != "" && d.Prompt != schema.DailyPrompt {
+			promptSet[d.Prompt] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for p := range promptSet {
+		fd.prompts = append(fd.prompts, p)
+	}
+	sort.Slice(fd.prompts, func(i, j int) bool {
+		vi, vj := dailyPromptVersion(fd.prompts[i]), dailyPromptVersion(fd.prompts[j])
+		if vi != vj {
+			return vi > vj
+		}
+		return fd.prompts[i] > fd.prompts[j]
+	})
+	return fd, nil
+}
+
+// dailyForcedPlan resolves one dailyParts chunk against a forced-rerun day's key-only Done index using
+// the exact binary split tree shared with SplitOnRefusal (model.ResolveSplit). When prior is nil (normal
+// daily runs, non-forced reruns, rerun_range) it returns the single chunk unchanged.
+func (c *Curator) dailyForcedPlan(u *Unit, d triage.Decision, part string, k *known, prior *forcedDayDone) []dailyWorkPart {
+	if prior == nil || len(prior.keys) == 0 {
+		return []dailyWorkPart{{d: d, part: part}}
+	}
+	lines := shownLines(d)
+	kind := dailyKind(u)
+	lang := c.language()
+	type orderedSig struct {
+		n int
+		s string
+	}
+	ordered := make([]orderedSig, 0, len(lines))
+	for _, l := range u.Lines {
+		if d.Shown[l.N] {
+			var sb strings.Builder
+			appendDailySigLine(&sb, l, whoOf(u, k, l, kind))
+			ordered = append(ordered, orderedSig{n: l.N, s: sb.String()})
+		}
+	}
+	matchFor := func(ns []int) (string, bool) {
+		var sig strings.Builder
+		if len(ns) > 0 {
+			lo, hi := ns[0], ns[len(ns)-1]
+			for _, os := range ordered {
+				if os.n >= lo && os.n <= hi {
+					sig.WriteString(os.s)
+				}
+			}
+		}
+		s := sig.String()
+		if curKey := hash("daily", u.Ref, u.Day, s, schema.DailyPrompt, lang)[:20]; prior.keys[curKey] {
+			return curKey, true
+		}
+		for _, p := range prior.prompts {
+			if oldKey := hash("daily", u.Ref, u.Day, s, p, lang)[:20]; prior.keys[oldKey] {
+				return oldKey, true
+			}
+		}
+		return "", false
+	}
+	leaves := model.ResolveSplit(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxRefusalDepth}, func(ns []int) bool {
+		_, ok := matchFor(ns)
+		return ok
+	})
+	out := make([]dailyWorkPart, 0, len(leaves))
+	for _, leaf := range leaves {
+		pd := d
+		p := part
+		if leaf.Depth > 0 {
+			pd.Shown = make(map[int]bool, len(leaf.Items))
+			for _, n := range leaf.Items {
+				pd.Shown[n] = true
+			}
+			if len(leaf.Items) > 0 {
+				p = fmt.Sprintf("%d-%d", leaf.Items[0], leaf.Items[len(leaf.Items)-1])
+			}
+		}
+		mk := ""
+		if leaf.Matched {
+			mk, _ = matchFor(leaf.Items)
+		}
+		out = append(out, dailyWorkPart{d: pd, part: p, depth: leaf.Depth, matchedKey: mk})
+	}
+	return out
+}
+
 // dailyKnownPeople returns the people entities a daily request injects: each member whose canonical
 // name matches a shown speaker, or whose name (at least two raw runes) occurs in the canonical form
 // of the assembled shown-line body. The predicate is exactly the old inline expression
@@ -847,6 +985,26 @@ func (c *Curator) digestWithTrack(ctx context.Context, m model.Model, b *graph.B
 }
 
 func (c *Curator) digestWithTrackAndLexicon(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string) error {
+	return c.digestWithTrackLexiconAndKey(ctx, m, b, u, d, part, owner, k, run, recTrack, sharedLexicon, "")
+}
+
+func (c *Curator) digestWithTrackLexiconAndKey(ctx context.Context, m model.Model, b *graph.Builder, u *Unit, d triage.Decision, part string, owner []string, k *known, run *store.Run, recTrack *recordingDigestTrack, sharedLexicon *string, matchedKey string) error {
+	if matchedKey != "" {
+		cached, doneOK, doneErr := c.St.DoneGet(matchedKey)
+		if doneErr != nil {
+			return doneErr
+		}
+		if doneOK {
+			if c.replayForcedWithTrack(b, u, d, owner, k, cached, run, recTrack) {
+				return nil
+			}
+			if cached != nil && cached.Prompt != "" && cached.Prompt != schema.DailyPrompt {
+				run.Counts["digest_unchanged_prior_prompt"]++
+			}
+			run.Counts["digest_unchanged"]++
+			return nil
+		}
+	}
 	req, key := c.digestRequestWithLexicon(b, u, d, owner, k, sharedLexicon)
 	cached, doneOK, doneErr := c.St.DoneGet(key)
 	if doneErr != nil {
@@ -912,8 +1070,14 @@ func (c *Curator) replayForcedWithTrack(b *graph.Builder, u *Unit, d triage.Deci
 	}
 	c.St.S.Rejections = slices.DeleteFunc(c.St.S.Rejections, func(r store.Rejection) bool { return r.Key == done.Key })
 	c.ingestWithTrack(b, u, d, owner, k, string(raw), done, run, c.storedRewrite(done), recTrack)
-	done.Ruleset = schema.Ruleset
+	if done.Ruleset != schema.Ruleset {
+		done.Ruleset = schema.Ruleset
+		c.St.PutDone(done)
+	}
 	run.Counts["digest_replayed"]++
+	if done.Prompt != "" && done.Prompt != schema.DailyPrompt {
+		run.Counts["digest_replayed_prior_prompt"]++
+	}
 	return true
 }
 

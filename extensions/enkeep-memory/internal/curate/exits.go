@@ -45,6 +45,15 @@ func (c *Curator) afterDaily(ctx context.Context, m model.Model, day string, run
 		run.Counts["signal_segment_bytes"] = res.SegmentBytes
 		run.Counts["signal_fold_bytes"] = res.FoldBytes
 		run.Counts["signal_mined"] = len(res.Mined)
+		if res.RefusedBatches > 0 {
+			run.Counts["signals_correct_refused"] = res.RefusedBatches
+		}
+		if res.RefusedSkipped > 0 {
+			run.Counts["signals_correct_refused_skipped"] = res.RefusedSkipped
+		}
+		if len(res.Refusals) > 0 {
+			run.Refusals = append(run.Refusals, res.Refusals...)
+		}
 		for sig, n := range res.Hits {
 			run.Counts["signal_hit_"+sig] = n
 		}

@@ -8,12 +8,32 @@ models in order (model.complete's `models`, persona #10398).
 
 ## What a call does
 
-The chain of a call is:
+The chain of a call is (deduplicated, capped at 8 candidates — the hub's limit):
 
 1. **Primary models** (`model_primary`, in order; none by default: set it to a fast, cheap model of your providers,
    a Flash-class one, say).
-2. **One fallback by size**: `model_long` (default `claude-sonnet-5-5`) if the call's estimated size is above
+2. **One candidate by size**: `model_long` (default `claude-sonnet-5-5`) if the call's estimated size is above
    `model_long_above` (default 16000), else `model_short` (default `claude-haiku-5-5`).
+3. **Fallback models** (`model_fallback`, in order; empty by default). Shared by every routed step. Whenever earlier
+   candidates fail for any candidate-level failure — refusal (including passthrough `stop_reason: "refusal"`), upstream
+   or network error, empty reply, timeout, schema mismatch (`invalid_output`), or a model not offered by configured
+   providers — the hub continues through `model_fallback` in order. No deployment-specific model id is shipped in the
+   public package; operators configure model ids offered by their hub providers. When `model_fallback` is empty, the
+   chain sent to the hub is byte-for-byte identical to the two-stage chain above.
+
+### Passthrough refusals (`stop_reason: "refusal"`)
+
+Some upstreams return a normal response carrying `stop_reason: "refusal"` instead of an error, so the hub returns that
+candidate as if it succeeded. When that happens and the candidate is part of the requested chain with further candidates
+remaining after it, the route records the refusal attempt and sends a follow-up `model.complete` call with the remaining
+tail of the chain. When the user switched candidate lists off or replaced the list on the purpose, or when the refusing
+candidate was already the last in the chain, the route stops immediately and returns a refusal to the caller.
+
+### Live configuration updates
+
+Changes to `model_route`, `model_primary`, `model_long`, `model_short`, `model_fallback`, `model_long_above`, and
+`model_timeout` applied via `UpdateConfig` take effect on the next model call without restarting the extension. Each
+in-flight call snapshots its route when it starts and completes unaffected by concurrent configuration updates.
 
 The hub tries them in order, each on a provider you set up that offers it, and each for at most `model_timeout`
 seconds (default 180, the schema's second try included; the whole call stops at 600). A candidate **fails**, and the
@@ -93,6 +113,7 @@ are counted as "sent the old way".
 | `model_primary` | `[]` | tried in order; empty: the size's fallback only |
 | `model_long` | `claude-sonnet-5-5` | fallback of a long call |
 | `model_short` | `claude-haiku-5-5` | fallback of a short call |
+| `model_fallback` | `[]` | ordered fallback models tried after `model_long`/`model_short` on any candidate failure (refusal, error, empty, timeout, format, not offered); no deployment-specific id is shipped |
 | `model_long_above` | `16000` | the line between short and long, in estimated tokens |
 | `model_timeout` | `180` | seconds each candidate may take, the schema's second try included (the hub stops the whole call at 600) |
 
@@ -103,7 +124,10 @@ With no model set at all the route is off.
 - **`enkeep_rerun_status`** (the `enkeep` connector) ends with the route and its counts since they started: calls,
   calls a fallback answered and the fallback rate, calls no model answered, calls sent the old way, and per model the
   attempts, answers (as fallback), failures by reason and the average time of an attempt.
-- **`model-routes.json`** in the extension's data directory: the same counts and the last 50 calls.
+- **`model-routes.json`** in the extension's data directory: the same counts, the last 50 calls, and per-day cost
+  buckets (`days[YYYY-MM-DD]`), including per-step refusal counts (`refusals[step]` for unanswered calls where a
+  candidate refused, and `refused_fallbacks[step]` for calls where a candidate refused and a later candidate answered;
+  omitted when zero).
 - **`model-calls.jsonl`** beside it: one line per call: time, step, estimate, size, each candidate's attempt with its
   reason, the hub's code and message and seconds (and the upstream's model name when it differs), the candidate that
   answered, whether it was a fallback, a note (candidates off, the user's own list) and why a call went the old way. It never

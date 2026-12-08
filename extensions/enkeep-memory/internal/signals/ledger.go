@@ -87,11 +87,13 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	}
 	var cand []msg
 	for _, m := range msgs {
-		if i, ok := kept[corrID(m)]; ok {
+		id := corrID(m)
+		if i, ok := kept[id]; ok {
 			l.found = append(l.found, l.st.Corrections[i])
+			l.clearRefused(id)
 			continue
 		}
-		if match(entry.SigCorrection, m.Text, l.sd.Words) != "" || shortReply(m) {
+		if l.isRefusedPending(id) || match(entry.SigCorrection, m.Text, l.sd.Words) != "" || shortReply(m) {
 			cand = append(cand, m)
 		}
 	}
@@ -104,7 +106,7 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	for i := 0; i < len(cand); i += judgeBatch {
 		batches = append(batches, cand[i:min(i+judgeBatch, len(cand))])
 	}
-	// With Workers > 1 the batches are judged at once (each sees the open issues as the day began); kept in order.
+	// With Workers > 1 the initial batches are judged at once (each sees the open issues as the day began); kept in order.
 	answers := make([][]verdict, len(batches))
 	errs := make([]error, len(batches))
 	if l.o.Workers > 1 {
@@ -114,11 +116,46 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		verdicts, err := answers[bi], errs[bi]
-		if l.o.Workers <= 1 {
-			verdicts, err = l.judge(ctx, cat, batch)
-		}
-		if errors.Is(err, model.ErrPaused) {
+		first := true
+		err := model.SplitOnRefusal(batch, model.SplitPolicy{MinBatch: 1}, func(sub []msg) error {
+			var verdicts []verdict
+			var jerr error
+			if first && l.o.Workers > 1 {
+				first = false
+				verdicts, jerr = answers[bi], errs[bi]
+			} else {
+				first = false
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				verdicts, jerr = l.judge(ctx, cat, sub)
+			}
+			if jerr != nil {
+				return jerr
+			}
+			for _, m := range sub {
+				l.clearRefused(corrID(m))
+			}
+			for _, v := range verdicts {
+				if v.I < 0 || v.I >= len(sub) || !v.Correction {
+					continue
+				}
+				c := l.keep(sub[v.I], v, cat)
+				res.Corrections++
+				if c.Recurrence {
+					res.Recurrences++
+				}
+			}
+			return nil
+		}, func(sub []msg, outcome model.SplitOutcome, rerr error) {
+			res.RefusedBatches++
+			res.Refusals = append(res.Refusals, l.refusalRecord(sub, outcome, rerr))
+			if outcome == model.SplitOutcomeSkipped && len(sub) == 1 {
+				res.RefusedSkipped++
+				l.recordRefused(sub[0], rerr, now)
+			}
+		})
+		if errors.Is(err, model.ErrPaused) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// The hub held the model past the call's wait: the day's signals stop here and the day stays open; what
 			// was kept is kept (a correction is kept once, by its id) and the rest is judged on the next pass.
 			return err
@@ -126,16 +163,6 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 		if err != nil {
 			l.o.logf("signals: correction judge: %v", err)
 			continue
-		}
-		for _, v := range verdicts {
-			if v.I < 0 || v.I >= len(batch) || !v.Correction {
-				continue
-			}
-			c := l.keep(batch[v.I], v, cat)
-			res.Corrections++
-			if c.Recurrence {
-				res.Recurrences++
-			}
 		}
 	}
 	if res.Corrections > 0 {
@@ -146,6 +173,79 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 	}
 	res.NewEntries = append(res.NewEntries, l.fileIssues()...)
 	return nil
+}
+
+func (l *ledger) isRefusedPending(id string) bool {
+	if l.sd == nil || len(l.sd.Refused) == 0 {
+		return false
+	}
+	_, ok := l.sd.Refused[id]
+	return ok
+}
+
+func (l *ledger) clearRefused(id string) {
+	if l.sd == nil || len(l.sd.Refused) == 0 {
+		return
+	}
+	delete(l.sd.Refused, id)
+	if len(l.sd.Refused) == 0 {
+		l.sd.Refused = nil
+	}
+}
+
+func (l *ledger) recordRefused(m msg, err error, now string) {
+	if l.sd.Refused == nil {
+		l.sd.Refused = map[string]*RefusedCandidate{}
+	}
+	id := corrID(m)
+	models := model.RefusedModels(err)
+	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
+	l.sd.Refused[id] = &RefusedCandidate{
+		ID:         id,
+		Day:        l.day,
+		Session:    m.Session,
+		Seq:        m.Seq,
+		At:         m.At.UTC().Format(time.RFC3339),
+		Models:     models,
+		Reason:     reason,
+		RecordedAt: now,
+	}
+	l.o.logf("signals: correction judge refused single candidate %s (%s seq %d, models=%v): %s",
+		id, m.Session, m.Seq, models, reason)
+}
+
+func (l *ledger) refusalRecord(sub []msg, outcome model.SplitOutcome, err error) store.Refusal {
+	reason := cut(verify.Redact(model.RefusalReason(err)), 160)
+	r := store.Refusal{
+		Step:   "signals_correct",
+		Day:    l.day,
+		Lines:  len(sub),
+		Reason: reason,
+	}
+	if outcome == model.SplitOutcomeSkipped {
+		r.Outcome = store.RefusalSkipped
+	} else {
+		r.Outcome = store.RefusalSplit
+	}
+	if len(sub) > 0 {
+		sameRef := true
+		for _, m := range sub[1:] {
+			if m.Ref != sub[0].Ref {
+				sameRef = false
+				break
+			}
+		}
+		if sameRef {
+			r.Unit = sub[0].Ref
+			r.Name = sub[0].Session
+			r.From, r.To = sub[0].Seq, sub[len(sub)-1].Seq
+		} else {
+			r.Unit = "signals/" + l.day
+			r.Name = "signals_correct"
+			r.From, r.To = 1, len(sub)
+		}
+	}
+	return r
 }
 
 const groupMax = 200 // issues shown to the grouping call: the filed ones and the newest open ones
