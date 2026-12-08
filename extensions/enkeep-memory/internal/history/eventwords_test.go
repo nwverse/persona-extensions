@@ -76,7 +76,7 @@ func TestScanEventSignalsEnglishMilestones(t *testing.T) {
 }
 
 func TestScanEventSignalsChineseMilestones(t *testing.T) {
-	text := "我2005年入职一家合成公司，2006年升职，2007年结婚，后来搬家到另一座城市定居。"
+	text := "我1905年入职一家合成公司，1906年升职，1907年结婚，后来搬家到另一座城市定居。"
 	sig := ScanEventSignals(text)
 	words := strings.Join(sig.HitWords, ",")
 	for _, want := range []string{"入职", "升职", "结婚", "搬家", "定居"} {

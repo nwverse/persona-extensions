@@ -114,12 +114,12 @@ func TestSettleProjectionI8AgainstPopulation(t *testing.T) {
 	answer := `{
       "observations": [
         {"facet":"world","type":"career.level",
-         "text":"In 2015 the synthetic owner held job level synth-level-h.",
-         "kind":"state","vt":{"f":"2015","p":"year","b":"event"},"ctx":"real",
-         "evidence":[{"n":1,"quote":"I was synth-level-h in 2015.","speaker":"Me"}]}
+         "text":"In 1906 the synthetic owner held job level synth-level-h.",
+         "kind":"state","vt":{"f":"1906","p":"year","b":"event"},"ctx":"real",
+         "evidence":[{"n":1,"quote":"I was synth-level-h in 1906.","speaker":"Me"}]}
       ]
     }`
-	item := QueueItem{Chat: "synth-chat", Day: "2015-06-01", Fingerprint: "fp"}
+	item := QueueItem{Chat: "synth-chat", Day: "1906-06-01", Fingerprint: "fp"}
 	p, err := ProjectUnit(item, answer, "2026-12-05T00:00:00Z")
 	if err != nil {
 		t.Fatal(err)
