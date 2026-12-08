@@ -204,13 +204,13 @@ func TestLedgerCompactGuardChineseAndPoles(t *testing.T) {
 	}{
 		{
 			name:      "zh_leading_drops_qualifier",
-			full:      "处理知识库插件的发布时，先跑全量门禁",
-			candidate: "发布前先跑全量门禁",
+			full:      "处理花园月季的修剪时，先核对浇水记录",
+			candidate: "修剪前先核对浇水记录",
 		},
 		{
 			name:      "zh_trailing_condition_dropped",
-			full:      "先跑全量门禁，再发布知识库插件",
-			candidate: "先跑全量门禁",
+			full:      "先核对浇水记录，再修剪花园月季",
+			candidate: "先核对浇水记录",
 		},
 		{
 			name:      "zh_single_clause_condition_dropped",

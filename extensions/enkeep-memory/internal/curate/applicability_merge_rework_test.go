@@ -1693,21 +1693,21 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			c.Cfg.ApplicabilityMerge = cfgMode
 			c.Now = func() time.Time { return fixedNow }
 			c.St.S.Entries["pm-1"] = &entry.Entry{
-				ID: "pm-1", Facet: entry.People, Grain: entry.Action, Person: "person:alex", Part: entry.PartFact,
+				ID: "pm-1", Facet: entry.People, Grain: entry.Action, Person: "person:kappa", Part: entry.PartFact,
 				Text: "Owns release queue in ProjectAlpha", Status: entry.Stable, Origin: entry.Behavior,
 				First: "2026-11-10", Last: "2026-11-10", Count: 1,
 				Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "ProjectAlpha"}},
 				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: "2026-11-10", Workspace: "ProjectAlpha", Who: entry.WhoSelf, Role: "user"}},
 			}
 			c.St.S.Entries["pm-2"] = &entry.Entry{
-				ID: "pm-2", Facet: entry.People, Grain: entry.Action, Person: "person:alex", Part: entry.PartFact,
+				ID: "pm-2", Facet: entry.People, Grain: entry.Action, Person: "person:kappa", Part: entry.PartFact,
 				Text: "Prefers brief status summaries", Status: entry.Stable, Origin: entry.Behavior, OriginVersion: "daily/21@rules/5",
 				First: "2026-11-12", Last: "2026-11-12", Count: 1,
 				Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}, ScopeDefaulted: true,
 				Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p2", Day: "2026-11-12", Who: entry.WhoSelf, Role: "user"}},
 			}
 			line := &entry.Entry{
-				ID: "pl-1", Facet: entry.People, Grain: entry.Class, Person: "person:alex", Part: entry.PartFact,
+				ID: "pl-1", Facet: entry.People, Grain: entry.Class, Person: "person:kappa", Part: entry.PartFact,
 				Text: "Owns release ops for ProjectAlpha", Status: entry.Stable, Origin: entry.Behavior,
 				Members: []string{"pm-1", "pm-2"}, First: "2026-11-10", Last: "2026-11-12", Count: 2,
 				Flags: []string{people.FlagCard},
@@ -1715,9 +1715,9 @@ func TestCurateShadowMatchesOffByteIdentical(t *testing.T) {
 			c.St.S.Entries[line.ID] = line
 			c.cardDerive(line)
 			run = &store.Run{ID: "cards-parity", Counts: map[string]int{}}
-			c.cardAdvice("person:alex", []string{"person:alex"}, "Keep release updates short and focused", run)
-			c.cardAdvice("person:alex", []string{"person:alex"}, "Send concise release checklists first", run)
-			c.cardPortraitSummary("person:alex", []string{"person:alex"}, "Coordinates release ops across projects", run)
+			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Keep release updates short and focused", run)
+			c.cardAdvice("person:kappa", []string{"person:kappa"}, "Send concise release checklists first", run)
+			c.cardPortraitSummary("person:kappa", []string{"person:kappa"}, "Coordinates release ops across projects", run)
 			c.FlushShadowRun(run)
 			entriesJSON, eventsJSON = marshalStateAndEvents(t, c)
 			snaps = readJSONLLines[CurateShadowSnapshot](t, filepath.Join(c.St.Dir, ApplicabilityMergeShadowFile))

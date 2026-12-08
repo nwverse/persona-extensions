@@ -476,14 +476,14 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 		// Person fact (unlimited) + non-person-fact workspace-limited entry -> row 2 kept separate.
 		pf := &entry.Entry{
 			ID: "pf-only", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-			Text: "Leads platform architecture", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "Leads platform architecture"}},
+			Text: "Holds a synth role", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "Holds a synth role"}},
 		}
 		wsLimited := &entry.Entry{
 			ID: "ws-only", Facet: entry.Persona, Grain: entry.Action, Type: "note",
-			Text: "Leads platform architecture", Origin: entry.Behavior,
+			Text: "Holds a synth role", Origin: entry.Behavior,
 			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "WorkspaceAlpha"}},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/ws", Day: "2026-12-02", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Leads platform architecture"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/ws", Day: "2026-12-02", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Holds a synth role"}},
 		}
 		assertSymmetric(t, "row2_person_fact_and_limited", pf, wsLimited, ApplicabilityMergeOptions{}, false, MergeCellRow2UnlimitedLimited, KeepSeparateUnlimitedLimited, nil)
 	})
@@ -491,14 +491,14 @@ func TestDecideApplicabilityMergeTableAndReasons(t *testing.T) {
 	t.Run("person_fact_with_workspace_stays_unlimited", func(t *testing.T) {
 		pfA := &entry.Entry{
 			ID: "pf-a", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-			Text: "Leads platform architecture", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
+			Text: "Holds a synth role", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
 			Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "WorkspaceAlpha"}},
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pfa", Day: "2026-12-01", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Leads platform architecture"}},
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pfa", Day: "2026-12-01", Workspace: "WorkspaceAlpha", Who: entry.WhoSelf, Role: "user", Quote: "Holds a synth role"}},
 		}
 		pfB := &entry.Entry{
 			ID: "pf-b", Facet: entry.Persona, Grain: entry.Action, Type: "role",
-			Text: "Leads platform architecture", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
-			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pfb", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "Leads platform architecture"}},
+			Text: "Holds a synth role", Origin: entry.Behavior, MemoryClass: entry.ClassCoreProfile,
+			Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pfb", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", Quote: "Holds a synth role"}},
 		}
 		assertSymmetric(t, "person_fact_workspace_row1", pfA, pfB, ApplicabilityMergeOptions{}, true, MergeCellRow1UnlimitedUnlimited, KeepSeparateNone, func(t *testing.T, d ApplicabilityMergeDecision) {
 			app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(d.Candidate, d.CandidateLegacyDefaultGlobal, nil, []string{"WorkspaceAlpha"}))
