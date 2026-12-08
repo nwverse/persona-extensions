@@ -27,13 +27,13 @@ func (m *heldModel) Complete(ctx context.Context, r model.Request) (model.Respon
 // nothing is kept; once the hold lets go the same day judges the messages as if nothing happened.
 func TestHeldCorrectionJudgeKeepsTheDayOpen(t *testing.T) {
 	h := &fakeHub{full: map[string][]hubapi.Item{
-		"s1": items(0, [2]string{kAgent, "要我确认一下 project-x 的目标吗？"}, [2]string{kUser, "不是说过了吗，别再问了"}),
-		"s2": items(30, [2]string{kUser, "说过了，不用再问"}),
+		"s1": items(0, [2]string{kAgent, "要我再给 project-x 的花浇一次水吗？"}, [2]string{kUser, "不是说过了吗，别再浇了"}),
+		"s2": items(30, [2]string{kUser, "说过了，不用再施"}),
 	}, sessions: []hubapi.Session{sess("s1", true), sess("s2", false)}}
 	st := newState()
 	m := &heldModel{fakeModel: &fakeModel{correct: func(text string) map[string]any {
 		if strings.Contains(text, "说过") {
-			return map[string]any{"issue_key": "asks-again", "issue_text": "用户已经回答过的事不要再问一遍"}
+			return map[string]any{"issue_key": "waters-again", "issue_text": "浇过水的花盆当天不要再浇一遍"}
 		}
 		return nil
 	}}, held: map[string]bool{"signals_correct": true}}

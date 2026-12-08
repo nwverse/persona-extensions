@@ -78,7 +78,7 @@ func TestMemprofProdAndOfflineEndToEnd(t *testing.T) {
 			"lr-demo-1": {
 				ID:             "lr-demo-1",
 				Kind:           ledger.KindRule,
-				Text:           "Always run unit tests on the CI host.",
+				Text:           "Always water the ferns on the north porch.",
 				Scope:          "global",
 				Status:         ledger.StatusActive,
 				FirstSeen:      "2026-10-01",
@@ -92,7 +92,7 @@ func TestMemprofProdAndOfflineEndToEnd(t *testing.T) {
 	casesPath := filepath.Join(t.TempDir(), "collab.json")
 	mustWriteJSON(t, casesPath, collabSet{
 		Incidents: []collabIncident{
-			{ID: "m-demo-1", Source: "memory", Day: "2026-11-16", Kind: "corrected", Situation: "Preparing release build.", Mistake: "Skipped tests", Want: "Run tests on CI host"},
+			{ID: "m-demo-1", Source: "memory", Day: "2026-11-16", Kind: "corrected", Situation: "Tidying the porch.", Mistake: "Skipped the ferns", Want: "Water ferns on the north porch"},
 		},
 	})
 

@@ -30,8 +30,8 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 	// First-hand fact + observations supporting deep dimensions (some reported by person-beta with ReportedBy + AuthReportedByOther).
 	a1 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartFact, Type: "role",
-		Text: "负责核心平台发布流水线", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-02", N: 1, Who: pA, Speaker: "person-alpha", Quote: "发布流水线我来负责"}},
+		Text: "负责社区图书馆周末借阅台", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g1", Day: "2026-11-02", N: 1, Who: pA, Speaker: "person-alpha", Quote: "周末借阅台我来负责"}},
 	}, "t")
 	a2 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartFact, Type: "shared_focus",
@@ -44,27 +44,27 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 	}, "t")
 	a3 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartInferred, Inferred: true, Type: "thinking_style",
-		Text: "拆解复杂故障先从指标基线反推根因", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g3", Day: "2026-11-04", N: 1, Who: pA, Speaker: "person-alpha", Quote: "先看基线指标再定位根因"}},
+		Text: "修补旧书先从装订线走向反推破损原因", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g3", Day: "2026-11-04", N: 1, Who: pA, Speaker: "person-alpha", Quote: "先看装订线再定位破损页"}},
 	}, "t")
 	a4 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartInferred, Inferred: true, Type: "decision_style",
-		Text: "资源审批看重利用率数据与回滚预案", Domain: entry.Work, ReportedOnly: true, Impact: entry.Impact{Moment: "kb_lookup"},
+		Text: "挑选果苗看重根系长度与嫁接记录", Domain: entry.Work, ReportedOnly: true, Impact: entry.Impact{Moment: "kb_lookup"},
 		Evidence: []entry.Evidence{{
 			Source: entry.SrcChat, Ref: "chats/g4", Day: "2026-11-05", N: 4,
 			Who: pB, Speaker: "person-beta", Reported: true, Authority: entry.AuthReportedByOther, ReportedBy: "person-beta",
-			Quote: "person-alpha 审批资源都会问利用率和回滚预案",
+			Quote: "person-alpha 挑果苗都会问根系和嫁接记录",
 		}},
 	}, "t")
 	a5 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartInferred, Inferred: true, Type: "cares_about",
-		Text: "非常关注线上故障恢复时效", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g5", Day: "2026-11-06", N: 2, Who: pA, Speaker: "person-alpha", Quote: "MTTR 必须压到 15 分钟内"}},
+		Text: "非常关注温室夜间保温时长", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g5", Day: "2026-11-06", N: 2, Who: pA, Speaker: "person-alpha", Quote: "温室夜里必须保持 15 度以上"}},
 	}, "t")
 	a6 := c.Observe(&entry.Entry{
 		Facet: entry.People, Grain: entry.Action, Person: pA, Part: entry.PartInferred, Inferred: true, Type: "how_to_collaborate",
-		Text: "提方案时先给结论和两套备选方案最容易达成一致", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
-		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g6", Day: "2026-11-07", N: 1, Who: pA, Speaker: "person-alpha", Quote: "直接给结论和两套备选方案就行"}},
+		Text: "嫁接苹果苗时先削斜面再绑两道麻绳最容易成活", Domain: entry.Work, Impact: entry.Impact{Moment: "kb_lookup"},
+		Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/g6", Day: "2026-11-07", N: 1, Who: pA, Speaker: "person-alpha", Quote: "先削斜面再绑两道麻绳就行"}},
 	}, "t")
 	_ = []string{a1, a2, a3, a4, a5, a6}
 
@@ -83,18 +83,18 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 		}
 		return map[string]any{
 			"lines": []any{
-				map[string]any{"line": "", "key": "n1", "part": "fact", "dim": "role", "text": "负责核心平台发布流水线", "items": []string{it["负责核心平台发布流水线"]}},
+				map[string]any{"line": "", "key": "n1", "part": "fact", "dim": "role", "text": "负责社区图书馆周末借阅台", "items": []string{it["负责社区图书馆周末借阅台"]}},
 				map[string]any{"line": "", "key": "n2", "part": "fact", "dim": "shared_focus", "text": "下月将主导稳定性专项治理", "items": []string{it["下月将主导稳定性专项治理"]}},
-				map[string]any{"line": "", "key": "n3", "part": "inferred", "dim": "thinking_style", "text": "分析故障偏好从基线指标反推根因", "items": []string{it["拆解复杂故障先从指标基线反推根因"]}},
-				map[string]any{"line": "", "key": "n4", "part": "inferred", "dim": "decision_style", "text": "审批资源看重利用率与回滚预案", "items": []string{it["资源审批看重利用率数据与回滚预案"]}},
-				map[string]any{"line": "", "key": "n5", "part": "inferred", "dim": "cares_about", "text": "核心关注线上故障恢复时效", "items": []string{it["非常关注线上故障恢复时效"]}},
-				map[string]any{"line": "", "key": "n6", "part": "inferred", "dim": "how_to_collaborate", "text": "提方案前附问题定义、数据与两套备选最易对齐", "items": []string{it["提方案时先给结论和两套备选方案最容易达成一致"]}},
+				map[string]any{"line": "", "key": "n3", "part": "inferred", "dim": "thinking_style", "text": "修书偏好从装订线走向反推破损原因", "items": []string{it["修补旧书先从装订线走向反推破损原因"]}},
+				map[string]any{"line": "", "key": "n4", "part": "inferred", "dim": "decision_style", "text": "挑果苗看重根系与嫁接记录", "items": []string{it["挑选果苗看重根系长度与嫁接记录"]}},
+				map[string]any{"line": "", "key": "n5", "part": "inferred", "dim": "cares_about", "text": "核心关注温室夜间保温时长", "items": []string{it["非常关注温室夜间保温时长"]}},
+				map[string]any{"line": "", "key": "n6", "part": "inferred", "dim": "how_to_collaborate", "text": "嫁接前备好斜面刀、麻绳与两种砧木最易成活", "items": []string{it["嫁接苹果苗时先削斜面再绑两道麻绳最容易成活"]}},
 				// Contaminated stray Cyrillic line must be dropped.
 				map[string]any{"line": "", "key": "n7", "part": "inferred", "dim": "style", "text": "沟通област风格", "items": []string{}},
 			},
 			"skip":             []string{},
-			"advice":           "提资源或方案评审时先列出问题定义、利用率数据与备选方案。",
-			"portrait_summary": "核心平台发布流水线负责人，下月将推进稳定性治理。分析问题习惯从指标基线出发，决策看重利用率与回滚预案，沟通建议先给结论与两套备选方案。",
+			"advice":           "去苗圃挑果苗时先带上根系照片、嫁接记录与备选品种。",
+			"portrait_summary": "社区图书馆周末借阅台负责人，下月将推进稳定性治理。修书习惯从装订线出发，挑果苗看重根系与嫁接记录，嫁接时先削斜面再绑两道麻绳。",
 		}
 	})
 
@@ -140,7 +140,7 @@ func TestV05CardsDeepDimsPortraitSummaryAndReportedProvenance(t *testing.T) {
 	}
 	foundReportedInf := false
 	for _, inf := range prof.Inferences {
-		if strings.Contains(inf.Text, "利用率与回滚预案") && strings.Contains(inf.Basis, "[转述 · 来自 person-beta]") {
+		if strings.Contains(inf.Text, "根系与嫁接记录") && strings.Contains(inf.Basis, "[转述 · 来自 person-beta]") {
 			foundReportedInf = true
 		}
 	}

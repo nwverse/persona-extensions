@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	toolSpaces   = "enkeep_info_spaces"
-	toolSessions = "enkeep_info_sessions"
-	toolMessages = "enkeep_info_session_messages"
+	toolSpaces   = "enkeepinfo_spaces"
+	toolSessions = "enkeepinfo_sessions"
+	toolMessages = "enkeepinfo_session_messages"
 
 	maxToolTextChars    = 60000
 	maxMessageTextChars = 8000

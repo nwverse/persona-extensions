@@ -21,7 +21,7 @@ func buildRollbackFixture() *State {
 	// Scheme A candidate: one legacy distinct day, three hydrated ISO weeks and two scene types.
 	s.Rules["lr-prop-a"] = &LedgerRule{
 		ID: "lr-prop-a", Kind: KindRule, Scope: "global",
-		Text: "Verify primary records before reporting metrics", Status: StatusProposed, Origin: OriginExtracted,
+		Text: "Verify harvest weights before pricing baskets", Status: StatusProposed, Origin: OriginExtracted,
 		EvidenceIDs: []string{"i-a"}, EvidenceCount: 3, DistinctDays: []string{"2026-10-05"},
 		HydratedDays:       []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 		HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
@@ -31,7 +31,7 @@ func buildRollbackFixture() *State {
 	// A 0.5.4 evidence_auto active rule that v0.6 escalates to [硬] by repeated violations.
 	s.Rules["lr-hard-a"] = &LedgerRule{
 		ID: "lr-hard-a", Kind: KindRule, Scope: "global",
-		Text: "Never fabricate command outputs when tools fail", Status: StatusActive, Origin: OriginExtracted,
+		Text: "Never water seedlings when frost is heavy", Status: StatusActive, Origin: OriginExtracted,
 		ConfirmedBy: "evidence_auto", ConfirmedAt: "2026-10-06", EvidenceIDs: []string{"i-h"}, EvidenceCount: 4,
 		DistinctDays: []string{"2026-10-05", "2026-10-06"}, HydratedDays: []string{"2026-10-05", "2026-10-14", "2026-10-22"},
 		HydratedWeeks:      []string{"2026-W41", "2026-W42", "2026-W43"},
@@ -43,7 +43,7 @@ func buildRollbackFixture() *State {
 	// A user-confirmed red line: never touched by the rollback.
 	s.Rules["lr-user-hard"] = &LedgerRule{
 		ID: "lr-user-hard", Kind: KindRule, Scope: "global",
-		Text: "Ask before deleting shared files", Status: StatusHard, Origin: OriginUserAuthored,
+		Text: "Check gloves before pruning roses", Status: StatusHard, Origin: OriginUserAuthored,
 		ConfirmedBy: "user", ConfirmedAt: "2026-09-01", HardReason: HardUserConfirmed,
 		DistinctDays: []string{"2026-09-01"}, FirstSeen: "2026-09-01", LastEvidenceAt: "2026-09-01",
 	}
@@ -67,14 +67,14 @@ func TestRollbackV06_LosslessAndLegacyReplay(t *testing.T) {
 
 	// Post-migration activity: a new rule from a daily sighting, a user wording edit and a mark_wrong tombstone.
 	ar := RecordWithPolicy(s, ObservationEvent{
-		EntryID: "i-new", Text: "Summarize trade-offs before recommending a migration path",
+		EntryID: "i-new", Text: "Summarize pricing trade-offs before recommending a market stall",
 		Day: "2026-10-24", Scene: "chats/persona-9", Source: entry.SrcAssistant, Role: "user",
 		Authority: entry.AuthDirectSelfStatement,
 	}, "2026-10-24", activePolicy())
 	if ar.RuleID == "" {
 		t.Fatal("fixture: post-migration sighting created no rule")
 	}
-	s.Rules["lr-prop-a"].Text = "Verify primary records before reporting any metric"
+	s.Rules["lr-prop-a"].Text = "Verify harvest weights before pricing any basket"
 	s.Rules["lr-prop-a"].UserEdited = true
 	s.RejectedLineages = append(s.RejectedLineages, entry.LineageTombstone{
 		LedgerRef: "lr-wrong", EvidenceIDs: []string{"i-wrong"}, MarkedBy: "hub_mark_wrong", MarkedAt: "2026-10-24",
@@ -104,7 +104,7 @@ func TestRollbackV06_LosslessAndLegacyReplay(t *testing.T) {
 		len(nr.DistinctDays) != len(newRuleBefore.DistinctDays) {
 		t.Fatalf("post-migration rule lost or changed: before=%+v after=%+v", newRuleBefore, nr)
 	}
-	if r := s.Rules["lr-prop-a"]; !r.UserEdited || r.Text != "Verify primary records before reporting any metric" {
+	if r := s.Rules["lr-prop-a"]; !r.UserEdited || r.Text != "Verify harvest weights before pricing any basket" {
 		t.Fatalf("user edit lost: %+v", r)
 	}
 	if len(s.RejectedLineages) != 2 || stats.TombstonesPreserved != 2 {

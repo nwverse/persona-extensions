@@ -58,7 +58,7 @@ func TestDegradedConfigurations(t *testing.T) {
 			}
 		}},
 		{"kb.owner with the name only", func(t *testing.T, dir, kb string) []string {
-			if err := os.WriteFile(filepath.Join(kb, "owner.json"), []byte(`{"name":"Sam Rivera"}`), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(kb, "owner.json"), []byte(`{"name":"Psi Synthex"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			return nil

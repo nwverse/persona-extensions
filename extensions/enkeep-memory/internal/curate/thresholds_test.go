@@ -237,7 +237,7 @@ func TestSettleThreeClocks(t *testing.T) {
 		Clock:       entry.ClockGuardrail,
 		Status:      entry.Stable,
 		Last:        active400[5],
-		Evidence:    []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: active400[5], Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection, Quote: "结论先查原始记录"}},
+		Evidence:    []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: active400[5], Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection, Quote: "浇水先摸盆土干湿"}},
 	}
 	if d, ask := Settle(st, guard, Tally{For: occ(active400[4], active400[5]), Days: []string{active400[4], active400[5]}}, active400[380]); d.Status != entry.Stable || ask {
 		t.Fatalf("ClockGuardrail quiet 375 active days: got status=%s ask=%v (%s), want stable/false", d.Status, ask, d.Why)
@@ -250,7 +250,7 @@ func TestSettleThreeClocks(t *testing.T) {
 		GuardrailExempt: true,
 		Status:          entry.Candidate,
 		Last:            active400[10],
-		Evidence:        []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: active400[10], Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "不要把理性追问当情绪不满"}},
+		Evidence:        []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/p1", Day: active400[10], Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement, Quote: "不要把落叶的盆栽当成枯死"}},
 	}
 	if d, _ := Settle(st, singleGuard, Tally{For: occ(active400[10]), Days: []string{active400[10]}}, active400[380]); d.Status != entry.Stable {
 		t.Fatalf("ClockGuardrail single direct guardrail: got %s (%s), want stable", d.Status, d.Why)

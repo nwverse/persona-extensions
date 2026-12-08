@@ -87,11 +87,11 @@ func TestApplicabilityMergeEnvOnWeeklyRunsAsShadow(t *testing.T) {
 // still takes part.
 func TestApplicabilityMergeEnvOnExitsMatchOff(t *testing.T) {
 	useExitMode(t, "")
-	e := action("ee1", entry.Persona, "", entry.SrcAsk, "2026-11-10", "keeps a calm tone")
+	e := action("ee1", entry.Persona, "", entry.SrcAsk, "2026-11-10", "keeps a tidy potting bench")
 	st := state(e)
 	s := newState()
 	p := &Pattern{ID: "ov:ee", Facet: string(entry.Persona), Kind: KindProfileCore, Lifecycle: Core, RuleType: "boundary",
-		Text: "Keeps a calm tone", Categories: []string{entry.CatHealth}, EvidenceIDs: []string{"ee1"}}
+		Text: "Keeps a tidy potting bench", Categories: []string{entry.CatHealth}, EvidenceIDs: []string{"ee1"}}
 	s.Patterns[p.ID] = p
 	t.Setenv(ApplicabilityMergeEnv, "")
 	if got := resolveApplicabilityMerge(ApplicabilityMergeOn); got != ApplicabilityMergeOn {

@@ -9,7 +9,7 @@ import (
 )
 
 // WP-3.1 / I-8 curate-side predicates (locked master plan §4.3 invariant I-8
-// and §6 WP-3.1). All fixtures are synthetic and de-identified. These tests
+// and §6 WP-3.1). All fixtures are synthetic. These tests
 // pin the two curate halves of I-8: history-era evidence never feeds the
 // global active-day set and never promotes rule/trait entries by frequency.
 // The slot-adjudication half is covered by internal/settle G16 fixtures and

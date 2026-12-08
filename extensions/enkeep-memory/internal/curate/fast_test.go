@@ -50,7 +50,7 @@ func TestRunFast(t *testing.T) {
 	if n, err := c.RunFast(ctx); err != nil || n != 0 || m.Calls["daily"] != 0 {
 		t.Fatalf("no correction yet: %d %v %v", n, err, m.Calls)
 	}
-	write(day, "# 2026-11-09\n\n- 09:00 我: 把磁盘清理一下\n- 09:01 助手: 要开始吗？\n- 09:02 我: 我说过了，直接做，别再问我\n")
+	write(day, "# 2026-11-09\n\n- 09:00 我: 把磁盘清理一下\n- 09:01 助手: 要开始吗？\n- 09:02 我: 我说过了，花盆别再摆窗台\n")
 	if fx, err = kbsrc.LoadFixture(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +80,11 @@ func TestRunFast(t *testing.T) {
 // no longer auto-promotes to Hard).
 func TestHardRule(t *testing.T) {
 	ev := func(day, q string) entry.Evidence { return entry.Evidence{Who: entry.WhoSelf, Day: day, Quote: q} }
-	one := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Evidence: []entry.Evidence{ev("2026-11-20", "please answer in Chinese")}}
+	one := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Evidence: []entry.Evidence{ev("2026-11-20", "please water the ferns at dusk")}}
 	twice := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate,
-		Evidence: []entry.Evidence{ev("2026-11-20", "please answer in Chinese"), ev("2026-11-23", "answer in Chinese")}}
-	ban := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Evidence: []entry.Evidence{ev("2026-11-20", "以后一律用中文回我")}}
-	pinned := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Pinned: true, Evidence: []entry.Evidence{ev("2026-11-20", "answer in Chinese")}}
+		Evidence: []entry.Evidence{ev("2026-11-20", "please water the ferns at dusk"), ev("2026-11-23", "water the ferns at dusk")}}
+	ban := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Evidence: []entry.Evidence{ev("2026-11-20", "以后一律傍晚浇蕨类")}}
+	pinned := &entry.Entry{Facet: entry.Interaction, Type: "correction", Status: entry.Candidate, Pinned: true, Evidence: []entry.Evidence{ev("2026-11-20", "water the ferns at dusk")}}
 	if entry.Hard(one) || !entry.Hard(twice) || entry.Hard(ban) || !entry.Hard(pinned) {
 		t.Fatalf("hard: one %v twice %v ban %v pinned %v", entry.Hard(one), entry.Hard(twice), entry.Hard(ban), entry.Hard(pinned))
 	}
@@ -225,17 +225,17 @@ func TestRunFastCoversSessionDirectHumanDecisionsAndCorrections(t *testing.T) {
 		},
 		items: map[string][]hubapi.Item{
 			"m1/s-human-dec": {
-				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "我对比了两种模块划分方案，核心关注的是长期维护清晰度和低耦合。"},
-				{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "好的，方案 A 边界更清晰。"},
-				{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: "就按这个定，统一用方案 A 的目录结构，记住以后新模块都按这个原则拆分。"},
+				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "我对比了两种花坛布局方案，核心看的是浇水方便和通风良好。"},
+				{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "好的，方案 A 走道更宽。"},
+				{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: "就按这个定，统一用方案 A 的花坛布局，记住以后新花坛都按这个样式砌。"},
 			},
 			"m1/s-human-corr": {
-				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这份复盘材料的三个核心结论先梳理成短句给我看。"},
-				{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问你要先看第一部分还是全部展开？"},
-				{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: "不是说过了吗，以后直接给结论别再反问我。"},
+				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+				{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+				{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: "不是说过了吗，以后精装本别再和平装本混放。"},
 			},
 			"m1/s-dispatched": {
-				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "请按派发模板执行并记住以后一律自动汇报，别再问我。"},
+				{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "请按派发模板执行并记住以后一律先摘南坡，别再漏摘。"},
 			},
 		},
 	}

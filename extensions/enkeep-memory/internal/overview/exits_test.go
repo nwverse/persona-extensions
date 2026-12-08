@@ -19,25 +19,25 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{
 		"p-untrusted": {
 			ID: "p-untrusted", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户担任平台自动巡检主管", Last: "2026-11-28", Tagged: true,
+			Text: "用户担任占位岗位甲的总负责人", Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDispatchedTask, Authority: entry.AuthAIInferred, Day: "2026-11-28", Who: entry.WhoSelf}},
 		},
 		"p-direct-human": {
 			ID: "p-direct-human", Facet: entry.Persona, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "用户在深度反思中偏好先拆清核心矛盾再展开细节", Last: "2026-11-28", Tagged: true,
+			Text: "用户在修剪果树时偏好先剪掉枯枝再整理树形", Last: "2026-11-28", Tagged: true,
 			Evidence: []entry.Evidence{{Source: entry.SrcAgent, SessionClass: entry.SessionDirectHuman, Authority: entry.AuthDirectSelfStatement, Day: "2026-11-28", Who: entry.WhoSelf}},
 		},
 		"g-exempt": {
 			ID: "g-exempt", Facet: entry.Persona, Origin: entry.SelfReport, Status: entry.Stable,
-			Text: "不要把理性直接的反馈误读为冷漠", GuardrailExempt: true, Last: "2026-11-28", Tagged: true,
+			Text: "不要把弯曲的黄瓜误读为缺水", GuardrailExempt: true, Last: "2026-11-28", Tagged: true,
 		},
 		"c-class": {
 			ID: "c-class", Facet: entry.Interaction, Grain: entry.Class, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "交付前逐条核对验收标准并附证据", Members: []string{"c-act-1", "c-act-2"}, Last: "2026-11-28", Tagged: true,
+			Text: "收货前逐箱核对果苗数量并附照片", Members: []string{"c-act-1", "c-act-2"}, Last: "2026-11-28", Tagged: true,
 		},
 		"c-act-1": {
 			ID: "c-act-1", Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, Status: entry.Stable,
-			Text: "提交前附真实门禁输出", Last: "2026-11-27", Tagged: true,
+			Text: "还书前逐页核对并附照片", Last: "2026-11-27", Tagged: true,
 		},
 		"c-act-2": {
 			ID: "c-act-2", Facet: entry.Interaction, Grain: entry.Action, Origin: entry.Behavior, Status: entry.Retired,
@@ -48,29 +48,29 @@ func TestExitsWithStateAuthorityCoverageAndGuardrailExempt(t *testing.T) {
 	s := newState()
 	s.Patterns["ov:bad01"] = &Pattern{
 		ID: "ov:bad01", Facet: string(entry.Persona), Kind: KindProfileCore, Lifecycle: Core,
-		Text: "用户担任平台自动巡检主管", EvidenceIDs: []string{"p-untrusted"},
+		Text: "用户担任占位岗位甲的总负责人", EvidenceIDs: []string{"p-untrusted"},
 		ScenesCount: 2, SourcesCount: 3, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:good01"] = &Pattern{
 		ID: "ov:good01", Facet: string(entry.Persona), Kind: KindProfileCore, Lifecycle: Core,
-		Text: "用户在深度反思中偏好先拆清核心矛盾再展开细节", EvidenceIDs: []string{"p-direct-human"},
+		Text: "用户在修剪果树时偏好先剪掉枯枝再整理树形", EvidenceIDs: []string{"p-direct-human"},
 		ScenesCount: 2, SourcesCount: 3, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:guard01"] = &Pattern{
 		ID: "ov:guard01", Facet: string(entry.Persona), Kind: KindProfileCore, Lifecycle: Core,
-		RuleType: entry.LedgerKindGuardrail, Text: "不要把理性直接的反馈误读为冷漠",
+		RuleType: entry.LedgerKindGuardrail, Text: "不要把弯曲的黄瓜误读为缺水",
 		Categories: []string{entry.CatEmotion}, EvidenceIDs: []string{"g-exempt"},
 		ScenesCount: 2, SourcesCount: 2, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:sens01"] = &Pattern{
 		ID: "ov:sens01", Facet: string(entry.Persona), Kind: KindPrinciple, Lifecycle: Core,
-		Text: "近期失眠需要固定作息窗口", Categories: []string{entry.CatHealth},
+		Text: "占位健康事项需要固定作息窗口", Categories: []string{entry.CatHealth},
 		ScenesCount: 2, SourcesCount: 3, LastEvidence: "2026-11-28",
 	}
 	s.Patterns["ov:cont01"] = &Pattern{
 		ID: "ov:cont01", Facet: string(entry.Interaction), Kind: KindContract, Lifecycle: Core,
 		Hard: true, Polarity: PolarityCheck, ViolationCount: 4,
-		Text: "交付前逐条核对验收标准并附证据", CoveredIDs: []string{"c-user-0"}, EvidenceIDs: []string{"c-class"},
+		Text: "收货前逐箱核对果苗数量并附照片", CoveredIDs: []string{"c-user-0"}, EvidenceIDs: []string{"c-class"},
 		ScenesCount: 3, SourcesCount: 5, LastEvidence: "2026-11-28",
 	}
 

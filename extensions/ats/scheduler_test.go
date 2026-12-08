@@ -75,6 +75,41 @@ func TestPickMachineSlotPrefersLoadFailuresAndPinsOverRecency(t *testing.T) {
 	}
 }
 
+func TestPickOfflineRetrySlotPrefersReadyAlternate(t *testing.T) {
+	for _, tc := range []struct {
+		name, pin                        string
+		busy, degraded, unready, cooling bool
+		want                             int
+	}{
+		{name: "ready alternate", want: 1},
+		{name: "pinned to recovered machine", pin: " primary ", want: 0},
+		{name: "wait for busy alternate", busy: true, want: -1},
+		{name: "exclude degraded alternate", degraded: true, want: 0},
+		{name: "exclude unreachable launcher", unready: true, want: 0},
+		{name: "exclude alternate on hook cooldown", cooling: true, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const alternate = "machine-2"
+			machines := []MachineSlot{
+				{Name: testMachine, Title: "Primary", Online: true, MaxSlots: 1},
+				{Name: alternate, Online: true, Degraded: tc.degraded, MaxSlots: 1},
+			}
+			if tc.busy {
+				machines[1].RunningSlots = 1
+			}
+			task := &Task{Machine: tc.pin, FailureReason: "machine_offline", Attempts: []Attempt{
+				{Machine: alternate, State: StateFailed, ErrorClass: "gateway_error"},
+				{Machine: testMachine, State: StateFailed, ErrorClass: "machine_offline"},
+			}}
+			ready := func(_ *Task, slot MachineSlot, _ string) bool { return slot.Name != alternate || !tc.unready }
+			cooling := map[hookHost]bool{{alternate, effectiveAgentType(task.AgentType)}: tc.cooling}
+			if idx, why := pickTaskMachineSlot(machines, task, task.ModelTier, cooling, nil, ready); idx != tc.want {
+				t.Fatalf("picked slot %d (%q), want %d", idx, why, tc.want)
+			}
+		})
+	}
+}
+
 func TestPickMachineSlotBreaksTiesByRecencyThenName(t *testing.T) {
 	older := testStart.Add(-time.Minute)
 	for _, tc := range []struct {

@@ -29,7 +29,7 @@ func jwindow(c *Curator, lines []string) (*Unit, *verify.Window) {
 		u.Lines = append(u.Lines, l)
 		shown[l.N] = true
 	}
-	return u, c.window(u, shown, []string{"Sam"})
+	return u, c.window(u, shown, []string{"Psi"})
 }
 
 func judgement(claim, trigger, choice, why string, evs ...schema.Evidence) schema.Judgement {
@@ -44,12 +44,12 @@ func jev(n int, q string) schema.Evidence { return schema.Evidence{N: n, Quote: 
 func TestJudgementGate(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	lines := []string{
-		"10:00 Avery: 整体涨了 20%，可以全量了",              // 3: someone else
+		"10:00 Quasar: 整体涨了 20%，可以全量了",             // 3: someone else
 		"10:01 我: 先看分人群的数据，整体涨可能是某一类用户拉的，拆开没问题再全量", // 4: the owner
 		"10:02 我: 好的", // 5: bare agreement
 		"10:03 我: 这个先放一放，今天先发 A",                // 6
-		"10:04 我: 工资卡入账 12000 元，先拆分人群再决定",       // 7: money
-		"10:05 我: 最牛的模型拿来设计框架和提出问题，实现可以交给次旗舰模型", // 8
+		"10:04 我: 工资卡入账 <金额>，先拆分人群再决定",          // 7: money
+		"10:05 我: 最结实的竹竿拿来搭瓜架和做主梁，细竹竿可以留给豆角攀爬用", // 8
 	}
 	u, w := jwindow(c, lines)
 	js := []schema.Judgement{
@@ -57,10 +57,10 @@ func TestJudgementGate(t *testing.T) {
 			jev(3, "整体涨了 20%"), jev(4, "先看分人群的数据")), // cites another person's line too
 		judgement("只引别人的话", "别人提议", "照着别人说的做事情吧", "", jev(3, "可以全量了")),
 		judgement("附和", "对方提议后", "对方说什么就做什么吧", "", jev(5, "好的")),
-		judgement("泛泛", "做事时", "非常注重质量", "", jev(6, "先放一放")),
+		judgement("泛泛", "浇花时", "非常注意水量", "", jev(6, "先放一放")),
 		judgement("引文对不上", "遇到评审时", "把代码逐行重写一遍再说", "", jev(6, "今天先发 A")),
-		judgement("钱的事", "拆分", "先拆分人群再决定", "", jev(7, "工资卡入账 12000 元")),
-		judgement("模型分工", "任务能拆成定方向和照着做", "最强模型管框架和问题，实现交给次旗舰模型", "", jev(8, "最牛的模型拿来设计框架和提出问题")),
+		judgement("钱的事", "拆分", "先拆分人群再决定", "", jev(7, "工资卡入账 <金额>")),
+		judgement("竹竿分工", "搭架子能分主梁和攀爬架", "最粗竹竿搭瓜架主梁，细竹竿留给豆角攀爬", "", jev(8, "最结实的竹竿拿来搭瓜架和做主梁")),
 	}
 	done := &store.Done{Key: "k", Prompt: schema.DailyPrompt}
 	run := &store.Run{Counts: map[string]int{}}
@@ -88,7 +88,7 @@ func TestJudgementGate(t *testing.T) {
 	// A background group gives no judgements.
 	before := len(c.St.S.Judgements)
 	c.ingestJudgements(w, u, triage.TierBackground, js[6:], done, run)
-	if len(c.St.S.Judgements) != before || got["模型分工"] != "" {
+	if len(c.St.S.Judgements) != before || got["竹竿分工"] != "" {
 		t.Errorf("a background unit gave a judgement")
 	}
 	if last := c.St.S.Rejections[len(c.St.S.Rejections)-1]; last.Code != verify.TierNotAllowed {

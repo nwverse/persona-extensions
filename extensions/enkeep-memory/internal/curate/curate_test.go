@@ -141,13 +141,13 @@ func TestDailyItemsGraphAndIdempotence(t *testing.T) {
 		}
 	}
 	// Items are the user's business (5.4): every kept item has a line by the user, naming the user, said to the user
-	// in a direct chat, or naming one of the user's projects (Atlas). Blake's process, said on two days in a group
+	// in a direct chat, or naming one of the user's projects (Atlas). Nebula's process, said on two days in a group
 	// the user is in, is someone else's procedure (NOT_ABOUT_OWNER); the user's own rule is kept.
 	for _, it := range c.St.S.Items {
 		if !slices.ContainsFunc(it.Evidence, func(e store.Evidence) bool {
-			return e.Speaker == "我" || strings.Contains(e.Quote, "Sam") || strings.Contains(e.Chat, "-dm-") ||
+			return e.Speaker == "我" || strings.Contains(e.Quote, "Psi") || strings.Contains(e.Chat, "-dm-") ||
 				(it.Class != store.Practice && strings.Contains(e.Quote+it.Claim, "Atlas"))
-		}) && !strings.Contains(it.Claim, "Sam") {
+		}) && !strings.Contains(it.Claim, "Psi") {
 			t.Errorf("an item that is not the user's business: %+v", it)
 		}
 	}
@@ -168,13 +168,13 @@ func TestDailyItemsGraphAndIdempotence(t *testing.T) {
 	}) {
 		t.Error("someone else's procedure is rejected as NOT_ABOUT_OWNER")
 	}
-	// Graph: Blake owns the payment gateway (seeded from the knowledge base's person); v0.4.0 forbids creating
+	// Graph: Nebula owns the payment gateway (seeded from the knowledge base's person); v0.4.0 forbids creating
 	// persistent task nodes in the graph (commitments stay in entries, not graph task nodes).
 	var owns, hasTaskNode bool
 	for _, a := range c.St.S.Graph.Assertions {
 		s := c.St.S.Graph.Nodes[a.S]
 		o := c.St.S.Graph.Nodes[a.O]
-		if a.P == "owns" && s.Name == "Blake Wu" && strings.Contains(o.Name, "支付网关") && len(s.Refs) == 1 {
+		if a.P == "owns" && s.Name == "Nebula Fixa" && strings.Contains(o.Name, "支付网关") && len(s.Refs) == 1 {
 			owns = true
 		}
 	}
@@ -195,8 +195,8 @@ func TestChecksRejectBadAnswers(t *testing.T) {
 		}
 		out := map[string]any{
 			"summary": []any{}, "mentions": []any{}, "assertions": []any{
-				// Casey's line cited for Blake deciding: nobody decides on another person's words.
-				map[string]any{"s": "Blake Wu", "p": "decided", "o": "对账模块", "evidence": []any{map[string]any{"n": 4, "quote": "对账模块现在卡在"}}, "confidence": "high"},
+				// Cygnus's line cited for Nebula deciding: nobody decides on another person's words.
+				map[string]any{"s": "Nebula Fixa", "p": "decided", "o": "对账模块", "evidence": []any{map[string]any{"n": 4, "quote": "对账模块现在卡在"}}, "confidence": "high"},
 			},
 			"facts": []any{
 				map[string]any{"claim": "发布改到周四", "evidence": []any{map[string]any{"n": 3, "quote": "发布改到周四晚上"}}, "confidence": "high"},                                                                                                       // not in the line
@@ -612,7 +612,7 @@ func TestHoldersEvidenceAndConflict(t *testing.T) {
 	// Pins go on entities (a project, a person), from items of two chats.
 	two := []string{"chats/lark-grp-atlas@2026-11-03", "chats/lark-dm-1@2026-11-04"}
 	seedItem(c, "i-atlas", store.Fact, "Atlas 二期压测方案由用户负责", "projects/atlas", "candidate", "", two...)
-	seedItem(c, "i-avery", store.Fact, "Avery Lin 定了发布窗口", "people/lark-u1", "candidate", "", two...)
+	seedItem(c, "i-quasar", store.Fact, "Quasar Mockel 定了发布窗口", "people/lark-u1", "candidate", "", two...)
 	if _, err := c.RunWeekly(ctx, "2026-W45", false); err != nil {
 		t.Fatal(err)
 	}

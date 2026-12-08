@@ -85,7 +85,7 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 			// 4. Private people evaluation entry (opt-in only).
 			"priv-eval": {
 				ID: "priv-eval", Facet: entry.People, Part: entry.PartUserEval, Status: entry.Stable, Count: 2, Last: "2026-11-26",
-				Person: "person:p1", Text: "占位同事甲沟通时看重数据指标且决策果断",
+				Person: "person:p1", Text: "占位同事甲的阳台番茄长势好且藤架结实",
 				Categories: []entry.Category{{Name: entry.CatRelationships, By: entry.ByModel}},
 			},
 		},
@@ -167,15 +167,15 @@ func TestRecallDenoisingNearDupWeakTriplesGenericAndDecisionSupersede(t *testing
 	}
 
 	// 5. Private people opt-in gate: withheld unless BOTH IncludePrivatePeople=true AND Categories includes "relationships".
-	privDefault := Search(st, Query{Text: "占位同事甲 数据指标", Categories: []string{entry.CatRelationships}})
+	privDefault := Search(st, Query{Text: "占位同事甲 阳台番茄", Categories: []string{entry.CatRelationships}})
 	if slices.ContainsFunc(privDefault.Hits, func(h Hit) bool { return h.ID == "priv-eval" }) {
 		t.Error("private people eval must stay withheld when IncludePrivatePeople=false")
 	}
-	privNoCat := Search(st, Query{Text: "占位同事甲 数据指标", IncludePrivatePeople: true})
+	privNoCat := Search(st, Query{Text: "占位同事甲 阳台番茄", IncludePrivatePeople: true})
 	if slices.ContainsFunc(privNoCat.Hits, func(h Hit) bool { return h.ID == "priv-eval" }) {
 		t.Error("private people eval must stay withheld when relationships category is not named")
 	}
-	privOptIn := Search(st, Query{Text: "占位同事甲 数据指标", Categories: []string{entry.CatRelationships}, IncludePrivatePeople: true})
+	privOptIn := Search(st, Query{Text: "占位同事甲 阳台番茄", Categories: []string{entry.CatRelationships}, IncludePrivatePeople: true})
 	if !slices.ContainsFunc(privOptIn.Hits, func(h Hit) bool { return h.ID == "priv-eval" }) {
 		t.Fatalf("private people eval should be returned when IncludePrivatePeople=true and relationships named: %+v", privOptIn.Hits)
 	}

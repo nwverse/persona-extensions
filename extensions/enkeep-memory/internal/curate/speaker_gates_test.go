@@ -53,24 +53,24 @@ func fact(claim, kind string, n int, quote string) schema.Item {
 func TestReleaseRules(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	// Direct chat: the other side's word counts.
-	ingestKind(t, c, "lark-dm-x", "lark", "dm", []string{"10:00 Avery Lin: 结算服务下周起由我来负责"}, schema.DailyOutput{
-		Facts: []schema.Item{fact("结算服务下周起由 Avery Lin 负责", "role", 3, "结算服务下周起由我来负责")},
+	ingestKind(t, c, "lark-dm-x", "lark", "dm", []string{"10:00 Quasar Mockel: 结算服务下周起由我来负责"}, schema.DailyOutput{
+		Facts: []schema.Item{fact("结算服务下周起由 Quasar Mockel 负责", "role", 3, "结算服务下周起由我来负责")},
 	})
-	if !kept(c, "结算服务下周起由 Avery Lin 负责") {
+	if !kept(c, "结算服务下周起由 Quasar Mockel 负责") {
 		t.Errorf("a direct chat's other side: %v", c.St.S.Rejections)
 	}
 	// A group: a project name (or its alias) in the line releases; a known person alone does not; neither does
 	// chatter about nothing of the user's.
 	ingestKind(t, c, "lark-grp-x", "lark", "group", []string{
-		"10:00 Avery Lin: Atlas 项目群里说对账模块归 Blake 了", // names the project's alias
-		"10:01 Avery Lin: 结算服务下周起切到新机房",             // a known person, nothing of the user's
-		"10:02 Blake: 楼下咖啡店换了新菜单",                   // chatter
+		"10:00 Quasar Mockel: Atlas 项目群里说对账模块归 Nebula 了", // names the project's alias
+		"10:01 Quasar Mockel: 结算服务下周起切到新机房",              // a known person, nothing of the user's
+		"10:02 Nebula: 楼下咖啡店换了新菜单",                       // chatter
 	}, schema.DailyOutput{Facts: []schema.Item{
-		fact("对账模块归 Blake", "role", 3, "对账模块归 Blake 了"),
+		fact("对账模块归 Nebula", "role", 3, "对账模块归 Nebula 了"),
 		fact("结算服务下周起切到新机房", "status", 4, "结算服务下周起切到新机房"),
 		fact("楼下咖啡店换了新菜单", "status", 5, "楼下咖啡店换了新菜单"),
 	}})
-	if !kept(c, "对账模块归 Blake") {
+	if !kept(c, "对账模块归 Nebula") {
 		t.Errorf("a group line naming the user's project (alias): %v", c.St.S.Rejections)
 	}
 	for _, claim := range []string{"结算服务下周起切到新机房", "楼下咖啡店换了新菜单"} {
@@ -80,14 +80,14 @@ func TestReleaseRules(t *testing.T) {
 	}
 	// K7.group off: the project branch closes, the direct chat stays.
 	c.St.S.Switches[entry.K7GroupByProject] = entry.SwitchSetting{Value: "off", By: "user"}
-	ingestKind(t, c, "lark-grp-y", "lark", "group", []string{"10:00 Avery Lin: Atlas 二期排到十二月"}, schema.DailyOutput{
+	ingestKind(t, c, "lark-grp-y", "lark", "group", []string{"10:00 Quasar Mockel: Atlas 二期排到十二月"}, schema.DailyOutput{
 		Facts: []schema.Item{fact("Atlas 二期排到十二月", "status", 3, "Atlas 二期排到十二月")},
 	})
 	if kept(c, "Atlas 二期排到十二月") {
 		t.Error("K7.group off still released a group line by project name")
 	}
 	// A practice (④) is the user's own way: never released from someone else's words, even in a direct chat.
-	ingestKind(t, c, "lark-dm-y", "lark", "dm", []string{"10:00 Avery Lin: 我每次发布前都先跑冒烟测试"}, schema.DailyOutput{
+	ingestKind(t, c, "lark-dm-y", "lark", "dm", []string{"10:00 Quasar Mockel: 我每次发布前都先跑冒烟测试"}, schema.DailyOutput{
 		Practices: []schema.Item{item("发布前先跑冒烟测试", 3, "发布前都先跑冒烟测试")},
 	})
 	if kept(c, "发布前先跑冒烟测试") {
@@ -100,7 +100,7 @@ func TestReleaseRules(t *testing.T) {
 func TestMailQuotedPartIsNotTheSenders(t *testing.T) {
 	c, _ := newCurator(t, nil, "shadow")
 	ingestKind(t, c, "mail-x", "mail", "mail", []string{
-		"10:00 我: 收到，我这边周五前给结论。\nOn Mon, Avery Lin <avery@example.com> wrote:\n> 我们团队以后所有接口都先写文档再写代码",
+		"10:00 我: 收到，我这边周五前给结论。\nOn Mon, Quasar Mockel <quasar@example.com> wrote:\n> 我们团队以后所有接口都先写文档再写代码",
 	}, schema.DailyOutput{Practices: []schema.Item{
 		item("所有接口都先写文档再写代码", 3, "以后所有接口都先写文档再写代码"),
 		item("周五前给结论", 3, "周五前给结论"),
@@ -120,21 +120,21 @@ func TestWeakOwnerKeepsGroupsOutOfThreeFourSix(t *testing.T) {
 	c, fx := newCurator(t, nil, "shadow")
 	c.Src = ownerAs{Source: fx, o: wire.KBOwner{}}
 	group := ingestKind(t, c, "lark-grp-w", "lark", "group", []string{
-		"10:00 我: 以后评审我都先看测试再看实现",
-	}, schema.DailyOutput{Practices: []schema.Item{item("评审先看测试再看实现", 3, "评审我都先看测试再看实现")}})
+		"10:00 我: 以后修车我都先查链条再查刹车",
+	}, schema.DailyOutput{Practices: []schema.Item{item("修车先查链条再查刹车", 3, "修车我都先查链条再查刹车")}})
 	if group.SelfOff == "" {
 		t.Fatal("a weak owner's group is not marked")
 	}
-	if got := rejected(c, "评审先看测试再看实现"); got != selfUnverified {
+	if got := rejected(c, "修车先查链条再查刹车"); got != selfUnverified {
 		t.Errorf("④ from a group with a weak owner: rejected %q", got)
 	}
 	// ③: a judgement from the same group.
 	run := &store.Run{Counts: map[string]int{}}
 	w := c.window(group, map[int]bool{3: true}, nil)
 	c.ingestJudgements(w, group, triage.TierEngaged, []schema.Judgement{
-		judgement("先看测试再看实现", "评审代码时", "先看测试", "测试说明意图", jev(3, "评审我都先看测试再看实现")),
+		judgement("先查链条再查刹车", "修车时", "先查链条", "链条最常出毛病", jev(3, "修车我都先查链条再查刹车")),
 	}, &store.Done{Key: "k-j"}, run)
-	if run.Counts["judgement"] != 0 || rejected(c, "先看测试再看实现") != selfUnverified {
+	if run.Counts["judgement"] != 0 || rejected(c, "先查链条再查刹车") != selfUnverified {
 		t.Errorf("③ from a group with a weak owner: %v %v", run.Counts, c.St.S.Rejections)
 	}
 	// A direct chat is used as usual.
@@ -237,7 +237,7 @@ func TestGraphSessionsTypesAndSpeakers(t *testing.T) {
 		}
 	}
 	b := c.builder("2026-11-03", owner)
-	u, w := mkUnit("lark-grp-s", []string{atlas}, "10:00 Avery Lin: 结算服务依赖这个群里说的 Billing 系统")
+	u, w := mkUnit("lark-grp-s", []string{atlas}, "10:00 Quasar Mockel: 结算服务依赖这个群里说的 Billing 系统")
 	c.ingestGraph(b, w, u, schema.DailyOutput{Assertions: []schema.Assertion{
 		{S: "chats/lark-grp-s", P: "depends_on", O: "Billing", Evidence: []schema.Evidence{{N: 3, Quote: "依赖这个群里说的 Billing 系统"}}, Confidence: "high"},
 	}}, k, &store.Done{Key: "k-s"}, run)
@@ -254,7 +254,7 @@ func TestGraphSessionsTypesAndSpeakers(t *testing.T) {
 		t.Fatalf("the session's relation was not resolved to its project: %v %v", run.Counts, c.St.S.Rejections)
 	}
 	// Without one project, a session's relation is not written.
-	u, w = mkUnit("lark-grp-t", nil, "10:00 Avery Lin: 这个群依赖 Billing 系统")
+	u, w = mkUnit("lark-grp-t", nil, "10:00 Quasar Mockel: 这个群依赖 Billing 系统")
 	before := len(c.St.S.Graph.Assertions)
 	c.ingestGraph(b, w, u, schema.DailyOutput{Assertions: []schema.Assertion{
 		{S: "chats/lark-grp-t", P: "depends_on", O: "Billing", Evidence: []schema.Evidence{{N: 3, Quote: "这个群依赖 Billing 系统"}}, Confidence: "high"},
@@ -264,13 +264,13 @@ func TestGraphSessionsTypesAndSpeakers(t *testing.T) {
 	}
 	// A new type: pending the first time, learned the second (another unit-day).
 	newType := func(id string) {
-		u, w := mkUnit(id, nil, "10:00 Avery Lin: Blake 把 Billing 交接给了 Casey")
+		u, w := mkUnit(id, nil, "10:00 Quasar Mockel: Nebula 把 Billing 交接给了 Cygnus")
 		c.ingestGraph(b, w, u, schema.DailyOutput{Assertions: []schema.Assertion{
-			{S: "Billing", P: "handed_over_to", O: "Casey", Evidence: []schema.Evidence{{N: 3, Quote: "Billing 交接给了 Casey"}}, Confidence: "high"},
+			{S: "Billing", P: "handed_over_to", O: "Cygnus", Evidence: []schema.Evidence{{N: 3, Quote: "Billing 交接给了 Cygnus"}}, Confidence: "high"},
 		}}, k, &store.Done{Key: "k-" + id}, run)
 	}
 	newType("lark-grp-n1")
-	if rejected(c, "Billing handed_over_to Casey") != typePending {
+	if rejected(c, "Billing handed_over_to Cygnus") != typePending {
 		t.Fatalf("first sighting: %v", c.St.S.Rejections)
 	}
 	newType("lark-grp-n2")
@@ -278,19 +278,19 @@ func TestGraphSessionsTypesAndSpeakers(t *testing.T) {
 		t.Fatalf("second sighting: %v %+v", run.Counts, c.St.S.Types[entry.World])
 	}
 	// "attended" never joins.
-	u, w = mkUnit("lark-grp-a", nil, "10:00 Avery Lin: Blake 参加了评审会")
+	u, w = mkUnit("lark-grp-a", nil, "10:00 Quasar Mockel: Nebula 参加了评审会")
 	c.ingestGraph(b, w, u, schema.DailyOutput{Assertions: []schema.Assertion{
-		{S: "Blake", P: "attended", O: "评审会", Evidence: []schema.Evidence{{N: 3, Quote: "Blake 参加了评审会"}}, Confidence: "high"},
+		{S: "Nebula", P: "attended", O: "评审会", Evidence: []schema.Evidence{{N: 3, Quote: "Nebula 参加了评审会"}}, Confidence: "high"},
 	}}, k, &store.Done{Key: "k-a"}, run)
-	if rejected(c, "Blake attended 评审会") != relationEmpty || hasType(c.St.S.Types[entry.World], "attended") {
+	if rejected(c, "Nebula attended 评审会") != relationEmpty || hasType(c.St.S.Types[entry.World], "attended") {
 		t.Errorf("attended: %v", c.St.S.Rejections)
 	}
 	// Between two people, from a line whose speaker is unresolved: not written.
-	u, w = mkUnit("lark-grp-u", nil, "10:00 someone-unknown: Blake 向 Casey 汇报")
+	u, w = mkUnit("lark-grp-u", nil, "10:00 someone-unknown: Nebula 向 Cygnus 汇报")
 	c.ingestGraph(b, w, u, schema.DailyOutput{Assertions: []schema.Assertion{
-		{S: "Blake", P: "reports_to", O: "Casey", Evidence: []schema.Evidence{{N: 3, Quote: "Blake 向 Casey 汇报"}}, Confidence: "high"},
+		{S: "Nebula", P: "reports_to", O: "Cygnus", Evidence: []schema.Evidence{{N: 3, Quote: "Nebula 向 Cygnus 汇报"}}, Confidence: "high"},
 	}}, k, &store.Done{Key: "k-u"}, run)
-	if got := rejected(c, "Blake reports_to Casey"); got != speakerUnres {
+	if got := rejected(c, "Nebula reports_to Cygnus"); got != speakerUnres {
 		t.Errorf("unresolved speaker: %q", got)
 	}
 }
@@ -324,7 +324,7 @@ func TestWorldWriteBackSingleSource(t *testing.T) {
 		id := c.Observe(e, "")
 		return c.St.S.Entries[id]
 	}
-	one := put("Atlas 对账模块由 Blake 负责", ev("chats/a", "对账模块由 Blake 负责"))
+	one := put("Atlas 对账模块由 Nebula 负责", ev("chats/a", "对账模块由 Nebula 负责"))
 	two := put("Atlas 二期 12 月上线", ev("chats/a", "二期 12 月上线"), ev("chats/b", "Atlas 二期十二月上线"))
 	bare := put("Atlas 有个新需求", entry.Evidence{Source: entry.SrcChat, Ref: "chats/a", Day: day})
 	run := &store.Run{Counts: map[string]int{}}

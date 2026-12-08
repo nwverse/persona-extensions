@@ -36,7 +36,7 @@ func (m *echo) Complete(_ context.Context, r model.Request) (model.Response, err
 	for _, it := range in.Items {
 		t := it.Text
 		if it.Mode == ModeTip {
-			t = fmt.Sprintf("给占位人发消息时先写结论再写细节（%d）", len(it.Text))
+			t = fmt.Sprintf("和占位人去果园时先摘低枝再摘高枝（%d）", len(it.Text))
 		}
 		out = append(out, map[string]any{"i": it.I, "text": t})
 	}
@@ -56,16 +56,16 @@ func fixture() *store.State {
 		"person:p1": {Person: "person:p1", Name: "用户乙", Score: 9},
 	}}
 	add := func(e *entry.Entry) { st.Entries[e.ID] = e }
-	add(ent("i-0000000001", entry.Interaction, entry.Action, "汇报时先给结论，再给细节（占位一）"))
-	add(ent("i-0000000002", entry.Interaction, entry.Class, "用户说过的事不要再问一遍（占位二）"))
+	add(ent("i-0000000001", entry.Interaction, entry.Action, "播种时先松土，再撒种子（占位一）"))
+	add(ent("i-0000000002", entry.Interaction, entry.Class, "浇过的花盆不要再浇一遍（占位二）"))
 	t := ent("t-0000000001", entry.Tools, entry.Action, "连 host-a 用占位跳板 entry-1，直连会超时")
 	t.Object = "host-a"
 	add(t)
-	j := ent("j-0000000001", entry.Judgement, entry.Class, "遇到占位岔口时，用户通常选先上线再优化，因为要先看真实负载")
+	j := ent("j-0000000001", entry.Judgement, entry.Class, "遇到占位岔口时，园丁通常选先浇水再施肥，因为要先看土壤湿度")
 	j.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-x"}}
 	add(j)
 	add(ent("j-0000000002", entry.Judgement, entry.Action, "一次性的占位拍板，不该进说明块"))
-	w := ent("w-0000000001", entry.Workflow, entry.Class, "处理占位发布时，用户的做法是先在测试环境跑一遍，因为线上回滚慢")
+	w := ent("w-0000000001", entry.Workflow, entry.Class, "处理占位果酱时，厨房的做法是先在小锅里试煮一遍，因为大锅返工慢")
 	w.Type = "release"
 	w.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-x"}}
 	add(w)
@@ -75,18 +75,18 @@ func fixture() *store.State {
 	fact := ent("o-0000000002", entry.World, entry.Action, "project-x 的占位负责人是用户乙")
 	fact.Subject, fact.SingleSource = "project:project-x", true
 	add(fact)
-	add(ent("u-0000000001", entry.Persona, entry.Class, "用户偏好简短直接的沟通方式（占位）"))
-	life := ent("u-0000000002", entry.Persona, entry.Class, "用户周末喜欢在家做占位手工")
+	add(ent("u-0000000001", entry.Persona, entry.Class, "院子里的占位葡萄藤爬满朝南的墙（占位）"))
+	life := ent("u-0000000002", entry.Persona, entry.Class, "后院的苹果树每到秋天结满占位苹果")
 	life.Domain = entry.Life
 	add(life)
-	sens := ent("u-0000000003", entry.Persona, entry.Class, "占位敏感家庭事项不该出现在任何出口")
+	sens := ent("u-0000000003", entry.Persona, entry.Class, "占位敏感家庭事项的文件夹放在第二层书架")
 	sens.Sensitive = entry.SensFamily
 	add(sens)
-	eval := ent("p-0000000001", entry.People, entry.Action, "用户乙做事拖沓不太靠谱（占位评价）")
+	eval := ent("p-0000000001", entry.People, entry.Action, "用户乙的自行车链条总生锈（占位评价）")
 	eval.Person, eval.Part, eval.Impact.Moment = "person:p1", entry.PartUserEval, "reply_person"
-	eval.Evidence = []entry.Evidence{{Who: entry.WhoSelf, Quote: "他总是拖到最后一刻（占位原话）"}}
+	eval.Evidence = []entry.Evidence{{Who: entry.WhoSelf, Quote: "他的车链总是锈到卡住（占位原话）"}}
 	add(eval)
-	inf := ent("p-0000000002", entry.People, entry.Action, "推断用户乙晚上回消息更快（占位推断）")
+	inf := ent("p-0000000002", entry.People, entry.Action, "推断用户乙的番茄晚上长得更快（占位推断）")
 	inf.Person, inf.Part, inf.Impact.Moment, inf.Inferred = "person:p1", entry.PartInferred, "reply_person", true
 	add(inf)
 	wrong := ent("i-0000000003", entry.Interaction, entry.Action, "被用户点了不对的占位要求")
@@ -137,14 +137,14 @@ func TestCompileEveryExit(t *testing.T) {
 	if len(a) > InstructionsMax || a == "" {
 		t.Fatalf("instructions: %d bytes", len(a))
 	}
-	for _, want := range []string{"## 和用户打交道", "汇报时先给结论", "## 机器和工具", "host-a", "## 默认判断", "先上线再优化", "## 做事方式",
-		"## 人、项目和开着的承诺", "周五前交占位方案（到期 2026-01-09）", "## 关于用户", "简短直接", "周末喜欢在家做占位手工",
+	for _, want := range []string{"## 和用户打交道", "播种时先松土", "## 机器和工具", "host-a", "## 默认判断", "先浇水再施肥", "## 做事方式",
+		"## 人、项目和开着的承诺", "周五前交占位方案（到期 2026-01-09）", "## 关于用户", "朝南的墙", "每到秋天结满占位苹果",
 		"人物页里标了推断和评价的内容只供参考，不对外转述。", "按你以往会选 X"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("instructions lack %q:\n%s", want, a)
 		}
 	}
-	for _, not := range []string{"一次性的占位拍板", "被用户点了不对", "还是候选", "用户乙做事拖沓", "推断用户乙", "敏感家庭"} {
+	for _, not := range []string{"一次性的占位拍板", "被用户点了不对", "还是候选", "用户乙的自行车链条", "推断用户乙", "敏感家庭"} {
 		if strings.Contains(a, not) {
 			t.Errorf("instructions carry %q", not)
 		}
@@ -157,19 +157,19 @@ func TestCompileEveryExit(t *testing.T) {
 	if m, _ := filepath.Glob(filepath.Join(dir, SkillsDir, "enkeep-ways-of-working-*")); len(m) > 0 {
 		t.Errorf("ways-of-working skills written: %v", m)
 	}
-	if !strings.Contains(a, "先在测试环境跑一遍") || !strings.Contains(a, RecallHintZH) {
+	if !strings.Contains(a, "先在小锅里试煮一遍") || !strings.Contains(a, RecallHintZH) {
 		t.Errorf("instructions lack ④ or the recall line:\n%s", a)
 	}
 	proj := read(t, dir, "agent/projects/project-x.md")
-	if len(proj) > ProjectMax || !strings.Contains(proj, "先上线再优化") || !strings.Contains(proj, "先在测试环境") || !strings.Contains(proj, "（单一来源）") {
+	if len(proj) > ProjectMax || !strings.Contains(proj, "先浇水再施肥") || !strings.Contains(proj, "先在小锅里") || !strings.Contains(proj, "（单一来源）") {
 		t.Errorf("project:\n%s", proj)
 	}
 	inbox := read(t, dir, InboxContextPath)
-	if len(inbox) > InboxMax || !strings.Contains(inbox, "来往最多的人：用户乙") || strings.Count(inbox, "和 用户乙：给占位人发消息时先写结论") != 2 {
+	if len(inbox) > InboxMax || !strings.Contains(inbox, "来往最多的人：用户乙") || strings.Count(inbox, "和 用户乙：和占位人去果园时先摘低枝") != 2 {
 		t.Errorf("inbox:\n%s", inbox)
 	}
 	never := read(t, dir, NeverQuotePath)
-	for _, want := range []string{"用户乙做事拖沓不太靠谱（占位评价）", "推断用户乙晚上回消息更快（占位推断）", "他总是拖到最后一刻（占位原话）"} {
+	for _, want := range []string{"用户乙的自行车链条总生锈（占位评价）", "推断用户乙的番茄晚上长得更快（占位推断）", "他的车链总是锈到卡住（占位原话）"} {
 		if !strings.Contains(never, want+"\n") {
 			t.Errorf("never_quote lacks %q", want)
 		}
@@ -179,7 +179,7 @@ func TestCompileEveryExit(t *testing.T) {
 		if p == NeverQuotePath {
 			continue
 		}
-		for _, not := range []string{"拖沓", "拖到最后", "推断用户乙", "敏感家庭", "被用户点了不对", "还是候选"} {
+		for _, not := range []string{"生锈", "锈到卡住", "推断用户乙", "敏感家庭", "被用户点了不对", "还是候选"} {
 			if strings.Contains(content, not) {
 				t.Errorf("%s carries %q", p, not)
 			}
@@ -238,28 +238,28 @@ func TestInstructionsBudget(t *testing.T) {
 
 func TestCheck(t *testing.T) {
 	for text, want := range map[string]string{
-		"遇到【岔口】时用户通常选先上线":                                                         BadPlaceholder,
+		"遇到【岔口】时园丁通常选先浇水":                                                         BadPlaceholder,
 		"用户通常选 X 不选 Y，因为占位理由":                                                     BadPlaceholder,
-		"处理 <task> 时用户先跑检查":                                                       BadPlaceholder,
+		"处理 <task> 时园丁先去松土":                                                       BadPlaceholder,
 		"参见条目 j-3f2a9c01de 的占位说明":                                                 BadInternalID,
 		"把占位消息发给 person:ou_123":                                                   BadInternalID,
-		"When releasing, the user runs the checks first because rollback is slow": BadLanguage,
-		"我喜欢先看结论再看细节的占位说法":                                                        BadSelf,
+		"When pruning, the gardener cuts the dead wood first because rot spreads": BadLanguage,
+		"我喜欢先擦窗台再摆花盆的占位说法":                                                        BadSelf,
 		"": BadEmpty,
-		"When 业务节奏紧张时, 用户 usually chooses 先上线可用版本 over 慢慢打磨, because 交付时间难料": BadLanguage,
+		"When 果园人手紧张时, 园丁 usually chooses 先摘熟透的果子 over 慢慢分拣, because 雨季天气难料": BadLanguage,
 	} {
 		got := Check(text, "zh-Hans")
 		if !strings.Contains(strings.Join(got, ","), want) {
 			t.Errorf("%q: %v, want %s", text, got, want)
 		}
 	}
-	if got := Check("给 Agent 建 worktree 时放在 <repo>/.worktrees/<name> 下，免得弹权限框", "zh-Hans"); got != nil {
+	if got := Check("把菜谱照片放在 <album>/.recipes/<name> 下，方便以后翻找", "zh-Hans"); got != nil {
 		t.Errorf("a path template is not a placeholder: %v", got)
 	}
-	if got := Check("汇报时先给结论，再给 kubectl 和 project-x 的细节", "zh-Hans"); got != nil {
+	if got := Check("备料时先称面粉，再查 kubectl 和 project-x 的笔记", "zh-Hans"); got != nil {
 		t.Errorf("good line rejected: %v", got)
 	}
-	if got := Check("When releasing, the user runs the checks first", "en"); got != nil {
+	if got := Check("When pruning, the gardener cuts the dead wood first", "en"); got != nil {
 		t.Errorf("good English line rejected: %v", got)
 	}
 }
@@ -290,7 +290,7 @@ func TestRewriteRejected(t *testing.T) {
 		t.Fatal("nothing rejected")
 	}
 	a := read(t, dir, InstructionsPath)
-	if strings.Contains(a, "【岔口】") || strings.Contains(a, "j-0000000001") || !strings.Contains(a, "汇报时先给结论") {
+	if strings.Contains(a, "【岔口】") || strings.Contains(a, "j-0000000001") || !strings.Contains(a, "播种时先松土") {
 		t.Fatalf("instructions:\n%s", a)
 	}
 	// People tips have no fallback: a card's own text is not a tip.
@@ -321,7 +321,7 @@ func TestSwitchesOff(t *testing.T) {
 			}
 		},
 		entry.K4Persona: func(t *testing.T, dir string) {
-			if strings.Contains(read(t, dir, InstructionsPath), "简短直接") || strings.Contains(read(t, dir, InboxContextPath), "简短直接") {
+			if strings.Contains(read(t, dir, InstructionsPath), "朝南的墙") || strings.Contains(read(t, dir, InboxContextPath), "朝南的墙") {
 				t.Error("K4 off: ⑥ still out")
 			}
 		},
@@ -406,13 +406,13 @@ func TestLifeContent(t *testing.T) {
 	dir := t.TempDir()
 	st := fixture()
 	compile(t, st, dir, &echo{})
-	if !strings.Contains(read(t, dir, InstructionsPath), "周末喜欢在家做占位手工") {
+	if !strings.Contains(read(t, dir, InstructionsPath), "每到秋天结满占位苹果") {
 		t.Fatal("life entry not out")
 	}
 	st.Onboarding = &entry.Onboarding{Use: "work"}
 	compile(t, st, dir, &echo{})
 	for p, content := range allExits(t, dir) {
-		if strings.Contains(content, "占位手工") {
+		if strings.Contains(content, "占位苹果") {
 			t.Errorf("work only: %s still has the life entry", p)
 		}
 	}
@@ -425,7 +425,7 @@ func TestWrongWithdrawsAtOnce(t *testing.T) {
 	compile(t, st, dir, &echo{})
 	st.Entries["i-0000000001"].Verdicts = append(st.Entries["i-0000000001"].Verdicts, entry.Verdict{Mark: "wrong", By: "user"})
 	rep := compile(t, st, dir, &echo{})
-	if rep.Deferred || strings.Contains(read(t, dir, InstructionsPath), "汇报时先给结论") {
+	if rep.Deferred || strings.Contains(read(t, dir, InstructionsPath), "播种时先松土") {
 		t.Fatal("wrong entry still out")
 	}
 }
@@ -449,7 +449,7 @@ func TestWritesOnlyChanges(t *testing.T) {
 	// The body changed: rewritten (basis differs), but the user's own exit wording is kept.
 	e := st.Entries["i-0000000002"]
 	e.Export.User = "用户自己写的占位出口文字"
-	e.Text = "用户说过的事不要再问（改过的占位）"
+	e.Text = "浇过的花盆不要再浇（改过的占位）"
 	add := ent("i-0000000010", entry.Interaction, entry.Class, "新加的占位交互要求")
 	st.Entries[add.ID] = add
 	rep = compile(t, st, dir, m)
@@ -533,21 +533,21 @@ const RecallHintZH = "先调 decisions_query 查"
 func TestOwnWordsKeepTheirLanguage(t *testing.T) {
 	dir := t.TempDir()
 	st := &store.State{Entries: map[string]*entry.Entry{}}
-	own := ent("i-own", entry.Interaction, entry.Class, "不要在回复里用英文缩写")
+	own := ent("i-own", entry.Interaction, entry.Class, "不要在果酱里放太多柠檬")
 	own.Origin = entry.FromOnboarding
-	own.Impact = entry.Impact{Moment: "every_turn", Action: "spell terms out"}
-	learned := ent("i-learned", entry.Interaction, entry.Class, "回复时先给结论")
-	learned.Impact = entry.Impact{Moment: "every_turn", Action: "conclusion first"}
+	own.Impact = entry.Impact{Moment: "every_turn", Action: "go easy on lemon"}
+	learned := ent("i-learned", entry.Interaction, entry.Class, "装罐前先煮瓶子")
+	learned.Impact = entry.Impact{Moment: "every_turn", Action: "boil jars first"}
 	st.Entries[own.ID], st.Entries[learned.ID] = own, learned
 	_, err := Compile(context.Background(), st, Options{Dir: dir, Model: &echo{}, Lang: "en", Loc: time.UTC, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := read(t, dir, InstructionsPath)
-	if !strings.Contains(a, "不要在回复里用英文缩写") {
+	if !strings.Contains(a, "不要在果酱里放太多柠檬") {
 		t.Fatalf("the user's own first-run answer must go out as written:\n%s", a)
 	}
-	if strings.Contains(a, "回复时先给结论") {
+	if strings.Contains(a, "装罐前先煮瓶子") {
 		t.Fatalf("the curator's wording in the wrong language must be held back:\n%s", a)
 	}
 }
@@ -577,18 +577,18 @@ func (m *noChange) Complete(_ context.Context, r model.Request) (model.Response,
 func TestEmptyTalkWithheld(t *testing.T) {
 	dir := t.TempDir()
 	st := &store.State{Entries: map[string]*entry.Entry{}}
-	vague := ent("i-vague", entry.Interaction, entry.Class, "用户注重实际需求（占位）")
+	vague := ent("i-vague", entry.Interaction, entry.Class, "花园注重排水通畅（占位）")
 	vague.Impact = entry.Impact{Moment: "every_turn", Action: "注意"}
-	own := ent("i-own", entry.Interaction, entry.Class, "回复里不要用英文缩写（占位）")
+	own := ent("i-own", entry.Interaction, entry.Class, "果酱里不要放太多柠檬（占位）")
 	own.Origin = entry.FromOnboarding
-	own.Impact = entry.Impact{Moment: "every_turn", Action: "写全称"}
+	own.Impact = entry.Impact{Moment: "every_turn", Action: "少放柠檬"}
 	st.Entries[vague.ID], st.Entries[own.ID] = vague, own
 	m := &noChange{}
 	if _, err := Compile(context.Background(), st, Options{Dir: dir, Model: m, Lang: "zh-Hans", Loc: time.UTC, Now: func() time.Time { return now }}); err != nil {
 		t.Fatal(err)
 	}
 	a := read(t, dir, InstructionsPath)
-	if strings.Contains(a, "注重实际需求") || !strings.Contains(a, "不要用英文缩写") {
+	if strings.Contains(a, "注重排水通畅") || !strings.Contains(a, "不要放太多柠檬") {
 		t.Fatalf("instructions:\n%s", a)
 	}
 	if vague.Export == nil || !vague.Export.Withheld {
@@ -637,7 +637,7 @@ func (m *lineEmpty) Complete(_ context.Context, r model.Request) (model.Response
 		if r.Step == "export_emptiness" {
 			out = append(out, map[string]any{"i": it.I, "answerable": !strings.Contains(it.Line, "（泛）"), "moment": "", "difference": ""})
 		} else {
-			out = append(out, map[string]any{"i": it.I, "text": it.Text, "changes": "回复时：照做而不是忽略"})
+			out = append(out, map[string]any{"i": it.I, "text": it.Text, "changes": "浇水时：照做而不是忽略"})
 		}
 	}
 	b, _ := json.Marshal(map[string]any{"items": out})
@@ -649,20 +649,20 @@ func (m *lineEmpty) Complete(_ context.Context, r model.Request) (model.Response
 func TestEmptinessOfTheLineAlone(t *testing.T) {
 	dir := t.TempDir()
 	st := &store.State{Entries: map[string]*entry.Entry{}}
-	vague := ent("i-vague", entry.Interaction, entry.Class, "汇报前认真核实（泛）")
-	vague.Impact = entry.Impact{Moment: "report", Action: "核实"}
-	sharp := ent("i-sharp", entry.Interaction, entry.Class, "列选项时写出每个选项的完整内容（占位）")
+	vague := ent("i-vague", entry.Interaction, entry.Class, "播种前认真松土（泛）")
+	vague.Impact = entry.Impact{Moment: "report", Action: "松土"}
+	sharp := ent("i-sharp", entry.Interaction, entry.Class, "贴标签时写出每罐果酱的完整配料（占位）")
 	sharp.Impact = entry.Impact{Moment: "ask", Action: "写全"}
-	own := ent("i-own", entry.Interaction, entry.Class, "回复要简短（泛）")
+	own := ent("i-own", entry.Interaction, entry.Class, "花盆要朝南（泛）")
 	own.Origin = entry.FromOnboarding
-	own.Impact = entry.Impact{Moment: "every_turn", Action: "简短"}
+	own.Impact = entry.Impact{Moment: "every_turn", Action: "朝南"}
 	st.Entries[vague.ID], st.Entries[sharp.ID], st.Entries[own.ID] = vague, sharp, own
 	m := &lineEmpty{}
 	if _, err := Compile(context.Background(), st, Options{Dir: dir, Model: m, Lang: "zh-Hans", Loc: time.UTC, Now: func() time.Time { return now }}); err != nil {
 		t.Fatal(err)
 	}
 	a := read(t, dir, InstructionsPath)
-	if strings.Contains(a, "认真核实") || !strings.Contains(a, "完整内容") || !strings.Contains(a, "回复要简短") {
+	if strings.Contains(a, "认真松土") || !strings.Contains(a, "完整配料") || !strings.Contains(a, "花盆要朝南") {
 		t.Fatalf("instructions:\n%s", a)
 	}
 	if vague.Export == nil || !vague.Export.Withheld {
@@ -677,7 +677,7 @@ func TestPersonaHasItsOwnTest(t *testing.T) {
 	st := &store.State{Entries: map[string]*entry.Entry{}}
 	role := ent("u-role", entry.Persona, entry.Class, "用户负责 project-x 的数据管线（占位）")
 	role.Impact = entry.Impact{Moment: "every_turn", Action: "知道"}
-	generic := ent("u-generic", entry.Persona, entry.Class, "用户重视效率（泛）")
+	generic := ent("u-generic", entry.Persona, entry.Class, "温室重视通风（泛）")
 	generic.Impact = entry.Impact{Moment: "every_turn", Action: "知道"}
 	st.Entries[role.ID], st.Entries[generic.ID] = role, generic
 	m := &personLines{}
@@ -685,7 +685,7 @@ func TestPersonaHasItsOwnTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := read(t, dir, InstructionsPath)
-	if !strings.Contains(a, "数据管线") || strings.Contains(a, "重视效率") {
+	if !strings.Contains(a, "数据管线") || strings.Contains(a, "重视通风") {
 		t.Fatalf("instructions:\n%s", a)
 	}
 	if !slices.Contains(m.kinds, "person") || slices.Contains(m.kinds, "behaviour") {
@@ -725,7 +725,7 @@ func TestWithdrawalNotHeldByAnAddition(t *testing.T) {
 	dir := t.TempDir()
 	st := fixture()
 	compile(t, st, dir, &echo{})
-	if !strings.Contains(read(t, dir, InstructionsPath), "汇报时先给结论") {
+	if !strings.Contains(read(t, dir, InstructionsPath), "播种时先松土") {
 		t.Fatal("fixture line not out")
 	}
 	add := ent("i-0000000010", entry.Interaction, entry.Class, "新加的占位交互要求")
@@ -733,7 +733,7 @@ func TestWithdrawalNotHeldByAnAddition(t *testing.T) {
 	st.Entries["i-0000000001"].Verdicts = append(st.Entries["i-0000000001"].Verdicts, entry.Verdict{Mark: "wrong", By: "assistant"})
 	rep := compile(t, st, dir, &echo{})
 	a := read(t, dir, InstructionsPath)
-	if rep.Deferred || strings.Contains(a, "汇报时先给结论") || !strings.Contains(a, "新加的占位") {
+	if rep.Deferred || strings.Contains(a, "播种时先松土") || !strings.Contains(a, "新加的占位") {
 		t.Fatalf("deferred=%v:\n%s", rep.Deferred, a)
 	}
 }

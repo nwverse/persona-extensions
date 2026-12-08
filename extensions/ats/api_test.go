@@ -936,10 +936,25 @@ func TestManifest(t *testing.T) {
 		"readonly_permission_mode": def.readonlyMode(),
 		"write_permission_mode":    def.WritePermissionMode, "parallel_per_machine": float64(def.ParallelPerMachine),
 		"task_timeout_minutes": float64(def.TaskTimeoutMinutes), "acceptance_timeout_minutes": float64(def.AcceptTimeoutMinutes),
-		"max_queued": float64(def.MaxQueued), "max_retries": float64(def.MaxRetries), "reserve_headroom_pct": float64(def.ReserveHeadroomPct),
+		"offline_failover_minutes": float64(def.OfflineFailoverMinutes),
+		"max_queued":               float64(def.MaxQueued), "max_retries": float64(def.MaxRetries), "reserve_headroom_pct": float64(def.ReserveHeadroomPct),
 	} {
 		if got := m.Configuration.Properties[key].Default; got != want {
 			t.Errorf("%s: the manifest's default is %v, the program's %v", key, got, want)
+		}
+	}
+}
+
+func TestOfflineFailoverDuration(t *testing.T) {
+	for _, tc := range []struct{ minutes, want int }{
+		{minutes: -1, want: 5},
+		{minutes: 0, want: 5},
+		{minutes: 1, want: 1},
+		{minutes: 17, want: 17},
+		{minutes: 61, want: 60},
+	} {
+		if got := (ExtConfig{OfflineFailoverMinutes: tc.minutes}).offlineFailover(); got != time.Duration(tc.want)*time.Minute {
+			t.Errorf("%d minutes: got %v, want %d minutes", tc.minutes, got, tc.want)
 		}
 	}
 }

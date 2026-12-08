@@ -295,3 +295,7 @@ Under `shadow`, each package appends sanitized snapshots (`0o600`) to its own si
 ## Development
 
 See the extension's [README](../../extensions/enkeep-memory/README.md) for the offline replay and acceptance tools.
+
+## Neutral prompt examples
+
+Since 0.7.11, the daily and memory prompts are `daily/22` and `memory/3`: only their example sentences changed, to neutral wording, together with the examples in the tier-2 disambiguation prompt. A day counts as rerun once per prompt version, so days in the rerun plan (the `rerun_range` setting plus days queued with `enkeep_rerun`) are read once more with `daily/22`; with an empty `rerun_range` and nothing queued, no extra days are read.

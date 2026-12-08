@@ -26,7 +26,7 @@ func TestSearchPoolAndRanking(t *testing.T) {
 	add("t-3", entry.Tools, entry.Retired, "host-a 退役的占位说法")
 	add("t-4", entry.Tools, entry.Stable, "host-a 的占位敏感事项").Sensitive = entry.SensFamily
 	add("t-5", entry.Tools, entry.Stable, "host-a 周末占位生活安排").Domain = entry.Life
-	inf := add("p-1", entry.People, entry.Stable, "推断 host-a 的管理员脾气急（占位）")
+	inf := add("p-1", entry.People, entry.Stable, "推断 host-a 的机房夜里偏冷（占位）")
 	inf.Part = entry.PartInferred
 	ed := add("w-1", entry.Workflow, entry.Stable, "原文")
 	ed.Export = &entry.ExportText{Text: "改写过的占位 host-a 做法"}
@@ -80,8 +80,8 @@ func TestSearchPoolAndRanking(t *testing.T) {
 
 // A rule's line carries when it does not hold (0.2.6); a fact's and the user's own wording do not.
 func TestLineException(t *testing.T) {
-	e := &entry.Entry{Facet: entry.Interaction, Text: "做完一轮不要停下等批准。", Exception: "只有涉及线上、删数据时才停。"}
-	if got := Line(e); got != "做完一轮不要停下等批准。（例外：只有涉及线上、删数据时才停）" {
+	e := &entry.Entry{Facet: entry.Interaction, Text: "浇完一排不要停下等雨。", Exception: "只有遇到冰雹、大风时才停。"}
+	if got := Line(e); got != "浇完一排不要停下等雨。（例外：只有遇到冰雹、大风时才停）" {
 		t.Errorf("line %q", got)
 	}
 	e.User = &entry.UserEdit{Text: "the user's words"}

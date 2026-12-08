@@ -122,7 +122,7 @@ func TestGoldenTable(t *testing.T) {
 
 	// Coverage manifest: every declarative G id the task requires in the JSON
 	// fixture set must be present. G5/G8/G14/G15/G17/G18 have dedicated tests.
-	required := []string{"G1", "G2", "G3a", "G3b", "G4", "G6", "G7a", "G7b", "G9", "G10", "G11", "G12a", "G12b", "G13"}
+	required := []string{"case-01", "case-02", "case-03", "case-04", "case-05", "case-06", "case-07", "case-08", "case-09", "case-10", "case-11", "case-12", "case-13", "case-14"}
 	for _, id := range required {
 		if !seen[id] {
 			t.Errorf("golden case %s missing from testdata/golden/cases.json", id)
@@ -131,13 +131,13 @@ func TestGoldenTable(t *testing.T) {
 }
 
 // TestGolden_G5_CorrectionTombstoneNoResurrection covers G5 end to end with the
-// synthetic event file testdata/g5_corrections.jsonl: a face-to-face C1
+// synthetic event file testdata/correction_events.jsonl: a face-to-face C1
 // correction flips the slot, closes the old interval and writes the value
 // tombstone; replaying the old answer under a different surface wording but the
 // same canonical value is dropped at the entry and never resurrects the old
 // value.
 func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "g5_corrections.jsonl"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "correction_events.jsonl"))
 	if err != nil {
 		t.Fatalf("read g5 fixture: %v", err)
 	}
@@ -150,64 +150,64 @@ func TestGolden_G5_CorrectionTombstoneNoResurrection(t *testing.T) {
 	}
 	corr := events[0]
 	slot := "self|career.level"
-	corr.ValueFP = Fingerprint(slot, "L3") // wire the real double-key fingerprint
+	corr.ValueFP = Fingerprint(slot, "synth-level-b") // wire the real double-key fingerprint
 
 	oldRec := Record{
-		ID: "g5-old-typed", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "case-15-old-typed", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/synth-g5-old", Day: "2026-11-20", N: 8,
+			Source: entry.SrcAssistant, Ref: "chats/synth-case-15-old", Day: "2026-11-20", N: 8,
 			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
 		}},
 	}
 	in1 := Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{oldRec}, Corrections: []CorrectionEvent{corr}}
 	d1 := Settle(in1)
 
-	if len(d1.Current) != 1 || d1.Current[0].Value != "L4" || !d1.Current[0].Confirmed {
-		t.Fatalf("G5 phase1 current = %+v, want one confirmed L4", d1.Current)
+	if len(d1.Current) != 1 || d1.Current[0].Value != "synth-level-c" || !d1.Current[0].Confirmed {
+		t.Fatalf("case-15 phase1 current = %+v, want one confirmed synth-level-c", d1.Current)
 	}
-	if !hasDropped(d1, "g5-old-typed", DropTombstone) {
-		t.Errorf("G5 phase1 old record not dropped tombstone: %+v", d1.Dropped)
+	if !hasDropped(d1, "case-15-old-typed", DropTombstone) {
+		t.Errorf("case-15 phase1 old record not dropped tombstone: %+v", d1.Dropped)
 	}
-	if !hasClosed(d1, "g5-old-typed", "2026-12-05") {
-		t.Errorf("G5 phase1 closure = %+v, want g5-old-typed -> 2026-12-05", d1.Closed)
+	if !hasClosed(d1, "case-15-old-typed", "2026-12-05") {
+		t.Errorf("case-15 phase1 closure = %+v, want case-15-old-typed -> 2026-12-05", d1.Closed)
 	}
 
 	// Replay: the stored old answer is re-fed with a reworded quote/surface but
 	// the same canonical slot value; the corrected new value is also present.
 	replayRec := Record{
-		ID: "g5-replay-reworded", Slot: slot, Value: "L3", Kind: entry.KindState,
+		ID: "case-15-replay-reworded", Slot: slot, Value: "synth-level-b", Kind: entry.KindState,
 		Evs: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/synth-g5-old", Day: "2026-11-20", N: 8,
+			Source: entry.SrcAssistant, Ref: "chats/synth-case-15-old", Day: "2026-11-20", N: 8,
 			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement,
 			Quote: "synthetic replayed wording with a different surface sentence",
 		}},
 	}
 	newRec := Record{
-		ID: "g5-new-confirmed", Slot: slot, Value: "L4", Kind: entry.KindState,
+		ID: "case-15-new-confirmed", Slot: slot, Value: "synth-level-c", Kind: entry.KindState,
 		Evs: []entry.Evidence{{
-			Source: entry.SrcAssistant, Ref: "chats/synth-g5-correction-line", Day: "2026-12-05", N: 14,
+			Source: entry.SrcAssistant, Ref: "chats/synth-case-15-correction-line", Day: "2026-12-05", N: 14,
 			Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection,
 		}},
 	}
 	in2 := Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{replayRec, newRec}, Corrections: []CorrectionEvent{corr}}
 	d2 := Settle(in2)
 
-	if len(d2.Current) != 1 || d2.Current[0].Value != "L4" {
-		t.Fatalf("G5 replay current = %+v, want only L4", d2.Current)
+	if len(d2.Current) != 1 || d2.Current[0].Value != "synth-level-c" {
+		t.Fatalf("case-15 replay current = %+v, want only synth-level-c", d2.Current)
 	}
-	if !hasDropped(d2, "g5-replay-reworded", DropTombstone) {
-		t.Errorf("G5 replayed old answer must be dropped tombstone: %+v", d2.Dropped)
+	if !hasDropped(d2, "case-15-replay-reworded", DropTombstone) {
+		t.Errorf("case-15 replayed old answer must be dropped tombstone: %+v", d2.Dropped)
 	}
 	for _, dp := range d2.Disputed {
-		if dp.Value == "L3" {
-			t.Errorf("G5 old value L3 must not even be disputed after tombstone: %+v", d2.Disputed)
+		if dp.Value == "synth-level-b" {
+			t.Errorf("case-15 old value synth-level-b must not even be disputed after tombstone: %+v", d2.Disputed)
 		}
 	}
 	// Repeated replay is byte-identical.
 	b1 := mustMarshalDecision(t, d2)
 	b2 := mustMarshalDecision(t, Settle(in2))
 	if !bytes.Equal(b1, b2) {
-		t.Error("G5 repeated settlement produced different decision bytes")
+		t.Error("case-15 repeated settlement produced different decision bytes")
 	}
 }
 
@@ -223,18 +223,18 @@ func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
 		t.Fatalf("bio.birth_year spec = %+v, want single/stable/derive=age", spec)
 	}
 	birth := Record{
-		ID: "g8-birth-year", Slot: "self|bio.birth_year", Value: "1990", Kind: entry.KindState,
+		ID: "case-16-birth-year", Slot: "self|bio.birth_year", Value: "1901", Kind: entry.KindState,
 		Evs: []entry.Evidence{{Source: entry.SrcAbout, Ref: "about/me", Day: "2020-01-01", Who: entry.WhoSelf, Authority: entry.AuthDirectSelfStatement}},
 	}
-	wantAge := map[string]string{"2026-01-01": "36", "2026-12-05": "36", "2027-01-01": "37", "2030-06-01": "40"}
+	wantAge := map[string]string{"2026-01-01": "125", "2026-12-05": "125", "2027-01-01": "126", "2030-06-01": "129"}
 	for asOf, want := range wantAge {
 		d := Settle(Input{Slot: "self|bio.birth_year", AsOf: asOf, Records: []Record{birth}})
-		if len(d.Current) != 1 || d.Current[0].Value != "1990" {
-			t.Fatalf("G8 asOf=%s current = %+v, want the single anchor 1990", asOf, d.Current)
+		if len(d.Current) != 1 || d.Current[0].Value != "1901" {
+			t.Fatalf("case-16 asOf=%s current = %+v, want the single anchor 1901", asOf, d.Current)
 		}
 		got, ok := DeriveValue(spec, birth, asOf)
 		if !ok || got != want {
-			t.Errorf("G8 age at %s = %q,%v want %q", asOf, got, ok, want)
+			t.Errorf("case-16 age at %s = %q,%v want %q", asOf, got, ok, want)
 		}
 	}
 
@@ -242,7 +242,7 @@ func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
 	// not tied to the birth-year attribute name.
 	tenureSpec := SlotSpec{Slot: "career.employer", Cardinality: CardinalitySingle, Derive: DeriveTenure}
 	employer := Record{
-		ID: "g8-employer", Slot: "self|career.employer", Value: "synth-employer", Kind: entry.KindState,
+		ID: "case-16-employer", Slot: "self|career.employer", Value: "synth-employer", Kind: entry.KindState,
 		Vt: &entry.ValidTime{F: "2018-06", P: entry.VTPrecMonth, B: entry.VTBasisStated},
 	}
 	if got, ok := DeriveValue(tenureSpec, employer, "2026-12-05"); !ok || got != "8" {
@@ -259,32 +259,32 @@ func TestGolden_G8_BirthYearAnchorAge(t *testing.T) {
 // an established typed current.
 func TestGolden_G15_RecordingCorrectionStaysASR(t *testing.T) {
 	recEv := entry.Evidence{
-		Source: entry.SrcRecording, Ref: "recordings/synth-g15-rec", Day: "2026-12-05", N: 3,
+		Source: entry.SrcRecording, Ref: "recordings/synth-case-17-rec", Day: "2026-12-05", N: 3,
 		Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection,
-		Quote: "synthetic transcript correction cue: not L3, it is L4",
+		Quote: "synthetic transcript correction statement",
 	}
 	if got := ChannelOf(recEv, entry.UnitMeta{}); got != entry.ChannelASR {
-		t.Fatalf("G15 ChannelOf = %q, want asr (I-9 speech floor)", got)
+		t.Fatalf("case-17 ChannelOf = %q, want asr (I-9 speech floor)", got)
 	}
 	// The settle wrapper must agree with the entry implementation.
 	if got := ChannelOf(recEv, entry.UnitMeta{Kind: "recordings"}); got != entry.ChannelASR {
-		t.Fatalf("G15 meta-kind channel = %q, want asr", got)
+		t.Fatalf("case-17 meta-kind channel = %q, want asr", got)
 	}
 
 	old := Record{
-		ID: "g15-typed-current", Slot: "self|career.level", Value: "L3", Kind: entry.KindState,
-		Evs: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-g15-typed", Day: "2026-10-01", N: 8, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}},
+		ID: "case-17-typed-current", Slot: "self|career.level", Value: "synth-level-b", Kind: entry.KindState,
+		Evs: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-case-17-typed", Day: "2026-10-01", N: 8, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}},
 	}
 	chal := Record{
-		ID: "g15-rec-correction", Slot: "self|career.level", Value: "L4", Kind: entry.KindState,
+		ID: "case-17-rec-correction", Slot: "self|career.level", Value: "synth-level-c", Kind: entry.KindState,
 		Evs: []entry.Evidence{recEv},
 	}
 	d := Settle(Input{Slot: "self|career.level", AsOf: "2026-12-05", Records: []Record{old, chal}})
-	if len(d.Current) != 1 || d.Current[0].Value != "L3" {
-		t.Fatalf("G15 current = %+v, want L3 unchanged", d.Current)
+	if len(d.Current) != 1 || d.Current[0].Value != "synth-level-b" {
+		t.Fatalf("case-17 current = %+v, want synth-level-b unchanged", d.Current)
 	}
-	if len(d.Disputed) != 1 || d.Disputed[0].Value != "L4" || d.Disputed[0].Channel != entry.ChannelASR {
-		t.Fatalf("G15 disputed = %+v, want L4/asr", d.Disputed)
+	if len(d.Disputed) != 1 || d.Disputed[0].Value != "synth-level-c" || d.Disputed[0].Channel != entry.ChannelASR {
+		t.Fatalf("case-17 disputed = %+v, want synth-level-c/asr", d.Disputed)
 	}
 }
 
@@ -300,14 +300,14 @@ func TestGolden_G17_PropertySingleWeakEvidence(t *testing.T) {
 		ev    entry.Evidence
 		meta  entry.UnitMeta
 	}{
-		{"c3_recording_self", "synth-g17-asr", entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/synth-g17", Day: "2026-12-01", N: 2, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}, entry.UnitMeta{}},
-		{"c3_recording_correction_authority", "synth-g17-asr-corr", entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/synth-g17-corr", Day: "2026-12-01", N: 3, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection}, entry.UnitMeta{}},
-		{"c3_transcribed_chat_voice", "synth-g17-voice", entry.Evidence{Source: entry.SrcChat, Ref: "chats/synth-g17-voice", Day: "2026-12-01", N: 4, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}, entry.UnitMeta{Transcribed: true}},
-		{"c3_single_uncertain", "synth-g17-unc", entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/synth-g17-unc", Day: "2026-12-01", N: 5, Who: entry.WhoSelf, Role: "user", Unc: true}, entry.UnitMeta{}},
-		{"c4_reported_other", "synth-g17-reported", entry.Evidence{Source: entry.SrcChat, Ref: "chats/synth-g17-group", Day: "2026-12-01", N: 6, Who: "person:synth-other", Role: "other", Reported: true, Authority: entry.AuthReportedByOther}, entry.UnitMeta{Kind: "group"}},
-		{"c4_assistant_inferred", "synth-g17-assistant", entry.Evidence{Source: entry.SrcAssistant, Ref: "chats/persona-synth-g17-ai", Day: "2026-12-01", N: 7, Role: "assistant", Authority: entry.AuthAIInferred}, entry.UnitMeta{}},
-		{"c4_topic_page", "synth-g17-topic", entry.Evidence{Source: entry.SrcKB, Ref: "topics/synth-g17-topic", Day: "2026-12-01", N: 1}, entry.UnitMeta{}},
-		{"c4_scheduled_session", "synth-g17-cron", entry.Evidence{Source: entry.SrcAssistant, Ref: "chats/persona-synth-g17-cron", Day: "2026-12-01", N: 8, Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionScheduled, Authority: entry.AuthDirectSelfStatement}, entry.UnitMeta{}},
+		{"c3_recording_self", "synth-case-18-asr", entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/synth-case-18", Day: "2026-12-01", N: 2, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}, entry.UnitMeta{}},
+		{"c3_recording_correction_authority", "synth-case-18-asr-corr", entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/synth-case-18-corr", Day: "2026-12-01", N: 3, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfCorrection}, entry.UnitMeta{}},
+		{"c3_transcribed_chat_voice", "synth-case-18-voice", entry.Evidence{Source: entry.SrcChat, Ref: "chats/synth-case-18-voice", Day: "2026-12-01", N: 4, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}, entry.UnitMeta{Transcribed: true}},
+		{"c3_single_uncertain", "synth-case-18-unc", entry.Evidence{Source: entry.SrcRecording, Ref: "recordings/synth-case-18-unc", Day: "2026-12-01", N: 5, Who: entry.WhoSelf, Role: "user", Unc: true}, entry.UnitMeta{}},
+		{"c4_reported_other", "synth-case-18-reported", entry.Evidence{Source: entry.SrcChat, Ref: "chats/synth-case-18-group", Day: "2026-12-01", N: 6, Who: "person:synth-other", Role: "other", Reported: true, Authority: entry.AuthReportedByOther}, entry.UnitMeta{Kind: "group"}},
+		{"c4_assistant_inferred", "synth-case-18-assistant", entry.Evidence{Source: entry.SrcAssistant, Ref: "chats/persona-synth-case-18-ai", Day: "2026-12-01", N: 7, Role: "assistant", Authority: entry.AuthAIInferred}, entry.UnitMeta{}},
+		{"c4_topic_page", "synth-case-18-topic", entry.Evidence{Source: entry.SrcKB, Ref: "topics/synth-case-18-topic", Day: "2026-12-01", N: 1}, entry.UnitMeta{}},
+		{"c4_scheduled_session", "synth-case-18-cron", entry.Evidence{Source: entry.SrcAssistant, Ref: "chats/persona-synth-case-18-cron", Day: "2026-12-01", N: 8, Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionScheduled, Authority: entry.AuthDirectSelfStatement}, entry.UnitMeta{}},
 	}
 
 	if len(CoreSlots) != 15 {
@@ -317,13 +317,13 @@ func TestGolden_G17_PropertySingleWeakEvidence(t *testing.T) {
 		spec := spec
 		slot := "self|" + spec.Slot
 		seed := Record{
-			ID: "g17-seed-" + spec.Slot, Slot: slot, Value: "synth-seed-value", Kind: entry.KindState,
-			Evs: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-g17-seed", Day: "2026-09-01", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}},
+			ID: "case-18-seed-" + spec.Slot, Slot: slot, Value: "synth-seed-value", Kind: entry.KindState,
+			Evs: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-case-18-seed", Day: "2026-09-01", N: 1, Who: entry.WhoSelf, Role: "user", Authority: entry.AuthDirectSelfStatement}},
 		}
 		for _, v := range variants {
 			v := v
 			t.Run(spec.Slot+"/"+v.name, func(t *testing.T) {
-				chal := Record{ID: "g17-chal-" + v.name, Slot: slot, Value: v.value, Kind: entry.KindState, Meta: v.meta, Evs: []entry.Evidence{v.ev}}
+				chal := Record{ID: "case-18-chal-" + v.name, Slot: slot, Value: v.value, Kind: entry.KindState, Meta: v.meta, Evs: []entry.Evidence{v.ev}}
 				d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{seed, chal}})
 
 				seedConfirmed := false
@@ -357,7 +357,7 @@ func TestGolden_G17_PropertySingleWeakEvidence(t *testing.T) {
 // table change stays deterministic with no model call (the package imports no
 // model/clock/IO core dependency; see TestPackagePurity).
 func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "g18_replay.json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "replay_window.json"))
 	if err != nil {
 		t.Fatalf("read g18 fixture: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		b := mustMarshalDecision(t, Settle(in))
 		if !bytes.Equal(b, b1) {
-			t.Fatalf("G18 repeat %d decision bytes differ", i+1)
+			t.Fatalf("case-24 repeat %d decision bytes differ", i+1)
 		}
 	}
 
@@ -385,7 +385,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b := mustMarshalDecision(t, Settle(inRT)); !bytes.Equal(b, b1) {
-		t.Error("G18 JSON round-trip input produced different decision bytes")
+		t.Error("case-24 JSON round-trip input produced different decision bytes")
 	}
 
 	// Rule-table change that does not touch adjudication (self-card projection
@@ -393,7 +393,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	inRuleProjection := in
 	inRuleProjection.Spec = SlotSpec{Slot: in.Slot, Cardinality: CardinalitySingle, Stability: StabilityVolatile, ProjectToSelfCard: false}
 	if b := mustMarshalDecision(t, Settle(inRuleProjection)); !bytes.Equal(b, b1) {
-		t.Error("G18 projection-flag rule change altered settlement decision bytes")
+		t.Error("case-24 projection-flag rule change altered settlement decision bytes")
 	}
 
 	// A real adjudication rule change (single → multi cardinality) replays the
@@ -404,7 +404,7 @@ func TestGolden_G18_IdempotentReplayZeroModel(t *testing.T) {
 	dCard1 := Settle(inRuleCard)
 	bCard1 := mustMarshalDecision(t, dCard1)
 	if bCard2 := mustMarshalDecision(t, Settle(inRuleCard)); !bytes.Equal(bCard1, bCard2) {
-		t.Error("G18 cardinality rule variant not idempotent")
+		t.Error("case-24 cardinality rule variant not idempotent")
 	}
 	if len(dCard1.Current) < len(d1.Current) {
 		t.Fatalf("multi variant should coexist at least as many values: single=%d multi=%d", len(d1.Current), len(dCard1.Current))

@@ -107,7 +107,7 @@ func (h *hub) TodoDecisions(context.Context, string) ([]hubapi.Decision, error) 
 }
 
 func (h *hub) AboutMe(context.Context) (string, error) {
-	return "I work on project-x.\nI prefer short answers.", nil
+	return "I work on project-x.\nPlot B gets the afternoon sun.", nil
 }
 
 func (h *hub) Memories(context.Context, bool) ([]hubapi.MemoryFile, error) {
@@ -360,7 +360,7 @@ func TestUserSessionNotTheUsersWords(t *testing.T) {
 		items: []hubapi.Item{
 			{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "部署验证：请只回复 OK，不要调用任何工具。"},
 			{Seq: 2, At: at(3, 10), Kind: hubapi.KindUser, Text: "（占位主管经主对话转）把占位服务升级到最新"},
-			{Seq: 3, At: at(3, 11), Kind: hubapi.KindUser, Text: "<pasted_content id=\"p1\">用简体中文，直接做，不进计划模式。</pasted_content id=\"p1\">"},
+			{Seq: 3, At: at(3, 11), Kind: hubapi.KindUser, Text: "<pasted_content id=\"p1\">用粗盐腌，直接晒，不进冷库。</pasted_content id=\"p1\">"},
 			{Seq: 4, At: at(3, 11), Kind: hubapi.KindUser, Text: "照这个做 <pasted_content id=\"p2\">占位材料</pasted_content id=\"p2\">"},
 		},
 	}
@@ -631,9 +631,9 @@ func TestSeenSessionDiagnosticsAndCrossDayFoldCache(t *testing.T) {
 				Truncated: true,
 				Pages:     500,
 				Items: []hubapi.Item{
-					{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "我最近在复盘自己的管理视角和长期决策框架，想把核心原则梳理清楚。"},
-					{Seq: 2, At: at(3, 10), Kind: hubapi.KindAgent, Text: "我们可以按决策原则与边界分开整理。"},
-					{Seq: 3, At: at(4, 9), Kind: hubapi.KindUser, Text: "对我来说原则要能追溯到一手证据，不要凭空归纳，也不要把一次性事件当长期性格。"},
+					{Seq: 1, At: at(3, 9), Kind: hubapi.KindUser, Text: "我最近在整理阳台花园的种植记录和换盆时间表，想把每盆情况理清楚。"},
+					{Seq: 2, At: at(3, 10), Kind: hubapi.KindAgent, Text: "我们可以按花草种类与盆的大小分开整理。"},
+					{Seq: 3, At: at(4, 9), Kind: hubapi.KindUser, Text: "对我来说记录要能对上每一次浇水，不要凭空补写，也不要把一次换盆当成每年都换。"},
 				},
 			},
 			"m1/s-empty": {Items: nil},
@@ -757,7 +757,7 @@ func TestCountGetMinutesRecapMetaAndExcludesProjects(t *testing.T) {
 		"people/person-1": {
 			Kind:    "people",
 			ID:      "person-1",
-			Meta:    json.RawMessage(`{"id":"person-1","aliases":["Alex"]}`),
+			Meta:    json.RawMessage(`{"id":"person-1","aliases":["Kappa"]}`),
 			Summary: "Person summary read during speaker lookup",
 		},
 	}}

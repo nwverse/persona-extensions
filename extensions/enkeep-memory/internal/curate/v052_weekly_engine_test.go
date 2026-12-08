@@ -661,8 +661,8 @@ func TestMergeClassesDeltaSkipAndParallel(t *testing.T) {
 	// p00..p03 merge into 1 class each; p04..p07 remain 2 distinct classes each (so Run 2 exercises MergeGroupSigs on them!).
 	for p := 0; p < 8; p++ {
 		person := fmt.Sprintf("person:p%02d", p)
-		seedStableClass(st.S, fmt.Sprintf("e-mp%02d-1", p), entry.People, "collab", person, fmt.Sprintf("person-%02d prefers concise updates (v1)", p))
-		seedStableClass(st.S, fmt.Sprintf("e-mp%02d-2", p), entry.People, "collab", person, fmt.Sprintf("person-%02d prefers short updates (v2)", p))
+		seedStableClass(st.S, fmt.Sprintf("e-mp%02d-1", p), entry.People, "collab", person, fmt.Sprintf("person-%02d prefers pear jam (v1)", p))
+		seedStableClass(st.S, fmt.Sprintf("e-mp%02d-2", p), entry.People, "collab", person, fmt.Sprintf("person-%02d prefers plum jam (v2)", p))
 	}
 	// Also 2 active Tools groups (packed into 1 batch) to verify non-People MergeGroupSigs skipping too.
 	seedStableClass(st.S, "e-tg-1", entry.Tools, "git", "", "prefer rebase on feature branches")
@@ -752,7 +752,7 @@ func TestMergeClassesDeltaSkipAndParallel(t *testing.T) {
 	// Mutate ONLY person:p04 (update text + timestamp) -> Run 3 MUST call model ONLY for person:p04 (1 call).
 	c.St.Lock()
 	e := c.St.MutateEntry("e-mp04-1")
-	e.Text = "person-04 prefers structured weekly summaries (updated)"
+	e.Text = "person-04 prefers apricot jam with walnut bits (updated)"
 	e.Updated = "2026-11-16T00:00:00Z"
 	_ = c.St.Save()
 	c.St.Unlock()

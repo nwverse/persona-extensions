@@ -263,7 +263,7 @@ func personOf(u *Unit, k *known, name string) string {
 		return "person:" + hit[0]
 	}
 	if len(hit) == 0 {
-		// Called by the given name only ("小明" for "王小明", "Avery" for "Avery Lin"): one member of
+		// Called by the given name only ("小明" for "王小明", "Quasar" for "Quasar Mockel"): one member of
 		// the unit, else one person on the intersection list; never looked for among everyone the knowledge base
 		// has, where given names repeat.
 		switch id, n := byGivenName(u.Meta.People, k, name); {
