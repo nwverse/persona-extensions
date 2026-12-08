@@ -893,43 +893,59 @@ class RealBackend:
         asyncio.run(until_stopped())
 
     def send(self, chat, text, root, mentions=(), reply_in_thread=True):
-        # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting
-        # and the caller does not request an in-chat quoted reply (root set with reply_in_thread=False).
+        # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting,
+        # the caller does not request an in-chat quoted reply (root set with reply_in_thread=False), and the message
+        # is not opening a new topic in a topic-mode group (which requires PutMessageRequest.isThreadGroupTopic=True).
         blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
-        if not has_rich and (not root or reply_in_thread):
-            return self._client.send_msg(text, chat, root_id=root)
+        topic_chat = None
+
+        def is_topic_chat():
+            nonlocal topic_chat
+            if topic_chat is None:
+                topic_chat = bool(self._client.is_thread_chat(chat))
+            return topic_chat
+
+        if not has_rich and ((not root and not is_topic_chat()) or (root and reply_in_thread)):
+            msg_id = self._client.send_msg(text, chat, root_id=root)
+            if msg_id and str(msg_id).startswith("-"):
+                raise SendRejectedError(code=None, message="", status=None)
+            return msg_id
         from larkx.proto import builders, ids
         from larkx.proto import lark_all_pb2 as L
         from larkx.proto import proto_pb2 as P
         from larkx.proto.ids import generate_long_request_id
-        def decode_error_hint(raw):
+
+        def decode_error_hint(raw, *, packet_payload=False):
             if not raw:
                 return "empty"
             out = []
-            try:
-                text_raw = raw[:240].decode("utf-8", "ignore").strip()
-                if text_raw.startswith("{"):
-                    out.append("body=%s" % text_raw.replace("\n", " ")[:160])
-            except Exception:
-                pass
-            try:
-                pkt = P.Packet()
-                pkt.ParseFromString(raw)
-                out.append("pkt_status=%d" % pkt.status)
-                for blob in (pkt.payload, raw):
-                    if not blob:
-                        continue
-                    err = L.errors.LarkError()
-                    err.ParseFromString(blob)
-                    if err.code or err.message or err.userErrMessage:
-                        out.append("err_code=%d err_type=%d err_msg=%s" % (
-                            err.code, err.type, (err.message or err.userErrMessage)[:120].replace("\n", " "),
-                        ))
-                        break
-            except Exception:
-                pass
-            if len(out) <= 1:
-                out.append("len=%d head=%s" % (len(raw), raw[:24].hex()))
+            pkt_status = None
+            payload = raw
+            if not packet_payload and not raw.lstrip().startswith(b"{"):
+                try:
+                    pkt = P.Packet()
+                    pkt.ParseFromString(raw)
+                    pkt_status = pkt.status
+                    out.append("pkt_status=%d" % pkt.status)
+                    if pkt.payload:
+                        payload = pkt.payload
+                except Exception:
+                    pass
+            if pkt_status in (None, 0) and not packet_payload and not raw.lstrip().startswith(b"{"):
+                if pkt_status is None:
+                    err_code, err_msg = _extract_rejected_error(raw, L, P)
+                else:
+                    err_code, err_msg = None, ""
+            else:
+                err_code, err_msg = _extract_rejected_error(
+                    payload, L, P, packet_payload=(packet_payload or pkt_status not in (None, 0)),
+                )
+            if err_code is not None:
+                out.append("err_code=%d" % err_code)
+            if err_msg:
+                out.append("err_msg=%s" % err_msg)
+            if not out or (len(out) == 1 and out[0].startswith("pkt_status=")):
+                out.append("len=%d" % len(raw))
             return " ".join(out)
 
         def build_and_post(msg_type, use_blocks=None, use_inner=None):
@@ -946,8 +962,11 @@ class RealBackend:
                 # In Feishu's PutMessageRequest protocol, both thread replies and in-chat quoted replies carry rootId
                 # and parentId; omitting isReplyInThread keeps the reply in the main chat stream quoting the target
                 # message, while topic groups reject isReplyInThread altogether ("replyInThread not support chat").
-                if reply_in_thread and not self._client.is_thread_chat(chat):
+                if reply_in_thread and not is_topic_chat():
                     req.isReplyInThread = True
+            elif is_topic_chat():
+                # Starting a new topic in a topic-mode group requires isThreadGroupTopic=True on PutMessageRequest.
+                req.isThreadGroupTopic = True
             if msg_type == 2:
                 tags = _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids)
             else:
@@ -958,43 +977,58 @@ class RealBackend:
                 resp = getattr(e, "response", None)
                 if resp is not None:
                     code = getattr(resp, "status_code", -1)
-                    hint = decode_error_hint(getattr(resp, "content", b""))
+                    raw = getattr(resp, "content", b"")
+                    hint = decode_error_hint(raw)
                     # Only explicit 4xx gateway rejections prove nothing was delivered; 5xx errors may have
                     # already delivered the message and must never trigger fallback retries with new cids.
-                    return None, code, (400 <= code < 500), tags, hint
+                    rejected = 400 <= code < 500
+                    err_code, err_msg = _extract_rejected_error(raw, L, P) if rejected else (None, "")
+                    return None, code, rejected, tags, hint, err_code, err_msg
                 raise
             pkt = P.Packet()
             pkt.ParseFromString(content)
+            if pkt.status != 0:
+                hint = decode_error_hint(content)
+                err_code, err_msg = _extract_rejected_error(pkt.payload, L, P, packet_payload=True)
+                return None, pkt.status, True, tags, hint, err_code, err_msg
             msg_id = builders.decode_put_message_response(content)
             neg_id = bool(msg_id) and str(msg_id).startswith("-")
             if neg_id:
                 msg_id = None
-            hint = decode_error_hint(content) if not msg_id else ""
-            return msg_id, pkt.status, (pkt.status != 0 or neg_id), tags, hint
+            if msg_id:
+                return msg_id, pkt.status, False, tags, "", None, ""
+            hint = decode_error_hint(content)
+            return None, pkt.status, neg_id, tags, hint, None, ""
 
         msg_type = 2 if has_markdown else 4
-        msg_id, status, rejected, tags, hint = build_and_post(msg_type, blocks, inner_text)
+        msg_id, status, rejected, tags, hint, err_code, err_msg = build_and_post(msg_type, blocks, inner_text)
         if msg_id:
             return msg_id
         print("larkx: send rejected: type=%d status=%s tags=%s %s" % (msg_type, status, tags, hint), file=sys.stderr, flush=True)
+        if not rejected:
+            return None
         # If Feishu explicitly rejected the POST MARKDOWN(49) payload, nothing was delivered:
         # 1) try inline-styled TEXT (type=4 with bold/italic/bold_italic/strike/inline-code/links/@mentions),
-        # 2) finally plain TEXT (preserving @mentions and reply_in_thread placement).
-        if has_markdown and rejected:
+        # 2) finally plain TEXT (preserving @mentions, reply_in_thread, and topic-group placement).
+        if has_markdown:
             inline_blocks = _flatten_to_inline_blocks(blocks)
-            fb_id, fb_status, fb_rejected, fb_tags, fb_hint = build_and_post(4, inline_blocks, inner_text)
+            fb_id, fb_status, fb_rejected, fb_tags, fb_hint, fb_code, fb_msg = build_and_post(4, inline_blocks, inner_text)
             if fb_id:
                 return fb_id
             print("larkx: inline fallback rejected: type=4 status=%s tags=%s %s" % (fb_status, fb_tags, fb_hint), file=sys.stderr, flush=True)
-            if fb_rejected:
-                if not mentions and (not root or reply_in_thread):
-                    return self._client.send_msg(text, chat, root_id=root)
-                plain_blocks = [("line", mention_parts(text, mentions) if mentions else [("text", text)])]
-                p_id, p_status, _, p_tags, p_hint = build_and_post(4, plain_blocks, text)
-                if not p_id:
-                    print("larkx: plain fallback rejected: type=4 status=%s tags=%s %s" % (p_status, p_tags, p_hint), file=sys.stderr, flush=True)
+            if not fb_rejected:
+                return None
+            plain_blocks = [("line", mention_parts(text, mentions) if mentions else [("text", text)])]
+            p_id, p_status, p_rejected, p_tags, p_hint, p_code, p_msg = build_and_post(4, plain_blocks, text)
+            if p_id:
                 return p_id
-        return msg_id
+            print("larkx: plain fallback rejected: type=4 status=%s tags=%s %s" % (p_status, p_tags, p_hint), file=sys.stderr, flush=True)
+            if not p_rejected:
+                return None
+            final_code = p_code if p_code is not None else (fb_code if fb_code is not None else err_code)
+            final_msg = p_msg or fb_msg or err_msg
+            raise SendRejectedError(code=final_code, message=final_msg, status=p_status)
+        raise SendRejectedError(code=err_code, message=err_msg, status=status)
 
 
     def react(self, msg_id, key):
@@ -1173,9 +1207,11 @@ class RealBackend:
 
     def send_media(self, chat, uploaded, root):
         """Sends one uploaded picture (IMAGE) or file (FILE) as its own message: its id, or None when Feishu's answer
-        does not prove it went out. root answers in that topic, as send does."""
+        does not prove it went out. Raises SendRejectedError when Feishu explicitly rejects the send before delivery.
+        root answers in that topic, as send does."""
         from larkx.proto import builders, ids
         from larkx.proto import lark_all_pb2 as L
+        from larkx.proto import proto_pb2 as P
         req = L.messages.PutMessageRequest()
         req.chatId = str(chat)
         req.cid = ids.generate_request_cid()
@@ -1185,6 +1221,8 @@ class RealBackend:
             req.rootId = req.parentId = str(root)
             if not self._client.is_thread_chat(chat):
                 req.isReplyInThread = True
+        elif self._client.is_thread_chat(chat):
+            req.isThreadGroupTopic = True
         if uploaded["kind"] == "image":
             req.type = MESSAGE_IMAGE
             # The web client sends the uploaded key as cryptoToken too; an image message without it is refused.
@@ -1196,10 +1234,27 @@ class RealBackend:
             req.content.fileSize = int(uploaded["size"])
             if uploaded.get("mime"):
                 req.content.fileMime = str(uploaded["mime"])
-        content = self._client._gateway_post(builders.wrap_packet(5, req, ids.generate_long_request_id()))
+        try:
+            content = self._client._gateway_post(builders.wrap_packet(5, req, ids.generate_long_request_id()))
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            if resp is not None:
+                code = getattr(resp, "status_code", -1)
+                if 400 <= code < 500:
+                    err_code, err_msg = _extract_rejected_error(getattr(resp, "content", b""), L, P)
+                    raise SendRejectedError(code=err_code, message=err_msg, status=code) from e
+                return None
+            raise
+        pkt = P.Packet()
+        pkt.ParseFromString(content)
+        if pkt.status != 0:
+            err_code, err_msg = _extract_rejected_error(pkt.payload, L, P, packet_payload=True)
+            raise SendRejectedError(code=err_code, message=err_msg, status=pkt.status)
         msg_id = builders.decode_put_message_response(content)
         # A refused message comes back with a negative id such as -1, and is not in the chat.
-        return msg_id if msg_id and not str(msg_id).startswith("-") else None
+        if msg_id and str(msg_id).startswith("-"):
+            raise SendRejectedError(code=None, message="", status=pkt.status)
+        return msg_id or None
 
     def _upload_image(self, item):
         from larkx.proto import lark_all_pb2 as L
@@ -1255,6 +1310,82 @@ class RealBackend:
 
 class UploadError(RuntimeError):
     """A picture or file did not upload: nothing carrying it was sent."""
+
+
+def _safe_error_text(value):
+    """Compact, single-line printable gateway error message capped for logs and user-facing errors."""
+    if not isinstance(value, str) or not value:
+        return ""
+    cleaned = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in value)
+    return " ".join(cleaned.split())[:120]
+
+
+def _extract_rejected_error(raw, L, P, *, packet_payload=False):
+    """Extract sanitized (err_code, err_msg) from an explicit Feishu gateway rejection payload."""
+    if not raw:
+        return None, ""
+    stripped = raw.lstrip()
+    if stripped.startswith(b"{"):
+        try:
+            data = json.loads(stripped.decode("utf-8"))
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            raw_code = data.get("code")
+            code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
+            raw_msg = data.get("msg") or data.get("message") or ""
+            msg = _safe_error_text(raw_msg) if isinstance(raw_msg, str) else ""
+            if code is not None or msg:
+                return code, msg
+        return None, ""
+    blobs = []
+    if packet_payload:
+        blobs.append(raw)
+    else:
+        pkt_payload = b""
+        pkt_status = 0
+        try:
+            pkt = P.Packet()
+            pkt.ParseFromString(raw)
+            pkt_payload = pkt.payload
+            pkt_status = pkt.status
+        except Exception:
+            pass
+        if pkt_payload:
+            blobs.append(pkt_payload)
+        elif not pkt_status:
+            blobs.append(raw)
+    for blob in blobs:
+        if not blob:
+            continue
+        try:
+            err = L.errors.LarkError()
+            err.ParseFromString(blob)
+            if err.code or err.message or err.userErrMessage:
+                code = err.code if err.code else None
+                msg = _safe_error_text(err.message or err.userErrMessage)
+                if code is not None or msg:
+                    return code, msg
+        except Exception:
+            continue
+    return None, ""
+
+
+class SendRejectedError(RuntimeError):
+    """Feishu explicitly rejected the send (HTTP 4xx, non-zero Packet.status, or negative message id); nothing went out."""
+
+    def __init__(self, code=None, message="", status=None):
+        self.code = code
+        self.err_msg = _safe_error_text(message)
+        self.status = status
+        parts = []
+        if code is not None and code != 0:
+            parts.append("code=%s" % code)
+        elif status is not None and status != 0:
+            parts.append("status=%s" % status)
+        if self.err_msg:
+            parts.append(self.err_msg)
+        super().__init__("，".join(parts) if parts else "网关拒收")
 
 
 # PutMessageRequest.type for a picture and a file; CreateFileUploadRequest.fileType for a message attachment.

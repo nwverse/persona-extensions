@@ -792,6 +792,7 @@ type memprofFullReport struct {
 	Prod        *memprofProdReport    `json:"prod,omitempty"`
 	Daily       *memprofDailyReport   `json:"daily,omitempty"`
 	Offline     *memprofOfflineReport `json:"offline,omitempty"`
+	Claims      *memprofClaimsReport  `json:"claims,omitempty"`
 }
 
 func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, writePprof bool) (*memprofProdReport, error) {
@@ -863,7 +864,7 @@ func runMemprofProd(stateDir, promoteMode, outDir string, applyServeGuard, write
 	// Stage 4: build extras + CompileResident (16K).
 	var extras []memsrc.Extra
 	if ov != nil {
-		extras = overview.Exits(ov)
+		extras = overview.ExitsWithState(overview.ExitStateFor(proj, false), ov)
 	}
 	asOfDay := latestActiveDay(proj)
 	var carrier memsrc.Extra
@@ -1277,7 +1278,7 @@ func runMemprofDaily(stateDir, promoteMode, outDir string, applyServeGuard, writ
 
 	var extras []memsrc.Extra
 	if ov != nil {
-		extras = overview.Exits(ov)
+		extras = overview.ExitsWithState(overview.ExitStateFor(proj, false), ov)
 	}
 	var carrier memsrc.Extra
 	if led != nil {
@@ -1636,7 +1637,7 @@ func containsStr(xs []string, s string) bool {
 func memprofCmd(args []string) error {
 	fs := flag.NewFlagSet("memprof", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "", "path to a read-only copy of a snapshot state directory (required)")
-	mode := fs.String("mode", "prod", "profiling mode: prod | daily | offline | both | all")
+	mode := fs.String("mode", "prod", "profiling mode: prod | daily | offline | both | all | claims")
 	memguardMode := fs.String("memguard", "auto", "memguard policy: auto (serve for prod, offline for offline) | serve | offline | none")
 	casesPath := fs.String("cases", "", "path to collab.json (required for -mode offline or both)")
 	budgetsSpec := fs.String("budgets", "4096,16384", "budgets for offline profiling")
@@ -1655,8 +1656,8 @@ func memprofCmd(args []string) error {
 		return errors.New("-state-dir is required (use a temporary copy of the snapshot directory)")
 	}
 	m := strings.ToLower(strings.TrimSpace(*mode))
-	if m != "prod" && m != "daily" && m != "offline" && m != "both" && m != "all" {
-		return fmt.Errorf("invalid -mode %q (want prod, daily, offline, both, or all)", *mode)
+	if m != "prod" && m != "daily" && m != "offline" && m != "both" && m != "all" && m != "claims" {
+		return fmt.Errorf("invalid -mode %q (want prod, daily, offline, both, all, or claims)", *mode)
 	}
 	if (m == "offline" || m == "both" || m == "all") && strings.TrimSpace(*casesPath) == "" {
 		return errors.New("-cases is required when -mode is offline, both, or all")
@@ -1705,6 +1706,14 @@ func memprofCmd(args []string) error {
 			return err
 		}
 		rep.Offline = or
+	}
+	if m == "claims" {
+		applyServe := *memguardMode == "auto" || *memguardMode == "serve"
+		cr, err := runMemprofClaims(*stateDir, applyServe)
+		if err != nil {
+			return err
+		}
+		rep.Claims = cr
 	}
 
 	md := formatMemprofMarkdown(rep, *label)
@@ -1830,6 +1839,19 @@ func formatMemprofMarkdown(rep memprofFullReport, label string) string {
 				fmt.Fprintf(&b, "| `%s` | %.2f | %d | %.2f |\n", f.Function, f.InUseMiB, f.InUseObjects, f.AllocMiB)
 			}
 		}
+	}
+
+	if c := rep.Claims; c != nil {
+		fmt.Fprintf(&b, "\n## Per-group claims memory profile (read-only)\n\n")
+		fmt.Fprintf(&b, "- entries scanned: %d (existing claims: %d, legacy frozen for estimate: %d, refused: %d)\n",
+			c.EntriesScanned, c.ExistingClaims, c.FrozenForEst, c.FreezeRefused)
+		fmt.Fprintf(&b, "- totals: groups=%d (max/entry=%d), coords=%d, units=%d, sightings=%d\n",
+			c.TotalGroups, c.MaxGroupsEntry, c.TotalCoords, c.TotalUnits, c.TotalSightings)
+		fmt.Fprintf(&b, "- footprint: JSON **%.2f MiB** (%d B), live HeapAlloc delta **%.2f MiB** (%d B), HeapInuse delta **%.2f MiB**, within 15 MiB budget: **%v**\n",
+			c.ClaimsJSONMiB, c.ClaimsJSONBytes, c.HeapDeltaMiB, c.HeapDeltaBytes, c.InuseDeltaMiB, c.Within15MiB)
+		fmt.Fprintf(&b, "- event archive: active=%d B, segments=%d (gz=%d B, raw=%d B), span=`%s`..`%s`\n",
+			c.EventArchive.ActiveBytes, c.EventArchive.ArchiveSegments, c.EventArchive.ArchiveGzBytes, c.EventArchive.ArchiveRawBytes,
+			c.EventArchive.OldestAt, c.EventArchive.NewestAt)
 	}
 	return b.String()
 }

@@ -70,7 +70,7 @@ func hardevalStanding(args []string) error {
 		bundle := buildHeV05DayBundle(st, ov, heFilter{}, "", asOfDay, v05)
 		extras = bundle.extras
 	} else if ov != nil {
-		extras = overview.Exits(ov)
+		extras = overview.ExitsWithState(overview.ExitStateFor(st, false), ov)
 	}
 	var standing []memsrc.Entry
 	after := ""

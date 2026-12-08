@@ -1,5 +1,29 @@
 # enkeep-memory changelog
 
+## 0.7.16
+
+- **Read-only exit audit (`enkeep-memory exit-audit`).**
+  - Audit every exit line against the applicability readings through `settle.ReadEntryClaims` / `settle.ReadClaimsMembers` and `settle.MatchClaims`, reading entries with members by the claims contract and listing apart where the exits read them differently today; count dangling references, expired lines, dropped conditions and unchecked lines; measure the per-turn set against its room.
+  - Replay the user-grade applicability corrections still in force (after revocations and later opposite answers) by dimension, with probes for a bare system and for "everywhere", and report regressions with no model call.
+  - Add a read-only export `Preview` returning the files a compile would write with each line's entry id; compile output is unchanged.
+  - Assemble the per-turn extras for `exit-gate`, `exit-audit` and the review bundle through one shared offline function; take line-formatting counts as the shared formatter's `AuditStats`.
+  - Nothing in the state directory is written; no setting, prompt version or ruleset version changes.
+
+## 0.7.15
+
+- **Unified exit-line formatting behind an internal switch (default off).**
+  - Add the shared `internal/exitline` package assembling exit lines with fixed part ordering (optional prefix, body, protected clauses for applicability conditions/poles/exceptions/notes/unverified markers, and citation tail strictly last), emitting citation tails only for `unstated` place reach (suppressed when evidenced in the current session), never truncating body/condition/exception clauses under byte budgets, and merging same-body entries strictly within the same routing lane using one shared identity comparator.
+  - Keep default online behavior byte-for-byte unchanged (`UnifiedLine: false`); when enabled, upstream carriers (`internal/ledger`, `internal/overview`, `internal/portrait`) emit raw fields (including structured poles on `entry.ResidentLedgerItem` and overview-supplied prefixes/clauses on `memsrc.Extra`) so only the final exit layer formats each line once, while standalone formatters call `internal/exitline` directly.
+  - Route all overview exit state passing through a single rule (`overview.ExitStateFor`), delegate applicability readings to `settle.ReadEntryClaims` / `settle.ReadClaimsMembers` using `entry.ClaimBirthChannel`, map all unified drop/hide reasons onto canonical `entry.ExitReason*` constants, and cover every `entry.ExitReason*` constant with bilingual labels in `l10n.exitReasonLabel`.
+
+## 0.7.14
+
+- **Per-group claims write, forget, history-era purge, and rollback recovery.**
+  - Write per-sighting grouped applicability claims (`Entry.Claims`) on `Observe`, `Merge`, seeds, confirmation proposals, and live-delta drain while keeping existing exit, recall, and retirement readers unchanged; keep `Entry.Count` monotonically non-decreasing across source forgetting, evidence trimming, migration, and history-era purging (except member-backed `Behavior` `Class` entries).
+  - Enforce the authoritative day re-read forget-then-insert contract across hot and cold entries with multi-part partial-refusal and mid-unit model-unavailable rollback (`ClaimsReread`, `ClaimsRereadBackups`), and align seed direct-user standing in `internal/settle/applicability_claims.go`.
+  - Track monotonic live-delta epoch watermarks (`ForgetEpoch`, `ForgottenSources`, `AuthoritativeReadEpochs`) with two-phase quiescent cleanup so concurrent `RunFast` passes never block behind cold-tier re-tiering and pure hot-state writes never re-tier or mix loaded cold tiers.
+  - Add `claims-written.marker`-gated startup rollback recovery from event logs, `history-purge` guards for pending live-delta and active reread backups, `Entry.Claims` string interning, and `memprof -mode claims` for offline heap measurement.
+
 ## 0.7.13
 
 - Fix a data race between config hot-reload and concurrent readers.

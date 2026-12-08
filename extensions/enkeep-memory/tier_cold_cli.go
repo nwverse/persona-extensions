@@ -339,7 +339,7 @@ func tierColdExits(dir, promoteMode string) (map[string]string, error) {
 
 	var extras []memsrc.Extra
 	if ov != nil {
-		extras = overview.Exits(ov)
+		extras = overview.ExitsWithState(overview.ExitStateFor(proj, false), ov)
 	}
 	var carrier memsrc.Extra
 	if led != nil {

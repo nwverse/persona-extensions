@@ -1335,6 +1335,8 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	owner := c.ownerNames(ctx)
 	k := c.knownEntities(ctx)
 	run := &store.Run{ID: fmt.Sprintf("revalidate-%d", c.now().Unix()), Kind: "revalidate", Counts: map[string]int{}}
+	c.beginRevalidateClaimsReread(schema.Ruleset, run.ID)
+	defer c.releaseClaimsReread()
 	// PR-H1: stream the indexed Done set instead of the fully loaded map; each replayed
 	// record's refreshed Ruleset is upserted through PutDone and flushed at release.
 	rangeErr := c.St.RangeDone(func(d *store.Done) error {
@@ -1355,6 +1357,7 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 			dec.Shown[n] = true
 		}
 		c.ingest(c.builder(d.Day, owner), &u, dec, owner, k, string(raw), d, run, c.storedRewrite(d))
+		c.finishUnitClaimsReread(d.Chat, d.Day, false)
 		d.Ruleset = schema.Ruleset
 		c.St.PutDone(d)
 		replayed++
@@ -1363,5 +1366,6 @@ func (c *Curator) Revalidate(ctx context.Context) (replayed int, err error) {
 	if rangeErr != nil {
 		return replayed, rangeErr
 	}
+	c.finishClaimsReread()
 	return replayed, c.DrainAndCommitLiveDeltaLocked(pendingDrainSeq)
 }

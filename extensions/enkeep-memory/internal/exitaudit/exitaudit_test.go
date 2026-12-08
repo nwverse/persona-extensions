@@ -1,0 +1,744 @@
+package exitaudit
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
+)
+
+// Every value here is synthetic: synth-* ids and garden, library and kitchen
+// sentences.
+
+const auditToday = "2026-12-07"
+
+func synthEntry(id, text string) *entry.Entry {
+	return &entry.Entry{
+		ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
+		Text: text, First: "2026-12-01", Last: "2026-12-01",
+		Evidence: []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/synth-said-" + id, Day: "2026-12-01",
+			Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionDirectHuman}},
+	}
+}
+
+func entriesOf(es ...*entry.Entry) map[string]*entry.Entry {
+	m := map[string]*entry.Entry{}
+	for _, e := range es {
+		m[e.ID] = e
+	}
+	return m
+}
+
+func perTurn(lines ...Line) Exit {
+	return Exit{
+		Name:  "per_turn",
+		Facts: settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: auditToday},
+		Room:  1400,
+		Lines: lines,
+	}
+}
+
+func line(id, text string, entries ...string) Line {
+	return Line{ID: id, Text: text, Entries: entries}
+}
+
+func synthEvent(id, group string, by settle.ApplicabilityLogBy, typ settle.ApplicabilityCorrectionType) settle.ApplicabilityLogEvent {
+	ev := settle.ApplicabilityLogEvent{
+		V: settle.ApplicabilityLogVersion, ID: id, At: "2026-12-06T10:00:00Z", Type: typ, Group: group, By: by,
+		Basis: settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-said-" + id, Day: "2026-12-06"},
+	}
+	if by == settle.ApplicabilityByReading {
+		ev.Basis = settle.ApplicabilityBasis{Kind: settle.BasisDraftRuling, Ref: "notes/synth-row-" + id, Day: "2026-12-06"}
+	}
+	return ev
+}
+
+func actorMainNarrowing(id, group string, by settle.ApplicabilityLogBy) settle.ApplicabilityLogEvent {
+	ev := synthEvent(id, group, by, settle.ApplicabilityNotHere)
+	ev.Dimension = settle.CorrectionDimensionActor
+	ev.Actor = settle.ActorMain
+	return ev
+}
+
+func placeEvent(id, group string, typ settle.ApplicabilityCorrectionType, p settle.Place) settle.ApplicabilityLogEvent {
+	ev := synthEvent(id, group, settle.ApplicabilityByUser, typ)
+	ev.Dimension = settle.CorrectionDimensionPlace
+	ev.Place = &p
+	return ev
+}
+
+func hasFailure(r Report, check string, n int) bool {
+	for _, f := range r.Failures {
+		if f.Check == check {
+			return f.Count == n
+		}
+	}
+	return n == 0
+}
+
+func TestRunPerTurnReadings(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	library := synthEntry("synth-library", "Return library books on Fridays.")
+	kitchen := synthEntry("synth-kitchen", "Wipe the kitchen counter after baking.")
+	lines := []Line{
+		line("synth-garden", "Water the garden beds before noon.", "synth-garden"),
+		line("synth-library", "Return library books on Fridays.", "synth-library"),
+		line("lr-synth-1", "Tidy the garden shed and the kitchen.", "synth-garden", "synth-kitchen"),
+		line("pc-synth-1", "Likes quiet library mornings."),
+	}
+	rep := Run(Input{
+		Today:   auditToday,
+		Exits:   []Exit{perTurn(lines...)},
+		Entries: entriesOf(garden, library, kitchen),
+		Log:     []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-library", settle.ApplicabilityByUser)},
+	})
+	x := rep.Exits[0]
+	wantBytes := 0
+	for _, l := range lines {
+		wantBytes += len(l.Text) + 1
+	}
+	if x.Lines != 4 || x.Bytes != wantBytes || x.Room != 1400 {
+		t.Fatalf("measure: lines %d bytes %d (want %d) room %d", x.Lines, x.Bytes, wantBytes, x.Room)
+	}
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-library" || x.Mismatch[0].Reason != string(settle.HideActorCorrected) {
+		t.Fatalf("mismatch: %+v", x.Mismatch)
+	}
+	if len(x.Unchecked) != 1 || x.Unchecked[0] != "pc-synth-1" || x.Checked != 3 {
+		t.Fatalf("checked %d unchecked %v", x.Checked, x.Unchecked)
+	}
+	if rep.LinesChecked != 3 || rep.LinesUnchecked != 1 || rep.ReadingsFit || rep.Pass {
+		t.Fatalf("summary: %d/%d fit=%v pass=%v", rep.LinesChecked, rep.LinesUnchecked, rep.ReadingsFit, rep.Pass)
+	}
+	if !hasFailure(rep, CheckMismatch, 1) || !hasFailure(rep, CheckUnchecked, 1) || len(x.MemberDetail) != 0 {
+		t.Fatalf("failures %+v detail %+v", rep.Failures, x.MemberDetail)
+	}
+	// The user's narrowing still holds: no regression.
+	if rep.Regression.Answers != 1 || len(rep.Regression.Violations) != 0 || rep.Regression.Probes != 1 {
+		t.Fatalf("regression: %+v", rep.Regression)
+	}
+	if rep.LineStatsProvided || rep.LineStats != nil {
+		t.Fatalf("line stats reported without input")
+	}
+}
+
+func TestRunUncheckedLineKeepsReadingsFromFitting(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	in := Input{Today: auditToday, Entries: entriesOf(garden)}
+	in.Exits = []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))}
+	rep := Run(in)
+	if !rep.Pass || !rep.ReadingsFit || rep.LinesChecked != 1 || rep.LinesUnchecked != 0 || len(rep.Failures) != 0 {
+		t.Fatalf("clean run: %+v", rep)
+	}
+	// One line with nothing under it, and an empty line: both unchecked,
+	// the readings do not fit and the audit fails.
+	in.Exits = []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"), line("pc-synth-2", "Enjoys the kitchen radio."), line("synth-garden", " "))}
+	rep = Run(in)
+	if rep.Pass || rep.ReadingsFit || rep.LinesUnchecked != 2 || !hasFailure(rep, CheckUnchecked, 2) || rep.Exits[0].Lines != 3 {
+		t.Fatalf("unchecked run: pass=%v fit=%v unchecked=%d failures=%+v", rep.Pass, rep.ReadingsFit, rep.LinesUnchecked, rep.Failures)
+	}
+	// No line read at all: neither fits nor passes.
+	in.Exits = []Exit{perTurn()}
+	rep = Run(in)
+	if rep.Pass || rep.ReadingsFit || !hasFailure(rep, CheckNothingChecked, 1) {
+		t.Fatalf("empty run: pass=%v fit=%v failures=%+v", rep.Pass, rep.ReadingsFit, rep.Failures)
+	}
+	// An exit that could not be built counts as one unchecked line.
+	in.Exits = []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"))}
+	in.Skipped = []Skipped{{Name: "exit_files", Why: "synthetic"}}
+	rep = Run(in)
+	if rep.Pass || rep.ReadingsFit || rep.LinesUnchecked != 1 || len(rep.Skipped) != 1 {
+		t.Fatalf("skipped run: %+v", rep)
+	}
+}
+
+// Lines resting on no entry are listed and checked for references only; a
+// never-quote list is counted and not read.
+func TestRunLinesWithoutEntryAndQuoteList(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	quotes := Exit{Name: "never_quote", QuoteList: true, Lines: []Line{{Text: "the shed is here"}, {Text: ""}}}
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Exits: []Exit{
+		perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"), Line{Text: "Kitchen tools are kept here."}),
+		quotes,
+	}})
+	x, q := rep.Exits[0], rep.Exits[1]
+	if x.Lines != 2 || x.Checked != 1 || len(x.Unchecked) != 0 || len(x.NoEntry) != 1 || rep.LinesWithoutEntry != 1 {
+		t.Fatalf("no-entry line: %+v", x)
+	}
+	if len(x.Dangling) != 1 || x.Dangling[0].Line != "Kitchen tools are kept here." || x.Dangling[0].Detail != "here" {
+		t.Fatalf("dangling: %+v", x.Dangling)
+	}
+	if q.Lines != 2 || q.Checked != 0 || len(q.Unchecked) != 0 || len(q.Dangling) != 0 || len(q.NoEntry) != 0 {
+		t.Fatalf("quote list: %+v", q)
+	}
+	if rep.LinesUnchecked != 0 || !hasFailure(rep, CheckDangling, 1) {
+		t.Fatalf("summary: %+v", rep)
+	}
+}
+
+func TestRunConditionDropped(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	garden.Exception = "unless it rained overnight"
+	library := synthEntry("synth-library", "Return library books on Fridays.")
+	library.Situation = "when the reading room is closed"
+	kitchen := synthEntry("synth-kitchen", "Wipe the kitchen counter after baking.")
+	kitchen.Exception = "unless the oven is still on"
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden, library, kitchen), Exits: []Exit{perTurn(
+		line("synth-garden", "Water the garden beds before noon.", "synth-garden"),
+		line("synth-library", "Return library books on Fridays.", "synth-library"),
+		line("synth-kitchen", "Wipe the kitchen counter after baking.（例外：unless the oven is still on）", "synth-kitchen"),
+	)}})
+	got := map[string]string{}
+	for _, f := range rep.Exits[0].ConditionDropped {
+		got[f.Line] = f.Detail
+	}
+	if len(got) != 2 || got["synth-garden"] != "exception" || got["synth-library"] != "situation" {
+		t.Fatalf("condition dropped: %+v", rep.Exits[0].ConditionDropped)
+	}
+	if !hasFailure(rep, CheckConditionDropped, 2) {
+		t.Fatalf("failures: %+v", rep.Failures)
+	}
+}
+
+func TestRunExpiredLine(t *testing.T) {
+	garden := synthEntry("synth-garden", "Cover the garden beds this autumn.")
+	garden.Vt = &entry.ValidTime{F: "2026-09-01", T: "2026-11-20", P: entry.VTPrecDay, B: entry.VTBasisStated}
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Exits: []Exit{perTurn(
+		line("synth-garden", "Cover the garden beds this autumn.", "synth-garden"),
+	)}})
+	x := rep.Exits[0]
+	if len(x.Expired) != 1 || x.Expired[0].Line != "synth-garden" || len(x.Mismatch) != 0 {
+		t.Fatalf("expired %+v mismatch %+v", x.Expired, x.Mismatch)
+	}
+	if !hasFailure(rep, CheckExpired, 1) || rep.Pass || rep.ReadingsFit {
+		t.Fatalf("failures: %+v fit=%v", rep.Failures, rep.ReadingsFit)
+	}
+}
+
+func TestDanglingPhrases(t *testing.T) {
+	for _, c := range []struct {
+		text   string
+		phrase string
+		marked bool
+	}{
+		{"Keep the kitchen tidy in this workspace.", "this workspace", false},
+		{"在本系统（出处不明）里给花园浇水。", "本系统", true},
+		{"Water the beds in this system (source place unspecified).", "this system", true},
+		{"The garden gate is here.", "here", false},
+		{"图书馆的书放在这里。", "这里", false},
+		{"Adhere to the library quiet hours.", "", false},
+		{"Somewhere in the kitchen there is a timer.", "", false},
+		{"Sweep the garden path.", "", false},
+		{"把花园工具放回本仓库（出处不明）。", "本仓库", true},
+		{"这边（出处不明）有一个厨房计时器。", "（出处不明）", true},
+		{"Water this repo first (Source Place Unspecified).", "this repo", true},
+		{"The shed key hangs by the door (SOURCE PLACE UNSPECIFIED).", "(source place unspecified)", true},
+		{"Bake on this machine only.", "this machine", false},
+		{"这台机器上的图书馆目录。", "这台机器", false},
+		{"Read the repository notes in the library.", "", false},
+	} {
+		p, marked := danglingPhrase(c.text)
+		if p != c.phrase || marked != c.marked {
+			t.Errorf("%q: got %q/%v want %q/%v", c.text, p, marked, c.phrase, c.marked)
+		}
+	}
+}
+
+func TestRunDanglingCountsMarkedLines(t *testing.T) {
+	garden := synthEntry("synth-garden", "Keep the kitchen tidy in this workspace.")
+	library := synthEntry("synth-library", "在本系统（出处不明）里给花园浇水。")
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden, library), Exits: []Exit{perTurn(
+		line("synth-garden", "Keep the kitchen tidy in this workspace.", "synth-garden"),
+		line("synth-library", "在本系统（出处不明）里给花园浇水。", "synth-library"),
+	)}})
+	x := rep.Exits[0]
+	if len(x.Dangling) != 1 || len(x.DanglingMarked) != 1 || x.DanglingMarked[0].Line != "synth-library" {
+		t.Fatalf("dangling %+v marked %+v", x.Dangling, x.DanglingMarked)
+	}
+	// A line with the unresolved-place note still counts as dangling.
+	if !hasFailure(rep, CheckDangling, 2) || rep.Pass {
+		t.Fatalf("failures: %+v", rep.Failures)
+	}
+}
+
+func TestLogReportGradesAndBases(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	phone := actorMainNarrowing("ac-synth-p", "synth-garden", settle.ApplicabilityByUser)
+	phone.Basis = settle.ApplicabilityBasis{Kind: settle.BasisPhoneConfirmed, Ref: "phone/synth-confirm-1", Day: "2026-12-06"}
+	chat := actorMainNarrowing("ac-synth-c", "synth-garden", settle.ApplicabilityByUser)
+	chat.Basis.Source = entry.SrcChat
+	relayed := actorMainNarrowing("ac-synth-r", "synth-garden", settle.ApplicabilityByUser)
+	relayed.Basis.Kind = settle.BasisSupervisorRelayed
+	said := actorMainNarrowing("ac-synth-s", "synth-garden", settle.ApplicabilityByUser)
+	reading := actorMainNarrowing("ac-synth-d", "synth-gone", settle.ApplicabilityByReading)
+	readingRevoke := synthEvent("ac-synth-x", "synth-garden", settle.ApplicabilityByReading, settle.ApplicabilityRevoke)
+	readingRevoke.Revokes = "ac-synth-s"
+	periodic := actorMainNarrowing("ac-synth-w", "synth-garden", settle.ApplicabilityByPeriodic)
+	rep := Run(Input{
+		Today:     auditToday,
+		Entries:   entriesOf(garden),
+		Log:       []settle.ApplicabilityLogEvent{phone, chat, relayed, said, reading, readingRevoke, periodic},
+		LogIssues: []settle.ApplicabilityLogIssue{{Line: 3, Reason: "bad json"}, {Line: 9, Reason: "line too long", Stopped: true}},
+	})
+	l := rep.Log
+	if l.Events != 7 || l.User != 4 || l.Reading != 2 || l.Periodic != 1 || l.ReadingRevokesOfUser != 1 {
+		t.Fatalf("grades: %+v", l)
+	}
+	if len(l.UserNotMain) != 1 || l.UserNotMain[0].Event != "ac-synth-c" {
+		t.Fatalf("user not main: %+v", l.UserNotMain)
+	}
+	if len(l.SupervisorRelayed) != 1 || l.SupervisorRelayed[0].Event != "ac-synth-r" {
+		t.Fatalf("relayed: %+v", l.SupervisorRelayed)
+	}
+	if len(l.MissingGroups) != 1 || l.MissingGroups[0].Group != "synth-gone" {
+		t.Fatalf("missing groups: %+v", l.MissingGroups)
+	}
+	if len(l.Unreadable) != 2 || !l.Stopped {
+		t.Fatalf("unreadable: %+v stopped=%v", l.Unreadable, l.Stopped)
+	}
+	if !hasFailure(rep, CheckLogUnreadable, 2) || !hasFailure(rep, CheckGroupMissing, 1) {
+		t.Fatalf("failures: %+v", rep.Failures)
+	}
+	// The reading revoke of a user event does not retire it; the reading
+	// event is never a standard answer.
+	if rep.Regression.Answers != 4 {
+		t.Fatalf("answers: %d", rep.Regression.Answers)
+	}
+}
+
+func TestRegressionRevokedAnswerIsDropped(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	n := actorMainNarrowing("ac-synth-1", "synth-garden", settle.ApplicabilityByUser)
+	rv := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityRevoke)
+	rv.Revokes = "ac-synth-1"
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{n, rv}})
+	if rep.Regression.Answers != 0 || rep.Regression.Probes != 0 {
+		t.Fatalf("revoked answer still checked: %+v", rep.Regression)
+	}
+	// Revoking the revoke brings the answer back.
+	rv2 := synthEvent("ac-synth-3", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityRevoke)
+	rv2.Revokes = "ac-synth-2"
+	rep = Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{n, rv, rv2}})
+	if rep.Regression.Answers != 1 || len(rep.Regression.Violations) != 0 {
+		t.Fatalf("restored answer: %+v", rep.Regression)
+	}
+}
+
+func TestRegressionLaterAnswerSupersedes(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	root := settle.Place{System: settle.SystemPersona}
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{
+		placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha),
+		placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, root),
+	}})
+	if rep.Regression.Answers != 2 || rep.Regression.Superseded != 1 || len(rep.Regression.Violations) != 0 {
+		t.Fatalf("superseded: %+v", rep.Regression)
+	}
+}
+
+// The user changing their mind at a place whose coordinates leave the space
+// out is a change of mind, not a regression.
+func TestRegressionChangeOfMindAtAProject(t *testing.T) {
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	deep := settle.Place{System: settle.SystemPersona, Space: "garden-shed", Project: "project-alpha", Task: "t1"}
+	for name, log := range map[string][]settle.ApplicabilityLogEvent{
+		"same project": {
+			placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha),
+			placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+		},
+		"everywhere then one project": {
+			func() settle.ApplicabilityLogEvent {
+				ev := synthEvent("ac-synth-1", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityNotHere)
+				ev.Dimension, ev.All = settle.CorrectionDimensionPlace, true
+				return ev
+			}(),
+			placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+		},
+		"a task under the project": {
+			placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, deep),
+			placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+		},
+	} {
+		garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+		rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: log})
+		g := rep.Regression
+		if g.Answers != 2 || g.Superseded < 1 || len(g.Violations) != 0 || len(g.Unverifiable) != 0 {
+			t.Errorf("%s: %+v", name, g)
+		}
+	}
+}
+
+// An exclusion of a named place is not lifted in the main conversation by a
+// later "applies here too" at a project under it: the main conversation is
+// still read against the earlier answer.
+func TestRegressionNamedExclusionStandsInMainConversation(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	root := settle.Place{System: settle.SystemPersona}
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{
+		placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, root),
+		placeEvent("ac-synth-2", "synth-garden", settle.ApplicabilityHereToo, alpha),
+	}})
+	g := rep.Regression
+	// The exclusion is read at the main conversation and at a project under
+	// the system, the later answer at alpha: three readings, none skipped.
+	if g.Answers != 2 || g.Superseded != 0 || g.Probes != 3 || len(g.Violations) != 0 || len(g.Unverifiable) != 0 {
+		t.Fatalf("named exclusion: %+v", g)
+	}
+}
+
+// A revoked answer followed by the opposite answer: only the later one is a
+// standard answer.
+func TestRegressionRevokeThenOpposite(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	n := placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha)
+	rv := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityRevoke)
+	rv.Revokes = "ac-synth-1"
+	h := placeEvent("ac-synth-3", "synth-garden", settle.ApplicabilityHereToo, alpha)
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{n, rv, h}})
+	g := rep.Regression
+	if g.Answers != 1 || g.Probes != 1 || g.Superseded != 0 || len(g.Violations) != 0 {
+		t.Fatalf("revoke then opposite: %+v", g)
+	}
+}
+
+// A place answer and an actor answer in one group are each read in their
+// own dimension.
+func TestRegressionBothDimensionsInOneGroup(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	worker := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityNotHere)
+	worker.Dimension, worker.Actor = settle.CorrectionDimensionActor, settle.ActorWorker
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{
+		placeEvent("ac-synth-1", "synth-garden", settle.ApplicabilityNotHere, alpha), worker,
+	}})
+	g := rep.Regression
+	if g.Answers != 2 || g.Probes != 2 || len(g.Violations) != 0 || len(g.Undetermined) != 0 || len(g.Unverifiable) != 0 {
+		t.Fatalf("two dimensions: %+v", g)
+	}
+}
+
+// The sessions an answer implies but does not name are read too: a bare
+// system as its main conversation and a project in it, "everywhere" also in
+// another system.
+func TestRegressionProbes(t *testing.T) {
+	a := newAuditor(Input{Today: auditToday})
+	root := settle.Place{System: settle.SystemPersona}
+	got := a.probes(placeEvent("ac-synth-1", "g", settle.ApplicabilityHereToo, root), settle.CorrectionDimensionPlace, []settle.Place{root})
+	if len(got) != 2 || !got[0].MainConversation || got[0].Place.System != settle.SystemPersona ||
+		got[1].MainConversation || got[1].Place.Project != probeProject || got[1].Place.System != settle.SystemPersona {
+		t.Fatalf("bare system probes: %+v", got)
+	}
+	all := synthEvent("ac-synth-2", "g", settle.ApplicabilityByUser, settle.ApplicabilityHereToo)
+	all.Dimension, all.All = settle.CorrectionDimensionPlace, true
+	alpha := settle.Place{System: settle.SystemPersona, Project: "project-alpha"}
+	got = a.probes(all, settle.CorrectionDimensionPlace, []settle.Place{alpha})
+	if len(got) != 3 || !got[0].MainConversation || got[1].Place != alpha || got[2].Place.System != probeSystem || got[2].Place.Project != probeProject {
+		t.Fatalf("everywhere probes: %+v", got)
+	}
+}
+
+// An answer that names no session, or acts on a dimension the replay does
+// not know, cannot be checked: it is unverifiable, never a silent pass.
+func TestRegressionUncheckableAnswers(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	bare := synthEvent("ac-synth-1", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityNotHere)
+	bare.Dimension = settle.CorrectionDimensionPlace
+	odd := synthEvent("ac-synth-2", "synth-garden", settle.ApplicabilityByUser, settle.ApplicabilityHereToo)
+	odd.Dimension = "weather"
+	rep := Run(Input{Today: auditToday, Entries: entriesOf(garden), Log: []settle.ApplicabilityLogEvent{bare, odd}})
+	u := rep.Regression.Unverifiable
+	if len(u) != 2 || u[0].Why != whyNoSession || u[1].Why != whyUnknownDimension || !hasFailure(rep, CheckUnverifiable, 2) {
+		t.Fatalf("uncheckable: %+v", u)
+	}
+}
+
+// A line resting on several entries is shown while one of them is; each
+// member's own reading is listed. When every member is stopped, so is the
+// line. Their conditions are checked on the line.
+func TestRunMembersPartlyAndWhollyHidden(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	library := synthEntry("synth-library", "Return library books on Fridays.")
+	kitchen := synthEntry("synth-kitchen", "Wipe the kitchen counter after baking.")
+	kitchen.Exception = "unless the oven is still on"
+	kitchen.Situations = []string{"when guests visit"}
+	in := Input{Today: auditToday, Entries: entriesOf(garden, library, kitchen), Exits: []Exit{perTurn(
+		line("lr-synth-1", "Tidy the garden and return the books.", "synth-garden", "synth-library"),
+		line("lr-synth-2", "Wipe the kitchen counter.", "synth-kitchen"),
+	)}}
+	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-library", settle.ApplicabilityByUser)}
+	x := Run(in).Exits[0]
+	if len(x.Mismatch) != 0 || len(x.MemberDetail) != 1 || x.MemberDetail[0].Detail != "synth-library:"+string(settle.HideActorCorrected) {
+		t.Fatalf("partly hidden: mismatch %+v detail %+v", x.Mismatch, x.MemberDetail)
+	}
+	if len(x.ConditionDropped) != 1 || x.ConditionDropped[0].Line != "lr-synth-2" || x.ConditionDropped[0].Entries[0] != "synth-kitchen" ||
+		x.ConditionDropped[0].Detail != "exception,situations" {
+		t.Fatalf("member conditions: %+v", x.ConditionDropped)
+	}
+	if len(x.ContractMismatch) != 0 {
+		t.Fatalf("partly hidden, contract mismatch: %+v", x.ContractMismatch)
+	}
+	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-garden", settle.ApplicabilityByUser))
+	rep := Run(in)
+	x = rep.Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "lr-synth-1" || x.Mismatch[0].Reason != string(settle.HideActorCorrected) {
+		t.Fatalf("wholly hidden: %+v", x.Mismatch)
+	}
+	// Read side by side without the members' own corrections, as the exits
+	// read it before they are wired to the contract, the line is shown: the
+	// difference is listed apart and does not fail the audit by itself.
+	want := "contract=hidden:" + string(settle.HideActorCorrected) + " exit=shown"
+	if len(x.ContractMismatch) != 1 || x.ContractMismatch[0].Line != "lr-synth-1" || x.ContractMismatch[0].Detail != want || rep.MembersContractMismatch != 1 {
+		t.Fatalf("contract mismatch: %+v", x.ContractMismatch)
+	}
+	for _, fl := range rep.Failures {
+		if fl.Check == "members_contract_mismatch" {
+			t.Fatalf("contract mismatch counted as a failure: %+v", rep.Failures)
+		}
+	}
+}
+
+// A class entry with members is read from its live members, not from its
+// own fields; one without a live member is unchecked.
+func TestRunClassEntryReadsItsMembers(t *testing.T) {
+	a := synthEntry("synth-kitchen-a", "Wipe the counter after baking.")
+	b := synthEntry("synth-kitchen-b", "Wipe the counter after slicing bread.")
+	class := synthEntry("synth-kitchen", "Wipe the kitchen counter after using it.")
+	class.Grain, class.Members = entry.Class, []string{"synth-kitchen-a", "synth-kitchen-b"}
+	gone := synthEntry("synth-garden", "Water the garden beds.")
+	gone.Grain, gone.Members = entry.Class, []string{"synth-garden-missing"}
+	in := Input{Today: auditToday, Entries: entriesOf(a, b, class, gone), Exits: []Exit{perTurn(
+		line("synth-kitchen", "Wipe the kitchen counter after using it.", "synth-kitchen"),
+		line("synth-garden", "Water the garden beds.", "synth-garden"),
+	)}}
+	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-kitchen-a", settle.ApplicabilityByUser)}
+	x := Run(in).Exits[0]
+	if x.Checked != 1 || len(x.Unchecked) != 1 || x.Unchecked[0] != "synth-garden" {
+		t.Fatalf("checked %d unchecked %v", x.Checked, x.Unchecked)
+	}
+	if len(x.Mismatch) != 0 || len(x.MemberDetail) != 1 || x.MemberDetail[0].Detail != "synth-kitchen-a:"+string(settle.HideActorCorrected) {
+		t.Fatalf("one member hidden: %+v %+v", x.Mismatch, x.MemberDetail)
+	}
+	if len(x.ContractMismatch) != 0 {
+		t.Fatalf("one member hidden, contract mismatch: %+v", x.ContractMismatch)
+	}
+	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-kitchen-b", settle.ApplicabilityByUser))
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen" {
+		t.Fatalf("every member hidden: %+v", x.Mismatch)
+	}
+	// The exits read the class entry from its own fields, which nobody
+	// corrected: shown there.
+	if len(x.ContractMismatch) != 1 || x.ContractMismatch[0].Detail != "contract=hidden:"+string(settle.HideActorCorrected)+" exit=shown" {
+		t.Fatalf("contract mismatch: %+v", x.ContractMismatch)
+	}
+}
+
+// An abstract entry is read through its class down to the class's actions;
+// the class's own fields are never read. When every action is excluded the
+// line is not let through, and a class whose members are all gone stands
+// for nothing.
+func TestRunAbstractReadsTwoLevels(t *testing.T) {
+	a := synthEntry("synth-shelf-a", "Shelve the returned library books by noon.")
+	b := synthEntry("synth-shelf-b", "Shelve the new library books by evening.")
+	class := synthEntry("synth-shelf", "Shelve library books the same day.")
+	class.Grain, class.Members = entry.Class, []string{"synth-shelf-a", "synth-shelf-b"}
+	abs := synthEntry("synth-tidy", "Keep the library tidy.")
+	abs.Grain, abs.Members = entry.Abstract, []string{"synth-shelf"}
+	hollow := synthEntry("synth-hollow", "Sort the kitchen drawers.")
+	hollow.Grain, hollow.Members = entry.Class, []string{"synth-drawer-gone"}
+	abs2 := synthEntry("synth-kitchen-tidy", "Keep the kitchen tidy.")
+	abs2.Grain, abs2.Members = entry.Abstract, []string{"synth-hollow"}
+	in := Input{Today: auditToday, Entries: entriesOf(a, b, class, abs, hollow, abs2), Exits: []Exit{perTurn(
+		line("synth-tidy", "Keep the library tidy.", "synth-tidy"),
+		line("synth-kitchen-tidy", "Keep the kitchen tidy.", "synth-kitchen-tidy"),
+	)}}
+	in.Log = []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-shelf-a", settle.ApplicabilityByUser)}
+	x := Run(in).Exits[0]
+	if x.Checked != 2 || len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-kitchen-tidy" || x.Mismatch[0].Reason != string(settle.HidePlaceMismatch) {
+		t.Fatalf("one action excluded: checked %d mismatch %+v", x.Checked, x.Mismatch)
+	}
+	if len(x.MemberDetail) != 1 || x.MemberDetail[0].Line != "synth-kitchen-tidy" {
+		t.Fatalf("member detail: %+v", x.MemberDetail)
+	}
+	in.Log = append(in.Log, actorMainNarrowing("ac-synth-2", "synth-shelf-b", settle.ApplicabilityByUser))
+	x = Run(in).Exits[0]
+	got := map[string]string{}
+	for _, m := range x.Mismatch {
+		got[m.Line] = m.Reason
+	}
+	if len(got) != 2 || got["synth-tidy"] != string(settle.HideActorCorrected) {
+		t.Fatalf("every action excluded: %+v", x.Mismatch)
+	}
+	detail := map[string]string{}
+	for _, d := range x.MemberDetail {
+		detail[d.Line] = d.Detail
+	}
+	if detail["synth-tidy"] != "synth-shelf:"+string(settle.HideActorCorrected) {
+		t.Fatalf("member detail: %+v", x.MemberDetail)
+	}
+	mism := map[string]string{}
+	for _, c := range x.ContractMismatch {
+		mism[c.Line] = c.Detail
+	}
+	if mism["synth-tidy"] != "contract=hidden:"+string(settle.HideActorCorrected)+" exit=shown" {
+		t.Fatalf("contract mismatch: %+v", x.ContractMismatch)
+	}
+}
+
+// A later change that rewrites an entry into a new one (the old one merged
+// away) leaves the user's past correction with nothing to hold on: it is
+// caught and reported with its session, and the run fails.
+// projectExit is an exit read in a project other than the one the synthetic
+// entries are scoped to.
+func projectExit(lines ...Line) Exit {
+	return Exit{
+		Name:  "project_beta",
+		Facts: settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-beta"}, Actor: settle.ActorMain, Now: auditToday},
+		Room:  1400,
+		Lines: lines,
+	}
+}
+
+func projectScoped(id, text string, personFact bool) *entry.Entry {
+	e := synthEntry(id, text)
+	e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "project-alpha"}}
+	if personFact {
+		e.MemoryClass = entry.ClassCoreProfile
+	}
+	return e
+}
+
+// A member that is a fact about the user follows the user: its project
+// scope is only where it was seen, so it is still carried in another
+// project. Whether it is such a fact is read from the member's own entry.
+func TestRunPersonFactMemberCarriedInAnotherProject(t *testing.T) {
+	shed := projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", true)
+	shelf := projectScoped("synth-shelf", "Shelve the returned library books by noon.", false)
+	in := Input{Today: auditToday, Base: settle.ClaimsContext{KnownProjects: []string{"project-alpha", "project-beta"}},
+		Entries: entriesOf(shed, shelf), Exits: []Exit{projectExit(
+			line("lr-synth-shed", "Garden shed and library shelves.", "synth-shed", "synth-shelf"),
+		)}}
+	x := Run(in).Exits[0]
+	if x.Checked != 1 || len(x.Mismatch) != 0 || len(x.ContractMismatch) != 0 {
+		t.Fatalf("person-fact member: checked %d mismatch %+v contract %+v", x.Checked, x.Mismatch, x.ContractMismatch)
+	}
+	if len(x.MemberDetail) != 1 || !strings.HasPrefix(x.MemberDetail[0].Detail, "synth-shelf:") {
+		t.Fatalf("only the project-scoped rule is hidden here: %+v", x.MemberDetail)
+	}
+	// The same member read as an ordinary entry stays in its project.
+	in.Entries = entriesOf(projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", false), shelf)
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "lr-synth-shed" {
+		t.Fatalf("without the person fact: %+v", x.Mismatch)
+	}
+}
+
+// The single-entry reading takes whether the entry is a fact about the user
+// from the entry itself, as wide as before the audit stopped setting it.
+func TestRunPersonFactEntryCarriedInAnotherProject(t *testing.T) {
+	shed := projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", true)
+	in := Input{Today: auditToday, Base: settle.ClaimsContext{KnownProjects: []string{"project-alpha", "project-beta"}},
+		Entries: entriesOf(shed), Exits: []Exit{projectExit(
+			line("synth-shed", "Synthetic placeholder fact about the garden shed.", "synth-shed"),
+		)}}
+	x := Run(in).Exits[0]
+	if x.Checked != 1 || len(x.Mismatch) != 0 || len(x.ContractMismatch) != 0 {
+		t.Fatalf("person-fact entry: checked %d mismatch %+v contract %+v", x.Checked, x.Mismatch, x.ContractMismatch)
+	}
+	in.Entries = entriesOf(projectScoped("synth-shed", "Synthetic placeholder fact about the garden shed.", false))
+	x = Run(in).Exits[0]
+	if len(x.Mismatch) != 1 || x.Mismatch[0].Line != "synth-shed" {
+		t.Fatalf("without the person fact: %+v", x.Mismatch)
+	}
+}
+
+func TestRegressionCatchesRewrittenEntry(t *testing.T) {
+	old := synthEntry("synth-library", "Return library books on Fridays.")
+	old.MergedInto = "synth-library-rw"
+	rewritten := synthEntry("synth-library-rw", "Return library books every Friday.")
+	rep := Run(Input{
+		Today:   auditToday,
+		Entries: entriesOf(old, rewritten),
+		Exits:   []Exit{perTurn(line("synth-library-rw", "Return library books every Friday.", "synth-library-rw"))},
+		Log:     []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-library", settle.ApplicabilityByUser)},
+	})
+	u := rep.Regression.Unverifiable
+	if len(u) != 1 || u[0].Event != "ac-synth-1" || u[0].Group != "synth-library" || u[0].Session == nil || u[0].Session.Actor != settle.ActorMain || u[0].Expect != "hidden" {
+		t.Fatalf("unverifiable: %+v", u)
+	}
+	if rep.Pass || !hasFailure(rep, CheckUnverifiable, 1) || !hasFailure(rep, CheckGroupMissing, 1) {
+		t.Fatalf("failures: %+v", rep.Failures)
+	}
+}
+
+func TestVerdictReadsOnlyTheAnswersDimension(t *testing.T) {
+	shown := settle.MatchResult{Shown: true}
+	hid := func(r settle.HideReason) settle.MatchResult { return settle.MatchResult{Reason: r} }
+	place := settle.CorrectionDimensionPlace
+	actor := settle.CorrectionDimensionActor
+	ans := func(dim settle.CorrectionDimension, typ settle.ApplicabilityCorrectionType) answer {
+		return answer{ev: settle.ApplicabilityLogEvent{Type: typ}, dim: dim}
+	}
+	for _, c := range []struct {
+		dim  settle.CorrectionDimension
+		typ  settle.ApplicabilityCorrectionType
+		m    settle.MatchResult
+		want string
+	}{
+		{place, settle.ApplicabilityNotHere, shown, verdictViolation},
+		{place, settle.ApplicabilityNotHere, hid(settle.HidePlaceCorrected), verdictHolds},
+		{place, settle.ApplicabilityNotHere, hid(settle.HidePlaceMismatch), verdictHolds},
+		{place, settle.ApplicabilityNotHere, hid(settle.HideActorCorrected), verdictUndetermined},
+		{place, settle.ApplicabilityNotHere, hid(settle.HideExpired), verdictExpired},
+		{place, settle.ApplicabilityHereToo, shown, verdictHolds},
+		{place, settle.ApplicabilityHereToo, hid(settle.HidePlaceMismatch), verdictViolation},
+		{place, settle.ApplicabilityHereToo, hid(settle.HideActorMismatch), verdictUndetermined},
+		{place, settle.ApplicabilityHereToo, hid(settle.HideExpired), verdictExpired},
+		{actor, settle.ApplicabilityNotHere, hid(settle.HideActorCorrected), verdictHolds},
+		{actor, settle.ApplicabilityNotHere, hid(settle.HidePlaceCorrected), verdictUndetermined},
+		{actor, settle.ApplicabilityNotHere, shown, verdictViolation},
+		{actor, settle.ApplicabilityHereToo, hid(settle.HideActorMismatch), verdictViolation},
+		{actor, settle.ApplicabilityHereToo, hid(settle.HidePlaceMismatch), verdictUndetermined},
+		{place, settle.ApplicabilityHereToo, settle.MatchResult{Shown: true, PlaceUnverified: true}, verdictUndetermined},
+		{place, settle.ApplicabilityHereToo, settle.MatchResult{Shown: true, ActorUnverified: true}, verdictHolds},
+		{actor, settle.ApplicabilityHereToo, settle.MatchResult{Shown: true, ActorUnverified: true}, verdictUndetermined},
+		{place, settle.ApplicabilityNotHere, settle.MatchResult{Shown: true, PlaceUnverified: true}, verdictViolation},
+	} {
+		if got := verdict(ans(c.dim, c.typ), c.m); got != c.want {
+			t.Errorf("%s %s %+v: got %s want %s", c.dim, c.typ, c.m, got, c.want)
+		}
+	}
+}
+
+func TestRunIsDeterministicAndPassesLineStats(t *testing.T) {
+	garden := synthEntry("synth-garden", "Water the garden beds before noon.")
+	library := synthEntry("synth-library", "Return library books on Fridays.")
+	stats := &exitline.AuditStats{Total: 3, Emitted: 2, OverBudgetDropped: 1, TailTrimmed: 1, DroppedIDs: []string{"synth-kitchen"}}
+	in := Input{
+		Today:     auditToday,
+		Entries:   entriesOf(garden, library),
+		Exits:     []Exit{perTurn(line("synth-garden", "Water the garden beds before noon.", "synth-garden"), line("synth-library", "Return library books on Fridays.", "synth-library"))},
+		Log:       []settle.ApplicabilityLogEvent{actorMainNarrowing("ac-synth-1", "synth-library", settle.ApplicabilityByUser)},
+		LineStats: stats,
+	}
+	a, err := json.Marshal(Run(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(Run(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a) != string(b) {
+		t.Fatalf("two runs differ:\n%s\n%s", a, b)
+	}
+	rep := Run(in)
+	if !rep.LineStatsProvided || rep.LineStats.OverBudgetDropped != 1 || rep.LineStats.DroppedIDs[0] != "synth-kitchen" {
+		t.Fatalf("line stats: %+v", rep.LineStats)
+	}
+}

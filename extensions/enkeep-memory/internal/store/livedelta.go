@@ -182,8 +182,10 @@ type LiveDeltaEvent struct {
 	RunID   string        `json:"run_id,omitempty"`
 
 	// LiveDeltaFastObserve payload.
-	Entry   *entry.Entry `json:"entry,omitempty"`
-	FastHot bool         `json:"fast_hot,omitempty"`
+	Entry           *entry.Entry     `json:"entry,omitempty"`
+	FastHot         bool             `json:"fast_hot,omitempty"`
+	BaseForgetEpoch uint64           `json:"base_forget_epoch,omitempty"`
+	ClaimObs        []entry.ClaimObs `json:"claim_obs,omitempty"`
 
 	// LiveDeltaMarkWrong / LiveDeltaRestore payload.
 	TargetIDs       []string `json:"target_ids,omitempty"`
@@ -210,6 +212,7 @@ func (ev LiveDeltaEvent) Clone() LiveDeltaEvent {
 	if ev.Entry != nil {
 		cp.Entry = ev.Entry.Clone()
 	}
+	cp.ClaimObs = cloneClaimObsSlice(ev.ClaimObs)
 	cp.TargetIDs = slices.Clone(ev.TargetIDs)
 	cp.EvidenceIDs = slices.Clone(ev.EvidenceIDs)
 	cp.FastSeen = maps.Clone(ev.FastSeen)
@@ -905,14 +908,25 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 			if IsEntrySuppressedByTombstones(cand, cand.ID, activeTS) {
 				continue
 			}
+			origEvLen := len(cand.Evidence)
+			origObsLen := len(ev.ClaimObs)
+			filteredObs := FilterClaimObsForForgotten(ev.ClaimObs, base.ForgottenSources, ev.BaseForgetEpoch)
+			if len(base.ForgottenSources) > 0 {
+				cand.Evidence = FilterEvidenceForForgotten(cand.Evidence, base.ForgottenSources, ev.BaseForgetEpoch)
+				if (origObsLen > 0 && len(filteredObs) == 0) || (origEvLen > 0 && len(cand.Evidence) == 0 && len(filteredObs) == 0) {
+					continue
+				}
+			}
+			authFilteredObs := FilterClaimObsForAuthoritativeRead(filteredObs, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch)
 			if existing := out.Entries[cand.ID]; existing != nil {
 				// Never resurrect a deleted or wrong-marked entry.
 				if existing.Deleted || !existing.Live() {
 					continue
 				}
 				old := mutableEntry(cand.ID)
-				mergeOverlayEntry(old, cand, ev.Day, ev.FastHot)
+				mergeOverlayEntry(old, cand, ev.Day, ev.FastHot, authFilteredObs, origObsLen > 0, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch)
 			} else {
+				applyOverlayNewEntryClaims(cand, authFilteredObs, origObsLen > 0, base.ForgottenSources, base.AuthoritativeReadEpochs, ev.BaseForgetEpoch)
 				if ev.FastHot && entry.PassesBand0SecondaryGate(cand) && ev.Day != "" {
 					entry.SetFastHot(cand, ev.Day)
 				}
@@ -956,8 +970,178 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 	return &out, activeTS, restoredTS
 }
 
+// RefMatchesForgottenSource reports whether unit ref matches any forgotten
+// source prefix whose forget epoch is strictly greater than baseEpoch.
+func RefMatchesForgottenSource(ref string, forgotten map[string]uint64, baseEpoch uint64) bool {
+	if len(forgotten) == 0 || ref == "" {
+		return false
+	}
+	_, id, _ := strings.Cut(strings.TrimSpace(ref), "/")
+	if id == "" {
+		return false
+	}
+	for src, epoch := range forgotten {
+		if epoch > baseEpoch && strings.HasPrefix(id, src+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterClaimObsForForgotten drops observations whose unit ref matches any
+// source forgotten strictly after baseEpoch.
+func FilterClaimObsForForgotten(obs []entry.ClaimObs, forgotten map[string]uint64, baseEpoch uint64) []entry.ClaimObs {
+	if len(obs) == 0 {
+		return nil
+	}
+	if len(forgotten) == 0 {
+		return cloneClaimObsSlice(obs)
+	}
+	var out []entry.ClaimObs
+	for _, o := range obs {
+		if RefMatchesForgottenSource(o.R, forgotten, baseEpoch) {
+			continue
+		}
+		out = append(out, cloneClaimObs(o))
+	}
+	return out
+}
+
+// FilterEvidenceForForgotten drops evidence rows whose ref matches any source
+// forgotten strictly after baseEpoch.
+func FilterEvidenceForForgotten(ev []entry.Evidence, forgotten map[string]uint64, baseEpoch uint64) []entry.Evidence {
+	if len(ev) == 0 || len(forgotten) == 0 {
+		return ev
+	}
+	out := make([]entry.Evidence, 0, len(ev))
+	for _, row := range ev {
+		if RefMatchesForgottenSource(row.Ref, forgotten, baseEpoch) {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// RefDayMatchesAuthoritativeRead reports whether (unit, day) was authoritatively
+// read at an epoch strictly greater than baseEpoch.
+func RefDayMatchesAuthoritativeRead(unit, day string, authEpochs map[string]uint64, baseEpoch uint64) bool {
+	if len(authEpochs) == 0 {
+		return false
+	}
+	unit = strings.TrimSpace(unit)
+	day = dayPrefixStr(day)
+	if unit == "" || day == "" {
+		return false
+	}
+	return authEpochs[unit+"@"+day] > baseEpoch
+}
+
+// FilterClaimObsForAuthoritativeRead drops observations whose (unit, day) was
+// authoritatively read at an epoch strictly greater than baseEpoch. Evidence
+// rows are unaffected.
+func FilterClaimObsForAuthoritativeRead(obs []entry.ClaimObs, authEpochs map[string]uint64, baseEpoch uint64) []entry.ClaimObs {
+	if len(obs) == 0 {
+		return nil
+	}
+	if len(authEpochs) == 0 {
+		return cloneClaimObsSlice(obs)
+	}
+	var out []entry.ClaimObs
+	for _, o := range obs {
+		if RefDayMatchesAuthoritativeRead(o.R, o.Day, authEpochs, baseEpoch) {
+			continue
+		}
+		out = append(out, cloneClaimObs(o))
+	}
+	return out
+}
+
+func cloneClaimObsSlice(obs []entry.ClaimObs) []entry.ClaimObs {
+	if len(obs) == 0 {
+		return nil
+	}
+	out := make([]entry.ClaimObs, len(obs))
+	for i, o := range obs {
+		out[i] = cloneClaimObs(o)
+	}
+	return out
+}
+
+func cloneClaimObs(o entry.ClaimObs) entry.ClaimObs {
+	cp := o
+	if o.K != nil {
+		k := *o.K
+		k.Sc = slices.Clone(o.K.Sc)
+		if o.K.T != nil {
+			t := *o.K.T
+			k.T = &t
+		}
+		cp.K = &k
+	}
+	cp.SN = slices.Clone(o.SN)
+	cp.Rows = slices.Clone(o.Rows)
+	return cp
+}
+
+func applyOverlayNewEntryClaims(cand *entry.Entry, filteredObs []entry.ClaimObs, hasExplicitObs bool, forgotten, authEpochs map[string]uint64, baseEpoch uint64) {
+	if cand == nil {
+		return
+	}
+	if hasExplicitObs {
+		if cand.Claims != nil && cand.Claims.Rejected() {
+			cl := entry.NewClaims()
+			cl.Reject()
+			cand.Claims = cl
+			return
+		}
+		cl := entry.NewClaims()
+		for _, obs := range filteredObs {
+			_, _ = cl.Observe(obs)
+		}
+		cl.SetSeen(cand.Evidence)
+		cand.Claims = cl
+		return
+	}
+	if cand.Claims != nil && cand.Claims.V >= 1 && cand.Claims.V <= entry.ClaimsVersion {
+		changed := false
+		if len(forgotten) > 0 {
+			for _, u := range cand.Claims.Units() {
+				if RefMatchesForgottenSource(u, forgotten, baseEpoch) {
+					if ok, err := cand.Claims.ForgetUnit(u); err == nil && ok {
+						changed = true
+					}
+				}
+			}
+		}
+		if len(authEpochs) > 0 {
+			for tok, ep := range authEpochs {
+				if ep <= baseEpoch || len(tok) <= 11 || tok[len(tok)-11] != '@' {
+					continue
+				}
+				u := tok[:len(tok)-11]
+				d := tok[len(tok)-10:]
+				if ok, err := cand.Claims.ForgetDay(u, d); err == nil && ok {
+					changed = true
+				}
+			}
+		}
+		if changed {
+			cand.Claims.SetSeen(cand.Evidence)
+		}
+	}
+}
+
 // mergeOverlayEntry merges a Fast-Path sighting onto a cloned overlay entry without double-counting sightings.
-func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool) {
+func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool, filteredObs []entry.ClaimObs, hasExplicitObs bool, authEpochs map[string]uint64, baseEpoch uint64) {
+	var prevClaims *entry.Claims
+	if old.Claims != nil {
+		prevClaims = old.Claims
+	} else if len(filteredObs) > 0 || hasExplicitObs || e.Claims != nil {
+		if lc, err := entry.LegacyClaims(old, entry.ClaimBirthChannel(old)); err == nil {
+			prevClaims = lc
+		}
+	}
 	seenOcc := map[string]bool{}
 	seenLines := map[string]bool{}
 	for _, ev := range old.Evidence {
@@ -965,6 +1149,7 @@ func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool) {
 		seenLines[fmt.Sprintf("%s@%s#%d#%d", ev.Ref, ev.Day, ev.N, ev.Seq)] = true
 	}
 	fresh := false
+	deltaUnitDays := map[string]bool{}
 	for _, ev := range e.Evidence {
 		if !seenOcc[ev.Ref+"@"+ev.Day] {
 			fresh = true
@@ -974,6 +1159,11 @@ func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool) {
 		if !seenLines[lk] {
 			seenLines[lk] = true
 			old.Evidence = append(old.Evidence, ev)
+			if ref := strings.TrimSpace(ev.Ref); ref != "" {
+				if d := dayPrefixStr(ev.Day); d != "" && !RefDayMatchesAuthoritativeRead(ref, d, authEpochs, baseEpoch) {
+					deltaUnitDays[ref+"\x00"+d] = true
+				}
+			}
 		}
 	}
 	entry.AccumulateObservedProvenance(old, e.Evidence)
@@ -1001,6 +1191,45 @@ func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool) {
 	old.MergeLeverage(e.Leverage)
 	if fastHot && entry.PassesBand0SecondaryGate(old) && day != "" {
 		entry.SetFastHot(old, day)
+	}
+	if e.Claims != nil && e.Claims.Rejected() {
+		if prevClaims == nil {
+			prevClaims = entry.NewClaims()
+		}
+		prevClaims.Reject()
+		old.Claims = prevClaims
+		return
+	}
+	if hasExplicitObs {
+		if len(filteredObs) == 0 {
+			if old.Claims != nil && old.Claims.V >= 1 && old.Claims.V <= entry.ClaimsVersion {
+				old.Claims.SetSeen(old.Evidence)
+			} else if prevClaims != nil && prevClaims.V >= 1 && prevClaims.V <= entry.ClaimsVersion {
+				prevClaims.SetSeen(old.Evidence)
+				old.Claims = prevClaims
+			}
+			return
+		}
+		if prevClaims != nil && prevClaims.V >= 1 && prevClaims.V <= entry.ClaimsVersion {
+			for _, obs := range filteredObs {
+				_, _ = prevClaims.Observe(obs)
+			}
+			prevClaims.SetSeen(old.Evidence)
+			old.Claims = prevClaims
+		}
+		return
+	}
+	if prevClaims != nil && e.Claims != nil && len(deltaUnitDays) > 0 {
+		if deltaClaims := entry.RestrictClaimsToUnitDays(e.Claims, deltaUnitDays); deltaClaims != nil {
+			if merged, err := entry.MergeClaims(prevClaims, deltaClaims); err == nil {
+				merged.SetSeen(old.Evidence)
+				old.Claims = merged
+				return
+			}
+		}
+	}
+	if old.Claims != nil && old.Claims.V >= 1 && old.Claims.V <= entry.ClaimsVersion {
+		old.Claims.SetSeen(old.Evidence)
 	}
 }
 

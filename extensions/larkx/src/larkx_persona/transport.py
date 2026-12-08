@@ -4,7 +4,7 @@ import html
 import json
 import re
 
-from .real import parse_markdown_rich_text
+from .real import SendRejectedError, parse_markdown_rich_text
 from .wire import RpcError
 
 
@@ -106,6 +106,10 @@ def send(c, p):
         return {"outcome": "already_delivered", "message_ref": saved["message_ref"]}
     try:
         message = c.backend.send(option["resolved_target"], text, None, mentions=mentions)
+    except SendRejectedError as e:
+        c._log("outbound send rejected: %s" % e)
+        c.store.release_send(key)
+        return {"outcome": "refused", "reason": "Feishu rejected the message (%s)." % e}
     except Exception as e:
         c._log("outbound send failed: %s" % type(e).__name__)
         message = None

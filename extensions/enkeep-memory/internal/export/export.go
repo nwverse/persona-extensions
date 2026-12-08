@@ -80,6 +80,8 @@ type compiler struct {
 	held   error               // the hub held the model (model.ErrPaused): nothing is written this time
 	kb     map[string]*kbEntry // norm.Q of a project's id, name, slug and aliases → the project; nil when ambiguous
 	kbList []*kbEntry          // all indexed projects, for unique-substring fallback
+	// madeTexts, set by Preview only, maps an entry id to the texts its lines were given.
+	madeTexts map[string][]string
 }
 
 func (c *compiler) now() time.Time {

@@ -25,11 +25,13 @@ import (
 	"unsafe"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -110,6 +112,12 @@ type Params struct {
 	// nil (the default, including selfcard_atlas=false) keeps the legacy path
 	// byte-identical. Wire-invisible (json:"-").
 	W2 *W2Surface `json:"-"`
+	// UnifiedLine switches standing line formatting onto the shared exitline formatter
+	// (false keeps the legacy path byte-identical). Wire-invisible (json:"-").
+	UnifiedLine bool `json:"-"`
+	// UnifiedLineSession optionally provides session facts when UnifiedLine is true.
+	// Wire-invisible (json:"-").
+	UnifiedLineSession *settle.SessionFacts `json:"-"`
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -218,6 +226,12 @@ type Extra struct {
 	Body       string   // core statement without prefix/suffix (clipped first when over budget)
 	Suffix     string   // "（例外：…）" or "（两端：…）" (never clipped)
 	CoveredIDs []string // L0 entries covered by this L1 contract (used to retire absorbed hot-slot entries)
+	// Raw structured overview boundary fields carried when UnifiedLine is enabled
+	// so the final exit layer formats every line once without pre-formatting upstream.
+	Prefix    string
+	Situation string
+	Exception string
+	Poles     []exitline.Pole
 
 	// v0.5 optional read-only views and metadata (zero values remain 100% compatible with 0.4.3 callers).
 	// Callers may pass LedgerItems, Portrait, and/or PersonPortraits on a carrier Extra (even with empty Entry.ID)
@@ -941,7 +955,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 	limit := min(max(p.Limit, 1), MaxLimit)
 	asOfDay, _ := resolveAsOf(p.AsOfDay)
 	profile := NormalizeStandingProfile(p.StandingProfile)
-	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile)
+	base, view := pagePoolView(st, sum, extras, ClampResidentBytes(p.ResidentBytes), hub, asOfDay, p.ExtrasGen, from != nil, profile, p.UnifiedLine, p.UnifiedLineSession)
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return Result{}, Counts{}, err
@@ -986,6 +1000,10 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		return true
 	}
 
+	var recallUOpts exitline.Options
+	if p.UnifiedLine {
+		recallUOpts = recallUnifiedLineOptions(asOfDay, p.UnifiedLineSession)
+	}
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
 	// Standing items always have S=true and strictly precede all base.items (S=false).
 	if from == nil || from.S {
@@ -1013,7 +1031,17 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			var ent Entry
+			if p.UnifiedLine {
+				var ok bool
+				ent, ok = entryOfCompactUnified(st, ci, recallUOpts)
+				if !ok {
+					continue
+				}
+			} else {
+				ent = entryOfCompact(st, ci)
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -1029,7 +1057,17 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			var ent Entry
+			if p.UnifiedLine {
+				var ok bool
+				ent, ok = entryOfCompactUnified(st, ci, recallUOpts)
+				if !ok {
+					continue
+				}
+			} else {
+				ent = entryOfCompact(st, ci)
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -1062,6 +1100,7 @@ type poolBaseKey struct {
 	peoplePortraitHash [16]byte
 	tombstonesLen      int
 	tombstonesHash     [16]byte
+	unifiedKey         string
 }
 
 // poolBase holds the sorted, immutable non-standing compactItem slice shared across resident budgets.
@@ -1076,6 +1115,7 @@ type poolBase struct {
 type poolRoomView struct {
 	room        int
 	profile     string // WP-1.5 standing profile ("legacy" | "core15"); views are cached per room AND profile
+	unifiedKey  string // "" for legacy formatting; non-empty when UnifiedLine is enabled
 	standing    []item
 	promotedIDs map[string]bool
 	baseEnd     int
@@ -1093,9 +1133,10 @@ type poolFastKey struct {
 	hubMost    int
 	asOfDay    string
 	profile    string
+	unifiedKey string
 }
 
-func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile string) poolFastKey {
+func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile, unifiedKey string) poolFastKey {
 	var ep *Extra
 	if len(extras) > 0 {
 		ep = unsafe.SliceData(extras)
@@ -1115,6 +1156,7 @@ func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extr
 		hubMost:    hm,
 		asOfDay:    asOfDay,
 		profile:    NormalizeStandingProfile(profile),
+		unifiedKey: unifiedKey,
 	}
 }
 
@@ -1215,10 +1257,11 @@ type poolBaseBuildKey struct {
 }
 
 type poolViewBuildKey struct {
-	st      *store.State
-	key     poolBaseKey
-	room    int
-	profile string
+	st         *store.State
+	key        poolBaseKey
+	room       int
+	profile    string
+	unifiedKey string
 }
 
 type poolPair struct {
@@ -1276,8 +1319,19 @@ func CacheRetained() (poolState, standingState, skeletonGraph bool) {
 	return poolState, standingState, skeletonGraph
 }
 
-func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string) (*poolBase, *poolRoomView) {
+func unifiedLineCacheKey(unifiedLine bool, session *settle.SessionFacts) string {
+	if !unifiedLine {
+		return ""
+	}
+	if session == nil {
+		return "1"
+	}
+	return "1|" + sessionCacheKey(session)
+}
+
+func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, session *settle.SessionFacts) (*poolBase, *poolRoomView) {
 	profile = NormalizeStandingProfile(profile)
+	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	// For large immutable snapshots (> 64 entries):
 	//   - Continuation pages (After != "") and callers passing an immutable ExtrasGen take the O(1)
 	//     pointer/header fast path, skipping full FNV-128a hashing on pages 2..95 (and repeat reads);
@@ -1287,7 +1341,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 	useFast := recordFast && (extrasGen != 0 || continuation)
 	var fkey poolFastKey
 	if recordFast {
-		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay, profile)
+		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay, profile, unifiedKey)
 	}
 	if useFast {
 		pagePoolCache.mu.RLock()
@@ -1296,7 +1350,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				be := &pagePoolCache.bases[i]
 				if be.hasFastKey(fkey) {
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile {
+						if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							poolFastPathHits.Add(1)
@@ -1312,6 +1366,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 
 	poolHashComputes.Add(1)
 	bkey := makePoolBaseKey(st, sum, extras, asOfDay)
+	bkey.unifiedKey = unifiedKey
 	if hub {
 		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}
@@ -1323,7 +1378,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[i]
 			if be.base.key == bkey {
 				for _, v := range be.views {
-					if v.room == room && v.profile == profile {
+					if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 						base, view := be.base, v
 						needRecordFast := recordFast && !be.hasFastKey(fkey)
 						pagePoolCache.mu.RUnlock()
@@ -1350,7 +1405,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 
 	// Singleflight cold build OUTSIDE pagePoolCache.mu so concurrent cache hits never block
 	// and duplicate concurrent misses coalesce into one build.
-	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile}, func() poolPair {
+	pair := poolViewSF.Do(poolViewBuildKey{st: st, key: bkey, room: room, profile: profile, unifiedKey: unifiedKey}, func() poolPair {
 		// Re-check cache in case another singleflight build just installed it.
 		pagePoolCache.mu.RLock()
 		curGen := pagePoolCache.gen
@@ -1361,7 +1416,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				if be.base.key == bkey {
 					existingBase = be.base
 					for _, v := range be.views {
-						if v.room == room && v.profile == profile {
+						if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 							base, view := be.base, v
 							pagePoolCache.mu.RUnlock()
 							return poolPair{base: base, view: view}
@@ -1389,13 +1444,13 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				pagePoolCache.mu.RUnlock()
 
 				poolBaseBuilds.Add(1)
-				b := buildPoolBase(st, sum, extras, hub, asOfDay)
+				b := buildPoolBase(st, sum, extras, hub, asOfDay, unifiedLine, session)
 				b.key = bkey
 				return b
 			})
 		}
 
-		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile)
+		view := buildPoolRoomView(st, base, sum, extras, room, hub, asOfDay, profile, unifiedLine, session)
 
 		pagePoolCache.mu.Lock()
 		if pagePoolCache.gen == curGen {
@@ -1429,7 +1484,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 			be := &pagePoolCache.bases[baseIdx]
 			foundView := false
 			for _, v := range be.views {
-				if v.room == room && v.profile == profile {
+				if v.room == room && v.profile == profile && v.unifiedKey == unifiedKey {
 					foundView = true
 					break
 				}
@@ -1452,9 +1507,13 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 // buildPoolBase builds the room-independent sorted compactItem base pool (24 B/item, zero cached line strings).
 // With hub set, non-active items are counted in withheldCurated/withheldExtra and omitted from items; any item
 // later promoted into a room's standing set is surfaced by buildPoolRoomView and adjusts Withheld accordingly.
-func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay string) *poolBase {
+func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay string, unifiedLine bool, session *settle.SessionFacts) *poolBase {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
+	var recallUOpts exitline.Options
+	if unifiedLine {
+		recallUOpts = recallUnifiedLineOptions(asOfDay, session)
+	}
 	size := len(st.Entries)
 	if hub {
 		size = min(size, hubPoolMost+64)
@@ -1521,12 +1580,19 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		if !ok {
 			continue
 		}
+		if unifiedLine {
+			txt, keep := formatOverviewRecallUnified(st, x, recallUOpts)
+			if !keep {
+				continue
+			}
+			e.Text = txt
+		}
 		addSynthetic(item{x: &e, standing: false, rank: e.Rank, last: x.Last})
 	}
-	for _, it := range ledgerPoolItems(st, views.ledger, nil, seenIDs) {
+	for _, it := range ledgerPoolItemsWithUnified(st, views.ledger, nil, seenIDs, unifiedLine, recallUOpts) {
 		addSynthetic(it)
 	}
-	for _, it := range portraitPoolItems(st, views.portrait, nil, seenIDs) {
+	for _, it := range portraitPoolItemsWithUnified(st, views.portrait, nil, seenIDs, unifiedLine, recallUOpts) {
 		addSynthetic(it)
 	}
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
@@ -1568,11 +1634,12 @@ func normalizeExtraEntry(st *store.State, x Extra, seenIDs map[string]bool) (Ent
 }
 
 // buildPoolRoomView computes the small room-specific standing overlay and exact Counts over a shared poolBase.
-func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string) *poolRoomView {
+func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts) *poolRoomView {
 	profile = NormalizeStandingProfile(profile)
+	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
-	stand := standingSet(st, extras, room, asOfDay, profile)
+	stand := standingSet(st, extras, room, asOfDay, profile, unifiedLine, session)
 
 	var standingItems []item
 	var promotedIDs map[string]bool
@@ -1728,6 +1795,7 @@ func buildPoolRoomView(st *store.State, base *poolBase, sum *profile.Summary, ex
 	return &poolRoomView{
 		room:        room,
 		profile:     profile,
+		unifiedKey:  unifiedKey,
 		standing:    standingItems,
 		promotedIDs: promotedIDs,
 		baseEnd:     baseEnd,
@@ -1977,6 +2045,16 @@ func extrasFingerprint(extras []Extra) [16]byte {
 		hashStrings(h, x.CoveredIDs)
 		hashInt(h, x.ViolationCount)
 		hashBool(h, x.GuardrailExempt)
+		if x.Prefix != "" || x.Situation != "" || x.Exception != "" || len(x.Poles) > 0 {
+			hashString(h, x.Prefix)
+			hashString(h, x.Situation)
+			hashString(h, x.Exception)
+			hashInt(h, len(x.Poles))
+			for _, po := range x.Poles {
+				hashString(h, po.Context)
+				hashString(h, po.Choice)
+			}
+		}
 	}
 	var out [16]byte
 	h.Sum(out[:0])
@@ -2010,6 +2088,13 @@ func ledgerFingerprint(items []entry.ResidentLedgerItem) [16]byte {
 		hashString(h, r.LastEvidenceAt)
 		hashString(h, r.LastViolationAt)
 		hashBool(h, r.UserEdited)
+		if len(r.Poles) > 0 {
+			hashInt(h, len(r.Poles))
+			for _, po := range r.Poles {
+				hashString(h, po.When)
+				hashString(h, po.Choice)
+			}
+		}
 	}
 	var out [16]byte
 	h.Sum(out[:0])
@@ -2308,6 +2393,10 @@ func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) [
 // ledgerPoolItems converts v0.5 ResidentLedgerItems into memory.entries items, honoring standing winners,
 // guardrail exemption, ops-runbook recall rank, and sensitive scene gating.
 func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool) []item {
+	return ledgerPoolItemsWithUnified(st, items, stand, seenIDs, false, exitline.Options{})
+}
+
+func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options) []item {
 	if len(items) == 0 {
 		return nil
 	}
@@ -2335,6 +2424,13 @@ func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand ma
 		localSeen[id] = true
 
 		text := rawText + ledgerExceptionSuffix(r.Exception)
+		if unifiedLine && stand == nil {
+			uText, keep := formatLedgerRecallUnified(st, id, r, uOpts)
+			if !keep {
+				continue
+			}
+			text = uText
+		}
 		kind := strings.ToLower(strings.TrimSpace(r.Kind))
 		ops := isLedgerOpsRunbook(r)
 		cats := ledgerEffectiveCategories(r)
@@ -2443,6 +2539,10 @@ var portraitDimMeta = map[string]struct {
 //   - standing-selected Band 1A guardrails and Band 1B core positioning claims (Standing=true)
 //   - sensitive 4 dimensions -> portrait:cat:<cat>:<id> (100% Standing=false, exact sensitive Categories, Rank 920)
 func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool) []item {
+	return portraitPoolItemsWithUnified(st, views, stand, seenIDs, false, exitline.Options{})
+}
+
+func portraitPoolItemsWithUnified(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -2551,7 +2651,13 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 		var extraSubj []string
 		last := day
 		for _, cl := range cls {
-			parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+			if unifiedLine && stand == nil {
+				if uText, keep := formatPortraitClaimRecallUnified(st, cl, uOpts); keep {
+					parts = append(parts, strings.TrimRight(uText, "。.;；"))
+				}
+			} else {
+				parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+			}
 			extraSubj = append(extraSubj, cl.Subjects...)
 			if d := clipDay(cl.UpdatedAt); d > last {
 				last = d
@@ -2599,9 +2705,17 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 		if last == "" {
 			last = day
 		}
+		claimText := strings.TrimSpace(cl.Text)
+		if unifiedLine && stand == nil {
+			uText, keep := formatPortraitClaimRecallUnified(st, cl, uOpts)
+			if !keep {
+				continue
+			}
+			claimText = uText
+		}
 		e := Entry{
 			ID:          id,
-			Text:        clip(title+"："+strings.TrimSpace(cl.Text), MaxText),
+			Text:        clip(title+"："+claimText, MaxText),
 			Facet:       string(entry.Persona),
 			Status:      "active",
 			OriginSpace: validSpace(cl.OriginSpace),
@@ -3068,15 +3182,18 @@ var standingCache struct {
 }
 
 // standingSet is the standing set of st and the overview/v0.5 extras (Resident), by id.
-func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string) map[string]standing {
+func standingSet(st *store.State, extras []Extra, room int, asOfDay string, profile string, unifiedLine bool, session *settle.SessionFacts) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
 	asOf, _ := resolveAsOf(asOfDay)
+	unifiedKey := unifiedLineCacheKey(unifiedLine, session)
 	var kb strings.Builder
 	kb.WriteString(strconv.Itoa(room))
 	kb.WriteByte('|')
 	kb.WriteString(asOf)
 	kb.WriteByte('|')
 	kb.WriteString(profile)
+	kb.WriteByte('|')
+	kb.WriteString(unifiedKey)
 	kb.WriteByte('|')
 	kb.WriteString(strconv.Itoa(len(st.Entries)))
 	kb.WriteByte('|')
@@ -3105,7 +3222,7 @@ func standingSet(st *store.State, extras []Extra, room int, asOfDay string, prof
 	if standingCache.st == st && standingCache.key == key {
 		return standingCache.set
 	}
-	set := workStandingSet(st, extras, room, asOf, profile)
+	set := workStandingSet(st, extras, room, asOf, profile, unifiedLine, session)
 	standingCache.st, standingCache.key, standingCache.set = st, key, set
 	return set
 }
@@ -3118,9 +3235,12 @@ func ResidentMostFor(room int) int {
 	return ResidentMost + (room-ResidentBytes)/120
 }
 
-func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string) map[string]standing {
+func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
-	opts := CompileOptions{AsOfDay: asOfDay}
+	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine}
+	if unifiedLine && session != nil {
+		opts.UnifiedLineOptions = &exitline.Options{Session: session}
+	}
 	if profile == StandingProfileCore15 {
 		// The compileStandingWithOptions effective-options projection copies AllocMode (and the
 		// carrier-derived alloc mode) but not the newer StandingProfile field; the reserved

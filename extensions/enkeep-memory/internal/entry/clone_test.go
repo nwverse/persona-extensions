@@ -127,6 +127,26 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 				},
 			},
 		},
+		Claims: &Claims{
+			V:    ClaimsVersion,
+			Seen: "e1-0123456789abcdef",
+			G: []ClaimGroup{
+				{
+					ID: "g1-0123456789abcdef",
+					K: ClaimKey{
+						Sc: []ClaimScope{{K: ScopeProject, N: "greenhouse"}},
+						Ss: ClaimStated,
+						D:  true,
+						To: []string{"main"},
+						T:  &ClaimTime{U: "2026-12-31", H: "months"},
+					},
+					SN:  []string{"Greenhouse"},
+					Sit: "morning watering",
+					P:   []ClaimCoord{{S: SrcChat, RK: "chats", Sp: "greenhouse", Ws: "garden-ws"}},
+					U:   []ClaimUnit{{R: "chats/garden-club", X: []ClaimUnitCoord{{I: 0, D: "2026-11-01:0"}}, C: "2026-11-01:0"}},
+				},
+			},
+		},
 	}
 	orig.SetGen(7)
 
@@ -213,6 +233,13 @@ func TestEntryCloneDeepIsolation(t *testing.T) {
 	cp.MemberSummary.Ledger.ClassCands[0].Text = "mutated"
 	cp.MemberSummary.Ledger.Hydrate.Days[0] = "2099-01-01"
 	cp.MemberSummary.Ledger.Hydrate.DomainEvents[0].Domain = Life
+	cp.Claims.Seen = "mutated"
+	cp.Claims.G[0].K.Sc[0].N = "mutated"
+	cp.Claims.G[0].K.To[0] = "mutated"
+	cp.Claims.G[0].K.T.U = "2099-01-01"
+	cp.Claims.G[0].SN[0] = "mutated"
+	cp.Claims.G[0].P[0].Sp = "mutated"
+	cp.Claims.G[0].U[0].X[0].D = "2099-01-01:0"
 	cp.Status = Dormant
 	cp.Text = "mutated"
 

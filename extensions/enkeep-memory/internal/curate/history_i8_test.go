@@ -8,12 +8,11 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// WP-3.1 / I-8 curate-side predicates (locked master plan §4.3 invariant I-8
-// and §6 WP-3.1). All fixtures are synthetic. These tests
-// pin the two curate halves of I-8: history-era evidence never feeds the
-// global active-day set and never promotes rule/trait entries by frequency.
-// The slot-adjudication half is covered by internal/settle G16 fixtures and
-// the history executor tests.
+// Curate-side history-era isolation predicates. All fixtures are synthetic.
+// These tests pin the two curate halves of history-era isolation: history-era
+// evidence never feeds the global active-day set and never promotes rule/trait
+// entries by frequency. The slot-adjudication half is covered by
+// internal/settle history-era fixtures and the history executor tests.
 
 func synthHistoryEvidence(day string) entry.Evidence {
 	return entry.Evidence{

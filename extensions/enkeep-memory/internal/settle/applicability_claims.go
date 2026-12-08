@@ -151,6 +151,29 @@ func claimChannelHolds(g entry.ClaimGroup) bool {
 	return false
 }
 
+// claimSeedOnly reports whether g comes solely from seed provenance (either by
+// birth channel or because every coordinate in g has a seed/ ref kind).
+func claimSeedOnly(g entry.ClaimGroup) bool {
+	if g.K.B == entry.ClaimBornSeedConfirmed || g.K.B == entry.ClaimBornSeedOther {
+		return true
+	}
+	if len(g.P) == 0 {
+		return false
+	}
+	for _, p := range g.P {
+		if !strings.HasPrefix(p.RK, "seed/") {
+			return false
+		}
+	}
+	return true
+}
+
+// claimGroupDirect reports whether g carries direct-user standing for reading
+// purposes: a seed-only group never widens applicability via the direct flag.
+func claimGroupDirect(g entry.ClaimGroup) bool {
+	return g.K.D && !claimSeedOnly(g)
+}
+
 // ClaimGroupLegacyDefaultGlobal is the group's LegacyDefaultGlobal:
 // false (the global counts) when the birth channel holds, or, without a
 // channel, when the user directly stated a written global; true otherwise. A
@@ -168,7 +191,7 @@ func ClaimGroupLegacyDefaultGlobal(g entry.ClaimGroup) bool {
 	if g.K.Ss == entry.ClaimLegacy {
 		return true
 	}
-	return !(g.K.D && g.K.Ss == entry.ClaimStated)
+	return !(claimGroupDirect(g) && g.K.Ss == entry.ClaimStated)
 }
 
 // claimResolve resolves the revocations of one correction log and returns
@@ -232,7 +255,7 @@ func claimGroupCorrections(g entry.ClaimGroup, cs []ClaimsCorrection) []Applicab
 	cs = claimEvents(cs)
 	out := make([]ApplicabilityCorrection, 0, len(cs))
 	for _, c := range cs {
-		if c.Reading && g.K.D && normalizeCorrectionType(c.Event.Type) == ApplicabilityNotHere {
+		if c.Reading && claimGroupDirect(g) && normalizeCorrectionType(c.Event.Type) == ApplicabilityNotHere {
 			continue
 		}
 		out = append(out, c.Event)
@@ -264,7 +287,7 @@ func ClaimGroupInput(g entry.ClaimGroup, ctx ClaimsContext) ApplicabilityInput {
 	}
 	if t := g.K.T; t != nil {
 		in.Horizon = t.H
-		in.TimeUnlimitedStated = t.Lt && g.K.D
+		in.TimeUnlimitedStated = t.Lt && claimGroupDirect(g)
 		if t.F != "" || t.U != "" {
 			in.Vt = &entry.ValidTime{F: t.F, T: t.U}
 		}
@@ -672,7 +695,7 @@ func claimOnLimitedLine(a Applicability, sess placeNode) bool {
 
 // claimLastDirectDay is the last day the user directly said a group.
 func claimLastDirectDay(g entry.ClaimGroup) string {
-	if !g.K.D {
+	if !claimGroupDirect(g) {
 		return ""
 	}
 	return g.LastDay()
@@ -696,7 +719,7 @@ func claimSuperseded(r ClaimsReading, sess placeNode, now string) []bool {
 			}
 			k := gl.Group.K
 			cg := gl.Group.ChangeDay()
-			if !k.D || cg == "" || gl.App.Place.Value != TriLimited {
+			if !claimGroupDirect(gl.Group) || cg == "" || gl.App.Place.Value != TriLimited {
 				continue
 			}
 			if k.C != ge.Group.K.C || cg <= last {
@@ -754,7 +777,7 @@ func claimTimeChoose(r ClaimsReading, sess placeNode, counts []bool) (int, int) 
 	}
 	var direct []int
 	for _, i := range cands {
-		if r.Groups[i].Group.K.D {
+		if claimGroupDirect(r.Groups[i].Group) {
 			direct = append(direct, i)
 		}
 	}
@@ -787,7 +810,7 @@ func claimTimeChoose(r ClaimsReading, sess placeNode, counts []bool) (int, int) 
 	n := -1
 	for _, i := range cands {
 		g := r.Groups[i]
-		if !g.Group.K.D || g.App.Time.Value != TriUnstated || g.Group.LastDay() <= wLast {
+		if !claimGroupDirect(g.Group) || g.App.Time.Value != TriUnstated || g.Group.LastDay() <= wLast {
 			continue
 		}
 		if n < 0 || later(i, n) {
@@ -1537,7 +1560,7 @@ func claimDirectCarryAt(r ClaimsReading, x Place) directCarry {
 	xn := explicitPlaceNode(x)
 	res := directCarryNone
 	for _, g := range r.Groups {
-		if !g.Group.K.D {
+		if !claimGroupDirect(g.Group) {
 			continue
 		}
 		switch g.App.Place.Value {

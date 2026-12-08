@@ -21,7 +21,7 @@ from larkx_persona.connector import (  # noqa: E402
     Connector, agent_request, normalize_agent_prefix,
 )
 from larkx_persona.main import Plugin  # noqa: E402
-from larkx_persona.real import normalize, own_chat_ok  # noqa: E402
+from larkx_persona.real import SendRejectedError, normalize, own_chat_ok  # noqa: E402
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
 
@@ -192,6 +192,23 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.c.channel_send({"ref": "r1", "text": "x", "kind": "answer", "reply_to": "m1"})
         self.assertEqual(self.backend.sent, [])
+
+    def test_channel_send_explicit_rejection_releases_ref_and_reports_cannot_send(self):
+        self.c._on_live(message("m1", "c1", 1, sender=ME, text="/agent 发"))
+        self.handed()
+        self.backend.send_error = SendRejectedError(code=230001, message="replyInThread not support chat")
+        with self.assertRaises(RpcError) as e:
+            self.c.channel_send({"ref": "r_rej", "text": "x", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(e.exception.code, "cannot_send")
+        self.assertIn("飞书拒收", e.exception.message)
+        self.assertIn("code=230001", e.exception.message)
+        self.assertNotIn("不要重发", e.exception.message)
+        self.assertFalse(self.c.store.claimed("channel:r_rej"))
+
+        self.backend.send_error = None
+        out = self.c.channel_send({"ref": "r_rej", "text": "x", "kind": "answer", "reply_to": "m1"})
+        self.assertEqual(out, {"message_id": "m_new"})
+        self.assertEqual(len(self.backend.sent), 1)
 
 
 class AgentTopicTest(unittest.TestCase):

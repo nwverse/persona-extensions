@@ -1,0 +1,359 @@
+package ledger
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+)
+
+func synthLedgerUnifiedFixture() (*State, *store.State) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	st.Entries["k-global"] = &entry.Entry{
+		ID:     "k-global",
+		Facet:  entry.Workflow,
+		Status: entry.Stable,
+		Origin: entry.SelfReport,
+		Choice: "烘焙完成后关闭烤箱总电源",
+		Count:  1,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAbout,
+			Ref:    "about/kitchen-rules",
+			Day:    "2026-11-10",
+			N:      1,
+		}},
+	}
+	st.Entries["k-unstated"] = &entry.Entry{
+		ID:        "k-unstated",
+		Facet:     entry.Workflow,
+		Status:    entry.Stable,
+		Origin:    entry.Behavior,
+		Choice:    "烘焙完成后关闭烤箱总电源",
+		Situation: "制作酸面团面包时",
+		Count:     1,
+		Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/bakery-log",
+			Day:          "2026-11-12",
+			N:            1,
+			Space:        "kitchen",
+			Workspace:    "bakery",
+			SessionClass: entry.SessionCodingAgent,
+		}},
+	}
+	st.Entries["k-soup"] = &entry.Entry{
+		ID:        "k-soup",
+		Facet:     entry.Workflow,
+		Status:    entry.Stable,
+		Origin:    entry.Behavior,
+		Choice:    "炖汤转小火后半掩锅盖",
+		Situation: "使用铸铁锅慢炖时",
+		Exception: "熬高汤需要敞口收汁时除外",
+		Count:     1,
+		Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source:       entry.SrcAssistant,
+			Ref:          "chats/soup-log",
+			Day:          "2026-11-15",
+			N:            1,
+			Space:        "kitchen",
+			Workspace:    "stove-north",
+			SessionClass: entry.SessionCodingAgent,
+		}},
+	}
+
+	s := &State{
+		Rules: map[string]*LedgerRule{
+			"lr-bake-1": {
+				ID:             "lr-bake-1",
+				Kind:           KindRule,
+				Scope:          "global",
+				Polarity:       PolarityCheck,
+				Text:           "烘焙完成后关闭烤箱总电源",
+				CompactText:    "烘焙完关总电源",
+				Status:         StatusHard,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				EvidenceIDs:    []string{"k-global"},
+				LastEvidenceAt: "2026-11-10",
+				UserEdited:     true,
+			},
+			"lr-bake-2": {
+				ID:             "lr-bake-2",
+				Kind:           KindRule,
+				Scope:          "global",
+				Polarity:       PolarityCheck,
+				Text:           "烘焙完成后关闭烤箱总电源",
+				Exception:      "发酵保温模式除外",
+				Status:         StatusActive,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				EvidenceIDs:    []string{"k-unstated"},
+				LastEvidenceAt: "2026-11-12",
+				UserEdited:     true,
+			},
+			"lr-soup-1": {
+				ID:             "lr-soup-1",
+				Kind:           KindRule,
+				Scope:          "global",
+				Polarity:       PolarityAct,
+				Text:           "炖汤转小火后半掩锅盖",
+				CompactText:    "炖汤半掩锅盖",
+				Exception:      "熬高汤需要敞口收汁时除外",
+				Poles:          []Pole{{When: "清汤", Choice: "留半指缝"}, {When: "浓汤", Choice: "盖严保温"}},
+				Status:         StatusHard,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				EvidenceIDs:    []string{"k-soup"},
+				LastEvidenceAt: "2026-11-15",
+				UserEdited:     true,
+			},
+		},
+	}
+	return s, st
+}
+
+func TestLedgerUnifiedLineOffByteIdentical(t *testing.T) {
+	s, st := synthLedgerUnifiedFixture()
+	pol := DefaultPolicy()
+
+	legacyRes := s.ExportResidentWithPolicy(st, "2026-12-01", pol)
+	offRes := s.ExportResidentWithOptions(st, "2026-12-01", pol, ExportOptions{UnifiedLine: false})
+	lb, _ := json.Marshal(legacyRes)
+	ob, _ := json.Marshal(offRes)
+	if string(lb) != string(ob) {
+		t.Fatalf("off-mode ExportResidentWithOptions differs from legacy:\nlegacy=%s\noff=%s", lb, ob)
+	}
+
+	legacyAll := s.ExportAllWithPolicy(st, "2026-12-01", pol)
+	offAll := s.ExportAllWithOptions(st, "2026-12-01", pol, ExportOptions{UnifiedLine: false})
+	lab, _ := json.Marshal(legacyAll)
+	oab, _ := json.Marshal(offAll)
+	if string(lab) != string(oab) {
+		t.Fatalf("off-mode ExportAllWithOptions differs from legacy:\nlegacy=%s\noff=%s", lab, oab)
+	}
+}
+
+func TestLedgerCarrierEmitsRawFieldsWhenUnifiedOn(t *testing.T) {
+	s, st := synthLedgerUnifiedFixture()
+	pol := DefaultPolicy()
+
+	// Upstream carrier export keeps raw fields (no pre-formatted condition block or citation tail)
+	// so the downstream exit layer formats every line once without double formatting.
+	items := s.ExportResidentWithOptions(st, "2026-12-01", pol, ExportOptions{UnifiedLine: true})
+	if len(items) != 3 {
+		t.Fatalf("expected 3 raw carrier ledger items, got %d", len(items))
+	}
+	for _, it := range items {
+		if strings.Contains(it.Text, "适用：") || strings.Contains(it.Text, "〔出自") {
+			t.Fatalf("upstream ledger carrier must keep raw Text without pre-formatted clauses: %+v", it)
+		}
+		if it.ID == "lr-bake-1" {
+			if it.CompactText != "烘焙完关总电源" {
+				t.Fatalf("carrier must preserve curated CompactText untouched: %+v", it)
+			}
+			if len(it.Poles) != 0 {
+				t.Fatalf("expected no Poles on lr-bake-1, got %+v", it.Poles)
+			}
+		}
+		if it.ID == "lr-soup-1" {
+			if it.Exception != "熬高汤需要敞口收汁时除外" {
+				t.Fatalf("carrier must preserve raw Exception: %+v", it)
+			}
+			if it.CompactText != "炖汤半掩锅盖" {
+				t.Fatalf("carrier must keep curated CompactText separate from raw Poles: %+v", it)
+			}
+			if len(it.Poles) != 2 || it.Poles[0].When != "清汤" || it.Poles[0].Choice != "留半指缝" || it.Poles[1].When != "浓汤" || it.Poles[1].Choice != "盖严保温" {
+				t.Fatalf("carrier must carry raw structured Poles: %+v", it.Poles)
+			}
+		}
+	}
+}
+
+func TestLedgerFormatLinesMergeIdentityAndAudit(t *testing.T) {
+	s, st := synthLedgerUnifiedFixture()
+	pol := DefaultPolicy()
+
+	var audit exitline.AuditStats
+	lines := s.FormatResidentLines(st, "2026-12-01", pol, ExportOptions{
+		UnifiedLine: true,
+		Audit:       &audit,
+	})
+	if len(lines) != 2 {
+		t.Fatalf("expected same-body bake rules merged into 2 total lines, got %d: %+v", len(lines), lines)
+	}
+	if audit.MergedGroups != 1 || audit.Emitted != 2 {
+		t.Fatalf("unexpected ledger unified audit stats: %+v", audit)
+	}
+
+	var bakeLine, soupLine string
+	for _, fr := range lines {
+		if strings.Contains(fr.Line.Text, "烘焙完成后关闭烤箱总电源") {
+			bakeLine = fr.Line.Text
+			if fr.Primary.Status != StatusHard || fr.Line.Identity.Tier != exitline.IdentityHard {
+				t.Fatalf("hard rule must win primary on merge: %+v", fr)
+			}
+		}
+		if strings.Contains(fr.Line.Text, "炖汤转小火后半掩锅盖") {
+			soupLine = fr.Line.Text
+		}
+	}
+	if strings.Contains(bakeLine, "〔出自") {
+		t.Fatalf("merged line with unlimited member must not carry citation tail: %q", bakeLine)
+	}
+	if !strings.Contains(bakeLine, "发酵保温模式除外") || !strings.Contains(bakeLine, "制作酸面团面包时") {
+		t.Fatalf("merged line must preserve differing condition and exception: %q", bakeLine)
+	}
+	for _, want := range []string{"炖汤转小火后半掩锅盖", "清汤时→留半指缝；浓汤时→盖严保温", "熬高汤需要敞口收汁时除外", "〔出自"} {
+		if !strings.Contains(soupLine, want) {
+			t.Fatalf("unified ledger line missing %q: %q", want, soupLine)
+		}
+	}
+	if !strings.HasSuffix(soupLine, "〕") {
+		t.Fatalf("citation tail must appear last: %q", soupLine)
+	}
+
+	// Over-budget omits full line and increments OverBudgetDropped.
+	var tightAudit exitline.AuditStats
+	tight := s.FormatResidentLines(st, "2026-12-01", pol, ExportOptions{
+		UnifiedLine: true,
+		LineOptions: exitline.Options{MaxBytes: 30},
+		Audit:       &tightAudit,
+	})
+	if len(tight) != 0 || tightAudit.OverBudgetDropped == 0 {
+		t.Fatalf("expected all over-budget ledger lines omitted, got len=%d audit=%+v", len(tight), tightAudit)
+	}
+}
+
+func TestLedgerFormatLinesActiveBeatsProposedAndDifferentLanesStaySeparate(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	s := &State{
+		Rules: map[string]*LedgerRule{
+			// Proposed rule sorts before Active by ID, yet Active MUST win primary on merge.
+			"lr-01-proposed": {
+				ID:     "lr-01-proposed",
+				Kind:   KindRule,
+				Scope:  "global",
+				Text:   "图书借阅卡每月底统一盘点",
+				Status: StatusProposed,
+			},
+			"lr-02-active": {
+				ID:     "lr-02-active",
+				Kind:   KindRule,
+				Scope:  "global",
+				Text:   "图书借阅卡每月底统一盘点",
+				Status: StatusActive,
+			},
+			// Same text in a different lane (guardrail vs rule) must NOT merge.
+			"lg-03-guard": {
+				ID:              "lg-03-guard",
+				Kind:            KindGuardrail,
+				Scope:           "global",
+				Text:            "图书借阅卡每月底统一盘点",
+				Status:          StatusActive,
+				GuardrailExempt: true,
+			},
+		},
+	}
+
+	lines := s.FormatAllLines(st, "2026-12-01", DefaultPolicy(), ExportOptions{UnifiedLine: true})
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines (rule lane merged, guardrail lane kept separate), got %d: %+v", len(lines), lines)
+	}
+	var rulePrimary, guardPrimary *LedgerRule
+	for _, fr := range lines {
+		switch fr.Line.Lane {
+		case "rule":
+			rulePrimary = fr.Primary
+		case "guardrail":
+			guardPrimary = fr.Primary
+		}
+	}
+	if rulePrimary == nil || rulePrimary.ID != "lr-02-active" || rulePrimary.Status != StatusActive {
+		t.Fatalf("active rule must win over proposed on same-lane merge, got %+v", rulePrimary)
+	}
+	if guardPrimary == nil || guardPrimary.ID != "lg-03-guard" {
+		t.Fatalf("guardrail in separate lane must not be merged into rule lane, got %+v", guardPrimary)
+	}
+}
+
+func TestLedgerRawPolesWithSemicolonAndScopeWithoutInternalPrefix(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	s := &State{
+		Rules: map[string]*LedgerRule{
+			"lr-semi-1": {
+				ID:          "lr-semi-1",
+				Kind:        KindRule,
+				Scope:       "project:orchard-east",
+				Text:        "炖汤转小火后按汤型处理锅盖",
+				CompactText: "炖汤按汤型控盖",
+				Poles: []Pole{
+					{When: "清汤", Choice: "先撇浮油；再留半指缝"},
+					{When: "浓汤", Choice: "转最小火；盖严保温"},
+				},
+				Status:         StatusHard,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-20",
+				UserEdited:     true,
+			},
+			"lr-runtime-1": {
+				ID:             "lr-runtime-1",
+				Kind:           KindRule,
+				Scope:          "runtime:greenhouse-cli",
+				Text:           "记录温度前先校对传感器时间",
+				Status:         StatusHard,
+				Origin:         OriginUserAuthored,
+				EvidenceCount:  2,
+				LastEvidenceAt: "2026-11-21",
+				UserEdited:     true,
+			},
+		},
+	}
+
+	// Carrier keeps raw Poles with embedded semicolons intact and keeps CompactText untouched.
+	carrier := s.ExportResidentWithOptions(st, "2026-12-01", DefaultPolicy(), ExportOptions{UnifiedLine: true})
+	var foundCarrier bool
+	for _, it := range carrier {
+		if it.ID == "lr-semi-1" {
+			foundCarrier = true
+			if it.CompactText != "炖汤按汤型控盖" {
+				t.Fatalf("expected curated CompactText untouched, got %q", it.CompactText)
+			}
+			if len(it.Poles) != 2 || it.Poles[0].Choice != "先撇浮油；再留半指缝" || it.Poles[1].Choice != "转最小火；盖严保温" {
+				t.Fatalf("raw Poles with embedded semicolons altered on carrier: %+v", it.Poles)
+			}
+		}
+	}
+	if !foundCarrier {
+		t.Fatalf("expected lr-semi-1 in raw carrier export")
+	}
+
+	// Standalone formatted lines preserve semicolons inside pole choices and strip internal scope prefixes.
+	lines := s.FormatResidentLines(st, "2026-12-01", DefaultPolicy(), ExportOptions{UnifiedLine: true})
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 formatted ledger lines, got %d: %+v", len(lines), lines)
+	}
+	for _, fr := range lines {
+		if strings.Contains(fr.Line.Text, "project:") || strings.Contains(fr.Line.Text, "runtime:") {
+			t.Fatalf("internal scope prefix leaked into formatted line: %q", fr.Line.Text)
+		}
+		switch fr.Primary.ID {
+		case "lr-semi-1":
+			for _, want := range []string{"orchard-east", "清汤时→先撇浮油；再留半指缝；浓汤时→转最小火；盖严保温"} {
+				if !strings.Contains(fr.Line.Text, want) {
+					t.Fatalf("formatted pole line missing %q: %q", want, fr.Line.Text)
+				}
+			}
+		case "lr-runtime-1":
+			if !strings.Contains(fr.Line.Text, "greenhouse-cli") {
+				t.Fatalf("expected human scope name without runtime: prefix, got %q", fr.Line.Text)
+			}
+		}
+	}
+}

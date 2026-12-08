@@ -99,16 +99,16 @@ type CurrentValue struct {
 	// SingleASR marks a single speech-transcription source ("语音·待核").
 	SingleASR bool `json:"single_asr,omitempty"`
 	// Era stamps the evidence epoch of the winning group. It is empty for the
-	// live daily lane and entry.EraHistory for an I-8 stable empty-slot fill
-	// produced by the Wave 3 history executor; the Vt block carries the
+	// live daily lane and entry.EraHistory for a stable empty-slot fill
+	// produced by the history executor; the Vt block carries the
 	// historical date mark. Volatile history values never reach Current.
 	Era string `json:"era,omitempty"`
 	// Sources are the distinct evidence coordinates behind the value.
 	Sources []EvidenceCoord `json:"sources,omitempty"`
 }
 
-// HistoricalValue is one settled history-era interval under invariant I-8
-// (Wave 3 G16). It is retained as a dated, replayable record (the executor
+// HistoricalValue is one settled history-era interval under history-era
+// isolation. It is retained as a dated, replayable record (the executor
 // persists the underlying entries and raw answers) but it is never projected as
 // the present value of a volatile core slot and never replaces an existing live
 // current. For a stable slot whose present is empty, the channel-qualified

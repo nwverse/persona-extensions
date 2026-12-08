@@ -123,3 +123,109 @@ func TestPurgeHistoryEraRequiresStore(t *testing.T) {
 		t.Fatal("nil store must return an error")
 	}
 }
+
+func TestPurgeHistoryEraMixedStripsEraClaimsAndPreservesCount(t *testing.T) {
+	mixed := synthPurgeEntry("mixed-claims", entry.EraHistory, "")
+	mixed.Count = 4
+	cl := entry.NewClaims()
+	k := entry.ClaimKey{
+		Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}},
+		Ss: entry.ClaimStated,
+		D:  true,
+	}
+	oHist, err := entry.NewClaimObs(k, "", "", mixed.Evidence[0].Ref, mixed.Evidence[0].Day, true, []entry.ClaimCoord{
+		{S: entry.SrcChat, Sp: "greenhouse", Cls: string(entry.SessionDirectHuman), Era: entry.EraHistory},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oLive, err := entry.NewClaimObs(k, "", "", mixed.Evidence[1].Ref, mixed.Evidence[1].Day, false, []entry.ClaimCoord{
+		{S: entry.SrcChat, Sp: "greenhouse", Cls: string(entry.SessionDirectHuman)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Observe(oHist); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Observe(oLive); err != nil {
+		t.Fatal(err)
+	}
+	cl.SetSeen(mixed.Evidence)
+	mixed.Claims = cl
+
+	entries := map[string]*entry.Entry{mixed.ID: mixed}
+	rep := PurgeHistoryEraEntries(entries)
+	if rep.KeptMixed != 1 || rep.TrimmedMixedEvidence != 1 || rep.TrimmedMixedClaims != 1 {
+		t.Fatalf("unexpected mixed purge report: %+v", rep)
+	}
+	if len(mixed.Evidence) != 1 || mixed.Evidence[0].Era != "" {
+		t.Fatalf("expected only live evidence row left, got %+v", mixed.Evidence)
+	}
+	if mixed.Count != 4 {
+		t.Fatalf("Count must not decrease on history era purge: got %d, want 4", mixed.Count)
+	}
+	if ok, why := mixed.Claims.ReadableFor(mixed.Evidence); !ok {
+		t.Fatalf("Claims not readable after history era purge: %s", why)
+	}
+	if len(mixed.Claims.G) != 1 || len(mixed.Claims.G[0].P) != 1 || mixed.Claims.G[0].P[0].Era != "" {
+		t.Fatalf("expected only live coord left in Claims, got %+v", mixed.Claims.G)
+	}
+}
+
+func TestPurgeHistoryEraFreezesUnfrozenMixedBirthEntry(t *testing.T) {
+	// About-me host carrying global scope plus an absorbed era=history behavior row
+	// (no Claims yet). Purging history rows MUST freeze legacy first and mark dg=true
+	// with empty b so remaining about/me rows cannot later freeze with b=about_me and widen.
+	mixedBirth := &entry.Entry{
+		ID:     "e-about-mixed-hist",
+		Facet:  entry.Persona,
+		Grain:  entry.Action,
+		Text:   "prefer morning sunlight on the herb shelf",
+		Origin: entry.SelfReport,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Status: entry.Stable,
+		Count:  1,
+		Evidence: []entry.Evidence{
+			{
+				Source: entry.SrcAbout,
+				Ref:    "about/me",
+				Day:    "2026-11-01",
+				N:      1,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+			},
+			{
+				Source: entry.SrcChat,
+				Ref:    "chats/synth-hist-beh",
+				Day:    "2015-05-01",
+				N:      2,
+				Who:    entry.WhoSelf,
+				Role:   "user",
+				Era:    entry.EraHistory,
+			},
+		},
+	}
+
+	entries := map[string]*entry.Entry{mixedBirth.ID: mixedBirth}
+	rep := PurgeHistoryEraEntries(entries)
+	if rep.KeptMixed != 1 || rep.TrimmedMixedEvidence != 1 || rep.TrimmedMixedClaims != 1 {
+		t.Fatalf("unexpected mixed birth purge report: %+v", rep)
+	}
+	if len(rep.FrozenMixedIDs) != 1 || rep.FrozenMixedIDs[0] != mixedBirth.ID {
+		t.Fatalf("expected FrozenMixedIDs=[%s], got %v", mixedBirth.ID, rep.FrozenMixedIDs)
+	}
+	if len(mixedBirth.Evidence) != 1 || mixedBirth.Evidence[0].Ref != "about/me" {
+		t.Fatalf("expected only about/me row left, got %+v", mixedBirth.Evidence)
+	}
+	if mixedBirth.Claims == nil || len(mixedBirth.Claims.G) != 1 {
+		t.Fatalf("expected 1 frozen legacy group, got %+v", mixedBirth.Claims)
+	}
+	g := mixedBirth.Claims.G[0]
+	if g.K.Ss != entry.ClaimLegacy || !g.Dg || g.K.B != "" {
+		t.Fatalf("frozen legacy group must be ss=legacy, dg=true, b=\"\", got %+v", g)
+	}
+	if ok, why := mixedBirth.Claims.ReadableFor(mixedBirth.Evidence); !ok {
+		t.Fatalf("Claims not readable after freezing mixed birth entry: %s", why)
+	}
+}

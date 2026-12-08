@@ -267,14 +267,6 @@ func (a *app) overviewRunner() *overview.Runner {
 		ApplicabilityMerge: a.applicabilityMergeMode(), StateDir: stateDir}
 }
 
-// overviewExtras are the used patterns for memory.entries.
-func (a *app) overviewExtras() []memsrc.Extra {
-	if a.ov == nil {
-		return nil
-	}
-	return overview.Exits(a.ov.Snapshot())
-}
-
 // snapshotState is the last published state, read-only; an error before the first.
 func (a *app) snapshotState() (*store.State, error) {
 	snap := a.c.Live.Snapshot()
@@ -607,7 +599,11 @@ func (a *app) overviewStatusRange(from, to, query string) string {
 		fmt.Fprintf(&b, " (%s)", led.Err)
 	}
 	b.WriteString(".")
-	ex := overview.Exits(s)
+	var snapSt *store.State
+	if a.c != nil && a.c.Live != nil {
+		snapSt, _ = a.snapshotState()
+	}
+	ex := overview.ExitsWithState(overview.ExitStateFor(snapSt, false), s)
 	standing := 0
 	for _, x := range ex {
 		if x.Entry.Standing {
