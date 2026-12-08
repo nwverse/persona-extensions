@@ -19,6 +19,20 @@ func TestNormalizeMainSpaceNames(t *testing.T) {
 	}
 }
 
+func TestKnownProjectsFromKB(t *testing.T) {
+	if got := KnownProjectsFromKB(nil); got != nil {
+		t.Fatalf("empty KB projects = %v, want nil", got)
+	}
+	got := KnownProjectsFromKB([]entry.KBProject{
+		{ID: "kb-1", Name: "Garden Beds", Aliases: []string{"beds", " "}},
+		{ID: "kb-2", Name: " Pantry Shelves "},
+	})
+	want := []string{"kb-1", "Garden Beds", "beds", "kb-2", "Pantry Shelves"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("KnownProjectsFromKB = %v, want %v", got, want)
+	}
+}
+
 func TestClaimsEffectiveValidTimeAndAllExpired(t *testing.T) {
 	// 1. Mixed open group + expired group: union is open (nil), not expired.
 	cMixed := buildClaims(t,

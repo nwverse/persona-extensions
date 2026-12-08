@@ -1563,6 +1563,9 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		if isEntryTombstoned(e, line, tombstones) {
 			continue
 		}
+		if claimsOn && !claimsRecallAllowEntry(st, e, asOfDay, session, claimsSrc) {
+			continue
+		}
 		seenIDs[e.ID] = true
 		active := Status(e) == "active"
 		if hub && !active {
@@ -3268,6 +3271,13 @@ func ResidentMostFor(room int) int {
 func workStandingSet(st *store.State, extras []Extra, room int, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource) map[string]standing {
 	profile = NormalizeStandingProfile(profile)
 	opts := CompileOptions{AsOfDay: asOfDay, UnifiedLine: unifiedLine, ClaimsSource: claimsSrc}
+	if claimsSrc != nil {
+		opts.UnifiedLineContext = settle.ClaimsContext{
+			KnownProjects:  claimsSrc.KnownProjects,
+			MainSpaceNames: claimsSrc.MainSpaceNames,
+			TodoClosed:     claimsSrc.TodoClosed,
+		}
+	}
 	if session != nil {
 		opts.UnifiedLineOptions = &exitline.Options{Session: session}
 	}

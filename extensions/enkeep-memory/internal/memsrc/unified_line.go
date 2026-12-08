@@ -125,12 +125,18 @@ func memsrcClaimsSource(st *store.State, src *exitline.ClaimsSource) *exitline.C
 	if st == nil {
 		return src
 	}
-	return src.WithLookup(func(id string) *entry.Entry {
+	out := src.WithLookup(func(id string) *entry.Entry {
 		if e := st.Entries[id]; e != nil {
 			return e
 		}
 		return st.ColdEntryByID(id)
 	})
+	if out != nil && len(out.KnownProjects) == 0 && st.Exits != nil && len(st.Exits.Projects) > 0 {
+		cp := *out
+		cp.KnownProjects = settle.KnownProjectsFromKB(st.Exits.Projects)
+		out = &cp
+	}
+	return out
 }
 
 func entryToExitItem(e *entry.Entry, lane, prefix string, identity exitline.Identity, ctx settle.ClaimsContext) exitline.Item {
@@ -628,6 +634,10 @@ func claimsSourceCacheKey(src *exitline.ClaimsSource) string {
 	} else {
 		b.WriteByte('0')
 	}
+	if src.CorrectionsVersion != "" {
+		b.WriteString("|cv=")
+		b.WriteString(src.CorrectionsVersion)
+	}
 	b.WriteString("|cn=")
 	b.WriteString(strconv.Itoa(len(src.Corrections)))
 	if len(src.Corrections) > 0 {
@@ -666,6 +676,12 @@ func claimsSourceCacheKey(src *exitline.ClaimsSource) string {
 		}
 		b.WriteString("|ch=")
 		b.WriteString(strconv.FormatUint(h.Sum64(), 16))
+	}
+	if len(src.KnownProjects) > 0 {
+		kp := append([]string(nil), src.KnownProjects...)
+		sort.Strings(kp)
+		b.WriteString("|kp=")
+		b.WriteString(strings.Join(kp, ","))
 	}
 	if len(src.MainSpaceNames) > 0 {
 		b.WriteString("|ms=")

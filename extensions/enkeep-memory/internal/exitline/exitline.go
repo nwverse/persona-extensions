@@ -301,13 +301,15 @@ func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.Cla
 // function, deployment main space names, closed to-do dates, and the
 // configured claims_read mode.
 type ClaimsSource struct {
-	Mode              string
-	Lookup            func(id string) *entry.Entry
-	Corrections       []settle.ApplicabilityLogEvent
-	CorrectionsLoaded bool
-	GroupOf           func(id string) string
-	MainSpaceNames    []string
-	TodoClosed        map[string]string
+	Mode               string
+	Lookup             func(id string) *entry.Entry
+	Corrections        []settle.ApplicabilityLogEvent
+	CorrectionsLoaded  bool
+	CorrectionsVersion string
+	GroupOf            func(id string) string
+	KnownProjects      []string
+	MainSpaceNames     []string
+	TodoClosed         map[string]string
 }
 
 // EffectiveMode resolves the claims_read mode for s as
@@ -430,6 +432,14 @@ func readingFromEntriesInternal(src *ClaimsSource, id string, entries []*entry.E
 	}
 
 	ctx := base
+	var knownProjects []string
+	knownProjects = append(knownProjects, base.KnownProjects...)
+	if src != nil && len(src.KnownProjects) > 0 {
+		knownProjects = append(knownProjects, src.KnownProjects...)
+	}
+	if len(knownProjects) > 0 {
+		ctx.KnownProjects = knownProjects
+	}
 	var mainNames []string
 	mainNames = append(mainNames, base.MainSpaceNames...)
 	if src != nil && len(src.MainSpaceNames) > 0 {

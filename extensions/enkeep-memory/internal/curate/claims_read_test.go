@@ -374,6 +374,30 @@ func TestMergeWriteUnionsClaimsGroupsWithoutLoss(t *testing.T) {
 	if merged.Claims.Group(groupA) == nil || merged.Claims.Group(groupB) == nil {
 		t.Fatalf("merged Claims must union both groups without loss: got %d groups", len(merged.Claims.G))
 	}
+	// Hand-written expectations on reading the merged entry through per-group
+	// claims reading: group A stays open at project-greenhouse, group B holds at
+	// project-pantry before 2026-12-20 and expires after, and unrelated projects
+	// are hidden.
+	r, _ := ReadStateEntryClaims(st.S, merged, nil, nil, nil)
+	if len(r.Groups) != 2 {
+		t.Fatalf("merged reading groups = %d, want 2", len(r.Groups))
+	}
+	ghLate := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-greenhouse"}, Actor: settle.ActorWorker, Now: "2026-12-25"}
+	if m := settle.MatchClaims(r, ghLate); !m.Shown || m.Cite {
+		t.Fatalf("greenhouse on 2026-12-25: got shown=%v cite=%v, want true/false", m.Shown, m.Cite)
+	}
+	pantryEarly := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-pantry"}, Actor: settle.ActorWorker, Now: "2026-12-15"}
+	if m := settle.MatchClaims(r, pantryEarly); !m.Shown || m.Cite {
+		t.Fatalf("pantry on 2026-12-15: got shown=%v cite=%v, want true/false", m.Shown, m.Cite)
+	}
+	pantryLate := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-pantry"}, Actor: settle.ActorWorker, Now: "2026-12-25"}
+	if m := settle.MatchClaims(r, pantryLate); m.Shown || m.Reason != settle.HideExpired {
+		t.Fatalf("pantry on 2026-12-25: got shown=%v reason=%q, want false/%q", m.Shown, m.Reason, settle.HideExpired)
+	}
+	orchard := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-orchard"}, Actor: settle.ActorWorker, Now: "2026-12-15"}
+	if m := settle.MatchClaims(r, orchard); m.Shown || m.Reason != settle.HidePlaceMismatch {
+		t.Fatalf("unrelated orchard: got shown=%v reason=%q, want false/%q", m.Shown, m.Reason, settle.HidePlaceMismatch)
+	}
 }
 
 func TestAuditClaimsStateCountersAndZeroRawText(t *testing.T) {

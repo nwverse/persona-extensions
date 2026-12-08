@@ -227,3 +227,30 @@ func TestMemsrcClaimsReadOnFiltersAndIsolatesCache(t *testing.T) {
 		t.Fatalf("trace reason for synth-m-act = %q, want %q", reasonByID["synth-m-act"], entry.ExitReasonApplicabilityNoSend)
 	}
 }
+
+func TestMemsrcCorrectionsVersionAndKnownProjectsIsolateCache(t *testing.T) {
+	k1 := claimsSourceCacheKey(&exitline.ClaimsSource{
+		Mode:               exitline.ClaimsReadOn,
+		CorrectionsLoaded:  true,
+		CorrectionsVersion: "v1:0:0:0:cbf29ce484222325",
+		KnownProjects:      []string{"project-herb"},
+	})
+	k2 := claimsSourceCacheKey(&exitline.ClaimsSource{
+		Mode:               exitline.ClaimsReadOn,
+		CorrectionsLoaded:  true,
+		CorrectionsVersion: "v1:120:99:1:deadbeef",
+		KnownProjects:      []string{"project-herb"},
+	})
+	k3 := claimsSourceCacheKey(&exitline.ClaimsSource{
+		Mode:               exitline.ClaimsReadOn,
+		CorrectionsLoaded:  true,
+		CorrectionsVersion: "v1:0:0:0:cbf29ce484222325",
+		KnownProjects:      []string{"project-herb", "project-pantry"},
+	})
+	if k1 == "" || k1 == k2 {
+		t.Fatalf("CorrectionsVersion change must alter cache key: k1=%q k2=%q", k1, k2)
+	}
+	if k1 == k3 {
+		t.Fatalf("KnownProjects change must alter cache key: k1=%q k3=%q", k1, k3)
+	}
+}

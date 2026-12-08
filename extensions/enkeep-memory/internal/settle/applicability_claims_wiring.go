@@ -58,6 +58,25 @@ func NormalizeMainSpaceNames(names []string) []string {
 	return out
 }
 
+// KnownProjectsFromKB projects the knowledge-base projects' ids, names, and
+// aliases into the flat KnownProjects list accepted by ClaimsContext and
+// ApplicabilityInput. Production service paths, curate, and offline audits
+// share this single helper so project scope resolution never diverges.
+func KnownProjectsFromKB(projects []entry.KBProject) []string {
+	if len(projects) == 0 {
+		return nil
+	}
+	var out []string
+	for _, p := range projects {
+		for _, n := range append([]string{p.ID, p.Name}, p.Aliases...) {
+			if n = strings.TrimSpace(n); n != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
 // EntryIsMemberContainer reports whether e is a class or abstract entry read
 // through its live members rather than its own entry-level fields.
 func EntryIsMemberContainer(e *entry.Entry) bool {

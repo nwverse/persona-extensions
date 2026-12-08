@@ -235,6 +235,7 @@ func (a *auditor) exitReading(id string, self *entry.Entry, tops []*entry.Entry)
 			Corrections:       a.in.Log,
 			CorrectionsLoaded: true,
 			GroupOf:           a.in.GroupOf,
+			KnownProjects:     a.in.Base.KnownProjects,
 			MainSpaceNames:    a.in.Base.MainSpaceNames,
 			TodoClosed:        a.in.Base.TodoClosed,
 		}

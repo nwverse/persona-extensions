@@ -101,6 +101,7 @@ type extrasCacheKey struct {
 	claimsRead       string // off | shadow | on: isolates caches across claims_read hot-reload
 	corrLogSize      int64  // applicability-corrections.jsonl byte size when claimsRead != off (0 when off)
 	corrLogModNano   int64  // applicability-corrections.jsonl mtime unix nano when claimsRead != off (0 when off)
+	corrLogVersion   string // corrections log version token when claimsRead == on ("" when off/shadow)
 	liveDeltaGen     uint64 // v0.7 D8: bumps on any LiveDelta append or truncation
 }
 
@@ -441,6 +442,10 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 	ovSt := overview.ExitStateFor(st, unifiedLine)
 	crMode := a.claimsReadMode()
 	corrSize, corrMod := a.correctionLogStat(crMode)
+	corrVer := ""
+	if crMode == curate.ClaimsReadOn {
+		corrVer = a.claimsInputForState(st).CorrectionsVersion
+	}
 	key := extrasCacheKey{
 		ppKey:            ppKey,
 		asOfDay:          asOfDay,
@@ -463,6 +468,7 @@ func (a *app) buildExtrasKey(st *store.State, includeAllLedger bool, asOfDay str
 		claimsRead:       crMode,
 		corrLogSize:      corrSize,
 		corrLogModNano:   corrMod,
+		corrLogVersion:   corrVer,
 		liveDeltaGen:     a.liveDeltaGen(),
 	}
 	return key, ov, ovSt, led, pt
@@ -496,40 +502,16 @@ func (a *app) correctionLogStat(claimsRead string) (int64, int64) {
 	return info.Size(), info.ModTime().UnixNano()
 }
 
-// claimsSourceForState constructs the exitline.ClaimsSource for the current
-// app mode and state directory. When claims_read is "off" or "shadow", no
-// correction log is read and CorrectionsLoaded is false so the legacy read
-// path stays untouched with zero extra disk I/O.
+// claimsInputForState builds the authoritative claims-reading input through the
+// single shared buildSharedClaimsInput constructor also used by offline
+// exit-audit, exit-gate, and applicability-import.
+func (a *app) claimsInputForState(st *store.State) sharedClaimsInput {
+	return buildSharedClaimsInput(st, a.stateDir(), a.claimsReadMode(), nil, nil, false)
+}
+
+// claimsSourceForState returns the shared exitline.ClaimsSource for st.
 func (a *app) claimsSourceForState(st *store.State) *exitline.ClaimsSource {
-	mode := a.claimsReadMode()
-	if mode != curate.ClaimsReadOn {
-		return &exitline.ClaimsSource{Mode: mode}
-	}
-	var corr []settle.ApplicabilityLogEvent
-	loaded := false
-	if dir := a.stateDir(); dir != "" {
-		if evs, _, err := store.LoadApplicabilityCorrections(dir); err == nil {
-			corr = evs
-			loaded = true
-		}
-	}
-	var lookup func(string) *entry.Entry
-	if st != nil {
-		lookup = func(id string) *entry.Entry {
-			if e := st.Entries[id]; e != nil {
-				return e
-			}
-			return st.ColdEntryByID(id)
-		}
-	}
-	return &exitline.ClaimsSource{
-		Mode:              mode,
-		Lookup:            lookup,
-		Corrections:       corr,
-		CorrectionsLoaded: loaded,
-		GroupOf:           applicabilityImportGroupOf,
-		MainSpaceNames:    settle.NormalizeMainSpaceNames(nil),
-	}
+	return a.claimsInputForState(st).Source
 }
 
 // buildExtras assembles the overview L1 extras plus the v0.5 carrier Extra (ledger rules, 10-dim portrait,
@@ -580,18 +562,19 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		}
 		a.memCacheMu.RUnlock()
 
-		var claimsSrc *exitline.ClaimsSource
+		var claimsIn sharedClaimsInput
 		if unifiedLine {
-			claimsSrc = a.claimsSourceForState(st)
+			claimsIn = a.claimsInputForState(st)
 		}
 		var extras []memsrc.Extra
 		if ov != nil {
 			recallOnly := key.ovStanding == curate.OverviewStandingSingle
 			if unifiedLine {
 				extras = overview.ExitsWithOptions(ovSt, ov, overview.ExitOptions{
-					UnifiedLine:  true,
-					RecallOnly:   recallOnly,
-					ClaimsSource: claimsSrc,
+					UnifiedLine:        true,
+					RecallOnly:         recallOnly,
+					UnifiedLineContext: claimsIn.Base,
+					ClaimsSource:       claimsIn.Source,
 				})
 			} else if recallOnly {
 				// v0.7 single source: the overview's patterns stay in recall; they stand only through the ledger and
@@ -606,7 +589,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		if led != nil {
 			pol := a.ledgerPolicy()
 			if unifiedLine {
-				lOpts := ledger.ExportOptions{UnifiedLine: true, ClaimsSource: claimsSrc}
+				lOpts := ledger.ExportOptions{UnifiedLine: true, UnifiedLineContext: claimsIn.Base, ClaimsSource: claimsIn.Source}
 				if includeAllLedger {
 					carrier.LedgerItems = led.ExportAllWithOptions(st, asOfDay, pol, lOpts)
 				} else {
@@ -624,7 +607,7 @@ func (a *app) buildExtrasWithUnifiedLine(st *store.State, includeAllLedger bool,
 		if pt != nil {
 			var pv entry.PortraitExportView
 			if unifiedLine {
-				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true, ClaimsSource: claimsSrc})
+				pv = pt.ExportViewWithOptions(st, portrait.ExportOptions{UnifiedLine: true, UnifiedLineContext: claimsIn.Base, ClaimsSource: claimsIn.Source})
 			} else {
 				pv = pt.ExportView()
 			}
@@ -764,11 +747,7 @@ func (a *app) exitTraces(st *store.State) ([]memsrc.Candidate, []entry.ExitTrace
 	}
 	a.memCacheMu.RUnlock()
 
-	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, memsrc.CompileOptions{
-		AsOfDay:      asOfDay,
-		AllocMode:    a.standingAllocMode(),
-		ClaimsSource: a.claimsSourceForState(eff),
-	})
+	cands, traces := memsrc.CompileResidentWithOptions(eff, a.buildExtras(eff, true, asOfDay), room, newResidentCompileOptions(asOfDay, a.standingAllocMode(), a.claimsInputForState(eff)))
 
 	a.memCacheMu.Lock()
 	if a.memCache.gen == extrasKey.ppKey.gen {
@@ -1434,7 +1413,11 @@ func (a *app) w2FrozenSurface(st *store.State, day string, extras []memsrc.Extra
 	gen := a.memCacheGeneration()
 	crMode := a.claimsReadMode()
 	corrSize, corrMod := a.correctionLogStat(crMode)
-	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10)
+	corrVer := ""
+	if crMode == curate.ClaimsReadOn {
+		corrVer = a.claimsInputForState(st).CorrectionsVersion
+	}
+	cacheKey := day + "|" + strconv.Itoa(corrSeq) + "|" + strconv.FormatUint(gen, 10) + "|" + crMode + "|" + strconv.FormatInt(corrSize, 10) + "|" + strconv.FormatInt(corrMod, 10) + "|" + corrVer
 
 	a.w2FreezeMu.Lock()
 	defer a.w2FreezeMu.Unlock()
@@ -1460,11 +1443,7 @@ func (a *app) compileAndFreezeW2Surface(st *store.State, day string, extras []me
 		ovSnap = a.ov.Snapshot()
 	}
 	atlasIn := buildW2AtlasInput(st, ovSnap, a.ledgerSnapshot(), lang)
-	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, memsrc.CompileOptions{
-		AllocMode:    memsrc.StandingProfileCore15,
-		AsOfDay:      day,
-		ClaimsSource: a.claimsSourceForState(st),
-	})
+	coreCands, _ := memsrc.CompileResidentWithOptions(st, extras, memsrc.Core15TotalBudgetBytes, newResidentCompileOptions(day, memsrc.StandingProfileCore15, a.claimsInputForState(st)))
 	surf := memsrc.CompileW2Surface(memsrc.W2CompileInput{
 		AsOfDay:        day,
 		Lang:           lang,

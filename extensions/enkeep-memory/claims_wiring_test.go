@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -382,5 +384,210 @@ func TestW2SlotInputsClaimsReadOnUsesPerGroupValidTime(t *testing.T) {
 		if got := findCurrent(onIn); got != 0 {
 			t.Fatalf("expected slot %s expired under claims_read=on, got %d current", res.Slot, got)
 		}
+	}
+}
+
+// TestSharedClaimsInputUnifiesProductionAndOffline verifies that live
+// production paths (app.claimsInputForState / memoryPageCtx) and offline audits
+// (buildSharedClaimsInput) construct identical KnownProjects, MainSpaceNames,
+// and CorrectionsVersion through one constructor, and that KnownProjects is
+// actively honored on the production reading path (not empty in production).
+func TestSharedClaimsInputUnifiesProductionAndOffline(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	st.S.Exits = &entry.Exits{
+		Projects: []entry.KBProject{
+			{ID: "kb-herb", Name: "Herb Garden", Aliases: []string{"herbs"}},
+		},
+	}
+	// Entry with project scope "Herb Garden" and NO Evidence.Workspace: binds
+	// to TriLimited ONLY when KnownProjects carries "Herb Garden".
+	e := &entry.Entry{
+		ID: "synth-kp-1", Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.Behavior,
+		Text: "Trim basil stems above the second leaf node", Choice: "Trim basil stems above the second leaf node",
+		Count: 2, First: "2026-12-01", Last: "2026-12-02",
+		Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "Herb Garden"}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/synth-kp-1", Day: "2026-12-01",
+			SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: "Trim basil stems above the second leaf node",
+		}},
+	}
+	st.S.Entries[e.ID] = e
+	st.S.ActiveDays = []string{"2026-12-05"}
+	if err := st.Save(); err != nil {
+		t.Fatalf("st.Save: %v", err)
+	}
+
+	a := &app{
+		c:       &curate.Curator{St: st, Cfg: curate.Config{ClaimsRead: curate.ClaimsReadOn}, Live: &curate.Live{}},
+		dataDir: dir,
+	}
+	a.c.Publish()
+
+	prodIn := a.claimsInputForState(st.S)
+	offIn := buildSharedClaimsInput(st.S, dir, curate.ClaimsReadOn, nil, nil, true)
+
+	wantProjects := []string{"kb-herb", "Herb Garden", "herbs"}
+	wantMain := []string{"main"}
+	if !reflect.DeepEqual(prodIn.Base.KnownProjects, wantProjects) {
+		t.Fatalf("prod KnownProjects = %v, want %v", prodIn.Base.KnownProjects, wantProjects)
+	}
+	if !reflect.DeepEqual(offIn.Base.KnownProjects, wantProjects) {
+		t.Fatalf("offline KnownProjects = %v, want %v", offIn.Base.KnownProjects, wantProjects)
+	}
+	if !reflect.DeepEqual(prodIn.Source.KnownProjects, wantProjects) || !reflect.DeepEqual(offIn.Source.KnownProjects, wantProjects) {
+		t.Fatalf("Source.KnownProjects mismatch: prod=%v off=%v want=%v", prodIn.Source.KnownProjects, offIn.Source.KnownProjects, wantProjects)
+	}
+	if !reflect.DeepEqual(prodIn.Base.MainSpaceNames, wantMain) || !reflect.DeepEqual(offIn.Base.MainSpaceNames, wantMain) {
+		t.Fatalf("MainSpaceNames mismatch: prod=%v off=%v want=%v", prodIn.Base.MainSpaceNames, offIn.Base.MainSpaceNames, wantMain)
+	}
+	if prodIn.CorrectionsVersion == "" || prodIn.CorrectionsVersion != offIn.CorrectionsVersion {
+		t.Fatalf("CorrectionsVersion mismatch: prod=%q off=%q", prodIn.CorrectionsVersion, offIn.CorrectionsVersion)
+	}
+
+	// Production reading via ReadingFromEntriesResolved with prodIn must bind
+	// "Herb Garden" to TriLimited (not TriUnstated) using KnownProjects.
+	res := exitline.ReadingFromEntriesResolved(prodIn.Source, e.ID, []*entry.Entry{e}, settle.ClaimsContext{})
+	if !res.PerEntryCorrections {
+		t.Fatal("expected PerEntryCorrections=true on production input under claims_read=on")
+	}
+	if len(res.Reading.Groups) != 1 || res.Reading.Groups[0].App.Place.Value != settle.TriLimited {
+		t.Fatalf("expected TriLimited via KnownProjects on production path, got %+v", res.Reading.Groups)
+	}
+	herbSess := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "Herb Garden"}, Actor: settle.ActorWorker, Now: "2026-12-05"}
+	if m := settle.MatchClaims(res.Reading, herbSess); !m.Shown || m.Cite {
+		t.Fatalf("Herb Garden session: got shown=%v cite=%v, want true/false", m.Shown, m.Cite)
+	}
+	pantrySess := settle.SessionFacts{Place: settle.Place{System: settle.SystemPersona, Project: "project-pantry"}, Actor: settle.ActorWorker, Now: "2026-12-05"}
+	if m := settle.MatchClaims(res.Reading, pantrySess); m.Shown || m.Reason != settle.HidePlaceMismatch {
+		t.Fatalf("unrelated session: got shown=%v reason=%q, want false/%q", m.Shown, m.Reason, settle.HidePlaceMismatch)
+	}
+}
+
+// TestCorrectionLogAppendInvalidatesCacheAndChangesReading verifies that
+// appending one line to applicability-corrections.jsonl changes
+// ClaimsSource.CorrectionsVersion, invalidates production memory.entries caches
+// without manual cache clearing or state mutation, and changes the entry's
+// resolved reading and served visibility.
+func TestCorrectionLogAppendInvalidatesCacheAndChangesReading(t *testing.T) {
+	t.Setenv(curate.ClaimsReadEnv, "")
+	memsrc.ClearPagePoolCache()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	mainRow := entry.ClaimCoord{S: entry.SrcAssistant, RK: "chats", Cls: string(entry.SessionDirectHuman), Ro: "user"}
+	makeEntry := func(id, text string) *entry.Entry {
+		e := &entry.Entry{
+			ID: id, Facet: entry.Interaction, Kind: entry.KindRule, Status: entry.Stable, Origin: entry.SelfReport,
+			Text: text, Choice: text, Count: 3, First: "2026-12-01", Last: "2026-12-05",
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAssistant, Ref: "chats/" + id, Day: "2026-12-01",
+				SessionClass: entry.SessionDirectHuman, Role: "user", Who: entry.WhoSelf, Quote: text,
+			}},
+		}
+		e.Claims = buildAppClaims(t, e,
+			entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeGlobal}}, Ss: entry.ClaimStated, D: true},
+			[]entry.ClaimCoord{mainRow},
+		)
+		return e
+	}
+	e1 := makeEntry("synth-append-1", "Label seed envelopes with harvest month")
+	e2 := makeEntry("synth-append-2", "Rinse clay saucers weekly")
+	st.S.Entries[e1.ID] = e1
+	st.S.Entries[e2.ID] = e2
+	st.S.ActiveDays = []string{"2026-12-10"}
+	if err := st.Save(); err != nil {
+		t.Fatalf("st.Save: %v", err)
+	}
+
+	a := &app{
+		c:       &curate.Curator{St: st, Cfg: curate.Config{ClaimsRead: curate.ClaimsReadOn}, Live: &curate.Live{}},
+		dataDir: dir,
+	}
+	a.c.Publish()
+
+	mainSess := settle.SessionFacts{
+		Place: settle.Place{System: settle.SystemPersona}, MainConversation: true, Actor: settle.ActorMain, Now: "2026-12-10",
+	}
+	hasEntry := func(res memsrc.Result, id string) bool {
+		for _, ent := range res.Entries {
+			if ent.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Before appending to applicability-corrections.jsonl: both entries are
+	// visible via memoryPageCtx and reading of e1 matches mainSess.
+	src1 := a.claimsSourceForState(st.S)
+	if src1.CorrectionsVersion == "" {
+		t.Fatal("expected non-empty CorrectionsVersion before append")
+	}
+	r1 := exitline.ReadingFromEntriesResolved(src1, e1.ID, []*entry.Entry{e1}, settle.ClaimsContext{})
+	if m := settle.MatchClaims(r1.Reading, mainSess); !m.Shown {
+		t.Fatalf("before append: e1 must be shown at mainSess, got %+v", m)
+	}
+	page1, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-10",
+	})
+	if err != nil {
+		t.Fatalf("memoryPageCtx before append: %v", err)
+	}
+	if !hasEntry(page1, e1.ID) || !hasEntry(page1, e2.ID) {
+		t.Fatalf("before append: expected both %s and %s in page, got %+v", e1.ID, e2.ID, page1.Entries)
+	}
+
+	// 2. Append one user-grade exclusion for e1 on disk WITHOUT clearing caches
+	// and WITHOUT re-publishing state.
+	ev := settle.FinalizeApplicabilityLogEvent(settle.ApplicabilityLogEvent{
+		At:        "2026-12-09T00:00:00Z",
+		Type:      settle.ApplicabilityNotHere,
+		Dimension: settle.CorrectionDimensionPlace,
+		All:       true,
+		Group:     applicabilityImportGroupOf(e1.ID),
+		By:        settle.ApplicabilityByUser,
+		Basis:     settle.ApplicabilityBasis{Kind: settle.BasisUserSaid, Source: entry.SrcAssistant, Ref: "chats/synth-corr-append", Day: "2026-12-09", N: 1},
+	})
+	if _, _, err := store.AppendApplicabilityCorrections(dir, []settle.ApplicabilityLogEvent{ev}); err != nil {
+		t.Fatalf("AppendApplicabilityCorrections: %v", err)
+	}
+
+	// 3. After append on the exact same snapshot: CorrectionsVersion changed,
+	// reading of e1 is now hidden (HidePlaceCorrected), and memoryPageCtx drops
+	// e1 while retaining e2.
+	src2 := a.claimsSourceForState(st.S)
+	if src2.CorrectionsVersion == "" || src2.CorrectionsVersion == src1.CorrectionsVersion {
+		t.Fatalf("expected CorrectionsVersion to change after append: before=%q after=%q", src1.CorrectionsVersion, src2.CorrectionsVersion)
+	}
+	r2 := exitline.ReadingFromEntriesResolved(src2, e1.ID, []*entry.Entry{e1}, settle.ClaimsContext{})
+	if m := settle.MatchClaims(r2.Reading, mainSess); m.Shown || m.Reason != settle.HidePlaceCorrected {
+		t.Fatalf("after append: e1 reading = shown=%v reason=%q, want false/%q", m.Shown, m.Reason, settle.HidePlaceCorrected)
+	}
+	r2Other := exitline.ReadingFromEntriesResolved(src2, e2.ID, []*entry.Entry{e2}, settle.ClaimsContext{})
+	if m := settle.MatchClaims(r2Other.Reading, mainSess); !m.Shown {
+		t.Fatalf("after append: unrelated e2 must remain shown, got %+v", m)
+	}
+	page2, _, err := a.memoryPageCtx(context.Background(), memsrc.Params{
+		Contribution: memorySourceID, Limit: 50, ResidentBytes: 4096, AsOfDay: "2026-12-10",
+	})
+	if err != nil {
+		t.Fatalf("memoryPageCtx after append: %v", err)
+	}
+	if hasEntry(page2, e1.ID) {
+		t.Fatalf("after append: cache did not invalidate; %s still present in memoryPageCtx", e1.ID)
+	}
+	if !hasEntry(page2, e2.ID) {
+		t.Fatalf("after append: unrelated %s unexpectedly dropped from memoryPageCtx", e2.ID)
 	}
 }

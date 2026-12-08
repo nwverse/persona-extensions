@@ -51,6 +51,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
@@ -488,54 +489,15 @@ func applicabilityMainMatchInState(st *store.State, e *entry.Entry, log []settle
 		Now:              day,
 	}
 	if (curate.Config{}).ClaimsReadMode() == curate.ClaimsReadOn {
-		r := readEntryClaimsForImport(st, e, log)
-		m := settle.MatchClaims(r, mainSess)
+		claimsIn := buildSharedClaimsInputFromLog(st, curate.ClaimsReadOn, log, nil, nil)
+		res := exitline.ReadingFromEntriesResolved(claimsIn.Source, e.ID, []*entry.Entry{e}, claimsIn.Base)
+		m := settle.MatchClaims(res.Reading, mainSess)
 		return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
 	}
 	corr, _ := settle.SelectApplicabilityCorrections(log, e.ID, applicabilityImportGroupOf)
 	app := settle.ComputeApplicability(settle.ApplicabilityFromEntry(e, legacyGlobal || e.ScopeDefaulted, corr, nil))
 	m := settle.Match(app, mainSess)
 	return applicabilityMainResult{Shown: m.Shown, Reason: string(m.Reason), Cite: m.Cite}
-}
-
-func readEntryClaimsForImport(st *store.State, e *entry.Entry, log []settle.ApplicabilityLogEvent) settle.ClaimsReading {
-	ownCorr, _ := settle.SelectClaimsCorrections(log, e.ID, applicabilityImportGroupOf)
-	ctx := settle.ClaimsContext{
-		ID:             e.ID,
-		MainSpaceNames: settle.NormalizeMainSpaceNames(nil),
-		Seed:           e.Seed,
-		Corrections:    ownCorr,
-	}
-	if settle.EntryIsMemberContainer(e) && st != nil {
-		liveFn := func(id string) *entry.Entry {
-			m := st.Entries[strings.TrimSpace(id)]
-			if m == nil || !m.Live() {
-				return nil
-			}
-			return m
-		}
-		corrFn := func(id string) []settle.ClaimsCorrection {
-			mc, _ := settle.SelectClaimsCorrections(log, id, applicabilityImportGroupOf)
-			return mc
-		}
-		var tops []*entry.Entry
-		seen := map[string]bool{}
-		for _, mid := range e.Members {
-			mid = strings.TrimSpace(mid)
-			if mid == "" || seen[mid] {
-				continue
-			}
-			seen[mid] = true
-			if m := liveFn(mid); m != nil {
-				tops = append(tops, m)
-			}
-		}
-		// Class/abstract containers read exclusively from their live members
-		// (matching exitline, curate, and exitaudit even when all members are gone).
-		members := settle.BuildContractMembers(tops, liveFn, corrFn, entry.ClaimBirthChannel, true)
-		return settle.ReadClaimsMembers(members, ctx)
-	}
-	return settle.ReadEntryClaims(e, e.Claims, entry.ClaimBirthChannel(e), ctx)
 }
 
 func loadApplicabilityImportInput(path string) (applicabilityImportInput, error) {

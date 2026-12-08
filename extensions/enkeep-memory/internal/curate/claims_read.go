@@ -29,6 +29,13 @@ func ReadStateEntryClaims(
 	return readStateEntryClaims(st, e, corrLog, SameTextGroupID, mainSpaceNames, todoClosed)
 }
 
+func stateKnownProjects(st *store.State) []string {
+	if st == nil || st.Exits == nil {
+		return nil
+	}
+	return settle.KnownProjectsFromKB(st.Exits.Projects)
+}
+
 func readStateEntryClaims(
 	st *store.State,
 	e *entry.Entry,
@@ -47,6 +54,7 @@ func readStateEntryClaims(
 	ownCorr, _ := settle.SelectClaimsCorrections(corrLog, e.ID, groupOf)
 	ctx := settle.ClaimsContext{
 		ID:             e.ID,
+		KnownProjects:  stateKnownProjects(st),
 		MainSpaceNames: mainNames,
 		Seed:           e.Seed,
 		TodoClosed:     todoClosed,
@@ -191,7 +199,7 @@ func compareEntryClaimsShadowWithReading(
 	diff.Wire = settle.FoldForWire(reading, ownCorr, opts.Now, opts.HubReincluded)
 
 	legacyCorr, _ := settle.SelectApplicabilityCorrections(corrLog, e.ID, groupOf)
-	legacyIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(st, e), legacyCorr, nil)
+	legacyIn := settle.ApplicabilityFromEntry(e, EntryLegacyDefaultGlobalInState(st, e), legacyCorr, stateKnownProjects(st))
 	legacyIn.MainSpaceNames = mainNames
 	legacyApp := settle.ComputeApplicability(legacyIn)
 

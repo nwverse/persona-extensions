@@ -121,9 +121,10 @@ var exitAuditNotSeen = []string{
 	"live_delta: the hub's in-session additions to the per-turn set",
 	"rulebook_dedupe: the hub's rulebook de-duplication",
 	"shared_tombstones: entries deleted through the hub's shared tombstones",
-	"main_space_names: the main conversation's configured space names",
+	"main_space_names: the main conversation's configured space names (live and offline share the default [\"main\"] until the hub advertises custom names)",
 	"todo_closed: to-do close days, for lines that end with a to-do",
 	"worker_handoff: what the hub hands a worker",
+	"snapshot_memory_entries_path: offline audit reads state.json and compiles per-turn candidates via CompileResidentWithOptions (which keeps EvidenceIDs/CoveredIDs for backing-entry checks) rather than paging app.memoryPageCtx/HubPageWith on a live snapshot, so it does not cover HubPageWith wire filters (Pageable/idRe/non-active withholding/HubPoolMost), live profile summary, selfcard_atlas W2 surface, or overview_standing=single",
 }
 
 // exitAuditNotSeenLineStats is listed when the line formatter's counts are
@@ -145,16 +146,12 @@ func exitAuditNotSeenFor(stats *exitline.AuditStats, unifiedLine bool) []string 
 // exitAuditCandidates compiles the per-turn list the audit reads: the
 // extras every offline command shares, at the given room and list.
 func exitAuditCandidates(st *store.State, src offlineExitSources, today, lang string, room int, mode string) []memsrc.Candidate {
-	return exitAuditCandidatesWithClaims(st, src, today, lang, room, mode, nil)
+	return exitAuditCandidatesWithClaims(st, src, today, lang, room, mode, sharedClaimsInput{})
 }
 
-func exitAuditCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, room int, mode string, claimsSrc *exitline.ClaimsSource) []memsrc.Candidate {
+func exitAuditCandidatesWithClaims(st *store.State, src offlineExitSources, today, lang string, room int, mode string, claimsIn sharedClaimsInput) []memsrc.Candidate {
 	extras := offlineExitExtras(st, src, offlinePersonPortraits(st, nil, today, lang), today, ledger.DefaultPolicy())
-	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, memsrc.CompileOptions{
-		AsOfDay:      today,
-		AllocMode:    mode,
-		ClaimsSource: claimsSrc,
-	})
+	cands, _ := memsrc.CompileResidentWithOptions(st, extras, room, newResidentCompileOptions(today, mode, claimsIn))
 	return cands
 }
 
@@ -201,22 +198,13 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	log, issues, err := store.LoadApplicabilityCorrections(dir)
-	if err != nil {
-		return nil, fmt.Errorf("read applicability corrections: %w", err)
-	}
 	claimsRead := curate.NormalizeClaimsRead(os.Getenv(curate.ClaimsReadEnv))
-	var claimsSrc *exitline.ClaimsSource
-	if claimsRead == curate.ClaimsReadOn {
-		claimsSrc = &exitline.ClaimsSource{
-			Mode:              exitline.ClaimsReadOn,
-			Corrections:       log,
-			CorrectionsLoaded: true,
-			GroupOf:           exitAuditGroupOf,
-			MainSpaceNames:    settle.NormalizeMainSpaceNames(nil),
-		}
+	claimsIn := buildSharedClaimsInput(st, dir, claimsRead, nil, nil, true)
+	if claimsIn.CorrectionsErr != nil {
+		return nil, fmt.Errorf("read applicability corrections: %w", claimsIn.CorrectionsErr)
 	}
-	cands := exitAuditCandidatesWithClaims(st, src, today, lang, room, mode, claimsSrc)
+	log, issues := claimsIn.Corrections, claimsIn.CorrectionsIssues
+	cands := exitAuditCandidatesWithClaims(st, src, today, lang, room, mode, claimsIn)
 	files, skipped, err := exitAuditFiles(st, today, lang)
 	if err != nil {
 		return nil, err
@@ -237,8 +225,8 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 	if claimsRead != curate.ClaimsReadOff {
 		sum := curate.AuditClaimsState(st, log, curate.ClaimsAuditOptions{
 			Now:            today,
-			MainSpaceNames: settle.NormalizeMainSpaceNames(nil),
-			GroupOf:        exitAuditGroupOf,
+			MainSpaceNames: claimsIn.Base.MainSpaceNames,
+			GroupOf:        claimsIn.Source.GroupOf,
 		})
 		claimsAudit = &exitaudit.ClaimsAuditReport{
 			TotalLiveEntries:                    sum.TotalLiveEntries,
@@ -275,10 +263,10 @@ func runExitAudit(o exitAuditOpts) (*exitaudit.Report, error) {
 		Today:       today,
 		Exits:       append([]exitaudit.Exit{perTurn}, files...),
 		Entries:     entries,
-		Base:        settle.ClaimsContext{KnownProjects: exitAuditKnownProjects(st)},
+		Base:        claimsIn.Base,
 		Log:         log,
 		LogIssues:   issues,
-		GroupOf:     exitAuditGroupOf,
+		GroupOf:     claimsIn.Source.GroupOf,
 		LineStats:   stats,
 		Skipped:     skipped,
 		PerTurn:     exitaudit.PerTurn{List: list, Room: room},
@@ -389,20 +377,10 @@ func exitAuditEntries(st *store.State, cands []memsrc.Candidate, files []exitaud
 }
 
 // exitAuditKnownProjects are the knowledge-base projects' ids, names and
-// aliases: the project names an entry's scope may resolve to.
+// aliases: the project names an entry's scope may resolve to, delegated to the
+// single shared stateKnownProjects projection used by live production paths too.
 func exitAuditKnownProjects(st *store.State) []string {
-	if st.Exits == nil {
-		return nil
-	}
-	var out []string
-	for _, p := range st.Exits.Projects {
-		for _, n := range append([]string{p.ID, p.Name}, p.Aliases...) {
-			if n = strings.TrimSpace(n); n != "" {
-				out = append(out, n)
-			}
-		}
-	}
-	return out
+	return stateKnownProjects(st)
 }
 
 // exitAuditLines turns the compiled candidates into exit lines: a candidate
