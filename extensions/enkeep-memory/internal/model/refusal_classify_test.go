@@ -116,6 +116,18 @@ func TestRouteRefusalChainFourOrders(t *testing.T) {
 			wantReason:  "synth-a: format; synth-b: refused; synth-c: not_offered",
 			wantReasons: []string{"format", "refused", "not_offered"},
 		},
+		{
+			name:     "refused_then_unknown_code",
+			short:    "synth-primary",
+			fallback: []string{"synth-fallback"},
+			ans: answers{
+				"synth-primary":  fails(wire.ModelErrorCodeModelRefused, "model.complete: declined"),
+				"synth-fallback": fails("upstream_custom_error", "model.complete: custom upstream failure"),
+			},
+			wantModels:  []string{"synth-primary", "synth-fallback"},
+			wantReason:  "synth-primary: refused; synth-fallback: upstream_custom_error",
+			wantReasons: []string{"refused", "upstream_custom_error"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -490,6 +502,49 @@ func TestRouteEmptyFallbackSingleCandidateByteUnchanged(t *testing.T) {
 		}
 		if got := RefusalReason(err); got != "ai: the model declined to answer" {
 			t.Fatalf("RefusalReason(err) = %q, want %q", got, "ai: the model declined to answer")
+		}
+		if got := RefusedModels(err); !slices.Equal(got, []string{"claude-sonnet-5-5"}) {
+			t.Fatalf("RefusedModels(err) = %v, want [claude-sonnet-5-5]", got)
+		}
+	})
+
+	t.Run("long_single_candidate_model_refused_empty_message", func(t *testing.T) {
+		rt := &Route{Long: "claude-sonnet-5-5", Short: "claude-haiku-5-5", LongAbove: 5000, Timeout: 180}
+		f := &fakeHub{answers: answers{
+			"claude-sonnet-5-5": fails(wire.ModelErrorCodeModelRefused, ""),
+		}}
+		_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), longReq)
+		if err == nil {
+			t.Fatal("expected ErrRefused, got nil")
+		}
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused", err)
+		}
+		if err.Error() != "model declined to answer" {
+			t.Fatalf("err.Error() = %q, want %q", err.Error(), "model declined to answer")
+		}
+		if got := RefusalReason(err); got != "模型拒答" {
+			t.Fatalf("RefusalReason(err) = %q, want %q", got, "模型拒答")
+		}
+		if got := RefusedModels(err); !slices.Equal(got, []string{"claude-sonnet-5-5"}) {
+			t.Fatalf("RefusedModels(err) = %v, want [claude-sonnet-5-5]", got)
+		}
+	})
+
+	t.Run("long_single_candidate_model_refused_padded_whitespace", func(t *testing.T) {
+		rt := &Route{Long: "claude-sonnet-5-5", Short: "claude-haiku-5-5", LongAbove: 5000, Timeout: 180}
+		f := &fakeHub{answers: answers{
+			"claude-sonnet-5-5": fails(wire.ModelErrorCodeModelRefused, " model.complete: declined "),
+		}}
+		_, err := Hub{Route: rt, call: f.call}.Complete(context.Background(), longReq)
+		if err == nil {
+			t.Fatal("expected ErrRefused, got nil")
+		}
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused", err)
+		}
+		if err.Error() != "model declined to answer:  model.complete: declined " {
+			t.Fatalf("err.Error() = %q, want %q", err.Error(), "model declined to answer:  model.complete: declined ")
 		}
 		if got := RefusedModels(err); !slices.Equal(got, []string{"claude-sonnet-5-5"}) {
 			t.Fatalf("RefusedModels(err) = %v, want [claude-sonnet-5-5]", got)

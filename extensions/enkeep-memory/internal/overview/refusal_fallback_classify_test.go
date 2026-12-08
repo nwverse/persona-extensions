@@ -150,3 +150,194 @@ func TestOverviewSynthRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
 		}
 	}
 }
+
+// TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig verifies that both legacy SyncContracts
+// and syncContractsScoped do not advance ContractsSig when any batch is skipped due to refusal
+// (whether mixed refused+format or pure refusal), so the next unchanged run retries that batch.
+func TestOverviewSyncContractsRefusedDoesNotFreezeContractsSig(t *testing.T) {
+	makeRule := func(id, text, quote string) *entry.Entry {
+		return &entry.Entry{
+			ID:        id,
+			Facet:     entry.Interaction,
+			Grain:     entry.Action,
+			Type:      "correction",
+			Text:      text,
+			Status:    entry.Stable,
+			Origin:    entry.SelfReport,
+			Tagged:    true,
+			First:     "2026-11-18",
+			Last:      "2026-11-20",
+			Updated:   "2026-11-20T00:00:00Z",
+			Count:     3,
+			Leverage:  &entry.Leverage{Reach: entry.ReachCrossProject, Horizon: entry.HorizonLasting},
+			Evidence:  []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chat/" + id, Day: "2026-11-19", Who: entry.WhoSelf, Role: "user", Quote: quote}},
+		}
+	}
+
+	type wireAttempt struct {
+		Model   string  `json:"model"`
+		Code    string  `json:"code"`
+		Message string  `json:"message"`
+		Seconds float64 `json:"seconds"`
+	}
+
+	cases := []struct {
+		name        string
+		mode        string
+		pureRefusal bool
+	}{
+		{name: "legacy_refused_then_format", mode: ApplicabilityMergeOff, pureRefusal: false},
+		{name: "legacy_pure_refusal", mode: ApplicabilityMergeOff, pureRefusal: true},
+		{name: "scoped_refused_then_format", mode: ApplicabilityMergeOn, pureRefusal: false},
+		{name: "scoped_pure_refusal", mode: ApplicabilityMergeOn, pureRefusal: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state(
+				makeRule("rc-1", "Check soil moisture before opening orchard drip valves", "check soil moisture first"),
+				makeRule("rc-2", "Label every sourdough starter jar with flour ratio and date", "always date starter jars"),
+				makeRule("rc-3", "Vent brick pottery kilns overnight before lifting shelves", "cool kiln before unloading"),
+				makeRule("rc-4", "Weigh harvested apples by wooden crate before cellar shelving", "weigh crates before storage"),
+			)
+
+			// Seed an existing live contract so len(existingAll) > 0 activates ContractsSig skipping.
+			s := newState()
+			s.Patterns["ov:existing-orchard"] = &Pattern{
+				ID:        "ov:existing-orchard",
+				Facet:     string(entry.Interaction),
+				Kind:      KindContract,
+				Polarity:  PolarityCheck,
+				Text:      "Check greenhouse thermometer before misting seedlings",
+				Lifecycle: Core,
+				Created:   stamp(now),
+				UpdatedAt: stamp(now),
+			}
+
+			makeRunner := func(refuse bool) (*Runner, *int) {
+				calls := 0
+				rt := &model.Route{
+					Long:  "synth-unused-long",
+					Short: "synth-unused-short",
+					Stats: model.OpenStats(t.TempDir(), now),
+					Now:   func() time.Time { return now },
+				}
+				hub := model.Hub{
+					Route: rt,
+					TestCall: func(_ context.Context, params, out any) error {
+						calls++
+						b, _ := json.Marshal(params)
+						var p struct {
+							Messages []struct {
+								Content string `json:"content"`
+							} `json:"messages"`
+							Models []string `json:"models"`
+						}
+						_ = json.Unmarshal(b, &p)
+						if refuse {
+							secondCode := wire.ModelErrorCodeInvalidOutput
+							secondMsg := "model.complete: cut off at max_tokens"
+							if tc.pureRefusal {
+								secondCode = wire.ModelErrorCodeModelRefused
+								secondMsg = "model.complete: declined"
+							}
+							data, _ := json.Marshal(struct {
+								Attempts []wireAttempt `json:"attempts"`
+							}{
+								Attempts: []wireAttempt{
+									{Model: p.Models[0], Code: wire.ModelErrorCodeModelRefused, Message: "model.complete: declined", Seconds: 1},
+									{Model: p.Models[1], Code: secondCode, Message: secondMsg, Seconds: 2},
+								},
+							})
+							return &ext.Error{
+								Code:    "model_candidates_failed",
+								Message: "model.complete: every candidate failed",
+								Data:    data,
+							}
+						}
+						var in contractInput
+						if len(p.Messages) > 0 {
+							_ = json.Unmarshal([]byte(p.Messages[0].Content), &in)
+						}
+						var rids []string
+						for _, rl := range in.Rules {
+							rids = append(rids, rl.ID)
+						}
+						replyObj := contractOutput{
+							Contracts: []contractProposal{{
+								Rules:     rids,
+								Polarity:  PolarityCheck,
+								Text:      "Check garden and studio conditions before starting each batch",
+								Situation: "starting orchard or kiln work",
+								Choice:    "check conditions first",
+								Reason:    "shared studio check",
+							}},
+						}
+						replyBytes, _ := json.Marshal(replyObj)
+						res := struct {
+							wire.ModelCompleteResult
+							Candidate string `json:"candidate,omitempty"`
+						}{
+							ModelCompleteResult: wire.ModelCompleteResult{
+								Text:       string(replyBytes),
+								JSON:       json.RawMessage(replyBytes),
+								Model:      p.Models[0],
+								StopReason: "end_turn",
+							},
+							Candidate: p.Models[0],
+						}
+						rb, _ := json.Marshal(res)
+						return json.Unmarshal(rb, out)
+					},
+				}
+				r := &Runner{
+					M:                  hub,
+					Long:               "synth-long",
+					Short:              "synth-short",
+					Lang:               "en",
+					Now:                func() time.Time { return now },
+					ApplicabilityMerge: tc.mode,
+				}
+				return r, &calls
+			}
+
+			r1, calls1 := makeRunner(true)
+			run1 := &Run{Period: "2026-W47", At: stamp(now), Counts: map[string]int{}}
+			if _, err := r1.SyncContracts(context.Background(), st, s, run1, "", stamp(now)); err != nil {
+				t.Fatalf("run1 SyncContracts error: %v", err)
+			}
+			if *calls1 != 1 || run1.Counts["contracts_refused"] != 1 || run1.Counts["contract_batches"] != 1 {
+				t.Fatalf("run1 calls=%d counts=%v, want calls=1 contracts_refused=1 contract_batches=1", *calls1, run1.Counts)
+			}
+			if s.ContractsSig != "" {
+				t.Fatalf("run1 advanced ContractsSig to %q despite refused batch", s.ContractsSig)
+			}
+
+			// Run 2 on unchanged state MUST NOT skip unchanged and MUST send the contract batch.
+			r2, calls2 := makeRunner(false)
+			run2 := &Run{Period: "2026-W48", At: stamp(now), Counts: map[string]int{}}
+			if _, err := r2.SyncContracts(context.Background(), st, s, run2, "", stamp(now)); err != nil {
+				t.Fatalf("run2 SyncContracts error: %v", err)
+			}
+			if run2.Counts["contracts_skipped_unchanged"] != 0 {
+				t.Fatalf("run2 contracts_skipped_unchanged = %d, want 0", run2.Counts["contracts_skipped_unchanged"])
+			}
+			if *calls2 != 1 || run2.Counts["contract_batches"] != 1 || run2.Counts["contracts_refused"] != 0 {
+				t.Fatalf("run2 calls=%d counts=%v, want calls=1 contract_batches=1 contracts_refused=0", *calls2, run2.Counts)
+			}
+			if s.ContractsSig == "" {
+				t.Fatal("run2 did not advance ContractsSig after clean pass")
+			}
+
+			// Run 3 on unchanged state after a clean pass MUST skip unchanged with 0 calls.
+			r3, calls3 := makeRunner(false)
+			run3 := &Run{Period: "2026-W49", At: stamp(now), Counts: map[string]int{}}
+			if _, err := r3.SyncContracts(context.Background(), st, s, run3, "", stamp(now)); err != nil {
+				t.Fatalf("run3 SyncContracts error: %v", err)
+			}
+			if run3.Counts["contracts_skipped_unchanged"] != 1 || *calls3 != 0 {
+				t.Fatalf("run3 skipped=%d calls=%d, want 1/0", run3.Counts["contracts_skipped_unchanged"], *calls3)
+			}
+		})
+	}
+}

@@ -472,6 +472,139 @@ func TestMergeRefusedThenFormatSkipsGroupAndContinues(t *testing.T) {
 	}
 }
 
+// TestMergeChunkedLargeGroupRefusedDoesNotFreezeGroupSig proves that when a large non-People merge
+// group is split into multiple chunks (> mergeBatch=80) and an earlier chunk is skipped on refusal
+// (either mixed refused+format or pure single-candidate refusal, within the same wave or across
+// waves), succeeding on the final chunk never writes MergeGroupSigs for the group, so the next
+// weekly pass retries the group instead of freezing it.
+func TestMergeChunkedLargeGroupRefusedDoesNotFreezeGroupSig(t *testing.T) {
+	now := time.Date(2026, 12, 8, 13, 45, 0, 0, time.UTC)
+	cases := []struct {
+		name        string
+		groupType   string
+		groupKey    string
+		count       int
+		fallback    []string
+		wantChunks  int
+		seedOldSig  bool
+		firstMarker string
+	}{
+		{
+			name:        "refused_then_format_same_wave",
+			groupType:   "greenhouse",
+			groupKey:    "workflow:greenhouse",
+			count:       170,
+			fallback:    []string{"synth-fallback"},
+			wantChunks:  3,
+			seedOldSig:  true,
+			firstMarker: "valve #001",
+		},
+		{
+			name:        "pure_refusal_cross_wave",
+			groupType:   "orchard",
+			groupKey:    "workflow:orchard",
+			count:       410,
+			fallback:    nil,
+			wantChunks:  6,
+			seedOldSig:  false,
+			firstMarker: "graft #001",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := lockedCurator(t)
+			for i := 1; i <= tc.count; i++ {
+				id := fmt.Sprintf("e-lg-%03d", i)
+				label := fmt.Sprintf("valve #%03d", i)
+				if tc.groupType == "orchard" {
+					label = fmt.Sprintf("graft #%03d", i)
+				}
+				c.St.S.Entries[id] = &entry.Entry{
+					ID:       id,
+					Facet:    entry.Workflow,
+					Grain:    entry.Class,
+					Type:     tc.groupType,
+					Text:     fmt.Sprintf("Inspect %s before morning irrigation", label),
+					Status:   entry.Stable,
+					Origin:   entry.Behavior,
+					Count:    2,
+					First:    "2026-11-01",
+					Last:     "2026-11-10",
+					Updated:  "2026-11-10T00:00:00Z",
+					Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/garden", Day: "2026-11-01", N: i, Who: entry.WhoSelf, Quote: "check " + label}},
+				}
+			}
+			if tc.seedOldSig {
+				c.St.S.MergeGroupSigs = map[string]string{tc.groupKey: "stale-prior-sig"}
+			}
+
+			rt1 := &model.Route{
+				Short:    "synth-primary",
+				Long:     "synth-primary",
+				Fallback: tc.fallback,
+				Stats:    model.OpenStats(t.TempDir(), now),
+				Now:      func() time.Time { return now },
+			}
+			hub1 := makeRefusedThenFormatHub(t, rt1, func(_ string, userText string, _ []string) synthChainOutcome {
+				if strings.Contains(userText, tc.firstMarker) {
+					return synthChainOutcome{refusedThenFormat: true}
+				}
+				return synthChainOutcome{replyJSON: `{"kinds":[]}`}
+			})
+			run1 := newRunT()
+			if err := c.mergeClasses(context.Background(), hub1, run1); err != nil {
+				t.Fatalf("run1 mergeClasses error: %v", err)
+			}
+			if run1.Counts["merge_refused"] != 1 || run1.Counts["merge_calls"] != tc.wantChunks-1 {
+				t.Fatalf("run1 counts = %v, want merge_refused=1 merge_calls=%d", run1.Counts, tc.wantChunks-1)
+			}
+			if sig := c.St.S.MergeGroupSigs[tc.groupKey]; sig != "" {
+				t.Fatalf("run1 wrote MergeGroupSigs[%q] = %q despite refused chunk #0, want empty", tc.groupKey, sig)
+			}
+
+			// Run 2 on unchanged state with an answering model MUST re-send all chunks of the group.
+			rt2 := &model.Route{
+				Short:    "synth-primary",
+				Long:     "synth-primary",
+				Fallback: tc.fallback,
+				Stats:    model.OpenStats(t.TempDir(), now),
+				Now:      func() time.Time { return now },
+			}
+			var run2Calls int
+			var mu sync.Mutex
+			hub2 := makeRefusedThenFormatHub(t, rt2, func(_ string, _ string, _ []string) synthChainOutcome {
+				mu.Lock()
+				run2Calls++
+				mu.Unlock()
+				return synthChainOutcome{replyJSON: `{"kinds":[]}`}
+			})
+			run2 := newRunT()
+			if err := c.mergeClasses(context.Background(), hub2, run2); err != nil {
+				t.Fatalf("run2 mergeClasses error: %v", err)
+			}
+			if run2.Counts["merge_groups_skipped"] != 0 {
+				t.Fatalf("run2 merge_groups_skipped = %d, want 0", run2.Counts["merge_groups_skipped"])
+			}
+			if run2Calls != tc.wantChunks || run2.Counts["merge_calls"] != tc.wantChunks {
+				t.Fatalf("run2 calls=%d merge_calls=%d, want %d", run2Calls, run2.Counts["merge_calls"], tc.wantChunks)
+			}
+			if c.St.S.MergeGroupSigs[tc.groupKey] == "" {
+				t.Fatalf("run2 did not persist MergeGroupSigs[%q] after all chunks succeeded", tc.groupKey)
+			}
+
+			// Run 3 on unchanged state after a clean run MUST hit MergeGroupSigs with 0 calls.
+			run3 := newRunT()
+			if err := c.mergeClasses(context.Background(), hub2, run3); err != nil {
+				t.Fatalf("run3 mergeClasses error: %v", err)
+			}
+			if run3.Counts["merge_groups_skipped"] != 1 || run3.Counts["merge_calls"] != 0 {
+				t.Fatalf("run3 counts = %v, want merge_groups_skipped=1 merge_calls=0", run3.Counts)
+			}
+		})
+	}
+}
+
 // TestAbstractRefusedThenFormatSkipsFacetAndContinues proves liftAbstracts skips a refused+format
 // facet and continues to the next facet instead of aborting.
 func TestAbstractRefusedThenFormatSkipsFacetAndContinues(t *testing.T) {
