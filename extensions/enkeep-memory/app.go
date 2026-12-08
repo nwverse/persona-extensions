@@ -634,8 +634,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		log.Printf("enkeep-memory: selfcard_atlas is now %t", cfg.SelfcardAtlasOn())
 	}
 	if wireApplicabilityChanged {
-		log.Printf("enkeep-memory: wire_applicability is now %t (hub_supported=%t, reincluded=%t)",
-			cfg.WireApplicabilityOn(), memsrc.HubSupportsWireApplicability(a.hubCaps), memsrc.HubSupportsWireReincluded(a.hubCaps))
+		log.Printf("enkeep-memory: wire_applicability is now %t (active=%t, reincluded=%t)",
+			cfg.WireApplicabilityOn(), a.wireApplicabilityActive(), a.wireHubReincluded())
 	}
 	if cfg.PauseBackground {
 		log.Printf("enkeep-memory: pause_background enabled; automatic background tasks paused")

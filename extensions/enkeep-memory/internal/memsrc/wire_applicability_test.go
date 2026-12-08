@@ -92,17 +92,24 @@ func TestFoldEntriesForWireDelegatesToSettleFoldForWire(t *testing.T) {
 			if got.Where == nil || got.Who == nil || got.When == nil {
 				t.Fatalf("expected non-nil where/who/when blocks, got %+v", got)
 			}
-			// Must match direct settle.FoldForWire output using the single shared reader.
+			// Must match direct settle.FoldForWire output using the single shared reader
+			// (comparing wire JSON so nil and empty omitempty slices match identically).
 			directReading := exitline.ReadingFromEntries(tc.e.ID, []*entry.Entry{tc.e}, settle.ClaimsContext{ID: tc.e.ID})
 			wantWire := settle.FoldForWire(directReading, nil, now, false)
-			if !reflect.DeepEqual(*got.Where, wantWire.Where) {
-				t.Errorf("where mismatch:\n got=%+v\nwant=%+v", *got.Where, wantWire.Where)
+			gotWhereJSON, _ := json.Marshal(got.Where)
+			wantWhereJSON, _ := json.Marshal(wantWire.Where)
+			if !bytes.Equal(gotWhereJSON, wantWhereJSON) {
+				t.Errorf("where JSON mismatch:\n got=%s\nwant=%s", string(gotWhereJSON), string(wantWhereJSON))
 			}
-			if !reflect.DeepEqual(*got.Who, wantWire.Who) {
-				t.Errorf("who mismatch:\n got=%+v\nwant=%+v", *got.Who, wantWire.Who)
+			gotWhoJSON, _ := json.Marshal(got.Who)
+			wantWhoJSON, _ := json.Marshal(wantWire.Who)
+			if !bytes.Equal(gotWhoJSON, wantWhoJSON) {
+				t.Errorf("who JSON mismatch:\n got=%s\nwant=%s", string(gotWhoJSON), string(wantWhoJSON))
 			}
-			if !reflect.DeepEqual(*got.When, wantWire.When) {
-				t.Errorf("when mismatch:\n got=%+v\nwant=%+v", *got.When, wantWire.When)
+			gotWhenJSON, _ := json.Marshal(got.When)
+			wantWhenJSON, _ := json.Marshal(wantWire.When)
+			if !bytes.Equal(gotWhenJSON, wantWhenJSON) {
+				t.Errorf("when JSON mismatch:\n got=%s\nwant=%s", string(gotWhenJSON), string(wantWhenJSON))
 			}
 			if got.Where.Mode != tc.wantMode {
 				t.Errorf("where.mode = %q, want %q", got.Where.Mode, tc.wantMode)
@@ -1700,10 +1707,11 @@ func TestWireEndDateInclusiveConversion(t *testing.T) {
 
 	// End-to-end FoldEntriesForWire checks: year/month/day, empty half-open window,
 	// underflow NoSend (never widens), and combined date + todo_closed event.
+	// Evidence day precedes all F bounds so entry.NormalizeClaimKey retains Start.
 	baseEv := []entry.Evidence{{
 		Source:    entry.SrcAgent,
 		Ref:       "agent/orchard-alpha-time",
-		Day:       "2026-01-10",
+		Day:       "2023-12-01",
 		Workspace: "orchard-alpha",
 		Space:     "botanical",
 	}}
@@ -1845,10 +1853,10 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit_main_space_reinclusion_emits_space_main_when_hub_supports_reincluded", func(t *testing.T) {
+	t.Run("explicit_main_space_exclusion_and_task_reinclusion", func(t *testing.T) {
 		e := synthWireEntry(
-			"e-main-reincluded",
-			"Flag frost alerts in main briefing only",
+			"e-main-excl-task-reinc",
+			"Include detailed soil moisture breakdown in main briefing",
 			entry.ScopeGlobal, "",
 			[]entry.Evidence{{
 				Source: entry.SrcAbout,
@@ -1860,11 +1868,62 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		cs := []settle.ClaimsCorrection{
 			{
 				Event: settle.ApplicabilityCorrection{
-					ID:         "corr-excl-sys",
+					ID:         "corr-excl-main",
 					At:         "2026-08-05",
 					Type:       settle.ApplicabilityNotHere,
 					Dimension:  settle.CorrectionDimensionPlace,
-					Place:      &settle.Place{System: settle.SystemPersona},
+					Place:      &settle.Place{System: settle.SystemPersona, Space: "main"},
+					DirectUser: true,
+				},
+			},
+			{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-reinc-main-task",
+					At:         "2026-08-08",
+					Type:       settle.ApplicabilityHereToo,
+					Dimension:  settle.CorrectionDimensionPlace,
+					Place:      &settle.Place{System: settle.SystemPersona, Space: "main", Task: "chats/persona-main-01"},
+					DirectUser: true,
+				},
+			},
+		}
+		var audit WireApplicabilityAudit
+		res := FoldEntriesForWire(e.ID, []*entry.Entry{e}, WireFoldOptions{
+			Now:           now,
+			HubReincluded: true,
+			BaseContext:   settle.ClaimsContext{Corrections: cs},
+		}, &audit)
+		if res.NoSend || res.Degraded || res.Where == nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if len(res.Where.Excluded) != 1 || res.Where.Excluded[0].Kind != settle.WirePlaceSpace || res.Where.Excluded[0].ID != "main" {
+			t.Errorf("where.excluded = %+v, want [{kind:space id:main}]", res.Where.Excluded)
+		}
+		if len(res.Where.Reincluded) != 1 || res.Where.Reincluded[0].Kind != settle.WirePlaceTask || res.Where.Reincluded[0].ID != "chats/persona-main-01" {
+			t.Errorf("where.reincluded = %+v, want [{kind:task id:chats/persona-main-01}]", res.Where.Reincluded)
+		}
+	})
+
+	t.Run("exclude_all_then_reinclude_main_space_emits_space_main", func(t *testing.T) {
+		e := synthWireEntry(
+			"e-main-reincluded",
+			"Flag frost alerts in main briefing only",
+			entry.ScopeGlobal, "",
+			[]entry.Evidence{{
+				Source: entry.SrcAbout,
+				Ref:    "about/orchard-03",
+				Day:    "2026-08-01",
+			}},
+		)
+		e.Origin = entry.SelfReport
+		cs := []settle.ClaimsCorrection{
+			{
+				Event: settle.ApplicabilityCorrection{
+					ID:         "corr-excl-all",
+					At:         "2026-08-05",
+					Type:       settle.ApplicabilityNotHere,
+					Dimension:  settle.CorrectionDimensionPlace,
+					All:        true,
 					DirectUser: true,
 				},
 			},
@@ -1888,11 +1947,11 @@ func TestWireMainConversationFoldingContract(t *testing.T) {
 		if res.NoSend || res.Degraded || res.Where == nil {
 			t.Fatalf("unexpected result: %+v", res)
 		}
-		if len(res.Where.Excluded) != 1 || res.Where.Excluded[0].Kind != settle.WirePlaceSystem || res.Where.Excluded[0].ID != settle.HubSystemPersona {
-			t.Errorf("where.excluded = %+v, want [{kind:system id:persona}]", res.Where.Excluded)
+		if res.Where.Mode != settle.WireModeLimited {
+			t.Errorf("where.mode = %q, want %q", res.Where.Mode, settle.WireModeLimited)
 		}
-		if len(res.Where.Reincluded) != 1 || res.Where.Reincluded[0].Kind != settle.WirePlaceSpace || res.Where.Reincluded[0].ID != "main" {
-			t.Errorf("where.reincluded = %+v, want [{kind:space id:main}]", res.Where.Reincluded)
+		if len(res.Where.Places) != 1 || res.Where.Places[0].Kind != settle.WirePlaceSpace || res.Where.Places[0].ID != "main" {
+			t.Errorf("where.places = %+v, want [{kind:space id:main}]", res.Where.Places)
 		}
 	})
 }
