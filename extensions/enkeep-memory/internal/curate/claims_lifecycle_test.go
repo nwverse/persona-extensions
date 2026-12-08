@@ -143,8 +143,8 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	c, _ := newCurator(t, &stub.Model{}, "shadow")
 	c.St.Lock()
 
-	// 1. Entry with 65 sightings: chats/garden-001 rotates out of Evidence (60-row cap)
-	//    but stays inside Claims. Forgetting garden-001 must still scrub Claims & keep Count=65!
+	// 1. Entry with 65 sightings: chats/orchard-001 rotates out of Evidence (60-row cap)
+	//    but stays inside Claims. Forgetting "orchard" must still scrub Claims & keep Count=65!
 	sc := []entry.Scope{{Kind: entry.ScopeProject, Name: "Greenhouse"}}
 	var trimID string
 	for i := 1; i <= 65; i++ {
@@ -160,6 +160,9 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 		}
 		day := fmt.Sprintf("2026-%02d-%02d", month, dayNum)
 		ref := fmt.Sprintf("chats/garden-%03d", i)
+		if i == 1 {
+			ref = "chats/orchard-001"
+		}
 		trimID = c.Observe(synthGardenObsEntry("prune tomato suckers every week", ref, day, sc, false, nil), "r-trim")
 	}
 
@@ -174,7 +177,7 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	}, entry.Interaction, []entry.Scope{{Kind: entry.ScopeGlobal}}, nil, entry.SeedTrustUserConfirmed, "", "2026-11-01T08:00:00Z", "2026-11-01")
 	seed.Evidence = append(seed.Evidence, entry.Evidence{
 		Source: entry.SrcChat,
-		Ref:    "chats/garden-001",
+		Ref:    "chats/orchard-001",
 		Day:    "2026-11-05",
 		N:      2,
 		Who:    entry.WhoSelf,
@@ -185,7 +188,7 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	seed.Claims = nil // simulate pre-claims seed with mixed behavior row before freeze
 	c.St.S.Entries[seed.ID] = seed
 
-	// 3. Also write an archive/entries-cold.jsonl line holding chats/garden-001 in Claims only.
+	// 3. Also write an archive/entries-cold.jsonl line holding chats/orchard-001 in Claims only.
 	coldDir := filepath.Join(c.St.Dir, "archive")
 	if err := os.MkdirAll(coldDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -193,7 +196,7 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	coldClaims := entry.NewClaims()
 	coldObs1, _ := entry.NewClaimObs(
 		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}}, Ss: entry.ClaimStated, D: true},
-		"", "", "chats/garden-001", "2026-10-01", false, syntheticGardenCoord("greenhouse"),
+		"", "", "chats/orchard-001", "2026-10-01", false, syntheticGardenCoord("greenhouse"),
 	)
 	coldObs2, _ := entry.NewClaimObs(
 		entry.ClaimKey{Sc: []entry.ClaimScope{{K: entry.ScopeProject, N: "Greenhouse"}}, Ss: entry.ClaimStated, D: true},
@@ -222,13 +225,13 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	}
 	c.St.Unlock()
 
-	if _, err := c.Forget("garden-001"); err != nil {
-		t.Fatalf("Forget(garden-001): %v", err)
+	if _, err := c.Forget("orchard"); err != nil {
+		t.Fatalf("Forget(orchard): %v", err)
 	}
 
-	// Verify trimmed entry scrubbed garden-001 from Claims, stayed readable, and kept Count=65.
+	// Verify trimmed entry scrubbed orchard-001 from Claims, stayed readable, and kept Count=65.
 	gotTrim := c.St.S.Entries[trimID]
-	if gotTrim.Claims.HasUnit("chats/garden-001") {
+	if gotTrim.Claims.HasUnit("chats/orchard-001") {
 		t.Fatal("trimmed-out forgotten unit still present in Claims")
 	}
 	if !gotTrim.Claims.HasUnit("chats/garden-065") {
@@ -254,13 +257,13 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 		t.Fatalf("Seed frozen after forgetting mixed behavior row must have Tr=1 and B=\"\", got Tr=%d B=%q", lcSeed.G[0].Tr, lcSeed.G[0].K.B)
 	}
 
-	// Verify event log contains zero trace of garden-001 in ClObs/ClSet/Entry.Claims and replays identically.
+	// Verify event log contains zero trace of orchard-001 in ClObs/ClSet/Entry.Claims and replays identically.
 	rawEvents, err := os.ReadFile(filepath.Join(c.St.Dir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawEvents), "garden-001") {
-		t.Fatal("events.jsonl still references forgotten unit garden-001")
+	if strings.Contains(string(rawEvents), "orchard-001") {
+		t.Fatal("events.jsonl still references forgotten unit orchard-001")
 	}
 	evs, err := c.St.Events()
 	if err != nil {
@@ -272,7 +275,7 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	}
 	assertClaimsByteEqual(t, "Forget replay", replayed[trimID].Claims, gotTrim.Claims)
 
-	// Verify archive/entries-cold.jsonl scrubbed garden-001 from Claims and updated Seen.
+	// Verify archive/entries-cold.jsonl scrubbed orchard-001 from Claims and updated Seen.
 	coldRaw, err := os.ReadFile(coldPath)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +284,7 @@ func TestClaimsForgetTrimmedUnitColdArchiveAndMonotonicCount(t *testing.T) {
 	if err := json.Unmarshal(coldRaw, &gotCold); err != nil {
 		t.Fatal(err)
 	}
-	if gotCold.Claims.HasUnit("chats/garden-001") || !gotCold.Claims.HasUnit("chats/library-keep") {
+	if gotCold.Claims.HasUnit("chats/orchard-001") || !gotCold.Claims.HasUnit("chats/library-keep") {
 		t.Fatalf("archive/entries-cold.jsonl did not scrub Claims cleanly: %+v", gotCold.Claims)
 	}
 	if ok, why := gotCold.Claims.ReadableFor(gotCold.Evidence); !ok {

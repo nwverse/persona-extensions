@@ -20,7 +20,7 @@ import (
 type memprofClaimsReport struct {
 	StateDir          string               `json:"state_dir"`
 	StateFileMiB      float64              `json:"state_file_mib"`
-	GuardrailLimitMiB int64                `json:"guardrail_limit_mib"`
+	GuardrailLimitMiB int                  `json:"guardrail_limit_mib"`
 	GuardrailGOGC     int                  `json:"guardrail_gogc"`
 	EntriesScanned    int                  `json:"entries_scanned"`
 	ExistingClaims    int                  `json:"existing_claims"`
@@ -66,8 +66,12 @@ func runMemprofClaims(stateDir string, applyServeGuard bool) (*memprofClaimsRepo
 		StateFileMiB: toMiBi(fi.Size()),
 	}
 	if applyServeGuard {
-		stGuard := memguard.Apply()
-		rep.GuardrailLimitMiB = stGuard.SoftLimitBytes >> 20
+		stGuard := memguard.Apply(memguard.Config{LimitMiB: memguard.DefaultLimitMiB, GOGC: memguard.DefaultGOGC})
+		rep.GuardrailLimitMiB = stGuard.LimitMiB
+		rep.GuardrailGOGC = stGuard.GOGC
+	} else {
+		stGuard := memguard.Current()
+		rep.GuardrailLimitMiB = stGuard.LimitMiB
 		rep.GuardrailGOGC = stGuard.GOGC
 	}
 
