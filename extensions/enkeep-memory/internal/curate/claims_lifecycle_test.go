@@ -1128,7 +1128,7 @@ func TestClaimsOutOfDomainLegacyHostPreservesNilOnSeedAndProposal(t *testing.T) 
 	}
 }
 
-func TestClaimsZeroHitForgetSourcesWithPendingLiveDeltaDoesNotPersistForgetEpoch(t *testing.T) {
+func TestClaimsZeroHitForgetSourcesWithPendingLiveDeltaUsesTwoPhaseAndIdleSkipsWrite(t *testing.T) {
 	c, _ := newCurator(t, &stub.Model{}, "shadow")
 	c.Now = func() time.Time { return time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC) }
 
@@ -1161,8 +1161,16 @@ func TestClaimsZeroHitForgetSourcesWithPendingLiveDeltaDoesNotPersistForgetEpoch
 		t.Fatalf("LiveDelta Append: %v", err)
 	}
 
-	// Zero-hit ForgetSources for an absent prefix must still drain the unrelated live-delta event
-	// without persisting ForgetEpoch or ForgottenSources to state.json.
+	// Under two-phase commit, a zero-hit ForgetSources pass with drained live-delta events (drainSeq > 0)
+	// persists ForgetEpoch and ForgottenSources in Phase 1 (since Phase 1 does not hold fastMu) and clears
+	// ForgottenSources in Phase 2 once quiescent while keeping ForgetEpoch monotonic.
+	phase1SawForgotten := false
+	c.BetweenCommitPhasesHook = func() {
+		if raw, rerr := os.ReadFile(filepath.Join(c.St.Dir, "state.json")); rerr == nil {
+			s := string(raw)
+			phase1SawForgotten = strings.Contains(s, `"forgotten_sources"`) && strings.Contains(s, `"absent-orchard"`)
+		}
+	}
 	removed, err := c.ForgetSources([]string{"absent-orchard"})
 	if err != nil {
 		t.Fatalf("ForgetSources(absent-orchard): %v", err)
@@ -1170,8 +1178,11 @@ func TestClaimsZeroHitForgetSourcesWithPendingLiveDeltaDoesNotPersistForgetEpoch
 	if removed != 0 {
 		t.Fatalf("removed = %d, want 0", removed)
 	}
-	if c.St.S.ForgetEpoch != 0 || len(c.St.S.ForgottenSources) != 0 {
-		t.Fatalf("zero-hit ForgetSources must not persist epoch/map, got epoch=%d map=%+v",
+	if !phase1SawForgotten {
+		t.Fatal("zero-hit ForgetSources with drainSeq > 0 must persist forgotten_sources in Phase 1")
+	}
+	if c.St.S.ForgetEpoch != 1 || len(c.St.S.ForgottenSources) != 0 {
+		t.Fatalf("zero-hit ForgetSources after Phase 2 want epoch=1 empty map, got epoch=%d map=%+v",
 			c.St.S.ForgetEpoch, c.St.S.ForgottenSources)
 	}
 	if !c.St.S.Entries[libID].Claims.HasUnit("chats/library-keep-02") {
@@ -1181,8 +1192,22 @@ func TestClaimsZeroHitForgetSourcesWithPendingLiveDeltaDoesNotPersistForgetEpoch
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawState), `"forget_epoch"`) || strings.Contains(string(rawState), `"forgotten_sources"`) {
-		t.Fatalf("zero-hit ForgetSources wrote forget epoch fields to state.json: %s", rawState)
+	if strings.Contains(string(rawState), `"forgotten_sources"`) {
+		t.Fatalf("state.json after Phase 2 must omit forgotten_sources: %s", rawState)
+	}
+	if !strings.Contains(string(rawState), `"forget_epoch": 1`) && !strings.Contains(string(rawState), `"forget_epoch":1`) {
+		t.Fatalf("state.json after Phase 2 must keep monotonic forget_epoch=1: %s", rawState)
+	}
+
+	// Idle zero-hit ForgetSources with drainSeq == 0 and no pending events must skip disk writes entirely.
+	c.BetweenCommitPhasesHook = nil
+	savesBeforeIdle := c.St.StateSaveCount()
+	if remIdle, err := c.ForgetSources([]string{"absent-again"}); err != nil || remIdle != 0 {
+		t.Fatalf("idle zero-hit ForgetSources: removed=%d err=%v", remIdle, err)
+	}
+	if c.St.StateSaveCount() != savesBeforeIdle || c.St.S.ForgetEpoch != 1 {
+		t.Fatalf("idle zero-hit ForgetSources should not write state.json or advance persisted epoch: saves %d->%d epoch=%d",
+			savesBeforeIdle, c.St.StateSaveCount(), c.St.S.ForgetEpoch)
 	}
 }
 
@@ -2349,13 +2374,14 @@ func TestClaimsTwoPhaseSaveFailureRollsBackAllFourMapsAndRoundSucceeds(t *testin
 		logs = append(logs, fmt.Sprintf(format, args...))
 	}
 
-	// Seed ForgottenSources (both persisted and in-memory) alongside the daily round's
-	// AuthoritativeReadEpochs so all four maps are non-empty entering Phase 2.
+	// Publish ForgetEpoch==0 first, then seed unpublished ForgottenSources (persisted + in-memory)
+	// so pre-digest drainLiveDeltaLocked retains it until Phase 1 publishes and Phase 2 attempts to
+	// clear all four maps (ForgottenSources, AuthoritativeReadEpochs, forgottenEpoch, authReadEpoch).
 	c.St.Lock()
+	c.Publish()
 	ep := c.recordForgetSourcesInMemory([]string{"oldherb"}, c.St.S.ForgetEpoch)
 	c.St.S.ForgetEpoch = ep
 	c.St.S.ForgottenSources = map[string]uint64{"oldherb": ep}
-	c.Publish()
 	c.St.Unlock()
 
 	c.Phase2SaveHook = func() error {
