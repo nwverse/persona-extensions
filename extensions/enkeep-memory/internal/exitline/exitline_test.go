@@ -518,28 +518,138 @@ func TestExpiredAndExcludedHidden(t *testing.T) {
 	}
 }
 
-func TestReadingFromEntriesNoCrossEntryPersonFactLeak(t *testing.T) {
-	personE := &entry.Entry{
+func TestReadingFromEntriesUsesReadClaimsMembers(t *testing.T) {
+	aboutE := synthAboutGlobalEntry("m-about", "温室夜间保持通风口半开")
+	projE := synthProjectEntry("m-proj", "温室夜间保持通风口半开", "greenhouse", "秋季晴夜时", "")
+	ctx := settle.ClaimsContext{KnownProjects: []string{"greenhouse"}}
+
+	// ClaimsContextForEntry must not auto-populate PersonFact.
+	coreE := &entry.Entry{
 		ID:          "pf-1",
 		Facet:       entry.Persona,
+		MemoryClass: entry.ClassCoreProfile,
 		Status:      entry.Stable,
 		Origin:      entry.Behavior,
-		MemoryClass: entry.ClassCoreProfile,
 		Choice:      "常备备用温室钥匙",
 		Count:       1,
-		Scopes:      []entry.Scope{{Kind: entry.ScopeGlobal}},
-		Evidence:    []entry.Evidence{{Source: entry.SrcAssistant, Ref: "chats/pf1", Day: "2026-11-01", N: 1, Workspace: "greenhouse"}},
 	}
-	otherE := synthUnstatedEntry("wk-1", "每周五清洗滤网", "garden", "pump-house", "", "")
+	if gotCtx := ClaimsContextForEntry(coreE, settle.ClaimsContext{}); gotCtx.PersonFact {
+		t.Fatalf("ClaimsContextForEntry must not compute PersonFact, got true")
+	}
 
-	r := ReadingFromEntries("combo", []*entry.Entry{personE, otherE}, settle.ClaimsContext{})
-	if len(r.Groups) != 2 {
-		t.Fatalf("expected 2 groups, got %d", len(r.Groups))
+	got := ReadingFromEntries("combo", []*entry.Entry{aboutE, projE}, ctx)
+	want := settle.ReadClaimsMembers([]settle.ClaimsMember{
+		{Entry: aboutE, Born: entry.BirthChannelOf(aboutE)},
+		{Entry: projE, Born: entry.BirthChannelOf(projE)},
+	}, settle.ClaimsContext{ID: "combo", KnownProjects: []string{"greenhouse"}})
+
+	if len(got.Groups) != len(want.Groups) || len(got.Groups) != 2 {
+		t.Fatalf("ReadingFromEntries groups mismatch: got=%d want=%d", len(got.Groups), len(want.Groups))
 	}
-	if r.Groups[0].App.Place.Value != settle.TriUnlimited {
-		t.Fatalf("group 0 (core profile) should be unlimited, got %s", r.Groups[0].App.Place.Value)
+	for i := range want.Groups {
+		if got.Groups[i].App.Place.Value != want.Groups[i].App.Place.Value {
+			t.Fatalf("group %d place mismatch: got=%s want=%s", i, got.Groups[i].App.Place.Value, want.Groups[i].App.Place.Value)
+		}
 	}
-	if r.Groups[1].App.Place.Value != settle.TriUnstated {
-		t.Fatalf("group 1 (workflow) must remain unstated without PersonFact leak, got %s", r.Groups[1].App.Place.Value)
+}
+
+func TestSameBodyMergeRespectsLaneAndStrongestIdentity(t *testing.T) {
+	// Verify canonical IdentityStronger ordering: Hard > Guardrail > Normal; Active > Proposed.
+	hard := Identity{Tier: IdentityHard, Status: StatusActive}
+	guard := Identity{Tier: IdentityGuardrail, Status: StatusActive}
+	normalActive := Identity{Tier: IdentityNormal, Status: StatusActive}
+	normalProposed := Identity{Tier: IdentityNormal, Status: StatusProposed}
+	if !IdentityStronger(hard, guard) || !IdentityStronger(guard, normalActive) || !IdentityStronger(normalActive, normalProposed) {
+		t.Fatalf("IdentityStronger ordering broken")
+	}
+
+	// 1. Different lanes with identical body must NOT merge.
+	diffLane, statsDiff := FormatLines([]Item{
+		{ID: "c-1", Lane: "contract", Identity: hard, Prefix: "[硬] ", Body: "离开花房前关闭滴灌总阀"},
+		{ID: "p-1", Lane: "principle", Identity: normalActive, Prefix: "[原] ", Body: "离开花房前关闭滴灌总阀"},
+	}, Options{})
+	if len(diffLane) != 2 || statsDiff.MergedGroups != 0 {
+		t.Fatalf("different lanes must not merge: len=%d stats=%+v", len(diffLane), statsDiff)
+	}
+
+	// 2. Same lane: normal item listed before Hard item -> Hard wins primary and keeps [硬] prefix.
+	sameHard, statsHard := FormatLines([]Item{
+		{ID: "n-1", Lane: "contract", Identity: normalActive, Body: "离开花房前关闭滴灌总阀", Situation: "冬季巡检时"},
+		{ID: "h-1", Lane: "contract", Identity: hard, Prefix: "[硬] ", Body: "离开花房前关闭滴灌总阀", Exception: "自动喷淋测试除外"},
+	}, Options{})
+	if len(sameHard) != 1 || statsHard.MergedGroups != 1 {
+		t.Fatalf("expected same-lane merge: len=%d stats=%+v", len(sameHard), statsHard)
+	}
+	if sameHard[0].ID != "h-1" || sameHard[0].Identity.Tier != IdentityHard || !strings.HasPrefix(sameHard[0].Text, "[硬] ") {
+		t.Fatalf("hard rule must win primary identity and prefix: %+v", sameHard[0])
+	}
+
+	// 3. Same lane: Proposed listed before Active -> Active wins primary.
+	sameStatus, _ := FormatLines([]Item{
+		{ID: "prop-1", Lane: "rule", Identity: normalProposed, Body: "图书归还先消磁再上架"},
+		{ID: "act-1", Lane: "rule", Identity: normalActive, Body: "图书归还先消磁再上架"},
+	}, Options{})
+	if len(sameStatus) != 1 || sameStatus[0].ID != "act-1" || sameStatus[0].Identity.Status != StatusActive {
+		t.Fatalf("active rule must beat proposed on merge: %+v", sameStatus)
+	}
+}
+
+func TestUnknownReadingDoesNotSuppressCitationTail(t *testing.T) {
+	unstatedE := synthUnstatedEntry("u-kitchen", "烤盘出炉先置冷却架五分钟", "kitchen", "bakery-east", "", "")
+	unstatedR := ReadingFromEntry(unstatedE, settle.ClaimsContext{})
+
+	// Item with nil Reading and no UnstatedCitations must NOT suppress the citation tail of its same-body peer.
+	out, _ := FormatLines([]Item{
+		{ID: "unknown-1", Lane: "rule", Body: "烤盘出炉先置冷却架五分钟"},
+		{ID: "u-kitchen", Lane: "rule", Body: "烤盘出炉先置冷却架五分钟", Reading: &unstatedR},
+	}, Options{Now: "2026-12-05"})
+	if len(out) != 1 || out[0].Dropped {
+		t.Fatalf("expected 1 merged line, got %+v", out)
+	}
+	if !out[0].Cite || !strings.Contains(out[0].Text, "〔出自") || !strings.Contains(out[0].Text, "bakery-east") {
+		t.Fatalf("item without reading must not suppress peer citation tail: %+v", out[0])
+	}
+}
+
+func TestExceptionDedupNeverDropsUnrelatedCueOverlap(t *testing.T) {
+	// Counterexample: body contains cue "除非" and substring "夜间", but "夜间" does NOT follow "除非".
+	// The exception "夜间" must NOT be suppressed.
+	res1 := FormatLine(Item{
+		ID:        "exc-counterexample",
+		Body:      "除非霜冻，不在夜间打开温室顶窗",
+		Exception: "夜间",
+	}, Options{})
+	if !strings.Contains(res1.Text, "例外：夜间") {
+		t.Fatalf("unrelated cue+substring overlap must not drop exception: %q", res1.Text)
+	}
+
+	// Partial match directly after cue without clause boundary must also be kept.
+	res2 := FormatLine(Item{
+		ID:        "exc-partial",
+		Body:      "除非夜间结霜，才开启暖风机",
+		Exception: "夜间",
+	}, Options{})
+	if !strings.Contains(res2.Text, "例外：夜间") {
+		t.Fatalf("non-boundary match after cue must not drop exception: %q", res2.Text)
+	}
+
+	// Exact exception immediately following cue and ending on clause boundary is safely deduped.
+	res3 := FormatLine(Item{
+		ID:        "exc-exact-cue",
+		Body:      "浇水前先查湿度计（例外：幼苗盆除外）",
+		Exception: "幼苗盆除外",
+	}, Options{})
+	if strings.Count(res3.Text, "幼苗盆除外") != 1 {
+		t.Fatalf("exact exception following cue should not duplicate: %q", res3.Text)
+	}
+
+	// Whole-sentence equality is safely deduped.
+	res4 := FormatLine(Item{
+		ID:        "exc-whole",
+		Body:      "幼苗盆除外",
+		Exception: "幼苗盆除外",
+	}, Options{})
+	if strings.Contains(res4.Text, "例外：") {
+		t.Fatalf("whole-sentence equal exception should not duplicate: %q", res4.Text)
 	}
 }

@@ -125,28 +125,41 @@ func TestPortraitUnifiedLineOffByteIdentical(t *testing.T) {
 	}
 }
 
-func TestPortraitUnifiedLineOnMergeAndAudit(t *testing.T) {
+func TestPortraitCarrierEmitsRawFieldsWhenUnifiedOn(t *testing.T) {
+	p, st := synthPortraitUnifiedFixture()
+	view := p.ExportViewWithOptions(st, ExportOptions{UnifiedLine: true})
+	if len(view.Claims) != 3 {
+		t.Fatalf("upstream portrait carrier must preserve all 3 raw claims for downstream formatting, got %d", len(view.Claims))
+	}
+	for _, cl := range view.Claims {
+		if strings.Contains(cl.Text, "〔出自") || strings.Contains(cl.Text, "适用：") || strings.Contains(cl.Text, "例外：") {
+			t.Fatalf("upstream portrait carrier must keep raw Text without pre-formatted clauses or tails: %q", cl.Text)
+		}
+	}
+}
+
+func TestPortraitFormatViewLinesMergeAndAudit(t *testing.T) {
 	p, st := synthPortraitUnifiedFixture()
 	var audit exitline.AuditStats
-	view := p.ExportViewWithOptions(st, ExportOptions{
+	lines := p.FormatViewLines(st, ExportOptions{
 		UnifiedLine: true,
 		LineOptions: exitline.Options{Now: "2026-12-01"},
 		Audit:       &audit,
 	})
-	if len(view.Claims) != 2 {
-		t.Fatalf("expected same-body portrait claims merged into 2, got %d: %+v", len(view.Claims), view.Claims)
+	if len(lines) != 2 {
+		t.Fatalf("expected same-body portrait claims merged into 2, got %d: %+v", len(lines), lines)
 	}
 	if audit.MergedGroups != 1 || audit.Emitted != 2 {
 		t.Fatalf("unexpected portrait unified audit stats: %+v", audit)
 	}
 
 	var libText, gardenText string
-	for _, cl := range view.Claims {
-		if strings.Contains(cl.Text, "图书编目先写分类号再写著者号") {
-			libText = cl.Text
+	for _, fc := range lines {
+		if strings.Contains(fc.Line.Text, "图书编目先写分类号再写著者号") {
+			libText = fc.Line.Text
 		}
-		if strings.Contains(cl.Text, "苗圃灌溉优先选用雨水桶储水") {
-			gardenText = cl.Text
+		if strings.Contains(fc.Line.Text, "苗圃灌溉优先选用雨水桶储水") {
+			gardenText = fc.Line.Text
 		}
 	}
 	// Merged claim has unlimited member -> no citation tail, preserves backing condition & exception.
@@ -163,12 +176,95 @@ func TestPortraitUnifiedLineOnMergeAndAudit(t *testing.T) {
 
 	// Over-budget omits full claim and increments OverBudgetDropped.
 	var tightAudit exitline.AuditStats
-	tight := p.ExportViewWithOptions(st, ExportOptions{
+	tight := p.FormatViewLines(st, ExportOptions{
 		UnifiedLine: true,
 		LineOptions: exitline.Options{Now: "2026-12-01", MaxBytes: 30},
 		Audit:       &tightAudit,
 	})
-	if len(tight.Claims) != 0 || tightAudit.OverBudgetDropped == 0 {
-		t.Fatalf("expected over-budget portrait claims omitted, got len=%d audit=%+v", len(tight.Claims), tightAudit)
+	if len(tight) != 0 || tightAudit.OverBudgetDropped == 0 {
+		t.Fatalf("expected over-budget portrait claims omitted, got len=%d audit=%+v", len(tight), tightAudit)
+	}
+}
+
+func TestPortraitFormatViewLinesConfirmedBeatsProposedAndDimensionsStaySeparate(t *testing.T) {
+	_, st := synthPortraitUnifiedFixture()
+	p := &Portrait{
+		Version:     CurrentVersion,
+		GeneratedAt: "2026-12-01T00:00:00Z",
+		DataThrough: "2026-11-30",
+		Sections: []DimensionSection{
+			{
+				Dimension: entry.PortraitDimValuesBeliefs,
+				Group:     GroupGeneral,
+				Claims: []PortraitClaim{
+					{
+						ID:          "pc-proposed",
+						Dimension:   entry.PortraitDimValuesBeliefs,
+						Text:        "图书编目先写分类号再写著者号",
+						Status:      entry.PortraitStatusProposed,
+						SourceKind:  SourceMultiScene,
+						Confidence:  ConfidenceMedium,
+						EvidenceIDs: []string{"pt-e-unstated"},
+						UpdatedAt:   "2026-11-04",
+					},
+					{
+						ID:          "pc-confirmed",
+						Dimension:   entry.PortraitDimValuesBeliefs,
+						Text:        "图书编目先写分类号再写著者号",
+						Status:      entry.PortraitStatusConfirmed,
+						SourceKind:  SourceSelfStatement,
+						Confidence:  ConfidenceHigh,
+						EvidenceIDs: []string{"pt-e-global"},
+						UpdatedAt:   "2026-11-05",
+					},
+				},
+			},
+			{
+				Dimension: entry.PortraitDimGuardrails,
+				Group:     GroupGuardrails,
+				Claims: []PortraitClaim{
+					{
+						ID:              "pc-guard",
+						Dimension:       entry.PortraitDimGuardrails,
+						Text:            "图书编目先写分类号再写著者号",
+						Status:          entry.PortraitStatusConfirmed,
+						GuardrailExempt: true,
+						SourceKind:      SourceSelfStatement,
+						Confidence:      ConfidenceHigh,
+						EvidenceIDs:     []string{"pt-e-global"},
+						UpdatedAt:       "2026-11-05",
+					},
+				},
+			},
+		},
+	}
+
+	lines := p.FormatViewLines(st, ExportOptions{
+		UnifiedLine: true,
+		LineOptions: exitline.Options{Now: "2026-12-01"},
+	})
+	if len(lines) != 2 {
+		t.Fatalf("expected same-dimension claims merged and cross-dimension guardrail kept separate (2 lines), got %d: %+v", len(lines), lines)
+	}
+	var gotValues, gotGuard bool
+	for _, fc := range lines {
+		switch fc.Dimension {
+		case entry.PortraitDimValuesBeliefs:
+			gotValues = true
+			if fc.Primary.ID != "pc-confirmed" || fc.Primary.Status != entry.PortraitStatusConfirmed {
+				t.Fatalf("expected confirmed claim to beat proposed as primary, got %+v", fc.Primary)
+			}
+			if len(fc.Line.MergedIDs) != 2 {
+				t.Fatalf("expected proposed claim merged into confirmed primary, got %v", fc.Line.MergedIDs)
+			}
+		case entry.PortraitDimGuardrails:
+			gotGuard = true
+			if fc.Primary.ID != "pc-guard" || len(fc.Line.MergedIDs) != 1 {
+				t.Fatalf("different dimension must not merge with values_beliefs, got %+v", fc)
+			}
+		}
+	}
+	if !gotValues || !gotGuard {
+		t.Fatalf("expected both values_beliefs (%v) and guardrails (%v)", gotValues, gotGuard)
 	}
 }

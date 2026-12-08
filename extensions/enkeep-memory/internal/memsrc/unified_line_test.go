@@ -19,7 +19,6 @@ func synthUnifiedFixture() (*store.State, []Extra) {
 		Facet:     entry.Interaction,
 		Status:    entry.Stable,
 		Origin:    entry.SelfReport,
-		Pinned:    true,
 		Text:      "浇水前先核对湿度计读数",
 		Choice:    "浇水前先核对湿度计读数",
 		Situation: "晴天午后巡检花房时",
@@ -88,16 +87,30 @@ func synthUnifiedFixture() (*store.State, []Extra) {
 
 	extras := []Extra{{
 		LedgerItems: []entry.ResidentLedgerItem{{
-			ID:             "lr-g-unstated",
+			// Active rule listed BEFORE the Hard rule with identical body in the same BucketContract lane.
+			ID:             "lr-g-active",
 			Kind:           entry.LedgerKindRule,
 			Scope:          "global",
 			Polarity:       "check",
 			Text:           "浇水前先核对湿度计读数",
-			Status:         entry.LedgerStatusHard,
+			Status:         entry.LedgerStatusActive,
 			Origin:         "user_authored",
 			EvidenceCount:  3,
 			CoveredIDs:     []string{"g-unstated"},
 			LastEvidenceAt: "2026-11-22",
+			UserEdited:     true,
+		}, {
+			ID:             "lr-g-hard",
+			Kind:           entry.LedgerKindRule,
+			Scope:          "global",
+			Polarity:       "check",
+			Text:           "浇水前先核对湿度计读数",
+			Exception:      st.Entries["g-global"].Exception,
+			Status:         entry.LedgerStatusHard,
+			Origin:         "user_authored",
+			EvidenceCount:  2,
+			CoveredIDs:     []string{"g-global"},
+			LastEvidenceAt: "2026-11-20",
 			UserEdited:     true,
 		}, {
 			ID:             "lr-lib-1",
@@ -105,7 +118,7 @@ func synthUnifiedFixture() (*store.State, []Extra) {
 			Scope:          "global",
 			Polarity:       "check",
 			Text:           "借阅登记簿按索书号升序整理",
-			CompactText:    "借阅登记簿按索书号升序",
+			CompactText:    "",
 			Exception:      "古籍特藏柜单独登记",
 			Status:         entry.LedgerStatusHard,
 			Origin:         "user_authored",
@@ -118,6 +131,11 @@ func synthUnifiedFixture() (*store.State, []Extra) {
 	return st, extras
 }
 
+// TestUnifiedLineOffByteIdentical verifies internal switch-default consistency
+// (explicit UnifiedLine: false matches zero-value CompileOptions and Params).
+// Byte-identical preservation of the off-mode path against the pre-change
+// baseline is guaranteed by the unmodified existing replay and exit tests
+// passing unchanged.
 func TestUnifiedLineOffByteIdentical(t *testing.T) {
 	ClearPagePoolCache()
 	st, extras := synthUnifiedFixture()
@@ -129,19 +147,18 @@ func TestUnifiedLineOffByteIdentical(t *testing.T) {
 	lb, _ := json.Marshal(legacyCands)
 	ob, _ := json.Marshal(offCands)
 	if string(lb) != string(ob) {
-		t.Fatalf("off-mode CompileResidentWithOptions differs from legacy:\nlegacy=%s\noff=%s", lb, ob)
+		t.Fatalf("off-mode CompileResidentWithOptions differs from default:\ndefault=%s\noff=%s", lb, ob)
 	}
 	ltb, _ := json.Marshal(legacyTraces)
 	otb, _ := json.Marshal(offTraces)
 	if string(ltb) != string(otb) {
-		t.Fatalf("off-mode traces differ from legacy:\nlegacy=%s\noff=%s", ltb, otb)
+		t.Fatalf("off-mode traces differ from default:\ndefault=%s\noff=%s", ltb, otb)
 	}
 
-	// Page output with UnifiedLine=false must be byte-identical to default Params.
 	ClearPagePoolCache()
 	pLegacy, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01"})
 	if err != nil {
-		t.Fatalf("legacy Page: %v", err)
+		t.Fatalf("default Page: %v", err)
 	}
 	ClearPagePoolCache()
 	pOff, _, err := PageWithContext(context.Background(), st, nil, extras, Params{Limit: 50, AsOfDay: "2026-12-01", UnifiedLine: false})
@@ -151,7 +168,7 @@ func TestUnifiedLineOffByteIdentical(t *testing.T) {
 	plb, _ := json.Marshal(pLegacy)
 	pob, _ := json.Marshal(pOff)
 	if string(plb) != string(pob) {
-		t.Fatalf("off-mode Page differs from legacy:\nlegacy=%s\noff=%s", plb, pob)
+		t.Fatalf("off-mode Page differs from default:\ndefault=%s\noff=%s", plb, pob)
 	}
 }
 
@@ -170,33 +187,38 @@ func TestUnifiedLineOnFormattingMergeAndAudit(t *testing.T) {
 		t.Fatalf("expected non-empty unified audit stats, got %+v", audit)
 	}
 
-	var foundGlobal, foundLib string
+	var foundGarden Candidate
+	var foundLib string
 	gardenCount := 0
 	for _, c := range cands {
 		if strings.Contains(c.Text, "浇水前先核对湿度计读数") {
-			foundGlobal = c.Text
+			foundGarden = c
 			gardenCount++
 		}
 		if strings.Contains(c.Text, "借阅登记簿按索书号升序整理") {
 			foundLib = c.Text
 		}
 	}
-	// Same-body L0 global entry + ledger unstated rule must merge into ONE line, suppress citation tail,
-	// keep differing conditions side-by-side, and NEVER truncate the >60-rune exception.
-	if gardenCount != 1 || foundGlobal == "" {
+	// Same-bucket active + hard rules merge into ONE line, Hard wins primary and keeps [硬],
+	// unlimited member suppresses citation tail, differing conditions stay side-by-side, and
+	// the >60-rune exception is never truncated.
+	if gardenCount != 1 || foundGarden.Text == "" {
 		t.Fatalf("expected 1 merged garden line in unified standing, got count=%d cands=%+v", gardenCount, cands)
+	}
+	if !foundGarden.Hard || !strings.HasPrefix(foundGarden.Text, HardTag) {
+		t.Fatalf("expected Hard rule to win primary and keep [硬] prefix, got %+v", foundGarden)
 	}
 	if audit.MergedGroups < 1 {
 		t.Fatalf("expected MergedGroups >= 1, got %+v", audit)
 	}
-	if !strings.Contains(foundGlobal, longExc) {
-		t.Fatalf("long exception was truncated or dropped in unified mode: %q", foundGlobal)
+	if !strings.Contains(foundGarden.Text, longExc) {
+		t.Fatalf("long exception was truncated or dropped in unified mode: %q", foundGarden.Text)
 	}
-	if !strings.Contains(foundGlobal, "晴天午后巡检花房时") || !strings.Contains(foundGlobal, "温室北翼换盆后") {
-		t.Fatalf("expected both differing conditions preserved side-by-side: %q", foundGlobal)
+	if !strings.Contains(foundGarden.Text, "晴天午后巡检花房时") || !strings.Contains(foundGarden.Text, "温室北翼换盆后") {
+		t.Fatalf("expected both differing conditions preserved side-by-side: %q", foundGarden.Text)
 	}
-	if strings.Contains(foundGlobal, "〔出自") {
-		t.Fatalf("merged line with unlimited member must not carry citation tail: %q", foundGlobal)
+	if strings.Contains(foundGarden.Text, "〔出自") {
+		t.Fatalf("merged line with unlimited member must not carry citation tail: %q", foundGarden.Text)
 	}
 	// Unstated ledger rule backed by east-wing entry carries full text, exception, and citation tail at the end.
 	if foundLib == "" {
@@ -205,22 +227,194 @@ func TestUnifiedLineOnFormattingMergeAndAudit(t *testing.T) {
 	if !strings.Contains(foundLib, "古籍特藏柜单独登记") || !strings.Contains(foundLib, "〔出自") || !strings.HasSuffix(foundLib, "〕") {
 		t.Fatalf("expected full exception and trailing citation on unstated ledger rule: %q", foundLib)
 	}
+}
 
-	// Over-budget line omits the whole line and increments AuditStats.OverBudgetDropped.
-	var tightAudit exitline.AuditStats
-	tightCands, _ := CompileResidentWithOptions(st, extras, ResidentBytes, CompileOptions{
+func TestUnifiedLineMergeRespectsBucketLaneAndStrongestIdentity(t *testing.T) {
+	body := "烘烤前先校对烤炉温度探头"
+	cands := []Candidate{
+		// Same BucketContract lane: normal listed first, Hard listed second -> Hard must win primary.
+		{ID: "c-normal", Bucket: BucketContract, Text: "[契]" + body, Hard: false},
+		{ID: "c-hard", Bucket: BucketContract, Text: HardTag + body, Hard: true},
+		// Different BucketGuardrail lane with identical body -> must NOT merge with BucketContract.
+		{ID: "g-same", Bucket: BucketGuardrail, Text: GuardrailTag + body, GuardrailExempt: true},
+	}
+	items := map[string]exitline.Item{
+		itemLaneKey("c-normal", BucketContract): {
+			ID:       "c-normal",
+			Lane:     BucketContract,
+			Identity: candidateIdentity(cands[0]),
+			Prefix:   "[契]",
+			Body:     body,
+		},
+		itemLaneKey("c-hard", BucketContract): {
+			ID:       "c-hard",
+			Lane:     BucketContract,
+			Identity: candidateIdentity(cands[1]),
+			Prefix:   HardTag,
+			Body:     body,
+		},
+		itemLaneKey("g-same", BucketGuardrail): {
+			ID:       "g-same",
+			Lane:     BucketGuardrail,
+			Identity: candidateIdentity(cands[2]),
+			Prefix:   GuardrailTag,
+			Body:     body,
+		},
+	}
+
+	merged := mergeUnifiedCandidates(cands, items, CompileOptions{UnifiedLine: true}, "2026-12-01", func(entry.ExitTraceItem) {})
+	if len(merged) != 2 {
+		t.Fatalf("expected 1 merged contract + 1 separate guardrail = 2 candidates, got %d: %+v", len(merged), merged)
+	}
+	var gotContract, gotGuard bool
+	for _, c := range merged {
+		switch c.Bucket {
+		case BucketContract:
+			gotContract = true
+			if c.ID != "c-hard" || !c.Hard || !strings.HasPrefix(c.Text, HardTag) {
+				t.Fatalf("expected Hard candidate to win same-bucket merge and retain [硬], got %+v", c)
+			}
+		case BucketGuardrail:
+			gotGuard = true
+			if c.ID != "g-same" || !c.GuardrailExempt || !strings.HasPrefix(c.Text, GuardrailTag) {
+				t.Fatalf("different bucket guardrail must stay separate, got %+v", c)
+			}
+		}
+	}
+	if !gotContract || !gotGuard {
+		t.Fatalf("expected both contract (%v) and guardrail (%v) candidates", gotContract, gotGuard)
+	}
+}
+
+func TestUnifiedLineTraceDropReasons(t *testing.T) {
+	ClearPagePoolCache()
+
+	// 1. Over-budget drop must be recorded as ExitDispExcluded + ExitReasonLineOverBudget (never budget_full).
+	stOver, extrasOver := synthUnifiedFixture()
+	var overAudit exitline.AuditStats
+	tightCands, tightTraces := CompileResidentWithOptions(stOver, extrasOver, ResidentBytes, CompileOptions{
 		AsOfDay:            "2026-12-01",
 		UnifiedLine:        true,
 		UnifiedLineOptions: &exitline.Options{MaxBytes: 40},
-		UnifiedLineAudit:   &tightAudit,
+		UnifiedLineAudit:   &overAudit,
 	})
-	if tightAudit.OverBudgetDropped == 0 || len(tightAudit.DroppedIDs) == 0 {
-		t.Fatalf("expected over-budget lines omitted and counted, got audit=%+v cands=%+v", tightAudit, tightCands)
+	if len(tightCands) != 0 || overAudit.OverBudgetDropped == 0 {
+		t.Fatalf("expected all lines dropped over budget, got cands=%d audit=%+v", len(tightCands), overAudit)
 	}
-	for _, c := range tightCands {
-		if len(c.Text) > 40 {
-			t.Fatalf("emitted line exceeded MaxBytes: %q", c.Text)
+	foundOverTrace := false
+	for _, tr := range tightTraces {
+		if tr.ID == "lr-lib-1" {
+			foundOverTrace = true
+			if tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != ExitReasonLineOverBudget {
+				t.Fatalf("over-budget drop must use ExitDispExcluded + %q, got %+v", ExitReasonLineOverBudget, tr)
+			}
+			if tr.ExcludeReason == entry.ExitReasonBudgetFull {
+				t.Fatalf("over-budget drop must never be labeled budget_full: %+v", tr)
+			}
 		}
+	}
+	if !foundOverTrace {
+		t.Fatalf("expected trace record for over-budget lr-lib-1, got traces=%+v", tightTraces)
+	}
+
+	// 2. Reading-hidden drops (expired & place_mismatch) must carry the exact reading HideReason with ExitDispExcluded.
+	stHide := &store.State{Entries: map[string]*entry.Entry{
+		"e-expired": {
+			ID:     "e-expired",
+			Facet:  entry.Interaction,
+			Status: entry.Stable,
+			Origin: entry.SelfReport,
+			Text:   "花展期间每日中午增开通风天窗",
+			Choice: "花展期间每日中午增开通风天窗",
+			Count:  2,
+			First:  "2026-11-01",
+			Last:   "2026-11-10",
+			Vt:     &entry.ValidTime{F: "2026-11-01", T: "2026-11-15"},
+			Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAbout,
+				Ref:    "about/flower-show",
+				Day:    "2026-11-01",
+				N:      1,
+			}},
+		},
+		"e-scoped": {
+			ID:     "e-scoped",
+			Facet:  entry.Interaction,
+			Status: entry.Stable,
+			Origin: entry.SelfReport,
+			Text:   "南区果园采收前先核对果筐编号",
+			Choice: "南区果园采收前先核对果筐编号",
+			Count:  2,
+			First:  "2026-11-05",
+			Last:   "2026-11-12",
+			Scopes: []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-south"}},
+			Evidence: []entry.Evidence{{
+				Source:    entry.SrcAbout,
+				Ref:       "about/orchard-south",
+				Day:       "2026-11-05",
+				Workspace: "orchard-south",
+				N:         1,
+			}},
+		},
+	}}
+	extrasHide := []Extra{{
+		LedgerItems: []entry.ResidentLedgerItem{
+			{
+				ID:             "lr-expired",
+				Kind:           entry.LedgerKindRule,
+				Scope:          "global",
+				Polarity:       "check",
+				Text:           "花展期间每日中午增开通风天窗",
+				Status:         entry.LedgerStatusHard,
+				Origin:         "user_authored",
+				EvidenceCount:  2,
+				CoveredIDs:     []string{"e-expired"},
+				LastEvidenceAt: "2026-11-10",
+				UserEdited:     true,
+			},
+			{
+				ID:             "lr-scoped",
+				Kind:           entry.LedgerKindRule,
+				Scope:          "global",
+				Polarity:       "check",
+				Text:           "南区果园采收前先核对果筐编号",
+				Status:         entry.LedgerStatusHard,
+				Origin:         "user_authored",
+				EvidenceCount:  2,
+				CoveredIDs:     []string{"e-scoped"},
+				LastEvidenceAt: "2026-11-12",
+				UserEdited:     true,
+			},
+		},
+	}}
+
+	var hideAudit exitline.AuditStats
+	hideCands, hideTraces := CompileResidentWithOptions(stHide, extrasHide, ResidentBytes, CompileOptions{
+		AsOfDay:     "2026-12-01",
+		UnifiedLine: true,
+		UnifiedLineOptions: &exitline.Options{
+			Now: "2026-12-01",
+			Session: &settle.SessionFacts{
+				Place: settle.Place{System: settle.SystemPersona, Space: "library", Project: "catalog-room"},
+				Actor: settle.ActorWorker,
+				Now:   "2026-12-01",
+			},
+		},
+		UnifiedLineAudit: &hideAudit,
+	})
+	if len(hideCands) != 0 || hideAudit.Hidden < 2 {
+		t.Fatalf("expected expired and place_mismatch rules hidden, got cands=%+v audit=%+v", hideCands, hideAudit)
+	}
+	byID := make(map[string]entry.ExitTraceItem, len(hideTraces))
+	for _, tr := range hideTraces {
+		byID[tr.ID] = tr
+	}
+	if tr, ok := byID["lr-expired"]; !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != string(settle.HideExpired) {
+		t.Fatalf("expected lr-expired trace Excluded/%q, got ok=%v tr=%+v", settle.HideExpired, ok, tr)
+	}
+	if tr, ok := byID["lr-scoped"]; !ok || tr.Disposition != entry.ExitDispExcluded || tr.ExcludeReason != string(settle.HidePlaceMismatch) {
+		t.Fatalf("expected lr-scoped trace Excluded/%q, got ok=%v tr=%+v", settle.HidePlaceMismatch, ok, tr)
 	}
 }
 

@@ -226,6 +226,11 @@ type Extra struct {
 	Body       string   // core statement without prefix/suffix (clipped first when over budget)
 	Suffix     string   // "（例外：…）" or "（两端：…）" (never clipped)
 	CoveredIDs []string // L0 entries covered by this L1 contract (used to retire absorbed hot-slot entries)
+	// Raw structured overview boundary fields carried when UnifiedLine is enabled
+	// so the final exit layer formats every line once without pre-formatting upstream.
+	Situation string
+	Exception string
+	Poles     []exitline.Pole
 
 	// v0.5 optional read-only views and metadata (zero values remain 100% compatible with 0.4.3 callers).
 	// Callers may pass LedgerItems, Portrait, and/or PersonPortraits on a carrier Extra (even with empty Entry.ID)
@@ -994,6 +999,10 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		return true
 	}
 
+	var recallUOpts exitline.Options
+	if p.UnifiedLine {
+		recallUOpts = recallUnifiedLineOptions(asOfDay, p.UnifiedLineSession)
+	}
 	// Virtual sequence: [view.standing..., base.items[0..view.baseEnd) \ view.promotedIDs].
 	// Standing items always have S=true and strictly precede all base.items (S=false).
 	if from == nil || from.S {
@@ -1021,7 +1030,17 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			var ent Entry
+			if p.UnifiedLine {
+				var ok bool
+				ent, ok = entryOfCompactUnified(st, ci, recallUOpts)
+				if !ok {
+					continue
+				}
+			} else {
+				ent = entryOfCompact(st, ci)
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -1037,7 +1056,17 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			if len(view.promotedIDs) > 0 && view.promotedIDs[ci.id()] {
 				continue
 			}
-			if !emit(entryOfCompact(st, ci), ci.key()) {
+			var ent Entry
+			if p.UnifiedLine {
+				var ok bool
+				ent, ok = entryOfCompactUnified(st, ci, recallUOpts)
+				if !ok {
+					continue
+				}
+			} else {
+				ent = entryOfCompact(st, ci)
+			}
+			if !emit(ent, ci.key()) {
 				goto done
 			}
 		}
@@ -1070,6 +1099,7 @@ type poolBaseKey struct {
 	peoplePortraitHash [16]byte
 	tombstonesLen      int
 	tombstonesHash     [16]byte
+	unifiedKey         string
 }
 
 // poolBase holds the sorted, immutable non-standing compactItem slice shared across resident budgets.
@@ -1335,6 +1365,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 
 	poolHashComputes.Add(1)
 	bkey := makePoolBaseKey(st, sum, extras, asOfDay)
+	bkey.unifiedKey = unifiedKey
 	if hub {
 		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}
@@ -1412,7 +1443,7 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 				pagePoolCache.mu.RUnlock()
 
 				poolBaseBuilds.Add(1)
-				b := buildPoolBase(st, sum, extras, hub, asOfDay)
+				b := buildPoolBase(st, sum, extras, hub, asOfDay, unifiedLine, session)
 				b.key = bkey
 				return b
 			})
@@ -1475,9 +1506,13 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 // buildPoolBase builds the room-independent sorted compactItem base pool (24 B/item, zero cached line strings).
 // With hub set, non-active items are counted in withheldCurated/withheldExtra and omitted from items; any item
 // later promoted into a room's standing set is surfaced by buildPoolRoomView and adjusts Withheld accordingly.
-func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay string) *poolBase {
+func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay string, unifiedLine bool, session *settle.SessionFacts) *poolBase {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
+	var recallUOpts exitline.Options
+	if unifiedLine {
+		recallUOpts = recallUnifiedLineOptions(asOfDay, session)
+	}
 	size := len(st.Entries)
 	if hub {
 		size = min(size, hubPoolMost+64)
@@ -1544,12 +1579,19 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		if !ok {
 			continue
 		}
+		if unifiedLine {
+			txt, keep := formatOverviewRecallUnified(st, x, recallUOpts)
+			if !keep {
+				continue
+			}
+			e.Text = txt
+		}
 		addSynthetic(item{x: &e, standing: false, rank: e.Rank, last: x.Last})
 	}
-	for _, it := range ledgerPoolItems(st, views.ledger, nil, seenIDs) {
+	for _, it := range ledgerPoolItemsWithUnified(st, views.ledger, nil, seenIDs, unifiedLine, recallUOpts) {
 		addSynthetic(it)
 	}
-	for _, it := range portraitPoolItems(st, views.portrait, nil, seenIDs) {
+	for _, it := range portraitPoolItemsWithUnified(st, views.portrait, nil, seenIDs, unifiedLine, recallUOpts) {
 		addSynthetic(it)
 	}
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
@@ -2002,6 +2044,15 @@ func extrasFingerprint(extras []Extra) [16]byte {
 		hashStrings(h, x.CoveredIDs)
 		hashInt(h, x.ViolationCount)
 		hashBool(h, x.GuardrailExempt)
+		if x.Situation != "" || x.Exception != "" || len(x.Poles) > 0 {
+			hashString(h, x.Situation)
+			hashString(h, x.Exception)
+			hashInt(h, len(x.Poles))
+			for _, po := range x.Poles {
+				hashString(h, po.Context)
+				hashString(h, po.Choice)
+			}
+		}
 	}
 	var out [16]byte
 	h.Sum(out[:0])
@@ -2333,6 +2384,10 @@ func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) [
 // ledgerPoolItems converts v0.5 ResidentLedgerItems into memory.entries items, honoring standing winners,
 // guardrail exemption, ops-runbook recall rank, and sensitive scene gating.
 func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool) []item {
+	return ledgerPoolItemsWithUnified(st, items, stand, seenIDs, false, exitline.Options{})
+}
+
+func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options) []item {
 	if len(items) == 0 {
 		return nil
 	}
@@ -2360,6 +2415,13 @@ func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand ma
 		localSeen[id] = true
 
 		text := rawText + ledgerExceptionSuffix(r.Exception)
+		if unifiedLine && stand == nil {
+			uText, keep := formatLedgerRecallUnified(st, id, r, uOpts)
+			if !keep {
+				continue
+			}
+			text = uText
+		}
 		kind := strings.ToLower(strings.TrimSpace(r.Kind))
 		ops := isLedgerOpsRunbook(r)
 		cats := ledgerEffectiveCategories(r)
@@ -2468,6 +2530,10 @@ var portraitDimMeta = map[string]struct {
 //   - standing-selected Band 1A guardrails and Band 1B core positioning claims (Standing=true)
 //   - sensitive 4 dimensions -> portrait:cat:<cat>:<id> (100% Standing=false, exact sensitive Categories, Rank 920)
 func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool) []item {
+	return portraitPoolItemsWithUnified(st, views, stand, seenIDs, false, exitline.Options{})
+}
+
+func portraitPoolItemsWithUnified(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -2576,7 +2642,13 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 		var extraSubj []string
 		last := day
 		for _, cl := range cls {
-			parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+			if unifiedLine && stand == nil {
+				if uText, keep := formatPortraitClaimRecallUnified(st, cl, uOpts); keep {
+					parts = append(parts, strings.TrimRight(uText, "。.;；"))
+				}
+			} else {
+				parts = append(parts, strings.TrimRight(strings.TrimSpace(cl.Text), "。.;；"))
+			}
 			extraSubj = append(extraSubj, cl.Subjects...)
 			if d := clipDay(cl.UpdatedAt); d > last {
 				last = d
@@ -2624,9 +2696,17 @@ func portraitPoolItems(st *store.State, views []*entry.PortraitExportView, stand
 		if last == "" {
 			last = day
 		}
+		claimText := strings.TrimSpace(cl.Text)
+		if unifiedLine && stand == nil {
+			uText, keep := formatPortraitClaimRecallUnified(st, cl, uOpts)
+			if !keep {
+				continue
+			}
+			claimText = uText
+		}
 		e := Entry{
 			ID:          id,
-			Text:        clip(title+"："+strings.TrimSpace(cl.Text), MaxText),
+			Text:        clip(title+"："+claimText, MaxText),
 			Facet:       string(entry.Persona),
 			Status:      "active",
 			OriginSpace: validSpace(cl.OriginSpace),

@@ -1379,8 +1379,8 @@ func collabQueryPlan(ctx context.Context, answer model.Model, memory string, inc
 }
 
 // collabHubPage1 builds the exact first page of memory.entries (up to memsrc.MaxLimit = 500, standing first then rank
-// desc) visible before day with no sensitive or restricted-space entries, using real overview.Exits(ov) so non-standing
-// L1 contracts/principles carry enriched subjects and exact online ranks, matching the hub's decisions_query scope.
+// desc) visible before day with no sensitive or restricted-space entries, using overview.ExitsWithState(ExitStateFor(...), ov)
+// so non-standing L1 contracts/principles carry enriched subjects and exact online ranks, matching the hub's decisions_query scope.
 func collabHubPage1(st *store.State, ov *overview.State, f heFilter, day string, budget int) []memsrc.Entry {
 	return collabHubPage1WithV05(st, ov, f, day, budget, heV05Options{})
 }

@@ -139,39 +139,68 @@ func TestLedgerUnifiedLineOffByteIdentical(t *testing.T) {
 	}
 }
 
-func TestLedgerUnifiedLineOnMergeAndAudit(t *testing.T) {
+func TestLedgerCarrierEmitsRawFieldsWhenUnifiedOn(t *testing.T) {
+	s, st := synthLedgerUnifiedFixture()
+	pol := DefaultPolicy()
+
+	// Upstream carrier export keeps raw fields (no pre-formatted condition block or citation tail)
+	// so the downstream exit layer formats every line once without double formatting.
+	items := s.ExportResidentWithOptions(st, "2026-12-01", pol, ExportOptions{UnifiedLine: true})
+	if len(items) != 3 {
+		t.Fatalf("expected 3 raw carrier ledger items, got %d", len(items))
+	}
+	for _, it := range items {
+		if strings.Contains(it.Text, "适用：") || strings.Contains(it.Text, "〔出自") {
+			t.Fatalf("upstream ledger carrier must keep raw Text without pre-formatted clauses: %+v", it)
+		}
+		if it.ID == "lr-bake-1" && it.CompactText != "" {
+			t.Fatalf("carrier must not keep 65-rune clipped CompactText when no Poles exist: %+v", it)
+		}
+		if it.ID == "lr-soup-1" {
+			if it.Exception != "熬高汤需要敞口收汁时除外" {
+				t.Fatalf("carrier must preserve raw Exception: %+v", it)
+			}
+			if !strings.Contains(it.CompactText, "清汤时→留半指缝") {
+				t.Fatalf("carrier must carry raw poles in CompactText: %+v", it)
+			}
+		}
+	}
+}
+
+func TestLedgerFormatLinesMergeIdentityAndAudit(t *testing.T) {
 	s, st := synthLedgerUnifiedFixture()
 	pol := DefaultPolicy()
 
 	var audit exitline.AuditStats
-	items := s.ExportResidentWithOptions(st, "2026-12-01", pol, ExportOptions{
+	lines := s.FormatResidentLines(st, "2026-12-01", pol, ExportOptions{
 		UnifiedLine: true,
 		Audit:       &audit,
 	})
-	if len(items) != 2 {
-		t.Fatalf("expected same-body bake rules merged into 2 total items, got %d: %+v", len(items), items)
+	if len(lines) != 2 {
+		t.Fatalf("expected same-body bake rules merged into 2 total lines, got %d: %+v", len(lines), lines)
 	}
 	if audit.MergedGroups != 1 || audit.Emitted != 2 {
 		t.Fatalf("unexpected ledger unified audit stats: %+v", audit)
 	}
 
 	var bakeLine, soupLine string
-	for _, it := range items {
-		if strings.Contains(it.Text, "烘焙完成后关闭烤箱总电源") {
-			bakeLine = it.Text
+	for _, fr := range lines {
+		if strings.Contains(fr.Line.Text, "烘焙完成后关闭烤箱总电源") {
+			bakeLine = fr.Line.Text
+			if fr.Primary.Status != StatusHard || fr.Line.Identity.Tier != exitline.IdentityHard {
+				t.Fatalf("hard rule must win primary on merge: %+v", fr)
+			}
 		}
-		if strings.Contains(it.Text, "炖汤转小火后半掩锅盖") {
-			soupLine = it.Text
+		if strings.Contains(fr.Line.Text, "炖汤转小火后半掩锅盖") {
+			soupLine = fr.Line.Text
 		}
 	}
-	// Same-body merge: lr-bake-1 is unlimited, so merged line suppresses citation tail while keeping lr-bake-2's condition/exception.
 	if strings.Contains(bakeLine, "〔出自") {
 		t.Fatalf("merged line with unlimited member must not carry citation tail: %q", bakeLine)
 	}
 	if !strings.Contains(bakeLine, "发酵保温模式除外") || !strings.Contains(bakeLine, "制作酸面团面包时") {
 		t.Fatalf("merged line must preserve differing condition and exception: %q", bakeLine)
 	}
-	// Soup rule: full text (not clipped CompactText), poles, exception, and unstated citation tail at the end.
 	for _, want := range []string{"炖汤转小火后半掩锅盖", "清汤时→留半指缝；浓汤时→盖严保温", "熬高汤需要敞口收汁时除外", "〔出自"} {
 		if !strings.Contains(soupLine, want) {
 			t.Fatalf("unified ledger line missing %q: %q", want, soupLine)
@@ -183,12 +212,64 @@ func TestLedgerUnifiedLineOnMergeAndAudit(t *testing.T) {
 
 	// Over-budget omits full line and increments OverBudgetDropped.
 	var tightAudit exitline.AuditStats
-	tight := s.ExportResidentWithOptions(st, "2026-12-01", pol, ExportOptions{
+	tight := s.FormatResidentLines(st, "2026-12-01", pol, ExportOptions{
 		UnifiedLine: true,
 		LineOptions: exitline.Options{MaxBytes: 30},
 		Audit:       &tightAudit,
 	})
 	if len(tight) != 0 || tightAudit.OverBudgetDropped == 0 {
 		t.Fatalf("expected all over-budget ledger lines omitted, got len=%d audit=%+v", len(tight), tightAudit)
+	}
+}
+
+func TestLedgerFormatLinesActiveBeatsProposedAndDifferentLanesStaySeparate(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	s := &State{
+		Rules: map[string]*LedgerRule{
+			// Proposed rule sorts before Active by ID, yet Active MUST win primary on merge.
+			"lr-01-proposed": {
+				ID:     "lr-01-proposed",
+				Kind:   KindRule,
+				Scope:  "global",
+				Text:   "图书借阅卡每月底统一盘点",
+				Status: StatusProposed,
+			},
+			"lr-02-active": {
+				ID:     "lr-02-active",
+				Kind:   KindRule,
+				Scope:  "global",
+				Text:   "图书借阅卡每月底统一盘点",
+				Status: StatusActive,
+			},
+			// Same text in a different lane (guardrail vs rule) must NOT merge.
+			"lg-03-guard": {
+				ID:              "lg-03-guard",
+				Kind:            KindGuardrail,
+				Scope:           "global",
+				Text:            "图书借阅卡每月底统一盘点",
+				Status:          StatusActive,
+				GuardrailExempt: true,
+			},
+		},
+	}
+
+	lines := s.FormatAllLines(st, "2026-12-01", DefaultPolicy(), ExportOptions{UnifiedLine: true})
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines (rule lane merged, guardrail lane kept separate), got %d: %+v", len(lines), lines)
+	}
+	var rulePrimary, guardPrimary *LedgerRule
+	for _, fr := range lines {
+		switch fr.Line.Lane {
+		case "rule":
+			rulePrimary = fr.Primary
+		case "guardrail":
+			guardPrimary = fr.Primary
+		}
+	}
+	if rulePrimary == nil || rulePrimary.ID != "lr-02-active" || rulePrimary.Status != StatusActive {
+		t.Fatalf("active rule must win over proposed on same-lane merge, got %+v", rulePrimary)
+	}
+	if guardPrimary == nil || guardPrimary.ID != "lg-03-guard" {
+		t.Fatalf("guardrail in separate lane must not be merged into rule lane, got %+v", guardPrimary)
 	}
 }

@@ -594,12 +594,22 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		prefix := StandingPrefix(bucket, status == entry.LedgerStatusHard, r.Polarity)
 		excSuffix := ledgerExceptionSuffix(r.Exception)
 		line := ""
+		prelimDropped := false
 		var expandedCov []string
 		if effOpts.UnifiedLine {
 			expandedCov = expandLineageIDs(st, r.CoveredIDs)
-			it := ledgerItemToExitItem(st, id, prefix, r, expandedCov, effOpts.UnifiedLineContext)
-			unifiedItems[id] = it
-			line = exitline.FormatLine(it, prelimUnifiedOpts).Text
+			it := ledgerItemToExitItem(st, id, bucket, prefix, r, expandedCov, effOpts.UnifiedLineContext)
+			if strings.TrimSpace(it.Body) == "" {
+				continue
+			}
+			unifiedItems[itemLaneKey(id, bucket)] = it
+			prelim := exitline.FormatLine(it, prelimUnifiedOpts)
+			if prelim.Dropped || prelim.Text == "" {
+				prelimDropped = true
+				line = prefix + StripStandingTag(rawText)
+			} else {
+				line = prelim.Text
+			}
 		} else {
 			if room <= CompactModeMaxBudget && strings.TrimSpace(r.CompactText) == "" {
 				compactCap := min(maxBytes, len(prefix)+CompactBodyMaxBytes+len(excSuffix))
@@ -669,6 +679,12 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				inCands[id] = true
 				hc := cand
 				hc.Bucket = BucketHot
+				if effOpts.UnifiedLine {
+					hotIt := unifiedItems[itemLaneKey(id, bucket)]
+					hotIt.Lane = BucketHot
+					hotIt.Identity = candidateIdentity(hc)
+					unifiedItems[itemLaneKey(id, BucketHot)] = hotIt
+				}
 				hotCands = append(hotCands, hc)
 			} else {
 				recordPre(entry.ExitTraceItem{
@@ -691,17 +707,23 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		case BucketGuardrail:
 			guardCands = append(guardCands, cand)
 		case BucketProfile:
-			hasMainProfile = true
+			if !prelimDropped {
+				hasMainProfile = true
+			}
 			l1Cands = append(l1Cands, cand)
 		case BucketPrinciple:
-			hasMainPrinciple = true
+			if !prelimDropped {
+				hasMainPrinciple = true
+			}
 			l1Cands = append(l1Cands, cand)
 		default:
-			hasMainContract = true
+			if !prelimDropped {
+				hasMainContract = true
+			}
 			l1Cands = append(l1Cands, cand)
 			suppressedByGate := (len(effOpts.Tombstones) > 0 && matchesLineageTombstone(cand, effOpts.Tombstones)) ||
 				(len(effOpts.HubRulebook) > 0 && func() bool { ok, _ := matchesHubRulebook(cand, effOpts.HubRulebook); return ok }())
-			if !suppressedByGate {
+			if !suppressedByGate && !prelimDropped {
 				for _, cid := range expandedCov {
 					absorbed[cid] = true
 				}
@@ -716,14 +738,22 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				hc.Bucket = BucketHot
 				if hc.Hard && !strings.HasPrefix(hc.Text, hardTagPrefix) {
 					if effOpts.UnifiedLine {
-						hotIt := unifiedItems[id]
+						hotIt := unifiedItems[itemLaneKey(id, bucket)]
+						hotIt.Lane = BucketHot
 						hotIt.Prefix = hardTagPrefix
+						hotIt.Identity = candidateIdentity(hc)
+						unifiedItems[itemLaneKey(id, BucketHot)] = hotIt
 						if hotLine := exitline.FormatLine(hotIt, prelimUnifiedOpts).Text; hotLine != "" {
 							hc.Text = hotLine
 						}
 					} else if hotLine := FormatResidentLine(hardTagPrefix+StripStandingTag(rawText), excSuffix, HotTextMost); hotLine != "" {
 						hc.Text = hotLine
 					}
+				} else if effOpts.UnifiedLine {
+					hotIt := unifiedItems[itemLaneKey(id, bucket)]
+					hotIt.Lane = BucketHot
+					hotIt.Identity = candidateIdentity(hc)
+					unifiedItems[itemLaneKey(id, BucketHot)] = hotIt
 				}
 				hotCands = append(hotCands, hc)
 			}
@@ -791,9 +821,17 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				}
 				var line string
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, GuardrailTag, text, claimEvIDs, effOpts.UnifiedLineContext)
-					unifiedItems[id] = it
-					line = exitline.FormatLine(it, prelimUnifiedOpts).Text
+					it := portraitClaimToExitItem(st, id, BucketGuardrail, GuardrailTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					if strings.TrimSpace(it.Body) == "" {
+						continue
+					}
+					unifiedItems[itemLaneKey(id, BucketGuardrail)] = it
+					prelim := exitline.FormatLine(it, prelimUnifiedOpts)
+					if prelim.Dropped || prelim.Text == "" {
+						line = GuardrailTag + StripStandingTag(text)
+					} else {
+						line = prelim.Text
+					}
 				} else {
 					line = FormatResidentLine(GuardrailTag+StripStandingTag(text), "", GuardrailTextMost)
 				}
@@ -854,32 +892,44 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			switch dim {
 			case entry.PortraitDimIdentityStage:
 				var line string
+				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, ProfileTag, text, claimEvIDs, effOpts.UnifiedLineContext)
-					unifiedItems[id] = it
-					line = exitline.FormatLine(it, prelimUnifiedOpts).Text
+					it := portraitClaimToExitItem(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					if strings.TrimSpace(it.Body) == "" {
+						continue
+					}
+					unifiedItems[itemLaneKey(id, BucketProfile)] = it
+					prelim := exitline.FormatLine(it, prelimUnifiedOpts)
+					if prelim.Dropped || prelim.Text == "" {
+						prelimDropped = true
+						line = ProfileTag + StripStandingTag(text)
+					} else {
+						line = prelim.Text
+					}
 				} else {
 					line = FormatResidentLine(ProfileTag+StripStandingTag(text), "", ProfileTextMost)
 				}
 				if line == "" {
 					continue
 				}
-				sz := len(line) + residentOverhead
-				if identityUsedCount >= portraitIdentityMaxItems || (identityUsedCount > 0 && identityUsedBytes+sz > portraitIdentityMaxBytes) {
-					preProbes[id] = claimProbe
-					recordPre(entry.ExitTraceItem{
-						ID: id, Kind: traceKind, Text: tracePreview(text),
-						Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
-					})
-					continue
+				if !prelimDropped {
+					sz := len(line) + residentOverhead
+					if identityUsedCount >= portraitIdentityMaxItems || (identityUsedCount > 0 && identityUsedBytes+sz > portraitIdentityMaxBytes) {
+						preProbes[id] = claimProbe
+						recordPre(entry.ExitTraceItem{
+							ID: id, Kind: traceKind, Text: tracePreview(text),
+							Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
+						})
+						continue
+					}
+					identityUsedCount++
+					identityUsedBytes += sz
+					hasMainProfile = true
 				}
-				identityUsedCount++
-				identityUsedBytes += sz
 				lastDay := cl.UpdatedAt
 				if len(lastDay) > 10 {
 					lastDay = lastDay[:10]
 				}
-				hasMainProfile = true
 				inCands[id] = true
 				l1Cands = append(l1Cands, Candidate{
 					ID:            id,
@@ -901,32 +951,44 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 				})
 			case entry.PortraitDimCommunicationCognition:
 				var line string
+				prelimDropped := false
 				if effOpts.UnifiedLine {
-					it := portraitClaimToExitItem(st, id, ProfileTag, text, claimEvIDs, effOpts.UnifiedLineContext)
-					unifiedItems[id] = it
-					line = exitline.FormatLine(it, prelimUnifiedOpts).Text
+					it := portraitClaimToExitItem(st, id, BucketProfile, ProfileTag, cl, claimEvIDs, effOpts.UnifiedLineContext)
+					if strings.TrimSpace(it.Body) == "" {
+						continue
+					}
+					unifiedItems[itemLaneKey(id, BucketProfile)] = it
+					prelim := exitline.FormatLine(it, prelimUnifiedOpts)
+					if prelim.Dropped || prelim.Text == "" {
+						prelimDropped = true
+						line = ProfileTag + StripStandingTag(text)
+					} else {
+						line = prelim.Text
+					}
 				} else {
 					line = FormatResidentLine(ProfileTag+StripStandingTag(text), "", ProfileTextMost)
 				}
 				if line == "" {
 					continue
 				}
-				sz := len(line) + residentOverhead
-				if commUsedCount >= portraitCommMaxItems || (commUsedCount > 0 && commUsedBytes+sz > portraitCommMaxBytes) {
-					preProbes[id] = claimProbe
-					recordPre(entry.ExitTraceItem{
-						ID: id, Kind: traceKind, Text: tracePreview(text),
-						Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
-					})
-					continue
+				if !prelimDropped {
+					sz := len(line) + residentOverhead
+					if commUsedCount >= portraitCommMaxItems || (commUsedCount > 0 && commUsedBytes+sz > portraitCommMaxBytes) {
+						preProbes[id] = claimProbe
+						recordPre(entry.ExitTraceItem{
+							ID: id, Kind: traceKind, Text: tracePreview(text),
+							Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
+						})
+						continue
+					}
+					commUsedCount++
+					commUsedBytes += sz
+					hasMainProfile = true
 				}
-				commUsedCount++
-				commUsedBytes += sz
 				lastDay := cl.UpdatedAt
 				if len(lastDay) > 10 {
 					lastDay = lastDay[:10]
 				}
-				hasMainProfile = true
 				inCands[id] = true
 				l1Cands = append(l1Cands, Candidate{
 					ID:            id,
@@ -1038,12 +1100,22 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 		prefix := StandingPrefix(bucket, x.Hard, x.Polarity)
 		text := ""
+		prelimDropped := false
 		var covIDs []string
 		if effOpts.UnifiedLine {
 			covIDs = expandLineageIDs(st, mergeUniqueStrings(x.CoveredIDs, x.Evidence))
-			it := overviewExtraToExitItem(st, e.ID, prefix, x, covIDs, effOpts.UnifiedLineContext)
-			unifiedItems[e.ID] = it
-			text = exitline.FormatLine(it, prelimUnifiedOpts).Text
+			it := overviewExtraToExitItem(st, e.ID, bucket, prefix, x, covIDs, effOpts.UnifiedLineContext)
+			if strings.TrimSpace(it.Body) == "" {
+				continue
+			}
+			unifiedItems[itemLaneKey(e.ID, bucket)] = it
+			prelim := exitline.FormatLine(it, prelimUnifiedOpts)
+			if prelim.Dropped || prelim.Text == "" {
+				prelimDropped = true
+				text = prefix + StripStandingTag(it.Body)
+			} else {
+				text = prelim.Text
+			}
 		} else if strings.TrimSpace(x.Body) != "" {
 			text = FormatResidentLine(prefix+strings.TrimSpace(x.Body), x.Suffix, maxBytes)
 		} else {
@@ -1090,17 +1162,23 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		case BucketGuardrail:
 			guardCands = append(guardCands, cand)
 		case BucketProfile:
-			hasMainProfile = true
+			if !prelimDropped {
+				hasMainProfile = true
+			}
 			l1Cands = append(l1Cands, cand)
 		case BucketContract:
-			hasMainContract = true
-			l1Cands = append(l1Cands, cand)
-			for _, id := range covIDs {
-				absorbed[id] = true
+			if !prelimDropped {
+				hasMainContract = true
+				for _, id := range covIDs {
+					absorbed[id] = true
+				}
+				contractTxt = append(contractTxt, text)
 			}
-			contractTxt = append(contractTxt, text)
+			l1Cands = append(l1Cands, cand)
 		default:
-			hasMainPrinciple = true
+			if !prelimDropped {
+				hasMainPrinciple = true
+			}
 			l1Cands = append(l1Cands, cand)
 		}
 	}
@@ -1128,8 +1206,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		}
 		if ok {
 			if effOpts.UnifiedLine {
-				it := entryToExitItem(e, "", effOpts.UnifiedLineContext)
-				unifiedItems[e.ID] = it
+				it := entryToExitItem(e, hc.Bucket, "", candidateIdentity(hc), effOpts.UnifiedLineContext)
+				unifiedItems[itemLaneKey(e.ID, hc.Bucket)] = it
 				if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 					hc.Text = line
 				}
@@ -1159,8 +1237,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					if c.Bucket == BucketGuardrail {
 						pfx = GuardrailTag
 					}
-					it := entryToExitItem(e, pfx, effOpts.UnifiedLineContext)
-					unifiedItems[e.ID] = it
+					it := entryToExitItem(e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext)
+					unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
 					if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 						c.Text = line
 					}
@@ -1190,8 +1268,8 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 							if c.Bucket == BucketGuardrail {
 								pfx = GuardrailTag
 							}
-							it := entryToExitItem(e, pfx, effOpts.UnifiedLineContext)
-							unifiedItems[e.ID] = it
+							it := entryToExitItem(e, c.Bucket, pfx, candidateIdentity(c), effOpts.UnifiedLineContext)
+							unifiedItems[itemLaneKey(e.ID, c.Bucket)] = it
 							if line := exitline.FormatLine(it, prelimUnifiedOpts).Text; line != "" {
 								c.Text = line
 							}

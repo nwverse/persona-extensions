@@ -10,7 +10,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
-// ExportOptions configures optional unified exit-line formatting for portrait
+// ExportOptions configures optional unified exit-line behavior for portrait
 // exports. Its zero value (UnifiedLine == false) runs the legacy ExportView
 // path byte-identically.
 type ExportOptions struct {
@@ -20,34 +20,76 @@ type ExportOptions struct {
 	Audit       *exitline.AuditStats
 }
 
+// FormattedClaim pairs one formatted exitline.LineResult with its winning
+// primary PortraitClaim, dimension metadata, and merged evidence IDs for
+// standalone portrait exits.
+type FormattedClaim struct {
+	Primary     PortraitClaim
+	Dimension   string
+	Group       string
+	Line        exitline.LineResult
+	EvidenceIDs []string
+}
+
+// claimLane returns the dimension routing lane for a portrait claim so
+// same-body merging occurs strictly within the same canonical dimension.
+func claimLane(spec DimSpec) string {
+	return spec.Key
+}
+
+// claimIdentity projects a portrait claim onto the shared exitline.Identity
+// ranking (Guardrail > Normal; Confirmed/Active > Proposed).
+func claimIdentity(spec DimSpec, cl PortraitClaim) exitline.Identity {
+	id := exitline.Identity{Tier: exitline.IdentityNormal, Status: exitline.StatusOther}
+	if spec.Group == GroupGuardrails || cl.GuardrailExempt {
+		id.Tier = exitline.IdentityGuardrail
+	}
+	switch cl.Status {
+	case entry.PortraitStatusConfirmed:
+		id.Status = exitline.StatusActive
+	case entry.PortraitStatusProposed:
+		id.Status = exitline.StatusProposed
+	}
+	return id
+}
+
 // FormatClaimLine formats one PortraitClaim through the shared exitline
 // formatter using the legacy applicability adapter over its backing entries in st.
 func FormatClaimLine(st *store.State, cl PortraitClaim, ctx settle.ClaimsContext, opts exitline.Options) exitline.LineResult {
-	return exitline.FormatLine(claimToExitItem(st, cl, ctx), opts)
+	spec, _ := DimSpecOf(cl.Dimension)
+	return exitline.FormatLine(claimToExitItem(st, spec, cl, ctx), opts)
 }
 
-// ExportViewWithOptions exports the portrait view. When opts.UnifiedLine is
-// false it delegates to ExportView unchanged.
+// ExportViewWithOptions exports the upstream portrait carrier view consumed by
+// memsrc. Both off and on modes keep raw unformatted claim text and backing
+// EvidenceIDs so the final exit layer formats every line exactly once without
+// double-formatting chained exits.
 func (p *Portrait) ExportViewWithOptions(st *store.State, opts ExportOptions) entry.PortraitExportView {
-	if !opts.UnifiedLine {
-		return p.ExportView()
-	}
+	_ = st
+	_ = opts
+	return p.ExportView()
+}
+
+// FormatViewLines renders non-rejected portrait claims directly through
+// exitline.FormatLines for standalone portrait exits. Same-body merging occurs
+// strictly within the same canonical dimension and retains the strongest
+// identity (Guardrail > Normal; Confirmed > Proposed) via
+// exitline.IdentityStronger.
+func (p *Portrait) FormatViewLines(st *store.State, opts ExportOptions) []FormattedClaim {
 	if p == nil {
-		return entry.PortraitExportView{}
+		return nil
 	}
-	view := entry.PortraitExportView{
-		GeneratedAt: p.GeneratedAt,
-		DataThrough: p.DataThrough,
-		BioOverview: cleanLine(p.BioOverview),
+	type claimRecord struct {
+		claim PortraitClaim
+		spec  DimSpec
 	}
+	var items []exitline.Item
+	byKey := make(map[string]claimRecord)
 	for _, sec := range p.Sections {
 		spec, ok := DimSpecOf(sec.Dimension)
 		if !ok {
 			continue
 		}
-		var kept []PortraitClaim
-		items := make([]exitline.Item, 0, len(sec.Claims))
-		byID := make(map[string]PortraitClaim, len(sec.Claims))
 		for _, cl := range sec.Claims {
 			if cl.Status == entry.PortraitStatusRejected {
 				continue
@@ -56,82 +98,64 @@ func (p *Portrait) ExportViewWithOptions(st *store.State, opts ExportOptions) en
 			if shown == "" {
 				continue
 			}
-			kept = append(kept, cl)
-			byID[cl.ID] = cl
-			items = append(items, claimToExitItem(st, cl, opts.ClaimsCtx))
+			lane := claimLane(spec)
+			byKey[lane+"\x1f"+cl.ID] = claimRecord{claim: cl, spec: spec}
+			items = append(items, claimToExitItem(st, spec, cl, opts.ClaimsCtx))
 		}
-		if len(kept) == 0 {
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	results, stats := exitline.FormatLines(items, opts.LineOptions)
+	if opts.Audit != nil {
+		opts.Audit.Merge(stats)
+	}
+	out := make([]FormattedClaim, 0, len(results))
+	for _, res := range results {
+		if res.Dropped || res.Text == "" {
 			continue
 		}
-		results, stats := exitline.FormatLines(items, opts.LineOptions)
-		if opts.Audit != nil {
-			opts.Audit.Merge(stats)
+		rec, ok := byKey[res.Lane+"\x1f"+res.ID]
+		if !ok {
+			continue
 		}
-		for _, res := range results {
-			if res.Dropped || res.Text == "" {
-				continue
+		evIDs := slices.Clone(rec.claim.EvidenceIDs)
+		if len(res.MergedIDs) > 1 {
+			seen := make(map[string]bool, len(evIDs))
+			for _, id := range evIDs {
+				seen[id] = true
 			}
-			cl, ok := byID[res.ID]
-			if !ok {
-				continue
-			}
-			evIDs := slices.Clone(cl.EvidenceIDs)
-			if len(res.MergedIDs) > 1 {
-				seen := make(map[string]bool, len(evIDs))
-				for _, id := range evIDs {
-					seen[id] = true
+			for _, mid := range res.MergedIDs {
+				if mid == rec.claim.ID {
+					continue
 				}
-				for _, mid := range res.MergedIDs {
-					if mid == cl.ID {
-						continue
-					}
-					if mcl, exists := byID[mid]; exists {
-						for _, id := range mcl.EvidenceIDs {
-							if id != "" && !seen[id] {
-								seen[id] = true
-								evIDs = append(evIDs, id)
-							}
+				if mrec, exists := byKey[res.Lane+"\x1f"+mid]; exists {
+					for _, id := range mrec.claim.EvidenceIDs {
+						if id != "" && !seen[id] {
+							seen[id] = true
+							evIDs = append(evIDs, id)
 						}
 					}
 				}
 			}
-			ec := entry.PortraitExportClaim{
-				ID:              cl.ID,
-				Dimension:       spec.Key,
-				Text:            res.Text,
-				Status:          cl.Status,
-				SourceKind:      cl.SourceKind,
-				Confidence:      cl.Confidence,
-				GuardrailExempt: spec.Group == GroupGuardrails,
-				OriginSpace:     cl.OriginSpace,
-				EvidenceIDs:     evIDs,
-				Subjects:        exportSubjects(spec, cl),
-				UpdatedAt:       cl.UpdatedAt,
-			}
-			switch spec.Group {
-			case GroupGuardrails:
-				ec.GuardrailExempt = true
-				ec.Categories = nil
-				if !p.PreserveGuardrailOrigin {
-					ec.OriginSpace = ""
-				}
-			case GroupGeneral:
-				ec.GuardrailExempt = false
-				ec.Categories = nil
-			case GroupSensitive:
-				ec.GuardrailExempt = false
-				ec.Categories = normalizeSensitiveCategories(spec.Key, cl.Categories)
-			}
-			view.Claims = append(view.Claims, ec)
 		}
+		out = append(out, FormattedClaim{
+			Primary:     rec.claim,
+			Dimension:   rec.spec.Key,
+			Group:       rec.spec.Group,
+			Line:        res,
+			EvidenceIDs: evIDs,
+		})
 	}
-	return view
+	return out
 }
 
-func claimToExitItem(st *store.State, cl PortraitClaim, ctx settle.ClaimsContext) exitline.Item {
+func claimToExitItem(st *store.State, spec DimSpec, cl PortraitClaim, ctx settle.ClaimsContext) exitline.Item {
 	item := exitline.Item{
-		ID:   cl.ID,
-		Body: cleanLine(cl.Shown()),
+		ID:       cl.ID,
+		Lane:     claimLane(spec),
+		Identity: claimIdentity(spec, cl),
+		Body:     cleanLine(cl.Shown()),
 	}
 	if backing := portraitBackingEntries(st, cl.EvidenceIDs); len(backing) > 0 {
 		reading := exitline.ReadingFromEntries(cl.ID, backing, ctx)

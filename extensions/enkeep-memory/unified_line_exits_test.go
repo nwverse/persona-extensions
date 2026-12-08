@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ledger"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/ovmigrate"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
@@ -279,5 +282,399 @@ func TestGuardrailInRestrictedSpaceExportsUnderApplicabilityMergeOn(t *testing.T
 	}
 	if ex := ovmigrate.Extras(ovmigrate.CompileInput{St: st, Overview: ov, SingleSource: true}); !hasGuardrail(ex) {
 		t.Fatalf("ovmigrate.Extras single-source under merge=on failed to export restricted-space guardrail: %+v", ex)
+	}
+}
+
+func TestEndToEndBuildExtrasToPageUnifiedLine(t *testing.T) {
+	t.Setenv(curate.OverviewStandingEnv, "")
+	t.Setenv(overview.ApplicabilityMergeEnv, "")
+	overview.SetExitApplicabilityMerge(overview.ApplicabilityMergeOff)
+	t.Cleanup(func() { overview.SetExitApplicabilityMerge(overview.ApplicabilityMergeOff) })
+	memsrc.ClearPagePoolCache()
+
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-orchard-global": {
+			ID:        "e-orchard-global",
+			Facet:     entry.Interaction,
+			Status:    entry.Stable,
+			Origin:    entry.SelfReport,
+			Text:      "修剪果枝前先用酒精擦拭剪刀",
+			Choice:    "修剪果枝前先用酒精擦拭剪刀",
+			Situation: "晴天巡检花房时",
+			Exception: "暴雨天暂停外棚作业",
+			Count:     2,
+			First:     "2026-11-01",
+			Last:      "2026-11-18",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source: entry.SrcAbout,
+				Ref:    "about/orchard-care",
+				Day:    "2026-11-18",
+				N:      1,
+			}},
+		},
+		"e-orchard-unstated": {
+			ID:        "e-orchard-unstated",
+			Facet:     entry.Interaction,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "修剪果枝前先用酒精擦拭剪刀",
+			Choice:    "修剪果枝前先用酒精擦拭剪刀",
+			Situation: "修剪幼苗分枝时",
+			Count:     3,
+			First:     "2026-11-03",
+			Last:      "2026-11-20",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "chats/orchard-west",
+				Day:          "2026-11-20",
+				N:            1,
+				Space:        "orchard",
+				Workspace:    "west-row",
+				SessionClass: entry.SessionCodingAgent,
+			}},
+		},
+		"e-lib-unstated": {
+			ID:        "e-lib-unstated",
+			Facet:     entry.Interaction,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "新到图书先核对馆藏目录再贴标签",
+			Choice:    "新到图书先核对馆藏目录再贴标签",
+			Exception: "赠阅期刊直接入阅览架",
+			Count:     3,
+			First:     "2026-11-04",
+			Last:      "2026-11-21",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "chats/lib-catalog",
+				Day:          "2026-11-21",
+				N:            1,
+				Space:        "library",
+				Workspace:    "catalog-desk",
+				SessionClass: entry.SessionCodingAgent,
+			}},
+		},
+		"e-bakery-unstated": {
+			ID:        "e-bakery-unstated",
+			Facet:     entry.Workflow,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "烘烤前先校对炉膛温度计读数",
+			Choice:    "烘烤前先校对炉膛温度计读数",
+			Situation: "清晨预热烤炉时",
+			Exception: "电烤盘无需检查气压",
+			Count:     3,
+			First:     "2026-11-05",
+			Last:      "2026-11-22",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "chats/bakery-oven",
+				Day:          "2026-11-22",
+				N:            1,
+				Space:        "bakery",
+				Workspace:    "oven-bay",
+				SessionClass: entry.SessionCodingAgent,
+			}},
+		},
+		"e-bakery-pan": {
+			ID:        "e-bakery-pan",
+			Facet:     entry.Workflow,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "烤盘清洗后擦干水渍再归位",
+			Choice:    "烤盘清洗后擦干水渍再归位",
+			Exception: "硅胶烤垫自然晾干",
+			Count:     2,
+			First:     "2026-11-05",
+			Last:      "2026-11-22",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "chats/bakery-wash",
+				Day:          "2026-11-22",
+				N:            1,
+				Space:        "bakery",
+				Workspace:    "wash-sink",
+				SessionClass: entry.SessionCodingAgent,
+			}},
+		},
+		"e-tea-unstated": {
+			ID:        "e-tea-unstated",
+			Facet:     entry.Persona,
+			Status:    entry.Stable,
+			Origin:    entry.Behavior,
+			Text:      "茶叶罐开封后当日标明开封日期",
+			Choice:    "茶叶罐开封后当日标明开封日期",
+			Exception: "试饮散茶不受编号约束",
+			Count:     3,
+			First:     "2026-11-06",
+			Last:      "2026-11-23",
+			Scopes:    []entry.Scope{{Kind: entry.ScopeGlobal}},
+			Evidence: []entry.Evidence{{
+				Source:       entry.SrcAssistant,
+				Ref:          "chats/tea-storage",
+				Day:          "2026-11-23",
+				N:            1,
+				Space:        "tearoom",
+				Workspace:    "storage-shelf",
+				SessionClass: entry.SessionCodingAgent,
+			}},
+		},
+	}}
+
+	ovH, err := overview.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("overview.Open: %v", err)
+	}
+	if err := ovH.Update(func(s *overview.State) (bool, error) {
+		s.Patterns["ov:bakery"] = &overview.Pattern{
+			ID:           "ov:bakery",
+			Facet:        string(entry.Workflow),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "烘烤前先校对炉膛温度计读数",
+			Situation:    "清晨预热烤炉时",
+			Exception:    "电烤盘无需检查气压",
+			EvidenceIDs:  []string{"e-bakery-unstated"},
+			ScenesCount:  2,
+			SourcesCount: 2,
+			LastEvidence: "2026-11-22",
+		}
+		s.Patterns["ov:bakery-rec"] = &overview.Pattern{
+			ID:           "ov:bakery-rec",
+			Facet:        string(entry.Workflow),
+			Kind:         overview.KindPrinciple,
+			Lifecycle:    overview.Core,
+			Text:         "烤盘清洗后擦干水渍再归位",
+			Exception:    "硅胶烤垫自然晾干",
+			OriginSpace:  "bakery-restricted",
+			EvidenceIDs:  []string{"e-bakery-pan"},
+			ScenesCount:  2,
+			SourcesCount: 2,
+			LastEvidence: "2026-11-22",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ovH.Update: %v", err)
+	}
+
+	ledH, err := ledger.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("ledger.Open: %v", err)
+	}
+	if err := ledH.Update(func(s *ledger.State) (bool, error) {
+		s.Rules["lr-orchard-active"] = &ledger.LedgerRule{
+			ID:             "lr-orchard-active",
+			Kind:           ledger.KindRule,
+			Scope:          "global",
+			Polarity:       "check",
+			Text:           "修剪果枝前先用酒精擦拭剪刀",
+			Status:         ledger.StatusActive,
+			Origin:         "user_authored",
+			ConfirmedBy:    "user",
+			UserEdited:     true,
+			EvidenceIDs:    []string{"e-orchard-unstated"},
+			EvidenceCount:  3,
+			FirstSeen:      "2026-11-03",
+			LastEvidenceAt: "2026-11-20",
+		}
+		s.Rules["lr-orchard-hard"] = &ledger.LedgerRule{
+			ID:             "lr-orchard-hard",
+			Kind:           ledger.KindRule,
+			Scope:          "global",
+			Polarity:       "check",
+			Text:           "修剪果枝前先用酒精擦拭剪刀",
+			Exception:      "暴雨天暂停外棚作业",
+			Status:         ledger.StatusHard,
+			Origin:         "user_authored",
+			ConfirmedBy:    "user",
+			HardReason:     "user_confirmed",
+			UserEdited:     true,
+			EvidenceIDs:    []string{"e-orchard-global"},
+			EvidenceCount:  2,
+			FirstSeen:      "2026-11-01",
+			LastEvidenceAt: "2026-11-18",
+		}
+		s.Rules["lr-lib-poles"] = &ledger.LedgerRule{
+			ID:             "lr-lib-poles",
+			Kind:           ledger.KindRule,
+			Scope:          "global",
+			Polarity:       "check",
+			Text:           "新到图书先核对馆藏目录再贴标签",
+			Exception:      "赠阅期刊直接入阅览架",
+			Poles:          []ledger.Pole{{When: "孤本", Choice: "手写索引卡"}, {When: "复本", Choice: "自动套打条码"}},
+			Status:         ledger.StatusHard,
+			Origin:         "user_authored",
+			ConfirmedBy:    "user",
+			HardReason:     "user_confirmed",
+			UserEdited:     true,
+			EvidenceIDs:    []string{"e-lib-unstated"},
+			EvidenceCount:  3,
+			FirstSeen:      "2026-11-04",
+			LastEvidenceAt: "2026-11-21",
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("ledH.Update: %v", err)
+	}
+
+	pt := &portrait.Portrait{
+		Version:     portrait.CurrentVersion,
+		GeneratedAt: "2026-12-01T00:00:00Z",
+		DataThrough: "2026-11-30",
+		Sections: []portrait.DimensionSection{
+			{
+				Dimension: entry.PortraitDimIdentityStage,
+				Group:     portrait.GroupGeneral,
+				Claims: []portrait.PortraitClaim{{
+					ID:          "pc-tea-stand",
+					Dimension:   entry.PortraitDimIdentityStage,
+					Text:        "茶叶罐开封后当日标明开封日期",
+					Status:      entry.PortraitStatusConfirmed,
+					SourceKind:  portrait.SourceSelfStatement,
+					Confidence:  portrait.ConfidenceHigh,
+					EvidenceIDs: []string{"e-tea-unstated"},
+					UpdatedAt:   "2026-11-23",
+				}},
+			},
+			{
+				Dimension: entry.PortraitDimValuesBeliefs,
+				Group:     portrait.GroupGeneral,
+				Claims: []portrait.PortraitClaim{{
+					ID:          "pc-tea-recall",
+					Dimension:   entry.PortraitDimValuesBeliefs,
+					Text:        "茶叶罐开封后当日标明开封日期",
+					Status:      entry.PortraitStatusConfirmed,
+					SourceKind:  portrait.SourceSelfStatement,
+					Confidence:  portrait.ConfidenceHigh,
+					EvidenceIDs: []string{"e-tea-unstated"},
+					UpdatedAt:   "2026-11-23",
+				}},
+			},
+		},
+	}
+
+	a := &app{ov: ovH, led: ledH, portraitSnap: pt}
+	extras := a.buildExtrasWithUnifiedLine(st, false, "2026-12-01", true)
+
+	// Upstream carriers must stay raw (no pre-baked condition blocks or citation tails).
+	for _, x := range extras {
+		if strings.Contains(x.Body, "〔出自") || strings.Contains(x.Body, "适用：") {
+			t.Fatalf("upstream overview carrier pre-formatted Body: %q", x.Body)
+		}
+		for _, r := range x.LedgerItems {
+			if strings.Contains(r.Text, "〔出自") || strings.Contains(r.Text, "适用：") {
+				t.Fatalf("upstream ledger carrier pre-formatted Text: %q", r.Text)
+			}
+		}
+		if x.Portrait != nil {
+			for _, cl := range x.Portrait.Claims {
+				if strings.Contains(cl.Text, "〔出自") || strings.Contains(cl.Text, "适用：") {
+					t.Fatalf("upstream portrait carrier pre-formatted Text: %q", cl.Text)
+				}
+			}
+		}
+	}
+
+	page, _, err := memsrc.PageWithContext(context.Background(), st, nil, extras, memsrc.Params{
+		Limit:         100,
+		ResidentBytes: memsrc.MaxResidentBytes,
+		AsOfDay:       "2026-12-01",
+		UnifiedLine:   true,
+	})
+	if err != nil {
+		t.Fatalf("PageWithContext unified: %v", err)
+	}
+
+	// No entry (standing or recall) may ever be double-formatted.
+	orchardStanding := 0
+	var orchardText, libText, bakeryStandText, bakeryRecallText, teaStandText, teaRecallText string
+	for _, e := range page.Entries {
+		if c := strings.Count(e.Text, "适用："); c > 1 {
+			t.Fatalf("entry %s has duplicate condition block (%d): %q", e.ID, c, e.Text)
+		}
+		if c := strings.Count(e.Text, "〔出自"); c > 1 {
+			t.Fatalf("entry %s has duplicate citation tail (%d): %q", e.ID, c, e.Text)
+		}
+		if c := strings.Count(e.Text, "例外："); c > 1 {
+			t.Fatalf("entry %s has duplicate exception block (%d): %q", e.ID, c, e.Text)
+		}
+		if c := strings.Count(e.Text, "两端："); c > 1 {
+			t.Fatalf("entry %s has duplicate poles block (%d): %q", e.ID, c, e.Text)
+		}
+		if e.Standing {
+			if strings.Contains(e.Text, "修剪果枝前先用酒精擦拭剪刀") {
+				orchardStanding++
+				orchardText = e.Text
+			}
+			if strings.Contains(e.Text, "新到图书先核对馆藏目录再贴标签") {
+				libText = e.Text
+			}
+			if strings.Contains(e.Text, "烘烤前先校对炉膛温度计读数") {
+				bakeryStandText = e.Text
+			}
+			if strings.Contains(e.Text, "茶叶罐开封后当日标明开封日期") {
+				teaStandText = e.Text
+			}
+		} else {
+			if strings.Contains(e.Text, "烤盘清洗后擦干水渍再归位") {
+				bakeryRecallText = e.Text
+			}
+			if strings.HasPrefix(e.ID, "portrait:") && strings.Contains(e.Text, "茶叶罐开封后当日标明开封日期") {
+				teaRecallText = e.Text
+			}
+		}
+	}
+
+	// 1. Same-body orchard rules merged into ONE standing line keeping [硬], differing conditions, exception, and no tail.
+	if orchardStanding != 1 {
+		t.Fatalf("expected 1 merged standing orchard line, got %d (entries=%+v)", orchardStanding, page.Entries)
+	}
+	if !strings.HasPrefix(orchardText, memsrc.HardTag) {
+		t.Fatalf("expected merged orchard standing line to keep [硬]: %q", orchardText)
+	}
+	if strings.Contains(orchardText, "〔出自") {
+		t.Fatalf("merged orchard line with unlimited member must omit citation tail: %q", orchardText)
+	}
+	for _, want := range []string{"晴天巡检花房时", "修剪幼苗分枝时", "暴雨天暂停外棚作业"} {
+		if !strings.Contains(orchardText, want) {
+			t.Fatalf("merged orchard line missing %q: %q", want, orchardText)
+		}
+	}
+
+	// 2. Library ledger rule with raw poles + exception formatted once at memsrc exit.
+	for _, want := range []string{"孤本时→手写索引卡；复本时→自动套打条码", "赠阅期刊直接入阅览架", "〔出自"} {
+		if !strings.Contains(libText, want) {
+			t.Fatalf("standing library rule missing %q: %q", want, libText)
+		}
+	}
+	if !strings.HasSuffix(libText, "〕") {
+		t.Fatalf("standing library rule citation tail must be last: %q", libText)
+	}
+
+	// 3. Overview standing & recall entries formatted once.
+	for _, want := range []string{"清晨预热烤炉时", "电烤盘无需检查气压", "〔出自"} {
+		if !strings.Contains(bakeryStandText, want) {
+			t.Fatalf("standing overview bakery entry missing %q: %q", want, bakeryStandText)
+		}
+	}
+	for _, want := range []string{"硅胶烤垫自然晾干", "〔出自"} {
+		if !strings.Contains(bakeryRecallText, want) {
+			t.Fatalf("recall overview bakery entry missing %q: %q", want, bakeryRecallText)
+		}
+	}
+
+	// 4. Portrait standing & recall entries formatted once.
+	for _, want := range []string{"试饮散茶不受编号约束", "〔出自"} {
+		if !strings.Contains(teaStandText, want) {
+			t.Fatalf("standing portrait tea entry missing %q: %q", want, teaStandText)
+		}
+		if !strings.Contains(teaRecallText, want) {
+			t.Fatalf("recall portrait tea entry missing %q: %q", want, teaRecallText)
+		}
 	}
 }

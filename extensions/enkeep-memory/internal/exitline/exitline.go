@@ -19,6 +19,7 @@ package exitline
 import (
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
@@ -32,6 +33,61 @@ const (
 	DropNoSend     = "no_send"
 )
 
+// IdentityTier ranks role strength when merging same-body items within the same
+// lane: Hard > Guardrail > Normal.
+type IdentityTier int
+
+const (
+	IdentityNormal    IdentityTier = 0
+	IdentityGuardrail IdentityTier = 1
+	IdentityHard      IdentityTier = 2
+)
+
+// StatusTier ranks lifecycle strength when merging same-body items within the
+// same lane (e.g. Active/Hard/Confirmed > Proposed).
+type StatusTier int
+
+const (
+	StatusOther    StatusTier = 0
+	StatusProposed StatusTier = 1
+	StatusActive   StatusTier = 2
+)
+
+// Identity captures comparable strength for same-body primary selection across
+// every exit (memsrc, ledger, overview, portrait).
+type Identity struct {
+	Tier   IdentityTier
+	Status StatusTier
+	Bucket int
+}
+
+// IdentityStronger reports whether a has strictly stronger identity than b:
+// Hard > Guardrail > Normal, then Active > Proposed > Other, then Bucket rank.
+func IdentityStronger(a, b Identity) bool {
+	if a.Tier != b.Tier {
+		return a.Tier > b.Tier
+	}
+	if a.Status != b.Status {
+		return a.Status > b.Status
+	}
+	return a.Bucket > b.Bucket
+}
+
+// MergeIdentity returns the strongest combined Identity of a and b.
+func MergeIdentity(a, b Identity) Identity {
+	out := a
+	if b.Tier > out.Tier {
+		out.Tier = b.Tier
+	}
+	if b.Status > out.Status {
+		out.Status = b.Status
+	}
+	if b.Bucket > out.Bucket {
+		out.Bucket = b.Bucket
+	}
+	return out
+}
+
 // Pole is one side of a two-pole rule or pattern ("when context -> choice").
 type Pole struct {
 	Context string
@@ -43,8 +99,14 @@ type Pole struct {
 type Item struct {
 	// ID identifies the source item for exit audit reporting.
 	ID string
+	// Lane restricts same-body merging to items sharing the same routing lane
+	// or standing bucket; items in different lanes are never merged.
+	Lane string
+	// Identity ranks this item's strength for primary selection when merging
+	// same-body items within the same Lane.
+	Identity Identity
 	// Prefix is an optional leading tag kept outside body normalization
-	// (e.g. "[硬] ", "[防误判] ", or a facet prefix).
+	// (e.g. "[硬] ", "[界]", or a facet prefix).
 	Prefix string
 	// Body is the core statement (what to do, or what holds).
 	Body string
@@ -106,6 +168,8 @@ type Options struct {
 type LineResult struct {
 	ID              string
 	MergedIDs       []string
+	Lane            string
+	Identity        Identity
 	Prefix          string
 	Body            string
 	BodyKey         string
@@ -157,7 +221,8 @@ func (s *AuditStats) Merge(other AuditStats) {
 	}
 }
 
-// ClaimsContextForEntry fills entry-derived fields on a base settle.ClaimsContext.
+// ClaimsContextForEntry fills entry-derived fields on a base settle.ClaimsContext
+// without computing PersonFact (left to settle's own entry-level reading).
 func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.ClaimsContext {
 	ctx := base
 	if e == nil {
@@ -165,9 +230,6 @@ func ClaimsContextForEntry(e *entry.Entry, base settle.ClaimsContext) settle.Cla
 	}
 	if ctx.ID == "" {
 		ctx.ID = e.ID
-	}
-	if !ctx.PersonFact {
-		ctx.PersonFact = entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
 	}
 	if ctx.Seed == nil {
 		ctx.Seed = e.Seed
@@ -190,8 +252,10 @@ func ReadingFromEntryWithClaims(e *entry.Entry, c *entry.Claims, base settle.Cla
 }
 
 // ReadingFromEntries adapts one or more live backing entries (for a class entry,
-// ledger rule, overview pattern, or portrait claim) into one settle.ClaimsReading,
-// keeping each entry's own PersonFact and Seed intact without cross-entry widening.
+// ledger rule, overview pattern, or portrait claim) into one settle.ClaimsReading:
+// a single live entry calls settle.ReadEntryClaims; multiple live entries delegate
+// to settle.ReadClaimsMembers so member widening, correction ordering, and depth
+// semantics match settle directly.
 func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsContext) settle.ClaimsReading {
 	var live []*entry.Entry
 	for _, e := range entries {
@@ -209,19 +273,16 @@ func ReadingFromEntries(id string, entries []*entry.Entry, base settle.ClaimsCon
 		}
 		return ReadingFromEntry(live[0], ctx)
 	}
-	out := settle.ClaimsReading{ID: id}
+	members := make([]settle.ClaimsMember, 0, len(live))
 	for _, e := range live {
-		ctx := base
-		ctx.ID = e.ID
-		ctx.Seed = e.Seed
-		ctx.PersonFact = base.PersonFact || entry.SelfFact(e) || e.MemoryClass == entry.ClassCoreProfile
-		r := ReadingFromEntry(e, ctx)
-		out.Groups = append(out.Groups, r.Groups...)
-		if out.Fallback == "" && r.Fallback != "" {
-			out.Fallback = r.Fallback
-		}
+		members = append(members, settle.ClaimsMember{
+			Entry: e,
+			Born:  entry.BirthChannelOf(e),
+		})
 	}
-	return out
+	ctx := base
+	ctx.ID = id
+	return settle.ReadClaimsMembers(members, ctx)
 }
 
 // knownLeadingTags mirrors the standing prefix tags stripped before body normalization.
@@ -279,6 +340,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 	}
 
 	type bucket struct {
+		lane  string
 		key   string
 		items []Item
 	}
@@ -287,20 +349,22 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 
 	for _, it := range items {
 		stats.Total++
+		lane := strings.TrimSpace(it.Lane)
 		key := BodyKey(it.Body)
 		if key == "" {
-			buckets = append(buckets, bucket{key: "", items: []Item{it}})
+			buckets = append(buckets, bucket{lane: lane, key: "", items: []Item{it}})
 			continue
 		}
 		if opts.NoMergeSameBody {
-			buckets = append(buckets, bucket{key: key, items: []Item{it}})
+			buckets = append(buckets, bucket{lane: lane, key: key, items: []Item{it}})
 			continue
 		}
-		if idx, ok := byKey[key]; ok {
+		groupKey := lane + "\x1f" + key
+		if idx, ok := byKey[groupKey]; ok {
 			buckets[idx].items = append(buckets[idx].items, it)
 		} else {
-			byKey[key] = len(buckets)
-			buckets = append(buckets, bucket{key: key, items: []Item{it}})
+			byKey[groupKey] = len(buckets)
+			buckets = append(buckets, bucket{lane: lane, key: key, items: []Item{it}})
 		}
 	}
 
@@ -311,6 +375,8 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			r := LineResult{
 				ID:         it.ID,
 				MergedIDs:  nonEmptyIDs(b.items),
+				Lane:       b.lane,
+				Identity:   it.Identity,
 				Dropped:    true,
 				DropReason: DropEmptyBody,
 			}
@@ -318,7 +384,7 @@ func FormatLines(items []Item, opts Options) ([]LineResult, AuditStats) {
 			results = append(results, r)
 			continue
 		}
-		r := formatBucket(b.key, b.items, opts)
+		r := formatBucket(b.lane, b.key, b.items, opts)
 		if len(b.items) > 1 {
 			stats.MergedGroups++
 			stats.MergedItems += len(b.items)
@@ -352,6 +418,7 @@ type evaluatedItem struct {
 	item            Item
 	active          bool
 	hideReason      string
+	citeKnown       bool
 	needsCite       bool
 	citations       []settle.Citation
 	placeUnverified bool
@@ -376,7 +443,7 @@ type conditionVariant struct {
 	unconditional   bool
 }
 
-func formatBucket(bodyKey string, items []Item, opts Options) LineResult {
+func formatBucket(lane, bodyKey string, items []Item, opts Options) LineResult {
 	lang := normalizeLang(opts.Lang)
 	evals := make([]evaluatedItem, 0, len(items))
 	var active []evaluatedItem
@@ -395,6 +462,7 @@ func formatBucket(bodyKey string, items []Item, opts Options) LineResult {
 	res := LineResult{
 		ID:        firstNonEmptyID(items),
 		MergedIDs: nonEmptyIDs(items),
+		Lane:      lane,
 		BodyKey:   bodyKey,
 	}
 	res.FallbackReasons = collectFallbacks(evals)
@@ -409,9 +477,26 @@ func formatBucket(bodyKey string, items []Item, opts Options) LineResult {
 		return res
 	}
 
-	// Pick display prefix and body from active items.
-	res.ID = firstActiveID(active, res.ID)
-	var prefix, body string
+	// Pick the primary active item by strongest Identity (Hard > Guardrail > Normal,
+	// Active > Proposed, then Bucket priority), keeping first appearance on ties.
+	bestIdx := 0
+	mergedID := active[0].item.Identity
+	for i := 1; i < len(active); i++ {
+		mergedID = MergeIdentity(mergedID, active[i].item.Identity)
+		if IdentityStronger(active[i].item.Identity, active[bestIdx].item.Identity) {
+			bestIdx = i
+		}
+	}
+	res.Identity = mergedID
+	if id := strings.TrimSpace(active[bestIdx].item.ID); id != "" {
+		res.ID = id
+	} else {
+		res.ID = firstActiveID(active, res.ID)
+	}
+
+	// Pick display prefix (strongest identity / highest prefix priority) and body.
+	prefix := active[bestIdx].item.Prefix
+	body := cleanText(active[bestIdx].item.Body)
 	for _, ev := range active {
 		prefix = preferredPrefix(prefix, ev.item.Prefix)
 		if body == "" {
@@ -430,18 +515,23 @@ func formatBucket(bodyKey string, items []Item, opts Options) LineResult {
 	res.Prefix = prefix
 	res.Body = body
 
-	// Same-body citation rule: if ANY active item does not need a citation tail at
-	// this session, the merged line carries NO citation tail. Only when EVERY
-	// active item needs a citation tail do we union and deduplicate their citations.
-	allNeedCite := true
+	// Same-body citation rule: only active items with a known reading (or explicit
+	// unstated citations) vote on citation suppression. If ANY such item does not
+	// need a citation tail at this session, the merged line carries NO citation tail.
+	// Items with neither Reading nor UnstatedCitations abstain instead of suppressing.
+	hasKnownCite := false
+	anyKnownNoCite := false
 	var mergedCitations []settle.Citation
 	var sideNotes []string
 	seenSideNotes := map[string]bool{}
 	var allVariants []conditionVariant
 
 	for _, ev := range active {
-		if !ev.needsCite {
-			allNeedCite = false
+		if ev.citeKnown {
+			hasKnownCite = true
+			if !ev.needsCite {
+				anyKnownNoCite = true
+			}
 		}
 		if ev.placeUnverified {
 			res.PlaceUnverified = true
@@ -460,7 +550,7 @@ func formatBucket(bodyKey string, items []Item, opts Options) LineResult {
 		allVariants = append(allVariants, ev.variants...)
 	}
 
-	if allNeedCite {
+	if hasKnownCite && !anyKnownNoCite {
 		mergedCitations = dedupSortCitations(mergedCitations)
 		if len(mergedCitations) > 0 {
 			res.Cite = true
@@ -511,10 +601,16 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 	excOrigin := cleanText(it.ExceptionOrigin)
 	poles := cleanPoles(it.Poles)
 
-	if it.Reading == nil {
-		if !opts.SuppressUnstatedTail && len(it.UnstatedCitations) > 0 {
-			ev.needsCite = true
-			ev.citations = dedupSortCitations(it.UnstatedCitations)
+	if it.Reading == nil || (opts.Session == nil && len(it.Reading.Groups) == 0) {
+		if it.Reading != nil {
+			ev.fallback = it.Reading.Fallback
+		}
+		if len(it.UnstatedCitations) > 0 {
+			ev.citeKnown = true
+			if !opts.SuppressUnstatedTail {
+				ev.needsCite = true
+				ev.citations = dedupSortCitations(it.UnstatedCitations)
+			}
 		}
 		v := conditionVariant{
 			timeBounds:      formatWireDeadlines(it.Deadlines, lang),
@@ -530,6 +626,9 @@ func evaluateItem(it Item, opts Options, lang string) evaluatedItem {
 
 	r := *it.Reading
 	ev.fallback = r.Fallback
+	if len(r.Groups) > 0 || len(it.UnstatedCitations) > 0 {
+		ev.citeKnown = true
+	}
 
 	if opts.Session != nil {
 		mr := settle.MatchClaims(r, *opts.Session)
@@ -1035,16 +1134,103 @@ func variantKey(v conditionVariant) string {
 }
 
 func bodyAlreadyContainsException(body, exc string) bool {
-	if norm.Q(exc) == "" || !norm.Contains(body, exc) {
+	qBody, qExc := norm.Q(body), norm.Q(exc)
+	if qExc == "" {
 		return false
 	}
-	lower := strings.ToLower(body)
-	for _, cue := range []string{"例外", "除非", "除外", "except", "unless"} {
-		if strings.Contains(lower, cue) {
-			return true
+	if qBody == qExc {
+		return true
+	}
+	// Only suppress when the exception text directly follows a cue word (or
+	// directly precedes "除外") and ends on a clause boundary. If ambiguous,
+	// keep the exception intact so no genuine exception is ever dropped.
+	lowerBody := strings.ToLower(cleanText(body))
+	lowerExc := strings.ToLower(cleanText(exc))
+	if lowerExc == "" {
+		return false
+	}
+	if excMatchesAfterCue(lowerBody, lowerExc) {
+		return true
+	}
+	if !strings.HasSuffix(lowerExc, "除外") && excMatchesBeforeSuffix(lowerBody, lowerExc, "除外") {
+		return true
+	}
+	return false
+}
+
+func isClauseBoundary(r rune) bool {
+	switch r {
+	case ' ', '\t', '。', '.', '，', ',', '；', ';', '）', ')', ']', '】', '〕', '!', '！':
+		return true
+	}
+	return false
+}
+
+func isCueJoiner(r rune) bool {
+	switch r {
+	case ' ', '\t', ':', '：', '(', '（':
+		return true
+	}
+	return false
+}
+
+func excMatchesAfterCue(lowerBody, lowerExc string) bool {
+	cues := []string{"例外", "除非", "except", "unless"}
+	for _, cue := range cues {
+		search := lowerBody
+		for {
+			idx := strings.Index(search, cue)
+			if idx < 0 {
+				break
+			}
+			rest := search[idx+len(cue):]
+			for len(rest) > 0 {
+				r, sz := utf8.DecodeRuneInString(rest)
+				if !isCueJoiner(r) {
+					break
+				}
+				rest = rest[sz:]
+			}
+			if strings.HasPrefix(rest, lowerExc) {
+				after := rest[len(lowerExc):]
+				if after == "" {
+					return true
+				}
+				r, _ := utf8.DecodeRuneInString(after)
+				if isClauseBoundary(r) {
+					return true
+				}
+			}
+			search = search[idx+len(cue):]
 		}
 	}
 	return false
+}
+
+func excMatchesBeforeSuffix(lowerBody, lowerExc, suffix string) bool {
+	target := lowerExc + suffix
+	search := lowerBody
+	for {
+		idx := strings.Index(search, target)
+		if idx < 0 {
+			return false
+		}
+		startOK := idx == 0
+		if !startOK {
+			r, _ := utf8.DecodeLastRuneInString(search[:idx])
+			startOK = isClauseBoundary(r) || r == '（' || r == '(' || r == '：' || r == ':'
+		}
+		after := search[idx+len(target):]
+		endOK := after == ""
+		if !endOK {
+			r, _ := utf8.DecodeRuneInString(after)
+			endOK = isClauseBoundary(r)
+		}
+		if startOK && endOK {
+			return true
+		}
+		search = search[idx+len(target):]
+	}
 }
 
 func formatPlace(p settle.Place, lang string) string {
@@ -1409,9 +1595,9 @@ func placeIsEmpty(p settle.Place) bool {
 func prefixPriority(p string) int {
 	t := strings.TrimSpace(p)
 	switch {
-	case strings.HasPrefix(t, "[防误判]"), strings.HasPrefix(t, "[界]"):
-		return 5
 	case strings.HasPrefix(t, "[硬]"):
+		return 5
+	case strings.HasPrefix(t, "[防误判]"), strings.HasPrefix(t, "[界]"):
 		return 4
 	case strings.HasPrefix(t, "[原则]"), strings.HasPrefix(t, "[原]"):
 		return 3

@@ -136,7 +136,7 @@ func TestOverviewUnifiedLineOffByteIdentical(t *testing.T) {
 	}
 }
 
-func TestOverviewUnifiedLineOnMergeAndAudit(t *testing.T) {
+func TestOverviewCarrierEmitsRawFieldsWhenUnifiedOn(t *testing.T) {
 	t.Setenv(ApplicabilityMergeEnv, "")
 	SetExitApplicabilityMerge(ApplicabilityMergeOff)
 	t.Cleanup(func() { SetExitApplicabilityMerge(ApplicabilityMergeOff) })
@@ -146,26 +146,59 @@ func TestOverviewUnifiedLineOnMergeAndAudit(t *testing.T) {
 		t.Fatalf("ExitStateFor must return st when unifiedLine is true")
 	}
 
+	extras := ExitsWithOptions(st, ov, ExitOptions{UnifiedLine: true})
+	if len(extras) != 3 {
+		t.Fatalf("carrier export must preserve all 3 patterns unmerged for downstream formatting, got %d", len(extras))
+	}
+	var libFound bool
+	for _, x := range extras {
+		if strings.Contains(x.Body, "〔出自") || strings.Contains(x.Body, "适用：") || strings.Contains(x.Body, "例外：") {
+			t.Fatalf("upstream overview carrier must keep raw Body without pre-formatted clauses or tails: %q", x.Body)
+		}
+		if x.Suffix != "" {
+			t.Fatalf("upstream overview carrier must leave Suffix empty when raw fields are carried: %q", x.Suffix)
+		}
+		if x.Body == "新到图书先核对馆藏目录再贴标签" {
+			libFound = true
+			if x.Exception != "赠阅期刊直接入阅览架" {
+				t.Fatalf("expected raw Exception preserved on carrier, got %q", x.Exception)
+			}
+			if len(x.Poles) != 2 || x.Poles[0].Context != "孤本" || x.Poles[1].Context != "复本" {
+				t.Fatalf("expected raw Poles preserved on carrier, got %+v", x.Poles)
+			}
+		}
+	}
+	if !libFound {
+		t.Fatalf("expected library pattern in raw carrier extras: %+v", extras)
+	}
+}
+
+func TestOverviewFormatPatternLinesMergeAndAudit(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
+	SetExitApplicabilityMerge(ApplicabilityMergeOff)
+	t.Cleanup(func() { SetExitApplicabilityMerge(ApplicabilityMergeOff) })
+
+	ov, st := synthOverviewUnifiedFixture()
 	var audit exitline.AuditStats
-	extras := ExitsWithOptions(st, ov, ExitOptions{
+	lines := FormatPatternLines(st, ov, ExitOptions{
 		UnifiedLine: true,
 		LineOptions: exitline.Options{Now: "2026-12-01"},
 		Audit:       &audit,
 	})
-	if len(extras) != 2 {
-		t.Fatalf("expected same-body orchard patterns merged into 2 total extras, got %d: %+v", len(extras), extras)
+	if len(lines) != 2 {
+		t.Fatalf("expected same-body same-lane orchard patterns merged into 2 total lines, got %d: %+v", len(lines), lines)
 	}
 	if audit.MergedGroups != 1 || audit.Emitted != 2 {
 		t.Fatalf("unexpected overview unified audit stats: %+v", audit)
 	}
 
 	var orchardText, libText string
-	for _, x := range extras {
-		if strings.Contains(x.Entry.Text, "修剪果枝前先用酒精擦拭剪刀") {
-			orchardText = x.Entry.Text
+	for _, fp := range lines {
+		if strings.Contains(fp.Line.Text, "修剪果枝前先用酒精擦拭剪刀") {
+			orchardText = fp.Line.Text
 		}
-		if strings.Contains(x.Entry.Text, "新到图书先核对馆藏目录再贴标签") {
-			libText = x.Entry.Text
+		if strings.Contains(fp.Line.Text, "新到图书先核对馆藏目录再贴标签") {
+			libText = fp.Line.Text
 		}
 	}
 	if strings.Contains(orchardText, "〔出自") {
@@ -185,13 +218,159 @@ func TestOverviewUnifiedLineOnMergeAndAudit(t *testing.T) {
 
 	// Over-budget omits full pattern and increments OverBudgetDropped.
 	var tightAudit exitline.AuditStats
-	tight := ExitsWithOptions(st, ov, ExitOptions{
+	tight := FormatPatternLines(st, ov, ExitOptions{
 		UnifiedLine: true,
 		LineOptions: exitline.Options{Now: "2026-12-01", MaxBytes: 30},
 		Audit:       &tightAudit,
 	})
 	if len(tight) != 0 || tightAudit.OverBudgetDropped == 0 {
 		t.Fatalf("expected over-budget overview lines omitted, got len=%d audit=%+v", len(tight), tightAudit)
+	}
+}
+
+func TestOverviewFormatPatternLinesStrongestIdentityAndLaneIsolation(t *testing.T) {
+	t.Setenv(ApplicabilityMergeEnv, "")
+	SetExitApplicabilityMerge(ApplicabilityMergeOff)
+	t.Cleanup(func() { SetExitApplicabilityMerge(ApplicabilityMergeOff) })
+
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	st.Entries["ev-normal"] = &entry.Entry{
+		ID:     "ev-normal",
+		Facet:  entry.Interaction,
+		Status: entry.Stable,
+		Origin: entry.Behavior,
+		Choice: "烤炉熄火前必须复查燃气总阀",
+		Count:  1,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant,
+			Ref:    "chats/bakery-1",
+			Day:    "2026-11-10",
+			N:      1,
+			Space:  "bakery",
+		}},
+	}
+	st.Entries["ev-hard"] = &entry.Entry{
+		ID:     "ev-hard",
+		Facet:  entry.Interaction,
+		Status: entry.Stable,
+		Origin: entry.SelfReport,
+		Choice: "烤炉熄火前必须复查燃气总阀",
+		Count:  2,
+		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAbout,
+			Ref:    "about/bakery-safety",
+			Day:    "2026-11-11",
+			N:      1,
+		}},
+	}
+	st.Entries["ev-guard"] = &entry.Entry{
+		ID:              "ev-guard",
+		Facet:           entry.Persona,
+		Type:            entry.LedgerKindGuardrail,
+		Status:          entry.Stable,
+		Origin:          entry.SelfReport,
+		Choice:          "不要把休眠期花盆误判为废弃器具",
+		GuardrailExempt: true,
+		Count:           2,
+		Scopes:          []entry.Scope{{Kind: entry.ScopeGlobal}},
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAbout,
+			Ref:    "about/greenhouse-guard",
+			Day:    "2026-11-12",
+			N:      1,
+		}},
+	}
+
+	ov := &State{
+		Patterns: map[string]*Pattern{
+			// Same contract lane: normal listed earlier (higher ScenesCount*SourcesCount) + Hard listed later -> Hard must win primary.
+			"ov:a-normal": {
+				ID:           "ov:a-normal",
+				Facet:        string(entry.Interaction),
+				Kind:         KindContract,
+				Lifecycle:    Core,
+				Text:         "烤炉熄火前必须复查燃气总阀",
+				Hard:         false,
+				EvidenceIDs:  []string{"ev-normal"},
+				ScenesCount:  4,
+				SourcesCount: 4,
+				LastEvidence: "2026-11-10",
+			},
+			"ov:b-hard": {
+				ID:           "ov:b-hard",
+				Facet:        string(entry.Interaction),
+				Kind:         KindContract,
+				Lifecycle:    Core,
+				Text:         "烤炉熄火前必须复查燃气总阀",
+				Hard:         true,
+				EvidenceIDs:  []string{"ev-hard"},
+				ScenesCount:  2,
+				SourcesCount: 2,
+				LastEvidence: "2026-11-11",
+			},
+			// Different lanes with identical body: sensitive (OriginSpace) vs guardrail -> must NOT merge.
+			"ov:c-sens": {
+				ID:           "ov:c-sens",
+				Facet:        string(entry.Persona),
+				Kind:         KindProfileCore,
+				Lifecycle:    Core,
+				Text:         "不要把休眠期花盆误判为废弃器具",
+				OriginSpace:  "greenhouse-private",
+				EvidenceIDs:  []string{"ev-normal"},
+				ScenesCount:  4,
+				SourcesCount: 4,
+				LastEvidence: "2026-11-12",
+			},
+			"ov:d-guard": {
+				ID:           "ov:d-guard",
+				Facet:        string(entry.Persona),
+				Kind:         KindProfileCore,
+				RuleType:     entry.LedgerKindGuardrail,
+				Lifecycle:    Core,
+				Text:         "不要把休眠期花盆误判为废弃器具",
+				OriginSpace:  "greenhouse-private",
+				EvidenceIDs:  []string{"ev-guard"},
+				ScenesCount:  2,
+				SourcesCount: 2,
+				LastEvidence: "2026-11-12",
+			},
+		},
+	}
+
+	lines := FormatPatternLines(st, ov, ExitOptions{
+		UnifiedLine: true,
+		LineOptions: exitline.Options{Now: "2026-12-01"},
+	})
+	if len(lines) != 3 {
+		t.Fatalf("expected 1 merged contract + 2 separate sensitive/guardrail lines = 3, got %d: %+v", len(lines), lines)
+	}
+	var foundHardContract, foundSens, foundGuard bool
+	for _, fp := range lines {
+		switch fp.Primary.ID {
+		case "ov:b-hard":
+			foundHardContract = true
+			if !fp.Primary.Hard || fp.Line.Identity.Tier != exitline.IdentityHard {
+				t.Fatalf("expected Hard contract primary to retain Hard identity, got %+v", fp)
+			}
+			if len(fp.Line.MergedIDs) != 2 {
+				t.Fatalf("expected normal contract merged into Hard primary, got merged=%v", fp.Line.MergedIDs)
+			}
+		case "ov:c-sens":
+			foundSens = true
+			if fp.Class != ExitClassSensitive {
+				t.Fatalf("expected sensitive class, got %q", fp.Class)
+			}
+		case "ov:d-guard":
+			foundGuard = true
+			if fp.Class != ExitClassGuardrail {
+				t.Fatalf("expected guardrail class, got %q", fp.Class)
+			}
+		}
+	}
+	if !foundHardContract || !foundSens || !foundGuard {
+		t.Fatalf("expected hard contract (%v), sensitive (%v), and guardrail (%v) to remain intact", foundHardContract, foundSens, foundGuard)
 	}
 }
 

@@ -22,7 +22,7 @@ func ExitStateFor(st *store.State, unifiedLine bool) *store.State {
 	return nil
 }
 
-// ExitOptions configures optional unified exit-line formatting for overview
+// ExitOptions configures optional unified exit-line behavior for overview
 // exits. Its zero value (UnifiedLine == false) runs the legacy path unchanged.
 type ExitOptions struct {
 	UnifiedLine bool
@@ -30,6 +30,41 @@ type ExitOptions struct {
 	LineOptions exitline.Options
 	ClaimsCtx   settlepkg.ClaimsContext
 	Audit       *exitline.AuditStats
+}
+
+// FormattedPattern pairs one formatted exitline.LineResult with its winning
+// primary Pattern, exit classification lane, and merged backing IDs for
+// standalone overview exits.
+type FormattedPattern struct {
+	Primary     *Pattern
+	Class       string
+	Line        exitline.LineResult
+	EvidenceIDs []string
+	CoveredIDs  []string
+}
+
+// patternLane returns the routing lane for p so same-body merging occurs
+// strictly within the same classification lane (never merging guardrail with
+// sensitive, or contract with principle).
+func patternLane(st *store.State, p *Pattern) string {
+	return ExitClass(st, p)
+}
+
+// patternIdentity projects p onto the shared exitline.Identity ranking
+// (Hard > Guardrail > Normal; Active).
+func patternIdentity(st *store.State, p *Pattern) exitline.Identity {
+	if p == nil {
+		return exitline.Identity{}
+	}
+	id := exitline.Identity{Tier: exitline.IdentityNormal, Status: exitline.StatusActive}
+	guardExempt, boundaryProfileExempt := exitExemptions(st, p)
+	switch {
+	case p.Hard:
+		id.Tier = exitline.IdentityHard
+	case guardExempt || boundaryProfileExempt:
+		id.Tier = exitline.IdentityGuardrail
+	}
+	return id
 }
 
 // FormatPatternLine formats one overview Pattern through the shared exitline
@@ -44,9 +79,96 @@ func FormatPatternLine(st *store.State, p *Pattern, ctx settlepkg.ClaimsContext,
 	return exitline.FormatLine(patternToExitItem(st, p, patternPrefix(p, opts.Lang), ctx), opts)
 }
 
-// ExitsWithOptions exports overview patterns using ExitStateFor and optional
-// unified exit-line formatting. When opts.UnifiedLine is false it delegates to
-// ExitsRecallOnly or ExitsWithState unchanged.
+// FormatPatternLines formats used overview patterns directly through
+// exitline.FormatLines for standalone overview exits. Same-body merging occurs
+// strictly within the same ExitClass routing lane and retains the strongest
+// identity via exitline.IdentityStronger.
+func FormatPatternLines(st *store.State, s *State, opts ExitOptions) []FormattedPattern {
+	if s == nil {
+		return nil
+	}
+	patterns := s.Sorted(func(p *Pattern) bool { return p.Used() })
+	var kept []*Pattern
+	for _, p := range patterns {
+		if patternIsUntrustedAgentOnly(st, p) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	lineOpts := opts.LineOptions
+	if lineOpts.MaxBytes <= 0 {
+		lineOpts.MaxBytes = memsrc.MaxText
+	}
+	items := make([]exitline.Item, 0, len(kept))
+	byID := make(map[string]*Pattern, len(kept))
+	for _, p := range kept {
+		byID[p.ID] = p
+		items = append(items, patternToExitItem(st, p, patternPrefix(p, lineOpts.Lang), opts.ClaimsCtx))
+	}
+	results, stats := exitline.FormatLines(items, lineOpts)
+	if opts.Audit != nil {
+		opts.Audit.Merge(stats)
+	}
+	out := make([]FormattedPattern, 0, len(results))
+	for _, res := range results {
+		if res.Dropped || res.Text == "" {
+			continue
+		}
+		primary := byID[res.ID]
+		if primary == nil {
+			continue
+		}
+		evidence := slices.Clone(primary.EvidenceIDs)
+		covered := expandedCoveredIDs(st, primary)
+		if len(res.MergedIDs) > 1 {
+			evSeen := make(map[string]bool, len(evidence))
+			for _, id := range evidence {
+				evSeen[id] = true
+			}
+			covSeen := make(map[string]bool, len(covered))
+			for _, id := range covered {
+				covSeen[id] = true
+			}
+			for _, mid := range res.MergedIDs {
+				if mid == primary.ID {
+					continue
+				}
+				if mp := byID[mid]; mp != nil {
+					for _, id := range mp.EvidenceIDs {
+						if id != "" && !evSeen[id] {
+							evSeen[id] = true
+							evidence = append(evidence, id)
+						}
+					}
+					for _, id := range expandedCoveredIDs(st, mp) {
+						if id != "" && !covSeen[id] {
+							covSeen[id] = true
+							covered = append(covered, id)
+						}
+					}
+				}
+			}
+		}
+		out = append(out, FormattedPattern{
+			Primary:     primary,
+			Class:       ExitClass(st, primary),
+			Line:        res,
+			EvidenceIDs: evidence,
+			CoveredIDs:  covered,
+		})
+	}
+	return out
+}
+
+// ExitsWithOptions exports overview patterns into the upstream carrier slice
+// []memsrc.Extra using ExitStateFor. When opts.UnifiedLine is false it
+// delegates to ExitsRecallOnly or ExitsWithState unchanged. When
+// opts.UnifiedLine is true it emits raw unformatted fields (Body, Situation,
+// Exception, Poles, and expanded CoveredIDs) without pre-formatting conditions
+// or citation tails so the final exit layer formats every line exactly once.
 func ExitsWithOptions(st *store.State, s *State, opts ExitOptions) []memsrc.Extra {
 	effSt := ExitStateFor(st, opts.UnifiedLine)
 	if !opts.UnifiedLine {
@@ -59,54 +181,12 @@ func ExitsWithOptions(st *store.State, s *State, opts ExitOptions) []memsrc.Extr
 		return nil
 	}
 	patterns := s.Sorted(func(p *Pattern) bool { return p.Used() })
-	var kept []*Pattern
+	out := make([]memsrc.Extra, 0, len(patterns))
 	for _, p := range patterns {
 		if patternIsUntrustedAgentOnly(effSt, p) {
 			continue
 		}
-		kept = append(kept, p)
-	}
-	if len(kept) == 0 {
-		return nil
-	}
-
-	lineOpts := opts.LineOptions
-	if lineOpts.MaxBytes <= 0 {
-		lineOpts.MaxBytes = memsrc.MaxText
-	}
-	standOpts := lineOpts
-
-	fullItems := make([]exitline.Item, 0, len(kept))
-	standItems := make([]exitline.Item, 0, len(kept))
-	byID := make(map[string]*Pattern, len(kept))
-	for _, p := range kept {
-		byID[p.ID] = p
-		fullItems = append(fullItems, patternToExitItem(effSt, p, patternPrefix(p, lineOpts.Lang), opts.ClaimsCtx))
-		standItems = append(standItems, patternToExitItem(effSt, p, "", opts.ClaimsCtx))
-	}
-
-	fullRes, stats := exitline.FormatLines(fullItems, lineOpts)
-	if opts.Audit != nil {
-		opts.Audit.Merge(stats)
-	}
-	standRes, _ := exitline.FormatLines(standItems, standOpts)
-	standByID := make(map[string]string, len(standRes))
-	for _, sr := range standRes {
-		if !sr.Dropped && sr.Text != "" {
-			standByID[sr.ID] = sr.Text
-		}
-	}
-
-	out := make([]memsrc.Extra, 0, len(fullRes))
-	for _, fr := range fullRes {
-		if fr.Dropped || fr.Text == "" {
-			continue
-		}
-		p := byID[fr.ID]
-		if p == nil {
-			continue
-		}
-		extra := buildUnifiedOverviewExtra(effSt, p, fr.Text, standByID[fr.ID], fr.MergedIDs, byID)
+		extra := buildRawUnifiedOverviewExtra(effSt, p)
 		if opts.RecallOnly {
 			extra.Kind = ""
 			extra.L1Kind = ""
@@ -124,20 +204,26 @@ func patternPrefix(p *Pattern, lang string) string {
 	return "跨事模式（" + facetLabel[p.Facet] + "）："
 }
 
-func patternToExitItem(st *store.State, p *Pattern, prefix string, ctx settlepkg.ClaimsContext) exitline.Item {
+func patternExitPoles(ps []Pole) []exitline.Pole {
 	var poles []exitline.Pole
-	for _, po := range p.Poles {
+	for _, po := range ps {
 		if strings.TrimSpace(po.When) != "" && strings.TrimSpace(po.Choice) != "" {
 			poles = append(poles, exitline.Pole{Context: po.When, Choice: po.Choice})
 		}
 	}
+	return poles
+}
+
+func patternToExitItem(st *store.State, p *Pattern, prefix string, ctx settlepkg.ClaimsContext) exitline.Item {
 	item := exitline.Item{
 		ID:        p.ID,
+		Lane:      patternLane(st, p),
+		Identity:  patternIdentity(st, p),
 		Prefix:    prefix,
 		Body:      strings.TrimSpace(p.Text),
 		Situation: strings.TrimSpace(p.Situation),
 		Exception: strings.TrimSpace(p.Exception),
-		Poles:     poles,
+		Poles:     patternExitPoles(p.Poles),
 	}
 	if backing := overviewBackingEntries(st, expandedCoveredIDs(st, p)); len(backing) > 0 {
 		reading := exitline.ReadingFromEntries(p.ID, backing, ctx)
@@ -165,16 +251,14 @@ func overviewBackingEntries(st *store.State, ids []string) []*entry.Entry {
 	return out
 }
 
-func buildUnifiedOverviewExtra(
-	st *store.State,
-	p *Pattern,
-	fullText string,
-	standingText string,
-	mergedIDs []string,
-	byID map[string]*Pattern,
-) memsrc.Extra {
+func buildRawUnifiedOverviewExtra(st *store.State, p *Pattern) memsrc.Extra {
 	hex := strings.TrimPrefix(p.ID, "ov:")
-	x := memsrc.Entry{Text: fullText, Facet: p.Facet, Status: "active", Subjects: EnrichSubjects(p)}
+	x := memsrc.Entry{
+		Text:     clip(Text(p), memsrc.MaxText),
+		Facet:    p.Facet,
+		Status:   "active",
+		Subjects: EnrichSubjects(p),
+	}
 	kind := ""
 	l1Kind := ""
 	guardExempt, boundaryProfileExempt := exitExemptions(st, p)
@@ -210,55 +294,24 @@ func buildUnifiedOverviewExtra(
 			l1Kind = memsrc.BucketPrinciple
 		}
 	}
-	evidence := slices.Clone(p.EvidenceIDs)
-	covered := expandedCoveredIDs(st, p)
-	if len(mergedIDs) > 1 {
-		evSeen := make(map[string]bool, len(evidence))
-		for _, id := range evidence {
-			evSeen[id] = true
-		}
-		covSeen := make(map[string]bool, len(covered))
-		for _, id := range covered {
-			covSeen[id] = true
-		}
-		for _, mid := range mergedIDs {
-			if mid == p.ID {
-				continue
-			}
-			if mp := byID[mid]; mp != nil {
-				for _, id := range mp.EvidenceIDs {
-					if id != "" && !evSeen[id] {
-						evSeen[id] = true
-						evidence = append(evidence, id)
-					}
-				}
-				for _, id := range expandedCoveredIDs(st, mp) {
-					if id != "" && !covSeen[id] {
-						covSeen[id] = true
-						covered = append(covered, id)
-					}
-				}
-			}
-		}
-	}
-	if standingText == "" {
-		standingText = fullText
-	}
 	return memsrc.Extra{
 		Entry:           x,
 		Last:            p.LastEvidence,
 		Score:           Score(p),
 		Kind:            kind,
-		Evidence:        evidence,
+		Evidence:        slices.Clone(p.EvidenceIDs),
 		L1Kind:          l1Kind,
 		Hard:            p.Hard,
 		Polarity:        p.Polarity,
 		Dimension:       p.Dimension,
 		Group:           contractGroup(p),
 		Quotes:          independentQuotes(p),
-		Body:            standingText,
+		Body:            strings.TrimSpace(p.Text),
 		Suffix:          "",
-		CoveredIDs:      covered,
+		Situation:       strings.TrimSpace(p.Situation),
+		Exception:       strings.TrimSpace(p.Exception),
+		Poles:           patternExitPoles(p.Poles),
+		CoveredIDs:      expandedCoveredIDs(st, p),
 		ViolationCount:  p.ViolationCount,
 		GuardrailExempt: guardExempt || boundaryProfileExempt,
 	}
