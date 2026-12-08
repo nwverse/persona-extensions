@@ -1,13 +1,5 @@
 # enkeep-memory changelog
 
-## 0.7.16
-
-- **Claims fold citation-tail self-check, over-32 user-exclusion omission, and sidecar metadata.**
-  - Extend `settle.FoldForWire` self-check with Hub-parity citation-tail verification (`WireCite`), catching spurious or missing provenance nodes, mode flips, and broken projections (including independent bare-seed origin checks and narrowed >32-place truncation checks), while classifying actor-place coupled citation differences under `FoldInexactActorPlace`.
-  - Project task-level `space+project+task` origins in `wireUsedNode` to their finest task node and mark `FoldInexactExternalInner` on unstated external origins in `foldWhere`.
-  - Mark folds with more than 32 user-grade exclusions as `NoSend: true` with empty wire blocks and `FoldViolationUserExclusions` (dropping reading-grade exclusions first without cutting user-grade exclusions).
-  - Expose wire-invisible (`json:"-"`) sidecar metadata on `settle.WireApplicability` (`ReadingExcluded`, `ReadingReincluded`, `ReincludedParents`) directly from `foldExcluded` without changing serialized wire JSON or online behavior.
-
 ## 0.7.15
 
 - **Unified exit-line formatting behind an internal switch (default off).**
